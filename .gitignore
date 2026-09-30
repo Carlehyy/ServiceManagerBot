@@ -15,3 +15,6 @@ records/
 
 # Config secrets
 config/config.json
+
+# codegraph index cache
+.codegraph/

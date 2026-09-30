@@ -31,6 +31,11 @@ from collections import namedtuple
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+try:
+    from aiohttp import web
+except ImportError:
+    web = None
+
 # 管道/重定向下 stdout 默认全缓冲，改为行缓冲 + utf-8
 sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
@@ -93,6 +98,8 @@ SKILL_NAMES = {
 }
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help"}
+CALLBACK_PORT = CFG.get("callback_port", 4081)
+MSG_WHITELIST = set(CFG.get("msg_whitelist", []))  # 空列表=不允许发给任何人
 COMMAND_RULES = [
     (r"^/help\b|^帮助菜单$", "help"),
     (r"^/codehub\b", "codehub"),
@@ -415,9 +422,14 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
     prompt = (
         f"请使用 {skill_name} skill 完成以下操作：{user_cmd}\n"
         f"最近对话：{context[:200]}\n"
-        "只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
+        "你可以执行多步操作（查 MR、分析门禁、发通知等）。\n"
+        f"如需给指定同事发 WeLink 消息，用 curl 调本地回调接口：\n"
+        f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
+        f'-d \'{{"account":"<工号>","text":"<消息内容>"}}\'\n'
+        f"允许发送的工号白名单：{', '.join(MSG_WHITELIST) if MSG_WHITELIST else '（未配置，暂不可发送）'}\n"
+        "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
-    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
+    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
     answer = extract_final_reply(out) or "操作未能完成，请稍后再试。"
     if len(answer) > MAX_REPLY_LEN:
         answer = answer[:MAX_REPLY_LEN] + "…"
@@ -844,6 +856,41 @@ class WSBot:
 # 主入口
 # ══════════════════════════════════════════════════════════
 
+async def handle_callback_send(request):
+    """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。"""
+    try:
+        data = await request.json()
+        account = data.get("account", "").strip()
+        text = data.get("text", "").strip()
+        if not account or not text:
+            return web.json_response({"ok": False, "error": "account and text required"}, status=400)
+        if MSG_WHITELIST and account not in MSG_WHITELIST:
+            return web.json_response({"ok": False, "error": f"工号 {account} 不在白名单"}, status=403)
+        bot = request.app["bot"]
+        await bot.send_group_message(text, account)
+        print(f"[{now()}] [回调] 已发送给 {account}: {text[:60]}")
+        return web.json_response({"ok": True})
+    except Exception as e:
+        print(f"[{now()}] [回调] 发送失败: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+async def start_callback_server(bot: "WSBot"):
+    """启动 HTTP 回调服务，让 codeagent 能通过 curl 发消息。"""
+    if web is None:
+        print(f"[{now()}] [回调] aiohttp 未安装，跳过 HTTP 回调服务")
+        return None
+    app = web.Application()
+    app["bot"] = bot
+    app.router.add_post("/send", handle_callback_send)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", CALLBACK_PORT)
+    await site.start()
+    print(f"[{now()}] [回调] HTTP 服务监听 http://127.0.0.1:{CALLBACK_PORT}/send")
+    print(f"[{now()}] [回调] 消息白名单: {MSG_WHITELIST if MSG_WHITELIST else '（空，禁止发送）'}")
+    return runner
+
+
 async def main():
     print(f"[{now()}] ═══ EA_bot 单进程 WS 架构启动 ═══")
     print(f"[{now()}] 群: {GROUP_ID}")
@@ -856,11 +903,15 @@ async def main():
 
     # 启动 WS 客户端
     bot = WSBot()
+    # 启动 HTTP 回调服务（与 WS 并行）
+    callback_runner = await start_callback_server(bot)
     try:
         await bot.connect()
     except KeyboardInterrupt:
         print(f"\n[{now()}] 机器人已停止")
     finally:
+        if callback_runner:
+            await callback_runner.cleanup()
         bot.stop()
 
 if __name__ == "__main__":
