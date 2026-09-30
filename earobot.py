@@ -84,13 +84,13 @@ CODEAGENT_CA_CERT = CFG.get("codeagent_ca_cert", "")
 ROUTER_TIMEOUT = CFG.get("router_timeout_sec", 60)
 ENABLE_ROUTER = CFG.get("enable_intent_router", True)
 
-USER_CAC_SKILLS = Path.home() / ".cac" / "skills"
-SKILL_PATHS = {
-    "codehub": USER_CAC_SKILLS / "codehub-skill" / "SKILL.md",
-    "onebox":  USER_CAC_SKILLS / "onebox-cli" / "SKILL.md",
-    "wiki":    USER_CAC_SKILLS / "wiki-cli" / "SKILL.md",
+SKILL_NAMES = {
+    "codehub": "codehub-skill",
+    "onebox":  "onebox-cli",
+    "wiki":    "wiki-cli",
+    "qa":      "group-answer",
+    "chitchat": "chitchat",
 }
-CHITCHAT_SKILL_PATH = BASE_DIR / ".cac" / "skills" / "chitchat" / "SKILL.md"
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help"}
 COMMAND_RULES = [
@@ -294,15 +294,14 @@ def call_codeagent_with_session(prompt: str, chat_key: str, timeout: int = ANSWE
 
 def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "") -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。"""
-    skill_text = SKILL_PATH.read_text(encoding="utf-8", errors="ignore") if SKILL_PATH.exists() else ""
     image_hint = f"以下是用户发来的图片路径，请用 Read 工具查看图片内容：\n{image_path}\n\n" if image_path else ""
     prompt = (
-        f"以下是你的答疑规范（必须遵守）：\n{skill_text}\n\n"
+        f"请使用 group-answer skill 答疑。\n"
         f"群里有这么一个问题：{q}\n\n"
         f"{image_hint}"
         f"以下是群里最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
         f"FAQ 知识库文件路径：{FAQ_PATH}\n"
-        f"请按答疑规范执行：先用 Read 工具读取上述 FAQ 文件查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。"
+        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。"
         f"最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
@@ -392,11 +391,8 @@ def handle_help(question, context, image_path, chat_key, sender, bot):
 
 def handle_chitchat(question, context, image_path, chat_key, sender, bot):
     """闲聊：codeagent -p + 闲聊 prompt，不查 FAQ/不分析源码。"""
-    skill_text = ""
-    if CHITCHAT_SKILL_PATH.exists():
-        skill_text = CHITCHAT_SKILL_PATH.read_text(encoding="utf-8", errors="ignore")
     prompt = (
-        f"{skill_text}\n\n"
+        f"请使用 chitchat skill 回应。\n"
         f"群成员说：{question}\n"
         f"最近对话：{context[:300]}\n"
         "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。"
@@ -413,21 +409,13 @@ def _strip_command_prefix(text: str, intent: str) -> str:
     return stripped or text
 
 def handle_skill_intent(intent: str, question: str, context: str, chat_key: str):
-    """通用 skill handler：注入对应 SKILL.md 到 prompt 调 codeagent -p。"""
-    skill_path = SKILL_PATHS.get(intent)
-    skill_text = skill_path.read_text(encoding="utf-8", errors="ignore") if skill_path and skill_path.exists() else ""
-    if not skill_text:
-        return HandlerResult(
-            f"未找到 {intent} 技能，请确认 ~/.cac/skills/ 下已安装。",
-            from_kb=True, write_kb=False
-        )
+    """通用 skill handler：让 codeagent 自动调用对应 skill。"""
+    skill_name = SKILL_NAMES.get(intent, intent)
     user_cmd = _strip_command_prefix(question, intent)
     prompt = (
-        f"以下是你的操作规范（必须遵守）：\n{skill_text}\n\n"
-        f"群成员请求：{user_cmd}\n"
+        f"请使用 {skill_name} skill 完成以下操作：{user_cmd}\n"
         f"最近对话：{context[:200]}\n"
-        "按规范调用对应 skill/CLI 完成操作，只输出可直接发回群里的极简结果（200字以内）。"
-        "如果操作失败，简短说明原因。"
+        "只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
     answer = extract_final_reply(out) or "操作未能完成，请稍后再试。"
