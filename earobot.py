@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import namedtuple
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -78,6 +79,28 @@ RECORDS_DIR.mkdir(exist_ok=True)
 
 CODEAGENT_CWD = CFG.get("codeagent_cwd", "")
 CODEAGENT_CA_CERT = CFG.get("codeagent_ca_cert", "")
+
+# 意图路由配置
+ROUTER_TIMEOUT = CFG.get("router_timeout_sec", 60)
+ENABLE_ROUTER = CFG.get("enable_intent_router", True)
+
+USER_CAC_SKILLS = Path.home() / ".cac" / "skills"
+SKILL_PATHS = {
+    "codehub": USER_CAC_SKILLS / "codehub-skill" / "SKILL.md",
+    "onebox":  USER_CAC_SKILLS / "onebox-cli" / "SKILL.md",
+    "wiki":    USER_CAC_SKILLS / "wiki-cli" / "SKILL.md",
+}
+CHITCHAT_SKILL_PATH = BASE_DIR / ".cac" / "skills" / "chitchat" / "SKILL.md"
+
+VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help"}
+COMMAND_RULES = [
+    (r"^/help\b|^帮助菜单$", "help"),
+    (r"^/codehub\b", "codehub"),
+    (r"^/onebox\b", "onebox"),
+    (r"^/wiki\b", "wiki"),
+]
+
+HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 
 
 # ══════════════════════════════════════════════════════════
@@ -255,6 +278,20 @@ def _find_latest_session_id() -> str:
     latest = max(jsonl_files, key=lambda f: f.stat().st_mtime)
     return latest.stem  # 文件名就是 UUID
 
+def call_codeagent_with_session(prompt: str, chat_key: str, timeout: int = ANSWER_TIMEOUT) -> str:
+    """调 codeagent -p，自动处理 session 创建/复用。返回 stdout。"""
+    sess = ensure_session(chat_key or f"g:{GROUP_ID}")
+    if sess:
+        return run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=timeout)
+    # 第一次调用：不传 --sessions，让 codeagent 自动创建
+    out = run_cmd([CODEAGENT, "-p", prompt], timeout=timeout)
+    new_sess = _find_latest_session_id()
+    if new_sess:
+        STATE.setdefault("sessions", {})[chat_key or f"g:{GROUP_ID}"] = new_sess
+        save_state(STATE)
+        print(f"[{now()}] 新会话已创建: {chat_key} → {new_sess}")
+    return out
+
 def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "") -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。"""
     skill_text = SKILL_PATH.read_text(encoding="utf-8", errors="ignore") if SKILL_PATH.exists() else ""
@@ -268,18 +305,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"请按答疑规范执行：先用 Read 工具读取上述 FAQ 文件查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。"
         f"最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
     )
-    sess = ensure_session(chat_key or f"g:{GROUP_ID}")
-    if sess:
-        out = run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=ANSWER_TIMEOUT)
-    else:
-        # 第一次调用：不传 --sessions，让 codeagent 自动创建
-        out = run_cmd([CODEAGENT, "-p", prompt], timeout=ANSWER_TIMEOUT)
-        # 从磁盘找到新创建的 session ID 存起来
-        new_sess = _find_latest_session_id()
-        if new_sess:
-            STATE.setdefault("sessions", {})[chat_key or f"g:{GROUP_ID}"] = new_sess
-            save_state(STATE)
-            print(f"[{now()}] 新会话已创建: {chat_key} → {new_sess}")
+    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
     answer = extract_final_reply(out)
     if not answer:
         return "抱歉，我暂时没能生成回答，请稍后再试。", False
@@ -301,6 +327,137 @@ def save_image_base64(image_base64: str, image_name: str) -> str:
     except Exception as e:
         print(f"[{now()}] 图片 base64 解码失败: {e}")
         return ""
+
+
+# ══════════════════════════════════════════════════════════
+# 意图路由
+# ══════════════════════════════════════════════════════════
+
+def match_command(text: str) -> str | None:
+    """规则匹配命令前缀，命中返回标签，未命中返回 None。"""
+    for pattern, label in COMMAND_RULES:
+        if re.search(pattern, text.strip(), re.IGNORECASE):
+            return label
+    return None
+
+ROUTER_PROMPT_TEMPLATE = (
+    "你是意图分类器。把下面这条群聊消息分类到唯一一个标签：\n"
+    "qa | chitchat | codehub | onebox | wiki | help\n"
+    "分类标准：\n"
+    "- chitchat: 问候、感谢、闲聊、情绪表达、无实质技术问题\n"
+    "- codehub: 提到 MR/合并请求/CR/pipeline/流水线/codehub\n"
+    "- onebox: 提到 OneBox/云盘/云空间/上传下载文件\n"
+    "- wiki: 提到 wiki/WIKI/文档/知识库文档\n"
+    "- help: 问你能做什么/帮助菜单\n"
+    "- qa: 其它技术问题（默认）\n"
+    "只输出一个标签，不要任何解释。\n\n"
+    "消息：{question}\n"
+    "最近上下文：{context}\n"
+    "标签："
+)
+
+def classify_intent(question: str, context: str = "") -> str:
+    """LLM 路由：调 codeagent -p 做轻量分类，返回标签。失败默认 qa。"""
+    prompt = ROUTER_PROMPT_TEMPLATE.format(question=question[:300], context=context[:200])
+    out = run_cmd([CODEAGENT, "-p", prompt], timeout=ROUTER_TIMEOUT)
+    return _parse_router_label(out)
+
+def _parse_router_label(stdout: str) -> str:
+    """从路由输出中提取第一个有效标签，失败返回 qa。"""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", stdout or "")
+    for tok in re.findall(r"[A-Za-z]+", text):
+        low = tok.lower()
+        if low in VALID_LABELS:
+            return low
+    return "qa"
+
+
+# ══════════════════════════════════════════════════════════
+# 多能力 Handler
+# ══════════════════════════════════════════════════════════
+
+HELP_TEXT = (
+    "🤖【EA_bot 能力清单】\n"
+    "• @我 + 技术问题 → 查 FAQ 知识库 + 分析 codeagent 源码答疑\n"
+    "• /help → 显示本菜单\n"
+    "• /codehub <查询> → 查 CodeHub MR/CR/流水线\n"
+    "• /onebox <操作> → 操作 OneBox 云空间文件\n"
+    "• /wiki <查询> → 读取/搜索 WIKI 文档\n"
+    "• 闲聊/问候/感谢 → 直接回复\n"
+    "群聊请 @我，私聊直接发消息。"
+)
+
+def handle_help(question, context, image_path, chat_key, sender, bot):
+    return HandlerResult(HELP_TEXT, from_kb=True, write_kb=False)
+
+def handle_chitchat(question, context, image_path, chat_key, sender, bot):
+    """闲聊：codeagent -p + 闲聊 prompt，不查 FAQ/不分析源码。"""
+    skill_text = ""
+    if CHITCHAT_SKILL_PATH.exists():
+        skill_text = CHITCHAT_SKILL_PATH.read_text(encoding="utf-8", errors="ignore")
+    prompt = (
+        f"{skill_text}\n\n"
+        f"群成员说：{question}\n"
+        f"最近对话：{context[:300]}\n"
+        "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。"
+    )
+    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
+    answer = extract_final_reply(out) or "收到～"
+    if len(answer) > MAX_REPLY_LEN:
+        answer = answer[:MAX_REPLY_LEN] + "…"
+    return HandlerResult(answer, from_kb=True, write_kb=False)
+
+def _strip_command_prefix(text: str, intent: str) -> str:
+    """去掉 /codehub 等命令前缀。"""
+    stripped = re.sub(rf"^/{intent}\s*", "", text.strip(), flags=re.IGNORECASE).strip()
+    return stripped or text
+
+def handle_skill_intent(intent: str, question: str, context: str, chat_key: str):
+    """通用 skill handler：注入对应 SKILL.md 到 prompt 调 codeagent -p。"""
+    skill_path = SKILL_PATHS.get(intent)
+    skill_text = skill_path.read_text(encoding="utf-8", errors="ignore") if skill_path and skill_path.exists() else ""
+    if not skill_text:
+        return HandlerResult(
+            f"未找到 {intent} 技能，请确认 ~/.cac/skills/ 下已安装。",
+            from_kb=True, write_kb=False
+        )
+    user_cmd = _strip_command_prefix(question, intent)
+    prompt = (
+        f"以下是你的操作规范（必须遵守）：\n{skill_text}\n\n"
+        f"群成员请求：{user_cmd}\n"
+        f"最近对话：{context[:200]}\n"
+        "按规范调用对应 skill/CLI 完成操作，只输出可直接发回群里的极简结果（200字以内）。"
+        "如果操作失败，简短说明原因。"
+    )
+    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
+    answer = extract_final_reply(out) or "操作未能完成，请稍后再试。"
+    if len(answer) > MAX_REPLY_LEN:
+        answer = answer[:MAX_REPLY_LEN] + "…"
+    return HandlerResult(answer, from_kb=True, write_kb=False)
+
+def handle_codehub(question, context, image_path, chat_key, sender, bot):
+    return handle_skill_intent("codehub", question, context, chat_key)
+
+def handle_onebox(question, context, image_path, chat_key, sender, bot):
+    return handle_skill_intent("onebox", question, context, chat_key)
+
+def handle_wiki(question, context, image_path, chat_key, sender, bot):
+    return handle_skill_intent("wiki", question, context, chat_key)
+
+def _unpack_result(r):
+    """兼容旧 2-tuple 和新 HandlerResult。"""
+    if isinstance(r, HandlerResult):
+        return r.answer, r.from_kb, r.write_kb
+    return r[0], r[1], True
+
+INTENT_HANDLERS = {
+    "help": "handle_help",
+    "chitchat": "handle_chitchat",
+    "codehub": "handle_codehub",
+    "onebox": "handle_onebox",
+    "wiki": "handle_wiki",
+    "qa": "answer_question",
+}
 
 
 # ══════════════════════════════════════════════════════════
@@ -580,15 +737,28 @@ class WSBot:
         # 会话按聊天单位隔离：群聊一个会话，私聊按 sender 一个会话
         chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
 
-        # 答疑（串行化，在线程池里跑阻塞的 subprocess）
+        # 意图路由
+        loop = asyncio.get_event_loop()
+        if ENABLE_ROUTER:
+            intent = match_command(question)
+            if intent is None:
+                async with self._answer_sem:
+                    intent = await loop.run_in_executor(None, classify_intent, question, context)
+            handler_name = INTENT_HANDLERS.get(intent, "answer_question")
+            handler = globals()[handler_name]
+            print(f"[{now()}] 意图路由: {intent} → {handler_name}")
+        else:
+            handler = answer_question
+
+        # 执行 handler（串行化，在线程池里跑阻塞的 subprocess）
         async with self._answer_sem:
-            loop = asyncio.get_event_loop()
-            answer, from_kb = await loop.run_in_executor(
-                None, answer_question, question, context, image_path, chat_key
+            result = await loop.run_in_executor(
+                None, handler, question, context, image_path, chat_key, sender, self
             )
 
-        # 回写知识库
-        if not from_kb and "抱歉" not in answer:
+        # 统一后处理
+        answer, from_kb, write_kb_flag = _unpack_result(result)
+        if write_kb_flag and not from_kb and "抱歉" not in answer:
             write_kb(question, answer)
 
         # 记录问答
@@ -602,7 +772,7 @@ class WSBot:
             receiver_id = sender  # 私聊：用发送者工号
         await self.send_group_message(reply, receiver_id)
 
-        print(f"[{now()}] 答疑完成: q={question[:40]} a={answer[:40]}")
+        print(f"[{now()}] 处理完成: intent={intent if ENABLE_ROUTER else 'qa'} q={question[:40]} a={answer[:40]}")
 
     async def _safe_handle(self, parsed: dict):
         """handle_message 的安全包装，捕获异常。"""
