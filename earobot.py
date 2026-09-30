@@ -99,7 +99,6 @@ SKILL_NAMES = {
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
-MSG_WHITELIST = set(CFG.get("msg_whitelist", []))  # 空列表=不允许发给任何人
 COMMAND_RULES = [
     (r"^/help\b|^帮助菜单$", "help"),
     (r"^/codehub\b", "codehub"),
@@ -426,7 +425,6 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         f"如需给指定同事发 WeLink 消息，用 curl 调本地回调接口：\n"
         f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
         f'-d \'{{"account":"<工号>","text":"<消息内容>"}}\'\n'
-        f"允许发送的工号白名单：{', '.join(MSG_WHITELIST) if MSG_WHITELIST else '（未配置，暂不可发送）'}\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
@@ -864,8 +862,6 @@ async def handle_callback_send(request):
         text = data.get("text", "").strip()
         if not account or not text:
             return web.json_response({"ok": False, "error": "account and text required"}, status=400)
-        if MSG_WHITELIST and account not in MSG_WHITELIST:
-            return web.json_response({"ok": False, "error": f"工号 {account} 不在白名单"}, status=403)
         bot = request.app["bot"]
         await bot.send_group_message(text, account)
         print(f"[{now()}] [回调] 已发送给 {account}: {text[:60]}")
@@ -887,7 +883,6 @@ async def start_callback_server(bot: "WSBot"):
     site = web.TCPSite(runner, "127.0.0.1", CALLBACK_PORT)
     await site.start()
     print(f"[{now()}] [回调] HTTP 服务监听 http://127.0.0.1:{CALLBACK_PORT}/send")
-    print(f"[{now()}] [回调] 消息白名单: {MSG_WHITELIST if MSG_WHITELIST else '（空，禁止发送）'}")
     return runner
 
 
