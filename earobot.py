@@ -298,7 +298,7 @@ def call_codeagent_with_session(prompt: str, chat_key: str, timeout: int = ANSWE
         print(f"[{now()}] 新会话已创建: {chat_key} → {new_sess}")
     return out
 
-def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "") -> tuple[str, bool]:
+def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "", sender: str = "", bot=None) -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。"""
     image_hint = f"以下是用户发来的图片路径，请用 Read 工具查看图片内容：\n{image_path}\n\n" if image_path else ""
     prompt = (
