@@ -299,7 +299,11 @@ def call_codeagent_with_session(prompt: str, chat_key: str, timeout: int = ANSWE
     return out
 
 def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "", sender: str = "", bot=None) -> tuple[str, bool]:
-    """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。"""
+    """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。
+
+    同时告知 LLM 可通过本地回调接口给指定同事发 WeLink 消息，支持多步编排
+    （如"查 MR → 发现需检视 → 给某人发消息"）。
+    """
     image_hint = f"以下是用户发来的图片路径，请用 Read 工具查看图片内容：\n{image_path}\n\n" if image_path else ""
     prompt = (
         f"请使用 group-answer skill 答疑。\n"
@@ -307,7 +311,12 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"{image_hint}"
         f"以下是群里最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
         f"FAQ 知识库文件路径：{FAQ_PATH}\n"
-        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。"
+        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。\n"
+        f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），用 curl 调本地回调接口：\n"
+        f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
+        f'-d \'{{"account":"<工号>","text":"<消息内容>"}}\'\n'
+        f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
+        f"如需读 WIKI 文档，可调用 wiki-cli skill。\n"
         f"最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
