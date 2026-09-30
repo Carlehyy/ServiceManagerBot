@@ -1,0 +1,17 @@
+{
+  "group_id": "1004912721650671813",
+  "self_sender": "p_codeagenteabot",
+  "source_repo": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\codeagent\\codeagent",
+  "codeagent": "C:\\Program Files\\CodeAgentCLI\\bin\\codeagentcli.exe",
+  "codeagent_cwd": "C:\\Program Files\\CodeAgentCLI",
+  "codeagent_ca_cert": "C:\\Program Files\\CodeAgentCLI\\custom-cac\\cert.pem",
+  "records_dir": "records",
+  "state_file": "state.json",
+  "answer_timeout_sec": 300,
+  "context_window": 8,
+  "max_reply_len": 200,
+  "ws_url": "ws://127.0.0.1:4080",
+  "ws_secret": "",
+  "welinkbot_exe": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\WeLinkBot_3.0.4.0-Beta.exe",
+  "welinkbot_config": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\config\\config.json"
+}

@@ -1,0 +1,17 @@
+# Binaries
+*.exe
+
+# Dependencies
+codeagent/codeagent/node_modules/
+
+# Runtime data
+__pycache__/
+*.pyc
+state.json
+log/
+temp/
+images/
+records/
+
+# Config secrets
+config/config.json
