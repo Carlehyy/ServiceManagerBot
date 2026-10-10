@@ -314,7 +314,9 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"先读取 FAQ 查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。\n"
         f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），用 curl 调本地回调接口：\n"
         f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
-        f'-d \'{{"account":"<工号>","text":"<消息内容>"}}\'\n'
+        f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
+        f"注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
+        f"不能只传纯工号，否则消息会退回 bot 自己。\n"
         f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
         f"如需读 WIKI 文档，可调用 wiki-cli skill。\n"
         f"最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
@@ -405,12 +407,19 @@ def handle_help(question, context, image_path, chat_key, sender, bot):
     return HandlerResult(HELP_TEXT, from_kb=True, write_kb=False)
 
 def handle_chitchat(question, context, image_path, chat_key, sender, bot):
-    """闲聊：codeagent -p + 闲聊 prompt，不查 FAQ/不分析源码。"""
+    """闲聊：codeagent -p + 闲聊 prompt，不查 FAQ/不分析源码。也支持发消息。"""
     prompt = (
         f"请使用 chitchat skill 回应。\n"
         f"群成员说：{question}\n"
         f"最近对话：{context[:300]}\n"
-        "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。"
+        "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。\n"
+        f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），用 curl 调本地回调接口：\n"
+        f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
+        f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
+        "注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
+        "不能只传纯工号，否则消息会退回 bot 自己。\n"
+        f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
+        f"如需读 WIKI 文档，可调用 wiki-cli skill。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
     answer = extract_final_reply(out) or "收到～"
@@ -433,7 +442,9 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "你可以执行多步操作（查 MR、分析门禁、发通知等）。\n"
         f"如需给指定同事发 WeLink 消息，用 curl 调本地回调接口：\n"
         f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
-        f'-d \'{{"account":"<工号>","text":"<消息内容>"}}\'\n'
+        f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
+        "注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
+        "不能只传纯工号，否则消息会退回 bot 自己。\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
@@ -513,6 +524,39 @@ def parse_ws_message(msg: dict) -> dict | None:
     if not text:
         return None
 
+    # 解析 WeLink 引用回复卡片（cardType:65）
+    # 卡片格式：{"cardContext":{"preMsg":{"content":"被引用的原消息"},"replyMsg":{"content":"用户真正输入的回复"}},"cardType":65}
+    quoted_content = ""
+    if text.startswith('{"cardContext') or text.startswith('{"cardType'):
+        try:
+            card = json.loads(text)
+            reply_msg = card.get("cardContext", {}).get("replyMsg", {})
+            real_text = reply_msg.get("content", "") or reply_msg.get("PcContent", "")
+            pre_msg = card.get("cardContext", {}).get("preMsg", {})
+            quoted = pre_msg.get("content", "") or pre_msg.get("PcContent", "")
+            if real_text:
+                # 解码 HTML 实体（WeLink 卡片里 &#x27; → ' 等）
+                real_text = (real_text
+                             .replace("&#x27;", "'").replace("&#39;", "'")
+                             .replace("&apos;", "'").replace("&quot;", '"')
+                             .replace("&#x2f;", "/").replace("&#x2F;", "/")
+                             .replace("&lt;", "<").replace("&gt;", ">")
+                             .replace("&amp;", "&"))
+                real_text = re.sub(r"<[^>]+>", "", real_text).strip()
+            if quoted:
+                quoted = (quoted
+                          .replace("&#x27;", "'").replace("&#39;", "'")
+                          .replace("&apos;", "'").replace("&quot;", '"')
+                          .replace("&#x2f;", "/").replace("&#x2F;", "/")
+                          .replace("&lt;", "<").replace("&gt;", ">")
+                          .replace("&amp;", "&"))
+                quoted = re.sub(r"<[^>]+>", "", quoted).strip()
+            if real_text:
+                quoted_content = quoted
+                text = real_text
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass  # 解析失败保留原始 text
+
     # 清理账号：去 sip: 前缀和 @hw2014 后缀
     def clean_acct(a: str) -> str:
         return (a or "").replace("sip:", "").replace("@hw2014", "")
@@ -521,7 +565,7 @@ def parse_ws_message(msg: dict) -> dict | None:
     group_id = raw.get("groupId") or ""
     msg_id = str(raw.get("msgId") or raw.get("clientMsgId") or "")
 
-    return {"sender": sender, "groupId": group_id, "text": text, "msgId": msg_id}
+    return {"sender": sender, "groupId": group_id, "text": text, "msgId": msg_id, "quoted_content": quoted_content}
 
 def parse_image_from_content(content: str) -> tuple[str, str, str]:
     """从 IMAGESPAN_MSG content 解析图片信息。返回 (umUrl, accessCode, fileName)。
@@ -741,6 +785,11 @@ class WSBot:
         # 上下文
         context = recent_context()
 
+        # 引用回复：把被引用的消息作为额外上下文注入（分隔开）
+        quoted = parsed.get("quoted_content", "")
+        if quoted:
+            context = f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】\n\n{context}"
+
         # 会话按聊天单位隔离：群聊一个会话，私聊按 sender 一个会话
         chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
 
@@ -864,9 +913,19 @@ class WSBot:
 # ══════════════════════════════════════════════════════════
 
 async def handle_callback_send(request):
-    """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。"""
+    """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。
+
+    account 必须传完整 WeLink 账号（拼音首字母+工号，如 l00951924），
+    不能传纯工号。WS im_send_text_message_to_single 的 account 参数需要
+    WeLink 账号格式，传纯工号会导致消息退回 bot 自己。
+    """
     try:
-        data = await request.json()
+        # 兼容非 UTF-8 请求体：Windows curl 可能发 GBK
+        raw = await request.read()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            data = json.loads(raw.decode("gbk", errors="replace"))
         account = data.get("account", "").strip()
         text = data.get("text", "").strip()
         if not account or not text:
