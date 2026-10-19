@@ -95,18 +95,31 @@ SKILL_NAMES = {
     "wiki":    "wiki-cli",
     "qa":      "group-answer",
     "chitchat": "chitchat",
+    "log_analysis": "log-analysis",
 }
 
-VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help"}
+VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help", "log_analysis"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 COMMAND_RULES = [
     (r"^/help\b|^帮助菜单$", "help"),
     (r"^/codehub\b", "codehub"),
     (r"^/onebox\b", "onebox"),
     (r"^/wiki\b", "wiki"),
+    (r"^/日志分析\b|^/log\b", "log_analysis"),
 ]
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
+
+# 回复格式模板：按 intent 选择，{q}=问题 {a}=回答 {oncall}=oncall行
+REPLY_FORMATS = {
+    "qa":       "🤖【EA_bot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
+    "chitchat": "🤖【EA_bot】{a}",
+    "codehub":  "🤖【EA_bot】\n{a}",
+    "onebox":   "🤖【EA_bot】\n{a}",
+    "wiki":     "🤖【EA_bot】\n{a}",
+    "log_analysis": "🤖【EA_bot】\n{a}",
+    "help":     "{a}",
+}
 
 
 # ══════════════════════════════════════════════════════════
@@ -143,12 +156,12 @@ if not STATE.get("sessions"):
 def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def log_msg(sender: str, content: str, msg_id: str = "") -> None:
-    record = {"ts": now(), "msgId": msg_id, "sender": sender, "content": content, "answered": False}
+def log_msg(sender: str, content: str, msg_id: str = "", chat_key: str = "") -> None:
+    record = {"ts": now(), "msgId": msg_id, "sender": sender, "content": content, "answered": False, "chatKey": chat_key}
     _append_jsonl(RECORDS_DIR / "chat.jsonl", record)
 
-def log_qa(sender: str, question: str, answer: str, from_kb: bool = False) -> None:
-    record = {"ts": now(), "sender": sender, "question": question, "answer": answer, "from_kb": from_kb}
+def log_qa(sender: str, question: str, answer: str, from_kb: bool = False, chat_key: str = "") -> None:
+    record = {"ts": now(), "sender": sender, "question": question, "answer": answer, "from_kb": from_kb, "chatKey": chat_key}
     _append_jsonl(RECORDS_DIR / "questions.jsonl", record)
 
 def _append_jsonl(path: Path, record: dict) -> None:
@@ -178,18 +191,14 @@ def get_oncall_name(d: date | None = None) -> str:
                 return duty[idx]
     return ""
 
-def format_group_reply(question: str, answer: str) -> str:
+def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
     oncall = get_oncall_name()
     oncall_line = (f"💬 若您对回答不满意，请将问题登记在群空间表格中，稍后会有 oncall 同学【{oncall}】跟进，感谢理解！"
                    if oncall else
                    "💬 若您对回答不满意，请将问题登记在群空间表格中，稍后会有 oncall 同学跟进，感谢理解！")
     shown_question = strip_bot_mention(question)
-    return (
-        "🤖【EA_bot】我先来试试回答：\n\n"
-        f"📌 问题：{shown_question}\n\n"
-        f"✅ 回答：{answer}\n\n"
-        f"{oncall_line}"
-    )
+    tpl = REPLY_FORMATS.get(intent, REPLY_FORMATS["qa"])
+    return tpl.format(q=shown_question, a=answer, oncall=oncall_line)
 
 
 # ══════════════════════════════════════════════════════════
@@ -273,7 +282,7 @@ def ensure_session(chat_key: str) -> str:
 def _find_latest_session_id() -> str:
     """从 codeagent 的 sessions 目录找最新创建的 session UUID。"""
     # cwd 对应的目录名：C:\Program Files\CodeAgentCLI → C--Program-Files-CodeAgentCLI
-    cwd_hash = str(CODEAGENT_CWD).replace(":", "-").replace("\\", "-").replace("/", "-")
+    cwd_hash = str(CODEAGENT_CWD).replace(":", "-").replace("\\", "-").replace("/", "-").replace(" ", "-")
     sess_dir = Path.home() / ".cac" / "projects" / cwd_hash
     if not sess_dir.exists():
         return ""
@@ -304,7 +313,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
     同时告知 LLM 可通过本地回调接口给指定同事发 WeLink 消息，支持多步编排
     （如"查 MR → 发现需检视 → 给某人发消息"）。
     """
-    image_hint = f"以下是用户发来的图片路径，请用 Read 工具查看图片内容：\n{image_path}\n\n" if image_path else ""
+    image_hint = f"以下是用户发来的图片/文件路径，请用 Read 工具查看其内容：\n{image_path}\n\n" if image_path else ""
     prompt = (
         f"请使用 group-answer skill 答疑。\n"
         f"群里有这么一个问题：{q}\n\n"
@@ -312,13 +321,8 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"以下是群里最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
         f"FAQ 知识库文件路径：{FAQ_PATH}\n"
         f"先读取 FAQ 查知识库，命中直接引用；未命中再分析 {SOURCE_REPO} 源码。\n"
-        f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），用 curl 调本地回调接口：\n"
-        f'  curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send -H "Content-Type: application/json" '
-        f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
-        f"注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
-        f"不能只传纯工号，否则消息会退回 bot 自己。\n"
-        f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
-        f"如需读 WIKI 文档，可调用 wiki-cli skill。\n"
+        f"如需给同事发 WeLink 消息：curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send "
+        f'-d \'{{"account":"拼音首字母+工号","text":"内容"}}\'（仅用于通知第三方，不要回复提问者）\n'
         f"最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
@@ -358,13 +362,14 @@ def match_command(text: str) -> str | None:
 
 ROUTER_PROMPT_TEMPLATE = (
     "你是意图分类器。把下面这条群聊消息分类到唯一一个标签：\n"
-    "qa | chitchat | codehub | onebox | wiki | help\n"
+    "qa | chitchat | codehub | onebox | wiki | help | log_analysis\n"
     "分类标准：\n"
     "- chitchat: 问候、感谢、闲聊、情绪表达、无实质技术问题\n"
     "- codehub: 提到 MR/合并请求/CR/pipeline/流水线/codehub\n"
     "- onebox: 提到 OneBox/云盘/云空间/上传下载文件\n"
     "- wiki: 提到 wiki/WIKI/文档/知识库文档\n"
     "- help: 问你能做什么/帮助菜单\n"
+    "- log_analysis: 用户明确要求分析日志、日志包、日志压缩包、日志截图\n"
     "- qa: 其它技术问题（默认）\n"
     "只输出一个标签，不要任何解释。\n\n"
     "消息：{question}\n"
@@ -394,13 +399,16 @@ def _parse_router_label(stdout: str) -> str:
 
 HELP_TEXT = (
     "🤖【EA_bot 能力清单】\n"
-    "• @我 + 技术问题 → 查 FAQ 知识库 + 分析 codeagent 源码答疑\n"
-    "• /help → 显示本菜单\n"
-    "• /codehub <查询> → 查 CodeHub MR/CR/流水线\n"
-    "• /onebox <操作> → 操作 OneBox 云空间文件\n"
-    "• /wiki <查询> → 读取/搜索 WIKI 文档\n"
-    "• 闲聊/问候/感谢 → 直接回复\n"
-    "群聊请 @我，私聊直接发消息。"
+    "  •  发送技术问题 → 查 FAQ 知识库 + 分析 codeagent 源码答疑\n"
+    "  • /help → 显示本菜单\n"
+    "  • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线\n"
+    "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
+    "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"
+    "  • /日志分析 <问题描述> + 日志包/截图 → 分析 codeagent 日志压缩包，"
+    "请用/12345-log package打包codeagent日志压缩包。以前述格式发送即可分析。\n"
+    "  • 闲聊/问候 → 直接回复\n"
+    "  群聊请 @我，私聊直接发消息\n"
+    "  具体wiki请看简介链接"
 )
 
 def handle_help(question, context, image_path, chat_key, sender, bot):
@@ -418,6 +426,7 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
         "注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
         "不能只传纯工号，否则消息会退回 bot 自己。\n"
+        "⚠️ curl 回调仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
         f"如需读 WIKI 文档，可调用 wiki-cli skill。"
     )
@@ -445,6 +454,7 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         f'-d \'{{"account":"<WeLink账号>","text":"<消息内容>"}}\'\n'
         "注意：account 必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），"
         "不能只传纯工号，否则消息会退回 bot 自己。\n"
+        "⚠️ curl 回调仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
     out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
@@ -462,6 +472,108 @@ def handle_onebox(question, context, image_path, chat_key, sender, bot):
 def handle_wiki(question, context, image_path, chat_key, sender, bot):
     return handle_skill_intent("wiki", question, context, chat_key)
 
+
+# ══════════════════════════════════════════════════════════
+# 日志分析 Handler
+# ══════════════════════════════════════════════════════════
+
+def _extract_zip(zip_path: str) -> str:
+    """解压 zip 到临时目录，返回目录路径。失败返回空字符串。"""
+    import zipfile
+    import tempfile
+    try:
+        extract_dir = tempfile.mkdtemp(prefix="log_analysis_")
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+        print(f"[{now()}] 日志包已解压: {zip_path} → {extract_dir}")
+        return extract_dir
+    except Exception as e:
+        print(f"[{now()}] 解压失败: {e}")
+        return ""
+
+def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
+    """日志分析：下载的 zip 自动解压，传路径让 LLM 自行读取分析。
+    每次 /日志分析+文件 开新 session，后续追问复用同一 session。
+    """
+    ck = chat_key or f"g:{GROUP_ID}"
+    has_command = bool(re.match(r"^/(日志分析|log)\b", question.strip(), re.IGNORECASE))
+
+    # 判断是首次分析还是后续追问
+    is_followup = False
+    existing = bot._log_analysis_sessions.get(ck) if bot else None
+    if existing and time.time() - existing["ts"] < 600:  # 10 分钟内有效
+        is_followup = not has_command  # 有命令前缀 = 新分析，无命令 = 追问
+    elif existing:
+        del bot._log_analysis_sessions[ck]
+
+    if has_command:
+        user_cmd = re.sub(r"^/(日志分析|log)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
+        if not user_cmd:
+            user_cmd = "请分析日志中的异常和问题根因"
+    else:
+        user_cmd = question.strip()
+        if not user_cmd:
+            user_cmd = "请继续分析"
+
+    attachment_hint = ""
+    if image_path:
+        if image_path.lower().endswith(".zip"):
+            extract_dir = _extract_zip(image_path)
+            if extract_dir:
+                attachment_hint = (
+                    f"用户上传了一个日志压缩包，已解压到：{extract_dir}\n"
+                    f"请用 Read/Grep/Bash 工具逐个读取以下关键文件进行分析：\n"
+                    f"- debug/*.txt — 调试日志（关注 ERROR/WARN/异常堆栈/启动失败）\n"
+                    f"- projects/*/*.jsonl — 会话记录（关注工具调用、assistant 回复）\n"
+                    f"- projects/*/observability/obs.jsonl — 可观测性事件（context-prune、context-snapshot）\n"
+                    f"- projects/*/*.feedback.jsonl — 用户反馈记录\n"
+                    f"- ui-freeze/*.jsonl — UI 冻结报告（关注调用栈和卡顿时长）\n"
+                    f"- projects/*/market-installed.json — 已安装插件清单\n"
+                    f"先用 Bash `find {extract_dir} -type f` 列出所有文件，再逐个深入分析。\n\n"
+                )
+            else:
+                attachment_hint = f"用户上传了一个 zip 文件但解压失败，原始文件路径：{image_path}\n请用 Read 工具尝试读取。\n\n"
+        else:
+            attachment_hint = f"用户上传了日志截图，文件路径：{image_path}\n请用 Read 工具查看图片内容并分析。\n\n"
+
+    if is_followup:
+        prompt = (
+            f"用户追问：{user_cmd}\n\n"
+            f"请基于之前的日志分析结果继续回答，保持上下文连贯。"
+        )
+    else:
+        prompt = (
+            f"请分析以下日志问题：{user_cmd}\n\n"
+            f"{attachment_hint}"
+            f"日志包通常包含：\n"
+            f"- debug/*.txt — 调试日志（ERROR/WARN/启动失败/鉴权等）\n"
+            f"- projects/*/*.jsonl — 会话记录（工具调用链、assistant 回复）\n"
+            f"- projects/*/observability/obs.jsonl — 可观测性事件（context-prune、token 用量）\n"
+            f"- projects/*/*.feedback.jsonl — 用户反馈\n"
+            f"- ui-freeze/*.jsonl — UI 冻结报告（调用栈、卡顿时长）\n"
+            f"- projects/*/market-installed.json — 已安装插件\n\n"
+            f"codeagent 源码路径：{BASE_DIR / 'CodeAgentCLI'}，可结合源码定位根因。\n\n"
+            f"如需给同事发 WeLink 消息：curl -X POST http://127.0.0.1:{CALLBACK_PORT}/send "
+            f'-d \'{{"account":"拼音首字母+工号","text":"内容"}}\'（仅用于通知第三方，不要回复提问者）\n'
+            f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
+            f"直接用纯文本和编号列表，重点突出结论，不要大段罗列日志原文。"
+        )
+
+    # 首次分析：开新 session；追问：复用 session。CWD 保持 CODEAGENT_CWD 不变
+    if is_followup and existing:
+        sess = existing["session_id"]
+        out = run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=ANSWER_TIMEOUT * 3)
+    else:
+        # 新分析：不传 --sessions，让 codeagent 创建新会话
+        out = run_cmd([CODEAGENT, "-p", prompt], timeout=ANSWER_TIMEOUT * 3)
+        new_sess = _find_latest_session_id()
+        if new_sess and bot:
+            bot._log_analysis_sessions[ck] = {"session_id": new_sess, "ts": time.time()}
+            print(f"[{now()}] 日志分析新会话: {ck} → {new_sess}")
+
+    answer = extract_final_reply(out) or "日志分析未能完成，请稍后再试。"
+    return HandlerResult(answer, from_kb=True, write_kb=False)
+
 def _unpack_result(r):
     """兼容旧 2-tuple 和新 HandlerResult。"""
     if isinstance(r, HandlerResult):
@@ -474,6 +586,7 @@ INTENT_HANDLERS = {
     "codehub": "handle_codehub",
     "onebox": "handle_onebox",
     "wiki": "handle_wiki",
+    "log_analysis": "handle_log_analysis",
     "qa": "answer_question",
 }
 
@@ -600,8 +713,8 @@ def extract_question_text(raw_text: str, content: str = "") -> str:
 # 上下文
 # ══════════════════════════════════════════════════════════
 
-def recent_context(n: int = CONTEXT_WINDOW) -> str:
-    """取最近 n 条群聊记录。"""
+def recent_context(n: int = CONTEXT_WINDOW, chat_key: str = "") -> str:
+    """取最近 n 条聊天记录（按 chat_key 隔离：群聊 g:{groupId}，私聊 p:{sender}）。"""
     path = RECORDS_DIR / "chat.jsonl"
     if not path.exists():
         return ""
@@ -614,6 +727,9 @@ def recent_context(n: int = CONTEXT_WINDOW) -> str:
             try:
                 rec = json.loads(line)
             except Exception:
+                continue
+            # 上下文隔离：只取同一会话（群/私聊）的记录
+            if rec.get("chatKey", "") != chat_key:
                 continue
             lines.append(rec)
     ctx = lines[-n:]
@@ -685,6 +801,16 @@ class WSBot:
         self._dedup_window = 5.0
         # codeagent 串行化（防并发 EBADF）
         self._answer_sem = asyncio.Semaphore(1)
+        # 消息聚合：按 sender 攒 1 秒内的消息，避免文本+图片被拆成两次回答
+        self._msg_buffers: dict[str, list[dict]] = {}
+        self._msg_timers: dict[str, asyncio.TimerHandle] = {}
+        self._batch_debounce = 3.0
+        # 日志分析：用户先发 /日志分析 文本，后发文件，间隔可能很长
+        # pending_log_analysis: {sender: {"question": str, "ts": float}}
+        self._pending_log_analysis: dict[str, dict] = {}
+        # 日志分析会话：每次 /日志分析+文件 开新 session，后续追问复用同一 session
+        # _log_analysis_sessions: {chat_key: {"session_id": str, "ts": float}}
+        self._log_analysis_sessions: dict[str, dict] = {}
 
     def _is_duplicate(self, sender: str, text: str) -> bool:
         key = f"{sender}:{text[:100]}"
@@ -741,8 +867,11 @@ class WSBot:
         text = parsed["text"]
         msg_id = parsed["msgId"]
 
+        # 会话隔离 key：群聊 g:{groupId}，私聊 p:{sender}
+        chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
+
         # 记录群聊
-        log_msg(sender, text, msg_id)
+        log_msg(sender, text, msg_id, chat_key)
 
         # 跳过机器人自己的消息（防自激循环）
         if SELF_SENDER and sender == SELF_SENDER:
@@ -761,16 +890,29 @@ class WSBot:
             return
 
         # 提取问题
+        is_image_msg = "/:um_begin" in text and "|Img|" in text
+        is_file_msg = "/:um_begin" in text and "|File|" in text
         if "/:um_begin" in text:
-            question = strip_bot_mention(image_text_part(text))
+            # debounce 合并后，文本可能在 /:um_begin 之前（如 "/日志分析 ... /:um_begin{...}/:um_end"）
+            # 需同时保留命令前缀（/:um_begin 之前）和图片说明（/:um_end 之后）
+            um_idx = text.find("/:um_begin")
+            before_um = strip_bot_mention(text[:um_idx]).strip()
+            after_um = strip_bot_mention(image_text_part(text)).strip()
+            question = (before_um + " " + after_um).strip()
         else:
             question = strip_bot_mention(text)
         if not question:
-            question = "请分析这张图片" if "/:um_begin" in text else ""
+            if is_image_msg:
+                question = "请分析这张图片"
+            elif is_file_msg:
+                _, _, fname = parse_image_from_content(text)
+                question = f"请分析这个文件：{fname}" if fname else "请分析这个文件"
+            else:
+                question = ""
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
 
-        # 图片消息处理
+        # 图片/文件消息处理：都下载到本地，传路径给 LLM
         image_path = ""
         if "/:um_begin" in text:
             um_url, access_code, filename = parse_image_from_content(text)
@@ -782,29 +924,62 @@ class WSBot:
                 if not question or all(n in question for n in BOT_MENTION_NAMES):
                     question = "请分析这张图片"
 
-        # 上下文
-        context = recent_context()
+        # 日志分析两步处理：文本先到没文件 → 存住等文件；文件后到没命令 → 查是否有待处理
+        cmd = match_command(question)
+        if cmd == "log_analysis" and not image_path:
+            # /日志分析 来了但没文件 → 存住，提示用户发文件
+            self._pending_log_analysis[sender] = {"question": question, "ts": time.time()}
+            print(f"[{now()}] 日志分析等待文件: sender={sender}")
+            wait_msg = "🤖【EA_bot】请发送日志压缩包（zip）或截图，我将为您分析。"
+            if group_id and group_id != "0":
+                await self.send_group_message(wait_msg, group_id)
+            else:
+                await self.send_group_message(wait_msg, sender)
+            return
+        if not cmd and image_path and sender in self._pending_log_analysis:
+            # 文件来了，且该用户有待处理的 /日志分析 → 合并
+            pending = self._pending_log_analysis.pop(sender)
+            if time.time() - pending["ts"] < 300:  # 5 分钟内有效
+                question = pending["question"]
+                print(f"[{now()}] 文件与待处理日志分析合并: sender={sender} q={question[:60]}")
+            else:
+                del self._pending_log_analysis[sender]
+
+        # 上下文（按 chat_key 隔离：群聊/私聊互不干扰）
+        context = recent_context(chat_key=chat_key)
 
         # 引用回复：把被引用的消息作为额外上下文注入（分隔开）
         quoted = parsed.get("quoted_content", "")
         if quoted:
             context = f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】\n\n{context}"
 
-        # 会话按聊天单位隔离：群聊一个会话，私聊按 sender 一个会话
-        chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
-
         # 意图路由
         loop = asyncio.get_event_loop()
+        intent = "qa"
         if ENABLE_ROUTER:
-            intent = match_command(question)
-            if intent is None:
-                async with self._answer_sem:
-                    intent = await loop.run_in_executor(None, classify_intent, question, context)
+            intent = match_command(question) or "qa"
+            if intent == "qa":
+                # 检查是否有活跃的日志分析会话（10 分钟内），有则延续
+                existing_log = self._log_analysis_sessions.get(chat_key)
+                if existing_log and time.time() - existing_log["ts"] < 600:
+                    intent = "log_analysis"
+                    print(f"[{now()}] 延续日志分析会话: {chat_key}")
+                else:
+                    async with self._answer_sem:
+                        intent = await loop.run_in_executor(None, classify_intent, question, context)
             handler_name = INTENT_HANDLERS.get(intent, "answer_question")
             handler = globals()[handler_name]
             print(f"[{now()}] 意图路由: {intent} → {handler_name}")
         else:
             handler = answer_question
+
+        # 日志分析：先发一条"请稍候"提示，因为分析耗时较长
+        if intent == "log_analysis":
+            wait_msg = "🤖【EA_bot】日志分析需要一些时间，敬请耐心等待…"
+            if group_id and group_id != "0":
+                await self.send_group_message(wait_msg, group_id)
+            else:
+                await self.send_group_message(wait_msg, sender)
 
         # 执行 handler（串行化，在线程池里跑阻塞的 subprocess）
         async with self._answer_sem:
@@ -818,17 +993,17 @@ class WSBot:
             write_kb(question, answer)
 
         # 记录问答
-        log_qa(sender, question, answer, from_kb)
+        log_qa(sender, question, answer, from_kb, chat_key)
 
         # 发回复：群消息回群，私聊回私聊（用 sender 工号）
-        reply = format_group_reply(question, answer)
+        reply = format_group_reply(question, answer, intent)
         if group_id and group_id != "0":
             receiver_id = group_id
         else:
             receiver_id = sender  # 私聊：用发送者工号
         await self.send_group_message(reply, receiver_id)
 
-        print(f"[{now()}] 处理完成: intent={intent if ENABLE_ROUTER else 'qa'} q={question[:40]} a={answer[:40]}")
+        print(f"[{now()}] 处理完成: intent={intent} q={question[:40]} a={answer[:40]}")
 
     async def _safe_handle(self, parsed: dict):
         """handle_message 的安全包装，捕获异常。"""
@@ -863,13 +1038,53 @@ class WSBot:
                 fut.set_result(msg.get("result") or msg)
             return
 
-        # WeLink 消息推送（用 create_task 避免阻塞 WS 消息循环，
-        # 否则 download_file 等待 response 时 WS 循环被卡住，response 进不来）
+        # WeLink 消息推送：按 sender 聚合 1 秒内的消息，避免文本+图片被拆成两次回答
         if msg.get("type") == "weLinkMessage":
             parsed = parse_ws_message(msg)
             if parsed:
-                asyncio.create_task(self._safe_handle(parsed))
+                self._buffer_message(parsed)
             return
+
+    def _buffer_message(self, parsed: dict):
+        """按 sender 攒消息，1 秒后统一处理。"""
+        sender = parsed["sender"]
+        buf = self._msg_buffers.setdefault(sender, [])
+        buf.append(parsed)
+        # 重置 debounce 定时器
+        old = self._msg_timers.pop(sender, None)
+        if old:
+            old.cancel()
+        loop = asyncio.get_event_loop()
+        self._msg_timers[sender] = loop.call_later(
+            self._batch_debounce,
+            lambda s=sender: asyncio.create_task(self._flush_batch(s))
+        )
+
+    async def _flush_batch(self, sender: str):
+        """1 秒到期，合并该 sender 的所有缓冲消息，一次性处理。"""
+        msgs = self._msg_buffers.pop(sender, [])
+        self._msg_timers.pop(sender, None)
+        if not msgs:
+            return
+        # 合并：文本消息拼成 question，图片消息取第一个
+        text_parts = []
+        image_parsed = None
+        last_parsed = msgs[-1]  # 用最后一条的元数据（groupId, msgId 等）
+        for m in msgs:
+            t = m["text"]
+            if "/:um_begin" in t:
+                image_parsed = m
+                caption = image_text_part(t)
+                if caption:
+                    text_parts.append(caption)
+            else:
+                text_parts.append(t)
+        # 构建合并后的 parsed
+        combined = dict(last_parsed)
+        combined["text"] = " ".join(p for p in text_parts if p)
+        if image_parsed:
+            combined["text"] = (combined["text"] + " " + image_parsed["text"]).strip()
+        asyncio.create_task(self._safe_handle(combined))
 
     async def connect(self):
         """连接 WS 并持续监听。断线 5 秒重连。"""

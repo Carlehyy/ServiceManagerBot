@@ -18,3 +18,9 @@ config/config.json
 
 # codegraph index cache
 .codegraph/
+
+# CodeAgentCLI (large binaries + local tool)
+CodeAgentCLI/
+
+# Local CodeAgent config
+.cac/

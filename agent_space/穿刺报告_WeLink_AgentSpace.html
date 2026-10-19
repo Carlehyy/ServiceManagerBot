@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WeLink × Agent Space 穿刺联调报告</title>
+<style>
+  :root {
+    --blue: #2563eb;
+    --blue-light: #eff6ff;
+    --green: #16a34a;
+    --green-light: #f0fdf4;
+    --orange: #ea580c;
+    --orange-light: #fff7ed;
+    --red: #dc2626;
+    --red-light: #fef2f2;
+    --gray: #6b7280;
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --border: #e2e8f0;
+    --text: #1e293b;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.8;
+    padding: 0;
+  }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(135deg, #1e3a5f 0%, #2563eb 100%);
+    color: white;
+    padding: 48px 0 40px;
+    text-align: center;
+  }
+  .hero h1 { font-size: 2rem; font-weight: 700; margin-bottom: 12px; }
+  .hero .subtitle {
+    font-size: 1rem; opacity: 0.9; max-width: 700px; margin: 0 auto;
+    line-height: 1.7; padding: 0 20px;
+  }
+  .hero .date { font-size: 0.85rem; opacity: 0.6; margin-top: 16px; }
+
+  /* Layout */
+  .container { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  .card {
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    padding: 28px 32px;
+    margin-bottom: 24px;
+  }
+  .card h2 {
+    font-size: 1.3rem; font-weight: 700; margin-bottom: 16px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .card h2 .icon { font-size: 1.4rem; }
+  .card h3 {
+    font-size: 1.05rem; font-weight: 600; margin: 20px 0 10px;
+    color: #334155;
+  }
+  .card p { margin-bottom: 10px; }
+  .card ul, .card ol { margin: 8px 0 12px 20px; }
+  .card li { margin-bottom: 6px; }
+  .card strong { color: #0f172a; }
+  .card code {
+    background: #f1f5f9; padding: 2px 6px; border-radius: 4px;
+    font-size: 0.85em; color: #be123c;
+  }
+  .card pre {
+    background: #1e293b; color: #e2e8f0; padding: 16px 20px;
+    border-radius: 8px; overflow-x: auto; margin: 12px 0;
+    font-size: 0.82rem; line-height: 1.6;
+  }
+
+  /* Tables */
+  table {
+    width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.9rem;
+  }
+  th {
+    background: #f1f5f9; text-align: left; padding: 10px 14px;
+    font-weight: 600; color: #334155; border-bottom: 2px solid var(--border);
+  }
+  td {
+    padding: 10px 14px; border-bottom: 1px solid var(--border); color: #475569;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  /* Badges */
+  .badge {
+    display: inline-block; padding: 2px 10px; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 600; white-space: nowrap;
+  }
+  .badge-ok { background: var(--green-light); color: var(--green); }
+  .badge-warn { background: var(--orange-light); color: var(--orange); }
+  .badge-no { background: var(--red-light); color: var(--red); }
+
+  /* Callout */
+  .callout {
+    border-left: 4px solid var(--blue);
+    background: var(--blue-light);
+    padding: 14px 20px; border-radius: 0 8px 8px 0; margin: 16px 0;
+  }
+  .callout-warn { border-color: var(--orange); background: var(--orange-light); }
+  .callout p { margin: 0; }
+
+  /* Flow diagram */
+  .flow {
+    display: flex; flex-direction: column; align-items: center; gap: 0; margin: 20px 0;
+  }
+  .flow-node {
+    width: 90%; max-width: 420px; border-radius: 10px; padding: 16px 20px;
+    text-align: center; position: relative;
+  }
+  .flow-node .step-num {
+    position: absolute; top: -10px; left: -10px; width: 28px; height: 28px;
+    border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 0.8rem; color: white;
+  }
+  .flow-node .title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; }
+  .flow-node .desc { font-size: 0.82rem; color: var(--gray); }
+  .flow-node-1 { background: #e0f2fe; border: 1px solid #7dd3fc; }
+  .flow-node-1 .step-num { background: #0284c7; }
+  .flow-node-2 { background: #ede9fe; border: 1px solid #c4b5fd; }
+  .flow-node-2 .step-num { background: #7c3aed; }
+  .flow-node-3 { background: #dcfce7; border: 1px solid #86efac; }
+  .flow-node-3 .step-num { background: #16a34a; }
+  .flow-arrow {
+    color: var(--gray); font-size: 1.5rem; padding: 4px 0;
+    display: flex; flex-direction: column; align-items: center; line-height: 1.2;
+  }
+  .flow-arrow .label { font-size: 0.72rem; color: var(--gray); }
+  .flow-split { display: flex; gap: 16px; width: 100%; justify-content: center; }
+  .flow-split .flow-node { width: 45%; max-width: 200px; font-size: 0.85rem; padding: 12px; }
+  .flow-split .flow-node .title { font-size: 0.9rem; }
+  .flow-split .flow-node .desc { font-size: 0.72rem; }
+
+  /* Summary box */
+  .summary-box {
+    background: linear-gradient(135deg, #1e3a5f 0%, #2563eb 100%);
+    color: white; border-radius: 12px; padding: 24px 28px; margin-bottom: 24px;
+  }
+  .summary-box h2 { color: white; margin-bottom: 10px; }
+  .summary-box p { opacity: 0.92; margin: 0; }
+
+  /* Highlight */
+  .highlight-final {
+    text-align: center; font-size: 1.15rem; font-weight: 700; color: var(--blue);
+    padding: 16px; background: var(--blue-light); border-radius: 10px; margin-top: 12px;
+  }
+
+  /* Local/Cloud split */
+  .split-container {
+    display: flex; gap: 12px; margin: 16px 0; align-items: stretch;
+  }
+  .split-box {
+    flex: 1; border-radius: 10px; padding: 16px; text-align: center;
+  }
+  .split-local { background: #fef3c7; border: 1px solid #fcd34d; }
+  .split-cloud { background: #dbeafe; border: 1px solid #93c5fd; }
+  .split-box .label { font-size: 0.78rem; font-weight: 600; text-transform: uppercase; margin-bottom: 8px; }
+  .split-local .label { color: #92400e; }
+  .split-cloud .label { color: #1e40af; }
+  .split-box .items { font-size: 0.85rem; color: #475569; line-height: 1.9; }
+  .split-arrow { display: flex; align-items: center; color: var(--blue); font-size: 1.5rem; font-weight: 700; }
+
+  @media (max-width: 640px) {
+    .hero h1 { font-size: 1.5rem; }
+    .card { padding: 20px 16px; }
+    .flow-split { flex-direction: column; }
+    .flow-split .flow-node { width: 90%; max-width: 420px; }
+    .split-container { flex-direction: column; }
+    .split-arrow { transform: rotate(90deg); justify-content: center; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Hero -->
+<div class="hero">
+  <h1>WeLink × Agent Space 穿刺联调报告</h1>
+  <p class="subtitle">
+    验证 WeLink 群聊消息实时转发到 Agent Space 云端 Agent 的技术可行性。<br>
+    在没有云端运行时、没有 WeLink 连接器的前提下，用"本地客户端 + Webhook 桥接"满足业务需求。
+  </p>
+  <p class="date">2026-10-14</p>
+</div>
+
+<div class="container">
+
+  <!-- 一句话总结 -->
+  <div class="summary-box">
+    <h2>📋 一句话总结</h2>
+    <p>路修通了一半，能送不能回。WeLink 消息可以实时送到 Agent Space，但 Agent 回复取不回来/推不回去。要修全程，需要 Agent Space 侧给<b>连接器</b>和<b>云端运行时</b>两个能力。</p>
+  </div>
+
+  <!-- 一、业务背景 -->
+  <div class="card">
+    <h2><span class="icon">🎯</span> 一、业务背景</h2>
+    <p>EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把用户在 WeLink 群里问的问题，送到 Agent Space 的云端 Agent 去处理，利用云端 Agent 更强的分析能力和编排能力，为后续的智能问答、工单分流等场景打底。</p>
+    <p>这次穿刺的目标很简单：<strong>验证"WeLink 消息 → Agent Space Agent"这条路走得通走不通。</strong></p>
+  </div>
+
+  <!-- 二、消息链路 -->
+  <div class="card">
+    <h2><span class="icon">📦</span> 二、消息链路（外行版）</h2>
+    <p>整条链路可以类比为"快递寄件"：</p>
+
+    <div class="flow">
+      <div class="flow-node flow-node-1">
+        <div class="step-num">1</div>
+        <div class="title">WeLinkBot（收件员）</div>
+        <div class="desc">WeLink 桌面端机器人，负责"听到"群消息<br>监听 WebSocket 端口，把消息推出来</div>
+      </div>
+      <div class="flow-arrow">
+        ↓
+        <span class="label">WebSocket 推送（含文本、图片、文件）</span>
+      </div>
+      <div class="flow-node flow-node-2">
+        <div class="step-num">2</div>
+        <div class="title">forward.py（分拣员）</div>
+        <div class="desc">转发脚本，解析消息、下载文件、打包<br>合并文本+文件，编码后组装成 JSON</div>
+      </div>
+      <div class="flow-arrow">
+        ↓
+        <span class="label">HTTP POST（带 AK/SK 认证）</span>
+      </div>
+      <div class="flow-node flow-node-3">
+        <div class="step-num">3</div>
+        <div class="title">Agent Space Webhook（处理中心）</div>
+        <div class="desc">云端 Agent 接收事件，分析内容，生成回复</div>
+      </div>
+    </div>
+
+    <h3>用大白话说</h3>
+    <ol>
+      <li>用户在 WeLink 群里 @机器人 问了个问题（可以带截图/文件）</li>
+      <li>本地的 WeLinkBot"听"到这条消息，推给转发脚本</li>
+      <li>转发脚本把消息内容（文本 + 文件）打包，通过 Webhook 发到 Agent Space</li>
+      <li>Agent Space 的 Agent 拿到内容，进行分析处理</li>
+    </ol>
+  </div>
+
+  <!-- 三、技术架构 -->
+  <div class="card">
+    <h2><span class="icon">⚙️</span> 三、技术架构</h2>
+
+    <h3>3.1 组件说明</h3>
+    <table>
+      <thead>
+        <tr><th>组件</th><th>位置</th><th>作用</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>WeLinkBot.exe</strong></td>
+          <td>本地 Windows 机器</td>
+          <td>WeLink 桌面端 Bot，登录后提供 WebSocket 接口（127.0.0.1:4080），实时推送群聊/私聊消息，支持文件下载</td>
+        </tr>
+        <tr>
+          <td><strong>forward.py</strong></td>
+          <td>本地 Windows 机器</td>
+          <td>转发桥接脚本，连接 WeLinkBot WS，解析消息，下载文件，组装 JSON，POST 到 Agent Space Webhook</td>
+        </tr>
+        <tr>
+          <td><strong>Agent Space 事件源</strong></td>
+          <td>华为云</td>
+          <td>接收外部事件的入口（Webhook 类型），配置 JSONPath 映射规则，将消息字段提取为 Agent 可用的变量</td>
+        </tr>
+        <tr>
+          <td><strong>Agent Space 事件任务</strong></td>
+          <td>华为云</td>
+          <td>绑定事件源与具体 Agent，配置提示词模板，决定 Agent 如何处理收到的消息</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>3.2 关键技术点</h3>
+
+    <p><strong>消息解析与合并（debounce）</strong></p>
+    <ul>
+      <li>WeLink 发文件时，文本和文件是分开两条消息推送的</li>
+      <li>forward.py 对同一发送者 1 秒内的消息做合并，避免一条问题被拆成两次转发</li>
+      <li>群消息要求 @机器人 才触发，私聊直接触发</li>
+    </ul>
+
+    <p><strong>文件处理</strong></p>
+    <ul>
+      <li>通过 WeLinkBot 的 <code>im_download_file</code> action 下载文件（复用桌面端登录态，无需额外认证）</li>
+      <li>文件 base64 编码后拼入 <code>question</code> 字段传输</li>
+      <li>无文件时 <code>fileUrl</code>/<code>fileName</code> 为空字符串</li>
+    </ul>
+
+    <p><strong>认证方式</strong></p>
+    <ul>
+      <li>Agent Space Webhook 走 APIG 网关认证：<code>X-HW-ID</code> + <code>X-HW-AppKey</code></li>
+      <li>这是标准的华为云 APIG AK/SK 认证，凭证可轮换、可回收</li>
+    </ul>
+
+    <h3>3.3 转发的数据结构</h3>
+    <p>forward.py 发给 Agent Space 的 JSON body：</p>
+    <pre>{
+  "sender": "工号",
+  "groupId": "群ID",
+  "groupName": "群名",
+  "question": "问题内容（文件消息时含 base64 编码的文件内容）",
+  "fileUrl": "文件URL（无文件时为空）",
+  "fileName": "文件名（无文件时为空）"
+}</pre>
+  </div>
+
+  <!-- 四、实现方案 -->
+  <div class="card">
+    <h2><span class="icon">💡</span> 四、实现方案：没有云端运行时怎么办？</h2>
+
+    <h3>4.1 面临的限制</h3>
+    <table>
+      <thead>
+        <tr><th>缺什么</th><th>影响</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>没有云端运行时</strong></td><td>无法在云上常驻一个进程去监听 WeLink 消息、轮询 Agent 回复、回调推送给用户</td></tr>
+        <tr><td><strong>没有 WeLink 连接器</strong></td><td>Agent Space 没有现成的 WeLink 事件接入组件，不能像接 Kafka 那样直接订阅</td></tr>
+        <tr><td><strong>WeLink 开放 API 不明确</strong></td><td>不确定 WeLink 是否提供消息接收的云端开放 API（搜索未确认）</td></tr>
+        <tr><td><strong>NAT + 防火墙</strong></td><td>云端无法直接连本地机器，回调链路不通</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.2 我们的解法：本地客户端 + Webhook 桥接</h3>
+    <p>核心思路：<strong>本地负责"听"，云端负责"想"。</strong></p>
+
+    <div class="split-container">
+      <div class="split-box split-local">
+        <div class="label">📍 本地（Windows 机器）</div>
+        <div class="items">
+          WeLinkBot.exe（保持登录）<br>
+          ↓ WS 4080<br>
+          forward.py（常驻运行）
+        </div>
+      </div>
+      <div class="split-arrow">→</div>
+      <div class="split-box split-cloud">
+        <div class="label">☁️ 云端（Agent Space）</div>
+        <div class="items">
+          事件源（Webhook）<br>
+          ↓<br>
+          事件任务 → Agent 分析
+        </div>
+      </div>
+    </div>
+
+    <ul>
+      <li><strong>本地</strong>：WeLinkBot.exe 保持 WeLink 登录，forward.py 常驻运行，负责收消息、打包、转发</li>
+      <li><strong>云端</strong>：Agent Space 通过 Webhook 接收事件，Agent 处理分析</li>
+      <li><strong>桥接</strong>：forward.py 是"胶水"，把本地的 WS 协议转成云端的 HTTP POST</li>
+    </ul>
+
+    <div class="callout callout-warn">
+      <p><strong>⚠️ 这个方案的代价</strong>：依赖一台 Windows 机器永远开机、WeLink 永远登录；无法纳入云运维体系，不是生产级方案。但作为穿刺验证，足够说明"路是通的"。</p>
+    </div>
+
+    <h3>4.3 已验证跑通的环节</h3>
+    <table>
+      <thead>
+        <tr><th>环节</th><th>状态</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>WeLinkBot 监听消息</td><td><span class="badge badge-ok">✅ 通过</span></td><td>WS 4080 正常推送群聊/私聊消息</td></tr>
+        <tr><td>消息解析与 @识别</td><td><span class="badge badge-ok">✅ 通过</span></td><td>群消息 @机器人 触发，私聊直接触发</td></tr>
+        <tr><td>文件下载与编码</td><td><span class="badge badge-ok">✅ 通过</span></td><td>通过 WS action 下载，base64 编码</td></tr>
+        <tr><td>debounce 合并</td><td><span class="badge badge-ok">✅ 通过</span></td><td>同一发送者 1 秒内文本+文件合并</td></tr>
+        <tr><td>POST 到 Agent Space</td><td><span class="badge badge-ok">✅ 通过</span></td><td>APIG 认证通过，返回 200 OK success:true</td></tr>
+        <tr><td>Agent Space 事件接收</td><td><span class="badge badge-ok">✅ 通过</span></td><td>Webhook 收到事件，事件入库</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.4 尚未完全跑通的环节</h3>
+    <table>
+      <thead>
+        <tr><th>环节</th><th>状态</th><th>问题</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Agent 回复获取</td>
+          <td><span class="badge badge-warn">⚠️ 待解决</span></td>
+          <td>Agent Space 查询接口只认浏览器 Session Cookie，无 AK/SK 方案，Cookie 会过期</td>
+        </tr>
+        <tr>
+          <td>回复推送给用户</td>
+          <td><span class="badge badge-no">❌ 未通</span></td>
+          <td>云端→本地回调不通（NAT+防火墙），轮询方案认证未解决</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout">
+      <p><strong>一句话</strong>：消息<strong>送得到</strong> Agent Space，但 Agent 处理后<strong>回复取不回来/推不回去</strong>。这是"半通"状态——上行通了，下行没通。</p>
+    </div>
+  </div>
+
+  <!-- 五、后续诉求 -->
+  <div class="card">
+    <h2><span class="icon">🚀</span> 五、后续诉求</h2>
+    <p>这次穿刺证明了路可行，但要变成产品，需要 Agent Space 侧补两个能力：</p>
+
+    <h3>5.1 希望 Agent Space 做 WeLink 连接器</h3>
+    <p><strong>现状</strong>：我们用 forward.py 手工"胶水"拼出了 WeLink → Agent Space 的链路。</p>
+    <p><strong>期望</strong>：Agent Space 内置 WeLink 连接器，像接 Kafka 事件源一样开箱即用。</p>
+    <p><strong>好处</strong>：</p>
+    <ul>
+      <li>不再依赖本地客户端 + 手工脚本，消息接收走云端标准通道</li>
+      <li>消息格式标准化，不需要手写解析逻辑</li>
+      <li>可运维、可监控、可审计</li>
+      <li>其他团队也能直接用，不用每个项目重复造桥</li>
+    </ul>
+
+    <h3>5.2 希望具备云端运行时能力</h3>
+    <p><strong>现状</strong>：没有云端运行时，无法在云上常驻进程做异步处理（轮询 Agent 回复、回调推送给用户）。</p>
+    <p><strong>期望</strong>：Agent Space 提供云端运行时（或类似 Cloud Function / 异步任务调度的能力），支持：</p>
+    <ul>
+      <li>Agent 处理完成后，主动通过 Webhook 把回复推回 WeLink</li>
+      <li>或提供 AK/SK 认证的回复查询接口，让外部系统轮询拉取</li>
+      <li>支持长耗时任务的异步编排</li>
+    </ul>
+    <p><strong>好处</strong>：</p>
+    <ul>
+      <li>整条链路全部在云端闭环，不再依赖本地机器</li>
+      <li>可纳入云运维体系，7×24 稳定运行</li>
+      <li>支持更复杂的编排场景（多 Agent 协作、人工审核节点等）</li>
+    </ul>
+  </div>
+
+  <!-- 六、结论 -->
+  <div class="card">
+    <h2><span class="icon">✅</span> 六、结论</h2>
+    <table>
+      <thead>
+        <tr><th>维度</th><th>结论</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>路走得通吗</strong></td><td><span class="badge badge-ok">✅ 走得通</span> WeLink 消息可以实时送到 Agent Space</td></tr>
+        <tr><td><strong>现在能上生产吗</strong></td><td><span class="badge badge-no">❌ 不能</span> 依赖本地机器常驻，下行链路未通，不具备可运维性</td></tr>
+        <tr><td><strong>穿刺目标达成吗</strong></td><td><span class="badge badge-ok">✅ 达成</span> 验证了"WeLink → Agent Space"消息链路的技术可行性</td></tr>
+        <tr><td><strong>下一步</strong></td><td>推动 Agent Space 补 WeLink 连接器 + 云端运行时，把手工桥接升级为产品化链路</td></tr>
+      </tbody>
+    </table>
+
+    <div class="highlight-final">
+      路修通了一半，能送不能回。要修全程，需要 Agent Space 侧给连接器和云端运行时两个能力。
+    </div>
+  </div>
+
+</div>
+
+</body>
+</html>

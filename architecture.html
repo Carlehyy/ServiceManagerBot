@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EA_bot 架构设计文档</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --card: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-dim: #8b949e;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --orange: #d29922;
+    --red: #f85149;
+    --purple: #bc8cff;
+    --cyan: #39d2c0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 40px 20px;
+  }
+  .container { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 2em; margin-bottom: 8px; }
+  h2 {
+    font-size: 1.5em; margin: 40px 0 16px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }
+  h3 { font-size: 1.2em; margin: 24px 0 12px; color: var(--accent); }
+  p { margin-bottom: 12px; color: var(--text-dim); }
+  .subtitle { color: var(--text-dim); margin-bottom: 32px; font-size: 0.95em; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    margin-bottom: 20px;
+  }
+  .tag {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 20px;
+    font-size: 0.8em;
+    font-weight: 600;
+    margin: 0 4px 4px 0;
+  }
+  .tag-blue { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .tag-green { background: rgba(63,185,80,0.15); color: var(--green); }
+  .tag-orange { background: rgba(210,153,34,0.15); color: var(--orange); }
+  .tag-purple { background: rgba(188,140,255,0.15); color: var(--purple); }
+  .tag-cyan { background: rgba(57,210,192,0.15); color: var(--cyan); }
+  .tag-red { background: rgba(248,81,73,0.15); color: var(--red); }
+
+  /* Architecture diagram */
+  .arch-diagram {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 30px;
+    margin: 20px 0;
+    overflow-x: auto;
+  }
+  .arch-diagram pre {
+    font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text);
+    white-space: pre;
+  }
+  .arch-diagram .hl-blue { color: var(--accent); }
+  .arch-diagram .hl-green { color: var(--green); }
+  .arch-diagram .hl-orange { color: var(--orange); }
+  .arch-diagram .hl-purple { color: var(--purple); }
+  .arch-diagram .hl-red { color: var(--red); }
+  .arch-diagram .hl-cyan { color: var(--cyan); }
+  .arch-diagram .hl-dim { color: var(--text-dim); }
+
+  /* Flow chart */
+  .flow-step {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 4px;
+  }
+  .flow-num {
+    flex-shrink: 0;
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--bg);
+    font-weight: 700;
+    font-size: 14px;
+    display: flex; align-items: center; justify-content: center;
+    margin-right: 16px; margin-top: 2px;
+  }
+  .flow-body { flex: 1; padding-bottom: 20px; border-left: 2px solid var(--border); padding-left: 16px; margin-left: -16px; }
+  .flow-step:last-child .flow-body { border-left: 2px solid transparent; }
+  .flow-title { font-weight: 600; margin-bottom: 4px; }
+  .flow-desc { font-size: 0.9em; color: var(--text-dim); }
+
+  /* Table */
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  th, td {
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.9em;
+  }
+  th { color: var(--accent); font-weight: 600; }
+  td { color: var(--text-dim); }
+  td code { color: var(--cyan); font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 0.85em; }
+
+  code { font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 0.9em; color: var(--cyan); }
+  .code-block {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin: 12px 0;
+    font-family: 'Cascadia Code', 'Consolas', monospace;
+    font-size: 13px;
+    color: var(--text);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 768px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .stat { text-align: center; padding: 16px; }
+  .stat-val { font-size: 2em; font-weight: 700; }
+  .stat-label { font-size: 0.85em; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>🤖 EA_bot 架构设计文档</h1>
+<p class="subtitle">WeLink 群聊自动答疑机器人 · 单进程 WS 架构 · 意图路由多能力 · 最后更新 2026-10-12</p>
+
+<!-- ════════════════ 概览 ════════════════ -->
+<h2>一、系统概览</h2>
+
+<div class="card">
+  <div class="grid-2">
+    <div class="stat">
+      <div class="stat-val" style="color:var(--accent)">1</div>
+      <div class="stat-label">单进程 (earobot.py)</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val" style="color:var(--green)">985</div>
+      <div class="stat-label">行代码</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val" style="color:var(--orange)">6</div>
+      <div class="stat-label">意图 Handler</div>
+    </div>
+    <div class="stat">
+      <div class="stat-val" style="color:var(--purple)">5</div>
+      <div class="stat-label">CodeAgent Skills</div>
+    </div>
+  </div>
+  <br>
+  <p>EA_bot 是一个运行在 Windows 上的 WeLink 群聊机器人。它通过本地 WebSocket 与 WeLinkBot.exe 通信，收发群聊/私聊消息，并利用 CodeAgentCLI 的无头模式（<code>-p</code>）调用 LLM 实现答疑、闲聊、CodeHub 操作、OneBox 文件操作、WIKI 查询等多种能力。消息进入后先经过<strong>意图路由</strong>（规则优先 + LLM 兜底分类），再分发到对应的 Handler 执行。</p>
+  <p>
+    <span class="tag tag-blue">WebSocket</span>
+    <span class="tag tag-green">asyncio</span>
+    <span class="tag tag-orange">CodeAgentCLI -p</span>
+    <span class="tag tag-purple">LLM 意图路由</span>
+    <span class="tag tag-cyan">aiohttp 回调</span>
+  </p>
+</div>
+
+<!-- ════════════════ 架构图 ════════════════ -->
+<h2>二、整体架构图</h2>
+
+<div class="arch-diagram">
+<pre>
+<span class="hl-dim">┌─────────────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-dim">│                         Windows 宿主机 (localhost)                        │</span>
+<span class="hl-dim">│                                                                         │</span>
+<span class="hl-dim">│  ┌──────────────────┐     WS 4080      ┌──────────────────────────────┐</span>
+<span class="hl-dim">│  │  WeLinkBot.exe   │◄────WebSocket────►│      earobot.py (单进程)       │</span>
+<span class="hl-dim">│  │  (WeLink 客户端  │  ws://127.0.0.1   │                              │</span>
+<span class="hl-dim">│  │   桥接层 3.0.4)  │     :4080        │  ┌────────────────────────┐  │</span>
+<span class="hl-dim">│  │                  │                  │  │    WSBot (asyncio)     │  │</span>
+<span class="hl-dim">│  │  · 收消息推送     │                  │  │  ┌─ 认证 (secret)       │  │</span>
+<span class="hl-dim">│  │  · 发消息 action  │                  │  │  ├─ 消息解析/去重/@检测  │  │</span>
+<span class="hl-dim">│  │  · 下载文件       │                  │  │  ├─ 意图路由 (规则+LLM)  │  │</span>
+<span class="hl-dim">│  │  · 消息回显       │                  │  │  ├─ Handler 分发执行    │  │</span>
+<span class="hl-dim">│  │                  │                  │  │  └─ 格式化回复发送      │  │</span>
+<span class="hl-dim">│  └──────────────────┘                  │  └────────────────────────┘  │</span>
+<span class="hl-dim">│                                        │                              │</span>
+<span class="hl-dim">│         ┌──────────────────────────────│──┐  ┌────────────────────┐  │</span>
+<span class="hl-dim">│         │   HTTP 回调服务 (aiohttp)     │  │  │ codeagentcli.exe   │  │</span>
+<span class="hl-dim">│         │   127.0.0.1:4081/send         │◄─┘  │ (无头模式 -p)      │  │</span>
+<span class="hl-dim">│         │   · codeagent curl 调用        │     │                    │  │</span>
+<span class="hl-dim">│         │   · 代发 WeLink 消息给第三方    │     │  · LLM 推理         │  │</span>
+<span class="hl-dim">│         └──────────────────────────────┘     │  · FAQ 知识库查询    │  │</span>
+<span class="hl-dim">│                                               │  · 源码分析          │  │</span>
+<span class="hl-dim">│                                               │  · Skill 自动调用    │  │</span>
+<span class="hl-dim">│                                               │  · curl 回调发消息   │  │</span>
+<span class="hl-dim">│                                               └────────────────────┘  │</span>
+<span class="hl-dim">│                                                                         │</span>
+<span class="hl-dim">│  ┌────────────┐  ┌──────────┐  ┌──────────┐  ┌───────────┐            │</span>
+<span class="hl-dim">│  │ FAQ.md     │  │ duty.json│  │state.json│  │ records/  │            │</span>
+<span class="hl-dim">│  │ 知识库     │  │ 值班表   │  │ 会话状态  │  │ 聊天记录   │            │</span>
+<span class="hl-dim">│  └────────────┘  └──────────┘  └──────────┘  └───────────┘            │</span>
+<span class="hl-dim">│                                                                         │</span>
+<span class="hl-dim">│  ┌─────────────────────────────────────────────────────────┐           │</span>
+<span class="hl-dim">│  │  .cac/skills/ (CodeAgent 自动发现的 Skills)                │           │</span>
+<span class="hl-dim">│  │  · group-answer  · chitchat  · codehub-skill            │           │</span>
+<span class="hl-dim">│  │  · onebox-cli    · wiki-cli                              │           │</span>
+<span class="hl-dim">│  └─────────────────────────────────────────────────────────┘           │</span>
+<span class="hl-dim">└─────────────────────────────────────────────────────────────────────────┘</span>
+
+<span class="hl-dim">                    ┌─────────────────────┐</span>
+<span class="hl-blue">WeLink 云端</span> ◄────► │  WeLink 服务器 (华为)  │
+<span class="hl-dim">                    └─────────────────────┘</span>
+</pre>
+</div>
+
+<div class="card">
+  <h3>核心组件说明</h3>
+  <table>
+    <tr><th>组件</th><th>角色</th><th>技术</th></tr>
+    <tr><td><code>WeLinkBot.exe</code></td><td>WeLink 客户端桥接层，提供本地 WS 服务</td><td>Electron 应用, WS Server :4080</td></tr>
+    <tr><td><code>earobot.py</code></td><td>唯一业务进程，收消息→路由→处理→发消息</td><td>Python 3.12, asyncio, websockets</td></tr>
+    <tr><td><code>codeagentcli.exe -p</code></td><td>LLM 无头调用，执行答疑/skill 操作</td><td>Node.js, subprocess 阻塞调用</td></tr>
+    <tr><td><code>aiohttp :4081</code></td><td>HTTP 回调服务，供 codeagent curl 代发消息</td><td>aiohttp web.Application</td></tr>
+    <tr><td><code>FAQ.md</code></td><td>知识库，LLM 优先查询，新问答自动追加</td><td>Markdown 文件</td></tr>
+    <tr><td><code>duty.json</code></td><td>值班表，按日期匹配当天 oncall 人员</td><td>JSON 文件</td></tr>
+    <tr><td><code>state.json</code></td><td>会话状态持久化（session ID 映射）</td><td>JSON 文件, 原子写入</td></tr>
+    <tr><td><code>records/</code></td><td>聊天记录和问答日志</td><td>JSONL 文件</td></tr>
+  </table>
+</div>
+
+<!-- ════════════════ 消息处理流程 ════════════════ -->
+<h2>三、消息处理流程图</h2>
+
+<div class="arch-diagram">
+<pre>
+<span class="hl-dim">WeLink 群聊/私聊消息</span>
+       <span class="hl-dim">│</span>
+       <span class="hl-dim">▼</span>
+<span class="hl-blue">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-blue">│ 1. WS 接收 (_on_raw_message)                                      │</span>
+<span class="hl-blue">│    JSON 解析 → 类型判断: auth / response / weLinkMessage           │</span>
+<span class="hl-blue">└──────────────────────┬───────────────────────────────────────────┘</span>
+                       <span class="hl-dim">│ weLinkMessage</span>
+                       <span class="hl-dim">▼</span>
+<span class="hl-green">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-green">│ 2. 消息解析 (parse_ws_message)                                    │</span>
+<span class="hl-green">│    提取文本: showText → solidContent → content XML CDATA           │</span>
+<span class="hl-green">│    特殊处理:                                                     │</span>
+<span class="hl-green">│    · 图片消息 /:um_begin{url|...}/:um_end → 提取文字+图片URL       │</span>
+<span class="hl-green">│    · 引用回复 cardType:65 → 提取 replyMsg.content(真问题)          │</span>
+<span class="hl-green">│      + preMsg.content(被引用消息→quoted_content)                  │</span>
+<span class="hl-green">│    清理账号: sip:xxx@hw2014 → xxx                                │</span>
+<span class="hl-green">└──────────────────────┬───────────────────────────────────────────┘</span>
+                       <span class="hl-dim">│ {sender, groupId, text, msgId, quoted_content}</span>
+                       <span class="hl-dim">▼</span>
+<span class="hl-orange">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-orange">│ 3. 安全过滤 (handle_message 前置)                                  │</span>
+<span class="hl-orange">│    · 跳过 bot 自己的消息 (防自激)                                  │</span>
+<span class="hl-orange">│    · 跳过 🤖【EA_bot】 开头的消息                                  │</span>
+<span class="hl-orange">│    · 群消息需 @bot，私聊不需要                                     │</span>
+<span class="hl-orange">│    · 5 秒内同 sender+text 去重                                     │</span>
+<span class="hl-orange">│    · 记录到 records/chat.jsonl                                     │</span>
+<span class="hl-orange">└──────────────────────┬───────────────────────────────────────────┘</span>
+                       <span class="hl-dim">│</span>
+                       <span class="hl-dim">▼</span>
+<span class="hl-purple">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-purple">│ 4. 意图路由 (match_command → classify_intent)                     │</span>
+<span class="hl-purple">│                                                                  │</span>
+<span class="hl-purple">│    ① 规则优先 (match_command):                                    │</span>
+<span class="hl-purple">│       /help|帮助菜单     → help                                   │</span>
+<span class="hl-purple">│       /codehub           → codehub                                │</span>
+<span class="hl-purple">│       /onebox            → onebox                                 │</span>
+<span class="hl-purple">│       /wiki              → wiki                                   │</span>
+<span class="hl-purple">│                                                                  │</span>
+<span class="hl-purple">│    ② LLM 兜底分类 (classify_intent):                              │</span>
+<span class="hl-purple">│       codeagent -p "你是意图分类器..." → 输出标签                  │</span>
+<span class="hl-purple">│       qa | chitchat | codehub | onebox | wiki | help             │</span>
+<span class="hl-purple">│       超时/失败 → 默认 qa                                         │</span>
+<span class="hl-purple">└──────────────────────┬───────────────────────────────────────────┘</span>
+                       <span class="hl-dim">│ intent 标签</span>
+                       <span class="hl-dim">▼</span>
+<span class="hl-cyan">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-cyan">│ 5. Handler 分发 (INTENT_HANDLERS 映射)                             │</span>
+<span class="hl-cyan">│                                                                  │</span>
+<span class="hl-cyan">│  ┌─────────┐ ┌───────────┐ ┌─────────┐ ┌────────┐ ┌──────────┐ │</span>
+<span class="hl-cyan">│  │  help   │ │ chitchat  │ │   qa    │ │codehub │ │ onebox   │ │</span>
+<span class="hl-cyan">│  │(纯文本) │ │(codeagent │ │(codeagent│ │(skill  │ │(skill    │ │</span>
+<span class="hl-cyan">│  │         │ │ +chitchat │ │ +group- │ │ handler│ │ handler) │ │</span>
+<span class="hl-cyan">│  │         │ │  skill)  │ │ answer) │ │)       │ │          │ │</span>
+<span class="hl-cyan">│  └─────────┘ └───────────┘ └─────────┘ └────────┘ └──────────┘ │</span>
+<span class="hl-cyan">│  ┌──────────┐                                                    │</span>
+<span class="hl-cyan">│  │  wiki    │     每个 handler 都注入:                             │</span>
+<span class="hl-cyan">│  │(skill    │     · curl 回调指令 (发 WeLink 消息给第三方)          │</span>
+<span class="hl-cyan">│  │ handler) │     · skill 可用性提示 (codehub/onebox/wiki)        │</span>
+<span class="hl-cyan">│  └──────────┘     · ⚠️ 回调仅用于通知第三方，不回复提问者          │</span>
+<span class="hl-cyan">└──────────────────────┬───────────────────────────────────────────┘</span>
+                       <span class="hl-dim">│ HandlerResult(answer, from_kb, write_kb)</span>
+                       <span class="hl-dim">▼</span>
+<span class="hl-red">┌──────────────────────────────────────────────────────────────────┐</span>
+<span class="hl-red">│ 6. 后处理 + 回复发送                                               │</span>
+<span class="hl-red">│    · 非知识库命中 + 非"抱歉" → 自动追加到 FAQ.md                   │</span>
+<span class="hl-red">│    · 记录到 records/questions.jsonl                               │</span>
+<span class="hl-red">│    · 格式化: 🤖【EA_bot】📌问题 ✅回答 💬oncall提示                 │</span>
+<span class="hl-red">│    · 群消息→回群 (groupId), 私聊→回私聊 (sender工号)              │</span>
+<span class="hl-red">│    · WS action: im_send_text_message_to_single                   │</span>
+<span class="hl-red">└──────────────────────────────────────────────────────────────────┘</span>
+</pre>
+</div>
+
+<!-- ════════════════ 意图路由 ════════════════ -->
+<h2>四、意图路由设计</h2>
+
+<div class="card">
+  <h3>两级路由：规则优先 → LLM 兜底</h3>
+  <p>消息进入后先走<strong>正则规则匹配</strong>（快速、零延迟），命中则直接路由；未命中再走 <strong>LLM 轻量分类</strong>（调 <code>codeagent -p</code>，60s 超时），由 LLM 输出一个标签。LLM 超时或解析失败时默认回退到 <code>qa</code>。</p>
+
+  <table>
+    <tr><th>标签</th><th>规则触发</th><th>LLM 分类标准</th><th>Handler</th><th>Skill</th></tr>
+    <tr><td><code>help</code></td><td><code>/help</code> 或 <code>帮助菜单</code></td><td>问能做什么/帮助菜单</td><td><code>handle_help</code></td><td>—</td></tr>
+    <tr><td><code>codehub</code></td><td><code>/codehub</code></td><td>提到 MR/合并请求/CR/pipeline/流水线</td><td><code>handle_codehub</code></td><td>codehub-skill</td></tr>
+    <tr><td><code>onebox</code></td><td><code>/onebox</code></td><td>提到 OneBox/云盘/云空间/文件</td><td><code>handle_onebox</code></td><td>onebox-cli</td></tr>
+    <tr><td><code>wiki</code></td><td><code>/wiki</code></td><td>提到 wiki/WIKI/文档/知识库文档</td><td><code>handle_wiki</code></td><td>wiki-cli</td></tr>
+    <tr><td><code>chitchat</code></td><td>—</td><td>问候、感谢、闲聊、情绪表达</td><td><code>handle_chitchat</code></td><td>chitchat</td></tr>
+    <tr><td><code>qa</code></td><td>—</td><td>其它技术问题（默认兜底）</td><td><code>answer_question</code></td><td>group-answer</td></tr>
+  </table>
+
+  <h3>路由器 Prompt</h3>
+  <div class="code-block">你是意图分类器。把下面这条群聊消息分类到唯一一个标签：
+qa | chitchat | codehub | onebox | wiki | help
+分类标准：
+- chitchat: 问候、感谢、闲聊、情绪表达、无实质技术问题
+- codehub: 提到 MR/合并请求/CR/pipeline/流水线/codehub
+- onebox: 提到 OneBox/云盘/云空间/上传下载文件
+- wiki: 提到 wiki/WIKI/文档/知识库文档
+- help: 问你能做什么/帮助菜单
+- qa: 其它技术问题（默认）
+只输出一个标签，不要任何解释。
+
+消息：{question}
+最近上下文：{context}
+标签：</div>
+</div>
+
+<!-- ════════════════ 会话隔离 ════════════════ -->
+<h2>五、会话隔离机制</h2>
+
+<div class="card">
+  <p>CodeAgentCLI 的 session 与 <code>cwd</code> 绑定，存储在 <code>~/.cac/projects/&lt;cwd-hash&gt;/&lt;uuid&gt;.jsonl</code>。EA_bot 按<strong>聊天维度</strong>隔离会话：</p>
+
+  <div class="arch-diagram">
+  <pre>
+  <span class="hl-dim">群聊 (groupId 非空)</span>                <span class="hl-dim">私聊 (groupId 为空/"0")</span>
+       <span class="hl-dim">│</span>                                    <span class="hl-dim">│</span>
+       <span class="hl-dim">▼</span>                                    <span class="hl-dim">▼</span>
+  <span class="hl-blue">chat_key = "g:{groupId}"</span>          <span class="hl-blue">chat_key = "p:{sender}"</span>
+       <span class="hl-dim">│</span>                                    <span class="hl-dim">│</span>
+       <span class="hl-dim">└──────────────┬─────────────────────────┘</span>
+                      <span class="hl-dim">▼</span>
+            <span class="hl-green">ensure_session(chat_key)</span>
+                      <span class="hl-dim">│</span>
+            <span class="hl-dim">┌──────┴──────┐</span>
+            <span class="hl-dim">▼</span>             <span class="hl-dim">▼</span>
+      <span class="hl-orange">已有 session</span>    <span class="hl-orange">首次创建</span>
+      <span class="hl-dim">↓</span>             <span class="hl-dim">↓</span>
+   <span class="hl-dim">--sessions {id}</span>   <span class="hl-dim">不传 --sessions</span>
+                      <span class="hl-dim">↓</span>
+               <span class="hl-dim">调用后从磁盘扫描</span>
+               <span class="hl-dim">最新 .jsonl → 存入</span>
+               <span class="hl-dim">state.json</span>
+  </pre>
+  </div>
+
+  <p>同一群聊共享一个 codeagent 会话（上下文连续），不同群/私聊各自独立。状态持久化在 <code>state.json</code>，重启后自动恢复。</p>
+</div>
+
+<!-- ════════════════ HTTP 回调 ════════════════ -->
+<h2>六、HTTP 回调服务（代发消息）</h2>
+
+<div class="card">
+  <p>为了让 codeagent 在执行多步操作时能< strong>给第三方同事发 WeLink 消息</strong>（如"查 MR → 发现需检视 → 通知某人"），bot 内嵌了一个 aiohttp HTTP 服务：</p>
+
+  <div class="arch-diagram">
+  <pre>
+  <span class="hl-dim">codeagent (LLM 执行中)</span>
+       <span class="hl-dim">│</span>
+       <span class="hl-dim">│  curl -X POST http://127.0.0.1:4081/send</span>
+       <span class="hl-dim">│  -H "Content-Type: application/json"</span>
+       <span class="hl-dim">│  -d '{"account":"l00951924","text":"请帮忙检视 MR !8208"}'</span>
+       <span class="hl-dim">▼</span>
+  <span class="hl-blue">┌─────────────────────────────────────────┐</span>
+  <span class="hl-blue">│  handle_callback_send (aiohttp :4081)    │</span>
+  <span class="hl-blue">│                                         │</span>
+  <span class="hl-blue">│  1. 读取 raw body, 兼容 UTF-8/GBK 解码    │</span>
+  <span class="hl-blue">│  2. 提取 account + text                 │</span>
+  <span class="hl-blue">│  3. 调 bot.send_group_message(text, acct)│</span>
+  <span class="hl-blue">│     → WS action im_send_text_message_   │</span>
+  <span class="hl-blue">│       to_single {account, text}          │</span>
+  <span class="hl-blue">│  4. 返回 {"ok": true}                    │</span>
+  <span class="hl-blue">└─────────────────────────────────────────┘</span>
+       <span class="hl-dim">│</span>
+       <span class="hl-dim">▼</span>
+  <span class="hl-green">WeLinkBot → WeLink 服务器 → 目标用户收到私聊</span>
+  </pre>
+  </div>
+
+  <h3>⚠️ 注意事项</h3>
+  <table>
+    <tr><th>问题</th><th>说明</th></tr>
+    <tr><td>账号格式</td><td><code>account</code> 必须是完整 WeLink 账号（<strong>姓名拼音首字母+工号</strong>，如 <code>l00951924</code>），不能传纯工号，否则消息退回 bot 自己</td></tr>
+    <tr><td>用途限制</td><td>回调<strong>仅用于给第三方同事发通知</strong>，不用于回复提问者（避免重复发消息）</td></tr>
+    <tr><td>编码兼容</td><td>Windows curl 可能发 GBK 编码，回调先尝试 UTF-8 解码，失败回退 GBK</td></tr>
+    <tr><td>权限</td><td>bot 账号 <code>p_codeagenteabot</code> 需与目标用户有会话关系才能发私聊</td></tr>
+  </table>
+</div>
+
+<!-- ════════════════ Skill 体系 ════════════════ -->
+<h2>七、CodeAgent Skill 体系</h2>
+
+<div class="card">
+  <p>EA_bot 不手动注入 skill 内容，而是在 prompt 中<strong>引用 skill 名称</strong>，让 codeagent 自动发现并加载。Skill 安装在 <code>.cac/skills/</code> 目录下，codeagent 启动时自动扫描。</p>
+
+  <table>
+    <tr><th>Skill</th><th>用途</th><th>触发 Handler</th><th>安装位置</th></tr>
+    <tr><td><code>group-answer</code></td><td>群聊答疑规范：FAQ 优先 → 源码分析 → 精炼回答</td><td><code>answer_question</code> (qa)</td><td><code>.cac/skills/group-answer/</code></td></tr>
+    <tr><td><code>chitchat</code></td><td>闲聊回应规范：1-2 句自然口语，不查 FAQ/不分析源码</td><td><code>handle_chitchat</code></td><td><code>.cac/skills/chitchat/</code></td></tr>
+    <tr><td><code>codehub-skill</code></td><td>CodeHub MR/CR/流水线查询操作</td><td><code>handle_codehub</code></td><td>agentcenter 安装（全局）</td></tr>
+    <tr><td><code>onebox-cli</code></td><td>OneBox 云空间文件操作</td><td><code>handle_onebox</code></td><td>agentcenter 安装（全局）</td></tr>
+    <tr><td><code>wiki-cli</code></td><td>WIKI 文档读取/搜索</td><td><code>handle_wiki</code></td><td>agentcenter 安装（全局）</td></tr>
+  </table>
+
+  <h3>Skill 调用流程</h3>
+  <div class="code-block">Handler 构造 prompt → "请使用 {skill_name} skill ..."
+    ↓
+codeagent -p 接收 prompt → 自动扫描 .cac/skills/ → 匹配 SKILL.md
+    ↓
+加载 skill 指令 → LLM 按 skill 规范执行（查 FAQ / 调 CLI / curl 回调等）
+    ↓
+stdout 输出回答 → extract_final_reply() 提取 → bot 格式化发送</div>
+</div>
+
+<!-- ════════════════ 消息格式处理 ════════════════ -->
+<h2>八、消息格式处理</h2>
+
+<div class="card">
+  <h3>支持的入站消息类型</h3>
+  <table>
+    <tr><th>类型</th><th>特征</th><th>处理方式</th></tr>
+    <tr><td>普通文本</td><td><code>chatContentType: 0</code></td><td>从 content XML CDATA 提取文本</td></tr>
+    <tr><td>图片消息</td><td><code>/:um_begin{url|Img|...}/:um_end</code></td><td>提取图片 URL + 文字部分 → WS action 下载到本地 → 传路径给 LLM</td></tr>
+    <tr><td>引用回复</td><td><code>cardType: 65</code>，JSON 卡片</td><td>解析 <code>replyMsg.content</code> 作为问题，<code>preMsg.content</code> 作为引用上下文</td></tr>
+    <tr><td>文件消息</td><td><code>chatContentType: 0</code>，路径文本</td><td>当普通文本处理（路径不可访问时提示用户）</td></tr>
+  </table>
+
+  <h3>引用回复卡片解析</h3>
+  <div class="code-block">入站: {"cardContext":{"preMsg":{"content":"被引用的原消息"},
+                       "replyMsg":{"content":"用户真正输入的回复"}},
+       "cardType":65}
+  ↓
+parse_ws_message:
+  · 提取 replyMsg.content → 作为 text (问题文本)
+  · 提取 preMsg.content  → 作为 quoted_content (引用上下文)
+  · 解码 HTML 实体: &#x27; → '  &#x2f; → /  &quot; → "
+  ↓
+handle_message:
+  · question = replyMsg.content (显示在 📌 问题)
+  · context 前置注入: 【用户引用的消息】{preMsg}【结束】
+  · LLM 能看到用户引用了什么，但展示层只显示用户实际说的话</div>
+
+  <h3>出站消息格式</h3>
+  <div class="code-block">🤖【EA_bot】我先来试试回答：
+
+📌 问题：{用户问题（去掉@bot前缀）}
+
+✅ 回答：{LLM 生成的回答}
+
+💬 若您对回答不满意，请将问题登记在群空间表格中，稍后会有 oncall 同学【{当天值班人}】跟进，感谢理解！</div>
+</div>
+
+<!-- ════════════════ 文件结构 ════════════════ -->
+<h2>九、项目文件结构</h2>
+
+<div class="arch-diagram">
+<pre>
+<span class="hl-blue">cacEARobot/</span>
+├── <span class="hl-green">earobot.py</span>                  <span class="hl-dim"># 核心程序（985行）：WS 客户端 + 意图路由 + Handler + 回调服务</span>
+├── <span class="hl-green">config.json</span>                 <span class="hl-dim"># 配置：群 ID、WS 地址、codeagent 路径、超时、端口等</span>
+├── <span class="hl-green">FAQ.md</span>                      <span class="hl-dim"># 知识库（LLM 优先查询，新问答自动追加）</span>
+├── <span class="hl-green">duty.json</span>                   <span class="hl-dim"># 值班表（按周配置，自动匹配当天 oncall）</span>
+├── <span class="hl-green">state.json</span>                  <span class="hl-dim"># 会话状态持久化（chat_key → session UUID）</span>
+├── <span class="hl-orange">WeLinkBot_3.0.4.0-Beta.exe</span>  <span class="hl-dim"># WeLink 客户端桥接层</span>
+├── <span class="hl-orange">duty_reminder.py</span>            <span class="hl-dim"># 值班提醒脚本（schtasks 定时任务）</span>
+│
+├── <span class="hl-purple">.cac/skills/</span>                 <span class="hl-dim"># CodeAgent 本地 Skills</span>
+│   ├── <span class="hl-cyan">group-answer/SKILL.md</span>     <span class="hl-dim"># 群聊答疑规范</span>
+│   └── <span class="hl-cyan">chitchat/SKILL.md</span>         <span class="hl-dim"># 闲聊回应规范</span>
+│
+├── <span class="hl-dim">records/</span>                     <span class="hl-dim"># 聊天记录</span>
+│   ├── <span class="hl-dim">chat.jsonl</span>                 <span class="hl-dim"># 所有收到的消息（含 sender、content、msgId）</span>
+│   └── <span class="hl-dim">questions.jsonl</span>            <span class="hl-dim"># 问答记录（含 question、answer、from_kb）</span>
+│
+├── <span class="hl-dim">config/config.json</span>            <span class="hl-dim"># WeLinkBot 自身配置</span>
+├── <span class="hl-dim">images/</span>                       <span class="hl-dim"># 下载的图片缓存</span>
+├── <span class="hl-dim">temp/</span>                         <span class="hl-dim"># 下载的文件缓存</span>
+├── <span class="hl-dim">log/</span>                          <span class="hl-dim"># WeLinkBot 日志</span>
+│
+├── <span class="hl-dim">codeagent/codeagent/</span>          <span class="hl-dim"># CodeAgentCLI 源码（LLM 分析对象）</span>
+├── <span class="hl-dim">agent_space/</span>                  <span class="hl-dim"># Agent Space 相关脚本</span>
+├── <span class="hl-dim">deploy-guide.html</span>             <span class="hl-dim"># 部署指南</span>
+└── <span class="hl-dim">architecture.html</span>            <span class="hl-dim"># 本文档</span>
+</pre>
+</div>
+
+<!-- ════════════════ 关键设计决策 ════════════════ -->
+<h2>十、关键设计决策与演进</h2>
+
+<div class="card">
+  <table>
+    <tr><th>决策</th><th>原因</th><th>替代方案（已废弃）</th></tr>
+    <tr><td>单进程 WS 架构</td><td>简化部署，无跨机通信，一条 WS 双向收发</td><td>A/B 端分离（bot.py 轮询 + qa_server.py HTTP）</td></tr>
+    <tr><td>codeagent <code>-p</code> 阻塞调用</td><td>无头模式，subprocess 调用，无需常驻 agent</td><td>常驻 agent 进程（资源占用高）</td></tr>
+    <tr><td>规则优先 + LLM 兜底路由</td><td>命令前缀零延迟命中，自然语言走 LLM 分类</td><td>纯 LLM 路由（60s 超时风险）</td></tr>
+    <tr><td>Skill 自动发现</td><td>prompt 引用 skill 名即可，codeagent 自动加载</td><td>手动读 SKILL.md 注入 prompt</td></tr>
+    <tr><td>HTTP 回调代发消息</td><td>codeagent 是隔离进程，需独立通道发 WeLink 消息</td><td>codeagent 直接调 WS（无访问权限）</td></tr>
+    <tr><td>按聊天维度隔离会话</td><td>群聊共享上下文，不同群/私聊互不干扰</td><td>全局单一 session（上下文混乱）</td></tr>
+    <tr><td>引用回复卡片解析</td><td>WeLink 引用消息发的是 JSON 卡片不是纯文本</td><td>直接当文本处理（产生 JSON 乱码）</td></tr>
+    <tr><td>去掉白名单</td><td>用户要求不限白名单，所有人可用</td><td>MSG_WHITELIST 工号白名单</td></tr>
+  </table>
+</div>
+
+<!-- ════════════════ 已知问题 ════════════════ -->
+<h2>十一、已知问题与待办</h2>
+
+<div class="card">
+  <table>
+    <tr><th>问题</th><th>状态</th><th>说明</th></tr>
+    <tr><td>路由器 60s 超时回退 qa</td><td><span class="tag tag-orange">已知</span></td><td>codeagent -p 首次启动慢，超时后默认回退 qa（设计如此）</td></tr>
+    <tr><td>姓名→工号无自动查找</td><td><span class="tag tag-orange">待办</span></td><td>用户说"给梁田发消息"时，LLM 需知道梁田的 WeLink 账号 <code>l00951924</code>，目前靠 prompt 示例提示</td></tr>
+    <tr><td>codeagent 输出偶发含中间过程</td><td><span class="tag tag-orange">已知</span></td><td><code>extract_final_reply</code> 偶尔无法分离中间过程和最终回答</td></tr>
+    <tr><td>chitchat skill 偶发未找到</td><td><span class="tag tag-orange">已知</span></td><td>codeagent skill 发现机制偶发失效，LLM 回答"没找到 chitchat skill"</td></tr>
+    <tr><td>README.md 未更新</td><td><span class="tag tag-red">待办</span></td><td>README 还是旧架构描述，需同步更新</td></tr>
+  </table>
+</div>
+
+<!-- ════════════════ 配置项 ════════════════ -->
+<h2>十二、配置项速查（config.json）</h2>
+
+<div class="card">
+  <table>
+    <tr><th>字段</th><th>默认值</th><th>说明</th></tr>
+    <tr><td><code>group_id</code></td><td><code>1004912721650671813</code></td><td>主群 ID</td></tr>
+    <tr><td><code>self_sender</code></td><td><code>p_codeagenteabot</code></td><td>bot 自身账号（防自激）</td></tr>
+    <tr><td><code>source_repo</code></td><td>codeagent 源码路径</td><td>LLM 源码分析目标</td></tr>
+    <tr><td><code>codeagent</code></td><td>codeagentcli.exe 路径</td><td>LLM 调用二进制</td></tr>
+    <tr><td><code>codeagent_cwd</code></td><td>CodeAgentCLI 安装目录</td><td>session 查找绑定的 cwd</td></tr>
+    <tr><td><code>ws_url</code></td><td><code>ws://127.0.0.1:4080</code></td><td>WeLinkBot WS 地址</td></tr>
+    <tr><td><code>ws_secret</code></td><td><code>""</code></td><td>WS 认证密钥</td></tr>
+    <tr><td><code>answer_timeout_sec</code></td><td><code>300</code></td><td>codeagent -p 调用超时（秒）</td></tr>
+    <tr><td><code>router_timeout_sec</code></td><td><code>60</code></td><td>路由器 LLM 分类超时（秒）</td></tr>
+    <tr><td><code>enable_intent_router</code></td><td><code>true</code></td><td>是否启用意图路由（false 则全部走 qa）</td></tr>
+    <tr><td><code>callback_port</code></td><td><code>4081</code></td><td>HTTP 回调服务端口</td></tr>
+    <tr><td><code>context_window</code></td><td><code>8</code></td><td>上下文窗口（最近 N 条消息）</td></tr>
+    <tr><td><code>max_reply_len</code></td><td><code>200</code></td><td>回复最大长度（超长截断）</td></tr>
+  </table>
+</div>
+
+<p style="text-align:center; color:var(--text-dim); margin-top:40px; font-size:0.85em;">
+  EA_bot 架构文档 · generated 2026-10-12 · feature/intent-routing branch
+</p>
+
+</div>
+</body>
+</html>
