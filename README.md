@@ -34,6 +34,10 @@ cacEARobot/
 ├── duty_reminder.py                # 值班提醒脚本（可选）
 ├── architecture.html               # 架构文档（浏览器打开，含架构图/流程图/路由设计）
 ├── deploy-guide.html               # 完整部署指南
+├── docs/
+│   └── feedback-sheet-access.md    # EA版本问题反馈表（OneBox在线表格）读写指南
+├── scripts/
+│   └── read_feedback_sheet.ps1     # 读取反馈表内容为 CSV（Edge CDP + WPS API，实测可跑）
 ├── state.json                      # 运行状态（自动生成）
 ├── records/                        # 聊天/问答记录（自动生成）
 ├── images/                         # 下载的图片（自动生成）
