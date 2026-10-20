@@ -13,7 +13,9 @@
 | 内部文件 ID | `22216554_1`（weboffice 会话 URL 中可见） |
 | 权限 | 需要 W3 SSO 登录态；分享链接打开后 302 跳 IDaaS 登录 |
 
-## 表结构（sheet：`24版本之后-问题收集`，另有 `23版本之前-问题收集`）
+## 表结构（两个 sheet）
+
+### sheet 1：`24版本之后-问题收集`（12 列）
 
 ```
 列 A 模块 | B 分类 | C 问题描述 | D 问题截图 | E 版本 | F 提交时间
@@ -22,6 +24,15 @@
 ```
 
 - 数据行：约 17~58 行为有效反馈，第 12 列（L）当前全部为空
+
+### sheet 2：`23版本之前-问题收集`（15 列，2026-07 以来的历史反馈）
+
+```
+列 A 序号 | B 模块 | C 分类 | D 问题描述 | E 问题截图 | F 版本 | G 提交时间
+列 H 提交人 | I 责任人 | J 进展 | K 状态 | L 过程进展 | M~O 空
+```
+
+- 127 行有效数据，状态多为 `close`；注意与 sheet 1 **列偏移 +1**（A 列是序号）
 - 后续新增行会追加在数据区之后，写前务必重新读 UsedRange
 
 ## 访问方法：Edge CDP + WPS OpenApi（已验证 ✅）
@@ -117,7 +128,7 @@ office-iframe 是跨域 iframe，但与主页面**同进程**（无独立 OOPIF 
 2. **限定列范围**：只写 L 列（EAbot分析结果），行号 ≤ 当前 UsedRange 行数 + 少量余量
 3. **写前快照**：把目标行整行原始值先读出来留存（日志/文件），便于人工核对
 4. **写后读回校验**：`Text` 读回与预期一致才算成功
-5. **禁止**：`Delete`/`Insert` 行列、合并单元格、改表头（第 1 行）、动 A~K 列
+5. **禁止**：`Delete`/`Insert` 行列、合并单元格、改表头（第 1 行）、动已有数据列
 
 ## 排错
 
@@ -129,3 +140,14 @@ office-iframe 是跨域 iframe，但与主页面**同进程**（无独立 OOPIF 
 | 找不到 clouddrive-sia context | 表格页未加载完，先在 Edge 里确认该 tab 已完整打开编辑器（3 个 canvas） |
 | 9222 端口连不上 | Edge 未带调试端口启动，按前置步骤重启（先征得用户同意） |
 | 换了新表格 | 链接变了只需改 tab 匹配的正则；结构变了需重新核对列号 |
+| 中文参数传 JS 后变 mojibake（如 `23çæ¬...`） | sheet 名等中文字符串入 JS 前必须转 `\uXXXX` 转义（脚本已内置 `ConvertTo-JsUnicode`） |
+
+## 读指定 sheet
+
+```powershell
+.\scripts\read_feedback_sheet.ps1                                    # 读活动 sheet → CSV 输出
+.\scripts\read_feedback_sheet.ps1 -SheetName 23版本之前-问题收集      # 指定 sheet（中文参数可直传）
+.\scripts\read_feedback_sheet.ps1 -OutCsv result.csv                 # 结果存 CSV 文件
+```
+
+> 注意两 sheet 列结构不同（sheet 2 前面多一列序号），按 sheet 名区分处理逻辑。

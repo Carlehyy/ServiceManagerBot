@@ -146,7 +146,15 @@ $js = @'
   return JSON.stringify({ sheet: shName, rows: rows, cols: cols, data: data });
 })()
 '@
-$js = $js.Replace('__SHEETNAME__', $SheetName)
+# 命令行中文参数在 PS5.1 下可能被错误编码；统一转成 \uXXXX 转义嵌入 JS，绕开编码链路
+function ConvertTo-JsUnicode([string]$s) {
+    $sb = New-Object Text.StringBuilder
+    foreach ($ch in $s.ToCharArray()) {
+        if ([int]$ch -gt 127) { [void]$sb.Append('\u{0:x4}' -f [int]$ch) } else { [void]$sb.Append($ch) }
+    }
+    $sb.ToString()
+}
+$js = $js.Replace('__SHEETNAME__', (ConvertTo-JsUnicode $SheetName))
 Write-Host "[3/3] 读取 UsedRange..."
 $value = Invoke-Js $ws $ctxId $js 999
 $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'done', $ct).Wait()
