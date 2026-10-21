@@ -63,8 +63,8 @@ def load_config() -> dict:
 CFG = load_config()
 
 GROUP_ID = CFG["group_id"]
+# SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
-SOURCE_REPO = CFG["source_repo"]
 CODEAGENT = CFG["codeagent"]
 FAQ_PATH = BASE_DIR / "FAQ.md"
 SKILL_PATH = BASE_DIR / ".cac" / "skills" / "group-answer" / "SKILL.md"
@@ -76,14 +76,53 @@ CONTEXT_WINDOW = CFG.get("context_window", 8)
 
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080")
 WS_SECRET = CFG.get("ws_secret", "")
-WELINKBOT_EXE = CFG.get("welinkbot_exe", "")
+
+
+def _resolve_local_path(configured: str, candidates: list[str], what: str) -> str:
+    """路径兼容层：config 里写死的路径不存在时，按候选顺序探测本机实际位置。
+
+    不改 config.json（那是各部署机的本地文件），代码里兜底，
+    这样每台机器无需改 config 也能跑起来。全部找不到时返回原值（行为同旧版）。
+    """
+    if configured and Path(configured).exists():
+        return configured
+    for c in candidates:
+        if c and Path(c).exists():
+            print(f"[路径兼容] {what}: 配置路径不存在，改用本机路径 {c}")
+            return c
+    if configured:
+        print(f"[路径兼容] {what}: 配置路径 {configured} 与候选均不存在")
+    return configured
+
+
+# WeLinkBot.exe：候选=本机 Downloads（EA 机器常见下载位置）
+WELINKBOT_EXE = _resolve_local_path(
+    CFG.get("welinkbot_exe", ""),
+    [str(Path.home() / "Downloads" / "WeLinkBot_3.0.4.0-Beta.exe"),
+     str(BASE_DIR / "WeLinkBot_3.0.4.0-Beta.exe"),
+     str(BASE_DIR / "WeLinkBot.exe")],
+    "welinkbot_exe")
+
+# CodeAgentCLI 源码仓：候选=本机常用克隆位置
+SOURCE_REPO = _resolve_local_path(
+    CFG["source_repo"],
+    [r"D:\CodeAgentCLI", str(BASE_DIR / "CodeAgentCLI"),
+     str(Path.home() / "Downloads" / "CodeAgentCLI")],
+    "source_repo")
+
+# codeagent CA 证书：候选=安装目录下的实际位置
+CODEAGENT_CA_CERT = _resolve_local_path(
+    CFG.get("codeagent_ca_cert", ""),
+    [r"C:\Program Files\CodeAgentCLI\custom\cert.pem",
+     r"C:\Program Files\CodeAgentCLI\custom-cac\cert.pem"],
+    "codeagent_ca_cert")
 
 BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot"]
 
 RECORDS_DIR.mkdir(exist_ok=True)
 
 CODEAGENT_CWD = CFG.get("codeagent_cwd", "")
-CODEAGENT_CA_CERT = CFG.get("codeagent_ca_cert", "")
+# 注意：CODEAGENT_CA_CERT 已在上方经 _resolve_local_path 解析（含本机候选路径），此处不再覆盖
 
 # 意图路由配置
 ROUTER_TIMEOUT = CFG.get("router_timeout_sec", 60)
