@@ -98,7 +98,7 @@ SKILL_NAMES = {
     "log_analysis": "log-analysis",
 }
 
-VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help", "log_analysis"}
+VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help", "log_analysis", "autofix"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 COMMAND_RULES = [
     (r"^/help\b|^帮助菜单$", "help"),
@@ -106,6 +106,7 @@ COMMAND_RULES = [
     (r"^/onebox\b", "onebox"),
     (r"^/wiki\b", "wiki"),
     (r"^/日志分析\b|^/log\b", "log_analysis"),
+    (r"^/autofix\b|^/自动修复\b", "autofix"),
 ]
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
@@ -118,6 +119,7 @@ REPLY_FORMATS = {
     "onebox":   "🤖【EA_bot】\n{a}",
     "wiki":     "🤖【EA_bot】\n{a}",
     "log_analysis": "🤖【EA_bot】\n{a}",
+    "autofix":  "🤖【EA_bot】\n{a}",
     "help":     "{a}",
 }
 
@@ -474,6 +476,87 @@ def handle_wiki(question, context, image_path, chat_key, sender, bot):
 
 
 # ══════════════════════════════════════════════════════════
+# 自动修复 Handler（/autofix，顺序批处理反馈表问题）
+# ══════════════════════════════════════════════════════════
+
+AUTOFIX_SCRIPT = BASE_DIR / "scripts" / "auto_fix.ps1"
+
+def handle_autofix(question, context, image_path, chat_key, sender, bot):
+    """触发反馈表自动修复流水线。后台子进程跑 auto_fix.ps1，
+    逐行读取 @@PROGRESS@@ 输出实时转群消息，不阻塞机器人主循环。"""
+    if not AUTOFIX_SCRIPT.exists():
+        return HandlerResult(f"auto_fix.ps1 不存在: {AUTOFIX_SCRIPT}", from_kb=True, write_kb=False)
+    if bot is None:
+        return HandlerResult("机器人实例不可用，无法启动自动修复", from_kb=True, write_kb=False)
+
+    # 已在跑则拒绝（单实例互斥）
+    if getattr(bot, "_autofix_proc", None) and bot._autofix_proc.poll() is None:
+        return HandlerResult("自动修复已在进行中，请等待本轮完成（每条处理完都会实时汇报）", from_kb=True, write_kb=False)
+
+    # 目标会话（群或私聊），进度消息发回这里
+    group_id = chat_key[2:] if chat_id_is_group(chat_key) else chat_key[2:]
+    reply_to = group_id if group_id and group_id != "0" else sender
+
+    import subprocess
+    import threading
+
+    def _run():
+        try:
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", str(AUTOFIX_SCRIPT)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                cwd=str(BASE_DIR),
+            )
+            bot._autofix_proc = proc
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("@@PROGRESS@@"):
+                    try:
+                        p = json.loads(line[len("@@PROGRESS@@"):])
+                        msg = p.get("msg", "")
+                        if msg:
+                            asyncio.run_coroutine_threadsafe(
+                                bot.send_group_message(msg, reply_to), bot._loop)
+                    except Exception as e:
+                        print(f"[{now()}] autofix 进度解析失败: {e}")
+                else:
+                    # 非 progress 行写日志（含启动/汇总）
+                    print(f"[autofix] {line}")
+            proc.wait()
+            tail = f"自动修复进程退出（code={proc.returncode}）"
+            print(f"[{now()}] {tail}")
+            if proc.returncode != 0:
+                asyncio.run_coroutine_threadsafe(
+                    bot.send_group_message(f"⚠️ {tail}，详见日志 %TEMP%\\ea_autofix\\", bot._loop),
+                    bot._loop)
+        except Exception as e:
+            print(f"[{now()}] autofix 执行异常: {e}")
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    bot.send_group_message(f"⚠️ 自动修复异常: {e}", bot._loop), bot._loop)
+            except Exception:
+                pass
+        finally:
+            bot._autofix_proc = None
+
+    bot._autofix_proc = None
+    threading.Thread(target=_run, daemon=True, name="autofix").start()
+    return HandlerResult(
+        "🚀 自动修复流水线已启动：按顺序处理反馈表中待处理问题，"
+        "每条完成立即汇报（bug→修复+提MR+回写表格；非bug→跳过修复只回写结论）。\n"
+        "⚠️ 前置要求：本机 Chrome 需带调试端口运行且表格页已打开登录。",
+        from_kb=True, write_kb=False)
+
+
+def chat_id_is_group(chat_key: str) -> bool:
+    return chat_key.startswith("g:")
+
+
+# ══════════════════════════════════════════════════════════
 # 日志分析 Handler
 # ══════════════════════════════════════════════════════════
 
@@ -587,6 +670,7 @@ INTENT_HANDLERS = {
     "onebox": "handle_onebox",
     "wiki": "handle_wiki",
     "log_analysis": "handle_log_analysis",
+    "autofix": "handle_autofix",
     "qa": "answer_question",
 }
 
@@ -811,6 +895,9 @@ class WSBot:
         # 日志分析会话：每次 /日志分析+文件 开新 session，后续追问复用同一 session
         # _log_analysis_sessions: {chat_key: {"session_id": str, "ts": float}}
         self._log_analysis_sessions: dict[str, dict] = {}
+        # 自动修复：后台子进程句柄（单实例互斥）+ 主事件循环引用（供工作线程回群消息）
+        self._autofix_proc = None
+        self._loop = None
 
     def _is_duplicate(self, sender: str, text: str) -> bool:
         key = f"{sender}:{text[:100]}"
@@ -955,6 +1042,8 @@ class WSBot:
 
         # 意图路由
         loop = asyncio.get_event_loop()
+        if self._loop is None:
+            self._loop = loop   # 供 autofix 等后台线程 run_coroutine_threadsafe 回群消息
         intent = "qa"
         if ENABLE_ROUTER:
             intent = match_command(question) or "qa"
