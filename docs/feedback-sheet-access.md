@@ -40,7 +40,53 @@
 > onebox-cli 无法读写**在线协作表格**（只支持云空间文件上传下载），
 > 在线表格的读写必须走浏览器内 WPS API。前提：Edge 已登录 OneBox SSO。
 
-### 前置：带调试端口重启 Edge（需用户同意，会关闭现有标签页）
+### 前置：后台无窗口浏览器（推荐，不打扰用户）
+
+`auto_fix.ps1` 默认自动拉起 **headless Chrome**，用独立持久化 profile `D:\EAbot\.chrome-cdp`
+保存 OneBox 登录态，全程无窗口、不弹窗：
+
+```powershell
+# 脚本自动执行（等价命令）：
+chrome.exe --headless=new --remote-debugging-port=9222 `
+  --user-data-dir=D:\EAbot\.chrome-cdp --no-first-run --no-default-browser-check `
+  --disable-gpu --disable-renderer-backgrounding --disable-background-timer-throttling `
+  "https://onebox.huawei.com/v/eda962f0e44c9f3812d1347dd683f50b?type=1"
+```
+
+**唯一需要人工的一步**：首次使用或登录态过期时执行一次 `/autofix --login`
+（或 `.\auto_fix.ps1 -LoginOnly`），会开一个窗口让用户扫码；登录后关掉即可，
+之后登录态复用，自动化全程后台无窗口运行。
+
+> 实测（Chrome 145）：`--headless=new` 下 `Runtime.executionContextCreated` 能正常枚举跨域
+> iframe 的 default context，`Runtime.evaluate` 在其中执行 WPS API 完全可用，读写均正常。
+
+### ⚠️ 截图导出必须满足两个条件（实测踩坑）
+
+`Range.ToImageDataURL()` 依赖页面真实绘制，条件不满足时会静默返回**近全白的空位图**
+（约 43 种颜色、非白像素 <3%、体积 5-10KB），肉眼看起来像破图占位符：
+
+1. **页面必须是 visible**
+   浏览器把 tab 判为 hidden 时（窗口最小化 / 被完全遮挡 / 后台标签页）会停止绘制。
+   脚本导出前先 `Page.bringToFront`，并轮询 `document.visibilityState` 直到 `visible`。
+   验证方法：在该 tab 里执行 `document.visibilityState`，`hidden` 就一定会导空白。
+
+2. **DPR 必须是 2**
+   headless 默认 `devicePixelRatio=1`，导出分辨率只有有窗口模式的一半（239px vs 478px）。
+   启动参数必须带 `--force-device-scale-factor=2`。
+
+正常截图的特征（可作为导出成功的判据）：
+
+| 指标 | 真实截图 | 空位图 |
+|------|---------|--------|
+| 尺寸 | 478×N | 478×N（尺寸正常，具有迷惑性）|
+| 体积 | 70-180KB | 5-10KB |
+| 颜色数 | 数千~上万 | ~43 |
+| 非白像素 | >90% | <3% |
+
+`export_sheet_images.ps1` 已内置 `Test-ImageHasContent` 采样校验，判定为空位图会重试 3 次，
+仍失败则**不写入清单、不交给模型**，避免模型基于空白图得出错误结论。
+
+### 手动方式：带调试端口重启 Edge（会关闭现有标签页）
 
 ```powershell
 taskkill /IM msedge.exe            # 先优雅关闭（session 可恢复）

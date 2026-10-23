@@ -57,7 +57,7 @@ BASE_DIR = Path(__file__).parent
 # ══════════════════════════════════════════════════════════
 
 def load_config() -> dict:
-    with open(BASE_DIR / "config.json", "r", encoding="utf-8") as f:
+    with open(BASE_DIR / "config.json", "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 CFG = load_config()
@@ -117,7 +117,7 @@ CODEAGENT_CA_CERT = _resolve_local_path(
      r"C:\Program Files\CodeAgentCLI\custom-cac\cert.pem"],
     "codeagent_ca_cert")
 
-BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot"]
+BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot", "public AutoFixBot", "AutoFixBot", "p_AutoFixBot"]
 
 RECORDS_DIR.mkdir(exist_ok=True)
 
@@ -520,12 +520,46 @@ def handle_wiki(question, context, image_path, chat_key, sender, bot):
 
 AUTOFIX_SCRIPT = BASE_DIR / "scripts" / "auto_fix.ps1"
 
+def _parse_autofix_args(question: str) -> tuple[list[str], str]:
+    """解析 /autofix 附带参数，返回 (传给脚本的参数列表, 给用户的说明)。
+
+    支持：/autofix 5（本轮最多 5 条）、/autofix --row 26（只处理该行）、
+    /autofix --dry-run（只分诊不回写）、/autofix --login（一次性登录 OneBox）。
+    """
+    text = re.sub(r"^/autofix\b|^/自动修复\b", "", question, flags=re.IGNORECASE).strip()
+    args: list[str] = []
+    notes: list[str] = []
+    if re.search(r"--login|登录", text, flags=re.IGNORECASE):
+        # 登录模式不跑修复，其它参数无意义
+        return ["-LoginOnly"], "（一次性登录）"
+    if re.search(r"--dry-run|-whatif|干跑", text, flags=re.IGNORECASE):
+        args += ["-WhatIf"]
+        notes.append("干跑")
+    if re.search(r"--no-mr|不提MR", text, flags=re.IGNORECASE):
+        args += ["-NoMR"]
+        notes.append("不提MR")
+    if re.search(r"--no-write|不回写", text, flags=re.IGNORECASE):
+        args += ["-NoWrite"]
+        notes.append("不回写")
+    nums = [t for t in text.split() if re.fullmatch(r"\d+", t)]
+    row_tok = re.search(r"--row[=\s]+(\d+)", text)
+    if row_tok:
+        args += ["-Row", row_tok.group(1)]
+        notes.append(f"仅行 {row_tok.group(1)}")
+        rest = [n for n in nums if n != row_tok.group(1)]
+    else:
+        rest = nums
+    if rest:
+        args += ["-MaxItems", rest[0]]
+        notes.append(f"最多 {rest[0]} 条")
+    return args, ("（" + "，".join(notes) + "）" if notes else "")
+
 def handle_autofix(question, context, image_path, chat_key, sender, bot):
     """触发反馈表自动修复流水线。后台子进程跑 auto_fix.ps1，
     逐行读取 @@PROGRESS@@ 输出实时转群消息，不阻塞机器人主循环。"""
     if not AUTOFIX_SCRIPT.exists():
         return HandlerResult(f"auto_fix.ps1 不存在: {AUTOFIX_SCRIPT}", from_kb=True, write_kb=False)
-    if bot is None:
+    if bot is None or bot._loop is None:
         return HandlerResult("机器人实例不可用，无法启动自动修复", from_kb=True, write_kb=False)
 
     # 已在跑则拒绝（单实例互斥）
@@ -533,17 +567,26 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
         return HandlerResult("自动修复已在进行中，请等待本轮完成（每条处理完都会实时汇报）", from_kb=True, write_kb=False)
 
     # 目标会话（群或私聊），进度消息发回这里
-    group_id = chat_key[2:] if chat_id_is_group(chat_key) else chat_key[2:]
-    reply_to = group_id if group_id and group_id != "0" else sender
+    if chat_id_is_group(chat_key):
+        reply_to = chat_key[2:]   # 群聊 g:{groupId} → groupId
+    else:
+        reply_to = sender         # 私聊 p:{sender} → 发送者工号
+
+    extra_args, args_note = _parse_autofix_args(question)
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+           "-File", str(AUTOFIX_SCRIPT),
+           "-RepoDir", SOURCE_REPO,
+           "-Codeagent", CODEAGENT,
+           "-CaCert", CODEAGENT_CA_CERT or ""] + extra_args
 
     import subprocess
     import threading
 
     def _run():
+        sent_any = False
         try:
             proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", str(AUTOFIX_SCRIPT)],
+                cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
                 cwd=str(BASE_DIR),
@@ -558,6 +601,7 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
                         p = json.loads(line[len("@@PROGRESS@@"):])
                         msg = p.get("msg", "")
                         if msg:
+                            sent_any = True
                             asyncio.run_coroutine_threadsafe(
                                 bot.send_group_message(msg, reply_to), bot._loop)
                     except Exception as e:
@@ -568,15 +612,17 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
             proc.wait()
             tail = f"自动修复进程退出（code={proc.returncode}）"
             print(f"[{now()}] {tail}")
-            if proc.returncode != 0:
+            # 脚本内部失败已通过 stage=fail 汇报过，这里只补报没有收到任何进度的情况
+            if proc.returncode != 0 and not sent_any:
                 asyncio.run_coroutine_threadsafe(
-                    bot.send_group_message(f"⚠️ {tail}，详见日志 %TEMP%\\ea_autofix\\", bot._loop),
+                    bot.send_group_message(
+                        f"⚠️ {tail}，详见日志 %TEMP%\\ea_autofix\\ 下 run_*.log", reply_to),
                     bot._loop)
         except Exception as e:
             print(f"[{now()}] autofix 执行异常: {e}")
             try:
                 asyncio.run_coroutine_threadsafe(
-                    bot.send_group_message(f"⚠️ 自动修复异常: {e}", bot._loop), bot._loop)
+                    bot.send_group_message(f"⚠️ 自动修复异常: {e}", reply_to), bot._loop)
             except Exception:
                 pass
         finally:
@@ -585,9 +631,11 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
     bot._autofix_proc = None
     threading.Thread(target=_run, daemon=True, name="autofix").start()
     return HandlerResult(
-        "🚀 自动修复流水线已启动：按顺序处理反馈表中待处理问题，"
-        "每条完成立即汇报（bug→修复+提MR+回写表格；非bug→跳过修复只回写结论）。\n"
-        "⚠️ 前置要求：本机 Chrome 需带调试端口运行且表格页已打开登录。",
+        f"🚀 自动修复流水线已启动{args_note}：按行号顺序处理反馈表中"
+        "「状态空 + L 列空」的问题，每条完成立即汇报"
+        "（bug→修复+提MR+回写L列；非bug→跳过修复只回写结论）。\n"
+        "浏览器全程在后台无窗口运行，不会弹窗；源码仓需干净并停在目标基线分支。\n"
+        "首次使用或登录过期时，发送 /autofix --login 扫码登录一次即可。",
         from_kb=True, write_kb=False)
 
 
@@ -999,8 +1047,9 @@ class WSBot:
         # 记录群聊
         log_msg(sender, text, msg_id, chat_key)
 
-        # 跳过机器人自己的消息（防自激循环）
-        if SELF_SENDER and sender == SELF_SENDER:
+        # 跳过机器人自己的消息（防自激循环）。WeLink 推送的 sender 大小写不稳定
+        # （配置 p_AutoFixBot vs 实际 p_autofixbot），必须忽略大小写比较。
+        if SELF_SENDER and sender.lower() == SELF_SENDER.lower():
             return
         if text.startswith("🤖【EA_bot】") or text.startswith("【EA_bot】"):
             return

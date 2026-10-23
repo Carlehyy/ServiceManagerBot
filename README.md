@@ -16,7 +16,8 @@ earobot.py (单进程 asyncio)
    │   ├─ codehub → codehub-skill（MR/CR/流水线）
    │   ├─ onebox  → onebox-cli skill（云空间文件操作）
    │   ├─ wiki    → wiki-cli skill（WIKI 文档读写）
-   │   └─ log_analysis → zip 自动解压 + LLM 读取日志诊断
+   │   ├─ log_analysis → zip 自动解压 + LLM 读取日志诊断
+   │   └─ autofix → 后台跑 scripts/auto_fix.ps1，逐条修复反馈表问题并实时回群
    ├─ codeagent 调用：信号量串行化，按聊天单位隔离 session
    └─ 发消息：WS im_send_text_message_to_single / HTTP 回调 :4081/send
 ```
@@ -37,7 +38,9 @@ cacEARobot/
 ├── docs/
 │   └── feedback-sheet-access.md    # EA版本问题反馈表（OneBox在线表格）读写指南
 ├── scripts/
-│   └── read_feedback_sheet.ps1     # 读取反馈表内容为 CSV（Edge CDP + WPS API，实测可跑）
+│   ├── read_feedback_sheet.ps1     # 读取反馈表内容为 CSV（Edge CDP + WPS API，实测可跑）
+│   ├── export_sheet_images.ps1     # 导出反馈表 DISPIMG 截图为本地 PNG
+│   └── auto_fix.ps1                # 反馈表顺序自动修复编排器（/autofix 的后端）
 ├── state.json                      # 运行状态（自动生成）
 ├── records/                        # 聊天/问答记录（自动生成）
 ├── images/                         # 下载的图片（自动生成）
@@ -140,7 +143,7 @@ python earobot.py
 ## 意图路由
 
 ```
-消息 → 规则匹配（/help /codehub /onebox /wiki /日志分析）
+消息 → 规则匹配（/help /codehub /onebox /wiki /日志分析 /autofix）
   ├─ 命中规则 → 对应 Handler
   └─ 未命中   → LLM 兜底分类（qa/chitchat/codehub/onebox/wiki/help/log_analysis）
                   → 对应 Handler
@@ -155,6 +158,27 @@ python earobot.py
 | onebox | handle_onebox | onebox-cli | 云空间文件操作 |
 | wiki | handle_wiki | wiki-cli | WIKI 文档读写 |
 | log_analysis | handle_log_analysis | log-analysis | 日志包/截图诊断分析 |
+| autofix | handle_autofix | — | 反馈表顺序自动修复（后台子进程 + 实时回群） |
+
+## 反馈表自动修复（/autofix）
+
+`/autofix [条数] [--row N] [--dry-run]` 触发 `scripts/auto_fix.ps1`，逐条处理反馈表中
+**状态 J 列为空 + EAbot分析结果 L 列为空** 的行：
+
+1. 导出该行 DISPIMG 截图 → 2. 生成任务 md → 3. `codeagent -p` 分诊/修复（bug 走 `fix/autofix-r<行号>` 分支 + `git mm` 提 MR）
+→ 4. 回写 L 列 → 5. `@@PROGRESS@@` 实时回群，再处理下一条。
+
+浏览器由脚本自动以**后台无窗口（headless）**方式拉起，不弹窗、不打扰用户；持久化 profile 为
+`.chrome-cdp/`（已 gitignore，含登录态）。首次使用或登录过期时发送 `/autofix --login` 扫码一次即可。
+
+> 导截图依赖页面真实绘制：启动参数固定 `--force-device-scale-factor=2`（否则只有半分辨率），
+> 导出前用 `Page.bringToFront` 确保页面可见（hidden 时会静默导出全白空图）。
+> 详见 `docs/feedback-sheet-access.md`。
+
+源码仓需干净并停在基线分支；整轮所有 fix 分支都基于健康检查时记录的基线分支创建，
+每条处理完切回基线，避免分支互相叠加。日志与任务文件落在 `%TEMP%\ea_autofix\`。
+
+其余参数：`--row N`（只处理指定行）、`--dry-run`（只分诊不改码不回写）。
 
 ## 会话隔离
 

@@ -12,8 +12,10 @@
 param(
     [string]$UrlRegex = 'eda962f0',        # 分享链接中的唯一关键字
     [string]$SheetName = '',               # 为空则用活动 sheet
-    [string]$OutCsv = ''                   # 可选：结果另存 CSV 路径
+    [string]$OutCsv = '',                  # 可选：结果另存 CSV 路径
+    [int]$CdpPort = 9222                   # 浏览器调试端口（与 auto_fix.ps1 保持一致）
 )
+$baseUrl = "http://127.0.0.1:$CdpPort"
 
 $ErrorActionPreference = 'Stop'
 $ct = [Threading.CancellationToken]::None
@@ -79,14 +81,14 @@ function Invoke-Js($ws, [int]$CtxId, [string]$Js, [int]$Id = 1) {
 }
 
 # ---------- 1. 找表格 tab ----------
-$tabs = (Invoke-RestMethod 'http://127.0.0.1:9222/json/list') |
+$tabs = (Invoke-RestMethod "$baseUrl/json/list") |
     Where-Object { $_.type -eq 'page' -and $_.url -match $UrlRegex }
-if (-not $tabs) { throw "未找到匹配 '$UrlRegex' 的表格页，请确认 Edge(9222) 已打开该链接" }
+if (-not $tabs) { throw "未找到匹配 '$UrlRegex' 的表格页，请确认浏览器($CdpPort) 已打开该链接" }
 $tabId = ($tabs | Select-Object -First 1).id
 Write-Host "[1/3] 找到表格页 tab: $tabId"
 
 $ws = New-Object System.Net.WebSockets.ClientWebSocket
-$ws.ConnectAsync([Uri]"ws://127.0.0.1:9222/devtools/page/$tabId", $ct).Wait()
+$ws.ConnectAsync([Uri]"ws://127.0.0.1:$CdpPort/devtools/page/$tabId", $ct).Wait()
 
 # ---------- 2. 定位 clouddrive-sia 执行上下文 ----------
 $ft = Invoke-Cdp $ws 1 'Page.getFrameTree' $null
