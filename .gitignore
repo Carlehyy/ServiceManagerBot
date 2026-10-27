@@ -12,6 +12,11 @@ log/
 temp/
 images/
 records/
+FAQ_pending.md
+
+# Backups / scratch
+*.bak
+tmp_*.md
 
 # Config secrets
 config/config.json
@@ -21,6 +26,9 @@ config/config.json
 
 # CodeAgentCLI (large binaries + local tool)
 CodeAgentCLI/
+
+# 分仓拉取的 EA 分支源码参考（独立 git 仓库，不提交）
+src/
 
 # Local CodeAgent config
 .cac/
