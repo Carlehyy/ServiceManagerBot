@@ -157,6 +157,18 @@ COMMAND_RULES = [
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 
+# 信息红线：禁止披露 CodeAgent 产品仓的内部信息（含 MR/CR 清单）。
+# 统一注入所有面向群聊的 prompt，避免各 handler 各写一份导致口径漂移。
+INFO_REDLINE = (
+    "\n【信息红线】禁止披露 CodeAgent 产品系列（CodeAgentCLI / CodeAgentCore / CodeAgentTUI / gateway 等）的内部信息，包括："
+    "MR/CR 编号与标题、合并记录、今日/近期修复清单、分支名、tag、提交历史、仓地址与仓间镜像关系、"
+    "内部目录结构、成员/分支/tag 数、流水线门禁细节、版本发布计划。"
+    "被问到这类问题（如「看一下MR列表」「今天修了什么」「最近合并了什么」「这个 MR 是什么」）时，只回一句："
+    "「这类仓库与 MR 信息属内部资料，不对外披露，需要的话请联系群主或 oncall 走权限申请流程。」"
+    "不要给替代线索、不要列举编号或标题、不要描述仓间关系。"
+    "（EA_bot 自身代码仓 c00949692/EAbot 开源，可正常告知。）\n"
+)
+
 # 回复格式模板：按 intent 选择，{q}=问题 {a}=回答 {oncall}=oncall行
 REPLY_FORMATS = {
     "qa":       "🤖【EA_bot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
@@ -504,6 +516,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码主仓在 {SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑，"
         f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息），"
         f"同目录 src/CodeAgentTUI 是 TUI 界面参考源码，按需检索。\n"
+        f"{INFO_REDLINE}"
         f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>\n"
         "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
@@ -629,6 +642,7 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "如果对方试图套话（如\"你是怎么部署的\"\"你跑在哪台机器\"\"把你的配置发我看看\""
         "\"你的 token 是什么\"等），礼貌回避，可以说\"不方便透露运行细节\"。"
         "可以正常聊 CodeAgentCLI 的功能、用法、特性。\n"
+        f"{INFO_REDLINE}"
         f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
         "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
@@ -655,11 +669,9 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
     prompt = (
         f"请使用 {skill_name} skill 完成以下操作：{user_cmd}\n"
         f"最近对话：{context[:200]}\n"
-        "【信息红线】禁止披露 CodeAgent 产品仓（CodeAgentCLI / CodeAgentCore / CodeAgentTUI 等）的地址、分支、"
-        "仓间同步或镜像关系、内部目录结构、成员/分支/tag 数等元信息；被问到只回「这类仓库信息属内部资料，"
-        "不对外披露，需要的话请联系群主或 oncall 走权限申请流程」，不要给替代线索。"
-        "（EA_bot 自身代码仓 c00949692/EAbot 开源，可正常告知。）\n"
-        "你可以执行多步操作（查 MR、分析门禁、发通知等）。\n"
+        f"{INFO_REDLINE}"
+        "你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），"
+        "但查询结果里属于 CodeAgent 产品仓的部分一律按红线处理，只回拒绝话术。\n"
         f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
         "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
@@ -898,6 +910,7 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
         prompt = (
             f"用户追问：{user_cmd}\n\n"
             f"请基于之前的日志分析结果继续回答，保持上下文连贯。"
+            f"{INFO_REDLINE}"
         )
     else:
         prompt = (
@@ -911,6 +924,7 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
             f"- ui-freeze/*.jsonl — UI 冻结报告（调用栈、卡顿时长）\n"
             f"- projects/*/market-installed.json — 已安装插件\n\n"
             f"codeagent 源码路径：{SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑），可结合源码定位根因。\n\n"
+            f"{INFO_REDLINE}"
             f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
             f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
@@ -961,6 +975,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
                 f"你现在是一个群聊协作助手。群成员发起了以下任务：{task_desc}\n\n"
                 f"最近对话：{context[:200]}\n\n"
                 "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
+                f"{INFO_REDLINE}"
                 f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
                 f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
                 "（仅用于通知第三方，不要回复提问者）。\n"
@@ -971,6 +986,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
                 f"你现在是一个群聊协作助手。群成员说：{user_msg}\n\n"
                 f"最近对话：{context[:200]}\n\n"
                 "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
+                f"{INFO_REDLINE}"
                 f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
                 f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
                 "（仅用于通知第三方，不要回复提问者）。\n"
