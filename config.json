@@ -2,7 +2,7 @@
   "group_id": "1004912721650671813",
 "self_sender": "p_codeagenteabot",
   "admin_acct": "c00949692",
-  "source_repo": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\src\\CodeAgentCLI",
+  "source_repo": "C:\\Users\\c00949692\\innerArts\\innerCC",
   "codeagent": "C:\\Program Files\\CodeAgentCLI\\bin\\codeagentcli.exe",
   "codeagent_cwd": "C:\\Program Files\\CodeAgentCLI",
   "codeagent_ca_cert": "C:\\Program Files\\CodeAgentCLI\\custom-cac\\cert.pem",
@@ -17,5 +17,5 @@
   "welinkbot_config": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\config\\config.json",
   "router_timeout_sec": 60,
   "enable_intent_router": true,
-  "callback_port": 4081
+"callback_port": 4081
 }

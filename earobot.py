@@ -466,6 +466,45 @@ def schedule_daily_merge(bot):
     return asyncio.create_task(_loop())
 
 
+# ─── 调度器动作注册 ───────────────────────────────────────
+# 动作约定：同步 callable，返回报告文本；不碰 bot/网络（跑在线程池里）。
+# 发送由 scheduler 统一负责，避免"线程里没有事件循环"导致报告丢失。
+
+def action_faq_merge() -> str:
+    """FAQ 合并：只做合并并返回报告，发送交给调度器。"""
+    return merge_pending_to_faq()
+
+
+SCHEDULED_ACTIONS = {
+    "faq_merge": action_faq_merge,
+}
+
+TASKS_PATH = BASE_DIR / "tasks.json"
+SCHEDULER_STATE_PATH = BASE_DIR / "scheduler_state.json"
+
+
+def start_scheduler(bot):
+    """按 tasks.json 启动调度器；文件缺失或解析失败不影响主服务。"""
+    if not TASKS_PATH.exists():
+        print(f"[{now()}] [调度] 未找到 {TASKS_PATH.name}，跳过调度器")
+        return None
+    try:
+        from scheduler import TaskRunner, load_tasks
+        meta, tasks = load_tasks(TASKS_PATH)
+    except Exception as e:
+        print(f"[{now()}] [调度] 加载任务表失败，跳过调度器: {e}")
+        return None
+
+    enabled = [t for t in tasks if t.enabled]
+    print(f"[{now()}] [调度] 共 {len(tasks)} 个任务，启用 {len(enabled)} 个；"
+          f"tick={meta.get('tick_sec', 30)}s")
+    runner = TaskRunner(meta, tasks, bot=bot,
+                        state_path=SCHEDULER_STATE_PATH,
+                        base_dir=BASE_DIR,
+                        actions=SCHEDULED_ACTIONS)
+    return asyncio.create_task(runner.start()), runner
+
+
 # ══════════════════════════════════════════════════════════
 # codeagent 答疑
 # ══════════════════════════════════════════════════════════
@@ -1396,9 +1435,10 @@ class WSBot:
         await self.send_action("im_send_text_message_to_single", {"account": group_id, "text": text})
         return True
 
-    async def send_reply_with_quote(self, receiver_id: str, msg_id: str, text: str) -> None:
+    async def send_reply_with_quote(self, receiver_id: str, msg_id: str, text: str,
+                                    at_account: str = "") -> None:
         """带引用发送回复（im_send_combine_forward_message_reply）。
-        优先用带引用接口；失败或没有 msgId 时退化为普通消息。"""
+        没有 msgId 时退化为普通消息。"""
         if not msg_id:
             await self.send_group_message(text, receiver_id)
             return
@@ -1657,9 +1697,11 @@ class WSBot:
         reply = format_group_reply(question, answer, intent)
         if group_id and group_id != "0":
             receiver_id = group_id
+            at_account = sender  # 群聊 @ 提问人
         else:
             receiver_id = sender  # 私聊：用发送者工号
-        await self.send_reply_with_quote(receiver_id, msg_id, reply)
+            at_account = ""
+        await self.send_reply_with_quote(receiver_id, msg_id, reply, at_account)
 
         print(f"[{now()}] 处理完成: intent={intent} q={question[:40]} a={answer[:200]}")
 
@@ -1876,11 +1918,18 @@ async def main():
     callback_runner = await start_callback_server(bot)
     # 每天午夜自动合并 FAQ_pending.md 到 FAQ.md
     merge_task = schedule_daily_merge(bot)
+    # 统一调度器：tasks.json 里启用的任务（与上面的 in-process 定时双轨并行）
+    sched = start_scheduler(bot)
+    sched_task, sched_runner = sched if sched else (None, None)
     try:
         await bot.connect()
     except KeyboardInterrupt:
         print(f"\n[{now()}] 机器人已停止")
     finally:
+        if sched_runner:
+            sched_runner.stop()
+        if sched_task:
+            sched_task.cancel()
         if callback_runner:
             await callback_runner.cleanup()
         bot.stop()

@@ -1,0 +1,297 @@
+"""统一调度器：读 tasks.json，按 cron 触发动作，结果走统一发送通道。
+
+设计要点：
+  - 轮询驱动（默认 30s 一次），不用"睡到精确时刻"，避免系统休眠/改时间后漂移
+  - 状态落 scheduler_state.json，重启后恢复 next_run；进程崩溃也能靠 last_fired_at 判断
+  - 执行前先写 last_fired_at（乐观标记），避免执行中崩溃导致下次重复触发
+  - 同一任务不并发：上一轮未结束则记 skipped_overlap 并跳过
+  - 漏跑补跑：仅当 catchup=true 且距今未超过 catchup_window_sec
+  - 单实例部署（不实现分布式锁）；状态文件仍用原子写
+
+动作函数约定：同步 callable(**params) -> str，返回给管理员看的报告文本。
+调度器负责发送，动作本身不碰 bot / 网络（降低耦合，也避免线程里没有事件循环）。
+"""
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from croniter import croniter
+
+from sender import Sender, build_sender
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+@dataclass
+class Task:
+    id: str
+    cron: str
+    action: str
+    enabled: bool = True
+    send_via: str = "gateway"
+    receiver: dict = field(default_factory=dict)
+    params: dict = field(default_factory=dict)
+    catchup: bool = False
+    catchup_window_sec: int = 6 * 3600
+    timeout_sec: int = 300
+    retries: int = 0
+    notify_on: str = "always"       # always / failure / never
+
+    def next_run(self, base: datetime) -> datetime:
+        return croniter(self.cron, base).get_next(datetime)
+
+    def prev_run(self, base: datetime) -> datetime:
+        return croniter(self.cron, base).get_prev(datetime)
+
+
+def load_tasks(path: Path) -> tuple[dict, list[Task]]:
+    """读任务表并校验。cron 非法直接抛错，避免上线后静默不跑。"""
+    raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    tasks: list[Task] = []
+    seen = set()
+    for item in raw.get("tasks", []):
+        tid = item.get("id", "").strip()
+        if not tid:
+            raise ValueError("tasks.json 存在缺少 id 的任务")
+        if tid in seen:
+            raise ValueError(f"tasks.json 任务 id 重复: {tid}")
+        seen.add(tid)
+        cron = item.get("cron", "").strip()
+        if not croniter.is_valid(cron):
+            raise ValueError(f"任务 {tid} 的 cron 非法: {cron!r}")
+        if not item.get("action"):
+            raise ValueError(f"任务 {tid} 缺少 action")
+        tasks.append(Task(
+            id=tid,
+            cron=cron,
+            action=item["action"],
+            enabled=bool(item.get("enabled", True)),
+            send_via=item.get("send_via", "gateway"),
+            receiver=item.get("receiver", {}) or {},
+            params=item.get("params", {}) or {},
+            catchup=bool(item.get("catchup", False)),
+            catchup_window_sec=int(item.get("catchup_window_sec", 6 * 3600)),
+            timeout_sec=int(item.get("timeout_sec", 300)),
+            retries=int(item.get("retries", 0)),
+            notify_on=item.get("notify_on", "always"),
+        ))
+    meta = {
+        "timezone": raw.get("timezone", "Asia/Shanghai"),
+        "tick_sec": int(raw.get("tick_sec", 30)),
+    }
+    return meta, tasks
+
+
+class TaskRunner:
+    """调度执行器。单实例使用，不做跨进程互斥。"""
+
+    def __init__(self, meta: dict, tasks: list[Task], bot=None,
+                 state_path: Path | None = None, base_dir: Path | None = None,
+                 actions: dict | None = None, dry_run: bool = False):
+        self.meta = meta
+        self.tasks = tasks
+        self.bot = bot
+        self.base_dir = Path(base_dir) if base_dir else Path(__file__).parent
+        self.state_path = Path(state_path) if state_path else self.base_dir / "scheduler_state.json"
+        self.actions = actions or {}
+        self.dry_run = dry_run
+        self.tick_sec = max(5, int(meta.get("tick_sec", 30)))
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._senders: dict[str, Sender] = {}
+        self._state: dict = {"tasks": {}}
+        self._running = False
+
+    # ── 状态持久化 ────────────────────────────────────────────
+
+    def _load_state(self) -> None:
+        if not self.state_path.exists():
+            return
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict) and isinstance(data.get("tasks"), dict):
+                self._state = data
+        except Exception as e:
+            print(f"[{now()}] [调度] 状态文件损坏，按空状态处理: {e}")
+
+    def _save_state(self) -> None:
+        if self.dry_run:
+            return
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        tmp.replace(self.state_path)
+
+    def _st(self, task_id: str) -> dict:
+        return self._state.setdefault("tasks", {}).setdefault(task_id, {})
+
+    # ── 发送通道 ──────────────────────────────────────────────
+
+    def _sender(self, task: Task) -> Sender:
+        key = (task.send_via or "gateway").strip().lower()
+        if key not in self._senders:
+            self._senders[key] = build_sender(key, bot=self.bot, cwd=self.base_dir)
+        return self._senders[key]
+
+    # ── 启动期补跑 ────────────────────────────────────────────
+
+    def _plan_catchup(self, now_dt: datetime) -> list[Task]:
+        """找出需要立刻补跑的任务（仅 catchup=true 且在窗口内）。"""
+        due = []
+        for t in self.tasks:
+            if not t.enabled or not t.catchup:
+                continue
+            st = self._st(t.id)
+            last = st.get("last_fired_at")
+            if not last:
+                continue
+            try:
+                last_dt = datetime.fromisoformat(last)
+            except ValueError:
+                continue
+            expected = t.next_run(last_dt)
+            if expected > now_dt:
+                continue                      # 还没到下次时间，无需补
+            gap = (now_dt - expected).total_seconds()
+            if gap > t.catchup_window_sec:
+                print(f"[{now()}] [调度] {t.id} 漏跑 {int(gap)}s 超出补跑窗口，跳过补跑")
+                continue
+            print(f"[{now()}] [调度] {t.id} 漏跑，立即补跑（延迟 {int(gap)}s）")
+            due.append(t)
+        return due
+
+    # ── 主循环 ────────────────────────────────────────────────
+
+    def _init_next_runs(self, now_dt: datetime) -> None:
+        for t in self.tasks:
+            st = self._st(t.id)
+            if not st.get("next_run"):
+                st["next_run"] = t.next_run(now_dt).isoformat(sep=" ")
+            print(f"[{now()}] [调度] 任务 {t.id} enabled={t.enabled} "
+                  f"cron='{t.cron}' next={st['next_run']}")
+        self._save_state()
+
+    def print_plan(self, now_dt: datetime | None = None) -> None:
+        """dry-run：只打印计划，不执行。"""
+        now_dt = now_dt or datetime.now()
+        print(f"[{now()}] [调度] dry-run，当前时间 {now_dt.isoformat(sep=' ', timespec='seconds')}")
+        for t in self.tasks:
+            nxt = t.next_run(now_dt)
+            print(f"  - {t.id}: enabled={t.enabled} cron='{t.cron}' "
+                  f"下次 {nxt.isoformat(sep=' ', timespec='seconds')} "
+                  f"send_via={t.send_via} action={t.action} "
+                  f"catchup={t.catchup}({t.catchup_window_sec}s) "
+                  f"timeout={t.timeout_sec}s retries={t.retries}")
+
+    async def start(self) -> None:
+        self._running = True
+        self._load_state()
+        now_dt = datetime.now()
+        self._init_next_runs(now_dt)
+
+        for t in self._plan_catchup(now_dt):
+            asyncio.create_task(self._run_task(t))
+
+        while self._running:
+            await asyncio.sleep(self.tick_sec)
+            if not self._running:
+                break
+            await self._tick(datetime.now())
+
+    def stop(self) -> None:
+        self._running = False
+
+    async def _tick(self, now_dt: datetime) -> None:
+        for t in self.tasks:
+            if not t.enabled:
+                continue
+            st = self._st(t.id)
+            nxt_raw = st.get("next_run")
+            try:
+                nxt = datetime.fromisoformat(nxt_raw) if nxt_raw else t.next_run(now_dt)
+            except ValueError:
+                nxt = t.next_run(now_dt)
+            if now_dt < nxt:
+                continue
+            # 推进时间戳后立即落盘，避免同一分钟重复触发
+            st["next_run"] = t.next_run(now_dt).isoformat(sep=" ")
+            self._save_state()
+            asyncio.create_task(self._run_task(t))
+
+    # ── 单任务执行 ────────────────────────────────────────────
+
+    async def _run_task(self, task: Task) -> None:
+        lock = self._locks.setdefault(task.id, asyncio.Lock())
+        if lock.locked():
+            print(f"[{now()}] [调度] {task.id} 上一轮未结束，跳过本轮（skipped_overlap）")
+            st = self._st(task.id)
+            st["last_status"] = "skipped_overlap"
+            self._save_state()
+            return
+        async with lock:
+            started = time.time()
+            st = self._st(task.id)
+            st["last_fired_at"] = datetime.now().isoformat(sep=" ", timespec="seconds")
+            self._save_state()
+            print(f"[{now()}] [调度] ▶ 开始执行 {task.id}（action={task.action}）")
+
+            result, status = "", "ok"
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    result = await self._invoke(task)
+                    status = "ok"
+                    break
+                except asyncio.TimeoutError:
+                    status = "timeout"
+                    result = f"执行超时（>{task.timeout_sec}s）"
+                except Exception as e:
+                    status = "failed"
+                    result = f"{type(e).__name__}: {e}"
+                print(f"[{now()}] [调度] {task.id} 第 {attempt} 次失败: {result}")
+                if attempt > task.retries:
+                    break
+                await asyncio.sleep(min(2 ** attempt, 30))
+
+            duration_ms = int((time.time() - started) * 1000)
+            st["last_status"] = status
+            st["last_duration_ms"] = duration_ms
+            st["last_report"] = (result or "")[:1000]
+            self._save_state()
+            print(f"[{now()}] [调度] ■ {task.id} 结束 status={status} "
+                  f"耗时 {duration_ms}ms")
+
+            await self._notify(task, status, result, duration_ms)
+
+    async def _invoke(self, task: Task) -> str:
+        fn = self.actions.get(task.action)
+        if fn is None:
+            raise KeyError(f"未注册的动作: {task.action}")
+        # 动作是同步阻塞的（可能调 codeagent），放线程池，避免卡住 tick
+        return await asyncio.wait_for(
+            asyncio.to_thread(fn, **task.params),
+            timeout=task.timeout_sec)
+
+    async def _notify(self, task: Task, status: str, result: str,
+                      duration_ms: int) -> None:
+        if task.notify_on == "never":
+            return
+        if task.notify_on == "failure" and status == "ok":
+            return
+        receiver = task.receiver or {}
+        if not receiver.get("id"):
+            return
+        icon = "✅" if status == "ok" else "❌"
+        text = (f"{icon}【定时任务】{task.id} {status}\n"
+                f"耗时 {duration_ms}ms\n"
+                f"{(result or '（无输出）')[:800]}")
+        try:
+            await self._sender(task).send_text(text, receiver)
+        except Exception as e:
+            print(f"[{now()}] [调度] {task.id} 报告发送失败: {e}")

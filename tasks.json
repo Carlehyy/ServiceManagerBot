@@ -1,0 +1,22 @@
+{
+  "timezone": "Asia/Shanghai",
+  "tick_sec": 30,
+  "tasks": [
+    {
+      "id": "faq_merge",
+      "enabled": false,
+      "cron": "5 0 * * *",
+      "action": "faq_merge",
+      "send_via": "welink-cli",
+      "receiver": { "type": "private", "id": "c00949692" },
+      "params": {},
+      "catchup": true,
+      "catchup_window_sec": 21600,
+      "timeout_sec": 900,
+      "retries": 1,
+      "notify_on": "always"
+    }
+  ],
+  "_comment_duty_reminder": "值班提醒不走调度器：Windows 计划任务 EA_DutyReminder，个人身份 welink-cli，每天 09:00，独立于 bot 进程（bot 挂了也能发）",
+  "_comment_enabled": "faq_merge 先保持 false，与原有 schedule_daily_merge 双轨并行 2-3 天对比后再切流"
+}
