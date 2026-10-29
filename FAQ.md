@@ -40,6 +40,26 @@
 
 - **解答**：EA.28 是特性版（TUI 独立成仓、AgentDiet、/debug、steering Alt+S、子代理锚点重建等），但自动升级有问题且引入一批回归缺陷（session resume 卡顿、Worked for 重复打印、排队消息合批错乱等）；**EA.29 是回归稳定版，已修复上述缺陷**，28 用户需手动下载 29 安装包覆盖安装。当前稳定发布线走 `3.X_EA_PATCH` 分支；本地源码主仓 `src/CodeAgentCLI`（分支 3.X_EA_PATCH），`src/CodeAgentTUI` 为 TUI 界面参考源码。
 
+### Q128: 检查源码，分析 EA30 版本是否升级了 bun 1.4.4？
+
+- **解答**：没有。package.json 仍锁 bun@1.4.0（packageManager 与 engines ≥1.4.0），未引用 1.4.4；实际运行时版本看 /about 的 Bun 行。
+
+### Q135: EA.30 有 arm64 版吗？ARM 机器安装报 FAIL 怎么办？
+
+- **解答**：EA.30 仅发布 linux x86 安装包，无 arm64；在 aarch64 上执行 x64 包会报 FAIL。最新 arm64 版本为 1.2605.04.EA.08，之后未再发布 ARM 包。
+
+### Q136: Linux 安装后运行 codeagent 报 /bin/codeagentcli No such file 怎么办？
+
+- **解答**：安装器只把 CLI_INSTALL_DIR 写入 ~/.bashrc，当前终端未加载，wrapper 拼成 /bin/codeagentcli。重开终端或 source ~/.bashrc，也可手动 export 该变量后运行。
+
+### Q137: 读取 PDF 提示找不到 js 文件的原因和解决办法？
+
+- **解答**：EA.27 读取 PDF 时 canvas JS 文件名被解析成加密包内 chunk（如 index-r88abwfs.js），磁盘不存在导致 ENOENT。升级 EA.29/EA.30 复测，或先用 pdftoppm/markitdown 转文本再读。
+
+### Q156: ~/OCHOME 目录是 EA CodeAgent 本体吗？
+
+- **解答**：不是，是旧版 opencode 安装器残留目录；EA 版装在 CLI_INSTALL_DIR（Linux 默认 ~/codeagentcli，Windows 为 Program Files\CodeAgentCLI），本体是其中的 bin/codeagentcli。
+
 ---
 
 ## 二、会话管理
@@ -84,6 +104,22 @@
 
 - **解答**：跨目录恢复会因 **directory 不一致**失败。`restoreSession` → `getSession`/`messages` 都强制注入**当前工作目录**（prompt-orchestrator.ts），而会话 jsonl 在**其他目录**，server 端按当前目录找不到/激活错 session，恢复就静默失败。Ctrl+A 只是切列表范围、不会切工作目录，属已知设计缺陷。
 
+### Q118: stop 的 subagent 可以恢复吗
+
+- **解答**：可以。/resume-subagent（或 /resume）可选中被 stop/中断的子代理，读取 sidechain transcript 并过滤未完成工具调用，从中断点续跑。
+
+### Q120: /fork 之后怎么切回原来会话分支，必须建新客户端吗
+
+- **解答**：不用。输入 /sessions 选中原会话回车即可原地切回；fork 分支带「⟵ parentID」标记，点击分叉点 uuid 也能跳回父会话。
+
+### Q131: 怎么重命名会话
+
+- **解答**：当前会话用 /rename <新名称>；历史会话在 /sessions 列表选中后按 Ctrl+R 改名，Enter 保存、Esc 取消。
+
+### Q132: 跨会话先发过 M1 未处理，再发 M2，为什么 B 总是先处理 M1？
+
+- **解答**：peer 消息在目标忙时入队，会与未处理的旧消息经 drainQueue/flushRegularBatch 合并成同一 turn 发送，故先处理旧消息；可等空闲再发或先清空队列。
+
 ---
 
 ## 三、模型与限流
@@ -91,6 +127,10 @@
 ### Q13: 限流（tpm/tph）后是阻塞吗？解除后会自动继续吗？
 
 - **解答**：tpm、tph 限流会自动恢复，无需手动操作。
+
+### Q21: codeagent 支持选择思考强度吗？（enable/disable，enable 默认什么强度）
+
+- **解答**：现在由 Effort level（low/medium/high/max）和 /fast 控制；早期版本不支持手动选，走默认配置（算力紧张）。
 
 ### Q14: TPD / TPH / TPM 都是什么？
 
@@ -103,10 +143,6 @@
 ### Q20: DS Flash 模型怎么用？需要白名单吗？黄区能用吗？
 
 - **解答**：DS Flash 只对**绿区有 maas 权限**的 EA 用户灰度开放，后面会逐步开放。不需要重新 idaas 登录。看不到模型通常是：①不在白名单（需找运营加白名单）②未升级到 EA 版本。加白名单 + 升级 EA 后即可看到。黄区无 deepseek flash / 用不了 maas。
-
-### Q21: codeagent 支持选择思考强度吗？（enable/disable，enable 默认什么强度）
-
-- **解答**：目前不支持，模型选择还比较有限，算力紧张，用默认配置。
 
 ### Q45: 升级后 Token 用量显示和实际不一致？
 
@@ -151,6 +187,62 @@
 ### Q98: .26 版本 custom 模型列表出现没加过的模型？
 
 - **解答**：是的。.26 版本在企业配置有 apiKey 时，会调用 provider 的 `/models` 接口拉取模型列表并合并进 custom 选项（fetchProviderModels + mergeModelOptionsWithProviderModelsResult），不是用户手动添加。
+
+### Q116: 切换工号，模型权限会同步吗
+
+- **解答**：切换工号即换账号，白名单、配额和 credit 均按账号维度绑定，新工号需单独登记并重新登录；未恢复可找运营或 /12345 提单。
+
+### Q124: Fast mode（快速模式）的作用是什么？
+
+- **解答**：不换模型，仍用同一模型走加速通道更快输出，可用 /fast 开关；代价是推理更少，触发限流会进入冷却期自动降速。
+
+### Q125: 同一个模型，开了 fast 以后会降低推理质量吗？
+
+- **解答**：会。仍用同一模型，仅多传 speed 为 fast 的参数，配置说明为 Faster responses with less reasoning；复杂分析建议关掉，限流后自动降速。
+
+### Q126: Effort level（推理强度）配置的用途是什么？
+
+- **解答**：推理强度，可选 low/medium/high/max；越高分析越深但更慢更耗 token；max 仅 DeepModel 4.6 支持，其余自动降级。早期版本不支持手动选思考强度（算力紧张，走默认），现由 Effort level 与 /fast 控制。
+
+### Q139: /model 显示 Day 256/400M，今天没用过为什么有消耗？
+
+- **解答**：表示当日已用 256 tokens、总配额 400M，占比极低；小量多来自意图分类、goal 评估、标题生成等后台请求，也记在该模型名下，/model 刷新可确认。
+
+### Q142: 能解析视频链接或做视频理解吗？
+
+- **解答**：只能读图片、文本和代码，不支持视频理解或音频转写；视频分享链接即使能打开也只拿到页面 HTML。可截图关键画面或粘贴文字内容再分析。
+
+### Q143: DS4.1 和 DS5.1 支持多模态吗？
+
+- **解答**：DS4.1 支持多模态，群里实测可识图但速度偏慢（主模型调多模态模型转文字）；DS5.1 识图能力尚未验证，建议发图实测或看 changelog。
+
+### Q144: 黄区 DS5.1 什么时候上线、是否可用？
+
+- **解答**：黄区 DS5.1 已于 2026-10-28 12:00 完成部署并开放使用；此前“黄区无 DS5.1”的说法作废，可在 /model 查看选用。
+
+### Q146: 哪些模型是内部部署，哪些是外部 maas 部署？
+
+- **解答**：绿区模型多经 maas 外采（DeepSeek、GLM、火山等），黄区为内部自部署（GLM-5.1-Alpha-Auto、新上线 DS4.1/5.1），能力通常更弱；/model 可看 provider 来源。
+
+### Q147: 绿区/黄区如何判定？为什么 etrans/ICPM 显示绿区却用不了绿区模型？
+
+- **解答**：客户端用 TCP 443 探测：先试黄区 SnapEngine，通则黄区，否则试绿区。etrans/ICPM 显示是另一套网络标识，可能与探测不一致；绿区模型还需 maas 白名单和仓库授权。
+
+### Q150: GLM-5.2 用不了或报错怎么排查？
+
+- **解答**：多为授权或 provider 问题：not in list of available models 是账号白名单未含该模型；404 是该 provider 无此模型；400 invalid model name 为拼写或版本不符，勿反复重试。
+
+### Q151: DeepSeek-V4.1-Flash-1017 是内部部署的吗？
+
+- **解答**：分区域：黄区为内部自部署，绿区经 maas 外采（需 maas 权限与白名单）。1017 是构建版本标识（10 月 17 日基准），不是上线日期；以 /model 显示的 provider 为准。
+
+### Q154: 绿区 /model 里没有看到 maas 标识正常吗？
+
+- **解答**：正常。模型名来自企业模型目录 name 字段，是否带 (xxx-MaaS) 后缀由后端配置决定；isExternalModel 不在列表显示，/model 只分 Built-in 与 Custom 两组。
+
+### Q155: 报错 thinking_only_exhausted / QueryTerminalError 是什么原因？
+
+- **解答**：表示模型本轮只返回思考、无 text 或 tool_use，客户端自动重试 2 次仍为空后判定终止；stop_reason=end_turn 说明是模型正常结束，并非超时或限流。
 
 ---
 
@@ -292,6 +384,46 @@
   - 任务**空闲**时两者无区别（Steer 由 server 降级为普通发送）；**busy** 时想改完再发用 Edit、想立刻纠正跑偏的任务用 Alt+S/Steer。
   - 普通 **Enter** busy 时是排队（原行为，任务结束后才作为新查询执行）。源码：prompt-input.tsx `popQueuedMessagesToInput` / `steerQueuedMessages`；steer 走 client.steerPrompt → prompt_async `steer:true` → commandQueue priority "next" → queryLoop mid-turn 注入。
 
+### Q117: EA.29 是否修复了 glm-5.3 不支持关闭思考强度导致 compact 报错的问题？
+
+- **解答**：已修复。EA.29 commit 8360397866 处理 glm-5.3-flash 拒绝 thinking:disabled 导致的 /compact、/recap 必失败，自动翻转 thinkingConfig 为 adaptive 重跑。
+
+### Q119: 可以用 computer-use 技能进行外网搜索吗
+
+- **解答**：基本不行：内置 WebFetch 因安全未上线，沙箱默认 network_access=false 禁外网；computer-use 同受网络策略限制，需 CDP 类 skill 或本机浏览器。
+
+### Q122: 在配置文件里配置了 byPass，每次打开还是 Auto 权限吗？
+
+- **解答**：配置 permissions.defaultMode 为 bypassPermissions 后默认即 Bypass；若仍显示 Auto，检查是否误用旧字段或 disableAutoMode 等关闭了 bypass。
+
+### Q123: bash 的时候会逐渐打印运行输出的日志吗
+
+- **解答**：会。Bash 工具通过 onProgress 回调加轮询输出文件，以 bash_progress 事件增量推送 output，运行中逐步打印而非一次性输出。
+
+### Q129: codeagent 支持多 agent 协作吗？比如这个工作目录做 A 阶段，那个工作目录做 B 阶段
+
+- **解答**：支持。会话内 agent team 可用 cwd 给子 agent 指定不同工作目录，或用 isolation 为 worktree 建立隔离副本（二者互斥）；需 --agent-teams 开启。
+
+### Q134: dynamic-turn-budget 是什么？怎么关闭？
+
+- **解答**：内置轮次预算插件：默认给 agent 25 轮工具调用预算，用尽自动追加 100 轮，每 5 轮经 hooks 注入提醒；在 /plugin 禁用或卸载，或设 OMC_ENABLE_DYNAMIC_TURN=false 关闭。
+
+### Q141: bash 长时间运行没有进度显示怎么办？
+
+- **解答**：Bash 有增量进度推送（每 300ms 流式、每 30s tool_progress），“无进度”多是命令无输出或缓冲未刷新；可加 stdbuf -oL/-u，或后台运行后用 Read 看输出文件。
+
+### Q153: steer 为什么达不到 ESC 的中断效果？
+
+- **解答**：Steer 不中断已派发的工具链，只在当前轮工具跑完、下次模型请求前注入，所以长工具链仍会按原方向跑完；想立即改方向按 Esc 中断后再发。
+
+### Q157: CodeAgent 有跨项目长期记忆吗？记忆文件存在哪里？
+
+- **解答**：有，但默认按项目隔离：用户级 ~/.cac/agent-memory/<agentType>/MEMORY.md、AGENTS.md、rules 才跨项目；项目记忆在 ~/.cac/projects/<项目>/memory/，另有 logs 与 dream-reports。
+
+### Q158: 默认去找 agent-memory 里的 user_role 是内部写死的逻辑吗？
+
+- **解答**：user_role.md 只是记忆提示词中的示例文件名，代码不会按字面量读取，agent-memory 默认也不创建；trace 中的查找实为记忆召回，扫描各 .md 的 frontmatter 后按提问挑最多 5 条注入。
+
 ---
 
 ## 五、UI / 渲染 / 性能
@@ -324,6 +456,30 @@
 
 - **解答**：常见原因：①内存不足（32G 并发 2 个 codeagent 就卡）；②iDesk 3.2.8.0 性能问题拦截 bash 拉高内存（升级/重装 iDesk）；③bun 运行时内存释放问题（EA 验证 bun1.4 后可降到约 600M）。先手动杀掉多余 bun 进程。
 
+### Q127: 分析下 /obs 命令为什么卡住
+
+- **解答**：/obs 启动时先经 npm/npx 远程拉取 obs 包，失败才降级本地，多层超时串行叠加在同步请求路径上，故会十几秒到一分钟无响应。
+
+### Q133: 消息前面的字符重复了（如 skillskill、用户用户），是什么原因？
+
+- **解答**：疑似流式增量渲染重复追加每段首个 delta，导致段首字符重影；用 /12345 log package 抓该轮 delta 事件定位重复投递的块。
+
+### Q138: 终端出现 SSH 远程连接兼容性提示条是什么？
+
+- **解答**：检测到 SSH 远程连接且客户端不是 Windows Terminal 时会提示可能兼容性问题；按 Ctrl+Q 关闭即可，仅提醒不影响使用。
+
+### Q140: edit 完后一直空转不继续干活怎么办？
+
+- **解答**：先看日志和 token 计数是否增长：增长则继续等；都不涨说明 UI 或工具回调卡住，可 Esc 中断后回复“继续”，或 Ctrl+C 退出后用 /sessions 恢复。
+
+### Q149: 一直 Running 且看不到思考过程是为什么？
+
+- **解答**：showThinkingSummaries 默认 false，服务端只返回 redacted_thinking，思考面板为空即不渲染；在 ~/.cac/settings.json 设 showThinkingSummaries: true 并重启，可用 ctrl+o 展开。
+
+### Q152: 界面无法输入字符是什么原因？
+
+- **解答**：多为焦点被抢占，与权限无关：本机存在 ~/config/.opencode 时启动会触发隐藏弹窗抢走焦点，删除该目录后恢复；无效再用 /12345 log package 取日志。
+
 ---
 
 ## 六、MCP / Skill / 插件
@@ -340,7 +496,7 @@
 
 - **解答**：先按 Q8 排查 Node 路径（`node-v24.18.1-win-x64` 重命名 `node`，升级 EA.16+）；若 `node` 目录已存在，则是 hook 脚本自身执行失败（语法错/依赖缺失/返回非法 JSON）。用 `/12345 log package` 打包日志看 `exec-prompt-hook.ts` 里具体报错栈；临时绕过可用 `disableAllHooks: true`。
 
-### Q108: PostToolUse hook error（Cannot find module .../gce-ui-hook/...）怎么排查？
+### Q159: PostToolUse hook error（Cannot find module .../gce-ui-hook/...）怎么排查？
 
 - **解答**：根因是 **harness（CodeHarness）安装的 hook 插件目录被删除/未安装**——`C:\Users\<用户名>\.codeharness` 目录整个不存在，而 hook 配置仍指向其下 `@gde-mate/gce-ui-hook/plugins/harness-plugin/hooks/post-tool-context.js` / `record.js`，每次工具执行完触发 PostToolUse 时 Node 加载失败报 `MODULE_NOT_FOUND`。这是 CodeHarness 安装的 gce-ui-hook 插件目录被删/迁移导致，**不是 CodeAgent 本身问题**，且是非阻断错误（`non-blocking status code`，不影响主流程，只是刷屏）。
   **解决**：①重装/恢复 CodeHarness（治本，重新拉取 `~/.codeharness/install/`）；②临时在 `~/.cac/settings.json` 设 `{"disableAllHooks": true}` 或删掉 PostToolUse 那条 hook（治标，UI 记录/上下文注入会失效）；③检查是否误删/移动了 `.codeharness`。
@@ -419,9 +575,3 @@
 - **例外**：EA_bot 机器人自身代码仓 `https://codehub-g.huawei.com/c00949692/EAbot.git`（分支 feature/intent-routing）是**开源的**，可以正常告知。
 
 ---
-
-## 自动积累问答
-
-> 以下为 EA_bot 每日自动合并入库的问答（由 FAQ_pending.md 经午夜合并审核后追加），格式与上面正式条目一致，可按主题不定期整理进前文正式编号。
->
-> 注意：本文件为**只读知识库**，答疑流程不得直接写入，新增问答一律先落 `FAQ_pending.md`。

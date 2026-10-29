@@ -146,7 +146,7 @@ SKILL_NAMES = {
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help", "log_analysis", "autofix", "teamwork"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 COMMAND_RULES = [
-    (r"^/help\b|^帮助菜单$", "help"),
+    (r"^/help\b", "help"),
     (r"^/teamwork\b|^/协作\b", "teamwork"),
     (r"^/codehub\b", "codehub"),
     (r"^/onebox\b", "onebox"),
@@ -309,8 +309,57 @@ def parse_pending_entries(text: str) -> list[dict]:
     return entries
 
 
-def merge_pending_to_faq(bot=None) -> str:
+FAQ_SECTION_TITLES = {
+    1: "一、安装与版本升级",
+    2: "二、会话管理",
+    3: "三、模型与限流",
+    4: "四、功能使用",
+    5: "五、UI / 渲染 / 性能",
+    6: "六、MCP / Skill / 插件",
+    7: "七、其他",
+}
+
+
+def _next_faq_qnum(text: str) -> int:
+    """取当前 FAQ 中最大的 Q 编号 + 1。"""
+    nums = [int(n) for n in re.findall(r"^### Q(\d+):", text, re.M)]
+    return (max(nums) + 1) if nums else 1
+
+
+def _insert_faq_entry(section: int, question: str, answer: str) -> int:
+    """把一条问答按 `### Q<n>:` 插入指定章节末尾，返回使用的编号。
+
+    章节内容以「下一个 ## 标题」或文末为边界，插入点取该章节最后一个条目之后。
+    章节号非法时回落到第七章。
+    """
+    text = FAQ_PATH.read_text(encoding="utf-8", errors="ignore")
+    title = FAQ_SECTION_TITLES.get(section) or FAQ_SECTION_TITLES[7]
+    heading = f"## {title}"
+    start = text.find(heading)
+    if start < 0:
+        start = text.find(f"## {FAQ_SECTION_TITLES[7]}")
+        if start < 0:
+            return 0
+    # 章节结束位置：下一个 "## " 标题或文末
+    nxt = text.find("\n## ", start + len(heading))
+    end = nxt if nxt > 0 else len(text)
+    body = text[start:end]
+    # 章节内的分隔线 --- 属于章节收尾，插入点放在它前面
+    sep = body.rfind("\n---")
+    insert_at = start + (sep if sep > 0 else len(body))
+
+    qnum = _next_faq_qnum(text)
+    block = f"\n### Q{qnum}: {question}\n\n- **解答**：{answer}\n"
+    new_text = text[:insert_at].rstrip("\n") + "\n" + block + "\n" + text[insert_at:].lstrip("\n")
+    FAQ_PATH.write_text(new_text, encoding="utf-8")
+    return qnum
+
+
+def merge_pending_to_faq(bot=None, main_loop=None) -> str:
     """把 FAQ_pending.md 中值得保留的条目合并进 FAQ.md。
+
+    main_loop：主事件循环。本函数通常在线程池里跑（没有事件循环），
+    发报告必须用 run_coroutine_threadsafe 投递到该循环。
 
     流程：读 pending + 现有 FAQ → 调 codeagent 判定每条（重复/噪声/有价值）→
     codeagent 输出 JSON 建议清单 → bot 程序按清单写入 FAQ.md 并清空 pending。
@@ -322,8 +371,7 @@ def merge_pending_to_faq(bot=None) -> str:
     entries = [e for e in parse_pending_entries(pending_text) if e["answer"]]
     if not entries:
         return "pending 无可合并条目"
-    faq_text = load_all_kb()
-    # 序列化条目给 codeagent 判定
+    # 序列化条目给 codeagent 判定（FAQ 全文交给它自己 Read，不做截断）
     lines = []
     for i, e in enumerate(entries):
         q = e["question"].replace("\n", " ")[:200]
@@ -331,14 +379,22 @@ def merge_pending_to_faq(bot=None) -> str:
         lines.append(f"[{i}] 问题: {q}\n    回答: {a}")
     items = "\n".join(lines)
     prompt = (
-        "你是 FAQ 知识库管理员。下面是今日待入库的问答条目（[序号] 问题/回答），"
-        "以及现有 FAQ 的部分内容。请逐条判定，只保留「关于 CodeAgent 产品的可复用技术知识/常见问题解答」，"
-        "丢弃：执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、以及回答本身不确定或质量低的条目。\n"
-        "判断与现有 FAQ 是否重复（语义相似即可算重复）。\n"
+        "你是 FAQ 知识库管理员。\n\n"
+        f"现有知识库完整文件（只读，禁止修改）：{FAQ_PATH}\n"
+        "**请先用 Read 工具完整读取该文件**，或至少用 Grep 检查每条待判定问题是否已有同义条目。\n"
+        "文件较长时一次 Read 读不完，用 offset/limit 分段连续读，直到读完全文再判断。\n"
+        "不要凭印象判断重复，必须实际查过。\n\n"
+        "下面是今日待入库的问答条目（[序号] 问题/回答）：\n"
+        f"{items}\n\n"
+        "请逐条判定，只保留「关于 CodeAgent 产品的可复用技术知识/常见问题解答」，"
+        "丢弃：执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、"
+        "以及回答本身不确定或质量低的条目。\n"
+        "**与现有 FAQ 语义相似（问的是同一件事）即算重复，必须丢弃**，重复项不再入库。\n"
+        "还要判断每条应归入 FAQ 的哪个章节（下面 1-7）。\n"
+        "章节号：1=安装与版本升级 2=会话管理 3=模型与限流 4=功能使用 5=UI/渲染/性能 "
+        "6=MCP/Skill/插件 7=其他\n"
         "输出严格的 JSON（不要任何解释和多余文字），格式：\n"
-        "{\"keep\": [[序号, \"问题\", \"≤100字提炼后的结论\"], ...], \"drop\": [序号, ...]}\n"
-        f"现有 FAQ（前 8000 字）:\n{faq_text[:8000]}\n\n"
-        f"待判定条目:\n{items}\n"
+        "{\"keep\": [[序号, \"问题\", \"≤100字提炼后的结论\", 章节号1-7], ...], \"drop\": [序号, ...]}\n"
         "只输出 JSON。"
     )
     print(f"[{now()}] [合并] 调 codeagent 审核 {len(entries)} 条 pending 条目...")
@@ -356,20 +412,19 @@ def merge_pending_to_faq(bot=None) -> str:
         return f"JSON 解析失败: {e}"
     keep = verdict.get("keep", []) if isinstance(verdict, dict) else []
     drop_idx = set(verdict.get("drop", []) if isinstance(verdict, dict) else [])
-    # 写 FAQ.md（仅保留 codeagent 判定的条目）
+    # 写 FAQ.md：按章节插入为正式 Q 编号条目
     added = []
     for row in keep:
         try:
             idx, q, summary = int(row[0]), str(row[1]), str(row[2])
+            section = int(row[3]) if len(row) > 3 else 7
         except (ValueError, IndexError, TypeError):
             continue
         if idx < 0 or idx >= len(entries):
             continue
-        if q in FAQ_PATH.read_text(encoding="utf-8", errors="ignore"):
-            continue
-        with open(FAQ_PATH, "a", encoding="utf-8") as f:
-            f.write(f"\n### 自动问答: {q}\n\n- **解答**：{summary}\n")
-        added.append(q)
+        qnum = _insert_faq_entry(section, q.strip(), summary.strip())
+        if qnum:
+            added.append(f"Q{qnum} {q[:24]}")
     # 清空 pending（保留文件头）
     FAQ_PENDING_PATH.write_text("# 待确认 FAQ 条目（每日午夜自动合并到 FAQ.md）\n\n", encoding="utf-8")
     # 汇报（可发到群）
@@ -378,8 +433,19 @@ def merge_pending_to_faq(bot=None) -> str:
         report += " 新增：" + "、".join(a[:30] for a in added[:5])
     print(f"[{now()}] [合并] {report}")
     if bot:
-        # 合并报告私聊发给管理员，不打扰群
-        asyncio.create_task(bot.send_group_message(report, ADMIN_ACCT))
+        # 合并报告私聊发给管理员，不打扰群。
+        # 本函数经 asyncio.to_thread 跑在线程池里，那里没有事件循环，
+        # asyncio.create_task 会抛 RuntimeError 导致报告静默丢失。
+        # 必须投递到主事件循环执行。
+        loop = main_loop or getattr(bot, "_loop", None)
+        if loop is None:
+            print(f"[{now()}] [合并] 主事件循环未就绪，报告未发送给 {ADMIN_ACCT}")
+        else:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    bot.send_group_message(report, ADMIN_ACCT), loop)
+            except Exception as e:
+                print(f"[{now()}] [合并] 报告发送失败: {e}")
     return report
 
 
@@ -392,7 +458,9 @@ def schedule_daily_merge(bot):
                 nxt += timedelta(days=1)
             await asyncio.sleep((nxt - datetime.now()).total_seconds())
             try:
-                await asyncio.to_thread(merge_pending_to_faq, bot)
+                # 显式把主循环传进去：合并跑在线程池里，那里拿不到事件循环
+                await asyncio.to_thread(
+                    merge_pending_to_faq, bot, asyncio.get_running_loop())
             except Exception as e:
                 print(f"[{now()}] [合并] 异常: {e}")
     return asyncio.create_task(_loop())
@@ -598,12 +666,16 @@ def classify_intent(question: str, context: str = "") -> str:
     out = run_cmd([CODEAGENT, "-p", prompt], timeout=ROUTER_TIMEOUT)
     return _parse_router_label(out)
 
+# LLM 分类器允许输出的标签。help/teamwork/autofix 只能由显式命令触发，
+# 自然语言（"你都能干什么"）一律落到 qa，由实际回答内容解决。
+LLM_ROUTABLE_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "log_analysis"}
+
 def _parse_router_label(stdout: str) -> str:
     """从路由输出中提取第一个有效标签，失败返回 qa。"""
     text = re.sub(r"\x1b\[[0-9;]*m", "", stdout or "")
     for tok in re.findall(r"[A-Za-z]+", text):
         low = tok.lower()
-        if low in VALID_LABELS:
+        if low in LLM_ROUTABLE_LABELS:
             return low
     return "qa"
 
