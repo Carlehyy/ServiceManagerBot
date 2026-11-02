@@ -138,65 +138,37 @@ def set_enabled(wid: str, owner: str, enabled: bool) -> bool:
     return hit
 
 
-# ── 匹配逻辑 ─────────────────────────────────────────────
+# ── 工号校验（不依赖 welink-cli） ────────────────────────
+# 机器人所在机器不一定装了 welink-cli，因此不做运行时姓名反查。
+# 姓名一律在创建阶段要求用户补工号，避免"配置成功但永远不触发"。
 
-# 姓名 → 工号缓存（watcher 里 from 可能存的是姓名，消息里只有工号）
-_NAME_CACHE: dict[str, set[str]] = {}
+ACCOUNT_RE = re.compile(r"^[a-zA-Z](?:wx\d+|\d{8})$")
 
 
-def resolve_accounts_by_name(name: str) -> set[str]:
-    """用 welink-cli 查姓名对应工号，带进程内缓存。
+def is_valid_account(s: str) -> bool:
+    """是否形如 WeLink 工号：l00951924 / twx1159283。"""
+    return bool(ACCOUNT_RE.match((s or "").strip()))
 
-    查不到返回空集（调用方按不匹配处理）。
-    """
-    key = (name or "").strip()
-    if not key:
-        return set()
-    if key in _NAME_CACHE:
-        return _NAME_CACHE[key]
-    accts: set[str] = set()
-    try:
-        import subprocess
-        proc = subprocess.run(
-            ["welink-cli", "search", "person", "--text", key, "--page-size", "5"],
-            capture_output=True, encoding="utf-8", errors="ignore",
-            timeout=20, stdin=subprocess.DEVNULL)
-        if proc.returncode == 0:
-            data = json.loads(proc.stdout or "{}")
-            rows = ((data.get("search_cli_person") or {}).get("data") or [])
-            for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                disp = str(r.get("chineseName") or r.get("englishName") or "").strip()
-                acct = str(r.get("welinkId") or r.get("employeeNumber") or "").strip()
-                # 只接受中文名与查询名完全一致的结果，避免模糊命中误伤
-                if acct and disp == key:
-                    accts.add(acct)
-    except Exception as e:
-        print(f"[{now()}] [监听] 姓名查询失败 {key}: {e}")
-    _NAME_CACHE[key] = accts
-    return accts
+
+def split_senders(senders: list[str]) -> tuple[list[str], list[str]]:
+    """拆出合法工号与非法条目（姓名、纯数字等）。"""
+    ok, bad = [], []
+    for s in senders or []:
+        v = (s or "").strip()
+        if not v:
+            continue
+        (ok if is_valid_account(v) else bad).append(v)
+    return ok, bad
 
 
 def _sender_hit(sender: str, senders: list[str]) -> bool:
-    """判断发送人是否命中规则里的 from 列表。
+    """判断发送人是否命中 from 列表。只做工号精确比对。
 
-    from 里可能是工号，也可能是姓名（用户只说「李钒生」时）。
-    工号直接比；姓名则查 WeLink 拿到工号再比。
+    历史规则里若残留姓名，按不匹配处理（创建阶段已拦截）。
     """
     if not senders:
         return True
-    if sender in senders:
-        return True
-    for item in senders:
-        if not item:
-            continue
-        # 形如账号（字母开头 + 数字）说明用户已给工号，直接比过就够了
-        if re.match(r"^[a-zA-Z](?:wx\d+|\d{8})$", item):
-            continue
-        if sender in resolve_accounts_by_name(item):
-            return True
-    return False
+    return any(sender == (s or "").strip() for s in senders)
 
 
 def match(watcher: dict, group_id: str, sender: str, text: str) -> tuple[bool, str]:
@@ -327,10 +299,12 @@ _PARSE_PROMPT = """你是消息监听规则解析器。把用户的话转成监�
 }}
 
 判定规则：
-- 用户指定了发送人时，把其工号放进 from；只给姓名则把姓名写进 from 并在 ambiguity 提示需要工号
+- 用户指定了发送人时，只接受 WeLink 工号（如 l00619703）放进 from；
+  若用户只给了姓名，ok 设为 false，ambiguity 说明需要该人的工号
 - 优先用 keywords（全部命中）表达精确条件；条件宽泛时用 keywords_any
-- **keywords 必须逐个能在用户原话中字面找到**，不要加标点、不要补全成用户没说过的词
-  （例：用户说「EA.XX已发布」→ 取 "EA" 和 "已发布"，不要取 "EA." 或 "EA.XX"）
+- **keywords 必须逐个能在用户原话中字面找到**，不要补全成用户没说过的词
+  （例：用户说「EA.30已发布」→ 可取 "EA"、"已发布"、"EA.30"；
+   但 "EA.XX" 这类模板占位符不能取，实际消息里没有 XX）
 - regex 仅在用户明确要求正则时使用
 - instruction 要写清：拿到什么、做什么、产出什么、写到哪
 - 不要写「发送」相关动作，结果由系统发送
@@ -364,14 +338,25 @@ def parse_watcher(text: str, group_id: str) -> dict:
     kws_any = [k for k in (data.get("keywords_any") or []) if k]
     rx = (data.get("regex") or "").strip()
 
-    # 兜底：模型可能给出用户没说过的词（如把「EA.XX已发布」写成 "EA."），
-    # 那样在实际消息里永远匹配不上。只保留原话中字面出现的。
+    # 发送人必须是工号。机器人机器不一定装 welink-cli，无法运行时把姓名转工号，
+    # 因此这里直接拒绝并回问，避免"创建成功但永远不触发"。
+    senders = [str(x).strip() for x in (data.get("from") or []) if str(x).strip()]
+    good_from, bad_from = split_senders(senders)
+    if bad_from:
+        return {"ok": False,
+                "ambiguity": "发送人必须是 WeLink 工号（如 l00619703），"
+                             f"无法识别：{'、'.join(bad_from)}。"
+                             "请补充对应工号后重新创建。"}
+
+    # 关键词必须能在用户原话里字面找到，否则实际消息永远匹配不上。
+    # 模型偶尔会补全或改写成用户没说过的词，这里明确拒绝并给出改法。
     src = text or ""
-    dropped = [k for k in (kws + kws_any) if k not in src]
-    if dropped:
-        print(f"[{now()}] [监听] 丢弃原话中不存在的关键词: {dropped}")
-    kws = [k for k in kws if k in src]
-    kws_any = [k for k in kws_any if k in src]
+    missing = [k for k in (kws + kws_any) if k not in src]
+    if missing:
+        return {"ok": False,
+                "ambiguity": f"这些关键词在你的描述里找不到：{'、'.join(missing)}。"
+                             "请把要匹配的原话用「」括起来，"
+                             "例如「EA.30已发布」，我会按原文提取关键词。"}
 
     if not (kws or kws_any or rx):
         return {"ok": False,
@@ -390,7 +375,7 @@ def parse_watcher(text: str, group_id: str) -> dict:
     return {
         "ok": True,
         "label": str(data.get("label", ""))[:20] or "监听规则",
-        "from": [str(x) for x in (data.get("from") or [])],
+        "from": good_from,
         "keywords": kws,
         "keywords_any": kws_any,
         "regex": rx,
