@@ -19,5 +19,7 @@
   "enable_intent_router": true,
 "callback_port": 4081,
   "schedule_allowed": ["c00949692"],
-  "schedule_max_per_user": 10
+  "schedule_max_per_user": 10,
+  "watcher_allowed": ["c00949692"],
+  "watcher_max_per_user": 10
 }

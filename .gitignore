@@ -12,6 +12,8 @@ scheduler_state.json
 scheduler_state.tmp
 tasks_user.json
 tasks_user.tmp
+watchers.json
+watchers.tmp
 log/
 temp/
 images/

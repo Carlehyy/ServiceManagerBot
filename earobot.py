@@ -38,6 +38,7 @@ except ImportError:
     web = None
 
 import schedule_user
+import watcher
 
 # 管道/重定向下 stdout 默认全缓冲，改为行缓冲 + utf-8
 sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
@@ -147,7 +148,7 @@ SKILL_NAMES = {
 }
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
-                "log_analysis", "autofix", "teamwork", "schedule"}
+                "log_analysis", "autofix", "teamwork", "schedule", "watch"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 COMMAND_RULES = [
     (r"^/help\b", "help"),
@@ -158,6 +159,7 @@ COMMAND_RULES = [
     (r"^/日志分析\b|^/log\b", "log_analysis"),
     (r"^/autofix\b|^/自动修复\b", "autofix"),
     (r"^/定时", "schedule"),
+    (r"^/监听", "watch"),
 ]
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
@@ -186,6 +188,7 @@ REPLY_FORMATS = {
     "teamwork":  "🤖【EA_bot·协作】\n{a}",
     "help":     "{a}",
     "schedule": "{a}",
+    "watch":    "{a}",
 }
 
 
@@ -516,6 +519,58 @@ SCHEDULED_ACTIONS = {
     "faq_merge": action_faq_merge,
     "agent": action_agent,
 }
+
+
+# ─── 监听模式动作执行 ─────────────────────────────────────
+
+def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
+    """监听命中后在后台线程执行动作，并把结果发到 notify 指定目标。
+
+    与定时任务共用 SCHED_AGENT_LOCK：两者都是无人值守的 codeagent 调用，
+    并发会 EBADF 崩溃。代价是监听动作和群答疑会短暂排队。
+    """
+    wid = w.get("id", "?")
+    started = time.time()
+    try:
+        instruction = watcher.build_instruction(w, sender, text)
+        prompt = (
+            f"{INFO_REDLINE}"
+            f"这是由群消息关键词触发的监听任务，请独立完成并直接给出结果：\n"
+            f"{instruction}\n\n"
+            "【硬性约束】\n"
+            "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或建群接口。\n"
+            "2. 结果由系统自动发送，你只需输出内容本身。\n"
+            "3. 不要询问、不要等待确认；无法完成时直接说明原因。\n"
+            "4. 输出精炼，必要时用编号列表。\n"
+        )
+        with SCHED_AGENT_LOCK:
+            out = call_codeagent_with_session(
+                prompt, f"watch:{wid}",
+                timeout=int(w.get("timeout_sec", 1800)))
+        answer = extract_final_reply(out) or "（codeagent 无有效输出）"
+        status, icon = "ok", "✅"
+    except Exception as e:
+        answer = f"{type(e).__name__}: {e}"
+        status, icon = "failed", "❌"
+        print(f"[{now()}] [监听] {wid} 执行失败: {e}")
+
+    cost = int((time.time() - started) * 1000)
+    print(f"[{now()}] [监听] {wid} 结束 status={status} 耗时 {cost}ms")
+
+    notify = w.get("notify") or {}
+    target = notify.get("id") or ""
+    if not target or bot is None:
+        return
+    msg = (f"{icon}【监听触发】{w.get('label') or wid}\n"
+           f"触发人：{sender}\n"
+           f"耗时 {cost}ms\n\n"
+           f"{(answer or '（无输出）')[:1500]}")
+    try:
+        fut = asyncio.run_coroutine_threadsafe(
+            bot.send_group_message(msg, target), bot._loop)
+        fut.result(timeout=60)
+    except Exception as e:
+        print(f"[{now()}] [监听] {wid} 结果发送失败: {e}")
 
 TASKS_PATH = BASE_DIR / "tasks.json"
 TASKS_USER_PATH = BASE_DIR / "tasks_user.json"   # 用户创建的，已 gitignore
@@ -996,6 +1051,98 @@ def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
     return True, ""
 
 
+# ══════════════════════════════════════════════════════════
+# 消息监听 Handler（/监听）
+# ══════════════════════════════════════════════════════════
+
+WATCHER_ALLOWED = set(CFG.get("watcher_allowed", CFG.get("schedule_allowed", [])))
+WATCH_MAX_PER_USER = int(CFG.get("watcher_max_per_user", 10))
+
+
+def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
+    """监听规则会触发无人值守动作，权限比定时任务更严：
+    私聊仅白名单；群聊仅白名单。默认沿用 schedule_allowed。
+    """
+    if sender in WATCHER_ALLOWED or sender == ADMIN_ACCT:
+        return True, ""
+    return False, ("🤖【EA_bot·监听】监听规则会触发无人值守动作，"
+                   "仅管理员可配置。如需开通请联系群主。")
+
+
+def handle_watch(question, context, image_path, chat_key, sender, bot):
+    """监听模式：/监听 创建，/监听列表 等管理。"""
+    ok, err = _watcher_perm(sender, chat_key)
+    if not ok:
+        return HandlerResult(err, from_kb=True, write_kb=False)
+
+    body = re.sub(r"^/监听\s*", "", question).strip()
+    low = body.lower()
+
+    # 结果发送目标：群聊回本群；私聊发自己
+    if chat_id_is_group(chat_key):
+        notify = {"type": "group", "id": chat_key[2:]}
+        group_id = chat_key[2:]
+    else:
+        notify = {"type": "private", "id": sender}
+        group_id = ""
+
+    # ── 管理命令 ──
+    if body in ("列表", "list", ""):
+        return HandlerResult(watcher.format_watcher_list(sender),
+                             from_kb=True, write_kb=False)
+    if low.startswith("详情"):
+        wid = body[2:].strip()
+        if not wid:
+            return HandlerResult("用法：/监听详情 <id>", from_kb=True, write_kb=False)
+        return HandlerResult(watcher.format_watcher_detail(wid, sender),
+                             from_kb=True, write_kb=False)
+    if low.startswith("删除") or low.startswith("delete"):
+        wid = re.sub(r"^(删除|delete)", "", body, flags=re.I).strip()
+        if not wid:
+            return HandlerResult("用法：/监听删除 <id>", from_kb=True, write_kb=False)
+        gone = watcher.remove_watcher(wid, sender)
+        return HandlerResult(f"✅ 已删除 `{wid}`" if gone
+                             else f"未找到监听规则 `{wid}`（或不属于你）",
+                             from_kb=True, write_kb=False)
+    if low.startswith("暂停") or low.startswith("pause"):
+        wid = re.sub(r"^(暂停|pause)", "", body, flags=re.I).strip()
+        hit = watcher.set_enabled(wid, sender, False)
+        return HandlerResult(f"⏸ 已暂停 `{wid}`" if hit else f"未找到 `{wid}`",
+                             from_kb=True, write_kb=False)
+    if low.startswith("恢复") or low.startswith("resume"):
+        wid = re.sub(r"^(恢复|resume)", "", body, flags=re.I).strip()
+        hit = watcher.set_enabled(wid, sender, True)
+        return HandlerResult(f"▶️ 已恢复 `{wid}`" if hit else f"未找到 `{wid}`",
+                             from_kb=True, write_kb=False)
+
+    # ── 创建 ──
+    if not body:
+        return HandlerResult(
+            "🤖【EA_bot·监听】\n"
+            "创建：描述「谁」说「什么」时「做什么」，例如\n"
+            "  /监听 李钒生说「EA.XX已发布」时，拉取 3.X_EA_PATCH 并记录 changelog\n"
+            "管理：/监听列表｜/监听详情 <id>｜/监听暂停 <id>｜"
+            "/监听恢复 <id>｜/监听删除 <id>",
+            from_kb=True, write_kb=False)
+
+    mine = watcher.list_watchers(sender)
+    if len(mine) >= WATCH_MAX_PER_USER:
+        return HandlerResult(
+            f"你已有 {len(mine)} 条监听规则，上限 {WATCH_MAX_PER_USER} 条。"
+            "请先用 /监听删除 <id> 清理。", from_kb=True, write_kb=False)
+
+    plan = watcher.parse_watcher(body, group_id)
+    if not plan.get("ok"):
+        return HandlerResult(
+            f"🤖【EA_bot·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
+            "请说清楚：谁（可省略）、说什么关键词、命中后做什么。",
+            from_kb=True, write_kb=False)
+
+    watcher.stash_pending(chat_key, plan, sender, group_id, notify)
+    return HandlerResult(watcher.format_preview(plan, group_id),
+                         from_kb=True, write_kb=False)
+
+
 def handle_schedule(question, context, image_path, chat_key, sender, bot):
     """定时任务：创建 / 列表 / 详情 / 删除 / 暂停 / 恢复。"""
     ok, err = _schedule_perm(sender, chat_key)
@@ -1094,92 +1241,7 @@ def _schedule_allowed(chat_key: str, sender: str) -> tuple[bool, str]:
                    "你可以私聊我创建，结果只会发给你自己。")
 
 
-def handle_schedule(question, context, image_path, chat_key, sender, bot):
-    """/定时 系列命令 + 自然语言创建定时任务。"""
-    import schedule_user as su
 
-    body = re.sub(r"^/定时\s*", "", question.strip()).strip()
-
-    # ── 管理子命令 ──
-    if body in ("列表", "list", ""):
-        return HandlerResult(su.format_task_list(sender), from_kb=True, write_kb=False)
-    m = re.match(r"^(详情|detail)\s+(\S+)$", body)
-    if m:
-        return HandlerResult(su.format_task_detail(sender, m.group(2)),
-                             from_kb=True, write_kb=False)
-    m = re.match(r"^(删除|delete)\s+(\S+)$", body)
-    if m:
-        ok = su.remove_task(m.group(2), sender)
-        msg = (f"已删除任务 `{m.group(2)}`" if ok
-               else f"未找到任务 `{m.group(2)}`（或不属于你）")
-        return HandlerResult(msg, from_kb=True, write_kb=False)
-    m = re.match(r"^(暂停|pause)\s+(\S+)$", body)
-    if m:
-        ok = su.set_enabled(m.group(2), sender, False)
-        return HandlerResult(f"已暂停 `{m.group(2)}`" if ok else "未找到该任务",
-                             from_kb=True, write_kb=False)
-    m = re.match(r"^(恢复|resume|启用)\s+(\S+)$", body)
-    if m:
-        ok = su.set_enabled(m.group(2), sender, True)
-        return HandlerResult(f"已恢复 `{m.group(2)}`" if ok else "未找到该任务",
-                             from_kb=True, write_kb=False)
-
-    # ── 创建：先检查权限 ──
-    allowed, reason = _schedule_allowed(chat_key, sender)
-    if not allowed:
-        return HandlerResult(reason, from_kb=True, write_kb=False)
-    if not body:
-        return HandlerResult(
-            "用法：\n"
-            "  /定时 每天9点帮我看下 MR 列表\n"
-            "  /定时列表 /定时详情 <id> /定时删除 <id> /定时暂停 <id> /定时恢复 <id>",
-            from_kb=True, write_kb=False)
-
-    # 限流：每人最多 10 个
-    if len(su.list_user_tasks(sender)) >= 10:
-        return HandlerResult("你已有 10 个定时任务，请先删除不用的再创建。",
-                             from_kb=True, write_kb=False)
-
-    # ── 解析（做法 A：codeagent）──
-    plan = su.parse_schedule(body)
-    if not plan.get("ok"):
-        return HandlerResult(
-            f"我没理解清楚时间安排：{plan.get('ambiguity') or '请说得更明确些'}\n"
-            f"示例：/定时 每天9点帮我看下待我检视的 MR",
-            from_kb=True, write_kb=False)
-
-    # ── 预览确认（防 cron 理解错误）──
-    receiver = _schedule_receiver(chat_key, sender)
-    su.stash_pending(chat_key, plan, sender, receiver)
-    return HandlerResult(su.format_preview(plan, receiver),
-                         from_kb=True, write_kb=False)
-
-
-def _try_confirm_schedule(bot, chat_key: str, sender: str, text: str) -> bool:
-    """用户在预览后回复「是/否」时收口。返回 True 表示已消化该消息。"""
-    import schedule_user as su
-    if not su.has_pending(chat_key):
-        return False
-    body = strip_bot_mention(text).strip()
-    if body not in ("是", "好", "确认", "yes", "y", "否", "不", "取消", "no", "n"):
-        return False
-    item = su.pop_pending(chat_key)
-    if not item:
-        return False
-    if body in ("否", "不", "取消", "no", "n"):
-        reply = "已取消，未创建定时任务。"
-    else:
-        task = su.build_task(item["plan"], item["sender"], item["receiver"])
-        su.add_task(task)
-        reply = (f"✅ 已创建定时任务 `{task['id']}`\n"
-                 f"标题：{task['label']}\n"
-                 f"下次执行：{su.next_run_of(task['cron'])}\n"
-                 f"（重启 bot 后生效；/定时详情 {task['id']} 可查状态）")
-    import asyncio
-    asyncio.ensure_future(bot.send_group_message(reply, item["receiver"]["id"]
-                                                 if item["receiver"]["type"] == "group"
-                                                 else item["sender"]))
-    return True
 
 
 # ══════════════════════════════════════════════════════════
@@ -1395,6 +1457,7 @@ INTENT_HANDLERS = {
     "log_analysis": "handle_log_analysis",
     "autofix": "handle_autofix",
     "schedule": "handle_schedule",
+    "watch": "handle_watch",
     "qa": "answer_question",
 }
 
@@ -1801,7 +1864,7 @@ class WSBot:
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
 
-        # 定时任务确认：上一条是预览时，"是/否"优先拦截
+        # 定时任务 / 监听规则确认：上一条是预览时，"是/否"优先拦截
         if schedule_user.has_pending(chat_key):
             verdict = re.sub(r"^[@\s]+", "", question).strip()
             if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
@@ -1826,6 +1889,35 @@ class WSBot:
                 return
             else:
                 reply = ("🤖【EA_bot·定时】收到，但需要你明确回复：\n"
+                         "「是」创建　「否」取消（5 分钟内有效）")
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                return
+
+        if watcher.has_pending(chat_key):
+            verdict = re.sub(r"^[@\s]+", "", question).strip()
+            if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
+                item = watcher.pop_pending(chat_key)
+                if item:
+                    w = watcher.build_watcher(
+                        item["plan"], item["group_id"],
+                        item["sender"], item["notify"])
+                    watcher.add_watcher(w)
+                    reply = (f"🤖【EA_bot·监听】✅ 已创建\n"
+                             f"📌 {w['label']}\n"
+                             f"🔍 条件：{w.get('keywords') or w.get('keywords_any') or w.get('regex')}\n"
+                             f"ID：{w['id']}\n"
+                             f"用 /监听详情 {w['id']} 查看，/监听删除 {w['id']} 删除")
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    print(f"[{now()}] [监听] 已创建 {w['id']}")
+                    return
+            elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
+                watcher.pop_pending(chat_key)
+                reply = "🤖【EA_bot·监听】已取消，未创建规则。"
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                print(f"[{now()}] [监听] 用户取消创建")
+                return
+            else:
+                reply = ("🤖【EA_bot·监听】收到，但需要你明确回复：\n"
                          "「是」创建　「否」取消（5 分钟内有效）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
@@ -2029,8 +2121,41 @@ class WSBot:
         if msg.get("type") == "weLinkMessage":
             parsed = parse_ws_message(msg)
             if parsed:
+                # 监听模式必须在 debounce 之前：命中关键词的群消息通常不 @ bot，
+                # 进入缓冲后会被"未 @ 则丢弃"直接过滤掉。
+                self._check_watchers(parsed)
                 self._buffer_message(parsed)
             return
+
+    def _check_watchers(self, parsed: dict) -> None:
+        """关键词监听：命中则起后台线程执行动作，不阻塞收消息。"""
+        group_id = parsed.get("groupId", "") or ""
+        sender = parsed.get("sender", "") or ""
+        text = parsed.get("text", "") or ""
+        if not text:
+            return
+        try:
+            items = watcher.load_watchers()
+        except Exception as e:
+            print(f"[{now()}] [监听] 加载规则失败: {e}")
+            return
+        for w in items:
+            try:
+                hit, why = watcher.match(w, group_id, sender, text)
+            except Exception as e:
+                print(f"[{now()}] [监听] {w.get('id')} 匹配异常: {e}")
+                continue
+            if not hit:
+                continue
+            if not watcher.cooldown_ok(w):
+                print(f"[{now()}] [监听] {w['id']} 冷却中，跳过（{why}）")
+                continue
+            print(f"[{now()}] [监听] {w['id']} 命中（{why}）→ 启动动作")
+            threading.Thread(
+                target=run_watcher_action,
+                args=(w, sender, text, self),
+                daemon=True, name=f"watch-{w['id'][:16]}",
+            ).start()
 
     def _buffer_message(self, parsed: dict):
         """按 sender 攒消息，1 秒后统一处理。"""
