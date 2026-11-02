@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections import namedtuple
@@ -35,6 +36,8 @@ try:
     from aiohttp import web
 except ImportError:
     web = None
+
+import schedule_user
 
 # 管道/重定向下 stdout 默认全缓冲，改为行缓冲 + utf-8
 sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
@@ -143,7 +146,8 @@ SKILL_NAMES = {
     "log_analysis": "log-analysis",
 }
 
-VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help", "log_analysis", "autofix", "teamwork"}
+VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
+                "log_analysis", "autofix", "teamwork", "schedule"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 COMMAND_RULES = [
     (r"^/help\b", "help"),
@@ -153,6 +157,7 @@ COMMAND_RULES = [
     (r"^/wiki\b", "wiki"),
     (r"^/日志分析\b|^/log\b", "log_analysis"),
     (r"^/autofix\b|^/自动修复\b", "autofix"),
+    (r"^/定时", "schedule"),
 ]
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
@@ -180,6 +185,7 @@ REPLY_FORMATS = {
 "autofix":  "🤖【EA_bot】\n{a}",
     "teamwork":  "🤖【EA_bot·协作】\n{a}",
     "help":     "{a}",
+    "schedule": "{a}",
 }
 
 
@@ -475,22 +481,59 @@ def action_faq_merge() -> str:
     return merge_pending_to_faq()
 
 
+# codeagent -p 并发调用会冲突（EBADF），定时任务与群答疑共用一把进程级锁
+SCHED_AGENT_LOCK = threading.Semaphore(1)
+
+
+def action_agent(instruction: str = "", chat_key: str = "", **_) -> str:
+    """定时任务通用动作：把用户指令交给 codeagent 执行，返回最终回答。
+
+    安全约束（对应「定时任务不允许给第三方发消息」）：
+    - prompt 里明确禁止调用 send_msg.py / 自行发消息
+    - 注入信息红线，防止定时输出内部研发信息
+    """
+    if not instruction or not instruction.strip():
+        return "指令为空，跳过"
+    prompt = (
+        f"{INFO_REDLINE}"
+        f"这是一次无人值守的定时任务，请独立完成以下工作并直接给出结果：\n"
+        f"{instruction.strip()}\n\n"
+        "【硬性约束】\n"
+        "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或任何发消息/建群接口。\n"
+        "2. 结果会由系统自动发回给任务创建者，你只需输出内容本身。\n"
+        "3. 不要询问、不要等待确认，无法完成时直接说明原因。\n"
+        "4. 输出精炼，200 字以内，必要时用编号列表。\n"
+    )
+    with SCHED_AGENT_LOCK:
+        out = call_codeagent_with_session(
+            prompt, chat_key or f"sched:{instruction[:16]}",
+            timeout=SCHEDULER_AGENT_TIMEOUT)
+    answer = extract_final_reply(out)
+    return answer or "（codeagent 无有效输出）"
+
+
 SCHEDULED_ACTIONS = {
     "faq_merge": action_faq_merge,
+    "agent": action_agent,
 }
 
 TASKS_PATH = BASE_DIR / "tasks.json"
+TASKS_USER_PATH = BASE_DIR / "tasks_user.json"   # 用户创建的，已 gitignore
 SCHEDULER_STATE_PATH = BASE_DIR / "scheduler_state.json"
+SCHEDULER_AGENT_TIMEOUT = 600
 
 
 def start_scheduler(bot):
-    """按 tasks.json 启动调度器；文件缺失或解析失败不影响主服务。"""
-    if not TASKS_PATH.exists():
-        print(f"[{now()}] [调度] 未找到 {TASKS_PATH.name}，跳过调度器")
+    """启动调度器：合并内置 tasks.json 与用户 tasks_user.json。
+
+    任一文件缺失/损坏不影响主服务；同 id 时用户文件覆盖内置。
+    """
+    if not TASKS_PATH.exists() and not TASKS_USER_PATH.exists():
+        print(f"[{now()}] [调度] 未找到任务表，跳过调度器")
         return None
     try:
-        from scheduler import TaskRunner, load_tasks
-        meta, tasks = load_tasks(TASKS_PATH)
+        from scheduler import TaskRunner, load_all_tasks
+        meta, tasks = load_all_tasks([TASKS_PATH, TASKS_USER_PATH])
     except Exception as e:
         print(f"[{now()}] [调度] 加载任务表失败，跳过调度器: {e}")
         return None
@@ -936,6 +979,210 @@ def chat_id_is_group(chat_key: str) -> bool:
 
 
 # ══════════════════════════════════════════════════════════
+# 定时任务 Handler（/定时）
+# ══════════════════════════════════════════════════════════
+
+SCHEDULE_ALLOWED = set(CFG.get("schedule_allowed", []))
+SCHEDULE_MAX_PER_USER = int(CFG.get("schedule_max_per_user", 10))
+
+
+def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
+    """权限判定：私聊任何人可建（只能发自己）；群聊仅白名单。"""
+    if chat_id_is_group(chat_key):
+        if sender in SCHEDULE_ALLOWED or sender == ADMIN_ACCT:
+            return True, ""
+        return False, ("🤖【EA_bot·定时】群聊中仅管理员可创建定时任务。\n"
+                       "你可以私聊我创建，结果会私发给你。")
+    return True, ""
+
+
+def handle_schedule(question, context, image_path, chat_key, sender, bot):
+    """定时任务：创建 / 列表 / 详情 / 删除 / 暂停 / 恢复。"""
+    ok, err = _schedule_perm(sender, chat_key)
+    if not ok:
+        return HandlerResult(err, from_kb=True, write_kb=False)
+
+    body = re.sub(r"^/定时\s*", "", question).strip()
+    low = body.lower()
+
+    # 结果发送目标：私聊发自己；群聊发本群
+    if chat_id_is_group(chat_key):
+        receiver = {"type": "group", "id": chat_key[2:]}
+    else:
+        receiver = {"type": "private", "id": sender}
+
+    # ── 管理命令 ──
+    if body in ("列表", "list", ""):
+        return HandlerResult(schedule_user.format_task_list(sender),
+                             from_kb=True, write_kb=False)
+    if low.startswith("详情"):
+        tid = body[2:].strip()
+        if not tid:
+            return HandlerResult("用法：/定时详情 <id>", from_kb=True, write_kb=False)
+        return HandlerResult(schedule_user.format_task_detail(sender, tid),
+                             from_kb=True, write_kb=False)
+    if low.startswith("删除") or low.startswith("delete"):
+        tid = re.sub(r"^(删除|delete)", "", body, flags=re.I).strip()
+        if not tid:
+            return HandlerResult("用法：/定时删除 <id>", from_kb=True, write_kb=False)
+        gone = schedule_user.remove_task(tid, sender)
+        msg = f"✅ 已删除 `{tid}`" if gone else f"未找到任务 `{tid}`（或不属于你）"
+        return HandlerResult(msg, from_kb=True, write_kb=False)
+    if low.startswith("暂停") or low.startswith("pause"):
+        tid = re.sub(r"^(暂停|pause)", "", body, flags=re.I).strip()
+        hit = schedule_user.set_enabled(tid, sender, False)
+        msg = f"⏸ 已暂停 `{tid}`" if hit else f"未找到任务 `{tid}`"
+        return HandlerResult(msg, from_kb=True, write_kb=False)
+    if low.startswith("恢复") or low.startswith("resume"):
+        tid = re.sub(r"^(恢复|resume)", "", body, flags=re.I).strip()
+        hit = schedule_user.set_enabled(tid, sender, True)
+        msg = f"▶️ 已恢复 `{tid}`" if hit else f"未找到任务 `{tid}`"
+        return HandlerResult(msg, from_kb=True, write_kb=False)
+
+    # ── 创建 ──
+    if not body:
+        return HandlerResult(
+            "🤖【EA_bot·定时】\n"
+            "创建：直接说时间 + 要做什么，例如\n"
+            "  @我 每天 9 点看看有没有待我检视的 MR\n"
+            "管理：/定时列表｜/定时详情 <id>｜/定时暂停 <id>｜"
+            "/定时恢复 <id>｜/定时删除 <id>",
+            from_kb=True, write_kb=False)
+
+    mine = schedule_user.list_user_tasks(sender)
+    if len(mine) >= SCHEDULE_MAX_PER_USER:
+        return HandlerResult(
+            f"你已有 {len(mine)} 个定时任务，上限 {SCHEDULE_MAX_PER_USER} 个。"
+            "请先用 /定时删除 <id> 清理。", from_kb=True, write_kb=False)
+
+    plan = schedule_user.parse_schedule(body)
+    if not plan.get("ok"):
+        return HandlerResult(
+            f"🤖【EA_bot·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
+            "请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。",
+            from_kb=True, write_kb=False)
+
+    schedule_user.stash_pending(chat_key, plan, sender, receiver)
+    return HandlerResult(schedule_user.format_preview(plan, receiver),
+                         from_kb=True, write_kb=False)
+
+
+# ══════════════════════════════════════════════════════════
+# 定时任务 Handler（自然语言创建 + 管理）
+# ══════════════════════════════════════════════════════════
+
+SCHEDULE_ALLOWED = set(CFG.get("schedule_allowed", []))
+
+
+def _schedule_receiver(chat_key: str, sender: str) -> dict:
+    """定时任务结果的投递目标。
+
+    群聊 → 回本群；私聊 → 只发给自己（决策：私聊建任务只能发创建者）。
+    """
+    if chat_id_is_group(chat_key):
+        return {"type": "group", "id": chat_key[2:]}
+    return {"type": "private", "id": sender}
+
+
+def _schedule_allowed(chat_key: str, sender: str) -> tuple[bool, str]:
+    """群聊仅白名单可建；私聊任何人都可以（但只能发给自己）。"""
+    if not chat_id_is_group(chat_key):
+        return True, ""
+    if sender in SCHEDULE_ALLOWED:
+        return True, ""
+    return False, ("定时任务在群聊中仅限管理员创建。"
+                   "你可以私聊我创建，结果只会发给你自己。")
+
+
+def handle_schedule(question, context, image_path, chat_key, sender, bot):
+    """/定时 系列命令 + 自然语言创建定时任务。"""
+    import schedule_user as su
+
+    body = re.sub(r"^/定时\s*", "", question.strip()).strip()
+
+    # ── 管理子命令 ──
+    if body in ("列表", "list", ""):
+        return HandlerResult(su.format_task_list(sender), from_kb=True, write_kb=False)
+    m = re.match(r"^(详情|detail)\s+(\S+)$", body)
+    if m:
+        return HandlerResult(su.format_task_detail(sender, m.group(2)),
+                             from_kb=True, write_kb=False)
+    m = re.match(r"^(删除|delete)\s+(\S+)$", body)
+    if m:
+        ok = su.remove_task(m.group(2), sender)
+        msg = (f"已删除任务 `{m.group(2)}`" if ok
+               else f"未找到任务 `{m.group(2)}`（或不属于你）")
+        return HandlerResult(msg, from_kb=True, write_kb=False)
+    m = re.match(r"^(暂停|pause)\s+(\S+)$", body)
+    if m:
+        ok = su.set_enabled(m.group(2), sender, False)
+        return HandlerResult(f"已暂停 `{m.group(2)}`" if ok else "未找到该任务",
+                             from_kb=True, write_kb=False)
+    m = re.match(r"^(恢复|resume|启用)\s+(\S+)$", body)
+    if m:
+        ok = su.set_enabled(m.group(2), sender, True)
+        return HandlerResult(f"已恢复 `{m.group(2)}`" if ok else "未找到该任务",
+                             from_kb=True, write_kb=False)
+
+    # ── 创建：先检查权限 ──
+    allowed, reason = _schedule_allowed(chat_key, sender)
+    if not allowed:
+        return HandlerResult(reason, from_kb=True, write_kb=False)
+    if not body:
+        return HandlerResult(
+            "用法：\n"
+            "  /定时 每天9点帮我看下 MR 列表\n"
+            "  /定时列表 /定时详情 <id> /定时删除 <id> /定时暂停 <id> /定时恢复 <id>",
+            from_kb=True, write_kb=False)
+
+    # 限流：每人最多 10 个
+    if len(su.list_user_tasks(sender)) >= 10:
+        return HandlerResult("你已有 10 个定时任务，请先删除不用的再创建。",
+                             from_kb=True, write_kb=False)
+
+    # ── 解析（做法 A：codeagent）──
+    plan = su.parse_schedule(body)
+    if not plan.get("ok"):
+        return HandlerResult(
+            f"我没理解清楚时间安排：{plan.get('ambiguity') or '请说得更明确些'}\n"
+            f"示例：/定时 每天9点帮我看下待我检视的 MR",
+            from_kb=True, write_kb=False)
+
+    # ── 预览确认（防 cron 理解错误）──
+    receiver = _schedule_receiver(chat_key, sender)
+    su.stash_pending(chat_key, plan, sender, receiver)
+    return HandlerResult(su.format_preview(plan, receiver),
+                         from_kb=True, write_kb=False)
+
+
+def _try_confirm_schedule(bot, chat_key: str, sender: str, text: str) -> bool:
+    """用户在预览后回复「是/否」时收口。返回 True 表示已消化该消息。"""
+    import schedule_user as su
+    if not su.has_pending(chat_key):
+        return False
+    body = strip_bot_mention(text).strip()
+    if body not in ("是", "好", "确认", "yes", "y", "否", "不", "取消", "no", "n"):
+        return False
+    item = su.pop_pending(chat_key)
+    if not item:
+        return False
+    if body in ("否", "不", "取消", "no", "n"):
+        reply = "已取消，未创建定时任务。"
+    else:
+        task = su.build_task(item["plan"], item["sender"], item["receiver"])
+        su.add_task(task)
+        reply = (f"✅ 已创建定时任务 `{task['id']}`\n"
+                 f"标题：{task['label']}\n"
+                 f"下次执行：{su.next_run_of(task['cron'])}\n"
+                 f"（重启 bot 后生效；/定时详情 {task['id']} 可查状态）")
+    import asyncio
+    asyncio.ensure_future(bot.send_group_message(reply, item["receiver"]["id"]
+                                                 if item["receiver"]["type"] == "group"
+                                                 else item["sender"]))
+    return True
+
+
+# ══════════════════════════════════════════════════════════
 # 日志分析 Handler
 # ══════════════════════════════════════════════════════════
 
@@ -1147,6 +1394,7 @@ INTENT_HANDLERS = {
     "teamwork": "handle_teamwork",
     "log_analysis": "handle_log_analysis",
     "autofix": "handle_autofix",
+    "schedule": "handle_schedule",
     "qa": "answer_question",
 }
 
@@ -1552,6 +1800,35 @@ class WSBot:
                 question = ""
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
+
+        # 定时任务确认：上一条是预览时，"是/否"优先拦截
+        if schedule_user.has_pending(chat_key):
+            verdict = re.sub(r"^[@\s]+", "", question).strip()
+            if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
+                item = schedule_user.pop_pending(chat_key)
+                if item:
+                    task = schedule_user.build_task(
+                        item["plan"], item["sender"], item["receiver"])
+                    schedule_user.add_task(task)
+                    reply = (f"🤖【EA_bot·定时】✅ 已创建\n"
+                             f"📌 {task['label']}\n"
+                             f"⏰ {schedule_user.next_run_of(task['cron'])} 起\n"
+                             f"ID：{task['id']}\n"
+                             f"用 /定时详情 {task['id']} 查看，/定时删除 {task['id']} 删除")
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    print(f"[{now()}] [定时] 已创建 {task['id']}")
+                    return
+            elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
+                schedule_user.pop_pending(chat_key)
+                reply = "🤖【EA_bot·定时】已取消，未创建任务。"
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                print(f"[{now()}] [定时] 用户取消创建")
+                return
+            else:
+                reply = ("🤖【EA_bot·定时】收到，但需要你明确回复：\n"
+                         "「是」创建　「否」取消（5 分钟内有效）")
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                return
 
         # 图片/文件消息处理：都下载到本地，传路径给 LLM
         image_path = ""

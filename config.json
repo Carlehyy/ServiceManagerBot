@@ -17,5 +17,7 @@
   "welinkbot_config": "C:\\Users\\c00949692\\Downloads\\cacEARobot\\config\\config.json",
   "router_timeout_sec": 60,
   "enable_intent_router": true,
-"callback_port": 4081
+"callback_port": 4081,
+  "schedule_allowed": ["c00949692"],
+  "schedule_max_per_user": 10
 }

@@ -42,6 +42,12 @@ class Task:
     timeout_sec: int = 300
     retries: int = 0
     notify_on: str = "always"       # always / failure / never
+    # ── 用户创建的定时任务（action="agent"）专用 ──
+    instruction: str = ""           # 用户原话，交给 codeagent 执行
+    chat_key: str = ""              # 复用哪个 codeagent 会话（独立任务为空=新会话）
+    created_by: str = ""            # 创建人工号
+    created_at: str = ""            # 创建时间
+    label: str = ""                 # 展示用标题
 
     def next_run(self, base: datetime) -> datetime:
         return croniter(self.cron, base).get_next(datetime)
@@ -52,6 +58,33 @@ class Task:
 
 def load_tasks(path: Path) -> tuple[dict, list[Task]]:
     """读任务表并校验。cron 非法直接抛错，避免上线后静默不跑。"""
+    return _load_one(path)
+
+
+def load_all_tasks(paths: list[Path]) -> tuple[dict, list[Task]]:
+    """合并多个任务文件（内置 tasks.json + 用户 tasks_user.json）。
+
+    后者优先：同 id 时用后面的覆盖前面的，便于用户任务暂时压过内置任务。
+    文件不存在则跳过；任一文件格式错误只跳过该文件，不影响主服务。
+    """
+    meta: dict = {"timezone": "Asia/Shanghai", "tick_sec": 30}
+    merged: dict[str, Task] = {}
+    for p in paths:
+        p = Path(p)
+        if not p.exists():
+            continue
+        try:
+            m, tasks = _load_one(p)
+        except Exception as e:
+            print(f"[{now()}] [调度] 跳过 {p.name}: {e}")
+            continue
+        meta.update({k: v for k, v in m.items() if v is not None})
+        for t in tasks:
+            merged[t.id] = t
+    return meta, list(merged.values())
+
+
+def _load_one(path: Path) -> tuple[dict, list[Task]]:
     raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     tasks: list[Task] = []
     seen = set()
@@ -65,12 +98,15 @@ def load_tasks(path: Path) -> tuple[dict, list[Task]]:
         cron = item.get("cron", "").strip()
         if not croniter.is_valid(cron):
             raise ValueError(f"任务 {tid} 的 cron 非法: {cron!r}")
-        if not item.get("action"):
+        action = item.get("action", "").strip()
+        if not action:
             raise ValueError(f"任务 {tid} 缺少 action")
+        if action == "agent" and not item.get("instruction", "").strip():
+            raise ValueError(f"任务 {tid} 是 agent 类型但缺少 instruction")
         tasks.append(Task(
             id=tid,
             cron=cron,
-            action=item["action"],
+            action=action,
             enabled=bool(item.get("enabled", True)),
             send_via=item.get("send_via", "gateway"),
             receiver=item.get("receiver", {}) or {},
@@ -80,6 +116,11 @@ def load_tasks(path: Path) -> tuple[dict, list[Task]]:
             timeout_sec=int(item.get("timeout_sec", 300)),
             retries=int(item.get("retries", 0)),
             notify_on=item.get("notify_on", "always"),
+            instruction=item.get("instruction", "") or "",
+            chat_key=item.get("chat_key", "") or "",
+            created_by=item.get("created_by", "") or "",
+            created_at=item.get("created_at", "") or "",
+            label=item.get("label", "") or "",
         ))
     meta = {
         "timezone": raw.get("timezone", "Asia/Shanghai"),
@@ -270,12 +311,16 @@ class TaskRunner:
             await self._notify(task, status, result, duration_ms)
 
     async def _invoke(self, task: Task) -> str:
+        # action="agent"：把用户指令交给 codeagent 执行（由 earobot 注册实现）
+        kwargs = dict(task.params)
+        if task.action == "agent":
+            kwargs.update(instruction=task.instruction, chat_key=task.chat_key)
         fn = self.actions.get(task.action)
         if fn is None:
             raise KeyError(f"未注册的动作: {task.action}")
         # 动作是同步阻塞的（可能调 codeagent），放线程池，避免卡住 tick
         return await asyncio.wait_for(
-            asyncio.to_thread(fn, **task.params),
+            asyncio.to_thread(fn, **kwargs),
             timeout=task.timeout_sec)
 
     async def _notify(self, task: Task, status: str, result: str,

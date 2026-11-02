@@ -10,6 +10,8 @@ __pycache__/
 state.json
 scheduler_state.json
 scheduler_state.tmp
+tasks_user.json
+tasks_user.tmp
 log/
 temp/
 images/
