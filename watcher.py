@@ -284,6 +284,7 @@ _PARSE_PROMPT = """你是消息监听规则解析器。把用户的话转成监�
 用户原话：{text}
 已知群 ID：{group_id}
 当前时间：{now}
+{base_block}
 
 输出格式（严格 JSON，不要解释）：
 {{
@@ -308,16 +309,44 @@ _PARSE_PROMPT = """你是消息监听规则解析器。把用户的话转成监�
 - regex 仅在用户明确要求正则时使用
 - instruction 要写清：拿到什么、做什么、产出什么、写到哪
 - 不要写「发送」相关动作，结果由系统发送
-
+{base_rules}
 只输出 JSON。"""
 
+# 修改场景追加的规则：只改用户提到的部分，其余沿用原规则
+_BASE_RULES = """
+修改场景（重要）：
+- 用户这句话是在修改一条已有的待确认监听规则，原规则见上方「原规则」
+- **只改用户这次明确提到的部分**：只改触发条件就沿用原 instruction，
+  只改动作就沿用原 from/keywords
+- 用户这次没提到 from，就沿用原 from
+- 原规则的 instruction 非空时，不要因为"没重复描述触发条件"而降低 confidence
+"""
 
-def parse_watcher(text: str, group_id: str) -> dict:
-    """调 codeagent 把自然语言解析成监听规则。"""
+
+def _base_block(plan: dict | None) -> str:
+    """修改场景下把原规则注入 prompt。"""
+    if not plan:
+        return ""
+    return ("原规则（供沿用，本次没提到的字段保持不变）：\n"
+            f"  label: {plan.get('label', '')}\n"
+            f"  from: {plan.get('from', [])}\n"
+            f"  keywords: {plan.get('keywords', [])}\n"
+            f"  keywords_any: {plan.get('keywords_any', [])}\n"
+            f"  regex: {plan.get('regex', '')}\n"
+            f"  instruction: {plan.get('instruction', '')}\n")
+
+
+def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
+    """调 codeagent 把自然语言解析成监听规则。
+
+    base 非空表示"修改"场景：本次没提到的字段沿用 base。
+    """
     import earobot
     prompt = _PARSE_PROMPT.format(
         text=text.strip(), group_id=group_id or "（私聊）",
-        now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        base_block=_base_block(base),
+        base_rules=_BASE_RULES if base else "")
     try:
         out = earobot.run_cmd([earobot.CODEAGENT, "-p", prompt], timeout=120)
     except Exception as e:

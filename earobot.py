@@ -2006,19 +2006,10 @@ class WSBot:
         if text.startswith("🤖【EA_bot") or text.startswith("【EA_bot】"):
             return
 
-        # 群消息需要 @，私聊（groupId 为空或 "0"）不需要 @
-        # 例外：正在等待「是/否」确认时，用户常在群里直接回「是」不带 @，
-        # 这类极短确认语放行，否则确认流程永远走不到。
+        # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
         is_private = not group_id or group_id == "0"
         if not is_private and not is_mentioned(text):
-            bare = strip_bot_mention(text).strip().lower()
-            confirming = (
-                (schedule_user.has_pending(chat_key) or watcher.has_pending(chat_key))
-                and bare in ("是", "好", "确认", "创建", "yes", "y", "ok",
-                             "否", "取消", "不", "no", "n", "cancel")
-            )
-            if not confirming:
-                return
+            return
 
         # 去重
         if self._is_duplicate(sender, text):
@@ -2069,9 +2060,46 @@ class WSBot:
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
 
-        # 定时任务 / 监听规则确认：上一条是预览时，"是/否"优先拦截
+        # 定时任务 / 监听规则确认：上一条是预览时，"是/否/修改"优先拦截
         if schedule_user.has_pending(chat_key):
             verdict = re.sub(r"^[@\s]+", "", question).strip()
+            low_v = verdict.lower()
+            if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
+                # 用户要改："修改 <新描述>" 重新解析；只说"修改"则提示补充
+                new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
+                                  "", verdict, flags=re.I).strip()
+                orig = schedule_user.pop_pending(chat_key)
+                if not new_body:
+                    if orig:
+                        # 没给新描述，把原任务放回待确认，避免丢失
+                        schedule_user.stash_pending(chat_key, orig["plan"],
+                                                    orig["sender"], orig["receiver"])
+                        reply = ("🤖【EA_bot·定时】请把新的时间描述发我，例如：\n"
+                                 "「修改 每天 9 点」「修改 每 2 小时」\n"
+                                 "原预览：\n" + schedule_user.format_preview(
+                                     orig["plan"], orig["receiver"]))
+                    else:
+                        reply = "🤖【EA_bot·定时】待确认任务已失效，请重新创建。"
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    return
+                plan = schedule_user.parse_schedule(
+                    new_body, base=orig["plan"] if orig else None)
+                if not plan.get("ok"):
+                    if orig:
+                        schedule_user.stash_pending(chat_key, orig["plan"],
+                                                    orig["sender"], orig["receiver"])
+                    reply = (f"🤖【EA_bot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
+                             "可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），"
+                             "未提到的部分会沿用原配置。原任务还在待确认。")
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    return
+                receiver_c = orig["receiver"] if orig else receiver
+                schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
+                reply = ("🤖【EA_bot·定时】已按新描述更新，请再次确认：\n"
+                         + schedule_user.format_preview(plan, receiver_c))
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                print(f"[{now()}] [定时] 用户修改待确认任务")
+                return
             if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
                 item = schedule_user.pop_pending(chat_key)
                 if item:
@@ -2094,12 +2122,52 @@ class WSBot:
                 return
             else:
                 reply = ("🤖【EA_bot·定时】收到，但需要你明确回复：\n"
-                         "「是」创建　「否」取消（5 分钟内有效）")
+                         "「是」创建　「否」取消　「修改 <新时间>」调整（5 分钟内有效）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
 
         if watcher.has_pending(chat_key):
             verdict = re.sub(r"^[@\s]+", "", question).strip()
+            low_v = verdict.lower()
+            if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
+                new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
+                                  "", verdict, flags=re.I).strip()
+                orig = watcher.pop_pending(chat_key)
+                if not new_body:
+                    if orig:
+                        watcher.stash_pending(chat_key, orig["plan"],
+                                              orig["sender"], orig["group_id"],
+                                              orig["notify"])
+                        reply = ("🤖【EA_bot·监听】请把新的监听描述发我，例如：\n"
+                                 "「修改 有人说到 MR 检视时提醒我」\n"
+                                 "原预览：\n" + watcher.format_preview(
+                                     orig["plan"], orig["group_id"]))
+                    else:
+                        reply = "🤖【EA_bot·监听】待确认规则已失效，请重新创建。"
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    return
+                gid = orig["group_id"] if orig else ""
+                plan = watcher.parse_watcher(
+                    new_body, gid, base=orig["plan"] if orig else None)
+                if not plan.get("ok"):
+                    if orig:
+                        watcher.stash_pending(chat_key, orig["plan"],
+                                              orig["sender"], orig["group_id"],
+                                              orig["notify"])
+                    reply = (f"🤖【EA_bot·监听】没理解这次修改："
+                             f"{plan.get('ambiguity') or plan.get('error') or '描述不明确'}\n"
+                             "可只改触发条件或只改动作，未提到的部分会沿用原规则。"
+                             "原规则还在待确认。")
+                    await self.send_reply_with_quote(receiver, msg_id, reply)
+                    return
+                notify_c = orig["notify"] if orig else receiver
+                sender_c = orig["sender"] if orig else sender
+                watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
+                reply = ("🤖【EA_bot·监听】已按新描述更新，请再次确认：\n"
+                         + watcher.format_preview(plan, gid))
+                await self.send_reply_with_quote(receiver, msg_id, reply)
+                print(f"[{now()}] [监听] 用户修改待确认规则")
+                return
             if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
                 item = watcher.pop_pending(chat_key)
                 if item:
@@ -2123,7 +2191,7 @@ class WSBot:
                 return
             else:
                 reply = ("🤖【EA_bot·监听】收到，但需要你明确回复：\n"
-                         "「是」创建　「否」取消（5 分钟内有效）")
+                         "「是」创建　「否」取消　「修改 <新描述>」调整（5 分钟内有效）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
 

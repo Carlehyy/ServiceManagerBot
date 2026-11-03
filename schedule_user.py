@@ -106,7 +106,7 @@ _PARSE_PROMPT = """你是定时任务解析器。把用户的话转成定时任�
 
 当前时间：{now}
 用户原话：{text}
-
+{base_block}
 输出格式（严格 JSON，不要任何解释）：
 {{
   "ok": true,
@@ -124,15 +124,43 @@ _PARSE_PROMPT = """你是定时任务解析器。把用户的话转成定时任�
 - 「每 2 小时」→ "0 */2 * * *"
 - instruction 必须是第三人称指令，不要用「我」，要描述清楚要查询/生成什么
 - 用户没说要发给谁，instruction 里不要出现发送动作
-
+{base_rules}
 只输出 JSON。"""
 
+# 修改场景追加的规则：只改用户提到的部分，其余沿用原配置
+_BASE_RULES = """
+修改场景（重要）：
+- 用户这句话是在修改一个已有的待确认任务，原配置见上方「原任务」
+- **只改用户这次明确提到的部分**，没提到的字段原样沿用原任务
+- 只提到任务内容、没提时间 → cron 用原任务的 cron
+- 只提到时间、没提任务内容 → instruction 用原任务的 instruction
+- label 随内容变化可重新生成，但不要偏离原意
+- 原任务的 instruction 非空时，confidence 按对本次改动的理解程度给分，不要因为"时间没说"而给低分
+"""
 
-def parse_schedule(text: str) -> dict:
-    """调 codeagent 把自然语言解析成定时任务配置。返回 dict（可能 ok=false）。"""
+
+def _base_block(plan: dict | None) -> str:
+    """修改场景下把原任务信息注入 prompt。"""
+    if not plan:
+        return ""
+    return ("原任务（供沿用，非修改对象之外不要动）：\n"
+            f"  label: {plan.get('label', '')}\n"
+            f"  cron: {plan.get('cron', '')}\n"
+            f"  instruction: {plan.get('instruction', '')}\n")
+
+
+def parse_schedule(text: str, base: dict | None = None) -> dict:
+    """调 codeagent 把自然语言解析成定时任务配置。返回 dict（可能 ok=false）。
+
+    base 非空表示这是"修改"场景：未提及的字段沿用 base。解析失败时
+    由调用方决定是否把 base 放回待确认，本函数不改状态。
+    """
     import earobot
     prompt = _PARSE_PROMPT.format(
-        now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), text=text.strip())
+        now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        text=text.strip(),
+        base_block=_base_block(base),
+        base_rules=_BASE_RULES if base else "")
     try:
         out = earobot.run_cmd([earobot.CODEAGENT, "-p", prompt],
                               timeout=120)
