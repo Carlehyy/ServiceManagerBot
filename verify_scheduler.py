@@ -212,10 +212,10 @@ async def case_sender() -> None:
     except Exception as e:
         check("gateway → GatewaySender", False, str(e))
     try:
-        s = build_sender("welink-cli")
-        check("welink-cli → CliSender", s.name == "welink-cli")
+        s = build_sender("welink-cli", bot=object())
+        check("welink-cli 已禁用 → 回落 BotSender", s.name == "bot")
     except Exception as e:
-        check("welink-cli → CliSender", False, str(e))
+        check("welink-cli 已禁用 → 回落 BotSender", False, str(e))
     try:
         build_sender("unknown-thing")
         check("未知通道被拒绝", False)

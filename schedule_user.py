@@ -243,7 +243,9 @@ def build_task(plan: dict, sender: str, receiver: dict) -> dict:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = uuid.uuid4().hex[:4]
     task_id = f"user_{sender}_{ts}_{suffix}"
-    send_via = "welink-cli"
+    # 走 bot 自身的 WS 通路（分身身份），与群答疑同一条链路。
+    # welink-cli 是另一个人账号凭证，坏了会让任务照跑但发不出去。
+    send_via = "bot"
     return {
         "id": task_id,
         "enabled": True,

@@ -116,12 +116,18 @@ class BotSender(Sender):
 
 
 def build_sender(kind: str, bot=None, cwd=None) -> Sender:
-    """按任务表里的 send_via 构造发送通道。"""
+    """按任务表里的 send_via 构造发送通道。
+
+    welink-cli 已禁用：它的个人账号凭证会失效（实测
+    "Credential signature verification failed"），任务照跑但消息发不出去。
+    统一走 bot / gateway 两条 bot 自身的通道。
+    """
     k = (kind or "gateway").strip().lower()
+    if k in ("welink-cli", "cli", "personal", "个人"):
+        print(f"[{now()}] [调度] send_via={kind} 已禁用，改用 bot 通道")
+        return BotSender(bot)
     if k in ("gateway", "avatar", "分身"):
         return GatewaySender(bot)
     if k in ("bot", "ws", "local"):
         return BotSender(bot)
-    if k in ("welink-cli", "cli", "personal", "个人"):
-        return CliSender(cwd=cwd)
-    raise ValueError(f"未知的 send_via: {kind!r}（可选 gateway / bot / welink-cli）")
+    raise ValueError(f"未知的 send_via: {kind!r}（可选 gateway / bot；welink-cli 已禁用）")
