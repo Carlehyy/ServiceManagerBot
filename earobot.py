@@ -86,6 +86,32 @@ CONTEXT_WINDOW = CFG.get("context_window", 8)
 LARGE_LOG_ZIP_MB = 10
 LARGE_LOG_TIMEOUT = 1800  # 30 分钟
 
+# WeLink 单条消息过长会被截断（实测 4800+ 字符只剩首行），超过此长度按行分片发送
+SEND_CHUNK_CHARS = 1200
+
+
+def _split_message(text: str, limit: int = SEND_CHUNK_CHARS) -> list[str]:
+    """按行切分超长消息，尽量保持每条不超过 limit 字符且不破坏行完整性。"""
+    if not text or len(text) <= limit:
+        return [text] if text else [""]
+    chunks, cur = [], ""
+    for line in text.splitlines(keepends=True):
+        # 单行本身超长：硬切
+        while len(line) > limit:
+            if cur:
+                chunks.append(cur.rstrip("\n"))
+                cur = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if len(cur) + len(line) > limit:
+            chunks.append(cur.rstrip("\n"))
+            cur = line
+        else:
+            cur += line
+    if cur.strip():
+        chunks.append(cur.rstrip("\n"))
+    return chunks or [text[:limit]]
+
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080")
 WS_SECRET = CFG.get("ws_secret", "")
 
@@ -1871,10 +1897,22 @@ class WSBot:
             return None
 
     async def send_group_message(self, text: str, group_id: str) -> bool:
-        """发消息到群。优先用 im_send_text_message_to_single（纯文本），失败再试 im_send_msg。"""
-        print(f"[{now()}] 发群消息: receiver={group_id} text={text[:60]}...")
-        # 先用 im_send_text_message_to_single（account + text）
-        await self.send_action("im_send_text_message_to_single", {"account": group_id, "text": text})
+        """发消息到群/个人。
+
+        WeLink 单条消息过长会被截断（实测 4800+ 字符只剩第一行），
+        因此超过 SEND_CHUNK_CHARS 时按行切片分多条发送。
+        """
+        chunks = _split_message(text)
+        print(f"[{now()}] 发群消息: receiver={group_id} "
+              f"{len(text)}字符/{len(chunks)}片 text={text[:60]}...")
+        for i, chunk in enumerate(chunks, 1):
+            part = chunk
+            if len(chunks) > 1:
+                part = f"({i}/{len(chunks)})\n{chunk}"
+            await self.send_action(
+                "im_send_text_message_to_single", {"account": group_id, "text": part})
+            if i < len(chunks):
+                await asyncio.sleep(0.4)  # 分片间稍作间隔，避免乱序/限流
         return True
 
     async def send_reply_with_quote(self, receiver_id: str, msg_id: str, text: str,
