@@ -275,8 +275,11 @@ class TaskRunner:
     async def start(self) -> None:
         self._running = True
         self._load_state()
+        # 文件可能尚不存在（用户还没建过任务），用 -1 占位，
+        # 这样首次创建能被 _check_reload 发现，也不会让 start 抛 FileNotFoundError
         self._file_mtimes: dict[str, float] = {
-            str(p): p.stat().st_mtime for p in self._task_files()}
+            str(p): (p.stat().st_mtime if p.exists() else -1)
+            for p in self._task_files()}
         now_dt = datetime.now()
         self._init_next_runs(now_dt)
 

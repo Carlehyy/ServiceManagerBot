@@ -233,7 +233,8 @@ def format_preview(plan: dict, receiver: dict) -> str:
         f"⏰ 时间：{next_run_of(plan['cron'])} 起，cron=`{plan['cron']}`\n"
         f"📝 指令：{plan['instruction']}\n"
         f"📮 结果发送：{target}\n\n"
-        "回复「是」创建，回复「否」取消。（5 分钟内有效）"
+        "回复「是」创建，「否」取消，「修改 <新描述>」调整"
+        "（只改时间或只改内容都可以，未提到的部分沿用原配置，5 分钟内有效）"
     )
 
 

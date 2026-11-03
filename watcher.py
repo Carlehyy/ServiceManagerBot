@@ -431,7 +431,8 @@ def format_preview(plan: dict, group_id: str) -> str:
         f"👤 发送人：{froms}\n"
         f"🔍 条件：{cond}\n"
         f"⚙️ 命中后执行：{plan['instruction']}\n\n"
-        "回复「是」创建，回复「否」取消。（5 分钟内有效）"
+        "回复「是」创建，「否」取消，「修改 <新描述>」调整"
+        "（只改触发条件或只改动作都可以，未提到的部分沿用原规则，5 分钟内有效）"
     )
 
 

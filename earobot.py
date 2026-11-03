@@ -769,7 +769,17 @@ def start_scheduler(bot):
                         base_dir=BASE_DIR,
                         actions=SCHEDULED_ACTIONS,
                         task_paths=[TASKS_PATH, TASKS_USER_PATH])
-    return asyncio.create_task(runner.start()), runner
+    async def _run_scheduler():
+        """跑调度器并把异常打出来。create_task 里抛的异常默认被静默吞掉，
+        调度器一旦起来就崩会完全没有日志，任务再也不触发。"""
+        try:
+            await runner.start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[{now()}] [调度] 协程异常退出: {type(e).__name__}: {e}")
+
+    return asyncio.create_task(_run_scheduler()), runner
 
 
 # ══════════════════════════════════════════════════════════
