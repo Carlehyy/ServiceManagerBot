@@ -134,11 +134,15 @@ class TaskRunner:
 
     def __init__(self, meta: dict, tasks: list[Task], bot=None,
                  state_path: Path | None = None, base_dir: Path | None = None,
-                 actions: dict | None = None, dry_run: bool = False):
+                 actions: dict | None = None, dry_run: bool = False,
+                 task_paths: list[Path] | None = None):
         self.meta = meta
         self.tasks = tasks
         self.bot = bot
         self.base_dir = Path(base_dir) if base_dir else Path(__file__).parent
+        # 热重载用：内置 + 用户任务文件
+        self.task_paths = [Path(p) for p in (task_paths or [])] or [
+            self.base_dir / "tasks.json", self.base_dir / "tasks_user.json"]
         self.state_path = Path(state_path) if state_path else self.base_dir / "scheduler_state.json"
         self.actions = actions or {}
         self.dry_run = dry_run
@@ -229,9 +233,50 @@ class TaskRunner:
                   f"catchup={t.catchup}({t.catchup_window_sec}s) "
                   f"timeout={t.timeout_sec}s retries={t.retries}")
 
+    # ── 任务表热重载 ──────────────────────────────────────────
+
+    def _task_files(self) -> list[Path]:
+        """需要监听的用户任务文件（用户新建/删除任务后无需重启）。
+
+        文件不存在时也纳入监听（用 -1 表示），这样首次创建能被发现。
+        """
+        return [Path(self.base_dir) / "tasks_user.json"]
+
+    def _check_reload(self) -> None:
+        """任务文件有变化则重新加载，新任务立即生效。"""
+        files = self._task_files()
+        mtimes = {str(p): (p.stat().st_mtime if p.exists() else -1) for p in files}
+        if mtimes == self._file_mtimes:
+            return
+        self._file_mtimes = mtimes
+        try:
+            from scheduler import load_all_tasks
+            meta, tasks = load_all_tasks(self.task_paths)
+        except Exception as e:
+            print(f"[{now()}] [调度] 热重载失败，沿用旧任务表: {e}")
+            return
+        old_ids = {t.id for t in self.tasks}
+        self.tasks = tasks
+        self.meta = meta
+        self.tick_sec = max(5, int(meta.get("tick_sec", 30)))
+        # 新任务补一个 next_run，避免因状态里没有记录而漏跑第一轮
+        now_dt = datetime.now()
+        for t in tasks:
+            st = self._st(t.id)
+            if not st.get("next_run"):
+                st["next_run"] = t.next_run(now_dt).isoformat(sep=" ")
+        self._save_state()
+        new_ids = {t.id for t in tasks} - old_ids
+        if new_ids:
+            print(f"[{now()}] [调度] 热重载完成，新增任务: {', '.join(sorted(new_ids))}")
+        else:
+            print(f"[{now()}] [调度] 热重载完成，共 {len(tasks)} 个任务")
+
     async def start(self) -> None:
         self._running = True
         self._load_state()
+        self._file_mtimes: dict[str, float] = {
+            str(p): p.stat().st_mtime for p in self._task_files()}
         now_dt = datetime.now()
         self._init_next_runs(now_dt)
 
@@ -242,6 +287,7 @@ class TaskRunner:
             await asyncio.sleep(self.tick_sec)
             if not self._running:
                 break
+            self._check_reload()
             await self._tick(datetime.now())
 
     def stop(self) -> None:

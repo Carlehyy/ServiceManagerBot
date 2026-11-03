@@ -765,7 +765,8 @@ def start_scheduler(bot):
     runner = TaskRunner(meta, tasks, bot=bot,
                         state_path=SCHEDULER_STATE_PATH,
                         base_dir=BASE_DIR,
-                        actions=SCHEDULED_ACTIONS)
+                        actions=SCHEDULED_ACTIONS,
+                        task_paths=[TASKS_PATH, TASKS_USER_PATH])
     return asyncio.create_task(runner.start()), runner
 
 
@@ -2006,9 +2007,18 @@ class WSBot:
             return
 
         # 群消息需要 @，私聊（groupId 为空或 "0"）不需要 @
+        # 例外：正在等待「是/否」确认时，用户常在群里直接回「是」不带 @，
+        # 这类极短确认语放行，否则确认流程永远走不到。
         is_private = not group_id or group_id == "0"
         if not is_private and not is_mentioned(text):
-            return
+            bare = strip_bot_mention(text).strip().lower()
+            confirming = (
+                (schedule_user.has_pending(chat_key) or watcher.has_pending(chat_key))
+                and bare in ("是", "好", "确认", "创建", "yes", "y", "ok",
+                             "否", "取消", "不", "no", "n", "cancel")
+            )
+            if not confirming:
+                return
 
         # 去重
         if self._is_duplicate(sender, text):
