@@ -66,13 +66,28 @@ def has_pending(chat_key: str) -> bool:
     return True
 
 
-def pop_pending(chat_key: str) -> dict | None:
-    item = _PENDING.pop(chat_key, None)
+def pop_pending(chat_key: str, sender: str = "") -> dict | None:
+    """取出待确认规则。
+
+    sender 非空时必须与发起人一致才允许取走，别人回「是」不作数。
+    """
+    item = _PENDING.get(chat_key)
     if not item:
         return None
     if time.time() - item["ts"] > PENDING_TTL_SEC:
+        _PENDING.pop(chat_key, None)
         return None
-    return item
+    if sender and item.get("sender") and item["sender"] != sender:
+        return None
+    return _PENDING.pop(chat_key, None)
+
+
+def pending_owner(chat_key: str) -> str:
+    """当前待确认规则的发起人；没有或已失效返回空串。"""
+    item = _PENDING.get(chat_key)
+    if not item or time.time() - item["ts"] > PENDING_TTL_SEC:
+        return ""
+    return item.get("sender", "")
 
 
 # ── 配置文件读写 ──────────────────────────────────────────

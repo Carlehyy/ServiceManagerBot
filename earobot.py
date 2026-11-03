@@ -2093,15 +2093,19 @@ class WSBot:
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
 
-        # 定时任务 / 监听规则确认：上一条是预览时，"是/否/修改"优先拦截
-        if schedule_user.has_pending(chat_key):
+        # 定时任务 / 监听规则确认：上一条是预览时，"是/否/修改"优先拦截。
+        # 只有发起这条待确认任务的人能操作，别人说「是」不作数（继续走正常答疑）。
+        _sch_owner = schedule_user.pending_owner(chat_key)
+        if _sch_owner and _sch_owner != sender:
+            print(f"[{now()}] [定时] 非发起人（{sender}）回复确认，忽略；发起人={_sch_owner}")
+        if _sch_owner and _sch_owner == sender:
             verdict = re.sub(r"^[@\s]+", "", question).strip()
             low_v = verdict.lower()
             if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
                 # 用户要改："修改 <新描述>" 重新解析；只说"修改"则提示补充
                 new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
                                   "", verdict, flags=re.I).strip()
-                orig = schedule_user.pop_pending(chat_key)
+                orig = schedule_user.pop_pending(chat_key, sender)
                 if not new_body:
                     if orig:
                         # 没给新描述，把原任务放回待确认，避免丢失
@@ -2134,7 +2138,7 @@ class WSBot:
                 print(f"[{now()}] [定时] 用户修改待确认任务")
                 return
             if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
-                item = schedule_user.pop_pending(chat_key)
+                item = schedule_user.pop_pending(chat_key, sender)
                 if item:
                     task = schedule_user.build_task(
                         item["plan"], item["sender"], item["receiver"])
@@ -2148,7 +2152,7 @@ class WSBot:
                     print(f"[{now()}] [定时] 已创建 {task['id']}")
                     return
             elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
-                schedule_user.pop_pending(chat_key)
+                schedule_user.pop_pending(chat_key, sender)
                 reply = "🤖【EA_bot·定时】已取消，未创建任务。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [定时] 用户取消创建")
@@ -2159,13 +2163,17 @@ class WSBot:
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
 
-        if watcher.has_pending(chat_key):
+        # 监听规则确认同样只认发起人
+        _watch_owner = watcher.pending_owner(chat_key)
+        if _watch_owner and _watch_owner != sender:
+            print(f"[{now()}] [监听] 非发起人（{sender}）回复确认，忽略；发起人={_watch_owner}")
+        if _watch_owner and _watch_owner == sender:
             verdict = re.sub(r"^[@\s]+", "", question).strip()
             low_v = verdict.lower()
             if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
                 new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
                                   "", verdict, flags=re.I).strip()
-                orig = watcher.pop_pending(chat_key)
+                orig = watcher.pop_pending(chat_key, sender)
                 if not new_body:
                     if orig:
                         watcher.stash_pending(chat_key, orig["plan"],
@@ -2202,7 +2210,7 @@ class WSBot:
                 print(f"[{now()}] [监听] 用户修改待确认规则")
                 return
             if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
-                item = watcher.pop_pending(chat_key)
+                item = watcher.pop_pending(chat_key, sender)
                 if item:
                     w = watcher.build_watcher(
                         item["plan"], item["group_id"],
@@ -2217,7 +2225,7 @@ class WSBot:
                     print(f"[{now()}] [监听] 已创建 {w['id']}")
                     return
             elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
-                watcher.pop_pending(chat_key)
+                watcher.pop_pending(chat_key, sender)
                 reply = "🤖【EA_bot·监听】已取消，未创建规则。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [监听] 用户取消创建")

@@ -205,13 +205,29 @@ def stash_pending(chat_key: str, plan: dict, sender: str, receiver: dict) -> Non
                           "receiver": receiver, "ts": time.time()}
 
 
-def pop_pending(chat_key: str) -> dict | None:
-    item = _PENDING.pop(chat_key, None)
+def pop_pending(chat_key: str, sender: str = "") -> dict | None:
+    """取出待确认任务。
+
+    sender 非空时必须与发起人一致才允许取走：确认/修改/取消只认同
+    发起这条命令的人，别人在群里回「是」不作数（也不会清掉待确认）。
+    """
+    item = _PENDING.get(chat_key)
     if not item:
         return None
     if time.time() - item["ts"] > PENDING_TTL_SEC:
+        _PENDING.pop(chat_key, None)
         return None
-    return item
+    if sender and item.get("sender") and item["sender"] != sender:
+        return None
+    return _PENDING.pop(chat_key, None)
+
+
+def pending_owner(chat_key: str) -> str:
+    """当前待确认任务的发起人；没有或已失效返回空串。"""
+    item = _PENDING.get(chat_key)
+    if not item or time.time() - item["ts"] > PENDING_TTL_SEC:
+        return ""
+    return item.get("sender", "")
 
 
 def has_pending(chat_key: str) -> bool:
