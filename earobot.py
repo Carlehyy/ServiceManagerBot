@@ -616,29 +616,32 @@ def apply_review_reply(text: str) -> str:
 
 
 def schedule_daily_merge(bot):
-    """每天午夜（00:05）触发一次 FAQ 合并，常驻进程内定时。"""
-    async def _loop():
-        while True:
-            nxt = datetime.now().replace(hour=0, minute=5, second=0, microsecond=0)
-            if nxt <= datetime.now():
-                nxt += timedelta(days=1)
-            await asyncio.sleep((nxt - datetime.now()).total_seconds())
-            try:
-                # 显式把主循环传进去：合并跑在线程池里，那里拿不到事件循环
-                await asyncio.to_thread(
-                    merge_pending_to_faq, bot, asyncio.get_running_loop())
-            except Exception as e:
-                print(f"[{now()}] [合并] 异常: {e}")
-    return asyncio.create_task(_loop())
+    """已废弃：FAQ 合并改由统一调度器 tasks.json 的 faq_merge 任务负责。
+
+    保留函数与调用点仅为兼容，实际不再创建任何定时任务。
+    """
+    print(f"[{now()}] [合并] 使用统一调度器（tasks.json faq_merge），"
+          f"不再启动进程内定时器")
+    return None
 
 
 # ─── 调度器动作注册 ───────────────────────────────────────
 # 动作约定：同步 callable，返回报告文本；不碰 bot/网络（跑在线程池里）。
 # 发送由 scheduler 统一负责，避免"线程里没有事件循环"导致报告丢失。
 
+# 调度动作跑在线程池里，拿不到事件循环；启动时由 start_scheduler 注入
+_SCHED_BOT = None
+_SCHED_LOOP = None
+
+
 def action_faq_merge() -> str:
-    """FAQ 合并：只做合并并返回报告，发送交给调度器。"""
-    return merge_pending_to_faq()
+    """FAQ 合并：生成审核请求并直接发给管理员。
+
+    审核请求是多段长文本（可达数千字符），必须走 bot.send_group_message
+    才能分片；调度器的统一通知是短文本且不做分片，所以这里自己发，
+    并把任务表 notify_on 设为 failure，成功时不再重复推送。
+    """
+    return merge_pending_to_faq(_SCHED_BOT, _SCHED_LOOP)
 
 
 # codeagent -p 并发调用会冲突（EBADF），定时任务与群答疑共用一把进程级锁
@@ -740,6 +743,12 @@ def start_scheduler(bot):
 
     任一文件缺失/损坏不影响主服务；同 id 时用户文件覆盖内置。
     """
+    global _SCHED_BOT, _SCHED_LOOP
+    _SCHED_BOT = bot
+    try:
+        _SCHED_LOOP = asyncio.get_running_loop()
+    except RuntimeError:
+        _SCHED_LOOP = None
     if not TASKS_PATH.exists() and not TASKS_USER_PATH.exists():
         print(f"[{now()}] [调度] 未找到任务表，跳过调度器")
         return None
@@ -2504,9 +2513,8 @@ async def main():
     bot = WSBot()
     # 启动 HTTP 回调服务（与 WS 并行）
     callback_runner = await start_callback_server(bot)
-    # 每天午夜自动合并 FAQ_pending.md 到 FAQ.md
-    merge_task = schedule_daily_merge(bot)
-    # 统一调度器：tasks.json 里启用的任务（与上面的 in-process 定时双轨并行）
+    # FAQ 合并已统一交给调度器（tasks.json 的 faq_merge 任务），不再有进程内定时器
+    # 统一调度器：tasks.json 与 tasks_user.json 里启用的任务
     sched = start_scheduler(bot)
     sched_task, sched_runner = sched if sched else (None, None)
     try:

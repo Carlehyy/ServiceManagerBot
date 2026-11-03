@@ -88,11 +88,40 @@ class CliSender(Sender):
         return ok
 
 
+class BotSender(Sender):
+    """走 bot 自身的 WS 连接（本地模式默认通道）。
+
+    与群里答疑共用同一条通路和分身身份，自带超长消息分片，
+    效果与 bot 直接发消息完全一致。
+    """
+
+    name = "bot"
+
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def send_text(self, text: str, receiver: dict) -> bool:
+        target = (receiver or {}).get("id", "")
+        if not target:
+            print(f"[{now()}] [调度] BotSender 缺少 receiver.id，跳过")
+            return False
+        if self.bot is None:
+            print(f"[{now()}] [调度] BotSender 不可用（bot 未启动），跳过")
+            return False
+        try:
+            return await self.bot.send_group_message(text, target)
+        except Exception as e:
+            print(f"[{now()}] [调度] BotSender 发送异常: {e}")
+            return False
+
+
 def build_sender(kind: str, bot=None, cwd=None) -> Sender:
     """按任务表里的 send_via 构造发送通道。"""
     k = (kind or "gateway").strip().lower()
     if k in ("gateway", "avatar", "分身"):
         return GatewaySender(bot)
+    if k in ("bot", "ws", "local"):
+        return BotSender(bot)
     if k in ("welink-cli", "cli", "personal", "个人"):
         return CliSender(cwd=cwd)
-    raise ValueError(f"未知的 send_via: {kind!r}（可选 gateway / welink-cli）")
+    raise ValueError(f"未知的 send_via: {kind!r}（可选 gateway / bot / welink-cli）")
