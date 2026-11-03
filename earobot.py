@@ -1322,6 +1322,34 @@ def handle_watch(question, context, image_path, chat_key, sender, bot):
                          from_kb=True, write_kb=False)
 
 
+# 待确认阶段的三种批复：确认 / 取消 / 修改（修改必须带内容，裸"修改"也算）
+_VERDICT_YES = ("是", "是的", "对", "对的对的", "好", "好的", "行", "可以", "同意",
+                "确认", "创建", "yes", "y", "ok", "通过")
+_VERDICT_NO = ("否", "取消", "不", "不要", "不用", "算了", "算了不用了",
+               "no", "n", "cancel")
+_MODIFY_RE = re.compile(r"^(修改|改一下|调整|revise|edit|modify)\b", re.I)
+
+
+def _pending_verdict(text: str) -> str:
+    """判断这条消息是不是对"待确认任务/规则"的批复。
+
+    返回 "yes" / "no" / "modify"，不是批复返回空串。
+    只认明确的短批复，避免待确认期间把正常提问也吞掉。
+    """
+    v = re.sub(r"^[@\s]+", "", text.strip()).strip()
+    if not v or len(v) > 200:
+        return ""
+    low = v.lower()
+    if _MODIFY_RE.match(low):
+        return "modify"
+    core = low.strip("。.!！~ ")
+    if core in _VERDICT_YES:
+        return "yes"
+    if core in _VERDICT_NO:
+        return "no"
+    return ""
+
+
 def handle_schedule(question, context, image_path, chat_key, sender, bot):
     """定时任务：创建 / 列表 / 详情 / 删除 / 暂停 / 恢复。"""
     ok, err = _schedule_perm(sender, chat_key)
@@ -2095,12 +2123,27 @@ class WSBot:
 
         print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
 
-        # 定时任务 / 监听规则确认：上一条是预览时，"是/否/修改"优先拦截。
-        # 只有发起这条待确认任务的人能操作，别人说「是」不作数（继续走正常答疑）。
+        # 定时任务 / 监听规则确认：只有"是/否/修改"这类明确批复才拦截，
+        # 其他消息照常答疑（否则待确认期间任何提问都会被吞掉）。
+        # 且只有发起这条待确认任务的人能操作。
         _sch_owner = schedule_user.pending_owner(chat_key)
-        if _sch_owner and _sch_owner != sender:
-            print(f"[{now()}] [定时] 非发起人（{sender}）回复确认，忽略；发起人={_sch_owner}")
-        if _sch_owner and _sch_owner == sender:
+        _verdict_kind = _pending_verdict(question)
+        if _sch_owner and _verdict_kind and _sch_owner != sender:
+            await self.send_reply_with_quote(
+                receiver, msg_id,
+                f"🤖【EA_bot·定时】这条待确认任务由 {_sch_owner} 发起，"
+                f"只有发起人可以确认/修改/取消。")
+            print(f"[{now()}] [定时] 非发起人（{sender}）尝试批复，已拒绝")
+            return
+        if _verdict_kind and not _sch_owner and not watcher.pending_owner(chat_key):
+            # 定时、监听都没有待确认项 → 明确告知，别让用户以为没反应
+            await self.send_reply_with_quote(
+                receiver, msg_id,
+                "🤖【EA_bot·定时/监听】当前没有待确认的任务或规则"
+                "（待确认有效期 5 分钟）。请重新发送创建命令。")
+            print(f"[{now()}] [定时] 无待确认项，批复已提示")
+            return
+        if _sch_owner and _sch_owner == sender and _verdict_kind:
             verdict = re.sub(r"^[@\s]+", "", question).strip()
             low_v = verdict.lower()
             if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
@@ -2139,7 +2182,7 @@ class WSBot:
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [定时] 用户修改待确认任务")
                 return
-            if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
+            if _verdict_kind == "yes":
                 item = schedule_user.pop_pending(chat_key, sender)
                 if item:
                     task = schedule_user.build_task(
@@ -2153,23 +2196,29 @@ class WSBot:
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     print(f"[{now()}] [定时] 已创建 {task['id']}")
                     return
-            elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
+            elif _verdict_kind == "no":
                 schedule_user.pop_pending(chat_key, sender)
                 reply = "🤖【EA_bot·定时】已取消，未创建任务。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [定时] 用户取消创建")
                 return
             else:
-                reply = ("🤖【EA_bot·定时】收到，但需要你明确回复：\n"
-                         "「是」创建　「否」取消　「修改 <新时间>」调整（5 分钟内有效）")
+                reply = ("🤖【EA_bot·定时】未识别这个批复，任务仍在待确认。\n"
+                         "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
+                         "（有效期 5 分钟）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
 
         # 监听规则确认同样只认发起人
         _watch_owner = watcher.pending_owner(chat_key)
-        if _watch_owner and _watch_owner != sender:
-            print(f"[{now()}] [监听] 非发起人（{sender}）回复确认，忽略；发起人={_watch_owner}")
-        if _watch_owner and _watch_owner == sender:
+        if _watch_owner and _verdict_kind and _watch_owner != sender:
+            await self.send_reply_with_quote(
+                receiver, msg_id,
+                f"🤖【EA_bot·监听】这条待确认规则由 {_watch_owner} 发起，"
+                f"只有发起人可以确认/修改/取消。")
+            print(f"[{now()}] [监听] 非发起人（{sender}）尝试批复，已拒绝")
+            return
+        if _watch_owner and _watch_owner == sender and _verdict_kind:
             verdict = re.sub(r"^[@\s]+", "", question).strip()
             low_v = verdict.lower()
             if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
@@ -2213,7 +2262,7 @@ class WSBot:
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [监听] 用户修改待确认规则")
                 return
-            if verdict in ("是", "好", "确认", "创建", "yes", "y", "ok"):
+            if _verdict_kind == "yes":
                 item = watcher.pop_pending(chat_key, sender)
                 if item:
                     w = watcher.build_watcher(
@@ -2228,15 +2277,16 @@ class WSBot:
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     print(f"[{now()}] [监听] 已创建 {w['id']}")
                     return
-            elif verdict in ("否", "取消", "不", "no", "n", "cancel"):
+            elif _verdict_kind == "no":
                 watcher.pop_pending(chat_key, sender)
                 reply = "🤖【EA_bot·监听】已取消，未创建规则。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [监听] 用户取消创建")
                 return
             else:
-                reply = ("🤖【EA_bot·监听】收到，但需要你明确回复：\n"
-                         "「是」创建　「否」取消　「修改 <新描述>」调整（5 分钟内有效）")
+                reply = ("🤖【EA_bot·监听】未识别这个批复，规则仍在待确认。\n"
+                         "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
+                         "（有效期 5 分钟）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 return
 
@@ -2393,11 +2443,20 @@ class WSBot:
         print(f"[{now()}] 处理完成: intent={intent} q={question[:40]} a={answer[:200]}")
 
     async def _safe_handle(self, parsed: dict):
-        """handle_message 的安全包装，捕获异常。"""
+        """handle_message 的安全包装：捕获异常并回消息告知，不能静默无响应。"""
         try:
             await self.handle_message(parsed)
         except Exception as e:
-            print(f"[{now()}] [消息处理异常] {e}")
+            print(f"[{now()}] [消息处理异常] {type(e).__name__}: {e}")
+            try:
+                gid = parsed.get("groupId") or ""
+                target = gid if gid and gid != "0" else parsed.get("sender", "")
+                if target:
+                    await self.send_group_message(
+                        f"🤖【EA_bot】处理这条消息时出错：{type(e).__name__}: {e}\n"
+                        f"请稍后重试；若持续出现，请把这条错误发给小曹。", target)
+            except Exception as e2:
+                print(f"[{now()}] [消息处理异常] 错误回执也发送失败: {e2}")
 
     async def _on_raw_message(self, raw_data: str):
         """处理 WS 收到的原始消息。"""
