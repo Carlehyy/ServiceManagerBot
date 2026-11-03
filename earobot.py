@@ -2050,7 +2050,9 @@ class WSBot:
             return
 
         # 已确认要处理 → 先回一个“收到”表情
+        # receiver：回复目标 id；receiver_dict：结构化目标（调度/监听确认分支用）
         receiver_id = group_id if group_id and group_id != "0" else sender
+        receiver = receiver_id
         await self.send_emoji_reply(receiver_id, msg_id)
 
         # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
@@ -2130,7 +2132,7 @@ class WSBot:
                              "未提到的部分会沿用原配置。原任务还在待确认。")
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     return
-                receiver_c = orig["receiver"] if orig else receiver
+                receiver_c = orig["receiver"] if orig else _schedule_receiver(chat_key, sender)
                 schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
                 reply = ("🤖【EA_bot·定时】已按新描述更新，请再次确认：\n"
                          + schedule_user.format_preview(plan, receiver_c))
@@ -2201,7 +2203,9 @@ class WSBot:
                              "原规则还在待确认。")
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     return
-                notify_c = orig["notify"] if orig else receiver
+                notify_c = orig["notify"] if orig else (
+                    {"type": "group", "id": chat_key[2:]} if chat_id_is_group(chat_key)
+                    else {"type": "private", "id": sender})
                 sender_c = orig["sender"] if orig else sender
                 watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
                 reply = ("🤖【EA_bot·监听】已按新描述更新，请再次确认：\n"
