@@ -144,7 +144,9 @@ WELINKBOT_EXE = _resolve_local_path(
 # CodeAgentCLI 源码仓：候选=本机常用克隆位置
 SOURCE_REPO = _resolve_local_path(
     CFG["source_repo"],
-    [r"D:\CodeAgentCLI", str(BASE_DIR / "CodeAgentCLI"),
+    # 优先 src/ 下的分仓快照（真正的 git 仓库），其次其它常见位置
+    [str(BASE_DIR / "src" / "CodeAgentCLI"),
+     r"D:\CodeAgentCLI", str(BASE_DIR / "CodeAgentCLI"),
      str(Path.home() / "Downloads" / "CodeAgentCLI")],
     "source_repo")
 
@@ -1437,14 +1439,33 @@ def _extract_zip(zip_path: str) -> str:
             time.sleep(2)
     return ""
 
-def _is_large_log_zip(path: str) -> bool:
-    """压缩包是否超过阈值（MB）。判断失败按小包处理。"""
+def _is_large_log_zip(path: str, extract_dir: str = "") -> bool:
+    """日志包是否算"大"（决定超时与提示语）。
+
+    判断依据取两者较大：压缩包大小、解压后总大小。日志文本压缩比高，
+    小 zip 解压后可能上 10MB，只看 zip 会误判成小包导致超时。
+    解压目录未提供或计算失败时退回只看 zip。
+    """
     if not path or not path.lower().endswith(".zip"):
         return False
+    size_mb = 0.0
     try:
-        return os.path.getsize(path) / 1048576 > LARGE_LOG_ZIP_MB
+        size_mb = os.path.getsize(path) / 1048576
     except OSError:
-        return False
+        pass
+    if extract_dir:
+        try:
+            total = 0
+            for root, _dirs, names in os.walk(extract_dir):
+                for n in names:
+                    try:
+                        total += os.path.getsize(os.path.join(root, n))
+                    except OSError:
+                        pass
+            size_mb = max(size_mb, total / 1048576)
+        except Exception:
+            pass
+    return size_mb > LARGE_LOG_ZIP_MB
 
 
 def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
@@ -1473,6 +1494,7 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
             user_cmd = "请继续分析"
 
     attachment_hint = ""
+    extract_dir = ""  # 无 zip 时保持空，供后面判断超时用
     if image_path:
         if image_path.lower().endswith(".zip"):
             extract_dir = _extract_zip(image_path)
@@ -1518,8 +1540,9 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
             f"直接用纯文本和编号列表，重点突出结论，不要大段罗列日志原文。"
         )
 
-    # 大日志包（>10MB）解压后文件量大，给足 30 分钟；小包沿用原超时
-    timeout = LARGE_LOG_TIMEOUT if _is_large_log_zip(image_path) else ANSWER_TIMEOUT * 3
+    # 大日志包（压缩包或解压后 >10MB）给足 30 分钟；小包沿用原超时
+    timeout = (LARGE_LOG_TIMEOUT if _is_large_log_zip(image_path, extract_dir)
+               else ANSWER_TIMEOUT * 3)
 
     # 首次分析：开新 session；追问：复用 session。CWD 保持 CODEAGENT_CWD 不变
     if is_followup and existing:
