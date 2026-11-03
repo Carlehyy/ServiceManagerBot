@@ -73,6 +73,8 @@ ADMIN_ACCT = CFG.get("admin_acct", "c00949692")  # 管理员账号：FAQ 合并�
 CODEAGENT = CFG["codeagent"]
 FAQ_PATH = BASE_DIR / "FAQ.md"
 FAQ_PENDING_PATH = BASE_DIR / "FAQ_pending.md"
+# 待审核队列：每日合并把判定结果放这里，管理员批复后才真正写入 FAQ.md
+FAQ_REVIEW_PATH = BASE_DIR / "FAQ_review.json"
 SKILL_PATH = BASE_DIR / ".cac" / "skills" / "group-answer" / "SKILL.md"
 RECORDS_DIR = BASE_DIR / CFG["records_dir"]
 STATE_FILE = BASE_DIR / CFG["state_file"]
@@ -421,8 +423,11 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
         return f"JSON 解析失败: {e}"
     keep = verdict.get("keep", []) if isinstance(verdict, dict) else []
     drop_idx = set(verdict.get("drop", []) if isinstance(verdict, dict) else [])
-    # 写 FAQ.md：按章节插入为正式 Q 编号条目
-    added = []
+
+    # 写入审核队列（不直接改 FAQ.md，等管理员批复）
+    queue = _load_review_queue()
+    start_no = max([it["no"] for it in queue], default=0) + 1
+    new_items = []
     for row in keep:
         try:
             idx, q, summary = int(row[0]), str(row[1]), str(row[2])
@@ -431,31 +436,157 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
             continue
         if idx < 0 or idx >= len(entries):
             continue
-        qnum = _insert_faq_entry(section, q.strip(), summary.strip())
-        if qnum:
-            added.append(f"Q{qnum} {q[:24]}")
-    # 清空 pending（保留文件头）
+        new_items.append({
+            "no": start_no + len(new_items),
+            "question": q.strip(),
+            "answer": summary.strip(),
+            "section": section,
+            "suggest": "keep",
+            "origin": entries[idx]["question"].replace("\n", " "),
+        })
+    for i in sorted(drop_idx):
+        if 0 <= i < len(entries):
+            new_items.append({
+                "no": start_no + len(new_items),
+                "question": entries[i]["question"].replace("\n", " "),
+                "answer": entries[i]["answer"].replace("\n", " "),
+                "section": 7,
+                "suggest": "drop",
+                "origin": entries[i]["question"].replace("\n", " "),
+            })
+    queue.extend(new_items)
+    _save_review_queue(queue)
+    # 清空 pending（已转入审核队列）
     FAQ_PENDING_PATH.write_text("# 待确认 FAQ 条目（每日午夜自动合并到 FAQ.md）\n\n", encoding="utf-8")
-    # 汇报（可发到群）
-    report = f"【FAQ 自动合并】共 {len(entries)} 条待审核，新增 {len(added)} 条，丢弃 {len(drop_idx)} 条。"
-    if added:
-        report += " 新增：" + "、".join(a[:30] for a in added[:5])
-    print(f"[{now()}] [合并] {report}")
+
+    report = _format_review_request(new_items, len(queue))
+    print(f"[{now()}] [合并] 待审核 {len(new_items)} 条，队列总计 {len(queue)} 条")
     if bot:
-        # 合并报告私聊发给管理员，不打扰群。
         # 本函数经 asyncio.to_thread 跑在线程池里，那里没有事件循环，
-        # asyncio.create_task 会抛 RuntimeError 导致报告静默丢失。
-        # 必须投递到主事件循环执行。
+        # asyncio.create_task 会抛 RuntimeError。必须投递到主事件循环执行。
         loop = main_loop or getattr(bot, "_loop", None)
         if loop is None:
-            print(f"[{now()}] [合并] 主事件循环未就绪，报告未发送给 {ADMIN_ACCT}")
+            print(f"[{now()}] [合并] 主事件循环未就绪，审核请求未发送给 {ADMIN_ACCT}")
         else:
             try:
                 asyncio.run_coroutine_threadsafe(
                     bot.send_group_message(report, ADMIN_ACCT), loop)
             except Exception as e:
-                print(f"[{now()}] [合并] 报告发送失败: {e}")
-    return report
+                print(f"[{now()}] [合并] 审核请求发送失败: {e}")
+    return f"待审核 {len(new_items)} 条，队列总计 {len(queue)} 条"
+
+
+# ══════════════════════════════════════════════════════════
+# FAQ 审核队列（夜间合并 → 人工批复 → 写入 FAQ.md）
+# ══════════════════════════════════════════════════════════
+
+def _load_review_queue() -> list[dict]:
+    """读取待审核队列。文件不存在或损坏时返回空列表。"""
+    if not FAQ_REVIEW_PATH.exists():
+        return []
+    try:
+        data = json.loads(FAQ_REVIEW_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"[{now()}] [审核] 队列读取失败: {e}")
+        return []
+
+
+def _save_review_queue(queue: list[dict]) -> None:
+    FAQ_REVIEW_PATH.write_text(
+        json.dumps(queue, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _format_review_request(new_items: list[dict], total: int) -> str:
+    """生成发给管理员的审核请求，完整条目内容一并附上。"""
+    lines = [f"【FAQ 待审核】本次新增 {len(new_items)} 条，队列累计 {total} 条。",
+             "",
+             "回复方式（任选其一）：",
+             "  • 序号：3,5,7        → 只保留这些编号",
+             "  • 序号取反：drop 3,5  → 丢弃这些编号，其余保留",
+             "  • all / 全部保留      → 全部按建议执行",
+             "  • none / 全部丢弃     → 全部不要",
+             "不回复则一直挂起，FAQ 不会变动。",
+             ""]
+    for it in new_items:
+        mark = "建议保留" if it["suggest"] == "keep" else "建议丢弃"
+        sec = FAQ_SECTION_TITLES.get(it["section"], FAQ_SECTION_TITLES[7])
+        lines.append(f"[{it['no']}] {mark} | 归入「{sec}」")
+        lines.append(f"  问：{it['question']}")
+        lines.append(f"  答：{it['answer']}")
+        if it["suggest"] == "drop" and it["origin"] != it["question"]:
+            lines.append(f"  原问：{it['origin']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _parse_review_reply(text: str, queue: list[dict]) -> tuple[list[int] | None, str]:
+    """解析管理员的批复，返回 (要保留的编号列表 | None 表示全部, 错误说明)。
+
+    支持：序号列表 "3,5,7"、取反 "drop 3,5"、all/全部、none/全部丢弃。
+    """
+    t = text.strip()
+    if not t:
+        return None, "空回复"
+    low = t.lower().strip()
+
+    # 严格匹配整句，避免把普通技术问题（如"EA.29 有什么变化"里的 29）
+    # 误当成批复编号，导致消息被吞掉不答疑。
+    NUM_LIST = r"[\d\s,，、;；]+"
+
+    # 全部保留（含拼写容错）
+    if re.fullmatch(r"(all|all\s*keep|keep\s*all|全部保留|都留|全留|保留全部|全部都留|全部|都要)", low):
+        return [it["no"] for it in queue if it["suggest"] == "keep"], ""
+    # 全部丢弃（none / nonw / n0ne / no 等拼写容错）
+    # n[o0]+\w{0,2}：容忍 no→nono、none→nonw 这类手误；整句匹配，"node.js" 类长词不会命中
+    if re.fullmatch(r"(n[o0]+\w{0,2}|drop\s*all|全部丢弃|全丢|都不要|全部不要|都丢掉)", low):
+        return [], ""
+    # 取反：drop 3,5
+    m = re.fullmatch(r"(?:drop|丢弃|去掉|删除|不要|排除)\s*[:：]?\s*(" + NUM_LIST + r")", low)
+    if m:
+        drop = {int(n) for n in re.findall(r"\d+", m.group(1))}
+        return [it["no"] for it in queue if it["no"] not in drop], ""
+    # 纯编号：3,5,7
+    if re.fullmatch(NUM_LIST, low):
+        wanted = {int(n) for n in re.findall(r"\d+", low)}
+        return [it["no"] for it in queue if it["no"] in wanted], ""
+    return None, "未能识别批复格式"
+
+
+def apply_review_reply(text: str) -> str:
+    """按管理员批复把队列条目写入 FAQ.md，并清空已处理条目。
+
+    返回处理结果说明。由 handle_message 在 ADMIN_ACCT 私聊里调用。
+    """
+    queue = _load_review_queue()
+    if not queue:
+        return "当前没有待审核的 FAQ 条目。"
+    keep_nos, err = _parse_review_reply(text, queue)
+    if keep_nos is None:
+        return f"审核批复解析失败（{err}）。可用格式：编号 3,5,7 / drop 3,5 / all / none。"
+
+    keep_set = set(keep_nos)
+    applied, dropped = [], []
+    for it in queue:
+        if it["no"] in keep_set:
+            qnum = _insert_faq_entry(it["section"], it["question"], it["answer"])
+            if qnum:
+                sec = FAQ_SECTION_TITLES.get(it["section"], FAQ_SECTION_TITLES[7])
+                applied.append(f"Q{qnum} [{sec}] {it['question']}")
+            else:
+                applied.append(f"（未写入）{it['question']}")
+        else:
+            dropped.append(it["question"])
+
+    _save_review_queue([])
+    lines = [f"【FAQ 审核完成】写入 {len(applied)} 条，丢弃 {len(dropped)} 条。"]
+    if applied:
+        lines.append("\n【已写入】")
+        lines.extend(applied)
+    if dropped:
+        lines.append("\n【已丢弃】")
+        lines.extend(f"- {d}" for d in dropped)
+    return "\n".join(lines)
 
 
 def schedule_daily_merge(bot):
@@ -1840,6 +1971,23 @@ class WSBot:
         # 已确认要处理 → 先回一个“收到”表情
         receiver_id = group_id if group_id and group_id != "0" else sender
         await self.send_emoji_reply(receiver_id, msg_id)
+
+        # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
+        # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
+        # sender 大小写不稳定（WeLink 推送差异），须忽略大小写比较。
+        if is_private and sender.lower() == ADMIN_ACCT.lower() and _load_review_queue():
+            # 先判断这条消息是否真的是批复；不是则继续走正常答疑，不吞消息。
+            if _parse_review_reply(text, _load_review_queue())[0] is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    result = await loop.run_in_executor(None, apply_review_reply, text)
+                except Exception as e:
+                    print(f"[{now()}] [审核] 处理异常: {type(e).__name__}: {e}")
+                    result = f"审核批复处理失败：{type(e).__name__}: {e}"
+                await self.send_group_message(result, sender)
+                print(f"[{now()}] [审核] 管理员批复已处理: {text[:60]}")
+                return
+            print(f"[{now()}] [审核] 非批复消息，继续正常答疑: {text[:40]}")
 
         # 提取问题
         is_image_msg = "/:um_begin" in text and "|Img|" in text

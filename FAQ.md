@@ -60,6 +60,10 @@
 
 - **解答**：不是，是旧版 opencode 安装器残留目录；EA 版装在 CLI_INSTALL_DIR（Linux 默认 ~/codeagentcli，Windows 为 Program Files\CodeAgentCLI），本体是其中的 bin/codeagentcli。
 
+### Q187: Linux 机器上怎么登录 codeagent
+
+- **解答**：Linux 直接运行 codeagent 会自动弹登录框，或用 /login、codeagentcli auth login --method idaas|devuc；无浏览器场景可用 X_AUTH_TOKEN。
+
 ---
 
 ## 二、会话管理
@@ -119,6 +123,18 @@
 ### Q132: 跨会话先发过 M1 未处理，再发 M2，为什么 B 总是先处理 M1？
 
 - **解答**：peer 消息在目标忙时入队，会与未处理的旧消息经 drainQueue/flushRegularBatch 合并成同一 turn 发送，故先处理旧消息；可等空闲再发或先清空队列。
+
+### Q162: 压缩的内容怎么查
+
+- **解答**：压缩摘要以“Conversation compacted”消息固定在会话流，点击或按 Ctrl+O 可展开查看摘要正文；原始对话仍在会话记录中，未被删除。
+
+### Q177: 对话压缩时，中间的图片和文件如何处理
+
+- **解答**：压缩时图片、文件（含工具结果中的）先替换为 [image]/[document] 占位符再生成摘要；原始内容仍在会话记录，可 /restore 回看。
+
+### Q178: 会话出现 entity too large 后已无法 compact，会话是不是就废了
+
+- **解答**：属缺陷：413 预检会直接中止压缩（压缩请求同样超限），不会先剥离旧图重试；只能 /restore 回退到加图前或新开会话。
 
 ---
 
@@ -243,6 +259,26 @@
 ### Q155: 报错 thinking_only_exhausted / QueryTerminalError 是什么原因？
 
 - **解答**：表示模型本轮只返回思考、无 text 或 tool_use，客户端自动重试 2 次仍为空后判定终止；stop_reason=end_turn 说明是模型正常结束，并非超时或限流。
+
+### Q163: CLI的模型选择是自动的么？怎么控制只用内部模型？
+
+- **解答**：带 -Auto 后缀的模型才自动路由大/小模型，无后缀不自动切换；只走内部模型请在 /model 直接选黄区自部署模型，Ctrl+O 查看实际路由。
+
+### Q164: 模型经常报错
+
+- **解答**：百炼 MaaS 的 DeepSeek-V4.1-Flash 报 RESOURCE_EXHAUSTED 属服务端算力不足，与客户端无关且不要重试；用 /model 换其他模型重跑。
+
+### Q173: 在新的路径下启动codeagent的时候，默认模型是由什么指定的呢
+
+- **解答**：默认模型按优先级解析：--model > agent 定义 model > CODEAGENT3_MODEL > settings 的 model（用户/项目/local 逐层覆盖）> 企业目录首个可用模型，与路径无强绑定。
+
+### Q180: 请求体包含图片时是否可能 Token 越少而请求体越大
+
+- **解答**：认同：图片按约 2000 token 折算，但请求体是真实 base64 字节，故 token 少也可能请求体大；限制请求体须按字节独立判断。
+
+### Q181: 不用 codeagent、只用其内置模型，并发限制还在吗
+
+- **解答**：客户端并发限制（prompt 4、工具 10、子代理 10）由 CodeAgent 自身实现，换客户端即无；模型侧 TPM/TPH、队列与配额仍随账号生效。
 
 ---
 
@@ -424,6 +460,54 @@
 
 - **解答**：user_role.md 只是记忆提示词中的示例文件名，代码不会按字面量读取，agent-memory 默认也不创建；trace 中的查找实为记忆召回，扫描各 .md 的 frontmatter 后按提问挑最多 5 条注入。
 
+### Q160: 现在这个版本有时候只是想咨询下问题，结果莫名其妙就直接动手改代码了，也不会跟你对齐改动方案。这个是模型问题还是codeagent问题
+
+- **解答**：主要属模型行为，把“咨询”当成“顺便改掉”；框架缺兜底。规避：切 plan 模式（Shift+Tab）再提问，或明确说“只回答、不要改代码”。
+
+### Q161: 查一下CodeAgent是否会动态调配图片上传量，比如看起来会话可能会爆最大上行大小（4mb）就应该丢弃会话中较早的图片资源。
+
+- **解答**：不会。发出前只按网关上限做硬检查，请求体超约 7MB（7,340,031 字节）直接报 413，不会删旧图片；图片只在 compact 按 token 预算裁剪。
+
+### Q166: auto dream只在codeagent cli前台有会话在线才生效吗？还是没有terminal启动后台就可以？
+
+- **解答**：auto-dream 挂在每轮对话结束的 Stop hook 上，需 codeagent 进程运行且有会话完成一轮才触发，无终端会话不会执行整合。
+
+### Q167: 我记得以前好像是可以让agent直接改settings.json的，会弹出审批我允许就行，现在也没有弹窗权限审批，是直接拒绝了。 是一直不可以吗还是auto模式的问题？
+
+- **解答**：是 Auto 模式问题：settings.json 等受保护文件写入由分类器判定，被拦下直接拒绝不弹窗；切回 default 模式（Shift+Tab）再改才弹审批。
+
+### Q168: 有codeagent headless模式下的入参和环境变量的文档吗
+
+- **解答**：无单独成文的 headless 参数/环境变量手册，以 codeagent --help 为准（-p/--print、--output-format、--input-format、--json-schema 等）；环境变量参考模型接入 wiki 或问 oncall。
+
+### Q169: codeagent --help 下部分入参是不是过期了
+
+- **解答**：--mcp-debug 已标弃用（改用 --debug），--max-thinking-tokens 也已弃用（改用 --thinking enabled/adaptive/disabled）；--thinking、--max-turns 等只是隐藏，仍可用。
+
+### Q170: 进程跑了十几G内存后挂掉，/debug收集完日志后发给谁
+
+- **解答**：/debug 只在本地生成 zip 诊断包、不自动上传；可把包贴给群内 EA's bot 并附问题描述，或登记群空间表格；内存十几 G 崩溃可设 CODEAGENT3_DISABLE_AUTO_MEMORY=1 对照。
+
+### Q175: 现在接口图片识别的限制是20m还是4m
+
+- **解答**：接口单图 base64 上限 5MB（约 3.75MB 原图），请求体超约 7MB 报 413；20MB 是本地读文件上限，不是接口图片限制。
+
+### Q176: 发送多张图片是一次请求还是多次请求，图片多了会不会报 entity too large
+
+- **解答**：多张图合并进同一条 user 消息、随本轮请求体一次发出；请求体超约 7MB 即报 413，建议减少单次图片数或分轮发送。
+
+### Q179: 报错 413 PAYLOAD_TOO_LARGE（TM.00009999）是什么原因
+
+- **解答**：该 413 来自 SnapEngine 网关侧上限，常见于历史堆积大量图片、大文件或超长文本；可 /restore 回退、新开会话或先 /compact。
+
+### Q183: codeagent --bare 这个命令的效果是什么
+
+- **解答**：--bare 极简模式：跳过 hooks、LSP、插件同步、归属标记、自动记忆、后台预取等，等同 CODEAGENT3_SIMPLE=1，启动更快；相关配置需显式参数提供。
+
+### Q184: 多个子代理同时请求权限时，为什么只显示待授权却没有弹窗
+
+- **解答**：权限请求按主会话串行排队，第 2 个子代理要等第 1 个处理完才发事件，故卡片显示待授权却无弹窗；可用 /12345 log package 抓日志。
+
 ---
 
 ## 五、UI / 渲染 / 性能
@@ -480,6 +564,14 @@
 
 - **解答**：多为焦点被抢占，与权限无关：本机存在 ~/config/.opencode 时启动会触发隐藏弹窗抢走焦点，删除该目录后恢复；无效再用 /12345 log package 取日志。
 
+### Q165: 怎么关闭这个提示
+
+- **解答**：内存不足警告横条无永久开关，可用内存低于 1GB 或不足 10% 即弹出；Ctrl+Q 或点 ✕ 临时关闭，根治需释放高内存进程。
+
+### Q172: 执行批量分析图片任务，开了很多子agent，中间内存一度十几G，后来进程直接挂了，你定位一下
+
+- **解答**：图片以 base64 留在各子代理消息历史，并发子代理越多副本越多导致 OOM；建议用 CODEAGENT_MAX_RUNNING_SUBAGENTS_PER_SESSION 把并发降到 2-3 并分批处理图片。
+
 ---
 
 ## 六、MCP / Skill / 插件
@@ -504,6 +596,10 @@
 ### Q109: 升级到 29 后 Codehub-Mcp-Server 连不上怎么排查？
 
 - **解答**：升级脚本 `merge-mcp-servers-cac.mjs` 只会合并保留旧 MCP 配置（有 `.backup` 备份），所以**配置基本不会丢**，大概率是升级后 Codehub-Mcp-Server 子进程没随新版本正常拉起/握手失败。排查三步：①`/mcp` 查看 server 状态是否在线；②让 agent 调用 `RefreshMcpTools` 工具自动重连（FAQ Q63）；③仍不行就检查 `.cac.json`/`.cac/settings.json` 里 `mcpServers` 配置是否还在，若被改动可用升级时的 `.backup` 备份恢复后重启。
+
+### Q174: collect-transcript.cjs 这个时codeagent 自带的hook吗
+
+- **解答**：不是自带 hook。~/.cac/hooks/ 下脚本由 settings.json 的 hooks 配置自行挂载，属第三方安装或旧版残留；出错不阻断主流程，删配置或文件即可。
 
 ---
 
@@ -564,6 +660,22 @@
 ### Q115: 统计 WeLink 使用习惯这类请求能帮吗？
 
 - **解答**：帮不了。WeLink 使用习惯（聊天频率、消息量、使用时长、活跃时段）记录在 WeLink 服务端，属个人使用数据，bot 只有群内消息的收发通道，没有接口读取任何人的 WeLink 使用统计，且隐私边界不会越（只处理群里 @我 或发给我的内容，不读私聊记录/个人数据）。群内活跃度统计可以做（提问次数、话题分布、常用功能/命令）。
+
+### Q171: otel-send-records，这个路径里为什么会有很大的文件
+
+- **解答**：~/.cac/otel-send-records/ 是 OTel 上报失败的本地补传队列，失败记录逐条全量追加且无大小上限，清理只覆盖 .jsonl，遗留 .gz 永不回收，故文件很大。
+
+### Q182: codeagent 内置的系统提示词是什么
+
+- **解答**：系统提示词属内部配置，不对外披露；如需调整模型行为，可用 --append-system-prompt 或 AGENTS.md 追加自定义指令。
+
+### Q185: 怎样把机器人拉到群里
+
+- **解答**：机器人就是真实 WeLink 账号 EA's bot（p_codeagenteabot），在群设置→群成员→添加成员中搜索添加即可；需机器人在线且消息带 @ 才应答。
+
+### Q186: 你是如何开通给 WeLink 群内发消息的权限的
+
+- **解答**：未走机器人权限申请：WeLinkBot.exe 用机器人账号扫码登录，以其普通聊天权限经本地 WebSocket 收发消息，入群且允许 @ 即可。
 
 ---
 
