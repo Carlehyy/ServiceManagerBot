@@ -437,15 +437,6 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
 
 # ── 预览确认 ──────────────────────────────────────────────
 
-def _brief(text: str, limit: int = 38) -> str:
-    """预览用：取指令首句并截断，完整内容留给 /监听详情 /定时详情。"""
-    t = (text or "").strip()
-    if not t:
-        return "（未指定）"
-    first = re.split(r"[。；;\n]", t, maxsplit=1)[0].strip() or t
-    return first if len(first) <= limit else first[:limit] + "…"
-
-
 def format_preview(plan: dict, group_id: str) -> str:
     froms = ", ".join(plan.get("from") or []) or "任何人"
     if plan.get("regex"):
@@ -460,7 +451,7 @@ def format_preview(plan: dict, group_id: str) -> str:
         f"👀 监听群：{group_id or '（未指定）'}\n"
         f"👤 发送人：{froms}\n"
         f"🔍 条件：{cond}\n"
-        f"⚙️ 命中后执行：{_brief(plan.get('instruction', ''))}\n\n"
+        f"⚙️ 命中后执行：{plan['instruction']}\n\n"
         "回复「是」创建，「否」取消，「修改 <新描述>」调整"
         "（只改触发条件或只改动作都可以，未提到的部分沿用原规则，5 分钟内有效）"
     )
