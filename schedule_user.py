@@ -240,6 +240,15 @@ def has_pending(chat_key: str) -> bool:
     return True
 
 
+def _brief(text: str, limit: int = 38) -> str:
+    """预览用：取指令首句并截断，完整内容留给 /定时详情。"""
+    t = (text or "").strip()
+    if not t:
+        return "（未指定）"
+    first = re.split(r"[。；;\n]", t, maxsplit=1)[0].strip() or t
+    return first if len(first) <= limit else first[:limit] + "…"
+
+
 def format_preview(plan: dict, receiver: dict) -> str:
     rtype = receiver.get("type")
     target = "私聊你" if rtype == "private" else f"本群（{receiver.get('id')}）"
@@ -247,7 +256,7 @@ def format_preview(plan: dict, receiver: dict) -> str:
         "🤖【EA_bot·定时】请确认下面的任务：\n\n"
         f"📌 标题：{plan['label']}\n"
         f"⏰ 时间：{next_run_of(plan['cron'])} 起，cron=`{plan['cron']}`\n"
-        f"📝 指令：{plan['instruction']}\n"
+        f"📝 指令：{_brief(plan.get('instruction', ''))}\n"
         f"📮 结果发送：{target}\n\n"
         "回复「是」创建，「否」取消，「修改 <新描述>」调整"
         "（只改时间或只改内容都可以，未提到的部分沿用原配置，5 分钟内有效）"

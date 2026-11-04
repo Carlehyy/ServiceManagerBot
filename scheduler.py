@@ -381,10 +381,23 @@ class TaskRunner:
         receiver = task.receiver or {}
         if not receiver.get("id"):
             return
-        icon = "✅" if status == "ok" else "❌"
-        text = (f"{icon}【定时任务】{task.id} {status}\n"
-                f"耗时 {duration_ms}ms\n"
-                f"{(result or '（无输出）')[:800]}")
+
+        # 发群只发正文（任务产出本身就是给人看的文案），
+        # 任务 id / 状态 / 耗时是运维信息，只有发给个人时才需要。
+        is_group = (receiver.get("type") == "group")
+        if is_group:
+            if status != "ok":
+                text = (f"⚠️ 定时任务「{task.label or task.id}」本次未正常完成，"
+                        f"详情已另行通知管理员。")
+            else:
+                text = result or "（本次任务无输出）"
+        else:
+            icon = "✅" if status == "ok" else "❌"
+            head = f"{icon}【定时任务】{task.id} {status}"
+            if task.label:
+                head += f"（{task.label}）"
+            text = f"{head}\n耗时 {duration_ms}ms\n{result or '（无输出）'}"
+
         try:
             await self._sender(task).send_text(text, receiver)
         except Exception as e:
