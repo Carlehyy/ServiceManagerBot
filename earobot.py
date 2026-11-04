@@ -206,6 +206,51 @@ INFO_REDLINE = (
     "（EA_bot 自身代码仓 c00949692/EAbot 开源，可正常告知。）\n"
 )
 
+# 业务数据文件红线：这些是 bot 的运行状态，只能由 bot 代码读写。
+# 答疑用的 codeagent 有 Write/Edit 权限，若放任它改，会绕过 /监听 /定时
+# 的鉴权直接删改规则（实测发生过：转述一句命令就把监听规则删了）。
+BUSINESS_FILES_REDLINE = (
+    "【业务文件红线】以下文件是机器人的运行状态，**只能读取、禁止写入或修改**"
+    "（不要用 Write/Edit/Bash/任何方式改动它们）："
+    "watchers.json（监听规则）、tasks_user.json / tasks.json（定时任务）、"
+    "scheduler_state.json（调度状态）、FAQ.md（知识库）、FAQ_review.json（审核队列）。"
+    "如果用户要求删除/修改监听规则或定时任务，**不要自己动手**，"
+    "回复让他用命令操作：/监听删除 <id>、/监听暂停 <id>、/定时删除 <id>、/定时暂停 <id>。\n"
+)
+
+# 业务文件完整性监控（只告警，不阻断）：bot 自己写文件前会刷新基线，
+# 若检测到 mtime 与基线不符说明有外部写入（多半是 AI 越权改的）。
+BIZ_FILES = ("watchers.json", "tasks.json", "tasks_user.json", "FAQ.md")
+_BIZ_BASELINE: dict[str, float] = {}
+
+
+def biz_refresh_baseline() -> None:
+    """bot 自己改完文件后调用，刷新基线。"""
+    for name in BIZ_FILES:
+        p = BASE_DIR / name
+        try:
+            _BIZ_BASELINE[name] = p.stat().st_mtime if p.exists() else 0.0
+        except OSError:
+            _BIZ_BASELINE[name] = 0.0
+
+
+def biz_check_integrity() -> list[str]:
+    """比对基线，返回被外部改动的文件名列表，并刷新基线。只告警不阻断。"""
+    changed = []
+    for name in BIZ_FILES:
+        p = BASE_DIR / name
+        try:
+            cur = p.stat().st_mtime if p.exists() else 0.0
+        except OSError:
+            continue
+        if name in _BIZ_BASELINE and cur != _BIZ_BASELINE[name]:
+            changed.append(name)
+        _BIZ_BASELINE[name] = cur
+    if changed:
+        print(f"[{now()}] [完整性] ⚠️ 业务文件被外部改动: {', '.join(changed)}")
+    return changed
+
+
 # 回复格式模板：按 intent 选择，{q}=问题 {a}=回答 {oncall}=oncall行
 REPLY_FORMATS = {
     "qa":       "🤖【EA_bot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
@@ -897,6 +942,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"以下是最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
         f"FAQ 知识库文件路径：{FAQ_PATH}\n"
         f"⚠️ FAQ.md 是只读知识库，**禁止用 Write/Edit/Bash 写入或修改它**；新答案的入库由 bot 程序自己写 FAQ_pending.md，你不用管。\n"
+        f"{BUSINESS_FILES_REDLINE}"
         f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码主仓在 {SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑，"
         f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息），"
         f"同目录 src/CodeAgentTUI 是 TUI 界面参考源码，按需检索。\n"
@@ -935,11 +981,49 @@ def save_image_base64(image_base64: str, image_name: str) -> str:
 # 意图路由
 # ══════════════════════════════════════════════════════════
 
+# 引用/转述前缀：WeLink 引用他人消息时会拼成「姓名 工号：原文」，
+# 转述命令时写成「曹俊 00949692：/监听删除 xxx」。不剥掉的话命令会被
+# 当成普通问题丢给 codeagent，整条鉴权流程被绕过。
+_QUOTE_PREFIX_RES = (
+    re.compile(r"^回复\s*[【\[]\s*[^】\]]*\s*[】\]]\s*[:：]\s*"),
+    re.compile(r"^[^\s:：]{1,24}\s+[a-zA-Z]?(?:wx)?\d{6,10}\s*[:：]\s*"),
+    # @ 提及：账号里可能带空格（@EA's bot），WeLink 用 U+2005 作分隔
+    re.compile(r"^@[^/\n]{1,30}?[\s\u2005\u00a0]+(?=/)"),
+    re.compile(r"^[^\s:：]{1,24}\s*[:：]\s*"),
+)
+
+
+def _strip_quote_prefix(text: str) -> str:
+    """剥掉引用/转述前缀，露出真正的命令文本。"""
+    t = text.strip()
+    for _ in range(3):
+        changed = False
+        for pat in _QUOTE_PREFIX_RES:
+            new = pat.sub("", t, count=1).strip()
+            if new and new != t:
+                t, changed = new, True
+                break
+        if not changed:
+            break
+    return t
+
+
 def match_command(text: str) -> str | None:
-    """规则匹配命令前缀，命中返回标签，未命中返回 None。"""
-    for pattern, label in COMMAND_RULES:
-        if re.search(pattern, text.strip(), re.IGNORECASE):
-            return label
+    """规则匹配命令前缀，命中返回标签，未命中返回 None。
+
+    两种命中方式：整句以命令开头，或任意一行以命令开头
+    （引用前缀、多行消息里夹带命令都能识别）。
+    """
+    candidates = [text.strip(), _strip_quote_prefix(text)]
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            candidates.append(line)
+            candidates.append(_strip_quote_prefix(line))
+    for cand in candidates:
+        for pattern, label in COMMAND_RULES:
+            if re.search(pattern, cand, re.IGNORECASE):
+                return label
     return None
 
 # 明显问候/闲聊短句，命中直接走 chitchat。
@@ -1248,6 +1332,19 @@ def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
                    "仅管理员可配置。如需开通请联系群主。")
 
 
+def _admin_override(sender: str) -> bool:
+    """管理员可跨人操作监听/定时任务。
+
+    仅作用于命令通道（/监听、/定时），不影响 AI 写文件的权限限制。
+    """
+    return bool(ADMIN_ACCT) and sender.lower() == ADMIN_ACCT.lower()
+
+
+def _owner_scope(sender: str) -> str:
+    """归属过滤值：管理员返回空串（不限归属），其他人返回自己的工号。"""
+    return "" if _admin_override(sender) else sender
+
+
 def handle_watch(question, context, image_path, chat_key, sender, bot):
     """监听模式：/监听 创建，/监听列表 等管理。"""
     ok, err = _watcher_perm(sender, chat_key)
@@ -1279,18 +1376,18 @@ def handle_watch(question, context, image_path, chat_key, sender, bot):
         wid = re.sub(r"^(删除|delete)", "", body, flags=re.I).strip()
         if not wid:
             return HandlerResult("用法：/监听删除 <id>", from_kb=True, write_kb=False)
-        gone = watcher.remove_watcher(wid, sender)
+        gone = watcher.remove_watcher(wid, _owner_scope(sender))
         return HandlerResult(f"✅ 已删除 `{wid}`" if gone
                              else f"未找到监听规则 `{wid}`（或不属于你）",
                              from_kb=True, write_kb=False)
     if low.startswith("暂停") or low.startswith("pause"):
         wid = re.sub(r"^(暂停|pause)", "", body, flags=re.I).strip()
-        hit = watcher.set_enabled(wid, sender, False)
+        hit = watcher.set_enabled(wid, _owner_scope(sender), False)
         return HandlerResult(f"⏸ 已暂停 `{wid}`" if hit else f"未找到 `{wid}`",
                              from_kb=True, write_kb=False)
     if low.startswith("恢复") or low.startswith("resume"):
         wid = re.sub(r"^(恢复|resume)", "", body, flags=re.I).strip()
-        hit = watcher.set_enabled(wid, sender, True)
+        hit = watcher.set_enabled(wid, _owner_scope(sender), True)
         return HandlerResult(f"▶️ 已恢复 `{wid}`" if hit else f"未找到 `{wid}`",
                              from_kb=True, write_kb=False)
 
@@ -2423,9 +2520,13 @@ class WSBot:
             )
 
         # 统一后处理
+        # handler 里可能调过 codeagent（有文件权限），先核对业务文件是否被动过；
+        # 若被外部改动只告警不阻断，然后刷新基线避免重复报警。
+        biz_check_integrity()
         answer, from_kb, write_kb_flag = _unpack_result(result)
         if write_kb_flag and not from_kb and "抱歉" not in answer:
             write_kb(question, answer, sender)
+        biz_refresh_baseline()
 
         # 记录问答
         log_qa(sender, question, answer, from_kb, chat_key)
@@ -2506,6 +2607,7 @@ class WSBot:
 
     def _check_watchers(self, parsed: dict) -> None:
         """关键词监听：命中则起后台线程执行动作，不阻塞收消息。"""
+        biz_check_integrity()   # 顺带看业务文件有没有被外部改过（只告警）
         group_id = parsed.get("groupId", "") or ""
         sender = parsed.get("sender", "") or ""
         text = parsed.get("text", "") or ""

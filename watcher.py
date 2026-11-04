@@ -130,7 +130,12 @@ def add_watcher(w: dict) -> None:
     save_watchers(items)
 
 
-def remove_watcher(wid: str, owner: str = "") -> bool:
+def remove_watcher(wid: str, owner: str) -> bool:
+    """删除监听规则。
+
+    owner 为归属人工号；传空串表示"管理员跨人操作"，只有 earobot 侧
+    经 _admin_override() 校验通过后才会传空，避免普通用户越权删他人规则。
+    """
     items = load_watchers()
     before = len(items)
     items = [w for w in items
@@ -142,6 +147,7 @@ def remove_watcher(wid: str, owner: str = "") -> bool:
 
 
 def set_enabled(wid: str, owner: str, enabled: bool) -> bool:
+    """启停监听规则。owner 语义同 remove_watcher。"""
     items = load_watchers()
     hit = False
     for w in items:
