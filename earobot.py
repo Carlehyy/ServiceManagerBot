@@ -84,7 +84,7 @@ CONTEXT_WINDOW = CFG.get("context_window", 8)
 
 # 日志包超过该大小（MB）时，解压后文件量大、分析耗时，放宽超时并提示用户
 LARGE_LOG_ZIP_MB = 10
-LARGE_LOG_TIMEOUT = 1800  # 30 分钟
+LARGE_LOG_TIMEOUT = 3600  # 60 分钟
 
 # WeLink 单条消息过长会被截断（实测 4800+ 字符只剩首行），超过此长度按行分片发送
 SEND_CHUNK_CHARS = 1200
@@ -782,7 +782,7 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
 TASKS_PATH = BASE_DIR / "tasks.json"
 TASKS_USER_PATH = BASE_DIR / "tasks_user.json"   # 用户创建的，已 gitignore
 SCHEDULER_STATE_PATH = BASE_DIR / "scheduler_state.json"
-SCHEDULER_AGENT_TIMEOUT = 600
+SCHEDULER_AGENT_TIMEOUT = 1200
 
 
 def start_scheduler(bot):
