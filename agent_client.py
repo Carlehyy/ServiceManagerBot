@@ -1227,8 +1227,6 @@ class FallbackAgent:
         # 这里再加一层独立锁（不复用内层 gate，避免同线程二次加锁死锁）。
         self._chat_locks: dict[str, list] = {}
         self._guard = threading.Lock()
-        # 降级后粘住 -p，直到会话被清除，避免每轮在两种后端间来回切、上下文断裂
-        self._sticky_print: set[str] = set()
 
     def _lock_for(self, key: str):
         with self._guard:
@@ -1252,33 +1250,21 @@ class FallbackAgent:
                 self._chat_locks.pop(key, None)
 
     def _run_serialized(self, key: str, primary_call, fallback_call,
-                        label: str) -> AgentResult:
+                        label: str, timeout: float) -> AgentResult:
         lock = self._lock_for(key)
-        if not lock.acquire(timeout=30):
+        # 排队超时沿用调用方给的 timeout：写死短值会把 600s 的答疑压成 30s。
+        if not lock.acquire(timeout=max(1.0, timeout)):
             self._unlock_for(key, lock)     # 只减引用计数，不 release
             return AgentResult(ok=False, error="queue_timeout",
                                meta={"backend": self.backend,
                                      "detail": "跨后端排队超时"})
         try:
-            # 已降级过：直接走 -p，保持上下文连续性
-            if key in self._sticky_print:
-                res = self._run_fallback(fallback_call, label)
-                res.meta.setdefault("degraded", True)
-                return res
-            res = self._retry_on_fallback(primary_call, fallback_call,
-                                          key, label)
-            if res.meta.get("degraded"):
-                self._sticky_print.add(key)
-            return res
+            # 每轮都先试 SDK：会话 id 两边通用，降级不会丢上下文，
+            # 因此无需粘滞，SDK 恢复后自然回到快路径。
+            return self._retry_on_fallback(primary_call, fallback_call,
+                                           key, label)
         finally:
             self._unlock_for(key, lock, held=True)
-
-    def _run_fallback(self, fallback_call, label: str) -> AgentResult:
-        try:
-            return fallback_call()
-        except Exception as e:
-            return AgentResult(ok=False,
-                               error=f"transport_error:{type(e).__name__}")
 
     def ask(self, prompt: str, *, chat_key: str, timeout: float,
             kind: str = "chat") -> AgentResult:
@@ -1288,7 +1274,7 @@ class FallbackAgent:
                                       timeout=timeout, kind=kind),
             lambda: self._fallback.ask(prompt, chat_key=chat_key,
                                        timeout=timeout, kind=kind),
-            "ask")
+            "ask", timeout)
 
     def ask_once(self, prompt: str, *, timeout: float) -> AgentResult:
         return self._retry_on_fallback(
@@ -1341,12 +1327,9 @@ class FallbackAgent:
         return min(self._primary.session_age(key), self._fallback.session_age(key))
 
     def drop_session(self, key: str) -> None:
-        # 两边都清，否则降级切换后会「复活」旧会话；
-        # 同时解除 -p 粘滞，让下一轮重新尝试 SDK。
+        # 两边都清，否则降级切换后会「复活」旧会话
         self._primary.drop_session(key)
         self._fallback.drop_session(key)
-        with self._guard:
-            self._sticky_print.discard(key)
 
     def health(self) -> bool:
         return self._primary.health() or self._fallback.health()
