@@ -1186,24 +1186,87 @@ class SdkAgent:
 # ══════════════════════════════════════════════════════════
 
 class FallbackAgent:
-    """SDK 优先，只在「请求未被受理」时降级到 `-p`。"""
+    """SDK 优先，只在「请求未被受理」时降级到 `-p`。
+
+    两条后端共用一把 chat 锁：否则同一 chat_key 的请求在 SDK 侧和 -p 侧
+    各拿一把锁，会并发跑同一个会话（上下文互相覆盖）。
+    """
 
     backend = "sdk+print"
 
     def __init__(self, primary: AgentClient, fallback: AgentClient, *,
-                 enabled: bool = True):
+                 enabled: bool = True, gate: ConcurrencyGate | None = None):
         self._primary = primary
         self._fallback = fallback
         self._enabled = enabled
+        self._gate = gate or ConcurrencyGate(1)
+        # 跨后端串行：内层两个 agent 各有一把 chat 锁，但它们是不同对象，
+        # 同一 chat_key 在「SDK 跑着、紧接着降级到 -p」时会并发写同一个会话。
+        # 这里再加一层独立锁（不复用内层 gate，避免同线程二次加锁死锁）。
+        self._chat_locks: dict[str, list] = {}
+        self._guard = threading.Lock()
+        # 降级后粘住 -p，直到会话被清除，避免每轮在两种后端间来回切、上下文断裂
+        self._sticky_print: set[str] = set()
+
+    def _lock_for(self, key: str):
+        with self._guard:
+            entry = self._chat_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._chat_locks[key] = entry
+            entry[1] += 1
+            return entry[0]
+
+    def _unlock_for(self, key: str, lock, held: bool = False) -> None:
+        """held=True 表示锁已成功获取，需要释放；否则只减引用计数。"""
+        if held:
+            lock.release()
+        with self._guard:
+            entry = self._chat_locks.get(key)
+            if entry is None:
+                return
+            entry[1] -= 1
+            if entry[1] <= 0:
+                self._chat_locks.pop(key, None)
+
+    def _run_serialized(self, key: str, primary_call, fallback_call,
+                        label: str) -> AgentResult:
+        lock = self._lock_for(key)
+        if not lock.acquire(timeout=30):
+            self._unlock_for(key, lock)     # 只减引用计数，不 release
+            return AgentResult(ok=False, error="queue_timeout",
+                               meta={"backend": self.backend,
+                                     "detail": "跨后端排队超时"})
+        try:
+            # 已降级过：直接走 -p，保持上下文连续性
+            if key in self._sticky_print:
+                res = self._run_fallback(fallback_call, label)
+                res.meta.setdefault("degraded", True)
+                return res
+            res = self._retry_on_fallback(primary_call, fallback_call,
+                                          key, label)
+            if res.meta.get("degraded"):
+                self._sticky_print.add(key)
+            return res
+        finally:
+            self._unlock_for(key, lock, held=True)
+
+    def _run_fallback(self, fallback_call, label: str) -> AgentResult:
+        try:
+            return fallback_call()
+        except Exception as e:
+            return AgentResult(ok=False,
+                               error=f"transport_error:{type(e).__name__}")
 
     def ask(self, prompt: str, *, chat_key: str, timeout: float,
             kind: str = "chat") -> AgentResult:
-        return self._retry_on_fallback(
+        return self._run_serialized(
+            chat_key,
             lambda: self._primary.ask(prompt, chat_key=chat_key,
                                       timeout=timeout, kind=kind),
             lambda: self._fallback.ask(prompt, chat_key=chat_key,
                                        timeout=timeout, kind=kind),
-            chat_key, "ask")
+            "ask")
 
     def ask_once(self, prompt: str, *, timeout: float) -> AgentResult:
         return self._retry_on_fallback(
@@ -1256,9 +1319,12 @@ class FallbackAgent:
         return min(self._primary.session_age(key), self._fallback.session_age(key))
 
     def drop_session(self, key: str) -> None:
-        # 两边都清，否则降级切换后会「复活」旧会话
+        # 两边都清，否则降级切换后会「复活」旧会话；
+        # 同时解除 -p 粘滞，让下一轮重新尝试 SDK。
         self._primary.drop_session(key)
         self._fallback.drop_session(key)
+        with self._guard:
+            self._sticky_print.discard(key)
 
     def health(self) -> bool:
         return self._primary.health() or self._fallback.health()
@@ -1278,11 +1344,10 @@ def build_agent(cfg: dict, *, runner, cleaner, session_store=None,
     gate = ConcurrencyGate(int(cfg.get("agent_global_slots", 3)))
     # -p 后端必须串行：并发 codeagent 进程会 EBADF 崩溃（原 SCHED_AGENT_LOCK 的约束）。
     # 全局 slots=3 只适用于 SDK（单进程多会话）。
-    print_slots = int(cfg.get("agent_print_slots", 1))
-
+    # 这里硬编码 1，不留配置口：一旦被调大就会突破 EBADF 保护。
     print_agent = PrintAgent(codeagent=codeagent, cwd=cwd, ca_cert=ca_cert,
                              runner=runner, cleaner=cleaner,
-                             gate=ConcurrencyGate(max(1, print_slots)),
+                             gate=ConcurrencyGate(1),
                              session_store=session_store)
 
     backend = (cfg.get("agent_backend") or "print").strip().lower()
@@ -1317,7 +1382,8 @@ def build_agent(cfg: dict, *, runner, cleaner, session_store=None,
             return print_agent
         print("[agent] 后端: sdk (常驻 serve)")
         return FallbackAgent(sdk, print_agent,
-                             enabled=bool(cfg.get("agent_fallback_to_print", True)))
+                             enabled=bool(cfg.get("agent_fallback_to_print", True)),
+                             gate=gate)
     except Exception as e:
         print(f"[agent] SDK 初始化失败({type(e).__name__}: {e})，回落 -p")
         if sdk is not None:
