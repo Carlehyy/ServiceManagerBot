@@ -416,8 +416,10 @@ class PrintAgent:
     def _session_for(self, chat_key: str, kind: str) -> tuple[str, bool]:
         """返回 (session_id, 是否复用已有会话)。
 
-        会话 id 带 backend 前缀，避免 SDK 与 -p 互相复用对方的 id
-        （两边的会话存储互不相认）。
+        会话 id 两边通用（同一个 projects 目录、同为 uuid）：
+        SDK 建的会话 -p 也能用 --sessions 续上，反之亦然。
+        因此这里会依次尝试 print: / 裸键 / sdk: 三个槽位，
+        保证降级只换传输方式、不换会话。
         """
         skey = f"print:{chat_key}"
         with self._lock:
@@ -427,11 +429,15 @@ class PrintAgent:
         if self._store is not None:
             sess = self._store.get(skey) or ""
             if not sess:
-                # 兼容升级前的裸键（那时只有 -p 一种后端），续上历史会话后迁移到 print:
-                sess = self._store.get(chat_key) or ""
-                if sess:
-                    self._store.set(skey, sess, kind)
-                    print(f"[agent] 迁移旧会话: {chat_key} → print:{chat_key}")
+                # 裸键 = 升级前只有 -p 时的老槽位；sdk: = SDK 后端建的。
+                for alt in (chat_key, f"sdk:{chat_key}"):
+                    cand = self._store.get(alt) or ""
+                    if cand:
+                        self._store.set(skey, cand, kind)
+                        print(f"[agent] 续用已有会话: {alt} → print:{chat_key} "
+                              f"({cand[:8]})")
+                        sess = cand
+                        break
             if sess:
                 with self._lock:
                     self._sessions[skey] = sess
@@ -898,7 +904,12 @@ class SdkAgent:
 
     @staticmethod
     def _ns(chat_key: str) -> str:
-        """SDK 与 -p 的会话 id 互不通用，用命名空间隔离，避免降级时串号。"""
+        """存储槽位名。命名空间只用于「谁创建的槽位」，不代表 id 不通用。
+
+        实测 SDK 与 -p 的 session 都存在同一个 projects 目录、同为 uuid，
+        可以互相续上（session_get 返回 200、prompt 能正常受理并沿用历史），
+        所以降级切换时不应换会话，只换传输方式。
+        """
         return f"sdk:{chat_key}"
 
     def _session_exists(self, sid: str) -> bool:
@@ -925,6 +936,17 @@ class SdkAgent:
             return sess
         if self._store is not None:
             sess = self._store.get(key) or ""
+            if not sess:
+                # 会话 id 两边通用：优先复用 -p 时代的裸键 / print: 槽位里的 id，
+                # 这样从 -p 切到 SDK（或反向降级）不会换会话、上下文不中断。
+                for alt in (chat_key, f"print:{chat_key}"):
+                    cand = self._store.get(alt) or ""
+                    if cand and self._session_exists(cand):
+                        print(f"[agent] 续用已有会话: {alt} → sdk:{chat_key} "
+                              f"({cand[:8]})")
+                        self._store.set(key, cand, kind)
+                        sess = cand
+                        break
             if sess:
                 with self._sess_lock:
                     self._sessions[key] = sess
