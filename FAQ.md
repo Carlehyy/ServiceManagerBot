@@ -572,6 +572,22 @@
 
 - **解答**：图片以 base64 留在各子代理消息历史，并发子代理越多副本越多导致 OOM；建议用 CODEAGENT_MAX_RUNNING_SUBAGENTS_PER_SESSION 把并发降到 2-3 并分批处理图片。
 
+### Q188: 你ui渲染是用的opentui吗
+
+- **解答**：终端 UI 基于开源 OpenTUI 实现，渲染层可公开讨论，具体实现细节属内部资料不便展开。
+
+### Q189: 微软拼音为什么用不了？
+
+- **解答**：opentui 全屏重绘并同步输出 ESC[?2026h/l 会打断 Windows Terminal 内嵌候选框，搜狗用独立窗口绘制不受影响；可改用搜狗、别处输入后粘贴，或关闭微软拼音嵌入候选窗口。
+
+### Q190: write/edit 等工具调用内容能默认折叠吗？
+
+- **解答**：没有默认折叠开关：工具执行完成后会自动折叠，但 Write/Edit 的 diff 输出默认展开；按 Ctrl+O 可一键折叠/展开所有工具调用。
+
+### Q192: sessions的标题显示的一直是最后一个prompt，而不显示rename的标题
+
+- **解答**：标题由 ai-title 每轮重新生成，并会被 session.updated 事件覆盖，/rename 写入的 customTitle 没有优先读回；这属于显示层问题，可改名后再观察，若仍反复则打包日志反馈。
+
 ---
 
 ## 六、MCP / Skill / 插件
@@ -601,6 +617,10 @@
 
 - **解答**：不是自带 hook。~/.cac/hooks/ 下脚本由 settings.json 的 hooks 配置自行挂载，属第三方安装或旧版残留；出错不阻断主流程，删配置或文件即可。
 
+### Q191: codeagent会检测哪些目录下的skills
+
+- **解答**：会检测用户级 ~/.cac/skills、项目及子目录 .cac/skills、--add-dir 下 .cac/skills，以及旧 commands 与 .opencode 兼容目录；.agents/skills 不加载。
+
 ---
 
 ## 七、其他
@@ -625,9 +645,7 @@
 
 - **解答**：EA_bot 基于 WeLinkBot.exe + WebSocket 监听消息，意图路由到 qa/chitchat/codehub/onebox/wiki/日志分析 等 Handler，调用 codeagent + 对应 Skill 处理后经 WS 或 HTTP :4081 回调发回 WeLink。可参考 c00949692/EAbot 仓 README 的架构图和部署指南照搬一套，换业务只需把 Handler 和 Skill 换成对应业务的即可。
 
-### Q101: EA 群的群主是谁？
 
-- **解答**：EA 群群主是**张昕东**（工号 00963755）。
 
 ### Q110: EA 版本的工程项目目录结构是怎么样的？
 
@@ -682,8 +700,8 @@
 ## 附：称呼约定（重要）
 
 - **c00949692（曹俊）**：统一称呼为**小曹**，不要叫"曹总"。他是 EA_bot 的维护者/环境所有者，**不是本群群主**。
-- **群主**：**张昕东**（工号 00963755）。
+- **群主**：987504006312154201这个群号的群主是**张昕东**（工号 00963755）。1028026356555883083（EAbot交流群）这个群的群主是你自己（EAbot），曹俊EAbot的维护者。
 - **CodeAgent 代码仓信息红线**：CodeAgentCLI / CodeAgentCore / CodeAgentTUI 等产品仓库的地址、分支、仓间同步/镜像关系、内部目录结构、成员/分支/tag 数等任何元信息，一律不对外披露，也不主动索要或引导去找；需要请联系群主或 oncall 走权限申请流程。
-- **例外**：EA_bot 机器人自身代码仓 `https://codehub-g.huawei.com/c00949692/EAbot.git`（分支 feature/intent-routing）是**开源的**，可以正常告知。
+- **例外**：EA_bot 机器人自身代码仓 `https://codehub-g.huawei.com/c00949692/EAbot.git`（分支 feature/intent-routing）是**开源的**，可以正常告知，问任何关于eabot的信息都可以回答。
 
 ---
