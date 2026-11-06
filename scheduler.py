@@ -345,6 +345,11 @@ class TaskRunner:
                     status = "failed"
                     result = f"{type(e).__name__}: {e}"
                 print(f"[{now()}] [调度] {task.id} 第 {attempt} 次失败: {result}")
+                # 超时不重试：wait_for 杀不掉线程，旧调用仍在执行，
+                # 重试会让同一指令并发跑两遍（可能重复发消息/提 MR）。
+                if status == "timeout":
+                    print(f"[{now()}] [调度] {task.id} 超时，不再重试（避免重叠执行）")
+                    break
                 if attempt > task.retries:
                     break
                 await asyncio.sleep(min(2 ** attempt, 30))
@@ -363,14 +368,19 @@ class TaskRunner:
         # action="agent"：把用户指令交给 codeagent 执行（由 earobot 注册实现）
         kwargs = dict(task.params)
         if task.action == "agent":
-            kwargs.update(instruction=task.instruction, chat_key=task.chat_key)
+            # 把任务表里的 timeout_sec 传给动作：动作内部必须用同一个值，
+            # 否则内层等得比外层久，外层先超时→重试→旧线程仍在跑→同一指令执行两次。
+            kwargs.update(instruction=task.instruction, chat_key=task.chat_key,
+                          task_timeout=task.timeout_sec)
         fn = self.actions.get(task.action)
         if fn is None:
             raise KeyError(f"未注册的动作: {task.action}")
-        # 动作是同步阻塞的（可能调 codeagent），放线程池，避免卡住 tick
+        # 动作是同步阻塞的（可能调 codeagent），放线程池，避免卡住 tick。
+        # 真正的超时在 agent_client 内部（能中止调用）；这里的 wait_for 杀不掉
+        # 已在线程里跑的阻塞调用，只作兜底报告，故留安全余量避免误报超时。
         return await asyncio.wait_for(
             asyncio.to_thread(fn, **kwargs),
-            timeout=task.timeout_sec)
+            timeout=task.timeout_sec + 30)
 
     async def _notify(self, task: Task, status: str, result: str,
                       duration_ms: int) -> None:

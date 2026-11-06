@@ -369,7 +369,9 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
         base_block=_base_block(base),
         base_rules=_BASE_RULES if base else "")
     try:
-        out = earobot.run_cmd([earobot.CODEAGENT, "-p", prompt], timeout=120)
+        # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
+        out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],
+                              timeout=120)
     except Exception as e:
         return {"ok": False, "ambiguity": f"解析调用失败: {e}"}
     reply = earobot.extract_final_reply(out) or out

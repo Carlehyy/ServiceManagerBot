@@ -9,3 +9,9 @@ aiohttp>=3.14
 
 # 调度器（scheduler.py）
 croniter>=6.2
+
+# CodeAgent SDK 后端（agent_client.py，可选）
+# 未安装时自动回落 -p 后端，不影响基本答疑；安装后 config.json 设 agent_backend=sdk
+# pip install --trusted-host cmc.centralrepo.rnd.huawei.com \
+#   -i https://cmc.centralrepo.rnd.huawei.com/artifactory/product_pypi/simple/ \
+#   codeagent3-sdk==1.2615.2030

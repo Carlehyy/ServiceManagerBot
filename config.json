@@ -18,6 +18,11 @@
   "router_timeout_sec": 120,
   "enable_intent_router": true,
   "callback_port": 4081,
+  "agent_backend": "sdk",
+  "agent_fallback_to_print": true,
+  "agent_global_slots": 3,
+  "agent_permission_mode": "default",
+  "agent_log_session_ttl_sec": 600,
   "schedule_allowed": [
     "c00949692"
   ],

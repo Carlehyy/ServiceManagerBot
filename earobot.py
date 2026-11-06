@@ -37,6 +37,7 @@ try:
 except ImportError:
     web = None
 
+import agent_client
 import schedule_user
 import watcher
 
@@ -66,6 +67,21 @@ def load_config() -> dict:
 
 CFG = load_config()
 
+
+def load_secrets() -> dict:
+    """secrets.json 存凭据（已 gitignore），缺失时返回空。"""
+    p = BASE_DIR / "secrets.json"
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        print(f"[配置] secrets.json 解析失败: {e}")
+        return {}
+
+
+SECRETS = load_secrets()
+
 GROUP_ID = CFG["group_id"]
 # SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
@@ -81,6 +97,8 @@ STATE_FILE = BASE_DIR / CFG["state_file"]
 ANSWER_TIMEOUT = CFG["answer_timeout_sec"]
 MAX_REPLY_LEN = CFG["max_reply_len"]
 CONTEXT_WINDOW = CFG.get("context_window", 8)
+# 日志分析追问的有效期：超过这个时间再问就算新分析
+LOG_SESSION_TTL = int(CFG.get("agent_log_session_ttl_sec", 600))
 
 # 日志包超过该大小（MB）时，解压后文件量大、分析耗时，放宽超时并提示用户
 LARGE_LOG_ZIP_MB = 10
@@ -279,10 +297,16 @@ def load_state() -> dict:
             pass
     return {"last_msg_id": 0, "answered_ids": [], "sessions": {}}
 
+# STATE 会被线程池线程读写（agent_client 建/弃会话、teamwork 保存），
+# 且 save_state 用固定 tmp 文件名，多线程并发 replace 会互相覆盖。
+STATE_LOCK = threading.RLock()
+
+
 def save_state(state: dict) -> None:
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    with STATE_LOCK:
+        tmp = STATE_FILE.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(STATE_FILE)
 
 STATE = load_state()
 # 迁移旧版单一 session_id → 按聊天单位隔离的 sessions 字典
@@ -296,6 +320,50 @@ if not STATE.get("sessions"):
 if "teamwork" not in STATE:
     STATE["teamwork"] = {}
     save_state(STATE)
+# 迁移：session_meta（会话类型/创建时间，用于 TTL 与日志分析会话持久化）
+if "session_meta" not in STATE:
+    STATE["session_meta"] = {}
+    save_state(STATE)
+
+
+class StateSessionStore:
+    """把 agent_client 的会话 id 落到 state.json，替代按 mtime 猜会话的旧逻辑。"""
+
+    def get(self, key: str) -> str:
+        with STATE_LOCK:
+            return STATE.setdefault("sessions", {}).get(key, "")
+
+    def set(self, key: str, session_id: str, kind: str = "chat") -> None:
+        with STATE_LOCK:
+            STATE.setdefault("sessions", {})[key] = session_id
+            meta = STATE.setdefault("session_meta", {})
+            now_ts = time.time()
+            prev = meta.get(key) or {}
+            meta[key] = {"kind": kind,
+                         "created_at": prev.get("created_at") or now_ts,
+                         "updated_at": now_ts}
+            save_state(STATE)
+
+    def drop(self, key: str) -> None:
+        with STATE_LOCK:
+            STATE.setdefault("sessions", {}).pop(key, None)
+            STATE.setdefault("session_meta", {}).pop(key, None)
+            save_state(STATE)
+
+    def kind_of(self, key: str) -> str:
+        with STATE_LOCK:
+            return (STATE.get("session_meta", {}).get(key) or {}).get("kind", "")
+
+    def age(self, key: str) -> float:
+        with STATE_LOCK:
+            meta = STATE.get("session_meta", {}).get(key) or {}
+            ts = meta.get("updated_at") or meta.get("created_at") or 0
+            return time.time() - ts if ts else float("inf")
+
+
+SESSION_STORE = StateSessionStore()
+# 由 main() 在启动时构建（SDK 常驻 serve 或 -p），全仓唯一 agent 出口
+AGENT = None
 
 
 # ══════════════════════════════════════════════════════════
@@ -482,7 +550,9 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
         "只输出 JSON。"
     )
     print(f"[{now()}] [合并] 调 codeagent 审核 {len(entries)} 条 pending 条目...")
-    out = run_cmd([CODEAGENT, "-p", prompt], timeout=ANSWER_TIMEOUT)
+    # 保留 -p：单轮、严格 JSON、失败可整批重试；不落会话文件避免污染会话目录
+    out = run_cmd([CODEAGENT, "-p", "--no-session-persistence", prompt],
+                  timeout=ANSWER_TIMEOUT)
     text = extract_final_reply(out)
     # 提取 JSON
     m = re.search(r"\{[\s\S]*\}", text)
@@ -691,16 +761,21 @@ def action_faq_merge() -> str:
     return merge_pending_to_faq(_SCHED_BOT, _SCHED_LOOP)
 
 
-# codeagent -p 并发调用会冲突（EBADF），定时任务与群答疑共用一把进程级锁
-SCHED_AGENT_LOCK = threading.Semaphore(1)
+# 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
+# 不再需要进程级串行锁。
 
 
-def action_agent(instruction: str = "", chat_key: str = "", **_) -> str:
+def action_agent(instruction: str = "", chat_key: str = "",
+                 task_timeout: int = 0, **_) -> str:
     """定时任务通用动作：把用户指令交给 codeagent 执行，返回最终回答。
 
     安全约束（对应「定时任务不允许给第三方发消息」）：
     - prompt 里明确禁止调用 send_msg.py / 自行发消息
     - 注入信息红线，防止定时输出内部研发信息
+
+    超时：从 kwargs 取 task_timeout（调度器传入，即任务表里的 timeout_sec），
+    并与 SCHEDULER_AGENT_TIMEOUT 取较小值。不能固定用 1200s——任务表配 600s 时，
+    外层 wait_for 会先超时并触发重试，而旧线程仍在跑，同一指令被并发执行两次。
     """
     if not instruction or not instruction.strip():
         return "指令为空，跳过"
@@ -714,11 +789,11 @@ def action_agent(instruction: str = "", chat_key: str = "", **_) -> str:
         "3. 不要询问、不要等待确认，无法完成时直接说明原因。\n"
         "4. 输出精炼，200 字以内，必要时用编号列表。\n"
     )
-    with SCHED_AGENT_LOCK:
-        out = call_codeagent_with_session(
-            prompt, chat_key or f"sched:{instruction[:16]}",
-            timeout=SCHEDULER_AGENT_TIMEOUT)
-    answer = extract_final_reply(out)
+    timeout = max(30, min(task_timeout or SCHEDULER_AGENT_TIMEOUT,
+                          SCHEDULER_AGENT_TIMEOUT))
+    out = ask_agent(prompt, chat_key or f"sched:{instruction[:16]}",
+                    timeout=timeout, kind="sched")
+    answer = out
     return answer or "（codeagent 无有效输出）"
 
 
@@ -733,8 +808,7 @@ SCHEDULED_ACTIONS = {
 def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
     """监听命中后在后台线程执行动作，并把结果发到 notify 指定目标。
 
-    与定时任务共用 SCHED_AGENT_LOCK：两者都是无人值守的 codeagent 调用，
-    并发会 EBADF 崩溃。代价是监听动作和群答疑会短暂排队。
+    并发由 agent_client 统一控制（每 chat_key 串行 + 全局 slot 上限）。
     """
     wid = w.get("id", "?")
     started = time.time()
@@ -750,11 +824,9 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
             "3. 不要询问、不要等待确认；无法完成时直接说明原因。\n"
             "4. 输出精炼，必要时用编号列表。\n"
         )
-        with SCHED_AGENT_LOCK:
-            out = call_codeagent_with_session(
-                prompt, f"watch:{wid}",
-                timeout=int(w.get("timeout_sec", 1800)))
-        answer = extract_final_reply(out) or "（codeagent 无有效输出）"
+        answer = ask_agent(prompt, f"watch:{wid}",
+                           timeout=int(w.get("timeout_sec", 1800)),
+                           kind="watch") or "（codeagent 无有效输出）"
         status, icon = "ok", "✅"
     except Exception as e:
         answer = f"{type(e).__name__}: {e}"
@@ -880,46 +952,40 @@ def extract_final_reply(stdout: str) -> str:
         clean.append(ln)
     return "\n".join(clean).strip() if clean else ""
 
-def ensure_session(chat_key: str) -> str:
-    """按聊天单位（群/私聊）获取或创建独立 codeagent 会话。
-    codeagent 的 session 跟 cwd 绑定，存在 ~/.cac/projects/<cwd-hash>/<uuid>.jsonl。
-    第一次不传 --sessions 让 codeagent 自动创建，事后从磁盘找到新 session UUID 存起来。
+def ask_agent_result(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIMEOUT,
+                     kind: str = "chat"):
+    """统一 agent 出口，返回完整 AgentResult（需要 session_id 等元信息时用）。
+
+    AGENT 未初始化时返回一个明确的失败结果，调用方不用各写一遍 None 判断。
     """
-    sessions = STATE.setdefault("sessions", {})
-    if sessions.get(chat_key):
-        return sessions[chat_key]
-    # 标记为空，answer_question 里第一次调用不传 --sessions，调用后从磁盘找新 session
-    sessions[chat_key] = ""
-    save_state(STATE)
-    return ""
+    if AGENT is None:
+        print(f"[{now()}] [agent] 调用发生在初始化之前，已跳过: chat={chat_key}")
+        return agent_client.AgentResult(ok=False, error="agent_not_ready")
+    try:
+        res = AGENT.ask(prompt, chat_key=chat_key or f"g:{GROUP_ID}",
+                        timeout=timeout, kind=kind)
+    except Exception as e:
+        # 迁移前 subprocess 失败一律被吞掉返回 ""，各 handler 走兜底文案。
+        # 这里保持同样语义：异常不往上冒，转成失败结果。
+        print(f"[{now()}] [agent] 调用异常({type(e).__name__}: {e}): chat={chat_key}")
+        return agent_client.AgentResult(ok=False, error=f"{type(e).__name__}")
+    if res.meta.get("degraded"):
+        print(f"[{now()}] [agent] 本次降级到 -p: {chat_key}")
+    if not res.ok and res.error:
+        print(f"[{now()}] [agent] 失败({res.error}): chat={chat_key}")
+    return res
 
-def _find_latest_session_id() -> str:
-    """从 codeagent 的 sessions 目录找最新创建的 session UUID。"""
-    # cwd 对应的目录名：C:\Program Files\CodeAgentCLI → C--Program-Files-CodeAgentCLI
-    cwd_hash = str(CODEAGENT_CWD).replace(":", "-").replace("\\", "-").replace("/", "-").replace(" ", "-")
-    sess_dir = Path.home() / ".cac" / "projects" / cwd_hash
-    if not sess_dir.exists():
-        return ""
-    # 找最新的 .jsonl 文件（排除 .feedback.jsonl）
-    jsonl_files = [f for f in sess_dir.glob("*.jsonl") if not f.name.endswith(".feedback.jsonl")]
-    if not jsonl_files:
-        return ""
-    latest = max(jsonl_files, key=lambda f: f.stat().st_mtime)
-    return latest.stem  # 文件名就是 UUID
 
-def call_codeagent_with_session(prompt: str, chat_key: str, timeout: int = ANSWER_TIMEOUT) -> str:
-    """调 codeagent -p，自动处理 session 创建/复用。返回 stdout。"""
-    sess = ensure_session(chat_key or f"g:{GROUP_ID}")
-    if sess:
-        return run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=timeout)
-    # 第一次调用：不传 --sessions，让 codeagent 自动创建
-    out = run_cmd([CODEAGENT, "-p", prompt], timeout=timeout)
-    new_sess = _find_latest_session_id()
-    if new_sess:
-        STATE.setdefault("sessions", {})[chat_key or f"g:{GROUP_ID}"] = new_sess
-        save_state(STATE)
-        print(f"[{now()}] 新会话已创建: {chat_key} → {new_sess}")
-    return out
+def ask_agent(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIMEOUT,
+              kind: str = "chat") -> str:
+    """只要文本的调用方用这个（兼容旧的 str 返回值）。
+
+    失败时返回空串，与迁移前 subprocess 超时/崩溃返回 "" 的行为一致：
+    各 handler 会因此走到自己的兜底文案，而不是把半截回答发进群。
+    """
+    res = ask_agent_result(prompt, chat_key=chat_key, timeout=timeout, kind=kind)
+    return res.text if res.ok else ""
+
 
 def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "", sender: str = "", bot=None) -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。
@@ -953,8 +1019,8 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l00951924) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
         f"{length_line}"
     )
-    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
-    answer = extract_final_reply(out)
+    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
+                       timeout=ANSWER_TIMEOUT * 2, kind="chat")
     if not answer:
         return "抱歉，这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", False
     if not is_private and len(answer) > MAX_REPLY_LEN:
@@ -1061,19 +1127,29 @@ ROUTER_PROMPT_TEMPLATE = (
 )
 
 def classify_intent(question: str, context: str = "") -> str:
-    """LLM 路由：调 codeagent -p 做轻量分类，返回标签。失败默认 qa。"""
+    """LLM 路由：轻量分类，返回标签。失败默认 qa。
+
+    走 ask_once（独立临时会话，用完即删）：既不污染群会话上下文，
+    也不再每消息起一个 -p 进程。
+    """
     prompt = ROUTER_PROMPT_TEMPLATE.format(question=question[:300], context=context[:200])
-    out = run_cmd([CODEAGENT, "-p", prompt], timeout=ROUTER_TIMEOUT)
-    return _parse_router_label(out)
+    if AGENT is None:
+        return "qa"
+    res = AGENT.ask_once(prompt, timeout=ROUTER_TIMEOUT)
+    return _parse_router_label(res.text if res.ok else "")
 
 # LLM 分类器允许输出的标签。help/teamwork/autofix 只能由显式命令触发，
 # 自然语言（"你都能干什么"）一律落到 qa，由实际回答内容解决。
 LLM_ROUTABLE_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "log_analysis"}
 
 def _parse_router_label(stdout: str) -> str:
-    """从路由输出中提取第一个有效标签，失败返回 qa。"""
+    """从路由输出中提取第一个有效标签，失败返回 qa。
+
+    必须带下划线匹配：log_analysis 若按 [A-Za-z]+ 切分会变成 log/analysis，
+    永远命不中，日志分析类消息会一直落到 qa。
+    """
     text = re.sub(r"\x1b\[[0-9;]*m", "", stdout or "")
-    for tok in re.findall(r"[A-Za-z]+", text):
+    for tok in re.findall(r"[A-Za-z_]+", text):
         low = tok.lower()
         if low in LLM_ROUTABLE_LABELS:
             return low
@@ -1123,8 +1199,7 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
         f"如需读 WIKI 文档，可调用 wiki-cli skill。"
     )
-    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}")
-    answer = extract_final_reply(out) or "收到～"
+    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}", kind="chat") or "收到～"
     if len(answer) > MAX_REPLY_LEN:
         answer = answer[:MAX_REPLY_LEN] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
@@ -1151,8 +1226,8 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
-    out = call_codeagent_with_session(prompt, chat_key or f"g:{GROUP_ID}", timeout=ANSWER_TIMEOUT * 2)
-    answer = extract_final_reply(out) or "操作未能完成，请稍后再试。"
+    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
+                       timeout=ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
     if len(answer) > MAX_REPLY_LEN:
         answer = answer[:MAX_REPLY_LEN] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
@@ -1611,13 +1686,15 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
     ck = chat_key or f"g:{GROUP_ID}"
     has_command = bool(re.match(r"^/(日志分析|log)\b", question.strip(), re.IGNORECASE))
 
-    # 判断是首次分析还是后续追问
+    # 判断是首次分析还是后续追问。
+    # 必须问 agent 层：会话 id 带 backend 前缀（sdk:/print:），直接读 STATE 拿不到。
+    log_key = f"log:{ck}"
     is_followup = False
-    existing = bot._log_analysis_sessions.get(ck) if bot else None
-    if existing and time.time() - existing["ts"] < 600:  # 10 分钟内有效
+    has_session = bool(AGENT and AGENT.has_session(log_key))
+    if has_session and AGENT.session_age(log_key) < LOG_SESSION_TTL:
         is_followup = not has_command  # 有命令前缀 = 新分析，无命令 = 追问
-    elif existing:
-        del bot._log_analysis_sessions[ck]
+    elif has_session:
+        AGENT.drop_session(log_key)                        # 过期清理
 
     if has_command:
         user_cmd = re.sub(r"^/(日志分析|log)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
@@ -1679,19 +1756,12 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
     timeout = (LARGE_LOG_TIMEOUT if _is_large_log_zip(image_path, extract_dir)
                else ANSWER_TIMEOUT * 3)
 
-    # 首次分析：开新 session；追问：复用 session。CWD 保持 CODEAGENT_CWD 不变
-    if is_followup and existing:
-        sess = existing["session_id"]
-        out = run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=timeout)
-    else:
-        # 新分析：不传 --sessions，让 codeagent 创建新会话
-        out = run_cmd([CODEAGENT, "-p", prompt], timeout=timeout)
-        new_sess = _find_latest_session_id()
-        if new_sess and bot:
-            bot._log_analysis_sessions[ck] = {"session_id": new_sess, "ts": time.time()}
-            print(f"[{now()}] 日志分析新会话: {ck} → {new_sess}")
+    # 会话键带 log: 前缀，与群答疑上下文隔离；会话落 state.json，重启后可继续追问
+    if not is_followup and AGENT:
+        AGENT.drop_session(log_key)          # 新分析 = 强制新会话（含内存缓存）
+    res = ask_agent_result(prompt, chat_key=log_key, timeout=timeout, kind="log")
 
-    answer = extract_final_reply(out) or "日志分析未能完成，请稍后再试。"
+    answer = (res.text if res.ok else "") or "日志分析未能完成，请稍后再试。"
     return HandlerResult(answer, from_kb=True, write_kb=False)
 
 def handle_teamwork(question, context, image_path, chat_key, sender, bot):
@@ -1737,31 +1807,32 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
                 "（仅用于通知第三方，不要回复提问者）。\n"
                 "回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。"
             )
-        out = run_cmd([CODEAGENT, "-p", prompt], timeout=ANSWER_TIMEOUT * 3)
-        new_sess = _find_latest_session_id()
-        if new_sess and bot:
-            bot._teamwork_sessions[ck]["session_id"] = new_sess
+        tw_key = f"teamwork:{ck}"
+        res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
+                               kind="teamwork")
+        if res.ok and bot:
+            bot._teamwork_sessions[ck]["session_id"] = res.session_id
             bot._save_teamwork_state()
-            print(f"[{now()}] 协作新会话: {ck} → {new_sess}")
+            print(f"[{now()}] 协作新会话: {ck} → {res.session_id}")
+        answer = res.text if res.ok else ""
     else:
-        # 追问：复用 session
-        sess = info["session_id"]
+        # 追问：复用同一会话
+        tw_key = f"teamwork:{ck}"
         prompt = f"群成员说：{user_msg}\n\n请基于之前的协作上下文继续，保持连贯。"
-        out = run_cmd([CODEAGENT, "-p", "--sessions", sess, prompt], timeout=ANSWER_TIMEOUT * 3)
-        # session 失效兜底
-        answer_raw = extract_final_reply(out)
-        if not answer_raw and sess:
-            out = run_cmd([CODEAGENT, "-p", prompt], timeout=ANSWER_TIMEOUT * 3)
-            new_sess = _find_latest_session_id()
-            if new_sess and bot:
-                bot._teamwork_sessions[ck]["session_id"] = new_sess
-                bot._save_teamwork_state()
-        # 更新时间戳
+        res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
+                               kind="teamwork")
+        # 会话失效已由 agent_client 内部重建一次；仍失败则清空状态让下次重开
+        if not res.ok and res.error in ("http_404", "session_lost"):
+            if AGENT:
+                AGENT.drop_session(tw_key)
+            bot._teamwork_sessions[ck]["session_id"] = ""
+            bot._save_teamwork_state()
         if bot and ck in bot._teamwork_sessions:
             bot._teamwork_sessions[ck]["ts"] = time.time()
             bot._save_teamwork_state()
+        answer = res.text if res.ok else ""
 
-    answer = extract_final_reply(out) or "协作处理未能完成，请稍后再试。"
+    answer = answer or "协作处理未能完成，请稍后再试。"
     if len(answer) > MAX_REPLY_LEN:
         answer = answer[:MAX_REPLY_LEN] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
@@ -1995,10 +2066,8 @@ class WSBot:
         # 消息去重：5秒内相同 sender+text 只处理一次
         self._recent = {}  # key -> timestamp
         self._dedup_window = 5.0
-        # codeagent 并发控制：按 chat_key 隔离，每个会话独立信号量（防并发 EBADF）
-        # 同一会话最多 2 个并发；不同会话完全并行
-        self._chat_sems: dict[str, asyncio.Semaphore] = {}
-        self._chat_sem_value = 2
+        # 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
+        # 这里不再持有按会话的 asyncio 信号量。
         # 消息聚合：按 sender 攒 1 秒内的消息，避免文本+图片被拆成两次回答
         self._msg_buffers: dict[str, list[dict]] = {}
         self._msg_timers: dict[str, asyncio.TimerHandle] = {}
@@ -2008,9 +2077,8 @@ class WSBot:
         # 日志分析：用户先发 /日志分析 文本，后发文件，间隔可能很长
         # pending_log_analysis: {sender: {"question": str, "ts": float}}
         self._pending_log_analysis: dict[str, dict] = {}
-        # 日志分析会话：每次 /日志分析+文件 开新 session，后续追问复用同一 session
-        # _log_analysis_sessions: {chat_key: {"session_id": str, "ts": float}}
-        self._log_analysis_sessions: dict[str, dict] = {}
+        # 日志分析会话由 agent 层按 "log:<chat_key>" 统一管理（AGENT.has_session /
+    # drop_session / session_age），这里不再单独维护内存字典。
 # 自动修复：后台子进程句柄（单实例互斥）+ 主事件循环引用（供工作线程回群消息）
         self._autofix_proc = None
         self._loop = None
@@ -2024,14 +2092,25 @@ class WSBot:
         self._teamwork_sessions = dict(STATE.get("teamwork", {}))
 
     def _save_teamwork_state(self):
-        """把协作模式状态写回 STATE["teamwork"]。"""
-        STATE["teamwork"] = dict(self._teamwork_sessions)
-        save_state(STATE)
+        """把协作模式状态写回 STATE["teamwork"]。
+
+        该方法会被工作线程（handler）和事件循环线程同时调用，
+        字典替换也必须在 STATE_LOCK 内，否则两个快照会互相覆盖。
+        """
+        with STATE_LOCK:
+            STATE["teamwork"] = dict(self._teamwork_sessions)
+            save_state(STATE)
 
     def is_teamwork_active(self, chat_key: str) -> bool:
-        """检查该 chat_key 是否处于协作模式。"""
+        """检查该 chat_key 是否处于协作模式。
+
+        只要内存态或持久化里任一有会话就算活跃：首次 ask 失败时
+        内存的 session_id 可能还没来得及写入，但会话已经建出来了。
+        """
         info = self._teamwork_sessions.get(chat_key)
-        return bool(info and info.get("session_id"))
+        if info and info.get("session_id"):
+            return True
+        return bool(AGENT and AGENT.has_session(f"teamwork:{chat_key}"))
 
     def _is_duplicate(self, sender: str, text: str) -> bool:
         key = f"{sender}:{text[:100]}"
@@ -2042,14 +2121,6 @@ class WSBot:
             return True
         self._recent[key] = t
         return False
-
-    async def _get_chat_sem(self, chat_key: str) -> asyncio.Semaphore:
-        """按 chat_key 取独立信号量：同一会话限并发，不同会话并行。"""
-        sem = self._chat_sems.get(chat_key)
-        if sem is None:
-            sem = asyncio.Semaphore(self._chat_sem_value)
-            self._chat_sems[chat_key] = sem
-        return sem
 
     async def send_action(self, action: str, params: dict) -> dict | None:
         """通过 WS 发送 action（发消息/下载文件等），返回响应或 None。"""
@@ -2407,12 +2478,17 @@ class WSBot:
             if is_bare and ck in self._teamwork_sessions and self._teamwork_sessions[ck].get("session_id"):
                 # 第二次 /teamwork → 退出
                 self._teamwork_sessions.pop(ck, None)
+                if AGENT:
+                    AGENT.drop_session(f"teamwork:{ck}")   # 退出即释放会话
                 self._save_teamwork_state()
                 reply = "🤖【EA_bot·协作】已退出协作模式，后续消息恢复正常路由。"
                 await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
                 return
             # 第一次 /teamwork（或带任务描述）→ 进入
             user_task = re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
+            # 每次进入协作模式都开新会话：先丢弃上次残留的（含内存缓存）
+            if AGENT:
+                AGENT.drop_session(f"teamwork:{ck}")
             self._teamwork_sessions[ck] = {"session_id": "", "ts": time.time(), "task": user_task}
             self._save_teamwork_state()
             # 上下文（用于 handle_teamwork 首次 prompt）
@@ -2424,10 +2500,9 @@ class WSBot:
                 wait_msg = "🤖【EA_bot·协作】已进入协作模式。"
                 await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
                 # 立刻把任务发给 codeagent（开新 session）
-                async with await self._get_chat_sem(chat_key):
-                    result = await loop.run_in_executor(
-                        None, handle_teamwork, user_task, context, image_path, chat_key, sender, self
-                    )
+                result = await loop.run_in_executor(
+                    None, handle_teamwork, user_task, context, image_path, chat_key, sender, self
+                )
                 answer, from_kb, write_kb_flag = _unpack_result(result)
                 reply = format_group_reply(question, answer, "teamwork")
                 await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
@@ -2480,18 +2555,16 @@ class WSBot:
                 if self.is_teamwork_active(chat_key):
                     intent = "teamwork"
                     print(f"[{now()}] 协作模式直连: {chat_key}")
-                # ② 日志分析追问 → 延续日志分析 session
-                elif self._log_analysis_sessions.get(chat_key) and \
-                     time.time() - self._log_analysis_sessions[chat_key]["ts"] < 600:
+                # ② 日志分析追问 → 延续日志分析会话
+                elif AGENT and AGENT.has_session(f"log:{chat_key}") and \
+                     AGENT.session_age(f"log:{chat_key}") < LOG_SESSION_TTL:
                     intent = "log_analysis"
                     print(f"[{now()}] 延续日志分析会话: {chat_key}")
                 # ③ 正常 LLM 分类
                 else:
-                    if self._log_analysis_sessions.get(chat_key) and \
-                       time.time() - self._log_analysis_sessions[chat_key]["ts"] >= 600:
-                        del self._log_analysis_sessions[chat_key]
-                    async with await self._get_chat_sem(chat_key):
-                        intent = await loop.run_in_executor(None, classify_intent, question, context)
+                    if AGENT and AGENT.has_session(f"log:{chat_key}"):
+                        AGENT.drop_session(f"log:{chat_key}")   # 过期清理
+                    intent = await loop.run_in_executor(None, classify_intent, question, context)
             handler_name = INTENT_HANDLERS.get(intent, "answer_question")
             handler = globals()[handler_name]
             print(f"[{now()}] 意图路由: {intent} → {handler_name}")
@@ -2513,11 +2586,10 @@ class WSBot:
             else:
                 await self.send_group_message(wait_msg, sender)
 
-        # 执行 handler（按会话限并发，在线程池里跑阻塞的 subprocess）
-        async with await self._get_chat_sem(chat_key):
-            result = await loop.run_in_executor(
-                None, handler, question, context, image_path, chat_key, sender, self
-            )
+        # 执行 handler（在线程池里跑；并发由 agent_client 内部控制）
+        result = await loop.run_in_executor(
+            None, handler, question, context, image_path, chat_key, sender, self
+        )
 
         # 统一后处理
         # handler 里可能调过 codeagent（有文件权限），先核对业务文件是否被动过；
@@ -2793,6 +2865,13 @@ async def main():
     # 启动 WeLinkBot.exe
     bot_proc = start_welinkbot()
 
+    # CodeAgent 调用层：SDK（常驻 serve）优先，不可用时回落 -p。
+    # 必须在调度器与 WS 之前就绪，避免首条消息打进未初始化的 backend。
+    global AGENT
+    AGENT = agent_client.build_agent(
+        CFG, runner=run_cmd, cleaner=extract_final_reply,
+        session_store=SESSION_STORE, secrets=SECRETS)
+
     # 启动 WS 客户端
     bot = WSBot()
     # 启动 HTTP 回调服务（与 WS 并行）
@@ -2812,6 +2891,8 @@ async def main():
             sched_task.cancel()
         if callback_runner:
             await callback_runner.cleanup()
+        if AGENT is not None:
+            AGENT.close()
         bot.stop()
 
 if __name__ == "__main__":
