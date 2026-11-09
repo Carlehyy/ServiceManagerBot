@@ -43,7 +43,7 @@ earobot.py (单进程 asyncio)
 | 部署要求 | 需一台常开 PC，跑 `WeLinkBot.exe` 并扫码登录 | 可本机部署，无桌面端、无扫码登录 |
 | 掉登录影响 | 掉登录/exe 崩 = 彻底收不到消息 | 进程重启即恢复 |
 | 消息渲染 | **不渲染 Markdown**，表格/代码块/加粗都是原样符号 | **卡片形式渲染**，支持 Markdown |
-| 主动发消息 | **可以给任何人/群发**，不要求对方先跟 bot 会话 | **不能主动私发**，必须先有人给 bot 发消息建立会话 |
+| 主动发消息 | **可以给任何人/群发**，不要求对方先跟 bot 会话 | **不能主动发**（群和私聊都不行），必须先有人给 bot 发消息建立会话；没有会话时发送返回失败 |
 | 发送图片/文件 | 支持（`im_download_file` 复用桌面端登录态） | **不支持出站**，只发文本帧 |
 | 引用回复 / @人 | 原生支持（含表情回执） | 支持，但引用/@人 需整段切 cloud 协议帧 |
 | 多实例 | 受 4080 端口限制 | **同 appid 单连接**，新连接踢掉旧的 |
@@ -382,7 +382,7 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\cacEA
 | 答疑超时 | prompt 不要塞 FAQ 全文，传文件路径让 codeagent 自己 Read |
 | 日志分析超时 | 大日志包给 30 分钟；小包 900s。源码路径失效会空转，确认 `source_repo` 指向真仓库 |
 | 定时任务创建后不触发 | 检查 `[调度]` 日志确认任务已加载；`tasks_user.json` 不存在不应导致调度器崩溃 |
-| 定时任务执行成功但没收到消息 | 检查 `send_via`：`welink-cli` 已禁用会自动回落 `bot`；`gateway` 要求当前运行在 gateway 模式 |
+| 定时任务执行成功但没收到消息 | 检查 `send_via`：`welink-cli` 已禁用会自动回落 `bot`；`gateway` 要求当前运行在 gateway 模式，且目标会话必须先有人说过话（助手不能主动发起） |
 | chitchat skill 未找到 | 确认 `~/.cac/skills/chitchat/SKILL.md` 存在（codeagent 从 codeagent_cwd 运行，不扫描项目目录） |
 | 日志中文乱码 | PowerShell 执行 `chcp 65001` 或用 Windows Terminal |
 | 代理干扰 localhost | 代码已设 `NO_PROXY=127.0.0.1` |
