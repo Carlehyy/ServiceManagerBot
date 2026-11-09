@@ -45,7 +45,12 @@ class GatewaySender(Sender):
         if self.bot is None or getattr(self.bot, "gateway", None) is None:
             print(f"[{now()}] [调度] GatewaySender 不可用（bot 未以网关模式运行），跳过")
             return False
-        ok = await self.bot.gateway.send_text(text, target)
+        # 复用 bot 自身通道：带超长分片，走网关 tool_event 帧
+        try:
+            ok = await self.bot.send_group_message(text, target)
+        except Exception as e:
+            print(f"[{now()}] [调度] 网关发送异常: {e}")
+            return False
         print(f"[{now()}] [调度] 网关发送 {receiver.get('type')}={target} "
               f"{'成功' if ok else '失败'}")
         return ok

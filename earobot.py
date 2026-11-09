@@ -1,11 +1,38 @@
 """
-WeLink 群聊自动答疑机器人（单进程 WS 架构）
+WeLink 群聊自动答疑机器人（单进程架构，两种传输可切换）
 
-架构：
+架构（transport=local，默认）：
   WeLinkBot.exe (后台) → WS ws://127.0.0.1:4080 → earobot.py (单进程)
     ├─ 收消息：WS 推送 weLinkMessage → 解析 → @检测
     ├─ 答疑：codeagent -p（FAQ 优先 → 源码分析）
-    └─ 发消息：WS action im_send_msg（同一条 WS 连接双向通信）
+    └─ 发消息：WS action im_send_text_message_to_single（同一条 WS 连接双向通信）
+
+架构（transport=gateway）：
+  云端网关 ws://api.inner.welink.huawei.com/appstore-gateway/ws/agent
+    ├─ 鉴权：数字分身 appid/secret 做 HMAC 签名，编码进 WS 子协议
+    ├─ 收消息：action=chat 帧归一化成同一个 parsed dict
+    └─ 发消息：tool_event 流式帧 + tool_done，由网关渲染成 assistant 回复
+
+两种模式的取舍（选型时先看这里）：
+
+  transport=local —— 以「公共账号」形式接入 WeLink
+    优点：
+      - 灵活：消息由本地 WeLinkBot.exe 中转，想发给谁就发给谁（群、任意个人账号），
+        不要求对方先跟 bot 建立会话。
+      - 不需要云端凭证，改配置就能跑。
+    缺点：
+      - 不能渲染 Markdown：纯文本进群，表格/代码块/加粗都变成原样符号。
+      - 必须有一台常开的 PC，装 WeLink 桌面端并扫码登录公共账号；
+        掉登录或 exe 崩了，整个机器人就收不到消息。
+
+  transport=gateway —— 以「助手（数字分身）」形式接入 WeLink
+    优点：
+      - 可以本机部署（无桌面端、无扫码登录），进程重启即恢复。
+      - 消息以卡片形式渲染，支持 Markdown（表格/代码块/列表）。
+    缺点：
+      - 不能主动私发消息：必须以「人先给 bot 发消息」为前提建立会话；
+        代码里的 businessPush 只是给已存在会话兜底的通道，不是随意私发的入口。
+      - 不能发图片和文件：出站只有文本，tool_event 帧没有附件能力。
 
 替代旧架构：
   - bot.py（A 端 welink-cli 轮询）→ 废弃
@@ -132,6 +159,61 @@ def _split_message(text: str, limit: int = SEND_CHUNK_CHARS) -> list[str]:
 
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080")
 WS_SECRET = CFG.get("ws_secret", "")
+
+# ══════════════════════════════════════════════════════════
+# 传输模式（config.json 的 transport）
+# ══════════════════════════════════════════════════════════
+# local（默认）—— 公共账号形式：
+#   优点：灵活，可给任何人/群发消息，不要求对方先跟 bot 会话；
+#         无需云端凭证。
+#   缺点：不渲染 Markdown（纯文本）；必须有台常开 PC 跑 WeLinkBot.exe 并扫码登录，
+#         掉登录/进程挂了就彻底收不到消息。
+#
+# gateway —— 助手（数字分身）形式：
+#   优点：可本机部署，无需桌面端与扫码；消息以卡片渲染，支持 Markdown。
+#   缺点：不能主动私发（必须人先给 bot 发消息建立会话）；
+#         不能发图片和文件（出站只有文本帧）。
+TRANSPORT = CFG.get("transport", "local").strip().lower()
+GATEWAY_URL = CFG.get("gateway_url", "").strip()
+GATEWAY_CHANNEL = CFG.get("gateway_channel", "").strip()
+# 网关模式：引用回复 / 群内 @ 提问人（低版本 im 客户端不展示引用，可按需关掉）
+GATEWAY_QUOTE_REPLY = CFG.get("gateway_quote_reply", True)
+GATEWAY_AT_LIST = CFG.get("gateway_at_list", True)
+
+
+def _load_gateway_credentials() -> tuple[str, str]:
+    """读数字分身 appid/secret。
+
+    读取优先级（前面的非空即用，支持只填其中一个字段）：
+      1. 环境变量 EA_GATEWAY_APPID / EA_GATEWAY_SECRET
+      2. secrets.json（本地文件，已 gitignore，不入库）
+      3. config.json 的 gateway_appid/gateway_secret（入库文件，建议留空）
+      4. gateway_config 指向的蒜鸟格式文件（welink_avatar/config.json）
+    """
+    appid = os.environ.get("EA_GATEWAY_APPID", "").strip()
+    secret = os.environ.get("EA_GATEWAY_SECRET", "").strip()
+    if appid and secret:
+        return appid, secret
+
+    appid = appid or str(SECRETS.get("gateway_appid", "")).strip()
+    secret = secret or str(SECRETS.get("gateway_secret", "")).strip()
+    if appid and secret:
+        return appid, secret
+
+    appid = appid or CFG.get("gateway_appid", "").strip()
+    secret = secret or CFG.get("gateway_secret", "").strip()
+    if appid and secret:
+        return appid, secret
+    path = CFG.get("gateway_config", "").strip()
+    if path and Path(path).exists():
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            avatar = (data.get("avatars") or [{}])[0]
+            return (appid or avatar.get("appid", ""),
+                    secret or avatar.get("secret", ""))
+        except Exception as e:
+            print(f"[{now()}] [网关] 读取 {path} 失败: {e}")
+    return appid, secret
 
 
 def _resolve_local_path(configured: str, candidates: list[str], what: str) -> str:
@@ -2063,6 +2145,8 @@ class WSBot:
         self.ws = None
         self.authenticated = False
         self.running = False
+        # gateway 模式下的传输客户端（None = local 模式）
+        self.gateway = None
         # 消息去重：5秒内相同 sender+text 只处理一次
         self._recent = {}  # key -> timestamp
         self._dedup_window = 5.0
@@ -2124,6 +2208,9 @@ class WSBot:
 
     async def send_action(self, action: str, params: dict) -> dict | None:
         """通过 WS 发送 action（发消息/下载文件等），返回响应或 None。"""
+        if TRANSPORT == "gateway":
+            print(f"[{now()}] [网关模式] 不支持本地 action={action}，请走 GatewayClient")
+            return None
         if not self.ws or not self.authenticated:
             print(f"[{now()}] WS 未连接/未认证，跳过 action={action}")
             return None
@@ -2148,8 +2235,11 @@ class WSBot:
             part = chunk
             if len(chunks) > 1:
                 part = f"({i}/{len(chunks)})\n{chunk}"
-            await self.send_action(
-                "im_send_text_message_to_single", {"account": group_id, "text": part})
+            if self.gateway is not None:
+                await self.gateway.send_text(part, group_id)
+            else:
+                await self.send_action(
+                    "im_send_text_message_to_single", {"account": group_id, "text": part})
             if i < len(chunks):
                 await asyncio.sleep(0.4)  # 分片间稍作间隔，避免乱序/限流
         return True
@@ -2162,6 +2252,13 @@ class WSBot:
             await self.send_group_message(text, receiver_id)
             return
         print(f"[{now()}] 发引用回复: receiver={receiver_id} msgId={msg_id} text={text[:60]}...")
+        if self.gateway is not None:
+            # 网关模式：引用与 @人 只能走 cloud 协议帧，由 GatewayClient 内部切换协议
+            await self.gateway.send_text(
+                text, receiver_id,
+                quote_message_id=msg_id if GATEWAY_QUOTE_REPLY else "",
+                at_list=[at_account] if (at_account and GATEWAY_AT_LIST) else None)
+            return
         await self.send_action("im_send_combine_forward_message_reply", {
             "receiverId": receiver_id,
             "msgId": msg_id,
@@ -2172,6 +2269,8 @@ class WSBot:
         """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。"""
         if not msg_id:
             return
+        if self.gateway is not None:
+            return  # 网关协议没有表情回执
         print(f"[{now()}] 发[收到]表情: receiver={receiver_id} msgId={msg_id}")
         await self.send_action("im_add_emoji_reply", {
             "receiverId": receiver_id,
@@ -2182,6 +2281,9 @@ class WSBot:
     async def download_file(self, um_url: str, access_code: str, filename: str) -> str:
         """通过 WS action 下载文件到本地，返回本地路径。"""
         print(f"[{now()}] 下载文件: {filename} url={um_url} code={access_code}")
+        if self.gateway is not None:
+            return await self.gateway.download(um_url, filename, BASE_DIR / "images",
+                                               extraction_code=access_code)
         # im_download_file 返回 {result: "本地路径"}
         # WS action 的响应异步到达，用请求 id 关联 future，避免并发/超时错位
         req_id = uuid.uuid4().hex
@@ -2236,8 +2338,9 @@ class WSBot:
             return
 
         # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
+        # 网关模式只在被 @ 时才推送群消息，无需再校验（机器人名字可能被改过）
         is_private = not group_id or group_id == "0"
-        if not is_private and not is_mentioned(text):
+        if not is_private and not is_mentioned(text) and self.gateway is None:
             return
 
         # 去重
@@ -2780,8 +2883,27 @@ class WSBot:
                 print(f"[{now()}] [WS] 5 秒后重连...")
                 await asyncio.sleep(5)
 
+    async def connect_gateway(self, appid: str, secret: str):
+        """gateway 模式：直连 WeLink 云端网关，网关帧归一化后走同一条 handle_message。"""
+        from welink_gateway import GatewayClient
+
+        def _dispatch(parsed: dict):
+            # 监听模式必须在 debounce 之前：命中关键词的群消息通常不 @ bot，
+            # 进入缓冲后会被"未 @ 则丢弃"直接过滤掉。
+            self._check_watchers(parsed)
+            self._buffer_message(parsed)
+
+        self.gateway = GatewayClient(
+            appid=appid, secret=secret,
+            url=GATEWAY_URL or None, channel=GATEWAY_CHANNEL,
+            on_message=_dispatch)
+        self.running = True
+        await self.gateway.run()
+
     def stop(self):
         self.running = False
+        if self.gateway is not None:
+            self.gateway.stop()
         if self.ws:
             asyncio.ensure_future(self.ws.close())
 
@@ -2856,14 +2978,16 @@ async def start_callback_server(bot: "WSBot"):
 
 
 async def main():
-    print(f"[{now()}] ═══ EA_bot 单进程 WS 架构启动 ═══")
+    print(f"[{now()}] ═══ EA_bot 单进程架构启动 ═══")
     print(f"[{now()}] 群: {GROUP_ID}")
-    print(f"[{now()}] WS: {WS_URL}")
+    print(f"[{now()}] 传输: {TRANSPORT}"
+          + (f" → {GATEWAY_URL or '(默认网关)'}" if TRANSPORT == "gateway"
+             else f" → {WS_URL}"))
     print(f"[{now()}] sessions: {len(STATE.get('sessions', {}))} 个聊天会话")
     print(f"[{now()}] source_repo: {SOURCE_REPO}")
 
-    # 启动 WeLinkBot.exe
-    bot_proc = start_welinkbot()
+    # 启动 WeLinkBot.exe（仅 local 模式需要）
+    bot_proc = start_welinkbot() if TRANSPORT != "gateway" else None
 
     # CodeAgent 调用层：SDK（常驻 serve）优先，不可用时回落 -p。
     # 必须在调度器与 WS 之前就绪，避免首条消息打进未初始化的 backend。
@@ -2881,7 +3005,15 @@ async def main():
     sched = start_scheduler(bot)
     sched_task, sched_runner = sched if sched else (None, None)
     try:
-        await bot.connect()
+        if TRANSPORT == "gateway":
+            appid, secret = _load_gateway_credentials()
+            if not appid or not secret:
+                print(f"[{now()}] [网关] 未配置 appid/secret，无法启动 gateway 模式")
+                return
+            print(f"[{now()}] [网关] appid={appid[:15]}... channel={GATEWAY_CHANNEL or '(空)'}")
+            await bot.connect_gateway(appid, secret)
+        else:
+            await bot.connect()
     except KeyboardInterrupt:
         print(f"\n[{now()}] 机器人已停止")
     finally:
