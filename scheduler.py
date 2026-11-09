@@ -84,35 +84,6 @@ def load_all_tasks(paths: list[Path]) -> tuple[dict, list[Task]]:
     return meta, list(merged.values())
 
 
-# 任务表里的 receiver.id 支持占位符，加载时替换成本机配置的管理员账号。
-# 这样 tasks.json / tasks.example.json 可以进版本库而不带任何具体工号。
-RECEIVER_ADMIN_PLACEHOLDER = "$admin"
-
-
-def _resolve_receiver(receiver: dict) -> dict:
-    """把 receiver.id 中的 $admin 占位符替换为当前配置的管理员账号。
-
-    未配置 admin_acct 时保留原样，由发送层判断（缺 id 会跳过并打日志），
-    避免把消息误发给模板里的字面量。
-    """
-    if not receiver:
-        return {}
-    rid = str(receiver.get("id", "") or "")
-    if RECEIVER_ADMIN_PLACEHOLDER not in rid:
-        return receiver
-    admin = ""
-    try:
-        from earobot import ADMIN_ACCT as _admin   # 延迟导入，避免循环依赖
-        admin = _admin or ""
-    except Exception:
-        admin = ""
-    if not admin:
-        print(f"[{now()}] [调度] receiver 用了 {RECEIVER_ADMIN_PLACEHOLDER} "
-              f"但未配置 admin_acct，该任务的通知将不会发出")
-        return {**receiver, "id": ""}
-    return {**receiver, "id": rid.replace(RECEIVER_ADMIN_PLACEHOLDER, admin)}
-
-
 def _load_one(path: Path) -> tuple[dict, list[Task]]:
     raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     tasks: list[Task] = []
@@ -138,7 +109,7 @@ def _load_one(path: Path) -> tuple[dict, list[Task]]:
             action=action,
             enabled=bool(item.get("enabled", True)),
             send_via=item.get("send_via", "gateway"),
-            receiver=_resolve_receiver(item.get("receiver", {}) or {}),
+            receiver=item.get("receiver", {}) or {},
             params=item.get("params", {}) or {},
             catchup=bool(item.get("catchup", False)),
             catchup_window_sec=int(item.get("catchup_window_sec", 6 * 3600)),

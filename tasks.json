@@ -8,10 +8,7 @@
       "cron": "5 0 * * *",
       "action": "faq_merge",
       "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "$admin"
-      },
+      "receiver": { "type": "private", "id": "c00949692" },
       "params": {},
       "catchup": true,
       "catchup_window_sec": 21600,
@@ -21,6 +18,5 @@
     }
   ],
   "_comment_duty_reminder": "值班提醒不走调度器：Windows 计划任务 EA_DutyReminder，个人身份 welink-cli，每天 09:00，独立于 bot 进程（bot 挂了也能发）",
-  "_comment_enabled": "faq_merge 由调度器统一驱动（原 schedule_daily_merge 已停用）；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送",
-  "_comment_receiver": "receiver.id 支持 $admin 占位符，加载时替换成 config.json 的 admin_acct；不要写死具体工号"
+  "_comment_enabled": "faq_merge 由调度器统一驱动（原 schedule_daily_merge 已停用）；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送"
 }

@@ -10,9 +10,6 @@ __pycache__/
 state.json
 scheduler_state.json
 scheduler_state.tmp
-# 本机配置与任务表（含个人工号/本机路径，不入库；仓库只放 *.example.json）
-config.json
-tasks.json
 tasks_user.json
 tasks_user.tmp
 watchers.json

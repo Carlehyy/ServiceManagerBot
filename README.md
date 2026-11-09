@@ -88,20 +88,7 @@ cacEARobot/
 Get-NetTCPConnection -LocalPort 4080 -State Listen
 ```
 
-### 2. 生成本机 config.json
-
-`config.json` 和 `tasks.json` **不入库**（含个人工号与本机路径），仓库只提供模板：
-
-```powershell
-Copy-Item config.example.json config.json
-Copy-Item tasks.example.json  tasks.json
-```
-
-然后按上表修改 `config.json`；`tasks.json` 里的 `receiver.id` 用 `$admin` 占位符即可，
-加载时会替换成你配置的 `admin_acct`。
-
-> `admin_acct` **没有默认值**：不填则 FAQ 审核请求不会发出（队列仍会保存），
-> 避免克隆代码的实例把消息误发给作者。
+### 2. 修改 config.json
 
 | 字段 | 说明 | 示例 |
 |------|------|------|

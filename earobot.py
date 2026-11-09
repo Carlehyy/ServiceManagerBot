@@ -85,10 +85,7 @@ SECRETS = load_secrets()
 GROUP_ID = CFG["group_id"]
 # SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
-# 管理员账号：FAQ 审核请求、失败通知等系统消息私聊发给该账号。
-# 不设默认值——代码开源，写死任何账号都会让所有克隆实例把消息发给原作者。
-# 未配置时相关功能跳过并打警告，而不是误发给别人。
-ADMIN_ACCT = (CFG.get("admin_acct") or "").strip()
+ADMIN_ACCT = CFG.get("admin_acct", "c00949692")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
 CODEAGENT = CFG["codeagent"]
 FAQ_PATH = BASE_DIR / "FAQ.md"
 FAQ_PENDING_PATH = BASE_DIR / "FAQ_pending.md"
@@ -607,10 +604,6 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
 
     report = _format_review_request(new_items, len(queue))
     print(f"[{now()}] [合并] 待审核 {len(new_items)} 条，队列总计 {len(queue)} 条")
-    if not ADMIN_ACCT:
-        print(f"[{now()}] [合并] 未配置 admin_acct，审核请求未发送"
-              f"（队列已保存，配置后可手动处理）")
-        return f"待审核 {len(new_items)} 条，队列总计 {len(queue)} 条（管理员未配置）"
     if bot:
         # 本函数经 asyncio.to_thread 跑在线程池里，那里没有事件循环，
         # asyncio.create_task 会抛 RuntimeError。必须投递到主事件循环执行。
@@ -1022,7 +1015,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"{INFO_REDLINE}"
         f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>\n"
-        f"例如：python {BASE_DIR / 'send_msg.py'} l00951924 请检视 MR123\n"
+        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
         "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l00951924) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
         f"{length_line}"
     )
@@ -1200,8 +1193,8 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         f"{INFO_REDLINE}"
         f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        f"例如：python {BASE_DIR / 'send_msg.py'} l00951924 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如 l00951924），不能只传纯工号。\n"
+        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
+        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），不能只传纯工号。\n"
         "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
         f"如需读 WIKI 文档，可调用 wiki-cli skill。"
@@ -1228,8 +1221,8 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "但查询结果里属于 CodeAgent 产品仓的部分一律按红线处理，只回拒绝话术。\n"
         f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        f"例如：python {BASE_DIR / 'send_msg.py'} l00951924 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如 l00951924），不能只传纯工号。\n"
+        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
+        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），不能只传纯工号。\n"
         "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
