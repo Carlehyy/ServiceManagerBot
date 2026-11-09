@@ -29,11 +29,14 @@ WeLink 群聊自动答疑机器人（单进程架构，两种传输可切换）
     优点：
       - 可以本机部署（无桌面端、无扫码登录），进程重启即恢复。
       - 消息以卡片形式渲染，支持 Markdown（表格/代码块/列表）。
+      - 收图与收文件与 local 一致：用户发的截图/日志包由网关推送，
+        走同一条 download_file 路径拉取；「收到」表情由网关自动回执。
     缺点：
       - 不能主动发消息：必须以「人先给 bot 发消息」为前提建立会话；
         没有会话就发送失败（不抛异常、也不投到猜出来的目标），
         定时汇报/监听回群在重启后若该会话还没重新说过话会明确失败。
-      - 不能发图片和文件：出站只有文本，tool_event 帧没有附件能力。
+      - 不能把图片和文件发出去：出站只有文本，tool_event 帧没有附件能力。
+        （收得到、发不了，别把两者混为一谈。）
 
 替代旧架构：
   - bot.py（A 端 welink-cli 轮询）→ 废弃
@@ -194,9 +197,12 @@ def _cfg_bool(value, default: bool) -> bool:
 #         掉登录/进程挂了就彻底收不到消息。
 #
 # gateway —— 助手（数字分身）形式：
-#   优点：可本机部署，无需桌面端与扫码；消息以卡片渲染，支持 Markdown。
+#   优点：可本机部署，无需桌面端与扫码；消息以卡片渲染，支持 Markdown；
+#         收图片/文件与 local 一致（用户发的截图、日志包经 download() 拉取），
+#         「收到」表情由网关自动回执，bot 无需发帧。
 #   缺点：不能主动发消息（群/私聊都必须有人先给 bot 发过消息，
-#         没有会话时发送返回 False）；不能发图片和文件（出站只有文本帧）。
+#         没有会话时发送返回 False）；不能把图片/文件发出去（出站只有文本帧）。
+#   注意：收得到 ≠ 发得出，这两条能力不要写混。
 TRANSPORT = _cfg_str(CFG.get("transport"), "local").lower()
 GATEWAY_URL = _cfg_str(CFG.get("gateway_url"))
 GATEWAY_CHANNEL = _cfg_str(CFG.get("gateway_channel"))
@@ -2313,11 +2319,16 @@ class WSBot:
         })
 
     async def send_emoji_reply(self, receiver_id: str, msg_id: str, emoji_id: str = "\u2060[收到]") -> None:
-        """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。"""
+        """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。
+
+        gateway 模式下这一步是空转：助手形式的「收到」表情由网关收到用户消息后
+        自动回执，不需要 bot 再发。保留该方法是为了两条链路共用同一段业务流程。
+        """
         if not msg_id:
             return
         if self.gateway is not None:
-            return  # 网关协议没有表情回执
+            print(f"[{now()}] [网关] 收到表情由网关自动回执，跳过本地 action")
+            return
         print(f"[{now()}] 发[收到]表情: receiver={receiver_id} msgId={msg_id}")
         await self.send_action("im_add_emoji_reply", {
             "receiverId": receiver_id,

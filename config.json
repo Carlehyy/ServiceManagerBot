@@ -13,7 +13,7 @@
   "max_reply_len": 800,
   "ws_url": "ws://127.0.0.1:4080",
   "ws_secret": "",
-  "_comment_transport": "local=公共账号形式：可主动给任何人发消息，但不渲染 Markdown，需一台常开 PC 跑 WeLinkBot.exe 并扫码登录；gateway=助手（数字分身）形式：可本机部署、卡片渲染 Markdown，但不能主动发消息（群/私聊都需有人先来问），也不能发出图片/文件。",
+  "_comment_transport": "local=公共账号形式：可主动给任何人发消息，但不渲染 Markdown，需一台常开 PC 跑 WeLinkBot.exe 并扫码登录；gateway=助手（数字分身）形式：可本机部署、卡片渲染 Markdown，但能收图片与文件（收=用户发给 bot），收到消息后表情由平台自动回执，但不能主动发消息（群/私聊都需有人先来问），也不能把图片/文件发出去（发=bot 发给用户）。",
   "transport": "local",
   "gateway_url": "ws://api.inner.welink.huawei.com/appstore-gateway/ws/agent",
   "gateway_channel": "codeagent",
