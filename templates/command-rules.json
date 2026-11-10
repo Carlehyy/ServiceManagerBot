@@ -8,5 +8,7 @@
   {"pattern": "^/日志分析\\b|^/log\\b", "intent": "log_analysis"},
   {"pattern": "^/autofix\\b|^/自动修复\\b", "intent": "autofix"},
   {"pattern": "^/定时", "intent": "schedule"},
-  {"pattern": "^/监听", "intent": "watch"}
+  {"pattern": "^/监听", "intent": "watch"},
+  {"pattern": "^/会话", "intent": "session"},
+  {"pattern": "^/新话题", "intent": "session"}
 ]

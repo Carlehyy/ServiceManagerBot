@@ -369,7 +369,7 @@ SKILL_NAMES = {k: v for k, v in _SKILL_NAMES_RAW.items() if not k.startswith("_"
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
                 "log_analysis", "autofix", "teamwork", "schedule", "watch",
-                "config"}
+                "config", "session"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 # 命令正则 → 意图（阶段二外置：templates/command-rules.json）
 _COMMAND_RULES_RAW = _load_json_tpl("command-rules.json")
@@ -2050,6 +2050,7 @@ def _unpack_result(r):
 INTENT_HANDLERS = {
     "help": "handle_help",
     "config": "handle_config",
+    "session": "handle_session",
     "chitchat": "handle_chitchat",
     "codehub": "handle_codehub",
     "onebox": "handle_onebox",
@@ -2061,6 +2062,118 @@ INTENT_HANDLERS = {
     "watch": "handle_watch",
     "qa": "answer_question",
 }
+
+
+# ── MR ② 阶段 C：/会话 命令族（设计 3.5；模板 session-formats.json） ──
+
+_SESSION_TPL_CACHE: dict | None = None
+_SESSION_TPL_MTIME: float = -1.0
+
+
+def _session_tpl(key: str) -> str:
+    """读 templates/session-formats.json 文案（mtime 缓存，热生效）。"""
+    global _SESSION_TPL_CACHE, _SESSION_TPL_MTIME
+    p = BASE_DIR / "templates" / "session-formats.json"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return ""
+    if _SESSION_TPL_CACHE is None or _SESSION_TPL_MTIME != mtime:
+        try:
+            _SESSION_TPL_CACHE = json.loads(p.read_text(encoding="utf-8-sig"))
+            _SESSION_TPL_MTIME = mtime
+        except Exception as e:
+            print(f"[{now()}] [模板] session-formats.json 加载失败: {e}")
+            _SESSION_TPL_CACHE, _SESSION_TPL_MTIME = {}, mtime
+    return _SESSION_TPL_CACHE.get(key, "") or ""
+
+
+def _session_render(key: str, **ctx) -> str:
+    """渲染会话命令文案；模板缺失/渲染失败退化纯文本（不吞内容）。"""
+    tpl = _session_tpl(key)
+    if tpl:
+        try:
+            return _render_tpl(tpl, ctx)
+        except Exception as e:
+            print(f"[{now()}] [模板] session {key} 渲染失败({e})，退化纯文本")
+    return f"[{key}] " + " ".join(str(v) for v in ctx.values())
+
+
+def handle_session(question, context, image_path, chat_key, sender, bot):
+    """/会话 命令族（MR ② 设计 3.5，评审定案：新话题/切槽全员、重置管理员或发起人）。
+
+    /会话 / /会话列表   → 本会话点的会话清单（场景×话题×活跃时间）
+    /新话题             → rotate（历史切断，旧槽保留可切回）
+    /会话切 <tN>        → 切回话题槽
+    /会话重置           → drop 当前 chat 会话（下一条消息重建）
+    """
+    ck = chat_key or f"g:{GROUP_ID}"
+    q = question.strip()
+
+    # /新话题
+    if q.startswith("/新话题"):
+        if not _live("session_topic_enabled", True):
+            return HandlerResult(_session_render("topic_disabled"),
+                                 from_kb=True, write_kb=False)
+        topic = ROUTER.rotate_topic(ck, Scene.CHAT)
+        return HandlerResult(
+            _session_render("topic_rotated", topic=topic),
+            from_kb=True, write_kb=False)
+
+    body = re.sub(r"^/会话(列表)?\s*", "", q).strip()
+
+    # /会话切 <tN>
+    if body.startswith("切"):
+        arg = body[1:].strip()
+        if not _live("session_topic_enabled", True):
+            return HandlerResult(_session_render("topic_disabled"),
+                                 from_kb=True, write_kb=False)
+        if ROUTER.switch_topic(ck, Scene.CHAT, arg):
+            return HandlerResult(
+                _session_render("topic_switched", topic=arg),
+                from_kb=True, write_kb=False)
+        return HandlerResult(
+            _session_render("topic_invalid", topic=arg or "?",
+                            max=int(_live("session_topic_max", 5) or 5)),
+            from_kb=True, write_kb=False)
+
+    # /会话重置
+    if body.startswith("重置"):
+        key = skey(ck, Scene.CHAT)
+        if not _admin_override(sender):
+            # 发起人判定：会话元数据里没有"发起人"概念（群会话是公共记忆），
+            # 保守处理——非管理员一律拒绝（评审定案"管理员或发起人"中
+            # 发起人仅适用私聊场景：私聊里 sender 即发起人）
+            if not ck.startswith("p:"):
+                return HandlerResult(_session_render("reset_denied"),
+                                     from_kb=True, write_kb=False)
+        if AGENT:
+            AGENT.drop_session(key)
+        SESSION_STORE.drop(key)
+        return HandlerResult(
+            _session_render("reset_done", session_key=key),
+            from_kb=True, write_kb=False)
+
+    # /会话 或 /会话列表（默认）——列本会话点
+    rows = ROUTER.list_sessions(ck)
+    if not rows:
+        return HandlerResult(
+            _session_render("list_empty", bot_display_name=_bot_display_name()),
+            from_kb=True, write_kb=False)
+    lines = [_session_render("list_header",
+                             bot_display_name=_bot_display_name(),
+                             count=len(rows))]
+    cur_topic = ROUTER.current_topic(ck, Scene.CHAT)
+    for r in rows[:10]:
+        updated = time.strftime(
+            "%m-%d %H:%M",
+            time.localtime(r.get("updated_at") or 0)) if r.get("updated_at") else "-"
+        mark = " ←当前" if (r["scene"] == "chat" and r["topic"] == cur_topic) else ""
+        lines.append(_session_render(
+            "list_item", scene=r["scene"], scope=r["scope"], tier=r["tier"],
+            topic=r["topic"] + mark, updated=updated))
+    lines.append(_session_render("list_footer"))
+    return HandlerResult("\n".join(lines), from_kb=True, write_kb=False)
 
 
 def handle_config(question, context, image_path, chat_key, sender, bot):

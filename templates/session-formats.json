@@ -1,0 +1,19 @@
+{
+  "_meta": {
+    "语法": "与 prompts 共用 eabot/template.py 渲染器（{{var}} 双花括号）",
+    "说明": "MR ② /会话 命令族文案（设计 3.5；权限定案：新话题/会话切全员、会话重置管理员或发起人）",
+    "渲染失败": "调用方退化纯文本，不吞内容"
+  },
+  "list_header": "🤖【{{bot_display_name}}·会话】共 {{count}} 个会话点：",
+  "list_item": "\n▸ {{scene}} @ {{scope}}（{{tier}}）当前话题 {{topic}} · {{updated}}",
+  "list_empty": "🤖【{{bot_display_name}}·会话】当前会话还没有历史记录。\n用法：/新话题 开新话题｜/会话 查看会话点",
+  "list_footer": "\n切换：/会话切 <tN>｜重置：/会话重置｜开新话题：/新话题",
+  "usage": "🤖【{{bot_display_name}}·会话】\n/会话 · 查看本会话点\n/新话题 · 开新话题（历史切断，旧话题可切回）\n/会话切 <tN> · 切回话题槽\n/会话重置 · 清空当前会话（管理员或发起人）",
+  "topic_rotated": "✅ 已开新话题 {{topic}}（历史已切断；/会话切 可回到之前的槽）",
+  "topic_switched": "✅ 已切回话题 {{topic}}",
+  "topic_invalid": "话题槽无效：{{topic}}（有效值 t1~t{{max}}；/会话 查看当前槽）",
+  "topic_disabled": "话题轮换已关闭（session_topic_enabled=false，改配置可开启）",
+  "reset_done": "✅ 会话已重置（{{session_key}}），下一条消息将从全新会话开始",
+  "reset_denied": "仅管理员或会话发起人可重置会话",
+  "reset_empty": "当前会话点没有可重置的记录"
+}

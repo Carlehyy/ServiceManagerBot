@@ -211,7 +211,7 @@ class TestRouterGolden(unittest.TestCase):
 
 class TestHelpGolden(unittest.TestCase):
     def test_help(self):
-        # 阶段四 4.4 新增 /config 行（有意变更，其余逐字节保持）
+        # 阶段四 4.4 新增 /config 行；MR ② 阶段 C 新增 /新话题 /会话 行（有意变更，其余逐字节保持）
         original = (
             "🤖【WeITSMbot 能力清单】\n"
             "  •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑\n"
@@ -221,6 +221,8 @@ class TestHelpGolden(unittest.TestCase):
             "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
             "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"
             "  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接 CodeAgent\n"
+            "  • /新话题 → 开新话题（切断历史；旧话题 /会话切 tN 可回）\n"
+            "  • /会话 → 查看本会话点（场景×话题×活跃时间）\n"
             "  • 闲聊/问候 → 直接回复\n"
             "  群聊请 @我，私聊直接发消息\n"
             "  具体wiki请看简介链接"

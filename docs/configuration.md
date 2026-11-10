@@ -111,10 +111,12 @@
 | 文件 | 被谁用 |
 |---|---|
 | `prompts/qa.md` 等 12 个主文件 | 各 handler 的 prompt（`{{var}}` / `{{#if}}` / `{{#each}}` 语法） |
-| `prompts/_shared/` 5 个片段 | 红线 ×3、解析器 base-rules ×2；主文件经 `{{> 名字}}` 引用 |
+| `prompts/_shared/` 6 个片段 | 红线 ×3、解析器 base-rules ×2、监听触发上下文；主文件经 `{{> 名字}}` 引用 |
 | `templates/reply-formats.json` | 回复格式（按 intent 选择） |
 | `templates/command-rules.json` | 命令正则 → 意图 |
 | `templates/skill-names.json` | 意图 → skill 名 |
+| `templates/watcher-formats.json` | 监听交互文案（列表/详情/预览/通知/用法） |
+| `templates/session-formats.json` | /会话 命令族文案（多群 memory） |
 | `templates/help-text.md` | /help 能力清单 |
 
 改这些文件即改 bot 的“说话方式/红线口径”，保存后 5 秒生效。
@@ -161,6 +163,12 @@ python earobot.py
 | 新建监听规则想改默认冷却/超时 | `watcher_default_cooldown_sec` / `watcher_default_timeout_sec`（只影响**新建**；存量规则是落盘快照，经 `/监听 修改` 更新） |
 | 换监听用法里的业务示例 | 改 `watcher_usage_example` → 裸 `/监听`、空列表、README 展示的示例同步换 |
 | 改监听交互文案（确认卡片/通知） | 编辑 `templates/watcher-formats.json` → 5 秒生效 |
+| 群话题串台（问新主题带旧上下文） | 群里发 `/新话题`（历史切断，旧话题 `/会话切 tN` 可回） |
+| 查看本会话点（场景×话题） | `/会话`（含活跃时间与当前话题槽） |
+| 群移出内部白名单后旧记忆 | **保留不清理**（key 绑定群号）；重新加入自动续用旧 internal 会话；清理用 `/会话重置` |
+| 闲聊污染技术上下文 | `session_chitchat_split: false` 可关拆分（默认拆） |
+| 话题轮换总开关 | `session_topic_enabled`（关则固定 main 槽） |
+| 会话命令文案 | 编辑 `templates/session-formats.json` → 5 秒生效 |
 
 ## 八、配置出错时的行为
 
