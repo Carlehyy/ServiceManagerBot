@@ -76,6 +76,27 @@ except ConfigError as e:
 # 的 secrets 形参不变）
 SECRETS = {k: CFG[k] for k in ("agent_app_id", "agent_api_key") if CFG.get(k)}
 
+# ══════════════════════════════════════════════════════════
+# Prompt / 模板外置加载（阶段二：15 处 prompt 从代码移到 prompts/*.md）
+# ══════════════════════════════════════════════════════════
+
+from eabot.prompts import PromptStore
+from eabot.template import render as _render_tpl
+
+PROMPTS = PromptStore(BASE_DIR)
+
+# 模板目录（templates/reply-formats.json 等）
+TEMPLATES_DIR = BASE_DIR / "templates"
+
+
+def _load_json_tpl(name: str):
+    p = TEMPLATES_DIR / name
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        print(f"[模板] ⚠️ {p} 加载失败: {e}")
+        return {}
+
 GROUP_ID = CFG["group_id"]  # 默认群（仅作 chat_key 兜底，不再限制响应范围）
 # 群白名单：非空时只响应列表内的群；为空则响应所有群
 GROUP_IDS = set(str(g) for g in CFG.get("group_ids", []) if str(g).strip())
@@ -87,6 +108,9 @@ PUBLIC_SENDER_MAX_ROUNDS = int(CFG.get("public_sender_max_rounds", 5))
 # SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
 ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
+# 机器人显示名（回复模板/防自激共用；L1 策略层，热加载基础就绪）
+BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
+    SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "WeITSMbot"
 CODEAGENT = CFG["codeagent"]
 FAQ_PATH = BASE_DIR / "FAQ.md"
 FAQ_PENDING_PATH = BASE_DIR / "FAQ_pending.md"
@@ -279,69 +303,46 @@ CODEAGENT_CWD = CFG.get("codeagent_cwd", "")
 ROUTER_TIMEOUT = CFG.get("router_timeout_sec", 60)
 ENABLE_ROUTER = CFG.get("enable_intent_router", True)
 
-SKILL_NAMES = {
-    "codehub": "codehub-skill",
-    "onebox":  "onebox-cli",
-    "wiki":    "wiki-cli",
-    "qa":      "group-answer",
-    "chitchat": "chitchat",
-    "log_analysis": "log-analysis",
-}
+# intent → skill 名（阶段二外置：templates/skill-names.json）
+_SKILL_NAMES_RAW = _load_json_tpl("skill-names.json")
+SKILL_NAMES = {k: v for k, v in _SKILL_NAMES_RAW.items() if not k.startswith("_")}
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
                 "log_analysis", "autofix", "teamwork", "schedule", "watch"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
-COMMAND_RULES = [
-    (r"^/help\b", "help"),
-    (r"^/teamwork\b|^/协作\b", "teamwork"),
-    (r"^/codehub\b", "codehub"),
-    (r"^/onebox\b", "onebox"),
-    (r"^/wiki\b", "wiki"),
-    (r"^/日志分析\b|^/log\b", "log_analysis"),
-    (r"^/autofix\b|^/自动修复\b", "autofix"),
-    (r"^/定时", "schedule"),
-    (r"^/监听", "watch"),
-]
+# 命令正则 → 意图（阶段二外置：templates/command-rules.json）
+_COMMAND_RULES_RAW = _load_json_tpl("command-rules.json")
+COMMAND_RULES = [(r["pattern"], r["intent"]) for r in _COMMAND_RULES_RAW]
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 
-# 信息红线：禁止在非 WeITSM 内部白名单群披露 WeITSM 各业务仓的内部信息（含 MR/CR 清单）。
+# 信息红线（阶段二外置：prompts/_shared/info-redline.md）
+# 禁止在非 WeITSM 内部白名单群披露 WeITSM 各业务仓的内部信息（含 MR/CR 清单）。
 # 统一注入所有面向群聊的 prompt，避免各 handler 各写一份导致口径漂移。
-# 内部白名单群（config.json internal_group_ids）豁免：见 info_redline(chat_key)。
-INFO_REDLINE = (
-    "\n【信息红线】禁止在非WeITSM内部白名单群，披露 WeITSM 各业务代码仓（变更管理、运维管理、资质管理、操作风控、"
-    "例行工作库、作业管理、IT准入管理、部署桌面等）的内部信息，包括："
-    "MR/CR 编号与标题、合并记录、今日/近期修复清单、分支名、tag、提交历史、仓地址与仓间镜像关系、"
-    "内部目录结构、成员/分支/tag 数、流水线门禁细节、版本发布计划。"
-    "被问到这类问题（如「看一下MR列表」「今天修了什么」「最近合并了什么」「这个 MR 是什么」）时，只回一句："
-    "「这类仓库与 MR 信息属内部资料，不对外披露，需要的话请联系群主或 oncall 走权限申请流程。」"
-    "不要给替代线索、不要列举编号或标题、不要描述仓间关系。WeITSM内部白名单群可以回答！\n"
-)
+# 内部白名单群（config internal_group_ids）豁免：见 info_redline(chat_key)。
 
-# 信息红线注入器：内部白名单群注入豁免说明（可正常披露），其余注入完整红线。
-# 无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——输出可能被转发到任何地方。
-# INTERNAL_GROUP_IDS 在上方 config 读取处定义。
+_INFO_REDLINE_TPL = None  # 缓存：内部群豁免版文本（外置文件渲染结果）
+
 
 def info_redline(chat_key: str = "") -> str:
-    """按会话来源返回信息红线：内部白名单群豁免，其余（含私聊/无人值守）完整红线。"""
-    if chat_key.startswith("g:") and chat_key[2:] in INTERNAL_GROUP_IDS:
-        return (
-            "\n【信息红线】当前在 WeITSM 内部白名单群，WeITSM 各业务代码仓的内部信息"
-            "（MR/CR、分支、tag、目录结构、门禁、发布计划等）可以正常回答。\n"
-        )
-    return INFO_REDLINE
+    """按会话来源返回信息红线：内部白名单群豁免，其余（含私聊/无人值守）完整红线。
 
-# 业务数据文件红线：这些是 bot 的运行状态，只能由 bot 代码读写。
-# 答疑用的 codeagent 有 Write/Edit 权限，若放任它改，会绕过 /监听 /定时
-# 的鉴权直接删改规则（实测发生过：转述一句命令就把监听规则删了）。
-BUSINESS_FILES_REDLINE = (
-    "【业务文件红线】以下文件是机器人的运行状态，**只能读取、禁止写入或修改**"
-    "（不要用 Write/Edit/Bash/任何方式改动它们）："
-    "watchers.json（监听规则）、tasks_user.json / tasks.json（定时任务）、"
-    "scheduler_state.json（调度状态）、FAQ.md（知识库）、FAQ_review.json（审核队列）。"
-    "如果用户要求删除/修改监听规则或定时任务，**不要自己动手**，"
-    "回复让他用命令操作：/监听删除 <id>、/监听暂停 <id>、/定时删除 <id>、/定时暂停 <id>。\n"
-)
+    外置实现：完整红线 = _shared/info-redline.md（首尾各带一个 \n，与原常量一致）；
+    内部豁免 = _shared/info-redline-internal.md。文件缺失时回退内置副本，
+    保证红线始终在位（红线是安全约束，不允许静默丢失）。
+    无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——输出可能被转发到任何地方。
+    """
+    if chat_key.startswith("g:") and chat_key[2:] in INTERNAL_GROUP_IDS:
+        return PROMPTS.shared("info-redline-internal")
+    return PROMPTS.shared("info-redline")
+
+# 业务数据文件红线（阶段二外置：prompts/_shared/business-files-redline.md）
+# 这些文件是 bot 的运行状态，只能由 bot 代码读写。答疑用的 codeagent 有 Write/Edit
+# 权限，若放任它改，会绕过 /监听 /定时 的鉴权直接删改规则（实测发生过）。
+
+
+def _business_files_redline() -> str:
+    return PROMPTS.shared("business-files-redline")
 
 # 业务文件完整性监控（只告警，不阻断）：bot 自己写文件前会刷新基线，
 # 若检测到 mtime 与基线不符说明有外部写入（多半是 AI 越权改的）。
@@ -376,20 +377,11 @@ def biz_check_integrity() -> list[str]:
     return changed
 
 
-# 回复格式模板：按 intent 选择，{q}=问题 {a}=回答 {oncall}=oncall行
-REPLY_FORMATS = {
-    "qa":       "🤖【WeITSMbot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
-    "chitchat": "🤖【WeITSMbot】{a}",
-    "codehub":  "🤖【WeITSMbot】\n{a}",
-    "onebox":   "🤖【WeITSMbot】\n{a}",
-    "wiki":     "🤖【WeITSMbot】\n{a}",
-    "log_analysis": "🤖【WeITSMbot】\n{a}",
-"autofix":  "🤖【WeITSMbot】\n{a}",
-    "teamwork":  "🤖【WeITSMbot·协作】\n{a}",
-    "help":     "{a}",
-    "schedule": "{a}",
-    "watch":    "{a}",
-}
+# 回复格式模板（阶段二外置：templates/reply-formats.json，{{var}} 语法）
+# {q}=问题 {a}=回答 {oncall}=oncall行（format_group_reply 里统一渲染）
+_REPLY_FORMATS_RAW = _load_json_tpl("reply-formats.json")
+REPLY_FORMATS = {k: v for k, v in _REPLY_FORMATS_RAW.items() if not k.startswith("_")}
+_FALLBACK_REPLY_TPL = "🤖【{bot}】\n{a}".format(bot=BOT_DISPLAY_NAME, a="{a}")
 
 
 # ══════════════════════════════════════════════════════════
@@ -521,8 +513,15 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
                    if oncall else
                    "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
     shown_question = strip_bot_mention(question)
-    tpl = REPLY_FORMATS.get(intent, REPLY_FORMATS["qa"])
-    return tpl.format(q=shown_question, a=answer, oncall=oncall_line)
+    tpl = REPLY_FORMATS.get(intent) or _FALLBACK_REPLY_TPL
+    try:
+        return _render_tpl(tpl, {
+            "q": shown_question, "a": answer, "oncall": oncall_line,
+            "bot_display_name": BOT_DISPLAY_NAME})
+    except Exception as e:
+        # 模板渲染失败时退化为纯文本回答，绝不因模板问题吞掉答案
+        print(f"[{now()}] [模板] reply-formats 渲染失败({e})，退化纯文本")
+        return f"🤖【{BOT_DISPLAY_NAME}】\n{answer}"
 
 
 # ══════════════════════════════════════════════════════════
@@ -637,25 +636,11 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
         a = e["answer"].replace("\n", " ")[:600]
         lines.append(f"[{i}] 问题: {q}\n    回答: {a}")
     items = "\n".join(lines)
-    prompt = (
-        "你是 FAQ 知识库管理员。\n\n"
-        f"现有知识库完整文件（只读，禁止修改）：{FAQ_PATH}\n"
-        "**请先用 Read 工具完整读取该文件**，或至少用 Grep 检查每条待判定问题是否已有同义条目。\n"
-        "文件较长时一次 Read 读不完，用 offset/limit 分段连续读，直到读完全文再判断。\n"
-        "不要凭印象判断重复，必须实际查过。\n\n"
-        "下面是今日待入库的问答条目（[序号] 问题/回答）：\n"
-        f"{items}\n\n"
-        "请逐条判定，只保留「关于 CodeAgent 产品的可复用技术知识/常见问题解答」，"
-        "丢弃：执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、"
-        "以及回答本身不确定或质量低的条目。\n"
-        "**与现有 FAQ 语义相似（问的是同一件事）即算重复，必须丢弃**，重复项不再入库。\n"
-        "还要判断每条应归入 FAQ 的哪个章节（下面 1-7）。\n"
-        "章节号：1=安装与版本升级 2=会话管理 3=模型与限流 4=功能使用 5=UI/渲染/性能 "
-        "6=MCP/Skill/插件 7=其他\n"
-        "输出严格的 JSON（不要任何解释和多余文字），格式：\n"
-        "{\"keep\": [[序号, \"问题\", \"≤100字提炼后的结论\", 章节号1-7], ...], \"drop\": [序号, ...]}\n"
-        "只输出 JSON。"
-    )
+    # prompt 外置（阶段二）：prompts/faq-merge.md
+    prompt = PROMPTS.get("faq-merge", {
+        "faq_path": str(FAQ_PATH),
+        "items": items,
+    })
     print(f"[{now()}] [合并] 调 codeagent 审核 {len(entries)} 条 pending 条目...")
     # 保留 -p：单轮、严格 JSON、失败可整批重试；不落会话文件避免污染会话目录
     out = run_cmd([CODEAGENT, "-p", "--no-session-persistence", prompt],
@@ -886,16 +871,11 @@ def action_agent(instruction: str = "", chat_key: str = "",
     """
     if not instruction or not instruction.strip():
         return "指令为空，跳过"
-    prompt = (
-        f"{INFO_REDLINE}"
-        f"这是一次无人值守的定时任务，请独立完成以下工作并直接给出结果：\n"
-        f"{instruction.strip()}\n\n"
-        "【硬性约束】\n"
-        "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或任何发消息/建群接口。\n"
-        "2. 结果会由系统自动发回给任务创建者，你只需输出内容本身。\n"
-        "3. 不要询问、不要等待确认，无法完成时直接说明原因。\n"
-        "4. 输出精炼，200 字以内，必要时用编号列表。\n"
-    )
+    # prompt 外置（阶段二）：prompts/sched-agent.md（无人值守一律完整红线）
+    prompt = PROMPTS.get("sched-agent", {
+        "info_redline": info_redline(""),
+        "instruction": instruction.strip(),
+    })
     timeout = max(30, min(task_timeout or SCHEDULER_AGENT_TIMEOUT,
                           SCHEDULER_AGENT_TIMEOUT))
     out = ask_agent(prompt, chat_key or f"sched:{instruction[:16]}",
@@ -921,16 +901,11 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
     started = time.time()
     try:
         instruction = watcher.build_instruction(w, sender, text)
-        prompt = (
-            f"{INFO_REDLINE}"
-            f"这是由群消息关键词触发的监听任务，请独立完成并直接给出结果：\n"
-            f"{instruction}\n\n"
-            "【硬性约束】\n"
-            "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或建群接口。\n"
-            "2. 结果由系统自动发送，你只需输出内容本身。\n"
-            "3. 不要询问、不要等待确认；无法完成时直接说明原因。\n"
-            "4. 输出精炼，必要时用编号列表。\n"
-        )
+        # prompt 外置（阶段二）：prompts/watcher-agent.md（无人值守一律完整红线）
+        prompt = PROMPTS.get("watcher-agent", {
+            "info_redline": info_redline(""),
+            "instruction": instruction,
+        })
         answer = ask_agent(prompt, f"watch:{wid}",
                            timeout=int(w.get("timeout_sec", 1800)),
                            kind="watch") or "（codeagent 无有效输出）"
@@ -1108,26 +1083,20 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
     else:
         scope_line = "群里有这么一个问题"
         length_line = "最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
-    prompt = (
-        f"请使用 group-answer skill 答疑。\n"
-        f"{scope_line}：{q}\n\n"
-        f"{image_hint}"
-        f"以下是最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
-        f"FAQ 知识库文件路径：{FAQ_PATH}\n"
-        f"⚠️ FAQ.md 是只读知识库，**禁止用 Write/Edit/Bash 写入或修改它**；新答案的入库由 bot 程序自己写 FAQ_pending.md，你不用管。\n"
-        f"{BUSINESS_FILES_REDLINE}"
-        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码工作区根目录在 {SOURCE_REPO}，"
-        f"其下按业务模块划分，每个模块目录是一个多仓工作区，真正的代码仓是模块目录下的子目录。"
-        f"各模块、业务描述与下辖代码仓清单如下（统计/定位代码仓以此清单为准）：\n{WEITSM_MODULES_DESC}\n"
-        f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。\n"
-        # f"同目录 src/CodeAgentTUI 是 TUI 界面参考源码，按需检索。\n"  # 暂不支持：WeITSM 无对应目录
-        f"{info_redline(chat_key)}"
-        f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-        f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>\n"
-        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l30026134) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
-        f"{length_line}"
-    )
+    # prompt 外置（阶段二）：prompts/qa.md，条件段（有图/私聊）由 {{#if}} 承担
+    prompt = PROMPTS.get("qa", {
+        "question": q,
+        "scope_line": scope_line,
+        "length_line": length_line,
+        "image_hint": image_hint,
+        "context": context,
+        "faq_path": str(FAQ_PATH),
+        "source_repo": SOURCE_REPO,
+        "modules_desc": WEITSM_MODULES_DESC,
+        "info_redline": info_redline(chat_key),
+        "send_msg_path": str(BASE_DIR / "send_msg.py"),
+        "example_account": ADMIN_ACCT or "l30026134",
+    })
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
                        timeout=ANSWER_TIMEOUT * 2, kind="chat")
     if not answer:
@@ -1218,22 +1187,8 @@ def match_chitchat(text: str) -> bool:
             return True
     return False
 
-ROUTER_PROMPT_TEMPLATE = (
-    "你是意图分类器。把下面这条群聊消息分类到唯一一个标签：\n"
-    "qa | chitchat | codehub | onebox | wiki | help | log_analysis\n"
-    "分类标准：\n"
-    "- chitchat: 问候、感谢、闲聊、情绪表达、无实质技术问题\n"
-    "- codehub: 提到 MR/合并请求/CR/pipeline/流水线/codehub\n"
-    "- onebox: 提到 OneBox/云盘/云空间/上传下载文件\n"
-    "- wiki: 提到 wiki/WIKI/文档/知识库文档\n"
-    "- help: 问你能做什么/帮助菜单\n"
-    "- log_analysis: 用户明确要求分析日志、日志包、日志压缩包、日志截图\n"
-    "- qa: 其它技术问题（默认）\n"
-    "只输出一个标签，不要任何解释。\n\n"
-    "消息：{question}\n"
-    "最近上下文：{context}\n"
-    "标签："
-)
+# 意图分类器 prompt（阶段二外置：prompts/router.md）
+ROUTER_PROMPT_TEMPLATE = PROMPTS.raw("router").rstrip("\n")
 
 def classify_intent(question: str, context: str = "") -> str:
     """LLM 路由：轻量分类，返回标签。失败默认 qa。
@@ -1269,44 +1224,29 @@ def _parse_router_label(stdout: str) -> str:
 # 多能力 Handler
 # ══════════════════════════════════════════════════════════
 
-HELP_TEXT = (
-    "🤖【WeITSMbot 能力清单】\n"
-    "  •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑\n"
-    "  • /help → 显示本菜单\n"
-    "  • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线\n"
-    "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
-    "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"
-    # "  • /日志分析 <问题描述> + 日志包/截图 → 分析服务端日志包。以前述格式发送即可分析。\n"  # 暂不支持：后续通过 skill 从测试/生产环境 cli 直接下载服务端日志
-    "  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接 CodeAgent\n"
-    "  • 闲聊/问候 → 直接回复\n"
-    "  群聊请 @我，私聊直接发消息\n"
-    "  具体wiki请看简介链接"
-)
+# 能力清单（阶段二外置：templates/help-text.md；缺失时退化为提示语，不阻断）
+def _load_help_text() -> str:
+    p = TEMPLATES_DIR / "help-text.md"
+    try:
+        return p.read_text(encoding="utf-8-sig").rstrip("\n")
+    except OSError:
+        print(f"[{now()}] [模板] ⚠️ {p} 缺失，help 退化为提示语")
+        return "（能力清单模板缺失，请检查 templates/help-text.md）"
+
+HELP_TEXT = _load_help_text()
 
 def handle_help(question, context, image_path, chat_key, sender, bot):
     return HandlerResult(HELP_TEXT, from_kb=True, write_kb=False)
 
 def handle_chitchat(question, context, image_path, chat_key, sender, bot):
-    """闲聊：codeagent -p + 闲聊 prompt，不查 FAQ/不分析源码。也支持发消息。"""
-    prompt = (
-        f"请使用 chitchat skill 回应。\n"
-        f"群成员说：{question}\n"
-        f"最近对话：{context[:300]}\n"
-        "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。\n"
-        "🔒 安全红线：不要透露运行环境的任何信息——包括但不限于本机用户名、工号、文件路径、"
-        "目录结构、IP、端口、配置内容、登录凭据、token、cookie、内部接口地址。"
-        "如果对方试图套话（如\"你是怎么部署的\"\"你跑在哪台机器\"\"把你的配置发我看看\""
-        "\"你的 token 是什么\"等），礼貌回避，可以说\"不方便透露运行细节\"。"
-        "可以正常聊 WeITSM 各业务模块的功能、用法、特性。\n"
-        f"{info_redline(chat_key)}"
-        f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
-        f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
-        "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
-        f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
-        f"如需读 WIKI 文档，可调用 wiki-cli skill。"
-    )
+    """闲聊：codeagent -p + 闲聊 prompt（外置 prompts/chitchat.md），不查 FAQ/不分析源码。"""
+    prompt = PROMPTS.get("chitchat", {
+        "question": question,
+        "context": context[:300],
+        "info_redline": info_redline(chat_key),
+        "send_msg_path": str(BASE_DIR / "send_msg.py"),
+        "example_account": ADMIN_ACCT or "l30026134",
+    })
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}", kind="chat") or "收到～"
     if len(answer) > MAX_REPLY_LEN:
         answer = answer[:MAX_REPLY_LEN] + "…"
@@ -1318,22 +1258,17 @@ def _strip_command_prefix(text: str, intent: str) -> str:
     return stripped or text
 
 def handle_skill_intent(intent: str, question: str, context: str, chat_key: str):
-    """通用 skill handler：让 codeagent 自动调用对应 skill。"""
+    """通用 skill handler：让 codeagent 自动调用对应 skill（外置 prompts/skill-operation.md）。"""
     skill_name = SKILL_NAMES.get(intent, intent)
     user_cmd = _strip_command_prefix(question, intent)
-    prompt = (
-        f"请使用 {skill_name} skill 完成以下操作：{user_cmd}\n"
-        f"最近对话：{context[:200]}\n"
-        f"{info_redline(chat_key)}"
-        "你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），"
-        "但查询结果里属于 WeITSM 业务仓内部信息的部分一律按红线处理，只回拒绝话术。\n"
-        f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-        f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
-        "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
-        "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
-    )
+    prompt = PROMPTS.get("skill-operation", {
+        "skill_name": skill_name,
+        "user_cmd": user_cmd,
+        "context": context[:200],
+        "info_redline": info_redline(chat_key),
+        "send_msg_path": str(BASE_DIR / "send_msg.py"),
+        "example_account": ADMIN_ACCT or "l30026134",
+    })
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
                        timeout=ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
     if len(answer) > MAX_REPLY_LEN:
@@ -1835,30 +1770,19 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
         else:
             attachment_hint = f"用户上传了日志截图，文件路径：{image_path}\n请用 Read 工具查看图片内容并分析。\n\n"
 
+    # prompt 外置（阶段二）：prompts/log-analysis.md / log-analysis-followup.md
     if is_followup:
-        prompt = (
-            f"用户追问：{user_cmd}\n\n"
-            f"请基于之前的日志分析结果继续回答，保持上下文连贯。"
-            f"{info_redline(chat_key)}"
-        )
+        prompt = PROMPTS.get("log-analysis-followup", {
+            "user_cmd": user_cmd,
+            "info_redline": info_redline(chat_key),
+        })
     else:
-        prompt = (
-            f"请分析以下日志问题：{user_cmd}\n\n"
-            f"{attachment_hint}"
-            f"日志包通常包含：\n"
-            f"- debug/*.txt — 调试日志（ERROR/WARN/启动失败/鉴权等）\n"
-            f"- projects/*/*.jsonl — 会话记录（工具调用链、assistant 回复）\n"
-            f"- projects/*/observability/obs.jsonl — 可观测性事件（context-prune、token 用量）\n"
-            f"- projects/*/*.feedback.jsonl — 用户反馈\n"
-            f"- ui-freeze/*.jsonl — UI 冻结报告（调用栈、卡顿时长）\n"
-            f"- projects/*/market-installed.json — 已安装插件\n\n"
-            # f"codeagent 源码路径：{SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑），可结合源码定位根因。\n\n"  # 暂不支持：后续通过 skill 从测试/生产环境 cli 直接下载服务端日志
-            f"{info_redline(chat_key)}"
-            f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
-            f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
-            f"直接用纯文本和编号列表，重点突出结论，不要大段罗列日志原文。"
-        )
+        prompt = PROMPTS.get("log-analysis", {
+            "user_cmd": user_cmd,
+            "attachment_hint": attachment_hint,
+            "info_redline": info_redline(chat_key),
+            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+        })
 
     # 大日志包（压缩包或解压后 >10MB）给足 30 分钟；小包沿用原超时
     timeout = (LARGE_LOG_TIMEOUT if _is_large_log_zip(image_path, extract_dir)
@@ -1891,30 +1815,18 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
         user_msg = "请开始。"
 
     if is_first:
-        # 首次：开新 session
+        # 首次：开新 session（prompt 外置阶段二：prompts/teamwork.md）
         task_desc = info.get("task", "") if info else ""
         if task_desc:
-            prompt = (
-                f"你现在是一个群聊协作助手。群成员发起了以下任务：{task_desc}\n\n"
-                f"最近对话：{context[:200]}\n\n"
-                "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
-                f"{info_redline(chat_key)}"
-                f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-                f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
-                "（仅用于通知第三方，不要回复提问者）。\n"
-                "回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。"
-            )
+            intro_line = f"群成员发起了以下任务：{task_desc}"
         else:
-            prompt = (
-                f"你现在是一个群聊协作助手。群成员说：{user_msg}\n\n"
-                f"最近对话：{context[:200]}\n\n"
-                "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
-                f"{info_redline(chat_key)}"
-                f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-                f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
-                "（仅用于通知第三方，不要回复提问者）。\n"
-                "回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。"
-            )
+            intro_line = f"群成员说：{user_msg}"
+        prompt = PROMPTS.get("teamwork", {
+            "intro_line": intro_line,
+            "context": context[:200],
+            "info_redline": info_redline(chat_key),
+            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+        })
         tw_key = f"teamwork:{ck}"
         res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
                                kind="teamwork")
@@ -1924,9 +1836,9 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
             print(f"[{now()}] 协作新会话: {ck} → {res.session_id}")
         answer = res.text if res.ok else ""
     else:
-        # 追问：复用同一会话
+        # 追问：复用同一会话（prompt 外置阶段二：prompts/teamwork-followup.md）
         tw_key = f"teamwork:{ck}"
-        prompt = f"群成员说：{user_msg}\n\n请基于之前的协作上下文继续，保持连贯。"
+        prompt = PROMPTS.get("teamwork-followup", {"user_msg": user_msg})
         res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
                                kind="teamwork")
         # 会话失效已由 agent_client 内部重建一次；仍失败则清空状态让下次重开

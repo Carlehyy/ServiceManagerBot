@@ -299,49 +299,40 @@ def format_watcher_detail(wid: str, owner: str = "") -> str:
 
 
 # ── 自然语言 → 监听规则（复用 schedule_user 的 codeagent 解析思路） ──
+# prompt 外置（阶段二）：prompts/watcher-parse.md；修改场景规则在同一文件内
+# 由 {{base_rules}} 注入（修改场景时非空）。文件缺失时回退内置副本。
 
-_PARSE_PROMPT = """你是消息监听规则解析器。把用户的话转成监听规则，只输出 JSON。
+_PARSE_PROMPT = None  # 延迟加载（避免模块级 import earobot 循环依赖）
+_BASE_RULES = None
 
-用户原话：{text}
-已知群 ID：{group_id}
-当前时间：{now}
-{base_block}
 
-输出格式（严格 JSON，不要解释）：
-{{
-  "ok": true,
-  "label": "不超过 20 字的规则标题",
-  "from": ["工号1", "工号2"],
-  "keywords": ["全部都要包含的词"],
-  "keywords_any": [],
-  "regex": "",
-  "instruction": "命中后要 codeagent 执行的可独立完成的指令",
-  "confidence": 0.0 到 1.0,
-  "ambiguity": ""
-}}
+def _load_parse_prompt() -> str:
+    global _PARSE_PROMPT
+    if _PARSE_PROMPT is None:
+        try:
+            from eabot.prompts import PromptStore
+            from pathlib import Path as _P
+            _PARSE_PROMPT = PromptStore(_P(__file__).parent).raw("watcher-parse")
+        except Exception:
+            _PARSE_PROMPT = (
+                "你是消息监听规则解析器。把用户的话转成监听规则，只输出 JSON。\n\n"
+                "用户原话：{text}\n已知群 ID：{group_id}\n当前时间：{now}\n{base_block}\n"
+                "只输出 JSON。")
+    return _PARSE_PROMPT
 
-判定规则：
-- 用户指定了发送人时，只接受 WeLink 工号（如 l00619703）放进 from；
-  若用户只给了姓名，ok 设为 false，ambiguity 说明需要该人的工号
-- 优先用 keywords（全部命中）表达精确条件；条件宽泛时用 keywords_any
-- **keywords 必须逐个能在用户原话中字面找到**，不要补全成用户没说过的词
-  （例：用户说「EA.30已发布」→ 可取 "EA"、"已发布"、"EA.30"；
-   但 "EA.XX" 这类模板占位符不能取，实际消息里没有 XX）
-- regex 仅在用户明确要求正则时使用
-- instruction 要写清：拿到什么、做什么、产出什么、写到哪
-- 不要写「发送」相关动作，结果由系统发送
-{base_rules}
-只输出 JSON。"""
 
-# 修改场景追加的规则：只改用户提到的部分，其余沿用原规则
-_BASE_RULES = """
-修改场景（重要）：
-- 用户这句话是在修改一条已有的待确认监听规则，原规则见上方「原规则」
-- **只改用户这次明确提到的部分**：只改触发条件就沿用原 instruction，
-  只改动作就沿用原 from/keywords
-- 用户这次没提到 from，就沿用原 from
-- 原规则的 instruction 非空时，不要因为"没重复描述触发条件"而降低 confidence
-"""
+def _load_base_rules() -> str:
+    global _BASE_RULES
+    if _BASE_RULES is None:
+        try:
+            from eabot.prompts import PromptStore
+            from pathlib import Path as _P
+            store = PromptStore(_P(__file__).parent)
+            # 修改场景规则：watcher-parse.md 末段 {{base_rules}} 的注入文本
+            _BASE_RULES = store.shared("watcher-base-rules")
+        except Exception:
+            _BASE_RULES = ""
+    return _BASE_RULES
 
 
 def _base_block(plan: dict | None) -> str:
@@ -363,11 +354,11 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
     base 非空表示"修改"场景：本次没提到的字段沿用 base。
     """
     import earobot
-    prompt = _PARSE_PROMPT.format(
+    prompt = _load_parse_prompt().format(
         text=text.strip(), group_id=group_id or "（私聊）",
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         base_block=_base_block(base),
-        base_rules=_BASE_RULES if base else "")
+        base_rules=_load_base_rules() if base else "")
     try:
         # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
         out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],

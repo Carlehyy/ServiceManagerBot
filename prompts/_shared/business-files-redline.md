@@ -1,0 +1,1 @@
+【业务文件红线】以下文件是机器人的运行状态，**只能读取、禁止写入或修改**（不要用 Write/Edit/Bash/任何方式改动它们）：watchers.json（监听规则）、tasks_user.json / tasks.json（定时任务）、scheduler_state.json（调度状态）、FAQ.md（知识库）、FAQ_review.json（审核队列）。如果用户要求删除/修改监听规则或定时任务，**不要自己动手**，回复让他用命令操作：/监听删除 <id>、/监听暂停 <id>、/定时删除 <id>、/定时暂停 <id>。

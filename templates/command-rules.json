@@ -1,0 +1,11 @@
+[
+  {"pattern": "^/help\\b", "intent": "help"},
+  {"pattern": "^/teamwork\\b|^/协作\\b", "intent": "teamwork"},
+  {"pattern": "^/codehub\\b", "intent": "codehub"},
+  {"pattern": "^/onebox\\b", "intent": "onebox"},
+  {"pattern": "^/wiki\\b", "intent": "wiki"},
+  {"pattern": "^/日志分析\\b|^/log\\b", "intent": "log_analysis"},
+  {"pattern": "^/autofix\\b|^/自动修复\\b", "intent": "autofix"},
+  {"pattern": "^/定时", "intent": "schedule"},
+  {"pattern": "^/监听", "intent": "watch"}
+]

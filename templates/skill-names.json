@@ -1,0 +1,11 @@
+{
+  "_meta": {
+    "说明": "intent → skill 名映射；不在表内的 intent 直接用 intent 名作 skill 名"
+  },
+  "codehub": "codehub-skill",
+  "onebox": "onebox-cli",
+  "wiki": "wiki-cli",
+  "qa": "group-answer",
+  "chitchat": "chitchat",
+  "log_analysis": "log-analysis"
+}

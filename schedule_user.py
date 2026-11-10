@@ -101,42 +101,38 @@ def next_run_of(cron: str, base: datetime | None = None) -> str:
 
 
 # ── 自然语言 → cron/指令（做法 A：交给 codeagent） ─────────
+# prompt 外置（阶段二）：prompts/schedule-parse.md；修改场景规则在
+# _shared/schedule-base-rules.md。文件缺失时回退内置副本。
 
-_PARSE_PROMPT = """你是定时任务解析器。把用户的话转成定时任务配置，只输出 JSON。
+_PARSE_PROMPT = None
+_BASE_RULES = None
 
-当前时间：{now}
-用户原话：{text}
-{base_block}
-输出格式（严格 JSON，不要任何解释）：
-{{
-  "ok": true,
-  "label": "不超过 20 字的任务标题",
-  "cron": "标准 5 段 cron：分 时 日 月 周",
-  "instruction": "可独立执行的完整指令，要写清做什么、看什么、输出成什么样",
-  "confidence": 0.0 到 1.0,
-  "ambiguity": "若时间或任务描述不明确，在这里说明；否则空字符串"
-}}
 
-判定规则：
-- 时间必须能从原话明确推出，否则 ok 设为 false 并在 ambiguity 说明缺什么
-- 支持：每天/每周X/每月X号/工作日/每N小时/N分钟后 等表达
-- 「每天早上9点」→ cron "0 9 * * *"；「工作日 9 点」→ "0 9 * * 1-5"
-- 「每 2 小时」→ "0 */2 * * *"
-- instruction 必须是第三人称指令，不要用「我」，要描述清楚要查询/生成什么
-- 用户没说要发给谁，instruction 里不要出现发送动作
-{base_rules}
-只输出 JSON。"""
+def _load_parse_prompt() -> str:
+    global _PARSE_PROMPT
+    if _PARSE_PROMPT is None:
+        try:
+            from eabot.prompts import PromptStore
+            from pathlib import Path as _P
+            _PARSE_PROMPT = PromptStore(_P(__file__).parent).raw("schedule-parse")
+        except Exception:
+            _PARSE_PROMPT = (
+                "你是定时任务解析器。把用户的话转成定时任务配置，只输出 JSON。\n\n"
+                "当前时间：{now}\n用户原话：{text}\n{base_block}\n"
+                "只输出 JSON。")
+    return _PARSE_PROMPT
 
-# 修改场景追加的规则：只改用户提到的部分，其余沿用原配置
-_BASE_RULES = """
-修改场景（重要）：
-- 用户这句话是在修改一个已有的待确认任务，原配置见上方「原任务」
-- **只改用户这次明确提到的部分**，没提到的字段原样沿用原任务
-- 只提到任务内容、没提时间 → cron 用原任务的 cron
-- 只提到时间、没提任务内容 → instruction 用原任务的 instruction
-- label 随内容变化可重新生成，但不要偏离原意
-- 原任务的 instruction 非空时，confidence 按对本次改动的理解程度给分，不要因为"时间没说"而给低分
-"""
+
+def _load_base_rules() -> str:
+    global _BASE_RULES
+    if _BASE_RULES is None:
+        try:
+            from eabot.prompts import PromptStore
+            from pathlib import Path as _P
+            _BASE_RULES = PromptStore(_P(__file__).parent).shared("schedule-base-rules")
+        except Exception:
+            _BASE_RULES = ""
+    return _BASE_RULES
 
 
 def _base_block(plan: dict | None) -> str:
@@ -156,11 +152,11 @@ def parse_schedule(text: str, base: dict | None = None) -> dict:
     由调用方决定是否把 base 放回待确认，本函数不改状态。
     """
     import earobot
-    prompt = _PARSE_PROMPT.format(
+    prompt = _load_parse_prompt().format(
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         text=text.strip(),
         base_block=_base_block(base),
-        base_rules=_BASE_RULES if base else "")
+        base_rules=_load_base_rules() if base else "")
     try:
         # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
         out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],
