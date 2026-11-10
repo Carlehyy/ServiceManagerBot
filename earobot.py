@@ -521,8 +521,49 @@ class StateSessionStore:
             ts = meta.get("updated_at") or meta.get("created_at") or 0
             return time.time() - ts if ts else float("inf")
 
+    # ── MR ② 话题槽游标（设计 3.3 session_topics 表） ──────────────
+    def get_topics(self) -> dict:
+        with STATE_LOCK:
+            return dict(STATE.get("session_topics") or {})
+
+    def set_topic(self, slot_id: str, n: int) -> None:
+        with STATE_LOCK:
+            STATE.setdefault("session_topics", {})[slot_id] = int(n)
+            save_state(STATE)
+
+    def all_session_meta(self) -> dict:
+        """全部会话元数据快照（SessionRouter.list_sessions 用）。"""
+        with STATE_LOCK:
+            return {k: dict(v) for k, v in
+                    (STATE.get("session_meta") or {}).items()}
+
 
 SESSION_STORE = StateSessionStore()
+
+# ══════════════════════════════════════════════════════════
+# MR ② 多群 memory：会话命名空间路由（设计 3.1/3.3/3.4）
+#   key = {scene}|{scope}|{tier}|{topic}；tier 固化红线分层；
+#   记忆生命周期：群号绑定、永不自动清理、回归无损续用（设计 3.6.1）
+# ══════════════════════════════════════════════════════════
+
+from eabot.session import (  # noqa: E402
+    Scene, SessionRouter, migrate_legacy_sessions)
+
+ROUTER = SessionRouter(SESSION_STORE,
+                       topic_max=int(_live("session_topic_max", 5) or 5))
+
+# 旧 key 一次性迁移（幂等；session_migration_enabled 可关）：
+# 改键名保 uuid——agent_client 的 sdk:/print: 前缀续用链保证服务端会话无损
+_migrated = migrate_legacy_sessions(
+    STATE,
+    internal_group_ids=_internal_group_ids(),
+    audit_path=BASE_DIR / "logs" / "session-audit.jsonl",
+    enabled=bool(_live("session_migration_enabled", True)))
+if _migrated:
+    save_state(STATE)
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [会话] "
+          f"旧 key 迁移完成：{_migrated} 条（uuid 无损续用）")
+
 # 由 main() 在启动时构建（SDK 常驻 serve 或 -p），全仓唯一 agent 出口
 AGENT = None
 
