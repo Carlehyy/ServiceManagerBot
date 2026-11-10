@@ -302,7 +302,7 @@ class Forwarder:
         # 防自激
         if SELF_SENDER and sender == SELF_SENDER:
             return
-        if text.startswith("🤖【EA_bot】") or text.startswith("【EA_bot】"):
+        if text.startswith("🤖【WeITSMbot") or text.startswith("【WeITSMbot"):
             return
 
         # 群消息需要 @，私聊不需要

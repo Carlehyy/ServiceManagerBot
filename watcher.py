@@ -18,8 +18,8 @@
   "action": "agent",                  // agent = 交给 codeagent；或预注册函数名
   "instruction": "…",                 // action=agent 时必填
   "timeout_sec": 1800,
-  "notify": {"type": "group", "id": "1004912721650671813"},
-  "created_by": "c00949692",
+  "notify": {"type": "group", "id": "490481024"},
+  "created_by": "l30026134",
   "created_at": "2026-11-02 10:00:00",
   "label": "EA 版本发布监听"
 }
@@ -262,9 +262,9 @@ def build_instruction(watcher: dict, sender: str, text: str) -> str:
 def format_watcher_list(owner: str = "") -> str:
     items = list_watchers(owner)
     if not items:
-        return ("🤖【EA_bot·监听】你还没有配置监听规则。\n"
-                "用法：/监听 当李钒生说「EA.XX已发布」时，拉取 3.X_EA_PATCH 并记录 changelog")
-    lines = [f"🤖【EA_bot·监听】共 {len(items)} 条："]
+        return ("🤖【WeITSMbot·监听】你还没有配置监听规则。\n"
+                "用法：/监听 当有人问「变更管理怎么提单」时，记录到 FAQ_pending")
+    lines = [f"🤖【WeITSMbot·监听】共 {len(items)} 条："]
     for w in items:
         state = "启用" if w.get("enabled", True) else "已暂停"
         cond = (w.get("regex") or
@@ -281,7 +281,7 @@ def format_watcher_detail(wid: str, owner: str = "") -> str:
     if not w:
         return f"未找到监听规则 `{wid}`（或不属于你）"
     lines = [
-        f"🤖【EA_bot·监听】{w.get('label') or wid}",
+        f"🤖【WeITSMbot·监听】{w.get('label') or wid}",
         f"状态：{'启用' if w.get('enabled', True) else '已暂停'}",
         f"群：{w.get('group_id') or '（全部群）'}",
         f"发送人：{', '.join(w.get('from') or []) or '（任何人）'}",
@@ -448,7 +448,7 @@ def format_preview(plan: dict, group_id: str) -> str:
     else:
         cond = "或包含 " + " / ".join(f"「{k}」" for k in plan.get("keywords_any") or [])
     return (
-        "🤖【EA_bot·监听】请确认下面的规则：\n\n"
+        "🤖【WeITSMbot·监听】请确认下面的规则：\n\n"
         f"📌 标题：{plan['label']}\n"
         f"👀 监听群：{group_id or '（未指定）'}\n"
         f"👤 发送人：{froms}\n"

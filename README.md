@@ -1,15 +1,12 @@
-# EA_bot — WeLink 群聊自动答疑机器人
+# WeITSMbot — WeLink 群聊自动答疑机器人
 
 基于 **WeLinkBot.exe + WebSocket** 的单进程群聊机器人。监听群聊/私聊消息，通过**意图路由**分发到不同 Handler（答疑、闲聊、CodeHub、OneBox、WIKI、日志分析、自动修复、定时任务、消息监听），各 Handler 调用 codeagent + 对应 Skill 完成任务，结果通过 WS 或 HTTP 回调发回 WeLink。
-
-**两种传输模式可切换**（`config.json` 的 `transport`）：`local` = WeLinkBot.exe 本地桥（默认）；`gateway` = 用数字分身 appid/secret 直连 WeLink 云端网关，无需桌面端登录。业务层（路由/Handler/调度器）两种模式完全共用。
 
 ## 架构
 
 ```
-transport=local（默认）:  WeLinkBot.exe (后台, WS :4080) ⇄ WebSocket ⇄ earobot.py
-transport=gateway:        云端网关 appstore-gateway/ws/agent ⇄ WebSocket ⇄ earobot.py
-                                       ↑ 归一化后走同一条 handle_message
+WeLinkBot.exe (后台, WS :4080)
+      ↑↓ WebSocket 双向通信
 earobot.py (单进程 asyncio)
    ├─ 收消息：WS 推送 weLinkMessage → parse_ws_message → @检测/引用卡片解析
    ├─ 监听检查：命中 watchers.json 的规则 → 后台线程跑 codeagent → 回群
@@ -29,49 +26,18 @@ earobot.py (单进程 asyncio)
    ├─ 调度器（scheduler.py）：cron 驱动，读 tasks.json + tasks_user.json，30s 一次 tick，
    │   支持漏跑补跑/超时/重试/防重叠/热重载
    ├─ codeagent 调用：信号量串行化，按聊天单位隔离 session
-   └─ 发消息：local 走 WS im_send_text_message_to_single / gateway 走 tool_event 帧
-      （超长自动分片）/ HTTP 回调 :4081/send
-```
-
-## 两种接入模式对比
-
-`local` 与 `gateway` 是**同一条业务流水线的两种进出口**：意图路由、各 Handler、调度器、监听规则、FAQ 全部共用，区别只在「消息从哪进来、回复从哪出去」。
-
-| 维度 | `local` — 公共账号 | `gateway` — 助手（数字分身） |
-|------|------------------|---------------------------|
-| WeLink 侧身份 | 一个公共账号（`self_sender`） | 数字分身助手 |
-| 部署要求 | 需一台常开 PC，跑 `WeLinkBot.exe` 并扫码登录 | 可本机部署，无桌面端、无扫码登录 |
-| 掉登录影响 | 掉登录/exe 崩 = 彻底收不到消息 | 进程重启即恢复 |
-| 消息渲染 | **不渲染 Markdown**，表格/代码块/加粗都是原样符号 | **卡片形式渲染**，支持 Markdown |
-| 主动发消息 | **可以给任何人/群发**，不要求对方先跟 bot 会话 | **不能主动发**（群和私聊都不行），必须先有人给 bot 发消息建立会话；没有会话时发送返回失败 |
-| **收**图片/文件（用户发给 bot） | 支持（`im_download_file` 复用桌面端登录态） | **支持**，走云盘直链 + 提取码签名下载 |
-| **发**图片/文件（bot 发给用户） | 支持 | **不支持**，出站只有文本帧 |
-| 「收到」表情回执 | bot 主动调 `im_add_emoji_reply` | **网关自动回执**，bot 无需发帧 |
-| 引用回复 / @人 | 原生支持 | 支持，但引用/@人 需整段切 cloud 协议帧 |
-| 多实例 | 受 4080 端口限制 | **同 appid 单连接**，新连接踢掉旧的 |
-
-选型建议：
-
-- 需要**主动推送**（定时汇报、告警）、需要把图片/文件**发出去**、需要给未交互过的同事发消息 → 选 `local`。
-  （收图片/文件与表情回执不在这个取舍范围内：两种形式都支持。）
-- 需要**无人值守**、希望回复有排版（表格/代码块）、没有常开 PC → 选 `gateway`，但要把「必须由人先来提问」的交互习惯写进使用说明。
-
-```
-transport=local（默认）:  WeLinkBot.exe (后台, WS :4080) ⇄ WebSocket ⇄ earobot.py
-transport=gateway:        云端网关 appstore-gateway/ws/agent ⇄ WebSocket ⇄ earobot.py
-                                       ↑ 归一化后走同一条 handle_message
+   └─ 发消息：WS im_send_text_message_to_single（超长自动分片）/ HTTP 回调 :4081/send
 ```
 
 ## 目录结构
 
 ```
-cacEARobot/
+EAbot-feature-intent-routing/
 ├── earobot.py                  # 主程序（WS 收消息 + 意图路由 + 各 Handler）
 ├── scheduler.py                # 统一调度器（cron 驱动、热重载、补跑）
 ├── schedule_user.py            # 定时任务的解析/落盘/格式化
 ├── watcher.py                  # 群消息监听规则的解析/匹配/落盘
 ├── sender.py                   # 发送通道抽象（BotSender / GatewaySender）
-├── welink_gateway.py           # 云端网关传输层（transport=gateway 时启用）
 ├── send_msg.py                 # 给同事/群发消息的封装脚本（供 codeagent 调用）
 ├── verify_scheduler.py         # 调度器自检脚本（22 项断言）
 ├── config.json                 # 机器人配置
@@ -114,7 +80,7 @@ cacEARobot/
 
 ## 快速启动
 
-### 1. 启动 WeLinkBot.exe（仅 local 模式）
+### 1. 启动 WeLinkBot.exe
 
 双击运行，用机器人 WeLink 账号扫码登录。确认端口已监听：
 
@@ -126,31 +92,24 @@ Get-NetTCPConnection -LocalPort 4080 -State Listen
 
 | 字段 | 说明 | 示例 |
 |------|------|------|
-| `transport` | 传输模式：`local`=本地桥，`gateway`=云端网关 | `local` |
-| `ws_url` | WeLinkBot WS 地址（local 模式） | `ws://127.0.0.1:4080` |
-| `ws_secret` | WS 认证密钥（local 模式，空=不校验） | `""` |
-| `gateway_url` | 云端网关地址（gateway 模式） | `ws://api.inner.welink.huawei.com/appstore-gateway/ws/agent` |
-| `gateway_channel` | 网关通道标识 | `codeagent` |
-| `gateway_appid` / `gateway_secret` | 数字分身凭证，**建议留空**，改用 `secrets.json` 或环境变量 `EA_GATEWAY_APPID` / `EA_GATEWAY_SECRET` | `""` |
-| `gateway_config` | 蒜鸟格式凭证文件（`welink_avatar/config.json`）路径，最后兜底 | `""` |
-| `gateway_quote_reply` | 网关模式是否引用原消息（低版本 im 客户端不展示） | `true` |
-| `gateway_at_list` | 网关模式群内是否 @ 提问人 | `true` |
+| `ws_url` | WeLinkBot WS 地址 | `ws://127.0.0.1:4080` |
+| `ws_secret` | WS 认证密钥（空=不校验） | `""` |
 | `group_id` | 默认群 ID（私聊兜底回复） | `1004912721650671813` |
-| `self_sender` | 机器人 WeLink 账号 | `p_codeagenteabot` |
-| `admin_acct` | 管理员账号（FAQ 审核报告、跨人操作权限） | `c00949692` |
+| `self_sender` | 机器人 WeLink 账号 | `p_WeITSMbot` |
+| `admin_acct` | 管理员账号（FAQ 审核报告、跨人操作权限） | `l30026134` |
 | `codeagent` | codeagent CLI 路径 | `C:\...\codeagentcli.exe` |
 | `codeagent_cwd` | codeagent 工作目录（session 绑定） | `C:\Program Files\CodeAgentCLI` |
 | `codeagent_ca_cert` | codeagent CA 证书路径 | `C:\...\cert.pem` |
-| `source_repo` | 答疑分析的源码仓库（不存在时自动回退到 `src/CodeAgentCLI`） | `C:\...\innerCC` |
+| `source_repo` | 答疑分析的源码仓库（不存在时自动回退到 `src/CodeAgentCLI`） | `D:\01_WeITSMCode` |
 | `enable_intent_router` | 启用意图路由 | `true` |
 | `router_timeout_sec` | LLM 路由分类超时 | `60` |
 | `callback_port` | HTTP 回调服务端口 | `4081` |
 | `answer_timeout_sec` | 答疑超时（日志分析大包自动放宽到 30 分钟） | `300` |
 | `max_reply_len` | 群聊回复最大字数 | `800` |
 | `context_window` | 上下文消息条数 | `8` |
-| `schedule_allowed` | 可用 `/定时` 的账号白名单 | `["c00949692"]` |
+| `schedule_allowed` | 可用 `/定时` 的账号白名单 | `["l30026134"]` |
 | `schedule_max_per_user` | 每人定时任务上限 | `10` |
-| `watcher_allowed` | 可用 `/监听` 的账号白名单 | `["c00949692"]` |
+| `watcher_allowed` | 可用 `/监听` 的账号白名单 | `["l30026134"]` |
 | `watcher_max_per_user` | 每人监听规则上限 | `10` |
 
 > 获取群 ID：先跑起来，在群里发条消息，看日志 `[WS 收到]` 里的 `data.groupId`。
@@ -177,8 +136,7 @@ python earobot.py
 预期日志：
 
 ```
-[...] ═══ EA_bot 单进程架构启动 ═══
-[...] 传输: local → ws://127.0.0.1:4080
+[...] ═══ WeITSMbot 单进程 WS 架构启动 ═══
 [...] sessions: N 个聊天会话
 [...] source_repo: C:\...\src\CodeAgentCLI
 [...] WS 端口已监听，WeLinkBot 已在运行，跳过启动
@@ -187,23 +145,11 @@ python earobot.py
 [...] [WS] 认证成功，开始监听消息
 ```
 
-切到 gateway 模式时，`WeLinkBot.exe` 不再拉起，日志变为：
-
-```
-[...] 传输: gateway → ws://api.inner.welink.huawei.com/appstore-gateway/ws/agent
-[...] [网关] appid=c0094... channel=codeagent
-[...] [网关] 已连接 ...，发送 register...
-[...] [网关] register_ok，开始监听
-```
-
-> 网关凭证读取优先级：环境变量 → `secrets.json` → `config.json` → `gateway_config`。`secrets.json` 已 gitignore，格式 `{"gateway_appid":"...","gateway_secret":"..."}`。
-> 同一 appid 只允许一条连接（register 带 `force:true`，新连接会踢掉旧的），所以 gateway 模式不能多开。
-
 > **端口占用**：`OSError: [Errno 10048]` 表示 4081 已被旧实例占用，先 `Get-NetTCPConnection -LocalPort 4081 -State Listen` 查到 PID 并 `Stop-Process`。
 
 ### 5. 测试
 
-- **群聊**：`@EA's bot 你的问题`（必须 @）
+- **群聊**：`@WeITSMbot 你的问题`（必须 @）
 - **私聊**：直接发消息（不需要 @）
 - **命令**：`/help` `/codehub <查询>` `/onebox <操作>` `/wiki <查询>` `/日志分析 <问题> + 日志包`
 - **定时**：`/定时 每天 9 点查待我检视的 MR`
@@ -213,12 +159,12 @@ python earobot.py
 
 | 场景 | 触发条件 |
 |------|----------|
-| 群聊 | 消息包含 `@EA's bot`（**必须**，无例外；gateway 模式由网关侧只投递被 @ 的消息，跳过本地判断） |
+| 群聊 | 消息包含 `@WeITSMbot`（**必须**，无例外） |
 | 私聊 | 不需要 @，直接触发 |
-| 防自激 | 跳过带 `🤖【EA_bot】` 前缀的消息 |
+| 防自激 | 跳过带 `🤖【WeITSMbot】` 前缀的消息 |
 | 去重 | 5 秒内相同 sender+text 只处理一次 |
 | 引用回复 | 解析 cardType:65 卡片，提取引用上下文 + 回复内容 |
-| 命令识别 | 自动剥掉引用前缀（`姓名 工号：` / `回复 【xxx】: ` / `@EA's bot `），支持多行夹带命令 |
+| 命令识别 | 自动剥掉引用前缀（`姓名 工号：` / `回复 【xxx】: ` / `@WeITSMbot `），支持多行夹带命令 |
 
 ## 意图路由
 
@@ -349,7 +295,7 @@ python send_msg.py <完整账号> <消息内容...>
 每天 9:00 发当日值班同学到值班群（独立于 bot 进程，bot 挂了也能发）：
 
 ```powershell
-schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\cacEARobot\duty_reminder.py\"" /SC DAILY /ST 09:00
+schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\EAbot-feature-intent-routing\duty_reminder.py\"" /SC DAILY /ST 09:00
 ```
 
 排班编辑 `duty.json`：
@@ -366,7 +312,7 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\cacEA
 
 ## 安全约束
 
-- **信息红线**：禁止披露 CodeAgent 产品仓内部信息（MR/CR 编号与标题、合并记录、分支/tag、仓间关系、目录结构、发布计划）。EA_bot 自身仓库开源不受限。
+- **信息红线**：禁止披露 CodeAgent 产品仓内部信息（MR/CR 编号与标题、合并记录、分支/tag、仓间关系、目录结构、发布计划）。WeITSMbot 自身仓库开源不受限。
 - **业务文件只读**：`watchers.json`、`tasks.json`、`tasks_user.json`、`scheduler_state.json`、`FAQ.md`、`FAQ_review.json` 由 bot 代码维护；`~/.cac/settings.json` 的 `permissions.deny` 已配置 Write/Edit 拦截，prompt 层同时约束 codeagent 不得自行改动，需改监听/定时请用命令。
 - **完整性告警**：业务文件 mtime 与基线不符时打告警日志（只告警不阻断）。
 - **埋点红线**：定时任务禁止给第三方发消息，只能输出内容由系统回传创建者。
@@ -375,17 +321,14 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\cacEA
 
 | 问题 | 处理 |
 |------|------|
-| WS 连接被拒 | local 模式：WeLinkBot.exe 未启动/未登录，先手动启动并扫码 |
-| `[网关] 未配置 appid/secret` | gateway 模式下没读到凭证，检查 `secrets.json` / `EA_GATEWAY_APPID` / `EA_GATEWAY_SECRET` |
-| 网关频繁 `duplicate_connection` | 同一 appid 被别处抢占（另一实例或蒜鸟），停掉多余连接 |
-| gateway 模式群消息没反应 | 网关只在被 @ 时投递群消息，确认群里 @ 的是数字分身 |
+| WS 连接被拒 | WeLinkBot.exe 未启动/未登录，先手动启动并扫码 |
 | 发消息返回 true 但群里没收到 | 必须用 `im_send_text_message_to_single`，不是 `im_send_msg` |
 | 启动报 `[Errno 10048]` | 端口 4081 被旧实例占用，先 Stop-Process 再启动 |
 | codeagent 并发崩溃 (EBADF) | 已用信号量串行化，不要去掉 |
 | 答疑超时 | prompt 不要塞 FAQ 全文，传文件路径让 codeagent 自己 Read |
 | 日志分析超时 | 大日志包给 30 分钟；小包 900s。源码路径失效会空转，确认 `source_repo` 指向真仓库 |
 | 定时任务创建后不触发 | 检查 `[调度]` 日志确认任务已加载；`tasks_user.json` 不存在不应导致调度器崩溃 |
-| 定时任务执行成功但没收到消息 | 检查 `send_via`：`welink-cli` 已禁用会自动回落 `bot`；`gateway` 要求当前运行在 gateway 模式，且目标会话必须先有人说过话（助手不能主动发起） |
+| 定时任务执行成功但没收到消息 | 检查 `send_via`，`welink-cli` 已禁用会自动回落 `bot` |
 | chitchat skill 未找到 | 确认 `~/.cac/skills/chitchat/SKILL.md` 存在（codeagent 从 codeagent_cwd 运行，不扫描项目目录） |
 | 日志中文乱码 | PowerShell 执行 `chcp 65001` 或用 Windows Terminal |
 | 代理干扰 localhost | 代码已设 `NO_PROXY=127.0.0.1` |

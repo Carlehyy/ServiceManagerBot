@@ -8,7 +8,7 @@
       "cron": "5 0 * * *",
       "action": "faq_merge",
       "send_via": "bot",
-      "receiver": { "type": "private", "id": "c00949692" },
+      "receiver": { "type": "private", "id": "l30026134" },
       "params": {},
       "catchup": true,
       "catchup_window_sec": 21600,

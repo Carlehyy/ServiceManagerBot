@@ -2,8 +2,7 @@
 
 两条通道能力差异明显：
   - GatewaySender  数字分身，必须 bot 在线（网关同 appid 只能有一个连接），
-                   支持引用 / @人，但发不了图片和文件；且不能主动发起会话，
-                   目标必须先给 bot 发过消息，否则发送返回 False
+                   支持引用 / @人 / businessPush 冷启动投递，但发不了图片和文件
   - CliSender      个人账号，调 welink-cli，独立于 bot 进程，能发图片和文件，
                    但没有引用 / @，且显示的是操作者本人而非分身
 
@@ -46,12 +45,7 @@ class GatewaySender(Sender):
         if self.bot is None or getattr(self.bot, "gateway", None) is None:
             print(f"[{now()}] [调度] GatewaySender 不可用（bot 未以网关模式运行），跳过")
             return False
-        # 复用 bot 自身通道：带超长分片，走网关 tool_event 帧
-        try:
-            ok = await self.bot.send_group_message(text, target)
-        except Exception as e:
-            print(f"[{now()}] [调度] 网关发送异常: {e}")
-            return False
+        ok = await self.bot.gateway.send_text(text, target)
         print(f"[{now()}] [调度] 网关发送 {receiver.get('type')}={target} "
               f"{'成功' if ok else '失败'}")
         return ok

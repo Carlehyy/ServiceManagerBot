@@ -55,10 +55,7 @@ def make_runner(tmp: Path, tasks_spec: list[dict], actions: dict,
     r = TaskRunner(meta, tasks, bot=bot, state_path=tmp / "state.json",
                    base_dir=tmp, actions=actions, dry_run=dry_run)
     fake = FakeSender()
-    # 任务未写 send_via 时默认走 bot 通道；两条通道都指向同一个假发送器，
-    # 这样用例只验证"发没发"，不被默认值变更干扰。
     r._senders["gateway"] = fake
-    r._senders["bot"] = fake
     return r, fake
 
 

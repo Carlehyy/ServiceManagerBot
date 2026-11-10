@@ -34,9 +34,7 @@ class Task:
     cron: str
     action: str
     enabled: bool = True
-    # 默认走 bot 自身通道：transport 默认是 local，默认值若写 gateway 会让
-    # 忘记声明 send_via 的任务在本地部署下只打印"不可用"就跳过（结果不投递）。
-    send_via: str = "bot"
+    send_via: str = "gateway"
     receiver: dict = field(default_factory=dict)
     params: dict = field(default_factory=dict)
     catchup: bool = False
@@ -110,7 +108,7 @@ def _load_one(path: Path) -> tuple[dict, list[Task]]:
             cron=cron,
             action=action,
             enabled=bool(item.get("enabled", True)),
-            send_via=item.get("send_via", "bot"),
+            send_via=item.get("send_via", "gateway"),
             receiver=item.get("receiver", {}) or {},
             params=item.get("params", {}) or {},
             catchup=bool(item.get("catchup", False)),
@@ -180,7 +178,7 @@ class TaskRunner:
     # ── 发送通道 ──────────────────────────────────────────────
 
     def _sender(self, task: Task) -> Sender:
-        key = (task.send_via or "bot").strip().lower()
+        key = (task.send_via or "gateway").strip().lower()
         if key not in self._senders:
             self._senders[key] = build_sender(key, bot=self.bot, cwd=self.base_dir)
         return self._senders[key]

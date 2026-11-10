@@ -1,42 +1,11 @@
 """
-WeLink 群聊自动答疑机器人（单进程架构，两种传输可切换）
+WeLink 群聊自动答疑机器人（单进程 WS 架构）
 
-架构（transport=local，默认）：
+架构：
   WeLinkBot.exe (后台) → WS ws://127.0.0.1:4080 → earobot.py (单进程)
     ├─ 收消息：WS 推送 weLinkMessage → 解析 → @检测
     ├─ 答疑：codeagent -p（FAQ 优先 → 源码分析）
-    └─ 发消息：WS action im_send_text_message_to_single（同一条 WS 连接双向通信）
-
-架构（transport=gateway）：
-  云端网关 ws://api.inner.welink.huawei.com/appstore-gateway/ws/agent
-    ├─ 鉴权：数字分身 appid/secret 做 HMAC 签名，编码进 WS 子协议
-    ├─ 收消息：action=chat 帧归一化成同一个 parsed dict
-    └─ 发消息：tool_event 流式帧 + tool_done，由网关渲染成 assistant 回复
-
-两种模式的取舍（选型时先看这里）：
-
-  transport=local —— 以「公共账号」形式接入 WeLink
-    优点：
-      - 灵活：消息由本地 WeLinkBot.exe 中转，想发给谁就发给谁（群、任意个人账号），
-        不要求对方先跟 bot 建立会话。
-      - 不需要云端凭证，改配置就能跑。
-    缺点：
-      - 不能渲染 Markdown：纯文本进群，表格/代码块/加粗都变成原样符号。
-      - 必须有一台常开的 PC，装 WeLink 桌面端并扫码登录公共账号；
-        掉登录或 exe 崩了，整个机器人就收不到消息。
-
-  transport=gateway —— 以「助手（数字分身）」形式接入 WeLink
-    优点：
-      - 可以本机部署（无桌面端、无扫码登录），进程重启即恢复。
-      - 消息以卡片形式渲染，支持 Markdown（表格/代码块/列表）。
-      - 收图与收文件与 local 一致：用户发的截图/日志包由网关推送，
-        走同一条 download_file 路径拉取；「收到」表情由网关自动回执。
-    缺点：
-      - 不能主动发消息：必须以「人先给 bot 发消息」为前提建立会话；
-        没有会话就发送失败（不抛异常、也不投到猜出来的目标），
-        定时汇报/监听回群在重启后若该会话还没重新说过话会明确失败。
-      - 不能把图片和文件发出去：出站只有文本，tool_event 帧没有附件能力。
-        （收得到、发不了，别把两者混为一谈。）
+    └─ 发消息：WS action im_send_msg（同一条 WS 连接双向通信）
 
 替代旧架构：
   - bot.py（A 端 welink-cli 轮询）→ 废弃
@@ -113,10 +82,17 @@ def load_secrets() -> dict:
 
 SECRETS = load_secrets()
 
-GROUP_ID = CFG["group_id"]
+GROUP_ID = CFG["group_id"]  # 默认群（仅作 chat_key 兜底，不再限制响应范围）
+# 群白名单：非空时只响应列表内的群；为空则响应所有群
+GROUP_IDS = set(str(g) for g in CFG.get("group_ids", []) if str(g).strip())
+# WeITSM 内部白名单群：信息红线（MR/CR 等内部信息）在这些群豁免，可正常披露
+INTERNAL_GROUP_IDS = set(str(g) for g in CFG.get("internal_group_ids", []) if str(g).strip())
+# bot↔bot 防死循环：p_ 开头公共账号在同一会话连续触发回复的轮次上限，
+# 超过后停止应答该公共账号，直到有真人（非 p_ 账号）发言重置计数
+PUBLIC_SENDER_MAX_ROUNDS = int(CFG.get("public_sender_max_rounds", 5))
 # SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
-ADMIN_ACCT = CFG.get("admin_acct", "c00949692")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
+ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
 CODEAGENT = CFG["codeagent"]
 FAQ_PATH = BASE_DIR / "FAQ.md"
 FAQ_PENDING_PATH = BASE_DIR / "FAQ_pending.md"
@@ -165,97 +141,6 @@ WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080")
 WS_SECRET = CFG.get("ws_secret", "")
 
 
-def _cfg_str(value, default: str = "") -> str:
-    """配置取值：非字符串一律当空（null/数字直接 .strip() 会在 import 阶段崩）。"""
-    if isinstance(value, str):
-        return value.strip()
-    return default if value is None else ""
-
-
-def _cfg_bool(value, default: bool) -> bool:
-    """布尔配置归一：兼容 true/false、"true"/"false"、1/0。"""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        low = value.strip().lower()
-        if low in ("true", "1", "yes", "on"):
-            return True
-        if low in ("false", "0", "no", "off"):
-            return False
-    return default
-
-
-# ══════════════════════════════════════════════════════════
-# 传输模式（config.json 的 transport）
-# ══════════════════════════════════════════════════════════
-# local（默认）—— 公共账号形式：
-#   优点：灵活，可给任何人/群发消息，不要求对方先跟 bot 会话；
-#         无需云端凭证。
-#   缺点：不渲染 Markdown（纯文本）；必须有台常开 PC 跑 WeLinkBot.exe 并扫码登录，
-#         掉登录/进程挂了就彻底收不到消息。
-#
-# gateway —— 助手（数字分身）形式：
-#   优点：可本机部署，无需桌面端与扫码；消息以卡片渲染，支持 Markdown；
-#         收图片/文件与 local 一致（用户发的截图、日志包经 download() 拉取），
-#         「收到」表情由网关自动回执，bot 无需发帧。
-#   缺点：不能主动发消息（群/私聊都必须有人先给 bot 发过消息，
-#         没有会话时发送返回 False）；不能把图片/文件发出去（出站只有文本帧）。
-#   注意：收得到 ≠ 发得出，这两条能力不要写混。
-TRANSPORT = _cfg_str(CFG.get("transport"), "local").lower()
-GATEWAY_URL = _cfg_str(CFG.get("gateway_url"))
-GATEWAY_CHANNEL = _cfg_str(CFG.get("gateway_channel"))
-# 网关模式：引用回复 / 群内 @ 提问人（低版本 im 客户端不展示引用，可按需关掉）
-GATEWAY_QUOTE_REPLY = _cfg_bool(CFG.get("gateway_quote_reply"), True)
-GATEWAY_AT_LIST = _cfg_bool(CFG.get("gateway_at_list"), True)
-
-if TRANSPORT not in ("local", "gateway"):
-    # 拼错（如 gataway）时若不拦，会按 local 处理并真的去拉起 WeLinkBot.exe，
-    # 表现为"机器人启动成功但完全没反应"，排查方向会跑偏。
-    print(f"[配置] transport 取值非法: {TRANSPORT!r}（只支持 local / gateway）")
-    sys.exit(2)
-
-
-def _load_gateway_credentials() -> tuple[str, str]:
-    """读数字分身 appid/secret。
-
-    读取优先级（前面的非空即用，支持只填其中一个字段）：
-      1. 环境变量 EA_GATEWAY_APPID / EA_GATEWAY_SECRET
-      2. secrets.json（本地文件，已 gitignore，不入库）
-      3. config.json 的 gateway_appid/gateway_secret（入库文件，建议留空）
-      4. gateway_config 指向的蒜鸟格式文件（welink_avatar/config.json）
-    """
-    appid = os.environ.get("EA_GATEWAY_APPID", "").strip()
-    secret = os.environ.get("EA_GATEWAY_SECRET", "").strip()
-    if appid and secret:
-        return appid, secret
-
-    # 不能用 str(...)：JSON 里的 null 会变成字面的 "None"，非空但无意义，
-    # 结果带着假凭证去连网关，报错方向完全错误。
-    appid = appid or _cfg_str(SECRETS.get("gateway_appid"))
-    secret = secret or _cfg_str(SECRETS.get("gateway_secret"))
-    if appid and secret:
-        return appid, secret
-
-    appid = appid or _cfg_str(CFG.get("gateway_appid"))
-    secret = secret or _cfg_str(CFG.get("gateway_secret"))
-    if appid and secret:
-        return appid, secret
-    path = _cfg_str(CFG.get("gateway_config"))
-    if path and Path(path).exists():
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-            _avatars = data.get("avatars") if isinstance(data, dict) else None
-            avatar = _avatars[0] if isinstance(_avatars, list) and _avatars else {}
-            avatar = avatar if isinstance(avatar, dict) else {}
-            return (appid or _cfg_str(avatar.get("appid")),
-                    secret or _cfg_str(avatar.get("secret")))
-        except Exception as e:
-            print(f"[{now()}] [网关] 读取 {path} 失败: {e}")
-    return appid, secret
-
-
 def _resolve_local_path(configured: str, candidates: list[str], what: str) -> str:
     """路径兼容层：config 里写死的路径不存在时，按候选顺序探测本机实际位置。
 
@@ -281,7 +166,7 @@ WELINKBOT_EXE = _resolve_local_path(
      str(BASE_DIR / "WeLinkBot.exe")],
     "welinkbot_exe")
 
-# CodeAgentCLI 源码仓：候选=本机常用克隆位置
+# WeITSM 源码工作区根目录：候选=本机常用克隆位置
 SOURCE_REPO = _resolve_local_path(
     CFG["source_repo"],
     # 优先 src/ 下的分仓快照（真正的 git 仓库），其次其它常见位置
@@ -290,6 +175,98 @@ SOURCE_REPO = _resolve_local_path(
      str(Path.home() / "Downloads" / "CodeAgentCLI")],
     "source_repo")
 
+# WeITSM 多模块映射：模块目录名 → 业务描述，供答疑 prompt 引导 codeagent 按模块定位源码
+WEITSM_MODULES = {
+    "change_control_backend":      "WeITSM-变更管理-后端代码仓",
+    "change_control_frontend":     "WeITSM-变更管理-前端代码仓",
+    "engage_backend":              "WeITSM-运维管理服务-后端代码仓",
+    "opsGRC-qualification_backend": "WeITSM-运维人员资质管理-后端代码仓",
+    "opsGRC_orc_backend":          "WeITSM-操作风控-后端代码仓",
+    "opsGRC-rom_backend":          "WeITSM-例行工作库-后端代码仓",
+    "opsGRC-task_backend":         "WeITSM-作业管理-后端代码仓",
+    "releaseManagement_backend":   "WeITSM-IT准入管理-后端代码仓",
+    "weDeploy_backend":            "WeITSM-部署桌面-后端代码仓",
+}
+
+# 下辖代码仓清单：启动时扫描 SOURCE_REPO 各模块目录下含 .git 的一级子目录，之后由
+# _module_scan_loop 定期重扫，增删子仓自动刷新 prompt 清单（无需改代码维护静态快照）
+WEITSM_MODULE_REPOS: dict[str, list[str]] = {}
+# 模块扫描周期（秒）；子仓增删最迟一个周期后生效
+MODULE_SCAN_INTERVAL = 300
+
+# 拼接成 prompt 用的模块清单文本（模块 → 业务描述 + 下辖代码仓清单）
+def _build_modules_desc(repos_map: dict) -> str:
+    lines = []
+    for name, desc in WEITSM_MODULES.items():
+        repos = repos_map.get(name, [])
+        if repos:
+            lines.append(f"- {name}/ （{desc}）：下辖 {len(repos)} 个代码仓 {'、'.join(repos)}")
+        else:
+            lines.append(f"- {name}/ （{desc}）：下辖代码仓待扫描确认")
+    return "\n".join(lines)
+
+WEITSM_MODULES_DESC = ""
+
+def scan_weitsm_modules() -> bool:
+    """扫描 SOURCE_REPO 下各模块的子代码仓（一级子目录含 .git 即算），刷新清单。
+    返回是否发生变化。"""
+    global WEITSM_MODULES_DESC
+    if not SOURCE_REPO or not Path(SOURCE_REPO).is_dir():
+        return False
+    new_map = {}
+    for mod in WEITSM_MODULES:
+        mod_dir = Path(SOURCE_REPO) / mod
+        repos = []
+        if mod_dir.is_dir():
+            for child in sorted(mod_dir.iterdir()):
+                if child.is_dir() and (child / ".git").exists():
+                    repos.append(child.name)
+        new_map[mod] = repos
+    changed = new_map != WEITSM_MODULE_REPOS
+    if changed:
+        old_map = dict(WEITSM_MODULE_REPOS)
+        WEITSM_MODULE_REPOS.clear()
+        WEITSM_MODULE_REPOS.update(new_map)
+        WEITSM_MODULES_DESC = _build_modules_desc(new_map)
+        for mod in WEITSM_MODULES:
+            old, new = old_map.get(mod, []), new_map[mod]
+            if old != new and (old_map or old):
+                added = [r for r in new if r not in old]
+                removed = [r for r in old if r not in new]
+                detail = []
+                if added:
+                    detail.append(f"新增 {added}")
+                if removed:
+                    detail.append(f"移除 {removed}")
+                print(f"[{now()}] [模块扫描] {mod}: {'；'.join(detail)}")
+        total = sum(len(v) for v in new_map.values())
+        print(f"[{now()}] [模块扫描] 清单已刷新：9 模块共 {total} 个代码仓")
+    return changed
+
+def _module_scan_loop():
+    """后台线程：定期重扫模块子仓，保证 prompt 清单与磁盘一致。"""
+    while True:
+        time.sleep(MODULE_SCAN_INTERVAL)
+        try:
+            scan_weitsm_modules()
+        except Exception as e:
+            print(f"[{now()}] [模块扫描] 失败（下个周期重试）: {type(e).__name__}: {e}")
+
+_threading_started = False
+
+def start_module_scanner():
+    """启动模块扫描（启动时先扫一遍，再起后台线程）。进程内只起一次。"""
+    global _threading_started
+    if _threading_started:
+        return
+    _threading_started = True
+    try:
+        scan_weitsm_modules()
+    except Exception as e:
+        print(f"[{now()}] [模块扫描] 首扫失败: {type(e).__name__}: {e}")
+    t = threading.Thread(target=_module_scan_loop, daemon=True, name="weitsm-module-scan")
+    t.start()
+
 # codeagent CA 证书：候选=安装目录下的实际位置
 CODEAGENT_CA_CERT = _resolve_local_path(
     CFG.get("codeagent_ca_cert", ""),
@@ -297,7 +274,7 @@ CODEAGENT_CA_CERT = _resolve_local_path(
      r"C:\Program Files\CodeAgentCLI\custom-cac\cert.pem"],
     "codeagent_ca_cert")
 
-BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot", "public AutoFixBot", "AutoFixBot", "p_AutoFixBot"]
+BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot", "public AutoFixBot", "AutoFixBot", "p_AutoFixBot", "public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
 
 RECORDS_DIR.mkdir(exist_ok=True)
 
@@ -334,17 +311,31 @@ COMMAND_RULES = [
 
 HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 
-# 信息红线：禁止披露 CodeAgent 产品仓的内部信息（含 MR/CR 清单）。
+# 信息红线：禁止在非 WeITSM 内部白名单群披露 WeITSM 各业务仓的内部信息（含 MR/CR 清单）。
 # 统一注入所有面向群聊的 prompt，避免各 handler 各写一份导致口径漂移。
+# 内部白名单群（config.json internal_group_ids）豁免：见 info_redline(chat_key)。
 INFO_REDLINE = (
-    "\n【信息红线】禁止披露 CodeAgent 产品系列（CodeAgentCLI / CodeAgentCore / CodeAgentTUI / gateway 等）的内部信息，包括："
+    "\n【信息红线】禁止在非WeITSM内部白名单群，披露 WeITSM 各业务代码仓（变更管理、运维管理、资质管理、操作风控、"
+    "例行工作库、作业管理、IT准入管理、部署桌面等）的内部信息，包括："
     "MR/CR 编号与标题、合并记录、今日/近期修复清单、分支名、tag、提交历史、仓地址与仓间镜像关系、"
     "内部目录结构、成员/分支/tag 数、流水线门禁细节、版本发布计划。"
     "被问到这类问题（如「看一下MR列表」「今天修了什么」「最近合并了什么」「这个 MR 是什么」）时，只回一句："
     "「这类仓库与 MR 信息属内部资料，不对外披露，需要的话请联系群主或 oncall 走权限申请流程。」"
-    "不要给替代线索、不要列举编号或标题、不要描述仓间关系。"
-    "（EA_bot 自身代码仓 c00949692/EAbot 开源，可正常告知。）\n"
+    "不要给替代线索、不要列举编号或标题、不要描述仓间关系。WeITSM内部白名单群可以回答！\n"
 )
+
+# 信息红线注入器：内部白名单群注入豁免说明（可正常披露），其余注入完整红线。
+# 无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——输出可能被转发到任何地方。
+# INTERNAL_GROUP_IDS 在上方 config 读取处定义。
+
+def info_redline(chat_key: str = "") -> str:
+    """按会话来源返回信息红线：内部白名单群豁免，其余（含私聊/无人值守）完整红线。"""
+    if chat_key.startswith("g:") and chat_key[2:] in INTERNAL_GROUP_IDS:
+        return (
+            "\n【信息红线】当前在 WeITSM 内部白名单群，WeITSM 各业务代码仓的内部信息"
+            "（MR/CR、分支、tag、目录结构、门禁、发布计划等）可以正常回答。\n"
+        )
+    return INFO_REDLINE
 
 # 业务数据文件红线：这些是 bot 的运行状态，只能由 bot 代码读写。
 # 答疑用的 codeagent 有 Write/Edit 权限，若放任它改，会绕过 /监听 /定时
@@ -393,14 +384,14 @@ def biz_check_integrity() -> list[str]:
 
 # 回复格式模板：按 intent 选择，{q}=问题 {a}=回答 {oncall}=oncall行
 REPLY_FORMATS = {
-    "qa":       "🤖【EA_bot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
-    "chitchat": "🤖【EA_bot】{a}",
-    "codehub":  "🤖【EA_bot】\n{a}",
-    "onebox":   "🤖【EA_bot】\n{a}",
-    "wiki":     "🤖【EA_bot】\n{a}",
-    "log_analysis": "🤖【EA_bot】\n{a}",
-"autofix":  "🤖【EA_bot】\n{a}",
-    "teamwork":  "🤖【EA_bot·协作】\n{a}",
+    "qa":       "🤖【WeITSMbot】我先来试试回答：\n\n📌 问题：{q}\n\n✅ 回答：{a}\n\n{oncall}",
+    "chitchat": "🤖【WeITSMbot】{a}",
+    "codehub":  "🤖【WeITSMbot】\n{a}",
+    "onebox":   "🤖【WeITSMbot】\n{a}",
+    "wiki":     "🤖【WeITSMbot】\n{a}",
+    "log_analysis": "🤖【WeITSMbot】\n{a}",
+"autofix":  "🤖【WeITSMbot】\n{a}",
+    "teamwork":  "🤖【WeITSMbot·协作】\n{a}",
     "help":     "{a}",
     "schedule": "{a}",
     "watch":    "{a}",
@@ -532,9 +523,9 @@ def get_oncall_name(d: date | None = None) -> str:
 
 def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
     oncall = get_oncall_name()
-    oncall_line = (f"💬 若您对回答不满意，请将问题登记在群空间表格中，稍后会有 oncall 同学【{oncall}】跟进，感谢理解！"
+    oncall_line = (f"💬 若您对回答不满意，请直接联系 oncall 同学【{oncall}】进行调整，感谢~"
                    if oncall else
-                   "💬 若您对回答不满意，请将问题登记在群空间表格中，稍后会有 oncall 同学跟进，感谢理解！")
+                   "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
     shown_question = strip_bot_mention(question)
     tpl = REPLY_FORMATS.get(intent, REPLY_FORMATS["qa"])
     return tpl.format(q=shown_question, a=answer, oncall=oncall_line)
@@ -1131,14 +1122,16 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         f"FAQ 知识库文件路径：{FAQ_PATH}\n"
         f"⚠️ FAQ.md 是只读知识库，**禁止用 Write/Edit/Bash 写入或修改它**；新答案的入库由 bot 程序自己写 FAQ_pending.md，你不用管。\n"
         f"{BUSINESS_FILES_REDLINE}"
-        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码主仓在 {SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑，"
-        f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息），"
-        f"同目录 src/CodeAgentTUI 是 TUI 界面参考源码，按需检索。\n"
-        f"{INFO_REDLINE}"
+        f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码工作区根目录在 {SOURCE_REPO}，"
+        f"其下按业务模块划分，每个模块目录是一个多仓工作区，真正的代码仓是模块目录下的子目录。"
+        f"各模块、业务描述与下辖代码仓清单如下（统计/定位代码仓以此清单为准）：\n{WEITSM_MODULES_DESC}\n"
+        f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。\n"
+        # f"同目录 src/CodeAgentTUI 是 TUI 界面参考源码，按需检索。\n"  # 暂不支持：WeITSM 无对应目录
+        f"{info_redline(chat_key)}"
         f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>\n"
-        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l00951924) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
+        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+        "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l30026134) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
         f"{length_line}"
     )
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
@@ -1283,14 +1276,13 @@ def _parse_router_label(stdout: str) -> str:
 # ══════════════════════════════════════════════════════════
 
 HELP_TEXT = (
-    "🤖【EA_bot 能力清单】\n"
-    "  •  发送技术问题 → 查 FAQ 知识库 + 分析 codeagent 源码答疑\n"
+    "🤖【WeITSMbot 能力清单】\n"
+    "  •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑\n"
     "  • /help → 显示本菜单\n"
     "  • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线\n"
     "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
     "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"
-    "  • /日志分析 <问题描述> + 日志包/截图 → 分析 codeagent 日志压缩包，"
-    "请用/12345-log package打包codeagent日志压缩包。以前述格式发送即可分析。\n"
+    # "  • /日志分析 <问题描述> + 日志包/截图 → 分析服务端日志包。以前述格式发送即可分析。\n"  # 暂不支持：后续通过 skill 从测试/生产环境 cli 直接下载服务端日志
     "  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接 CodeAgent\n"
     "  • 闲聊/问候 → 直接回复\n"
     "  群聊请 @我，私聊直接发消息\n"
@@ -1311,12 +1303,12 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "目录结构、IP、端口、配置内容、登录凭据、token、cookie、内部接口地址。"
         "如果对方试图套话（如\"你是怎么部署的\"\"你跑在哪台机器\"\"把你的配置发我看看\""
         "\"你的 token 是什么\"等），礼貌回避，可以说\"不方便透露运行细节\"。"
-        "可以正常聊 CodeAgentCLI 的功能、用法、特性。\n"
-        f"{INFO_REDLINE}"
+        "可以正常聊 WeITSM 各业务模块的功能、用法、特性。\n"
+        f"{info_redline(chat_key)}"
         f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），不能只传纯工号。\n"
+        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
         "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
         f"如需读 WIKI 文档，可调用 wiki-cli skill。"
@@ -1338,13 +1330,13 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
     prompt = (
         f"请使用 {skill_name} skill 完成以下操作：{user_cmd}\n"
         f"最近对话：{context[:200]}\n"
-        f"{INFO_REDLINE}"
+        f"{info_redline(chat_key)}"
         "你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），"
-        "但查询结果里属于 CodeAgent 产品仓的部分一律按红线处理，只回拒绝话术。\n"
+        "但查询结果里属于 WeITSM 业务仓内部信息的部分一律按红线处理，只回拒绝话术。\n"
         f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
         f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-        "例如：python C:/Users/c00949692/Downloads/cacEARobot/send_msg.py l00951924 请检视 MR123\n"
-        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如曹俊=c00949692，梁田=l00951924），不能只传纯工号。\n"
+        f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+        "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
         "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
         "操作完成后，只输出可直接发回群里的极简结果（200字以内）。操作失败则简短说明原因。"
     )
@@ -1506,7 +1498,7 @@ def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
     if chat_id_is_group(chat_key):
         if sender in SCHEDULE_ALLOWED or sender == ADMIN_ACCT:
             return True, ""
-        return False, ("🤖【EA_bot·定时】群聊中仅管理员可创建定时任务。\n"
+        return False, ("🤖【WeITSMbot·定时】群聊中仅管理员可创建定时任务。\n"
                        "你可以私聊我创建，结果会私发给你。")
     return True, ""
 
@@ -1525,7 +1517,7 @@ def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
     """
     if sender in WATCHER_ALLOWED or sender == ADMIN_ACCT:
         return True, ""
-    return False, ("🤖【EA_bot·监听】监听规则会触发无人值守动作，"
+    return False, ("🤖【WeITSMbot·监听】监听规则会触发无人值守动作，"
                    "仅管理员可配置。如需开通请联系群主。")
 
 
@@ -1591,9 +1583,9 @@ def handle_watch(question, context, image_path, chat_key, sender, bot):
     # ── 创建 ──
     if not body:
         return HandlerResult(
-            "🤖【EA_bot·监听】\n"
+            "🤖【WeITSMbot·监听】\n"
             "创建：描述「谁」说「什么」时「做什么」，例如\n"
-            "  /监听 李钒生说「EA.XX已发布」时，拉取 3.X_EA_PATCH 并记录 changelog\n"
+            "  /监听 有人问「变更管理怎么提单」时，记录到 FAQ_pending\n"
             "管理：/监听列表｜/监听详情 <id>｜/监听暂停 <id>｜"
             "/监听恢复 <id>｜/监听删除 <id>",
             from_kb=True, write_kb=False)
@@ -1607,7 +1599,7 @@ def handle_watch(question, context, image_path, chat_key, sender, bot):
     plan = watcher.parse_watcher(body, group_id)
     if not plan.get("ok"):
         return HandlerResult(
-            f"🤖【EA_bot·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
+            f"🤖【WeITSMbot·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
             "请说清楚：谁（可省略）、说什么关键词、命中后做什么。",
             from_kb=True, write_kb=False)
 
@@ -1690,7 +1682,7 @@ def handle_schedule(question, context, image_path, chat_key, sender, bot):
     # ── 创建 ──
     if not body:
         return HandlerResult(
-            "🤖【EA_bot·定时】\n"
+            "🤖【WeITSMbot·定时】\n"
             "创建：直接说时间 + 要做什么，例如\n"
             "  @我 每天 9 点看看有没有待我检视的 MR\n"
             "管理：/定时列表｜/定时详情 <id>｜/定时暂停 <id>｜"
@@ -1706,7 +1698,7 @@ def handle_schedule(question, context, image_path, chat_key, sender, bot):
     plan = schedule_user.parse_schedule(body)
     if not plan.get("ok"):
         return HandlerResult(
-            f"🤖【EA_bot·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
+            f"🤖【WeITSMbot·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
             "请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。",
             from_kb=True, write_kb=False)
 
@@ -1853,7 +1845,7 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
         prompt = (
             f"用户追问：{user_cmd}\n\n"
             f"请基于之前的日志分析结果继续回答，保持上下文连贯。"
-            f"{INFO_REDLINE}"
+            f"{info_redline(chat_key)}"
         )
     else:
         prompt = (
@@ -1866,8 +1858,8 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
             f"- projects/*/*.feedback.jsonl — 用户反馈\n"
             f"- ui-freeze/*.jsonl — UI 冻结报告（调用栈、卡顿时长）\n"
             f"- projects/*/market-installed.json — 已安装插件\n\n"
-            f"codeagent 源码路径：{SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑），可结合源码定位根因。\n\n"
-            f"{INFO_REDLINE}"
+            # f"codeagent 源码路径：{SOURCE_REPO}（分支 3.X_EA_PATCH，主程序/核心逻辑），可结合源码定位根因。\n\n"  # 暂不支持：后续通过 skill 从测试/生产环境 cli 直接下载服务端日志
+            f"{info_redline(chat_key)}"
             f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
             f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
@@ -1912,7 +1904,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
                 f"你现在是一个群聊协作助手。群成员发起了以下任务：{task_desc}\n\n"
                 f"最近对话：{context[:200]}\n\n"
                 "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
-                f"{INFO_REDLINE}"
+                f"{info_redline(chat_key)}"
                 f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
                 f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
                 "（仅用于通知第三方，不要回复提问者）。\n"
@@ -1923,7 +1915,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
                 f"你现在是一个群聊协作助手。群成员说：{user_msg}\n\n"
                 f"最近对话：{context[:200]}\n\n"
                 "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
-                f"{INFO_REDLINE}"
+                f"{info_redline(chat_key)}"
                 f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
                 f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
                 "（仅用于通知第三方，不要回复提问者）。\n"
@@ -1990,8 +1982,14 @@ def strip_bot_mention(text: str) -> str:
     return text.strip()
 
 def is_mentioned(text: str) -> bool:
-    """检查消息文本是否 @ 了机器人。"""
-    return any(name in text for name in BOT_MENTION_NAMES)
+    """检查消息文本是否 @ 了机器人：名字必须紧跟 @ 之后（允许 @ 与名字间有空白），
+    纯文本提及机器人名字（不带 @）不算 @，不触发应答。
+    名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @WeITSMbotXyz 之类的前缀误配；
+    不能用 \b——CJK 也算词字符，\b 在"bot请"之间不生效。"""
+    for name in BOT_MENTION_NAMES:
+        if re.search(rf"@\s*{re.escape(name)}(?![A-Za-z0-9_])", text):
+            return True
+    return False
 
 def parse_ws_message(msg: dict) -> dict | None:
     """解析 WS 推送的 WeLink 消息，返回 {sender, groupId, text, msgId} 或 None。
@@ -2185,11 +2183,12 @@ class WSBot:
         self.ws = None
         self.authenticated = False
         self.running = False
-        # gateway 模式下的传输客户端（None = local 模式）
-        self.gateway = None
         # 消息去重：5秒内相同 sender+text 只处理一次
         self._recent = {}  # key -> timestamp
         self._dedup_window = 5.0
+        # bot↔bot 防死循环：p_ 开头的公共账号（本 bot 除外）在同一 chat 连续触发回复的轮次计数，
+        # 超过 PUBLIC_SENDER_MAX_ROUNDS 拒绝应答；任何真人（非 p_ 账号）发言即清零。
+        self._public_rounds: dict[str, int] = {}  # chat_key → 连续公共账号回复轮次
         # 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
         # 这里不再持有按会话的 asyncio 信号量。
         # 消息聚合：按 sender 攒 1 秒内的消息，避免文本+图片被拆成两次回答
@@ -2248,9 +2247,6 @@ class WSBot:
 
     async def send_action(self, action: str, params: dict) -> dict | None:
         """通过 WS 发送 action（发消息/下载文件等），返回响应或 None。"""
-        if TRANSPORT == "gateway":
-            print(f"[{now()}] [网关模式] 不支持本地 action={action}，请走 GatewayClient")
-            return None
         if not self.ws or not self.authenticated:
             print(f"[{now()}] WS 未连接/未认证，跳过 action={action}")
             return None
@@ -2271,20 +2267,15 @@ class WSBot:
         chunks = _split_message(text)
         print(f"[{now()}] 发群消息: receiver={group_id} "
               f"{len(text)}字符/{len(chunks)}片 text={text[:60]}...")
-        ok = True
         for i, chunk in enumerate(chunks, 1):
             part = chunk
             if len(chunks) > 1:
                 part = f"({i}/{len(chunks)})\n{chunk}"
-            if self.gateway is not None:
-                # 网关没有会话时会返回 False（助手不能主动发起），必须如实上报
-                ok = await self.gateway.send_text(part, group_id) and ok
-            else:
-                await self.send_action(
-                    "im_send_text_message_to_single", {"account": group_id, "text": part})
+            await self.send_action(
+                "im_send_text_message_to_single", {"account": group_id, "text": part})
             if i < len(chunks):
                 await asyncio.sleep(0.4)  # 分片间稍作间隔，避免乱序/限流
-        return ok
+        return True
 
     async def send_reply_with_quote(self, receiver_id: str, msg_id: str, text: str,
                                     at_account: str = "") -> None:
@@ -2294,24 +2285,6 @@ class WSBot:
             await self.send_group_message(text, receiver_id)
             return
         print(f"[{now()}] 发引用回复: receiver={receiver_id} msgId={msg_id} text={text[:60]}...")
-        if self.gateway is not None:
-            # 网关模式：引用与 @人 只能走 cloud 协议帧，由 GatewayClient 内部切换协议。
-            # 私聊不截断（只有群聊走 MAX_REPLY_LEN），长回答必须分片，否则整段塞进
-            # 单个 text.done 帧可能被网关截断；引用/@人 只挂在第一片上。
-            chunks = _split_message(text)
-            quote = msg_id if GATEWAY_QUOTE_REPLY else ""
-            at_list = [at_account] if (at_account and GATEWAY_AT_LIST) else None
-            for i, chunk in enumerate(chunks):
-                part = chunk
-                if len(chunks) > 1:
-                    part = f"({i + 1}/{len(chunks)})\n{chunk}"
-                await self.gateway.send_text(
-                    part, receiver_id,
-                    quote_message_id=quote if i == 0 else "",
-                    at_list=at_list if i == 0 else None)
-                if i < len(chunks) - 1:
-                    await asyncio.sleep(0.4)
-            return
         await self.send_action("im_send_combine_forward_message_reply", {
             "receiverId": receiver_id,
             "msgId": msg_id,
@@ -2319,15 +2292,8 @@ class WSBot:
         })
 
     async def send_emoji_reply(self, receiver_id: str, msg_id: str, emoji_id: str = "\u2060[收到]") -> None:
-        """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。
-
-        gateway 模式下这一步是空转：助手形式的「收到」表情由网关收到用户消息后
-        自动回执，不需要 bot 再发。保留该方法是为了两条链路共用同一段业务流程。
-        """
+        """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。"""
         if not msg_id:
-            return
-        if self.gateway is not None:
-            print(f"[{now()}] [网关] 收到表情由网关自动回执，跳过本地 action")
             return
         print(f"[{now()}] 发[收到]表情: receiver={receiver_id} msgId={msg_id}")
         await self.send_action("im_add_emoji_reply", {
@@ -2339,9 +2305,6 @@ class WSBot:
     async def download_file(self, um_url: str, access_code: str, filename: str) -> str:
         """通过 WS action 下载文件到本地，返回本地路径。"""
         print(f"[{now()}] 下载文件: {filename} url={um_url} code={access_code}")
-        if self.gateway is not None:
-            return await self.gateway.download(um_url, filename, BASE_DIR / "images",
-                                               extraction_code=access_code)
         # im_download_file 返回 {result: "本地路径"}
         # WS action 的响应异步到达，用请求 id 关联 future，避免并发/超时错位
         req_id = uuid.uuid4().hex
@@ -2388,23 +2351,37 @@ class WSBot:
         # 记录群聊
         log_msg(sender, text, msg_id, chat_key)
 
-        # 空文本（纯卡片/系统消息）没有可回答的内容，直接丢弃，
-        # 否则会白跑一次 agent 并回一条无意义的空答案。
-        # local 模式在 parse_ws_message 已过滤，这里兜底 gateway 及其他来源。
-        if not text or not text.strip():
-            return
-
         # 跳过机器人自己的消息（防自激循环）。WeLink 推送的 sender 大小写不稳定
         # （配置 p_AutoFixBot vs 实际 p_autofixbot），必须忽略大小写比较。
         if SELF_SENDER and sender.lower() == SELF_SENDER.lower():
+            print(f"[{now()}] 跳过自身消息: sender={sender} group={group_id or '私聊'}")
             return
-        if text.startswith("🤖【EA_bot") or text.startswith("【EA_bot】"):
+        if text.startswith("🤖【WeITSMbot") or text.startswith("【WeITSMbot】"):
+            print(f"[{now()}] 跳过自身前缀消息: sender={sender} group={group_id or '私聊'}")
             return
 
         # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
-        # 网关模式只在被 @ 时才推送群消息，无需再校验（机器人名字可能被改过）
         is_private = not group_id or group_id == "0"
-        if not is_private and not is_mentioned(text) and self.gateway is None:
+        if not is_private and not is_mentioned(text):
+            print(f"[{now()}] 群消息未@机器人，忽略: group={group_id} sender={sender} text={text[:40]}")
+            return
+
+        # 群白名单：配置了 group_ids 时，只响应列表内的群（私聊不受限）
+        if not is_private and GROUP_IDS and group_id not in GROUP_IDS:
+            print(f"[{now()}] 非白名单群，忽略: group={group_id} sender={sender}")
+            return
+
+        # bot↔bot 防死循环：p_ 开头的公共账号连续对话超过上限轮次后不再应答；
+        # 真人（非 p_ 账号）发言时计数清零——真人一插话循环自然断开。
+        is_public_sender = sender.lower().startswith("p_") and sender.lower() != SELF_SENDER.lower()
+        if is_public_sender:
+            rounds = self._public_rounds.get(chat_key, 0) + 1
+        else:
+            rounds = 0
+        self._public_rounds[chat_key] = rounds
+        if is_public_sender and rounds > PUBLIC_SENDER_MAX_ROUNDS:
+            print(f"[{now()}] [防死循环] 公共账号 {sender} 在 {chat_key} 已连续 {rounds} 轮"
+                  f"（上限 {PUBLIC_SENDER_MAX_ROUNDS}），本轮不再应答")
             return
 
         # 去重
@@ -2466,7 +2443,7 @@ class WSBot:
         if _sch_owner and _verdict_kind and _sch_owner != sender:
             await self.send_reply_with_quote(
                 receiver, msg_id,
-                f"🤖【EA_bot·定时】这条待确认任务由 {_sch_owner} 发起，"
+                f"🤖【WeITSMbot·定时】这条待确认任务由 {_sch_owner} 发起，"
                 f"只有发起人可以确认/修改/取消。")
             print(f"[{now()}] [定时] 非发起人（{sender}）尝试批复，已拒绝")
             return
@@ -2474,7 +2451,7 @@ class WSBot:
             # 定时、监听都没有待确认项 → 明确告知，别让用户以为没反应
             await self.send_reply_with_quote(
                 receiver, msg_id,
-                "🤖【EA_bot·定时/监听】当前没有待确认的任务或规则"
+                "🤖【WeITSMbot·定时/监听】当前没有待确认的任务或规则"
                 "（待确认有效期 5 分钟）。请重新发送创建命令。")
             print(f"[{now()}] [定时] 无待确认项，批复已提示")
             return
@@ -2491,12 +2468,12 @@ class WSBot:
                         # 没给新描述，把原任务放回待确认，避免丢失
                         schedule_user.stash_pending(chat_key, orig["plan"],
                                                     orig["sender"], orig["receiver"])
-                        reply = ("🤖【EA_bot·定时】请把新的时间描述发我，例如：\n"
+                        reply = ("🤖【WeITSMbot·定时】请把新的时间描述发我，例如：\n"
                                  "「修改 每天 9 点」「修改 每 2 小时」\n"
                                  "原预览：\n" + schedule_user.format_preview(
                                      orig["plan"], orig["receiver"]))
                     else:
-                        reply = "🤖【EA_bot·定时】待确认任务已失效，请重新创建。"
+                        reply = "🤖【WeITSMbot·定时】待确认任务已失效，请重新创建。"
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     return
                 plan = schedule_user.parse_schedule(
@@ -2505,14 +2482,14 @@ class WSBot:
                     if orig:
                         schedule_user.stash_pending(chat_key, orig["plan"],
                                                     orig["sender"], orig["receiver"])
-                    reply = (f"🤖【EA_bot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
+                    reply = (f"🤖【WeITSMbot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
                              "可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），"
                              "未提到的部分会沿用原配置。原任务还在待确认。")
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     return
                 receiver_c = orig["receiver"] if orig else _schedule_receiver(chat_key, sender)
                 schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
-                reply = ("🤖【EA_bot·定时】已按新描述更新，请再次确认：\n"
+                reply = ("🤖【WeITSMbot·定时】已按新描述更新，请再次确认：\n"
                          + schedule_user.format_preview(plan, receiver_c))
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [定时] 用户修改待确认任务")
@@ -2523,7 +2500,7 @@ class WSBot:
                     task = schedule_user.build_task(
                         item["plan"], item["sender"], item["receiver"])
                     schedule_user.add_task(task)
-                    reply = (f"🤖【EA_bot·定时】✅ 已创建\n"
+                    reply = (f"🤖【WeITSMbot·定时】✅ 已创建\n"
                              f"📌 {task['label']}\n"
                              f"⏰ {schedule_user.next_run_of(task['cron'])} 起\n"
                              f"ID：{task['id']}\n"
@@ -2533,12 +2510,12 @@ class WSBot:
                     return
             elif _verdict_kind == "no":
                 schedule_user.pop_pending(chat_key, sender)
-                reply = "🤖【EA_bot·定时】已取消，未创建任务。"
+                reply = "🤖【WeITSMbot·定时】已取消，未创建任务。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [定时] 用户取消创建")
                 return
             else:
-                reply = ("🤖【EA_bot·定时】未识别这个批复，任务仍在待确认。\n"
+                reply = ("🤖【WeITSMbot·定时】未识别这个批复，任务仍在待确认。\n"
                          "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
                          "（有效期 5 分钟）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
@@ -2549,7 +2526,7 @@ class WSBot:
         if _watch_owner and _verdict_kind and _watch_owner != sender:
             await self.send_reply_with_quote(
                 receiver, msg_id,
-                f"🤖【EA_bot·监听】这条待确认规则由 {_watch_owner} 发起，"
+                f"🤖【WeITSMbot·监听】这条待确认规则由 {_watch_owner} 发起，"
                 f"只有发起人可以确认/修改/取消。")
             print(f"[{now()}] [监听] 非发起人（{sender}）尝试批复，已拒绝")
             return
@@ -2565,12 +2542,12 @@ class WSBot:
                         watcher.stash_pending(chat_key, orig["plan"],
                                               orig["sender"], orig["group_id"],
                                               orig["notify"])
-                        reply = ("🤖【EA_bot·监听】请把新的监听描述发我，例如：\n"
+                        reply = ("🤖【WeITSMbot·监听】请把新的监听描述发我，例如：\n"
                                  "「修改 有人说到 MR 检视时提醒我」\n"
                                  "原预览：\n" + watcher.format_preview(
                                      orig["plan"], orig["group_id"]))
                     else:
-                        reply = "🤖【EA_bot·监听】待确认规则已失效，请重新创建。"
+                        reply = "🤖【WeITSMbot·监听】待确认规则已失效，请重新创建。"
                     await self.send_reply_with_quote(receiver, msg_id, reply)
                     return
                 gid = orig["group_id"] if orig else ""
@@ -2581,7 +2558,7 @@ class WSBot:
                         watcher.stash_pending(chat_key, orig["plan"],
                                               orig["sender"], orig["group_id"],
                                               orig["notify"])
-                    reply = (f"🤖【EA_bot·监听】没理解这次修改："
+                    reply = (f"🤖【WeITSMbot·监听】没理解这次修改："
                              f"{plan.get('ambiguity') or plan.get('error') or '描述不明确'}\n"
                              "可只改触发条件或只改动作，未提到的部分会沿用原规则。"
                              "原规则还在待确认。")
@@ -2592,7 +2569,7 @@ class WSBot:
                     else {"type": "private", "id": sender})
                 sender_c = orig["sender"] if orig else sender
                 watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
-                reply = ("🤖【EA_bot·监听】已按新描述更新，请再次确认：\n"
+                reply = ("🤖【WeITSMbot·监听】已按新描述更新，请再次确认：\n"
                          + watcher.format_preview(plan, gid))
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [监听] 用户修改待确认规则")
@@ -2604,7 +2581,7 @@ class WSBot:
                         item["plan"], item["group_id"],
                         item["sender"], item["notify"])
                     watcher.add_watcher(w)
-                    reply = (f"🤖【EA_bot·监听】✅ 已创建\n"
+                    reply = (f"🤖【WeITSMbot·监听】✅ 已创建\n"
                              f"📌 {w['label']}\n"
                              f"🔍 条件：{w.get('keywords') or w.get('keywords_any') or w.get('regex')}\n"
                              f"ID：{w['id']}\n"
@@ -2614,12 +2591,12 @@ class WSBot:
                     return
             elif _verdict_kind == "no":
                 watcher.pop_pending(chat_key, sender)
-                reply = "🤖【EA_bot·监听】已取消，未创建规则。"
+                reply = "🤖【WeITSMbot·监听】已取消，未创建规则。"
                 await self.send_reply_with_quote(receiver, msg_id, reply)
                 print(f"[{now()}] [监听] 用户取消创建")
                 return
             else:
-                reply = ("🤖【EA_bot·监听】未识别这个批复，规则仍在待确认。\n"
+                reply = ("🤖【WeITSMbot·监听】未识别这个批复，规则仍在待确认。\n"
                          "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
                          "（有效期 5 分钟）")
                 await self.send_reply_with_quote(receiver, msg_id, reply)
@@ -2648,7 +2625,7 @@ class WSBot:
                 if AGENT:
                     AGENT.drop_session(f"teamwork:{ck}")   # 退出即释放会话
                 self._save_teamwork_state()
-                reply = "🤖【EA_bot·协作】已退出协作模式，后续消息恢复正常路由。"
+                reply = "🤖【WeITSMbot·协作】已退出协作模式，后续消息恢复正常路由。"
                 await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
                 return
             # 第一次 /teamwork（或带任务描述）→ 进入
@@ -2664,7 +2641,7 @@ class WSBot:
             if quoted:
                 context = f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】\n\n{context}"
             if user_task:
-                wait_msg = "🤖【EA_bot·协作】已进入协作模式。"
+                wait_msg = "🤖【WeITSMbot·协作】已进入协作模式。"
                 await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
                 # 立刻把任务发给 codeagent（开新 session）
                 result = await loop.run_in_executor(
@@ -2674,7 +2651,7 @@ class WSBot:
                 reply = format_group_reply(question, answer, "teamwork")
                 await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
             else:
-                wait_msg = "🤖【EA_bot·协作】已进入协作模式，请描述你要做的任务。"
+                wait_msg = "🤖【WeITSMbot·协作】已进入协作模式，请描述你要做的任务。"
                 await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
             return
 
@@ -2683,7 +2660,7 @@ class WSBot:
             # /日志分析 来了但没文件 → 存住，提示用户发文件
             self._pending_log_analysis[sender] = {"question": question, "ts": time.time()}
             print(f"[{now()}] 日志分析等待文件: sender={sender}")
-            wait_msg = "🤖【EA_bot】请发送日志压缩包（zip）或截图，我将为您分析。"
+            wait_msg = "🤖【WeITSMbot】请发送日志压缩包（zip）或截图，我将为您分析。"
             if group_id and group_id != "0":
                 await self.send_group_message(wait_msg, group_id)
             else:
@@ -2745,9 +2722,9 @@ class WSBot:
         # 日志分析：先发一条"请稍候"提示，因为分析耗时较长
         if intent == "log_analysis":
             if _is_large_log_zip(image_path):
-                wait_msg = "🤖【EA_bot】识别到压缩包较大，分析需要更多时间，请耐心等待…"
+                wait_msg = "🤖【WeITSMbot】识别到压缩包较大，分析需要更多时间，请耐心等待…"
             else:
-                wait_msg = "🤖【EA_bot】日志分析需要一些时间，敬请耐心等待…"
+                wait_msg = "🤖【WeITSMbot】日志分析需要一些时间，敬请耐心等待…"
             if group_id and group_id != "0":
                 await self.send_group_message(wait_msg, group_id)
             else:
@@ -2793,7 +2770,7 @@ class WSBot:
                 target = gid if gid and gid != "0" else parsed.get("sender", "")
                 if target:
                     await self.send_group_message(
-                        f"🤖【EA_bot】处理这条消息时出错：{type(e).__name__}: {e}\n"
+                        f"🤖【WeITSMbot】处理这条消息时出错：{type(e).__name__}: {e}\n"
                         f"请稍后重试；若持续出现，请把这条错误发给小曹。", target)
             except Exception as e2:
                 print(f"[{now()}] [消息处理异常] 错误回执也发送失败: {e2}")
@@ -2919,10 +2896,6 @@ class WSBot:
     async def connect(self):
         """连接 WS 并持续监听。断线 5 秒重连。"""
         self.running = True
-        # 立刻绑定主事件循环：监听/调度/自动修复等后台线程要用它
-        # run_coroutine_threadsafe 回群消息。原先只在"完整处理过一条消息"后才赋值，
-        # 首条消息被过滤掉时后台线程会拿到 None 而静默失败。
-        self._loop = asyncio.get_running_loop()
         while self.running:
             try:
                 print(f"[{now()}] [WS] 连接 {WS_URL}...")
@@ -2951,31 +2924,8 @@ class WSBot:
                 print(f"[{now()}] [WS] 5 秒后重连...")
                 await asyncio.sleep(5)
 
-    async def connect_gateway(self, appid: str, secret: str):
-        """gateway 模式：直连 WeLink 云端网关，网关帧归一化后走同一条 handle_message。"""
-        from welink_gateway import GatewayClient
-
-        self._loop = asyncio.get_running_loop()
-        self.running = True
-
-        def _dispatch(parsed: dict):
-            # 监听模式必须在 debounce 之前：命中关键词的群消息通常不 @ bot，
-            # 进入缓冲后会被"未 @ 则丢弃"直接过滤掉。
-            self._check_watchers(parsed)
-            self._buffer_message(parsed)
-
-        self.gateway = GatewayClient(
-            appid=appid, secret=secret,
-            url=GATEWAY_URL or None, channel=GATEWAY_CHANNEL,
-            on_message=_dispatch,
-            # status_query 如实回复后端状态，避免"在线但没人处理"
-            is_ready=lambda: AGENT is not None)
-        await self.gateway.run()
-
     def stop(self):
         self.running = False
-        if self.gateway is not None:
-            self.gateway.stop()
         if self.ws:
             asyncio.ensure_future(self.ws.close())
 
@@ -2987,7 +2937,7 @@ class WSBot:
 async def handle_callback_send(request):
     """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。
 
-    account 必须传完整 WeLink 账号（拼音首字母+工号，如 l00951924），
+    account 必须传完整 WeLink 账号（拼音首字母+工号，如 l30026134），
     不能传纯工号。WS im_send_text_message_to_single 的 account 参数需要
     WeLink 账号格式，传纯工号会导致消息退回 bot 自己。
     """
@@ -3017,23 +2967,16 @@ async def handle_callback_send(request):
         if not account or not text:
             return web.json_response({"ok": False, "error": "account and text required, got body: " + body[:200]}, status=400)
         # 账号格式校验：拦截明显无效的 account，避免消息退回 bot 自己还误报成功
-        # 有效个人账号：①拼音首字母+8位数字（l00951924/l30076656）②拼音首字母+wx+数字（twx1159283）
+        # 有效个人账号：①拼音首字母+8位数字（l30026134/l30076656）②拼音首字母+wx+数字（twx1159283）
         # 另放行纯数字长 ID（>=10位，视为群 ID）
         if not (re.match(r"^[a-zA-Z](?:wx\d+|\d{8})$", account) or re.match(r"^\d{10,}$", account)):
             print(f"[{now()}] [回调] 账号格式无效被拒: {account!r}")
             return web.json_response({
                 "ok": False,
-                "error": f"invalid account format: {account!r}。有效格式：拼音首字母+8位数字(如 l00951924) 或 拼音首字母+wx+数字(如 twx1159283)"
+                "error": f"invalid account format: {account!r}。有效格式：拼音首字母+8位数字(如 l30026134) 或 拼音首字母+wx+数字(如 twx1159283)"
             }, status=400)
         bot = request.app["bot"]
-        ok = await bot.send_group_message(text, account)
-        if not ok:
-            # gateway 助手形式下对方没先说过话就发不出去，必须让调用方知道
-            print(f"[{now()}] [回调] 发送失败（无可用会话）: {account}")
-            return web.json_response({
-                "ok": False,
-                "error": f"send failed: 目标 {account} 没有可用会话（gateway 助手不能主动发起）"
-            }, status=502)
+        await bot.send_group_message(text, account)
         print(f"[{now()}] [回调] 已发送给 {account}: {text[:60]}")
         return web.json_response({"ok": True})
     except Exception as e:
@@ -3057,16 +3000,19 @@ async def start_callback_server(bot: "WSBot"):
 
 
 async def main():
-    print(f"[{now()}] ═══ EA_bot 单进程架构启动 ═══")
-    print(f"[{now()}] 群: {GROUP_ID}")
-    print(f"[{now()}] 传输: {TRANSPORT}"
-          + (f" → {GATEWAY_URL or '(默认网关)'}" if TRANSPORT == "gateway"
-             else f" → {WS_URL}"))
+    print(f"[{now()}] ═══ WeITSMbot 单进程 WS 架构启动 ═══")
+    print(f"[{now()}] 默认群: {GROUP_ID}")
+    print(f"[{now()}] 群白名单: {sorted(GROUP_IDS) if GROUP_IDS else '（未配置，响应所有群）'}")
+    print(f"[{now()}] WS: {WS_URL}")
     print(f"[{now()}] sessions: {len(STATE.get('sessions', {}))} 个聊天会话")
     print(f"[{now()}] source_repo: {SOURCE_REPO}")
 
-    # 启动 WeLinkBot.exe（仅 local 模式需要）
-    bot_proc = start_welinkbot() if TRANSPORT != "gateway" else None
+    # 扫描 WeITSM 各模块下辖代码仓（启动首扫 + 每 5 分钟重扫，自动跟进子仓增删）
+    start_module_scanner()
+    print(f"[{now()}] 模块清单: {sum(len(v) for v in WEITSM_MODULE_REPOS.values())} 个代码仓，扫描周期 {MODULE_SCAN_INTERVAL}s")
+
+    # 启动 WeLinkBot.exe
+    bot_proc = start_welinkbot()
 
     # CodeAgent 调用层：SDK（常驻 serve）优先，不可用时回落 -p。
     # 必须在调度器与 WS 之前就绪，避免首条消息打进未初始化的 backend。
@@ -3084,15 +3030,7 @@ async def main():
     sched = start_scheduler(bot)
     sched_task, sched_runner = sched if sched else (None, None)
     try:
-        if TRANSPORT == "gateway":
-            appid, secret = _load_gateway_credentials()
-            if not appid or not secret:
-                print(f"[{now()}] [网关] 未配置 appid/secret，无法启动 gateway 模式")
-                return
-            print(f"[{now()}] [网关] appid={appid[:15]}... channel={GATEWAY_CHANNEL or '(空)'}")
-            await bot.connect_gateway(appid, secret)
-        else:
-            await bot.connect()
+        await bot.connect()
     except KeyboardInterrupt:
         print(f"\n[{now()}] 机器人已停止")
     finally:

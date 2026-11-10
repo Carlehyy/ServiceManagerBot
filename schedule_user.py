@@ -245,7 +245,7 @@ def format_preview(plan: dict, receiver: dict) -> str:
     rtype = receiver.get("type")
     target = "私聊你" if rtype == "private" else f"本群（{receiver.get('id')}）"
     return (
-        "🤖【EA_bot·定时】请确认下面的任务：\n\n"
+        "🤖【WeITSMbot·定时】请确认下面的任务：\n\n"
         f"📌 标题：{plan['label']}\n"
         f"⏰ 时间：{next_run_of(plan['cron'])} 起，cron=`{plan['cron']}`\n"
         f"📝 指令：{plan['instruction']}\n"
@@ -289,9 +289,9 @@ def build_task(plan: dict, sender: str, receiver: dict) -> dict:
 def format_task_list(owner: str) -> str:
     tasks = list_user_tasks(owner)
     if not tasks:
-        return ("🤖【EA_bot·定时】你还没有定时任务。\n"
+        return ("🤖【WeITSMbot·定时】你还没有定时任务。\n"
                 "用法：@我 每天9点帮我看下 xxx")
-    lines = [f"🤖【EA_bot·定时】你共有 {len(tasks)} 个任务："]
+    lines = [f"🤖【WeITSMbot·定时】你共有 {len(tasks)} 个任务："]
     for t in tasks:
         state = "启用" if t.get("enabled") else "已暂停"
         nxt = next_run_of(t["cron"]) if t.get("enabled") else "-"
@@ -307,7 +307,7 @@ def format_task_detail(owner: str, task_id: str) -> str:
         return f"未找到任务 `{task_id}`（或不属于你）"
     st = _load_state().get("tasks", {}).get(task_id, {})
     lines = [
-        f"🤖【EA_bot·定时】{task.get('label') or task_id}",
+        f"🤖【WeITSMbot·定时】{task.get('label') or task_id}",
         f"状态：{'启用' if task.get('enabled') else '已暂停'}",
         f"cron：`{task['cron']}`",
         f"指令：{task.get('instruction', '')}",

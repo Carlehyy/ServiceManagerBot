@@ -1,45 +1,33 @@
-# EA_bot 使用指南
+# WeITSMbot 使用指南
 
-> EA_bot 是 CodeAgent EA 版本用户群里的智能答疑机器人。它能回答技术问题、查 CodeHub、操作 OneBox、搜 WIKI、分析日志，也能陪您闲聊。
+> WeITSMbot 是 WeITSM 用户群里的智能答疑机器人。它能回答技术问题、查 CodeHub、操作 OneBox、搜 WIKI、分析日志，也能陪您闲聊。
 
 ---
 
 ## 一、快速上手
 
-### 1. 我在哪里能找到 EA_bot？
+### 1. 我在哪里能找到 WeITSMbot？
 
-EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即可唤起；也可以 **私聊** 机器人账号直接对话。
-
-> **两种接入形式的差别**：EA_bot 可以以「公共账号」或「助手（数字分身）」两种形式接入 WeLink，体验略有不同：
->
-> | 能力 | 公共账号形式 | 助手形式 |
-> |------|------------|---------|
-> | 回复排版 | 纯文本，不渲染 Markdown | 卡片渲染，支持 Markdown |
-> | 主动发消息 | 可主动给任何人/群发 | 必须先由你给助手发一条消息 |
-> | 你发截图/日志包给它分析 | 支持 | **支持** |
-> | 它把图片/文件发给你 | 支持 | 不支持，只能回文本 |
-> | 收到消息后的「收到」表情 | 有 | 有（由平台自动回执） |
->
-> 具体部署用哪种由管理员在 `config.json` 的 `transport` 决定，使用方式本身不变。
+WeITSMbot 部署在 WeITSM 用户群中。在群里 **@WeITSMbot** 即可唤起；也可以 **私聊** 机器人账号直接对话。
 
 ### 2. 第一次使用
 
 | 场景 | 怎么做 |
 |------|--------|
-| 群聊 | 发消息时 **@EA's bot**，然后写你的问题 |
+| 群聊 | 发消息时 **@WeITSMbot**，然后写你的问题 |
 | 私聊 | 直接发消息，不需要 @ |
 
 试试这些：
 
 ```
-@EA's bot 你好
-@EA's bot /help
-@EA's bot CodeAgent 安装卡住了怎么办？
+@WeITSMbot 你好
+@WeITSMbot /help
+@WeITSMbot CodeAgent 安装卡住了怎么办？
 ```
 
 ### 3. 查看能力清单
 
-随时发送 `/help` 或"帮助菜单"，EA_bot 会回复完整能力清单。
+随时发送 `/help` 或"帮助菜单"，WeITSMbot 会回复完整能力清单。
 
 ---
 
@@ -50,9 +38,9 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 **用法**：直接描述问题，不需要任何命令前缀。
 
 ```
-@EA's bot EA版本和3.0版本冲突吗？
-@EA's bot codeagent启动很慢怎么优化？
-@EA's bot 插件安装失败报错怎么办？
+@WeITSMbot EA版本和3.0版本冲突吗？
+@WeITSMbot codeagent启动很慢怎么优化？
+@WeITSMbot 插件安装失败报错怎么办？
 ```
 
 **工作原理**：
@@ -69,9 +57,9 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 **两步操作**：
 1. 先发命令 + 问题描述：
    ```
-   @EA's bot /日志分析 codeagent 启动后闪退
+   @WeITSMbot /日志分析 codeagent 启动后闪退
    ```
-2. EA_bot 回复"请发送日志压缩包"后，发送你的 **日志 zip 包** 或 **截图**
+2. WeITSMbot 回复"请发送日志压缩包"后，发送你的 **日志 zip 包** 或 **截图**
 
 **日志包怎么打包？**
 
@@ -88,18 +76,18 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 - 可观测性事件（token 用量、context-prune）
 - 已安装插件清单
 
-**追问**：分析完成后，10 分钟内可以直接发追问（不需要再加 `/日志分析`），EA_bot 会延续上下文继续分析。
+**追问**：分析完成后，10 分钟内可以直接发追问（不需要再加 `/日志分析`），WeITSMbot 会延续上下文继续分析。
 
-> ⏱ 日志分析需要较长时间，EA_bot 会先回复"请耐心等待"，请稍候。
+> ⏱ 日志分析需要较长时间，WeITSMbot 会先回复"请耐心等待"，请稍候。
 
 ### ③ 查 CodeHub（/codehub）
 
 **用法**：`/codehub <操作>` 或自然语言描述。
 
 ```
-@EA's bot /codehub 查看我的待检视MR
-@EA's bot /codehub MR 12345 的门禁过了吗
-@EA's bot 帮我看看流水线最近一次构建结果
+@WeITSMbot /codehub 查看我的待检视MR
+@WeITSMbot /codehub MR 12345 的门禁过了吗
+@WeITSMbot 帮我看看流水线最近一次构建结果
 ```
 
 **能做什么**：
@@ -113,9 +101,9 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 **用法**：`/onebox <操作>` 或自然语言描述。
 
 ```
-@EA's bot /onebox 列出我云空间的文件
-@EA's bot /onebox 上传 local.zip 到 /共享目录
-@EA's bot /onebox 下载共享目录/配置文件.json
+@WeITSMbot /onebox 列出我云空间的文件
+@WeITSMbot /onebox 上传 local.zip 到 /共享目录
+@WeITSMbot /onebox 下载共享目录/配置文件.json
 ```
 
 **能做什么**：
@@ -128,9 +116,9 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 **用法**：`/wiki <查询>` 或自然语言描述。
 
 ```
-@EA's bot /wiki CodeAgent EA版本安装指南
-@EA's bot /wiki 搜索"插件开发"
-@EA's bot 帮我查一下EA版本changelog
+@WeITSMbot /wiki WeITSM安装指南
+@WeITSMbot /wiki 搜索"插件开发"
+@WeITSMbot 帮我查一下EA版本changelog
 ```
 
 **能做什么**：
@@ -143,11 +131,11 @@ EA_bot 部署在 CodeAgent EA 版本用户群中。在群里 **@EA's bot** 即�
 **用法**：`/autofix [条数]`，处理「EA版本问题反馈」表中 **状态为空 + EAbot分析结果为空** 的行。
 
 ```
-@EA's bot /autofix            # 处理全部待处理问题（全程后台无窗口，不弹窗）
-@EA's bot /autofix 3          # 本轮最多 3 条
-@EA's bot /autofix --row 26   # 只处理第 26 行（调试）
-@EA's bot /autofix --dry-run  # 只分诊，不改码、不回写
-@EA's bot /autofix --login    # 首次/登录过期时扫码登录一次（会开一个窗口）
+@WeITSMbot /autofix            # 处理全部待处理问题（全程后台无窗口，不弹窗）
+@WeITSMbot /autofix 3          # 本轮最多 3 条
+@WeITSMbot /autofix --row 26   # 只处理第 26 行（调试）
+@WeITSMbot /autofix --dry-run  # 只分诊，不改码、不回写
+@WeITSMbot /autofix --login    # 首次/登录过期时扫码登录一次（会开一个窗口）
 ```
 
 **每条的处理闭环**：导出截图 → 判定类型（bug / consult / external / insufficient）→
@@ -172,12 +160,12 @@ bug 则在 `fix/autofix-r<行号>` 分支修复并提 MR → 回写 L 列 → �
 **用法**：直接发问候、感谢或闲聊内容。
 
 ```
-@EA's bot 早上好
-@EA's bot 谢谢你
-@EA's bot 今天天气怎么样
+@WeITSMbot 早上好
+@WeITSMbot 谢谢你
+@WeITSMbot 今天天气怎么样
 ```
 
-EA_bot 会像群里的同事一样简短自然地回应。
+WeITSMbot 会像群里的同事一样简短自然地回应。
 
 ---
 
@@ -193,7 +181,7 @@ EA_bot 会像群里的同事一样简短自然地回应。
 | `/autofix [条数]` | 批量处理「EA版本问题反馈」表问题（仅维护者） | `/autofix 3` |
 | 无命令 | 技术答疑或闲聊 | `安装卡住了怎么办` |
 
-> 📌 群聊记得 **@EA's bot**，私聊直接发即可。
+> 📌 群聊记得 **@WeITSMbot**，私聊直接发即可。
 
 ---
 
@@ -201,42 +189,42 @@ EA_bot 会像群里的同事一样简短自然地回应。
 
 ### 1. 附带图片/文件
 
-EA_bot 支持接收图片和文件。发消息时附带截图、日志文件，EA_bot 会下载并读取内容进行分析。
+WeITSMbot 支持接收图片和文件。发消息时附带截图、日志文件，WeITSMbot 会下载并读取内容进行分析。
 
 ```
-@EA's bot 这个报错怎么解决？[附带截图]
-@EA's bot /日志分析 [附带日志zip包]
+@WeITSMbot 这个报错怎么解决？[附带截图]
+@WeITSMbot /日志分析 [附带日志zip包]
 ```
 
 ### 2. 引用回复
 
-在 WeLink 中 **引用** 某条消息后再 @ EA_bot，被引用的消息会作为上下文注入，帮助 EA_bot 更准确理解你的问题。
+在 WeLink 中 **引用** 某条消息后再 @ WeITSMbot，被引用的消息会作为上下文注入，帮助 WeITSMbot 更准确理解你的问题。
 
 ### 3. 多步编排
 
-EA_bot 支持多步操作。例如查 CodeHub MR 后，如果发现需要某人检视，EA_bot 可以通过回调接口直接给那位同事发 WeLink 消息通知。
+WeITSMbot 支持多步操作。例如查 CodeHub MR 后，如果发现需要某人检视，WeITSMbot 可以通过回调接口直接给那位同事发 WeLink 消息通知。
 
 ```
-@EA's bot /codehub 查MR 12345，如果需要检视就通知张三
+@WeITSMbot /codehub 查MR 12345，如果需要检视就通知张三
 ```
 
 ### 4. 上下文连贯
 
-EA_bot 按聊天单位（群/私聊）隔离会话，同一群/私聊内的对话会保持上下文连贯（最近 8 条消息）。日志分析的上下文在 10 分钟内可延续追问。
+WeITSMbot 按聊天单位（群/私聊）隔离会话，同一群/私聊内的对话会保持上下文连贯（最近 8 条消息）。日志分析的上下文在 10 分钟内可延续追问。
 
 ### 5. oncall 机制
 
-如果对 EA_bot 的回答不满意，回复中会提示当前 oncall 同学。您可以将问题登记在群空间表格中，oncall 同学会跟进处理。
+如果对 WeITSMbot 的回答不满意，回复中会提示当前 oncall 同学。您可以将问题登记在群空间表格中，oncall 同学会跟进处理。
 
 ---
 
 ## 五、常见问题
 
-### Q: EA_bot 没有回复怎么办？
+### Q: WeITSMbot 没有回复怎么办？
 
-- 检查是否 **@了 EA's bot**（群聊必须 @）
+- 检查是否 **@了 WeITSMbot**（群聊必须 @）
 - 等待 1-2 分钟（复杂问题或日志分析需要更多时间）
-- 确认网络正常，EA_bot 服务可能正在重启
+- 确认网络正常，WeITSMbot 服务可能正在重启
 
 ### Q: 回答不满意怎么办？
 
@@ -255,20 +243,20 @@ EA_bot 按聊天单位（群/私聊）隔离会话，同一群/私聊内的对�
 
 | | 群聊 | 私聊 |
 |---|------|------|
-| 触发方式 | 必须 @EA's bot | 直接发消息 |
+| 触发方式 | 必须 @WeITSMbot | 直接发消息 |
 | 上下文 | 群内最近 8 条 | 私聊最近 8 条 |
 | 会话隔离 | 按群隔离 | 按私聊隔离 |
 
-### Q: EA_bot 会记录我的消息吗？
+### Q: WeITSMbot 会记录我的消息吗？
 
-EA_bot 会记录聊天消息和问答记录（用于上下文和知识积累），仅本地存储，不会外泄。高质量问答会自动积累到 FAQ 知识库，帮助未来更好地回答类似问题。
+WeITSMbot 会记录聊天消息和问答记录（用于上下文和知识积累），仅本地存储，不会外泄。高质量问答会自动积累到 FAQ 知识库，帮助未来更好地回答类似问题。
 
 ---
 
 ## 六、能力一览
 
 ```
-🤖【EA_bot 能力清单】
+🤖【WeITSMbot 能力清单】
   •  发送技术问题 → 查 FAQ 知识库 + 分析 codeagent 源码答疑
   • /help → 显示本菜单
   • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线
@@ -287,8 +275,8 @@ EA_bot 会记录聊天消息和问答记录（用于上下文和知识积累）�
 
 - **EA 版本 changelog**：见群公告 wiki 链接
 - **手动下载地址**：wiki.huawei.com/domains/170006/wiki/397318/WIKI2026072011929803
-- **问题反馈**：在群里 @EA's bot 或联系当周 oncall 同学
+- **问题反馈**：在群里 @WeITSMbot 或联系当周 oncall 同学
 
 ---
 
-*本指南由 EA_bot 项目维护，如有建议请群内反馈。*
+*本指南由 WeITSMbot 项目维护，如有建议请群内反馈。*

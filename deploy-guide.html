@@ -220,7 +220,7 @@ earobot.py (单进程 asyncio)
 
 <h2 id="welinkbot">WeLinkBot.exe 配置</h2>
 <h3>目录结构</h3>
-<pre><code>cacEARobot/
+<pre><code>EAbot-feature-intent-routing/
 ├── WeLinkBot_3.0.4.0-Beta.exe    # WeLink 桌面端
 ├── config/
 │   └── config.json                # WeLinkBot 配置（WS 端口、密钥）
@@ -274,7 +274,7 @@ earobot.py (单进程 asyncio)
 <table>
 <tr><th>字段</th><th>说明</th><th>示例</th></tr>
 <tr><td><code>group_id</code></td><td>默认群组 ID（私聊时兜底回复目标）</td><td><code>1004912721650671813</code></td></tr>
-<tr><td><code>self_sender</code></td><td>机器人 WeLink 账号（防自激）</td><td><code>p_codeagenteabot</code></td></tr>
+<tr><td><code>self_sender</code></td><td>机器人 WeLink 账号（防自激）</td><td><code>p_WeITSMbot</code></td></tr>
 <tr><td><code>session_id</code></td><td>codeagent 持久会话 ID</td><td>UUID 格式</td></tr>
 <tr><td><code>source_repo</code></td><td>codeagent 分析的源码仓库路径</td><td><code>C:\path\to\repo</code></td></tr>
 <tr><td><code>codeagent</code></td><td>codeagent CLI 可执行文件路径</td><td><code>C:\...\codeagentcli.exe</code></td></tr>
@@ -353,7 +353,7 @@ if not is_private and not is_mentioned(text):
     return</code></pre>
 <ul>
 <li><strong>私聊</strong>：不需要 @，直接触发答疑</li>
-<li><strong>群聊</strong>：必须包含 @ 机器人名称（如 <code>@EA's bot</code>）才触发</li>
+<li><strong>群聊</strong>：必须包含 @ 机器人名称（如 <code>@WeITSMbot</code>）才触发</li>
 </ul>
 <h3>防自激循环</h3>
 <p>机器人自己发的消息也会被 WS 推送回来，必须跳过，否则会无限循环：</p>
@@ -361,9 +361,9 @@ if not is_private and not is_mentioned(text):
 if SELF_SENDER and sender == SELF_SENDER:
     return
 # 方式2：检查回复前缀（更可靠）
-if text.startswith("🤖【EA_bot】") or text.startswith("【EA_bot】"):
+if text.startswith("🤖【WeITSMbot】") or text.startswith("【WeITSMbot】"):
     return</code></pre>
-<p>前缀检查是主要防线，因为发送者账号格式可能不确定。所有机器人回复都带 <code>🤖【EA_bot】</code> 前缀。</p>
+<p>前缀检查是主要防线，因为发送者账号格式可能不确定。所有机器人回复都带 <code>🤖【WeITSMbot】</code> 前缀。</p>
 <h3>消息去重</h3>
 <p>WS 可能重复推送同一条消息，用 5 秒窗口去重：</p>
 <pre><code>def _is_duplicate(self, sender: str, text: str) -> bool:
@@ -408,7 +408,7 @@ if text.startswith("🤖【EA_bot】") or text.startswith("【EA_bot】"):
 <pre><code>def format_group_reply(question: str, answer: str) -> str:
     oncall = get_oncall_name()  # 从 duty.json 读值班人
     return (
-        "🤖【EA_bot】我先来试试回答：\n\n"
+        "🤖【WeITSMbot】我先来试试回答：\n\n"
         f"📌 问题：{question}\n\n"
         f"✅ 回答：{answer}\n\n"
         f"💬 若您对回答不满意，请将问题登记在群空间表格中..."
@@ -428,7 +428,7 @@ if text.startswith("🤖【EA_bot】") or text.startswith("【EA_bot】"):
     "content": "&lt;r&gt;&lt;n&gt;...&lt;/n&gt;&lt;g&gt;0&lt;/g&gt;&lt;c&gt;...&lt;/c&gt;&lt;/r&gt;",
     "groupId": "1004912721650671813",
     "groupName": "群名称",
-    "userAccount": "c00949692",
+    "userAccount": "l30026134",
     "chatType": 1,
     "chatContentType": 0
   }
@@ -493,10 +493,10 @@ def image_text_part(content: str) -> str:
 
 <h2 id="run">启动与运行</h2>
 <h3>启动命令</h3>
-<pre><code>cd C:\path\to\cacEARobot
+<pre><code>cd C:\path\to\EAbot-feature-intent-routing
 python earobot.py</code></pre>
 <h3>预期启动日志</h3>
-<pre><code>[2026-09-18 15:03:44] ═══ EA_bot 单进程 WS 架构启动 ═══
+<pre><code>[2026-09-18 15:03:44] ═══ WeITSMbot 单进程 WS 架构启动 ═══
 [2026-09-18 15:03:44] 群: 1004912721650671813
 [2026-09-18 15:03:44] WS: ws://127.0.0.1:4080
 [2026-09-18 15:03:44] session: 2b5b0e60-8310-4338-9134-c24774a24d78
@@ -507,9 +507,9 @@ python earobot.py</code></pre>
 [2026-09-18 15:03:51] [WS] 认证成功，开始监听消息</code></pre>
 <h3>测试验证</h3>
 <ol>
-<li>在群里 @ 机器人发一条问题，如 <code>@EA's bot 如何中断会话</code></li>
+<li>在群里 @ 机器人发一条问题，如 <code>@WeITSMbot 如何中断会话</code></li>
 <li>等待约 1-2 分钟（codeagent 答疑时间）</li>
-<li>群里应收到带 <code>🤖【EA_bot】</code> 前缀的回复</li>
+<li>群里应收到带 <code>🤖【WeITSMbot】</code> 前缀的回复</li>
 <li>私聊机器人发消息，不需要 @，直接触发</li>
 </ol>
 
@@ -523,7 +523,7 @@ python earobot.py</code></pre>
 <h3>图片下载超时</h3>
 <p>检查 WS response 的 <code>type</code> 字段是否匹配为 <code>"response"</code>（不是 <code>"action"</code>）。下载响应格式：<code>{"type": "response", "result": {"result": "本地路径"}}</code>。</p>
 <h3>机器人重复回复自己的消息</h3>
-<p>确认防自激逻辑生效：回复必须带 <code>🤖【EA_bot】</code> 前缀，<code>handle_message</code> 里检查 <code>text.startswith("🤖【EA_bot】")</code> 跳过。</p>
+<p>确认防自激逻辑生效：回复必须带 <code>🤖【WeITSMbot】</code> 前缀，<code>handle_message</code> 里检查 <code>text.startswith("🤖【WeITSMbot】")</code> 跳过。</p>
 <h3>codeagent 并发崩溃（EBADF）</h3>
 <p><code>codeagent -p</code> 不能并发调用，必须用 <code>asyncio.Semaphore(1)</code> 串行化。同时用 <code>run_in_executor</code> 把 subprocess 放到线程池避免阻塞事件循环。</p>
 <h3>codeagent 答疑超时</h3>

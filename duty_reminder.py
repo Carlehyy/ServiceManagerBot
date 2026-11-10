@@ -6,9 +6,9 @@ EA 值班提醒脚本：每天 9 点往指定群发送当日值班同学。
   python duty_reminder.py --dry-run    # 只打印消息不发送
 
 定时注册（Windows 计划任务，每天 09:00）：
-  schtasks /Create /TN "EA_DutyReminder" /TR "python C:\\Users\\c00949692\\innerArts\\cacEARobot\\duty_reminder.py" /SC DAILY /ST 09:00
+  schtasks /Create /TN "EA_DutyReminder" /TR "python D:\\00_MyProgramFiles\\EAbot-feature-intent-routing\\duty_reminder.py" /SC DAILY /ST 09:00
 
-复用 cacEARobot/bot.py 的 duty.json 排班表与 welink-cli 发送封装。
+复用 earobot.py 的 duty.json 排班表与 welink-cli 发送封装。
 """
 
 import subprocess
@@ -28,8 +28,8 @@ def build_message() -> str:
     """构造当日值班提醒消息文本。"""
     name = bot.get_oncall_name()
     if name:
-        return f"【EA_bot】:今天的ea值班同学是：{name}"
-    return "【EA_bot】:今天的ea值班同学是：（今日无排班）"
+        return f"【WeITSMbot】:今天的值班同学是：{name}"
+    return "【WeITSMbot】:今天的值班同学是：（今日无排班）"
 
 
 def main() -> int:
