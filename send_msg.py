@@ -12,20 +12,36 @@
 
 脚本内部用 UTF-8 构造 JSON 并 POST 到本地回调接口，避免 Windows
 cmd 下单引号/中文编码导致的问题。codeagent 不需要自己拼 JSON。
+
+阶段三 3.1/3.2：账号正则与回调端口统一走 config——正则来自
+eabot/validators.py 单一来源（读 config account_patterns），端口来自
+config/config.json 的 callback_port（读不到时回退 4081，保持独立可用）。
 """
 import json
-import re
 import sys
 import urllib.request
+from pathlib import Path
 
-PORT = 4081
+sys.path.insert(0, str(Path(__file__).parent))
+
+from eabot.validators import valid_account  # noqa: E402
 
 
-def valid_account(account: str) -> bool:
-    return bool(
-        re.match(r"^[a-zA-Z](?:wx\d+|\d{8})$", account)
-        or re.match(r"^\d{10,}$", account)
-    )
+def _load_port() -> int:
+    """回调端口：优先 config/config.json（含 local/secrets 合并后的 callback_port）。
+
+    读配置失败回退 4081——本脚本可能被 codeagent 在任意环境调用，
+    不能因配置问题完全不可用。
+    """
+    try:
+        from eabot.config import ConfigLoader
+        cfg = ConfigLoader(Path(__file__).parent).load(strict=False)
+        return int(cfg.get("callback_port", 4081))
+    except Exception:
+        return 4081
+
+
+PORT = _load_port()
 
 
 def main() -> int:

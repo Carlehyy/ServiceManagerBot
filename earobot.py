@@ -62,6 +62,7 @@ BASE_DIR = Path(__file__).parent
 # ══════════════════════════════════════════════════════════
 
 from eabot.config import ConfigLoader, ConfigError
+from eabot.validators import valid_account
 
 CONFIG_LOADER = ConfigLoader(BASE_DIR)
 try:
@@ -112,13 +113,24 @@ ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统�
 BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
     SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "WeITSMbot"
 CODEAGENT = CFG["codeagent"]
-FAQ_PATH = BASE_DIR / "FAQ.md"
-FAQ_PENDING_PATH = BASE_DIR / "FAQ_pending.md"
+# 数据文件路径（阶段三 3.7 外置：config data_files 段，schema 默认值=原硬编码；
+# 相对路径相对 BASE_DIR 解析，与 paths.data_file_path 同语义）
+_DATA_FILES = dict(CFG.get("data_files") or {})
+
+
+def _df(key: str, fallback: str) -> Path:
+    rel = str(_DATA_FILES.get(key) or fallback)
+    p = Path(rel)
+    return p if p.is_absolute() else BASE_DIR / p
+
+
+FAQ_PATH = _df("faq", "FAQ.md")
+FAQ_PENDING_PATH = _df("faq_pending", "FAQ_pending.md")
 # 待审核队列：每日合并把判定结果放这里，管理员批复后才真正写入 FAQ.md
-FAQ_REVIEW_PATH = BASE_DIR / "FAQ_review.json"
-SKILL_PATH = BASE_DIR / ".cac" / "skills" / "group-answer" / "SKILL.md"
+FAQ_REVIEW_PATH = _df("faq_review", "FAQ_review.json")
+SKILL_PATH = _df("skill", str(Path(".cac") / "skills" / "group-answer" / "SKILL.md"))
 RECORDS_DIR = BASE_DIR / CFG["records_dir"]
-STATE_FILE = BASE_DIR / CFG["state_file"]
+STATE_FILE = _df("state", CFG["state_file"])
 ANSWER_TIMEOUT = CFG["answer_timeout_sec"]
 MAX_REPLY_LEN = CFG["max_reply_len"]
 CONTEXT_WINDOW = CFG.get("context_window", 8)
@@ -126,11 +138,12 @@ CONTEXT_WINDOW = CFG.get("context_window", 8)
 LOG_SESSION_TTL = int(CFG.get("agent_log_session_ttl_sec", 600))
 
 # 日志包超过该大小（MB）时，解压后文件量大、分析耗时，放宽超时并提示用户
-LARGE_LOG_ZIP_MB = 10
-LARGE_LOG_TIMEOUT = 3600  # 60 分钟
+# （阶段三 3.6 外置：schema 已有默认值，与原硬编码一致）
+LARGE_LOG_ZIP_MB = int(CFG.get("large_log_zip_mb", 10))
+LARGE_LOG_TIMEOUT = int(CFG.get("large_log_timeout_sec", 3600))  # 60 分钟
 
 # WeLink 单条消息过长会被截断（实测 4800+ 字符只剩首行），超过此长度按行分片发送
-SEND_CHUNK_CHARS = 1200
+SEND_CHUNK_CHARS = int(CFG.get("send_chunk_chars", 1200))
 
 
 def _split_message(text: str, limit: int = SEND_CHUNK_CHARS) -> list[str]:
@@ -209,8 +222,8 @@ WEITSM_MODULES = {
 # 下辖代码仓清单：启动时扫描 SOURCE_REPO 各模块目录下含 .git 的一级子目录，之后由
 # _module_scan_loop 定期重扫，增删子仓自动刷新 prompt 清单（无需改代码维护静态快照）
 WEITSM_MODULE_REPOS: dict[str, list[str]] = {}
-# 模块扫描周期（秒）；子仓增删最迟一个周期后生效
-MODULE_SCAN_INTERVAL = 300
+# 模块扫描周期（秒）；子仓增删最迟一个周期后生效（阶段三 3.6 外置）
+MODULE_SCAN_INTERVAL = int(CFG.get("module_scan_interval_sec", 300))
 
 # 拼接成 prompt 用的模块清单文本（模块 → 业务描述 + 下辖代码仓清单）
 def _build_modules_desc(repos_map: dict) -> str:
@@ -490,7 +503,7 @@ def _append_jsonl(path: Path, record: dict) -> None:
 # ══════════════════════════════════════════════════════════
 
 def get_oncall_name(d: date | None = None) -> str:
-    duty_path = BASE_DIR / "duty.json"
+    duty_path = _df("duty", "duty.json")   # 阶段三 3.7：data_files.duty
     if not duty_path.exists():
         return ""
     try:
@@ -933,10 +946,12 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
     except Exception as e:
         print(f"[{now()}] [监听] {wid} 结果发送失败: {e}")
 
-TASKS_PATH = BASE_DIR / "tasks.json"
-TASKS_USER_PATH = BASE_DIR / "tasks_user.json"   # 用户创建的，已 gitignore
-SCHEDULER_STATE_PATH = BASE_DIR / "scheduler_state.json"
-SCHEDULER_AGENT_TIMEOUT = 1200
+# 数据文件路径（阶段三 3.7 外置：data_files 段；TASKS_USER 为用户任务，已 gitignore）
+TASKS_PATH = _df("tasks_system", "tasks.json")
+TASKS_USER_PATH = _df("tasks_user", "tasks_user.json")
+SCHEDULER_STATE_PATH = _df("scheduler_state", "scheduler_state.json")
+# （阶段三 3.6 外置：schema 已有默认值 1200，与原硬编码一致）
+SCHEDULER_AGENT_TIMEOUT = int(CFG.get("scheduler_agent_timeout_sec", 1200))
 
 
 def start_scheduler(bot):
@@ -1639,8 +1654,7 @@ def handle_schedule(question, context, image_path, chat_key, sender, bot):
 # ══════════════════════════════════════════════════════════
 # 定时任务 Handler（自然语言创建 + 管理）
 # ══════════════════════════════════════════════════════════
-
-SCHEDULE_ALLOWED = set(CFG.get("schedule_allowed", []))
+# （SCHEDULE_ALLOWED 重复定义已删：与上方 :1421 同一定义，阶段三 3.4）
 
 
 def _schedule_receiver(chat_key: str, sender: str) -> dict:
@@ -2873,9 +2887,8 @@ async def handle_callback_send(request):
         if not account or not text:
             return web.json_response({"ok": False, "error": "account and text required, got body: " + body[:200]}, status=400)
         # 账号格式校验：拦截明显无效的 account，避免消息退回 bot 自己还误报成功
-        # 有效个人账号：①拼音首字母+8位数字（l30026134/l30076656）②拼音首字母+wx+数字（twx1159283）
-        # 另放行纯数字长 ID（>=10位，视为群 ID）
-        if not (re.match(r"^[a-zA-Z](?:wx\d+|\d{8})$", account) or re.match(r"^\d{10,}$", account)):
+        # （阶段三 3.1：正则单一来源 eabot/validators.py，读 config account_patterns）
+        if not valid_account(account, CFG.get("account_patterns")):
             print(f"[{now()}] [回调] 账号格式无效被拒: {account!r}")
             return web.json_response({
                 "ok": False,

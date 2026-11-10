@@ -16,11 +16,38 @@ from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
-TASKS_USER_PATH = BASE_DIR / "tasks_user.json"
+
+
+def _load_tasks_user_path() -> Path:
+    """用户定时任务文件路径（阶段三 3.7 外置：config data_files.tasks_user）。"""
+    try:
+        from eabot.config import ConfigLoader
+        rel = str(ConfigLoader(BASE_DIR).load().get(
+            "data_files", {}).get("tasks_user", "tasks_user.json"))
+    except Exception:
+        rel = "tasks_user.json"
+    p = Path(rel)
+    return p if p.is_absolute() else BASE_DIR / p
+
+
+TASKS_USER_PATH = _load_tasks_user_path()
 
 # 待确认队列：chat_key → 已解析待确认的任务（内存态，超时丢弃）
 _PENDING: dict[str, dict] = {}
-PENDING_TTL_SEC = 300
+
+# 待确认 TTL（阶段三 3.3 统一 pending_ttl_sec；与 watcher 共用同一配置）
+
+
+def _load_pending_ttl() -> int:
+    try:
+        from eabot.config import ConfigLoader
+        return int(ConfigLoader(
+            Path(__file__).parent).load().get("pending_ttl_sec", 300))
+    except Exception:
+        return 300
+
+
+PENDING_TTL_SEC = _load_pending_ttl()
 
 
 def now() -> str:

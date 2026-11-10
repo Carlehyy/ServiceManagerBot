@@ -32,7 +32,21 @@ from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
-WATCHERS_PATH = BASE_DIR / "watchers.json"
+
+
+def _load_watchers_path() -> Path:
+    """监听规则文件路径（阶段三 3.7 外置：config data_files.watchers）。"""
+    try:
+        from eabot.config import ConfigLoader
+        rel = str(ConfigLoader(BASE_DIR).load().get(
+            "data_files", {}).get("watchers", "watchers.json"))
+    except Exception:
+        rel = "watchers.json"
+    p = Path(rel)
+    return p if p.is_absolute() else BASE_DIR / p
+
+
+WATCHERS_PATH = _load_watchers_path()
 
 # 冷却记录：watcher_id → 上次触发时间戳（内存态，重启清零可接受）
 _LAST_FIRE: dict[str, float] = {}
@@ -40,7 +54,21 @@ _LAST_FIRE: dict[str, float] = {}
 # 待确认队列：chat_key → {plan, sender, group_id, notify, ts}
 # 创建监听规则同样要先预览确认，避免误配置导致意外动作
 _PENDING: dict[str, dict] = {}
-PENDING_TTL_SEC = 300
+
+# 待确认 TTL（阶段三 3.3 统一 pending_ttl_sec；与 schedule_user 共用同一配置）
+# 延迟读 config：模块被 earobot import 时 config 已就绪，但独立 import 也安全
+
+
+def _load_pending_ttl() -> int:
+    try:
+        from eabot.config import ConfigLoader
+        return int(ConfigLoader(
+            Path(__file__).parent).load().get("pending_ttl_sec", 300))
+    except Exception:
+        return 300
+
+
+PENDING_TTL_SEC = _load_pending_ttl()
 
 
 def now() -> str:
@@ -162,13 +190,18 @@ def set_enabled(wid: str, owner: str, enabled: bool) -> bool:
 # ── 工号校验（不依赖 welink-cli） ────────────────────────
 # 机器人所在机器不一定装了 welink-cli，因此不做运行时姓名反查。
 # 姓名一律在创建阶段要求用户补工号，避免"配置成功但永远不触发"。
-
-ACCOUNT_RE = re.compile(r"^[a-zA-Z](?:wx\d+|\d{8})$")
+# （阶段三 3.1：正则单一来源 eabot/validators.py，config account_patterns 可热改）
 
 
 def is_valid_account(s: str) -> bool:
-    """是否形如 WeLink 工号：l00951924 / twx1159283。"""
-    return bool(ACCOUNT_RE.match((s or "").strip()))
+    """是否形如 WeLink 工号：l00951924 / twx1159283（person 模式精确匹配）。"""
+    try:
+        from eabot.validators import account_kind, DEFAULT_PATTERNS
+        return account_kind((s or "").strip(),
+                            {"person": DEFAULT_PATTERNS["person"]}) == "person"
+    except Exception:
+        import re as _re
+        return bool(_re.match(r"^[a-zA-Z](?:wx\d+|\d{8})$", (s or "").strip()))
 
 
 def split_senders(senders: list[str]) -> tuple[list[str], list[str]]:
