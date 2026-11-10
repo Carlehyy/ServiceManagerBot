@@ -5,23 +5,24 @@
   - 监听不需要 @ 机器人（定时任务也不需要，但定时任务根本不经消息）
   - 监听在消息链路的「@ 检查之前」执行，否则未 @ 的消息会被直接丢弃
 
-配置：watchers.json（已 gitignore），一条 watcher 形如：
+配置：watchers.json（已 gitignore），一条 watcher 形如（示例为 WeITSM 语义，
+新规则默认值来自 config 的 watcher_default_*，落盘后为规则快照）：
 {
-  "id": "ea_release",
+  "id": "watch_l30026134_20261110_120000_ab12",
   "enabled": true,
-  "group_id": "1004912721650671813",
-  "from": ["l00619703"],              // 空数组 = 任何人
-  "keywords": ["已发布", "EA."],       // 全部命中才算（AND）
-  "keywords_any": ["发布"],            // 任一命中即可（OR），与 keywords 二选一
-  "regex": "",                        // 正则（优先级最高）
-  "cooldown_sec": 300,                // 同一会话内冷却，防重复触发
-  "action": "agent",                  // agent = 交给 codeagent；或预注册函数名
-  "instruction": "…",                 // action=agent 时必填
+  "group_id": "490481024",
+  "from": [],                          // 空数组 = 任何人；须为完整工号
+  "keywords": ["提单"],                 // 全部命中才算（AND）
+  "keywords_any": [],                  // 任一命中即可（OR），与 keywords 二选一
+  "regex": "",                         // 正则（优先级最高）
+  "cooldown_sec": 300,                 // 同一会话内冷却，防重复触发
+  "action": "agent",                   // agent = 交给 codeagent
+  "instruction": "记录到 FAQ_pending",  // action=agent 时必填
   "timeout_sec": 1800,
-  "notify": {"type": "group", "id": "490481024"},
+  "notify": {"type": "group", "id": "490481024"},   // 结果发送目标
   "created_by": "l30026134",
-  "created_at": "2026-11-02 10:00:00",
-  "label": "EA 版本发布监听"
+  "created_at": "2026-11-10 12:00:00",
+  "label": "提单问题记录"
 }
 """
 
@@ -56,19 +57,23 @@ _LAST_FIRE: dict[str, float] = {}
 _PENDING: dict[str, dict] = {}
 
 # 待确认 TTL（阶段三 3.3 统一 pending_ttl_sec；与 schedule_user 共用同一配置）
-# 延迟读 config：模块被 earobot import 时 config 已就绪，但独立 import 也安全
+# 阶段六：改为 _live 实时读（热加载生效点）——模块级快照会导致改配置不生效
+
+
+def _live(key: str, default=None):
+    """读当前配置快照的 L1 字段（热加载生效点；读不到回退默认值）。"""
+    try:
+        from eabot.config import ConfigLoader
+        return ConfigLoader(BASE_DIR).load().get(key, default)
+    except Exception:
+        return default
 
 
 def _load_pending_ttl() -> int:
-    try:
-        from eabot.config import ConfigLoader
-        return int(ConfigLoader(
-            Path(__file__).parent).load().get("pending_ttl_sec", 300))
-    except Exception:
-        return 300
+    return int(_live("pending_ttl_sec", 300) or 300)
 
 
-PENDING_TTL_SEC = _load_pending_ttl()
+PENDING_TTL_SEC = _load_pending_ttl()  # 兼容旧引用（has_pending 等内部已改 _live）
 
 
 def now() -> str:
@@ -281,23 +286,73 @@ def reset_cooldown(wid: str = "") -> None:
 # ── 指令拼装 ─────────────────────────────────────────────
 
 def build_instruction(watcher: dict, sender: str, text: str) -> str:
-    """把触发上下文注入指令，让 codeagent 知道「谁在什么群里说了什么」。"""
+    """把触发上下文注入指令，让 codeagent 知道「谁在什么群里说了什么」。
+
+    阶段六：上下文头外置 prompts/_shared/watcher-trigger-context.md，
+    截断长度走 L1 的 watcher_trigger_ctx_max_chars（热加载）。
+    """
     base = watcher.get("instruction", "").strip()
+    max_chars = int(_live("watcher_trigger_ctx_max_chars", 500) or 500)
+    ctx_text = (text or "").strip()[:max_chars]
     ctx = (
         f"触发来源：WeLink 群 {watcher.get('group_id', '')}，"
-        f"发送人 {sender}，消息内容：\n{text.strip()[:500]}\n\n"
+        f"发送人 {sender}，消息内容：\n{ctx_text}\n\n"
     )
     return ctx + base
 
 
 # ── 管理命令辅助 ─────────────────────────────────────────
+# （阶段六：文案外置 templates/watcher-formats.json，渲染失败退化纯文本）
+
+from eabot.template import render as _render_tpl  # noqa: E402
+
+
+def _watcher_tpl(key: str) -> str:
+    """读 templates/watcher-formats.json 的文案模板（mtime 缓存）。"""
+    p = BASE_DIR / "templates" / "watcher-formats.json"
+    global _WATCHER_TPL_CACHE, _WATCHER_TPL_MTIME
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return ""
+    if _WATCHER_TPL_CACHE is None or _WATCHER_TPL_MTIME != mtime:
+        try:
+            _WATCHER_TPL_CACHE = json.loads(p.read_text(encoding="utf-8-sig"))
+            _WATCHER_TPL_MTIME = mtime
+        except Exception as e:
+            print(f"[{now()}] [模板] watcher-formats.json 加载失败: {e}")
+            _WATCHER_TPL_CACHE, _WATCHER_TPL_MTIME = {}, mtime
+    return _WATCHER_TPL_CACHE.get(key, "") or ""
+
+
+_WATCHER_TPL_CACHE: dict | None = None
+_WATCHER_TPL_MTIME: float = -1.0
+
+
+def _bot_display_name() -> str:
+    try:
+        import earobot
+        return earobot._bot_display_name()
+    except Exception:
+        return _live("bot_display_name") or "WeITSMbot"
+
 
 def format_watcher_list(owner: str = "") -> str:
     items = list_watchers(owner)
     if not items:
+        tpl = _watcher_tpl("list_empty")
+        if tpl:
+            try:
+                return _render_tpl(tpl, {
+                    "bot_display_name": _bot_display_name(),
+                    "usage_example": _live(
+                        "watcher_usage_example",
+                        "有人问「变更管理怎么提单」时，记录到 FAQ_pending")})
+            except Exception as e:
+                print(f"[{now()}] [模板] list_empty 渲染失败({e})，退化内置文案")
         return ("🤖【WeITSMbot·监听】你还没有配置监听规则。\n"
-                "用法：/监听 当有人问「变更管理怎么提单」时，记录到 FAQ_pending")
-    lines = [f"🤖【WeITSMbot·监听】共 {len(items)} 条："]
+                f"用法：/监听 {_live('watcher_usage_example', '')}")
+    lines = [f"🤖【{_bot_display_name()}·监听】共 {len(items)} 条："]
     for w in items:
         state = "启用" if w.get("enabled", True) else "已暂停"
         cond = (w.get("regex") or
@@ -314,7 +369,7 @@ def format_watcher_detail(wid: str, owner: str = "") -> str:
     if not w:
         return f"未找到监听规则 `{wid}`（或不属于你）"
     lines = [
-        f"🤖【WeITSMbot·监听】{w.get('label') or wid}",
+        f"🤖【{_bot_display_name()}·监听】{w.get('label') or wid}",
         f"状态：{'启用' if w.get('enabled', True) else '已暂停'}",
         f"群：{w.get('group_id') or '（全部群）'}",
         f"发送人：{', '.join(w.get('from') or []) or '（任何人）'}",
@@ -395,7 +450,7 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
     try:
         # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
         out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],
-                              timeout=120)
+                              timeout=int(_live("watcher_parse_timeout_sec", 120) or 120))
     except Exception as e:
         return {"ok": False, "ambiguity": f"解析调用失败: {e}"}
     reply = earobot.extract_final_reply(out) or out
@@ -445,12 +500,12 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
             return {"ok": False, "ambiguity": f"生成的正则非法: {e}"}
     if not (data.get("instruction") or "").strip():
         return {"ok": False, "ambiguity": "生成的指令为空"}
-    if float(data.get("confidence", 0) or 0) < 0.6:
+    if float(data.get("confidence", 0) or 0) < float(_live("watcher_min_confidence", 0.6) or 0.6):
         return {"ok": False, "ambiguity": data.get("ambiguity") or "置信度不足"}
 
     return {
         "ok": True,
-        "label": str(data.get("label", ""))[:20] or "监听规则",
+        "label": str(data.get("label", ""))[:int(_live("watcher_label_max_chars", 20) or 20)] or "监听规则",
         "from": good_from,
         "keywords": kws,
         "keywords_any": kws_any,
@@ -464,6 +519,11 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
 # ── 预览确认 ──────────────────────────────────────────────
 
 def format_preview(plan: dict, group_id: str) -> str:
+    """确认卡片（阶段六：文案外置 watcher-formats.json 的 preview 键）。
+
+    有效期分钟数从 pending_ttl_sec 实时换算（{{pending_ttl_min}}），
+    根治"5 分钟"与 TTL 配置不同步的误导。
+    """
     froms = ", ".join(plan.get("from") or []) or "任何人"
     if plan.get("regex"):
         cond = f"正则 `{plan['regex']}`"
@@ -471,20 +531,36 @@ def format_preview(plan: dict, group_id: str) -> str:
         cond = "且包含 " + " / ".join(f"「{k}」" for k in plan["keywords"])
     else:
         cond = "或包含 " + " / ".join(f"「{k}」" for k in plan.get("keywords_any") or [])
+    ttl_min = max(1, round(int(_live("pending_ttl_sec", 300) or 300) / 60))
+    tpl = _watcher_tpl("preview")
+    if tpl:
+        try:
+            return _render_tpl(tpl, {
+                "bot_display_name": _bot_display_name(),
+                "label": plan["label"],
+                "group": group_id or "（未指定）",
+                "from": froms,
+                "cond": cond,
+                "instruction": plan["instruction"],
+                "pending_ttl_min": ttl_min,
+            })
+        except Exception as e:
+            print(f"[{now()}] [模板] preview 渲染失败({e})，退化内置文案")
     return (
-        "🤖【WeITSMbot·监听】请确认下面的规则：\n\n"
+        f"🤖【{_bot_display_name()}·监听】请确认下面的规则：\n\n"
         f"📌 标题：{plan['label']}\n"
         f"👀 监听群：{group_id or '（未指定）'}\n"
         f"👤 发送人：{froms}\n"
         f"🔍 条件：{cond}\n"
         f"⚙️ 命中后执行：{plan['instruction']}\n\n"
         "回复「是」创建，「否」取消，「修改 <新描述>」调整"
-        "（只改触发条件或只改动作都可以，未提到的部分沿用原规则，5 分钟内有效）"
+        f"（只改触发条件或只改动作都可以，未提到的部分沿用原规则，{ttl_min} 分钟内有效）"
     )
 
 
 def build_watcher(plan: dict, group_id: str, owner: str,
                   notify: dict) -> dict:
+    """落盘新规则（阶段六：默认值快照化——读当前 L1，创建后不跟随配置漂移）。"""
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     import uuid
     wid = f"watch_{owner}_{ts}_{uuid.uuid4().hex[:4]}"
@@ -496,11 +572,11 @@ def build_watcher(plan: dict, group_id: str, owner: str,
         "keywords": plan.get("keywords") or [],
         "keywords_any": plan.get("keywords_any") or [],
         "regex": plan.get("regex") or "",
-        "cooldown_sec": 300,
+        "cooldown_sec": int(_live("watcher_default_cooldown_sec", 300) or 300),
         "action": "agent",
         "instruction": plan["instruction"],
         "label": plan["label"],
-        "timeout_sec": 1800,
+        "timeout_sec": int(_live("watcher_default_timeout_sec", 1800) or 1800),
         "notify": notify,
         "created_by": owner,
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

@@ -76,6 +76,15 @@ _L1_POLICY: list[tuple[str, type]] = [
     ("schedule_max_per_user", int),
     ("watcher_allowed", frozenset),
     ("watcher_max_per_user", int),
+    ("watcher_default_cooldown_sec", int),
+    ("watcher_default_timeout_sec", int),
+    ("watcher_parse_timeout_sec", int),
+    ("watcher_min_confidence", float),
+    ("watcher_label_max_chars", int),
+    ("watcher_trigger_ctx_max_chars", int),
+    ("watcher_answer_max_chars", int),
+    ("watcher_notify_timeout_sec", int),
+    ("watcher_usage_example", str),
     ("self_sender", str),
     ("admin_acct", str),
     ("bot_display_name", str),
@@ -121,6 +130,7 @@ def _cfg_contains(self, key: str) -> bool:
 _DEF_FIELD = {
     str: lambda: field(default=""),
     int: lambda: field(default=0),
+    float: lambda: field(default=0.0),
     bool: lambda: field(default=False),
     dict: lambda: field(default_factory=dict),
     frozenset: lambda: field(default_factory=frozenset),
@@ -191,6 +201,20 @@ def _coerce_int(raw, field_name: str) -> int:
     if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
         return int(raw)
     raise ConfigError(f"配置 {field_name} 应为整数，当前为: {raw!r}")
+
+
+def _coerce_number(raw, field_name: str) -> float:
+    """数值类型（int/float 均可，如置信度 0.6）。"""
+    if isinstance(raw, bool):
+        raise ConfigError(f"配置 {field_name} 应为数值，当前为布尔: {raw!r}")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str):
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    raise ConfigError(f"配置 {field_name} 应为数值，当前为: {raw!r}")
 
 
 # ── ConfigLoader ─────────────────────────────────────────
@@ -307,6 +331,15 @@ class ConfigLoader:
             return val
         if t == "integer":
             v = _coerce_int(val, name)
+            if "minimum" in spec and v < spec["minimum"]:
+                raise ConfigError(
+                    f"配置 {name}={v} 小于最小值 {spec['minimum']}")
+            if "maximum" in spec and v > spec["maximum"]:
+                raise ConfigError(
+                    f"配置 {name}={v} 大于最大值 {spec['maximum']}")
+            return v
+        if t == "number":
+            v = _coerce_number(val, name)
             if "minimum" in spec and v < spec["minimum"]:
                 raise ConfigError(
                     f"配置 {name}={v} 小于最小值 {spec['minimum']}")

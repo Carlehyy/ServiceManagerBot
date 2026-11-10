@@ -157,6 +157,10 @@ python earobot.py
 | 看当前生效值 | 管理员私聊 `/config show` |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |
 | 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串 |
+| 监听解析太严格/太松 | 调 `watcher_min_confidence`（默认 0.6）→ 热生效 |
+| 新建监听规则想改默认冷却/超时 | `watcher_default_cooldown_sec` / `watcher_default_timeout_sec`（只影响**新建**；存量规则是落盘快照，经 `/监听 修改` 更新） |
+| 换监听用法里的业务示例 | 改 `watcher_usage_example` → 裸 `/监听`、空列表、README 展示的示例同步换 |
+| 改监听交互文案（确认卡片/通知） | 编辑 `templates/watcher-formats.json` → 5 秒生效 |
 
 ## 八、配置出错时的行为
 

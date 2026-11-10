@@ -1,0 +1,18 @@
+{
+  "_meta": {
+    "语法": "与 prompts 共用 eabot/template.py 渲染器（{{var}} 双花括号）",
+    "说明": "监听功能全部交互文案（阶段六外置，设计 11.3.2）。",
+    "变量注入": "{{usage_example}} 从 L1 的 watcher_usage_example 注入；{{pending_ttl_min}} 由代码从 pending_ttl_sec 换算（max(1, round(ttl/60))）；{{icon}} ok→✅ / failed→❌ 由代码注入",
+    "渲染失败": "调用方退化纯文本，不吞内容（沿用 format_group_reply 模式）"
+  },
+  "list_header": "🤖【{{bot_display_name}}·监听】共 {{count}} 条：",
+  "list_item": "\n▸ `{{id}}`  {{label}}\n   {{state}} | 条件=`{{cond}}` | 群={{group}}\n   冷却 {{cooldown}}s",
+  "list_footer": "\n详情：/监听详情 <id>",
+  "list_empty": "🤖【{{bot_display_name}}·监听】你还没有配置监听规则。\n用法：/监听 {{usage_example}}",
+  "detail": "🤖【{{bot_display_name}}·监听】{{label}}\n状态：{{state}}\n群：{{group}}\n发送人：{{from}}\n正则：{{regex}}\n关键词(全部)：{{keywords}}\n关键词(任一)：{{keywords_any}}\n冷却：{{cooldown}} 秒\n动作：{{action}}\n{{instruction_line}}结果发送：{{notify}}",
+  "preview": "🤖【{{bot_display_name}}·监听】请确认下面的规则：\n\n📌 标题：{{label}}\n👀 监听群：{{group}}\n👤 发送人：{{from}}\n🔍 条件：{{cond}}\n⚙️ 命中后执行：{{instruction}}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改触发条件或只改动作都可以，未提到的部分沿用原规则，{{pending_ttl_min}} 分钟内有效）",
+  "notify_result": "{{icon}}【监听触发】{{label}}\n触发人：{{sender}}\n耗时 {{cost}}ms\n\n{{answer}}",
+  "usage": "🤖【{{bot_display_name}}·监听】\n创建：描述「谁」说「什么」时「做什么」，例如\n  /监听 {{usage_example}}\n管理：/监听列表｜/监听详情 <id>｜/监听暂停 <id>｜/监听恢复 <id>｜/监听删除 <id>",
+  "limit_exceeded": "你已有 {{count}} 条监听规则，上限 {{limit}} 条。请先用 /监听删除 <id> 清理。",
+  "parse_failed": "🤖【{{bot_display_name}}·监听】没能理解这个触发规则：{{ambiguity}}\n请说清楚：谁（可省略）、说什么关键词、命中后做什么。"
+}

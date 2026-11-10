@@ -957,7 +957,8 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
             "instruction": instruction,
         })
         answer = ask_agent(prompt, f"watch:{wid}",
-                           timeout=int(w.get("timeout_sec", 1800)),
+                           timeout=int(w.get("timeout_sec") or
+                                        _live("watcher_default_timeout_sec", 1800) or 1800),
                            kind="watch") or "（codeagent 无有效输出）"
         status, icon = "ok", "✅"
     except Exception as e:
@@ -972,14 +973,24 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
     target = notify.get("id") or ""
     if not target or bot is None:
         return
-    msg = (f"{icon}【监听触发】{w.get('label') or wid}\n"
-           f"触发人：{sender}\n"
-           f"耗时 {cost}ms\n\n"
-           f"{(answer or '（无输出）')[:1500]}")
+    # 通知卡片（阶段六：文案外置 watcher-formats.json 的 notify_result 键；
+    # 答案截断走 L1 watcher_answer_max_chars；渲染失败退化纯文本不吞结果）
+    answer_max = int(_live("watcher_answer_max_chars", 1500) or 1500)
+    try:
+        msg = _render_tpl(watcher._watcher_tpl("notify_result"), {
+            "icon": icon, "label": w.get("label") or wid,
+            "sender": sender, "cost": cost,
+            "answer": (answer or "（无输出）")[:answer_max]})
+    except Exception as e:
+        print(f"[{now()}] [模板] notify_result 渲染失败({e})，退化纯文本")
+        msg = (f"{icon}【监听触发】{w.get('label') or wid}\n"
+               f"触发人：{sender}\n"
+               f"耗时 {cost}ms\n\n"
+               f"{(answer or '（无输出）')[:answer_max]}")
     try:
         fut = asyncio.run_coroutine_threadsafe(
             bot.send_group_message(msg, target), bot._loop)
-        fut.result(timeout=60)
+        fut.result(timeout=int(_live("watcher_notify_timeout_sec", 60) or 60))
     except Exception as e:
         print(f"[{now()}] [监听] {wid} 结果发送失败: {e}")
 
@@ -1567,26 +1578,32 @@ def handle_watch(question, context, image_path, chat_key, sender, bot):
         return HandlerResult(f"▶️ 已恢复 `{wid}`" if hit else f"未找到 `{wid}`",
                              from_kb=True, write_kb=False)
 
-    # ── 创建 ──
-    if not body:
-        return HandlerResult(
-            "🤖【WeITSMbot·监听】\n"
-            "创建：描述「谁」说「什么」时「做什么」，例如\n"
-            "  /监听 有人问「变更管理怎么提单」时，记录到 FAQ_pending\n"
-            "管理：/监听列表｜/监听详情 <id>｜/监听暂停 <id>｜"
-            "/监听恢复 <id>｜/监听删除 <id>",
-            from_kb=True, write_kb=False)
+    # ── 创建 ──（裸 /监听 走上方「列表」分支返回 list_empty+示例，无独立 usage 文案）
 
     mine = watcher.list_watchers(sender)
-    if len(mine) >= WATCH_MAX_PER_USER:
+    max_rules = int(_live("watcher_max_per_user", WATCH_MAX_PER_USER) or 10)
+    if len(mine) >= max_rules:
+        try:
+            txt = _render_tpl(watcher._watcher_tpl("limit_exceeded"), {
+                "count": len(mine), "limit": max_rules})
+            return HandlerResult(txt, from_kb=True, write_kb=False)
+        except Exception:
+            pass
         return HandlerResult(
-            f"你已有 {len(mine)} 条监听规则，上限 {WATCH_MAX_PER_USER} 条。"
+            f"你已有 {len(mine)} 条监听规则，上限 {max_rules} 条。"
             "请先用 /监听删除 <id> 清理。", from_kb=True, write_kb=False)
 
     plan = watcher.parse_watcher(body, group_id)
     if not plan.get("ok"):
+        try:
+            txt = _render_tpl(watcher._watcher_tpl("parse_failed"), {
+                "bot_display_name": _bot_display_name(),
+                "ambiguity": plan.get("ambiguity", "")})
+            return HandlerResult(txt, from_kb=True, write_kb=False)
+        except Exception:
+            pass
         return HandlerResult(
-            f"🤖【WeITSMbot·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
+            f"🤖【{_bot_display_name()}·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
             "请说清楚：谁（可省略）、说什么关键词、命中后做什么。",
             from_kb=True, write_kb=False)
 
