@@ -211,10 +211,12 @@ class TestRouterGolden(unittest.TestCase):
 
 class TestHelpGolden(unittest.TestCase):
     def test_help(self):
+        # 阶段四 4.4 新增 /config 行（有意变更，其余逐字节保持）
         original = (
             "🤖【WeITSMbot 能力清单】\n"
             "  •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑\n"
             "  • /help → 显示本菜单\n"
+            "  • /config show → 管理员查看当前配置；/config → 立即热重载\n"
             "  • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线\n"
             "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
             "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"

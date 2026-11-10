@@ -1,5 +1,6 @@
 [
   {"pattern": "^/help\\b", "intent": "help"},
+  {"pattern": "^/config\\b|^/配置\\b", "intent": "config"},
   {"pattern": "^/teamwork\\b|^/协作\\b", "intent": "teamwork"},
   {"pattern": "^/codehub\\b", "intent": "codehub"},
   {"pattern": "^/onebox\\b", "intent": "onebox"},

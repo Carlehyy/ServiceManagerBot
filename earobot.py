@@ -113,6 +113,46 @@ ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统�
 BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
     SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "WeITSMbot"
 CODEAGENT = CFG["codeagent"]
+
+# ══════════════════════════════════════════════════════════
+# L1 热加载访问层（阶段四 4.2）：白名单/阈值/@ 名单等改为读当前快照，
+# 改 config 后无需重启即生效（frozen 快照整体替换，无半更新状态）
+# ══════════════════════════════════════════════════════════
+
+
+def _live(key: str, default=None):
+    """读当前配置快照的 L1 字段（热加载生效点）。"""
+    try:
+        return CONFIG_LOADER.current.get(key, default)
+    except Exception:
+        return CFG.get(key, default)
+
+
+def _group_ids() -> frozenset:
+    return frozenset(_live("group_ids", ()))
+
+
+def _internal_group_ids() -> frozenset:
+    return frozenset(_live("internal_group_ids", ()))
+
+
+def _bot_display_name() -> str:
+    v = _live("bot_display_name", "")
+    return v or BOT_DISPLAY_NAME
+
+
+def _admin_acct() -> str:
+    return _live("admin_acct", ADMIN_ACCT)
+
+
+def _max_reply_len() -> int:
+    return int(_live("max_reply_len", MAX_REPLY_LEN))
+
+
+def _public_sender_max_rounds() -> int:
+    return int(_live("public_sender_max_rounds", 5))
+
+
 # 数据文件路径（阶段三 3.7 外置：config data_files 段，schema 默认值=原硬编码；
 # 相对路径相对 BASE_DIR 解析，与 paths.data_file_path 同语义）
 _DATA_FILES = dict(CFG.get("data_files") or {})
@@ -307,6 +347,13 @@ CODEAGENT_CA_CERT = _resolve_local_path(
 
 BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot", "public AutoFixBot", "AutoFixBot", "p_AutoFixBot", "public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
 
+
+def _bot_mention_names() -> list[str]:
+    """@ 识别名（阶段四 4.2 热加载）：config bot_mention_names 优先，留空回退
+    硬编码兼容名单（含历史名，防热改清空后 @ 失效）。"""
+    live = list(_live("bot_mention_names", ()) or ())
+    return live or BOT_MENTION_NAMES
+
 RECORDS_DIR.mkdir(exist_ok=True)
 
 CODEAGENT_CWD = CFG.get("codeagent_cwd", "")
@@ -321,7 +368,8 @@ _SKILL_NAMES_RAW = _load_json_tpl("skill-names.json")
 SKILL_NAMES = {k: v for k, v in _SKILL_NAMES_RAW.items() if not k.startswith("_")}
 
 VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
-                "log_analysis", "autofix", "teamwork", "schedule", "watch"}
+                "log_analysis", "autofix", "teamwork", "schedule", "watch",
+                "config"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 # 命令正则 → 意图（阶段二外置：templates/command-rules.json）
 _COMMAND_RULES_RAW = _load_json_tpl("command-rules.json")
@@ -345,7 +393,8 @@ def info_redline(chat_key: str = "") -> str:
     保证红线始终在位（红线是安全约束，不允许静默丢失）。
     无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——输出可能被转发到任何地方。
     """
-    if chat_key.startswith("g:") and chat_key[2:] in INTERNAL_GROUP_IDS:
+    # （阶段四 4.2：内部白名单走热加载快照）
+    if chat_key.startswith("g:") and chat_key[2:] in _internal_group_ids():
         return PROMPTS.shared("info-redline-internal")
     return PROMPTS.shared("info-redline")
 
@@ -499,26 +548,14 @@ def _append_jsonl(path: Path, record: dict) -> None:
 
 
 # ══════════════════════════════════════════════════════════
-# 值班人
+# 值班人（阶段四 4.5：单一实现移入 eabot/duty.py，duty_reminder.py 共用）
 # ══════════════════════════════════════════════════════════
 
+from eabot.duty import get_oncall_name as _get_oncall_name_impl
+
+
 def get_oncall_name(d: date | None = None) -> str:
-    duty_path = _df("duty", "duty.json")   # 阶段三 3.7：data_files.duty
-    if not duty_path.exists():
-        return ""
-    try:
-        data = json.loads(duty_path.read_text(encoding="utf-8"))
-    except Exception:
-        return ""
-    today = d or date.today()
-    for week in data.get("weeks", []):
-        start = date.fromisoformat(week["start"])
-        if start <= today < start + timedelta(days=5):
-            idx = today.weekday()
-            duty = week.get("duty", [])
-            if 0 <= idx < len(duty):
-                return duty[idx]
-    return ""
+    return _get_oncall_name_impl(d, base_dir=BASE_DIR)
 
 def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
     oncall = get_oncall_name()
@@ -1116,8 +1153,8 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
                        timeout=ANSWER_TIMEOUT * 2, kind="chat")
     if not answer:
         return "抱歉，这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", False
-    if not is_private and len(answer) > MAX_REPLY_LEN:
-        answer = answer[:MAX_REPLY_LEN] + "…"
+    if not is_private and len(answer) > _max_reply_len():
+        answer = answer[:_max_reply_len()] + "…"
     return answer, False
 
 def save_image_base64(image_base64: str, image_name: str) -> str:
@@ -1263,8 +1300,8 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "example_account": ADMIN_ACCT or "l30026134",
     })
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}", kind="chat") or "收到～"
-    if len(answer) > MAX_REPLY_LEN:
-        answer = answer[:MAX_REPLY_LEN] + "…"
+    if len(answer) > _max_reply_len():
+        answer = answer[:_max_reply_len()] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
 
 def _strip_command_prefix(text: str, intent: str) -> str:
@@ -1286,8 +1323,8 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
     })
     answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
                        timeout=ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
-    if len(answer) > MAX_REPLY_LEN:
-        answer = answer[:MAX_REPLY_LEN] + "…"
+    if len(answer) > _max_reply_len():
+        answer = answer[:_max_reply_len()] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
 
 def handle_codehub(question, context, image_path, chat_key, sender, bot):
@@ -1438,9 +1475,11 @@ SCHEDULE_MAX_PER_USER = int(CFG.get("schedule_max_per_user", 10))
 
 
 def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
-    """权限判定：私聊任何人可建（只能发自己）；群聊仅白名单。"""
+    """权限判定：私聊任何人可建（只能发自己）；群聊仅白名单。
+    （阶段四 4.2：白名单与管理员走热加载快照）"""
     if chat_id_is_group(chat_key):
-        if sender in SCHEDULE_ALLOWED or sender == ADMIN_ACCT:
+        if (sender in frozenset(_live("schedule_allowed", ()))
+                or sender == _admin_acct()):
             return True, ""
         return False, ("🤖【WeITSMbot·定时】群聊中仅管理员可创建定时任务。\n"
                        "你可以私聊我创建，结果会私发给你。")
@@ -1458,8 +1497,10 @@ WATCH_MAX_PER_USER = int(CFG.get("watcher_max_per_user", 10))
 def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
     """监听规则会触发无人值守动作，权限比定时任务更严：
     私聊仅白名单；群聊仅白名单。默认沿用 schedule_allowed。
+    （阶段四 4.2：白名单与管理员走热加载快照）
     """
-    if sender in WATCHER_ALLOWED or sender == ADMIN_ACCT:
+    allowed = _live("watcher_allowed", ()) or _live("schedule_allowed", ())
+    if sender in frozenset(allowed) or sender == _admin_acct():
         return True, ""
     return False, ("🤖【WeITSMbot·监听】监听规则会触发无人值守动作，"
                    "仅管理员可配置。如需开通请联系群主。")
@@ -1469,8 +1510,10 @@ def _admin_override(sender: str) -> bool:
     """管理员可跨人操作监听/定时任务。
 
     仅作用于命令通道（/监听、/定时），不影响 AI 写文件的权限限制。
+    （阶段四 4.2：管理员账号热加载）
     """
-    return bool(ADMIN_ACCT) and sender.lower() == ADMIN_ACCT.lower()
+    acct = _admin_acct()
+    return bool(acct) and sender.lower() == acct.lower()
 
 
 def _owner_scope(sender: str) -> str:
@@ -1668,10 +1711,11 @@ def _schedule_receiver(chat_key: str, sender: str) -> dict:
 
 
 def _schedule_allowed(chat_key: str, sender: str) -> tuple[bool, str]:
-    """群聊仅白名单可建；私聊任何人都可以（但只能发给自己）。"""
+    """群聊仅白名单可建；私聊任何人都可以（但只能发给自己）。
+    （阶段四 4.2：白名单热加载）"""
     if not chat_id_is_group(chat_key):
         return True, ""
-    if sender in SCHEDULE_ALLOWED:
+    if sender in frozenset(_live("schedule_allowed", ())):
         return True, ""
     return False, ("定时任务在群聊中仅限管理员创建。"
                    "你可以私聊我创建，结果只会发给你自己。")
@@ -1867,8 +1911,8 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
         answer = res.text if res.ok else ""
 
     answer = answer or "协作处理未能完成，请稍后再试。"
-    if len(answer) > MAX_REPLY_LEN:
-        answer = answer[:MAX_REPLY_LEN] + "…"
+    if len(answer) > _max_reply_len():
+        answer = answer[:_max_reply_len()] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
 
 def _unpack_result(r):
@@ -1879,6 +1923,7 @@ def _unpack_result(r):
 
 INTENT_HANDLERS = {
     "help": "handle_help",
+    "config": "handle_config",
     "chitchat": "handle_chitchat",
     "codehub": "handle_codehub",
     "onebox": "handle_onebox",
@@ -1892,12 +1937,52 @@ INTENT_HANDLERS = {
 }
 
 
+def handle_config(question, context, image_path, chat_key, sender, bot):
+    """管理员运维命令（阶段四 4.4）：手动触发配置重载 + 当前生效值速览。
+
+    仅管理员（admin_acct）可用；非管理员一律拒绝并提示。
+    /config            → 立即热重载（等价于 watch 线程的下个周期）
+    /config show       → 显示关键 L1 字段当前生效值
+    """
+    if not _admin_override(sender):
+        return HandlerResult("🤖【WeITSMbot】/config 仅管理员可用",
+                             from_kb=True, write_kb=False)
+    body = re.sub(r"^/config\b|^/配置\b", "", question, flags=re.IGNORECASE).strip().lower()
+    if body.startswith("show") or body.startswith("查看"):
+        cfg = CONFIG_LOADER.current
+        lines = [
+            "🤖【WeITSMbot】当前生效配置（L1）",
+            f"  group_id: {cfg['group_id']}",
+            f"  group_ids: {len(_group_ids())} 个群",
+            f"  internal_group_ids: {len(_internal_group_ids())} 个群",
+            f"  bot_display_name: {_bot_display_name()}",
+            f"  admin_acct: {_admin_acct()}",
+            f"  max_reply_len: {_max_reply_len()}",
+            f"  public_sender_max_rounds: {_public_sender_max_rounds()}",
+            f"  enable_config_hot_reload: {cfg.get('enable_config_hot_reload', True)}",
+            f"  _loaded_at: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(cfg._loaded_at or 0))}",
+        ]
+        return HandlerResult("\n".join(lines), from_kb=True, write_kb=False)
+    cfg = CONFIG_LOADER.check_reload()
+    if cfg is None:
+        # 再跑一次 load 强制刷新（mtime 无变化时 check_reload 返回 None）
+        try:
+            cfg = CONFIG_LOADER.load()
+            return HandlerResult("🤖【WeITSMbot】配置已重载（内容无变化）",
+                                 from_kb=True, write_kb=False)
+        except ConfigError as e:
+            return HandlerResult(f"🤖【WeITSMbot】重载失败：{e}",
+                                 from_kb=True, write_kb=False)
+    return HandlerResult("🤖【WeITSMbot】配置已热重载（L1 已生效；L0 变更需重启）",
+                         from_kb=True, write_kb=False)
+
+
 # ══════════════════════════════════════════════════════════
 # 消息解析（WS 推送格式）
 # ══════════════════════════════════════════════════════════
 
 def strip_bot_mention(text: str) -> str:
-    for name in BOT_MENTION_NAMES:
+    for name in _bot_mention_names():
         text = re.sub(rf"@?\s*{re.escape(name)}\s*", "", text)
     return text.strip()
 
@@ -1905,8 +1990,9 @@ def is_mentioned(text: str) -> bool:
     """检查消息文本是否 @ 了机器人：名字必须紧跟 @ 之后（允许 @ 与名字间有空白），
     纯文本提及机器人名字（不带 @）不算 @，不触发应答。
     名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @WeITSMbotXyz 之类的前缀误配；
-    不能用 \b——CJK 也算词字符，\b 在"bot请"之间不生效。"""
-    for name in BOT_MENTION_NAMES:
+    不能用 \b——CJK 也算词字符，\b 在"bot请"之间不生效。
+    （阶段四 4.2：@ 名单热加载）"""
+    for name in _bot_mention_names():
         if re.search(rf"@\s*{re.escape(name)}(?![A-Za-z0-9_])", text):
             return True
     return False
@@ -2276,7 +2362,9 @@ class WSBot:
         if SELF_SENDER and sender.lower() == SELF_SENDER.lower():
             print(f"[{now()}] 跳过自身消息: sender={sender} group={group_id or '私聊'}")
             return
-        if text.startswith("🤖【WeITSMbot") or text.startswith("【WeITSMbot】"):
+        # （阶段四 4.2：防自激前缀用热加载的显示名，改名即时生效）
+        _b = _bot_display_name()
+        if text.startswith(f"🤖【{_b}") or text.startswith(f"【{_b}】"):
             print(f"[{now()}] 跳过自身前缀消息: sender={sender} group={group_id or '私聊'}")
             return
 
@@ -2287,21 +2375,26 @@ class WSBot:
             return
 
         # 群白名单：配置了 group_ids 时，只响应列表内的群（私聊不受限）
-        if not is_private and GROUP_IDS and group_id not in GROUP_IDS:
-            print(f"[{now()}] 非白名单群，忽略: group={group_id} sender={sender}")
-            return
+        # （阶段四 4.2：白名单走热加载快照，改 config 即时生效）
+        if not is_private:
+            live_group_ids = _group_ids()
+            if live_group_ids and group_id not in live_group_ids:
+                print(f"[{now()}] 非白名单群，忽略: group={group_id} sender={sender}")
+                return
 
         # bot↔bot 防死循环：p_ 开头的公共账号连续对话超过上限轮次后不再应答；
         # 真人（非 p_ 账号）发言时计数清零——真人一插话循环自然断开。
+        # （阶段四 4.2：轮次上限热加载）
+        max_rounds = _public_sender_max_rounds()
         is_public_sender = sender.lower().startswith("p_") and sender.lower() != SELF_SENDER.lower()
         if is_public_sender:
             rounds = self._public_rounds.get(chat_key, 0) + 1
         else:
             rounds = 0
         self._public_rounds[chat_key] = rounds
-        if is_public_sender and rounds > PUBLIC_SENDER_MAX_ROUNDS:
+        if is_public_sender and rounds > max_rounds:
             print(f"[{now()}] [防死循环] 公共账号 {sender} 在 {chat_key} 已连续 {rounds} 轮"
-                  f"（上限 {PUBLIC_SENDER_MAX_ROUNDS}），本轮不再应答")
+                  f"（上限 {max_rounds}），本轮不再应答")
             return
 
         # 去重
@@ -2318,7 +2411,7 @@ class WSBot:
         # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
         # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
         # sender 大小写不稳定（WeLink 推送差异），须忽略大小写比较。
-        if is_private and sender.lower() == ADMIN_ACCT.lower() and _load_review_queue():
+        if is_private and sender.lower() == _admin_acct().lower() and _load_review_queue():
             # 先判断这条消息是否真的是批复；不是则继续走正常答疑，不吞消息。
             if _parse_review_reply(text, _load_review_queue())[0] is not None:
                 try:
@@ -2929,6 +3022,11 @@ async def main():
     # 扫描 WeITSM 各模块下辖代码仓（启动首扫 + 每 5 分钟重扫，自动跟进子仓增删）
     start_module_scanner()
     print(f"[{now()}] 模块清单: {sum(len(v) for v in WEITSM_MODULE_REPOS.values())} 个代码仓，扫描周期 {MODULE_SCAN_INTERVAL}s")
+
+    # 配置热加载（阶段四 4.1）：mtime 轮询，L1/L2 变更 5 秒内生效；L0 只 WARN
+    CONFIG_LOADER.watch(interval=5.0)
+    print(f"[{now()}] 配置热加载: 已启动（5s 轮询；enable_config_hot_reload="
+          f"{CONFIG_LOADER.current.get('enable_config_hot_reload', True)}）")
 
     # 启动 WeLinkBot.exe
     bot_proc = start_welinkbot()

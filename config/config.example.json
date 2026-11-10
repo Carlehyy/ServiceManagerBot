@@ -29,5 +29,8 @@
   "schedule_allowed": ["l30026134"],
   "schedule_max_per_user": 10,
   "watcher_allowed": ["l30026134"],
-  "watcher_max_per_user": 10
+  "watcher_max_per_user": 10,
+  "bot_display_name": "WeITSMbot",
+  "duty_reminder_group_id": "939616758069777553",
+  "duty_reminder_enabled": false
 }

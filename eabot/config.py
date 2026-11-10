@@ -210,6 +210,8 @@ class ConfigLoader:
         self.schema_path = self.config_dir / "config.schema.json"
         self._lock = threading.RLock()
         self._current: Config | None = None
+        self._mtimes: dict[Path, float] = {}
+        self._watch_thread: threading.Thread | None = None
 
     # -- 文件读取 --------------------------------------------------------
     @staticmethod
@@ -418,6 +420,89 @@ class ConfigLoader:
             if self._current is None:
                 return self.load()
             return self._current
+
+    # -- 热加载（设计 4.2 / 阶段四 4.1） --------------------------------
+    # L0 字段集合：diff 后只 WARN 不应用（连接/端口/路径无法安全热改）
+    _L0_FIELDS = frozenset(
+        name for name, _ in _L0_DEPLOY + _L0_SECRETS)
+
+    def _diff_layers(self, old: Config, new: Config) -> tuple[bool, bool]:
+        """返回 (l0_changed, l1_changed)。供 watch 与 /config reload 判定。"""
+        l0 = l1 = False
+        for name in CONFIG_FIELD_NAMES:
+            if getattr(old, name, None) != getattr(new, name, None):
+                if name in self._L0_FIELDS:
+                    l0 = True
+                else:
+                    l1 = True
+        return l0, l1
+
+    def _watch_files(self) -> list[Path]:
+        return [self.config_dir / n for n in
+                ("config.json", "local.json", "secrets.json")]
+
+    def check_reload(self) -> Config | None:
+        """检查 mtime 变化并重载（幂等，无变化返回 None）。
+
+        重载失败（校验错/JSON 坏）→ 打印 ERROR 并保留旧快照（不中断服务）。
+        L0 变更 → 打印"需重启"WARN（不回滚快照：L0 热改本就无效，
+        但新快照对后续 L1 读取无害；重启后完全生效）。
+        """
+        try:
+            mtimes = {p: p.stat().st_mtime for p in self._watch_files()
+                      if p.exists()}
+        except OSError:
+            return None
+        if mtimes == self._mtimes:
+            return None
+        self._mtimes = mtimes
+        try:
+            cfg = self.load()
+        except ConfigError as e:
+            print(f"[配置] ❌ 热重载失败，保留旧快照: {e}")
+            return None
+        old = self._current
+        if old is not None:
+            l0_changed, l1_changed = self._diff_layers(old, cfg)
+            if l1_changed:
+                print(f"[配置] ✅ 热重载生效（L1 策略/内容已应用）")
+            if l0_changed:
+                print(f"[配置] ⚠️ 检测到 L0 基础设施字段变更（路径/端口/凭据）——"
+                      f"需重启进程才能生效，当前进程沿用旧值")
+        return cfg
+
+    def watch(self, interval: float = 5.0) -> threading.Thread:
+        """启动后台轮询线程（daemon）：mtime 变化时热重载。
+
+        只在 enable_config_hot_reload=true 时实际重载（评审已确认 L1/L2
+        全部热加载、L0 重启）。进程内只起一个线程，重复调用返回已有线程。
+        """
+        with self._lock:
+            if self._watch_thread is not None and self._watch_thread.is_alive():
+                return self._watch_thread
+            t = threading.Thread(target=self._watch_loop, daemon=True,
+                                 name="eabot-config-watch",
+                                 kwargs={"interval": interval})
+            self._watch_thread = t
+            t.start()
+            return t
+
+    def _watch_loop(self, interval: float) -> None:
+        # 初始化基线 mtime（首帧不算变更）
+        try:
+            self._mtimes = {p: p.stat().st_mtime for p in self._watch_files()
+                            if p.exists()}
+        except OSError:
+            self._mtimes = {}
+        while True:
+            time.sleep(interval)
+            try:
+                if not self.current.get("enable_config_hot_reload", True):
+                    continue
+                self.check_reload()
+            except Exception as e:
+                # 轮询循环永不退出：任何异常都吞掉打日志
+                print(f"[配置] watch 异常（继续轮询）: {type(e).__name__}: {e}")
 
 
 def _jsonable(v):

@@ -1,6 +1,7 @@
 🤖【WeITSMbot 能力清单】
   •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑
   • /help → 显示本菜单
+  • /config show → 管理员查看当前配置；/config → 立即热重载
   • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线
   • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件
   • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档
