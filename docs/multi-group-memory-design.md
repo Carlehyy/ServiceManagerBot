@@ -325,9 +325,13 @@ schema 扩 5 字段（`config/config.schema.json`），全部 L1 热加载。
    - ✅ **已定（2026-11-10 用户拍板）：A·不带提示**——命令回执已足够；看当前话题用 `/会话列表`
 4. **`/新话题` 权限**
    - ✅ **已定（2026-11-10 用户拍板）：暂不做权限控制，所有群成员可用**——与 @ 提问同门槛（伤害等级：低、可逆、限本群；将来若滥用，加白名单校验仅 5 行）
-5. **MR ② 分支策略**：基于 MR ① 合入后的 `feature/intent-routing` 新拉 `feature/multi-group-memory`（团队原规划），还是直接续在 `feature/intent-routing-configuration-driven` 上？推荐**新拉**（两个 MR 独立评审/回滚）。
+5. **MR ② 分支策略**
+   - ✅ **已定（2026-11-10 用户拍板）：不等 MR ① 合入，直接续在 `feature/intent-routing-configuration-driven` 分支提交**——三个实施阶段各成一个 commit，标题格式统一：
+     `EAbot 多群 memory 独立化详细设计方案MR_阶段 A：SessionKey + SessionRouter 骨架`
+     `EAbot 多群 memory 独立化详细设计方案MR_阶段 B：handler 接线 + 红线联动`
+     `EAbot 多群 memory 独立化详细设计方案MR_阶段 C：/会话 命令族 + 文档`
 
-> **评审结论（2026-11-10）**：1~4 已全部定案（用户逐项拍板）；仅剩讨论点 5（分支策略，无技术风险，默认按推荐新拉）。**方案可进入实施**。
+> **评审结论（2026-11-10）**：讨论点 1~5 **全部定案**（用户逐项拍板）。**方案评审通过，立即在当前分支实施**。
 
 ---
 
