@@ -40,8 +40,38 @@ EAbot-feature-intent-routing/
 ├── sender.py                   # 发送通道抽象（BotSender / GatewaySender）
 ├── send_msg.py                 # 给同事/群发消息的封装脚本（供 codeagent 调用）
 ├── verify_scheduler.py         # 调度器自检脚本（22 项断言）
-├── config.json                 # 机器人配置
-├── config/config.json          # WeLinkBot.exe 配置（WS 端口/密钥）
+├── duty_reminder.py            # 值班提醒脚本（独立进程，WS 直连 WeLinkBot）
+├── config/                     # 配置化目录（详见 docs/configuration.md）
+│   ├── config.json             #   主配置（L0 部署 + L1 策略，gitignore）
+│   ├── config.schema.json      #   字段定义/类型/默认值（入库）
+│   ├── config.example.json     #   模板（入库）
+│   ├── secrets.json            #   凭据（gitignore）
+│   └── local.json              #   本机覆盖（可选，gitignore）
+├── eabot/                      # 配置化基础包
+│   ├── config.py               #   ConfigLoader（校验/默认值/热加载/审计）
+│   ├── paths.py                #   路径解析（{base}/{home} 占位 + 通配探测）
+│   ├── template.py             #   模板渲染器（{{var}}/{{#if}}/{{#each}}/{{> partial}}）
+│   ├── prompts.py              #   prompt 文件加载 + mtime 缓存
+│   ├── validators.py           #   账号正则单一来源
+│   ├── duty.py                 #   值班查询纯函数（零模块级副作用）
+│   └── ws_sender.py            #   WS 直连发送（duty_reminder 用）
+├── prompts/                    # 外置 prompt（L2 内容层，改完 5 秒热生效）
+│   ├── qa.md / chitchat.md / router.md / ...   # 12 个主文件
+│   └── _shared/                # 红线×3 + 解析器 base-rules×2（{{> 名字}} 引用）
+├── templates/                  # 外置模板（L2）
+│   ├── reply-formats.json      #   回复格式（按 intent）
+│   ├── command-rules.json      #   命令正则 → 意图
+│   ├── skill-names.json        #   意图 → skill 名
+│   └── help-text.md            #   /help 能力清单
+├── scripts/
+│   ├── migrate_config.py       # 旧配置一次性迁移（备份 *.bak.<ts>）
+│   ├── read_feedback_sheet.ps1 / export_sheet_images.ps1 / auto_fix.ps1
+│   └── ...
+├── tests/                      # 单元测试（129 例：schema/模板/迁移/热加载/golden）
+├── docs/
+│   ├── configuration.md        # 配置指南（运维手册）
+│   ├── config-driven-design.md # 配置化设计方案（L0~L3 分层）
+│   └── feedback-sheet-access.md
 ├── WeLinkBot_3.0.4.0-Beta.exe  # WeLink 桌面端
 ├── FAQ.md                      # FAQ 知识库（正式 Q 编号）
 ├── FAQ_review.json             # FAQ 待审核队列（运行时，gitignore）
@@ -51,19 +81,11 @@ EAbot-feature-intent-routing/
 ├── watchers.json               # 群消息监听规则（运行时，gitignore）
 ├── scheduler_state.json        # 调度状态/下次触发时间（运行时，gitignore）
 ├── duty.json                   # 值班排班表
-├── duty_reminder.py            # 值班提醒脚本（可选）
 ├── EA_CHANGELOG.md             # EA 版本 Changelog 汇编（EA.01~EA.35）
 ├── requirements.txt            # Python 依赖
 ├── architecture.html           # 架构文档
 ├── deploy-guide.html           # 部署指南
-├── docs/
-│   └── feedback-sheet-access.md  # 反馈表（OneBox）读写指南
-├── scripts/
-│   ├── read_feedback_sheet.ps1   # 读反馈表为 CSV（Edge CDP + WPS API）
-│   ├── export_sheet_images.ps1   # 导出反馈表 DISPIMG 截图为 PNG
-│   └── auto_fix.ps1              # 反馈表顺序自动修复编排器（/autofix 后端）
-├── src/CodeAgentCLI            # codeagent 源码快照（独立 git 仓，gitignore）
-├── state.json / records/ / images/ / temp/ / log/   # 运行时数据（gitignore）
+├── state.json / records/ / images/ / temp/ / log/ / logs/   # 运行时数据（gitignore）
 └── .cac/skills/                # 本地 Skill 定义
     ├── chitchat/SKILL.md       #   闲聊回应规范
     └── group-answer/SKILL.md   #   群聊答疑规范（含信息红线 / 只读 FAQ 约束）
@@ -88,31 +110,41 @@ EAbot-feature-intent-routing/
 Get-NetTCPConnection -LocalPort 4080 -State Listen
 ```
 
-### 2. 修改 config.json
+### 2. 生成配置（config/ 目录）
+
+配置化改造后配置统一放 `config/` 目录（L0~L3 分层、L1/L2 支持 5 秒热加载，完整说明见 **docs/configuration.md**）：
+
+```powershell
+# 方式 A：新部署——从模板复制
+Copy-Item config\config.example.json config\config.json
+
+# 方式 B：从旧版根目录 config.json/secrets.json 一次性迁移（自动备份 *.bak.<ts>）
+python scripts\migrate_config.py
+```
+
+必改字段（L0，改完需重启才生效）：
 
 | 字段 | 说明 | 示例 |
 |------|------|------|
-| `ws_url` | WeLinkBot WS 地址 | `ws://127.0.0.1:4080` |
-| `ws_secret` | WS 认证密钥（空=不校验） | `""` |
-| `group_id` | 默认群 ID（私聊兜底回复） | `1004912721650671813` |
-| `self_sender` | 机器人 WeLink 账号 | `p_WeITSMbot` |
-| `admin_acct` | 管理员账号（FAQ 审核报告、跨人操作权限） | `l30026134` |
-| `codeagent` | codeagent CLI 路径 | `C:\...\codeagentcli.exe` |
-| `codeagent_cwd` | codeagent 工作目录（session 绑定） | `C:\Program Files\CodeAgentCLI` |
-| `codeagent_ca_cert` | codeagent CA 证书路径 | `C:\...\cert.pem` |
-| `source_repo` | 答疑分析的源码仓库（不存在时自动回退到 `src/CodeAgentCLI`） | `D:\01_WeITSMCode` |
-| `enable_intent_router` | 启用意图路由 | `true` |
-| `router_timeout_sec` | LLM 路由分类超时 | `60` |
-| `callback_port` | HTTP 回调服务端口 | `4081` |
-| `answer_timeout_sec` | 答疑超时（日志分析大包自动放宽到 30 分钟） | `300` |
-| `max_reply_len` | 群聊回复最大字数 | `800` |
-| `context_window` | 上下文消息条数 | `8` |
-| `schedule_allowed` | 可用 `/定时` 的账号白名单 | `["l30026134"]` |
-| `schedule_max_per_user` | 每人定时任务上限 | `10` |
-| `watcher_allowed` | 可用 `/监听` 的账号白名单 | `["l30026134"]` |
-| `watcher_max_per_user` | 每人监听规则上限 | `10` |
+| `source_repo` | WeITSM 源码工作区根目录（启动校验，缺了直接退出） | `D:\01_WeITSMCode` |
+| `codeagent` | codeagent CLI 路径（启动校验） | `C:\...\codeagentcli.exe` |
+| `group_id` / `self_sender` / `admin_acct` | 默认群 / 机器人账号 / 管理员 | `490481024` / `p_WeITSMbot` / `l30026134` |
+| `ws_url` / `callback_port` | WS 桥接 / HTTP 回调端口 | `ws://127.0.0.1:4080` / `4081` |
+
+常用策略字段（L1，**保存后 5 秒自动热生效，无需重启**）：
+
+| 字段 | 说明 |
+|------|------|
+| `group_ids` | 群响应白名单（空=所有群） |
+| `internal_group_ids` | WeITSM 内部群（信息红线豁免） |
+| `bot_display_name` / `bot_mention_names` | 显示名 / @ 识别名（改名即时生效，含防自激） |
+| `max_reply_len` / `public_sender_max_rounds` | 回复上限 / 防 bot 互刷轮次 |
+| `schedule_allowed` / `watcher_allowed` | /定时 /监听 权限名单 |
+
+凭据（`config/secrets.json`，gitignore）：`agent_app_id`/`agent_api_key`（SDK 后端，缺了自动回落 `-p`）、`ws_secret`。
 
 > 获取群 ID：先跑起来，在群里发条消息，看日志 `[WS 收到]` 里的 `data.groupId`。
+> 管理员可私聊发 `/config show` 随时查看当前生效配置；改完配置发 `/config` 立即热重载。
 
 ### 3. 部署 Skill
 
@@ -138,7 +170,9 @@ python earobot.py
 ```
 [...] ═══ WeITSMbot 单进程 WS 架构启动 ═══
 [...] sessions: N 个聊天会话
-[...] source_repo: C:\...\src\CodeAgentCLI
+[...] source_repo: D:\01_WeITSMCode
+[...] 模块清单: 9 模块共 39 个代码仓，扫描周期 300s
+[...] 配置热加载: 已启动（5s 轮询；enable_config_hot_reload=True）
 [...] WS 端口已监听，WeLinkBot 已在运行，跳过启动
 [...] [回调] HTTP 服务监听 http://127.0.0.1:4081/send
 [...] [调度] 共 N 个任务，启用 M 个；tick=30s
@@ -154,6 +188,7 @@ python earobot.py
 - **命令**：`/help` `/codehub <查询>` `/onebox <操作>` `/wiki <查询>` `/日志分析 <问题> + 日志包`
 - **定时**：`/定时 每天 9 点查待我检视的 MR`
 - **监听**：`/监听 当 l00619703 发消息同时包含 "EA." 和 "发布" 时提醒我`
+- **运维**（管理员私聊）：`/config show` 查看当前生效配置；`/config` 立即热重载
 
 ## 触发规则
 
