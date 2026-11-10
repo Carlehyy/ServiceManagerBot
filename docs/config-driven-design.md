@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档版本 | v1.1（评审通过稿） |
-| 编写日期 | 2026-11-09 |
+| 文档版本 | v1.2（评审稿：新增第十一章监听配置化） |
+| 编写日期 | 2026-11-09（一~十章）／2026-11-10（第十一章） |
 | 目标分支 | `feature/intent-routing-configuration-driven` |
 | 基线版本 | `feature/intent-routing` @ 2026-11-09 |
-| 状态 | ✅ 评审通过，可进入实施（评审结论见 10.3） |
+| 状态 | 一~十章**已评审通过并实施完成**（远端 7d52873，129 单测全绿）；**第十一章待评审** |
 
 ---
 
@@ -1208,24 +1208,196 @@ def send_text_via_ws(ws_url, secret, account, text, timeout: int = 10) -> bool:
 | 层 | 字段数 | 说明 |
 |---|---|---|
 | **L0 基础设施** | **17** | **凭据 4**（`agent_app_id`、`agent_api_key`、`ws_secret`、`codehub_token` 预留）<br>**部署 13**（可执行/配置文件 3 + 路径 6 + 数据文件 1 + 探测候选 1 + 端口 1 + 连接 1） |
-| **L1 策略** | **32** | 身份/@识别 5（`group_id`、`self_sender`、`admin_acct`、`bot_display_name`、`bot_mention_names`）<br>+ 白名单 4 + 后端 4 + 超时 6 + 阈值 6 + 值班提醒 2 + 热加载开关 1 + 其他 4 |
-| **L2 内容** | **16 个文件** | prompt 9 + shared 3 + 模板 4（含 help） |
+| **L1 策略** | **32**（第十一章实施后 41） | 身份/@识别 5（`group_id`、`self_sender`、`admin_acct`、`bot_display_name`、`bot_mention_names`）<br>+ 白名单 4 + 后端 4 + 超时 6 + 阈值 6 + 值班提醒 2 + 热加载开关 1 + 其他 4<br>（待评审：监听 9——见 11.3） |
+| **L2 内容** | **16 个文件**（第十一章实施后 18） | prompt 9 + shared 3 + 模板 4（含 help）<br>（待评审：watcher-formats.json + watcher-trigger-context.md——见 11.3） |
 | **L3 运行态** | **9 个文件** | 路径纳入 L0 `data_files` |
 
 > L0 层内物理隔离：凭据 → `secrets.json`（gitignore）；部署路径 → `config.json`。
 
-### 10.3 评审结论（2026-11-09 已确认）
+### 10.3 评审结论（一~十章已全部实施，2026-11-10）
 
-| # | 议题 | 评审结论 | 落点 |
+| # | 议题 | 评审结论 | 落点 | 实施状态 |
+|---|---|---|---|---|
+| 1 | 分层是否合理 | 凭据层与部署层合并为 **L0 基础设施层**，最终保留 L0~L3 四层 | 3.2 | ✅ 已实施 |
+| 2 | 热加载范围 | **除 L0 外，L1/L2 全部字段与文件均支持热加载**，不设例外 | 3.2、4.2、阶段四 | ✅ 已实施 |
+| 3 | Prompt 变量语法 | **需要条件/循环语法**：`{{#if}}`/`{{else}}`/`{{#each}}`/`{{> partial}}`，自研 150 行渲染器 | 4.5.1、阶段二 | ✅ 已实施 |
+| 4 | 阶段划分 | **不裁剪**，13 → 16 人天，按一~五全量实施 | 六 | ✅ 已实施（129 单测全绿） |
+| 5 | 兼容策略 | **一次性切换**，不做新旧双读；迁移脚本 + 备份 | 1.2 目标、4.2、阶段一、回滚策略 | ✅ 已实施 |
+| 6 | `duty_reminder.py` 缺陷 | **单独成章（第八章）**，含现象/根因/方案，纳入阶段四 4.5 一并实施 | 八、阶段四 | ✅ 已实施 |
+| 7 | 监听（watcher）配置化 | **新增第十一章专项设计**，2026-11-10 待评审 | 十一 | ⏳ 待评审 |
+
+**遗留待确认**：第十一章（监听配置化）待评审。
+
+---
+
+## 十一、专项设计：监听（watcher）配置化（2026-11-10，待评审）
+
+> 用户指出的触发点：README 示例 `/监听 当 l00619703 发消息同时包含 "EA." 和 "发布" 时提醒我`
+> ——这是 EA 时代的业务示例（工号、关键词），WeITSM 语境下属于 **B 类业务标识硬编码** 的残留。
+> 借此对监听功能整体做一次配置化审计，发现除文案外还有一批数值与模板硬编码。
+
+### 11.1 现状盘点：监听链路的硬编码清单
+
+监听链路 = `handle_watch`（命令交互）→ `parse_watcher`（LLM 解析）→ `format_preview`（确认）
+→ `build_watcher`（落盘）→ `match/cooldown`（命中）→ `run_watcher_action`（执行+通知）。
+
+| # | 位置 | 类型 | 内容 | 现状影响 |
+|---|---|---|---|---|
+| 1 | `README.md:190` | B 类·文案 | `/监听 当 l00619703 …"EA." 和 "发布"…` 示例 | EA 时代工号+关键词，误导 WeITSM 用户 |
+| 2 | `watcher.py:24`（docstring） | B 类·文案 | 示例群 `1004912721650671813`、label「EA 版本发布监听」 | 同上 |
+| 3 | `watcher.py:288` | C 类·数值 | `build_instruction` 触发消息截断 `[:500]` | 调整需改代码 |
+| 4 | `watcher.py:296-309` | D 类·模板 | `format_watcher_list`：前缀/空状态示例/条目格式 | 文案改动需改代码 |
+| 5 | `watcher.py:312-331` | D 类·模板 | `format_watcher_detail`：11 行固定格式 + 指令截断 `[:200]` | 同上 |
+| 6 | `watcher.py:398` | C 类·数值 | `parse_watcher` 调 codeagent 超时 `timeout=120` | 与 `scheduler_agent_timeout` 等并列的散落超时 |
+| 7 | `watcher.py:448` | C 类·阈值 | 解析置信度下限 `0.6` | 调松/调紧要改代码 |
+| 8 | `watcher.py:453` | C 类·阈值 | label 截断 `[:20]`（回显给用户） | 同上 |
+| 9 | `watcher.py:466-483` | D 类·模板 | `format_preview`：确认卡片 6 行 + **"5 分钟内有效"** | ⚠️ 文案把 `pending_ttl_sec=300` 语义写死成"5 分钟"——改 TTL 文案不同步，用户被误导 |
+| 10 | `watcher.py:499-503` | C 类·数值 | `build_watcher` 落盘默认：`cooldown_sec=300`、`action="agent"`、`timeout_sec=1800` | 新规则默认值改不了 |
+| 11 | `earobot.py:1573-1577` | D 类·模板 | `/监听` 裸命令的用法说明（含示例「变更管理怎么提单」） | 示例是 WeITSM 语义（✓），但改文案要改代码 |
+| 12 | `earobot.py:1583` | D 类·模板 | 超上限提示（`WATCH_MAX_PER_USER` 已热加载，但文案格式硬编码） | 同上 |
+| 13 | `earobot.py:1589-1591` | D 类·模板 | 解析失败提示 | 同上 |
+| 14 | `earobot.py:1533-1539` | B 类·策略 | **notify 策略**：群聊回本群 / 私聊发自己（写死 echo 语义） | 见 11.4 讨论点 1 |
+| 15 | `earobot.py:960` | C 类·数值 | `w.get("timeout_sec", 1800)` 执行超时兜底 | 兜底值与 build_watcher 默认重复定义（E 类苗头） |
+| 16 | `earobot.py:975-978` | D 类·模板 | 触发通知卡片：`{icon}【监听触发】…` + 答案截断 `[:1500]` | 文案与截断都要改代码 |
+| 17 | `earobot.py:982` | C 类·数值 | 通知发送等待 `fut.result(timeout=60)` | 散落超时 |
+
+> 对照设计 9.1 完整清单可确认：阶段一~五已清掉 `REMIND_GROUP_ID`、`PENDING_TTL`、路径类；
+> **监听链路是当前残留硬编码最集中的功能**（17 处），也是"改文案要发版"的最后堡垒。
+
+### 11.2 设计目标
+
+1. **示例与文案全部外置**：README 示例、docstring 示例、6 组交互文案 → L2 模板，改文件即热生效
+2. **数值/阈值全部外置**：截断长度、置信度、解析超时、通知超时 → L1，热加载生效
+3. **新规则默认值可配**：cooldown/action/timeout → L1 默认，落盘时读取
+4. **"5 分钟"与 TTL 解耦**：确认卡片的有效期文案从 `pending_ttl_sec` 实时换算注入
+5. **不改变既有规则语义**：`watchers.json` 存量规则是 L3 用户数据，本方案**不做迁移**——
+   默认值只影响新建规则，存量规则经 `/监听 修改` 自然更新
+
+### 11.3 配置设计
+
+#### L1 策略层新增 9 字段（热加载）
+
+| 字段 | 默认 | 说明 | 替代的硬编码 |
 |---|---|---|---|
-| 1 | 分层是否合理 | 凭据层与部署层合并为 **L0 基础设施层**，最终保留 L0~L3 四层 | 3.2 |
-| 2 | 热加载范围 | **除 L0 外，L1/L2 全部字段与文件均支持热加载**，不设例外 | 3.2、4.2、阶段四 |
-| 3 | Prompt 变量语法 | **需要条件/循环语法**：`{{#if}}`/`{{else}}`/`{{#each}}`/`{{> partial}}`，自研 150 行渲染器 | 4.5.1、阶段二 |
-| 4 | 阶段划分 | **不裁剪**，13 → 16 人天，按一~五全量实施 | 六 |
-| 5 | 兼容策略 | **一次性切换**，不做新旧双读；迁移脚本 + 备份 | 1.2 目标、4.2、阶段一、回滚策略 |
-| 6 | `duty_reminder.py` 缺陷 | **单独成章（第八章）**，含现象/根因/方案，纳入阶段四 4.5 一并实施 | 八、阶段四 |
+| `watcher_default_cooldown_sec` | `300` | 新建规则的默认冷却（秒） | watcher.py:499 |
+| `watcher_default_timeout_sec` | `1800` | 新建规则的默认执行超时 | watcher.py:503 |
+| `watcher_parse_timeout_sec` | `120` | LLM 解析规则的超时 | watcher.py:398 |
+| `watcher_min_confidence` | `0.6` | 解析置信度下限（低于则回问） | watcher.py:448 |
+| `watcher_label_max_chars` | `20` | 规则标题截断 | watcher.py:453 |
+| `watcher_trigger_ctx_max_chars` | `500` | 触发消息注入 instruction 的截断 | watcher.py:288 |
+| `watcher_answer_max_chars` | `1500` | 触发通知里答案截断 | earobot.py:978 |
+| `watcher_notify_timeout_sec` | `60` | 通知发送等待 | earobot.py:982 |
+| `watcher_usage_example` | `有人问「变更管理怎么提单」时，记录到 FAQ_pending` | 用法/空状态里的业务示例（L1 热改即换业务语义） | watcher.py:298、earobot.py:1575、README:190 |
 
-**遗留待确认**：无。方案可进入实施阶段。
+> 9 字段中 8 个是数值/阈值，1 个（usage_example）是字符串——它放 L1 而非写死在
+> L2 模板里的理由：示例是**业务语义**（随业务线变化），模板是**排版格式**（相对稳定）；
+> 换示例改配置即可，不动 git 文件。README/docstring 示例统一对齐该语义。
+
+#### L2 内容层新增 2 个文件
+
+**`templates/watcher-formats.json`**（交互文案 6 组，全部 `{{var}}` 语法）：
+
+```json
+{
+  "list_header": "🤖【{{bot_display_name}}·监听】共 {{count}} 条：",
+  "list_item": "\n▸ `{{id}}`  {{label}}\n   {{state}} | 条件=`{{cond}}` | 群={{group}}\n   冷却 {{cooldown}}s",
+  "list_empty": "🤖【{{bot_display_name}}·监听】你还没有配置监听规则。\n用法示例：{{usage_example}}",
+  "detail": "🤖【{{bot_display_name}}·监听】{{label}}\n状态：{{state}}\n群：{{group}}\n发送人：{{from}}\n正则：{{regex}}\n关键词(全部)：{{keywords}}\n关键词(任一)：{{keywords_any}}\n冷却：{{cooldown}} 秒\n动作：{{action}}\n{{instruction_line}}结果发送：{{notify}}",
+  "preview": "🤖【{{bot_display_name}}·监听】请确认下面的规则：\n\n📌 标题：{{label}}\n👀 监听群：{{group}}\n👤 发送人：{{from}}\n🔍 条件：{{cond}}\n⚙️ 命中后执行：{{instruction}}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改触发条件或只改动作都可以，未提到的部分沿用原规则，{{pending_ttl_min}} 分钟内有效）",
+  "notify_result": "{{icon}}【监听触发】{{label}}\n触发人：{{sender}}\n耗时 {{cost}}ms\n\n{{answer}}"
+}
+```
+
+配套 3 个短文案（同文件的扁平键，handle_watch 用）：
+`usage`（裸 `/监听` 的用法说明，`{{usage_example}}` 从 L1 注入）、`limit_exceeded`、`parse_failed`。
+
+**关键解耦——`{{pending_ttl_min}}`**：渲染时由代码从 `_live("pending_ttl_sec")` 换算
+（`max(1, round(ttl/60))`），文案永远与实际 TTL 一致，根治 #9 的"5 分钟"写死。
+
+**`prompts/_shared/watcher-trigger-context.md`**（执行指令的上下文头）：
+
+```
+触发来源：WeLink 群 {{group_id}}，发送人 {{sender}}，消息内容：
+{{text}}
+```
+`build_instruction` 改为渲染此片段 + 拼接规则 instruction，截断长度用 L1 的
+`watcher_trigger_ctx_max_chars`。**放 prompts/_shared 的理由**：它是给 agent 的
+prompt 语义（触发上下文注入），不是给人看的消息模板；与红线片段同级。
+
+#### L3 运行态：规则级字段的三层兜底
+
+```
+规则值（watchers.json，用户经 /监听 修改）
+  → L1 默认（watcher_default_*，热加载，只影响新建）
+  → schema 兜底（=原硬编码值，防御配置缺失）
+```
+
+新建规则落盘时快照化：`build_watcher` 读当前 L1 默认写进规则 JSON——
+**规则创建后不再跟随 L1 变化**（用户资产的确定性优先于默认值漂移）。
+这与 `pending_ttl_sec`（全局生效，无规则级副本）语义不同，设计上刻意区分。
+
+### 11.4 讨论点（请评审时拍板）
+
+1. **notify 策略是否配置化**（现状 #14：群聊回本群/私聊发自己，写死）
+   - 方案 A（推荐·暂不动）：保持 echo 语义——notify 是用户数据，每规则已可定制
+     `notify` 字段；配置化的是"**默认** notify 策略"，但 echo 是最直觉的默认
+   - 方案 B：加 `watcher_default_notify`（`"echo"` / `"sender"` / `{"type":"group","id":"…"}`）
+     ——多 3 个语义分支，当前只有你一个用户，收益低
+2. **示例文案放哪**：`list_empty`/`usage` 里的示例（WeITSM 语义，如
+   「有人问『变更管理怎么提单』时，记录到 FAQ_pending」）随模板文件走（L2 热生效），
+   README 只留通用占位示例并指向 `/监听` 裸命令查看实时示例——README 不再需要随业务改版
+3. **8 个数值/阈值字段可否裁剪**：`watcher_label_max_chars`、`watcher_trigger_ctx_max_chars`
+   两个截断类若嫌细可并入一个 `watcher_text_max_chars`；其余 6 个各有独立变更场景，建议保留
+   （第 9 个 `watcher_usage_example` 是字符串示例，不算数值裁剪范围）
+4. **README 语义口径**：原文案「提醒我」实际是"结果回当前会话"（echo），改示例时统一为
+   「…时告诉我」并注明结果发回当前对话
+5. **存量规则默认值**：不迁移（11.2 目标 5）。若想批量改存量 cooldown，可后续加
+   `/监听批量冷却 <秒>` 管理命令——不在本方案范围
+
+### 11.5 实施映射表
+
+| 原位置 | 原值 | 目标 | 动作 |
+|---|---|---|---|
+| watcher.py:499 | `300` | `watcher_default_cooldown_sec` | build_watcher 读 L1 |
+| watcher.py:503 | `1800` | `watcher_default_timeout_sec` | 同上；earobot.py:960 兜底同读 |
+| watcher.py:398 | `120` | `watcher_parse_timeout_sec` | parse_watcher 读 L1 |
+| watcher.py:448 | `0.6` | `watcher_min_confidence` | parse_watcher 读 L1 |
+| watcher.py:453 | `[:20]` | `watcher_label_max_chars` | 同上 |
+| watcher.py:288 | `[:500]` | `watcher_trigger_ctx_max_chars` + `_shared/watcher-trigger-context.md` | build_instruction 渲染 |
+| watcher.py:296-309 | — | `watcher-formats.json`（list_*） | format_watcher_list 渲染 |
+| watcher.py:312-331 | `[:200]` | 同上（detail；指令截断并入 `watcher_label_max_chars`×10 或单独字段，实施时定） | format_watcher_detail 渲染 |
+| watcher.py:466-483 | "5 分钟" | `watcher-formats.json`（preview）+ `{{pending_ttl_min}}` | format_preview 渲染 |
+| earobot.py:1573-1577 | — | 同上（usage） | handle_watch 渲染 |
+| earobot.py:1583/1589 | — | 同上（limit_exceeded/parse_failed） | 同上 |
+| earobot.py:975-978 | `[:1500]` | `watcher_answer_max_chars` + `watcher-formats.json`（notify_result） | run_watcher_action 渲染 |
+| earobot.py:982 | `60` | `watcher_notify_timeout_sec` | 同上读 L1 |
+| README.md:190、watcher.py docstring | EA 示例 | WeITSM 语义示例 | 文档改版 |
+
+### 11.6 实施计划（阶段六，约 1.5 人天）
+
+| # | 任务 | 产出 | 工作量 |
+|---|---|---|---|
+| 6.1 | schema 扩 9 字段（8 数值/阈值 + usage_example）+ `config.example.json` 同步 + 单测（默认值/热加载/边界） | schema + tests | 0.3 天 |
+| 6.2 | `watcher-formats.json` + `_shared/watcher-trigger-context.md` 编写；golden test 用原硬编码文案做期望值逐字节对比 | 2 文件 + golden | 0.4 天 |
+| 6.3 | watcher.py/earobot.py 接线（11.5 全表）；渲染失败退化纯文本（沿用 format_group_reply 模式） | 2 文件改造 | 0.5 天 |
+| 6.4 | README 示例 + watcher.py docstring + `docs/configuration.md` 场景表更新 | 3 文档 | 0.3 天 |
+
+**验收**：
+1. 改 `watcher_min_confidence` → 5 秒内生效（下一条 /监听 创建即按新阈值）
+2. 新建规则落盘的 cooldown/timeout 来自当前 L1；存量规则不受影响
+3. 改 `pending_ttl_sec` → 确认卡片的"X 分钟内有效"同步变化
+4. `watcher-formats.json` 任意文案改动 5 秒热生效（无需重启）
+5. golden test：6 组文案 + 上下文头渲染结果与改造前**逐字节一致**
+6. `grep` 监听链路无残留硬编码数值/文案（`300/1800/120/0.6/[:500]/[:1500]/60` 等全部消失）
+
+### 11.7 风险与应对
+
+| 风险 | 应对 |
+|---|---|
+| 模板渲染失败吞掉监听通知 | 渲染 try/except 退化为纯文本（icon+label+answer），沿用阶段四 format_group_reply 模式 |
+| detail 模板 11 行变量多、漏注入 | golden test 覆盖全字段；缺变量 fail-fast（渲染器既有语义） |
+| 存量规则与新默认值不一致造成困惑 | /监听详情 显示的是规则实际值（非默认），语义自解释；文档写明三层兜底顺序 |
+| label/截断类字段被配成极端值 | schema 加 minimum（label ≥ 6、截断 ≥ 100、置信度 0~1 区间） |
 
 ---
 
