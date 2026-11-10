@@ -1,0 +1,293 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EAbot 配置（L0 基础设施 + L1 策略）",
+  "description": "阶段一一次性切换后的唯一配置来源。凭据字段（agent_app_id/agent_api_key/ws_secret/codehub_token）通常放 config/secrets.json，与本文件深合并后生效。",
+  "type": "object",
+  "required": ["group_id", "self_sender", "admin_acct", "source_repo", "codeagent", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
+  "properties": {
+    "group_id": {
+      "type": "string",
+      "description": "默认群 ID（chat_key 兜底，不限制响应范围）",
+      "example": "490481024",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "self_sender": {
+      "type": "string",
+      "description": "机器人公共账号（WeLink 登录身份）；bot_display_name 留空时由它推导",
+      "example": "p_WeITSMbot",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "admin_acct": {
+      "type": "string",
+      "description": "管理员账号：FAQ 合并等系统消息私聊发给该账号",
+      "example": "l30026134",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "group_ids": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "群响应白名单；为空表示响应所有群",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "internal_group_ids": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "WeITSM 内部白名单群；信息红线在这些群豁免",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "public_sender_max_rounds": {
+      "type": "integer", "minimum": 1, "maximum": 100, "default": 5,
+      "description": "p_ 开头公共账号在同一会话连续触发回复的轮次上限（防 bot 互刷死循环）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "schedule_allowed": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "允许使用 /定时 命令的账号",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "schedule_max_per_user": {
+      "type": "integer", "minimum": 1, "maximum": 100, "default": 10,
+      "description": "每用户定时任务数上限",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "watcher_allowed": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "允许使用 /监听 命令的账号",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "watcher_max_per_user": {
+      "type": "integer", "minimum": 1, "maximum": 100, "default": 10,
+      "description": "每用户监听规则数上限",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "bot_display_name": {
+      "type": "string",
+      "default": "",
+      "description": "机器人显示名（回复前缀/防自激/值班提醒共用）；留空由 self_sender 去掉 p_ 前缀推导",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "bot_mention_names": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "机器人 @ 识别名列表（含历史名兼容）；留空则自动推导",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "tuple"
+    },
+    "account_patterns": {
+      "type": "object",
+      "default": {"person": "^[a-zA-Z](?:wx\\d+|\\d{8})$", "group": "^\\d{10,}$"},
+      "description": "WeLink 账号正则（person=个人 / group=群 ID），单一事实来源",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "duty_reminder_group_id": {
+      "type": "string",
+      "default": "",
+      "description": "值班提醒目标群（duty_reminder.py 修复后使用，见设计第八章）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "duty_reminder_enabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "值班提醒开关（触发时间由 Windows 计划任务控制，保持独立于 bot 进程）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "agent_backend": {
+      "type": "string",
+      "default": "print",
+      "description": "agent 后端：sdk=常驻 serve（推荐）/ print=每次 -p 冷启动"
+    },
+    "agent_permission_mode": {
+      "type": "string",
+      "default": "default",
+      "description": "SDK 后端默认权限模式"
+    },
+    "agent_fallback_to_print": {
+      "type": "boolean",
+      "default": true,
+      "description": "SDK 后端不可用（健康检查失败/初始化异常）时是否自动回落 -p 后端"
+    },
+    "agent_global_slots": {
+      "type": "integer", "minimum": 1, "maximum": 20, "default": 3,
+      "description": "SDK 后端全局并发槽（-p 后端强制串行=1，不开放配置，防 EBADF）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "agent_log_session_ttl_sec": {
+      "type": "integer", "minimum": 0, "default": 600,
+      "description": "日志分析追问有效期：超过该时间再问视为新分析",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "answer_timeout_sec": {
+      "type": "integer", "minimum": 30, "default": 600,
+      "description": "单次回答超时（秒）"
+    },
+    "max_reply_len": {
+      "type": "integer", "minimum": 100, "default": 6000,
+      "description": "单条回复最大长度（超长截断提示）"
+    },
+    "send_chunk_chars": {
+      "type": "integer", "minimum": 200, "default": 1200,
+      "description": "单条消息分片长度（WeLink 超长消息会截断，实测 4800+ 字符只剩第一行）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "context_window": {
+      "type": "integer", "minimum": 0, "default": 8,
+      "description": "群答疑携带的最近对话轮数",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "router_timeout_sec": {
+      "type": "integer", "minimum": 10, "default": 60,
+      "description": "意图分类器（LLM 路由）超时",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "enable_intent_router": {
+      "type": "boolean", "default": true,
+      "description": "是否启用 LLM 意图路由（关闭则仅命令规则匹配）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "large_log_zip_mb": {
+      "type": "integer", "minimum": 1, "default": 10,
+      "description": "日志包超过该大小（MB）时放宽超时并提示用户",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "large_log_timeout_sec": {
+      "type": "integer", "minimum": 60, "default": 3600,
+      "description": "大日志包分析超时（默认 60 分钟）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "module_scan_interval_sec": {
+      "type": "integer", "minimum": 30, "default": 300,
+      "description": "WeITSM 模块子仓自动扫描周期（秒）；子仓增删最迟一个周期后生效",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "scheduler_agent_timeout_sec": {
+      "type": "integer", "minimum": 60, "default": 1200,
+      "description": "定时任务里 agent 动作的默认超时（秒）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "pending_ttl_sec": {
+      "type": "integer", "minimum": 10, "default": 300,
+      "description": "监听/定时待确认状态有效期（秒），watcher 与 schedule_user 共用",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "enable_config_hot_reload": {
+      "type": "boolean", "default": true,
+      "description": "配置热加载总开关；false 时退化为改配置后重启（阶段四实现）",
+      "x-layer": "L1", "x-hot-reload": false
+    },
+    "ws_url": {
+      "type": "string",
+      "default": "ws://127.0.0.1:4080",
+      "description": "WeLinkBot.exe WS 桥接地址",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "callback_port": {
+      "type": "integer", "minimum": 1, "maximum": 65535, "default": 4081,
+      "description": "HTTP 回调端口（send_msg.py 经它发消息）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "source_repo": {
+      "type": "string",
+      "description": "WeITSM 源码工作区根目录（必需，启动时校验存在）",
+      "example": "D:\\\\01_WeITSMCode",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "codeagent": {
+      "type": "string",
+      "description": "codeagentcli 可执行文件路径（必需，启动时校验存在）",
+      "example": "C:\\\\Program Files\\\\CodeAgentCLI\\\\bin\\\\codeagentcli.exe",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "codeagent_cwd": {
+      "type": "string",
+      "default": "",
+      "description": "codeagent 工作目录（可选）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "codeagent_ca_cert": {
+      "type": "string",
+      "default": "",
+      "description": "codeagent CA 证书路径（可选）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "welinkbot_exe": {
+      "type": "string",
+      "default": "",
+      "description": "WeLinkBot.exe 路径（可选，bot 启动时拉起）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "welinkbot_config": {
+      "type": "string",
+      "default": "",
+      "description": "WeLinkBot 配置文件路径（可选）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "records_dir": {
+      "type": "string",
+      "default": "records",
+      "description": "聊天/问答记录目录（相对路径相对项目根）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "state_file": {
+      "type": "string",
+      "default": "state.json",
+      "description": "会话状态文件（相对路径相对项目根）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "skill_path": {
+      "type": "string",
+      "default": "",
+      "description": "group-answer skill 路径（阶段三启用，现在留空用 BASE_DIR 推导）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "data_files": {
+      "type": "object",
+      "default": {
+        "faq": "FAQ.md",
+        "faq_pending": "FAQ_pending.md",
+        "faq_review": "FAQ_review.json",
+        "watchers": "watchers.json",
+        "tasks_system": "tasks.json",
+        "tasks_user": "tasks_user.json",
+        "scheduler_state": "scheduler_state.json",
+        "state": "state.json",
+        "duty": "duty.json"
+      },
+      "description": "L3 运行态数据文件路径表（阶段三 3.7 启用各处读取，现在仅集中定义）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "path_search_hints": {
+      "type": "object",
+      "default": {
+        "welinkbot_exe": ["{home}/Downloads/WeLinkBot*.exe", "{base}/WeLinkBot*.exe"],
+        "codeagent": ["C:/Program Files/CodeAgentCLI/bin/codeagentcli.exe"]
+      },
+      "description": "路径为空时的探测候选（{base}=项目根 / {home}=用户目录，支持 * 通配）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "agent_app_id": {
+      "type": "string",
+      "default": "",
+      "description": "SDK 后端 app_id（放 config/secrets.json）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "agent_api_key": {
+      "type": "string",
+      "default": "",
+      "description": "SDK 后端 api_key（放 config/secrets.json）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "ws_secret": {
+      "type": "string",
+      "default": "",
+      "description": "WeLinkBot WS 认证口令（放 config/secrets.json）",
+      "x-layer": "L0", "x-hot-reload": false
+    },
+    "codehub_token": {
+      "type": "string",
+      "default": "",
+      "description": "CodeHub token（预留：MR 查询用，放 config/secrets.json）",
+      "x-layer": "L0", "x-hot-reload": false
+    }
+  }
+}

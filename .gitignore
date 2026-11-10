@@ -22,11 +22,19 @@ FAQ_pending.md
 
 # Backups / scratch
 *.bak
+*.bak.*
+config.json.bak.*
+secrets.json.bak.*
 tmp_*.md
 
 # Config secrets
 config/config.json
+config/local.json
+config/secrets.json
 secrets.json
+
+# Config audit logs (阶段四热加载审计)
+logs/
 
 # codegraph index cache
 .codegraph/

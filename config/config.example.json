@@ -1,37 +1,23 @@
 {
+  "_comment": "模板：复制为 config/config.json 后按本机修改。凭据（agent_app_id/agent_api_key/ws_secret/codehub_token）放 config/secrets.json，不放这里。字段说明见 config.schema.json。",
   "group_id": "490481024",
-  "group_ids": [
-    "1028026356555883083",
-    "975113058336788637",
-    "490481024",
-    "680871757053317905",
-    "812115498060886761",
-    "716089821474505176",
-    "903720054598722474"
-  ],
-  "internal_group_ids": [
-    "716089821474505176",
-    "812115498060886761",
-    "975113058336788637",
-    "680871757053317905",
-    "490481024",
-    "903720054598722474"
-  ],
+  "group_ids": ["1028026356555883083", "975113058336788637", "490481024", "680871757053317905", "812115498060886761", "716089821474505176", "903720054598722474"],
+  "internal_group_ids": ["716089821474505176", "812115498060886761", "975113058336788637", "680871757053317905", "490481024", "903720054598722474"],
   "self_sender": "p_WeITSMbot",
   "admin_acct": "l30026134",
+  "bot_display_name": "WeITSMbot",
   "source_repo": "D:\\01_WeITSMCode",
   "codeagent": "C:\\Program Files\\CodeAgentCLI\\bin\\codeagentcli.exe",
   "codeagent_cwd": "C:\\Program Files\\CodeAgentCLI",
   "codeagent_ca_cert": "C:\\Program Files\\CodeAgentCLI\\custom\\cert.pem",
+  "welinkbot_exe": "D:\\00_MyProgramFiles\\WeLinkBot\\WeLinkBot_3.0.4.0.exe",
+  "welinkbot_config": "D:\\00_MyProgramFiles\\WeLinkBot\\config\\config.json",
   "records_dir": "records",
   "state_file": "state.json",
   "answer_timeout_sec": 600,
   "context_window": 8,
   "max_reply_len": 6000,
   "ws_url": "ws://127.0.0.1:4080",
-  "ws_secret": "",
-  "welinkbot_exe": "D:\\00_MyProgramFiles\\WeLinkBot\\WeLinkBot_3.0.4.0.exe",
-  "welinkbot_config": "D:\\00_MyProgramFiles\\WeLinkBot\\config\\config.json",
   "router_timeout_sec": 120,
   "enable_intent_router": true,
   "callback_port": 4081,
@@ -40,12 +26,8 @@
   "agent_global_slots": 5,
   "agent_permission_mode": "default",
   "agent_log_session_ttl_sec": 600,
-  "schedule_allowed": [
-    "l30026134"
-  ],
+  "schedule_allowed": ["l30026134"],
   "schedule_max_per_user": 10,
-  "watcher_allowed": [
-    "l30026134"
-  ],
+  "watcher_allowed": ["l30026134"],
   "watcher_max_per_user": 10
 }

@@ -58,29 +58,23 @@ BASE_DIR = Path(__file__).parent
 
 
 # ══════════════════════════════════════════════════════════
-# 配置加载
+# 配置加载（阶段一切换：eabot.config.ConfigLoader，一次性切换、不双读旧 config.json）
 # ══════════════════════════════════════════════════════════
 
-def load_config() -> dict:
-    with open(BASE_DIR / "config.json", "r", encoding="utf-8-sig") as f:
-        return json.load(f)
+from eabot.config import ConfigLoader, ConfigError
 
-CFG = load_config()
+CONFIG_LOADER = ConfigLoader(BASE_DIR)
+try:
+    # Config 是 frozen dataclass，带 dict 兼容访问（CFG["x"] / CFG.get），
+    # 下方既有常量读取零改动；schema 默认值与改造前运行值一致
+    CFG = CONFIG_LOADER.load()
+except ConfigError as e:
+    print(f"❌ 配置加载失败:\n{e}", flush=True)
+    sys.exit(2)
 
-
-def load_secrets() -> dict:
-    """secrets.json 存凭据（已 gitignore），缺失时返回空。"""
-    p = BASE_DIR / "secrets.json"
-    if not p.exists():
-        return {}
-    try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
-    except Exception as e:
-        print(f"[配置] secrets.json 解析失败: {e}")
-        return {}
-
-
-SECRETS = load_secrets()
+# 凭据（原 secrets.json 内容已由 ConfigLoader 合并进 CFG；保持下游 agent_client
+# 的 secrets 形参不变）
+SECRETS = {k: CFG[k] for k in ("agent_app_id", "agent_api_key") if CFG.get(k)}
 
 GROUP_ID = CFG["group_id"]  # 默认群（仅作 chat_key 兜底，不再限制响应范围）
 # 群白名单：非空时只响应列表内的群；为空则响应所有群
