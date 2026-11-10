@@ -92,6 +92,11 @@ _L1_POLICY: list[tuple[str, type]] = [
     ("account_patterns", dict),
     ("duty_reminder_group_id", str),
     ("duty_reminder_enabled", bool),
+    ("session_topic_enabled", bool),
+    ("session_topic_max", int),
+    ("session_chitchat_split", bool),
+    ("session_migration_enabled", bool),
+    ("session_audit_enabled", bool),
     ("enable_config_hot_reload", bool),
 ]
 

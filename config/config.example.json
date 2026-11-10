@@ -41,5 +41,10 @@
   "watcher_usage_example": "有人问「变更管理怎么提单」时，记录到 FAQ_pending",
   "bot_display_name": "WeITSMbot",
   "duty_reminder_group_id": "939616758069777553",
-  "duty_reminder_enabled": false
+  "duty_reminder_enabled": false,
+  "session_topic_enabled": true,
+  "session_topic_max": 5,
+  "session_chitchat_split": true,
+  "session_migration_enabled": true,
+  "session_audit_enabled": true
 }

@@ -138,6 +138,35 @@
       "description": "值班提醒开关（触发时间由 Windows 计划任务控制，保持独立于 bot 进程）",
       "x-layer": "L1", "x-hot-reload": true
     },
+    "session_topic_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "MR ②：/新话题 话题轮换能力总开关（关闭则始终用 main 槽）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "session_topic_max": {
+      "type": "integer", "minimum": 2, "maximum": 20, "default": 5,
+      "description": "MR ②：每会话点保留的话题槽数（超限回卷重用最旧）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "session_chitchat_split": {
+      "type": "boolean",
+      "default": true,
+      "description": "MR ②：闲聊与技术答疑分会话（技术上下文纯净；false 回合并行为）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "session_migration_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "MR ②：启动时旧会话 key 一次性迁移（幂等；迁移完成后可关防误伤）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "session_audit_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "MR ②：会话迁移/重置/轮换审计日志（logs/session-audit.jsonl）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
     "agent_backend": {
       "type": "string",
       "default": "print",

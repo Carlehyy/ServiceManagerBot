@@ -552,6 +552,49 @@ from eabot.session import (  # noqa: E402
 ROUTER = SessionRouter(SESSION_STORE,
                        topic_max=int(_live("session_topic_max", 5) or 5))
 
+
+def skey(chat_key: str, scene: Scene) -> str:
+    """MR ② 阶段 B：handler 统一取会话 key（tier 白名单实时推导 + 红线漂移 WARN）。
+
+    话题轮换关（session_topic_enabled=false）时固定 main 槽；
+    chitchat 拆分关（session_chitchat_split=false）时闲聊回落 CHAT 场景
+    ——由调用方传 scene 前先判断，本函数不重复决策。
+    """
+    ck = chat_key or f"g:{GROUP_ID}"
+    if not _live("session_topic_enabled", True):
+        # 关闭轮换：直接构造 main 槽（绕过 Router 游标）
+        from eabot.session import session_key as _sk, derive_tier as _dt
+        return _sk(scene=scene.value, scope=ck,
+                   tier=_dt(ck, _internal_group_ids()), topic="main")
+    k = ROUTER.key(ck, scene, internal_group_ids=_internal_group_ids())
+    # B3 红线漂移检测：该 ck 已有本场景会话但 tier 与当前推导不一致 → WARN
+    # （设计 3.6：防御深度；切换后旧 tier 会话原样留存，见 3.6.1）
+    tier_now = k.split("|")[2]
+    for existing in _router_sessions_of(ck):
+        parts = existing.split("|")
+        if parts[0] == scene.value and parts[2] != tier_now:
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [会话] ⚠️ 红线分层漂移："
+                  f"{ck} 当前推导 {tier_now}，存在 {parts[2]} 会话"
+                  f"（旧会话保留，见设计 3.6.1）")
+            break
+    return k
+
+
+def _router_sessions_of(chat_key: str) -> list[str]:
+    """该 chat_key 下已存在的新格式会话 key（漂移检测用）。"""
+    try:
+        return [k for k in STATE.get("sessions", {})
+                if k.count("|") == 3 and f"|{chat_key}|" in k]
+    except Exception:
+        return []
+
+
+def chitchat_scene() -> Scene:
+    """闲聊场景选择（评审定案：拆分默认开，session_chitchat_split 可热关）。"""
+    return (Scene.CHITCHAT if _live("session_chitchat_split", True)
+            else Scene.CHAT)
+
+
 # 旧 key 一次性迁移（幂等；session_migration_enabled 可关）：
 # 改键名保 uuid——agent_client 的 sdk:/print: 前缀续用链保证服务端会话无损
 _migrated = migrate_legacy_sessions(
@@ -969,7 +1012,12 @@ def action_agent(instruction: str = "", chat_key: str = "",
     })
     timeout = max(30, min(task_timeout or SCHEDULER_AGENT_TIMEOUT,
                           SCHEDULER_AGENT_TIMEOUT))
-    out = ask_agent(prompt, chat_key or f"sched:{instruction[:16]}",
+    # MR ② 阶段 B：sched 场景走 router（无人值守一律 public；scope 用指令摘要）
+    from eabot.session import session_key as _sk
+    sched_key = _sk(scene=Scene.SCHED.value,
+                    scope=chat_key or f"sched:{instruction[:16]}",
+                    tier="public")
+    out = ask_agent(prompt, sched_key,
                     timeout=timeout, kind="sched")
     answer = out
     return answer or "（codeagent 无有效输出）"
@@ -982,6 +1030,17 @@ SCHEDULED_ACTIONS = {
 
 
 # ─── 监听模式动作执行 ─────────────────────────────────────
+
+def _watch_key(w: dict, wid: str) -> str:
+    """MR ②：监听执行会话 key（tier 按规则创建群固化；规则未存 tier 时按
+    当前白名单推导，兜底 public——无人值守最严格）。"""
+    from eabot.session import session_key as _sk, derive_tier as _dt
+    rule_tier = w.get("tier") or ""
+    if rule_tier not in ("internal", "public"):
+        rule_tier = _dt(f"g:{w.get('group_id', '')}", _internal_group_ids()) \
+            if w.get("group_id") else "public"
+    return _sk(scene=Scene.WATCH.value, scope=f"watch:{wid}", tier=rule_tier)
+
 
 def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
     """监听命中后在后台线程执行动作，并把结果发到 notify 指定目标。
@@ -997,7 +1056,7 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
             "info_redline": info_redline(""),
             "instruction": instruction,
         })
-        answer = ask_agent(prompt, f"watch:{wid}",
+        answer = ask_agent(prompt, _watch_key(w, wid),
                            timeout=int(w.get("timeout_sec") or
                                         _live("watcher_default_timeout_sec", 1800) or 1800),
                            kind="watch") or "（codeagent 无有效输出）"
@@ -1139,16 +1198,19 @@ def extract_final_reply(stdout: str) -> str:
     return "\n".join(clean).strip() if clean else ""
 
 def ask_agent_result(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIMEOUT,
-                     kind: str = "chat"):
+                     kind: str = "chat", scene: "Scene | None" = None):
     """统一 agent 出口，返回完整 AgentResult（需要 session_id 等元信息时用）。
 
     AGENT 未初始化时返回一个明确的失败结果，调用方不用各写一遍 None 判断。
+    MR ② 阶段 B：scene 非空时会话 key 走 ROUTER（namespace 化）；
+    scene 为 None 保持原样（chat_key 直传——watch/sched 已自行构造）。
     """
     if AGENT is None:
         print(f"[{now()}] [agent] 调用发生在初始化之前，已跳过: chat={chat_key}")
         return agent_client.AgentResult(ok=False, error="agent_not_ready")
+    key = skey(chat_key, scene) if scene is not None else (chat_key or f"g:{GROUP_ID}")
     try:
-        res = AGENT.ask(prompt, chat_key=chat_key or f"g:{GROUP_ID}",
+        res = AGENT.ask(prompt, chat_key=key,
                         timeout=timeout, kind=kind)
     except Exception as e:
         # 迁移前 subprocess 失败一律被吞掉返回 ""，各 handler 走兜底文案。
@@ -1163,13 +1225,15 @@ def ask_agent_result(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIME
 
 
 def ask_agent(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIMEOUT,
-              kind: str = "chat") -> str:
+              kind: str = "chat", scene: "Scene | None" = None) -> str:
     """只要文本的调用方用这个（兼容旧的 str 返回值）。
 
     失败时返回空串，与迁移前 subprocess 超时/崩溃返回 "" 的行为一致：
     各 handler 会因此走到自己的兜底文案，而不是把半截回答发进群。
+    MR ②：scene 参数同 ask_agent_result。
     """
-    res = ask_agent_result(prompt, chat_key=chat_key, timeout=timeout, kind=kind)
+    res = ask_agent_result(prompt, chat_key=chat_key, timeout=timeout,
+                           kind=kind, scene=scene)
     return res.text if res.ok else ""
 
 
@@ -1201,7 +1265,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "send_msg_path": str(BASE_DIR / "send_msg.py"),
         "example_account": ADMIN_ACCT or "l30026134",
     })
-    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
+    answer = ask_agent(prompt, chat_key, scene=Scene.CHAT,
                        timeout=ANSWER_TIMEOUT * 2, kind="chat")
     if not answer:
         return "抱歉，这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", False
@@ -1351,7 +1415,9 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "send_msg_path": str(BASE_DIR / "send_msg.py"),
         "example_account": ADMIN_ACCT or "l30026134",
     })
-    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}", kind="chat") or "收到～"
+    # MR ②：闲聊独立场景（session_chitchat_split 可热关回落 CHAT）
+    answer = ask_agent(prompt, chat_key, scene=chitchat_scene(),
+                       kind="chat") or "收到～"
     if len(answer) > _max_reply_len():
         answer = answer[:_max_reply_len()] + "…"
     return HandlerResult(answer, from_kb=True, write_kb=False)
@@ -1373,7 +1439,7 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "send_msg_path": str(BASE_DIR / "send_msg.py"),
         "example_account": ADMIN_ACCT or "l30026134",
     })
-    answer = ask_agent(prompt, chat_key or f"g:{GROUP_ID}",
+    answer = ask_agent(prompt, chat_key, scene=Scene.CHAT,
                        timeout=ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
     if len(answer) > _max_reply_len():
         answer = answer[:_max_reply_len()] + "…"
@@ -1847,7 +1913,8 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
 
     # 判断是首次分析还是后续追问。
     # 必须问 agent 层：会话 id 带 backend 前缀（sdk:/print:），直接读 STATE 拿不到。
-    log_key = f"log:{ck}"
+    # MR ②：log 场景 key 走 router（tier 固化；无轮换——log 会话由 TTL 管理）
+    log_key = skey(ck, Scene.LOG)
     is_followup = False
     has_session = bool(AGENT and AGENT.has_session(log_key))
     if has_session and AGENT.session_age(log_key) < LOG_SESSION_TTL:
@@ -1943,7 +2010,8 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
             "info_redline": info_redline(chat_key),
             "send_msg_path": str(BASE_DIR / "send_msg.py"),
         })
-        tw_key = f"teamwork:{ck}"
+        # MR ②：teamwork 场景 key 走 router（topic 槽可轮换——协作换任务=换话题）
+        tw_key = skey(ck, Scene.TEAMWORK)
         res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
                                kind="teamwork")
         if res.ok and bot:
@@ -1953,7 +2021,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
         answer = res.text if res.ok else ""
     else:
         # 追问：复用同一会话（prompt 外置阶段二：prompts/teamwork-followup.md）
-        tw_key = f"teamwork:{ck}"
+        tw_key = skey(ck, Scene.TEAMWORK)
         prompt = PROMPTS.get("teamwork-followup", {"user_msg": user_msg})
         res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
                                kind="teamwork")
@@ -2694,7 +2762,7 @@ class WSBot:
                 # 第二次 /teamwork → 退出
                 self._teamwork_sessions.pop(ck, None)
                 if AGENT:
-                    AGENT.drop_session(f"teamwork:{ck}")   # 退出即释放会话
+                    AGENT.drop_session(skey(ck, Scene.TEAMWORK))   # 退出即释放会话
                 self._save_teamwork_state()
                 reply = "🤖【WeITSMbot·协作】已退出协作模式，后续消息恢复正常路由。"
                 await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
@@ -2703,7 +2771,7 @@ class WSBot:
             user_task = re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
             # 每次进入协作模式都开新会话：先丢弃上次残留的（含内存缓存）
             if AGENT:
-                AGENT.drop_session(f"teamwork:{ck}")
+                AGENT.drop_session(skey(ck, Scene.TEAMWORK))
             self._teamwork_sessions[ck] = {"session_id": "", "ts": time.time(), "task": user_task}
             self._save_teamwork_state()
             # 上下文（用于 handle_teamwork 首次 prompt）
