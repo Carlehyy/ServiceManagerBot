@@ -41,7 +41,7 @@ EAbot-feature-intent-routing/
 ├── send_msg.py                 # 给同事/群发消息的封装脚本（供 codeagent 调用）
 ├── verify_scheduler.py         # 调度器自检脚本（22 项断言）
 ├── duty_reminder.py            # 值班提醒脚本（独立进程，WS 直连 WeLinkBot）
-├── config/                     # 配置化目录（详见 docs/configuration.md）
+├── eabot_config/               # 配置目录（十三章改名防 WeLinkBot 目录冲突；详见 docs/configuration.md）
 │   ├── config.json             #   主配置（L0 部署 + L1 策略，gitignore）
 │   ├── config.schema.json      #   字段定义/类型/默认值（入库）
 │   ├── config.example.json     #   模板（入库）
@@ -110,13 +110,13 @@ EAbot-feature-intent-routing/
 Get-NetTCPConnection -LocalPort 4080 -State Listen
 ```
 
-### 2. 生成配置（config/ 目录）
+### 2. 生成配置（eabot_config/ 目录，十三章改名——防 WeLinkBot 目录冲突）
 
-配置化改造后配置统一放 `config/` 目录（L0~L3 分层、L1/L2 支持 5 秒热加载，完整说明见 **docs/configuration.md**）：
+配置化改造后配置统一放 `eabot_config/` 目录（目录名带进程身份，防 WeLinkBot 拷入项目时写坏配置）（L0~L3 分层、L1/L2 支持 5 秒热加载，完整说明见 **docs/configuration.md**）：
 
 ```powershell
 # 方式 A：新部署——从模板复制
-Copy-Item config\config.example.json config\config.json
+Copy-Item eabot_config/config.example.json eabot_config/config.json
 
 # 方式 B：从旧版根目录 config.json/secrets.json 一次性迁移（自动备份 *.bak.<ts>）
 python scripts\migrate_config.py
@@ -141,7 +141,7 @@ python scripts\migrate_config.py
 | `max_reply_len` / `public_sender_max_rounds` | 回复上限 / 防 bot 互刷轮次 |
 | `schedule_allowed` / `watcher_allowed` | /定时 /监听 权限名单 |
 
-凭据（`config/secrets.json`，gitignore）：`agent_app_id`/`agent_api_key`（SDK 后端，缺了自动回落 `-p`）、`ws_secret`。
+凭据（`eabot_config/secrets.json`，gitignore）：`agent_app_id`/`agent_api_key`（SDK 后端，缺了自动回落 `-p`）、`ws_secret`。
 
 > 获取群 ID：先跑起来，在群里发条消息，看日志 `[WS 收到]` 里的 `data.groupId`。
 > 管理员可私聊发 `/config show` 随时查看当前生效配置；改完配置发 `/config` 立即热重载。
@@ -378,7 +378,7 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\EAbot
 
 ## 安全提示
 
-- `config.json` 路径为本机配置；`config/config.json`（含 WS 密钥）已 gitignore
+- `config.json` 路径为本机配置；`eabot_config/config.json`（含 WS 密钥）已 gitignore
 - 机器人用你的账号发消息，群里可见
 - 日志和记录含群聊内容，注意保密
 - `watchers.json` / `tasks_user.json` / `scheduler_state.json` / `.chrome-cdp/` 含运行时状态与登录态，均已 gitignore

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from eabot.config import ConfigLoader, ConfigError  # noqa: E402
 
 # 真实 schema（阶段一交付物，测试同时校验它存在且可解析）
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "config" / "config.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "eabot_config" / "config.schema.json"
 
 # 最小合法配置（required 全给；路径由 fixture 填真实存在的目录）
 MINIMAL = {
@@ -30,7 +30,7 @@ class _Env:
 
     def __init__(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="eabot-cfg-"))
-        self.config_dir = self.tmp / "config"
+        self.config_dir = self.tmp / "eabot_config"
         self.config_dir.mkdir()
         (self.config_dir / "config.schema.json").write_text(
             SCHEMA_PATH.read_text(encoding="utf-8"), encoding="utf-8")

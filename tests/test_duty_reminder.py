@@ -100,9 +100,9 @@ class TestConfigReload(unittest.TestCase):
         import tempfile
         import shutil
         tmp = Path(tempfile.mkdtemp(prefix="eabot-hot-"))
-        cfg_dir = tmp / "config"
+        cfg_dir = tmp / "eabot_config"
         cfg_dir.mkdir()
-        schema = ROOT / "config" / "config.schema.json"
+        schema = ROOT / "eabot_config" / "config.schema.json"
         (cfg_dir / "config.schema.json").write_text(
             schema.read_text(encoding="utf-8"), encoding="utf-8")
         src = tmp / "src"
@@ -137,7 +137,7 @@ class TestConfigReload(unittest.TestCase):
         loader.load()
         loader.check_reload()  # 建基线
         _t.sleep(0.02)
-        cfg_file = env / "config" / "config.json"
+        cfg_file = env / "eabot_config" / "config.json"
         data = json.loads(cfg_file.read_text(encoding="utf-8"))
         data["context_window"] = 12
         cfg_file.write_text(json.dumps(data, ensure_ascii=False),
@@ -172,7 +172,7 @@ class TestConfigReload(unittest.TestCase):
         loader.load()
         loader.check_reload()
         _t.sleep(0.02)
-        (env / "config" / "config.json").write_text("{坏 JSON", encoding="utf-8")
+        (env / "eabot_config" / "config.json").write_text("{坏 JSON", encoding="utf-8")
         self.assertIsNone(loader.check_reload())
         # 旧快照仍在
         self.assertEqual(loader.current.get("group_id"), "111")

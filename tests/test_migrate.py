@@ -50,8 +50,8 @@ class TestMigrate(unittest.TestCase):
         env = _Env()
         rc = _migrate(env)
         self.assertEqual(rc, 0)
-        new_main = env.tmp / "config" / "config.json"
-        new_sec = env.tmp / "config" / "secrets.json"
+        new_main = env.tmp / "eabot_config" / "config.json"
+        new_sec = env.tmp / "eabot_config" / "secrets.json"
         self.assertTrue(new_main.exists())
         self.assertTrue(new_sec.exists())
         cfg = json.loads(new_main.read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ class TestMigrate(unittest.TestCase):
             json.dumps(old_data, ensure_ascii=False), encoding="utf-8")
         rc = _migrate(env, force=True)
         self.assertEqual(rc, 0)
-        cfg = json.loads((env.tmp / "config" / "config.json")
+        cfg = json.loads((env.tmp / "eabot_config" / "config.json")
                          .read_text(encoding="utf-8"))
         self.assertEqual(cfg["group_id"], "333")
 
@@ -114,7 +114,7 @@ class TestMigrate(unittest.TestCase):
     def test_secrets_only_no_old_secrets(self):
         env = _Env(with_secrets=False)
         _migrate(env)
-        sec = env.tmp / "config" / "secrets.json"
+        sec = env.tmp / "eabot_config" / "secrets.json"
         # config.json 里的 ws_secret 仍归并出 secrets.json
         self.assertTrue(sec.exists())
         data = json.loads(sec.read_text(encoding="utf-8"))

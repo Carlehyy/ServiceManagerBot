@@ -27,10 +27,11 @@ config.json.bak.*
 secrets.json.bak.*
 tmp_*.md
 
-# Config secrets
-config/config.json
-config/local.json
-config/secrets.json
+# Config secrets（十三章：eabot_config/ 目录；config/ 不再忽略——
+# WeLinkBot 拷入项目时写入的文件会显式出现在 git status，起污染提示作用）
+eabot_config/config.json
+eabot_config/local.json
+eabot_config/secrets.json
 secrets.json
 
 # Config audit logs (阶段四热加载审计)

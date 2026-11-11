@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""一次性配置迁移（设计 4.2 / 阶段一 1.3）：旧根目录结构 → 新 config/ 结构。
+"""一次性配置迁移（设计 4.2 / 阶段一 1.3）：旧根目录结构 → eabot_config/ 结构（十三章改名）。
 
 迁移动作：
-  1. 根 config.json   → config/config.json（凭据字段移出）
-  2. 根 secrets.json  → config/secrets.json（+ config.json 里的 ws_secret 归并进来）
+  1. 根 config.json   → eabot_config/config.json（凭据字段移出）
+  2. 根 secrets.json  → eabot_config/secrets.json（+ config.json 里的 ws_secret 归并进来）
   3. 原文件备份为 *.bak.<ts>（.gitignore 已忽略 *.bak）
   4. 打印迁移摘要
 
-一次性切换（评审已确认，不做双读）：迁移后代码只读 config/ 下的新结构，
+一次性切换（评审已确认，不做双读）：迁移后代码只读 eabot_config/ 下的新结构，
 旧文件保留为 .bak 仅供人工回滚（回滚 = 还原备份文件）。
 
 用法：
   python scripts/migrate_config.py            # 迁移（已迁移则跳过）
-  python scripts/migrate_config.py --force    # 强制重迁（覆盖 config/ 现有文件）
+  python scripts/migrate_config.py --force    # 强制重迁（覆盖 eabot_config/ 现有文件）
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def _write_json(path: Path, data: dict) -> None:
 def migrate(force: bool = False) -> int:
     old_main = BASE_DIR / "config.json"
     old_secrets = BASE_DIR / "secrets.json"
-    new_dir = BASE_DIR / "config"
+    new_dir = BASE_DIR / "eabot_config"   # 十三章：目录改名
     new_main = new_dir / "config.json"
     new_secrets = new_dir / "secrets.json"
 
@@ -78,17 +78,17 @@ def migrate(force: bool = False) -> int:
     bak_main = BASE_DIR / f"config.json.bak.{ts}"
     old_main.replace(bak_main)
     _write_json(new_main, new_cfg)
-    print(f"[迁移] config.json → config/config.json（备份 {bak_main.name}）")
+    print(f"[迁移] config.json → eabot_config/config.json（备份 {bak_main.name}）")
 
     if old_secrets.exists():
         bak_secrets = BASE_DIR / f"secrets.json.bak.{ts}"
         old_secrets.replace(bak_secrets)
-        print(f"[迁移] secrets.json → config/secrets.json（备份 {bak_secrets.name}）")
+        print(f"[迁移] secrets.json → eabot_config/secrets.json（备份 {bak_secrets.name}）")
     if new_secrets_data:
         _write_json(new_secrets, new_secrets_data)
-        print(f"[迁移] 凭据 {sorted(new_secrets_data)} → config/secrets.json")
+        print(f"[迁移] 凭据 {sorted(new_secrets_data)} → eabot_config/secrets.json")
     else:
-        print("[迁移] 无凭据字段，config/secrets.json 未生成（可选）")
+        print("[迁移] 无凭据字段，eabot_config/secrets.json 未生成（可选）")
 
     # 摘要
     moved = [k for k in SECRET_KEYS if k in raw]
@@ -97,7 +97,7 @@ def migrate(force: bool = False) -> int:
     print(f"[迁移] ✅ 完成。验证：python -c \"import sys; sys.path.insert(0, '.'); "
           f"from eabot.config import ConfigLoader; "
           f"cfg = ConfigLoader('.').load(); print('OK', cfg['group_id'])\"")
-    print("[迁移] 回滚：把 *.bak.<ts> 还原为原文件名并删除 config/ 目录即可")
+    print("[迁移] 回滚：把 *.bak.<ts> 还原为原文件名并删除 eabot_config/ 目录即可")
     return 0
 
 

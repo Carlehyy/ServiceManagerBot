@@ -87,10 +87,10 @@ class TestReplyQuestionTruncation(unittest.TestCase):
         import json
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            cd = Path(td) / "config"
+            cd = Path(td) / "eabot_config"
             cd.mkdir()
             (cd / "config.schema.json").write_text(
-                (ROOT / "config" / "config.schema.json").read_text(
+                (ROOT / "eabot_config" / "config.schema.json").read_text(
                     encoding="utf-8"), encoding="utf-8")
             (cd / "src").mkdir()
             for bad in (-1, 2001):
