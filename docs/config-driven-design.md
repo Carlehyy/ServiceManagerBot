@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 |---|---|
-| 文档版本 | v1.5（第十二章评审通过稿） |
-| 编写日期 | 2026-11-09（一~十章）／2026-11-10（十一）／2026-11-11（十二及评审） |
+| 文档版本 | v1.6（评审稿：新增第十三章配置目录改名） |
+| 编写日期 | 2026-11-09（一~十章）／2026-11-10（十一）／2026-11-11（十二及评审、十三） |
 | 目标分支 | `feature/intent-routing-configuration-driven` |
 | 基线版本 | `feature/intent-routing` @ 2026-11-09 |
-| 状态 | 一~十一章已实施（200 单测全绿）；**第十二章评审通过（默认 100、省略号 `…`），待实施** |
+| 状态 | 一~十二章已实施（207 单测全绿）；**第十三章待评审** |
 
 ---
 
@@ -1529,4 +1529,120 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 
 ---
 
-*文档结束（一~十一章已实施；第十二章评审通过，待实施）*
+## 十三、追加设计：配置目录改名 config/ → eabot_config/（2026-11-11，待评审）
+
+> **触发背景**：EAbot 与 WeLinkBot 是**分开部署**的（`D:\00_MyProgramFiles\WeLinkBot`
+> 与 `D:\00_MyProgramFiles\EAbot-feature-intent-routing`），各自有自己的 `config/`
+> 目录。但如果有用户图省事把 **WeLinkBot.exe 拷进 EAbot 项目目录**启动——
+> WeLinkBot 以**自身 exe 所在目录**为工作目录创建/写入 `config/config.json`
+> （实测：WeLinkBot 的 `config_path` 存的是绝对路径，配置在其 exe 旁的
+> `config/config.json`，含 `robot_api_key`/`ws_port`/`ws_secret`）。
+> 此时它会在启动瞬间把**它自己的 config.json 写进 EAbot 的 config 目录**，
+> 覆盖/破坏 EAbot 主配置——两个进程共用同一个目录名，冲突是结构性的。
+
+### 13.1 冲突还原（实测事实）
+
+| 事实 | 证据 |
+|---|---|
+| WeLinkBot 在 exe 旁创建 `config/` | `D:\00_MyProgramFiles\WeLinkBot\config\config.json` 存在，内含 `robot_api_key`、`ws_port=4080`、`config_path`（绝对路径指向自身） |
+| WeLinkBot 启动即写盘 | 配置含 `config_path` 字段——启动时生成/回写自身配置文件 |
+| EAbot 主配置同名同位 | `config/config.json`（L0 部署 + L1 策略，gitignore）+ `secrets.json` + `local.json` + `config.schema.json` + `config.example.json` 五个文件全在 `config/` 下 |
+| 危害路径 | 用户把 WeLinkBot.exe 放进 EAbot 目录启动 → WeLinkBot 写 `config/config.json` → **EAbot 主配置被覆盖/混杂 WeLinkBot 字段** → 下次 EAbot 热重载读到脏配置 → schema 校验失败或行为漂移 |
+| 次生冲突 | `.gitignore` 的 `config/config.json` 规则同时保护两者——若 WeLinkBot 写入的配置被误当 EAbot 配置提交，还会泄漏 `robot_api_key` |
+
+### 13.2 设计：目录改名 `eabot_config/`
+
+**方案**：EAbot 的配置目录从 `config/` 改名为 `eabot_config/`——目录名带上
+进程身份，从**命名空间上根治**目录冲突（WeLinkBot 只认 `config/`，两边永不再相遇）。
+
+```
+改造前                          改造后
+EAbot/                          EAbot/
+├── config/                     ├── eabot_config/          ← EAbot 专属名
+│   ├── config.json             │   ├── config.json
+│   ├── config.schema.json      │   ├── config.schema.json
+│   ├── config.example.json     │   ├── config.example.json
+│   ├── secrets.json            │   ├── secrets.json
+│   └── local.json              │   └── local.json
+                                ├── config/                ← 即使 WeLinkBot 拷进来
+                                │   └── (WeLinkBot 写入，不再伤 EAbot)
+```
+
+**改名而非其他方案的原因**（备选对比）：
+
+| 备选 | 否决理由 |
+|---|---|
+| 改 WeLinkBot 侧目录 | WeLinkBot 是第三方 exe（闭源），`config_path` 虽是可配置字段但默认行为改不了；且用户"图省事"场景恰恰是把它拷进来跑 |
+| EAbot 启动时校验 config.json 是否含 WeLinkBot 字段（`robot_api_key`） | 治标——被覆盖已经发生，只能报错不能恢复；且 WeLinkBot 升级后字段变化就漏检 |
+| 用环境变量/启动参数指定配置目录 | 对"图省事"用户更不友好——他们恰恰不会配环境变量 |
+| **改名 eabot_config/**（采纳） | 一次性、零运行时成本、对双方都防御（不管谁放谁目录里都不冲突） |
+
+### 13.3 实施映射表（改名牵连面审计，共 7 处代码 + 3 类文档）
+
+| # | 文件 | 现状 | 动作 |
+|---|---|---|---|
+| 1 | `eabot/config.py:239` | `self.config_dir = self.base_dir / "config"` | → `"eabot_config"`（**唯一**的运行时目录定义点） |
+| 2 | `scripts/migrate_config.py:43` | `new_dir = BASE_DIR / "config"` | → `"eabot_config"`（迁移目标） |
+| 3 | `.gitignore:31-33` | `config/config.json` 等 3 行 | → `eabot_config/…` 3 行（`config/` 整目录不再需要忽略——WeLinkBot 写入的脏文件会显式出现在 git status，正好提醒用户） |
+| 4 | `tests/test_config.py`、`test_duty_reminder.py`、`test_migrate.py` | 测试环境 `config` 目录构造 | 改名 + 目录迁移测试更新 |
+| 5 | `config/config.schema.json` 等目录内 5 文件 | 物理位置 | `git mv` 整目录（保留历史） |
+| 6 | `README.md`、`docs/configuration.md`、`docs/config-driven-design.md` | 全部 `config/config.json` 字样（约 25 处） | 文本批量替换（`config/` → `eabot_config/`） |
+| 7 | `eabot/paths.py`、`send_msg.py`、`duty_reminder.py`、`earobot.py` | 经 `ConfigLoader`/`_load_json_tpl` 间接引用 | **零改动**（都走 `config_dir` 单点定义）|
+
+> 关键有利条件：MR ① 已把配置目录收口到 `eabot/config.py:239` 一处——
+> 这正是配置化的红利，改名只动一个字符串。
+
+### 13.4 存量部署迁移（一次性，幂等）
+
+目录改名是**破坏性变更**（已有部署的 `config/config.json` 会失联），
+提供自动迁移：
+
+1. `ConfigLoader.load()` 启动时检查：`config_dir/config.json` 不存在
+   **但** `BASE_DIR/config/config.json` 存在（旧结构）→ **自动目录迁移**：
+   `config/*` 整体 `shutil.move` 到 `eabot_config/`（move 前打印日志），
+   然后正常加载——用户无感升级
+2. 迁移幂等：新目录已存在则跳过
+3. `migrate_config.py` 同步支持双入口：根目录旧 `config.json`（MR ① 场景）
+   和旧 `config/` 目录（本场景）都能迁到 `eabot_config/`
+4. **防误伤**：目录迁移前检查旧 `config/config.json` 是否含 `robot_api_key`
+   字段——含则说明已被 WeLinkBot 污染，**拒绝自动迁移**并打印明确指引
+   （让用户人工比对恢复），避免把脏配置搬进新目录
+
+### 13.5 顺带收益
+
+- git status 变成"污染探测器"：WeLinkBot 拷进来跑过 → 项目下冒出未跟踪的
+  `config/` 目录 → 一眼可见（原先被 gitignore 静默吞掉）
+- `agent_space/`、`.cac/` 等其他目录不受影响（不在改名范围）
+
+### 13.6 讨论点（请评审拍板）
+
+1. **目录名 `eabot_config` vs `eabotconfig` vs `conf`**：推荐 **`eabot_config`**
+   （下划线与仓内 `agent_space`、`.cac` 风格一致；`conf` 太通用仍可能撞名）
+2. **自动目录迁移放启动时 vs 单独跑脚本**：推荐**启动时自动**（用户无感），
+   失败才降级为人工指引；`migrate_config.py` 保留作为显式工具
+3. **旧 `config/` 目录迁移后是否删除**：推荐**保留空目录不删**（git 不跟踪空目录，
+   留着让 WeLinkBot 拷进来时有地方写入，且避免删目录的破坏性动作）
+   ——或迁移后直接留原目录（含 WeLinkBot 已写入的文件也留在原地，不搬）
+
+### 13.7 风险与应对
+
+| 风险 | 应对 |
+|---|---|
+| 已部署机器升级后失联（找不到配置） | 13.4 自动目录迁移（无感）；迁移日志留痕 |
+| 迁移时配置已被 WeLinkBot 污染 | 13.4-4 防误伤检查（含 robot_api_key 拒迁 + 指引） |
+| 文档/注释漏改（config/ 字样残留） | 实施时 grep 全仓扫尾 + 测试断言（新路径存在） |
+| 团队成员本地有未提交的 config/ 改动 | 拉取后跑一次启动（自动迁移处理）或 `python scripts/migrate_config.py` |
+
+### 13.8 验收标准
+
+1. `ConfigLoader` 只认 `eabot_config/`；旧 `config/` 目录不再被读取
+2. 已有部署启动 → 自动迁移日志 + 配置无缝加载（uuid/会话/白名单零丢失）
+3. 把 WeLinkBot.exe 拷进项目目录启动 → 它写 `config/config.json`，
+   EAbot 照常运行（`/config show` 显示正常）——**目录冲突免疫**
+4. 被污染的旧配置（含 robot_api_key）→ 拒绝自动迁移 + 明确指引
+5. 全仓 grep `config/config.json`（不含 `eabot_` 前缀）零命中（文档+代码）
+6. 全量单测通过（目录名改动波及的测试全部更新）
+
+---
+
+*文档结束（一~十二章已实施；第十三章待评审）*
