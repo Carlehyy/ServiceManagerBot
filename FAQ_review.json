@@ -270,5 +270,53 @@
   "section": 7,
   "suggest": "drop",
   "origin": "增加一条代码分析的专用规则，如果问题本身超过100字，那么回复中不在复述问题的全文，第100个字符后，以省略号（...）补全，已节约消息的空间长度，突出回答内容；"
+ },
+ {
+  "no": 35,
+  "question": "我怎么没收到定时任务的同步结果？",
+  "answer": "会话绑定的定时任务仅在该会话活跃且REPL空闲时才真正执行，否则到点触发会被空转丢弃；修复：保持该会话空闲挂着、设bindSession=false解绑、或迁到常驻调度器。",
+  "section": 4,
+  "suggest": "keep",
+  "origin": "我怎么没收到定时任务的同步结果？"
+ },
+ {
+  "no": 36,
+  "question": "哪两处？",
+  "answer": "两处分别是： **第一处：`config.json` 第 30 行**（已改好了） ```json \"max_reply_len\": 6000   // 原来是 800 ``` 这个控制答案总长度上限，改完超长答案就能走分片发送（1200 字/片）而不被砍成 `cancelRe…`。 **第二处：`earobot.py` 的 `format_group_reply()`（第 529-530 行之间）**（还没改） ```python     shown_question = strip_bot_mention(question)     # 长问题只复述前 100 字，避免挤占消息长度、突出回答内容     if len(shown_question) > 100:         shown_question = shown_question[:100] + \"...\"     tpl = REPLY_FORMATS.get(intent, REPLY_FORMATS[\"qa\"]) ``` 这处才是解决你看到的“📌 问题：后面跟着整段完整代码”的关键——因为那段问题复述是 bot 程序用模板 `\"📌 问题：{q}\"` 自己拼的，跟我的回答内容无关，记忆规则管不到它。 我尝试改第二处时被权限拦了两次，需要你授权或自己加上这三行。改完重启 bot 生效。",
+  "section": 7,
+  "suggest": "drop",
+  "origin": "哪两处？"
+ },
+ {
+  "no": 37,
+  "question": "方案2",
+  "answer": "**任务确实触发了，但同步没真正执行**，所以你没收到结果。三条证据： 1. 10:00 那个任务（033b4774）的 `lastFiredAt` = **今天 10:01:49**，说明调度器到点触发了。 2. 但今天整个工作区**没有任何一个仓的 FETCH_HEAD 更新过**（0 个），说明 fetch/pull 根本没跑。 3. 既然同步没跑，后面那句\"发结果给 l30026134\"自然也不会执行。 **原因**：这 3 个任务是**会话绑定**的——只在 `WeITSM-Code-Sync` 那个会话（工作目录 D:\\01_WeITSMCode）处于活跃且空闲状态时才会真正执行 prompt。10:01 触发那一刻该会话不在空闲态（日志里同期有 abort 记录），prompt 被丢弃，任务只是\"空转\"记了个触发时间。 **三个修复方向，你选一个**： - **最省事**：13:30 之前把 WeITSM-Code-Sync 会话打开并保持空闲，下一趟就能正常跑。 - **改绑定**：把任务改成不绑定会话（`bindSession=false`），任何活跃的 TUI 会话都能触发，容错更好。 - **最稳**：把同步迁到 bot 自己的调度器里跑，不依赖 TUI 会话存活。 要我现在直接跑一次同步补上今天这趟，或者动手改绑定方式，说一声就行。",
+  "section": 7,
+  "suggest": "drop",
+  "origin": "方案2"
+ },
+ {
+  "no": 38,
+  "question": "- **改绑定**：把任务改成不绑定会话（`bindSession=false`），任何活跃的 TUI 会话都能触发，容错更好。----改用这个来实现；",
+  "answer": "已按方案 2 改好：3 个同步任务（10:00/13:30/16:30）都加上了 `bindSession: false`，不再绑定 WeITSM-Code-Sync 那一个会话，只要有活跃 TUI 会话就会触发执行。 等今天 13:30 那趟验证：跑完会通过脚本把统计结果发给你；如果这次还是没收到，说明调度器不认这个字段，我再改走方案 3（挪到 bot 自己的调度器，彻底不依赖会话窗口）。",
+  "section": 7,
+  "suggest": "drop",
+  "origin": "- **改绑定**：把任务改成不绑定会话（`bindSession=false`），任何活跃的 TUI 会话都能触发，容错更好。----改用这个来实现；"
+ },
+ {
+  "no": 39,
+  "question": "这几行代码干嘛的？",
+  "answer": "这是附件落库方法 `saveApprovalAttachments` 的兜底守卫，作用是**在找不到当前操作人对应的处理人记录时，整段跳过附件落库**： **逻辑**：先按 `approvalId + taskId` 查出活跃处理人记录（`queryActiveHandlersByTaskIds`），再筛出 `w3Account` 等于当前操作人 `request.getOpeUserAccount()` 的记录（忽略大小写）。筛完为空 → 打一条 warn（带 approvalNo 和 operator）后 `return`，后面的附件写入全部不执行。 **为什么必须跳过**：`approval_attachment_t` 落库时 `handler_record_id` 只能从匹配到的处理人记录取（`handler.getId()`），没有匹配记录就拼不出合法外键，硬写只会产生脏数据，所以宁可不写。 **典型触发场景**：当前操作人不在这些任务的活跃处理人里——账号不一致、委派/转审后操作人不是 handler、`taskId` 与处理人记录对不上、或处理人记录已失效（该方法只查活跃记录）。 **影响**：附件静默丢失，只留一条 warn 日志，主流程继续（外层还有 try/catch，异常也只记 error 不抛）。排查\"附件没落库\"时优先搜这条 warn。",
+  "section": 7,
+  "suggest": "drop",
+  "origin": "这几行代码干嘛的？"
+ },
+ {
+  "no": 40,
+  "question": "这几行代码的作用是啥？结合调用链和上下文解释下",
+  "answer": "【java-callchain-analyzer · 模式 A 反向调用链 + 作用说明】 目标：`WfAttachmentHelper.saveApprovalAttachments` 中的 `if (CollectionUtils.isEmpty(operatorHandlers))` 提前 return（WfAttachmentHelper.java:80-84） ## 结论先行 这段代码是**附件落库的兜底跳过逻辑**：附件表 `approval_attachment_t` 必须挂 `handler_record_id`（来自 `approval_handler_t.id`），若按当前 taskId 查不到属于当前操作人的活跃处理人记录，就无法确定归属，只能打 warn 跳过，避免落一条无主附件或抛错中断主流程。 ## 上下文（方法内前后文）✅ ``` saveApprovalAttachments:61   ├─ :64-67  attachmentIds 为空 → 直接 return（第一道门）   ├─ :70     operator = request.getOpeUserAccount()   ├─ :72-74  taskId 按逗号切分成 taskIdList   ├─ :75-76  queryActiveHandlersByTaskIds(form.getApprovalId(), taskIdList)   ├─ :77-79  按 w3Account equalsIgnoreCase(operator) 过滤   ├─ ★:80-84 operatorHandlers 为空 → warn + return   ← 目标   ├─ :86     attachmentIds 逗号拼成 content   └─ :88-104 逐条 handler 插入 ApprovalAttachment（handlerRecordId=handler.getId()） ``` 整个方法体被 `try-catch(Exception)` 包住（:63/:105-107），catch 里只 `LOGGER.error2(\"附件落库失败,不影响主流程\")`——**附件落库是旁路逻辑，任何失败都不阻断审批主流程**。 ## 调用链（共 2 个入口）✅ ``` ① 审批任务提交 POST /v2/web/approval/node/submit        ApprovalNodeController.java:37,53-60   → ApprovalNodeAppService.submitApprovalNode  ApprovalNodeAppService.java:68-72   → ProcessService.execute → doExecute         ProcessService.java:95-113/115-154   → WfTaskService.submitTask                   WfTaskService.java:86       └─ ★WfAttachmentHelper.saveApprovalAttachments  WfAttachmentHelper.java:61 ② 流程撤销 WithdrawNodeHandler.operateWorkflow:160 / ApprovalCanAbortByRoleNodeHandler.operateWorkflow:78   → WfInstanceService.cancelProcess            WfInstanceService.java:131       └─ ★WfAttachmentHelper.saveApprovalAttachments  WfAttachmentHelper.java:61 ``` ## 进入该 if 的条件（两个条件同时满足）✅ | # | 条件 | 依据 | |---|---|---| | 1 | `request.attachmentIds` **非空** | 否则 :65-67 先 return | | 2 | `approval_handler_t` 中按 `approval_id + task_id IN(...) + task_status=0 + valid_flag=1` 查出的记录里，**没有一条 w3Account 等于 `request.getOpeUserAccount()`** | ApprovalHandlerV2Dao.xml:38-50 + :77-79 | ## 典型触发场景 - **taskId 未传或为空**：`StringUtils.split(null, \",\")` 得到空数组，SQL 的 `<if>` 不拼 task_id 条件（ApprovalHandlerV2Dao.xml:44-49），会查出该单**所有**活跃处理人；此时若当前操作人不是其中任何一个（如系统操作、代操作、管理员后台提交），即命中 - **taskId 已失效**：任务已办结（task_status≠0）或被置为无效（valid_flag≠1），查不到记录 - **系统操作场景** ⚠️：撤销链路里 `request.isSystemOpe()` 时引擎侧 operator 会换成 `SYS_OPERATOR`（WfInstanceService.java:120-122），但本方法 :70 取的是**原始** `request.getOpeUserAccount()`，两者口径不一致，系统操作时容易命中该分支 - **跨节点/代他人提交**：taskId 属于别人的待办，w3Account 与当前登录人不匹配 ## 边界与风险 - 该分支**静默降级**（仅 warn 日志），附件不会落库但审批继续推进，事后只能靠日志 `未找到当前操作人对应的处理人记录,跳过附件落库` 排查 ⚠️ - 数据依赖：`approval_handler_t` 的 `task_status/valid_flag` 状态由任务流转维护，属于运行时数据依赖，静态无法穷举 - 若 `form` 为 null，:76 会 NPE 并被 :105 catch 吞掉，同样表现为\"附件没落库\"——与目标分支现象相同但根因不同，排查时需区分",
+  "section": 7,
+  "suggest": "drop",
+  "origin": "这几行代码的作用是啥？结合调用链和上下文解释下"
  }
 ]

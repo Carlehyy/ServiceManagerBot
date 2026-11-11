@@ -17,6 +17,7 @@
   "answer_timeout_sec": 600,
   "context_window": 8,
   "max_reply_len": 6000,
+  "reply_question_max_chars": 100,
   "ws_url": "ws://127.0.0.1:4080",
   "router_timeout_sec": 120,
   "enable_intent_router": true,

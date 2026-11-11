@@ -205,6 +205,11 @@
       "description": "单条消息分片长度（WeLink 超长消息会截断，实测 4800+ 字符只剩第一行）",
       "x-layer": "L1", "x-hot-reload": true
     },
+    "reply_question_max_chars": {
+      "type": "integer", "minimum": 0, "maximum": 2000, "default": 100,
+      "description": "回复里「📌 问题」回显的最大长度（设计十二章）；超长截断加 …；0=不截断",
+      "x-layer": "L1", "x-hot-reload": true
+    },
     "context_window": {
       "type": "integer", "minimum": 0, "default": 8,
       "description": "群答疑携带的最近对话轮数",

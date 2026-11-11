@@ -169,6 +169,7 @@ python earobot.py
 | 闲聊污染技术上下文 | `session_chitchat_split: false` 可关拆分（默认拆） |
 | 话题轮换总开关 | `session_topic_enabled`（关则固定 main 槽） |
 | 会话命令文案 | 编辑 `templates/session-formats.json` → 5 秒生效 |
+| 回复里「📌 问题」回显太长 | `reply_question_max_chars`（默认 100 截断加 `…`；0=不截断）→ 热生效 |
 
 ## 八、配置出错时的行为
 

@@ -63,6 +63,7 @@ _L1_POLICY: list[tuple[str, type]] = [
     ("answer_timeout_sec", int),
     ("max_reply_len", int),
     ("send_chunk_chars", int),
+    ("reply_question_max_chars", int),
     ("context_window", int),
     ("router_timeout_sec", int),
     ("enable_intent_router", bool),

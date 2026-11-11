@@ -647,6 +647,10 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
                    if oncall else
                    "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
     shown_question = strip_bot_mention(question)
+    # 十二章：问题回显截断（L1 热加载；0=不截断回退原行为；评审定案默认 100、省略号 …）
+    qmax = int(_live("reply_question_max_chars", 100) or 0)
+    if qmax > 0 and len(shown_question) > qmax:
+        shown_question = shown_question[:qmax] + "…"
     tpl = REPLY_FORMATS.get(intent) or _FALLBACK_REPLY_TPL
     try:
         return _render_tpl(tpl, {
