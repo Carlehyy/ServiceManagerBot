@@ -169,6 +169,30 @@ def _classify_error(raw: str) -> str:
     return "agent_error"
 
 
+# 连接阶段异常（请求体尚未写出 socket，服务端不可能已受理）：
+# 守卫式 isinstance——httpx 可用则用其精确语义；不可用则空元组永不匹配，
+# 一切按 transport_uncertain 保守处理（失效方向安全，见设计文档评审点 1）。
+# 注意：httpx.ConnectTimeout 并非 ConnectError 的子类（本机实测 MRO：
+# ConnectTimeout → TimeoutException → TransportError），两者须显式并列；
+# 都属于 TCP 连接阶段失败，ReadTimeout 不在名单（请求已发出）。
+try:  # pragma: no cover - 分支取决于环境是否装了 httpx
+    import httpx as _httpx
+
+    _CONNECT_PHASE_ERRORS = (_httpx.ConnectError, _httpx.ConnectTimeout)
+except Exception:
+    _CONNECT_PHASE_ERRORS = ()
+
+
+def _is_connect_phase_error(e: Exception) -> bool:
+    """异常是否发生在连接阶段（请求未发出，降级 -p 重发安全）。
+
+    ReadTimeout/RemoteProtocolError 等发生在请求已发出之后，不在名单内，
+    仍按 transport_uncertain 保守处理。SDK 若在中间包一层自己的异常类型，
+    此处认不出 → 落到保守分支，失效方向同样是安全侧。
+    """
+    return bool(_CONNECT_PHASE_ERRORS) and isinstance(e, _CONNECT_PHASE_ERRORS)
+
+
 # ══════════════════════════════════════════════════════════
 # 权限判定
 # ══════════════════════════════════════════════════════════
@@ -622,10 +646,12 @@ class SdkAgent:
 
         # SDK 的 httpx client 默认 timeout=None，等于禁用所有超时：
         # POST/健康检查/权限回复可能无限阻塞，使外层 timeout 形同虚设。
+        # connect=2.0（设计 Fix 2）：serve 是本机回环连接，健康时握手 <10ms；
+        # serve 死亡时每跳 5s → 2s，事故场景整条链路少烧 ~9s。
         try:
             import httpx
             self._client.get_httpx_client().timeout = httpx.Timeout(
-                30.0, connect=5.0, read=60.0)
+                30.0, connect=2.0, read=60.0)
         except Exception as e:
             print(f"[agent] 设置 HTTP 超时失败: {e}")
 
@@ -996,8 +1022,11 @@ class SdkAgent:
         )
 
         # SSE 断了就别发了：发了也只能空等满超时，且 accepted 后不允许降级。
+        # 标签用 stream_down（pre-check 命中 = POST 从未发出，可安全降级），
+        # 与「在途请求被断流唤醒」的 stream_lost（可能已在服务端执行，
+        # 不允许降级）严格区分——见设计文档评审点 3。
         if not self._stream_alive:
-            return {"error": "stream_lost", "accepted": False,
+            return {"error": "stream_down", "accepted": False,
                     "text": None, "deltas": []}
 
         ev = threading.Event()
@@ -1017,8 +1046,16 @@ class SdkAgent:
                     parts=[PromptAsyncRequestPartsItemType0(type_="text", text=prompt)],
                     permission_mode=self._perm_mode()))
         except Exception as e:
-            slot["accepted"] = True
-            slot["error"] = "transport_uncertain"
+            # 分级（设计 Fix 1）：ConnectError/ConnectTimeout 发生在 TCP 握手
+            # 阶段，请求体尚未写出，服务端不可能受理 → accepted=False，
+            # 降级层据此安全重发。其余（ReadTimeout 等）请求已发出、结果
+            # 未知，维持 accepted=True 保守处理，防止重复副作用。
+            if _is_connect_phase_error(e):
+                slot["accepted"] = False
+                slot["error"] = "connect_failed"
+            else:
+                slot["accepted"] = True
+                slot["error"] = "transport_uncertain"
             slot["error_detail"] = f"{type(e).__name__}: {e}"[:300]
             with self._results_lock:
                 self._waiters.pop(sid, None)
@@ -1308,8 +1345,12 @@ class FallbackAgent:
         if res.error in ("queue_timeout", "session_busy", "agent_not_ready"):
             return res          # 尚未执行，不是后端故障
         if res.error in ("stream_lost", "closed"):
-            # 事件流断了：请求可能已经在服务端跑起来了，此时重发同样危险。
+            # 在途请求被断流唤醒（或已关闭）：请求可能已在服务端执行，
+            # 重发同样危险，不降级。
             return res
+        # stream_down（pre-check 命中，POST 未发出）/ connect_failed（TCP
+        # 连接阶段失败）/ session_create_failed / http_404 都是「可证明
+        # 未受理」，落到下面的通用降级路径（设计 Fix 1c）。
 
         print(f"[agent] SDK 未受理即失败({res.error})，降级 -p: {key}")
         try:

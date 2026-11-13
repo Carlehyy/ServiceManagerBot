@@ -146,7 +146,13 @@ class TestTierDriftWarn(unittest.TestCase):
 
 
 class TestAgentClientCompat(unittest.TestCase):
-    """设计 3.8：agent_client 零改动——_ns 前缀对新 key 结构天然兼容。"""
+    """agent_client 兼容性：_ns 前缀对新 key 结构天然兼容。
+
+    「零改动」承诺已被十四章（docs/design_agent-fallback-fix.md，经评审）
+    取代——agent_client.py 现允许有意修改，其安全性由行为测试承接
+    （tests/test_agent_fallback.py：transport_uncertain/stream_lost 不降级、
+    connect_failed/stream_down 降级）。
+    """
 
     def test_ns_prefix_on_namespace_key(self):
         # 新 key 加 sdk: 前缀后仍是合法存储槽位（4 段结构不变）
@@ -155,14 +161,31 @@ class TestAgentClientCompat(unittest.TestCase):
         self.assertEqual(ns.count("|"), 3)
         self.assertTrue(ns.startswith("sdk:chat|g:"))
 
-    def test_agent_client_source_untouched(self):
-        """阶段 B 承诺 agent_client.py 零改动——比对 git HEAD 版本。"""
-        import subprocess
-        r = subprocess.run(
-            ["git", "diff", "HEAD", "--stat", "--", "agent_client.py"],
-            capture_output=True, encoding="utf-8", cwd=str(ROOT))
-        self.assertEqual(r.stdout.strip(), "",
-                         f"agent_client.py 不应有 diff: {r.stdout}")
+    def test_conservative_errors_not_in_degrade_whitelist(self):
+        """核心安全不变量：可能已受理的失败绝不进入可降级白名单。
+
+        两道防线缺一不可（解析 _retry_on_fallback 源码验证）：
+        1. `if res.accepted:` 拒绝分支存在——transport_uncertain 等
+           「已发出、结果未知」靠它拦截（防重复副作用）
+        2. 标签拒绝名单含 stream_lost/closed 等在途/异常关闭态，
+           且不含 stream_down/connect_failed（可证明未受理 → 可降级）
+        """
+        import inspect
+        import re
+        import agent_client
+        src = inspect.getsource(agent_client.FallbackAgent._retry_on_fallback)
+        # 防线 1：accepted 标志守卫
+        self.assertIn("if res.accepted:", src)
+        # 防线 2：标签拒绝名单
+        conditions = re.findall(r"res\.error in \(([^)]*)\)", src)
+        refused = set(re.findall(r'"([a-z_]+)"', ",".join(conditions)))
+        for dangerous in ("stream_lost", "closed",
+                          "queue_timeout", "session_busy", "agent_not_ready"):
+            self.assertIn(dangerous, refused,
+                          f"{dangerous} 被移出拒绝名单将导致重复副作用")
+        for safe in ("stream_down", "connect_failed"):
+            self.assertNotIn(safe, refused,
+                             f"{safe} 是可证明未受理，不应被拒绝降级")
 
 
 class TestHandlerKeyCallSites(unittest.TestCase):

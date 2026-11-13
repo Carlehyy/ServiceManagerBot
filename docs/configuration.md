@@ -92,6 +92,8 @@
 | `agent_fallback_to_print` | `true` | SDK 不可用自动回落 |
 | `agent_permission_mode` | `default` | SDK 权限模式 |
 
+**serve 死亡自愈（2026-11-13 起）**：常驻 serve 死亡/僵死时，答疑与路由自动降级 `-p` 并**复用同一会话**继续服务（日志特征：`SDK 未受理即失败(stream_down/connect_failed)，降级 -p`），延迟约 +5~10s 但不再整批回兜底文案。排查看 `logs/bot-stdout.log` 的 `SSE 订阅断开` 与 `[agent] 失败(...)|detail` 行；恢复手段：重启 bot 重新拉起 serve。详见 `docs/design_agent-fallback-fix.md`。
+
 ### 4.4 超时/阈值（节选，schema 有完整清单）
 
 | 字段 | 默认 | 说明 |

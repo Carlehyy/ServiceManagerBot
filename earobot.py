@@ -1224,7 +1224,11 @@ def ask_agent_result(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIME
     if res.meta.get("degraded"):
         print(f"[{now()}] [agent] 本次降级到 -p: {chat_key}")
     if not res.ok and res.error:
-        print(f"[{now()}] [agent] 失败({res.error}): chat={chat_key}")
+        # 失败日志补打 error_detail（设计 Fix 5）：detail 已在 _prompt 截断
+        # 300 字，且来自 SDK 异常文案，不含凭据；帮助定位 serve 僵死类故障。
+        detail = res.meta.get("detail") or res.meta.get("error_detail") or ""
+        print(f"[{now()}] [agent] 失败({res.error}"
+              f"{'|' + detail if detail else ''}): chat={chat_key}")
     return res
 
 
@@ -3020,7 +3024,11 @@ class WSBot:
         try:
             await self.handle_message(parsed)
         except Exception as e:
-            print(f"[{now()}] [消息处理异常] {type(e).__name__}: {e}")
+            # 完整 traceback 落日志（设计 Fix 4）：异常摘要不足以定位调用链，
+            # 11-12 事故靠 SDK debug 文件反推的教训。群内回执仍只发摘要。
+            import traceback
+            print(f"[{now()}] [消息处理异常] {type(e).__name__}: {e}\n"
+                  f"{traceback.format_exc()}")
             try:
                 gid = parsed.get("groupId") or ""
                 target = gid if gid and gid != "0" else parsed.get("sender", "")

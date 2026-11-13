@@ -1,6 +1,6 @@
 # 详细设计：agent 传输失败分级降级修复（agent-fallback-fix）
 
-> 状态：**待评审**（v1.0，2026-11-13）
+> 状态：**已实施**（v1.1，2026-11-13；v1.0 评审通过，4 项决议见文末「评审记录」）
 > 背景事件：2026-11-12 18:30~18:32，bot 连续 3 条提问统一回兜底文案"抱歉，这个问题处理超时或未能生成回答"，每条耗时恒定 ~17-18s；`/help` 正常。当晚重启 bot（换新 serve）后同样提问立即恢复。根因定位报告见会话记录，本设计针对暴露出的 4 个缺陷给出修复方案。
 
 ---
@@ -127,21 +127,33 @@ except Exception as e:
     return slot
 ```
 
-新增模块级判定函数（放在错误分类区，`_classify_error` 旁）：
+新增模块级判定函数（放在错误分类区，`_classify_error` 旁；评审点 1 定案为**方式 C·守卫式 isinstance**）：
 
 ```python
-def _is_connect_phase_error(e: Exception) -> bool:
-    """异常是否发生在连接阶段（请求未写出 socket）。
+# 连接阶段异常（请求体尚未写出 socket，服务端不可能已受理）：
+# 守卫式 isinstance——httpx 可用则用其精确语义；不可用则空元组永不匹配，
+# 一切按 transport_uncertain 保守处理（失效方向安全）。
+# 注意：httpx.ConnectTimeout 并非 ConnectError 的子类（本机实测 MRO：
+# ConnectTimeout → TimeoutException → TransportError），两者须显式并列。
+try:  # pragma: no cover - 分支取决于环境是否装了 httpx
+    import httpx as _httpx
 
-    httpx.ConnectError（含其子类 ConnectTimeout，连接被拒/DNS 失败同族）
-    = TCP 握手未完成，请求体未送达，服务端不可能受理。
-    用类型名匹配而非 isinstance：SDK 未把 httpx 暴露为依赖时也能判定，
-    且未来 SDK 换传输层时按名单失效方向是"保守"（继续按已受理）。
+    _CONNECT_PHASE_ERRORS = (_httpx.ConnectError, _httpx.ConnectTimeout)
+except Exception:
+    _CONNECT_PHASE_ERRORS = ()
+
+
+def _is_connect_phase_error(e: Exception) -> bool:
+    """异常是否发生在连接阶段（请求未发出，降级 -p 重发安全）。
+
+    ReadTimeout/RemoteProtocolError 等发生在请求已发出之后，不在名单内，
+    仍按 transport_uncertain 保守处理。SDK 若在中间包一层自己的异常类型，
+    此处认不出 → 落到保守分支，失效方向同样是安全侧。
     """
-    return type(e).__name__ in ("ConnectError", "ConnectTimeout")
+    return bool(_CONNECT_PHASE_ERRORS) and isinstance(e, _CONNECT_PHASE_ERRORS)
 ```
 
-**边界说明**：`ConnectTimeout` 是 `ConnectError` 的子类（httpx 文档保证），名单只列父类名即可；但显式列两个更自解释。`ReadTimeout` 不在名单——读超时说明请求已发出且服务端可能已受理。
+**边界说明（实施时实测修正）**：v1.0 曾写"`ConnectTimeout` 是 `ConnectError` 的子类（httpx 文档保证）"——**本机实测不成立**（MRO：`ConnectTimeout → TimeoutException → TransportError`，与 `ConnectError → TransportError` 是两支），必须显式并列；test_02 用例在实施时抓出了这个错误。`ReadTimeout` 不在名单——读超时说明请求已发出且服务端可能已受理。
 
 ### Fix 1b：pre-check 拆标签（agent_client.py:998-1001）
 
@@ -334,3 +346,23 @@ Mock 策略：monkeypatch `SdkAgent._stream_alive` / `_prompt` 内 SDK 调用点
 2. **connect 5s→2s**：本机回环 2s 裕量足够；若你担心极端负载下的本机抖动，可维持 5s（只影响死亡场景每跳多等 3s）。推荐 2s。
 3. **`stream_down` 与 `stream_lost` 双标签**：是否接受为可读性引入两个标签？（也可只改 `_retry_on_fallback` 判定 `accepted=False` 一刀切，但那会把"在途被唤醒"也误降级——在途 slot 的 accepted 可能已被置 True，实际上 pre-check 的 slot 从未 POST，二者 accepted 语义不同，双标签更精确。推荐保留双标签。）
 4. **Fix 4/5（traceback + detail 日志）**：纯日志增强，无行为变化。默认一起实施。
+
+## 评审记录（2026-11-13，全部定案）
+
+| # | 议题 | 结论 |
+|---|---|---|
+| 1 | ConnectError 识别机制 | **方式 C·守卫式 isinstance**（经评审升级：原类型名匹配有撞名误判风险，isinstance 语义精确；`httpx` 不可用时守卫退化为空元组→永不匹配→保守，两种失效方向都安全）。实施时 test_02 抓出 v1.0 的错误注释（"ConnectTimeout 是 ConnectError 子类"实测不成立），已修正为显式并列 |
+| 2 | connect 5s→2s | ✅ 通过 |
+| 3 | stream_down/stream_lost 双标签 | ✅ 接受（pre-check 与在途唤醒语义必须区分，一刀切会把 HTTP 4xx/5xx 等其他 accepted=False 生产者也放行） |
+| 4 | Fix 4/5 日志增强 | ✅ 随本次一起实施 |
+
+**分支决策**：修复继续提交在 `feature/intent-routing-configuration-driven`（本线工作分支），随既有 MR 批次合入 `feature/intent-routing`。
+
+## 实施结果（2026-11-13）
+
+| 项 | 结果 |
+|---|---|
+| 代码 | agent_client.py 5 处（`_CONNECT_PHASE_ERRORS`/`_is_connect_phase_error` 新增、`_prompt` 分级、pre-check 标签、`_retry_on_fallback` 白名单、connect 2s）+ earobot.py 2 处（traceback、detail 日志） |
+| 测试 | **226 全绿**（215 存量 + 新增 `tests/test_agent_fallback.py` 11 用例）；`test_stage_b_wiring` 的"agent_client 零改动"守卫（前提已被本次经评审修改取代）替换为**降级白名单不变量测试**（拒绝名单必须含 stream_lost/closed 等、必须不含 stream_down/connect_failed） |
+| 故障演练 | `tests/_drill_fallback.py`（跑完即删）完整重放 11-12 事故：预热建会话缓存 → 杀演练自己的 serve（父 PID 过滤，线上 bot 22784/serve 6652 未受影响）→ **PHASE3 ok=True degraded=True，13.2s 出真答案**（事故时 17s 兜底文案）；日志佐证 `SDK 未受理即失败(stream_down)，降级 -p` + `续用已有会话: sdk:drill:g:0 → print:drill:g:0 (41de48c9)`（上下文不丢）；PHASE4 ask_once 对称路径通过 |
+| 回归面 | 正常路径零触碰（健康 serve 下不触发任何新逻辑）；回滚 = revert 单 commit + 重启 bot |
