@@ -33,6 +33,11 @@ WS_SECRET = CFG.get("ws_secret", "")
 WELINKBOT_EXE = CFG.get("welinkbot_exe", "")
 SELF_SENDER = CFG.get("self_sender", "")
 BOT_MENTION_NAMES = CFG.get("bot_mention_names", [])
+# 显示名：config 显式配置优先，回退 self_sender 去 p_ 前缀推导（与 earobot 同规则）。
+# 防自激前缀必须用它，不能硬编码——bot 改名后漏改会导致自我转发（历史缺陷，见
+# docs/config-driven-design.md 第二章"防自激检测漏改"风险条目）。
+_bot_name_cfg = CFG.get("bot_display_name", "")
+BOT_DISPLAY_NAME = _bot_name_cfg or (SELF_SENDER[2:] if SELF_SENDER.lower().startswith("p_") else SELF_SENDER)
 WEBHOOK_URL = CFG["agent_space_webhook_url"]
 FORWARD_TIMEOUT = CFG.get("forward_timeout_sec", 10)
 DEDUP_WINDOW = CFG.get("dedup_window_sec", 5)
@@ -302,7 +307,7 @@ class Forwarder:
         # 防自激
         if SELF_SENDER and sender == SELF_SENDER:
             return
-        if text.startswith("🤖【WeITSMbot") or text.startswith("【WeITSMbot"):
+        if text.startswith(f"🤖【{BOT_DISPLAY_NAME}") or text.startswith(f"【{BOT_DISPLAY_NAME}"):
             return
 
         # 群消息需要 @，私聊不需要

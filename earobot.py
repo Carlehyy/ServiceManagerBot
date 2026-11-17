@@ -345,7 +345,11 @@ CODEAGENT_CA_CERT = _resolve_local_path(
      r"C:\Program Files\CodeAgentCLI\custom-cac\cert.pem"],
     "codeagent_ca_cert")
 
-BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", "CodeAgentEABot", "public AutoFixBot", "AutoFixBot", "p_AutoFixBot", "public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
+# @ 识别名兜底名单（config bot_mention_names 未配置时生效）。
+# 只保留现用名——历史名（EA's bot/CodeAgentEABot/AutoFixBot 系）已清除：
+# "EA's bot" 现为群内另一 bot 实例的显示名，保留会导致 @ 它的消息被本 bot 抢答
+# （2026-11-17 实际事故）。改名/撞名时优先改 eabot_config/config.json 热生效。
+BOT_MENTION_NAMES = ["public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
 
 
 def _bot_mention_names() -> list[str]:
