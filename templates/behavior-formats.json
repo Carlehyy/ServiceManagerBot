@@ -1,0 +1,10 @@
+{
+  "_meta": {
+    "说明": "十六章行为模式交互文案（L2 热加载）；{{var}} 渲染，禁止表格语法",
+    "语法": "与 prompts 共用 eabot/template.py 渲染器（{{var}} 双花括号）"
+  },
+  "mr_review_done": "🤖【{{bot}}】MR 检视完成：{{mr_url}}\n风险等级：{{risk_level}}（详情见 MR 评论区）",
+  "mr_review_fail": "🤖【{{bot}}】MR 检视未能完成：{{mr_url}}\n原因：{{error}}",
+  "mr_review_queue": "🤖【{{bot}}】已有 MR 检视进行中（当前 {{running}} 个），本条暂不受理，请稍后重贴链接。",
+  "mr_review_repo_busy": "🤖【{{bot}}】该仓库已有 MR 检视进行中，本条暂不受理，请稍后重贴链接。"
+}

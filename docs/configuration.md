@@ -116,6 +116,25 @@
 | `duty_reminder_group_id` | `""` | 值班提醒目标群（duty_reminder.py 用） |
 | `duty_reminder_enabled` | `false` | 值班提醒开关（触发时间由 Windows 计划任务控制） |
 
+### 4.6 行为模式（十六章，设计 `docs/design_behavior-module.md`）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `group_behaviors` | `{}` | 群→行为模式映射：`{"群ID": "mr_review"}`；未配置群= `default`（现状行为）。`default`=@bot→收到表情→答疑；`mr_review`=在 default 之上**免 @** 识别 MR 链接自动检视 |
+| `mr_review_depth` | `full` | 检视深度：`full`=完整 mr-reviewer 流程（clone+AI 分析+MR 评论+通知作者，~5min）；`quick`=轻量快速分级（不写 MR 评论/通知，~30s） |
+| `mr_review_timeout_sec` | `1800` | 单次检视超时（300~7200） |
+| `mr_review_max_concurrent` | `1` | 检视并发上限（1~3；共享本机 ~/.mr-reviewer 工作目录，默认串行）；满时回排队提示 |
+| `mr_review_dedup_window_sec` | `86400` | 同一 MR 完成后免检窗口（0~604800；0=不去重） |
+| `mr_review_trigger_accounts` | `[]` | 触发白名单（工号）；空=群内全员可触发 |
+| `mr_review_emoji_map` | `{"high":"叉","medium":"勾","low":"勾","none":"勾","fail":"叉"}` | 结论→WeLink 表情名（实测勾/叉有效；符号本体 `[√]` 渲染异常已废弃） |
+| `mr_review_summary_reply` | `true` | 检视完成后是否发概要文本 |
+| `mr_review_context_max_lines` | `500` | 预置上下文中单文件全文上限（超出截断；速度优化 P1） |
+| `mr_review_tool_budget` | `40` | 检视工具调用预算（软提醒写入 prompt；quick 固定 3） |
+
+**同 repo 互斥**：同一仓库同时只跑 1 个检视（clone 工作目录共享）；不同仓库可并行至 `mr_review_max_concurrent`（当前 3）。
+
+**mr_review 模式行为**：群内出现 codehub MR 链接（免 @）→ 回「收到」表情 → 后台检视（异步不阻塞消息泵）→ 完成后按结论回表情（high→叉；medium/low/none→勾；失败→叉+说明文本）+ 概要消息。同 MR 24h 内不重复检视；@bot 提问照常答疑。
+
 ## 五、L2 内容文件
 
 | 文件 | 被谁用 |
@@ -127,7 +146,10 @@
 | `templates/skill-names.json` | 意图 → skill 名 |
 | `templates/watcher-formats.json` | 监听交互文案（列表/详情/预览/通知/用法） |
 | `templates/session-formats.json` | /会话 命令族文案（多群 memory） |
+| `templates/behavior-formats.json` | 行为模式文案（检视完成/失败/排队） |
 | `templates/help-text.md` | /help 能力清单 |
+| `prompts/mr-review.md` | MR 检视完整流程 prompt（depth=full） |
+| `prompts/mr-review-quick.md` | MR 快速分级 prompt（depth=quick） |
 
 改这些文件即改 bot 的“说话方式/红线口径”，保存后 5 秒生效。
 **注意**：`prompts/_shared/info-redline.md` 是安全红线，误改会导致泄密口径漂移——修改前确认与 `docs/config-driven-design.md` 的红线原文一致。
@@ -180,6 +202,11 @@ python earobot.py
 | 话题轮换总开关 | `session_topic_enabled`（关则固定 main 槽） |
 | 会话命令文案 | 编辑 `templates/session-formats.json` → 5 秒生效 |
 | 回复里「📌 问题」回显太长 | `reply_question_max_chars`（默认 100 截断加 `…`；0=不截断）→ 热生效 |
+| 让某个群自动检视 MR 链接 | `group_behaviors` 加 `"群ID": "mr_review"` → 5 秒生效；群内贴 MR 链接即触发（免 @） |
+| MR 群想临时只做快速分级 | `mr_review_depth: quick` → 热生效（不写 MR 评论/通知，~30s） |
+| MR 检视结论表情不对 | `mr_review_emoji_map`（high/medium/low/none/fail → 表情名；实测勾/叉有效）→ 热生效 |
+| 有人贴链接刷屏 | `mr_review_trigger_accounts` 白名单收紧，或 `mr_review_dedup_window_sec` 调大 |
+| 查检视历史/去重状态 | `state.json` 的 `mr_reviews` 表（mr_url/status/risk_level/emoji_sent/finished_ts） |
 
 ## 八、配置出错时的行为
 

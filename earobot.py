@@ -63,6 +63,7 @@ BASE_DIR = Path(__file__).parent
 
 from eabot.config import ConfigLoader, ConfigError
 from eabot.validators import valid_account
+from eabot import behavior as _behavior
 
 CONFIG_LOADER = ConfigLoader(BASE_DIR)
 try:
@@ -130,6 +131,19 @@ def _live(key: str, default=None):
 
 def _group_ids() -> frozenset:
     return frozenset(_live("group_ids", ()))
+
+
+def _group_behaviors() -> dict:
+    """十六章：群→行为模式映射（L1 热加载）。"""
+    try:
+        return dict(_live("group_behaviors", {}) or {})
+    except Exception:
+        return {}
+
+
+def _group_behavior(group_id: str) -> str:
+    """群的行为模式；未配置/非法值回退 default（失效方向安全）。"""
+    return _behavior.resolve_behavior(_group_behaviors(), group_id)
 
 
 def _internal_group_ids() -> frozenset:
@@ -447,6 +461,9 @@ def biz_check_integrity() -> list[str]:
 # {q}=问题 {a}=回答 {oncall}=oncall行（format_group_reply 里统一渲染）
 _REPLY_FORMATS_RAW = _load_json_tpl("reply-formats.json")
 REPLY_FORMATS = {k: v for k, v in _REPLY_FORMATS_RAW.items() if not k.startswith("_")}
+# 十六章：行为模式交互文案（L2 热加载）
+_BEHAVIOR_FORMATS_RAW = _load_json_tpl("behavior-formats.json")
+BEHAVIOR_FORMATS = {k: v for k, v in _BEHAVIOR_FORMATS_RAW.items() if not k.startswith("_")}
 _FALLBACK_REPLY_TPL = "🤖【{bot}】\n{a}".format(bot=BOT_DISPLAY_NAME, a="{a}")
 
 
@@ -2466,6 +2483,10 @@ class WSBot:
         # _teamwork_sessions: {chat_key: {"session_id": str, "ts": float, "task": str}}
         self._teamwork_sessions: dict[str, dict] = {}
         self._load_teamwork_state()
+        # 十六章：MR 检视任务表（内存 + STATE["mr_reviews"] 持久化）
+        # {dedup_key: {"status", "finished_ts", ...}}；进行中/窗口内去重
+        self._mr_tasks: dict[str, dict] = {}
+        self._mr_running = 0
 
     def _load_teamwork_state(self):
         """从 STATE["teamwork"] 恢复协作模式状态。"""
@@ -2552,12 +2573,184 @@ class WSBot:
         """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。"""
         if not msg_id:
             return
-        print(f"[{now()}] 发[收到]表情: receiver={receiver_id} msgId={msg_id}")
+        _name = emoji_id.strip("\u2060").strip("[]") or "?"
+        print(f"[{now()}] 发[{_name}]表情: receiver={receiver_id} msgId={msg_id}")
         await self.send_action("im_add_emoji_reply", {
             "receiverId": receiver_id,
             "msgId": msg_id,
             "emojiId": emoji_id,
         })
+
+    # ── 十六章：MR 检视行为（mr_review 模式；设计 docs/design_behavior-module.md）──
+
+    def _mr_entry(self, key: str) -> dict:
+        """MR 任务条目：内存优先，STATE 兜底（重启后窗口去重仍有效）。"""
+        return self._mr_tasks.get(key) or (STATE.get("mr_reviews") or {}).get(key) or {}
+
+    def _mr_skip_reason(self, key: str) -> str:
+        entry = self._mr_entry(key)
+        if not entry:
+            return ""
+        status = entry.get("status", "")
+        if status in ("pending", "running"):
+            return "进行中"
+        window = int(_live("mr_review_dedup_window_sec", _behavior.DEFAULT_DEDUP_WINDOW_SEC))
+        finished = float(entry.get("finished_ts") or 0)
+        if status == "done" and window > 0 and (time.time() - finished) < window:
+            return "窗口内已检视"
+        return ""
+
+    def _mr_repo_busy(self, repo: str) -> bool:
+        """同 repo 互斥判定（K6）：同 repo 的 MR 共享 clone 工作目录，
+        并行会互相 checkout 串改——同 repo 同时只允许 1 个检视。"""
+        return any(v.get("repo") == repo and v.get("status") in ("pending", "running")
+                   for v in self._mr_tasks.values())
+
+    async def _handle_mr_link(self, sender: str, group_id: str, text: str,
+                              msg_id: str) -> bool:
+        """mr_review 模式：识别 MR 链接并触发检视。返回 True 表示消息已被消费。
+
+        链接正则白名单（域+merge_requests/数字）；触发白名单为空=全员；
+        进行中/窗口内静默跳过；并发满回排队提示。
+        """
+        parsed = _behavior.extract_mr_link(text)
+        if not parsed:
+            return False
+        mr_url, repo, mr_id = parsed
+
+        allowed = [str(a).lower() for a in (_live("mr_review_trigger_accounts", ()) or ())]
+        if allowed and sender.lower() not in allowed:
+            print(f"[{now()}] [MR检视] 触发人不在白名单，忽略: sender={sender} mr={mr_id}")
+            return False  # 交回 @bot 判定（若同时 @ 了仍可答疑）
+
+        key = f"{repo}#{mr_id}"
+        reason = self._mr_skip_reason(key)
+        if reason:
+            print(f"[{now()}] [MR检视] 跳过({reason}): mr={key} sender={sender}")
+            return True
+
+        # 同 repo 互斥（K6）：同 repo 的多个 MR 共享 clone 工作目录，
+        # 并行会互相 checkout 串改（检视到错误代码）——同 repo 同时只跑 1 个。
+        if self._mr_repo_busy(repo):
+            print(f"[{now()}] [MR检视] 跳过(同repo进行中): mr={key} repo={repo}")
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_review_repo_busy",
+                "🤖【{{bot}}】该仓库已有 MR 检视进行中，本条暂不受理，请稍后重贴链接。")
+            await self.send_reply_with_quote(
+                group_id, msg_id, _render_tpl(tpl, {"bot": _bot_display_name()}))
+            return True
+
+        max_conc = int(_live("mr_review_max_concurrent", 1))
+        if self._mr_running >= max_conc:
+            print(f"[{now()}] [MR检视] 并发已满({self._mr_running}/{max_conc})，排队提示: mr={key}")
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_review_queue",
+                "🤖【{{bot}}】已有 MR 检视进行中（当前 {{running}} 个），本条暂不受理，请稍后重贴链接。")
+            await self.send_reply_with_quote(
+                group_id, msg_id,
+                _render_tpl(tpl, {"bot": _bot_display_name(), "running": self._mr_running}))
+            return True
+
+        depth = str(_live("mr_review_depth", "full") or "full")
+        depth = depth if depth in ("full", "quick") else "full"
+        receiver_id = group_id if group_id and group_id != "0" else sender
+        task = _behavior.MRReviewTask(
+            mr_url=mr_url, repo=repo, mr_id=mr_id, trigger_by=sender,
+            group_id=group_id or sender, msg_id=msg_id,
+            receiver_id=receiver_id, depth=depth)
+
+        print(f"[{now()}] [MR检视] 命中 mr={key} depth={depth} trigger={sender}")
+        # 受理回执（复用既有「收到」表情协议）
+        await self.send_emoji_reply(receiver_id, msg_id)
+        # 记录 repo 供同 repo 互斥判定（status 落 pending 即占位）
+        self._mr_tasks[key] = {"status": "pending", "started_ts": time.time(),
+                               "repo": repo}
+        asyncio.create_task(self._run_mr_review(task))
+        return True
+
+    async def _run_mr_review(self, task: "_behavior.MRReviewTask") -> None:
+        """执行一次检视（异步，不阻塞消息泵）：full→skill 产物读取；quick→RISK 解析。
+
+        结论→表情（配置化）→概要消息（可关）→状态落盘。任何异常按 fail 处理，
+        绝不误报 ×/√。
+        """
+        key = task.dedup_key
+        self._mr_running += 1
+        task.status = "running"
+        task.started_at = now()
+        entry = self._mr_tasks.setdefault(key, {})
+        entry.update({"status": "running", "started_ts": time.time()})
+        risk = ""
+        err = ""
+        try:
+            loop = asyncio.get_event_loop()
+            timeout = int(_live("mr_review_timeout_sec", 1800))
+            chat_key = f"mr_review:{key}"
+            # 速度优化 P1：预置上下文路径与预算参数注入 prompt
+            _coord = _behavior.product_coordinator_path(task.repo, task.mr_id)
+            _vars = {
+                "mr_url": task.mr_url,
+                "coordinator_path": str(_coord),
+                "context_path": str(_coord.parent / "review-context.md"),
+                "context_max_lines": int(_live("mr_review_context_max_lines", 500)),
+                "tool_budget": int(_live("mr_review_tool_budget", 40)),
+            }
+            if task.depth == "quick":
+                prompt = PROMPTS.get("mr-review-quick", dict(_vars, tool_budget=3))
+                reply = await loop.run_in_executor(
+                    None, ask_agent, prompt, chat_key, timeout, "chat")
+                # 结论以回复的 RISK:<level> 为主（可携带 medium_func 细分）
+                risk = _behavior.parse_quick_result(reply)
+            else:
+                prompt = PROMPTS.get("mr-review", _vars)
+                reply = await loop.run_in_executor(
+                    None, ask_agent, prompt, chat_key, timeout, "chat")
+                # full 同样以回复 RISK: 为主（支持 medium_func 细分）；
+                # 产物 coordinator（四值枚举）作兜底
+                risk = _behavior.parse_quick_result(reply)
+                if not risk:
+                    risk = _behavior.read_product_risk(
+                        _behavior.product_coordinator_path(task.repo, task.mr_id))
+                if not risk and not reply:
+                    err = "agent 无输出（超时或后端不可用）"
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        finally:
+            self._mr_running -= 1
+
+        ok = bool(risk)
+        emoji_map = dict(_live("mr_review_emoji_map", {}) or {})
+        emoji_name = _behavior.map_risk_emoji(risk) if ok else emoji_map.get("fail", "叉")
+        emoji_id = _behavior.emoji_payload(emoji_name)
+        if emoji_id:
+            await self.send_emoji_reply(task.receiver_id, task.msg_id, emoji_id)
+
+        if bool(_live("mr_review_summary_reply", True)):
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_review_done" if ok else "mr_review_fail",
+                "🤖【{bot}】MR 检视完成：{mr_url} 结论 {risk_level}")
+            text = _render_tpl(tpl, {
+                "bot": _bot_display_name(), "mr_url": task.mr_url,
+                "mr_id": task.mr_id, "risk_level": risk or "未知",
+                "emoji": emoji_name, "error": err[:200]})
+            # 引用被检视的那条 MR 消息回复（msgId 缺失时自动退化为普通消息）
+            await self.send_reply_with_quote(task.receiver_id, task.msg_id, text)
+
+        task.status = "done" if ok else "fail"
+        task.risk_level = risk
+        task.emoji_sent = emoji_name
+        task.finished_at = now()
+        self._mr_tasks[key] = {**self._mr_tasks.get(key, {}),
+                               **task.to_state(), "finished_ts": time.time()}
+        try:
+            state = STATE.setdefault("mr_reviews", {})
+            state[key] = {**task.to_state(), "finished_ts": time.time()}
+            save_state(STATE)
+        except Exception as e:
+            print(f"[{now()}] [MR检视] 状态落盘失败: {e}")
+        print(f"[{now()}] [MR检视] 完成 mr={key} risk={risk or '未知'} "
+              f"emoji={emoji_name} status={task.status}"
+              + (f" err={err[:120]}" if err else ""))
 
     async def download_file(self, um_url: str, access_code: str, filename: str) -> str:
         """通过 WS action 下载文件到本地，返回本地路径。"""
@@ -2618,6 +2811,15 @@ class WSBot:
         if text.startswith(f"🤖【{_b}") or text.startswith(f"【{_b}】"):
             print(f"[{now()}] 跳过自身前缀消息: sender={sender} group={group_id or '私聊'}")
             return
+
+        # 十六章：mr_review 行为模式——免 @ 识别 MR 链接。
+        # 【必须先于 @检测】否则未 @ 的链接消息在下方直接 return，永远走不到。
+        # 链接消息被本分支消费；其余消息仍走下方 @ 判定与答疑（叠加不排他）。
+        if group_id and group_id != "0" and _group_behavior(group_id) == "mr_review":
+            _live_ids = _group_ids()
+            if not _live_ids or group_id in _live_ids:
+                if await self._handle_mr_link(sender, group_id, text, msg_id):
+                    return
 
         # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
         is_private = not group_id or group_id == "0"
