@@ -2799,15 +2799,28 @@ class WSBot:
             save_state(STATE)
             return ok
 
-        # 二十二章：重检 Note 覆盖——先删旧复检 Note（保留首检），再发新 Note
-        if task.is_recheck and bool(_live("mr_recheck_note_overwrite", True)):
+        # 二十六章：复检 Note 复用同一条（PUT 更新）——已记录 note id 时不再删除；
+        # 仅在首次（无可复用 Note）时清理历史残留的旧复检 Note
+        _entry_now = self._mr_entry(task.dedup_key) or {}
+        if (task.is_recheck and bool(_live("mr_recheck_note_overwrite", True))
+                and not _entry_now.get("recheck_note_id")):
             try:
-                _entry = self._mr_entry(task.dedup_key) or {}
+                _entry = _entry_now
                 _del = await loop.run_in_executor(
                     self._mr_executor, self._delete_old_recheck_notes,
                     task.repo, task.mr_id, _entry)
                 print(f"[{now()}] [复检覆盖] 删除旧复检 Note "
                       f"成功={_del.get('deleted')} 失败={_del.get('failed')}")
+                # 删不掉（平台限制：有回复的评论不可删）→ 复用该条，避免每轮新增一份
+                _failed_ids = _del.get("failed_ids") or []
+                if _failed_ids:
+                    _adopt = int(_failed_ids[0])
+                    _st = STATE.setdefault("mr_reviews", {}).setdefault(
+                        task.dedup_key, {})
+                    _st["recheck_note_id"] = _adopt
+                    save_state(STATE)
+                    print(f"[{now()}] [复检覆盖] 旧复检 Note 无法删除，"
+                          f"改为复用 note={_adopt}")
             except Exception as e:
                 print(f"[{now()}] [复检覆盖] 删除异常: {type(e).__name__}: {e}")
 
@@ -2819,23 +2832,38 @@ class WSBot:
                 coord_data["recheck_seq"] = task.recheck_seq
                 coord.write_text(json.dumps(coord_data, ensure_ascii=False, indent=2),
                                  encoding="utf-8")
-            p = await loop.run_in_executor(
-                self._mr_executor, _run,
-                [py, str(skill_dir / "scripts" / "4-submit-review" / "mr_note_poster.py"),
-                 "--repo", safe_repo, "--mrId", task.mr_id])
+            # 二十六章：复检 Note 复用同一条——有记录则 PUT 更新，永远只有一份
+            _existing_note_id = None
+            if task.is_recheck:
+                _st = (STATE.get("mr_reviews") or {}).get(task.dedup_key) or {}
+                _existing_note_id = _st.get("recheck_note_id")
+            _cmd = [py, str(skill_dir / "scripts" / "4-submit-review" / "mr_note_poster.py"),
+                    "--repo", safe_repo, "--mrId", task.mr_id]
+            if _existing_note_id:
+                _cmd += ["--noteId", str(_existing_note_id)]
+            p = await loop.run_in_executor(self._mr_executor, _run, _cmd)
+            if p.returncode != 0 and _existing_note_id:
+                # 复用的 Note 已被人工删除/失效（404）→ 退回新建，避免复检永远发不出 Note
+                _e0 = _tail(p)
+                if "404" in _e0 or "not found" in _e0.lower():
+                    print(f"[{now()}] [复检覆盖] 复用 Note {_existing_note_id} 已失效，改为新建")
+                    _existing_note_id = None
+                    _cmd = _cmd[:-2]
+                    p = await loop.run_in_executor(self._mr_executor, _run, _cmd)
             if p.returncode == 0:
-                # 二十二章：记录本轮复检 Note id（下次重检据此删除旧 Note）
-                if task.is_recheck and task.recheck_seq:
+                # 记录 Note id（新建或更新后都记录），下次复检直接更新同一条
+                if task.is_recheck:
                     try:
-                        _ids = await loop.run_in_executor(
-                            self._mr_executor, self._latest_recheck_note_ids,
-                            task.repo, task.mr_id, task.recheck_seq)
-                        if _ids:
+                        _m = re.search(r"\[NOTE_ID\]\s*(\d+)",
+                                       (p.stdout or "") + (p.stderr or ""))
+                        _new_id = int(_m.group(1)) if _m else _existing_note_id
+                        if _new_id:
                             _st = STATE.setdefault("mr_reviews", {}).setdefault(
                                 task.dedup_key, {})
-                            _st["recheck_note_ids"] = _ids
+                            _st["recheck_note_id"] = int(_new_id)
                             save_state(STATE)
-                            print(f"[{now()}] [复检覆盖] 记录新 Note id={_ids}")
+                            print(f"[{now()}] [复检覆盖] Note id={_new_id}"
+                                  f"（{'更新' if _existing_note_id else '新建'}）")
                     except Exception as e:
                         print(f"[{now()}] [复检覆盖] 记录 Note id 异常: "
                               f"{type(e).__name__}: {e}")
@@ -3234,10 +3262,11 @@ class WSBot:
         """二十二章：删除旧复检 Note（保留首检 Note）。
 
         识别优先级：state.recheck_note_ids → 兜底「🔄 重新检视 #」标记 + author=bot。
-        返回 {"deleted": N, "failed": M, "ids": [...]}；失败不阻塞新 Note 发布。
+        返回 {"deleted": N, "failed": M, "ids": [...], "failed_ids": [...]}；
+        失败不阻塞新 Note 发布（调用方会复用失败的那条，避免越积越多）。
         """
         import shutil
-        result = {"deleted": 0, "failed": 0, "ids": []}
+        result = {"deleted": 0, "failed": 0, "ids": [], "failed_ids": []}
         exe = shutil.which("codehub-cli")
         if not exe:
             return result
@@ -3296,6 +3325,7 @@ class WSBot:
                     result["ids"].append(nid)
                 else:
                     result["failed"] += 1
+                    result["failed_ids"].append(nid)
             print(f"[{now()}] [复检覆盖] mr={mr_id} 旧复检 Note 删除成功="
                   f"{result['deleted']} 失败={result['failed']}")
         except Exception as e:
