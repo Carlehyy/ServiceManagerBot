@@ -2,18 +2,24 @@
 
 MR 链接：{{mr_url}}
 预置上下文（Stage 1 后生成）：{{context_path}}
-
+{{#if history_summary}}历史结论（上次检视发现，如为重检请逐条验证是否已解决）：
+{{history_summary}}
+{{/if}}
 要求：
 1. 按 mr-reviewer skill 执行 Stage 1 后，运行：
    python scripts/1-prepare-data/build_review_context.py --coordinator "{{coordinator_path}}" --maxLines {{context_max_lines}}
    然后**通读 review-context.md**。
-2. 基于上下文按判级规则快速分级，不要做额外探索。
+2. 基于上下文按判级规则快速分级{{#if history_summary}}，并逐条验证历史发现的解决状态{{/if}}，不要做额外探索。
 3. **工具预算：最多 {{tool_budget}} 次工具调用**（含上面的脚本执行）；禁止 grep 其他文件、禁止读取其他文件、禁止下载依赖。
 
 ## 判级规则（与完整检视一致）
 
 **RISK:high（确定性功能缺陷）必须同时满足三要素**：①明确代码证据（文件:行号）②必然触发路径 ③必然功能影响。缺一降级。
 **类别白名单（不得判 high）**：接口契约/联调类、性能、兼容性与可访问性、规范风格、依赖版本类。
+
+**项目知识（历史误报反馈，不得再报）**：见下方 MR 知识库。
+
+{{> mr-knowledge}}
 
 **输出等级四选一（最后一行，格式严格）**：
 - `RISK:high` —— 确定性功能缺陷（三要素齐全）

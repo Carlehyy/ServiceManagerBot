@@ -639,8 +639,12 @@ AGENT = None
 def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def log_msg(sender: str, content: str, msg_id: str = "", chat_key: str = "") -> None:
+def log_msg(sender: str, content: str, msg_id: str = "", chat_key: str = "",
+            quoted: str = "") -> None:
     record = {"ts": now(), "msgId": msg_id, "sender": sender, "content": content, "answered": False, "chatKey": chat_key}
+    if quoted:
+        # 引用回复：同时落盘被引用的原文（重检定位/进度扫描的依据）
+        record["quoted"] = quoted
     _append_jsonl(RECORDS_DIR / "chat.jsonl", record)
 
 def log_qa(sender: str, question: str, answer: str, from_kb: bool = False, chat_key: str = "") -> None:
@@ -1012,6 +1016,71 @@ def action_faq_merge() -> str:
     return merge_pending_to_faq(_SCHED_BOT, _SCHED_LOOP)
 
 
+def action_mr_owner_digest(groups: list | None = None,
+                           label: str = "截至目前",
+                           max_age_days: int = 30,
+                           max_items: int = 50) -> str:
+    """定时任务：某负责人名下「已检视闭环、待合入」的 MR 摘要（持续提醒）。
+
+    二十五章（评审定案 C）：数据源 = state.mr_reviews 中分管群、status=done 的
+    全部 MR（不限当天），逐 MR 实时查 CodeHub；仅列「已闭环、未合入/未关闭」。
+    护栏：近 max_age_days 天、最多 max_items 个、并发 5 路查询（防任务超时）。
+    无数据返回空串（配合 raw_notify=true 不发送）。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    group_list = [str(g) for g in (groups or []) if str(g).strip()]
+    if not group_list:
+        return ""
+    state = STATE.get("mr_reviews") or {}
+    cutoff = time.time() - max(1, int(max_age_days)) * 86400
+    candidates = []
+    for key, entry in state.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("status") != "done":
+            continue
+        if str(entry.get("group_id") or "") not in group_list:
+            continue
+        ts = float(entry.get("finished_ts") or 0)
+        if ts and ts < cutoff:
+            continue  # 超过 max_age_days 的历史 MR 不提醒
+        repo, mid = key.rsplit("#", 1)
+        candidates.append((key, repo, mid, ts))
+    candidates.sort(key=lambda x: x[3], reverse=True)
+    if len(candidates) > int(max_items):
+        print(f"[{now()}] [MR摘要] 候选 {len(candidates)} 个，截断为 {max_items}")
+        candidates = candidates[:int(max_items)]
+    if not candidates:
+        print(f"[{now()}] [MR摘要] 群={group_list} 无候选 MR，跳过发送")
+        return ""
+
+    def _check(item):
+        key, repo, mid, _ts = item
+        url = f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}"
+        try:
+            remote = WSBot._query_mr_remote(repo, mid)
+            cat, _reason = _behavior.classify_mr(
+                state.get(key) or {}, remote.get("unresolved_discussions_count"),
+                remote.get("state", ""), bool(remote.get("forbidden")))
+            return url, cat
+        except Exception as e:
+            print(f"[{now()}] [MR摘要] 查询失败 mr={key}: {type(e).__name__}: {e}")
+            return url, ""
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        results = list(ex.map(_check, candidates))
+    closed = [url for url, cat in results if cat == "已闭环"]
+    if not closed:
+        print(f"[{now()}] [MR摘要] 群={group_list} 无待合入 MR，跳过发送")
+        return ""
+    n = len(closed)
+    lines = [f"📊 {label}您名下共 {n} 个 MR 待合入： "
+             f"【已闭环 {n} 个 / 待合入 {n} 个 】", "",
+             f"**已闭环（{n}）：**"] + closed
+    print(f"[{now()}] [MR摘要] 群={group_list} 候选={len(candidates)} 已闭环={n}")
+    return "\n".join(lines)
+
+
 # 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
 # 不再需要进程级串行锁。
 
@@ -1051,6 +1120,7 @@ def action_agent(instruction: str = "", chat_key: str = "",
 SCHEDULED_ACTIONS = {
     "faq_merge": action_faq_merge,
     "agent": action_agent,
+    "mr_owner_digest": action_mr_owner_digest,
 }
 
 
@@ -2486,7 +2556,42 @@ class WSBot:
         # 十六章：MR 检视任务表（内存 + STATE["mr_reviews"] 持久化）
         # {dedup_key: {"status", "finished_ts", ...}}；进行中/窗口内去重
         self._mr_tasks: dict[str, dict] = {}
-        self._mr_running = 0
+        self._mr_running = 0  # 兼容保留（实际并发计数以 _mr_tasks 为准）
+        # 二十三章：检视排队（内存 FIFO + state["mr_queue"] 持久化）
+        self._mr_queue: list[dict] = list(STATE.get("mr_queue") or [])
+        # 二十四章：检视专属线程池（隔离长阻塞调用，防挤占答疑默认池）
+        from concurrent.futures import ThreadPoolExecutor
+        # 每个检视任务可能同时占用 agent 调用 + skill 脚本两类线程，
+        # 池大小取并发上限的 2 倍，避免自身排队
+        self._mr_executor = ThreadPoolExecutor(
+            max_workers=max(4, int(CFG.get("mr_review_max_concurrent", 5)) * 2),
+            thread_name_prefix="mr-review")
+        # 二十四章：重启孤儿清理——上次运行中中断的检视标记为 interrupted
+        try:
+            _orphans = 0
+            for _k, _v in (STATE.get("mr_reviews") or {}).items():
+                if isinstance(_v, dict) and _v.get("status") == "running":
+                    _v["status"] = "interrupted"
+                    _v["interrupted_at"] = now()
+                    _orphans += 1
+            if _orphans:
+                save_state(STATE)
+                print(f"[{now()}] [MR检视] 重启孤儿清理: {_orphans} 条 running → interrupted")
+        except Exception as _e:
+            print(f"[{now()}] [MR检视] 孤儿清理失败: {type(_e).__name__}: {_e}")
+        # 二十四章：日志备份轮转——仅保留最近 5 个 *.bak-*（防无限增长）
+        try:
+            _baks = sorted((RECORDS_DIR.parent / "logs").glob("*.bak-*"),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+            for _p in _baks[5:]:
+                _p.unlink(missing_ok=True)
+            if len(_baks) > 5:
+                print(f"[{now()}] [日志] 清理旧备份: 删除 {len(_baks) - 5} 个，保留 5 个")
+        except Exception as _e:
+            print(f"[{now()}] [日志] 备份清理失败: {type(_e).__name__}: {_e}")
+        # 十九章：进度查询上下文（清单追问复用最近一次查询的时间范围）
+        # {group_id: {"ts": float, "start_dt": datetime, "label": str}}
+        self._mr_progress_ctx: dict[str, dict] = {}
 
     def _load_teamwork_state(self):
         """从 STATE["teamwork"] 恢复协作模式状态。"""
@@ -2583,6 +2688,10 @@ class WSBot:
 
     # ── 十六章：MR 检视行为（mr_review 模式；设计 docs/design_behavior-module.md）──
 
+    def _mr_state(self) -> dict:
+        """MR 任务状态表（STATE["mr_reviews"] 持久化表，启动时按需创建）。"""
+        return STATE.setdefault("mr_reviews", {})
+
     def _mr_entry(self, key: str) -> dict:
         """MR 任务条目：内存优先，STATE 兜底（重启后窗口去重仍有效）。"""
         return self._mr_tasks.get(key) or (STATE.get("mr_reviews") or {}).get(key) or {}
@@ -2600,73 +2709,1536 @@ class WSBot:
             return "窗口内已检视"
         return ""
 
+    @staticmethod
+    def _build_mr_risks_file(coord_dir: Path):
+        """从 analysis_stage2.json 合并三组风险生成 mr_risks.json（Discussion 入参）。
+
+        mr-reviewer 的 Stage 4 由 bot 执行（产出统一化，撤回取消二期在此拦截），
+        而 mr_risks.json 原本由 agent 在 Stage 4 前手写——bot 补生成。
+        stage2 缺失时返回 None（调用方跳过 Discussion，不中断产出）。
+        """
+        _s2 = coord_dir / "analysis_stage2.json"
+        if not _s2.exists():
+            print(f"[{now()}] [Discussion] analysis_stage2.json 缺失，跳过 Discussion")
+            return None
+        stage2 = json.loads(_s2.read_text(encoding="utf-8"))
+        risks, idx = [], 0
+        for grp in ("high_risks", "medium_risks", "low_risks"):
+            for r in stage2.get(grp) or []:
+                idx += 1
+                risks.append({
+                    "id": idx,
+                    "risk_level": {"high_risks": "high", "medium_risks": "medium",
+                                   "low_risks": "low"}[grp],
+                    "problem": (r.get("problem")
+                                or str(r.get("description") or "")[:80]),
+                    "file_path": r.get("file_path", ""),
+                    "line_number": r.get("line_number", ""),
+                    "description": r.get("description", ""),
+                    "mitigation": r.get("mitigation", ""),
+                })
+        out = {"risks": risks, "total_count": len(risks),
+               "summary": stage2.get("recommended_action", "")}
+        path = coord_dir / "mr_risks.json"
+        path.write_text(json.dumps(out, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+        return path
+
+    async def _execute_mr_output(self, task, coord: Path) -> dict:
+        """两阶段提交的阶段 2：bot 统一执行检视产出（Note/Discussion/通知）。
+
+        agent 只做分析与本地报告（Stage 0-3，prompt 禁止 Stage 4/5）；产出
+        在这里统一执行——可观察、可重试、为撤回取消（二期）预留拦截点。
+        """
+        results = {"note": False, "discussion": False, "notify": False}
+        loop = asyncio.get_event_loop()
+        skill_dir = Path(_live("mr_review_skill_dir", "")
+                         or Path.home() / ".cac" / "skills" / "mr-reviewer")
+        py = sys.executable
+        cfg = str(Path.home() / ".mr-reviewer" / "config.json")
+        safe_repo = task.repo.replace("/", "_")
+
+        def _run(cmd: list) -> subprocess.CompletedProcess:
+            return subprocess.run(cmd, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace",
+                                  timeout=120, cwd=str(skill_dir))
+
+        def _tail(p: subprocess.CompletedProcess) -> str:
+            out = ((p.stderr or "").strip() or (p.stdout or "").strip())
+            return out[-300:] if out else ""
+
+        # 二十四章：产出事务——记录意图（state）+ 每步幂等（已完成跳过）+ 失败重试 1 次
+        pending_root = STATE.setdefault("mr_output_pending", {})
+        pending = pending_root.setdefault(task.dedup_key, {})
+        _new_seq = int(task.recheck_seq or 0)
+        # 关键：复检轮次变化时必须重置幂等状态——否则上一轮标记 ok 的步骤
+        # （Note/通知）会被跳过，导致新复检不发布任何新评论（实盘 171：18:02
+        # 复检 Note=✓ 但 MR 评论区没有新 Note）
+        if int(pending.get("seq") or -1) != _new_seq:
+            pending["steps"] = {}
+        pending.update({"seq": _new_seq, "ts": time.time()})
+        pending.setdefault("steps", {})
+        save_state(STATE)
+
+        async def _step(name: str, fn, retries: int = 1) -> bool:
+            if pending["steps"].get(name) == "ok":
+                return True
+            ok = False
+            for attempt in range(retries + 1):
+                try:
+                    ok = bool(await fn())
+                except Exception as e:
+                    print(f"[{now()}] [MR检视] 产出步骤异常 {name}: "
+                          f"{type(e).__name__}: {e}")
+                    ok = False
+                if ok:
+                    break
+                if attempt < retries:
+                    await asyncio.sleep(2)
+            pending["steps"][name] = "ok" if ok else "fail"
+            save_state(STATE)
+            return ok
+
+        # 二十二章：重检 Note 覆盖——先删旧复检 Note（保留首检），再发新 Note
+        if task.is_recheck and bool(_live("mr_recheck_note_overwrite", True)):
+            try:
+                _entry = self._mr_entry(task.dedup_key) or {}
+                _del = await loop.run_in_executor(
+                    self._mr_executor, self._delete_old_recheck_notes,
+                    task.repo, task.mr_id, _entry)
+                print(f"[{now()}] [复检覆盖] 删除旧复检 Note "
+                      f"成功={_del.get('deleted')} 失败={_del.get('failed')}")
+            except Exception as e:
+                print(f"[{now()}] [复检覆盖] 删除异常: {type(e).__name__}: {e}")
+
+        # ① Note（概要 + 风险详情；risk_level 已由 agent Stage 3 回写 coordinator）
+        async def _do_note() -> bool:
+            # 十八章：重检时把 recheck_seq 写入 coordinator 顶层，Note 渲染"🔄 重新检视 #N"
+            if task.is_recheck and task.recheck_seq:
+                coord_data = json.loads(coord.read_text(encoding="utf-8"))
+                coord_data["recheck_seq"] = task.recheck_seq
+                coord.write_text(json.dumps(coord_data, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+            p = await loop.run_in_executor(
+                self._mr_executor, _run,
+                [py, str(skill_dir / "scripts" / "4-submit-review" / "mr_note_poster.py"),
+                 "--repo", safe_repo, "--mrId", task.mr_id])
+            if p.returncode == 0:
+                # 二十二章：记录本轮复检 Note id（下次重检据此删除旧 Note）
+                if task.is_recheck and task.recheck_seq:
+                    try:
+                        _ids = await loop.run_in_executor(
+                            self._mr_executor, self._latest_recheck_note_ids,
+                            task.repo, task.mr_id, task.recheck_seq)
+                        if _ids:
+                            _st = STATE.setdefault("mr_reviews", {}).setdefault(
+                                task.dedup_key, {})
+                            _st["recheck_note_ids"] = _ids
+                            save_state(STATE)
+                            print(f"[{now()}] [复检覆盖] 记录新 Note id={_ids}")
+                    except Exception as e:
+                        print(f"[{now()}] [复检覆盖] 记录 Note id 异常: "
+                              f"{type(e).__name__}: {e}")
+                return True
+            _note_err = _tail(p)
+            print(f"[{now()}] [MR检视] Note 失败: {_note_err}")
+            if "merged" in _note_err:
+                # 检视期间 MR 已被人工合并：CodeHub 拒绝写意见（403），Discussion 也必然失败
+                results["merged_skip"] = True
+            return False
+
+        results["note"] = await _step("note", _do_note)
+
+        # ② mr_risks.json（缺失则补生成）→ ③ Discussion（按 send_discussion_level）
+        async def _do_discussion() -> bool:
+            if results.get("merged_skip"):
+                print(f"[{now()}] [MR检视] MR 已合并，跳过 Discussion")
+                return True
+            risks_file = coord.parent / "mr_risks.json"
+            if not risks_file.exists():
+                risks_file = await loop.run_in_executor(
+                    self._mr_executor, self._build_mr_risks_file, coord.parent)
+                if risks_file is None:
+                    return True  # stage2 缺失：跳过 Discussion（视为完成）
+            # 二十六章：复检时剔除「已关闭位置」的重复风险（防反复重提同一 issue）
+            if task.is_recheck:
+                try:
+                    _filtered = await loop.run_in_executor(
+                        self._mr_executor, self._filter_closed_risks,
+                        task.repo, task.mr_id, risks_file)
+                    if _filtered:
+                        risks_file = _filtered
+                except Exception as e:
+                    print(f"[{now()}] [Discussion] 过滤异常: "
+                          f"{type(e).__name__}: {e}")
+            p = await loop.run_in_executor(
+                self._mr_executor, _run,
+                [py, str(skill_dir / "scripts" / "4-submit-review" / "mr_discussion_poster.py"),
+                 "--mrInfoFile", str(coord), "--risksFile", str(risks_file),
+                 "--configPath", cfg])
+            if p.returncode != 0:
+                print(f"[{now()}] [MR检视] Discussion 失败: {_tail(p)}")
+            return p.returncode == 0
+
+        results["discussion"] = await _step("discussion", _do_discussion)
+
+        # 二十六章兜底：复检提交后，同位置（同文件同行）的重复意见直接关闭
+        # （初检已确认过——作者回复或已解决，重复确认体验差）
+        if task.is_recheck:
+            try:
+                _dup_closed = await loop.run_in_executor(
+                    self._mr_executor, self._close_duplicate_positions,
+                    task.repo, task.mr_id)
+                if _dup_closed:
+                    results["dup_closed"] = _dup_closed
+            except Exception as e:
+                print(f"[{now()}] [自动关闭] 重复位置兜底执行异常: "
+                      f"{type(e).__name__}: {e}")
+
+        # ④ 通知 MR 作者（含风险摘要；账号大小写已在 skill 侧归一）
+        async def _do_notify() -> bool:
+            p = await loop.run_in_executor(
+                self._mr_executor, _run,
+                [py, str(skill_dir / "scripts" / "5-welink-notify" / "mr_notify_after_analysis.py"),
+                 "--repo", safe_repo, "--mrId", task.mr_id])
+            if p.returncode != 0:
+                print(f"[{now()}] [MR检视] 通知失败: {_tail(p)}")
+            return p.returncode == 0
+
+        results["notify"] = await _step("notify", _do_notify)
+
+        # 事务收尾：全部成功 → 删除 pending；有失败 → 保留（下次重检自动重做）
+        failed = [k for k, v in pending["steps"].items() if v == "fail"]
+        if failed:
+            results["partial"] = failed
+            print(f"[{now()}] [MR检视] 产出部分失败 mr={task.dedup_key} "
+                  f"失败项={failed}（下次重检自动重做）")
+        else:
+            pending_root.pop(task.dedup_key, None)
+            save_state(STATE)
+
+        print(f"[{now()}] [MR检视] 产出 mr={task.dedup_key} "
+              f"Note={'✓' if results['note'] else '✗'} "
+              f"Discussion={'✓' if results['discussion'] else '✗'} "
+              f"通知={'✓' if results['notify'] else '✗'}"
+              + (f" 部分失败={failed}" if failed else ""))
+        return results
+
+    def _mr_progress_allowed(self, group_id: str = "") -> tuple:
+        """十九章：进度查询权限白名单（小写）。按群配置优先，未配置回退全局。"""
+        by_group = _live("mr_progress_allowed_by_group", {}) or {}
+        names = by_group.get(str(group_id or "")) if group_id else None
+        if names is None:
+            names = _live("mr_progress_allowed", ()) or ()
+        return tuple(str(a).strip().lower() for a in names)
+
+    @staticmethod
+    def _query_mr_remote(repo: str, mr_id: str) -> dict:
+        """十九章：查 MR 的 state + unresolved_discussions_count（失败返回 {}）。
+
+        Windows 注意：npm 只生成 .cmd/.ps1 shim，Python subprocess 直接传
+        "codehub-cli" 会 FileNotFoundError（CreateProcess 不应用 PATHEXT）——
+        必须经 shutil.which 解析到 .CMD 全路径。
+        """
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            print(f"[{now()}] [进度汇总] codehub-cli 不可用，降级本地判定")
+            return {}
+        try:
+            p = subprocess.run(
+                [exe, "mr", "view", str(mr_id), "-p", repo,
+                 "--host", "green", "--format", "json",
+                 "--json", "state,unresolved_discussions_count"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=15)
+            if p.returncode == 0 and p.stdout.strip():
+                return json.loads(p.stdout)
+            _blob = ((p.stdout or "") + (p.stderr or "")).lower()
+            if "403" in _blob or "unauthorized" in _blob or "ch.00401008" in _blob:
+                # 无权限仓库：单独归类，不能算"未闭环"（2026-11-19 实盘 bug）
+                print(f"[{now()}] [进度汇总] 无权限(403) mr={mr_id}")
+                return {"forbidden": True}
+            print(f"[{now()}] [进度汇总] CodeHub 查询失败 mr={mr_id} "
+                  f"exit={p.returncode} {(p.stderr or '')[:150]}")
+        except Exception as e:
+            print(f"[{now()}] [进度汇总] CodeHub 查询异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+        return {}
+
+    @staticmethod
+    def _count_mr_issues(repo: str, mr_id: str) -> dict:
+        """十九章：统计某 MR 的 issue（行级 Discussion，individual_note=False）。
+
+        返回 {"total": 累计提出数, "open": 未闭环数}；失败返回 {}。
+        """
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return {}
+        try:
+            p = subprocess.run(
+                [exe, "mr", "review", "list", str(mr_id), "-p", repo,
+                 "--host", "green", "--format", "json"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+            if p.returncode != 0 or not p.stdout.strip():
+                print(f"[{now()}] [进度汇总] issue 统计失败 mr={mr_id} "
+                      f"exit={p.returncode} {(p.stderr or '')[:120]}")
+                return {}
+            data = json.loads(p.stdout)
+            items = (data if isinstance(data, list)
+                     else data.get("reviews") or data.get("discussions") or [])
+            total = open_ = 0
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                if r.get("individual_note") is False:  # Discussion=行级 issue
+                    total += 1
+                    if not r.get("resolved"):
+                        open_ += 1
+            return {"total": total, "open": open_}
+        except Exception as e:
+            print(f"[{now()}] [进度汇总] issue 统计异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return {}
+
+    @staticmethod
+    def _check_mr_access(repo: str, mr_id: str) -> str:
+        """二十章补漏：检视前预检 MR 读权限。
+
+        返回 "ok" / "403" / "unknown"。403（无权限）时直接提示，避免白跑一次
+        完整检视（agent 因 403 无法获取 MR 信息 → Stage 1 失败 → risk=fail）。
+        """
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return "unknown"
+        try:
+            p = subprocess.run(
+                [exe, "mr", "view", str(mr_id), "-p", repo, "--host", "green",
+                 "--json", "state"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=15)
+            if p.returncode == 0:
+                return "ok"
+            blob = ((p.stdout or "") + (p.stderr or "")).lower()
+            if "403" in blob or "unauthorized" in blob or "ch.00401008" in blob:
+                print(f"[{now()}] [MR检视] 预检无权限(403): mr={repo}#{mr_id}")
+                return "403"
+            return "unknown"
+        except Exception as e:
+            print(f"[{now()}] [MR检视] 预检异常 mr={repo}#{mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return "unknown"
+
+    @staticmethod
+    def _fetch_discussions(repo: str, mr_id: str) -> list:
+        """二十六章：用 CodeHub API 拉取**全部** discussions（含所有页）。
+
+        为什么不用 codehub-cli `mr review list`：实盘 171 该命令返回 10 条，
+        而 API 返回 15 条——漏掉了未关闭的意见（8b851386），导致 bot 认为
+        "未关闭意见=0"，作者确认非问题的意见永远关不掉。
+        """
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return []
+        try:
+            t = subprocess.run([exe, "auth", "token"], capture_output=True,
+                               text=True, encoding="utf-8",
+                               errors="replace", timeout=15)
+            token = (t.stdout or "").strip()
+            if not token:
+                print(f"[{now()}] [Discussion] 获取 token 失败，无法拉取 discussions")
+                return []
+            import urllib.parse
+            import urllib.request
+            proj = urllib.parse.quote(repo, safe="")
+            url = (f"https://codehub-g.huawei.com/api/v4/projects/{proj}/"
+                   f"merge_requests/{mr_id}/discussions?per_page=100")
+            req = urllib.request.Request(url, headers={"x-auth-token": token})
+            data = json.loads(
+                urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+            if isinstance(data, list):
+                return data
+            return []
+        except Exception as e:
+            print(f"[{now()}] [Discussion] API 拉取 discussions 异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return []
+
+    @staticmethod
+    def _discussion_note(r: dict) -> dict:
+        """取 discussion 的首条 note（位置/作者/resolved/diff 都在这里）。"""
+        notes = (r or {}).get("notes") or []
+        return notes[0] if notes and isinstance(notes[0], dict) else {}
+
+    @staticmethod
+    def _note_resolved(note: dict) -> bool:
+        """note 是否已解决（API 里 resolved 在 note 级；兼容字符串/bool）。"""
+        return str((note or {}).get("resolved")).strip().lower() in ("true", "1")
+
+    @staticmethod
+    def _fetch_open_issues(repo: str, mr_id: str) -> list:
+        """二十一章：拉取该 MR 未关闭的行级 issue（仅 bot 自己创建的）。
+
+        返回 [{id, file_path, line, summary}]；失败返回 []（降级：不自动关闭）。
+        """
+        try:
+            items = WSBot._fetch_discussions(repo, mr_id)
+            me = str(SELF_SENDER or "").strip().lower()
+            out = []
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                # individual_note 可能是 bool False 或字符串 "False"
+                if str(r.get("individual_note")).strip().lower() != "false":
+                    continue
+                if str(r.get("resolved")).strip().lower() in ("true", "1"):
+                    continue
+                note = (r.get("notes") or [{}])[0] if r.get("notes") else {}
+                author = str(((note.get("author") or {}).get("username")
+                              if isinstance(note, dict) else "") or "").lower()
+                if me and author != me:
+                    continue  # 只动 bot 自己创建的意见
+                body = str((note or {}).get("body") or r.get("content") or "")
+                body = re.sub(r"\s+", " ", body).strip()
+                # 定位字段：note.file_path/line 常为 None，真实位置在 position.new_path/new_line
+                pos = (note or {}).get("position") or {}
+                if not isinstance(pos, dict):
+                    pos = {}
+                file_path = ((note or {}).get("file_path")
+                             or pos.get("new_path") or pos.get("old_path") or "")
+                line = ((note or {}).get("line")
+                        or pos.get("new_line") or pos.get("old_line") or "")
+                # 二十二章：收集该意见下非 bot 的回复（作者/检视者/管理员均可能回复；
+                # 是否可作关闭依据由 prompt 规则限定，这里全部带上供 agent 判定）
+                replies = []
+                for n in (r.get("notes") or []):
+                    if not isinstance(n, dict):
+                        continue
+                    who = str(((n.get("author") or {}).get("username")
+                               if isinstance(n.get("author"), dict) else "") or "")
+                    if me and who.strip().lower() == me:
+                        continue  # 跳过 bot 自己的回复
+                    nbody = re.sub(r"\s+", " ", str(n.get("body") or "")).strip()
+                    if nbody:
+                        replies.append({"author": who, "body": nbody[:300]})
+                out.append({
+                    "id": str(r.get("id") or ""),
+                    "file_path": file_path,
+                    "line": line,
+                    "summary": body[:120],
+                    "replies": replies,
+                })
+            print(f"[{now()}] [自动关闭] 拉取未关闭意见 mr={mr_id} 共={len(out)} 条（bot 提的）")
+            return out
+        except Exception as e:
+            print(f"[{now()}] [自动关闭] 拉取意见异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return []
+
+    @staticmethod
+    def _resolve_issue(repo: str, mr_id: str, discussion_id: str) -> bool:
+        """二十一章：resolve 一条 Discussion（关闭 issue）。失败重试 1 次。"""
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return False
+        for attempt in (1, 2):
+            try:
+                p = subprocess.run(
+                    [exe, "mr", "review", "resolve", str(mr_id),
+                     "--discussion", str(discussion_id), "-p", repo,
+                     "--host", "green"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=20)
+                if p.returncode == 0:
+                    return True
+                print(f"[{now()}] [自动关闭] resolve 失败(第{attempt}次) "
+                      f"discussion={discussion_id[:12]} exit={p.returncode} "
+                      f"{(p.stderr or p.stdout or '')[:120]}")
+            except Exception as e:
+                print(f"[{now()}] [自动关闭] resolve 异常(第{attempt}次) "
+                      f"discussion={discussion_id[:12]}: {type(e).__name__}: {e}")
+        return False
+
+    def _auto_resolve_issues(self, repo: str, mr_id: str, reply: str,
+                             open_issues: list) -> dict:
+        """二十一章：按 agent 的 ISSUE 判定关闭「已解决 / 不成立」的意见。
+
+        返回 {"resolved": [(id, 位置)], "kept": N, "failed": N, "parsed": N}。
+        只处理注入清单内的 id（防编造）；失败不影响检视主流程。
+        """
+        result = {"resolved": [], "kept": 0, "failed": 0, "parsed": 0}
+        if not open_issues:
+            return result
+        valid = [it.get("id") for it in open_issues if it.get("id")]
+        verdicts = _behavior.parse_issue_verdicts(reply or "", valid)
+        result["parsed"] = len(verdicts)
+        if not verdicts:
+            print(f"[{now()}] [自动关闭] agent 未输出 ISSUE 判定，"
+                  f"进入回复关键词兜底 mr={mr_id}")
+        by_id = {str(it.get("id") or "").lower(): it for it in open_issues}
+        counts = {}
+        for did, v in verdicts.items():
+            counts[v["status"]] = counts.get(v["status"], 0) + 1
+            if v["status"] in _behavior.RESOLVABLE_VERDICTS:
+                if self._resolve_issue(repo, mr_id, did):
+                    it = by_id.get(did) or {}
+                    loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                    result["resolved"].append((did, loc))
+                    # 二十二章：依据作者回复判定"不成立"的，忽略理由自动写入知识库
+                    if v["status"] == "不成立":
+                        self._record_ignore_reason(repo, mr_id, it)
+                else:
+                    result["failed"] += 1
+            else:
+                result["kept"] += 1
+
+        # 二十二章兜底（实盘 bug：MR 171 作者回复"非问题"但 agent 判部分解决，
+        # 意见悬挂）：agent 未判可关闭时，若意见下已有非 bot 回复命中忽略语义
+        # （忽略/非问题/误报等）→ 直接关闭（关键词直判）。
+        for it in open_issues:
+            did = str(it.get("id") or "").lower()
+            v = verdicts.get(did)
+            if v and v["status"] in _behavior.RESOLVABLE_VERDICTS:
+                continue  # 正常流程已关闭
+            reason = ""
+            for r in (it.get("replies") or []):
+                body = str(r.get("body") or "").strip()
+                if body and _behavior.REPLY_IGNORE_RE.search(body):
+                    reason = body
+                    break
+            if not reason:
+                continue
+            if self._resolve_issue(repo, mr_id, did):
+                loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                result["resolved"].append((did, loc))
+                self._record_ignore_reason(repo, mr_id, it)
+                if v:
+                    result["kept"] = max(0, result["kept"] - 1)
+                print(f"[{now()}] [自动关闭] 依据回复关键词关闭 discussion={did[:8]} "
+                      f"「{reason[:40]}」")
+            else:
+                result["failed"] += 1
+        print(f"[{now()}] [自动关闭] mr={mr_id} 判定="
+              + ",".join(f"{k}:{v}" for k, v in counts.items())
+              + f" resolve成功={len(result['resolved'])} 失败={result['failed']}"
+              f" 保持={result['kept']}")
+        return result
+
+    @staticmethod
+    def _delete_old_recheck_notes(repo: str, mr_id: str, state_entry: dict) -> dict:
+        """二十二章：删除旧复检 Note（保留首检 Note）。
+
+        识别优先级：state.recheck_note_ids → 兜底「🔄 重新检视 #」标记 + author=bot。
+        返回 {"deleted": N, "failed": M, "ids": [...]}；失败不阻塞新 Note 发布。
+        """
+        import shutil
+        result = {"deleted": 0, "failed": 0, "ids": []}
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return result
+        recorded = [str(x) for x in ((state_entry or {}).get("recheck_note_ids") or [])]
+        try:
+            p = subprocess.run(
+                [exe, "mr", "review", "list", str(mr_id), "-p", repo,
+                 "--host", "green", "--format", "json"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+            if p.returncode != 0 or not p.stdout.strip():
+                print(f"[{now()}] [复检覆盖] 列出 Note 失败 mr={mr_id} "
+                      f"exit={p.returncode} {(p.stderr or '')[:120]}")
+                return result
+            data = json.loads(p.stdout)
+            items = (data if isinstance(data, list)
+                     else data.get("reviews") or data.get("discussions") or [])
+            me = str(SELF_SENDER or "").strip().lower()
+            targets = []
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get("individual_note")).strip().lower() != "true":
+                    continue
+                for n in (r.get("notes") or []):
+                    if not isinstance(n, dict):
+                        continue
+                    who = str(((n.get("author") or {}).get("username")) or "").lower()
+                    if me and who != me:
+                        continue  # 只删 bot 自己的 Note
+                    nid = str(n.get("id") or "")
+                    body = str(n.get("body") or "")
+                    if not nid:
+                        continue
+                    if nid in recorded or "🔄 重新检视 #" in body:
+                        targets.append(nid)
+            for nid in targets:
+                ok = False
+                for _attempt in (1, 2):
+                    try:
+                        d = subprocess.run(
+                            [exe, "mr", "review", "delete", str(mr_id),
+                             "--note-id", nid, "-y", "-p", repo, "--host", "green"],
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=20)
+                        if d.returncode == 0:
+                            ok = True
+                            break
+                        print(f"[{now()}] [复检覆盖] 删除失败 note={nid} "
+                              f"exit={d.returncode} {(d.stderr or d.stdout or '')[:120]}")
+                    except Exception as e:
+                        print(f"[{now()}] [复检覆盖] 删除异常 note={nid}: "
+                              f"{type(e).__name__}: {e}")
+                if ok:
+                    result["deleted"] += 1
+                    result["ids"].append(nid)
+                else:
+                    result["failed"] += 1
+            print(f"[{now()}] [复检覆盖] mr={mr_id} 旧复检 Note 删除成功="
+                  f"{result['deleted']} 失败={result['failed']}")
+        except Exception as e:
+            print(f"[{now()}] [复检覆盖] 删除旧 Note 异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+        return result
+
+    @staticmethod
+    def _read_repo_line(repo: str, file_path: str, line) -> str:
+        """从本地 clone 读取指定文件第 line 行（用于行号漂移时的内容比对）。
+
+        clone 目录：~/.mr-reviewer/project/<branch>/<repo 的 / 换 _>/<file_path>。
+        失败返回空串（降级为行号匹配）。
+        """
+        try:
+            m = re.search(r"\d+", str(line or ""))
+            if not m:
+                return ""
+            ln = int(m.group(0))
+        except Exception:
+            return ""
+        safe = str(repo or "").replace("/", "_")
+        base = Path.home() / ".mr-reviewer" / "project"
+        try:
+            for d in base.glob(f"*/{safe}"):
+                p = d / file_path
+                if not p.exists():
+                    continue
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    for i, text in enumerate(f, 1):
+                        if i == ln:
+                            return text.strip()
+        except Exception:
+            return ""
+        return ""
+
+    @staticmethod
+    def _fetch_closed_issue_positions(repo: str, mr_id: str) -> list:
+        """二十六章：拉取**已关闭**（resolved=True）的 bot 意见位置。
+
+        返回 {(file_path, line)}；失败返回空集（降级：不过滤）。
+        """
+        try:
+            items = WSBot._fetch_discussions(repo, mr_id)
+            out = []
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get("individual_note")).strip().lower() != "false":
+                    continue
+                if str(r.get("resolved")).strip().lower() not in ("true", "1"):
+                    continue
+                note = (r.get("notes") or [{}])[0] if r.get("notes") else {}
+                # 注意：**不限制作者**——作者/同事/Sophie 提的意见被 resolved，
+                # 同样表示"该位置已确认处理"，复检不应再按代码证据重提。
+                # （实盘 357：10 条意见全部是真人提的，旧实现只认 bot → 0 处 →
+                #   复检把作者已确认的问题又判"未解决"）
+                pos = (note or {}).get("position") or {}
+                if not isinstance(pos, dict):
+                    pos = {}
+                fp = ((note or {}).get("file_path")
+                      or pos.get("new_path") or pos.get("old_path") or "")
+                ln = ((note or {}).get("line")
+                      or pos.get("new_line") or pos.get("old_line") or "")
+                if not fp:
+                    continue
+                # 代码行内容（行号漂移时按内容匹配同一问题）
+                code = _behavior.extract_code_line_from_diff(
+                    str((note or {}).get("diff") or ""), ln)
+                if not code:
+                    # diff 提取失败时，从本地 clone 按原行号读取兜底
+                    code = WSBot._read_repo_line(repo, str(fp), ln)
+                out.append({"file_path": str(fp), "line": str(ln), "code": code})
+            print(f"[{now()}] [Discussion] 已关闭意见位置: {len(out)} 处 mr={mr_id}")
+            return out
+        except Exception as e:
+            print(f"[{now()}] [Discussion] 拉取已关闭意见异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return []
+
+    @staticmethod
+    def _close_duplicate_positions(repo: str, mr_id: str) -> int:
+        """二十六章兜底：复检提交后，若新意见与「已关闭位置」重复（同文件同行），
+        直接关闭——初检已确认过（作者回复/已解决），重复确认体验很差。
+
+        返回关闭数量。失败返回 0（不影响主流程）。
+        """
+        try:
+            items = WSBot._fetch_discussions(repo, mr_id)
+            if not items:
+                return 0
+            me = str(SELF_SENDER or "").strip().lower()
+            closed_items, open_dups = [], []
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get("individual_note")).strip().lower() != "false":
+                    continue
+                notes = r.get("notes") or []
+                note = notes[0] if notes else {}
+                who = str(((note.get("author") or {}).get("username")
+                           if isinstance(note, dict) else "") or "").lower()
+                pos = (note or {}).get("position") or {}
+                if not isinstance(pos, dict):
+                    pos = {}
+                fp = ((note or {}).get("file_path")
+                      or pos.get("new_path") or pos.get("old_path") or "")
+                ln = ((note or {}).get("line")
+                      or pos.get("new_line") or pos.get("old_line") or "")
+                if not fp:
+                    continue
+                code = _behavior.extract_code_line_from_diff(
+                    str((note or {}).get("diff") or ""), ln)
+                did = str(r.get("id") or "")
+                # 已关闭：任何作者都算（真人/Sophie 的意见被 resolved 同样表示已确认）
+                # 待关闭：仅 bot 自己提的（不能动他人意见）
+                if str(r.get("resolved")).strip().lower() in ("true", "1"):
+                    closed_items.append({"file_path": str(fp), "line": str(ln),
+                                         "code": code})
+                elif did and (not me or who == me):
+                    open_dups.append((did, {"file_path": str(fp),
+                                            "line": str(ln), "code": code}))
+            closed_n = 0
+            for did, item in open_dups:
+                dup = False
+                for c in closed_items:
+                    if c["file_path"] != item["file_path"]:
+                        continue
+                    if c["line"] == item["line"]:
+                        dup = True
+                        break
+                    # 行号漂移：同文件 + 同代码行内容 → 同一问题
+                    if item["code"] and c["code"] and item["code"] == c["code"]:
+                        dup = True
+                        break
+                    # 行号邻近（前面加注释等导致漂移）
+                    try:
+                        if (c["line"] and item["line"]
+                                and abs(int(item["line"]) - int(c["line"])) <= 10):
+                            dup = True
+                            break
+                    except (TypeError, ValueError):
+                        pass
+                if not dup:
+                    continue
+                if WSBot._resolve_issue(repo, mr_id, did):
+                    closed_n += 1
+                    print(f"[{now()}] [自动关闭] 关闭重复位置的新意见 "
+                          f"discussion={did[:8]} 位置={item['file_path']}:{item['line']}")
+            if closed_n:
+                print(f"[{now()}] [自动关闭] 重复位置兜底关闭 {closed_n} 条 mr={mr_id}")
+            return closed_n
+        except Exception as e:
+            print(f"[{now()}] [自动关闭] 重复位置兜底异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return 0
+
+    def _filter_closed_risks(self, repo: str, mr_id: str, risks_path: Path):
+        """二十六章：复检时剔除「已关闭位置」的重复风险。
+
+        同时处理两处（用户要求：Summary 也不再列重复风险）：
+        1) mr_risks.json → 临时文件（供 Discussion）
+        2) analysis_stage2.json → **原地过滤并备份**（供 Note 风险详情）
+        返回临时 risks 文件路径（有剔除时）或 None（无剔除/失败）。
+        """
+        positions = self._fetch_closed_issue_positions(repo, mr_id)
+        if not positions:
+            return None
+        out = None
+        # 1) mr_risks.json（Discussion）
+        try:
+            data = json.loads(risks_path.read_text(encoding="utf-8"))
+            risks = data.get("risks") if isinstance(data, dict) else data
+            kept, dropped = _behavior.filter_risks_by_closed(
+                risks, positions,
+                code_reader=lambda fp, ln: self._read_repo_line(repo, fp, ln))
+            if dropped:
+                if isinstance(data, dict):
+                    data["risks"] = kept
+                    if "total_count" in data:
+                        data["total_count"] = len(kept)
+                else:
+                    data = kept
+                out = risks_path.parent / "mr_risks_filtered.json"
+                out.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+                print(f"[{now()}] [Discussion] 过滤已关闭位置的重复风险 {dropped} 条 "
+                      f"mr={mr_id} -> {out.name}")
+        except Exception as e:
+            print(f"[{now()}] [Discussion] 读 risks 失败: {type(e).__name__}: {e}")
+
+        # 2) analysis_stage2.json（Note 风险详情）——原地过滤，保留备份
+        s2_path = risks_path.parent / "analysis_stage2.json"
+        if s2_path.exists():
+            try:
+                s2 = json.loads(s2_path.read_text(encoding="utf-8"))
+                s2_dropped = 0
+                for key in ("high_risks", "medium_risks", "low_risks"):
+                    items = s2.get(key) or []
+                    k_kept, k_dropped = _behavior.filter_risks_by_closed(
+                        items, positions,
+                        code_reader=lambda fp, ln: self._read_repo_line(repo, fp, ln))
+                    if k_dropped:
+                        s2[key] = k_kept
+                        s2_dropped += k_dropped
+                if s2_dropped:
+                    backup = risks_path.parent / "analysis_stage2_before_filter.json"
+                    if not backup.exists():
+                        import shutil
+                        shutil.copy2(s2_path, backup)
+                    if "issue_count" in s2:
+                        s2["issue_count"] = sum(
+                            len(s2.get(k) or []) for k in
+                            ("high_risks", "medium_risks", "low_risks"))
+                    s2_path.write_text(json.dumps(s2, ensure_ascii=False, indent=2),
+                                       encoding="utf-8")
+                    print(f"[{now()}] [Note] 过滤已关闭位置的重复风险 "
+                          f"{s2_dropped} 条（stage2）mr={mr_id}")
+            except Exception as e:
+                print(f"[{now()}] [Note] 过滤 stage2 失败: {type(e).__name__}: {e}")
+        return out
+
+    def _build_filtered_history(self, repo: str, risks_path: Path,
+                                closed_positions):
+        """二十六章：过滤「已关闭位置」后重建历史摘要。
+
+        返回过滤后的摘要文本；无剔除返回 None（保持原摘要）。
+        """
+        try:
+            data = json.loads(risks_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"[{now()}] [MR检视] 读历史 risks 失败: {type(e).__name__}: {e}")
+            return None
+        risks = data.get("risks") if isinstance(data, dict) else data
+        kept, dropped = _behavior.filter_risks_by_closed(
+            risks, closed_positions,
+            code_reader=lambda fp, ln: self._read_repo_line(repo, fp, ln))
+        if not dropped:
+            return None
+        tmp = risks_path.parent / "mr_risks_history_filtered.json"
+        tmp.write_text(json.dumps({"risks": kept}, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        print(f"[{now()}] [MR检视] 历史摘要剔除已关闭风险 {dropped} 条")
+        return _behavior.build_history_summary(tmp)
+
+    @staticmethod
+    def _latest_recheck_note_ids(repo: str, mr_id: str, seq: int) -> list:
+        """二十二章：查询本轮复检 Note 的 note_id（发布成功后记录到 state）。"""
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return []
+        try:
+            p = subprocess.run(
+                [exe, "mr", "review", "list", str(mr_id), "-p", repo,
+                 "--host", "green", "--format", "json"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+            if p.returncode != 0 or not p.stdout.strip():
+                return []
+            data = json.loads(p.stdout)
+            items = (data if isinstance(data, list)
+                     else data.get("reviews") or data.get("discussions") or [])
+            me = str(SELF_SENDER or "").strip().lower()
+            marker = f"重新检视 #{int(seq)}"
+            ids = []
+            for r in items:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get("individual_note")).strip().lower() != "true":
+                    continue
+                for n in (r.get("notes") or []):
+                    if not isinstance(n, dict):
+                        continue
+                    who = str(((n.get("author") or {}).get("username")) or "").lower()
+                    if me and who != me:
+                        continue
+                    if marker in str(n.get("body") or ""):
+                        ids.append(str(n.get("id") or ""))
+            return [x for x in ids if x]
+        except Exception as e:
+            print(f"[{now()}] [复检覆盖] 查询新 Note id 异常: {type(e).__name__}: {e}")
+            return []
+
+    @staticmethod
+    def _record_ignore_reason(repo: str, mr_id: str, issue: dict) -> None:
+        """二十二章：把作者回复中的忽略理由写入 WeITSM-MR 知识库。
+
+        仅当回复含**实质理由**（≥10 字符）时写入（"忽略该问题"等无信息量短语跳过）。
+        去重 + 上限由 append_mr_knowledge 处理；失败不影响主流程。
+        """
+        reason = ""
+        for r in (issue or {}).get("replies") or []:
+            if not isinstance(r, dict):
+                continue
+            body = re.sub(r"\s+", " ", str(r.get("body") or "")).strip()
+            if len(body) >= 10:
+                reason = body
+                break
+        if not reason:
+            print(f"[{now()}] [知识库] 回复无实质理由，跳过写入 mr={repo}#{mr_id}")
+            return
+        entry = f"- [MR {repo}#{mr_id} {now()[:10]}] {reason[:200]}"
+        path = BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md"
+        ok = _behavior.append_mr_knowledge(path, entry)
+        print(f"[{now()}] [知识库] 忽略理由写入={'成功' if ok else '跳过/失败'} "
+              f"mr={repo}#{mr_id}")
+
+    async def _build_mr_stats_line(self, group_id: str, start_dt, label: str) -> str:
+        """统计行：检视了多少 MR / 提了多少 issue（CodeHub 实时统计）。"""
+        loop = asyncio.get_event_loop()
+        reviewed = [(k, v) for k, v in self._mr_state().items()
+                    if v.get("status") == "done"
+                    and str(v.get("group_id") or "") == group_id
+                    and float(v.get("finished_ts") or 0) >= start_dt.timestamp()]
+        total_issues = open_issues = 0
+        for k, _v in reviewed:
+            repo, mid = k.rsplit("#", 1)
+            c = await loop.run_in_executor(None, self._count_mr_issues, repo, mid)
+            total_issues += int(c.get("total") or 0)
+            open_issues += int(c.get("open") or 0)
+        print(f"[{now()}] [进度汇总] 统计型 群={group_id} 范围={label} "
+              f"MR={len(reviewed)} issue={total_issues} 未闭环={open_issues}")
+        return (f"📊 {label}该群共检视 {len(reviewed)} 个 MR，"
+                f"累计提出 {total_issues} 个 issue（未闭环 {open_issues} 个）")
+
+    async def _build_mr_progress_list(self, group_id: str, start_dt, label: str,
+                                      sections: set) -> str:
+        """进度清单：扫描 chat.jsonl + 逐 MR 分类，按 sections 展示明细段。"""
+        mrs = _behavior.scan_chat_mrs(RECORDS_DIR / "chat.jsonl", group_id,
+                                      start_dt, SELF_SENDER)
+        if not mrs:
+            tpl = BEHAVIOR_FORMATS.get("mr_progress_empty",
+                                       "📊 {{label}}该群暂无 MR 记录")
+            return _render_tpl(tpl, {"label": label})
+        loop = asyncio.get_event_loop()
+        state = self._mr_state()
+        groups = {"未检视": [], "未闭环": [], "已闭环": [], "已合入": [],
+                  "已关闭": [], "无法访问": []}
+        for url, repo, mid, _ts in mrs:
+            key = f"{repo}#{mid}"
+            entry = state.get(key) or self._mr_tasks.get(key) or {}
+            # 所有 MR 都查 remote：merged/closed/403 优先判定
+            remote = await loop.run_in_executor(None, self._query_mr_remote,
+                                                repo, mid)
+            cat, reason = _behavior.classify_mr(
+                entry, remote.get("unresolved_discussions_count"),
+                remote.get("state", ""), bool(remote.get("forbidden")))
+            groups[cat].append((url, reason))
+        item_tpl = BEHAVIOR_FORMATS.get(
+            "mr_progress_item", "{{url}}  --【{{bot}}进度检视】：{{reason}}")
+        header_tpl = BEHAVIOR_FORMATS.get(
+            "mr_progress_header",
+            "📊 {{label}}该群共 {{total}} 个 MR：未检视 {{unreviewed}} 个 / "
+            "未闭环 {{open}} 个 / 已闭环 {{closed}} 个 / 已合入 {{merged}} 个 / "
+            "已关闭 {{closed_mr}} 个 / 无法访问 {{forbidden}} 个")
+        lines = [_render_tpl(header_tpl, {
+            "label": label, "total": len(mrs),
+            "unreviewed": len(groups["未检视"]),
+            "open": len(groups["未闭环"]),
+            "closed": len(groups["已闭环"]),
+            "merged": len(groups["已合入"]),
+            "closed_mr": len(groups["已关闭"]),
+            "forbidden": len(groups["无法访问"]),
+        })]
+        for title, cat in (("尚未检视", "未检视"), ("未闭环", "未闭环"),
+                           ("已闭环", "已闭环"), ("已合入", "已合入"),
+                           ("已关闭", "已关闭"), ("无法访问", "无法访问")):
+            if cat not in sections:
+                continue
+            items = groups[cat]
+            if not items:
+                continue
+            lines.append("")
+            lines.append(f"**{title}（{len(items)}）：**")
+            for url, reason in items:
+                lines.append(_render_tpl(item_tpl, {
+                    "url": url, "bot": _bot_display_name(), "reason": reason}))
+        print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} MR={len(mrs)} "
+              f"未检视={len(groups['未检视'])} 未闭环={len(groups['未闭环'])} "
+              f"已闭环={len(groups['已闭环'])} 已合入={len(groups['已合入'])}")
+        return "\n".join(lines)
+
+    async def _handle_mr_progress(self, sender: str, group_id: str, text: str,
+                                  msg_id: str) -> bool:
+        """十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）。
+
+        三种问法形态：
+        - 统计型（检视了多少 MR / 提了多少 issue）→ 一行统计（要求清单时附清单）
+        - 进度型（没闭环/尚未合入）→ 统计头 + 关注段明细
+        - 清单追问（"列一下/展开/哪些"）→ 复用最近一次查询的时间范围列全部清单
+        """
+        ctx = self._mr_progress_ctx.get(group_id or "")
+        if ctx and time.time() - float(ctx.get("ts") or 0) >= 600:
+            ctx = None  # 上下文过期
+        # 二十三章：队列状态查询（检视中 + 排队中清单）——先于进度问法判定
+        is_queue_query = bool(_behavior.QUEUE_QUERY_RE.search(text or ""))
+        is_followup = bool(_behavior.is_list_followup(text))
+        if (not is_queue_query and not _behavior.PROGRESS_QUERY_RE.search(text or "")
+                and not is_followup):
+            return False
+        # 问法已确认是进度类 → 再判权限：无权限明确拒绝（不落到答疑，
+        # 否则非管理员绕道答疑同样能问出进度信息）
+        allowed = self._mr_progress_allowed(group_id)
+        if not allowed or sender.lower() not in allowed:
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_progress_denied",
+                "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）")
+            await self.send_reply_with_quote(group_id, msg_id, _render_tpl(
+                tpl, {"admins": "、".join(allowed) if allowed else "未配置"}))
+            print(f"[{now()}] [进度汇总] 拒绝非管理员 sender={sender} 群={group_id}")
+            return True
+        all_sections = {"未检视", "未闭环", "已闭环", "已合入", "已关闭", "无法访问"}
+        if is_queue_query:
+            msg = self._mr_queue_status_text()
+            await self.send_reply_with_quote(group_id, msg_id, msg)
+            print(f"[{now()}] [进度汇总] 队列状态 群={group_id} "
+                  f"运行={sum(1 for v in self._mr_tasks.values() if v.get('status') in ('pending','running'))} "
+                  f"排队={len(self._mr_queue)}")
+            return True
+        if is_followup:
+            if ctx:
+                start_dt = ctx["start_dt"]
+                label = ctx["label"]
+            else:
+                # 追问兜底（重启后 ctx 丢失等）：默认时间范围列全部清单，
+                # 不再落到答疑（答疑 agent 会自行查询并给出不一致的格式）
+                start_dt, label = _behavior.parse_progress_time_range(text)
+            msg = await self._build_mr_progress_list(group_id, start_dt, label,
+                                                     all_sections)
+        else:
+            start_dt, label = _behavior.parse_progress_time_range(text)
+            if _behavior.is_stats_query(text):
+                stats = await self._build_mr_stats_line(group_id, start_dt, label)
+                if _behavior.wants_list(text):
+                    lst = await self._build_mr_progress_list(
+                        group_id, start_dt, label, all_sections)
+                    msg = stats + "\n\n" + lst
+                else:
+                    msg = stats
+            else:
+                sections = (_behavior.progress_sections_for_query(text)
+                            if not _behavior.wants_list(text) else all_sections)
+                msg = await self._build_mr_progress_list(group_id, start_dt, label,
+                                                         sections)
+        self._mr_progress_ctx[group_id or ""] = {
+            "ts": time.time(), "start_dt": start_dt, "label": label}
+        print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} "
+              f"followup={is_followup} len={len(msg)}")
+        await self.send_reply_with_quote(group_id, msg_id, msg)
+        return True
+
     def _mr_repo_busy(self, repo: str) -> bool:
         """同 repo 互斥判定（K6）：同 repo 的 MR 共享 clone 工作目录，
         并行会互相 checkout 串改——同 repo 同时只允许 1 个检视。"""
         return any(v.get("repo") == repo and v.get("status") in ("pending", "running")
                    for v in self._mr_tasks.values())
 
+    # ── 二十三章：检视排队 ─────────────────────────────────────────
+    def _mr_queue_save(self) -> None:
+        """把内存队列持久化到 state（重启恢复用）。失败不影响主流程。"""
+        try:
+            STATE["mr_queue"] = [dict(x) for x in self._mr_queue]
+            save_state(STATE)
+        except Exception as e:
+            print(f"[{now()}] [MR队列] 持久化失败: {type(e).__name__}: {e}")
+
+    def _mr_queue_expire(self) -> list:
+        """移除排队超时项，返回被移除的项（供群内提示）。"""
+        ttl = int(_live("mr_queue_ttl_sec", 1800))
+        now_ts = time.time()
+        expired = [x for x in self._mr_queue
+                   if now_ts - float(x.get("enqueued_ts") or 0) >= ttl]
+        if expired:
+            self._mr_queue = [x for x in self._mr_queue if x not in expired]
+            self._mr_queue_save()
+        return expired
+
+    def _mr_queue_position(self, key: str) -> int:
+        """key 在队列中的 1-based 位置；不在队列返回 0。"""
+        for i, it in enumerate(self._mr_queue, 1):
+            if it.get("key") == key:
+                return i
+        return 0
+
+    async def _enqueue_mr(self, sender: str, group_id: str, mr_url: str,
+                          repo: str, mr_id: str, msg_id: str, text: str,
+                          force_recheck: bool, reason: str) -> dict:
+        """入队（同 repo 忙 / 并发满）。返回与 _start_mr_review 一致的 dict。"""
+        res = {"consumed": True, "emoji": False}
+        key = f"{repo}#{mr_id}"
+        pos = self._mr_queue_position(key)
+        if pos:
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_queue_dup",
+                "⏳ 该 MR 已在队列中（第 {{pos}} 位），无需重复提交。")
+            await self.send_reply_with_quote(
+                group_id, msg_id, _render_tpl(tpl, {"pos": pos}))
+            print(f"[{now()}] [MR队列] 重复入队忽略 key={key} 位置={pos}")
+            return res
+        max_q = int(_live("mr_queue_max", 10))
+        if len(self._mr_queue) >= max_q:
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_queue_full",
+                "⚠️ 检视队列已满（{{max}} 个），请稍后重试：{{mr_url}}")
+            await self.send_reply_with_quote(
+                group_id, msg_id, _render_tpl(tpl, {"max": max_q, "mr_url": mr_url}))
+            print(f"[{now()}] [MR队列] 拒绝(队列满) key={key}")
+            return res
+        self._mr_queue.append({
+            "key": key, "repo": repo, "mr_id": mr_id, "mr_url": mr_url,
+            "sender": sender, "group_id": group_id, "msg_id": msg_id,
+            "text": text, "force_recheck": bool(force_recheck),
+            "enqueued_ts": time.time(),
+        })
+        self._mr_queue_save()
+        pos = len(self._mr_queue)
+        tpl = BEHAVIOR_FORMATS.get(
+            "mr_queue_ack",
+            "⏳ 已排队（第 {{pos}} 位，前面还有 {{ahead}} 个），完成后自动检视：{{mr_url}}")
+        await self.send_reply_with_quote(
+            group_id, msg_id,
+            _render_tpl(tpl, {"pos": pos, "ahead": pos - 1, "mr_url": mr_url}))
+        print(f"[{now()}] [MR队列] 入队 key={key} 位置={pos} 原因={reason}")
+        return res
+
+    async def _drain_mr_queue(self) -> None:
+        """调度队列：清理超时 → 并发有空位且同 repo 空闲时逐个启动。"""
+        if not bool(_live("mr_queue_enabled", True)):
+            return
+        minutes = int(_live("mr_queue_ttl_sec", 1800)) // 60
+        for it in self._mr_queue_expire():
+            try:
+                tpl = BEHAVIOR_FORMATS.get(
+                    "mr_queue_expired",
+                    "⌛ 排队超时（{{minutes}} 分钟未执行），请重贴链接：{{mr_url}}")
+                await self.send_reply_with_quote(
+                    it.get("group_id") or "", it.get("msg_id") or "",
+                    _render_tpl(tpl, {"minutes": minutes,
+                                      "mr_url": it.get("mr_url") or ""}))
+            except Exception:
+                pass
+            print(f"[{now()}] [MR队列] 排队超时丢弃 key={it.get('key')}")
+        max_conc = int(_live("mr_review_max_concurrent", 1))
+        # 二十四章：按群轮询——同一群最多连续出队 1 个，避免单群挤占
+        used_groups = set()
+        while self._mr_queue:
+            running = sum(1 for v in self._mr_tasks.values()
+                          if v.get("status") in ("pending", "running"))
+            if running >= max_conc:
+                break
+            pick = None
+            for it in self._mr_queue:
+                g = str(it.get("group_id") or "")
+                if g in used_groups:
+                    continue
+                if not self._mr_repo_busy(str(it.get("repo") or "")):
+                    pick = it
+                    break
+            if not pick:
+                # 本轮所有可执行群都已出队 → 重置轮询集合再试一轮
+                if used_groups and any(
+                        str(x.get("group_id") or "") not in used_groups
+                        and not self._mr_repo_busy(str(x.get("repo") or ""))
+                        for x in self._mr_queue):
+                    used_groups.clear()
+                    continue
+                break
+            used_groups.add(str(pick.get("group_id") or ""))
+            self._mr_queue = [x for x in self._mr_queue if x is not pick]
+            self._mr_queue_save()
+            waited = int(time.time() - float(pick.get("enqueued_ts") or 0))
+            print(f"[{now()}] [MR队列] 出队启动 key={pick.get('key')} "
+                  f"等待={waited}s 队列剩余={len(self._mr_queue)}")
+            try:
+                await self._start_mr_review(
+                    pick.get("sender") or "", pick.get("group_id") or "",
+                    pick.get("mr_url") or "", pick.get("repo") or "",
+                    pick.get("mr_id") or "", pick.get("msg_id") or "",
+                    pick.get("text") or "",
+                    force_recheck=bool(pick.get("force_recheck")),
+                    send_emoji=True)
+            except Exception as e:
+                print(f"[{now()}] [MR队列] 出队启动异常 key={pick.get('key')}: "
+                      f"{type(e).__name__}: {e}")
+
+    def _mr_queue_status_text(self) -> str:
+        """二十三章：队列状态清单（检视中 + 排队中）。"""
+        running_items = [(k, v) for k, v in self._mr_tasks.items()
+                         if v.get("status") in ("pending", "running")]
+        if not running_items and not self._mr_queue:
+            return BEHAVIOR_FORMATS.get(
+                "mr_queue_status_empty", "📊 当前没有检视中或排队中的 MR。")
+        header = _render_tpl(
+            BEHAVIOR_FORMATS.get(
+                "mr_queue_status_header",
+                "📊 当前检视队列：检视中 {{running}} 个 / 排队中 {{queued}} 个"),
+            {"running": len(running_items), "queued": len(self._mr_queue)})
+        run_tpl = BEHAVIOR_FORMATS.get(
+            "mr_queue_status_running",
+            "🔄 {{url}} —— 检视中（已 {{elapsed}} 分钟，触发人 {{sender}}）")
+        q_tpl = BEHAVIOR_FORMATS.get(
+            "mr_queue_status_queued",
+            "⏳ {{url}} —— 排队第 {{pos}} 位（已等待 {{waited}} 分钟，触发人 {{sender}}）")
+        lines = [header]
+        now_ts = time.time()
+        for k, v in running_items:
+            repo, mid = k.rsplit("#", 1)
+            elapsed = int((now_ts - float(v.get("started_ts") or now_ts)) // 60)
+            lines.append(_render_tpl(run_tpl, {
+                "url": f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}",
+                "elapsed": elapsed,
+                "sender": v.get("trigger_by") or v.get("sender") or "?"}))
+        for i, it in enumerate(self._mr_queue, 1):
+            waited = int((now_ts - float(it.get("enqueued_ts") or now_ts)) // 60)
+            lines.append(_render_tpl(q_tpl, {
+                "url": it.get("mr_url") or "",
+                "pos": i, "waited": waited,
+                "sender": it.get("sender") or "?"}))
+        return "\n".join(lines)
+
+    async def _handle_mr_replay_cmd(self, sender: str, group_id: str, text: str,
+                                    msg_id: str, quoted: str = "") -> bool:
+        """二十章：管理员补检命令（存量消息补触发）。
+
+        三种模式：`补检 <msgId>` / `补检 <工号>` / `补检`（引用一条消息）。
+        返回 True 表示命令已处理（含拒绝提示）。
+        """
+        if not _behavior.REPLAY_CMD_RE.search(text or ""):
+            return False
+        allowed = self._mr_progress_allowed(group_id)
+        if not allowed or sender.lower() not in allowed:
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_progress_denied",
+                "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）")
+            await self.send_reply_with_quote(group_id, msg_id, _render_tpl(
+                tpl, {"admins": "、".join(allowed) if allowed else "未配置"}))
+            print(f"[{now()}] [补检] 拒绝非管理员 sender={sender} 群={group_id}")
+            return True
+
+        arg = _behavior.REPLAY_CMD_RE.sub(" ", text or "")
+        arg = re.sub(r"@\S+", " ", arg).strip()
+        parsed = None
+        source = ""
+        if arg.isdigit():
+            rec = _behavior.find_chat_msg(RECORDS_DIR / "chat.jsonl", group_id, arg)
+            if not rec:
+                await self.send_reply_with_quote(
+                    group_id, msg_id,
+                    f"🤖【{_bot_display_name()}】未找到该消息（msgId={arg}，需本群、非 bot 消息）。")
+                return True
+            target_links = (_behavior.extract_mr_links(rec["content"])
+                            or _behavior.extract_mr_links(rec["quoted"]))
+            if not target_links:
+                await self.send_reply_with_quote(
+                    group_id, msg_id,
+                    f"🤖【{_bot_display_name()}】该消息未包含 MR 链接，无法定位。")
+                return True
+            source = "msgId"
+        elif arg and valid_account(arg, CFG.get("account_patterns")):
+            targets = _behavior.find_open_review_targets(self._mr_state(), arg)
+            if len(targets) == 1:
+                k0 = targets[0][0]
+                r0, id0 = k0.rsplit("#", 1)
+                target_links = [(f"https://codehub-g.huawei.com/{r0}/merge_requests/{id0}",
+                                 r0, id0)]
+            elif not targets:
+                await self.send_reply_with_quote(
+                    group_id, msg_id,
+                    f"🤖【{_bot_display_name()}】未找到 {arg} 触发过、结论为叉的 MR。")
+                return True
+            else:
+                listing = "、".join(k for k, _ in targets[:5])
+                await self.send_reply_with_quote(
+                    group_id, msg_id,
+                    f"🤖【{_bot_display_name()}】找到多个未闭环 MR：{listing}——请指明编号。")
+                return True
+            source = "sender"
+        else:
+            target_links = _behavior.extract_mr_links(quoted or "")
+            if not target_links:
+                await self.send_reply_with_quote(
+                    group_id, msg_id,
+                    f"🤖【{_bot_display_name()}】请提供 msgId、工号，"
+                    "或引用一条含 MR 链接的消息（如：补检 89752700028590367）。")
+                return True
+            source = "quote"
+
+        # 多链接：msgId/引用模式可能定位到多个 MR，逐个受理
+        keys = [f"{r}#{m}" for _u, r, m in target_links]
+        rechecks = [(self._mr_entry(k) or {}).get("status") == "done" for k in keys]
+        print(f"[{now()}] [补检] 命令 来源={source} 定位 {len(keys)} 个 MR: "
+              + ",".join(f"{k}({'重检' if rc else '首检'})"
+                         for k, rc in zip(keys, rechecks))
+              + f" sender={sender}")
+        urls = "\n".join(u for u, _r, _m in target_links)
+        mode = ("重新检视" if all(rechecks) else
+                "首次检视" if not any(rechecks) else "混合")
+        tpl = BEHAVIOR_FORMATS.get(
+            "mr_replay_ack",
+            "🤖【{{bot}}】已受理补检（{{count}} 个，{{mode}}）：\n{{mr_url}}，结果稍后推送。")
+        await self.send_reply_with_quote(group_id, msg_id, _render_tpl(tpl, {
+            "bot": _bot_display_name(), "mr_url": urls,
+            "count": len(keys), "mode": mode}))
+        for (mr_url, repo, mr_id), rc in zip(target_links, rechecks):
+            await self._start_mr_review(
+                sender, group_id, mr_url, repo, mr_id, msg_id, text,
+                force_recheck=rc, send_emoji=False)
+        return True
+
+    async def _resume_mr_queue(self) -> None:
+        """二十三章：重启恢复——延迟后继续调度持久化的队列（过滤过期项）。"""
+        try:
+            await asyncio.sleep(10)
+            print(f"[{now()}] [MR队列] 恢复队列 条数={len(self._mr_queue)}")
+            await self._drain_mr_queue()
+        except Exception as e:
+            print(f"[{now()}] [MR队列] 恢复调度异常: {type(e).__name__}: {e}")
+
+    async def _replay_scan_on_startup(self) -> None:
+        """二十章：启动补偿扫描（默认关闭）。
+
+        扫描最近 N 分钟内含链接 + 重检意图词且未闭环的消息，最多补 M 条；
+        幂等记录到 state.mr_replay.done_msg_ids（上限 100）。
+        """
+        try:
+            await asyncio.sleep(30)  # 等待状态就绪，不阻塞消息泵
+            minutes = int(_live("mr_replay_scan_minutes", 30))
+            max_n = int(_live("mr_replay_max_per_scan", 3))
+            start_dt = datetime.now() - timedelta(minutes=max(1, minutes))
+            replay = STATE.setdefault("mr_replay", {})
+            done_ids = [str(x) for x in (replay.get("done_msg_ids") or [])]
+            done_set = set(done_ids)
+            loop = asyncio.get_event_loop()
+            groups = [g for g in (_live("group_ids", ()) or ())
+                      if _group_behavior(str(g)) == "mr_review"]
+            hit = started = 0
+            for g in groups:
+                cands = await loop.run_in_executor(
+                    None, _behavior.scan_chat_replay_candidates,
+                    RECORDS_DIR / "chat.jsonl", str(g), start_dt,
+                    SELF_SENDER, self._mr_state())
+                for c in cands:
+                    if c["msgId"] in done_set:
+                        continue
+                    hit += 1
+                    if started >= max_n:
+                        continue
+                    tpl = BEHAVIOR_FORMATS.get(
+                        "mr_replay_scan_ack",
+                        "🤖【{{bot}}】检测到未处理的检视请求，已自动补检：{{mr_url}}")
+                    await self.send_reply_with_quote(
+                        str(g), c["msgId"],
+                        _render_tpl(tpl, {"bot": _bot_display_name(),
+                                          "mr_url": c["url"]}))
+                    await self._start_mr_review(
+                        c["sender"], str(g), c["url"], c["repo"], c["mr_id"],
+                        c["msgId"], c["text"], force_recheck=True,
+                        send_emoji=False)
+                    done_set.add(c["msgId"])
+                    started += 1
+            replay["done_msg_ids"] = list(done_set)[-100:]
+            save_state(STATE)
+            print(f"[{now()}] [补检] 启动扫描 范围={minutes}分钟 命中={hit} "
+                  f"补检={started}")
+        except Exception as e:
+            print(f"[{now()}] [补检] 启动扫描异常: {type(e).__name__}: {e}")
+
     async def _handle_mr_link(self, sender: str, group_id: str, text: str,
-                              msg_id: str) -> bool:
+                              msg_id: str, quoted: str = "",
+                              mentioned: bool = False) -> bool:
         """mr_review 模式：识别 MR 链接并触发检视。返回 True 表示消息已被消费。
 
         链接正则白名单（域+merge_requests/数字）；触发白名单为空=全员；
         进行中/窗口内静默跳过；并发满回排队提示。
+        十八章八点五：消息无链接但含重检意图词时，按「引用消息 → 发送者账号
+        的未闭环 MR」定位目标（作者修复后常不重贴链接）。
         """
-        parsed = _behavior.extract_mr_link(text)
-        if not parsed:
-            return False
-        mr_url, repo, mr_id = parsed
-
+        links = _behavior.extract_mr_links(text)
+        force_recheck = False
+        if not links:
+            # 八点五：无链接动线（仅重检意图词触发；无意图词交回 @ 判定/答疑）
+            if not _behavior.has_recheck_intent(text):
+                return False
+            # 无链接的重检必须 @bot（防群内闲聊"改好了"误触发）；带链接的免 @
+            if not mentioned:
+                return False
+            # ① 引用消息优先：引用内容里的**全部** MR 链接
+            # （实盘 bug：许宏程引用自己含 2 个 MR 的消息说"复检一下"，
+            #   旧实现只取第一条 → 第二个 MR 被漏掉）
+            q_links = _behavior.extract_mr_links(quoted or "")
+            if q_links:
+                links = q_links
+                force_recheck = True
+                print(f"[{now()}] [MR检视] 重检定位(引用消息): "
+                      f"{len(q_links)} 个 MR -> "
+                      + ",".join(f"{r}#{m}" for _u, r, m in q_links))
+            else:
+                # ② 按发送者账号找未闭环 MR（status=done 且结论为叉）
+                targets = _behavior.find_open_review_targets(self._mr_state(), sender)
+                if len(targets) == 1:
+                    k0 = targets[0][0]
+                    r0, id0 = k0.rsplit("#", 1)
+                    links = [(f"https://codehub-g.huawei.com/{r0}/merge_requests/{id0}",
+                              r0, id0)]
+                    force_recheck = True
+                    print(f"[{now()}] [MR检视] 重检定位(发送者未闭环): mr={k0} sender={sender}")
+                elif not targets:
+                    await self.send_reply_with_quote(
+                        group_id, msg_id,
+                        "🤖【" + _bot_display_name() + "】未找到你触发过、结论为叉的 MR——"
+                        "请贴 MR 链接（如：修复了，再检一下 <链接>）。")
+                    return True
+                else:
+                    listing = "、".join(k for k, _ in targets[:5])
+                    await self.send_reply_with_quote(
+                        group_id, msg_id,
+                        f"🤖【{_bot_display_name()}】找到多个未闭环 MR：{listing}——"
+                        "请贴明链接或指明 MR 编号。")
+                    return True
         allowed = [str(a).lower() for a in (_live("mr_review_trigger_accounts", ()) or ())]
         if allowed and sender.lower() not in allowed:
-            print(f"[{now()}] [MR检视] 触发人不在白名单，忽略: sender={sender} mr={mr_id}")
+            print(f"[{now()}] [MR检视] 触发人不在白名单，忽略: sender={sender}")
             return False  # 交回 @bot 判定（若同时 @ 了仍可答疑）
 
+        # 多链接支持：一条消息可含多个 MR（实盘：许宏程一条消息贴了 2 个），
+        # 逐条独立判定与启动；「收到」表情只对原消息回一次。
+        if len(links) > 1:
+            print(f"[{now()}] [MR检视] 多链接消息: {len(links)} 个 MR，逐条处理")
+        consumed = False
+        emoji_done = False
+        for mr_url, repo, mr_id in links:
+            res = await self._start_mr_review(
+                sender, group_id, mr_url, repo, mr_id, msg_id, text,
+                force_recheck=force_recheck, send_emoji=not emoji_done)
+            emoji_done = emoji_done or bool(res.get("emoji"))
+            consumed = consumed or bool(res.get("consumed"))
+        return consumed
+
+    async def _start_mr_review(self, sender: str, group_id: str, mr_url: str,
+                               repo: str, mr_id: str, msg_id: str, text: str,
+                               force_recheck: bool = False,
+                               send_emoji: bool = True) -> dict:
+        """单个 MR 的受理判定与启动（多链接复用）。
+
+        返回 {"consumed": bool, "emoji": bool}——consumed=消息已被本 MR 消费
+        （跳过/提示也算），emoji=已对原消息回过「收到」表情。
+        """
+        res = {"consumed": False, "emoji": False}
         key = f"{repo}#{mr_id}"
+        # 预检读权限：403 直接提示，不启动完整检视（避免 agent 白跑 20 分钟）
+        loop = asyncio.get_event_loop()
+        access = await loop.run_in_executor(
+            None, self._check_mr_access, repo, mr_id)
+        if access == "403":
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_review_no_permission",
+                "🔒 无权限访问该 MR（403）：{{mr_url}}\n请联系管理员为 bot 开通该仓库读权限后再试。")
+            await self.send_reply_with_quote(
+                group_id, msg_id, _render_tpl(tpl, {"mr_url": mr_url}))
+            res["consumed"] = True
+            return res
         reason = self._mr_skip_reason(key)
-        if reason:
+        # 十八章：意图词豁免——"窗口内已检视"时携带重检意图词则强制重检；
+        # "进行中"互斥不受意图词影响（同 MR 不可并行）；八点五定位的强制重检
+        # 即使已过窗口也按重检处理。
+        if reason == "进行中":
+            print(f"[{now()}] [MR检视] 跳过(进行中): mr={key} sender={sender}")
+            res["consumed"] = True
+            return res
+        is_recheck = force_recheck or (reason == "窗口内已检视"
+                                       and _behavior.has_recheck_intent(text))
+        if reason and not is_recheck:
             print(f"[{now()}] [MR检视] 跳过({reason}): mr={key} sender={sender}")
-            return True
+            res["consumed"] = True
+            return res
+        if is_recheck:
+            print(f"[{now()}] [MR检视] 重检请求: mr={key} sender={sender}")
 
         # 同 repo 互斥（K6）：同 repo 的多个 MR 共享 clone 工作目录，
         # 并行会互相 checkout 串改（检视到错误代码）——同 repo 同时只跑 1 个。
-        if self._mr_repo_busy(repo):
+        if bool(_live("mr_queue_enabled", True)) and self._mr_repo_busy(repo):
+            print(f"[{now()}] [MR检视] 同repo进行中，入队: mr={key} repo={repo}")
+            return await self._enqueue_mr(sender, group_id, mr_url, repo, mr_id,
+                                          msg_id, text, force_recheck, "同repo")
+        if not bool(_live("mr_queue_enabled", True)) and self._mr_repo_busy(repo):
             print(f"[{now()}] [MR检视] 跳过(同repo进行中): mr={key} repo={repo}")
             tpl = BEHAVIOR_FORMATS.get(
                 "mr_review_repo_busy",
                 "🤖【{{bot}}】该仓库已有 MR 检视进行中，本条暂不受理，请稍后重贴链接。")
             await self.send_reply_with_quote(
                 group_id, msg_id, _render_tpl(tpl, {"bot": _bot_display_name()}))
-            return True
+            res["consumed"] = True
+            return res
 
         max_conc = int(_live("mr_review_max_concurrent", 1))
-        if self._mr_running >= max_conc:
-            print(f"[{now()}] [MR检视] 并发已满({self._mr_running}/{max_conc})，排队提示: mr={key}")
+        # 多链接场景下 task 尚未启动（_mr_running 未 +1），按 pending/running 即时计数
+        running = sum(1 for v in self._mr_tasks.values()
+                      if v.get("status") in ("pending", "running"))
+        if running >= max_conc:
+            if bool(_live("mr_queue_enabled", True)):
+                print(f"[{now()}] [MR检视] 并发已满({running}/{max_conc})，入队: mr={key}")
+                return await self._enqueue_mr(sender, group_id, mr_url, repo, mr_id,
+                                              msg_id, text, force_recheck, "并发满")
+            print(f"[{now()}] [MR检视] 并发已满({running}/{max_conc})，排队提示: mr={key}")
             tpl = BEHAVIOR_FORMATS.get(
                 "mr_review_queue",
                 "🤖【{{bot}}】已有 MR 检视进行中（当前 {{running}} 个），本条暂不受理，请稍后重贴链接。")
             await self.send_reply_with_quote(
                 group_id, msg_id,
-                _render_tpl(tpl, {"bot": _bot_display_name(), "running": self._mr_running}))
-            return True
+                _render_tpl(tpl, {"bot": _bot_display_name(), "running": running}))
+            res["consumed"] = True
+            return res
 
         depth = str(_live("mr_review_depth", "full") or "full")
         depth = depth if depth in ("full", "quick") else "full"
         receiver_id = group_id if group_id and group_id != "0" else sender
+        # 十八章：重检序号与历史结论（首检 recheck_seq=0，重检在既有值上 +1）
+        recheck_seq = int((self._mr_entry(key) or {}).get("recheck_seq") or 0)
         task = _behavior.MRReviewTask(
             mr_url=mr_url, repo=repo, mr_id=mr_id, trigger_by=sender,
             group_id=group_id or sender, msg_id=msg_id,
-            receiver_id=receiver_id, depth=depth)
+            receiver_id=receiver_id, depth=depth,
+            is_recheck=is_recheck,
+            recheck_seq=recheck_seq + (1 if is_recheck else 0),
+            history_summary=(
+                _behavior.build_history_summary(
+                    _behavior.product_coordinator_path(repo, mr_id).parent
+                    / _behavior.HISTORY_RISKS_FILENAME)
+                if is_recheck else ""))
 
-        print(f"[{now()}] [MR检视] 命中 mr={key} depth={depth} trigger={sender}")
-        # 受理回执（复用既有「收到」表情协议）
-        await self.send_emoji_reply(receiver_id, msg_id)
+        print(f"[{now()}] [MR检视] 命中 mr={key} depth={depth} trigger={sender}"
+              + (f" recheck_seq={task.recheck_seq}" if is_recheck else ""))
+        # 受理回执（多链接时只对原消息回一次）
+        if send_emoji:
+            await self.send_emoji_reply(receiver_id, msg_id)
+            res["emoji"] = True
         # 记录 repo 供同 repo 互斥判定（status 落 pending 即占位）
         self._mr_tasks[key] = {"status": "pending", "started_ts": time.time(),
                                "repo": repo}
         asyncio.create_task(self._run_mr_review(task))
-        return True
+        res["consumed"] = True
+        return res
 
     async def _run_mr_review(self, task: "_behavior.MRReviewTask") -> None:
         """执行一次检视（异步，不阻塞消息泵）：full→skill 产物读取；quick→RISK 解析。
@@ -2682,29 +4254,82 @@ class WSBot:
         entry.update({"status": "running", "started_ts": time.time()})
         risk = ""
         err = ""
+        resolve_result = None
+        open_issues = []
         try:
             loop = asyncio.get_event_loop()
             timeout = int(_live("mr_review_timeout_sec", 1800))
             chat_key = f"mr_review:{key}"
             # 速度优化 P1：预置上下文路径与预算参数注入 prompt
             _coord = _behavior.product_coordinator_path(task.repo, task.mr_id)
+            # 二十一章：重检前拉取 MR 上未关闭的行级 issue（bot 自己提的），注入 prompt
+            if task.is_recheck:
+                open_issues = await loop.run_in_executor(
+                    self._mr_executor, self._fetch_open_issues, task.repo, task.mr_id)
+                # 二十六章：已关闭位置的风险不进「历史结论摘要」——否则 agent
+                # 会按代码证据把它们再判成"未解决"（作者已确认非问题的也会被翻出来）
+                try:
+                    _risks = _coord.parent / _behavior.HISTORY_RISKS_FILENAME
+                    if _risks.exists():
+                        _closed_pos = await loop.run_in_executor(
+                            self._mr_executor, self._fetch_closed_issue_positions,
+                            task.repo, task.mr_id)
+                        if _closed_pos:
+                            _hist = await loop.run_in_executor(
+                                self._mr_executor, self._build_filtered_history,
+                                task.repo, _risks, _closed_pos)
+                            if _hist is not None:
+                                task.history_summary = _hist
+                                print(f"[{now()}] [MR检视] 历史摘要已过滤已关闭位置 "
+                                      f"mr={key}")
+                except Exception as e:
+                    print(f"[{now()}] [MR检视] 历史摘要过滤失败: "
+                          f"{type(e).__name__}: {e}")
             _vars = {
                 "mr_url": task.mr_url,
                 "coordinator_path": str(_coord),
                 "context_path": str(_coord.parent / "review-context.md"),
                 "context_max_lines": int(_live("mr_review_context_max_lines", 500)),
                 "tool_budget": int(_live("mr_review_tool_budget", 40)),
+                # 十八章：重检参数（首检 history 为空、recheck_seq=0）
+                "recheck_seq": task.recheck_seq,
+                "history_summary": task.history_summary,
+                # 二十一章：未关闭意见清单（首检为空串）
+                "open_issues": _behavior.format_open_issues(open_issues),
             }
-            if task.depth == "quick":
+            if task.is_recheck and task.depth == "quick":
+                # 重检 + quick：quick prompt 携带历史验证段，预算 3
                 prompt = PROMPTS.get("mr-review-quick", dict(_vars, tool_budget=3))
                 reply = await loop.run_in_executor(
-                    None, ask_agent, prompt, chat_key, timeout, "chat")
+                    self._mr_executor, ask_agent, prompt, chat_key, timeout, "chat")
+                risk = _behavior.parse_quick_result(reply)
+            elif task.is_recheck:
+                # 重检 + full：recheck prompt（逐条验证历史发现 + 检查新提交）
+                prompt = PROMPTS.get("mr-review-recheck", _vars)
+                reply = await loop.run_in_executor(
+                    self._mr_executor, ask_agent, prompt, chat_key, timeout, "chat")
+                risk = _behavior.parse_quick_result(reply)
+                if not risk:
+                    risk = _behavior.read_product_risk(
+                        _behavior.product_coordinator_path(task.repo, task.mr_id))
+                if not risk and not reply:
+                    err = "agent 无输出（超时或后端不可用）"
+                # 二十一章：按 ISSUE 判定自动关闭已解决/不成立的意见
+                if (bool(_live("mr_auto_resolve_issues", True)) and open_issues
+                        and reply):
+                    resolve_result = await loop.run_in_executor(
+                        self._mr_executor, self._auto_resolve_issues,
+                        task.repo, task.mr_id, reply, open_issues)
+            elif task.depth == "quick":
+                prompt = PROMPTS.get("mr-review-quick", dict(_vars, tool_budget=3))
+                reply = await loop.run_in_executor(
+                    self._mr_executor, ask_agent, prompt, chat_key, timeout, "chat")
                 # 结论以回复的 RISK:<level> 为主（可携带 medium_func 细分）
                 risk = _behavior.parse_quick_result(reply)
             else:
                 prompt = PROMPTS.get("mr-review", _vars)
                 reply = await loop.run_in_executor(
-                    None, ask_agent, prompt, chat_key, timeout, "chat")
+                    self._mr_executor, ask_agent, prompt, chat_key, timeout, "chat")
                 # full 同样以回复 RISK: 为主（支持 medium_func 细分）；
                 # 产物 coordinator（四值枚举）作兜底
                 risk = _behavior.parse_quick_result(reply)
@@ -2718,7 +4343,41 @@ class WSBot:
         finally:
             self._mr_running -= 1
 
+        # 二十一章：把自动关闭结果写入 coordinator（Note 渲染"已关闭的意见"段）
+        if resolve_result and resolve_result.get("resolved"):
+            try:
+                _cp = _behavior.product_coordinator_path(task.repo, task.mr_id)
+                _cd = json.loads(_cp.read_text(encoding="utf-8"))
+                _cd["auto_resolved"] = [
+                    {"id": did, "location": loc}
+                    for did, loc in resolve_result["resolved"]]
+                _cp.write_text(json.dumps(_cd, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+            except Exception as e:
+                print(f"[{now()}] [自动关闭] 写 coordinator 失败: {type(e).__name__}: {e}")
+
+        # 两阶段提交阶段 2：统一执行产出（Note/Discussion/通知）。
+        # 结论无效（risk 空）时不产出——避免对失败检视误写 MR 意见。
         ok = bool(risk)
+        output = {"note": False, "discussion": False, "notify": False}
+        _coord = _behavior.product_coordinator_path(task.repo, task.mr_id)
+        if ok:
+            # 二十四章修复：本轮结论回写 coordinator.risk_level——重检时 agent
+            # 不执行 Stage 3（不写报告），coordinator 里可能是空/首检旧值，
+            # 导致 Note/WeLink 通知显示 unknown。
+            try:
+                _cd = json.loads(_coord.read_text(encoding="utf-8"))
+                _cd["risk_level"] = risk
+                _coord.write_text(json.dumps(_cd, ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+            except Exception as e:
+                print(f"[{now()}] [MR检视] 回写 coordinator risk 失败: "
+                      f"{type(e).__name__}: {e}")
+            try:
+                output = await self._execute_mr_output(task, _coord)
+            except Exception as e:
+                print(f"[{now()}] [MR检视] 产出执行异常: {type(e).__name__}: {e}")
+
         emoji_map = dict(_live("mr_review_emoji_map", {}) or {})
         emoji_name = _behavior.map_risk_emoji(risk) if ok else emoji_map.get("fail", "叉")
         emoji_id = _behavior.emoji_payload(emoji_name)
@@ -2733,6 +4392,22 @@ class WSBot:
                 "bot": _bot_display_name(), "mr_url": task.mr_url,
                 "mr_id": task.mr_id, "risk_level": risk or "未知",
                 "emoji": emoji_name, "error": err[:200]})
+            if output.get("merged_skip"):
+                # 检视期间 MR 已被人工合并：告知群内意见未能写入 MR 评论区
+                text += "\n（⚠️ 该 MR 已被合入，检视意见未能写入 MR 评论区）"
+            if resolve_result and resolve_result.get("resolved"):
+                _locs = "、".join(loc for _did, loc in resolve_result["resolved"][:5])
+                text += (f"\n（已自动关闭 {len(resolve_result['resolved'])} "
+                         f"条已解决意见：{_locs}）")
+            if output.get("dup_closed"):
+                text += (f"\n（已关闭 {output['dup_closed']} 条重复位置的意见"
+                         "——初检已确认过）")
+            if not ok and ("403" in (err or "")
+                           or "unauthorized" in (err or "").lower()):
+                text += "\n（🔒 疑似无权限访问该 MR（403），请联系管理员开通读权限）"
+            if output.get("partial"):
+                text += (f"\n（⚠️ 部分产出失败：{'、'.join(output['partial'])}"
+                         "——下次重检会自动重做）")
             # 引用被检视的那条 MR 消息回复（msgId 缺失时自动退化为普通消息）
             await self.send_reply_with_quote(task.receiver_id, task.msg_id, text)
 
@@ -2744,13 +4419,20 @@ class WSBot:
                                **task.to_state(), "finished_ts": time.time()}
         try:
             state = STATE.setdefault("mr_reviews", {})
-            state[key] = {**task.to_state(), "finished_ts": time.time()}
+            # 保留产出阶段写入的字段（如二十二的 recheck_note_ids）
+            state[key] = {**(state.get(key) or {}), **task.to_state(),
+                          "finished_ts": time.time()}
             save_state(STATE)
         except Exception as e:
             print(f"[{now()}] [MR检视] 状态落盘失败: {e}")
         print(f"[{now()}] [MR检视] 完成 mr={key} risk={risk or '未知'} "
               f"emoji={emoji_name} status={task.status}"
               + (f" err={err[:120]}" if err else ""))
+        # 二十三章：任务结束 → 尝试调度排队中的检视
+        try:
+            await self._drain_mr_queue()
+        except Exception as e:
+            print(f"[{now()}] [MR队列] 调度异常: {type(e).__name__}: {e}")
 
     async def download_file(self, um_url: str, access_code: str, filename: str) -> str:
         """通过 WS action 下载文件到本地，返回本地路径。"""
@@ -2798,8 +4480,8 @@ class WSBot:
         # 会话隔离 key：群聊 g:{groupId}，私聊 p:{sender}
         chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
 
-        # 记录群聊
-        log_msg(sender, text, msg_id, chat_key)
+        # 记录群聊（引用回复时连同引用原文一起落盘）
+        log_msg(sender, text, msg_id, chat_key, parsed.get("quoted_content", ""))
 
         # 跳过机器人自己的消息（防自激循环）。WeLink 推送的 sender 大小写不稳定
         # （配置 p_AutoFixBot vs 实际 p_autofixbot），必须忽略大小写比较。
@@ -2818,7 +4500,16 @@ class WSBot:
         if group_id and group_id != "0" and _group_behavior(group_id) == "mr_review":
             _live_ids = _group_ids()
             if not _live_ids or group_id in _live_ids:
-                if await self._handle_mr_link(sender, group_id, text, msg_id):
+                # 二十章：管理员补检命令（须在链接分支之前——避免"补检 <工号>"
+                # 被无链接重检动线按发送者自己定位）
+                if await self._handle_mr_replay_cmd(
+                        sender, group_id, text, msg_id,
+                        parsed.get("quoted_content", "")):
+                    return
+                # 十八章八点五：传引用消息内容（无链接重检动线的定位依据之一）
+                if await self._handle_mr_link(sender, group_id, text, msg_id,
+                                              parsed.get("quoted_content", ""),
+                                              is_mentioned(text)):
                     return
 
         # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
@@ -2860,6 +4551,11 @@ class WSBot:
         receiver_id = group_id if group_id and group_id != "0" else sender
         receiver = receiver_id
         await self.send_emoji_reply(receiver_id, msg_id)
+
+        # 十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）
+        if (not is_private and group_id and _group_behavior(group_id) == "mr_review"
+                and await self._handle_mr_progress(sender, group_id, text, msg_id)):
+            return
 
         # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
         # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
@@ -3241,7 +4937,7 @@ class WSBot:
                 if target:
                     await self.send_group_message(
                         f"🤖【WeITSMbot】处理这条消息时出错：{type(e).__name__}: {e}\n"
-                        f"请稍后重试；若持续出现，请把这条错误发给小曹。", target)
+                        f"请稍后重试；若持续出现，请把这条错误发给管理员 {_admin_acct()}。", target)
             except Exception as e2:
                 print(f"[{now()}] [消息处理异常] 错误回执也发送失败: {e2}")
 
@@ -3260,6 +4956,12 @@ class WSBot:
             if msg.get("success"):
                 self.authenticated = True
                 print(f"[{now()}] [WS] 认证成功，开始监听消息")
+                # 二十章：启动补偿扫描（配置默认关闭；延迟执行不阻塞消息泵）
+                if bool(_live("mr_replay_on_startup", False)):
+                    asyncio.create_task(self._replay_scan_on_startup())
+                # 二十三章：重启恢复——延迟 10s 继续调度排队中的检视
+                if self._mr_queue:
+                    asyncio.create_task(self._resume_mr_queue())
             else:
                 print(f"[{now()}] [WS] 认证失败: {msg.get('error', '未知')}")
             return

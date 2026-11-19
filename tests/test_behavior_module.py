@@ -112,6 +112,194 @@ class TestTaskDataclass(unittest.TestCase):
         for k in ("mr_url", "status", "risk_level", "emoji_sent", "trigger_by"):
             self.assertIn(k, s)
 
+    def test_recheck_fields(self):
+        """十八章：recheck 字段进 to_state（state.json 兼容）。"""
+        t = B.MRReviewTask(mr_url="u", repo="a/b", mr_id="1", trigger_by="x",
+                           group_id="g", msg_id="m", receiver_id="r",
+                           is_recheck=True, recheck_seq=2,
+                           history_summary="- 【high】旧发现")
+        self.assertTrue(t.is_recheck)
+        self.assertEqual(t.recheck_seq, 2)
+        s = t.to_state()
+        self.assertTrue(s["is_recheck"])
+        self.assertEqual(s["recheck_seq"], 2)
+
+
+class TestRecheckIntent(unittest.TestCase):
+    """十八章 K1：重检意图词（7 类说法全覆盖 + 边界）。"""
+
+    def test_variants(self):
+        for text in (
+            "修复了，再检一下 https://codehub-g.huawei.com/a/b/merge_requests/1",
+            "重新检视 https://codehub-g.huawei.com/a/b/merge_requests/1",
+            "https://codehub-g.huawei.com/a/b/merge_requests/1 再看一遍",
+            "https://codehub-g.huawei.com/a/b/merge_requests/1 复检",
+            "修复了的是这个 https://codehub-g.huawei.com/a/b/merge_requests/1",
+            "已修复 https://codehub-g.huawei.com/a/b/merge_requests/1",
+            "问题解决的是 https://codehub-g.huawei.com/a/b/merge_requests/1",
+            "重检一下",          # 2026-11-18 实盘缺口：最自然的说法
+            "重新检一下",
+            "再检一次",
+        ):
+            self.assertTrue(B.has_recheck_intent(text), text)
+
+    def test_plain_url_no_intent(self):
+        self.assertFalse(B.has_recheck_intent(
+            "https://codehub-g.huawei.com/a/b/merge_requests/1"))
+        self.assertFalse(B.has_recheck_intent(""))
+        self.assertFalse(B.has_recheck_intent(None))
+
+    def test_history_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "mr_risks.json"
+            f.write_text(json.dumps({
+                "risks": [
+                    {"id": 1, "risk_level": "high", "problem": "确定性缺陷",
+                     "file_path": "a.vue", "line_number": 58},
+                    {"id": 2, "risk_level": "medium", "problem": "规范问题",
+                     "file_path": "b.vue", "line_number": 3},
+                ]}, ensure_ascii=False), encoding="utf-8")
+            s = B.build_history_summary(f)
+            self.assertIn("【high】确定性缺陷（a.vue:58）", s)
+            self.assertIn("【medium】规范问题（b.vue:3）", s)
+            self.assertEqual(B.build_history_summary(Path(d) / "missing"), "")
+            f.write_text("{bad", encoding="utf-8")
+            self.assertEqual(B.build_history_summary(f), "")
+
+
+class TestFindOpenTargets(unittest.TestCase):
+    """八点五：按发送者账号找未闭环 MR（无链接重检动线的定位依据）。"""
+
+    def test_filter(self):
+        reviews = {
+            "a/x#1": {"trigger_by": "cWX1013929", "status": "done",
+                      "risk_level": "medium_func", "finished_ts": 100},
+            "a/x#2": {"trigger_by": "cwx1013929", "status": "done",
+                      "risk_level": "none", "finished_ts": 200},
+            "b/y#3": {"trigger_by": "cwx1013929", "status": "done",
+                      "risk_level": "high", "finished_ts": 300},
+            "c/z#4": {"trigger_by": "cwx1013929", "status": "running",
+                      "risk_level": "high", "finished_ts": 400},
+            "d/w#5": {"trigger_by": "other", "status": "done",
+                      "risk_level": "high", "finished_ts": 500},
+        }
+        hits = B.find_open_review_targets(reviews, "cwx1013929")
+        keys = [k for k, _ in hits]
+        self.assertIn("a/x#1", keys)          # 大小写忽略 + medium_func 未闭环
+        self.assertIn("b/y#3", keys)          # high 未闭环
+        self.assertNotIn("a/x#2", keys)       # none 已闭环
+        self.assertNotIn("c/z#4", keys)       # 进行中不算已完成
+        self.assertNotIn("d/w#5", keys)       # 别人触发的
+        self.assertEqual(keys[0], "b/y#3")    # finished_ts 降序（300 最新）
+        self.assertEqual(B.find_open_review_targets({}, "x"), [])
+        self.assertEqual(B.find_open_review_targets(reviews, ""), [])
+
+
+class TestProgressQuery(unittest.TestCase):
+    """十九章：MR 检视进度汇总查询（时间解析 / chat 扫描 / 归类）。"""
+
+    def test_time_range(self):
+        from datetime import datetime
+        now = datetime(2026, 11, 18, 15, 0, 0)  # 周三
+        dt, _ = B.parse_progress_time_range("今天下午的还有多少MR", now)
+        self.assertEqual((dt.hour, dt.minute), (13, 30))
+        for text in ("今天的", "上午的"):
+            dt, _ = B.parse_progress_time_range(text, now)
+            self.assertEqual((dt.hour, dt.minute), (9, 0))
+        dt, _ = B.parse_progress_time_range("本周的", now)
+        self.assertEqual((dt.hour, dt.minute), (9, 0))
+        self.assertEqual(dt.weekday(), 0)          # 周一
+        dt, _ = B.parse_progress_time_range("还有多少MR没闭环", now)
+        self.assertEqual((dt.hour, dt.minute), (9, 0))  # 无时间词默认今天9:00
+
+    def test_scan_chat(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "chat.jsonl"
+            lines = [
+                {"ts": "2026-11-18 13:00:00", "sender": "u1", "chatKey": "g:123",
+                 "content": "https://codehub-g.huawei.com/a/b/merge_requests/1"},
+                {"ts": "2026-11-18 14:00:00", "sender": "u2", "chatKey": "g:123",
+                 "content": "看看 https://codehub-g.huawei.com/a/b/merge_requests/2 谢谢"},
+                {"ts": "2026-11-18 14:05:00", "sender": "p_weitsmbot", "chatKey": "g:123",
+                 "content": "MR 检视完成：https://codehub-g.huawei.com/a/b/merge_requests/2"},
+                {"ts": "2026-11-18 14:10:00", "sender": "u1", "chatKey": "g:999",
+                 "content": "https://codehub-g.huawei.com/a/b/merge_requests/3"},
+                {"ts": "2026-11-18 12:00:00", "sender": "u1", "chatKey": "g:123",
+                 "content": "https://codehub-g.huawei.com/a/b/merge_requests/4"},
+            ]
+            p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines),
+                         encoding="utf-8")
+            from datetime import datetime
+            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 13, 30), "p_weitsmbot")
+            self.assertEqual([r[2] for r in res], ["2"])   # 时间窗/群/去重/bot 自身排除
+            res2 = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 9, 0), "p_weitsmbot")
+            # 9:00 起：4(12:00)、1(13:00)、2(14:00) 按时间升序；bot 自身仍排除
+            self.assertEqual([r[2] for r in res2], ["4", "1", "2"])
+
+    def test_scan_chat_quoted_fallback(self):
+        """引用回复：正文无链接时从 quoted 提取（2026-11-19 邓运发实盘）。"""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "chat.jsonl"
+            lines = [
+                {"ts": "2026-11-19 09:20:00", "sender": "u1", "chatKey": "g:123",
+                 "content": "https://codehub-g.huawei.com/a/b/merge_requests/7"},
+                {"ts": "2026-11-19 10:06:44", "sender": "u1", "chatKey": "g:123",
+                 "content": "@bot 处理完成了",
+                 "quoted": "MR 检视完成：https://codehub-g.huawei.com/a/b/merge_requests/8"},
+            ]
+            p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines),
+                         encoding="utf-8")
+            from datetime import datetime
+            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 19, 9, 0), "p_weitsmbot")
+            self.assertEqual([r[2] for r in res], ["7", "8"])
+
+    def test_list_followup(self):
+        """清单追问（用户 2026-11-18 优化：追问时列清单）。"""
+        self.assertTrue(B.wants_list("检视了多少个MR，提了多少个issue，列一下"))
+        self.assertTrue(B.wants_list("展开看看"))
+        self.assertTrue(B.wants_list("哪些没闭环"))
+        self.assertTrue(B.wants_list("清单发我"))
+        self.assertFalse(B.wants_list("还有多少MR没闭环"))
+        self.assertTrue(B.is_list_followup("列一下"))
+        self.assertTrue(B.is_list_followup("展开"))
+        self.assertFalse(B.is_list_followup("今天下午还有多少MR没闭环"))  # 长句非追问
+
+    def test_stats_query(self):
+        """统计型问法（用户 2026-11-18 反馈：答非所问）。"""
+        self.assertTrue(B.is_stats_query("从今天下午到现在，你检视了多少个MR，提了多少个issue"))
+        self.assertTrue(B.is_stats_query("今天检视了多少个MR"))
+        self.assertTrue(B.is_stats_query("提了多少个issue"))
+        self.assertFalse(B.is_stats_query("还有多少MR没闭环"))
+        self.assertFalse(B.is_stats_query("还有多少MR已检视闭环尚未合入"))
+
+    def test_sections_for_query(self):
+        """问法决定展示段（用户 2026-11-18 优化定案）。"""
+        self.assertEqual(
+            B.progress_sections_for_query("还有多少MR已检视闭环尚未合入"), {"已闭环"})
+        self.assertEqual(
+            B.progress_sections_for_query("今天下午还有多少MR没闭环"),
+            {"未检视", "未闭环"})
+        self.assertEqual(
+            B.progress_sections_for_query("有多少MR已合入"), {"已合入"})
+        self.assertEqual(
+            B.progress_sections_for_query("多少MR"),
+            {"未检视", "未闭环", "已闭环", "已合入"})
+
+    def test_classify(self):
+        self.assertEqual(B.classify_mr(None)[0], "未检视")
+        cat, reason = B.classify_mr({"risk_level": "high"}, 2)
+        self.assertEqual(cat, "未闭环")
+        self.assertIn("2个issue", reason)
+        self.assertEqual(B.classify_mr({"risk_level": "medium_func"}, None)[0], "未闭环")
+        cat, reason = B.classify_mr({"risk_level": "medium"}, 0)
+        self.assertEqual(cat, "已闭环")
+        self.assertIn("尚未合入", reason)
+        self.assertEqual(B.classify_mr({"risk_level": "high"}, 1, "merged")[0], "已合入")
+        # MR 关闭（合并请求撤销）：遗留 issue 无需关注（用户 2026-11-18 定案）
+        cat, reason = B.classify_mr({"risk_level": "high"}, 1, "closed")
+        self.assertEqual(cat, "已关闭")
+        self.assertIn("无需关注", reason)
+
 
 class TestSkipReason(unittest.TestCase):
     def test_states(self):
@@ -165,6 +353,321 @@ class TestWiringStatic(unittest.TestCase):
         self.assertIn("勾", src)
         self.assertIn("叉", src)
         self.assertIn("U+2060", src)
+
+
+class TestRecheckIntentPhrases(unittest.TestCase):
+    """重检意图词覆盖作者常见说法（2026-11-19 实盘：邓运发「处理完成了」走了答疑）。"""
+
+    def test_author_reply_phrases(self):
+        for t in ("处理完成了", "处理好了", "已处理", "改完了", "改好了",
+                  "修改完成", "已修改", "修复完成", "完成修复",
+                  "修复了，再检一下", "重检一下", "已修复", "解决了"):
+            self.assertTrue(B.has_recheck_intent(t), t)
+
+    def test_plain_chat_not_intent(self):
+        for t in ("今天天气不错", "这个怎么用", "好的", "收到"):
+            self.assertFalse(B.has_recheck_intent(t), t)
+
+
+class TestIssueVerdicts(unittest.TestCase):
+    """二十一章：ISSUE 判定解析（自动关闭依据）。"""
+
+    VALID = ["da5329495c493941252242960de0b354db2dba3d",
+             "be9f2da02b7d89d7ee677dc1061b9d5ba0f4d965"]
+
+    def test_parse_and_filter(self):
+        text = (
+            "ISSUE:da5329495c493941252242960de0b354db2dba3d|已解决|svg-icon 已改条件绑定\n"
+            "ISSUE:be9f2da02b7d89d7ee677dc1061b9d5ba0f4d965|部分解决|仅修了 1/4\n"
+            "ISSUE:deadbeefdeadbeefdeadbeefdeadbeefdeadbeef|已解决|编造 id\n"
+            "ISSUE:be9f2da02b7d89d7ee677dc1061b9d5ba0f4d965|乱写状态|x\n"
+        )
+        out = B.parse_issue_verdicts(text, self.VALID)
+        self.assertEqual(set(out), {self.VALID[0], self.VALID[1]})
+        self.assertEqual(out[self.VALID[0]]["status"], "已解决")
+        self.assertIn("svg-icon", out[self.VALID[0]]["evidence"])
+        self.assertEqual(out[self.VALID[1]]["status"], "部分解决")
+
+    def test_empty_and_invalid(self):
+        self.assertEqual(B.parse_issue_verdicts("", self.VALID), {})
+        self.assertEqual(B.parse_issue_verdicts("普通文本", self.VALID), {})
+
+    def test_format_open_issues(self):
+        s = B.format_open_issues([
+            {"id": "abc12345", "file_path": "a/b.js", "line": 7,
+             "summary": "接口契约需验证"}])
+        self.assertIn("ISSUE:abc12345", s)
+        self.assertIn("a/b.js:7", s)
+        self.assertIn("接口契约需验证", s)
+
+
+class TestClassifyIssuesClosed(unittest.TestCase):
+    """回归（2026-11-19）：risk 为叉但 issue 全部关闭 → 应判已闭环。"""
+
+    def test_all_issues_closed_is_closed(self):
+        entry = {"status": "done", "risk_level": "medium_func"}
+        cat, reason = B.classify_mr(entry, 0, "")
+        self.assertEqual(cat, "已闭环")
+        self.assertIn("意见已全部关闭", reason)
+
+    def test_open_issues_still_open(self):
+        entry = {"status": "done", "risk_level": "medium_func"}
+        cat, reason = B.classify_mr(entry, 2, "")
+        self.assertEqual(cat, "未闭环")
+        self.assertIn("2 个issue" .replace(" ", ""), reason.replace(" ", ""))
+
+    def test_no_remote_keeps_open(self):
+        entry = {"status": "done", "risk_level": "high"}
+        cat, _ = B.classify_mr(entry, None, "")
+        self.assertEqual(cat, "未闭环")
+
+
+class TestClassifyForbidden(unittest.TestCase):
+    """回归（2026-11-19）：403 无权限不能算「未闭环」。"""
+
+    def test_forbidden_category(self):
+        entry = {"status": "done", "risk_level": "fail"}
+        cat, reason = B.classify_mr(entry, None, "", forbidden=True)
+        self.assertEqual(cat, "无法访问")
+        self.assertIn("403", reason)
+
+    def test_forbidden_overrides_state(self):
+        entry = {"status": "done", "risk_level": "high"}
+        cat, _ = B.classify_mr(entry, 5, "", forbidden=True)
+        self.assertEqual(cat, "无法访问")
+
+
+class TestAutoResolveReplyFallback(unittest.TestCase):
+    """回归（2026-11-19，MR 171）：agent 判部分解决但作者回复"非问题" → 应关闭。"""
+
+    def test_reply_keyword_overrides_agent_verdict(self):
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        resolved = []
+
+        def fake_resolve(repo, mid, did):
+            resolved.append(did)
+            return True
+
+        bot._resolve_issue = fake_resolve
+        bot._record_ignore_reason = lambda *a, **k: None
+        issues = [
+            {"id": "aaaa1111", "file_path": "a.js", "line": 1, "summary": "x",
+             "replies": [{"author": "z00947573", "body": "非问题"}]},
+            {"id": "bbbb2222", "file_path": "b.js", "line": 2, "summary": "y",
+             "replies": []},
+        ]
+        reply = ("ISSUE:aaaa1111|部分解决|部分改了\n"
+                 "ISSUE:bbbb2222|未解决|仍未改\n"
+                 "RISK:medium_func")
+        res = bot._auto_resolve_issues("r/x", "1", reply, issues)
+        self.assertIn("aaaa1111", resolved)      # 回复"非问题" → 兜底关闭
+        self.assertNotIn("bbbb2222", resolved)   # 无回复 → 保持
+        self.assertEqual(len(res["resolved"]), 1)
+
+    def test_ignore_reason_requires_substance(self):
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        called = []
+        bot._record_ignore_reason = lambda *a, **k: called.append(1)
+        bot._resolve_issue = lambda *a: True
+        issues = [{"id": "cccc3333", "file_path": "c.js", "line": 3,
+                   "replies": [{"author": "u", "body": "忽略该问题"}]}]
+        bot._auto_resolve_issues("r/x", "1", "RISK:medium_func", issues)
+        self.assertEqual(called, [1])  # 兜底关闭时仍调用知识库写入（内部会因无实质理由跳过）
+
+
+class TestRecheckQuoteMultiLinks(unittest.TestCase):
+    """回归（2026-11-19）：引用消息含多个 MR 时，重检必须处理全部。"""
+
+    def test_quote_branch_uses_multi_extract(self):
+        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        # 无链接重检动线的引用分支必须用 extract_mr_links（复数）
+        self.assertIn("extract_mr_links(quoted", src)
+        # 补检命令的引用/msgId 分支同样支持多链接
+        self.assertIn("extract_mr_links(rec[", src)
+
+
+class TestFilterClosedRisks(unittest.TestCase):
+    """二十六章回归（MR 173）：已关闭位置的相同 issue 不得反复重提。"""
+
+    def test_filter_by_position(self):
+        risks = [
+            {"file_path": "a/X.java", "line_number": 87, "problem": "p1"},
+            {"file_path": "a/X.java", "line_number": 90, "problem": "p2"},
+            {"file_path": "b/Y.java", "line_number": "87", "problem": "p3"},
+        ]
+        kept, dropped = B.filter_risks_by_positions(
+            risks, {("a/X.java", "87"), ("a/X.java", "90")})
+        self.assertEqual(dropped, 2)
+        self.assertEqual([r["problem"] for r in kept], ["p3"])
+
+    def test_no_closed_positions(self):
+        risks = [{"file_path": "a/X.java", "line_number": 87}]
+        kept, dropped = B.filter_risks_by_positions(risks, set())
+        self.assertEqual(dropped, 0)
+        self.assertEqual(len(kept), 1)
+
+
+class TestQueueQuery(unittest.TestCase):
+    """二十三章：队列状态查询触发词。"""
+
+    def test_matches(self):
+        for t in ("列出当前待检队列", "检视队列有哪些", "现在有哪些在排队",
+                  "哪些 MR 在检视中", "正在检视的有哪些"):
+            self.assertTrue(B.QUEUE_QUERY_RE.search(t), t)
+
+    def test_not_matches(self):
+        for t in ("今天检视了多少个MR", "还有多少MR没闭环", "这个MR怎么改"):
+            self.assertFalse(B.QUEUE_QUERY_RE.search(t), t)
+
+
+class TestReplay(unittest.TestCase):
+    """二十章：存量消息补触发（msgId 定位 + 启动补偿扫描筛选）。"""
+
+    def test_find_chat_msg(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "chat.jsonl"
+            rows = [
+                {"ts": "2026-11-19 10:00:00", "msgId": "111", "sender": "u1",
+                 "chatKey": "g:123", "content": "https://codehub-g.huawei.com/a/b/merge_requests/1"},
+                {"ts": "2026-11-19 10:01:00", "msgId": "222", "sender": "u2",
+                 "chatKey": "g:999", "content": "x"},
+            ]
+            p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows),
+                         encoding="utf-8")
+            rec = B.find_chat_msg(p, "123", "111")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["sender"], "u1")
+            self.assertIsNone(B.find_chat_msg(p, "123", "222"))  # 别的群
+            self.assertIsNone(B.find_chat_msg(p, "123", "999"))  # 不存在
+
+    def test_scan_replay_candidates(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "chat.jsonl"
+            L = "https://codehub-g.huawei.com/a/b/merge_requests/{}"
+            rows = [
+                # 应命中：链接 + 意图词，未检视
+                {"ts": "2026-11-19 10:10:00", "msgId": "1", "sender": "u1",
+                 "chatKey": "g:123", "content": f"修复了，再检一下 {L.format(1)}"},
+                # 排除：bot 自身
+                {"ts": "2026-11-19 10:11:00", "msgId": "2", "sender": "p_weitsmbot",
+                 "chatKey": "g:123", "content": f"修复了 {L.format(2)}"},
+                # 排除：无意图词
+                {"ts": "2026-11-19 10:12:00", "msgId": "3", "sender": "u1",
+                 "chatKey": "g:123", "content": f"看下 {L.format(3)}"},
+                # 排除：已闭环（勾）
+                {"ts": "2026-11-19 10:13:00", "msgId": "4", "sender": "u1",
+                 "chatKey": "g:123", "content": f"已修复 {L.format(4)}"},
+                # 命中：已检视但结论叉
+                {"ts": "2026-11-19 10:14:00", "msgId": "5", "sender": "u1",
+                 "chatKey": "g:123", "content": f"改好了 {L.format(5)}"},
+                # 排除：时间窗外
+                {"ts": "2026-11-19 09:00:00", "msgId": "6", "sender": "u1",
+                 "chatKey": "g:123", "content": f"修复了 {L.format(6)}"},
+            ]
+            p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in rows),
+                         encoding="utf-8")
+            state = {"a/b#4": {"status": "done", "risk_level": "medium"},
+                     "a/b#5": {"status": "done", "risk_level": "high"}}
+            got = B.scan_chat_replay_candidates(
+                p, "123", datetime(2026, 11, 19, 10, 0), "p_weitsmbot", state)
+            self.assertEqual([c["mr_id"] for c in got], ["1", "5"])
+
+
+class TestMultiLinks(unittest.TestCase):
+    """多链接消息（实盘：许宏程一条消息贴了 2 个 MR，只处理了第 1 个）。"""
+
+    def test_extract_all_dedup_ordered(self):
+        text = ("https://codehub-g.huawei.com/Intelligence_Operation_Service/eops/"
+                "heds_eOps/heds-eops-config-management/merge_requests/706\n"
+                "https://codehub-g.huawei.com/Intelligence_Operation_Service/eops/"
+                "heds_eOps/heds-eops-worker/merge_requests/530\n"
+                "https://codehub-g.huawei.com/Intelligence_Operation_Service/eops/"
+                "heds_eOps/heds-eops-config-management/merge_requests/706")
+        links = B.extract_mr_links(text)
+        self.assertEqual([x[2] for x in links], ["706", "530"])
+        self.assertEqual(links[0][1],
+                         "Intelligence_Operation_Service/eops/heds_eOps/"
+                         "heds-eops-config-management")
+
+    def test_single_link_compat(self):
+        self.assertEqual(len(B.extract_mr_links(
+            "看 https://codehub-g.huawei.com/a/b/merge_requests/1")), 1)
+        self.assertEqual(B.extract_mr_links("没有链接"), [])
+
+
+class TestDiscussionReplies(unittest.TestCase):
+    """二十二章：Discussion 回复识别 + 知识库追加。"""
+
+    def test_format_with_replies(self):
+        issues = [{
+            "id": "a0e2a569ad10", "file_path": "a/InfoDialog.vue", "line": 7,
+            "summary": "aui-dialog-box 属性可能被丢弃",
+            "replies": [{"author": "d30049018", "body": "忽略该问题"},
+                        {"author": "x1", "body": "该组件由后端配置控制，不会渲染此属性"}],
+        }]
+        s = B.format_open_issues(issues)
+        self.assertIn("已有回复：d30049018「忽略该问题」", s)
+        self.assertIn("含忽略语义，强信号", s)
+        self.assertIn("该组件由后端配置控制", s)
+
+    def test_ignore_regex(self):
+        for t in ("忽略该问题", "非问题", "不是问题", "不需要处理", "误报", "可忽略"):
+            self.assertTrue(B.REPLY_IGNORE_RE.search(t), t)
+        self.assertFalse(B.REPLY_IGNORE_RE.search("已经修复了，请看新提交"))
+
+    def test_append_knowledge_dedup_and_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mr-knowledge.md"
+            p.write_text("# WeITSM-MR 知识库\n\n- [MR a#1 2026-11-19] 旧条目\n",
+                         encoding="utf-8")
+            self.assertTrue(B.append_mr_knowledge(p, "- [MR a#2 2026-11-19] 新条目"))
+            self.assertFalse(B.append_mr_knowledge(p, "- [MR a#2 2026-11-19] 新条目"))
+            txt = p.read_text(encoding="utf-8")
+            self.assertIn("旧条目", txt)
+            self.assertIn("新条目", txt)
+            # 上限淘汰最旧
+            for i in range(60):
+                B.append_mr_knowledge(p, f"- [MR b#{i} 2026-11-19] 条目{i}", max_items=5)
+            txt = p.read_text(encoding="utf-8")
+            self.assertLessEqual(txt.count("- [MR "), 5)
+
+
+class TestProgressAllowedByGroup(unittest.TestCase):
+    """进度查询权限：按群配置优先，未配置群回退全局（用户 2026-11-19 定案）。"""
+
+    CFG = {
+        "mr_progress_allowed": ("l30026134",),
+        "mr_progress_allowed_by_group": {
+            "812115498060886761": ["l30026134", "z00804913"],
+            "1009370256319407149": ["l30026134", "q00807353"],
+        },
+    }
+
+    def _bot(self):
+        import earobot
+        return object.__new__(earobot.WSBot)
+
+    def test_group_override(self):
+        import earobot
+        with mock.patch.object(earobot, "_live",
+                               side_effect=lambda k, d=None: self.CFG.get(k, d)):
+            bot = self._bot()
+            self.assertEqual(bot._mr_progress_allowed("812115498060886761"),
+                             ("l30026134", "z00804913"))
+            self.assertEqual(bot._mr_progress_allowed("1009370256319407149"),
+                             ("l30026134", "q00807353"))
+
+    def test_fallback_to_global(self):
+        import earobot
+        with mock.patch.object(earobot, "_live",
+                               side_effect=lambda k, d=None: self.CFG.get(k, d)):
+            bot = self._bot()
+            self.assertEqual(bot._mr_progress_allowed("995260277618623347"),
+                             ("l30026134",))
+            self.assertEqual(bot._mr_progress_allowed(""), ("l30026134",))
 
 
 if __name__ == "__main__":

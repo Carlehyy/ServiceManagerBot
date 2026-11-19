@@ -23,10 +23,18 @@ from pathlib import Path
 
 __all__ = [
     "DEFAULT_BEHAVIOR", "MR_REVIEW_BEHAVIOR", "VALID_BEHAVIORS",
-    "MR_URL_RE", "extract_mr_link", "resolve_behavior",
+    "MR_URL_RE", "extract_mr_link", "extract_mr_links", "resolve_behavior",
     "normalize_risk_level", "map_risk_emoji", "emoji_payload",
     "product_coordinator_path", "read_product_risk", "parse_quick_result",
     "MRReviewTask", "DEFAULT_EMOJI_MAP", "DEFAULT_DEDUP_WINDOW_SEC",
+    "RECHECK_INTENT_RE", "has_recheck_intent", "build_history_summary",
+    "HISTORY_RISKS_FILENAME", "find_open_review_targets",
+    "PROGRESS_QUERY_RE", "QUEUE_QUERY_RE", "parse_progress_time_range", "scan_chat_mrs", "classify_mr",
+    "progress_sections_for_query", "is_stats_query", "wants_list", "is_list_followup",
+    "ISSUE_VERDICT_RE", "parse_issue_verdicts", "format_open_issues",
+    "REPLY_IGNORE_RE", "append_mr_knowledge", "filter_risks_by_positions",
+    "extract_code_line_from_diff", "filter_risks_by_closed",
+    "REPLAY_CMD_RE", "find_chat_msg", "scan_chat_replay_candidates",
 ]
 
 DEFAULT_BEHAVIOR = "default"
@@ -50,10 +58,51 @@ DEFAULT_EMOJI_MAP = {
 }
 DEFAULT_DEDUP_WINDOW_SEC = 86400  # 同 MR 完成后免检窗口（一天）
 
+# 十八章：重新检视意图词（设计 docs/design_mr-review-recheck.md，单一入口免 @）。
+# 命中即豁免 24h 去重窗口强制重检；线性正则、无嵌套量词（规则 6.15）。
+RECHECK_INTENT_RE = re.compile(
+    r"重新检|重检|再检|复检|再看一?遍|修复[了的是]|已修复|解决[了的是]"
+    r"|处理完[成了]?|处理好了?|已处理|改完[成了]?|改好了?|修改完[成了]?"
+    r"|已改好?|已修改|修复完成|完成修复"
+)
+
+# 重新检视时读取的历史结论文件（上次检视产出，temp 目录约定）
+HISTORY_RISKS_FILENAME = "mr_risks.json"
+
+# 十九章：进度汇总查询触发词（@bot 消息匹配；权限/群限制在 handler 层）
+PROGRESS_QUERY_RE = re.compile(
+    r"多少.*MR|未闭环|已闭环|检视进度|还有.*没.*闭环|完成.*闭环",
+    re.IGNORECASE,
+)
+
+# 二十三章：队列状态查询（检视中 + 排队中清单）——在进度查询之前判定，
+# 避免"进行中"被进度问法误吞。
+QUEUE_QUERY_RE = re.compile(
+    r"待检队列|检视队列|排队|队列|检视中|正在检视|进行中.*MR|哪些.*(检视|排队)",
+    re.IGNORECASE,
+)
+
 _VALID_LEVELS = ("high", "medium", "low", "none")
 # medium 细分（用户 2026-11-18 定案）：medium_func = 功能性风险但三要素不全
 # （原 high 下沉档，表情仍叉）；medium = 非功能/规范类（表情勾）。
 _FUNC_MEDIUM = "medium_func"
+
+
+def extract_mr_links(text: str) -> list:
+    """提取文本中**全部** MR 链接（按出现顺序去重）。
+
+    返回 [(mr_url, repo, mr_id)]。一条消息可含多个 MR 链接（实盘：许宏程
+    一条消息贴了 2 个 MR）——逐条独立触发检视。
+    """
+    out, seen = [], set()
+    for m in MR_URL_RE.finditer(text or ""):
+        url, repo, mid = m.group(0), m.group(2), m.group(3)
+        key = f"{repo}#{mid}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((url, repo, mid))
+    return out
 
 
 def extract_mr_link(text: str):
@@ -121,11 +170,499 @@ def emoji_payload(emoji_name: str) -> str:
     return f"\u2060[{name}]"
 
 
+def has_recheck_intent(text: str) -> bool:
+    """消息文本是否携带重新检视意图（十八 K1：豁免去重窗口的依据）。
+
+    仅在"该 MR 已检视过（窗口内）"时参与判定——纯链接是首检，
+    链接+意图词是重检，两种语义自然区分。"""
+    if not text:
+        return False
+    return bool(RECHECK_INTENT_RE.search(text))
+
+
+def parse_progress_time_range(text: str, now_dt=None):
+    """十九章：解析进度查询的时间范围。返回 (start_dt, label)。
+
+    今天下午=13:30 / 今天=9:00 / 上午=9:00 / 本周=周一9:00 / 无=今天9:00。
+    匹配顺序防误配（"今天下午"先于"今天"）。纯函数可测。
+    """
+    from datetime import datetime, timedelta
+    now_dt = now_dt or datetime.now()
+    t = text or ""
+    if "下午" in t:
+        return (now_dt.replace(hour=13, minute=30, second=0, microsecond=0),
+                "今天下午（13:30起）")
+    if "上午" in t:
+        return (now_dt.replace(hour=9, minute=0, second=0, microsecond=0),
+                "今天上午（9:00起）")
+    if "本周" in t or "这周" in t:
+        return ((now_dt - timedelta(days=now_dt.weekday())).replace(
+            hour=9, minute=0, second=0, microsecond=0), "本周（周一9:00起）")
+    return (now_dt.replace(hour=9, minute=0, second=0, microsecond=0),
+            "今天（9:00起）")
+
+
+def scan_chat_mrs(records_path, chat_key: str, start_dt, self_sender: str):
+    """十九章：扫描 chat.jsonl，返回该群在 start_dt 之后（人贴的）MR 列表。
+
+    返回 [(mr_url, repo, mr_id, first_ts_str)]，按首次出现时间升序。
+    **排除 bot 自身消息**——否则 bot 的检视完成回复会把 MR 的首次出现时间
+    改写成回复时间（实盘：群消息里大量是 bot 自身回复）。纯函数可测。
+    """
+    start_str = (start_dt.strftime("%Y-%m-%d %H:%M:%S")
+                 if hasattr(start_dt, "strftime") else str(start_dt))
+    target_key = f"g:{chat_key}"
+    me = (self_sender or "").strip().lower()
+    seen = {}
+    try:
+        with open(records_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("chatKey") != target_key:
+                    continue
+                ts = str(rec.get("ts") or "")
+                if ts < start_str:
+                    continue
+                if me and str(rec.get("sender") or "").strip().lower() == me:
+                    continue  # bot 自身消息
+                content = str(rec.get("content") or "")
+                # 引用回复：正文无链接时看引用原文（作者常引用链接消息说"处理完成了"）
+                if "merge_requests/" not in content:
+                    content = str(rec.get("quoted") or "")
+                    if "merge_requests/" not in content:
+                        continue
+                link = extract_mr_link(content)
+                if not link:
+                    continue
+                url, repo, mr_id = link
+                key = f"{repo}#{mr_id}"
+                if key not in seen:
+                    seen[key] = (url, repo, mr_id, ts)
+    except OSError:
+        return []
+    return sorted(seen.values(), key=lambda x: x[3])
+
+
+def is_stats_query(text: str) -> bool:
+    """统计型问法（检视了多少 MR / 提了多少 issue）——与进度清单型区分。
+
+    用户 2026-11-18 反馈：问"检视了多少个MR，提了多少个issue"被当作进度清单回答。
+    含 "issue" 或 "检视了…多少 / 提了…多少" 即判统计型。
+    """
+    t = (text or "").lower()
+    if "issue" in t:
+        return True
+    return bool(re.search(r"检视了.*多少|提出.*多少|提了.*多少|多少个\s*mr", t))
+
+
+def wants_list(text: str) -> bool:
+    """问法是否要求列出清单（"列一下/清单/展开/哪些/详情"）。"""
+    return bool(re.search(r"列[一出生]?下|列[出表]|清单|展开|哪些|详情|具体", text or ""))
+
+
+def is_list_followup(text: str) -> bool:
+    """是否是对上一次进度/统计回答的"清单追问"（短问句 + 清单词）。"""
+    t = (text or "").strip()
+    if not t or len(t) > 40:
+        return False
+    return wants_list(t)
+
+
+def progress_sections_for_query(text: str):
+    """十九章优化：问法决定展示段（统计头始终全量；明细只展示关注段）。
+
+    - 尚未合入/未合入/已闭环/完成检视闭环 → {"已闭环"}
+    - 未闭环/没闭环/未通过/没通过 → {"未检视","未闭环"}
+    - 已合入 → {"已合入"}
+    - 其他（泛问）→ 全部四段
+    """
+    t = text or ""
+    if "尚未合入" in t or "未合入" in t or "已闭环" in t:
+        return {"已闭环"}
+    if "未闭环" in t or "没闭环" in t or "未通过" in t or "没通过" in t:
+        return {"未检视", "未闭环"}
+    if "已合入" in t or ("合入" in t and "尚未" not in t):
+        return {"已合入"}
+    return {"未检视", "未闭环", "已闭环", "已合入"}
+
+
+def classify_mr(entry, unresolved_count=None, mr_state: str = "",
+                forbidden: bool = False):
+    """十九章：单个 MR 的进度归类。返回 (category, reason)。
+
+    category ∈ 未检视/未闭环/已闭环/已合入/已关闭/无法访问；
+    reason 用于输出 "链接 --【WeITSMbot进度检视】：{reason}"。
+    闭环语义（与十六/十八章一致）：risk 叉=未闭环；勾=已闭环（待合入）；
+    issue 全部关闭（unresolved=0）优先判已闭环；403 无权限单列「无法访问」。
+    """
+    if forbidden:
+        return "无法访问", "无权限访问（403），请联系管理员开通读权限"
+    st = (mr_state or "").strip().lower()
+    if st == "merged":
+        return "已合入", "已合入"
+    if st == "closed":
+        # MR 关闭 = 合并请求撤销，其遗留 issue 无需关注（用户 2026-11-18 定案）
+        return "已关闭", "MR 已关闭（合并请求撤销），无需关注"
+    if not entry:
+        return "未检视", "尚未检视"
+    risk = str(entry.get("risk_level") or "").strip().lower()
+    if risk in ("high", "medium_func", "fail"):
+        if unresolved_count is not None:
+            try:
+                n = int(unresolved_count)
+                if n == 0:
+                    # 所有行级意见已关闭 → 闭环（风险等级只是历史结论，意见已全部处理）
+                    return "已闭环", "已检视已闭环（检视意见已全部关闭），尚未合入"
+                return "未闭环", f"当前MR还有{n}个issue尚未闭环"
+            except (TypeError, ValueError):
+                pass
+        return "未闭环", f"检视未通过（{risk}）"
+    if risk in ("medium", "low", "none"):
+        return "已闭环", "已检视已闭环，尚未合入"
+    return "未检视", "尚未检视"
+
+
+def find_open_review_targets(mr_reviews, sender: str):
+    """八点五：按发送者账号找"未闭环"的 MR（无链接重检动线的定位依据）。
+
+    未闭环 = 检视已完成（status=done）且结论为叉（risk_level ∈ high/medium_func/fail）。
+    返回 [(dedup_key, entry)]，按 finished_ts 降序（最新在前）。
+    """
+    if not isinstance(mr_reviews, dict) or not sender:
+        return []
+    who = str(sender).strip().lower()
+    hits = []
+    for key, entry in mr_reviews.items():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("trigger_by") or "").strip().lower() != who:
+            continue
+        if entry.get("status") != "done":
+            continue
+        if str(entry.get("risk_level") or "").lower() not in ("high", "medium_func", "fail"):
+            continue
+        hits.append((key, entry))
+    hits.sort(key=lambda kv: float((kv[1] or {}).get("finished_ts") or 0), reverse=True)
+    return hits
+
+
+def build_history_summary(risks_file) -> str:
+    """读上次检视的 mr_risks.json 构建历史结论摘要（注入 recheck prompt）。
+
+    文件缺失/解析失败返回空串（recheck 退化为首检流程）。
+    每条格式：- 【级别】问题（文件:行号）。"""
+    try:
+        data = json.loads(Path(risks_file).read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    risks = data.get("risks") or []
+    if not risks:
+        return ""
+    lines = []
+    for r in risks:
+        if not isinstance(r, dict):
+            continue
+        lvl = str(r.get("risk_level") or "?").lower()
+        problem = str(r.get("problem") or "").strip().replace("\n", " ")
+        if len(problem) > 80:
+            problem = problem[:80] + "…"
+        loc = f"{r.get('file_path', '')}:{r.get('line_number', '')}"
+        lines.append(f"- 【{lvl}】{problem}（{loc}）")
+    return "\n".join(lines)
+
+
 def product_coordinator_path(repo: str, mr_id: str) -> Path:
     """mr-reviewer skill 产物路径约定（与 skill 的 temp 目录命名一致：
     仓库路径的 / 换成 _，形如 mr_{repo}_{mrId}/mr_coordinator.json）。"""
     safe = str(repo or "").replace("/", "_")
     return Path.home() / ".mr-reviewer" / "temp" / f"mr_{safe}_{mr_id}" / "mr_coordinator.json"
+
+
+# ── 二十一章：重检自动关闭已解决 issue ──────────────────────────────
+# agent 输出行：ISSUE:<discussion_id>|已解决|证据（线性正则，防 ReDoS）
+ISSUE_VERDICT_RE = re.compile(
+    r"^\s*ISSUE:([0-9a-fA-F]{8,64})\|(已解决|部分解决|未解决|不成立)\|(.+?)\s*$",
+    re.MULTILINE,
+)
+RESOLVABLE_VERDICTS = ("已解决", "不成立")
+
+# 二十章：存量消息补触发命令（"补检 <msgId>" / "补检 <工号>" / "补检"+引用）。
+# 不用"重检"作命令词——它是十八章免 @ 意图词，会在链接分支先被消费。
+REPLAY_CMD_RE = re.compile(r"补检|补跑|补跑检视")
+
+# 二十二章：作者回复中的"忽略语义"强信号（仅作 prompt 提示，不直接关闭；
+# 线性正则防 ReDoS）。疑问句（"这不是问题吗？"）由 agent 语义判定兜底。
+REPLY_IGNORE_RE = re.compile(
+    r"忽略(该|此|这个)?问题|非问题|不是问题|不需要处理|无需处理|可忽略|误报"
+)
+
+
+def parse_issue_verdicts(text: str, valid_ids) -> dict:
+    """二十一章：解析 agent 的 ISSUE 判定行。
+
+    返回 {discussion_id(lower): {"status": ..., "evidence": ...}}。
+    **只保留 valid_ids 内的 id**（防 agent 编造 id 误关他人意见）。
+    """
+    allowed = {str(x).strip().lower() for x in (valid_ids or ())}
+    out = {}
+    for m in ISSUE_VERDICT_RE.finditer(text or ""):
+        did = m.group(1).strip().lower()
+        if did not in allowed:
+            continue
+        out[did] = {"status": m.group(2), "evidence": m.group(3).strip()}
+    return out
+
+
+def format_open_issues(issues) -> str:
+    """二十一/二十二章：把未关闭意见渲染为 prompt 段。
+
+    issue_id 原样保留（供 agent 引用）；二十二章追加「已有回复」与忽略语义提示。
+    """
+    lines = []
+    for it in issues or []:
+        if not isinstance(it, dict):
+            continue
+        loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+        summary = str(it.get("summary") or "").strip().replace("\n", " ")
+        if len(summary) > 100:
+            summary = summary[:100] + "…"
+        lines.append(f"- ISSUE:{it.get('id', '')} 位置：{loc} 问题：{summary}")
+        for rep in it.get("replies") or []:
+            if not isinstance(rep, dict):
+                continue
+            who = str(rep.get("author") or "")
+            body = str(rep.get("body") or "").strip().replace("\n", " ")
+            if len(body) > 150:
+                body = body[:150] + "…"
+            hint = ("（含忽略语义，强信号）"
+                    if REPLY_IGNORE_RE.search(body) else "")
+            lines.append(f"  已有回复：{who}「{body}」{hint}")
+    return "\n".join(lines)
+
+
+def find_chat_msg(records_path, chat_key: str, msg_id: str):
+    """二十章：从 chat.jsonl 按 msgId 精确定位一条群消息。
+
+    返回 {"ts","msgId","sender","content","quoted"} 或 None。纯函数可测。
+    """
+    target_key = f"g:{chat_key}"
+    want = str(msg_id or "").strip()
+    if not want:
+        return None
+    try:
+        with open(records_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if str(rec.get("msgId") or "") != want:
+                    continue
+                if rec.get("chatKey") != target_key:
+                    continue
+                return {"ts": str(rec.get("ts") or ""),
+                        "msgId": want,
+                        "sender": str(rec.get("sender") or ""),
+                        "content": str(rec.get("content") or ""),
+                        "quoted": str(rec.get("quoted") or "")}
+    except OSError:
+        return None
+    return None
+
+
+def scan_chat_replay_candidates(records_path, chat_key: str, start_dt,
+                                self_sender: str, mr_reviews: dict):
+    """二十章：扫描最近 N 分钟内"疑似漏处理"的重检意图消息（启动补偿用）。
+
+    条件：非 bot 自身 + 含 MR 链接（正文或引用）+ 含重检意图词 +
+    该 MR 在 state 中无 done 记录（或 done 且结论为叉）。
+    返回 [{msgId, sender, ts, url, repo, mr_id, text}]（按时间升序，去重）。
+    """
+    start_str = (start_dt.strftime("%Y-%m-%d %H:%M:%S")
+                 if hasattr(start_dt, "strftime") else str(start_dt))
+    target_key = f"g:{chat_key}"
+    me = (self_sender or "").strip().lower()
+    out, seen = [], set()
+    try:
+        with open(records_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("chatKey") != target_key:
+                    continue
+                ts = str(rec.get("ts") or "")
+                if ts < start_str:
+                    continue
+                sender = str(rec.get("sender") or "")
+                if me and sender.strip().lower() == me:
+                    continue
+                mid = str(rec.get("msgId") or "")
+                if not mid or mid in seen:
+                    continue
+                content = str(rec.get("content") or "")
+                quoted = str(rec.get("quoted") or "")
+                if not has_recheck_intent(content):
+                    continue
+                link = extract_mr_link(content) or extract_mr_link(quoted)
+                if not link:
+                    continue
+                url, repo, mr_id = link
+                entry = (mr_reviews or {}).get(f"{repo}#{mr_id}") or {}
+                if entry.get("status") == "done":
+                    if str(entry.get("risk_level") or "").lower() not in (
+                            "high", "medium_func", "fail"):
+                        continue  # 已闭环（勾）的不补
+                seen.add(mid)
+                out.append({"msgId": mid, "sender": sender, "ts": ts,
+                            "url": url, "repo": repo, "mr_id": mr_id,
+                            "text": content})
+    except OSError:
+        return []
+    return sorted(out, key=lambda x: x["ts"])
+
+
+def extract_code_line_from_diff(diff_text: str, new_line) -> str:
+    """从 unified diff hunk 提取 new_line 对应的代码行文本（去 +/-/空格前缀）。
+
+    用于「同文件 + 同代码行内容 → 视为同一问题」（行号漂移也能匹配）。
+    解析失败返回空串。
+    """
+    target = str(new_line or "").strip()
+    if not target or not diff_text:
+        return ""
+    cur = None
+    for line in str(diff_text).splitlines():
+        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+        if m:
+            cur = int(m.group(1))
+            continue
+        if cur is None:
+            continue
+        if line.startswith("-") or line.startswith("\\"):
+            continue
+        text = line[1:] if line[:1] in ("+", " ") else line
+        if str(cur) == target:
+            return text.strip()
+        cur += 1
+    return ""
+
+
+def filter_risks_by_positions(risks, closed_positions) -> tuple:
+    """二十六章：复检时过滤「已关闭位置」的重复风险。
+
+    closed_positions: {(file_path, line)} —— 已 resolved 的 bot 意见位置。
+    返回 (kept_risks, dropped_count)。位置比较用字符串归一（行号可能 int/str）。
+    """
+    pos = {(str(p).strip(), str(l).strip())
+           for p, l in (closed_positions or ())}
+    kept, dropped = [], 0
+    for r in (risks or []):
+        if not isinstance(r, dict):
+            continue
+        key = (str(r.get("file_path") or "").strip(),
+               str(r.get("line_number") or "").strip())
+        if key in pos:
+            dropped += 1
+            continue
+        kept.append(r)
+    return kept, dropped
+
+
+def filter_risks_by_closed(risks, closed_items, code_reader=None,
+                           line_tolerance: int = 10) -> tuple:
+    """二十六章：按「位置 / 代码行内容 / 行号邻近」过滤已关闭的问题。
+
+    closed_items: [{"file_path", "line", "code"}]
+    code_reader: callable(file_path, line) -> 当前代码行文本
+    规则（同文件）：
+      ① 同行号 → 同一问题
+      ② 同代码行内容（非空）→ 同一问题（行号漂移但代码未变）
+      ③ 行号差 ≤ line_tolerance → 视为行号漂移（前面加注释等）
+    返回 (kept, dropped_count)。
+    """
+    closed = [c for c in (closed_items or []) if isinstance(c, dict)]
+    kept, dropped = [], 0
+    for r in (risks or []):
+        if not isinstance(r, dict):
+            continue
+        fp = str(r.get("file_path") or "").strip()
+        ln = str(r.get("line_number") or "").strip()
+        ln_first = re.search(r"\d+", ln)
+        ln_first = ln_first.group(0) if ln_first else ""
+        dup = False
+        code = ""
+        if code_reader and fp and ln_first:
+            try:
+                code = str(code_reader(fp, ln_first) or "").strip()
+            except Exception:
+                code = ""
+        for c in closed:
+            if str(c.get("file_path") or "").strip() != fp:
+                continue
+            c_line = str(c.get("line") or "").strip()
+            if ln_first and c_line == ln_first:
+                dup = True
+                break
+            ccode = str(c.get("code") or "").strip()
+            if code and ccode and code == ccode:
+                dup = True
+                break
+            # 行号邻近：前面加了注释/空行导致漂移
+            try:
+                if (ln_first and c_line
+                        and abs(int(ln_first) - int(c_line)) <= int(line_tolerance)):
+                    dup = True
+                    break
+            except (TypeError, ValueError):
+                pass
+        if dup:
+            dropped += 1
+            continue
+        kept.append(r)
+    return kept, dropped
+
+
+def append_mr_knowledge(knowledge_path, entry: str, max_items: int = 50) -> bool:
+    """二十二章：把作者回复的忽略理由自动追加到 WeITSM-MR 知识库。
+
+    去重（相同条目跳过）+ 条目上限（超出淘汰最旧的非表头行）。
+    返回是否写入。失败返回 False（不影响主流程）。
+    """
+    text = str(entry or "").strip()
+    if not text:
+        return False
+    try:
+        p = Path(knowledge_path)
+        if p.exists():
+            content = p.read_text(encoding="utf-8")
+        else:
+            content = "# WeITSM-MR 知识库\n"
+        if text in content:
+            return False  # 去重
+        lines = content.rstrip("\n").splitlines()
+        # 保留标题/说明行（不以 "- [" 开头），条目行可淘汰
+        items = [i for i, ln in enumerate(lines) if ln.startswith("- [")]
+        if len(items) >= max_items:
+            del lines[items[0]]
+        lines.append(text)
+        p.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def read_product_risk(path) -> str:
@@ -167,6 +704,10 @@ class MRReviewTask:
     emoji_sent: str = ""
     started_at: str = ""
     finished_at: str = ""
+    # 十八章：重新检视（recheck）
+    is_recheck: bool = False
+    recheck_seq: int = 0             # 本轮重检序号（首检 0，重检 1/2/…）
+    history_summary: str = ""        # 上次检视结论摘要（注入 recheck prompt）
 
     @property
     def dedup_key(self) -> str:
@@ -175,6 +716,7 @@ class MRReviewTask:
     def to_state(self) -> dict:
         return {
             "mr_url": self.mr_url,
+            "group_id": self.group_id,
             "status": self.status,
             "risk_level": self.risk_level,
             "emoji_sent": self.emoji_sent,
@@ -182,4 +724,6 @@ class MRReviewTask:
             "trigger_by": self.trigger_by,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "is_recheck": self.is_recheck,
+            "recheck_seq": self.recheck_seq,
         }

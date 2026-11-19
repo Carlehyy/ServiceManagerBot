@@ -173,6 +173,63 @@
       "description": "检视工具调用预算（软提醒写入 prompt；quick 固定 3）",
       "x-layer": "L1", "x-hot-reload": true
     },
+    "mr_progress_allowed": {
+      "type": "array", "items": {"type": "string"},
+      "default": ["l30026134", "z00804913"],
+      "description": "MR 检视进度汇总查询权限白名单（全局默认；按群配置优先）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "tuple"
+    },
+    "mr_progress_allowed_by_group": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}},
+      "default": {},
+      "description": "按群配置的进度查询权限（群号→账号列表）；未配置的群回退 mr_progress_allowed",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "dict"
+    },
+    "mr_auto_resolve_issues": {
+      "type": "boolean",
+      "default": true,
+      "description": "重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_recheck_note_overwrite": {
+      "type": "boolean",
+      "default": true,
+      "description": "重检时删除旧复检 Note（保留首检 Note），只保留最新一次复检结果",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_replay_on_startup": {
+      "type": "boolean",
+      "default": false,
+      "description": "启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求并自动补检（默认关闭）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_replay_scan_minutes": {
+      "type": "integer", "minimum": 1, "maximum": 720, "default": 30,
+      "description": "启动补偿扫描的时间窗口（分钟）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_replay_max_per_scan": {
+      "type": "integer", "minimum": 1, "maximum": 10, "default": 3,
+      "description": "单次启动补偿最多补检的条数（防批量打满并发）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_queue_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "同 repo 忙 / 并发满时改为排队等待（false=直接拒绝，旧行为）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_queue_max": {
+      "type": "integer", "minimum": 1, "maximum": 50, "default": 10,
+      "description": "检视排队上限（满则拒绝）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_queue_ttl_sec": {
+      "type": "integer", "minimum": 60, "maximum": 7200, "default": 1800,
+      "description": "排队超时（秒）——超时丢弃并群内提示重贴",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
     "account_patterns": {
       "type": "object",
       "default": {"person": "^[a-zA-Z](?:wx\\d+|\\d{8})$", "group": "^\\d{10,}$"},

@@ -42,6 +42,7 @@ class Task:
     timeout_sec: int = 300
     retries: int = 0
     notify_on: str = "always"       # always / failure / never
+    raw_notify: bool = False        # True=结果原样发送（不加任务状态头）；空结果不发
     # ── 用户创建的定时任务（action="agent"）专用 ──
     instruction: str = ""           # 用户原话，交给 codeagent 执行
     chat_key: str = ""              # 复用哪个 codeagent 会话（独立任务为空=新会话）
@@ -116,6 +117,7 @@ def _load_one(path: Path) -> tuple[dict, list[Task]]:
             timeout_sec=int(item.get("timeout_sec", 300)),
             retries=int(item.get("retries", 0)),
             notify_on=item.get("notify_on", "always"),
+            raw_notify=bool(item.get("raw_notify", False)),
             instruction=item.get("instruction", "") or "",
             chat_key=item.get("chat_key", "") or "",
             created_by=item.get("created_by", "") or "",
@@ -390,6 +392,17 @@ class TaskRunner:
             return
         receiver = task.receiver or {}
         if not receiver.get("id"):
+            return
+
+        # raw_notify：业务模板任务（如个人 MR 摘要）结果原样发送，空结果不发
+        if task.raw_notify and status == "ok":
+            text = (result or "").strip()
+            if not text:
+                return
+            try:
+                await self._sender(task).send_text(text, receiver)
+            except Exception as e:
+                print(f"[{now()}] [调度] {task.id} 报告发送失败: {e}")
             return
 
         # 发群只发正文（任务产出本身就是给人看的文案），

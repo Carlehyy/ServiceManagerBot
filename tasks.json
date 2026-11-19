@@ -15,6 +15,78 @@
       "timeout_sec": 1800,
       "retries": 1,
       "notify_on": "failure"
+    },
+    {
+      "id": "mr_digest_z00804913_1030",
+      "enabled": true,
+      "cron": "30 10 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "z00804913" },
+      "params": { "groups": ["812115498060886761"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "赵博涵 MR 待合入提醒 10:30"
+    },
+    {
+      "id": "mr_digest_z00804913_1500",
+      "enabled": true,
+      "cron": "0 15 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "z00804913" },
+      "params": { "groups": ["812115498060886761"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "赵博涵 MR 待合入提醒 15:00"
+    },
+    {
+      "id": "mr_digest_z00804913_1730",
+      "enabled": true,
+      "cron": "30 17 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "z00804913" },
+      "params": { "groups": ["812115498060886761"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "赵博涵 MR 待合入提醒 17:30"
+    },
+    {
+      "id": "mr_digest_q00807353_1030",
+      "enabled": true,
+      "cron": "30 10 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "q00807353" },
+      "params": { "groups": ["1009370256319407149", "995260277618623347"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "邱昌华 MR 待合入提醒 10:30"
+    },
+    {
+      "id": "mr_digest_q00807353_1500",
+      "enabled": true,
+      "cron": "0 15 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "q00807353" },
+      "params": { "groups": ["1009370256319407149", "995260277618623347"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "邱昌华 MR 待合入提醒 15:00"
+    },
+    {
+      "id": "mr_digest_q00807353_1730",
+      "enabled": true,
+      "cron": "30 17 * * *",
+      "action": "mr_owner_digest",
+      "send_via": "bot",
+      "receiver": { "type": "private", "id": "q00807353" },
+      "params": { "groups": ["1009370256319407149", "995260277618623347"], "label": "截至目前" },
+      "raw_notify": true,
+      "timeout_sec": 300,
+      "label": "邱昌华 MR 待合入提醒 17:30"
     }
   ],
   "_comment_duty_reminder": "值班提醒不走调度器：Windows 计划任务 EA_DutyReminder，个人身份 welink-cli，每天 09:00，独立于 bot 进程（bot 挂了也能发）",

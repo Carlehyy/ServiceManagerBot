@@ -6,5 +6,20 @@
   "mr_review_done": "🤖【{{bot}}】MR 检视完成：{{mr_url}}\n风险等级：{{risk_level}}（详情见 MR 评论区）",
   "mr_review_fail": "🤖【{{bot}}】MR 检视未能完成：{{mr_url}}\n原因：{{error}}",
   "mr_review_queue": "🤖【{{bot}}】已有 MR 检视进行中（当前 {{running}} 个），本条暂不受理，请稍后重贴链接。",
-  "mr_review_repo_busy": "🤖【{{bot}}】该仓库已有 MR 检视进行中，本条暂不受理，请稍后重贴链接。"
+  "mr_review_repo_busy": "🤖【{{bot}}】该仓库已有 MR 检视进行中，本条暂不受理，请稍后重贴链接。",
+  "mr_progress_header": "📊 {{label}}该群共 {{total}} 个 MR：未检视 {{unreviewed}} 个 / 未闭环 {{open}} 个 / 已闭环 {{closed}} 个 / 已合入 {{merged}} 个 / 已关闭 {{closed_mr}} 个 / 无法访问 {{forbidden}} 个",
+  "mr_progress_item": "{{url}}  --【{{bot}}进度检视】：{{reason}}",
+  "mr_progress_empty": "📊 {{label}}该群暂无 MR 记录",
+  "mr_progress_denied": "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}），如需了解请联系管理员。",
+  "mr_review_no_permission": "🔒 无权限访问该 MR（403）：{{mr_url}}\n请联系管理员为 bot 开通该仓库读权限后再试。",
+  "mr_replay_ack": "🤖【{{bot}}】已受理补检：{{mr_url}}（{{mode}}），结果稍后推送。",
+  "mr_replay_scan_ack": "🤖【{{bot}}】检测到未处理的检视请求，已自动补检：{{mr_url}}",
+  "mr_queue_ack": "⏳ 已排队（第 {{pos}} 位，前面还有 {{ahead}} 个），完成后自动检视：{{mr_url}}",
+  "mr_queue_dup": "⏳ 该 MR 已在队列中（第 {{pos}} 位），无需重复提交。",
+  "mr_queue_full": "⚠️ 检视队列已满（{{max}} 个），请稍后重试：{{mr_url}}",
+  "mr_queue_expired": "⌛ 排队超时（{{minutes}} 分钟未执行），请重贴链接：{{mr_url}}",
+  "mr_queue_status_header": "📊 当前检视队列：检视中 {{running}} 个 / 排队中 {{queued}} 个",
+  "mr_queue_status_running": "🔄 {{url}} —— 检视中（已 {{elapsed}} 分钟，触发人 {{sender}}）",
+  "mr_queue_status_queued": "⏳ {{url}} —— 排队第 {{pos}} 位（已等待 {{waited}} 分钟，触发人 {{sender}}）",
+  "mr_queue_status_empty": "📊 当前没有检视中或排队中的 MR。"
 }

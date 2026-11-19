@@ -88,7 +88,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `agent_backend` | `print` | `sdk`=常驻 serve（推荐）/ `print`=每次 -p |
-| `agent_global_slots` | `3` | SDK 并发槽（-p 强制串行=1，不开放配置，防 EBADF） |
+| `agent_global_slots` | `8` | SDK 并发槽（检视与答疑共享；当前检视 5 + 答疑 3；-p 后端强制串行=1，防 EBADF）。提高需观察答疑延迟/API 429/serve 稳定性 |
 | `agent_fallback_to_print` | `true` | SDK 不可用自动回落 |
 | `agent_permission_mode` | `default` | SDK 权限模式 |
 
@@ -123,15 +123,35 @@
 | `group_behaviors` | `{}` | 群→行为模式映射：`{"群ID": "mr_review"}`；未配置群= `default`（现状行为）。`default`=@bot→收到表情→答疑；`mr_review`=在 default 之上**免 @** 识别 MR 链接自动检视 |
 | `mr_review_depth` | `full` | 检视深度：`full`=完整 mr-reviewer 流程（clone+AI 分析+MR 评论+通知作者，~5min）；`quick`=轻量快速分级（不写 MR 评论/通知，~30s） |
 | `mr_review_timeout_sec` | `1800` | 单次检视超时（300~7200） |
-| `mr_review_max_concurrent` | `1` | 检视并发上限（1~3；共享本机 ~/.mr-reviewer 工作目录，默认串行）；满时回排队提示 |
+| `mr_review_max_concurrent` | `5` | 检视并发上限（1~5）；满时入队等待（见 `mr_queue_*`） |
 | `mr_review_dedup_window_sec` | `86400` | 同一 MR 完成后免检窗口（0~604800；0=不去重） |
 | `mr_review_trigger_accounts` | `[]` | 触发白名单（工号）；空=群内全员可触发 |
 | `mr_review_emoji_map` | `{"high":"叉","medium":"勾","low":"勾","none":"勾","fail":"叉"}` | 结论→WeLink 表情名（实测勾/叉有效；符号本体 `[√]` 渲染异常已废弃） |
 | `mr_review_summary_reply` | `true` | 检视完成后是否发概要文本 |
 | `mr_review_context_max_lines` | `500` | 预置上下文中单文件全文上限（超出截断；速度优化 P1） |
 | `mr_review_tool_budget` | `40` | 检视工具调用预算（软提醒写入 prompt；quick 固定 3） |
+| `mr_progress_allowed` | `["l30026134"]` | 进度查询权限全局默认（未在 by_group 配置的群回退此值） |
+| `mr_progress_allowed_by_group` | `{}` | 按群配置的进度查询权限（`群号 → [账号]`，优先于全局）；非白名单用户问进度类问题回拒绝提示，不落答疑 |
+| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；作者/检视者/管理员在意见下的「忽略/非问题」回复会作为判定依据，实质理由自动写入 WeITSM-MR 知识库 |
+| `mr_recheck_note_overwrite` | `true` | 重检时删除旧复检 Note（保留首检 Note），只保留最新一次复检结果；删除失败时退化为并存 |
+| `mr_replay_on_startup` | `false` | 启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求自动补检（默认关闭，防误触发） |
+| `mr_replay_scan_minutes` | `30` | 启动补偿扫描时间窗口（分钟） |
+| `mr_replay_max_per_scan` | `3` | 单次启动补偿最多补检条数 |
+| `mr_queue_enabled` | `true` | 同 repo 忙 / 并发满时改为**排队等待**（false=直接拒绝，旧行为） |
+| `mr_queue_max` | `10` | 检视排队上限（满则拒绝） |
+| `mr_queue_ttl_sec` | `1800` | 排队超时（超时丢弃并群内提示重贴） |
 
-**同 repo 互斥**：同一仓库同时只跑 1 个检视（clone 工作目录共享）；不同仓库可并行至 `mr_review_max_concurrent`（当前 3）。
+**MR 负责人待合入提醒（二十五章）**：`tasks.json` 内置 6 个任务（`mr_digest_*`），每天 10:30 / 15:00 / 17:30 私发：
+- 赵博涵 z00804913 ← 812115498060886761 群
+- 邱昌华 q00807353 ← 1009370256319407149、995260277618623347 群
+
+口径：**持续提醒**——state 中分管群内所有「已闭环、未合入/未关闭」的 MR（近 30 天、最多 50 个），每次提醒都列，直到合入/关闭；无数据不发送。调整收件人/群改任务 `params.groups` 与 `receiver.id`；停用改 `enabled:false`。
+
+**队列状态查询（二十三章）**：MR 群内管理员 @bot 问「待检队列 / 检视队列 / 有哪些在排队 / 哪些在检视中」→ 列出检视中（已耗时、触发人）与排队中（位置、已等待、触发人）全部 MR 清单。
+
+**补检命令（二十章）**：MR 群内管理员（按群白名单）可发 `补检 <msgId>` / `补检 <工号>` / `补检`（引用一条消息）——从 chat.jsonl/state 定位历史消息并触发首检或重检，不要求用户重发。
+
+**同 repo 互斥**：同一仓库同时只跑 1 个检视（clone 工作目录共享）；不同仓库可并行至 `mr_review_max_concurrent`（当前 5）。
 
 **mr_review 模式行为**：群内出现 codehub MR 链接（免 @）→ 回「收到」表情 → 后台检视（异步不阻塞消息泵）→ 完成后按结论回表情（high→叉；medium/low/none→勾；失败→叉+说明文本）+ 概要消息。同 MR 24h 内不重复检视；@bot 提问照常答疑。
 
@@ -141,6 +161,7 @@
 |---|---|
 | `prompts/qa.md` 等 12 个主文件 | 各 handler 的 prompt（`{{var}}` / `{{#if}}` / `{{#each}}` 语法） |
 | `prompts/_shared/` 6 个片段 | 红线 ×3、解析器 base-rules ×2、监听触发上下文；主文件经 `{{> 名字}}` 引用 |
+| `prompts/_shared/mr-knowledge.md` | **WeITSM-MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
 | `templates/reply-formats.json` | 回复格式（按 intent 选择） |
 | `templates/command-rules.json` | 命令正则 → 意图 |
 | `templates/skill-names.json` | 意图 → skill 名 |
