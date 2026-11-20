@@ -1353,6 +1353,19 @@ def ask_agent(prompt: str, chat_key: str = "", timeout: int = ANSWER_TIMEOUT,
     return res.text if res.ok else ""
 
 
+def _mr_faq_path_for(chat_key: str) -> str:
+    """三十一章：MR 检视群专属 FAQ 路径；非 MR 群/私聊返回空串。"""
+    try:
+        ck = str(chat_key or "")
+        if not ck.startswith("g:"):
+            return ""
+        if _group_behavior(ck[2:]) == "mr_review":
+            return str(BASE_DIR / "FAQ_MR_REVIEW.md")
+    except Exception:
+        pass
+    return ""
+
+
 def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "", sender: str = "", bot=None) -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。
 
@@ -1375,6 +1388,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "image_hint": image_hint,
         "context": context,
         "faq_path": str(FAQ_PATH),
+        "mr_faq_path": _mr_faq_path_for(chat_key),
         "source_repo": SOURCE_REPO,
         "modules_desc": WEITSM_MODULES_DESC,
         "info_redline": info_redline(chat_key),

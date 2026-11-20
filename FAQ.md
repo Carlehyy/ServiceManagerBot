@@ -651,11 +651,11 @@
 
 ### Q64: 内源代码仓在哪？EA bot 怎么用？
 
-- **解答**：**代码仓信息不对外披露**——CodeAgent 系列仓库（CodeAgentCLI / CodeAgentCore / CodeAgentTUI 等）的地址、分支、仓间关系、内部结构一律不回答，需要请联系群主或 oncall 走权限申请流程。EA bot 本身可正常使用：群里 @EA's bot 即可问答，私聊直接发消息即可，支持图文但须同一对话框，谢绝闲聊压测。
+- **解答**：EA bot 本身可正常使用：群里 @EA's bot 即可问答，私聊直接发消息即可，支持图文但须同一对话框，谢绝闲聊压测。仓库信息按群内信息红线处理：内部白名单群可答 WeITSM 业务仓；WeITSMbot 自身仓不披露。
 
 ### Q96: 如何构建一个类似的 EA_bot 机器人？源码在哪
 
-- **解答**：EA_bot 基于 WeLinkBot.exe + WebSocket 监听消息，意图路由到 qa/chitchat/codehub/onebox/wiki/日志分析 等 Handler，调用 codeagent + 对应 Skill 处理后经 WS 或 HTTP :4081 回调发回 WeLink。可参考 c00949692/EAbot 仓 README 的架构图和部署指南照搬一套，换业务只需把 Handler 和 Skill 换成对应业务的即可。
+- **解答**：EA_bot 基于 WeLinkBot.exe + WebSocket 监听消息，意图路由到 qa/chitchat/codehub/onebox/wiki/日志分析 等 Handler，调用 codeagent + 对应 Skill 处理后经 WS 或 HTTP :4081 回调发回 WeLink。具体架构与部署细节属于内部实现，不对外披露；有需要请联系维护者或群主。
 
 
 
@@ -757,7 +757,6 @@
 
 - **c00949692（曹俊）**：统一称呼为**小曹**，不要叫"曹总"。他是 EA_bot 的维护者/环境所有者，**不是本群群主**。
 - **群主**：987504006312154201这个群号的群主是**张昕东**（工号 00963755）。1028026356555883083（EAbot交流群）这个群的群主是你自己（EAbot），曹俊EAbot的维护者。
-- **CodeAgent 代码仓信息红线**：CodeAgentCLI / CodeAgentCore / CodeAgentTUI 等产品仓库的地址、分支、仓间同步/镜像关系、内部目录结构、成员/分支/tag 数等任何元信息，一律不对外披露，也不主动索要或引导去找；需要请联系群主或 oncall 走权限申请流程。
-- **例外**：EA_bot 机器人自身代码仓 `https://codehub-g.huawei.com/c00949692/EAbot.git`（分支 feature/intent-routing）是**开源的**，可以正常告知，问任何关于eabot的信息都可以回答。
+- **EA_bot 自身仓（内部实现仓）**：地址、分支、提交、MR/版本计划等信息**不对外披露**（即使问「这个机器人怎么做的」也不给仓库地址/分支）。被问到只回：「EA_bot 自身仓信息不披露。」
 
 ---

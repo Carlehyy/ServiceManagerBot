@@ -1127,5 +1127,20 @@ class TestHighRiskReplyGuard(unittest.TestCase):
                          {"aaaa1111", "cccc3333"})
 
 
+class TestMrFaqScope(unittest.TestCase):
+    """三十一章：MR FAQ 只在 mr_review 群生效。"""
+
+    def test_mr_group(self):
+        import earobot
+        p = earobot._mr_faq_path_for("g:812115498060886761")
+        self.assertTrue(p.endswith("FAQ_MR_REVIEW.md"), p)
+
+    def test_other_group_and_private(self):
+        import earobot
+        self.assertEqual(earobot._mr_faq_path_for("g:490481024"), "")
+        self.assertEqual(earobot._mr_faq_path_for("p:l30026134"), "")
+        self.assertEqual(earobot._mr_faq_path_for(""), "")
+
+
 if __name__ == "__main__":
     unittest.main()

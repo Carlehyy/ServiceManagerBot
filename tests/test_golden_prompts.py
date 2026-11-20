@@ -39,6 +39,8 @@ class TestRedlineGolden(unittest.TestCase):
         original = (
             "\n【信息红线】当前在 WeITSM 内部白名单群，WeITSM 各业务代码仓的内部信息"
             "（MR/CR、分支、tag、目录结构、门禁、发布计划等）可以正常回答。\n"
+            "**不包括 WeITSMbot 自身仓（内部实现仓，c00949692/EAbot）**："
+            "该仓地址、分支、提交、MR/版本计划等信息不披露。\n"
         )
         self.assertEqual(
             earobot.info_redline("g:716089821474505176"), original)
@@ -67,12 +69,20 @@ class TestQaGolden(unittest.TestCase):
         else:
             scope_line = "群里有这么一个问题"
             length_line = "最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
+        mr_faq_path = earobot._mr_faq_path_for(chat_key)
+        mr_faq_block = (
+            f"本群是 MR 检视专用群，另有一份 MR 检视 FAQ（优先查阅）：{mr_faq_path}\n"
+            "涉及 MR 检视/复检/合入/检视意见/进度/队列的问题，先查这份 MR FAQ；"
+            "未命中再查通用 FAQ。\n"
+            if mr_faq_path else ""
+        )
         return (
             f"请使用 group-answer skill 答疑。\n"
             f"{scope_line}：{q}\n\n"
             f"{image_hint}"
             f"以下是最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
             f"FAQ 知识库文件路径：{earobot.FAQ_PATH}\n"
+            f"{mr_faq_block}"
             f"⚠️ FAQ.md 是只读知识库，**禁止用 Write/Edit/Bash 写入或修改它**；新答案的入库由 bot 程序自己写 FAQ_pending.md，你不用管。\n"
             f"{earobot.PROMPTS.shared('business-files-redline')}"
             f"先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码工作区根目录在 {earobot.SOURCE_REPO}，"
@@ -100,6 +110,7 @@ class TestQaGolden(unittest.TestCase):
             "question": q, "scope_line": scope_line, "length_line": length_line,
             "image_hint": image_hint, "context": context,
             "faq_path": str(earobot.FAQ_PATH), "source_repo": earobot.SOURCE_REPO,
+            "mr_faq_path": earobot._mr_faq_path_for(chat_key),
             "modules_desc": earobot.WEITSM_MODULES_DESC,
             "info_redline": earobot.info_redline(chat_key),
             "send_msg_path": str(BASE_DIR / "send_msg.py"),
@@ -122,6 +133,12 @@ class TestQaGolden(unittest.TestCase):
     def test_internal_group(self):
         q, ctx, ck = "MR 列表", "李四: 看下", "g:716089821474505176"
         self.assertEqual(self._rendered(q, ctx, "", ck), self._original(q, ctx, "", ck))
+
+    def test_mr_group_has_mr_faq(self):
+        q, ctx, ck = "复检怎么触发", "张三: 问下", "g:812115498060886761"
+        rendered = self._rendered(q, ctx, "", ck)
+        self.assertEqual(rendered, self._original(q, ctx, "", ck))
+        self.assertIn("FAQ_MR_REVIEW.md", rendered)
 
 
 class TestChitchatGolden(unittest.TestCase):

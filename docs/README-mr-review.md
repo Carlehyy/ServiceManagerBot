@@ -406,3 +406,17 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 - bot 侧不锁定版本，但依赖：产物文件名、脚本路径、`--repo/--mrId` 等 CLI 参数、`send_discussion_level` 配置
 - **升级后必须核对**：上述 11 项适配 + 脚本参数是否变更（参数变更会导致产出步骤失败，日志见 `[MR检视] Note 失败/Discussion 失败`）
 - 桌面包：`Desktop\mr-reviewer-skill-改造同步包\`（含改造后文件与说明，供与 skill 作者同步）
+
+---
+
+## 十四、群内答疑 FAQ（MR 专用群）
+
+| 项 | 内容 |
+|---|---|
+| 文件 | `FAQ_MR_REVIEW.md`（仓库根目录） |
+| 生效范围 | `group_behaviors = mr_review` 的群（当前 3 个：812…、100937…、995260…）；其他群/私聊只用通用 `FAQ.md` |
+| 触发 | 群成员 @bot 提问（检视/复检/合入/检视意见处理/进度/队列/命令） |
+| 优先级 | MR 群：先查 `FAQ_MR_REVIEW.md`，未命中再查 `FAQ.md`；其他场景只用 `FAQ.md` |
+| 只读 | bot 不改 FAQ 文件；新答案仍走 `FAQ_pending.md` → 每日审核合并流程 |
+
+实现：`_mr_faq_path_for(chat_key)` 按群行为返回 MR FAQ 路径；`prompts/qa.md` 在 `mr_faq_path` 非空时注入「优先查阅」段。
