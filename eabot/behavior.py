@@ -34,6 +34,7 @@ __all__ = [
     "progress_intent_prefilter", "progress_time_from_token",
     "progress_sections_for_query", "is_stats_query", "wants_list", "is_list_followup",
     "ISSUE_VERDICT_RE", "parse_issue_verdicts", "format_open_issues",
+    "ISSUE_RISK_RE", "PROTECTED_RISK_LEVELS", "parse_issue_risk_level",
     "REPLY_VERDICT_RE", "REPLY_CLOSABLE", "parse_reply_verdicts",
     "format_reply_judge_input", "has_author_reply",
     "REPLY_IGNORE_RE", "append_mr_knowledge", "filter_risks_by_positions",
@@ -508,6 +509,39 @@ def parse_issue_verdicts(text: str, valid_ids) -> dict:
     return out
 
 
+# 三十章：Discussion 正文首行的风险等级（skill 侧固定格式：⚠️ 🔴 high risk）
+ISSUE_RISK_RE = re.compile(
+    r"(🔴|🟡|🔵)\s*(high|medium|low)\s*risk", re.IGNORECASE)
+# 不允许「作者回复 NON_ISSUE」自动关闭的级别（含未知，保守处理）
+PROTECTED_RISK_LEVELS = ("high", "medium_func", "fail", "unknown")
+
+
+def parse_issue_risk_level(body: str, file_path: str = "", line="",
+                           risks_by_pos=None) -> str:
+    """三十章：解析单条意见的风险级别。
+
+    正文首行（high/medium/low）+ mr_risks.json 位置映射（可识别 medium_func）。
+    映射到 high/medium_func/fail 时优先（更严格）；否则用正文级别；都没有 → unknown。
+    """
+    m = ISSUE_RISK_RE.search(body or "")
+    level = m.group(2).lower() if m else ""
+    key = None
+    try:
+        num = re.search(r"\d+", str(line or ""))
+        if num:
+            key = (str(file_path or ""), int(num.group(0)))
+    except Exception:
+        key = None
+    mapped = (risks_by_pos or {}).get(key) if key else None
+    if mapped:
+        ml = str(mapped).strip().lower()
+        if ml in ("high", "medium_func", "fail"):
+            return ml
+        if not level:
+            level = ml
+    return level or "unknown"
+
+
 def format_open_issues(issues) -> str:
     """二十一/二十二章：把未关闭意见渲染为 prompt 段。
 
@@ -521,7 +555,10 @@ def format_open_issues(issues) -> str:
         summary = str(it.get("summary") or "").strip().replace("\n", " ")
         if len(summary) > 100:
             summary = summary[:100] + "…"
-        lines.append(f"- ISSUE:{it.get('id', '')} 位置：{loc} 问题：{summary}")
+        level = str(it.get("risk_level") or "").strip().lower()
+        tag = f"[{level}] " if level else ""
+        lines.append(f"- ISSUE:{it.get('id', '')} {tag}位置：{loc} 问题：{summary}")
+        protected = level in PROTECTED_RISK_LEVELS
         for rep in it.get("replies") or []:
             if not isinstance(rep, dict):
                 continue
@@ -531,6 +568,8 @@ def format_open_issues(issues) -> str:
                 body = body[:150] + "…"
             hint = ("（含忽略语义，强信号）"
                     if REPLY_IGNORE_RE.search(body) else "")
+            if protected and hint:
+                hint += "（高风险：需代码证据，不能仅凭回复关闭）"
             lines.append(f"  已有回复：{who}「{body}」{hint}")
     return "\n".join(lines)
 

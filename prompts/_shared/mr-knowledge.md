@@ -16,3 +16,5 @@
 - [MR IT_Environment_Control/Change_Control/change-xac#75 2026-11-20] 非问题
 - [MR IT_Environment_Control/engage-grc/grc-xac#184 2026-11-20] 这个是生成的唯一性id字段，实际无业务限制
 - [MR IT_Environment_Control/engage-grc/engage-grc-common#61 2026-11-20] 已验证过可以通过鉴权，不传的情况下是403.有对应请求头是200
+- [MR IT_Environment_Control/engage-grc/grc-xac#184 2026-11-20] 我需要上传到代码仓然后随流水线出包测试
+- [MR IT_Environment_Control/engage-grc/grc-xac#184 2026-11-20] 非问题

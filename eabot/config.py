@@ -112,6 +112,7 @@ _L1_POLICY: list[tuple[str, type]] = [
     ("mr_reply_judge_max_replies", int),
     ("mr_reply_judge_max_chars", int),
     ("mr_reply_judge_audit", bool),
+    ("mr_reply_judge_auto_close_levels", tuple),
     ("mr_note_detail_mode", str),
     ("mr_note_max_items", int),
     ("mr_recheck_note_overwrite", bool),

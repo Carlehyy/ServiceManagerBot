@@ -3131,11 +3131,29 @@ class WSBot:
     def _fetch_open_issues(repo: str, mr_id: str) -> list:
         """二十一章：拉取该 MR 未关闭的行级 issue（仅 bot 自己创建的）。
 
-        返回 [{id, file_path, line, summary}]；失败返回 []（降级：不自动关闭）。
+        返回 [{id, file_path, line, summary, risk_level, replies}]；
+        失败返回 []（降级：不自动关闭）。
         """
         try:
             items = WSBot._fetch_discussions(repo, mr_id)
             me = str(SELF_SENDER or "").strip().lower()
+            # 三十章：位置 → 风险级别（用于识别 medium_func；正文里被归一成 medium）
+            risks_by_pos = {}
+            try:
+                _rf = (_behavior.product_coordinator_path(repo, mr_id).parent
+                       / "mr_risks.json")
+                if _rf.exists():
+                    for _r in json.loads(_rf.read_text(encoding="utf-8")):
+                        if not isinstance(_r, dict):
+                            continue
+                        _ln = re.search(r"\d+", str(_r.get("line_number") or ""))
+                        if not _ln:
+                            continue
+                        risks_by_pos[(str(_r.get("file_path") or ""),
+                                      int(_ln.group(0)))] = str(
+                            _r.get("risk_level") or "")
+            except Exception:
+                risks_by_pos = {}
             out = []
             for r in items:
                 if not isinstance(r, dict):
@@ -3178,6 +3196,8 @@ class WSBot:
                     "file_path": file_path,
                     "line": line,
                     "summary": body[:120],
+                    "risk_level": _behavior.parse_issue_risk_level(
+                        body, file_path, line, risks_by_pos),
                     "replies": replies,
                 })
             print(f"[{now()}] [自动关闭] 拉取未关闭意见 mr={mr_id} 共={len(out)} 条（bot 提的）")
@@ -3274,8 +3294,17 @@ class WSBot:
 
     def _apply_reply_verdicts(self, repo: str, mr_id: str, verdicts: dict,
                               open_issues: list, mr_author: str) -> dict:
-        """二十七章：按 LLM 判定关闭 NON_ISSUE（仅限 MR 作者回复）。"""
-        result = {"resolved": [], "skipped": 0, "failed": 0}
+        """二十七/三十章：按 LLM 判定关闭 NON_ISSUE（仅限 MR 作者回复）。
+
+        三十章：只有 auto_close_levels 内的级别允许关闭；high/medium_func/fail/
+        unknown 保留（需代码证据或 committer/管理员手动 resolve）。
+        """
+        _raw_levels = _live("mr_reply_judge_auto_close_levels",
+                            ["medium", "low", "none"])
+        if isinstance(_raw_levels, str):
+            _raw_levels = [_raw_levels]
+        auto_levels = {str(x).strip().lower() for x in (_raw_levels or [])}
+        result = {"resolved": [], "skipped": 0, "failed": 0, "protected": []}
         by_id = {str(it.get("id") or "").lower(): it for it in open_issues}
         for did, v in (verdicts or {}).items():
             if v.get("verdict") not in _behavior.REPLY_CLOSABLE:
@@ -3286,6 +3315,17 @@ class WSBot:
                 print(f"[{now()}] [回复判定] 跳过 discussion={did[:8]} "
                       f"（无 MR 作者回复）")
                 self._audit_reply_judge(repo, mr_id, did, v, "skipped_no_author")
+                continue
+            # 三十章：高风险级别不允许仅凭作者回复关闭
+            level = str(it.get("risk_level") or "unknown").strip().lower()
+            if level not in auto_levels:
+                loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                result["protected"].append(
+                    (did, loc, level, str(v.get("evidence") or "")))
+                self._audit_reply_judge(repo, mr_id, did, v, "protected_level")
+                print(f"[{now()}] [回复判定] 保留 {level} 意见 "
+                      f"discussion={did[:8]}（作者回复非问题，需代码证据/"
+                      f"committer 手动关闭）")
                 continue
             if self._resolve_issue(repo, mr_id, did):
                 loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
@@ -4750,17 +4790,20 @@ class WSBot:
                         self._mr_executor, self._auto_resolve_issues,
                         task.repo, task.mr_id, reply, open_issues,
                         (_judge_failed and bool(_mr_author)), _mr_author)
-            # 二十七章：把「依据作者回复关闭」的结果并入统一回执
-            if _reply_resolve and _reply_resolve.get("resolved"):
-                if resolve_result is None:
-                    resolve_result = {"resolved": [], "kept": 0,
-                                      "failed": 0, "parsed": 0}
-                resolve_result["resolved"] = (
-                    list(_reply_resolve["resolved"])
-                    + list(resolve_result.get("resolved") or []))
-                resolve_result["failed"] = (
-                    int(resolve_result.get("failed") or 0)
-                    + int(_reply_resolve.get("failed") or 0))
+            # 二十七/三十章：把「依据作者回复关闭/保留」的结果并入统一回执
+                if _reply_resolve:
+                    if resolve_result is None:
+                        resolve_result = {"resolved": [], "kept": 0,
+                                          "failed": 0, "parsed": 0}
+                    resolve_result["resolved"] = (
+                        list(_reply_resolve.get("resolved") or [])
+                        + list(resolve_result.get("resolved") or []))
+                    resolve_result["failed"] = (
+                        int(resolve_result.get("failed") or 0)
+                        + int(_reply_resolve.get("failed") or 0))
+                    resolve_result["protected"] = (
+                        list(_reply_resolve.get("protected") or [])
+                        + list(resolve_result.get("protected") or []))
             elif task.depth == "quick":
                 prompt = PROMPTS.get("mr-review-quick", dict(_vars, tool_budget=3))
                 reply = await loop.run_in_executor(
@@ -4784,14 +4827,20 @@ class WSBot:
         finally:
             self._mr_running -= 1
 
-        # 二十一章：把自动关闭结果写入 coordinator（Note 渲染"已关闭的意见"段）
-        if resolve_result and resolve_result.get("resolved"):
+        # 二十一章/三十章：把自动关闭/保留结果写入 coordinator
+        if resolve_result and (resolve_result.get("resolved")
+                               or resolve_result.get("protected")):
             try:
                 _cp = _behavior.product_coordinator_path(task.repo, task.mr_id)
                 _cd = json.loads(_cp.read_text(encoding="utf-8"))
                 _cd["auto_resolved"] = [
                     {"id": did, "location": loc}
-                    for did, loc in resolve_result["resolved"]]
+                    for did, loc in resolve_result.get("resolved") or []]
+                if resolve_result.get("protected"):
+                    _cd["protected_issues"] = [
+                        {"id": did, "location": loc, "risk_level": lv,
+                         "evidence": str(ev or "")[:200]}
+                        for did, loc, lv, ev in resolve_result["protected"]]
                 _cp.write_text(json.dumps(_cd, ensure_ascii=False, indent=2),
                                encoding="utf-8")
             except Exception as e:
@@ -4840,6 +4889,9 @@ class WSBot:
                 _locs = "、".join(loc for _did, loc in resolve_result["resolved"][:5])
                 text += (f"\n（已自动关闭 {len(resolve_result['resolved'])} "
                          f"条已解决意见：{_locs}）")
+            if resolve_result and resolve_result.get("protected"):
+                text += (f"\n（保留 {len(resolve_result['protected'])} 条高风险意见："
+                         "作者回复非问题，需代码证据/committer 手动关闭）")
             if output.get("dup_closed"):
                 text += (f"\n（已关闭 {output['dup_closed']} 条重复位置的意见"
                          "——初检已确认过）")

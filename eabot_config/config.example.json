@@ -70,6 +70,7 @@
   "mr_reply_judge_max_replies": 5,
   "mr_reply_judge_max_chars": 500,
   "mr_reply_judge_audit": true,
+  "mr_reply_judge_auto_close_levels": ["medium", "low", "none"],
   "mr_note_detail_mode": "auto",
   "mr_note_max_items": 20,
   "mr_recheck_note_overwrite": true,

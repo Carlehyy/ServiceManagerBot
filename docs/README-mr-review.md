@@ -102,6 +102,8 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
   - `FIXED_CLAIM`（已修复）→ 不关闭，仍以代码证据为准
   - `QUESTION`（反问/疑问）→ 不关闭（避免「这不是问题吗？」被误关）
   - 只认 **MR 作者**回复；其他角色（检视者/管理员/路人）仅上下文
+  - **高风险保护**：`high` / `medium_func` / `fail` / `unknown` **不能**仅凭作者回复关闭；必须代码证据或 committer/管理员在 CodeHub 手动 resolve
+  - 「暂不修改 / 以后再说」→ `DISCUSSION`（保持 open），不算「非问题」
   - 关闭后该意见退出历史摘要 / 风险清单 / 新意见比对
   - LLM 失败 → 回退关键词兜底；仍不确定 → 保持 open
   - 实质理由（≥10 字符）自动写入 WeITSM-MR 知识库；审计日志 `logs/mr-reply-judge.jsonl`
@@ -215,6 +217,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复数 |
 | `mr_reply_judge_max_chars` | `500` | 单条回复截断长度 |
 | `mr_reply_judge_audit` | `true` | 判定审计日志 `logs/mr-reply-judge.jsonl` |
+| `mr_reply_judge_auto_close_levels` | `["medium","low","none"]` | 允许作者回复自动关闭的级别；high/medium_func/fail/unknown 受保护 |
 | `mr_progress_intent_mode` | `llm_prefilter` | 进度意图判定：llm_prefilter/llm/keyword |
 | `mr_progress_intent_timeout_sec` | `60` | 进度意图判定超时 |
 | `mr_progress_intent_max_chars` | `500` | 判定时消息截断长度 |

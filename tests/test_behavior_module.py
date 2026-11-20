@@ -1069,5 +1069,63 @@ class TestPrivateReplayRouting(unittest.TestCase):
         self.assertTrue(started[0][4])                  # 已检视过 → 重检
 
 
+class TestHighRiskReplyGuard(unittest.TestCase):
+    """三十章：高风险问题不允许仅凭作者回复关闭。"""
+
+    def test_parse_issue_risk_level(self):
+        self.assertEqual(
+            B.parse_issue_risk_level("⚠️ 🔴 high risk\n问题"), "high")
+        self.assertEqual(
+            B.parse_issue_risk_level("⚠️ 🟡 medium risk\n问题"), "medium")
+        self.assertEqual(
+            B.parse_issue_risk_level(
+                "⚠️ 🟡 medium risk", "a/B.java", 10,
+                {("a/B.java", 10): "medium_func"}),
+            "medium_func")
+        self.assertEqual(B.parse_issue_risk_level("普通文本"), "unknown")
+
+    def test_format_marks_risk(self):
+        s = B.format_open_issues([
+            {"id": "abc12345", "file_path": "a/b.js", "line": 7,
+             "summary": "问题", "risk_level": "high",
+             "replies": [{"author": "u", "body": "非问题"}]}])
+        self.assertIn("[high]", s)
+        self.assertIn("高风险：需代码证据", s)
+
+    def test_apply_protects_high_and_unknown(self):
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        bot._audit_reply_judge = lambda *a, **k: None
+        bot._record_ignore_reason = lambda *a, **k: None
+        resolved = []
+        bot._resolve_issue = lambda repo, mid, did: resolved.append(did) or True
+        issues = [
+            {"id": "aaaa1111", "file_path": "a", "line": 1,
+             "risk_level": "high",
+             "replies": [{"author": "u", "body": "非问题"}]},
+            {"id": "bbbb2222", "file_path": "b", "line": 2,
+             "risk_level": "medium",
+             "replies": [{"author": "u", "body": "非问题"}]},
+            {"id": "cccc3333", "file_path": "c", "line": 3,
+             "risk_level": "unknown",
+             "replies": [{"author": "u", "body": "非问题"}]},
+        ]
+        verdicts = {
+            "aaaa1111": {"verdict": "NON_ISSUE", "evidence": "x"},
+            "bbbb2222": {"verdict": "NON_ISSUE", "evidence": "x"},
+            "cccc3333": {"verdict": "NON_ISSUE", "evidence": "x"},
+        }
+        with mock.patch.object(
+                earobot, "_live",
+                side_effect=lambda k, d=None: (
+                    ["medium", "low", "none"]
+                    if k == "mr_reply_judge_auto_close_levels" else d)):
+            res = bot._apply_reply_verdicts(
+                "r", "1", verdicts, issues, "u")
+        self.assertEqual(resolved, ["bbbb2222"])
+        self.assertEqual({x[0] for x in res["protected"]},
+                         {"aaaa1111", "cccc3333"})
+
+
 if __name__ == "__main__":
     unittest.main()

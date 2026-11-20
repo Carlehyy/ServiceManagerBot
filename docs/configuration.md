@@ -142,6 +142,7 @@
 | `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复条数（取最新 N 条） |
 | `mr_reply_judge_max_chars` | `500` | 单条回复送入判定前的截断长度 |
 | `mr_reply_judge_audit` | `true` | 判定结果写入 `logs/mr-reply-judge.jsonl`（便于复核误关闭） |
+| `mr_reply_judge_auto_close_levels` | `["medium","low","none"]` | 允许「作者回复 NON_ISSUE」自动关闭的风险级别；`high`/`medium_func`/`fail`/`unknown` 默认保护，必须代码证据或 committer/管理员手动 resolve |
 | `mr_note_detail_mode` | `auto` | 汇总 Note 详略：`auto`=行级风险只留一行索引、非行级（低风险/无位置）保留完整详情；`full`=旧行为（全部完整详情）；`summary`=仅结论+计数 |
 | `mr_note_max_items` | `20` | 汇总 Note 中索引/详情各自最多列出的条数（超出省略并提示） |
 | `mr_recheck_note_overwrite` | `true` | 重检时删除旧复检 Note（保留首检 Note），只保留最新一次复检结果；删除失败时退化为并存 |

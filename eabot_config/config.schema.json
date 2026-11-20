@@ -242,6 +242,16 @@
       "description": "回复判定结果写入 logs/mr-reply-judge.jsonl（便于复核误关闭）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
     },
+    "mr_reply_judge_auto_close_levels": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["high", "medium_func", "medium", "low", "none", "fail", "unknown"]
+      },
+      "default": ["medium", "low", "none"],
+      "description": "允许「作者回复 NON_ISSUE」自动关闭的风险级别；high/medium_func/fail/unknown 默认保护（需代码证据或 committer 手动 resolve）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "tuple"
+    },
     "mr_note_detail_mode": {
       "type": "string",
       "enum": ["auto", "full", "summary"],
