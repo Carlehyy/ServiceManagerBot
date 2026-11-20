@@ -30,8 +30,12 @@ __all__ = [
     "RECHECK_INTENT_RE", "has_recheck_intent", "build_history_summary",
     "HISTORY_RISKS_FILENAME", "find_open_review_targets",
     "PROGRESS_QUERY_RE", "QUEUE_QUERY_RE", "parse_progress_time_range", "scan_chat_mrs", "classify_mr",
+    "PROGRESS_INTENT_RE", "PROGRESS_SECTIONS", "parse_progress_intent",
+    "progress_intent_prefilter", "progress_time_from_token",
     "progress_sections_for_query", "is_stats_query", "wants_list", "is_list_followup",
     "ISSUE_VERDICT_RE", "parse_issue_verdicts", "format_open_issues",
+    "REPLY_VERDICT_RE", "REPLY_CLOSABLE", "parse_reply_verdicts",
+    "format_reply_judge_input", "has_author_reply",
     "REPLY_IGNORE_RE", "append_mr_knowledge", "filter_risks_by_positions",
     "extract_code_line_from_diff", "filter_risks_by_closed",
     "REPLAY_CMD_RE", "find_chat_msg", "scan_chat_replay_candidates",
@@ -198,6 +202,84 @@ def parse_progress_time_range(text: str, now_dt=None):
     if "本周" in t or "这周" in t:
         return ((now_dt - timedelta(days=now_dt.weekday())).replace(
             hour=9, minute=0, second=0, microsecond=0), "本周（周一9:00起）")
+    return (now_dt.replace(hour=9, minute=0, second=0, microsecond=0),
+            "今天（9:00起）")
+
+
+# 二十九章：进度查询意图的 LLM 结构化输出（INTENT/TIME/SECTIONS/LIST/EVIDENCE）。
+PROGRESS_INTENT_RE = re.compile(
+    r"^\s*INTENT:(PROGRESS_STATS|PROGRESS_LIST|PROGRESS|QUEUE|NOT_PROGRESS)\s*$",
+    re.MULTILINE,
+)
+_PROGRESS_TIME_RE = re.compile(
+    r"^\s*TIME:(TODAY_AM|TODAY_PM|TODAY|THIS_WEEK|UNKNOWN)\s*$", re.MULTILINE)
+_PROGRESS_SECTIONS_RE = re.compile(r"^\s*SECTIONS:(.*?)\s*$", re.MULTILINE)
+_PROGRESS_LIST_RE = re.compile(r"^\s*LIST:(YES|NO)\s*$", re.MULTILINE)
+_PROGRESS_EVIDENCE_RE = re.compile(r"^\s*EVIDENCE:(.*?)\s*$", re.MULTILINE)
+
+PROGRESS_SECTIONS = ("未检视", "未闭环", "已闭环", "已合入", "已关闭", "无法访问")
+
+# 候选预筛（宽口径，仅用于减少 LLM 调用；是否进度由 LLM 最终判定）
+PROGRESS_PREFILTER_RE = re.compile(
+    r"MR|mr|检视|进度|issue|闭环|合入|队列|排队|检视中|多少|几个|几项|清单"
+    r"|列[一出生]?下|展开|统计|情况|进展|待办|待处理|没处理|未处理|完成|通过|状态",
+    re.IGNORECASE,
+)
+
+
+def parse_progress_intent(text: str) -> dict:
+    """二十九章：解析 LLM 的进度意图判定。
+
+    返回 {"ok": bool, "intent": str, "time": str, "sections": set,
+          "list": bool, "evidence": str}。
+    ok=False 表示没有合法的 INTENT 行（调用方回退关键词）。
+    """
+    raw = text or ""
+    m = PROGRESS_INTENT_RE.search(raw)
+    if not m:
+        return {"ok": False, "intent": "", "time": "UNKNOWN",
+                "sections": set(), "list": False, "evidence": ""}
+    tm = _PROGRESS_TIME_RE.search(raw)
+    sm = _PROGRESS_SECTIONS_RE.search(raw)
+    lm = _PROGRESS_LIST_RE.search(raw)
+    em = _PROGRESS_EVIDENCE_RE.search(raw)
+    sections = set()
+    if sm:
+        token = sm.group(1).strip()
+        if token.upper() == "ALL":
+            sections = set(PROGRESS_SECTIONS)
+        else:
+            sections = {x.strip() for x in token.split(",")
+                        if x.strip() in PROGRESS_SECTIONS}
+    return {
+        "ok": True,
+        "intent": m.group(1),
+        "time": tm.group(1) if tm else "UNKNOWN",
+        "sections": sections,
+        "list": bool(lm and lm.group(1).upper() == "YES"),
+        "evidence": (em.group(1).strip() if em else "")[:120],
+    }
+
+
+def progress_intent_prefilter(text: str) -> bool:
+    """二十九章：候选预筛（宽口径）。命中才值得调 LLM；未命中直接走答疑。"""
+    return bool(PROGRESS_PREFILTER_RE.search(text or ""))
+
+
+def progress_time_from_token(token: str, now_dt=None):
+    """二十九章：LLM 时间 token → (start_dt, label)。未知回退今天 9:00。"""
+    from datetime import datetime, timedelta
+    now_dt = now_dt or datetime.now()
+    t = (token or "UNKNOWN").strip().upper()
+    if t == "TODAY_PM":
+        return (now_dt.replace(hour=13, minute=30, second=0, microsecond=0),
+                "今天下午（13:30起）")
+    if t == "THIS_WEEK":
+        return ((now_dt - timedelta(days=now_dt.weekday())).replace(
+            hour=9, minute=0, second=0, microsecond=0), "本周（周一9:00起）")
+    if t == "TODAY_AM":
+        return (now_dt.replace(hour=9, minute=0, second=0, microsecond=0),
+                "今天上午（9:00起）")
     return (now_dt.replace(hour=9, minute=0, second=0, microsecond=0),
             "今天（9:00起）")
 
@@ -443,6 +525,73 @@ def format_open_issues(issues) -> str:
             hint = ("（含忽略语义，强信号）"
                     if REPLY_IGNORE_RE.search(body) else "")
             lines.append(f"  已有回复：{who}「{body}」{hint}")
+    return "\n".join(lines)
+
+
+# 二十七章：LLM 回复语义判定的结构化输出（NON_ISSUE 是唯一可直接关闭的结论）。
+REPLY_VERDICT_RE = re.compile(
+    r"^\s*REPLY:([0-9a-fA-F]{8,64})\|"
+    r"(NON_ISSUE|FIXED_CLAIM|QUESTION|DISCUSSION|UNRELATED|NO_REPLY)\|(.*?)\s*$",
+    re.MULTILINE,
+)
+REPLY_CLOSABLE = ("NON_ISSUE",)
+
+
+def parse_reply_verdicts(text: str, valid_ids) -> dict:
+    """二十七章：解析 LLM 的回复判定行。
+
+    返回 {discussion_id(lower): {"verdict": ..., "evidence": ...}}。
+    **只保留 valid_ids 内的 id**（防编造 id 误关他人意见）。
+    """
+    allowed = {str(x).strip().lower() for x in (valid_ids or ())}
+    out = {}
+    for m in REPLY_VERDICT_RE.finditer(text or ""):
+        did = m.group(1).strip().lower()
+        if did not in allowed:
+            continue
+        out[did] = {"verdict": m.group(2), "evidence": m.group(3).strip()}
+    return out
+
+
+def has_author_reply(issue, mr_author: str) -> bool:
+    """二十七章：该意见下是否存在 MR 作者的回复（判定与关闭的唯一依据）。"""
+    want = str(mr_author or "").strip().lower()
+    if not want:
+        return False
+    for r in (issue or {}).get("replies") or []:
+        if not isinstance(r, dict):
+            continue
+        if str(r.get("author") or "").strip().lower() == want:
+            return True
+    return False
+
+
+def format_reply_judge_input(issues, mr_author: str,
+                             max_replies: int = 5,
+                             max_chars: int = 500) -> str:
+    """二十七章：把意见与回复渲染成判定 prompt 的输入段。
+
+    回复标注是否 MR 作者；其他角色仅作上下文。单条截断、总量限流。
+    """
+    author = str(mr_author or "").strip().lower()
+    lines = []
+    for it in issues or []:
+        if not isinstance(it, dict):
+            continue
+        loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+        summary = str(it.get("summary") or "").strip().replace("\n", " ")
+        if len(summary) > 120:
+            summary = summary[:120] + "…"
+        lines.append(f"- ISSUE:{it.get('id', '')} 位置：{loc}")
+        lines.append(f"  问题：{summary}")
+        replies = [r for r in (it.get("replies") or []) if isinstance(r, dict)]
+        for idx, rep in enumerate(replies[-max_replies:], 1):
+            who = str(rep.get("author") or "")
+            body = str(rep.get("body") or "").strip().replace("\n", " ")
+            if len(body) > max_chars:
+                body = body[:max_chars] + "…"
+            role = "MR作者" if who.strip().lower() == author else "其他角色，仅上下文"
+            lines.append(f"  回复{idx}：{who}（{role}）「{body}」")
     return "\n".join(lines)
 
 

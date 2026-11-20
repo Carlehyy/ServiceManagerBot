@@ -73,11 +73,19 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 
 | 产出 | 位置 | 说明 |
 |---|---|---|
-| **Note 汇总评论** | MR 评论区 | 风险等级 + 完整风险详情（级别/位置/描述/消减措施） |
+| **Note 汇总评论** | MR 评论区 | 结论 + 计数 + 行级意见索引 + 非行级风险详情（`mr_note_detail_mode=auto`；不再与行级意见重复） |
 | **Discussion 行级意见** | MR 对应代码行 | 按 `send_discussion_level`（默认 high/medium）；已有指纹去重 |
 | **作者通知** | WeLink 私聊 | 概要（风险级别 + 每条风险一行） |
 | **群内概要** | 原群（引用原消息） | 结论 + 风险摘要；失败时含原因 |
 | **结论表情** | 原消息 | 勾/叉 |
+
+### Note 瘦身（二十八章）
+
+- 同一份风险**不再渲染两遍**：会作为行级 Discussion 提交的风险（等级命中 `send_discussion_level` 且有位置），在 Note 中只留**一行索引**（问题 + 位置 + “已提交行级意见”）
+- 不会作为行级意见的风险（低风险 / 无位置）在 Note 中保留**完整详情**（描述 + 消减措施）——保证信息不丢失
+- 模式：`auto`（默认）/ `full`（旧行为）/ `summary`（仅结论+计数）
+- 条数上限：`mr_note_max_items`（默认 20，超出提示“其余 N 条省略”）
+- 历史遗留的独立低风险 Note 不自动删除（有作者回复，平台限制）
 
 ### 复检的特殊处理
 
@@ -88,7 +96,15 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
   - 若复用的 Note 已被人工删除（404），自动退回新建并记录新 id
 - 逐条验证历史发现：✅已解决 / ⚠️部分解决 / ❌未解决 / 不成立（误报）
 - **自动关闭已解决的意见**：判定「已解决/不成立」的行级意见自动 resolve
-- **识别作者回复**：作者/检视者/管理员在意见下回复「忽略该问题」等 → 判不成立 → 关闭；有实质理由的自动写入 WeITSM-MR 知识库
+- **LLM 判定 MR 作者回复**（二十七章）：
+  - 复检 agent 分析**之前**，先用独立轻量 prompt 判定作者回复语义
+  - `NON_ISSUE`（无影响/非问题/误报/不需要处理…）→ 直接关闭；不要求固定措辞
+  - `FIXED_CLAIM`（已修复）→ 不关闭，仍以代码证据为准
+  - `QUESTION`（反问/疑问）→ 不关闭（避免「这不是问题吗？」被误关）
+  - 只认 **MR 作者**回复；其他角色（检视者/管理员/路人）仅上下文
+  - 关闭后该意见退出历史摘要 / 风险清单 / 新意见比对
+  - LLM 失败 → 回退关键词兜底；仍不确定 → 保持 open
+  - 实质理由（≥10 字符）自动写入 WeITSM-MR 知识库；审计日志 `logs/mr-reply-judge.jsonl`
 
 ---
 
@@ -122,6 +138,22 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | 「…，列一下」/ 追问「列一下」 | 统计 + 完整清单（10 分钟内追问复用时间范围） |
 | 「待检队列 / 有哪些在排队 / 哪些在检视中」 | 检视中（已耗时/触发人）+ 排队中（位置/已等待/触发人） |
 
+**紧凑输出**（只列非零分类，去掉 bot 前缀与重复状态）：
+
+```
+📊 今天（9:00起）该群共 2 个 MR：已闭环 1 / 已合入 1
+
+**已闭环 · 待合入（1）：**
+- https://.../merge_requests/174  （意见已全部关闭，待合入）
+
+**已合入（1）：**
+- https://.../merge_requests/191
+```
+
+- 零值分类（如未检视 0 / 未闭环 0）不占篇幅；非零的「未检视/未闭环」始终显示
+- 条目不再带 `--【WeITSMbot进度检视】：` 前缀
+- 「已合入」不再重复显示 reason；「未闭环」保留 `还有 N 个 issue 未闭环`
+
 **归类口径**：
 
 | 分类 | 判定 |
@@ -134,6 +166,15 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | **无法访问** | 403 无权限（单列，不算未闭环） |
 
 时间词：今天下午=13:30 / 今天=9:00 / 上午=9:00 / 本周=周一 9:00 / 无=今天 9:00
+
+**意图判定（二十九章）**：
+
+- 由独立 LLM 判定 `INTENT`（PROGRESS_STATS / PROGRESS_LIST / PROGRESS / QUEUE / NOT_PROGRESS）+ `TIME` + `SECTIONS` + `LIST`，不再依赖固定关键词
+- 非标准问法（「今天检视了几个」「还有哪些没处理」「进展如何」）可正常识别
+- 技术问答（「进度查询怎么配置」「这个 MR 为什么没过」）不再被误吞，正常走答疑
+- 失败降级：LLM 不可用 → 关键词兜底 → 仍不确定 → 答疑
+- 权限不变：意图确认后仍由代码校验 `mr_progress_allowed_by_group`；非管理员明确拒绝
+- 成本：默认只对「宽口径信号」或「10 分钟内有进度上下文」的消息调 LLM
 
 ---
 
@@ -169,6 +210,17 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | `mr_review_context_max_lines` | `500` | 预置上下文单文件上限 |
 | `mr_review_tool_budget` | `40` | agent 工具调用预算（软提醒） |
 | `mr_auto_resolve_issues` | `true` | 重检自动关闭已解决/不成立的意见 |
+| `mr_reply_judge_enabled` | `true` | LLM 判定 MR 作者回复语义（NON_ISSUE 直接关闭） |
+| `mr_reply_judge_timeout_sec` | `120` | 回复判定超时 |
+| `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复数 |
+| `mr_reply_judge_max_chars` | `500` | 单条回复截断长度 |
+| `mr_reply_judge_audit` | `true` | 判定审计日志 `logs/mr-reply-judge.jsonl` |
+| `mr_progress_intent_mode` | `llm_prefilter` | 进度意图判定：llm_prefilter/llm/keyword |
+| `mr_progress_intent_timeout_sec` | `60` | 进度意图判定超时 |
+| `mr_progress_intent_max_chars` | `500` | 判定时消息截断长度 |
+| `mr_progress_intent_audit` | `true` | 判定审计日志 |
+| `mr_note_detail_mode` | `auto` | Note 详略：auto（行级只留索引）/full/summary |
+| `mr_note_max_items` | `20` | Note 索引/详情各自条数上限 |
 | `mr_recheck_note_overwrite` | `true` | 复检 Note 只留最新 |
 | `mr_queue_enabled` | `true` | 排队开关（false=直接拒绝） |
 | `mr_queue_max` | `10` | 排队上限 |
@@ -229,6 +281,10 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | ch23 | 检视排队（同 repo/并发满入队、TTL、重启恢复）+ 队列状态查询 |
 | ch24 | 并发 5 + slots 8、产出事务化、按群轮询、孤儿清理 |
 | ch25 | 负责人待合入定时摘要（赵博涵/邱昌华，每天 3 次） |
+| ch26 | 复检 Note 永久复用同一条 + 位置级去重 + 行号漂移匹配 |
+| ch27 | MR 作者回复语义 LLM 判定（NON_ISSUE 自动关闭，替代关键词猜测） |
+| ch28 | 汇总 Note 瘦身（行级风险只留索引，非行级保留详情） |
+| ch29 | 进度查询意图 LLM 判定（INTENT/TIME/SECTIONS/LIST，替代关键词） |
 
 > 设计文档见 `docs/design_*.md`；运行配置见 `docs/configuration.md`。
 

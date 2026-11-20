@@ -186,11 +186,73 @@
       "description": "按群配置的进度查询权限（群号→账号列表）；未配置的群回退 mr_progress_allowed",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "dict"
     },
+    "mr_progress_intent_mode": {
+      "type": "string",
+      "enum": ["llm_prefilter", "llm", "keyword"],
+      "default": "llm_prefilter",
+      "description": "进度查询意图判定：llm_prefilter=宽口径预筛后调 LLM；llm=每条 @ 消息都调；keyword=旧关键词逻辑",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_progress_intent_timeout_sec": {
+      "type": "integer", "minimum": 10, "maximum": 300, "default": 60,
+      "description": "进度意图判定 LLM 调用超时（秒）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_progress_intent_max_chars": {
+      "type": "integer", "minimum": 100, "maximum": 2000, "default": 500,
+      "description": "进度意图判定时用户消息的截断长度",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_progress_intent_audit": {
+      "type": "boolean",
+      "default": true,
+      "description": "进度意图判定写入 logs/mr-progress-intent.jsonl",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
     "mr_auto_resolve_issues": {
       "type": "boolean",
       "default": true,
       "description": "重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_reply_judge_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "复检时用 LLM 判定 MR 作者回复语义（NON_ISSUE 可自动关闭意见）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_reply_judge_timeout_sec": {
+      "type": "integer", "minimum": 10, "maximum": 600, "default": 120,
+      "description": "回复语义判定单次 LLM 调用超时（秒）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_reply_judge_max_replies": {
+      "type": "integer", "minimum": 1, "maximum": 20, "default": 5,
+      "description": "每条意见最多送入判定的回复条数（取最新 N 条）",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_reply_judge_max_chars": {
+      "type": "integer", "minimum": 100, "maximum": 2000, "default": 500,
+      "description": "单条回复送入判定前的截断长度",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_reply_judge_audit": {
+      "type": "boolean",
+      "default": true,
+      "description": "回复判定结果写入 logs/mr-reply-judge.jsonl（便于复核误关闭）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_note_detail_mode": {
+      "type": "string",
+      "enum": ["auto", "full", "summary"],
+      "default": "auto",
+      "description": "汇总 Note 详略：auto=行级风险只留索引、非行级保留详情；full=旧行为；summary=仅结论+计数",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "mr_note_max_items": {
+      "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+      "description": "汇总 Note 中索引/详情各自最多列出的条数（超出省略并提示）",
+      "x-layer": "L1", "x-hot-reload": true
     },
     "mr_recheck_note_overwrite": {
       "type": "boolean",

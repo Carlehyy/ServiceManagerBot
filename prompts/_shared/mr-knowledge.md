@@ -9,3 +9,6 @@
 - [MR Intelligence_Operation_Service/eops/heds_eOps/heds-eops-config-management#706 2026-11-19] changed this line on [f7f27e95](https://codehub-g.huawei.com/Intelligence_Operation_Service/eops/heds_eOps/heds-eops-config-management/merge_requests/706/diffs?commit_id=f7f27e95686409a3c13036cca675fd
 - [MR Intelligence_Operation_Service/eops/heds_eOps/heds-eops-worker#530 2026-11-19] 非问题，小版本差异是兼容的
 - [MR Intelligence_Operation_Service/eops/heds_eOps/heds-eops-worker#530 2026-11-19] 非问题，与jackson核心版本一致
+- [MR IT_Environment_Control/engage-grc/orc-web-portal#357 2026-11-19] 非问题 复检
+- [MR IT_Environment_Control/deploy/deployment-process#174 2026-11-20] 非问题，解析失败会有详细报错打印；日志补充listDetail会导致日志长度过长，万人场景入参过于多
+- [MR IT_Environment_Control/deploy/deployment-process#174 2026-11-20] 非问题，前端最后保存仅有确认按钮一次触发。

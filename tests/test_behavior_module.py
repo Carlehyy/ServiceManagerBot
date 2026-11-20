@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """十六章：行为模式模块单测（设计 docs/design_behavior-module.md）。"""
+import importlib.util
 import json
+import os
+import sys
 import tempfile
 import time
 import unittest
@@ -460,7 +463,8 @@ class TestAutoResolveReplyFallback(unittest.TestCase):
         reply = ("ISSUE:aaaa1111|部分解决|部分改了\n"
                  "ISSUE:bbbb2222|未解决|仍未改\n"
                  "RISK:medium_func")
-        res = bot._auto_resolve_issues("r/x", "1", reply, issues)
+        res = bot._auto_resolve_issues(
+            "r/x", "1", reply, issues, True, "z00947573")
         self.assertIn("aaaa1111", resolved)      # 回复"非问题" → 兜底关闭
         self.assertNotIn("bbbb2222", resolved)   # 无回复 → 保持
         self.assertEqual(len(res["resolved"]), 1)
@@ -473,7 +477,8 @@ class TestAutoResolveReplyFallback(unittest.TestCase):
         bot._resolve_issue = lambda *a: True
         issues = [{"id": "cccc3333", "file_path": "c.js", "line": 3,
                    "replies": [{"author": "u", "body": "忽略该问题"}]}]
-        bot._auto_resolve_issues("r/x", "1", "RISK:medium_func", issues)
+        bot._auto_resolve_issues(
+            "r/x", "1", "RISK:medium_func", issues, True, "u")
         self.assertEqual(called, [1])  # 兜底关闭时仍调用知识库写入（内部会因无实质理由跳过）
 
 
@@ -668,6 +673,262 @@ class TestProgressAllowedByGroup(unittest.TestCase):
             self.assertEqual(bot._mr_progress_allowed("995260277618623347"),
                              ("l30026134",))
             self.assertEqual(bot._mr_progress_allowed(""), ("l30026134",))
+
+
+class TestReplyJudge(unittest.TestCase):
+    """二十七章：LLM 回复语义判定（纯函数）。"""
+
+    ISSUES = [
+        {"id": "ac155c2854", "file_path": "a/B.java", "line": 103,
+         "summary": "isShare 是否影响审批",
+         "replies": [
+             {"author": "someone", "body": "这里再看看"},
+             {"author": "z00886471", "body": "不影响审批操作，无影响"},
+         ]},
+        {"id": "be9f2da011", "file_path": "c/D.vue", "line": 19,
+         "summary": "第三方组件属性落点",
+         "replies": [{"author": "someone", "body": "非问题"}]},
+    ]
+
+    def test_parse_valid(self):
+        text = ("REPLY:ac155c2854|NON_ISSUE|不影响审批操作\n"
+                "REPLY:be9f2da011|DISCUSSION|证据不足")
+        out = B.parse_reply_verdicts(text, ["ac155c2854", "be9f2da011"])
+        self.assertEqual(out["ac155c2854"]["verdict"], "NON_ISSUE")
+        self.assertEqual(out["be9f2da011"]["verdict"], "DISCUSSION")
+
+    def test_parse_rejects_unknown_id(self):
+        text = "REPLY:deadbeef99|NON_ISSUE|编造"
+        out = B.parse_reply_verdicts(text, ["ac155c2854"])
+        self.assertEqual(out, {})
+
+    def test_parse_ignores_unknown_verdict(self):
+        text = "REPLY:ac155c2854|CLOSE|非法结论"
+        out = B.parse_reply_verdicts(text, ["ac155c2854"])
+        self.assertEqual(out, {})
+
+    def test_has_author_reply(self):
+        self.assertTrue(B.has_author_reply(self.ISSUES[0], "z00886471"))
+        self.assertTrue(B.has_author_reply(self.ISSUES[0], "Z00886471"))
+        self.assertFalse(B.has_author_reply(self.ISSUES[1], "z00886471"))
+        self.assertFalse(B.has_author_reply(self.ISSUES[0], ""))
+
+    def test_format_marks_author_and_other(self):
+        text = B.format_reply_judge_input(self.ISSUES, "z00886471")
+        self.assertIn("ISSUE:ac155c2854", text)
+        self.assertIn("z00886471（MR作者）", text)
+        self.assertIn("someone（其他角色，仅上下文）", text)
+
+    def test_format_truncates(self):
+        issues = [{"id": "a1", "file_path": "x", "line": 1, "summary": "s",
+                   "replies": [{"author": "u", "body": "x" * 1000}]}]
+        text = B.format_reply_judge_input(issues, "u", max_chars=50)
+        self.assertIn("x" * 50 + "…", text)
+
+    def test_format_limits_reply_count(self):
+        issues = [{"id": "a1", "file_path": "x", "line": 1, "summary": "s",
+                   "replies": [{"author": "u", "body": f"r{i}"}
+                               for i in range(10)]}]
+        text = B.format_reply_judge_input(issues, "u", max_replies=3)
+        self.assertNotIn("r6", text)
+        self.assertIn("r9", text)
+
+
+_NOTE_POSTER_PATH = (Path.home() / ".cac" / "skills" / "mr-reviewer" / "scripts"
+                     / "4-submit-review" / "mr_note_poster.py")
+
+
+def _load_note_poster():
+    """加载 mr-reviewer 的 Note 渲染模块（不存在则返回 None）。"""
+    if not _NOTE_POSTER_PATH.exists():
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "mr_note_poster_under_test", _NOTE_POSTER_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    old_stdout = sys.stdout
+    common_dir = str((_NOTE_POSTER_PATH.parent.parent / "common"))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        # 模块导入时替换了 sys.stdout（utf-8 包装）：恢复并 detach，
+        # 否则包装器被 GC 时会关闭底层 buffer，导致后续测试 I/O 失败
+        wrapped = sys.stdout
+        sys.stdout = old_stdout
+        if wrapped is not old_stdout:
+            try:
+                wrapped.detach()
+            except Exception:
+                pass
+        # 清理模块插入的 sys.path（避免污染其他测试的导入）
+        for p in (common_dir, os.path.normpath(common_dir)):
+            while p in sys.path:
+                sys.path.remove(p)
+    return mod
+
+
+@unittest.skipUnless(_NOTE_POSTER_PATH.exists(), "mr-reviewer skill 未安装")
+class TestNoteSlimming(unittest.TestCase):
+    """二十八章：汇总 Note 瘦身（行级风险只留索引）。"""
+
+    STAGE2 = {
+        "high_risks": [],
+        "medium_risks": [{
+            "problem": "P-medium", "file_path": "a/B.java", "line_number": 103,
+            "description": "D-medium", "mitigation": "M-medium"}],
+        "low_risks": [{
+            "problem": "P-low", "file_path": "a/B.java", "line_number": 104,
+            "description": "D-low", "mitigation": "M-low"}],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_note_poster()
+        cls.poster = cls.mod.MRNotePoster()
+
+    def _build(self, **kw):
+        return self.poster.build_note_content(
+            {"mr_info": {"title": "T", "web_url": "URL"}, "risk_level": "medium"},
+            stage2=self.STAGE2, **kw)
+
+    def test_auto_indexes_line_risk_and_keeps_note_only_detail(self):
+        text = self._build(note_mode="auto",
+                           discussion_levels=["high", "medium"])
+        self.assertIn("共 2 项", text)
+        self.assertIn("其中 1 条已作为行级意见提交", text)
+        self.assertIn("行级意见索引（1 条）", text)
+        self.assertIn("P-medium", text)
+        self.assertIn("已提交行级意见", text)
+        self.assertNotIn("D-medium", text)      # 行级详情不重复
+        self.assertNotIn("M-medium", text)
+        self.assertIn("未提交行级意见的详情（1 项）", text)
+        self.assertIn("D-low", text)            # 非行级详情保留
+        self.assertIn("M-low", text)
+
+    def test_full_mode_keeps_old_behavior(self):
+        text = self._build(note_mode="full",
+                           discussion_levels=["high", "medium"])
+        self.assertIn("检视风险详情（共 2 项）", text)
+        self.assertIn("D-medium", text)
+        self.assertIn("D-low", text)
+
+    def test_summary_mode_counts_only(self):
+        text = self._build(note_mode="summary")
+        self.assertIn("共 2 项风险", text)
+        self.assertNotIn("D-medium", text)
+        self.assertNotIn("D-low", text)
+        self.assertNotIn("行级意见索引", text)
+
+    def test_line_posted_rule(self):
+        lp = self.mod.MRNotePoster._line_posted
+        levels = ["high", "medium"]
+        self.assertTrue(lp({"risk_level": "medium", "file_path": "a", "line_number": 1}, levels))
+        self.assertFalse(lp({"risk_level": "low", "file_path": "a", "line_number": 1}, levels))
+        self.assertFalse(lp({"risk_level": "medium", "file_path": "", "line_number": 1}, levels))
+        self.assertFalse(lp({"risk_level": "medium", "file_path": "a", "line_number": 0}, levels))
+
+    def test_max_items_truncates(self):
+        stage2 = {"high_risks": [], "low_risks": [], "medium_risks": [
+            {"problem": f"P{i}", "file_path": "a", "line_number": i + 1}
+            for i in range(3)]}
+        text = self.poster.build_note_content(
+            {"mr_info": {"title": "T", "web_url": "U"}, "risk_level": "medium"},
+            stage2=stage2, note_mode="auto",
+            discussion_levels=["high", "medium"], max_items=2)
+        self.assertIn("其余 1 条省略", text)
+
+
+class TestProgressIntent(unittest.TestCase):
+    """二十九章：进度查询意图（LLM 结构化输出解析）。"""
+
+    FULL = ("INTENT:PROGRESS_LIST\n"
+            "TIME:TODAY_PM\n"
+            "SECTIONS:未闭环,已合入,非法段\n"
+            "LIST:YES\n"
+            "EVIDENCE:用户要未闭环清单")
+
+    def test_parse_valid(self):
+        d = B.parse_progress_intent(self.FULL)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["intent"], "PROGRESS_LIST")
+        self.assertEqual(d["time"], "TODAY_PM")
+        self.assertEqual(d["sections"], {"未闭环", "已合入"})
+        self.assertTrue(d["list"])
+
+    def test_sections_all(self):
+        d = B.parse_progress_intent(
+            "INTENT:PROGRESS\nTIME:TODAY\nSECTIONS:ALL\nLIST:NO\nEVIDENCE:x")
+        self.assertEqual(d["sections"], set(B.PROGRESS_SECTIONS))
+
+    def test_missing_intent_not_ok(self):
+        d = B.parse_progress_intent("TIME:TODAY\nLIST:NO")
+        self.assertFalse(d["ok"])
+
+    def test_invalid_intent_not_ok(self):
+        d = B.parse_progress_intent("INTENT:FOO\nTIME:TODAY")
+        self.assertFalse(d["ok"])
+
+    def test_not_progress(self):
+        d = B.parse_progress_intent(
+            "INTENT:NOT_PROGRESS\nTIME:UNKNOWN\nSECTIONS:ALL\nLIST:NO\nEVIDENCE:配置问题")
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["intent"], "NOT_PROGRESS")
+        self.assertFalse(d["list"])
+
+    def test_prefilter(self):
+        self.assertTrue(B.progress_intent_prefilter("今天检视了几个"))
+        self.assertTrue(B.progress_intent_prefilter("还有哪些没处理"))
+        self.assertTrue(B.progress_intent_prefilter("待检队列"))
+        self.assertTrue(B.progress_intent_prefilter("MR 检视进度怎么配置"))
+        self.assertFalse(B.progress_intent_prefilter("这个接口怎么调用"))
+        self.assertFalse(B.progress_intent_prefilter(""))
+
+    def test_time_tokens(self):
+        from datetime import datetime
+        now = datetime(2026, 11, 20, 16, 0, 0)  # 周五
+        dt, label = B.progress_time_from_token("TODAY_PM", now)
+        self.assertEqual((dt.hour, dt.minute), (13, 30))
+        self.assertIn("下午", label)
+        dt, label = B.progress_time_from_token("THIS_WEEK", now)
+        self.assertEqual(dt.weekday(), 0)
+        self.assertEqual(dt.hour, 9)
+        self.assertIn("本周", label)
+        dt, label = B.progress_time_from_token("UNKNOWN", now)
+        self.assertEqual(dt.hour, 9)
+        self.assertIn("今天", label)
+
+
+class TestProgressCompact(unittest.TestCase):
+    """进度清单紧凑输出（只列非零分类 + 简短状态）。"""
+
+    def test_header_parts_hides_zero(self):
+        import earobot
+        parts = earobot.WSBot._progress_header_parts({
+            "未检视": 0, "未闭环": 0, "已闭环": 1,
+            "已合入": 1, "已关闭": 0, "无法访问": 0})
+        self.assertEqual(parts, "已闭环 1 / 已合入 1")
+
+    def test_header_parts_keeps_actionable(self):
+        import earobot
+        parts = earobot.WSBot._progress_header_parts({
+            "未检视": 1, "未闭环": 2, "已闭环": 0,
+            "已合入": 0, "已关闭": 0, "无法访问": 0})
+        self.assertEqual(parts, "未检视 1 / 未闭环 2")
+
+    def test_compact_reason(self):
+        import earobot
+        f = earobot.WSBot._compact_progress_reason
+        self.assertEqual(f("未检视", "尚未检视"), "")
+        self.assertEqual(f("已合入", "已合入"), "")
+        self.assertEqual(f("未闭环", "当前MR还有2个issue尚未闭环"),
+                         "还有2个issue尚未闭环")
+        self.assertEqual(
+            f("已闭环", "已检视已闭环（检视意见已全部关闭），尚未合入"),
+            "意见已全部关闭，待合入")
+        self.assertEqual(f("已闭环", "已检视已闭环，尚未合入"), "待合入")
+        self.assertEqual(f("已关闭", "MR 已关闭（合并请求撤销），无需关注"),
+                         "MR 已关闭")
+        self.assertEqual(f("无法访问", "无权限访问（403），请联系管理员开通读权限"),
+                         "无权限（403）")
 
 
 if __name__ == "__main__":

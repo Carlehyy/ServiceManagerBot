@@ -132,7 +132,18 @@
 | `mr_review_tool_budget` | `40` | 检视工具调用预算（软提醒写入 prompt；quick 固定 3） |
 | `mr_progress_allowed` | `["l30026134"]` | 进度查询权限全局默认（未在 by_group 配置的群回退此值） |
 | `mr_progress_allowed_by_group` | `{}` | 按群配置的进度查询权限（`群号 → [账号]`，优先于全局）；非白名单用户问进度类问题回拒绝提示，不落答疑 |
-| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；作者/检视者/管理员在意见下的「忽略/非问题」回复会作为判定依据，实质理由自动写入 WeITSM-MR 知识库 |
+| `mr_progress_intent_mode` | `llm_prefilter` | 进度查询意图判定：`llm_prefilter`=宽口径预筛后调 LLM；`llm`=每条 @ 消息都调；`keyword`=旧关键词逻辑（回滚用） |
+| `mr_progress_intent_timeout_sec` | `60` | 进度意图判定 LLM 调用超时（秒） |
+| `mr_progress_intent_max_chars` | `500` | 送入判定的用户消息截断长度 |
+| `mr_progress_intent_audit` | `true` | 判定结果写入 `logs/mr-progress-intent.jsonl` |
+| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 WeITSM-MR 知识库 |
+| `mr_reply_judge_enabled` | `true` | 复检时用独立 LLM 判定 MR 作者回复语义（NON_ISSUE/FIXED_CLAIM/QUESTION/DISCUSSION/UNRELATED/NO_REPLY）；关闭后回退旧的关键词兜底 |
+| `mr_reply_judge_timeout_sec` | `120` | 回复语义判定单次 LLM 调用超时（秒） |
+| `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复条数（取最新 N 条） |
+| `mr_reply_judge_max_chars` | `500` | 单条回复送入判定前的截断长度 |
+| `mr_reply_judge_audit` | `true` | 判定结果写入 `logs/mr-reply-judge.jsonl`（便于复核误关闭） |
+| `mr_note_detail_mode` | `auto` | 汇总 Note 详略：`auto`=行级风险只留一行索引、非行级（低风险/无位置）保留完整详情；`full`=旧行为（全部完整详情）；`summary`=仅结论+计数 |
+| `mr_note_max_items` | `20` | 汇总 Note 中索引/详情各自最多列出的条数（超出省略并提示） |
 | `mr_recheck_note_overwrite` | `true` | 重检时删除旧复检 Note（保留首检 Note），只保留最新一次复检结果；删除失败时退化为并存 |
 | `mr_replay_on_startup` | `false` | 启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求自动补检（默认关闭，防误触发） |
 | `mr_replay_scan_minutes` | `30` | 启动补偿扫描时间窗口（分钟） |

@@ -2838,7 +2838,10 @@ class WSBot:
                 _st = (STATE.get("mr_reviews") or {}).get(task.dedup_key) or {}
                 _existing_note_id = _st.get("recheck_note_id")
             _cmd = [py, str(skill_dir / "scripts" / "4-submit-review" / "mr_note_poster.py"),
-                    "--repo", safe_repo, "--mrId", task.mr_id]
+                    "--repo", safe_repo, "--mrId", task.mr_id,
+                    # 二十八章：Note 详略模式（行级风险只留索引，非行级保留详情）
+                    "--noteMode", str(_live("mr_note_detail_mode", "auto")),
+                    "--maxItems", str(int(_live("mr_note_max_items", 20)))]
             if _existing_note_id:
                 _cmd += ["--noteId", str(_existing_note_id)]
             p = await loop.run_in_executor(self._mr_executor, _run, _cmd)
@@ -3168,6 +3171,128 @@ class WSBot:
             return []
 
     @staticmethod
+    def _fetch_mr_author(repo: str, mr_id: str) -> str:
+        """二十七章：取 MR 作者工号（username）。失败返回空串（不做回复判定）。"""
+        import shutil
+        exe = shutil.which("codehub-cli")
+        if not exe:
+            return ""
+        try:
+            p = subprocess.run(
+                [exe, "mr", "view", str(mr_id), "-p", repo,
+                 "--host", "green", "--json", "author"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+            if p.returncode != 0 or not p.stdout.strip():
+                return ""
+            data = json.loads(p.stdout)
+            author = (data.get("author") if isinstance(data, dict) else {}) or {}
+            return str(author.get("username") or "").strip()
+        except Exception as e:
+            print(f"[{now()}] [回复判定] 取 MR 作者异常 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return ""
+
+    def _judge_replies_llm(self, repo: str, mr_id: str, mr_url: str,
+                           open_issues: list, mr_author: str):
+        """二十七章：独立 LLM 判定 MR 作者回复语义。
+
+        返回 (verdicts, ok)：
+        - 开关关闭 / 无 MR 作者回复 → ({}, True)（无需兜底）
+        - LLM 失败 / 输出不可解析 → ({}, False)（调用方回退关键词）
+        """
+        if not bool(_live("mr_reply_judge_enabled", True)):
+            return {}, True
+        targets = [it for it in open_issues
+                   if _behavior.has_author_reply(it, mr_author)]
+        if not targets:
+            return {}, True
+        try:
+            prompt = PROMPTS.get("mr-reply-judge", {
+                "mr_url": mr_url,
+                "mr_author": mr_author,
+                "issues_block": _behavior.format_reply_judge_input(
+                    targets, mr_author,
+                    int(_live("mr_reply_judge_max_replies", 5)),
+                    int(_live("mr_reply_judge_max_chars", 500))),
+            })
+            reply = ask_agent(
+                prompt, chat_key=f"mr_reply_judge:{repo}#{mr_id}",
+                timeout=int(_live("mr_reply_judge_timeout_sec", 120)),
+                kind="chat")
+            valid = [it.get("id") for it in targets if it.get("id")]
+            verdicts = _behavior.parse_reply_verdicts(reply or "", valid)
+            if not verdicts:
+                print(f"[{now()}] [回复判定] LLM 无有效输出，回退关键词 mr={mr_id}")
+                return {}, False
+            counts = {}
+            for v in verdicts.values():
+                counts[v["verdict"]] = counts.get(v["verdict"], 0) + 1
+            print(f"[{now()}] [回复判定] mr={mr_id} 意见={len(targets)} 判定="
+                  + ",".join(f"{k}:{v}" for k, v in counts.items()))
+            return verdicts, True
+        except Exception as e:
+            print(f"[{now()}] [回复判定] 判定异常，回退关键词 mr={mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return {}, False
+
+    @staticmethod
+    def _audit_reply_judge(repo: str, mr_id: str, discussion_id: str,
+                           verdict: dict, action: str) -> None:
+        """二十七章：回复判定审计日志（便于复核误关闭）。"""
+        if not bool(_live("mr_reply_judge_audit", True)):
+            return
+        try:
+            path = BASE_DIR / "logs" / "mr-reply-judge.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"ts": now(), "mr": f"{repo}#{mr_id}",
+                   "issue_id": str(discussion_id),
+                   "verdict": (verdict or {}).get("verdict"),
+                   "evidence": str((verdict or {}).get("evidence") or "")[:300],
+                   "action": action}
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _apply_reply_verdicts(self, repo: str, mr_id: str, verdicts: dict,
+                              open_issues: list, mr_author: str) -> dict:
+        """二十七章：按 LLM 判定关闭 NON_ISSUE（仅限 MR 作者回复）。"""
+        result = {"resolved": [], "skipped": 0, "failed": 0}
+        by_id = {str(it.get("id") or "").lower(): it for it in open_issues}
+        for did, v in (verdicts or {}).items():
+            if v.get("verdict") not in _behavior.REPLY_CLOSABLE:
+                continue
+            it = by_id.get(did) or {}
+            if not _behavior.has_author_reply(it, mr_author):
+                result["skipped"] += 1
+                print(f"[{now()}] [回复判定] 跳过 discussion={did[:8]} "
+                      f"（无 MR 作者回复）")
+                self._audit_reply_judge(repo, mr_id, did, v, "skipped_no_author")
+                continue
+            if self._resolve_issue(repo, mr_id, did):
+                loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                result["resolved"].append((did, loc))
+                # 知识库只收作者**原文**（LLM evidence 是摘要，会污染知识库）；
+                # 原文不足 10 字符（如「无影响」）时由 _record_ignore_reason 跳过
+                _reason = ""
+                for r in reversed(it.get("replies") or []):
+                    if not isinstance(r, dict):
+                        continue
+                    if (str(r.get("author") or "").strip().lower()
+                            == str(mr_author or "").strip().lower()):
+                        _reason = str(r.get("body") or "").strip()
+                        break
+                self._record_ignore_reason(repo, mr_id, it, reason=_reason)
+                print(f"[{now()}] [回复判定] 关闭 discussion={did[:8]} "
+                      f"依据={str(v.get('evidence') or '')[:60]}")
+                self._audit_reply_judge(repo, mr_id, did, v, "resolved")
+            else:
+                result["failed"] += 1
+                self._audit_reply_judge(repo, mr_id, did, v, "resolve_failed")
+        return result
+
+    @staticmethod
     def _resolve_issue(repo: str, mr_id: str, discussion_id: str) -> bool:
         """二十一章：resolve 一条 Discussion（关闭 issue）。失败重试 1 次。"""
         import shutil
@@ -3193,11 +3318,16 @@ class WSBot:
         return False
 
     def _auto_resolve_issues(self, repo: str, mr_id: str, reply: str,
-                             open_issues: list) -> dict:
+                             open_issues: list, keyword_fallback: bool = True,
+                             mr_author: str = "") -> dict:
         """二十一章：按 agent 的 ISSUE 判定关闭「已解决 / 不成立」的意见。
 
         返回 {"resolved": [(id, 位置)], "kept": N, "failed": N, "parsed": N}。
         只处理注入清单内的 id（防编造）；失败不影响检视主流程。
+
+        二十七章：keyword_fallback=False 表示 LLM 回复判定已成功——
+        关键词兜底不再覆盖 LLM 结论（避免「这不是问题吗？」被误关）；
+        且兜底只认 MR 作者回复（mr_author 为空则不做兜底）。
         """
         result = {"resolved": [], "kept": 0, "failed": 0, "parsed": 0}
         if not open_issues:
@@ -3226,31 +3356,40 @@ class WSBot:
                 result["kept"] += 1
 
         # 二十二章兜底（实盘 bug：MR 171 作者回复"非问题"但 agent 判部分解决，
-        # 意见悬挂）：agent 未判可关闭时，若意见下已有非 bot 回复命中忽略语义
+        # 意见悬挂）：agent 未判可关闭时，若 MR 作者回复命中忽略语义
         # （忽略/非问题/误报等）→ 直接关闭（关键词直判）。
-        for it in open_issues:
-            did = str(it.get("id") or "").lower()
-            v = verdicts.get(did)
-            if v and v["status"] in _behavior.RESOLVABLE_VERDICTS:
-                continue  # 正常流程已关闭
-            reason = ""
-            for r in (it.get("replies") or []):
-                body = str(r.get("body") or "").strip()
-                if body and _behavior.REPLY_IGNORE_RE.search(body):
-                    reason = body
-                    break
-            if not reason:
-                continue
-            if self._resolve_issue(repo, mr_id, did):
-                loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
-                result["resolved"].append((did, loc))
-                self._record_ignore_reason(repo, mr_id, it)
-                if v:
-                    result["kept"] = max(0, result["kept"] - 1)
-                print(f"[{now()}] [自动关闭] 依据回复关键词关闭 discussion={did[:8]} "
-                      f"「{reason[:40]}」")
-            else:
-                result["failed"] += 1
+        # 二十七章：LLM 判定成功时不再启用（LLM 结论优先）；无作者工号则不兜底。
+        if keyword_fallback and mr_author:
+            for it in open_issues:
+                did = str(it.get("id") or "").lower()
+                v = verdicts.get(did)
+                if v and v["status"] in _behavior.RESOLVABLE_VERDICTS:
+                    continue  # 正常流程已关闭
+                if not _behavior.has_author_reply(it, mr_author):
+                    continue
+                reason = ""
+                for r in (it.get("replies") or []):
+                    if not isinstance(r, dict):
+                        continue
+                    if (str(r.get("author") or "").strip().lower()
+                            != mr_author.strip().lower()):
+                        continue  # 只认 MR 作者回复
+                    body = str(r.get("body") or "").strip()
+                    if body and _behavior.REPLY_IGNORE_RE.search(body):
+                        reason = body
+                        break
+                if not reason:
+                    continue
+                if self._resolve_issue(repo, mr_id, did):
+                    loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                    result["resolved"].append((did, loc))
+                    self._record_ignore_reason(repo, mr_id, it)
+                    if v:
+                        result["kept"] = max(0, result["kept"] - 1)
+                    print(f"[{now()}] [自动关闭] 依据回复关键词关闭 "
+                          f"discussion={did[:8]}「{reason[:40]}」")
+                else:
+                    result["failed"] += 1
         print(f"[{now()}] [自动关闭] mr={mr_id} 判定="
               + ",".join(f"{k}:{v}" for k, v in counts.items())
               + f" resolve成功={len(result['resolved'])} 失败={result['failed']}"
@@ -3611,14 +3750,16 @@ class WSBot:
             return []
 
     @staticmethod
-    def _record_ignore_reason(repo: str, mr_id: str, issue: dict) -> None:
+    def _record_ignore_reason(repo: str, mr_id: str, issue: dict,
+                              reason: str = "") -> None:
         """二十二章：把作者回复中的忽略理由写入 WeITSM-MR 知识库。
 
-        仅当回复含**实质理由**（≥10 字符）时写入（"忽略该问题"等无信息量短语跳过）。
+        仅当理由含**实质内容**（≥10 字符）时写入（"无影响"等短语跳过）。
+        reason 非空时（二十七章 LLM 判定依据）优先使用。
         去重 + 上限由 append_mr_knowledge 处理；失败不影响主流程。
         """
-        reason = ""
-        for r in (issue or {}).get("replies") or []:
+        reason = str(reason or "").strip()
+        for r in ([] if reason else ((issue or {}).get("replies") or [])):
             if not isinstance(r, dict):
                 continue
             body = re.sub(r"\s+", " ", str(r.get("body") or "")).strip()
@@ -3652,6 +3793,31 @@ class WSBot:
         return (f"📊 {label}该群共检视 {len(reviewed)} 个 MR，"
                 f"累计提出 {total_issues} 个 issue（未闭环 {open_issues} 个）")
 
+    @staticmethod
+    def _progress_header_parts(counts: dict) -> str:
+        """二十八/二十九章：统计头只列非零分类（零值不占篇幅）。"""
+        order = (("未检视", "未检视"), ("未闭环", "未闭环"),
+                 ("已闭环", "已闭环"), ("已合入", "已合入"),
+                 ("已关闭", "已关闭"), ("无法访问", "无法访问"))
+        return " / ".join(f"{name} {counts.get(cat, 0)}"
+                          for name, cat in order if counts.get(cat, 0))
+
+    @staticmethod
+    def _compact_progress_reason(cat: str, reason: str) -> str:
+        """进度清单条目的简短状态（与段标题不重复）。"""
+        r = str(reason or "").strip()
+        if cat in ("未检视", "已合入"):
+            return ""
+        if cat == "未闭环":
+            return r.replace("当前MR还有", "还有")
+        if cat == "已闭环":
+            return ("意见已全部关闭，待合入" if "全部关闭" in r else "待合入")
+        if cat == "已关闭":
+            return "MR 已关闭"
+        if cat == "无法访问":
+            return "无权限（403）"
+        return r
+
     async def _build_mr_progress_list(self, group_id: str, start_dt, label: str,
                                       sections: set) -> str:
         """进度清单：扫描 chat.jsonl + 逐 MR 分类，按 sections 展示明细段。"""
@@ -3675,24 +3841,20 @@ class WSBot:
                 entry, remote.get("unresolved_discussions_count"),
                 remote.get("state", ""), bool(remote.get("forbidden")))
             groups[cat].append((url, reason))
-        item_tpl = BEHAVIOR_FORMATS.get(
-            "mr_progress_item", "{{url}}  --【{{bot}}进度检视】：{{reason}}")
+        counts = {cat: len(groups[cat]) for cat in groups}
         header_tpl = BEHAVIOR_FORMATS.get(
-            "mr_progress_header",
-            "📊 {{label}}该群共 {{total}} 个 MR：未检视 {{unreviewed}} 个 / "
-            "未闭环 {{open}} 个 / 已闭环 {{closed}} 个 / 已合入 {{merged}} 个 / "
-            "已关闭 {{closed_mr}} 个 / 无法访问 {{forbidden}} 个")
+            "mr_progress_header_compact",
+            "📊 {{label}}该群共 {{total}} 个 MR：{{parts}}")
         lines = [_render_tpl(header_tpl, {
             "label": label, "total": len(mrs),
-            "unreviewed": len(groups["未检视"]),
-            "open": len(groups["未闭环"]),
-            "closed": len(groups["已闭环"]),
-            "merged": len(groups["已合入"]),
-            "closed_mr": len(groups["已关闭"]),
-            "forbidden": len(groups["无法访问"]),
+            "parts": self._progress_header_parts(counts),
         })]
+        item_tpl = BEHAVIOR_FORMATS.get(
+            "mr_progress_item_compact", "- {{url}}{{reason}}")
+        section_tpl = BEHAVIOR_FORMATS.get(
+            "mr_progress_section", "**{{name}}（{{count}}）：**")
         for title, cat in (("尚未检视", "未检视"), ("未闭环", "未闭环"),
-                           ("已闭环", "已闭环"), ("已合入", "已合入"),
+                           ("已闭环 · 待合入", "已闭环"), ("已合入", "已合入"),
                            ("已关闭", "已关闭"), ("无法访问", "无法访问")):
             if cat not in sections:
                 continue
@@ -3700,34 +3862,136 @@ class WSBot:
             if not items:
                 continue
             lines.append("")
-            lines.append(f"**{title}（{len(items)}）：**")
+            lines.append(_render_tpl(section_tpl, {
+                "name": title, "count": len(items)}))
             for url, reason in items:
+                short = self._compact_progress_reason(cat, reason)
+                suffix = f"  （{short}）" if short else ""
                 lines.append(_render_tpl(item_tpl, {
-                    "url": url, "bot": _bot_display_name(), "reason": reason}))
+                    "url": url, "reason": suffix}))
         print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} MR={len(mrs)} "
               f"未检视={len(groups['未检视'])} 未闭环={len(groups['未闭环'])} "
               f"已闭环={len(groups['已闭环'])} 已合入={len(groups['已合入'])}")
         return "\n".join(lines)
 
+    @staticmethod
+    def _audit_progress_intent(group_id: str, sender: str, text: str,
+                               decision: dict, action: str,
+                               fallback: bool = False) -> None:
+        """二十九章：进度意图判定审计（便于复核误判）。"""
+        if not bool(_live("mr_progress_intent_audit", True)):
+            return
+        try:
+            path = BASE_DIR / "logs" / "mr-progress-intent.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {
+                "ts": now(), "group": group_id, "sender": sender,
+                "text": str(text or "")[:200],
+                "intent": (decision or {}).get("intent"),
+                "time": (decision or {}).get("time"),
+                "sections": sorted((decision or {}).get("sections") or []),
+                "list": bool((decision or {}).get("list")),
+                "evidence": str((decision or {}).get("evidence") or "")[:200],
+                "action": action, "fallback": bool(fallback),
+            }
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _judge_progress_intent(self, group_id: str, text: str, ctx: dict):
+        """二十九章：LLM 判定进度查询意图。返回 (decision|None, ok)。
+
+        失败/输出不可解析 → (None, False)，调用方回退关键词逻辑。
+        """
+        if AGENT is None:
+            return None, False
+        try:
+            last = ""
+            if ctx:
+                last = (f"时间范围：{ctx.get('label') or ''}；"
+                        f"回答摘要：{str(ctx.get('summary') or '')[:300]}")
+            prompt = PROMPTS.get("mr-progress-intent", {
+                "user_msg": str(text or "")[
+                    :int(_live("mr_progress_intent_max_chars", 500))],
+                "last_progress": last,
+            })
+            res = AGENT.ask_once(
+                prompt, timeout=int(_live("mr_progress_intent_timeout_sec", 60)))
+            decision = _behavior.parse_progress_intent(
+                res.text if res.ok else "")
+            if not decision.get("ok"):
+                print(f"[{now()}] [进度意图] LLM 输出不可解析，回退关键词 "
+                      f"群={group_id}")
+                return None, False
+            print(f"[{now()}] [进度意图] 群={group_id} "
+                  f"intent={decision['intent']} time={decision['time']} "
+                  f"list={decision['list']} "
+                  f"sections={','.join(sorted(decision['sections'])) or '-'}")
+            return decision, True
+        except Exception as e:
+            print(f"[{now()}] [进度意图] 判定异常，回退关键词 群={group_id}: "
+                  f"{type(e).__name__}: {e}")
+            return None, False
+
     async def _handle_mr_progress(self, sender: str, group_id: str, text: str,
                                   msg_id: str) -> bool:
-        """十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）。
+        """十九章 + 二十九章：MR 检视进度查询（仅 MR 专用群 + 白名单用户）。
 
-        三种问法形态：
-        - 统计型（检视了多少 MR / 提了多少 issue）→ 一行统计（要求清单时附清单）
-        - 进度型（没闭环/尚未合入）→ 统计头 + 关注段明细
-        - 清单追问（"列一下/展开/哪些"）→ 复用最近一次查询的时间范围列全部清单
+        意图由 LLM 判定（INTENT/TIME/SECTIONS/LIST），失败回退关键词。
+        权限始终在代码侧校验；非管理员明确拒绝（不落答疑）。
         """
         ctx = self._mr_progress_ctx.get(group_id or "")
         if ctx and time.time() - float(ctx.get("ts") or 0) >= 600:
             ctx = None  # 上下文过期
-        # 二十三章：队列状态查询（检视中 + 排队中清单）——先于进度问法判定
-        is_queue_query = bool(_behavior.QUEUE_QUERY_RE.search(text or ""))
-        is_followup = bool(_behavior.is_list_followup(text))
-        if (not is_queue_query and not _behavior.PROGRESS_QUERY_RE.search(text or "")
-                and not is_followup):
-            return False
-        # 问法已确认是进度类 → 再判权限：无权限明确拒绝（不落到答疑，
+        mode = str(_live("mr_progress_intent_mode", "llm_prefilter")
+                   or "llm_prefilter")
+        decision = None
+        if mode != "keyword":
+            candidate = (mode == "llm" or bool(ctx)
+                         or _behavior.progress_intent_prefilter(text))
+            if candidate:
+                loop = asyncio.get_event_loop()
+                decision, ok = await loop.run_in_executor(
+                    None, self._judge_progress_intent, group_id, text, ctx)
+                if not ok:
+                    print(f"[{now()}] [进度意图] 判定失败，回退关键词 "
+                          f"群={group_id}")
+                if decision and decision["intent"] == "NOT_PROGRESS":
+                    self._audit_progress_intent(
+                        group_id, sender, text, decision, "not_progress")
+                    return False
+            else:
+                return False
+        if decision is None:
+            # 关键词兜底（LLM 关闭 / 失败 / 输出非法）
+            is_queue = bool(_behavior.QUEUE_QUERY_RE.search(text or ""))
+            is_followup = bool(_behavior.is_list_followup(text))
+            if (not is_queue
+                    and not _behavior.PROGRESS_QUERY_RE.search(text or "")
+                    and not is_followup):
+                return False
+            if is_queue:
+                decision = {"intent": "QUEUE", "time": "UNKNOWN",
+                            "sections": set(), "list": False,
+                            "evidence": "keyword"}
+            elif is_followup:
+                decision = {"intent": "PROGRESS_LIST", "time": "UNKNOWN",
+                            "sections": set(), "list": True,
+                            "evidence": "keyword"}
+            elif _behavior.is_stats_query(text):
+                decision = {"intent": "PROGRESS_STATS", "time": "UNKNOWN",
+                            "sections": set(),
+                            "list": _behavior.wants_list(text),
+                            "evidence": "keyword"}
+            else:
+                decision = {
+                    "intent": "PROGRESS", "time": "UNKNOWN",
+                    "sections": _behavior.progress_sections_for_query(text),
+                    "list": _behavior.wants_list(text), "evidence": "keyword"}
+            self._audit_progress_intent(
+                group_id, sender, text, decision, "keyword_fallback", True)
+        # 意图确认是进度类 → 再判权限：无权限明确拒绝（不落到答疑，
         # 否则非管理员绕道答疑同样能问出进度信息）
         allowed = self._mr_progress_allowed(group_id)
         if not allowed or sender.lower() not in allowed:
@@ -3736,45 +4000,56 @@ class WSBot:
                 "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）")
             await self.send_reply_with_quote(group_id, msg_id, _render_tpl(
                 tpl, {"admins": "、".join(allowed) if allowed else "未配置"}))
+            self._audit_progress_intent(
+                group_id, sender, text, decision, "denied")
             print(f"[{now()}] [进度汇总] 拒绝非管理员 sender={sender} 群={group_id}")
             return True
         all_sections = {"未检视", "未闭环", "已闭环", "已合入", "已关闭", "无法访问"}
-        if is_queue_query:
+        intent = decision["intent"]
+        if intent == "QUEUE":
             msg = self._mr_queue_status_text()
-            await self.send_reply_with_quote(group_id, msg_id, msg)
+            self._audit_progress_intent(
+                group_id, sender, text, decision, "answered")
             print(f"[{now()}] [进度汇总] 队列状态 群={group_id} "
                   f"运行={sum(1 for v in self._mr_tasks.values() if v.get('status') in ('pending','running'))} "
                   f"排队={len(self._mr_queue)}")
+            await self.send_reply_with_quote(group_id, msg_id, msg)
             return True
-        if is_followup:
-            if ctx:
-                start_dt = ctx["start_dt"]
-                label = ctx["label"]
-            else:
-                # 追问兜底（重启后 ctx 丢失等）：默认时间范围列全部清单，
-                # 不再落到答疑（答疑 agent 会自行查询并给出不一致的格式）
-                start_dt, label = _behavior.parse_progress_time_range(text)
-            msg = await self._build_mr_progress_list(group_id, start_dt, label,
-                                                     all_sections)
+        # 时间范围：追问优先沿用上一轮；LLM token 次之；最后按原文解析
+        if (intent == "PROGRESS_LIST"
+                and decision.get("time") in (None, "", "UNKNOWN") and ctx):
+            start_dt, label = ctx["start_dt"], ctx["label"]
+        elif decision.get("time") and decision["time"] != "UNKNOWN":
+            start_dt, label = _behavior.progress_time_from_token(
+                decision["time"])
         else:
             start_dt, label = _behavior.parse_progress_time_range(text)
-            if _behavior.is_stats_query(text):
-                stats = await self._build_mr_stats_line(group_id, start_dt, label)
-                if _behavior.wants_list(text):
-                    lst = await self._build_mr_progress_list(
-                        group_id, start_dt, label, all_sections)
-                    msg = stats + "\n\n" + lst
-                else:
-                    msg = stats
+        if intent == "PROGRESS_LIST":
+            sections = decision.get("sections") or all_sections
+            msg = await self._build_mr_progress_list(
+                group_id, start_dt, label, sections)
+        elif intent == "PROGRESS_STATS":
+            stats = await self._build_mr_stats_line(group_id, start_dt, label)
+            if decision.get("list"):
+                lst = await self._build_mr_progress_list(
+                    group_id, start_dt, label, all_sections)
+                msg = stats + "\n\n" + lst
             else:
-                sections = (_behavior.progress_sections_for_query(text)
-                            if not _behavior.wants_list(text) else all_sections)
-                msg = await self._build_mr_progress_list(group_id, start_dt, label,
-                                                         sections)
+                msg = stats
+        else:  # PROGRESS
+            sections = decision.get("sections") or {
+                "未检视", "未闭环", "已闭环", "已合入"}
+            if decision.get("list"):
+                sections = all_sections
+            msg = await self._build_mr_progress_list(
+                group_id, start_dt, label, sections)
         self._mr_progress_ctx[group_id or ""] = {
-            "ts": time.time(), "start_dt": start_dt, "label": label}
+            "ts": time.time(), "start_dt": start_dt, "label": label,
+            "summary": msg[:300]}
+        self._audit_progress_intent(
+            group_id, sender, text, decision, "answered")
         print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} "
-              f"followup={is_followup} len={len(msg)}")
+              f"intent={intent} len={len(msg)}")
         await self.send_reply_with_quote(group_id, msg_id, msg)
         return True
 
@@ -4286,6 +4561,9 @@ class WSBot:
         err = ""
         resolve_result = None
         open_issues = []
+        _mr_author = ""
+        _judge_failed = False
+        _reply_resolve = None
         try:
             loop = asyncio.get_event_loop()
             timeout = int(_live("mr_review_timeout_sec", 1800))
@@ -4296,6 +4574,31 @@ class WSBot:
             if task.is_recheck:
                 open_issues = await loop.run_in_executor(
                     self._mr_executor, self._fetch_open_issues, task.repo, task.mr_id)
+                # 二十七章：先由独立 LLM 判定 MR 作者回复语义，NON_ISSUE 直接关闭；
+                # 关闭后的意见不再进入 agent 的历史判定/风险清单/新意见比对。
+                if open_issues:
+                    _mr_author = await loop.run_in_executor(
+                        self._mr_executor, self._fetch_mr_author,
+                        task.repo, task.mr_id)
+                    if _mr_author:
+                        _verdicts, _judge_ok = await loop.run_in_executor(
+                            self._mr_executor, self._judge_replies_llm,
+                            task.repo, task.mr_id, task.mr_url,
+                            open_issues, _mr_author)
+                        _judge_failed = not _judge_ok
+                        if _verdicts:
+                            _reply_resolve = await loop.run_in_executor(
+                                self._mr_executor, self._apply_reply_verdicts,
+                                task.repo, task.mr_id, _verdicts,
+                                open_issues, _mr_author)
+                            _closed_ids = {
+                                str(d).lower()
+                                for d, _loc in (_reply_resolve.get("resolved") or [])}
+                            if _closed_ids:
+                                open_issues = [
+                                    it for it in open_issues
+                                    if str(it.get("id") or "").lower()
+                                    not in _closed_ids]
                 # 二十六章：已关闭位置的风险不进「历史结论摘要」——否则 agent
                 # 会按代码证据把它们再判成"未解决"（作者已确认非问题的也会被翻出来）
                 try:
@@ -4349,7 +4652,19 @@ class WSBot:
                         and reply):
                     resolve_result = await loop.run_in_executor(
                         self._mr_executor, self._auto_resolve_issues,
-                        task.repo, task.mr_id, reply, open_issues)
+                        task.repo, task.mr_id, reply, open_issues,
+                        (_judge_failed and bool(_mr_author)), _mr_author)
+            # 二十七章：把「依据作者回复关闭」的结果并入统一回执
+            if _reply_resolve and _reply_resolve.get("resolved"):
+                if resolve_result is None:
+                    resolve_result = {"resolved": [], "kept": 0,
+                                      "failed": 0, "parsed": 0}
+                resolve_result["resolved"] = (
+                    list(_reply_resolve["resolved"])
+                    + list(resolve_result.get("resolved") or []))
+                resolve_result["failed"] = (
+                    int(resolve_result.get("failed") or 0)
+                    + int(_reply_resolve.get("failed") or 0))
             elif task.depth == "quick":
                 prompt = PROMPTS.get("mr-review-quick", dict(_vars, tool_budget=3))
                 reply = await loop.run_in_executor(
