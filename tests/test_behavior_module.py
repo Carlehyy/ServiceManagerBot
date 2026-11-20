@@ -931,5 +931,66 @@ class TestProgressCompact(unittest.TestCase):
                          "无权限（403）")
 
 
+class TestOwnerDigestFormat(unittest.TestCase):
+    """定时摘要（赵博涵/邱昌华）紧凑格式。"""
+
+    def _state(self):
+        return {"repo/a#1": {"status": "done", "group_id": "g",
+                             "finished_ts": time.time(), "risk_level": "medium"}}
+
+    def test_compact_format(self):
+        import earobot
+        with mock.patch.object(earobot, "STATE",
+                               {"mr_reviews": self._state()}), \
+             mock.patch.object(
+                 earobot.WSBot, "_query_mr_remote",
+                 return_value={"state": "open",
+                               "unresolved_discussions_count": 0,
+                               "title": "修复导入重复值判定"}):
+            out = earobot.action_mr_owner_digest(
+                groups=["g"], label="截至目前")
+        self.assertIn("📊 截至目前，您名下 1 个 MR 待合入：", out)
+        self.assertIn("**a（1）**", out)
+        self.assertIn("- #1 🟡 修复导入重复值判定", out)
+        self.assertIn(
+            "https://codehub-g.huawei.com/repo/a/merge_requests/1", out)
+        self.assertNotIn("已闭环 1 个 / 待合入 1 个", out)
+        self.assertNotIn("**已闭环（1）：**", out)
+
+    def test_grouped_by_repo(self):
+        import earobot
+        now = time.time()
+        state = {
+            "repo/a#1": {"status": "done", "group_id": "g",
+                         "finished_ts": now, "risk_level": "low"},
+            "repo/b#2": {"status": "done", "group_id": "g",
+                         "finished_ts": now - 10, "risk_level": "high"},
+        }
+
+        def fake_query(repo, mid):
+            return {"state": "open", "unresolved_discussions_count": 0,
+                    "title": f"标题{mid}"}
+
+        with mock.patch.object(earobot, "STATE", {"mr_reviews": state}), \
+             mock.patch.object(earobot.WSBot, "_query_mr_remote",
+                               side_effect=fake_query):
+            out = earobot.action_mr_owner_digest(
+                groups=["g"], label="截至目前")
+        self.assertLess(out.index("**a（1）**"), out.index("**b（1）**"))
+        self.assertIn("- #1 🔵 标题1", out)
+        self.assertIn("- #2 🔴 标题2", out)
+
+    def test_no_pending_returns_empty(self):
+        import earobot
+        with mock.patch.object(earobot, "STATE",
+                               {"mr_reviews": self._state()}), \
+             mock.patch.object(
+                 earobot.WSBot, "_query_mr_remote",
+                 return_value={"state": "merged"}):
+            out = earobot.action_mr_owner_digest(
+                groups=["g"], label="截至目前")
+        self.assertEqual(out, "")
+
+
 if __name__ == "__main__":
     unittest.main()

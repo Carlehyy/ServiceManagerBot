@@ -1057,26 +1057,43 @@ def action_mr_owner_digest(groups: list | None = None,
     def _check(item):
         key, repo, mid, _ts = item
         url = f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}"
+        entry = state.get(key) or {}
+        risk = _behavior.normalize_risk_level(entry.get("risk_level") or "")
         try:
             remote = WSBot._query_mr_remote(repo, mid)
             cat, _reason = _behavior.classify_mr(
-                state.get(key) or {}, remote.get("unresolved_discussions_count"),
+                entry, remote.get("unresolved_discussions_count"),
                 remote.get("state", ""), bool(remote.get("forbidden")))
-            return url, cat
+            title = re.sub(r"\s+", " ", str(remote.get("title") or "")).strip()
+            return url, cat, repo, mid, title, risk
         except Exception as e:
             print(f"[{now()}] [MR摘要] 查询失败 mr={key}: {type(e).__name__}: {e}")
-            return url, ""
+            return url, "", repo, mid, "", risk
 
     with ThreadPoolExecutor(max_workers=5) as ex:
         results = list(ex.map(_check, candidates))
-    closed = [url for url, cat in results if cat == "已闭环"]
+    closed = [(url, repo, mid, title, risk)
+              for url, cat, repo, mid, title, risk in results
+              if cat == "已闭环"]
     if not closed:
         print(f"[{now()}] [MR摘要] 群={group_list} 无待合入 MR，跳过发送")
         return ""
     n = len(closed)
-    lines = [f"📊 {label}您名下共 {n} 个 MR 待合入： "
-             f"【已闭环 {n} 个 / 待合入 {n} 个 】", "",
-             f"**已闭环（{n}）：**"] + closed
+    risk_emoji = {"high": "🔴", "medium": "🟡", "low": "🔵", "none": "🟢"}
+    grouped = {}
+    for url, repo, mid, title, risk in closed:
+        grouped.setdefault(repo, []).append((url, mid, title, risk))
+    lines = [f"📊 {label}，您名下 {n} 个 MR 待合入："]
+    for repo, items in grouped.items():
+        short_repo = repo.rsplit("/", 1)[-1]
+        lines.append("")
+        lines.append(f"**{short_repo}（{len(items)}）**")
+        for url, mid, title, risk in items:
+            head = f"- #{mid} {risk_emoji.get(risk, '⚪')}"
+            if title:
+                head += f" {title[:60]}{'…' if len(title) > 60 else ''}"
+            lines.append(head)
+            lines.append(f"  {url}")
     print(f"[{now()}] [MR摘要] 群={group_list} 候选={len(candidates)} 已闭环={n}")
     return "\n".join(lines)
 
@@ -2965,7 +2982,7 @@ class WSBot:
 
     @staticmethod
     def _query_mr_remote(repo: str, mr_id: str) -> dict:
-        """十九章：查 MR 的 state + unresolved_discussions_count（失败返回 {}）。
+        """十九章：查 MR 的 state + unresolved_discussions_count + title（失败返回 {}）。
 
         Windows 注意：npm 只生成 .cmd/.ps1 shim，Python subprocess 直接传
         "codehub-cli" 会 FileNotFoundError（CreateProcess 不应用 PATHEXT）——
@@ -2980,7 +2997,7 @@ class WSBot:
             p = subprocess.run(
                 [exe, "mr", "view", str(mr_id), "-p", repo,
                  "--host", "green", "--format", "json",
-                 "--json", "state,unresolved_discussions_count"],
+                 "--json", "state,unresolved_discussions_count,title"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=15)
             if p.returncode == 0 and p.stdout.strip():

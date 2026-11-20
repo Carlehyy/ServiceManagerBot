@@ -17,40 +17,28 @@
       "notify_on": "failure"
     },
     {
-      "id": "mr_digest_z00804913_1030",
+      "id": "mr_digest_z00804913_1150",
       "enabled": true,
-      "cron": "30 10 * * *",
+      "cron": "50 11 * * *",
       "action": "mr_owner_digest",
       "send_via": "bot",
       "receiver": { "type": "private", "id": "z00804913" },
       "params": { "groups": ["812115498060886761"], "label": "截至目前" },
       "raw_notify": true,
       "timeout_sec": 300,
-      "label": "赵博涵 MR 待合入提醒 10:30"
+      "label": "赵博涵 MR 待合入提醒 11:50"
     },
     {
-      "id": "mr_digest_z00804913_1500",
+      "id": "mr_digest_z00804913_1750",
       "enabled": true,
-      "cron": "0 15 * * *",
+      "cron": "50 17 * * *",
       "action": "mr_owner_digest",
       "send_via": "bot",
       "receiver": { "type": "private", "id": "z00804913" },
       "params": { "groups": ["812115498060886761"], "label": "截至目前" },
       "raw_notify": true,
       "timeout_sec": 300,
-      "label": "赵博涵 MR 待合入提醒 15:00"
-    },
-    {
-      "id": "mr_digest_z00804913_1730",
-      "enabled": true,
-      "cron": "30 17 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": { "type": "private", "id": "z00804913" },
-      "params": { "groups": ["812115498060886761"], "label": "截至目前" },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "赵博涵 MR 待合入提醒 17:30"
+      "label": "赵博涵 MR 待合入提醒 17:50"
     },
     {
       "id": "mr_digest_q00807353_1030",
