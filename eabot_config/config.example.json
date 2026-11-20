@@ -74,10 +74,15 @@
   "mr_note_detail_mode": "auto",
   "mr_note_max_items": 20,
   "mr_recheck_note_overwrite": true,
-  "mr_replay_on_startup": false,
-  "mr_replay_scan_minutes": 30,
+  "mr_replay_on_startup": true,
+  "mr_replay_scan_minutes": 10,
   "mr_replay_max_per_scan": 3,
+  "mr_resume_scan_history": false,
+  "mr_resume_scan_groups": [],
   "mr_queue_enabled": true,
   "mr_queue_max": 10,
-  "mr_queue_ttl_sec": 1800
+  "mr_queue_ttl_sec": 1800,
+  "mr_review_resume_mode": "auto",
+  "mr_review_resume_max": 3,
+  "mr_review_inject_max_per_min": 5
 }

@@ -146,12 +146,17 @@
 | `mr_note_detail_mode` | `auto` | 汇总 Note 详略：`auto`=行级风险只留一行索引、非行级（低风险/无位置）保留完整详情；`full`=旧行为（全部完整详情）；`summary`=仅结论+计数 |
 | `mr_note_max_items` | `20` | 汇总 Note 中索引/详情各自最多列出的条数（超出省略并提示） |
 | `mr_recheck_note_overwrite` | `true` | 重检时删除旧复检 Note（保留首检 Note），只保留最新一次复检结果；删除失败时退化为并存 |
-| `mr_replay_on_startup` | `false` | 启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求自动补检（默认关闭，防误触发） |
-| `mr_replay_scan_minutes` | `30` | 启动补偿扫描时间窗口（分钟） |
-| `mr_replay_max_per_scan` | `3` | 单次启动补偿最多补检条数 |
+| `mr_replay_on_startup` | `true` | 重启后补检扫描开关（三十五章）：每次启动回溯窗口内 3 个 MR 群的链接消息，按 state 判定未处理/中断/产出未完成/失败并自动补检 |
+| `mr_replay_scan_minutes` | `10` | 启动补检回溯窗口（分钟） |
+| `mr_replay_max_per_scan` | `3` | 单轮启动补检上限（防重启风暴，超出记日志待下次/人工） |
+| `mr_resume_scan_history` | `false` | 叠加网关历史消息作为补检数据源（覆盖"未到达"的消息；WeLink-CLI 就绪后可开，不可用时静默降级为本地 chat.jsonl） |
+| `mr_resume_scan_groups` | `[]` | 补检扫描群范围；空=全部 `mr_review` 群 |
 | `mr_queue_enabled` | `true` | 同 repo 忙 / 并发满时改为**排队等待**（false=直接拒绝，旧行为） |
 | `mr_queue_max` | `10` | 检视排队上限（满则拒绝） |
 | `mr_queue_ttl_sec` | `1800` | 排队超时（超时丢弃并群内提示重贴） |
+| `mr_review_resume_mode` | `auto` | 重启中断检视恢复模式（三十四章）：`auto`=按进度续跑/重排队+通知；`notify_only`=仅通知 |
+| `mr_review_resume_max` | `3` | 单次重启最大自动恢复数（超出仅通知请重发） |
+| `mr_review_inject_max_per_min` | `5` | `/review` 注入入口频控（次/分钟） |
 
 **MR 负责人待合入提醒（二十五章）**：`tasks.json` 内置 6 个任务（`mr_digest_*`），每天 10:30 / 15:00 / 17:30 私发：
 - 赵博涵 z00804913 ← 812115498060886761 群

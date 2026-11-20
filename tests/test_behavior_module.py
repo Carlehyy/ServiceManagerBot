@@ -1281,5 +1281,97 @@ class TestBadSmellArchive(unittest.TestCase):
             self.assertIn("- [MR x] 非问题", t)
 
 
+class TestCh34ResumeAndInject(unittest.TestCase):
+    """三十四章：中断恢复分流 + /review 注入频控（纯函数）。"""
+
+    def test_classify_resume_action(self):
+        import earobot
+        self.assertEqual(earobot._classify_resume_action(
+            "auto", True, True), "output")       # stage2 已产出 → 续跑
+        self.assertEqual(earobot._classify_resume_action(
+            "auto", False, True), "requeue")     # 无产出 → 重排队
+        self.assertEqual(earobot._classify_resume_action(
+            "auto", True, False), "skip")        # 名额满 → 仅通知
+        self.assertEqual(earobot._classify_resume_action(
+            "notify_only", True, True), "notify")  # 仅通知模式
+
+    def test_review_inject_rate_limit(self):
+        import earobot
+        ok, w = earobot._review_inject_allow(100.0, [], 5)
+        self.assertTrue(ok)
+        self.assertEqual(len(w), 1)
+        # 窗口内第 5 次允许、第 6 次拒绝
+        w = [98.0, 99.0, 99.5, 99.9]
+        ok, w2 = earobot._review_inject_allow(100.0, w, 5)
+        self.assertTrue(ok)
+        self.assertEqual(len(w2), 5)
+        ok, w3 = earobot._review_inject_allow(100.5, w2, 5)
+        self.assertFalse(ok)
+        self.assertEqual(len(w3), 5)             # 拒绝时不追加
+        # 窗口滑动：60s 前的记录被剔除
+        ok, w4 = earobot._review_inject_allow(165.0, w2, 5)
+        self.assertTrue(ok)
+        self.assertTrue(all(t >= 105.0 for t in w4))
+
+    def test_running_status_persisted_on_start(self):
+        """running 落盘：_run_mr_review 开跑后 STATE 有 running 条目（带 pid）。"""
+        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        self.assertIn('"status": "running", "started_at": now()', src)
+        self.assertIn('"pid": os.getpid()', src)
+        self.assertIn("STATE_LOCK", src)
+
+    def test_resume_pending_wired_on_auth(self):
+        """认证成功后挂 _resume_interrupted；/review 路由已注册。"""
+        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        self.assertIn("if self._resume_pending:", src)
+        self.assertIn('app.router.add_post("/review", handle_callback_review)', src)
+
+
+class TestCh35ResumeScan(unittest.TestCase):
+    """三十五章：重启后补检扫描（分流判定 + 启动补偿接线）。"""
+
+    def test_classify_resume_scan_all_branches(self):
+        import earobot
+        classify = earobot._classify_resume_scan
+        # entry 缺失/为空 → 走正式检视
+        self.assertEqual(classify(None, None), "review")
+        self.assertEqual(classify({}, None), "review")
+        # 上次仍在跑 → 续跑
+        self.assertEqual(classify({"status": "running"}, None), "resume")
+        # 上次失败 → 重检
+        self.assertEqual(classify({"status": "fail"}, None), "review")
+        # 已完成且无未完成步骤 → 跳过
+        self.assertEqual(classify({"status": "done"}, None), "skip")
+        self.assertEqual(classify({"status": "done"}, {}), "skip")
+        self.assertEqual(
+            classify({"status": "done"},
+                     {"stage1": {"ok": True}, "stage2": {"ok": True}}),
+            "skip")
+        # 已完成但仍有步骤未完成 → 重检
+        self.assertEqual(
+            classify({"status": "done"},
+                     {"stage1": {"ok": True}, "stage2": {"ok": False}}),
+            "review")
+        self.assertEqual(
+            classify({"status": "done"}, {"stage1": {"ok": None}}),
+            "review")
+        # 其他未知状态 → 保守走正式检视
+        self.assertEqual(classify({"status": "queued"}, None), "review")
+        self.assertEqual(classify({"status": "unknown"}, None), "review")
+
+    def test_replay_scan_defaults_wired(self):
+        """源码级：补检分流函数、群历史回查、陈旧网关清理、补检记录键已接线。"""
+        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        self.assertIn("def _classify_resume_scan(", src)
+        self.assertIn("_query_group_history", src)
+        self.assertIn("_cleanup_stale_gateways", src)
+        # _replay_scan_on_startup 内使用补检历史去重键
+        self.assertIn("mr_resume_scan_history", src)
+        start = src.index("async def _replay_scan_on_startup(")
+        end = src.find("\n    async def ", start + 1)
+        body = src[start:end if end != -1 else len(src)]
+        self.assertIn("mr_resume_scan_history", body)
+
+
 if __name__ == "__main__":
     unittest.main()

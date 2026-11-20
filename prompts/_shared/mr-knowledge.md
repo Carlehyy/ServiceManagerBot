@@ -115,6 +115,60 @@
   - 意见：⚠️ 🟡 medium risk **问题位置：** pom.xml:181 **问题描述：** 本次把 jalor-apiauth-sgov-provider-his3 替换为 jalor-webservice-support-sgov，
   - 作者回复：已验证过可以通过鉴权，不传的情况下是403.有对应请求头是200
   - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/deploy/deployment-process#175 src/main/java/com/huawei/deployment/rules/service/impl/UserSearchServiceImpl.java:251#b1f7aa63906b8ac424ec851b50b493e2e6072043]（medium）src/main/java/com/huawei/deployment/rules/service/impl/UserSearchServiceImpl.java:251
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deployment-process/merge_requests/175
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deployment-process/merge_requests/175#note_b1f7aa63906b8ac424ec851b50b493e2e6072043
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/main/java/com/huawei/deployment/rules/service/impl/UserSearchServiceImpl.java:251 **问题描述：
+  - 代码：`Map<Integer, Map<Integer,Object>> rowMap = new HashMap<>();`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/main/java/com/huawei/deployment/rules/service/impl/UserSearchServiceImpl.java:251 **问题描述：
+  - 作者回复：非问题
+  - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/engage-grc/itsm-wecode#893 src/views/access/onlineAccess.vue:134#539035ae2f08738da81f44c314656f396c0aceba]（medium）src/views/access/onlineAccess.vue:134
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/engage-grc/itsm-wecode/merge_requests/893
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/engage-grc/itsm-wecode/merge_requests/893#note_539035ae2f08738da81f44c314656f396c0aceba
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/views/access/onlineAccess.vue:134 **问题描述：** 『您不是当前审批人，暂不支持查看』触发条件由旧版 !editable.value 改为 !
+  - 代码：`（读取失败）`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/views/access/onlineAccess.vue:134 **问题描述：** 『您不是当前审批人，暂不支持查看』触发条件由旧版 !editable.value 改为 !
+  - 作者回复：非问题 不在 ActiveApprovableNode 的判断条件中的阶段暂时无法在移动端处理，显示异常提示是合理的
+  - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/deploy/deploy-ui#192 src/views/index.vue:193#5b6945fce5a3c14e85dfa4c4d5fde9b3549bb141]（medium）src/views/index.vue:193
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192#note_5b6945fce5a3c14e85dfa4c4d5fde9b3549bb141
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:193 **问题描述：** 功能性风险（三要素不全，触发依赖接口数据形态）：queryProductInfoAppid 返回 prodTreeLe
+  - 代码：`flex-direction: column;`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:193 **问题描述：** 功能性风险（三要素不全，触发依赖接口数据形态）：queryProductInfoAppid 返回 prodTreeLe
+  - 作者回复：非问题
+  - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/deploy/deploy-ui#192 src/views/index.vue:206#7d55299d3f77d53d1379e466e6fd596af2075b86]（medium）src/views/index.vue:206
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192#note_7d55299d3f77d53d1379e466e6fd596af2075b86
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:206 **问题描述：** 功能性风险（三要素不全，业务覆盖面不确定）：定位结果的 dimensionType 由 enterpriseId 二分
+  - 代码：`dl,`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:206 **问题描述：** 功能性风险（三要素不全，业务覆盖面不确定）：定位结果的 dimensionType 由 enterpriseId 二分
+  - 作者回复：非问题
+  - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/deploy/deploy-ui#192 src/views/grayPolicyConfig/components/listConfig.vue:1160#e7314ad29f48acc03dac468e043765855babc81c]（medium）src/views/grayPolicyConfig/components/listConfig.vue:1160
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192#note_e7314ad29f48acc03dac468e043765855babc81c
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/views/grayPolicyConfig/components/listConfig.vue:1160 **问题描述：** 接口契约/需联调确认类：导入（parseFirst
+  - 代码：`// 随 FormData 以 JSON 字符串字段放请求体`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/views/grayPolicyConfig/components/listConfig.vue:1160 **问题描述：** 接口契约/需联调确认类：导入（parseFirst
+  - 作者回复：非问题
+  - 更新：2026-11-20
+
+- [误报] [IT_Environment_Control/deploy/deploy-ui#192 src/views/index.vue:224#fcdbb0c1e100fe5933be191f2eb4514bde9f2237]（medium）src/views/index.vue:224
+  - MR链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192
+  - 检视意见链接：https://codehub-g.huawei.com/IT_Environment_Control/deploy/deploy-ui/merge_requests/192#note_fcdbb0c1e100fe5933be191f2eb4514bde9f2237
+  - 问题：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:224 **问题描述：** 需联调确认的功能问题：入参仅 dimensionType+currentDimensionAllCodes（同构的 @
+  - 代码：`textarea,`
+  - 意见：⚠️ 🟡 medium risk **问题位置：** src/views/index.vue:224 **问题描述：** 需联调确认的功能问题：入参仅 dimensionType+currentDimensionAllCodes（同构的 @
+  - 作者回复：非问题
+  - 更新：2026-11-20
 ## 坏味道典型案例（已确认功能风险，供参考）
 
 > 与上面「历史误报反馈」语义**相反**：这些是**已确认的功能风险**，同类问题**应当报告**（可参考其报法与深度）。

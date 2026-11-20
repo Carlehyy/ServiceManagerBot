@@ -272,19 +272,32 @@
     },
     "mr_replay_on_startup": {
       "type": "boolean",
-      "default": false,
-      "description": "启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求并自动补检（默认关闭）",
+      "default": true,
+      "description": "启动补偿扫描：重启后扫描最近 N 分钟内疑似漏处理的重检请求并自动补检（三十五章：重启后补检扫描，默认开启）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
     },
     "mr_replay_scan_minutes": {
-      "type": "integer", "minimum": 1, "maximum": 720, "default": 30,
-      "description": "启动补偿扫描的时间窗口（分钟）",
+      "type": "integer", "minimum": 1, "maximum": 720, "default": 10,
+      "description": "启动补偿扫描的时间窗口（三十五章：回溯窗口分钟）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
     },
     "mr_replay_max_per_scan": {
       "type": "integer", "minimum": 1, "maximum": 10, "default": 3,
       "description": "单次启动补偿最多补检的条数（防批量打满并发）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_resume_scan_history": {
+      "type": "boolean",
+      "default": false,
+      "description": "三十五章：重启扫描叠加网关历史消息（WeLink-CLI 就绪后可开）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
+    },
+    "mr_resume_scan_groups": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": [],
+      "description": "三十五章：重启扫描的群范围（空=全部 mr_review 群）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "tuple"
     },
     "mr_queue_enabled": {
       "type": "boolean",
@@ -300,6 +313,21 @@
     "mr_queue_ttl_sec": {
       "type": "integer", "minimum": 60, "maximum": 7200, "default": 1800,
       "description": "排队超时（秒）——超时丢弃并群内提示重贴",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_review_resume_mode": {
+      "type": "string", "enum": ["auto", "notify_only"], "default": "auto",
+      "description": "重启中断检视恢复模式（三十四章）：auto=按进度续跑/重排队+通知；notify_only=仅通知",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "str"
+    },
+    "mr_review_resume_max": {
+      "type": "integer", "minimum": 1, "maximum": 10, "default": 3,
+      "description": "单次重启最大自动恢复数（超出仅通知请重发）",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
+    },
+    "mr_review_inject_max_per_min": {
+      "type": "integer", "minimum": 1, "maximum": 60, "default": 5,
+      "description": "/review 注入入口频控（次/分钟）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "int"
     },
     "account_patterns": {

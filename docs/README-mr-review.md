@@ -17,6 +17,10 @@
 | **进度查询**（管理员） | 「今天还有多少 MR 没闭环」「检视了多少个 MR 提了多少 issue」「清单列一下」 |
 | **队列状态**（管理员） | 「待检队列」「有哪些在排队」「哪些在检视中」 |
 | **负责人待合入提醒** | 每天 10:30 / 15:00 / 17:30 自动私发（赵博涵、邱昌华） |
+| **待办口径（三十三章）** | 赵博涵 / 邱昌华均=`all_pending`（管理员视角：群内未闭环+待合入全列，标注 @作者，无待办不发送） |
+| **管理注入入口（三十四章）** | `curl -X POST http://127.0.0.1:4081/review -H "Content-Type: application/json" -d '{"url":"<MR链接>"}'`——后台 CodeAgent 会话贴 URL/「补检+编号」触发检视，流程与真实消息完全一致（仅本机+管理员+5次/分钟频控） |
+| **重启中断恢复（三十四章）** | running 状态实时落盘；重启后按进度自动恢复（分析已完成→续跑产出；未完成→重新排队），私信+群内双通道通知，上限 3 个（`mr_review_resume_mode=auto`） |
+| **重启后补检扫描（三十五章）** | 每次启动自动回溯 10 分钟：3 个 MR 群的链接消息逐条检查（未处理/中断/产出未完成/失败）→ 自动补检（首检/复检），引用原消息回执，单轮上限 3 |
 
 ---
 
@@ -230,9 +234,11 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | `mr_queue_ttl_sec` | `1800` | 排队超时 |
 | `mr_progress_allowed` | `["l30026134"]` | 进度查询全局默认白名单 |
 | `mr_progress_allowed_by_group` | 见权限表 | 按群白名单 |
-| `mr_replay_on_startup` | `false` | 启动补偿扫描（漏处理自动补检） |
-| `mr_replay_scan_minutes` | `30` | 补偿扫描窗口 |
-| `mr_replay_max_per_scan` | `3` | 单次最多补检条数 |
+| `mr_replay_on_startup` | `true` | 重启后补检扫描开关（三十五章） |
+| `mr_replay_scan_minutes` | `10` | 补检回溯窗口 |
+| `mr_replay_max_per_scan` | `3` | 单轮最多补检条数 |
+| `mr_resume_scan_history` | `false` | 叠加网关历史消息（CLI 就绪后可开） |
+| `mr_resume_scan_groups` | `[]` | 补检扫描群范围（空=全部 mr_review 群） |
 | `agent_global_slots` | `8` | SDK 全局并发槽（检视 5 + 答疑 3） |
 
 均支持 L1 热加载（5 秒生效），除任务表（`tasks.json`）需重启。

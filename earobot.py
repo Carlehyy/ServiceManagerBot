@@ -1019,11 +1019,16 @@ def action_faq_merge() -> str:
 def action_mr_owner_digest(groups: list | None = None,
                            label: str = "截至目前",
                            max_age_days: int = 30,
-                           max_items: int = 50) -> str:
-    """定时任务：某负责人名下「已检视闭环、待合入」的 MR 摘要（持续提醒）。
+                           max_items: int = 50,
+                           scope: str = "closed_only") -> str:
+    """定时任务：分管群「待办 MR」摘要（持续提醒）。
 
     二十五章（评审定案 C）：数据源 = state.mr_reviews 中分管群、status=done 的
-    全部 MR（不限当天），逐 MR 实时查 CodeHub；仅列「已闭环、未合入/未关闭」。
+    全部 MR（不限当天），逐 MR 实时查 CodeHub。
+    scope（三十三章）：
+      - closed_only（默认）：仅列「已闭环、待合入」——名下口径；
+      - all_pending（管理员视角）：未闭环 + 已闭环 + 无法访问 全列（未合入即待办），
+        管理员不再因意见未闭环的 MR 被排除而怀疑漏推送；每条标注 @作者。
     护栏：近 max_age_days 天、最多 max_items 个、并发 5 路查询（防任务超时）。
     无数据返回空串（配合 raw_notify=true 不发送）。
     """
@@ -1065,38 +1070,227 @@ def action_mr_owner_digest(groups: list | None = None,
                 entry, remote.get("unresolved_discussions_count"),
                 remote.get("state", ""), bool(remote.get("forbidden")))
             title = re.sub(r"\s+", " ", str(remote.get("title") or "")).strip()
-            return url, cat, repo, mid, title, risk
+            author = str(((remote.get("author") or {}).get("username"))
+                         if isinstance(remote.get("author"), dict) else "") or ""
+            return url, cat, repo, mid, title, risk, author
         except Exception as e:
             print(f"[{now()}] [MR摘要] 查询失败 mr={key}: {type(e).__name__}: {e}")
-            return url, "", repo, mid, "", risk
+            return url, "", repo, mid, "", risk, ""
 
     with ThreadPoolExecutor(max_workers=5) as ex:
         results = list(ex.map(_check, candidates))
-    closed = [(url, repo, mid, title, risk)
-              for url, cat, repo, mid, title, risk in results
+    closed = [(url, repo, mid, title, risk, author)
+              for url, cat, repo, mid, title, risk, author in results
               if cat == "已闭环"]
-    if not closed:
-        print(f"[{now()}] [MR摘要] 群={group_list} 无待合入 MR，跳过发送")
+    # 三十三章：scope=all_pending（管理员视角）——未闭环也列出，管理员不再
+    # 因"作者回复非问题但意见未闭环"的 MR 被排除而怀疑漏了推送
+    all_pending = [(url, repo, mid, title, risk, author)
+                   for url, cat, repo, mid, title, risk, author in results
+                   if cat in ("已闭环", "未闭环", "无法访问")]
+    scope = str(scope or "closed_only").strip().lower()
+    items = closed if scope != "all_pending" else all_pending
+    if not items:
+        print(f"[{now()}] [MR摘要] 群={group_list} scope={scope} 无待办 MR，跳过发送")
         return ""
-    n = len(closed)
+    n = len(items)
     risk_emoji = {"high": "🔴", "medium": "🟡", "low": "🔵", "none": "🟢"}
-    grouped = {}
-    for url, repo, mid, title, risk in closed:
-        grouped.setdefault(repo, []).append((url, mid, title, risk))
-    lines = [f"📊 {label}，您名下 {n} 个 MR 待合入："]
-    for repo, items in grouped.items():
-        short_repo = repo.rsplit("/", 1)[-1]
-        lines.append("")
-        lines.append(f"**{short_repo}（{len(items)}）**")
-        for url, mid, title, risk in items:
-            head = f"- #{mid} {risk_emoji.get(risk, '⚪')}"
-            if title:
-                head += f" {title[:60]}{'…' if len(title) > 60 else ''}"
-            lines.append(head)
-            lines.append(f"  {url}")
-    print(f"[{now()}] [MR摘要] 群={group_list} 候选={len(candidates)} 已闭环={n}")
+
+    def _line(url, mid, title, risk, author):
+        head = f"- #{mid} {risk_emoji.get(risk, '⚪')}"
+        if scope == "all_pending" and author:
+            head += f" @{author}"
+        if title:
+            head += f" {title[:60]}{'…' if len(title) > 60 else ''}"
+        return [head, f"  {url}"]
+
+    if scope == "all_pending":
+        unresolved = [(u, r, m, t, k, a)
+                      for u, c, r, m, t, k, a in results
+                      if c in ("未闭环", "无法访问")]
+        lines = [f"📊 {label}，群内 {n} 个 MR 未合入"
+                 f"（未闭环 {len(unresolved)} / 待合入 {len(closed)}）："]
+        for tag, group in (("未闭环", unresolved), ("已闭环 · 待合入", closed)):
+            if not group:
+                continue
+            lines.append("")
+            lines.append(f"**{tag}（{len(group)}）：**")
+            grouped = {}
+            for url, repo, mid, title, risk, author in group:
+                grouped.setdefault(repo, []).append((url, mid, title, risk, author))
+            for repo, its in grouped.items():
+                short_repo = repo.rsplit("/", 1)[-1]
+                lines.append(f"**{short_repo}（{len(its)}）**")
+                for it in its:
+                    lines.extend(_line(*it))
+    else:
+        grouped = {}
+        for url, repo, mid, title, risk, author in items:
+            grouped.setdefault(repo, []).append((url, mid, title, risk, author))
+        lines = [f"📊 {label}，您名下 {n} 个 MR 待合入："]
+        for repo, its in grouped.items():
+            short_repo = repo.rsplit("/", 1)[-1]
+            lines.append("")
+            lines.append(f"**{short_repo}（{len(its)}）**")
+            for it in its:
+                lines.extend(_line(*it))
+    print(f"[{now()}] [MR摘要] 群={group_list} 候选={len(candidates)} "
+          f"scope={scope} 待办={n}（已闭环={len(closed)}）")
     return "\n".join(lines)
 
+
+def _classify_resume_action(mode: str, stage2_exists: bool,
+                            slot_free: bool) -> str:
+    """三十四章纯函数：中断恢复分流。返回 notify/output/requeue/skip。
+
+    - mode=notify_only → notify（仅通知）
+    - 名额已满 → skip（仅通知"请重发"）
+    - stage2 已产出 → output（产出续跑，不走队列）
+    - 否则 → requeue（整体重新排队）
+    """
+    if str(mode or "").strip().lower() == "notify_only":
+        return "notify"
+    if not slot_free:
+        return "skip"
+    return "output" if stage2_exists else "requeue"
+
+
+def _classify_resume_scan(entry: dict | None,
+                          pending_steps: dict | None) -> str:
+    """三十五章纯函数：重启补检扫描的单条 MR 判定。
+
+    - entry 为 None/空 → "review"（从未处理，补检）
+    - status == "running" → "resume"（中断残留，交三十四章恢复流程）
+    - status == "fail" → "review"（失败补检一次）
+    - status == "done" 且 pending_steps 全部为 ok → "skip"
+    - status == "done" 但 pending_steps 有未完成项 → "review"（产出没走完）
+    - 其他 → "review"
+
+    pending_steps 为 STATE["mr_output_pending"][key]["steps"] 结构
+    {step: {"ok": bool, ...}} 或 None（也兼容实际落盘的 {step: "ok"/"fail"}）。
+    """
+    if not entry:
+        return "review"
+    status = str(entry.get("status") or "").strip().lower()
+    if status == "running":
+        return "resume"
+    if status == "fail":
+        return "review"
+    if status == "done":
+        for v in (pending_steps or {}).values():
+            if isinstance(v, dict):
+                ok = bool(v.get("ok"))
+            elif isinstance(v, str):
+                ok = v.strip().lower() == "ok"
+            else:
+                ok = bool(v)
+            if not ok:
+                return "review"  # 产出没走完（存在未完成/失败步骤）
+        return "skip"  # done 且产出完整（含 steps 为空）
+    return "review"
+
+
+def _query_group_history(group_id: str, count: int = 50,
+                         timeout: int = 15) -> list:
+    """三十五章：查询网关群历史消息（可选数据源，失败静默降级返回 []）。
+
+    POST http://127.0.0.1:4084/im_query_history_message
+      headers: X-Api-Secret = WeLinkBot config 的 robot_api_key
+      body: {group_id, query_count, query_direction: 0}
+    返回 data.respData.chatInfo 列表；任何异常/非 0 code 返回 []。
+    """
+    try:
+        import urllib.request
+        cfg_path = Path(str(_live("welinkbot_config", "") or ""))
+        if not cfg_path or not cfg_path.exists():
+            print(f"[{now()}] [补检] 网关配置不存在，跳过历史消息: {cfg_path}")
+            return []
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            api_key = str((cfg or {}).get("robot_api_key") or "")
+        except Exception as e:
+            print(f"[{now()}] [补检] 网关配置读取失败: "
+                  f"{type(e).__name__}: {e}")
+            return []
+        body = json.dumps({"group_id": str(group_id),
+                           "query_count": int(count),
+                           "query_direction": 0}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:4084/im_query_history_message", data=body,
+            headers={"Content-Type": "application/json",
+                     "X-Api-Secret": api_key},
+            method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        code = data.get("code")
+        if code not in (None, 0, "0"):
+            print(f"[{now()}] [补检] 历史消息查询失败 code={code} "
+                  f"msg={data.get('msg') or data.get('message') or ''}")
+            return []
+        resp_data = data.get("respData")
+        if not isinstance(resp_data, dict):
+            data_obj = data.get("data")
+            resp_data = (data_obj.get("respData")
+                         if isinstance(data_obj, dict) else None)
+            if not isinstance(resp_data, dict):
+                resp_data = data_obj if isinstance(data_obj, dict) else {}
+        chat_info = resp_data.get("chatInfo")
+        return chat_info if isinstance(chat_info, list) else []
+    except Exception as e:
+        print(f"[{now()}] [补检] 历史消息查询异常 group={group_id}: "
+              f"{type(e).__name__}: {e}")
+        return []
+
+
+async def _notify_resume(bot, gid: str, msg_id: str, trigger: str,
+                         url: str, action: str, entry: dict) -> None:
+    """三十四章：恢复通知双通道（群内引用回复 + 私信触发人）。失败不抛。"""
+    _defaults = {
+        "mr_resume_output":
+            "🔄 {{mr_url}} 因 bot 重启中断（分析已完成），已自动续跑产出，完成后照常回帖",
+        "mr_resume_requeue":
+            "🔄 {{mr_url}} 因 bot 重启中断，已重新排队检视，完成后照常回帖",
+        "mr_resume_limit":
+            "🔄 {{mr_url}} 因 bot 重启中断，本次恢复名额已满，请稍后重发一次检视请求",
+        "mr_resume_notify_only":
+            "🔄 {{mr_url}} 因 bot 重启中断（恢复模式为仅通知），请重发一次检视请求",
+    }
+    key = {"output": "mr_resume_output", "requeue": "mr_resume_requeue",
+           "skip": "mr_resume_limit",
+           "notify": "mr_resume_notify_only"}.get(action,
+                                                  "mr_resume_notify_only")
+    text = _render_tpl(BEHAVIOR_FORMATS.get(key, _defaults[key]),
+                       {"mr_url": url, "bot": _bot_display_name()})
+    try:
+        if gid and msg_id and not str(msg_id).startswith("inject-"):
+            await bot.send_reply_with_quote(gid, msg_id, text)
+        elif gid:
+            await bot.send_group_message(text, gid)
+    except Exception as e:
+        print(f"[{now()}] [恢复] 群通知失败 mr={url}: {type(e).__name__}: {e}")
+    if trigger and str(trigger) != str(gid):
+        try:
+            await bot.send_group_message(
+                f"📩 你的 MR 检视因 bot 重启中断，已按策略处理：{url}", trigger)
+        except Exception as e:
+            print(f"[{now()}] [恢复] 私信通知失败 trigger={trigger}: {e}")
+
+
+def _review_inject_allow(now_ts: float, window: list, max_per_min: int = 5,
+                         span_sec: float = 60.0) -> tuple:
+    """三十四章纯函数：/review 注入频控。返回 (allowed, new_window)。
+
+    window 为按时间升序的历史时间戳列表；滑动窗口内超过 max_per_min 次则拒绝。
+    """
+    cutoff = now_ts - span_sec
+    new_window = [t for t in window if t >= cutoff]
+    if len(new_window) >= max(1, int(max_per_min)):
+        return False, new_window
+    new_window.append(now_ts)
+    return True, new_window
+
+
+# /review 注入频控状态（进程级；重启即清零，无持久化必要）
+_REVIEW_INJECT_WINDOW: list = []
 
 # 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
 # 不再需要进程级串行锁。
@@ -2528,6 +2722,77 @@ def _ws_port_listening() -> bool:
     except OSError:
         return False
 
+def _cleanup_stale_gateways() -> int:
+    """三十五章：启动时清理残留网关实例（同名进程且非 4080 端口 owner）。
+
+    仅 Windows 生效；现场曾出现「PID 8932 残留 + 18016 活跃」双实例。
+    解析 tasklist 得同名 PID 列表、netstat 得 4080 owner PID，杀掉非 owner 的
+    同名进程，返回清理数。任何异常一律吞掉并打印一行（不阻塞启动）。
+    """
+    if os.name != "nt":
+        return 0
+    image = "WeLinkBot_3.0.4.0.exe"
+    killed = 0
+    try:
+        # 4080 端口 owner（LISTENING 行最后一列为 PID）
+        owner_pid = 0
+        try:
+            ns = subprocess.run(["netstat", "-ano"], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace",
+                                timeout=15)
+            # 优先取 LISTENING 行；netstat 状态名本地化时回退按本地地址匹配
+            for line in (ns.stdout or "").splitlines():
+                if ":4080" not in line or "LISTENING" not in line.upper():
+                    continue
+                parts = line.split()
+                if parts and parts[-1].isdigit():
+                    owner_pid = int(parts[-1])
+                    break
+            if not owner_pid:
+                for line in (ns.stdout or "").splitlines():
+                    parts = line.split()
+                    if len(parts) >= 5 and parts[1].endswith(":4080") \
+                            and parts[-1].isdigit():
+                        owner_pid = int(parts[-1])
+                        break
+        except Exception as e:
+            print(f"[{now()}] [网关清理] netstat 解析失败: "
+                  f"{type(e).__name__}: {e}")
+        # 同名进程 PID 列表（CSV: "映像名称","PID","会话名",...）
+        pids = []
+        try:
+            tl = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {image}",
+                 "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=15)
+            for line in (tl.stdout or "").splitlines():
+                m = re.match(r'"([^"]+)","(\d+)"', line.strip())
+                if m and m.group(1).strip().lower() == image.lower():
+                    pids.append(int(m.group(2)))
+        except Exception as e:
+            print(f"[{now()}] [网关清理] tasklist 解析失败: "
+                  f"{type(e).__name__}: {e}")
+            return 0
+        for pid in pids:
+            if pid == owner_pid:
+                continue
+            try:
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                               capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=15)
+                killed += 1
+                print(f"[{now()}] [网关清理] 已终止残留实例 PID={pid}")
+            except Exception as e:
+                print(f"[{now()}] [网关清理] 终止 PID={pid} 失败: "
+                      f"{type(e).__name__}: {e}")
+        print(f"[{now()}] [网关清理] 同名进程={len(pids)} 端口owner={owner_pid} "
+              f"清理={killed}")
+    except Exception as e:
+        print(f"[{now()}] [网关清理] 异常: {type(e).__name__}: {e}")
+        return killed
+    return killed
+
+
 def start_welinkbot() -> subprocess.Popen | None:
     """启动 WeLinkBot.exe（如果配置了且存在且端口未占用）。"""
     if _ws_port_listening():
@@ -2599,17 +2864,21 @@ class WSBot:
         self._mr_executor = ThreadPoolExecutor(
             max_workers=max(4, int(CFG.get("mr_review_max_concurrent", 5)) * 2),
             thread_name_prefix="mr-review")
-        # 二十四章：重启孤儿清理——上次运行中中断的检视标记为 interrupted
+        # 三十四章：重启孤儿清理——上次运行中中断的检视标记为 interrupted，
+        # 并收集待恢复清单（实际恢复延迟到 WS 认证成功后，见 _resume_interrupted）
+        self._resume_pending: list[dict] = []
         try:
             _orphans = 0
             for _k, _v in (STATE.get("mr_reviews") or {}).items():
                 if isinstance(_v, dict) and _v.get("status") == "running":
                     _v["status"] = "interrupted"
                     _v["interrupted_at"] = now()
+                    self._resume_pending.append(dict(_v) | {"key": _k})
                     _orphans += 1
             if _orphans:
                 save_state(STATE)
-                print(f"[{now()}] [MR检视] 重启孤儿清理: {_orphans} 条 running → interrupted")
+                print(f"[{now()}] [MR检视] 重启孤儿清理: {_orphans} 条 running → interrupted"
+                      f"（待恢复，认证后执行）")
         except Exception as _e:
             print(f"[{now()}] [MR检视] 孤儿清理失败: {type(_e).__name__}: {_e}")
         # 二十四章：日志备份轮转——仅保留最近 5 个 *.bak-*（防无限增长）
@@ -3023,7 +3292,7 @@ class WSBot:
             p = subprocess.run(
                 [exe, "mr", "view", str(mr_id), "-p", repo,
                  "--host", "green", "--format", "json",
-                 "--json", "state,unresolved_discussions_count,title"],
+                 "--json", "state,unresolved_discussions_count,title,author"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=15)
             if p.returncode == 0 and p.stdout.strip():
@@ -4601,52 +4870,333 @@ class WSBot:
         except Exception as e:
             print(f"[{now()}] [MR队列] 恢复调度异常: {type(e).__name__}: {e}")
 
-    async def _replay_scan_on_startup(self) -> None:
-        """二十章：启动补偿扫描（默认关闭）。
+    async def _resume_interrupted(self) -> None:
+        """三十四章：恢复重启时中断的检视（__init__ 已收集 self._resume_pending）。
 
-        扫描最近 N 分钟内含链接 + 重检意图词且未闭环的消息，最多补 M 条；
-        幂等记录到 state.mr_replay.done_msg_ids（上限 100）。
+        分流（配置 mr_review_resume_mode，上限 mr_review_resume_max）：
+        - analysis_stage2.json 已产出 → 产出续跑（不走队列，_resume_output）
+        - 无 stage2 → 重新入队（_enqueue_mr 正式流程，回执"⏳ 已排队"）
+        - notify_only → 仅通知不恢复
+        通知双通道：私信触发人 + 群内引用回复原消息。
         """
         try:
+            await asyncio.sleep(12)  # 等 _resume_mr_queue 先行（其 sleep 10s）
+        except Exception:
+            pass
+        pend = list(self._resume_pending)
+        self._resume_pending = []
+        if not pend:
+            return
+        mode = str(_live("mr_review_resume_mode", "auto") or "auto").strip().lower()
+        max_n = int(_live("mr_review_resume_max", 3))
+        print(f"[{now()}] [恢复] 中断检视 {len(pend)} 条 mode={mode} 上限={max_n}")
+        slot = 0
+        for entry in pend:
+            try:
+                key = str(entry.get("key") or "")
+                repo, mid = key.rsplit("#", 1)
+                gid = str(entry.get("group_id") or "").removeprefix("g:")
+                rid = str(entry.get("receiver_id") or "") or gid
+                msg_id = str(entry.get("msg_id") or "")
+                trigger = str(entry.get("trigger_by") or "")
+                url = str(entry.get("mr_url") or "") or (
+                    f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}")
+                stage2 = (_behavior.product_coordinator_path(repo, mid).parent
+                          / "analysis_stage2.json")
+                try:
+                    stage2_exists = stage2.exists()
+                except Exception:
+                    stage2_exists = False
+                action = _classify_resume_action(mode, stage2_exists, slot < max_n)
+                if action == "notify":
+                    _notify_resume(self, gid, msg_id, trigger, url,
+                                   "notify_only", entry)
+                    continue
+                if action == "skip":
+                    _notify_resume(self, gid, msg_id, trigger, url, "skip", entry)
+                    continue
+                slot += 1
+                if action == "output":
+                    _notify_resume(self, gid, msg_id, trigger, url,
+                                   "output", entry)
+                    asyncio.create_task(self._resume_output(entry))
+                else:  # requeue
+                    _notify_resume(self, gid, msg_id, trigger, url,
+                                   "requeue", entry)
+                    asyncio.create_task(self._enqueue_mr(
+                        trigger, gid, url, repo, mid, msg_id,
+                        f"补检 {mid}", force_recheck=True,
+                        reason="重启中断恢复"))
+                st = self._mr_state()
+                st[key] = {**(st.get(key) or {}), "resume_action": action,
+                           "resumed_at": now()}
+                save_state(STATE)
+            except Exception as e:
+                print(f"[{now()}] [恢复] 处理中断条目失败: {type(e).__name__}: {e}")
+
+    async def _resume_output(self, entry: dict) -> None:
+        """三十四章：agent 分析已完成（stage2 存在）的中断任务——只重跑产出阶段。
+
+        复用二十四章产出事务（幂等跳过已完成步骤）；完成后按正常路径收尾：
+        state 落盘 done + 表情 + 群回执（mr_review_done 模板）。
+        """
+        key = str(entry.get("key") or "")
+        try:
+            repo, mid = key.rsplit("#", 1)
+            gid = str(entry.get("group_id") or "").removeprefix("g:")
+            rid = str(entry.get("receiver_id") or "") or gid
+            msg_id = str(entry.get("msg_id") or "")
+            trigger = str(entry.get("trigger_by") or "")
+            url = str(entry.get("mr_url") or "") or (
+                f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}")
+            task = _behavior.MRReviewTask(
+                mr_url=url, repo=repo, mr_id=mid, trigger_by=trigger,
+                group_id=f"g:{gid}", msg_id=msg_id, receiver_id=rid,
+                depth=str(entry.get("depth") or "full"),
+                is_recheck=bool(entry.get("is_recheck")),
+                recheck_seq=int(entry.get("recheck_seq") or 0))
+            coord = _behavior.product_coordinator_path(repo, mid)
+            risk = _behavior.read_product_risk(coord) \
+                or str(entry.get("risk_level") or "")
+            if not risk:
+                print(f"[{now()}] [恢复] {key} coordinator 无 risk_level，"
+                      f"降级为整体重排队")
+                await self._enqueue_mr(trigger, gid, url, repo, mid, msg_id,
+                                       f"补检 {mid}", force_recheck=True,
+                                       reason="重启中断恢复(无结论)")
+                return
+            try:  # 与正常路径一致：结论回写 coordinator（unknown 防护）
+                _cd = json.loads(coord.read_text(encoding="utf-8"))
+                _cd["risk_level"] = risk
+                coord.write_text(json.dumps(_cd, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+            except Exception:
+                pass
+            output = await self._execute_mr_output(task, coord)
+            emoji_map = dict(_live("mr_review_emoji_map", {}) or {})
+            emoji_name = _behavior.map_risk_emoji(risk)
+            emoji_id = _behavior.emoji_payload(emoji_name)
+            if emoji_id:
+                await self.send_emoji_reply(rid, msg_id, emoji_id)
+            tpl = BEHAVIOR_FORMATS.get(
+                "mr_review_done",
+                "🤖【{bot}】MR 检视完成：{mr_url} 结论 {risk_level}")
+            text = _render_tpl(tpl, {
+                "bot": _bot_display_name(), "mr_url": url,
+                "mr_id": mid, "risk_level": risk,
+                "emoji": emoji_name, "error": ""})
+            if output.get("partial"):
+                text += (f"\n（⚠️ 部分产出失败：{'、'.join(output['partial'])}"
+                         "——下次重检会自动重做）")
+            text += "\n（⚡ bot 重启中断恢复：产出续跑完成）"
+            if str(msg_id or "").startswith("inject-") or not msg_id:
+                await self.send_group_message(text, rid)
+            else:
+                await self.send_reply_with_quote(rid, msg_id, text)
+            self._mr_tasks[key] = {**self._mr_tasks.get(key, {}),
+                                   "status": "done", "risk_level": risk,
+                                   "finished_ts": time.time()}
+            with STATE_LOCK:
+                st = self._mr_state()
+                st[key] = {**(st.get(key) or {}), "status": "done",
+                           "risk_level": risk, "finished_ts": time.time()}
+                save_state(STATE)
+            print(f"[{now()}] [恢复] {key} 产出续跑完成 risk={risk} "
+                  f"output={output}")
+        except Exception as e:
+            print(f"[{now()}] [恢复] {key} 产出续跑失败: {type(e).__name__}: {e}")
+            try:
+                with STATE_LOCK:
+                    st = self._mr_state()
+                    st[key] = {**(st.get(key) or {}), "status": "fail",
+                               "finished_ts": time.time()}
+                    save_state(STATE)
+            except Exception:
+                pass
+
+    async def _replay_scan_on_startup(self) -> None:
+        """三十五章：重启后补检扫描（窗口内全部 MR 链接 × state 四类异常判定）。
+
+        数据源：本地 chat.jsonl（主）+ 可选网关历史消息（mr_resume_scan_history）。
+        对窗口内每个非 bot 消息的每个 MR 链接调 _classify_resume_scan：
+        - skip → 跳过
+        - resume → 交三十四章 _resume_interrupted 恢复（复制 state 条目）
+        - review → 补检（回执 mr_replay_scan_ack + _start_mr_review）
+        幂等 state.mr_replay.done_msg_ids（上限 100）；单轮补检上限
+        mr_replay_max_per_scan；延迟 30s 不阻塞消息泵。
+        """
+        def _scan_local(g: str) -> list:
+            """数据源①：本地 chat.jsonl 窗口内全部含 MR 链接的非 bot 消息。"""
+            start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S")
+            target_key = f"g:{g}"
+            me = (SELF_SENDER or "").strip().lower()
+            out = []
+            try:
+                with open(RECORDS_DIR / "chat.jsonl", "r",
+                          encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            rec = json.loads(line)
+                        except Exception:
+                            continue
+                        if rec.get("chatKey") != target_key:
+                            continue
+                        if str(rec.get("ts") or "") < start_str:
+                            continue
+                        sender = str(rec.get("sender") or "")
+                        if me and sender.strip().lower() == me:
+                            continue
+                        mid = str(rec.get("msgId") or "")
+                        if not mid:
+                            continue
+                        content = str(rec.get("content") or "")
+                        quoted = str(rec.get("quoted") or "")
+                        links = (_behavior.extract_mr_links(content)
+                                 or _behavior.extract_mr_links(quoted))
+                        if not links:
+                            continue
+                        out.append({"group_id": g, "msgId": mid,
+                                    "sender": sender, "text": content,
+                                    "links": links})
+            except OSError:
+                return []
+            return out
+
+        def _parse_history(g: str) -> list:
+            """数据源②：网关历史消息（serverSendTime 窗口内 + content 含链接）。"""
+            out = []
+            for it in (_query_group_history(g) or []):
+                if not isinstance(it, dict):
+                    continue
+                raw_ts = (it.get("serverSendTime") or it.get("sendTime")
+                          or it.get("timestamp") or it.get("ts") or 0)
+                try:
+                    ts = float(raw_ts)
+                except (TypeError, ValueError):
+                    ts = 0.0
+                if ts > 1e11:  # epoch ms → 秒
+                    ts /= 1000.0
+                if ts and ts < start_ts:
+                    continue
+                sender = str(it.get("sender") or it.get("senderAccount")
+                             or it.get("from") or "")
+                if SELF_SENDER and sender.strip().lower() == \
+                        SELF_SENDER.strip().lower():
+                    continue
+                mid = str(it.get("msgId") or it.get("messageId")
+                          or it.get("id") or "")
+                if not mid:
+                    continue
+                content = str(it.get("content") or "")
+                links = _behavior.extract_mr_links(content)
+                if not links:
+                    continue
+                out.append({"group_id": g, "msgId": mid,
+                            "sender": sender, "text": content,
+                            "links": links})
+            return out
+
+        try:
             await asyncio.sleep(30)  # 等待状态就绪，不阻塞消息泵
-            minutes = int(_live("mr_replay_scan_minutes", 30))
+            minutes = int(_live("mr_replay_scan_minutes", 10))
             max_n = int(_live("mr_replay_max_per_scan", 3))
             start_dt = datetime.now() - timedelta(minutes=max(1, minutes))
+            start_ts = start_dt.timestamp()
             replay = STATE.setdefault("mr_replay", {})
-            done_ids = [str(x) for x in (replay.get("done_msg_ids") or [])]
-            done_set = set(done_ids)
+            done_set = {str(x) for x in (replay.get("done_msg_ids") or [])}
             loop = asyncio.get_event_loop()
-            groups = [g for g in (_live("group_ids", ()) or ())
-                      if _group_behavior(str(g)) == "mr_review"]
-            hit = started = 0
+
+            # 扫描群范围：mr_resume_scan_groups 优先，空=全部 mr_review 群
+            configured = [str(g) for g in
+                          (_live("mr_resume_scan_groups", ()) or ())]
+            if configured:
+                groups = configured
+            else:
+                groups = [str(g) for g in (_live("group_ids", ()) or ())
+                          if _group_behavior(str(g)) == "mr_review"]
+                if not groups:
+                    groups = [g for g in (_group_behaviors() or {})
+                              if _group_behavior(g) == "mr_review"]
+
+            # 数据源①：本地 chat.jsonl（按 msgId 去重）
+            candidates, seen_ids = [], set()
             for g in groups:
-                cands = await loop.run_in_executor(
-                    None, _behavior.scan_chat_replay_candidates,
-                    RECORDS_DIR / "chat.jsonl", str(g), start_dt,
-                    SELF_SENDER, self._mr_state())
-                for c in cands:
-                    if c["msgId"] in done_set:
+                for c in await loop.run_in_executor(None, _scan_local, g):
+                    if c["msgId"] in seen_ids:
+                        continue
+                    seen_ids.add(c["msgId"])
+                    candidates.append(c)
+
+            # 数据源②：可选网关历史消息（覆盖未到达的消息）
+            if bool(_live("mr_resume_scan_history", False)):
+                for g in groups:
+                    for c in await loop.run_in_executor(None, _parse_history, g):
+                        if c["msgId"] in seen_ids:
+                            continue
+                        seen_ids.add(c["msgId"])
+                        candidates.append(c)
+
+            hit = skipped = started = resumed = 0
+            resume_added = False
+            pending_list = self._resume_pending
+            existing_resume = {str(e.get("key") or "") for e in pending_list}
+            for c in candidates:
+                if c["msgId"] in done_set:
+                    continue
+                for (mr_url, repo, mr_id) in c["links"]:
+                    key = f"{repo}#{mr_id}"
+                    entry = (STATE.get("mr_reviews") or {}).get(key)
+                    pending = ((STATE.get("mr_output_pending") or {})
+                               .get(key) or {}).get("steps")
+                    action = _classify_resume_scan(entry, pending)
+                    if action == "skip":
+                        skipped += 1
                         continue
                     hit += 1
-                    if started >= max_n:
+                    if action == "resume":
+                        # 交三十四章恢复：复制 state 条目进 _resume_pending（若不在）
+                        if key not in existing_resume:
+                            pending_list.append(dict(entry) | {"key": key})
+                            existing_resume.add(key)
+                            resume_added = True
+                        done_set.add(c["msgId"])
+                        resumed += 1
                         continue
-                    tpl = BEHAVIOR_FORMATS.get(
-                        "mr_replay_scan_ack",
-                        "🤖【{{bot}}】检测到未处理的检视请求，已自动补检：{{mr_url}}")
-                    await self.send_reply_with_quote(
-                        str(g), c["msgId"],
-                        _render_tpl(tpl, {"bot": _bot_display_name(),
-                                          "mr_url": c["url"]}))
+                    # action == "review"：补检（entry 存在=重检，否则首检）
+                    if started >= max_n:
+                        print(f"[{now()}] [补检] 超过单轮上限 {max_n}，"
+                              f"待下次/人工: mr={key} msgId={c['msgId']}")
+                        continue
+                    try:
+                        tpl = BEHAVIOR_FORMATS.get(
+                            "mr_replay_scan_ack",
+                            "🤖【{{bot}}】检测到未处理的检视请求，已自动补检：{{mr_url}}")
+                        await self.send_reply_with_quote(
+                            c["group_id"], c["msgId"],
+                            _render_tpl(tpl, {"bot": _bot_display_name(),
+                                              "mr_url": mr_url}))
+                    except Exception as e:
+                        print(f"[{now()}] [补检] 回执失败 mr={key}: "
+                              f"{type(e).__name__}: {e}")
                     await self._start_mr_review(
-                        c["sender"], str(g), c["url"], c["repo"], c["mr_id"],
-                        c["msgId"], c["text"], force_recheck=True,
-                        send_emoji=False)
+                        c["sender"], c["group_id"], mr_url, repo, mr_id,
+                        c["msgId"], c["text"],
+                        force_recheck=bool(entry), send_emoji=False)
                     done_set.add(c["msgId"])
                     started += 1
+            if resume_added:
+                # 单条/多条统一触发一次三十四章恢复流程
+                asyncio.create_task(self._resume_interrupted())
             replay["done_msg_ids"] = list(done_set)[-100:]
             save_state(STATE)
-            print(f"[{now()}] [补检] 启动扫描 范围={minutes}分钟 命中={hit} "
-                  f"补检={started}")
+            print(f"[{now()}] [补检] 启动扫描 范围={minutes}分钟 "
+                  f"群={len(groups)} 候选={len(candidates)} 命中={hit} "
+                  f"跳过={skipped} 恢复={resumed} 补检={started}"
+                  + ("（含网关历史）"
+                     if bool(_live("mr_resume_scan_history", False)) else ""))
         except Exception as e:
             print(f"[{now()}] [补检] 启动扫描异常: {type(e).__name__}: {e}")
 
@@ -4838,6 +5388,26 @@ class WSBot:
         task.started_at = now()
         entry = self._mr_tasks.setdefault(key, {})
         entry.update({"status": "running", "started_ts": time.time()})
+        # 三十四章：running 状态同步落盘——否则重启孤儿清理扫不到运行中的检视
+        # （2026-11-20 MR 1400：重启杀掉 agent 后 state 连痕迹都没有）
+        try:
+            with STATE_LOCK:
+                st = self._mr_state()
+                st[key] = {**(st.get(key) or {}),
+                           "status": "running", "started_at": now(),
+                           "pid": os.getpid(),
+                           "trigger_by": task.trigger_by,
+                           "group_id": task.group_id,
+                           "msg_id": task.msg_id,
+                           "receiver_id": task.receiver_id,
+                           "mr_url": task.mr_url,
+                           "force_recheck": task.force_recheck,
+                           "depth": task.depth,
+                           "is_recheck": task.is_recheck,
+                           "recheck_seq": task.recheck_seq}
+                save_state(STATE)
+        except Exception as e:
+            print(f"[{now()}] [MR检视] running 状态落盘失败: {e}")
         risk = ""
         err = ""
         resolve_result = None
@@ -5616,6 +6186,9 @@ class WSBot:
                 # 二十三章：重启恢复——延迟 10s 继续调度排队中的检视
                 if self._mr_queue:
                     asyncio.create_task(self._resume_mr_queue())
+                # 三十四章：重启中断检视恢复（产出续跑/重排队 + 双通道通知）
+                if self._resume_pending:
+                    asyncio.create_task(self._resume_interrupted())
             else:
                 print(f"[{now()}] [WS] 认证失败: {msg.get('error', '未知')}")
             return
@@ -5725,7 +6298,11 @@ class WSBot:
         while self.running:
             try:
                 print(f"[{now()}] [WS] 连接 {WS_URL}...")
-                async with websockets.connect(WS_URL, ping_interval=30, ping_timeout=10) as ws:
+                # 三十二章：ping_timeout 10→60——检视 agent 高负载期间同机网关
+                # pong 延迟可超 10s，导致误判断连；断连窗口内的群消息永久丢失
+                # （实盘 2026-11-20 17:13：MR 175 检视请求恰好落在 5s 断连窗口）
+                async with websockets.connect(WS_URL, ping_interval=20,
+                                              ping_timeout=60) as ws:
                     self.ws = ws
                     self.authenticated = False
                     # 发送认证
@@ -5808,6 +6385,73 @@ async def handle_callback_send(request):
         print(f"[{now()}] [回调] 发送失败: {e}")
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
+async def handle_callback_review(request):
+    """三十四章：HTTP 注入入口——后台 CodeAgent 会话触发 MR 检视。
+
+    POST /review
+      {"url": "...merge_requests/1400",        # 与 mrId 二选一
+       "mrId": "1400",                          # 仅编号时按 state/chat 记录定位
+       "sender": "l30026134",                   # 可选，默认管理员
+       "groupId": "812115498060886761",         # 可选，缺省私聊形态（groupId="0"）
+       "text": "补检 1400"}                     # 可选；缺省按 url/mrId 合成
+
+    处理：管理员校验 → 频控（5/min）→ 合成 parsed（与 WS 消息同构）
+    → create_task(_safe_handle(parsed))——与真实消息完全同一条链路。
+    """
+    try:
+        bot = request.app["bot"]
+        body = await request.text()
+        try:
+            data = json.loads(body or "{}")
+        except json.JSONDecodeError:
+            return web.json_response({"ok": False, "error": "invalid json"},
+                                     status=400)
+        sender = str(data.get("sender") or _admin_acct()).strip()
+        admins = {str(x).strip().lower()
+                  for x in ([_admin_acct()]
+                            + list(_live("mr_progress_allowed", ()) or []))
+                  if str(x).strip()}
+        if sender.lower() not in admins:
+            print(f"[{now()}] [注入] 非管理员被拒: {sender!r}")
+            return web.json_response({"ok": False, "error": "forbidden"},
+                                     status=403)
+        global _REVIEW_INJECT_WINDOW
+        with STATE_LOCK:
+            allowed, _REVIEW_INJECT_WINDOW = _review_inject_allow(
+                time.time(), _REVIEW_INJECT_WINDOW,
+                int(_live("mr_review_inject_max_per_min", 5)))
+        if not allowed:
+            return web.json_response(
+                {"ok": False, "error": "rate limited (5/min)"}, status=429)
+        url = str(data.get("url") or "").strip()
+        mr_id = str(data.get("mrId") or "").strip()
+        text = str(data.get("text") or "").strip()
+        if not text:
+            if url:
+                text = url
+            elif mr_id:
+                text = f"补检 {mr_id}"
+            else:
+                return web.json_response(
+                    {"ok": False, "error": "url or mrId or text required"},
+                    status=400)
+        gid = str(data.get("groupId") or "").strip() or "0"
+        # 字段名与 WS 消息解析产物同构（handle_message 读 parsed["text"]）
+        parsed = {
+            "groupId": gid, "sender": sender, "senderName": sender,
+            "msgId": f"inject-{int(time.time() * 1000)}",
+            "text": text, "inject": True,
+        }
+        print(f"[{now()}] [注入] sender={sender} gid={gid} text={text[:80]}")
+        asyncio.create_task(bot._safe_handle(parsed))
+        return web.json_response({
+            "ok": True, "mode": "queued",
+            "note": "已按真实消息流程受理，结果见群/私信回执"})
+    except Exception as e:
+        print(f"[{now()}] [注入] 处理异常: {type(e).__name__}: {e}")
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+
 async def start_callback_server(bot: "WSBot"):
     """启动 HTTP 回调服务，让 codeagent 能通过 curl 发消息。"""
     if web is None:
@@ -5816,6 +6460,8 @@ async def start_callback_server(bot: "WSBot"):
     app = web.Application()
     app["bot"] = bot
     app.router.add_post("/send", handle_callback_send)
+    # 三十四章：管理注入入口（贴 URL / 补检+编号 → 合成消息走真实链路）
+    app.router.add_post("/review", handle_callback_review)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", CALLBACK_PORT)
@@ -5840,6 +6486,10 @@ async def main():
     CONFIG_LOADER.watch(interval=5.0)
     print(f"[{now()}] 配置热加载: 已启动（5s 轮询；enable_config_hot_reload="
           f"{CONFIG_LOADER.current.get('enable_config_hot_reload', True)}）")
+
+    # 三十五章：启动前清理残留网关实例（同名进程且非 4080 端口 owner）
+    _stale_killed = _cleanup_stale_gateways()
+    print(f"[{now()}] 残留网关清理: {_stale_killed} 个")
 
     # 启动 WeLinkBot.exe
     bot_proc = start_welinkbot()
