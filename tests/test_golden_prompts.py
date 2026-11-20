@@ -70,10 +70,13 @@ class TestQaGolden(unittest.TestCase):
             scope_line = "群里有这么一个问题"
             length_line = "最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。"
         mr_faq_path = earobot._mr_faq_path_for(chat_key)
+        mr_knowledge_path = str(BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md") if mr_faq_path else ""
         mr_faq_block = (
             f"本群是 MR 检视专用群，另有一份 MR 检视 FAQ（优先查阅）：{mr_faq_path}\n"
             "涉及 MR 检视/复检/合入/检视意见/进度/队列的问题，先查这份 MR FAQ；"
             "未命中再查通用 FAQ。\n"
+            f"本群还有一份 MR 检视项目知识库（含坏味道典型案例）：{mr_knowledge_path}\n"
+            "如果用户问「检视出哪些坏味道」「有哪些典型代码问题」等，可读取该文件引用具体案例回答。\n"
             if mr_faq_path else ""
         )
         return (
@@ -111,6 +114,8 @@ class TestQaGolden(unittest.TestCase):
             "image_hint": image_hint, "context": context,
             "faq_path": str(earobot.FAQ_PATH), "source_repo": earobot.SOURCE_REPO,
             "mr_faq_path": earobot._mr_faq_path_for(chat_key),
+            "mr_knowledge_path": (str(BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md")
+                                  if earobot._mr_faq_path_for(chat_key) else ""),
             "modules_desc": earobot.WEITSM_MODULES_DESC,
             "info_redline": earobot.info_redline(chat_key),
             "send_msg_path": str(BASE_DIR / "send_msg.py"),
@@ -381,7 +386,7 @@ class TestReplyFormatGolden(unittest.TestCase):
             original)
 
     def test_plain_intents(self):
-        for intent in ("codehub", "onebox", "wiki", "log_analysis", "autofix"):
+        for intent in ("onebox", "wiki", "log_analysis", "autofix"):
             self.assertEqual(
                 earobot.format_group_reply("q", "回答内容", intent),
                 f"🤖【WeITSMbot】\n回答内容", f"intent={intent}")
@@ -394,28 +399,41 @@ class TestReplyFormatGolden(unittest.TestCase):
         self.assertEqual(earobot.format_group_reply("q", "回答", "chitchat"),
                          "🤖【WeITSMbot】回答")
 
+    def test_codehub_rich_format(self):
+        """codehub 与 qa 同款格式（问题回显 + oncall），保证观感一致。"""
+        oncall = earobot.get_oncall_name()
+        oncall_line = (f"💬 若您对回答不满意，请直接联系 oncall 同学【{oncall}】进行调整，感谢~"
+                       if oncall else
+                       "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
+        original = (f"🤖【WeITSMbot】我先来试试回答：\n\n📌 问题：q\n\n"
+                    f"✅ 回答：回答内容\n\n{oncall_line}")
+        self.assertEqual(
+            earobot.format_group_reply("q", "回答内容", "codehub"), original)
+
 
 class TestFaqMergeGolden(unittest.TestCase):
+    maxDiff = None
+
     def test_faq_merge(self):
         items = "[0] 问题: q0\n    回答: a0"
         original = (
             "你是 FAQ 知识库管理员。\n\n"
             f"现有知识库完整文件（只读，禁止修改）：{earobot.FAQ_PATH}\n"
             "**请先用 Read 工具完整读取该文件**，或至少用 Grep 检查每条待判定问题是否已有同义条目。\n"
-            "文件较长时一次 Read 读不完，用 offset/limit 分段连续读，直到读完全文再判断。\n"
+            "文件较短时一次 Read 读完全文再判断。\n"
             "不要凭印象判断重复，必须实际查过。\n\n"
             "下面是今日待入库的问答条目（[序号] 问题/回答）：\n"
             f"{items}\n\n"
-            "请逐条判定，只保留「关于 CodeAgent 产品的可复用技术知识/常见问题解答」，"
-            "丢弃：执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、"
+            "请逐条判定，只保留「关于 WeITSMbot 功能用法、WeITSM 业务、或通用 bot 机制的可复用知识/常见问题解答」，"
+            "丢弃：CodeAgent 产品内部知识（CodeAgentCLI/Core/TUI/gateway 安装升级/模型限流/monorepo 结构等——bot 已不属于 CodeAgent 团队）、"
+            "执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、"
             "以及回答本身不确定或质量低的条目。\n"
             "**与现有 FAQ 语义相似（问的是同一件事）即算重复，必须丢弃**，重复项不再入库。\n"
-            "还要判断每条应归入 FAQ 的哪个章节（下面 1-7）。\n"
-            "章节号：1=安装与版本升级 2=会话管理 3=模型与限流 4=功能使用 5=UI/渲染/性能 "
-            "6=MCP/Skill/插件 7=其他\n"
+            "还要判断每条应归入 FAQ 的哪个章节（下面 1-4）。\n"
+            "章节号：1=bot 使用与能力 2=WeITSM 业务 3=MR 检视 4=其他\n"
             "输出严格的 JSON（不要任何解释和多余文字），格式：\n"
-            "{\"keep\": [[序号, \"问题\", \"≤100字提炼后的结论\", 章节号1-7], ...], \"drop\": [序号, ...]}\n"
-            "只输出 JSON。"
+            "{\"keep\": [[序号, \"问题\", \"≤100字提炼后的结论\", 章节号1-4], ...], \"drop\": [序号, ...]}\n"
+            "只输出 JSON。\n"
         )
         rendered = earobot.PROMPTS.get("faq-merge", {
             "faq_path": str(earobot.FAQ_PATH), "items": items})

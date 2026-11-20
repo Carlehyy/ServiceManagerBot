@@ -6,7 +6,7 @@
   },
   "qa": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}\n\n{{oncall}}",
   "chitchat": "🤖【{{bot_display_name}}】{{a}}",
-  "codehub": "🤖【{{bot_display_name}}】\n{{a}}",
+  "codehub": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}\n\n{{oncall}}",
   "onebox": "🤖【{{bot_display_name}}】\n{{a}}",
   "wiki": "🤖【{{bot_display_name}}】\n{{a}}",
   "log_analysis": "🤖【{{bot_display_name}}】\n{{a}}",

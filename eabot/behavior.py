@@ -38,6 +38,7 @@ __all__ = [
     "REPLY_VERDICT_RE", "REPLY_CLOSABLE", "parse_reply_verdicts",
     "format_reply_judge_input", "has_author_reply",
     "REPLY_IGNORE_RE", "append_mr_knowledge", "filter_risks_by_positions",
+    "BAD_SMELL_SECTION", "upsert_bad_smell_case",
     "extract_code_line_from_diff", "filter_risks_by_closed",
     "REPLAY_CMD_RE", "MR_NUM_CMD_RE", "find_chat_msg", "scan_chat_replay_candidates",
 ]
@@ -852,8 +853,127 @@ def append_mr_knowledge(knowledge_path, entry: str, max_items: int = 50) -> bool
         # 保留标题/说明行（不以 "- [" 开头），条目行可淘汰
         items = [i for i, ln in enumerate(lines) if ln.startswith("- [")]
         if len(items) >= max_items:
-            del lines[items[0]]
+            # 三十一章：块感知淘汰——坏味道案例是多行块，整块淘汰避免残留孤行
+            start = items[0]
+            end = len(lines)
+            for j in range(start + 1, len(lines)):
+                if lines[j].startswith("- [") or lines[j].startswith("## "):
+                    end = j
+                    break
+            del lines[start:end]
         lines.append(text)
+        p.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+# 三十一章：坏味道典型案例段（mr-knowledge.md 里的独立 section；
+# 与「历史误报反馈」语义相反——已确认的功能风险，同类问题**应当**报告）
+BAD_SMELL_SECTION = "## 坏味道典型案例（已确认功能风险，供参考）"
+BAD_SMELL_KEY_PREFIX = "- [坏味道] ["
+# 三十一章：误报反馈段（与坏味道共用 upsert，用 case_type 区分段落与前缀）
+FALSE_POSITIVE_SECTION = "## 历史误报反馈（不得再报）"
+FALSE_POSITIVE_KEY_PREFIX = "- [误报] ["
+
+
+def _bad_smell_block_lines(case: dict) -> list:
+    """把一条知识条目渲染为多行块（前缀由 case_type 决定：坏味道/误报）。
+
+    三十一章扩展：「问题：」前输出 MR链接 / 检视意见链接 两行
+    （意见链接锚点 #note_{note_id}；无 note_id 时只给 MR 链接）。
+    """
+    ct = str(case.get("case_type") or "坏味道")
+    key = str(case.get("key") or "").strip()
+    level = str(case.get("level") or "unknown")
+    fp = str(case.get("file_path") or "")
+    ln = str(case.get("line") or "")
+    code = str(case.get("code") or "").strip() or "（读取失败）"
+    problem = str(case.get("problem") or "").strip().replace("\n", " ") or "（未提供）"
+    issue = str(case.get("issue") or "").strip().replace("\n", " ") or "（未提供）"
+    reply = str(case.get("reply") or "").strip() or "暂无"
+    date = str(case.get("date") or "").strip()
+    for name, val in (("problem", problem), ("issue", issue), ("reply", reply),
+                      ("code", code)):
+        if len(val) > 120:
+            case_val = val[:120] + "…"
+            if name == "problem":
+                problem = case_val
+            elif name == "issue":
+                issue = case_val
+            elif name == "reply":
+                reply = case_val
+            else:
+                code = case_val
+    # 链接行：mr_url 可显式传入或按 repo/mr_id 构造；note_id 用于锚点
+    mr_url = str(case.get("mr_url") or "").strip()
+    if not mr_url and case.get("repo") and case.get("mr_id"):
+        mr_url = (f"https://codehub-g.huawei.com/{case['repo']}"
+                  f"/merge_requests/{case['mr_id']}")
+    note_id = str(case.get("note_id") or "").strip()
+    issue_url = str(case.get("issue_url") or "").strip()
+    if not issue_url and mr_url and note_id:
+        issue_url = f"{mr_url}#note_{note_id}"
+    lines = [f"- [{ct}] [{key}]（{level}）{fp}:{ln}"]
+    if mr_url:
+        lines.append(f"  - MR链接：{mr_url}")
+    if issue_url:
+        lines.append(f"  - 检视意见链接：{issue_url}")
+    lines.extend([
+        f"  - 问题：{problem}",
+        f"  - 代码：`{code}`",
+        f"  - 意见：{issue}",
+        f"  - 作者回复：{reply}",
+        f"  - 更新：{date}",
+    ])
+    return lines
+
+
+def upsert_bad_smell_case(kb_path, case: dict) -> bool:
+    """三十/三十一章：结构化知识条目 upsert（坏味道 / 误报统一入口）。
+
+    按 key（首行 `- [{case_type}] [{key}]`）整块替换；不存在则追加到对应段。
+    case.case_type: "坏味道"（坏味道段）或 "误报"（误报段），默认 "坏味道"。
+    失败返回 False（不影响主流程）。
+    """
+    ct = str(case.get("case_type") or "坏味道")
+    key = str(case.get("key") or "").strip()
+    if not key:
+        return False
+    sec_name = BAD_SMELL_SECTION if ct == "坏味道" else FALSE_POSITIVE_SECTION
+    key_prefix = f"- [{ct}] ["
+    try:
+        p = Path(kb_path)
+        content = p.read_text(encoding="utf-8") if p.exists() else ""
+        if not content.strip():
+            content = "# WeITSM-MR 知识库\n"
+        lines = content.rstrip("\n").splitlines()
+        block = _bad_smell_block_lines(case)
+        # 定位已有块（首行前缀匹配）
+        start = next((i for i, ln in enumerate(lines)
+                      if ln.startswith(f"{key_prefix}{key}]（")), None)
+        if start is not None:
+            end = len(lines)
+            for j in range(start + 1, len(lines)):
+                if lines[j].startswith("- [") or lines[j].startswith("## "):
+                    end = j
+                    break
+            lines[start:end] = block
+        else:
+            # 定位目标段（按 case_type 区分坏味道段/误报段）
+            sec = next((i for i, ln in enumerate(lines)
+                        if ln.startswith(sec_name)), None)
+            if sec is None:
+                nxt = next((i for i, ln in enumerate(lines)
+                            if i > 0 and ln.startswith("## ")), len(lines))
+                lines[nxt:nxt] = [sec_name, ""] + block
+            else:
+                nxt = len(lines)
+                for j in range(sec + 1, len(lines)):
+                    if lines[j].startswith("## "):
+                        nxt = j
+                        break
+                lines[nxt:nxt] = [""] + block
         p.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
         return True
     except Exception:

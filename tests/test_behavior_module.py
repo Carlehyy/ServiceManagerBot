@@ -456,9 +456,10 @@ class TestAutoResolveReplyFallback(unittest.TestCase):
         bot._record_ignore_reason = lambda *a, **k: None
         issues = [
             {"id": "aaaa1111", "file_path": "a.js", "line": 1, "summary": "x",
+             "risk_level": "medium",
              "replies": [{"author": "z00947573", "body": "非问题"}]},
             {"id": "bbbb2222", "file_path": "b.js", "line": 2, "summary": "y",
-             "replies": []},
+             "risk_level": "medium", "replies": []},
         ]
         reply = ("ISSUE:aaaa1111|部分解决|部分改了\n"
                  "ISSUE:bbbb2222|未解决|仍未改\n"
@@ -476,10 +477,36 @@ class TestAutoResolveReplyFallback(unittest.TestCase):
         bot._record_ignore_reason = lambda *a, **k: called.append(1)
         bot._resolve_issue = lambda *a: True
         issues = [{"id": "cccc3333", "file_path": "c.js", "line": 3,
+                   "risk_level": "low",
                    "replies": [{"author": "u", "body": "忽略该问题"}]}]
         bot._auto_resolve_issues(
             "r/x", "1", "RISK:medium_func", issues, True, "u")
         self.assertEqual(called, [1])  # 兜底关闭时仍调用知识库写入（内部会因无实质理由跳过）
+
+    def test_keyword_fallback_protects_high_levels(self):
+        """三十/三十一章：关键词兜底同受白名单约束——作者回复"非问题"
+        不得关闭 high/medium_func 意见（LLM 判定失败时的兜底路径）。"""
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        resolved = []
+        bot._resolve_issue = lambda repo, mid, did: resolved.append(did) or True
+        bot._record_ignore_reason = lambda *a, **k: None
+        issues = [
+            {"id": "high0001", "file_path": "h.js", "line": 1, "summary": "h",
+             "risk_level": "high",
+             "replies": [{"author": "u", "body": "非问题，忽略"}]},
+            {"id": "mfunc002", "file_path": "m.js", "line": 2, "summary": "m",
+             "risk_level": "medium_func",
+             "replies": [{"author": "u", "body": "非问题"}]},
+            {"id": "low0003", "file_path": "l.js", "line": 3, "summary": "l",
+             "risk_level": "low",
+             "replies": [{"author": "u", "body": "非问题"}]},
+        ]
+        bot._auto_resolve_issues(  # agent 无 ISSUE 判定 → 关键词兜底启用
+            "r/x", "1", "RISK:high", issues, True, "u")
+        self.assertIn("low0003", resolved)          # 低风险可兜底关闭
+        self.assertNotIn("high0001", resolved)      # high 受保护
+        self.assertNotIn("mfunc002", resolved)      # medium_func 受保护
 
 
 class TestRecheckQuoteMultiLinks(unittest.TestCase):
@@ -1140,6 +1167,118 @@ class TestMrFaqScope(unittest.TestCase):
         self.assertEqual(earobot._mr_faq_path_for("g:490481024"), "")
         self.assertEqual(earobot._mr_faq_path_for("p:l30026134"), "")
         self.assertEqual(earobot._mr_faq_path_for(""), "")
+
+
+class TestBadSmellArchive(unittest.TestCase):
+    """三十一章：high/medium_func 案例归档进 mr-knowledge.md。"""
+
+    def _case(self, key="r#1 a.py:1", reply="暂无"):
+        return {"key": key, "repo": "r", "mr_id": "1",
+                "file_path": "a.py", "line": "1", "level": "high",
+                "problem": "空指针风险", "issue": "空指针风险",
+                "code": "foo()", "reply": reply, "date": "2026-11-20"}
+
+    def _kb(self, tmp: Path, content: str = "") -> Path:
+        p = tmp / "kb.md"
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_upsert_creates_section(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._kb(Path(td))
+            self.assertTrue(B.upsert_bad_smell_case(p, self._case()))
+            t = p.read_text(encoding="utf-8")
+            self.assertIn(B.BAD_SMELL_SECTION, t)
+            self.assertIn("- [坏味道] [r#1 a.py:1]（high）a.py:1", t)
+            self.assertIn("空指针风险", t)
+            self.assertIn("作者回复：暂无", t)
+
+    def test_upsert_same_key_replaces(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._kb(Path(td))
+            B.upsert_bad_smell_case(p, self._case())
+            B.upsert_bad_smell_case(p, self._case(reply="历史遗留，下版本改"))
+            t = p.read_text(encoding="utf-8")
+            self.assertEqual(t.count("- [坏味道] [r#1 a.py:1]"), 1)
+            self.assertIn("历史遗留，下版本改", t)
+            self.assertNotIn("作者回复：暂无", t)
+
+    def test_upsert_different_key_appends(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = self._kb(Path(td))
+            B.upsert_bad_smell_case(p, self._case(key="r#1 a.py:1"))
+            B.upsert_bad_smell_case(p, self._case(key="r#2 b.py:9"))
+            t = p.read_text(encoding="utf-8")
+            self.assertEqual(t.count("- [坏味道] ["), 2)
+
+    def test_upsert_links_rendered(self):
+        """三十一章：块内「问题」前输出 MR链接/检视意见链接（无 note_id 只给 MR 链接）。"""
+        with tempfile.TemporaryDirectory() as td:
+            p = self._kb(Path(td))
+            c = self._case()
+            c["note_id"] = "abc123"
+            self.assertTrue(B.upsert_bad_smell_case(p, c))
+            t = p.read_text(encoding="utf-8")
+            self.assertIn(
+                "  - MR链接：https://codehub-g.huawei.com/r/merge_requests/1", t)
+            self.assertIn(
+                "  - 检视意见链接：https://codehub-g.huawei.com/r/merge_requests/1#note_abc123",
+                t)
+            # 链接行在「问题：」之前
+            self.assertLess(t.index("MR链接："), t.index("问题："))
+            # 无 note_id 的案例只有 MR 链接行
+            self.assertTrue(B.upsert_bad_smell_case(p, self._case(key="r#2 b.py:9")))
+            t = p.read_text(encoding="utf-8")
+            self.assertEqual(t.count("  - MR链接："), 2)
+            self.assertEqual(t.count("#note_"), 1)
+
+    def test_eviction_block_aware(self):
+        with tempfile.TemporaryDirectory() as td:
+            kb = (
+                "# WeITSM-MR 知识库\n\n"
+                f"{B.BAD_SMELL_SECTION}\n\n"
+                "- [坏味道] [old1]（high）a.py:1\n"
+                "  - 问题：p1\n"
+                "  - 代码：`c1`\n"
+                "  - 意见：i1\n"
+                "  - 作者回复：暂无\n"
+                "  - 更新：2026-11-20\n"
+                "\n"
+                "## 历史误报反馈（不得再报）\n\n"
+                "- [MR x] 非问题\n"
+            )
+            p = self._kb(Path(td), kb)
+            # 此时 2 条 → 追加前先淘汰第一条（坏味道块整块）
+            B.append_mr_knowledge(p, "- [MR new] 占位", max_items=2)
+            t = p.read_text(encoding="utf-8")
+            self.assertNotIn("[坏味道] [old1]", t)
+            self.assertNotIn("问题：p1", t)      # 无孤行残留
+            self.assertIn("- [MR x] 非问题", t)  # 后面的条目保留
+            self.assertIn("- [MR new] 占位", t)
+
+    def test_evict_then_upsert(self):
+        with tempfile.TemporaryDirectory() as td:
+            kb = (
+                "# WeITSM-MR 知识库\n\n"
+                f"{B.BAD_SMELL_SECTION}\n\n"
+                "- [坏味道] [old1]（high）a.py:1\n"
+                "  - 问题：p1\n"
+                "  - 代码：`c1`\n"
+                "  - 意见：i1\n"
+                "  - 作者回复：暂无\n"
+                "  - 更新：2026-11-20\n"
+                "\n"
+                "## 历史误报反馈（不得再报）\n\n"
+                "- [MR x] 非问题\n"
+            )
+            p = self._kb(Path(td), kb)
+            # 满额淘汰（追加一条触发淘汰旧块）后再 upsert 新案例
+            B.append_mr_knowledge(p, "- [MR new] 占位", max_items=2)
+            self.assertTrue(B.upsert_bad_smell_case(p, self._case(key="new2")))
+            t = p.read_text(encoding="utf-8")
+            self.assertIn("[坏味道] [new2]", t)
+            self.assertNotIn("old1", t)
+            self.assertIn("- [MR x] 非问题", t)
 
 
 if __name__ == "__main__":

@@ -1389,6 +1389,8 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "context": context,
         "faq_path": str(FAQ_PATH),
         "mr_faq_path": _mr_faq_path_for(chat_key),
+        "mr_knowledge_path": str(BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md")
+                             if _mr_faq_path_for(chat_key) else "",
         "source_repo": SOURCE_REPO,
         "modules_desc": WEITSM_MODULES_DESC,
         "info_redline": info_redline(chat_key),
@@ -2944,6 +2946,16 @@ class WSBot:
 
         results["discussion"] = await _step("discussion", _do_discussion)
 
+        # 三十一章（首检）：high/medium_func 归档坏味道案例（复检走 open_issues 通道）
+        try:
+            _rf = coord.parent / "mr_risks.json"
+            if not task.is_recheck and _rf.exists():
+                await loop.run_in_executor(
+                    self._mr_executor, self._archive_bad_smells_from_risks,
+                    _rf, task.repo, task.mr_id)
+        except Exception as e:
+            print(f"[{now()}] [知识库] 坏味道归档异常: {type(e).__name__}: {e}")
+
         # 二十六章兜底：复检提交后，同位置（同文件同行）的重复意见直接关闭
         # （初检已确认过——作者回复或已解决，重复确认体验差）
         if task.is_recheck:
@@ -3399,6 +3411,10 @@ class WSBot:
         二十七章：keyword_fallback=False 表示 LLM 回复判定已成功——
         关键词兜底不再覆盖 LLM 结论（避免「这不是问题吗？」被误关）；
         且兜底只认 MR 作者回复（mr_author 为空则不做兜底）。
+
+        三十章/三十一章：关键词兜底同受 mr_reply_judge_auto_close_levels
+        白名单约束（与 _apply_reply_verdicts 一致）——high/medium_func/fail/
+        unknown 不允许仅凭作者回复关闭，需代码证据或 committer 手动 resolve。
         """
         result = {"resolved": [], "kept": 0, "failed": 0, "parsed": 0}
         if not open_issues:
@@ -3431,6 +3447,13 @@ class WSBot:
         # （忽略/非问题/误报等）→ 直接关闭（关键词直判）。
         # 二十七章：LLM 判定成功时不再启用（LLM 结论优先）；无作者工号则不兜底。
         if keyword_fallback and mr_author:
+            # 三十章：关键词兜底同受 auto_close_levels 白名单约束——
+            # high/medium_func/fail/unknown 不允许仅凭作者回复关闭
+            _raw_levels = _live("mr_reply_judge_auto_close_levels",
+                                ["medium", "low", "none"])
+            if isinstance(_raw_levels, str):
+                _raw_levels = [_raw_levels]
+            auto_levels = {str(x).strip().lower() for x in (_raw_levels or [])}
             for it in open_issues:
                 did = str(it.get("id") or "").lower()
                 v = verdicts.get(did)
@@ -3450,6 +3473,15 @@ class WSBot:
                         reason = body
                         break
                 if not reason:
+                    continue
+                level = str(it.get("risk_level") or "unknown").strip().lower()
+                if level not in auto_levels:
+                    loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
+                    result["protected"] = (result.get("protected") or []) + [
+                        (did, loc, level, reason[:60])]
+                    print(f"[{now()}] [自动关闭] 保留 {level} 意见 "
+                          f"discussion={did[:8]}（关键词兜底不关闭受保护级别，"
+                          f"需代码证据/committer 手动关闭）")
                     continue
                 if self._resolve_issue(repo, mr_id, did):
                     loc = f"{it.get('file_path') or ''}:{it.get('line') or ''}"
@@ -3820,29 +3852,128 @@ class WSBot:
             print(f"[{now()}] [复检覆盖] 查询新 Note id 异常: {type(e).__name__}: {e}")
             return []
 
-    @staticmethod
-    def _record_ignore_reason(repo: str, mr_id: str, issue: dict,
+    def _archive_bad_smells_from_risks(self, risks_file, repo: str,
+                                       mr_id: str) -> int:
+        """三十一章（首检）：mr_risks.json 中 high/medium_func 归档坏味道案例。
+
+        代码取本地 clone（_read_repo_line），回复「暂无」；失败不影响主流程。
+        """
+        kb = BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md"
+        n = 0
+        try:
+            data = json.loads(Path(risks_file).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"[{now()}] [知识库] 坏味道归档读取失败 mr={repo}#{mr_id}: "
+                  f"{type(e).__name__}: {e}")
+            return 0
+        for r in data.get("risks") or []:
+            if not isinstance(r, dict):
+                continue
+            level = str(r.get("risk_level") or "").strip().lower()
+            if level not in ("high", "medium_func"):
+                continue
+            fp = str(r.get("file_path") or "")
+            ln = str(r.get("line_number") or "")
+            problem = str(r.get("problem") or r.get("description") or "").strip()
+            case = {
+                "key": f"{repo}#{mr_id} {fp}:{ln}",
+                "repo": repo, "mr_id": mr_id,
+                "file_path": fp, "line": ln, "level": level,
+                "problem": problem, "issue": problem,
+                "code": self._read_repo_line(repo, fp, ln),
+                "reply": "暂无",
+                "date": now()[:10],
+            }
+            if _behavior.upsert_bad_smell_case(kb, case):
+                n += 1
+        print(f"[{now()}] [知识库] 坏味道归档 mr={repo}#{mr_id} 归档={n}")
+        return n
+
+    def _archive_bad_smell_cases(self, repo: str, mr_id: str,
+                                 open_issues: list, mr_author: str) -> int:
+        """三十一章（复检）：high/medium_func 意见归档（含作者最新回复）。"""
+        kb = BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md"
+        n = 0
+        for it in open_issues or []:
+            if not isinstance(it, dict):
+                continue
+            level = str(it.get("risk_level") or "unknown").strip().lower()
+            if level not in ("high", "medium_func"):
+                continue
+            fp = str(it.get("file_path") or "")
+            ln = str(it.get("line") or "")
+            reply = "暂无"
+            for r in reversed(it.get("replies") or []):
+                if (isinstance(r, dict)
+                        and str(r.get("author") or "").strip().lower()
+                        == str(mr_author or "").strip().lower()):
+                    reply = str(r.get("body") or "").strip()
+                    break
+            summary = str(it.get("summary") or "").strip()
+            case = {
+                "key": f"{repo}#{mr_id} {fp}:{ln}",
+                "repo": repo, "mr_id": mr_id,
+                "file_path": fp, "line": ln, "level": level,
+                "note_id": str(it.get("id") or ""),
+                "problem": summary, "issue": summary,
+                "code": self._read_repo_line(repo, fp, ln),
+                "reply": reply,
+                "date": now()[:10],
+            }
+            if _behavior.upsert_bad_smell_case(kb, case):
+                n += 1
+        print(f"[{now()}] [知识库] 坏味道归档(复检) mr={repo}#{mr_id} 归档={n}")
+        return n
+
+    def _record_ignore_reason(self, repo: str, mr_id: str, issue: dict,
                               reason: str = "") -> None:
-        """二十二章：把作者回复中的忽略理由写入 WeITSM-MR 知识库。
+        """二十二章 + 三十一章：结构化误报条目写入 WeITSM-MR 知识库。
 
         仅当理由含**实质内容**（≥10 字符）时写入（"无影响"等短语跳过）。
         reason 非空时（二十七章 LLM 判定依据）优先使用。
-        去重 + 上限由 append_mr_knowledge 处理；失败不影响主流程。
+        三十一章改为多行结构化块（[误报] 前缀），按 key 去重 upsert。
         """
         reason = str(reason or "").strip()
-        for r in ([] if reason else ((issue or {}).get("replies") or [])):
-            if not isinstance(r, dict):
-                continue
-            body = re.sub(r"\s+", " ", str(r.get("body") or "")).strip()
-            if len(body) >= 10:
-                reason = body
-                break
+        if not reason:
+            for r in (issue or {}).get("replies") or []:
+                if not isinstance(r, dict):
+                    continue
+                body = re.sub(r"\s+", " ", str(r.get("body") or "")).strip()
+                if len(body) >= 10:
+                    reason = body
+                    break
         if not reason:
             print(f"[{now()}] [知识库] 回复无实质理由，跳过写入 mr={repo}#{mr_id}")
             return
-        entry = f"- [MR {repo}#{mr_id} {now()[:10]}] {reason[:200]}"
+        fp = str((issue or {}).get("file_path") or "")
+        ln = str((issue or {}).get("line") or "")
+        iid = str((issue or {}).get("id") or "").strip()
+        level = str((issue or {}).get("risk_level") or "").strip().lower() or "unknown"
+        problem = str((issue or {}).get("summary") or "").strip()
+        code = ""
+        try:
+            code = str(self._read_repo_line(repo, fp, ln) or "")
+        except Exception:
+            code = ""
+        # key 含 discussion id：同位置多条意见不互相覆盖；重检同 id 幂等更新
+        key = f"{repo}#{mr_id} {fp}:{ln}"
+        if iid:
+            key += f"#{iid}"
+        case = {
+            "case_type": "误报",
+            "key": key,
+            "repo": repo, "mr_id": mr_id,
+            "file_path": fp, "line": ln,
+            "level": level,
+            "note_id": iid,
+            "problem": problem or reason[:100],
+            "issue": problem or reason[:100],
+            "code": code,
+            "reply": reason[:120],
+            "date": now()[:10],
+        }
         path = BASE_DIR / "prompts" / "_shared" / "mr-knowledge.md"
-        ok = _behavior.append_mr_knowledge(path, entry)
+        ok = _behavior.upsert_bad_smell_case(path, case)
         print(f"[{now()}] [知识库] 忽略理由写入={'成功' if ok else '跳过/失败'} "
               f"mr={repo}#{mr_id}")
 
@@ -4736,6 +4867,14 @@ class WSBot:
                             task.repo, task.mr_id, task.mr_url,
                             open_issues, _mr_author)
                         _judge_failed = not _judge_ok
+                        # 三十一章（复检）：high/medium_func 案例归档（含作者回复）
+                        try:
+                            await loop.run_in_executor(
+                                self._mr_executor, self._archive_bad_smell_cases,
+                                task.repo, task.mr_id, open_issues, _mr_author)
+                        except Exception as e:
+                            print(f"[{now()}] [知识库] 坏味道归档异常: "
+                                  f"{type(e).__name__}: {e}")
                         if _verdicts:
                             _reply_resolve = await loop.run_in_executor(
                                 self._mr_executor, self._apply_reply_verdicts,
