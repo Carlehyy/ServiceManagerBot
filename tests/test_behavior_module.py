@@ -992,5 +992,82 @@ class TestOwnerDigestFormat(unittest.TestCase):
         self.assertEqual(out, "")
 
 
+class TestMrNumCommand(unittest.TestCase):
+    """「补跑/补检/重检/复检/检视 + MR编号」短命令识别。"""
+
+    def test_matches(self):
+        for text, num in (
+                ("补跑 184", "184"),
+                ("补检 184", "184"),
+                ("重检 184", "184"),
+                ("复检一下 184", "184"),
+                ("检视 61", "61"),
+                ("@WeITSMbot 重检 184", "184")):
+            m = B.MR_NUM_CMD_RE.match(text)
+            self.assertIsNotNone(m, text)
+            self.assertEqual(m.group(2), num)
+
+    def test_rejects(self):
+        for text in (
+                "重检是什么意思",
+                "补检 89752700028590367",   # 长数字是 msgId，不是 MR 编号
+                "补检 184 和 61",
+                "检视意见怎么改"):
+            self.assertIsNone(B.MR_NUM_CMD_RE.match(text), text)
+
+    def test_resolve_unique(self):
+        import earobot
+        state = {"repo/a#184": {
+            "status": "done", "group_id": "g",
+            "mr_url": "https://codehub-g.huawei.com/repo/a/merge_requests/184"}}
+        with mock.patch.object(earobot, "STATE", {"mr_reviews": state}):
+            links, err = earobot.WSBot._resolve_mr_number("184", "g")
+        self.assertEqual(err, "")
+        self.assertEqual(links[0][1:], ("repo/a", "184"))
+
+    def test_resolve_multiple(self):
+        import earobot
+        state = {"repo/a#184": {"status": "done", "group_id": "g"},
+                 "repo/b#184": {"status": "done", "group_id": "g"}}
+        with mock.patch.object(earobot, "STATE", {"mr_reviews": state}):
+            links, err = earobot.WSBot._resolve_mr_number("184", "g")
+        self.assertEqual(links, [])
+        self.assertIn("找到多个 MR#184", err)
+
+
+class TestPrivateReplayRouting(unittest.TestCase):
+    """私聊管理员「补跑 <MR编号>」必须走正式检视流程，不落答疑。"""
+
+    def test_private_mr_number_routes_to_formal(self):
+        import asyncio
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        bot._mr_tasks = {}
+        sent, started = [], []
+
+        async def fake_send(to, mid, text, **kw):
+            sent.append((to, mid, text))
+
+        async def fake_start(sender, group, url, repo, mid, msg_id, text, **kw):
+            started.append((group, repo, mid, msg_id, kw.get("force_recheck")))
+            return {}
+
+        bot.send_reply_with_quote = fake_send
+        bot._start_mr_review = fake_start
+        state = {"repo/a#184": {
+            "status": "done", "group_id": "812",
+            "mr_url": "https://codehub-g.huawei.com/repo/a/merge_requests/184"}}
+        with mock.patch.object(earobot, "STATE", {"mr_reviews": state}):
+            handled = asyncio.run(bot._handle_mr_replay_cmd(
+                "l30026134", "", "补跑 184", "msg1", "",
+                reply_to="l30026134"))
+        self.assertTrue(handled)
+        self.assertEqual(sent[0][0], "l30026134")       # ack 回私聊
+        self.assertEqual(started[0][0], "812")          # 检视结果回原群
+        self.assertEqual(started[0][1:3], ("repo/a", "184"))
+        self.assertEqual(started[0][3], "")             # 私聊 msgId 不用于群引用
+        self.assertTrue(started[0][4])                  # 已检视过 → 重检
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,3 +12,7 @@
 - [MR IT_Environment_Control/engage-grc/orc-web-portal#357 2026-11-19] 非问题 复检
 - [MR IT_Environment_Control/deploy/deployment-process#174 2026-11-20] 非问题，解析失败会有详细报错打印；日志补充listDetail会导致日志长度过长，万人场景入参过于多
 - [MR IT_Environment_Control/deploy/deployment-process#174 2026-11-20] 非问题，前端最后保存仅有确认按钮一次触发。
+- [MR IT_Environment_Control/Change_Control/change-xac#75 2026-11-20] trn是测试环境，一个环境分为灰度和正式，grey表示灰度，production是表示正式，非问题
+- [MR IT_Environment_Control/Change_Control/change-xac#75 2026-11-20] 非问题
+- [MR IT_Environment_Control/engage-grc/grc-xac#184 2026-11-20] 这个是生成的唯一性id字段，实际无业务限制
+- [MR IT_Environment_Control/engage-grc/engage-grc-common#61 2026-11-20] 已验证过可以通过鉴权，不传的情况下是403.有对应请求头是200

@@ -38,7 +38,7 @@ __all__ = [
     "format_reply_judge_input", "has_author_reply",
     "REPLY_IGNORE_RE", "append_mr_knowledge", "filter_risks_by_positions",
     "extract_code_line_from_diff", "filter_risks_by_closed",
-    "REPLAY_CMD_RE", "find_chat_msg", "scan_chat_replay_candidates",
+    "REPLAY_CMD_RE", "MR_NUM_CMD_RE", "find_chat_msg", "scan_chat_replay_candidates",
 ]
 
 DEFAULT_BEHAVIOR = "default"
@@ -477,6 +477,13 @@ RESOLVABLE_VERDICTS = ("已解决", "不成立")
 # 二十章：存量消息补触发命令（"补检 <msgId>" / "补检 <工号>" / "补检"+引用）。
 # 不用"重检"作命令词——它是十八章免 @ 意图词，会在链接分支先被消费。
 REPLAY_CMD_RE = re.compile(r"补检|补跑|补跑检视")
+
+# 二十九章补充：短命令「补跑/补检/重检/复检/检视 + MR编号」。
+# 只匹配整句（可带 @），避免把「重检是什么意思」这类问答吞掉。
+MR_NUM_CMD_RE = re.compile(
+    r"^\s*(?:@\S+\s*)?(补检|补跑|补跑检视|重检|复检|重新检视|检视)"
+    r"\s*(?:一下\s*)?(\d{1,6})\s*$"
+)
 
 # 二十二章：作者回复中的"忽略语义"强信号（仅作 prompt 提示，不直接关闭；
 # 线性正则防 ReDoS）。疑问句（"这不是问题吗？"）由 agent 语义判定兜底。

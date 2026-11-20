@@ -4239,41 +4239,117 @@ class WSBot:
                 "sender": it.get("sender") or "?"}))
         return "\n".join(lines)
 
+    @staticmethod
+    def _resolve_mr_number(num: str, group_id: str = ""):
+        """按 MR 编号定位（state 优先，同群优先；其次 chat.jsonl 链接）。
+
+        返回 (target_links, error)；target_links = [(url, repo, mid)]。
+        """
+        num = str(num or "").strip()
+        state = STATE.get("mr_reviews") or {}
+        matches = [(k, v) for k, v in state.items()
+                   if k.rsplit("#", 1)[-1] == num and isinstance(v, dict)]
+        if group_id:
+            same = [(k, v) for k, v in matches
+                    if str(v.get("group_id") or "") == group_id]
+            if same:
+                matches = same
+        if len(matches) == 1:
+            k, v = matches[0]
+            repo, mid = k.rsplit("#", 1)
+            url = str(v.get("mr_url")
+                      or f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}")
+            return [(url, repo, mid)], ""
+        if len(matches) > 1:
+            repos = "、".join(k.rsplit("#", 1)[0] for k, _ in matches[:5])
+            return [], f"找到多个 MR#{num}（{repos}）——请贴链接或指明仓库。"
+        # state 没有 → 扫 chat.jsonl 的链接记录
+        try:
+            found = []
+            with open(RECORDS_DIR / "chat.jsonl", "r", encoding="utf-8",
+                      errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if group_id and str(rec.get("chatKey") or "") != f"g:{group_id}":
+                        continue
+                    for url, repo, mid in _behavior.extract_mr_links(
+                            str(rec.get("content") or "")):
+                        if mid == num:
+                            found.append((url, repo, mid))
+            uniq, seen = [], set()
+            for x in found:
+                if x[0] in seen:
+                    continue
+                seen.add(x[0])
+                uniq.append(x)
+            if len(uniq) == 1:
+                return uniq, ""
+            if len(uniq) > 1:
+                repos = "、".join(r for _u, r, _m in uniq[:5])
+                return [], f"找到多个 MR#{num}（{repos}）——请贴链接或指明仓库。"
+        except Exception:
+            pass
+        return [], f"未找到 MR#{num}——请贴 MR 链接（或提供群内 msgId）。"
+
     async def _handle_mr_replay_cmd(self, sender: str, group_id: str, text: str,
-                                    msg_id: str, quoted: str = "") -> bool:
+                                    msg_id: str, quoted: str = "",
+                                    reply_to: str = "") -> bool:
         """二十章：管理员补检命令（存量消息补触发）。
 
-        三种模式：`补检 <msgId>` / `补检 <工号>` / `补检`（引用一条消息）。
+        模式：`补检 <msgId>` / `补检 <工号>` / `补检`（引用一条消息）/
+        `补检|补跑|重检|复检|检视 <MR编号>`。
         返回 True 表示命令已处理（含拒绝提示）。
         """
-        if not _behavior.REPLAY_CMD_RE.search(text or ""):
+        # 带链接的消息交给 _handle_mr_link（含私聊正式流程），避免被命令分支吞掉
+        if _behavior.extract_mr_links(text or ""):
             return False
+        # 询问命令用法（「补检是什么意思」）不当作命令执行
+        if re.search(r"是什么意思|怎么用|如何用|怎么弄", text or ""):
+            return False
+        num_m = _behavior.MR_NUM_CMD_RE.match(text or "")
+        if not num_m and not _behavior.REPLAY_CMD_RE.search(text or ""):
+            return False
+        ack_to = reply_to or group_id
         allowed = self._mr_progress_allowed(group_id)
         if not allowed or sender.lower() not in allowed:
             tpl = BEHAVIOR_FORMATS.get(
                 "mr_progress_denied",
                 "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）")
-            await self.send_reply_with_quote(group_id, msg_id, _render_tpl(
+            await self.send_reply_with_quote(ack_to, msg_id, _render_tpl(
                 tpl, {"admins": "、".join(allowed) if allowed else "未配置"}))
             print(f"[{now()}] [补检] 拒绝非管理员 sender={sender} 群={group_id}")
             return True
 
         arg = _behavior.REPLAY_CMD_RE.sub(" ", text or "")
         arg = re.sub(r"@\S+", " ", arg).strip()
-        parsed = None
+        mr_num = num_m.group(2) if num_m else (
+            arg if (arg.isdigit() and len(arg) < 10) else "")
         source = ""
-        if arg.isdigit():
+        if mr_num:
+            target_links, err = self._resolve_mr_number(mr_num, group_id)
+            if err:
+                await self.send_reply_with_quote(
+                    ack_to, msg_id, f"🤖【{_bot_display_name()}】{err}")
+                return True
+            source = "mrnum"
+        elif arg.isdigit():
             rec = _behavior.find_chat_msg(RECORDS_DIR / "chat.jsonl", group_id, arg)
             if not rec:
                 await self.send_reply_with_quote(
-                    group_id, msg_id,
+                    ack_to, msg_id,
                     f"🤖【{_bot_display_name()}】未找到该消息（msgId={arg}，需本群、非 bot 消息）。")
                 return True
             target_links = (_behavior.extract_mr_links(rec["content"])
                             or _behavior.extract_mr_links(rec["quoted"]))
             if not target_links:
                 await self.send_reply_with_quote(
-                    group_id, msg_id,
+                    ack_to, msg_id,
                     f"🤖【{_bot_display_name()}】该消息未包含 MR 链接，无法定位。")
                 return True
             source = "msgId"
@@ -4286,13 +4362,13 @@ class WSBot:
                                  r0, id0)]
             elif not targets:
                 await self.send_reply_with_quote(
-                    group_id, msg_id,
+                    ack_to, msg_id,
                     f"🤖【{_bot_display_name()}】未找到 {arg} 触发过、结论为叉的 MR。")
                 return True
             else:
                 listing = "、".join(k for k, _ in targets[:5])
                 await self.send_reply_with_quote(
-                    group_id, msg_id,
+                    ack_to, msg_id,
                     f"🤖【{_bot_display_name()}】找到多个未闭环 MR：{listing}——请指明编号。")
                 return True
             source = "sender"
@@ -4300,9 +4376,9 @@ class WSBot:
             target_links = _behavior.extract_mr_links(quoted or "")
             if not target_links:
                 await self.send_reply_with_quote(
-                    group_id, msg_id,
-                    f"🤖【{_bot_display_name()}】请提供 msgId、工号，"
-                    "或引用一条含 MR 链接的消息（如：补检 89752700028590367）。")
+                    ack_to, msg_id,
+                    f"🤖【{_bot_display_name()}】请提供 MR 编号（如：补检 184）、"
+                    "msgId、工号，或引用一条含 MR 链接的消息。")
                 return True
             source = "quote"
 
@@ -4319,12 +4395,15 @@ class WSBot:
         tpl = BEHAVIOR_FORMATS.get(
             "mr_replay_ack",
             "🤖【{{bot}}】已受理补检（{{count}} 个，{{mode}}）：\n{{mr_url}}，结果稍后推送。")
-        await self.send_reply_with_quote(group_id, msg_id, _render_tpl(tpl, {
+        await self.send_reply_with_quote(ack_to, msg_id, _render_tpl(tpl, {
             "bot": _bot_display_name(), "mr_url": urls,
             "count": len(keys), "mode": mode}))
         for (mr_url, repo, mr_id), rc in zip(target_links, rechecks):
+            entry = self._mr_entry(f"{repo}#{mr_id}") or {}
+            review_group = str(entry.get("group_id") or "") or ack_to
+            review_msg = msg_id if review_group == ack_to else ""
             await self._start_mr_review(
-                sender, group_id, mr_url, repo, mr_id, msg_id, text,
+                sender, review_group, mr_url, repo, mr_id, review_msg, text,
                 force_recheck=rc, send_emoji=False)
         return True
 
@@ -4913,6 +4992,14 @@ class WSBot:
         receiver_id = group_id if group_id and group_id != "0" else sender
         receiver = receiver_id
         await self.send_emoji_reply(receiver_id, msg_id)
+
+        # 二十九章补充：私聊管理员「补跑/补检/重检/复检/检视 <MR编号>」
+        # 走正式补检/重检流程（state/私信/群回执/表情齐全），不落答疑。
+        if is_private and sender.lower() == _admin_acct().lower():
+            if await self._handle_mr_replay_cmd(
+                    sender, "", text, msg_id,
+                    parsed.get("quoted_content", ""), reply_to=sender):
+                return
 
         # 十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）
         if (not is_private and group_id and _group_behavior(group_id) == "mr_review"
