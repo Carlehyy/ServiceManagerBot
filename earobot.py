@@ -1181,6 +1181,14 @@ def _classify_resume_scan(entry: dict | None,
         return "review"
     status = str(entry.get("status") or "").strip().lower()
     if status == "running":
+        # 2026-11-23 实盘 bug：重启扫描把**本进程刚启动、正在跑**的检视
+        # 误判为"上次重启残留"又入队一次（「前面还有 0 个」却排队）。
+        # 用落盘的 pid 区分：同 pid = 本进程在跑 → 跳过；否则才是残留。
+        try:
+            if str(entry.get("pid") or "") == str(os.getpid()):
+                return "skip"
+        except Exception:
+            pass
         return "resume"
     if status == "fail":
         return "review"

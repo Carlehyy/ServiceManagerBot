@@ -1338,6 +1338,10 @@ class TestCh35ResumeScan(unittest.TestCase):
         self.assertEqual(classify({}, None), "review")
         # 上次仍在跑 → 续跑
         self.assertEqual(classify({"status": "running"}, None), "resume")
+        # 本进程正在跑（pid 相同）→ 跳过（2026-11-23 重复入队 bug 回归）
+        import os
+        self.assertEqual(
+            classify({"status": "running", "pid": os.getpid()}, None), "skip")
         # 上次失败 → 重检
         self.assertEqual(classify({"status": "fail"}, None), "review")
         # 已完成且无未完成步骤 → 跳过
