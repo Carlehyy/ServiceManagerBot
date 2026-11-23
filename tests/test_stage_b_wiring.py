@@ -211,7 +211,7 @@ class TestHandlerKeyCallSites(unittest.TestCase):
 
     def test_no_raw_fstring_keys_left(self):
         for rel in ("earobot.py", "eabot/intent/handlers.py",
-                    "eabot/scheduler_tasks.py"):
+                    "eabot/scheduler_tasks.py", "eabot/wsbot.py"):
             src = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn('chat_key or f"g:{GROUP_ID}",', src)
             self.assertNotIn('f"log:{ck}"', src)

@@ -344,7 +344,8 @@ class TestWiringStatic(unittest.TestCase):
     def test_branch_before_mention_check(self):
         """回归（2026-11-18 实盘 bug）：链接分支必须早于 @检测，
         否则未 @ 的链接消息在 @检测处直接 return，永远走不到。"""
-        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        # T16-E5 迁移：handle_message 实现在 eabot/wsbot.py（路径切换，语义不变）
+        src = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
         i_branch = src.find('_group_behavior(group_id) == "mr_review"')
         i_mention = src.find("群消息未@机器人，忽略")
         self.assertGreater(i_branch, 0)
@@ -1329,7 +1330,8 @@ class TestCh34ResumeAndInject(unittest.TestCase):
 
     def test_resume_pending_wired_on_auth(self):
         """认证成功后挂 _resume_interrupted；/review 路由已注册。"""
-        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        # T16-E5 迁移：_on_raw_message 实现在 eabot/wsbot.py（路径切换，语义不变）
+        src = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
         self.assertIn("if self._resume_pending:", src)
         # T16-E3 迁移：HTTP 回调实现在 eabot/callback_server.py（路径切换，语义不变）
         cbsrc = (ROOT / "eabot" / "callback_server.py"
@@ -1469,8 +1471,10 @@ class TestCh37PrivateProgress(unittest.TestCase):
     def test_private_branch_wired(self):
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
         self.assertIn("def _mr_review_group_ids(", src)
+        # T16-E5 迁移：handle_message 实现在 eabot/wsbot.py（路径切换，语义不变）
+        wsrc = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
         self.assertIn(
-            'await self._handle_mr_progress(sender, "", text, msg_id)', src)
+            'await self._handle_mr_progress(sender, "", text, msg_id)', wsrc)
         # T10 迁移：进度查询入口实现在 eabot/mr_review/digest.py
         # （私聊聚合仍经 bot._mr_progress_target_groups(sender)）
         dsrc = (ROOT / "eabot" / "mr_review" / "digest.py"
