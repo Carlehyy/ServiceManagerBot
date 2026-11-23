@@ -787,3 +787,157 @@ def _record_ignore_reason(bot, repo: str, mr_id: str, issue: dict,
     ok = _behavior.upsert_bad_smell_case(path, case)
     print(f"[{now()}] [知识库] 忽略理由写入={'成功' if ok else '跳过/失败'} "
           f"mr={repo}#{mr_id}")
+
+
+# ── T15 迁移（步序⑦a）：CodeHub CLI/API 拉取族（自 WSBot 静态方法搬迁，
+#    签名/行为/日志文案不变；earobot 侧保留薄委托保持调用点与
+#    mock.patch(earobot.WSBot.xxx) 兼容） ──────────────────────────
+
+def _fetch_discussions(repo: str, mr_id: str) -> list:
+    """二十六章：用 CodeHub API 拉取**全部** discussions（含所有页）。
+
+    为什么不用 codehub-cli `mr review list`：实盘 171 该命令返回 10 条，
+    而 API 返回 15 条——漏掉了未关闭的意见（8b851386），导致 bot 认为
+    "未关闭意见=0"，作者确认非问题的意见永远关不掉。
+    """
+    import shutil
+    exe = shutil.which("codehub-cli")
+    if not exe:
+        return []
+    try:
+        t = subprocess.run([exe, "auth", "token"], capture_output=True,
+                           text=True, encoding="utf-8",
+                           errors="replace", timeout=15)
+        token = (t.stdout or "").strip()
+        if not token:
+            print(f"[{now()}] [Discussion] 获取 token 失败，无法拉取 discussions")
+            return []
+        import urllib.parse
+        import urllib.request
+        proj = urllib.parse.quote(repo, safe="")
+        url = (f"https://codehub-g.huawei.com/api/v4/projects/{proj}/"
+               f"merge_requests/{mr_id}/discussions?per_page=100")
+        req = urllib.request.Request(url, headers={"x-auth-token": token})
+        data = json.loads(
+            urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+        if isinstance(data, list):
+            return data
+        return []
+    except Exception as e:
+        print(f"[{now()}] [Discussion] API 拉取 discussions 异常 mr={mr_id}: "
+              f"{type(e).__name__}: {e}")
+        return []
+
+
+def _discussion_note(r: dict) -> dict:
+    """取 discussion 的首条 note（位置/作者/resolved/diff 都在这里）。"""
+    notes = (r or {}).get("notes") or []
+    return notes[0] if notes and isinstance(notes[0], dict) else {}
+
+
+def _note_resolved(note: dict) -> bool:
+    """note 是否已解决（API 里 resolved 在 note 级；兼容字符串/bool）。"""
+    return str((note or {}).get("resolved")).strip().lower() in ("true", "1")
+
+
+def _fetch_open_issues(repo: str, mr_id: str) -> list:
+    """二十一章：拉取该 MR 未关闭的行级 issue（仅 bot 自己创建的）。
+
+    返回 [{id, file_path, line, summary, risk_level, replies}]；
+    失败返回 []（降级：不自动关闭）。
+    """
+    try:
+        items = _fetch_discussions(repo, mr_id)
+        me = str(_SELF_SENDER or "").strip().lower()
+        # 三十章：位置 → 风险级别（用于识别 medium_func；正文里被归一成 medium）
+        risks_by_pos = {}
+        try:
+            _rf = (_behavior.product_coordinator_path(repo, mr_id).parent
+                   / "mr_risks.json")
+            if _rf.exists():
+                for _r in json.loads(_rf.read_text(encoding="utf-8")):
+                    if not isinstance(_r, dict):
+                        continue
+                    _ln = re.search(r"\d+", str(_r.get("line_number") or ""))
+                    if not _ln:
+                        continue
+                    risks_by_pos[(str(_r.get("file_path") or ""),
+                                  int(_ln.group(0)))] = str(
+                        _r.get("risk_level") or "")
+        except Exception:
+            risks_by_pos = {}
+        out = []
+        for r in items:
+            if not isinstance(r, dict):
+                continue
+            # individual_note 可能是 bool False 或字符串 "False"
+            if str(r.get("individual_note")).strip().lower() != "false":
+                continue
+            if str(r.get("resolved")).strip().lower() in ("true", "1"):
+                continue
+            note = (r.get("notes") or [{}])[0] if r.get("notes") else {}
+            author = str(((note.get("author") or {}).get("username")
+                          if isinstance(note, dict) else "") or "").lower()
+            if me and author != me:
+                continue  # 只动 bot 自己创建的意见
+            body = str((note or {}).get("body") or r.get("content") or "")
+            body = re.sub(r"\s+", " ", body).strip()
+            # 定位字段：note.file_path/line 常为 None，真实位置在 position.new_path/new_line
+            pos = (note or {}).get("position") or {}
+            if not isinstance(pos, dict):
+                pos = {}
+            file_path = ((note or {}).get("file_path")
+                         or pos.get("new_path") or pos.get("old_path") or "")
+            line = ((note or {}).get("line")
+                    or pos.get("new_line") or pos.get("old_line") or "")
+            # 二十二章：收集该意见下非 bot 的回复（作者/检视者/管理员均可能回复；
+            # 是否可作关闭依据由 prompt 规则限定，这里全部带上供 agent 判定）
+            replies = []
+            for n in (r.get("notes") or []):
+                if not isinstance(n, dict):
+                    continue
+                who = str(((n.get("author") or {}).get("username")
+                           if isinstance(n.get("author"), dict) else "") or "")
+                if me and who.strip().lower() == me:
+                    continue  # 跳过 bot 自己的回复
+                nbody = re.sub(r"\s+", " ", str(n.get("body") or "")).strip()
+                if nbody:
+                    replies.append({"author": who, "body": nbody[:300]})
+            out.append({
+                "id": str(r.get("id") or ""),
+                "file_path": file_path,
+                "line": line,
+                "summary": body[:120],
+                "risk_level": _behavior.parse_issue_risk_level(
+                    body, file_path, line, risks_by_pos),
+                "replies": replies,
+            })
+        print(f"[{now()}] [自动关闭] 拉取未关闭意见 mr={mr_id} 共={len(out)} 条（bot 提的）")
+        return out
+    except Exception as e:
+        print(f"[{now()}] [自动关闭] 拉取意见异常 mr={mr_id}: "
+              f"{type(e).__name__}: {e}")
+        return []
+
+
+def _fetch_mr_author(repo: str, mr_id: str) -> str:
+    """二十七章：取 MR 作者工号（username）。失败返回空串（不做回复判定）。"""
+    import shutil
+    exe = shutil.which("codehub-cli")
+    if not exe:
+        return ""
+    try:
+        p = subprocess.run(
+            [exe, "mr", "view", str(mr_id), "-p", repo,
+             "--host", "green", "--json", "author"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20)
+        if p.returncode != 0 or not p.stdout.strip():
+            return ""
+        data = json.loads(p.stdout)
+        author = (data.get("author") if isinstance(data, dict) else {}) or {}
+        return str(author.get("username") or "").strip()
+    except Exception as e:
+        print(f"[{now()}] [回复判定] 取 MR 作者异常 mr={mr_id}: "
+              f"{type(e).__name__}: {e}")
+        return ""

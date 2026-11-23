@@ -976,3 +976,104 @@ async def _run_mr_review(bot, task: "_behavior.MRReviewTask") -> None:
         await bot._drain_mr_queue()
     except Exception as e:
         print(f"[{now()}] [MR队列] 调度异常: {type(e).__name__}: {e}")
+
+
+# ── T15 迁移（步序⑦a）：MR 状态/受理辅助族（自 WSBot 方法体搬迁，
+#    签名/行为/日志文案不变；state/live 由 earobot 薄委托调用时传入——
+#    保持 mock.patch(earobot.STATE / earobot._live) 兼容） ───────────
+
+def _mr_state(state) -> dict:
+    """MR 任务状态表（STATE["mr_reviews"] 持久化表，启动时按需创建）。"""
+    return state.setdefault("mr_reviews", {})
+
+
+def _mr_entry(bot, key: str, state) -> dict:
+    """MR 任务条目：内存优先，STATE 兜底（重启后窗口去重仍有效）。"""
+    return (bot._mr_tasks.get(key)
+            or (state.get("mr_reviews") or {}).get(key) or {})
+
+
+def _mr_skip_reason(bot, key: str, state, live) -> str:
+    entry = _mr_entry(bot, key, state)
+    if not entry:
+        return ""
+    status = entry.get("status", "")
+    if status in ("pending", "running"):
+        return "进行中"
+    window = int(live("mr_review_dedup_window_sec",
+                      _behavior.DEFAULT_DEDUP_WINDOW_SEC))
+    finished = float(entry.get("finished_ts") or 0)
+    if status == "done" and window > 0 and (time.time() - finished) < window:
+        return "窗口内已检视"
+    return ""
+
+
+def _mr_repo_busy(bot, repo: str) -> bool:
+    """同 repo 互斥判定（K6）：同 repo 的 MR 共享 clone 工作目录，
+    并行会互相 checkout 串改——同 repo 同时只允许 1 个检视。"""
+    return any(v.get("repo") == repo and v.get("status") in ("pending", "running")
+               for v in bot._mr_tasks.values())
+
+
+def _build_mr_risks_file(coord_dir: Path):
+    """从 analysis_stage2.json 合并三组风险生成 mr_risks.json（Discussion 入参）。
+
+    mr-reviewer 的 Stage 4 由 bot 执行（产出统一化，撤回取消二期在此拦截），
+    而 mr_risks.json 原本由 agent 在 Stage 4 前手写——bot 补生成。
+    stage2 缺失时返回 None（调用方跳过 Discussion，不中断产出）。
+    """
+    _s2 = coord_dir / "analysis_stage2.json"
+    if not _s2.exists():
+        print(f"[{now()}] [Discussion] analysis_stage2.json 缺失，跳过 Discussion")
+        return None
+    stage2 = json.loads(_s2.read_text(encoding="utf-8"))
+    risks, idx = [], 0
+    for grp in ("high_risks", "medium_risks", "low_risks"):
+        for r in stage2.get(grp) or []:
+            idx += 1
+            risks.append({
+                "id": idx,
+                "risk_level": {"high_risks": "high", "medium_risks": "medium",
+                               "low_risks": "low"}[grp],
+                "problem": (r.get("problem")
+                            or str(r.get("description") or "")[:80]),
+                "file_path": r.get("file_path", ""),
+                "line_number": r.get("line_number", ""),
+                "description": r.get("description", ""),
+                "mitigation": r.get("mitigation", ""),
+            })
+    out = {"risks": risks, "total_count": len(risks),
+           "summary": stage2.get("recommended_action", "")}
+    path = coord_dir / "mr_risks.json"
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+    return path
+
+
+def _check_mr_access(repo: str, mr_id: str) -> str:
+    """二十章补漏：检视前预检 MR 读权限。
+
+    返回 "ok" / "403" / "unknown"。403（无权限）时直接提示，避免白跑一次
+    完整检视（agent 因 403 无法获取 MR 信息 → Stage 1 失败 → risk=fail）。
+    """
+    import shutil
+    exe = shutil.which("codehub-cli")
+    if not exe:
+        return "unknown"
+    try:
+        p = subprocess.run(
+            [exe, "mr", "view", str(mr_id), "-p", repo, "--host", "green",
+             "--json", "state"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=15)
+        if p.returncode == 0:
+            return "ok"
+        blob = ((p.stdout or "") + (p.stderr or "")).lower()
+        if "403" in blob or "unauthorized" in blob or "ch.00401008" in blob:
+            print(f"[{now()}] [MR检视] 预检无权限(403): mr={repo}#{mr_id}")
+            return "403"
+        return "unknown"
+    except Exception as e:
+        print(f"[{now()}] [MR检视] 预检异常 mr={repo}#{mr_id}: "
+              f"{type(e).__name__}: {e}")
+        return "unknown"

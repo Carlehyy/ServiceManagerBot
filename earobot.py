@@ -1751,60 +1751,32 @@ class WSBot:
     # ── 十六章：MR 检视行为（mr_review 模式；设计 docs/design_behavior-module.md）──
 
     def _mr_state(self) -> dict:
-        """MR 任务状态表（STATE["mr_reviews"] 持久化表，启动时按需创建）。"""
-        return STATE.setdefault("mr_reviews", {})
+        """MR 任务状态表（STATE["mr_reviews"] 持久化表，启动时按需创建）。
+
+        （T15 迁移：实现在 eabot/mr_review/service.py，行为不变；state 经
+        薄委托调用时传入——保持 mock.patch(earobot.STATE) 兼容。）
+        """
+        return _mr_service._mr_state(STATE)
 
     def _mr_entry(self, key: str) -> dict:
-        """MR 任务条目：内存优先，STATE 兜底（重启后窗口去重仍有效）。"""
-        return self._mr_tasks.get(key) or (STATE.get("mr_reviews") or {}).get(key) or {}
+        """MR 任务条目：内存优先，STATE 兜底（重启后窗口去重仍有效）。
+
+        （T15 迁移：实现在 eabot/mr_review/service.py，行为不变。）
+        """
+        return _mr_service._mr_entry(self, key, STATE)
 
     def _mr_skip_reason(self, key: str) -> str:
-        entry = self._mr_entry(key)
-        if not entry:
-            return ""
-        status = entry.get("status", "")
-        if status in ("pending", "running"):
-            return "进行中"
-        window = int(_live("mr_review_dedup_window_sec", _behavior.DEFAULT_DEDUP_WINDOW_SEC))
-        finished = float(entry.get("finished_ts") or 0)
-        if status == "done" and window > 0 and (time.time() - finished) < window:
-            return "窗口内已检视"
-        return ""
+        """（T15 迁移：实现在 eabot/mr_review/service.py，行为不变；
+        state/live 经薄委托调用时传入——保持 mock.patch 兼容。）"""
+        return _mr_service._mr_skip_reason(self, key, STATE, _live)
 
     @staticmethod
     def _build_mr_risks_file(coord_dir: Path):
         """从 analysis_stage2.json 合并三组风险生成 mr_risks.json（Discussion 入参）。
 
-        mr-reviewer 的 Stage 4 由 bot 执行（产出统一化，撤回取消二期在此拦截），
-        而 mr_risks.json 原本由 agent 在 Stage 4 前手写——bot 补生成。
-        stage2 缺失时返回 None（调用方跳过 Discussion，不中断产出）。
+        （T15 迁移：实现在 eabot/mr_review/service.py，行为/日志文案不变。）
         """
-        _s2 = coord_dir / "analysis_stage2.json"
-        if not _s2.exists():
-            print(f"[{now()}] [Discussion] analysis_stage2.json 缺失，跳过 Discussion")
-            return None
-        stage2 = json.loads(_s2.read_text(encoding="utf-8"))
-        risks, idx = [], 0
-        for grp in ("high_risks", "medium_risks", "low_risks"):
-            for r in stage2.get(grp) or []:
-                idx += 1
-                risks.append({
-                    "id": idx,
-                    "risk_level": {"high_risks": "high", "medium_risks": "medium",
-                                   "low_risks": "low"}[grp],
-                    "problem": (r.get("problem")
-                                or str(r.get("description") or "")[:80]),
-                    "file_path": r.get("file_path", ""),
-                    "line_number": r.get("line_number", ""),
-                    "description": r.get("description", ""),
-                    "mitigation": r.get("mitigation", ""),
-                })
-        out = {"risks": risks, "total_count": len(risks),
-               "summary": stage2.get("recommended_action", "")}
-        path = coord_dir / "mr_risks.json"
-        path.write_text(json.dumps(out, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
-        return path
+        return _mr_service._build_mr_risks_file(coord_dir)
 
     async def _execute_mr_output(self, task, coord: Path) -> dict:
         """两阶段提交的阶段 2：bot 统一执行检视产出（Note/Discussion/通知）。
@@ -1815,276 +1787,81 @@ class WSBot:
         return await _mr_service._execute_mr_output(self, task, coord)
 
     def _mr_progress_allowed(self, group_id: str = "") -> tuple:
-        """十九章：进度查询权限白名单（小写）。按群配置优先，未配置回退全局。"""
-        by_group = _live("mr_progress_allowed_by_group", {}) or {}
-        names = by_group.get(str(group_id or "")) if group_id else None
-        if names is None:
-            names = _live("mr_progress_allowed", ()) or ()
-        return tuple(str(a).strip().lower() for a in names)
+        """十九章：进度查询权限白名单（小写）。按群配置优先，未配置回退全局。
+
+        （T15 迁移：实现在 eabot/mr_review/digest.py，行为不变；
+        live 经薄委托调用时传入。）
+        """
+        return _mr_digest._mr_progress_allowed(group_id, _live)
 
     def _mr_progress_target_groups(self, sender: str) -> list:
         """三十七章：私聊进度查询的目标群。
 
         优先：mr_progress_allowed_by_group 中该 sender 有权限的 MR 群；
         无专属配置时回退全部 MR 检视群（全局白名单管理员视角）。
+        （T15 迁移：实现在 eabot/mr_review/digest.py，聚合口径不变；
+        live/mr_review_group_ids 经薄委托调用时传入。）
         """
-        me = (sender or "").strip().lower()
-        by_group = _live("mr_progress_allowed_by_group", {}) or {}
-        all_mr = _mr_review_group_ids()
-        mine = [g for g in all_mr
-                if me in {str(x).strip().lower()
-                          for x in (by_group.get(g) or [])}]
-        return mine or all_mr
+        return _mr_digest._mr_progress_target_groups(
+            sender, _live, _mr_review_group_ids)
 
     @staticmethod
     def _query_mr_remote(repo: str, mr_id: str) -> dict:
         """十九章：查 MR 的 state + unresolved_discussions_count + title（失败返回 {}）。
 
-        Windows 注意：npm 只生成 .cmd/.ps1 shim，Python subprocess 直接传
-        "codehub-cli" 会 FileNotFoundError（CreateProcess 不应用 PATHEXT）——
-        必须经 shutil.which 解析到 .CMD 全路径。
+        （T15 迁移：实现在 eabot/mr_review/digest.py，行为/日志文案不变。）
         """
-        import shutil
-        exe = shutil.which("codehub-cli")
-        if not exe:
-            print(f"[{now()}] [进度汇总] codehub-cli 不可用，降级本地判定")
-            return {}
-        try:
-            p = subprocess.run(
-                [exe, "mr", "view", str(mr_id), "-p", repo,
-                 "--host", "green", "--format", "json",
-                 "--json", "state,unresolved_discussions_count,title,author"],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=15)
-            if p.returncode == 0 and p.stdout.strip():
-                return json.loads(p.stdout)
-            _blob = ((p.stdout or "") + (p.stderr or "")).lower()
-            if "403" in _blob or "unauthorized" in _blob or "ch.00401008" in _blob:
-                # 无权限仓库：单独归类，不能算"未闭环"（2026-11-19 实盘 bug）
-                print(f"[{now()}] [进度汇总] 无权限(403) mr={mr_id}")
-                return {"forbidden": True}
-            print(f"[{now()}] [进度汇总] CodeHub 查询失败 mr={mr_id} "
-                  f"exit={p.returncode} {(p.stderr or '')[:150]}")
-        except Exception as e:
-            print(f"[{now()}] [进度汇总] CodeHub 查询异常 mr={mr_id}: "
-                  f"{type(e).__name__}: {e}")
-        return {}
+        return _mr_digest._query_mr_remote(repo, mr_id)
 
     @staticmethod
     def _count_mr_issues(repo: str, mr_id: str) -> dict:
         """十九章：统计某 MR 的 issue（行级 Discussion，individual_note=False）。
 
-        返回 {"total": 累计提出数, "open": 未闭环数}；失败返回 {}。
+        （T15 迁移：实现在 eabot/mr_review/digest.py，行为/日志文案不变。）
         """
-        import shutil
-        exe = shutil.which("codehub-cli")
-        if not exe:
-            return {}
-        try:
-            p = subprocess.run(
-                [exe, "mr", "review", "list", str(mr_id), "-p", repo,
-                 "--host", "green", "--format", "json"],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=20)
-            if p.returncode != 0 or not p.stdout.strip():
-                print(f"[{now()}] [进度汇总] issue 统计失败 mr={mr_id} "
-                      f"exit={p.returncode} {(p.stderr or '')[:120]}")
-                return {}
-            data = json.loads(p.stdout)
-            items = (data if isinstance(data, list)
-                     else data.get("reviews") or data.get("discussions") or [])
-            total = open_ = 0
-            for r in items:
-                if not isinstance(r, dict):
-                    continue
-                if r.get("individual_note") is False:  # Discussion=行级 issue
-                    total += 1
-                    if not r.get("resolved"):
-                        open_ += 1
-            return {"total": total, "open": open_}
-        except Exception as e:
-            print(f"[{now()}] [进度汇总] issue 统计异常 mr={mr_id}: "
-                  f"{type(e).__name__}: {e}")
-            return {}
+        return _mr_digest._count_mr_issues(repo, mr_id)
 
     @staticmethod
     def _check_mr_access(repo: str, mr_id: str) -> str:
         """二十章补漏：检视前预检 MR 读权限。
 
-        返回 "ok" / "403" / "unknown"。403（无权限）时直接提示，避免白跑一次
-        完整检视（agent 因 403 无法获取 MR 信息 → Stage 1 失败 → risk=fail）。
+        （T15 迁移：实现在 eabot/mr_review/service.py，行为/日志文案不变。）
         """
-        import shutil
-        exe = shutil.which("codehub-cli")
-        if not exe:
-            return "unknown"
-        try:
-            p = subprocess.run(
-                [exe, "mr", "view", str(mr_id), "-p", repo, "--host", "green",
-                 "--json", "state"],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=15)
-            if p.returncode == 0:
-                return "ok"
-            blob = ((p.stdout or "") + (p.stderr or "")).lower()
-            if "403" in blob or "unauthorized" in blob or "ch.00401008" in blob:
-                print(f"[{now()}] [MR检视] 预检无权限(403): mr={repo}#{mr_id}")
-                return "403"
-            return "unknown"
-        except Exception as e:
-            print(f"[{now()}] [MR检视] 预检异常 mr={repo}#{mr_id}: "
-                  f"{type(e).__name__}: {e}")
-            return "unknown"
+        return _mr_service._check_mr_access(repo, mr_id)
 
     @staticmethod
     def _fetch_discussions(repo: str, mr_id: str) -> list:
         """二十六章：用 CodeHub API 拉取**全部** discussions（含所有页）。
 
-        为什么不用 codehub-cli `mr review list`：实盘 171 该命令返回 10 条，
-        而 API 返回 15 条——漏掉了未关闭的意见（8b851386），导致 bot 认为
-        "未关闭意见=0"，作者确认非问题的意见永远关不掉。
+        （T15 迁移：实现在 eabot/mr_review/protection.py，行为/日志文案不变。）
         """
-        import shutil
-        exe = shutil.which("codehub-cli")
-        if not exe:
-            return []
-        try:
-            t = subprocess.run([exe, "auth", "token"], capture_output=True,
-                               text=True, encoding="utf-8",
-                               errors="replace", timeout=15)
-            token = (t.stdout or "").strip()
-            if not token:
-                print(f"[{now()}] [Discussion] 获取 token 失败，无法拉取 discussions")
-                return []
-            import urllib.parse
-            import urllib.request
-            proj = urllib.parse.quote(repo, safe="")
-            url = (f"https://codehub-g.huawei.com/api/v4/projects/{proj}/"
-                   f"merge_requests/{mr_id}/discussions?per_page=100")
-            req = urllib.request.Request(url, headers={"x-auth-token": token})
-            data = json.loads(
-                urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
-            if isinstance(data, list):
-                return data
-            return []
-        except Exception as e:
-            print(f"[{now()}] [Discussion] API 拉取 discussions 异常 mr={mr_id}: "
-                  f"{type(e).__name__}: {e}")
-            return []
+        return _mr_protection._fetch_discussions(repo, mr_id)
 
     @staticmethod
     def _discussion_note(r: dict) -> dict:
-        """取 discussion 的首条 note（位置/作者/resolved/diff 都在这里）。"""
-        notes = (r or {}).get("notes") or []
-        return notes[0] if notes and isinstance(notes[0], dict) else {}
+        """（T15 迁移：实现在 eabot/mr_review/protection.py，行为不变。）"""
+        return _mr_protection._discussion_note(r)
 
     @staticmethod
     def _note_resolved(note: dict) -> bool:
-        """note 是否已解决（API 里 resolved 在 note 级；兼容字符串/bool）。"""
-        return str((note or {}).get("resolved")).strip().lower() in ("true", "1")
+        """（T15 迁移：实现在 eabot/mr_review/protection.py，行为不变。）"""
+        return _mr_protection._note_resolved(note)
 
     @staticmethod
     def _fetch_open_issues(repo: str, mr_id: str) -> list:
         """二十一章：拉取该 MR 未关闭的行级 issue（仅 bot 自己创建的）。
 
-        返回 [{id, file_path, line, summary, risk_level, replies}]；
-        失败返回 []（降级：不自动关闭）。
+        （T15 迁移：实现在 eabot/mr_review/protection.py，行为/日志文案不变。）
         """
-        try:
-            items = WSBot._fetch_discussions(repo, mr_id)
-            me = str(SELF_SENDER or "").strip().lower()
-            # 三十章：位置 → 风险级别（用于识别 medium_func；正文里被归一成 medium）
-            risks_by_pos = {}
-            try:
-                _rf = (_behavior.product_coordinator_path(repo, mr_id).parent
-                       / "mr_risks.json")
-                if _rf.exists():
-                    for _r in json.loads(_rf.read_text(encoding="utf-8")):
-                        if not isinstance(_r, dict):
-                            continue
-                        _ln = re.search(r"\d+", str(_r.get("line_number") or ""))
-                        if not _ln:
-                            continue
-                        risks_by_pos[(str(_r.get("file_path") or ""),
-                                      int(_ln.group(0)))] = str(
-                            _r.get("risk_level") or "")
-            except Exception:
-                risks_by_pos = {}
-            out = []
-            for r in items:
-                if not isinstance(r, dict):
-                    continue
-                # individual_note 可能是 bool False 或字符串 "False"
-                if str(r.get("individual_note")).strip().lower() != "false":
-                    continue
-                if str(r.get("resolved")).strip().lower() in ("true", "1"):
-                    continue
-                note = (r.get("notes") or [{}])[0] if r.get("notes") else {}
-                author = str(((note.get("author") or {}).get("username")
-                              if isinstance(note, dict) else "") or "").lower()
-                if me and author != me:
-                    continue  # 只动 bot 自己创建的意见
-                body = str((note or {}).get("body") or r.get("content") or "")
-                body = re.sub(r"\s+", " ", body).strip()
-                # 定位字段：note.file_path/line 常为 None，真实位置在 position.new_path/new_line
-                pos = (note or {}).get("position") or {}
-                if not isinstance(pos, dict):
-                    pos = {}
-                file_path = ((note or {}).get("file_path")
-                             or pos.get("new_path") or pos.get("old_path") or "")
-                line = ((note or {}).get("line")
-                        or pos.get("new_line") or pos.get("old_line") or "")
-                # 二十二章：收集该意见下非 bot 的回复（作者/检视者/管理员均可能回复；
-                # 是否可作关闭依据由 prompt 规则限定，这里全部带上供 agent 判定）
-                replies = []
-                for n in (r.get("notes") or []):
-                    if not isinstance(n, dict):
-                        continue
-                    who = str(((n.get("author") or {}).get("username")
-                               if isinstance(n.get("author"), dict) else "") or "")
-                    if me and who.strip().lower() == me:
-                        continue  # 跳过 bot 自己的回复
-                    nbody = re.sub(r"\s+", " ", str(n.get("body") or "")).strip()
-                    if nbody:
-                        replies.append({"author": who, "body": nbody[:300]})
-                out.append({
-                    "id": str(r.get("id") or ""),
-                    "file_path": file_path,
-                    "line": line,
-                    "summary": body[:120],
-                    "risk_level": _behavior.parse_issue_risk_level(
-                        body, file_path, line, risks_by_pos),
-                    "replies": replies,
-                })
-            print(f"[{now()}] [自动关闭] 拉取未关闭意见 mr={mr_id} 共={len(out)} 条（bot 提的）")
-            return out
-        except Exception as e:
-            print(f"[{now()}] [自动关闭] 拉取意见异常 mr={mr_id}: "
-                  f"{type(e).__name__}: {e}")
-            return []
+        return _mr_protection._fetch_open_issues(repo, mr_id)
 
     @staticmethod
     def _fetch_mr_author(repo: str, mr_id: str) -> str:
-        """二十七章：取 MR 作者工号（username）。失败返回空串（不做回复判定）。"""
-        import shutil
-        exe = shutil.which("codehub-cli")
-        if not exe:
-            return ""
-        try:
-            p = subprocess.run(
-                [exe, "mr", "view", str(mr_id), "-p", repo,
-                 "--host", "green", "--json", "author"],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=20)
-            if p.returncode != 0 or not p.stdout.strip():
-                return ""
-            data = json.loads(p.stdout)
-            author = (data.get("author") if isinstance(data, dict) else {}) or {}
-            return str(author.get("username") or "").strip()
-        except Exception as e:
-            print(f"[{now()}] [回复判定] 取 MR 作者异常 mr={mr_id}: "
-                  f"{type(e).__name__}: {e}")
-            return ""
+        """二十七章：取 MR 作者工号（username）。失败返回空串（不做回复判定）。
+
+        （T15 迁移：实现在 eabot/mr_review/protection.py，行为/日志文案不变。）
+        """
+        return _mr_protection._fetch_mr_author(repo, mr_id)
 
     def _judge_replies_llm(self, repo: str, mr_id: str, mr_url: str,
                            open_issues: list, mr_author: str):
@@ -2296,9 +2073,10 @@ class WSBot:
 
     def _mr_repo_busy(self, repo: str) -> bool:
         """同 repo 互斥判定（K6）：同 repo 的 MR 共享 clone 工作目录，
-        并行会互相 checkout 串改——同 repo 同时只允许 1 个检视。"""
-        return any(v.get("repo") == repo and v.get("status") in ("pending", "running")
-                   for v in self._mr_tasks.values())
+        并行会互相 checkout 串改——同 repo 同时只允许 1 个检视。
+
+        （T15 迁移：实现在 eabot/mr_review/service.py，语义不变。）"""
+        return _mr_service._mr_repo_busy(self, repo)
 
     # ── 二十三章：检视排队（T08 迁移：实现在 eabot/mr_review/service.py，
     #    行为/[MR队列] 日志文案不变）────────────────────────────────

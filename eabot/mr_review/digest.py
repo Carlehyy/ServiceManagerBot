@@ -473,3 +473,111 @@ async def _handle_mr_progress(bot, sender: str, group_id: str, text: str,
           f"intent={intent} 目标群={len(targets)} len={len(msg)}")
     await bot.send_reply_with_quote(group_id or sender, msg_id, msg)
     return True
+
+
+# ── T15 迁移（步序⑦a）：进度查询辅助族（自 WSBot 方法体搬迁，
+#    签名/行为/日志文案不变；live/mr_review_group_ids 由 earobot 薄委托
+#    调用时传入——保持 mock.patch(earobot._live) 兼容） ──────────────
+
+def _mr_progress_allowed(group_id: str = "", live=None) -> tuple:
+    """十九章：进度查询权限白名单（小写）。按群配置优先，未配置回退全局。"""
+    by_group = (live or _LIVE)("mr_progress_allowed_by_group", {}) or {}
+    names = by_group.get(str(group_id or "")) if group_id else None
+    if names is None:
+        names = (live or _LIVE)("mr_progress_allowed", ()) or ()
+    return tuple(str(a).strip().lower() for a in names)
+
+
+def _mr_progress_target_groups(sender: str, live=None,
+                                mr_review_group_ids=None) -> list:
+    """三十七章：私聊进度查询的目标群。
+
+    优先：mr_progress_allowed_by_group 中该 sender 有权限的 MR 群；
+    无专属配置时回退全部 MR 检视群（全局白名单管理员视角）。
+    """
+    me = (sender or "").strip().lower()
+    by_group = (live or _LIVE)("mr_progress_allowed_by_group", {}) or {}
+    all_mr = (mr_review_group_ids() if mr_review_group_ids
+              else _mr_review_groups_fallback())
+    mine = [g for g in all_mr
+            if me in {str(x).strip().lower()
+                      for x in (by_group.get(g) or [])}]
+    return mine or all_mr
+
+
+def _mr_review_groups_fallback() -> list:
+    """无注入时兜底（装配点总是注入 mr_review_group_ids；正常不走到）。"""
+    return []
+
+
+def _query_mr_remote(repo: str, mr_id: str) -> dict:
+    """十九章：查 MR 的 state + unresolved_discussions_count + title（失败返回 {}）。
+
+    Windows 注意：npm 只生成 .cmd/.ps1 shim，Python subprocess 直接传
+    "codehub-cli" 会 FileNotFoundError（CreateProcess 不应用 PATHEXT）——
+    必须经 shutil.which 解析到 .CMD 全路径。
+    """
+    import shutil
+    import subprocess
+    exe = shutil.which("codehub-cli")
+    if not exe:
+        print(f"[{now()}] [进度汇总] codehub-cli 不可用，降级本地判定")
+        return {}
+    try:
+        p = subprocess.run(
+            [exe, "mr", "view", str(mr_id), "-p", repo,
+             "--host", "green", "--format", "json",
+             "--json", "state,unresolved_discussions_count,title,author"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=15)
+        if p.returncode == 0 and p.stdout.strip():
+            return json.loads(p.stdout)
+        _blob = ((p.stdout or "") + (p.stderr or "")).lower()
+        if "403" in _blob or "unauthorized" in _blob or "ch.00401008" in _blob:
+            # 无权限仓库：单独归类，不能算"未闭环"（2026-11-19 实盘 bug）
+            print(f"[{now()}] [进度汇总] 无权限(403) mr={mr_id}")
+            return {"forbidden": True}
+        print(f"[{now()}] [进度汇总] CodeHub 查询失败 mr={mr_id} "
+              f"exit={p.returncode} {(p.stderr or '')[:150]}")
+    except Exception as e:
+        print(f"[{now()}] [进度汇总] CodeHub 查询异常 mr={mr_id}: "
+              f"{type(e).__name__}: {e}")
+    return {}
+
+
+def _count_mr_issues(repo: str, mr_id: str) -> dict:
+    """十九章：统计某 MR 的 issue（行级 Discussion，individual_note=False）。
+
+    返回 {"total": 累计提出数, "open": 未闭环数}；失败返回 {}。
+    """
+    import shutil
+    import subprocess
+    exe = shutil.which("codehub-cli")
+    if not exe:
+        return {}
+    try:
+        p = subprocess.run(
+            [exe, "mr", "review", "list", str(mr_id), "-p", repo,
+             "--host", "green", "--format", "json"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20)
+        if p.returncode != 0 or not p.stdout.strip():
+            print(f"[{now()}] [进度汇总] issue 统计失败 mr={mr_id} "
+                  f"exit={p.returncode} {(p.stderr or '')[:120]}")
+            return {}
+        data = json.loads(p.stdout)
+        items = (data if isinstance(data, list)
+                 else data.get("reviews") or data.get("discussions") or [])
+        total = open_ = 0
+        for r in items:
+            if not isinstance(r, dict):
+                continue
+            if r.get("individual_note") is False:  # Discussion=行级 issue
+                total += 1
+                if not r.get("resolved"):
+                    open_ += 1
+        return {"total": total, "open": open_}
+    except Exception as e:
+        print(f"[{now()}] [进度汇总] issue 统计异常 mr={mr_id}: "
+              f"{type(e).__name__}: {e}")
+        return {}
