@@ -1469,8 +1469,9 @@ class TestCh37PrivateProgress(unittest.TestCase):
         self.assertEqual(gs2, earobot._mr_review_group_ids())
 
     def test_private_branch_wired(self):
-        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
-        self.assertIn("def _mr_review_group_ids(", src)
+        # T16-E6b 迁移：_mr_review_group_ids 实现在 eabot/live_config.py
+        lsrc = (ROOT / "eabot" / "live_config.py").read_text(encoding="utf-8")
+        self.assertIn("def mr_review_group_ids(", lsrc)
         # T16-E5 迁移：handle_message 实现在 eabot/wsbot.py（路径切换，语义不变）
         wsrc = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
         self.assertIn(

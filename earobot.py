@@ -116,6 +116,11 @@ ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统�
 BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
     SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "WeITSMbot"
 CODEAGENT = CFG["codeagent"]
+MAX_REPLY_LEN = CFG["max_reply_len"]
+# @ 识别名兜底名单（config bot_mention_names 未配置时生效）。
+# 只保留现用名——历史名（EA's bot 等）已清除：现用群内另一 bot 实例的显示名，
+# 保留会导致 @ 它的消息被本 bot 抢答（2026-11-17 实际事故）。
+BOT_MENTION_NAMES = ["public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
 
 # ══════════════════════════════════════════════════════════
 # L1 热加载访问层（阶段四 4.2）：白名单/阈值/@ 名单等改为读当前快照，
@@ -131,51 +136,24 @@ def _live(key: str, default=None):
         return CFG.get(key, default)
 
 
-def _group_ids() -> frozenset:
-    return frozenset(_live("group_ids", ()))
+# T16-E6b 迁移：L1 访问族实现在 eabot/live_config.py（行为不变）；
+# live 为闭包——调用时读 earobot._live，mock.patch(earobot._live) 语义不变
+from eabot import live_config as _livecfg  # noqa: E402  T16-E6b（DD-002）
 
-
-def _group_behaviors() -> dict:
-    """十六章：群→行为模式映射（L1 热加载）。"""
-    try:
-        return dict(_live("group_behaviors", {}) or {})
-    except Exception:
-        return {}
-
-
-def _group_behavior(group_id: str) -> str:
-    """群的行为模式；未配置/非法值回退 default（失效方向安全）。"""
-    return _behavior.resolve_behavior(_group_behaviors(), group_id)
-
-
-def _internal_group_ids() -> frozenset:
-    return frozenset(_live("internal_group_ids", ()))
-
-
-def _mr_review_group_ids() -> list:
-    """三十七章：全部 MR 检视群（group_ids ∪ group_behaviors=mr_review 的群）。"""
-    ids = {str(g) for g in (_group_ids() or ()) if str(g).strip()}
-    for gid, beh in (_group_behaviors() or {}).items():
-        if str(beh).strip().lower() == "mr_review" and str(gid).strip():
-            ids.add(str(gid))
-    return sorted(ids)
-
-
-def _bot_display_name() -> str:
-    v = _live("bot_display_name", "")
-    return v or BOT_DISPLAY_NAME
-
-
-def _admin_acct() -> str:
-    return _live("admin_acct", ADMIN_ACCT)
-
-
-def _max_reply_len() -> int:
-    return int(_live("max_reply_len", MAX_REPLY_LEN))
-
-
-def _public_sender_max_rounds() -> int:
-    return int(_live("public_sender_max_rounds", 5))
+_livecfg.init(live=lambda key, default=None: _live(key, default),
+              bot_display_name=BOT_DISPLAY_NAME, admin_acct=ADMIN_ACCT,
+              max_reply_len=MAX_REPLY_LEN,
+              bot_mention_names=BOT_MENTION_NAMES)
+_group_ids = _livecfg.group_ids
+_group_behaviors = _livecfg.group_behaviors
+_group_behavior = _livecfg.group_behavior
+_internal_group_ids = _livecfg.internal_group_ids
+_mr_review_group_ids = _livecfg.mr_review_group_ids
+_bot_display_name = _livecfg.bot_display_name
+_admin_acct = _livecfg.admin_acct
+_max_reply_len = _livecfg.max_reply_len
+_public_sender_max_rounds = _livecfg.public_sender_max_rounds
+_bot_mention_names = _livecfg.bot_mention_names
 
 
 # 数据文件路径（阶段三 3.7 外置：config data_files 段，schema 默认值=原硬编码；
@@ -197,7 +175,6 @@ SKILL_PATH = _df("skill", str(Path(".cac") / "skills" / "group-answer" / "SKILL.
 RECORDS_DIR = BASE_DIR / CFG["records_dir"]
 STATE_FILE = _df("state", CFG["state_file"])
 ANSWER_TIMEOUT = CFG["answer_timeout_sec"]
-MAX_REPLY_LEN = CFG["max_reply_len"]
 CONTEXT_WINDOW = CFG.get("context_window", 8)
 # 日志分析追问的有效期：超过这个时间再问就算新分析
 LOG_SESSION_TTL = int(CFG.get("agent_log_session_ttl_sec", 600))
@@ -281,19 +258,6 @@ CODEAGENT_CA_CERT = _resolve_local_path(
     [r"C:\Program Files\CodeAgentCLI\custom\cert.pem",
      r"C:\Program Files\CodeAgentCLI\custom-cac\cert.pem"],
     "codeagent_ca_cert")
-
-# @ 识别名兜底名单（config bot_mention_names 未配置时生效）。
-# 只保留现用名——历史名（EA's bot/CodeAgentEABot/AutoFixBot 系）已清除：
-# "EA's bot" 现为群内另一 bot 实例的显示名，保留会导致 @ 它的消息被本 bot 抢答
-# （2026-11-17 实际事故）。改名/撞名时优先改 eabot_config/config.json 热生效。
-BOT_MENTION_NAMES = ["public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
-
-
-def _bot_mention_names() -> list[str]:
-    """@ 识别名（阶段四 4.2 热加载）：config bot_mention_names 优先，留空回退
-    硬编码兼容名单（含历史名，防热改清空后 @ 失效）。"""
-    live = list(_live("bot_mention_names", ()) or ())
-    return live or BOT_MENTION_NAMES
 
 RECORDS_DIR.mkdir(exist_ok=True)
 
