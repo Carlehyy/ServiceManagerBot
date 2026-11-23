@@ -197,6 +197,7 @@ def recent_context(n: int | None = None, chat_key: str = "") -> str:
     if not path.exists():
         return ""
     lines = []
+    bad = 0
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             line = line.strip()
@@ -205,11 +206,15 @@ def recent_context(n: int | None = None, chat_key: str = "") -> str:
             try:
                 rec = json.loads(line)
             except Exception:
+                bad += 1
                 continue
             # 上下文隔离：只取同一会话（群/私聊）的记录
             if rec.get("chatKey", "") != chat_key:
                 continue
             lines.append(rec)
+    if bad:
+        print(f"[{now()}] [记录] chat.jsonl 跳过 {bad} 条无法解析的行"
+              f"（chat_key={chat_key}，不影响其余记录）")
     ctx = lines[-n:]
     msgs = []
     for rec in ctx:

@@ -372,6 +372,7 @@ async def _replay_scan_on_startup(bot) -> None:
         target_key = f"g:{g}"
         me = (_SELF_SENDER or "").strip().lower()
         out = []
+        bad = 0
         try:
             with open(_RECORDS_DIR / "chat.jsonl", "r",
                       encoding="utf-8", errors="replace") as f:
@@ -382,6 +383,7 @@ async def _replay_scan_on_startup(bot) -> None:
                     try:
                         rec = json.loads(line)
                     except Exception:
+                        bad += 1
                         continue
                     if rec.get("chatKey") != target_key:
                         continue
@@ -404,6 +406,8 @@ async def _replay_scan_on_startup(bot) -> None:
                                 "links": links})
         except OSError:
             return []
+        if bad:
+            _behavior._log_jsonl_bad_lines(_RECORDS_DIR / "chat.jsonl", bad)
         return out
 
     def _parse_history(g: str) -> list:

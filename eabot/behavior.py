@@ -24,7 +24,18 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+
+
+def _log_jsonl_bad_lines(records_path, bad: int) -> None:
+    """chat.jsonl 逐行解析跳过计数的一行 WARN（T25 治理：吞错点补日志）。
+
+    各读点的 json.loads 失败 continue 语义不变，仅补可观测性。
+    """
+    print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] [记录] "
+          f"chat.jsonl 跳过 {bad} 条无法解析的行"
+          f"（{records_path}，不影响其余记录）")
 
 __all__ = [
     "DEFAULT_BEHAVIOR", "MR_REVIEW_BEHAVIOR", "VALID_BEHAVIORS",
@@ -335,6 +346,7 @@ def scan_chat_mrs(records_path, chat_key: str, start_dt, self_sender: str):
     target_key = f"g:{chat_key}"
     me = (self_sender or "").strip().lower()
     seen = {}
+    bad = 0
     try:
         with open(records_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -344,6 +356,7 @@ def scan_chat_mrs(records_path, chat_key: str, start_dt, self_sender: str):
                 try:
                     rec = json.loads(line)
                 except Exception:
+                    bad += 1
                     continue
                 if rec.get("chatKey") != target_key:
                     continue
@@ -367,6 +380,8 @@ def scan_chat_mrs(records_path, chat_key: str, start_dt, self_sender: str):
                     seen[key] = (url, repo, mr_id, ts)
     except OSError:
         return []
+    if bad:
+        _log_jsonl_bad_lines(records_path, bad)
     return sorted(seen.values(), key=lambda x: x[3])
 
 
@@ -688,6 +703,7 @@ def find_chat_msg(records_path, chat_key: str, msg_id: str):
     want = str(msg_id or "").strip()
     if not want:
         return None
+    bad = 0
     try:
         with open(records_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -697,6 +713,7 @@ def find_chat_msg(records_path, chat_key: str, msg_id: str):
                 try:
                     rec = json.loads(line)
                 except Exception:
+                    bad += 1
                     continue
                 if str(rec.get("msgId") or "") != want:
                     continue
@@ -709,6 +726,10 @@ def find_chat_msg(records_path, chat_key: str, msg_id: str):
                         "quoted": str(rec.get("quoted") or "")}
     except OSError:
         return None
+    finally:
+        # 命中时提前 return 也补一行 WARN（finally 覆盖全部出口）
+        if bad:
+            _log_jsonl_bad_lines(records_path, bad)
     return None
 
 
@@ -725,6 +746,7 @@ def scan_chat_replay_candidates(records_path, chat_key: str, start_dt,
     target_key = f"g:{chat_key}"
     me = (self_sender or "").strip().lower()
     out, seen = [], set()
+    bad = 0
     try:
         with open(records_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -734,6 +756,7 @@ def scan_chat_replay_candidates(records_path, chat_key: str, start_dt,
                 try:
                     rec = json.loads(line)
                 except Exception:
+                    bad += 1
                     continue
                 if rec.get("chatKey") != target_key:
                     continue
@@ -765,6 +788,8 @@ def scan_chat_replay_candidates(records_path, chat_key: str, start_dt,
                             "text": content})
     except OSError:
         return []
+    if bad:
+        _log_jsonl_bad_lines(records_path, bad)
     return sorted(out, key=lambda x: x["ts"])
 
 

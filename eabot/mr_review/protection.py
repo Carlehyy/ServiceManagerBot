@@ -108,8 +108,9 @@ def _audit_reply_judge(repo: str, mr_id: str, discussion_id: str,
                "action": action}
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[{now()}] [判定审计] 审计落盘失败 mr={repo}#{mr_id}: "
+              f"{type(e).__name__}: {e}")
 
 
 def _apply_reply_verdicts(bot, repo: str, mr_id: str, verdicts: dict,

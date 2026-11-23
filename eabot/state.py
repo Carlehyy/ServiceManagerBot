@@ -39,8 +39,12 @@ def load_state() -> dict:
     if STATE_FILE.exists():
         try:
             return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as e:
+            # 静默重置会导致 mr_reviews/mr_replay 等全部无痕丢失——
+            # 必须一行 ERROR 留痕（原文件保留，便于人工恢复）。
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [STATE] ⚠️ "
+                  f"state.json 解析失败，按空状态启动（原文件保留排查）: "
+                  f"{type(e).__name__}: {e}")
     return {"last_msg_id": 0, "answered_ids": [], "sessions": {}}
 
 

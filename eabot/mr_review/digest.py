@@ -302,8 +302,9 @@ def _audit_progress_intent(group_id: str, sender: str, text: str,
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[{now()}] [进度审计] 审计落盘失败 group={group_id}: "
+              f"{type(e).__name__}: {e}")
 
 
 def _judge_progress_intent(group_id: str, text: str, ctx: dict):

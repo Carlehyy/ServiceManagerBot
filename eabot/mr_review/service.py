@@ -379,8 +379,9 @@ async def _drain_mr_queue(bot) -> None:
                 it.get("group_id") or "", it.get("msg_id") or "",
                 _render_tpl(tpl, {"minutes": minutes,
                                   "mr_url": it.get("mr_url") or ""}))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[{now()}] [MR队列] 排队超时通知发送失败 key={it.get('key')}: "
+                  f"{type(e).__name__}: {e}")
         print(f"[{now()}] [MR队列] 排队超时丢弃 key={it.get('key')}")
     max_conc = int(_LIVE("mr_review_max_concurrent", 1))
     # 二十四章：按群轮询——同一群最多连续出队 1 个，避免单群挤占
@@ -491,6 +492,7 @@ def _resolve_mr_number(num: str, group_id: str = "", state: dict | None = None):
     # state 没有 → 扫 chat.jsonl 的链接记录
     try:
         found = []
+        bad = 0
         with open(_RECORDS_DIR / "chat.jsonl", "r", encoding="utf-8",
                   errors="replace") as f:
             for line in f:
@@ -500,6 +502,7 @@ def _resolve_mr_number(num: str, group_id: str = "", state: dict | None = None):
                 try:
                     rec = json.loads(line)
                 except Exception:
+                    bad += 1
                     continue
                 if group_id and str(rec.get("chatKey") or "") != f"g:{group_id}":
                     continue
@@ -507,6 +510,8 @@ def _resolve_mr_number(num: str, group_id: str = "", state: dict | None = None):
                         str(rec.get("content") or "")):
                     if mid == num:
                         found.append((url, repo, mid))
+        if bad:
+            _behavior._log_jsonl_bad_lines(_RECORDS_DIR / "chat.jsonl", bad)
         uniq, seen = [], set()
         for x in found:
             if x[0] in seen:
@@ -518,8 +523,9 @@ def _resolve_mr_number(num: str, group_id: str = "", state: dict | None = None):
         if len(uniq) > 1:
             repos = "、".join(r for _u, r, _m in uniq[:5])
             return [], f"找到多个 MR#{num}（{repos}）——请贴链接或指明仓库。"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[{now()}] [补检] MR 编号回查异常 num={num}: "
+              f"{type(e).__name__}: {e}")
     return [], f"未找到 MR#{num}——请贴 MR 链接（或提供群内 msgId）。"
 
 

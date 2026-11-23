@@ -669,8 +669,8 @@ class SdkAgent:
         try:
             if self._server is not None:
                 self._server.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[agent] serve 子进程清理失败: {type(e).__name__}: {e}")
         self._server = None
 
     def _stream_events(self):
@@ -1435,6 +1435,6 @@ def build_agent(cfg: dict, *, runner, cleaner, session_store=None,
         if sdk is not None:
             try:
                 sdk.close()
-            except Exception:
-                pass
+            except Exception as e2:
+                print(f"[agent] 回落清理 close 失败: {type(e2).__name__}: {e2}")
         return print_agent
