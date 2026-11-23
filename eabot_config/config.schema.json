@@ -412,7 +412,7 @@
     },
     "send_chunk_chars": {
       "type": "integer", "minimum": 200, "default": 1200,
-      "description": "单条消息分片长度（WeLink 超长消息会截断，实测 4800+ 字符只剩第一行）",
+      "description": "单条消息分片长度（实测 2026-11-23：WS 通道 4000 字符单条完整送达无截断；历史观察 4800+ 可能截断，故取 4000）",
       "x-layer": "L1", "x-hot-reload": true
     },
     "reply_question_max_chars": {
@@ -581,3 +581,4 @@
     }
   }
 }
+
