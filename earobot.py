@@ -65,11 +65,13 @@ from eabot.config import ConfigLoader, ConfigError
 from eabot.validators import valid_account
 from eabot import behavior as _behavior
 from eabot import state as _state  # T17：STATE 受控访问（DD-003/DD-101）
+from eabot.runtime import RuntimeContext  # T14：依赖注入容器（DD-002）
 
 CONFIG_LOADER = ConfigLoader(BASE_DIR)
 try:
     # Config 是 frozen dataclass，带 dict 兼容访问（CFG["x"] / CFG.get），
     # 下方既有常量读取零改动；schema 默认值与改造前运行值一致
+    # 【T14 过渡兼容：CFG 禁新引用——新代码一律经 RUNTIME.live()（DD-002）】
     CFG = CONFIG_LOADER.load()
 except ConfigError as e:
     print(f"❌ 配置加载失败:\n{e}", flush=True)
@@ -508,6 +510,16 @@ if "teamwork" not in STATE:
 # 迁移：session_meta（会话类型/创建时间，用于 TTL 与日志分析会话持久化）
 if "session_meta" not in STATE:
     _state.update("session_meta", lambda cur: cur if isinstance(cur, dict) else {})
+
+# T14（DD-002）：RuntimeContext 依赖注入容器——业务域函数签名渐进改为
+# 「参数收 context 或显式依赖」，不一次性大爆炸；bot 发送句柄与 AGENT
+# 分别在 WSBot 实例化 / AGENT 构建后经 register_* 注册（见 main()）。
+RUNTIME = RuntimeContext(loader=CONFIG_LOADER, fallback=CFG, secrets=SECRETS,
+                         state_module=_state,
+                         paths={"records_dir": RECORDS_DIR, "faq": FAQ_PATH,
+                                "faq_pending": FAQ_PENDING_PATH,
+                                "faq_review": FAQ_REVIEW_PATH,
+                                "skill": SKILL_PATH})
 
 
 class StateSessionStore:
@@ -6559,9 +6571,14 @@ async def main():
     AGENT = agent_client.build_agent(
         CFG, runner=run_cmd, cleaner=extract_final_reply,
         session_store=SESSION_STORE, secrets=SECRETS)
+    # T14：AGENT 句柄注册进 RuntimeContext（业务域经 context 取用）
+    RUNTIME.register_agent(AGENT)
 
     # 启动 WS 客户端
     bot = WSBot()
+    # T14：bot 发送句柄（send_group_message / send_reply_with_quote /
+    # send_emoji_reply）注册进 RuntimeContext
+    RUNTIME.register_sender(bot)
     # 启动 HTTP 回调服务（与 WS 并行）
     callback_runner = await start_callback_server(bot)
     # FAQ 合并已统一交给调度器（tasks.json 的 faq_merge 任务），不再有进程内定时器
