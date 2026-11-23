@@ -5401,7 +5401,6 @@ class WSBot:
                            "msg_id": task.msg_id,
                            "receiver_id": task.receiver_id,
                            "mr_url": task.mr_url,
-                           "force_recheck": task.force_recheck,
                            "depth": task.depth,
                            "is_recheck": task.is_recheck,
                            "recheck_seq": task.recheck_seq}
