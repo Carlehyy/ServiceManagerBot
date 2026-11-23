@@ -106,3 +106,58 @@ def skey(chat_key, scene, *, fallback_group_id, topic_enabled, router,
                   f"（旧会话保留，见设计 3.6.1）")
             break
     return k
+
+
+class StateSessionStore:
+    """把 agent_client 的会话 id 落到 state.json，替代按 mtime 猜会话的旧逻辑。
+
+    （T16-E4：自 earobot.py 原位搬迁；读模块受控持有的 STATE/STATE_LOCK——
+    earobot.STATE 与本模块 STATE 为同一 dict 对象，行为不变。）
+    """
+
+    def get(self, key: str) -> str:
+        with STATE_LOCK:
+            return STATE.setdefault("sessions", {}).get(key, "")
+
+    def set(self, key: str, session_id: str, kind: str = "chat") -> None:
+        with STATE_LOCK:
+            STATE.setdefault("sessions", {})[key] = session_id
+            meta = STATE.setdefault("session_meta", {})
+            now_ts = time.time()
+            prev = meta.get(key) or {}
+            meta[key] = {"kind": kind,
+                         "created_at": prev.get("created_at") or now_ts,
+                         "updated_at": now_ts}
+            persist()
+
+    def drop(self, key: str) -> None:
+        with STATE_LOCK:
+            STATE.setdefault("sessions", {}).pop(key, None)
+            STATE.setdefault("session_meta", {}).pop(key, None)
+            persist()
+
+    def kind_of(self, key: str) -> str:
+        with STATE_LOCK:
+            return (STATE.get("session_meta", {}).get(key) or {}).get("kind", "")
+
+    def age(self, key: str) -> float:
+        with STATE_LOCK:
+            meta = STATE.get("session_meta", {}).get(key) or {}
+            ts = meta.get("updated_at") or meta.get("created_at") or 0
+            return time.time() - ts if ts else float("inf")
+
+    # ── MR ② 话题槽游标（设计 3.3 session_topics 表） ──────────────
+    def get_topics(self) -> dict:
+        with STATE_LOCK:
+            return dict(STATE.get("session_topics") or {})
+
+    def set_topic(self, slot_id: str, n: int) -> None:
+        with STATE_LOCK:
+            STATE.setdefault("session_topics", {})[slot_id] = int(n)
+            persist()
+
+    def all_session_meta(self) -> dict:
+        """全部会话元数据快照（SessionRouter.list_sessions 用）。"""
+        with STATE_LOCK:
+            return {k: dict(v) for k, v in
+                    (STATE.get("session_meta") or {}).items()}
