@@ -317,5 +317,22 @@ class TestAgentCleanupFailureDegrade(unittest.TestCase):
         self.assertIn("RuntimeError", buf.getvalue())
 
 
+class TestReplayFallbackConfigSymmetry(unittest.TestCase):
+    """T26（AC-04）：`mr_replay_on_startup` 代码兜底与 schema 默认对称（true）。
+
+    T05 锚点（loader 有效默认 true）见 test_config_schema_cache.py；
+    本断言防兜底不对称复发（schema 默认变更时此测试同步更新）。
+    """
+
+    def test_wsbot_fallback_matches_schema_default(self):
+        src = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
+        self.assertIn('_live("mr_replay_on_startup", True)', src)
+        schema = json.loads(
+            (ROOT / "eabot_config" / "config.schema.json")
+            .read_text(encoding="utf-8"))
+        props = schema.get("properties", schema)
+        self.assertIs(props["mr_replay_on_startup"]["default"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

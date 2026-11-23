@@ -1300,8 +1300,9 @@ class WSBot:
             if msg.get("success"):
                 self.authenticated = True
                 print(f"[{now()}] [WS] 认证成功，开始监听消息")
-                # 二十章：启动补偿扫描（配置默认关闭；延迟执行不阻塞消息泵）
-                if bool(_live("mr_replay_on_startup", False)):
+                # 二十章：启动补偿扫描（schema 默认 true；兜底与 schema 对称；
+                # 延迟执行不阻塞消息泵——T26 治理 AC-04）
+                if bool(_live("mr_replay_on_startup", True)):
                     asyncio.create_task(self._replay_scan_on_startup())
                 # 二十三章：重启恢复——延迟 10s 继续调度排队中的检视
                 if self._mr_queue:
