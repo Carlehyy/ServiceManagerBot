@@ -64,6 +64,7 @@ BASE_DIR = Path(__file__).parent
 from eabot.config import ConfigLoader, ConfigError
 from eabot.validators import valid_account
 from eabot import behavior as _behavior
+from eabot import state as _state  # T17：STATE 受控访问（DD-003/DD-101）
 
 CONFIG_LOADER = ConfigLoader(BASE_DIR)
 try:
@@ -477,44 +478,36 @@ _FALLBACK_REPLY_TPL = "🤖【{bot}】\n{a}".format(bot=BOT_DISPLAY_NAME, a="{a}
 
 
 # ══════════════════════════════════════════════════════════
-# 状态持久化
+# 状态持久化（T17 迁移：核心在 eabot/state.py，此处为兼容导入 + 装配点）
 # ══════════════════════════════════════════════════════════
 
-def load_state() -> dict:
-    if STATE_FILE.exists():
-        try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"last_msg_id": 0, "answered_ids": [], "sessions": {}}
+# 兼容导入（签名/语义不变）；写路径统一经 _state.update(key, fn) /
+# _state.persist() 受控入口（单一锁串行化写-落盘，消除丢失更新窗口）
+load_state = _state.load_state
+save_state = _state.save_state
+STATE_LOCK = _state.STATE_LOCK
 
-# STATE 会被线程池线程读写（agent_client 建/弃会话、teamwork 保存），
-# 且 save_state 用固定 tmp 文件名，多线程并发 replace 会互相覆盖。
-STATE_LOCK = threading.RLock()
-
-
-def save_state(state: dict) -> None:
-    with STATE_LOCK:
-        tmp = STATE_FILE.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(STATE_FILE)
-
-STATE = load_state()
+# 装配点：注入 state.json 路径并装载 STATE（earobot.STATE 与
+# eabot.state.STATE 为同一 dict 对象）
+_state.init(STATE_FILE)
+STATE = _state.STATE
 # 迁移旧版单一 session_id → 按聊天单位隔离的 sessions 字典
 if not STATE.get("sessions"):
-    STATE["sessions"] = {}
-    legacy = STATE.pop("session_id", None) or CFG.get("session_id")
-    if legacy and GROUP_ID:
-        STATE["sessions"][f"g:{GROUP_ID}"] = legacy
-    save_state(STATE)
+    _legacy_sid = STATE.pop("session_id", None) or CFG.get("session_id")
+
+    def _init_sessions(cur):
+        cur = cur if isinstance(cur, dict) else {}
+        if _legacy_sid and GROUP_ID:
+            cur[f"g:{GROUP_ID}"] = _legacy_sid
+        return cur
+
+    _state.update("sessions", _init_sessions)
 # 迁移：teamwork 字段（/teamwork 协作模式状态）
 if "teamwork" not in STATE:
-    STATE["teamwork"] = {}
-    save_state(STATE)
+    _state.update("teamwork", lambda cur: cur if isinstance(cur, dict) else {})
 # 迁移：session_meta（会话类型/创建时间，用于 TTL 与日志分析会话持久化）
 if "session_meta" not in STATE:
-    STATE["session_meta"] = {}
-    save_state(STATE)
+    _state.update("session_meta", lambda cur: cur if isinstance(cur, dict) else {})
 
 
 class StateSessionStore:
@@ -533,13 +526,13 @@ class StateSessionStore:
             meta[key] = {"kind": kind,
                          "created_at": prev.get("created_at") or now_ts,
                          "updated_at": now_ts}
-            save_state(STATE)
+            _state.persist()
 
     def drop(self, key: str) -> None:
         with STATE_LOCK:
             STATE.setdefault("sessions", {}).pop(key, None)
             STATE.setdefault("session_meta", {}).pop(key, None)
-            save_state(STATE)
+            _state.persist()
 
     def kind_of(self, key: str) -> str:
         with STATE_LOCK:
@@ -559,7 +552,7 @@ class StateSessionStore:
     def set_topic(self, slot_id: str, n: int) -> None:
         with STATE_LOCK:
             STATE.setdefault("session_topics", {})[slot_id] = int(n)
-            save_state(STATE)
+            _state.persist()
 
     def all_session_meta(self) -> dict:
         """全部会话元数据快照（SessionRouter.list_sessions 用）。"""
@@ -586,37 +579,24 @@ ROUTER = SessionRouter(SESSION_STORE,
 def skey(chat_key: str, scene: Scene) -> str:
     """MR ② 阶段 B：handler 统一取会话 key（tier 白名单实时推导 + 红线漂移 WARN）。
 
+    T17 迁移：核心判定在 eabot/state.py（skey）；此处注入装配依赖
+    （ROUTER/_live 结果/GROUP_ID/STATE 快照）并薄委托——行为不变。
+
     话题轮换关（session_topic_enabled=false）时固定 main 槽；
     chitchat 拆分关（session_chitchat_split=false）时闲聊回落 CHAT 场景
     ——由调用方传 scene 前先判断，本函数不重复决策。
     """
-    ck = chat_key or f"g:{GROUP_ID}"
-    if not _live("session_topic_enabled", True):
-        # 关闭轮换：直接构造 main 槽（绕过 Router 游标）
-        from eabot.session import session_key as _sk, derive_tier as _dt
-        return _sk(scene=scene.value, scope=ck,
-                   tier=_dt(ck, _internal_group_ids()), topic="main")
-    k = ROUTER.key(ck, scene, internal_group_ids=_internal_group_ids())
-    # B3 红线漂移检测：该 ck 已有本场景会话但 tier 与当前推导不一致 → WARN
-    # （设计 3.6：防御深度；切换后旧 tier 会话原样留存，见 3.6.1）
-    tier_now = k.split("|")[2]
-    for existing in _router_sessions_of(ck):
-        parts = existing.split("|")
-        if parts[0] == scene.value and parts[2] != tier_now:
-            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [会话] ⚠️ 红线分层漂移："
-                  f"{ck} 当前推导 {tier_now}，存在 {parts[2]} 会话"
-                  f"（旧会话保留，见设计 3.6.1）")
-            break
-    return k
+    return _state.skey(chat_key, scene,
+                       fallback_group_id=GROUP_ID,
+                       topic_enabled=bool(_live("session_topic_enabled", True)),
+                       router=ROUTER,
+                       internal_group_ids=_internal_group_ids(),
+                       sessions=STATE.get("sessions", {}))
 
 
 def _router_sessions_of(chat_key: str) -> list[str]:
-    """该 chat_key 下已存在的新格式会话 key（漂移检测用）。"""
-    try:
-        return [k for k in STATE.get("sessions", {})
-                if k.count("|") == 3 and f"|{chat_key}|" in k]
-    except Exception:
-        return []
+    """该 chat_key 下已存在的新格式会话 key（漂移检测用；薄委托 eabot/state.py）。"""
+    return _state.router_sessions_of(STATE.get("sessions", {}), chat_key)
 
 
 def chitchat_scene() -> Scene:
@@ -633,7 +613,7 @@ _migrated = migrate_legacy_sessions(
     audit_path=BASE_DIR / "logs" / "session-audit.jsonl",
     enabled=bool(_live("session_migration_enabled", True)))
 if _migrated:
-    save_state(STATE)
+    _state.persist()
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [会话] "
           f"旧 key 迁移完成：{_migrated} 条（uuid 无损续用）")
 
@@ -2885,16 +2865,19 @@ class WSBot:
         # 并收集待恢复清单（实际恢复延迟到 WS 认证成功后，见 _resume_interrupted）
         self._resume_pending: list[dict] = []
         try:
-            _orphans = 0
-            for _k, _v in (STATE.get("mr_reviews") or {}).items():
-                if isinstance(_v, dict) and _v.get("status") == "running":
-                    _v["status"] = "interrupted"
-                    _v["interrupted_at"] = now()
-                    self._resume_pending.append(dict(_v) | {"key": _k})
-                    _orphans += 1
-            if _orphans:
-                save_state(STATE)
-                print(f"[{now()}] [MR检视] 重启孤儿清理: {_orphans} 条 running → interrupted"
+            _running = [k for k, v in (STATE.get("mr_reviews") or {}).items()
+                        if isinstance(v, dict) and v.get("status") == "running"]
+            if _running:
+                def _mark_interrupted(cur):
+                    cur = cur if isinstance(cur, dict) else {}
+                    for k, v in cur.items():
+                        if isinstance(v, dict) and v.get("status") == "running":
+                            v["status"] = "interrupted"
+                            v["interrupted_at"] = now()
+                            self._resume_pending.append(dict(v) | {"key": k})
+                    return cur
+                _state.update("mr_reviews", _mark_interrupted)
+                print(f"[{now()}] [MR检视] 重启孤儿清理: {len(_running)} 条 running → interrupted"
                       f"（待恢复，认证后执行）")
         except Exception as _e:
             print(f"[{now()}] [MR检视] 孤儿清理失败: {type(_e).__name__}: {_e}")
@@ -2920,11 +2903,10 @@ class WSBot:
         """把协作模式状态写回 STATE["teamwork"]。
 
         该方法会被工作线程（handler）和事件循环线程同时调用，
-        字典替换也必须在 STATE_LOCK 内，否则两个快照会互相覆盖。
+        字典替换必须在锁内（T17 起经 _state.update 受控串行化），
+        否则两个快照会互相覆盖。
         """
-        with STATE_LOCK:
-            STATE["teamwork"] = dict(self._teamwork_sessions)
-            save_state(STATE)
+        _state.update("teamwork", lambda cur: dict(self._teamwork_sessions))
 
     def is_teamwork_active(self, chat_key: str) -> bool:
         """检查该 chat_key 是否处于协作模式。
@@ -3087,17 +3069,22 @@ class WSBot:
             return out[-300:] if out else ""
 
         # 二十四章：产出事务——记录意图（state）+ 每步幂等（已完成跳过）+ 失败重试 1 次
-        pending_root = STATE.setdefault("mr_output_pending", {})
-        pending = pending_root.setdefault(task.dedup_key, {})
         _new_seq = int(task.recheck_seq or 0)
+
         # 关键：复检轮次变化时必须重置幂等状态——否则上一轮标记 ok 的步骤
         # （Note/通知）会被跳过，导致新复检不发布任何新评论（实盘 171：18:02
         # 复检 Note=✓ 但 MR 评论区没有新 Note）
-        if int(pending.get("seq") or -1) != _new_seq:
-            pending["steps"] = {}
-        pending.update({"seq": _new_seq, "ts": time.time()})
-        pending.setdefault("steps", {})
-        save_state(STATE)
+        def _init_pending(root):
+            root = root if isinstance(root, dict) else {}
+            pending = root.setdefault(task.dedup_key, {})
+            if int(pending.get("seq") or -1) != _new_seq:
+                pending["steps"] = {}
+            pending.update({"seq": _new_seq, "ts": time.time()})
+            pending.setdefault("steps", {})
+            return root
+
+        pending_root = _state.update("mr_output_pending", _init_pending)
+        pending = pending_root[task.dedup_key]
 
         async def _step(name: str, fn, retries: int = 1) -> bool:
             if pending["steps"].get(name) == "ok":
@@ -3114,8 +3101,14 @@ class WSBot:
                     break
                 if attempt < retries:
                     await asyncio.sleep(2)
-            pending["steps"][name] = "ok" if ok else "fail"
-            save_state(STATE)
+
+            def _mark_step(root):
+                root = root if isinstance(root, dict) else {}
+                root.setdefault(task.dedup_key, {}).setdefault(
+                    "steps", {})[name] = "ok" if ok else "fail"
+                return root
+
+            _state.update("mr_output_pending", _mark_step)
             return ok
 
         # 二十六章：复检 Note 复用同一条（PUT 更新）——已记录 note id 时不再删除；
@@ -3134,10 +3127,13 @@ class WSBot:
                 _failed_ids = _del.get("failed_ids") or []
                 if _failed_ids:
                     _adopt = int(_failed_ids[0])
-                    _st = STATE.setdefault("mr_reviews", {}).setdefault(
-                        task.dedup_key, {})
-                    _st["recheck_note_id"] = _adopt
-                    save_state(STATE)
+
+                    def _adopt_note(root):
+                        root = root if isinstance(root, dict) else {}
+                        root.setdefault(task.dedup_key, {})["recheck_note_id"] = _adopt
+                        return root
+
+                    _state.update("mr_reviews", _adopt_note)
                     print(f"[{now()}] [复检覆盖] 旧复检 Note 无法删除，"
                           f"改为复用 note={_adopt}")
             except Exception as e:
@@ -3180,10 +3176,12 @@ class WSBot:
                                        (p.stdout or "") + (p.stderr or ""))
                         _new_id = int(_m.group(1)) if _m else _existing_note_id
                         if _new_id:
-                            _st = STATE.setdefault("mr_reviews", {}).setdefault(
-                                task.dedup_key, {})
-                            _st["recheck_note_id"] = int(_new_id)
-                            save_state(STATE)
+                            def _record_note(root):
+                                root = root if isinstance(root, dict) else {}
+                                root.setdefault(task.dedup_key, {})["recheck_note_id"] = \
+                                    int(_new_id)
+                                return root
+                            _state.update("mr_reviews", _record_note)
                             print(f"[{now()}] [复检覆盖] Note id={_new_id}"
                                   f"（{'更新' if _existing_note_id else '新建'}）")
                     except Exception as e:
@@ -3274,8 +3272,11 @@ class WSBot:
             print(f"[{now()}] [MR检视] 产出部分失败 mr={task.dedup_key} "
                   f"失败项={failed}（下次重检自动重做）")
         else:
-            pending_root.pop(task.dedup_key, None)
-            save_state(STATE)
+            def _clear_pending(root):
+                root = root if isinstance(root, dict) else {}
+                root.pop(task.dedup_key, None)
+                return root
+            _state.update("mr_output_pending", _clear_pending)
 
         print(f"[{now()}] [MR检视] 产出 mr={task.dedup_key} "
               f"Note={'✓' if results['note'] else '✗'} "
@@ -4577,8 +4578,8 @@ class WSBot:
     def _mr_queue_save(self) -> None:
         """把内存队列持久化到 state（重启恢复用）。失败不影响主流程。"""
         try:
-            STATE["mr_queue"] = [dict(x) for x in self._mr_queue]
-            save_state(STATE)
+            _state.update("mr_queue",
+                          lambda cur: [dict(x) for x in self._mr_queue])
         except Exception as e:
             print(f"[{now()}] [MR队列] 持久化失败: {type(e).__name__}: {e}")
 
@@ -4970,10 +4971,12 @@ class WSBot:
                         trigger, gid, url, repo, mid, msg_id,
                         f"补检 {mid}", force_recheck=True,
                         reason="重启中断恢复"))
-                st = self._mr_state()
-                st[key] = {**(st.get(key) or {}), "resume_action": action,
-                           "resumed_at": now()}
-                save_state(STATE)
+                def _mark_resumed(root):
+                    root = root if isinstance(root, dict) else {}
+                    root[key] = {**(root.get(key) or {}), "resume_action": action,
+                                 "resumed_at": now()}
+                    return root
+                _state.update("mr_reviews", _mark_resumed)
             except Exception as e:
                 print(f"[{now()}] [恢复] 处理中断条目失败: {type(e).__name__}: {e}")
 
@@ -5039,21 +5042,23 @@ class WSBot:
             self._mr_tasks[key] = {**self._mr_tasks.get(key, {}),
                                    "status": "done", "risk_level": risk,
                                    "finished_ts": time.time()}
-            with STATE_LOCK:
-                st = self._mr_state()
-                st[key] = {**(st.get(key) or {}), "status": "done",
-                           "risk_level": risk, "finished_ts": time.time()}
-                save_state(STATE)
+            def _mark_done(root):
+                root = root if isinstance(root, dict) else {}
+                root[key] = {**(root.get(key) or {}), "status": "done",
+                             "risk_level": risk, "finished_ts": time.time()}
+                return root
+            _state.update("mr_reviews", _mark_done)
             print(f"[{now()}] [恢复] {key} 产出续跑完成 risk={risk} "
                   f"output={output}")
         except Exception as e:
             print(f"[{now()}] [恢复] {key} 产出续跑失败: {type(e).__name__}: {e}")
             try:
-                with STATE_LOCK:
-                    st = self._mr_state()
-                    st[key] = {**(st.get(key) or {}), "status": "fail",
-                               "finished_ts": time.time()}
-                    save_state(STATE)
+                def _mark_fail(root):
+                    root = root if isinstance(root, dict) else {}
+                    root[key] = {**(root.get(key) or {}), "status": "fail",
+                                 "finished_ts": time.time()}
+                    return root
+                _state.update("mr_reviews", _mark_fail)
             except Exception:
                 pass
 
@@ -5233,8 +5238,11 @@ class WSBot:
             if resume_added:
                 # 单条/多条统一触发一次三十四章恢复流程
                 asyncio.create_task(self._resume_interrupted())
-            replay["done_msg_ids"] = list(done_set)[-100:]
-            save_state(STATE)
+            def _save_replay(root):
+                root = root if isinstance(root, dict) else {}
+                root["done_msg_ids"] = list(done_set)[-100:]
+                return root
+            _state.update("mr_replay", _save_replay)
             print(f"[{now()}] [补检] 启动扫描 范围={minutes}分钟 "
                   f"群={len(groups)} 候选={len(candidates)} 命中={hit} "
                   f"跳过={skipped} 恢复={resumed} 补检={started}"
@@ -5433,21 +5441,22 @@ class WSBot:
         entry.update({"status": "running", "started_ts": time.time()})
         # 三十四章：running 状态同步落盘——否则重启孤儿清理扫不到运行中的检视
         # （2026-11-20 MR 1400：重启杀掉 agent 后 state 连痕迹都没有）
+        def _mark_running(root):
+            root = root if isinstance(root, dict) else {}
+            root[key] = {**(root.get(key) or {}),
+                         "status": "running", "started_at": now(),
+                         "pid": os.getpid(),
+                         "trigger_by": task.trigger_by,
+                         "group_id": task.group_id,
+                         "msg_id": task.msg_id,
+                         "receiver_id": task.receiver_id,
+                         "mr_url": task.mr_url,
+                         "depth": task.depth,
+                         "is_recheck": task.is_recheck,
+                         "recheck_seq": task.recheck_seq}
+            return root
         try:
-            with STATE_LOCK:
-                st = self._mr_state()
-                st[key] = {**(st.get(key) or {}),
-                           "status": "running", "started_at": now(),
-                           "pid": os.getpid(),
-                           "trigger_by": task.trigger_by,
-                           "group_id": task.group_id,
-                           "msg_id": task.msg_id,
-                           "receiver_id": task.receiver_id,
-                           "mr_url": task.mr_url,
-                           "depth": task.depth,
-                           "is_recheck": task.is_recheck,
-                           "recheck_seq": task.recheck_seq}
-                save_state(STATE)
+            _state.update("mr_reviews", _mark_running)
         except Exception as e:
             print(f"[{now()}] [MR检视] running 状态落盘失败: {e}")
         risk = ""
@@ -5675,12 +5684,14 @@ class WSBot:
         task.finished_at = now()
         self._mr_tasks[key] = {**self._mr_tasks.get(key, {}),
                                **task.to_state(), "finished_ts": time.time()}
-        try:
-            state = STATE.setdefault("mr_reviews", {})
+        def _mark_finished(root):
+            root = root if isinstance(root, dict) else {}
             # 保留产出阶段写入的字段（如二十二的 recheck_note_ids）
-            state[key] = {**(state.get(key) or {}), **task.to_state(),
-                          "finished_ts": time.time()}
-            save_state(STATE)
+            root[key] = {**(root.get(key) or {}), **task.to_state(),
+                         "finished_ts": time.time()}
+            return root
+        try:
+            _state.update("mr_reviews", _mark_finished)
         except Exception as e:
             print(f"[{now()}] [MR检视] 状态落盘失败: {e}")
         print(f"[{now()}] [MR检视] 完成 mr={key} risk={risk or '未知'} "
