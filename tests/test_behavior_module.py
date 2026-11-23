@@ -1331,7 +1331,11 @@ class TestCh34ResumeAndInject(unittest.TestCase):
         """认证成功后挂 _resume_interrupted；/review 路由已注册。"""
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
         self.assertIn("if self._resume_pending:", src)
-        self.assertIn('app.router.add_post("/review", handle_callback_review)', src)
+        # T16-E3 迁移：HTTP 回调实现在 eabot/callback_server.py（路径切换，语义不变）
+        cbsrc = (ROOT / "eabot" / "callback_server.py"
+                 ).read_text(encoding="utf-8")
+        self.assertIn('app.router.add_post("/review", handle_callback_review)',
+                      cbsrc)
 
 
 class TestCh35ResumeScan(unittest.TestCase):
