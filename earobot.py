@@ -150,6 +150,15 @@ def _internal_group_ids() -> frozenset:
     return frozenset(_live("internal_group_ids", ()))
 
 
+def _mr_review_group_ids() -> list:
+    """三十七章：全部 MR 检视群（group_ids ∪ group_behaviors=mr_review 的群）。"""
+    ids = {str(g) for g in (_group_ids() or ()) if str(g).strip()}
+    for gid, beh in (_group_behaviors() or {}).items():
+        if str(beh).strip().lower() == "mr_review" and str(gid).strip():
+            ids.add(str(gid))
+    return sorted(ids)
+
+
 def _bot_display_name() -> str:
     v = _live("bot_display_name", "")
     return v or BOT_DISPLAY_NAME
@@ -3275,6 +3284,20 @@ class WSBot:
             names = _live("mr_progress_allowed", ()) or ()
         return tuple(str(a).strip().lower() for a in names)
 
+    def _mr_progress_target_groups(self, sender: str) -> list:
+        """三十七章：私聊进度查询的目标群。
+
+        优先：mr_progress_allowed_by_group 中该 sender 有权限的 MR 群；
+        无专属配置时回退全部 MR 检视群（全局白名单管理员视角）。
+        """
+        me = (sender or "").strip().lower()
+        by_group = _live("mr_progress_allowed_by_group", {}) or {}
+        all_mr = _mr_review_group_ids()
+        mine = [g for g in all_mr
+                if me in {str(x).strip().lower()
+                          for x in (by_group.get(g) or [])}]
+        return mine or all_mr
+
     @staticmethod
     def _query_mr_remote(repo: str, mr_id: str) -> dict:
         """十九章：查 MR 的 state + unresolved_discussions_count + title（失败返回 {}）。
@@ -4416,7 +4439,7 @@ class WSBot:
         意图由 LLM 判定（INTENT/TIME/SECTIONS/LIST），失败回退关键词。
         权限始终在代码侧校验；非管理员明确拒绝（不落答疑）。
         """
-        ctx = self._mr_progress_ctx.get(group_id or "")
+        ctx = self._mr_progress_ctx.get(group_id or f"p:{sender}")
         if ctx and time.time() - float(ctx.get("ts") or 0) >= 600:
             ctx = None  # 上下文过期
         mode = str(_live("mr_progress_intent_mode", "llm_prefilter")
@@ -4499,33 +4522,41 @@ class WSBot:
                 decision["time"])
         else:
             start_dt, label = _behavior.parse_progress_time_range(text)
-        if intent == "PROGRESS_LIST":
-            sections = decision.get("sections") or all_sections
-            msg = await self._build_mr_progress_list(
-                group_id, start_dt, label, sections)
-        elif intent == "PROGRESS_STATS":
-            stats = await self._build_mr_stats_line(group_id, start_dt, label)
-            if decision.get("list"):
-                lst = await self._build_mr_progress_list(
-                    group_id, start_dt, label, all_sections)
-                msg = stats + "\n\n" + lst
-            else:
-                msg = stats
-        else:  # PROGRESS
-            sections = decision.get("sections") or {
-                "未检视", "未闭环", "已闭环", "已合入"}
-            if decision.get("list"):
-                sections = all_sections
-            msg = await self._build_mr_progress_list(
-                group_id, start_dt, label, sections)
-        self._mr_progress_ctx[group_id or ""] = {
+        # 三十七章：私聊聚合——群消息用当前群；私聊用该管理员可访问的 MR 群
+        targets = ([group_id] if group_id
+                   else self._mr_progress_target_groups(sender))
+        parts = []
+        for _gid in targets:
+            if intent == "PROGRESS_LIST":
+                sections = decision.get("sections") or all_sections
+                part = await self._build_mr_progress_list(
+                    _gid, start_dt, label, sections)
+            elif intent == "PROGRESS_STATS":
+                part = await self._build_mr_stats_line(_gid, start_dt, label)
+                if decision.get("list"):
+                    lst = await self._build_mr_progress_list(
+                        _gid, start_dt, label, all_sections)
+                    part = part + "\n\n" + lst
+            else:  # PROGRESS
+                sections = decision.get("sections") or {
+                    "未检视", "未闭环", "已闭环", "已合入"}
+                if decision.get("list"):
+                    sections = all_sections
+                part = await self._build_mr_progress_list(
+                    _gid, start_dt, label, sections)
+            if not part or "merge_requests" not in part:
+                continue  # 该群窗口内无 MR（空段跳过，避免聚合刷屏）
+            parts.append(part if len(targets) == 1 else f"【{_gid}】\n{part}")
+        msg = "\n\n".join(parts) or BEHAVIOR_FORMATS.get(
+            "mr_progress_empty", "📊 该时间范围内没有 MR 记录。")
+        self._mr_progress_ctx[group_id or f"p:{sender}"] = {
             "ts": time.time(), "start_dt": start_dt, "label": label,
             "summary": msg[:300]}
         self._audit_progress_intent(
             group_id, sender, text, decision, "answered")
-        print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} "
-              f"intent={intent} len={len(msg)}")
-        await self.send_reply_with_quote(group_id, msg_id, msg)
+        print(f"[{now()}] [进度汇总] 群={group_id or '私聊'} 范围={label} "
+              f"intent={intent} 目标群={len(targets)} len={len(msg)}")
+        await self.send_reply_with_quote(group_id or sender, msg_id, msg)
         return True
 
     def _mr_repo_busy(self, repo: str) -> bool:
@@ -5782,6 +5813,12 @@ class WSBot:
         # 十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）
         if (not is_private and group_id and _group_behavior(group_id) == "mr_review"
                 and await self._handle_mr_progress(sender, group_id, text, msg_id)):
+            return
+        # 三十七章：私聊管理员也支持进度查询（聚合其有权限的 MR 群；
+        # 预筛不命中直接返回 False，不会误吞普通答疑）
+        if (is_private
+                and sender.lower() in self._mr_progress_allowed("")
+                and await self._handle_mr_progress(sender, "", text, msg_id)):
             return
 
         # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。

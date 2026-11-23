@@ -1428,5 +1428,32 @@ class TestCh37ProgressSinceDate(unittest.TestCase):
         self.assertIn("SINCE:YYYY-MM-DD", src)
 
 
+class TestCh37PrivateProgress(unittest.TestCase):
+    """三十七章：私聊管理员进度查询（聚合有权限的 MR 群）。"""
+
+    def test_mr_review_group_ids(self):
+        import earobot
+        ids = earobot._mr_review_group_ids()
+        self.assertIn("812115498060886761", ids)
+        self.assertIn("1009370256319407149", ids)
+
+    def test_target_groups_filter_by_permission(self):
+        import earobot
+        bot = object.__new__(earobot.WSBot)
+        # l30026134 在 812 群有专属权限 → 命中该群
+        gs = bot._mr_progress_target_groups("l30026134")
+        self.assertIn("812115498060886761", gs)
+        # 无专属配置的人 → 回退全部 MR 群（管理员视角）
+        gs2 = bot._mr_progress_target_groups("nobody999")
+        self.assertEqual(gs2, earobot._mr_review_group_ids())
+
+    def test_private_branch_wired(self):
+        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        self.assertIn("self._mr_progress_target_groups(sender)", src)
+        self.assertIn("def _mr_review_group_ids(", src)
+        self.assertIn(
+            'await self._handle_mr_progress(sender, "", text, msg_id)', src)
+
+
 if __name__ == "__main__":
     unittest.main()
