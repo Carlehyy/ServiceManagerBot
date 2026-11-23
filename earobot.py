@@ -66,6 +66,7 @@ from eabot.validators import valid_account
 from eabot import behavior as _behavior  # T13：编排收敛（步序⑥）——纯函数/数据类，调用点经参数显式传依赖
 from eabot import state as _state  # T17：STATE 受控访问（DD-003/DD-101）
 from eabot.runtime import RuntimeContext  # T14：依赖注入容器（DD-002）
+from eabot import logsink as _logsink  # noqa: E402  T16-E1：日志/红线/完整性/回复格式域（DD-002）
 
 CONFIG_LOADER = ConfigLoader(BASE_DIR)
 try:
@@ -336,61 +337,15 @@ HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 # 统一注入所有面向群聊的 prompt，避免各 handler 各写一份导致口径漂移。
 # 内部白名单群（config internal_group_ids）豁免：见 info_redline(chat_key)。
 
-_INFO_REDLINE_TPL = None  # 缓存：内部群豁免版文本（外置文件渲染结果）
-
-
-def info_redline(chat_key: str = "") -> str:
-    """按会话来源返回信息红线：内部白名单群豁免，其余（含私聊/无人值守）完整红线。
-
-    外置实现：完整红线 = _shared/info-redline.md（首尾各带一个 \n，与原常量一致）；
-    内部豁免 = _shared/info-redline-internal.md。文件缺失时回退内置副本，
-    保证红线始终在位（红线是安全约束，不允许静默丢失）。
-    无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——输出可能被转发到任何地方。
-    """
-    # （阶段四 4.2：内部白名单走热加载快照）
-    if chat_key.startswith("g:") and chat_key[2:] in _internal_group_ids():
-        return PROMPTS.shared("info-redline-internal")
-    return PROMPTS.shared("info-redline")
-
-# 业务数据文件红线（阶段二外置：prompts/_shared/business-files-redline.md）
-# 这些文件是 bot 的运行状态，只能由 bot 代码读写。答疑用的 codeagent 有 Write/Edit
-# 权限，若放任它改，会绕过 /监听 /定时 的鉴权直接删改规则（实测发生过）。
-
-
-def _business_files_redline() -> str:
-    return PROMPTS.shared("business-files-redline")
+# 信息红线（T16-E1 迁移：实现在 eabot/logsink.py，行为不变；内部白名单
+# 走热加载快照，依赖经下方 _logsink.init 注入——闭包调用时读 earobot._live）
+info_redline = _logsink.info_redline
 
 # 业务文件完整性监控（只告警，不阻断）：bot 自己写文件前会刷新基线，
 # 若检测到 mtime 与基线不符说明有外部写入（多半是 AI 越权改的）。
-BIZ_FILES = ("watchers.json", "tasks.json", "tasks_user.json", "FAQ.md")
-_BIZ_BASELINE: dict[str, float] = {}
-
-
-def biz_refresh_baseline() -> None:
-    """bot 自己改完文件后调用，刷新基线。"""
-    for name in BIZ_FILES:
-        p = BASE_DIR / name
-        try:
-            _BIZ_BASELINE[name] = p.stat().st_mtime if p.exists() else 0.0
-        except OSError:
-            _BIZ_BASELINE[name] = 0.0
-
-
-def biz_check_integrity() -> list[str]:
-    """比对基线，返回被外部改动的文件名列表，并刷新基线。只告警不阻断。"""
-    changed = []
-    for name in BIZ_FILES:
-        p = BASE_DIR / name
-        try:
-            cur = p.stat().st_mtime if p.exists() else 0.0
-        except OSError:
-            continue
-        if name in _BIZ_BASELINE and cur != _BIZ_BASELINE[name]:
-            changed.append(name)
-        _BIZ_BASELINE[name] = cur
-    if changed:
-        print(f"[{now()}] [完整性] ⚠️ 业务文件被外部改动: {', '.join(changed)}")
-    return changed
+# （T16-E1 迁移：实现在 eabot/logsink.py，行为/日志文案不变。）
+biz_refresh_baseline = _logsink.biz_refresh_baseline
+biz_check_integrity = _logsink.biz_check_integrity
 
 
 # 回复格式模板（阶段二外置：templates/reply-formats.json，{{var}} 语法）
@@ -558,58 +513,17 @@ AGENT = None
 
 
 # ══════════════════════════════════════════════════════════
-# 日志
+# 日志 / 值班人 / 回复格式（T16-E1 迁移：实现在 eabot/logsink.py，
+# 行为/日志文案不变；依赖经下方 _logsink.init 注入，live 闭包调用时读
+# earobot._live——mock.patch(earobot._live) 语义不变）
 # ══════════════════════════════════════════════════════════
 
-def now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-def log_msg(sender: str, content: str, msg_id: str = "", chat_key: str = "",
-            quoted: str = "") -> None:
-    record = {"ts": now(), "msgId": msg_id, "sender": sender, "content": content, "answered": False, "chatKey": chat_key}
-    if quoted:
-        # 引用回复：同时落盘被引用的原文（重检定位/进度扫描的依据）
-        record["quoted"] = quoted
-    _append_jsonl(RECORDS_DIR / "chat.jsonl", record)
-
-def log_qa(sender: str, question: str, answer: str, from_kb: bool = False, chat_key: str = "") -> None:
-    record = {"ts": now(), "sender": sender, "question": question, "answer": answer, "from_kb": from_kb, "chatKey": chat_key}
-    _append_jsonl(RECORDS_DIR / "questions.jsonl", record)
-
-def _append_jsonl(path: Path, record: dict) -> None:
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-
-# ══════════════════════════════════════════════════════════
-# 值班人（阶段四 4.5：单一实现移入 eabot/duty.py，duty_reminder.py 共用）
-# ══════════════════════════════════════════════════════════
-
-from eabot.duty import get_oncall_name as _get_oncall_name_impl
-
-
-def get_oncall_name(d: date | None = None) -> str:
-    return _get_oncall_name_impl(d, base_dir=BASE_DIR)
-
-def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
-    oncall = get_oncall_name()
-    oncall_line = (f"💬 若您对回答不满意，请直接联系 oncall 同学【{oncall}】进行调整，感谢~"
-                   if oncall else
-                   "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
-    shown_question = strip_bot_mention(question)
-    # 十二章：问题回显截断（L1 热加载；0=不截断回退原行为；评审定案默认 100、省略号 …）
-    qmax = int(_live("reply_question_max_chars", 100) or 0)
-    if qmax > 0 and len(shown_question) > qmax:
-        shown_question = shown_question[:qmax] + "…"
-    tpl = REPLY_FORMATS.get(intent) or _FALLBACK_REPLY_TPL
-    try:
-        return _render_tpl(tpl, {
-            "q": shown_question, "a": answer, "oncall": oncall_line,
-            "bot_display_name": BOT_DISPLAY_NAME})
-    except Exception as e:
-        # 模板渲染失败时退化为纯文本回答，绝不因模板问题吞掉答案
-        print(f"[{now()}] [模板] reply-formats 渲染失败({e})，退化纯文本")
-        return f"🤖【{BOT_DISPLAY_NAME}】\n{answer}"
+now = _logsink.now
+log_msg = _logsink.log_msg
+log_qa = _logsink.log_qa
+_append_jsonl = _logsink._append_jsonl
+get_oncall_name = _logsink.get_oncall_name
+format_group_reply = _logsink.format_group_reply
 
 
 # ══════════════════════════════════════════════════════════
@@ -1033,21 +947,6 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
     return _mr_faq.answer_question(q, context, image_path=image_path,
                                    chat_key=chat_key, sender=sender, bot=bot)
 
-def save_image_base64(image_base64: str, image_name: str) -> str:
-    if not image_base64:
-        return ""
-    out_dir = BASE_DIR / "images"
-    out_dir.mkdir(exist_ok=True)
-    safe_name = "".join(c for c in image_name if c.isalnum() or c in "._-") or "image.png"
-    local_path = out_dir / safe_name
-    try:
-        local_path.write_bytes(b64.b64decode(image_base64))
-        print(f"[{now()}] 图片已保存: {local_path}")
-        return str(local_path)
-    except Exception as e:
-        print(f"[{now()}] 图片 base64 解码失败: {e}")
-        return ""
-
 
 # ══════════════════════════════════════════════════════════
 # 意图路由（T12 迁移：核心在 eabot/intent/classify.py +
@@ -1162,6 +1061,17 @@ from eabot import messaging as _messaging  # noqa: E402  T16（DD-002）
 _messaging.init(mention_names_getter=_bot_mention_names,
                 records_dir=RECORDS_DIR, context_window=CONTEXT_WINDOW,
                 send_chunk_chars=SEND_CHUNK_CHARS)
+
+# T16-E1 装配点：logsink 依赖注入（live/internal_group_ids 为闭包——
+# 调用时读 earobot 热加载快照，mock.patch(earobot._live) 语义不变）
+_logsink.init(
+    base_dir=BASE_DIR, records_dir=RECORDS_DIR, prompts=PROMPTS,
+    internal_group_ids=lambda: _internal_group_ids(),
+    live=lambda key, default=None: _live(key, default),
+    strip_bot_mention=_messaging.strip_bot_mention,
+    reply_formats=REPLY_FORMATS, fallback_reply_tpl=_FALLBACK_REPLY_TPL,
+    bot_display_name=BOT_DISPLAY_NAME,
+    biz_files=("watchers.json", "tasks.json", "tasks_user.json", "FAQ.md"))
 
 
 def strip_bot_mention(text: str) -> str:
