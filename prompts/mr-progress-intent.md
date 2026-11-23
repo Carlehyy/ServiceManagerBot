@@ -6,6 +6,8 @@
 上一轮进度回答（10 分钟内，可能为空）：
 {{last_progress}}
 
+今天是：{{today}}（用于推算「上周五/上上周X/某月某日」等具体日期）
+
 ## 意图定义
 
 | INTENT | 含义 | 典型问法 |
@@ -34,13 +36,16 @@
 | `TODAY_AM` | 今天上午 |
 | `TODAY_PM` | 今天下午（13:30 起） |
 | `THIS_WEEK` | 本周（周一 9:00 起） |
+| `SINCE:YYYY-MM-DD` | 从某个**具体日期** 00:00 到现在（按「今天是」推算） |
 | `UNKNOWN` | 未提时间 / 清单追问沿用上一轮 |
+
+**具体日期表达**（「上周五到现在」「上上周三」「11月20日以来」「从周五开始」等）→ 结合「今天是」推算绝对日期，输出 `SINCE:YYYY-MM-DD`，不得输出 UNKNOWN。
 
 ## 输出格式（严格 5 行，不得输出其他内容）
 
 ```
 INTENT:<PROGRESS_STATS|PROGRESS_LIST|PROGRESS|QUEUE|NOT_PROGRESS>
-TIME:<TODAY|TODAY_AM|TODAY_PM|THIS_WEEK|UNKNOWN>
+TIME:<TODAY|TODAY_AM|TODAY_PM|THIS_WEEK|SINCE:YYYY-MM-DD|UNKNOWN>
 SECTIONS:<ALL|未检视,未闭环,已闭环,已合入,已关闭,无法访问>
 LIST:<YES|NO>
 EVIDENCE:<≤60 字判定依据>

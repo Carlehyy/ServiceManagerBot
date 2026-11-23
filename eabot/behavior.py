@@ -186,15 +186,34 @@ def has_recheck_intent(text: str) -> bool:
     return bool(RECHECK_INTENT_RE.search(text))
 
 
+_CN_WEEKDAY = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5,
+               "日": 6, "天": 6}
+
+
 def parse_progress_time_range(text: str, now_dt=None):
     """十九章：解析进度查询的时间范围。返回 (start_dt, label)。
 
-    今天下午=13:30 / 今天=9:00 / 上午=9:00 / 本周=周一9:00 / 无=今天9:00。
-    匹配顺序防误配（"今天下午"先于"今天"）。纯函数可测。
+    今天下午=13:30 / 今天=9:00 / 上午=9:00 / 本周=周一9:00 /
+    上周X / 上上周X = 对应自然周的该日 00:00（三十七章）/ 无=今天9:00。
+    匹配顺序防误配（"今天下午"先于"今天"；"上上周"先于"上周"）。纯函数可测。
     """
     from datetime import datetime, timedelta
     now_dt = now_dt or datetime.now()
     t = text or ""
+    # 三十七章：「上上周X」「上周X」（自然周口径：本周周一回退 2/1 周 + 星期偏移）
+    _m = re.search(r"上上周([一二三四五六日天])", t)
+    if not _m:
+        _m = re.search(r"上周([一二三四五六日天])", t)
+        _weeks_back = 1
+    else:
+        _weeks_back = 2
+    if _m:
+        base = (now_dt - timedelta(days=now_dt.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+        start = base - timedelta(days=7 * _weeks_back) + timedelta(
+            days=_CN_WEEKDAY[_m.group(1)])
+        label = f"{start.strftime('%m-%d')}（{'上上周' if _weeks_back == 2 else '上周'}{_m.group(1)}）起"
+        return start, label
     if "下午" in t:
         return (now_dt.replace(hour=13, minute=30, second=0, microsecond=0),
                 "今天下午（13:30起）")
@@ -214,7 +233,8 @@ PROGRESS_INTENT_RE = re.compile(
     re.MULTILINE,
 )
 _PROGRESS_TIME_RE = re.compile(
-    r"^\s*TIME:(TODAY_AM|TODAY_PM|TODAY|THIS_WEEK|UNKNOWN)\s*$", re.MULTILINE)
+    r"^\s*TIME:(TODAY_AM|TODAY_PM|TODAY|THIS_WEEK|UNKNOWN"
+    r"|SINCE:\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 _PROGRESS_SECTIONS_RE = re.compile(r"^\s*SECTIONS:(.*?)\s*$", re.MULTILINE)
 _PROGRESS_LIST_RE = re.compile(r"^\s*LIST:(YES|NO)\s*$", re.MULTILINE)
 _PROGRESS_EVIDENCE_RE = re.compile(r"^\s*EVIDENCE:(.*?)\s*$", re.MULTILINE)
@@ -269,10 +289,22 @@ def progress_intent_prefilter(text: str) -> bool:
 
 
 def progress_time_from_token(token: str, now_dt=None):
-    """二十九章：LLM 时间 token → (start_dt, label)。未知回退今天 9:00。"""
+    """二十九/三十七章：LLM 时间 token → (start_dt, label)。未知回退今天 9:00。
+
+    三十七章新增 SINCE:YYYY-MM-DD（具体日期起，00:00），用于「上周五到现在」
+    这类 LLM 可推算具体日期的表达。
+    """
     from datetime import datetime, timedelta
     now_dt = now_dt or datetime.now()
-    t = (token or "UNKNOWN").strip().upper()
+    raw = (token or "UNKNOWN").strip()
+    t = raw.upper()
+    _m = re.match(r"^SINCE:(\d{4}-\d{2}-\d{2})$", raw, re.IGNORECASE)
+    if _m:
+        try:
+            start = datetime.strptime(_m.group(1), "%Y-%m-%d")
+            return start, f"{start.strftime('%m-%d')} 起（截至现在）"
+        except ValueError:
+            pass
     if t == "TODAY_PM":
         return (now_dt.replace(hour=13, minute=30, second=0, microsecond=0),
                 "今天下午（13:30起）")

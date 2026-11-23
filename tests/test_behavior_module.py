@@ -1373,5 +1373,60 @@ class TestCh35ResumeScan(unittest.TestCase):
         self.assertIn("mr_resume_scan_history", body)
 
 
+class TestCh37ProgressSinceDate(unittest.TestCase):
+    """三十七章：进度查询支持「上周五到现在」等具体日期表达。"""
+
+    def test_parse_progress_time_range_last_weekday(self):
+        from datetime import datetime
+        now = datetime(2026, 11, 23, 9, 17)  # 周一
+        start, label = B.parse_progress_time_range(
+            "列出上周五到现在所有待合入的MR清单", now_dt=now)
+        self.assertEqual(start, datetime(2026, 11, 20, 0, 0))
+        self.assertIn("11-20", label)
+        self.assertIn("上周五", label)
+
+    def test_parse_progress_time_range_two_weeks_ago(self):
+        from datetime import datetime
+        now = datetime(2026, 11, 23, 9, 17)
+        start, label = B.parse_progress_time_range(
+            "上上周三的检视情况", now_dt=now)
+        self.assertEqual(start, datetime(2026, 11, 11, 0, 0))
+        self.assertIn("上上周三", label)
+
+    def test_parse_progress_time_range_keeps_existing(self):
+        from datetime import datetime
+        now = datetime(2026, 11, 23, 15, 0)
+        s1, _ = B.parse_progress_time_range("今天下午的情况", now_dt=now)
+        self.assertEqual(s1.hour, 13)
+        s2, _ = B.parse_progress_time_range("本周的进展", now_dt=now)
+        self.assertEqual(s2, datetime(2026, 11, 23, 9, 0))
+        s3, _ = B.parse_progress_time_range("随便问问", now_dt=now)
+        self.assertEqual(s3, datetime(2026, 11, 23, 9, 0))
+
+    def test_progress_time_from_token_since(self):
+        from datetime import datetime
+        start, label = B.progress_time_from_token(
+            "SINCE:2026-11-20", now_dt=datetime(2026, 11, 23, 9, 0))
+        self.assertEqual(start, datetime(2026, 11, 20, 0, 0))
+        self.assertIn("11-20", label)
+        # 非法日期回落今天
+        s2, _ = B.progress_time_from_token(
+            "SINCE:bad", now_dt=datetime(2026, 11, 23, 9, 0))
+        self.assertEqual(s2, datetime(2026, 11, 23, 9, 0))
+
+    def test_parse_progress_intent_accepts_since(self):
+        text = ("INTENT:PROGRESS_LIST\nTIME:SINCE:2026-11-20\n"
+                "SECTIONS:已闭环\nLIST:YES\nEVIDENCE:上周五到现在")
+        decision = B.parse_progress_intent(text)
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.get("time"), "SINCE:2026-11-20")
+
+    def test_intent_prompt_has_today_var(self):
+        src = ROOT.joinpath("prompts", "mr-progress-intent.md").read_text(
+            encoding="utf-8")
+        self.assertIn("{{today}}", src)
+        self.assertIn("SINCE:YYYY-MM-DD", src)
+
+
 if __name__ == "__main__":
     unittest.main()

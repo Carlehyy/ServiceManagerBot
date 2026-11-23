@@ -4382,10 +4382,14 @@ class WSBot:
             if ctx:
                 last = (f"时间范围：{ctx.get('label') or ''}；"
                         f"回答摘要：{str(ctx.get('summary') or '')[:300]}")
+            _now_dt = datetime.now()
+            _today = (f"{_now_dt.strftime('%Y-%m-%d')} "
+                      f"周{'一二三四五六日'[_now_dt.weekday()]}")
             prompt = PROMPTS.get("mr-progress-intent", {
                 "user_msg": str(text or "")[
                     :int(_live("mr_progress_intent_max_chars", 500))],
                 "last_progress": last,
+                "today": _today,
             })
             res = AGENT.ask_once(
                 prompt, timeout=int(_live("mr_progress_intent_timeout_sec", 60)))
