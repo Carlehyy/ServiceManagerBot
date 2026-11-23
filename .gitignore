@@ -53,3 +53,4 @@ EA_bot技术拆解.md
 
 # 后台无窗口浏览器的持久化 profile（含 OneBox 登录态，切勿入库）
 .chrome-cdp/
+.codecheckcli
