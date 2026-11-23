@@ -8,6 +8,10 @@ T20，不在本步混入）：
 - answer_question：codeagent 答疑（FAQ 优先 → 源码分析，prompt 外置）；
 - _mr_faq_path_for：MR 检视群专属 FAQ 路径。
 
+T20（DD-004 性能治理）：load_all_kb 治理为 mtime 缓存——文件未变直接
+复用上次内容，消除每消息全量磁盘读；读语义不变（首载/失效/缺失行为等价），
+缓存仅内存级（进程生命周期内有界，键 = FAQ 路径 + mtime）。
+
 依赖方向：仅支撑域（eabot.session 的 Scene）；禁止 import
 earobot（DTC-701/702）。earobot 侧经 init() 注入路径/prompt/agent 调用层/
 审核队列等装配期依赖。
@@ -37,6 +41,10 @@ _MODULES_DESC = ""           # earobot.WEITSM_MODULES_DESC
 _INFO_REDLINE = None         # earobot.info_redline
 _MAX_REPLY_LEN = None        # earobot._max_reply_len
 _GROUP_BEHAVIOR = None      # earobot._group_behavior
+
+# T20 mtime 缓存：{path, mtime, text}——文件未变直接复用上次内容；
+# init() 重新装配 / 路径或 mtime 变化时失效（读语义不变）。
+_KB_CACHE: dict = {"path": None, "mtime": None, "text": None}
 
 
 def init(*, faq_path, faq_pending_path, prompts, ask_agent, answer_timeout,
@@ -69,6 +77,8 @@ def init(*, faq_path, faq_pending_path, prompts, ask_agent, answer_timeout,
     _INFO_REDLINE = info_redline
     _MAX_REPLY_LEN = max_reply_len
     _GROUP_BEHAVIOR = group_behavior
+    # T20：重新装配即失效缓存（新路径首载必须真实读盘）
+    _KB_CACHE.update(path=None, mtime=None, text=None)
 
 
 def now() -> str:
@@ -76,9 +86,21 @@ def now() -> str:
 
 
 def load_all_kb() -> str:
-    if not _FAQ_PATH.exists():
+    """读 FAQ.md 全文（T20：mtime 缓存，文件未变直接复用上次内容）。
+
+    读语义不变：文件缺失返回空串；首载/失效后逐字返回文件内容。
+    """
+    try:
+        mtime = _FAQ_PATH.stat().st_mtime
+    except OSError:
+        # 文件不存在（stat 失败）→ 与旧实现 not exists() 分支等价
         return ""
-    return _FAQ_PATH.read_text(encoding="utf-8", errors="ignore")
+    if (_KB_CACHE["path"] == _FAQ_PATH and _KB_CACHE["mtime"] == mtime
+            and _KB_CACHE["text"] is not None):
+        return _KB_CACHE["text"]
+    text = _FAQ_PATH.read_text(encoding="utf-8", errors="ignore")
+    _KB_CACHE.update(path=_FAQ_PATH, mtime=mtime, text=text)
+    return text
 
 
 def write_kb(question: str, answer: str, sender: str = "") -> None:
