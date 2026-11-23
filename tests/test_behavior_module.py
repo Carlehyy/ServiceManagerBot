@@ -513,9 +513,11 @@ class TestRecheckQuoteMultiLinks(unittest.TestCase):
     """回归（2026-11-19）：引用消息含多个 MR 时，重检必须处理全部。"""
 
     def test_quote_branch_uses_multi_extract(self):
-        src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
+        # T08 迁移：无链接重检动线的引用分支在 eabot/mr_review/service.py
+        ssrc = (ROOT / "eabot" / "mr_review" / "service.py"
+                ).read_text(encoding="utf-8")
         # 无链接重检动线的引用分支必须用 extract_mr_links（复数）
-        self.assertIn("extract_mr_links(quoted", src)
+        self.assertIn("extract_mr_links(quoted", ssrc)
         # 补检命令的引用/msgId 分支同样支持多链接（T07 迁移至 resume.py）
         rsrc = (ROOT / "eabot" / "mr_review" / "resume.py"
                 ).read_text(encoding="utf-8")
@@ -1318,9 +1320,12 @@ class TestCh34ResumeAndInject(unittest.TestCase):
     def test_running_status_persisted_on_start(self):
         """running 落盘：_run_mr_review 开跑后 STATE 有 running 条目（带 pid）。"""
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
-        self.assertIn('"status": "running", "started_at": now()', src)
-        self.assertIn('"pid": os.getpid()', src)
         self.assertIn("STATE_LOCK", src)
+        # T08 迁移：_run_mr_review 实现在 eabot/mr_review/service.py
+        ssrc = (ROOT / "eabot" / "mr_review" / "service.py"
+                ).read_text(encoding="utf-8")
+        self.assertIn('"status": "running", "started_at": now()', ssrc)
+        self.assertIn('"pid": os.getpid()', ssrc)
 
     def test_resume_pending_wired_on_auth(self):
         """认证成功后挂 _resume_interrupted；/review 路由已注册。"""
