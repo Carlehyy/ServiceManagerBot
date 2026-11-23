@@ -57,10 +57,9 @@ class _Env:
     def init_faq(self):
         faq_mod.init(
             faq_path=self.path, faq_pending_path=self.pending,
+            faq_review_path=self.tmp / "FAQ_review.json",
             prompts=None, ask_agent=None, answer_timeout=1,
             codeagent="codeagent", run_cmd=None, extract_final_reply=None,
-            parse_pending_entries=None, load_review_queue=None,
-            save_review_queue=None, format_review_request=None,
             admin_acct="admin", base_dir=self.tmp,
             source_repo="repo", modules_desc="",
             info_redline=lambda chat_key: "", max_reply_len=lambda: 100,
@@ -73,10 +72,9 @@ class TestLoadAllKbCache(unittest.TestCase):
         # faq 模块为进程级单例装配：earobot import 时已注入真实依赖，
         # 本用例重新 init 会污染全局 → 快照/恢复，保证不破坏其他用例。
         self._saved = {name: getattr(faq_mod, name) for name in (
-            "_FAQ_PATH", "_FAQ_PENDING_PATH", "_PROMPTS", "_ASK_AGENT",
-            "_ANSWER_TIMEOUT", "_CODEAGENT", "_RUN_CMD", "_EXTRACT_FINAL_REPLY",
-            "_PARSE_PENDING_ENTRIES", "_LOAD_REVIEW_QUEUE", "_SAVE_REVIEW_QUEUE",
-            "_FORMAT_REVIEW_REQUEST", "_ADMIN_ACCT", "_BASE_DIR", "_SOURCE_REPO",
+            "_FAQ_PATH", "_FAQ_PENDING_PATH", "_FAQ_REVIEW_PATH", "_PROMPTS",
+            "_ASK_AGENT", "_ANSWER_TIMEOUT", "_CODEAGENT", "_RUN_CMD",
+            "_EXTRACT_FINAL_REPLY", "_ADMIN_ACCT", "_BASE_DIR", "_SOURCE_REPO",
             "_MODULES_DESC", "_INFO_REDLINE", "_MAX_REPLY_LEN", "_GROUP_BEHAVIOR")}
 
     def tearDown(self):

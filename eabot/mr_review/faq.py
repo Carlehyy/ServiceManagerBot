@@ -6,7 +6,11 @@ T20，不在本步混入）：
 - load_all_kb / write_kb：FAQ.md 与 FAQ_pending.md 读写；
 - merge_pending_to_faq：午夜合并（pending → codeagent 审核队列 → 管理员批复）；
 - answer_question：codeagent 答疑（FAQ 优先 → 源码分析，prompt 外置）；
-- _mr_faq_path_for：MR 检视群专属 FAQ 路径。
+- _mr_faq_path_for：MR 检视群专属 FAQ 路径；
+- 审核队列族（T16 步序⑦b 迁移，原 earobot 注入改为域内直连）：
+  parse_pending_entries / FAQ_SECTION_TITLES / _next_faq_qnum / _insert_faq_entry /
+  _load_review_queue / _save_review_queue / _format_review_request /
+  _parse_review_reply / apply_review_reply（FAQ_review.json 读写 + 管理员批复解析）。
 
 T20（DD-004 性能治理）：load_all_kb 治理为 mtime 缓存——文件未变直接
 复用上次内容，消除每消息全量磁盘读；读语义不变（首载/失效/缺失行为等价），
@@ -30,10 +34,7 @@ _ANSWER_TIMEOUT = 0          # earobot.ANSWER_TIMEOUT
 _CODEAGENT = ""              # earobot.CODEAGENT
 _RUN_CMD = None              # earobot.run_cmd
 _EXTRACT_FINAL_REPLY = None  # earobot.extract_final_reply
-_PARSE_PENDING_ENTRIES = None  # earobot.parse_pending_entries
-_LOAD_REVIEW_QUEUE = None    # earobot._load_review_queue
-_SAVE_REVIEW_QUEUE = None    # earobot._save_review_queue
-_FORMAT_REVIEW_REQUEST = None  # earobot._format_review_request
+_FAQ_REVIEW_PATH = None      # earobot.FAQ_REVIEW_PATH（T16 审核队列族迁移新增）
 _ADMIN_ACCT = ""             # earobot.ADMIN_ACCT
 _BASE_DIR = None             # earobot.BASE_DIR
 _SOURCE_REPO = ""            # earobot.SOURCE_REPO
@@ -47,29 +48,28 @@ _GROUP_BEHAVIOR = None      # earobot._group_behavior
 _KB_CACHE: dict = {"path": None, "mtime": None, "text": None}
 
 
-def init(*, faq_path, faq_pending_path, prompts, ask_agent, answer_timeout,
-         codeagent, run_cmd, extract_final_reply, parse_pending_entries,
-         load_review_queue, save_review_queue, format_review_request,
+def init(*, faq_path, faq_pending_path, faq_review_path, prompts, ask_agent,
+         answer_timeout, codeagent, run_cmd, extract_final_reply,
          admin_acct, base_dir, source_repo, modules_desc,
          info_redline, max_reply_len, group_behavior) -> None:
-    """入口装配点：注入 FAQ 路径/prompt/agent 调用层/审核队列等 earobot 侧依赖。"""
-    global _FAQ_PATH, _FAQ_PENDING_PATH, _PROMPTS, _ASK_AGENT
+    """入口装配点：注入 FAQ 路径/prompt/agent 调用层等 earobot 侧依赖。
+
+    T16 审核队列族迁入后不再注入 parse_pending_entries / load_review_queue /
+    save_review_queue / format_review_request（域内直连实现）。
+    """
+    global _FAQ_PATH, _FAQ_PENDING_PATH, _FAQ_REVIEW_PATH, _PROMPTS, _ASK_AGENT
     global _ANSWER_TIMEOUT, _CODEAGENT, _RUN_CMD, _EXTRACT_FINAL_REPLY
-    global _PARSE_PENDING_ENTRIES, _LOAD_REVIEW_QUEUE, _SAVE_REVIEW_QUEUE
-    global _FORMAT_REVIEW_REQUEST, _ADMIN_ACCT, _BASE_DIR, _SOURCE_REPO
+    global _ADMIN_ACCT, _BASE_DIR, _SOURCE_REPO
     global _MODULES_DESC, _INFO_REDLINE, _MAX_REPLY_LEN, _GROUP_BEHAVIOR
     _FAQ_PATH = faq_path
     _FAQ_PENDING_PATH = faq_pending_path
+    _FAQ_REVIEW_PATH = faq_review_path
     _PROMPTS = prompts
     _ASK_AGENT = ask_agent
     _ANSWER_TIMEOUT = answer_timeout
     _CODEAGENT = codeagent
     _RUN_CMD = run_cmd
     _EXTRACT_FINAL_REPLY = extract_final_reply
-    _PARSE_PENDING_ENTRIES = parse_pending_entries
-    _LOAD_REVIEW_QUEUE = load_review_queue
-    _SAVE_REVIEW_QUEUE = save_review_queue
-    _FORMAT_REVIEW_REQUEST = format_review_request
     _ADMIN_ACCT = admin_acct
     _BASE_DIR = base_dir
     _SOURCE_REPO = source_repo
@@ -120,6 +120,182 @@ def write_kb(question: str, answer: str, sender: str = "") -> None:
         f.write(f"- **待确认**：由 {sender or '未知'} 于 {now()} 提出，等待午夜合并审核。\n")
 
 
+# ── 审核队列族（T16 步序⑦b 迁移：原 earobot 注入改为域内直连，行为不变） ──
+
+def parse_pending_entries(text: str) -> list[dict]:
+    """解析 FAQ_pending.md，返回 [{question, answer, meta}] 列表。"""
+    entries = []
+    cur = None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("### 自动问答: "):
+            cur = {"question": line[len("### 自动问答: "):].strip(), "answer": "", "meta": ""}
+            entries.append(cur)
+        elif cur is not None:
+            if line.startswith("- **解答**："):
+                cur["answer"] = line[len("- **解答**："):].strip()
+            elif line.startswith("- **待确认**："):
+                cur["meta"] = line.strip()
+            else:
+                cur["answer"] = (cur["answer"] + "\n" + line).strip() if line else cur["answer"]
+    return entries
+
+
+FAQ_SECTION_TITLES = {
+    1: "一、安装与版本升级",
+    2: "二、会话管理",
+    3: "三、模型与限流",
+    4: "四、功能使用",
+    5: "五、UI / 渲染 / 性能",
+    6: "六、MCP / Skill / 插件",
+    7: "七、其他",
+}
+
+
+def _next_faq_qnum(text: str) -> int:
+    """取当前 FAQ 中最大的 Q 编号 + 1。"""
+    nums = [int(n) for n in re.findall(r"^### Q(\d+):", text, re.M)]
+    return (max(nums) + 1) if nums else 1
+
+
+def _insert_faq_entry(section: int, question: str, answer: str) -> int:
+    """把一条问答按 `### Q<n>:` 插入指定章节末尾，返回使用的编号。
+
+    章节内容以「下一个 ## 标题」或文末为边界，插入点取该章节最后一个条目之后。
+    章节号非法时回落到第七章。
+    """
+    text = _FAQ_PATH.read_text(encoding="utf-8", errors="ignore")
+    title = FAQ_SECTION_TITLES.get(section) or FAQ_SECTION_TITLES[7]
+    heading = f"## {title}"
+    start = text.find(heading)
+    if start < 0:
+        start = text.find(f"## {FAQ_SECTION_TITLES[7]}")
+        if start < 0:
+            return 0
+    # 章节结束位置：下一个 "## " 标题或文末
+    nxt = text.find("\n## ", start + len(heading))
+    end = nxt if nxt > 0 else len(text)
+    body = text[start:end]
+    # 章节内的分隔线 --- 属于章节收尾，插入点放在它前面
+    sep = body.rfind("\n---")
+    insert_at = start + (sep if sep > 0 else len(body))
+
+    qnum = _next_faq_qnum(text)
+    block = f"\n### Q{qnum}: {question}\n\n- **解答**：{answer}\n"
+    new_text = text[:insert_at].rstrip("\n") + "\n" + block + "\n" + text[insert_at:].lstrip("\n")
+    _FAQ_PATH.write_text(new_text, encoding="utf-8")
+    return qnum
+
+
+def _load_review_queue() -> list[dict]:
+    """读取待审核队列。文件不存在或损坏时返回空列表。"""
+    if not _FAQ_REVIEW_PATH.exists():
+        return []
+    try:
+        data = json.loads(_FAQ_REVIEW_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"[{now()}] [审核] 队列读取失败: {e}")
+        return []
+
+
+def _save_review_queue(queue: list[dict]) -> None:
+    _FAQ_REVIEW_PATH.write_text(
+        json.dumps(queue, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _format_review_request(new_items: list[dict], total: int) -> str:
+    """生成发给管理员的审核请求，完整条目内容一并附上。"""
+    lines = [f"【FAQ 待审核】本次新增 {len(new_items)} 条，队列累计 {total} 条。",
+             "",
+             "回复方式（任选其一）：",
+             "  • 序号：3,5,7        → 只保留这些编号",
+             "  • 序号取反：drop 3,5  → 丢弃这些编号，其余保留",
+             "  • all / 全部保留      → 全部按建议执行",
+             "  • none / 全部丢弃     → 全部不要",
+             "不回复则一直挂起，FAQ 不会变动。",
+             ""]
+    for it in new_items:
+        mark = "建议保留" if it["suggest"] == "keep" else "建议丢弃"
+        sec = FAQ_SECTION_TITLES.get(it["section"], FAQ_SECTION_TITLES[7])
+        lines.append(f"[{it['no']}] {mark} | 归入「{sec}」")
+        lines.append(f"  问：{it['question']}")
+        lines.append(f"  答：{it['answer']}")
+        if it["suggest"] == "drop" and it["origin"] != it["question"]:
+            lines.append(f"  原问：{it['origin']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _parse_review_reply(text: str, queue: list[dict]) -> tuple[list[int] | None, str]:
+    """解析管理员的批复，返回 (要保留的编号列表 | None 表示全部, 错误说明)。
+
+    支持：序号列表 "3,5,7"、取反 "drop 3,5"、all/全部、none/全部丢弃。
+    """
+    t = text.strip()
+    if not t:
+        return None, "空回复"
+    low = t.lower().strip()
+
+    # 严格匹配整句，避免把普通技术问题（如"EA.29 有什么变化"里的 29）
+    # 误当成批复编号，导致消息被吞掉不答疑。
+    NUM_LIST = r"[\d\s,，、;；]+"
+
+    # 全部保留（含拼写容错）
+    if re.fullmatch(r"(all|all\s*keep|keep\s*all|全部保留|都留|全留|保留全部|全部都留|全部|都要)", low):
+        return [it["no"] for it in queue if it["suggest"] == "keep"], ""
+    # 全部丢弃（none / nonw / n0ne / no 等拼写容错）
+    # n[o0]+\w{0,2}：容忍 no→nono、none→nonw 这类手误；整句匹配，"node.js" 类长词不会命中
+    if re.fullmatch(r"(n[o0]+\w{0,2}|drop\s*all|全部丢弃|全丢|都不要|全部不要|都丢掉)", low):
+        return [], ""
+    # 取反：drop 3,5
+    m = re.fullmatch(r"(?:drop|丢弃|去掉|删除|不要|排除)\s*[:：]?\s*(" + NUM_LIST + r")", low)
+    if m:
+        drop = {int(n) for n in re.findall(r"\d+", m.group(1))}
+        return [it["no"] for it in queue if it["no"] not in drop], ""
+    # 纯编号：3,5,7
+    if re.fullmatch(NUM_LIST, low):
+        wanted = {int(n) for n in re.findall(r"\d+", low)}
+        return [it["no"] for it in queue if it["no"] in wanted], ""
+    return None, "未能识别批复格式"
+
+
+def apply_review_reply(text: str) -> str:
+    """按管理员批复把队列条目写入 FAQ.md，并清空已处理条目。
+
+    返回处理结果说明。由 handle_message 在 ADMIN_ACCT 私聊里调用。
+    """
+    queue = _load_review_queue()
+    if not queue:
+        return "当前没有待审核的 FAQ 条目。"
+    keep_nos, err = _parse_review_reply(text, queue)
+    if keep_nos is None:
+        return f"审核批复解析失败（{err}）。可用格式：编号 3,5,7 / drop 3,5 / all / none。"
+
+    keep_set = set(keep_nos)
+    applied, dropped = [], []
+    for it in queue:
+        if it["no"] in keep_set:
+            qnum = _insert_faq_entry(it["section"], it["question"], it["answer"])
+            if qnum:
+                sec = FAQ_SECTION_TITLES.get(it["section"], FAQ_SECTION_TITLES[7])
+                applied.append(f"Q{qnum} [{sec}] {it['question']}")
+            else:
+                applied.append(f"（未写入）{it['question']}")
+        else:
+            dropped.append(it["question"])
+
+    _save_review_queue([])
+    lines = [f"【FAQ 审核完成】写入 {len(applied)} 条，丢弃 {len(dropped)} 条。"]
+    if applied:
+        lines.append("\n【已写入】")
+        lines.extend(applied)
+    if dropped:
+        lines.append("\n【已丢弃】")
+        lines.extend(f"- {d}" for d in dropped)
+    return "\n".join(lines)
+
+
 def _mr_faq_path_for(chat_key: str) -> str:
     """三十一章：MR 检视群专属 FAQ 路径；非 MR 群/私聊返回空串。"""
     try:
@@ -146,7 +322,7 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
     if not _FAQ_PENDING_PATH.exists():
         return "pending 为空，无需合并"
     pending_text = _FAQ_PENDING_PATH.read_text(encoding="utf-8", errors="ignore")
-    entries = [e for e in _PARSE_PENDING_ENTRIES(pending_text) if e["answer"]]
+    entries = [e for e in parse_pending_entries(pending_text) if e["answer"]]
     if not entries:
         return "pending 无可合并条目"
     # 序列化条目给 codeagent 判定（FAQ 全文交给它自己 Read，不做截断）
@@ -180,7 +356,7 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
     drop_idx = set(verdict.get("drop", []) if isinstance(verdict, dict) else [])
 
     # 写入审核队列（不直接改 FAQ.md，等管理员批复）
-    queue = _LOAD_REVIEW_QUEUE()
+    queue = _load_review_queue()
     start_no = max([it["no"] for it in queue], default=0) + 1
     new_items = []
     for row in keep:
@@ -210,12 +386,12 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
                 "origin": entries[i]["question"].replace("\n", " "),
             })
     queue.extend(new_items)
-    _SAVE_REVIEW_QUEUE(queue)
+    _save_review_queue(queue)
     # 清空 pending（已转入审核队列）
     _FAQ_PENDING_PATH.write_text(
         "# 待确认 FAQ 条目（每日午夜自动合并到 FAQ.md）\n\n", encoding="utf-8")
 
-    report = _FORMAT_REVIEW_REQUEST(new_items, len(queue))
+    report = _format_review_request(new_items, len(queue))
     print(f"[{now()}] [合并] 待审核 {len(new_items)} 条，队列总计 {len(queue)} 条")
     if bot:
         # 本函数经 asyncio.to_thread 跑在线程池里，那里没有事件循环，
