@@ -199,15 +199,19 @@ class TestHandlerKeyCallSites(unittest.TestCase):
         # T12：handler 族已迁 eabot/intent/handlers.py
         handlers_src = (ROOT / "eabot" / "intent" / "handlers.py").read_text(
             encoding="utf-8")
+        # T16-E2：调度/监听动作族已迁 eabot/scheduler_tasks.py
+        sched_src = (ROOT / "eabot" / "scheduler_tasks.py").read_text(
+            encoding="utf-8")
         self.assertIn("scene=Scene.CHAT", handlers_src)   # answer_question/skill
         self.assertIn("scene=chitchat_scene()", handlers_src)  # handle_chitchat
         self.assertIn("skey(ck, Scene.LOG)", handlers_src)      # handle_log_analysis
         self.assertIn("skey(ck, Scene.TEAMWORK)", handlers_src)  # handle_teamwork
-        self.assertIn("_watch_key(w, wid)", src)          # run_watcher_action
-        self.assertIn("Scene.SCHED.value", src)           # action_agent
+        self.assertIn("_watch_key(w, wid)", sched_src)     # run_watcher_action
+        self.assertIn("Scene.SCHED.value", sched_src)      # action_agent
 
     def test_no_raw_fstring_keys_left(self):
-        for rel in ("earobot.py", "eabot/intent/handlers.py"):
+        for rel in ("earobot.py", "eabot/intent/handlers.py",
+                    "eabot/scheduler_tasks.py"):
             src = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn('chat_key or f"g:{GROUP_ID}",', src)
             self.assertNotIn('f"log:{ck}"', src)
