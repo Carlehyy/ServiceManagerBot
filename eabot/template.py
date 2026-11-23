@@ -14,8 +14,10 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 __all__ = [
@@ -225,3 +227,13 @@ def render(template: str, ctx: dict, *,
     out: list[str] = []
     _render_nodes(nodes, [dict(ctx)], partials, name, 0, out)
     return "".join(out)
+
+
+def load_json_tpl(templates_dir, name: str):
+    """模板 JSON 加载（T16-E6b 自 earobot.py 原位搬迁）：损坏时打印并返回空 dict。"""
+    p = Path(templates_dir) / name
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        print(f"[模板] ⚠️ {p} 加载失败: {e}")
+        return {}

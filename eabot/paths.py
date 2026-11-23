@@ -99,3 +99,21 @@ def data_file_path(base_dir: Path, configured: str) -> Path:
     if p.is_absolute():
         return p
     return base_dir / p
+
+
+def resolve_local_path(configured: str, candidates: list[str], what: str) -> str:
+    """路径兼容层（T16-E6b：自 earobot.py 原位搬迁）：config 里写死的路径
+    不存在时，按候选顺序探测本机实际位置。
+
+    不改 config.json（那是各部署机的本地文件），代码里兜底，
+    这样每台机器无需改 config 也能跑起来。全部找不到时返回原值（行为同旧版）。
+    """
+    if configured and Path(configured).exists():
+        return configured
+    for c in candidates:
+        if c and Path(c).exists():
+            print(f"[路径兼容] {what}: 配置路径不存在，改用本机路径 {c}")
+            return c
+    if configured:
+        print(f"[路径兼容] {what}: 配置路径 {configured} 与候选均不存在")
+    return configured

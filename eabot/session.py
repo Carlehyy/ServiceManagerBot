@@ -21,6 +21,7 @@ Key 格式：{scene}|{scope}|{tier}|{topic}
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -261,3 +262,39 @@ def _audit(audit_path: Path | None, event: str, changes: dict) -> None:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         print(f"[会话] 审计写入失败（不阻断）: {e}")
+
+
+def bootstrap_sessions(*, state, state_module, cfg, group_id, live,
+                       internal_group_ids, base_dir, session_store):
+    """启动装配（T16-E6b 自 earobot.py 原位搬迁，行为/日志文案不变）：
+    旧 session_id → sessions 迁移 + teamwork/session_meta 兜底 +
+    SessionRouter 构建 + 旧 key 一次性迁移（幂等）。
+    live/internal_group_ids 为闭包——调用时读 earobot 当前值。返回 ROUTER。"""
+    if not state.get("sessions"):  # 幂等；legacy_sid 保 uuid 无损续用
+        legacy_sid = state.pop("session_id", None) or cfg.get("session_id")
+
+        def _init_sessions(cur):
+            cur = cur if isinstance(cur, dict) else {}
+            if legacy_sid and group_id:
+                cur[f"g:{group_id}"] = legacy_sid
+            return cur
+
+        state_module.update("sessions", _init_sessions)
+    if "teamwork" not in state:
+        state_module.update("teamwork",
+                            lambda cur: cur if isinstance(cur, dict) else {})
+    if "session_meta" not in state:
+        state_module.update("session_meta",
+                            lambda cur: cur if isinstance(cur, dict) else {})
+    router = SessionRouter(session_store,
+                           topic_max=int(live("session_topic_max", 5) or 5))
+    # 旧 key 一次性迁移（幂等；session_migration_enabled 可关）：改键名保 uuid
+    migrated = migrate_legacy_sessions(
+        state, internal_group_ids=internal_group_ids(),
+        audit_path=base_dir / "logs" / "session-audit.jsonl",
+        enabled=bool(live("session_migration_enabled", True)))
+    if migrated:
+        state_module.persist()
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] [会话] "
+              f"旧 key 迁移完成：{migrated} 条（uuid 无损续用）")
+    return router
