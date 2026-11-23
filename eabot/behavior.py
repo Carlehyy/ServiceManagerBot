@@ -13,6 +13,11 @@
 
 表情名实测（2026-11-18）：勾/叉有效；符号本体 [√] 渲染异常已废弃；
 WeLinkBot 对无效表情名同样返回 IM.0000——errorCode 不可作有效性判据。
+
+T13 编排收敛（步序⑥，DD-002/DD-101）核验结论：本模块仅依赖标准库
+（36 个纯函数与 MRReviewTask 数据类零改动），无 entry/runtime 反向依赖；
+调用方（entry/mr_review/intent）一律经参数显式传入 live/模板/上下文
+（如 _apply_reply_verdicts(live=_live)），编排接线不变、业务规则不变。
 """
 from __future__ import annotations
 

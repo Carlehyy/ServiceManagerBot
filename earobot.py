@@ -63,7 +63,7 @@ BASE_DIR = Path(__file__).parent
 
 from eabot.config import ConfigLoader, ConfigError
 from eabot.validators import valid_account
-from eabot import behavior as _behavior
+from eabot import behavior as _behavior  # T13：编排收敛（步序⑥）——纯函数/数据类，调用点经参数显式传依赖
 from eabot import state as _state  # T17：STATE 受控访问（DD-003/DD-101）
 from eabot.runtime import RuntimeContext  # T14：依赖注入容器（DD-002）
 
