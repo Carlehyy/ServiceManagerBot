@@ -516,8 +516,10 @@ class TestRecheckQuoteMultiLinks(unittest.TestCase):
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
         # 无链接重检动线的引用分支必须用 extract_mr_links（复数）
         self.assertIn("extract_mr_links(quoted", src)
-        # 补检命令的引用/msgId 分支同样支持多链接
-        self.assertIn("extract_mr_links(rec[", src)
+        # 补检命令的引用/msgId 分支同样支持多链接（T07 迁移至 resume.py）
+        rsrc = (ROOT / "eabot" / "mr_review" / "resume.py"
+                ).read_text(encoding="utf-8")
+        self.assertIn("extract_mr_links(rec[", rsrc)
 
 
 class TestFilterClosedRisks(unittest.TestCase):
@@ -1366,14 +1368,18 @@ class TestCh35ResumeScan(unittest.TestCase):
     def test_replay_scan_defaults_wired(self):
         """源码级：补检分流函数、群历史回查、陈旧网关清理、补检记录键已接线。"""
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
-        self.assertIn("def _classify_resume_scan(", src)
         self.assertIn("_query_group_history", src)
         self.assertIn("_cleanup_stale_gateways", src)
+        # T07 迁移：补检分流函数与启动扫描实现在 eabot/mr_review/resume.py
+        rsrc = (ROOT / "eabot" / "mr_review" / "resume.py"
+                ).read_text(encoding="utf-8")
+        self.assertIn("def _classify_resume_scan(", rsrc)
+        self.assertIn("_query_group_history", rsrc)
         # _replay_scan_on_startup 内使用补检历史去重键
-        self.assertIn("mr_resume_scan_history", src)
-        start = src.index("async def _replay_scan_on_startup(")
-        end = src.find("\n    async def ", start + 1)
-        body = src[start:end if end != -1 else len(src)]
+        self.assertIn("mr_resume_scan_history", rsrc)
+        start = rsrc.index("async def _replay_scan_on_startup(")
+        end = rsrc.find("\n    async def ", start + 1)
+        body = rsrc[start:end if end != -1 else len(rsrc)]
         self.assertIn("mr_resume_scan_history", body)
 
 
