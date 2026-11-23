@@ -107,10 +107,8 @@ GROUP_ID = CFG["group_id"]  # 默认群（仅作 chat_key 兜底，不再限制�
 # 群白名单：非空时只响应列表内的群；为空则响应所有群
 GROUP_IDS = set(str(g) for g in CFG.get("group_ids", []) if str(g).strip())
 # WeITSM 内部白名单群：信息红线（MR/CR 等内部信息）在这些群豁免，可正常披露
-INTERNAL_GROUP_IDS = set(str(g) for g in CFG.get("internal_group_ids", []) if str(g).strip())
 # bot↔bot 防死循环：p_ 开头公共账号在同一会话连续触发回复的轮次上限，
 # 超过后停止应答该公共账号，直到有真人（非 p_ 账号）发言重置计数
-PUBLIC_SENDER_MAX_ROUNDS = int(CFG.get("public_sender_max_rounds", 5))
 # SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
 ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
@@ -213,11 +211,6 @@ LARGE_LOG_TIMEOUT = int(CFG.get("large_log_timeout_sec", 3600))  # 60 分钟
 SEND_CHUNK_CHARS = int(CFG.get("send_chunk_chars", 1200))
 
 
-def _split_message(text: str, limit: int | None = None) -> list[str]:
-    """按行切分超长消息（T16 迁移：实现在 eabot/messaging.py，行为不变；
-    limit=None 时用装配注入的 SEND_CHUNK_CHARS，与旧默认值等值）。"""
-    return _messaging.split_message(text, limit=limit)
-
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080")
 WS_SECRET = CFG.get("ws_secret", "")
 
@@ -277,13 +270,6 @@ def _sync_modules_desc() -> None:
     WEITSM_MODULES_DESC = _modules.WEITSM_MODULES_DESC
 
 
-def scan_weitsm_modules() -> bool:
-    """（T16 迁移：实现在 eabot/modules.py，行为不变。）"""
-    changed = _modules.scan_weitsm_modules()
-    _sync_modules_desc()
-    return changed
-
-
 def start_module_scanner():
     """（T16 迁移：实现在 eabot/modules.py，行为不变。）"""
     _modules.start_module_scanner()
@@ -322,15 +308,11 @@ ENABLE_ROUTER = CFG.get("enable_intent_router", True)
 _SKILL_NAMES_RAW = _load_json_tpl("skill-names.json")
 SKILL_NAMES = {k: v for k, v in _SKILL_NAMES_RAW.items() if not k.startswith("_")}
 
-VALID_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "help",
-                "log_analysis", "autofix", "teamwork", "schedule", "watch",
-                "config", "session"}
 CALLBACK_PORT = CFG.get("callback_port", 4081)
 # 命令正则 → 意图（阶段二外置：templates/command-rules.json）
 _COMMAND_RULES_RAW = _load_json_tpl("command-rules.json")
 COMMAND_RULES = [(r["pattern"], r["intent"]) for r in _COMMAND_RULES_RAW]
 
-HandlerResult = namedtuple("HandlerResult", ["answer", "from_kb", "write_kb"])
 
 # 信息红线（阶段二外置：prompts/_shared/info-redline.md）
 # 禁止在非 WeITSM 内部白名单群披露 WeITSM 各业务仓的内部信息（含 MR/CR 清单）。
@@ -344,8 +326,6 @@ info_redline = _logsink.info_redline
 # 业务文件完整性监控（只告警，不阻断）：bot 自己写文件前会刷新基线，
 # 若检测到 mtime 与基线不符说明有外部写入（多半是 AI 越权改的）。
 # （T16-E1 迁移：实现在 eabot/logsink.py，行为/日志文案不变。）
-biz_refresh_baseline = _logsink.biz_refresh_baseline
-biz_check_integrity = _logsink.biz_check_integrity
 
 
 # 回复格式模板（阶段二外置：templates/reply-formats.json，{{var}} 语法）
@@ -438,11 +418,6 @@ def skey(chat_key: str, scene: Scene) -> str:
                        sessions=STATE.get("sessions", {}))
 
 
-def _router_sessions_of(chat_key: str) -> list[str]:
-    """该 chat_key 下已存在的新格式会话 key（漂移检测用；薄委托 eabot/state.py）。"""
-    return _state.router_sessions_of(STATE.get("sessions", {}), chat_key)
-
-
 def chitchat_scene() -> Scene:
     """闲聊场景选择（评审定案：拆分默认开，session_chitchat_split 可热关）。"""
     return (Scene.CHITCHAT if _live("session_chitchat_split", True)
@@ -472,9 +447,6 @@ AGENT = None
 # ══════════════════════════════════════════════════════════
 
 now = _logsink.now
-log_msg = _logsink.log_msg
-log_qa = _logsink.log_qa
-_append_jsonl = _logsink._append_jsonl
 get_oncall_name = _logsink.get_oncall_name
 format_group_reply = _logsink.format_group_reply
 
@@ -484,83 +456,6 @@ format_group_reply = _logsink.format_group_reply
 # ══════════════════════════════════════════════════════════
 
 from eabot.mr_review import faq as _mr_faq  # noqa: E402  T11（DD-004）
-
-def load_all_kb() -> str:
-    """（T11 迁移：实现在 eabot/mr_review/faq.py，读语义不变。）"""
-    return _mr_faq.load_all_kb()
-
-def write_kb(question: str, answer: str, sender: str = "") -> None:
-    """自动问答入库：先写入 FAQ_pending.md（待确认队列），不直接改 FAQ.md。
-
-    每天午夜由定时任务把 pending 里的有效条目合并进 FAQ.md（见 merge_pending_to_faq）。
-    （T11 迁移：实现在 eabot/mr_review/faq.py，行为不变。）
-    """
-    _mr_faq.write_kb(question, answer, sender=sender)
-
-
-def parse_pending_entries(text: str) -> list[dict]:
-    """解析 FAQ_pending.md，返回 [{question, answer, meta}] 列表。
-
-    （T16 迁移：实现在 eabot/mr_review/faq.py，行为不变。）
-    """
-    return _mr_faq.parse_pending_entries(text)
-
-
-FAQ_SECTION_TITLES = _mr_faq.FAQ_SECTION_TITLES
-
-
-def _next_faq_qnum(text: str) -> int:
-    """（T16 迁移：实现在 eabot/mr_review/faq.py，行为不变。）"""
-    return _mr_faq._next_faq_qnum(text)
-
-
-def _insert_faq_entry(section: int, question: str, answer: str) -> int:
-    """（T16 迁移：实现在 eabot/mr_review/faq.py，行为不变。）"""
-    return _mr_faq._insert_faq_entry(section, question, answer)
-
-
-def merge_pending_to_faq(bot=None, main_loop=None) -> str:
-    """把 FAQ_pending.md 中值得保留的条目合并进 FAQ.md。
-
-    main_loop：主事件循环。本函数通常在线程池里跑（没有事件循环），
-    发报告必须用 run_coroutine_threadsafe 投递到该循环。
-
-    流程：读 pending + 现有 FAQ → 调 codeagent 判定每条（重复/噪声/有价值）→
-    codeagent 输出 JSON 建议清单 → bot 程序按清单写入 FAQ.md 并清空 pending。
-    文件写入始终由 bot 代码控制，避免 LLM 直接改知识库。
-    （T11 迁移：实现在 eabot/mr_review/faq.py，行为不变。）
-    """
-    return _mr_faq.merge_pending_to_faq(bot=bot, main_loop=main_loop)
-
-
-# ══════════════════════════════════════════════════════════
-# FAQ 审核队列（夜间合并 → 人工批复 → 写入 FAQ.md）
-# （T16 迁移：实现在 eabot/mr_review/faq.py，行为不变；此处为兼容委托）
-# ══════════════════════════════════════════════════════════
-
-def _load_review_queue() -> list[dict]:
-    """读取待审核队列。文件不存在或损坏时返回空列表。"""
-    return _mr_faq._load_review_queue()
-
-
-def _save_review_queue(queue: list[dict]) -> None:
-    _mr_faq._save_review_queue(queue)
-
-
-def _format_review_request(new_items: list[dict], total: int) -> str:
-    """生成发给管理员的审核请求，完整条目内容一并附上。"""
-    return _mr_faq._format_review_request(new_items, total)
-
-
-def _parse_review_reply(text: str, queue: list[dict]) -> tuple[list[int] | None, str]:
-    """解析管理员的批复，返回 (要保留的编号列表 | None 表示全部, 错误说明)。"""
-    return _mr_faq._parse_review_reply(text, queue)
-
-
-def apply_review_reply(text: str) -> str:
-    """按管理员批复把队列条目写入 FAQ.md，并清空已处理条目。"""
-    return _mr_faq.apply_review_reply(text)
-
 
 # ══════════════════════════════════════════════════════════
 # 调度动作/监听动作（T16-E2 迁移：实现在 eabot/scheduler_tasks.py，
@@ -592,7 +487,6 @@ _mr_resume.init(
 _classify_resume_action = _mr_resume._classify_resume_action
 _classify_resume_scan = _mr_resume._classify_resume_scan
 _review_inject_allow = _mr_resume._review_inject_allow
-_notify_resume = _mr_resume._notify_resume
 
 # /review 注入频控状态（进程级；重启即清零，无持久化必要）
 _REVIEW_INJECT_WINDOW: list = []
@@ -616,7 +510,7 @@ _scheduler_tasks.init(
     internal_group_ids=lambda: _internal_group_ids(),
     prompts=PROMPTS,
     info_redline=lambda chat_key="": info_redline(chat_key),
-    ask_agent=lambda *a, **k: ask_agent(*a, **k),
+    ask_agent=lambda *a, **k: _agent_io.ask_agent(*a, **k),
     state_getter=lambda: STATE,
     query_getter=lambda: WSBot._query_mr_remote,
     watcher_mod=watcher,
@@ -642,30 +536,6 @@ _agent_io.init(base_dir=BASE_DIR, codeagent_cwd=CODEAGENT_CWD,
                agent_getter=lambda: AGENT)  # 晚绑定：main() 构建 AGENT 后生效
 
 
-def run_cmd(cmd: list[str], timeout: int = 30, cwd: str | None = None) -> str:
-    """（T16 迁移：实现在 eabot/agent_io.py，行为不变。）"""
-    return _agent_io.run_cmd(cmd, timeout=timeout, cwd=cwd)
-
-
-def extract_final_reply(stdout: str) -> str:
-    """（T16 迁移：实现在 eabot/agent_io.py，行为不变。）"""
-    return _agent_io.extract_final_reply(stdout)
-
-
-def ask_agent_result(prompt: str, chat_key: str = "", timeout: int | None = None,
-                     kind: str = "chat", scene: "Scene | None" = None):
-    """统一 agent 出口，返回完整 AgentResult（实现在 eabot/agent_io.py）。"""
-    return _agent_io.ask_agent_result(prompt, chat_key=chat_key, timeout=timeout,
-                                      kind=kind, scene=scene)
-
-
-def ask_agent(prompt: str, chat_key: str = "", timeout: int | None = None,
-              kind: str = "chat", scene: "Scene | None" = None) -> str:
-    """只要文本的调用方用这个（实现在 eabot/agent_io.py；失败返回空串）。"""
-    return _agent_io.ask_agent(prompt, chat_key=chat_key, timeout=timeout,
-                               kind=kind, scene=scene)
-
-
 # ══════════════════════════════════════════════════════════
 # mr-review/service（T08 迁移：核心在 eabot/mr_review/service.py，此处为
 # 装配点 + 兼容别名；签名/行为/日志文案不变，[MR检视]/[MR队列] 前缀不变）
@@ -676,7 +546,7 @@ from eabot.mr_review import service as _mr_service  # noqa: E402  T08（DD-004�
 _mr_service.init(
     live=_live, bot_display_name=_bot_display_name,
     behavior_formats=BEHAVIOR_FORMATS, prompts=PROMPTS,
-    ask_agent=ask_agent, records_dir=RECORDS_DIR)
+    ask_agent=_agent_io.ask_agent, records_dir=RECORDS_DIR)
 
 # ══════════════════════════════════════════════════════════
 # mr-review/protection（T09 迁移：核心在 eabot/mr_review/protection.py，
@@ -686,7 +556,7 @@ _mr_service.init(
 from eabot.mr_review import protection as _mr_protection  # noqa: E402  T09（DD-004）
 
 _mr_protection.init(
-    live=_live, prompts=PROMPTS, ask_agent=ask_agent,
+    live=_live, prompts=PROMPTS, ask_agent=_agent_io.ask_agent,
     base_dir=BASE_DIR, self_sender=SELF_SENDER)
 
 # ══════════════════════════════════════════════════════════
@@ -709,37 +579,18 @@ _mr_digest.init(
 _mr_faq.init(
     faq_path=FAQ_PATH, faq_pending_path=FAQ_PENDING_PATH,
     faq_review_path=FAQ_REVIEW_PATH, prompts=PROMPTS,
-    ask_agent=ask_agent, answer_timeout=ANSWER_TIMEOUT, codeagent=CODEAGENT,
-    run_cmd=run_cmd, extract_final_reply=extract_final_reply,
+    ask_agent=_agent_io.ask_agent, answer_timeout=ANSWER_TIMEOUT, codeagent=CODEAGENT,
+    run_cmd=_agent_io.run_cmd, extract_final_reply=_agent_io.extract_final_reply,
     admin_acct=ADMIN_ACCT, base_dir=BASE_DIR, source_repo=SOURCE_REPO,
     modules_desc=WEITSM_MODULES_DESC, info_redline=info_redline,
     max_reply_len=_max_reply_len, group_behavior=_group_behavior)
 
 
-def _mr_faq_path_for(chat_key: str) -> str:
-    """三十一章：MR 检视群专属 FAQ 路径；非 MR 群/私聊返回空串。
-
-    （T11 迁移：实现在 eabot/mr_review/faq.py，行为不变。）
-    """
-    return _mr_faq._mr_faq_path_for(chat_key)
-
-
-def answer_question(q: str, context: str, image_path: str = "", chat_key: str = "", sender: str = "", bot=None) -> tuple[str, bool]:
-    """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。
-
-    同时告知 LLM 可通过本地回调接口给指定同事发 WeLink 消息，支持多步编排
-    （如"查 MR → 发现需检视 → 给某人发消息"）。
-    （T11 迁移：实现在 eabot/mr_review/faq.py——prompt 外置与
-    scene=Scene.CHAT 语义不变。）
-    """
-    return _mr_faq.answer_question(q, context, image_path=image_path,
-                                   chat_key=chat_key, sender=sender, bot=bot)
-
-
+# （T16-E6：实现在 eabot/mr_review/faq.py，行为不变）
+_mr_faq_path_for = _mr_faq._mr_faq_path_for
 # ══════════════════════════════════════════════════════════
-# 意图路由（T12 迁移：核心在 eabot/intent/classify.py +
-# eabot/intent/handlers.py，此处为装配点 + 兼容薄委托，
-# 签名/行为/分发标签集合不变；禁止 earobot 外新引用）
+# 意图路由（T12 迁移：核心在 eabot/intent/classify.py + handlers.py，
+# 此处为装配点 + 兼容薄委托，签名/行为/分发标签集合不变）
 # ══════════════════════════════════════════════════════════
 
 from eabot.intent import classify as _intent_classify  # noqa: E402  T12（DD-002）
@@ -747,9 +598,7 @@ from eabot.intent import handlers as _intent_handlers  # noqa: E402  T12（DD-00
 
 ROUTER_PROMPT_TEMPLATE = PROMPTS.raw("router").rstrip("\n")
 AUTOFIX_SCRIPT = BASE_DIR / "scripts" / "auto_fix.ps1"
-SCHEDULE_ALLOWED = set(CFG.get("schedule_allowed", []))
 SCHEDULE_MAX_PER_USER = int(CFG.get("schedule_max_per_user", 10))
-WATCHER_ALLOWED = set(CFG.get("watcher_allowed", CFG.get("schedule_allowed", [])))
 WATCH_MAX_PER_USER = int(CFG.get("watcher_max_per_user", 10))
 
 _intent_classify.init(
@@ -765,9 +614,9 @@ _intent_handlers.init(
     info_redline=info_redline,
     base_dir=BASE_DIR,
     admin_acct=ADMIN_ACCT,
-    ask_agent=ask_agent,
-    ask_agent_result=ask_agent_result,
-    answer_question=answer_question,
+    ask_agent=_agent_io.ask_agent,
+    ask_agent_result=_agent_io.ask_agent_result,
+    answer_question=_mr_faq.answer_question,
     chitchat_scene_fn=chitchat_scene,
     max_reply_len=_max_reply_len,
     skill_names=SKILL_NAMES,
@@ -797,51 +646,17 @@ _intent_handlers.init(
     watch_max_per_user=WATCH_MAX_PER_USER,
 )
 
-# ── 兼容薄委托（签名不变；测试/调用点断言不变） ──
 HandlerResult = _intent_handlers.HandlerResult
 HELP_TEXT = _intent_handlers.HELP_TEXT
 INTENT_HANDLERS = _intent_handlers.INTENT_HANDLERS
-CHITCHAT_PATTERNS = _intent_classify.CHITCHAT_PATTERNS
-LLM_ROUTABLE_LABELS = _intent_classify.LLM_ROUTABLE_LABELS
 match_command = _intent_classify.match_command
-match_chitchat = _intent_classify.match_chitchat
-classify_intent = _intent_classify.classify_intent
-_parse_router_label = _intent_classify._parse_router_label
-_strip_quote_prefix = _intent_classify._strip_quote_prefix
-_load_help_text = _intent_handlers._load_help_text
-handle_help = _intent_handlers.handle_help
-handle_chitchat = _intent_handlers.handle_chitchat
 _strip_command_prefix = _intent_handlers._strip_command_prefix
-handle_skill_intent = _intent_handlers.handle_skill_intent
-handle_codehub = _intent_handlers.handle_codehub
-handle_onebox = _intent_handlers.handle_onebox
-handle_wiki = _intent_handlers.handle_wiki
-_parse_autofix_args = _intent_handlers._parse_autofix_args
-handle_autofix = _intent_handlers.handle_autofix
-chat_id_is_group = _intent_handlers.chat_id_is_group
-_schedule_perm = _intent_handlers._schedule_perm
-_watcher_perm = _intent_handlers._watcher_perm
-_admin_override = _intent_handlers._admin_override
-_owner_scope = _intent_handlers._owner_scope
-handle_watch = _intent_handlers.handle_watch
-_pending_verdict = _intent_handlers._pending_verdict
-handle_schedule = _intent_handlers.handle_schedule
-_schedule_receiver = _intent_handlers._schedule_receiver
-_schedule_allowed = _intent_handlers._schedule_allowed
-_extract_zip = _intent_handlers._extract_zip
-_is_large_log_zip = _intent_handlers._is_large_log_zip
-handle_log_analysis = _intent_handlers.handle_log_analysis
-handle_teamwork = _intent_handlers.handle_teamwork
-_unpack_result = _intent_handlers._unpack_result
-_session_tpl = _intent_handlers._session_tpl
-_session_render = _intent_handlers._session_render
 handle_session = _intent_handlers.handle_session
 handle_config = _intent_handlers.handle_config
-
-
+handle_watch = _intent_handlers.handle_watch
+_session_tpl = _intent_handlers._session_tpl
 # ══════════════════════════════════════════════════════════
-# 消息解析（WS 推送格式）（T16 迁移：核心在 eabot/messaging.py，此处为
-# 装配点 + 兼容薄委托；行为/日志文案不变）
+# 消息解析（T16 迁移：核心在 eabot/messaging.py，此处为装配点；行为不变）
 # ══════════════════════════════════════════════════════════
 
 from eabot import messaging as _messaging  # noqa: E402  T16（DD-002）
@@ -861,51 +676,13 @@ _logsink.init(
     bot_display_name=BOT_DISPLAY_NAME,
     biz_files=("watchers.json", "tasks.json", "tasks_user.json", "FAQ.md"))
 
-
-def strip_bot_mention(text: str) -> str:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.strip_bot_mention(text)
-
-def is_mentioned(text: str) -> bool:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.is_mentioned(text)
-
-def parse_ws_message(msg: dict) -> dict | None:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.parse_ws_message(msg)
-
-def parse_image_from_content(content: str) -> tuple[str, str, str]:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.parse_image_from_content(content)
-
-def image_text_part(content: str) -> str:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.image_text_part(content)
-
-def extract_question_text(raw_text: str, content: str = "") -> str:
-    """（T16 迁移：实现在 eabot/messaging.py，行为不变。）"""
-    return _messaging.extract_question_text(raw_text, content)
-
-
-# ══════════════════════════════════════════════════════════
-# 上下文
-# ══════════════════════════════════════════════════════════
-
-def recent_context(n: int | None = None, chat_key: str = "") -> str:
-    """取最近 n 条聊天记录（T16 迁移：实现在 eabot/messaging.py；n=None 时用
-    装配注入的 CONTEXT_WINDOW，与旧默认值等值）。"""
-    return _messaging.recent_context(n=n, chat_key=chat_key)
-
-
-# ══════════════════════════════════════════════════════════
-# WeLinkBot.exe 进程管理（T18 迁移：核心在 eabot/gateway.py，此处为
-# 装配点 + 兼容别名，签名/行为/日志文案不变；禁止 earobot 外新引用）
+strip_bot_mention = _messaging.strip_bot_mention
+is_mentioned = _messaging.is_mentioned
 # ══════════════════════════════════════════════════════════
 
 from eabot import gateway as _gateway  # noqa: E402  T18：网关生命周期（DD-005）
 
 _gateway.init(ws_url=WS_URL, welinkbot_exe=WELINKBOT_EXE, live=_live)
-_ws_port_listening = _gateway._ws_port_listening
 _cleanup_stale_gateways = _gateway._cleanup_stale_gateways
 start_welinkbot = _gateway.start_welinkbot
 _query_group_history = _gateway._query_group_history
@@ -931,21 +708,21 @@ _wsbot.init(
     mr_review_group_ids=_mr_review_group_ids,
     enable_router=ENABLE_ROUTER, log_session_ttl=LOG_SESSION_TTL,
     split_message=_messaging.split_message,
-    strip_bot_mention_dep=strip_bot_mention, is_mentioned_dep=is_mentioned,
-    parse_ws_message_dep=parse_ws_message,
-    parse_image_from_content_dep=parse_image_from_content,
-    image_text_part_dep=image_text_part, recent_context_dep=recent_context,
-    log_msg_dep=log_msg, log_qa_dep=log_qa, format_group_reply_dep=format_group_reply,
-    biz_check_integrity_dep=biz_check_integrity,
-    biz_refresh_baseline_dep=biz_refresh_baseline,
-    match_command_dep=match_command, match_chitchat_dep=match_chitchat,
-    classify_intent_dep=classify_intent, intent_handlers_map=INTENT_HANDLERS,
-    handle_teamwork_dep=handle_teamwork, answer_question_dep=answer_question,
-    write_kb_dep=write_kb, apply_review_reply_dep=apply_review_reply,
-    load_review_queue=_load_review_queue,
-    parse_review_reply=_parse_review_reply, pending_verdict=_pending_verdict,
-    schedule_receiver=_schedule_receiver, chat_id_is_group_dep=chat_id_is_group,
-    is_large_log_zip=_is_large_log_zip, unpack_result=_unpack_result,
+    strip_bot_mention_dep=_messaging.strip_bot_mention, is_mentioned_dep=_messaging.is_mentioned,
+    parse_ws_message_dep=_messaging.parse_ws_message,
+    parse_image_from_content_dep=_messaging.parse_image_from_content,
+    image_text_part_dep=_messaging.image_text_part, recent_context_dep=_messaging.recent_context,
+    log_msg_dep=_logsink.log_msg, log_qa_dep=_logsink.log_qa, format_group_reply_dep=_logsink.format_group_reply,
+    biz_check_integrity_dep=_logsink.biz_check_integrity,
+    biz_refresh_baseline_dep=_logsink.biz_refresh_baseline,
+    match_command_dep=match_command, match_chitchat_dep=_intent_classify.match_chitchat,
+    classify_intent_dep=_intent_classify.classify_intent, intent_handlers_map=INTENT_HANDLERS,
+    handle_teamwork_dep=_intent_handlers.handle_teamwork, answer_question_dep=_mr_faq.answer_question,
+    write_kb_dep=_mr_faq.write_kb, apply_review_reply_dep=_mr_faq.apply_review_reply,
+    load_review_queue=_mr_faq._load_review_queue,
+    parse_review_reply=_mr_faq._parse_review_reply, pending_verdict=_intent_handlers._pending_verdict,
+    schedule_receiver=_intent_handlers._schedule_receiver, chat_id_is_group_dep=_intent_handlers.chat_id_is_group,
+    is_large_log_zip=_intent_handlers._is_large_log_zip, unpack_result=_intent_handlers._unpack_result,
     skey_dep=skey, schedule_user_mod=schedule_user, watcher_mod=watcher)
 
 
@@ -1001,7 +778,7 @@ async def main():
     # 必须在调度器与 WS 之前就绪，避免首条消息打进未初始化的 backend。
     global AGENT
     AGENT = agent_client.build_agent(
-        CFG, runner=run_cmd, cleaner=extract_final_reply,
+        CFG, runner=_agent_io.run_cmd, cleaner=_agent_io.extract_final_reply,
         session_store=SESSION_STORE, secrets=SECRETS)
     # T14：AGENT 句柄注册进 RuntimeContext（业务域经 context 取用）
     RUNTIME.register_agent(AGENT)
