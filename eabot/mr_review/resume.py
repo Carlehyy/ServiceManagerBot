@@ -243,21 +243,27 @@ async def _resume_interrupted(bot) -> None:
             except Exception:
                 stage2_exists = False
             action = _classify_resume_action(mode, stage2_exists, slot < max_n)
+            # R-02（2026-11-23 codecheck 复检）：_notify_resume 为 async 协程，
+            # 原实现 4 处裸调用（无 await/create_task）——协程从未被调度，
+            # DD-003 的恢复双通道通知（群引用回复 + 私信触发人）从未真正
+            # 发送（基线 earobot.py L5197/5201/5205/5209 同款存量缺陷）。
+            # 统一改 create_task 派发（与 _resume_output/_enqueue_mr 一致）。
             if action == "notify":
-                _notify_resume(bot, gid, msg_id, trigger, url,
-                               "notify_only", entry)
+                asyncio.create_task(_notify_resume(
+                    bot, gid, msg_id, trigger, url, "notify_only", entry))
                 continue
             if action == "skip":
-                _notify_resume(bot, gid, msg_id, trigger, url, "skip", entry)
+                asyncio.create_task(_notify_resume(
+                    bot, gid, msg_id, trigger, url, "skip", entry))
                 continue
             slot += 1
             if action == "output":
-                _notify_resume(bot, gid, msg_id, trigger, url,
-                               "output", entry)
+                asyncio.create_task(_notify_resume(
+                    bot, gid, msg_id, trigger, url, "output", entry))
                 asyncio.create_task(_resume_output(bot, entry))
             else:  # requeue
-                _notify_resume(bot, gid, msg_id, trigger, url,
-                               "requeue", entry)
+                asyncio.create_task(_notify_resume(
+                    bot, gid, msg_id, trigger, url, "requeue", entry))
                 asyncio.create_task(bot._enqueue_mr(
                     trigger, gid, url, repo, mid, msg_id,
                     f"补检 {mid}", force_recheck=True,

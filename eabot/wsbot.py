@@ -1150,7 +1150,13 @@ class WSBot:
                 wait_msg = "🤖【WeITSMbot·协作】已进入协作模式。"
                 await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
                 # 立刻把任务发给 codeagent（开新 session）
-                result = await loop.run_in_executor(
+                # R-01（2026-11-23 codecheck 复检）：本分支位于下方意图路由段
+                # `loop = asyncio.get_event_loop()` 之前——原实现引用未赋值的
+                # 局部变量 loop（UnboundLocalError 被 _safe_handle 兜底成错误
+                # 回执，带任务描述的 /teamwork 首条消息必失败）。基线存量
+                # 缺陷（earobot.py 原 L6394 引用 / L6434 赋值），随迁移原样
+                # 带入；改读当前运行循环，行为与设计意图一致（DD-002）。
+                result = await asyncio.get_running_loop().run_in_executor(
                     None, handle_teamwork, user_task, context, image_path, chat_key, sender, self
                 )
                 answer, from_kb, write_kb_flag = _unpack_result(result)
