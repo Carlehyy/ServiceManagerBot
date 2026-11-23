@@ -336,6 +336,8 @@ class ConfigLoader:
         self._current: Config | None = None
         self._mtimes: dict[Path, float] = {}
         self._watch_thread: threading.Thread | None = None
+        # T21（DD-006）：schema 解析结果按 mtime 缓存——文件未变不重复读盘解析
+        self._schema_cache: dict = {"mtime": None, "props": None, "required": None}
 
     # -- 文件读取 --------------------------------------------------------
     @staticmethod
@@ -361,22 +363,41 @@ class ConfigLoader:
         return out
 
     # -- schema ----------------------------------------------------------
+    def _schema_snapshot(self) -> tuple[dict, list[str]]:
+        """读 schema 返回 (properties, required)。
+
+        T21（DD-006）：按 schema 文件 mtime 缓存解析结果——文件未变时
+        直接复用，消除每次 load 的重复读盘/解析；校验结果与逐次解析
+        完全一致（缓存值即首次解析产物，不做任何改写）。
+        """
+        try:
+            mtime = self.schema_path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if (self._schema_cache["mtime"] == mtime
+                and self._schema_cache["props"] is not None):
+            return self._schema_cache["props"], self._schema_cache["required"]
+        schema = json.loads(self.schema_path.read_text(encoding="utf-8-sig"))
+        props, required = schema.get("properties", {}), list(schema.get("required", []))
+        self._schema_cache.update(mtime=mtime, props=props, required=required)
+        return props, required
+
     def _schema_props(self) -> dict:
         try:
-            schema = json.loads(self.schema_path.read_text(encoding="utf-8-sig"))
+            props, _ = self._schema_snapshot()
         except FileNotFoundError as e:
             raise ConfigError(
                 f"schema 不存在: {self.schema_path}") from e
         except json.JSONDecodeError as e:
             raise ConfigError(f"schema JSON 解析失败: {e}") from e
-        return schema.get("properties", {})
+        return props
 
     def _schema_required(self) -> list[str]:
         try:
-            schema = json.loads(self.schema_path.read_text(encoding="utf-8-sig"))
+            _, required = self._schema_snapshot()
         except Exception:
             return []
-        return list(schema.get("required", []))
+        return required
 
     # -- 校验 + 默认值 ----------------------------------------------------
     def _validate(self, raw: dict) -> dict:
