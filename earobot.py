@@ -1032,111 +1032,13 @@ def action_mr_owner_digest(groups: list | None = None,
         管理员不再因意见未闭环的 MR 被排除而怀疑漏推送；每条标注 @作者。
     护栏：近 max_age_days 天、最多 max_items 个、并发 5 路查询（防任务超时）。
     无数据返回空串（配合 raw_notify=true 不发送）。
+    （T10 迁移：实现在 eabot/mr_review/digest.py；state 与 CodeHub 查询句柄
+    在调用时传入，摘要口径与聚合规则不变。）
     """
-    from concurrent.futures import ThreadPoolExecutor
-    group_list = [str(g) for g in (groups or []) if str(g).strip()]
-    if not group_list:
-        return ""
-    state = STATE.get("mr_reviews") or {}
-    cutoff = time.time() - max(1, int(max_age_days)) * 86400
-    candidates = []
-    for key, entry in state.items():
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("status") != "done":
-            continue
-        if str(entry.get("group_id") or "") not in group_list:
-            continue
-        ts = float(entry.get("finished_ts") or 0)
-        if ts and ts < cutoff:
-            continue  # 超过 max_age_days 的历史 MR 不提醒
-        repo, mid = key.rsplit("#", 1)
-        candidates.append((key, repo, mid, ts))
-    candidates.sort(key=lambda x: x[3], reverse=True)
-    if len(candidates) > int(max_items):
-        print(f"[{now()}] [MR摘要] 候选 {len(candidates)} 个，截断为 {max_items}")
-        candidates = candidates[:int(max_items)]
-    if not candidates:
-        print(f"[{now()}] [MR摘要] 群={group_list} 无候选 MR，跳过发送")
-        return ""
-
-    def _check(item):
-        key, repo, mid, _ts = item
-        url = f"https://codehub-g.huawei.com/{repo}/merge_requests/{mid}"
-        entry = state.get(key) or {}
-        risk = _behavior.normalize_risk_level(entry.get("risk_level") or "")
-        try:
-            remote = WSBot._query_mr_remote(repo, mid)
-            cat, _reason = _behavior.classify_mr(
-                entry, remote.get("unresolved_discussions_count"),
-                remote.get("state", ""), bool(remote.get("forbidden")))
-            title = re.sub(r"\s+", " ", str(remote.get("title") or "")).strip()
-            author = str(((remote.get("author") or {}).get("username"))
-                         if isinstance(remote.get("author"), dict) else "") or ""
-            return url, cat, repo, mid, title, risk, author
-        except Exception as e:
-            print(f"[{now()}] [MR摘要] 查询失败 mr={key}: {type(e).__name__}: {e}")
-            return url, "", repo, mid, "", risk, ""
-
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        results = list(ex.map(_check, candidates))
-    closed = [(url, repo, mid, title, risk, author)
-              for url, cat, repo, mid, title, risk, author in results
-              if cat == "已闭环"]
-    # 三十三章：scope=all_pending（管理员视角）——未闭环也列出，管理员不再
-    # 因"作者回复非问题但意见未闭环"的 MR 被排除而怀疑漏了推送
-    all_pending = [(url, repo, mid, title, risk, author)
-                   for url, cat, repo, mid, title, risk, author in results
-                   if cat in ("已闭环", "未闭环", "无法访问")]
-    scope = str(scope or "closed_only").strip().lower()
-    items = closed if scope != "all_pending" else all_pending
-    if not items:
-        print(f"[{now()}] [MR摘要] 群={group_list} scope={scope} 无待办 MR，跳过发送")
-        return ""
-    n = len(items)
-    risk_emoji = {"high": "🔴", "medium": "🟡", "low": "🔵", "none": "🟢"}
-
-    def _line(url, mid, title, risk, author):
-        head = f"- #{mid} {risk_emoji.get(risk, '⚪')}"
-        if scope == "all_pending" and author:
-            head += f" @{author}"
-        if title:
-            head += f" {title[:60]}{'…' if len(title) > 60 else ''}"
-        return [head, f"  {url}"]
-
-    if scope == "all_pending":
-        unresolved = [(u, r, m, t, k, a)
-                      for u, c, r, m, t, k, a in results
-                      if c in ("未闭环", "无法访问")]
-        lines = [f"📊 {label}，群内 {n} 个 MR 未合入"
-                 f"（未闭环 {len(unresolved)} / 待合入 {len(closed)}）："]
-        for tag, group in (("未闭环", unresolved), ("已闭环 · 待合入", closed)):
-            if not group:
-                continue
-            lines.append("")
-            lines.append(f"**{tag}（{len(group)}）：**")
-            grouped = {}
-            for url, repo, mid, title, risk, author in group:
-                grouped.setdefault(repo, []).append((url, mid, title, risk, author))
-            for repo, its in grouped.items():
-                short_repo = repo.rsplit("/", 1)[-1]
-                lines.append(f"**{short_repo}（{len(its)}）**")
-                for it in its:
-                    lines.extend(_line(*it))
-    else:
-        grouped = {}
-        for url, repo, mid, title, risk, author in items:
-            grouped.setdefault(repo, []).append((url, mid, title, risk, author))
-        lines = [f"📊 {label}，您名下 {n} 个 MR 待合入："]
-        for repo, its in grouped.items():
-            short_repo = repo.rsplit("/", 1)[-1]
-            lines.append("")
-            lines.append(f"**{short_repo}（{len(its)}）**")
-            for it in its:
-                lines.extend(_line(*it))
-    print(f"[{now()}] [MR摘要] 群={group_list} 候选={len(candidates)} "
-          f"scope={scope} 待办={n}（已闭环={len(closed)}）")
-    return "\n".join(lines)
+    return _mr_digest.action_mr_owner_digest(
+        groups=groups, label=label, max_age_days=max_age_days,
+        max_items=max_items, scope=scope,
+        state=STATE, query=WSBot._query_mr_remote)
 
 
 # ══════════════════════════════════════════════════════════
@@ -1437,6 +1339,18 @@ from eabot.mr_review import protection as _mr_protection  # noqa: E402  T09（DD
 _mr_protection.init(
     live=_live, prompts=PROMPTS, ask_agent=ask_agent,
     base_dir=BASE_DIR, self_sender=SELF_SENDER)
+
+# ══════════════════════════════════════════════════════════
+# mr-review/digest（T10 迁移：核心在 eabot/mr_review/digest.py，此处为
+# 装配点；摘要口径与聚合规则不动，[MR摘要]/[进度汇总] 日志文案不变）
+# ══════════════════════════════════════════════════════════
+
+from eabot.mr_review import digest as _mr_digest  # noqa: E402  T10（DD-004）
+
+_mr_digest.init(
+    live=_live, behavior_formats=BEHAVIOR_FORMATS, prompts=PROMPTS,
+    base_dir=BASE_DIR, records_dir=RECORDS_DIR, self_sender=SELF_SENDER,
+    agent_getter=lambda: AGENT)  # 晚绑定：main() 构建 AGENT 后生效
 
 
 def _mr_faq_path_for(chat_key: str) -> str:
@@ -3249,294 +3163,66 @@ class WSBot:
                                               reason=reason)
 
     async def _build_mr_stats_line(self, group_id: str, start_dt, label: str) -> str:
-        """统计行：检视了多少 MR / 提了多少 issue（CodeHub 实时统计）。"""
-        loop = asyncio.get_event_loop()
-        reviewed = [(k, v) for k, v in self._mr_state().items()
-                    if v.get("status") == "done"
-                    and str(v.get("group_id") or "") == group_id
-                    and float(v.get("finished_ts") or 0) >= start_dt.timestamp()]
-        total_issues = open_issues = 0
-        for k, _v in reviewed:
-            repo, mid = k.rsplit("#", 1)
-            c = await loop.run_in_executor(None, self._count_mr_issues, repo, mid)
-            total_issues += int(c.get("total") or 0)
-            open_issues += int(c.get("open") or 0)
-        print(f"[{now()}] [进度汇总] 统计型 群={group_id} 范围={label} "
-              f"MR={len(reviewed)} issue={total_issues} 未闭环={open_issues}")
-        return (f"📊 {label}该群共检视 {len(reviewed)} 个 MR，"
-                f"累计提出 {total_issues} 个 issue（未闭环 {open_issues} 个）")
+        """统计行：检视了多少 MR / 提了多少 issue（CodeHub 实时统计）。
+
+        （T10 迁移：实现在 eabot/mr_review/digest.py，行为不变。）
+        """
+        return await _mr_digest._build_mr_stats_line(self, group_id,
+                                                     start_dt, label)
 
     @staticmethod
     def _progress_header_parts(counts: dict) -> str:
-        """二十八/二十九章：统计头只列非零分类（零值不占篇幅）。"""
-        order = (("未检视", "未检视"), ("未闭环", "未闭环"),
-                 ("已闭环", "已闭环"), ("已合入", "已合入"),
-                 ("已关闭", "已关闭"), ("无法访问", "无法访问"))
-        return " / ".join(f"{name} {counts.get(cat, 0)}"
-                          for name, cat in order if counts.get(cat, 0))
+        """二十八/二十九章：统计头只列非零分类（零值不占篇幅）。
+
+        （T10 迁移：实现在 eabot/mr_review/digest.py，行为不变。）
+        """
+        return _mr_digest._progress_header_parts(counts)
 
     @staticmethod
     def _compact_progress_reason(cat: str, reason: str) -> str:
-        """进度清单条目的简短状态（与段标题不重复）。"""
-        r = str(reason or "").strip()
-        if cat in ("未检视", "已合入"):
-            return ""
-        if cat == "未闭环":
-            return r.replace("当前MR还有", "还有")
-        if cat == "已闭环":
-            return ("意见已全部关闭，待合入" if "全部关闭" in r else "待合入")
-        if cat == "已关闭":
-            return "MR 已关闭"
-        if cat == "无法访问":
-            return "无权限（403）"
-        return r
+        """进度清单条目的简短状态（与段标题不重复）。
+
+        （T10 迁移：实现在 eabot/mr_review/digest.py，行为不变。）
+        """
+        return _mr_digest._compact_progress_reason(cat, reason)
 
     async def _build_mr_progress_list(self, group_id: str, start_dt, label: str,
                                       sections: set) -> str:
-        """进度清单：扫描 chat.jsonl + 逐 MR 分类，按 sections 展示明细段。"""
-        mrs = _behavior.scan_chat_mrs(RECORDS_DIR / "chat.jsonl", group_id,
-                                      start_dt, SELF_SENDER)
-        if not mrs:
-            tpl = BEHAVIOR_FORMATS.get("mr_progress_empty",
-                                       "📊 {{label}}该群暂无 MR 记录")
-            return _render_tpl(tpl, {"label": label})
-        loop = asyncio.get_event_loop()
-        state = self._mr_state()
-        groups = {"未检视": [], "未闭环": [], "已闭环": [], "已合入": [],
-                  "已关闭": [], "无法访问": []}
-        for url, repo, mid, _ts in mrs:
-            key = f"{repo}#{mid}"
-            entry = state.get(key) or self._mr_tasks.get(key) or {}
-            # 所有 MR 都查 remote：merged/closed/403 优先判定
-            remote = await loop.run_in_executor(None, self._query_mr_remote,
-                                                repo, mid)
-            cat, reason = _behavior.classify_mr(
-                entry, remote.get("unresolved_discussions_count"),
-                remote.get("state", ""), bool(remote.get("forbidden")))
-            groups[cat].append((url, reason))
-        counts = {cat: len(groups[cat]) for cat in groups}
-        header_tpl = BEHAVIOR_FORMATS.get(
-            "mr_progress_header_compact",
-            "📊 {{label}}该群共 {{total}} 个 MR：{{parts}}")
-        lines = [_render_tpl(header_tpl, {
-            "label": label, "total": len(mrs),
-            "parts": self._progress_header_parts(counts),
-        })]
-        item_tpl = BEHAVIOR_FORMATS.get(
-            "mr_progress_item_compact", "- {{url}}{{reason}}")
-        section_tpl = BEHAVIOR_FORMATS.get(
-            "mr_progress_section", "**{{name}}（{{count}}）：**")
-        for title, cat in (("尚未检视", "未检视"), ("未闭环", "未闭环"),
-                           ("已闭环 · 待合入", "已闭环"), ("已合入", "已合入"),
-                           ("已关闭", "已关闭"), ("无法访问", "无法访问")):
-            if cat not in sections:
-                continue
-            items = groups[cat]
-            if not items:
-                continue
-            lines.append("")
-            lines.append(_render_tpl(section_tpl, {
-                "name": title, "count": len(items)}))
-            for url, reason in items:
-                short = self._compact_progress_reason(cat, reason)
-                suffix = f"  （{short}）" if short else ""
-                lines.append(_render_tpl(item_tpl, {
-                    "url": url, "reason": suffix}))
-        print(f"[{now()}] [进度汇总] 群={group_id} 范围={label} MR={len(mrs)} "
-              f"未检视={len(groups['未检视'])} 未闭环={len(groups['未闭环'])} "
-              f"已闭环={len(groups['已闭环'])} 已合入={len(groups['已合入'])}")
-        return "\n".join(lines)
+        """进度清单：扫描 chat.jsonl + 逐 MR 分类，按 sections 展示明细段。
+
+        （T10 迁移：实现在 eabot/mr_review/digest.py，行为不变。）
+        """
+        return await _mr_digest._build_mr_progress_list(
+            self, group_id, start_dt, label, sections)
 
     @staticmethod
     def _audit_progress_intent(group_id: str, sender: str, text: str,
                                decision: dict, action: str,
                                fallback: bool = False) -> None:
-        """二十九章：进度意图判定审计（便于复核误判）。"""
-        if not bool(_live("mr_progress_intent_audit", True)):
-            return
-        try:
-            path = BASE_DIR / "logs" / "mr-progress-intent.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            rec = {
-                "ts": now(), "group": group_id, "sender": sender,
-                "text": str(text or "")[:200],
-                "intent": (decision or {}).get("intent"),
-                "time": (decision or {}).get("time"),
-                "sections": sorted((decision or {}).get("sections") or []),
-                "list": bool((decision or {}).get("list")),
-                "evidence": str((decision or {}).get("evidence") or "")[:200],
-                "action": action, "fallback": bool(fallback),
-            }
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        """二十九章：进度意图判定审计（便于复核误判）。
+
+        （T10 迁移：实现在 eabot/mr_review/digest.py，行为不变。）
+        """
+        _mr_digest._audit_progress_intent(
+            group_id, sender, text, decision, action, fallback=fallback)
 
     def _judge_progress_intent(self, group_id: str, text: str, ctx: dict):
         """二十九章：LLM 判定进度查询意图。返回 (decision|None, ok)。
 
-        失败/输出不可解析 → (None, False)，调用方回退关键词逻辑。
+        （T10 迁移：实现在 eabot/mr_review/digest.py——AGENT 句柄经装配
+        晚绑定读取，行为不变。）
         """
-        if AGENT is None:
-            return None, False
-        try:
-            last = ""
-            if ctx:
-                last = (f"时间范围：{ctx.get('label') or ''}；"
-                        f"回答摘要：{str(ctx.get('summary') or '')[:300]}")
-            _now_dt = datetime.now()
-            _today = (f"{_now_dt.strftime('%Y-%m-%d')} "
-                      f"周{'一二三四五六日'[_now_dt.weekday()]}")
-            prompt = PROMPTS.get("mr-progress-intent", {
-                "user_msg": str(text or "")[
-                    :int(_live("mr_progress_intent_max_chars", 500))],
-                "last_progress": last,
-                "today": _today,
-            })
-            res = AGENT.ask_once(
-                prompt, timeout=int(_live("mr_progress_intent_timeout_sec", 60)))
-            decision = _behavior.parse_progress_intent(
-                res.text if res.ok else "")
-            if not decision.get("ok"):
-                print(f"[{now()}] [进度意图] LLM 输出不可解析，回退关键词 "
-                      f"群={group_id}")
-                return None, False
-            print(f"[{now()}] [进度意图] 群={group_id} "
-                  f"intent={decision['intent']} time={decision['time']} "
-                  f"list={decision['list']} "
-                  f"sections={','.join(sorted(decision['sections'])) or '-'}")
-            return decision, True
-        except Exception as e:
-            print(f"[{now()}] [进度意图] 判定异常，回退关键词 群={group_id}: "
-                  f"{type(e).__name__}: {e}")
-            return None, False
+        return _mr_digest._judge_progress_intent(group_id, text, ctx)
 
     async def _handle_mr_progress(self, sender: str, group_id: str, text: str,
                                   msg_id: str) -> bool:
         """十九章 + 二十九章：MR 检视进度查询（仅 MR 专用群 + 白名单用户）。
 
-        意图由 LLM 判定（INTENT/TIME/SECTIONS/LIST），失败回退关键词。
-        权限始终在代码侧校验；非管理员明确拒绝（不落答疑）。
+        （T10 迁移：实现在 eabot/mr_review/digest.py——意图判定/权限拒绝/
+        私聊聚合口径不变。）
         """
-        ctx = self._mr_progress_ctx.get(group_id or f"p:{sender}")
-        if ctx and time.time() - float(ctx.get("ts") or 0) >= 600:
-            ctx = None  # 上下文过期
-        mode = str(_live("mr_progress_intent_mode", "llm_prefilter")
-                   or "llm_prefilter")
-        decision = None
-        if mode != "keyword":
-            candidate = (mode == "llm" or bool(ctx)
-                         or _behavior.progress_intent_prefilter(text))
-            if candidate:
-                loop = asyncio.get_event_loop()
-                decision, ok = await loop.run_in_executor(
-                    None, self._judge_progress_intent, group_id, text, ctx)
-                if not ok:
-                    print(f"[{now()}] [进度意图] 判定失败，回退关键词 "
-                          f"群={group_id}")
-                if decision and decision["intent"] == "NOT_PROGRESS":
-                    self._audit_progress_intent(
-                        group_id, sender, text, decision, "not_progress")
-                    return False
-            else:
-                return False
-        if decision is None:
-            # 关键词兜底（LLM 关闭 / 失败 / 输出非法）
-            is_queue = bool(_behavior.QUEUE_QUERY_RE.search(text or ""))
-            is_followup = bool(_behavior.is_list_followup(text))
-            if (not is_queue
-                    and not _behavior.PROGRESS_QUERY_RE.search(text or "")
-                    and not is_followup):
-                return False
-            if is_queue:
-                decision = {"intent": "QUEUE", "time": "UNKNOWN",
-                            "sections": set(), "list": False,
-                            "evidence": "keyword"}
-            elif is_followup:
-                decision = {"intent": "PROGRESS_LIST", "time": "UNKNOWN",
-                            "sections": set(), "list": True,
-                            "evidence": "keyword"}
-            elif _behavior.is_stats_query(text):
-                decision = {"intent": "PROGRESS_STATS", "time": "UNKNOWN",
-                            "sections": set(),
-                            "list": _behavior.wants_list(text),
-                            "evidence": "keyword"}
-            else:
-                decision = {
-                    "intent": "PROGRESS", "time": "UNKNOWN",
-                    "sections": _behavior.progress_sections_for_query(text),
-                    "list": _behavior.wants_list(text), "evidence": "keyword"}
-            self._audit_progress_intent(
-                group_id, sender, text, decision, "keyword_fallback", True)
-        # 意图确认是进度类 → 再判权限：无权限明确拒绝（不落到答疑，
-        # 否则非管理员绕道答疑同样能问出进度信息）
-        allowed = self._mr_progress_allowed(group_id)
-        if not allowed or sender.lower() not in allowed:
-            tpl = BEHAVIOR_FORMATS.get(
-                "mr_progress_denied",
-                "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）")
-            await self.send_reply_with_quote(group_id, msg_id, _render_tpl(
-                tpl, {"admins": "、".join(allowed) if allowed else "未配置"}))
-            self._audit_progress_intent(
-                group_id, sender, text, decision, "denied")
-            print(f"[{now()}] [进度汇总] 拒绝非管理员 sender={sender} 群={group_id}")
-            return True
-        all_sections = {"未检视", "未闭环", "已闭环", "已合入", "已关闭", "无法访问"}
-        intent = decision["intent"]
-        if intent == "QUEUE":
-            msg = self._mr_queue_status_text()
-            self._audit_progress_intent(
-                group_id, sender, text, decision, "answered")
-            print(f"[{now()}] [进度汇总] 队列状态 群={group_id} "
-                  f"运行={sum(1 for v in self._mr_tasks.values() if v.get('status') in ('pending','running'))} "
-                  f"排队={len(self._mr_queue)}")
-            await self.send_reply_with_quote(group_id, msg_id, msg)
-            return True
-        # 时间范围：追问优先沿用上一轮；LLM token 次之；最后按原文解析
-        if (intent == "PROGRESS_LIST"
-                and decision.get("time") in (None, "", "UNKNOWN") and ctx):
-            start_dt, label = ctx["start_dt"], ctx["label"]
-        elif decision.get("time") and decision["time"] != "UNKNOWN":
-            start_dt, label = _behavior.progress_time_from_token(
-                decision["time"])
-        else:
-            start_dt, label = _behavior.parse_progress_time_range(text)
-        # 三十七章：私聊聚合——群消息用当前群；私聊用该管理员可访问的 MR 群
-        targets = ([group_id] if group_id
-                   else self._mr_progress_target_groups(sender))
-        parts = []
-        for _gid in targets:
-            if intent == "PROGRESS_LIST":
-                sections = decision.get("sections") or all_sections
-                part = await self._build_mr_progress_list(
-                    _gid, start_dt, label, sections)
-            elif intent == "PROGRESS_STATS":
-                part = await self._build_mr_stats_line(_gid, start_dt, label)
-                if decision.get("list"):
-                    lst = await self._build_mr_progress_list(
-                        _gid, start_dt, label, all_sections)
-                    part = part + "\n\n" + lst
-            else:  # PROGRESS
-                sections = decision.get("sections") or {
-                    "未检视", "未闭环", "已闭环", "已合入"}
-                if decision.get("list"):
-                    sections = all_sections
-                part = await self._build_mr_progress_list(
-                    _gid, start_dt, label, sections)
-            if not part or "merge_requests" not in part:
-                continue  # 该群窗口内无 MR（空段跳过，避免聚合刷屏）
-            parts.append(part if len(targets) == 1 else f"【{_gid}】\n{part}")
-        msg = "\n\n".join(parts) or BEHAVIOR_FORMATS.get(
-            "mr_progress_empty", "📊 该时间范围内没有 MR 记录。")
-        self._mr_progress_ctx[group_id or f"p:{sender}"] = {
-            "ts": time.time(), "start_dt": start_dt, "label": label,
-            "summary": msg[:300]}
-        self._audit_progress_intent(
-            group_id, sender, text, decision, "answered")
-        print(f"[{now()}] [进度汇总] 群={group_id or '私聊'} 范围={label} "
-              f"intent={intent} 目标群={len(targets)} len={len(msg)}")
-        await self.send_reply_with_quote(group_id or sender, msg_id, msg)
-        return True
+        return await _mr_digest._handle_mr_progress(
+            self, sender, group_id, text, msg_id)
 
     def _mr_repo_busy(self, repo: str) -> bool:
         """同 repo 互斥判定（K6）：同 repo 的 MR 共享 clone 工作目录，

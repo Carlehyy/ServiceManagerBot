@@ -1464,10 +1464,14 @@ class TestCh37PrivateProgress(unittest.TestCase):
 
     def test_private_branch_wired(self):
         src = ROOT.joinpath("earobot.py").read_text(encoding="utf-8")
-        self.assertIn("self._mr_progress_target_groups(sender)", src)
         self.assertIn("def _mr_review_group_ids(", src)
         self.assertIn(
             'await self._handle_mr_progress(sender, "", text, msg_id)', src)
+        # T10 迁移：进度查询入口实现在 eabot/mr_review/digest.py
+        # （私聊聚合仍经 bot._mr_progress_target_groups(sender)）
+        dsrc = (ROOT / "eabot" / "mr_review" / "digest.py"
+                ).read_text(encoding="utf-8")
+        self.assertIn("bot._mr_progress_target_groups(sender)", dsrc)
 
 
 if __name__ == "__main__":
