@@ -1316,930 +1316,106 @@ def save_image_base64(image_base64: str, image_name: str) -> str:
 
 
 # ══════════════════════════════════════════════════════════
-# 意图路由
+# 意图路由（T12 迁移：核心在 eabot/intent/classify.py +
+# eabot/intent/handlers.py，此处为装配点 + 兼容薄委托，
+# 签名/行为/分发标签集合不变；禁止 earobot 外新引用）
 # ══════════════════════════════════════════════════════════
 
-# 引用/转述前缀：WeLink 引用他人消息时会拼成「姓名 工号：原文」，
-# 转述命令时写成「曹俊 00949692：/监听删除 xxx」。不剥掉的话命令会被
-# 当成普通问题丢给 codeagent，整条鉴权流程被绕过。
-_QUOTE_PREFIX_RES = (
-    re.compile(r"^回复\s*[【\[]\s*[^】\]]*\s*[】\]]\s*[:：]\s*"),
-    re.compile(r"^[^\s:：]{1,24}\s+[a-zA-Z]?(?:wx)?\d{6,10}\s*[:：]\s*"),
-    # @ 提及：账号里可能带空格（@EA's bot），WeLink 用 U+2005 作分隔
-    re.compile(r"^@[^/\n]{1,30}?[\s\u2005\u00a0]+(?=/)"),
-    re.compile(r"^[^\s:：]{1,24}\s*[:：]\s*"),
-)
+from eabot.intent import classify as _intent_classify  # noqa: E402  T12（DD-002）
+from eabot.intent import handlers as _intent_handlers  # noqa: E402  T12（DD-002）
 
-
-def _strip_quote_prefix(text: str) -> str:
-    """剥掉引用/转述前缀，露出真正的命令文本。"""
-    t = text.strip()
-    for _ in range(3):
-        changed = False
-        for pat in _QUOTE_PREFIX_RES:
-            new = pat.sub("", t, count=1).strip()
-            if new and new != t:
-                t, changed = new, True
-                break
-        if not changed:
-            break
-    return t
-
-
-def match_command(text: str) -> str | None:
-    """规则匹配命令前缀，命中返回标签，未命中返回 None。
-
-    两种命中方式：整句以命令开头，或任意一行以命令开头
-    （引用前缀、多行消息里夹带命令都能识别）。
-    """
-    candidates = [text.strip(), _strip_quote_prefix(text)]
-    for line in text.splitlines():
-        line = line.strip()
-        if line:
-            candidates.append(line)
-            candidates.append(_strip_quote_prefix(line))
-    for cand in candidates:
-        for pattern, label in COMMAND_RULES:
-            if re.search(pattern, cand, re.IGNORECASE):
-                return label
-    return None
-
-# 明显问候/闲聊短句，命中直接走 chitchat。
-# 注意：中文后不能加 \b——"你好呀" 中 好/呀 都是 \w，无词边界，加了 \b 规则会失效。
-CHITCHAT_PATTERNS = (
-    r"^(你好|您好|hi|hello|hey|哈喽|嗨|早上好|下午好|晚上好|在吗|在不在|谢谢|多谢|辛苦|感谢|好的|好滴|收到|拜拜|再见)",
-    r"^(吃了吗|吃饭没|忙不忙|在忙吗|怎么样|最近咋样|最近怎么样|干嘛呢|干啥呢)",
-)
-
-def match_chitchat(text: str) -> bool:
-    """规则匹配明显问候/闲聊短句，命中返回 True。"""
-    t = text.strip()
-    # 去掉 @bot 前缀后判断，避免 "EA's bot 你好" 匹配失败
-    t = re.sub(r"^@[^\s]+", "", t).strip()
-    for pat in CHITCHAT_PATTERNS:
-        if re.search(pat, t, re.IGNORECASE):
-            return True
-    return False
-
-# 意图分类器 prompt（阶段二外置：prompts/router.md）
 ROUTER_PROMPT_TEMPLATE = PROMPTS.raw("router").rstrip("\n")
-
-def classify_intent(question: str, context: str = "") -> str:
-    """LLM 路由：轻量分类，返回标签。失败默认 qa。
-
-    走 ask_once（独立临时会话，用完即删）：既不污染群会话上下文，
-    也不再每消息起一个 -p 进程。
-    """
-    prompt = ROUTER_PROMPT_TEMPLATE.format(question=question[:300], context=context[:200])
-    if AGENT is None:
-        return "qa"
-    res = AGENT.ask_once(prompt, timeout=ROUTER_TIMEOUT)
-    return _parse_router_label(res.text if res.ok else "")
-
-# LLM 分类器允许输出的标签。help/teamwork/autofix 只能由显式命令触发，
-# 自然语言（"你都能干什么"）一律落到 qa，由实际回答内容解决。
-LLM_ROUTABLE_LABELS = {"qa", "chitchat", "codehub", "onebox", "wiki", "log_analysis"}
-
-def _parse_router_label(stdout: str) -> str:
-    """从路由输出中提取第一个有效标签，失败返回 qa。
-
-    必须带下划线匹配：log_analysis 若按 [A-Za-z]+ 切分会变成 log/analysis，
-    永远命不中，日志分析类消息会一直落到 qa。
-    """
-    text = re.sub(r"\x1b\[[0-9;]*m", "", stdout or "")
-    for tok in re.findall(r"[A-Za-z_]+", text):
-        low = tok.lower()
-        if low in LLM_ROUTABLE_LABELS:
-            return low
-    return "qa"
-
-
-# ══════════════════════════════════════════════════════════
-# 多能力 Handler
-# ══════════════════════════════════════════════════════════
-
-# 能力清单（阶段二外置：templates/help-text.md；缺失时退化为提示语，不阻断）
-def _load_help_text() -> str:
-    p = TEMPLATES_DIR / "help-text.md"
-    try:
-        return p.read_text(encoding="utf-8-sig").rstrip("\n")
-    except OSError:
-        print(f"[{now()}] [模板] ⚠️ {p} 缺失，help 退化为提示语")
-        return "（能力清单模板缺失，请检查 templates/help-text.md）"
-
-HELP_TEXT = _load_help_text()
-
-def handle_help(question, context, image_path, chat_key, sender, bot):
-    return HandlerResult(HELP_TEXT, from_kb=True, write_kb=False)
-
-def handle_chitchat(question, context, image_path, chat_key, sender, bot):
-    """闲聊：codeagent -p + 闲聊 prompt（外置 prompts/chitchat.md），不查 FAQ/不分析源码。"""
-    prompt = PROMPTS.get("chitchat", {
-        "question": question,
-        "context": context[:300],
-        "info_redline": info_redline(chat_key),
-        "send_msg_path": str(BASE_DIR / "send_msg.py"),
-        "example_account": ADMIN_ACCT or "l30026134",
-    })
-    # MR ②：闲聊独立场景（session_chitchat_split 可热关回落 CHAT）
-    answer = ask_agent(prompt, chat_key, scene=chitchat_scene(),
-                       kind="chat") or "收到～"
-    if len(answer) > _max_reply_len():
-        answer = answer[:_max_reply_len()] + "…"
-    return HandlerResult(answer, from_kb=True, write_kb=False)
-
-def _strip_command_prefix(text: str, intent: str) -> str:
-    """去掉 /codehub 等命令前缀。"""
-    stripped = re.sub(rf"^/{intent}\s*", "", text.strip(), flags=re.IGNORECASE).strip()
-    return stripped or text
-
-def handle_skill_intent(intent: str, question: str, context: str, chat_key: str):
-    """通用 skill handler：让 codeagent 自动调用对应 skill（外置 prompts/skill-operation.md）。"""
-    skill_name = SKILL_NAMES.get(intent, intent)
-    user_cmd = _strip_command_prefix(question, intent)
-    prompt = PROMPTS.get("skill-operation", {
-        "skill_name": skill_name,
-        "user_cmd": user_cmd,
-        "context": context[:200],
-        "info_redline": info_redline(chat_key),
-        "send_msg_path": str(BASE_DIR / "send_msg.py"),
-        "example_account": ADMIN_ACCT or "l30026134",
-    })
-    answer = ask_agent(prompt, chat_key, scene=Scene.CHAT,
-                       timeout=ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
-    if len(answer) > _max_reply_len():
-        answer = answer[:_max_reply_len()] + "…"
-    return HandlerResult(answer, from_kb=True, write_kb=False)
-
-def handle_codehub(question, context, image_path, chat_key, sender, bot):
-    return handle_skill_intent("codehub", question, context, chat_key)
-
-def handle_onebox(question, context, image_path, chat_key, sender, bot):
-    return handle_skill_intent("onebox", question, context, chat_key)
-
-def handle_wiki(question, context, image_path, chat_key, sender, bot):
-    return handle_skill_intent("wiki", question, context, chat_key)
-
-
-# ══════════════════════════════════════════════════════════
-# 自动修复 Handler（/autofix，顺序批处理反馈表问题）
-# ══════════════════════════════════════════════════════════
-
 AUTOFIX_SCRIPT = BASE_DIR / "scripts" / "auto_fix.ps1"
-
-def _parse_autofix_args(question: str) -> tuple[list[str], str]:
-    """解析 /autofix 附带参数，返回 (传给脚本的参数列表, 给用户的说明)。
-
-    支持：/autofix 5（本轮最多 5 条）、/autofix --row 26（只处理该行）、
-    /autofix --dry-run（只分诊不回写）、/autofix --login（一次性登录 OneBox）。
-    """
-    text = re.sub(r"^/autofix\b|^/自动修复\b", "", question, flags=re.IGNORECASE).strip()
-    args: list[str] = []
-    notes: list[str] = []
-    if re.search(r"--login|登录", text, flags=re.IGNORECASE):
-        # 登录模式不跑修复，其它参数无意义
-        return ["-LoginOnly"], "（一次性登录）"
-    if re.search(r"--dry-run|-whatif|干跑", text, flags=re.IGNORECASE):
-        args += ["-WhatIf"]
-        notes.append("干跑")
-    if re.search(r"--no-mr|不提MR", text, flags=re.IGNORECASE):
-        args += ["-NoMR"]
-        notes.append("不提MR")
-    if re.search(r"--no-write|不回写", text, flags=re.IGNORECASE):
-        args += ["-NoWrite"]
-        notes.append("不回写")
-    nums = [t for t in text.split() if re.fullmatch(r"\d+", t)]
-    row_tok = re.search(r"--row[=\s]+(\d+)", text)
-    if row_tok:
-        args += ["-Row", row_tok.group(1)]
-        notes.append(f"仅行 {row_tok.group(1)}")
-        rest = [n for n in nums if n != row_tok.group(1)]
-    else:
-        rest = nums
-    if rest:
-        args += ["-MaxItems", rest[0]]
-        notes.append(f"最多 {rest[0]} 条")
-    return args, ("（" + "，".join(notes) + "）" if notes else "")
-
-def handle_autofix(question, context, image_path, chat_key, sender, bot):
-    """触发反馈表自动修复流水线。后台子进程跑 auto_fix.ps1，
-    逐行读取 @@PROGRESS@@ 输出实时转群消息，不阻塞机器人主循环。"""
-    if not AUTOFIX_SCRIPT.exists():
-        return HandlerResult(f"auto_fix.ps1 不存在: {AUTOFIX_SCRIPT}", from_kb=True, write_kb=False)
-    if bot is None or bot._loop is None:
-        return HandlerResult("机器人实例不可用，无法启动自动修复", from_kb=True, write_kb=False)
-
-    # 已在跑则拒绝（单实例互斥）
-    if getattr(bot, "_autofix_proc", None) and bot._autofix_proc.poll() is None:
-        return HandlerResult("自动修复已在进行中，请等待本轮完成（每条处理完都会实时汇报）", from_kb=True, write_kb=False)
-
-    # 目标会话（群或私聊），进度消息发回这里
-    if chat_id_is_group(chat_key):
-        reply_to = chat_key[2:]   # 群聊 g:{groupId} → groupId
-    else:
-        reply_to = sender         # 私聊 p:{sender} → 发送者工号
-
-    extra_args, args_note = _parse_autofix_args(question)
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-           "-File", str(AUTOFIX_SCRIPT),
-           "-RepoDir", SOURCE_REPO,
-           "-Codeagent", CODEAGENT,
-           "-CaCert", CODEAGENT_CA_CERT or ""] + extra_args
-
-    import subprocess
-    import threading
-
-    def _run():
-        sent_any = False
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
-                cwd=str(BASE_DIR),
-            )
-            bot._autofix_proc = proc
-            for line in proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                if line.startswith("@@PROGRESS@@"):
-                    try:
-                        p = json.loads(line[len("@@PROGRESS@@"):])
-                        msg = p.get("msg", "")
-                        if msg:
-                            sent_any = True
-                            asyncio.run_coroutine_threadsafe(
-                                bot.send_group_message(msg, reply_to), bot._loop)
-                    except Exception as e:
-                        print(f"[{now()}] autofix 进度解析失败: {e}")
-                else:
-                    # 非 progress 行写日志（含启动/汇总）
-                    print(f"[autofix] {line}")
-            proc.wait()
-            tail = f"自动修复进程退出（code={proc.returncode}）"
-            print(f"[{now()}] {tail}")
-            # 脚本内部失败已通过 stage=fail 汇报过，这里只补报没有收到任何进度的情况
-            if proc.returncode != 0 and not sent_any:
-                asyncio.run_coroutine_threadsafe(
-                    bot.send_group_message(
-                        f"⚠️ {tail}，详见日志 %TEMP%\\ea_autofix\\ 下 run_*.log", reply_to),
-                    bot._loop)
-        except Exception as e:
-            print(f"[{now()}] autofix 执行异常: {e}")
-            try:
-                asyncio.run_coroutine_threadsafe(
-                    bot.send_group_message(f"⚠️ 自动修复异常: {e}", reply_to), bot._loop)
-            except Exception:
-                pass
-        finally:
-            bot._autofix_proc = None
-
-    bot._autofix_proc = None
-    threading.Thread(target=_run, daemon=True, name="autofix").start()
-    return HandlerResult(
-        f"🚀 自动修复流水线已启动{args_note}：按行号顺序处理反馈表中"
-        "「状态空 + L 列空」的问题，每条完成立即汇报"
-        "（bug→修复+提MR+回写L列；非bug→跳过修复只回写结论）。\n"
-        "浏览器全程在后台无窗口运行，不会弹窗；源码仓需干净并停在目标基线分支。\n"
-        "首次使用或登录过期时，发送 /autofix --login 扫码登录一次即可。",
-        from_kb=True, write_kb=False)
-
-
-def chat_id_is_group(chat_key: str) -> bool:
-    return chat_key.startswith("g:")
-
-
-# ══════════════════════════════════════════════════════════
-# 定时任务 Handler（/定时）
-# ══════════════════════════════════════════════════════════
-
 SCHEDULE_ALLOWED = set(CFG.get("schedule_allowed", []))
 SCHEDULE_MAX_PER_USER = int(CFG.get("schedule_max_per_user", 10))
-
-
-def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
-    """权限判定：私聊任何人可建（只能发自己）；群聊仅白名单。
-    （阶段四 4.2：白名单与管理员走热加载快照）"""
-    if chat_id_is_group(chat_key):
-        if (sender in frozenset(_live("schedule_allowed", ()))
-                or sender == _admin_acct()):
-            return True, ""
-        return False, ("🤖【WeITSMbot·定时】群聊中仅管理员可创建定时任务。\n"
-                       "你可以私聊我创建，结果会私发给你。")
-    return True, ""
-
-
-# ══════════════════════════════════════════════════════════
-# 消息监听 Handler（/监听）
-# ══════════════════════════════════════════════════════════
-
 WATCHER_ALLOWED = set(CFG.get("watcher_allowed", CFG.get("schedule_allowed", [])))
 WATCH_MAX_PER_USER = int(CFG.get("watcher_max_per_user", 10))
 
-
-def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
-    """监听规则会触发无人值守动作，权限比定时任务更严：
-    私聊仅白名单；群聊仅白名单。默认沿用 schedule_allowed。
-    （阶段四 4.2：白名单与管理员走热加载快照）
-    """
-    allowed = _live("watcher_allowed", ()) or _live("schedule_allowed", ())
-    if sender in frozenset(allowed) or sender == _admin_acct():
-        return True, ""
-    return False, ("🤖【WeITSMbot·监听】监听规则会触发无人值守动作，"
-                   "仅管理员可配置。如需开通请联系群主。")
-
-
-def _admin_override(sender: str) -> bool:
-    """管理员可跨人操作监听/定时任务。
-
-    仅作用于命令通道（/监听、/定时），不影响 AI 写文件的权限限制。
-    （阶段四 4.2：管理员账号热加载）
-    """
-    acct = _admin_acct()
-    return bool(acct) and sender.lower() == acct.lower()
-
-
-def _owner_scope(sender: str) -> str:
-    """归属过滤值：管理员返回空串（不限归属），其他人返回自己的工号。"""
-    return "" if _admin_override(sender) else sender
-
-
-def handle_watch(question, context, image_path, chat_key, sender, bot):
-    """监听模式：/监听 创建，/监听列表 等管理。"""
-    ok, err = _watcher_perm(sender, chat_key)
-    if not ok:
-        return HandlerResult(err, from_kb=True, write_kb=False)
-
-    body = re.sub(r"^/监听\s*", "", question).strip()
-    low = body.lower()
-
-    # 结果发送目标：群聊回本群；私聊发自己
-    if chat_id_is_group(chat_key):
-        notify = {"type": "group", "id": chat_key[2:]}
-        group_id = chat_key[2:]
-    else:
-        notify = {"type": "private", "id": sender}
-        group_id = ""
-
-    # ── 管理命令 ──
-    if body in ("列表", "list", ""):
-        return HandlerResult(watcher.format_watcher_list(sender),
-                             from_kb=True, write_kb=False)
-    if low.startswith("详情"):
-        wid = body[2:].strip()
-        if not wid:
-            return HandlerResult("用法：/监听详情 <id>", from_kb=True, write_kb=False)
-        return HandlerResult(watcher.format_watcher_detail(wid, sender),
-                             from_kb=True, write_kb=False)
-    if low.startswith("删除") or low.startswith("delete"):
-        wid = re.sub(r"^(删除|delete)", "", body, flags=re.I).strip()
-        if not wid:
-            return HandlerResult("用法：/监听删除 <id>", from_kb=True, write_kb=False)
-        gone = watcher.remove_watcher(wid, _owner_scope(sender))
-        return HandlerResult(f"✅ 已删除 `{wid}`" if gone
-                             else f"未找到监听规则 `{wid}`（或不属于你）",
-                             from_kb=True, write_kb=False)
-    if low.startswith("暂停") or low.startswith("pause"):
-        wid = re.sub(r"^(暂停|pause)", "", body, flags=re.I).strip()
-        hit = watcher.set_enabled(wid, _owner_scope(sender), False)
-        return HandlerResult(f"⏸ 已暂停 `{wid}`" if hit else f"未找到 `{wid}`",
-                             from_kb=True, write_kb=False)
-    if low.startswith("恢复") or low.startswith("resume"):
-        wid = re.sub(r"^(恢复|resume)", "", body, flags=re.I).strip()
-        hit = watcher.set_enabled(wid, _owner_scope(sender), True)
-        return HandlerResult(f"▶️ 已恢复 `{wid}`" if hit else f"未找到 `{wid}`",
-                             from_kb=True, write_kb=False)
-
-    # ── 创建 ──（裸 /监听 走上方「列表」分支返回 list_empty+示例，无独立 usage 文案）
-
-    mine = watcher.list_watchers(sender)
-    max_rules = int(_live("watcher_max_per_user", WATCH_MAX_PER_USER) or 10)
-    if len(mine) >= max_rules:
-        try:
-            txt = _render_tpl(watcher._watcher_tpl("limit_exceeded"), {
-                "count": len(mine), "limit": max_rules})
-            return HandlerResult(txt, from_kb=True, write_kb=False)
-        except Exception:
-            pass
-        return HandlerResult(
-            f"你已有 {len(mine)} 条监听规则，上限 {max_rules} 条。"
-            "请先用 /监听删除 <id> 清理。", from_kb=True, write_kb=False)
-
-    plan = watcher.parse_watcher(body, group_id)
-    if not plan.get("ok"):
-        try:
-            txt = _render_tpl(watcher._watcher_tpl("parse_failed"), {
-                "bot_display_name": _bot_display_name(),
-                "ambiguity": plan.get("ambiguity", "")})
-            return HandlerResult(txt, from_kb=True, write_kb=False)
-        except Exception:
-            pass
-        return HandlerResult(
-            f"🤖【{_bot_display_name()}·监听】没能理解这个触发规则：{plan.get('ambiguity')}\n"
-            "请说清楚：谁（可省略）、说什么关键词、命中后做什么。",
-            from_kb=True, write_kb=False)
-
-    watcher.stash_pending(chat_key, plan, sender, group_id, notify)
-    return HandlerResult(watcher.format_preview(plan, group_id),
-                         from_kb=True, write_kb=False)
-
-
-# 待确认阶段的三种批复：确认 / 取消 / 修改（修改必须带内容，裸"修改"也算）
-_VERDICT_YES = ("是", "是的", "对", "对的对的", "好", "好的", "行", "可以", "同意",
-                "确认", "创建", "yes", "y", "ok", "通过")
-_VERDICT_NO = ("否", "取消", "不", "不要", "不用", "算了", "算了不用了",
-               "no", "n", "cancel")
-_MODIFY_RE = re.compile(r"^(修改|改一下|调整|revise|edit|modify)\b", re.I)
-
-
-def _pending_verdict(text: str) -> str:
-    """判断这条消息是不是对"待确认任务/规则"的批复。
-
-    返回 "yes" / "no" / "modify"，不是批复返回空串。
-    只认明确的短批复，避免待确认期间把正常提问也吞掉。
-    """
-    v = re.sub(r"^[@\s]+", "", text.strip()).strip()
-    if not v or len(v) > 200:
-        return ""
-    low = v.lower()
-    if _MODIFY_RE.match(low):
-        return "modify"
-    core = low.strip("。.!！~ ")
-    if core in _VERDICT_YES:
-        return "yes"
-    if core in _VERDICT_NO:
-        return "no"
-    return ""
-
-
-def handle_schedule(question, context, image_path, chat_key, sender, bot):
-    """定时任务：创建 / 列表 / 详情 / 删除 / 暂停 / 恢复。"""
-    ok, err = _schedule_perm(sender, chat_key)
-    if not ok:
-        return HandlerResult(err, from_kb=True, write_kb=False)
-
-    body = re.sub(r"^/定时\s*", "", question).strip()
-    low = body.lower()
-
-    # 结果发送目标：私聊发自己；群聊发本群
-    if chat_id_is_group(chat_key):
-        receiver = {"type": "group", "id": chat_key[2:]}
-    else:
-        receiver = {"type": "private", "id": sender}
-
-    # ── 管理命令 ──
-    if body in ("列表", "list", ""):
-        return HandlerResult(schedule_user.format_task_list(sender),
-                             from_kb=True, write_kb=False)
-    if low.startswith("详情"):
-        tid = body[2:].strip()
-        if not tid:
-            return HandlerResult("用法：/定时详情 <id>", from_kb=True, write_kb=False)
-        return HandlerResult(schedule_user.format_task_detail(sender, tid),
-                             from_kb=True, write_kb=False)
-    if low.startswith("删除") or low.startswith("delete"):
-        tid = re.sub(r"^(删除|delete)", "", body, flags=re.I).strip()
-        if not tid:
-            return HandlerResult("用法：/定时删除 <id>", from_kb=True, write_kb=False)
-        gone = schedule_user.remove_task(tid, sender)
-        msg = f"✅ 已删除 `{tid}`" if gone else f"未找到任务 `{tid}`（或不属于你）"
-        return HandlerResult(msg, from_kb=True, write_kb=False)
-    if low.startswith("暂停") or low.startswith("pause"):
-        tid = re.sub(r"^(暂停|pause)", "", body, flags=re.I).strip()
-        hit = schedule_user.set_enabled(tid, sender, False)
-        msg = f"⏸ 已暂停 `{tid}`" if hit else f"未找到任务 `{tid}`"
-        return HandlerResult(msg, from_kb=True, write_kb=False)
-    if low.startswith("恢复") or low.startswith("resume"):
-        tid = re.sub(r"^(恢复|resume)", "", body, flags=re.I).strip()
-        hit = schedule_user.set_enabled(tid, sender, True)
-        msg = f"▶️ 已恢复 `{tid}`" if hit else f"未找到任务 `{tid}`"
-        return HandlerResult(msg, from_kb=True, write_kb=False)
-
-    # ── 创建 ──
-    if not body:
-        return HandlerResult(
-            "🤖【WeITSMbot·定时】\n"
-            "创建：直接说时间 + 要做什么，例如\n"
-            "  @我 每天 9 点看看有没有待我检视的 MR\n"
-            "管理：/定时列表｜/定时详情 <id>｜/定时暂停 <id>｜"
-            "/定时恢复 <id>｜/定时删除 <id>",
-            from_kb=True, write_kb=False)
-
-    mine = schedule_user.list_user_tasks(sender)
-    if len(mine) >= SCHEDULE_MAX_PER_USER:
-        return HandlerResult(
-            f"你已有 {len(mine)} 个定时任务，上限 {SCHEDULE_MAX_PER_USER} 个。"
-            "请先用 /定时删除 <id> 清理。", from_kb=True, write_kb=False)
-
-    plan = schedule_user.parse_schedule(body)
-    if not plan.get("ok"):
-        return HandlerResult(
-            f"🤖【WeITSMbot·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
-            "请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。",
-            from_kb=True, write_kb=False)
-
-    schedule_user.stash_pending(chat_key, plan, sender, receiver)
-    return HandlerResult(schedule_user.format_preview(plan, receiver),
-                         from_kb=True, write_kb=False)
-
-
-# ══════════════════════════════════════════════════════════
-# 定时任务 Handler（自然语言创建 + 管理）
-# ══════════════════════════════════════════════════════════
-# （SCHEDULE_ALLOWED 重复定义已删：与上方 :1421 同一定义，阶段三 3.4）
-
-
-def _schedule_receiver(chat_key: str, sender: str) -> dict:
-    """定时任务结果的投递目标。
-
-    群聊 → 回本群；私聊 → 只发给自己（决策：私聊建任务只能发创建者）。
-    """
-    if chat_id_is_group(chat_key):
-        return {"type": "group", "id": chat_key[2:]}
-    return {"type": "private", "id": sender}
-
-
-def _schedule_allowed(chat_key: str, sender: str) -> tuple[bool, str]:
-    """群聊仅白名单可建；私聊任何人都可以（但只能发给自己）。
-    （阶段四 4.2：白名单热加载）"""
-    if not chat_id_is_group(chat_key):
-        return True, ""
-    if sender in frozenset(_live("schedule_allowed", ())):
-        return True, ""
-    return False, ("定时任务在群聊中仅限管理员创建。"
-                   "你可以私聊我创建，结果只会发给你自己。")
-
-
-
-
-
-# ══════════════════════════════════════════════════════════
-# 日志分析 Handler
-# ══════════════════════════════════════════════════════════
-
-def _extract_zip(zip_path: str) -> str:
-    """解压 zip 到临时目录，返回目录路径。失败返回空字符串。
-
-    下载文件可能是"边写边返回"（写盘延迟），解压失败时短重试几次扛过窗口。
-    """
-    import zipfile
-    import tempfile
-    import time
-    last_err = None
-    for attempt in range(3):
-        try:
-            extract_dir = tempfile.mkdtemp(prefix="log_analysis_")
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(extract_dir)
-            print(f"[{now()}] 日志包已解压: {zip_path} → {extract_dir}")
-            return extract_dir
-        except Exception as e:
-            last_err = e
-            print(f"[{now()}] 解压失败(第{attempt + 1}/3次): {e}")
-            time.sleep(2)
-    return ""
-
-def _is_large_log_zip(path: str, extract_dir: str = "") -> bool:
-    """日志包是否算"大"（决定超时与提示语）。
-
-    判断依据取两者较大：压缩包大小、解压后总大小。日志文本压缩比高，
-    小 zip 解压后可能上 10MB，只看 zip 会误判成小包导致超时。
-    解压目录未提供或计算失败时退回只看 zip。
-    """
-    if not path or not path.lower().endswith(".zip"):
-        return False
-    size_mb = 0.0
-    try:
-        size_mb = os.path.getsize(path) / 1048576
-    except OSError:
-        pass
-    if extract_dir:
-        try:
-            total = 0
-            for root, _dirs, names in os.walk(extract_dir):
-                for n in names:
-                    try:
-                        total += os.path.getsize(os.path.join(root, n))
-                    except OSError:
-                        pass
-            size_mb = max(size_mb, total / 1048576)
-        except Exception:
-            pass
-    return size_mb > LARGE_LOG_ZIP_MB
-
-
-def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
-    """日志分析：下载的 zip 自动解压，传路径让 LLM 自行读取分析。
-    每次 /日志分析+文件 开新 session，后续追问复用同一 session。
-    大日志包（>10MB）放宽超时到 30 分钟。
-    """
-    ck = chat_key or f"g:{GROUP_ID}"
-    has_command = bool(re.match(r"^/(日志分析|log)\b", question.strip(), re.IGNORECASE))
-
-    # 判断是首次分析还是后续追问。
-    # 必须问 agent 层：会话 id 带 backend 前缀（sdk:/print:），直接读 STATE 拿不到。
-    # MR ②：log 场景 key 走 router（tier 固化；无轮换——log 会话由 TTL 管理）
-    log_key = skey(ck, Scene.LOG)
-    is_followup = False
-    has_session = bool(AGENT and AGENT.has_session(log_key))
-    if has_session and AGENT.session_age(log_key) < LOG_SESSION_TTL:
-        is_followup = not has_command  # 有命令前缀 = 新分析，无命令 = 追问
-    elif has_session:
-        AGENT.drop_session(log_key)                        # 过期清理
-
-    if has_command:
-        user_cmd = re.sub(r"^/(日志分析|log)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
-        if not user_cmd:
-            user_cmd = "请分析日志中的异常和问题根因"
-    else:
-        user_cmd = question.strip()
-        if not user_cmd:
-            user_cmd = "请继续分析"
-
-    attachment_hint = ""
-    extract_dir = ""  # 无 zip 时保持空，供后面判断超时用
-    if image_path:
-        if image_path.lower().endswith(".zip"):
-            extract_dir = _extract_zip(image_path)
-            if extract_dir:
-                attachment_hint = (
-                    f"用户上传了一个日志压缩包，已解压到：{extract_dir}\n"
-                    f"**重点关注 debug/ 下的 .txt 和 projects/ 下的 .jsonl。**\n"
-                    f"**建议优先看时间更新的文件（文件名含日期如 2026-10-27，越新越优先），"
-                    f"旧日志（如 10-21/10-22）需要时再看。**\n"
-                    f"- debug/*.txt — 调试日志（关注 ERROR/WARN/异常堆栈/启动失败/鉴权）\n"
-                    f"- projects/*.jsonl — 会话记录（关注工具调用链、assistant 回复、last-prompt）\n"
-                    f"- projects/*/observability/obs.jsonl — 可观测性事件（context-prune、token 用量）\n"
-                    f"可以先用 Bash `find {extract_dir} -type f` 列出文件（含大小和修改时间），"
-                    f"据此从最相关的文件入手分析。\n\n"
-                )
-            else:
-                attachment_hint = f"用户上传了一个 zip 文件但解压失败，原始文件路径：{image_path}\n请用 Read 工具尝试读取。\n\n"
-        else:
-            attachment_hint = f"用户上传了日志截图，文件路径：{image_path}\n请用 Read 工具查看图片内容并分析。\n\n"
-
-    # prompt 外置（阶段二）：prompts/log-analysis.md / log-analysis-followup.md
-    if is_followup:
-        prompt = PROMPTS.get("log-analysis-followup", {
-            "user_cmd": user_cmd,
-            "info_redline": info_redline(chat_key),
-        })
-    else:
-        prompt = PROMPTS.get("log-analysis", {
-            "user_cmd": user_cmd,
-            "attachment_hint": attachment_hint,
-            "info_redline": info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
-        })
-
-    # 大日志包（压缩包或解压后 >10MB）给足 30 分钟；小包沿用原超时
-    timeout = (LARGE_LOG_TIMEOUT if _is_large_log_zip(image_path, extract_dir)
-               else ANSWER_TIMEOUT * 3)
-
-    # 会话键带 log: 前缀，与群答疑上下文隔离；会话落 state.json，重启后可继续追问
-    if not is_followup and AGENT:
-        AGENT.drop_session(log_key)          # 新分析 = 强制新会话（含内存缓存）
-    res = ask_agent_result(prompt, chat_key=log_key, timeout=timeout, kind="log")
-
-    answer = (res.text if res.ok else "") or "日志分析未能完成，请稍后再试。"
-    return HandlerResult(answer, from_kb=True, write_kb=False)
-
-def handle_teamwork(question, context, image_path, chat_key, sender, bot):
-    """协作模式：/teamwork 进入后，后续消息直接对接 codeagent，不走意图路由。
-    每次 /teamwork 开新 session，后续追问复用同一 session。
-    """
-    ck = chat_key or f"g:{GROUP_ID}"
-    info = bot._teamwork_sessions.get(ck) if bot else None
-
-    # 判断是首次进入（session_id 为空）还是后续追问
-    is_first = not (info and info.get("session_id"))
-
-    # 提取实际消息内容
-    if is_first:
-        user_msg = _strip_command_prefix(question, "teamwork")
-    else:
-        user_msg = question.strip()
-    if not user_msg:
-        user_msg = "请开始。"
-
-    if is_first:
-        # 首次：开新 session（prompt 外置阶段二：prompts/teamwork.md）
-        task_desc = info.get("task", "") if info else ""
-        if task_desc:
-            intro_line = f"群成员发起了以下任务：{task_desc}"
-        else:
-            intro_line = f"群成员说：{user_msg}"
-        prompt = PROMPTS.get("teamwork", {
-            "intro_line": intro_line,
-            "context": context[:200],
-            "info_redline": info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
-        })
-        # MR ②：teamwork 场景 key 走 router（topic 槽可轮换——协作换任务=换话题）
-        tw_key = skey(ck, Scene.TEAMWORK)
-        res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
-                               kind="teamwork")
-        if res.ok and bot:
-            bot._teamwork_sessions[ck]["session_id"] = res.session_id
-            bot._save_teamwork_state()
-            print(f"[{now()}] 协作新会话: {ck} → {res.session_id}")
-        answer = res.text if res.ok else ""
-    else:
-        # 追问：复用同一会话（prompt 外置阶段二：prompts/teamwork-followup.md）
-        tw_key = skey(ck, Scene.TEAMWORK)
-        prompt = PROMPTS.get("teamwork-followup", {"user_msg": user_msg})
-        res = ask_agent_result(prompt, chat_key=tw_key, timeout=ANSWER_TIMEOUT * 3,
-                               kind="teamwork")
-        # 会话失效已由 agent_client 内部重建一次；仍失败则清空状态让下次重开
-        if not res.ok and res.error in ("http_404", "session_lost"):
-            if AGENT:
-                AGENT.drop_session(tw_key)
-            bot._teamwork_sessions[ck]["session_id"] = ""
-            bot._save_teamwork_state()
-        if bot and ck in bot._teamwork_sessions:
-            bot._teamwork_sessions[ck]["ts"] = time.time()
-            bot._save_teamwork_state()
-        answer = res.text if res.ok else ""
-
-    answer = answer or "协作处理未能完成，请稍后再试。"
-    if len(answer) > _max_reply_len():
-        answer = answer[:_max_reply_len()] + "…"
-    return HandlerResult(answer, from_kb=True, write_kb=False)
-
-def _unpack_result(r):
-    """兼容旧 2-tuple 和新 HandlerResult。"""
-    if isinstance(r, HandlerResult):
-        return r.answer, r.from_kb, r.write_kb
-    return r[0], r[1], True
-
-INTENT_HANDLERS = {
-    "help": "handle_help",
-    "config": "handle_config",
-    "session": "handle_session",
-    "chitchat": "handle_chitchat",
-    "codehub": "handle_codehub",
-    "onebox": "handle_onebox",
-    "wiki": "handle_wiki",
-    "teamwork": "handle_teamwork",
-    "log_analysis": "handle_log_analysis",
-    "autofix": "handle_autofix",
-    "schedule": "handle_schedule",
-    "watch": "handle_watch",
-    "qa": "answer_question",
-}
-
-
-# ── MR ② 阶段 C：/会话 命令族（设计 3.5；模板 session-formats.json） ──
-
-_SESSION_TPL_CACHE: dict | None = None
-_SESSION_TPL_MTIME: float = -1.0
-
-
-def _session_tpl(key: str) -> str:
-    """读 templates/session-formats.json 文案（mtime 缓存，热生效）。"""
-    global _SESSION_TPL_CACHE, _SESSION_TPL_MTIME
-    p = BASE_DIR / "templates" / "session-formats.json"
-    try:
-        mtime = p.stat().st_mtime
-    except OSError:
-        return ""
-    if _SESSION_TPL_CACHE is None or _SESSION_TPL_MTIME != mtime:
-        try:
-            _SESSION_TPL_CACHE = json.loads(p.read_text(encoding="utf-8-sig"))
-            _SESSION_TPL_MTIME = mtime
-        except Exception as e:
-            print(f"[{now()}] [模板] session-formats.json 加载失败: {e}")
-            _SESSION_TPL_CACHE, _SESSION_TPL_MTIME = {}, mtime
-    return _SESSION_TPL_CACHE.get(key, "") or ""
-
-
-def _session_render(key: str, **ctx) -> str:
-    """渲染会话命令文案；模板缺失/渲染失败退化纯文本（不吞内容）。"""
-    tpl = _session_tpl(key)
-    if tpl:
-        try:
-            return _render_tpl(tpl, ctx)
-        except Exception as e:
-            print(f"[{now()}] [模板] session {key} 渲染失败({e})，退化纯文本")
-    return f"[{key}] " + " ".join(str(v) for v in ctx.values())
-
-
-def handle_session(question, context, image_path, chat_key, sender, bot):
-    """/会话 命令族（MR ② 设计 3.5，评审定案：新话题/切槽全员、重置管理员或发起人）。
-
-    /会话 / /会话列表   → 本会话点的会话清单（场景×话题×活跃时间）
-    /新话题             → rotate（历史切断，旧槽保留可切回）
-    /会话切 <tN>        → 切回话题槽
-    /会话重置           → drop 当前 chat 会话（下一条消息重建）
-    """
-    ck = chat_key or f"g:{GROUP_ID}"
-    q = question.strip()
-
-    # /新话题
-    if q.startswith("/新话题"):
-        if not _live("session_topic_enabled", True):
-            return HandlerResult(_session_render("topic_disabled"),
-                                 from_kb=True, write_kb=False)
-        topic = ROUTER.rotate_topic(ck, Scene.CHAT)
-        return HandlerResult(
-            _session_render("topic_rotated", topic=topic),
-            from_kb=True, write_kb=False)
-
-    body = re.sub(r"^/会话(列表)?\s*", "", q).strip()
-
-    # /会话切 <tN>
-    if body.startswith("切"):
-        arg = body[1:].strip()
-        if not _live("session_topic_enabled", True):
-            return HandlerResult(_session_render("topic_disabled"),
-                                 from_kb=True, write_kb=False)
-        if ROUTER.switch_topic(ck, Scene.CHAT, arg):
-            return HandlerResult(
-                _session_render("topic_switched", topic=arg),
-                from_kb=True, write_kb=False)
-        return HandlerResult(
-            _session_render("topic_invalid", topic=arg or "?",
-                            max=int(_live("session_topic_max", 5) or 5)),
-            from_kb=True, write_kb=False)
-
-    # /会话重置
-    if body.startswith("重置"):
-        key = skey(ck, Scene.CHAT)
-        if not _admin_override(sender):
-            # 发起人判定：会话元数据里没有"发起人"概念（群会话是公共记忆），
-            # 保守处理——非管理员一律拒绝（评审定案"管理员或发起人"中
-            # 发起人仅适用私聊场景：私聊里 sender 即发起人）
-            if not ck.startswith("p:"):
-                return HandlerResult(_session_render("reset_denied"),
-                                     from_kb=True, write_kb=False)
-        if AGENT:
-            AGENT.drop_session(key)
-        SESSION_STORE.drop(key)
-        return HandlerResult(
-            _session_render("reset_done", session_key=key),
-            from_kb=True, write_kb=False)
-
-    # /会话 或 /会话列表（默认）——列本会话点
-    rows = ROUTER.list_sessions(ck)
-    if not rows:
-        return HandlerResult(
-            _session_render("list_empty", bot_display_name=_bot_display_name()),
-            from_kb=True, write_kb=False)
-    lines = [_session_render("list_header",
-                             bot_display_name=_bot_display_name(),
-                             count=len(rows))]
-    cur_topic = ROUTER.current_topic(ck, Scene.CHAT)
-    for r in rows[:10]:
-        updated = time.strftime(
-            "%m-%d %H:%M",
-            time.localtime(r.get("updated_at") or 0)) if r.get("updated_at") else "-"
-        mark = " ←当前" if (r["scene"] == "chat" and r["topic"] == cur_topic) else ""
-        lines.append(_session_render(
-            "list_item", scene=r["scene"], scope=r["scope"], tier=r["tier"],
-            topic=r["topic"] + mark, updated=updated))
-    lines.append(_session_render("list_footer"))
-    return HandlerResult("\n".join(lines), from_kb=True, write_kb=False)
-
-
-def handle_config(question, context, image_path, chat_key, sender, bot):
-    """管理员运维命令（阶段四 4.4）：手动触发配置重载 + 当前生效值速览。
-
-    仅管理员（admin_acct）可用；非管理员一律拒绝并提示。
-    /config            → 立即热重载（等价于 watch 线程的下个周期）
-    /config show       → 显示关键 L1 字段当前生效值
-    """
-    if not _admin_override(sender):
-        return HandlerResult("🤖【WeITSMbot】/config 仅管理员可用",
-                             from_kb=True, write_kb=False)
-    body = re.sub(r"^/config\b|^/配置\b", "", question, flags=re.IGNORECASE).strip().lower()
-    if body.startswith("show") or body.startswith("查看"):
-        cfg = CONFIG_LOADER.current
-        lines = [
-            "🤖【WeITSMbot】当前生效配置（L1）",
-            f"  group_id: {cfg['group_id']}",
-            f"  group_ids: {len(_group_ids())} 个群",
-            f"  internal_group_ids: {len(_internal_group_ids())} 个群",
-            f"  bot_display_name: {_bot_display_name()}",
-            f"  admin_acct: {_admin_acct()}",
-            f"  max_reply_len: {_max_reply_len()}",
-            f"  public_sender_max_rounds: {_public_sender_max_rounds()}",
-            f"  enable_config_hot_reload: {cfg.get('enable_config_hot_reload', True)}",
-            f"  _loaded_at: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(cfg._loaded_at or 0))}",
-        ]
-        return HandlerResult("\n".join(lines), from_kb=True, write_kb=False)
-    cfg = CONFIG_LOADER.check_reload()
-    if cfg is None:
-        # 再跑一次 load 强制刷新（mtime 无变化时 check_reload 返回 None）
-        try:
-            cfg = CONFIG_LOADER.load()
-            return HandlerResult("🤖【WeITSMbot】配置已重载（内容无变化）",
-                                 from_kb=True, write_kb=False)
-        except ConfigError as e:
-            return HandlerResult(f"🤖【WeITSMbot】重载失败：{e}",
-                                 from_kb=True, write_kb=False)
-    return HandlerResult("🤖【WeITSMbot】配置已热重载（L1 已生效；L0 变更需重启）",
-                         from_kb=True, write_kb=False)
+_intent_classify.init(
+    command_rules=COMMAND_RULES,
+    router_prompt_template=ROUTER_PROMPT_TEMPLATE,
+    agent_getter=lambda: AGENT,   # 晚绑定：main() 中构建后生效
+    router_timeout=ROUTER_TIMEOUT,
+)
+_intent_handlers.init(
+    # 闭包动态解析 earobot._live（测试可 patch，热加载语义不变）
+    live=lambda key, default=None: _live(key, default),
+    prompts=PROMPTS,
+    info_redline=info_redline,
+    base_dir=BASE_DIR,
+    admin_acct=ADMIN_ACCT,
+    ask_agent=ask_agent,
+    ask_agent_result=ask_agent_result,
+    answer_question=answer_question,
+    chitchat_scene_fn=chitchat_scene,
+    max_reply_len=_max_reply_len,
+    skill_names=SKILL_NAMES,
+    answer_timeout=ANSWER_TIMEOUT,
+    templates_dir=TEMPLATES_DIR,
+    autofix_script=AUTOFIX_SCRIPT,
+    source_repo=SOURCE_REPO,
+    codeagent=CODEAGENT,
+    codeagent_ca_cert=CODEAGENT_CA_CERT,
+    admin_acct_getter=_admin_acct,
+    watcher_mod=watcher,
+    schedule_user_mod=schedule_user,
+    bot_display_name=_bot_display_name,
+    skey_fn=skey,
+    agent_getter=lambda: AGENT,  # 晚绑定：main() 中构建后生效
+    session_store=SESSION_STORE,
+    router=ROUTER,
+    group_id=GROUP_ID,
+    log_session_ttl=LOG_SESSION_TTL,
+    large_log_timeout=LARGE_LOG_TIMEOUT,
+    large_log_zip_mb=LARGE_LOG_ZIP_MB,
+    config_loader=CONFIG_LOADER,
+    group_ids=_group_ids,
+    internal_group_ids=_internal_group_ids,
+    public_sender_max_rounds=_public_sender_max_rounds,
+    schedule_max_per_user=SCHEDULE_MAX_PER_USER,
+    watch_max_per_user=WATCH_MAX_PER_USER,
+)
+
+# ── 兼容薄委托（签名不变；测试/调用点断言不变） ──
+HandlerResult = _intent_handlers.HandlerResult
+HELP_TEXT = _intent_handlers.HELP_TEXT
+INTENT_HANDLERS = _intent_handlers.INTENT_HANDLERS
+CHITCHAT_PATTERNS = _intent_classify.CHITCHAT_PATTERNS
+LLM_ROUTABLE_LABELS = _intent_classify.LLM_ROUTABLE_LABELS
+match_command = _intent_classify.match_command
+match_chitchat = _intent_classify.match_chitchat
+classify_intent = _intent_classify.classify_intent
+_parse_router_label = _intent_classify._parse_router_label
+_strip_quote_prefix = _intent_classify._strip_quote_prefix
+_load_help_text = _intent_handlers._load_help_text
+handle_help = _intent_handlers.handle_help
+handle_chitchat = _intent_handlers.handle_chitchat
+_strip_command_prefix = _intent_handlers._strip_command_prefix
+handle_skill_intent = _intent_handlers.handle_skill_intent
+handle_codehub = _intent_handlers.handle_codehub
+handle_onebox = _intent_handlers.handle_onebox
+handle_wiki = _intent_handlers.handle_wiki
+_parse_autofix_args = _intent_handlers._parse_autofix_args
+handle_autofix = _intent_handlers.handle_autofix
+chat_id_is_group = _intent_handlers.chat_id_is_group
+_schedule_perm = _intent_handlers._schedule_perm
+_watcher_perm = _intent_handlers._watcher_perm
+_admin_override = _intent_handlers._admin_override
+_owner_scope = _intent_handlers._owner_scope
+handle_watch = _intent_handlers.handle_watch
+_pending_verdict = _intent_handlers._pending_verdict
+handle_schedule = _intent_handlers.handle_schedule
+_schedule_receiver = _intent_handlers._schedule_receiver
+_schedule_allowed = _intent_handlers._schedule_allowed
+_extract_zip = _intent_handlers._extract_zip
+_is_large_log_zip = _intent_handlers._is_large_log_zip
+handle_log_analysis = _intent_handlers.handle_log_analysis
+handle_teamwork = _intent_handlers.handle_teamwork
+_unpack_result = _intent_handlers._unpack_result
+_session_tpl = _intent_handlers._session_tpl
+_session_render = _intent_handlers._session_render
+handle_session = _intent_handlers.handle_session
+handle_config = _intent_handlers.handle_config
 
 
 # ══════════════════════════════════════════════════════════
@@ -3693,7 +2869,7 @@ class WSBot:
                         AGENT.drop_session(f"log:{chat_key}")   # 过期清理
                     intent = await loop.run_in_executor(None, classify_intent, question, context)
             handler_name = INTENT_HANDLERS.get(intent, "answer_question")
-            handler = globals()[handler_name]
+            handler = _intent_handlers.resolve_handler(handler_name)
             print(f"[{now()}] 意图路由: {intent} → {handler_name}")
         else:
             # 路由器关闭时，teamwork 仍生效

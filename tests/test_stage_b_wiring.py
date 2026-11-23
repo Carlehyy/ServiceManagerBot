@@ -189,22 +189,29 @@ class TestAgentClientCompat(unittest.TestCase):
 
 
 class TestHandlerKeyCallSites(unittest.TestCase):
-    """handler 调用点已带 scene 参数（源码静态检查——防止回退）。"""
+    """handler 调用点已带 scene 参数（源码静态检查——防止回退）。
+
+    T12 迁移后 handler 族在 eabot/intent/handlers.py（源文件路径切换，断言不变）。
+    """
 
     def test_call_sites_wired(self):
         src = (ROOT / "earobot.py").read_text(encoding="utf-8")
-        self.assertIn("scene=Scene.CHAT", src)            # answer_question/skill
-        self.assertIn("scene=chitchat_scene()", src)      # handle_chitchat
-        self.assertIn("skey(ck, Scene.LOG)", src)         # handle_log_analysis
-        self.assertIn("skey(ck, Scene.TEAMWORK)", src)    # handle_teamwork
+        # T12：handler 族已迁 eabot/intent/handlers.py
+        handlers_src = (ROOT / "eabot" / "intent" / "handlers.py").read_text(
+            encoding="utf-8")
+        self.assertIn("scene=Scene.CHAT", handlers_src)   # answer_question/skill
+        self.assertIn("scene=chitchat_scene()", handlers_src)  # handle_chitchat
+        self.assertIn("skey(ck, Scene.LOG)", handlers_src)      # handle_log_analysis
+        self.assertIn("skey(ck, Scene.TEAMWORK)", handlers_src)  # handle_teamwork
         self.assertIn("_watch_key(w, wid)", src)          # run_watcher_action
         self.assertIn("Scene.SCHED.value", src)           # action_agent
 
     def test_no_raw_fstring_keys_left(self):
-        src = (ROOT / "earobot.py").read_text(encoding="utf-8")
-        self.assertNotIn('chat_key or f"g:{GROUP_ID}",', src)
-        self.assertNotIn('f"log:{ck}"', src)
-        self.assertNotIn('f"teamwork:{ck}"', src)
+        for rel in ("earobot.py", "eabot/intent/handlers.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn('chat_key or f"g:{GROUP_ID}",', src)
+            self.assertNotIn('f"log:{ck}"', src)
+            self.assertNotIn('f"teamwork:{ck}"', src)
 
 
 if __name__ == "__main__":
