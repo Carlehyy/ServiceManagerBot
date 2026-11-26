@@ -147,10 +147,15 @@ def start_welinkbot() -> subprocess.Popen | None:
         # WindowsTerminal.exe -Embedding 实例，弹出一个可见终端窗口（实测屏幕
         # 矩形 122,130-1251,765，标题为 exe 路径）。CREATE_NO_WINDOW 让内部
         # 子进程链直接继承这个不可见控制台，不会触发终端委托，全链无窗。
+        # WeLinkBot 4.0.0 起是 Electron 应用：若继承 ELECTRON_RUN_AS_NODE=1
+        # （Electron 宿主工具链常注入子进程），exe 会退化为纯 Node 解释器、
+        # 无输出静默退出（实测 exit 0）。启动前必须剥离该变量。
+        env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
         proc = subprocess.Popen(
             [_WELINKBOT_EXE],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, creationflags=0x08000000,  # CREATE_NO_WINDOW
+            env=env,
         )
         print(f"[{now()}] WeLinkBot 已启动 (PID={proc.pid})，等待 WS 就绪...")
         time.sleep(5)  # 等 exe 初始化 WS server

@@ -10,7 +10,7 @@
       "send_via": "bot",
       "receiver": {
         "type": "private",
-        "id": "l30026134"
+        "id": "h00914276"
       },
       "params": {},
       "catchup": true,
@@ -18,116 +18,8 @@
       "timeout_sec": 1800,
       "retries": 1,
       "notify_on": "failure"
-    },
-    {
-      "id": "mr_digest_z00804913_1150",
-      "enabled": true,
-      "cron": "50 11 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "z00804913"
-      },
-      "params": {
-        "groups": [
-          "812115498060886761"
-        ],
-        "label": "截至目前",
-        "scope": "all_pending"
-      },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "赵博涵 MR 待办提醒(群内全量) 11:50"
-    },
-    {
-      "id": "mr_digest_z00804913_1750",
-      "enabled": true,
-      "cron": "50 17 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "z00804913"
-      },
-      "params": {
-        "groups": [
-          "812115498060886761"
-        ],
-        "label": "截至目前",
-        "scope": "all_pending"
-      },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "赵博涵 MR 待办提醒(群内全量) 17:50"
-    },
-    {
-      "id": "mr_digest_q00807353_1030",
-      "enabled": true,
-      "cron": "30 10 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "q00807353"
-      },
-      "params": {
-        "groups": [
-          "1009370256319407149",
-          "995260277618623347"
-        ],
-        "label": "截至目前",
-        "scope": "all_pending"
-      },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "邱昌华 MR 待办提醒(群内全量) 10:30"
-    },
-    {
-      "id": "mr_digest_q00807353_1500",
-      "enabled": true,
-      "cron": "0 15 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "q00807353"
-      },
-      "params": {
-        "groups": [
-          "1009370256319407149",
-          "995260277618623347"
-        ],
-        "label": "截至目前",
-        "scope": "all_pending"
-      },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "邱昌华 MR 待办提醒(群内全量) 15:00"
-    },
-    {
-      "id": "mr_digest_q00807353_1730",
-      "enabled": true,
-      "cron": "30 17 * * *",
-      "action": "mr_owner_digest",
-      "send_via": "bot",
-      "receiver": {
-        "type": "private",
-        "id": "q00807353"
-      },
-      "params": {
-        "groups": [
-          "1009370256319407149",
-          "995260277618623347"
-        ],
-        "label": "截至目前",
-        "scope": "all_pending"
-      },
-      "raw_notify": true,
-      "timeout_sec": 300,
-      "label": "邱昌华 MR 待办提醒(群内全量) 17:30"
     }
   ],
   "_comment_duty_reminder": "值班提醒不走调度器：Windows 计划任务 EA_DutyReminder，个人身份 welink-cli，每天 09:00，独立于 bot 进程（bot 挂了也能发）",
-  "_comment_enabled": "faq_merge 由调度器统一驱动（原 schedule_daily_merge 已停用）；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送"
+  "_comment_enabled": "faq_merge 由调度器统一驱动；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送。原 WeITSM 作者的 5 个 mr_digest 任务已于服务经理Bot 部署时移除（2026-11-26）"
 }

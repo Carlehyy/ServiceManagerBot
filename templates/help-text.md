@@ -1,4 +1,4 @@
-🤖【WeITSMbot 能力清单】
+🤖【服务经理Bot 能力清单】
   •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑
   • /help → 显示本菜单
   • /config show → 管理员查看当前配置；/config → 立即热重载
