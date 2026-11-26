@@ -5,7 +5,9 @@
 - _ws_port_listening：从 WS_URL 正则解析 host/port 探测端口监听；
 - _cleanup_stale_gateways：启动时清理残留网关（仅 Windows、仅杀同名
   WeLinkBot_3.0.4.0.exe 且非 4080 端口 owner、任一解析失败打印不阻塞）；
-- start_welinkbot：端口已监听跳过 / 未配置假设手动启动 / DETACHED 启动+5s 等待；
+- start_welinkbot：端口已监听跳过 / 未配置假设手动启动 / 无窗启动+5s 等待
+  （2026-11-26：creationflags 由 DETACHED_PROCESS 改为 CREATE_NO_WINDOW，
+  原因见 start_welinkbot 内注释——修复 Win11 终端委托弹窗）；
 - _query_group_history：网关群历史查询（三级降级返回 []：配置不存在 →
   配置读取失败 → 请求异常/非 0 code）。
 
@@ -139,10 +141,16 @@ def start_welinkbot() -> subprocess.Popen | None:
         return None
     print(f"[{now()}] 启动 WeLinkBot: {_WELINKBOT_EXE}")
     try:
+        # CREATE_NO_WINDOW（0x08000000）：给 exe 一个"不可见"的控制台。
+        # 不用 DETACHED_PROCESS（0x8）：那是"无控制台"，exe 内部子进程要控制台时
+        # 系统会新开一个，Win11 上默认终端是 Windows Terminal，控制台被委托到
+        # WindowsTerminal.exe -Embedding 实例，弹出一个可见终端窗口（实测屏幕
+        # 矩形 122,130-1251,765，标题为 exe 路径）。CREATE_NO_WINDOW 让内部
+        # 子进程链直接继承这个不可见控制台，不会触发终端委托，全链无窗。
         proc = subprocess.Popen(
             [_WELINKBOT_EXE],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, creationflags=0x00000008,  # DETACHED_PROCESS
+            stdin=subprocess.DEVNULL, creationflags=0x08000000,  # CREATE_NO_WINDOW
         )
         print(f"[{now()}] WeLinkBot 已启动 (PID={proc.pid})，等待 WS 就绪...")
         time.sleep(5)  # 等 exe 初始化 WS server
