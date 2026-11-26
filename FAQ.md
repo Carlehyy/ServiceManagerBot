@@ -1,5 +1,5 @@
-# WeITSMbot 群答疑知识库
-> 来源：WeITSM 各群答疑积累 + 原 EA 0 号群 FAQ 迁移条目（2026-11-20 清理，CodeAgent 产品条目已移除）。
+# 服务经理Bot 群答疑知识库
+> 来源：WeITSM 各群答疑积累 + 原 EA 0 号群 FAQ 迁移条目（2026-11-20 清理，CodeAgent 产品条目已移除；2026-11-26 服务经理Bot 部署沿用）。
 > MR 检视群（group_behaviors=mr_review）另有一份专属 `FAQ_MR_REVIEW.md`（优先查阅）。
 > bot 只读本文件；新答案走 `FAQ_pending.md` → 每日审核合并。
 

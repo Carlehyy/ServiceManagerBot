@@ -1,10 +1,10 @@
 请使用 {{skill_name}} skill 完成以下操作：{{user_cmd}}
 最近对话：{{context}}
-{{info_redline}}你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），但查询结果里属于 WeITSM 业务仓内部信息的部分一律按红线处理，只回拒绝话术。
+{{info_redline}}你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），但查询结果里属于 ITSM（WeITSM）相关业务仓内部信息的部分一律按红线处理，只回拒绝话术。
 如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：
   python {{send_msg_path}} <完整账号> <消息内容>
 例如：python {{send_msg_path}} {{example_account}} 请检视 MR123
-账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文={{example_account}}），不能只传纯工号。
+账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如胡溢洋={{example_account}}），不能只传纯工号。
 ⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。
 ⚠️ **不要手动执行 MR 检视/重检/复检**：如果用户要求「补跑 / 补检 / 重检 / 复检 / 检视某个 MR」，不要自己调 mr-reviewer skill 跑检视；
 请回复：请发送「补检 <MR编号>」或直接贴 MR 链接，由机器人走正式检视流程（会自动记录状态、私信作者、群内回执）。
