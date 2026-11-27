@@ -1,0 +1,85 @@
+# 服务经理Bot 运行手册（1.0.0-rc.1）
+
+作者：胡溢洋 / h00914276
+
+本手册覆盖开发自测、现网切换准备和 Python 回退。**切换与发布本轮不执行**，只把步骤写清楚。
+
+## 开发自测（默认）
+
+在仓库根目录：
+
+```powershell
+npm install
+npm test
+npm run typecheck
+npm run build
+npm start
+```
+
+默认监听：
+
+- 后台 UI：http://127.0.0.1:3111/
+- 管理 API：http://127.0.0.1:4182/api/admin/health
+- 回调：http://127.0.0.1:4181/send
+
+必要约束：
+
+- 不要设置 `SMBOT_CONNECT_GATEWAY=1`。
+- 不要占用 4080/4081/4082。
+- 不要 `pm2 start ecosystem.smbot.config.cjs` 去替代现网；开发可直接 `npm start` / `node dist/smbot/index.js`。
+- `SMBOT_DATA_MODE` 默认 `isolated`，数据写 `data/smbot-dev/`。
+- 调度器默认关闭。不要加载系统 `data/tasks.json`。
+- `python scripts/smbot_send.py <账号> <消息>` 只打到 4181；`SMBOT_CALLBACK_PORT=4081` 会被拒绝。
+
+登录后台使用 `eabot_config/smbot_admin.token`，不要改写现网 `admin_api.token` 或 `eabot_config/config.json` 里的生产名单（保存会使仍在运行的 Python 热加载）。
+
+## 现网切换（下一步才做，本轮不做）
+
+前提：本候选自测通过、WeLinkBot.exe 已在 4080 登录、Python `weitsmbot` 已主动停止（切换瞬间只允许一个客户端连同一 appid）。
+
+建议步骤：
+
+1. 再次 `npm test`、`npm run build`，确认构建产物是候选版本。
+2. 停止 Python 现网进程（PM2 名 `weitsmbot`，入口 `python earobot.py`）。不要删代码树。
+3. 用 TypeScript 进程接管生产端口（**必须**同时带上这些环境变量）：
+
+   - `SMBOT_ALLOW_PROD_PORTS=1`（否则进程会拒绝监听 4081/4082、拒绝连 4080）
+   - `SMBOT_CALLBACK_PORT=4081`
+   - `SMBOT_ADMIN_PORT=4082`
+   - `SMBOT_UI_PORT=3111`（管理后台；不要去抢 4080，也不要改 3100 采集器）
+   - `SMBOT_CONNECT_GATEWAY=1`
+   - `SMBOT_WS_URL=ws://127.0.0.1:4080`
+   - `SMBOT_DATA_MODE=shared`
+   - `SMBOT_SCHEDULER=1`（若需要午夜 FAQ 合并等系统任务；共享模式下才会读系统 `tasks.json`）
+   - 按现网需要准备 `agent_backend` / SDK 凭据；若 Runtime 仍未接入，会回落 `-p`
+
+4. PM2 建议用独立应用名 `smbot`（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
+5. 确认：4080 仍是 WeLinkBot；4081/4082/3111 是 Node；日志出现网关认证成功；在已授权群里 @ 机器人能收到引用回复。
+6. 数据：
+
+   - `watchers.json`、`tasks_user.json`、FAQ 在 `shared` 下使用现网 `data/` 文件，切换前备份 `data/` 与 `eabot_config/`。
+   - 会话状态文件名是 `data/smbot_state.json`（不会覆盖 Python 的 `data/state.json`）。
+   - 调度状态是 `data/smbot_scheduler_state.json`。
+   - 管理令牌仍可用 `smbot_admin.token`；不要和 Python 的 `admin_api.token` 混写。
+
+7. CodeHub 写操作默认关闭。确认保护链无误后再考虑 `SMBOT_CODEHUB_WRITE=1`。
+8. 中断检视的自动续跑：`SMBOT_RESUME=1` 且网关已认证后才考虑对外恢复，先在小范围验证。
+
+## Python 回退
+
+若 TypeScript 现网出现问题：
+
+1. 停止 Node 进程（PM2 名 `smbot` 或手动启动的 `dist/smbot/index.js`），释放 4081/4082。
+2. 确认 WeLinkBot.exe 仍在 4080。
+3. 用原来的 `ecosystem.config.js` 启动 `weitsmbot`（`python earobot.py`）。
+4. 确认 4081/4082 恢复监听，群里 @ 机器人可回复。
+5. Python 读的是原 `data/state.json` 与 `data/scheduler_state.json`。若切换期间 TypeScript 改过共享的 `FAQ.md` / `watchers.json` / `tasks_user.json`，以切换前备份为准回滚这些文件。
+
+不要删除 `earobot.py`、`eabot/`、`requirements.txt` 或 Python 测试。
+
+## 发布（本轮不 push）
+
+- 目标远端：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`
+- 当前工作副本 `origin`：`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`（旧仓，不要推）
+- 自有仓目前只有 `feature/intent-routing`，是 2026-11-18 的 Python 期快照，历史与当前 `develop` 不同。发布时应新增 `develop` 或 `main` 推送，避免强制覆盖已有分支，除非你明确要求。
+- 不要提交密钥、token、活配置、`node_modules`、日志、`data/FAQ_review.json`、`data/duty.json`、`data/tasks.json`。

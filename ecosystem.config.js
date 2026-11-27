@@ -1,3 +1,4 @@
+// Python 版 PM2 配置，仅作 TypeScript 现网出问题后的回退，不再作为主运行入口。
 // ecosystem.config.js —— 服务经理Bot PM2 无窗托管配置
 //
 // 本文件只描述托管方式，启动由运维执行：
