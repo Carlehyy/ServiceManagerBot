@@ -360,6 +360,6 @@ npm run build
 npm start
 ```
 
-默认不连接 WeLink 网关，也不会启动 WeLinkBot.exe。完整说明见 `docs/architecture/typescript-target.md`。
+默认不连接 WeLink 网关，也不会启动 WeLinkBot.exe；开发期所有发送只进 `data/smbot-dev/smbot-outbox.jsonl`，运行期数据隔离在 `data/smbot-dev/`，调度器需 `SMBOT_SCHEDULER=1` 才启动。完整说明见 `docs/architecture/typescript-target.md`。
 
 
