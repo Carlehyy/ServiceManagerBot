@@ -1,4 +1,3 @@
-
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
@@ -9,8 +8,9 @@ import { ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText } from "../logger.js"
-import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
+import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
 import { tokenOk } from "./token.js"
+import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
 import { getOncallName } from "../features/duty.js"
 
 const PM2_APP_DEFAULT = "smbot"
@@ -29,6 +29,16 @@ export interface AdminDeps {
   ports: ListenPorts
   pm2App?: string
   startedAt?: Date
+  auth?: AuthService
+  failDelayMs?: number
+  env?: NodeJS.Dict<string>
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    authUser: AuthUser | null
+    sessionToken: string | null
+  }
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -107,35 +117,93 @@ function parsePm2App(jlist: string, name: string) {
   } catch { return null }
 }
 
-function requireAuth(deps: AdminDeps) {
-  return async (req: FastifyRequest, reply: FastifyReply) => {
-    const url = req.url.split("?")[0] || ""
-    if (url === "/api/admin/health" || url === "/api/auth/login" || !url.startsWith("/api/")) return
-    const header = req.headers.authorization
-    const cookie = (req.headers.cookie || "").split(";").map((s) => s.trim()).find((s) => s.startsWith("smbot_token="))
-    const bearer = header || (cookie ? `Bearer ${decodeURIComponent(cookie.slice("smbot_token=".length))}` : undefined)
-    if (!tokenOk(bearer, deps.token)) {
-      return reply.code(401).send({ ok: false, error: "unauthorized" })
-    }
-  }
+function clientIp(req: FastifyRequest): string {
+  const remote = req.socket?.remoteAddress ?? req.ip ?? ""
+  const xff = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim()
+  return xff && /^(127\.|::1|::ffff:127\.)/.test(remote) ? xff : remote
+}
+
+function isHttps(req: FastifyRequest): boolean {
+  return String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim() === "https" || req.protocol === "https"
+}
+
+function setSessionCookie(req: FastifyRequest, reply: FastifyReply, token: string, maxAgeSec: number): void {
+  const secure = isHttps(req) ? "; Secure" : ""
+  reply.header("set-cookie", `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`)
+}
+
+function bearerOk(req: FastifyRequest, token: string): boolean {
+  return tokenOk(req.headers.authorization, token)
 }
 
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
-  app.addHook("preHandler", requireAuth(deps))
+  const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
+  const limiter = new LoginLimiter(5, 60_000)
+  const failDelay = deps.failDelayMs ?? 300
+
+  app.decorateRequest("authUser", null)
+  app.decorateRequest("sessionToken", null)
+  // 无 body 的 POST（logout）经代理转发时可能带任意 content-type，不要因此 415
+  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body === "" ? undefined : body))
+
+  app.addHook("preHandler", async (req, reply) => {
+    const url = req.url.split("?")[0] || ""
+    if (!url.startsWith("/api/")) return
+    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
+    req.sessionToken = token ?? null
+    req.authUser = auth.userBySession(token)
+    if (url === "/api/admin/health" || url === "/api/auth/login") return
+    if (req.authUser || bearerOk(req, deps.token)) return
+    return reply.code(401).send({ ok: false, error: "请先登录" })
+  })
 
   app.post("/api/auth/login", async (req, reply) => {
-    const body = (req.body ?? {}) as { token?: string; password?: string }
-    const offered = String(body.token || body.password || "")
-    if (!tokenOk(`Bearer ${offered}`, deps.token)) {
-      return reply.code(401).send({ ok: false, error: "令牌不正确" })
+    const ip = clientIp(req)
+    const wait = limiter.blockedFor(ip)
+    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, retryAfter: wait })
+    const body = (req.body ?? {}) as { username?: string; password?: string }
+    const username = String(body.username ?? "").trim()
+    const password = String(body.password ?? "")
+    const user = username && password ? auth.verifyLogin(username, password) : null
+    if (!user) {
+      limiter.fail(ip)
+      await new Promise((r) => setTimeout(r, failDelay))
+      return reply.code(401).send({ ok: false, error: "账号或密码不正确" })
     }
-    reply.header("set-cookie", `smbot_token=${encodeURIComponent(offered)}; HttpOnly; Path=/; SameSite=Lax`)
-    return { ok: true, user: { username: "管理员", mustChangePassword: false } }
+    limiter.reset(ip)
+    const { token } = auth.createSession(user.id)
+    setSessionCookie(req, reply, token, Math.floor(SESSION_TTL_MS / 1000))
+    return { ok: true, user: { username: user.username, mustChangePassword: user.mustChangePassword } }
   })
-  app.get("/api/auth/me", async () => ({ user: { username: "管理员", mustChangePassword: false } }))
-  app.post("/api/auth/logout", async (_req, reply) => {
-    reply.header("set-cookie", "smbot_token=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax")
+
+  app.get("/api/auth/me", async (req, reply) => {
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录" })
+    return { user: { username: req.authUser.username, mustChangePassword: req.authUser.mustChangePassword } }
+  })
+
+  app.post("/api/auth/logout", async (req, reply) => {
+    auth.destroySession(req.sessionToken)
+    setSessionCookie(req, reply, "", 0)
+    return { ok: true }
+  })
+
+  app.post("/api/auth/change-password", async (req, reply) => {
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改账号密码）" })
+    const ip = clientIp(req)
+    const wait = limiter.blockedFor(ip)
+    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, retryAfter: wait })
+    const body = (req.body ?? {}) as { currentPassword?: string; newPassword?: string }
+    const cur = String(body.currentPassword ?? "")
+    const next = String(body.newPassword ?? "")
+    const r = auth.changePassword(req.authUser.id, cur, next, req.sessionToken)
+    if (r === "wrong_current") {
+      limiter.fail(ip)
+      await new Promise((x) => setTimeout(x, failDelay))
+      return reply.code(400).send({ ok: false, error: "当前密码不正确" })
+    }
+    if (r === "too_short") return reply.code(400).send({ ok: false, error: `新密码至少 ${MIN_PASSWORD_LEN} 位` })
+    if (r === "same") return reply.code(400).send({ ok: false, error: "新密码不能与当前密码相同" })
     return { ok: true }
   })
 

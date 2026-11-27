@@ -87,3 +87,5 @@ logs/smbot-err.log
 data/smbot-dev/
 
 backups/
+eabot_config/smbot_admin_users.json
+eabot_config/smbot_admin_sessions.json

@@ -2,9 +2,11 @@ import Fastify from "fastify"
 import fastifyStatic from "@fastify/static"
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { AuthService } from "../admin/auth.js"
 import { registerAdminRoutes, type AdminDeps } from "../admin/routes.js"
 import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
 import type { ListenPorts } from "../config/ports.js"
+import { CONFIG_DIR_NAME } from "../paths.js"
 import { log } from "../logger.js"
 
 export interface HttpOptions {
@@ -16,10 +18,15 @@ export interface HttpOptions {
 
 export async function startServers(opts: HttpOptions) {
   const { ports } = opts
+  const auth = opts.admin.auth ?? new AuthService({
+    dir: path.join(opts.admin.baseDir, CONFIG_DIR_NAME),
+    env: opts.admin.env,
+  })
+  const admin = { ...opts.admin, auth }
 
   const adminApp = Fastify({ logger: false })
   await adminApp.register(async (instance) => {
-    await registerAdminRoutes(instance, opts.admin)
+    await registerAdminRoutes(instance, admin)
   })
   if (opts.webDir && existsSync(opts.webDir)) {
     await adminApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
@@ -35,7 +42,7 @@ export async function startServers(opts: HttpOptions) {
   // UI 与管理 API 共用同一套路由：3111 提供页面 + /api，4182 提供 API
   const uiApp = Fastify({ logger: false })
   await uiApp.register(async (instance) => {
-    await registerAdminRoutes(instance, opts.admin)
+    await registerAdminRoutes(instance, admin)
   })
   if (opts.webDir && existsSync(opts.webDir)) {
     await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
