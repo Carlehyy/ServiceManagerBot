@@ -1,4 +1,4 @@
-"""WeITSMbot 入口（单进程 WS 架构，T16 收敛后为启动序装配层）。
+"""服务经理Bot 入口（单进程 WS 架构，T16 收敛后为启动序装配层）。
 架构：WeLinkBot.exe(后台) ↔ WS ws://127.0.0.1:4080 ↔ 本进程（收发消息）
 业务实现全部在 eabot/ 各域模块（mr_review/intent/messaging/logsink/
 scheduler_tasks/wsbot/callback_server 等），本文件只做：配置/模板/状态
@@ -67,13 +67,13 @@ SELF_SENDER = CFG.get("self_sender", "")
 ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
 # 机器人显示名（回复模板/防自激共用；L1 策略层，热加载基础就绪）
 BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
-    SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "WeITSMbot"
+    SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "服务经理Bot"
 CODEAGENT = CFG["codeagent"]
 MAX_REPLY_LEN = CFG["max_reply_len"]
 # @ 识别名兜底名单（config bot_mention_names 未配置时生效）。
-# 只保留现用名——历史名（EA's bot 等）已清除：现用群内另一 bot 实例的显示名，
+# 只保留现用名——历史名已清除：它们是群内另一 bot 实例的显示名，
 # 保留会导致 @ 它的消息被本 bot 抢答（2026-11-17 实际事故）。
-BOT_MENTION_NAMES = ["public WeITSMbot", "WeITSMbot", "p_WeITSMbot"]
+BOT_MENTION_NAMES = ["服务经理Bot", "ServiceManagerBot", "服务经理", "p_ServiceManager"]
 
 # L1 热加载访问层（阶段四 4.2）：白名单/阈值/@ 名单等改为读当前快照，
 # 改 config 后无需重启即生效（frozen 快照整体替换，无半更新状态）
@@ -96,6 +96,7 @@ _group_behavior = _livecfg.group_behavior; _internal_group_ids = _livecfg.intern
 _mr_review_group_ids = _livecfg.mr_review_group_ids; _bot_display_name = _livecfg.bot_display_name
 _admin_acct = _livecfg.admin_acct; _max_reply_len = _livecfg.max_reply_len
 _public_sender_max_rounds = _livecfg.public_sender_max_rounds; _bot_mention_names = _livecfg.bot_mention_names
+schedule_user.set_bot_display_name_getter(_bot_display_name)  # 定时任务回复前缀走 bot_display_name（热加载）
 
 # 数据文件路径（阶段三 3.7 外置：config data_files 段；相对路径相对 BASE_DIR）
 _DATA_FILES = dict(CFG.get("data_files") or {})
@@ -433,7 +434,7 @@ handle_callback_send = _callback_server.handle_callback_send; handle_callback_re
 start_callback_server = _callback_server.start_callback_server
 
 async def main():
-    print(f"[{now()}] ═══ WeITSMbot 单进程 WS 架构启动 ═══")
+    print(f"[{now()}] ═══ {_bot_display_name()} 单进程 WS 架构启动 ═══")
     print(f"[{now()}] 默认群: {GROUP_ID}")
     from eabot.access_control import effective_group_whitelist as _eff_groups
     _gw = _eff_groups(_live("group_whitelist", ()), _live("group_ids", ()))

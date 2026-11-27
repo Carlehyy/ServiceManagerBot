@@ -684,7 +684,7 @@ class WSBot:
 
     def _record_ignore_reason(self, repo: str, mr_id: str, issue: dict,
                               reason: str = "") -> None:
-        """二十二章 + 三十一章：结构化误报条目写入 WeITSM-MR 知识库。
+        """二十二章 + 三十一章：结构化误报条目写入 服务经理Bot MR 知识库。
 
         （T09 迁移：实现在 eabot/mr_review/protection.py，行为不变。）
         """
@@ -1118,7 +1118,7 @@ class WSBot:
             if _sch_owner and _verdict_kind and _sch_owner != sender:
                 await self.send_user_reply(
                     is_private, receiver, msg_id,
-                    f"🤖【WeITSMbot·定时】这条待确认任务由 {_sch_owner} 发起，"
+                    f"🤖【{_bot_display_name()}·定时】这条待确认任务由 {_sch_owner} 发起，"
                     f"只有发起人可以确认/修改/取消。")
                 print(f"[{now()}] [定时] 非发起人（{sender}）尝试批复，已拒绝")
                 return
@@ -1126,7 +1126,7 @@ class WSBot:
                 # 定时、监听都没有待确认项 → 明确告知，别让用户以为没反应
                 await self.send_user_reply(
                     is_private, receiver, msg_id,
-                    "🤖【WeITSMbot·定时/监听】当前没有待确认的任务或规则"
+                    f"🤖【{_bot_display_name()}·定时/监听】当前没有待确认的任务或规则"
                     "（待确认有效期 5 分钟）。请重新发送创建命令。")
                 print(f"[{now()}] [定时] 无待确认项，批复已提示")
                 return
@@ -1143,12 +1143,12 @@ class WSBot:
                             # 没给新描述，把原任务放回待确认，避免丢失
                             schedule_user.stash_pending(chat_key, orig["plan"],
                                                         orig["sender"], orig["receiver"])
-                            reply = ("🤖【WeITSMbot·定时】请把新的时间描述发我，例如：\n"
+                            reply = (f"🤖【{_bot_display_name()}·定时】请把新的时间描述发我，例如：\n"
                                      "「修改 每天 9 点」「修改 每 2 小时」\n"
                                      "原预览：\n" + schedule_user.format_preview(
                                          orig["plan"], orig["receiver"]))
                         else:
-                            reply = "🤖【WeITSMbot·定时】待确认任务已失效，请重新创建。"
+                            reply = f"🤖【{_bot_display_name()}·定时】待确认任务已失效，请重新创建。"
                         await self.send_user_reply(is_private, receiver, msg_id, reply)
                         return
                     plan = schedule_user.parse_schedule(
@@ -1157,14 +1157,14 @@ class WSBot:
                         if orig:
                             schedule_user.stash_pending(chat_key, orig["plan"],
                                                         orig["sender"], orig["receiver"])
-                        reply = (f"🤖【WeITSMbot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
+                        reply = (f"🤖【{_bot_display_name()}·定时】没理解这次修改：{plan.get('ambiguity')}\n"
                                  "可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），"
                                  "未提到的部分会沿用原配置。原任务还在待确认。")
                         await self.send_user_reply(is_private, receiver, msg_id, reply)
                         return
                     receiver_c = orig["receiver"] if orig else _schedule_receiver(chat_key, sender)
                     schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
-                    reply = ("🤖【WeITSMbot·定时】已按新描述更新，请再次确认：\n"
+                    reply = (f"🤖【{_bot_display_name()}·定时】已按新描述更新，请再次确认：\n"
                              + schedule_user.format_preview(plan, receiver_c))
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
                     print(f"[{now()}] [定时] 用户修改待确认任务")
@@ -1175,7 +1175,7 @@ class WSBot:
                         task = schedule_user.build_task(
                             item["plan"], item["sender"], item["receiver"])
                         schedule_user.add_task(task)
-                        reply = (f"🤖【WeITSMbot·定时】✅ 已创建\n"
+                        reply = (f"🤖【{_bot_display_name()}·定时】✅ 已创建\n"
                                  f"📌 {task['label']}\n"
                                  f"⏰ {schedule_user.next_run_of(task['cron'])} 起\n"
                                  f"ID：{task['id']}\n"
@@ -1185,12 +1185,12 @@ class WSBot:
                         return
                 elif _verdict_kind == "no":
                     schedule_user.pop_pending(chat_key, sender)
-                    reply = "🤖【WeITSMbot·定时】已取消，未创建任务。"
+                    reply = f"🤖【{_bot_display_name()}·定时】已取消，未创建任务。"
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
                     print(f"[{now()}] [定时] 用户取消创建")
                     return
                 else:
-                    reply = ("🤖【WeITSMbot·定时】未识别这个批复，任务仍在待确认。\n"
+                    reply = (f"🤖【{_bot_display_name()}·定时】未识别这个批复，任务仍在待确认。\n"
                              "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
                              "（有效期 5 分钟）")
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
@@ -1201,7 +1201,7 @@ class WSBot:
             if _watch_owner and _verdict_kind and _watch_owner != sender:
                 await self.send_user_reply(
                     is_private, receiver, msg_id,
-                    f"🤖【WeITSMbot·监听】这条待确认规则由 {_watch_owner} 发起，"
+                    f"🤖【{_bot_display_name()}·监听】这条待确认规则由 {_watch_owner} 发起，"
                     f"只有发起人可以确认/修改/取消。")
                 print(f"[{now()}] [监听] 非发起人（{sender}）尝试批复，已拒绝")
                 return
@@ -1217,12 +1217,12 @@ class WSBot:
                             watcher.stash_pending(chat_key, orig["plan"],
                                                   orig["sender"], orig["group_id"],
                                                   orig["notify"])
-                            reply = ("🤖【WeITSMbot·监听】请把新的监听描述发我，例如：\n"
+                            reply = (f"🤖【{_bot_display_name()}·监听】请把新的监听描述发我，例如：\n"
                                      "「修改 有人说到 MR 检视时提醒我」\n"
                                      "原预览：\n" + watcher.format_preview(
                                          orig["plan"], orig["group_id"]))
                         else:
-                            reply = "🤖【WeITSMbot·监听】待确认规则已失效，请重新创建。"
+                            reply = f"🤖【{_bot_display_name()}·监听】待确认规则已失效，请重新创建。"
                         await self.send_user_reply(is_private, receiver, msg_id, reply)
                         return
                     gid = orig["group_id"] if orig else ""
@@ -1233,7 +1233,7 @@ class WSBot:
                             watcher.stash_pending(chat_key, orig["plan"],
                                                   orig["sender"], orig["group_id"],
                                                   orig["notify"])
-                        reply = (f"🤖【WeITSMbot·监听】没理解这次修改："
+                        reply = (f"🤖【{_bot_display_name()}·监听】没理解这次修改："
                                  f"{plan.get('ambiguity') or plan.get('error') or '描述不明确'}\n"
                                  "可只改触发条件或只改动作，未提到的部分会沿用原规则。"
                                  "原规则还在待确认。")
@@ -1244,7 +1244,7 @@ class WSBot:
                         else {"type": "private", "id": sender})
                     sender_c = orig["sender"] if orig else sender
                     watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
-                    reply = ("🤖【WeITSMbot·监听】已按新描述更新，请再次确认：\n"
+                    reply = (f"🤖【{_bot_display_name()}·监听】已按新描述更新，请再次确认：\n"
                              + watcher.format_preview(plan, gid))
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
                     print(f"[{now()}] [监听] 用户修改待确认规则")
@@ -1256,7 +1256,7 @@ class WSBot:
                             item["plan"], item["group_id"],
                             item["sender"], item["notify"])
                         watcher.add_watcher(w)
-                        reply = (f"🤖【WeITSMbot·监听】✅ 已创建\n"
+                        reply = (f"🤖【{_bot_display_name()}·监听】✅ 已创建\n"
                                  f"📌 {w['label']}\n"
                                  f"🔍 条件：{w.get('keywords') or w.get('keywords_any') or w.get('regex')}\n"
                                  f"ID：{w['id']}\n"
@@ -1266,12 +1266,12 @@ class WSBot:
                         return
                 elif _verdict_kind == "no":
                     watcher.pop_pending(chat_key, sender)
-                    reply = "🤖【WeITSMbot·监听】已取消，未创建规则。"
+                    reply = f"🤖【{_bot_display_name()}·监听】已取消，未创建规则。"
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
                     print(f"[{now()}] [监听] 用户取消创建")
                     return
                 else:
-                    reply = ("🤖【WeITSMbot·监听】未识别这个批复，规则仍在待确认。\n"
+                    reply = (f"🤖【{_bot_display_name()}·监听】未识别这个批复，规则仍在待确认。\n"
                              "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
                              "（有效期 5 分钟）")
                     await self.send_user_reply(is_private, receiver, msg_id, reply)
@@ -1300,7 +1300,7 @@ class WSBot:
                     if _agent_getter():
                         _agent_getter().drop_session(skey(ck, Scene.TEAMWORK))   # 退出即释放会话
                     self._save_teamwork_state()
-                    reply = "🤖【WeITSMbot·协作】已退出协作模式，后续消息恢复正常路由。"
+                    reply = f"🤖【{_bot_display_name()}·协作】已退出协作模式，后续消息恢复正常路由。"
                     await self.send_user_reply(is_private, receiver_id, msg_id, reply)
                     return
                 # 第一次 /teamwork（或带任务描述）→ 进入
@@ -1314,7 +1314,7 @@ class WSBot:
                 quoted = parsed.get("quoted_content", "")
                 context = _prompt_context(chat_key, sender, quoted, run_id=run_id)
                 if user_task:
-                    wait_msg = "🤖【WeITSMbot·协作】已进入协作模式。"
+                    wait_msg = f"🤖【{_bot_display_name()}·协作】已进入协作模式。"
                     await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
                     # 立刻把任务发给 codeagent（开新 session）
                     # R-01（2026-11-23 codecheck 复检）：本分支位于下方意图路由段
@@ -1330,7 +1330,7 @@ class WSBot:
                     reply = format_group_reply(question, answer, "teamwork")
                     await self.send_user_reply(is_private, receiver_id, msg_id, reply)
                 else:
-                    wait_msg = "🤖【WeITSMbot·协作】已进入协作模式，请描述你要做的任务。"
+                    wait_msg = f"🤖【{_bot_display_name()}·协作】已进入协作模式，请描述你要做的任务。"
                     await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
                 return
 
@@ -1339,7 +1339,7 @@ class WSBot:
                 # /日志分析 来了但没文件 → 存住，提示用户发文件
                 self._pending_log_analysis[chat_key] = {"question": question, "ts": time.time()}
                 print(f"[{now()}] 日志分析等待文件: sender={sender}")
-                wait_msg = "🤖【WeITSMbot】请发送日志压缩包（zip）或截图，我将为您分析。"
+                wait_msg = f"🤖【{_bot_display_name()}】请发送日志压缩包（zip）或截图，我将为您分析。"
                 await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
                 return
             if not cmd and image_path and chat_key in self._pending_log_analysis:
@@ -1394,9 +1394,9 @@ class WSBot:
             # 日志分析：先发一条"请稍候"提示，因为分析耗时较长
             if intent == "log_analysis":
                 if _is_large_log_zip(image_path):
-                    wait_msg = "🤖【WeITSMbot】识别到压缩包较大，分析需要更多时间，请耐心等待…"
+                    wait_msg = f"🤖【{_bot_display_name()}】识别到压缩包较大，分析需要更多时间，请耐心等待…"
                 else:
-                    wait_msg = "🤖【WeITSMbot】日志分析需要一些时间，敬请耐心等待…"
+                    wait_msg = f"🤖【{_bot_display_name()}】日志分析需要一些时间，敬请耐心等待…"
                 await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
 
             # 执行 handler（在线程池里跑；并发由 agent_client 内部控制）

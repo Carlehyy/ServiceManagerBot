@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "EAbot 配置（L0 基础设施 + L1 策略）",
+  "title": "服务经理Bot 配置（L0 基础设施 + L1 策略）",
   "description": "阶段一一次性切换后的唯一配置来源。凭据字段（agent_app_id/agent_api_key/ws_secret/codehub_token）通常放 config/secrets.json，与本文件深合并后生效。",
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "codeagent", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
@@ -14,13 +14,13 @@
     "self_sender": {
       "type": "string",
       "description": "机器人公共账号（WeLink 登录身份）；bot_display_name 留空时由它推导",
-      "example": "p_WeITSMbot",
+      "example": "p_ServiceManager",
       "x-layer": "L1", "x-hot-reload": true
     },
     "admin_acct": {
       "type": "string",
       "description": "管理员账号：FAQ 合并等系统消息私聊发给该账号",
-      "example": "l30026134",
+      "example": "h00914276",
       "x-layer": "L1", "x-hot-reload": true
     },
     "group_ids": {
@@ -238,7 +238,7 @@
     },
     "mr_progress_allowed": {
       "type": "array", "items": {"type": "string"},
-      "default": ["l30026134", "z00804913"],
+      "default": ["h00914276", "z00804913"],
       "description": "MR 检视进度汇总查询权限白名单（全局默认；按群配置优先）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "tuple"
     },

@@ -25,7 +25,7 @@
 
 ### 1.2 技术选型与实现策略
 
-1. **行为模式 = 判定链上的可配置分支，不是独立引擎**：EAbot 是单进程 asyncio 消息泵，行为模块实现为 `handle_message` 入口处的「模式解析 + 分发」，两种模式共享既有设施（表情回执、路由、agent_client），不做新进程/新框架。
+1. **行为模式 = 判定链上的可配置分支，不是独立引擎**：服务经理Bot 是单进程 asyncio 消息泵，行为模块实现为 `handle_message` 入口处的「模式解析 + 分发」，两种模式共享既有设施（表情回执、路由、agent_client），不做新进程/新框架。
 2. **配置化**（沿用四层体系，全部 L1 热加载）：新增 `group_behaviors`（群→模式映射）+ `mr_review_*` 细项；schema 校验、`/config` 热生效，与现有 68 字段同机制。
 3. **检视执行复用 mr-reviewer skill**：不重复实现检视逻辑。bot 通过既有 `agent_client`（SDK 常驻会话优先，故障自动降级 `-p`——十四章机制直接受益）发起一个 `mr_review` 场景会话，prompt 指示 agent 按 mr-reviewer 流程检视指定 MR URL；**结论读取走 skill 的产物约定**（`~/.mr-reviewer/temp/mr_{repo}_{mrId}/mr_coordinator.json` 的 `risk_level` 字段），不解析聊天文本。
 4. **表情协议复用**：`send_emoji_reply`（earobot.py:2551）原样复用，仅传入不同 `emoji_id`。**表情名已实测**（2026-11-18 用户从 WeLink 直发表情抓 WS 推送）：`U+2060[收到]` / `U+2060[勾]`（√） / `U+2060[叉]`（×）——协议 `U+2060[中文名]` 对所有表情同构，**名字用中文而非符号本体**。

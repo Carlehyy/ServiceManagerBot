@@ -158,7 +158,7 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "context": context[:300],
         "info_redline": _INFO_REDLINE(chat_key),
         "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
-        "example_account": _ADMIN_ACCT or "l30026134",
+        "example_account": _ADMIN_ACCT or "h00914276",
     })
     # MR ②：闲聊独立场景（session_chitchat_split 可热关回落 CHAT）
     answer = _ASK_AGENT(prompt, chat_key, scene=chitchat_scene(),
@@ -184,7 +184,7 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "context": context[:200],
         "info_redline": _INFO_REDLINE(chat_key),
         "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
-        "example_account": _ADMIN_ACCT or "l30026134",
+        "example_account": _ADMIN_ACCT or "h00914276",
     })
     answer = _ASK_AGENT(prompt, chat_key, scene=Scene.CHAT,
                        timeout=_ANSWER_TIMEOUT * 2, kind="chat") or "操作未能完成，请稍后再试。"
@@ -348,7 +348,7 @@ def _schedule_perm(sender: str, chat_key: str) -> tuple[bool, str]:
         if (sender in frozenset(_LIVE("schedule_allowed", ()))
                 or sender == _ADMIN_ACCT_GETTER()):
             return True, ""
-        return False, ("🤖【WeITSMbot·定时】群聊中仅管理员可创建定时任务。\n"
+        return False, (f"🤖【{_BOT_DISPLAY_NAME()}·定时】群聊中仅管理员可创建定时任务。\n"
                        "你可以私聊我创建，结果会私发给你。")
     return True, ""
 
@@ -366,7 +366,7 @@ def _watcher_perm(sender: str, chat_key: str) -> tuple[bool, str]:
     allowed = _LIVE("watcher_allowed", ()) or _LIVE("schedule_allowed", ())
     if sender in frozenset(allowed) or sender == _ADMIN_ACCT_GETTER():
         return True, ""
-    return False, ("🤖【WeITSMbot·监听】监听规则会触发无人值守动作，"
+    return False, (f"🤖【{_BOT_DISPLAY_NAME()}·监听】监听规则会触发无人值守动作，"
                    "仅管理员可配置。如需开通请联系群主。")
 
 
@@ -539,7 +539,7 @@ def handle_schedule(question, context, image_path, chat_key, sender, bot):
     # ── 创建 ──
     if not body:
         return HandlerResult(
-            "🤖【WeITSMbot·定时】\n"
+            f"🤖【{_BOT_DISPLAY_NAME()}·定时】\n"
             "创建：直接说时间 + 要做什么，例如\n"
             "  @我 每天 9 点看看有没有待我检视的 MR\n"
             "管理：/定时列表｜/定时详情 <id>｜/定时暂停 <id>｜"
@@ -555,7 +555,7 @@ def handle_schedule(question, context, image_path, chat_key, sender, bot):
     plan = _SCHEDULE_USER.parse_schedule(body)
     if not plan.get("ok"):
         return HandlerResult(
-            f"🤖【WeITSMbot·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
+            f"🤖【{_BOT_DISPLAY_NAME()}·定时】没能理解这个时间描述：{plan.get('ambiguity')}\n"
             "请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。",
             from_kb=True, write_kb=False)
 
@@ -950,13 +950,13 @@ def handle_config(question, context, image_path, chat_key, sender, bot):
     /config show       → 显示关键 L1 字段当前生效值
     """
     if not _admin_override(sender):
-        return HandlerResult("🤖【WeITSMbot】/config 仅管理员可用",
+        return HandlerResult(f"🤖【{_BOT_DISPLAY_NAME()}】/config 仅管理员可用",
                              from_kb=True, write_kb=False)
     body = re.sub(r"^/config\b|^/配置\b", "", question, flags=re.IGNORECASE).strip().lower()
     if body.startswith("show") or body.startswith("查看"):
         cfg = _CONFIG_LOADER.current
         lines = [
-            "🤖【WeITSMbot】当前生效配置（L1）",
+            f"🤖【{_BOT_DISPLAY_NAME()}】当前生效配置（L1）",
             f"  group_id: {cfg['group_id']}",
             f"  group_ids: {len(_GROUP_IDS())} 个群",
             f"  internal_group_ids: {len(_INTERNAL_GROUP_IDS())} 个群",
@@ -973,10 +973,10 @@ def handle_config(question, context, image_path, chat_key, sender, bot):
         # 再跑一次 load 强制刷新（mtime 无变化时 check_reload 返回 None）
         try:
             cfg = _CONFIG_LOADER.load()
-            return HandlerResult("🤖【WeITSMbot】配置已重载（内容无变化）",
+            return HandlerResult(f"🤖【{_BOT_DISPLAY_NAME()}】配置已重载（内容无变化）",
                                  from_kb=True, write_kb=False)
         except ConfigError as e:
-            return HandlerResult(f"🤖【WeITSMbot】重载失败：{e}",
+            return HandlerResult(f"🤖【{_BOT_DISPLAY_NAME()}】重载失败：{e}",
                                  from_kb=True, write_kb=False)
-    return HandlerResult("🤖【WeITSMbot】配置已热重载（L1 已生效；L0 变更需重启）",
+    return HandlerResult(f"🤖【{_BOT_DISPLAY_NAME()}】配置已热重载（L1 已生效；L0 变更需重启）",
                          from_kb=True, write_kb=False)

@@ -1,4 +1,4 @@
-# MR 描述：EAbot 配置化改造 + 多群 memory 独立化（MR ① + MR ②）
+# MR 描述：服务经理Bot 配置化改造 + 多群 memory 独立化（MR ① + MR ②）
 
 > 分支：`feature/intent-routing-configuration-driven` → 目标：`feature/intent-routing`
 > commit 范围：`9c499d1..a5018ab`（19 个 commit）

@@ -9,7 +9,7 @@
   python duty_reminder.py --dry-run    # 只打印不发送
 
 定时注册（Windows 计划任务，每天 09:00）：
-  schtasks /Create /TN "EA_DutyReminder" /TR "python D:\\00_MyProgramFiles\\EAbot-feature-intent-routing\\duty_reminder.py" /SC DAILY /ST 09:00
+  schtasks /Create /TN "ServiceManagerBot_DutyReminder" /TR "python D:\\h00914276\\个人项目\\ServiceManagerBot\\scripts\\duty_reminder.py" /SC DAILY /ST 09:00
 
 值班表：duty.json（config data_files.duty 指向）。
 发送通道：WS 直连 WeLinkBot.exe（bot 进程挂了也能发）。
@@ -47,10 +47,10 @@ def main() -> int:
         print(f"[{now()}] duty_reminder.enabled=false，跳过")
         return 0
 
-    self_sender = cfg.get("self_sender", "") or "p_WeITSMbot"
+    self_sender = cfg.get("self_sender", "") or "p_ServiceManager"
     bot_name = (cfg.get("bot_display_name")
                 or (self_sender[2:] if self_sender.startswith("p_") else self_sender)
-                or "WeITSMbot")
+                or "服务经理Bot")
     msg = build_message(bot_name)
     print(f"[{now()}] 消息: {msg}")
 

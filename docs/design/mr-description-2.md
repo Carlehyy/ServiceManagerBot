@@ -1,4 +1,4 @@
-# MR 描述：EAbot 配置化增强（第十二章 + 第十三章）——问题回显截断 + 配置目录改名
+# MR 描述：服务经理Bot 配置化增强（第十二章 + 第十三章）——问题回显截断 + 配置目录改名
 
 > 分支：`feature/intent-routing-configuration-driven` → 目标：`feature/intent-routing`
 > 建议范围：`abfd987..9ffd787`（4 个 commit，可作为第二个 MR 单独评审——与首段 MR `9c499d1..abfd987` 衔接）
@@ -24,7 +24,7 @@
 
 ### 第十三章：配置目录改名 config/ → eabot_config/
 
-**起因**：EAbot 与 WeLinkBot 分开部署，各自有 `config/` 目录。**若有人图省事把 WeLinkBot.exe 拷进 EAbot 项目目录启动**，WeLinkBot 以 exe 所在目录为工作目录，启动瞬间把自己的 `config/config.json`（含 `robot_api_key`/`ws_port`）写进 EAbot 的 config 目录——同名目录**结构性冲突**，轻则 EAbot 配置被覆盖/混杂，重则密钥字段被误提交泄漏。
+**起因**：服务经理Bot 与 WeLinkBot 分开部署，各自有 `config/` 目录。**若有人图省事把 WeLinkBot.exe 拷进 服务经理Bot 项目目录启动**，WeLinkBot 以 exe 所在目录为工作目录，启动瞬间把自己的 `config/config.json`（含 `robot_api_key`/`ws_port`）写进 服务经理Bot 的 config 目录——同名目录**结构性冲突**，轻则 服务经理Bot 配置被覆盖/混杂，重则密钥字段被误提交泄漏。
 
 | 项 | 内容 |
 |---|---|
@@ -73,7 +73,7 @@
 | 新增测试文件 | 用例数 | 关键断言 |
 |---|---|---|
 | `test_reply_question_truncation.py` | 7 | 短问渲染与历史行为**逐字节一致**（零漂移）；250 字长问截为 100+`…`；`0` 配置回退现状；schema 负数/超 2000 拒绝 |
-| `test_ch13_dir_rename.py` | 8 | 自动迁移后文件在新目录、旧目录保留；**模拟 WeLinkBot 往 `config/` 写 `robot_api_key` → EAbot 照常加载**（免疫验证）；被污染旧配置拒迁；全仓 grep 无裸 `config` 目录拼接残留 |
+| `test_ch13_dir_rename.py` | 8 | 自动迁移后文件在新目录、旧目录保留；**模拟 WeLinkBot 往 `config/` 写 `robot_api_key` → 服务经理Bot 照常加载**（免疫验证）；被污染旧配置拒迁；全仓 grep 无裸 `config` 目录拼接残留 |
 
 **本机真实环境验证**：
 - 本机 `eabot_config/` 迁移完成（`config.json`/`secrets.json`/`schema`/`example` 四文件就位）

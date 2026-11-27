@@ -1,4 +1,4 @@
-# EAbot 配置指南
+# 服务经理Bot 配置指南
 
 > 配置化改造（`docs/config-driven-design.md`）落地后的运维手册。
 > 目标读者：部署/运维人员。所有配置项的字段定义在 `eabot_config/config.schema.json`。
@@ -18,8 +18,8 @@
 
 > ⚠️ **为什么叫 `eabot_config/` 而不是 `config/`**（十三章）：WeLinkBot.exe 以
 > 自身所在目录为工作目录创建 `config/config.json`（含 robot_api_key/ws_port）。
-> 若有人把 WeLinkBot.exe 拷进 EAbot 项目目录启动，它会把自己的配置写进
-> `config/`——与 EAbot 同名目录结构性冲突。目录名带进程身份后两边永不再相遇；
+> 若有人把 WeLinkBot.exe 拷进 服务经理Bot 项目目录启动，它会把自己的配置写进
+> `config/`——与 服务经理Bot 同名目录结构性冲突。目录名带进程身份后两边永不再相遇；
 > 此时 WeLinkBot 写入的 `config/` 文件会**显式出现在 git status**（不再被忽略），
 > 看到即知道它被拷错位置了。旧部署升级后首次启动会**自动迁移** `config/*` →
 > `eabot_config/`（幂等；若旧配置已含 WeLinkBot 字段则拒迁并提示人工恢复）。
@@ -130,13 +130,13 @@
 | `mr_review_summary_reply` | `true` | 检视完成后是否发概要文本 |
 | `mr_review_context_max_lines` | `500` | 预置上下文中单文件全文上限（超出截断；速度优化 P1） |
 | `mr_review_tool_budget` | `40` | 检视工具调用预算（软提醒写入 prompt；quick 固定 3） |
-| `mr_progress_allowed` | `["l30026134"]` | 进度查询权限全局默认（未在 by_group 配置的群回退此值） |
+| `mr_progress_allowed` | `["h00914276"]` | 进度查询权限全局默认（未在 by_group 配置的群回退此值） |
 | `mr_progress_allowed_by_group` | `{}` | 按群配置的进度查询权限（`群号 → [账号]`，优先于全局）；非白名单用户问进度类问题回拒绝提示，不落答疑 |
 | `mr_progress_intent_mode` | `llm_prefilter` | 进度查询意图判定：`llm_prefilter`=宽口径预筛后调 LLM；`llm`=每条 @ 消息都调；`keyword`=旧关键词逻辑（回滚用） |
 | `mr_progress_intent_timeout_sec` | `60` | 进度意图判定 LLM 调用超时（秒） |
 | `mr_progress_intent_max_chars` | `500` | 送入判定的用户消息截断长度 |
 | `mr_progress_intent_audit` | `true` | 判定结果写入 `logs/mr-progress-intent.jsonl` |
-| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 WeITSM-MR 知识库 |
+| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 服务经理Bot MR 知识库 |
 | `mr_reply_judge_enabled` | `true` | 复检时用独立 LLM 判定 MR 作者回复语义（NON_ISSUE/FIXED_CLAIM/QUESTION/DISCUSSION/UNRELATED/NO_REPLY）；关闭后回退旧的关键词兜底 |
 | `mr_reply_judge_timeout_sec` | `120` | 回复语义判定单次 LLM 调用超时（秒） |
 | `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复条数（取最新 N 条） |
@@ -178,7 +178,7 @@
 |---|---|
 | `prompts/qa.md` 等 12 个主文件 | 各 handler 的 prompt（`{{var}}` / `{{#if}}` / `{{#each}}` 语法） |
 | `prompts/_shared/` 6 个片段 | 红线 ×3、解析器 base-rules ×2、监听触发上下文；主文件经 `{{> 名字}}` 引用 |
-| `prompts/_shared/mr-knowledge.md` | **WeITSM-MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
+| `prompts/_shared/mr-knowledge.md` | **服务经理Bot MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
 | `templates/reply-formats.json` | 回复格式（按 intent 选择） |
 | `templates/command-rules.json` | 命令正则 → 意图 |
 | `templates/skill-names.json` | 意图 → skill 名 |
@@ -195,7 +195,7 @@
 ## 六、新机器部署（一次性）
 
 ```powershell
-git clone <repo>; cd EAbot
+git clone <repo>; cd 服务经理Bot
 pip install -r requirements.txt
 
 # 1. 生成配置（从模板复制或跑迁移脚本）

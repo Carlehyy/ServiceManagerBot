@@ -18,8 +18,8 @@
     "490481024",
     "903720054598722474"
   ],
-  "self_sender": "p_WeITSMbot",
-  "admin_acct": "l30026134",
+  "self_sender": "p_ServiceManager",
+  "admin_acct": "h00914276",
   "sender_whitelist": [],
   "sender_blacklist": [],
   "dm_whitelist": [],
@@ -31,7 +31,7 @@
   "session_idle_sec": 1800,
   "group_context_max_messages": 50,
   "group_context_ttl_sec": 14400,
-  "bot_display_name": "WeITSMbot",
+  "bot_display_name": "服务经理Bot",
   "source_repo": "D:\\01_WeITSMCode",
   "codeagent": "C:\\Program Files\\CodeAgentCLI\\bin\\codeagentcli.exe",
   "codeagent_cwd": "C:\\Program Files\\CodeAgentCLI",
@@ -66,11 +66,11 @@
   "agent_permission_mode": "default",
   "agent_log_session_ttl_sec": 600,
   "schedule_allowed": [
-    "l30026134"
+    "h00914276"
   ],
   "schedule_max_per_user": 10,
   "watcher_allowed": [
-    "l30026134"
+    "h00914276"
   ],
   "watcher_max_per_user": 10,
   "watcher_default_cooldown_sec": 300,
@@ -107,7 +107,7 @@
   "mr_review_context_max_lines": 500,
   "mr_review_tool_budget": 40,
   "mr_progress_allowed": [
-    "l30026134"
+    "h00914276"
   ],
   "mr_progress_allowed_by_group": {},
   "mr_auto_resolve_issues": true,

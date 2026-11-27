@@ -72,7 +72,7 @@ def strip_bot_mention(text: str) -> str:
 def is_mentioned(text: str) -> bool:
     """检查消息文本是否 @ 了机器人：名字必须紧跟 @ 之后（允许 @ 与名字间有空白），
     纯文本提及机器人名字（不带 @）不算 @，不触发应答。
-    名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @WeITSMbotXyz 之类的前缀误配；
+    名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @服务经理BotXyz 之类的前缀误配；
     不能用 \\b——CJK 也算词字符，\\b 在"bot请"之间不生效。
     （阶段四 4.2：@ 名单热加载）"""
     for name in _MENTION_NAMES_GETTER():

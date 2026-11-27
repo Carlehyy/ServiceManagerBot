@@ -1,4 +1,4 @@
-# WeITSMbot — WeLink 群聊自动答疑机器人
+# 服务经理Bot — WeLink 群聊自动答疑机器人
 
 基于 **WeLinkBot.exe + WebSocket** 的单进程群聊机器人。监听群聊/私聊消息，通过**意图路由**分发到不同 Handler（答疑、闲聊、CodeHub、OneBox、WIKI、日志分析、自动修复、定时任务、消息监听），各 Handler 调用 codeagent + 对应 Skill 完成任务，结果通过 WS 或 HTTP 回调发回 WeLink。
 
@@ -87,7 +87,7 @@ python scripts\migrate_config.py
 |------|------|------|
 | `source_repo` | WeITSM 源码工作区根目录（启动校验，缺了直接退出） | `D:\01_WeITSMCode` |
 | `codeagent` | codeagent CLI 路径（启动校验） | `C:\...\codeagentcli.exe` |
-| `group_id` / `self_sender` / `admin_acct` | 默认群 / 机器人账号 / 管理员 | `490481024` / `p_WeITSMbot` / `l30026134` |
+| `group_id` / `self_sender` / `admin_acct` | 默认群 / 机器人账号 / 管理员 | `490481024` / `p_ServiceManager` / `h00914276` |
 | `ws_url` / `callback_port` | WS 桥接 / HTTP 回调端口 | `ws://127.0.0.1:4080` / `4081` |
 
 常用策略字段（L1，**保存后 5 秒自动热生效，无需重启**）：
@@ -127,7 +127,7 @@ python earobot.py
 预期日志：
 
 ```
-[...] ═══ WeITSMbot 单进程 WS 架构启动 ═══
+[...] ═══ 服务经理Bot 单进程 WS 架构启动 ═══
 [...] sessions: N 个聊天会话
 [...] source_repo: D:\01_WeITSMCode
 [...] 模块清单: 9 模块共 39 个代码仓，扫描周期 300s
@@ -142,7 +142,7 @@ python earobot.py
 
 ### 5. 测试
 
-- **群聊**：`@WeITSMbot 你的问题`（必须 @）
+- **群聊**：`@服务经理Bot 你的问题`（必须 @）
 - **私聊**：直接发消息（不需要 @）
 - **命令**：`/help` `/codehub <查询>` `/onebox <操作>` `/wiki <查询>` `/日志分析 <问题> + 日志包`
 - **定时**：`/定时 每天 9 点查待我检视的 MR`
@@ -154,12 +154,12 @@ python earobot.py
 
 | 场景 | 触发条件 |
 |------|----------|
-| 群聊 | 消息包含 `@WeITSMbot`（**必须**，无例外） |
+| 群聊 | 消息包含 `@服务经理Bot`（**必须**，无例外） |
 | 私聊 | 不需要 @，直接触发 |
-| 防自激 | 跳过带 `🤖【WeITSMbot】` 前缀的消息 |
+| 防自激 | 跳过带 `🤖【服务经理Bot】` 前缀的消息 |
 | 去重 | 5 秒内相同 sender+text 只处理一次 |
 | 引用回复 | 解析 cardType:65 卡片，提取引用上下文 + 回复内容 |
-| 命令识别 | 自动剥掉引用前缀（`姓名 工号：` / `回复 【xxx】: ` / `@WeITSMbot `），支持多行夹带命令 |
+| 命令识别 | 自动剥掉引用前缀（`姓名 工号：` / `回复 【xxx】: ` / `@服务经理Bot `），支持多行夹带命令 |
 
 ## 意图路由
 
@@ -222,7 +222,7 @@ python earobot.py
 ```
 
 - 监听在 @ 检查**之前**执行，未 @ 的消息也能命中
-- 发送人必须给**完整工号**（如 `l30026134`），姓名无法在运行时反查
+- 发送人必须给**完整工号**（如 `h00914276`），姓名无法在运行时反查
 - 关键词需能在原话中字面找到；新规则的冷却/超时默认值来自配置（`watcher_default_*`，落盘快照）
 - 规则存 `watchers.json`，确认/修改逻辑与定时任务一致
 
@@ -248,7 +248,7 @@ codeagent 读 FAQ.md 判重/判质 + 章节归类，输出 JSON
 ## 反馈表自动修复（/autofix）
 
 `/autofix [条数] [--row N] [--dry-run]` 触发 `scripts/auto_fix.ps1`，逐条处理反馈表中
-**状态 J 列为空 + EAbot分析结果 L 列为空**的行：
+**状态 J 列为空 + 服务经理Bot分析结果 L 列为空**的行：
 
 1. 导出该行 DISPIMG 截图 → 2. 生成任务 md → 3. `codeagent -p` 分诊/修复（bug 走 `fix/autofix-r<行号>` 分支 + `git mm` 提 MR）
 → 4. 回写 L 列 → 5. `@@PROGRESS@@` 实时回群，再处理下一条。
@@ -290,7 +290,7 @@ python scripts/send_msg.py <完整账号> <消息内容...>
 每天 9:00 发当日值班同学到值班群（独立于 bot 进程，bot 挂了也能发）：
 
 ```powershell
-schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\h00914276\个人项目\ServiceManagerBot\scripts\duty_reminder.py\"" /SC DAILY /ST 09:00
+schtasks /Create /TN "ServiceManagerBot_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\h00914276\个人项目\ServiceManagerBot\scripts\duty_reminder.py\"" /SC DAILY /ST 09:00
 ```
 
 排班编辑 `data/duty.json`：
@@ -307,7 +307,7 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\h0091
 
 ## 安全约束
 
-- **信息红线**：禁止披露 CodeAgent 产品仓内部信息（MR/CR 编号与标题、合并记录、分支/tag、仓间关系、目录结构、发布计划）。WeITSMbot 自身仓库开源不受限。
+- **信息红线**：禁止披露 CodeAgent 产品仓内部信息（MR/CR 编号与标题、合并记录、分支/tag、仓间关系、目录结构、发布计划）。服务经理Bot 自身仓信息同样不对外披露。
 - **业务文件只读**：`watchers.json`、`tasks.json`、`tasks_user.json`、`scheduler_state.json`、`FAQ.md`、`FAQ_review.json` 由 bot 代码维护；`~/.cac/settings.json` 的 `permissions.deny` 已配置 Write/Edit 拦截，prompt 层同时约束 codeagent 不得自行改动，需改监听/定时请用命令。
 - **完整性告警**：业务文件 mtime 与基线不符时打告警日志（只告警不阻断）。
 - **埋点红线**：定时任务禁止给第三方发消息，只能输出内容由系统回传创建者。

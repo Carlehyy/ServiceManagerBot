@@ -117,7 +117,7 @@ class TestDirRename(unittest.TestCase):
         self.assertTrue((tmp / "config" / "config.json").exists())
 
     def test_welinkbot_write_immune(self):
-        # 验收 3：WeLinkBot 拷入启动（往 config/ 写自己的配置）→ EAbot 免疫
+        # 验收 3：WeLinkBot 拷入启动（往 config/ 写自己的配置）→ 服务经理Bot 免疫
         tmp = self._env(with_new=True)
         cfg = ConfigLoader(tmp).load()
         # 模拟 WeLinkBot 在项目根目录写入 config/config.json（污染）
@@ -129,7 +129,7 @@ class TestDirRename(unittest.TestCase):
         # 再次实例化：新目录有配置 → 不迁移、不读 config/ → 正常
         cfg2 = ConfigLoader(tmp).load()
         self.assertEqual(cfg2["group_id"], "1")
-        # 污染文件还在 config/（git 可见，起提示作用）——但 EAbot 不读它
+        # 污染文件还在 config/（git 可见，起提示作用）——但 服务经理Bot 不读它
         self.assertTrue((wb / "config.json").exists())
 
     def test_real_project_uses_new_dir(self):

@@ -4,7 +4,7 @@
 
 ## 1. 需求背景
 
-EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/intent-routing-configuration-driven` 分支上完成了 ch12~35 系列增量改造：意图路由配置化、MR 检视闭环（重检/补检/进度/自动关闭/排队/并发事务/定时摘要）、知识库自动积累与 FAQ WeITSM 化、高风险问题回复保护，以及最新提交 a3b400b（ch35）引入的重启后补检扫描与网关残留清理——启动回溯 10 分钟对 3 个 MR 群的 MR 链接消息按 state 逐条判定（未处理/中断/产出未完成/失败）自动补检（纯函数 `_classify_resume_scan` 判定、`_query_group_history` 查询网关历史、单轮上限 3），启动时 `_cleanup_stale_gateways` 清理同名非端口 owner 的残留网关实例，并新增 5 个配置项（`mr_replay_on_startup` / `mr_replay_scan_minutes` / `mr_replay_max_per_scan` / `mr_resume_scan_history` / `mr_resume_scan_groups`），earobot.py 单文件增至 ~6500 行，配套 337 项单测全绿。
+服务经理Bot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/intent-routing-configuration-driven` 分支上完成了 ch12~35 系列增量改造：意图路由配置化、MR 检视闭环（重检/补检/进度/自动关闭/排队/并发事务/定时摘要）、知识库自动积累与 FAQ WeITSM 化、高风险问题回复保护，以及最新提交 a3b400b（ch35）引入的重启后补检扫描与网关残留清理——启动回溯 10 分钟对 3 个 MR 群的 MR 链接消息按 state 逐条判定（未处理/中断/产出未完成/失败）自动补检（纯函数 `_classify_resume_scan` 判定、`_query_group_history` 查询网关历史、单轮上限 3），启动时 `_cleanup_stale_gateways` 清理同名非端口 owner 的残留网关实例，并新增 5 个配置项（`mr_replay_on_startup` / `mr_replay_scan_minutes` / `mr_replay_max_per_scan` / `mr_resume_scan_history` / `mr_resume_scan_groups`），earobot.py 单文件增至 ~6500 行，配套 337 项单测全绿。
 
 持续的增量交付带来两类累积问题：
 
@@ -15,7 +15,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ## 2. 需求价值
 
-对 EAbot 维护者（WeITSM 工程师、bot 管理员/oncall）有直接价值：
+对 服务经理Bot 维护者（WeITSM 工程师、bot 管理员/oncall）有直接价值：
 
 - **降低维护成本**：模块边界清晰、依赖解耦后，后续改造可按模块独立进行，不再因巨石文件牵一发动全身。
 - **提升运行稳定性**：修复存量 Bug、补齐异常处理（含 ch35 补检扫描/网关清理新路径），减少群消息处理、MR 检视、定时摘要、重启补检等路径上的静默失败与崩溃风险，降低 oncall 负担。
@@ -37,7 +37,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ### 3.2 架构层重构与模块化解耦设计
 
-以行为不变为前提，对 EAbot 核心模块做架构层面的重构与模块解耦设计：
+以行为不变为前提，对 服务经理Bot 核心模块做架构层面的重构与模块解耦设计：
 
 - 梳理现有模块依赖关系（earobot.py 入口、意图路由、eabot/behavior.py 行为模块、eabot/config.py 配置加载、session 会话、消息发送、duty/validators/errors 支撑模块、MR 检视闭环、补检扫描、网关管理），识别循环依赖、跨层直接调用、职责越界等耦合点；
 - 制定目标模块边界与依赖方向（如：入口层 → 路由层 → 行为层 → 基础设施层），形成解耦设计；
@@ -62,7 +62,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ### US-01 重启后补检与网关清理行为的增量检查
 
-【As】EAbot 维护者
+【As】服务经理Bot 维护者
 【I want】对 ch31~ch35（重点 ch35 的补检扫描与网关清理）做代码检视式增量检查，确认新行为正确且与既有流程一致
 【So that】最新合入的重启补检、网关清理能力可信，不因引入新缺陷而影响 bot 稳定运行
 
@@ -75,7 +75,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ### US-02 架构重构与模块化解耦
 
-【As】EAbot 维护者
+【As】服务经理Bot 维护者
 【I want】一份以行为不变为前提的模块化解耦设计与实施（拆解 ~6500 行的 earobot.py 巨石文件，理顺模块依赖）
 【So that】后续功能演进与配置化改造可按模块独立进行，维护成本显著降低
 
@@ -87,7 +87,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ### US-03 存量 Bug 排查与根因修复
 
-【As】EAbot bot 管理员/oncall
+【As】服务经理Bot bot 管理员/oncall
 【I want】全量存量代码（含 ch35 新增路径）的 Bug、逻辑错误、异常处理缺失与性能隐患排查，并按根因直接修复
 【So that】bot 在长周期运行中减少静默失败、崩溃与资源泄漏，oncall 负担降低
 
@@ -99,7 +99,7 @@ EAbot（WeLink 群答疑/代码检视机器人，Python 项目）在 `feature/in
 
 ### US-04 治理产出（问题清单与修复报告）
 
-【As】EAbot 维护者
+【As】服务经理Bot 维护者
 【I want】完整的问题清单与修复报告文档
 【So that】后续代码检视、回归测试与治理决策有据可依
 

@@ -16,17 +16,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class TestDuty(unittest.TestCase):
     def test_get_oncall_today(self):
-        # 2026-11-10 是周二，落在 2026-11-09 周 → duty[1]
-        name = get_oncall_name(date(2026, 11, 10), base_dir=ROOT)
-        self.assertEqual(name, "刘文 l30026134")
+        # 2026-11-24 是周二，落在 2026-11-23 周 → duty[1]
+        name = get_oncall_name(date(2026, 11, 24), base_dir=ROOT)
+        self.assertEqual(name, "胡溢洋 h00914276")
 
     def test_get_oncall_monday(self):
-        self.assertEqual(get_oncall_name(date(2026, 11, 9), base_dir=ROOT),
-                         "刘文 l30026134")
+        self.assertEqual(get_oncall_name(date(2026, 11, 23), base_dir=ROOT),
+                         "胡溢洋 h00914276")
 
     def test_get_oncall_friday(self):
-        self.assertEqual(get_oncall_name(date(2026, 11, 13), base_dir=ROOT),
-                         "刘文 l30026134")
+        self.assertEqual(get_oncall_name(date(2026, 11, 27), base_dir=ROOT),
+                         "胡溢洋 h00914276")
 
     def test_weekend_empty(self):
         # 周六周日：start+5 天边界外 → 空
@@ -42,7 +42,7 @@ class TestDuty(unittest.TestCase):
         self.assertEqual(p.name, "duty.json")
 
     def test_semantics_match_original(self):
-        # 与原 earobot.get_oncall_name 语义逐字一致（golden：周二返回刘文）
+        # 与原 earobot.get_oncall_name 语义逐字一致（golden：周二返回胡溢洋）
         import earobot
         self.assertEqual(earobot.get_oncall_name(date(2026, 11, 10)),
                          get_oncall_name(date(2026, 11, 10), base_dir=ROOT))
@@ -195,17 +195,17 @@ class TestLiveAccessors(unittest.TestCase):
         self.assertIsInstance(earobot._group_ids(), frozenset)
         self.assertGreaterEqual(len(earobot._group_ids()), 7)
         self.assertGreaterEqual(len(earobot._internal_group_ids()), 6)
-        self.assertEqual(earobot._bot_display_name(), "WeITSMbot")
-        self.assertEqual(earobot._admin_acct(), "l30026134")
+        self.assertEqual(earobot._bot_display_name(), "服务经理Bot")
+        self.assertEqual(earobot._admin_acct(), "h00914276")
         self.assertEqual(earobot._max_reply_len(), 6000)
         self.assertEqual(earobot._public_sender_max_rounds(), 5)
         names = earobot._bot_mention_names()
-        self.assertIn("WeITSMbot", names)
+        self.assertIn("服务经理Bot", names)
 
     def test_mention_uses_live_list(self):
         import earobot
-        self.assertTrue(earobot.is_mentioned("@WeITSMbot 在吗"))
-        self.assertFalse(earobot.is_mentioned("WeITSMbot 在吗"))  # 无 @ 不算
+        self.assertTrue(earobot.is_mentioned("@服务经理Bot 在吗"))
+        self.assertFalse(earobot.is_mentioned("服务经理Bot 在吗"))  # 无 @ 不算
 
     def test_config_command_rule_registered(self):
         import earobot
@@ -223,8 +223,8 @@ class TestHandleConfig(unittest.TestCase):
 
     def test_admin_show(self):
         import earobot
-        r = earobot.handle_config("/config show", "", "", "p:l30026134",
-                                  "l30026134", None)
+        r = earobot.handle_config("/config show", "", "", "p:h00914276",
+                                  "h00914276", None)
         self.assertIn("当前生效配置", r.answer)
         self.assertIn("group_ids", r.answer)
 

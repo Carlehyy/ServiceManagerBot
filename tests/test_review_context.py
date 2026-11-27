@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SKILL_SCRIPT = Path(r"C:\Users\l30026134\.cac\skills\mr-reviewer\scripts"
+SKILL_SCRIPT = Path(r"C:\Users\h00914276\.cac\skills\mr-reviewer\scripts"
                     r"\1-prepare-data\build_review_context.py")
 
 

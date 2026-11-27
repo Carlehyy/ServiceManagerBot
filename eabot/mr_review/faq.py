@@ -444,7 +444,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "modules_desc": _MODULES_DESC,
         "info_redline": _INFO_REDLINE(chat_key),
         "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
-        "example_account": _ADMIN_ACCT or "l30026134",
+        "example_account": _ADMIN_ACCT or "h00914276",
     })
     answer = _ASK_AGENT(prompt, chat_key, scene=Scene.CHAT,
                         timeout=_ANSWER_TIMEOUT * 2, kind="chat")

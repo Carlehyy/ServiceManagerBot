@@ -1,4 +1,4 @@
-# EAbot 项目配置化详细设计方案
+# 服务经理Bot 项目配置化详细设计方案
 
 | 项 | 内容 |
 |---|---|
@@ -14,7 +14,7 @@
 
 ### 1.1 背景
 
-EAbot 从 CodeAgentCLI 团队的开源快照 fork 而来，为适配 WeITSM 业务做过一轮改造（改 `source_repo`、加 `WEITSM_MODULES`、换回复前缀、加群白名单等）。改造过程中反复出现同一类问题：
+服务经理Bot 从 CodeAgentCLI 团队的开源快照 fork 而来，为适配 WeITSM 业务做过一轮改造（改 `source_repo`、加 `WEITSM_MODULES`、换回复前缀、加群白名单等）。改造过程中反复出现同一类问题：
 
 > **改一个语义，需要同时改 3~5 处代码，漏掉任何一处就产生静默故障。**
 
@@ -24,7 +24,7 @@ EAbot 从 CodeAgentCLI 团队的开源快照 fork 而来，为适配 WeITSM 业�
 |---|---|---|
 | 群聊 @ 机器人无响应 | `BOT_MENTION_NAMES` 硬编码旧机器人名，新名字不在列表 | 群聊完全不可用，日志无异常 |
 | 机器人自己回复自己（自激循环） | 回复前缀 `【EA_bot】` 改了，但防自激检测 `startswith("🤖【EA_bot")` 漏改 | 消息风暴风险 |
-| 群里提到 `p_WeITSMbot` 就抢答 | `is_mentioned()` 用纯子串匹配，无语义 @ 判断 | 误应答，干扰正常讨论 |
+| 群里提到 `p_ServiceManager` 就抢答 | `is_mentioned()` 用纯子串匹配，无语义 @ 判断 | 误应答，干扰正常讨论 |
 | 统计类问题答错（"变更管理几个仓"答 1 个，实际 5 个） | prompt 里把"模块目录"描述成"代码仓" | 答案错误 |
 | 定时任务/监听提示显示旧名字 | `schedule_user.py` / `watcher.py` 各自硬编码前缀 | 用户困惑 |
 | 部署到新机器跑不起来 | `config.json` 里 6 个路径全是原作者机器路径 | 需逐个人工排查 |
@@ -96,7 +96,7 @@ D:\00_MyProgramFiles\EAbot-feature-intent-routing\
 
 | 位置 | 内容 | 风险 |
 |---|---|---|
-| `earobot.py:277` | `BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", ..., "p_WeITSMbot"]` | 改名/换 bot 必改，且混着 3 代机器人的名字 |
+| `earobot.py:277` | `BOT_MENTION_NAMES = ["EA's bot", "public CodeAgentEABot", ..., "p_ServiceManager"]` | 改名/换 bot 必改，且混着 3 代机器人的名字 |
 | `duty_reminder.py:24` | `REMIND_GROUP_ID = "939616758069777553"` | 提醒群写死，与主 config 的群列表脱节 |
 | `earobot.py:288-295` | `SKILL_NAMES` 意图→skill 映射 | 换 skill 名要改代码 |
 | `earobot.py:297-298` | `VALID_LABELS` 意图标签集合 | 加意图要改 2 处（这里 + ROUTER_PROMPT） |
@@ -151,7 +151,7 @@ D:\00_MyProgramFiles\EAbot-feature-intent-routing\
 | 回调端口 `4081` | `config.json:callback_port`、`send_msg.py:21`、`earobot.py:299` | 改端口时 `send_msg.py` 会失效 |
 | 待确认 TTL `300` | `watcher.py:43`、`schedule_user.py:23` | 2 份 |
 | 白名单配置读取 | `earobot.py:1492-1493` 与 `earobot.py:1714` **同一文件内两次定义** `SCHEDULE_ALLOWED` | 后者覆盖前者，调试时极易误判 |
-| 机器人名字 | `BOT_MENTION_NAMES`（9 个名字）+ `REPLY_FORMATS` 里的 `【WeITSMbot】` + 防自激 `startswith("🤖【WeITSMbot")` | 3 类，改名必须同步 |
+| 机器人名字 | `BOT_MENTION_NAMES`（9 个名字）+ `REPLY_FORMATS` 里的 `【服务经理Bot】` + 防自激 `startswith("🤖【服务经理Bot")` | 3 类，改名必须同步 |
 
 #### F 类：模块级副作用初始化
 
@@ -417,7 +417,7 @@ class ConfigLoader:
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "EAbot 配置",
+  "title": "服务经理Bot 配置",
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "codeagent"],
   "properties": {
@@ -675,8 +675,8 @@ class UnknownPartial(TemplateError): ...    # {{> xxx}} 找不到片段
 ```json
 // config.json 新增段
 {
-  "bot_display_name": "WeITSMbot",
-  "bot_mention_names": ["public WeITSMbot", "WeITSMbot", "p_WeITSMbot"],
+  "bot_display_name": "服务经理Bot",
+  "bot_mention_names": ["public 服务经理Bot", "服务经理Bot", "p_ServiceManager"],
   "account_patterns": {
     "person": "^[a-zA-Z](?:wx\\d+|\\d{8})$",
     "group": "^\\d{10,}$"
@@ -891,7 +891,7 @@ class UnknownPartial(TemplateError): ...    # {{> xxx}} 找不到片段
 |---|---|---|
 | **P1 启动即崩** | `python duty_reminder.py` | `ModuleNotFoundError: No module named 'bot'`，退出码 1，无任何输出 |
 | **P2 发送通道断** | 修好 import 后继续执行 | `FileNotFoundError: [WinError 2] 系统找不到指定的文件: 'welink-cli'`（该 CLI 已于 2026-11-09 卸载） |
-| **P3 静默失效** | Windows 计划任务 `EA_DutyReminder` 每天 09:00 触发 | 任务返回非 0，但无告警；值班提醒实际已停发，**无人察觉** |
+| **P3 静默失效** | Windows 计划任务 `ServiceManagerBot_DutyReminder` 每天 09:00 触发 | 任务返回非 0，但无告警；值班提醒实际已停发，**无人察觉** |
 | **P4 群 ID 硬编码** | 换值班群 | 需改代码 `REMIND_GROUP_ID`，与主配置的群列表脱节 |
 
 **影响面**：值班提醒功能整体不可用。当前 `duty.json` 排班正常，但每日提醒未发出。
@@ -915,7 +915,7 @@ STATE = load_state()             # :424  读会话状态
 
 **深层原因 2：发送通道选错了**
 
-原脚本用 `welink-cli im send-to-group` 发送，理由是"后台可运行，无需前台激活窗口"。但 `welink-cli` 只支持**扫码登录（个人身份）**，公共账号 `p_WeITSMbot` 无手机端、无法扫码，因此该 CLI 在本项目**根本不可用**，已于 2026-11-09 卸载。脚本的发送路径从设计上就是死的。
+原脚本用 `welink-cli im send-to-group` 发送，理由是"后台可运行，无需前台激活窗口"。但 `welink-cli` 只支持**扫码登录（个人身份）**，公共账号 `p_ServiceManager` 无手机端、无法扫码，因此该 CLI 在本项目**根本不可用**，已于 2026-11-09 卸载。脚本的发送路径从设计上就是死的。
 
 **深层原因 3：无失败告警**
 
@@ -925,7 +925,7 @@ STATE = load_state()             # :424  读会话状态
 
 `tasks.json` 里明确记录了原设计意图：
 
-> 值班提醒不走调度器：Windows 计划任务 `EA_DutyReminder`，个人身份 welink-cli，每天 09:00，**独立于 bot 进程（bot 挂了也能发）**
+> 值班提醒不走调度器：Windows 计划任务 `ServiceManagerBot_DutyReminder`，个人身份 welink-cli，每天 09:00，**独立于 bot 进程（bot 挂了也能发）**
 
 修复方案必须保住"**bot 进程挂了也能发**"这个能力，因此不能简单地改成"调 bot 的 HTTP 回调"。
 
@@ -960,7 +960,7 @@ duty_reminder.py ──WS 4080──→ WeLinkBot.exe ──→ WeLink 服务器
 | `eabot/ws_sender.py` | 新增 | `send_text_via_ws(ws_url, secret, account, text, timeout=10) -> bool`：约 40 行，`asyncio.run` 包一层同步接口，连接 → auth → 发 `im_send_text_message_to_single` → 关闭 |
 | `duty_reminder.py` | 重写 | 删 `import bot`；读配置 → 查值班 → WS 发送；失败时退出码非 0 并打印明确原因 |
 | `earobot.py` | 改造 | `get_oncall_name` 改为 `from eabot.duty import get_oncall_name`（消除重复定义） |
-| `config/config.json` | 新增段 | `duty_reminder: { group_id, enabled }`（L1 策略层，热加载）。**触发时间不在此处**——由 Windows 计划任务 `EA_DutyReminder` 控制（09:00），保持"独立于 bot 进程"的设计 |
+| `config/config.json` | 新增段 | `duty_reminder: { group_id, enabled }`（L1 策略层，热加载）。**触发时间不在此处**——由 Windows 计划任务 `ServiceManagerBot_DutyReminder` 控制（09:00），保持"独立于 bot 进程"的设计 |
 
 **重写后的 `duty_reminder.py` 骨架**
 
@@ -1475,7 +1475,7 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 ### 12.3 交互效果对比
 
 ```
-用户（群）：@WeITSMbot 变更管理的部署流程是怎样的，另外我们这边的环境
+用户（群）：@服务经理Bot 变更管理的部署流程是怎样的，另外我们这边的环境
            变量有一段 [粘贴 800 字配置文件]...帮我看看对不对
 
 改造前（回显全文）：
@@ -1531,14 +1531,14 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 
 ## 十三、追加设计：配置目录改名 config/ → eabot_config/（2026-11-11，待评审）
 
-> **触发背景**：EAbot 与 WeLinkBot 是**分开部署**的（`D:\00_MyProgramFiles\WeLinkBot`
+> **触发背景**：服务经理Bot 与 WeLinkBot 是**分开部署**的（`D:\00_MyProgramFiles\WeLinkBot`
 > 与 `D:\00_MyProgramFiles\EAbot-feature-intent-routing`），各自有自己的 `config/`
-> 目录。但如果有用户图省事把 **WeLinkBot.exe 拷进 EAbot 项目目录**启动——
+> 目录。但如果有用户图省事把 **WeLinkBot.exe 拷进 服务经理Bot 项目目录**启动——
 > WeLinkBot 以**自身 exe 所在目录**为工作目录创建/写入 `config/config.json`
 > （实测：WeLinkBot 的 `config_path` 存的是绝对路径，配置在其 exe 旁的
 > `config/config.json`，含 `robot_api_key`/`ws_port`/`ws_secret`）。
-> 此时它会在启动瞬间把**它自己的 config.json 写进 EAbot 的 config 目录**，
-> 覆盖/破坏 EAbot 主配置——两个进程共用同一个目录名，冲突是结构性的。
+> 此时它会在启动瞬间把**它自己的 config.json 写进 服务经理Bot 的 config 目录**，
+> 覆盖/破坏 服务经理Bot 主配置——两个进程共用同一个目录名，冲突是结构性的。
 
 ### 13.1 冲突还原（实测事实）
 
@@ -1546,26 +1546,26 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 |---|---|
 | WeLinkBot 在 exe 旁创建 `config/` | `D:\00_MyProgramFiles\WeLinkBot\config\config.json` 存在，内含 `robot_api_key`、`ws_port=4080`、`config_path`（绝对路径指向自身） |
 | WeLinkBot 启动即写盘 | 配置含 `config_path` 字段——启动时生成/回写自身配置文件 |
-| EAbot 主配置同名同位 | `config/config.json`（L0 部署 + L1 策略，gitignore）+ `secrets.json` + `local.json` + `config.schema.json` + `config.example.json` 五个文件全在 `config/` 下 |
-| 危害路径 | 用户把 WeLinkBot.exe 放进 EAbot 目录启动 → WeLinkBot 写 `config/config.json` → **EAbot 主配置被覆盖/混杂 WeLinkBot 字段** → 下次 EAbot 热重载读到脏配置 → schema 校验失败或行为漂移 |
-| 次生冲突 | `.gitignore` 的 `config/config.json` 规则同时保护两者——若 WeLinkBot 写入的配置被误当 EAbot 配置提交，还会泄漏 `robot_api_key` |
+| 服务经理Bot 主配置同名同位 | `config/config.json`（L0 部署 + L1 策略，gitignore）+ `secrets.json` + `local.json` + `config.schema.json` + `config.example.json` 五个文件全在 `config/` 下 |
+| 危害路径 | 用户把 WeLinkBot.exe 放进 服务经理Bot 目录启动 → WeLinkBot 写 `config/config.json` → **服务经理Bot 主配置被覆盖/混杂 WeLinkBot 字段** → 下次 服务经理Bot 热重载读到脏配置 → schema 校验失败或行为漂移 |
+| 次生冲突 | `.gitignore` 的 `config/config.json` 规则同时保护两者——若 WeLinkBot 写入的配置被误当 服务经理Bot 配置提交，还会泄漏 `robot_api_key` |
 
 ### 13.2 设计：目录改名 `eabot_config/`
 
-**方案**：EAbot 的配置目录从 `config/` 改名为 `eabot_config/`——目录名带上
+**方案**：服务经理Bot 的配置目录从 `config/` 改名为 `eabot_config/`——目录名带上
 进程身份，从**命名空间上根治**目录冲突（WeLinkBot 只认 `config/`，两边永不再相遇）。
 
 ```
 改造前                          改造后
 EAbot/                          EAbot/
-├── config/                     ├── eabot_config/          ← EAbot 专属名
+├── config/                     ├── eabot_config/          ← 服务经理Bot 专属名
 │   ├── config.json             │   ├── config.json
 │   ├── config.schema.json      │   ├── config.schema.json
 │   ├── config.example.json     │   ├── config.example.json
 │   ├── secrets.json            │   ├── secrets.json
 │   └── local.json              │   └── local.json
                                 ├── config/                ← 即使 WeLinkBot 拷进来
-                                │   └── (WeLinkBot 写入，不再伤 EAbot)
+                                │   └── (WeLinkBot 写入，不再伤 服务经理Bot)
 ```
 
 **改名而非其他方案的原因**（备选对比）：
@@ -1573,7 +1573,7 @@ EAbot/                          EAbot/
 | 备选 | 否决理由 |
 |---|---|
 | 改 WeLinkBot 侧目录 | WeLinkBot 是第三方 exe（闭源），`config_path` 虽是可配置字段但默认行为改不了；且用户"图省事"场景恰恰是把它拷进来跑 |
-| EAbot 启动时校验 config.json 是否含 WeLinkBot 字段（`robot_api_key`） | 治标——被覆盖已经发生，只能报错不能恢复；且 WeLinkBot 升级后字段变化就漏检 |
+| 服务经理Bot 启动时校验 config.json 是否含 WeLinkBot 字段（`robot_api_key`） | 治标——被覆盖已经发生，只能报错不能恢复；且 WeLinkBot 升级后字段变化就漏检 |
 | 用环境变量/启动参数指定配置目录 | 对"图省事"用户更不友好——他们恰恰不会配环境变量 |
 | **改名 eabot_config/**（采纳） | 一次性、零运行时成本、对双方都防御（不管谁放谁目录里都不冲突） |
 
@@ -1640,7 +1640,7 @@ EAbot/                          EAbot/
 1. `ConfigLoader` 只认 `eabot_config/`；旧 `config/` 目录不再被读取
 2. 已有部署启动 → 自动迁移日志 + 配置无缝加载（uuid/会话/白名单零丢失）
 3. 把 WeLinkBot.exe 拷进项目目录启动 → 它写 `config/config.json`，
-   EAbot 照常运行（`/config show` 显示正常）——**目录冲突免疫**
+   服务经理Bot 照常运行（`/config show` 显示正常）——**目录冲突免疫**
 4. 被污染的旧配置（含 robot_api_key）→ 拒绝自动迁移 + 明确指引
 5. 全仓 grep `config/config.json`（不含 `eabot_` 前缀）零命中（文档+代码）
 6. 全量单测通过（目录名改动波及的测试全部更新）

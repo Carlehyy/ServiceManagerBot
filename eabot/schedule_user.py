@@ -19,6 +19,23 @@ from eabot.paths import DATA_FILE_DEFAULTS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 回复前缀里的机器人显示名：由入口装配点注入（热加载的 bot_display_name），未注入时用默认品牌名
+_BOT_NAME_GETTER = None
+_DEFAULT_BOT_NAME = "服务经理Bot"
+
+
+def set_bot_display_name_getter(getter) -> None:
+    """装配点注入：getter() 返回当前机器人显示名。"""
+    global _BOT_NAME_GETTER
+    _BOT_NAME_GETTER = getter
+
+
+def _bn() -> str:
+    try:
+        return (_BOT_NAME_GETTER() if _BOT_NAME_GETTER else "") or _DEFAULT_BOT_NAME
+    except Exception:
+        return _DEFAULT_BOT_NAME
+
 
 def _load_tasks_user_path() -> Path:
     """用户定时任务文件路径（阶段三 3.7 外置：config data_files.tasks_user）。"""
@@ -276,7 +293,7 @@ def format_preview(plan: dict, receiver: dict) -> str:
     rtype = receiver.get("type")
     target = "私聊你" if rtype == "private" else f"本群（{receiver.get('id')}）"
     return (
-        "🤖【WeITSMbot·定时】请确认下面的任务：\n\n"
+        f"🤖【{_bn()}·定时】请确认下面的任务：\n\n"
         f"📌 标题：{plan['label']}\n"
         f"⏰ 时间：{next_run_of(plan['cron'])} 起，cron=`{plan['cron']}`\n"
         f"📝 指令：{plan['instruction']}\n"
@@ -320,9 +337,9 @@ def build_task(plan: dict, sender: str, receiver: dict) -> dict:
 def format_task_list(owner: str) -> str:
     tasks = list_user_tasks(owner)
     if not tasks:
-        return ("🤖【WeITSMbot·定时】你还没有定时任务。\n"
+        return (f"🤖【{_bn()}·定时】你还没有定时任务。\n"
                 "用法：@我 每天9点帮我看下 xxx")
-    lines = [f"🤖【WeITSMbot·定时】你共有 {len(tasks)} 个任务："]
+    lines = [f"🤖【{_bn()}·定时】你共有 {len(tasks)} 个任务："]
     for t in tasks:
         state = "启用" if t.get("enabled") else "已暂停"
         nxt = next_run_of(t["cron"]) if t.get("enabled") else "-"
@@ -338,7 +355,7 @@ def format_task_detail(owner: str, task_id: str) -> str:
         return f"未找到任务 `{task_id}`（或不属于你）"
     st = _load_state().get("tasks", {}).get(task_id, {})
     lines = [
-        f"🤖【WeITSMbot·定时】{task.get('label') or task_id}",
+        f"🤖【{_bn()}·定时】{task.get('label') or task_id}",
         f"状态：{'启用' if task.get('enabled') else '已暂停'}",
         f"cron：`{task['cron']}`",
         f"指令：{task.get('instruction', '')}",

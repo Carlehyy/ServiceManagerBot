@@ -60,8 +60,8 @@ class TestSkeyRouting(unittest.TestCase):
 
     def test_private(self):
         self.assertEqual(
-            earobot.skey("p:l30026134", Scene.CHAT),
-            "chat|p:l30026134|public|main")
+            earobot.skey("p:h00914276", Scene.CHAT),
+            "chat|p:h00914276|public|main")
 
     def test_default_group_fallback(self):
         # chat_key 为空 → 兜底 g:{GROUP_ID}（与原行为一致）

@@ -13,7 +13,7 @@ from eabot.validators import (  # noqa: E402
 
 class TestAccountKind(unittest.TestCase):
     def test_person_8digit(self):
-        self.assertEqual(account_kind("l30026134"), "person")
+        self.assertEqual(account_kind("h00914276"), "person")
 
     def test_person_wx(self):
         self.assertEqual(account_kind("twx1159283"), "person")
@@ -30,10 +30,10 @@ class TestAccountKind(unittest.TestCase):
         self.assertIsNone(account_kind(""))
 
     def test_whitespace_stripped(self):
-        self.assertEqual(account_kind("  l30026134  "), "person")
+        self.assertEqual(account_kind("  h00914276  "), "person")
 
     def test_valid_account(self):
-        self.assertTrue(valid_account("l30026134"))
+        self.assertTrue(valid_account("h00914276"))
         self.assertTrue(valid_account("1028026356555883083"))
         self.assertFalse(valid_account("wx123"))
         self.assertFalse(valid_account(""))
@@ -41,14 +41,14 @@ class TestAccountKind(unittest.TestCase):
     def test_custom_patterns(self):
         pats = {"person": "^P-\\d+$", "group": "^G\\d+$"}
         self.assertEqual(account_kind("P-123", pats), "person")
-        self.assertIsNone(account_kind("l30026134", pats))
+        self.assertIsNone(account_kind("h00914276", pats))
         self.assertEqual(account_kind("G99", pats), "group")
 
     def test_default_patterns_match_current_code(self):
         # 与 earobot.py / send_msg.py / watcher.py 三处现状逐字一致
         self.assertEqual(DEFAULT_PATTERNS["person"], r"^[a-zA-Z](?:wx\d+|\d{8})$")
         self.assertEqual(DEFAULT_PATTERNS["group"], r"^\d{10,}$")
-        self.assertTrue(re.match(DEFAULT_PATTERNS["person"], "l30026134"))
+        self.assertTrue(re.match(DEFAULT_PATTERNS["person"], "h00914276"))
         self.assertFalse(re.match(DEFAULT_PATTERNS["person"], "l30026"))
         self.assertTrue(re.match(DEFAULT_PATTERNS["group"], "1234567890"))
 

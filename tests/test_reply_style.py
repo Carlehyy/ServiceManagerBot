@@ -14,7 +14,7 @@ from eabot.wsbot import WSBot
 
 
 ADMIN = "h00914276"
-TEAM = "l30026134"
+TEAM = "t00100001"
 OTHER = "z00804913"
 GID = "490481024"
 

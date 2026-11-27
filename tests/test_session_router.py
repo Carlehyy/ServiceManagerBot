@@ -81,9 +81,9 @@ class TestSessionKey(unittest.TestCase):
             session_key(tier="secret", **base)
 
     def test_parse_roundtrip(self):
-        k = "log|p:l30026134|internal|t3"
+        k = "log|p:h00914276|internal|t3"
         p = parse_session_key(k)
-        self.assertEqual(p, {"scene": "log", "scope": "p:l30026134",
+        self.assertEqual(p, {"scene": "log", "scope": "p:h00914276",
                              "tier": "internal", "topic": "t3"})
         self.assertIsNone(parse_session_key("g:490481024"))
         self.assertIsNone(parse_session_key("a|b|c"))
@@ -92,7 +92,7 @@ class TestSessionKey(unittest.TestCase):
     def test_derive_tier(self):
         self.assertEqual(derive_tier("g:490481024", INTERNAL), "internal")
         self.assertEqual(derive_tier("g:999", INTERNAL), "public")
-        self.assertEqual(derive_tier("p:l30026134", INTERNAL), "public")
+        self.assertEqual(derive_tier("p:h00914276", INTERNAL), "public")
         self.assertEqual(derive_tier("sched:xx", INTERNAL), "public")
         self.assertEqual(derive_tier("g:490481024", None), "public")
 
@@ -163,13 +163,13 @@ class TestMigration(unittest.TestCase):
         return {"sessions": {
             "g:490481024": "uuid-1",            # 裸键 internal 群
             "g:999": "uuid-2",                  # 裸键 public 群
-            "p:l30026134": "uuid-3",            # 私聊
+            "p:h00914276": "uuid-3",            # 私聊
             "log:g:490481024": "uuid-4",
-            "teamwork:p:l30026134": "uuid-5",
+            "teamwork:p:h00914276": "uuid-5",
             "watch:watch_w12": "uuid-6",
             "sched:abc123": "uuid-7",
             "sdk:g:490481024": "uuid-8",        # 带后端前缀
-            "print:log:p:l30026134": "uuid-9",
+            "print:log:p:h00914276": "uuid-9",
         }, "session_meta": {
             "g:490481024": {"kind": "chat", "created_at": 1, "updated_at": 2},
             "log:g:490481024": {"kind": "log", "created_at": 1, "updated_at": 2},
@@ -182,13 +182,13 @@ class TestMigration(unittest.TestCase):
         s = st["sessions"]
         self.assertEqual(s["chat|g:490481024|internal|main"], "uuid-1")
         self.assertEqual(s["chat|g:999|public|main"], "uuid-2")
-        self.assertEqual(s["chat|p:l30026134|public|main"], "uuid-3")
+        self.assertEqual(s["chat|p:h00914276|public|main"], "uuid-3")
         self.assertEqual(s["log|g:490481024|internal|main"], "uuid-4")
-        self.assertEqual(s["teamwork|p:l30026134|public|main"], "uuid-5")
+        self.assertEqual(s["teamwork|p:h00914276|public|main"], "uuid-5")
         self.assertEqual(s["watch|watch_w12|public|main"], "uuid-6")
         self.assertEqual(s["sched|abc123|public|main"], "uuid-7")
         self.assertEqual(s["sdk:chat|g:490481024|internal|main"], "uuid-8")
-        self.assertEqual(s["print:log|p:l30026134|public|main"], "uuid-9")
+        self.assertEqual(s["print:log|p:h00914276|public|main"], "uuid-9")
         # meta 同步迁移
         self.assertIn("chat|g:490481024|internal|main", st["session_meta"])
         self.assertIn("log|g:490481024|internal|main", st["session_meta"])

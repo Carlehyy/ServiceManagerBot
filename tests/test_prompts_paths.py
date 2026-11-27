@@ -34,8 +34,8 @@ class TestPromptStore(unittest.TestCase):
 
     def test_get_renders_vars(self):
         self.env.write("qa.md", "你好 {{who}}，问题：{{q}}")
-        out = self.store.get("qa", {"who": "刘文", "q": "MR?"})
-        self.assertEqual(out, "你好 刘文，问题：MR?")
+        out = self.store.get("qa", {"who": "胡溢洋", "q": "MR?"})
+        self.assertEqual(out, "你好 胡溢洋，问题：MR?")
 
     def test_missing_var_raises(self):
         self.env.write("qa.md", "{{missing_var}}")

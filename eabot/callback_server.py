@@ -47,7 +47,7 @@ def now() -> str:
 async def handle_callback_send(request):
     """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。
 
-    account 必须传完整 WeLink 账号（拼音首字母+工号，如 l30026134），
+    account 必须传完整 WeLink 账号（拼音首字母+工号，如 h00914276），
     不能传纯工号。WS im_send_text_message_to_single 的 account 参数需要
     WeLink 账号格式，传纯工号会导致消息退回 bot 自己。
     """
@@ -82,7 +82,7 @@ async def handle_callback_send(request):
             print(f"[{now()}] [回调] 账号格式无效被拒: {account!r}")
             return web.json_response({
                 "ok": False,
-                "error": f"invalid account format: {account!r}。有效格式：拼音首字母+8位数字(如 l30026134) 或 拼音首字母+wx+数字(如 twx1159283)"
+                "error": f"invalid account format: {account!r}。有效格式：拼音首字母+8位数字(如 h00914276) 或 拼音首字母+wx+数字(如 twx1159283)"
             }, status=400)
         bot = request.app["bot"]
         await bot.send_group_message(text, account)
@@ -99,7 +99,7 @@ async def handle_callback_review(request):
     POST /review
       {"url": "...merge_requests/1400",        # 与 mrId 二选一
        "mrId": "1400",                          # 仅编号时按 state/chat 记录定位
-       "sender": "l30026134",                   # 可选，默认管理员
+       "sender": "h00914276",                   # 可选，默认管理员
        "groupId": "812115498060886761",         # 可选，缺省私聊形态（groupId="0"）
        "text": "补检 1400"}                     # 可选；缺省按 url/mrId 合成
 

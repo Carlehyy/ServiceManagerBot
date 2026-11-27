@@ -223,7 +223,7 @@ class TestProgressQuery(unittest.TestCase):
                  "content": "https://codehub-g.huawei.com/a/b/merge_requests/1"},
                 {"ts": "2026-11-18 14:00:00", "sender": "u2", "chatKey": "g:123",
                  "content": "看看 https://codehub-g.huawei.com/a/b/merge_requests/2 谢谢"},
-                {"ts": "2026-11-18 14:05:00", "sender": "p_weitsmbot", "chatKey": "g:123",
+                {"ts": "2026-11-18 14:05:00", "sender": "p_servicemanager", "chatKey": "g:123",
                  "content": "MR 检视完成：https://codehub-g.huawei.com/a/b/merge_requests/2"},
                 {"ts": "2026-11-18 14:10:00", "sender": "u1", "chatKey": "g:999",
                  "content": "https://codehub-g.huawei.com/a/b/merge_requests/3"},
@@ -233,9 +233,9 @@ class TestProgressQuery(unittest.TestCase):
             p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines),
                          encoding="utf-8")
             from datetime import datetime
-            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 13, 30), "p_weitsmbot")
+            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 13, 30), "p_servicemanager")
             self.assertEqual([r[2] for r in res], ["2"])   # 时间窗/群/去重/bot 自身排除
-            res2 = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 9, 0), "p_weitsmbot")
+            res2 = B.scan_chat_mrs(p, "123", datetime(2026, 11, 18, 9, 0), "p_servicemanager")
             # 9:00 起：4(12:00)、1(13:00)、2(14:00) 按时间升序；bot 自身仍排除
             self.assertEqual([r[2] for r in res2], ["4", "1", "2"])
 
@@ -253,7 +253,7 @@ class TestProgressQuery(unittest.TestCase):
             p.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines),
                          encoding="utf-8")
             from datetime import datetime
-            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 19, 9, 0), "p_weitsmbot")
+            res = B.scan_chat_mrs(p, "123", datetime(2026, 11, 19, 9, 0), "p_servicemanager")
             self.assertEqual([r[2] for r in res], ["7", "8"])
 
     def test_list_followup(self):
@@ -589,7 +589,7 @@ class TestReplay(unittest.TestCase):
                 {"ts": "2026-11-19 10:10:00", "msgId": "1", "sender": "u1",
                  "chatKey": "g:123", "content": f"修复了，再检一下 {L.format(1)}"},
                 # 排除：bot 自身
-                {"ts": "2026-11-19 10:11:00", "msgId": "2", "sender": "p_weitsmbot",
+                {"ts": "2026-11-19 10:11:00", "msgId": "2", "sender": "p_servicemanager",
                  "chatKey": "g:123", "content": f"修复了 {L.format(2)}"},
                 # 排除：无意图词
                 {"ts": "2026-11-19 10:12:00", "msgId": "3", "sender": "u1",
@@ -609,7 +609,7 @@ class TestReplay(unittest.TestCase):
             state = {"a/b#4": {"status": "done", "risk_level": "medium"},
                      "a/b#5": {"status": "done", "risk_level": "high"}}
             got = B.scan_chat_replay_candidates(
-                p, "123", datetime(2026, 11, 19, 10, 0), "p_weitsmbot", state)
+                p, "123", datetime(2026, 11, 19, 10, 0), "p_servicemanager", state)
             self.assertEqual([c["mr_id"] for c in got], ["1", "5"])
 
 
@@ -658,7 +658,7 @@ class TestDiscussionReplies(unittest.TestCase):
     def test_append_knowledge_dedup_and_cap(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "mr-knowledge.md"
-            p.write_text("# WeITSM-MR 知识库\n\n- [MR a#1 2026-11-19] 旧条目\n",
+            p.write_text("# 服务经理Bot MR 知识库\n\n- [MR a#1 2026-11-19] 旧条目\n",
                          encoding="utf-8")
             self.assertTrue(B.append_mr_knowledge(p, "- [MR a#2 2026-11-19] 新条目"))
             self.assertFalse(B.append_mr_knowledge(p, "- [MR a#2 2026-11-19] 新条目"))
@@ -676,10 +676,10 @@ class TestProgressAllowedByGroup(unittest.TestCase):
     """进度查询权限：按群配置优先，未配置群回退全局（用户 2026-11-19 定案）。"""
 
     CFG = {
-        "mr_progress_allowed": ("l30026134",),
+        "mr_progress_allowed": ("h00914276",),
         "mr_progress_allowed_by_group": {
-            "812115498060886761": ["l30026134", "z00804913"],
-            "1009370256319407149": ["l30026134", "q00807353"],
+            "812115498060886761": ["h00914276", "z00804913"],
+            "1009370256319407149": ["h00914276", "q00807353"],
         },
     }
 
@@ -693,9 +693,9 @@ class TestProgressAllowedByGroup(unittest.TestCase):
                                side_effect=lambda k, d=None: self.CFG.get(k, d)):
             bot = self._bot()
             self.assertEqual(bot._mr_progress_allowed("812115498060886761"),
-                             ("l30026134", "z00804913"))
+                             ("h00914276", "z00804913"))
             self.assertEqual(bot._mr_progress_allowed("1009370256319407149"),
-                             ("l30026134", "q00807353"))
+                             ("h00914276", "q00807353"))
 
     def test_fallback_to_global(self):
         import earobot
@@ -703,8 +703,8 @@ class TestProgressAllowedByGroup(unittest.TestCase):
                                side_effect=lambda k, d=None: self.CFG.get(k, d)):
             bot = self._bot()
             self.assertEqual(bot._mr_progress_allowed("995260277618623347"),
-                             ("l30026134",))
-            self.assertEqual(bot._mr_progress_allowed(""), ("l30026134",))
+                             ("h00914276",))
+            self.assertEqual(bot._mr_progress_allowed(""), ("h00914276",))
 
 
 class TestReplyJudge(unittest.TestCase):
@@ -1034,7 +1034,7 @@ class TestMrNumCommand(unittest.TestCase):
                 ("重检 184", "184"),
                 ("复检一下 184", "184"),
                 ("检视 61", "61"),
-                ("@WeITSMbot 重检 184", "184")):
+                ("@服务经理Bot 重检 184", "184")):
             m = B.MR_NUM_CMD_RE.match(text)
             self.assertIsNotNone(m, text)
             self.assertEqual(m.group(2), num)
@@ -1091,10 +1091,10 @@ class TestPrivateReplayRouting(unittest.TestCase):
             "mr_url": "https://codehub-g.huawei.com/repo/a/merge_requests/184"}}
         with mock.patch.object(earobot, "STATE", {"mr_reviews": state}):
             handled = asyncio.run(bot._handle_mr_replay_cmd(
-                "l30026134", "", "补跑 184", "msg1", "",
-                reply_to="l30026134"))
+                "h00914276", "", "补跑 184", "msg1", "",
+                reply_to="h00914276"))
         self.assertTrue(handled)
-        self.assertEqual(sent[0][0], "l30026134")       # ack 回私聊
+        self.assertEqual(sent[0][0], "h00914276")       # ack 回私聊
         self.assertEqual(started[0][0], "812")          # 检视结果回原群
         self.assertEqual(started[0][1:3], ("repo/a", "184"))
         self.assertEqual(started[0][3], "")             # 私聊 msgId 不用于群引用
@@ -1170,7 +1170,7 @@ class TestMrFaqScope(unittest.TestCase):
     def test_other_group_and_private(self):
         import earobot
         self.assertEqual(earobot._mr_faq_path_for("g:490481024"), "")
-        self.assertEqual(earobot._mr_faq_path_for("p:l30026134"), "")
+        self.assertEqual(earobot._mr_faq_path_for("p:h00914276"), "")
         self.assertEqual(earobot._mr_faq_path_for(""), "")
 
 
@@ -1240,7 +1240,7 @@ class TestBadSmellArchive(unittest.TestCase):
     def test_eviction_block_aware(self):
         with tempfile.TemporaryDirectory() as td:
             kb = (
-                "# WeITSM-MR 知识库\n\n"
+                "# 服务经理Bot MR 知识库\n\n"
                 f"{B.BAD_SMELL_SECTION}\n\n"
                 "- [坏味道] [old1]（high）a.py:1\n"
                 "  - 问题：p1\n"
@@ -1264,7 +1264,7 @@ class TestBadSmellArchive(unittest.TestCase):
     def test_evict_then_upsert(self):
         with tempfile.TemporaryDirectory() as td:
             kb = (
-                "# WeITSM-MR 知识库\n\n"
+                "# 服务经理Bot MR 知识库\n\n"
                 f"{B.BAD_SMELL_SECTION}\n\n"
                 "- [坏味道] [old1]（high）a.py:1\n"
                 "  - 问题：p1\n"
@@ -1461,8 +1461,8 @@ class TestCh37PrivateProgress(unittest.TestCase):
     def test_target_groups_filter_by_permission(self):
         import earobot
         bot = object.__new__(earobot.WSBot)
-        # l30026134 在 812 群有专属权限 → 命中该群
-        gs = bot._mr_progress_target_groups("l30026134")
+        # h00914276 在 812 群有专属权限 → 命中该群
+        gs = bot._mr_progress_target_groups("h00914276")
         self.assertIn("812115498060886761", gs)
         # 无专属配置的人 → 回退全部 MR 群（管理员视角）
         gs2 = bot._mr_progress_target_groups("nobody999")

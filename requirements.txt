@@ -1,4 +1,4 @@
-# EA_bot 运行依赖（Python 3.12+）
+# 服务经理Bot 运行依赖（Python 3.12+）
 # 安装：pip install -r requirements.txt
 
 # 本地桥 WebSocket 客户端（earobot.py）

@@ -276,7 +276,7 @@ def _coerce_number(raw, field_name: str) -> float:
 _WELINKBOT_MARKERS = ("robot_api_key", "config_path", "ws_port")
 
 # 目录名（十三章：带进程身份，防 WeLinkBot 被拷进项目目录时把自己的
-# config/config.json 写进 EAbot 配置目录——同名目录结构性冲突）
+# config/config.json 写进 服务经理Bot 配置目录——同名目录结构性冲突）
 CONFIG_DIR_NAME = "eabot_config"
 _LEGACY_DIR_NAME = "config"
 
@@ -304,9 +304,9 @@ def _migrate_legacy_config_dir(base_dir: Path) -> bool:
     if isinstance(data, dict) and any(m in data for m in _WELINKBOT_MARKERS):
         print(f"[配置] ❌ 检测到旧 config/config.json 含 WeLinkBot 字段"
               f"（robot_api_key/config_path/ws_port），疑似已被 WeLinkBot 覆盖。\n"
-              f"  拒绝自动迁移。请人工比对恢复 EAbot 配置到 "
+              f"  拒绝自动迁移。请人工比对恢复 服务经理Bot 配置到 "
               f"{new_main} 后重启。\n"
-              f"  （WeLinkBot.exe 请勿放在 EAbot 项目目录内启动——"
+              f"  （WeLinkBot.exe 请勿放在 服务经理Bot 项目目录内启动——"
               f"见 docs/guides/configuration.md）")
         return False
     # 迁移：旧目录下全部文件搬过去（不删旧目录）

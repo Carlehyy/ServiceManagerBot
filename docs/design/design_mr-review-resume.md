@@ -121,7 +121,7 @@ save_state(STATE)
 POST /review
 {"url": "https://codehub-g.huawei.com/.../merge_requests/1400",
  "mrId": "1400",                    # 可选（与 url 二选一；只传 mrId 时按 state/chat 记录定位）
- "sender": "l30026134",             # 可选，默认管理员 _admin_acct()
+ "sender": "h00914276",             # 可选，默认管理员 _admin_acct()
  "groupId": "812115498060886761",   # 可选；缺省为私聊形态（groupId="0"）
  "text": "补检 1400"}               # 可选；缺省时按 url/mrId 合成消息文本
 ```

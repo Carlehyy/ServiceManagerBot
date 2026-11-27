@@ -107,7 +107,7 @@ class TestChatJsonlBadLineDegrade(unittest.TestCase):
     def test_scan_chat_mrs_skips_bad_line_and_logs(self):
         got, out = _capture(
             B.scan_chat_mrs, self.records / "chat.jsonl", "123",
-            datetime.now() - timedelta(minutes=10), "p_weitsmbot")
+            datetime.now() - timedelta(minutes=10), "p_servicemanager")
         self.assertEqual([g[2] for g in got], ["1"])
         self.assertIn("chat.jsonl 跳过 1 条无法解析的行", out)
 
@@ -130,7 +130,7 @@ class TestChatJsonlBadLineDegrade(unittest.TestCase):
         got, out = _capture(
             B.scan_chat_replay_candidates,
             self.records / "chat.jsonl", "123",
-            datetime.now() - timedelta(minutes=10), "p_weitsmbot", {})
+            datetime.now() - timedelta(minutes=10), "p_servicemanager", {})
         self.assertEqual([c["mr_id"] for c in got], ["1"])
         self.assertIn("chat.jsonl 跳过 1 条无法解析的行", out)
 
@@ -167,7 +167,7 @@ class TestChatJsonlBadLineDegrade(unittest.TestCase):
             "mr_resume_scan_history": False, "mr_resume_scan_groups": (),
             "group_ids": (),
         }.get(k, d), bot_display_name=lambda: "bot", behavior_formats={},
-            config={}, records_dir=self.records, self_sender="p_weitsmbot",
+            config={}, records_dir=self.records, self_sender="p_servicemanager",
             group_behavior=lambda g: "mr_review",
             group_behaviors=lambda: {"123": "mr_review"})
         state_mod.init(self.records / "state.json")

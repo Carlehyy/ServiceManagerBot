@@ -7,7 +7,7 @@ import unittest
 from eabot.sender_filter import sender_is_allowed, normalize_sender_id, normalize_sender_list
 
 ADMIN = "h00914276"
-TEAM = "l30026134"
+TEAM = "t00100001"
 OTHER = "z00804913"
 PUBLIC = "p_Someone"
 
@@ -19,7 +19,7 @@ class TestNormalize(unittest.TestCase):
         self.assertEqual(normalize_sender_id(None), "")
 
     def test_list_drops_blank(self):
-        self.assertEqual(normalize_sender_list([" L30026134 ", "", "  "]), frozenset({"l30026134"}))
+        self.assertEqual(normalize_sender_list([" T00100001 ", "", "  "]), frozenset({"t00100001"}))
         self.assertEqual(normalize_sender_list(None), frozenset())
         self.assertEqual(normalize_sender_list([]), frozenset())
 
@@ -47,8 +47,8 @@ class TestSenderIsAllowed(unittest.TestCase):
         self.assertFalse(sender_is_allowed(OTHER, whitelist=ids, blacklist=ids, admin_acct=ADMIN))
 
     def test_case_and_whitespace(self):
-        self.assertTrue(sender_is_allowed("  L30026134 ", whitelist=["l30026134"], blacklist=[], admin_acct=ADMIN))
-        self.assertFalse(sender_is_allowed("  Z00804913 ", whitelist=["l30026134"], blacklist=[], admin_acct=ADMIN))
+        self.assertTrue(sender_is_allowed("  T00100001 ", whitelist=["t00100001"], blacklist=[], admin_acct=ADMIN))
+        self.assertFalse(sender_is_allowed("  Z00804913 ", whitelist=["t00100001"], blacklist=[], admin_acct=ADMIN))
         self.assertFalse(sender_is_allowed("z00804913", whitelist=[], blacklist=["  Z00804913  "], admin_acct=ADMIN))
 
     def test_admin_bypass_whitelist(self):

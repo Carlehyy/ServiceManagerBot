@@ -47,7 +47,7 @@ class TestTeamworkWithTaskLoopBound(unittest.TestCase):
             bot._mr_progress_allowed = lambda group_id="": ()
             # 任务描述避开 REPLAY_CMD_RE 关键词（补检/补跑），防止误入
             # 私聊管理员补检命令分支；_admin_acct 指到别处防 admin 短路
-            parsed = {"sender": "l30026134", "groupId": "0",
+            parsed = {"sender": "h00914276", "groupId": "0",
                       "text": "/teamwork 帮我梳理协作模式流程", "msgId": "m-r01",
                       "quoted_content": ""}
             with mock.patch.object(W, "log_msg", lambda *a, **k: None), \

@@ -36,7 +36,7 @@ def init(*, command_rules, router_prompt_template, agent_getter,
 _QUOTE_PREFIX_RES = (
     re.compile(r"^回复\s*[【\[]\s*[^】\]]*\s*[】\]]\s*[:：]\s*"),
     re.compile(r"^[^\s:：]{1,24}\s+[a-zA-Z]?(?:wx)?\d{6,10}\s*[:：]\s*"),
-    # @ 提及：账号里可能带空格（@EA's bot），WeLink 用 U+2005 作分隔
+    # @ 提及：账号里可能带空格（如 @Service Bot），WeLink 用 U+2005 作分隔
     re.compile(r"^@[^/\n]{1,30}?[\s\u2005\u00a0]+(?=/)"),
     re.compile(r"^[^\s:：]{1,24}\s*[:：]\s*"),
 )
@@ -86,7 +86,7 @@ CHITCHAT_PATTERNS = (
 def match_chitchat(text: str) -> bool:
     """规则匹配明显问候/闲聊短句，命中返回 True。"""
     t = text.strip()
-    # 去掉 @bot 前缀后判断，避免 "EA's bot 你好" 匹配失败
+    # 去掉 @bot 前缀后判断，避免 "Service Bot 你好" 匹配失败
     t = re.sub(r"^@[^\s]+", "", t).strip()
     for pat in CHITCHAT_PATTERNS:
         if re.search(pat, t, re.IGNORECASE):

@@ -11,7 +11,7 @@ from eabot.access_control import (
 )
 
 ADMIN = "h00914276"
-TEAM = "l30026134"
+TEAM = "t00100001"
 OTHER = "z00804913"
 GID = "490481024"
 GID2 = "716089821474505176"
@@ -100,7 +100,7 @@ class TestPeopleLists(unittest.TestCase):
 
     def test_case_insensitive(self):
         self.assertEqual(
-            ev(sender="  L30026134 ", group_whitelist=["490481024"]), ALLOW)
+            ev(sender="  T00100001 ", group_whitelist=["490481024"]), ALLOW)
         self.assertEqual(
             ev(is_private=True, group_id="", sender="Z00804913",
                dm_blacklist=["  z00804913  "]),
@@ -122,7 +122,7 @@ class TestValidateAndBlock(unittest.TestCase):
         self.assertTrue(any("群名单" in e for e in errs))
         errs = validate_acl_values({
             "group_member_whitelist": {GID: [TEAM]},
-            "group_member_blacklist": {GID: ["L30026134"]},
+            "group_member_blacklist": {GID: ["T00100001"]},
         })
         self.assertTrue(any("群内人员" in e for e in errs))
 

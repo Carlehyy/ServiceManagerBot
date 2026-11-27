@@ -87,7 +87,7 @@ class TestHandleSession(unittest.TestCase):
     def test_reset_by_admin(self):
         key = earobot.skey(self.CK, Scene.CHAT)
         earobot.STATE["sessions"][key] = "uuid-x"
-        r = self._run("/会话重置", sender="l30026134")   # admin_acct
+        r = self._run("/会话重置", sender="h00914276")   # admin_acct
         self.assertIn("重置", r.answer)
         self.assertNotIn(key, earobot.STATE["sessions"])
 
@@ -100,10 +100,10 @@ class TestHandleSession(unittest.TestCase):
         self.assertIn(key, earobot.STATE["sessions"])
 
     def test_reset_private_anyone(self):
-        key = earobot.skey("p:l30026134", Scene.CHAT)
+        key = earobot.skey("p:h00914276", Scene.CHAT)
         earobot.STATE["sessions"][key] = "uuid-p"
         r = earobot.handle_session(
-            "/会话重置", "", "", "p:l30026134", "l30026134", None)
+            "/会话重置", "", "", "p:h00914276", "h00914276", None)
         self.assertIn("重置", r.answer)
         self.assertNotIn(key, earobot.STATE["sessions"])
 
@@ -126,7 +126,7 @@ class TestHandleSession(unittest.TestCase):
         from eabot.template import render as render_tpl
         from earobot import _session_tpl
         out = render_tpl(_session_tpl("usage"),
-                         {"bot_display_name": "WeITSMbot"})
+                         {"bot_display_name": "服务经理Bot"})
         self.assertIn("/新话题", out)
         self.assertIn("/会话重置", out)
 

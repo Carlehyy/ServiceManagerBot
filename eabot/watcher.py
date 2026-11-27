@@ -8,7 +8,7 @@
 配置：watchers.json（已 gitignore），一条 watcher 形如（示例为 WeITSM 语义，
 新规则默认值来自 config 的 watcher_default_*，落盘后为规则快照）：
 {
-  "id": "watch_l30026134_20261110_120000_ab12",
+  "id": "watch_h00914276_20261110_120000_ab12",
   "enabled": true,
   "group_id": "490481024",
   "from": [],                          // 空数组 = 任何人；须为完整工号
@@ -20,7 +20,7 @@
   "instruction": "记录到 FAQ_pending",  // action=agent 时必填
   "timeout_sec": 1800,
   "notify": {"type": "group", "id": "490481024"},   // 结果发送目标
-  "created_by": "l30026134",
+  "created_by": "h00914276",
   "created_at": "2026-11-10 12:00:00",
   "label": "提单问题记录"
 }
@@ -333,7 +333,7 @@ _WATCHER_TPL_MTIME: float = -1.0
 
 
 def _bot_display_name() -> str:
-    return _live("bot_display_name") or "WeITSMbot"
+    return _live("bot_display_name") or "服务经理Bot"
 
 
 def format_watcher_list(owner: str = "") -> str:
@@ -349,7 +349,7 @@ def format_watcher_list(owner: str = "") -> str:
                         "有人问「变更管理怎么提单」时，记录到 FAQ_pending")})
             except Exception as e:
                 print(f"[{now()}] [模板] list_empty 渲染失败({e})，退化内置文案")
-        return ("🤖【WeITSMbot·监听】你还没有配置监听规则。\n"
+        return (f"🤖【{_bot_display_name()}·监听】你还没有配置监听规则。\n"
                 f"用法：/监听 {_live('watcher_usage_example', '')}")
     lines = [f"🤖【{_bot_display_name()}·监听】共 {len(items)} 条："]
     for w in items:

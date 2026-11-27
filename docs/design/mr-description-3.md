@@ -38,15 +38,15 @@
 
 ### 第十五章：@ 名单历史名撞车抢答修复 + 历史名全量治理（ch15）
 
-**起因**：2026-11-17 群内用户 `@EA's bot`（**另一 bot 实例**的显示名）提问，WeITSMbot 抢答。根因：`eabot_config/config.json` 未配置 `bot_mention_names` → 回退内置 `BOT_MENTION_NAMES` → 内置名单第一个就是本 bot 改名前的历史名 `"EA's bot"`——**历史兼容名与另一实例现用名撞车**，正则 `@\s*EA's bot(?![A-Za-z0-9_])` 命中他人 bot 的 @。防自激只拦自身 sender/前缀，拦不住"别人家孩子叫了我们的小名"。
+**起因**：2026-11-17 群内用户 `@EA's bot`（**另一 bot 实例**的显示名）提问，服务经理Bot 抢答。根因：`eabot_config/config.json` 未配置 `bot_mention_names` → 回退内置 `BOT_MENTION_NAMES` → 内置名单第一个就是本 bot 改名前的历史名 `"EA's bot"`——**历史兼容名与另一实例现用名撞车**，正则 `@\s*EA's bot(?![A-Za-z0-9_])` 命中他人 bot 的 @。防自激只拦自身 sender/前缀，拦不住"别人家孩子叫了我们的小名"。
 
 **修复（三层，代码层根治 + 组件对齐 + agent 知识文案）**：
 
 | 位置 | 问题 | 修复 |
 |---|---|---|
-| `earobot.py` 内置兜底名单 | 混着 3 代机器人历史名（EA's bot/CodeAgentEABot/AutoFixBot 系）——设计文档 v1.3 当初就标记过（"混着 3 代机器人的名字"），config 未配置时复发 | 收敛为 WeITSMbot 系 3 名 + 注释记录撞车事故缘由；改名/撞名场景运维仍走 `bot_mention_names` 配置（L1 热加载，5 秒生效） |
-| `agent_space/forward.py` | 防自激前缀硬编码 `"🤖【WeITSMbot"`——bot 改名即漏防自激（设计文档第二章记录过的缺陷模式在此复发；earobot.py 已用热加载显示名，forward 未跟上） | 改读 config `bot_display_name`（回退 `self_sender` 去 `p_` 推导，与 earobot 同规则） |
-| `.cac/skills/group-answer/SKILL.md`（源+部署副本） | agent 知识文案自称旧名 "EA_bot"——agent 群里答疑可能自称旧名 | 改 "WeITSMbot"，两副本同步 |
+| `earobot.py` 内置兜底名单 | 混着 3 代机器人历史名（EA's bot/CodeAgentEABot/AutoFixBot 系）——设计文档 v1.3 当初就标记过（"混着 3 代机器人的名字"），config 未配置时复发 | 收敛为 服务经理Bot 系 3 名 + 注释记录撞车事故缘由；改名/撞名场景运维仍走 `bot_mention_names` 配置（L1 热加载，5 秒生效） |
+| `agent_space/forward.py` | 防自激前缀硬编码 `"🤖【服务经理Bot"`——bot 改名即漏防自激（设计文档第二章记录过的缺陷模式在此复发；earobot.py 已用热加载显示名，forward 未跟上） | 改读 config `bot_display_name`（回退 `self_sender` 去 `p_` 推导，与 earobot 同规则） |
+| `.cac/skills/group-answer/SKILL.md`（源+部署副本） | agent 知识文案自称旧名 "EA_bot"——agent 群里答疑可能自称旧名 | 改 "服务经理Bot"，两副本同步 |
 
 **配套排查结论**（全仓历史名残留扫描）：prompts/ 零旧名；templates/ 全走 `{{bot_display_name}}` 变量；welink-cli 残留全在注释/已禁用路径；docs 的 EA_bot 叙事与 design 文档缺陷留痕**有意保留**。文档 `docs/configuration.md` 4.3 节补"serve 死亡自愈"运维说明。
 
@@ -59,7 +59,7 @@
 | `agent_client.py` | `_CONNECT_PHASE_ERRORS`/`_is_connect_phase_error` 新增（守卫式 isinstance）；`_prompt` 异常分级 + pre-check 拆 `stream_down` 标签；`FallbackAgent._retry_on_fallback` 白名单放行 `stream_down`/`connect_failed`；connect 2s |
 | `earobot.py` | `_safe_handle` traceback；失败日志补 detail；内置 `BOT_MENTION_NAMES` 收敛为现用名 3 个 |
 | `agent_space/forward.py` | `BOT_DISPLAY_NAME` 读 config 推导；防自激前缀去硬编码 |
-| `.cac/skills/group-answer/SKILL.md` | EA_bot → WeITSMbot（源仓库文件） |
+| `.cac/skills/group-answer/SKILL.md` | EA_bot → 服务经理Bot（源仓库文件） |
 | `tests/test_agent_fallback.py` | **新增 11 用例**：ConnectError/ConnectTimeout/ReadTimeout/普通异常分级、pre-check stream_down、Fallback 门控（降级/不降级两向）、守卫元组构成、降级白名单不变量 |
 | `tests/test_stage_b_wiring.py` | 原"agent_client 零改动"守卫测试（前提已被经评审的本次修改取代）替换为**降级白名单不变量测试**（拒绝名单必须含 stream_lost/closed、必须不含 stream_down/connect_failed） |
 | `docs/design_agent-fallback-fix.md` | ch14 设计文档 v1.0→v1.1，评审 4 项决议留痕 + 实施结果（含 ConnectTimeout 非子类的实测修正） |

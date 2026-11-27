@@ -13,7 +13,7 @@
 | Note 提交 | `scripts/4-submit-review/mr_note_poster.py:101 get_token` | 同上 |
 | Discussion 提交 | `scripts/4-submit-review/mr_discussion_poster.py:140 get_token` | 同上 |
 
-`codehub-cli auth token` 已由 EAbot 全链路使用且**自动刷新**（实盘验证 user=p_WeITSMbot）。
+`codehub-cli auth token` 已由 服务经理Bot 全链路使用且**自动刷新**（实盘验证 user=p_ServiceManager）。
 
 ## 二、方案
 

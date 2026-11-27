@@ -12,7 +12,7 @@ from eabot.template import (  # noqa: E402
 
 class TestVar(unittest.TestCase):
     def test_simple(self):
-        self.assertEqual(render("你好 {{name}}", {"name": "刘文"}), "你好 刘文")
+        self.assertEqual(render("你好 {{name}}", {"name": "胡溢洋"}), "你好 胡溢洋")
 
     def test_missing_raises(self):
         with self.assertRaises(MissingVariable) as cm:

@@ -3,8 +3,8 @@
 .SYNOPSIS
   EA 版本问题反馈表自动修复编排器（主流程·顺序批处理）。
   挨个处理"状态待处理+L列空"的问题：bug→修复链(改码→MR→回写)，consult/external/insufficient→跳过修复只回写结论。
-  每条完成立即输出一行 JSON 进度（@@PROGRESS@@ 协议），供 EA_bot 实时转群消息。
-  触发：EA_bot /autofix 命令（earobot.py 后台调用），也可手动跑。
+  每条完成立即输出一行 JSON 进度（@@PROGRESS@@ 协议），供 服务经理Bot 实时转群消息。
+  触发：服务经理Bot /autofix 命令（earobot.py 后台调用），也可手动跑。
 .EXAMPLE
   .\auto_fix.ps1                     # 顺序处理全部待处理问题（逐条汇报）
   .\auto_fix.ps1 -MaxItems 5         # 单轮最多 5 条（默认 0=不限）
@@ -548,7 +548,7 @@ $bugStep
         Log ("  L{0} <= {1} ({2})" -f $t.row, $verdict.type, $writeState)
     }
 
-    # --- 3g. 逐条汇报（一条完成立即 @@PROGRESS@@，EA_bot 转群消息） ---
+    # --- 3g. 逐条汇报（一条完成立即 @@PROGRESS@@，服务经理Bot 转群消息） ---
     # WhatIf 下模型只能给 diagnose-only，不能算"修复成功"，单独计为分诊
     $emoji = '🔧'; if ($verdict.type -ne 'bug') { $emoji = '⏭️' }
     if ($WhatIf) { $emoji = '🔍'; $stats.diagnosed++ }

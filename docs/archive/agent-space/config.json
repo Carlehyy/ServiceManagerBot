@@ -2,8 +2,8 @@
   "ws_url": "ws://127.0.0.1:4080",
   "ws_secret": "",
   "welinkbot_exe": "D:\\00_MyProgramFiles\\WeLinkBot\\WeLinkBot_3.0.4.0.exe",
-  "self_sender": "p_WeITSMbot",
-  "bot_mention_names": ["public WeITSMbot", "WeITSMbot"],
+  "self_sender": "p_ServiceManager",
+  "bot_mention_names": ["public 服务经理Bot", "服务经理Bot"],
   "agent_space_webhook_url": "https://apigw-cn-east.huawei.com/api/api/v1/event-trigger/receive?eventSourceId=2101938432323026944",
   "forward_timeout_sec": 10,
   "dedup_window_sec": 5

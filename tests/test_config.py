@@ -16,8 +16,8 @@ SCHEMA_PATH = Path(__file__).resolve().parent.parent / "eabot_config" / "config.
 # 最小合法配置（required 全给；路径由 fixture 填真实存在的目录）
 MINIMAL = {
     "group_id": "490481024",
-    "self_sender": "p_WeITSMbot",
-    "admin_acct": "l30026134",
+    "self_sender": "p_ServiceManager",
+    "admin_acct": "h00914276",
     "records_dir": "records",
     "state_file": "state.json",
     "answer_timeout_sec": 600,
@@ -78,7 +78,7 @@ class TestLoad(unittest.TestCase):
         self.assertEqual(cfg["send_chunk_chars"], 1200)
         self.assertTrue(cfg["enable_intent_router"])
         self.assertEqual(cfg["agent_log_session_ttl_sec"], 600)
-        self.assertEqual(cfg["self_sender"], "p_WeITSMbot")
+        self.assertEqual(cfg["self_sender"], "p_ServiceManager")
         # 路径解析到真实存在的目录
         self.assertEqual(cfg["source_repo"], str(self.env.src))
         self.assertEqual(cfg["codeagent"], str(self.env.bin))

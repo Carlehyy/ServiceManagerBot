@@ -1,4 +1,4 @@
-// ecosystem.config.js —— WeITSMbot PM2 无窗托管配置
+// ecosystem.config.js —— 服务经理Bot PM2 无窗托管配置
 //
 // 本文件只描述托管方式，启动由运维执行：
 //   pm2 start ecosystem.config.js          # 常驻托管（首次）

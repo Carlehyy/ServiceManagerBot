@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WeITSMbot 架构设计文档</title>
+<title>服务经理Bot 架构设计文档</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -140,7 +140,7 @@
 <body>
 <div class="container">
 
-<h1>🤖 WeITSMbot 架构设计文档</h1>
+<h1>🤖 服务经理Bot 架构设计文档</h1>
 <p class="subtitle">WeLink 群聊自动答疑机器人 · 单进程 WS 架构 · 意图路由多能力 · 最后更新 2026-10-12</p>
 
 <!-- ════════════════ 概览 ════════════════ -->
@@ -166,7 +166,7 @@
     </div>
   </div>
   <br>
-  <p>WeITSMbot 是一个运行在 Windows 上的 WeLink 群聊机器人。它通过本地 WebSocket 与 WeLinkBot.exe 通信，收发群聊/私聊消息，并利用 CodeAgentCLI 的无头模式（<code>-p</code>）调用 LLM 实现答疑、闲聊、CodeHub 操作、OneBox 文件操作、WIKI 查询等多种能力。消息进入后先经过<strong>意图路由</strong>（规则优先 + LLM 兜底分类），再分发到对应的 Handler 执行。</p>
+  <p>服务经理Bot 是一个运行在 Windows 上的 WeLink 群聊机器人。它通过本地 WebSocket 与 WeLinkBot.exe 通信，收发群聊/私聊消息，并利用 CodeAgentCLI 的无头模式（<code>-p</code>）调用 LLM 实现答疑、闲聊、CodeHub 操作、OneBox 文件操作、WIKI 查询等多种能力。消息进入后先经过<strong>意图路由</strong>（规则优先 + LLM 兜底分类），再分发到对应的 Handler 执行。</p>
   <p>
     <span class="tag tag-blue">WebSocket</span>
     <span class="tag tag-green">asyncio</span>
@@ -268,7 +268,7 @@
 <span class="hl-orange">┌──────────────────────────────────────────────────────────────────┐</span>
 <span class="hl-orange">│ 3. 安全过滤 (handle_message 前置)                                  │</span>
 <span class="hl-orange">│    · 跳过 bot 自己的消息 (防自激)                                  │</span>
-<span class="hl-orange">│    · 跳过 🤖【WeITSMbot】 开头的消息                                  │</span>
+<span class="hl-orange">│    · 跳过 🤖【服务经理Bot】 开头的消息                                  │</span>
 <span class="hl-orange">│    · 群消息需 @bot，私聊不需要                                     │</span>
 <span class="hl-orange">│    · 5 秒内同 sender+text 去重                                     │</span>
 <span class="hl-orange">│    · 记录到 records/chat.jsonl                                     │</span>
@@ -312,7 +312,7 @@
 <span class="hl-red">│ 6. 后处理 + 回复发送                                               │</span>
 <span class="hl-red">│    · 非知识库命中 + 非"抱歉" → 自动追加到 FAQ.md                   │</span>
 <span class="hl-red">│    · 记录到 records/questions.jsonl                               │</span>
-<span class="hl-red">│    · 格式化: 🤖【WeITSMbot】📌问题 ✅回答 💬oncall提示                 │</span>
+<span class="hl-red">│    · 格式化: 🤖【服务经理Bot】📌问题 ✅回答 💬oncall提示                 │</span>
 <span class="hl-red">│    · 群消息→回群 (groupId), 私聊→回私聊 (sender工号)              │</span>
 <span class="hl-red">│    · WS action: im_send_text_message_to_single                   │</span>
 <span class="hl-red">└──────────────────────────────────────────────────────────────────┘</span>
@@ -357,7 +357,7 @@ qa | chitchat | codehub | onebox | wiki | help
 <h2>五、会话隔离机制</h2>
 
 <div class="card">
-  <p>CodeAgentCLI 的 session 与 <code>cwd</code> 绑定，存储在 <code>~/.cac/projects/&lt;cwd-hash&gt;/&lt;uuid&gt;.jsonl</code>。WeITSMbot 按<strong>聊天维度</strong>隔离会话：</p>
+  <p>CodeAgentCLI 的 session 与 <code>cwd</code> 绑定，存储在 <code>~/.cac/projects/&lt;cwd-hash&gt;/&lt;uuid&gt;.jsonl</code>。服务经理Bot 按<strong>聊天维度</strong>隔离会话：</p>
 
   <div class="arch-diagram">
   <pre>
@@ -421,7 +421,7 @@ qa | chitchat | codehub | onebox | wiki | help
     <tr><td>账号格式</td><td><code>account</code> 必须是完整 WeLink 账号（<strong>姓名拼音首字母+工号</strong>，如 <code>l00951924</code>），不能传纯工号，否则消息退回 bot 自己</td></tr>
     <tr><td>用途限制</td><td>回调<strong>仅用于给第三方同事发通知</strong>，不用于回复提问者（避免重复发消息）</td></tr>
     <tr><td>编码兼容</td><td>Windows curl 可能发 GBK 编码，回调先尝试 UTF-8 解码，失败回退 GBK</td></tr>
-    <tr><td>权限</td><td>bot 账号 <code>p_WeITSMbot</code> 需与目标用户有会话关系才能发私聊</td></tr>
+    <tr><td>权限</td><td>bot 账号 <code>p_ServiceManager</code> 需与目标用户有会话关系才能发私聊</td></tr>
   </table>
 </div>
 
@@ -429,7 +429,7 @@ qa | chitchat | codehub | onebox | wiki | help
 <h2>七、CodeAgent Skill 体系</h2>
 
 <div class="card">
-  <p>WeITSMbot 不手动注入 skill 内容，而是在 prompt 中<strong>引用 skill 名称</strong>，让 codeagent 自动发现并加载。Skill 安装在 <code>.cac/skills/</code> 目录下，codeagent 启动时自动扫描。</p>
+  <p>服务经理Bot 不手动注入 skill 内容，而是在 prompt 中<strong>引用 skill 名称</strong>，让 codeagent 自动发现并加载。Skill 安装在 <code>.cac/skills/</code> 目录下，codeagent 启动时自动扫描。</p>
 
   <table>
     <tr><th>Skill</th><th>用途</th><th>触发 Handler</th><th>安装位置</th></tr>
@@ -479,7 +479,7 @@ handle_message:
   · LLM 能看到用户引用了什么，但展示层只显示用户实际说的话</div>
 
   <h3>出站消息格式</h3>
-  <div class="code-block">🤖【WeITSMbot】我先来试试回答：
+  <div class="code-block">🤖【服务经理Bot】我先来试试回答：
 
 📌 问题：{用户问题（去掉@bot前缀）}
 
@@ -493,7 +493,7 @@ handle_message:
 
 <div class="arch-diagram">
 <pre>
-<span class="hl-blue">EAbot-feature-intent-routing/</span>
+<span class="hl-blue">ServiceManagerBot/</span>
 ├── <span class="hl-green">earobot.py</span>                  <span class="hl-dim"># 核心程序（985行）：WS 客户端 + 意图路由 + Handler + 回调服务</span>
 ├── <span class="hl-green">config.json</span>                 <span class="hl-dim"># 配置：群 ID、WS 地址、codeagent 路径、超时、端口等</span>
 ├── <span class="hl-green">FAQ.md</span>                      <span class="hl-dim"># 知识库（LLM 优先查询，新问答自动追加）</span>
@@ -560,7 +560,7 @@ handle_message:
   <table>
     <tr><th>字段</th><th>默认值</th><th>说明</th></tr>
     <tr><td><code>group_id</code></td><td><code>1004912721650671813</code></td><td>主群 ID</td></tr>
-    <tr><td><code>self_sender</code></td><td><code>p_WeITSMbot</code></td><td>bot 自身账号（防自激）</td></tr>
+    <tr><td><code>self_sender</code></td><td><code>p_ServiceManager</code></td><td>bot 自身账号（防自激）</td></tr>
     <tr><td><code>source_repo</code></td><td>codeagent 源码路径</td><td>LLM 源码分析目标</td></tr>
     <tr><td><code>codeagent</code></td><td>codeagentcli.exe 路径</td><td>LLM 调用二进制</td></tr>
     <tr><td><code>codeagent_cwd</code></td><td>CodeAgentCLI 安装目录</td><td>session 查找绑定的 cwd</td></tr>
@@ -576,7 +576,7 @@ handle_message:
 </div>
 
 <p style="text-align:center; color:var(--text-dim); margin-top:40px; font-size:0.85em;">
-  WeITSMbot 架构文档 · generated 2026-10-12 · feature/intent-routing branch
+  服务经理Bot 架构文档 · generated 2026-10-12 · feature/intent-routing branch
 </p>
 
 </div>
