@@ -1,7 +1,8 @@
 /** MR 检视纯规则（对拍 eabot/behavior.py）：链接白名单、风险等级、表情、进度归类、判定行解析。 */
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
+import { groupIdFromKey, isGroupKey } from "../../session/keys.js"
 
 export const DEFAULT_BEHAVIOR = "default"
 export const MR_REVIEW_BEHAVIOR = "mr_review"
@@ -167,6 +168,8 @@ export interface OpenIssue {
   file_path?: string
   line?: string | number
   summary?: string
+  body?: string
+  author?: string
   risk_level?: string
   replies?: Array<{ author?: string; body?: string }>
 }
@@ -222,4 +225,177 @@ export function parseIssueRiskLevel(body: string, filePath = "", line: unknown =
 export function hasAuthorReply(issue: OpenIssue, author: string): boolean {
   const want = String(author ?? "").trim().toLowerCase()
   return Boolean(want) && (issue?.replies ?? []).some((r) => r && String(r.author ?? "").trim().toLowerCase() === want)
+}
+
+
+export const REPLAY_CMD_RE = /补检|补跑|补跑检视/
+export const MR_NUM_CMD_RE = /^\s*(?:@\S+\s*)?(补检|补跑|补跑检视|重检|复检|重新检视|检视)\s*(?:一下\s*)?(\d{1,6})\s*$/
+export const PROGRESS_SECTIONS = ["未检视", "未闭环", "已闭环", "已合入", "已关闭", "无法访问"] as const
+export const PROGRESS_PREFILTER_RE = /MR|mr|检视|进度|issue|闭环|合入|队列|排队|检视中|多少|几个|几项|清单|列[一出生]?下|展开|统计|情况|进展|待办|待处理|没处理|未处理|完成|通过|状态/i
+const PROGRESS_INTENT_RE = /^\s*INTENT:(PROGRESS_STATS|PROGRESS_LIST|PROGRESS|QUEUE|NOT_PROGRESS)\s*$/m
+const PROGRESS_TIME_RE = /^\s*TIME:(TODAY_AM|TODAY_PM|TODAY|THIS_WEEK|UNKNOWN|SINCE:\d{4}-\d{2}-\d{2})\s*$/m
+const PROGRESS_SECTIONS_RE = /^\s*SECTIONS:(.*?)\s*$/m
+const PROGRESS_LIST_RE = /^\s*LIST:(YES|NO)\s*$/m
+const PROGRESS_EVIDENCE_RE = /^\s*EVIDENCE:(.*?)\s*$/m
+const CN_WEEKDAY: Record<string, number> = { "一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6 }
+
+function startOfLocal(d: Date, h: number, m = 0): Date {
+  const x = new Date(d)
+  x.setHours(h, m, 0, 0)
+  return x
+}
+
+export function parseProgressTimeRange(text: string, now = new Date()): [Date, string] {
+  const t = text || ""
+  const lastLast = t.match(/上上周([一二三四五六日天])/)
+  const last = lastLast ? null : t.match(/上周([一二三四五六日天])/)
+  const m = lastLast ?? last
+  const weeksBack = lastLast ? 2 : 1
+  if (m) {
+    const base = startOfLocal(now, 0)
+    base.setDate(base.getDate() - base.getDay() + 1) // Monday 00:00; JS getDay: 0=Sun
+    // Python weekday(): Mon=0. JS getDay(): Sun=0, Mon=1.
+    const monday = startOfLocal(now, 0)
+    const wd = (now.getDay() + 6) % 7 // Mon=0
+    monday.setDate(now.getDate() - wd)
+    const start = new Date(monday)
+    start.setDate(monday.getDate() - 7 * weeksBack + (CN_WEEKDAY[m[1]!] ?? 0))
+    const pad = (n: number) => String(n).padStart(2, "0")
+    const label = `${pad(start.getMonth() + 1)}-${pad(start.getDate())}（${weeksBack === 2 ? "上上周" : "上周"}${m[1]}）起`
+    return [start, label]
+  }
+  if (t.includes("下午")) return [startOfLocal(now, 13, 30), "今天下午（13:30起）"]
+  if (t.includes("上午")) return [startOfLocal(now, 9), "今天上午（9:00起）"]
+  if (t.includes("本周") || t.includes("这周")) {
+    const monday = startOfLocal(now, 9)
+    monday.setDate(now.getDate() - ((now.getDay() + 6) % 7))
+    return [monday, "本周（周一9:00起）"]
+  }
+  return [startOfLocal(now, 9), "今天（9:00起）"]
+}
+
+export interface ProgressDecision {
+  ok: boolean
+  intent: string
+  time: string
+  sections: Set<string>
+  list: boolean
+  evidence: string
+}
+
+export function parseProgressIntent(text: string): ProgressDecision {
+  const raw = text || ""
+  const m = PROGRESS_INTENT_RE.exec(raw)
+  if (!m) return { ok: false, intent: "", time: "UNKNOWN", sections: new Set(), list: false, evidence: "" }
+  const tm = PROGRESS_TIME_RE.exec(raw)
+  const sm = PROGRESS_SECTIONS_RE.exec(raw)
+  const lm = PROGRESS_LIST_RE.exec(raw)
+  const em = PROGRESS_EVIDENCE_RE.exec(raw)
+  let sections = new Set<string>()
+  if (sm) {
+    const token = sm[1]!.trim()
+    if (token.toUpperCase() === "ALL") sections = new Set(PROGRESS_SECTIONS)
+    else sections = new Set(token.split(",").map((x) => x.trim()).filter((x) => (PROGRESS_SECTIONS as readonly string[]).includes(x)))
+  }
+  return { ok: true, intent: m[1]!, time: tm ? tm[1]! : "UNKNOWN", sections, list: Boolean(lm && lm[1]!.toUpperCase() === "YES"), evidence: (em ? em[1]!.trim() : "").slice(0, 120) }
+}
+
+export function progressIntentPrefilter(text: string): boolean {
+  return PROGRESS_PREFILTER_RE.test(text || "")
+}
+
+export function progressTimeFromToken(token: string, now = new Date()): [Date, string] {
+  const raw = (token || "UNKNOWN").trim()
+  const t = raw.toUpperCase()
+  const m = raw.match(/^SINCE:(\d{4}-\d{2}-\d{2})$/i)
+  if (m) {
+    const start = new Date(`${m[1]}T00:00:00`)
+    if (!Number.isNaN(start.getTime())) {
+      const pad = (n: number) => String(n).padStart(2, "0")
+      return [start, `${pad(start.getMonth() + 1)}-${pad(start.getDate())} 起（截至现在）`]
+    }
+  }
+  if (t === "TODAY_PM") return [startOfLocal(now, 13, 30), "今天下午（13:30起）"]
+  if (t === "THIS_WEEK") {
+    const monday = startOfLocal(now, 9)
+    monday.setDate(now.getDate() - ((now.getDay() + 6) % 7))
+    return [monday, "本周（周一9:00起）"]
+  }
+  if (t === "TODAY_AM") return [startOfLocal(now, 9), "今天上午（9:00起）"]
+  return [startOfLocal(now, 9), "今天（9:00起）"]
+}
+
+export function isStatsQuery(text: string): boolean {
+  const t = (text || "").toLowerCase()
+  if (t.includes("issue")) return true
+  return /检视了.*多少|提出.*多少|提了.*多少|多少个\s*mr/.test(t)
+}
+
+function fmtTs(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/** chatKey 是否属于该群。兼容旧键 g:{gid} 与新键 group_{gid}_{人}（Python 扫描仍只用 g: 前缀，新消息会漏掉）。 */
+export function chatKeyBelongsToGroup(chatKey: string, groupId: string): boolean {
+  const ck = String(chatKey || "")
+  if (ck === `g:${groupId}`) return true
+  return isGroupKey(ck) && groupIdFromKey(ck) === groupId
+}
+
+export type ChatMr = [url: string, repo: string, mrId: string, ts: string]
+
+export function scanChatMrs(recordsPath: string, groupId: string, startDt: Date, selfSender = ""): ChatMr[] {
+  if (!existsSync(recordsPath)) return []
+  const startStr = fmtTs(startDt)
+  const me = (selfSender || "").trim().toLowerCase()
+  const seen = new Map<string, ChatMr>()
+  for (const line of readFileSync(recordsPath, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let rec: Record<string, unknown>
+    try { rec = JSON.parse(line) as Record<string, unknown> } catch { continue }
+    if (!chatKeyBelongsToGroup(String(rec.chatKey ?? ""), groupId)) continue
+    const ts = String(rec.ts ?? "")
+    if (ts < startStr) continue
+    if (me && String(rec.sender ?? "").trim().toLowerCase() === me) continue
+    let content = String(rec.content ?? "")
+    if (!content.includes("merge_requests/")) {
+      content = String(rec.quoted ?? "")
+      if (!content.includes("merge_requests/")) continue
+    }
+    const link = extractMrLink(content)
+    if (!link) continue
+    const key = `${link[1]}#${link[2]}`
+    if (!seen.has(key)) seen.set(key, [link[0], link[1], link[2], ts])
+  }
+  return [...seen.values()].sort((a, b) => a[3].localeCompare(b[3]))
+}
+
+export function findChatMsg(recordsPath: string, groupId: string, msgId: string): { ts: string; msgId: string; sender: string; content: string; quoted: string } | null {
+  const want = String(msgId || "").trim()
+  if (!want || !existsSync(recordsPath)) return null
+  for (const line of readFileSync(recordsPath, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let rec: Record<string, unknown>
+    try { rec = JSON.parse(line) as Record<string, unknown> } catch { continue }
+    if (String(rec.msgId ?? "") !== want) continue
+    if (groupId && !chatKeyBelongsToGroup(String(rec.chatKey ?? ""), groupId)) continue
+    return { ts: String(rec.ts ?? ""), msgId: want, sender: String(rec.sender ?? ""), content: String(rec.content ?? ""), quoted: String(rec.quoted ?? "") }
+  }
+  return null
+}
+
+export function compactProgressReason(cat: string, reason: string): string {
+  const r = (reason || "").trim()
+  if (cat === "未检视" || cat === "已合入") return ""
+  if (cat === "未闭环") return r.replace("当前MR还有", "还有")
+  if (cat === "已闭环") return r.includes("全部关闭") ? "意见已全部关闭，待合入" : "待合入"
+  if (cat === "已关闭") return "MR 已关闭"
+  if (cat === "无法访问") return "无权限（403）"
+  return r
+}
+
+export function progressHeaderParts(counts: Record<string, number>): string {
+  const order: Array<[string, string]> = [["未检视", "未检视"], ["未闭环", "未闭环"], ["已闭环", "已闭环"], ["已合入", "已合入"], ["已关闭", "已关闭"], ["无法访问", "无法访问"]]
+  return order.filter(([, cat]) => counts[cat]).map(([name, cat]) => `${name} ${counts[cat]}`).join(" / ")
 }

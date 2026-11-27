@@ -35,3 +35,7 @@ export function emojiReplyAction(receiverId: string, msgId: string, emojiId = "\
     params: { receiverId, msgId, emojiId },
   }
 }
+
+export function downloadFileAction(umUrl: string, accessCode: string, filename: string, reqId: string): ActionFrame {
+  return { type: "action", action: "im_download_file", req_id: reqId, params: { umUrl, umPlainAccessCode: accessCode, fileName: filename, _reqId: reqId } }
+}

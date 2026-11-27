@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { ADMIN, GID, MR_GID, USER, makeBot, msg } from "./helpers.js"
+import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import { Orchestrator } from "../src/bot/orchestrator.js"
 
 const sendsTo = (outbox: { frames: Array<{ action: string; params: Record<string, unknown> }> }, id: string) =>
@@ -166,7 +167,7 @@ describe("MR 检视群：免 @ 识别链接 → 表情 → 检视 → 结论表�
   it("403 直接提示；agent 无输出按失败处理（叉），不误报", async () => {
     const { bot, outbox } = makeBot({
       reply: () => "",
-      codehub: { checkAccess: async (_r, id) => (id === "1" ? "403" : "ok"), fetchOpenIssues: async () => [], executeOutput: async () => ({ note: false, discussion: false, notify: false }) },
+      codehub: Object.assign(new FakeCodeHub(), { checkAccess: async (_r: string, id: string) => (id === "1" ? "403" as const : "ok" as const) }),
     })
     await bot.orchestrator.safeHandle(msg({ groupId: MR_GID, text: "https://codehub-g.huawei.com/a/b/merge_requests/1" }))
     expect(String(outbox.frames.at(-1)!.params.replyContent)).toContain("403")

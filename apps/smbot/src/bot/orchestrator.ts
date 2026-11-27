@@ -24,7 +24,11 @@ import type { LogAnalysisService } from "../features/log-analysis.js"
 import type { TeamworkService } from "../features/teamwork.js"
 import type { AutofixService } from "../features/autofix.js"
 import type { MrReviewService } from "../features/mr-review/service.js"
-import { QUEUE_QUERY_RE } from "../features/mr-review/behavior.js"
+import type { MrProgressService } from "../features/mr-review/digest.js"
+import type { MrResumeService } from "../features/mr-review/resume.js"
+import type { FaqService } from "../features/faq.js"
+import { parseReviewReply } from "../features/faq.js"
+import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
 import { render } from "../templates/render.js"
 import { getOncallName } from "../features/duty.js"
 
@@ -39,6 +43,11 @@ export interface OrchestratorDeps {
   teamwork: TeamworkService
   autofix: AutofixService
   mr: MrReviewService
+  faq?: FaqService
+  records?: RecordPaths
+  integrity?: BizIntegrity
+  progress?: MrProgressService
+  resume?: MrResumeService
   downloadFile?: (umUrl: string, accessCode: string, filename: string) => Promise<string>
   batchDebounceMs?: number
   dedupWindowSec?: number
@@ -227,6 +236,7 @@ export class Orchestrator {
         return
       }
       const mentioned = r.action !== "buffer_only" && r.action !== "silent"
+      if (this.o.resume && await this.o.resume.handleReplayCmd(sender, groupId, text, msgId, parsed.quoted_content)) return
       if (await this.o.mr.handleLink(sender, groupId, text, msgId, parsed.quoted_content, mentioned)) return
     }
 
@@ -259,6 +269,7 @@ export class Orchestrator {
       return
     }
     if (r.action !== "handle") return
+    if (this.o.records) logMsg(this.o.records, sender, text, msgId, convKey, parsed.quoted_content)
     await this.lock(convKey).run(() => this.handleLocked(parsed, r.question, r.receiverId, isPrivate, convKey))
   }
 
@@ -277,15 +288,30 @@ export class Orchestrator {
       const bn = botName(this.d)
       const mention = this.o.pipeline().mentionNames
 
-      // MR 群：检视队列状态查询（关键词口径；进度汇总 digest 尚未迁移）
-      if (!isPrivate && this.groupBehavior(parsed.groupId) === "mr_review" && QUEUE_QUERY_RE.test(text)) {
-        const allowed = this.mrProgressAllowed(parsed.groupId)
-        const out = allowed.includes(sender.toLowerCase())
-          ? this.o.mr.queueStatusText()
-          : render(String(this.d.templates.load("behavior-formats.json").mr_progress_denied
-              ?? "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）"), { admins: allowed.length ? allowed.join("、") : "未配置" })
-        await this.d.messenger.quoteReply(parsed.groupId, msgId, out)
-        return
+      // 管理员私聊补检（带链接的消息不在此消费）
+      if (isPrivate && sender.toLowerCase() === adminAcct(this.d).toLowerCase() && this.o.resume) {
+        if (await this.o.resume.handleReplayCmd(sender, "", text, msgId, parsed.quoted_content, sender)) return
+      }
+      // MR 进度汇总：群内 mr_review；私聊管理员聚合其有权限的群。预筛不命中返回 false，不吞普通答疑。
+      if (this.o.progress) {
+        if (!isPrivate && this.groupBehavior(parsed.groupId) === "mr_review") {
+          if (await this.o.progress.handle(sender, parsed.groupId, text, msgId)) return
+        }
+        if (isPrivate && this.mrProgressAllowed("").includes(sender.toLowerCase())) {
+          if (await this.o.progress.handle(sender, "", text, msgId)) return
+        }
+      }
+
+      // 管理员私聊且有待审核队列：先按 FAQ 审核批复处理；无法识别则继续答疑。
+      if (isPrivate && sender.toLowerCase() === adminAcct(this.d).toLowerCase() && this.o.faq) {
+        const queue = this.o.faq.loadReviewQueue()
+        if (queue.length && parseReviewReply(text, queue)[0] !== null) {
+          const result = this.o.faq.applyReviewReply(text)
+          await this.d.messenger.sendText(result, sender)
+          this.o.integrity?.refresh()
+          log("审核", `管理员批复已处理: ${text.slice(0, 60)}`)
+          return
+        }
       }
 
       // 问题文本（附件消息保留命令前缀与说明文字）
@@ -397,6 +423,12 @@ export class Orchestrator {
         log("消息", `任务已取消，不再回复: ${runId}`)
         return
       }
+      this.o.integrity?.check()
+      if (result.writeKb && !result.fromKb && !result.answer.includes("抱歉") && this.o.faq) {
+        this.o.faq.writeKb(question, result.answer, sender)
+      }
+      this.o.integrity?.refresh()
+      if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey)
       await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, result.answer, intent))
       log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
     } finally {

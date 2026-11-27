@@ -85,6 +85,10 @@ export const RUNTIME_FILES = {
   state: "smbot_state.json",
   outbox: "smbot-outbox.jsonl",
   group_buffers: "group_buffers.json",
+  faq: "FAQ.md",
+  faq_pending: "FAQ_pending.md",
+  faq_review: "FAQ_review.json",
+  records_dir: "records",
 } as const
 
 export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {
@@ -94,4 +98,15 @@ export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {
 export function runtimeDataPath(baseDir: string, key: keyof typeof RUNTIME_FILES, mode: DataMode): string {
   const sub = mode === "shared" ? DATA_DIR_NAME : path.join(DATA_DIR_NAME, "smbot-dev")
   return path.join(baseDir, sub, RUNTIME_FILES[key])
+}
+
+/** 问答/消息流水：开发期隔离到 data/smbot-dev/records/，切换后用配置的 records_dir（默认 records/）。 */
+export function recordsDir(baseDir: string, mode: DataMode, configured = "records"): string {
+  return mode === "shared" ? path.join(baseDir, configured) : path.join(baseDir, DATA_DIR_NAME, "smbot-dev", "records")
+}
+
+/** FAQ 等业务文件：隔离模式只读写 data/smbot-dev/ 下的副本，绝不覆盖现网 data/FAQ.md。 */
+export function isolatedOrShared(baseDir: string, relPath: string, mode: DataMode): string {
+  if (mode === "shared") return path.isAbsolute(relPath) ? relPath : path.join(baseDir, relPath)
+  return path.join(baseDir, DATA_DIR_NAME, "smbot-dev", path.basename(relPath))
 }

@@ -8,7 +8,7 @@ import { OutboxTransport } from "../src/chat/sender.js"
 import { FakeAgent } from "../src/agent/index.js"
 import { assembleBot } from "../src/bot/assemble.js"
 import type { ParsedInbound } from "../src/chat/messaging.js"
-import type { CodeHubPort } from "../src/features/mr-review/codehub.js"
+import { FakeCodeHub, type CodeHubPort } from "../src/features/mr-review/codehub.js"
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 export const ADMIN = "h00914276"
@@ -38,11 +38,7 @@ export function makeBot(opts: { config?: Record<string, unknown>; reply?: (promp
   loader.load()
   const outbox = new OutboxTransport(null)
   const agent = new FakeAgent(opts.reply ?? (() => "默认回答"))
-  const codehub: CodeHubPort = opts.codehub ?? {
-    checkAccess: async () => "ok",
-    fetchOpenIssues: async () => [],
-    executeOutput: async () => ({ note: false, discussion: false, notify: false }),
-  }
+  const codehub: CodeHubPort = opts.codehub ?? new FakeCodeHub()
   const bot = assembleBot({
     baseDir, loader, transport: outbox, callbackPort: 4181, env: {}, agent, codehub, now: opts.now,
     dataMode: "isolated", templateRoot: REPO_ROOT, chunkGapMs: 0, batchDebounceMs: 20,

@@ -1,3 +1,6 @@
 export * from "./behavior.js"
 export * from "./codehub.js"
 export * from "./service.js"
+export * from "./digest.js"
+export * from "./resume.js"
+export * from "./protection.js"

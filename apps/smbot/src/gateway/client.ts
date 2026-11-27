@@ -17,6 +17,7 @@ export interface GatewayClientOptions {
 export class GatewayClient extends EventEmitter {
   private ws: WebSocket | null = null
   authenticated = false
+  private pending = new Map<string, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>()
 
   constructor(private opts: GatewayClientOptions) {
     super()
@@ -46,6 +47,12 @@ export class GatewayClient extends EventEmitter {
             log("网关", `已认证 ${this.opts.url}`)
             resolve()
           }
+          const rec = msg as { type?: string; req_id?: string; reqId?: string; result?: unknown }
+          const rid = String(rec.req_id || rec.reqId || "")
+          if (rid && this.pending.has(rid)) {
+            this.pending.get(rid)!.resolve(rec as Record<string, unknown>)
+            this.pending.delete(rid)
+          }
           this.emit("message", msg)
         } catch (e) {
           log("网关", `报文解析失败: ${e}`)
@@ -63,6 +70,18 @@ export class GatewayClient extends EventEmitter {
       throw new Error("网关未连接")
     }
     this.ws.send(JSON.stringify(frame))
+  }
+
+  /** 发送带 req_id 的 action 并等待响应；超时抛错。 */
+  waitAction(reqId: string, timeoutSec = 60): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(reqId); reject(new Error("action timeout")) }, timeoutSec * 1000)
+      this.pending.set(reqId, { resolve: (v) => { clearTimeout(timer); resolve(v) }, reject })
+    })
+  }
+
+  get connected(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN)
   }
 
   close(): void {

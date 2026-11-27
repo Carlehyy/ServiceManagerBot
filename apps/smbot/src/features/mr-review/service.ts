@@ -13,6 +13,8 @@ import {
   DEFAULT_DEDUP_WINDOW_SEC, type MrEntry, type MrLink, type OpenIssue,
 } from "./behavior.js"
 import type { CodeHubPort } from "./codehub.js"
+import { executeProtectedOutput } from "./protection.js"
+import { isolatedOrShared, dataMode } from "../../paths.js"
 
 const FMT = "behavior-formats.json"
 
@@ -286,6 +288,7 @@ export class MrReviewService {
     })
     let risk = ""
     let err = ""
+    let reply = ""
     const coord = productCoordinatorPath(t.repo, t.mrId, this.opts.home)
     try {
       const timeout = Number(this.live("mr_review_timeout_sec", 1800)) || 1800
@@ -297,7 +300,7 @@ export class MrReviewService {
       }
       const name = t.depth === "quick" ? "mr-review-quick" : t.isRecheck ? "mr-review-recheck" : "mr-review"
       const prompt = this.d.prompts.get(name, t.depth === "quick" ? { ...vars, tool_budget: 3 } : vars)
-      const reply = await this.d.agent.ask(prompt, `mr_review:${key}`, { timeoutSec: timeout, kind: "chat" })
+      reply = await this.d.agent.ask(prompt, `mr_review:${key}`, { timeoutSec: timeout, kind: "chat" })
       risk = parseQuickResult(reply)
       if (!risk && t.depth === "full") risk = readProductRisk(coord)
       if (!risk && !reply) err = "agent 无输出（超时或后端不可用）"
@@ -309,6 +312,12 @@ export class MrReviewService {
     if (ok) {
       try {
         output = await this.codehub.executeOutput(t.repo, t.mrId, coord, t.recheckSeq)
+        const prot = await executeProtectedOutput({
+          codehub: this.codehub, repo: t.repo, mrId: t.mrId, reply, risk,
+          issues: t.isRecheck ? await this.codehub.fetchOpenIssues(t.repo, t.mrId) : [],
+          archiveFile: isolatedOrShared(this.d.baseDir, "data/smbot-bad-smells.md", dataMode()),
+        })
+        output = { ...output, resolved: (output.resolved ?? 0) + (prot.resolved ?? 0), archived: (output.archived ?? 0) + (prot.archived ?? 0) }
       } catch (e) {
         log("MR检视", `产出执行异常: ${String(e)}`)
       }

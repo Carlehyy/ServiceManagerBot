@@ -2,13 +2,15 @@
  * 装配点：把配置、agent、模板、发送层与全部业务服务组装成一个 Bot。
  * index.ts 与端到端测试共用；测试注入 FakeAgent + OutboxTransport。
  */
+import { existsSync } from "node:fs"
 import path from "node:path"
-import { AgentService, AgentSessionStore, buildAgent, type AgentClient } from "../agent/index.js"
+import { AgentService, AgentSessionStore, buildAgent, type AgentClient, type SdkRuntime } from "../agent/index.js"
 import { GroupContextBuffer } from "../chat/group-context.js"
 import { Messenger, type Transport } from "../chat/sender.js"
+import type { Downloader } from "../chat/download.js"
 import type { PipelineContext } from "../chat/pipeline.js"
 import type { ConfigLoader } from "../config/loader.js"
-import { dataMode, runtimeDataPath, type DataMode } from "../paths.js"
+import { dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
 import { SessionIdleTracker } from "../session/idle.js"
 import { SessionRouter } from "../session/router.js"
 import { JsonTemplates, PromptStore } from "../templates/store.js"
@@ -22,6 +24,11 @@ import { AutofixService, type Spawner } from "../features/autofix.js"
 import { MrReviewService } from "../features/mr-review/service.js"
 import { ReadOnlyCodeHub, type CodeHubPort } from "../features/mr-review/codehub.js"
 import { resolveBehavior } from "../features/mr-review/behavior.js"
+import { MrProgressService } from "../features/mr-review/digest.js"
+import { MrResumeService } from "../features/mr-review/resume.js"
+import { FaqService, faqPathsFor } from "../features/faq.js"
+import { BizIntegrity, recordPaths, type RecordPaths } from "../features/records.js"
+import { ModuleScanner } from "../features/modules.js"
 import { Orchestrator } from "./orchestrator.js"
 
 export interface AssembleOptions {
@@ -39,6 +46,8 @@ export interface AssembleOptions {
   templateRoot?: string
   chunkGapMs?: number
   batchDebounceMs?: number
+  downloadFile?: Downloader
+  sdkRuntime?: SdkRuntime
 }
 
 export interface Bot {
@@ -48,6 +57,12 @@ export interface Bot {
   watcher: WatcherService
   schedule: ScheduleService
   mr: MrReviewService
+  faq: FaqService
+  progress: MrProgressService
+  resume: MrResumeService
+  integrity: BizIntegrity
+  scanner: ModuleScanner | null
+  records: RecordPaths
   mode: DataMode
   /** 仅 SMBOT_SCHEDULER=1 时调用；只加载隔离用户任务表（不含系统 tasks.json 的 faq_merge）。 */
   makeScheduler(): TaskRunner
@@ -57,10 +72,25 @@ export interface Bot {
 export function assembleBot(o: AssembleOptions): Bot {
   const env = o.env ?? process.env
   const mode = o.dataMode ?? dataMode(env)
-  const live = <T = unknown>(key: string, def: T): T => o.loader.get<T>(key, def)
+  const scannerSrc = String(o.loader.get("source_repo", "") || "")
+  const scanner = scannerSrc ? new ModuleScanner(scannerSrc, Number(o.loader.get("modules_scan_interval_sec", 300)) || 300) : null
+  const faq = new FaqService(faqPathsFor(o.baseDir, mode), {
+    adminAcct: () => String(o.loader.get("admin_acct", "") || ""),
+  })
+  const live = <T = unknown>(key: string, def: T): T => {
+    if (key === "modules_desc" && scanner?.desc) return scanner.desc as T
+    if (key === "faq_path") {
+      const p = existsSync(faq.paths.faq) ? faq.paths.faq : (faq.paths.productionFaq ?? faq.paths.faq)
+      return p as T
+    }
+    return o.loader.get<T>(key, def)
+  }
   const rt = (k: Parameters<typeof runtimeDataPath>[1]) => runtimeDataPath(o.baseDir, k, mode)
+  const recs = recordPaths(recordsDir(o.baseDir, mode, String(live("records_dir", "records") || "records")))
   const store = new AgentSessionStore(rt("state"), o.now)
-  const agentClient = o.agent ?? buildAgent({ baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort })
+  const agentClient = o.agent ?? buildAgent({
+    baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort, sdkRuntime: o.sdkRuntime,
+  })
   const root = o.templateRoot ?? o.baseDir
   const groupCtx = new GroupContextBuffer({
     baseDir: o.baseDir,
@@ -94,9 +124,15 @@ export function assembleBot(o: AssembleOptions): Bot {
     },
     configSnapshot: () => ({ ...o.loader.current }),
   }
+  faq.bind({ prompts: deps.prompts, agent: deps.agent, messenger, adminAcct: () => String(live("admin_acct", "") || "") })
   const watcher = new WatcherService(deps, new WatcherStore(rt("watchers")))
   const schedule = new ScheduleService(deps, new UserTaskStore(rt("tasks_user")), rt("scheduler_state"))
-  const mr = new MrReviewService(deps, o.codehub ?? new ReadOnlyCodeHub())
+  const codehub = o.codehub ?? new ReadOnlyCodeHub()
+  const mr = new MrReviewService(deps, codehub)
+  const progress = new MrProgressService(deps, mr, codehub, recs.chat)
+  const resume = new MrResumeService(deps, mr, recs.chat)
+  const integrity = new BizIntegrity([rt("watchers"), rt("tasks_user"), faq.paths.faq, faq.paths.pending, faq.paths.review])
+  integrity.refresh()
   const pipeline = (): PipelineContext => ({
     botDisplayName: String(live("bot_display_name", "服务经理Bot")),
     mentionNames: live<string[]>("bot_mention_names", []) ?? [],
@@ -124,17 +160,26 @@ export function assembleBot(o: AssembleOptions): Bot {
     teamwork: new TeamworkService(deps),
     autofix: new AutofixService(deps, o.spawner),
     mr,
+    faq,
+    records: recs,
+    integrity,
+    progress,
+    resume,
+    downloadFile: o.downloadFile ?? (async () => ""),
     batchDebounceMs: o.batchDebounceMs,
   })
   return {
-    deps, orchestrator, messenger, watcher, schedule, mr, mode,
+    deps, orchestrator, messenger, watcher, schedule, mr, faq, progress, resume, integrity, scanner, records: recs, mode,
     makeScheduler: () => new TaskRunner({
       taskFiles: [rt("tasks_user")],
       watchFiles: [rt("tasks_user")],
       statePath: rt("scheduler_state"),
-      actions: { agent: makeAgentAction(deps, Number(live("scheduler_agent_timeout_sec", 1200)) || 1200) },
+      actions: {
+        agent: makeAgentAction(deps, Number(live("scheduler_agent_timeout_sec", 1200)) || 1200),
+        faq_merge: async () => faq.mergePending(),
+      },
       messenger,
     }),
-    close: () => agentClient.close(),
+    close: () => { scanner?.stop(); agentClient.close() },
   }
 }

@@ -12,6 +12,8 @@ import { CONFIG_DIR_NAME, projectRoot } from "./paths.js"
 import { log, nowText } from "./logger.js"
 import { GatewayTransport, OutboxTransport, type Transport } from "./chat/sender.js"
 import { parseWsMessage } from "./chat/messaging.js"
+import { gatewayDownloader } from "./chat/download.js"
+import { existsSync } from "node:fs"
 import { runtimeDataPath, dataMode } from "./paths.js"
 import { assembleBot } from "./bot/assemble.js"
 import type { TaskRunner } from "./features/scheduler.js"
@@ -49,7 +51,19 @@ async function main(): Promise<void> {
   const transport: Transport = ports.connectGateway
     ? new GatewayTransport(gateway)
     : new OutboxTransport(runtimeDataPath(baseDir, "outbox", mode))
-  const bot = assembleBot({ baseDir, loader, transport, callbackPort: ports.callback })
+  const bot = assembleBot({ baseDir, loader, transport, callbackPort: ports.callback, downloadFile: gatewayDownloader(gateway) })
+  const pending = bot.resume.collect()
+  if (pending.length) log("MR检视", `发现 ${pending.length} 条中断检视（开发期不自动对外续跑；需网关已认证且 SMBOT_RESUME=1）`)
+  if (gateway.authenticated && process.env.SMBOT_RESUME === "1") {
+    log("MR检视", "已具备续跑条件，但当前实现仍不向现网群自动推送，请显式切换后再开启")
+  }
+  if (bot.scanner) {
+    const src = String(loader.get("source_repo", "") || "")
+    if (src && existsSync(src)) { bot.scanner.start(); log("模块扫描", `已启动 source_repo=${src}`) }
+    else log("模块扫描", "source_repo 未配置或不存在，跳过扫描")
+  }
+  const integrityTimer = setInterval(() => { try { bot.integrity.check() } catch { /* 只告警 */ } }, 60_000)
+  integrityTimer.unref()
   log("装配", `数据模式=${mode} 发送=${transport.name} agent=${bot.deps.agent.agent.backend}`)
   gateway.on("message", (msg: Record<string, unknown>) => {
     const parsed = parseWsMessage(msg)
