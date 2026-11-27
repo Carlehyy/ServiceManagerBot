@@ -4,7 +4,7 @@ import path from "node:path"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { validateAclValues } from "../acl/index.js"
 
-export const SECRET_KEYS = new Set(["agent_app_id", "agent_api_key", "ws_secret", "codehub_token"])
+export const SECRET_KEYS = new Set(["agent_app_id", "agent_api_key", "ws_secret", "codehub_token", "smbot_llm_api_key"])
 
 export interface LiveConfig {
   [key: string]: unknown
@@ -107,6 +107,6 @@ export function atomicWriteText(filePath: string, text: string, maxBytes = 2 * 1
   renameSync(tmp, filePath)
 }
 
-export function atomicWriteJson(filePath: string, obj: unknown): void {
-  atomicWriteText(filePath, JSON.stringify(obj, null, 2) + "\n")
+export function atomicWriteJson(filePath: string, obj: unknown, maxBytes?: number): void {
+  atomicWriteText(filePath, JSON.stringify(obj, null, 2) + "\n", maxBytes)
 }

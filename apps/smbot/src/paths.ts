@@ -74,3 +74,24 @@ export function assertInside(root: string, target: string): void {
     throw new Error(`路径越界: ${target}`)
   }
 }
+
+/** 运行期可写数据（监听/用户定时/调度状态/会话状态）：开发期隔离到 data/smbot-dev/，切换后用 shared 与 Python 同文件。 */
+export type DataMode = "isolated" | "shared"
+
+export const RUNTIME_FILES = {
+  watchers: "watchers.json",
+  tasks_user: "tasks_user.json",
+  scheduler_state: "smbot_scheduler_state.json",
+  state: "smbot_state.json",
+  outbox: "smbot-outbox.jsonl",
+  group_buffers: "group_buffers.json",
+} as const
+
+export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {
+  return env.SMBOT_DATA_MODE === "shared" ? "shared" : "isolated"
+}
+
+export function runtimeDataPath(baseDir: string, key: keyof typeof RUNTIME_FILES, mode: DataMode): string {
+  const sub = mode === "shared" ? DATA_DIR_NAME : path.join(DATA_DIR_NAME, "smbot-dev")
+  return path.join(baseDir, sub, RUNTIME_FILES[key])
+}
