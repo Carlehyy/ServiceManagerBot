@@ -16,7 +16,7 @@ import re
 import subprocess
 from datetime import datetime
 
-import agent_client
+from eabot import agent_client
 
 # ── 装配点（earobot.py import 时注入；eabot 不反向依赖 earobot） ──
 _BASE_DIR = None

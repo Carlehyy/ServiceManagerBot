@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import earobot  # noqa: E402
-import watcher as watcher_mod  # noqa: E402
+from eabot import watcher as watcher_mod  # noqa: E402
 from eabot.template import render as render_tpl  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -250,7 +250,7 @@ class TestHardcodesRemoved(unittest.TestCase):
 
     def test_no_hardcoded_thresholds_in_watcher(self):
         # 只查代码行：去掉模块 docstring（示例 JSON 是文档，允许带值）
-        src = (ROOT / "watcher.py").read_text(encoding="utf-8")
+        src = (ROOT / "eabot" / "watcher.py").read_text(encoding="utf-8")
         end_doc = src.index('"""', src.index('"""') + 3) + 3
         code = src[end_doc:]
         # 置信度/截断/超时不再以字面量出现在判定处
@@ -263,7 +263,7 @@ class TestHardcodesRemoved(unittest.TestCase):
         self.assertNotIn('"timeout_sec": 1800', code)
 
     def test_5min_not_hardcoded(self):
-        src = (ROOT / "watcher.py").read_text(encoding="utf-8")
+        src = (ROOT / "eabot" / "watcher.py").read_text(encoding="utf-8")
         # "5 分钟" 只允许出现在 golden/fallback 之外——fallback 用 {ttl_min} 变量
         self.assertNotIn("，5 分钟内有效）\"", src)
 

@@ -32,17 +32,20 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-BASE_DIR = Path(__file__).parent
+from eabot.paths import DATA_FILE_DEFAULTS
+
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_watchers_path() -> Path:
     """监听规则文件路径（阶段三 3.7 外置：config data_files.watchers）。"""
+    default = DATA_FILE_DEFAULTS["watchers"]
     try:
         from eabot.config import ConfigLoader
         rel = str(ConfigLoader(BASE_DIR).load().get(
-            "data_files", {}).get("watchers", "watchers.json"))
+            "data_files", {}).get("watchers", default))
     except Exception:
-        rel = "watchers.json"
+        rel = default
     p = Path(rel)
     return p if p.is_absolute() else BASE_DIR / p
 
@@ -330,11 +333,7 @@ _WATCHER_TPL_MTIME: float = -1.0
 
 
 def _bot_display_name() -> str:
-    try:
-        import earobot
-        return earobot._bot_display_name()
-    except Exception:
-        return _live("bot_display_name") or "WeITSMbot"
+    return _live("bot_display_name") or "WeITSMbot"
 
 
 def format_watcher_list(owner: str = "") -> str:
@@ -390,7 +389,7 @@ def format_watcher_detail(wid: str, owner: str = "") -> str:
 # prompt 外置（阶段二）：prompts/watcher-parse.md；修改场景规则在同一文件内
 # 由 {{base_rules}} 注入（修改场景时非空）。文件缺失时回退内置副本。
 
-_PARSE_PROMPT = None  # 延迟加载（避免模块级 import earobot 循环依赖）
+_PARSE_PROMPT = None  # 延迟加载（避免模块级循环依赖）
 _BASE_RULES = None
 
 
@@ -441,7 +440,7 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
 
     base 非空表示"修改"场景：本次没提到的字段沿用 base。
     """
-    import earobot
+    from eabot.agent_io import extract_final_reply, run_cmd
     prompt = _load_parse_prompt().format(
         text=text.strip(), group_id=group_id or "（私聊）",
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -449,11 +448,11 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
         base_rules=_load_base_rules() if base else "")
     try:
         # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
-        out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],
-                              timeout=int(_live("watcher_parse_timeout_sec", 120) or 120))
+        out = run_cmd([_live("codeagent"), "-p", "--no-session-persistence", prompt],
+                      timeout=int(_live("watcher_parse_timeout_sec", 120) or 120))
     except Exception as e:
         return {"ok": False, "ambiguity": f"解析调用失败: {e}"}
-    reply = earobot.extract_final_reply(out) or out
+    reply = extract_final_reply(out) or out
     m = re.search(r"\{[\s\S]*\}", reply)
     if not m:
         return {"ok": False, "ambiguity": "模型未返回有效 JSON"}

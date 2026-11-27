@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""agent 传输失败分级降级修复的单元测试（设计文档 docs/design_agent-fallback-fix.md）。
+"""agent 传输失败分级降级修复的单元测试（设计文档 docs/architecture/design_agent-fallback-fix.md）。
 
 核心断言：
 - ConnectError/ConnectTimeout（TCP 连接阶段，请求未发出）→ accepted=False，
@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx  # noqa: E402  SDK 依赖，本机已装
 
-import agent_client  # noqa: E402
-from agent_client import AgentResult, ConcurrencyGate, FallbackAgent, SdkAgent  # noqa: E402
+from eabot import agent_client  # noqa: E402
+from eabot.agent_client import AgentResult, ConcurrencyGate, FallbackAgent, SdkAgent  # noqa: E402
 
 
 def make_sdk(*, stream_alive: bool = True) -> SdkAgent:

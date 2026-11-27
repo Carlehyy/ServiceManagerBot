@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MR ② 阶段 C 测试：/会话 命令族 + 模板 + help/命令注册。
 
-设计来源：docs/multi-group-memory-design.md 3.5（权限定案：新话题/切槽
+设计来源：docs/architecture/multi-group-memory-design.md 3.5（权限定案：新话题/切槽
 全员可用、重置管理员或发起人；UI 不带话题提示噪音）。
 """
 import sys

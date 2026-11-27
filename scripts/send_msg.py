@@ -2,7 +2,7 @@
 """给 WeLink 同事/群发消息的封装脚本（供 codeagent 调用）。
 
 用法：
-    python send_msg.py <完整账号> <消息内容...>
+    python scripts/send_msg.py <完整账号> <消息内容...>
 
 账号必须是完整 WeLink 账号：
     ① 拼音首字母 + 8位数字（如 l00951924 / l30076656）
@@ -22,7 +22,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from eabot.validators import valid_account  # noqa: E402
 
@@ -47,8 +47,8 @@ PORT = _load_port()
 def main() -> int:
     args = sys.argv[1:]
     if len(args) < 2:
-        print("用法: python send_msg.py <完整账号> <消息内容...>")
-        print("示例: python send_msg.py l00951924 记得检视 MR123")
+        print("用法: python scripts/send_msg.py <完整账号> <消息内容...>")
+        print("示例: python scripts/send_msg.py l00951924 记得检视 MR123")
         return 2
     account = args[0].strip()
     text = " ".join(args[1:]).strip()

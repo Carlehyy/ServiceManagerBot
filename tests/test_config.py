@@ -149,7 +149,7 @@ class TestMerges(unittest.TestCase):
         cfg = self.env.loader().load()
         # 覆盖项生效，未覆盖项保留 schema 默认
         self.assertEqual(cfg["data_files"]["duty"], "my-duty.json")
-        self.assertEqual(cfg["data_files"]["faq"], "FAQ.md")
+        self.assertEqual(cfg["data_files"]["faq"], "data/FAQ.md")
 
     def test_secrets_merged_and_win(self):
         self.env.write_main({})

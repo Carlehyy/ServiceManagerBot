@@ -32,63 +32,22 @@ earobot.py (单进程 asyncio)
 ## 目录结构
 
 ```
-EAbot-feature-intent-routing/
-├── earobot.py                  # 主程序（WS 收消息 + 意图路由 + 各 Handler）
-├── scheduler.py                # 统一调度器（cron 驱动、热重载、补跑）
-├── schedule_user.py            # 定时任务的解析/落盘/格式化
-├── watcher.py                  # 群消息监听规则的解析/匹配/落盘
-├── sender.py                   # 发送通道抽象（BotSender / GatewaySender）
-├── send_msg.py                 # 给同事/群发消息的封装脚本（供 codeagent 调用）
-├── verify_scheduler.py         # 调度器自检脚本（22 项断言）
-├── duty_reminder.py            # 值班提醒脚本（独立进程，WS 直连 WeLinkBot）
-├── eabot_config/               # 配置目录（十三章改名防 WeLinkBot 目录冲突；详见 docs/configuration.md）
-│   ├── config.json             #   主配置（L0 部署 + L1 策略，gitignore）
-│   ├── config.schema.json      #   字段定义/类型/默认值（入库）
-│   ├── config.example.json     #   模板（入库）
-│   ├── secrets.json            #   凭据（gitignore）
-│   └── local.json              #   本机覆盖（可选，gitignore）
-├── eabot/                      # 配置化基础包
-│   ├── config.py               #   ConfigLoader（校验/默认值/热加载/审计）
-│   ├── paths.py                #   路径解析（{base}/{home} 占位 + 通配探测）
-│   ├── template.py             #   模板渲染器（{{var}}/{{#if}}/{{#each}}/{{> partial}}）
-│   ├── prompts.py              #   prompt 文件加载 + mtime 缓存
-│   ├── validators.py           #   账号正则单一来源
-│   ├── duty.py                 #   值班查询纯函数（零模块级副作用）
-│   └── ws_sender.py            #   WS 直连发送（duty_reminder 用）
-├── prompts/                    # 外置 prompt（L2 内容层，改完 5 秒热生效）
-│   ├── qa.md / chitchat.md / router.md / ...   # 12 个主文件
-│   └── _shared/                # 红线×3 + 解析器 base-rules×2（{{> 名字}} 引用）
-├── templates/                  # 外置模板（L2）
-│   ├── reply-formats.json      #   回复格式（按 intent）
-│   ├── command-rules.json      #   命令正则 → 意图
-│   ├── skill-names.json        #   意图 → skill 名
-│   └── help-text.md            #   /help 能力清单
-├── scripts/
-│   ├── migrate_config.py       # 旧配置一次性迁移（备份 *.bak.<ts>）
-│   ├── read_feedback_sheet.ps1 / export_sheet_images.ps1 / auto_fix.ps1
-│   └── ...
-├── tests/                      # 单元测试（129 例：schema/模板/迁移/热加载/golden）
-├── docs/
-│   ├── configuration.md        # 配置指南（运维手册）
-│   ├── config-driven-design.md # 配置化设计方案（L0~L3 分层）
-│   └── feedback-sheet-access.md
-├── WeLinkBot_3.0.4.0-Beta.exe  # WeLink 桌面端
-├── FAQ.md                      # FAQ 知识库（正式 Q 编号）
-├── FAQ_review.json             # FAQ 待审核队列（运行时，gitignore）
-├── FAQ_pending.md              # 自动问答待确认（运行时，gitignore）
-├── tasks.json                  # 内置定时任务（faq_merge）
-├── tasks_user.json             # 用户创建的定时任务（运行时，gitignore）
-├── watchers.json               # 群消息监听规则（运行时，gitignore）
-├── scheduler_state.json        # 调度状态/下次触发时间（运行时，gitignore）
-├── duty.json                   # 值班排班表
-├── EA_CHANGELOG.md             # EA 版本 Changelog 汇编（EA.01~EA.35）
-├── requirements.txt            # Python 依赖
-├── architecture.html           # 架构文档
-├── deploy-guide.html           # 部署指南
-├── state.json / records/ / images/ / temp/ / log/ / logs/   # 运行时数据（gitignore）
-└── .cac/skills/                # 本地 Skill 定义
-    ├── chitchat/SKILL.md       #   闲聊回应规范
-    └── group-answer/SKILL.md   #   群聊答疑规范（含信息红线 / 只读 FAQ 约束）
+ServiceManagerBot/
+├── earobot.py                  # 启动入口（PM2: python earobot.py）
+├── ecosystem.config.js         # PM2 托管配置
+├── requirements.txt
+├── eabot/                      # 应用包（调度、监听、发送、Agent、意图、MR 检视等）
+├── eabot_config/               # 配置目录（勿改名为 config/，防 WeLinkBot 冲突）
+├── prompts/                    # 外置 prompt（L2，改完约 5 秒热生效）
+├── templates/                  # 外置回复/命令模板（L2）
+├── scripts/                    # 工具脚本（send_msg、duty_reminder、verify_scheduler、迁移与自动修复）
+├── tests/                      # 单元测试
+├── docs/                       # 文档（guides / architecture / design / changes / archive）
+├── data/                       # 运行时数据与知识库（FAQ、值班表、任务、state）
+├── logs/                       # 统一日志（PM2 与配置审计）
+├── records/                    # 聊天记录
+├── gateway/                    # WeLinkBot 网关安装包（exe 不入库）
+└── src/                        # 配置的 WeITSM 工作区路径（不是本 Bot 源码）
 ```
 
 > **Skill 部署提示**：`chitchat` 和 `group-answer` 需同时存在于 `~/.cac/skills/`（全局），因为 codeagent 以 `codeagent_cwd` 为工作目录运行，本地 `.cac/skills/` 不在其扫描路径。全局 Skill（codehub-skill、onebox-cli、wiki-cli）通过 agentcenter 安装。
@@ -112,7 +71,7 @@ Get-NetTCPConnection -LocalPort 4080 -State Listen
 
 ### 2. 生成配置（eabot_config/ 目录，十三章改名——防 WeLinkBot 目录冲突）
 
-配置化改造后配置统一放 `eabot_config/` 目录（目录名带进程身份，防 WeLinkBot 拷入项目时写坏配置）（L0~L3 分层、L1/L2 支持 5 秒热加载，完整说明见 **docs/configuration.md**）：
+配置化改造后配置统一放 `eabot_config/` 目录（目录名带进程身份，防 WeLinkBot 拷入项目时写坏配置）（L0~L3 分层、L1/L2 支持 5 秒热加载，完整说明见 **docs/guides/configuration.md**）：
 
 ```powershell
 # 方式 A：新部署——从模板复制
@@ -269,7 +228,7 @@ python earobot.py
 
 ## FAQ 知识库与审核流程
 
-`FAQ.md` 是唯一知识库，只含正式 `### Q<n>:` 编号条目，按 7 个章节归类。
+`data/FAQ.md` 是唯一知识库，只含正式 `### Q<n>:` 编号条目，按 7 个章节归类。
 
 ```
 答疑未命中 → write_kb 写入 FAQ_pending.md
@@ -299,7 +258,7 @@ codeagent 读 FAQ.md 判重/判质 + 章节归类，输出 JSON
 
 > 导截图依赖页面真实绘制：启动参数固定 `--force-device-scale-factor=2`（否则只有半分辨率），
 > 导出前用 `Page.bringToFront` 确保页面可见（hidden 时会静默导出全白空图）。
-> 详见 `docs/feedback-sheet-access.md`。
+> 详见 `docs/guides/feedback-sheet-access.md`。
 
 源码仓需干净并停在基线分支；整轮所有 fix 分支都基于健康检查时记录的基线分支创建，每条处理完切回基线。日志与任务文件落在 `%TEMP%\ea_autofix\`。
 
@@ -321,7 +280,7 @@ codeagent 读 FAQ.md 判重/判质 + 章节归类，输出 JSON
 HTTP 回调 `/send` 仍保留，供 codeagent 给第三方发通知：
 
 ```powershell
-python send_msg.py <完整账号> <消息内容...>
+python scripts/send_msg.py <完整账号> <消息内容...>
 ```
 
 账号必须是完整 WeLink 账号：①拼音首字母+8位数字（`l00951924`）②拼音首字母+wx+数字（`twx1159283`）；≥10 位纯数字视为群 ID。
@@ -331,10 +290,10 @@ python send_msg.py <完整账号> <消息内容...>
 每天 9:00 发当日值班同学到值班群（独立于 bot 进程，bot 挂了也能发）：
 
 ```powershell
-schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\EAbot-feature-intent-routing\duty_reminder.py\"" /SC DAILY /ST 09:00
+schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\h00914276\个人项目\ServiceManagerBot\scripts\duty_reminder.py\"" /SC DAILY /ST 09:00
 ```
 
-排班编辑 `duty.json`：
+排班编辑 `data/duty.json`：
 
 ```json
 {
@@ -371,10 +330,10 @@ schtasks /Create /TN "EA_DutyReminder" /TR "\"C:\path\to\python.exe\" \"D:\EAbot
 
 ## 相关文档
 
-- `architecture.html` — 架构文档（架构图、流程图、路由设计、会话隔离、回调服务、Skill 体系）
-- `deploy-guide.html` — 完整部署指南（WS 协议格式、图片处理、扩展方向）
-- `EA_CHANGELOG.md` — EA 版本 Changelog 汇编（EA.01~EA.35，新特性与 BugFix）
-- `docs/feedback-sheet-access.md` — 反馈表读写指南
+- `docs/architecture/architecture.html` — 架构文档（架构图、流程图、路由设计、会话隔离、回调服务、Skill 体系）
+- `docs/guides/deploy-guide.html` — 完整部署指南（WS 协议格式、图片处理、扩展方向）
+- `docs/archive/EA_CHANGELOG.md` — EA 版本 Changelog 汇编（EA.01~EA.35，新特性与 BugFix）
+- `docs/guides/feedback-sheet-access.md` — 反馈表读写指南
 
 ## 安全提示
 

@@ -15,17 +15,20 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-BASE_DIR = Path(__file__).parent
+from eabot.paths import DATA_FILE_DEFAULTS
+
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_tasks_user_path() -> Path:
     """用户定时任务文件路径（阶段三 3.7 外置：config data_files.tasks_user）。"""
+    default = DATA_FILE_DEFAULTS["tasks_user"]
     try:
         from eabot.config import ConfigLoader
         rel = str(ConfigLoader(BASE_DIR).load().get(
-            "data_files", {}).get("tasks_user", "tasks_user.json"))
+            "data_files", {}).get("tasks_user", default))
     except Exception:
-        rel = "tasks_user.json"
+        rel = default
     p = Path(rel)
     return p if p.is_absolute() else BASE_DIR / p
 
@@ -42,7 +45,7 @@ def _load_pending_ttl() -> int:
     try:
         from eabot.config import ConfigLoader
         return int(ConfigLoader(
-            Path(__file__).parent).load().get("pending_ttl_sec", 300))
+            Path(__file__).resolve().parent.parent).load().get("pending_ttl_sec", 300))
     except Exception:
         return 300
 
@@ -178,7 +181,12 @@ def parse_schedule(text: str, base: dict | None = None) -> dict:
     base 非空表示这是"修改"场景：未提及的字段沿用 base。解析失败时
     由调用方决定是否把 base 放回待确认，本函数不改状态。
     """
-    import earobot
+    from eabot.agent_io import extract_final_reply, run_cmd
+    from eabot.config import ConfigLoader
+    try:
+        codeagent = str(ConfigLoader(BASE_DIR).load().get("codeagent") or "")
+    except Exception:
+        codeagent = ""
     prompt = _load_parse_prompt().format(
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         text=text.strip(),
@@ -186,11 +194,11 @@ def parse_schedule(text: str, base: dict | None = None) -> dict:
         base_rules=_load_base_rules() if base else "")
     try:
         # 保留 -p：单轮、严格 JSON。--no-session-persistence 避免污染会话目录
-        out = earobot.run_cmd([earobot.CODEAGENT, "-p", "--no-session-persistence", prompt],
-                              timeout=120)
+        out = run_cmd([codeagent, "-p", "--no-session-persistence", prompt],
+                      timeout=120)
     except Exception as e:
         return {"ok": False, "ambiguity": f"解析调用失败: {e}"}
-    reply = earobot.extract_final_reply(out) or out
+    reply = extract_final_reply(out) or out
     m = re.search(r"\{[\s\S]*\}", reply)
     if not m:
         return {"ok": False, "ambiguity": "模型未返回有效 JSON"}
@@ -344,7 +352,7 @@ def format_task_detail(owner: str, task_id: str) -> str:
 
 
 def _load_state() -> dict:
-    p = BASE_DIR / "scheduler_state.json"
+    p = BASE_DIR / DATA_FILE_DEFAULTS["scheduler_state"]
     if not p.exists():
         return {}
     try:

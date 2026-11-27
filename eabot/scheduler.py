@@ -21,7 +21,8 @@ from pathlib import Path
 
 from croniter import croniter
 
-from sender import Sender, build_sender
+from eabot.paths import DATA_FILE_DEFAULTS
+from eabot.sender import Sender, build_sender
 
 
 def now() -> str:
@@ -141,11 +142,12 @@ class TaskRunner:
         self.meta = meta
         self.tasks = tasks
         self.bot = bot
-        self.base_dir = Path(base_dir) if base_dir else Path(__file__).parent
+        self.base_dir = Path(base_dir) if base_dir else Path(__file__).resolve().parent.parent
         # 热重载用：内置 + 用户任务文件
         self.task_paths = [Path(p) for p in (task_paths or [])] or [
-            self.base_dir / "tasks.json", self.base_dir / "tasks_user.json"]
-        self.state_path = Path(state_path) if state_path else self.base_dir / "scheduler_state.json"
+            self.base_dir / DATA_FILE_DEFAULTS["tasks_system"],
+            self.base_dir / DATA_FILE_DEFAULTS["tasks_user"]]
+        self.state_path = Path(state_path) if state_path else self.base_dir / DATA_FILE_DEFAULTS["scheduler_state"]
         self.actions = actions or {}
         self.dry_run = dry_run
         self.tick_sec = max(5, int(meta.get("tick_sec", 30)))
@@ -242,7 +244,7 @@ class TaskRunner:
 
         文件不存在时也纳入监听（用 -1 表示），这样首次创建能被发现。
         """
-        return [Path(self.base_dir) / "tasks_user.json"]
+        return [Path(self.base_dir) / DATA_FILE_DEFAULTS["tasks_user"]]
 
     def _check_reload(self) -> None:
         """任务文件有变化则重新加载，新任务立即生效。"""
@@ -252,7 +254,7 @@ class TaskRunner:
             return
         self._file_mtimes = mtimes
         try:
-            from scheduler import load_all_tasks
+            from eabot.scheduler import load_all_tasks
             meta, tasks = load_all_tasks(self.task_paths)
         except Exception as e:
             print(f"[{now()}] [调度] 热重载失败，沿用旧任务表: {e}")

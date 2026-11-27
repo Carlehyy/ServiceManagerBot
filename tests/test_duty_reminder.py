@@ -54,7 +54,7 @@ class TestDutyReminderScript(unittest.TestCase):
     def _run(self, *args):
         import subprocess
         r = subprocess.run(
-            [sys.executable, str(ROOT / "duty_reminder.py"), *args],
+            [sys.executable, str(ROOT / "scripts" / "duty_reminder.py"), *args],
             capture_output=True, encoding="utf-8", errors="replace",
             cwd=str(ROOT), timeout=60)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
@@ -72,7 +72,7 @@ class TestDutyReminderScript(unittest.TestCase):
 
     def test_no_welink_cli_dependency(self):
         # 只查实际调用，不查 docstring 的历史说明
-        src = (ROOT / "duty_reminder.py").read_text(encoding="utf-8")
+        src = (ROOT / "scripts" / "duty_reminder.py").read_text(encoding="utf-8")
         self.assertNotIn("welink-cli", [l.strip() for l in src.splitlines()
                                         if "welink-cli" in l and not l.strip().startswith("#")
                                         and '"""' not in l])

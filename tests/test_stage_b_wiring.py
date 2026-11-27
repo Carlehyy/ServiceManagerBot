@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MR ② 阶段 B 测试：handler 接线 / chitchat 拆分 / 红线漂移 / agent_client 兼容。
 
-设计来源：docs/multi-group-memory-design.md 3.2/3.6/3.8。
+设计来源：docs/architecture/multi-group-memory-design.md 3.2/3.6/3.8。
 """
 import io
 import sys
@@ -148,7 +148,7 @@ class TestTierDriftWarn(unittest.TestCase):
 class TestAgentClientCompat(unittest.TestCase):
     """agent_client 兼容性：_ns 前缀对新 key 结构天然兼容。
 
-    「零改动」承诺已被十四章（docs/design_agent-fallback-fix.md，经评审）
+    「零改动」承诺已被十四章（docs/architecture/design_agent-fallback-fix.md，经评审）
     取代——agent_client.py 现允许有意修改，其安全性由行为测试承接
     （tests/test_agent_fallback.py：transport_uncertain/stream_lost 不降级、
     connect_failed/stream_down 降级）。
@@ -172,7 +172,7 @@ class TestAgentClientCompat(unittest.TestCase):
         """
         import inspect
         import re
-        import agent_client
+        from eabot import agent_client
         src = inspect.getsource(agent_client.FallbackAgent._retry_on_fallback)
         # 防线 1：accepted 标志守卫
         self.assertIn("if res.accepted:", src)

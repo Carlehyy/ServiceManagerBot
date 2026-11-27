@@ -27,10 +27,10 @@ module.exports = {
         // pm2 经管道收集 stdout/stderr，关掉 Python 缓冲保证日志实时落盘
         PYTHONUNBUFFERED: '1'
       },
-      // 日志收纳进项目 log/ 运行时目录（.gitignore 已忽略 log/）。
+      // 日志收纳进项目 logs/ 运行时目录（.gitignore 已忽略 logs/）。
       // 相对路径按 app cwd 解析；这里用绝对路径，避免歧义。
-      out_file: 'D:\\h00914276\\个人项目\\ServiceManagerBot\\log\\pm-out.log',
-      error_file: 'D:\\h00914276\\个人项目\\ServiceManagerBot\\log\\pm-err.log',
+      out_file: 'D:\\h00914276\\个人项目\\ServiceManagerBot\\logs\\pm-out.log',
+      error_file: 'D:\\h00914276\\个人项目\\ServiceManagerBot\\logs\\pm-err.log',
       time: true,                  // 日志行加时间戳
       autorestart: true,           // 进程退出（含异常）自动拉起
       windowsHide: true,           // 子进程不弹控制台窗口（fork 模式默认即 true，显式声明）

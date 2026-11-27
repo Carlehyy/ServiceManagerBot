@@ -297,7 +297,7 @@ class TestAgentCleanupFailureDegrade(unittest.TestCase):
         import importlib.util
         name = "_agent_client_under_test"
         spec = importlib.util.spec_from_file_location(
-            name, ROOT / "agent_client.py")
+            name, ROOT / "eabot" / "agent_client.py")
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod   # dataclass 解析需要模块已注册
         self.addCleanup(sys.modules.pop, name, None)

@@ -7,7 +7,7 @@
   4. 防重叠（同任务并发只跑一次）
   5. 失败重试 + 状态落盘
   6. 通知只在配置的时机触发
-用法：python verify_scheduler.py
+用法：python scripts/verify_scheduler.py
 """
 
 import asyncio
@@ -17,11 +17,11 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
-BASE = Path(__file__).parent
+BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
-from scheduler import TaskRunner, load_tasks  # noqa: E402
-from sender import Sender, build_sender  # noqa: E402
+from eabot.scheduler import TaskRunner, load_tasks  # noqa: E402
+from eabot.sender import Sender, build_sender  # noqa: E402
 
 PASS, FAIL = [], []
 

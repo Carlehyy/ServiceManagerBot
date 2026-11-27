@@ -17,10 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _deliverable_dir():
-    """治理产物目录：主位置 changes/，工作区副本 docs/changes/ 兜底。"""
-    primary = REPO_ROOT / "changes" / "arch-refactor-and-bugfix-audit"
-    if (primary / "问题清单.md").exists():
-        return primary
+    """治理产物目录：docs/changes/（已取消根目录 changes/ 副本）。"""
     return REPO_ROOT / "docs" / "changes" / "arch-refactor-and-bugfix-audit"
 
 

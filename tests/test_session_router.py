@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MR ② 阶段 A 测试：SessionKey 构造 / SessionRouter 轮换 / 旧 key 迁移。
 
-设计来源：docs/multi-group-memory-design.md 3.1/3.3/3.4/3.6.1。
+设计来源：docs/architecture/multi-group-memory-design.md 3.1/3.3/3.4/3.6.1。
 """
 import sys
 import tempfile

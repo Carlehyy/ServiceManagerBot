@@ -11,17 +11,20 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
+from .paths import DATA_FILE_DEFAULTS
+
 __all__ = ["get_oncall_name", "load_duty_path"]
 
 
 def load_duty_path(base_dir: Path) -> Path:
-    """duty.json 路径：config data_files.duty；读配置失败回退 BASE_DIR/duty.json。"""
+    """duty.json 路径：config data_files.duty；读配置失败回退 data/duty.json。"""
+    default = DATA_FILE_DEFAULTS["duty"]
     try:
         from .config import ConfigLoader
         rel = str(ConfigLoader(Path(base_dir)).load(strict=False).get(
-            "data_files", {}).get("duty", "duty.json"))
+            "data_files", {}).get("duty", default))
     except Exception:
-        rel = "duty.json"
+        rel = default
     p = Path(rel)
     return p if p.is_absolute() else Path(base_dir) / p
 
@@ -31,7 +34,7 @@ def get_oncall_name(d: date | None = None, base_dir: Path | None = None) -> str:
 
     与原 earobot.get_oncall_name 语义逐字一致：无排班/无文件返回空串。
     """
-    duty_path = load_duty_path(base_dir) if base_dir else Path("duty.json")
+    duty_path = load_duty_path(base_dir) if base_dir else Path(DATA_FILE_DEFAULTS["duty"])
     if not duty_path.exists():
         return ""
     try:

@@ -15,6 +15,26 @@ from pathlib import Path
 
 from .errors import ConfigError  # noqa: F401  re-export for convenience
 
+# 仓库布局约定：入口 earobot.py 仍在仓库根；运行时数据 / 日志 / 网关安装包分目录存放。
+DATA_DIR_NAME = "data"
+GATEWAY_DIR_NAME = "gateway"
+LOGS_DIR_NAME = "logs"
+
+DATA_FILE_DEFAULTS: dict[str, str] = {
+    "faq": "data/FAQ.md",
+    "faq_pending": "data/FAQ_pending.md",
+    "faq_review": "data/FAQ_review.json",
+    "faq_mr_review": "data/FAQ_MR_REVIEW.md",
+    "watchers": "data/watchers.json",
+    "tasks_system": "data/tasks.json",
+    "tasks_user": "data/tasks_user.json",
+    "scheduler_state": "data/scheduler_state.json",
+    "state": "data/state.json",
+    "duty": "data/duty.json",
+}
+
+DEFAULT_SKILL_REL = Path(".cac") / "skills" / "group-answer" / "SKILL.md"
+
 
 def _subst_vars(hint: str, base_dir: Path | None) -> str:
     s = hint
@@ -91,6 +111,15 @@ def resolve_path(configured: str, *, kind: str, required: bool = True,
             f"提供本机候选（支持 {{base}}/{{home}} 占位与 * 通配符）。")
     print(f"[配置] ⚠️ 可选路径 {kind} 未配置且候选未命中，留空继续")
     return ""
+
+
+def project_root() -> Path:
+    """仓库根目录（eabot/ 的上一级）。
+
+    定位 eabot_config、data、prompts、templates 等运行时路径时用这个，
+    不要用模块文件所在目录（模块可能在 eabot/ 或 scripts/ 下）。
+    """
+    return Path(__file__).resolve().parent.parent
 
 
 def data_file_path(base_dir: Path, configured: str) -> Path:

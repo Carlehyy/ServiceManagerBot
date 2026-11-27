@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """十三章测试：config/ → eabot_config/ 目录改名 + 启动时自动迁移 + 防误伤。
 
-验收来源：docs/config-driven-design.md 13.8。
+验收来源：docs/architecture/config-driven-design.md 13.8。
 """
 import json
 import sys

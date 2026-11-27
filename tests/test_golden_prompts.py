@@ -94,8 +94,8 @@ class TestQaGolden(unittest.TestCase):
             f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。\n"
             f"{earobot.info_redline(chat_key)}"
             f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>\n"
-            f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+            f"  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n"
+            f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} l30026134 请检视 MR123\n"
             "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 l30026134) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
             f"{length_line}"
         )
@@ -118,7 +118,7 @@ class TestQaGolden(unittest.TestCase):
                                   if earobot._mr_faq_path_for(chat_key) else ""),
             "modules_desc": earobot.WEITSM_MODULES_DESC,
             "info_redline": earobot.info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(BASE_DIR / "scripts" / "send_msg.py"),
             "example_account": earobot.ADMIN_ACCT or "l30026134",
         })
 
@@ -165,8 +165,8 @@ class TestChitchatGolden(unittest.TestCase):
             "可以正常聊 WeITSM 各业务模块的功能、用法、特性。\n"
             f"{earobot.info_redline(chat_key)}"
             f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-            f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+            f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n'
+            f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} l30026134 请检视 MR123\n"
             "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
             "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
             f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
@@ -175,7 +175,7 @@ class TestChitchatGolden(unittest.TestCase):
         rendered = earobot.PROMPTS.get("chitchat", {
             "question": question, "context": context[:300],
             "info_redline": earobot.info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(BASE_DIR / "scripts" / "send_msg.py"),
             "example_account": earobot.ADMIN_ACCT or "l30026134",
         })
         self.assertEqual(rendered, original)
@@ -193,8 +193,8 @@ class TestSkillIntentGolden(unittest.TestCase):
             "你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），"
             "但查询结果里属于 WeITSM 业务仓内部信息的部分一律按红线处理，只回拒绝话术。\n"
             f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>\n'
-            f"例如：python {BASE_DIR / 'send_msg.py'} l30026134 请检视 MR123\n"
+            f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n'
+            f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} l30026134 请检视 MR123\n"
             "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如刘文=l30026134），不能只传纯工号。\n"
             "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
             "⚠️ **不要手动执行 MR 检视/重检/复检**：如果用户要求「补跑 / 补检 / 重检 / 复检 / 检视某个 MR」，不要自己调 mr-reviewer skill 跑检视；\n"
@@ -205,7 +205,7 @@ class TestSkillIntentGolden(unittest.TestCase):
             "skill_name": skill_name, "user_cmd": user_cmd,
             "context": context[:200],
             "info_redline": earobot.info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(BASE_DIR / "scripts" / "send_msg.py"),
             "example_account": earobot.ADMIN_ACCT or "l30026134",
         })
         self.assertEqual(rendered, original)
@@ -315,14 +315,14 @@ class TestLogAnalysisGolden(unittest.TestCase):
             f"- projects/*/market-installed.json — 已安装插件\n\n"
             f"{earobot.info_redline(chat_key)}"
             f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f"  python {BASE_DIR / 'send_msg.py'} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
+            f"  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
             f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
             f"直接用纯文本和编号列表，重点突出结论，不要大段罗列日志原文。"
         )
         rendered = earobot.PROMPTS.get("log-analysis", {
             "user_cmd": user_cmd, "attachment_hint": attachment_hint,
             "info_redline": earobot.info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(BASE_DIR / "scripts" / "send_msg.py"),
         })
         self.assertEqual(rendered, original)
 
@@ -351,7 +351,7 @@ class TestTeamworkGolden(unittest.TestCase):
             "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
             f"{earobot.info_redline(chat_key)}"
             f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
-            f'  python {BASE_DIR / "send_msg.py"} <完整账号> <消息内容>'
+            f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>'
             "（仅用于通知第三方，不要回复提问者）。\n"
             "回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。"
         )
@@ -359,7 +359,7 @@ class TestTeamworkGolden(unittest.TestCase):
             "intro_line": f"群成员发起了以下任务：{task_desc}",
             "context": context[:200],
             "info_redline": earobot.info_redline(chat_key),
-            "send_msg_path": str(BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(BASE_DIR / "scripts" / "send_msg.py"),
         })
         self.assertEqual(rendered, original)
 
@@ -476,7 +476,7 @@ class TestParsePromptsGolden(unittest.TestCase):
 - 不要写「发送」相关动作，结果由系统发送
 {base_rules}
 只输出 JSON。"""
-        import watcher as watcher_mod
+        from eabot import watcher as watcher_mod
         base_rules = watcher_mod._load_base_rules()
         orig_base = """
 修改场景（重要）：
@@ -514,7 +514,7 @@ class TestParsePromptsGolden(unittest.TestCase):
 - 用户没说要发给谁，instruction 里不要出现发送动作
 {base_rules}
 只输出 JSON。"""
-        import schedule_user as sched_mod
+        from eabot import schedule_user as sched_mod
         base_rules = sched_mod._load_base_rules()
         orig_base = """
 修改场景（重要）：

@@ -1,12 +1,18 @@
-"""EAbot 配置化基础包（阶段一产物）。
+"""EAbot 应用包。
 
-模块职责：
-- config.py      Config 不可变快照 + ConfigLoader（schema 校验/默认值/凭据合并/路径解析/审计）
-- paths.py       路径解析（替代散落的 _resolve_local_path 候选探测）
-- template.py    模板渲染器（{{var}} / {{var|default}} / {{#if}} / {{#each}} / {{> partial}}）
-- prompts.py     prompt 文件加载 + 渲染 + mtime 缓存
-- validators.py  账号格式校验（单一事实来源，正则来自 config account_patterns）
+按职责划分，入口仍是仓库根目录的 earobot.py（保持 PM2 / 启动命令不变）。
 
-阶段一约束：不改变现有运行行为——earobot.py 仅替换配置加载入口，
-其余 handler/常量读取方式不动，逐步迁移在阶段二~三进行。
+核心：
+- config / paths / runtime / state / live_config / errors / validators
+- template / prompts：外置模板与 prompt 加载
+
+通信与运行：
+- wsbot / gateway / messaging / callback_server / ws_sender / sender
+- agent_client / agent_io：CodeAgent 调用
+- scheduler / schedule_user / scheduler_tasks / watcher：定时任务与群监听
+
+业务：
+- intent/：意图分类与 Handler
+- mr_review/：MR 检视
+- behavior / session / duty / modules / logsink
 """

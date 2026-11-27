@@ -234,7 +234,7 @@ def start_scheduler(bot):
         print(f"[{now()}] [调度] 未找到任务表，跳过调度器")
         return None
     try:
-        from scheduler import TaskRunner, load_all_tasks
+        from eabot.scheduler import TaskRunner, load_all_tasks
         meta, tasks = load_all_tasks([_TASKS_PATH, _TASKS_USER_PATH])
     except Exception as e:
         print(f"[{now()}] [调度] 加载任务表失败，跳过调度器: {e}")

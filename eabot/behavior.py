@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""行为模式模块（设计：docs/design_behavior-module.md 十六章）。
+"""行为模式模块（设计：docs/architecture/design_behavior-module.md 十六章）。
 
 纯函数 + 数据类，零模块级副作用（与 eabot/duty.py 同风格），供 earobot
 编排层与单测共用：
@@ -80,7 +80,7 @@ DEFAULT_EMOJI_MAP = {
 }
 DEFAULT_DEDUP_WINDOW_SEC = 86400  # 同 MR 完成后免检窗口（一天）
 
-# 十八章：重新检视意图词（设计 docs/design_mr-review-recheck.md，单一入口免 @）。
+# 十八章：重新检视意图词（设计 docs/design/design_mr-review-recheck.md，单一入口免 @）。
 # 命中即豁免 24h 去重窗口强制重检；线性正则、无嵌套量词（规则 6.15）。
 RECHECK_INTENT_RE = re.compile(
     r"重新检|重检|再检|复检|再看一?遍|修复[了的是]|已修复|解决[了的是]"

@@ -7,6 +7,7 @@ codeagent/codeagent/node_modules/
 # Runtime data
 __pycache__/
 *.pyc
+# 运行态（根目录旧路径 + data/ 新路径；知识库 FAQ.md / duty.json / tasks.json 仍入库）
 state.json
 scheduler_state.json
 scheduler_state.tmp
@@ -14,11 +15,19 @@ tasks_user.json
 tasks_user.tmp
 watchers.json
 watchers.tmp
+FAQ_pending.md
+data/state.json
+data/scheduler_state.json
+data/scheduler_state.tmp
+data/tasks_user.json
+data/tasks_user.tmp
+data/watchers.json
+data/watchers.tmp
+data/FAQ_pending.md
 log/
 temp/
 images/
 records/
-FAQ_pending.md
 
 # Backups / scratch
 *.bak
@@ -43,8 +52,9 @@ logs/
 # CodeAgentCLI (large binaries + local tool)
 CodeAgentCLI/
 
-# 分仓拉取的 EA 分支源码参考（独立 git 仓库，不提交）
-src/
+# WeITSM 工作区（source_repo 启动校验用，不是本 Bot 源码）。保留说明文件。
+src/*
+!src/README.md
 
 # Local CodeAgent config
 .cac/
@@ -57,3 +67,10 @@ EA_bot技术拆解.md
 
 # CodeCheck CLI 输出（T0.3/T28 静态检查产物，不入库）
 .codecheckcli/
+
+# 本机管理 API 共享令牌（切勿入库）
+eabot_config/admin_api.token
+
+# WeLinkBot 安装包（体积大，不入库）
+gateway/*.exe
+
