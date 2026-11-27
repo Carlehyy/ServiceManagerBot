@@ -1,0 +1,434 @@
+/**
+ * 消息编排（对拍 wsbot.handle_message / _on_raw_message / _flush_batch）。
+ * 顺序：监听检查 → 按「场所+人」3 秒合并 → decideInbound(ACL/@/自身/防环) → mr_review 免 @ 链接
+ * → 去重 → 取消/新任务 → 会话锁 + 空闲重置 + 收到表情 → 待确认批复 → 附件 → /teamwork 切换
+ * → 日志分析两步合并 → 意图路由 → handler → 统一回复（群引用/私聊直发）。
+ */
+import { randomUUID } from "node:crypto"
+import { audit } from "../agent/audit.js"
+import { decideInbound, aclOf, type PipelineContext } from "../chat/pipeline.js"
+import { imageTextPart, parseImageFromContent, stripBotMention, type ParsedInbound } from "../chat/messaging.js"
+import type { GroupContextBuffer } from "../chat/group-context.js"
+import { DENY_NO_PERM, DENY_NO_PERM_TEXT, DENY_SILENT } from "../acl/index.js"
+import { isPrivateChat, writableConvKey, normalizeId } from "../session/keys.js"
+import type { SessionIdleTracker } from "../session/idle.js"
+import { log } from "../logger.js"
+import { botName, adminAcct, type HandlerInput, type HandlerResult } from "../features/context.js"
+import {
+  classifyIntent, compileRules, matchChitchat, matchCommand, pendingVerdict, stripModifyPrefix, DEFAULT_COMMAND_RULES,
+  answerQuestion, handleChitchat, handleConfig, handleHelp, handleSession, handleSkill, type CoreHandlerDeps, type CommandRule,
+} from "../features/intent/index.js"
+import type { WatcherService } from "../features/watcher.js"
+import type { ScheduleService } from "../features/schedule-user.js"
+import type { LogAnalysisService } from "../features/log-analysis.js"
+import type { TeamworkService } from "../features/teamwork.js"
+import type { AutofixService } from "../features/autofix.js"
+import type { MrReviewService } from "../features/mr-review/service.js"
+import { QUEUE_QUERY_RE } from "../features/mr-review/behavior.js"
+import { render } from "../templates/render.js"
+import { getOncallName } from "../features/duty.js"
+
+export interface OrchestratorDeps {
+  core: CoreHandlerDeps
+  pipeline: () => PipelineContext
+  groupCtx: GroupContextBuffer
+  idle: SessionIdleTracker
+  watcher: WatcherService
+  schedule: ScheduleService
+  logs: LogAnalysisService
+  teamwork: TeamworkService
+  autofix: AutofixService
+  mr: MrReviewService
+  downloadFile?: (umUrl: string, accessCode: string, filename: string) => Promise<string>
+  batchDebounceMs?: number
+  dedupWindowSec?: number
+}
+
+interface RunInfo {
+  runId: string
+  requester: string
+  cancelled: boolean
+}
+
+class Mutex {
+  private tail = Promise.resolve()
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.tail.then(fn)
+    this.tail = p.then(() => undefined, () => undefined)
+    return p
+  }
+}
+
+export class Orchestrator {
+  private batches = new Map<string, { msgs: ParsedInbound[]; timer: NodeJS.Timeout }>()
+  private recent = new Map<string, number>()
+  private rounds = new Map<string, number>()
+  private locks = new Map<string, Mutex>()
+  readonly runs = new Map<string, RunInfo>()
+  readonly inflight = new Set<Promise<void>>()
+
+  constructor(private readonly o: OrchestratorDeps) {}
+
+  private get d(): CoreHandlerDeps {
+    return this.o.core
+  }
+
+  private now(): number {
+    return this.d.now ? this.d.now() : Date.now() / 1000
+  }
+
+  // ── 入口 ──
+
+  /** 网关推送（已 parseWsMessage）：先查监听（多数不 @），再进合并缓冲。 */
+  receive(parsed: ParsedInbound): void {
+    if (parsed.text) this.o.watcher.check(parsed.groupId || "", parsed.sender || "", parsed.text)
+    const key = writableConvKey(parsed.groupId, parsed.sender) || parsed.sender
+    const cur = this.batches.get(key)
+    if (cur) clearTimeout(cur.timer)
+    const msgs = [...(cur?.msgs ?? []), parsed]
+    const timer = setTimeout(() => this.flush(key), this.o.batchDebounceMs ?? 3000)
+    this.batches.set(key, { msgs, timer })
+  }
+
+  /** 合并：文本按空格拼接，图片取第一条（说明文字并入），元数据用最后一条。 */
+  static combine(msgs: ParsedInbound[]): ParsedInbound {
+    const parts: string[] = []
+    let image: ParsedInbound | null = null
+    for (const m of msgs) {
+      if (m.text.includes("/:um_begin")) {
+        image ??= m
+        const cap = imageTextPart(m.text)
+        if (cap) parts.push(cap)
+      } else parts.push(m.text)
+    }
+    const last = msgs[msgs.length - 1]!
+    let text = parts.filter(Boolean).join(" ")
+    if (image) text = `${text} ${image.text}`.trim()
+    return { ...last, text }
+  }
+
+  flush(key: string): void {
+    const b = this.batches.get(key)
+    this.batches.delete(key)
+    if (!b?.msgs.length) return
+    const p = this.safeHandle(Orchestrator.combine(b.msgs)).finally(() => this.inflight.delete(p))
+    this.inflight.add(p)
+  }
+
+  async idle(): Promise<void> {
+    while (this.inflight.size) await Promise.all([...this.inflight])
+  }
+
+  async safeHandle(parsed: ParsedInbound): Promise<void> {
+    try {
+      await this.handle(parsed)
+    } catch (e) {
+      const err = e as Error
+      log("消息处理异常", `${err.name}: ${err.message}\n${err.stack ?? ""}`)
+      const isPrivate = isPrivateChat(parsed.groupId)
+      const target = isPrivate ? parsed.sender : parsed.groupId
+      if (target) {
+        await this.d.messenger.userReply(isPrivate, target, parsed.msgId,
+          `🤖【${botName(this.d)}】处理这条消息时出错：${err.name}: ${err.message}\n请稍后重试；若持续出现，请把这条错误发给管理员 ${adminAcct(this.d)}。`).catch(() => undefined)
+      }
+    }
+  }
+
+  private isDuplicate(sender: string, text: string): boolean {
+    const k = `${sender}:${text.slice(0, 100)}`
+    const t = this.now()
+    const win = this.o.dedupWindowSec ?? 5
+    for (const [kk, v] of this.recent) if (t - v >= win) this.recent.delete(kk)
+    if (this.recent.has(k)) return true
+    this.recent.set(k, t)
+    return false
+  }
+
+  private lock(key: string): Mutex {
+    let m = this.locks.get(key)
+    if (!m) this.locks.set(key, (m = new Mutex()))
+    return m
+  }
+
+  cancelRun(convKey: string, requester: string, arg = ""): string {
+    const admin = normalizeId(requester) === normalizeId(adminAcct(this.d))
+    let target = arg.trim() || convKey
+    let info = this.runs.get(target)
+    if (!info && admin) {
+      for (const [k, v] of this.runs) if (v.runId === target || k === target) { info = v; target = k; break }
+    }
+    if (!info) return "没有正在进行的任务可以取消。"
+    if (!admin && normalizeId(info.requester) !== normalizeId(requester)) return "只能取消自己的任务。"
+    info.cancelled = true
+    this.runs.delete(target)
+    return `已取消任务 ${info.runId || target}。`
+  }
+
+  /** 丢弃该场所的答疑会话：同时清裸键与场景化键（Python 版只清裸键，场景化会话实际未重置）。 */
+  private dropChat(convKey: string): void {
+    const a = this.d.agent.agent
+    a.dropSession(convKey)
+    a.dropSession(this.d.router.key(convKey, "chat", "", this.d.live<string[]>("internal_group_ids", [])))
+  }
+
+  private reply(isPrivate: boolean, receiverId: string, msgId: string, text: string): Promise<boolean> {
+    return this.d.messenger.userReply(isPrivate, receiverId, msgId, text)
+  }
+
+  /** format_group_reply：按 intent 选 reply-formats.json 模板，渲染失败退化纯文本。 */
+  formatReply(question: string, answer: string, intent: string): string {
+    const bn = botName(this.d)
+    const oncall = getOncallName(new Date(), this.d.baseDir)
+    const oncallLine = oncall ? `💬 若您对回答不满意，请直接联系 oncall 同学【${oncall}】进行调整，感谢~` : "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~"
+    let shown = stripBotMention(question, this.o.pipeline().mentionNames)
+    const qmax = Number(this.d.live("reply_question_max_chars", 100)) || 0
+    if (qmax > 0 && shown.length > qmax) shown = shown.slice(0, qmax) + "…"
+    const fmts = this.d.templates.load("reply-formats.json")
+    const tpl = typeof fmts[intent] === "string" ? String(fmts[intent]) : "🤖【{{bot_display_name}}】\n{{a}}"
+    try {
+      return render(tpl, { q: shown, a: answer, oncall: oncallLine, bot_display_name: bn })
+    } catch {
+      return `🤖【${bn}】\n${answer}`
+    }
+  }
+
+  private compiledRules(): Array<[RegExp, string]> {
+    const raw = this.d.templates.load("command-rules.json") as unknown
+    const rules = Array.isArray(raw) ? (raw as CommandRule[]) : DEFAULT_COMMAND_RULES
+    return compileRules(rules)
+  }
+
+  mrProgressAllowed(groupId: string): string[] {
+    const byGroup = this.d.live<Record<string, string[]>>("mr_progress_allowed_by_group", {}) || {}
+    const names = (groupId && byGroup[groupId]) || this.d.live<string[]>("mr_progress_allowed", []) || []
+    return names.map((a) => String(a).trim().toLowerCase())
+  }
+
+  private groupBehavior(groupId: string): string {
+    return this.d.groupBehavior(groupId)
+  }
+
+  async handle(parsed: ParsedInbound): Promise<void> {
+    const ctx = this.o.pipeline()
+    const { sender, groupId, text, msgId } = parsed
+    const isPrivate = isPrivateChat(groupId)
+    const convKey = writableConvKey(groupId, sender)
+    const r = decideInbound(parsed, ctx, { publicRounds: this.rounds.get(convKey) ?? 0 })
+    const buf = "buffer" in r ? r.buffer : undefined
+    if (buf) this.o.groupCtx.append(buf.groupId, buf.userId, buf.displayName, buf.text)
+    if (r.action === "skip_self") return
+
+    // mr_review 行为：免 @ 识别 MR 链接（须先过群 + 人员 ACL）
+    if (!isPrivate && this.groupBehavior(groupId) === "mr_review") {
+      const decision = aclOf(ctx, sender, groupId)
+      if (decision === DENY_SILENT) return
+      if (decision === DENY_NO_PERM) {
+        await this.reply(false, groupId, msgId, DENY_NO_PERM_TEXT)
+        return
+      }
+      const mentioned = r.action !== "buffer_only" && r.action !== "silent"
+      if (await this.o.mr.handleLink(sender, groupId, text, msgId, parsed.quoted_content, mentioned)) return
+    }
+
+    if (r.action === "buffer_only" || r.action === "silent") return
+    if (r.action === "deny_no_perm") {
+      await this.reply(isPrivate, r.receiverId, msgId, r.reply)
+      return
+    }
+    // 防环计数：公共账号连续轮次 +1，真人发言清零
+    const selfLow = (ctx.selfSender || "").toLowerCase()
+    const isPublic = sender.toLowerCase().startsWith("p_") && sender.toLowerCase() !== selfLow
+    this.rounds.set(convKey, isPublic ? (this.rounds.get(convKey) ?? 0) + 1 : 0)
+    if (r.action === "loop_guard") {
+      log("防死循环", `公共账号 ${sender} 在 ${convKey} 超过上限，本轮不再应答`)
+      return
+    }
+    if (this.isDuplicate(sender, text)) {
+      log("消息", `重复消息跳过: ${sender} → ${text.slice(0, 50)}`)
+      return
+    }
+    const bn = botName(this.d)
+    if (r.action === "cancel") {
+      await this.reply(isPrivate, r.receiverId, msgId, `🤖【${bn}】${this.cancelRun(convKey, sender, r.arg)}`)
+      return
+    }
+    if (r.action === "reset") {
+      this.dropChat(convKey)
+      this.o.idle.clear(convKey)
+      await this.reply(isPrivate, r.receiverId, msgId, r.reply)
+      return
+    }
+    if (r.action !== "handle") return
+    await this.lock(convKey).run(() => this.handleLocked(parsed, r.question, r.receiverId, isPrivate, convKey))
+  }
+
+  private async handleLocked(parsed: ParsedInbound, q0: string, receiverId: string, isPrivate: boolean, chatKey: string): Promise<void> {
+    const { sender, text, msgId } = parsed
+    const runId = randomUUID().replaceAll("-", "").slice(0, 12)
+    const run: RunInfo = { runId, requester: sender, cancelled: false }
+    this.runs.set(chatKey, run)
+    try {
+      if (this.o.idle.maybeIdleReset(chatKey, this.now(), Number(this.d.live("session_idle_sec", 1800)) || 1800)) {
+        log("会话", `会话空闲超时，重置: ${chatKey}`)
+        this.dropChat(chatKey)
+      }
+      audit({ requesterId: sender, convKey: chatKey, tool: "session_start", data: "", allowed: true, runId, baseDir: this.d.baseDir })
+      await this.d.messenger.emoji(receiverId, msgId)
+      const bn = botName(this.d)
+      const mention = this.o.pipeline().mentionNames
+
+      // MR 群：检视队列状态查询（关键词口径；进度汇总 digest 尚未迁移）
+      if (!isPrivate && this.groupBehavior(parsed.groupId) === "mr_review" && QUEUE_QUERY_RE.test(text)) {
+        const allowed = this.mrProgressAllowed(parsed.groupId)
+        const out = allowed.includes(sender.toLowerCase())
+          ? this.o.mr.queueStatusText()
+          : render(String(this.d.templates.load("behavior-formats.json").mr_progress_denied
+              ?? "🔒 MR 检视进度查询仅对管理员开放（本群管理员：{{admins}}）"), { admins: allowed.length ? allowed.join("、") : "未配置" })
+        await this.d.messenger.quoteReply(parsed.groupId, msgId, out)
+        return
+      }
+
+      // 问题文本（附件消息保留命令前缀与说明文字）
+      let question: string
+      if (text.includes("/:um_begin")) {
+        const i = text.indexOf("/:um_begin")
+        question = `${stripBotMention(text.slice(0, i), mention).trim()} ${stripBotMention(imageTextPart(text), mention).trim()}`.trim()
+      } else question = q0
+      if (!question) {
+        if (text.includes("/:um_begin") && text.includes("|Img|")) question = "请分析这张图片"
+        else if (text.includes("/:um_begin") && text.includes("|File|")) {
+          const fname = parseImageFromContent(text)[2]
+          question = fname ? `请分析这个文件：${fname}` : "请分析这个文件"
+        }
+      }
+
+      // 定时 / 监听待确认批复（只认发起人）
+      const verdict = pendingVerdict(question)
+      const schOwner = this.o.schedule.pending.owner(chatKey)
+      const watchOwner = this.o.watcher.pending.owner(chatKey)
+      if (verdict) {
+        if (schOwner && schOwner !== sender) {
+          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时】这条待确认任务由 ${schOwner} 发起，只有发起人可以确认/修改/取消。`)
+          return
+        }
+        if (!schOwner && !watchOwner) {
+          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时/监听】当前没有待确认的任务或规则（待确认有效期 5 分钟）。请重新发送创建命令。`)
+          return
+        }
+        if (schOwner === sender) {
+          const out = await this.o.schedule.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
+          if (out) {
+            await this.reply(isPrivate, receiverId, msgId, out)
+            return
+          }
+        } else if (watchOwner && watchOwner !== sender) {
+          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·监听】这条待确认规则由 ${watchOwner} 发起，只有发起人可以确认/修改/取消。`)
+          return
+        } else if (watchOwner === sender) {
+          const out = await this.o.watcher.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
+          if (out) {
+            await this.reply(isPrivate, receiverId, msgId, out)
+            return
+          }
+        }
+      }
+
+      // 附件下载
+      let imagePath = ""
+      if (text.includes("/:um_begin")) {
+        const [url, code, fname] = parseImageFromContent(text)
+        if (url) {
+          imagePath = (await this.o.downloadFile?.(url, code, fname)) ?? ""
+          if (!imagePath) {
+            log("消息", "附件下载失败，跳过")
+            return
+          }
+          if (!question || mention.every((n) => question.includes(n))) question = "请分析这张图片"
+        }
+      }
+
+      const rules = this.compiledRules()
+      const cmd = matchCommand(question, rules)
+      const groupCtxText = () => this.promptContext(chatKey, sender, parsed.quoted_content, runId)
+
+      // /teamwork 切换
+      if (cmd === "teamwork") {
+        const t = this.o.teamwork.toggle(chatKey, question)
+        await this.reply(isPrivate, receiverId, msgId, t.reply)
+        if (t.task) {
+          const res = await this.o.teamwork.handle({ question: t.task, context: groupCtxText(), imagePath, chatKey, sender })
+          if (!run.cancelled) await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, res.answer, "teamwork"))
+        }
+        return
+      }
+
+      // 日志分析两步：命令先到存住；文件后到合并
+      if (cmd === "log_analysis" && !imagePath) {
+        this.o.logs.rememberCommand(chatKey, question)
+        await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}】请发送日志压缩包（zip）或截图，我将为您分析。`)
+        return
+      }
+      if (!cmd && imagePath) {
+        const pendingQ = this.o.logs.takePendingCommand(chatKey)
+        if (pendingQ) question = pendingQ
+      }
+
+      const context = groupCtxText()
+      let intent = "qa"
+      if (this.d.live("enable_intent_router", true)) {
+        intent = matchCommand(question, rules) ?? "qa"
+        if (intent === "qa" && matchChitchat(question)) intent = "chitchat"
+        if (intent === "qa") {
+          if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
+          else if (this.o.logs.followupActive(chatKey)) intent = "log_analysis"
+          else {
+            let routerTpl = ""
+            try { routerTpl = this.d.prompts.raw("router").replace(/\n+$/, "") } catch { /* 缺失则默认 qa */ }
+            intent = await classifyIntent(this.d.agent, routerTpl, question, context, Number(this.d.live("router_timeout_sec", 60)) || 60)
+          }
+        }
+      } else if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
+      log("意图路由", `${intent} q=${question.slice(0, 40)}`)
+
+      if (intent === "log_analysis") await this.reply(isPrivate, receiverId, msgId, this.o.logs.waitMessage(bn, imagePath))
+      const h: HandlerInput = { question, context, imagePath, chatKey, sender }
+      const result = await this.dispatch(intent, h)
+      if (run.cancelled) {
+        log("消息", `任务已取消，不再回复: ${runId}`)
+        return
+      }
+      await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, result.answer, intent))
+      log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
+    } finally {
+      if (this.runs.get(chatKey)?.runId === runId) this.runs.delete(chatKey)
+    }
+  }
+
+  promptContext(chatKey: string, sender: string, quoted = "", runId = ""): string {
+    const parts: string[] = []
+    try {
+      const [ok, groupText] = this.o.groupCtx.getForConv(chatKey, sender, { runId })
+      if (ok && groupText) parts.push(this.o.groupCtx.instructionHeader(sender), groupText)
+    } catch (e) {
+      log("群上下文", `读取失败: ${String(e)}`)
+    }
+    if (quoted) parts.push(`【用户引用的消息】\n${quoted}\n【用户引用的消息结束】`)
+    return parts.filter(Boolean).join("\n\n")
+  }
+
+  async dispatch(intent: string, h: HandlerInput): Promise<HandlerResult> {
+    switch (intent) {
+      case "help": return handleHelp(this.d)
+      case "config": return handleConfig(this.d, h)
+      case "session": return handleSession(this.d, h)
+      case "chitchat": return handleChitchat(this.d, h)
+      case "codehub": case "onebox": case "wiki": return handleSkill(this.d, intent, h)
+      case "teamwork": return this.o.teamwork.handle(h)
+      case "log_analysis": return this.o.logs.handle(h)
+      case "autofix": return this.o.autofix.start(h).reply
+      case "schedule": return this.o.schedule.handle(h)
+      case "watch": return this.o.watcher.handle(h)
+      default: return answerQuestion(this.d, h)
+    }
+  }
+}

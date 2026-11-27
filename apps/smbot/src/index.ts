@@ -10,9 +10,11 @@ import { startServers } from "./http/server.js"
 import { loadOrCreateToken } from "./admin/token.js"
 import { CONFIG_DIR_NAME, projectRoot } from "./paths.js"
 import { log, nowText } from "./logger.js"
-import { MemoryAgentClient } from "./agent/client.js"
-import { GroupContextBuffer } from "./chat/group-context.js"
-import { SessionIdleTracker } from "./session/idle.js"
+import { GatewayTransport, OutboxTransport, type Transport } from "./chat/sender.js"
+import { parseWsMessage } from "./chat/messaging.js"
+import { runtimeDataPath, dataMode } from "./paths.js"
+import { assembleBot } from "./bot/assemble.js"
+import type { TaskRunner } from "./features/scheduler.js"
 
 async function main(): Promise<void> {
   const baseDir = process.env.SMBOT_BASE_DIR?.trim() || projectRoot()
@@ -35,23 +37,33 @@ async function main(): Promise<void> {
   console.log(`  现网 Python Bot（4080/4081/4082）保持不动`)
   console.log("============================================================")
 
-  const agent = new MemoryAgentClient()
-  void agent
-  const idle = new SessionIdleTracker()
-  void idle
-  const groupCtx = new GroupContextBuffer({
-    baseDir,
-    maxMessages: Number(loader.get("group_context_max_messages", 50)),
-    ttlSec: Number(loader.get("group_context_ttl_sec", 4 * 3600)),
-  })
-  void groupCtx
-
   const gateway = new GatewayClient({
     url: ports.wsUrl,
     secret: "", // 密钥只从 secrets.json 在显式连接时读取，开发默认不连
     connect: ports.connectGateway,
   })
   await gateway.connect()
+
+  // 发送层：未连网关（开发期）一律走 outbox 测试替身，绝不进现网群
+  const mode = dataMode(process.env)
+  const transport: Transport = ports.connectGateway
+    ? new GatewayTransport(gateway)
+    : new OutboxTransport(runtimeDataPath(baseDir, "outbox", mode))
+  const bot = assembleBot({ baseDir, loader, transport, callbackPort: ports.callback })
+  log("装配", `数据模式=${mode} 发送=${transport.name} agent=${bot.deps.agent.agent.backend}`)
+  gateway.on("message", (msg: Record<string, unknown>) => {
+    const parsed = parseWsMessage(msg)
+    if (parsed) bot.orchestrator.receive(parsed)
+  })
+  const reload = setInterval(() => { try { loader.checkReload() } catch { /* 保留旧配置 */ } }, 5000)
+  reload.unref()
+
+  let scheduler: TaskRunner | null = null
+  if (process.env.SMBOT_SCHEDULER === "1") {
+    scheduler = bot.makeScheduler()
+    scheduler.start()
+    log("调度", `已启用（仅用户任务表；发送=${transport.name}）`)
+  } else log("调度", "未启用（设置 SMBOT_SCHEDULER=1 开启）")
 
   const webDir = [
     path.join(baseDir, "dist", "web"),
@@ -65,13 +77,15 @@ async function main(): Promise<void> {
     callback: {
       adminAcct,
       async sendText(account, text) {
-        log("回调", `开发期未连接网关，丢弃发送 ${account} (${text.length} 字)`)
+        if (!(await bot.messenger.sendText(text, account))) throw new Error("发送失败")
       },
     },
   })
 
   const shutdown = async () => {
     log("进程", "正在退出（不影响现网 Python Bot）")
+    scheduler?.stop()
+    bot.close()
     gateway.close()
     await servers.close()
     process.exit(0)

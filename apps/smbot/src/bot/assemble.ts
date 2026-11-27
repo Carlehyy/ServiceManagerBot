@@ -1,0 +1,140 @@
+/**
+ * 装配点：把配置、agent、模板、发送层与全部业务服务组装成一个 Bot。
+ * index.ts 与端到端测试共用；测试注入 FakeAgent + OutboxTransport。
+ */
+import path from "node:path"
+import { AgentService, AgentSessionStore, buildAgent, type AgentClient } from "../agent/index.js"
+import { GroupContextBuffer } from "../chat/group-context.js"
+import { Messenger, type Transport } from "../chat/sender.js"
+import type { PipelineContext } from "../chat/pipeline.js"
+import type { ConfigLoader } from "../config/loader.js"
+import { dataMode, runtimeDataPath, type DataMode } from "../paths.js"
+import { SessionIdleTracker } from "../session/idle.js"
+import { SessionRouter } from "../session/router.js"
+import { JsonTemplates, PromptStore } from "../templates/store.js"
+import type { CoreHandlerDeps } from "../features/intent/index.js"
+import { WatcherService, WatcherStore } from "../features/watcher.js"
+import { ScheduleService, UserTaskStore, makeAgentAction } from "../features/schedule-user.js"
+import { TaskRunner } from "../features/scheduler.js"
+import { LogAnalysisService } from "../features/log-analysis.js"
+import { TeamworkService } from "../features/teamwork.js"
+import { AutofixService, type Spawner } from "../features/autofix.js"
+import { MrReviewService } from "../features/mr-review/service.js"
+import { ReadOnlyCodeHub, type CodeHubPort } from "../features/mr-review/codehub.js"
+import { resolveBehavior } from "../features/mr-review/behavior.js"
+import { Orchestrator } from "./orchestrator.js"
+
+export interface AssembleOptions {
+  baseDir: string
+  loader: ConfigLoader
+  transport: Transport
+  callbackPort: number
+  env?: NodeJS.ProcessEnv
+  agent?: AgentClient
+  codehub?: CodeHubPort
+  spawner?: Spawner
+  now?: () => number
+  dataMode?: DataMode
+  /** 模板根（默认仓库根），其下 templates/ 与 prompts/。 */
+  templateRoot?: string
+  chunkGapMs?: number
+  batchDebounceMs?: number
+}
+
+export interface Bot {
+  deps: CoreHandlerDeps
+  orchestrator: Orchestrator
+  messenger: Messenger
+  watcher: WatcherService
+  schedule: ScheduleService
+  mr: MrReviewService
+  mode: DataMode
+  /** 仅 SMBOT_SCHEDULER=1 时调用；只加载隔离用户任务表（不含系统 tasks.json 的 faq_merge）。 */
+  makeScheduler(): TaskRunner
+  close(): void
+}
+
+export function assembleBot(o: AssembleOptions): Bot {
+  const env = o.env ?? process.env
+  const mode = o.dataMode ?? dataMode(env)
+  const live = <T = unknown>(key: string, def: T): T => o.loader.get<T>(key, def)
+  const rt = (k: Parameters<typeof runtimeDataPath>[1]) => runtimeDataPath(o.baseDir, k, mode)
+  const store = new AgentSessionStore(rt("state"), o.now)
+  const agentClient = o.agent ?? buildAgent({ baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort })
+  const root = o.templateRoot ?? o.baseDir
+  const groupCtx = new GroupContextBuffer({
+    baseDir: o.baseDir,
+    file: mode === "isolated" ? rt("group_buffers") : undefined,
+    maxMessages: Number(live("group_context_max_messages", 50)),
+    ttlSec: Number(live("group_context_ttl_sec", 4 * 3600)),
+  })
+  const messenger = new Messenger(o.transport, {
+    chunkChars: Number(live("send_chunk_chars", 1200)) || 1200,
+    chunkGapMs: o.chunkGapMs,
+    onGroupReply: (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理Bot")), text),
+  })
+  const deps: CoreHandlerDeps = {
+    baseDir: o.baseDir,
+    live,
+    prompts: new PromptStore(path.join(root, "prompts")),
+    templates: new JsonTemplates(path.join(root, "templates")),
+    agent: new AgentService(agentClient, Number(live("answer_timeout_sec", 600)) || 600),
+    store,
+    router: new SessionRouter(store),
+    messenger,
+    sendMsgPath: path.join(o.baseDir, "scripts", "smbot_send.py"),
+    now: o.now,
+    groupBehavior: (gid) => resolveBehavior(live<Record<string, unknown>>("group_behaviors", {}), gid),
+    reloadConfig: () => {
+      try {
+        return o.loader.checkReload() ? "changed" : "same"
+      } catch (e) {
+        return { error: String(e) }
+      }
+    },
+    configSnapshot: () => ({ ...o.loader.current }),
+  }
+  const watcher = new WatcherService(deps, new WatcherStore(rt("watchers")))
+  const schedule = new ScheduleService(deps, new UserTaskStore(rt("tasks_user")), rt("scheduler_state"))
+  const mr = new MrReviewService(deps, o.codehub ?? new ReadOnlyCodeHub())
+  const pipeline = (): PipelineContext => ({
+    botDisplayName: String(live("bot_display_name", "服务经理Bot")),
+    mentionNames: live<string[]>("bot_mention_names", []) ?? [],
+    selfSender: String(live("self_sender", "") || ""),
+    publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,
+    acl: {
+      adminAcct: String(live("admin_acct", "") || ""),
+      dmWhitelist: live("dm_whitelist", []),
+      dmBlacklist: live("dm_blacklist", []),
+      groupWhitelist: live("group_whitelist", []),
+      groupBlacklist: live("group_blacklist", []),
+      groupIdsLegacy: live("group_ids", []),
+      memberWhitelistMap: live("group_member_whitelist", {}),
+      memberBlacklistMap: live("group_member_blacklist", {}),
+    },
+  })
+  const orchestrator = new Orchestrator({
+    core: deps,
+    pipeline,
+    groupCtx,
+    idle: new SessionIdleTracker(),
+    watcher,
+    schedule,
+    logs: new LogAnalysisService(deps),
+    teamwork: new TeamworkService(deps),
+    autofix: new AutofixService(deps, o.spawner),
+    mr,
+    batchDebounceMs: o.batchDebounceMs,
+  })
+  return {
+    deps, orchestrator, messenger, watcher, schedule, mr, mode,
+    makeScheduler: () => new TaskRunner({
+      taskFiles: [rt("tasks_user")],
+      watchFiles: [rt("tasks_user")],
+      statePath: rt("scheduler_state"),
+      actions: { agent: makeAgentAction(deps, Number(live("scheduler_agent_timeout_sec", 1200)) || 1200) },
+      messenger,
+    }),
+    close: () => agentClient.close(),
+  }
+}
