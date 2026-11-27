@@ -56,7 +56,7 @@ describe("router", () => {
   })
 
   it("migration rules and idempotent", () => {
-    const st = { sessions: {
+    const st: { sessions: Record<string, string>; session_meta: Record<string, unknown> } = { sessions: {
       "g:490481024": "uuid-1",
       "g:999": "uuid-2",
       "p:h00914276": "uuid-3",

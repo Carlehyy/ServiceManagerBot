@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { getOncallName } from "../src/features/duty.js"
 import { lookupFaq } from "../src/features/faq.js"
-import { matchCommand } from "../src/features/intent.js"
+import { matchCommand } from "../src/features/intent/index.js"
 import { validAccount } from "../src/validators.js"
 
 describe("duty", () => {
