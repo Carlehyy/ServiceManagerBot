@@ -89,3 +89,6 @@ data/smbot-dev/
 backups/
 eabot_config/smbot_admin_users.json
 eabot_config/smbot_admin_sessions.json
+data/smbot_state.json
+data/smbot_sessions.db
+data/smbot_sessions.db-*

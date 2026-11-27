@@ -2,22 +2,9 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { getOncallName } from "../src/features/duty.js"
 import { lookupFaq } from "../src/features/faq.js"
 import { matchCommand } from "../src/features/intent/index.js"
 import { validAccount } from "../src/validators.js"
-
-describe("duty", () => {
-  it("reads weekday from week table", () => {
-    const base = mkdtempSync(path.join(tmpdir(), "smbot-duty-"))
-    mkdirSync(path.join(base, "data"))
-    writeFileSync(path.join(base, "data", "duty.json"), JSON.stringify({
-      weeks: [{ start: "2026-11-23", duty: ["周一", "周二", "周三", "周四", "周五"] }],
-    }), "utf8")
-    expect(getOncallName(new Date(2026, 10, 27), base)).toBe("周五") // 2026-11-27 Friday
-    expect(getOncallName(new Date(2026, 10, 22), base)).toBe("")
-  })
-})
 
 describe("faq lookup", () => {
   it("returns matching sections", () => {

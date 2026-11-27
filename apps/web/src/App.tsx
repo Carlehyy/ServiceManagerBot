@@ -3,7 +3,6 @@ import { KeyRound, LogOut, UserRound } from 'lucide-react'
 import { api, type AuthUserView } from '@/lib/api'
 import { BotConfigPage } from '@/pages/bot/ConfigPage'
 import { BotFaqPage } from '@/pages/bot/FaqPage'
-import { BotDutyPage } from '@/pages/bot/DutyPage'
 import { BotSchedulePage } from '@/pages/bot/SchedulePage'
 import { BotRuntimePage } from '@/pages/bot/RuntimePage'
 import { Login } from '@/pages/Login'
@@ -15,9 +14,9 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from 'next-themes'
 
-type BotTab = 'config' | 'faq' | 'duty' | 'schedule' | 'runtime'
+type BotTab = 'config' | 'faq' | 'schedule' | 'runtime'
 const BOT_TABS: [BotTab, string][] = [
-  ['config', '配置'], ['faq', 'FAQ'], ['duty', '值班'], ['schedule', '调度'], ['runtime', '运行'],
+  ['config', '配置'], ['faq', 'FAQ'], ['schedule', '调度'], ['runtime', '运行'],
 ]
 
 export function App() {
@@ -59,7 +58,6 @@ export function App() {
       <main className="mx-auto w-full max-w-[1200px] flex-1 px-6 pt-6 pb-10">
         {botTab === 'config' ? <BotConfigPage />
           : botTab === 'faq' ? <BotFaqPage />
-          : botTab === 'duty' ? <BotDutyPage />
           : botTab === 'schedule' ? <BotSchedulePage />
           : <BotRuntimePage />}
       </main>

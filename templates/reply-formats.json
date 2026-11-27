@@ -4,9 +4,9 @@
     "防自激": "所有带前缀的模板以 🤖【开头，防自激检测复用同一前缀",
     "说明": "按 intent 选择模板；help/schedule/watch 无前缀"
   },
-  "qa": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}\n\n{{oncall}}",
+  "qa": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}",
   "chitchat": "🤖【{{bot_display_name}}】{{a}}",
-  "codehub": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}\n\n{{oncall}}",
+  "codehub": "🤖【{{bot_display_name}}】我先来试试回答：\n\n📌 问题：{{q}}\n\n✅ 回答：{{a}}",
   "onebox": "🤖【{{bot_display_name}}】\n{{a}}",
   "wiki": "🤖【{{bot_display_name}}】\n{{a}}",
   "log_analysis": "🤖【{{bot_display_name}}】\n{{a}}",

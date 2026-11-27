@@ -87,7 +87,7 @@ export function assembleBot(o: AssembleOptions): Bot {
   }
   const rt = (k: Parameters<typeof runtimeDataPath>[1]) => runtimeDataPath(o.baseDir, k, mode)
   const recs = recordPaths(recordsDir(o.baseDir, mode, String(live("records_dir", "records") || "records")))
-  const store = new AgentSessionStore(rt("state"), o.now)
+  const store = new AgentSessionStore(rt("state"), o.now, rt("sessions_db"))
   const agentClient = o.agent ?? buildAgent({
     baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort, sdkRuntime: o.sdkRuntime,
   })
@@ -153,7 +153,7 @@ export function assembleBot(o: AssembleOptions): Bot {
     core: deps,
     pipeline,
     groupCtx,
-    idle: new SessionIdleTracker(),
+    idle: new SessionIdleTracker(store),
     watcher,
     schedule,
     logs: new LogAnalysisService(deps),
@@ -180,6 +180,6 @@ export function assembleBot(o: AssembleOptions): Bot {
       },
       messenger,
     }),
-    close: () => { scanner?.stop(); agentClient.close() },
+    close: () => { scanner?.stop(); store.close(); agentClient.close() },
   }
 }

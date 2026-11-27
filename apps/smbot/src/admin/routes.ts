@@ -11,7 +11,6 @@ import { nowText } from "../logger.js"
 import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
 import { tokenOk } from "./token.js"
 import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
-import { getOncallName } from "../features/duty.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -368,18 +367,6 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const body = (req.body ?? {}) as { content?: string }
     if (typeof body.content !== "string") return reply.code(400).send({ ok: false, error: "需要 content" })
     atomicWriteText(dataPath(deps, "faq"), body.content)
-    return { ok: true }
-  })
-
-  app.get("/api/admin/duty", async () => {
-    const p = dataPath(deps, "duty")
-    const duty = loadJson(p, { weeks: [] })
-    return { ok: true, path: p, duty, oncall: getOncallName(new Date(), deps.baseDir, dataRel(deps.loader, "duty")) }
-  })
-  app.put("/api/admin/duty", async (req, reply) => {
-    const body = (req.body ?? {}) as { duty?: unknown }
-    if (!body.duty) return reply.code(400).send({ ok: false, error: "需要 duty" })
-    atomicWriteText(dataPath(deps, "duty"), JSON.stringify(body.duty, null, 2) + "\n")
     return { ok: true }
   })
 

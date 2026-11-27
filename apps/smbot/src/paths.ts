@@ -83,6 +83,7 @@ export const RUNTIME_FILES = {
   tasks_user: "tasks_user.json",
   scheduler_state: "smbot_scheduler_state.json",
   state: "smbot_state.json",
+  sessions_db: "smbot_sessions.db",
   outbox: "smbot-outbox.jsonl",
   group_buffers: "group_buffers.json",
   faq: "FAQ.md",

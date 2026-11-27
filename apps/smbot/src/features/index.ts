@@ -1,5 +1,4 @@
 export * from "./context.js"
-export * from "./duty.js"
 export * from "./faq.js"
 export * from "./schedule.js"
 export * from "./scheduler.js"

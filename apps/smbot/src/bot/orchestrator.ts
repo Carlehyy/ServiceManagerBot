@@ -30,7 +30,6 @@ import type { FaqService } from "../features/faq.js"
 import { parseReviewReply } from "../features/faq.js"
 import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
 import { render } from "../templates/render.js"
-import { getOncallName } from "../features/duty.js"
 
 export interface OrchestratorDeps {
   core: CoreHandlerDeps
@@ -75,6 +74,8 @@ export class Orchestrator {
   private locks = new Map<string, Mutex>()
   readonly runs = new Map<string, RunInfo>()
   readonly inflight = new Set<Promise<void>>()
+  /** 同一会话在生成回复时追加的消息，立刻入列并取消当前回复。 */
+  private followups = new Map<string, { parsed: ParsedInbound; question: string }[]>()
 
   constructor(private readonly o: OrchestratorDeps) {}
 
@@ -159,6 +160,18 @@ export class Orchestrator {
     return m
   }
 
+  private takeFollowups(key: string): Array<{ parsed: ParsedInbound; question: string }> {
+    const a = this.followups.get(key) ?? []
+    this.followups.delete(key)
+    return a
+  }
+
+  private mergeQuestions(base: string, extras: string[]): string {
+    const rest = extras.map((q) => q.trim()).filter(Boolean)
+    if (!rest.length) return base
+    return `${base.trim()}\n\n【用户追加】\n${rest.join("\n")}`
+  }
+
   cancelRun(convKey: string, requester: string, arg = ""): string {
     const admin = normalizeId(requester) === normalizeId(adminAcct(this.d))
     let target = arg.trim() || convKey
@@ -169,7 +182,6 @@ export class Orchestrator {
     if (!info) return "没有正在进行的任务可以取消。"
     if (!admin && normalizeId(info.requester) !== normalizeId(requester)) return "只能取消自己的任务。"
     info.cancelled = true
-    this.runs.delete(target)
     return `已取消任务 ${info.runId || target}。`
   }
 
@@ -187,15 +199,13 @@ export class Orchestrator {
   /** format_group_reply：按 intent 选 reply-formats.json 模板，渲染失败退化纯文本。 */
   formatReply(question: string, answer: string, intent: string): string {
     const bn = botName(this.d)
-    const oncall = getOncallName(new Date(), this.d.baseDir)
-    const oncallLine = oncall ? `💬 若您对回答不满意，请直接联系 oncall 同学【${oncall}】进行调整，感谢~` : "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~"
     let shown = stripBotMention(question, this.o.pipeline().mentionNames)
     const qmax = Number(this.d.live("reply_question_max_chars", 100)) || 0
     if (qmax > 0 && shown.length > qmax) shown = shown.slice(0, qmax) + "…"
     const fmts = this.d.templates.load("reply-formats.json")
     const tpl = typeof fmts[intent] === "string" ? String(fmts[intent]) : "🤖【{{bot_display_name}}】\n{{a}}"
     try {
-      return render(tpl, { q: shown, a: answer, oncall: oncallLine, bot_display_name: bn })
+      return render(tpl, { q: shown, a: answer, bot_display_name: bn })
     } catch {
       return `🤖【${bn}】\n${answer}`
     }
@@ -270,6 +280,15 @@ export class Orchestrator {
     }
     if (r.action !== "handle") return
     if (this.o.records) logMsg(this.o.records, sender, text, msgId, convKey, parsed.quoted_content)
+    if (this.runs.has(convKey)) {
+      const list = this.followups.get(convKey) ?? []
+      list.push({ parsed, question: r.question })
+      this.followups.set(convKey, list)
+      const run = this.runs.get(convKey)
+      if (run) run.cancelled = true
+      await this.d.messenger.emoji(r.receiverId, msgId).catch(() => undefined)
+      return
+    }
     await this.lock(convKey).run(() => this.handleLocked(parsed, r.question, r.receiverId, isPrivate, convKey))
   }
 
@@ -399,6 +418,7 @@ export class Orchestrator {
         if (pendingQ) question = pendingQ
       }
 
+      while (true) {
       const context = groupCtxText()
       let intent = "qa"
       if (this.d.live("enable_intent_router", true)) {
@@ -415,10 +435,22 @@ export class Orchestrator {
         }
       } else if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
       log("意图路由", `${intent} q=${question.slice(0, 40)}`)
+      const arrived = this.takeFollowups(chatKey)
+      if (arrived.length) {
+        question = this.mergeQuestions(question, arrived.map((e) => e.question))
+        run.cancelled = false
+        continue
+      }
 
       if (intent === "log_analysis") await this.reply(isPrivate, receiverId, msgId, this.o.logs.waitMessage(bn, imagePath))
       const h: HandlerInput = { question, context, imagePath, chatKey, sender }
       const result = await this.dispatch(intent, h)
+      const extra = this.takeFollowups(chatKey)
+      if (extra.length) {
+        question = this.mergeQuestions(question, extra.map((e) => e.question))
+        run.cancelled = false
+        continue
+      }
       if (run.cancelled) {
         log("消息", `任务已取消，不再回复: ${runId}`)
         return
@@ -431,6 +463,15 @@ export class Orchestrator {
       if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey)
       await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, result.answer, intent))
       log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
+      const more = this.takeFollowups(chatKey)
+      if (more.length) {
+        question = more.map((e) => e.question).filter((q) => q.trim()).join("\n")
+        run.cancelled = false
+        continue
+      }
+      return
+
+      }
     } finally {
       if (this.runs.get(chatKey)?.runId === runId) this.runs.delete(chatKey)
     }
