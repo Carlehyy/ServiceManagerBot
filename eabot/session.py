@@ -45,9 +45,11 @@ def derive_tier(chat_key: str, internal_group_ids) -> str:
     私聊 / 无人值守 / 非白名单群 → public（最严格）；内部白名单群 → internal。
     与 earobot.info_redline 的分级口径一致（设计 3.6 联动基础）。
     """
-    if (chat_key.startswith("g:")
-            and chat_key[2:] in frozenset(internal_group_ids or ())):
-        return "internal"
+    from eabot.conv_keys import group_id_from_key, is_group_key
+    if is_group_key(chat_key):
+        gid = group_id_from_key(chat_key)
+        if gid and gid in frozenset(str(x).strip().lower() for x in (internal_group_ids or ()) if str(x).strip()):
+            return "internal"
     return "public"
 
 

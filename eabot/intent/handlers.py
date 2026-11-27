@@ -157,7 +157,7 @@ def handle_chitchat(question, context, image_path, chat_key, sender, bot):
         "question": question,
         "context": context[:300],
         "info_redline": _INFO_REDLINE(chat_key),
-        "send_msg_path": str(_BASE_DIR / "send_msg.py"),
+        "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
         "example_account": _ADMIN_ACCT or "l30026134",
     })
     # MR ②：闲聊独立场景（session_chitchat_split 可热关回落 CHAT）
@@ -183,7 +183,7 @@ def handle_skill_intent(intent: str, question: str, context: str, chat_key: str)
         "user_cmd": user_cmd,
         "context": context[:200],
         "info_redline": _INFO_REDLINE(chat_key),
-        "send_msg_path": str(_BASE_DIR / "send_msg.py"),
+        "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
         "example_account": _ADMIN_ACCT or "l30026134",
     })
     answer = _ASK_AGENT(prompt, chat_key, scene=Scene.CHAT,
@@ -259,9 +259,10 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
 
     # 目标会话（群或私聊），进度消息发回这里
     if chat_id_is_group(chat_key):
-        reply_to = chat_key[2:]   # 群聊 g:{groupId} → groupId
+        from eabot.conv_keys import reply_target
+        reply_to = reply_target(chat_key, sender)
     else:
-        reply_to = sender         # 私聊 p:{sender} → 发送者工号
+        reply_to = sender
 
     extra_args, args_note = _parse_autofix_args(question)
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -331,7 +332,8 @@ def handle_autofix(question, context, image_path, chat_key, sender, bot):
 
 
 def chat_id_is_group(chat_key: str) -> bool:
-    return chat_key.startswith("g:")
+    from eabot.conv_keys import is_group_key
+    return is_group_key(chat_key)
 
 
 # ══════════════════════════════════════════════════════════
@@ -706,7 +708,7 @@ def handle_log_analysis(question, context, image_path, chat_key, sender, bot):
             "user_cmd": user_cmd,
             "attachment_hint": attachment_hint,
             "info_redline": _INFO_REDLINE(chat_key),
-            "send_msg_path": str(_BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
         })
 
     # 大日志包（压缩包或解压后 >10MB）给足 30 分钟；小包沿用原超时
@@ -751,7 +753,7 @@ def handle_teamwork(question, context, image_path, chat_key, sender, bot):
             "intro_line": intro_line,
             "context": context[:200],
             "info_redline": _INFO_REDLINE(chat_key),
-            "send_msg_path": str(_BASE_DIR / "send_msg.py"),
+            "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
         })
         # MR ②：teamwork 场景 key 走 router（topic 槽可轮换——协作换任务=换话题）
         tw_key = skey(ck, Scene.TEAMWORK)
@@ -903,7 +905,11 @@ def handle_session(question, context, image_path, chat_key, sender, bot):
             # 发起人判定：会话元数据里没有"发起人"概念（群会话是公共记忆），
             # 保守处理——非管理员一律拒绝（评审定案"管理员或发起人"中
             # 发起人仅适用私聊场景：私聊里 sender 即发起人）
-            if not ck.startswith("p:"):
+            from eabot.conv_keys import is_dm_key, normalize_id, person_id_from_key
+            # 新模型下群会话也是一人一场所，发起人可重置自己的会话；
+            # 旧版整群共用键 g:{群} 仍仅管理员可重置。
+            person = person_id_from_key(ck)
+            if not (is_dm_key(ck) or (person and normalize_id(sender) == person)):
                 return HandlerResult(_session_render("reset_denied"),
                                      from_kb=True, write_kb=False)
         agent = _AGENT_GETTER() if _AGENT_GETTER else None

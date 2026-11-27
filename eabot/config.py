@@ -54,6 +54,17 @@ _L0_SECRETS: list[tuple[str, type]] = [
 _L1_POLICY: list[tuple[str, type]] = [
     ("group_id", str),
     ("group_ids", frozenset),
+    ("sender_whitelist", frozenset),
+    ("sender_blacklist", frozenset),
+    ("dm_whitelist", frozenset),
+    ("dm_blacklist", frozenset),
+    ("group_whitelist", frozenset),
+    ("group_blacklist", frozenset),
+    ("group_member_whitelist", dict),
+    ("group_member_blacklist", dict),
+    ("session_idle_sec", int),
+    ("group_context_max_messages", int),
+    ("group_context_ttl_sec", int),
     ("internal_group_ids", frozenset),
     ("public_sender_max_rounds", int),
     ("agent_global_slots", int),
@@ -296,7 +307,7 @@ def _migrate_legacy_config_dir(base_dir: Path) -> bool:
               f"  拒绝自动迁移。请人工比对恢复 EAbot 配置到 "
               f"{new_main} 后重启。\n"
               f"  （WeLinkBot.exe 请勿放在 EAbot 项目目录内启动——"
-              f"见 docs/configuration.md）")
+              f"见 docs/guides/configuration.md）")
         return False
     # 迁移：旧目录下全部文件搬过去（不删旧目录）
     new_dir.mkdir(exist_ok=True)

@@ -78,3 +78,42 @@ def bot_mention_names() -> list[str]:
     硬编码兼容名单（防热改清空后 @ 失效）。"""
     live = list(_LIVE("bot_mention_names", ()) or ())
     return live or _BOT_MENTION_NAMES
+
+
+def sender_whitelist():
+    """已弃用的全局名单（运行时不再使用）。"""
+    return _LIVE("sender_whitelist", ()) or ()
+
+
+def sender_blacklist():
+    """已弃用的全局名单（运行时不再使用）。"""
+    return _LIVE("sender_blacklist", ()) or ()
+
+
+def dm_whitelist():
+    return _LIVE("dm_whitelist", ()) or ()
+
+
+def dm_blacklist():
+    return _LIVE("dm_blacklist", ()) or ()
+
+
+def group_whitelist():
+    return _LIVE("group_whitelist", ()) or ()
+
+
+def group_blacklist():
+    return _LIVE("group_blacklist", ()) or ()
+
+
+def group_member_whitelist():
+    return dict(_LIVE("group_member_whitelist", {}) or {})
+
+
+def group_member_blacklist():
+    return dict(_LIVE("group_member_blacklist", {}) or {})
+
+
+def session_idle_sec() -> int:
+    return int(_LIVE("session_idle_sec", 1800) or 1800)
+

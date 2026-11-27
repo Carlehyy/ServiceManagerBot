@@ -32,6 +32,14 @@ from eabot.mr_review import resume as _mr_resume
 from eabot.mr_review import service as _mr_service
 from eabot.scheduler_tasks import run_watcher_action
 from eabot.session import Scene
+from eabot.access_control import (
+    ALLOW, DENY_NO_PERM, DENY_NO_PERM_TEXT, DENY_SILENT, evaluate_inbound,
+)
+from eabot.conv_keys import is_private_chat, normalize_id, writable_conv_key
+from eabot.reply_style import REPLY_QUOTE, reply_mode
+from eabot import group_context as _group_context
+from eabot.tool_audit import audit
+from eabot.sender_filter import normalize_sender_id
 
 # ── 注入依赖（earobot 经 init 装配；名字与调用点一致，方法体原位搬迁）──
 _live = None                     # 闭包：调用时读 earobot._live（测试可 patch）
@@ -163,6 +171,53 @@ def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+
+def _acl_decision(sender: str, group_id: str) -> str:
+    """按消息来源判定：私聊名单 / 群名单 / 群内人员名单（L1 热加载）。"""
+    return evaluate_inbound(
+        is_private=is_private_chat(group_id),
+        sender=sender,
+        group_id=group_id,
+        admin_acct=_admin_acct(),
+        dm_whitelist=_live("dm_whitelist", ()),
+        dm_blacklist=_live("dm_blacklist", ()),
+        group_whitelist=_live("group_whitelist", ()),
+        group_blacklist=_live("group_blacklist", ()),
+        group_ids_legacy=_live("group_ids", ()),
+        member_whitelist_map=_live("group_member_whitelist", {}) or {},
+        member_blacklist_map=_live("group_member_blacklist", {}) or {},
+    )
+
+
+def _is_reset_command(question: str) -> bool:
+    q = (question or "").strip()
+    return q in ("新任务", "/新任务") or q.startswith("/新任务") or q.startswith("/会话重置")
+
+
+def _is_cancel_command(question: str) -> bool:
+    q = (question or "").strip()
+    return q in ("取消任务", "/取消", "/cancel") or q.startswith("/取消") or q.startswith("/cancel")
+
+
+
+def _prompt_context(chat_key: str, sender: str, quoted: str = "", *, run_id: str = "") -> str:
+    """个人可写上下文 + 当前群只读近况（仅供参考）。不把群缓冲写入 transcript。"""
+    personal = recent_context(chat_key=chat_key)
+    parts: list[str] = []
+    try:
+        buf = _group_context.get_buffer()
+        ok, group_text = buf.get_for_conv(chat_key, sender, run_id=run_id)
+        if ok and group_text:
+            parts.append(buf.instruction_header(sender))
+            parts.append(group_text)
+    except Exception as e:
+        print(f"[{now()}] [群上下文] 读取失败: {e}")
+    if quoted:
+        parts.append(f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】")
+    if personal:
+        parts.append(personal)
+    return "\n\n".join(p for p in parts if p)
+
 class WSBot:
     def __init__(self):
         self.ws = None
@@ -174,8 +229,10 @@ class WSBot:
         # bot↔bot 防死循环：p_ 开头的公共账号（本 bot 除外）在同一 chat 连续触发回复的轮次计数，
         # 超过 PUBLIC_SENDER_MAX_ROUNDS 拒绝应答；任何真人（非 p_ 账号）发言即清零。
         self._public_rounds: dict[str, int] = {}  # chat_key → 连续公共账号回复轮次
-        # 并发控制已下沉到 agent_client（每 chat_key 串行 + 全局 slot 上限），
-        # 这里不再持有按会话的 asyncio 信号量。
+        # 同一可写会话串行排队；不同会话键（不同人/不同场所）可并行。
+        self._conv_locks: dict[str, asyncio.Lock] = {}
+        self._conv_last_active: dict[str, float] = {}
+        self._runs: dict[str, dict] = {}  # conv_key -> {run_id, requester_id, task}
         # 消息聚合：按 sender 攒 1 秒内的消息，避免文本+图片被拆成两次回答
         self._msg_buffers: dict[str, list[dict]] = {}
         self._msg_timers: dict[str, asyncio.TimerHandle] = {}
@@ -305,6 +362,62 @@ class WSBot:
             "replyContent": text,
         })
 
+    async def send_user_reply(self, is_private: bool, receiver_id: str, msg_id: str,
+                              text: str, at_account: str = "") -> None:
+        """群聊引用原消息（标明在回谁）；私聊直接回复、不引用。"""
+        if reply_mode(is_private) == REPLY_QUOTE:
+            await self.send_reply_with_quote(receiver_id, msg_id, text, at_account)
+        else:
+            await self.send_group_message(text, receiver_id)
+        if (not is_private) and receiver_id:
+            try:
+                _group_context.get_buffer().append(
+                    receiver_id, SELF_SENDER, _bot_display_name(), text)
+            except Exception as e:
+                print(f"[{now()}] [群上下文] 写入机器人回复失败: {e}")
+
+    def _lock_for(self, conv_key: str) -> asyncio.Lock:
+        lock = self._conv_locks.get(conv_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conv_locks[conv_key] = lock
+        return lock
+
+    def _maybe_idle_reset(self, conv_key: str) -> None:
+        idle = int(_live("session_idle_sec", 1800) or 1800)
+        last = self._conv_last_active.get(conv_key, 0)
+        now_ts = time.time()
+        if last and idle > 0 and (now_ts - last) > idle:
+            print(f"[{now()}] 会话空闲超时，重置: {conv_key} idle={int(now_ts-last)}s")
+            agent = _agent_getter() if _agent_getter else None
+            if agent:
+                try:
+                    agent.drop_session(conv_key)
+                except Exception:
+                    pass
+        self._conv_last_active[conv_key] = now_ts
+
+    async def _cancel_run(self, conv_key: str, requester: str, arg: str = "") -> str:
+        admin = normalize_id(requester) == normalize_id(_admin_acct())
+        target_key = (arg or "").strip() or conv_key
+        # 管理员可用 run_id 或 conv_key 取消任意任务
+        info = self._runs.get(target_key)
+        if info is None and admin:
+            for k, v in list(self._runs.items()):
+                if v.get("run_id") == target_key or k == target_key:
+                    info, target_key = v, k
+                    break
+        if not info:
+            return "没有正在进行的任务可以取消。"
+        owner = normalize_id(info.get("requester_id"))
+        if not admin and owner != normalize_id(requester):
+            return "只能取消自己的任务。"
+        task = info.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        self._runs.pop(target_key, None)
+        return f"已取消任务 {info.get('run_id') or target_key}。"
+
     async def send_emoji_reply(self, receiver_id: str, msg_id: str, emoji_id: str = "\u2060[收到]") -> None:
         """给某条消息回复表情（im_add_emoji_reply），表示已收到。失败不阻塞主流程。"""
         if not msg_id:
@@ -317,7 +430,7 @@ class WSBot:
             "emojiId": emoji_id,
         })
 
-    # ── 十六章：MR 检视行为（mr_review 模式；设计 docs/design_behavior-module.md）──
+    # ── 十六章：MR 检视行为（mr_review 模式；设计 docs/architecture/design_behavior-module.md）──
 
     def _mr_state(self) -> dict:
         """MR 任务状态表（STATE["mr_reviews"] 持久化表，启动时按需创建）。
@@ -807,54 +920,73 @@ class WSBot:
         text = parsed["text"]
         msg_id = parsed["msgId"]
 
-        # 会话隔离 key：群聊 g:{groupId}，私聊 p:{sender}
-        chat_key = f"g:{group_id}" if group_id and group_id != "0" else f"p:{sender}"
-
-        # 记录群聊（引用回复时连同引用原文一起落盘）
-        log_msg(sender, text, msg_id, chat_key, parsed.get("quoted_content", ""))
+        is_private = is_private_chat(group_id)
+        display_name = parsed.get("senderName") or sender
+        # 可写会话：一人一场所。群=group_{群}_{人}，私聊=dm_{人}，互不共享。
+        chat_key = writable_conv_key(group_id, sender)
+        mentioned = (not is_private) and is_mentioned(text)
+        decision = _acl_decision(sender, group_id)
 
         # 跳过机器人自己的消息（防自激循环）。WeLink 推送的 sender 大小写不稳定
         # （配置 p_AutoFixBot vs 实际 p_autofixbot），必须忽略大小写比较。
-        if SELF_SENDER and sender.lower() == SELF_SENDER.lower():
+        is_self = bool(SELF_SENDER and sender.lower() == SELF_SENDER.lower())
+        _b = _bot_display_name()
+        is_self_prefix = text.startswith(f"🤖【{_b}") or text.startswith(f"【{_b}】")
+        if (is_self or is_self_prefix) and (not is_private) and decision != DENY_SILENT:
+            # 机器人自己的回复也写入该群只读缓冲；不写入个人可写会话。
+            try:
+                _group_context.get_buffer().append(
+                    group_id, sender, display_name or _b, text)
+            except Exception as e:
+                print(f"[{now()}] [群上下文] 写入自身消息失败: {e}")
+        if is_self:
             print(f"[{now()}] 跳过自身消息: sender={sender} group={group_id or '私聊'}")
             return
-        # （阶段四 4.2：防自激前缀用热加载的显示名，改名即时生效）
-        _b = _bot_display_name()
-        if text.startswith(f"🤖【{_b}") or text.startswith(f"【{_b}】"):
+        if is_self_prefix:
             print(f"[{now()}] 跳过自身前缀消息: sender={sender} group={group_id or '私聊'}")
             return
 
-        # 十六章：mr_review 行为模式——免 @ 识别 MR 链接。
-        # 【必须先于 @检测】否则未 @ 的链接消息在下方直接 return，永远走不到。
-        # 链接消息被本分支消费；其余消息仍走下方 @ 判定与答疑（叠加不排他）。
-        if group_id and group_id != "0" and _group_behavior(group_id) == "mr_review":
-            _live_ids = _group_ids()
-            if not _live_ids or group_id in _live_ids:
-                # 二十章：管理员补检命令（须在链接分支之前——避免"补检 <工号>"
-                # 被无链接重检动线按发送者自己定位）
-                if await self._handle_mr_replay_cmd(
-                        sender, group_id, text, msg_id,
-                        parsed.get("quoted_content", "")):
-                    return
-                # 十八章八点五：传引用消息内容（无链接重检动线的定位依据之一）
-                if await self._handle_mr_link(sender, group_id, text, msg_id,
-                                              parsed.get("quoted_content", ""),
-                                              is_mentioned(text)):
-                    return
+        # 已允许的群：未 @ 的消息只写入只读缓冲、不跑任务（若平台会推未 @ 的群消息）。
+        # 未登记的群保持静默，也不积累缓冲。
+        if (not is_private) and decision != DENY_SILENT:
+            try:
+                _group_context.get_buffer().append(
+                    group_id, sender, display_name, text)
+            except Exception as e:
+                print(f"[{now()}] [群上下文] 写入失败: {e}")
 
-        # 群消息必须 @，私聊（groupId 为空或 "0"）不需要 @
-        is_private = not group_id or group_id == "0"
-        if not is_private and not is_mentioned(text):
-            print(f"[{now()}] 群消息未@机器人，忽略: group={group_id} sender={sender} text={text[:40]}")
+        # 十六章：mr_review 行为模式——免 @ 识别 MR 链接。须先过群+人员 ACL。
+        if (not is_private) and _group_behavior(group_id) == "mr_review":
+            if decision == DENY_SILENT:
+                print(f"[{now()}] 未登记或已拉黑的群，静默: group={group_id} sender={sender}")
+                return
+            if decision == DENY_NO_PERM:
+                print(f"[{now()}] 群内人员无权限: group={group_id} sender={sender}")
+                await self.send_user_reply(is_private, False, group_id, msg_id, DENY_NO_PERM_TEXT)
+                return
+            if await self._handle_mr_replay_cmd(
+                    sender, group_id, text, msg_id,
+                    parsed.get("quoted_content", "")):
+                return
+            if await self._handle_mr_link(sender, group_id, text, msg_id,
+                                          parsed.get("quoted_content", ""),
+                                          mentioned):
+                return
+
+        # 群消息必须 @ 才跑任务；私聊不需要 @。未 @ 的已写入只读缓冲。
+        if not is_private and not mentioned:
+            print(f"[{now()}] 群消息未@机器人，仅记入只读缓冲: group={group_id} sender={sender} text={text[:40]}")
             return
 
-        # 群白名单：配置了 group_ids 时，只响应列表内的群（私聊不受限）
-        # （阶段四 4.2：白名单走热加载快照，改 config 即时生效）
-        if not is_private:
-            live_group_ids = _group_ids()
-            if live_group_ids and group_id not in live_group_ids:
-                print(f"[{now()}] 非白名单群，忽略: group={group_id} sender={sender}")
-                return
+        if decision == DENY_SILENT:
+            print(f"[{now()}] 未登记或已拉黑的群，静默: group={group_id} sender={sender}")
+            return
+        if decision == DENY_NO_PERM:
+            why = "私聊无权限" if is_private else "群内人员无权限"
+            print(f"[{now()}] {why}: sender={sender} group={group_id or '私聊'}")
+            receiver_id = sender if is_private else group_id
+            await self.send_user_reply(is_private, receiver_id, msg_id, DENY_NO_PERM_TEXT)
+            return
 
         # bot↔bot 防死循环：p_ 开头的公共账号连续对话超过上限轮次后不再应答；
         # 真人（非 p_ 账号）发言时计数清零——真人一插话循环自然断开。
@@ -876,400 +1008,431 @@ class WSBot:
             print(f"[{now()}] 重复消息跳过: {sender} → {text[:50]}")
             return
 
-        # 已确认要处理 → 先回一个“收到”表情
-        # receiver：回复目标 id；receiver_dict：结构化目标（调度/监听确认分支用）
-        receiver_id = group_id if group_id and group_id != "0" else sender
+
+        receiver_id = group_id if (not is_private) else sender
         receiver = receiver_id
-        await self.send_emoji_reply(receiver_id, msg_id)
-
-        # 二十九章补充：私聊管理员「补跑/补检/重检/复检/检视 <MR编号>」
-        # 走正式补检/重检流程（state/私信/群回执/表情齐全），不落答疑。
-        if is_private and sender.lower() == _admin_acct().lower():
-            if await self._handle_mr_replay_cmd(
-                    sender, "", text, msg_id,
-                    parsed.get("quoted_content", ""), reply_to=sender):
-                return
-
-        # 十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）
-        if (not is_private and group_id and _group_behavior(group_id) == "mr_review"
-                and await self._handle_mr_progress(sender, group_id, text, msg_id)):
+        q0 = strip_bot_mention(text).strip()
+        if _is_cancel_command(q0):
+            arg = q0.split(None, 1)[1] if q0.split(None, 1)[1:] else ""
+            result = await self._cancel_run(chat_key, sender, arg)
+            await self.send_user_reply(
+                is_private, receiver_id, msg_id,
+                f"🤖【{_bot_display_name()}】{result}")
             return
-        # 三十七章：私聊管理员也支持进度查询（聚合其有权限的 MR 群；
-        # 预筛不命中直接返回 False，不会误吞普通答疑）
-        if (is_private
-                and sender.lower() in self._mr_progress_allowed("")
-                and await self._handle_mr_progress(sender, "", text, msg_id)):
-            return
-
-        # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
-        # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
-        # sender 大小写不稳定（WeLink 推送差异），须忽略大小写比较。
-        if is_private and sender.lower() == _admin_acct().lower() and _load_review_queue():
-            # 先判断这条消息是否真的是批复；不是则继续走正常答疑，不吞消息。
-            if _parse_review_reply(text, _load_review_queue())[0] is not None:
+        if _is_reset_command(q0):
+            agent = _agent_getter() if _agent_getter else None
+            if agent:
                 try:
-                    loop = asyncio.get_running_loop()
-                    result = await loop.run_in_executor(None, apply_review_reply, text)
-                except Exception as e:
-                    print(f"[{now()}] [审核] 处理异常: {type(e).__name__}: {e}")
-                    result = f"审核批复处理失败：{type(e).__name__}: {e}"
-                await self.send_group_message(result, sender)
-                print(f"[{now()}] [审核] 管理员批复已处理: {text[:60]}")
-                return
-            print(f"[{now()}] [审核] 非批复消息，继续正常答疑: {text[:40]}")
-
-        # 提取问题
-        is_image_msg = "/:um_begin" in text and "|Img|" in text
-        is_file_msg = "/:um_begin" in text and "|File|" in text
-        if "/:um_begin" in text:
-            # debounce 合并后，文本可能在 /:um_begin 之前（如 "/日志分析 ... /:um_begin{...}/:um_end"）
-            # 需同时保留命令前缀（/:um_begin 之前）和图片说明（/:um_end 之后）
-            um_idx = text.find("/:um_begin")
-            before_um = strip_bot_mention(text[:um_idx]).strip()
-            after_um = strip_bot_mention(image_text_part(text)).strip()
-            question = (before_um + " " + after_um).strip()
-        else:
-            question = strip_bot_mention(text)
-        if not question:
-            if is_image_msg:
-                question = "请分析这张图片"
-            elif is_file_msg:
-                _, _, fname = parse_image_from_content(text)
-                question = f"请分析这个文件：{fname}" if fname else "请分析这个文件"
-            else:
-                question = ""
-
-        print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
-
-        # 定时任务 / 监听规则确认：只有"是/否/修改"这类明确批复才拦截，
-        # 其他消息照常答疑（否则待确认期间任何提问都会被吞掉）。
-        # 且只有发起这条待确认任务的人能操作。
-        _sch_owner = schedule_user.pending_owner(chat_key)
-        _verdict_kind = _pending_verdict(question)
-        if _sch_owner and _verdict_kind and _sch_owner != sender:
-            await self.send_reply_with_quote(
-                receiver, msg_id,
-                f"🤖【WeITSMbot·定时】这条待确认任务由 {_sch_owner} 发起，"
-                f"只有发起人可以确认/修改/取消。")
-            print(f"[{now()}] [定时] 非发起人（{sender}）尝试批复，已拒绝")
+                    agent.drop_session(chat_key)
+                except Exception:
+                    pass
+            self._conv_last_active.pop(chat_key, None)
+            await self.send_user_reply(
+                is_private, receiver_id, msg_id,
+                f"🤖【{_bot_display_name()}】已开启新任务，本会话上下文已重置。")
             return
-        if _verdict_kind and not _sch_owner and not watcher.pending_owner(chat_key):
-            # 定时、监听都没有待确认项 → 明确告知，别让用户以为没反应
-            await self.send_reply_with_quote(
-                receiver, msg_id,
-                "🤖【WeITSMbot·定时/监听】当前没有待确认的任务或规则"
-                "（待确认有效期 5 分钟）。请重新发送创建命令。")
-            print(f"[{now()}] [定时] 无待确认项，批复已提示")
-            return
-        if _sch_owner and _sch_owner == sender and _verdict_kind:
-            verdict = re.sub(r"^[@\s]+", "", question).strip()
-            low_v = verdict.lower()
-            if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
-                # 用户要改："修改 <新描述>" 重新解析；只说"修改"则提示补充
-                new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
-                                  "", verdict, flags=re.I).strip()
-                orig = schedule_user.pop_pending(chat_key, sender)
-                if not new_body:
-                    if orig:
-                        # 没给新描述，把原任务放回待确认，避免丢失
-                        schedule_user.stash_pending(chat_key, orig["plan"],
-                                                    orig["sender"], orig["receiver"])
-                        reply = ("🤖【WeITSMbot·定时】请把新的时间描述发我，例如：\n"
-                                 "「修改 每天 9 点」「修改 每 2 小时」\n"
-                                 "原预览：\n" + schedule_user.format_preview(
-                                     orig["plan"], orig["receiver"]))
-                    else:
-                        reply = "🤖【WeITSMbot·定时】待确认任务已失效，请重新创建。"
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
+
+        # 通过 ACL 后才写入可写会话；被拒绝的消息不会出现在个人 transcript。
+        log_msg(sender, text, msg_id, chat_key, parsed.get("quoted_content", ""))
+
+        lock = self._lock_for(chat_key)
+        await lock.acquire()
+        run_id = uuid.uuid4().hex[:12]
+        self._runs[chat_key] = {
+            "run_id": run_id, "requester_id": sender,
+            "task": asyncio.current_task(),
+        }
+        try:
+            self._maybe_idle_reset(chat_key)
+            audit(requester_id=sender, conv_key=chat_key, tool="session_start",
+                  data="", allowed=True, run_id=run_id)
+
+            # 已确认要处理 → 先回一个“收到”表情
+            # receiver：回复目标 id；receiver_dict：结构化目标（调度/监听确认分支用）
+            await self.send_emoji_reply(receiver_id, msg_id)
+
+            # 二十九章补充：私聊管理员「补跑/补检/重检/复检/检视 <MR编号>」
+            # 走正式补检/重检流程（state/私信/群回执/表情齐全），不落答疑。
+            if is_private and sender.lower() == _admin_acct().lower():
+                if await self._handle_mr_replay_cmd(
+                        sender, "", text, msg_id,
+                        parsed.get("quoted_content", ""), reply_to=sender):
                     return
-                plan = schedule_user.parse_schedule(
-                    new_body, base=orig["plan"] if orig else None)
-                if not plan.get("ok"):
-                    if orig:
-                        schedule_user.stash_pending(chat_key, orig["plan"],
-                                                    orig["sender"], orig["receiver"])
-                    reply = (f"🤖【WeITSMbot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
-                             "可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），"
-                             "未提到的部分会沿用原配置。原任务还在待确认。")
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
-                    return
-                receiver_c = orig["receiver"] if orig else _schedule_receiver(chat_key, sender)
-                schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
-                reply = ("🤖【WeITSMbot·定时】已按新描述更新，请再次确认：\n"
-                         + schedule_user.format_preview(plan, receiver_c))
-                await self.send_reply_with_quote(receiver, msg_id, reply)
-                print(f"[{now()}] [定时] 用户修改待确认任务")
+
+            # 十九章：MR 检视进度汇总查询（仅 MR 专用群 + 白名单用户）
+            if (not is_private and group_id and _group_behavior(group_id) == "mr_review"
+                    and await self._handle_mr_progress(sender, group_id, text, msg_id)):
                 return
-            if _verdict_kind == "yes":
-                item = schedule_user.pop_pending(chat_key, sender)
-                if item:
-                    task = schedule_user.build_task(
-                        item["plan"], item["sender"], item["receiver"])
-                    schedule_user.add_task(task)
-                    reply = (f"🤖【WeITSMbot·定时】✅ 已创建\n"
-                             f"📌 {task['label']}\n"
-                             f"⏰ {schedule_user.next_run_of(task['cron'])} 起\n"
-                             f"ID：{task['id']}\n"
-                             f"用 /定时详情 {task['id']} 查看，/定时删除 {task['id']} 删除")
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
-                    print(f"[{now()}] [定时] 已创建 {task['id']}")
-                    return
-            elif _verdict_kind == "no":
-                schedule_user.pop_pending(chat_key, sender)
-                reply = "🤖【WeITSMbot·定时】已取消，未创建任务。"
-                await self.send_reply_with_quote(receiver, msg_id, reply)
-                print(f"[{now()}] [定时] 用户取消创建")
-                return
-            else:
-                reply = ("🤖【WeITSMbot·定时】未识别这个批复，任务仍在待确认。\n"
-                         "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
-                         "（有效期 5 分钟）")
-                await self.send_reply_with_quote(receiver, msg_id, reply)
+            # 三十七章：私聊管理员也支持进度查询（聚合其有权限的 MR 群；
+            # 预筛不命中直接返回 False，不会误吞普通答疑）
+            if (is_private
+                    and sender.lower() in self._mr_progress_allowed("")
+                    and await self._handle_mr_progress(sender, "", text, msg_id)):
                 return
 
-        # 监听规则确认同样只认发起人
-        _watch_owner = watcher.pending_owner(chat_key)
-        if _watch_owner and _verdict_kind and _watch_owner != sender:
-            await self.send_reply_with_quote(
-                receiver, msg_id,
-                f"🤖【WeITSMbot·监听】这条待确认规则由 {_watch_owner} 发起，"
-                f"只有发起人可以确认/修改/取消。")
-            print(f"[{now()}] [监听] 非发起人（{sender}）尝试批复，已拒绝")
-            return
-        if _watch_owner and _watch_owner == sender and _verdict_kind:
-            verdict = re.sub(r"^[@\s]+", "", question).strip()
-            low_v = verdict.lower()
-            if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
-                new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
-                                  "", verdict, flags=re.I).strip()
-                orig = watcher.pop_pending(chat_key, sender)
-                if not new_body:
-                    if orig:
-                        watcher.stash_pending(chat_key, orig["plan"],
-                                              orig["sender"], orig["group_id"],
-                                              orig["notify"])
-                        reply = ("🤖【WeITSMbot·监听】请把新的监听描述发我，例如：\n"
-                                 "「修改 有人说到 MR 检视时提醒我」\n"
-                                 "原预览：\n" + watcher.format_preview(
-                                     orig["plan"], orig["group_id"]))
-                    else:
-                        reply = "🤖【WeITSMbot·监听】待确认规则已失效，请重新创建。"
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
+            # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
+            # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
+            # sender 大小写不稳定（WeLink 推送差异），须忽略大小写比较。
+            if is_private and sender.lower() == _admin_acct().lower() and _load_review_queue():
+                # 先判断这条消息是否真的是批复；不是则继续走正常答疑，不吞消息。
+                if _parse_review_reply(text, _load_review_queue())[0] is not None:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        result = await loop.run_in_executor(None, apply_review_reply, text)
+                    except Exception as e:
+                        print(f"[{now()}] [审核] 处理异常: {type(e).__name__}: {e}")
+                        result = f"审核批复处理失败：{type(e).__name__}: {e}"
+                    await self.send_group_message(result, sender)
+                    print(f"[{now()}] [审核] 管理员批复已处理: {text[:60]}")
                     return
-                gid = orig["group_id"] if orig else ""
-                plan = watcher.parse_watcher(
-                    new_body, gid, base=orig["plan"] if orig else None)
-                if not plan.get("ok"):
-                    if orig:
-                        watcher.stash_pending(chat_key, orig["plan"],
-                                              orig["sender"], orig["group_id"],
-                                              orig["notify"])
-                    reply = (f"🤖【WeITSMbot·监听】没理解这次修改："
-                             f"{plan.get('ambiguity') or plan.get('error') or '描述不明确'}\n"
-                             "可只改触发条件或只改动作，未提到的部分会沿用原规则。"
-                             "原规则还在待确认。")
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
-                    return
-                notify_c = orig["notify"] if orig else (
-                    {"type": "group", "id": chat_key[2:]} if chat_id_is_group(chat_key)
-                    else {"type": "private", "id": sender})
-                sender_c = orig["sender"] if orig else sender
-                watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
-                reply = ("🤖【WeITSMbot·监听】已按新描述更新，请再次确认：\n"
-                         + watcher.format_preview(plan, gid))
-                await self.send_reply_with_quote(receiver, msg_id, reply)
-                print(f"[{now()}] [监听] 用户修改待确认规则")
-                return
-            if _verdict_kind == "yes":
-                item = watcher.pop_pending(chat_key, sender)
-                if item:
-                    w = watcher.build_watcher(
-                        item["plan"], item["group_id"],
-                        item["sender"], item["notify"])
-                    watcher.add_watcher(w)
-                    reply = (f"🤖【WeITSMbot·监听】✅ 已创建\n"
-                             f"📌 {w['label']}\n"
-                             f"🔍 条件：{w.get('keywords') or w.get('keywords_any') or w.get('regex')}\n"
-                             f"ID：{w['id']}\n"
-                             f"用 /监听详情 {w['id']} 查看，/监听删除 {w['id']} 删除")
-                    await self.send_reply_with_quote(receiver, msg_id, reply)
-                    print(f"[{now()}] [监听] 已创建 {w['id']}")
-                    return
-            elif _verdict_kind == "no":
-                watcher.pop_pending(chat_key, sender)
-                reply = "🤖【WeITSMbot·监听】已取消，未创建规则。"
-                await self.send_reply_with_quote(receiver, msg_id, reply)
-                print(f"[{now()}] [监听] 用户取消创建")
-                return
-            else:
-                reply = ("🤖【WeITSMbot·监听】未识别这个批复，规则仍在待确认。\n"
-                         "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
-                         "（有效期 5 分钟）")
-                await self.send_reply_with_quote(receiver, msg_id, reply)
-                return
+                print(f"[{now()}] [审核] 非批复消息，继续正常答疑: {text[:40]}")
 
-        # 图片/文件消息处理：都下载到本地，传路径给 LLM
-        image_path = ""
-        if "/:um_begin" in text:
-            um_url, access_code, filename = parse_image_from_content(text)
-            if um_url:
-                image_path = await self.download_file(um_url, access_code, filename)
-                if not image_path:
-                    print(f"[{now()}] 图片下载失败，跳过")
-                    return
-                if not question or all(n in question for n in BOT_MENTION_NAMES):
+            # 提取问题
+            is_image_msg = "/:um_begin" in text and "|Img|" in text
+            is_file_msg = "/:um_begin" in text and "|File|" in text
+            if "/:um_begin" in text:
+                # debounce 合并后，文本可能在 /:um_begin 之前（如 "/日志分析 ... /:um_begin{...}/:um_end"）
+                # 需同时保留命令前缀（/:um_begin 之前）和图片说明（/:um_end 之后）
+                um_idx = text.find("/:um_begin")
+                before_um = strip_bot_mention(text[:um_idx]).strip()
+                after_um = strip_bot_mention(image_text_part(text)).strip()
+                question = (before_um + " " + after_um).strip()
+            else:
+                question = strip_bot_mention(text)
+            if not question:
+                if is_image_msg:
                     question = "请分析这张图片"
-
-        # /teamwork 切换：第一次进入 → 开新 session；第二次 → 退出
-        cmd = match_command(question)
-        if cmd == "teamwork":
-            ck = chat_key
-            is_bare = not re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
-            if is_bare and ck in self._teamwork_sessions and self._teamwork_sessions[ck].get("session_id"):
-                # 第二次 /teamwork → 退出
-                self._teamwork_sessions.pop(ck, None)
-                if _agent_getter():
-                    _agent_getter().drop_session(skey(ck, Scene.TEAMWORK))   # 退出即释放会话
-                self._save_teamwork_state()
-                reply = "🤖【WeITSMbot·协作】已退出协作模式，后续消息恢复正常路由。"
-                await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
-                return
-            # 第一次 /teamwork（或带任务描述）→ 进入
-            user_task = re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
-            # 每次进入协作模式都开新会话：先丢弃上次残留的（含内存缓存）
-            if _agent_getter():
-                _agent_getter().drop_session(skey(ck, Scene.TEAMWORK))
-            self._teamwork_sessions[ck] = {"session_id": "", "ts": time.time(), "task": user_task}
-            self._save_teamwork_state()
-            # 上下文（用于 handle_teamwork 首次 prompt）
-            context = recent_context(chat_key=chat_key)
-            quoted = parsed.get("quoted_content", "")
-            if quoted:
-                context = f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】\n\n{context}"
-            if user_task:
-                wait_msg = "🤖【WeITSMbot·协作】已进入协作模式。"
-                await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
-                # 立刻把任务发给 codeagent（开新 session）
-                # R-01（2026-11-23 codecheck 复检）：本分支位于下方意图路由段
-                # `loop = asyncio.get_event_loop()` 之前——原实现引用未赋值的
-                # 局部变量 loop（UnboundLocalError 被 _safe_handle 兜底成错误
-                # 回执，带任务描述的 /teamwork 首条消息必失败）。基线存量
-                # 缺陷（earobot.py 原 L6394 引用 / L6434 赋值），随迁移原样
-                # 带入；改读当前运行循环，行为与设计意图一致（DD-002）。
-                result = await asyncio.get_running_loop().run_in_executor(
-                    None, handle_teamwork, user_task, context, image_path, chat_key, sender, self
-                )
-                answer, from_kb, write_kb_flag = _unpack_result(result)
-                reply = format_group_reply(question, answer, "teamwork")
-                await self.send_group_message(reply, group_id if group_id and group_id != "0" else sender)
-            else:
-                wait_msg = "🤖【WeITSMbot·协作】已进入协作模式，请描述你要做的任务。"
-                await self.send_group_message(wait_msg, group_id if group_id and group_id != "0" else sender)
-            return
-
-        # 日志分析两步处理：文本先到没文件 → 存住等文件；文件后到没命令 → 查是否有待处理
-        if cmd == "log_analysis" and not image_path:
-            # /日志分析 来了但没文件 → 存住，提示用户发文件
-            self._pending_log_analysis[sender] = {"question": question, "ts": time.time()}
-            print(f"[{now()}] 日志分析等待文件: sender={sender}")
-            wait_msg = "🤖【WeITSMbot】请发送日志压缩包（zip）或截图，我将为您分析。"
-            if group_id and group_id != "0":
-                await self.send_group_message(wait_msg, group_id)
-            else:
-                await self.send_group_message(wait_msg, sender)
-            return
-        if not cmd and image_path and sender in self._pending_log_analysis:
-            # 文件来了，且该用户有待处理的 /日志分析 → 合并
-            pending = self._pending_log_analysis.pop(sender)
-            if time.time() - pending["ts"] < 300:  # 5 分钟内有效
-                question = pending["question"]
-                print(f"[{now()}] 文件与待处理日志分析合并: sender={sender} q={question[:60]}")
-            else:
-                del self._pending_log_analysis[sender]
-
-        # 上下文（按 chat_key 隔离：群聊/私聊互不干扰）
-        context = recent_context(chat_key=chat_key)
-
-        # 引用回复：把被引用的消息作为额外上下文注入（分隔开）
-        quoted = parsed.get("quoted_content", "")
-        if quoted:
-            context = f"【用户引用的消息】\n{quoted}\n【用户引用的消息结束】\n\n{context}"
-
-        # 意图路由
-        loop = asyncio.get_event_loop()
-        if self._loop is None:
-            self._loop = loop   # 供 autofix 等后台线程 run_coroutine_threadsafe 回群消息
-        intent = "qa"
-        if ENABLE_ROUTER:
-            intent = match_command(question) or "qa"
-            # 规则优先：明显问候/闲聊短句直接走 chitchat，省一次 LLM 分类调用
-            if intent == "qa" and match_chitchat(question):
-                intent = "chitchat"
-                print(f"[{now()}] 规则命中闲聊: {question[:30]}")
-            if intent == "qa":
-                # ① 协作模式 → 直接走协作 handler（跳过 LLM 分类）
-                if self.is_teamwork_active(chat_key):
-                    intent = "teamwork"
-                    print(f"[{now()}] 协作模式直连: {chat_key}")
-                # ② 日志分析追问 → 延续日志分析会话
-                elif _agent_getter() and _agent_getter().has_session(f"log:{chat_key}") and \
-                     _agent_getter().session_age(f"log:{chat_key}") < LOG_SESSION_TTL:
-                    intent = "log_analysis"
-                    print(f"[{now()}] 延续日志分析会话: {chat_key}")
-                # ③ 正常 LLM 分类
+                elif is_file_msg:
+                    _, _, fname = parse_image_from_content(text)
+                    question = f"请分析这个文件：{fname}" if fname else "请分析这个文件"
                 else:
-                    if _agent_getter() and _agent_getter().has_session(f"log:{chat_key}"):
-                        _agent_getter().drop_session(f"log:{chat_key}")   # 过期清理
-                    intent = await loop.run_in_executor(None, classify_intent, question, context)
-            handler_name = INTENT_HANDLERS.get(intent, "answer_question")
-            handler = _intent_handlers.resolve_handler(handler_name)
-            print(f"[{now()}] 意图路由: {intent} → {handler_name}")
-        else:
-            # 路由器关闭时，teamwork 仍生效
-            if self.is_teamwork_active(chat_key):
-                handler = handle_teamwork
-            else:
-                handler = answer_question
+                    question = ""
 
-        # 日志分析：先发一条"请稍候"提示，因为分析耗时较长
-        if intent == "log_analysis":
-            if _is_large_log_zip(image_path):
-                wait_msg = "🤖【WeITSMbot】识别到压缩包较大，分析需要更多时间，请耐心等待…"
+            print(f"[{now()}] 被@，开始答疑: sender={sender} q={question[:60]}")
+
+            # 定时任务 / 监听规则确认：只有"是/否/修改"这类明确批复才拦截，
+            # 其他消息照常答疑（否则待确认期间任何提问都会被吞掉）。
+            # 且只有发起这条待确认任务的人能操作。
+            _sch_owner = schedule_user.pending_owner(chat_key)
+            _verdict_kind = _pending_verdict(question)
+            if _sch_owner and _verdict_kind and _sch_owner != sender:
+                await self.send_user_reply(
+                    is_private, receiver, msg_id,
+                    f"🤖【WeITSMbot·定时】这条待确认任务由 {_sch_owner} 发起，"
+                    f"只有发起人可以确认/修改/取消。")
+                print(f"[{now()}] [定时] 非发起人（{sender}）尝试批复，已拒绝")
+                return
+            if _verdict_kind and not _sch_owner and not watcher.pending_owner(chat_key):
+                # 定时、监听都没有待确认项 → 明确告知，别让用户以为没反应
+                await self.send_user_reply(
+                    is_private, receiver, msg_id,
+                    "🤖【WeITSMbot·定时/监听】当前没有待确认的任务或规则"
+                    "（待确认有效期 5 分钟）。请重新发送创建命令。")
+                print(f"[{now()}] [定时] 无待确认项，批复已提示")
+                return
+            if _sch_owner and _sch_owner == sender and _verdict_kind:
+                verdict = re.sub(r"^[@\s]+", "", question).strip()
+                low_v = verdict.lower()
+                if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
+                    # 用户要改："修改 <新描述>" 重新解析；只说"修改"则提示补充
+                    new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
+                                      "", verdict, flags=re.I).strip()
+                    orig = schedule_user.pop_pending(chat_key, sender)
+                    if not new_body:
+                        if orig:
+                            # 没给新描述，把原任务放回待确认，避免丢失
+                            schedule_user.stash_pending(chat_key, orig["plan"],
+                                                        orig["sender"], orig["receiver"])
+                            reply = ("🤖【WeITSMbot·定时】请把新的时间描述发我，例如：\n"
+                                     "「修改 每天 9 点」「修改 每 2 小时」\n"
+                                     "原预览：\n" + schedule_user.format_preview(
+                                         orig["plan"], orig["receiver"]))
+                        else:
+                            reply = "🤖【WeITSMbot·定时】待确认任务已失效，请重新创建。"
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        return
+                    plan = schedule_user.parse_schedule(
+                        new_body, base=orig["plan"] if orig else None)
+                    if not plan.get("ok"):
+                        if orig:
+                            schedule_user.stash_pending(chat_key, orig["plan"],
+                                                        orig["sender"], orig["receiver"])
+                        reply = (f"🤖【WeITSMbot·定时】没理解这次修改：{plan.get('ambiguity')}\n"
+                                 "可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），"
+                                 "未提到的部分会沿用原配置。原任务还在待确认。")
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        return
+                    receiver_c = orig["receiver"] if orig else _schedule_receiver(chat_key, sender)
+                    schedule_user.stash_pending(chat_key, plan, sender, receiver_c)
+                    reply = ("🤖【WeITSMbot·定时】已按新描述更新，请再次确认：\n"
+                             + schedule_user.format_preview(plan, receiver_c))
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    print(f"[{now()}] [定时] 用户修改待确认任务")
+                    return
+                if _verdict_kind == "yes":
+                    item = schedule_user.pop_pending(chat_key, sender)
+                    if item:
+                        task = schedule_user.build_task(
+                            item["plan"], item["sender"], item["receiver"])
+                        schedule_user.add_task(task)
+                        reply = (f"🤖【WeITSMbot·定时】✅ 已创建\n"
+                                 f"📌 {task['label']}\n"
+                                 f"⏰ {schedule_user.next_run_of(task['cron'])} 起\n"
+                                 f"ID：{task['id']}\n"
+                                 f"用 /定时详情 {task['id']} 查看，/定时删除 {task['id']} 删除")
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        print(f"[{now()}] [定时] 已创建 {task['id']}")
+                        return
+                elif _verdict_kind == "no":
+                    schedule_user.pop_pending(chat_key, sender)
+                    reply = "🤖【WeITSMbot·定时】已取消，未创建任务。"
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    print(f"[{now()}] [定时] 用户取消创建")
+                    return
+                else:
+                    reply = ("🤖【WeITSMbot·定时】未识别这个批复，任务仍在待确认。\n"
+                             "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
+                             "（有效期 5 分钟）")
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    return
+
+            # 监听规则确认同样只认发起人
+            _watch_owner = watcher.pending_owner(chat_key)
+            if _watch_owner and _verdict_kind and _watch_owner != sender:
+                await self.send_user_reply(
+                    is_private, receiver, msg_id,
+                    f"🤖【WeITSMbot·监听】这条待确认规则由 {_watch_owner} 发起，"
+                    f"只有发起人可以确认/修改/取消。")
+                print(f"[{now()}] [监听] 非发起人（{sender}）尝试批复，已拒绝")
+                return
+            if _watch_owner and _watch_owner == sender and _verdict_kind:
+                verdict = re.sub(r"^[@\s]+", "", question).strip()
+                low_v = verdict.lower()
+                if re.match(r"^(修改|改一下|调整|revise|edit|modify)\b", low_v):
+                    new_body = re.sub(r"^(修改|改一下|调整|revise|edit|modify)[\s:：]*",
+                                      "", verdict, flags=re.I).strip()
+                    orig = watcher.pop_pending(chat_key, sender)
+                    if not new_body:
+                        if orig:
+                            watcher.stash_pending(chat_key, orig["plan"],
+                                                  orig["sender"], orig["group_id"],
+                                                  orig["notify"])
+                            reply = ("🤖【WeITSMbot·监听】请把新的监听描述发我，例如：\n"
+                                     "「修改 有人说到 MR 检视时提醒我」\n"
+                                     "原预览：\n" + watcher.format_preview(
+                                         orig["plan"], orig["group_id"]))
+                        else:
+                            reply = "🤖【WeITSMbot·监听】待确认规则已失效，请重新创建。"
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        return
+                    gid = orig["group_id"] if orig else ""
+                    plan = watcher.parse_watcher(
+                        new_body, gid, base=orig["plan"] if orig else None)
+                    if not plan.get("ok"):
+                        if orig:
+                            watcher.stash_pending(chat_key, orig["plan"],
+                                                  orig["sender"], orig["group_id"],
+                                                  orig["notify"])
+                        reply = (f"🤖【WeITSMbot·监听】没理解这次修改："
+                                 f"{plan.get('ambiguity') or plan.get('error') or '描述不明确'}\n"
+                                 "可只改触发条件或只改动作，未提到的部分会沿用原规则。"
+                                 "原规则还在待确认。")
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        return
+                    notify_c = orig["notify"] if orig else (
+                        {"type": "group", "id": chat_key[2:]} if chat_id_is_group(chat_key)
+                        else {"type": "private", "id": sender})
+                    sender_c = orig["sender"] if orig else sender
+                    watcher.stash_pending(chat_key, plan, sender_c, gid, notify_c)
+                    reply = ("🤖【WeITSMbot·监听】已按新描述更新，请再次确认：\n"
+                             + watcher.format_preview(plan, gid))
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    print(f"[{now()}] [监听] 用户修改待确认规则")
+                    return
+                if _verdict_kind == "yes":
+                    item = watcher.pop_pending(chat_key, sender)
+                    if item:
+                        w = watcher.build_watcher(
+                            item["plan"], item["group_id"],
+                            item["sender"], item["notify"])
+                        watcher.add_watcher(w)
+                        reply = (f"🤖【WeITSMbot·监听】✅ 已创建\n"
+                                 f"📌 {w['label']}\n"
+                                 f"🔍 条件：{w.get('keywords') or w.get('keywords_any') or w.get('regex')}\n"
+                                 f"ID：{w['id']}\n"
+                                 f"用 /监听详情 {w['id']} 查看，/监听删除 {w['id']} 删除")
+                        await self.send_user_reply(is_private, receiver, msg_id, reply)
+                        print(f"[{now()}] [监听] 已创建 {w['id']}")
+                        return
+                elif _verdict_kind == "no":
+                    watcher.pop_pending(chat_key, sender)
+                    reply = "🤖【WeITSMbot·监听】已取消，未创建规则。"
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    print(f"[{now()}] [监听] 用户取消创建")
+                    return
+                else:
+                    reply = ("🤖【WeITSMbot·监听】未识别这个批复，规则仍在待确认。\n"
+                             "可用：「是」创建　「否」取消　「修改 <新描述>」调整"
+                             "（有效期 5 分钟）")
+                    await self.send_user_reply(is_private, receiver, msg_id, reply)
+                    return
+
+            # 图片/文件消息处理：都下载到本地，传路径给 LLM
+            image_path = ""
+            if "/:um_begin" in text:
+                um_url, access_code, filename = parse_image_from_content(text)
+                if um_url:
+                    image_path = await self.download_file(um_url, access_code, filename)
+                    if not image_path:
+                        print(f"[{now()}] 图片下载失败，跳过")
+                        return
+                    if not question or all(n in question for n in BOT_MENTION_NAMES):
+                        question = "请分析这张图片"
+
+            # /teamwork 切换：第一次进入 → 开新 session；第二次 → 退出
+            cmd = match_command(question)
+            if cmd == "teamwork":
+                ck = chat_key
+                is_bare = not re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
+                if is_bare and ck in self._teamwork_sessions and self._teamwork_sessions[ck].get("session_id"):
+                    # 第二次 /teamwork → 退出
+                    self._teamwork_sessions.pop(ck, None)
+                    if _agent_getter():
+                        _agent_getter().drop_session(skey(ck, Scene.TEAMWORK))   # 退出即释放会话
+                    self._save_teamwork_state()
+                    reply = "🤖【WeITSMbot·协作】已退出协作模式，后续消息恢复正常路由。"
+                    await self.send_user_reply(is_private, receiver_id, msg_id, reply)
+                    return
+                # 第一次 /teamwork（或带任务描述）→ 进入
+                user_task = re.sub(r"^/(teamwork|协作)\s*", "", question.strip(), flags=re.IGNORECASE).strip()
+                # 每次进入协作模式都开新会话：先丢弃上次残留的（含内存缓存）
+                if _agent_getter():
+                    _agent_getter().drop_session(skey(ck, Scene.TEAMWORK))
+                self._teamwork_sessions[ck] = {"session_id": "", "ts": time.time(), "task": user_task}
+                self._save_teamwork_state()
+                # 上下文（用于 handle_teamwork 首次 prompt）
+                quoted = parsed.get("quoted_content", "")
+                context = _prompt_context(chat_key, sender, quoted, run_id=run_id)
+                if user_task:
+                    wait_msg = "🤖【WeITSMbot·协作】已进入协作模式。"
+                    await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
+                    # 立刻把任务发给 codeagent（开新 session）
+                    # R-01（2026-11-23 codecheck 复检）：本分支位于下方意图路由段
+                    # `loop = asyncio.get_event_loop()` 之前——原实现引用未赋值的
+                    # 局部变量 loop（UnboundLocalError 被 _safe_handle 兜底成错误
+                    # 回执，带任务描述的 /teamwork 首条消息必失败）。基线存量
+                    # 缺陷（earobot.py 原 L6394 引用 / L6434 赋值），随迁移原样
+                    # 带入；改读当前运行循环，行为与设计意图一致（DD-002）。
+                    result = await asyncio.get_running_loop().run_in_executor(
+                        None, handle_teamwork, user_task, context, image_path, chat_key, sender, self
+                    )
+                    answer, from_kb, write_kb_flag = _unpack_result(result)
+                    reply = format_group_reply(question, answer, "teamwork")
+                    await self.send_user_reply(is_private, receiver_id, msg_id, reply)
+                else:
+                    wait_msg = "🤖【WeITSMbot·协作】已进入协作模式，请描述你要做的任务。"
+                    await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
+                return
+
+            # 日志分析两步处理：文本先到没文件 → 存住等文件；文件后到没命令 → 查是否有待处理
+            if cmd == "log_analysis" and not image_path:
+                # /日志分析 来了但没文件 → 存住，提示用户发文件
+                self._pending_log_analysis[chat_key] = {"question": question, "ts": time.time()}
+                print(f"[{now()}] 日志分析等待文件: sender={sender}")
+                wait_msg = "🤖【WeITSMbot】请发送日志压缩包（zip）或截图，我将为您分析。"
+                await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
+                return
+            if not cmd and image_path and chat_key in self._pending_log_analysis:
+                # 文件来了，且该用户有待处理的 /日志分析 → 合并
+                pending = self._pending_log_analysis.pop(chat_key)
+                if time.time() - pending["ts"] < 300:  # 5 分钟内有效
+                    question = pending["question"]
+                    print(f"[{now()}] 文件与待处理日志分析合并: sender={sender} q={question[:60]}")
+                else:
+                    del self._pending_log_analysis[chat_key]
+
+            # 个人可写上下文 + 当前群只读近况（仅供参考，不写入 transcript）
+            quoted = parsed.get("quoted_content", "")
+            context = _prompt_context(chat_key, sender, quoted, run_id=run_id)
+
+            # 意图路由
+            loop = asyncio.get_event_loop()
+            if self._loop is None:
+                self._loop = loop   # 供 autofix 等后台线程 run_coroutine_threadsafe 回群消息
+            intent = "qa"
+            if ENABLE_ROUTER:
+                intent = match_command(question) or "qa"
+                # 规则优先：明显问候/闲聊短句直接走 chitchat，省一次 LLM 分类调用
+                if intent == "qa" and match_chitchat(question):
+                    intent = "chitchat"
+                    print(f"[{now()}] 规则命中闲聊: {question[:30]}")
+                if intent == "qa":
+                    # ① 协作模式 → 直接走协作 handler（跳过 LLM 分类）
+                    if self.is_teamwork_active(chat_key):
+                        intent = "teamwork"
+                        print(f"[{now()}] 协作模式直连: {chat_key}")
+                    # ② 日志分析追问 → 延续日志分析会话
+                    elif _agent_getter() and _agent_getter().has_session(f"log:{chat_key}") and \
+                         _agent_getter().session_age(f"log:{chat_key}") < LOG_SESSION_TTL:
+                        intent = "log_analysis"
+                        print(f"[{now()}] 延续日志分析会话: {chat_key}")
+                    # ③ 正常 LLM 分类
+                    else:
+                        if _agent_getter() and _agent_getter().has_session(f"log:{chat_key}"):
+                            _agent_getter().drop_session(f"log:{chat_key}")   # 过期清理
+                        intent = await loop.run_in_executor(None, classify_intent, question, context)
+                handler_name = INTENT_HANDLERS.get(intent, "answer_question")
+                handler = _intent_handlers.resolve_handler(handler_name)
+                print(f"[{now()}] 意图路由: {intent} → {handler_name}")
             else:
-                wait_msg = "🤖【WeITSMbot】日志分析需要一些时间，敬请耐心等待…"
+                # 路由器关闭时，teamwork 仍生效
+                if self.is_teamwork_active(chat_key):
+                    handler = handle_teamwork
+                else:
+                    handler = answer_question
+
+            # 日志分析：先发一条"请稍候"提示，因为分析耗时较长
+            if intent == "log_analysis":
+                if _is_large_log_zip(image_path):
+                    wait_msg = "🤖【WeITSMbot】识别到压缩包较大，分析需要更多时间，请耐心等待…"
+                else:
+                    wait_msg = "🤖【WeITSMbot】日志分析需要一些时间，敬请耐心等待…"
+                await self.send_user_reply(is_private, receiver_id, msg_id, wait_msg)
+
+            # 执行 handler（在线程池里跑；并发由 agent_client 内部控制）
+            result = await loop.run_in_executor(
+                None, handler, question, context, image_path, chat_key, sender, self
+            )
+
+            # 统一后处理
+            # handler 里可能调过 codeagent（有文件权限），先核对业务文件是否被动过；
+            # 若被外部改动只告警不阻断，然后刷新基线避免重复报警。
+            biz_check_integrity()
+            answer, from_kb, write_kb_flag = _unpack_result(result)
+            if write_kb_flag and not from_kb and "抱歉" not in answer:
+                write_kb(question, answer, sender)
+            biz_refresh_baseline()
+
+            # 记录问答
+            log_qa(sender, question, answer, from_kb, chat_key)
+
+            # 发回复：群消息回群，私聊回私聊（用 sender 工号），带引用
+            reply = format_group_reply(question, answer, intent)
             if group_id and group_id != "0":
-                await self.send_group_message(wait_msg, group_id)
+                receiver_id = group_id
+                at_account = sender  # 群聊 @ 提问人
             else:
-                await self.send_group_message(wait_msg, sender)
+                receiver_id = sender  # 私聊：用发送者工号
+                at_account = ""
+            await self.send_user_reply(is_private, receiver_id, msg_id, reply, at_account)
 
-        # 执行 handler（在线程池里跑；并发由 agent_client 内部控制）
-        result = await loop.run_in_executor(
-            None, handler, question, context, image_path, chat_key, sender, self
-        )
+            print(f"[{now()}] 处理完成: intent={intent} q={question[:40]} a={answer[:200]}")
 
-        # 统一后处理
-        # handler 里可能调过 codeagent（有文件权限），先核对业务文件是否被动过；
-        # 若被外部改动只告警不阻断，然后刷新基线避免重复报警。
-        biz_check_integrity()
-        answer, from_kb, write_kb_flag = _unpack_result(result)
-        if write_kb_flag and not from_kb and "抱歉" not in answer:
-            write_kb(question, answer, sender)
-        biz_refresh_baseline()
-
-        # 记录问答
-        log_qa(sender, question, answer, from_kb, chat_key)
-
-        # 发回复：群消息回群，私聊回私聊（用 sender 工号），带引用
-        reply = format_group_reply(question, answer, intent)
-        if group_id and group_id != "0":
-            receiver_id = group_id
-            at_account = sender  # 群聊 @ 提问人
-        else:
-            receiver_id = sender  # 私聊：用发送者工号
-            at_account = ""
-        await self.send_reply_with_quote(receiver_id, msg_id, reply, at_account)
-
-        print(f"[{now()}] 处理完成: intent={intent} q={question[:40]} a={answer[:200]}")
+        finally:
+            cur = self._runs.get(chat_key) or {}
+            if cur.get("run_id") == run_id:
+                self._runs.pop(chat_key, None)
+            lock.release()
 
     async def _safe_handle(self, parsed: dict):
         """handle_message 的安全包装：捕获异常并回消息告知，不能静默无响应。"""
@@ -1283,11 +1446,15 @@ class WSBot:
                   f"{traceback.format_exc()}")
             try:
                 gid = parsed.get("groupId") or ""
-                target = gid if gid and gid != "0" else parsed.get("sender", "")
+                sender = parsed.get("sender", "")
+                msg_id = parsed.get("msgId") or parsed.get("messageId") or ""
+                is_private = is_private_chat(gid)
+                target = sender if is_private else gid
                 if target:
-                    await self.send_group_message(
-                        f"🤖【WeITSMbot】处理这条消息时出错：{type(e).__name__}: {e}\n"
-                        f"请稍后重试；若持续出现，请把这条错误发给管理员 {_admin_acct()}。", target)
+                    await self.send_user_reply(
+                        is_private, target, msg_id,
+                        f"🤖【{_bot_display_name()}】处理这条消息时出错：{type(e).__name__}: {e}\n"
+                        f"请稍后重试；若持续出现，请把这条错误发给管理员 {_admin_acct()}。")
             except Exception as e2:
                 print(f"[{now()}] [消息处理异常] 错误回执也发送失败: {e2}")
 
@@ -1378,25 +1545,31 @@ class WSBot:
                 daemon=True, name=f"watch-{w['id'][:16]}",
             ).start()
 
+    def _batch_key(self, parsed: dict) -> str:
+        """同一人在群聊和私聊（或不同群）不得被并进同一批。"""
+        sender = parsed.get("sender") or ""
+        gid = parsed.get("groupId") or parsed.get("group_id") or ""
+        return writable_conv_key(gid, sender) or sender
+
     def _buffer_message(self, parsed: dict):
-        """按 sender 攒消息，1 秒后统一处理。"""
-        sender = parsed["sender"]
-        buf = self._msg_buffers.setdefault(sender, [])
+        """按「场所+发送人」攒消息，1 秒后统一处理。"""
+        key = self._batch_key(parsed)
+        buf = self._msg_buffers.setdefault(key, [])
         buf.append(parsed)
         # 重置 debounce 定时器
-        old = self._msg_timers.pop(sender, None)
+        old = self._msg_timers.pop(key, None)
         if old:
             old.cancel()
         loop = asyncio.get_event_loop()
-        self._msg_timers[sender] = loop.call_later(
+        self._msg_timers[key] = loop.call_later(
             self._batch_debounce,
-            lambda s=sender: asyncio.create_task(self._flush_batch(s))
+            lambda k=key: asyncio.create_task(self._flush_batch(k))
         )
 
-    async def _flush_batch(self, sender: str):
-        """1 秒到期，合并该 sender 的所有缓冲消息，一次性处理。"""
-        msgs = self._msg_buffers.pop(sender, [])
-        self._msg_timers.pop(sender, None)
+    async def _flush_batch(self, key: str):
+        """1 秒到期，合并该会话键下的所有缓冲消息，一次性处理。"""
+        msgs = self._msg_buffers.pop(key, [])
+        self._msg_timers.pop(key, None)
         if not msgs:
             return
         # 合并：文本消息拼成 question，图片消息取第一个

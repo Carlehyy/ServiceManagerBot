@@ -80,8 +80,12 @@ def info_redline(chat_key: str = "") -> str:
     无人值守场景（sched:/watch: 等非群 chat_key）一律完整红线——
     输出可能被转发到任何地方。
     """
-    if chat_key.startswith("g:") and chat_key[2:] in _INTERNAL_GROUP_IDS():
-        return _PROMPTS.shared("info-redline-internal")
+    from eabot.conv_keys import group_id_from_key, is_group_key, normalize_id
+    if is_group_key(chat_key):
+        gid = group_id_from_key(chat_key)
+        internal = {normalize_id(x) for x in (_INTERNAL_GROUP_IDS() or ())}
+        if gid and gid in internal:
+            return _PROMPTS.shared("info-redline-internal")
     return _PROMPTS.shared("info-redline")
 
 

@@ -26,8 +26,71 @@
     "group_ids": {
       "type": "array", "items": {"type": "string"},
       "default": [],
-      "description": "群响应白名单；为空表示响应所有群",
+      "description": "历史群白名单字段，与 group_whitelist 取并集生效。空且 group_whitelist 也为空时，不响应任何群（行为已变更）。",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "sender_whitelist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "已弃用：请改用 dm_whitelist 与 group_member_whitelist。运行时不再作为收消息名单。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "sender_blacklist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "已弃用：请改用 dm_blacklist 与 group_member_blacklist。运行时不再作为收消息名单。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "dm_whitelist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "私聊工号白名单；为空表示除私聊黑名单外都允许私聊。与群权限相互独立。admin_acct 始终可对话。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "dm_blacklist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "私聊工号黑名单；命中则回复「没有权限」，不贴「收到」，不写入可写会话。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "group_whitelist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "群白名单：只有名单中的群才会响应。与 group_ids 取并集。两者都空时所有群均静默（不上线前请先登记服务经理相关群）。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "group_blacklist": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "群黑名单；命中则该群完全静默。与白名单冲突时保存会被拒绝，运行时脏数据以黑名单为准。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "group_member_whitelist": {
+      "type": "object",
+      "default": {},
+      "description": "按群配置的人员白名单（群号→工号列表）。空列表表示该已允许群内除黑名单外都可 @。",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "group_member_blacklist": {
+      "type": "object",
+      "default": {},
+      "description": "按群配置的人员黑名单（群号→工号列表）。命中则回复「没有权限」并引用原消息，不写入可写会话。",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "session_idle_sec": {
+      "type": "integer", "minimum": 60, "maximum": 86400, "default": 1800,
+      "description": "可写会话空闲超时（秒），超时后重置该人在该场所的上下文。默认 30 分钟。不影响群只读缓冲。",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "group_context_max_messages": {
+      "type": "integer", "minimum": 30, "maximum": 50, "default": 50,
+      "description": "每个群只读上下文保留的最近消息条数（30–50）。",
+      "x-layer": "L1", "x-hot-reload": true
+    },
+    "group_context_ttl_sec": {
+      "type": "integer", "minimum": 7200, "maximum": 21600, "default": 14400,
+      "description": "群只读上下文保留时长（秒），默认 4 小时，范围 2–6 小时。",
+      "x-layer": "L1", "x-hot-reload": true
     },
     "internal_group_ids": {
       "type": "array", "items": {"type": "string"},
@@ -520,7 +583,7 @@
     },
     "state_file": {
       "type": "string",
-      "default": "state.json",
+      "default": "data/state.json",
       "description": "会话状态文件（相对路径相对项目根）",
       "x-layer": "L0", "x-hot-reload": false
     },
@@ -533,15 +596,16 @@
     "data_files": {
       "type": "object",
       "default": {
-        "faq": "FAQ.md",
-        "faq_pending": "FAQ_pending.md",
-        "faq_review": "FAQ_review.json",
-        "watchers": "watchers.json",
-        "tasks_system": "tasks.json",
-        "tasks_user": "tasks_user.json",
-        "scheduler_state": "scheduler_state.json",
-        "state": "state.json",
-        "duty": "duty.json"
+        "faq": "data/FAQ.md",
+        "faq_pending": "data/FAQ_pending.md",
+        "faq_review": "data/FAQ_review.json",
+        "faq_mr_review": "data/FAQ_MR_REVIEW.md",
+        "watchers": "data/watchers.json",
+        "tasks_system": "data/tasks.json",
+        "tasks_user": "data/tasks_user.json",
+        "scheduler_state": "data/scheduler_state.json",
+        "state": "data/state.json",
+        "duty": "data/duty.json"
       },
       "description": "L3 运行态数据文件路径表（阶段三 3.7 启用各处读取，现在仅集中定义）",
       "x-layer": "L0", "x-hot-reload": false
@@ -549,7 +613,7 @@
     "path_search_hints": {
       "type": "object",
       "default": {
-        "welinkbot_exe": ["{home}/Downloads/WeLinkBot*.exe", "{base}/WeLinkBot*.exe"],
+        "welinkbot_exe": ["{base}/gateway/WeLinkBot*.exe", "{home}/Downloads/WeLinkBot*.exe", "{base}/WeLinkBot*.exe"],
         "codeagent": ["C:/Program Files/CodeAgentCLI/bin/codeagentcli.exe"]
       },
       "description": "路径为空时的探测候选（{base}=项目根 / {home}=用户目录，支持 * 通配）",

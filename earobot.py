@@ -10,9 +10,9 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-import agent_client
-import schedule_user
-import watcher
+from eabot import agent_client
+from eabot import schedule_user
+from eabot import watcher
 
 # 管道/重定向下 stdout 默认全缓冲，改为行缓冲 + utf-8
 sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")
@@ -104,11 +104,12 @@ def _df(key: str, fallback: str) -> Path:
     rel = str(_DATA_FILES.get(key) or fallback)
     return Path(rel) if Path(rel).is_absolute() else BASE_DIR / rel
 
-FAQ_PATH = _df("faq", "FAQ.md")
-FAQ_PENDING_PATH = _df("faq_pending", "FAQ_pending.md")
+from eabot.paths import DATA_FILE_DEFAULTS, DEFAULT_SKILL_REL  # noqa: E402
+FAQ_PATH = _df("faq", DATA_FILE_DEFAULTS["faq"])
+FAQ_PENDING_PATH = _df("faq_pending", DATA_FILE_DEFAULTS["faq_pending"])
 # 待审核队列：每日合并把判定结果放这里，管理员批复后才真正写入 FAQ.md
-FAQ_REVIEW_PATH = _df("faq_review", "FAQ_review.json")
-SKILL_PATH = _df("skill", str(Path(".cac") / "skills" / "group-answer" / "SKILL.md"))
+FAQ_REVIEW_PATH = _df("faq_review", DATA_FILE_DEFAULTS["faq_review"])
+SKILL_PATH = _df("skill", str(DEFAULT_SKILL_REL))
 RECORDS_DIR = BASE_DIR / CFG["records_dir"]
 STATE_FILE = _df("state", CFG["state_file"])
 ANSWER_TIMEOUT = CFG["answer_timeout_sec"]
@@ -124,10 +125,14 @@ SEND_CHUNK_CHARS = int(CFG.get("send_chunk_chars", 1200))
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080"); WS_SECRET = CFG.get("ws_secret", "")
 from eabot.paths import resolve_local_path as _resolve_local_path  # noqa: E402  T16-E6b
 
-# WeLinkBot.exe：候选=本机 Downloads（EA 机器常见下载位置）
+# WeLinkBot.exe：优先已安装副本（config），其次仓库 gateway/，再次本机 Downloads
 WELINKBOT_EXE = _resolve_local_path(
     CFG.get("welinkbot_exe", ""),
-    [str(Path.home() / "Downloads" / "WeLinkBot_3.0.4.0-Beta.exe"),
+    [str(BASE_DIR / "gateway" / "WeLinkBot_3.0.4.0.exe"),
+     str(BASE_DIR / "gateway" / "WeLinkBot_3.0.4.0-Beta.exe"),
+     str(BASE_DIR / "gateway" / "WeLinkBot.exe"),
+     str(Path.home() / "Downloads" / "WeLinkBot_3.0.4.0.exe"),
+     str(Path.home() / "Downloads" / "WeLinkBot_3.0.4.0-Beta.exe"),
      str(BASE_DIR / "WeLinkBot_3.0.4.0-Beta.exe"),
      str(BASE_DIR / "WeLinkBot.exe")],
     "welinkbot_exe")
@@ -262,8 +267,8 @@ _classify_resume_action = _mr_resume._classify_resume_action; _classify_resume_s
 _review_inject_allow = _mr_resume._review_inject_allow
 
 # 数据文件路径（阶段三 3.7 外置：data_files 段；TASKS_USER 为用户任务，已 gitignore）
-TASKS_PATH = _df("tasks_system", "tasks.json"); TASKS_USER_PATH = _df("tasks_user", "tasks_user.json")
-SCHEDULER_STATE_PATH = _df("scheduler_state", "scheduler_state.json")
+TASKS_PATH = _df("tasks_system", DATA_FILE_DEFAULTS["tasks_system"]); TASKS_USER_PATH = _df("tasks_user", DATA_FILE_DEFAULTS["tasks_user"])
+SCHEDULER_STATE_PATH = _df("scheduler_state", DATA_FILE_DEFAULTS["scheduler_state"])
 # （阶段三 3.6 外置：schema 已有默认值 1200，与原硬编码一致）
 SCHEDULER_AGENT_TIMEOUT = int(CFG.get("scheduler_agent_timeout_sec", 1200))
 _scheduler_tasks.init(
@@ -416,6 +421,8 @@ class WSBot(_wsbot.WSBot):
 
 # HTTP 回调（T16-E3 迁移 eabot/callback_server.py）：路径与报文契约不变
 from eabot import callback_server as _callback_server  # noqa: E402  T16-E3（DD-002）
+from eabot import admin_server as _admin_server  # noqa: E402  本机管理 API
+from eabot import group_context as _group_context  # noqa: E402  群只读近况缓冲
 _callback_server.init(
     callback_port=CALLBACK_PORT,
     admin_acct=lambda: _admin_acct(),
@@ -428,7 +435,9 @@ start_callback_server = _callback_server.start_callback_server
 async def main():
     print(f"[{now()}] ═══ WeITSMbot 单进程 WS 架构启动 ═══")
     print(f"[{now()}] 默认群: {GROUP_ID}")
-    print(f"[{now()}] 群白名单: {sorted(GROUP_IDS) if GROUP_IDS else '（未配置，响应所有群）'}")
+    from eabot.access_control import effective_group_whitelist as _eff_groups
+    _gw = _eff_groups(_live("group_whitelist", ()), _live("group_ids", ()))
+    print(f"[{now()}] 群白名单: {sorted(_gw) if _gw else '（空：所有群均静默，请在后台登记服务经理相关群）'}")
     print(f"[{now()}] WS: {WS_URL}")
     print(f"[{now()}] sessions: {len(STATE.get('sessions', {}))} 个聊天会话")
     print(f"[{now()}] source_repo: {SOURCE_REPO}")
@@ -441,6 +450,13 @@ async def main():
     CONFIG_LOADER.watch(interval=5.0)
     print(f"[{now()}] 配置热加载: 已启动（5s 轮询；enable_config_hot_reload="
           f"{CONFIG_LOADER.current.get('enable_config_hot_reload', True)}）")
+
+    _group_context.init(
+        base_dir=BASE_DIR,
+        max_messages=int(_live("group_context_max_messages", 50) or 50),
+        ttl_sec=int(_live("group_context_ttl_sec", 14400) or 14400),
+    )
+    print(f"[{now()}] 群只读上下文缓冲已就绪")
 
     # 三十五章：启动前清理残留网关实例（同名进程且非 4080 端口 owner）
     _stale_killed = _cleanup_stale_gateways()
@@ -465,6 +481,7 @@ async def main():
     RUNTIME.register_sender(bot)
     # 启动 HTTP 回调服务（与 WS 并行）
     callback_runner = await start_callback_server(bot)
+    admin_runner = await _admin_server.start_admin_server(base_dir=BASE_DIR, loader=CONFIG_LOADER)
     # FAQ 合并已统一交给调度器（tasks.json 的 faq_merge 任务），不再有进程内定时器
     # 统一调度器：tasks.json 与 tasks_user.json 里启用的任务
     sched = start_scheduler(bot)
@@ -480,6 +497,8 @@ async def main():
             sched_task.cancel()
         if callback_runner:
             await callback_runner.cleanup()
+        if admin_runner:
+            await admin_runner.cleanup()
         if AGENT is not None:
             AGENT.close()
         bot.stop()

@@ -154,8 +154,11 @@ def parse_ws_message(msg: dict) -> dict | None:
     sender = clean_acct(raw.get("userAccount") or raw.get("senderAccount") or raw.get("sender") or "")
     group_id = raw.get("groupId") or ""
     msg_id = str(raw.get("msgId") or raw.get("clientMsgId") or "")
+    sender_name = (raw.get("userName") or raw.get("userNameZh") or raw.get("nameZH")
+                   or raw.get("cnName") or raw.get("displayName") or sender)
 
-    return {"sender": sender, "groupId": group_id, "text": text, "msgId": msg_id, "quoted_content": quoted_content}
+    return {"sender": sender, "groupId": group_id, "text": text, "msgId": msg_id,
+            "quoted_content": quoted_content, "senderName": sender_name}
 
 
 def parse_image_from_content(content: str) -> tuple[str, str, str]:
@@ -190,7 +193,7 @@ def extract_question_text(raw_text: str, content: str = "") -> str:
 
 
 def recent_context(n: int | None = None, chat_key: str = "") -> str:
-    """取最近 n 条聊天记录（按 chat_key 隔离：群聊 g:{groupId}，私聊 p:{sender}）。"""
+    """取最近 n 条聊天记录（按可写会话键隔离：group_{群}_{人} / dm_{人}；也兼容历史 g:/p: 键）。"""
     if n is None:
         n = _CONTEXT_WINDOW
     path = Path(_RECORDS_DIR) / "chat.jsonl"

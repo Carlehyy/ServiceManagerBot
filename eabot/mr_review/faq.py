@@ -25,6 +25,8 @@ import json
 import re
 from datetime import datetime
 
+from ..paths import DATA_FILE_DEFAULTS
+
 # ── 装配点（earobot.py import 时注入；eabot 不反向依赖 earobot） ──
 _FAQ_PATH = None
 _FAQ_PENDING_PATH = None
@@ -300,10 +302,12 @@ def _mr_faq_path_for(chat_key: str) -> str:
     """三十一章：MR 检视群专属 FAQ 路径；非 MR 群/私聊返回空串。"""
     try:
         ck = str(chat_key or "")
-        if not ck.startswith("g:"):
+        from eabot.conv_keys import group_id_from_key, is_group_key
+        if not is_group_key(ck):
             return ""
-        if _GROUP_BEHAVIOR(ck[2:]) == "mr_review":
-            return str(_BASE_DIR / "FAQ_MR_REVIEW.md")
+        gid = group_id_from_key(ck)
+        if gid and _GROUP_BEHAVIOR(gid) == "mr_review":
+            return str(_BASE_DIR / DATA_FILE_DEFAULTS["faq_mr_review"])
     except Exception:
         pass
     return ""
@@ -417,7 +421,8 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
     """
     from eabot.session import Scene
     image_hint = f"以下是用户发来的图片/文件路径，请用 Read 工具查看其内容：\n{image_path}\n\n" if image_path else ""
-    is_private = chat_key.startswith("p:")
+    from eabot.conv_keys import is_dm_key
+    is_private = is_dm_key(chat_key)
     if is_private:
         scope_line = "私聊中有这么一个问题"
         length_line = "最终输出完整、清晰的回答，可分段、可用列表，不要加字数限制。"
@@ -438,7 +443,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
         "source_repo": _SOURCE_REPO,
         "modules_desc": _MODULES_DESC,
         "info_redline": _INFO_REDLINE(chat_key),
-        "send_msg_path": str(_BASE_DIR / "send_msg.py"),
+        "send_msg_path": str(_BASE_DIR / "scripts" / "send_msg.py"),
         "example_account": _ADMIN_ACCT or "l30026134",
     })
     answer = _ASK_AGENT(prompt, chat_key, scene=Scene.CHAT,

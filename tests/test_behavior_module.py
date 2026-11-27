@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""十六章：行为模式模块单测（设计 docs/design_behavior-module.md）。"""
+"""十六章：行为模式模块单测（设计 docs/architecture/design_behavior-module.md）。"""
 import importlib.util
 import json
 import os
@@ -347,7 +347,7 @@ class TestWiringStatic(unittest.TestCase):
         # T16-E5 迁移：handle_message 实现在 eabot/wsbot.py（路径切换，语义不变）
         src = (ROOT / "eabot" / "wsbot.py").read_text(encoding="utf-8")
         i_branch = src.find('_group_behavior(group_id) == "mr_review"')
-        i_mention = src.find("群消息未@机器人，忽略")
+        i_mention = src.find("群消息未@机器人，仅记入只读缓冲")
         self.assertGreater(i_branch, 0)
         self.assertGreater(i_mention, 0)
         self.assertLess(i_branch, i_mention)   # 链接分支必须先于 @检测
