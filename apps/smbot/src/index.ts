@@ -4,7 +4,7 @@
  */
 import path from "node:path"
 import { ConfigLoader } from "./config/loader.js"
-import { resolvePorts } from "./config/ports.js"
+import { allowProductionPorts, resolvePorts } from "./config/ports.js"
 import { GatewayClient } from "./gateway/client.js"
 import { startServers } from "./http/server.js"
 import { loadOrCreateToken } from "./admin/token.js"
@@ -16,6 +16,7 @@ import { gatewayDownloader } from "./chat/download.js"
 import { existsSync } from "node:fs"
 import { runtimeDataPath, dataMode } from "./paths.js"
 import { assembleBot } from "./bot/assemble.js"
+import { readSecret } from "./agent/factory.js"
 import type { TaskRunner } from "./features/scheduler.js"
 
 async function main(): Promise<void> {
@@ -36,13 +37,17 @@ async function main(): Promise<void> {
   console.log(`  回调：http://${ports.host}:${ports.callback}`)
   console.log(`  管理：http://${ports.host}:${ports.admin}/api/admin/health`)
   console.log(`  后台：http://${ports.host}:${ports.ui}/`)
-  console.log(`  现网 Python Bot（4080/4081/4082）保持不动`)
+  console.log(ports.connectGateway ? `  网关：${ports.wsUrl}` : `  现网 Python Bot（4080/4081/4082）保持不动`)
   console.log("============================================================")
 
+  const wsSecret = ports.connectGateway
+    ? (process.env.SMBOT_WS_SECRET?.trim() || readSecret(baseDir, "ws_secret") || String(loader.get("ws_secret", "") || ""))
+    : ""
   const gateway = new GatewayClient({
     url: ports.wsUrl,
-    secret: "", // 密钥只从 secrets.json 在显式连接时读取，开发默认不连
+    secret: wsSecret,
     connect: ports.connectGateway,
+    allowProductionWs: allowProductionPorts(),
   })
   await gateway.connect()
 

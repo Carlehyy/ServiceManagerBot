@@ -1,13 +1,15 @@
 import { EventEmitter } from "node:events"
 import WebSocket from "ws"
 import { log } from "../logger.js"
-import { isProductionWsUrl } from "../config/ports.js"
+import { allowProductionPorts, isProductionWsUrl } from "../config/ports.js"
 import { authFrame, type ActionFrame } from "./protocol.js"
 
 export interface GatewayClientOptions {
   url: string
   secret: string
   connect: boolean
+  /** 仅切换现网时为 true；默认仍拒绝连 4080。 */
+  allowProductionWs?: boolean
 }
 
 /**
@@ -29,7 +31,10 @@ export class GatewayClient extends EventEmitter {
       return
     }
     if (isProductionWsUrl(this.opts.url)) {
-      throw new Error("拒绝连接现网 4080")
+      const allowed = this.opts.allowProductionWs ?? allowProductionPorts()
+      if (!allowed) {
+        throw new Error("拒绝连接现网 4080：切换现网时需同时设置 SMBOT_ALLOW_PROD_PORTS=1 与 SMBOT_CONNECT_GATEWAY=1。")
+      }
     }
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.opts.url)

@@ -85,3 +85,5 @@ logs/smbot-out.log
 logs/smbot-err.log
 
 data/smbot-dev/
+
+backups/
