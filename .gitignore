@@ -74,3 +74,13 @@ eabot_config/admin_api.token
 # WeLinkBot 安装包（体积大，不入库）
 gateway/*.exe
 
+
+# TypeScript 新工程（仓库根 src/ 仍是 WeITSM 工作区，保持原忽略规则）
+node_modules/
+dist/
+apps/web/dist/
+*.tsbuildinfo
+eabot_config/smbot_admin.token
+logs/smbot-out.log
+logs/smbot-err.log
+

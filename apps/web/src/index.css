@@ -1,0 +1,129 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Mulish', 'Nunito Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', 'Segoe UI', sans-serif;
+    --font-mono: ui-monospace, Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace;
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+    --color-hot: var(--hot);
+    --color-cold: var(--cold);
+    --color-warm: var(--warm);
+    --color-premium: var(--premium);
+    --color-mint: var(--mint);
+    --color-green-strong: var(--green-strong);
+    --color-warning-surface: var(--warning-surface);
+    --color-code: var(--code);
+    --color-code-foreground: var(--code-foreground);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 8px;
+    --radius-xl: 8px;
+    --radius-2xl: 8px;
+    --radius-3xl: 8px;
+    --radius-4xl: 540px;
+    --shadow-lift: 0 4px 12px rgba(11, 22, 44, 0.09);
+    --shadow-overlay: -1px 11px 15px -11px rgba(0, 0, 0, 0.38), 0 4px 12px rgba(11, 22, 44, 0.09);
+}
+
+/* Claude DESIGN.md → shadcn 变量：奶油画布 + 暖炭黑文字 + 珊瑚主色 */
+/* mydealz DESIGN.md → shadcn 变量：冷灰画布 + 白色卡片 + 品牌绿 + 540px 胶囊按钮 */
+:root {
+    --background: #f3f5f7;
+    --foreground: #000000;
+    --card: #ffffff;
+    --card-foreground: #000000;
+    --popover: #ffffff;
+    --popover-foreground: #000000;
+    --primary: #30a83c;
+    --primary-foreground: #ffffff;
+    --secondary: #ffffff;
+    --secondary-foreground: #000000;
+    --muted: #f3f5f7;
+    --muted-foreground: #6b6d70;
+    --accent: #f3f5f7;
+    --accent-foreground: #000000;
+    --destructive: #ce1736;
+    --border: #dfe1e4;
+    --input: #dfe1e4;
+    --ring: #30a83c;
+    --success: #197e25;
+    --warning: #9f5c0c;
+    --warning-surface: #faf9ca;
+    --hot: #ce1736;
+    --cold: #034eb1;
+    --warm: #fb6001;
+    --premium: #7457dd;
+    --mint: #defde4;
+    --green-strong: #197e25;
+    --code: #f3f5f7;
+    --code-foreground: #000000;
+    --chart-1: #30a83c;
+    --chart-2: #034eb1;
+    --chart-3: #fb6001;
+    --chart-4: #ce1736;
+    --chart-5: #7457dd;
+    --radius: 0.5rem;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #000000;
+    --sidebar-primary: #30a83c;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #f3f5f7;
+    --sidebar-accent-foreground: #000000;
+    --sidebar-border: #dfe1e4;
+    --sidebar-ring: #30a83c;
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground antialiased; font-size: 14px; font-weight: 500; }
+  html { @apply font-sans; }
+  h1, h2, h3 { @apply text-foreground; font-weight: 700; letter-spacing: 0; }
+  code { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-[12px] font-medium text-foreground; }
+  pre { @apply font-mono; }
+}
+
+/* 始终为滚动条预留位置，避免内容高度变化时页面左右跳动 */
+html {
+  scrollbar-gutter: stable;
+}
+/* Radix 弹窗锁滚动时会给 body 补 margin/padding，已有预留就不需要再补 */
+html body[data-scroll-locked] {
+  margin-right: 0 !important;
+  padding-right: 0 !important;
+}

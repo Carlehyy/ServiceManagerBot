@@ -1,0 +1,76 @@
+import { existsSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { ConfigError } from "./errors.js"
+
+export const DATA_DIR_NAME = "data"
+export const GATEWAY_DIR_NAME = "gateway"
+export const LOGS_DIR_NAME = "logs"
+export const CONFIG_DIR_NAME = "eabot_config"
+
+export const DATA_FILE_DEFAULTS = {
+  faq: "data/FAQ.md",
+  faq_pending: "data/FAQ_pending.md",
+  faq_review: "data/FAQ_review.json",
+  faq_mr_review: "data/FAQ_MR_REVIEW.md",
+  watchers: "data/watchers.json",
+  tasks_system: "data/tasks.json",
+  tasks_user: "data/tasks_user.json",
+  scheduler_state: "data/scheduler_state.json",
+  state: "data/state.json",
+  duty: "data/duty.json",
+} as const
+
+/** 仓库根目录：含 eabot_config / earobot.py / 本 TypeScript 工程。 */
+export function projectRoot(fromDir?: string): string {
+  const start = fromDir ?? path.dirname(fileURLToPath(import.meta.url))
+  let cur = path.resolve(start)
+  for (let i = 0; i < 8; i++) {
+    if (
+      existsSync(path.join(cur, "eabot_config")) ||
+      existsSync(path.join(cur, "earobot.py")) ||
+      existsSync(path.join(cur, "package.json")) && existsSync(path.join(cur, "apps", "smbot"))
+    ) {
+      return cur
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return path.resolve(start, "..", "..", "..", "..")
+}
+
+export function dataFilePath(baseDir: string, configured: string): string {
+  return path.isAbsolute(configured) ? configured : path.join(baseDir, configured)
+}
+
+export function resolvePath(
+  configured: string,
+  opts: { kind: string; required?: boolean; baseDir?: string },
+): string {
+  const required = opts.required !== false
+  const configuredTrim = (configured || "").trim()
+  if (configuredTrim) {
+    const p = path.isAbsolute(configuredTrim) || !opts.baseDir
+      ? configuredTrim
+      : path.join(opts.baseDir, configuredTrim)
+    if (existsSync(p)) return p
+    if (required) {
+      throw new ConfigError(`必需路径不存在: ${opts.kind}=${configuredTrim}（解析后 ${p}）`)
+    }
+    return p
+  }
+  if (required) {
+    throw new ConfigError(`必需路径 ${opts.kind} 未配置`)
+  }
+  return ""
+}
+
+export function assertInside(root: string, target: string): void {
+  const rootR = path.resolve(root)
+  const targetR = path.resolve(target)
+  const rel = path.relative(rootR, targetR)
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`路径越界: ${target}`)
+  }
+}

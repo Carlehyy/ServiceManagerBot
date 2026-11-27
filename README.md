@@ -47,6 +47,7 @@ ServiceManagerBot/
 ├── logs/                       # 统一日志（PM2 与配置审计）
 ├── records/                    # 聊天记录
 ├── gateway/                    # WeLinkBot 网关安装包（exe 不入库）
+├── apps/                       # TypeScript 新进程（smbot + 管理后台）
 └── src/                        # 配置的 WeITSM 工作区路径（不是本 Bot 源码）
 ```
 
@@ -341,3 +342,24 @@ schtasks /Create /TN "ServiceManagerBot_DutyReminder" /TR "\"C:\path\to\python.e
 - 机器人用你的账号发消息，群里可见
 - 日志和记录含群聊内容，注意保密
 - `watchers.json` / `tasks_user.json` / `scheduler_state.json` / `.chrome-cdp/` 含运行时状态与登录态，均已 gitignore
+
+## TypeScript 重写（与 Python 并存）
+
+新系统在 `apps/smbot` + `apps/web`，由**一个 Node 进程**同时提供消息处理、管理 API 和管理后台。现网仍由 `python earobot.py`（PM2：`weitsmbot`，端口 4080/4081/4082）提供，切换前不要停它。
+
+开发期默认端口（禁止占用 4080/4081/4082）：
+
+- 回调 `http://127.0.0.1:4181/send`
+- 管理 API `http://127.0.0.1:4182/api/admin/health`
+- 后台 UI `http://127.0.0.1:3111/`（用 `eabot_config/smbot_admin.token` 登录）
+
+```powershell
+npm install
+npm test
+npm run build
+npm start
+```
+
+默认不连接 WeLink 网关，也不会启动 WeLinkBot.exe。完整说明见 `docs/architecture/typescript-target.md`。
+
+

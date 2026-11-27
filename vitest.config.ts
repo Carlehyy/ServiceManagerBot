@@ -1,0 +1,18 @@
+import { defineConfig } from 'vitest/config'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+
+const root = dirname(fileURLToPath(import.meta.url))
+
+export default defineConfig({
+  resolve: {
+    alias: {
+      '@smbot': resolve(root, 'apps/smbot/src'),
+    },
+  },
+  test: {
+    environment: 'node',
+    include: ['apps/smbot/src/**/*.test.ts', 'apps/smbot/tests/**/*.test.ts'],
+    testTimeout: 10_000,
+  },
+})
