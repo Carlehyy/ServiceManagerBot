@@ -92,7 +92,7 @@ export class AgentSessionStore implements TopicStore {
     const raw = this.sql.allMeta()
     const out: Record<string, SessionMeta> = {}
     for (const [k, v] of Object.entries(raw)) {
-      out[k.replace(/^(print|sdk|http|fake):/, "")] = v
+      out[k.replace(/^(print|sdk|http|fake|pi):/, "")] = v
     }
     return out
   }

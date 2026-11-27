@@ -92,3 +92,7 @@ eabot_config/smbot_admin_sessions.json
 data/smbot_state.json
 data/smbot_sessions.db
 data/smbot_sessions.db-*
+
+# Isolated Pi agent dir (never share with live data/ or eabot_config/)
+.smbot-pi-agent/
+data/pi-agent/

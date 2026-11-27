@@ -16,6 +16,12 @@ export interface AskOptions {
   chatKey: string
   timeoutSec: number
   kind?: string
+  /** 工号；缺省时由 Pi 后端从会话键解析。 */
+  requesterId?: string
+  /** 入口名单未通过时必须为 false，Pi 后端不得 start。 */
+  allowed?: boolean
+  /** 与 allowed 同时使用的 ACL 判定；非 allow 时不拉起 Pi。 */
+  aclDecision?: string
 }
 
 export interface AgentClient {

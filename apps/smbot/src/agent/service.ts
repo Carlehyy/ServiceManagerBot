@@ -6,9 +6,9 @@ import { log } from "../logger.js"
 export class AgentService {
   constructor(public agent: AgentClient, private readonly defaultTimeoutSec = 600) {}
 
-  async askResult(prompt: string, key: string, opts: { timeoutSec?: number; kind?: string } = {}): Promise<AgentResult> {
+  async askResult(prompt: string, key: string, opts: { timeoutSec?: number; kind?: string; requesterId?: string } = {}): Promise<AgentResult> {
     try {
-      const res = await this.agent.ask(prompt, { chatKey: key, timeoutSec: opts.timeoutSec ?? this.defaultTimeoutSec, kind: opts.kind ?? "chat" })
+      const res = await this.agent.ask(prompt, { chatKey: key, timeoutSec: opts.timeoutSec ?? this.defaultTimeoutSec, kind: opts.kind ?? "chat", requesterId: opts.requesterId })
       if (!res.ok && res.error) log("agent", `失败(${res.error}): chat=${key}`)
       return res
     } catch (e) {
@@ -18,7 +18,7 @@ export class AgentService {
   }
 
   /** 只要文本：失败返回空串，handler 走自己的兜底文案。 */
-  async ask(prompt: string, key: string, opts: { timeoutSec?: number; kind?: string } = {}): Promise<string> {
+  async ask(prompt: string, key: string, opts: { timeoutSec?: number; kind?: string; requesterId?: string } = {}): Promise<string> {
     const r = await this.askResult(prompt, key, opts)
     return r.ok ? r.text : ""
   }
