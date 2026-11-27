@@ -56,7 +56,7 @@ export type InboundResult =
       buffer?: BufferEvent
     }
 
-function aclOf(ctx: PipelineContext, sender: string, groupId: string): AclDecision {
+export function aclOf(ctx: PipelineContext, sender: string, groupId: string): AclDecision {
   return evaluateInbound({
     isPrivate: isPrivateChat(groupId),
     sender,

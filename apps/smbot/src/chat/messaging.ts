@@ -123,3 +123,18 @@ export function extractQuestionText(rawText: string, content = ""): string {
   if ((content || rawText).includes("/:um_begin")) return imageTextPart(content || rawText)
   return rawText.trim()
 }
+
+/** IMAGESPAN_MSG：/:um_begin{链接|Img|大小|文件名|0|宽;高;提取码|...}/:um_end → [链接, 提取码, 文件名]。 */
+export function parseImageFromContent(content: string): [string, string, string] {
+  try {
+    const start = content.indexOf("{")
+    if (start < 0) return ["", "", ""]
+    const rest = content.slice(start + 1)
+    const end = rest.indexOf("}/")
+    const parts = (end >= 0 ? rest.slice(0, end) : rest).split("|")
+    const dims = parts.length > 5 ? parts[5]!.split(";") : []
+    return [parts[0]!.trim(), dims.length > 2 ? dims[2]!.trim() : "", parts.length > 3 ? parts[3]!.trim() : "image.png"]
+  } catch {
+    return ["", "", ""]
+  }
+}

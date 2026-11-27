@@ -1,0 +1,234 @@
+/** 用户定时任务（对拍 eabot/schedule_user.py + handlers.handle_schedule + scheduler_tasks.action_agent）。 */
+import { randomBytes } from "node:crypto"
+import { pyFormat } from "../templates/render.js"
+import { sessionKey } from "../session/router.js"
+import { isGroupKey } from "../session/keys.js"
+import { PendingQueue } from "./pending.js"
+import { botName, infoRedline, isAdmin, kbReply, receiverFor, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { compactStamp, extractJsonObject, fmtTime, readJsonFile, writeJsonFile } from "./util.js"
+import { isValidCron, nextRunAfter } from "./scheduler.js"
+
+export interface SchedulePlan {
+  ok: boolean
+  label?: string
+  cron?: string
+  instruction?: string
+  confidence?: number
+  ambiguity?: string
+}
+
+type UserTask = Record<string, unknown> & { id: string; cron: string; created_by?: string; enabled?: boolean; label?: string; instruction?: string }
+
+export function nextRunOf(cron: string, base = new Date()): string {
+  try {
+    return fmtTime(nextRunAfter(cron, base))
+  } catch {
+    return "（cron 无法计算）"
+  }
+}
+
+export class UserTaskStore {
+  constructor(readonly file: string) {}
+  private load(): { tasks: UserTask[]; [k: string]: unknown } {
+    const d = readJsonFile<Record<string, unknown> | null>(this.file, null)
+    if (!d || typeof d !== "object" || Array.isArray(d)) return { timezone: "Asia/Shanghai", tick_sec: 30, tasks: [] }
+    return { ...d, tasks: Array.isArray(d.tasks) ? (d.tasks as UserTask[]) : [] }
+  }
+  private save(d: Record<string, unknown>): void {
+    writeJsonFile(this.file, d)
+  }
+  list(owner: string): UserTask[] {
+    return this.load().tasks.filter((t) => t.created_by === owner)
+  }
+  find(id: string, owner: string): UserTask | undefined {
+    return this.load().tasks.find((t) => t.id === id && t.created_by === owner)
+  }
+  add(t: UserTask): void {
+    const d = this.load()
+    d.tasks.push(t)
+    this.save(d)
+  }
+  remove(id: string, owner: string): boolean {
+    const d = this.load()
+    const left = d.tasks.filter((t) => !(t.id === id && t.created_by === owner))
+    if (left.length === d.tasks.length) return false
+    this.save({ ...d, tasks: left })
+    return true
+  }
+  setEnabled(id: string, owner: string, enabled: boolean): boolean {
+    const d = this.load()
+    let hit = false
+    for (const t of d.tasks) if (t.id === id && t.created_by === owner) {
+      t.enabled = enabled
+      hit = true
+    }
+    if (hit) this.save(d)
+    return hit
+  }
+}
+
+export function validateSchedulePlan(data: Record<string, unknown>): SchedulePlan {
+  if (!data.ok) return { ok: false, ambiguity: String(data.ambiguity || "无法理解时间") }
+  const cron = String(data.cron ?? "").trim()
+  const instruction = String(data.instruction ?? "").trim()
+  if (!isValidCron(cron)) return { ok: false, ambiguity: `生成的 cron 非法: ${cron}` }
+  if (!instruction) return { ok: false, ambiguity: "生成的指令为空" }
+  const conf = Number(data.confidence ?? 0) || 0
+  if (conf < 0.6) return { ok: false, ambiguity: String(data.ambiguity || "置信度不足，请说得更明确些") }
+  return { ok: true, label: String(data.label ?? "").slice(0, 20) || "定时任务", cron, instruction, confidence: conf, ambiguity: "" }
+}
+
+export class ScheduleService {
+  readonly pending: PendingQueue<SchedulePlan>
+
+  constructor(private readonly d: BotDeps, readonly store: UserTaskStore, private readonly stateFile: string) {
+    this.pending = new PendingQueue(() => Number(d.live("pending_ttl_sec", 300)) || 300, d.now)
+  }
+
+  private bn(): string {
+    return botName(this.d)
+  }
+
+  async parse(text: string, base: SchedulePlan | null = null): Promise<SchedulePlan> {
+    let prompt: string
+    try {
+      const block = base ? `原任务（供沿用，非修改对象之外不要动）：\n  label: ${base.label ?? ""}\n  cron: ${base.cron ?? ""}\n  instruction: ${base.instruction ?? ""}\n` : ""
+      prompt = pyFormat(this.d.prompts.raw("schedule-parse"), {
+        now: fmtTime(new Date(), { seconds: true }), text: text.trim(), base_block: block,
+        base_rules: base ? this.d.prompts.shared("schedule-base-rules") : "",
+      })
+    } catch (e) {
+      return { ok: false, ambiguity: `解析调用失败: ${String(e)}` }
+    }
+    const j = extractJsonObject(await this.d.agent.askOnce(prompt, 120))
+    return j.ok ? validateSchedulePlan(j.data) : { ok: false, ambiguity: j.error }
+  }
+
+  formatPreview(plan: SchedulePlan, receiver: { type: string; id: string }): string {
+    const target = receiver.type === "private" ? "私聊你" : `本群（${receiver.id}）`
+    return `🤖【${this.bn()}·定时】请确认下面的任务：\n\n📌 标题：${plan.label}\n⏰ 时间：${nextRunOf(plan.cron ?? "")} 起，cron=\`${plan.cron}\`\n`
+      + `📝 指令：${plan.instruction}\n📮 结果发送：${target}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改时间或只改内容都可以，未提到的部分沿用原配置，5 分钟内有效）`
+  }
+
+  build(plan: SchedulePlan, sender: string, receiver: { type: string; id: string }): UserTask {
+    const now = new Date()
+    return {
+      id: `user_${sender}_${compactStamp(now)}_${randomBytes(2).toString("hex")}`, enabled: true,
+      cron: plan.cron ?? "", action: "agent", instruction: plan.instruction ?? "", chat_key: "", label: plan.label ?? "定时任务",
+      send_via: "bot", receiver, params: {}, catchup: true, catchup_window_sec: 3600, timeout_sec: 600, retries: 1,
+      notify_on: "always", created_by: sender, created_at: fmtTime(now, { seconds: true }),
+    }
+  }
+
+  formatList(owner: string): string {
+    const tasks = this.store.list(owner)
+    if (!tasks.length) return `🤖【${this.bn()}·定时】你还没有定时任务。\n用法：@我 每天9点帮我看下 xxx`
+    const lines = [`🤖【${this.bn()}·定时】你共有 ${tasks.length} 个任务：`]
+    for (const t of tasks) {
+      lines.push(`\n▸ \`${t.id}\`  ${t.label || "定时任务"}`)
+      lines.push(`   ${t.enabled ? "启用" : "已暂停"} | cron=\`${t.cron}\` | 下次 ${t.enabled ? nextRunOf(t.cron) : "-"}`)
+    }
+    lines.push("\n详情：/定时详情 <id>")
+    return lines.join("\n")
+  }
+
+  formatDetail(owner: string, id: string): string {
+    const t = this.store.find(id, owner)
+    if (!t) return `未找到任务 \`${id}\`（或不属于你）`
+    const st = (readJsonFile<{ tasks?: Record<string, Record<string, string>> }>(this.stateFile, {}).tasks ?? {})[id] ?? {}
+    const lines = [
+      `🤖【${this.bn()}·定时】${t.label || id}`, `状态：${t.enabled ? "启用" : "已暂停"}`, `cron：\`${t.cron}\``,
+      `指令：${t.instruction ?? ""}`, `下次执行：${t.enabled ? nextRunOf(t.cron) : "-"}`,
+    ]
+    if (st.last_fired_at) lines.push(`上次执行：${st.last_fired_at}（${st.last_status ?? "?"}）`)
+    if (st.last_report) lines.push(`上次结果：${String(st.last_report).slice(0, 300)}`)
+    return lines.join("\n")
+  }
+
+  /** 群聊仅白名单/管理员；私聊任何人（只能发给自己）。 */
+  private perm(sender: string, chatKey: string): [boolean, string] {
+    if (!isGroupKey(chatKey)) return [true, ""]
+    if (this.d.live<string[]>("schedule_allowed", []).includes(sender) || isAdmin(this.d, sender)) return [true, ""]
+    return [false, `🤖【${this.bn()}·定时】群聊中仅管理员可创建定时任务。\n你可以私聊我创建，结果会私发给你。`]
+  }
+
+  async handle(h: HandlerInput): Promise<HandlerResult> {
+    const [ok, err] = this.perm(h.sender, h.chatKey)
+    if (!ok) return kbReply(err)
+    const body = h.question.replace(/^\/定时\s*/u, "").trim()
+    const low = body.toLowerCase()
+    const receiver = receiverFor(h.chatKey, h.sender)
+    if (body === "" || body === "列表" || body === "list") return kbReply(this.formatList(h.sender))
+    if (low.startsWith("详情")) {
+      const id = body.slice(2).trim()
+      return kbReply(id ? this.formatDetail(h.sender, id) : "用法：/定时详情 <id>")
+    }
+    const sub = (re: RegExp) => body.replace(re, "").trim()
+    if (low.startsWith("删除") || low.startsWith("delete")) {
+      const id = sub(/^(删除|delete)/i)
+      if (!id) return kbReply("用法：/定时删除 <id>")
+      return kbReply(this.store.remove(id, h.sender) ? `✅ 已删除 \`${id}\`` : `未找到任务 \`${id}\`（或不属于你）`)
+    }
+    if (low.startsWith("暂停") || low.startsWith("pause")) {
+      const id = sub(/^(暂停|pause)/i)
+      return kbReply(this.store.setEnabled(id, h.sender, false) ? `⏸ 已暂停 \`${id}\`` : `未找到 \`${id}\``)
+    }
+    if (low.startsWith("恢复") || low.startsWith("resume")) {
+      const id = sub(/^(恢复|resume)/i)
+      return kbReply(this.store.setEnabled(id, h.sender, true) ? `▶️ 已恢复 \`${id}\`` : `未找到 \`${id}\``)
+    }
+    const max = Number(this.d.live("schedule_max_per_user", 10)) || 10
+    const mine = this.store.list(h.sender)
+    if (mine.length >= max) return kbReply(`你已有 ${mine.length} 个定时任务，上限 ${max} 个。请先用 /定时删除 <id> 清理。`)
+    const plan = await this.parse(body)
+    if (!plan.ok) {
+      return kbReply(`🤖【${this.bn()}·定时】没能理解这个时间描述：${plan.ambiguity}\n请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。`)
+    }
+    this.pending.stash(h.chatKey, { plan, sender: h.sender, receiver })
+    return kbReply(this.formatPreview(plan, receiver))
+  }
+
+  async handleVerdict(chatKey: string, sender: string, kind: "yes" | "no" | "modify", modifyBody: string): Promise<string | null> {
+    if (!this.pending.owner(chatKey)) return null
+    const bn = this.bn()
+    if (kind === "modify") {
+      const orig = this.pending.pop(chatKey, sender)
+      if (!modifyBody) {
+        if (orig) {
+          this.pending.stash(chatKey, orig)
+          return `🤖【${bn}·定时】请把新的时间描述发我，例如：\n「修改 每天 9 点」「修改 每 2 小时」\n原预览：\n` + this.formatPreview(orig.plan, orig.receiver as { type: string; id: string })
+        }
+        return `🤖【${bn}·定时】待确认任务已失效，请重新创建。`
+      }
+      const plan = await this.parse(modifyBody, orig?.plan ?? null)
+      if (!plan.ok) {
+        if (orig) this.pending.stash(chatKey, orig)
+        return `🤖【${bn}·定时】没理解这次修改：${plan.ambiguity}\n可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），未提到的部分会沿用原配置。原任务还在待确认。`
+      }
+      const receiver = (orig?.receiver as { type: string; id: string }) ?? receiverFor(chatKey, sender)
+      this.pending.stash(chatKey, { plan, sender, receiver })
+      return `🤖【${bn}·定时】已按新描述更新，请再次确认：\n` + this.formatPreview(plan, receiver)
+    }
+    if (kind === "yes") {
+      const item = this.pending.pop(chatKey, sender)
+      if (!item) return null
+      const t = this.build(item.plan, item.sender, item.receiver as { type: string; id: string })
+      this.store.add(t)
+      return `🤖【${bn}·定时】✅ 已创建\n📌 ${t.label}\n⏰ ${nextRunOf(t.cron)} 起\nID：${t.id}\n用 /定时详情 ${t.id} 查看，/定时删除 ${t.id} 删除`
+    }
+    this.pending.pop(chatKey, sender)
+    return `🤖【${bn}·定时】已取消，未创建任务。`
+  }
+}
+
+/** 调度动作 agent：无人值守一律完整红线；超时取任务值与上限较小者（防内外层超时错位导致重复执行）。 */
+export function makeAgentAction(d: BotDeps, maxTimeoutSec = 1200) {
+  return async (kw: Record<string, unknown>): Promise<string> => {
+    const instruction = String(kw.instruction ?? "").trim()
+    if (!instruction) return "指令为空，跳过"
+    const prompt = d.prompts.get("sched-agent", { info_redline: infoRedline(d, ""), instruction })
+    const timeout = Math.max(30, Math.min(Number(kw.task_timeout) || maxTimeoutSec, maxTimeoutSec))
+    const key = sessionKey({ scene: "sched", scope: (String(kw.chat_key || "") || `sched:${instruction.slice(0, 16)}`).replaceAll("|", "/"), tier: "public" })
+    return (await d.agent.ask(prompt, key, { timeoutSec: timeout, kind: "sched" })) || "（codeagent 无有效输出）"
+  }
+}

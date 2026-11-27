@@ -24,14 +24,21 @@ export class GroupContextBuffer {
   readonly ttlSec: number
   private groups: Record<string, GroupBufferMessage[]> = {}
 
-  constructor(opts: { baseDir?: string; maxMessages?: number; ttlSec?: number } = {}) {
+  private readonly file?: string
+
+  constructor(opts: { baseDir?: string; maxMessages?: number; ttlSec?: number; file?: string } = {}) {
     this.baseDir = opts.baseDir ?? projectRoot()
+    this.file = opts.file
     this.maxMessages = Math.max(30, Math.min(Number(opts.maxMessages ?? DEFAULT_MAX), 50))
     this.ttlSec = Math.max(2 * 3600, Math.min(Number(opts.ttlSec ?? DEFAULT_TTL_SEC), 6 * 3600))
     this.load()
   }
 
   storePath(): string {
+    if (this.file) {
+      mkdirSync(path.dirname(this.file), { recursive: true })
+      return this.file
+    }
     const d = path.join(this.baseDir, DATA_DIR_NAME)
     mkdirSync(d, { recursive: true })
     return path.join(d, STORE_NAME)
