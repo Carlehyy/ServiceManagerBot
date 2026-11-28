@@ -252,7 +252,7 @@ class TestHelpGolden(unittest.TestCase):
             "  • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线\n"
             "  • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件\n"
             "  • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档\n"
-            "  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接 CodeAgent\n"
+            "  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接智能后端\n"
             "  • /新话题 → 开新话题（切断历史；旧话题 /会话切 tN 可回）\n"
             "  • /会话 → 查看本会话点（场景×话题×活跃时间）\n"
             "  • 闲聊/问候 → 直接回复\n"

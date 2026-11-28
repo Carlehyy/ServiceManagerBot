@@ -59,10 +59,13 @@
 
 `buildAgent` 按 `SMBOT_AGENT_BACKEND` / `smbot_agent_backend` / `agent_backend` 选择（`none` 关闭；`SMBOT_AGENT_ENABLED=0` 强制关闭）：
 
-1. `http`：OpenAI 兼容接口（密钥只进请求头，不进日志）。
-2. `sdk`：常驻 serve + SSE + 权限/提问自动交互。需注入可用的 `SdkRuntime`。缺凭据、缺 Runtime 或健康检查失败时回落 `print`。`FallbackAgent` 仅在请求**未被受理**时降级。
-3. `print`：本机 codeagent `-p`。
-4. 都不可用 → `NullAgent`。
+1. 未配置 / `auto`：`smbot_llm_*` 三件套齐全时走 http，否则走 **Pi**。
+2. `pi` / `sdk` / `print`：一律走 **Pi**（现网旧配置 `agent_backend=sdk` 映射到 Pi）。
+3. `http`：OpenAI 兼容接口（密钥只进请求头，不进日志）。
+4. `codeagent`：显式回退开关，沿用旧逻辑（注入 `SdkRuntime` → 本机 codeagent `-p`；`FallbackAgent` 仅在请求**未被受理**时降级）。
+5. Pi 权限门失败、模型未配置或都不可用 → `NullAgent`，**不自动回落 CodeAgent**。
+
+后端选择表、权限门与钉死扩展详见 `pi-backend.md`。
 
 测试用 `FakeAgent` / `FakeSdkRuntime` / `FakeCodeHub`。
 
@@ -75,7 +78,7 @@
 
 ## 切换前仍须确认
 
-- 真实 `codeagent_sdk` Runtime 尚未在本进程接入；`agent_backend=sdk` 时会回落 `-p`，直到注入健康的 Runtime。
+- 旧 `codeagent_sdk` Runtime 已由 Pi 取代，无需再接入：`agent_backend=sdk` 映射到 Pi；旧 sdk→`-p` 回落链仅剩显式 `SMBOT_AGENT_BACKEND=codeagent` 回退开关。
 - 启动后续跑的对外推送只实现了收集与命令入口。
 - 隔离模式不会跑系统 `tasks.json` 的 `faq_merge`。
 - `/autofix` 权限保持与 Python 一致（权限内的人都能触发）。

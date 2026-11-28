@@ -97,7 +97,7 @@ FAQ、定时、监听、自动修复的详细说明见 `docs/guides/服务经理
 
 ## 本候选已知缺口（不挡住自测，切换前要心里有数）
 
-- 真实 `codeagent_sdk` Runtime 尚未接入本进程。配置为 `agent_backend=sdk` 时，缺凭据或未注入 Runtime 会回落 codeagent `-p`。
+- Agent 默认后端为 Pi：`agent_backend` 为空/`auto`/`sdk`/`print`/`pi` 都映射到 Pi；Pi 权限门失败或模型未配置时返回 NullAgent，不自动回落 CodeAgent。旧 `codeagent_sdk` 常驻 serve 回落链仅保留在显式 `SMBOT_AGENT_BACKEND=codeagent` 回退开关与 Python 回退版（见 `docs/architecture/pi-backend.md`）。
 - 中断 MR 检视的对外自动续跑 / 历史重放只有收集与命令入口，开发期不会向群自动推送。
 - 隔离模式下不会执行系统 `tasks.json` 的午夜 FAQ 合并；切换到共享数据并打开调度器后才会按系统任务跑。
 

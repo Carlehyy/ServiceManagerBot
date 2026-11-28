@@ -5,7 +5,7 @@
   • /codehub <操作> or 自然语言 → 查 CodeHub MR/CR/流水线
   • /onebox <操作> or 自然语言 → 操作 OneBox 云空间文件
   • /wiki <查询> or 自然语言 → 读取/搜索 WIKI 文档
-  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接 CodeAgent
+  • /teamwork <任务> → 进入协作模式（再输 /teamwork 退出），后续 @我直接对接智能后端
   • /新话题 → 开新话题（切断历史；旧话题 /会话切 tN 可回）
   • /会话 → 查看本会话点（场景×话题×活跃时间）
   • 闲聊/问候 → 直接回复

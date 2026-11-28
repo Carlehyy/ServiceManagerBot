@@ -46,9 +46,9 @@
 | `ws_url` | `ws://127.0.0.1:4080` | WeLinkBot.exe WS 桥接地址 |
 | `callback_port` | `4081` | HTTP 回调端口（send_msg.py 走它发消息） |
 | `source_repo` | （必填） | WeITSM 源码工作区根目录；启动时校验存在，缺了直接退出 |
-| `codeagent` | （必填） | codeagentcli 可执行文件路径；同上校验 |
-| `codeagent_cwd` | `""` | codeagent 工作目录 |
-| `codeagent_ca_cert` | `""` | CA 证书路径 |
+| `codeagent` | （必填，仅回退链） | codeagentcli 可执行文件路径；同上校验。仅 Python 回退版与显式 `SMBOT_AGENT_BACKEND=codeagent` 后端使用；TS 主线默认 Pi，不依赖 |
+| `codeagent_cwd` | `""` | codeagent 工作目录（仅回退链使用） |
+| `codeagent_ca_cert` | `""` | CA 证书路径（仅回退链使用） |
 | `welinkbot_exe` | `""` | WeLinkBot.exe 路径；留空按 `path_search_hints` 探测（支持 `*` 通配） |
 | `welinkbot_config` | `""` | WeLinkBot 配置路径 |
 | `records_dir` / `state_file` | `records` / `state.json` | 运行记录/会话状态 |
@@ -87,12 +87,12 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `agent_backend` | `print` | `sdk`=常驻 serve（推荐）/ `print`=每次 -p |
-| `agent_global_slots` | `8` | SDK 并发槽（检视与答疑共享；当前检视 5 + 答疑 3；-p 后端强制串行=1，防 EBADF）。提高需观察答疑延迟/API 429/serve 稳定性 |
-| `agent_fallback_to_print` | `true` | SDK 不可用自动回落 |
-| `agent_permission_mode` | `default` | SDK 权限模式 |
+| `agent_backend` | `print` | TS 主线：未配置/`auto`/`sdk`/`print`/`pi` 均映射到 **Pi**（默认 Pi 后端）；仅显式 `SMBOT_AGENT_BACKEND=codeagent` 走旧回退链；Pi 权限门失败返回 NullAgent，不自动回落。见 `docs/architecture/pi-backend.md` |
+| `agent_global_slots` | `8` | Agent 并发槽：TS 主线 Pi 并发闸复用同一字段；Python 回退版 SDK 检视与答疑共享（`-p` 后端强制串行=1，防 EBADF） |
+| `agent_fallback_to_print` | `true` | 仅 Python 回退版/显式 codeagent 后端：SDK 不可用自动回落（TS 主线 Pi 不自动回落） |
+| `agent_permission_mode` | `default` | 仅 Python 回退版：SDK 权限模式 |
 
-**serve 死亡自愈（2026-11-13 起）**：常驻 serve 死亡/僵死时，答疑与路由自动降级 `-p` 并**复用同一会话**继续服务（日志特征：`SDK 未受理即失败(stream_down/connect_failed)，降级 -p`），延迟约 +5~10s 但不再整批回兜底文案。排查看 `logs/bot-stdout.log` 的 `SSE 订阅断开` 与 `[agent] 失败(...)|detail` 行；恢复手段：重启 bot 重新拉起 serve。详见 `docs/design_agent-fallback-fix.md`。
+**serve 死亡自愈（2026-11-13 起；仅 Python 回退版常驻 serve 后端的语义，TS 主线默认 Pi、不涉及）**：常驻 serve 死亡/僵死时，答疑与路由自动降级 `-p` 并**复用同一会话**继续服务（日志特征：`SDK 未受理即失败(stream_down/connect_failed)，降级 -p`），延迟约 +5~10s 但不再整批回兜底文案。排查看 `logs/bot-stdout.log` 的 `SSE 订阅断开` 与 `[agent] 失败(...)|detail` 行；恢复手段：重启 bot 重新拉起 serve。详见 `docs/design_agent-fallback-fix.md`。
 
 ### 4.4 超时/阈值（节选，schema 有完整清单）
 
@@ -192,7 +192,9 @@
 改这些文件即改 bot 的“说话方式/红线口径”，保存后 5 秒生效。
 **注意**：`prompts/_shared/info-redline.md` 是安全红线，误改会导致泄密口径漂移——修改前确认与 `docs/config-driven-design.md` 的红线原文一致。
 
-## 六、新机器部署（一次性）
+## 六、新机器部署（一次性；本节为 Python 回退版部署）
+
+> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；默认 Pi 后端，先在后台「模型配置」保存 provider 与默认模型，不依赖 codeagent 可执行文件）。
 
 ```powershell
 git clone <repo>; cd 服务经理Bot
