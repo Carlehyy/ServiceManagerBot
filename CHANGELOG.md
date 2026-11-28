@@ -9,6 +9,7 @@
 - 后台新增「模型配置」页与 `/api/admin/models`（需登录，密钥只写不回显、测试连接直连不走代理），保存即生成 Pi 受控目录的 models.json / settings.json；预置内网 provider（12 个模型，K=1024）。
 - 修复 Node 22.20 在含中文的 Windows 路径上 `fs.cpSync` 崩溃；MR 时间范围用例不再依赖运行时刻。
 - 文档：`docs/architecture/pi-backend.md`、`docs/architecture/pi-model-config.md`、`docs/releases/1.0.0-rc.2.md`。
+- 修正闲聊自介：平台注入服务经理Bot 人设（优先于工作区上下文），chitchat/qa 提示词同步；不再把自己说成 WeITSM 助手。
 
 ## 1.0.0-rc.1 — 2026-11-27
 

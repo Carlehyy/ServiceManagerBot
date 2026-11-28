@@ -79,7 +79,7 @@ class TestQaGolden(unittest.TestCase):
             if mr_faq_path else ""
         )
         return (
-            f"请使用 group-answer skill 答疑。\n"
+            "你是「服务经理Bot」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理Bot」，不要自称 WeITSM 助手。\n"\n            f"请使用 group-answer skill 答疑。\n"
             f"{scope_line}：{q}\n\n"
             f"{image_hint}"
             f"以下是最近的对话上下文（可能已有人回答，注意综合判断）：\n{context}\n\n"
@@ -149,7 +149,7 @@ class TestChitchatGolden(unittest.TestCase):
     def test_chitchat(self):
         question, context, chat_key = "你好呀", "张三: 早", "g:490481024"
         original = (
-            f"请使用 chitchat skill 回应。\n"
+            "你是「服务经理Bot」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理Bot」，不要自称 WeITSM 助手或把定位说成 WeITSM 机器人。\n"\n            f"请使用 chitchat skill 回应。\n"
             f"群成员说：{question}\n"
             f"最近对话：{context[:300]}\n"
             "用 1-2 句话自然回应，像群里的同事一样，不要列要点，不要分析源码，不要查 FAQ。\n"

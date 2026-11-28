@@ -19,6 +19,7 @@ import {
   type DefaultModelRef,
   type ModelConfig,
 } from "./models.js"
+import { composePiSystemPrompt } from "./identity.js"
 
 type PiSdk = typeof import("@earendil-works/pi-coding-agent")
 type PiSession = Awaited<ReturnType<PiSdk["createAgentSession"]>>["session"]
@@ -102,8 +103,10 @@ export class SdkPiRuntime implements PiRuntime {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
+      // 不加载 cwd（现网是 source_repo / WeITSM 工作区）下的 AGENTS.md 等，避免工作区文件改写人设。
       noContextFiles: true,
-      ...(this.opts.systemPrompt ? { systemPrompt: this.opts.systemPrompt } : {}),
+      // 平台人设覆盖/前置默认系统提示，优先于任何工作区上下文。
+      systemPromptOverride: (base) => composePiSystemPrompt(base, this.opts.systemPrompt),
       // 只认受控目录下钉死的权限扩展；其它来源（含项目 .pi/extensions）全部丢弃。
       extensionsOverride: (base) => ({
         ...base,
