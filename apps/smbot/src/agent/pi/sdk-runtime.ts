@@ -12,6 +12,8 @@ import { PiGateError, PI_GATE } from "./errors.js"
 import type { PiRuntime } from "./client.js"
 import type { PreparedPiEnv } from "./runtime.js"
 import { deniedToolNames, PINNED_PERMISSION_EXTENSION } from "./policy.js"
+import { defaultSessionPolicyBinder, type SessionPolicyBinding } from "./role-policy.js"
+import { buildSessionCustomTools, type ToolDefLike } from "./gated-tools.js"
 import {
   ensureNoProxy,
   providerHosts,
@@ -30,8 +32,14 @@ type PiSettings = ReturnType<PiSdk["SettingsManager"]["inMemory"]>
 /** 只读候选工具；最终以策略 allow 为准。 */
 export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"] as const
 
+/** 运行时唯一会写入进程环境的键：受控 agentDir 指针（扩展模块加载时读取）。不含任何密钥。 */
+export const PI_RUNTIME_ENV_KEYS = ["PI_CODING_AGENT_DIR", "PI_PERMISSION_SYSTEM_POLICY_AGENT_DIR"] as const
+
 export interface SdkPiRuntimeOptions {
-  /** Pi 工作目录（工具路径解析）。 */
+  /**
+   * 兜底/管理员额外只读范围（业务源码区等）。逐会话工作目录由 SessionPolicyBinding.cwd 决定
+   * （团队/管理员=个人工作区，游客=空沙箱），不再进程级共用。
+   */
   cwd: string
   /** 每次建会话前读取，后台保存后新会话即用新模型。 */
   loadModels: () => ModelConfig
@@ -42,14 +50,23 @@ export interface SdkPiRuntimeOptions {
   /** 仅冒烟测试：不做平台侧 exclude，单独验证扩展本身会拦。 */
   skipPolicyExclude?: boolean
   systemPrompt?: string
+  /**
+   * 按角色+工号解析会话策略绑定。未提供时用默认绑定器（agentDir 派生工作区根，
+   * legacyCwd=本 cwd）；PiAgent 通常显式传入，保证与入口角色认定一致。
+   */
+  sessionPolicy?: (o: { role?: unknown; requesterId: unknown }) => SessionPolicyBinding
+}
+
+export function allowedToolsForPolicy(policy: { tools: Record<string, unknown>; defaultPolicy: { tools: string } }, wanted: readonly string[] = READ_ONLY_TOOLS): string[] {
+  const denied = new Set(deniedToolNames(policy as Parameters<typeof deniedToolNames>[0]))
+  return wanted.filter((t) => {
+    const v = policy.tools[t]
+    return !denied.has(t) && (v === "allow" || (v === undefined && policy.defaultPolicy.tools === "allow"))
+  })
 }
 
 export function allowedTools(env: PreparedPiEnv, wanted: readonly string[] = READ_ONLY_TOOLS): string[] {
-  const denied = new Set(deniedToolNames(env.policy))
-  return wanted.filter((t) => {
-    const v = env.policy.tools[t]
-    return !denied.has(t) && (v === "allow" || (v === undefined && env.policy.defaultPolicy.tools === "allow"))
-  })
+  return allowedToolsForPolicy(env.policy, wanted)
 }
 
 export function extensionNameFromPath(agentDir: string, file: string): string {
@@ -81,9 +98,9 @@ export class SdkPiRuntime implements PiRuntime {
 
   async start(env: PreparedPiEnv): Promise<void> {
     this.env = env
-    // 扩展在模块加载时读 getAgentDir()，必须先指向受控目录。
-    process.env.PI_CODING_AGENT_DIR = env.agentDir
-    process.env.PI_PERMISSION_SYSTEM_POLICY_AGENT_DIR = env.agentDir
+    // 运行时唯一会写入进程环境的键：两个受控目录指针（见 PI_RUNTIME_ENV_KEYS）。
+    // 密钥只经 setRuntimeApiKey 内存注入，绝不进环境变量；团队/游客会话没有任何执行工具，不存在子进程环境注入。
+    for (const key of PI_RUNTIME_ENV_KEYS) process.env[key] = env.agentDir
     this.sdk = await import("@earendil-works/pi-coding-agent")
     const cfg = this.opts.loadModels()
     ensureNoProxy(providerHosts(cfg))
@@ -95,22 +112,22 @@ export class SdkPiRuntime implements PiRuntime {
     })
     await this.applyKeys(cfg)
     this.settings = this.sdk.SettingsManager.inMemory({})
-    // 启动时先加载一份，既是自检（扩展必须加载成功），也给 loadedExtensions() 用。
-    const first = await this.buildLoader(env)
+    // 启动时先加载一份（用兜底 cwd 自检：扩展必须加载成功），也给 loadedExtensions() 用；逐会话另有自己的 loader。
+    const first = await this.buildLoader(env, this.opts.cwd)
     this.loader = first.loader
     this.loaded = first.names
     this.started = true
   }
 
   /**
-   * 每个会话一份独立的 ResourceLoader（= 一份独立的扩展实例）。
+   * 每个会话一份独立的 ResourceLoader（= 一份独立的扩展实例）+ 会话自己的工作目录。
    * 共用一个 loader 时，扩展实例里缓存的 ctx 属于最后创建的那个会话，更早创建的会话再调工具就会得到
    * "This extension ctx is stale after session replacement" 而失败（同一进程里有路由 once 会话、闲聊/答疑会话并存）。
    */
-  private async buildLoader(env: PreparedPiEnv): Promise<{ loader: PiLoader; names: string[] }> {
+  private async buildLoader(env: PreparedPiEnv, cwd: string): Promise<{ loader: PiLoader; names: string[] }> {
     const extRoot = path.join(env.agentDir, "extensions")
     const loader = new this.sdk!.DefaultResourceLoader({
-      cwd: this.opts.cwd,
+      cwd,
       agentDir: env.agentDir,
       settingsManager: this.settings!,
       noSkills: true,
@@ -182,29 +199,41 @@ export class SdkPiRuntime implements PiRuntime {
     return this.sessions.get(sessionId)?.getActiveToolNames() ?? []
   }
 
-  async createSession(_opts: { convKey: string; requesterId: string; kind: string }): Promise<string> {
+  /** 按角色+工号解析会话策略绑定（PiAgent 传入显式 binding 时优先；否则用注入/默认绑定器）。 */
+  private sessionBinding(opts: { role?: unknown; requesterId: unknown; binding?: SessionPolicyBinding }): SessionPolicyBinding {
+    if (opts.binding) return opts.binding
+    if (this.opts.sessionPolicy) return this.opts.sessionPolicy({ role: opts.role, requesterId: opts.requesterId })
+    return defaultSessionPolicyBinder({ agentDir: this.env?.agentDir ?? "", legacyCwd: this.opts.cwd })({ role: opts.role, requesterId: opts.requesterId })
+  }
+
+  async createSession(opts: { convKey: string; requesterId: string; kind: string; role?: string; binding?: SessionPolicyBinding }): Promise<string> {
     if (!this.started || !this.sdk || !this.env) throw new Error("pi_runtime_not_started")
     const cfg = await this.refreshModels()
     const ref = this.opts.model ?? cfg.defaultModel
     if (!ref) throw new PiGateError(PI_GATE.MODEL_NOT_CONFIGURED, "后台未设置默认模型，拒绝启动该次 Agent")
     const model = this.models!.getModel(ref.provider, ref.model)
     if (!model) throw new PiGateError(PI_GATE.MODEL_NOT_CONFIGURED, `模型 ${ref.provider}/${ref.model} 未在 models.json 中`)
-    const { loader, names } = await this.buildLoader(this.env)
+    // 逐会话策略绑定：按该人角色与个人工作目录选 cwd / 工具 / 路径门；共享策略文件不再按角色改写。
+    const binding = this.sessionBinding(opts)
+    const { loader, names } = await this.buildLoader(this.env, binding.cwd)
     if (!names.includes(PINNED_PERMISSION_EXTENSION.name)) {
       throw new PiGateError(PI_GATE.EXTENSION_NOT_LOADED, "权限扩展未强制加载成功，拒绝启动该次 Agent")
     }
-    const wanted = this.opts.tools ?? [...READ_ONLY_TOOLS]
-    const tools = this.opts.skipPolicyExclude ? wanted : allowedTools(this.env, wanted)
+    const wanted = this.opts.tools ?? [...binding.tools]
+    const tools = this.opts.skipPolicyExclude ? wanted : allowedToolsForPolicy(binding.policy, wanted)
+    // customTools 同名覆盖内置工具：路径门在工具层机械校验（..、绝对路径越界、符号链接、UNC/盘符、红线）
+    const customTools = buildSessionCustomTools(this.sdk as unknown as Parameters<typeof buildSessionCustomTools>[0], binding, { only: tools }) as unknown as ToolDefLike[]
     const { session } = await this.sdk.createAgentSession({
-      cwd: this.opts.cwd,
+      cwd: binding.cwd,
       agentDir: this.env.agentDir,
       modelRuntime: this.models!,
       model,
       thinkingLevel: "off",
       resourceLoader: loader,
       settingsManager: this.settings!,
-      sessionManager: this.sdk.SessionManager.inMemory(this.opts.cwd),
+      sessionManager: this.sdk.SessionManager.inMemory(binding.cwd),
       tools,
+      customTools: customTools as never,
       ...(this.opts.skipPolicyExclude ? {} : { excludeTools: deniedToolNames(this.env.policy) }),
     })
     this.sessions.set(session.sessionId, session)

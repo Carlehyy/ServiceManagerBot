@@ -17,4 +17,5 @@ export const PI_GATE = {
   ACL_DENIED: "acl_denied",
   ASK_UNSUPPORTED: "ask_denied_no_ui",
   MODEL_NOT_CONFIGURED: "pi_model_not_configured",
+  ROLE_POLICY: "role_policy_bind_failed",
 } as const

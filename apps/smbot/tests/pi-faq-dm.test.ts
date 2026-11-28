@@ -13,9 +13,11 @@ import {
   SdkPiRuntime,
   allowedTools,
   deniedToolNames,
+  defaultSessionPolicyBinder,
   normalizeModelConfig,
   permissionResource,
   preparePiAgentDir,
+  supersetPermissionPolicy,
   withReadOnlyFiles,
   type ModelConfig,
 } from "../src/agent/pi/index.js"
@@ -100,14 +102,20 @@ describe("withReadOnlyFiles：只额外放开精确文件", () => {
     expect(DEFAULT_PERMISSION_POLICY.defaultPolicy).toEqual({ tools: "deny", bash: "deny", mcp: "deny", skills: "deny", special: "deny" })
   })
 
-  it("只加一条精确文件 allow；通配符、目录、相对路径一律忽略；旧的 external_directory:* 先清掉", () => {
+  it("只加一条精确文件 allow；通配符、目录、相对路径一律忽略；旧的 external_directory 精确文件条目先清掉（目录级通配放行保留）", () => {
     const faq = path.resolve("data", "FAQ.md")
     const p = withReadOnlyFiles(
-      { ...DEFAULT_PERMISSION_POLICY, special: { ...DEFAULT_PERMISSION_POLICY.special, "external_directory:d:/old/*": "allow" } },
+      { ...DEFAULT_PERMISSION_POLICY, special: { ...DEFAULT_PERMISSION_POLICY.special, "external_directory:d:/old/faq.md": "allow", "external_directory:d:/legacy-src/*": "allow" } },
       [faq, path.resolve("data") + path.sep, path.resolve("data", "*.json"), "data/relative.md", ""],
     )
-    const allows = Object.entries(p.special).filter(([k]) => k.startsWith(EXTERNAL_FILE_PREFIX))
-    expect(allows).toEqual([[EXTERNAL_FILE_PREFIX + permissionResource(faq), "allow"]])
+    type Entry = [string, unknown]
+    const byKey = (x: Entry, y: Entry) => x[0].localeCompare(y[0])
+    const allows = Object.entries(p.special).filter(([k]) => k.startsWith(EXTERNAL_FILE_PREFIX)).sort(byKey) as Entry[]
+    expect(allows).toEqual(([
+      [EXTERNAL_FILE_PREFIX + permissionResource(faq), "allow"],
+      // 目录级通配放行不是精确文件白名单，保持不动
+      ["external_directory:d:/legacy-src/*", "allow"],
+    ] as Entry[]).sort(byKey))
     expect(p.special.external_directory).toBe("deny")
     expect(p.tools.write).toBe("deny")
     expect(p.tools.bash).toBe("deny")
@@ -131,7 +139,7 @@ describe("withReadOnlyFiles：只额外放开精确文件", () => {
     const env = preparePiAgentDir({ agentDir, cwd: root, extensionSourceDir: stub, readOnlyFiles: [faq] })
     const written = JSON.parse(readFileSync(env.policyPath, "utf8"))
     expect(written.special[EXTERNAL_FILE_PREFIX + permissionResource(faq)]).toBe("allow")
-    writeFileSync(env.policyPath, JSON.stringify({ ...written, special: { ...written.special, "external_directory:d:/evil/*": "allow" } }))
+    writeFileSync(env.policyPath, JSON.stringify({ ...written, special: { ...written.special, "external_directory:d:/evil/x.md": "allow" } }))
     const again = preparePiAgentDir({ agentDir, cwd: root, readOnlyFiles: [faq] })
     expect(Object.keys(again.policy.special).filter((k) => k.startsWith(EXTERNAL_FILE_PREFIX))).toEqual([EXTERNAL_FILE_PREFIX + permissionResource(faq)])
   })
@@ -148,12 +156,23 @@ describe.skipIf(!hasReal)("真实 Pi + 真实 pi-permission-system：FAQ 可读�
     writeFileSync(path.join(root, "data", "smbot_admin.token"), "SECRET-TOKEN")
     writeFileSync(path.join(root, "src", "inside.txt"), "INSIDE-OK")
     const { baseUrl, toolResults } = await toolCallingModel()
-    const env = preparePiAgentDir({ agentDir: path.join(root, "pi-agent"), cwd: root, extensionSourceDir: REAL_EXT, readOnlyFiles: [faq] })
-    const rt = new SdkPiRuntime({ cwd: path.join(root, "src"), loadModels: () => cfgFor(baseUrl) })
+    // 共享策略文件 = 静态超集（管理员额外只读 src 业务源码区；按角色收紧由逐会话绑定完成）
+    const env = preparePiAgentDir({
+      agentDir: path.join(root, "pi-agent"),
+      cwd: root,
+      extensionSourceDir: REAL_EXT,
+      policyText: JSON.stringify(supersetPermissionPolicy({ baseDir: root, readOnlyFiles: [faq], legacyCwds: [path.join(root, "src")] })),
+      readOnlyFiles: [faq],
+    })
+    const rt = new SdkPiRuntime({
+      cwd: path.join(root, "src"),
+      loadModels: () => cfgFor(baseUrl),
+      sessionPolicy: defaultSessionPolicyBinder({ agentDir: path.join(root, "pi-agent"), baseDir: root, readOnlyFiles: [faq], legacyCwd: path.join(root, "src") }),
+    })
     await rt.start(env)
-    const run = async (tool: string, target: string): Promise<string> => {
+    const run = async (tool: string, target: string, role = "admin"): Promise<string> => {
       const before = toolResults.length
-      const sid = await rt.createSession({ convKey: "k", requesterId: "h00914276", kind: "chat" })
+      const sid = await rt.createSession({ convKey: "k", requesterId: "h00914276", kind: "chat", role })
       const r = await rt.prompt(sid, `TOOL::${tool}::${target}`, { timeoutSec: 60, requesterId: "h00914276" })
       expect(r.accepted).toBe(true)
       return toolResults.slice(before).join("\n")
@@ -199,12 +218,22 @@ describe.skipIf(!hasReal)("多会话并存：先建的会话不会因后建会�
     const faq = path.join(root, "data", "FAQ.md")
     writeFileSync(faq, "A: FAQ-MARK\n")
     const { baseUrl, toolResults } = await toolCallingModel()
-    const env = preparePiAgentDir({ agentDir: path.join(root, "pi-agent"), cwd: root, extensionSourceDir: REAL_EXT, readOnlyFiles: [faq] })
-    const rt = new SdkPiRuntime({ cwd: path.join(root, "src"), loadModels: () => cfgFor(baseUrl) })
+    const env = preparePiAgentDir({
+      agentDir: path.join(root, "pi-agent"),
+      cwd: root,
+      extensionSourceDir: REAL_EXT,
+      policyText: JSON.stringify(supersetPermissionPolicy({ baseDir: root, readOnlyFiles: [faq], legacyCwds: [path.join(root, "src")] })),
+      readOnlyFiles: [faq],
+    })
+    const rt = new SdkPiRuntime({
+      cwd: path.join(root, "src"),
+      loadModels: () => cfgFor(baseUrl),
+      sessionPolicy: defaultSessionPolicyBinder({ agentDir: path.join(root, "pi-agent"), baseDir: root, readOnlyFiles: [faq], legacyCwd: path.join(root, "src") }),
+    })
     await rt.start(env)
     try {
-      const a = await rt.createSession({ convKey: "a", requesterId: "h00914276", kind: "chat" })
-      const b = await rt.createSession({ convKey: "b", requesterId: "h00914276", kind: "chat" })
+      const a = await rt.createSession({ convKey: "a", requesterId: "h00914276", kind: "chat", role: "admin" })
+      const b = await rt.createSession({ convKey: "b", requesterId: "h00914276", kind: "chat", role: "admin" })
       for (let i = 0; i < 2; i += 1) {
         const o = await rt.createSession({ convKey: `once:${i}`, requesterId: "once", kind: "once" })
         await rt.prompt(o, "路由", { timeoutSec: 30, requesterId: "once" })
@@ -225,14 +254,23 @@ describe.skipIf(!hasReal)("多会话并存：先建的会话不会因后建会�
 })
 
 describe("E：Pi 会话映射与 once", () => {
+  function fakeEnv(): ReturnType<typeof preparePiAgentDir> {
+    const root = tmp()
+    const stub = path.join(root, "ext")
+    mkdirSync(stub, { recursive: true })
+    writeFileSync(path.join(stub, "package.json"), JSON.stringify({ name: "pi-permission-system", version: "0.8.0" }))
+    writeFileSync(path.join(stub, "index.ts"), "export default function () {}\n")
+    return preparePiAgentDir({ agentDir: path.join(root, "pi-agent"), cwd: root, extensionSourceDir: stub })
+  }
+
   it("SQLite 里记着已失效的会话 ID（进程重启）：重建会话，不报 404、不丢这条消息", async () => {
     const dbFile = path.join(tmp(), "s.db")
     const store = new AgentSessionStore(null, () => Date.now() / 1000, dbFile)
     const key = "chat|dm_h00914276|public|main"
     store.set(`pi:${key}`, "stale-id-from-old-process", "chat")
     const rt = new FakePiRuntime()
-    const agent = new PiAgent({ env: { policy: DEFAULT_PERMISSION_POLICY, extensionConfig: { yoloMode: false } } as never, runtime: rt, store })
-    const res = await agent.ask("你好", { chatKey: key, timeoutSec: 5 })
+    const agent = new PiAgent({ env: fakeEnv(), runtime: rt, store })
+    const res = await agent.ask("你好", { chatKey: key, timeoutSec: 5, requesterId: "h00914276", role: "team" })
     expect(res.ok).toBe(true)
     expect(rt.sessions.has("stale-id-from-old-process")).toBe(false)
     const mapped = store.get(`pi:${key}`)
@@ -240,7 +278,7 @@ describe("E：Pi 会话映射与 once", () => {
     expect(rt.sessions.has(mapped)).toBe(true)
     expect(rt.prompts).toHaveLength(1)
     // 第二条走同一会话
-    await agent.ask("再来", { chatKey: key, timeoutSec: 5 })
+    await agent.ask("再来", { chatKey: key, timeoutSec: 5, requesterId: "h00914276", role: "team" })
     expect(store.get(`pi:${key}`)).toBe(mapped)
     expect(rt.prompts.map((p) => p.sessionId)).toEqual([mapped, mapped])
     store.close()
@@ -249,7 +287,7 @@ describe("E：Pi 会话映射与 once", () => {
   it("once：不进内存映射、不写 SQLite，用完即释放", async () => {
     const store = new AgentSessionStore(null, () => Date.now() / 1000, null)
     const rt = new FakePiRuntime()
-    const agent = new PiAgent({ env: { policy: DEFAULT_PERMISSION_POLICY, extensionConfig: { yoloMode: false } } as never, runtime: rt, store })
+    const agent = new PiAgent({ env: fakeEnv(), runtime: rt, store })
     for (let i = 0; i < 3; i += 1) expect((await agent.askOnce("路由", { timeoutSec: 5 })).ok).toBe(true)
     expect(Object.keys(store.allSessionMeta()).filter((k) => k.startsWith("once:"))).toEqual([])
     expect(rt.disposed).toHaveLength(3)

@@ -271,13 +271,13 @@ const REAL_SDK = path.resolve("node_modules", "@earendil-works", "pi-coding-agen
 const hasReal = existsSync(path.join(REAL_EXT, "package.json")) && existsSync(path.join(REAL_SDK, "package.json"))
 
 describe.skipIf(!hasReal)("真实 Pi SDK + 真实 pi-permission-system@0.8.0（本地假模型服务）", () => {
-  it("默认后端走 Pi：权限扩展已加载、用后台默认模型对话、bash 不下发给模型", async () => {
+  it("默认后端走 Pi：权限扩展已加载、用后台默认模型对话、管理员会话只读工具、游客零工具", async () => {
     const { baseUrl, calls } = await fakeOpenAI("你好")
     const root = tmp()
     saveModelConfig(root, cfgFor(baseUrl))
     const agent = buildAgent({ store: null, callbackPort: 14081, baseDir: root, config: {}, env: { SMBOT_PI_AGENT_DIR: path.join(root, "pi-agent") }, piExtensionSourceDir: REAL_EXT })
     expect(agent.backend).toBe("pi")
-    const res = await agent.ask("请回复你好", { chatKey: "chat|dm_h00914276|public|main", timeoutSec: 30 })
+    const res = await agent.ask("请回复你好", { chatKey: "chat|dm_h00914276|public|main", timeoutSec: 30, requesterId: "h00914276", role: "admin" })
     expect(res.text).toBe("你好")
     expect(res.ok).toBe(true)
     const chat = calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!
@@ -286,8 +286,16 @@ describe.skipIf(!hasReal)("真实 Pi SDK + 真实 pi-permission-system@0.8.0（�
     const toolNames = (chat.body.tools ?? []).map((t: any) => t.function?.name)
     expect(toolNames).toContain("read")
     expect(toolNames).not.toContain("bash")
-    expect(toolNames).not.toContain("write")
-    expect(toolNames).not.toContain("edit")
+    expect(toolNames).not.toContain("agent")
+    expect(toolNames).not.toContain("task")
+    // 管理员可写自己的工作区（平台路径门收紧到个人工作区）
+    expect(toolNames).toContain("write")
+    expect(toolNames).toContain("edit")
+    // 未传角色（缺省=fail-closed 游客）：零文件系统工具，模型拿不到任何工具
+    const guest = await agent.ask("请回复你好", { chatKey: "chat|dm_z00100002|public|main", timeoutSec: 30, requesterId: "z00100002" })
+    expect(guest.ok).toBe(true)
+    const guestChat = calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!
+    expect((guestChat.body.tools ?? []).map((t: any) => t.function?.name)).toEqual([])
     agent.close()
   }, 60_000)
 

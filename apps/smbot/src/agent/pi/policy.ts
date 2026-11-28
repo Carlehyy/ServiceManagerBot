@@ -100,13 +100,15 @@ export const EXTERNAL_FILE_PREFIX = "external_directory:"
 
 /**
  * 在默认全 deny 的基础上，只为「明确列出的单个文件」开放外部目录读取（仍受 tools.read 限制，写/改/bash 仍全 deny）。
- * 先清掉策略里已有的 external_directory:* 条目，再按白名单重建，避免陈旧路径或手写放行残留。
+ * 先清掉策略里已有的 external_directory 精确文件条目，再按白名单重建，避免陈旧路径或手写放行残留；
+ * 目录级通配放行（external_directory:<dir>/*，如管理员额外只读范围）是另一类授权，保持不动。
  * 含通配符、以分隔符结尾（目录）的路径一律忽略，保证只放行精确文件。
  */
 export function withReadOnlyFiles(policy: PermissionPolicy, files: readonly string[]): PermissionPolicy {
   const special: Record<string, PolicyValue> = {}
   for (const [k, v] of Object.entries(policy.special)) {
-    if (!k.startsWith(EXTERNAL_FILE_PREFIX)) special[k] = v
+    if (k.startsWith(EXTERNAL_FILE_PREFIX) && !k.includes("*")) continue
+    special[k] = v
   }
   for (const f of files) {
     const raw = String(f ?? "").trim()

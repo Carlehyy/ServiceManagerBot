@@ -31,7 +31,53 @@ export {
   type PreparePiOptions,
 } from "./runtime.js"
 export { FakePiRuntime, PiAgent, requesterFromAgentKey, type PiAgentOptions, type PiRuntime } from "./client.js"
-export { SdkPiRuntime, READ_ONLY_TOOLS, allowedTools, extensionNameFromPath, type SdkPiRuntimeOptions } from "./sdk-runtime.js"
+export { SdkPiRuntime, READ_ONLY_TOOLS, PI_RUNTIME_ENV_KEYS, allowedTools, allowedToolsForPolicy, extensionNameFromPath, type SdkPiRuntimeOptions } from "./sdk-runtime.js"
+export {
+  CONFIG_KEY_ROLE_POLICIES,
+  CONFIG_KEY_TEAM_WORKSPACE_ROOT,
+  READ_TOOLS,
+  TEAM_TOOLS,
+  WRITE_TOOLS,
+  adminPermissionPolicy,
+  bindSessionPolicy,
+  defaultSessionPolicyBinder,
+  guestPermissionPolicy,
+  normalizeRole,
+  normalizeRolePolicyConfig,
+  redLinePaths,
+  resolveTeamWorkspaceRoot,
+  safeWorkspaceName,
+  supersetPermissionPolicy,
+  type BindSessionPolicyInput,
+  type RoleName,
+  type RolePolicyConfig,
+  type SessionPolicyBinding,
+  type SupersetPolicyOptions,
+} from "./role-policy.js"
+export {
+  checkPathAllowed,
+  isPathWithinKey,
+  makePathGate,
+  pathGateKey,
+  resolveRealPath,
+  toolPathFromParams,
+  type PathGateDecision,
+  type PathGateOptions,
+} from "./pathgate.js"
+export {
+  WEBFETCH_MAX_REDIRECTS,
+  bashCommandDeniedReason,
+  buildSessionCustomTools,
+  commandTokens,
+  deniedSsrfHost,
+  globToRegExp,
+  globToolDef,
+  webFetchToolDef,
+  wrapBashTool,
+  wrapWithGate,
+  type GatedToolSdk,
+  type ToolDefLike,
+} from "./gated-tools.js"
 export {
   EMPTY_MODEL_CONFIG,
   K,

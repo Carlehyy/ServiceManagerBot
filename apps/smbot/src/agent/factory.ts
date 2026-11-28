@@ -17,7 +17,7 @@ import { codeagentEnv, runCmd, type CommandRunner } from "./runner.js"
 import type { AgentSessionStore } from "./session-store.js"
 import { SdkAgent, type SdkRuntime } from "./sdk.js"
 import { FallbackAgent } from "./fallback.js"
-import { PiAgent, PiGateError, SdkPiRuntime, loadModelConfig, preparePiAgentDir, resolvePiAgentDir, type PiRuntime } from "./pi/index.js"
+import { PiAgent, PiGateError, SdkPiRuntime, loadModelConfig, preparePiAgentDir, resolvePiAgentDir, resolveTeamWorkspaceRoot, supersetPermissionPolicy, normalizeRolePolicyConfig, defaultSessionPolicyBinder, bindSessionPolicy, type PiRuntime } from "./pi/index.js"
 
 export interface AgentFactoryInput {
   baseDir: string
@@ -81,28 +81,54 @@ function buildPiAgent(input: AgentFactoryInput): AgentClient {
   const src = input.piExtensionSourceDir
     || String(env.SMBOT_PI_PERMISSION_SOURCE || cfg.pi_permission_source || "")
     || (existsSync(path.join(bundled, "package.json")) ? bundled : "")
-  // Pi 的工作目录只开放业务源码区：pi_cwd > source_repo；都没有就用 agentDir/workspace（空目录）。
-  // 不用 baseDir（含 eabot_config 凭据）也不用 codeagent_cwd（CodeAgent 产品目录，信息红线）。
+  // FAQ 等只读单文件（与 handlers 的 faq_path 同一来源；隔离模式可能含两份路径）。
+  const readOnlyFiles = input.readOnlyFiles ?? [absOrJoin(input.baseDir, String(cfg.faq_path || DATA_FILE_DEFAULTS.faq))]
+  // 管理员交办的额外只读范围：pi_cwd > source_repo（业务源码区）；都没有则无额外范围。
+  const legacyRaw = String(cfg.pi_cwd || cfg.source_repo || "")
+  const legacyCwd = legacyRaw && exists(legacyRaw) ? legacyRaw : ""
+  const roleCfg = normalizeRolePolicyConfig(cfg)
+  for (const w of roleCfg.warnings) log("agent", `[角色策略] ${w}`)
   const piWorkspace = path.join(agentDir, "workspace")
-  const cwd = String(cfg.pi_cwd || cfg.source_repo || "")
   try {
+    // 装配期即校验团队工作区根（如指向 eabot_config 凭据目录则权限门失败，不回落 CodeAgent）
+    resolveTeamWorkspaceRoot(input.baseDir, agentDir, cfg)
     const prepared = preparePiAgentDir({
       agentDir,
       cwd: input.baseDir,
       extensionSourceDir: src || undefined,
-      // 第一期权限不放松，仅额外放开 FAQ 知识库这一个文件的只读（与 handlers 的 faq_path 同一来源）。
-      readOnlyFiles: input.readOnlyFiles ?? [absOrJoin(input.baseDir, String(cfg.faq_path || DATA_FILE_DEFAULTS.faq))],
+      // 共享策略文件只承载静态超集（所有角色允许项的并集 + FAQ 单文件只读）；
+      // 按角色/按人的收紧全部由逐会话绑定（SessionPolicyBinding）完成，绝不改写这份文件切换角色（并发会串权）。
+      policyText: JSON.stringify(supersetPermissionPolicy({
+        baseDir: input.baseDir,
+        readOnlyFiles,
+        legacyCwds: legacyCwd ? [legacyCwd] : [],
+        adminBash: roleCfg.adminBash,
+      })),
+      readOnlyFiles,
     })
+    // 按角色×工号逐会话绑定（cwd=个人工作区、工具白名单、工具层路径门）；绑定失败 fail-closed。
+    const bindPolicy = (o: { role: "admin" | "team" | "guest"; requesterId: string }) =>
+      bindSessionPolicy({
+        role: o.role,
+        requesterId: o.requesterId,
+        baseDir: input.baseDir,
+        agentDir,
+        config: cfg,
+        readOnlyFiles,
+        legacyCwd,
+      })
     const runtime = input.piRuntime ?? new SdkPiRuntime({
-      cwd: cwd && exists(cwd) ? cwd : ensureDir(piWorkspace),
+      cwd: legacyCwd || ensureDir(piWorkspace),
       loadModels: () => loadModelConfig(input.baseDir),
+      sessionPolicy: defaultSessionPolicyBinder({ agentDir, baseDir: input.baseDir, config: cfg, readOnlyFiles, legacyCwd }),
     })
-    log("agent", `后端: pi（权限扩展 ${prepared.version} 已强制加载到 ${prepared.extensionDir}）`)
+    log("agent", `后端: pi（权限扩展 ${prepared.version} 已强制加载到 ${prepared.extensionDir}；会话策略按角色×工号逐会话绑定）`)
     return new PiAgent({
       env: prepared,
       runtime,
       store: input.store,
       gate: new ConcurrencyGate(Math.max(1, Number(cfg.agent_global_slots ?? 3) || 3)),
+      bindPolicy,
     })
   } catch (e) {
     const code = e instanceof PiGateError ? e.code : "pi_gate_failed"

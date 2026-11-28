@@ -35,6 +35,35 @@
       "description": "服务经理团队成员工号名单（一人一角色）。缺省时从旧分散白名单派生（dm_whitelist ∪ group_member_whitelist 各群并集 ∪ schedule_allowed ∪ watcher_allowed ∪ mr_progress_allowed ∪ mr_review_trigger_accounts）；一旦显式写入（哪怕空数组）即接管，旧键不再参与角色认定，空名单=名单外全员游客。",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
     },
+    "team_workspace_root": {
+      "type": "string",
+      "default": "",
+      "description": "团队成员个人工作区根目录（一人一隔离目录，目录名按工号派生；绝对路径或相对项目根）。留空=受控 Pi 目录 .smbot-pi-agent/workspaces。不得指向 eabot_config（保存校验拒绝）。改动重启后生效（按角色策略由装配层读取，管理后台热更新由后续任务接入）。",
+      "x-layer": "L1", "x-hot-reload": false
+    },
+    "role_policies": {
+      "type": "object",
+      "default": {},
+      "description": "三角色 Pi 会话策略覆盖（预留结构；默认值在代码内写死、fail-closed）：admin.bash=allow 才放开管理员本机 bash（红线命令仍被机械拒绝）；team.bash/shell/outbound 与 guest 任何放开请求一律告警并按 deny 处理（团队侧任意代码执行未获批准）。改动重启后生效。",
+      "x-layer": "L1", "x-hot-reload": false,
+      "properties": {
+        "admin": {
+          "type": "object",
+          "default": {},
+          "description": "管理员策略：bash=allow|deny（默认 deny；allow 时仍拒绝红线命令与工作区脚本）"
+        },
+        "team": {
+          "type": "object",
+          "default": {},
+          "description": "团队策略：无可放开项（默认零执行；请求放开一律按 deny 处理）"
+        },
+        "guest": {
+          "type": "object",
+          "default": {},
+          "description": "游客策略：无可配置项（零文件系统工具）"
+        }
+      }
+    },
     "group_ids": {
       "type": "array", "items": {"type": "string"},
       "default": [],
