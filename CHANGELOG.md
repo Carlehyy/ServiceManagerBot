@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.0.0-rc.3 — 2026-11-28
+
+第三个稳定候选：稳定版发布前整理批次（不改线上行为、不改架构、不扩权限、不拆 CodeAgent 回退）。
+
+- 文档与文案清理（8a0ec2a）：README 与 docs 对齐「默认 Pi 后端；CodeAgent 仅显式 `SMBOT_AGENT_BACKEND=codeagent` 回退；sdk/print 均映射到 Pi；权限门失败返回 NullAgent」口径；/help 协作模式文案不再点名后端（同步 help 黄金夹具）；group-answer Skill 与使用指南改为「分析业务源码（WeITSM 工作区）」；`.gitignore` 补 `data/group_buffers.json`。
+- schema 与报错文案（282bc56）：`config.schema.json` 的 `codeagent` 从启动必填改为可选（字段定义保留，仅显式回退链使用）；用户可见报错文案去 CodeAgent 化（「（codeagent 无有效输出）」→「（智能后端无有效输出）」等，TS/Python 双侧 6 处同步）；旧 Python 架构文档归档至 `docs/archive/`（不删，加历史标注）并重写 `docs/README.md` 索引；`.gitignore` 去重与 `.cac/skills` 白名单规则、runbook 对 data 运行时文件口径修正。
+- FAQ 口径修正（4d3cde6）：`data/FAQ.md` 六条按旧实现写的答案更新为现行口径（默认智能后端 Pi、回复截断配置化、权限门等价行为等）。
+
 ## 1.0.0-rc.2 — 2026-11-28
 
 第二个稳定版本（先真机验证，再决定是否发布）。

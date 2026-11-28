@@ -1,7 +1,7 @@
 # 服务经理Bot
 
 作者：胡溢洋 / h00914276  
-版本：**1.0.0-rc.2**（第二个稳定版本：Pi 接替 CodeAgent 为默认 Agent 后端；先真机验证，再发布）
+版本：**1.0.0-rc.3**（第三个稳定候选：Pi 默认后端；稳定版发布前整理批次）
 
 面向服务经理团队的 WeLink 机器人：群聊/私聊答疑、意图路由、FAQ、定时与监听、MR 检视、日志分析、自动修复，以及管理后台。
 
@@ -57,7 +57,7 @@ npm start
 - 调度器关闭；设置 `SMBOT_SCHEDULER=1` 时也只加载隔离的 `tasks_user.json`，不会跑系统 `tasks.json` 里的 `faq_merge`。
 - `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**。
 
-完整运行、回退与切换步骤见 `docs/guides/runbook.md`。架构说明见 `docs/architecture/typescript-target.md`。本版本的自测记录见 `docs/releases/1.0.0-rc.2.md`（上一版 `1.0.0-rc.1.md`）。Pi 后端与模型配置见 `docs/architecture/pi-backend.md`、`docs/architecture/pi-model-config.md`。
+完整运行、回退与切换步骤见 `docs/guides/runbook.md`。架构说明见 `docs/architecture/typescript-target.md`。最近一次完整自测记录见 `docs/releases/1.0.0-rc.2.md`（上一版 `1.0.0-rc.1.md`；rc.3 未另立自测记录，整理内容见 `CHANGELOG.md`）。Pi 后端与模型配置见 `docs/architecture/pi-backend.md`、`docs/architecture/pi-model-config.md`。
 
 ## 目录
 

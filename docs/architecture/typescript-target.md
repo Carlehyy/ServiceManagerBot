@@ -1,11 +1,11 @@
 # 服务经理Bot TypeScript 架构
 
 作者：胡溢洋 / h00914276  
-版本：1.0.0-rc.2（正式运行形态；Python 版仅作回退）
+版本：1.0.0-rc.3（正式运行形态；Python 版仅作回退）
 
 本仓库以 **TypeScript 单进程** 为正式运行形态：消息处理、管理 API、管理后台都在 `apps/smbot` + `apps/web` 里。Python 版（`earobot.py` / `eabot/`，PM2 名 `weitsmbot`，端口 4081/4082）保留作回退，不要删除。配置目录仍为 `eabot_config/`（不要改名为 `config/`，以免和 WeLinkBot 冲突）。WeLinkBot.exe 仍是第三方依赖，放在 `gateway/`。
 
-运行、切换与回退步骤见 `docs/guides/runbook.md`。本版本的自测见 `docs/releases/1.0.0-rc.2.md`。
+运行、切换与回退步骤见 `docs/guides/runbook.md`。最近一次完整自测见 `docs/releases/1.0.0-rc.2.md`。
 
 ## 技术选型
 
