@@ -265,7 +265,7 @@ export class FaqService {
     const j = extractJsonObject(text)
     if (!j.ok) {
       log("合并", "agent 未返回有效 JSON，跳过本次合并")
-      return "codeagent 未返回有效 JSON，跳过"
+      return "智能后端未返回有效 JSON，跳过"
     }
     const keep = Array.isArray(j.data.keep) ? j.data.keep as unknown[] : []
     const dropIdx = new Set((Array.isArray(j.data.drop) ? j.data.drop as unknown[] : []).map(Number).filter((n) => Number.isFinite(n)))

@@ -1,5 +1,8 @@
 # 服务经理Bot 监听模式 — 关键词触发动作
 
+> ⚠️ **历史文档**：Python 旧版架构，仅作回滚参考；现网为 TypeScript smbot + Pi 智能后端（CodeAgent 仅显式回退）。
+> 归档自 `docs/guides/watchers.md`（2026-11-28）；现行运行/回退口径见 `docs/guides/runbook.md` 与 `docs/architecture/pi-backend.md`。
+
 > 盯住群里某个人的某类消息，命中就自动干活。
 > 验证日期：2026-11-02（匹配逻辑、工号校验、CRUD、解析、端到端触发均实测通过）
 
@@ -228,4 +231,4 @@ if msg.get("type") == "weLinkMessage":
 | `watcher.py` | 规则存储、匹配、工号校验、解析、CRUD |
 | `earobot.py` | `_check_watchers` / `run_watcher_action` / `handle_watch` / 确认流程 |
 | `watchers.json` | 规则库（gitignore） |
-| `docs/scheduled-tasks.md` | 定时任务（时间维度） |
+| `docs/archive/scheduled-tasks.md` | 定时任务（时间维度，同为历史归档） |

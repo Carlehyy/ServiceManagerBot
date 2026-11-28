@@ -82,4 +82,4 @@ npm start
 - 目标远端：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`
 - 当前工作副本 `origin`：`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`（旧仓，不要推）
 - 自有仓目前只有 `feature/intent-routing`，是 2026-11-18 的 Python 期快照，历史与当前 `develop` 不同。发布时应新增 `develop` 或 `main` 推送，避免强制覆盖已有分支，除非你明确要求。
-- 不要提交密钥、token、活配置、`node_modules`、日志、`data/FAQ_review.json`、`data/duty.json`、`data/tasks.json`。
+- 不要提交密钥、token、活配置、`node_modules`、日志。`data/FAQ_review.json`、`data/duty.json`、`data/tasks.json` 是已入库的运行时状态文件，日常改动属运行态，不要混进功能提交。

@@ -1,11 +1,28 @@
 # 文档索引
 
-- 运行、回退与切换准备：`guides/runbook.md`
+## 现行文档（TypeScript smbot + Pi 智能后端）
+
+- 运行、回退与切换：`guides/runbook.md`
 - TypeScript 架构：`architecture/typescript-target.md`
+- Pi 智能后端（默认后端、显式回退开关、权限门）：`architecture/pi-backend.md`
+- Pi 模型配置（后台「模型配置」、内网 provider）：`architecture/pi-model-config.md`
 - 稳定版本 1.0.0-rc.2（Pi 默认后端 + 模型配置）：`releases/1.0.0-rc.2.md`
 - 稳定候选 1.0.0-rc.1：`releases/1.0.0-rc.1.md`
 - 使用指南：`guides/服务经理Bot使用指南.md`
 - 配置说明：`guides/configuration.md`
-- 定时 / 监听 / 反馈表：`guides/scheduled-tasks.md`、`guides/watchers.md`、`guides/feedback-sheet-access.md`
+- 反馈表访问：`guides/feedback-sheet-access.md`
 
-`design/`、`changes/`、`archive/` 是历史设计与改造记录，不是当前运行入口。
+## 历史归档（`archive/`，不删，仅作回滚参考）
+
+以下四份为 Python 旧版架构文档，已加历史标注归档，描述的是 `earobot.py` + codeagent 时代的架构与部署（Python 回退版本身仍在仓库保留）：
+
+- 定时任务（Python 版）：`archive/scheduled-tasks.md`
+- 监听模式（Python 版）：`archive/watchers.md`
+- 部署指南（Python 版，HTML）：`archive/deploy-guide.html`
+- 架构设计（Python 版，HTML）：`archive/architecture.html`
+
+`archive/` 目录另有更早的历史材料：`archive/EA_CHANGELOG.md`（CodeAgent EA 版本汇编）、`archive/code-review.md`、`archive/agent-space/`。
+
+`design/`、`changes/` 是历史设计与改造记录，不是当前运行入口。
+
+> 统一口径：历史文档描述 Python 旧版架构，仅作回滚参考；现网为 TypeScript smbot + Pi 智能后端（CodeAgent 仅显式回退）。

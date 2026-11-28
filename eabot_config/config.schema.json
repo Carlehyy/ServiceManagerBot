@@ -3,7 +3,7 @@
   "title": "服务经理Bot 配置（L0 基础设施 + L1 策略）",
   "description": "阶段一一次性切换后的唯一配置来源。凭据字段（agent_app_id/agent_api_key/ws_secret/codehub_token）通常放 config/secrets.json，与本文件深合并后生效。",
   "type": "object",
-  "required": ["group_id", "self_sender", "admin_acct", "source_repo", "codeagent", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
+  "required": ["group_id", "self_sender", "admin_acct", "source_repo", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
   "properties": {
     "group_id": {
       "type": "string",
@@ -547,7 +547,7 @@
     },
     "codeagent": {
       "type": "string",
-      "description": "codeagentcli 可执行文件路径（必需，启动时校验存在）",
+      "description": "codeagentcli 可执行文件路径（可选；仅显式 SMBOT_AGENT_BACKEND=codeagent 回退链使用，默认 Pi 后端无需；Python 回退版启动时仍按必需路径校验存在）",
       "example": "C:\\\\Program Files\\\\CodeAgentCLI\\\\bin\\\\codeagentcli.exe",
       "x-layer": "L0", "x-hot-reload": false
     },

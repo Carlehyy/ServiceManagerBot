@@ -400,7 +400,7 @@ export class WatcherService {
       const prompt = this.d.prompts.get("watcher-agent", { info_redline: infoRedline(this.d, ""), instruction })
       answer = (await this.d.agent.ask(prompt, this.watchKey(w), {
         timeoutSec: Number(w.timeout_sec || this.d.live("watcher_default_timeout_sec", 1800)) || 1800, kind: "watch",
-      })) || "（codeagent 无有效输出）"
+      })) || "（智能后端无有效输出）"
     } catch (e) {
       answer = `${(e as Error).name}: ${(e as Error).message}`
       status = "failed"

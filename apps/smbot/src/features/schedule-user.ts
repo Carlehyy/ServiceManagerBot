@@ -229,6 +229,6 @@ export function makeAgentAction(d: BotDeps, maxTimeoutSec = 1200) {
     const prompt = d.prompts.get("sched-agent", { info_redline: infoRedline(d, ""), instruction })
     const timeout = Math.max(30, Math.min(Number(kw.task_timeout) || maxTimeoutSec, maxTimeoutSec))
     const key = sessionKey({ scene: "sched", scope: (String(kw.chat_key || "") || `sched:${instruction.slice(0, 16)}`).replaceAll("|", "/"), tier: "public" })
-    return (await d.agent.ask(prompt, key, { timeoutSec: timeout, kind: "sched" })) || "（codeagent 无有效输出）"
+    return (await d.agent.ask(prompt, key, { timeoutSec: timeout, kind: "sched" })) || "（智能后端无有效输出）"
   }
 }

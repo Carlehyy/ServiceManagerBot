@@ -1,5 +1,8 @@
 # 服务经理Bot 定时任务 — 使用与设计说明
 
+> ⚠️ **历史文档**：Python 旧版架构，仅作回滚参考；现网为 TypeScript smbot + Pi 智能后端（CodeAgent 仅显式回退）。
+> 归档自 `docs/guides/scheduled-tasks.md`（2026-11-28）；现行运行/回退口径见 `docs/guides/runbook.md` 与 `docs/architecture/pi-backend.md`。
+
 > 用户用自然语言让 服务经理Bot 定时跑 codeagent 并把结果发回来。
 > 验证日期：2026-11-02（解析链路与任务落盘实测通过；定时执行待 bot 机验证）
 

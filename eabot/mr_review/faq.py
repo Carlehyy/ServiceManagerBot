@@ -350,7 +350,7 @@ def merge_pending_to_faq(bot=None, main_loop=None) -> str:
     m = re.search(r"\{[\s\S]*\}", text)
     if not m:
         print(f"[{now()}] [合并] codeagent 未返回有效 JSON，跳过本次合并")
-        return "codeagent 未返回有效 JSON，跳过"
+        return "智能后端未返回有效 JSON，跳过"
     try:
         verdict = json.loads(m.group(0))
     except json.JSONDecodeError as e:

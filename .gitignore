@@ -57,8 +57,9 @@ CodeAgentCLI/
 src/*
 !src/README.md
 
-# Local CodeAgent config
-.cac/
+# Local CodeAgent config（.cac/ 其余内容忽略；.cac/skills 技能文件入库，逐级否定绕开父目录排除限制）
+.cac/*
+!.cac/skills/
 EA_bot技术拆解.html
 EA_bot技术拆解.md
 
@@ -100,5 +101,4 @@ data/pi-agent/
 
 # 后台模型配置（含模型 API 密钥，切勿入库）
 eabot_config/smbot_models.json
-temp/
 

@@ -142,7 +142,7 @@ def action_agent(instruction: str = "", chat_key: str = "",
     out = _ASK_AGENT(prompt, sched_key,
                      timeout=timeout, kind="sched")
     answer = out
-    return answer or "（codeagent 无有效输出）"
+    return answer or "（智能后端无有效输出）"
 
 
 SCHEDULED_ACTIONS = {
@@ -183,7 +183,7 @@ def run_watcher_action(w: dict, sender: str, text: str, bot) -> None:
         answer = _ASK_AGENT(prompt, _watch_key(w, wid),
                             timeout=int(w.get("timeout_sec") or
                                         _LIVE("watcher_default_timeout_sec", 1800) or 1800),
-                            kind="watch") or "（codeagent 无有效输出）"
+                            kind="watch") or "（智能后端无有效输出）"
         status, icon = "ok", "✅"
     except Exception as e:
         answer = f"{type(e).__name__}: {e}"
