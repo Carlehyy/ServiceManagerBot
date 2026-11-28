@@ -24,6 +24,7 @@ data/tasks_user.tmp
 data/watchers.json
 data/watchers.tmp
 data/FAQ_pending.md
+data/FAQ_review.json
 data/group_buffers.json
 log/
 temp/
