@@ -220,9 +220,11 @@ describe("MR 进度汇总 / owner 摘要 / 续跑命令", () => {
   })
 
   it("时间范围与 intent 解析；owner 摘要格式；候选过滤", () => {
-    const [dt, label] = parseProgressTimeRange("今天的进度")
+    // 固定 now（本地 15:00）：默认「今天 9:00 起」在本地 9 点前会晚于当前时间，用例不能依赖运行时刻。
+    const now = new Date(2026, 10, 27, 15, 0, 0)
+    const [dt, label] = parseProgressTimeRange("今天的进度", now)
     expect(label).toMatch(/今日|今天|上午|下午|本/)
-    expect(dt.getTime()).toBeLessThan(Date.now() + 1000)
+    expect(dt.getTime()).toBeLessThanOrEqual(now.getTime())
     const d = parseProgressIntent("INTENT:QUEUE\nTIME:TODAY\nLIST:NO\nEVIDENCE:k")
     expect(d.ok).toBe(true)
     expect(d.intent).toBe("QUEUE")
