@@ -32,6 +32,8 @@ export interface PiRuntime {
   sessionExists(id: string): Promise<boolean>
   prompt(sessionId: string, text: string, opts: { timeoutSec: number; requesterId: string }): Promise<{ accepted: boolean; text?: string; error?: string }>
   abort?(sessionId: string): Promise<void>
+  /** 释放内存里的会话（once 用完即弃、dropSession 时调用）。 */
+  disposeSession?(sessionId: string): void
 }
 
 export interface PiAgentOptions {
@@ -82,10 +84,18 @@ export class PiAgent implements AgentClient {
   }
 
   private async getSession(chatKey: string, requesterId: string, kind: string): Promise<string> {
+    // once（意图路由等一次性调用）：每次新建、用完即弃，不进内存映射也不写 SQLite，避免会话与行无限增长。
+    if (kind === "once") return this.runtime.createSession({ convKey: chatKey, requesterId, kind })
     const key = this.ns(chatKey)
     const mem = this.sessions.get(key)
     if (mem) return mem
     let sess = this.store?.get(key) || ""
+    // Pi 会话内容只在进程内存里：SQLite 里记着的 ID 在重启后已失效，必须先确认存在，否则当作新建。
+    if (sess && !(await this.runtime.sessionExists(sess))) {
+      log("agent", `Pi 会话映射已失效（进程重启后内存会话丢失），重新创建: ${chatKey}`)
+      this.store?.drop(key)
+      sess = ""
+    }
     if (!sess && this.store) {
       for (const alt of [chatKey, `print:${chatKey}`, `sdk:${chatKey}`]) {
         const cand = this.store.get(alt) || ""
@@ -129,7 +139,12 @@ export class PiAgent implements AgentClient {
     await this.ensureStarted()
     const sess = await this.getSession(o.chatKey, requesterId, o.kind ?? "chat")
     if (!sess) return { ...failResult("session_create_failed", { backend: this.backend, requesterId }), accepted: false }
-    const posted = await this.runtime.prompt(sess, prompt, { timeoutSec: o.timeoutSec, requesterId })
+    let posted: Awaited<ReturnType<PiRuntime["prompt"]>>
+    try {
+      posted = await this.runtime.prompt(sess, prompt, { timeoutSec: o.timeoutSec, requesterId })
+    } finally {
+      if (o.kind === "once") this.runtime.disposeSession?.(sess)
+    }
     if (!posted.accepted) {
       const err = posted.error || "agent_error"
       if (classifyError(err) === "http_404") this.dropSession(o.chatKey)
@@ -160,6 +175,8 @@ export class PiAgent implements AgentClient {
   }
 
   dropSession(key: string): void {
+    const id = this.sessions.get(this.ns(key)) || this.store?.get(this.ns(key)) || ""
+    if (id) this.runtime.disposeSession?.(id)
     this.sessions.delete(this.ns(key))
     this.store?.drop(this.ns(key))
   }
@@ -194,6 +211,8 @@ export class FakePiRuntime implements PiRuntime {
   loadedExtensions(): string[] { return this.extensions }
   yoloMode(): boolean { return this.yolo }
   async sessionExists(id: string): Promise<boolean> { return this.sessions.has(id) }
+  disposed: string[] = []
+  disposeSession(id: string): void { this.disposed.push(id); this.sessions.delete(id) }
   async createSession(opts: { convKey: string; requesterId: string; kind: string }): Promise<string> {
     const id = `pi_${randomUUID().slice(0, 8)}`
     this.sessions.set(id, opts)

@@ -16,6 +16,10 @@ export interface CoreHandlerDeps extends BotDeps {
   configSnapshot?: () => Record<string, unknown>
 }
 
+function absOrJoin(baseDir: string, p: string): string {
+  return path.isAbsolute(p) ? p : path.join(baseDir, p)
+}
+
 const SKILL_FALLBACK: Record<string, string> = { codehub: "codehub-skill", onebox: "onebox-cli", wiki: "wiki-cli" }
 
 export function stripCommandPrefix(text: string, intent: string): string {
@@ -23,7 +27,9 @@ export function stripCommandPrefix(text: string, intent: string): string {
   return s || text
 }
 
-export function chitchatScene(d: BotDeps): "chitchat" | "chat" {
+/** 群聊闲聊可独立成会话；私聊同一个人的闲聊与答疑共用一个会话，才能记得刚聊过什么。 */
+export function chitchatScene(d: BotDeps, chatKey = ""): "chitchat" | "chat" {
+  if (chatKey && isDmKey(chatKey)) return "chat"
   return d.live("session_chitchat_split", true) ? "chitchat" : "chat"
 }
 
@@ -37,10 +43,10 @@ export function handleHelp(d: BotDeps): HandlerResult {
 
 export async function handleChitchat(d: BotDeps, h: HandlerInput): Promise<HandlerResult> {
   const prompt = d.prompts.get("chitchat", {
-    question: h.question, context: h.context.slice(0, 300), info_redline: infoRedline(d, h.chatKey),
+    question: h.question, context: h.context.slice(0, isDmKey(h.chatKey) ? 2200 : 300), info_redline: infoRedline(d, h.chatKey),
     send_msg_path: d.sendMsgPath, example_account: adminAcct(d) || "h00914276",
   })
-  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, chitchatScene(d)), { kind: "chat" })) || "收到～"
+  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, chitchatScene(d, h.chatKey)), { kind: "chat" })) || "收到～"
   return kbReply(clip(answer, maxReplyLen(d)))
 }
 
@@ -66,7 +72,8 @@ export async function answerQuestion(d: CoreHandlerDeps, h: HandlerInput): Promi
     length_line: isPrivate ? "最终输出完整、清晰的回答，可分段、可用列表，不要加字数限制。" : "最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。",
     image_hint: h.imagePath ? `以下是用户发来的图片/文件路径，请用 Read 工具查看其内容：\n${h.imagePath}\n\n` : "",
     context: h.context,
-    faq_path: path.join(d.baseDir, String(d.live("faq_path", DATA_FILE_DEFAULTS.faq))),
+    // live("faq_path") 在装配层已经是绝对路径；相对路径才拼 baseDir（直接 path.join 会得到 base\\base\\data\\FAQ.md 这种无效路径）。
+    faq_path: absOrJoin(d.baseDir, String(d.live("faq_path", DATA_FILE_DEFAULTS.faq))),
     mr_faq_path: mrFaq,
     mr_knowledge_path: mrFaq ? path.join(d.baseDir, "prompts", "_shared", "mr-knowledge.md") : "",
     source_repo: String(d.live("source_repo", "")),

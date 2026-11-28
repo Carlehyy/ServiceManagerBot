@@ -76,6 +76,12 @@ export class SessionSqlite {
     this.metaSet("heartbeat", String(ts ?? this.now()))
   }
 
+  /** 清掉一次性（once）会话行：它们只用于单次调用，留着只会无限增长。返回删除行数。 */
+  purgeOnce(): number {
+    const info = this.db.prepare("DELETE FROM session_map WHERE kind = 'once'").run()
+    return Number(info.changes)
+  }
+
   /**
    * 停机时间不计入空闲：把 last_active 往后挪 (now - heartbeat)。
    * 无心跳时用库文件 mtime 近似停机点。

@@ -95,11 +95,24 @@ export class SdkPiRuntime implements PiRuntime {
     })
     await this.applyKeys(cfg)
     this.settings = this.sdk.SettingsManager.inMemory({})
+    // 启动时先加载一份，既是自检（扩展必须加载成功），也给 loadedExtensions() 用。
+    const first = await this.buildLoader(env)
+    this.loader = first.loader
+    this.loaded = first.names
+    this.started = true
+  }
+
+  /**
+   * 每个会话一份独立的 ResourceLoader（= 一份独立的扩展实例）。
+   * 共用一个 loader 时，扩展实例里缓存的 ctx 属于最后创建的那个会话，更早创建的会话再调工具就会得到
+   * "This extension ctx is stale after session replacement" 而失败（同一进程里有路由 once 会话、闲聊/答疑会话并存）。
+   */
+  private async buildLoader(env: PreparedPiEnv): Promise<{ loader: PiLoader; names: string[] }> {
     const extRoot = path.join(env.agentDir, "extensions")
-    this.loader = new this.sdk.DefaultResourceLoader({
+    const loader = new this.sdk!.DefaultResourceLoader({
       cwd: this.opts.cwd,
       agentDir: env.agentDir,
-      settingsManager: this.settings,
+      settingsManager: this.settings!,
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
@@ -114,13 +127,13 @@ export class SdkPiRuntime implements PiRuntime {
           && (e.resolvedPath || e.path).startsWith(extRoot)),
       }),
     })
-    await this.loader.reload()
-    const ex = this.loader.getExtensions()
+    await loader.reload()
+    const ex = loader.getExtensions()
     if (ex.errors.length) {
       throw new PiGateError(PI_GATE.EXTENSION_NOT_LOADED, `权限扩展加载出错，拒绝启动：${ex.errors.map((x) => x.error).join("; ").slice(0, 300)}`)
     }
-    this.loaded = ex.extensions.map((e) => extensionNameFromPath(env.agentDir, e.resolvedPath || e.path)).filter(Boolean)
-    this.started = true
+    const names = ex.extensions.map((e) => extensionNameFromPath(env.agentDir, e.resolvedPath || e.path)).filter(Boolean)
+    return { loader, names }
   }
 
   private async applyKeys(cfg: ModelConfig): Promise<void> {
@@ -176,6 +189,10 @@ export class SdkPiRuntime implements PiRuntime {
     if (!ref) throw new PiGateError(PI_GATE.MODEL_NOT_CONFIGURED, "后台未设置默认模型，拒绝启动该次 Agent")
     const model = this.models!.getModel(ref.provider, ref.model)
     if (!model) throw new PiGateError(PI_GATE.MODEL_NOT_CONFIGURED, `模型 ${ref.provider}/${ref.model} 未在 models.json 中`)
+    const { loader, names } = await this.buildLoader(this.env)
+    if (!names.includes(PINNED_PERMISSION_EXTENSION.name)) {
+      throw new PiGateError(PI_GATE.EXTENSION_NOT_LOADED, "权限扩展未强制加载成功，拒绝启动该次 Agent")
+    }
     const wanted = this.opts.tools ?? [...READ_ONLY_TOOLS]
     const tools = this.opts.skipPolicyExclude ? wanted : allowedTools(this.env, wanted)
     const { session } = await this.sdk.createAgentSession({
@@ -184,7 +201,7 @@ export class SdkPiRuntime implements PiRuntime {
       modelRuntime: this.models!,
       model,
       thinkingLevel: "off",
-      resourceLoader: this.loader!,
+      resourceLoader: loader,
       settingsManager: this.settings!,
       sessionManager: this.sdk.SessionManager.inMemory(this.opts.cwd),
       tools,
@@ -217,6 +234,13 @@ export class SdkPiRuntime implements PiRuntime {
     } finally {
       if (timer) clearTimeout(timer)
     }
+  }
+
+  disposeSession(sessionId: string): void {
+    const s = this.sessions.get(sessionId)
+    if (!s) return
+    this.sessions.delete(sessionId)
+    try { s.dispose() } catch { /* 忽略 */ }
   }
 
   async abort(sessionId: string): Promise<void> {

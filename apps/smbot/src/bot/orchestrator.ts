@@ -29,6 +29,8 @@ import type { MrResumeService } from "../features/mr-review/resume.js"
 import type { FaqService } from "../features/faq.js"
 import { parseReviewReply } from "../features/faq.js"
 import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
+import { recentDmHistory } from "../features/dm-history.js"
+import { FILTERED_INTENTS, LEAK_FALLBACK, sanitizeOutbound } from "../features/outbound-filter.js"
 import { render } from "../templates/render.js"
 
 export interface OrchestratorDeps {
@@ -394,7 +396,7 @@ export class Orchestrator {
 
       const rules = this.compiledRules()
       const cmd = matchCommand(question, rules)
-      const groupCtxText = () => this.promptContext(chatKey, sender, parsed.quoted_content, runId)
+      const groupCtxText = () => this.promptContext(chatKey, sender, parsed.quoted_content, runId, { msgId, text: question })
 
       // /teamwork 切换
       if (cmd === "teamwork") {
@@ -430,7 +432,8 @@ export class Orchestrator {
           else {
             let routerTpl = ""
             try { routerTpl = this.d.prompts.raw("router").replace(/\n+$/, "") } catch { /* 缺失则默认 qa */ }
-            intent = await classifyIntent(this.d.agent, routerTpl, question, context, Number(this.d.live("router_timeout_sec", 60)) || 60)
+            // 私聊的上下文是本人最近对话（用于识别「我刚才说了什么」这类追问），给路由更长的窗口；群聊保持 200。
+            intent = await classifyIntent(this.d.agent, routerTpl, question, context, Number(this.d.live("router_timeout_sec", 60)) || 60, isPrivate ? 1000 : 200)
           }
         }
       } else if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
@@ -444,7 +447,7 @@ export class Orchestrator {
 
       if (intent === "log_analysis") await this.reply(isPrivate, receiverId, msgId, this.o.logs.waitMessage(bn, imagePath))
       const h: HandlerInput = { question, context, imagePath, chatKey, sender }
-      const result = await this.dispatch(intent, h)
+      const result = this.scrub(intent, await this.dispatch(intent, h))
       const extra = this.takeFollowups(chatKey)
       if (extra.length) {
         question = this.mergeQuestions(question, extra.map((e) => e.question))
@@ -477,8 +480,25 @@ export class Orchestrator {
     }
   }
 
-  promptContext(chatKey: string, sender: string, quoted = "", runId = ""): string {
+  /** 内部路径根：出站过滤与私聊历史回放都要抹掉。 */
+  private redactRoots(): string[] {
+    return [this.d.baseDir, String(this.d.live("source_repo", "") || ""), String(this.d.live("pi_cwd", "") || "")].filter(Boolean)
+  }
+
+  /** 出站兜底：LLM 自由文本回复里不得带内部绝对路径、权限/策略拒绝细节。 */
+  private scrub(intent: string, r: HandlerResult): HandlerResult {
+    if (!FILTERED_INTENTS.has(intent) || !r.answer) return r
+    const s = sanitizeOutbound(r.answer, { roots: this.redactRoots() })
+    if (!s.changed) return r
+    log("出站过滤", `已隐藏内部路径/权限细节: intent=${intent} len=${r.answer.length}→${s.text.length}`)
+    return { ...r, answer: s.text, writeKb: s.text === LEAK_FALLBACK ? false : r.writeKb }
+  }
+
+  promptContext(chatKey: string, sender: string, quoted = "", runId = "", cur: { msgId?: string; text?: string } = {}): string {
     const parts: string[] = []
+    // 私聊：带本人最近几轮对话（来源 records，按 dm_<人> 过滤，绝不跨人）。Pi 会话只在内存里，重启后靠它续上。
+    const dm = recentDmHistory(this.o.records, chatKey, { excludeMsgId: cur.msgId, excludeText: cur.text, redactRoots: this.redactRoots() })
+    if (dm) parts.push(dm)
     try {
       const [ok, groupText] = this.o.groupCtx.getForConv(chatKey, sender, { runId })
       if (ok && groupText) parts.push(this.o.groupCtx.instructionHeader(sender), groupText)

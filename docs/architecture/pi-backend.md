@@ -60,8 +60,8 @@ Pi 权限门失败、模型未配置、SDK 运行时异常：返回 `NullAgent` 
 - `apps/smbot/src/agent/pi/sdk-runtime.ts` — 真实运行时 `SdkPiRuntime`
 - `apps/smbot/src/agent/pi/models.ts` — 模型配置、生成 Pi `models.json`、测试连接、NO_PROXY
 - `apps/smbot/src/agent/factory.ts` — 后端选择（见上表）
-- 测试：`apps/smbot/tests/pi-permission.test.ts`、`apps/smbot/tests/pi-models.test.ts`
-- 冒烟：`npx tsx scripts/pi-smoke.ts [--seed-preset <key>] [model...]`
+- 测试：`apps/smbot/tests/pi-permission.test.ts`、`apps/smbot/tests/pi-models.test.ts`、`apps/smbot/tests/pi-faq-dm.test.ts`、`apps/smbot/tests/dm-context.test.ts`
+- 冒烟：`npx tsx scripts/pi-smoke.ts [--seed-preset <key>] [model...]`；私聊记忆 / FAQ / 重启后首条：`SMBOT_LIVE_DIR=<现网目录> npx tsx scripts/pi-dm-smoke.ts`（只用 OutboxTransport，不发 WeLink）
 
 ## 真实 Pi SDK
 
@@ -70,6 +70,10 @@ Pi 权限门失败、模型未配置、SDK 运行时异常：返回 `NullAgent` 
 - 会话：`SettingsManager.inMemory`、`SessionManager.inMemory`（进程重启后新建会话），`thinkingLevel=off`；工具只开放策略 allow 的只读工具（read/grep/find/ls），再 `excludeTools` 策略显式 deny 的工具；扩展在 agent 启动前还会再剔一遍（冒烟里故意放入 bash 验证过）。
 - Pi 工作目录（工具可读范围）：`pi_cwd` > `source_repo`；都没有则用 `{agentDir}/workspace` 空目录。刻意不用仓库根（含 `eabot_config` 凭据）和 `codeagent_cwd`（CodeAgent 产品目录）。
 - SDK 会话 `hasUI=false`，扩展里 `ask` 无法确认即 deny；yolo 在启动后被锁死并校验。
+- **每会话独立 ResourceLoader**：扩展实例会缓存 ctx，共用一个 loader 时 ctx 属于最后创建的会话，先建的会话再调工具会得到 "extension ctx is stale"。`createSession` 每次新建 loader 并校验钉死的扩展已加载。
+- **FAQ 单文件只读**：`withReadOnlyFiles()` 在默认全 deny 策略上只追加 `special["external_directory:<精确文件路径>"]="allow"`（路径按扩展的规范化规则：绝对化、win32 小写、正斜杠）。通配符、目录、相对路径忽略；每次写策略前先清掉旧的 `external_directory:*`，只按装配层传入的白名单重建。`tools.read` 仍受策略控制，写/改/bash/MCP/Skill 与其它外部路径仍全部 deny。
+- **会话映射**：SQLite 只存 `pi:<key>` → 会话 ID，会话内容在内存里；读到映射后必须过 `sessionExists`，不存在就当新建。`once:*`（路由等一次性调用）不写映射，用完 `disposeSession`，启动时清掉 `kind='once'` 的遗留行。
+- **私聊历史**：Pi 会话重启即丢，所以私聊 prompt 与路由上下文由 `features/dm-history.ts` 从 `records/chat.jsonl`、`records/questions.jsonl` 重建本人最近几轮（按 `dm_<人>` 严格过滤，限轮数/长度/24h）。
 - 默认扩展来源：`{baseDir}/node_modules/pi-permission-system`（也可 `SMBOT_PI_PERMISSION_SOURCE` / `pi_permission_source`）。安装到受控目录时会把扩展声明的 `dependencies`（jsonc-parser）一并复制，agentDir 不在仓库内也能加载。
 - **已知坑**：Node 22.20 的 `fs.cpSync` 在含中文的 Windows 路径（如 `临时空间`）上直接崩溃（0xC0000409），`runtime.ts` 改用手写递归复制 `copyDirSync`。
 - 隔离 worktree 原先的 `node_modules` 是指向主仓库的 junction；为了不改主仓库依赖，已只删除 junction（`rmdir`）并在 worktree 内 `npm ci` 独立安装。

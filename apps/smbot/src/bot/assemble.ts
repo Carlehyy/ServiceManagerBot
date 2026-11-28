@@ -90,6 +90,8 @@ export function assembleBot(o: AssembleOptions): Bot {
   const store = new AgentSessionStore(rt("state"), o.now, rt("sessions_db"))
   const agentClient = o.agent ?? buildAgent({
     baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort, sdkRuntime: o.sdkRuntime,
+    // Pi 只额外放开 FAQ 单文件只读：就是答疑提示词里给的那个路径（隔离模式可能回退到现网 FAQ，两者都只读）。
+    readOnlyFiles: [faq.paths.faq, faq.paths.productionFaq].filter((x): x is string => Boolean(x)),
   })
   const root = o.templateRoot ?? o.baseDir
   const groupCtx = new GroupContextBuffer({

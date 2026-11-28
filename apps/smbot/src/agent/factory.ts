@@ -9,7 +9,7 @@
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { CONFIG_DIR_NAME } from "../paths.js"
+import { CONFIG_DIR_NAME, DATA_FILE_DEFAULTS } from "../paths.js"
 import { log } from "../logger.js"
 import { HttpAgent, NullAgent, PrintAgent, type AgentClient, type FetchLike } from "./clients.js"
 import { ConcurrencyGate } from "./gate.js"
@@ -28,6 +28,8 @@ export interface AgentFactoryInput {
   runner?: CommandRunner
   fetch?: FetchLike
   exists?: (p: string) => boolean
+  /** Pi 额外允许只读的单个文件（装配层传入 handler 实际使用的 FAQ 路径）；缺省取 data/FAQ.md。 */
+  readOnlyFiles?: string[]
   /** 测试或显式注入的 SDK 运行时（已 start）。未注入则 SDK 后端回落 print。 */
   sdkRuntime?: SdkRuntime
   /** 测试或显式注入的 Pi 运行时。backend=pi 且未注入时拒绝启动该次 Agent。 */
@@ -66,6 +68,10 @@ export function buildPrintAgent(input: AgentFactoryInput): PrintAgent | NullAgen
   }, input.store, new ConcurrencyGate(1))
 }
 
+function absOrJoin(baseDir: string, p: string): string {
+  return path.isAbsolute(p) ? p : path.join(baseDir, p)
+}
+
 function buildPiAgent(input: AgentFactoryInput): AgentClient {
   const env = input.env ?? process.env
   const cfg = input.config
@@ -84,6 +90,8 @@ function buildPiAgent(input: AgentFactoryInput): AgentClient {
       agentDir,
       cwd: input.baseDir,
       extensionSourceDir: src || undefined,
+      // 第一期权限不放松，仅额外放开 FAQ 知识库这一个文件的只读（与 handlers 的 faq_path 同一来源）。
+      readOnlyFiles: input.readOnlyFiles ?? [absOrJoin(input.baseDir, String(cfg.faq_path || DATA_FILE_DEFAULTS.faq))],
     })
     const runtime = input.piRuntime ?? new SdkPiRuntime({
       cwd: cwd && exists(cwd) ? cwd : ensureDir(piWorkspace),

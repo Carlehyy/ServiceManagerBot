@@ -10,6 +10,11 @@
 - 修复 Node 22.20 在含中文的 Windows 路径上 `fs.cpSync` 崩溃；MR 时间范围用例不再依赖运行时刻。
 - 文档：`docs/architecture/pi-backend.md`、`docs/architecture/pi-model-config.md`、`docs/releases/1.0.0-rc.2.md`。
 - 修正闲聊自介：平台注入服务经理Bot 人设（优先于工作区上下文），chitchat/qa 提示词同步；不再把自己说成 WeITSM 助手。
+- 私聊记忆修复：① 私聊同一人的闲聊与答疑合并为一个会话（群聊不变）；② 私聊 prompt 与路由上下文带本人最近 N 轮对话（来源 records，按 `dm_<人>` 过滤，限轮数/长度/24h，绝不跨人），路由能识别「我刚才说了什么」这类追问；③ Pi 会话映射必须经 `sessionExists` 确认，重启后首条消息不再失败；④ 路由用的一次性（once）会话不再写 SQLite、用完即释放，启动时清掉历史遗留的 once 行。
+- FAQ 只读：pi-permission-system 仅额外放开 FAQ 这一个文件的只读（`external_directory:<精确路径>`），其余第一期 deny（bash/edit/write/MCP/Skill、其它外部目录、data/ 下其它文件、*.token）全部保持；有真实扩展的端到端用例证明 FAQ 可读、data/tasks.json 等仍被拒。
+- 修复两处会让工具读取失败的底层问题：答疑提示词里的 FAQ 路径被 `path.join(baseDir, 绝对路径)` 拼成无效路径；Pi 各会话共用一个 ResourceLoader，扩展 ctx 绑定在最后创建的会话上，先建的会话再调工具会报 "extension ctx is stale"（现改为每会话独立加载并校验扩展）。
+- 答疑失败的降级与出站兜底：qa 提示词增加读取失败时的话术并禁止复述 FAQ 路径；LLM 自由文本回复（qa/chitchat/codehub/onebox/wiki）出站前过滤内部绝对路径与权限/策略拒绝字样（只拦盘符路径与已知内部根目录，不泛化拦 `/api/v1/...` 之类）。
+- 修复上一提交遗留的 `tests/test_golden_prompts.py` 语法错误（字面 `\n`），并同步 qa/chitchat/router 黄金提示词；该文件另有 6 个与本次无关的历史失败（schedule/watcher parse、MR FAQ、红线、oncall 版式），未处理。
 
 ## 1.0.0-rc.1 — 2026-11-27
 

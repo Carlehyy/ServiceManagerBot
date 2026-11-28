@@ -2,6 +2,7 @@ export { PiGateError, PI_GATE } from "./errors.js"
 export {
   DEFAULT_EXTENSION_CONFIG,
   DEFAULT_PERMISSION_POLICY,
+  EXTERNAL_FILE_PREFIX,
   PINNED_PERMISSION_EXTENSION,
   askEnabledForChannel,
   deniedToolNames,
@@ -9,8 +10,10 @@ export {
   normalizePolicy,
   parseJsonc,
   parsePolicyText,
+  permissionResource,
   policyHasAsk,
   resolvePermissionState,
+  withReadOnlyFiles,
   type AgentChannel,
   type PermState,
   type PermissionExtensionConfig,

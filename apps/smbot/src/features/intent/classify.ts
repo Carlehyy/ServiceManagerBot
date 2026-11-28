@@ -88,11 +88,11 @@ export function parseRouterLabel(stdout: string): string {
   return "qa"
 }
 
-export async function classifyIntent(agent: AgentService | null, routerTemplate: string, question: string, context = "", timeoutSec = 60): Promise<string> {
+export async function classifyIntent(agent: AgentService | null, routerTemplate: string, question: string, context = "", timeoutSec = 60, contextLimit = 200): Promise<string> {
   if (!agent || !routerTemplate) return "qa"
   let prompt: string
   try {
-    prompt = pyFormat(routerTemplate, { question: question.slice(0, 300), context: context.slice(0, 200) })
+    prompt = pyFormat(routerTemplate, { question: question.slice(0, 300), context: context.slice(0, contextLimit) })
   } catch {
     return "qa"
   }

@@ -13,6 +13,7 @@ import {
   normalizeExtensionConfig,
   parseJsonc,
   parsePolicyText,
+  withReadOnlyFiles,
   type PermissionExtensionConfig,
   type PermissionPolicy,
 } from "./policy.js"
@@ -34,6 +35,8 @@ export interface PreparePiOptions {
   extensionSourceDir?: string
   policyText?: string
   extensionConfigText?: string
+  /** 额外允许只读的单个绝对路径文件（如 data/FAQ.md）；其余外部路径仍全部 deny。 */
+  readOnlyFiles?: string[]
 }
 
 function real(p: string): string {
@@ -175,6 +178,7 @@ export function preparePiAgentDir(opts: PreparePiOptions): PreparedPiEnv {
   } else {
     policy = DEFAULT_PERMISSION_POLICY
   }
+  policy = withReadOnlyFiles(policy, opts.readOnlyFiles ?? [])
   writeFileSync(policyPath, `${JSON.stringify(policy, null, 2)}\n`, "utf8")
 
   const extensionConfigPath = path.join(extensionDir, "config.json")

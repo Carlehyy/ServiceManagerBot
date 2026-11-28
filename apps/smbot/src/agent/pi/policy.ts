@@ -2,6 +2,7 @@
  * 第一期 Pi 工具策略：fail-closed，ask 一律当 deny，禁止 yoloMode。
  * 建议策略只写 allow/deny；配置里若出现 ask，运行时也按 deny 处理。
  */
+import path from "node:path"
 import { PiGateError, PI_GATE } from "./errors.js"
 
 export const PINNED_PERMISSION_EXTENSION = {
@@ -85,6 +86,34 @@ export const DEFAULT_PERMISSION_POLICY: PermissionPolicy = {
     external_directory: "deny",
     doom_loop: "deny",
   },
+}
+
+/** 与 pi-permission-system 的 normalizePathResourceForPermission 保持一致：绝对化、win32 小写、正斜杠、盘符小写。 */
+export function permissionResource(file: string): string {
+  let p = path.normalize(path.resolve(file))
+  if (process.platform === "win32") p = p.toLowerCase()
+  p = p.replaceAll("\\", "/")
+  return p.replace(/^([A-Za-z]):/u, (_m, d: string) => d.toLowerCase() + ":").replace(/\/+$/u, "")
+}
+
+export const EXTERNAL_FILE_PREFIX = "external_directory:"
+
+/**
+ * 在默认全 deny 的基础上，只为「明确列出的单个文件」开放外部目录读取（仍受 tools.read 限制，写/改/bash 仍全 deny）。
+ * 先清掉策略里已有的 external_directory:* 条目，再按白名单重建，避免陈旧路径或手写放行残留。
+ * 含通配符、以分隔符结尾（目录）的路径一律忽略，保证只放行精确文件。
+ */
+export function withReadOnlyFiles(policy: PermissionPolicy, files: readonly string[]): PermissionPolicy {
+  const special: Record<string, PolicyValue> = {}
+  for (const [k, v] of Object.entries(policy.special)) {
+    if (!k.startsWith(EXTERNAL_FILE_PREFIX)) special[k] = v
+  }
+  for (const f of files) {
+    const raw = String(f ?? "").trim()
+    if (!raw || /[*?]/.test(raw) || /[\\/]$/.test(raw) || !path.isAbsolute(raw)) continue
+    special[EXTERNAL_FILE_PREFIX + permissionResource(raw)] = "allow"
+  }
+  return { ...policy, special }
 }
 
 export const DEFAULT_EXTENSION_CONFIG: PermissionExtensionConfig = {

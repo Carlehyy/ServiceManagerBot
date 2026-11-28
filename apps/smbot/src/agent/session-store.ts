@@ -46,6 +46,7 @@ export class AgentSessionStore implements TopicStore {
         /* 损坏按空状态处理 */
       }
     }
+    this.sql.purgeOnce()
     this.sql.applyStartupDowntime()
     this.heartbeat = setInterval(() => this.sql.markHeartbeat(), 15_000)
     this.heartbeat.unref()
