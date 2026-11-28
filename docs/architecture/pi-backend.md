@@ -68,6 +68,7 @@ Pi 权限门失败、模型未配置、SDK 运行时异常：返回 `NullAgent` 
 - 依赖钉死：`@earendil-works/pi-coding-agent` / `pi-ai` / `pi-tui` **0.80.10**、`@sinclair/typebox` 0.34.52、`pi-permission-system` **0.8.0**（其 peer 范围上限是 0.80.x，所以不升 1.x）。Node 需 ≥ 22.19。
 - `SdkPiRuntime.start()`：把 `PI_CODING_AGENT_DIR` / `PI_PERMISSION_SYSTEM_POLICY_AGENT_DIR` 指向受控目录（扩展在模块加载时读取）；`DefaultResourceLoader` 关闭 skills / prompts / themes / AGENTS.md，并用 `extensionsOverride` **只保留受控目录下的 `pi-permission-system`**；扩展加载有错误即拒绝启动。
 - 会话：`SettingsManager.inMemory`、`SessionManager.inMemory`（进程重启后新建会话），`thinkingLevel=off`；工具只开放策略 allow 的只读工具（read/grep/find/ls），再 `excludeTools` 策略显式 deny 的工具；扩展在 agent 启动前还会再剔一遍（冒烟里故意放入 bash 验证过）。
+- Pi 工作目录（工具可读范围）：`pi_cwd` > `source_repo`；都没有则用 `{agentDir}/workspace` 空目录。刻意不用仓库根（含 `eabot_config` 凭据）和 `codeagent_cwd`（CodeAgent 产品目录）。
 - SDK 会话 `hasUI=false`，扩展里 `ask` 无法确认即 deny；yolo 在启动后被锁死并校验。
 - 默认扩展来源：`{baseDir}/node_modules/pi-permission-system`（也可 `SMBOT_PI_PERMISSION_SOURCE` / `pi_permission_source`）。安装到受控目录时会把扩展声明的 `dependencies`（jsonc-parser）一并复制，agentDir 不在仓库内也能加载。
 - **已知坑**：Node 22.20 的 `fs.cpSync` 在含中文的 Windows 路径（如 `临时空间`）上直接崩溃（0xC0000409），`runtime.ts` 改用手写递归复制 `copyDirSync`。

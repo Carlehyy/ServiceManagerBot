@@ -7,7 +7,7 @@
  * - http：只走 http；none 关闭。
  * Pi 权限门失败或模型未配置返回 NullAgent / 拒绝该次请求，不自动回落 CodeAgent，也不回退到 ask。
  */
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { log } from "../logger.js"
@@ -34,6 +34,11 @@ export interface AgentFactoryInput {
   piRuntime?: PiRuntime
   /** 钉死的 pi-permission-system@0.8.0 解压目录（隔离测试或预置安装源）。 */
   piExtensionSourceDir?: string
+}
+
+function ensureDir(dir: string): string {
+  mkdirSync(dir, { recursive: true })
+  return dir
 }
 
 export function readSecret(baseDir: string, key: string): string {
@@ -70,7 +75,10 @@ function buildPiAgent(input: AgentFactoryInput): AgentClient {
   const src = input.piExtensionSourceDir
     || String(env.SMBOT_PI_PERMISSION_SOURCE || cfg.pi_permission_source || "")
     || (existsSync(path.join(bundled, "package.json")) ? bundled : "")
-  const cwd = String(cfg.pi_cwd || cfg.codeagent_cwd || "") || input.baseDir
+  // Pi 的工作目录只开放业务源码区：pi_cwd > source_repo；都没有就用 agentDir/workspace（空目录）。
+  // 不用 baseDir（含 eabot_config 凭据）也不用 codeagent_cwd（CodeAgent 产品目录，信息红线）。
+  const piWorkspace = path.join(agentDir, "workspace")
+  const cwd = String(cfg.pi_cwd || cfg.source_repo || "")
   try {
     const prepared = preparePiAgentDir({
       agentDir,
@@ -78,7 +86,7 @@ function buildPiAgent(input: AgentFactoryInput): AgentClient {
       extensionSourceDir: src || undefined,
     })
     const runtime = input.piRuntime ?? new SdkPiRuntime({
-      cwd: exists(cwd) ? cwd : input.baseDir,
+      cwd: cwd && exists(cwd) ? cwd : ensureDir(piWorkspace),
       loadModels: () => loadModelConfig(input.baseDir),
     })
     log("agent", `后端: pi（权限扩展 ${prepared.version} 已强制加载到 ${prepared.extensionDir}）`)
