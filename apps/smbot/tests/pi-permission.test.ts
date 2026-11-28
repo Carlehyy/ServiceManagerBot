@@ -275,7 +275,7 @@ describe("buildAgent pi backend", () => {
     expect(client).toBeInstanceOf(NullAgent)
   })
 
-  it("backend=pi 且权限门通过时使用 PiAgent，CodeAgent 仍可按 print 装配", async () => {
+  it("backend=pi 且权限门通过时使用 PiAgent，CodeAgent 仅显式 codeagent 时按 -p 装配", async () => {
     const root = tmp()
     const runtime = new FakePiRuntime()
     const pi = buildAgent({
@@ -293,8 +293,8 @@ describe("buildAgent pi backend", () => {
 
     const print = buildAgent({
       baseDir: root,
-      config: { agent_backend: "print", codeagent: path.join(root, "codeagent.exe") },
-      env: { SMBOT_AGENT_BACKEND: "print" },
+      config: { agent_backend: "codeagent", codeagent: path.join(root, "codeagent.exe") },
+      env: { SMBOT_AGENT_BACKEND: "codeagent" },
       store: null,
       callbackPort: 14081,
       exists: () => true,

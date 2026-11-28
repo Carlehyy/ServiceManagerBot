@@ -5,6 +5,7 @@ import { BotConfigPage } from '@/pages/bot/ConfigPage'
 import { BotFaqPage } from '@/pages/bot/FaqPage'
 import { BotSchedulePage } from '@/pages/bot/SchedulePage'
 import { BotRuntimePage } from '@/pages/bot/RuntimePage'
+import { BotModelsPage } from '@/pages/bot/ModelsPage'
 import { Login } from '@/pages/Login'
 import { Brand, Footer } from '@/components/layout'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -14,9 +15,9 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from 'next-themes'
 
-type BotTab = 'config' | 'faq' | 'schedule' | 'runtime'
+type BotTab = 'config' | 'models' | 'faq' | 'schedule' | 'runtime'
 const BOT_TABS: [BotTab, string][] = [
-  ['config', '配置'], ['faq', 'FAQ'], ['schedule', '调度'], ['runtime', '运行'],
+  ['config', '配置'], ['models', '模型配置'], ['faq', 'FAQ'], ['schedule', '调度'], ['runtime', '运行'],
 ]
 
 export function App() {
@@ -57,6 +58,7 @@ export function App() {
       </header>
       <main className="mx-auto w-full max-w-[1200px] flex-1 px-6 pt-6 pb-10">
         {botTab === 'config' ? <BotConfigPage />
+          : botTab === 'models' ? <BotModelsPage />
           : botTab === 'faq' ? <BotFaqPage />
           : botTab === 'schedule' ? <BotSchedulePage />
           : <BotRuntimePage />}

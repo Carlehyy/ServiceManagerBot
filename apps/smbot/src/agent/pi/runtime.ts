@@ -2,7 +2,7 @@
  * 在受控 PI_CODING_AGENT_DIR 强制加载钉死版本的 MasuRii pi-permission-system。
  * 不能只放项目 .pi/extensions，以免未信任项目时被跳过。
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { ALLOW, type AclDecision } from "../../acl/index.js"
 import { PiGateError, PI_GATE } from "./errors.js"
@@ -94,10 +94,56 @@ export function readPinnedManifest(extensionDir: string): { name: string; versio
   return { name, version }
 }
 
+/**
+ * 手写递归复制：Node 22.20 的 fs.cpSync 在含中文的 Windows 路径（如「临时空间」）上会直接崩溃
+ * （0xC0000409，无异常可捕获）。跳过扩展自带的 node_modules，依赖从仓库 node_modules 解析。
+ */
+export function copyDirSync(src: string, dest: string): void {
+  mkdirSync(dest, { recursive: true })
+  for (const e of readdirSync(src, { withFileTypes: true })) {
+    if (e.name === "node_modules") continue
+    const a = path.join(src, e.name)
+    const b = path.join(dest, e.name)
+    if (e.isDirectory()) copyDirSync(a, b)
+    else if (e.isFile()) copyFileSync(a, b)
+  }
+}
+
 function installExtension(dest: string, sourceDir: string): void {
   mkdirSync(path.dirname(dest), { recursive: true })
   if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
-  cpSync(sourceDir, dest, { recursive: true })
+  copyDirSync(sourceDir, dest)
+  vendorDependencies(sourceDir, dest)
+}
+
+/** 从 sourceDir 向上查找 node_modules/<dep>。 */
+function findDependency(sourceDir: string, dep: string): string {
+  let dir = sourceDir
+  for (;;) {
+    for (const cand of [path.join(dir, "node_modules", dep), path.join(dir, dep)]) {
+      if (path.basename(path.dirname(cand)) === "node_modules" && existsSync(path.join(cand, "package.json"))) return cand
+    }
+    const up = path.dirname(dir)
+    if (up === dir) return ""
+    dir = up
+  }
+}
+
+/**
+ * 受控 agentDir 可能不在仓库内，扩展的运行时依赖（如 jsonc-parser）无法向上解析，
+ * 所以把扩展 package.json 里声明的 dependencies 一并复制到扩展自己的 node_modules。
+ */
+function vendorDependencies(sourceDir: string, dest: string): void {
+  let deps: Record<string, unknown> = {}
+  try {
+    deps = ((JSON.parse(readFileSync(path.join(sourceDir, "package.json"), "utf8")) as { dependencies?: Record<string, unknown> }).dependencies) ?? {}
+  } catch {
+    return
+  }
+  for (const dep of Object.keys(deps)) {
+    const from = findDependency(sourceDir, dep)
+    if (from) copyDirSync(from, path.join(dest, "node_modules", dep))
+  }
 }
 
 export function preparePiAgentDir(opts: PreparePiOptions): PreparedPiEnv {

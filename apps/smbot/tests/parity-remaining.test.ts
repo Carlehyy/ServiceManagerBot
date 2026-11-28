@@ -88,10 +88,10 @@ describe("SdkAgent + FallbackAgent", () => {
     expect(b.meta?.degraded).toBe(true)
   })
 
-  it("buildAgent：sdk 未注入 Runtime 时回落 print/none，不抛错", () => {
+  it("buildAgent：agent_backend=sdk 由 Pi 接替，权限门未通过时返回 none，不抛错也不回落 print", () => {
     const dir = tmp()
     const a = buildAgent({ baseDir: dir, config: { agent_backend: "sdk" }, env: {}, store: null, callbackPort: 4181, exists: () => false })
-    expect(a.backend === "none" || a.backend === "print").toBe(true)
+    expect(a.backend).toBe("none")
   })
 })
 

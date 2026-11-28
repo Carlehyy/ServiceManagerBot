@@ -10,6 +10,7 @@ import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText } from "../logger.js"
 import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
 import { tokenOk } from "./token.js"
+import { registerModelRoutes } from "./models.js"
 import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
 
 const PM2_APP_DEFAULT = "smbot"
@@ -429,5 +430,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       return reply.code(500).send({ ok: false, error: (e as Error).message })
     }
   })
+
+  await registerModelRoutes(app, deps)
 }
 

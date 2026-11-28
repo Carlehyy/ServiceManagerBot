@@ -118,7 +118,9 @@ export class PiAgent implements AgentClient {
         log("agent", `Pi 权限门拒绝启动: ${e.code} ${e.message}`)
         return failResult(e.code, { backend: this.backend, accepted: false, requesterId })
       }
-      throw e
+      // 运行时异常（SDK 加载失败、网络等）同样拒绝该次请求，不回落 CodeAgent。
+      log("agent", `Pi 运行时异常: ${String((e as Error)?.message || e).slice(0, 300)}`)
+      return failResult("pi_runtime_error", { backend: this.backend, accepted: false, requesterId })
     }
   }
 

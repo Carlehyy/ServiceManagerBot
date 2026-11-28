@@ -16,4 +16,5 @@ export const PI_GATE = {
   EXTENSION_LOCATION: "permission_extension_not_forced",
   ACL_DENIED: "acl_denied",
   ASK_UNSUPPORTED: "ask_denied_no_ui",
+  MODEL_NOT_CONFIGURED: "pi_model_not_configured",
 } as const

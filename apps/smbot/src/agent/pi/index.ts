@@ -28,3 +28,32 @@ export {
   type PreparePiOptions,
 } from "./runtime.js"
 export { FakePiRuntime, PiAgent, requesterFromAgentKey, type PiAgentOptions, type PiRuntime } from "./client.js"
+export { SdkPiRuntime, READ_ONLY_TOOLS, allowedTools, extensionNameFromPath, type SdkPiRuntimeOptions } from "./sdk-runtime.js"
+export {
+  EMPTY_MODEL_CONFIG,
+  K,
+  KEY_MASK,
+  ModelConfigError,
+  PI_APIS,
+  PRESET_DEFAULT_MODEL,
+  PRESET_PROVIDER,
+  ensureNoProxy,
+  keyEnvName,
+  loadModelConfig,
+  modelConfigPath,
+  normalizeModelConfig,
+  providerHosts,
+  publicModelConfig,
+  resolvePiAgentDir,
+  saveModelConfig,
+  testProviderConnection,
+  toPiModelsJson,
+  writePiModelConfig,
+  type ConnectionResult,
+  type DefaultModelRef,
+  type ModelConfig,
+  type ModelEntry,
+  type PiApi,
+  type ProviderEntry,
+  type PublicModelConfig,
+} from "./models.js"

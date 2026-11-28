@@ -96,3 +96,8 @@ data/smbot_sessions.db-*
 # Isolated Pi agent dir (never share with live data/ or eabot_config/)
 .smbot-pi-agent/
 data/pi-agent/
+
+# 后台模型配置（含模型 API 密钥，切勿入库）
+eabot_config/smbot_models.json
+temp/
+
