@@ -16,6 +16,7 @@ const LOGS = [
   { id: 'data', label: '业务日志 data.log' },
   { id: 'config-audit', label: '配置审计' },
   { id: 'tool-audit', label: '工具审计' },
+  { id: 'admin-audit', label: '后台审计' },
 ]
 
 function fmtUptime(sec?: number | null) {
