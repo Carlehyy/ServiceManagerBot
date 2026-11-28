@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.0.0-rc.2 — 2026-11-28
+
+第二个稳定版本（先真机验证，再决定是否发布）。
+
+- Pi 接替 CodeAgent 成为默认 Agent 后端：未配置 / auto / sdk / print / pi 都走 Pi；CodeAgent 仅在显式 `SMBOT_AGENT_BACKEND=codeagent` 时启用。权限门失败、模型未配置、运行时异常一律拒绝该次请求，不回落 CodeAgent。
+- 真实 Pi SDK：`@earendil-works/pi-coding-agent` 0.80.10 + 钉死的 `pi-permission-system` 0.8.0，仅加载受控目录里的权限扩展；工具只开放只读（read/grep/find/ls）；ask 无界面一律 deny，禁 yolo。
+- 后台新增「模型配置」页与 `/api/admin/models`（需登录，密钥只写不回显、测试连接直连不走代理），保存即生成 Pi 受控目录的 models.json / settings.json；预置内网 provider（12 个模型，K=1024）。
+- 修复 Node 22.20 在含中文的 Windows 路径上 `fs.cpSync` 崩溃；MR 时间范围用例不再依赖运行时刻。
+- 文档：`docs/architecture/pi-backend.md`、`docs/architecture/pi-model-config.md`、`docs/releases/1.0.0-rc.2.md`。
+
 ## 1.0.0-rc.1 — 2026-11-27
 
 稳定候选（先自测，再切换现网并发布）。

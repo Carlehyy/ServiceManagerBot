@@ -1,4 +1,4 @@
-# 服务经理Bot 运行手册（1.0.0-rc.1）
+# 服务经理Bot 运行手册（1.0.0-rc.2）
 
 作者：胡溢洋 / h00914276
 
@@ -51,7 +51,7 @@ npm start
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
    - `SMBOT_DATA_MODE=shared`
    - `SMBOT_SCHEDULER=1`（若需要午夜 FAQ 合并等系统任务；共享模式下才会读系统 `tasks.json`）
-   - 按现网需要准备 `agent_backend` / SDK 凭据；若 Runtime 仍未接入，会回落 `-p`
+   - Agent 默认走 Pi（`agent_backend` 为 sdk/print/pi/未配置都映射到 Pi）：先在后台「模型配置」保存 provider 与默认模型，并保证 `node_modules/pi-permission-system` 已安装；CodeAgent 仅在显式 `SMBOT_AGENT_BACKEND=codeagent` 时启用。详见 `docs/architecture/pi-backend.md`
 
 4. PM2 建议用独立应用名 `smbot`（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
 5. 确认：4080 仍是 WeLinkBot；4081/4082/3111 是 Node；日志出现网关认证成功；在已授权群里 @ 机器人能收到引用回复。
