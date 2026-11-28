@@ -56,7 +56,8 @@ describe("smbot_send.py 回调保护", () => {
   it("SMBOT_CALLBACK_PORT=4081 时拒绝发送", () => {
     const script = path.join(REPO_ROOT, "scripts", "smbot_send.py")
     const r = spawnSync("python", [script, "h00914276", "ping"], {
-      env: { ...process.env, SMBOT_CALLBACK_PORT: "4081" },
+      // 子进程固定 UTF-8 输出（仅本次测试子进程，不动运行环境）：默认 GBK 控制台下中文会变乱码导致断言误报
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", SMBOT_CALLBACK_PORT: "4081" },
       encoding: "utf8",
     })
     expect(r.status).not.toBe(0)

@@ -2,12 +2,9 @@
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { ADMIN, GID, MR_GID, USER, makeBot, msg } from "./helpers.js"
+import { ADMIN, GID, MR_GID, TEAM, USER, makeBot, msg } from "./helpers.js"
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import { Orchestrator } from "../src/bot/orchestrator.js"
-
-const sendsTo = (outbox: { frames: Array<{ action: string; params: Record<string, unknown> }> }, id: string) =>
-  outbox.frames.filter((f) => f.params.account === id || f.params.receiverId === id)
 
 describe("编排：基础路由", () => {
   it("私聊答疑：收到表情 → qa prompt → 直发格式化回复", async () => {
@@ -33,12 +30,16 @@ describe("编排：基础路由", () => {
     expect(qa.prompt).toContain("今天发布 EA.30")
   })
 
-  it("未登记群静默；无权限私聊明确拒绝", async () => {
+  it("未登记群静默；名单外私聊按游客回复（仅公开 FAQ，不拒绝也不放开能力）", async () => {
     const { bot, outbox } = makeBot()
-    await bot.orchestrator.safeHandle(msg({ groupId: "999", text: "@服务经理Bot hi" }))
+    // 未登记群对非管理员静默（默认 sender USER 属管理员名单，会按 t10/F3 入口旁路放行，故用游客身份验证）
+    await bot.orchestrator.safeHandle(msg({ sender: "x00000009", groupId: "999", text: "@服务经理Bot hi" }))
     expect(outbox.frames).toHaveLength(0)
-    await bot.orchestrator.safeHandle(msg({ sender: "x00000009", text: "hi" }))
-    expect(sendsTo(outbox, "x00000009")).toHaveLength(1)
+    await bot.orchestrator.safeHandle(msg({ sender: "x00000009", text: "怎么申请权限" }))
+    const texts = outbox.frames.map((f) => String(f.params.text ?? f.params.replyContent ?? "")).join("\n")
+    expect(texts).toContain("仅支持已发布 FAQ")
+    // 只回本人，绝不进群
+    expect(outbox.frames.every((f) => f.params.account === "x00000009" || f.params.receiverId === "x00000009")).toBe(true)
   })
 
   it("自身消息跳过；5 秒内重复消息只处理一次", async () => {
@@ -106,12 +107,13 @@ describe("监听：创建 → 确认 → 命中执行 → 结果卡片进 outbox
     expect(bot.watcher.check(GID, USER, "EA.30已发布")).toHaveLength(0)
   })
 
-  it("无待确认时批复给出明确提示；非管理员不能建监听", async () => {
+  it("无待确认时批复给出明确提示；团队成员建监听被拒并提示待归类", async () => {
     const { bot, outbox } = makeBot()
     await bot.orchestrator.safeHandle(msg({ text: "确认" }))
     expect(String(outbox.frames.at(-1)!.params.text)).toContain("当前没有待确认的任务或规则")
-    await bot.orchestrator.safeHandle(msg({ text: "/监听 有人说 X 时提醒我" }))
-    expect(String(outbox.frames.at(-1)!.params.text)).toContain("仅管理员可配置")
+    await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "/监听 有人说 X 时提醒我" }))
+    expect(String(outbox.frames.at(-1)!.params.text)).toContain("尚未归类")
+    expect(bot.watcher.store.list(TEAM)).toHaveLength(0)
   })
 })
 

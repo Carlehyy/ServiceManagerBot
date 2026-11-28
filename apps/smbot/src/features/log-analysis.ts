@@ -5,7 +5,7 @@ import path from "node:path"
 import { unzipSync } from "fflate"
 import { assertInside } from "../paths.js"
 import { log } from "../logger.js"
-import { answerTimeout, infoRedline, kbReply, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { answerTimeout, infoRedline, kbReply, outboundHint, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { pyRegex } from "../pyre.js"
 
 const CMD_RE = pyRegex("^/(日志分析|log)\\b", "i")
@@ -138,10 +138,10 @@ export class LogAnalysisService {
     const redline = infoRedline(this.d, h.chatKey)
     const prompt = followup
       ? this.d.prompts.get("log-analysis-followup", { user_cmd: userCmd, info_redline: redline })
-      : this.d.prompts.get("log-analysis", { user_cmd: userCmd, attachment_hint: hint, info_redline: redline, send_msg_path: this.d.sendMsgPath })
+      : this.d.prompts.get("log-analysis", { user_cmd: userCmd, attachment_hint: hint, info_redline: redline, outbound_hint: outboundHint(this.d, h.sender) })
     const timeout = isLargeLogZip(h.imagePath, extractDir) ? 3600 : answerTimeout(this.d) * 3
     if (!followup) agent.dropSession(key) // 新分析 = 强制新会话
-    const res = await this.d.agent.askResult(prompt, key, { timeoutSec: timeout, kind: "log" })
+    const res = await this.d.agent.askResult(prompt, key, { timeoutSec: timeout, kind: "log", requesterId: h.sender, role: roleOf(this.d, h.sender) })
     return kbReply((res.ok ? res.text : "") || "日志分析未能完成，请稍后再试。")
   }
 }

@@ -27,6 +27,8 @@ export interface Task {
   instruction: string
   chat_key: string
   created_by: string
+  /** 创建人角色快照（延后执行沿用创建人角色，说明书 §2.3）；存量任务缺失时为空。 */
+  creator_role?: string
   created_at: string
   label: string
 }
@@ -106,7 +108,7 @@ export function loadTaskFile(file: string): [TaskMeta, Task[]] {
       notify_on: str(item.notify_on) || "always",
       raw_notify: Boolean(item.raw_notify),
       instruction: str(item.instruction), chat_key: str(item.chat_key),
-      created_by: str(item.created_by), created_at: str(item.created_at), label: str(item.label),
+      created_by: str(item.created_by), creator_role: str(item.creator_role), created_at: str(item.created_at), label: str(item.label),
     })
   }
   return [{ timezone: str(raw.timezone) || "Asia/Shanghai", tick_sec: Number(raw.tick_sec ?? 30) }, tasks]
@@ -287,7 +289,8 @@ export class TaskRunner {
 
   private async invoke(t: Task): Promise<string> {
     const kwargs: Record<string, unknown> = { ...t.params }
-    if (t.action === "agent") Object.assign(kwargs, { instruction: t.instruction, chat_key: t.chat_key, task_timeout: t.timeout_sec })
+    // 携带创建人身份与角色快照：延后执行沿用当初下发人的角色（说明书 §2.3）
+    if (t.action === "agent") Object.assign(kwargs, { instruction: t.instruction, chat_key: t.chat_key, task_timeout: t.timeout_sec, created_by: t.created_by, creator_role: t.creator_role })
     const fn = this.o.actions[t.action]
     if (!fn) throw new Error(`KeyError: 未注册的动作: ${t.action}`)
     let timer: NodeJS.Timeout | undefined

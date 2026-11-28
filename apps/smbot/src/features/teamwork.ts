@@ -1,6 +1,6 @@
 /** 协作模式（对拍 handlers.handle_teamwork + wsbot /teamwork 切换）：进入后消息直连 agent，再发 /teamwork 退出。 */
 import { pyRegex } from "../pyre.js"
-import { answerTimeout, botName, clip, infoRedline, kbReply, maxReplyLen, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { answerTimeout, botName, clip, infoRedline, kbReply, maxReplyLen, outboundHint, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { log } from "../logger.js"
 
 interface TeamworkInfo {
@@ -70,16 +70,16 @@ export class TeamworkService {
     if (first) {
       const intro = info?.task ? `群成员发起了以下任务：${info.task}` : `群成员说：${userMsg}`
       const prompt = this.d.prompts.get("teamwork", {
-        intro_line: intro, context: h.context.slice(0, 200), info_redline: infoRedline(this.d, h.chatKey), send_msg_path: this.d.sendMsgPath,
+        intro_line: intro, context: h.context.slice(0, 200), info_redline: infoRedline(this.d, h.chatKey), outbound_hint: outboundHint(this.d, h.sender),
       })
-      const res = await this.d.agent.askResult(prompt, key, { timeoutSec, kind: "teamwork" })
+      const res = await this.d.agent.askResult(prompt, key, { timeoutSec, kind: "teamwork", requesterId: h.sender, role: roleOf(this.d, h.sender) })
       if (res.ok) {
         this.put(h.chatKey, { session_id: res.sessionId, ts: Date.now() / 1000, task: info?.task ?? "" })
         log("协作", `新会话: ${h.chatKey} → ${res.sessionId}`)
       }
       answer = res.ok ? res.text : ""
     } else {
-      const res = await this.d.agent.askResult(this.d.prompts.get("teamwork-followup", { user_msg: userMsg }), key, { timeoutSec, kind: "teamwork" })
+      const res = await this.d.agent.askResult(this.d.prompts.get("teamwork-followup", { user_msg: userMsg }), key, { timeoutSec, kind: "teamwork", requesterId: h.sender, role: roleOf(this.d, h.sender) })
       const cur = this.all()[h.chatKey]
       if (!res.ok && (res.error === "http_404" || res.error === "session_lost")) {
         this.d.agent.agent.dropSession(key)

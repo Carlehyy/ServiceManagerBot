@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync, copyFileSync, statSync, mkdirS
 import path from "node:path"
 import { DATA_FILE_DEFAULTS, isolatedOrShared, type DataMode } from "../paths.js"
 import { log } from "../logger.js"
+import { guestFaqMissText } from "../acl/roles.js"
 import { extractJsonObject, fmtTime, readJsonFile, writeJsonFile } from "./util.js"
 import type { AgentService } from "../agent/service.js"
 import type { PromptStore } from "../templates/store.js"
@@ -35,6 +36,25 @@ export function lookupFaq(markdown: string, question: string, limit = 4): string
   }).filter((x) => x.score > 0)
   scored.sort((a, b) => b.score - a.score)
   return scored.slice(0, limit).map((x) => x.sec)
+}
+
+/**
+ * 已发布 FAQ 命中直引（游客与团队成员共用；说明书 §3.1/§3.2）：只检索已发布 FAQ，
+ * 命中直接引用返回；未命中返回 null，由调用方走各自兜底文案。
+ * 绝不调用 agent（不拉起 Pi）、不读 FAQ 之外的任何文件、不写任何文件。
+ */
+export function faqDirectAnswer(faq: FaqService | undefined, question: string, limit = 4): string | null {
+  const hits = lookupFaq(faq?.loadAllKb() ?? "", question, limit)
+  if (!hits.length) return null
+  return `根据已发布的 FAQ：\n\n${hits.join("\n\n")}`
+}
+
+/**
+ * 游客公开问答（说明书 §3.1）：FAQ 命中直接引用，未命中明确告知。
+ * 绝不调用 agent（不拉起 Pi）、不读 FAQ 之外的任何文件、不写任何文件。
+ */
+export function guestFaqAnswer(faq: FaqService | undefined, botDisplayName: string, question: string, limit = 4): string {
+  return faqDirectAnswer(faq, question, limit) ?? guestFaqMissText(botDisplayName)
 }
 
 export const FAQ_SECTION_TITLES: Record<number, string> = {

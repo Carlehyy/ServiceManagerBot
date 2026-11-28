@@ -80,6 +80,21 @@ describe("people lists", () => {
   })
 })
 
+describe("t10/F3：入口管理员旁路按生效 admins 名单判定", () => {
+  it("提供 admins 名单时（含空数组）完全按名单；admin_acct 不在名单即无旁路", () => {
+    expect(ev({ sender: ADMIN, admins: [ADMIN], groupWhitelist: [] })).toBe(ALLOW)
+    expect(ev({ sender: ADMIN, admins: [], groupWhitelist: [] })).toBe(DENY_SILENT)
+    expect(ev({ isPrivate: true, groupId: "", sender: ADMIN, admins: [], dmWhitelist: [TEAM] })).toBe(DENY_NO_PERM)
+    expect(ev({ isPrivate: true, groupId: "", sender: ADMIN, admins: [TEAM], dmWhitelist: [TEAM] })).toBe(DENY_NO_PERM)
+    // 名单内管理员照常旁路（含未登记群；与旧 admin_acct 旁路行为一致）
+    expect(ev({ sender: ADMIN, admins: [ADMIN], groupWhitelist: [] })).toBe(ALLOW)
+  })
+  it("未提供 admins 时回落单 admin_acct 旁路（迁移 fail-safe，原行为不回归）", () => {
+    expect(ev({ sender: ADMIN, groupWhitelist: [] })).toBe(ALLOW)
+    expect(ev({ isPrivate: true, groupId: "", sender: ADMIN, admins: null, dmWhitelist: [TEAM], dmBlacklist: [ADMIN] })).toBe(ALLOW)
+  })
+})
+
 describe("validate and block", () => {
   it("save rejects same object on both lists", () => {
     expect(validateAclValues({ dm_whitelist: ["U1"], dm_blacklist: ["u1"] }).some((e) => e.includes("私聊"))).toBe(true)

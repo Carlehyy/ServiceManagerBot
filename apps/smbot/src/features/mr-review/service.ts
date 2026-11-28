@@ -6,7 +6,7 @@
 import path from "node:path"
 import { log } from "../../logger.js"
 import type { AgentSessionStore } from "../../agent/session-store.js"
-import { botName, type BotDeps } from "../context.js"
+import { botName, roleOf, type BotDeps } from "../context.js"
 import {
   buildHistorySummary, emojiPayload, extractMrLinks, findOpenReviewTargets, formatOpenIssues, hasRecheckIntent,
   HISTORY_RISKS_FILENAME, mapRiskEmoji, parseQuickResult, productCoordinatorPath, readProductRisk,
@@ -300,7 +300,7 @@ export class MrReviewService {
       }
       const name = t.depth === "quick" ? "mr-review-quick" : t.isRecheck ? "mr-review-recheck" : "mr-review"
       const prompt = this.d.prompts.get(name, t.depth === "quick" ? { ...vars, tool_budget: 3 } : vars)
-      reply = await this.d.agent.ask(prompt, `mr_review:${key}`, { timeoutSec: timeout, kind: "chat" })
+      reply = await this.d.agent.ask(prompt, `mr_review:${key}`, { timeoutSec: timeout, kind: "chat", requesterId: t.triggerBy, role: roleOf(this.d, t.triggerBy) })
       risk = parseQuickResult(reply)
       if (!risk && t.depth === "full") risk = readProductRisk(coord)
       if (!risk && !reply) err = "agent 无输出（超时或后端不可用）"

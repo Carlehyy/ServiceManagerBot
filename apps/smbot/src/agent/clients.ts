@@ -18,6 +18,12 @@ export interface AskOptions {
   kind?: string
   /** 工号；缺省时由 Pi 后端从会话键解析。 */
   requesterId?: string
+  /**
+   * 发送人角色（admin|team|guest；延后执行的定时/监听传创建人角色）。
+   * 本轮仅把角色+工号传到 agent 边界，Pi 侧按角色绑定策略/工作区由后续任务消费；
+   * 未传时下游必须按最保守策略处理（fail-closed），不得默认放行。
+   */
+  role?: string
   /** 入口名单未通过时必须为 false，Pi 后端不得 start。 */
   allowed?: boolean
   /** 与 allowed 同时使用的 ACL 判定；非 allow 时不拉起 Pi。 */
@@ -248,10 +254,10 @@ export class NullAgent implements AgentClient {
   close(): void {}
 }
 
-/** 测试替身：按 prompt 回调生成答案，记录全部调用。 */
+/** 测试替身：按 prompt 回调生成答案，记录全部调用（含传到 agent 边界的工号/角色）。 */
 export class FakeAgent extends SessionedAgent implements AgentClient {
   readonly backend = "fake"
-  readonly calls: Array<{ prompt: string; chatKey: string; kind: string; once: boolean }> = []
+  readonly calls: Array<{ prompt: string; chatKey: string; kind: string; once: boolean; requesterId?: string; role?: string }> = []
 
   constructor(private readonly reply: (prompt: string, chatKey: string) => string | Promise<string> = () => "ok", store: AgentSessionStore | null = null) {
     super(store, new ConcurrencyGate(8))
@@ -259,7 +265,7 @@ export class FakeAgent extends SessionedAgent implements AgentClient {
 
   async ask(prompt: string, o: AskOptions): Promise<AgentResult> {
     const [sess] = this.sessionFor(o.chatKey, o.kind ?? "chat")
-    this.calls.push({ prompt, chatKey: o.chatKey, kind: o.kind ?? "chat", once: false })
+    this.calls.push({ prompt, chatKey: o.chatKey, kind: o.kind ?? "chat", once: false, requesterId: o.requesterId, role: o.role })
     const text = await this.reply(prompt, o.chatKey)
     return agentResult({ text, sessionId: sess, ok: Boolean(text), error: text ? "" : "empty_output", meta: { backend: "fake" } })
   }

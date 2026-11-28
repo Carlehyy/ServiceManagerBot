@@ -1,6 +1,7 @@
 
-/** 按消息来源的访问控制（私聊名单 / 群名单 / 群内人员名单）。 */
+/** 按消息来源的访问控制（私聊名单 / 群名单 / 群内人员名单）+ 一人一角色（roles.ts）。 */
 import { isPrivateChat, normalizeId, normalizeIdList } from "../session/keys.js"
+import { findRoleListConflicts } from "./roles.js"
 
 export const DENY_NO_PERM_TEXT = "没有权限"
 export const ALLOW = "allow"
@@ -59,16 +60,16 @@ export function validateAclValues(values: Record<string, unknown>): string[] {
   }
   const legacy = findListConflicts(values.sender_whitelist as Iterable<unknown>, values.sender_blacklist as Iterable<unknown>)
   if (legacy.length) errors.push("旧版全局工号名单冲突： " + legacy.join(", "))
+  const roles = findRoleListConflicts(values)
+  if (roles.length) errors.push("角色名单冲突，同一工号不能同时是团队成员和管理员（一人一角色）： " + roles.join(", "))
   return errors
 }
 
 function personAllowed(
   person: unknown,
-  opts: { whitelist: Iterable<unknown> | null | undefined; blacklist: Iterable<unknown> | null | undefined; adminAcct: unknown; source?: string; onDirty?: (msg: string) => void },
+  opts: { whitelist: Iterable<unknown> | null | undefined; blacklist: Iterable<unknown> | null | undefined; source?: string; onDirty?: (msg: string) => void },
 ): boolean {
   const sid = normalizeId(person)
-  const admin = normalizeId(opts.adminAcct)
-  if (admin && sid === admin) return true
   const white = normalizeIdList(opts.whitelist)
   const black = normalizeIdList(opts.blacklist)
   if (black.has(sid)) {
@@ -97,10 +98,40 @@ export function memberListsForGroup(
   return [white.get(gid) ?? new Set(), black.get(gid) ?? new Set()]
 }
 
+/** 发送人是否命中黑名单（私聊黑名单 / 本群人员黑名单）：黑名单=拒绝唤醒（连 FAQ 也不响应），维持现网行为。 */
+export function personBlacklisted(opts: {
+  isPrivate: boolean
+  sender: unknown
+  groupId?: unknown
+  dmBlacklist?: Iterable<unknown> | null
+  memberBlacklistMap?: Record<string, unknown> | null
+}): boolean {
+  const sid = normalizeId(opts.sender)
+  if (!sid) return false
+  if (opts.isPrivate) return normalizeIdList(opts.dmBlacklist).has(sid)
+  const gid = normalizeId(opts.groupId)
+  const black = normalizeMap(opts.memberBlacklistMap).get(gid) ?? new Set<string>()
+  return black.has(sid)
+}
+
+/**
+ * 入口管理员旁路按角色判定（t10/F3）：提供 admins 名单时（含空数组）完全按名单——
+ * 显式接管语义贯通，admin_acct 不在名单即无旁路；未提供 admins 时回落单 admin_acct
+ * （迁移 fail-safe，与 acl/roles.ts effectiveRoleLists 的派生规则一致）。
+ */
+function isAdminSenderForEntry(opts: { admins?: Iterable<unknown> | null; adminAcct?: unknown }, sid: string): boolean {
+  if (opts.admins !== undefined && opts.admins !== null) return normalizeIdList(opts.admins).has(sid)
+  const admin = normalizeId(opts.adminAcct)
+  return Boolean(admin) && sid === admin
+}
+
 export function evaluateInbound(opts: {
   isPrivate: boolean
   sender: unknown
   groupId?: unknown
+  /** 生效管理员名单（一人一角色，由装配层解析后注入；提供时入口旁路完全按名单）。 */
+  admins?: Iterable<unknown> | null
+  /** 旧单管理员：仅当未提供 admins 时作入口旁路（迁移 fail-safe）。 */
   adminAcct?: unknown
   dmWhitelist?: Iterable<unknown> | null
   dmBlacklist?: Iterable<unknown> | null
@@ -112,14 +143,13 @@ export function evaluateInbound(opts: {
   onDirty?: (msg: string) => void
 }): AclDecision {
   const sid = normalizeId(opts.sender)
-  const admin = normalizeId(opts.adminAcct)
   const groupId = opts.groupId ?? ""
-  if (admin && sid === admin) return ALLOW
+  if (isAdminSenderForEntry(opts, sid)) return ALLOW
 
   if (opts.isPrivate || isPrivateChat(groupId)) {
     if (personAllowed(opts.sender, {
       whitelist: opts.dmWhitelist, blacklist: opts.dmBlacklist,
-      adminAcct: opts.adminAcct, source: "dm", onDirty: opts.onDirty,
+      source: "dm", onDirty: opts.onDirty,
     })) return ALLOW
     return DENY_NO_PERM
   }
@@ -135,7 +165,7 @@ export function evaluateInbound(opts: {
 
   const [mw, mb] = memberListsForGroup(gid, opts.memberWhitelistMap, opts.memberBlacklistMap)
   if (personAllowed(opts.sender, {
-    whitelist: mw, blacklist: mb, adminAcct: opts.adminAcct,
+    whitelist: mw, blacklist: mb,
     source: `group:${gid}`, onDirty: opts.onDirty,
   })) return ALLOW
   return DENY_NO_PERM

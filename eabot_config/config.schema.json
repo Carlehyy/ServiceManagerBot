@@ -19,9 +19,21 @@
     },
     "admin_acct": {
       "type": "string",
-      "description": "管理员账号：FAQ 合并等系统消息私聊发给该账号",
+      "description": "管理员账号：FAQ 合并等系统消息私聊发给该账号；admins 名单缺省时派生为管理员名单初始值",
       "example": "h00914276",
       "x-layer": "L1", "x-hot-reload": true
+    },
+    "admins": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "管理员工号名单（一人一角色，管理员优先于团队成员）。缺省时从 admin_acct 派生；一旦显式写入（哪怕空数组）即接管角色认定，admin_acct 不再参与（角色层面仍作系统消息收件人）。与 team_members 同一工号冲突会被保存校验拒绝。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
+    },
+    "team_members": {
+      "type": "array", "items": {"type": "string"},
+      "default": [],
+      "description": "服务经理团队成员工号名单（一人一角色）。缺省时从旧分散白名单派生（dm_whitelist ∪ group_member_whitelist 各群并集 ∪ schedule_allowed ∪ watcher_allowed ∪ mr_progress_allowed ∪ mr_review_trigger_accounts）；一旦显式写入（哪怕空数组）即接管，旧键不再参与角色认定，空名单=名单外全员游客。",
+      "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
     },
     "group_ids": {
       "type": "array", "items": {"type": "string"},

@@ -13,11 +13,19 @@ import { FakeCodeHub, type CodeHubPort } from "../src/features/mr-review/codehub
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 export const ADMIN = "h00914276"
 export const USER = "z00100001"
+export const TEAM = "t00100002"
+export const GUEST = "x00000009"
 export const GID = "1022664912033419453"
 export const MR_GID = "2033775023144520564"
 
+/**
+ * 角色模型（一人一角色）：USER 在管理员名单（沿用旧行为的全能力测试主体），
+ * TEAM 在团队成员名单（本轮仅「准入单分析」入口，其余待归类默认拒绝），其余默认游客。
+ */
 export const BASE_CONFIG = {
   admin_acct: ADMIN,
+  admins: [ADMIN, USER],
+  team_members: [TEAM],
   bot_display_name: "服务经理Bot",
   bot_mention_names: ["服务经理Bot"],
   self_sender: "p_smbot",

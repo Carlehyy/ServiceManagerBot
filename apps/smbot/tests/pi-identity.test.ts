@@ -34,8 +34,8 @@ describe("服务经理Bot 人设", () => {
 
   it("chitchat / qa 提示词含服务经理Bot 人设，不含 WeITSM 自称", () => {
     const store = new PromptStore(path.resolve("prompts"))
-    const chat = store.get("chitchat", { question: "你好，你是谁", context: "", info_redline: "", send_msg_path: "x", example_account: "h00914276" })
-    const qa = store.get("qa", { question: "你好，介绍一下你自己", scope_line: "私聊中有这么一个问题", length_line: "", image_hint: "", context: "", faq_path: "", mr_faq_path: "", mr_knowledge_path: "", source_repo: "", modules_desc: "", info_redline: "", send_msg_path: "x", example_account: "h00914276" })
+    const chat = store.get("chitchat", { question: "你好，你是谁", context: "", info_redline: "", outbound_hint: "" })
+    const qa = store.get("qa", { question: "你好，介绍一下你自己", scope_line: "私聊中有这么一个问题", length_line: "", image_hint: "", context: "", faq_path: "", mr_faq_path: "", mr_knowledge_path: "", source_repo: "", modules_desc: "", info_redline: "", outbound_hint: "" })
     for (const p of [chat, qa]) {
       expect(p.startsWith("你是「服务经理Bot」")).toBe(true)
       expect(p).toMatch(/不要自称 WeITSM 助手/)

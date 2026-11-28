@@ -6,6 +6,7 @@ import { groupIdFromKey, isDmKey, isGroupKey, normalizeId, personIdFromKey } fro
 import { fmtTime } from "../util.js"
 import {
   adminAcct, answerTimeout, botName, clip, infoRedline, isAdmin, kbReply, maxReplyLen,
+  outboundHint, roleOf,
   type BotDeps, type HandlerInput, type HandlerResult,
 } from "../context.js"
 
@@ -44,9 +45,9 @@ export function handleHelp(d: BotDeps): HandlerResult {
 export async function handleChitchat(d: BotDeps, h: HandlerInput): Promise<HandlerResult> {
   const prompt = d.prompts.get("chitchat", {
     question: h.question, context: h.context.slice(0, isDmKey(h.chatKey) ? 2200 : 300), info_redline: infoRedline(d, h.chatKey),
-    send_msg_path: d.sendMsgPath, example_account: adminAcct(d) || "h00914276",
+    outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, chitchatScene(d, h.chatKey)), { kind: "chat" })) || "收到～"
+  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, chitchatScene(d, h.chatKey)), { kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })) || "收到～"
   return kbReply(clip(answer, maxReplyLen(d)))
 }
 
@@ -55,9 +56,9 @@ export async function handleSkill(d: BotDeps, intent: string, h: HandlerInput): 
   const skill = typeof names[intent] === "string" ? String(names[intent]) : SKILL_FALLBACK[intent] ?? intent
   const prompt = d.prompts.get("skill-operation", {
     skill_name: skill, user_cmd: stripCommandPrefix(h.question, intent), context: h.context.slice(0, 200),
-    info_redline: infoRedline(d, h.chatKey), send_msg_path: d.sendMsgPath, example_account: adminAcct(d) || "h00914276",
+    info_redline: infoRedline(d, h.chatKey), outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat" })) || "操作未能完成，请稍后再试。"
+  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })) || "操作未能完成，请稍后再试。"
   return kbReply(clip(answer, maxReplyLen(d)))
 }
 
@@ -79,10 +80,10 @@ export async function answerQuestion(d: CoreHandlerDeps, h: HandlerInput): Promi
     source_repo: String(d.live("source_repo", "")),
     modules_desc: String(d.live("modules_desc", "")),
     info_redline: infoRedline(d, h.chatKey),
-    send_msg_path: d.sendMsgPath,
-    example_account: adminAcct(d) || "h00914276",
+    // send_msg.py 主动外发指引按角色条件化：仅管理员交办场景保留（说明书 §2.4/§7）
+    outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat" })
+  const answer = await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })
   if (!answer) return { answer: "抱歉，这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", fromKb: false, writeKb: true }
   return { answer: isPrivate ? answer : clip(answer, maxReplyLen(d)), fromKb: false, writeKb: true }
 }

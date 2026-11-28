@@ -6,7 +6,7 @@ import { sessionKey, deriveTier } from "../session/router.js"
 import { accountKind } from "../validators.js"
 import { log } from "../logger.js"
 import { PendingQueue } from "./pending.js"
-import { botName, infoRedline, isAdmin, kbReply, receiverFor, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { botName, infoRedline, isAdmin, kbReply, receiverFor, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { compactStamp, extractJsonObject, fmtTime, pyRepr, readJsonFile, writeJsonFile } from "./util.js"
 import { groupIdFromKey, isGroupKey } from "../session/keys.js"
 
@@ -26,6 +26,8 @@ export interface Watcher {
   notify?: { type?: string; id?: string }
   created_by?: string
   created_at?: string
+  /** 创建人角色快照（延后执行沿用创建人角色，说明书 §2.3）；存量规则缺失时按最保守策略执行。 */
+  creator_role?: string
   tier?: string
 }
 
@@ -228,6 +230,8 @@ export class WatcherService {
       action: "agent", instruction: plan.instruction ?? "", label: plan.label ?? "监听规则",
       timeout_sec: Number(this.d.live("watcher_default_timeout_sec", 1800)) || 1800,
       notify, created_by: owner, created_at: fmtTime(now, { seconds: true }),
+      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时透传给 agent 边界
+      creator_role: roleOf(this.d, owner),
     }
   }
 
@@ -282,10 +286,14 @@ export class WatcherService {
     }, `🤖【${bn}·监听】请确认下面的规则：\n\n📌 标题：${plan.label}\n👀 监听群：${groupId || "（未指定）"}\n👤 发送人：${froms}\n🔍 条件：${cond}\n⚙️ 命中后执行：${plan.instruction}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改触发条件或只改动作都可以，未提到的部分沿用原规则，${ttlMin} 分钟内有效）`)
   }
 
+  /**
+   * 监听属「待归类」能力（说明书 §3.2）：当前仅管理员可创建/管理。
+   * 旧 watcher_allowed/schedule_allowed 名单成员已并入团队成员名单派生（acl/roles.ts），
+   * 团队角色默认拒绝并提示待归类；既有规则保持运行（grandfathered）。
+   */
   private perm(sender: string): [boolean, string] {
-    const allowed = this.d.live<string[]>("watcher_allowed", []).length ? this.d.live<string[]>("watcher_allowed", []) : this.d.live<string[]>("schedule_allowed", [])
-    if ((allowed ?? []).includes(sender) || isAdmin(this.d, sender)) return [true, ""]
-    return [false, `🤖【${this.name()}·监听】监听规则会触发无人值守动作，仅管理员可配置。如需开通请联系群主。`]
+    if (isAdmin(this.d, sender)) return [true, ""]
+    return [false, `🤖【${this.name()}·监听】监听规则会触发无人值守动作，属待归类能力，当前仅管理员可配置（待管理员归类）。`]
   }
 
   /** /监听 命令族（handle_watch）。 */
@@ -398,8 +406,12 @@ export class WatcherService {
     try {
       const instruction = buildInstruction(w, sender, text, Number(this.d.live("watcher_trigger_ctx_max_chars", 500)) || 500)
       const prompt = this.d.prompts.get("watcher-agent", { info_redline: infoRedline(this.d, ""), instruction })
+      // 延后执行沿用创建人身份与角色（说明书 §2.3）；存量规则无 creator_role 时缺省传，
+      // agent 侧按最保守策略处理（fail-closed，见 agent/clients.ts AskOptions.role 注释）。
       answer = (await this.d.agent.ask(prompt, this.watchKey(w), {
         timeoutSec: Number(w.timeout_sec || this.d.live("watcher_default_timeout_sec", 1800)) || 1800, kind: "watch",
+        requesterId: w.created_by || undefined,
+        role: w.creator_role || undefined,
       })) || "（智能后端无有效输出）"
     } catch (e) {
       answer = `${(e as Error).name}: ${(e as Error).message}`

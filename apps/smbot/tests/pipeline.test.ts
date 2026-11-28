@@ -87,16 +87,41 @@ describe("inbound pipeline", () => {
     expect(shouldWriteWritableTranscript(r)).toBe(false)
   })
 
-  it("dm deny is direct 没有权限", () => {
+  it("dm blacklist deny is direct 没有权限", () => {
     const r = decideInbound(msg({ groupId: "", sender: "z00804913", text: "hi" }), {
       ...ctx,
-      acl: { ...ctx.acl, dmWhitelist: [ADMIN], dmBlacklist: [] },
+      acl: { ...ctx.acl, dmWhitelist: [ADMIN], dmBlacklist: ["z00804913"] },
     })
     expect(r.action).toBe("deny_no_perm")
     if (r.action === "deny_no_perm") {
       expect(r.mode).toBe("direct")
       expect(r.receiverId).toBe("z00804913")
     }
+  })
+
+  it("dm 白名单外（未拉黑）按游客放行进入游客管道，而不是拒绝", () => {
+    const r = decideInbound(msg({ groupId: "", sender: "z00804913", text: "hi" }), {
+      ...ctx,
+      acl: { ...ctx.acl, dmWhitelist: [ADMIN], dmBlacklist: [] },
+    })
+    expect(r.action).toBe("handle")
+    if (r.action === "handle") {
+      expect(r.role).toBe("guest")
+      expect(r.receiverId).toBe("z00804913")
+    }
+  })
+
+  it("handle 结果带入口角色：管理员名单优先于团队成员名单", () => {
+    const acl = { ...ctx.acl, admins: ["t00100001"], teamMembers: ["t00100001", "z00804913"] }
+    const admin = decideInbound(msg({ text: "@服务经理Bot hi" }), { ...ctx, acl })
+    const team = decideInbound(msg({ sender: "z00804913", text: "@服务经理Bot hi" }), { ...ctx, acl })
+    const guest = decideInbound(msg({ sender: "x00000009", text: "@服务经理Bot hi" }), { ...ctx, acl })
+    expect(admin.action === "handle" && admin.role).toBe("admin")
+    expect(team.action === "handle" && team.role).toBe("team")
+    expect(guest.action === "handle" && guest.role).toBe("guest")
+    // 同一人私聊/群聊角色不变（仅会话键不同）
+    const dm = decideInbound(msg({ sender: "z00804913", groupId: "", text: "hi" }), { ...ctx, acl })
+    expect(dm.action === "handle" && dm.role).toBe("team")
   })
 
   it("admin always allowed including unregistered group", () => {

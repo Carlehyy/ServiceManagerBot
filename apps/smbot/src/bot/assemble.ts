@@ -10,6 +10,7 @@ import { Messenger, type Transport } from "../chat/sender.js"
 import type { Downloader } from "../chat/download.js"
 import type { PipelineContext } from "../chat/pipeline.js"
 import type { ConfigLoader } from "../config/loader.js"
+import { effectiveRoleLists } from "../acl/roles.js"
 import { dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
 import { SessionIdleTracker } from "../session/idle.js"
 import { SessionRouter } from "../session/router.js"
@@ -135,7 +136,10 @@ export function assembleBot(o: AssembleOptions): Bot {
   const resume = new MrResumeService(deps, mr, recs.chat)
   const integrity = new BizIntegrity([rt("watchers"), rt("tasks_user"), faq.paths.faq, faq.paths.pending, faq.paths.review])
   integrity.refresh()
-  const pipeline = (): PipelineContext => ({
+  const pipeline = (): PipelineContext => {
+    // 一人一角色：两份名单每条消息按当前配置解析（缺省从旧名单 fail-safe 派生，见 acl/roles.ts）。
+    const roles = effectiveRoleLists(o.loader.current)
+    return {
     botDisplayName: String(live("bot_display_name", "服务经理Bot")),
     mentionNames: live<string[]>("bot_mention_names", []) ?? [],
     selfSender: String(live("self_sender", "") || ""),
@@ -149,8 +153,11 @@ export function assembleBot(o: AssembleOptions): Bot {
       groupIdsLegacy: live("group_ids", []),
       memberWhitelistMap: live("group_member_whitelist", {}),
       memberBlacklistMap: live("group_member_blacklist", {}),
+      admins: [...roles.admins],
+      teamMembers: [...roles.teamMembers],
     },
-  })
+    }
+  }
   const orchestrator = new Orchestrator({
     core: deps,
     pipeline,

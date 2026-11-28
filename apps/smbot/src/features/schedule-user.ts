@@ -2,9 +2,8 @@
 import { randomBytes } from "node:crypto"
 import { pyFormat } from "../templates/render.js"
 import { sessionKey } from "../session/router.js"
-import { isGroupKey } from "../session/keys.js"
 import { PendingQueue } from "./pending.js"
-import { botName, infoRedline, isAdmin, kbReply, receiverFor, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { botName, infoRedline, isAdmin, kbReply, receiverFor, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { compactStamp, extractJsonObject, fmtTime, readJsonFile, writeJsonFile } from "./util.js"
 import { isValidCron, nextRunAfter } from "./scheduler.js"
 
@@ -117,6 +116,8 @@ export class ScheduleService {
       cron: plan.cron ?? "", action: "agent", instruction: plan.instruction ?? "", chat_key: "", label: plan.label ?? "定时任务",
       send_via: "bot", receiver, params: {}, catchup: true, catchup_window_sec: 3600, timeout_sec: 600, retries: 1,
       notify_on: "always", created_by: sender, created_at: fmtTime(now, { seconds: true }),
+      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时透传给 agent 边界
+      creator_role: roleOf(this.d, sender),
     }
   }
 
@@ -145,11 +146,14 @@ export class ScheduleService {
     return lines.join("\n")
   }
 
-  /** 群聊仅白名单/管理员；私聊任何人（只能发给自己）。 */
+  /**
+   * 定时任务属「待归类」能力（说明书 §3.2）：当前仅管理员可创建/管理。
+   * 旧 schedule_allowed 名单成员已并入团队成员名单派生（acl/roles.ts），团队角色默认拒绝；
+   * 既有任务保持运行（grandfathered，见 docs/design/roles-and-sessions-migration.md）。
+   */
   private perm(sender: string, chatKey: string): [boolean, string] {
-    if (!isGroupKey(chatKey)) return [true, ""]
-    if (this.d.live<string[]>("schedule_allowed", []).includes(sender) || isAdmin(this.d, sender)) return [true, ""]
-    return [false, `🤖【${this.bn()}·定时】群聊中仅管理员可创建定时任务。\n你可以私聊我创建，结果会私发给你。`]
+    if (isAdmin(this.d, sender)) return [true, ""]
+    return [false, `🤖【${this.bn()}·定时】定时任务能力尚未归类开放，当前仅管理员可创建/管理（待管理员归类）。`]
   }
 
   async handle(h: HandlerInput): Promise<HandlerResult> {
@@ -229,6 +233,13 @@ export function makeAgentAction(d: BotDeps, maxTimeoutSec = 1200) {
     const prompt = d.prompts.get("sched-agent", { info_redline: infoRedline(d, ""), instruction })
     const timeout = Math.max(30, Math.min(Number(kw.task_timeout) || maxTimeoutSec, maxTimeoutSec))
     const key = sessionKey({ scene: "sched", scope: (String(kw.chat_key || "") || `sched:${instruction.slice(0, 16)}`).replaceAll("|", "/"), tier: "public" })
-    return (await d.agent.ask(prompt, key, { timeoutSec: timeout, kind: "sched" })) || "（智能后端无有效输出）"
+    // 延后执行沿用创建人身份与角色（说明书 §2.3）；存量任务无 creator_role 时缺省传，
+    // agent 侧按最保守策略处理（fail-closed，见 agent/clients.ts AskOptions.role 注释）。
+    const creator = String(kw.created_by ?? "").trim()
+    return (await d.agent.ask(prompt, key, {
+      timeoutSec: timeout, kind: "sched",
+      requesterId: creator || undefined,
+      role: String(kw.creator_role ?? "").trim() || undefined,
+    })) || "（智能后端无有效输出）"
   }
 }

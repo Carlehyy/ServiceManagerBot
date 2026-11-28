@@ -6,14 +6,16 @@
  */
 import { randomUUID } from "node:crypto"
 import { audit } from "../agent/audit.js"
-import { decideInbound, aclOf, type PipelineContext } from "../chat/pipeline.js"
+import { decideInbound, aclOf, roleIn, type PipelineContext } from "../chat/pipeline.js"
 import { imageTextPart, parseImageFromContent, stripBotMention, type ParsedInbound } from "../chat/messaging.js"
 import type { GroupContextBuffer } from "../chat/group-context.js"
-import { DENY_NO_PERM, DENY_NO_PERM_TEXT, DENY_SILENT } from "../acl/index.js"
+import { DENY_NO_PERM, DENY_NO_PERM_TEXT, DENY_SILENT, personBlacklisted } from "../acl/index.js"
+import { guestFaqAnswer, faqDirectAnswer } from "../features/faq.js"
+import { teamPendingText, type Role } from "../acl/roles.js"
 import { isPrivateChat, writableConvKey, normalizeId } from "../session/keys.js"
 import type { SessionIdleTracker } from "../session/idle.js"
 import { log } from "../logger.js"
-import { botName, adminAcct, type HandlerInput, type HandlerResult } from "../features/context.js"
+import { botName, adminAcct, clip, isAdmin, maxReplyLen, type HandlerInput, type HandlerResult } from "../features/context.js"
 import {
   classifyIntent, compileRules, matchChitchat, matchCommand, pendingVerdict, stripModifyPrefix, DEFAULT_COMMAND_RULES,
   answerQuestion, handleChitchat, handleConfig, handleHelp, handleSession, handleSkill, type CoreHandlerDeps, type CommandRule,
@@ -91,9 +93,12 @@ export class Orchestrator {
 
   // ── 入口 ──
 
-  /** 网关推送（已 parseWsMessage）：先查监听（多数不 @），再进合并缓冲。 */
+  /** 网关推送（已 parseWsMessage）：角色认定先于监听检查（游客消息不触发监听评估），再进合并缓冲。 */
   receive(parsed: ParsedInbound): void {
-    if (parsed.text) this.o.watcher.check(parsed.groupId || "", parsed.sender || "", parsed.text)
+    if (parsed.text) {
+      const role = roleIn(this.o.pipeline(), parsed.sender)
+      if (role !== "guest") this.o.watcher.check(parsed.groupId || "", parsed.sender || "", parsed.text)
+    }
     const key = writableConvKey(parsed.groupId, parsed.sender) || parsed.sender
     const cur = this.batches.get(key)
     if (cur) clearTimeout(cur.timer)
@@ -175,7 +180,7 @@ export class Orchestrator {
   }
 
   cancelRun(convKey: string, requester: string, arg = ""): string {
-    const admin = normalizeId(requester) === normalizeId(adminAcct(this.d))
+    const admin = isAdmin(this.d, requester)
     let target = arg.trim() || convKey
     let info = this.runs.get(target)
     if (!info && admin) {
@@ -243,13 +248,22 @@ export class Orchestrator {
     if (!isPrivate && this.groupBehavior(groupId) === "mr_review") {
       const decision = aclOf(ctx, sender, groupId)
       if (decision === DENY_SILENT) return
-      if (decision === DENY_NO_PERM) {
+      // 黑名单命中=拒绝唤醒（连 FAQ 也不响应）；其余名单外人员按角色处理（不再沿用旧白名单放行）
+      if (decision === DENY_NO_PERM && personBlacklisted({
+        isPrivate, sender, groupId,
+        dmBlacklist: ctx.acl.dmBlacklist, memberBlacklistMap: ctx.acl.memberBlacklistMap,
+      })) {
         await this.reply(false, groupId, msgId, DENY_NO_PERM_TEXT)
         return
       }
-      const mentioned = r.action !== "buffer_only" && r.action !== "silent"
-      if (this.o.resume && await this.o.resume.handleReplayCmd(sender, groupId, text, msgId, parsed.quoted_content)) return
-      if (await this.o.mr.handleLink(sender, groupId, text, msgId, parsed.quoted_content, mentioned)) return
+      const role = roleIn(ctx, sender)
+      if (role === "admin") {
+        const mentioned = r.action !== "buffer_only" && r.action !== "silent"
+        if (this.o.resume && await this.o.resume.handleReplayCmd(sender, groupId, text, msgId, parsed.quoted_content)) return
+        if (await this.o.mr.handleLink(sender, groupId, text, msgId, parsed.quoted_content, mentioned)) return
+      }
+      // 团队成员/游客：不触发 MR 检视（属待归类能力），落入下方正常流程
+      // （未 @ 只进群缓冲；@ 后按角色走游客 FAQ / 团队待归类提示）
     }
 
     if (r.action === "buffer_only" || r.action === "silent") return
@@ -291,11 +305,41 @@ export class Orchestrator {
       await this.d.messenger.emoji(r.receiverId, msgId).catch(() => undefined)
       return
     }
-    await this.lock(convKey).run(() => this.handleLocked(parsed, r.question, r.receiverId, isPrivate, convKey))
+    await this.lock(convKey).run(() => this.handleLocked(parsed, r.question, r.receiverId, isPrivate, convKey, r.role))
   }
 
-  private async handleLocked(parsed: ParsedInbound, q0: string, receiverId: string, isPrivate: boolean, chatKey: string): Promise<void> {
+  /**
+   * 游客/团队职责门禁（第二层；入口 ACL 是第一道闸）：游客仅公开 FAQ 问答（不拉起 Pi、
+   * 不触发本地检索/执行/定时/监听/外发/写文件）；团队成员本轮仅「准入单分析」入口（后续任务
+   * 上线），其余现网能力默认拒绝并提示待管理员归类——但已发布 FAQ 命中的问题与游客一致直接
+   * 引用（t10/F1：文案与实现保持一致）。管理员走既有全流程。
+   */
+  private async handleRoleGated(
+    role: Role, question: string, receiverId: string, isPrivate: boolean, chatKey: string,
+    parsed: ParsedInbound, run: RunInfo,
+  ): Promise<void> {
+    const bn = botName(this.d)
+    let q = question
+    while (true) {
+      // 游客：FAQ 命中直引，未命中明确告知；团队：FAQ 命中同样直引，未命中才回待归类提示
+      const answer = role === "guest"
+        ? guestFaqAnswer(this.o.faq, bn, q)
+        : faqDirectAnswer(this.o.faq, q) ?? teamPendingText(bn)
+      if (run.cancelled) return
+      await this.reply(isPrivate, receiverId, parsed.msgId, this.formatReply(q, clip(answer, maxReplyLen(this.d)), "qa"))
+      log("消息", `处理完成: role=${role} q=${q.slice(0, 40)} a=${answer.slice(0, 120)}`)
+      const more = this.takeFollowups(chatKey)
+      if (!more.length) return
+      q = more.map((e) => e.question).filter((x) => x.trim()).join("\n")
+      run.cancelled = false
+    }
+  }
+
+  private async handleLocked(parsed: ParsedInbound, q0: string, receiverId: string, isPrivate: boolean, chatKey: string, role?: Role): Promise<void> {
     const { sender, text, msgId } = parsed
+    // t10/F2 fail-closed：role 未传或非法值时不默认管理员，按当前配置重算（roleIn 恒返回
+    // admin|team|guest），再进入对应门禁；任何未知情况都不会落入管理员全流程。
+    const resolvedRole: Role = role === "admin" || role === "team" || role === "guest" ? role : roleIn(this.o.pipeline(), sender)
     const runId = randomUUID().replaceAll("-", "").slice(0, 12)
     const run: RunInfo = { runId, requester: sender, cancelled: false }
     this.runs.set(chatKey, run)
@@ -309,8 +353,14 @@ export class Orchestrator {
       const bn = botName(this.d)
       const mention = this.o.pipeline().mentionNames
 
+      // 角色职责门禁：游客/团队成员不进入下方任何能力分支（含意图路由的 LLM 调用）
+      if (resolvedRole === "guest" || resolvedRole === "team") {
+        await this.handleRoleGated(resolvedRole, q0, receiverId, isPrivate, chatKey, parsed, run)
+        return
+      }
+
       // 管理员私聊补检（带链接的消息不在此消费）
-      if (isPrivate && sender.toLowerCase() === adminAcct(this.d).toLowerCase() && this.o.resume) {
+      if (isPrivate && isAdmin(this.d, sender) && this.o.resume) {
         if (await this.o.resume.handleReplayCmd(sender, "", text, msgId, parsed.quoted_content, sender)) return
       }
       // MR 进度汇总：群内 mr_review；私聊管理员聚合其有权限的群。预筛不命中返回 false，不吞普通答疑。
@@ -324,7 +374,7 @@ export class Orchestrator {
       }
 
       // 管理员私聊且有待审核队列：先按 FAQ 审核批复处理；无法识别则继续答疑。
-      if (isPrivate && sender.toLowerCase() === adminAcct(this.d).toLowerCase() && this.o.faq) {
+      if (isPrivate && isAdmin(this.d, sender) && this.o.faq) {
         const queue = this.o.faq.loadReviewQueue()
         if (queue.length && parseReviewReply(text, queue)[0] !== null) {
           const result = this.o.faq.applyReviewReply(text)

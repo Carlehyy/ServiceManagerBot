@@ -2,8 +2,9 @@
 
 import {
   ALLOW, DENY_NO_PERM, DENY_NO_PERM_TEXT, DENY_SILENT,
-  evaluateInbound, type AclDecision,
+  evaluateInbound, personBlacklisted, type AclDecision,
 } from "../acl/index.js"
+import { resolveRole, type Role } from "../acl/roles.js"
 import { isResetCommand, isCancelCommand, resetAck, type SessionIdleTracker } from "../session/idle.js"
 import { isPrivateChat, writableConvKey, normalizeId } from "../session/keys.js"
 import { replyMode, type ReplyMode } from "./reply.js"
@@ -18,6 +19,9 @@ export interface AclLists {
   groupIdsLegacy?: Iterable<unknown> | null
   memberWhitelistMap?: Record<string, unknown> | null
   memberBlacklistMap?: Record<string, unknown> | null
+  /** 两份角色名单（一人一角色，说明书 §2.1；由装配层按 config 解析后注入）。 */
+  admins?: Iterable<unknown> | null
+  teamMembers?: Iterable<unknown> | null
 }
 
 export interface PipelineContext {
@@ -53,6 +57,8 @@ export type InboundResult =
       receiverId: string
       mentioned: boolean
       decision: AclDecision
+      /** 入口认定的发送人角色（一人一角色；游客=仅 FAQ 管道）。 */
+      role: Role
       buffer?: BufferEvent
     }
 
@@ -61,6 +67,8 @@ export function aclOf(ctx: PipelineContext, sender: string, groupId: string): Ac
     isPrivate: isPrivateChat(groupId),
     sender,
     groupId,
+    // 入口管理员旁路按生效角色名单判定（t10/F3）；admins 未注入时 evaluateInbound 回落 admin_acct
+    admins: ctx.acl.admins,
     adminAcct: ctx.acl.adminAcct,
     dmWhitelist: ctx.acl.dmWhitelist,
     dmBlacklist: ctx.acl.dmBlacklist,
@@ -70,6 +78,11 @@ export function aclOf(ctx: PipelineContext, sender: string, groupId: string): Ac
     memberWhitelistMap: ctx.acl.memberWhitelistMap,
     memberBlacklistMap: ctx.acl.memberBlacklistMap,
   })
+}
+
+/** 入口角色认定：发送人工号 → 唯一角色（admin|team|guest），群聊/私聊不改变角色。 */
+export function roleIn(ctx: PipelineContext, sender: string): Role {
+  return resolveRole(sender, { admins: ctx.acl.admins, teamMembers: ctx.acl.teamMembers })
 }
 
 export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?: {
@@ -115,9 +128,15 @@ export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?
   if (decision === DENY_SILENT) {
     return { action: "silent", convKey, reason: "unregistered_or_blocked_group" }
   }
-  if (decision === DENY_NO_PERM) {
+  // 旧白名单语义（名单内=放行）不再授予能力：黑名单命中才是真拒绝（连 FAQ 也不响应）；
+  // 其余名单外的人按游客放行进入游客管道（仅 FAQ 问答），能力由第二层角色门禁收紧。
+  if (decision === DENY_NO_PERM && personBlacklisted({
+    isPrivate, sender, groupId,
+    dmBlacklist: ctx.acl.dmBlacklist, memberBlacklistMap: ctx.acl.memberBlacklistMap,
+  })) {
     return { action: "deny_no_perm", convKey, reply: DENY_NO_PERM_TEXT, mode, receiverId, buffer: allowedBuffer }
   }
+  const role = roleIn(ctx, sender)
 
   const maxRounds = ctx.publicSenderMaxRounds ?? 5
   const isPublicSender = sender.toLowerCase().startsWith("p_") && sender.toLowerCase() !== selfSender
@@ -146,6 +165,7 @@ export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?
     receiverId,
     mentioned,
     decision: ALLOW,
+    role,
     buffer: allowedBuffer,
   }
 }
