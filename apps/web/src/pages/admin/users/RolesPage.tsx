@@ -112,17 +112,17 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
     } catch (e: any) { toast.error(e.message) }
     finally { setSaving(false) }
   }
-  return <Card>
-    <CardContent className="py-4 space-y-5">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">① 角色名单 · 两份工号名单（一人一角色）</h2>
-        <Badge variant="secondary">L1 · 约5秒热加载</Badge>
+        <h2 className="text-base font-semibold">角色名单</h2>
+        <Badge variant="secondary">L1 · 热加载</Badge>
       </div>
-      <p className="text-sm text-muted-foreground">
-        每个工号只归属一个角色：管理员名单优先于团队成员名单；同一工号不能同时出现在两份名单（保存被拒绝）。
-        未列入任何名单的工号一律按游客处理，只能使用已发布 FAQ 问答。
-        角色只由这两份名单决定——下方「接入白名单」不能把任何人提升为团队成员或管理员。
-      </p>
+      <p className="text-xs text-muted-foreground">一人一角色，管理员优先；名单外为游客。</p>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer font-medium">角色认定规则</summary>
+        <p className="mt-2 leading-5">同一工号不能同时出现在两份名单。角色只由这两份名单决定，接入白名单不能提升角色；未列入任何名单的工号只能使用已发布 FAQ 问答。</p>
+      </details>
       <div className="grid gap-4 md:grid-cols-2">
         <IdListEditor label="管理员名单（工号）" hint="覆盖团队职责 + 上级交办（本机执行/定时/对外派发，均审计）"
           values={admins} onChange={setAdmins} placeholder="工号，如 h00914276" />
@@ -131,18 +131,8 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
       </div>
       {/* 接管语义常显（04）：不再只在「未显式写入」时提示 */}
       {!view.explicit.admins || !view.explicit.teamMembers ? (
-        <Alert><AlertDescription>
-          当前有名单尚未显式写入（从旧分散白名单 fail-safe 派生）。本次保存后即显式接管角色认定：
-          管理员名单不再从 admin_acct 派生、团队成员名单不再从旧白名单派生（空名单 = 名单外全员游客）。
-          admin_acct 本身留在「系统配置」编辑，本页不提供第二套管理员账号编辑器。
-        </AlertDescription></Alert>
-      ) : (
-        <Alert><AlertDescription>
-          接管语义（已生效）：两份名单均已在本页显式保存，角色认定完全以它们为准——
-          不再从 admin_acct 或旧分散白名单（dm_whitelist / group_member_whitelist / schedule_allowed / watcher_allowed 等）派生。
-          保存空数组等于声明「该名单为空」：名单外所有人（含操作者本人）都会变成游客，请先核对再保存。
-        </AlertDescription></Alert>
-      )}
+        <Alert><AlertDescription>保存后将显式接管角色认定，不再从 admin_acct 或旧白名单派生；空名单代表名单外全员游客。</AlertDescription></Alert>
+      ) : null}
       {overlap.length > 0 && (
         <Alert><AlertDescription>{overlap.map((id, i) => <div key={i}>{id} 同时出现在两份名单，一人一角色冲突</div>)}</AlertDescription></Alert>
       )}
@@ -182,17 +172,16 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
     } catch (e: any) { toast.error(e.message) }
     finally { setSaving(false) }
   }
-  return <Card>
-    <CardContent className="py-4 space-y-5">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">② 角色策略 · 三种角色的 Pi 运行时权限</h2>
-        <Badge variant="destructive">保存后需重启生效</Badge>
+        <h2 className="text-base font-semibold">角色策略</h2>
+        <Badge variant="destructive">保存后需重启</Badge>
       </div>
-      <p className="text-sm text-muted-foreground">
-        只有已列入上方「角色名单」的工号才会按对应角色装配策略；此处开关不改变任何人（含 admin_acct）的角色认定。
-        默认值在程序内写死（保守、fail-closed）；这里只允许覆盖下表「可配置」列出的开关。
-        校验 fail-closed：ask 一律按 deny 处理、yolo 拒绝、试图放行红线路径（密钥 / eabot_config / 受保护文件）被拒绝，非法配置整体不保存。
-      </p>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer font-medium">权限边界</summary>
+        <p className="mt-2 leading-5">只有名单内工号按角色装配策略。校验采用 fail-closed：ask 按 deny 处理，拒绝 yolo 与红线路径放行；这里的开关不改变角色认定。</p>
+      </details>
       <Table>
         <TableHeader>
           <TableRow>
@@ -221,7 +210,7 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
       </Table>
       <div className="space-y-2">
         <h3 className="font-medium">可配置项</h3>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs leading-5 text-muted-foreground">
           团队成员默认禁止一切本机执行（bash/shell/解释器），这是硬性规则不是可配置项；游客零工具，无可配置项。
           管理员 bash 是唯一可放开的开关：放开后红线路径与工作区脚本仍被机械拒绝。
         </p>
@@ -237,7 +226,7 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
             <Label>team_workspace_root（团队成员工作区根）</Label>
             <Input className="font-mono" placeholder={`留空 = ${view.defaults.teamWorkspaceRoot}`}
               value={root} onChange={e => setRoot(e.target.value)} />
-            <p className="text-xs text-muted-foreground">一人一隔离目录（根下按工号派生）；不得指向 eabot_config 等红线路径（保存校验拒绝）。</p>
+            <p className="text-xs leading-5 text-muted-foreground">一人一隔离目录（根下按工号派生）；不得指向 eabot_config 等红线路径（保存校验拒绝）。</p>
           </div>
         </div>
       </div>
@@ -266,16 +255,12 @@ function DispatchCard({ onDone }: { onDone: () => void }) {
     } catch (e: any) { toast.error(e.message) }
     finally { setSending(false) }
   }
-  return <Card>
-    <CardContent className="py-4 space-y-4">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-4 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">管理员交办：对外派发</h2>
-        <Badge variant="destructive">审计留痕</Badge>
+        <h2 className="text-base font-semibold">对外派发</h2>
+        <Badge variant="secondary">仅管理员 · 审计留痕</Badge>
       </div>
-      <p className="text-sm text-muted-foreground">
-        主动给任意账号（含名单外人员）发消息，仅管理员交办，须明确收件人与内容范围；
-        每次派发记录操作人、时间、收件人、内容范围（下方审计表可查）。
-      </p>
       <div className="space-y-2">
         <Label>收件人（工号或群 ID）</Label>
         <Input className="font-mono max-w-xs" placeholder="如 z00100001" value={recipient} onChange={e => setRecipient(e.target.value)} />
@@ -299,16 +284,13 @@ function AuditCard({ refreshKey }: { refreshKey: number }) {
     botApi<{ records: AuditRecord[] }>('GET', '/audit?lines=200').then(d => setRecords(d.records || [])).catch((e: any) => toast.error(e.message))
   }, [])
   useEffect(() => { load() }, [load, refreshKey])
-  return <Card>
-    <CardContent className="py-4 space-y-4">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-4 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">交办动作审计</h2>
-        <Badge variant="secondary">最近 200 条 · logs/admin-audit.jsonl</Badge>
+        <h2 className="text-base font-semibold">交办动作审计</h2>
+        <Badge variant="secondary">最近 200 条</Badge>
         <Button variant="outline" size="sm" onClick={load}><RefreshCw className="size-4" />刷新</Button>
       </div>
-      <p className="text-sm text-muted-foreground">
-        管理员交办动作（本机执行 / 定时任务 / 对外派发）与名单策略变更的操作记录：操作人、时间、动作、对象、内容范围。不记录任何密钥/token 明文。
-      </p>
       <Table>
         <TableHeader>
           <TableRow>
@@ -359,7 +341,7 @@ export function BotRolesPage({ onSaved }: { onSaved?: () => void }) {
   const afterSave = () => { load(); bumpAudit(); onSaved?.() }
   return <>
     {!view ? <Skeleton className="h-64" /> : <div className="space-y-4">
-      <Alert><AlertDescription>{view.note}</AlertDescription></Alert>
+      <details className="rounded-xl bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm"><summary className="cursor-pointer font-medium text-foreground">角色与权限口径</summary><p className="mt-3 border-t pt-3 leading-5">{view.note}</p></details>
       <ListsCard key={`lists-${view.lists.admins.join('|')}-${view.lists.teamMembers.join('|')}-${view.explicit.admins}-${view.explicit.teamMembers}`} view={view} onSaved={afterSave} />
       <PoliciesCard key={`pol-${view.rolePolicies.admin.bash}-${view.teamWorkspaceRoot}`} view={view} onSaved={afterSave} />
       <DispatchCard onDone={bumpAudit} />

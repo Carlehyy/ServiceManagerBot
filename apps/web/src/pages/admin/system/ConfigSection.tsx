@@ -71,7 +71,7 @@ const SECTIONS: Record<SectionId, { title: string; desc: string }> = {
 function FieldCard({ cfg, draft, k, dirty, onChange }: {
   cfg: Cfg; draft: Record<string, any>; k: string; dirty: boolean; onChange: (v: any) => void
 }) {
-  return <div className="grid gap-4 rounded-lg border bg-card p-4 lg:grid-cols-[minmax(240px,0.85fr)_minmax(320px,1.15fr)] lg:items-start">
+  return <div className="grid gap-4 border-b py-5 last:border-b-0 lg:grid-cols-[minmax(240px,0.85fr)_minmax(320px,1.15fr)] lg:items-start">
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">
         <Label className="font-mono text-[13px] font-medium">{k}</Label>
@@ -136,10 +136,9 @@ export function SystemConfigSection() {
   const set = (k: string) => (v: any) => setDraft(d => ({ ...d, [k]: v }))
   const editable: SectionId[] = ['identity', 'feature', 'agentPath']
   return <div className="space-y-5">
-    <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:items-center">
+    <div className="flex flex-col gap-3 rounded-lg bg-card p-3 shadow-sm sm:flex-row sm:items-center">
       <div className="relative flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input placeholder="搜索字段名或说明" value={q} onChange={e => setQ(e.target.value)} className="pl-9" /></div>
-      <p className="text-xs text-muted-foreground sm:ml-auto">仅显示系统级字段，名单配置不会重复出现。</p>
-      <Button onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
+      <Button className="sm:ml-auto" onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
     </div>
     <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground">
       <summary className="cursor-pointer font-medium">配置来源与生效说明</summary>
@@ -147,17 +146,17 @@ export function SystemConfigSection() {
     </details>
 
     <Tabs defaultValue="identity">
-      <TabsList className="h-auto max-w-full flex-wrap justify-start">
+      <TabsList className="grid w-full grid-cols-2 overflow-visible sm:inline-flex sm:w-fit">
         {editable.map(sec => <TabsTrigger key={sec} value={sec}>{SECTIONS[sec].title}<Badge variant="secondary">{grouped[sec].length}</Badge></TabsTrigger>)}
         <TabsTrigger value="secret">密钥状态<Badge variant="secondary">{grouped.secret.length}</Badge></TabsTrigger>
       </TabsList>
       {editable.map(sec => <TabsContent key={sec} value={sec} className="mt-5 space-y-4">
-        <SectionHead title={SECTIONS[sec].title} desc={SECTIONS[sec].desc} />
-        {grouped[sec].length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">当前分组没有匹配字段</div> : <div className="space-y-3">{grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}</div>}
+        <SectionHead title={SECTIONS[sec].title} />
+        {grouped[sec].length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">当前分组没有匹配字段</div> : <div className="rounded-xl bg-card px-4 shadow-sm">{grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}</div>}
       </TabsContent>)}
       <TabsContent value="secret" className="mt-5 space-y-4">
-        <SectionHead title="密钥状态" desc="只显示是否已配置，不回显，也不提供第二套密钥编辑器。凭据仍在既有 secrets.json 中维护。" />
-        {grouped.secret.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">没有匹配或已识别的密钥字段</div> : <div className="space-y-3">{grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}</div>}
+        <SectionHead title="密钥状态" desc="只读，不回显。" />
+        {grouped.secret.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">没有匹配或已识别的密钥字段</div> : <div className="rounded-xl bg-card px-4 shadow-sm">{grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}</div>}
       </TabsContent>
     </Tabs>
   </div>
