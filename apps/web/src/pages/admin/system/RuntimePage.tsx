@@ -57,7 +57,7 @@ export function RuntimeSection() {
   const pm = st.pm2
   return <section className="space-y-5">
     <SectionHead title="运行状态与日志" action={<Badge variant="secondary">端口只读探测</Badge>} />
-    <details className="rounded-xl bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm"><summary className="cursor-pointer font-medium text-foreground">进程操作边界</summary><p className="mt-3 border-t pt-3 leading-5">{st.pm2Note} 不会列出或操作其它 PM2 应用。</p></details>
+    <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground shadow-none"><summary className="cursor-pointer font-medium text-foreground">进程操作边界</summary><p className="mt-3 border-t pt-3 leading-5">{st.pm2Note} 不会列出或操作其它 PM2 应用。</p></details>
 
     <div className="grid gap-4 md:grid-cols-3">
       <Card><CardHeader className="py-3"><CardTitle className="text-base">身份</CardTitle></CardHeader>
@@ -74,19 +74,19 @@ export function RuntimeSection() {
             <div key={p} className="flex items-center gap-2">:{p} {ok ? <Badge>在听</Badge> : <Badge variant="destructive">未听</Badge>}</div>
           ))}
         </CardContent></Card>
-      <Card><CardHeader className="py-3"><CardTitle className="text-base">服务进程 · smbot</CardTitle></CardHeader>
+      <Card className="border-0"><CardHeader className="py-3"><CardTitle className="text-base">服务进程 · smbot</CardTitle></CardHeader>
         <CardContent className="text-sm space-y-2">
           {st.pm2Error && <p className="text-destructive">{st.pm2Error}</p>}
           {pm ? <>
-            <div>状态：<Badge variant={pm.status === 'online' ? 'secondary' : 'destructive'}>{pm.status}</Badge></div>
+            <div>状态：<Badge variant={pm.status === 'online' ? 'default' : 'destructive'}>{pm.status}</Badge></div>
             <div>PID：{pm.pid ?? '—'}</div>
             <div>运行：{fmtUptime(pm.uptimeSec)} · 重启次数 {pm.restarts ?? '—'}</div>
           </> : <p className="text-muted-foreground">未取到进程信息</p>}
-          <p className="text-muted-foreground text-xs">现网可能不在 PM2 中运行（例如直接以 node dist/smbot/index.js 启动）；上方探测失败原因如实展示，不假设进程一定在 PM2 里。</p>
+          <p className="text-xs leading-5 text-foreground">现网可能不在 PM2 中运行（例如直接以 node dist/smbot/index.js 启动）；上方探测失败原因如实展示，不假设进程一定在 PM2 里。</p>
           <div className="mt-3 flex flex-wrap gap-2 border-t border-destructive/15 pt-3">
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('start')}>启动</Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('restart')}>重启服务</Button>
-            <Button size="sm" variant="destructive" className="border-destructive/40" disabled={busy} onClick={() => setConfirm('stop')}>停止服务</Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirm('start')}>启动</Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirm('restart')}>重启服务</Button>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => setConfirm('stop')}>停止服务</Button>
           </div>
         </CardContent></Card>
     </div>
@@ -98,7 +98,7 @@ export function RuntimeSection() {
       <Tabs value={logSrc} onValueChange={setLogSrc} className="mb-2">
         <TabsList className="w-full sm:w-fit">{LOGS.map(l => <TabsTrigger key={l.id} value={l.id}>{l.label}</TabsTrigger>)}</TabsList>
       </Tabs>
-      {log?.ok && <p className="text-xs text-muted-foreground mb-1 font-mono">{log.path}（{log.lines.length} 行）</p>}
+      {log?.ok && <p className="mb-1 font-mono text-xs leading-5 text-foreground">{log.path}（{log.lines.length} 行）</p>}
       <pre className="overflow-auto rounded-md border bg-code p-3 text-xs min-h-[40vh] max-h-[60vh] whitespace-pre-wrap">{
         log == null
           ? '（加载中…）'

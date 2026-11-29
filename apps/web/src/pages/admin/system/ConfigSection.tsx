@@ -21,7 +21,7 @@ export { USERS_OWNED_CONFIG_KEYS } from './sections'
 
 function LayerBadge({ meta }: { meta: FieldMeta }) {
   if (meta.layer === 'L0' || !meta.hotReload) {
-    return <Badge variant="destructive">L0 需重启</Badge>
+    return <Badge variant="warning">L0 需重启</Badge>
   }
   return <Badge variant="secondary">{meta.layer} · 约5秒热加载</Badge>
 }
@@ -79,7 +79,7 @@ function FieldCard({ cfg, draft, k, dirty, onChange }: {
         {dirty && <Badge>未保存</Badge>}
       </div>
       {cfg.fields[k].description && <p className="mt-2 text-xs leading-5 text-muted-foreground">{cfg.fields[k].description}</p>}
-      {KEY_NOTES[k] && <p className="mt-2 border-l-2 border-primary/25 pl-2 text-xs leading-5 text-muted-foreground">{KEY_NOTES[k]}</p>}
+      {KEY_NOTES[k] && <p className="mt-2 border-l-2 border-border pl-2 text-xs leading-5 text-muted-foreground">{KEY_NOTES[k]}</p>}
     </div>
     <div className="min-w-0 lg:pt-0.5"><ValueEditor k={k} value={draft[k]} meta={cfg.fields[k]} onChange={onChange} /></div>
   </div>
@@ -136,7 +136,7 @@ export function SystemConfigSection() {
   const set = (k: string) => (v: any) => setDraft(d => ({ ...d, [k]: v }))
   const editable: SectionId[] = ['identity', 'feature', 'agentPath']
   return <div className="space-y-5">
-    <div className="flex flex-col gap-3 rounded-lg bg-card p-3 shadow-sm sm:flex-row sm:items-center">
+    <div className="flex flex-col gap-3 rounded-lg bg-card p-3 shadow-none sm:flex-row sm:items-center">
       <div className="relative flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input placeholder="搜索字段名或说明" value={q} onChange={e => setQ(e.target.value)} className="pl-9" /></div>
       <Button className="sm:ml-auto" onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
     </div>
@@ -152,11 +152,11 @@ export function SystemConfigSection() {
       </TabsList>
       {editable.map(sec => <TabsContent key={sec} value={sec} className="mt-5 space-y-4">
         <SectionHead title={SECTIONS[sec].title} />
-        {grouped[sec].length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">当前分组没有匹配字段</div> : <div className="rounded-xl bg-card px-4 shadow-sm">{grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}</div>}
+        {grouped[sec].length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">当前分组没有匹配字段</div> : <div className="rounded-lg bg-card px-4 shadow-none">{grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}</div>}
       </TabsContent>)}
       <TabsContent value="secret" className="mt-5 space-y-4">
         <SectionHead title="密钥状态" desc="只读，不回显。" />
-        {grouped.secret.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">没有匹配或已识别的密钥字段</div> : <div className="rounded-xl bg-card px-4 shadow-sm">{grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}</div>}
+        {grouped.secret.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">没有匹配或已识别的密钥字段</div> : <div className="rounded-lg bg-card px-4 shadow-none">{grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}</div>}
       </TabsContent>
     </Tabs>
   </div>

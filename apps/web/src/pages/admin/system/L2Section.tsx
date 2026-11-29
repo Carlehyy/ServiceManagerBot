@@ -42,7 +42,7 @@ export function L2Section() {
       </CardContent></Card>
       <div>
         {l2path ? <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/45 px-4 py-3"><span className="min-w-0 break-all font-mono text-xs">{l2path}</span><Button size="sm" onClick={saveL2}><Save />保存此文件</Button></div>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/45 px-4 py-3"><span className="min-w-0 break-all font-mono text-xs">{l2path}</span><Button onClick={saveL2}><Save />保存此文件</Button></div>
           <Textarea className="min-h-[60vh] font-mono text-xs leading-6" value={l2content} onChange={e => setL2content(e.target.value)} />
         </div> : <div className="flex min-h-[50vh] flex-col items-center justify-center rounded-lg border border-dashed bg-card/50 text-center"><FileText className="mb-3 size-6 text-muted-foreground" /><p className="text-sm font-medium">选择一个文案文件</p><p className="mt-1 text-xs text-muted-foreground">从左侧列表选择后查看和编辑内容。</p></div>}
       </div>

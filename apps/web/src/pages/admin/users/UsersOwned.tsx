@@ -105,7 +105,7 @@ export function CommandPermitsCard({ cfg, onSaved }: { cfg: UsersCfgView; onSave
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold">命令许可名单</h3>
+        <h3 className="text-base font-bold">命令许可名单</h3>
         <Badge variant="secondary">不参与角色认定</Badge>
       </div>
       <p className="text-xs text-muted-foreground">分别允许使用 <code>/定时</code> 与 <code>/监听</code>；空名单表示无人可使用。</p>
@@ -135,10 +135,10 @@ export function DeprecatedSenderListsCard({ cfg }: { cfg: UsersCfgView }) {
   return <Card>
     <CardContent className="py-4 space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold">旧版全局名单（已弃用，只读）</h3>
-        <Badge variant="destructive">已弃用</Badge>
+        <h3 className="text-base font-bold">旧版全局名单（已弃用，只读）</h3>
+        <Badge variant="warning">已弃用</Badge>
       </div>
-      <Alert>
+      <Alert variant="warning">
         <AlertDescription>
           <code>sender_whitelist</code> / <code>sender_blacklist</code> 已弃用且只读，不再参与消息接入；请迁移到私聊或群成员名单。
         </AlertDescription>

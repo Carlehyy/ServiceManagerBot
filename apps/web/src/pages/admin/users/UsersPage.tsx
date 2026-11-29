@@ -49,7 +49,7 @@ export function UsersPage() {
       window.clearTimeout(timer)
       window.removeEventListener('hashchange', scrollToHash)
     }
-  }, [tab])
+  }, [tab, cfg])
 
   return <>
     <PageHead title="用户配置" />
@@ -69,14 +69,14 @@ export function UsersPage() {
         </Alert>
         <section aria-labelledby="users-access-lists" className="space-y-4">
           <div>
-            <h2 id="users-access-lists" className="scroll-mt-20 text-base font-semibold">消息接入名单</h2>
+            <h2 id="users-access-lists" className="scroll-mt-20 text-base font-bold">消息接入名单</h2>
           </div>
           {cfg ? <AccessControlCard key={accessListKey(cfg.values)} cfg={cfg} onSaved={load} /> : <Skeleton className="h-64" />}
           {cfg && <DeprecatedSenderListsCard cfg={cfg as UsersCfgView} />}
         </section>
         <section aria-labelledby="users-command-permits" className="space-y-4">
           <div>
-            <h2 id="users-command-permits" className="scroll-mt-20 text-base font-semibold">命令许可名单</h2>
+            <h2 id="users-command-permits" className="scroll-mt-20 text-base font-bold">命令许可名单</h2>
           </div>
           {cfg ? <CommandPermitsCard key={`cmd-${(cfg.values.schedule_allowed || []).join('|')}-${(cfg.values.watcher_allowed || []).join('|')}`} cfg={cfg as UsersCfgView} onSaved={load} /> : <Skeleton className="h-52" />}
         </section>

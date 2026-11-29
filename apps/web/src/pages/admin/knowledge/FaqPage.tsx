@@ -87,7 +87,7 @@ export function BotFaqPage() {
       <TabsList className="w-full sm:w-fit">
         <TabsTrigger value="faq">已发布 FAQ</TabsTrigger>
         <TabsTrigger value="pending">待合并条目</TabsTrigger>
-        <TabsTrigger value="review">检视队列<Badge variant="secondary">{review.length}</Badge></TabsTrigger>
+        <TabsTrigger value="review">检视队列<Badge variant={review.length ? 'warning' : 'secondary'}>{review.length}</Badge></TabsTrigger>
       </TabsList>
       <TabsContent value="faq" className="space-y-3">
         <div className="flex flex-col gap-3 rounded-lg bg-muted/45 p-3 sm:flex-row sm:items-center sm:justify-between">
