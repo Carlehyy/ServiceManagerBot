@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
-import { PageHead } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -84,13 +83,23 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
   const [admins, setAdmins] = useState<string[]>(view.lists.admins)
   const [team, setTeam] = useState<string[]>(view.lists.teamMembers)
   const [saving, setSaving] = useState(false)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
   const clean = (xs: string[]) => xs.map(x => x.trim()).filter(Boolean)
   const adminSet = new Set(clean(admins).map(norm))
   const overlap = clean(team).filter(x => adminSet.has(norm(x)))
   const dirty = JSON.stringify(clean(admins)) !== JSON.stringify(view.lists.admins)
     || JSON.stringify(clean(team)) !== JSON.stringify(view.lists.teamMembers)
+  const adminsEmpty = clean(admins).length === 0
+  const teamEmpty = clean(team).length === 0
+  const empties: string[] = []
+  if (adminsEmpty) empties.push('管理员名单为空')
+  if (teamEmpty) empties.push('团队成员名单为空')
+  const emptyNote = empties.length
+    ? `${empties.join('、')}——保存后该名单外所有人（包括你本人）都按游客处理，只能走已发布 FAQ`
+    : ''
   const save = async () => {
     if (overlap.length) { toast.error(`一人一角色：${overlap.join('、')} 不能同时出现在两份名单`); return }
+    if (empties.length && !confirmEmpty) { setConfirmEmpty(true); toast.warning('请先勾选下方确认再保存'); return }
     setSaving(true)
     try {
       const r = await botApi<any>('PUT', '/roles', {
@@ -106,12 +115,13 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
   return <Card>
     <CardContent className="py-4 space-y-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">两份工号名单（一人一角色）</h2>
+        <h2 className="text-lg font-semibold">① 角色名单 · 两份工号名单（一人一角色）</h2>
         <Badge variant="secondary">L1 · 约5秒热加载</Badge>
       </div>
       <p className="text-sm text-muted-foreground">
         每个工号只归属一个角色：管理员名单优先于团队成员名单；同一工号不能同时出现在两份名单（保存被拒绝）。
         未列入任何名单的工号一律按游客处理，只能使用已发布 FAQ 问答。
+        角色只由这两份名单决定——下方「接入白名单」不能把任何人提升为团队成员或管理员。
       </p>
       <div className="grid gap-4 md:grid-cols-2">
         <IdListEditor label="管理员名单（工号）" hint="覆盖团队职责 + 上级交办（本机执行/定时/对外派发，均审计）"
@@ -119,17 +129,34 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
         <IdListEditor label="团队成员名单（工号）" hint="已确认职责：准入单分析；产物落在个人工作区"
           values={team} onChange={setTeam} placeholder="工号，如 a00000001" />
       </div>
+      {/* 接管语义常显（04）：不再只在「未显式写入」时提示 */}
       {!view.explicit.admins || !view.explicit.teamMembers ? (
         <Alert><AlertDescription>
           当前有名单尚未显式写入（从旧分散白名单 fail-safe 派生）。本次保存后即显式接管角色认定：
           管理员名单不再从 admin_acct 派生、团队成员名单不再从旧白名单派生（空名单 = 名单外全员游客）。
+          admin_acct 本身留在「系统配置」编辑，本页不提供第二套管理员账号编辑器。
         </AlertDescription></Alert>
-      ) : null}
+      ) : (
+        <Alert><AlertDescription>
+          接管语义（已生效）：两份名单均已在本页显式保存，角色认定完全以它们为准——
+          不再从 admin_acct 或旧分散白名单（dm_whitelist / group_member_whitelist / schedule_allowed / watcher_allowed 等）派生。
+          保存空数组等于声明「该名单为空」：名单外所有人（含操作者本人）都会变成游客，请先核对再保存。
+        </AlertDescription></Alert>
+      )}
       {overlap.length > 0 && (
         <Alert><AlertDescription>{overlap.map((id, i) => <div key={i}>{id} 同时出现在两份名单，一人一角色冲突</div>)}</AlertDescription></Alert>
       )}
+      {emptyNote && (
+        <div className="space-y-2">
+          <Alert><AlertDescription>{emptyNote}。</AlertDescription></Alert>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={confirmEmpty} onChange={e => setConfirmEmpty(e.target.checked)} />
+            我已确认上述影响，仍然保存这份（含空名单的）角色名单
+          </label>
+        </div>
+      )}
       <div className="flex justify-end">
-        <Button onClick={save} disabled={!dirty || saving || overlap.length > 0}>保存名单</Button>
+        <Button onClick={save} disabled={!dirty || saving || overlap.length > 0 || (empties.length > 0 && !confirmEmpty)}>保存名单</Button>
       </div>
     </CardContent>
   </Card>
@@ -158,10 +185,11 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
   return <Card>
     <CardContent className="py-4 space-y-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">三种角色的 Pi 运行时权限</h2>
+        <h2 className="text-lg font-semibold">② 角色策略 · 三种角色的 Pi 运行时权限</h2>
         <Badge variant="destructive">保存后需重启生效</Badge>
       </div>
       <p className="text-sm text-muted-foreground">
+        只有已列入上方「角色名单」的工号才会按对应角色装配策略；此处开关不改变任何人（含 admin_acct）的角色认定。
         默认值在程序内写死（保守、fail-closed）；这里只允许覆盖下表「可配置」列出的开关。
         校验 fail-closed：ask 一律按 deny 处理、yolo 拒绝、试图放行红线路径（密钥 / eabot_config / 受保护文件）被拒绝，非法配置整体不保存。
       </p>
@@ -315,7 +343,12 @@ function AuditCard({ refreshKey }: { refreshKey: number }) {
   </Card>
 }
 
-export function BotRolesPage() {
+/**
+ * 角色区（04）：① 角色名单 + ② 角色策略，派发与审计保留在角色区之后。
+ * 页头由 UsersPage 统一提供，本组件不再内嵌旧「岗位与权限」PageHead；
+ * onSaved 供父级在保存后刷新 /config（接入/命令名单与之同源 eabot_config/config.json）。
+ */
+export function BotRolesPage({ onSaved }: { onSaved?: () => void }) {
   const [view, setView] = useState<RolesView | null>(null)
   const [auditKey, setAuditKey] = useState(0)
   const load = useCallback(() => {
@@ -323,12 +356,12 @@ export function BotRolesPage() {
   }, [])
   useEffect(() => { load() }, [load])
   const bumpAudit = () => setAuditKey(k => k + 1)
+  const afterSave = () => { load(); bumpAudit(); onSaved?.() }
   return <>
-    <PageHead title="岗位与权限" desc="维护团队成员与管理员两份工号名单、三种角色的 Pi 运行时权限与团队工作区根；未列入名单者默认游客。交办动作全程审计。" />
     {!view ? <Skeleton className="h-64" /> : <div className="space-y-4">
       <Alert><AlertDescription>{view.note}</AlertDescription></Alert>
-      <ListsCard key={`lists-${view.lists.admins.join('|')}-${view.lists.teamMembers.join('|')}-${view.explicit.admins}-${view.explicit.teamMembers}`} view={view} onSaved={() => { load(); bumpAudit() }} />
-      <PoliciesCard key={`pol-${view.rolePolicies.admin.bash}-${view.teamWorkspaceRoot}`} view={view} onSaved={() => { load(); bumpAudit() }} />
+      <ListsCard key={`lists-${view.lists.admins.join('|')}-${view.lists.teamMembers.join('|')}-${view.explicit.admins}-${view.explicit.teamMembers}`} view={view} onSaved={afterSave} />
+      <PoliciesCard key={`pol-${view.rolePolicies.admin.bash}-${view.teamWorkspaceRoot}`} view={view} onSaved={afterSave} />
       <DispatchCard onDone={bumpAudit} />
       <AuditCard refreshKey={auditKey} />
     </div>}
