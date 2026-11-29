@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ComponentType } from 'react'
 import { KeyRound, LogOut, UserRound } from 'lucide-react'
 import { api, type AuthUserView } from '@/lib/api'
-import { BotConfigPage } from '@/pages/bot/ConfigPage'
-import { BotFaqPage } from '@/pages/bot/FaqPage'
-import { BotSchedulePage } from '@/pages/bot/SchedulePage'
-import { BotRuntimePage } from '@/pages/bot/RuntimePage'
-import { BotModelsPage } from '@/pages/bot/ModelsPage'
-import { BotRolesPage } from '@/pages/bot/RolesPage'
+import { ADMIN_TABS, normalizeRoute, type RoutePath } from '@/lib/router'
+import { OverviewPage } from '@/pages/admin/overview/OverviewPage'
+import { BotSchedulePage } from '@/pages/admin/schedule/SchedulePage'
+import { BotFaqPage } from '@/pages/admin/knowledge/FaqPage'
+import { UsersPage } from '@/pages/admin/users/UsersPage'
+import { SessionsPage } from '@/pages/admin/sessions/SessionsPage'
+import { BotModelsPage } from '@/pages/admin/models/ModelsPage'
+import { SystemPage } from '@/pages/admin/system/SystemPage'
 import { Login } from '@/pages/Login'
 import { Brand, Footer } from '@/components/layout'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -16,13 +18,18 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from 'next-themes'
 
-type BotTab = 'config' | 'roles' | 'models' | 'faq' | 'schedule' | 'runtime'
-const BOT_TABS: [BotTab, string][] = [
-  ['config', '配置'], ['roles', '岗位与权限'], ['models', '模型配置'], ['faq', 'FAQ'], ['schedule', '调度'], ['runtime', '运行'],
-]
+const ROUTE_PAGES: Record<RoutePath, ComponentType> = {
+  '/overview': OverviewPage,
+  '/schedule': BotSchedulePage,
+  '/knowledge': BotFaqPage,
+  '/users': UsersPage,
+  '/sessions': SessionsPage,
+  '/models': BotModelsPage,
+  '/system': SystemPage,
+}
 
 export function App() {
-  const [botTab, setBotTab] = useState<BotTab>('runtime')
+  const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
   const [needLogin, setNeedLogin] = useState(false)
   const [user, setUser] = useState<AuthUserView | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
@@ -30,12 +37,25 @@ export function App() {
   const enter = (u: AuthUserView) => { setUser(u); setNeedLogin(false); if (u.mustChangePassword) setPwdOpen(true) }
   useEffect(() => {
     document.title = '服务经理Bot 后台'
-    api<{ user: AuthUserView }>('GET', '/api/auth/me').then(r => enter(r.user)).catch(e => { if (e.status === 401) setNeedLogin(true) })
-    const f = () => { setNeedLogin(true); setUser(null) }
-    window.addEventListener('smbot:unauthorized', f)
-    return () => window.removeEventListener('smbot:unauthorized', f)
+    // 深链路由：根路径与未知路径重定向到运行总览；后退/前进跟随浏览器历史
+    const initial = normalizeRoute(window.location.pathname)
+    if (window.location.pathname !== initial) window.history.replaceState({}, '', initial)
+    setRoute(initial)
+    const onPop = () => setRoute(normalizeRoute(window.location.pathname))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
+  const navigate = useCallback((p: RoutePath) => {
+    setRoute(cur => {
+      if (p === cur) return cur
+      window.history.pushState({}, '', p)
+      return p
+    })
+  }, [])
+
   const logout = async () => { try { await api('POST', '/api/auth/logout') } catch { /* 忽略 */ } setUser(null); setNeedLogin(true); setPwdOpen(false) }
+
+  const RoutePage = ROUTE_PAGES[route] ?? OverviewPage
 
   return <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}><TooltipProvider delayDuration={200}>
     <Toaster position="top-center" />
@@ -50,20 +70,15 @@ export function App() {
           <Button variant="outline" onClick={logout}><UserRound />{user.username}<LogOut className="opacity-60" /></Button>
         </div>
         <div className="mx-auto flex h-11 max-w-[1200px] items-center px-6">
-          <Tabs value={botTab} onValueChange={v => setBotTab(v as BotTab)}>
+          <Tabs value={route} onValueChange={v => navigate(v as RoutePath)}>
             <TabsList className="h-auto gap-1 bg-transparent p-0">
-              {BOT_TABS.map(([t, n]) => <TabsTrigger key={t} value={t} className="h-8 flex-none px-3 data-active:bg-mint data-active:text-green-strong">{n}</TabsTrigger>)}
+              {ADMIN_TABS.map(([p, n]) => <TabsTrigger key={p} value={p} className="h-8 flex-none px-3 data-active:bg-mint data-active:text-green-strong">{n}</TabsTrigger>)}
             </TabsList>
           </Tabs>
         </div>
       </header>
       <main className="mx-auto w-full max-w-[1200px] flex-1 px-6 pt-6 pb-10">
-        {botTab === 'config' ? <BotConfigPage />
-          : botTab === 'roles' ? <BotRolesPage />
-          : botTab === 'models' ? <BotModelsPage />
-          : botTab === 'faq' ? <BotFaqPage />
-          : botTab === 'schedule' ? <BotSchedulePage />
-          : <BotRuntimePage />}
+        <RoutePage />
       </main>
       <Footer />
       <ChangePasswordDialog
