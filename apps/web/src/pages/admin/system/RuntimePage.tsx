@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
-import { PageHead } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+
+/** ⑥ 运行与日志（仅归位，自原「运行」页搬来）：进程 / 端口 / 日志 / PM2 控制。
+ *  日志按后端 { ok, source, path, lines: string[] } 契约消费（不再读 content/missing）；PM2 边界维持：仅 smbot、必须确认。 */
 
 const LOGS = [
   { id: 'pm-out', label: 'PM2 标准输出' },
@@ -19,6 +20,8 @@ const LOGS = [
   { id: 'admin-audit', label: '后台审计' },
 ]
 
+type LogView = { ok: true; source: string; path: string; lines: string[] } | { ok: false; error: string; sources?: string[] }
+
 function fmtUptime(sec?: number | null) {
   if (sec == null) return '—'
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60)
@@ -27,15 +30,15 @@ function fmtUptime(sec?: number | null) {
   return `${m} 分`
 }
 
-export function BotRuntimePage() {
+export function RuntimeSection() {
   const [st, setSt] = useState<any>(null)
   const [logSrc, setLogSrc] = useState('pm-out')
-  const [log, setLog] = useState<any>(null)
+  const [log, setLog] = useState<LogView | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<null | 'start' | 'stop' | 'restart'>(null)
 
   const loadStatus = () => botApi('GET', '/status').then(setSt).catch((e: any) => toast.error(e.message))
-  const loadLog = (src = logSrc) => botApi('GET', `/logs?source=${src}&lines=200`).then(setLog).catch((e: any) => toast.error(e.message))
+  const loadLog = (src = logSrc) => botApi<LogView>('GET', `/logs?source=${src}&lines=200`).then(setLog).catch((e: any) => toast.error(e.message))
   useEffect(() => { loadStatus(); loadLog('pm-out') }, [])
   useEffect(() => { loadLog(logSrc) }, [logSrc])
 
@@ -50,14 +53,16 @@ export function BotRuntimePage() {
     finally { setBusy(false); setConfirm(null) }
   }
 
-  if (!st) return <Skeleton className="h-64" />
+  if (!st) return null
   const pm = st.pm2
-  return <>
-    <PageHead title="运行状态" desc="查看服务经理 Bot 进程、端口、日志。PM2 只允许操作服务经理Bot 进程，且必须确认。"
-      right={<Button variant="outline" onClick={() => { loadStatus(); loadLog() }}>刷新</Button>} />
-    <Alert className="mb-4"><AlertDescription>{st.pm2Note} 不会列出或操作其它 PM2 应用。</AlertDescription></Alert>
+  return <section className="space-y-4">
+    <div>
+      <h2 className="text-lg font-semibold">⑥ 运行与日志</h2>
+      <p className="text-sm text-muted-foreground">查看服务经理Bot 进程、端口、日志与 PM2 控制。PM2 只允许操作服务经理Bot 进程（smbot），且必须确认。</p>
+    </div>
+    <Alert><AlertDescription>{st.pm2Note} 不会列出或操作其它 PM2 应用。</AlertDescription></Alert>
 
-    <div className="grid gap-4 md:grid-cols-3 mb-6">
+    <div className="grid gap-4 md:grid-cols-3">
       <Card><CardHeader className="py-3"><CardTitle className="text-base">身份</CardTitle></CardHeader>
         <CardContent className="text-sm space-y-1">
           <div>显示名：{st.bot?.displayName || '—'}</div>
@@ -66,7 +71,7 @@ export function BotRuntimePage() {
           <div>热加载：{st.bot?.hotReloadEnabled ? '已开启（约 5 秒）' : '已关闭，改配置需重启'}</div>
           <div className="text-muted-foreground text-xs">{st.time}</div>
         </CardContent></Card>
-      <Card><CardHeader className="py-3"><CardTitle className="text-base">端口（本机）</CardTitle></CardHeader>
+      <Card><CardHeader className="py-3"><CardTitle className="text-base">端口（本机，只读探测）</CardTitle></CardHeader>
         <CardContent className="text-sm space-y-1">
           {Object.entries(st.ports || {}).map(([p, ok]: [string, any]) => (
             <div key={p} className="flex items-center gap-2">:{p} {ok ? <Badge>在听</Badge> : <Badge variant="destructive">未听</Badge>}</div>
@@ -80,6 +85,7 @@ export function BotRuntimePage() {
             <div>PID：{pm.pid ?? '—'}</div>
             <div>运行：{fmtUptime(pm.uptimeSec)} · 重启次数 {pm.restarts ?? '—'}</div>
           </> : <p className="text-muted-foreground">未取到进程信息</p>}
+          <p className="text-muted-foreground text-xs">现网可能不在 PM2 中运行（例如直接以 node dist/smbot/index.js 启动）；上方探测失败原因如实展示，不假设进程一定在 PM2 里。</p>
           <div className="flex flex-wrap gap-2 pt-2">
             <Button size="sm" disabled={busy} onClick={() => setConfirm('restart')}>重启</Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('start')}>启动</Button>
@@ -88,13 +94,24 @@ export function BotRuntimePage() {
         </CardContent></Card>
     </div>
 
-    {!!(st.scheduler?.ids || []).length && <p className="text-sm text-muted-foreground mb-4">调度器任务：{(st.scheduler.ids as string[]).join('、')}</p>}
+    {!!(st.scheduler?.ids || []).length && <p className="text-sm text-muted-foreground">调度器任务：{(st.scheduler.ids as string[]).join('、')}</p>}
 
-    <h2 className="text-lg mb-2">日志（最近 200 行）</h2>
-    <Tabs value={logSrc} onValueChange={setLogSrc} className="mb-2">
-      <TabsList>{LOGS.map(l => <TabsTrigger key={l.id} value={l.id}>{l.label}</TabsTrigger>)}</TabsList>
-    </Tabs>
-    <pre className="overflow-auto rounded-md border bg-code p-3 text-xs min-h-[40vh] max-h-[60vh] whitespace-pre-wrap">{log?.missing ? '（文件不存在）' : (log?.content || '（空）')}</pre>
+    <div>
+      <h3 className="text-base font-medium mb-2">日志（最近 200 行）</h3>
+      <Tabs value={logSrc} onValueChange={setLogSrc} className="mb-2">
+        <TabsList>{LOGS.map(l => <TabsTrigger key={l.id} value={l.id}>{l.label}</TabsTrigger>)}</TabsList>
+      </Tabs>
+      {log?.ok && <p className="text-xs text-muted-foreground mb-1 font-mono">{log.path}（{log.lines.length} 行）</p>}
+      <pre className="overflow-auto rounded-md border bg-code p-3 text-xs min-h-[40vh] max-h-[60vh] whitespace-pre-wrap">{
+        log == null
+          ? '（加载中…）'
+          : log.ok === false
+            ? `（无法读取：${log.error || '未知错误'}${log.sources?.length ? '；可用源：' + log.sources.join('、') : ''}）`
+            : log.lines.length
+              ? log.lines.join('\n')
+              : '（空）'
+      }</pre>
+    </div>
 
     <AlertDialog open={!!confirm} onOpenChange={o => { if (!o) setConfirm(null) }}>
       <AlertDialogContent>
@@ -113,5 +130,5 @@ export function BotRuntimePage() {
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
-  </>
+  </section>
 }
