@@ -26,6 +26,8 @@ import {
   type ThinkingLevel,
 } from "./models.js"
 import { composePiSystemPrompt } from "./identity.js"
+import { emitPiSessionEvent } from "./observer.js"
+import { log } from "../../logger.js"
 
 type PiSdk = typeof import("@earendil-works/pi-coding-agent")
 type PiSession = Awaited<ReturnType<PiSdk["createAgentSession"]>>["session"]
@@ -97,6 +99,8 @@ export class SdkPiRuntime implements PiRuntime {
   /** Pi 的 clampThinkingLevel（start 时随 SDK 懒加载；模型不支持所选档位时按规则收敛）。 */
   private clampFn: ((model: unknown, level: string) => string) | null = null
   private sessions = new Map<string, PiSession>()
+  /** 会话事件订阅的退订函数（轨迹旁路观察用）。 */
+  private unsubs = new Map<string, () => void>()
   private started = false
   private closed = false
 
@@ -182,6 +186,11 @@ export class SdkPiRuntime implements PiRuntime {
 
   close(): void {
     this.closed = true
+    for (const [id, off] of this.unsubs) {
+      try { off() } catch { /* 忽略 */ }
+      this.unsubs.delete(id)
+    }
+    this.unsubs.clear()
     for (const s of this.sessions.values()) {
       try { s.dispose() } catch { /* 忽略 */ }
     }
@@ -264,6 +273,13 @@ export class SdkPiRuntime implements PiRuntime {
       ...(this.opts.skipPolicyExclude ? {} : { excludeTools: deniedToolNames(this.env.policy) }),
     })
     this.sessions.set(session.sessionId, session)
+    // 旁路观察：会话事件（工具开始/结束、助手消息、回合结束）转给轨迹记录器，不改变会话行为。
+    try {
+      const off = session.subscribe((event) => emitPiSessionEvent(session.sessionId, event))
+      if (typeof off === "function") this.unsubs.set(session.sessionId, off)
+    } catch (e) {
+      log("agent", `Pi 会话事件订阅失败(${session.sessionId}): ${String((e as Error)?.message || e).slice(0, 200)}`)
+    }
     return session.sessionId
   }
 
@@ -296,6 +312,11 @@ export class SdkPiRuntime implements PiRuntime {
     const s = this.sessions.get(sessionId)
     if (!s) return
     this.sessions.delete(sessionId)
+    const off = this.unsubs.get(sessionId)
+    if (off) {
+      this.unsubs.delete(sessionId)
+      try { off() } catch { /* 忽略 */ }
+    }
     try { s.dispose() } catch { /* 忽略 */ }
   }
 

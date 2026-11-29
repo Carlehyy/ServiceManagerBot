@@ -6,7 +6,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { AgentService, AgentSessionStore, buildAgent, type AgentClient, type SdkRuntime } from "../agent/index.js"
 import { GroupContextBuffer } from "../chat/group-context.js"
-import { Messenger, type Transport } from "../chat/sender.js"
+import { Messenger, type SentNotice, type Transport } from "../chat/sender.js"
 import type { Downloader } from "../chat/download.js"
 import type { PipelineContext } from "../chat/pipeline.js"
 import type { ConfigLoader } from "../config/loader.js"
@@ -29,6 +29,8 @@ import { MrProgressService } from "../features/mr-review/digest.js"
 import { MrResumeService } from "../features/mr-review/resume.js"
 import { FaqService, faqPathsFor } from "../features/faq.js"
 import { BizIntegrity, recordPaths, type RecordPaths } from "../features/records.js"
+import { initTrajectory, pushConvKey, type TrajectoryRecorder } from "../features/trajectory.js"
+import { setPiSessionObserver } from "../agent/pi/observer.js"
 import { ModuleScanner } from "../features/modules.js"
 import { Orchestrator } from "./orchestrator.js"
 
@@ -64,6 +66,8 @@ export interface Bot {
   integrity: BizIntegrity
   scanner: ModuleScanner | null
   records: RecordPaths
+  /** 会话执行轨迹记录器（records/trajectory.jsonl）。 */
+  recorder: TrajectoryRecorder
   mode: DataMode
   /** 仅 SMBOT_SCHEDULER=1 时调用；只加载隔离用户任务表（不含系统 tasks.json 的 faq_merge）。 */
   makeScheduler(): TaskRunner
@@ -101,10 +105,34 @@ export function assembleBot(o: AssembleOptions): Bot {
     maxMessages: Number(live("group_context_max_messages", 50)),
     ttlSec: Number(live("group_context_ttl_sec", 4 * 3600)),
   })
+  // 会话执行轨迹：与 chat/questions 同目录的 trajectory.jsonl（一回合一行）。
+  // 写失败绝不阻塞业务（记录器内部吞异常），SMBOT_TRAJECTORY=0 可整体关停。
+  const recorder = initTrajectory({ recordsDir: recs.dir, baseDir: o.baseDir, dataMode: mode, env, now: o.now })
+  setPiSessionObserver((sessionId, event) => recorder.notePiEvent(sessionId, event))
+  /** 出站旁路：回合内并入该回合 outbound，回合外（定时/巡检/HTTP 推送）单列 push 行。 */
+  const onSent = (n: SentNotice): void => {
+    if (recorder.current()) {
+      recorder.noteReply(n.text, { chunk: true, sent: n.ok, error: n.ok ? undefined : "send_failed", via: n.via })
+      return
+    }
+    // 纯数字目标是群 id（现网群号 9 位如 490481024）；工号（h00914276 等）走私聊。
+    const isGroupTarget = n.isPrivate === false || /^\d+$/.test(n.target)
+    const groupId = isGroupTarget ? n.target : undefined
+    recorder.recordPush({
+      convKey: pushConvKey(n.target),
+      person: groupId ? "" : n.target,
+      groupId,
+      text: n.text,
+      sent: n.ok,
+      error: n.ok ? undefined : "send_failed",
+      source: "outbound",
+    })
+  }
   const messenger = new Messenger(o.transport, {
     chunkChars: Number(live("send_chunk_chars", 1200)) || 1200,
     chunkGapMs: o.chunkGapMs,
     onGroupReply: (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理Bot")), text),
+    onSent,
   })
   const deps: CoreHandlerDeps = {
     baseDir: o.baseDir,
@@ -178,7 +206,7 @@ export function assembleBot(o: AssembleOptions): Bot {
     batchDebounceMs: o.batchDebounceMs,
   })
   return {
-    deps, orchestrator, messenger, watcher, schedule, mr, faq, progress, resume, integrity, scanner, records: recs, mode,
+    deps, orchestrator, messenger, watcher, schedule, mr, faq, progress, resume, integrity, scanner, records: recs, recorder, mode,
     makeScheduler: () => new TaskRunner({
       taskFiles: [rt("tasks_user")],
       watchFiles: [rt("tasks_user")],
@@ -189,6 +217,12 @@ export function assembleBot(o: AssembleOptions): Bot {
       },
       messenger,
     }),
-    close: () => { scanner?.stop(); store.close(); agentClient.close() },
+    close: () => {
+      scanner?.stop()
+      setPiSessionObserver(null)
+      recorder.close()
+      store.close()
+      agentClient.close()
+    },
   }
 }
