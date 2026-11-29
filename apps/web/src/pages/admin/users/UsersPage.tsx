@@ -76,7 +76,8 @@ export function UsersPage() {
         </section>
         <section aria-labelledby="users-command-permits" className="space-y-4">
           <div>
-            <h2 id="users-command-permits" className="scroll-mt-20 text-base font-bold">命令许可名单</h2>
+            <h2 id="users-command-permits" className="scroll-mt-20 text-base font-bold">旧版命令许可名单</h2>
+            <p className="mt-1 text-xs text-muted-foreground"><code>schedule_allowed</code> 已弃用（定时任务仅管理员可用）；<code>watcher_allowed</code> 仍用于 <code>/监听</code>。</p>
           </div>
           {cfg ? <CommandPermitsCard key={`cmd-${(cfg.values.schedule_allowed || []).join('|')}-${(cfg.values.watcher_allowed || []).join('|')}`} cfg={cfg as UsersCfgView} onSaved={load} /> : <Skeleton className="h-52" />}
         </section>

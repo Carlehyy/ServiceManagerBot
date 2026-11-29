@@ -91,7 +91,7 @@ async function main(): Promise<void> {
   if (process.env.SMBOT_SCHEDULER === "1") {
     scheduler = bot.makeScheduler()
     scheduler.start()
-    log("调度", `已启用（仅用户任务表；发送=${transport.name}）`)
+    log("调度", `已启用（数据模式=${bot.mode}；共享模式加载系统 tasks.json + 用户任务表；发送=${transport.name}）`)
   } else log("调度", "未启用（设置 SMBOT_SCHEDULER=1 开启）")
 
   const webDir = [

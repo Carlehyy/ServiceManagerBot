@@ -274,7 +274,7 @@ describe("三角色 Pi 策略与团队工作区根：格式与 agent 侧消费�
 describe("管理员交办动作审计（本机执行/定时任务/对外派发）与不回显密钥", () => {
   it("本机执行（PM2 denylist 拒绝）、定时任务写入、对外派发均有审计记录可查", async () => {
     const sent: Array<[string, string]> = []
-    const { app, base, put, post, get } = await appAt({
+    const { app, base, post, put, get } = await appAt({
       dispatchSend: async (a, t) => { sent.push([a, t]) },
     })
 
@@ -282,9 +282,12 @@ describe("管理员交办动作审计（本机执行/定时任务/对外派发�
     const pm2 = await post("/api/admin/pm2", { action: "restart", confirm: true, name: "weitsmbot" })
     expect(pm2.statusCode).toBe(403)
 
-    // 定时任务：写入用户任务表
-    const sched = await put("/api/admin/schedule", { user: { tasks: [{ id: "t1", cron: "0 9 * * *", action: "agent" }] } })
+    // 定时任务：通过任务接口新建用户任务
+    const sched = await post("/api/admin/schedule/tasks", {
+      label: "准入单巡检", cron: "0 9 * * *", instruction: "检查今天的准入单\n收件人：h00914276",
+    })
     expect(sched.statusCode).toBe(200)
+    const schedId = sched.json().task.id as string
 
     // 对外派发：名单外人员（默认游客），需显式确认
     const bad = await post("/api/admin/dispatch", { recipient: "z00100001", text: "你好" })
@@ -308,8 +311,9 @@ describe("管理员交办动作审计（本机执行/定时任务/对外派发�
     expect(pm2Rec.allowed).toBe(false)
     expect(pm2Rec.ts).toBeTruthy()
     const schedRec = records.filter((r) => r.category === "定时任务").pop()!
-    expect(schedRec.action).toBe("schedule-write")
-    expect(schedRec.scope).toContain("用户任务")
+    expect(schedRec.action).toBe("schedule-task-create")
+    expect(schedRec.target).toBe(schedId)
+    expect(schedRec.scope).toContain("收件人=h00914276")
     const dispatchRecs = records.filter((r) => r.action === "dispatch")
     expect(dispatchRecs.some((r) => !r.allowed)).toBe(true)
     const okRec = dispatchRecs.filter((r) => r.allowed).pop()!

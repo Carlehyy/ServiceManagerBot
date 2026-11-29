@@ -1,12 +1,12 @@
 /** 对拍：调度器 / 监听规则 / 自动修复 / 日志包 / MR 行为函数（单元级，全部用测试替身）。 */
 import { EventEmitter } from "node:events"
-import { mkdtempSync, mkdirSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, utimesSync, writeFileSync, existsSync, unlinkSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
 import { zipSync, strToU8 } from "fflate"
 import { describe, expect, it, vi } from "vitest"
-import { Messenger, OutboxTransport } from "../src/chat/sender.js"
+import { Messenger, OutboxTransport, type Receiver } from "../src/chat/sender.js"
 import { TaskRunner, isValidCron, loadAllTasks, loadTaskFile, nextRunAfter, toLocalIso, fromLocalIso } from "../src/features/scheduler.js"
 import { Cooldown, matchWatcher, splitSenders, validateWatcherPlan, buildInstruction } from "../src/features/watcher.js"
 import { parseAutofixArgs, parseProgressLine, AutofixService } from "../src/features/autofix.js"
@@ -24,16 +24,34 @@ function taskFile(dir: string, tasks: unknown[], name = "tasks_user.json"): stri
   return f
 }
 
-function runner(tasks: unknown[], actions: Record<string, (kw: Record<string, unknown>) => Promise<string> | string>, now = () => new Date("2026-11-27T01:00:00Z")) {
+function runner(
+  tasks: unknown[],
+  actions: Record<string, (kw: Record<string, unknown>) => Promise<string> | string>,
+  now = () => new Date("2026-11-27T01:00:00Z"),
+  opts: { runsPath?: string; messenger?: Messenger } = {},
+) {
   const dir = tmp()
   const f = taskFile(dir, tasks)
   const outbox = new OutboxTransport(null)
   const sleeps: number[] = []
   const r = new TaskRunner({
     taskFiles: [f], watchFiles: [f], statePath: path.join(dir, "state.json"), actions,
-    messenger: new Messenger(outbox, { chunkGapMs: 0 }), now, sleep: async (ms) => { sleeps.push(ms) },
+    runsPath: opts.runsPath,
+    messenger: opts.messenger ?? new Messenger(outbox, { chunkGapMs: 0 }),
+    now, sleep: async (ms) => { sleeps.push(ms) },
   })
   return { r, outbox, sleeps, dir, f }
+}
+
+/** 指定工号发送必失败的发送层替身（其余照常进 outbox）。 */
+class FlakyMessenger extends Messenger {
+  readonly attempts: string[] = []
+  constructor(transport: OutboxTransport, private readonly failIds: Set<string>) { super(transport, { chunkGapMs: 0 }) }
+  override async sendTo(text: string, receiver: Receiver): Promise<boolean> {
+    this.attempts.push(receiver.id)
+    if (this.failIds.has(receiver.id)) throw new Error(`通道不可用:${receiver.id}`)
+    return super.sendTo(text, receiver)
+  }
 }
 
 const T = (p: Record<string, unknown>) => ({ id: "t1", cron: "0 9 * * *", action: "echo", receiver: { type: "private", id: "h00914276" }, ...p })
@@ -127,6 +145,66 @@ describe("scheduler（对拍 scheduler.py）", () => {
     expect(st.new1!.next_run).toBeTruthy()
   })
 
+  it("任务表 meta 合并：用户表没写 timezone/tick_sec 不覆盖系统显式值，显式值仍以用户表为准", () => {
+    const d = tmp()
+    const sys = path.join(d, "tasks.json")
+    const user = path.join(d, "tasks_user.json")
+    writeFileSync(sys, JSON.stringify({ timezone: "UTC", tick_sec: 60, tasks: [T({ id: "sys" })] }))
+    writeFileSync(user, JSON.stringify({ tasks: [T({ id: "usr" })] }))
+    const [meta, tasks] = loadAllTasks([sys, user])
+    expect(meta).toEqual({ timezone: "UTC", tick_sec: 60 })
+    expect(tasks.map((t) => t.id)).toEqual(["sys", "usr"])
+
+    // 用户表显式写了的字段仍然优先
+    writeFileSync(user, JSON.stringify({ timezone: "Asia/Tokyo", tick_sec: 15, tasks: [T({ id: "usr" })] }))
+    const [meta2] = loadAllTasks([sys, user])
+    expect(meta2).toEqual({ timezone: "Asia/Tokyo", tick_sec: 15 })
+  })
+
+  it("坏时区/缺失用户任务表不拖垮调度器：回退默认时区，合法任务照常触发", async () => {
+    const d = tmp()
+    const sys = path.join(d, "tasks.json")
+    const user = path.join(d, "tasks_user.json") // 缺失：共享模式首次启动的常见情况
+    writeFileSync(sys, JSON.stringify({ timezone: "Not/AZone", tick_sec: 30, tasks: [T({ id: "sys", catchup: true })] }))
+    const now = () => new Date("2026-11-27T01:00:02Z")
+    const outbox = new OutboxTransport(null)
+    const r = new TaskRunner({
+      taskFiles: [sys, user], watchFiles: [sys, user], statePath: path.join(d, "state.json"),
+      actions: { echo: () => "ok" }, messenger: new Messenger(outbox, { chunkGapMs: 0 }), now,
+    })
+    expect(r.meta.timezone).toBe("Asia/Shanghai")
+    const stateOf = () => (r as unknown as { state: { tasks: Record<string, Record<string, string>> } }).state.tasks
+    // 补跑同样不能因为坏时区抛错：last_fired_at 仍按回退时区解析，到期任务照常进补跑队列。
+    stateOf().sys = { last_fired_at: "2026-11-27 08:30:00" }
+    expect(r.planCatchup(now()).map((t) => t.id)).toEqual(["sys"])
+    expect(() => r.start()).not.toThrow()
+    r.stop()
+    // start() 按真实时钟算 next_run；这里直接把任务状态设成刚到期，验证 tick 能正常触发。
+    stateOf().sys = { next_run: "2026-11-27 09:00:00" }
+    await r.tick(now())
+    await r.drain()
+    expect(outbox.texts()).toHaveLength(1)
+    expect(outbox.texts()[0]).toContain("定时任务】sys")
+    utimesSync(sys, new Date(), new Date(Date.now() + 5000))
+    expect(() => r.checkReload()).not.toThrow()
+  })
+
+  it("单个任务 cron 合法但算不出下次时间（如 2 月 30 日）只跳过该任务，其他任务照常触发", async () => {
+    const now = new Date("2026-11-27T01:00:02Z")
+    const { r, outbox } = runner([T({ id: "never", cron: "0 0 30 2 *" }), T({ id: "ok" })], { echo: () => "ok" }, () => now)
+    expect(() => r.start()).not.toThrow()
+    r.stop()
+    const st = (r as unknown as { state: { tasks: Record<string, Record<string, string>> } }).state.tasks
+    st.never = { next_run: "2026-11-27 09:00:00" }
+    st.ok = { next_run: "2026-11-27 09:00:00" }
+    await r.tick(now)
+    await r.drain()
+    expect(outbox.texts()).toHaveLength(1)
+    expect(outbox.texts()[0]).toContain("定时任务】ok")
+    expect(r.status().find((s) => s.id === "never")!.state.last_fired_at).toBeUndefined()
+    expect(r.status().find((s) => s.id === "ok")!.state.next_run).toBeTruthy()
+  })
+
   it("SMBOT_SCHEDULER 装配只加载隔离用户任务表；agent 动作超时被钳制", async () => {
     const { bot, agent, baseDir } = makeBot({ reply: () => "报告" })
     mkdirSync(path.join(baseDir, "data"), { recursive: true })
@@ -135,6 +213,144 @@ describe("scheduler（对拍 scheduler.py）", () => {
     expect(r.tasks).toHaveLength(0)
     expect(existsSync(path.join(baseDir, "data", "scheduler_state.json"))).toBe(false)
     void agent
+  })
+
+  it("收件人行：成功后逐个私聊结果全文（不再发管理员简报），执行记录含投递明细", async () => {
+    const runsPath = path.join(tmp(), "scheduler_runs.jsonl")
+    const { r, outbox } = runner([T({
+      action: "echo", instruction: "汇总待办\n收件人：h00914276,z00100001", notify_on: "never",
+    })], { echo: () => "  今日 3 条待办  " }, undefined, { runsPath })
+    await r.runTask(r.tasks[0]!)
+    expect(outbox.frames).toHaveLength(2)
+    expect(outbox.frames.map((f) => f.params.account)).toEqual(["h00914276", "z00100001"])
+    expect(outbox.texts()).toEqual(["今日 3 条待办", "今日 3 条待办"])
+    const record = JSON.parse(readFileSync(runsPath, "utf8").trim())
+    expect(record).toMatchObject({
+      task_id: "t1", status: "ok", attempts: 1, trigger: "cron", result: "  今日 3 条待办  ",
+      delivery_status: "ok", recipients: [{ id: "h00914276", status: "sent" }, { id: "z00100001", status: "sent" }],
+    })
+    expect(record.duration_ms).toBeGreaterThanOrEqual(0)
+    expect(record.fired_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+    expect(record.finished_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+  })
+
+  it("收件人投递：单个失败记为 failed 且任务状态仍 ok；任务失败则不投递（skipped）", async () => {
+    const dir = tmp()
+    const messenger = new FlakyMessenger(new OutboxTransport(null), new Set(["z00100001"]))
+    const { r } = runner([
+      T({ id: "partial", action: "echo", instruction: "正文\n收件人：h00914276,z00100001" }),
+      T({ id: "boom", action: "boom", instruction: "正文\n收件人：h00914276,z00100001" }),
+    ], { echo: () => "结果", boom: () => { throw new Error("炸了") } }, undefined, {
+      runsPath: path.join(dir, "runs.jsonl"), messenger,
+    })
+    await r.runTask(r.tasks[0]!)
+    await r.runTask(r.tasks[1]!)
+    expect(messenger.attempts).toEqual(["h00914276", "z00100001"])
+    expect(r.status().find((s) => s.id === "boom")!.state.last_status).toBe("failed")
+    const records = readFileSync(path.join(dir, "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(records[0]).toMatchObject({
+      task_id: "partial", status: "ok", delivery_status: "partial",
+      recipients: [{ id: "h00914276", status: "sent" }, { id: "z00100001", status: "failed" }],
+    })
+    expect(records[0].recipients[1].error).toContain("通道不可用")
+    expect(records[1]).toMatchObject({
+      task_id: "boom", status: "failed", delivery_status: "failed",
+      recipients: [{ id: "h00914276", status: "skipped" }, { id: "z00100001", status: "skipped" }],
+    })
+  })
+
+  it("重叠跳过也写执行记录（skipped_overlap，收件人为空）", async () => {
+    let release!: () => void
+    const runsPath = path.join(tmp(), "runs.jsonl")
+    const { r } = runner([T({ instruction: "正文\n收件人：h00914276" })], {
+      echo: () => new Promise<string>((res) => (release = () => res("完"))),
+    }, undefined, { runsPath })
+    const p = r.runTask(r.tasks[0]!)
+    await r.runTask(r.tasks[0]!)
+    release()
+    await p
+    const records = readFileSync(runsPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(records).toHaveLength(2)
+    expect(records[0]).toMatchObject({ status: "skipped_overlap", attempts: 0, delivery_status: "none", recipients: [] })
+    expect(records[0].result).toContain("上一轮未结束")
+    expect(records[1]).toMatchObject({ status: "ok", delivery_status: "ok" })
+  })
+
+  it("任务文件解析失败不当作删除：状态保留、无删除日志；修好后按 last_fired_at 立即补跑", async () => {
+    const now = () => new Date("2026-11-27T01:00:30Z")
+    const { r, f, outbox } = runner([T({ id: "keep", catchup: true, catchup_window_sec: 3600 })], { echo: () => "恢复" }, now)
+    r.start()
+    r.stop()
+    const stateOf = () => (r as unknown as { state: { tasks: Record<string, Record<string, unknown>> } }).state.tasks
+    // start() 按真实时钟写入了 next_run；这里覆盖成“刚漏跑一次”的现场。
+    stateOf().keep = { last_fired_at: "2026-11-27 08:59:00", next_run: "2026-11-27 09:00:00" }
+    const logs: string[] = []
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(" ")) })
+    try {
+      // 文件被写坏：任务暂时加载不到，但状态必须原样保留，且不能打印“清理已删除任务状态”。
+      writeFileSync(f, "{ 坏 JSON", "utf8")
+      utimesSync(f, new Date(), new Date(Date.now() + 5000))
+      expect(() => r.checkReload()).not.toThrow()
+      expect(r.tasks).toHaveLength(0)
+      expect(stateOf().keep).toMatchObject({ last_fired_at: "2026-11-27 08:59:00", next_run: "2026-11-27 09:00:00" })
+      expect(logs.some((s) => s.includes("清理已删除任务状态"))).toBe(false)
+      expect(logs.some((s) => s.includes("保留任务状态") && s.includes("keep"))).toBe(true)
+
+      // 文件修好：任务恢复，仍在补跑窗口内 → 立即补跑一次（不用等 tick）。
+      writeFileSync(f, JSON.stringify({ timezone: "Asia/Shanghai", tick_sec: 30, tasks: [T({ id: "keep", catchup: true, catchup_window_sec: 3600 })] }), "utf8")
+      utimesSync(f, new Date(), new Date(Date.now() + 10_000))
+      expect(r.checkReload()).toBe(true)
+      expect(r.tasks.map((t) => t.id)).toEqual(["keep"])
+      await r.drain()
+      expect(outbox.texts()).toHaveLength(1)
+      expect(outbox.texts()[0]).toContain("定时任务】keep")
+      expect(stateOf().keep!.last_fired_at).not.toBe("2026-11-27 08:59:00")
+
+      // 坏文件期间被直接删除：仍算真正删除，必须清状态。
+      writeFileSync(f, "{ 再次写坏", "utf8")
+      utimesSync(f, new Date(), new Date(Date.now() + 15_000))
+      expect(() => r.checkReload()).not.toThrow()
+      expect(stateOf().keep).toBeDefined()
+      unlinkSync(f)
+      expect(() => r.checkReload()).not.toThrow()
+      expect(stateOf().keep).toBeUndefined()
+      expect(logs.some((s) => s.includes("清理已删除任务状态") && s.includes("keep"))).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("调度状态文件被改坏（tasks 为 null/数组/坏条目）不拖垮调度器", async () => {
+    for (const payload of [{ tasks: null }, { tasks: [] }, { tasks: { a: null } }]) {
+      const d = tmp()
+      const f = taskFile(d, [])
+      const statePath = path.join(d, "state.json")
+      writeFileSync(statePath, JSON.stringify(payload), "utf8")
+      const outbox = new OutboxTransport(null)
+      const r = new TaskRunner({
+        taskFiles: [f], watchFiles: [f], statePath, actions: {},
+        messenger: new Messenger(outbox, { chunkGapMs: 0 }), now: () => new Date("2026-11-27T01:00:00Z"),
+      })
+      expect(() => r.start()).not.toThrow()
+      expect(() => r.checkReload()).not.toThrow()
+      r.stop()
+      expect((r as unknown as { state: { tasks: unknown } }).state.tasks).toEqual({})
+      await expect(r.tick(new Date("2026-11-27T01:00:00Z"))).resolves.toBeUndefined()
+      expect(() => r.status()).not.toThrow()
+    }
+
+    // 坏条目丢弃、合法条目保留，任务照常触发。
+    const { r, outbox, dir } = runner([T({ id: "go" })], { echo: () => "ok" })
+    writeFileSync(path.join(dir, "state.json"), JSON.stringify({
+      tasks: { go: { next_run: "2026-11-27 09:00:00", last_status: "ok" }, bad: null },
+    }), "utf8")
+    expect(() => r.start()).not.toThrow()
+    r.stop()
+    expect((r as unknown as { state: { tasks: Record<string, unknown> } }).state.tasks.bad).toBeUndefined()
+    await r.tick(new Date("2026-11-27T01:00:00Z"))
+    await r.drain()
+    expect(outbox.texts()).toHaveLength(1)
+    expect(outbox.texts()[0]).toContain("定时任务】go")
   })
 })
 

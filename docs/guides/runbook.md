@@ -28,7 +28,7 @@ npm start
 - 不要占用 4080/4081/4082。
 - 不要 `pm2 start ecosystem.smbot.config.cjs` 去替代现网；开发可直接 `npm start` / `node dist/smbot/index.js`。
 - `SMBOT_DATA_MODE` 默认 `isolated`，数据写 `data/smbot-dev/`。
-- 调度器默认关闭。不要加载系统 `data/tasks.json`。
+- 调度器默认关闭。隔离模式不加载系统 `data/tasks.json`（仅 `SMBOT_DATA_MODE=shared` + `SMBOT_SCHEDULER=1` 时加载并执行）。
 - `python scripts/smbot_send.py <账号> <消息>` 只打到 4181；`SMBOT_CALLBACK_PORT=4081` 会被拒绝。
 
 登录后台使用 `eabot_config/smbot_admin.token`，不要改写现网 `admin_api.token` 或 `eabot_config/config.json` 里的生产名单（保存会使仍在运行的 Python 热加载）。
@@ -50,7 +50,8 @@ npm start
    - `SMBOT_CONNECT_GATEWAY=1`
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
    - `SMBOT_DATA_MODE=shared`
-   - `SMBOT_SCHEDULER=1`（若需要午夜 FAQ 合并等系统任务；共享模式下才会读系统 `tasks.json`）
+   - `SMBOT_SCHEDULER=1`（若需要午夜 FAQ 合并等系统任务；**共享模式下才会加载执行系统 `data/tasks.json`**，隔离模式只跑隔离 `tasks_user.json`）
+   - 定时任务在后台「定时」页管理：仅管理员可创建/编辑/删除；任务内容单独一行写「收件人：工号[,工号]」→ 执行成功后逐个私聊（仅 person 账号、最多 50 个、自动去重），无该行只执行不通知。每次执行记录写入 `scheduler_runs.jsonl`（shared 在 `data/`，isolated 在 `data/smbot-dev/`），看板接口 `GET /api/admin/schedule/runs`。详见 `docs/design/scheduled-tasks-v2.md`
    - Agent 默认走 Pi（`agent_backend` 为 sdk/print/pi/未配置都映射到 Pi）：先在后台「模型配置」保存 provider 与默认模型，并保证 `node_modules/pi-permission-system` 已安装；CodeAgent 仅在显式 `SMBOT_AGENT_BACKEND=codeagent` 时启用。详见 `docs/architecture/pi-backend.md`
 
 4. PM2 建议用独立应用名 `smbot`（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
@@ -59,7 +60,8 @@ npm start
 
    - `watchers.json`、`tasks_user.json`、FAQ 在 `shared` 下使用现网 `data/` 文件，切换前备份 `data/` 与 `eabot_config/`。
    - 会话状态文件名是 `data/smbot_state.json`（不会覆盖 Python 的 `data/state.json`）。
-   - 调度状态是 `data/smbot_scheduler_state.json`。
+   - 调度状态是 `data/smbot_scheduler_state.json`，执行记录是 `data/scheduler_runs.jsonl`（Python 回退版不写这个文件，回退前如需留档先备份）。
+   - 后台只允许在 shared 模式改系统任务表 `data/tasks.json`；隔离模式返回 409 且不落盘。用户任务写入 `data/tasks_user.json`，会保留 `recipients` 字段——Python 回退版忽略该字段（仍按 `receiver` 发），不会因此报错。
    - 管理令牌仍可用 `smbot_admin.token`；不要和 Python 的 `admin_api.token` 混写。
 
 7. CodeHub 写操作默认关闭。确认保护链无误后再考虑 `SMBOT_CODEHUB_WRITE=1`。

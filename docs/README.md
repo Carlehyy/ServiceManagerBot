@@ -18,6 +18,7 @@
 - 按 DESIGN.md 落地说明（Mulish 替代、未照搬的社区形态）：`admin-ui-design-md.md`
 - oil-ui 二次重构设计说明（含历史验证记录）：`admin-ui-oil-design.md`
 - 角色与会话模型迁移说明：`design/roles-and-sessions-migration.md`
+- 定时任务 v1（后台管理 + 收件人行 + 执行记录 + 共享模式系统任务）：`design/scheduled-tasks-v2.md`
 
 ## 历史归档（`archive/`，不删，仅作回滚参考）
 
