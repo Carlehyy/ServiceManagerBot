@@ -15,6 +15,7 @@ import { validAccount } from "../validators.js"
 import { tokenOk } from "./token.js"
 import { registerModelRoutes } from "./models.js"
 import { registerFaqRoutes } from "./faq.js"
+import { registerScheduleRoutes } from "./schedule.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { ROLE_CONFIG_KEYS, describeRoleChange, roleConfigView, validateRoleConfig } from "./roles.js"
 import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
@@ -514,41 +515,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   await registerFaqRoutes(app, deps)
 
-  app.get("/api/admin/schedule", async () => {
-    const p = dataPath(deps, "tasks_system")
-    const user = dataPath(deps, "tasks_user")
-    return {
-      ok: true,
-      system: loadJson(p, { tasks: [] }),
-      user: existsSync(user) ? loadJson(user, { tasks: [] }) : { tasks: [] },
-      paths: { system: p, user },
-    }
-  })
-  app.put("/api/admin/schedule", async (req, reply) => {
-    const body = (req.body ?? {}) as { system?: unknown; user?: unknown }
-    if (!body.system && !body.user) {
-      recordAdminAudit({
-        baseDir: deps.baseDir, operator: operatorOf(req), category: "定时任务", action: "schedule-write",
-        target: "-", scope: "缺少 system/user，被拒绝", allowed: false,
-      })
-      return reply.code(400).send({ ok: false, error: "需要 system 或 user" })
-    }
-    const count = (v: unknown): number => {
-      const t = (v && typeof v === "object" && !Array.isArray(v) ? (v as { tasks?: unknown }).tasks : null)
-      return Array.isArray(t) ? t.length : -1
-    }
-    const before = { system: count(loadJson(dataPath(deps, "tasks_system"), { tasks: [] })), user: count(loadJson(dataPath(deps, "tasks_user"), { tasks: [] })) }
-    if (body.system) atomicWriteText(dataPath(deps, "tasks_system"), JSON.stringify(body.system, null, 2) + "\n")
-    if (body.user) atomicWriteText(dataPath(deps, "tasks_user"), JSON.stringify(body.user, null, 2) + "\n")
-    const after = { system: count(body.system), user: count(body.user) }
-    recordAdminAudit({
-      baseDir: deps.baseDir, operator: operatorOf(req), category: "定时任务", action: "schedule-write",
-      target: "tasks",
-      scope: `系统任务 ${before.system}→${after.system} 条，用户任务 ${before.user}→${after.user} 条`,
-      allowed: true,
-    })
-    return { ok: true }
-  })
+  await registerScheduleRoutes(app, deps)
 
   const logSources: Record<string, string> = {
     "pm-out": path.join(LOGS_DIR_NAME, "pm-out.log"),
