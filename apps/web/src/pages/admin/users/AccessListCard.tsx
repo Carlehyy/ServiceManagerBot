@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Plus, Trash2 } from 'lucide-react'
 
-/** 从原 ConfigPage 拆出的「接入名单」块（00 机械搬迁，行为不变）：私聊/群/群成员白黑名单与兼容 group_ids。 */
+/** 从原 ConfigPage 拆出的「接入名单」块（00 机械搬迁）；04 收敛后并入「用户配置 · ③ 接入名单」小节。 */
 
 function listToText(v: any): string {
   return (Array.isArray(v) ? v : []).map((x: any) => String(x ?? '').trim()).filter(Boolean).join('\n')
@@ -159,6 +159,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
     if (conflicts.length) { toast.error(conflicts[0]); return }
     setSaving(true)
     try {
+      // payload 顶层只有 values；不携带 sender_* / schedule_allowed / watcher_allowed（各有归属）
       const r = await botApi<any>('PUT', '/config', {
         values: {
           dm_whitelist: dmW.map(x => x.trim()).filter(Boolean),
@@ -183,16 +184,18 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
   return <Card>
     <CardContent className="py-4 space-y-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">按来源的收消息名单</h2>
+        <h3 className="text-lg font-semibold">接入名单：私聊 / 群 / 群成员（白名单 · 黑名单）</h3>
         <Badge variant="secondary">L1 · 约5秒热加载</Badge>
       </div>
       <p className="text-sm text-muted-foreground">
-        私聊、群、某个群里的成员分开控制，互不影响：群权限不等于私聊权限。管理员（admin_acct）始终可以对话。
+        这一层只决定「能不能被服务经理Bot 回话」，不是角色名单：<strong>白名单不能提升角色，黑名单不能代替从角色名单除名</strong>。
+        私聊、群、某个群里的成员分开控制，互不影响：群权限不等于私聊权限。管理员（admin_acct）始终可以对话；
+        其余人的角色只看上方「① 角色名单」，未列入者一律游客、只能走已发布 FAQ。
         同一来源的同一对象不能同时出现在白名单和黑名单，保存会被拒绝。运行时若有脏数据，黑名单优先。
       </p>
 
       <div className="space-y-2">
-        <h3 className="font-medium">私聊人员</h3>
+        <h4 className="font-medium">私聊人员</h4>
         <p className="text-xs text-muted-foreground">
           白名单为空时，除黑名单外都允许私聊。白名单非空时只回复名单中的工号。黑名单命中则回复「没有权限」，不贴「收到」，也不写入可写会话。
         </p>
@@ -203,7 +206,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
       </div>
 
       <div className="space-y-2">
-        <h3 className="font-medium">群白名单 / 黑名单</h3>
+        <h4 className="font-medium">群白名单 / 黑名单</h4>
         {groupAllowEmpty && (
           <Alert>
             <AlertDescription>
@@ -227,7 +230,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
       </div>
 
       <div className="space-y-2">
-        <h3 className="font-medium">群内人员名单</h3>
+        <h4 className="font-medium">群内人员名单</h4>
         <p className="text-xs text-muted-foreground">
           只对已允许的群生效。某群的成员白名单为空时，该群内除黑名单外都允许。成员被拒绝时回复「没有权限」（引用原消息），不写入可写会话。
         </p>
