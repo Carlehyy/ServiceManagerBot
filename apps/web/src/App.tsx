@@ -166,8 +166,9 @@ export function App() {
           </SheetContent>
         </Sheet>
 
-        <div className="flex min-h-screen min-w-0 flex-col lg:pl-[232px]">
-          <header className="sticky top-0 z-30 flex h-14 items-center border-b bg-card px-4 sm:px-6 lg:px-7">
+        {/* 滚动收在内容区：文档级不滚动，滚动条只出现在顶栏以下，不再顶到导航。 */}
+        <div className="flex h-dvh min-w-0 flex-col lg:pl-[232px]">
+          <header className="z-30 flex h-14 shrink-0 items-center border-b bg-card px-4 sm:px-6 lg:px-7">
             <Button variant="ghost" size="icon" className="mr-1 size-10 lg:hidden" onClick={() => setMobileNavOpen(true)} aria-label="打开导航"><Menu /></Button>
             <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
               <span className="hidden sm:inline">管理工作区</span><span className="hidden sm:inline">/</span><span className="truncate font-medium text-foreground">{routeName}</span>
@@ -178,9 +179,11 @@ export function App() {
               <span className="max-w-28 truncate text-xs font-medium">{user.username}</span>
             </div>
           </header>
-          <main id="admin-main" className="mx-auto w-full min-w-0 max-w-[1560px] flex-1 px-4 py-5 sm:px-6 lg:px-7 lg:py-6">
-            <div key={route} className="admin-page-enter min-w-0"><RoutePage /></div>
-          </main>
+          <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            <main id="admin-main" className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-5 sm:px-6 lg:px-7 lg:py-6">
+              <div key={route} className="admin-page-enter min-w-0"><RoutePage /></div>
+            </main>
+          </div>
         </div>
         <ChangePasswordDialog
           open={pwdOpen}

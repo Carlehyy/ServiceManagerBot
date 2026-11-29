@@ -126,7 +126,7 @@
   ::selection { @apply bg-mint text-green-strong; }
 }
 
-html { scrollbar-gutter: stable; }
+/* 滚动条 gutter 移到内容滚动区（App.tsx），文档级不再滚动，避免右侧空白槽顶满全屏。 */
 html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }
 
 .font-numeric { font-family: var(--font-numeric); font-variant-numeric: tabular-nums; }
