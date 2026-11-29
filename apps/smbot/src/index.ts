@@ -17,6 +17,8 @@ import { existsSync } from "node:fs"
 import { runtimeDataPath, dataMode } from "./paths.js"
 import { assembleBot } from "./bot/assemble.js"
 import { readSecret } from "./agent/factory.js"
+import { resolvePiAgentDir } from "./agent/pi/models.js"
+import { MODEL_SYNC_INTERVAL_MS, startModelSync } from "./agent/pi/model-sync.js"
 import type { TaskRunner } from "./features/scheduler.js"
 
 async function main(): Promise<void> {
@@ -24,6 +26,14 @@ async function main(): Promise<void> {
   const ports = resolvePorts(process.env)
   const loader = new ConfigLoader(baseDir)
   try { loader.load() } catch (e) { log("配置", `加载警告: ${e}`) }
+
+  // 平台模型配置是唯一事实源：启动即预置空配置并同步到 Pi，之后每 5s 单向幂等同步（Pi 侧手工改动会被覆盖回来）。
+  const modelSync = startModelSync({
+    baseDir,
+    agentDir: () => resolvePiAgentDir(baseDir, loader.current as Record<string, unknown>, process.env),
+    intervalMs: MODEL_SYNC_INTERVAL_MS,
+    log: (m) => log("模型同步", m),
+  })
 
   const token = loadOrCreateToken(path.join(baseDir, CONFIG_DIR_NAME))
   const display = String(loader.get("bot_display_name", "服务经理Bot"))
@@ -104,6 +114,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     log("进程", "正在退出（不影响现网 Python Bot）")
     scheduler?.stop()
+    modelSync.stop()
     bot.close()
     gateway.close()
     await servers.close()

@@ -1,4 +1,5 @@
 import Fastify from "fastify"
+import { createHash } from "node:crypto"
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -14,13 +15,19 @@ import {
   FakePiRuntime,
   K,
   KEY_MASK,
+  ModelConfigError,
+  PRESET_DEFAULT_MODEL,
   PRESET_PROVIDER,
   SdkPiRuntime,
   allowedTools,
   ensureNoProxy,
+  ensurePresetModelConfig,
   extensionNameFromPath,
+  modelConfigPath,
+  modelConfigRevision,
   normalizeModelConfig,
   preparePiAgentDir,
+  presetModelConfig,
   publicModelConfig,
   saveModelConfig,
   testProviderConnection,
@@ -327,13 +334,15 @@ describe("拉取可用模型：结构化返回（供前端多选导入），非�
   })
 })
 
-async function adminApp() {
+async function adminApp(opts: { agentDirFile?: boolean } = {}) {
   const base = tmp()
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({ bot_display_name: "服务经理Bot" }))
   const loader = new ConfigLoader(base)
   loader.load()
   const agentDir = path.join(base, "pi-agent")
+  // 用普通文件占住 agentDir：mkdir/write 必失败，用来模拟 Pi 目录不可写。
+  if (opts.agentDirFile) writeFileSync(agentDir, "not a directory")
   const app = Fastify()
   await registerAdminRoutes(app, {
     baseDir: base, loader, token: "test-token-value", env: { SMBOT_PI_AGENT_DIR: agentDir },
@@ -350,8 +359,14 @@ describe("admin 模型配置 API", () => {
     expect((await app.inject({ method: "GET", url: "/api/admin/models" })).statusCode).toBe(401)
     expect((await app.inject({ method: "PUT", url: "/api/admin/models", payload: {} })).statusCode).toBe(401)
 
+    // GET 会自动把空配置预置为内网模型（页面不再有「导入预置模型」按钮）。
     const empty = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
-    expect(empty.json().config.providers).toEqual([])
+    expect(empty.statusCode).toBe(200)
+    expect(empty.json().config.providers).toHaveLength(1)
+    expect(empty.json().config.providers[0]).toMatchObject({ id: PRESET_PROVIDER.id, apiKeySet: false })
+    expect(empty.json().config.providers[0].models).toHaveLength(12)
+    expect(empty.json().config.defaultModel).toEqual(PRESET_DEFAULT_MODEL)
+    expect(empty.json().revision).toMatch(/^[0-9a-f]{16}$/u)
     expect(empty.json().preset.provider.models).toHaveLength(12)
 
     const put = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: cfgFor("http://10.76.241.71:31944/v1") })
@@ -633,4 +648,379 @@ describe.skipIf(!hasReal)("真实 Pi SDK + 真实 pi-permission-system@0.8.0（�
     expect(res.error).toBe("pi_model_not_configured")
     agent.close()
   }, 60_000)
+})
+
+// ---------------------------------------------------------------------------
+// SMBOT 模型配置 UX：revision 乐观锁 / previousId 密钥继承 / 空配置自动预置 / Pi 幂等写入
+// ---------------------------------------------------------------------------
+
+function configFile(base: string): string {
+  return path.join(base, "eabot_config", "smbot_models.json")
+}
+
+function sha16(buf: Buffer | string): string {
+  return createHash("sha256").update(buf).digest("hex").slice(0, 16)
+}
+
+describe("模型配置 revision：内容哈希（GET/PUT 乐观锁基础）", () => {
+  it("缺失为 empty；保存后是 16 位 hex；字节变化 revision 变化；非法 JSON 仍按原字节算", () => {
+    const base = tmp()
+    expect(modelConfigRevision(base)).toBe("empty")
+    saveModelConfig(base, cfgFor("http://h/v1"))
+    const first = modelConfigRevision(base)
+    expect(first).toMatch(/^[0-9a-f]{16}$/u)
+    expect(first).toBe(sha16(readFileSync(configFile(base))))
+    // 只要字节变化（哪怕只多一个换行）revision 就变
+    writeFileSync(configFile(base), readFileSync(configFile(base), "utf8") + "\n")
+    const second = modelConfigRevision(base)
+    expect(second).not.toBe(first)
+    expect(second).toBe(sha16(readFileSync(configFile(base))))
+    // 损坏的 JSON 也算哈希（读取不抛错，供 409 冲突响应带最新 revision）
+    writeFileSync(configFile(base), "{bad json")
+    expect(modelConfigRevision(base)).toBe(sha16(readFileSync(configFile(base))))
+  })
+})
+
+describe("provider 改名：previousId 继承密钥，且不落盘/不回显", () => {
+  function baseCfg(): ModelConfig {
+    return normalizeModelConfig({
+      providers: [{ id: "old", name: "旧", baseUrl: "http://h/v1", api: "openai-completions", apiKey: SECRET, models: [{ id: "m1", contextWindow: 400 * K, maxInput: 368 * K, maxOutput: 32 * K }] }],
+      defaultModel: { provider: "old", model: "m1" },
+    })
+  }
+  function renameBody(prev: ModelConfig, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      providers: [{ ...prev.providers[0], id: "new", name: "新", apiKey: "", previousId: "old", ...extra }],
+      defaultModel: { provider: "new", model: "m1" },
+    }
+  }
+
+  it("改名带 previousId：密钥继承、公开视图 apiKeySet=true；落盘无 previousId，公开响应与 Pi models.json 不显明文密钥", () => {
+    const prev = baseCfg()
+    const cfg = normalizeModelConfig(renameBody(prev), prev)
+    expect(cfg.providers[0]!.id).toBe("new")
+    expect(cfg.providers[0]!.apiKey).toBe(SECRET)
+    expect(JSON.stringify(cfg)).not.toContain("previousId")
+    const pub = publicModelConfig(cfg)
+    expect(JSON.stringify(pub)).not.toContain(SECRET)
+    expect(pub.providers[0]).toMatchObject({ id: "new", apiKeySet: true, apiKeyMask: KEY_MASK })
+    const pi = toPiModelsJson(cfg) as { providers: Record<string, any> }
+    expect(pi.providers.new.apiKey).toBe("${SMBOT_PI_KEY_NEW}")
+    expect(pi.providers.old).toBeUndefined()
+    // 模拟 API 保存后的落盘内容：不含 previousId（密钥按现有设计仍存平台文件，仅 Pi 侧走环境变量）
+    const base = tmp()
+    saveModelConfig(base, cfg)
+    const onDisk = readFileSync(configFile(base), "utf8")
+    expect(onDisk).not.toContain("previousId")
+  })
+
+  it("id 精确匹配优先于 previousId；clearKey 优先于 previousId 继承", () => {
+    const prev = baseCfg()
+    const same = normalizeModelConfig({ providers: [{ ...prev.providers[0], apiKey: "", previousId: "ghost" }], defaultModel: { provider: "old", model: "m1" } }, prev)
+    expect(same.providers[0]!.apiKey).toBe(SECRET)
+    const cleared = normalizeModelConfig(renameBody(prev, { clearKey: true }), prev)
+    expect(cleared.providers[0]!.apiKey).toBeUndefined()
+  })
+
+  it("改名不带 previousId：旧密钥不跟过去（用户需重新填）", () => {
+    const prev = baseCfg()
+    const cfg = normalizeModelConfig({ providers: [{ ...prev.providers[0], id: "new", name: "新", apiKey: "" }], defaultModel: { provider: "new", model: "m1" } }, prev)
+    expect(cfg.providers[0]!.apiKey).toBeUndefined()
+  })
+})
+
+describe("空配置自动预置（替代「导入预置模型」）", () => {
+  it("缺失/空文件/纯空白/空对象/合法空 providers 都预置 12 个模型 + 默认模型，第二次调用不再写", () => {
+    const kinds = ["missing", "zero", "blank", "emptyObject", "emptyProviders"] as const
+    for (const kind of kinds) {
+      const base = tmp()
+      mkdirSync(path.join(base, "eabot_config"), { recursive: true })
+      const file = configFile(base)
+      if (kind === "zero") writeFileSync(file, "")
+      if (kind === "blank") writeFileSync(file, "  \n\t\n")
+      if (kind === "emptyObject") writeFileSync(file, "{}")
+      if (kind === "emptyProviders") writeFileSync(file, JSON.stringify({ providers: [], defaultModel: null }))
+      const first = ensurePresetModelConfig(base)
+      expect(first.seeded, kind).toBe(true)
+      expect(first.config.providers).toHaveLength(1)
+      expect(first.config.providers[0]).toMatchObject({ id: PRESET_PROVIDER.id, name: PRESET_PROVIDER.name, baseUrl: PRESET_PROVIDER.baseUrl, api: PRESET_PROVIDER.api })
+      expect(first.config.providers[0]!.models).toHaveLength(12)
+      expect(first.config.providers[0]!.apiKey).toBeUndefined()
+      expect(first.config.defaultModel).toEqual(PRESET_DEFAULT_MODEL)
+      const bytes = readFileSync(file)
+      const onDisk = JSON.parse(bytes.toString("utf8"))
+      expect(onDisk.providers[0].models).toHaveLength(12)
+      expect(onDisk.defaultModel).toEqual(PRESET_DEFAULT_MODEL)
+      // 幂等：第二次 seeded=false 且字节完全不变
+      const second = ensurePresetModelConfig(base)
+      expect(second.seeded, kind).toBe(false)
+      expect(readFileSync(file).equals(bytes), kind).toBe(true)
+    }
+  })
+
+  it("已有自定义 provider：原样返回，绝不覆盖", () => {
+    const base = tmp()
+    const custom = normalizeModelConfig({
+      providers: [{ id: "corp", name: "公司", baseUrl: "https://h/v1", api: "openai-completions", apiKey: SECRET, models: [{ id: "x", contextWindow: 1000, maxInput: 900, maxOutput: 100 }] }],
+      defaultModel: { provider: "corp", model: "x" },
+    })
+    saveModelConfig(base, custom)
+    const bytes = readFileSync(configFile(base))
+    const r = ensurePresetModelConfig(base)
+    expect(r.seeded).toBe(false)
+    expect(r.config.providers.map((p) => p.id)).toEqual(["corp"])
+    expect(r.config.providers[0]!.apiKey).toBe(SECRET)
+    expect(readFileSync(configFile(base)).equals(bytes)).toBe(true)
+  })
+
+  it("非法 JSON / 顶层结构 / schema：抛错且文件字节不变（损坏配置不覆盖）", () => {
+    const badList = [
+      "{bad",
+      JSON.stringify({ providers: [{ id: "x" }] }),
+      // 顶层结构错误：providers 非数组 / 顶层是数组 / 字段拼错 / 顶层是 null
+      JSON.stringify({ providers: "garbage" }),
+      JSON.stringify([{ id: "corp" }]),
+      JSON.stringify({ provider: [{ id: "corp", baseUrl: "https://h/v1", api: "openai-completions", models: [] }] }),
+      JSON.stringify({ defaultModel: null }),
+      "null",
+    ]
+    for (const bad of badList) {
+      const base = tmp()
+      mkdirSync(path.join(base, "eabot_config"), { recursive: true })
+      writeFileSync(configFile(base), bad)
+      expect(() => ensurePresetModelConfig(base), bad).toThrow(ModelConfigError)
+      expect(readFileSync(configFile(base), "utf8"), bad).toBe(bad)
+    }
+  })
+
+  it("presetModelConfig 是深拷贝：改返回值不污染 PRESET_PROVIDER / PRESET_DEFAULT_MODEL", () => {
+    const preset = presetModelConfig()
+    preset.providers[0]!.models[0]!.id = "mutated"
+    preset.defaultModel!.model = "mutated"
+    expect(PRESET_PROVIDER.models[0]!.id).not.toBe("mutated")
+    expect(PRESET_DEFAULT_MODEL.model).not.toBe("mutated")
+  })
+})
+
+describe("Pi 写入幂等（5s 同步器不刷 mtime）", () => {
+  it("内容不变时 changed=false 且不改写文件；settings 其它键保留", () => {
+    const dir = tmp()
+    writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ keep: 1 }))
+    const cfg = cfgFor("http://h/v1")
+    const first = writePiModelConfig(dir, cfg)
+    expect(first.changed).toBe(true)
+    expect(JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8"))).toEqual({ keep: 1, defaultProvider: "local", defaultModel: "m1" })
+    const modelsPath = path.join(dir, "models.json")
+    const settingsPath = path.join(dir, "settings.json")
+    const modelsBytes = readFileSync(modelsPath)
+    const settingsBytes = readFileSync(settingsPath)
+    const second = writePiModelConfig(dir, cfg)
+    expect(second.changed).toBe(false)
+    expect(readFileSync(modelsPath).equals(modelsBytes)).toBe(true)
+    expect(readFileSync(settingsPath).equals(settingsBytes)).toBe(true)
+    // 内容真的变了才 changed=true
+    const cfg2 = normalizeModelConfig({ providers: [{ ...cfg.providers[0] }], defaultModel: { provider: "local", model: "m1" } })
+    expect(writePiModelConfig(dir, cfg2).changed).toBe(false)
+  })
+})
+
+describe("admin 模型配置 API：revision 乐观锁 / 损坏配置 / previousId 改名", () => {
+  const auth = { authorization: "Bearer test-token-value", "content-type": "application/json" }
+
+  it("GET revision 是文件内容哈希；PUT 带旧 revision 409 不写盘，带最新 revision 成功并返回新 revision", async () => {
+    const { app, base } = await adminApp()
+    const g = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    expect(g.statusCode).toBe(200)
+    const rev = g.json().revision
+    expect(rev).toBe(modelConfigRevision(base))
+    expect(rev).toBe(sha16(readFileSync(configFile(base))))
+    const bytes = readFileSync(configFile(base))
+
+    // 外部/自动预置改动（哪怕只多一个换行）→ 旧 revision 过期
+    writeFileSync(configFile(base), bytes.toString("utf8") + "\n")
+    const changedRev = modelConfigRevision(base)
+    expect(changedRev).not.toBe(rev)
+    const stale = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...cfgFor("http://10.0.0.9/v1"), expectedRevision: rev } })
+    expect(stale.statusCode).toBe(409)
+    expect(stale.json()).toMatchObject({ ok: false, code: "models_revision_conflict", revision: changedRev, error: "配置已被其他窗口或自动预置更新，请刷新后重试" })
+    expect(stale.json().config.providers[0]).toMatchObject({ id: PRESET_PROVIDER.id, apiKeySet: false })
+    expect(readFileSync(configFile(base), "utf8")).toBe(bytes.toString("utf8") + "\n")
+
+    // 用最新 revision 保存成功；revision 随内容变化，且响应不含密钥
+    const ok = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...cfgFor("http://10.0.0.9/v1"), expectedRevision: changedRev } })
+    expect(ok.statusCode).toBe(200)
+    expect(ok.json().revision).toBe(modelConfigRevision(base))
+    expect(ok.json().revision).not.toBe(changedRev)
+    expect(ok.body).not.toContain(SECRET)
+    expect(ok.json().config.providers[0]).toMatchObject({ id: "local", apiKeySet: true })
+    expect(ok.json().pi.ok).toBe(true)
+
+    // 老客户端不带 expectedRevision 仍可保存（向后兼容）；空字符串表示页面还没拿到 revision → 按不匹配 409，且不写盘。
+    const legacy = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: cfgFor("http://10.0.0.10/v1") })
+    expect(legacy.statusCode).toBe(200)
+    const beforeBlank = readFileSync(configFile(base))
+    const blank = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...cfgFor("http://10.0.0.11/v1"), expectedRevision: "" } })
+    expect(blank.statusCode).toBe(409)
+    expect(blank.json()).toMatchObject({ ok: false, code: "models_revision_conflict" })
+    expect(readFileSync(configFile(base)).equals(beforeBlank)).toBe(true)
+    await app.close()
+  })
+
+  it("GET 只读不写 Pi；agentDir 被普通文件占用时 GET 仍 200 且 config/revision 正常", async () => {
+    const { app, base, agentDir } = await adminApp({ agentDirFile: true })
+    const g = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    expect(g.statusCode).toBe(200)
+    expect(g.json().config.providers[0]).toMatchObject({ id: PRESET_PROVIDER.id })
+    expect(g.json().revision).toBe(modelConfigRevision(base))
+    expect(g.json().paths.agentDir).toBe(agentDir)
+    // GET 只读：Pi 目录没有被动过（agentDir 仍是那个普通文件）
+    expect(existsSync(path.join(agentDir, "models.json"))).toBe(false)
+    expect(existsSync(path.join(agentDir, "settings.json"))).toBe(false)
+    await app.close()
+  })
+
+  it("平台写成功、Pi 写失败：PUT 仍 200（pi.ok=false + error），平台配置已保存且 revision 更新", async () => {
+    const { app, base, agentDir } = await adminApp({ agentDirFile: true })
+    const g = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    const put = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...cfgFor("http://10.0.0.9/v1"), expectedRevision: g.json().revision } })
+    expect(put.statusCode).toBe(200)
+    expect(put.json().ok).toBe(true)
+    expect(put.json().pi.ok).toBe(false)
+    expect(put.json().pi.error).toContain("Pi 同步失败")
+    expect(put.json().pi.error).toContain(agentDir)
+    expect(put.json().syncError).toContain("Pi 同步失败")
+    expect(put.json().syncError).toContain(agentDir)
+    expect(put.json().revision).toBe(modelConfigRevision(base))
+    expect(put.json().revision).not.toBe(g.json().revision)
+    expect(put.json().config.providers[0]).toMatchObject({ id: "local", apiKeySet: true })
+    // 平台配置（唯一事实源）已经保存成功，Pi 由 5s 同步器稍后重试
+    const stored = JSON.parse(readFileSync(configFile(base), "utf8"))
+    expect(stored.providers[0].id).toBe("local")
+    await app.close()
+  })
+
+  it("PUT providers 为空：400「至少保留一个 API 卡片」，平台字节与 revision 均不变", async () => {
+    const { app, base } = await adminApp()
+    const g = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    const rev = g.json().revision
+    const bytes = readFileSync(configFile(base))
+    const empty = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { providers: [], defaultModel: null, expectedRevision: rev } })
+    expect(empty.statusCode).toBe(400)
+    expect(empty.json().ok).toBe(false)
+    expect(empty.json().error).toContain("至少保留一个 API 卡片")
+    expect(readFileSync(configFile(base)).equals(bytes)).toBe(true)
+    expect(modelConfigRevision(base)).toBe(rev)
+    await app.close()
+  })
+
+  it("PUT 顶层结构非法（providers 非数组 / 字段拼错）：400 且平台字节不变", async () => {
+    const { app, base } = await adminApp()
+    // 先 GET 让平台预置出文件，再记录原始字节
+    expect((await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })).statusCode).toBe(200)
+    const bytes = readFileSync(configFile(base))
+    for (const payload of [{ providers: "garbage" }, { provider: [{ id: "local" }] }]) {
+      const r = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload })
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400)
+      expect(r.json().ok).toBe(false)
+      expect(readFileSync(configFile(base)).equals(bytes), JSON.stringify(payload)).toBe(true)
+    }
+    await app.close()
+  })
+
+  it("previousId 指向的旧 provider 仍在本次提交里：不继承密钥（防止 A→B 复制）", async () => {
+    const { app, base } = await adminApp()
+    const KEY_A = "sk-a-secret-1111"
+    const KEY_B = "sk-b-secret-2222"
+    const mk = (id: string, key: string) => ({
+      id, name: id.toUpperCase(), baseUrl: "http://10.0.0.9/v1", api: "openai-completions", apiKey: key,
+      models: [{ id: "m1", contextWindow: 1000, maxInput: 900, maxOutput: 100 }],
+    })
+    saveModelConfig(base, normalizeModelConfig({
+      providers: [mk("a", KEY_A), mk("b", KEY_B)],
+      defaultModel: { provider: "a", model: "m1" },
+    }))
+    const prev = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    expect(prev.json().config.providers.map((p: { id: string }) => p.id)).toEqual(["a", "b"])
+    const a = prev.json().config.providers[0]
+    const b = prev.json().config.providers[1]
+    // 提交 C（previousId=b）的同时仍提交 b：不是改名，C 不得继承 b 的密钥；b 自己按同 id 沿用
+    const put = await app.inject({
+      method: "PUT", url: "/api/admin/models", headers: auth,
+      payload: {
+        providers: [
+          { ...a, id: "c", name: "C", apiKey: "", previousId: "b" },
+          { ...b, apiKey: "" },
+        ],
+        defaultModel: { provider: "c", model: "m1" },
+        expectedRevision: prev.json().revision,
+      },
+    })
+    expect(put.statusCode).toBe(200)
+    expect(put.json().config.providers[0]).toMatchObject({ id: "c", apiKeySet: false })
+    expect(put.json().config.providers[1]).toMatchObject({ id: "b", apiKeySet: true })
+    expect(put.json().revision).not.toBe(prev.json().revision)
+    expect(put.body).not.toContain(KEY_A)
+    expect(put.body).not.toContain(KEY_B)
+    const stored = JSON.parse(readFileSync(configFile(base), "utf8"))
+    expect(stored.providers[0].apiKey).toBeUndefined()
+    expect(stored.providers[1].apiKey).toBe(KEY_B)
+    await app.close()
+  })
+
+  it("损坏 JSON：GET 500 指向文件路径；PUT 409 models_config_corrupt 且平台/Pi 字节都不变", async () => {
+    const { app, base, agentDir } = await adminApp()
+    // 先正常 GET 一次让平台预置；GET 只读，Pi 投影用同步器同样的写入函数生成
+    expect((await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })).statusCode).toBe(200)
+    writePiModelConfig(agentDir, ensurePresetModelConfig(base).config)
+    const piModels = readFileSync(path.join(agentDir, "models.json"))
+    const piSettings = readFileSync(path.join(agentDir, "settings.json"))
+
+    const file = configFile(base)
+    const bad = '{ "providers": ['
+    writeFileSync(file, bad)
+    const get = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    expect(get.statusCode).toBe(500)
+    expect(get.json().ok).toBe(false)
+    expect(get.json().error).toContain("模型配置读取失败")
+    expect(get.json().error).toContain(file)
+    expect(readFileSync(file, "utf8")).toBe(bad)
+
+    const put = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: cfgFor("http://10.0.0.9/v1") })
+    expect(put.statusCode).toBe(409)
+    expect(put.json()).toMatchObject({ ok: false, code: "models_config_corrupt" })
+    expect(put.json().error).toContain(file)
+    expect(put.json().error).toContain("请手工修复后重试")
+    expect(readFileSync(file, "utf8")).toBe(bad)
+    // 损坏的 JSON 不覆盖 Pi 配置
+    expect(readFileSync(path.join(agentDir, "models.json")).equals(piModels)).toBe(true)
+    expect(readFileSync(path.join(agentDir, "settings.json")).equals(piSettings)).toBe(true)
+    await app.close()
+  })
+
+  it("PUT previousId 改名：密钥继承、响应不显明文、落盘无 previousId；带过期 revision 的改名被 409 拦下", async () => {
+    const { app, base, agentDir } = await adminApp()
+    const first = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: cfgFor("http://10.0.0.9/v1") })
+    expect(first.statusCode).toBe(200)
+    const prev = await app.inject({ method: "GET", url: "/api/admin/models", headers: auth })
+    const provider = prev.json().config.providers[0]
+    const renamePayload = {
+      providers: [{ ...provider, id: "renamed", name: "改名", apiKey: "", previousId: "local" }],
+      defaultModel: { provider: "renamed", model: "m1" },
+    }
+    // 先用过期 revision：409，文件仍是 local
+    const stale = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...renamePayload, expectedRevision: "0000000000000000" } })
+    expect(stale.statusCode).toBe(409)
+    expect(JSON.parse(readFileSync(configFile(base), "utf8")).providers[0].id).toBe("local")
+
+    const renamed = await app.inject({ method: "PUT", url: "/api/admin/models", headers: auth, payload: { ...renamePayload, expectedRevision: prev.json().revision } })
+    expect(renamed.statusCode).toBe(200)
+    expect(renamed.body).not.toContain(SECRET)
+    expect(renamed.json().config.providers[0]).toMatchObject({ id: "renamed", apiKeySet: true, apiKeyMask: KEY_MASK })
+    const onDisk = readFileSync(configFile(base), "utf8")
+    expect(onDisk).not.toContain("previousId")
+    const pi = JSON.parse(readFileSync(path.join(agentDir, "models.json"), "utf8"))
+    expect(pi.providers.renamed.apiKey).toBe("${SMBOT_PI_KEY_RENAMED}")
+    expect(pi.providers.local).toBeUndefined()
+    await app.close()
+  })
 })
