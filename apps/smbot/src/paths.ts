@@ -82,6 +82,8 @@ export const RUNTIME_FILES = {
   watchers: "watchers.json",
   tasks_user: "tasks_user.json",
   scheduler_state: "smbot_scheduler_state.json",
+  /** 定时任务执行记录（jsonl，每次执行追加一行）。 */
+  scheduler_runs: "scheduler_runs.jsonl",
   state: "smbot_state.json",
   sessions_db: "smbot_sessions.db",
   outbox: "smbot-outbox.jsonl",

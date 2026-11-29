@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 装配点：把配置、agent、模板、发送层与全部业务服务组装成一个 Bot。
  * index.ts 与端到端测试共用；测试注入 FakeAgent + OutboxTransport。
  */
@@ -11,7 +11,8 @@ import type { Downloader } from "../chat/download.js"
 import type { PipelineContext } from "../chat/pipeline.js"
 import type { ConfigLoader } from "../config/loader.js"
 import { effectiveRoleLists } from "../acl/roles.js"
-import { dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
+import { DATA_FILE_DEFAULTS, assertInside, dataFilePath, dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
+import { log } from "../logger.js"
 import { SessionIdleTracker } from "../session/idle.js"
 import { SessionRouter } from "../session/router.js"
 import { JsonTemplates, PromptStore } from "../templates/store.js"
@@ -19,6 +20,7 @@ import type { CoreHandlerDeps } from "../features/intent/index.js"
 import { WatcherService, WatcherStore } from "../features/watcher.js"
 import { ScheduleService, UserTaskStore, makeAgentAction } from "../features/schedule-user.js"
 import { TaskRunner } from "../features/scheduler.js"
+import { schedulerPaths } from "../features/scheduler-paths.js"
 import { LogAnalysisService } from "../features/log-analysis.js"
 import { TeamworkService } from "../features/teamwork.js"
 import { AutofixService, type Spawner } from "../features/autofix.js"
@@ -69,7 +71,7 @@ export interface Bot {
   /** 会话执行轨迹记录器（records/trajectory.jsonl）。 */
   recorder: TrajectoryRecorder
   mode: DataMode
-  /** 仅 SMBOT_SCHEDULER=1 时调用；只加载隔离用户任务表（不含系统 tasks.json 的 faq_merge）。 */
+  /** 仅 SMBOT_SCHEDULER=1 时调用；共享模式加载系统 tasks.json + 用户任务表，隔离模式只加载用户任务表。 */
   makeScheduler(): TaskRunner
   close(): void
 }
@@ -91,6 +93,28 @@ export function assembleBot(o: AssembleOptions): Bot {
     return o.loader.get<T>(key, def)
   }
   const rt = (k: Parameters<typeof runtimeDataPath>[1]) => runtimeDataPath(o.baseDir, k, mode)
+  const rawDataFiles = o.loader.get<unknown>("data_files", {})
+  const dataFiles: Record<string, unknown> =
+    rawDataFiles && typeof rawDataFiles === "object" && !Array.isArray(rawDataFiles) ? (rawDataFiles as Record<string, unknown>) : {}
+  // 系统任务表路径同样要过运行基目录边界（配置可能被改成 ../ 或绝对路径）：
+  // 越界时拒绝加载该文件并回退默认路径，调度器照常启动，且绝不读写基目录外的文件。
+  // 配置值还可能被写成数字/对象/布尔（手工改坏），非字符串一律忽略并回退默认，避免启动阶段抛 TypeError。
+  const rawSystemRel = dataFiles.tasks_system
+  let systemTasksRel: string = DATA_FILE_DEFAULTS.tasks_system
+  if (typeof rawSystemRel === "string" && rawSystemRel.trim()) {
+    systemTasksRel = rawSystemRel
+  } else if (rawSystemRel !== undefined && rawSystemRel !== "") {
+    const kind = rawSystemRel === null ? "null" : Array.isArray(rawSystemRel) ? "数组" : typeof rawSystemRel
+    log("装配", `data_files.tasks_system 不是字符串（${kind}），已忽略并回退默认 ${DATA_FILE_DEFAULTS.tasks_system}`)
+  }
+  let systemTasksFile = dataFilePath(o.baseDir, systemTasksRel)
+  try {
+    assertInside(o.baseDir, systemTasksFile)
+  } catch {
+    log("装配", `data_files.tasks_system 解析到运行基目录之外: ${systemTasksRel}，拒绝加载并回退默认 ${DATA_FILE_DEFAULTS.tasks_system}`)
+    systemTasksFile = dataFilePath(o.baseDir, DATA_FILE_DEFAULTS.tasks_system)
+  }
+  const sp = schedulerPaths(o.baseDir, mode, systemTasksFile)
   const recs = recordPaths(recordsDir(o.baseDir, mode, String(live("records_dir", "records") || "records")))
   const store = new AgentSessionStore(rt("state"), o.now, rt("sessions_db"))
   const agentClient = o.agent ?? buildAgent({
@@ -157,12 +181,12 @@ export function assembleBot(o: AssembleOptions): Bot {
   }
   faq.bind({ prompts: deps.prompts, agent: deps.agent, messenger, adminAcct: () => String(live("admin_acct", "") || "") })
   const watcher = new WatcherService(deps, new WatcherStore(rt("watchers")))
-  const schedule = new ScheduleService(deps, new UserTaskStore(rt("tasks_user")), rt("scheduler_state"))
+  const schedule = new ScheduleService(deps, new UserTaskStore(sp.userTasksFile), sp.stateFile)
   const codehub = o.codehub ?? new ReadOnlyCodeHub()
   const mr = new MrReviewService(deps, codehub)
   const progress = new MrProgressService(deps, mr, codehub, recs.chat)
   const resume = new MrResumeService(deps, mr, recs.chat)
-  const integrity = new BizIntegrity([rt("watchers"), rt("tasks_user"), faq.paths.faq, faq.paths.pending, faq.paths.review])
+  const integrity = new BizIntegrity([rt("watchers"), sp.userTasksFile, faq.paths.faq, faq.paths.pending, faq.paths.review])
   integrity.refresh()
   const pipeline = (): PipelineContext => {
     // 一人一角色：两份名单每条消息按当前配置解析（缺省从旧名单 fail-safe 派生，见 acl/roles.ts）。
@@ -208,9 +232,10 @@ export function assembleBot(o: AssembleOptions): Bot {
   return {
     deps, orchestrator, messenger, watcher, schedule, mr, faq, progress, resume, integrity, scanner, records: recs, recorder, mode,
     makeScheduler: () => new TaskRunner({
-      taskFiles: [rt("tasks_user")],
-      watchFiles: [rt("tasks_user")],
-      statePath: rt("scheduler_state"),
+      taskFiles: sp.loadFiles,
+      watchFiles: sp.watchFiles,
+      statePath: sp.stateFile,
+      runsPath: sp.runsFile,
       actions: {
         agent: makeAgentAction(deps, Number(live("scheduler_agent_timeout_sec", 1200)) || 1200),
         faq_merge: async () => faq.mergePending(),

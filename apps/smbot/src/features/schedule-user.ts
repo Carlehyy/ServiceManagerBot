@@ -6,6 +6,7 @@ import { PendingQueue } from "./pending.js"
 import { botName, infoRedline, isAdmin, kbReply, receiverFor, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { compactStamp, extractJsonObject, fmtTime, readJsonFile, writeJsonFile } from "./util.js"
 import { isValidCron, nextRunAfter } from "./scheduler.js"
+import { parseInstructionRecipients } from "./schedule-recipients.js"
 
 export interface SchedulePlan {
   ok: boolean
@@ -104,18 +105,31 @@ export class ScheduleService {
   }
 
   formatPreview(plan: SchedulePlan, receiver: { type: string; id: string }): string {
-    const target = receiver.type === "private" ? "私聊你" : `本群（${receiver.id}）`
+    const parsed = parseInstructionRecipients(plan.instruction ?? "")
+    const target = parsed.recipients.length
+      ? `执行成功后私聊 ${parsed.recipients.join("、")}（共 ${parsed.recipients.length} 人）`
+      : receiver.type === "private" ? "私聊你" : `本群（${receiver.id}）`
+    const extra = [
+      ...parsed.warnings.map((w) => `⚠️ ${w}`),
+      ...parsed.errors.map((e) => `❌ ${e}`),
+    ]
+    const notes = extra.length ? "\n" + extra.join("\n") : ""
     return `🤖【${this.bn()}·定时】请确认下面的任务：\n\n📌 标题：${plan.label}\n⏰ 时间：${nextRunOf(plan.cron ?? "")} 起，cron=\`${plan.cron}\`\n`
-      + `📝 指令：${plan.instruction}\n📮 结果发送：${target}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改时间或只改内容都可以，未提到的部分沿用原配置，5 分钟内有效）`
+      + `📝 指令：${parsed.cleanedInstruction || plan.instruction}\n📮 结果发送：${target}${notes}\n\n回复「是」创建，「否」取消，「修改 <新描述>」调整（只改时间或只改内容都可以，未提到的部分沿用原配置，5 分钟内有效）`
   }
 
   build(plan: SchedulePlan, sender: string, receiver: { type: string; id: string }): UserTask {
     const now = new Date()
+    const parsed = parseInstructionRecipients(plan.instruction ?? "")
+    const hasRecipients = parsed.recipients.length > 0
     return {
       id: `user_${sender}_${compactStamp(now)}_${randomBytes(2).toString("hex")}`, enabled: true,
       cron: plan.cron ?? "", action: "agent", instruction: plan.instruction ?? "", chat_key: "", label: plan.label ?? "定时任务",
       send_via: "bot", receiver, params: {}, catchup: true, catchup_window_sec: 3600, timeout_sec: 600, retries: 1,
-      notify_on: "always", created_by: sender, created_at: fmtTime(now, { seconds: true }),
+      // 有「收件人：」行：成功后私聊名单（不再按 receiver 发）；无该行：沿用原行为（私聊创建人）
+      notify_on: hasRecipients ? "never" : "always",
+      ...(hasRecipients ? { recipients: parsed.recipients } : {}),
+      created_by: sender, created_at: fmtTime(now, { seconds: true }),
       // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时透传给 agent 边界
       creator_role: roleOf(this.d, sender),
     }
@@ -136,14 +150,22 @@ export class ScheduleService {
   formatDetail(owner: string, id: string): string {
     const t = this.store.find(id, owner)
     if (!t) return `未找到任务 \`${id}\`（或不属于你）`
+    const parsed = parseInstructionRecipients(t.instruction ?? "")
     const st = (readJsonFile<{ tasks?: Record<string, Record<string, string>> }>(this.stateFile, {}).tasks ?? {})[id] ?? {}
     const lines = [
       `🤖【${this.bn()}·定时】${t.label || id}`, `状态：${t.enabled ? "启用" : "已暂停"}`, `cron：\`${t.cron}\``,
-      `指令：${t.instruction ?? ""}`, `下次执行：${t.enabled ? nextRunOf(t.cron) : "-"}`,
+      `指令：${parsed.cleanedInstruction || t.instruction || ""}`, `下次执行：${t.enabled ? nextRunOf(t.cron) : "-"}`,
     ]
+    if (parsed.recipients.length) lines.push(`收件人：${parsed.recipients.join("、")}（执行成功后私聊）`)
     if (st.last_fired_at) lines.push(`上次执行：${st.last_fired_at}（${st.last_status ?? "?"}）`)
     if (st.last_report) lines.push(`上次结果：${String(st.last_report).slice(0, 300)}`)
     return lines.join("\n")
+  }
+
+  /** 「收件人：」行校验（与后台 API 共用同一解析器）；无问题返回 null。 */
+  private recipientIssue(plan: SchedulePlan): string | null {
+    const parsed = parseInstructionRecipients(plan.instruction ?? "")
+    return parsed.errors.length ? `收件人配置有问题：${parsed.errors.join("；")}` : null
   }
 
   /**
@@ -188,6 +210,10 @@ export class ScheduleService {
     if (!plan.ok) {
       return kbReply(`🤖【${this.bn()}·定时】没能理解这个时间描述：${plan.ambiguity}\n请说得更明确些，例如「每天 9 点」「每周一 10 点」「每 2 小时」。`)
     }
+    const issue = this.recipientIssue(plan)
+    if (issue) {
+      return kbReply(`🤖【${this.bn()}·定时】${issue}\n收件人行示例：「收件人：h00914276,z00100001」（单独一行；不要该行则只执行不通知）。`)
+    }
     this.pending.stash(h.chatKey, { plan, sender: h.sender, receiver })
     return kbReply(this.formatPreview(plan, receiver))
   }
@@ -208,6 +234,11 @@ export class ScheduleService {
       if (!plan.ok) {
         if (orig) this.pending.stash(chatKey, orig)
         return `🤖【${bn}·定时】没理解这次修改：${plan.ambiguity}\n可只改时间（「每天 9 点」）或只改内容（「改成查待我检视的 MR」），未提到的部分会沿用原配置。原任务还在待确认。`
+      }
+      const issue = this.recipientIssue(plan)
+      if (issue) {
+        if (orig) this.pending.stash(chatKey, orig)
+        return `🤖【${bn}·定时】${issue}\n原任务还在待确认，可重新发「修改 <新描述>」。`
       }
       const receiver = (orig?.receiver as { type: string; id: string }) ?? receiverFor(chatKey, sender)
       this.pending.stash(chatKey, { plan, sender, receiver })

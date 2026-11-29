@@ -81,7 +81,7 @@
 |---|---|---|
 | `group_ids` | `[]`（响应所有群） | 群响应白名单；改完 5 秒生效，无需重启 |
 | `internal_group_ids` | `[]` | WeITSM 内部群——信息红线（MR/CR 等）在这些群豁免 |
-| `schedule_allowed` / `watcher_allowed` | `[]` | /定时、/监听 命令权限名单 |
+| `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留）：/定时 目前仅管理员可用（`isAdmin`），`schedule_allowed` 不再作为授权依据；/监听 仍按此名单 |
 
 ### 4.3 并发/后端
 
@@ -171,6 +171,24 @@
 **同 repo 互斥**：同一仓库同时只跑 1 个检视（clone 工作目录共享）；不同仓库可并行至 `mr_review_max_concurrent`（当前 5）。
 
 **mr_review 模式行为**：群内出现 codehub MR 链接（免 @）→ 回「收到」表情 → 后台检视（异步不阻塞消息泵）→ 完成后按结论回表情（high→叉；medium/low/none→勾；失败→叉+说明文本）+ 概要消息。同 MR 24h 内不重复检视；@bot 提问照常答疑。
+
+### 4.5 定时任务 v1（管理员后台）
+
+后台「定时」页通过 `/api/admin/schedule*` 管理任务；权限沿用后台登录（cookie/Bearer），不另建授权模型。设计细节见 `docs/design/scheduled-tasks-v2.md`。
+
+| 项 | 说明 |
+|---|---|
+| 系统任务表 | `data_files.tasks_system`（默认 `data/tasks.json`；越界或非字符串路径装配时告警并回退默认）；后台 PUT 整体替换，仅在 `SMBOT_DATA_MODE=shared` 允许，隔离模式 409。合并时会保留 `timezone`/`tick_sec`/未知顶层字段，不会因为只提交 `tasks` 丢配置；`timezone` 必须是合法 IANA 名、`tick_sec` 必须是 5..3600 的整数，否则 400 且不改文件；并发 PUT 由同文件串行锁保护 |
+| 用户任务表 | `data/tasks_user.json`（shared）/ `data/smbot-dev/tasks_user.json`（isolated）；`POST/PATCH/DELETE /api/admin/schedule/tasks*` 原子写 + 单文件串行锁 |
+| 执行记录 | `data/scheduler_runs.jsonl`（shared）/ `data/smbot-dev/scheduler_runs.jsonl`（isolated）；每行一条 JSON，超过 5000 条自动裁剪为最近 4000 条；`GET /api/admin/schedule/runs?taskId=&limit=` 读取（默认 50，最大 500） |
+| 调度状态 | `data/smbot_scheduler_state.json`（shared）/ `data/smbot-dev/smbot_scheduler_state.json`（isolated）；任务文件被删除时清理残留状态；任务文件解析失败时保留状态（修好后继续补跑），仅停用（`enabled:false`）不清理 |
+| 收件人行 | 任务内容中单独一行 `收件人：h00914276,z00100001`（行首可空白并容忍一个 Markdown 列表符 `-`/`*`/`•`；分隔符 `,，、;；` 或空白）；仅 person 账号、自动去重、最多 50 个；去掉该行后的正文不能为空。无该行则只执行不通知；正文提到「收件人」但没解析出收件人行时只给非阻断提示 |
+| 投递语义 | 执行成功 → 逐个私聊收件人（每人一条结果全文）；执行失败/超时 → 全部记 `skipped`，不投递。单个收件人失败只影响该条投递记录，**不改任务状态** |
+| 默认值 | 新建任务：`enabled=true`、`timeout_sec=600`、`retries=1`、`catchup=true`、`catchup_window_sec=3600`；`receiver` 回填创建人操作者，`notify_on` 后台新建固定 `never`（`/定时` 创建时按有无收件人行推导：无收件人 → `always`，即通知创建人） |
+| 审计 | 写操作记入 `logs/admin-audit.jsonl`，分类「定时任务」：`schedule-write`、`schedule-task-create/-update/-delete`（含被拒绝的写） |
+| 环境变量 | `SMBOT_SCHEDULER=1` 才启动调度；`SMBOT_DATA_MODE` 决定加载哪套数据文件 |
+
+后台接口一览：`GET /api/admin/schedule`（数据/路径/模式/调度开关）、`PUT /api/admin/schedule`（仅系统任务表）、`POST /api/admin/schedule/tasks`、`PATCH /api/admin/schedule/tasks/:id`、`DELETE /api/admin/schedule/tasks/:id`、`POST /api/admin/schedule/preview`（cron 下次执行时间 + 收件人解析，cron 非法 400，收件人问题以 `errors[]` 返回 200）、`GET /api/admin/schedule/runs`。
 
 ## 五、L2 内容文件
 

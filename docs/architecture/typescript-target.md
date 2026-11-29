@@ -48,7 +48,7 @@
 
 - **发送**：未设置 `SMBOT_CONNECT_GATEWAY=1` 时一律走 `OutboxTransport`，只写 `data/smbot-dev/smbot-outbox.jsonl`。
 - **运行期数据**：`SMBOT_DATA_MODE` 默认 `isolated`，写 `data/smbot-dev/`；绝不写 Python 的 `data/state.json`、`data/scheduler_state.json`。切换后才设为 `shared`。
-- **调度器**：默认不启动；`SMBOT_SCHEDULER=1` 才启动，且隔离模式下只加载 `data/smbot-dev/tasks_user.json`（不加载系统 `tasks.json`）。
+- **调度器**：默认不启动；`SMBOT_SCHEDULER=1` 才启动。加载/监听的文件按数据模式决定（`features/scheduler-paths.ts`）：隔离模式只有 `data/smbot-dev/tasks_user.json`；共享模式同时加载 `data/tasks.json`（系统任务）与 `data/tasks_user.json`，并在启动、热加载与到点执行时都可见系统任务——修复了旧版“共享模式从不加载系统 tasks.json”的执行缺口。执行记录写 `scheduler_runs.jsonl`（isolated → `data/smbot-dev/`，shared → `data/`）。
 - **agent 回发脚本**：`scripts/smbot_send.py` 只投递到 `SMBOT_CALLBACK_PORT`（默认 4181），拒绝 4081。
 - **FAQ / 记录**：隔离模式读现网 `data/FAQ.md`（只读兜底），写入只发生在 `data/smbot-dev/`。
 - **CodeHub 写操作**：默认关闭。只有 `SMBOT_CODEHUB_WRITE=1` 时才写；否则保护链只做规划。
@@ -80,6 +80,6 @@
 
 - 旧 `codeagent_sdk` Runtime 已由 Pi 取代，无需再接入：`agent_backend=sdk` 映射到 Pi；旧 sdk→`-p` 回落链仅剩显式 `SMBOT_AGENT_BACKEND=codeagent` 回退开关。
 - 启动后续跑的对外推送只实现了收集与命令入口。
-- 隔离模式不会跑系统 `tasks.json` 的 `faq_merge`。
+- 隔离模式不会跑系统 `tasks.json` 的 `faq_merge`；共享模式 + `SMBOT_SCHEDULER=1` 才会，这是预期行为（见 `docs/design/scheduled-tasks-v2.md`）。
 - `/autofix` 权限保持与 Python 一致（权限内的人都能触发）。
 - 切换现网必须显式 `SMBOT_ALLOW_PROD_PORTS=1`，本轮不执行。

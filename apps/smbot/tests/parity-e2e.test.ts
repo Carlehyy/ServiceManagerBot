@@ -139,6 +139,39 @@ describe("定时：私聊创建 → 确认 → 调度器到点执行 → 结果�
     const report = outbox.frames.at(-1)!
     expect(report.params.account).toBe(USER)
     expect(String(report.params.text)).toContain("告警 3 条")
+    // 执行记录：结果全文 / 状态 / 耗时 / 投递（无收件人行为 none）
+    const runsFile = path.join(baseDir, "data", "smbot-dev", "scheduler_runs.jsonl")
+    const rec = JSON.parse(readFileSync(runsFile, "utf8").trim())
+    expect(rec).toMatchObject({ task_id: task.id, status: "ok", attempts: 1, delivery_status: "none", recipients: [] })
+    expect(rec.result).toBe("告警 3 条")
+    expect(rec.duration_ms).toBeGreaterThanOrEqual(0)
+  })
+
+  it("带「收件人：」行：执行成功后逐个私聊收件人，不再发管理员简报，执行记录留投递明细", async () => {
+    const plan = { ok: true, label: "早报", cron: "0 9 * * *", instruction: "汇总昨日告警\n收件人：h00914276,z00100001", confidence: 0.9 }
+    const { bot, outbox, baseDir } = makeBot({
+      reply: (p) => (p.includes("定时任务解析器") ? JSON.stringify(plan) : p.includes("无人值守的定时任务") ? "告警 3 条" : "qa"),
+    })
+    await bot.orchestrator.safeHandle(msg({ text: "/定时 每天9点汇总昨日告警" }))
+    const preview = String(outbox.frames.at(-1)!.params.text)
+    expect(preview).toContain("执行成功后私聊 h00914276、z00100001（共 2 人）")
+    await bot.orchestrator.safeHandle(msg({ text: "好的" }))
+    expect(String(outbox.frames.at(-1)!.params.text)).toContain("✅ 已创建")
+    const file = path.join(baseDir, "data", "smbot-dev", "tasks_user.json")
+    const task = JSON.parse(readFileSync(file, "utf8")).tasks[0]
+    expect(task.recipients).toEqual(["h00914276", "z00100001"])
+    expect(task.notify_on).toBe("never")
+    const runner = bot.makeScheduler()
+    const before = outbox.frames.length
+    await runner.runTask(runner.tasks[0]!)
+    const sent = outbox.frames.slice(before)
+    expect(sent.map((f) => f.params.account)).toEqual(["h00914276", "z00100001"])
+    for (const f of sent) expect(String(f.params.text)).toBe("告警 3 条")
+    const rec = JSON.parse(readFileSync(path.join(baseDir, "data", "smbot-dev", "scheduler_runs.jsonl"), "utf8").trim())
+    expect(rec).toMatchObject({
+      status: "ok", delivery_status: "ok",
+      recipients: [{ id: "h00914276", status: "sent" }, { id: "z00100001", status: "sent" }],
+    })
   })
 })
 

@@ -75,9 +75,9 @@ function IdRows({ label, hint, values, onChange, placeholder }: {
 const sameList = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
- * 命令许可名单（schedule_allowed / watcher_allowed）：允许谁使用 /定时、/监听。
- * 这不是角色名单——后端只在 team_members「尚未显式写入」的 fail-safe 派生里引用过这两个键；
- * 本页保存角色名单后角色认定即接管，这里的名单不再参与角色派生。
+ * 命令许可名单（schedule_allowed / watcher_allowed）的兼容编辑入口。
+ * schedule_allowed 是旧版权限推导来源，现已弃用：定时任务仅管理员可在后台「定时任务」页管理，
+ * 该名单不再授权普通用户使用 /定时。watcher_allowed 语义未变。两者都不参与角色认定。
  * 读写走 GET/PUT /api/admin/config 的 values（payload 顶层只有 values 一个键）。
  */
 export function CommandPermitsCard({ cfg, onSaved }: { cfg: UsersCfgView; onSaved: () => void }) {
@@ -107,10 +107,14 @@ export function CommandPermitsCard({ cfg, onSaved }: { cfg: UsersCfgView; onSave
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-bold">命令许可名单</h3>
         <Badge variant="secondary">不参与角色认定</Badge>
+        <Badge variant="warning">schedule_allowed 已弃用</Badge>
       </div>
-      <p className="text-xs text-muted-foreground">分别允许使用 <code>/定时</code> 与 <code>/监听</code>；空名单表示无人可使用。</p>
+      <p className="text-xs text-muted-foreground">
+        <code>schedule_allowed</code> 是旧版权限推导来源，已弃用：定时任务改为仅管理员在「定时任务」页创建和管理，该名单不再授权普通用户使用 <code>/定时</code>。
+        <code>watcher_allowed</code> 仍按原语义控制 <code>/监听</code>；两个名单都不参与角色认定。
+      </p>
       <div className="grid gap-4 md:grid-cols-2">
-        <IdRows label="schedule_allowed（/定时）" hint="允许创建/管理个人定时任务的工号" values={schedule} onChange={setSchedule} placeholder="工号" />
+        <IdRows label="schedule_allowed（已弃用）" hint="旧版权限推导来源；/定时 仅管理员可用，本名单不再授权普通用户创建定时任务" values={schedule} onChange={setSchedule} placeholder="工号" />
         <IdRows label="watcher_allowed（/监听）" hint="允许创建/管理监听规则的工号" values={watcher} onChange={setWatcher} placeholder="工号" />
       </div>
       <div className="flex justify-end">
