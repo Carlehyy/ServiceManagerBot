@@ -115,7 +115,7 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">角色名单</h2>
+        <h2 className="text-base font-bold">角色名单</h2>
         <Badge variant="secondary">L1 · 热加载</Badge>
       </div>
       <p className="text-xs text-muted-foreground">一人一角色，管理员优先；名单外为游客。</p>
@@ -134,7 +134,7 @@ function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) 
         <Alert><AlertDescription>保存后将显式接管角色认定，不再从 admin_acct 或旧白名单派生；空名单代表名单外全员游客。</AlertDescription></Alert>
       ) : null}
       {overlap.length > 0 && (
-        <Alert><AlertDescription>{overlap.map((id, i) => <div key={i}>{id} 同时出现在两份名单，一人一角色冲突</div>)}</AlertDescription></Alert>
+        <Alert variant="destructive"><AlertDescription>{overlap.map((id, i) => <div key={i}>{id} 同时出现在两份名单，一人一角色冲突</div>)}</AlertDescription></Alert>
       )}
       {emptyNote && (
         <div className="space-y-2">
@@ -175,8 +175,8 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">角色策略</h2>
-        <Badge variant="destructive">保存后需重启</Badge>
+        <h2 className="text-base font-bold">角色策略</h2>
+        <Badge variant="warning">保存后需重启</Badge>
       </div>
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer font-medium">权限边界</summary>
@@ -217,7 +217,7 @@ function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void 
         <div className="grid gap-4 md:grid-cols-2">
           <div className="space-y-2">
             <Label>role_policies.admin.bash（管理员交办本机执行）</Label>
-            <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={adminBash} onChange={e => setAdminBash(e.target.value as 'allow' | 'deny')}>
+            <select className="h-9 w-full rounded-full border border-input bg-card px-3 text-sm" value={adminBash} onChange={e => setAdminBash(e.target.value as 'allow' | 'deny')}>
               <option value="deny">deny（默认，禁止本机执行）</option>
               <option value="allow">allow（允许交办执行；红线命令仍被拒绝）</option>
             </select>
@@ -258,7 +258,7 @@ function DispatchCard({ onDone }: { onDone: () => void }) {
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-4 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">对外派发</h2>
+        <h2 className="text-base font-bold">对外派发</h2>
         <Badge variant="secondary">仅管理员 · 审计留痕</Badge>
       </div>
       <div className="space-y-2">
@@ -287,7 +287,7 @@ function AuditCard({ refreshKey }: { refreshKey: number }) {
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-4 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">交办动作审计</h2>
+        <h2 className="text-base font-bold">交办动作审计</h2>
         <Badge variant="secondary">最近 200 条</Badge>
         <Button variant="outline" size="sm" onClick={load}><RefreshCw className="size-4" />刷新</Button>
       </div>
@@ -341,7 +341,7 @@ export function BotRolesPage({ onSaved }: { onSaved?: () => void }) {
   const afterSave = () => { load(); bumpAudit(); onSaved?.() }
   return <>
     {!view ? <Skeleton className="h-64" /> : <div className="space-y-4">
-      <details className="rounded-xl bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm"><summary className="cursor-pointer font-medium text-foreground">角色与权限口径</summary><p className="mt-3 border-t pt-3 leading-5">{view.note}</p></details>
+      <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground shadow-none"><summary className="cursor-pointer font-medium text-foreground">角色与权限口径</summary><p className="mt-3 border-t pt-3 leading-5">{view.note}</p></details>
       <ListsCard key={`lists-${view.lists.admins.join('|')}-${view.lists.teamMembers.join('|')}-${view.explicit.admins}-${view.explicit.teamMembers}`} view={view} onSaved={afterSave} />
       <PoliciesCard key={`pol-${view.rolePolicies.admin.bash}-${view.teamWorkspaceRoot}`} view={view} onSaved={afterSave} />
       <DispatchCard onDone={bumpAudit} />

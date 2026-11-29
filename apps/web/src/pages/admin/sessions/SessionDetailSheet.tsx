@@ -21,7 +21,7 @@ function MessageBubble({ m }: { m: DetailMessage }) {
       <div className={cn('mb-1.5 flex items-center gap-2 text-xs text-muted-foreground', !isUser && 'justify-end')}>
         <span className="font-medium text-foreground">{isUser ? '用户' : '服务经理Bot'}</span><time>{m.ts}</time><span>来源：{isUser ? 'chat.jsonl' : 'questions.jsonl'}</span>{fromKb && <Badge variant="outline">知识库命中</Badge>}
       </div>
-      <div className={cn('rounded-xl border px-4 py-3 text-left text-sm leading-6 shadow-[0_1px_1px_rgba(20,40,35,0.02)]', isUser ? 'rounded-tl-sm bg-card' : 'rounded-tr-sm border-primary/15 bg-mint/45')}>
+      <div className={cn('rounded-xl border px-4 py-3 text-left text-sm leading-6', isUser ? 'rounded-tl-sm bg-card' : 'rounded-tr-sm border-primary/15 bg-mint/45')}>
         <p className="whitespace-pre-wrap break-words">{m.text}</p>
       </div>
       {m.role === 'bot' && typeof m.meta?.question === 'string' && m.meta.question && m.meta.question !== m.text && <p className="mt-1.5 text-xs text-muted-foreground">问：{m.meta.question}</p>}
@@ -80,7 +80,7 @@ export function SessionDetailSheet({ sessionKey, open, onOpenChange }: { session
         {!loading && !error && detail && <>
           <section aria-labelledby="message-timeline">
             <div className="mb-5 flex items-center justify-between">
-              <h2 id="message-timeline" className="text-sm font-semibold">消息时间线</h2>
+              <h2 id="message-timeline" className="text-sm font-bold">消息时间线</h2>
               <Badge variant="secondary">{detail.messages.length} 条消息</Badge>
             </div>
             {detail.messages.length === 0 ? <div className="rounded-lg border border-dashed py-12 text-center"><p className="text-sm font-medium">暂无可显示的消息</p><p className="mt-1 text-xs text-muted-foreground">可能没有往来记录，或记录已超出尾部读取范围。</p></div> : <div className="space-y-5">{detail.messages.map((m, i) => <MessageBubble key={`${m.ts}-${i}-${m.role}`} m={m} />)}</div>}

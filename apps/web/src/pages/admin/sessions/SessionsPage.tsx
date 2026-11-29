@@ -73,12 +73,12 @@ export function SessionsPage() {
 
     <section>
       <SectionHead title="会话列表" action={<Badge variant="secondary">只读</Badge>} />
-      <Card className="mt-4 border-0 shadow-sm">
+      <Card className="mt-4 border-0 shadow-none">
         <CardContent>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="w-full space-y-1.5 sm:w-40">
               <Label htmlFor="session-kind">会话类型</Label>
-              <select id="session-kind" className="h-9 w-full rounded-md border bg-card px-3 text-sm" value={kind} onChange={e => { setKind(e.target.value); setPage(1) }}>
+              <select id="session-kind" className="h-9 w-full rounded-full border border-input bg-card px-3 text-sm" value={kind} onChange={e => { setKind(e.target.value); setPage(1) }}>
                 {KIND_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             </div>
@@ -87,7 +87,7 @@ export function SessionsPage() {
               <div className="relative"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input id="session-person" className="bg-card pl-9" placeholder="输入完整工号或前缀" value={personInput} onChange={e => setPersonInput(e.target.value)} /></div>
             </div>
             <Button variant="outline" onClick={load} disabled={loading}><RefreshCw className={loading ? 'animate-spin' : ''} />刷新</Button>
-            {(kind || personInput) && <Button variant="ghost" onClick={() => { setKind(''); setPersonInput(''); setPage(1) }}>清除筛选</Button>}
+            {(kind || personInput) && <Button variant="outline" onClick={() => { setKind(''); setPersonInput(''); setPage(1) }}>清除筛选</Button>}
           </div>
 
           <div className="mt-4">
@@ -97,7 +97,7 @@ export function SessionsPage() {
               </TableRow></TableHeader>
               <TableBody>
                 {list.sessions.map(session => <TableRow key={session.key} className="cursor-pointer focus-visible:bg-muted/60 focus-visible:outline-none" tabIndex={0} aria-label={`查看 ${session.person} 的${session.kind === 'dm' ? '私聊' : '群聊'}详情`} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(session.key) } }} onClick={() => openDetail(session.key)}>
-                  <TableCell><div className="flex items-center gap-2"><Badge variant={session.kind === 'dm' ? 'secondary' : 'outline'}>{session.kind === 'dm' ? '私聊' : '群聊'}</Badge>{session.legacy && <span className="text-xs text-muted-foreground">含旧记录</span>}</div></TableCell>
+                  <TableCell><div className="flex items-center gap-2"><Badge variant={session.kind === 'dm' ? 'info' : 'default'}>{session.kind === 'dm' ? '私聊' : '群聊'}</Badge>{session.legacy && <span className="text-xs text-muted-foreground">含旧记录</span>}</div></TableCell>
                   <TableCell className="font-mono text-xs font-medium">{session.person}</TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">{session.kind === 'group' ? session.groupId : '—'}</TableCell>
                   <TableCell className="text-xs">{fmtMs(session.lastActiveAt)}</TableCell>

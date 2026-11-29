@@ -44,7 +44,7 @@ const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
 
 function Navigation({ route, navigate }: { route: RoutePath; navigate: (path: RoutePath) => void }) {
   return <nav aria-label="管理后台主导航" className="space-y-1">
-    <p className="mb-3 px-3 text-xs font-medium tracking-[0.08em] text-muted-foreground">工作区</p>
+    <p className="mb-3 px-3 text-xs font-bold text-muted-foreground">工作区</p>
     {ADMIN_TABS.map(([path, label]) => {
       const Icon = ROUTE_ICONS[path]
       const active = route === path
@@ -54,8 +54,8 @@ function Navigation({ route, navigate }: { route: RoutePath; navigate: (path: Ro
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(path)}
         className={cn(
-          'group relative flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-[13px] font-medium transition-all duration-200',
-          active ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-sidebar-foreground hover:bg-muted hover:text-foreground',
+          'group relative flex h-10 w-full items-center gap-3 rounded-sm px-3 text-left text-sm font-bold transition-colors',
+          active ? 'bg-sidebar-accent text-sidebar-accent-foreground' : 'text-sidebar-foreground hover:bg-muted hover:text-foreground',
         )}
       >
         {active && <span className="absolute inset-y-2.5 left-0 w-0.5 rounded-full bg-primary" aria-hidden />}
@@ -167,7 +167,7 @@ export function App() {
         </Sheet>
 
         <div className="flex min-h-screen min-w-0 flex-col lg:pl-[232px]">
-          <header className="sticky top-0 z-30 flex h-14 items-center border-b bg-background/95 px-4 backdrop-blur sm:px-6 lg:px-7">
+          <header className="sticky top-0 z-30 flex h-14 items-center border-b bg-card px-4 sm:px-6 lg:px-7">
             <Button variant="ghost" size="icon" className="mr-1 size-10 lg:hidden" onClick={() => setMobileNavOpen(true)} aria-label="打开导航"><Menu /></Button>
             <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
               <span className="hidden sm:inline">管理工作区</span><span className="hidden sm:inline">/</span><span className="truncate font-medium text-foreground">{routeName}</span>

@@ -188,15 +188,15 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
     }
   }
 
-  return <Card className="border-0 shadow-sm">
+  return <Card className="border-0 shadow-none">
     <CardContent className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
         <div className="flex items-center gap-3">
-          <span className="flex size-9 items-center justify-center rounded-lg bg-mint text-green-strong"><Server className="size-[18px]" /></span>
-          <div><h2 className="text-base font-semibold">{p.name || '未命名 API'}</h2><p className="mt-0.5 font-mono text-[13px] text-muted-foreground">{p.id || '尚未设置 ID'} · {p.models.length} 个模型</p></div>
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground"><Server className="size-[18px]" /></span>
+          <div><h2 className="text-base font-bold">{p.name || '未命名 API'}</h2><p className="mt-0.5 font-mono text-[13px] text-muted-foreground">{p.id || '尚未设置 ID'} · {p.models.length} 个模型</p></div>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant={p.apiKeySet ? 'secondary' : 'outline'}><KeyRound />{p.apiKeySet ? '密钥已配置' : '密钥未配置'}</Badge>
+          <Badge variant={p.apiKeySet ? 'default' : 'warning'}><KeyRound />{p.apiKeySet ? '密钥已配置' : '密钥未配置'}</Badge>
           <Button type="button" variant="destructive" size="sm" onClick={onRemove} title="移除此 API 及其模型"><Trash2 />移除 API</Button>
         </div>
       </div>
@@ -205,7 +205,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
         <div className="space-y-1.5"><Label>显示名称</Label><Input value={p.name} onChange={e => set({ name: e.target.value })} placeholder="便于识别的名称" /></div>
         <div className="space-y-1.5 md:col-span-2"><Label>API 地址</Label><Input className="font-mono" value={p.baseUrl} onChange={e => set({ baseUrl: e.target.value })} placeholder="http://host:port/v1" /></div>
         <div className="space-y-1.5"><Label>接口协议</Label>
-          <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={p.api} onChange={e => set({ api: e.target.value })}>{apis.map(a => <option key={a} value={a}>{a}</option>)}</select>
+          <select className="h-9 w-full rounded-full border border-input bg-card px-3 text-sm" value={p.api} onChange={e => set({ api: e.target.value })}>{apis.map(a => <option key={a} value={a}>{a}</option>)}</select>
         </div>
         <div className="space-y-1.5 md:col-span-2 xl:col-span-3"><Label>API 密钥</Label>
           <Input type="password" autoComplete="new-password" value={p.apiKey ?? ''} onChange={e => set({ apiKey: e.target.value })} placeholder={p.apiKeySet ? `${p.apiKeyMask}（不回显，留空则不修改）` : '输入密钥，保存后不回显'} />
@@ -276,7 +276,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
       </div>}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div><h3 className="text-sm font-semibold">模型列表</h3><p className="mt-1 text-[13px] leading-5 text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p></div>
+        <div><h3 className="text-sm font-bold">模型列表</h3><p className="mt-1 text-[13px] leading-5 text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p></div>
         <Badge variant="outline">1 K = 1024 token</Badge>
       </div>
       <Table className="min-w-[1040px]">
@@ -351,7 +351,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
                               </label>
                             ))}
                             <span className="text-sm">默认档位：</span>
-                            <select className="h-8 rounded-md border bg-background px-2 text-sm" value={def}
+                            <select className="h-8 rounded-full border border-input bg-card px-2 text-sm" value={def}
                               onChange={e => setModel(i, { defaultEffort: e.target.value })}>
                               {efforts.map(lv => <option key={lv} value={lv}>{lv}</option>)}
                             </select>

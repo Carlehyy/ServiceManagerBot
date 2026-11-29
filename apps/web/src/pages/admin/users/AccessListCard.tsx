@@ -184,7 +184,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold">私聊 / 群 / 群成员</h3>
+        <h3 className="text-base font-bold">私聊 / 群 / 群成员</h3>
         <Badge variant="secondary">L1 · 热加载</Badge>
       </div>
       <details className="text-xs text-muted-foreground">
@@ -204,7 +204,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
       <div className="space-y-2">
         <h4 className="font-medium">群白名单 / 黑名单</h4>
         {groupAllowEmpty && (
-          <Alert>
+          <Alert variant="warning">
             <AlertDescription>
               当前群白名单为空：所有群均静默不回，私聊不受影响。
             </AlertDescription>
@@ -244,7 +244,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
                 <TableCell><Input className="font-mono" placeholder="群 ID" value={r.groupId} onChange={e => updateRow(i, { groupId: e.target.value })} /></TableCell>
                 <TableCell><Input className="font-mono" placeholder="工号" value={r.account} onChange={e => updateRow(i, { account: e.target.value })} /></TableCell>
                 <TableCell>
-                  <select className="h-8 w-full rounded-md border bg-background px-2 text-sm" value={r.side} onChange={e => updateRow(i, { side: e.target.value as 'white' | 'black' })}>
+                  <select className="h-8 w-full rounded-full border border-input bg-card px-2 text-sm" value={r.side} onChange={e => updateRow(i, { side: e.target.value as 'white' | 'black' })}>
                     <option value="white">白名单</option>
                     <option value="black">黑名单</option>
                   </select>

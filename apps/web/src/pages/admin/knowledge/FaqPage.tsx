@@ -30,6 +30,17 @@ function modeLine(mode: 'isolated' | 'shared', path: string): string {
   return path ? `${modeLabel} · ${path.split(/[\\/]/).pop()}` : modeLabel
 }
 
+function reviewField(item: ReviewItem, key: string): string {
+  const value = item[key]
+  return typeof value === 'string' ? value : value == null ? '' : String(value)
+}
+
+function reviewSuggestion(value: string): { label: string; variant: 'default' | 'warning' | 'secondary' } {
+  if (value === 'keep') return { label: '建议保留', variant: 'default' }
+  if (value === 'drop') return { label: '建议丢弃', variant: 'warning' }
+  return { label: value || '未建议', variant: 'secondary' }
+}
+
 export function BotFaqPage() {
   const [faq, setFaq] = useState('')
   const [pending, setPending] = useState('')
@@ -87,7 +98,7 @@ export function BotFaqPage() {
       <TabsList className="w-full sm:w-fit">
         <TabsTrigger value="faq">已发布 FAQ</TabsTrigger>
         <TabsTrigger value="pending">待合并条目</TabsTrigger>
-        <TabsTrigger value="review">检视队列<Badge variant="secondary">{review.length}</Badge></TabsTrigger>
+        <TabsTrigger value="review">检视队列<Badge variant={review.length ? 'warning' : 'secondary'}>{review.length}</Badge></TabsTrigger>
       </TabsList>
       <TabsContent value="faq" className="space-y-3">
         <div className="flex flex-col gap-3 rounded-lg bg-muted/45 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -104,8 +115,36 @@ export function BotFaqPage() {
         <Textarea className="min-h-[62vh] resize-y font-mono leading-6" style={{ fontSize }} value={pending} onChange={e => setPending(e.target.value)} />
       </TabsContent>
       <TabsContent value="review" className="space-y-3">
-        <div className="flex items-center justify-between gap-2"><p className="truncate text-xs text-muted-foreground" title={paths.review}>{modeLine(mode, paths.review)}</p><Badge variant="secondary">只读</Badge></div>
-        {review.length === 0 ? <EmptyState title="检视队列为空" desc="Bot 生成待检视条目后会显示在这里。" /> : <pre className="max-h-[65vh] overflow-auto rounded-xl bg-code p-4 font-mono text-xs leading-6">{JSON.stringify(review, null, 2)}</pre>}
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 truncate text-xs text-muted-foreground" title={paths.review}>{modeLine(mode, paths.review)}</p>
+          <div className="flex shrink-0 items-center gap-2"><Badge variant="secondary">共 {review.length} 条</Badge><Badge variant="secondary">只读</Badge></div>
+        </div>
+        {review.length === 0 ? <EmptyState title="检视队列为空" desc="Bot 生成待检视条目后会显示在这里。" /> : <>
+          <div className="overflow-hidden rounded-lg bg-card">
+            {review.map((item, index) => {
+              const question = reviewField(item, 'question')
+              const answer = reviewField(item, 'answer')
+              const origin = reviewField(item, 'origin')
+              const section = reviewField(item, 'section')
+              const suggestion = reviewSuggestion(reviewField(item, 'suggest'))
+              const no = reviewField(item, 'no') || String(index + 1)
+              return <article key={`${no}-${index}`} className="border-b p-4 last:border-b-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-numeric text-xs font-bold text-muted-foreground">第 {no} / {review.length} 条</span>
+                  {section && <Badge variant="secondary">章节 {section}</Badge>}
+                  <Badge variant={suggestion.variant}>{suggestion.label}</Badge>
+                </div>
+                <h3 className="mt-3 whitespace-pre-wrap break-words text-sm font-bold leading-6 [overflow-wrap:anywhere]">{question || '—'}</h3>
+                <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-foreground [overflow-wrap:anywhere]">{answer || '—'}</p>
+                {origin && origin !== question && <p className="mt-3 whitespace-pre-wrap break-words border-t pt-3 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">原问：{origin}</p>}
+              </article>
+            })}
+          </div>
+          <details className="rounded-lg bg-card px-4 py-3">
+            <summary className="cursor-pointer text-xs font-bold">查看原始 JSON</summary>
+            <pre className="mt-3 max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code p-4 font-mono text-xs leading-6 [overflow-wrap:anywhere]">{JSON.stringify(review, null, 2)}</pre>
+          </details>
+        </>}
       </TabsContent>
     </Tabs>
   </>

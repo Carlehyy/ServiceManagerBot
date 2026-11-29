@@ -42,6 +42,13 @@ function canonicalSystem(root: Record<string, unknown>, tasks: TaskDraft[]): Rec
   return { ...r, tasks: t }
 }
 
+function taskStatusVariant(status: string): 'default' | 'destructive' | 'info' | 'warning' {
+  if (/^(ok|success|done|completed)$/i.test(status)) return 'default'
+  if (/^(fail|failed|error|timeout)$/i.test(status)) return 'destructive'
+  if (/^(running|pending|in_progress)$/i.test(status)) return 'info'
+  return 'warning'
+}
+
 function Field({ label, children, error }: { label: string; children: ReactNode; error?: string }) {
   return (
     <div className="space-y-1">
@@ -105,7 +112,7 @@ function TaskCard({ index, task, status, onChange }: {
             value={s('id')} onChange={e => onChange({ id: e.target.value })} />
           <Input className="h-8 w-48 rounded-md text-sm" aria-label="任务名称（label）" placeholder="名称（label）"
             value={s('label')} onChange={e => onChange({ label: e.target.value })} />
-          {typeof status?.last_status === 'string' && <Badge variant="secondary">{status.last_status}</Badge>}
+          {typeof status?.last_status === 'string' && <Badge variant={taskStatusVariant(status.last_status)}>{status.last_status}</Badge>}
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="ghost" size="sm" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}>
@@ -183,7 +190,7 @@ function StateCard({ id, st }: { id: string; st: Record<string, unknown> }) {
     <Card>
       <CardHeader className="py-3"><CardTitle className="flex items-center gap-2 text-base">
         <span className="font-mono text-sm">{id}</span>
-        {status && <Badge variant={status === 'ok' ? 'secondary' : 'destructive'}>{status}</Badge>}
+        {status && <Badge variant={taskStatusVariant(status)}>{status}</Badge>}
       </CardTitle></CardHeader>
       <CardContent className="space-y-2">
         {rows.length === 0 && !report && <p className="text-sm text-muted-foreground">暂无记录。</p>}
@@ -208,7 +215,7 @@ function UserTaskCard({ task }: { task: TaskDraft }) {
       <CardHeader className="py-3"><CardTitle className="flex flex-wrap items-center gap-2 text-base">
         <span className="font-mono text-sm">{s('id')}</span>
         {task.label ? <span className="text-sm text-muted-foreground">{String(task.label)}</span> : null}
-        <Badge variant={task.enabled === false ? 'outline' : 'secondary'}>{task.enabled === false ? '停用' : '启用'}</Badge>
+        <Badge variant={task.enabled === false ? 'outline' : 'default'}>{task.enabled === false ? '停用' : '启用'}</Badge>
       </CardTitle></CardHeader>
       <CardContent className="space-y-1 text-sm">
         <div><span className="text-muted-foreground">cron：</span><span className="font-mono">{s('cron')}</span></div>
@@ -325,7 +332,7 @@ export function BotSchedulePage() {
         <RootCard root={root} onChange={(k, v) => setRoot(r => ({ ...r, [k]: v }))} />
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <div>
-            <h2 className="text-base font-semibold">系统任务 <span className="ml-1 font-numeric text-xs font-normal text-muted-foreground">{tasks.length} 项</span></h2>
+            <h2 className="text-base font-bold">系统任务 <span className="ml-1 font-numeric text-xs font-medium text-muted-foreground">{tasks.length} 项</span></h2>
           </div>
           <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" placeholder="搜索任务名称、ID 或动作" value={taskQuery} onChange={e => setTaskQuery(e.target.value)} /></div>
         </div>
