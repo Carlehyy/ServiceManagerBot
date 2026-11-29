@@ -33,6 +33,7 @@ import { parseReviewReply } from "../features/faq.js"
 import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
 import { recentDmHistory } from "../features/dm-history.js"
 import { FILTERED_INTENTS, LEAK_FALLBACK, sanitizeOutbound } from "../features/outbound-filter.js"
+import { scrubChitchatIdentity } from "../agent/pi/identity.js"
 import { render } from "../templates/render.js"
 
 export interface OrchestratorDeps {
@@ -535,13 +536,17 @@ export class Orchestrator {
     return [this.d.baseDir, String(this.d.live("source_repo", "") || ""), String(this.d.live("pi_cwd", "") || "")].filter(Boolean)
   }
 
-  /** 出站兜底：LLM 自由文本回复里不得带内部绝对路径、权限/策略拒绝细节。 */
+  /** 出站兜底：LLM 自由文本回复里不得带内部绝对路径、权限/策略拒绝细节；闲聊不得把自身定位成 WeITSM。 */
   private scrub(intent: string, r: HandlerResult): HandlerResult {
     if (!FILTERED_INTENTS.has(intent) || !r.answer) return r
     const s = sanitizeOutbound(r.answer, { roots: this.redactRoots() })
-    if (!s.changed) return r
-    log("出站过滤", `已隐藏内部路径/权限细节: intent=${intent} len=${r.answer.length}→${s.text.length}`)
-    return { ...r, answer: s.text, writeKb: s.text === LEAK_FALLBACK ? false : r.writeKb }
+    const answer = s.changed ? s.text : r.answer
+    const ident = scrubChitchatIdentity(intent, answer)
+    if (s.changed) log("出站过滤", `已隐藏内部路径/权限细节: intent=${intent} len=${r.answer.length}→${s.text.length}`)
+    if (ident.changed) log("出站过滤", "闲聊回复把自身定位成 WeITSM，已替换为人设兜底")
+    if (!s.changed && !ident.changed) return r
+    const writeKb = (s.changed && s.text === LEAK_FALLBACK) || ident.changed ? false : r.writeKb
+    return { ...r, answer: ident.text, writeKb }
   }
 
   promptContext(chatKey: string, sender: string, quoted = "", runId = "", cur: { msgId?: string; text?: string } = {}): string {

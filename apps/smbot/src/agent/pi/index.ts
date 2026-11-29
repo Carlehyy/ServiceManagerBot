@@ -106,4 +106,4 @@ export {
   type ProviderEntry,
   type PublicModelConfig,
 } from "./models.js"
-export { BOT_IDENTITY_NAME, IDENTITY_SYSTEM_PROMPT, claimsWeitsmIdentity, composePiSystemPrompt } from "./identity.js"
+export { BOT_IDENTITY_NAME, IDENTITY_SYSTEM_PROMPT, IDENTITY_CHITCHAT_FALLBACK, claimsWeitsmIdentity, scrubChitchatIdentity, composePiSystemPrompt } from "./identity.js"

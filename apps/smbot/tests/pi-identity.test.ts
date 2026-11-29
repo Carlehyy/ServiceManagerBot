@@ -4,8 +4,10 @@ import { PromptStore } from "../src/templates/store.js"
 import {
   BOT_IDENTITY_NAME,
   IDENTITY_SYSTEM_PROMPT,
+  IDENTITY_CHITCHAT_FALLBACK,
   claimsWeitsmIdentity,
   composePiSystemPrompt,
+  scrubChitchatIdentity,
 } from "../src/agent/pi/identity.js"
 
 describe("服务经理Bot 人设", () => {
@@ -28,8 +30,18 @@ describe("服务经理Bot 人设", () => {
     expect(claimsWeitsmIdentity("你好呀，我是群里的小助手，主要负责帮忙处理 WeITSM 相关的事务和答疑～")).toBe(true)
     expect(claimsWeitsmIdentity("我是 WeITSM 助手")).toBe(true)
     expect(claimsWeitsmIdentity("我是WeITSM机器人")).toBe(true)
+    expect(claimsWeitsmIdentity("你好呀～有什么需要帮忙的随时说，WeITSM 的问题或者日常事务都可以找我😄")).toBe(true)
+    expect(claimsWeitsmIdentity("有什么 WeITSM 问题都可以问我")).toBe(true)
     expect(claimsWeitsmIdentity("我是服务经理Bot，可以协助处理 WeITSM 系统相关事务和答疑。")).toBe(false)
     expect(claimsWeitsmIdentity("服务经理团队的助手，WeITSM 是我们协助对接的业务系统。")).toBe(false)
+    expect(claimsWeitsmIdentity("WeITSM 里这个模块是用来提单的")).toBe(false)
+  })
+
+  it("闲聊出站命中人设偏差时替换兜底，答疑不整段替换", () => {
+    const bad = "你好呀～有什么需要帮忙的随时说，WeITSM 的问题或者日常事务都可以找我😄"
+    expect(scrubChitchatIdentity("chitchat", bad)).toEqual({ text: IDENTITY_CHITCHAT_FALLBACK, changed: true })
+    expect(scrubChitchatIdentity("qa", bad)).toEqual({ text: bad, changed: false })
+    expect(scrubChitchatIdentity("chitchat", "你好，我是服务经理Bot。")).toEqual({ text: "你好，我是服务经理Bot。", changed: false })
   })
 
   it("chitchat / qa 提示词含服务经理Bot 人设，不含 WeITSM 自称", () => {
@@ -41,5 +53,6 @@ describe("服务经理Bot 人设", () => {
       expect(p).toMatch(/不要自称 WeITSM 助手/)
       expect(claimsWeitsmIdentity(p)).toBe(false)
     }
+    expect(chat).toMatch(/问候、寒暄时不要主动提起 WeITSM/)
   })
 })
