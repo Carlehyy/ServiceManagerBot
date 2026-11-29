@@ -5,7 +5,7 @@ import {
 } from './overview-flow'
 
 /** 运行总览链路口径锁定（纯数据/纯函数，不渲染组件）。口径来源见 overview-flow.ts 头注。 */
-/* 「待归类」能力在任何用例中都不得断言为已开放（status=open）。 */
+/* 「待归类」「已确认·入口待上线」能力在任何用例中都不得断言为已开放（status=open）。 */
 
 describe('运行总览：五段链路齐备', () => {
   it('五段节点齐备且按业务顺序排列', () => {
@@ -31,9 +31,11 @@ describe('运行总览：接入控制口径（与 acl/roles.ts、acl/index.ts �
     expect(text).toContain('空名单 = 拒所有群')
   })
 
-  it('黑名单 = 拒绝唤醒，连 FAQ 也不响应', () => {
+  it('黑名单 = 拒绝唤醒（只回『没有权限』），连 FAQ 也不响应', () => {
     const text = [gate.summary, ...gate.points].join('\n')
     expect(text).toContain('黑名单')
+    expect(text).toContain('拒绝唤醒')
+    expect(text).toContain('『没有权限』')
     expect(text).toContain('连 FAQ 问答也不提供')
   })
 })
@@ -65,18 +67,20 @@ describe('运行总览：三角色能力边界', () => {
     for (const c of guest.capabilities) expect(c.status).toBe('open')
   })
 
-  it('团队成员 = FAQ 与游客一致 + 仅「准入单分析」已确认，其余一律「待归类」且绝不断言为已开放', () => {
+  it('团队成员 = FAQ 与游客一致 + 仅「准入单分析」已确认（入口待上线），其余一律「待归类」且绝不断言为已开放', () => {
     expect(team.capabilities.filter((c) => c.status === 'open').map((c) => c.name))
       .toEqual(['已发布 FAQ 问答'])
+    // 准入单分析：独立三态 confirmed（已确认·入口待上线），不混入「待归类」
+    const confirmed = team.capabilities.filter((c) => c.status === 'confirmed')
+    expect(confirmed.map((c) => c.name)).toEqual(['准入单分析'])
+    for (const c of confirmed) expect(c.note).toContain('待上线')
+    // 「待归类」只用于其余现网能力，且绝不能断言为已开放
     const pending = team.capabilities.filter((c) => c.status === 'pending')
-    expect(pending.map((c) => c.name)).toContain('准入单分析')
-    expect(pending.map((c) => c.name)).toContain('日志分析、定时、监听等现网能力')
-    // 「待归类」能力绝不能断言为已开放
+    expect(pending.map((c) => c.name)).toEqual(['日志分析、定时、监听等现网能力'])
+    for (const c of pending) expect(c.note).toContain('待归类')
+    // 含「待归类」口径的能力必为 pending（不得标 open/confirmed）
     for (const c of team.capabilities) {
       if (c.note.includes('待归类') || c.name.includes('待归类')) expect(c.status).toBe('pending')
-    }
-    for (const c of team.capabilities) {
-      if (c.status === 'pending') expect(c.note).toMatch(/待归类|待上线/)
     }
   })
 

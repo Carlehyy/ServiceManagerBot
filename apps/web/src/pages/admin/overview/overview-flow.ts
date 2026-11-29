@@ -52,8 +52,8 @@ export const FLOW_STAGES: FlowStage[] = [
     summary: '消息进来先看名单：名单决定服务经理Bot 要不要回应，宁可少接、不可乱接。',
     points: [
       '群白名单：只有登记过的群才回应；名单一个都没填时，所有群都不接话（空名单 = 拒所有群）。',
-      '黑名单：被拉黑的人发消息一律不回应，连 FAQ 问答也不提供。',
-      '私聊默认接得进来，但被拉黑的人同样不回应。',
+      '黑名单：被拉黑的人发消息一律拒绝唤醒——只回一句『没有权限』，连 FAQ 问答也不提供。',
+      '私聊默认接得进来，但被拉黑的人同样拒绝唤醒、只回『没有权限』。',
       '名单调整在「用户配置」里做，本页只看不动。',
     ],
     links: [{ path: '/users', label: '去用户配置看名单' }],
@@ -93,13 +93,13 @@ export const FLOW_STAGES: FlowStage[] = [
   },
 ]
 
-/** 角色卡：能力边界以「已开放 / 待归类」区分，待归类能力绝不能标成已开放。 */
+/** 角色卡：能力边界以「已开放 / 已确认·入口待上线 / 待归类」三态区分，后两态均未开放，绝不标成已开放。 */
 export type RoleKey = 'guest' | 'team' | 'admin'
-export type CapabilityStatus = 'open' | 'pending'
+export type CapabilityStatus = 'open' | 'confirmed' | 'pending'
 
 export interface RoleCapability {
   name: string
-  /** open = 已开放；pending = 待归类/入口待上线（未开放）。 */
+  /** open = 已开放；confirmed = 已确认职责但入口待上线（未开放）；pending = 待归类（未开放）。 */
   status: CapabilityStatus
   note: string
 }
@@ -126,7 +126,7 @@ export const ROLE_CARDS: RoleCard[] = [
     rule: '工号在团队成员名单里（且不在管理员名单）',
     capabilities: [
       { name: '已发布 FAQ 问答', status: 'open', note: '与游客一致，FAQ 命中的问题直接引用' },
-      { name: '准入单分析', status: 'pending', note: 'WeITSM 业务系统：唯一已确认职责，入口待上线' },
+      { name: '准入单分析', status: 'confirmed', note: 'WeITSM 业务系统：唯一已确认职责，入口待上线' },
       { name: '日志分析、定时、监听等现网能力', status: 'pending', note: '一律「待归类」，未对团队成员开放，待管理员确认归类后再放开' },
     ],
   },

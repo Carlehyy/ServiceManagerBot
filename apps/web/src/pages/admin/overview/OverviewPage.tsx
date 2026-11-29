@@ -22,14 +22,20 @@ function useBotDisplayName(): string {
   return name
 }
 
+/** 能力三态徽章：已开放 / 已确认·入口待上线 / 待归类（后两态均未开放）。 */
+const CAP_BADGES: Record<RoleCapability['status'], { label: string; variant: 'default' | 'secondary' | 'outline' }> = {
+  open: { label: '已开放', variant: 'default' },
+  confirmed: { label: '已确认·入口待上线', variant: 'secondary' },
+  pending: { label: '待归类', variant: 'outline' },
+}
+
 function CapabilityRow({ cap }: { cap: RoleCapability }) {
+  const badge = CAP_BADGES[cap.status]
   return (
     <li className="flex flex-col gap-1 rounded-md border bg-muted/40 p-2.5">
       <span className="flex items-center justify-between gap-2">
         <span className="font-medium">{cap.name}</span>
-        {cap.status === 'open'
-          ? <Badge>已开放</Badge>
-          : <Badge variant="outline">待归类</Badge>}
+        <Badge variant={badge.variant}>{badge.label}</Badge>
       </span>
       <span className="text-xs leading-relaxed text-muted-foreground">{cap.note}</span>
     </li>
@@ -109,7 +115,7 @@ export function OverviewPage() {
           ))}
         </div>
         <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-          「待归类」表示这项能力尚未对该角色开放，待管理员确认归类后再放开；游客与团队成员的边界以「用户配置」里的两份名单为准。
+          「已确认·入口待上线」是已确认但入口尚未开放的职责；「待归类」是尚未确认归类、未开放的能力，待管理员确认归类后再放开；游客与团队成员的边界以「用户配置」里的两份名单为准。
         </p>
       </CardContent>
     </Card>
