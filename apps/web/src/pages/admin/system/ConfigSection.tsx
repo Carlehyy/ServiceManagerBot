@@ -10,18 +10,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Skeleton } from '@/components/ui/skeleton'
+import { USERS_OWNED_CONFIG_KEYS, sectionOf, type SectionId } from './sections'
 
-/** 从原 ConfigPage 拆出的「系统配置」块（00 机械搬迁，行为不变）：剩余 L1 字段表单 + L2 文案编辑。 */
+/** 07 系统配置：键位小节归位定义（用户配置专属键跳过清单等）见 ./sections.ts；此处保留再导出以维持 OWNERSHIP.md 所指入口不变。 */
+export { USERS_OWNED_CONFIG_KEYS } from './sections'
 
-/** 归「用户配置」编辑的键：系统配置表单必须跳过（清单见 pages/admin/OWNERSHIP.md，04/07 遵守） */
-export const USERS_OWNED_CONFIG_KEYS = new Set([
-  'admins', 'team_members', 'role_policies', 'team_workspace_root',
-  'dm_whitelist', 'dm_blacklist',
-  'group_whitelist', 'group_blacklist', 'group_ids',
-  'group_member_whitelist', 'group_member_blacklist',
-  'sender_whitelist', 'sender_blacklist',
-  'schedule_allowed', 'watcher_allowed',
-])
+/** 07 系统配置：小节 ①–④（身份与对话行为 / 功能参数 / Agent 与路径 / 密钥状态）。L2 文案与运行日志在 L2Section / RuntimePage。 */
 
 function LayerBadge({ meta }: { meta: FieldMeta }) {
   if (meta.layer === 'L0' || !meta.hotReload) {
@@ -52,36 +46,75 @@ function ValueEditor({ k, value, meta, onChange }: { k: string; value: any; meta
   return <Input value={value ?? ''} onChange={e => onChange(e.target.value)} />
 }
 
+const KEY_NOTES: Record<string, string> = {
+  admin_acct: '系统通知账号 / 名单缺省派生源，本页可编；真正的管理员名单在「用户配置」维护。',
+  group_id: '默认群 ID（chat_key 兜底），不是响应名单；群响应名单在「用户配置」维护。',
+}
+
+const SECTIONS: Record<SectionId, { title: string; desc: string }> = {
+  identity: {
+    title: '① 身份与对话行为',
+    desc: '机器人身份、会话上下文与回复/路由行为。除特别说明外为 L1，保存后约 5 秒热加载。',
+  },
+  feature: {
+    title: '② 功能参数（现有已有，仅归位）',
+    desc: '值班提醒、MR 检视与进度（全部 mr_*）、监听器数值/文案参数、群行为等现有功能参数，仅从原配置页归位，保持可编辑，不含新增能力。',
+  },
+  agentPath: {
+    title: '③ Agent 与路径（L0 需重启）',
+    desc: 'Agent 后端/权限模式与 L0 路径、端口、热加载总开关，改动需重启进程生效。注意：agent_backend / agent_permission_mode / agent_fallback_to_print 为装配期快照，保存后需重启服务经理Bot 进程生效（徽章沿用字段 meta，不改 schema）。',
+  },
+}
+
+function FieldCard({ cfg, draft, k, dirty, onChange }: {
+  cfg: Cfg; draft: Record<string, any>; k: string; dirty: boolean; onChange: (v: any) => void
+}) {
+  return <Card><CardContent className="py-4 space-y-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <Label className="font-mono text-sm">{k}</Label>
+      <LayerBadge meta={cfg.fields[k]} />
+      {dirty && <Badge>已改</Badge>}
+    </div>
+    {cfg.fields[k].description && <p className="text-xs text-muted-foreground">{cfg.fields[k].description}</p>}
+    {KEY_NOTES[k] && <p className="text-xs text-muted-foreground border-l-2 pl-2">{KEY_NOTES[k]}</p>}
+    <ValueEditor k={k} value={draft[k]} meta={cfg.fields[k]} onChange={onChange} />
+  </CardContent></Card>
+}
+
 export function SystemConfigSection() {
   const [cfg, setCfg] = useState<Cfg | null>(null)
   const [draft, setDraft] = useState<Record<string, any>>({})
   const [q, setQ] = useState('')
-  const [l2, setL2] = useState<{ path: string; size: number }[]>([])
-  const [l2path, setL2path] = useState('')
-  const [l2content, setL2content] = useState('')
   const load = () => botApi<Cfg>('GET', '/config').then(d => { setCfg(d); setDraft({ ...d.values }) }).catch((e: any) => toast.error(e.message))
-  useEffect(() => { load(); botApi<{ files: { path: string; size: number }[] }>('GET', '/l2').then(d => setL2(d.files || [])).catch(() => {}) }, [])
-  const keys = useMemo(() => {
-    if (!cfg) return []
-    const all = Object.keys(cfg.fields)
+  useEffect(() => { load() }, [])
+
+  /** 跳过用户配置专属键（OWNERSHIP.md 清单）后，按小节归位；密钥键按值形状识别。 */
+  const grouped = useMemo(() => {
+    const out: Record<SectionId | 'secret', string[]> = { identity: [], feature: [], agentPath: [], secret: [] }
+    if (!cfg) return out
     const qq = q.trim().toLowerCase()
-    return all.filter(k => {
-      if (USERS_OWNED_CONFIG_KEYS.has(k)) return false
-      if (qq && !(`${k} ${cfg.fields[k].description}`.toLowerCase().includes(qq))) return false
-      return true
-    }).sort((a, b) => {
+    for (const k of Object.keys(cfg.fields)) {
+      if (USERS_OWNED_CONFIG_KEYS.has(k)) continue
+      if (qq && !(`${k} ${cfg.fields[k].description}`.toLowerCase().includes(qq))) continue
+      const sec = sectionOf(k, cfg.values[k])
+      out[sec].push(k)
+    }
+    const order = (a: string, b: string) => {
       const la = cfg.fields[a].layer === 'L0' ? 0 : 1
       const lb = cfg.fields[b].layer === 'L0' ? 0 : 1
       return la - lb || a.localeCompare(b)
-    })
+    }
+    for (const sec of Object.keys(out) as (keyof typeof out)[]) out[sec].sort(order)
+    return out
   }, [cfg, q])
+
   const dirty = useMemo(() => {
     if (!cfg) return []
-    return keys.filter(k => {
+    return (['identity', 'feature', 'agentPath'] as const).flatMap(sec => grouped[sec]).filter(k => {
       if (cfg.values[k] && typeof cfg.values[k] === 'object' && cfg.values[k].secret) return false
       return JSON.stringify(draft[k]) !== JSON.stringify(cfg.values[k])
     })
-  }, [cfg, draft, keys])
+  }, [cfg, draft, grouped])
 
   const save = async () => {
     if (!dirty.length) { toast.message('没有改动'); return }
@@ -95,60 +128,36 @@ export function SystemConfigSection() {
     } catch (e: any) { toast.error(e.message) }
   }
 
-  const openL2 = async (path: string) => {
-    try {
-      const r = await botApi<{ content: string }>('GET', `/l2-file?path=${encodeURIComponent(path)}`)
-      setL2path(path); setL2content(r.content)
-    } catch (e: any) { toast.error(e.message) }
-  }
-  const saveL2 = async () => {
-    try {
-      const r = await botApi<any>('PUT', '/l2-file', { path: l2path, content: l2content })
-      toast.success(r.message || '已保存')
-    } catch (e: any) { toast.error(e.message) }
-  }
-
   if (!cfg) return <Skeleton className="h-64" />
+  const set = (k: string) => (v: any) => setDraft(d => ({ ...d, [k]: v }))
+  const editable: SectionId[] = ['identity', 'feature', 'agentPath']
   return <div className="space-y-8">
-    <section className="space-y-4">
-      <h2 className="text-lg font-semibold">策略与部署（系统级 L1 字段）</h2>
-      <p className="text-sm text-muted-foreground">
-        L1 策略约 5 秒热加载；L0 路径/端口/凭据需在本页下方「运行状态」区确认后重启服务经理Bot。凭据只显示是否已配置。
-        名单与角色相关键（接入名单、岗位与权限等）在「用户配置」维护，此处不再提供编辑。
-      </p>
-      <Alert><AlertDescription>{cfg.note}{cfg.files?.localPresent ? ' 检测到 local.json，显示值为合并后的生效配置；保存只写入 config.json。' : ''}{cfg.files?.secretsPresent ? ' 已存在 secrets.json。' : ''}</AlertDescription></Alert>
-      <div className="flex gap-3 items-center">
-        <Input placeholder="搜索字段…" value={q} onChange={e => setQ(e.target.value)} className="max-w-xs" />
-        <Button onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
+    <Alert><AlertDescription>{cfg.note}{cfg.files?.localPresent ? ' 检测到 local.json，显示值为合并后的生效配置；保存只写入 config.json。' : ''}{cfg.files?.secretsPresent ? ' 已存在 secrets.json。' : ''}</AlertDescription></Alert>
+    <div className="flex gap-3 items-center">
+      <Input placeholder="搜索字段…" value={q} onChange={e => setQ(e.target.value)} className="max-w-xs" />
+      <Button onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
+    </div>
+
+    {editable.map(sec => grouped[sec].length ? <section key={sec} className="space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold">{SECTIONS[sec].title}</h2>
+        <p className="text-sm text-muted-foreground">{SECTIONS[sec].desc}</p>
       </div>
       <div className="space-y-3">
-        {keys.map(k => <Card key={k}><CardContent className="py-4 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Label className="font-mono text-sm">{k}</Label>
-            <LayerBadge meta={cfg.fields[k]} />
-            {dirty.includes(k) && <Badge>已改</Badge>}
-          </div>
-          {cfg.fields[k].description && <p className="text-xs text-muted-foreground">{cfg.fields[k].description}</p>}
-          <ValueEditor k={k} value={draft[k]} meta={cfg.fields[k]} onChange={v => setDraft(d => ({ ...d, [k]: v }))} />
-        </CardContent></Card>)}
+        {grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}
       </div>
-    </section>
+    </section> : null)}
 
-    <section className="space-y-4">
-      <h2 className="text-lg font-semibold">L2 文案（prompts / templates）</h2>
-      <Alert><AlertDescription>仅能编辑已有的 prompts/ 与 templates/ 文件，保存后约 5 秒热加载。</AlertDescription></Alert>
-      <div className="grid gap-4 md:grid-cols-[240px_1fr]">
-        <div className="space-y-1 max-h-[70vh] overflow-auto text-sm">
-          {l2.map(f => <button key={f.path} className={`block w-full text-left rounded px-2 py-1 hover:bg-muted ${l2path === f.path ? 'bg-mint' : ''}`}
-            onClick={() => openL2(f.path)}>{f.path}</button>)}
-        </div>
-        <div className="space-y-2">
-          {l2path ? <>
-            <div className="flex items-center justify-between"><span className="font-mono text-sm">{l2path}</span><Button onClick={saveL2}>保存此文件</Button></div>
-            <Textarea className="font-mono text-xs min-h-[60vh]" value={l2content} onChange={e => setL2content(e.target.value)} />
-          </> : <p className="text-sm text-muted-foreground">选择左侧文件。</p>}
-        </div>
+    {grouped.secret.length ? <section className="space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold">④ 密钥（只显状态）</h2>
+        <p className="text-sm text-muted-foreground">
+          只显示是否已配置，不回显、本页不提供密钥填写器；凭据写入请直接编辑 eabot_config/secrets.json（或 config/secrets.json），接口侧对密钥键读写均拒绝。
+        </p>
       </div>
-    </section>
+      <div className="space-y-3">
+        {grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}
+      </div>
+    </section> : null}
   </div>
 }
