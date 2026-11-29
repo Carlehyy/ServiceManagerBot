@@ -11,18 +11,52 @@ import { BotRolesPage } from './RolesPage'
 import { AccessControlCard, accessListKey } from './AccessListCard'
 import { CommandPermitsCard, DeprecatedSenderListsCard, type UsersCfgView } from './UsersOwned'
 
+const ACCESS_HASHES = new Set(['users-access-lists', 'users-command-permits'])
+
+function hashId(): string {
+  return window.location.hash.replace(/^#/, '')
+}
+
+function tabFromHash(): 'roles' | 'access' {
+  return ACCESS_HASHES.has(hashId()) ? 'access' : 'roles'
+}
+
 /** 用户配置：角色与接入分层管理，派发与审计仍归属角色工作区。 */
 export function UsersPage() {
   const [cfg, setCfg] = useState<Cfg | null>(null)
+  const [tab, setTab] = useState<'roles' | 'access'>(tabFromHash)
   const load = () => botApi<Cfg>('GET', '/config').then(setCfg).catch((e: any) => toast.error(e.message))
   useEffect(() => { load() }, [])
+
+  useEffect(() => {
+    const syncTab = () => {
+      const next = tabFromHash()
+      setTab(current => (current === next ? current : next))
+    }
+    window.addEventListener('hashchange', syncTab)
+    return () => window.removeEventListener('hashchange', syncTab)
+  }, [])
+
+  useEffect(() => {
+    const scrollToHash = () => {
+      const id = hashId()
+      if (tab !== 'access' || !ACCESS_HASHES.has(id)) return
+      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+    }
+    const timer = window.setTimeout(scrollToHash, 0)
+    window.addEventListener('hashchange', scrollToHash)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('hashchange', scrollToHash)
+    }
+  }, [tab])
 
   return <>
     <PageHead
       title="用户配置"
       desc="统一管理角色名单、运行时权限、消息接入与命令许可。角色决定「能办什么」，接入名单决定「能不能收到回复」，两层互不影响。"
     />
-    <Tabs defaultValue="roles">
+    <Tabs value={tab} onValueChange={value => setTab(value as 'roles' | 'access')}>
       <TabsList className="h-11 w-full max-w-md justify-start">
         <TabsTrigger value="roles" className="gap-2"><ShieldCheck />角色、派发与审计</TabsTrigger>
         <TabsTrigger value="access" className="gap-2"><ListChecks />接入与命令名单</TabsTrigger>

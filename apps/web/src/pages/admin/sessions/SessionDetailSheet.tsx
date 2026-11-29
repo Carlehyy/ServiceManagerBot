@@ -19,7 +19,7 @@ function MessageBubble({ m }: { m: DetailMessage }) {
     </span>
     <div className={cn('max-w-[82%]', !isUser && 'text-right')}>
       <div className={cn('mb-1.5 flex items-center gap-2 text-[11px] text-muted-foreground', !isUser && 'justify-end')}>
-        <span className="font-medium text-foreground">{isUser ? '用户' : '服务经理Bot'}</span><time>{m.ts}</time>{fromKb && <Badge variant="outline">知识库命中</Badge>}
+        <span className="font-medium text-foreground">{isUser ? '用户' : '服务经理Bot'}</span><time>{m.ts}</time><span>来源：{isUser ? 'chat.jsonl' : 'questions.jsonl'}</span>{fromKb && <Badge variant="outline">知识库命中</Badge>}
       </div>
       <div className={cn('rounded-xl border px-4 py-3 text-left text-sm leading-6 shadow-[0_1px_1px_rgba(20,40,35,0.02)]', isUser ? 'rounded-tl-sm bg-card' : 'rounded-tr-sm border-primary/15 bg-mint/45')}>
         <p className="whitespace-pre-wrap break-words">{m.text}</p>
@@ -70,7 +70,7 @@ export function SessionDetailSheet({ sessionKey, open, onOpenChange }: { session
       <SheetHeader className="sticky top-0 z-10 border-b bg-background/95 px-5 py-4 backdrop-blur">
         <SheetTitle className="text-base">会话详情</SheetTitle>
         <SheetDescription className="text-xs">
-          {detail ? `${detail.kind === 'dm' ? '私聊' : '群聊'} · ${detail.person}${detail.kind === 'group' && detail.groupId ? ` · 群 ${detail.groupId}` : ''}${detail.legacy ? ' · 含旧记录' : ''}` : '正在读取落盘会话记录'}
+          {detail ? `${detail.kind === 'dm' ? '私聊' : '群聊'} · ${detail.person}${detail.kind === 'group' && detail.groupId ? ` · 群 ${detail.groupId}` : ''}${detail.legacy ? ' · 含旧键（p:）时期记录' : ''}` : '正在读取落盘会话记录'}
         </SheetDescription>
       </SheetHeader>
       <div className="space-y-6 p-5 sm:p-6">
@@ -101,7 +101,7 @@ export function SessionDetailSheet({ sessionKey, open, onOpenChange }: { session
             <dl className="mt-4 grid gap-x-6 gap-y-3 border-t pt-4 text-xs sm:grid-cols-[120px_1fr]">
               <dt className="text-muted-foreground">会话键</dt><dd className="break-all font-mono">{detail.key}</dd>
               <dt className="text-muted-foreground">会话映射</dt><dd>{s?.hasSession ? '有会话' : '无映射'} · 来源 {s?.source || '—'}</dd>
-              <dt className="text-muted-foreground">Pi session_id</dt><dd className="break-all font-mono">{s?.sessionId || '—'}</dd>
+              <dt className="text-muted-foreground">Pi session_id</dt><dd className="break-all font-mono">{s?.sessionId || '—（重启后内存会话已丢，仅剩落盘记录）'}</dd>
               <dt className="text-muted-foreground">首次出现</dt><dd>{fmtMs(s?.createdAt ?? 0)}</dd>
               <dt className="text-muted-foreground">最后活动</dt><dd>{fmtMs(s?.lastActiveAt ?? 0)}</dd>
               <dt className="text-muted-foreground">数据目录</dt><dd className="break-all font-mono">{detail.recordsDir}</dd>

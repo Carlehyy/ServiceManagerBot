@@ -25,7 +25,7 @@ function useBotDisplayName(): string {
 
 const CAP_BADGES: Record<RoleCapability['status'], { label: string; variant: 'default' | 'secondary' | 'outline' }> = {
   open: { label: '已开放', variant: 'default' },
-  confirmed: { label: '入口待上线', variant: 'secondary' },
+  confirmed: { label: '已确认·入口待上线', variant: 'secondary' },
   pending: { label: '待归类', variant: 'outline' },
 }
 
@@ -53,12 +53,9 @@ function StageCard({ stage, index }: { stage: FlowStage; index: number }) {
         </div>
         <h3 className="text-[15px] font-semibold leading-6">{stage.title}</h3>
         <p className="mt-2 text-xs leading-5 text-muted-foreground">{stage.summary}</p>
-        <details className="group mt-4 border-t pt-3">
-          <summary className="cursor-pointer list-none text-xs font-medium text-primary">查看这一环节 <span className="inline-block transition-transform group-open:rotate-90">›</span></summary>
-          <ul className="mt-3 space-y-2 text-xs leading-5 text-muted-foreground">
-            {stage.points.map(point => <li key={point} className="flex gap-2"><span className="mt-2 size-1 shrink-0 rounded-full bg-border" />{point}</li>)}
-          </ul>
-        </details>
+        <ul className="mt-4 space-y-2 border-t pt-3 text-xs leading-5 text-muted-foreground">
+          {stage.points.map(point => <li key={point} className="flex gap-2"><span className="mt-2 size-1 shrink-0 rounded-full bg-border" />{point}</li>)}
+        </ul>
         {stage.links?.length ? <div className="mt-auto flex flex-wrap gap-x-4 gap-y-1 pt-4 text-xs">
           {stage.links.map(link => <a key={link.path} href={link.path} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">{link.label}<ArrowUpRight className="size-3" /></a>)}
         </div> : null}
@@ -78,14 +75,14 @@ export function OverviewPage() {
     />
 
     <section aria-labelledby="overview-flow" className="mb-8">
-      <SectionHead title="一条消息的服务旅程" desc="从同事发出消息，到服务经理Bot 给出回应，共经过五个环节。点击每个环节可查看具体规则。" />
+      <SectionHead id="overview-flow" title="一条消息的服务旅程" desc="从同事发出消息，到服务经理Bot 给出回应，共经过五个环节。每个环节下列出具体规则。" />
       <ol className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         {FLOW_STAGES.map((stage, index) => <StageCard key={stage.id} stage={stage} index={index} />)}
       </ol>
     </section>
 
     <section aria-labelledby="overview-roles">
-      <SectionHead title="三种角色，各自能办什么" desc="角色只由发送人工号所在的角色名单决定；私聊或群聊不会改变角色。" />
+      <SectionHead id="overview-roles" title="三种角色，各自能办什么" desc="角色只由发送人工号所在的角色名单决定；私聊或群聊不会改变角色。" />
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
         {ROLE_CARDS.map(role => {
           const RoleIcon = role.key === 'admin' ? ShieldCheck : role.key === 'team' ? UsersRound : UserCheck
@@ -108,7 +105,7 @@ export function OverviewPage() {
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5"><CheckCircle2 className="size-3.5 text-primary" />已开放：当前可用</span>
-        <span className="inline-flex items-center gap-1.5"><Clock3 className="size-3.5 text-warning" />入口待上线：职责已确认，尚未开放</span>
+        <span className="inline-flex items-center gap-1.5"><Clock3 className="size-3.5 text-warning" />已确认·入口待上线：职责已确认，尚未开放</span>
         <span className="inline-flex items-center gap-1.5"><CircleDashed className="size-3.5" />待归类：尚未开放</span>
       </div>
     </section>
