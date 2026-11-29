@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { clampThinkingLevel } from "@earendil-works/pi-ai"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { NullAgent } from "../src/agent/clients.js"
 import { buildAgent } from "../src/agent/factory.js"
@@ -27,6 +28,12 @@ import {
   writePiModelConfig,
   type ModelConfig,
 } from "../src/agent/pi/index.js"
+import {
+  DEFAULT_REASONING_EFFORTS,
+  DISCOVERY_UNSUPPORTED_REASON,
+  THINKING_LEVELS,
+  discoverProviderModels,
+} from "../src/agent/pi/models.js"
 
 const temps: string[] = []
 const servers: Server[] = []
@@ -57,8 +64,8 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-/** 极简 OpenAI 兼容服务：/models、非流式与流式 chat completions，并记录请求。 */
-async function fakeOpenAI(reply = "你好") {
+/** 极简 OpenAI 兼容服务：/models、非流式与流式 chat completions，并记录请求。modelsPayload 可覆盖 /models 返回。 */
+async function fakeOpenAI(reply = "你好", modelsPayload?: unknown[]) {
   const calls: Array<{ url: string; auth: string; body: any }> = []
   const srv = createServer(async (req, res) => {
     const raw = await readBody(req)
@@ -66,7 +73,7 @@ async function fakeOpenAI(reply = "你好") {
     calls.push({ url: req.url || "", auth: String(req.headers.authorization || ""), body })
     if (req.url?.endsWith("/models")) {
       res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify({ data: [{ id: "m1" }, { id: "m2" }] }))
+      res.end(JSON.stringify({ data: modelsPayload ?? [{ id: "m1" }, { id: "m2" }] }))
       return
     }
     if (req.url?.endsWith("/chat/completions")) {
@@ -96,10 +103,48 @@ async function fakeOpenAI(reply = "你好") {
   return { baseUrl: `http://127.0.0.1:${port}/v1`, calls }
 }
 
+/** 极简 Anthropic 兼容服务：原生 GET /v1/models（x-api-key / Bearer 鉴权，错误回显收到的密钥供脱敏断言）。 */
+async function fakeAnthropic() {
+  const calls: Array<{ url: string; key: string; auth: string; version: string }> = []
+  const srv = createServer(async (req, res) => {
+    calls.push({
+      url: req.url || "",
+      key: String(req.headers["x-api-key"] || ""),
+      auth: String(req.headers.authorization || ""),
+      version: String(req.headers["anthropic-version"] || ""),
+    })
+    if (req.url?.endsWith("/v1/models") || req.url?.endsWith("/models")) {
+      const key = String(req.headers["x-api-key"] || "")
+      const ok = key === SECRET || String(req.headers.authorization || "") === `Bearer ${SECRET}`
+      if (!ok) {
+        res.writeHead(401, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: `bad key ${key || req.headers.authorization}` }))
+        return
+      }
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ data: [
+        { type: "model", id: "claude-x", display_name: "Claude X" },
+        { type: "model", id: "claude-y", display_name: "Claude Y" },
+      ] }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()))
+  servers.push(srv)
+  const port = (srv.address() as { port: number }).port
+  return { baseUrl: `http://127.0.0.1:${port}`, calls }
+}
+
 describe("模型配置：规范化与生成 Pi models.json", () => {
-  it("预置 provider 的 K 按 1024 换算", () => {
+  it("预置 provider 的 K 按 1024 换算；GLM-5.x 预置为推理模型（可配 max 档）", () => {
     const m = PRESET_PROVIDER.models.find((x) => x.id === "deepseek-v4.1-flash-1017")!
-    expect(m).toEqual({ id: "deepseek-v4.1-flash-1017", contextWindow: 409600, maxInput: 376832, maxOutput: 32768 })
+    expect(m).toMatchObject({ id: "deepseek-v4.1-flash-1017", contextWindow: 409600, maxInput: 376832, maxOutput: 32768, input: ["text"] })
+    expect(m.reasoning).not.toBe(true)
+    const glm = PRESET_PROVIDER.models.find((x) => x.id === "maas-glm-5.3-volcengine-codeagent")!
+    expect(glm).toMatchObject({ reasoning: true, input: ["text"], defaultEffort: "medium", supportsReasoningEffort: true })
+    expect(glm.reasoningEfforts).toEqual([...THINKING_LEVELS])
+    expect(glm.reasoningEfforts).toContain("max")
     expect(PRESET_PROVIDER.models).toHaveLength(12)
     expect(PRESET_PROVIDER.baseUrl).toBe("http://10.76.241.71:31944/v1")
     expect(JSON.stringify(PRESET_PROVIDER)).not.toMatch(/apiKey/)
@@ -111,6 +156,66 @@ describe("模型配置：规范化与生成 Pi models.json", () => {
     expect(() => normalizeModelConfig({ providers: [base], defaultModel: { provider: "p", model: "x" } })).toThrow(/默认模型/)
     expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ id: "m", contextWindow: 1, maxInput: 5, maxOutput: 1 }] }] })).toThrow(/最大输入/)
     expect(() => normalizeModelConfig({ providers: [{ ...base, api: "x" }] })).toThrow(/协议/)
+  })
+
+  it("校验与默认：input（至少含 text）、reasoning 开关、推理档位（含 max）、默认档位", () => {
+    const base = { id: "p", baseUrl: "http://h/v1", api: "openai-completions" }
+    const model = { id: "m", contextWindow: 100, maxInput: 90, maxOutput: 10 }
+    expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, input: ["image"] }] }] })).toThrow(/输入类型必须至少包含 text/)
+    expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, input: [] }] }] })).toThrow(/输入类型/)
+    expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, reasoning: true, reasoningEfforts: ["ultra"] }] }] })).toThrow(/推理档位不合法/)
+    expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, reasoning: true, reasoningEfforts: [] }] }] })).toThrow(/至少需要一个推理档位/)
+    expect(() => normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, reasoning: true, reasoningEfforts: ["low"], defaultEffort: "high" }] }] })).toThrow(/默认档位 high 不在可用推理档位里/)
+    const ok = normalizeModelConfig({
+      providers: [{ ...base, models: [{ ...model, input: ["text", "image"], reasoning: true, reasoningEfforts: ["off", "low", "max"], defaultEffort: "max" }] }],
+    })
+    expect(ok.providers[0]!.models[0]).toMatchObject({ input: ["text", "image"], reasoning: true, reasoningEfforts: ["off", "low", "max"], defaultEffort: "max" })
+    // 旧配置（无 input/reasoning 字段）：input 默认 ["text"]，推理默认关闭
+    const legacy = normalizeModelConfig({ providers: [{ ...base, models: [model] }] })
+    expect(legacy.providers[0]!.models[0]!.input).toEqual(["text"])
+    expect(legacy.providers[0]!.models[0]!.reasoning).toBeUndefined()
+    // 打开推理但未给档位：默认全键空间（含 max），默认档位 medium
+    const full = normalizeModelConfig({ providers: [{ ...base, models: [{ ...model, reasoning: true }] }] })
+    expect(full.providers[0]!.models[0]!.reasoningEfforts).toEqual(DEFAULT_REASONING_EFFORTS)
+    expect(full.providers[0]!.models[0]!.defaultEffort).toBe("medium")
+  })
+
+  it("toPiModelsJson 如实写出 input / reasoning / thinkingLevelMap / compat.supportsReasoningEffort", () => {
+    const cfg = normalizeModelConfig({
+      providers: [
+        { id: "gw", baseUrl: "http://gw/v1", api: "openai-completions", models: [
+          { id: "think", contextWindow: 1000, maxInput: 900, maxOutput: 100, input: ["text", "image"], reasoning: true, reasoningEfforts: ["off", "low", "high", "max"], defaultEffort: "max", supportsReasoningEffort: true },
+          { id: "plain", contextWindow: 1000, maxInput: 900, maxOutput: 100 },
+        ] },
+        { id: "anth", baseUrl: "http://anth", api: "anthropic-messages", models: [
+          { id: "claude", contextWindow: 1000, maxInput: 900, maxOutput: 100, reasoning: true, reasoningEfforts: ["low", "high", "max"], defaultEffort: "high", supportsReasoningEffort: true },
+        ] },
+      ],
+    })
+    const pi = toPiModelsJson(cfg) as { providers: Record<string, any> }
+    const think = pi.providers.gw.models[0]
+    expect(think).toMatchObject({ id: "think", reasoning: true, input: ["text", "image"], contextWindow: 900, maxTokens: 100 })
+    // 未选中的档位写 null（Pi 视为不支持）；max 显式有键才算支持；off 不写键（Pi 不发推理参数即视为 off）
+    expect(think.thinkingLevelMap).toEqual({ minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" })
+    expect(think.compat).toEqual({ supportsReasoningEffort: true })
+    expect(pi.providers.gw.models[1]).toMatchObject({ id: "plain", reasoning: false, input: ["text"] })
+    expect(pi.providers.gw.models[1].thinkingLevelMap).toBeUndefined()
+    expect(pi.providers.gw.models[1].compat).toBeUndefined()
+    // compat 只对 openai-completions 生效
+    expect(pi.providers.anth.models[0]).toMatchObject({ id: "claude", reasoning: true })
+    expect(pi.providers.anth.models[0].compat).toBeUndefined()
+    expect(pi.providers.anth.models[0].thinkingLevelMap).toEqual({ minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" })
+    expect(JSON.stringify(pi)).not.toContain(SECRET)
+  })
+
+  it("Pi clampThinkingLevel 规则（sdk-runtime 沿用）：不支持时先向上取最近可用档，再向下取最高可用档", () => {
+    const noReason = { reasoning: false }
+    expect(clampThinkingLevel(noReason as never, "medium" as never)).toBe("off")
+    const lowHigh = { reasoning: true, thinkingLevelMap: { low: "low", high: "high" } }
+    expect(clampThinkingLevel(lowHigh as never, "max" as never)).toBe("high")
+    expect(clampThinkingLevel(lowHigh as never, "off" as never)).toBe("off")
+    const full = { reasoning: true, thinkingLevelMap: { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } }
+    expect(clampThinkingLevel(full as never, "max" as never)).toBe("max")
   })
 
   it("密钥只写：留空沿用旧值，clearKey 才清空；公开视图只给掩码", () => {
@@ -170,6 +275,58 @@ describe("测试连接：直连不走代理，错误里不带密钥", () => {
   })
 })
 
+describe("拉取可用模型：结构化返回（供前端多选导入），非可询问协议明确说明", () => {
+  it("openai-completions / openai-responses：带鉴权 GET {baseURL}/models，返回结构化可预填元数据", async () => {
+    const { baseUrl, calls } = await fakeOpenAI("你好", [
+      { id: "zzz-mini", display_name: "ZZZ Mini", context_length: 1060 * K, max_completion_tokens: 100 * K },
+      { id: "glm-pro", display_name: "GLM Pro", context_length: 1060 * K, max_completion_tokens: 100 * K, input_modalities: ["text", "image"], supported_parameters: ["reasoning_effort"] },
+      { object: "model" },
+    ])
+    const d = await discoverProviderModels({ baseUrl, api: "openai-completions", apiKey: SECRET })
+    expect(d.ok).toBe(true)
+    expect(d.discovered).toBe(true)
+    expect(d.models.map((x) => x.id)).toEqual(["glm-pro", "zzz-mini"])
+    expect(d.models[0]).toMatchObject({ id: "glm-pro", name: "GLM Pro", input: ["text", "image"], contextWindow: 1060 * K, maxInput: 960 * K, maxOutput: 100 * K, reasoning: true })
+    expect(d.models[1]).toMatchObject({ id: "zzz-mini", name: "ZZZ Mini", input: ["text"] })
+    expect(d.models[1]!.reasoning).toBeUndefined()
+    const resp = await discoverProviderModels({ baseUrl, api: "openai-responses", apiKey: SECRET })
+    expect(resp.discovered).toBe(true)
+    expect(calls.length).toBeGreaterThanOrEqual(2)
+    expect(calls.every((c) => c.url.endsWith("/models") && c.auth === `Bearer ${SECRET}`)).toBe(true)
+  })
+
+  it("anthropic-messages：原生 GET /v1/models（x-api-key + anthropic-version），返回 display_name；baseUrl 已含 /v1 不重复拼", async () => {
+    const { baseUrl, calls } = await fakeAnthropic()
+    const d = await discoverProviderModels({ baseUrl, api: "anthropic-messages", apiKey: SECRET })
+    expect(d).toMatchObject({ ok: true, discovered: true })
+    expect(d.models).toEqual([{ id: "claude-x", name: "Claude X" }, { id: "claude-y", name: "Claude Y" }])
+    expect(calls[0]!.url).toMatch(/\/v1\/models$/u)
+    expect(calls[0]!.key).toBe(SECRET)
+    expect(calls[0]!.version).toBe("2023-06-01")
+    const again = await discoverProviderModels({ baseUrl: `${baseUrl}/v1`, api: "anthropic-messages", apiKey: SECRET })
+    expect(again.discovered).toBe(true)
+    expect(again.models.map((x) => x.id)).toEqual(["claude-x", "claude-y"])
+  })
+
+  it("google-generative-ai 等其余协议：不发任何请求，返回 discovered:false + 「该协议无法询问，需手工填写」", async () => {
+    const { baseUrl, calls } = await fakeOpenAI()
+    const before = calls.length
+    const d = await discoverProviderModels({ baseUrl, api: "google-generative-ai", apiKey: SECRET })
+    expect(d).toEqual({ ok: true, discovered: false, reason: DISCOVERY_UNSUPPORTED_REASON, models: [], latencyMs: 0 })
+    expect(calls.length).toBe(before)
+    expect(DISCOVERY_UNSUPPORTED_REASON).toBe("该协议无法询问，需手工填写")
+  })
+
+  it("拉取失败：错误信息不回显密钥", async () => {
+    const { baseUrl } = await fakeAnthropic()
+    const d = await discoverProviderModels({ baseUrl, api: "anthropic-messages", apiKey: "wrong-key-xyz" })
+    expect(d.ok).toBe(false)
+    expect(d.discovered).toBe(false)
+    expect(d.reason).toBe("模型列表接口请求失败")
+    expect(d.error).not.toContain("wrong-key-xyz")
+  })
+})
+
 async function adminApp() {
   const base = tmp()
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
@@ -226,6 +383,136 @@ describe("admin 模型配置 API", () => {
     expect(calls.at(-1)!.auth).toBe(`Bearer ${SECRET}`)
     expect(r.body).not.toContain(SECRET)
     await app.close()
+  })
+
+  it("拉取可用模型：需要登录；用已存密钥结构化返回；密钥不回显；非可询问协议说明需手工填写", async () => {
+    const { baseUrl, calls } = await fakeOpenAI("你好", [
+      { id: "glm-5.3", display_name: "GLM-5.3", context_length: 1060 * K, max_completion_tokens: 100 * K, supported_parameters: ["reasoning_effort"] },
+      { id: "deepseek-v4" },
+    ])
+    const { app, base } = await adminApp()
+    expect((await app.inject({ method: "POST", url: "/api/admin/models/discover", payload: { providerId: "local" } })).statusCode).toBe(401)
+    saveModelConfig(base, cfgFor(baseUrl))
+    const r = await app.inject({ method: "POST", url: "/api/admin/models/discover", headers: auth, payload: { providerId: "local" } })
+    expect(r.statusCode).toBe(200)
+    const discovery = r.json().discovery
+    expect(discovery).toMatchObject({ ok: true, discovered: true })
+    expect(discovery.models.map((x: any) => x.id)).toEqual(["deepseek-v4", "glm-5.3"])
+    expect(discovery.models[1]).toMatchObject({ id: "glm-5.3", name: "GLM-5.3", contextWindow: 1060 * K, maxOutput: 100 * K, reasoning: true })
+    expect(r.body).not.toContain(SECRET)
+    expect(calls.at(-1)!.url.endsWith("/models")).toBe(true)
+    expect(calls.at(-1)!.auth).toBe(`Bearer ${SECRET}`)
+    // google-generative-ai 等其余协议：discovered:false + 中文说明，不发请求
+    saveModelConfig(base, normalizeModelConfig({
+      providers: [{ id: "g", name: "g", baseUrl, api: "google-generative-ai", models: [{ id: "gm", contextWindow: 100 * K, maxInput: 90 * K, maxOutput: 10 * K }] }],
+    }))
+    const before = calls.length
+    const g = await app.inject({ method: "POST", url: "/api/admin/models/discover", headers: auth, payload: { providerId: "g" } })
+    expect(g.json().discovery).toMatchObject({ ok: true, discovered: false, reason: DISCOVERY_UNSUPPORTED_REASON, models: [] })
+    expect(calls.length).toBe(before)
+    await app.close()
+  })
+})
+
+describe("新建会话 thinkingLevel：读配置并按模型能力 clamp（fake SDK，不发任何网络请求）", () => {
+  function stubExtension(root: string): string {
+    const dir = path.join(root, "ext-src")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-permission-system", version: "0.8.0" }))
+    writeFileSync(path.join(dir, "index.ts"), "export default function () {}\n")
+    return dir
+  }
+
+  it("配置档位传到 createAgentSession；模型不支持所选档位时按 Pi 规则 clamp；未开推理为 off", async () => {
+    const captured: Array<Record<string, unknown>> = []
+    // 逐次改写 fake getModel 返回的模型（模拟 Pi 侧把 max 收窄掉的网关），验证 sdk-runtime 自己的 clamp。
+    const modelOverrides: Array<(m: Record<string, unknown>) => Record<string, unknown>> = []
+    vi.resetModules()
+    vi.doMock("@earendil-works/pi-coding-agent", () => {
+      const stubTool = (name: string) => ({ name, label: name, description: name, parameters: {}, execute: async () => ({}) })
+      return {
+        ModelRuntime: {
+          create: async (opts: { modelsPath: string }) => ({
+            setRuntimeApiKey: async () => {},
+            removeRuntimeApiKey: async () => {},
+            reloadConfig: async () => {},
+            getModel: (provider: string, id: string) => {
+              const j = JSON.parse(readFileSync(opts.modelsPath, "utf8")) as { providers?: Record<string, { models?: Array<Record<string, unknown>> }> }
+              let m = j.providers?.[provider]?.models?.find((x) => x.id === id)
+              if (m) for (const f of modelOverrides) m = f({ ...m })
+              return m
+            },
+          }),
+        },
+        SettingsManager: { inMemory: () => ({}) },
+        SessionManager: { inMemory: () => ({}) },
+        DefaultResourceLoader: class {
+          private o: { agentDir: string }
+          constructor(o: { agentDir: string }) { this.o = o }
+          async reload() {}
+          getExtensions() {
+            return { errors: [], extensions: [{ resolvedPath: path.join(this.o.agentDir, "extensions", "pi-permission-system", "index.ts") }] }
+          }
+        },
+        createAgentSession: async (options: Record<string, unknown>) => {
+          captured.push(options)
+          return {
+            session: {
+              sessionId: `s-${captured.length}`,
+              getActiveToolNames: () => [],
+              prompt: async () => {},
+              getLastAssistantText: () => "",
+              dispose() {},
+              async abort() {},
+            },
+          }
+        },
+        createReadToolDefinition: () => stubTool("read"),
+        createWriteToolDefinition: () => stubTool("write"),
+        createEditToolDefinition: () => stubTool("edit"),
+        createGrepToolDefinition: () => stubTool("grep"),
+        createFindToolDefinition: () => stubTool("find"),
+        createLsToolDefinition: () => stubTool("ls"),
+        createBashToolDefinition: () => stubTool("bash"),
+      }
+    })
+    try {
+      const { SdkPiRuntime: SdkMock } = await import("../src/agent/pi/sdk-runtime.js")
+      const root = tmp()
+      const cfg = normalizeModelConfig({
+        providers: [{
+          id: "local", name: "本地", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: SECRET,
+          models: [
+            { id: "think", contextWindow: 1000, maxInput: 900, maxOutput: 100, reasoning: true, reasoningEfforts: ["off", "low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
+            { id: "plain", contextWindow: 1000, maxInput: 900, maxOutput: 100 },
+          ],
+        }],
+        defaultModel: { provider: "local", model: "think" },
+      })
+      const env = preparePiAgentDir({ agentDir: path.join(root, "pi-agent"), cwd: root, extensionSourceDir: stubExtension(root) })
+      // 1) 配置档位 max 原样传到 createAgentSession（不再写死 off）
+      const rt = new SdkMock({ cwd: root, loadModels: () => cfg, tools: ["read"], skipPolicyExclude: true })
+      await rt.start(env)
+      await rt.createSession({ convKey: "k1", requesterId: "h00914276", kind: "chat" })
+      expect(captured[0]!.thinkingLevel).toBe("max")
+      expect(captured[0]!.model).toMatchObject({ id: "think" })
+      // 2) 模型能力不含 max（Pi 侧收窄）：clamp 到可支持的最高档 high
+      modelOverrides.push((m) => (m.id === "think" ? { ...m, thinkingLevelMap: { low: "low", high: "high" } } : m))
+      await rt.createSession({ convKey: "k2", requesterId: "h00914276", kind: "chat" })
+      expect(captured[1]!.thinkingLevel).toBe("high")
+      // 3) 默认模型未开推理：传 off（Pi 不发推理参数）
+      modelOverrides.length = 0
+      const rt2 = new SdkMock({ cwd: root, loadModels: () => ({ ...cfg, defaultModel: { provider: "local", model: "plain" } }), tools: ["read"], skipPolicyExclude: true })
+      await rt2.start(env)
+      await rt2.createSession({ convKey: "k3", requesterId: "h00914276", kind: "chat" })
+      expect(captured[2]!.thinkingLevel).toBe("off")
+      expect(captured[2]!.model).toMatchObject({ id: "plain" })
+      rt.close()
+      rt2.close()
+    } finally {
+      vi.doUnmock("@earendil-works/pi-coding-agent")
+      vi.resetModules()
+    }
   })
 })
 
@@ -296,6 +583,28 @@ describe.skipIf(!hasReal)("真实 Pi SDK + 真实 pi-permission-system@0.8.0（�
     expect(guest.ok).toBe(true)
     const guestChat = calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!
     expect((guestChat.body.tools ?? []).map((t: any) => t.function?.name)).toEqual([])
+    agent.close()
+  }, 60_000)
+
+  it("配置的推理档位（含 max）经 thinkingLevel 下发到网关请求 reasoning_effort", async () => {
+    const { baseUrl, calls } = await fakeOpenAI("好")
+    const root = tmp()
+    const cfg = normalizeModelConfig({
+      providers: [{
+        id: "local", name: "本地", baseUrl, api: "openai-completions", apiKey: SECRET,
+        models: [{ id: "m1", contextWindow: 400 * K, maxInput: 368 * K, maxOutput: 32 * K, reasoning: true, defaultEffort: "max", supportsReasoningEffort: true }],
+      }],
+      defaultModel: { provider: "local", model: "m1" },
+    })
+    saveModelConfig(root, cfg)
+    const agent = buildAgent({ store: null, callbackPort: 14081, baseDir: root, config: {}, env: { SMBOT_PI_AGENT_DIR: path.join(root, "pi-agent") }, piExtensionSourceDir: REAL_EXT })
+    expect(agent.backend).toBe("pi")
+    const res = await agent.ask("请回复好", { chatKey: "chat|dm_h00914276|public|main", timeoutSec: 60, requesterId: "h00914276", role: "admin" })
+    expect(res.ok).toBe(true)
+    expect(res.text).toBe("好")
+    const chat = calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!
+    expect(chat.body.model).toBe("m1")
+    expect(chat.body.reasoning_effort).toBe("max")
     agent.close()
   }, 60_000)
 

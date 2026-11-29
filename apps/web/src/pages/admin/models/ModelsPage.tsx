@@ -1,39 +1,108 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Plus, Trash2, PlugZap, Download } from 'lucide-react'
+import { Plus, Trash2, PlugZap, Download, RefreshCw, Search, ChevronDown, ChevronRight } from 'lucide-react'
 import { botApi } from '@/lib/botApi'
 import { PageHead } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 /** 与后端一致：K = 1024 token。界面按 K 编辑，保存时换算成 token。 */
 const K = 1024
-type ModelRow = { id: string; name?: string; contextWindow: number; maxInput: number; maxOutput: number }
+
+/** 与后端 THINKING_LEVELS 一致的兜底（GET meta 缺失时使用）；键空间含 max。 */
+const FALLBACK_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+/** 与后端 ASKABLE_APIS 一致：可走 HTTP 模型列表接口询问的协议。 */
+const FALLBACK_ASKABLE_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages'] as const
+const FALLBACK_UNSUPPORTED_REASON = '该协议无法询问，需手工填写'
+/** 发现结果缺数值字段时的兜底（与「添加模型」默认一致）。 */
+const DEFAULT_CTX = 128 * K
+const DEFAULT_IN = 120 * K
+const DEFAULT_OUT = 16 * K
+
+type InputKind = 'text' | 'image'
+type ModelRow = {
+  id: string
+  name?: string
+  contextWindow: number
+  maxInput: number
+  maxOutput: number
+  /** Pi 输入类型：后端要求至少含 text。 */
+  input?: InputKind[]
+  /** 推理开关（Pi Model.reasoning）。 */
+  reasoning?: boolean
+  /** 可用推理档位（键空间含 max）。 */
+  reasoningEfforts?: string[]
+  /** 每模型默认档位，必须 ∈ reasoningEfforts。 */
+  defaultEffort?: string
+  /** 仅 openai-completions 生效：写 Pi compat.supportsReasoningEffort。 */
+  supportsReasoningEffort?: boolean
+}
 type Provider = { id: string; name: string; baseUrl: string; api: string; apiKeySet?: boolean; apiKeyMask?: string; apiKey?: string; models: ModelRow[] }
 type DefaultRef = { provider: string; model: string } | null
+/** GET /models 的 meta：后端下发的档位键空间 / 可询问协议 / 不可询问原因。 */
+type Meta = { thinkingLevels: string[]; askableApis: string[]; unsupportedReason: string }
 type Resp = {
   config: { providers: Provider[]; defaultModel: DefaultRef }
   apis: string[]
   preset: { provider: Provider; defaultModel: DefaultRef }
   paths: { config: string; agentDir: string }
+  meta?: Meta
 }
 type TestResult = { ok: boolean; status?: number; latencyMs: number; models?: string[]; reply?: string; error?: string }
+/** 发现接口 POST /models/discover 返回的单个模型（数值字段可能缺失，前端兜底）。 */
+type DiscoveredModel = {
+  id: string
+  name: string
+  contextWindow?: number
+  maxInput?: number
+  maxOutput?: number
+  input?: string[]
+  reasoning?: boolean
+}
+/** 发现接口响应（与后端 DiscoveryResult 对齐）。 */
+type DiscoveryResult = {
+  ok: boolean
+  discovered: boolean
+  reason?: string | null
+  models: DiscoveredModel[]
+  status?: number
+  latencyMs: number
+  error?: string | null
+}
 
 const toK = (n: number) => Math.round((n / K) * 100) / 100
 const fromK = (s: string) => Math.round(Number(s) * K)
 
-function ProviderCard({ p, apis, def, onChange, onRemove, onDefault }: {
-  p: Provider; apis: string[]; def: DefaultRef
-  onChange: (p: Provider) => void; onRemove: () => void; onDefault: (model: string) => void
+function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
+  p: Provider
+  apis: string[]
+  def: DefaultRef
+  meta: Meta
+  onChange: (p: Provider) => void
+  onRemove: () => void
+  onDefault: (model: string) => void
 }) {
   const [testing, setTesting] = useState('')
+  const [discovering, setDiscovering] = useState(false)
+  const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null)
+  const [query, setQuery] = useState('')
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [openDetail, setOpenDetail] = useState<number | null>(null)
+
+  const levels: string[] = meta.thinkingLevels?.length ? meta.thinkingLevels : [...FALLBACK_THINKING_LEVELS]
+  const askable = (meta.askableApis?.length ? meta.askableApis : [...FALLBACK_ASKABLE_APIS]).includes(p.api)
+  const unsupportedReason = meta.unsupportedReason || FALLBACK_UNSUPPORTED_REASON
+
   const set = (patch: Partial<Provider>) => onChange({ ...p, ...patch })
   const setModel = (i: number, patch: Partial<ModelRow>) => set({ models: p.models.map((m, j) => j === i ? { ...m, ...patch } : m) })
+
   const test = async (model?: string) => {
     setTesting(model ?? '__models__')
     try {
@@ -43,6 +112,82 @@ function ProviderCard({ p, apis, def, onChange, onRemove, onDefault }: {
       else toast.error(`连接失败${t.status ? ` HTTP ${t.status}` : ''}：${t.error || ''}`)
     } catch (e: any) { toast.error(e.message) } finally { setTesting('') }
   }
+
+  /** 拉取可用模型（仅可询问协议；密钥空则后端沿用已存密钥，仍只写不回显）。 */
+  const discover = async () => {
+    setDiscovering(true)
+    try {
+      const r = await botApi<{ discovery: DiscoveryResult }>('POST', '/models/discover', { providerId: p.id, baseUrl: p.baseUrl, api: p.api, apiKey: p.apiKey || undefined })
+      const d = r.discovery
+      setDiscovery(d)
+      setPicked(new Set())
+      if (!d.ok) toast.error(`获取失败${d.status ? ` HTTP ${d.status}` : ''}：${d.reason || ''}${d.error ? `（${String(d.error).slice(0, 200)}）` : ''}`)
+      else if (!d.discovered) toast.info(d.reason || unsupportedReason)
+      else toast.success(`已获取 ${d.models.length} 个模型（${d.latencyMs}ms），勾选后点「添加所选」写入`)
+    } catch (e: any) { toast.error(e.message) } finally { setDiscovering(false) }
+  }
+
+  const existing = new Set(p.models.map(m => m.id))
+  const q = query.trim().toLowerCase()
+  const filtered = (discovery?.models ?? []).filter(m =>
+    !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q))
+
+  /** 发现结果 → 模型行（网关给的 id/名称/窗口/最大输出/输入类型/推理预填，缺失字段兜底）。 */
+  const toRow = (d: DiscoveredModel): ModelRow => {
+    const contextWindow = d.contextWindow ?? DEFAULT_CTX
+    const maxOutput = d.maxOutput ?? DEFAULT_OUT
+    const maxInput = d.maxInput ?? Math.max(1, Math.min(DEFAULT_IN, contextWindow))
+    const input = Array.from(new Set(['text', ...(d.input ?? [])])) as InputKind[]
+    const row: ModelRow = { id: d.id, name: d.name || d.id, contextWindow, maxInput, maxOutput, input }
+    if (d.reasoning === true) {
+      row.reasoning = true
+      row.reasoningEfforts = [...levels]
+      row.defaultEffort = levels.includes('medium') ? 'medium' : levels[levels.length - 1]
+      if (p.api === 'openai-completions') row.supportsReasoningEffort = true
+    }
+    return row
+  }
+
+  /** 添加所选：按 id 去重，已存在的行保留用户改过的值，不覆盖。 */
+  const addSelected = () => {
+    if (!discovery) return
+    const add = discovery.models.filter(m => picked.has(m.id) && !existing.has(m.id))
+    if (!add.length) { toast.info('没有可添加的模型（已存在的按 id 去重，保留原值）'); return }
+    set({ models: [...p.models, ...add.map(toRow)] })
+    toast.success(`已添加 ${add.length} 个模型`)
+    setPicked(new Set())
+  }
+
+  const toggleImage = (m: ModelRow, i: number) =>
+    setModel(i, { input: (m.input ?? ['text']).includes('image') ? (m.input ?? ['text']).filter(x => x !== 'image') : ['text', 'image'] })
+
+  const toggleReasoning = (m: ModelRow, i: number) => {
+    if (m.reasoning === true) {
+      setModel(i, { reasoning: undefined, reasoningEfforts: undefined, defaultEffort: undefined, supportsReasoningEffort: undefined })
+    } else {
+      const patch: Partial<ModelRow> = {
+        reasoning: true,
+        reasoningEfforts: [...levels],
+        defaultEffort: levels.includes('medium') ? 'medium' : levels[levels.length - 1],
+      }
+      if (p.api === 'openai-completions') patch.supportsReasoningEffort = true
+      setModel(i, patch)
+    }
+  }
+
+  const toggleEffort = (m: ModelRow, i: number, lv: string) => {
+    const cur = m.reasoningEfforts ?? [...levels]
+    if (cur.includes(lv)) {
+      if (cur.length <= 1) { toast.error('推理档位至少保留一个'); return }
+      const efforts = levels.filter(l => l !== lv && cur.includes(l))
+      const def = efforts.includes(m.defaultEffort || 'medium') ? (m.defaultEffort || 'medium') : efforts[efforts.length - 1]
+      setModel(i, { reasoningEfforts: efforts, defaultEffort: def })
+    } else {
+      const efforts = levels.filter(l => cur.includes(l) || l === lv)
+      setModel(i, { reasoningEfforts: efforts })
+    }
+  }
+
   return <Card>
     <CardContent className="space-y-4 py-4">
       <div className="grid gap-3 md:grid-cols-[1fr_1fr_2fr_1fr_1fr_auto] md:items-end">
@@ -58,11 +203,73 @@ function ProviderCard({ p, apis, def, onChange, onRemove, onDefault }: {
           <Input type="password" autoComplete="new-password" value={p.apiKey ?? ''} onChange={e => set({ apiKey: e.target.value })}
             placeholder={p.apiKeySet ? `${p.apiKeyMask}（不回显，留空不改）` : '未配置'} />
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {askable
+            ? <Button type="button" variant="outline" onClick={discover} disabled={discovering}>
+              <RefreshCw className={discovering ? 'size-4 animate-spin' : 'size-4'} />获取可用模型
+            </Button>
+            : <span className="max-w-40 text-xs leading-tight text-muted-foreground" title={unsupportedReason}>{unsupportedReason}（不发请求，请手工填写下方模型行）</span>}
           <Button type="button" variant="outline" onClick={() => test()} disabled={!!testing}><PlugZap className="size-4" />测试连接</Button>
           <Button type="button" variant="outline" onClick={onRemove}><Trash2 className="size-4" /></Button>
         </div>
       </div>
+
+      {discovery && <div className="space-y-2 rounded-md border p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Search className="size-4 text-muted-foreground" />
+          <Input className="max-w-64" placeholder="按 id / 名称过滤" value={query} onChange={e => setQuery(e.target.value)} />
+          <span className="text-xs text-muted-foreground">
+            {discovery.discovered
+              ? `服务端 ${discovery.models.length} 个模型（${discovery.latencyMs}ms）`
+              : discovery.reason || unsupportedReason}
+          </span>
+          <div className="ml-auto flex gap-2">
+            <Button type="button" size="sm" onClick={addSelected} disabled={picked.size === 0}>添加所选（{picked.size}）</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => setDiscovery(null)}>关闭</Button>
+          </div>
+        </div>
+        {discovery.discovered && <div className="max-h-72 overflow-y-auto rounded-md border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-10" />
+                <TableHead>模型 ID</TableHead>
+                <TableHead>名称</TableHead>
+                <TableHead className="w-24">上下文 (K)</TableHead>
+                <TableHead className="w-24">最大输出 (K)</TableHead>
+                <TableHead className="w-24">输入类型</TableHead>
+                <TableHead className="w-14">推理</TableHead>
+                <TableHead className="w-20">状态</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.length === 0 && <TableRow><TableCell colSpan={8} className="text-sm text-muted-foreground">没有匹配的模型</TableCell></TableRow>}
+              {filtered.map(dm => {
+                const has = existing.has(dm.id)
+                return <TableRow key={dm.id}>
+                  <TableCell>
+                    <Checkbox checked={picked.has(dm.id)} disabled={has}
+                      onCheckedChange={v => {
+                        const np = new Set(picked)
+                        if (v === true) np.add(dm.id); else np.delete(dm.id)
+                        setPicked(np)
+                      }} />
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{dm.id}</TableCell>
+                  <TableCell className="text-sm">{dm.name}</TableCell>
+                  <TableCell className="text-sm">{dm.contextWindow != null ? toK(dm.contextWindow) : '—'}</TableCell>
+                  <TableCell className="text-sm">{dm.maxOutput != null ? toK(dm.maxOutput) : '—'}</TableCell>
+                  <TableCell className="text-sm">{(dm.input && dm.input.length ? dm.input : ['text']).join('+')}</TableCell>
+                  <TableCell className="text-sm">{dm.reasoning === true ? '是' : '—'}</TableCell>
+                  <TableCell>{has ? <Badge variant="secondary">已存在</Badge> : <span className="text-xs text-muted-foreground">可添加</span>}</TableCell>
+                </TableRow>
+              })}
+            </TableBody>
+          </Table>
+        </div>}
+        <p className="text-xs text-muted-foreground">勾选后点「添加所选」才写入模型行；已存在的模型按 id 去重，保留你已改过的值，不会被覆盖。</p>
+      </div>}
+
       <Table>
         <TableHeader>
           <TableRow>
@@ -71,25 +278,91 @@ function ProviderCard({ p, apis, def, onChange, onRemove, onDefault }: {
             <TableHead className="w-32">最大输入 (K)</TableHead>
             <TableHead className="w-32">最大输出 (K)</TableHead>
             <TableHead className="w-16">默认</TableHead>
-            <TableHead className="w-28">操作</TableHead>
+            <TableHead className="w-32">操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {p.models.length === 0 && <TableRow><TableCell colSpan={6} className="text-sm text-muted-foreground">暂无模型</TableCell></TableRow>}
-          {p.models.map((m, i) => <TableRow key={i}>
-            <TableCell><Input className="font-mono" value={m.id} onChange={e => setModel(i, { id: e.target.value })} /></TableCell>
-            <TableCell><Input type="number" value={toK(m.contextWindow)} onChange={e => setModel(i, { contextWindow: fromK(e.target.value) })} /></TableCell>
-            <TableCell><Input type="number" value={toK(m.maxInput)} onChange={e => setModel(i, { maxInput: fromK(e.target.value) })} /></TableCell>
-            <TableCell><Input type="number" value={toK(m.maxOutput)} onChange={e => setModel(i, { maxOutput: fromK(e.target.value) })} /></TableCell>
-            <TableCell><input type="radio" name="default-model" checked={def?.provider === p.id && def?.model === m.id} onChange={() => onDefault(m.id)} /></TableCell>
-            <TableCell className="flex gap-1">
-              <Button type="button" variant="outline" size="sm" disabled={!!testing || !m.id} onClick={() => test(m.id)} title="发一次极小对话">{testing === m.id ? '…' : '测'}</Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => set({ models: p.models.filter((_, j) => j !== i) })}><Trash2 className="size-4" /></Button>
-            </TableCell>
-          </TableRow>)}
+          {p.models.map((m, i) => {
+            const detail = openDetail === i
+            return <Fragment key={i}>
+              <TableRow>
+                <TableCell>
+                  <Input className="font-mono" value={m.id} onChange={e => setModel(i, { id: e.target.value })} />
+                  {m.name && m.name !== m.id && <div className="mt-1 text-xs text-muted-foreground">{m.name}</div>}
+                </TableCell>
+                <TableCell><Input type="number" value={toK(m.contextWindow)} onChange={e => setModel(i, { contextWindow: fromK(e.target.value) })} /></TableCell>
+                <TableCell><Input type="number" value={toK(m.maxInput)} onChange={e => setModel(i, { maxInput: fromK(e.target.value) })} /></TableCell>
+                <TableCell><Input type="number" value={toK(m.maxOutput)} onChange={e => setModel(i, { maxOutput: fromK(e.target.value) })} /></TableCell>
+                <TableCell><input type="radio" name="default-model" checked={def?.provider === p.id && def?.model === m.id} onChange={() => onDefault(m.id)} /></TableCell>
+                <TableCell className="flex gap-1">
+                  <Button type="button" variant="outline" size="sm" disabled={!!testing || !m.id} onClick={() => test(m.id)} title="发一次极小对话">{testing === m.id ? '…' : '测'}</Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setOpenDetail(detail ? null : i)} title="输入类型 / 推理等级">
+                    {detail ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}配置
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => { set({ models: p.models.filter((_, j) => j !== i) }); if (openDetail === i) setOpenDetail(null) }}><Trash2 className="size-4" /></Button>
+                </TableCell>
+              </TableRow>
+              {detail && <TableRow>
+                <TableCell colSpan={6} className="bg-muted/30">
+                  <div className="space-y-3 py-2">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                      <span className="text-sm font-medium">输入类型</span>
+                      <label className="flex items-center gap-1.5 text-sm" title="Pi 要求输入类型必须至少包含 text，文本不可取消">
+                        <Checkbox checked disabled /> 文本
+                      </label>
+                      <label className="flex items-center gap-1.5 text-sm">
+                        <Checkbox checked={(m.input ?? ['text']).includes('image')} onCheckedChange={() => toggleImage(m, i)} /> 图片
+                      </label>
+                      <span className="text-xs text-muted-foreground">输入类型声明已保存并交给 Pi；当前会话默认仍以文本为主，不代表群/私聊已支持图片理解</span>
+                    </div>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <span className="text-sm font-medium">推理等级</span>
+                        <label className="flex items-center gap-1.5 text-sm">
+                          <Switch checked={m.reasoning === true} onCheckedChange={() => toggleReasoning(m, i)} /> 启用推理
+                        </label>
+                        {m.reasoning === true && p.api === 'openai-completions' && (
+                          <label className="flex items-center gap-1.5 text-sm" title="自定义网关可能不声明 reasoning_effort 支持，导致 Pi 不发 reasoning_effort；需要时打开此开关">
+                            <Checkbox checked={m.supportsReasoningEffort === true}
+                              onCheckedChange={v => setModel(i, { supportsReasoningEffort: v === true ? true : undefined })} />
+                            compat.supportsReasoningEffort
+                          </label>
+                        )}
+                      </div>
+                      {m.reasoning === true && (() => {
+                        const efforts = m.reasoningEfforts ?? [...levels]
+                        const def = m.defaultEffort || (efforts.includes('medium') ? 'medium' : efforts[efforts.length - 1])
+                        return <>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                            <span className="text-sm">可用档位：</span>
+                            {levels.map(lv => (
+                              <label key={lv} className="flex items-center gap-1.5 text-sm">
+                                <Checkbox checked={efforts.includes(lv)} onCheckedChange={() => toggleEffort(m, i, lv)} /> {lv}
+                              </label>
+                            ))}
+                            <span className="text-sm">默认档位：</span>
+                            <select className="h-8 rounded-md border bg-background px-2 text-sm" value={def}
+                              onChange={e => setModel(i, { defaultEffort: e.target.value })}>
+                              {efforts.map(lv => <option key={lv} value={lv}>{lv}</option>)}
+                            </select>
+                          </div>
+                          <ul className="ml-4 list-disc space-y-0.5 text-xs text-muted-foreground">
+                            <li>已向 Pi 下发：保存后推理配置写入 Pi 受控目录 models.json，Pi 新建会话按「默认档位」传入（已有会话不热切换）。</li>
+                            <li>内网网关是否兑现（如 GLM-5.3 + max）取决于网关，不保证出现思考过程。</li>
+                            <li>若所选档位被协议/模型裁掉（如部分协议去掉 xhigh/max），Pi 将降为可支持的最高档，而不是按原值假保存。</li>
+                          </ul>
+                        </>
+                      })()}
+                    </div>
+                  </div>
+                </TableCell>
+              </TableRow>}
+            </Fragment>
+          })}
         </TableBody>
       </Table>
-      <Button type="button" variant="outline" size="sm" onClick={() => set({ models: [...p.models, { id: '', contextWindow: 128 * K, maxInput: 120 * K, maxOutput: 16 * K }] })}><Plus className="size-4" />添加模型</Button>
+      <Button type="button" variant="outline" size="sm" onClick={() => set({ models: [...p.models, { id: '', contextWindow: 128 * K, maxInput: 120 * K, maxOutput: 16 * K, input: ['text'] }] })}><Plus className="size-4" />添加模型</Button>
     </CardContent>
   </Card>
 }
@@ -116,8 +389,9 @@ export function BotModelsPage() {
     if (!def) setDef(data.preset.defaultModel)
   }
   if (!data) return null
+  const meta: Meta = data.meta ?? { thinkingLevels: [...FALLBACK_THINKING_LEVELS], askableApis: [...FALLBACK_ASKABLE_APIS], unsupportedReason: FALLBACK_UNSUPPORTED_REASON }
   return <div className="space-y-4">
-    <PageHead title="模型配置" desc="自定义模型 API（参照 DeepSeek Harness）。保存后写入 Pi 受控目录，Pi 后端用默认模型建会话。K 按 1024 token 换算；Pi 的 contextWindow 取「最大输入」。"
+    <PageHead title="模型配置" desc="自定义模型 API（参照 DeepSeek Harness）。保存后写入 Pi 受控目录，Pi 后端用默认模型建会话。K 按 1024 token 换算；Pi 的 contextWindow 取「最大输入」。openai / anthropic 协议可「获取可用模型」多选导入；每模型可配输入类型与推理档位（含 max）。"
       right={<div className="flex gap-2">
         <Button variant="outline" onClick={importPreset}><Download className="size-4" />导入预置内网模型</Button>
         <Button variant="outline" onClick={() => setProviders([...providers, { id: '', name: '', baseUrl: '', api: 'openai-completions', models: [] }])}><Plus className="size-4" />添加 provider</Button>
@@ -128,7 +402,7 @@ export function BotModelsPage() {
       <span className="ml-3 text-muted-foreground">Pi 目录：<span className="font-mono">{data.paths.agentDir}</span>。调用与测试均直连（API 主机自动加入 NO_PROXY）。</span>
     </AlertDescription></Alert>
     {providers.length === 0 && <p className="text-sm text-muted-foreground">还没有 provider，可点「导入预置内网模型」。</p>}
-    {providers.map((p, i) => <ProviderCard key={i} p={p} apis={data.apis} def={def}
+    {providers.map((p, i) => <ProviderCard key={i} p={p} apis={data.apis} def={def} meta={meta}
       onChange={np => { setProviders(ps => ps.map((x, j) => j === i ? np : x)); if (def?.provider === p.id && np.id !== p.id) setDef({ ...def, provider: np.id }) }}
       onRemove={() => { setProviders(ps => ps.filter((_, j) => j !== i)); if (def?.provider === p.id) setDef(null) }}
       onDefault={model => setDef({ provider: p.id, model })} />)}
