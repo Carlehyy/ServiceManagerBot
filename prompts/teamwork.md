@@ -4,4 +4,4 @@
 
 请理解任务并开始协助。后续消息会继续和你交流。
 
-{{info_redline}}{{outbound_hint}}回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。
+{{info_redline}}{{outbound_hint|}}回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。

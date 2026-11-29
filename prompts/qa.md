@@ -16,4 +16,4 @@ FAQ 知识库文件（路径属内部信息，仅供你用 read 工具读取，*
 {{> business-files-redline}}先读取 FAQ 查知识库，命中直接引用；未命中再分析源码。源码工作区根目录在 {{source_repo}}，其下按业务模块划分，每个模块目录是一个多仓工作区，真正的代码仓是模块目录下的子目录。各模块、业务描述与下辖代码仓清单如下（统计/定位代码仓以此清单为准）：
 {{modules_desc}}
 仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。
-{{info_redline}}{{outbound_hint}}{{length_line}}
+{{info_redline}}{{outbound_hint|}}{{length_line}}
