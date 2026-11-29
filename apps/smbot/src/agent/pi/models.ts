@@ -20,6 +20,20 @@ export type PiApi = (typeof PI_APIS)[number]
 export const K = 1024
 export const MODEL_CONFIG_FILE = "smbot_models.json"
 
+/**
+ * 推理档位键空间（与 Pi 0.80.10 pi-agent-core ThinkingLevel / pi-ai ModelThinkingLevel 一致），含 max。
+ * off = 不向网关发送推理参数（Pi 侧 reasoningEffort 省略）。
+ */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+/** 打开推理后缺省的可用档位：全键空间（含 max），前端可再勾选收紧。 */
+export const DEFAULT_REASONING_EFFORTS: ThinkingLevel[] = [...THINKING_LEVELS]
+/** 每模型未配 defaultEffort 时的全局默认档位（与 Pi DEFAULT_THINKING_LEVEL 一致）。 */
+export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium"
+/** 可以用 HTTP 模型列表接口询问的协议；其余协议无法询问，需手工填写。 */
+export const ASKABLE_APIS: readonly PiApi[] = ["openai-completions", "openai-responses", "anthropic-messages"]
+export const DISCOVERY_UNSUPPORTED_REASON = "该协议无法询问，需手工填写"
+
 export interface ModelEntry {
   id: string
   name?: string
@@ -27,6 +41,16 @@ export interface ModelEntry {
   contextWindow: number
   maxInput: number
   maxOutput: number
+  /** Pi 输入类型：至少含 text；缺省 ["text"]。图片声明会交给 Pi，不代表会话链路已支持图片理解。 */
+  input?: ("text" | "image")[]
+  /** 推理开关（Pi Model.reasoning）；缺省 false（不推理）。 */
+  reasoning?: boolean
+  /** 可用推理档位（键空间含 max）；reasoning=true 时生效，缺省全键空间。 */
+  reasoningEfforts?: ThinkingLevel[]
+  /** 每模型默认档位；reasoning=true 时生效，缺省 medium；必须在 reasoningEfforts 内。 */
+  defaultEffort?: ThinkingLevel
+  /** openai-completions 自定义网关需要时置 true：写 Pi compat.supportsReasoningEffort（否则 Pi 可能不发 reasoning_effort）。 */
+  supportsReasoningEffort?: boolean
 }
 export interface ProviderEntry {
   id: string
@@ -45,8 +69,13 @@ export interface PublicProvider extends Omit<ProviderEntry, "apiKey"> { apiKeySe
 export interface PublicModelConfig { providers: PublicProvider[]; defaultModel: DefaultModelRef | null }
 
 const k = (n: number) => n * K
-const m = (id: string, ctx: number, input: number, output: number): ModelEntry =>
-  ({ id, contextWindow: k(ctx), maxInput: k(input), maxOutput: k(output) })
+const m = (id: string, ctx: number, input: number, output: number, reasoning = false): ModelEntry =>
+  reasoning
+    ? {
+      id, contextWindow: k(ctx), maxInput: k(input), maxOutput: k(output),
+      input: ["text"], reasoning: true, reasoningEfforts: [...THINKING_LEVELS], defaultEffort: DEFAULT_THINKING_LEVEL, supportsReasoningEffort: true,
+    }
+    : { id, contextWindow: k(ctx), maxInput: k(input), maxOutput: k(output), input: ["text"] }
 
 /** 首个预置 provider（不含密钥：密钥只在后台填写后存到本地 gitignored 文件）。 */
 export const PRESET_PROVIDER: Omit<ProviderEntry, "apiKey"> = {
@@ -59,11 +88,12 @@ export const PRESET_PROVIDER: Omit<ProviderEntry, "apiKey"> = {
     m("maas-DeepSeek-V4-Flash-volcengine-codeagent", 1024, 960, 64),
     m("maas-deepseek-v4.1-flash-baidu-codeagent", 1060, 960, 100),
     m("maas-deepseek-v4.1-flash-volcengine-codeagent", 1060, 960, 100),
-    m("maas-glm-5.1-zhipu", 193, 162, 31),
-    m("maas-glm-5.2-tencent-codeagent", 1024, 960, 64),
-    m("maas-glm-5.2-volcengine-codeagent", 1024, 960, 64),
-    m("maas-glm-5.3-baidu-codeagent", 1060, 960, 100),
-    m("maas-glm-5.3-volcengine-codeagent", 1060, 960, 100),
+    // GLM-5.x 为推理模型（用户常用 GLM-5.3 + reasoningEffort=max）：预置打开推理开关，档位含 max。
+    m("maas-glm-5.1-zhipu", 193, 162, 31, true),
+    m("maas-glm-5.2-tencent-codeagent", 1024, 960, 64, true),
+    m("maas-glm-5.2-volcengine-codeagent", 1024, 960, 64, true),
+    m("maas-glm-5.3-baidu-codeagent", 1060, 960, 100, true),
+    m("maas-glm-5.3-volcengine-codeagent", 1060, 960, 100, true),
     m("maas-qwen3.7-flash", 872, 808, 64),
     m("maas-qwen3.7-plus", 1024, 960, 64),
     m("maas-qwen3.8-flash-aliyun-codeagent", 1024, 960, 64),
@@ -136,6 +166,46 @@ export function normalizeModelConfig(input: unknown, prev: ModelConfig = EMPTY_M
       const name = str(mo.name)
       if (name) entry.name = name
       if (entry.maxInput > entry.contextWindow) throw new ModelConfigError(`${mid} 最大输入不能大于上下文窗口`)
+      // 输入类型：至少含 text（图片声明只交给 Pi，不代表会话链路已支持图片理解）。
+      const kinds = (Array.isArray(mo.input) ? mo.input : ["text"]).map((x) => str(x as string)).filter((x) => x === "text" || x === "image")
+      const input = [...new Set(kinds)]
+      if (!input.length) throw new ModelConfigError(`${mid} 输入类型至少要包含 text 或 image`)
+      if (!input.includes("text")) throw new ModelConfigError(`${mid} 输入类型必须至少包含 text`)
+      entry.input = input as ("text" | "image")[]
+      // 推理配置：reasoning 开关 + 可用档位（含 max）+ 每模型默认档位；off = Pi 不发推理参数。
+      if (mo.reasoning === true) {
+        let efforts: ThinkingLevel[]
+        if (mo.reasoningEfforts === undefined) {
+          efforts = [...DEFAULT_REASONING_EFFORTS]
+        } else {
+          if (!Array.isArray(mo.reasoningEfforts)) throw new ModelConfigError(`${mid} 推理档位必须是数组`)
+          const lseen = new Set<string>()
+          efforts = mo.reasoningEfforts.map((lv) => {
+            const l = str(lv as string)
+            if (!(THINKING_LEVELS as readonly string[]).includes(l)) {
+              throw new ModelConfigError(`${mid} 推理档位不合法：${l}（可用 ${THINKING_LEVELS.join("/")}）`)
+            }
+            if (lseen.has(l)) throw new ModelConfigError(`${mid} 推理档位重复：${l}`)
+            lseen.add(l)
+            return l as ThinkingLevel
+          })
+          if (!efforts.length) throw new ModelConfigError(`${mid} 打开推理后至少需要一个推理档位`)
+        }
+        entry.reasoning = true
+        entry.reasoningEfforts = efforts
+        const d = str(mo.defaultEffort)
+        let def: ThinkingLevel = DEFAULT_THINKING_LEVEL
+        if (d) {
+          if (!(THINKING_LEVELS as readonly string[]).includes(d)) {
+            throw new ModelConfigError(`${mid} 默认档位不合法：${d}（可用 ${THINKING_LEVELS.join("/")}）`)
+          }
+          def = d as ThinkingLevel
+        }
+        if (!efforts.includes(def)) throw new ModelConfigError(`${mid} 默认档位 ${def} 不在可用推理档位里`)
+        entry.defaultEffort = def
+      }
+      // 仅 openai-completions 会在 toPiModelsJson 里写 compat；其它协议忽略此开关。
+      if (mo.supportsReasoningEffort === true) entry.supportsReasoningEffort = true
       return entry
     })
     const out: ProviderEntry = { id, name: str(o.name) || id, baseUrl, api, models }
@@ -187,14 +257,32 @@ export function toPiModelsJson(cfg: ModelConfig): { providers: Record<string, un
       baseUrl: p.baseUrl,
       api: p.api,
       apiKey: `\${${keyEnvName(p.id)}}`,
-      models: p.models.map((x) => ({
-        id: x.id,
-        name: x.name || x.id,
-        reasoning: false,
-        input: ["text"],
-        contextWindow: x.maxInput,
-        maxTokens: x.maxOutput,
-      })),
+      models: p.models.map((x) => {
+        const pi: Record<string, unknown> = {
+          id: x.id,
+          name: x.name || x.id,
+          reasoning: x.reasoning === true,
+          input: x.input && x.input.length ? x.input : ["text"],
+          contextWindow: x.maxInput,
+          maxTokens: x.maxOutput,
+        }
+        if (x.reasoning === true) {
+          // Pi getSupportedThinkingLevels 规则：xhigh/max 必须显式有键才算支持，其余档位 null 才算不支持。
+          // 未选中的档位写 null（不支持）；off 不写键（Pi 不发推理参数即视为 off，始终可用）。
+          const selected = new Set(x.reasoningEfforts ?? DEFAULT_REASONING_EFFORTS)
+          const map: Record<string, string | null> = {}
+          for (const lv of THINKING_LEVELS) {
+            if (lv === "off") continue
+            map[lv] = selected.has(lv) ? lv : null
+          }
+          pi.thinkingLevelMap = map
+        }
+        // openai-completions 自定义网关需要显式打开，否则 Pi 可能不发 reasoning_effort。
+        if (x.supportsReasoningEffort === true && p.api === "openai-completions") {
+          pi.compat = { ...(typeof pi.compat === "object" && pi.compat ? pi.compat : {}), supportsReasoningEffort: true }
+        }
+        return pi
+      }),
     }
   }
   return { providers }
@@ -259,6 +347,30 @@ export interface ConnectionResult {
   error?: string
 }
 
+/** 发现接口返回的单个模型（供前端多选导入的可预填元数据；数值均为 token 数，缺失字段由前端补默认）。 */
+export interface DiscoveredModel {
+  id: string
+  name: string
+  contextWindow?: number
+  maxInput?: number
+  maxOutput?: number
+  input?: ("text" | "image")[]
+  reasoning?: boolean
+}
+
+export interface DiscoveryResult {
+  /** 发现请求本身是否成功处理。 */
+  ok: boolean
+  /** 是否拿到了模型列表（非可询问协议为 false，见 reason）。 */
+  discovered: boolean
+  /** discovered=false 的中文原因（非可询问协议或拉取失败说明）。 */
+  reason?: string
+  models: DiscoveredModel[]
+  status?: number
+  latencyMs: number
+  error?: string
+}
+
 /** 直连（node:http/https，不经任何代理 agent），避免 HIS 代理拦截返回 504。 */
 function directRequest(
   url: string,
@@ -285,7 +397,102 @@ function redact(text: string, key: string): string {
   return key ? t.split(key).join("***") : t
 }
 
-/** 测试连接：openai-* 协议有 model 时发一次极小 chat completion，否则 GET /models。 */
+/** 模型列表端点：openai-* 用 GET {baseURL}/models；anthropic-messages 用原生 GET /v1/models（baseUrl 已含 /v1 则不重复拼）。 */
+function modelsListUrl(api: PiApi, baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/, "")
+  if (api === "anthropic-messages") return /\/v1$/u.test(base) ? `${base}/models` : `${base}/v1/models`
+  return `${base}/models`
+}
+
+/** anthropic-messages 原生用 x-api-key；OpenAI 兼容用 Bearer；anthropic 兼容网关两种都带上。 */
+function modelsListHeaders(api: PiApi, key: string): Record<string, string> {
+  const headers: Record<string, string> = { accept: "application/json" }
+  if (api === "anthropic-messages") {
+    if (key) headers["x-api-key"] = key
+    headers["anthropic-version"] = "2023-06-01"
+  }
+  if (key) headers.authorization = `Bearer ${key}`
+  return headers
+}
+
+const DISCOVERY_MAX_MODELS = 500
+
+function posNum(v: unknown): number | undefined {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : undefined
+}
+
+/** OpenAI 兼容 /models 响应 → 结构化模型列表（容忍 OpenRouter/vLLM 等常见字段名）。 */
+function parseOpenAIModels(j: unknown): DiscoveredModel[] {
+  const root = (j && typeof j === "object" ? j : {}) as Record<string, unknown>
+  const list: unknown[] = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : Array.isArray(j) ? (j as unknown[]) : []
+  const out: DiscoveredModel[] = []
+  for (const raw of list) {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+    const id = str(o.id)
+    if (!id) continue
+    const ctx = posNum(o.context_length ?? o.context_window ?? o.max_context_tokens ?? o.max_model_len ?? o.max_input_tokens)
+    const maxOut = posNum(o.max_completion_tokens ?? o.max_output_tokens ?? o.max_tokens)
+    const modality = (Array.isArray(o.input_modalities) ? o.input_modalities : Array.isArray(o.modalities) ? o.modalities : []) as unknown[]
+    const entry: DiscoveredModel = {
+      id,
+      name: str(o.display_name) || str(o.name) || id,
+      input: modality.some((x) => String(x).toLowerCase().includes("image")) ? ["text", "image"] : ["text"],
+    }
+    if (ctx !== undefined) {
+      entry.contextWindow = ctx
+      entry.maxInput = Math.max(1, maxOut !== undefined ? ctx - maxOut : ctx)
+    }
+    if (maxOut !== undefined) entry.maxOutput = maxOut
+    if (Array.isArray(o.supported_parameters) && (o.supported_parameters as unknown[]).some((x) => String(x) === "reasoning_effort")) entry.reasoning = true
+    out.push(entry)
+  }
+  return out.slice(0, DISCOVERY_MAX_MODELS).sort((a, b) => a.id.localeCompare(b.id))
+}
+
+/** anthropic-messages GET /v1/models 响应：data: [{ id, display_name }]。 */
+function parseAnthropicModels(j: unknown): DiscoveredModel[] {
+  const root = (j && typeof j === "object" ? j : {}) as Record<string, unknown>
+  const list: unknown[] = Array.isArray(root.data) ? root.data : Array.isArray(j) ? (j as unknown[]) : []
+  const out: DiscoveredModel[] = []
+  for (const raw of list) {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+    const id = str(o.id)
+    if (!id) continue
+    out.push({ id, name: str(o.display_name) || str(o.name) || id })
+  }
+  return out.slice(0, DISCOVERY_MAX_MODELS).sort((a, b) => a.id.localeCompare(b.id))
+}
+
+/**
+ * 拉取可用模型（结构化返回，供前端多选导入）：
+ * - openai-completions / openai-responses：带鉴权 GET {baseURL}/models；
+ * - anthropic-messages：原生 GET /v1/models（x-api-key + anthropic-version）；
+ * - 其余协议（google-generative-ai 等）：不发任何请求，返回 discovered:false + 「该协议无法询问，需手工填写」。
+ */
+export async function discoverProviderModels(
+  p: Pick<ProviderEntry, "baseUrl" | "api" | "apiKey">,
+  timeoutMs = 20_000,
+): Promise<DiscoveryResult> {
+  const t0 = Date.now()
+  if (!ASKABLE_APIS.includes(p.api)) {
+    return { ok: true, discovered: false, reason: DISCOVERY_UNSUPPORTED_REASON, models: [], latencyMs: 0 }
+  }
+  const key = p.apiKey || ""
+  try {
+    const r = await directRequest(modelsListUrl(p.api, p.baseUrl), { method: "GET", headers: modelsListHeaders(p.api, key), timeoutMs })
+    if (r.status < 200 || r.status >= 300) {
+      return { ok: false, discovered: false, reason: "模型列表接口请求失败", models: [], status: r.status, latencyMs: Date.now() - t0, error: redact(r.text, key) }
+    }
+    const j = JSON.parse(r.text) as unknown
+    const models = p.api === "anthropic-messages" ? parseAnthropicModels(j) : parseOpenAIModels(j)
+    return { ok: true, discovered: true, models, status: r.status, latencyMs: Date.now() - t0 }
+  } catch (e) {
+    return { ok: false, discovered: false, reason: "模型列表接口请求失败", models: [], latencyMs: Date.now() - t0, error: redact(String((e as Error).message || e), key) }
+  }
+}
+
+/** 测试连接：openai-completions 有 model 时发一次极小 chat completion；无 model 时按协议拉一次模型列表（兼做连通性测试）。 */
 export async function testProviderConnection(
   p: Pick<ProviderEntry, "baseUrl" | "api" | "apiKey">,
   model?: string,
@@ -307,10 +514,12 @@ export async function testProviderConnection(
       const msg = j.choices?.[0]?.message
       return { ok: true, status: r.status, latencyMs: Date.now() - t0, reply: String(msg?.content || msg?.reasoning_content || "").slice(0, 200) }
     }
-    const r = await directRequest(`${base}/models`, { method: "GET", headers, timeoutMs })
-    if (r.status < 200 || r.status >= 300) return { ok: false, status: r.status, latencyMs: Date.now() - t0, error: redact(r.text, key) }
-    const j = JSON.parse(r.text) as { data?: Array<{ id?: string }> }
-    return { ok: true, status: r.status, latencyMs: Date.now() - t0, models: (j.data ?? []).map((x) => String(x.id ?? "")).filter(Boolean) }
+    // 无 model：与发现接口同一套列表请求（openai-*/anthropic-messages 可询问；其余协议明确告知无法询问）。
+    const d = await discoverProviderModels(p, timeoutMs)
+    if (!d.discovered) {
+      return { ok: false, latencyMs: Date.now() - t0, error: d.error || d.reason || DISCOVERY_UNSUPPORTED_REASON }
+    }
+    return { ok: true, status: d.status, latencyMs: d.latencyMs, models: d.models.map((x) => x.id) }
   } catch (e) {
     return { ok: false, latencyMs: Date.now() - t0, error: redact(String((e as Error).message || e), key) }
   }

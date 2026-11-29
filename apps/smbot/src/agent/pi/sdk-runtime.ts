@@ -15,11 +15,15 @@ import { deniedToolNames, PINNED_PERMISSION_EXTENSION } from "./policy.js"
 import { defaultSessionPolicyBinder, type SessionPolicyBinding } from "./role-policy.js"
 import { buildSessionCustomTools, type ToolDefLike } from "./gated-tools.js"
 import {
+  DEFAULT_REASONING_EFFORTS,
+  DEFAULT_THINKING_LEVEL,
+  THINKING_LEVELS,
   ensureNoProxy,
   providerHosts,
   writePiModelConfig,
   type DefaultModelRef,
   type ModelConfig,
+  type ThinkingLevel,
 } from "./models.js"
 import { composePiSystemPrompt } from "./identity.js"
 
@@ -90,6 +94,8 @@ export class SdkPiRuntime implements PiRuntime {
   private loaded: string[] = []
   private cfgStamp = ""
   private cfg: ModelConfig | null = null
+  /** Pi 的 clampThinkingLevel（start 时随 SDK 懒加载；模型不支持所选档位时按规则收敛）。 */
+  private clampFn: ((model: unknown, level: string) => string) | null = null
   private sessions = new Map<string, PiSession>()
   private started = false
   private closed = false
@@ -102,6 +108,7 @@ export class SdkPiRuntime implements PiRuntime {
     // 密钥只经 setRuntimeApiKey 内存注入，绝不进环境变量；团队/游客会话没有任何执行工具，不存在子进程环境注入。
     for (const key of PI_RUNTIME_ENV_KEYS) process.env[key] = env.agentDir
     this.sdk = await import("@earendil-works/pi-coding-agent")
+    this.clampFn = (await import("@earendil-works/pi-ai")).clampThinkingLevel as unknown as (model: unknown, level: string) => string
     const cfg = this.opts.loadModels()
     ensureNoProxy(providerHosts(cfg))
     writePiModelConfig(env.agentDir, cfg)
@@ -206,6 +213,24 @@ export class SdkPiRuntime implements PiRuntime {
     return defaultSessionPolicyBinder({ agentDir: this.env?.agentDir ?? "", legacyCwd: this.opts.cwd })({ role: opts.role, requesterId: opts.requesterId })
   }
 
+  /**
+   * 新建会话 thinkingLevel（不再写死 "off"）：
+   * 1) 默认模型条目未开推理 → "off"（Pi 不发推理参数）；
+   * 2) 开了推理 → 该模型 defaultEffort（缺省时用全局默认 medium；必须在其 reasoningEfforts 内，规范化已保证）；
+   * 3) 再按模型真实能力 clamp（Pi clampThinkingLevel：所选档位不被支持时，先向上取最近的可用档，都不可用再向下取最高可用档）。
+   */
+  private resolveThinkingLevel(cfg: ModelConfig, ref: DefaultModelRef, model: unknown): ThinkingLevel {
+    const entry = cfg.providers.find((p) => p.id === ref.provider)?.models.find((x) => x.id === ref.model)
+    let level: ThinkingLevel = "off"
+    if (entry?.reasoning === true) {
+      const efforts = entry.reasoningEfforts ?? DEFAULT_REASONING_EFFORTS
+      level = entry.defaultEffort && efforts.includes(entry.defaultEffort) ? entry.defaultEffort : DEFAULT_THINKING_LEVEL
+    }
+    if (!this.clampFn) return level
+    const clamped = this.clampFn(model, level)
+    return (THINKING_LEVELS as readonly string[]).includes(clamped) ? (clamped as ThinkingLevel) : "off"
+  }
+
   async createSession(opts: { convKey: string; requesterId: string; kind: string; role?: string; binding?: SessionPolicyBinding }): Promise<string> {
     if (!this.started || !this.sdk || !this.env) throw new Error("pi_runtime_not_started")
     const cfg = await this.refreshModels()
@@ -223,12 +248,14 @@ export class SdkPiRuntime implements PiRuntime {
     const tools = this.opts.skipPolicyExclude ? wanted : allowedToolsForPolicy(binding.policy, wanted)
     // customTools 同名覆盖内置工具：路径门在工具层机械校验（..、绝对路径越界、符号链接、UNC/盘符、红线）
     const customTools = buildSessionCustomTools(this.sdk as unknown as Parameters<typeof buildSessionCustomTools>[0], binding, { only: tools }) as unknown as ToolDefLike[]
+    // 新建会话读配置档位并按模型能力 clamp；已有会话保持创建时的档位，不做中途热切换（后台保存后新会话生效）。
+    const thinkingLevel = this.resolveThinkingLevel(cfg, ref, model)
     const { session } = await this.sdk.createAgentSession({
       cwd: binding.cwd,
       agentDir: this.env.agentDir,
       modelRuntime: this.models!,
       model,
-      thinkingLevel: "off",
+      thinkingLevel,
       resourceLoader: loader,
       settingsManager: this.settings!,
       sessionManager: this.sdk.SessionManager.inMemory(binding.cwd),
