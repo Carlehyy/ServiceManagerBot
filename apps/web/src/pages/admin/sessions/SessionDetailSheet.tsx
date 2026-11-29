@@ -18,7 +18,7 @@ function MessageBubble({ m }: { m: DetailMessage }) {
       {isUser ? <UserRound className="size-3.5" /> : <Bot className="size-3.5" />}
     </span>
     <div className={cn('max-w-[82%]', !isUser && 'text-right')}>
-      <div className={cn('mb-1.5 flex items-center gap-2 text-[11px] text-muted-foreground', !isUser && 'justify-end')}>
+      <div className={cn('mb-1.5 flex items-center gap-2 text-xs text-muted-foreground', !isUser && 'justify-end')}>
         <span className="font-medium text-foreground">{isUser ? '用户' : '服务经理Bot'}</span><time>{m.ts}</time><span>来源：{isUser ? 'chat.jsonl' : 'questions.jsonl'}</span>{fromKb && <Badge variant="outline">知识库命中</Badge>}
       </div>
       <div className={cn('rounded-xl border px-4 py-3 text-left text-sm leading-6 shadow-[0_1px_1px_rgba(20,40,35,0.02)]', isUser ? 'rounded-tl-sm bg-card' : 'rounded-tr-sm border-primary/15 bg-mint/45')}>
@@ -66,14 +66,14 @@ export function SessionDetailSheet({ sessionKey, open, onOpenChange }: { session
 
   const s = detail?.session
   return <Sheet open={open} onOpenChange={onOpenChange}>
-    <SheetContent side="right" className="w-[92vw] gap-0 overflow-y-auto bg-background p-0 sm:max-w-3xl">
-      <SheetHeader className="sticky top-0 z-10 border-b bg-background/95 px-5 py-4 backdrop-blur">
+    <SheetContent side="right" className="w-[92vw] gap-0 overflow-hidden bg-background p-0 sm:max-w-3xl">
+      <SheetHeader className="shrink-0 border-b bg-background/95 px-5 py-4">
         <SheetTitle className="text-base">会话详情</SheetTitle>
         <SheetDescription className="text-xs">
           {detail ? `${detail.kind === 'dm' ? '私聊' : '群聊'} · ${detail.person}${detail.kind === 'group' && detail.groupId ? ` · 群 ${detail.groupId}` : ''}${detail.legacy ? ' · 含旧键（p:）时期记录' : ''}` : '正在读取落盘会话记录'}
         </SheetDescription>
       </SheetHeader>
-      <div className="space-y-6 p-5 sm:p-6">
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5 sm:p-6">
         {loading && <div className="space-y-3 pt-2"><Skeleton className="h-16" /><Skeleton className="h-28" /><Skeleton className="h-20" /></div>}
         {!loading && error && <Alert variant="destructive"><AlertDescription>加载失败：{error}。请确认登录状态后重试。</AlertDescription></Alert>}
 
@@ -88,7 +88,7 @@ export function SessionDetailSheet({ sessionKey, open, onOpenChange }: { session
 
           <section className="rounded-xl border bg-card p-4">
             <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2"><Wrench className="size-4 text-muted-foreground" /><div><Label htmlFor="session-show-tools" className="text-sm">工具执行过程</Label><p className="mt-0.5 text-[11px] text-muted-foreground">{detail.toolEvents.length} 条审计事件，默认隐藏</p></div></div>
+              <div className="flex items-center gap-2"><Wrench className="size-4 text-muted-foreground" /><div><Label htmlFor="session-show-tools" className="text-sm">工具执行过程</Label><p className="mt-0.5 text-xs text-muted-foreground">{detail.toolEvents.length} 条审计事件，默认隐藏</p></div></div>
               <Switch id="session-show-tools" checked={showTools} onCheckedChange={setShowTools} />
             </div>
             {showTools && <div className="mt-4 border-t pt-4">

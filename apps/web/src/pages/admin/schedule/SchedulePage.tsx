@@ -304,14 +304,14 @@ export function BotSchedulePage() {
 
   if (loading) return <Skeleton className="h-64" />
   return <>
-    <PageHead title="定时任务" desc="维护系统级自动任务，查看运行记录与用户创建的任务。用户任务保持只读，由对话中的 /定时 命令管理。"
+    <PageHead title="定时任务"
       right={<div className="flex gap-2">
         <Button variant="outline" onClick={() => load()}>刷新</Button>
         <Button onClick={() => save()} disabled={!dirty || saving}>{saving ? '保存中…' : '保存系统任务'}</Button>
       </div>} />
 
     <Tabs defaultValue="system">
-      <TabsList className="h-auto max-w-full flex-wrap justify-start">
+      <TabsList className="grid w-full grid-cols-2 overflow-visible sm:inline-flex sm:w-fit">
         <TabsTrigger value="system">系统任务（{tasks.length}）</TabsTrigger>
         <TabsTrigger value="state">运行状态（{Object.keys(stateTasks).length}）</TabsTrigger>
         <TabsTrigger value="user">用户任务（只读）</TabsTrigger>
@@ -325,8 +325,7 @@ export function BotSchedulePage() {
         <RootCard root={root} onChange={(k, v) => setRoot(r => ({ ...r, [k]: v }))} />
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <div>
-            <h2 className="text-base font-semibold">系统任务</h2>
-            <p className="mt-1 text-xs text-muted-foreground">共 {tasks.length} 项，展开单项后编辑详细配置。</p>
+            <h2 className="text-base font-semibold">系统任务 <span className="ml-1 font-numeric text-xs font-normal text-muted-foreground">{tasks.length} 项</span></h2>
           </div>
           <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" placeholder="搜索任务名称、ID 或动作" value={taskQuery} onChange={e => setTaskQuery(e.target.value)} /></div>
         </div>

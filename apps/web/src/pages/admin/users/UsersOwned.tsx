@@ -102,18 +102,13 @@ export function CommandPermitsCard({ cfg, onSaved }: { cfg: UsersCfgView; onSave
     finally { setSaving(false) }
   }
 
-  return <Card>
-    <CardContent className="py-4 space-y-5">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-lg font-semibold">命令许可名单（不是角色）</h3>
-        <Badge variant="secondary">L1 · 约5秒热加载</Badge>
+        <h3 className="text-base font-semibold">命令许可名单</h3>
+        <Badge variant="secondary">不参与角色认定</Badge>
       </div>
-      <p className="text-sm text-muted-foreground">
-        允许使用 <code className="font-mono text-xs">/定时</code>、<code className="font-mono text-xs">/监听</code> 命令的工号。
-        这份名单<strong>不是角色，也不能把人提升为团队成员或管理员</strong>：它只在后端「team_members 尚未显式写入」的 fail-safe 派生中被引用过；
-        本页保存过角色名单后，角色认定完全以「① 角色名单」为准，这里的名单不再参与任何角色派生。要变更角色请到上方名单编辑。
-        列表为空表示无人可使用该命令（仅不受名单限制的系统旁路除外）。
-      </p>
+      <p className="text-xs text-muted-foreground">分别允许使用 <code>/定时</code> 与 <code>/监听</code>；空名单表示无人可使用。</p>
       <div className="grid gap-4 md:grid-cols-2">
         <IdRows label="schedule_allowed（/定时）" hint="允许创建/管理个人定时任务的工号" values={schedule} onChange={setSchedule} placeholder="工号" />
         <IdRows label="watcher_allowed（/监听）" hint="允许创建/管理监听规则的工号" values={watcher} onChange={setWatcher} placeholder="工号" />
@@ -145,9 +140,7 @@ export function DeprecatedSenderListsCard({ cfg }: { cfg: UsersCfgView }) {
       </div>
       <Alert>
         <AlertDescription>
-          <code className="font-mono text-xs">sender_whitelist</code> / <code className="font-mono text-xs">sender_blacklist</code>
-          已弃用：运行时不再作为收消息名单，请改用私聊（dm_whitelist / dm_blacklist）与群内人员（group_member_whitelist / group_member_blacklist）名单。
-          本页面不提供其编辑器，也不会写回这两个键；以下存量条目仅供清理参考。
+          <code>sender_whitelist</code> / <code>sender_blacklist</code> 已弃用且只读，不再参与消息接入；请迁移到私聊或群成员名单。
         </AlertDescription>
       </Alert>
       {white.length > 0 && <div className="space-y-1"><Label className="text-xs text-muted-foreground">sender_whitelist（{white.length} 条）</Label><Chips items={white} /></div>}

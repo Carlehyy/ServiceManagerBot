@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Skeleton } from '@/components/ui/skeleton'
 
 /** 与后端一致：K = 1024 token。界面按 K 编辑，保存时换算成 token。 */
 const K = 1024
@@ -187,12 +188,12 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
     }
   }
 
-  return <Card>
+  return <Card className="border-0 shadow-sm">
     <CardContent className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
         <div className="flex items-center gap-3">
           <span className="flex size-9 items-center justify-center rounded-lg bg-mint text-green-strong"><Server className="size-[18px]" /></span>
-          <div><h2 className="text-base font-semibold">{p.name || '未命名 API'}</h2><p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{p.id || '尚未设置 ID'} · {p.models.length} 个模型</p></div>
+          <div><h2 className="text-base font-semibold">{p.name || '未命名 API'}</h2><p className="mt-0.5 font-mono text-[13px] text-muted-foreground">{p.id || '尚未设置 ID'} · {p.models.length} 个模型</p></div>
         </div>
         <div className="flex items-center gap-2">
           <Badge variant={p.apiKeySet ? 'secondary' : 'outline'}><KeyRound />{p.apiKeySet ? '密钥已配置' : '密钥未配置'}</Badge>
@@ -233,7 +234,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
           </div>
         </div>
         {discovery.discovered && <div className="max-h-72 overflow-y-auto rounded-md border">
-          <Table>
+          <Table className="min-w-[860px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10" />
@@ -275,10 +276,10 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
       </div>}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div><h3 className="text-sm font-semibold">模型列表</h3><p className="mt-1 text-xs text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p></div>
+        <div><h3 className="text-sm font-semibold">模型列表</h3><p className="mt-1 text-[13px] leading-5 text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p></div>
         <Badge variant="outline">1 K = 1024 token</Badge>
       </div>
-      <Table>
+      <Table className="min-w-[1040px]">
         <TableHeader>
           <TableRow>
             <TableHead>模型 ID</TableHead>
@@ -286,7 +287,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
             <TableHead className="w-32">最大输入 (K)</TableHead>
             <TableHead className="w-32">最大输出 (K)</TableHead>
             <TableHead className="w-16">默认</TableHead>
-            <TableHead className="w-32">操作</TableHead>
+            <TableHead className="w-48">操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -296,7 +297,7 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
             return <Fragment key={i}>
               <TableRow>
                 <TableCell>
-                  <Input className="font-mono" value={m.id} onChange={e => setModel(i, { id: e.target.value })} />
+                  <Input className="min-w-64 font-mono" value={m.id} onChange={e => setModel(i, { id: e.target.value })} />
                   {m.name && m.name !== m.id && <div className="mt-1 text-xs text-muted-foreground">{m.name}</div>}
                 </TableCell>
                 <TableCell><Input type="number" value={toK(m.contextWindow)} onChange={e => setModel(i, { contextWindow: fromK(e.target.value) })} /></TableCell>
@@ -396,14 +397,14 @@ export function BotModelsPage() {
     setProviders([...providers, { ...data.preset.provider, apiKey: '' }])
     if (!def) setDef(data.preset.defaultModel)
   }
-  if (!data) return null
+  if (!data) return <Skeleton className="h-64" />
   const meta: Meta = data.meta ?? { thinkingLevels: [...FALLBACK_THINKING_LEVELS], askableApis: [...FALLBACK_ASKABLE_APIS], unsupportedReason: FALLBACK_UNSUPPORTED_REASON }
   return <div className="space-y-5">
-    <PageHead title="模型配置" desc="管理自定义模型 API、可用模型与默认调用模型。支持多选导入、文本/图片输入类型和包含 max 的推理档位。"
-      right={<div className="flex flex-wrap gap-2">
+    <PageHead title="模型配置"
+      right={<div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
         <Button variant="outline" onClick={importPreset}><Download />导入预置模型</Button>
         <Button variant="outline" onClick={() => setProviders([...providers, { id: '', name: '', baseUrl: '', api: 'openai-completions', models: [] }])}><Plus />添加 API</Button>
-        <Button onClick={save} disabled={saving}>{saving ? '保存中…' : '保存全部配置'}</Button>
+        <Button className="col-span-2 sm:col-span-1" onClick={save} disabled={saving}>{saving ? '保存中…' : '保存全部配置'}</Button>
       </div>} />
     <div className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3 text-xs sm:flex-row sm:items-center">
       <span className="font-medium">当前默认模型</span>

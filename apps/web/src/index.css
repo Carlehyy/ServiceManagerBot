@@ -7,6 +7,7 @@
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-numeric: 'Mulish', var(--font-sans);
     --font-mono: ui-monospace, Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace;
     --color-success: var(--success);
     --color-warning: var(--warning);
@@ -57,13 +58,13 @@
     --radius-2xl: 14px;
     --radius-3xl: 16px;
     --radius-4xl: 20px;
-    --shadow-lift: 0 8px 24px rgba(15, 35, 31, 0.07);
-    --shadow-overlay: 0 18px 48px rgba(15, 35, 31, 0.16);
+    --shadow-lift: 0 10px 30px rgba(23, 48, 43, 0.07);
+    --shadow-overlay: 0 20px 56px rgba(15, 35, 31, 0.18);
 }
 
-/* 服务经理Bot 管理台：低饱和灰绿画布、清晰边界与高密度中文排版。 */
+/* 冷白工作纸、墨青主操作、雾蓝数据与杏橙待办。 */
 :root {
-    --background: #f5f7f8;
+    --background: #f3f6f7;
     --foreground: #172321;
     --card: #ffffff;
     --card-foreground: #172321;
@@ -71,61 +72,87 @@
     --popover-foreground: #172321;
     --primary: #176b52;
     --primary-foreground: #ffffff;
-    --secondary: #eef2f2;
+    --secondary: #edf2f2;
     --secondary-foreground: #344542;
-    --muted: #f0f3f3;
-    --muted-foreground: #687673;
-    --accent: #eaf3f0;
+    --muted: #eef2f2;
+    --muted-foreground: #596b66;
+    --accent: #e7f2ed;
     --accent-foreground: #145742;
-    --destructive: #c53b46;
-    --border: #e1e6e5;
-    --input: #d7dfdd;
-    --ring: #4c927c;
-    --success: #197354;
-    --warning: #9a641c;
-    --warning-surface: #fff7e6;
-    --hot: #c53b46;
+    --destructive: #b4232f;
+    --border: #dfe6e4;
+    --input: #d3deda;
+    --ring: #397f69;
+    --success: #176b52;
+    --warning: #925a16;
+    --warning-surface: #fff5e5;
+    --hot: #bd3542;
     --cold: #346ca8;
     --warm: #b9642c;
     --premium: #735caa;
-    --mint: #e5f3ed;
-    --green-strong: #115740;
-    --code: #f4f6f6;
+    --mint: #e4f2ec;
+    --green-strong: #10543f;
+    --code: #f2f5f4;
     --code-foreground: #293936;
     --chart-1: #176b52;
     --chart-2: #346ca8;
     --chart-3: #b9642c;
-    --chart-4: #c53b46;
+    --chart-4: #bd3542;
     --chart-5: #735caa;
     --radius: 0.625rem;
-    --sidebar: #fbfcfc;
+    --sidebar: #f8faf9;
     --sidebar-foreground: #3e4d49;
     --sidebar-primary: #176b52;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #e9f2ef;
+    --sidebar-accent: #e4efeb;
     --sidebar-accent-foreground: #145742;
-    --sidebar-border: #e1e6e5;
-    --sidebar-ring: #4c927c;
+    --sidebar-border: #dfe6e4;
+    --sidebar-ring: #397f69;
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  body { @apply bg-background text-foreground antialiased; font-size: 14px; font-weight: 400; }
   html { @apply font-sans; }
+  body { @apply bg-background text-foreground antialiased; font-size: 14px; font-weight: 400; }
   h1, h2, h3 { @apply text-foreground; font-weight: 650; letter-spacing: -0.015em; }
   button, input, textarea, select { font: inherit; }
   button, a, summary, select { -webkit-tap-highlight-color: transparent; }
+  button, summary, a { touch-action: manipulation; }
   code { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-[12px] font-medium text-foreground; }
   pre { @apply font-mono; }
+  summary::marker { color: var(--muted-foreground); }
   ::selection { @apply bg-mint text-green-strong; }
 }
 
-/* 始终为滚动条预留位置，避免内容高度变化时页面左右跳动 */
-html {
-  scrollbar-gutter: stable;
+html { scrollbar-gutter: stable; }
+html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }
+
+.font-numeric { font-family: var(--font-numeric); font-variant-numeric: tabular-nums; }
+
+.admin-page-enter { animation: admin-page-enter 380ms cubic-bezier(.22,.8,.3,1) both; }
+@keyframes admin-page-enter {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
 }
-/* Radix 弹窗锁滚动时会给 body 补 margin/padding，已有预留就不需要再补 */
-html body[data-scroll-locked] {
-  margin-right: 0 !important;
-  padding-right: 0 !important;
+
+.overview-surface {
+  background:
+    radial-gradient(circle at 49% 40%, rgba(23, 107, 82, .09), transparent 32%),
+    radial-gradient(circle at 86% 12%, rgba(185, 100, 44, .055), transparent 25%),
+    linear-gradient(135deg, #fbfdfc 0%, #f5f9f8 58%, #f7f9fb 100%);
+}
+
+.service-map-link { color: var(--muted-foreground); cursor: pointer; }
+.service-map-link:hover { color: var(--green-strong); }
+.service-map-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
+.flow-particle { opacity: .8; }
+
+* { scrollbar-width: thin; scrollbar-color: #c4d0cc transparent; }
+
+@media (max-width: 639px) {
+  input, textarea, select { font-size: 16px !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  .flow-particle { display: none; }
 }

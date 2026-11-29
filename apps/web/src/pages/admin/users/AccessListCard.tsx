@@ -181,24 +181,20 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
     setRows(rs => rs.map((r, idx) => idx === i ? { ...r, ...patch } : r))
   }
 
-  return <Card>
-    <CardContent className="py-4 space-y-5">
+  return <Card className="border-0 bg-transparent shadow-none">
+    <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-lg font-semibold">接入名单：私聊 / 群 / 群成员（白名单 · 黑名单）</h3>
-        <Badge variant="secondary">L1 · 约5秒热加载</Badge>
+        <h3 className="text-base font-semibold">私聊 / 群 / 群成员</h3>
+        <Badge variant="secondary">L1 · 热加载</Badge>
       </div>
-      <p className="text-sm text-muted-foreground">
-        这一层只决定「能不能被服务经理Bot 回话」，不是角色名单：<strong>白名单不能提升角色，黑名单不能代替从角色名单除名</strong>。
-        私聊、群、某个群里的成员分开控制，互不影响：群权限不等于私聊权限。管理员（admin_acct）始终可以对话；
-        其余人的角色只看上方「① 角色名单」，未列入者一律游客、只能走已发布 FAQ。
-        同一来源的同一对象不能同时出现在白名单和黑名单，保存会被拒绝。运行时若有脏数据，黑名单优先。
-      </p>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer font-medium">接入规则</summary>
+        <p className="mt-2 leading-5">白名单不能提升角色，黑名单不能代替角色除名。私聊、群与群成员分别控制；同一对象不能同时位于白名单和黑名单，运行时黑名单优先。</p>
+      </details>
 
       <div className="space-y-2">
         <h4 className="font-medium">私聊人员</h4>
-        <p className="text-xs text-muted-foreground">
-          白名单为空时，除黑名单外都允许私聊。白名单非空时只回复名单中的工号。黑名单命中则回复「没有权限」，不贴「收到」，也不写入可写会话。
-        </p>
+        <p className="text-xs text-muted-foreground">白名单为空时默认允许；黑名单命中则回复「没有权限」。</p>
         <div className="grid gap-4 md:grid-cols-2">
           <IdTable label="私聊白名单（工号）" hint="为空则除黑名单外都允许" values={dmW} onChange={setDmW} placeholder="工号" />
           <IdTable label="私聊黑名单（工号）" hint="命中则回复「没有权限」" values={dmB} onChange={setDmB} placeholder="工号" />
@@ -210,13 +206,11 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
         {groupAllowEmpty && (
           <Alert>
             <AlertDescription>
-              当前群白名单（含兼容字段 group_ids）为空：所有群都将静默不回，包括「没有权限」也不会发送。上线前请先登记服务经理相关群。私聊不受此条影响。
+              当前群白名单为空：所有群均静默不回，私聊不受影响。
             </AlertDescription>
           </Alert>
         )}
-        <p className="text-xs text-muted-foreground">
-          必须把群登记到白名单（或兼容字段 group_ids）后才会响应。空名单 = 所有群都不回。未登记或被拉黑的群保持静默。
-        </p>
+        <p className="text-xs text-muted-foreground">仅登记群可响应；空名单 = 所有群都不回。</p>
         <div className="grid gap-4 md:grid-cols-2">
           <IdTable label="群白名单（群 ID）" hint="为空则所有群都不回" values={gW} onChange={setGW} placeholder="群 ID" />
           <IdTable label="群黑名单（群 ID）" hint="命中则该群静默" values={gB} onChange={setGB} placeholder="群 ID" />
@@ -231,9 +225,7 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
 
       <div className="space-y-2">
         <h4 className="font-medium">群内人员名单</h4>
-        <p className="text-xs text-muted-foreground">
-          只对已允许的群生效。某群的成员白名单为空时，该群内除黑名单外都允许。成员被拒绝时回复「没有权限」（引用原消息），不写入可写会话。
-        </p>
+        <p className="text-xs text-muted-foreground">只对已允许的群生效；成员白名单为空时默认允许。</p>
         <Table>
           <TableHeader>
             <TableRow>
