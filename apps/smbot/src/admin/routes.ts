@@ -16,6 +16,7 @@ import { tokenOk } from "./token.js"
 import { registerModelRoutes } from "./models.js"
 import { registerFaqRoutes } from "./faq.js"
 import { registerScheduleRoutes } from "./schedule.js"
+import { registerSessionsRoutes } from "./sessions.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { ROLE_CONFIG_KEYS, describeRoleChange, roleConfigView, validateRoleConfig } from "./roles.js"
 import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
@@ -571,5 +572,6 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   })
 
   await registerModelRoutes(app, deps)
+  await registerSessionsRoutes(app, deps)
 }
 
