@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { PageHead } from '@/components/layout'
+import { EmptyState, PageHead } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { ChevronDown, ChevronRight, Search } from 'lucide-react'
 import { isValidCron } from './cron'
 import { fetchSchedule, saveSystemSchedule, type ScheduleResp, type TaskDraft } from './api'
 
@@ -57,7 +58,7 @@ function RootCard({ root, onChange }: { root: Record<string, unknown>; onChange:
   const others = Object.keys(root).filter(k => !KNOWN_ROOT_FIELDS.has(k))
   return (
     <Card>
-      <CardHeader className="py-3"><CardTitle className="text-base">根配置（tasks.json 顶层）</CardTitle></CardHeader>
+      <CardHeader className="py-3"><CardTitle className="text-base">调度基础设置</CardTitle></CardHeader>
       <CardContent className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="时区（timezone）">
@@ -87,6 +88,7 @@ function TaskCard({ index, task, status, onChange }: {
   status?: Record<string, unknown>
   onChange: (patch: Record<string, unknown>) => void
 }) {
+  const [expanded, setExpanded] = useState(false)
   const s = (k: string) => (task[k] == null ? '' : String(task[k]))
   const rec = task.receiver && typeof task.receiver === 'object' && !Array.isArray(task.receiver)
     ? (task.receiver as Record<string, unknown>) : {}
@@ -106,11 +108,15 @@ function TaskCard({ index, task, status, onChange }: {
           {typeof status?.last_status === 'string' && <Badge variant="secondary">{status.last_status}</Badge>}
         </div>
         <div className="flex items-center gap-2">
+          <Button type="button" variant="ghost" size="sm" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}>
+            {expanded ? <ChevronDown /> : <ChevronRight />}配置
+          </Button>
+          <span className="h-4 w-px bg-border" />
           <Switch checked={task.enabled !== false} onCheckedChange={v => onChange({ enabled: v })} aria-label="启用开关" />
-          <span className="text-xs text-muted-foreground">{task.enabled !== false ? '启用' : '停用'}</span>
+          <span className="w-8 text-xs text-muted-foreground">{task.enabled !== false ? '启用' : '停用'}</span>
         </div>
       </CardHeader>
-      <CardContent className="space-y-3">
+      {expanded && <CardContent className="space-y-4 border-t bg-muted/15 pt-5">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="cron 时间表达式" error={cronError}>
             <Input className="font-mono" value={cron} onChange={e => onChange({ cron: e.target.value })} placeholder="5 0 * * *" />
@@ -163,7 +169,7 @@ function TaskCard({ index, task, status, onChange }: {
             </pre>
           </details>
         )}
-      </CardContent>
+      </CardContent>}
     </Card>
   )
 }
@@ -222,6 +228,7 @@ export function BotSchedulePage() {
   const [origJson, setOrigJson] = useState('')
   const [jsonText, setJsonText] = useState('')
   const [saving, setSaving] = useState(false)
+  const [taskQuery, setTaskQuery] = useState('')
 
   const load = () => fetchSchedule().then(d => {
     setResp(d)
@@ -291,17 +298,20 @@ export function BotSchedulePage() {
   const stOf = (id: string): Record<string, unknown> | undefined => stateTasks[String(id).trim()]
   const userTasks: TaskDraft[] = Array.isArray((resp?.user as Record<string, unknown> | undefined)?.tasks)
     ? (resp!.user.tasks as TaskDraft[]) : []
+  const query = taskQuery.trim().toLowerCase()
+  const visibleTasks = tasks.map((task, index) => ({ task, index })).filter(({ task }) =>
+    !query || `${String(task.id ?? '')} ${String(task.label ?? '')} ${String(task.action ?? '')}`.toLowerCase().includes(query))
 
   if (loading) return <Skeleton className="h-64" />
   return <>
-    <PageHead title="定时任务" desc="编辑系统定时任务（tasks.json）；用户任务与运行状态只读。"
+    <PageHead title="定时任务" desc="维护系统级自动任务，查看运行记录与用户创建的任务。用户任务保持只读，由对话中的 /定时 命令管理。"
       right={<div className="flex gap-2">
         <Button variant="outline" onClick={() => load()}>刷新</Button>
         <Button onClick={() => save()} disabled={!dirty || saving}>{saving ? '保存中…' : '保存系统任务'}</Button>
       </div>} />
 
     <Tabs defaultValue="system">
-      <TabsList>
+      <TabsList className="h-auto max-w-full flex-wrap justify-start">
         <TabsTrigger value="system">系统任务（{tasks.length}）</TabsTrigger>
         <TabsTrigger value="state">运行状态（{Object.keys(stateTasks).length}）</TabsTrigger>
         <TabsTrigger value="user">用户任务（只读）</TabsTrigger>
@@ -313,9 +323,16 @@ export function BotSchedulePage() {
           <Alert><AlertDescription>已检测到用户任务文件（tasks_user.json）。用户任务默认不编辑，由 /定时 命令管理，见「用户任务」页签。</AlertDescription></Alert>
         )}
         <RootCard root={root} onChange={(k, v) => setRoot(r => ({ ...r, [k]: v }))} />
-        {tasks.length === 0 && <p className="text-sm text-muted-foreground">暂无系统任务（tasks 为空）。</p>}
-        {tasks.map((t, i) => (
-          <TaskCard key={i} index={i} task={t} status={stOf(String(t.id ?? ''))} onChange={patch => updTask(i, patch)} />
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div>
+            <h2 className="text-base font-semibold">系统任务</h2>
+            <p className="mt-1 text-xs text-muted-foreground">共 {tasks.length} 项，展开单项后编辑详细配置。</p>
+          </div>
+          <div className="relative w-full sm:w-64"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" placeholder="搜索任务名称、ID 或动作" value={taskQuery} onChange={e => setTaskQuery(e.target.value)} /></div>
+        </div>
+        {visibleTasks.length === 0 && <EmptyState title={tasks.length ? '没有匹配的系统任务' : '暂无系统任务'} desc={tasks.length ? '请调整搜索关键词。' : '当前 tasks 为空。'} />}
+        {visibleTasks.map(({ task, index }) => (
+          <TaskCard key={index} index={index} task={task} status={stOf(String(task.id ?? ''))} onChange={patch => updTask(index, patch)} />
         ))}
       </TabsContent>
 

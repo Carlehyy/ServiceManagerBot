@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
-import { PageHead } from '@/components/layout'
+import { EmptyState, PageHead } from '@/components/layout'
+import { Minus, Plus, RefreshCw, Save } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -34,8 +35,8 @@ const FONT_MAX = 20
 
 /** 隔离/现网模式对用户可见的标注。 */
 function modeLine(mode: 'isolated' | 'shared', path: string): string {
-  const modeLabel = mode === 'shared' ? '现网共享模式' : '隔离模式（读写开发副本）'
-  return path ? `${modeLabel} · 当前文件 ${path}` : modeLabel
+  const modeLabel = mode === 'shared' ? '现网共享数据源' : '隔离开发副本'
+  return path ? `${modeLabel} · ${path.split(/[\\/]/).pop()}` : modeLabel
 }
 
 export function BotFaqPage() {
@@ -86,36 +87,29 @@ export function BotFaqPage() {
   return <>
     <PageHead
       title="知识治理"
-      desc="当前数据源：FAQ——已发布 FAQ 与待合并条目可编辑保存，检视队列只读。"
+      desc="维护已发布 FAQ 与待合并条目，查看 Bot 生成的检视队列。当前仅使用本地 FAQ 数据源。"
+      right={<Button variant="outline" onClick={() => load()}><RefreshCw />刷新内容</Button>}
     />
-    <Alert>
+    <Alert className="border-primary/15 bg-mint/40">
       <AlertDescription>
-        当前知识源为本地 FAQ 文件（后台编辑 + 既有午夜合并 / 检视流程）。后续计划切换为第三方知识库平台：届时本页将改为「选择数据源 / 连接与发布状态」管理，不再内置 FAQ 编辑器；本轮不接入任何第三方平台，也不预留相关配置。
+        已发布与待合并内容可编辑，检视队列只读。后续如切换第三方知识库，本页职责将随数据源调整；当前未接入第三方平台。
       </AlertDescription>
     </Alert>
-    <Tabs defaultValue="faq" className="mt-4">
-      <TabsList>
-        <TabsTrigger value="faq">FAQ.md</TabsTrigger>
-        <TabsTrigger value="pending">FAQ_pending.md</TabsTrigger>
-        <TabsTrigger value="review">检视队列（{review.length}）</TabsTrigger>
+    <Tabs defaultValue="faq" className="mt-5">
+      <TabsList className="h-auto flex-wrap justify-start">
+        <TabsTrigger value="faq">已发布 FAQ</TabsTrigger>
+        <TabsTrigger value="pending">待合并条目</TabsTrigger>
+        <TabsTrigger value="review">检视队列 <Badge variant="secondary">{review.length}</Badge></TabsTrigger>
       </TabsList>
       <TabsContent value="faq" className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs text-muted-foreground">{modeLine(mode, paths.faq)}</p>
+        <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2"><Badge variant="secondary">可编辑</Badge><p className="text-xs text-muted-foreground" title={paths.faq}>{modeLine(mode, paths.faq)}</p></div>
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline" size="sm" disabled={fontSize <= FONT_MIN}
-              onClick={() => setFontSize(s => Math.max(FONT_MIN, s - 1))}
-              aria-label="缩小字号"
-            >A-</Button>
-            <Button
-              variant="outline" size="sm" disabled={fontSize >= FONT_MAX}
-              onClick={() => setFontSize(s => Math.min(FONT_MAX, s + 1))}
-              aria-label="放大字号"
-            >A+</Button>
-            <Button onClick={() => save('faq')} disabled={faq === orig.faq || saving !== null}>
-              {saving === 'faq' ? '保存中…' : '保存 FAQ.md'}
-            </Button>
+            <Button variant="outline" size="icon-sm" disabled={fontSize <= FONT_MIN} onClick={() => setFontSize(s => Math.max(FONT_MIN, s - 1))} aria-label="缩小字号"><Minus /></Button>
+            <span className="w-8 text-center text-xs text-muted-foreground">{fontSize}px</span>
+            <Button variant="outline" size="icon-sm" disabled={fontSize >= FONT_MAX} onClick={() => setFontSize(s => Math.min(FONT_MAX, s + 1))} aria-label="放大字号"><Plus /></Button>
+            <span className="mx-1 h-4 w-px bg-border" />
+            <Button size="sm" onClick={() => save('faq')} disabled={faq === orig.faq || saving !== null}><Save />{saving === 'faq' ? '保存中…' : '保存 FAQ'}</Button>
           </div>
         </div>
         <Textarea
@@ -127,11 +121,9 @@ export function BotFaqPage() {
       </TabsContent>
       <TabsContent value="pending" className="space-y-3">
         <Alert><AlertDescription>待合并条目，通常由调度任务 faq_merge 处理，不在本页触发调度。</AlertDescription></Alert>
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs text-muted-foreground">{modeLine(mode, paths.pending)}</p>
-          <Button onClick={() => save('pending')} disabled={pending === orig.pending || saving !== null}>
-            {saving === 'pending' ? '保存中…' : '保存 FAQ_pending.md'}
-          </Button>
+        <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2"><Badge variant="secondary">可编辑</Badge><p className="text-xs text-muted-foreground" title={paths.pending}>{modeLine(mode, paths.pending)}</p></div>
+          <Button size="sm" onClick={() => save('pending')} disabled={pending === orig.pending || saving !== null}><Save />{saving === 'pending' ? '保存中…' : '保存待合并条目'}</Button>
         </div>
         <Textarea
           className="min-h-[55vh] font-mono"
@@ -145,8 +137,8 @@ export function BotFaqPage() {
           <p className="text-xs text-muted-foreground">{modeLine(mode, paths.review)}</p>
           <Badge variant="secondary">只读</Badge>
         </div>
-        <Alert><AlertDescription>FAQ_review.json 由 Bot 维护，一期只读。</AlertDescription></Alert>
-        <pre className="overflow-auto rounded-md border bg-code p-3 text-xs max-h-[65vh]">{JSON.stringify(review, null, 2)}</pre>
+        <Alert><AlertDescription>检视队列由 Bot 维护，仅用于查看，不提供编辑或发布操作。</AlertDescription></Alert>
+        {review.length === 0 ? <EmptyState title="检视队列为空" desc="Bot 生成待检视条目后会显示在这里。" /> : <pre className="max-h-[65vh] overflow-auto rounded-lg border bg-code p-4 font-mono text-xs leading-6">{JSON.stringify(review, null, 2)}</pre>}
       </TabsContent>
     </Tabs>
   </>

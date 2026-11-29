@@ -2,14 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
 import type { Cfg, FieldMeta } from '@/lib/botConfig'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Search } from 'lucide-react'
+import { SectionHead } from '@/components/layout'
 import { USERS_OWNED_CONFIG_KEYS, sectionOf, type SectionId } from './sections'
 
 /** 07 系统配置：键位小节归位定义（用户配置专属键跳过清单等）见 ./sections.ts；此处保留再导出以维持 OWNERSHIP.md 所指入口不变。 */
@@ -29,7 +31,7 @@ function ValueEditor({ k, value, meta, onChange }: { k: string; value: any; meta
     return <span className="text-sm text-muted-foreground">{value.configured ? '已配置（不回显）' : '未配置'}</span>
   }
   if (meta.type === 'boolean' || typeof value === 'boolean') {
-    return <input type="checkbox" checked={!!value} onChange={e => onChange(e.target.checked)} />
+    return <Switch checked={!!value} onCheckedChange={onChange} aria-label={`${k} 开关`} />
   }
   if (meta.type === 'object' || meta.type === 'array' || (value !== null && typeof value === 'object')) {
     return <Textarea className="font-mono text-xs min-h-24" value={JSON.stringify(value ?? (meta.type === 'array' ? [] : {}), null, 2)}
@@ -53,32 +55,34 @@ const KEY_NOTES: Record<string, string> = {
 
 const SECTIONS: Record<SectionId, { title: string; desc: string }> = {
   identity: {
-    title: '① 身份与对话行为',
-    desc: '机器人身份、会话上下文与回复/路由行为。除特别说明外为 L1，保存后约 5 秒热加载。',
+    title: '身份与对话行为',
+    desc: '机器人身份、会话上下文与回复行为。除特别说明外，保存后约 5 秒热加载。',
   },
   feature: {
-    title: '② 功能参数（现有已有，仅归位）',
-    desc: '值班提醒、MR 检视与进度（全部 mr_*）、监听器数值/文案参数、群行为等现有功能参数，仅从原配置页归位，保持可编辑，不含新增能力。',
+    title: '功能参数',
+    desc: '值班提醒、MR 检视、监听器与群行为等现有功能参数，配置语义保持不变。',
   },
   agentPath: {
-    title: '③ Agent 与路径（L0 需重启）',
-    desc: 'Agent 后端/权限模式与 L0 路径、端口、热加载总开关，改动需重启进程生效。注意：agent_backend / agent_permission_mode / agent_fallback_to_print 为装配期快照，保存后需重启服务经理Bot 进程生效（徽章沿用字段 meta，不改 schema）。',
+    title: 'Agent 与路径',
+    desc: 'Agent 后端、权限模式与 L0 路径等配置。带有「需重启」标记的字段，保存后需重启服务经理Bot 才能生效。',
   },
 }
 
 function FieldCard({ cfg, draft, k, dirty, onChange }: {
   cfg: Cfg; draft: Record<string, any>; k: string; dirty: boolean; onChange: (v: any) => void
 }) {
-  return <Card><CardContent className="py-4 space-y-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <Label className="font-mono text-sm">{k}</Label>
-      <LayerBadge meta={cfg.fields[k]} />
-      {dirty && <Badge>已改</Badge>}
+  return <div className="grid gap-4 rounded-lg border bg-card p-4 lg:grid-cols-[minmax(240px,0.85fr)_minmax(320px,1.15fr)] lg:items-start">
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <Label className="font-mono text-[13px] font-medium">{k}</Label>
+        <LayerBadge meta={cfg.fields[k]} />
+        {dirty && <Badge>未保存</Badge>}
+      </div>
+      {cfg.fields[k].description && <p className="mt-2 text-xs leading-5 text-muted-foreground">{cfg.fields[k].description}</p>}
+      {KEY_NOTES[k] && <p className="mt-2 border-l-2 border-primary/25 pl-2 text-xs leading-5 text-muted-foreground">{KEY_NOTES[k]}</p>}
     </div>
-    {cfg.fields[k].description && <p className="text-xs text-muted-foreground">{cfg.fields[k].description}</p>}
-    {KEY_NOTES[k] && <p className="text-xs text-muted-foreground border-l-2 pl-2">{KEY_NOTES[k]}</p>}
-    <ValueEditor k={k} value={draft[k]} meta={cfg.fields[k]} onChange={onChange} />
-  </CardContent></Card>
+    <div className="min-w-0 lg:pt-0.5"><ValueEditor k={k} value={draft[k]} meta={cfg.fields[k]} onChange={onChange} /></div>
+  </div>
 }
 
 export function SystemConfigSection() {
@@ -131,33 +135,30 @@ export function SystemConfigSection() {
   if (!cfg) return <Skeleton className="h-64" />
   const set = (k: string) => (v: any) => setDraft(d => ({ ...d, [k]: v }))
   const editable: SectionId[] = ['identity', 'feature', 'agentPath']
-  return <div className="space-y-8">
-    <Alert><AlertDescription>{cfg.note}{cfg.files?.localPresent ? ' 检测到 local.json，显示值为合并后的生效配置；保存只写入 config.json。' : ''}{cfg.files?.secretsPresent ? ' 已存在 secrets.json。' : ''}</AlertDescription></Alert>
-    <div className="flex gap-3 items-center">
-      <Input placeholder="搜索字段…" value={q} onChange={e => setQ(e.target.value)} className="max-w-xs" />
+  return <div className="space-y-5">
+    <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:items-center">
+      <div className="relative flex-1 sm:max-w-sm"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input placeholder="搜索字段名或说明" value={q} onChange={e => setQ(e.target.value)} className="pl-9" /></div>
+      <p className="text-xs text-muted-foreground sm:ml-auto">仅显示系统级字段，名单配置不会重复出现。</p>
       <Button onClick={save} disabled={!dirty.length}>保存改动{dirty.length ? `（${dirty.length}）` : ''}</Button>
     </div>
+    <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground">
+      <summary className="cursor-pointer font-medium">配置来源与生效说明</summary>
+      <p className="mt-3 border-t pt-3 leading-5">{cfg.note}{cfg.files?.localPresent ? ' 检测到 local.json，显示值为合并后的生效配置；保存只写入 config.json。' : ''}{cfg.files?.secretsPresent ? ' 已存在 secrets.json。' : ''}</p>
+    </details>
 
-    {editable.map(sec => grouped[sec].length ? <section key={sec} className="space-y-3">
-      <div>
-        <h2 className="text-lg font-semibold">{SECTIONS[sec].title}</h2>
-        <p className="text-sm text-muted-foreground">{SECTIONS[sec].desc}</p>
-      </div>
-      <div className="space-y-3">
-        {grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}
-      </div>
-    </section> : null)}
-
-    {grouped.secret.length ? <section className="space-y-3">
-      <div>
-        <h2 className="text-lg font-semibold">④ 密钥（只显状态）</h2>
-        <p className="text-sm text-muted-foreground">
-          只显示是否已配置，不回显、本页不提供密钥填写器；凭据写入请直接编辑 eabot_config/secrets.json（或 config/secrets.json），接口侧对密钥键读写均拒绝。
-        </p>
-      </div>
-      <div className="space-y-3">
-        {grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}
-      </div>
-    </section> : null}
+    <Tabs defaultValue="identity">
+      <TabsList className="h-auto max-w-full flex-wrap justify-start">
+        {editable.map(sec => <TabsTrigger key={sec} value={sec}>{SECTIONS[sec].title}<Badge variant="secondary">{grouped[sec].length}</Badge></TabsTrigger>)}
+        <TabsTrigger value="secret">密钥状态<Badge variant="secondary">{grouped.secret.length}</Badge></TabsTrigger>
+      </TabsList>
+      {editable.map(sec => <TabsContent key={sec} value={sec} className="mt-5 space-y-4">
+        <SectionHead title={SECTIONS[sec].title} desc={SECTIONS[sec].desc} />
+        {grouped[sec].length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">当前分组没有匹配字段</div> : <div className="space-y-3">{grouped[sec].map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={dirty.includes(k)} onChange={set(k)} />)}</div>}
+      </TabsContent>)}
+      <TabsContent value="secret" className="mt-5 space-y-4">
+        <SectionHead title="密钥状态" desc="只显示是否已配置，不回显，也不提供第二套密钥编辑器。凭据仍在既有 secrets.json 中维护。" />
+        {grouped.secret.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">没有匹配或已识别的密钥字段</div> : <div className="space-y-3">{grouped.secret.map(k => <FieldCard key={k} cfg={cfg} draft={draft} k={k} dirty={false} onChange={() => {}} />)}</div>}
+      </TabsContent>
+    </Tabs>
   </div>
 }

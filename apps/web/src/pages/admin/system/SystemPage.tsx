@@ -1,21 +1,23 @@
+import { Activity, FileText, SlidersHorizontal } from 'lucide-react'
 import { PageHead } from '@/components/layout'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SystemConfigSection } from './ConfigSection'
 import { L2Section } from './L2Section'
 import { RuntimeSection } from './RuntimePage'
 
-/** 系统配置归位页（07）：①身份与对话行为 ②功能参数 ③Agent 与路径（L0 需重启）④密钥（只显状态）⑤L2 文案 ⑥运行与日志，同一 Tab 内分小节。
- *  名单与角色相关键在「用户配置」维护（跳过清单见 ./sections.ts 的 USERS_OWNED_CONFIG_KEYS）；分类标注详见 ./NOTES.md。 */
+/** 系统配置归位页：参数、L2 文案与运行日志分区展示，职责与既有接口保持不变。 */
 export function SystemPage() {
   return <>
-    <PageHead title="系统配置" desc="系统级配置归位页：身份与对话行为、功能参数、Agent 与路径、密钥状态、L2 文案，以及运维区（进程、端口、日志、PM2 控制）。名单与角色相关键在「用户配置」维护。" />
-    <Alert className="mb-6"><AlertDescription>
-      字段分类标注：本页各项均为「现有已有（保持可编辑）」或「仅归位」（自原配置/运行页搬来、语义不变）；未确认的新能力一律不做，清单见 pages/admin/system/NOTES.md。
-    </AlertDescription></Alert>
-    <div className="space-y-10">
-      <SystemConfigSection />
-      <L2Section />
-      <RuntimeSection />
-    </div>
+    <PageHead title="系统配置" desc="集中维护系统参数、提示词与文案，并查看运行状态和日志。角色与接入名单统一在「用户配置」中管理。" />
+    <Tabs defaultValue="config">
+      <TabsList className="h-11 w-full max-w-xl justify-start">
+        <TabsTrigger value="config"><SlidersHorizontal />系统参数</TabsTrigger>
+        <TabsTrigger value="l2"><FileText />L2 文案</TabsTrigger>
+        <TabsTrigger value="runtime"><Activity />运行与日志</TabsTrigger>
+      </TabsList>
+      <TabsContent value="config" className="mt-5"><SystemConfigSection /></TabsContent>
+      <TabsContent value="l2" className="mt-5"><L2Section /></TabsContent>
+      <TabsContent value="runtime" className="mt-5"><RuntimeSection /></TabsContent>
+    </Tabs>
   </>
 }

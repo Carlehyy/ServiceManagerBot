@@ -1,9 +1,8 @@
 import { Fragment, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Plus, Trash2, PlugZap, Download, RefreshCw, Search, ChevronDown, ChevronRight } from 'lucide-react'
+import { Plus, Trash2, PlugZap, Download, RefreshCw, Search, ChevronDown, ChevronRight, KeyRound, Server } from 'lucide-react'
 import { botApi } from '@/lib/botApi'
-import { PageHead } from '@/components/layout'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { EmptyState, PageHead } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -189,28 +188,33 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
   }
 
   return <Card>
-    <CardContent className="space-y-4 py-4">
-      <div className="grid gap-3 md:grid-cols-[1fr_1fr_2fr_1fr_1fr_auto] md:items-end">
-        <div className="space-y-1"><Label>ID</Label><Input className="font-mono" value={p.id} onChange={e => set({ id: e.target.value })} placeholder="codeagent-llm" /></div>
-        <div className="space-y-1"><Label>名称</Label><Input value={p.name} onChange={e => set({ name: e.target.value })} /></div>
-        <div className="space-y-1"><Label>API 地址</Label><Input className="font-mono" value={p.baseUrl} onChange={e => set({ baseUrl: e.target.value })} placeholder="http://host:port/v1" /></div>
-        <div className="space-y-1"><Label>协议</Label>
-          <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={p.api} onChange={e => set({ api: e.target.value })}>
-            {apis.map(a => <option key={a} value={a}>{a}</option>)}
-          </select>
+    <CardContent className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div className="flex items-center gap-3">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-mint text-green-strong"><Server className="size-[18px]" /></span>
+          <div><h2 className="text-base font-semibold">{p.name || '未命名 API'}</h2><p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{p.id || '尚未设置 ID'} · {p.models.length} 个模型</p></div>
         </div>
-        <div className="space-y-1"><Label>密钥</Label>
-          <Input type="password" autoComplete="new-password" value={p.apiKey ?? ''} onChange={e => set({ apiKey: e.target.value })}
-            placeholder={p.apiKeySet ? `${p.apiKeyMask}（不回显，留空不改）` : '未配置'} />
+        <div className="flex items-center gap-2">
+          <Badge variant={p.apiKeySet ? 'secondary' : 'outline'}><KeyRound />{p.apiKeySet ? '密钥已配置' : '密钥未配置'}</Badge>
+          <Button type="button" variant="destructive" size="sm" onClick={onRemove} title="移除此 API 及其模型"><Trash2 />移除 API</Button>
         </div>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div className="space-y-1.5"><Label>API ID</Label><Input className="font-mono" value={p.id} onChange={e => set({ id: e.target.value })} placeholder="codeagent-llm" /></div>
+        <div className="space-y-1.5"><Label>显示名称</Label><Input value={p.name} onChange={e => set({ name: e.target.value })} placeholder="便于识别的名称" /></div>
+        <div className="space-y-1.5 md:col-span-2"><Label>API 地址</Label><Input className="font-mono" value={p.baseUrl} onChange={e => set({ baseUrl: e.target.value })} placeholder="http://host:port/v1" /></div>
+        <div className="space-y-1.5"><Label>接口协议</Label>
+          <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={p.api} onChange={e => set({ api: e.target.value })}>{apis.map(a => <option key={a} value={a}>{a}</option>)}</select>
+        </div>
+        <div className="space-y-1.5 md:col-span-2 xl:col-span-3"><Label>API 密钥</Label>
+          <Input type="password" autoComplete="new-password" value={p.apiKey ?? ''} onChange={e => set({ apiKey: e.target.value })} placeholder={p.apiKeySet ? `${p.apiKeyMask}（不回显，留空则不修改）` : '输入密钥，保存后不回显'} />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/40 p-3">
+        <p className="text-xs text-muted-foreground">密钥只写不回显；连接测试与模型获取不会修改模型列表。</p>
         <div className="flex flex-wrap items-center gap-2">
-          {askable
-            ? <Button type="button" variant="outline" onClick={discover} disabled={discovering}>
-              <RefreshCw className={discovering ? 'size-4 animate-spin' : 'size-4'} />获取可用模型
-            </Button>
-            : <span className="max-w-40 text-xs leading-tight text-muted-foreground" title={unsupportedReason}>{unsupportedReason}（不发请求，请手工填写下方模型行）</span>}
-          <Button type="button" variant="outline" onClick={() => test()} disabled={!!testing}><PlugZap className="size-4" />测试连接</Button>
-          <Button type="button" variant="outline" onClick={onRemove}><Trash2 className="size-4" /></Button>
+          {askable ? <Button type="button" variant="outline" size="sm" onClick={discover} disabled={discovering}><RefreshCw className={discovering ? 'animate-spin' : ''} />获取可用模型</Button> : <span className="text-xs text-muted-foreground" title={unsupportedReason}>{unsupportedReason}，请手工添加模型</span>}
+          <Button type="button" variant="outline" size="sm" onClick={() => test()} disabled={!!testing}><PlugZap />测试连接</Button>
         </div>
       </div>
 
@@ -270,10 +274,14 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
         <p className="text-xs text-muted-foreground">勾选后点「添加所选」才写入模型行；已存在的模型按 id 去重，保留你已改过的值，不会被覆盖。</p>
       </div>}
 
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div><h3 className="text-sm font-semibold">模型列表</h3><p className="mt-1 text-xs text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p></div>
+        <Badge variant="outline">1 K = 1024 token</Badge>
+      </div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>模型名</TableHead>
+            <TableHead>模型 ID</TableHead>
             <TableHead className="w-32">上下文窗口 (K)</TableHead>
             <TableHead className="w-32">最大输入 (K)</TableHead>
             <TableHead className="w-32">最大输出 (K)</TableHead>
@@ -295,13 +303,13 @@ function ProviderCard({ p, apis, def, meta, onChange, onRemove, onDefault }: {
                 <TableCell><Input type="number" value={toK(m.maxInput)} onChange={e => setModel(i, { maxInput: fromK(e.target.value) })} /></TableCell>
                 <TableCell><Input type="number" value={toK(m.maxOutput)} onChange={e => setModel(i, { maxOutput: fromK(e.target.value) })} /></TableCell>
                 <TableCell><input type="radio" name="default-model" checked={def?.provider === p.id && def?.model === m.id} onChange={() => onDefault(m.id)} /></TableCell>
-                <TableCell className="flex gap-1">
-                  <Button type="button" variant="outline" size="sm" disabled={!!testing || !m.id} onClick={() => test(m.id)} title="发一次极小对话">{testing === m.id ? '…' : '测'}</Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setOpenDetail(detail ? null : i)} title="输入类型 / 推理等级">
-                    {detail ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}配置
+                <TableCell><div className="flex gap-1">
+                  <Button type="button" variant="ghost" size="sm" disabled={!!testing || !m.id} onClick={() => test(m.id)} title="发送一次极小对话测试"><PlugZap />{testing === m.id ? '测试中' : '测试'}</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setOpenDetail(detail ? null : i)} title="输入类型与推理档位" aria-expanded={detail}>
+                    {detail ? <ChevronDown /> : <ChevronRight />}配置
                   </Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { set({ models: p.models.filter((_, j) => j !== i) }); if (openDetail === i) setOpenDetail(null) }}><Trash2 className="size-4" /></Button>
-                </TableCell>
+                  <Button type="button" variant="ghost" size="icon-sm" title="移除模型" onClick={() => { set({ models: p.models.filter((_, j) => j !== i) }); if (openDetail === i) setOpenDetail(null) }}><Trash2 className="text-destructive" /></Button>
+                </div></TableCell>
               </TableRow>
               {detail && <TableRow>
                 <TableCell colSpan={6} className="bg-muted/30">
@@ -390,18 +398,19 @@ export function BotModelsPage() {
   }
   if (!data) return null
   const meta: Meta = data.meta ?? { thinkingLevels: [...FALLBACK_THINKING_LEVELS], askableApis: [...FALLBACK_ASKABLE_APIS], unsupportedReason: FALLBACK_UNSUPPORTED_REASON }
-  return <div className="space-y-4">
-    <PageHead title="模型配置" desc="自定义模型 API（参照 DeepSeek Harness）。保存后写入 Pi 受控目录，Pi 后端用默认模型建会话。K 按 1024 token 换算；Pi 的 contextWindow 取「最大输入」。openai / anthropic 协议可「获取可用模型」多选导入；每模型可配输入类型与推理档位（含 max）。"
-      right={<div className="flex gap-2">
-        <Button variant="outline" onClick={importPreset}><Download className="size-4" />导入预置内网模型</Button>
-        <Button variant="outline" onClick={() => setProviders([...providers, { id: '', name: '', baseUrl: '', api: 'openai-completions', models: [] }])}><Plus className="size-4" />添加 provider</Button>
-        <Button onClick={save} disabled={saving}>保存</Button>
+  return <div className="space-y-5">
+    <PageHead title="模型配置" desc="管理自定义模型 API、可用模型与默认调用模型。支持多选导入、文本/图片输入类型和包含 max 的推理档位。"
+      right={<div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={importPreset}><Download />导入预置模型</Button>
+        <Button variant="outline" onClick={() => setProviders([...providers, { id: '', name: '', baseUrl: '', api: 'openai-completions', models: [] }])}><Plus />添加 API</Button>
+        <Button onClick={save} disabled={saving}>{saving ? '保存中…' : '保存全部配置'}</Button>
       </div>} />
-    <Alert><AlertDescription>
-      默认模型：{def ? <Badge variant="secondary" className="font-mono">{def.provider}/{def.model}</Badge> : <span className="text-destructive">未设置（Pi 将拒绝启动）</span>}
-      <span className="ml-3 text-muted-foreground">Pi 目录：<span className="font-mono">{data.paths.agentDir}</span>。调用与测试均直连（API 主机自动加入 NO_PROXY）。</span>
-    </AlertDescription></Alert>
-    {providers.length === 0 && <p className="text-sm text-muted-foreground">还没有 provider，可点「导入预置内网模型」。</p>}
+    <div className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3 text-xs sm:flex-row sm:items-center">
+      <span className="font-medium">当前默认模型</span>
+      {def ? <Badge variant="secondary" className="font-mono">{def.provider} / {def.model}</Badge> : <span className="text-destructive">未设置，Pi 将拒绝启动</span>}
+      <span className="text-muted-foreground sm:ml-auto" title={data.paths.agentDir}>保存后同步至 Pi 受控目录</span>
+    </div>
+    {providers.length === 0 && <EmptyState title="还没有模型 API" desc="可添加自定义 API，或导入预置内网模型。" action={<Button variant="outline" onClick={importPreset}><Download />导入预置模型</Button>} />}
     {providers.map((p, i) => <ProviderCard key={i} p={p} apis={data.apis} def={def} meta={meta}
       onChange={np => { setProviders(ps => ps.map((x, j) => j === i ? np : x)); if (def?.provider === p.id && np.id !== p.id) setDef({ ...def, provider: np.id }) }}
       onRemove={() => { setProviders(ps => ps.filter((_, j) => j !== i)); if (def?.provider === p.id) setDef(null) }}

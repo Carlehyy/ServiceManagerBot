@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
+import { SectionHead } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -55,11 +56,8 @@ export function RuntimeSection() {
 
   if (!st) return null
   const pm = st.pm2
-  return <section className="space-y-4">
-    <div>
-      <h2 className="text-lg font-semibold">⑥ 运行与日志</h2>
-      <p className="text-sm text-muted-foreground">查看服务经理Bot 进程、端口、日志与 PM2 控制。PM2 只允许操作服务经理Bot 进程（smbot），且必须确认。</p>
-    </div>
+  return <section className="space-y-5">
+    <SectionHead title="运行状态与日志" desc="查看服务身份、端口与进程状态。进程启停属于危险操作，只允许作用于 smbot，且必须二次确认。" />
     <Alert><AlertDescription>{st.pm2Note} 不会列出或操作其它 PM2 应用。</AlertDescription></Alert>
 
     <div className="grid gap-4 md:grid-cols-3">
@@ -77,7 +75,7 @@ export function RuntimeSection() {
             <div key={p} className="flex items-center gap-2">:{p} {ok ? <Badge>在听</Badge> : <Badge variant="destructive">未听</Badge>}</div>
           ))}
         </CardContent></Card>
-      <Card><CardHeader className="py-3"><CardTitle className="text-base">服务经理Bot · PM2 进程 smbot（TypeScript，开发期）</CardTitle></CardHeader>
+      <Card><CardHeader className="py-3"><CardTitle className="text-base">服务进程 · smbot</CardTitle></CardHeader>
         <CardContent className="text-sm space-y-2">
           {st.pm2Error && <p className="text-destructive">{st.pm2Error}</p>}
           {pm ? <>
@@ -86,10 +84,10 @@ export function RuntimeSection() {
             <div>运行：{fmtUptime(pm.uptimeSec)} · 重启次数 {pm.restarts ?? '—'}</div>
           </> : <p className="text-muted-foreground">未取到进程信息</p>}
           <p className="text-muted-foreground text-xs">现网可能不在 PM2 中运行（例如直接以 node dist/smbot/index.js 启动）；上方探测失败原因如实展示，不假设进程一定在 PM2 里。</p>
-          <div className="flex flex-wrap gap-2 pt-2">
-            <Button size="sm" disabled={busy} onClick={() => setConfirm('restart')}>重启</Button>
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-destructive/15 pt-3">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('start')}>启动</Button>
-            <Button size="sm" variant="destructive" disabled={busy} onClick={() => setConfirm('stop')}>停止</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('restart')}>重启服务</Button>
+            <Button size="sm" variant="destructive" className="border-destructive/40" disabled={busy} onClick={() => setConfirm('stop')}>停止服务</Button>
           </div>
         </CardContent></Card>
     </div>
@@ -99,7 +97,7 @@ export function RuntimeSection() {
     <div>
       <h3 className="text-base font-medium mb-2">日志（最近 200 行）</h3>
       <Tabs value={logSrc} onValueChange={setLogSrc} className="mb-2">
-        <TabsList>{LOGS.map(l => <TabsTrigger key={l.id} value={l.id}>{l.label}</TabsTrigger>)}</TabsList>
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">{LOGS.map(l => <TabsTrigger key={l.id} value={l.id}>{l.label}</TabsTrigger>)}</TabsList>
       </Tabs>
       {log?.ok && <p className="text-xs text-muted-foreground mb-1 font-mono">{log.path}（{log.lines.length} 行）</p>}
       <pre className="overflow-auto rounded-md border bg-code p-3 text-xs min-h-[40vh] max-h-[60vh] whitespace-pre-wrap">{
@@ -124,7 +122,7 @@ export function RuntimeSection() {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
-          <AlertDialogAction disabled={busy} onClick={e => { e.preventDefault(); if (confirm) runPm2(confirm) }}>
+          <AlertDialogAction className={confirm === 'stop' ? 'bg-destructive text-white hover:bg-destructive/90' : ''} disabled={busy} onClick={e => { e.preventDefault(); if (confirm) runPm2(confirm) }}>
             {busy ? '执行中…' : '确认执行'}
           </AlertDialogAction>
         </AlertDialogFooter>
