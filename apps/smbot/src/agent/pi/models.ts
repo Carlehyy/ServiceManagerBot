@@ -8,6 +8,7 @@
  * - K 按 1024 换算（与本机 DSH 配置一致：368K → 376832）。Pi 的 contextWindow 填「最大输入」，
  *   maxTokens 填「最大输出」，保证 Pi 的压缩阈值不超过网关真实可收的输入。
  */
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import http from "node:http"
 import https from "node:https"
@@ -107,6 +108,78 @@ export function modelConfigPath(baseDir: string): string {
   return path.join(baseDir, CONFIG_DIR_NAME, MODEL_CONFIG_FILE)
 }
 
+/**
+ * 平台配置文件的内容 revision（sha256 前 16 位）：GET 返回、PUT 用它做乐观锁。
+ * 文件缺失（仅 ENOENT）返回 "empty"；其它读错误照常抛出；JSON 非法时仍按原始字节算哈希。
+ */
+export function modelConfigRevision(baseDir: string): string {
+  let buf: Buffer
+  try {
+    buf = readFileSync(modelConfigPath(baseDir))
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "empty"
+    throw e
+  }
+  return createHash("sha256").update(buf).digest("hex").slice(0, 16)
+}
+
+/** 预置配置深拷贝：自动预置/测试共用，调用方修改返回值不会污染模块常量。 */
+export function presetModelConfig(): ModelConfig {
+  return {
+    providers: [
+      {
+        id: PRESET_PROVIDER.id,
+        name: PRESET_PROVIDER.name,
+        baseUrl: PRESET_PROVIDER.baseUrl,
+        api: PRESET_PROVIDER.api,
+        models: PRESET_PROVIDER.models.map((x) => ({
+          ...x,
+          input: x.input ? [...x.input] : undefined,
+          reasoningEfforts: x.reasoningEfforts ? [...x.reasoningEfforts] : undefined,
+        })),
+      },
+    ],
+    defaultModel: { ...PRESET_DEFAULT_MODEL },
+  }
+}
+
+/**
+ * 空配置自动预置（替代页面上的「导入预置模型」）：
+ * - 文件缺失 / 空文件 / 纯空白 / `{}` / 合法但 providers 为空 → 原子写入预置，seeded=true；
+ * - 已有至少 1 个 provider → 原样返回，seeded=false，绝不覆盖用户配置；
+ * - 顶层结构非法（非对象、providers 非数组、缺少 providers 却带其它键）或 JSON/schema 非法 → 抛
+ *   ModelConfigError，绝不覆盖原文件。
+ * 幂等：第二次调用 seeded=false 且不再写文件（不依赖 mtime）。
+ */
+export function ensurePresetModelConfig(baseDir: string): { config: ModelConfig; seeded: boolean } {
+  const p = modelConfigPath(baseDir)
+  let raw: string | null
+  try {
+    raw = readFileSync(p, "utf8")
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e
+    raw = null
+  }
+  if (raw === null || raw.trim() === "") {
+    const config = presetModelConfig()
+    saveModelConfig(baseDir, config)
+    return { config, seeded: true }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (e) {
+    throw new ModelConfigError(`模型配置不是合法 JSON（${p}）：${(e as Error).message}`)
+  }
+  const config = normalizeModelConfig(parsed)
+  if (config.providers.length === 0) {
+    const preset = presetModelConfig()
+    saveModelConfig(baseDir, preset)
+    return { config: preset, seeded: true }
+  }
+  return { config, seeded: false }
+}
+
 /** 与 factory 一致：SMBOT_PI_AGENT_DIR > PI_CODING_AGENT_DIR > pi_agent_dir > {baseDir}/.smbot-pi-agent */
 export function resolvePiAgentDir(baseDir: string, cfg: Record<string, unknown> = {}, env: NodeJS.Dict<string> = process.env): string {
   return path.resolve(String(env.SMBOT_PI_AGENT_DIR || env.PI_CODING_AGENT_DIR || cfg.pi_agent_dir || path.join(baseDir, ".smbot-pi-agent")))
@@ -128,12 +201,41 @@ function str(v: unknown): string {
 }
 
 /**
+ * 顶层结构校验（在 provider 规范化之前）：
+ * - 顶层必须是 JSON 对象（null/数组/标量一律拒绝，避免被当成空配置覆盖）；
+ * - 有 providers 键就必须是数组；
+ * - providers 缺失时只允许完全空对象 {}（自动预置用），其余键（如误拼的 provider）直接报错；
+ * - 已知顶层字段只有 providers/defaultModel，其余字段报错，防止拼写错误被静默丢弃。
+ */
+function assertModelConfigTopLevel(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ModelConfigError("模型配置顶层必须是 JSON 对象")
+  }
+  const raw = input as Record<string, unknown>
+  const keys = Object.keys(raw)
+  if ("providers" in raw) {
+    if (!Array.isArray(raw.providers)) throw new ModelConfigError("模型配置 providers 必须是数组")
+  } else if (keys.length) {
+    throw new ModelConfigError(`模型配置缺少 providers 数组（顶层字段：${keys.join(", ")}）`)
+  }
+  const unknownKeys = keys.filter((k) => k !== "providers" && k !== "defaultModel")
+  if (unknownKeys.length) throw new ModelConfigError(`模型配置包含未知顶层字段：${unknownKeys.join(", ")}`)
+  return raw
+}
+
+/**
  * 校验并规范化；密钥只写：传入为空/未传时沿用 prev 里同 id provider 的密钥。
- * clearKey=true 才显式清空。
+ * clearKey=true 才显式清空。previousId 只用于改名继承，且仅当旧 ID 不在本次提交的 id 集合中才继承
+ * （旧 provider 仍在提交里说明不是改名，继承会变成复制密钥）。
  */
 export function normalizeModelConfig(input: unknown, prev: ModelConfig = EMPTY_MODEL_CONFIG): ModelConfig {
-  const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const raw = assertModelConfigTopLevel(input)
   const list = Array.isArray(raw.providers) ? raw.providers : []
+  // 本次提交里出现的所有 ID：previousId 指向仍存在的 provider 时不继承，防止「A→B」复制密钥。
+  const submittedIds = new Set<string>()
+  for (const p of list) {
+    if (p && typeof p === "object") submittedIds.add(str((p as Record<string, unknown>).id))
+  }
   const seen = new Set<string>()
   const providers: ProviderEntry[] = list.map((p, i) => {
     const o = (p && typeof p === "object" ? p : {}) as Record<string, unknown>
@@ -148,8 +250,13 @@ export function normalizeModelConfig(input: unknown, prev: ModelConfig = EMPTY_M
     const api = str(o.api) as PiApi
     if (!PI_APIS.includes(api)) throw new ModelConfigError(`${id} 的协议不支持：${String(o.api)}`)
     const old = prev.providers.find((x) => x.id === id)
+    // provider 改名：id 精确匹配优先；否则按 previousId 找旧 provider 继承密钥。
+    // previousId 只在本函数内部使用，绝不进入返回值/落盘 JSON。
+    const previousId = str(o.previousId)
+    // previousId 指向的旧 provider 仍在本次提交里：不是改名，不得继承密钥（否则可复制任意已存密钥）。
+    const renamedFrom = old || !previousId || submittedIds.has(previousId) ? undefined : prev.providers.find((x) => x.id === previousId)
     const typed = typeof o.apiKey === "string" ? o.apiKey.trim() : ""
-    const apiKey = o.clearKey === true ? "" : typed || old?.apiKey || ""
+    const apiKey = o.clearKey === true ? "" : typed || old?.apiKey || renamedFrom?.apiKey || ""
     const mseen = new Set<string>()
     const models = (Array.isArray(o.models) ? o.models : []).map((mm, j) => {
       const mo = (mm && typeof mm === "object" ? mm : {}) as Record<string, unknown>
@@ -298,12 +405,25 @@ export function readJsonObject(file: string): Record<string, unknown> {
   }
 }
 
-/** 写入 Pi 受控目录：models.json 全量覆盖；settings.json 只合并 defaultProvider/defaultModel。 */
-export function writePiModelConfig(agentDir: string, cfg: ModelConfig): { modelsPath: string; settingsPath: string } {
+/** 内容相同就不写，避免 5s 同步器反复改 mtime / 触发下游 watcher。 */
+function atomicWriteIfChanged(filePath: string, text: string): boolean {
+  try {
+    if (readFileSync(filePath, "utf8") === text) return false
+  } catch {
+    /* 文件不存在或暂不可读：按需写入（由 atomicWriteText 给出真实错误） */
+  }
+  atomicWriteText(filePath, text)
+  return true
+}
+
+/**
+ * 写入 Pi 受控目录（幂等）：models.json 全量覆盖；settings.json 只合并 defaultProvider/defaultModel。
+ * 两者内容都未变时不落盘，changed=false，供同步器日志/测试判断。
+ */
+export function writePiModelConfig(agentDir: string, cfg: ModelConfig): { modelsPath: string; settingsPath: string; changed: boolean } {
   mkdirSync(agentDir, { recursive: true })
   const modelsPath = path.join(agentDir, "models.json")
   const settingsPath = path.join(agentDir, "settings.json")
-  atomicWriteText(modelsPath, JSON.stringify(toPiModelsJson(cfg), null, 2) + "\n")
   const settings = readJsonObject(settingsPath)
   if (cfg.defaultModel) {
     settings.defaultProvider = cfg.defaultModel.provider
@@ -312,8 +432,9 @@ export function writePiModelConfig(agentDir: string, cfg: ModelConfig): { models
     delete settings.defaultProvider
     delete settings.defaultModel
   }
-  atomicWriteText(settingsPath, JSON.stringify(settings, null, 2) + "\n")
-  return { modelsPath, settingsPath }
+  const modelsChanged = atomicWriteIfChanged(modelsPath, JSON.stringify(toPiModelsJson(cfg), null, 2) + "\n")
+  const settingsChanged = atomicWriteIfChanged(settingsPath, JSON.stringify(settings, null, 2) + "\n")
+  return { modelsPath, settingsPath, changed: modelsChanged || settingsChanged }
 }
 
 /**

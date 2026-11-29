@@ -87,10 +87,13 @@ export {
   PRESET_DEFAULT_MODEL,
   PRESET_PROVIDER,
   ensureNoProxy,
+  ensurePresetModelConfig,
   keyEnvName,
   loadModelConfig,
   modelConfigPath,
+  modelConfigRevision,
   normalizeModelConfig,
+  presetModelConfig,
   providerHosts,
   publicModelConfig,
   resolvePiAgentDir,
@@ -106,4 +109,5 @@ export {
   type ProviderEntry,
   type PublicModelConfig,
 } from "./models.js"
+export { MODEL_SYNC_INTERVAL_MS, startModelSync, type ModelSyncHandle, type ModelSyncOptions, type ModelSyncResult } from "./model-sync.js"
 export { BOT_IDENTITY_NAME, IDENTITY_SYSTEM_PROMPT, IDENTITY_CHITCHAT_FALLBACK, claimsWeitsmIdentity, scrubChitchatIdentity, composePiSystemPrompt } from "./identity.js"
