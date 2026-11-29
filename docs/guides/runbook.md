@@ -77,9 +77,12 @@ npm start
 
 不要删除 `earobot.py`、`eabot/`、`requirements.txt` 或 Python 测试。
 
-## 发布（本轮不 push）
+## 发布
 
-- 目标远端：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`
-- 当前工作副本 `origin`：`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`（旧仓，不要推）
-- 自有仓目前只有 `feature/intent-routing`，是 2026-11-18 的 Python 期快照，历史与当前 `develop` 不同。发布时应新增 `develop` 或 `main` 推送，避免强制覆盖已有分支，除非你明确要求。
-- 不要提交密钥、token、活配置、`node_modules`、日志。`data/FAQ_review.json`、`data/duty.json`、`data/tasks.json` 是已入库的运行时状态文件，日常改动属运行态，不要混进功能提交。
+- 当前 `origin`：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`
+- 推送目标：`origin` 的 `develop`（该分支已存在，按快进推送；不要另建分支，也不要 `--force` 覆盖）
+- 禁止推送 `old-origin`：`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`（旧仓）
+- 不要提交密钥、token、活配置、`node_modules`、日志、隔离预览配置或过程截图。
+- `data/FAQ_review.json` 已从版本库移除，并由 `.gitignore` 忽略，不要再入库。
+- `data/duty.json`、`data/tasks.json` 仍在版本库中；日常运行改动属运行态，不要混进功能提交。
+- 本节只说明目标与禁令，不表示已经推送。

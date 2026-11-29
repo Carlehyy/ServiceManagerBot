@@ -103,8 +103,11 @@ FAQ、定时、监听、自动修复的详细说明见 `docs/guides/服务经理
 
 ## 发布
 
-发布目标是你自己的仓库：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`。  
-当前本仓库的 `origin` 仍指向旧仓 `l30026134/WeITSMbot.git`，**不要往旧仓推送**。该自有仓已经存在，但目前只有分支 `feature/intent-routing`（2026-11-18 的 Python 期快照），与现在的 TypeScript 主线不是同一段历史，发布时需要另建 `develop`/`main`（或确认如何合入），不要误覆盖。本候选不执行 push。
+当前 `origin` 是自有仓：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`。推送目标是 `origin` 的 `develop`（该分支已存在，按快进推送；不要另建分支，也不要 `--force` 覆盖）。
+
+禁止向 `old-origin`（`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`，旧仓）推送。
+
+本地 `develop` 相对 `origin/develop` 若仍有未推送提交，应先完成文档与敏感信息检查，再决定是否推送。本节只说明目标与禁令，不表示已经推送。
 
 ## 安全
 

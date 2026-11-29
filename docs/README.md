@@ -6,11 +6,18 @@
 - TypeScript 架构：`architecture/typescript-target.md`
 - Pi 智能后端（默认后端、显式回退开关、权限门）：`architecture/pi-backend.md`
 - Pi 模型配置（后台「模型配置」、内网 provider）：`architecture/pi-model-config.md`
-- 当前稳定候选 1.0.0-rc.3（整理内容见根 `CHANGELOG.md`）；1.0.0-rc.2 自测记录（Pi 默认后端 + 模型配置）：`releases/1.0.0-rc.2.md`
+- 当前已整理的稳定候选 1.0.0-rc.3（见根 `CHANGELOG.md`）；其后本地待发布改动见同文件「本地待发布」节。1.0.0-rc.2 自测记录（Pi 默认后端 + 模型配置）：`releases/1.0.0-rc.2.md`
 - 稳定候选 1.0.0-rc.1：`releases/1.0.0-rc.1.md`
 - 使用指南：`guides/服务经理Bot使用指南.md`
 - 配置说明：`guides/configuration.md`
 - 反馈表访问：`guides/feedback-sheet-access.md`
+
+## 管理面与设计
+
+- 设计系统源（getdesign.md 对公开界面的独立分析，非官方品牌授权）：仓库根目录 `DESIGN.md`
+- 按 DESIGN.md 落地说明（Mulish 替代、未照搬的社区形态）：`admin-ui-design-md.md`
+- oil-ui 二次重构设计说明（含历史验证记录）：`admin-ui-oil-design.md`
+- 角色与会话模型迁移说明：`design/roles-and-sessions-migration.md`
 
 ## 历史归档（`archive/`，不删，仅作回滚参考）
 
