@@ -40,6 +40,10 @@ export interface AdminDeps {
   auth?: AuthService
   failDelayMs?: number
   env?: NodeJS.Dict<string>
+  /** 当前 agent 后端（pi / codeagent…），只用于会话记录诊断展示；缺省显示空。 */
+  agentBackend?: string
+  /** 数据模式（isolated / shared）；缺省按 env 推断。 */
+  dataMode?: "isolated" | "shared"
   /** 对外派发发送通道（测试可注入；缺省走本进程回调端口 POST /send）。 */
   dispatchSend?: (account: string, text: string) => Promise<void>
 }

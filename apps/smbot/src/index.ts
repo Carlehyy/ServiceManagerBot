@@ -92,7 +92,15 @@ async function main(): Promise<void> {
   const servers = await startServers({
     ports,
     webDir: webDir && (await import("node:fs")).existsSync(webDir) ? webDir : undefined,
-    admin: { baseDir, loader, token, ports },
+    admin: {
+      baseDir,
+      loader,
+      token,
+      ports,
+      startedAt: new Date(),
+      env: process.env,
+      agentBackend: bot.deps.agent.agent.backend,
+    },
     callback: {
       adminAcct,
       async sendText(account, text) {

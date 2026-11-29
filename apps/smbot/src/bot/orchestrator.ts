@@ -31,6 +31,7 @@ import type { MrResumeService } from "../features/mr-review/resume.js"
 import type { FaqService } from "../features/faq.js"
 import { parseReviewReply } from "../features/faq.js"
 import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
+import { getTrajectory, type TurnSeed } from "../features/trajectory.js"
 import { recentDmHistory } from "../features/dm-history.js"
 import { FILTERED_INTENTS, LEAK_FALLBACK, sanitizeOutbound } from "../features/outbound-filter.js"
 import { scrubChitchatIdentity } from "../agent/pi/identity.js"
@@ -137,19 +138,44 @@ export class Orchestrator {
     while (this.inflight.size) await Promise.all([...this.inflight])
   }
 
+  /** 轨迹种子：一条（合并后的）入站消息 = 一个回合。 */
+  private turnSeed(parsed: ParsedInbound): TurnSeed {
+    const isPrivate = isPrivateChat(parsed.groupId)
+    const sender = parsed.sender || ""
+    return {
+      convKey: writableConvKey(parsed.groupId, sender) || sender,
+      person: sender,
+      groupId: isPrivate ? undefined : parsed.groupId,
+      role: roleIn(this.o.pipeline(), sender),
+      isPrivate,
+      inbound: { text: parsed.text, quoted: parsed.quoted_content || undefined, msgId: parsed.msgId || undefined },
+    }
+  }
+
   async safeHandle(parsed: ParsedInbound): Promise<void> {
-    try {
-      await this.handle(parsed)
-    } catch (e) {
-      const err = e as Error
-      log("消息处理异常", `${err.name}: ${err.message}\n${err.stack ?? ""}`)
-      const isPrivate = isPrivateChat(parsed.groupId)
-      const target = isPrivate ? parsed.sender : parsed.groupId
-      if (target) {
-        await this.d.messenger.userReply(isPrivate, target, parsed.msgId,
-          `🤖【${botName(this.d)}】处理这条消息时出错：${err.name}: ${err.message}\n请稍后重试；若持续出现，请把这条错误发给管理员 ${adminAcct(this.d)}。`).catch(() => undefined)
+    const traj = getTrajectory()
+    const self = String(this.o.pipeline().selfSender || "").toLowerCase()
+    const run = async (): Promise<void> => {
+      try {
+        await this.handle(parsed)
+      } catch (e) {
+        const err = e as Error
+        // 轨迹：本回合记异常，仍照旧回错误回执（回执本身也算该回合出站）。
+        traj?.noteError(`${err.name}: ${err.message}`)
+        traj?.noteOutcome("failed")
+        log("消息处理异常", `${err.name}: ${err.message}\n${err.stack ?? ""}`)
+        const isPrivate = isPrivateChat(parsed.groupId)
+        const target = isPrivate ? parsed.sender : parsed.groupId
+        if (target) {
+          await this.d.messenger.userReply(isPrivate, target, parsed.msgId,
+            `🤖【${botName(this.d)}】处理这条消息时出错：${err.name}: ${err.message}\n请稍后重试；若持续出现，请把这条错误发给管理员 ${adminAcct(this.d)}。`).catch(() => undefined)
+        }
       }
     }
+    // 自身回显单独成回合会把机器人回复当提问，直接跳过；未启用轨迹时零开销。
+    const isSelf = Boolean(self) && String(parsed.sender || "").toLowerCase() === self
+    if (!traj || isSelf) return run()
+    return traj.withTurn(this.turnSeed(parsed), run)
   }
 
   private isDuplicate(sender: string, text: string): boolean {
@@ -237,6 +263,7 @@ export class Orchestrator {
 
   async handle(parsed: ParsedInbound): Promise<void> {
     const ctx = this.o.pipeline()
+    const traj = getTrajectory()
     const { sender, groupId, text, msgId } = parsed
     const isPrivate = isPrivateChat(groupId)
     const convKey = writableConvKey(groupId, sender)
@@ -248,12 +275,16 @@ export class Orchestrator {
     // mr_review 行为：免 @ 识别 MR 链接（须先过群 + 人员 ACL）
     if (!isPrivate && this.groupBehavior(groupId) === "mr_review") {
       const decision = aclOf(ctx, sender, groupId)
-      if (decision === DENY_SILENT) return
+      if (decision === DENY_SILENT) {
+        traj?.noteOutcome("denied")
+        return
+      }
       // 黑名单命中=拒绝唤醒（连 FAQ 也不响应）；其余名单外人员按角色处理（不再沿用旧白名单放行）
       if (decision === DENY_NO_PERM && personBlacklisted({
         isPrivate, sender, groupId,
         dmBlacklist: ctx.acl.dmBlacklist, memberBlacklistMap: ctx.acl.memberBlacklistMap,
       })) {
+        traj?.noteOutcome("denied")
         await this.reply(false, groupId, msgId, DENY_NO_PERM_TEXT)
         return
       }
@@ -267,8 +298,12 @@ export class Orchestrator {
       // （未 @ 只进群缓冲；@ 后按角色走游客 FAQ / 团队待归类提示）
     }
 
-    if (r.action === "buffer_only" || r.action === "silent") return
+    if (r.action === "buffer_only" || r.action === "silent") {
+      traj?.noteOutcome(r.action === "buffer_only" ? "buffered" : "silent")
+      return
+    }
     if (r.action === "deny_no_perm") {
+      traj?.noteOutcome("denied")
       await this.reply(isPrivate, r.receiverId, msgId, r.reply)
       return
     }
@@ -277,25 +312,32 @@ export class Orchestrator {
     const isPublic = sender.toLowerCase().startsWith("p_") && sender.toLowerCase() !== selfLow
     this.rounds.set(convKey, isPublic ? (this.rounds.get(convKey) ?? 0) + 1 : 0)
     if (r.action === "loop_guard") {
+      traj?.noteOutcome("loop_guard")
       log("防死循环", `公共账号 ${sender} 在 ${convKey} 超过上限，本轮不再应答`)
       return
     }
     if (this.isDuplicate(sender, text)) {
+      traj?.noteOutcome("duplicate")
       log("消息", `重复消息跳过: ${sender} → ${text.slice(0, 50)}`)
       return
     }
     const bn = botName(this.d)
     if (r.action === "cancel") {
+      traj?.noteOutcome("cancelled")
       await this.reply(isPrivate, r.receiverId, msgId, `🤖【${bn}】${this.cancelRun(convKey, sender, r.arg)}`)
       return
     }
     if (r.action === "reset") {
+      traj?.noteOutcome("reset")
       this.dropChat(convKey)
       this.o.idle.clear(convKey)
       await this.reply(isPrivate, r.receiverId, msgId, r.reply)
       return
     }
-    if (r.action !== "handle") return
+    if (r.action !== "handle") {
+      traj?.noteOutcome("silent")
+      return
+    }
     if (this.o.records) logMsg(this.o.records, sender, text, msgId, convKey, parsed.quoted_content)
     if (this.runs.has(convKey)) {
       const list = this.followups.get(convKey) ?? []
@@ -303,6 +345,7 @@ export class Orchestrator {
       this.followups.set(convKey, list)
       const run = this.runs.get(convKey)
       if (run) run.cancelled = true
+      traj?.noteOutcome("queued")
       await this.d.messenger.emoji(r.receiverId, msgId).catch(() => undefined)
       return
     }
@@ -323,11 +366,19 @@ export class Orchestrator {
     let q = question
     while (true) {
       // 游客：FAQ 命中直引，未命中明确告知；团队：FAQ 命中同样直引，未命中才回待归类提示
+      const hit = faqDirectAnswer(this.o.faq, q)
       const answer = role === "guest"
         ? guestFaqAnswer(this.o.faq, bn, q)
-        : faqDirectAnswer(this.o.faq, q) ?? teamPendingText(bn)
-      if (run.cancelled) return
-      await this.reply(isPrivate, receiverId, parsed.msgId, this.formatReply(q, clip(answer, maxReplyLen(this.d)), "qa"))
+        : hit ?? teamPendingText(bn)
+      if (run.cancelled) {
+        getTrajectory()?.noteOutcome("cancelled")
+        return
+      }
+      // 轨迹：职责门禁回合（未进管理员流程）单独标意图，FAQ 直引标 fromKb
+      getTrajectory()?.noteIntent("role_gated")
+      const replyText = this.formatReply(q, clip(answer, maxReplyLen(this.d)), "qa")
+      const sent = await this.reply(isPrivate, receiverId, parsed.msgId, replyText)
+      getTrajectory()?.noteReply(replyText, { fromKb: hit !== null, sent })
       log("消息", `处理完成: role=${role} q=${q.slice(0, 40)} a=${answer.slice(0, 120)}`)
       const more = this.takeFollowups(chatKey)
       if (!more.length) return
@@ -344,6 +395,12 @@ export class Orchestrator {
     const runId = randomUUID().replaceAll("-", "").slice(0, 12)
     const run: RunInfo = { runId, requester: sender, cancelled: false }
     this.runs.set(chatKey, run)
+    // 轨迹：进入实际执行才拿到 runId/会话键，回填本回合（未启用时为空操作）。
+    const turn = getTrajectory()?.current()
+    if (turn) {
+      turn.chatKey = chatKey
+      turn.runId = runId
+    }
     try {
       if (this.o.idle.maybeIdleReset(chatKey, this.now(), Number(this.d.live("session_idle_sec", 1800)) || 1800)) {
         log("会话", `会话空闲超时，重置: ${chatKey}`)
@@ -489,6 +546,7 @@ export class Orchestrator {
         }
       } else if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
       log("意图路由", `${intent} q=${question.slice(0, 40)}`)
+      getTrajectory()?.noteIntent(intent)
       const arrived = this.takeFollowups(chatKey)
       if (arrived.length) {
         question = this.mergeQuestions(question, arrived.map((e) => e.question))
@@ -506,6 +564,7 @@ export class Orchestrator {
         continue
       }
       if (run.cancelled) {
+        getTrajectory()?.noteOutcome("cancelled")
         log("消息", `任务已取消，不再回复: ${runId}`)
         return
       }
@@ -515,7 +574,9 @@ export class Orchestrator {
       }
       this.o.integrity?.refresh()
       if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey)
-      await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, result.answer, intent))
+      const replyText = this.formatReply(question, result.answer, intent)
+      const sent = await this.reply(isPrivate, receiverId, msgId, replyText)
+      getTrajectory()?.noteReply(replyText, { fromKb: result.fromKb, sent })
       log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
       const more = this.takeFollowups(chatKey)
       if (more.length) {

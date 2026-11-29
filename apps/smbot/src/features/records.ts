@@ -10,11 +10,18 @@ export interface RecordPaths {
   dir: string
   chat: string
   questions: string
+  /** 会话执行轨迹（一回合一行；记录器为唯一写入方）。 */
+  trajectory: string
 }
 
 export function recordPaths(dir: string): RecordPaths {
   mkdirSync(dir, { recursive: true })
-  return { dir, chat: path.join(dir, "chat.jsonl"), questions: path.join(dir, "questions.jsonl") }
+  return {
+    dir,
+    chat: path.join(dir, "chat.jsonl"),
+    questions: path.join(dir, "questions.jsonl"),
+    trajectory: path.join(dir, "trajectory.jsonl"),
+  }
 }
 
 function append(file: string, rec: Record<string, unknown>): void {
