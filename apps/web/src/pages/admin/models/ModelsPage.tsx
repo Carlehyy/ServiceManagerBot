@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, ChevronDown, ChevronRight, KeyRound, Plus, PlugZap, RefreshCw, Save, Search, Server, Trash2, Undo2 } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, KeyRound, Loader2, Plus, PlugZap, RefreshCw, Save, Search, Server, Trash2, Undo2 } from 'lucide-react'
 import { botApi } from '@/lib/botApi'
 import { EmptyState, PageHead } from '@/components/layout'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -11,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
+import { cn } from '@/lib/utils'
 import {
   K,
   PI_APIS,
@@ -23,12 +25,17 @@ import {
   createModelRow,
   createProviderDraft,
   defaultRefFor,
+  describeSaveError,
+  errorCode,
   fromK,
   hasUnsavedChanges,
   isCardDirty,
   mergePolledConfig,
   nextCardUid,
   persistedDefaultRef,
+  removeApiImpact,
+  removeApiLockReason,
+  removingModelClearsDefault,
   replaceWithServer,
   saveOutcome,
   toK,
@@ -55,6 +62,29 @@ const FALLBACK_UNSUPPORTED_REASON = '该协议无法询问，需手工填写'
 const DEFAULT_CTX = 128 * K
 const DEFAULT_IN = 120 * K
 const DEFAULT_OUT = 16 * K
+/**
+ * 协议能力说明（与后端 apps/smbot/src/agent/pi/models.ts 的 PI_APIS / ASKABLE_APIS 对齐）：
+ * 可询问的协议能走 HTTP 模型列表接口；google-generative-ai 无法询问，模型需手工填写。
+ */
+const API_CAPABILITY: Record<string, { askable: boolean; note: string }> = {
+  'openai-completions': { askable: true, note: 'OpenAI 兼容（/chat/completions）；可询问模型列表，自定义网关支持 reasoning_effort 兼容开关' },
+  'openai-responses': { askable: true, note: 'OpenAI Responses API；可询问模型列表' },
+  'anthropic-messages': { askable: true, note: 'Anthropic Messages API；可询问模型列表' },
+  'google-generative-ai': { askable: false, note: 'Google Gemini；无法询问模型列表，需手工填写模型' },
+}
+const apiCapability = (api: string) =>
+  API_CAPABILITY[api] ?? { askable: false, note: '未知协议：保存时后端只接受 PI_APIS 内的四种协议' }
+/** 数字列（K 值）：表头、单元格、输入框共用同一套右对齐 + 等宽数字，保证表头与内容不产生视觉错位。 */
+const NUMERIC_CELL = 'text-right'
+/** 输入框默认 px-4 + 1px 边框，比表头标题右缘多 5px；用 px-0 让数字右缘与表头标题右缘对齐（消除错位）。 */
+const NUMERIC_INPUT = 'px-0 text-right font-numeric'
+/** 操作列：宽度钉死（不随「测试/测试中」等文案变化），内容右对齐（对齐 SessionsPage/RunsView 惯例）。 */
+const ACTION_COL = 'w-48 text-right'
+
+/** 保存/删除失败：把原因写进卡片错误区、展开卡片并 toast 首行。 */
+function cardErrorText(info: ReturnType<typeof describeSaveError>): string {
+  return `${info.title}：${info.text}`
+}
 
 type Meta = { thinkingLevels: string[]; askableApis: string[]; unsupportedReason: string }
 type Resp = {
@@ -105,12 +135,14 @@ function ProviderCard({
   expanded,
   dirty,
   marker,
+  removeLockReason,
   onToggle,
   onChange,
   onSave,
   onRequestRemove,
   onUndoRemove,
   onDefault,
+  onRequestRemoveModel,
 }: {
   card: CardDraft
   apis: string[]
@@ -121,17 +153,22 @@ function ProviderCard({
   expanded: boolean
   dirty: boolean
   marker: CardMarker
+  /** 非空表示本卡「移除 API」被锁定（至少保留一张卡片），作为禁用原因展示。 */
+  removeLockReason: string | null
   onToggle: () => void
   onChange: (draft: ApiProviderDraft) => void
   onSave: () => void
   onRequestRemove: () => void
   onUndoRemove: () => void
   onDefault: (model: string) => void
+  /** 删除单行模型：页面统一走确认对话框（避免点了就消失）。 */
+  onRequestRemoveModel: (modelId: string) => void
 }) {
   const p = card.draft
   const removed = p.removed === true
   const summary = cardSummary(p, def)
   const panelId = `models-panel-${card.uid}`
+  const apiInfo = apiCapability(p.api)
 
   const [testing, setTesting] = useState('')
   const [discovering, setDiscovering] = useState(false)
@@ -275,13 +312,9 @@ function ProviderCard({
     }
   }
 
-  const removeModel = (i: number, rowKey: string) => {
-    set({ models: p.models.filter((_, j) => j !== i) })
-    if (openDetail === rowKey) setOpenDetail(null)
-  }
-
   const saveLabel = saving ? '保存中…' : removed ? '保存删除' : '保存'
   const defaultDisabled = card.isNew || removed || saving
+  const removeLocked = removeLockReason !== null
 
   return (
     <Card className="min-w-0 gap-0 overflow-hidden py-0">
@@ -306,7 +339,16 @@ function ProviderCard({
               {marker === '已编辑' && <Badge variant="warning">已编辑</Badge>}
               {removed && <Badge variant="destructive">待删除</Badge>}
               {summary.isDefault && <Badge variant="default">默认</Badge>}
-              <Badge variant={summary.keyState === '已配置' ? 'secondary' : 'warning'}>
+              <Badge
+                variant={summary.keyState === '已配置' ? 'secondary' : summary.keyState === '待清除' ? 'destructive' : 'warning'}
+                title={
+                  summary.keyState === '已配置'
+                    ? '已保存密钥（只写不回显）'
+                    : summary.keyState === '待清除'
+                      ? '已勾选清除密钥：保存后该 API 将没有密钥'
+                      : '尚未配置密钥'
+                }
+              >
                 <KeyRound />
                 {summary.keyState}
               </Badge>
@@ -330,7 +372,14 @@ function ProviderCard({
             </>
           ) : (
             <>
-              <Button type="button" variant="destructive" size="sm" onClick={onRequestRemove} title="移除此 API 及其模型">
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={onRequestRemove}
+                disabled={removeLocked}
+                title={removeLockReason ?? `移除此 API 及其 ${summary.modelCount} 个模型（先标记待删除，保存后才生效）`}
+              >
                 <Trash2 />
                 移除 API
               </Button>
@@ -342,6 +391,11 @@ function ProviderCard({
           )}
         </div>
       </div>
+      {removeLocked && !removed && (
+        <p className="px-4 pb-3 text-xs text-muted-foreground" role="note">
+          无法移除：{removeLockReason}
+        </p>
+      )}
 
       <div
         id={panelId}
@@ -364,7 +418,10 @@ function ProviderCard({
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <div className="space-y-1.5">
               <Label>API ID</Label>
-              <Input className="font-mono" value={p.id} onChange={(e) => set({ id: e.target.value })} placeholder="codeagent-llm" />
+              <Input className="font-mono" value={p.id} onChange={(e) => set({ id: e.target.value })} placeholder="codeagent-llm" aria-describedby={`${panelId}-id-rule`} />
+              <p id={`${panelId}-id-rule`} className="text-xs text-muted-foreground">
+                小写字母/数字/._-，以字母或数字开头，最长 64 位；会作为 Pi 的密钥环境变量名（SMBOT_PI_KEY_&lt;ID 大写&gt;）。改名时已保存的密钥会随之迁移，无需重新输入。
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label>显示名称</Label>
@@ -380,13 +437,18 @@ function ProviderCard({
                 className="h-9 w-full rounded-full border border-input bg-card px-3 text-sm"
                 value={p.api}
                 onChange={(e) => set({ api: e.target.value })}
+                aria-describedby={`${panelId}-api-note`}
               >
                 {protocols.map((a) => (
                   <option key={a} value={a}>
                     {a}
+                    {apiCapability(a).askable ? ' · 可询问模型列表' : ' · 需手工填模型'}
                   </option>
                 ))}
               </select>
+              <p id={`${panelId}-api-note`} className="text-xs text-muted-foreground">
+                {apiInfo.note}
+              </p>
             </div>
             <div className="space-y-1.5 md:col-span-2 xl:col-span-3">
               <Label>API 密钥</Label>
@@ -399,16 +461,45 @@ function ProviderCard({
                 placeholder={p.apiKeySet ? `${p.apiKeyMask || '••••••••'}（不回显，留空则不修改）` : '输入密钥，保存后不回显'}
               />
               {p.apiKeySet === true && (
-                <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <label
+                  className={cn(
+                    'mt-2 flex items-center gap-2 text-xs',
+                    p.clearKey === true ? 'font-bold text-destructive' : 'text-muted-foreground',
+                  )}
+                >
                   <Checkbox
                     checked={p.clearKey === true}
                     onCheckedChange={(v) => set({ clearKey: v === true, apiKey: '' })}
                   />
                   清除已保存的密钥
+                  {p.clearKey === true && <span className="font-medium">（保存后该 API 无密钥，鉴权会失败）</span>}
                 </label>
               )}
             </div>
           </div>
+
+          {removed ? (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+              <p className="font-bold">删除这张 API 卡片会同时发生：</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                <li>该 API 下 {p.models.length} 个模型会一并删除，Pi 侧 models.json 里的对应 provider 一并移除。</li>
+                <li>若它是默认模型所在 API：默认模型会被清空，之后每次 Agent 会话都会失败（后台报「未设置默认模型」），需要重新指定并保存。</li>
+                <li>「保存删除」后不可撤销；保存前可以点「撤销」恢复。</li>
+              </ul>
+            </div>
+          ) : (
+            <div className="rounded-md border border-warning/30 bg-warning-surface/50 p-3 text-xs">
+              <p className="font-bold">保存这张 API 卡片的后果</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+                <li>
+                  删除本卡片下的模型：保存后该模型行从平台与 Pi 一并移除；
+                  {summary.isDefault ? '其中包含当前默认模型，保存后默认模型会被清空，每次 Agent 会话都会失败，需要重新指定。' : '若删到默认模型，保存后默认模型会被清空，之后每次 Agent 会话都会失败。'}
+                </li>
+                <li>勾选「清除已保存的密钥」：保存后该 API 没有密钥，调用会被鉴权拒绝；密钥只写不回显。</li>
+                <li>保存后立即同步到 Pi 受控目录；Pi 同步失败时平台仍算已保存，5s 同步器会自动重试。</li>
+              </ul>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/40 p-3">
             <p className="text-xs text-muted-foreground">密钥只写不回显；连接测试与模型获取不会修改模型列表。</p>
@@ -457,8 +548,8 @@ function ProviderCard({
                         <TableHead className="w-10" />
                         <TableHead>模型 ID</TableHead>
                         <TableHead>名称</TableHead>
-                        <TableHead className="w-24">上下文 (K)</TableHead>
-                        <TableHead className="w-24">最大输出 (K)</TableHead>
+                        <TableHead className={cn('w-24', NUMERIC_CELL)}>上下文 (K)</TableHead>
+                        <TableHead className={cn('w-24', NUMERIC_CELL)}>最大输出 (K)</TableHead>
                         <TableHead className="w-24">输入类型</TableHead>
                         <TableHead className="w-14">推理</TableHead>
                         <TableHead className="w-20">状态</TableHead>
@@ -490,8 +581,8 @@ function ProviderCard({
                             </TableCell>
                             <TableCell className="font-mono text-xs">{dm.id}</TableCell>
                             <TableCell className="text-sm">{dm.name}</TableCell>
-                            <TableCell className="text-sm">{dm.contextWindow != null ? toK(dm.contextWindow) : '—'}</TableCell>
-                            <TableCell className="text-sm">{dm.maxOutput != null ? toK(dm.maxOutput) : '—'}</TableCell>
+                            <TableCell className={cn('font-numeric text-sm', NUMERIC_CELL)}>{dm.contextWindow != null ? toK(dm.contextWindow) : '—'}</TableCell>
+                            <TableCell className={cn('font-numeric text-sm', NUMERIC_CELL)}>{dm.maxOutput != null ? toK(dm.maxOutput) : '—'}</TableCell>
                             <TableCell className="text-sm">{(dm.input && dm.input.length ? dm.input : ['text']).join('+')}</TableCell>
                             <TableCell className="text-sm">{dm.reasoning === true ? '是' : '—'}</TableCell>
                             <TableCell>
@@ -510,24 +601,50 @@ function ProviderCard({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div>
-              <h3 className="text-sm font-bold">模型列表</h3>
-              <p className="mt-1 text-[13px] leading-5 text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p>
-              {card.isNew && <p className="mt-1 text-xs text-muted-foreground">先保存该 API 才能设为默认模型。</p>}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold">模型列表</h3>
+                <p className="mt-1 text-[13px] leading-5 text-muted-foreground">设置上下文与输出上限，展开单项配置输入类型和推理档位。</p>
+                {card.isNew && <p className="mt-1 text-xs text-muted-foreground">先保存该 API 才能设为默认模型。</p>}
+              </div>
+              <Badge variant="outline" title="此处填 K（1024 token）：128 = 131072 token">
+                1 K = 1024 token
+              </Badge>
             </div>
-            <Badge variant="outline">1 K = 1024 token</Badge>
-          </div>
-          <div className="overflow-x-auto">
+
+            <div className="space-y-2 rounded-lg bg-muted/40 p-3 text-xs">
+              <p className="font-bold">三个数值字段各自的作用</p>
+              <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+                <li>
+                  上下文窗口：仅作平台侧的声明与约束（最大输入不能大于它），<span className="font-bold text-foreground">不下发给 Pi</span>，改它不会影响 Pi 的上下文预算。
+                </li>
+                <li>
+                  最大输入：<span className="font-bold text-foreground">这才是 Pi 的 contextWindow</span>（同时作为压缩阈值）。想让 Pi 多装上下文，要调大这一列。
+                </li>
+                <li>最大输出：Pi 的 maxTokens，即单次回复的输出上限。</li>
+                <li>三列都按 K 填写：128 表示 128 × 1024 = 131072 token。</li>
+              </ul>
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer font-medium text-foreground">在 Pi 侧直接改 models.json 会怎样？</summary>
+                <p className="mt-1 pl-4">
+                  平台配置是唯一来源，5 秒同步器会把 Pi 受控目录的 models.json 覆盖回平台配置：手工改动会在几秒内被覆盖（日志出现「模型配置已更新并同步到 Pi」）。
+                  请始终在本页修改并保存。
+                </p>
+              </details>
+            </div>
+
+            {/* 表格容器自带 rounded-lg bg-card，与 Card 叠成双层边框/底色；外层容器贴平并去掉圆角（不改共享 table.tsx）。 */}
+            <div className="[&_[data-slot=table-container]]:rounded-none">
             <Table className="min-w-[1040px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>模型 ID</TableHead>
-                  <TableHead className="w-32">上下文窗口 (K)</TableHead>
-                  <TableHead className="w-32">最大输入 (K)</TableHead>
-                  <TableHead className="w-32">最大输出 (K)</TableHead>
-                  <TableHead className="w-16">默认</TableHead>
-                  <TableHead className="w-48">操作</TableHead>
+                  <TableHead className={cn('w-32', NUMERIC_CELL)}>上下文窗口 (K)</TableHead>
+                  <TableHead className={cn('w-32', NUMERIC_CELL)}>最大输入 (K)</TableHead>
+                  <TableHead className={cn('w-32', NUMERIC_CELL)}>最大输出 (K)</TableHead>
+                  <TableHead className="w-16 text-center">默认</TableHead>
+                  <TableHead className={ACTION_COL}>操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -541,6 +658,7 @@ function ProviderCard({
                 {p.models.map((m, i) => {
                   const rowKey = m.rowKey ?? m.id
                   const detail = openDetail === rowKey
+                  const rowTesting = testing === m.id && Boolean(m.id)
                   return (
                     <Fragment key={rowKey}>
                       <TableRow>
@@ -548,20 +666,34 @@ function ProviderCard({
                           <Input className="min-w-64 font-mono" value={m.id} onChange={(e) => setModel(i, { id: e.target.value })} />
                           {m.name && m.name !== m.id && <div className="mt-1 text-xs text-muted-foreground">{m.name}</div>}
                         </TableCell>
-                        <TableCell>
+                        <TableCell className={NUMERIC_CELL}>
                           <Input
                             type="number"
+                            className={NUMERIC_INPUT}
                             value={toK(m.contextWindow)}
                             onChange={(e) => setModel(i, { contextWindow: fromK(e.target.value) })}
+                            aria-label={`${m.id || '该模型'} 上下文窗口（K）`}
                           />
                         </TableCell>
-                        <TableCell>
-                          <Input type="number" value={toK(m.maxInput)} onChange={(e) => setModel(i, { maxInput: fromK(e.target.value) })} />
+                        <TableCell className={NUMERIC_CELL}>
+                          <Input
+                            type="number"
+                            className={NUMERIC_INPUT}
+                            value={toK(m.maxInput)}
+                            onChange={(e) => setModel(i, { maxInput: fromK(e.target.value) })}
+                            aria-label={`${m.id || '该模型'} 最大输入（K，Pi 的 contextWindow）`}
+                          />
                         </TableCell>
-                        <TableCell>
-                          <Input type="number" value={toK(m.maxOutput)} onChange={(e) => setModel(i, { maxOutput: fromK(e.target.value) })} />
+                        <TableCell className={NUMERIC_CELL}>
+                          <Input
+                            type="number"
+                            className={NUMERIC_INPUT}
+                            value={toK(m.maxOutput)}
+                            onChange={(e) => setModel(i, { maxOutput: fromK(e.target.value) })}
+                            aria-label={`${m.id || '该模型'} 最大输出（K，Pi 的 maxTokens）`}
+                          />
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="text-center">
                           <span title={card.isNew ? '先保存该 API 再设为默认' : '设为默认并立即保存该卡'}>
                             <input
                               type="radio"
@@ -573,18 +705,20 @@ function ProviderCard({
                             />
                           </span>
                         </TableCell>
-                        <TableCell>
-                          <div className="flex gap-1">
+                        <TableCell className={ACTION_COL}>
+                          <div className="flex justify-end gap-1">
                             <Button
                               type="button"
                               variant="ghost"
                               size="sm"
+                              className="min-w-[4.5rem]"
                               disabled={!!testing || !m.id}
                               onClick={() => test(m.id)}
                               title="发送一次极小对话测试"
+                              aria-busy={rowTesting}
                             >
-                              <PlugZap />
-                              {testing === m.id ? '测试中' : '测试'}
+                              {rowTesting ? <Loader2 className="animate-spin" /> : <PlugZap />}
+                              测试
                             </Button>
                             <Button
                               type="button"
@@ -602,7 +736,7 @@ function ProviderCard({
                               size="icon-sm"
                               title="移除模型"
                               aria-label={`移除模型 ${m.id || '未命名'}`}
-                              onClick={() => removeModel(i, rowKey)}
+                              onClick={() => onRequestRemoveModel(m.id)}
                             >
                               <Trash2 />
                             </Button>
@@ -668,12 +802,13 @@ function ProviderCard({
                 })}
               </TableBody>
             </Table>
-          </div>
-          <div>
-            <Button type="button" variant="outline" size="sm" onClick={() => set({ models: [...p.models, createModelRow()] })}>
-              <Plus />
-              添加模型
-            </Button>
+            </div>
+            <div>
+              <Button type="button" variant="outline" size="sm" onClick={() => set({ models: [...p.models, createModelRow()] })}>
+                <Plus />
+                添加模型
+              </Button>
+            </div>
           </div>
       </div>
     </Card>
@@ -691,6 +826,12 @@ export function BotModelsPage() {
   const [savingUid, setSavingUid] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string | undefined>>({})
   const [conflict, setConflict] = useState<{ message: string; serverConfig: ApiConfig; serverRevision: string } | null>(null)
+  /** 受控删除确认对话框（替代 window.confirm）：移除 API 与删除单行模型共用。 */
+  const [confirmState, setConfirmState] = useState<
+    | { kind: 'api'; uid: string; label: string; isDefault: boolean; modelCount: number; isNew: boolean }
+    | { kind: 'model'; uid: string; modelId: string; rowKey: string; providerLabel: string; clearsDefault: boolean }
+    | null
+  >(null)
 
   const savingRef = useRef<string | null>(null)
   const initializedRef = useRef(false)
@@ -863,14 +1004,64 @@ export function BotModelsPage() {
     })
   }
 
+  /**
+   * 「移除 API」：先弹确认对话框（写全级联后果），确认后只标记待删除；
+   * 仍要再点「保存删除」才真正写服务端，保存前可点「撤销」恢复。
+   * 只剩一张可用卡片时按钮已禁用（后端要求至少保留一个 API），这里再兜一层。
+   */
   const requestRemove = (card: CardDraft) => {
-    if (card.isNew) {
-      dropCard(card.uid)
+    const lock = removeApiLockReason(stateRef.current.cards)
+    if (lock) {
+      toast.info(lock)
       return
     }
-    const label = card.draft.name || card.draft.id || '这个 API'
-    if (!window.confirm(`确定移除 API「${label}」？点击「保存删除」后才会从配置中删除。`)) return
-    updateCard(card.uid, { ...card.draft, removed: true })
+    if (card.isNew) {
+      setConfirmState({ kind: 'api', uid: card.uid, label: card.draft.name || card.draft.id || '这张新增卡片', isDefault: false, modelCount: card.draft.models.length, isNew: true })
+      return
+    }
+    const impact = removeApiImpact(card, stateRef.current.baseline)
+    setConfirmState({
+      kind: 'api',
+      uid: card.uid,
+      label: card.draft.name || card.draft.id || '这个 API',
+      isDefault: impact.isDefault,
+      modelCount: impact.modelCount,
+      isNew: false,
+    })
+  }
+
+  /** 删除单行模型：先确认（明确是否会清空默认模型），确认后才从草稿里移除。 */
+  const requestRemoveModel = (card: CardDraft, modelId: string) => {
+    const row = card.draft.models.find((m) => (m.rowKey ?? m.id) === modelId || m.id === modelId)
+    const rowKey = row?.rowKey ?? modelId
+    setConfirmState({
+      kind: 'model',
+      uid: card.uid,
+      modelId: row?.id ?? modelId,
+      rowKey,
+      providerLabel: card.draft.name || card.draft.id || '该 API',
+      clearsDefault: removingModelClearsDefault(card, def, modelId),
+    })
+  }
+
+  const confirmPending = () => {
+    const pending = confirmState
+    if (!pending) return
+    const card = stateRef.current.cards.find((c) => c.uid === pending.uid)
+    if (pending.kind === 'api') {
+      setConfirmState(null)
+      if (!card) return
+      if (card.isNew) {
+        dropCard(card.uid)
+        toast.info('已丢弃未保存的新增 API 卡片')
+        return
+      }
+      updateCard(card.uid, { ...card.draft, removed: true })
+      return
+    }
+    setConfirmState(null)
+    if (!card) return
+    updateCard(card.uid, { ...card.draft, models: card.draft.models.filter((m) => (m.rowKey ?? m.id) !== pending.rowKey) })
   }
 
   const undoRemove = (uid: string) => {
@@ -946,27 +1137,26 @@ export function BotModelsPage() {
       if (outcome.kind === 'success') toast.success(outcome.message)
       else toast.warning(outcome.message)
     } catch (e) {
-      const message = errText(e)
-      showCardError(uid, `保存失败：${message}`)
-      const status = (e as { status?: number }).status
-      if (status === 409) {
+      const info = describeSaveError(e)
+      showCardError(uid, cardErrorText(info))
+      // 409 的两种 code 后果完全不同：revision 冲突刷新即可重试；配置损坏必须手工修文件，重试无效。
+      if (info.kind === 'revision-conflict' || info.kind === 'conflict') {
         try {
           const fresh = await botApi<Resp>('GET', '/models')
           applyData(fresh)
           dismissedConflictRev.current = null
-          setConflict({
-            message: `保存冲突：${message}`,
-            serverConfig: fresh.config,
-            serverRevision: fresh.revision,
-          })
+          setConflict({ message: `${info.title}：${info.text}`, serverConfig: fresh.config, serverRevision: fresh.revision })
         } catch {
           dismissedConflictRev.current = null
           setConflict({
-            message: `保存冲突：${message}`,
+            message: `${info.title}：${info.text}`,
             serverConfig: stateRef.current.baseline.config,
             serverRevision: stateRef.current.baseline.revision,
           })
         }
+      } else if (info.kind === 'config-corrupt') {
+        // 配置损坏时不做任何「刷新/重试」引导：提示已在卡片错误区与 toast 里写明需手工修复。
+        toast.error('模型配置文件损坏：请手工修复后重新加载页面，重试保存无效')
       }
     } finally {
       savingRef.current = null
@@ -1001,7 +1191,6 @@ export function BotModelsPage() {
     return (
       <div className="min-w-0 space-y-4">
         <PageHead
-          eyebrow="平台设置"
           title="模型配置"
           desc="平台配置是唯一来源；每张 API 卡片独立保存，保存后自动同步到 Pi 受控目录。"
           right={
@@ -1043,16 +1232,16 @@ export function BotModelsPage() {
   }
   const apiOptions = data.apis?.length ? data.apis : [...PI_APIS]
   const def = defaultRefFor(state.cards, state.baseline)
-  // 页头显示已保存的默认模型：未保存的删除/改名不能被误报成「Pi 将拒绝启动」。
+  // 页头显示已保存的默认模型：未保存的删除/改名不能被误报成「默认模型缺失」。
   const savedDef = persistedDefaultRef(state.baseline.config)
   const dirty = hasUnsavedChanges(state)
   const revision = state.baseline.revision
   const revisionLabel = revision ? revision.slice(0, 8) : '未加载'
+  const removeLock = removeApiLockReason(state.cards)
 
   return (
     <div className="min-w-0 space-y-4">
       <PageHead
-        eyebrow="平台设置"
         title="模型配置"
         desc="平台配置是唯一来源；每张 API 卡片独立保存，保存后自动同步到 Pi 受控目录。"
         right={
@@ -1068,18 +1257,35 @@ export function BotModelsPage() {
         }
       />
 
-      <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card px-4 py-3 text-xs sm:flex-row sm:items-center">
-        <span className="font-medium">当前默认模型</span>
+      {/* 默认模型行：14px 主行（标签加粗 + Badge 显式 text-sm），右侧同步说明保持 text-xs 形成两级。 */}
+      <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card px-4 py-3 text-sm sm:flex-row sm:items-center">
+        <span className="shrink-0 font-bold">当前默认模型</span>
         {savedDef ? (
-          <Badge variant="secondary" className="max-w-full truncate font-mono">
+          <Badge variant="secondary" className="max-w-full truncate font-mono text-sm" title={`${savedDef.provider} / ${savedDef.model}`}>
             {savedDef.provider} / {savedDef.model}
           </Badge>
         ) : (
-          <span className="text-destructive">未设置，Pi 将拒绝启动</span>
+          <Badge variant="warning" className="text-sm">
+            <AlertTriangle />
+            未设置
+          </Badge>
         )}
-        {dirty && <Badge variant="warning">有未保存修改</Badge>}
-        <span className="truncate text-muted-foreground sm:ml-auto" title={data.paths.agentDir}>
-          {dirty ? '每张卡片独立保存后同步 Pi' : '保存后自动同步至 Pi 受控目录'}
+        {/* 待保存的删除/改名已让编辑器里的默认模型失效：提前提示，避免保存后才发现回复失败。 */}
+        {savedDef && !def && (
+          <Badge variant="warning" className="text-sm" title="保存后默认模型会被清空，每次 Agent 会话都会失败">
+            <AlertTriangle />
+            待保存后失效
+          </Badge>
+        )}
+        {dirty && <Badge variant="warning" className="text-sm">有未保存修改</Badge>}
+        <span className="min-w-0 truncate text-xs text-muted-foreground sm:ml-auto" title={data.paths.agentDir}>
+          {!savedDef
+            ? '未设置默认模型时，每次 Agent 会话都会失败（后台报「未设置默认模型」），不是进程启动失败；点模型行的单选即可设为默认并立即保存。'
+            : !def
+              ? '当前修改会在保存后清空默认模型：保存后每次 Agent 会话都会失败，请保存前先改选一个默认模型。'
+              : dirty
+                ? '每张卡片独立保存后同步 Pi'
+                : '保存后自动同步至 Pi 受控目录'}
         </span>
       </div>
 
@@ -1128,6 +1334,7 @@ export function BotModelsPage() {
               expanded={expanded.has(card.uid)}
               dirty={isCardDirty(card.draft, baseline)}
               marker={cardMarker(card.draft, baseline)}
+              removeLockReason={removeLock}
               onToggle={() => toggleCard(card.uid)}
               onChange={(draft) => updateCard(card.uid, draft)}
               onSave={() => void saveCard(card.uid)}
@@ -1137,6 +1344,7 @@ export function BotModelsPage() {
                 if (card.isNew) return
                 void saveCard(card.uid, { provider: card.draft.id.trim(), model })
               }}
+              onRequestRemoveModel={(modelId) => requestRemoveModel(card, modelId)}
             />
           )
         })}
@@ -1148,6 +1356,60 @@ export function BotModelsPage() {
           revision {revisionLabel} · 本地同步 {lastSync ? lastSync.toLocaleTimeString('zh-CN', { hour12: false }) : '—'}
         </span>
       </div>
+
+      {/* 删除确认（受控 AlertDialog，替代 window.confirm）：移除 API 与删除单行模型共用。 */}
+      <AlertDialog open={confirmState !== null} onOpenChange={(open) => { if (!open) setConfirmState(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmState?.kind === 'model' ? '删除这个模型？' : confirmState?.isNew ? '丢弃这张新增卡片？' : '移除这个 API？'}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm">
+                {confirmState?.kind === 'model' ? (
+                  <>
+                    <p>
+                      将从 API「{confirmState.providerLabel}」的模型列表中删除「{confirmState.modelId || '未命名模型'}」，保存该卡片后才会真正生效。
+                    </p>
+                    {confirmState.clearsDefault && (
+                      <p className="font-medium text-destructive">
+                        它正是当前默认模型：保存后默认模型会被清空，之后每次 Agent 会话都会失败（后台报「未设置默认模型」），需要重新指定并保存。
+                      </p>
+                    )}
+                    <p className="text-muted-foreground">保存前点「撤销」不会恢复模型行；如需保留，请取消本对话框后继续编辑。</p>
+                  </>
+                ) : confirmState?.isNew ? (
+                  <p>「{confirmState.label}」还没有保存到平台，丢弃后不会写入任何配置。</p>
+                ) : (
+                  <>
+                    <p>将对 API「{confirmState?.label}」标记待删除；点「保存删除」后才真正从平台配置与 Pi 受控目录移除。</p>
+                    <ul className="list-disc space-y-1 pl-5">
+                      <li>该 API 下 {confirmState?.modelCount ?? 0} 个模型会一并删除。</li>
+                      <li>
+                        若是默认模型：删除后默认模型会被清空，机器人每次回复都会失败
+                        {confirmState?.isDefault ? '（当前默认模型就在这张卡片里）' : ''}。
+                      </li>
+                      <li>「保存删除」后不可撤销；保存前可以点「撤销」恢复。</li>
+                    </ul>
+                  </>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={(event) => {
+                event.preventDefault()
+                confirmPending()
+              }}
+            >
+              {confirmState?.kind === 'model' ? '删除模型' : confirmState?.isNew ? '丢弃卡片' : '标记待删除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
