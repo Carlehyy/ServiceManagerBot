@@ -8,7 +8,9 @@ import {
   createModelRow,
   createProviderDraft,
   defaultRefFor,
+  describeSaveError,
   draftFromProvider,
+  errorCode,
   fromK,
   hasUnsavedChanges,
   isCardDirty,
@@ -17,6 +19,9 @@ import {
   newCardUid,
   nextCardUid,
   persistedDefaultRef,
+  removeApiImpact,
+  removeApiLockReason,
+  removingModelClearsDefault,
   replaceWithServer,
   saveOutcome,
   savedCardUid,
@@ -592,6 +597,113 @@ describe('保存前校验', () => {
   it('默认模型引用必须存在', () => {
     expect(validateDraft(draft(), [card(draft())], { provider: 'alpha', model: 'missing' }).join('\n')).toContain('默认模型 alpha/missing 不在列表里')
     expect(validateDraft(draft(), [card(draft())], { provider: 'missing', model: 'm1' }).join('\n')).toContain('默认模型 missing/m1 不在列表里')
+  })
+})
+
+describe('保存失败分流：409 按后端 code 区分「刷新可重试」与「需手工修复」', () => {
+  /** 模拟 ApiError：只带 message/status，code 由页面从响应体补挂。 */
+  const apiErr = (message: string, status: number, extra: Record<string, unknown> = {}) =>
+    Object.assign(new Error(message), { status }, extra)
+
+  it('errorCode 只认字符串 code', () => {
+    expect(errorCode(apiErr('x', 409, { code: 'models_revision_conflict' }))).toBe('models_revision_conflict')
+    expect(errorCode(apiErr('x', 409))).toBeUndefined()
+    expect(errorCode(apiErr('x', 409, { code: 409 }))).toBeUndefined()
+    expect(errorCode('plain')).toBeUndefined()
+  })
+
+  it('models_revision_conflict：提示刷新后可重试，并带上服务端 revision', () => {
+    const info = describeSaveError(apiErr('配置已被其他窗口或自动预置更新，请刷新后重试', 409, {
+      code: 'models_revision_conflict',
+      revision: 'rev-9',
+    }))
+    expect(info.kind).toBe('revision-conflict')
+    expect(info.retryable).toBe(true)
+    expect(info.status).toBe(409)
+    expect(info.revision).toBe('rev-9')
+    expect(info.text).toContain('刷新')
+    expect(info.text).toContain('重试')
+    expect(info.text).toContain('配置已被其他窗口或自动预置更新，请刷新后重试')
+    expect(info.text).not.toContain('手工修复')
+  })
+
+  it('models_config_corrupt：提示必须手工修复、重试无效', () => {
+    const info = describeSaveError(apiErr('模型配置文件已损坏（C:\\cfg\\models.json）：Unexpected token；请手工修复后重试', 409, {
+      code: 'models_config_corrupt',
+    }))
+    expect(info.kind).toBe('config-corrupt')
+    expect(info.retryable).toBe(false)
+    expect(info.title).toContain('手工修复')
+    expect(info.text).toContain('手工修复')
+    expect(info.text).toContain('重试保存无效')
+    expect(info.text).toContain('C:\\cfg\\models.json')
+  })
+
+  it('同状态码不同 code 必须走不同分支；无 code 的 409 兜底为冲突', () => {
+    const conflict = describeSaveError(apiErr('m', 409, { code: 'models_revision_conflict' }))
+    const corrupt = describeSaveError(apiErr('m', 409, { code: 'models_config_corrupt' }))
+    expect(conflict.kind).not.toBe(corrupt.kind)
+    expect(conflict.retryable).not.toBe(corrupt.retryable)
+
+    const unknown = describeSaveError(apiErr('未知冲突', 409))
+    expect(unknown.kind).toBe('conflict')
+    expect(unknown.retryable).toBe(true)
+  })
+
+  it('400 校验失败、5xx 与网络错误分别给出可读说明', () => {
+    const invalid = describeSaveError(apiErr('至少保留一个 API 卡片', 400))
+    expect(invalid.kind).toBe('validation')
+    expect(invalid.retryable).toBe(false)
+    expect(invalid.text).toContain('至少保留一个 API 卡片')
+
+    const server = describeSaveError(apiErr('模型配置保存失败', 500))
+    expect(server.kind).toBe('server')
+    expect(server.text).toContain('HTTP 500')
+
+    const network = describeSaveError(new Error('Failed to fetch'))
+    expect(network.kind).toBe('network')
+    expect(network.text).toContain('Failed to fetch')
+  })
+})
+
+describe('移除 API 锁定与删除后果', () => {
+  it('只剩一张卡片时锁定并给出原因；两张及以上可移除', () => {
+    const a = provider('alpha')
+    expect(removeApiLockReason([])).toContain('至少要保留一个 API 卡片')
+    expect(removeApiLockReason([savedCard(a)])).toContain('至少要保留一个 API 卡片')
+    expect(removeApiLockReason([savedCard(a), newCard()])).toBeNull()
+  })
+
+  it('另一张卡已标记待删除时，最后一张可用的卡片也不能移除', () => {
+    const a = provider('alpha')
+    const b = provider('beta')
+    const cardB = savedCard(b)
+    cardB.draft.removed = true
+    expect(removeApiLockReason([savedCard(a), cardB])).toContain('已有一张卡片标记待删除')
+  })
+
+  it('删除后果：模型数与是否默认（只认已保存基线）', () => {
+    const a = provider('alpha', { models: [model('m1'), model('m2'), model('m3')] })
+    const base = baseline([a], { provider: 'alpha', model: 'm2' })
+    const cardA = savedCard(a)
+    expect(removeApiImpact(cardA, base)).toEqual({ isDefault: true, modelCount: 3 })
+
+    expect(removeApiImpact(cardA, baseline([a], { provider: 'alpha', model: 'gone' }))).toEqual({ isDefault: false, modelCount: 3 })
+    expect(removeApiImpact(cardA, baseline([a], null))).toEqual({ isDefault: false, modelCount: 3 })
+
+    const n = newCard({ id: 'gamma', models: [model('g1')] })
+    expect(removeApiImpact(n, base)).toEqual({ isDefault: false, modelCount: 1 })
+  })
+
+  it('删除单行模型会清空默认模型时必须提示；删别的行不提示', () => {
+    const a = provider('alpha', { models: [model('m1'), model('m2')] })
+    const base = baseline([a], { provider: 'alpha', model: 'm1' })
+    const cardA = savedCard(a)
+    const def = defaultRefFor([cardA], base)
+    expect(removingModelClearsDefault(cardA, def, 'm1')).toBe(true)
+    expect(removingModelClearsDefault(cardA, def, 'm2')).toBe(false)
+    expect(removingModelClearsDefault(cardA, def, '')).toBe(false)
+    expect(removingModelClearsDefault(cardA, null, 'm1')).toBe(false)
   })
 })
 

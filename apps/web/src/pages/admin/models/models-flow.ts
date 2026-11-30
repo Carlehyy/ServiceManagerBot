@@ -137,6 +137,129 @@ export function saveOutcome(resp: SaveResponse): SaveOutcome {
   }
 }
 
+/**
+ * 保存失败（PUT /models 非 2xx）的分流口径。后端 apps/smbot/src/admin/models.ts 的 409 有两种 code：
+ * - models_revision_conflict：revision 不匹配（别的窗口/自动预置改过），刷新后重试即可；
+ * - models_config_corrupt：平台配置文件损坏，必须手工修文件，重试无效。
+ */
+export type SaveErrorKind = 'revision-conflict' | 'config-corrupt' | 'conflict' | 'validation' | 'server' | 'network'
+
+export interface SaveErrorInfo {
+  kind: SaveErrorKind
+  /** 后端给出的 error 文案（未去重前缀）。 */
+  message: string
+  /** 可直接展示的说明（含下一步动作）。 */
+  text: string
+  /** 服务端最新 revision（409 响应体带 revision 时）。 */
+  revision?: string
+  /** 展示层用的短标题。 */
+  title: string
+  /** 是否值得用「刷新后重试」解决。 */
+  retryable: boolean
+  status?: number
+}
+
+/** 从 ApiError 上读取后端响应体 code（ApiError 只保留 message/status，code 由调用方挂到 error 上）。 */
+export function errorCode(e: unknown): string | undefined {
+  if (!e || typeof e !== 'object') return undefined
+  const code = (e as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
+}
+
+/** 把保存失败翻译成「原因 + 下一步」：409 按 code 分流，其余按状态码兜底。 */
+export function describeSaveError(e: unknown): SaveErrorInfo {
+  const message = e instanceof Error ? e.message : String(e)
+  const status = (e as { status?: unknown } | null)?.status
+  const code = errorCode(e)
+  const revision = (e as { revision?: unknown } | null)?.revision
+  const rev = typeof revision === 'string' && revision ? revision : undefined
+
+  if (status === 409 && code === 'models_config_corrupt') {
+    return {
+      kind: 'config-corrupt',
+      message,
+      status: 409,
+      title: '配置文件损坏，需要手工修复',
+      text: `平台模型配置文件已损坏，保存被拒绝（文件字节未被改写）。请按提示路径手工修复配置文件后重新加载页面；重试保存无效。\n后端说明：${message}`,
+      retryable: false,
+      ...(rev ? { revision: rev } : {}),
+    }
+  }
+  if (status === 409 && code === 'models_revision_conflict') {
+    return {
+      kind: 'revision-conflict',
+      message,
+      status: 409,
+      title: '配置已被更新',
+      text: `配置已被其他窗口或自动预置更新，本次保存未写入。请先刷新（或「放弃并刷新」）拿到最新配置，再重新编辑并保存。\n后端说明：${message}`,
+      retryable: true,
+      ...(rev ? { revision: rev } : {}),
+    }
+  }
+  if (status === 409) {
+    return {
+      kind: 'conflict',
+      message,
+      status: 409,
+      title: '保存冲突',
+      text: `保存被拒绝：${message}。请先刷新拿到最新配置，再重新编辑并保存。`,
+      retryable: true,
+      ...(rev ? { revision: rev } : {}),
+    }
+  }
+  if (status === 400) {
+    return {
+      kind: 'validation',
+      message,
+      status: 400,
+      title: '配置校验未通过',
+      text: `后端校验未通过：${message}`,
+      retryable: false,
+    }
+  }
+  if (typeof status === 'number') {
+    return {
+      kind: 'server',
+      message,
+      status,
+      title: '保存失败',
+      text: `保存失败（HTTP ${status}）：${message}`,
+      retryable: true,
+    }
+  }
+  return {
+    kind: 'network',
+    message,
+    title: '保存失败',
+    text: `请求未完成（可能是网络中断）：${message}。请确认网络后重试。`,
+    retryable: true,
+  }
+}
+
+/** 「移除 API」锁定原因：后端要求至少保留一个 API 卡片，否则保存必 400。返回 null 表示可移除。 */
+export function removeApiLockReason(cards: CardDraft[]): string | null {
+  if (cards.length <= 1) return '至少要保留一个 API 卡片：平台会自动预置空配置，删空后保存会被拒绝'
+  const live = cards.filter((c) => c.draft.removed !== true)
+  if (live.length <= 1) return '已有一张卡片标记待删除，至少要保留一个 API 卡片'
+  return null
+}
+
+/** 删除该 API 的级联后果：N 个模型一并删除；若是默认模型则默认被清空（每次 Agent 会话都会失败）。 */
+export function removeApiImpact(card: CardDraft, baseline: PersistedState): { isDefault: boolean; modelCount: number } {
+  const base = baseline.config.defaultModel
+  const providerId = card.isNew ? '' : (card.baselineId ?? '')
+  const modelIds = new Set(card.draft.models.map((m) => str(m.id)))
+  const isDefault = Boolean(base && providerId && base.provider === providerId && modelIds.has(base.model))
+  return { isDefault, modelCount: card.draft.models.length }
+}
+
+/** 删除单行模型是否会影响默认模型：是则必须提示「保存后默认模型会被清空」。 */
+export function removingModelClearsDefault(card: CardDraft, def: DefaultRef, modelId: string): boolean {
+  const id = str(modelId)
+  if (!id || !def) return false
+  return def.provider === str(card.draft.id) && def.model === id
+}
+
 export type CardMarker = '新增' | '已编辑' | null
 
 export interface CardSummary {
