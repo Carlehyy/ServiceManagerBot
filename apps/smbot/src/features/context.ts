@@ -5,6 +5,7 @@ import type { Messenger } from "../chat/sender.js"
 import type { SessionRouter } from "../session/router.js"
 import type { JsonTemplates, PromptStore } from "../templates/store.js"
 import { groupIdFromKey, isGroupKey, normalizeId } from "../session/keys.js"
+import { accessRoleFor } from "../acl/access-policy.js"
 import { effectiveRoleLists, resolveRole, type Role } from "../acl/roles.js"
 
 export interface BotDeps {
@@ -16,7 +17,7 @@ export interface BotDeps {
   store: AgentSessionStore
   router: SessionRouter
   messenger: Messenger
-  /** 提示词里给 agent 用的发消息脚本（开发期指向备用回调端口）。 */
+  /** 发消息脚本路径（装配层仍注入；提示词已不再引用——脚本外发指南已移除，仅保留字段兼容装配）。 */
   sendMsgPath: string
   now?: () => number
 }
@@ -60,8 +61,18 @@ function roleConfigOf(d: BotDeps): Record<string, unknown> {
   }
 }
 
-/** 入口/处理器共用的角色认定：发送人工号 → 唯一角色（admin|team|guest），与场所无关。 */
+/**
+ * 入口/处理器共用的角色认定：发送人工号 → 唯一角色（admin|team|guest），与场所无关。
+ * 新策略接线（permission-governance）后按 access_policy 认定（messenger.policyState + accessRoleFor）：
+ * admin 角色映射 admin、guest 映射 guest、其余自定义角色一律映射 team（具体能力以 capabilities 为准）；
+ * 未接线保持旧两份名单派生（acl/roles.ts）——意图 handler 不再按旧名单判管理员。
+ */
 export function roleOf(d: BotDeps, sender: string): Role {
+  const ps = d.messenger.policyState()
+  if (ps.wired) {
+    const access = ps.policy ? accessRoleFor(ps.policy, sender) : null
+    return !access ? "guest" : access.id === "admin" ? "admin" : access.id === "guest" ? "guest" : "team"
+  }
   return resolveRole(sender, effectiveRoleLists(roleConfigOf(d)))
 }
 
@@ -71,18 +82,13 @@ export function isAdmin(d: BotDeps, sender: string): boolean {
 }
 
 /**
- * 提示词层的外发指引（send_msg.py 主动补发）：仅管理员交办场景保留；
- * 游客/团队默认不教外发（说明书 §2.4/§7）。机械层（bash 全 deny、PROTECTED_FILES 对
- * send_msg.py 的 reject）不动，由下游策略任务兜底。
+ * 提示词层的脚本外发指南已移除（v1 访问策略治理）：Pi 会话没有任何本机执行工具，
+ * send_msg.py 一类「教 agent 用脚本对外发消息」的指引是外发面，一律不再注入提示词；
+ * 机械层防线（bash 全 deny、PROTECTED_FILES 对 send_msg.py 的 reject）原样保留。
+ * 函数与调用点保留仅为模板 `{outbound_hint}` 占位兼容：所有角色一律返回空串。
  */
-export function outboundHint(d: BotDeps, sender: string): string {
-  if (roleOf(d, sender) !== "admin") return ""
-  const example = adminAcct(d) || "h00914276"
-  return `如需给指定同事发 WeLink 消息（仅管理员交办场景，收件人须明确可审计），直接用封装脚本，不要自己拼 curl/JSON：\n` +
-    `  python ${d.sendMsgPath} <完整账号> <消息内容>\n` +
-    `例如：python ${d.sendMsgPath} ${example} 请检视 MR123\n` +
-    `账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如 ${example}），不能只传纯工号；群账号是纯数字长 ID，可直接作为 account。\n` +
-    `⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n`
+export function outboundHint(_d: BotDeps, _sender: string): string {
+  return ""
 }
 
 export function maxReplyLen(d: BotDeps): number {

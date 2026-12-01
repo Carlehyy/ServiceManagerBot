@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { CalendarClock, ChevronDown, ChevronUp, History, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react'
+import { CalendarClock, ChevronDown, ChevronUp, Eye, History, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -10,7 +10,8 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ScheduleTask } from './api'
-import { declaredRecipientIds, fmtDuration, asString, runStatusVariant } from './format'
+import { declaredRecipientIds, fmtDuration, asString, runStatusVariant, type ScheduleAccessView, type ScheduleIdentityView } from './format'
+import { taskActionGate } from './gate'
 import { TaskRunsPanel } from './RunsView'
 import { describeCron } from './timeToCron'
 
@@ -18,6 +19,14 @@ interface UserTasksTabProps {
   tasks: ScheduleTask[]
   stateTasks: Record<string, Record<string, unknown>>
   loading: boolean
+  /** GET /schedule access 块视图：任务动作门禁（查看/编辑/暂停/启用/删除）的分级依据。 */
+  access: ScheduleAccessView
+  /** 按任务 id 的归属/暂停标记（治理模式；旧轨为空映射）。 */
+  identityMap: Record<string, ScheduleIdentityView>
+  /** 是否可新建任务（canCreateTask 门禁；旧轨恒 true）。 */
+  canCreate: boolean
+  /** 不可新建时的原因（允许时为空串）。 */
+  createDisabledReason: string
   onCreate: () => void
   onEdit: (task: ScheduleTask) => void
   onDelete: (id: string) => Promise<void>
@@ -33,8 +42,8 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-/** 管理员创建的用户任务列表：查看、启停、编辑、删除，并按需展开执行记录。 */
-export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onDelete, onToggle }: UserTasksTabProps) {
+/** 用户任务列表：按门禁区分 查看（只读对话框）/编辑、暂停/启用开关、删除，并按需展开执行记录。 */
+export function UserTasksTab({ tasks, stateTasks, loading, access, identityMap, canCreate, createDisabledReason, onCreate, onEdit, onDelete, onToggle }: UserTasksTabProps) {
   const [query, setQuery] = useState('')
   const [runsOpen, setRunsOpen] = useState<Record<string, boolean>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -93,8 +102,12 @@ export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onD
       <EmptyState
         icon={<CalendarClock className="size-4" />}
         title="还没有定时任务"
-        desc="创建任务后，ServiceManagerBot 会按 cron 频率自动执行；也可在任务内容里声明收件人，执行成功后私聊通知。"
-        action={<Button type="button" onClick={onCreate}><Plus className="size-4" />新建第一个任务</Button>}
+        desc="创建任务后，ServiceManagerBot 会按 cron 频率自动执行；收件人按当前登录账号角色的推送范围勾选，执行成功后私聊通知。"
+        action={(
+          <Button type="button" onClick={onCreate} disabled={!canCreate} title={createDisabledReason || undefined}>
+            <Plus className="size-4" />新建第一个任务
+          </Button>
+        )}
       />
     )
   }
@@ -133,6 +146,12 @@ export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onD
             const recipients = declaredRecipientIds(task.recipients)
             const description = describeCron(task.cron)
             const openRuns = Boolean(runsOpen[task.id])
+            // 动作门禁：查看/编辑（执行内容）/暂停/启用/删除分级；非治理旧轨全开。
+            const gate = taskActionGate(access, task, identityMap[task.id])
+            const switchBlocked = gate.governed && (enabled ? !gate.pause : !gate.enable)
+            const switchReason = switchBlocked
+              ? (enabled ? '需登录绑定工号后才能暂停' : '重新启用仅限任务可信所有者本人（且当前保留 schedule+agent 能力）')
+              : ''
             return (
               <Card key={task.id} size="sm" className="gap-3 py-3">
                 <CardContent className="space-y-3">
@@ -141,6 +160,9 @@ export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onD
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate text-sm font-bold">{asString(task.label) || '未命名任务'}</h3>
                         <Badge variant={enabled ? 'default' : 'secondary'}>{enabled ? '已启用' : '已停用'}</Badge>
+                        {gate.paused && (
+                          <Badge variant="warning" title={gate.note || undefined}>闸门暂停{gate.note ? `：${gate.note}` : ''}</Badge>
+                        )}
                         <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{task.id}</code>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -153,14 +175,18 @@ export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onD
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
-                      <Switch
-                        checked={enabled}
-                        disabled={busyId === task.id}
-                        onCheckedChange={checked => void toggle(task, checked)}
-                        aria-label={enabled ? `停用任务 ${asString(task.label) || task.id}` : `启用任务 ${asString(task.label) || task.id}`}
-                      />
+                      <span title={switchReason || undefined}>
+                        <Switch
+                          checked={enabled}
+                          disabled={busyId === task.id || switchBlocked}
+                          onCheckedChange={checked => void toggle(task, checked)}
+                          aria-label={enabled ? `停用任务 ${asString(task.label) || task.id}` : `启用任务 ${asString(task.label) || task.id}`}
+                        />
+                      </span>
                       <Button type="button" variant="outline" size="xs" onClick={() => onEdit(task)}>
-                        <Pencil className="size-3.5" />编辑
+                        {gate.editExecution
+                          ? <><Pencil className="size-3.5" />编辑</>
+                          : <><Eye className="size-3.5" />查看</>}
                       </Button>
                       <Button
                         type="button"
@@ -178,6 +204,8 @@ export function UserTasksTab({ tasks, stateTasks, loading, onCreate, onEdit, onD
                         variant="ghost"
                         size="xs"
                         className="text-destructive hover:text-destructive"
+                        disabled={!gate.remove}
+                        title={gate.governed && !gate.remove ? '需登录绑定工号后才能删除' : undefined}
                         onClick={() => setDeleteTarget(task)}
                       >
                         <Trash2 className="size-3.5" />删除

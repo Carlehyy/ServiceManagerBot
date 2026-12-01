@@ -11,6 +11,7 @@ import type { Downloader } from "../chat/download.js"
 import type { PipelineContext } from "../chat/pipeline.js"
 import type { ConfigLoader } from "../config/loader.js"
 import { effectiveRoleLists } from "../acl/roles.js"
+import { normalizeGroupId } from "../validators.js"
 import { DATA_FILE_DEFAULTS, assertInside, dataFilePath, dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
 import { log } from "../logger.js"
 import { SessionIdleTracker } from "../session/idle.js"
@@ -31,7 +32,7 @@ import { MrProgressService } from "../features/mr-review/digest.js"
 import { MrResumeService } from "../features/mr-review/resume.js"
 import { FaqService, faqPathsFor } from "../features/faq.js"
 import { BizIntegrity, recordPaths, type RecordPaths } from "../features/records.js"
-import { initTrajectory, pushConvKey, type TrajectoryRecorder } from "../features/trajectory.js"
+import { initTrajectory, type TrajectoryRecorder } from "../features/trajectory.js"
 import { setPiSessionObserver } from "../agent/pi/observer.js"
 import { ModuleScanner } from "../features/modules.js"
 import { Orchestrator } from "./orchestrator.js"
@@ -53,6 +54,8 @@ export interface AssembleOptions {
   batchDebounceMs?: number
   downloadFile?: Downloader
   sdkRuntime?: SdkRuntime
+  /** 仅供注入假 Agent 的历史回归；运行入口不从环境或配置读取此选项。 */
+  legacyTestMode?: true
 }
 
 export interface Bot {
@@ -79,6 +82,7 @@ export interface Bot {
 export function assembleBot(o: AssembleOptions): Bot {
   const env = o.env ?? process.env
   const mode = o.dataMode ?? dataMode(env)
+  const accessPolicy = o.legacyTestMode && o.agent && o.transport.name === "outbox" ? undefined : () => o.loader.accessPolicy()
   const scannerSrc = String(o.loader.get("source_repo", "") || "")
   const scanner = scannerSrc ? new ModuleScanner(scannerSrc, Number(o.loader.get("modules_scan_interval_sec", 300)) || 300) : null
   const faq = new FaqService(faqPathsFor(o.baseDir, mode), {
@@ -118,7 +122,7 @@ export function assembleBot(o: AssembleOptions): Bot {
   const recs = recordPaths(recordsDir(o.baseDir, mode, String(live("records_dir", "records") || "records")))
   const store = new AgentSessionStore(rt("state"), o.now, rt("sessions_db"))
   const agentClient = o.agent ?? buildAgent({
-    baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort, sdkRuntime: o.sdkRuntime,
+    baseDir: o.baseDir, config: o.loader.current, env, store, callbackPort: o.callbackPort, sdkRuntime: o.sdkRuntime, accessPolicy,
     // Pi 只额外放开 FAQ 单文件只读：就是答疑提示词里给的那个路径（隔离模式可能回退到现网 FAQ，两者都只读）。
     readOnlyFiles: [faq.paths.faq, faq.paths.productionFaq].filter((x): x is string => Boolean(x)),
   })
@@ -140,10 +144,10 @@ export function assembleBot(o: AssembleOptions): Bot {
       return
     }
     // 纯数字目标是群 id（现网群号 9 位如 490481024）；工号（h00914276 等）走私聊。
-    const isGroupTarget = n.isPrivate === false || /^\d+$/.test(n.target)
+    const isGroupTarget = n.isPrivate === false || (n.isPrivate === undefined && Boolean(normalizeGroupId(n.target)))
     const groupId = isGroupTarget ? n.target : undefined
     recorder.recordPush({
-      convKey: pushConvKey(n.target),
+      convKey: isGroupTarget ? `group_${n.target}` : `dm_${n.target}`,
       person: groupId ? "" : n.target,
       groupId,
       text: n.text,
@@ -155,8 +159,9 @@ export function assembleBot(o: AssembleOptions): Bot {
   const messenger = new Messenger(o.transport, {
     chunkChars: Number(live("send_chunk_chars", 1200)) || 1200,
     chunkGapMs: o.chunkGapMs,
-    onGroupReply: (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理Bot")), text),
+    onGroupReply: accessPolicy ? undefined : (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理Bot")), text),
     onSent,
+    accessPolicy,
   })
   const deps: CoreHandlerDeps = {
     baseDir: o.baseDir,
@@ -189,25 +194,28 @@ export function assembleBot(o: AssembleOptions): Bot {
   const integrity = new BizIntegrity([rt("watchers"), sp.userTasksFile, faq.paths.faq, faq.paths.pending, faq.paths.review])
   integrity.refresh()
   const pipeline = (): PipelineContext => {
-    // 一人一角色：两份名单每条消息按当前配置解析（缺省从旧名单 fail-safe 派生，见 acl/roles.ts）。
-    const roles = effectiveRoleLists(o.loader.current)
+    const policy = accessPolicy?.()
+    const legacy = accessPolicy ? undefined : effectiveRoleLists(o.loader.current)
     return {
-    botDisplayName: String(live("bot_display_name", "服务经理Bot")),
-    mentionNames: live<string[]>("bot_mention_names", []) ?? [],
-    selfSender: String(live("self_sender", "") || ""),
-    publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,
-    acl: {
-      adminAcct: String(live("admin_acct", "") || ""),
-      dmWhitelist: live("dm_whitelist", []),
-      dmBlacklist: live("dm_blacklist", []),
-      groupWhitelist: live("group_whitelist", []),
-      groupBlacklist: live("group_blacklist", []),
-      groupIdsLegacy: live("group_ids", []),
-      memberWhitelistMap: live("group_member_whitelist", {}),
-      memberBlacklistMap: live("group_member_blacklist", {}),
-      admins: [...roles.admins],
-      teamMembers: [...roles.teamMembers],
-    },
+      ...(accessPolicy ? { accessPolicy: policy ?? null } : {}),
+      botDisplayName: String(live("bot_display_name", "服务经理Bot")),
+      mentionNames: live<string[]>("bot_mention_names", []) ?? [],
+      selfSender: String(live("self_sender", "") || ""),
+      publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,
+      acl: {
+        groupWhitelist: live("group_whitelist", []),
+        groupBlacklist: live("group_blacklist", []),
+        groupIdsLegacy: live("group_ids", []),
+        memberWhitelistMap: live("group_member_whitelist", {}),
+        memberBlacklistMap: live("group_member_blacklist", {}),
+        ...(legacy ? {
+          adminAcct: String(live("admin_acct", "") || ""),
+          dmWhitelist: live("dm_whitelist", []),
+          dmBlacklist: live("dm_blacklist", []),
+          admins: [...legacy.admins],
+          teamMembers: [...legacy.teamMembers],
+        } : {}),
+      },
     }
   }
   const orchestrator = new Orchestrator({
@@ -236,6 +244,7 @@ export function assembleBot(o: AssembleOptions): Bot {
       watchFiles: sp.watchFiles,
       statePath: sp.stateFile,
       runsPath: sp.runsFile,
+      accessPolicy,
       actions: {
         agent: makeAgentAction(deps, Number(live("scheduler_agent_timeout_sec", 1200)) || 1200),
         faq_merge: async () => faq.mergePending(),

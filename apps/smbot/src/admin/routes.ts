@@ -4,6 +4,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import { validateAclValues } from "../acl/index.js"
 import { effectiveRoleLists, resolveRole } from "../acl/roles.js"
+import { ACCESS_POLICY_KEY, accessRoleFor, authorizePush, boundWeLinkAccount, type AccessPolicy } from "../acl/access-policy.js"
+import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { auditPath } from "../agent/audit.js"
 import { CONFIG_KEY_ROLE_POLICIES, CONFIG_KEY_TEAM_WORKSPACE_ROOT } from "../agent/pi/role-policy.js"
 import { ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
@@ -11,7 +13,8 @@ import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText } from "../logger.js"
 import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
-import { validAccount } from "../validators.js"
+import { normalizePersonId, validAccount } from "../validators.js"
+import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
 import { registerModelRoutes } from "./models.js"
 import { registerFaqRoutes } from "./faq.js"
@@ -29,6 +32,7 @@ const PM2_DENYLIST = new Set([
 const PM2_ACTIONS = new Set(["start", "stop", "restart"])
 const L2_ROOTS = ["prompts", "templates"]
 const MAX_LOG_LINES = 1000
+const GOVERNED_CONFIG_KEYS = new Set(["admins", "team_members", "dm_whitelist", "dm_blacklist", "sender_whitelist", "sender_blacklist", "role_policies"])
 
 export interface AdminDeps {
   baseDir: string
@@ -36,6 +40,8 @@ export interface AdminDeps {
   token: string
   ports: ListenPorts
   pm2App?: string
+  /** 禁用本机端口探测与 PM2 操作，供隔离预览和测试使用。 */
+  hostDiagnostics?: false
   startedAt?: Date
   auth?: AuthService
   failDelayMs?: number
@@ -44,7 +50,10 @@ export interface AdminDeps {
   agentBackend?: string
   /** 数据模式（isolated / shared）；缺省按 env 推断。 */
   dataMode?: "isolated" | "shared"
-  /** 对外派发发送通道（测试可注入；缺省走本进程回调端口 POST /send）。 */
+  /** 生产接入实时策略；不传只用于独立的历史契约测试。 */
+  accessPolicy?: () => AccessPolicy | null
+  pushDispatch?: (text: string, recipient: string, actor: string, recheck: PushRecheck) => Promise<PushResult>
+  /** 旧版独立测试的内存发送替身。 */
   dispatchSend?: (account: string, text: string) => Promise<void>
 }
 
@@ -155,17 +164,6 @@ function operatorOf(req: FastifyRequest): string {
   return req.authUser?.username || "bearer-token"
 }
 
-/** 对外派发默认发送通道：本进程回调端口的 POST /send（仅回环地址 127.0.0.1，不拼接监听 host，不经现网网关之外的路径）。 */
-async function sendViaCallback(ports: ListenPorts, account: string, text: string): Promise<void> {
-  const url = `http://127.0.0.1:${ports.callback}/send`
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ account, text }),
-  })
-  if (!res.ok) throw new Error(`回调发送失败（HTTP ${res.status}）`)
-}
-
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
@@ -242,14 +240,18 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.get("/api/admin/status", async () => {
     let pm2Info = null
     let pm2Error: string | null = null
-    try {
-      const r = await runPm2(["jlist"])
-      if (r.code === 0) {
-        pm2Info = parsePm2App(r.out, pm2App)
-        if (!pm2Info) pm2Error = `未找到 PM2 应用 ${pm2App}`
-      } else pm2Error = (r.err || r.out || `pm2 exit ${r.code}`).slice(0, 500)
-    } catch (e) {
-      pm2Error = `${(e as Error).name}: ${(e as Error).message}`
+    if (deps.hostDiagnostics === false) {
+      pm2Error = "隔离环境未启用本机诊断"
+    } else {
+      try {
+        const r = await runPm2(["jlist"])
+        if (r.code === 0) {
+          pm2Info = parsePm2App(r.out, pm2App)
+          if (!pm2Info) pm2Error = `未找到 PM2 应用 ${pm2App}`
+        } else pm2Error = (r.err || r.out || `pm2 exit ${r.code}`).slice(0, 500)
+      } catch (e) {
+        pm2Error = `${(e as Error).name}: ${(e as Error).message}`
+      }
     }
     const cfg = deps.loader.current
     let sched: any = {}
@@ -264,7 +266,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
         selfSender: cfg.self_sender || "",
         hotReloadEnabled: cfg.enable_config_hot_reload !== false,
       },
-      ports: {
+      ports: deps.hostDiagnostics === false ? {} : {
         [String(deps.ports.callback)]: await probePort(deps.ports.callback, deps.ports.host),
         [String(deps.ports.admin)]: await probePort(deps.ports.admin, deps.ports.host),
         [String(deps.ports.ui)]: await probePort(deps.ports.ui, deps.ports.host),
@@ -286,6 +288,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const secretFlags = deps.loader.secretsPresent()
     const keys = new Set([...Object.keys(schema.properties ?? {}), ...Object.keys(fileCfg), ...Object.keys(merged)])
     keys.delete("_comment")
+    keys.delete(ACCESS_POLICY_KEY)
+    if (deps.accessPolicy) for (const key of GOVERNED_CONFIG_KEYS) keys.delete(key)
     const fields: Record<string, unknown> = {}
     const values: Record<string, unknown> = {}
     for (const key of [...keys].sort()) {
@@ -309,7 +313,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.put("/api/admin/config", async (req, reply) => {
     const body = (req.body ?? {}) as { values?: Record<string, unknown> }
     const patch = body.values
-    if (!patch || typeof patch !== "object" || !Object.keys(patch).length) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch) || !Object.keys(patch).length) {
       return reply.code(400).send({ ok: false, error: "需要 values 对象" })
     }
     const schema = schemaOf(deps.baseDir)
@@ -318,10 +322,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const unknown: string[] = []
     const fileCfg = deps.loader.readFileConfig()
     for (const key of Object.keys(patch)) {
-      if (SECRET_KEYS.has(key) || key === "_comment") rejected.push(key)
+      if (SECRET_KEYS.has(key) || key === "_comment" || key === ACCESS_POLICY_KEY || (deps.accessPolicy && GOVERNED_CONFIG_KEYS.has(key))) rejected.push(key)
       else if (!(key in props) && !(key in fileCfg)) unknown.push(key)
     }
-    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口读写凭据或注释字段", rejected })
+    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释或新版人员权限", rejected })
     if (unknown.length) return reply.code(400).send({ ok: false, error: "未知配置项", unknown })
     // 岗位与权限四键走专用接口同一套 fail-closed 校验（ask→deny 改写、拒绝 yolo/未知开关/红线工作区根），防止绕过
     const roleTouched = ROLE_CONFIG_KEYS.some((k) => Object.prototype.hasOwnProperty.call(patch, k))
@@ -332,20 +336,15 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       }
       for (const [k, v] of Object.entries(rv.normalized)) patch[k] = v
     }
-    const current = { ...fileCfg }
-    const merged = { ...current, ...patch }
-    const aclErrors = validateAclValues(merged)
-    if (aclErrors.length) {
-      return reply.code(400).send({ ok: false, error: "名单冲突，未保存。同一来源下同一对象不能同时出现在白名单和黑名单里。", conflicts: aclErrors })
-    }
     const l0: string[] = []
     for (const key of Object.keys(patch)) {
       const meta = fieldMeta(schema, key)
       if (meta.layer === "L0" || !meta.hotReload) l0.push(key)
-      current[key] = patch[key]
     }
-    atomicWriteText(deps.loader.configPath(), JSON.stringify(current, null, 2) + "\n")
-    deps.loader.load()
+    try { deps.loader.writeFileConfig(patch) } catch (error) {
+      const { message, conflicts } = error as Error & { conflicts?: string[] }
+      return reply.code(400).send({ ok: false, error: message, conflicts })
+    }
     if (roleTouched) {
       recordAdminAudit({
         baseDir: deps.baseDir,
@@ -375,9 +374,13 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // ---- 岗位与权限（说明书 §5）：两份工号名单 + 三角色 Pi 策略 + 团队工作区根 ----
   // 数据源与角色认定（acl/roles.ts）、agent 侧策略绑定共用 eabot_config/config.json（gitignored 运行态）。
 
-  app.get("/api/admin/roles", async () => roleConfigView(deps.loader, deps.baseDir))
+  await registerAccessPolicyRoutes(app, deps, auth)
+  app.get("/api/admin/roles", async (_req, reply) => deps.accessPolicy
+    ? reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置" })
+    : roleConfigView(deps.loader, deps.baseDir))
 
   app.put("/api/admin/roles", async (req, reply) => {
+    if (deps.accessPolicy) return reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置" })
     const body = (req.body ?? {}) as Record<string, unknown>
     if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length) {
       return reply.code(400).send({ ok: false, error: "需要 admins/team_members/role_policies/team_workspace_root 至少一项" })
@@ -435,19 +438,19 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // ---- 管理员交办：对外派发（说明书 §3.3/§7：仅管理员交办，须明确收件人与内容范围，并审计）----
 
   app.post("/api/admin/dispatch", async (req, reply) => {
-    const body = (req.body ?? {}) as { recipient?: string; text?: string; confirm?: boolean }
+    const body = (req.body ?? {}) as { recipient?: unknown; text?: unknown; confirm?: boolean }
     const operator = operatorOf(req)
     const base = { baseDir: deps.baseDir, operator }
-    const recipient = String(body.recipient ?? "").trim()
-    const text = String(body.text ?? "").trim()
+    const recipient = typeof body.recipient === "string" ? body.recipient.trim() : ""
+    const text = typeof body.text === "string" ? body.text.trim() : ""
     const auditDeny = (scope: string) => recordAdminAudit({ ...base, category: "对外派发", action: "dispatch", target: recipient || "-", scope, allowed: false })
     if (body.confirm !== true) {
       auditDeny("缺少显式确认（confirm=true），拒绝派发")
       return reply.code(400).send({ ok: false, error: "对外派发必须显式确认（confirm=true），并明确收件人与内容范围" })
     }
-    if (!validAccount(recipient)) {
+    if (!(deps.accessPolicy ? normalizePersonId(recipient) : validAccount(recipient))) {
       auditDeny("收件人账号格式无效，拒绝派发")
-      return reply.code(400).send({ ok: false, error: "收件人账号格式无效（个人工号或群 ID）" })
+      return reply.code(400).send({ ok: false, error: deps.accessPolicy ? "收件人必须是人员白名单中的有效工号" : "收件人账号格式无效（个人工号或群 ID）" })
     }
     if (!text) {
       auditDeny("内容为空，拒绝派发")
@@ -457,13 +460,43 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       auditDeny(`内容 ${text.length} 字超过上限，拒绝派发`)
       return reply.code(400).send({ ok: false, error: `内容过长（${text.length} 字，上限 6000）` })
     }
+    const policyOf = deps.accessPolicy
+    if (policyOf) {
+      const policy = policyOf()
+      const operatorId = req.authUser?.id
+      const actor = boundWeLinkAccount(policy, operatorId)
+      if (!actor) {
+        auditDeny("后台账号未绑定有效的 WeLink 工号")
+        return reply.code(403).send({ ok: false, error: "后台账号未绑定有效的 WeLink 工号" })
+      }
+      const decision = authorizePush(policy, actor, "immediate", recipient)
+      if (!decision.ok || !deps.pushDispatch) {
+        auditDeny(decision.ok ? "派发通道未启用" : decision.reason)
+        return reply.code(403).send({ ok: false, error: "收件人不在当前角色的即时推送范围" })
+      }
+      const recheck = () => auth.userBySession(req.sessionToken)?.id === operatorId && boundWeLinkAccount(policyOf(), operatorId) === actor
+      let result: PushResult
+      try {
+        result = await deps.pushDispatch(text, decision.recipient, actor, recheck)
+      } catch {
+        auditDeny("send_failed")
+        return reply.code(502).send({ ok: false, error: "未能派发消息", reason: "send_failed" })
+      }
+      if (!result.ok) {
+        const reason = result.outcomes[0]?.reason ?? "send_failed"
+        auditDeny(reason)
+        return reply.code(reason === "send_failed" ? 502 : 403).send({ ok: false, error: "未能派发消息", reason })
+      }
+      recordAdminAudit({ ...base, category: "对外派发", action: "dispatch", target: decision.recipient, scope: `发起工号 ${actor}；内容 ${text.length} 字`, allowed: true })
+      return { ok: true, recipient: decision.recipient, role: accessRoleFor(policyOf(), decision.recipient)?.id, note: "已派发并记审计" }
+    }
     const roles = effectiveRoleLists(deps.loader.current)
     const role = resolveRole(recipient, roles)
     const inLists = role !== "guest"
     const scope = `收件人角色=${role}${inLists ? "" : "（名单外）"} 内容 ${text.length} 字：${text.slice(0, 80)}${text.length > 80 ? "…" : ""}`
-    const send = deps.dispatchSend ?? ((account: string, t: string) => sendViaCallback(deps.ports, account, t))
     try {
-      await send(recipient, text)
+      if (!deps.dispatchSend) throw new Error("派发通道未启用")
+      await deps.dispatchSend(recipient, text)
       recordAdminAudit({ ...base, category: "对外派发", action: "dispatch", target: recipient, scope, allowed: true })
       return { ok: true, recipient, role, note: "已发送并记录审计（操作人/时间/收件人/内容范围）" }
     } catch (e) {
@@ -563,6 +596,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
         ok: false,
         error: `拒绝操作 PM2 应用 ${name}。本后台只能控制 ${pm2App}，且不会操作 weitsmbot / 采集器 / 其它进程。`,
       })
+    }
+    if (deps.hostDiagnostics === false) {
+      recordAdminAudit({ ...base, action: `pm2 ${action}`, scope: "隔离环境未启用 PM2 操作", allowed: false })
+      return reply.code(403).send({ ok: false, error: "隔离环境未启用 PM2 操作" })
     }
     try {
       const r = await runPm2([action, name], 60_000)

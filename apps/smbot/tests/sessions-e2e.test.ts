@@ -96,6 +96,7 @@ function mkFixture(piReply = "管理员最终答案：入口在 assemble.ts。")
     templateRoot: REPO_ROOT,
     chunkGapMs: 0,
     batchDebounceMs: 20,
+    legacyTestMode: true,
   })
 
   const runtime = new FakePiRuntime()

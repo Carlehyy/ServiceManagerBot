@@ -3,6 +3,7 @@
 - 日期：2026-11-29
 - 依据：《服务经理Bot 岗位与权限说明书》v0.2（§2 角色模型、§3 三种角色、§5 平台配置、§9 步骤 1-2）
 - 范围：本轮只落「角色认定与入口门禁」与「会话/回复按来源区分」；Pi 按角色策略、团队工作区、管理后台 UI、准入单分析入口由后续任务实现。
+- **旧轨标注（2026-12-01）**：§1-§9 是第一版落点（admins/team_members 两名单），现仅作历史设计记录保留；生产装配已恒注入 `accessPolicy`（v1 访问策略严格轨，见 §10-§19），本轨只在测试助手显式 `legacyTestMode` 下可达（行为冻结，用于旧对拍），不再演进。
 
 ## 1. 一人一角色（说明书 §2.1）
 
@@ -114,3 +115,125 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 ```
 
 `tests/roles.test.ts` 覆盖：两份名单配置与默认游客、缺失派生/显式接管（迁移幂等）、黑名单拒绝唤醒、管理员优先、角色不因场所改变、游客仅 FAQ（零 agent 调用、不建定时/监听、不触发 MR 检视、不写文件、群聊回本群、不触发监听评估）、团队待归类默认拒绝（/config、MR 群、定时/监听）、延后执行沿用创建人角色、`dm_`/`group_` 键与 A/B 群隔离/私聊不进群。
+
+---
+
+# v1 访问策略迁移（permission-governance，2026-12-01）
+
+## 10. 范围、边界与与 §1-§9 的关系
+
+- 分支：`tmp/smbot-welink-permission-review`（工作区含未合入代码）。依据：已批准方案「TypeScript + 管理后台 v1 access_policy」。
+- 本文只描述已落地的接口与**迁移/上线口径**；不表示测试已运行、代码已集成合入、或现网已切换。全程约束：不对真实网关/现网配置/邮件/现网调度器做任何操作，不读取真实名单数据，不提交不推送。
+- **与 §1-§9 的关系**：§1-§9 的「admins/team_members 两名单」方案是第一版落点；v1 访问策略（配置键 `access_policy`）接管角色认定后，§2 映射表中的旧名单**全部降级为「迁移预览来源」**，不再作为运行时放权依据（仅群白/黑名单与群内人员名单作为第一道闸原样保留，见 §10.4）。旧对拍语义经测试助手显式 `legacyTestMode` 冻结保留，生产行为以严格轨为准。
+- 核心入口源码（本节引用的精确接口，均在本分支工作区）：
+  - `apps/smbot/src/acl/access-policy.ts`：`AccessPolicy`/`AccessRole`、`validateAccessPolicy`、`accessRoleFor`、`authorizePush`、`previewLegacyAccess`、`accessGrantFingerprint`
+  - `apps/smbot/src/chat/pipeline.ts`：`classifyInbound`、`SilentReason`、`policyClosedText`
+  - `apps/smbot/src/chat/sender.ts`：`Messenger.push`/`reply`、默认拒的裸 `sendText`
+  - `apps/smbot/src/admin/access-policy.ts`、`apps/smbot/src/config/loader.ts`（`writeAccessPolicy`、`accessPolicyRevision`）
+  - `apps/smbot/src/features/scheduler.ts`：`taskIdentityOf`/`gateTask`/`SAFE_BUILTIN_ACTIONS`
+  - `apps/smbot/src/session/sqlite.ts`：`approved_sessions`/`inbound_sources` 表
+  - `apps/smbot/src/agent/pi/access-binding.ts`：`resolveAccessGrant`/`bindAccessSessionPolicy`
+
+## 11. 策略模型：一人一角色、默认游客、两个内置角色、无能力继承
+
+配置键 `access_policy`（`eabot_config/config.json`，gitignored 运行态；schema 已登记在入库文件 `eabot_config/config.schema.json`，描述即「缺失或无效时拒绝业务消息及主动推送」）。**单一事实来源**：`local.json` 仍可覆盖开发参数，但不覆盖 `access_policy` 与群限制键。
+
+结构（`validateAccessPolicy` 全量校验，缺键/畸形/超限一律整体拒绝、按未配置处理）：
+
+| 字段 | 含义 |
+|---|---|
+| `people` | 工号 → 角色 ID。**一人一角色**；工号须过 `normalizePersonId`（完整工号格式，群号不算） |
+| `blocked` | 全局人员黑名单：静默（连固定提示也不回） |
+| `roles` | 角色 ID → 角色。**必须保留 `guest` 与 `admin` 两个内置角色**；ID 规则 `^[a-z][a-z0-9_-]{0,47}$`，`team` 为保留字不可用 |
+| `adminBindings` | 后台账号稳定 ID（登录会话 ID）→ 工号。显式绑定，不用可变显示用户名 |
+| `generation` | 服务端每次实际改动自动生成（内容未变的重复保存幂等、沿用原值） |
+
+角色能力（`capabilities`，**全部显式、无继承**）：
+
+- `agent`（能否拉起 Pi）、`schedule`（能否建定时/监听）、`tools`（只认 `read/grep/find/ls/glob/write/edit/webfetch`，未知工具静默丢弃）、`workspace`（`none|read|write`，未知按 `none`）、`behaviorPrompt`（逐会话注入系统提示）。
+- 内置 `guest` 被校验强制为零能力（无 agent/无定时/无工具/无工作区/无提示词），不可改出能力；内置 `admin` 缺省为问答+定时+只读工具+`workspace: read`（可编辑，但同样受「写类工具仅 `workspace=write`」与「bash 永不」约束）。
+- **无角色能力继承**：角色之间互不继承；admin 分支仅 `roleId=admin` 可进（自定义角色不得提权进入）；旧三值 RoleName 视图（`legacyRoleView`）仅作诊断展示，不参与任何放权判定。
+- **未列入 `people` 的工号**在严格轨不是拒绝唤醒，也不是游客管道：合法私聊/已验证群回**一次**「未入白名单」固定提示后即结束（不进 FAQ、不拉起任何能力，见 §14 `policy_closed`）；列入后角色被删则回落 `guest`（零能力角色仅 FAQ 问答）。
+
+主动推送（`push`，角色级 `push` 块）：`scope = reply_only | self | selected`，`immediate`/`scheduled` **两类授权默认关闭**（新角色一律 `false`，`scope=reply_only` 时强制关闭），须逐角色显式开启；**收件人必须是已保存白名单内生效人员**，`selected` 的候选名单同样必须全在白名单内（不在即校验拒绝）。
+
+## 12. 迁移：合成预览优先，旧名单绝不自我授权
+
+**口径：迁移只出「合成预览」，绝不自动写入。**
+
+1. 管理员登录后台「用户配置 → 角色、派发与审计」，`GET /api/admin/access-policy` 返回（已核对 `snapshot()` 实现）：`policy`（未配置时给空策略模板，并把迁移黑名单预置进 `blocked`）、`revision`、`candidates`（仅已配置时=当前 `people` 键）、`migration` 块、`operators`（后台账号 id+username）、`configured`/`invalid`/`requestingUserId`。`migration` 由旧名单（`admins`、`team_members`、`dm_whitelist`、`schedule_allowed`、`watcher_allowed`、`mr_progress_allowed`、`mr_review_trigger_accounts`、`admin_acct`、各群 `group_member_whitelist`）合成「人员 × 来源」清单，并附旧黑名单合成、群白/黑名单汇总、**存量任务清单**——按**当前策略 `gateTask`** 判定（用户任务表里 `enabled` 但未过闸的任务逐条附 `note` 原因：无可信创建标记 `no_trusted_marker` / `owner_not_active` / `operator_binding_changed` / 无 schedule·agent 能力），**不按 `owner_id` 或 action 字段判定**。
+   - UI（「旧名单迁移预览」卡，逐项与前端实现对过）：人员逐条**显式勾选**迁入且一律迁为游客（`admins`/`admin_acct` 来源的建议 `admin` 仅展示参考，须到「人员指派与拉黑」显式指派）；拉黑勾选会同时清该工号的角色指派、角色收件人引用与后台账号绑定；群白/黑名单与存量定时任务仅预览、不可迁。
+2. **建议角色默认 `guest`**；只有来源含 `admins`/`admin_acct` 才建议 `admin`——仅是建议，不自动入白名单、不自动获得推送权限（接口自带注释即此口径；UI 勾选迁入也一律落游客）。管理员逐人确认后显式保存。
+3. 首存约束：`people` 为空时保存带收件范围的角色会被拒（「请先保存人员白名单，再配置收件范围」）；即**先存人员白名单，再配推送范围**。
+4. 编辑时只清理确实在本次被撤权的既有引用；畸形/超限/收件人不在白名单/绑定工号不在白名单，一律 400 整体拒绝（绝不部分落盘）。
+5. 损坏的 `access_policy`：运行时按未配置处理（fail-closed）；后台可修复，但**不能借修复恢复其中已无法核实的授权**（`previous` 无效时按空策略起步）。
+6. 旧名单没有任何自我授权通路：`PUT /api/admin/config` 拒收 `access_policy` 与受治理键（`admins`/`team_members`/`dm_whitelist`/`dm_blacklist`/`sender_whitelist`/`sender_blacklist`/`role_policies`），治理态 `GET /api/admin/config` 同样隐藏这些键；`ConfigLoader.writeFileConfig` 遇 `access_policy` 键直接抛错；旧 `GET/PUT /api/admin/roles` 在治理模式下 410（「旧角色接口已停用，请使用新版用户配置」）。
+
+## 13. 后台账号绑定与过期修订（revision）
+
+- `adminBindings` 以后台账号**稳定 ID** 关联工号；`PUT` 时校验绑定账号必须存在于后台账号列表（`auth.listUsers`）。绑定工号必须已在 `people` 白名单内。
+- **revision 乐观锁**：`GET` 返回当前 `revision`（`access_policy` 内容摘要）；`PUT` 必须携带；不匹配 → 409「权限配置已变化，请刷新后重试」（**旧表单整体拒绝**，防覆盖他人改动）；缺 `revision` → 400。
+- `generation` 由服务端在内容实际变化时生成；指纹（§15）含 `generation`，因此策略每次真实修改都会使 Pi 会话与获准会话失效重建。
+- 后台任务创建/编辑/删除：任务 owner 只认**登录会话**经 `adminBindings` 绑定的工号，不信任 body 里的 owner/网页登录名/旧 `creator_role`；Bearer token（无会话身份）一律 403。
+
+## 14. 入站严格轨：缺失/畸形一律拒绝；群聊 fail-closed
+
+生产装配恒注入 `accessPolicy` accessor（未配置时值为 `null`）；仅测试助手显式 `legacyTestMode` 可退回 §1-§9 旧轨（行为冻结，用于旧对拍）。
+
+入队前、出队时和回信前共用 `classifyInbound`。先确认合法私聊，或已开放群的可证定向点名和引用锚点，再判断人员名单。等待或处理期间撤权，不回旧回复。
+
+1. `skip_self`：机器人回显静默，不写群上下文。
+2. `untrusted_sender`：发送人工号格式不可核实，静默。
+3. 群消息须有合法群号、可证定向 @ 和原消息 ID；`not_mentioned`、`at_all_or_mixed`、`missing_group_msg_id` 均静默，不进入合并或监听。
+4. `group_denied` / `blocked`：群未开放、违反群内人员限制或被拉黑时静默。群内人员白名单是额外闸门，管理员也不能绕过；新版人员黑名单优先于人员白名单。
+5. `policy_disabled`：策略缺失或损坏时全员静默，连固定提示也不回。
+6. `policy_closed`：策略有效但工号未入白名单，只回一次固定原路提示；不写聊天记录、群缓冲或会话轨迹，不进入 FAQ、Agent 或监听。出队时复核，等待期间后来加白的旧消息也不进入会话。
+7. `allow`：携当前角色授权进入会话；只有获准的入站群消息可写入群缓冲。
+
+**群聊 fail-closed 的现实约束（重要验收口径）**：本仓库网关协议**没有真实 @ 元数据**，文本「@名字」可被任意手打冒充，永不作为证据。@ 证据只认注入的协议验证器（`MentionVerifier`，从原始网关帧验证），且 @全体（含与 @机器人混合）不算定向 @。**当前生产未注入验证器（网关事件字段未经验证）→ 群消息一律按未 @ 静默**，直至真机核实事件字段并提供验证器。上线后「群里没反应」是**预期行为**，不是故障；私聊不受影响。
+
+监听评估只对 `allow` 消息进行（未 @ 群消息不再触发监听）。
+
+## 15. 出站治理：默认拒、零帧、受控 push
+
+- 裸 `Messenger.sendText`/`sendTo` 在接线后**一律默认拒（零帧，仅留日志）**；主动消息只能走 `push(text, recipient, actor, kind, recheck)`：逐收件人、逐分片经 `authorizePush` 校验，每个分片发送前 `recheck` 复核来源（后台解绑/任务删除/撤权 → 以 `source_revoked` 中止后续分片，绝不笼统记发送失败）。
+- 拒绝原因码：`policy_not_configured` / `actor_not_allowed` / `push_not_allowed` / `recipient_not_allowed` / `recipient_out_of_scope` / `source_revoked` / `send_failed`。
+- 引用回复缺 msgId 时直接拒绝，不降级为明文发送。发送层不写群缓冲，自身群回复的回显也不写；群缓冲只收获准的入站消息。固定提示走 `Messenger.reply`，不写回复轨迹。
+- **群目标零帧**：`authorizePush` 只认 person 收件人，群号不是合法推送目标；定时结果不再投递到群（创建预览会显式提示改用「收件人：」行）。
+- 显式聊天代发：`/推送 <工号> <内容>` → 预览（目标+内容截断 600 字）→ `/确认推送` / `/取消推送`（按 convKey 隔离待确认项，默认 5 分钟有效）；只在**入站原文**上匹配，模型输出绝不触发；确认时在发送点复核授权；拒绝文案不泄漏策略内部细节。
+- 后台派发 `POST /api/admin/dispatch`：治理模式要求登录会话已绑定工号（Bearer 无会话不可用），逐收件人 `authorizePush(immediate)`，经 `pushDispatch → Messenger.push`，全程审计。
+
+## 16. MR 与旧回调关闭；不教外发
+
+- 严格轨 admin 分支仅 `roleId=admin`；**MR 自动触发、中断续跑、进度聚合在严格轨整体关闭**（启动时不再采集续跑队列，`index.ts` 已移除 `resume.collect()` 调用）。
+- 旧回调端口 `POST /send`、`POST /review` **默认停用**：生产装配传 `{ disabled: true }`，一律 410「此回调入口已默认停用（无身份的主动发送/注入通道不再开放）」；仅旧独立单测（显式注入 `sendText`、未设 `disabled`）可达旧行为。**开发端口 4181 同样 410**：`scripts/smbot_send.py` 不再是外发验证手段。
+- 提示词不再教任何角色用 `send_msg.py` 脚本外发（`outboundHint()` 全角色返回空串，函数保留仅为模板占位兼容）；Pi 会话无任何本机执行工具；**不引入邮件/脚本外发通道**；机械层防线（bash 全 deny、`PROTECTED_FILES` 对 `send_msg.py` 的 reject）原样保留。
+
+## 17. 定时/监听：可信来源、收件人从已保存白名单选择
+
+- 任务新增可信创建标记 `origin`：`chat`（聊天入口创建，创建人=消息发送人工号）/ `admin`（后台创建，另记 `webOperatorId`）。**旧任务无标记 → `no_trusted_marker`，默认暂停（`skipped_owner`）**，仅受控内置无通知动作（`SAFE_BUILTIN_ACTIONS`，目前仅 `faq_merge`）无可信身份也可执行。
+- **共享系统任务表按来源 fail-closed（不能凭表行身份运行）**：共享模式 `taskFiles` 中除用户任务表外的前置文件（系统 `data/tasks.json`）来源的任务**不采信任何行内身份字段**（`origin`/`created_by`/`creator_role`/`webOperatorId`，见 `TASK_IDENTITY_FIELDS`）——系统表不是可信登记入口，只有 `faq_merge` 等受控内置无通知动作可执行；后台 `PUT /api/admin/schedule` 在治理态同样拒收系统任务里的身份字段（逐字段 400）。
+- **禁止手工改 `tasks_user.json` 的 `origin`/`created_by`/`webOperatorId` 来「救活」旧任务**：须重新经授权入口创建——有 `schedule`（agent 动作另需 `agent`）能力的工号走聊天指令，或后台登录会话（绑定工号）走 UI。预览接口的「存量任务清单」就是重登记清单。
+- `admin` 任务执行前核对操作人当前绑定仍等于任务 owner（解绑/换绑 → `operator_binding_changed` 暂停）；`chat` 任务核对 `created_by` 仍为生效人员。
+- 执行、重试、投递及发送每片前都按最新策略和任务表复核。任务暂停、删除，或其来源、所有者、执行内容或收件范围与本次运行的快照不一致时，停止后续执行或通知，不使用新定义改派旧结果。仅修改展示标题不影响运行。
+- **收件人只从已保存白名单选择**：后台 `GET /api/admin/schedule` 返回当前绑定和账号 ID、`canManageAgentTasks`（创建及管理 Agent 任务所需的双能力）、`recipientCandidates`（按当前定时推送范围筛选）与 `identity`（任务归属和闸门暂停原因）。**结构化多选 `body.recipients` 优先**于任务内容「收件人：」兼容行。后台创建的任务未选收件人就只执行、不通知；聊天预览逐人展示范围校验结果，确认和投递时再复核。
+- **后台「定时任务」编辑边界**：执行内容（指令/频率/收件人/超时/重试/重新启用）仅任务可信 owner 本人可改（`origin=admin` 的任务还须**同一后台账号**：`webOperatorId` 等于当前登录会话），且 owner 当前保留 schedule+agent 双能力（缺一即 403）；其他有效绑定账号只能暂停/删除（单向收紧）；身份字段（`origin`/`webOperatorId`/`created_by`）不可经此接口修改，旧任务无可信身份不复活、不换绑。
+- Agent 槽强隔离：`sched:{roleId}:{owner}:{task_id}`，不信任手填 `chat_key`；角色按执行时当前策略重算（`creator_role` 快照仅展示/存档）。
+- 监听（watcher）：仅 `allow` 消息评估；规则闸门 `watcherGate` = `origin:"chat"` 可信标记 + 创建人当前生效 + **`schedule` 与 `agent` 双能力**（缺任一即停用，原因码 `no_trusted_marker`/`owner_not_active`/`capability_revoked`；聊天创建与待确认批复入口同样要求双能力）；通知经 `push(immediate)` + 逐片 `recheck`（每次重读最新策略）；群通知目标零帧。
+
+## 18. 会话与审批状态：SQLite 审批元数据 vs Pi 内存态
+
+- SQLite（sessions 库）新增**独立表** `approved_sessions`（conv_key 主键：person/group/role/source/**fingerprint**/granted_at）与 `inbound_sources`（conv_key×人×来源，重启保留、不自动补发）；不动 `session_map`。
+- 指纹 = 工号 × 角色 × 角色完整配置 × `generation` 的 sha256。私聊历史注入一律按 **convKey + 同一精确 `grant.fingerprint`** 匹配（`recentDmHistory` 的 `grantFingerprint` 过滤：只注入带同一指纹标记的 chat/questions 记录），**不依赖任何 `granted_at` 时间宽容阈值**；缺指纹标记（legacy/旧版本记录）或异指纹（政策改版/换角色，含同秒改版）一律不注入，**仅后台「会话记录」可查看**。群回合不读共享群缓冲。获准会话记录失败 → 整轮按无历史处理（fail-closed）。
+- `granted_at` 仅为审计字段：同一 convKey 指纹一致 → **允许同授权重启续用**（沿用原 `granted_at`；`approved_sessions` 行跨重启保留，同授权版本的历史注入连续）；指纹变化（首次获准/政策改版/换角色）才重置为本次时间。
+- **合并批按授权快照复核，旧批丢弃**：入队时批带 `BatchGrant` 快照（kind=allow/policy_closed + 指纹）；出队复核换代/升降格一律弃批——allow 批须复核仍为 allow 且指纹一致（不重算接纳），policy_closed 批须仍为 policy_closed（升格即弃），仍名单外的由出队层直发固定提示（不建回合）；同 convKey 不同指纹不合入在跑回合、不取消在跑回复（各自重新入批，出队时按各自快照复核）。
+- **Pi 内存态**：`PiAgent` 进程内会话表记录授权指纹，复用必须指纹一致；变化（含降权为无授权）即丢弃重建，绝不沿用旧上下文/工具集；排队前/出队建会话前/结果交付前**三处检查**。
+- **重启边界**：SQLite 审批元数据保留（供审计观察），Pi 内存会话丢失；重启后只复用本进程内已知指纹的会话映射，运行时已丢或跨装配遗留一律保守清理重建。**重启后首轮回复「变冷」是预期，不是回滚信号**。
+
+## 19. 验收口径（离线；本文不声称任何测试已运行）
+
+- 全部 e2e 离线：经 `OutboxTransport` 落内存与 `logs/smbot-outbox.jsonl`，不连任何网关。
+- **显式「无帧」断言**：被拒场景必须断言主动消息零帧（`outbox.frames` 中无对应投递帧），至少覆盖：黑名单/群门禁未过/群无验证 @（无验证器场景）/策略缺失（`policy_disabled`）静默、`POST /send` 与 `POST /review` 410、旧 `/api/admin/roles` 410、撤权后定时暂停、群目标投递零帧、`/推送` 确认时已撤权不发送、待确认超时/取消不投递。
+- `apps/smbot/tests/pi-access-policy.test.ts`（本分支新增）按 describe 覆盖：`resolveAccessGrant`（策略缺失/未授权 fail-closed、授权带指纹）、`bindAccessSessionPolicy`（拒未知能力、无 bash、工具∩安全集、写类工具仅 workspace=write）、`PiAgent` 三重检查+授权指纹会话归属+`askOnce` 零工具内部路径、factory 治理模式（仅 Pi/none 后端、旧 `role_policies.admin.bash`/`pi_cwd` 不生效）、真实本地扩展（无扩展时 skipIf）。
+- 旧对拍测试经 `legacyTestMode` 显式退回旧轨（§1-§9 行为冻结），生产不可达该路径。
+- 现网切换前的完整命令与步骤见 `docs/guides/runbook.md` 的「权限治理模式」章节；**切换、发布本轮不执行**。

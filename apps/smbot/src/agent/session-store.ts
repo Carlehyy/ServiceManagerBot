@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { atomicWriteJson } from "../config/loader.js"
 import type { SessionStore as TopicStore } from "../session/router.js"
-import { SessionSqlite, sessionsDbPathFromStateFile } from "../session/sqlite.js"
+import { SessionSqlite, sessionsDbPathFromStateFile, type ApprovedSessionRow, type InboundSourceRow } from "../session/sqlite.js"
 
 export interface SessionMeta {
   kind?: string
@@ -108,6 +108,33 @@ export class AgentSessionStore implements TopicStore {
 
   clearActive(convKey: string): void {
     this.sql.clearActive(convKey)
+  }
+
+  // ── 入站治理：获准会话 / 来源（独立表，不影响原 session_map 语义）──
+
+  /** 获准会话记录（含政策版本指纹；指纹变更=新认证会话，granted_at 重置）。 */
+  upsertApprovedSession(
+    convKey: string,
+    info: { person: string; groupId: string; roleId: string; source: string; fingerprint: string },
+  ): { row: ApprovedSessionRow; fingerprintChanged: boolean } {
+    return this.sql.upsertApprovedSession(convKey, info, this.now())
+  }
+
+  getApprovedSession(convKey: string): ApprovedSessionRow | null {
+    return this.sql.getApprovedSession(convKey)
+  }
+
+  listApprovedSessions(): ApprovedSessionRow[] {
+    return this.sql.listApprovedSessions()
+  }
+
+  /** 消息来源记录（conv_key×人×来源分组；重启保留，不自动补发）。 */
+  recordInboundSource(convKey: string, person: string, groupId: string, kind: string): void {
+    this.sql.recordInboundSource(convKey, person, groupId, kind, this.now())
+  }
+
+  listInboundSources(): InboundSourceRow[] {
+    return this.sql.listInboundSources()
   }
 
   section<T>(name: string, fallback: T): T {

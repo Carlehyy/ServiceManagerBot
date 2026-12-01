@@ -4,6 +4,7 @@ import { pyRegex } from "../pyre.js"
 import { pyFormat } from "../templates/render.js"
 import { sessionKey, deriveTier } from "../session/router.js"
 import { accountKind } from "../validators.js"
+import { accessRoleFor, activePerson, type AccessPolicy } from "../acl/access-policy.js"
 import { log } from "../logger.js"
 import { PendingQueue } from "./pending.js"
 import { botName, infoRedline, isAdmin, kbReply, receiverFor, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
@@ -28,6 +29,11 @@ export interface Watcher {
   created_at?: string
   /** 创建人角色快照（延后执行沿用创建人角色，说明书 §2.3）；存量规则缺失时按最保守策略执行。 */
   creator_role?: string
+  /**
+   * 可信创建标记（permission-governance）：chat=聊天入口创建（创建人=消息发送人工号）。
+   * 旧规则无标记：仅 created_by 合格式不视为已核实，新策略接线下默认停用（不跑模型不投递）。
+   */
+  origin?: "chat"
   tier?: string
 }
 
@@ -186,6 +192,44 @@ export function validateWatcherPlan(data: Record<string, unknown>, srcText: stri
   }
 }
 
+/** 监听规则身份核实结果（与定时任务 taskIdentityOf 同一套语义）。 */
+export interface WatcherIdentity {
+  owner: string | null
+  reason: "" | "no_trusted_marker" | "owner_not_active"
+}
+
+/**
+ * 规则身份核实：仅凭 created_by 合格式**不**视为已核实——须带可信创建标记（origin:"chat"），
+ * 且创建人仍是当前策略下的生效人员；旧规则无标记一律默认停用。
+ */
+export function watcherIdentityOf(w: { created_by?: unknown; origin?: unknown }, policy: AccessPolicy | null | undefined): WatcherIdentity {
+  if (w.origin !== "chat") return { owner: null, reason: "no_trusted_marker" }
+  const owner = activePerson(policy, w.created_by)
+  return owner ? { owner, reason: "" } : { owner: null, reason: "owner_not_active" }
+}
+
+export interface WatcherGate {
+  allowed: boolean
+  owner: string | null
+  /** allowed=false 时的原因码（进入日志/测试断言）。 */
+  reason: "" | "no_trusted_marker" | "owner_not_active" | "capability_revoked"
+}
+
+/**
+ * 执行闸门（触发/创建/待确认复核/投递前均按最新策略复检）：
+ * 可信身份 + schedule 与 agent 双能力（与定时任务的执行要求一致）。
+ */
+export function watcherGate(policy: AccessPolicy | null | undefined, w: { created_by?: unknown; origin?: unknown }): WatcherGate {
+  const identity = watcherIdentityOf(w, policy)
+  if (!identity.owner) return { allowed: false, owner: null, reason: identity.reason }
+  const access = accessRoleFor(policy, identity.owner)
+  if (!access) return { allowed: false, owner: null, reason: "owner_not_active" }
+  if (!access.role.capabilities.schedule || !access.role.capabilities.agent) {
+    return { allowed: false, owner: identity.owner, reason: "capability_revoked" }
+  }
+  return { allowed: true, owner: identity.owner, reason: "" }
+}
+
 export class WatcherService {
   readonly pending: PendingQueue<WatcherPlan>
   readonly cooldown: Cooldown
@@ -222,6 +266,7 @@ export class WatcherService {
 
   build(plan: WatcherPlan, groupId: string, owner: string, notify: { type: string; id: string }): Watcher {
     const now = new Date()
+    const ps = this.d.messenger.policyState()
     return {
       id: `watch_${owner}_${compactStamp(now)}_${randomBytes(2).toString("hex")}`,
       enabled: true, group_id: groupId, from: plan.from ?? [], keywords: plan.keywords ?? [],
@@ -230,8 +275,10 @@ export class WatcherService {
       action: "agent", instruction: plan.instruction ?? "", label: plan.label ?? "监听规则",
       timeout_sec: Number(this.d.live("watcher_default_timeout_sec", 1800)) || 1800,
       notify, created_by: owner, created_at: fmtTime(now, { seconds: true }),
-      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时透传给 agent 边界
-      creator_role: roleOf(this.d, owner),
+      // 可信创建标记：聊天入口创建，创建人=消息发送人工号（执行侧据此核实身份；旧规则无标记默认停用）
+      origin: "chat",
+      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；新策略接线下执行时按当前策略重算（快照仅展示）
+      creator_role: ps.wired ? (ps.policy ? (accessRoleFor(ps.policy, owner)?.id ?? "") : "") : roleOf(this.d, owner),
     }
   }
 
@@ -288,10 +335,17 @@ export class WatcherService {
 
   /**
    * 监听属「待归类」能力（说明书 §3.2）：当前仅管理员可创建/管理。
-   * 旧 watcher_allowed/schedule_allowed 名单成员已并入团队成员名单派生（acl/roles.ts），
-   * 团队角色默认拒绝并提示待归类；既有规则保持运行（grandfathered）。
+   * 新策略接线（permission-governance）后按角色能力判定：须同时具备 schedule 与 agent
+   * 能力（context.isAdmin 已按实时策略，不再照抄旧名单判定）；未接线保持旧判定（isAdmin）。
    */
   private perm(sender: string): [boolean, string] {
+    const ps = this.d.messenger.policyState()
+    if (ps.wired) {
+      const access = ps.policy ? accessRoleFor(ps.policy, sender) : null
+      const caps = access?.role.capabilities
+      if (caps?.schedule && caps.agent) return [true, ""]
+      return [false, `🤖【${this.name()}·监听】监听规则会触发无人值守动作，需要管理员在权限策略（access_policy）里为你的工号同时开通 schedule 与 agent 能力${access ? `（当前角色：${access.role.name}）` : "（当前工号未在生效名单）"}。`]
+    }
     if (isAdmin(this.d, sender)) return [true, ""]
     return [false, `🤖【${this.name()}·监听】监听规则会触发无人值守动作，属待归类能力，当前仅管理员可配置（待管理员归类）。`]
   }
@@ -304,7 +358,8 @@ export class WatcherService {
     const low = body.toLowerCase()
     const notify = receiverFor(h.chatKey, h.sender)
     const groupId = isGroupKey(h.chatKey) ? groupIdFromKey(h.chatKey) : ""
-    const scope = isAdmin(this.d, h.sender) ? "" : h.sender
+    // 新策略接线：按人强隔离（只管本人规则）；未接线沿用旧语义（管理员跨人操作）
+    const scope = this.d.messenger.policyState().wired ? h.sender : (isAdmin(this.d, h.sender) ? "" : h.sender)
     if (body === "" || body === "列表" || body === "list") return kbReply(this.formatList(h.sender))
     if (low.startsWith("详情")) {
       const id = body.slice(2).trim()
@@ -339,10 +394,16 @@ export class WatcherService {
     return kbReply(this.formatPreview(plan, groupId))
   }
 
-  /** 待确认批复（wsbot 中监听分支）：返回要回复的文本；null 表示无待确认项。 */
+  /** 待确认批复（wsbot 中监听分支）：返回要回复的文本；null 表示无待确认项。
+   * 新策略接线：批复（修改/确认）时按最新策略复检发起人 schedule+agent 能力（撤权即不能落库）。 */
   async handleVerdict(chatKey: string, sender: string, kind: "yes" | "no" | "modify", modifyBody: string): Promise<string | null> {
     if (!this.pending.owner(chatKey)) return null
     const bn = this.name()
+    if (kind !== "no" && this.d.messenger.policyState().wired) {
+      // 待确认复核：取消不受限；落库/改写前复检能力（不信任创建时快照）
+      const [ok, err] = this.perm(sender)
+      if (!ok) return err
+    }
     if (kind === "modify") {
       const orig = this.pending.pop(chatKey, sender)
       if (!modifyBody) {
@@ -373,12 +434,24 @@ export class WatcherService {
     return `🤖【${bn}·监听】已取消，未创建规则。`
   }
 
-  /** 群消息逐条检查监听规则，命中且冷却通过则后台执行（不阻塞消息泵）。 */
+  /**
+   * 群消息逐条检查监听规则，命中且冷却通过则后台执行（不阻塞消息泵）。
+   * 新策略接线：只经已获准的定向群事件触发——触发人须为策略内生效人员，
+   * 且规则闸门（可信创建标记+身份+schedule/agent 能力）须通过；旧规则无标记一律默认停用。
+   */
   check(groupId: string, sender: string, text: string): Watcher[] {
     const fired: Watcher[] = []
+    const ps = this.d.messenger.policyState()
+    const governed = ps.wired
+    const eventAllowed = !governed || (ps.policy ? activePerson(ps.policy, sender) !== null : false)
     for (const w of this.store.load()) {
       const [hit, why] = matchWatcher(w, groupId, sender, text)
-      if (!hit || !this.cooldown.ok(w)) continue
+      if (!hit) continue
+      if (governed && (!eventAllowed || !watcherGate(ps.policy, w).allowed)) {
+        log("监听", `${w.id} 命中（${why}）但未获当前策略授权（事件或规则闸门未过），跳过执行`)
+        continue
+      }
+      if (!this.cooldown.ok(w)) continue
       log("监听", `命中 ${w.id}（${why}）sender=${sender}`)
       fired.push(w)
       const p = this.run(w, sender, text).catch(() => undefined).finally(() => this.inflight.delete(p))
@@ -397,8 +470,24 @@ export class WatcherService {
     return sessionKey({ scene: "watch", scope: `watch:${w.id}`, tier })
   }
 
-  /** run_watcher_action：执行指令并把结果卡片发到 notify 目标。 */
+  /**
+   * run_watcher_action：执行指令并把结果卡片发到 notify 目标。
+   * 新策略接线（permission-governance）：规则身份与 schedule/agent 能力按 watcherGate（最新策略）核实，
+   * 旧规则无已核实创建标记（origin）一律默认停用（不跑模型不投递）；投递经 Messenger.push
+   * （immediate，逐收件人授权），显式 group notify 目标零帧；逐片 recheck 每次都读最新策略
+   * （绝不闭包捕获旧快照）。未接线保持旧直发行为（旧独立单测）。
+   */
   async run(w: Watcher, sender: string, text: string): Promise<{ status: string; message: string }> {
+    const ps = this.d.messenger.policyState()
+    let owner: string | null = w.created_by || null
+    if (ps.wired) {
+      const gate = watcherGate(ps.policy, w)
+      owner = gate.owner
+      if (!gate.allowed || !gate.owner) {
+        log("监听", `${w.id} 规则未获当前策略授权运行（${gate.reason}），跳过执行与投递`)
+        return { status: "denied", message: `规则未获当前策略授权运行（${gate.reason}），已跳过执行与投递` }
+      }
+    }
     const started = Date.now()
     let answer: string
     let status = "ok"
@@ -406,12 +495,14 @@ export class WatcherService {
     try {
       const instruction = buildInstruction(w, sender, text, Number(this.d.live("watcher_trigger_ctx_max_chars", 500)) || 500)
       const prompt = this.d.prompts.get("watcher-agent", { info_redline: infoRedline(this.d, ""), instruction })
-      // 延后执行沿用创建人身份与角色（说明书 §2.3）；存量规则无 creator_role 时缺省传，
-      // agent 侧按最保守策略处理（fail-closed，见 agent/clients.ts AskOptions.role 注释）。
+      // 延后执行沿用创建人身份与角色（说明书 §2.3）；新策略接线下身份/角色按当前策略重算；
+      // 存量规则无 creator_role 时缺省传，agent 侧按最保守策略处理（fail-closed）。
       answer = (await this.d.agent.ask(prompt, this.watchKey(w), {
         timeoutSec: Number(w.timeout_sec || this.d.live("watcher_default_timeout_sec", 1800)) || 1800, kind: "watch",
-        requesterId: w.created_by || undefined,
-        role: w.creator_role || undefined,
+        requesterId: (ps.wired ? owner : w.created_by) || undefined,
+        role: ps.wired
+          ? (owner && ps.policy ? accessRoleFor(ps.policy, owner)?.id : undefined)
+          : (w.creator_role || undefined),
       })) || "（智能后端无有效输出）"
     } catch (e) {
       answer = `${(e as Error).name}: ${(e as Error).message}`
@@ -426,7 +517,21 @@ export class WatcherService {
     const message = this.d.templates.render(FMT, "notify_result", { icon, label, sender, cost, answer: body },
       `${icon}【监听触发】${label}\n触发人：${sender}\n耗时 ${cost}ms\n\n${body}`)
     const target = w.notify?.id ?? ""
-    if (target) await this.d.messenger.sendText(message, target)
+    if (!target) return { status, message }
+    if (ps.wired) {
+      const wiredOwner = owner
+      // 逐片来源复核：每次复核都重读最新策略（不闭包捕获旧快照）——规则闸门失效即中止后续分片
+      const recheck = (): boolean => {
+        const fresh = this.d.messenger.policyState()
+        if (!fresh.wired) return false
+        return watcherGate(fresh.policy, w).allowed
+      }
+      const push = await this.d.messenger.push(message, target, wiredOwner ?? "", "immediate", recheck)
+      const outcome = push.outcomes[0]
+      if (!outcome?.ok) log("监听", `${w.id} 通知投递被拒（${outcome?.reason ?? "无有效目标"}）`)
+      return { status, message }
+    }
+    await this.d.messenger.sendText(message, target)
     return { status, message }
   }
 }

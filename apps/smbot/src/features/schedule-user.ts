@@ -2,11 +2,12 @@
 import { randomBytes } from "node:crypto"
 import { pyFormat } from "../templates/render.js"
 import { sessionKey } from "../session/router.js"
+import { accessRoleFor, authorizePush, type AccessPolicy } from "../acl/access-policy.js"
 import { PendingQueue } from "./pending.js"
 import { botName, infoRedline, isAdmin, kbReply, receiverFor, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { compactStamp, extractJsonObject, fmtTime, readJsonFile, writeJsonFile } from "./util.js"
 import { isValidCron, nextRunAfter } from "./scheduler.js"
-import { parseInstructionRecipients } from "./schedule-recipients.js"
+import { parseInstructionRecipients, screenRecipientsByPolicy, type RecipientScreen } from "./schedule-recipients.js"
 
 export interface SchedulePlan {
   ok: boolean
@@ -104,14 +105,31 @@ export class ScheduleService {
     return j.ok ? validateSchedulePlan(j.data) : { ok: false, ambiguity: j.error }
   }
 
-  formatPreview(plan: SchedulePlan, receiver: { type: string; id: string }): string {
+  /** 收件人策略筛选：未接线（旧独立单测）不筛原样放行；接线后按创建人当前授权逐个 authorizePush（scheduled）。 */
+  private screenRecipients(sender: string, recipients: string[]): RecipientScreen {
+    const ps = this.d.messenger.policyState()
+    if (!ps.wired) return { allowed: [...recipients], denied: [] }
+    const policy: AccessPolicy | null = ps.policy
+    return screenRecipientsByPolicy(recipients, (id) =>
+      policy ? authorizePush(policy, sender, "scheduled", id) : { ok: false, reason: "policy_not_configured" })
+  }
+
+  formatPreview(plan: SchedulePlan, receiver: { type: string; id: string }, sender = ""): string {
     const parsed = parseInstructionRecipients(plan.instruction ?? "")
+    const screen = sender ? this.screenRecipients(sender, parsed.recipients) : { allowed: [...parsed.recipients], denied: [] as Array<{ id: string; reason: string }> }
+    const wired = this.d.messenger.policyState().wired
     const target = parsed.recipients.length
-      ? `执行成功后私聊 ${parsed.recipients.join("、")}（共 ${parsed.recipients.length} 人）`
+      ? screen.allowed.length
+        ? `执行成功后私聊 ${screen.allowed.join("、")}（共 ${screen.allowed.length} 人）`
+        : "执行成功后不通知任何人（声明的收件人都不在当前授权范围）"
       : receiver.type === "private" ? "私聊你" : `本群（${receiver.id}）`
     const extra = [
       ...parsed.warnings.map((w) => `⚠️ ${w}`),
       ...parsed.errors.map((e) => `❌ ${e}`),
+      ...screen.denied.map((d) => `⚠️ 收件人 ${d.id} 不在当前授权投递范围（${d.reason}），不会收到结果`),
+      ...(wired && !parsed.recipients.length && receiver.type === "group"
+        ? ["⚠️ 新策略下定时结果不再投递到群（群通知未获授权）；需要通知请单独一行写「收件人：工号」"]
+        : []),
     ]
     const notes = extra.length ? "\n" + extra.join("\n") : ""
     return `🤖【${this.bn()}·定时】请确认下面的任务：\n\n📌 标题：${plan.label}\n⏰ 时间：${nextRunOf(plan.cron ?? "")} 起，cron=\`${plan.cron}\`\n`
@@ -121,6 +139,7 @@ export class ScheduleService {
   build(plan: SchedulePlan, sender: string, receiver: { type: string; id: string }): UserTask {
     const now = new Date()
     const parsed = parseInstructionRecipients(plan.instruction ?? "")
+    const screen = this.screenRecipients(sender, parsed.recipients)
     const hasRecipients = parsed.recipients.length > 0
     return {
       id: `user_${sender}_${compactStamp(now)}_${randomBytes(2).toString("hex")}`, enabled: true,
@@ -128,11 +147,21 @@ export class ScheduleService {
       send_via: "bot", receiver, params: {}, catchup: true, catchup_window_sec: 3600, timeout_sec: 600, retries: 1,
       // 有「收件人：」行：成功后私聊名单（不再按 receiver 发）；无该行：沿用原行为（私聊创建人）
       notify_on: hasRecipients ? "never" : "always",
-      ...(hasRecipients ? { recipients: parsed.recipients } : {}),
+      // 结构化收件人（新策略接线下已按创建人当前授权筛选；执行时仍逐个复检，被撤即零帧）
+      ...(hasRecipients ? { recipients: screen.allowed } : {}),
       created_by: sender, created_at: fmtTime(now, { seconds: true }),
-      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时透传给 agent 边界
-      creator_role: roleOf(this.d, sender),
+      // 可信创建标记（permission-governance）：聊天入口创建，创建人=消息发送人工号；执行侧据此核实身份
+      origin: "chat",
+      // 延后执行沿用创建人角色（说明书 §2.3：不换面孔）；执行时按最新策略重算，不信任此快照
+      creator_role: this.creatorRoleOf(sender),
     }
+  }
+
+  /** 创建人角色快照（仅展示/存档；新策略接线下执行时由当前策略重算，不信任此快照）。 */
+  private creatorRoleOf(sender: string): string {
+    const ps = this.d.messenger.policyState()
+    if (!ps.wired) return roleOf(this.d, sender)
+    return ps.policy ? (accessRoleFor(ps.policy, sender)?.id ?? "") : ""
   }
 
   formatList(owner: string): string {
@@ -151,12 +180,13 @@ export class ScheduleService {
     const t = this.store.find(id, owner)
     if (!t) return `未找到任务 \`${id}\`（或不属于你）`
     const parsed = parseInstructionRecipients(t.instruction ?? "")
+    const declared = Array.isArray(t.recipients) ? (t.recipients as unknown[]).map(String) : parsed.recipients
     const st = (readJsonFile<{ tasks?: Record<string, Record<string, string>> }>(this.stateFile, {}).tasks ?? {})[id] ?? {}
     const lines = [
       `🤖【${this.bn()}·定时】${t.label || id}`, `状态：${t.enabled ? "启用" : "已暂停"}`, `cron：\`${t.cron}\``,
       `指令：${parsed.cleanedInstruction || t.instruction || ""}`, `下次执行：${t.enabled ? nextRunOf(t.cron) : "-"}`,
     ]
-    if (parsed.recipients.length) lines.push(`收件人：${parsed.recipients.join("、")}（执行成功后私聊）`)
+    if (declared.length) lines.push(`收件人：${declared.join("、")}（执行成功后私聊）`)
     if (st.last_fired_at) lines.push(`上次执行：${st.last_fired_at}（${st.last_status ?? "?"}）`)
     if (st.last_report) lines.push(`上次结果：${String(st.last_report).slice(0, 300)}`)
     return lines.join("\n")
@@ -170,10 +200,16 @@ export class ScheduleService {
 
   /**
    * 定时任务属「待归类」能力（说明书 §3.2）：当前仅管理员可创建/管理。
-   * 旧 schedule_allowed 名单成员已并入团队成员名单派生（acl/roles.ts），团队角色默认拒绝；
-   * 既有任务保持运行（grandfathered，见 docs/design/roles-and-sessions-migration.md）。
+   * 新策略接线（permission-governance）后按角色 capabilities.schedule 判定（管理员内置具备）；
+   * 未接线保持旧判定（isAdmin），旧 schedule_allowed 名单成员已并入团队成员名单派生（acl/roles.ts）。
    */
   private perm(sender: string, chatKey: string): [boolean, string] {
+    const ps = this.d.messenger.policyState()
+    if (ps.wired) {
+      const access = ps.policy ? accessRoleFor(ps.policy, sender) : null
+      if (access?.role.capabilities.schedule) return [true, ""]
+      return [false, `🤖【${this.bn()}·定时】定时任务需要管理员在权限策略（access_policy）里为你的工号开通 schedule 能力${access ? `（当前角色：${access.role.name}）` : "（当前工号未在生效名单）"}。`]
+    }
     if (isAdmin(this.d, sender)) return [true, ""]
     return [false, `🤖【${this.bn()}·定时】定时任务能力尚未归类开放，当前仅管理员可创建/管理（待管理员归类）。`]
   }
@@ -215,7 +251,7 @@ export class ScheduleService {
       return kbReply(`🤖【${this.bn()}·定时】${issue}\n收件人行示例：「收件人：h00914276,z00100001」（单独一行；不要该行则只执行不通知）。`)
     }
     this.pending.stash(h.chatKey, { plan, sender: h.sender, receiver })
-    return kbReply(this.formatPreview(plan, receiver))
+    return kbReply(this.formatPreview(plan, receiver, h.sender))
   }
 
   async handleVerdict(chatKey: string, sender: string, kind: "yes" | "no" | "modify", modifyBody: string): Promise<string | null> {
@@ -226,7 +262,7 @@ export class ScheduleService {
       if (!modifyBody) {
         if (orig) {
           this.pending.stash(chatKey, orig)
-          return `🤖【${bn}·定时】请把新的时间描述发我，例如：\n「修改 每天 9 点」「修改 每 2 小时」\n原预览：\n` + this.formatPreview(orig.plan, orig.receiver as { type: string; id: string })
+          return `🤖【${bn}·定时】请把新的时间描述发我，例如：\n「修改 每天 9 点」「修改 每 2 小时」\n原预览：\n` + this.formatPreview(orig.plan, orig.receiver as { type: string; id: string }, String(orig.sender ?? sender))
         }
         return `🤖【${bn}·定时】待确认任务已失效，请重新创建。`
       }
@@ -242,27 +278,62 @@ export class ScheduleService {
       }
       const receiver = (orig?.receiver as { type: string; id: string }) ?? receiverFor(chatKey, sender)
       this.pending.stash(chatKey, { plan, sender, receiver })
-      return `🤖【${bn}·定时】已按新描述更新，请再次确认：\n` + this.formatPreview(plan, receiver)
+      return `🤖【${bn}·定时】已按新描述更新，请再次确认：\n` + this.formatPreview(plan, receiver, sender)
     }
     if (kind === "yes") {
       const item = this.pending.pop(chatKey, sender)
       if (!item) return null
+      const declared = parseInstructionRecipients(item.plan.instruction ?? "").recipients
+      if (declared.length) {
+        const screen = this.screenRecipients(item.sender, declared)
+        if (!screen.allowed.length) {
+          return `🤖【${bn}·定时】声明的收件人都不在你当前的授权投递范围，未创建任务：\n`
+            + screen.denied.map((d) => `- ${d.id}（${d.reason}）`).join("\n")
+            + `\n请让管理员在权限策略（access_policy）里开通后再试，或去掉「收件人：」行改为只执行不通知。`
+        }
+      }
       const t = this.build(item.plan, item.sender, item.receiver as { type: string; id: string })
       this.store.add(t)
-      return `🤖【${bn}·定时】✅ 已创建\n📌 ${t.label}\n⏰ ${nextRunOf(t.cron)} 起\nID：${t.id}\n用 /定时详情 ${t.id} 查看，/定时删除 ${t.id} 删除`
+      const stored = Array.isArray(t.recipients) ? (t.recipients as unknown[]).map(String) : []
+      const dropped = declared.filter((id) => !stored.includes(id))
+      return `🤖【${bn}·定时】✅ 已创建\n📌 ${t.label}\n⏰ ${nextRunOf(t.cron)} 起\nID：${t.id}\n`
+        + (dropped.length ? `⚠️ 以下收件人不在当前授权范围，未写入任务：${dropped.join("、")}\n` : "")
+        + `用 /定时详情 ${t.id} 查看，/定时删除 ${t.id} 删除`
     }
     this.pending.pop(chatKey, sender)
     return `🤖【${bn}·定时】已取消，未创建任务。`
   }
 }
 
-/** 调度动作 agent：无人值守一律完整红线；超时取任务值与上限较小者（防内外层超时错位导致重复执行）。 */
+/**
+ * 调度动作 agent：无人值守一律完整红线；超时取任务值与上限较小者（防内外层超时错位导致重复执行）。
+ *
+ * kwargs 契约（新策略接线，TaskRunner 传入）：{ instruction, task_id, owner, task_timeout }——
+ * Agent 槽按 owner+任务身份强隔离（sched:{角色}:{owner}:{task_id}），不信任手填 chat_key；
+ * 角色按**当前策略**重算（不信任存量 creator_role 快照）；owner 未获 agent 能力即拒（fail-closed）。
+ * 未接线（旧独立单测）：沿用 { instruction, chat_key, task_timeout, created_by, creator_role } 快照行为。
+ */
 export function makeAgentAction(d: BotDeps, maxTimeoutSec = 1200) {
   return async (kw: Record<string, unknown>): Promise<string> => {
     const instruction = String(kw.instruction ?? "").trim()
     if (!instruction) return "指令为空，跳过"
     const prompt = d.prompts.get("sched-agent", { info_redline: infoRedline(d, ""), instruction })
     const timeout = Math.max(30, Math.min(Number(kw.task_timeout) || maxTimeoutSec, maxTimeoutSec))
+    const ps = d.messenger.policyState()
+    if (ps.wired) {
+      const owner = String(kw.owner ?? "").trim()
+      const access = ps.policy ? accessRoleFor(ps.policy, owner) : null
+      if (!owner || !access || !access.role.capabilities.agent) {
+        return `任务身份未获当前策略授权（owner=${owner || "空"}，agent 能力缺失或已撤权），跳过执行`
+      }
+      const taskId = String(kw.task_id ?? "").trim().slice(0, 80) || "task"
+      const key = sessionKey({ scene: "sched", scope: `sched:${access.id}:${owner}:${taskId}`.replaceAll("|", "/"), tier: "public" })
+      return (await d.agent.ask(prompt, key, {
+        timeoutSec: timeout, kind: "sched",
+        requesterId: owner,
+        role: access.id,
+      })) || "（智能后端无有效输出）"
+    }
     const key = sessionKey({ scene: "sched", scope: (String(kw.chat_key || "") || `sched:${instruction.slice(0, 16)}`).replaceAll("|", "/"), tier: "public" })
     // 延后执行沿用创建人身份与角色（说明书 §2.3）；存量任务无 creator_role 时缺省传，
     // agent 侧按最保守策略处理（fail-closed，见 agent/clients.ts AskOptions.role 注释）。

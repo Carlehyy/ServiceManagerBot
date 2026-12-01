@@ -15,7 +15,8 @@ import {
   type ScheduleResp,
   type ScheduleTask,
 } from './api'
-import { errorMessage, schedulerStateTasks } from './format'
+import { errorMessage, schedulerStateTasks, scheduleAccessView, scheduleIdentityMap } from './format'
+import { canCreateTask } from './gate'
 import { GlobalRunsTab, type RunsTaskOption } from './RunsView'
 import { RawJsonTab, SystemTasksTab, useSystemEditor } from './SystemTasksTab'
 import { TaskDialog } from './TaskDialog'
@@ -76,6 +77,11 @@ export function BotSchedulePage() {
 
   const editor = useSystemEditor(resp, canWriteSystem, disabledReason, () => load(true))
   const stateTasks = useMemo(() => schedulerStateTasks(resp?.state), [resp])
+  const access = useMemo(() => scheduleAccessView(resp?.access), [resp])
+  /** 按任务 id 映射的归属/暂停信息（access.identity 或顶层 identity，位置兼容）。 */
+  const identityMap = useMemo(() => scheduleIdentityMap(resp?.access, resp), [resp])
+  /** 创建门禁：非治理旧轨全开；治理下需登录绑定 + schedule + agent（canManageAgentTasks）。 */
+  const createGate = useMemo(() => canCreateTask(access), [access])
 
   const userTasks = useMemo<ScheduleTask[]>(() => {
     const raw = resp?.user && typeof resp.user === 'object' ? resp.user.tasks : undefined
@@ -137,14 +143,14 @@ export function BotSchedulePage() {
     <PageHead
       eyebrow="管理"
       title="定时任务"
-      desc="管理员创建的任务由 ServiceManagerBot 按 cron 自动执行。任务内容中的「收件人：工号」行会在执行成功后私聊通知；不写则只执行不通知。"
+      desc="管理员创建的任务由 ServiceManagerBot 按 cron 自动执行。收件人按当前登录账号角色的推送范围勾选（无自由输入）；不选则只执行不通知。"
       right={(
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" onClick={() => void load(true)} disabled={loading || refreshing}>
             <RefreshCw className={refreshing ? 'size-4 animate-spin' : 'size-4'} />
             刷新
           </Button>
-          <Button type="button" onClick={openCreate}>
+          <Button type="button" onClick={openCreate} disabled={!createGate.allowed} title={createGate.reason || undefined}>
             <Plus className="size-4" />
             新建任务
           </Button>
@@ -210,6 +216,14 @@ export function BotSchedulePage() {
         </Alert>
       )}
 
+      {!createGate.allowed && (
+        <Alert variant="warning">
+          <TriangleAlert />
+          <AlertTitle>当前账号不能新建定时任务</AlertTitle>
+          <AlertDescription>{createGate.reason}；创建需登录绑定工号且角色保留 schedule 与 agent 能力。</AlertDescription>
+        </Alert>
+      )}
+
       <Card size="sm" className="gap-0 py-4">
         <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
           <CardTitle className="flex items-center gap-2 text-sm"><CalendarClock className="size-4" />运行信息</CardTitle>
@@ -265,6 +279,10 @@ export function BotSchedulePage() {
             tasks={userTasks}
             stateTasks={stateTasks}
             loading={loading}
+            access={access}
+            identityMap={identityMap}
+            canCreate={createGate.allowed}
+            createDisabledReason={createGate.reason}
             onCreate={openCreate}
             onEdit={openEdit}
             onDelete={handleDelete}
@@ -300,6 +318,8 @@ export function BotSchedulePage() {
         key={editing?.id ?? 'new'}
         open={dialogOpen}
         task={editing}
+        access={access}
+        identity={editing ? identityMap[editing.id] : undefined}
         onOpenChange={open => {
           setDialogOpen(open)
           if (!open) setEditing(null)

@@ -12,10 +12,10 @@ import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises
 import path from "node:path"
 import { log } from "../logger.js"
 
-/** 单次执行状态：成功 / 失败 / 超时 / 上一轮未结束跳过。 */
-export type RunStatus = "ok" | "failed" | "timeout" | "skipped_overlap"
-/** 单个收件人的投递状态：已发送 / 发送失败 / 未发送（任务失败或超时）。 */
-export type RecipientDeliveryStatus = "sent" | "failed" | "skipped"
+/** 单次执行状态：成功 / 失败 / 超时 / 上一轮未结束跳过 / 新策略下无可信主身份暂停 / 已撤权（无能力）暂停。 */
+export type RunStatus = "ok" | "failed" | "timeout" | "skipped_overlap" | "skipped_owner" | "skipped_denied"
+/** 单个收件人的投递状态：已发送 / 发送失败 / 未发送（任务失败或超时）/ 策略拒绝（零帧）。 */
+export type RecipientDeliveryStatus = "sent" | "failed" | "skipped" | "denied"
 /** 整体投递状态：无收件人 / 全部成功 / 部分成功 / 全部失败。 */
 export type DeliveryStatus = "none" | "ok" | "partial" | "failed"
 
@@ -24,6 +24,8 @@ export interface RunRecipientRecord {
   status: RecipientDeliveryStatus
   /** 仅 status=failed 时记录原因。 */
   error?: string
+  /** 仅 status=denied 时记录策略拒绝原因（authorizePush 原因码或身份暂停原因）。 */
+  reason?: string
 }
 
 export interface SchedulerRunRecord {

@@ -9,8 +9,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BotRolesPage } from './RolesPage'
 import { AccessControlCard, accessListKey } from './AccessListCard'
-import { CommandPermitsCard, DeprecatedSenderListsCard, type UsersCfgView } from './UsersOwned'
 
+/** 兼容旧深链锚点（users-command-permits 的区块已随旧命令名单入口移除，仅保留切页语义）。 */
 const ACCESS_HASHES = new Set(['users-access-lists', 'users-command-permits'])
 
 function hashId(): string {
@@ -21,7 +21,11 @@ function tabFromHash(): 'roles' | 'access' {
   return ACCESS_HASHES.has(hashId()) ? 'access' : 'roles'
 }
 
-/** 用户配置：角色与接入分层管理，派发与审计仍归属角色工作区。 */
+/**
+ * 用户配置：① 角色与访问策略（policy.people 即人员白名单）、② 群接入名单。
+ * 私聊人员白/黑名单与旧命令许可名单（schedule_allowed / watcher_allowed）不再提供编辑入口：
+ * 人员一律在「角色、派发与审计」的 policy.people / policy.blocked 中维护，本页不写旧键。
+ */
 export function UsersPage() {
   const [cfg, setCfg] = useState<Cfg | null>(null)
   const [tab, setTab] = useState<'roles' | 'access'>(tabFromHash)
@@ -56,30 +60,22 @@ export function UsersPage() {
     <Tabs value={tab} onValueChange={value => setTab(value as 'roles' | 'access')}>
       <TabsList className="w-full sm:w-fit">
         <TabsTrigger value="roles" className="gap-2"><ShieldCheck />角色、派发与审计</TabsTrigger>
-        <TabsTrigger value="access" className="gap-2"><ListChecks />接入与命令名单</TabsTrigger>
+        <TabsTrigger value="access" className="gap-2"><ListChecks />群接入名单</TabsTrigger>
       </TabsList>
 
       <TabsContent value="roles" className="mt-5">
-        <BotRolesPage onSaved={load} />
+        <BotRolesPage />
       </TabsContent>
 
       <TabsContent value="access" className="mt-5 space-y-6">
         <Alert className="border-primary/15 bg-mint/35">
-          <AlertDescription>接入名单只控制是否回应，不改变角色；名单外人员始终是游客。</AlertDescription>
+          <AlertDescription>群名单只控制哪些群可响应，不提升角色；私聊人员白/黑名单已并入「角色、派发与审计」的人员指派与拉黑。</AlertDescription>
         </Alert>
         <section aria-labelledby="users-access-lists" className="space-y-4">
           <div>
-            <h2 id="users-access-lists" className="scroll-mt-20 text-base font-bold">消息接入名单</h2>
+            <h2 id="users-access-lists" className="scroll-mt-20 text-base font-bold">群接入名单</h2>
           </div>
           {cfg ? <AccessControlCard key={accessListKey(cfg.values)} cfg={cfg} onSaved={load} /> : <Skeleton className="h-64" />}
-          {cfg && <DeprecatedSenderListsCard cfg={cfg as UsersCfgView} />}
-        </section>
-        <section aria-labelledby="users-command-permits" className="space-y-4">
-          <div>
-            <h2 id="users-command-permits" className="scroll-mt-20 text-base font-bold">旧版命令许可名单</h2>
-            <p className="mt-1 text-xs text-muted-foreground"><code>schedule_allowed</code> 已弃用（定时任务仅管理员可用）；<code>watcher_allowed</code> 仍用于 <code>/监听</code>。</p>
-          </div>
-          {cfg ? <CommandPermitsCard key={`cmd-${(cfg.values.schedule_allowed || []).join('|')}-${(cfg.values.watcher_allowed || []).join('|')}`} cfg={cfg as UsersCfgView} onSaved={load} /> : <Skeleton className="h-52" />}
         </section>
       </TabsContent>
     </Tabs>

@@ -136,6 +136,103 @@ export function declaredRecipientIds(raw: unknown): string[] {
   return []
 }
 
+export interface ScheduleAccessView {
+  governed: boolean
+  /** 当前登录账号绑定信息（工号/用户名；形状向后兼容，缺失为空串）。 */
+  ownerLabel: string
+  /** 当前登录后台账号 ID（admin origin 任务的编辑条件：task.webOperatorId === operatorId）。 */
+  operatorId: number | null
+  /** 当前登录账号角色是否开启定时推送（governed 时收件人选择的先决条件）。 */
+  schedule: boolean
+  /** governed 下的创建/编辑/启用门禁（绑定工号 + schedule + agent，后端 canManageAgentTasks）；非治理旧轨不使用此字段。 */
+  canManageAgentTasks: boolean
+  /** 当前登录账号角色的定时推送收件候选（严格来自服务端推送范围）。 */
+  candidates: string[]
+}
+
+/** GET /schedule access 块容错视图：governed + schedule 时收件人只能从候选里勾选。 */
+export function scheduleAccessView(raw: unknown): ScheduleAccessView {
+  const access = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
+  const owner = access.owner
+  let ownerLabel = ''
+  if (typeof owner === 'string') ownerLabel = owner.trim()
+  else if (owner && typeof owner === 'object') {
+    const o = owner as Record<string, unknown>
+    for (const key of ['boundId', 'welinkId', 'welink', 'id', 'username']) {
+      if (typeof o[key] === 'string' && String(o[key]).trim()) { ownerLabel = String(o[key]).trim(); break }
+    }
+  }
+  const operatorIdRaw = access.operatorId
+  const operatorId = typeof operatorIdRaw === 'number' && Number.isSafeInteger(operatorIdRaw) ? operatorIdRaw : null
+  const rawCandidates = Array.isArray(access.recipientCandidates)
+    ? access.recipientCandidates.map(x => String(x ?? '').trim()).filter(Boolean)
+    : []
+  // 规范化工号大小写不敏感：去重（保留首个书写）。
+  const candidates: string[] = []
+  for (const id of rawCandidates) {
+    if (!candidates.some(x => x.trim().toLowerCase() === id.trim().toLowerCase())) candidates.push(id)
+  }
+  return {
+    governed: access.governed === true,
+    ownerLabel,
+    operatorId,
+    schedule: access.schedule === true,
+    canManageAgentTasks: access.canManageAgentTasks === true,
+    candidates,
+  }
+}
+
+export interface ScheduleIdentityView {
+  owner: string
+  reason: string
+  origin: string
+  paused: boolean
+  /** 后端 gateTask 暂停分类：skipped_owner（无可信身份）/ skipped_denied（owner 已撤权）。 */
+  pauseStatus?: string
+  /** 暂停说明（如「任务 owner xxx 当前无 schedule 能力（已撤权），暂停执行」）。 */
+  note?: string
+}
+
+/** 按任务 id 映射的 identity（{owner, reason, origin, paused, pauseStatus?, note?}）容错解析；位置兼容 access.identity 与顶层 identity。 */
+export function scheduleIdentityMap(accessRaw: unknown, rootRaw: unknown): Record<string, ScheduleIdentityView> {
+  const pick = (source: unknown): Record<string, ScheduleIdentityView> => {
+    const src = (source && typeof source === 'object' && !Array.isArray(source) ? source : {}) as Record<string, unknown>
+    const out: Record<string, ScheduleIdentityView> = {}
+    for (const [taskId, value] of Object.entries(src)) {
+      if (!taskId.trim()) continue
+      const v = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>
+      const view: ScheduleIdentityView = {
+        owner: typeof v.owner === 'string' ? v.owner.trim() : '',
+        reason: typeof v.reason === 'string' ? v.reason.trim() : '',
+        origin: typeof v.origin === 'string' ? v.origin.trim() : '',
+        paused: v.paused === true,
+      }
+      if (typeof v.pauseStatus === 'string' && v.pauseStatus.trim()) view.pauseStatus = v.pauseStatus.trim()
+      if (typeof v.note === 'string' && v.note.trim()) view.note = v.note.trim()
+      if (view.owner || view.reason || view.origin || view.paused) out[taskId] = view
+    }
+    return out
+  }
+  const access = (accessRaw && typeof accessRaw === 'object' && !Array.isArray(accessRaw) ? accessRaw : {}) as Record<string, unknown>
+  const fromAccess = pick(access.identity)
+  if (Object.keys(fromAccess).length > 0) return fromAccess
+  const root = (rootRaw && typeof rootRaw === 'object' && !Array.isArray(rootRaw) ? rootRaw : {}) as Record<string, unknown>
+  return pick(root.identity)
+}
+
+/** 预览响应里被拒绝的收件人 denied: [{id, reason}] 容错解析。 */
+export function previewDenied(raw: unknown): Array<{ id: string; reason: string }> {
+  if (!Array.isArray(raw)) return []
+  const out: Array<{ id: string; reason: string }> = []
+  for (const item of raw) {
+    const v = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    const id = String(v.id ?? '').trim()
+    if (!id) continue
+    out.push({ id, reason: String(v.reason ?? '').trim() })
+  }
+  return out
+}
+
 /**
  * scheduler_state.json 的任务状态：兼容 { tasks: { id: {...} } } 与平铺 { id: {...} }，
  * 只保留对象值，避免把 timezone 等根字段误当任务状态。

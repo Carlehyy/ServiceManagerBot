@@ -37,7 +37,6 @@ async function main(): Promise<void> {
 
   const token = loadOrCreateToken(path.join(baseDir, CONFIG_DIR_NAME))
   const display = String(loader.get("bot_display_name", "服务经理Bot"))
-  const adminAcct = () => String(loader.get("admin_acct", "h00914276"))
 
   console.log("============================================================")
   console.log(`  服务经理Bot  (TypeScript)  ${nowText()}`)
@@ -67,11 +66,7 @@ async function main(): Promise<void> {
     ? new GatewayTransport(gateway)
     : new OutboxTransport(runtimeDataPath(baseDir, "outbox", mode))
   const bot = assembleBot({ baseDir, loader, transport, callbackPort: ports.callback, downloadFile: gatewayDownloader(gateway) })
-  const pending = bot.resume.collect()
-  if (pending.length) log("MR检视", `发现 ${pending.length} 条中断检视（开发期不自动对外续跑；需网关已认证且 SMBOT_RESUME=1）`)
-  if (gateway.authenticated && process.env.SMBOT_RESUME === "1") {
-    log("MR检视", "已具备续跑条件，但当前实现仍不向现网群自动推送，请显式切换后再开启")
-  }
+  const accessPolicy = () => loader.accessPolicy()
   if (bot.scanner) {
     const src = String(loader.get("source_repo", "") || "")
     if (src && existsSync(src)) { bot.scanner.start(); log("模块扫描", `已启动 source_repo=${src}`) }
@@ -97,11 +92,11 @@ async function main(): Promise<void> {
   const webDir = [
     path.join(baseDir, "dist", "web"),
     path.join(baseDir, "apps", "web", "dist"),
-  ].find((p) => p)
+  ].find((p) => existsSync(path.join(p, "index.html")))
 
   const servers = await startServers({
     ports,
-    webDir: webDir && (await import("node:fs")).existsSync(webDir) ? webDir : undefined,
+    webDir,
     admin: {
       baseDir,
       loader,
@@ -109,14 +104,12 @@ async function main(): Promise<void> {
       ports,
       startedAt: new Date(),
       env: process.env,
+      dataMode: bot.mode,
+      accessPolicy,
+      pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
       agentBackend: bot.deps.agent.agent.backend,
     },
-    callback: {
-      adminAcct,
-      async sendText(account, text) {
-        if (!(await bot.messenger.sendText(text, account))) throw new Error("发送失败")
-      },
-    },
+    callback: { disabled: true },
   })
 
   const shutdown = async () => {

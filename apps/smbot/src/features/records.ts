@@ -14,6 +14,17 @@ export interface RecordPaths {
   trajectory: string
 }
 
+/**
+ * 严格轨授权标记（入站治理）：写入记录时随带的授权指纹与生效时刻。
+ * prompt 注入侧（dm-history）按「当前 convKey + 当前指纹」精确过滤——
+ * 缺标记（legacy/旧版本）或异指纹（政策改版/换角色）的旧记录不可注入，仅供后台查看。
+ */
+export interface RecordGrant {
+  fingerprint: string
+  /** 当前授权生效时刻（epoch 秒），供比对与审计。 */
+  epoch: number
+}
+
 export function recordPaths(dir: string): RecordPaths {
   mkdirSync(dir, { recursive: true })
   return {
@@ -29,14 +40,17 @@ function append(file: string, rec: Record<string, unknown>): void {
   appendFileSync(file, JSON.stringify(rec, null, 0) + "\n", "utf8")
 }
 
-export function logMsg(files: RecordPaths, sender: string, content: string, msgId = "", chatKey = "", quoted = "", now = nowText()): void {
+export function logMsg(files: RecordPaths, sender: string, content: string, msgId = "", chatKey = "", quoted = "", now = nowText(), grant?: RecordGrant): void {
   const rec: Record<string, unknown> = { ts: now, msgId, sender, content, answered: false, chatKey }
   if (quoted) rec.quoted = quoted
+  if (grant) rec.grant = { fingerprint: grant.fingerprint, epoch: grant.epoch }
   append(files.chat, rec)
 }
 
-export function logQa(files: RecordPaths, sender: string, question: string, answer: string, fromKb = false, chatKey = "", now = nowText()): void {
-  append(files.questions, { ts: now, sender, question, answer, from_kb: fromKb, chatKey })
+export function logQa(files: RecordPaths, sender: string, question: string, answer: string, fromKb = false, chatKey = "", now = nowText(), grant?: RecordGrant): void {
+  const rec: Record<string, unknown> = { ts: now, sender, question, answer, from_kb: fromKb, chatKey }
+  if (grant) rec.grant = { fingerprint: grant.fingerprint, epoch: grant.epoch }
+  append(files.questions, rec)
 }
 
 export class BizIntegrity {

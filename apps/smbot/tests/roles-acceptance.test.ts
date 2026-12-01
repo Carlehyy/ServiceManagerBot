@@ -169,14 +169,9 @@ describe("验收1：游客无敏感能力（独立攻击面测试）", () => {
     bot.close()
   })
 
-  it("游客消息不携带任何主动外发指引（outboundHint 为空）；仅管理员角色才注入 send_msg 指引", async () => {
+  it("任何角色的提示词都不含脚本外发指引", () => {
     const { bot } = makeBot()
-    const deps = bot.deps
-    expect(outboundHint(deps, GUEST)).toBe("")
-    expect(outboundHint(deps, "t00100002")).toBe("") // 团队成员同样不教外发
-    const adminHint = outboundHint(deps, ADMIN)
-    expect(adminHint).toContain("smbot_send.py")
-    expect(adminHint).toContain("仅管理员交办场景")
+    for (const sender of [GUEST, "t00100002", ADMIN]) expect(outboundHint(bot.deps, sender)).toBe("")
     bot.close()
   })
 

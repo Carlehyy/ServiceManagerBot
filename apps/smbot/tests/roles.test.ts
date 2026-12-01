@@ -230,19 +230,19 @@ describe("团队成员：仅「准入单分析」入口，其余待归类默认�
   })
 })
 
-describe("t10/F2：handleLocked 角色 fail-closed（不默认管理员）", () => {
+describe("t10/F2：handleLockedLegacy 角色 fail-closed（不默认管理员）", () => {
   type LockedFn = (parsed: ReturnType<typeof msg>, q0: string, receiverId: string, isPrivate: boolean, chatKey: string, role?: string) => Promise<void>
 
   it("未传 role / 传入非法 role：按当前配置重算，TEAM 走团队门禁（FAQ 未命中回待归类），不进管理员流程", async () => {
     const { bot, outbox, agent } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "管理员全流程答案") })
-    const locked = bot.orchestrator as unknown as { handleLocked: LockedFn }
+    const locked = bot.orchestrator as unknown as { handleLockedLegacy: LockedFn }
     const lastReply = () => {
       const f = outbox.frames.at(-1)!
       return String(f.params.text ?? f.params.replyContent ?? "")
     }
-    await locked.handleLocked(msg({ sender: TEAM, text: "帮我查源码" }), "帮我查源码", TEAM, true, `dm_${TEAM}`)
+    await locked.handleLockedLegacy(msg({ sender: TEAM, text: "帮我查源码" }), "帮我查源码", TEAM, true, `dm_${TEAM}`)
     expect(lastReply()).toContain("尚未归类")
-    await locked.handleLocked(msg({ sender: TEAM, text: "再问一句" }), "再问一句", TEAM, true, `dm_${TEAM}`, "superadmin")
+    await locked.handleLockedLegacy(msg({ sender: TEAM, text: "再问一句" }), "再问一句", TEAM, true, `dm_${TEAM}`, "superadmin")
     expect(lastReply()).toContain("尚未归类")
     expect(agent.calls).toHaveLength(0)
     expect(textsOf(outbox)).not.toContain("管理员全流程答案")
@@ -251,8 +251,8 @@ describe("t10/F2：handleLocked 角色 fail-closed（不默认管理员）", () 
 
   it("缺失 role 时按发送人角色重算（而非一刀切游客）：管理员照常全流程", async () => {
     const { bot, outbox, agent } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "管理员全流程答案") })
-    const locked = bot.orchestrator as unknown as { handleLocked: LockedFn }
-    await locked.handleLocked(msg({ sender: ADMIN, text: "普通问题" }), "普通问题", ADMIN, true, `dm_${ADMIN}`)
+    const locked = bot.orchestrator as unknown as { handleLockedLegacy: LockedFn }
+    await locked.handleLockedLegacy(msg({ sender: ADMIN, text: "普通问题" }), "普通问题", ADMIN, true, `dm_${ADMIN}`)
     expect(textsOf(outbox)).toContain("管理员全流程答案")
     expect(agent.calls.some((c) => !c.once)).toBe(true)
     bot.close()

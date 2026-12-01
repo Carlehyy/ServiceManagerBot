@@ -15,6 +15,20 @@ export interface SchedulePaths {
 
 export type SchedulerMode = 'shared' | 'isolated' | string
 
+/**
+ * GET /api/admin/schedule 的收件治理块（additive）：governed 时定时任务收件人
+ * 只能从 recipientCandidates（当前登录账号角色的推送范围）里勾选，无自由输入。
+ * owner 为当前账号绑定信息；schedule 为当前角色是否开启定时推送；
+ * identity 为按任务 id 映射的归属/暂停信息（{owner, reason, origin, paused}，形状由 format.ts 容错解析）。
+ */
+export interface ScheduleAccess {
+  governed?: boolean
+  owner?: unknown
+  schedule?: boolean
+  recipientCandidates?: string[]
+  identity?: unknown
+}
+
 /** GET /api/admin/schedule。 */
 export interface ScheduleResp {
   ok: boolean
@@ -27,6 +41,7 @@ export interface ScheduleResp {
   canWriteSystem?: boolean
   /** 旧字段；保留仅为兼容旧后端，不再用于「用户任务只读」文案。 */
   userTasksPresent?: boolean
+  access?: ScheduleAccess
 }
 
 /** 用户任务（/api/admin/schedule/tasks 的读写对象）。 */
@@ -52,6 +67,8 @@ export interface ScheduleTaskInput {
   enabled?: boolean
   timeout_sec?: number
   retries?: number
+  /** 结构化收件人（收件治理启用时随 POST/PATCH 提交；instruction 内不再写「收件人：」行）。 */
+  recipients?: string[]
 }
 
 export interface TaskMutationResp {
@@ -73,6 +90,8 @@ export interface SchedulePreviewResp {
   warnings?: string[]
   /** 致命错误：收件人行没填工号、工号非法、去掉收件人行后正文为空等。 */
   errors?: string[]
+  /** 被推送范围拒绝的收件人（{id, reason}）：非空时本表单阻止保存。 */
+  denied?: Array<{ id?: string; reason?: string }>
 }
 
 export type RunStatus = 'ok' | 'failed' | 'timeout' | 'skipped_overlap' | string

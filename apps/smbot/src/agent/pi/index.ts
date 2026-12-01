@@ -46,6 +46,7 @@ export {
   normalizeRolePolicyConfig,
   redLinePaths,
   resolveTeamWorkspaceRoot,
+  safeReadOnlyFiles,
   safeWorkspaceName,
   supersetPermissionPolicy,
   type BindSessionPolicyInput,
@@ -54,6 +55,16 @@ export {
   type SessionPolicyBinding,
   type SupersetPolicyOptions,
 } from "./role-policy.js"
+export {
+  bindAccessSessionPolicy,
+  defaultAccessSessionBinder,
+  failClosedSessionPolicyBinder,
+  resolveAccessGrant,
+  type AccessGrant,
+  type AccessGrantOutcome,
+  type AccessSessionBinding,
+  type BindAccessSessionPolicyInput,
+} from "./access-binding.js"
 export {
   checkPathAllowed,
   isPathWithinKey,

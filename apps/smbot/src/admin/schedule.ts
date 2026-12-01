@@ -12,6 +12,15 @@
  *
  * 用户任务表、调度状态与执行记录一律走 runtimeDataPath：隔离模式落在 data/smbot-dev/，
  * 绝不写现网 data/；系统任务表按 data_files 配置解析，且只在 shared 模式允许写。
+ *
+ * 治理模式（permission-governance，AdminDeps.accessPolicy 提供时）：
+ * - 任务 owner 只认登录会话（req.authUser.id）经 access_policy.adminBindings 绑定的工号；
+ *   不信任 body owner / 网页登录名 / 旧 creator_role；Bearer 无会话身份不能创建/编辑/删除（403）；
+ * - 收件人支持结构化多选（body.recipients），也兼容任务内容「收件人：」行；
+ *   创建/编辑均按 owner 当前授权逐个复核（越权 400 逐人原因）；
+ * - 新任务写 origin:"admin" + webOperatorId + created_by=绑定工号（执行侧核实身份用）；
+ * - GET 概览给前端 access 块（owner/能力/收件人候选）与 identity 暂停标记。
+ * deps.accessPolicy 未提供=旧回归兼容（仅按旧规则校验，供历史契约测试）。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { randomBytes } from "node:crypto"
@@ -19,9 +28,12 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { atomicWriteText } from "../config/loader.js"
 import { DATA_DIR_NAME, DATA_FILE_DEFAULTS, assertInside, dataFilePath, dataMode, runtimeDataPath, type DataMode } from "../paths.js"
+import { accessRoleFor, authorizePush, boundWeLinkAccount, type AccessPolicy } from "../acl/access-policy.js"
+import { gateTask, taskIdentityOf, TASK_IDENTITY_FIELDS } from "../features/scheduler.js"
 import { DEFAULT_TICK_SEC, isValidCron, isValidTimeZone, nextRunAfter, toLocalIso } from "../features/scheduler.js"
-import { parseInstructionRecipients } from "../features/schedule-recipients.js"
+import { parseInstructionRecipients, screenRecipientsByPolicy } from "../features/schedule-recipients.js"
 import { readSchedulerRuns } from "../features/scheduler-runs.js"
+import { normalizePersonId } from "../validators.js"
 import type { AdminDeps } from "./routes.js"
 import { recordAdminAudit } from "./audit.js"
 
@@ -76,7 +88,7 @@ function envOf(deps: AdminDeps): NodeJS.Dict<string> {
 }
 
 function pathsOf(deps: AdminDeps): Paths {
-  const mode = dataMode(envOf(deps) as NodeJS.ProcessEnv)
+  const mode = deps.dataMode ?? dataMode(envOf(deps) as NodeJS.ProcessEnv)
   return {
     mode,
     system: dataPath(deps, "tasks_system"),
@@ -116,7 +128,50 @@ function operatorOf(req: FastifyRequest): string {
   return req.authUser?.username || "bearer-token"
 }
 
-function fail(reply: FastifyReply, code: 400 | 404 | 409, message: string, fields?: FieldErr[]) {
+/**
+ * 治理判定（permission-governance）：deps.accessPolicy 未提供=旧回归兼容（只按旧规则校验）；
+ * 提供后（生产必传）一律按当前策略治理（绑定工号做任务 owner、收件人逐个授权、可信创建标记）。
+ */
+function policyStateOf(deps: AdminDeps): { governed: boolean; policy: AccessPolicy | null } {
+  const getter = deps.accessPolicy
+  if (!getter) return { governed: false, policy: null }
+  try {
+    return { governed: true, policy: getter() ?? null }
+  } catch {
+    return { governed: true, policy: null }
+  }
+}
+
+/** 后台操作人可信工号：登录会话账号稳定 ID 经 access_policy.adminBindings 映射（Bearer 无会话=不可信）。 */
+function operatorPerson(policy: AccessPolicy | null, req: FastifyRequest): string | null {
+  return boundWeLinkAccount(policy, req.authUser?.id)
+}
+
+/** 收件人候选：owner 当前可定时（scheduled）投递的生效人员（后台多选来源）。 */
+function recipientCandidatesOf(policy: AccessPolicy | null, owner: string | null): string[] {
+  if (!policy || !owner) return []
+  return Object.keys(policy.people).filter((id) => authorizePush(policy, owner, "scheduled", id).ok).sort()
+}
+
+/** 逐个收件人按 owner 当前授权校验（结构化多选与兼容行共用）；未通过返回逐人 400 字段错误。 */
+function screenRecipientsForOwner(policy: AccessPolicy | null, owner: string, recipients: string[]): FieldErr[] {
+  const { denied } = screenRecipientsByPolicy(recipients, (id) =>
+    policy ? authorizePush(policy, owner, "scheduled", id) : { ok: false, reason: "policy_not_configured" })
+  return denied.map((d) => ({ field: "recipients", message: `收件人 ${d.id} 不在 ${owner} 当前可定时投递范围（${d.reason}）` }))
+}
+
+/** 任务 owner 的能力校验（治理模式）：定时任务执行需 schedule + agent 双能力（执行前仍会逐次复检）。 */
+function ownerCapabilityErrors(policy: AccessPolicy | null, owner: string): string | null {
+  const access = policy ? accessRoleFor(policy, owner) : null
+  if (!access) return `工号 ${owner} 不在当前权限策略生效名单`
+  const caps = access.role.capabilities
+  if (!caps.schedule && !caps.agent) return `工号 ${owner}（${access.role.name}）缺少 schedule 与 agent 能力，不能创建/维护定时任务`
+  if (!caps.schedule) return `工号 ${owner}（${access.role.name}）缺少 schedule 能力，不能创建/维护定时任务`
+  if (!caps.agent) return `工号 ${owner}（${access.role.name}）缺少 agent 能力，不能创建/维护定时任务`
+  return null
+}
+
+function fail(reply: FastifyReply, code: 400 | 403 | 404 | 409, message: string, fields?: FieldErr[]) {
   return reply.code(code).send({ ok: false, error: message, ...(fields?.length ? { fields } : {}) })
 }
 
@@ -128,7 +183,10 @@ function charLen(s: string): number {
   return [...s].length
 }
 
-/** 校验创建/更新入参；partial=true 时只校验出现的字段（PATCH）。 */
+/**
+ * 校验创建/更新入参；partial=true 时只校验出现的字段（PATCH）。
+ * 收件人来源：body.recipients（结构化多选）优先；否则从任务内容「收件人：」兼容行派生。
+ */
 function validateTaskFields(body: unknown, partial: boolean): { value: Partial<TaskInput>; errors: FieldErr[] } {
   const value: Partial<TaskInput> = {}
   if (!isObject(body)) return { value, errors: [{ field: "body", message: "请求体必须是 JSON 对象" }] }
@@ -143,6 +201,28 @@ function validateTaskFields(body: unknown, partial: boolean): { value: Partial<T
     else value.label = text
   }
 
+  // 结构化收件人（多选）：仅接受字符串数组，逐个 normalizePersonId 校验，去重保序。
+  const structuredRecipients: string[] | null = body.recipients === undefined || body.recipients === null
+    ? null
+    : (() => {
+        if (!Array.isArray(body.recipients)) {
+          errors.push({ field: "recipients", message: "recipients 必须是工号字符串数组" })
+          return null
+        }
+        const out: string[] = []
+        let bad = false
+        for (const raw of body.recipients) {
+          const id = typeof raw === "string" ? normalizePersonId(raw) : null
+          if (!id) {
+            errors.push({ field: "recipients", message: `收件人 ${JSON.stringify(raw)} 不是有效工号（应为 person 账号，如 h00914276）` })
+            bad = true
+            continue
+          }
+          if (!out.includes(id)) out.push(id)
+        }
+        return bad ? null : out
+      })()
+
   if (!partial || has("instruction")) {
     const raw = body.instruction
     const text = typeof raw === "string" ? raw.trim() : ""
@@ -153,10 +233,14 @@ function validateTaskFields(body: unknown, partial: boolean): { value: Partial<T
       if (parsed.errors.length) errors.push({ field: "instruction", message: parsed.errors.join("；") })
       else {
         value.instruction = text
-        value.recipients = parsed.recipients
+        // 兼容行派生仅在未提供结构化收件人时生效；两者同时提供时以结构化为准（行内名单仅作提示不再覆盖）。
+        value.recipients = structuredRecipients ?? parsed.recipients
       }
     }
   }
+
+  // 独立结构化收件人（PATCH 只改收件人）：显式空数组=「只执行不通知」（多选语义），不被兼容行覆盖。
+  if (structuredRecipients !== null) value.recipients = structuredRecipients
 
   if (!partial || has("cron")) {
     const raw = body.cron
@@ -206,8 +290,12 @@ function nextRunsOf(cron: string, count = 3): string[] {
   return out
 }
 
-/** 系统任务表校验：id 唯一非空、cron 合法、action 非空、agent 必须有 instruction；未知字段原样保留。 */
-function validateSystemPayload(input: unknown): { root?: Record<string, unknown>; errors: FieldErr[] } {
+/**
+ * 系统任务表校验：id 唯一非空、cron 合法、action 非空、agent 必须有 instruction；未知字段原样保留
+ * （既有原配置/未知顶层字段照旧回写，不扩大范围）。治理模式另拒收行内身份字段——
+ * 系统任务表不是可信登记入口（运行侧 TaskRunner 另按来源 fail-closed 兜底）。
+ */
+function validateSystemPayload(input: unknown, opts: { governed?: boolean } = {}): { root?: Record<string, unknown>; errors: FieldErr[] } {
   const errors: FieldErr[] = []
   if (!isObject(input)) return { errors: [{ field: "system", message: "system 必须是 JSON 对象" }] }
   if (!Array.isArray(input.tasks)) return { errors: [{ field: "tasks", message: "system.tasks 必须是数组" }] }
@@ -229,6 +317,14 @@ function validateSystemPayload(input: unknown): { root?: Record<string, unknown>
     if (!action) errors.push({ field: `${at}.action`, message: "缺少 action" })
     const instruction = typeof raw.instruction === "string" ? raw.instruction.trim() : ""
     if (action === "agent" && !instruction) errors.push({ field: `${at}.instruction`, message: "agent 任务缺少 instruction" })
+    if (opts.governed) {
+      // 身份字段不采信：系统表里的任务只能靠平台受控动作运行，行内身份字段一律拒收（不扩大未知字段的保留范围）
+      for (const key of TASK_IDENTITY_FIELDS) {
+        if (raw[key] !== undefined) {
+          errors.push({ field: `${at}.${key}`, message: `系统任务不允许携带身份字段 ${key}（可信登记入口仅聊天/后台绑定创建）` })
+        }
+      }
+    }
     if (id && cron && action) tasks.push({ ...raw, id, cron, action })
   })
   if (errors.length) return { errors }
@@ -279,9 +375,12 @@ function recipientsScope(recipients: string[]): string {
 }
 
 export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
-  app.get("/api/admin/schedule", async () => {
+  app.get("/api/admin/schedule", async (req) => {
     const p = pathsOf(deps)
     const state = loadJson(p.schedulerState, {})
+    const ps = policyStateOf(deps)
+    const owner = ps.governed ? operatorPerson(ps.policy, req) : null
+    const userTasks = tasksOf(loadJson(p.user, { tasks: [] }))
     return {
       ok: true,
       system: loadJson(p.system, { tasks: [] }),
@@ -292,6 +391,31 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
       schedulerEnabled: envOf(deps).SMBOT_SCHEDULER === "1",
       canWriteSystem: p.mode === "shared",
       userTasksPresent: existsSync(p.user),
+      // 前端治理接线（permission-governance）：登录者绑定工号 + 可定时投递候选；identity 为用户任务的身份/暂停标记。
+      // operatorId=当前登录后台账号 ID（admin origin 任务的编辑条件：webOperatorId === operatorId）。
+      access: {
+        governed: ps.governed,
+        owner,
+        operatorId: req.authUser?.id ?? null,
+        schedule: Boolean(owner && ps.policy && accessRoleFor(ps.policy, owner)?.role.capabilities.schedule),
+        canManageAgentTasks: Boolean(owner && !ownerCapabilityErrors(ps.policy, owner)),
+        recipientCandidates: recipientCandidatesOf(ps.policy, owner),
+      },
+      ...(ps.governed
+        ? {
+            identity: Object.fromEntries(userTasks.map((t) => {
+              const id = taskIdentityOf(t, ps.policy)
+              const gate = gateTask(ps.policy, t)
+              return [String(t.id), {
+                owner: id.owner,
+                reason: id.reason,
+                origin: id.origin,
+                paused: !gate.allowed,
+                ...(gate.allowed ? {} : { pauseStatus: gate.pauseStatus, note: gate.note }),
+              }]
+            })),
+          }
+        : {}),
     }
   })
 
@@ -312,7 +436,7 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
       return fail(reply, 409, "隔离模式不能修改系统任务表（需 SMBOT_DATA_MODE=shared）")
     }
     // 先在锁外做纯校验；读-改-写整段进同文件锁，避免并发 PUT 互相覆盖（丢任务/丢未知字段）。
-    const { root: input, errors } = validateSystemPayload(body.system)
+    const { root: input, errors } = validateSystemPayload(body.system, { governed: policyStateOf(deps).governed })
     if (!input) {
       return fail(reply, 400, errors[0]?.message ?? "系统任务表校验失败", errors)
     }
@@ -347,21 +471,42 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
         return fail(reply, 400, `cron 无法计算出下次执行时间: '${expr}'`, [{ field: "cron", message: "cron 无下次执行时间" }])
       }
     }
+    // 结构化收件人（多选）优先；否则解析任务内容「收件人：」兼容行。
     let recipients: string[] = []
     let cleanedInstruction = ""
+    if (Array.isArray(body.recipients)) {
+      const out: string[] = []
+      for (const raw of body.recipients) {
+        const id = typeof raw === "string" ? normalizePersonId(raw) : null
+        if (!id) errors.push(`收件人 ${JSON.stringify(raw)} 不是有效工号（应为 person 账号，如 h00914276）`)
+        else if (!out.includes(id)) out.push(id)
+      }
+      recipients = out
+    }
     if (body.instruction !== undefined && body.instruction !== null) {
       const text = typeof body.instruction === "string" ? body.instruction.trim() : ""
       if (!text) {
         errors.push("任务内容不能为空")
       } else {
         const parsed = parseInstructionRecipients(text)
-        recipients = parsed.recipients
+        if (!Array.isArray(body.recipients)) recipients = parsed.recipients
         cleanedInstruction = parsed.cleanedInstruction
         warnings.push(...parsed.warnings)
         errors.push(...parsed.errors)
       }
     }
-    return { ok: true, nextRuns, recipients, cleanedInstruction, warnings, errors }
+    // 治理模式：按当前登录者绑定工号的授权逐个复核收件人（未绑定=无法复核，创建将被拒绝）。
+    const ps = policyStateOf(deps)
+    let denied: Array<{ id: string; reason: string }> = []
+    if (ps.governed) {
+      const owner = operatorPerson(ps.policy, req)
+      if (!owner) warnings.push("当前登录未绑定 WeLink 工号，无法校验收件人投递范围（创建/编辑将被拒绝）")
+      else {
+        denied = screenRecipientsByPolicy(recipients, (id) =>
+          ps.policy ? authorizePush(ps.policy, owner, "scheduled", id) : { ok: false, reason: "policy_not_configured" }).denied
+      }
+    }
+    return { ok: true, nextRuns, recipients, cleanedInstruction, warnings, errors, denied }
   })
 
   app.get("/api/admin/schedule/runs", async (req, reply) => {
@@ -384,6 +529,26 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
     const { value, errors } = validateTaskFields(body, false)
     if (errors.length) return fail(reply, 400, errors[0]!.message, errors)
     const p = pathsOf(deps)
+    const ps = policyStateOf(deps)
+    // 治理模式：任务 owner 只认登录会话绑定工号（不信任 body owner / 网页登录名）；Bearer 无会话=拒绝创建。
+    let owner = ""
+    let webOperatorId: number | undefined
+    if (ps.governed) {
+      owner = operatorPerson(ps.policy, req) ?? ""
+      if (!owner) {
+        auditWrite(deps, req, "schedule-task-create", "-", "后台账号未绑定有效工号（Bearer 无会话身份），拒绝创建", false)
+        return fail(reply, 403, "后台定时任务需要登录会话且账号已绑定 WeLink 工号（access_policy.adminBindings）；令牌方式不支持创建")
+      }
+      // 创建校验：任务执行需 schedule + agent 双能力（执行前仍会逐次复检）
+      const capability = ownerCapabilityErrors(ps.policy, owner)
+      if (capability) {
+        auditWrite(deps, req, "schedule-task-create", "-", `${capability}，拒绝创建`, false)
+        return fail(reply, 403, capability, [{ field: "recipients", message: capability }])
+      }
+      const screen = screenRecipientsForOwner(ps.policy, owner, value.recipients ?? [])
+      if (screen.length) return fail(reply, 400, screen[0]!.message, screen)
+      webOperatorId = req.authUser?.id
+    }
     return withFileLock(p.user, () => {
       const root = userRoot(p.user)
       const tasks = tasksOf(root)
@@ -412,7 +577,7 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
         enabled: value.enabled ?? DEFAULTS.enabled,
         action: "agent",
         send_via: "bot",
-        receiver: { type: "private", id: operator },
+        receiver: { type: "private", id: owner || operator },
         notify_on: "never",
         raw_notify: false,
         catchup: true,
@@ -421,12 +586,16 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
         retries: value.retries ?? DEFAULTS.retries,
         params: {},
         chat_key: "",
-        created_by: operator,
-        creator_role: "admin",
+        // 治理模式 owner=登录绑定工号（不信任 body/登录名）；旧回归兼容沿用操作人标识。
+        created_by: owner || operator,
+        // 角色快照仅展示/存档（执行时按最新策略重算，不信任此快照）
+        creator_role: ps.governed ? (accessRoleFor(ps.policy, owner)?.id ?? "") : "admin",
         created_at: toLocalIso(new Date(), TZ),
+        ...(ps.governed ? { origin: "admin" as const, webOperatorId } : {}),
       }
       writeJsonAtomic(p.user, { ...root, tasks: [...tasks, task] })
-      auditWrite(deps, req, "schedule-task-create", id, `label=${String(task.label)}；收件人=${recipientsScope(value.recipients ?? [])}`)
+      auditWrite(deps, req, "schedule-task-create", id,
+        `label=${String(task.label)}；owner=${owner || operator}${ps.governed ? `；绑定会话=${webOperatorId ?? "-"}` : ""}；收件人=${recipientsScope(value.recipients ?? [])}`)
       return { ok: true, task, warnings: parseInstructionRecipients(String(task.instruction)).warnings }
     })
   })
@@ -441,6 +610,14 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
       return fail(reply, 400, "不允许修改任务 id", [{ field: "id", message: "id 不可修改" }])
     }
     const p = pathsOf(deps)
+    const ps = policyStateOf(deps)
+    // 治理模式：编辑者须登录绑定；执行内容（指令/频率/收件人/超时/重试/重新启用）仅任务可信 owner 本人可改
+    // （admin origin 须同一后台账号），不代替所有者授予；暂停/删除等单向收紧对任意绑定编辑者开放。
+    const editor = ps.governed ? operatorPerson(ps.policy, req) : null
+    if (ps.governed && !editor) {
+      auditWrite(deps, req, "schedule-task-update", id, "后台账号未绑定有效工号（Bearer 无会话身份），拒绝编辑", false)
+      return fail(reply, 403, "编辑定时任务需要登录会话且账号已绑定 WeLink 工号（access_policy.adminBindings）；令牌方式不支持编辑")
+    }
     return withFileLock(p.user, () => {
       if (tasksOf(loadJson(p.system, { tasks: [] })).some((t) => String(t.id) === id)) {
         return fail(reply, 409, "系统任务只读，不能通过后台任务接口修改")
@@ -450,13 +627,40 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
       const index = tasks.findIndex((t) => String(t.id) === id)
       if (index < 0) return fail(reply, 404, `任务不存在: ${id}`)
       const before = tasks[index]!
+      if (ps.governed) {
+        // 执行内容编辑边界：仅任务可信 owner（admin origin 还须同一 webOperatorId）且当前保留
+        // schedule+agent 能力；旧任务无可信身份不复活、不换绑（origin/webOperatorId/created_by 不可经此接口修改）。
+        const restricted =
+          value.instruction !== undefined || value.cron !== undefined || value.recipients !== undefined ||
+          value.timeout_sec !== undefined || value.retries !== undefined || value.enabled === true
+        if (restricted) {
+          const identity = taskIdentityOf(before, ps.policy)
+          const ownerOk = Boolean(identity.owner && editor && identity.owner === editor &&
+            (before.origin !== "admin" || before.webOperatorId === req.authUser?.id))
+          if (!ownerOk) {
+            auditWrite(deps, req, "schedule-task-update", id, `执行内容仅任务可信 owner 本人可改（编辑者=${editor ?? "未绑定"}，任务 owner=${identity.owner ?? "无可信身份"}），拒绝`, false)
+            return fail(reply, 403, "修改任务执行内容（指令/频率/收件人/超时/重试/重新启用）仅限任务可信所有者本人（后台创建的任务还须同一后台账号）；其他账号可暂停或删除该任务", [
+              { field: "instruction", message: "仅任务可信所有者本人可修改执行内容" },
+            ])
+          }
+          const capability = ownerCapabilityErrors(ps.policy, identity.owner!)
+          if (capability) {
+            auditWrite(deps, req, "schedule-task-update", id, `${capability}，拒绝修改执行内容`, false)
+            return fail(reply, 403, capability, [{ field: "instruction", message: capability }])
+          }
+          if (value.recipients !== undefined && value.recipients.length) {
+            const screen = screenRecipientsForOwner(ps.policy, identity.owner!, value.recipients)
+            if (screen.length) return fail(reply, 400, screen[0]!.message, screen)
+          }
+        }
+      }
       const updated: Record<string, unknown> = { ...before }
       for (const [k, v] of Object.entries(value)) if (v !== undefined) updated[k] = v
       const nextTasks = [...tasks.slice(0, index), updated, ...tasks.slice(index + 1)]
       writeJsonAtomic(p.user, { ...root, tasks: nextTasks })
       const recipients = Array.isArray(updated.recipients) ? updated.recipients.map(String) : []
       const warnings = value.instruction !== undefined ? parseInstructionRecipients(value.instruction).warnings : []
-      auditWrite(deps, req, "schedule-task-update", id, `label=${String(updated.label ?? "")}；收件人=${recipientsScope(recipients)}`)
+      auditWrite(deps, req, "schedule-task-update", id, `label=${String(updated.label ?? "")}；owner=${String(before.created_by ?? "")}；收件人=${recipientsScope(recipients)}`)
       return { ok: true, task: updated, warnings }
     })
   })
@@ -465,6 +669,12 @@ export async function registerScheduleRoutes(app: FastifyInstance, deps: AdminDe
     const id = String((req.params as { id?: string }).id ?? "").trim()
     if (!id) return fail(reply, 404, "任务不存在")
     const p = pathsOf(deps)
+    const ps = policyStateOf(deps)
+    // 治理模式：删除同属变更操作，要求登录绑定工号（审计记录到人）。
+    if (ps.governed && !operatorPerson(ps.policy, req)) {
+      auditWrite(deps, req, "schedule-task-delete", id, "后台账号未绑定有效工号（Bearer 无会话身份），拒绝删除", false)
+      return fail(reply, 403, "删除定时任务需要登录会话且账号已绑定 WeLink 工号（access_policy.adminBindings）；令牌方式不支持删除")
+    }
     return withFileLock(p.user, () => {
       if (tasksOf(loadJson(p.system, { tasks: [] })).some((t) => String(t.id) === id)) {
         return fail(reply, 409, "系统任务只读，不能通过后台任务接口删除")

@@ -24,6 +24,7 @@ async function appAt() {
     baseDir: base,
     loader,
     token: "test-token-value",
+    hostDiagnostics: false,
     ports: {
       host: "127.0.0.1",
       callback: DEV_DEFAULT_PORTS.callback,
@@ -47,6 +48,7 @@ describe("admin api", () => {
     const ok = await app.inject({ method: "GET", url: "/api/admin/status", headers: { authorization: "Bearer test-token-value" } })
     expect(ok.statusCode).toBe(200)
     expect(ok.json().pm2Note).toContain("weitsmbot")
+    expect(ok.json()).toMatchObject({ pm2: null, pm2Error: "隔离环境未启用本机诊断", ports: {} })
     expect(ok.json().bot.displayName).toBe("服务经理Bot")
     await app.close()
   })

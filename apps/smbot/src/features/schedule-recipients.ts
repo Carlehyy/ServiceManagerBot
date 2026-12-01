@@ -10,6 +10,7 @@
  * 工号只接受 person 规则（例如 h00914276 / zwx123456），群号等 group 账号不算收件人。
  */
 import { accountKind } from "../validators.js"
+import type { PushDecision } from "../acl/access-policy.js"
 
 /** 单个任务最多接收的收件人数（多出的按出现顺序截断）。 */
 export const MAX_RECIPIENTS = 50
@@ -95,4 +96,41 @@ export function parseInstructionRecipients(instruction: string): RecipientParseR
 /** 收件人清单的稳定展示串（后台/聊天回执用）。 */
 export function formatRecipients(recipients: string[]): string {
   return (recipients ?? []).join("、")
+}
+
+/** 单个收件人的策略拒绝（authorizePush 原因码）。 */
+export interface RecipientDeny {
+  id: string
+  reason: string
+}
+
+/** 按角色与当前白名单筛选后的收件人（创建/编辑预检共用）。 */
+export interface RecipientScreen {
+  /** 策略允许的收件人（保持原顺序，authorizePush 归一）。 */
+  allowed: string[]
+  /** 被拒收件人与原因。 */
+  denied: RecipientDeny[]
+}
+
+/**
+ * 按角色与当前白名单筛选收件人：每个收件人都过一次 authorize；
+ * 未通过进 denied（创建/编辑接口可直接引用为逐人原因），通过进 allowed。
+ * 纯函数：是否接线、策略来源由调用方决定。
+ */
+export function screenRecipientsByPolicy(
+  recipients: string[],
+  authorize: (id: string) => PushDecision,
+): RecipientScreen {
+  const allowed: string[] = []
+  const denied: RecipientDeny[] = []
+  const seen = new Set<string>()
+  for (const raw of recipients ?? []) {
+    const id = String(raw ?? "").trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const decision = authorize(id)
+    if (decision.ok) allowed.push(decision.recipient)
+    else denied.push({ id, reason: decision.reason })
+  }
+  return { allowed, denied }
 }

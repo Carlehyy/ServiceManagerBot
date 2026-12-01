@@ -16,6 +16,33 @@ export interface SessionRow {
   lastActiveAt: number
 }
 
+/** 入站治理：获准会话记录（复用 writableConvKey；不动 Agent session_map）。 */
+export interface ApprovedSessionRow {
+  convKey: string
+  person: string
+  groupId: string
+  roleId: string
+  source: string
+  /** accessGrantFingerprint（政策版本）：变更即视作新认证会话，隔离旧历史。 */
+  fingerprint: string
+  /** 当前指纹生效时刻（epoch 秒）。 */
+  grantedAt: number
+  createdAt: number
+  updatedAt: number
+  lastActiveAt: number
+}
+
+/** 入站治理：消息来源记录（按 conv_key×人×来源分组，重启保留，不自动补发）。 */
+export interface InboundSourceRow {
+  convKey: string
+  person: string
+  groupId: string
+  kind: string
+  firstSeenAt: number
+  lastSeenAt: number
+  msgs: number
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS session_map (
   conv_key TEXT PRIMARY KEY,
@@ -36,6 +63,28 @@ CREATE TABLE IF NOT EXISTS idle (
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approved_sessions (
+  conv_key TEXT PRIMARY KEY,
+  person TEXT NOT NULL,
+  group_id TEXT NOT NULL DEFAULT '',
+  role_id TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  granted_at REAL NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  last_active_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbound_sources (
+  conv_key TEXT NOT NULL,
+  person TEXT NOT NULL,
+  group_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  first_seen_at REAL NOT NULL,
+  last_seen_at REAL NOT NULL,
+  msgs INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conv_key, person, kind)
 );
 `
 
@@ -171,6 +220,100 @@ export class SessionSqlite {
   clearActive(key: string): void {
     this.db.prepare("DELETE FROM idle WHERE conv_key = ?").run(key)
     this.markHeartbeat()
+  }
+
+  // ── 入站治理：获准会话 / 来源（独立表，不覆盖 session_map，不自动补发）──
+
+  getApprovedSession(convKey: string): ApprovedSessionRow | null {
+    const r = this.db.prepare(
+      "SELECT conv_key, person, group_id, role_id, source, fingerprint, granted_at, created_at, updated_at, last_active_at FROM approved_sessions WHERE conv_key = ?",
+    ).get(convKey) as
+      | {
+        conv_key: string; person: string; group_id: string; role_id: string; source: string
+        fingerprint: string; granted_at: number; created_at: number; updated_at: number; last_active_at: number
+      }
+      | undefined
+    if (!r) return null
+    return {
+      convKey: r.conv_key, person: r.person, groupId: r.group_id, roleId: r.role_id, source: r.source,
+      fingerprint: r.fingerprint, grantedAt: Number(r.granted_at) || 0,
+      createdAt: r.created_at, updatedAt: r.updated_at, lastActiveAt: r.last_active_at,
+    }
+  }
+
+  /**
+   * 记录获准会话。指纹（政策版本）与既有行一致时沿用 granted_at（同一授权版本的连续会话）；
+   * 不一致（首次获准 / 政策改版 / 换角色）视作新认证会话：granted_at 重置为本次时间。
+   * 返回重置后的行（含 granted_at 与 fingerprintChanged 供编排隔离旧历史）。
+   */
+  upsertApprovedSession(
+    convKey: string,
+    info: { person: string; groupId: string; roleId: string; source: string; fingerprint: string },
+    ts?: number,
+  ): { row: ApprovedSessionRow; fingerprintChanged: boolean } {
+    const t = ts ?? this.now()
+    const prev = this.getApprovedSession(convKey)
+    const changed = !prev || prev.fingerprint !== info.fingerprint
+    const grantedAt = changed ? t : prev!.grantedAt
+    const created = prev?.createdAt ?? t
+    this.db.prepare(`
+      INSERT INTO approved_sessions(conv_key, person, group_id, role_id, source, fingerprint, granted_at, created_at, updated_at, last_active_at)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conv_key) DO UPDATE SET
+        person = excluded.person,
+        group_id = excluded.group_id,
+        role_id = excluded.role_id,
+        source = excluded.source,
+        fingerprint = excluded.fingerprint,
+        granted_at = excluded.granted_at,
+        updated_at = excluded.updated_at,
+        last_active_at = excluded.last_active_at
+    `).run(convKey, info.person, info.groupId, info.roleId, info.source, info.fingerprint, grantedAt, created, t, t)
+    this.markHeartbeat(t)
+    return {
+      row: { convKey, person: info.person, groupId: info.groupId, roleId: info.roleId, source: info.source, fingerprint: info.fingerprint, grantedAt, createdAt: created, updatedAt: t, lastActiveAt: t },
+      fingerprintChanged: changed,
+    }
+  }
+
+  listApprovedSessions(): ApprovedSessionRow[] {
+    const rows = this.db.prepare(
+      "SELECT conv_key, person, group_id, role_id, source, fingerprint, granted_at, created_at, updated_at, last_active_at FROM approved_sessions ORDER BY conv_key",
+    ).all() as Array<{
+      conv_key: string; person: string; group_id: string; role_id: string; source: string
+      fingerprint: string; granted_at: number; created_at: number; updated_at: number; last_active_at: number
+    }>
+    return rows.map((r) => ({
+      convKey: r.conv_key, person: r.person, groupId: r.group_id, roleId: r.role_id, source: r.source,
+      fingerprint: r.fingerprint, grantedAt: Number(r.granted_at) || 0,
+      createdAt: r.created_at, updatedAt: r.updated_at, lastActiveAt: r.last_active_at,
+    }))
+  }
+
+  /** 记录消息来源（按 conv_key×人×来源分组；重启保留，不触发任何补发）。 */
+  recordInboundSource(convKey: string, person: string, groupId: string, kind: string, ts?: number): void {
+    const t = ts ?? this.now()
+    this.db.prepare(`
+      INSERT INTO inbound_sources(conv_key, person, group_id, kind, first_seen_at, last_seen_at, msgs)
+      VALUES(?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT(conv_key, person, kind) DO UPDATE SET
+        last_seen_at = excluded.last_seen_at,
+        msgs = msgs + 1
+    `).run(convKey, person, groupId, kind, t, t)
+    this.markHeartbeat(t)
+  }
+
+  listInboundSources(): InboundSourceRow[] {
+    const rows = this.db.prepare(
+      "SELECT conv_key, person, group_id, kind, first_seen_at, last_seen_at, msgs FROM inbound_sources ORDER BY conv_key, person, kind",
+    ).all() as Array<{
+      conv_key: string; person: string; group_id: string; kind: string
+      first_seen_at: number; last_seen_at: number; msgs: number
+    }>
+    return rows.map((r) => ({
+      convKey: r.conv_key, person: r.person, groupId: r.group_id, kind: r.kind,
+      firstSeenAt: r.first_seen_at, lastSeenAt: r.last_seen_at, msgs: r.msgs,
+    }))
   }
 
   /** 已有行不覆盖（SQLite 优先）。 */

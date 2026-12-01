@@ -5,6 +5,21 @@
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
   "properties": {
+    "access_policy": {
+      "type": "object",
+      "description": "TypeScript 权限配置 v1；仅通过平台『用户配置』编辑。缺失或无效时拒绝业务消息及主动推送。",
+      "required": ["version", "people", "blocked", "roles", "adminBindings"],
+      "properties": {
+        "version": {"const": 1},
+        "people": {"type": "object", "additionalProperties": {"type": "string"}},
+        "blocked": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "roles": {"type": "object", "required": ["guest", "admin"]},
+        "adminBindings": {"type": "object", "additionalProperties": {"type": "string"}},
+        "generation": {"type": "string"}
+      },
+      "additionalProperties": false,
+      "x-layer": "L1", "x-hot-reload": true
+    },
     "group_id": {
       "type": "string",
       "description": "默认群 ID（chat_key 兜底，不限制响应范围）",

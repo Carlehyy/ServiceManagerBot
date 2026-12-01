@@ -13,6 +13,7 @@ import type { PiRuntime } from "./client.js"
 import type { PreparedPiEnv } from "./runtime.js"
 import { deniedToolNames, PINNED_PERMISSION_EXTENSION } from "./policy.js"
 import { defaultSessionPolicyBinder, type SessionPolicyBinding } from "./role-policy.js"
+import type { AccessSessionBinding } from "./access-binding.js"
 import { buildSessionCustomTools, type ToolDefLike } from "./gated-tools.js"
 import {
   DEFAULT_REASONING_EFFORTS,
@@ -134,8 +135,9 @@ export class SdkPiRuntime implements PiRuntime {
    * 每个会话一份独立的 ResourceLoader（= 一份独立的扩展实例）+ 会话自己的工作目录。
    * 共用一个 loader 时，扩展实例里缓存的 ctx 属于最后创建的那个会话，更早创建的会话再调工具就会得到
    * "This extension ctx is stale after session replacement" 而失败（同一进程里有路由 once 会话、闲聊/答疑会话并存）。
+   * v1 访问策略绑定（AccessSessionBinding）的行为提示词（capabilities.behaviorPrompt）随会话注入系统提示。
    */
-  private async buildLoader(env: PreparedPiEnv, cwd: string): Promise<{ loader: PiLoader; names: string[] }> {
+  private async buildLoader(env: PreparedPiEnv, cwd: string, extraPrompt?: string): Promise<{ loader: PiLoader; names: string[] }> {
     const extRoot = path.join(env.agentDir, "extensions")
     const loader = new this.sdk!.DefaultResourceLoader({
       cwd,
@@ -146,8 +148,8 @@ export class SdkPiRuntime implements PiRuntime {
       noThemes: true,
       // 不加载 cwd（现网是 source_repo / WeITSM 工作区）下的 AGENTS.md 等，避免工作区文件改写人设。
       noContextFiles: true,
-      // 平台人设覆盖/前置默认系统提示，优先于任何工作区上下文。
-      systemPromptOverride: (base) => composePiSystemPrompt(base, this.opts.systemPrompt),
+      // 平台人设覆盖/前置默认系统提示，优先于任何工作区上下文；v1 角色行为提示词逐会话拼接。
+      systemPromptOverride: (base) => composePiSystemPrompt(base, [this.opts.systemPrompt, extraPrompt].filter((s) => Boolean(s && s.trim())).join("\n\n") || undefined),
       // 只认受控目录下钉死的权限扩展；其它来源（含项目 .pi/extensions）全部丢弃。
       extensionsOverride: (base) => ({
         ...base,
@@ -249,7 +251,8 @@ export class SdkPiRuntime implements PiRuntime {
     if (!model) throw new PiGateError(PI_GATE.MODEL_NOT_CONFIGURED, `模型 ${ref.provider}/${ref.model} 未在 models.json 中`)
     // 逐会话策略绑定：按该人角色与个人工作目录选 cwd / 工具 / 路径门；共享策略文件不再按角色改写。
     const binding = this.sessionBinding(opts)
-    const { loader, names } = await this.buildLoader(this.env, binding.cwd)
+    const behaviorPrompt = (binding as AccessSessionBinding).access?.behaviorPrompt
+    const { loader, names } = await this.buildLoader(this.env, binding.cwd, typeof behaviorPrompt === "string" ? behaviorPrompt : undefined)
     if (!names.includes(PINNED_PERMISSION_EXTENSION.name)) {
       throw new PiGateError(PI_GATE.EXTENSION_NOT_LOADED, "权限扩展未强制加载成功，拒绝启动该次 Agent")
     }

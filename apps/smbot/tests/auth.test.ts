@@ -39,6 +39,7 @@ async function mk(extra: { failDelayMs?: number; env?: NodeJS.Dict<string>; toke
     baseDir: dir,
     loader,
     token: extra.token ?? "test-token-value",
+    hostDiagnostics: false,
     ports: {
       host: "127.0.0.1",
       callback: DEV_DEFAULT_PORTS.callback,

@@ -1,5 +1,35 @@
 
+import { normalizeGroupId } from "../validators.js"
+
 /** WS 推送解析、@ 识别、超长分片。 */
+
+/**
+ * 「真实 @ 本机器人」的可信证据（内部判定标记）。
+ *
+ * 验收限制：本仓库的网关协议里没有真实 @ 元数据（无可证协议），文本里的 "@名字"
+ * 完全可以由发送方手打冒充，不能作为触发依据。因此：
+ * - 只有注入的协议验证器（MentionVerifier）能给出 verified=true；
+ * - 纯文本匹配永远不产生证据（isMentioned 仅保留给 legacy 管道展示，不用于放行）；
+ * - 无验证器 / 验证器无法证明时一律按「未 @」处理（fail closed）。
+ * 测试可以合成内部事件（手工构造 verified 证据），但不得冒充真机协议。
+ */
+export interface MentionEvidence {
+  verified: boolean
+  /** 证据来源标识（验证器名/协议字段名），仅供审计与验收说明。 */
+  source: string
+  /** 附注：如 "at_all" 表示命中 @全体（含与 @机器人混合），不是定向 @。 */
+  note?: string
+}
+
+/** 可注入的协议验证器：从原始网关帧验证「定向 @ 本机器人」。 */
+export interface MentionVerifier {
+  readonly name: string
+  /**
+   * 返回 null 表示无法证明（无可证协议字段），调用方按未 @ 处理。
+   * @全体（含与 @机器人混合）不是定向 @，必须返回 verified=false 或 null。
+   */
+  verifyMention(raw: Record<string, unknown>): MentionEvidence | null
+}
 
 export interface ParsedInbound {
   sender: string
@@ -8,6 +38,19 @@ export interface ParsedInbound {
   msgId: string
   quoted_content: string
   senderName: string
+  /** @ 证据：缺省=无可证协议，群消息按未 @ 静默（fail closed）。 */
+  mention?: MentionEvidence
+}
+
+/** 群消息是否带有「定向 @ 本机器人」的可信证据。 */
+export function hasVerifiedMention(parsed: ParsedInbound): boolean {
+  return parsed.mention?.verified === true
+}
+
+/** 文本层面的 @全体 形态（仅用于静默原因分类，绝不作为触发或放行依据）。 */
+const AT_ALL_RE = /@(?:所有人|全体成员|全体|all)(?![A-Za-z0-9_])/i
+export function looksLikeAtAll(text: string): boolean {
+  return AT_ALL_RE.test(String(text ?? ""))
 }
 
 export function splitMessage(text: string, limit = 1200): string[] {
@@ -66,11 +109,29 @@ function stripTags(s: string): string {
   return s.replace(/<[^>]+>/g, "").trim()
 }
 
+/** 只剥已知的 sip: 前缀与 @hw2014 后缀（锚定首尾），绝不 replaceAll：
+ *  全量替换可能把嵌入片段拼成看似有效的工号；合法性一律由 normalizePersonId 复核。 */
 function cleanAcct(a: string): string {
-  return (a || "").replaceAll("sip:", "").replaceAll("@hw2014", "")
+  let out = (a || "").trim()
+  if (out.toLowerCase().startsWith("sip:")) out = out.slice("sip:".length)
+  if (out.toLowerCase().endsWith("@hw2014")) out = out.slice(0, -"@hw2014".length)
+  return out
 }
 
-export function parseWsMessage(msg: Record<string, unknown>): ParsedInbound | null {
+/** 群号读取：有效群号经 normalizeGroupId 严格归一；空与已知哨兵 "0" 视为私聊；
+ *  不明 group 值（非空、非哨兵、非有效群号）原样保留走群路径，绝不回落为私聊。 */
+function readGroupId(raw: Record<string, unknown>): string {
+  const v = raw.groupId
+  if (v === undefined || v === null) return ""
+  const s = String(v).trim()
+  if (!s || s === "0") return ""
+  return normalizeGroupId(s) ?? s
+}
+
+export function parseWsMessage(
+  msg: Record<string, unknown>,
+  opts?: { mentionVerifier?: MentionVerifier | null },
+): ParsedInbound | null {
   if (msg.type !== "weLinkMessage") return null
   if ((msg.func ?? "") !== "receiveIMMessage") return null
   const raw = (msg.data ?? {}) as Record<string, unknown>
@@ -108,10 +169,26 @@ export function parseWsMessage(msg: Record<string, unknown>): ParsedInbound | nu
   }
 
   const sender = cleanAcct(String(raw.userAccount || raw.senderAccount || raw.sender || ""))
-  const groupId = String(raw.groupId || "")
+  const groupId = readGroupId(raw)
   const msgId = String(raw.msgId || raw.clientMsgId || "")
   const senderName = String(raw.userName || raw.userNameZh || raw.nameZH || raw.cnName || raw.displayName || sender)
-  return { sender, groupId, text, msgId, quoted_content: quotedContent, senderName }
+  const parsed: ParsedInbound = { sender, groupId, text, msgId, quoted_content: quotedContent, senderName }
+  // @ 证据只来自注入的协议验证器；文本匹配（isMentioned）不产生证据（fail closed）。
+  // 当前协议未存真实 @ 元数据 → 默认无证据，群消息一律按未 @ 处理。
+  const evidence = opts?.mentionVerifier ? safeVerify(opts.mentionVerifier, raw) : null
+  if (evidence) parsed.mention = evidence
+  return parsed
+}
+
+function safeVerify(verifier: MentionVerifier, raw: Record<string, unknown>): MentionEvidence | null {
+  try {
+    const ev = verifier.verifyMention(raw)
+    if (!ev || typeof ev.verified !== "boolean") return null
+    return { verified: ev.verified, source: String(ev.source || verifier.name), ...(ev.note ? { note: String(ev.note) } : {}) }
+  } catch {
+    // 验证器自身故障按无法证明处理（fail closed），不冒充证据。
+    return null
+  }
 }
 
 export function imageTextPart(content: string): string {

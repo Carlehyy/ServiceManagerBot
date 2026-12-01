@@ -55,6 +55,7 @@ async function appAt(opts: {
     baseDir: base,
     loader,
     token: TOKEN,
+    hostDiagnostics: false,
     ports: {
       host: opts.host ?? "127.0.0.1",
       callback: opts.callbackPort ?? DEV_DEFAULT_PORTS.callback,
@@ -344,8 +345,8 @@ describe("管理员交办动作审计（本机执行/定时任务/对外派发�
     await app.close()
   })
 
-  it("T4-F2：对外派发默认通道回调地址硬编码回环 127.0.0.1（不拼接监听 host）", async () => {
-    // 假回调服务只绑 127.0.0.1；后台监听 host 设为 0.0.0.0，派发仍必须打到回环地址
+  it("没有注入派发通道时拒绝，不转发到旧回调端口", async () => {
+    // 仅用回环替身验证旧回调不再是备用发送通道。
     const received: Array<{ account: string; text: string; host: string }> = []
     const srv = createServer((req, res) => {
       let body = ""
@@ -361,11 +362,9 @@ describe("管理员交办动作审计（本机执行/定时任务/对外派发�
     const { app, base, post } = await appAt({ host: "0.0.0.0", callbackPort: port })
     try {
       const r = await post("/api/admin/dispatch", { recipient: "a00000001", text: "回环派发测试", confirm: true })
-      expect(r.statusCode).toBe(200)
-      expect(received).toEqual([{ account: "a00000001", text: "回环派发测试", host: `127.0.0.1:${port}` }])
-      // 审计同样留痕
-      const okRec = readAdminAudit(base, 10).filter((x) => x.action === "dispatch" && x.allowed).pop()!
-      expect(okRec.target).toBe("a00000001")
+      expect(r.statusCode).toBe(500)
+      expect(received).toEqual([])
+      expect(readAdminAudit(base, 10).at(-1)).toMatchObject({ action: "dispatch", allowed: false, target: "a00000001" })
     } finally {
       await app.close()
       await new Promise((r) => srv.close(() => r(null)))

@@ -20,6 +20,12 @@ export interface DmHistoryOptions {
   maxChars?: number
   /** 只带多久以内的记录（秒）。 */
   maxAgeSec?: number
+  /**
+   * 严格轨授权指纹过滤（入站治理）：提供时只注入带同一 grant.fingerprint 标记的记录——
+   * 缺标记（legacy/旧版本）或异指纹（政策改版/换角色，含同秒改版）的旧记录一律不注入
+   * （仅供后台查看）。不提供时保持既有不过滤行为（legacy）。
+   */
+  grantFingerprint?: string
   /** 单条用户消息 / 机器人回复的截断长度。 */
   msgClip?: number
   answerClip?: number
@@ -88,9 +94,15 @@ export function recentDmHistory(files: RecordPaths | undefined, chatKey: string,
     return !t || now - t <= o.maxAgeSec * 1000
   }
   const curText = String(o.excludeText ?? "")
+  // 授权指纹过滤（严格轨）：只注入带同一指纹标记的记录；缺标记/异指纹一律不注入（后台查看不受影响）。
+  const grantOk = (r: Record<string, unknown>): boolean => {
+    if (o.grantFingerprint === undefined) return true
+    const g = r.grant as { fingerprint?: unknown } | undefined
+    return typeof g?.fingerprint === "string" && g.fingerprint === o.grantFingerprint
+  }
   const evs: Ev[] = []
   for (const r of parseJsonl(tailLines(files.chat))) {
-    if (!mine(r)) continue
+    if (!mine(r) || !grantOk(r)) continue
     const ts = String(r.ts ?? "")
     const content = String(r.content ?? "").trim()
     if (!content || !fresh(ts)) continue
@@ -99,7 +111,7 @@ export function recentDmHistory(files: RecordPaths | undefined, chatKey: string,
     evs.push({ ts, role: "user", text: clipText(content, o.msgClip) })
   }
   for (const r of parseJsonl(tailLines(files.questions))) {
-    if (!mine(r)) continue
+    if (!mine(r) || !grantOk(r)) continue
     const ts = String(r.ts ?? "")
     const answer = String(r.answer ?? "").trim()
     if (!answer || !fresh(ts)) continue

@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Plus, Trash2 } from 'lucide-react'
 
-/** 从原 ConfigPage 拆出的「接入名单」块（00 机械搬迁）；04 收敛后并入「用户配置 · ③ 接入名单」小节。 */
+/** 从原 ConfigPage 拆出的接入名单块；现收敛为「用户配置 · 群接入名单」小节（私聊人员白/黑名单已并入访问策略 policy.people/blocked）。 */
 
 function listToText(v: any): string {
   return (Array.isArray(v) ? v : []).map((x: any) => String(x ?? '').trim()).filter(Boolean).join('\n')
@@ -100,10 +100,9 @@ function IdTable({ label, hint, values, onChange, placeholder }: { label: string
   </div>
 }
 
-/** 由名单值拼成的 key：值变化时强制重建 AccessControlCard（沿用原实现） */
+/** 由名单值拼成的 key：值变化时强制重建 AccessControlCard（沿用原实现）。私聊人员白/黑名单已并入访问策略（policy.people/blocked），本卡只管群。 */
 export function accessListKey(values: Record<string, any>): string {
   return [
-    listToText(values.dm_whitelist), listToText(values.dm_blacklist),
     listToText(values.group_whitelist), listToText(values.group_blacklist),
     listToText(values.group_ids),
     JSON.stringify(values.group_member_whitelist || {}),
@@ -111,10 +110,8 @@ export function accessListKey(values: Record<string, any>): string {
   ].join('|')
 }
 
-/** 按来源维护：私聊人员、群、群内人员。同一来源同一对象不可同时在白名单和黑名单。 */
+/** 按来源维护：群与群内人员。私聊人员白/黑名单已并入「角色与策略」（policy.people / policy.blocked），本卡不再提供旧键编辑入口。 */
 export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => void }) {
-  const [dmW, setDmW] = useState(listToText(cfg.values.dm_whitelist).split('\n').filter(Boolean))
-  const [dmB, setDmB] = useState(() => textToList(listToText(cfg.values.dm_blacklist)))
   const [gW, setGW] = useState(() => textToList(listToText(cfg.values.group_whitelist)))
   const [gB, setGB] = useState(() => textToList(listToText(cfg.values.group_blacklist)))
   const [legacy, setLegacy] = useState(() => textToList(listToText(cfg.values.group_ids)))
@@ -122,20 +119,17 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
   const [saving, setSaving] = useState(false)
 
   const orig = {
-    dmW: textToList(listToText(cfg.values.dm_whitelist)),
-    dmB: textToList(listToText(cfg.values.dm_blacklist)),
     gW: textToList(listToText(cfg.values.group_whitelist)),
     gB: textToList(listToText(cfg.values.group_blacklist)),
     legacy: textToList(listToText(cfg.values.group_ids)),
     rows: JSON.stringify(mapToRows(cfg.values.group_member_whitelist, cfg.values.group_member_blacklist)),
   }
   const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b)
-  const dirty = !same(dmW, orig.dmW) || !same(dmB, orig.dmB) || !same(gW, orig.gW) || !same(gB, orig.gB)
+  const dirty = !same(gW, orig.gW) || !same(gB, orig.gB)
     || !same(legacy, orig.legacy) || JSON.stringify(rows) !== orig.rows
 
   const maps = rowsToMaps(rows)
   const conflicts: string[] = []
-  for (const id of listConflicts(dmW, dmB)) conflicts.push(`私聊名单同时包含 ${id}`)
   for (const id of listConflicts(gW, gB)) conflicts.push(`群名单同时包含 ${id}`)
   for (const id of listConflicts(gW.concat(legacy), gB)) {
     const msg = `群名单同时包含 ${id}`
@@ -159,11 +153,9 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
     if (conflicts.length) { toast.error(conflicts[0]); return }
     setSaving(true)
     try {
-      // payload 顶层只有 values；不携带 sender_* / schedule_allowed / watcher_allowed（各有归属）
+      // 只写群名单旧键；私聊人员（dm_whitelist / dm_blacklist）已由访问策略 policy.people / policy.blocked 承载，本卡不写旧键。
       const r = await botApi<any>('PUT', '/config', {
         values: {
-          dm_whitelist: dmW.map(x => x.trim()).filter(Boolean),
-          dm_blacklist: dmB.map(x => x.trim()).filter(Boolean),
           group_whitelist: gW.map(x => x.trim()).filter(Boolean),
           group_blacklist: gB.map(x => x.trim()).filter(Boolean),
           group_ids: legacy.map(x => x.trim()).filter(Boolean),
@@ -184,22 +176,13 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-5 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-bold">私聊 / 群 / 群成员</h3>
+        <h3 className="text-base font-bold">群 / 群成员</h3>
         <Badge variant="secondary">L1 · 热加载</Badge>
       </div>
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer font-medium">接入规则</summary>
-        <p className="mt-2 leading-5">白名单不能提升角色，黑名单不能代替角色除名。私聊、群与群成员分别控制；同一对象不能同时位于白名单和黑名单，运行时黑名单优先。</p>
+        <p className="mt-2 leading-5">群白名单只控制哪些群可响应，不提升角色；私聊人员白/黑名单已并入「角色与策略」的人员指派与拉黑（policy.people / policy.blocked）。同一群对象不能同时位于白名单和黑名单，运行时黑名单优先。</p>
       </details>
-
-      <div className="space-y-2">
-        <h4 className="font-medium">私聊人员</h4>
-        <p className="text-xs text-muted-foreground">白名单为空时默认允许；黑名单命中则回复「没有权限」。</p>
-        <div className="grid gap-4 md:grid-cols-2">
-          <IdTable label="私聊白名单（工号）" hint="为空则除黑名单外都允许" values={dmW} onChange={setDmW} placeholder="工号" />
-          <IdTable label="私聊黑名单（工号）" hint="命中则回复「没有权限」" values={dmB} onChange={setDmB} placeholder="工号" />
-        </div>
-      </div>
 
       <div className="space-y-2">
         <h4 className="font-medium">群白名单 / 黑名单</h4>

@@ -49,7 +49,7 @@ export function makeBot(opts: { config?: Record<string, unknown>; reply?: (promp
   const codehub: CodeHubPort = opts.codehub ?? new FakeCodeHub()
   const bot = assembleBot({
     baseDir, loader, transport: outbox, callbackPort: 4181, env: {}, agent, codehub, now: opts.now,
-    dataMode: "isolated", templateRoot: REPO_ROOT, chunkGapMs: 0, batchDebounceMs: 20,
+    dataMode: "isolated", templateRoot: REPO_ROOT, chunkGapMs: 0, batchDebounceMs: 20, legacyTestMode: true,
   })
   return { bot, outbox, agent, baseDir, loader }
 }

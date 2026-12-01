@@ -18,4 +18,10 @@ export const PI_GATE = {
   ASK_UNSUPPORTED: "ask_denied_no_ui",
   MODEL_NOT_CONFIGURED: "pi_model_not_configured",
   ROLE_POLICY: "role_policy_bind_failed",
+  /** v1 访问策略未配置/损坏（readAccessPolicy → null）：Pi 对所有人关闭。 */
+  ACCESS_POLICY: "access_policy_missing",
+  /** v1 访问策略下工号未授权（未列名/黑名单/角色未开 agent 能力）：不拉起 Pi。 */
+  ACCESS_DENIED: "access_denied",
+  /** v1 访问策略在请求排队/执行期间撤销授权：结果不交付、会话丢弃。 */
+  ACCESS_REVOKED: "access_revoked",
 } as const

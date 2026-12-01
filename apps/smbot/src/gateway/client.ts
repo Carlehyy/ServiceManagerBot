@@ -46,11 +46,21 @@ export class GatewayClient extends EventEmitter {
       ws.on("message", (data) => {
         try {
           const msg = JSON.parse(String(data)) as { type?: string }
+          // 认证确认帧（协议已知：AuthFrame.type === "auth"）：只用于握手状态，
+          // 绝不向下游监听方分发（下游只会收到业务报文）。
           if (msg.type === "auth") {
-            this.authenticated = true
-            clearTimeout(timer)
-            log("网关", `已认证 ${this.opts.url}`)
-            resolve()
+            if (!this.authenticated) {
+              this.authenticated = true
+              clearTimeout(timer)
+              log("网关", `已认证 ${this.opts.url}`)
+              resolve()
+            }
+            return
+          }
+          // 未认证：一律不分发给监听方（fail closed，也不解析 req_id 应答）。
+          if (!this.authenticated) {
+            log("网关", "未认证报文已忽略（不分发）")
+            return
           }
           const rec = msg as { type?: string; req_id?: string; reqId?: string; result?: unknown }
           const rid = String(rec.req_id || rec.reqId || "")

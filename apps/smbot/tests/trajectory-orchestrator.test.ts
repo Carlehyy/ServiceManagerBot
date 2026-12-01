@@ -49,6 +49,7 @@ function mkTrajBot(opts: { env?: NodeJS.ProcessEnv; agent?: AgentClient; config?
     templateRoot: REPO_ROOT,
     chunkGapMs: 0,
     batchDebounceMs: 20,
+    legacyTestMode: true,
   })
   return { bot, outbox, baseDir }
 }

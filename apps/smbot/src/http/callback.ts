@@ -1,16 +1,37 @@
+/**
+ * 旧回调端口（/send、/review）：**默认停用**（permission-governance）。
+ *
+ * - 生产装配传 `{ disabled: true }`（index.ts）：两个入口一律 410，不再提供
+ *   任何无身份的主动发送/注入通道（管理员对外派发改走 AdminDeps.pushDispatch → Messenger.push）；
+ * - `disabled` 未设且显式注入 `sendText`（旧独立单测专用）：/send 保持旧直发行为（sessions-e2e 兼容），
+ *   /review 保持旧的注入语义；两者都只在旧独立测试里可用；
+ * - 两者都不满足（未 disabled 也未注入 sendText 的生产缺省形态）：/send 一律 410。
+ */
 import type { FastifyInstance } from "fastify"
 import { validAccount, DEFAULT_PATTERNS } from "../validators.js"
 import { log } from "../logger.js"
 
 export interface CallbackDeps {
-  sendText: (account: string, text: string) => Promise<void>
+  /** 显式停用（生产默认传 true）：/send、/review 一律 410（与是否注入 sendText 无关）。 */
+  disabled?: boolean
+  /** 旧直发通道：仅供旧独立单测显式注入（disabled 未设时生效）；生产不传。 */
+  sendText?: (account: string, text: string) => Promise<void>
   enqueueReview?: (payload: { sender: string; groupId: string; text: string; msgId: string }) => Promise<void>
-  adminAcct: () => string
+  /** 旧 /review 的管理员账号比对来源（治理模式下该入口整体停用，不再依赖）。 */
+  adminAcct?: () => string
   accountPatterns?: { person?: RegExp | string; group?: RegExp | string }
 }
 
+const GONE = { ok: false, error: "此回调入口已默认停用（无身份的主动发送/注入通道不再开放）" }
+
 export async function registerCallbackRoutes(app: FastifyInstance, deps: CallbackDeps): Promise<void> {
+  const adminAcct = (): string => (deps.adminAcct ? deps.adminAcct() : "")
+
   app.post("/send", async (req, reply) => {
+    if (deps.disabled || !deps.sendText) {
+      log("回调", `POST /send 被停用拒绝（disabled=${String(deps.disabled ?? false)}，无 sendText 通道=${String(!deps.sendText)}）`)
+      return reply.code(410).send(GONE)
+    }
     const bodyObj = req.body
     const body = typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj ?? {})
     let data: Record<string, unknown> | null = null
@@ -38,9 +59,13 @@ export async function registerCallbackRoutes(app: FastifyInstance, deps: Callbac
   })
 
   app.post("/review", async (req, reply) => {
+    if (deps.disabled) {
+      log("回调", "POST /review 被停用拒绝（disabled=true）")
+      return reply.code(410).send(GONE)
+    }
     const data = (req.body ?? {}) as Record<string, unknown>
-    const sender = String(data.sender || deps.adminAcct()).trim()
-    if (sender.toLowerCase() !== deps.adminAcct().toLowerCase()) {
+    const sender = String(data.sender || adminAcct()).trim()
+    if (!adminAcct() || sender.toLowerCase() !== adminAcct().toLowerCase()) {
       return reply.code(403).send({ ok: false, error: "forbidden" })
     }
     const url = String(data.url || "").trim()

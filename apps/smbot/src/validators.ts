@@ -1,6 +1,25 @@
+import { normalizeId } from "./session/keys.js"
+
+const EMPLOYEE_ID = /^(?:[a-z]00\d{6}|ew3\d{7}|6\d{7}|wx\d{6})$/
+const GROUP_ID = /^\d{9,32}$/
+
+/** 授权只认完整工号；网关账号包装由协议解析层处理。 */
+export function normalizePersonId(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const id = normalizeId(value)
+  return EMPLOYEE_ID.test(id) ? id : null
+}
+
+export function normalizeGroupId(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const id = value.trim()
+  return GROUP_ID.test(id) ? id : null
+}
+
 export const DEFAULT_PATTERNS = {
-  person: /^[a-zA-Z](?:wx\d+|\d{8})$/,
-  group: /^\d{10,}$/,
+  // 旧工具的格式检查保留历史账号形态，不作为新版授权依据。
+  person: /^(?:[a-z](?:wx\d+|\d{8})|ew3\d{7}|6\d{7}|wx\d{6})$/i,
+  group: GROUP_ID,
 }
 
 export function accountKind(

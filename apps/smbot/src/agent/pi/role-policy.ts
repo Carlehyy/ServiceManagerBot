@@ -140,8 +140,8 @@ const HARD_SECRET_BASENAMES = new Set([
   ".master-key",
 ])
 
-/** 只读单文件白名单里剔除硬密钥类红线（eabot_config 内一切、.master-key、token/密钥文件）；FAQ 等发布知识库保留。 */
-function safeReadOnlyFiles(readOnlyFiles: readonly string[] | undefined, baseDir: string): string[] {
+/** 只读单文件白名单里剔除硬密钥类红线（eabot_config 内一切、.master-key、token/密钥文件）；FAQ 等发布知识库保留。v1 访问策略绑定（access-binding.ts）复用同一收敛。 */
+export function safeReadOnlyFiles(readOnlyFiles: readonly string[] | undefined, baseDir: string): string[] {
   const base = path.resolve(baseDir)
   const configDirKey = pathGateKeyOf(path.join(base, CONFIG_DIR_NAME))
   return (readOnlyFiles ?? []).filter((f) => {

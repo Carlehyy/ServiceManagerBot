@@ -1,37 +1,30 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { RefreshCw, Send } from 'lucide-react'
 import { toast } from 'sonner'
+import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
+import {
+  deriveOperatorPush,
+  normalizeAccessPolicyResp,
+  sanitizePolicyForSave,
+  validatePolicyDraft,
+  type AccessPolicy,
+  type AccessPolicyResp,
+  type PushBlockReason,
+} from './policyFlow'
+import { PolicyBindingsCard, PolicyPeopleCard, PolicyRolesCard } from './PolicyEditor'
+import { PolicyMigrationCard } from './PolicyMigrationCard'
 
-type RoleRow = {
-  role: 'guest' | 'team' | 'admin'
-  tools: string[]
-  bash: 'allow' | 'deny'
-  mcp: string
-  skills: string
-  external: string
-  workspace: string
-  configurable: string[]
-}
-type RolesView = {
-  lists: { admins: string[]; teamMembers: string[] }
-  explicit: { admins: boolean; teamMembers: boolean }
-  rolePolicies: { admin: { bash: 'allow' | 'deny' } }
-  policyWarnings: string[]
-  teamWorkspaceRoot: string
-  defaults: { teamWorkspaceRoot: string; adminBash: 'deny' }
-  roles: RoleRow[]
-  note: string
-}
 type AuditRecord = {
   ts: string
   operator: string
@@ -42,236 +35,105 @@ type AuditRecord = {
   allowed: boolean
 }
 
-function norm(s: string): string { return s.trim().toLowerCase() }
-
-function IdListEditor({ label, hint, values, onChange, placeholder }: {
-  label: string
-  hint?: string
-  values: string[]
-  onChange: (v: string[]) => void
-  placeholder?: string
-}) {
-  const setAt = (i: number, v: string) => onChange(values.map((x, idx) => idx === i ? v : x))
-  const remove = (i: number) => onChange(values.filter((_, idx) => idx !== i))
-  return <div className="space-y-2">
-    <Label>{label}</Label>
-    {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>工号</TableHead>
-          <TableHead className="w-16">操作</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {values.length === 0 && (
-          <TableRow><TableCell colSpan={2} className="text-sm text-muted-foreground">暂无条目</TableCell></TableRow>
-        )}
-        {values.map((v, i) => (
-          <TableRow key={i}>
-            <TableCell><Input className="font-mono" placeholder={placeholder} value={v} onChange={e => setAt(i, e.target.value)} /></TableCell>
-            <TableCell><Button type="button" variant="outline" size="sm" onClick={() => remove(i)}><Trash2 className="size-4" /></Button></TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-    <Button type="button" variant="outline" size="sm" onClick={() => onChange([...values, ''])}><Plus className="size-4" />添加一行</Button>
-  </div>
+const PUSH_REASON_TEXT: Record<PushBlockReason, string> = {
+  no_operator: '无法识别当前登录账号（不在现有用户列表中）',
+  unbound: '当前后台账号未绑定 WeLink 工号：请先在「后台账号绑定」中选择并保存',
+  unassigned: '绑定的工号没有有效角色',
+  immediate_off: '当前角色未开启主动派发（immediate）',
+  reply_only: '当前角色的推送范围为「仅原路回复」',
+  scheduled_off: '当前角色未开启定时推送（scheduled）',
+  '': '',
 }
 
-function ListsCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) {
-  const [admins, setAdmins] = useState<string[]>(view.lists.admins)
-  const [team, setTeam] = useState<string[]>(view.lists.teamMembers)
-  const [saving, setSaving] = useState(false)
-  const [confirmEmpty, setConfirmEmpty] = useState(false)
-  const clean = (xs: string[]) => xs.map(x => x.trim()).filter(Boolean)
-  const adminSet = new Set(clean(admins).map(norm))
-  const overlap = clean(team).filter(x => adminSet.has(norm(x)))
-  const dirty = JSON.stringify(clean(admins)) !== JSON.stringify(view.lists.admins)
-    || JSON.stringify(clean(team)) !== JSON.stringify(view.lists.teamMembers)
-  const adminsEmpty = clean(admins).length === 0
-  const teamEmpty = clean(team).length === 0
-  const empties: string[] = []
-  if (adminsEmpty) empties.push('管理员名单为空')
-  if (teamEmpty) empties.push('团队成员名单为空')
-  const emptyNote = empties.length
-    ? `${empties.join('、')}——保存后该名单外所有人（包括你本人）都按游客处理，只能走已发布 FAQ`
-    : ''
-  const save = async () => {
-    if (overlap.length) { toast.error(`一人一角色：${overlap.join('、')} 不能同时出现在两份名单`); return }
-    if (empties.length && !confirmEmpty) { setConfirmEmpty(true); toast.warning('请先勾选下方确认再保存'); return }
-    setSaving(true)
-    try {
-      const r = await botApi<any>('PUT', '/roles', {
-        admins: clean(admins),
-        team_members: clean(team),
-      })
-      toast.success(r.message || '名单已保存')
-      if (r.restartRequired) toast.warning('含需重启字段：' + (r.restartKeys || []).join(', '))
-      onSaved()
-    } catch (e: any) { toast.error(e.message) }
-    finally { setSaving(false) }
-  }
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-5 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">角色名单</h2>
-        <Badge variant="secondary">L1 · 热加载</Badge>
-      </div>
-      <p className="text-xs text-muted-foreground">一人一角色，管理员优先；名单外为游客。</p>
-      <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer font-medium">角色认定规则</summary>
-        <p className="mt-2 leading-5">同一工号不能同时出现在两份名单。角色只由这两份名单决定，接入白名单不能提升角色；未列入任何名单的工号只能使用已发布 FAQ 问答。</p>
-      </details>
-      <div className="grid gap-4 md:grid-cols-2">
-        <IdListEditor label="管理员名单（工号）" hint="覆盖团队职责 + 上级交办（本机执行/定时/对外派发，均审计）"
-          values={admins} onChange={setAdmins} placeholder="工号，如 h00914276" />
-        <IdListEditor label="团队成员名单（工号）" hint="已确认职责：准入单分析；产物落在个人工作区"
-          values={team} onChange={setTeam} placeholder="工号，如 a00000001" />
-      </div>
-      {/* 接管语义常显（04）：不再只在「未显式写入」时提示 */}
-      {!view.explicit.admins || !view.explicit.teamMembers ? (
-        <Alert><AlertDescription>保存后将显式接管角色认定，不再从 admin_acct 或旧白名单派生；空名单代表名单外全员游客。</AlertDescription></Alert>
-      ) : null}
-      {overlap.length > 0 && (
-        <Alert variant="destructive"><AlertDescription>{overlap.map((id, i) => <div key={i}>{id} 同时出现在两份名单，一人一角色冲突</div>)}</AlertDescription></Alert>
-      )}
-      {emptyNote && (
-        <div className="space-y-2">
-          <Alert><AlertDescription>{emptyNote}。</AlertDescription></Alert>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={confirmEmpty} onChange={e => setConfirmEmpty(e.target.checked)} />
-            我已确认上述影响，仍然保存这份（含空名单的）角色名单
-          </label>
-        </div>
-      )}
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={!dirty || saving || overlap.length > 0 || (empties.length > 0 && !confirmEmpty)}>保存名单</Button>
-      </div>
-    </CardContent>
-  </Card>
-}
-
-function PoliciesCard({ view, onSaved }: { view: RolesView; onSaved: () => void }) {
-  const [adminBash, setAdminBash] = useState<'allow' | 'deny'>(view.rolePolicies.admin.bash)
-  const [root, setRoot] = useState<string>(view.teamWorkspaceRoot)
-  const [saving, setSaving] = useState(false)
-  const rootDirty = root.trim() !== view.teamWorkspaceRoot
-  const bashDirty = adminBash !== view.rolePolicies.admin.bash
-  const save = async () => {
-    setSaving(true)
-    try {
-      const values: Record<string, unknown> = {}
-      if (bashDirty) values.role_policies = { admin: { bash: adminBash } }
-      if (rootDirty) values.team_workspace_root = root.trim()
-      if (!Object.keys(values).length) { toast.message('没有改动'); return }
-      const r = await botApi<any>('PUT', '/roles', values)
-      toast.success(r.message || '已保存')
-      if (r.restartRequired) toast.warning('需重启服务经理Bot 进程后生效：' + (r.restartKeys || []).join(', '))
-      onSaved()
-    } catch (e: any) { toast.error(e.message) }
-    finally { setSaving(false) }
-  }
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-5 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">角色策略</h2>
-        <Badge variant="warning">保存后需重启</Badge>
-      </div>
-      <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer font-medium">权限边界</summary>
-        <p className="mt-2 leading-5">只有名单内工号按角色装配策略。校验采用 fail-closed：ask 按 deny 处理，拒绝 yolo 与红线路径放行；这里的开关不改变角色认定。</p>
-      </details>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>角色</TableHead>
-            <TableHead>工具</TableHead>
-            <TableHead>bash</TableHead>
-            <TableHead>MCP</TableHead>
-            <TableHead>Skill</TableHead>
-            <TableHead>外部路径</TableHead>
-            <TableHead>工作目录</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {view.roles.map(r => (
-            <TableRow key={r.role}>
-              <TableCell className="font-medium">{r.role === 'guest' ? '游客' : r.role === 'team' ? '团队成员' : '管理员'}</TableCell>
-              <TableCell className="font-mono text-xs">{r.tools.length ? r.tools.join(', ') : '（零文件系统工具）'}</TableCell>
-              <TableCell><Badge variant={r.bash === 'allow' ? 'secondary' : 'destructive'}>{r.bash}</Badge></TableCell>
-              <TableCell><Badge variant="destructive">deny</Badge></TableCell>
-              <TableCell><Badge variant="destructive">deny</Badge></TableCell>
-              <TableCell className="text-xs max-w-56">{r.external}</TableCell>
-              <TableCell className="text-xs max-w-56">{r.workspace}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <div className="space-y-2">
-        <h3 className="font-medium">可配置项</h3>
-        <p className="text-xs leading-5 text-muted-foreground">
-          团队成员默认禁止一切本机执行（bash/shell/解释器），这是硬性规则不是可配置项；游客零工具，无可配置项。
-          管理员 bash 是唯一可放开的开关：放开后红线路径与工作区脚本仍被机械拒绝。
-        </p>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-2">
-            <Label>role_policies.admin.bash（管理员交办本机执行）</Label>
-            <select className="h-9 w-full rounded-full border border-input bg-card px-3 text-sm" value={adminBash} onChange={e => setAdminBash(e.target.value as 'allow' | 'deny')}>
-              <option value="deny">deny（默认，禁止本机执行）</option>
-              <option value="allow">allow（允许交办执行；红线命令仍被拒绝）</option>
-            </select>
-          </div>
-          <div className="space-y-2">
-            <Label>team_workspace_root（团队成员工作区根）</Label>
-            <Input className="font-mono" placeholder={`留空 = ${view.defaults.teamWorkspaceRoot}`}
-              value={root} onChange={e => setRoot(e.target.value)} />
-            <p className="text-xs leading-5 text-muted-foreground">一人一隔离目录（根下按工号派生）；不得指向 eabot_config 等红线路径（保存校验拒绝）。</p>
-          </div>
-        </div>
-      </div>
-      {view.policyWarnings.length > 0 && (
-        <Alert><AlertDescription>{view.policyWarnings.map((w, i) => <div key={i}>{w}</div>)}</AlertDescription></Alert>
-      )}
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={(!bashDirty && !rootDirty) || saving}>保存角色策略</Button>
-      </div>
-    </CardContent>
-  </Card>
-}
-
-function DispatchCard({ onDone }: { onDone: () => void }) {
+/**
+ * 主动派发（POST /api/admin/dispatch）：仅选择角色允许的私聊收件人。
+ * self = 本人；selected = 本人及明确勾选的其他白名单成员。
+ */
+function DispatchCard({ view, onDone }: { view: AccessPolicyResp; onDone: () => void }) {
+  const push = useMemo(
+    () => deriveOperatorPush(view.policy, view.operators, view.requestingUserId, view.candidates),
+    [view],
+  )
   const [recipient, setRecipient] = useState('')
   const [text, setText] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [sending, setSending] = useState(false)
+  useEffect(() => {
+    setRecipient(push.immediate.recipients[0] ?? '')
+    setConfirmed(false)
+  }, [push])
+  const allowed = push.immediate.allowed
+  const recipients = push.immediate.recipients
+  const canSend = allowed && recipients.includes(recipient) && confirmed && Boolean(text.trim()) && !sending
+
   const send = async () => {
+    if (!canSend) return
     setSending(true)
     try {
-      const r = await botApi<any>('POST', '/dispatch', { recipient: recipient.trim(), text, confirm: true })
-      toast.success(`已派发给 ${r.recipient}（角色 ${r.role}），审计已记录`)
-      setRecipient(''); setText(''); setConfirmed(false)
+      const r = await botApi<any>('POST', '/dispatch', { recipient, text, confirm: true })
+      toast.success(`已派发给 ${r?.recipient || recipient}，审计已记录`)
+      setText('')
+      setConfirmed(false)
       onDone()
     } catch (e: any) { toast.error(e.message) }
     finally { setSending(false) }
   }
+
   return <Card className="border-0 bg-transparent shadow-none">
     <CardContent className="space-y-4 px-0 py-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">对外派发</h2>
-        <Badge variant="secondary">仅管理员 · 审计留痕</Badge>
+        <h2 className="text-base font-bold">主动派发</h2>
+        <Badge variant={allowed ? 'secondary' : 'outline'}>{allowed ? '按角色范围' : '当前不可用'}</Badge>
+        <span className="text-xs text-muted-foreground">
+          当前账号：
+          <span className="font-mono">{push.operator?.username ?? '—'}</span>
+          {push.boundId ? <> → 工号 <span className="font-mono">{push.boundId}</span></> : null}
+          {push.role ? <> → 角色 {push.role.name}</> : null}
+        </span>
       </div>
+      <p className="text-xs leading-5 text-muted-foreground">
+        仅可私聊本人及当前角色允许的指定收件人；审计记录派发动作与结果。
+      </p>
+      {!allowed && (
+        <Alert variant="warning">
+          <AlertDescription>{PUSH_REASON_TEXT[push.immediate.reason]}：主动派发不可用。</AlertDescription>
+        </Alert>
+      )}
       <div className="space-y-2">
-        <Label>收件人（工号或群 ID）</Label>
-        <Input className="font-mono max-w-xs" placeholder="如 z00100001" value={recipient} onChange={e => setRecipient(e.target.value)} />
+        <Label>收件人</Label>
+        {!allowed ? (
+          <Input className="font-mono max-w-xs" value="" disabled placeholder="不可用" aria-label="收件人" />
+        ) : push.role?.push.scope === 'self' ? (
+          <Input className="font-mono max-w-xs" value={push.boundId ?? ''} disabled aria-label="收件人（仅本人）" />
+        ) : recipients.length === 0 ? (
+          <>
+            <Input className="font-mono max-w-xs" value="" disabled placeholder="无可用收件人" aria-label="收件人" />
+            <p className="text-xs text-muted-foreground">角色收件人列表为空：先在「策略角色」中为该角色勾选收件人（收件人需已在人员名单并保存）并保存。</p>
+          </>
+        ) : (
+          <Select value={recipient} onValueChange={value => {
+            setRecipient(value)
+            setConfirmed(false)
+          }}>
+            <SelectTrigger className="w-full max-w-xs" aria-label="收件人"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {recipients.map(id => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
         <Label>内容</Label>
-        <Textarea className="min-h-24" value={text} onChange={e => setText(e.target.value)} placeholder="派发内容（明确、可审计）" />
+        <Textarea className="min-h-24" value={text} onChange={e => {
+          setText(e.target.value)
+          setConfirmed(false)
+        }} placeholder="派发内容（明确、可审计）" disabled={!allowed} />
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+          <input type="checkbox" checked={confirmed} disabled={!allowed} onChange={e => setConfirmed(e.target.checked)} />
           我确认向该收件人派发以上内容
         </label>
         <div className="flex justify-end">
-          <Button onClick={send} disabled={!confirmed || !recipient.trim() || !text.trim() || sending}><Send className="size-4" />发送</Button>
+          <Button onClick={send} disabled={!canSend}>
+            <Send className="size-4" />发送
+          </Button>
         </div>
       </div>
     </CardContent>
@@ -326,26 +188,161 @@ function AuditCard({ refreshKey }: { refreshKey: number }) {
 }
 
 /**
- * 角色区（04）：① 角色名单 + ② 角色策略，派发与审计保留在角色区之后。
- * 页头由 UsersPage 统一提供，本组件不再内嵌旧「岗位与权限」PageHead；
- * onSaved 供父级在保存后刷新 /config（接入/命令名单与之同源 eabot_config/config.json）。
+ * 角色区（04）：访问策略（角色 / 人员指派 / 拉黑 / 后台账号绑定）+ 迁移预览 + 主动派发 + 审计。
+ * 整份策略经 PUT /api/admin/access-policy 原子保存（409 = 版本冲突需重新加载）；
+ * 页头由 UsersPage 统一提供。旧的 admins/team_members 名单与 role_policies / team_workspace_root
+ * 可写入口不再保留（角色与能力均由本策略承载）。
  */
-export function BotRolesPage({ onSaved }: { onSaved?: () => void }) {
-  const [view, setView] = useState<RolesView | null>(null)
+export function BotRolesPage() {
+  const [view, setView] = useState<AccessPolicyResp | null>(null)
+  const [draft, setDraft] = useState<AccessPolicy | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [stale, setStale] = useState(false)
   const [auditKey, setAuditKey] = useState(0)
-  const load = useCallback(() => {
-    botApi<RolesView>('GET', '/roles').then(setView).catch((e: any) => toast.error(e.message))
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const resp = normalizeAccessPolicyResp(await botApi('GET', '/access-policy'))
+      setView(resp)
+      setDraft(resp.policy)
+      setStale(false)
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setLoading(false)
+    }
   }, [])
-  useEffect(() => { load() }, [load])
-  const bumpAudit = () => setAuditKey(k => k + 1)
-  const afterSave = () => { load(); bumpAudit(); onSaved?.() }
-  return <>
-    {!view ? <Skeleton className="h-64" /> : <div className="space-y-4">
-      <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground shadow-none"><summary className="cursor-pointer font-medium text-foreground">角色与权限口径</summary><p className="mt-3 border-t pt-3 leading-5">{view.note}</p></details>
-      <ListsCard key={`lists-${view.lists.admins.join('|')}-${view.lists.teamMembers.join('|')}-${view.explicit.admins}-${view.explicit.teamMembers}`} view={view} onSaved={afterSave} />
-      <PoliciesCard key={`pol-${view.rolePolicies.admin.bash}-${view.teamWorkspaceRoot}`} view={view} onSaved={afterSave} />
-      <DispatchCard onDone={bumpAudit} />
-      <AuditCard refreshKey={auditKey} />
-    </div>}
-  </>
+
+  /** 409 后只刷新服务端视图（不动本地草稿），保证版本信息最新；保存由 stale 标记停用，防止旧版本覆盖。 */
+  const refreshViewOnly = useCallback(async () => {
+    try {
+      const resp = normalizeAccessPolicyResp(await botApi('GET', '/access-policy'))
+      setView(resp)
+    } catch { /* 刷新失败保留当前视图；保存仍被 stale 停用 */ }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const update = useCallback((fn: (p: AccessPolicy) => AccessPolicy) => {
+    setDraft(prev => (prev ? fn(prev) : prev))
+  }, [])
+
+  const dirty = Boolean(view && draft && JSON.stringify(draft) !== JSON.stringify(view.policy))
+  const errors = useMemo(
+    () => (view && draft ? validatePolicyDraft(draft, view) : []),
+    [view, draft],
+  )
+
+  const save = async () => {
+    if (!view || !draft) return
+    const clean = sanitizePolicyForSave(draft)
+    const errs = validatePolicyDraft(clean, view)
+    if (errs.length) {
+      toast.error(`策略校验未通过：${errs[0]}${errs.length > 1 ? `（共 ${errs.length} 项，见下方清单）` : ''}`)
+      return
+    }
+    setSaving(true)
+    try {
+      const r = await botApi<any>('PUT', '/access-policy', { policy: clean, revision: view.revision })
+      toast.success(r?.message || '访问策略已保存')
+      if (r && typeof r === 'object' && r.policy) {
+        // PUT 返回完整 GET 视图（含更新后的 revision），直接作为新基线。
+        const next = normalizeAccessPolicyResp(r)
+        setView(next)
+        setDraft(next.policy)
+        setStale(false)
+      } else {
+        await load()
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        setStale(true)
+        void refreshViewOnly()
+        toast.error('策略已被其他会话修改（版本冲突）：已刷新为最新版本，保存已停用；请核对后基于最新版本修改，避免覆盖他人改动')
+      } else {
+        toast.error(e instanceof Error ? e.message : '保存失败')
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!view || !draft) {
+    return loading ? <Skeleton className="h-64" /> : (
+      <Alert variant="destructive">
+        <AlertTitle>访问策略加载失败</AlertTitle>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>请检查服务端 /api/admin/access-policy 是否可用后重试。</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>重试</Button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  const draftProps = { draft, view, update }
+
+  return <div className="space-y-4">
+    <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground shadow-none">
+      <summary className="cursor-pointer font-medium text-foreground">角色与权限口径</summary>
+      <p className="mt-3 border-t pt-3 leading-5">
+        一人一角色：每个 WeLink 工号唯一角色；人员名单（policy.people）即私聊人员白名单，新增默认游客，后续新入白名单也默认游客；
+        黑名单 = 拒绝唤醒，不提升也不抵扣角色。系统仅内置 guest / admin 两个角色，自定义角色由后台按名称生成稳定 ID（不接受手填，team 为保留 ID）。
+        收件人与后台账号绑定只能从「已保存人员名单 + 现有用户列表」中勾选（服务端唯一判定），无自由输入；删除或拉黑会同时清掉指派、收件人与绑定。
+        邮件 / Skill / MCP / bash 不在本策略内开放，不提供开启入口。
+      </p>
+    </details>
+
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant="outline" className="font-mono">版本 {view.revision || '—'}</Badge>
+      <Badge variant={view.configured ? 'secondary' : 'warning'}>{view.configured ? '已配置' : '未配置（首次保存前入口静默）'}</Badge>
+      {view.invalid && <Badge variant="destructive">存储的策略文件无效（已回退草案）</Badge>}
+      {dirty && <Badge variant="info">有未保存改动</Badge>}
+      <Button variant="outline" size="sm" className="ml-auto" onClick={() => void load()} disabled={saving}>
+        <RefreshCw className="size-4" />重新加载
+      </Button>
+    </div>
+
+    {view.invalid && (
+      <Alert variant="destructive">
+        <AlertTitle>存储的访问策略无效</AlertTitle>
+        <AlertDescription>服务端已返回兜底草案；在此保存将整体覆盖现有策略文件（请先核对再保存）。</AlertDescription>
+      </Alert>
+    )}
+
+    {stale && (
+      <Alert variant="destructive">
+        <AlertTitle>策略已被其他会话修改（409 版本冲突）</AlertTitle>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>已自动刷新为最新版本（本地修改仍在草稿中但保存已停用，防止旧版本覆盖他人改动）；请核对后基于最新版本修改。</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>放弃本地修改并重新加载</Button>
+        </AlertDescription>
+      </Alert>
+    )}
+
+    <PolicyMigrationCard {...draftProps} />
+    <PolicyRolesCard {...draftProps} />
+    <PolicyPeopleCard {...draftProps} />
+    <PolicyBindingsCard {...draftProps} />
+    <DispatchCard view={view} onDone={() => setAuditKey(k => k + 1)} />
+    <AuditCard refreshKey={auditKey} />
+
+    {errors.length > 0 && (
+      <Alert variant="destructive">
+        <AlertTitle>策略校验未通过（{errors.length} 项）</AlertTitle>
+        <AlertDescription>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {errors.map((error, index) => <li key={index}>{error}</li>)}
+          </ul>
+        </AlertDescription>
+      </Alert>
+    )}
+    <div className="flex items-center justify-end gap-3">
+      <span className="text-xs text-muted-foreground">整份策略原子保存；保存后人员名单约 5 秒生效，新增人员默认游客。</span>
+      <Button onClick={() => void save()} disabled={!dirty || saving || errors.length > 0 || stale}>
+        {saving ? '保存中…' : '保存策略'}
+      </Button>
+    </div>
+  </div>
 }

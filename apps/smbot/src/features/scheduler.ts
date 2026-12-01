@@ -7,11 +7,26 @@
  * - 任务内容里的「收件人：a,b」行决定成功后的私聊对象（多收件人逐个发送，失败不影响任务状态）；
  * - 每次执行（含 skipped_overlap）追加一条 scheduler_runs.jsonl 执行记录（结果全文/耗时/投递明细）；
  * - 热重载时清理已删除任务的状态，避免 state 文件残留。
+ *
+ * v2（permission-governance，TaskRunnerOptions.accessPolicy 接线后生效）：
+ * - 执行前与每次重试前逐次按最新策略闸门（taskIdentityOf/gateTask）：旧任务仅 created_by 合格式
+ *   不视为已核实（默认暂停 skipped_owner）；撤权（无 schedule/agent 能力）暂停 skipped_denied；
+ * - 来源 fail-closed：系统任务表（共享模式 loadFiles 中除用户任务表外的前置文件）来源的任务
+ *   不采信行内身份字段（origin/created_by/creator_role/webOperatorId），仅允许受控内置无通知动作——
+ *   系统表不是可信登记入口，用户任务只能经聊天/后台绑定入口登记；
+ * - 仅受控内置无通知动作（SAFE_BUILTIN_ACTIONS）无可信身份也可执行；
+ * - 投递一律走 Messenger.push 受控通道（逐收件人 authorizePush，群目标=零帧；显式 group
+ *   receiver 不压成字符串再校验，id 形似工号也零帧）；发送前重取当前任务与最新策略；
+ * - 运行绑定：invoke 排队/重试/投递/逐片 recheck 都以本次运行的定义快照（执行/投递定义+身份+来源）
+ *   为准——任务暂停/删除、执行或投递定义、owner 或来源变化即停止旧执行与后续通知，
+ *   不用新定义改派旧结果；label 等展示字段编辑不影响运行；
+ * - Agent 槽按 owner+任务身份强隔离（makeAgentAction），不信任手填 chat_key 与存量角色快照。
  */
 import { existsSync, statSync } from "node:fs"
 import path from "node:path"
 import { Cron } from "croner"
 import { log } from "../logger.js"
+import { accessRoleFor, activePerson, boundWeLinkAccount, type AccessPolicy } from "../acl/access-policy.js"
 import type { Messenger, Receiver } from "../chat/sender.js"
 import { parseInstructionRecipients } from "./schedule-recipients.js"
 import { appendSchedulerRun, deliveryStatusOf, newRunId, type RunRecipientRecord, type SchedulerRunRecord } from "./scheduler-runs.js"
@@ -40,6 +55,14 @@ export interface Task {
   label: string
   /** 收件人快照（后台创建时写入；执行时仍以 instruction 里的收件人行为准）。 */
   recipients?: string[]
+  /**
+   * 可信创建标记（permission-governance）：chat=聊天入口创建（创建人=消息发送人工号）；
+   * admin=后台创建（owner=登录账号绑定工号，另记 webOperatorId）。
+   * 旧任务无标记：仅 created_by 合格式不视为已核实，新策略接线下默认暂停。
+   */
+  origin?: "chat" | "admin"
+  /** 后台创建任务的操作人账号稳定 ID（执行前核对其当前绑定仍等于任务 owner）。 */
+  webOperatorId?: number
 }
 
 export interface TaskMeta {
@@ -161,6 +184,8 @@ export function loadTaskFile(file: string): [Partial<TaskMeta>, Task[]] {
       instruction: str(item.instruction), chat_key: str(item.chat_key),
       created_by: str(item.created_by), creator_role: str(item.creator_role), created_at: str(item.created_at), label: str(item.label),
       recipients: Array.isArray(item.recipients) ? (item.recipients as unknown[]).map((x) => str(x).trim()).filter(Boolean) : undefined,
+      origin: item.origin === "chat" || item.origin === "admin" ? item.origin : undefined,
+      webOperatorId: Number.isSafeInteger(item.webOperatorId) && Number(item.webOperatorId) > 0 ? Number(item.webOperatorId) : undefined,
     })
   }
   const meta: Partial<TaskMeta> = {}
@@ -177,6 +202,8 @@ export interface TasksLoadResult {
   failedFiles: Set<string>
   /** 本次成功解析的文件 → 该文件声明的任务 id（同一 id 可能出现在多个文件）。 */
   fileTaskIds: Map<string, string[]>
+  /** 任务 id → 生效声明来源文件（同 id 多文件时后者覆盖，即最后一个声明该 id 的文件）。 */
+  taskSources: Map<string, string>
 }
 
 /**
@@ -188,6 +215,7 @@ export function loadAllTasksDetailed(files: string[]): TasksLoadResult {
   const merged = new Map<string, Task>()
   const failedFiles = new Set<string>()
   const fileTaskIds = new Map<string, string[]>()
+  const taskSources = new Map<string, string>()
   for (const f of files) {
     if (!existsSync(f)) continue
     try {
@@ -204,13 +232,16 @@ export function loadAllTasksDetailed(files: string[]): TasksLoadResult {
         else log("调度", `${path.basename(f)} 的 tick_sec 非法: '${String(m.tick_sec)}'，忽略（沿用 ${meta.tick_sec}s）`)
       }
       fileTaskIds.set(f, ts.map((t) => t.id))
-      for (const t of ts) merged.set(t.id, t)
+      for (const t of ts) {
+        merged.set(t.id, t)
+        taskSources.set(t.id, f)
+      }
     } catch (e) {
       failedFiles.add(f)
       log("调度", `跳过 ${path.basename(f)}: ${(e as Error).message}`)
     }
   }
-  return { meta, tasks: [...merged.values()], failedFiles, fileTaskIds }
+  return { meta, tasks: [...merged.values()], failedFiles, fileTaskIds, taskSources }
 }
 
 /** 兼容旧调用方：只返回合并后的 meta 与任务列表。 */
@@ -238,9 +269,120 @@ export interface TaskRunnerOptions {
   runsPath?: string
   actions: Record<string, ActionFn>
   messenger: Messenger
+  /**
+   * 新策略接线（生产 makeScheduler 必传）：开启后执行/重试前逐次校验任务身份与
+   * schedule/agent 能力，投递改走 Messenger.push；未传=旧独立单测行为。
+   */
+  accessPolicy?: () => AccessPolicy | null
   now?: () => Date
   sleep?: (ms: number) => Promise<void>
   dryRun?: boolean
+}
+
+/**
+ * 受控内置无通知动作：不跑模型、不主动投递（如午夜 FAQ 合并）。
+ * 无可信主身份也可执行；其 notify/收件人投递仍需授权（未授权=零帧）。
+ */
+export const SAFE_BUILTIN_ACTIONS: ReadonlySet<string> = new Set(["faq_merge"])
+
+/** 任务行内的身份字段（治理态系统任务表拒收；运行侧按来源 fail-closed 不采信）。 */
+export const TASK_IDENTITY_FIELDS = ["origin", "created_by", "creator_role", "webOperatorId"] as const
+
+export interface TaskIdentity {
+  /** 可信主身份（当前策略下生效且与创建标记一致）；null=未核实（默认暂停）。 */
+  owner: string | null
+  /** owner 为空时的原因；owner 非空时为 ""。 */
+  reason: "" | "no_trusted_marker" | "owner_not_active" | "operator_binding_changed"
+  /** 创建来源标记：chat=聊天入口创建；admin=后台绑定创建；unknown=旧任务无标记。 */
+  origin: "chat" | "admin" | "unknown"
+}
+
+/**
+ * 任务身份核实（permission-governance）：
+ * - 仅凭 created_by 合格式**不**视为已核实——须带可信创建标记：
+ *   chat=聊天入口创建（创建人即消息发送人工号）；admin=后台创建（另核 webOperatorId 绑定）；
+ * - admin 任务执行前核对操作人当前绑定仍等于任务 owner（解绑/换绑后任务暂停）；
+ * - 旧任务无标记 → 未核实，默认暂停（受控内置无通知动作除外）。
+ */
+export function taskIdentityOf(
+  t: { created_by?: unknown; origin?: unknown; webOperatorId?: unknown },
+  policy: AccessPolicy | null | undefined,
+): TaskIdentity {
+  const origin: "chat" | "admin" | "unknown" = t.origin === "chat" || t.origin === "admin" ? t.origin : "unknown"
+  const createdBy = typeof t.created_by === "string" ? t.created_by : ""
+  if (origin === "admin") {
+    const owner = activePerson(policy, createdBy)
+    if (!owner) return { owner: null, reason: "owner_not_active", origin }
+    const op = typeof t.webOperatorId === "number" && Number.isSafeInteger(t.webOperatorId) && t.webOperatorId > 0 ? t.webOperatorId : null
+    if (op === null || boundWeLinkAccount(policy, op) !== owner) {
+      return { owner: null, reason: "operator_binding_changed", origin }
+    }
+    return { owner, reason: "", origin }
+  }
+  if (origin === "chat") {
+    const owner = activePerson(policy, createdBy)
+    return owner ? { owner, reason: "", origin } : { owner: null, reason: "owner_not_active", origin }
+  }
+  return { owner: null, reason: "no_trusted_marker", origin }
+}
+
+export interface TaskGate {
+  allowed: boolean
+  owner: string | null
+  /** allowed=false 时写入执行记录的暂停说明。 */
+  note: string
+  pauseStatus: "skipped_owner" | "skipped_denied"
+  /** 运行绑定/来源中止时的机器原因码：task_deleted / task_paused / definition_changed / source_not_trusted（其余走身份/能力闸门）。 */
+  code?: "task_deleted" | "task_paused" | "definition_changed" | "source_not_trusted"
+}
+
+/**
+ * 执行闸门（执行前与每次重试前都用最新策略复检）：
+ * - 非受控内置动作要求可信身份；所有非内置动作另要求 capabilities.schedule；
+ * - agent（模型）动作再要求 capabilities.agent——已撤权任务的模型与投递一律不跑。
+ * 入参宽松（后台读到的原始任务行可直接传入）。
+ */
+export function gateTask(policy: AccessPolicy | null | undefined, t: { action?: unknown } & Parameters<typeof taskIdentityOf>[0]): TaskGate {
+  const action = String(t.action ?? "")
+  const identity = taskIdentityOf(t, policy)
+  if (!identity.owner) {
+    if (SAFE_BUILTIN_ACTIONS.has(action)) return { allowed: true, owner: null, note: "", pauseStatus: "skipped_owner" }
+    return {
+      allowed: false, owner: null, pauseStatus: "skipped_owner",
+      note: `任务无可信主身份（${identity.reason}），已暂停：旧任务仅 created_by 合格式不视为已核实（chat/admin 创建标记缺失）`,
+    }
+  }
+  const access = accessRoleFor(policy, identity.owner)
+  if (!access || !access.role.capabilities.schedule) {
+    return { allowed: false, owner: identity.owner, pauseStatus: "skipped_denied", note: `任务 owner ${identity.owner} 当前无 schedule 能力（已撤权），暂停执行` }
+  }
+  if (action === "agent" && !access.role.capabilities.agent) {
+    return { allowed: false, owner: identity.owner, pauseStatus: "skipped_denied", note: `任务 owner ${identity.owner} 当前无 agent 能力（已撤权），暂停执行` }
+  }
+  return { allowed: true, owner: identity.owner, note: "", pauseStatus: "skipped_denied" }
+}
+
+/**
+ * 运行绑定定义快照：执行/投递定义 + 身份 + 启用状态（不含 label/creator_role/created_at 等
+ * 展示或存档字段——label-only 编辑不中断运行；也不含 catchup 等调度簿记）。用于判定
+ * 执行期间任务是否被改动：任一变化都停止旧执行/后续通知，不用新定义改派旧结果。
+ */
+function runSignatureOf(t: {
+  action?: unknown; cron?: unknown; instruction?: unknown; chat_key?: unknown; params?: unknown
+  timeout_sec?: unknown; retries?: unknown; send_via?: unknown; receiver?: unknown
+  notify_on?: unknown; raw_notify?: unknown; recipients?: unknown; enabled?: unknown
+  created_by?: unknown; origin?: unknown; webOperatorId?: unknown
+}): string {
+  return JSON.stringify([
+    t.action, t.cron, t.instruction, t.chat_key, t.params, t.timeout_sec, t.retries, t.send_via,
+    t.receiver, t.notify_on, t.raw_notify, t.recipients ?? null, t.enabled,
+    t.created_by, t.origin ?? null, t.webOperatorId ?? null,
+  ])
+}
+
+interface RunBinding {
+  source: string | undefined
+  signature: string
 }
 
 export class TaskRunner {
@@ -252,6 +394,8 @@ export class TaskRunner {
   private mtimes = new Map<string, number>()
   /** 上次成功解析时“文件 → 任务 id”的归属（文件被删时同步清掉）。 */
   private fileTaskIds = new Map<string, string[]>()
+  /** 来源随加载出的任务实例保留，热重载不改变已排队任务的来源。 */
+  private readonly taskSources = new WeakMap<Task, string>()
   /** 最近一次加载中解析失败的文件（这些文件的任务只是暂时读不到，不能当删除）。 */
   private failedFiles = new Set<string>()
   readonly inflight = new Set<Promise<void>>()
@@ -334,6 +478,10 @@ export class TaskRunner {
     this.meta = loaded.meta
     this.tasks = loaded.tasks
     this.failedFiles = loaded.failedFiles
+    for (const task of loaded.tasks) {
+      const source = loaded.taskSources.get(task.id)
+      if (source !== undefined) this.taskSources.set(task, source)
+    }
     // 解析失败的文件保留上一次成功加载的归属，供 checkReload 判定“任务没被删，只是文件坏了”。
     for (const [file, ids] of loaded.fileTaskIds) this.fileTaskIds.set(file, ids)
     for (const file of [...this.fileTaskIds.keys()]) {
@@ -508,10 +656,92 @@ export class TaskRunner {
     while (this.inflight.size) await Promise.all([...this.inflight])
   }
 
-  private async invoke(t: Task, instruction: string): Promise<string> {
+  /** 策略接线状态：未传 accessPolicy=旧独立单测（无闸门、无受控投递）。绝不抛错。 */
+  private policyState(): { wired: boolean; policy: AccessPolicy | null } {
+    const getter = this.o.accessPolicy
+    if (!getter) return { wired: false, policy: null }
+    try {
+      return { wired: true, policy: getter() ?? null }
+    } catch (e) {
+      log("调度", `accessPolicy 读取失败，按未配置处理: ${String(e)}`)
+      return { wired: true, policy: null }
+    }
+  }
+
+  /**
+   * 系统任务表来源（治理态身份不信任的文件集合）。按真实装配（bot/assemble.ts 传入
+   * schedulerPaths.loadFiles）确证：共享模式 [系统任务表, 用户任务表]（用户表恒排最后）、
+   * 隔离模式 [用户任务表]——故未显式指定时按“除最后一个文件外均为系统表”推导（宁紧勿松）。
+   */
+  private systemFileSet(): Set<string> {
+    const files = this.o.taskFiles.length > 1 ? this.o.taskFiles.slice(0, -1) : []
+    return new Set(files.map((f) => path.resolve(f)))
+  }
+
+  /** 治理态执行闸门（按**来源** fail-closed）：系统任务表来源的任务不采信行内身份字段
+   *  （origin/created_by/creator_role/webOperatorId——系统表不是可信登记入口），
+   *  仅允许受控内置无通知动作；用户任务表来源按 gateTask 核实标记。 */
+  private governedGate(policy: AccessPolicy | null, t: { action?: unknown } & Parameters<typeof taskIdentityOf>[0], source: string): TaskGate {
+    if (this.systemFileSet().has(path.resolve(source))) {
+      if (SAFE_BUILTIN_ACTIONS.has(String(t.action ?? ""))) return { allowed: true, owner: null, note: "", pauseStatus: "skipped_owner" }
+      return {
+        allowed: false, owner: null, pauseStatus: "skipped_owner", code: "source_not_trusted",
+        note: `任务来自系统任务表（${source || "?"}）：系统表不是可信登记入口，行内身份字段不作为可信依据，仅允许受控内置无通知动作`,
+      }
+    }
+    return gateTask(policy, t)
+  }
+
+  /**
+   * 运行绑定校验（首次执行/重试/投递/逐片 recheck 共用）：重读任务表，要求当前任务
+   * ① 仍存在（task_deleted）、② 闸门（身份/来源/能力）通过、③ 仍启用（task_paused）、
+   * ④ 与本次运行的**定义快照**完全一致——执行/投递定义（action/instruction/cron/params/
+   * timeout/retries/recipients/notify_on/raw_notify/receiver/send_via）与身份
+   * （created_by/origin/webOperatorId）及生效来源均未变化（definition_changed）。
+   * 任一不满足即停止旧执行/后续通知：invoke 排队用本次运行的快照定义，不用新定义改派旧结果；
+   * label 等展示字段不进快照，正常 label-only 编辑不影响运行。
+   */
+  private runBindGate(t: Task, binding: RunBinding): TaskGate {
+    const cur = this.currentTaskOf(t.id)
+    if (!cur) {
+      return { allowed: false, owner: null, pauseStatus: "skipped_owner", code: "task_deleted", note: `任务 ${t.id} 已从任务表消失，停止本次执行/投递` }
+    }
+    const gate = this.governedGate(this.policyState().policy, cur.task, cur.source)
+    if (!gate.allowed) return gate
+    if (!cur.task.enabled) {
+      return { allowed: false, owner: gate.owner, pauseStatus: "skipped_owner", code: "task_paused", note: `任务 ${t.id} 已被暂停，停止本次执行/投递` }
+    }
+    if (runSignatureOf(cur.task) !== binding.signature || cur.source !== binding.source) {
+      return { allowed: false, owner: gate.owner, pauseStatus: "skipped_owner", code: "definition_changed", note: `任务 ${t.id} 定义或来源与本次运行快照不一致，停止执行/投递（不用新定义改派旧结果）` }
+    }
+    return gate
+  }
+
+  /** 重读当前任务与其生效来源；无法核实来源也不继续旧运行。 */
+  private currentTaskOf(id: string): { task: Task; source: string } | null {
+    try {
+      const loaded = loadAllTasksDetailed(this.o.taskFiles)
+      const task = loaded.tasks.find((x) => x.id === id)
+      const source = loaded.taskSources.get(id)
+      return task && source !== undefined ? { task, source } : null
+    } catch (e) {
+      log("调度", `重读任务表失败，按任务已删除处理: ${String(e)}`)
+      return null
+    }
+  }
+
+  private async invoke(t: Task, instruction: string, owner: string | null): Promise<string> {
     const kwargs: Record<string, unknown> = { ...t.params }
-    // 携带创建人身份与角色快照：延后执行沿用当初下发人的角色（说明书 §2.3）
-    if (t.action === "agent") Object.assign(kwargs, { instruction, chat_key: t.chat_key, task_timeout: t.timeout_sec, created_by: t.created_by, creator_role: t.creator_role })
+    if (t.action === "agent") {
+      if (this.o.accessPolicy) {
+        // 新策略接线：Agent 槽按 owner+任务身份强隔离，不信任手填 chat_key；
+        // 角色由执行时当前策略重算（makeAgentAction 内），不信任存量 creator_role 快照。
+        Object.assign(kwargs, { instruction, task_id: t.id, owner: owner ?? "", task_timeout: t.timeout_sec })
+      } else {
+        // 携带创建人身份与角色快照：延后执行沿用当初下发人的角色（说明书 §2.3）
+        Object.assign(kwargs, { instruction, chat_key: t.chat_key, task_timeout: t.timeout_sec, created_by: t.created_by, creator_role: t.creator_role })
+      }
+    }
     const fn = this.o.actions[t.action]
     if (!fn) throw new Error(`KeyError: 未注册的动作: ${t.action}`)
     let timer: NodeJS.Timeout | undefined
@@ -535,7 +765,7 @@ export class TaskRunner {
     }
   }
 
-  /** 成功后的多收件人私聊投递：逐个 try/catch；任务失败/超时则全部 skipped。 */
+  /** 成功后的多收件人私聊投递（旧接线）：逐个 try/catch；任务失败/超时则全部 skipped。 */
   private async deliver(t: Task, status: string, result: string, recipients: string[]): Promise<RunRecipientRecord[]> {
     if (status !== "ok") {
       log("调度", `${t.id} 本次未成功（${status}），跳过 ${recipients.length} 个收件人投递`)
@@ -555,6 +785,77 @@ export class TaskRunner {
     const sent = records.filter((r) => r.status === "sent").length
     log("调度", `${t.id} 收件人投递 ${sent}/${records.length} 成功`)
     return records
+  }
+
+  /** 投递目标：结构化 recipients 优先；未写结构化字段的存量任务兼容解析指令「收件人：」行。 */
+  private deliveryTargets(t: Task): string[] {
+    return t.recipients ?? parseInstructionRecipients(t.instruction).recipients
+  }
+
+  /** 只向本次运行的收件人投递；发送前、逐片均确认任务与本次运行快照一致。 */
+  private async deliverGoverned(t: Task, binding: RunBinding, status: string, result: string, durationMs: number): Promise<RunRecipientRecord[]> {
+    const gate = this.runBindGate(t, binding)
+    const targets = this.deliveryTargets(t)
+    if (targets.length) {
+      if (status !== "ok") {
+        log("调度", `${t.id} 本次未成功（${status}），跳过 ${targets.length} 个收件人投递`)
+        return targets.map((id) => ({ id, status: "skipped" as const }))
+      }
+      if (!gate.allowed || !gate.owner) {
+        if (gate.code === "task_deleted") {
+          log("调度", `${t.id} 执行期间已删除，投递中止（不沿用旧收件名单）`)
+          return []
+        }
+        const reason = gate.code ?? (gate.owner ? "push_not_allowed" : taskIdentityOf(t, this.policyState().policy).reason)
+        log("调度", `${t.id} 投递中止：${gate.note || "任务无可信主身份"}`)
+        return targets.map((id) => ({ id, status: "denied" as const, reason }))
+      }
+      const body = (result || "").trim() || "（本次任务无输出）"
+      const recheck = (): boolean => this.runBindGate(t, binding).allowed
+      const records: RunRecipientRecord[] = []
+      for (const o of (await this.o.messenger.push(body, targets, gate.owner, "scheduled", recheck)).outcomes) {
+        if (o.ok) records.push({ id: o.recipient, status: "sent" })
+        else if (o.reason === "send_failed") records.push({ id: o.recipient, status: "failed", error: "发送未成功" })
+        else records.push({ id: o.recipient, status: "denied", reason: o.reason })
+      }
+      const sent = records.filter((r) => r.status === "sent").length
+      log("调度", `${t.id} 收件人投递 ${sent}/${records.length} 成功`)
+      return records
+    }
+    // 无收件人：沿用 notify_on / raw_notify 单发通知语义，目标一律经 push 授权（群目标=零帧）。
+    if (t.notify_on === "never") return []
+    if (t.notify_on === "failure" && status === "ok") return []
+    const receiver = t.receiver as Receiver
+    if (!receiver?.id) return []
+    if (receiver.type === "group") {
+      // 显式 group receiver 不压成字符串再校验：即使其 id 形似工号也一律零帧（群不是可投递目标）
+      log("调度", `${t.id} 通知目标为显式 group receiver（${receiver.id}），不投递（零帧）`)
+      return []
+    }
+    let text: string
+    if (t.raw_notify && status === "ok") {
+      text = (result || "").trim()
+      if (!text) return []
+    } else {
+      let head = `${status === "ok" ? "✅" : "❌"}【定时任务】${t.id} ${status}`
+      if (t.label) head += `（${t.label}）`
+      text = `${head}\n耗时 ${durationMs}ms\n${result || "（无输出）"}`
+    }
+    if (!gate.owner) {
+      log("调度", `${t.id} 通知中止：${gate.note || "任务无可信主身份"}`)
+      return []
+    }
+    const recheck = (): boolean => this.runBindGate(t, binding).allowed
+    try {
+      const o = (await this.o.messenger.push(text, receiver.id, gate.owner, "scheduled", recheck)).outcomes[0]
+      if (!o) return []
+      if (o.ok) return [{ id: o.recipient, status: "sent" }]
+      if (o.reason === "send_failed") return [{ id: o.recipient, status: "failed", error: "发送未成功" }]
+      return [{ id: o.recipient, status: "denied", reason: o.reason }]
+    } catch (e) {
+      log("调度", `${t.id} 报告发送失败: ${String(e)}`)
+      return [{ id: receiver.id, status: "failed", error: String(e) }]
+    }
   }
 
   async runTask(t: Task, trigger: "cron" | "catchup" = "cron"): Promise<void> {
@@ -579,14 +880,46 @@ export class TaskRunner {
       const firedAt = toLocalIso(this.now(), this.meta.timezone)
       s.last_fired_at = firedAt
       this.saveState()
-      log("调度", `▶ 开始执行 ${t.id}（action=${t.action}）${invalid}`)
+      const binding: RunBinding | null = this.o.accessPolicy === undefined
+        ? null
+        : { source: this.taskSources.get(t), signature: runSignatureOf(t) }
+      let owner: string | null = binding ? null : (t.created_by || null)
+      if (binding) {
+        const gate = this.runBindGate(t, binding)
+        if (!gate.allowed) {
+          const pauseStatus = gate.pauseStatus
+          Object.assign(s, { last_status: pauseStatus, last_duration_ms: 0, last_report: gate.note })
+          this.saveState()
+          log("调度", `⏸ ${t.id} ${gate.note}`)
+          await this.writeRun({
+            run_id: newRunId(this.now()), task_id: t.id, label: t.label, fired_at: firedAt,
+            finished_at: toLocalIso(this.now(), this.meta.timezone), duration_ms: 0,
+            status: pauseStatus, attempts: 0, trigger, result: gate.note, recipients: [], delivery_status: "none",
+          })
+          return
+        }
+        owner = gate.owner
+      }
+      log("调度", `▶ 开始执行 ${t.id}（action=${t.action}${owner ? ` owner=${owner}` : ""}）${invalid}`)
       let result = ""
       let status: SchedulerRunRecord["status"] = "ok"
       let attempts = 0
       for (let attempt = 1; ; attempt++) {
         attempts = attempt
+        if (binding) {
+          // 每次尝试（含重试）都按运行绑定复检：重读任务表 + 最新策略（身份/来源/能力 + 仍启用 + 定义快照一致）
+          const gate = this.runBindGate(t, binding)
+          if (!gate.allowed) {
+            status = gate.pauseStatus
+            result = gate.note
+            owner = gate.owner
+            log("调度", `⏸ ${t.id} 第 ${attempt} 次尝试前停止执行: ${gate.note}`)
+            break
+          }
+          owner = gate.owner
+        }
         try {
-          result = await this.invoke(t, parsed.cleanedInstruction)
+          result = await this.invoke(t, parsed.cleanedInstruction, owner)
           status = "ok"
           break
         } catch (e) {
@@ -608,9 +941,11 @@ export class TaskRunner {
       Object.assign(s, { last_status: status, last_duration_ms: duration, last_report: (result || "").slice(0, 1000) })
       this.saveState()
       log("调度", `■ ${t.id} 结束 status=${status} 耗时 ${duration}ms`)
-      // 有收件人：成功则逐个私聊（不再走 receiver 单发）；无收件人：沿用旧 notify_on / raw_notify 行为
+      // 有收件人：成功则逐个私聊（不再走 receiver 单发）；无收件人：沿用旧 notify_on / raw_notify 行为。
+      // 新策略接线一律走受控投递（发送前重取当前任务与最新策略，任务已删/改或撤权不沿用旧收件名单）。
       let recipients: RunRecipientRecord[] = []
-      if (parsed.recipients.length) recipients = await this.deliver(t, status, result, parsed.recipients)
+      if (binding) recipients = await this.deliverGoverned(t, binding, status, result, duration)
+      else if (parsed.recipients.length) recipients = await this.deliver(t, status, result, parsed.recipients)
       else await this.notify(t, status, result, duration)
       await this.writeRun({
         run_id: newRunId(this.now()), task_id: t.id, label: t.label, fired_at: firedAt,
@@ -622,6 +957,7 @@ export class TaskRunner {
     }
   }
 
+  /** 旧接线的单发通知（notify_on/raw_notify 语义）；新策略接线走 deliverGoverned 的 push 校验路径。 */
   private async notify(t: Task, status: string, result: string, durationMs: number): Promise<void> {
     if (t.notify_on === "never") return
     if (t.notify_on === "failure" && status === "ok") return
