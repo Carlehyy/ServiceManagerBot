@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, Send } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -29,6 +29,7 @@ import {
 import { PolicyBindingsCard, PolicyPeopleCard, PolicyRolesCard } from './PolicyEditor'
 import { PolicyMigrationCard } from './PolicyMigrationCard'
 import type { PermissionSection } from './permissionSections'
+import { policyReadErrorText, readPolicySnapshot } from './policySnapshot'
 
 type AuditRecord = {
   ts: string
@@ -219,9 +220,11 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
   const [draft, setDraft] = useState<AccessPolicy | null>(null)
   const [selectedRole, setSelectedRole] = useState(ADMIN_ROLE_ID)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [stale, setStale] = useState(false)
   const [auditKey, setAuditKey] = useState(0)
+  const loadStarted = useRef(false)
   const refreshAudit = () => setAuditKey(key => key + 1)
 
   const acceptSnapshot = useCallback((next: AccessPolicyResp) => {
@@ -232,22 +235,27 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
 
   const load = useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     try {
-      acceptSnapshot(normalizeAccessPolicyResp(await botApi('GET', '/access-policy')))
+      acceptSnapshot(await readPolicySnapshot(() => botApi('GET', '/access-policy')))
     } catch (error) {
-      toast.error(errorText(error, '权限策略加载失败'))
+      setLoadError(policyReadErrorText(error))
     } finally {
       setLoading(false)
     }
   }, [acceptSnapshot])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (section === 'access' || loadStarted.current) return
+    loadStarted.current = true
+    void load()
+  }, [section, load])
 
   const update = useCallback((fn: (policy: AccessPolicy) => AccessPolicy) => {
     setDraft(previous => previous ? fn(previous) : previous)
   }, [])
   const dirty = Boolean(draft && view && JSON.stringify(draft) !== JSON.stringify(view.policy))
   const errors = useMemo(() => draft && view ? validatePolicyDraft(draft, view) : [], [draft, view])
-  const canSave = dirty && !loading && !saving && !stale && errors.length === 0
+  const canSave = dirty && !loading && !saving && !stale && !loadError && errors.length === 0
 
   const save = async () => {
     if (!view || !draft || !canSave) return
@@ -277,7 +285,10 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
   if (!view || !draft) return <TabsContent key={section} value={section} className="mt-3">
     {loading ? <Skeleton className="h-64" /> : <Alert variant="destructive">
       <AlertTitle>权限策略加载失败</AlertTitle>
-      <AlertDescription><Button type="button" variant="outline" size="sm" onClick={() => void load()}>重新加载权限策略</Button></AlertDescription>
+      <AlertDescription>
+        <p>{loadError}</p>
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>重新加载权限策略</Button>
+      </AlertDescription>
     </Alert>}
   </TabsContent>
 
@@ -304,6 +315,12 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
         <Button type="button" size="sm" onClick={() => void save()} disabled={!canSave}>{saving ? '保存中…' : '保存权限策略'}</Button>
       </div>
     </div>
+    {loadError && <Alert variant="destructive">
+      <AlertTitle>权限策略重新加载失败</AlertTitle>
+      <AlertDescription>
+        {loadError} 已保留当前草稿。请重新加载策略后再保存或派发。
+      </AlertDescription>
+    </Alert>}
     {!view.configured && <Alert variant={view.invalid ? 'destructive' : 'warning'}>
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
       <AlertDescription>
@@ -335,7 +352,7 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
       {section === 'bindings' && <PolicyBindingsCard {...draftProps} />}
     </div>
     {section === 'push' && <>
-      <DispatchCard view={view} paused={busy || stale} onDone={refreshAudit} />
+      <DispatchCard view={view} paused={busy || stale || Boolean(loadError)} onDone={refreshAudit} />
       <AuditCard refreshKey={auditKey} />
     </>}
   </TabsContent>
