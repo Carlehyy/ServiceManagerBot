@@ -1,7 +1,8 @@
+import { ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
+import { ADMIN_PERMISSION_HASHES } from '@/lib/router'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -16,13 +17,7 @@ import {
 } from './policyFlow'
 import type { PolicyDraftProps } from './PolicyEditor'
 
-/**
- * 旧名单迁移预览（04 用户配置 · 角色区）：
- * 逐项显式勾选、只增不自动扩大——勾人 → 写入 policy.people（一律游客，记录显式保留）；
- * 建议角色仅作展示参考，迁入后到「人员指派与拉黑」显式指派；
- * 勾拉黑 → 入黑名单并联动清除指派/收件人/绑定；群白/黑名单与存量任务仅预览，
- * 群名单继续由「群接入名单」维护，本策略不改群名单。
- */
+/** 人员逐项迁入为游客；拉黑同时撤销关联授权。群名单和存量任务仅预览。 */
 export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
   const migration = view.migration
   const hasContent = migration.people.length > 0
@@ -36,11 +31,11 @@ export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
   const togglePerson = (id: string, on: boolean) => {
     if (on) {
       if (draft.blocked.some(x => normId(x) === normId(id))) {
-        toast.warning(`${id} 在黑名单中：请先在「人员指派与拉黑」解除拉黑，再勾选迁移`)
+        toast.warning(`${id} 在黑名单中，请先在上方解除拉黑再勾选迁移`)
         return
       }
       update(p => assignPersonRole(p, id, migrationApplyRole()))
-      toast.success(`已迁入 ${id}（一律游客）——保存后可在「人员指派与拉黑」显式指派角色`)
+      toast.success(`已将 ${id} 以游客加入草稿，保存后可重新指派角色`)
     } else {
       const current = draft.people[id]
       if (current === undefined) return
@@ -63,23 +58,20 @@ export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
     }
   }
 
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-4 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">旧名单迁移预览</h2>
-        <Badge variant={view.configured ? 'secondary' : 'warning'}>{view.configured ? '未迁移条目' : '首次保存'}</Badge>
-      </div>
+  return <details className="group rounded-lg border bg-card">
+    <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-lg px-4 py-3.5 text-sm font-bold focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+      <ChevronDown className="size-4 -rotate-90 transition-transform group-open:rotate-0" aria-hidden />
+      旧名单迁移预览
+      {!view.configured && <Badge variant="warning">保存前核对旧黑名单</Badge>}
+    </summary>
+    <div className="space-y-4 border-t p-4">
       {!view.configured && (
         <Alert variant="warning">
-          <AlertDescription>
-            尚未保存过访问策略：首次保存前真实 Bot 入口保持静默；保存（哪怕全空）后名单外人员才收到固定提示。
-            勾选下方条目可把旧名单迁入策略（人员一律迁为游客，不自动扩大），不勾选即不迁移；后续新入白名单默认游客。
-          </AlertDescription>
+          <AlertDescription>目前没有生效的权限策略，机器人入口保持静默。旧黑名单可能已预填在草稿中，请核对要保留的条目；草稿中的拉黑要保存后才生效。</AlertDescription>
         </Alert>
       )}
-      <p className="text-xs leading-5 text-muted-foreground">
-        迁移按条目显式勾选，勾选即写入下方策略草稿（随「保存策略」生效）；建议角色仅作参考，迁入后到「人员指派与拉黑」显式指派。
-        群白 / 黑名单继续在「群接入名单」原样维护，本策略不改群名单。
+      <p className="text-sm leading-6 text-muted-foreground">
+        勾选条目会更新人员名单草稿，点击「保存权限策略」后生效。旧白名单人员一律以游客迁入；建议角色不自动授予，保存后可在上方白名单中指派。
       </p>
 
       <div className="space-y-2">
@@ -140,11 +132,11 @@ export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
 
       {(migration.groups.allowed.length > 0 || migration.groups.blocked.length > 0) && (
         <div className="space-y-2">
-          <Label className="text-sm font-bold">群白 / 黑名单（仅预览，原样保留）</Label>
+          <Label className="text-sm font-bold">群白名单与黑名单（仅预览）</Label>
           <div className="space-y-1 text-xs text-muted-foreground">
             <div>白名单（{migration.groups.allowed.length} 个）：{migration.groups.allowed.length ? <span className="font-mono">{migration.groups.allowed.join('、')}</span> : '—'}</div>
             <div>黑名单（{migration.groups.blocked.length} 个）：{migration.groups.blocked.length ? <span className="font-mono">{migration.groups.blocked.join('、')}</span> : '—'}</div>
-            <p>继续在「群接入名单」维护，不随本策略迁移或改动。</p>
+            <p>群名单在<a href={ADMIN_PERMISSION_HASHES.accessLists} className="mx-1 font-medium underline underline-offset-3">接入范围</a>中单独维护，不随权限策略迁移。</p>
           </div>
         </div>
       )}
@@ -171,7 +163,6 @@ export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
         </div>
       )}
 
-      {migration.note && <Alert><AlertDescription>{migration.note}</AlertDescription></Alert>}
-    </CardContent>
-  </Card>
+    </div>
+  </details>
 }

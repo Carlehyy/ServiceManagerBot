@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
 import type { Cfg } from '@/lib/botConfig'
+import { ADMIN_PERMISSION_HASHES } from '@/lib/router'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -111,7 +112,7 @@ export function accessListKey(values: Record<string, any>): string {
 }
 
 /** 按来源维护：群与群内人员。私聊人员白/黑名单已并入「角色与策略」（policy.people / policy.blocked），本卡不再提供旧键编辑入口。 */
-export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => void }) {
+export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => Promise<void> }) {
   const [gW, setGW] = useState(() => textToList(listToText(cfg.values.group_whitelist)))
   const [gB, setGB] = useState(() => textToList(listToText(cfg.values.group_blacklist)))
   const [legacy, setLegacy] = useState(() => textToList(listToText(cfg.values.group_ids)))
@@ -153,50 +154,56 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
     if (conflicts.length) { toast.error(conflicts[0]); return }
     setSaving(true)
     try {
-      // 只写群名单旧键；私聊人员（dm_whitelist / dm_blacklist）已由访问策略 policy.people / policy.blocked 承载，本卡不写旧键。
-      const r = await botApi<any>('PUT', '/config', {
-        values: {
-          group_whitelist: gW.map(x => x.trim()).filter(Boolean),
-          group_blacklist: gB.map(x => x.trim()).filter(Boolean),
-          group_ids: legacy.map(x => x.trim()).filter(Boolean),
-          group_member_whitelist: maps.white,
-          group_member_blacklist: maps.black,
-        },
-      })
-      toast.success(r.message || '名单已保存')
-      onSaved()
-    } catch (e: any) { toast.error(e.message) }
-    finally { setSaving(false) }
+      const values = {
+        group_whitelist: gW.map(x => x.trim()).filter(Boolean),
+        group_blacklist: gB.map(x => x.trim()).filter(Boolean),
+        group_ids: legacy.map(x => x.trim()).filter(Boolean),
+        group_member_whitelist: maps.white,
+        group_member_blacklist: maps.black,
+      }
+      await botApi('PUT', '/config', { values })
+      setGW(values.group_whitelist)
+      setGB(values.group_blacklist)
+      setLegacy(values.group_ids)
+      setRows(mapToRows(maps.white, maps.black))
+      toast.success('群名单已保存')
+      await onSaved()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '群名单保存失败')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const updateRow = (i: number, patch: Partial<MemberRow>) => {
     setRows(rs => rs.map((r, idx) => idx === i ? { ...r, ...patch } : r))
   }
 
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-5 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-bold">群 / 群成员</h3>
-        <Badge variant="secondary">L1 · 热加载</Badge>
+  return <Card className="gap-0">
+    <CardContent className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold">群名单</h2>
+            {dirty && <Badge variant="info">群名单未保存</Badge>}
+          </div>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">只配置哪些群和群成员可以通过群门禁，与人员、角色和推送权限分开保存。</p>
+        </div>
+        <Button type="button" size="sm" onClick={() => void save()} disabled={!dirty || saving || conflicts.length > 0}>
+          {saving ? '保存中…' : '保存群名单'}
+        </Button>
       </div>
-      <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer font-medium">接入规则</summary>
-        <p className="mt-2 leading-5">群白名单只控制哪些群可响应，不提升角色；私聊人员白/黑名单已并入「角色与策略」的人员指派与拉黑（policy.people / policy.blocked）。同一群对象不能同时位于白名单和黑名单，运行时黑名单优先。</p>
-      </details>
 
-      <div className="space-y-2">
-        <h4 className="font-medium">群白名单 / 黑名单</h4>
+      <div inert={saving} className="space-y-2 border-t pt-4">
+        <h3 className="text-sm font-bold">1. 群白名单与黑名单</h3>
         {groupAllowEmpty && (
           <Alert variant="warning">
-            <AlertDescription>
-              当前群白名单为空：所有群均静默不回，私聊不受影响。
-            </AlertDescription>
+            <AlertDescription>{dirty ? '按当前草稿，所有群都保持静默。' : '未登记开放群，所有群都保持静默。'}私聊不受此处影响。</AlertDescription>
           </Alert>
         )}
-        <p className="text-xs text-muted-foreground">仅登记群可响应；空名单 = 所有群都不回。</p>
         <div className="grid gap-4 md:grid-cols-2">
-          <IdTable label="群白名单（群 ID）" hint="为空则所有群都不回" values={gW} onChange={setGW} placeholder="群 ID" />
-          <IdTable label="群黑名单（群 ID）" hint="命中则该群静默" values={gB} onChange={setGB} placeholder="群 ID" />
+          <IdTable label="群白名单（群 ID）" hint="只允许登记的群通过；包含下方旧字段中的群。" values={gW} onChange={setGW} placeholder="群 ID" />
+          <IdTable label="群黑名单（群 ID）" hint="命中则静默，优先于群白名单。" values={gB} onChange={setGB} placeholder="群 ID" />
         </div>
         <details className="rounded-md border p-3">
           <summary className="cursor-pointer text-sm font-medium">兼容旧字段 group_ids（与群白名单取并集，可留空）</summary>
@@ -206,9 +213,10 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
         </details>
       </div>
 
-      <div className="space-y-2">
-        <h4 className="font-medium">群内人员名单</h4>
-        <p className="text-xs text-muted-foreground">只对已允许的群生效；成员白名单为空时默认允许。</p>
+      <div inert={saving} className="space-y-2 border-t pt-4">
+        <h3 className="text-sm font-bold">2. 群内人员名单</h3>
+        <p className="text-sm leading-6 text-muted-foreground">只对已开放的群生效。某群设置了成员白名单，就只允许名单内成员通过这一关；未设置则不作这层限制。成员黑名单优先。</p>
+        <p className="text-sm leading-6 text-muted-foreground">群内人员名单只加限制，不授予权限。通过群门禁后，仍按<a href={ADMIN_PERMISSION_HASHES.people} className="mx-1 font-medium underline underline-offset-3">人员与角色</a>中的全局人员名单判断。</p>
         <Table>
           <TableHeader>
             <TableRow>
@@ -247,9 +255,6 @@ export function AccessControlCard({ cfg, onSaved }: { cfg: Cfg; onSaved: () => v
           </AlertDescription>
         </Alert>
       )}
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={!dirty || saving || conflicts.length > 0}>保存名单</Button>
-      </div>
     </CardContent>
   </Card>
 }

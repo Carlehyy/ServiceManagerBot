@@ -120,13 +120,17 @@ describe('canCreateTask：创建门禁', () => {
     expect(canCreateTask(access({ governed: false, ownerLabel: '', canManageAgentTasks: false })).allowed).toBe(true)
   })
 
-  it('治理下：未绑定 / 绑定但能力不足（schedule+agent）均拒绝；绑定且 canManageAgentTasks 允许', () => {
+  it('治理下需绑定工号及任务能力，定时推送候选不影响创建门禁', () => {
     expect(canCreateTask(access({ ownerLabel: '' }))).toEqual({
       allowed: false,
-      reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「用户配置 · 后台账号绑定」绑定）',
+      reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「权限配置 · 后台绑定」完成绑定）',
     })
-    expect(canCreateTask(access({ canManageAgentTasks: false })).allowed).toBe(false)
-    expect(canCreateTask(access({ canManageAgentTasks: false })).reason).toContain('schedule + agent')
-    expect(canCreateTask(access())).toEqual({ allowed: true, reason: '' })
+    const pushWithoutTaskManagement = canCreateTask(access({
+      canManageAgentTasks: false,
+      candidates: ['w001'],
+    }))
+    expect(pushWithoutTaskManagement.allowed).toBe(false)
+    expect(pushWithoutTaskManagement.reason).toContain('schedule + agent')
+    expect(canCreateTask(access({ candidates: [] }))).toEqual({ allowed: true, reason: '' })
   })
 })

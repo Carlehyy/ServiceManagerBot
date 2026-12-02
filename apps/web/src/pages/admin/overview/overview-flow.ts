@@ -1,15 +1,10 @@
+import { ADMIN_PERMISSION_LINKS } from '../../../lib/router'
+
 /**
- * 运行总览：业务链路口径（纯数据 + 纯函数，供页面渲染与 overview-flow 测试锁定）。
- * 本模块不 import 任何东西，vitest node 环境可直接加载。
- *
- * 口径来源（只读对照，勿在页面里另造规则）：
- * - apps/smbot/src/acl/roles.ts —— 一人一角色：管理员优先于团队成员，名单外一律游客，
- *   群聊/私聊不改变角色；团队已确认职责仅「准入单分析」，其余能力「待归类」。
- * - apps/smbot/src/acl/index.ts —— 入口第一道闸：群白名单「空 = 拒所有群」fail-closed；
- *   黑名单 = 拒绝唤醒（连 FAQ 也不响应）。
- * - apps/smbot/src/session/keys.ts —— 会话按「场所 + 人」分开（dm_{工号} / group_{群}_{工号}），
- *   原路回复：私聊回私聊、A 群回 A 群，会话不串台。
- * - 任务书 01《运行总览》—— 面向管理员的业务逻辑模块图，不是技术架构/运维监控图。
+ * 运行总览：业务链路说明与旧版兼容角色卡（纯数据 + 纯函数）。
+ * 现行接入与角色说明对照 chat/pipeline.ts、acl/access-policy.ts。
+ * 旧版角色卡与角色判定镜像对照 acl/roles.ts，仅用于说明兼容链路。
+ * 会话与回复去向对照 session/keys.ts。
  */
 
 /** 品牌名：全站统一，接口失败时的静态降级值。 */
@@ -20,7 +15,7 @@ export type StageId = 'message' | 'gate' | 'roles' | 'tasks' | 'reply'
 
 export interface StageLink {
   /** 站内路由（只链接，不在本页复制编辑器）。 */
-  path: '/users' | '/system'
+  path: (typeof ADMIN_PERMISSION_LINKS)[keyof typeof ADMIN_PERMISSION_LINKS]
   label: string
 }
 
@@ -41,8 +36,8 @@ export const FLOW_STAGES: FlowStage[] = [
     title: '同事在 WeLink 发消息',
     summary: '同事在 WeLink 里找到服务经理Bot，用两种方式说话。',
     points: [
-      '私聊：直接给服务经理Bot 发消息。',
-      '群聊：在群里 @服务经理Bot；没有 @ 到的群消息只旁观、不接话。',
+      '私聊：直接给服务经理Bot 发消息，通过来源与工号校验后查人员名单。',
+      '群聊须有经验证的单独 @服务经理Bot 才可能触发回应。没有经验证的 @ 时静默忽略，不进入上下文。',
     ],
   },
   {
@@ -51,35 +46,33 @@ export const FLOW_STAGES: FlowStage[] = [
     title: '先过接入名单这道闸',
     summary: '消息进来先看名单：名单决定服务经理Bot 要不要回应，宁可少接、不可乱接。',
     points: [
-      '群白名单：只有登记过的群才回应；名单一个都没填时，所有群都不接话（空名单 = 拒所有群）。',
-      '黑名单：被拉黑的人发消息一律拒绝唤醒——只回一句『没有权限』，连 FAQ 问答也不提供。',
-      '私聊默认接得进来，但被拉黑的人同样拒绝唤醒、只回『没有权限』。',
-      '名单调整在「用户配置」里做，本页只看不动。',
+      '群白名单：只有登记过的群能通过名单检查。空名单时，所有群都不接话（空名单 = 拒所有群）。',
+      '权限策略全局黑名单：命中后消息静默拦截，不回复，也不进入 FAQ 或其他能力处理。',
+      '群黑名单和群内人员名单也会限制群消息接入。',
     ],
-    links: [{ path: '/users', label: '去用户配置看名单' }],
+    links: [{ path: ADMIN_PERMISSION_LINKS.accessLists, label: '去权限配置查看接入范围' }],
   },
   {
     id: 'roles',
     step: 3,
     title: '按发送人工号分角色',
-    summary: '每个同事只有一个角色，由这条消息的发送人工号认定；私聊还是群聊不改变角色。',
+    summary: '人员白名单给每个工号分配一个角色。私聊或群聊不改变角色。',
     points: [
-      '先查管理员名单：在名单里 → 管理员。',
-      '再查团队成员名单：在名单里 → 团队成员；同一工号同时出现在两份名单属配置问题，按管理员算。',
-      '两份名单都不在 → 游客（默认身份）。',
+      '权限策略内置管理员和游客，也支持自定义角色。旧版 team 不再授予权限。',
+      '名单外工号不会自动获得游客角色。',
     ],
-    links: [{ path: '/users', label: '去用户配置看角色名单' }],
+    links: [{ path: ADMIN_PERMISSION_LINKS.people, label: '去权限配置查看人员与角色' }],
   },
   {
     id: 'tasks',
     step: 4,
-    title: '各角色能办的事',
-    summary: '角色决定服务经理Bot 接下来替他做什么，边界见下面三张角色卡。',
+    title: '按角色能力处理',
+    summary: '服务经理Bot 按发送人角色的能力配置处理请求。',
     points: [
-      '游客：只提供已发布 FAQ 问答。',
-      '团队成员：已确认的职责目前仅「准入单分析」（WeITSM 业务系统的准入单，入口待上线）；其它能力一律「待归类」，未开放。',
-      '管理员：覆盖团队成员的全部职责，并可接受上级交办——本机执行、定时安排、对外派发，每一项都留有审计记录可查。',
+      'Agent、定时任务、工具和工作区权限以角色能力配置为准。',
+      '定时推送在「主动推送」单独配置。',
     ],
+    links: [{ path: ADMIN_PERMISSION_LINKS.roleCapabilities, label: '去权限配置查看角色能力' }],
   },
   {
     id: 'reply',
@@ -93,7 +86,7 @@ export const FLOW_STAGES: FlowStage[] = [
   },
 ]
 
-/** 角色卡：能力边界以「已开放 / 已确认·入口待上线 / 待归类」三态区分，后两态均未开放，绝不标成已开放。 */
+/** 旧版角色参考卡，保留原有能力说明与三态标记。 */
 export type RoleKey = 'guest' | 'team' | 'admin'
 export type CapabilityStatus = 'open' | 'confirmed' | 'pending'
 
@@ -144,7 +137,7 @@ export const ROLE_CARDS: RoleCard[] = [
 ]
 
 /**
- * 角色认定（口径镜像 acl/roles.ts 的 resolveRole，仅供总览展示/测试锁定，不参与后端判定）：
+ * 旧版角色认定镜像（acl/roles.ts 的 resolveRole，仅供兼容说明测试）：
  * 管理员优先于团队成员；名单外（含无工号）一律游客；比较前去空白并忽略大小写。
  */
 export function resolveRoleMirror(sender: unknown, admins: Iterable<unknown>, teamMembers: Iterable<unknown>): RoleKey {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronRight, RefreshCw } from 'lucide-react'
 import { botApi } from '@/lib/botApi'
+import { ADMIN_PERMISSION_LINKS } from '@/lib/router'
 import { PageHead, SectionHead } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -126,7 +127,7 @@ function DesktopServiceMap({ data }: { data: OverviewData }) {
   }
   return <svg ref={svgRef} viewBox="0 0 1120 390" className="block h-auto w-full" role="img" aria-labelledby="desktop-map-title desktop-map-desc">
     <title id="desktop-map-title">服务经理Bot 实时服务图谱</title>
-    <desc id="desktop-map-desc">消息从 WeLink 私聊和群聊进入，经接入和角色分流，由服务经理Bot 调用任务、知识和模型能力，再原路回复。</desc>
+    <desc id="desktop-map-desc">展示 WeLink 会话、旧版角色名单、任务、知识和模型的统计。现行接入范围与角色授权可在权限配置查看。</desc>
     <g fill="none" stroke="#dfe1e4" strokeWidth="1.5" strokeDasharray="4 7" aria-hidden>
       {Object.values(paths).map(path => <path key={path} d={path} />)}
     </g>
@@ -137,11 +138,11 @@ function DesktopServiceMap({ data }: { data: OverviewData }) {
 
     <MapSource total={data.sessions?.total} dm={data.dm?.total} group={data.group?.total} />
 
-    <a href="/users" className="service-map-link" aria-label="查看用户配置">
+    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 人员与角色">
       <rect x="30" y="264" width="236" height="94" rx="8" fill="#fff" stroke="#dfe1e4" />
-      <text x="52" y="294" fontSize="13" fontWeight="700" fill="#6b6d70">接入与角色</text>
+      <text x="52" y="294" fontSize="13" fontWeight="700" fill="#6b6d70">权限配置</text>
       <text x="52" y="324" fontSize="15" fontWeight="700" fill="#000000">管理员 {metric(admins)} · 团队 {metric(team)}</text>
-      <text x="52" y="345" fontSize="12" fill="#6b6d70">名单外默认游客</text>
+      <text x="52" y="345" fontSize="12" fill="#6b6d70">旧版名单统计</text>
     </a>
 
     <g aria-label={`数字员工 ${displayName}`}>
@@ -194,7 +195,7 @@ function MobileServiceMap({ data }: { data: OverviewData }) {
   const team = data.roles ? (data.roles.lists?.teamMembers ?? []).length : undefined
   return <svg ref={svgRef} viewBox="0 0 360 410" className="block h-auto w-full" role="img" aria-labelledby="mobile-map-title mobile-map-desc">
     <title id="mobile-map-title">服务经理Bot 实时服务图谱</title>
-    <desc id="mobile-map-desc">真实会话、角色、任务、知识和模型数据组成的服务流转图。</desc>
+    <desc id="mobile-map-desc">会话、旧版角色名单、任务、知识和模型的服务流转图。现行接入与角色授权可在权限配置查看。</desc>
     <g fill="none" stroke="#dfe1e4" strokeWidth="1.4" strokeDasharray="4 6">
       <path d="M180 80 L180 88" />
       <path d="M133 185 C105 202 96 210 96 230" />
@@ -213,11 +214,11 @@ function MobileServiceMap({ data }: { data: OverviewData }) {
       </g>
       <text x="180" y="209" textAnchor="middle" fontSize="15" fontWeight="700" fill="#000000">{short(displayName, 13)}</text>
     </g>
-    <a href="/users" className="service-map-link">
+    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 人员与角色">
       <rect x="20" y="230" width="154" height="72" rx="8" fill="#fff" stroke="#dfe1e4" />
-      <text x="36" y="252" fontSize="12" fontWeight="700" fill="#6b6d70">角色分流</text>
-      <text x="36" y="275" fontSize="13" fontWeight="700" fill="#000000">管理员 {metric(admins)}</text>
-      <text x="36" y="293" fontSize="12" fill="#6b6d70">团队 {metric(team)} · 其余游客</text>
+      <text x="36" y="252" fontSize="12" fontWeight="700" fill="#6b6d70">权限配置</text>
+      <text x="36" y="275" fontSize="13" fontWeight="700" fill="#000000">旧版管理员 {metric(admins)}</text>
+      <text x="36" y="293" fontSize="12" fill="#6b6d70">旧版团队 {metric(team)}</text>
     </a>
     <a href="/sessions" className="service-map-link">
       <rect x="186" y="230" width="154" height="72" rx="8" fill="#f3f5f7" stroke="#dfe1e4" />
@@ -302,7 +303,7 @@ function TaskChart({ data }: { data: OverviewData }) {
 function FlowDetails() {
   return <details className="group rounded-lg bg-card px-4 py-3 shadow-none">
     <summary className="flex cursor-pointer list-none items-center gap-3 text-sm font-medium">
-      <span>链路规则与角色职责</span><Badge variant="secondary">5 个环节 · 3 类角色</Badge><ChevronRight className="ml-auto size-4 transition-transform group-open:rotate-90" />
+      <span>链路规则与角色说明</span><Badge variant="secondary">5 个环节</Badge><ChevronRight className="ml-auto size-4 transition-transform group-open:rotate-90" />
     </summary>
     <div className="mt-5 border-t pt-5">
       <ol className="grid gap-6 md:grid-cols-2 xl:grid-cols-5">
@@ -314,6 +315,7 @@ function FlowDetails() {
         </li>)}
       </ol>
       <div className="mt-7 grid gap-6 border-t pt-6 lg:grid-cols-3">
+        <h3 className="text-sm font-bold lg:col-span-3">旧版角色参考</h3>
         {ROLE_CARDS.map(role => <section key={role.key}>
           <div className="flex items-center gap-2"><h3 className="text-sm font-bold">{role.name}</h3><Badge variant="outline">{role.key === 'admin' ? '优先认定' : role.key === 'guest' ? '默认身份' : '名单认定'}</Badge></div>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">{role.rule}</p>

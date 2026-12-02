@@ -22,8 +22,15 @@ describe('运行总览：五段链路齐备', () => {
   })
 })
 
-describe('运行总览：接入控制口径（与 acl/roles.ts、acl/index.ts 一致，不发明新规则）', () => {
+describe('运行总览：现行接入控制', () => {
+  const message = FLOW_STAGES.find((s) => s.id === 'message')!
   const gate = FLOW_STAGES.find((s) => s.id === 'gate')!
+
+  it('群消息没有经验证的 @ 时静默忽略，不进入上下文', () => {
+    const text = message.points.join('\n')
+    expect(text).toContain('没有经验证的 @ 时静默忽略')
+    expect(text).toContain('不进入上下文')
+  })
 
   it('群白名单「空 = 拒所有群」fail-closed', () => {
     const text = [gate.summary, ...gate.points].join('\n')
@@ -31,23 +38,25 @@ describe('运行总览：接入控制口径（与 acl/roles.ts、acl/index.ts �
     expect(text).toContain('空名单 = 拒所有群')
   })
 
-  it('黑名单 = 拒绝唤醒（只回『没有权限』），连 FAQ 也不响应', () => {
+  it('全局黑名单静默拦截，连 FAQ 也不响应', () => {
     const text = [gate.summary, ...gate.points].join('\n')
-    expect(text).toContain('黑名单')
-    expect(text).toContain('拒绝唤醒')
-    expect(text).toContain('『没有权限』')
-    expect(text).toContain('连 FAQ 问答也不提供')
+    expect(text).toContain('全局黑名单')
+    expect(text).toContain('静默拦截，不回复')
+    expect(text).toContain('不进入 FAQ')
+    expect(text).not.toContain('没有权限')
   })
 })
 
 describe('运行总览：角色分流口径（一人一角色）', () => {
   const roles = FLOW_STAGES.find((s) => s.id === 'roles')!
 
-  it('页面口径写明：群/私聊不改变角色', () => {
-    expect([roles.summary, ...roles.points].join('\n')).toContain('不改变角色')
+  it('现行角色由白名单分配，私聊或群聊不改变角色', () => {
+    expect(roles.summary).toContain('人员白名单给每个工号分配一个角色')
+    expect(roles.summary).toContain('不改变角色')
+    expect(roles.points.join('\n')).toContain('旧版 team 不再授予权限')
   })
 
-  it('管理员优先于团队成员；名单外一律游客；比较忽略大小写与空白', () => {
+  it('旧版名单兼容：管理员优先于团队成员，名单外为游客，工号比较忽略大小写与空白', () => {
     expect(resolveRoleMirror('w001', ['w001'], ['w001'])).toBe('admin')
     expect(resolveRoleMirror('w002', ['w001'], ['w002'])).toBe('team')
     expect(resolveRoleMirror('w003', ['w001'], ['w002'])).toBe('guest')
@@ -57,7 +66,15 @@ describe('运行总览：角色分流口径（一人一角色）', () => {
   })
 })
 
-describe('运行总览：三角色能力边界', () => {
+describe('运行总览：权限配置入口', () => {
+  it('接入、角色分流和任务说明分别链接到对应区块', () => {
+    expect(FLOW_STAGES.find((s) => s.id === 'gate')?.links?.[0]?.path).toBe('/users#users-access-lists')
+    expect(FLOW_STAGES.find((s) => s.id === 'roles')?.links?.[0]?.path).toBe('/users#users-people')
+    expect(FLOW_STAGES.find((s) => s.id === 'tasks')?.links?.[0]?.path).toBe('/users#users-role-capabilities')
+  })
+})
+
+describe('运行总览：旧版三角色能力参考', () => {
   const guest = ROLE_CARDS.find((r) => r.key === 'guest')!
   const team = ROLE_CARDS.find((r) => r.key === 'team')!
   const admin = ROLE_CARDS.find((r) => r.key === 'admin')!

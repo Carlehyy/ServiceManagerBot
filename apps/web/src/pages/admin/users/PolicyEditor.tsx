@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Ban, Plus, Trash2, UserPlus, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { ADMIN_PERMISSION_HASHES } from '@/lib/router'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -26,20 +27,10 @@ import {
   unblockPerson,
   type AccessPolicy,
   type AccessPolicyResp,
-  type AccessRole,
   type PolicyTool,
   type RoleCapabilities,
   type RolePush,
 } from './policyFlow'
-
-/**
- * 访问策略编辑器（04 用户配置 · 角色区）：
- * ① 策略角色（内置 guest/admin 可配受控项 + 自定义角色稳定 ID 生成）
- * ② 人员指派与拉黑（policy.people 即人员白名单：新增=guest、选游客保留记录，删除/拉黑联动清指派/收件人/绑定）
- * ③ 后台账号绑定（现有用户列表 + 人员名单下拉，不自动推断）。
- * 收件人一律搜索勾选「已保存」的人员白名单（服务端 candidates 唯一判定），
- * 本草稿已拉黑/已删除的候选不可选；邮件 / Skill / MCP / bash 不在本策略内，不提供开启入口。
- */
 
 export interface PolicyDraftProps {
   draft: AccessPolicy
@@ -58,115 +49,117 @@ const TOOL_LABELS: Record<PolicyTool, string> = {
   webfetch: '网页抓取',
 }
 
-/** 收件人搜索勾选器：候选只取已保存的人员白名单（本草稿已拉黑/已删除的已过滤）；新增人员需保存后才能勾选。 */
 function CandidatePicker({ candidates, selected, onToggle }: {
   candidates: string[]
   selected: string[]
   onToggle: (id: string, checked: boolean) => void
 }) {
   const [query, setQuery] = useState('')
-  const q = query.trim().toLowerCase()
+  const q = normId(query)
   const selectedSet = new Set(selected.map(normId))
-  const matched = candidates.filter(id => !q || id.toLowerCase().includes(q))
-  return <div className="space-y-2">
+  const matched = candidates.filter(id => !q || normId(id).includes(q))
+  return <div className="space-y-2 rounded-lg border p-4">
+    <h3 className="text-sm font-bold">指定其他收件人</h3>
+    <p className="text-xs leading-5 text-muted-foreground">
+      仅能勾选已保存且仍有效的白名单工号，不能手填。新增人员须先到
+      <a href={ADMIN_PERMISSION_HASHES.people} className="mx-1 font-medium underline underline-offset-3">人员与角色</a>
+      加入白名单并保存。发起人本人无需勾选。
+    </p>
     <div className="flex flex-wrap items-center gap-2">
-      <Input
-        className="h-8 max-w-xs"
-        value={query}
-        onChange={e => setQuery(e.target.value)}
-        placeholder="搜索工号（仅已保存的人员白名单可选）"
-        aria-label="搜索收件人工号"
-      />
+      <Input className="h-8 max-w-xs" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索已保存的工号" aria-label="搜索收件人工号" />
       <span className="text-xs text-muted-foreground">已选 {selected.length} 人</span>
     </div>
     {matched.length === 0 ? (
-      <p className="text-xs text-muted-foreground">
-        没有可勾选的工号：新增收件人需先在
-        <a href="#users-people" className="mx-1 underline underline-offset-3">「人员指派与拉黑」</a>
-        把工号加入人员名单并<strong>保存</strong>（保存后约 5 秒生效），再回到这里搜索勾选；不能直接手填，服务端按已保存名单唯一判定。
-      </p>
-    ) : <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border bg-card p-2">
-      {matched.map(id => <label key={id} className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={selectedSet.has(normId(id))}
-          onCheckedChange={checked => onToggle(id, checked === true)}
-          aria-label={`收件人 ${id}`}
-        />
+      <p className="text-sm text-muted-foreground">{candidates.length ? '没有匹配的工号。' : '没有可勾选的工号。'}</p>
+    ) : <div className="grid max-h-56 gap-2 overflow-y-auto rounded-md bg-muted/30 p-3 sm:grid-cols-2 lg:grid-cols-3">
+      {matched.map(id => <label key={id} className="flex items-center gap-2 px-1 py-0.5">
+        <Checkbox checked={selectedSet.has(normId(id))} onCheckedChange={checked => onToggle(id, checked === true)} aria-label={`收件人 ${id}`} />
         <span className="font-mono text-xs">{id}</span>
       </label>)}
     </div>}
     {selected.length > 0 && <div className="flex flex-wrap gap-1">
       {selected.map(id => <Badge key={id} variant="info" className="font-mono">
         {id}
-        <button type="button" className="ml-0.5" onClick={() => onToggle(id, false)} aria-label={`移除收件人 ${id}`}>
-          <X className="size-3" />
-        </button>
+        <button type="button" className="ml-0.5" onClick={() => onToggle(id, false)} aria-label={`移除收件人 ${id}`}><X className="size-3" /></button>
       </Badge>)}
     </div>}
   </div>
 }
 
-function RoleCard({ roleId, role, memberCount, candidates, view, update, confirmDelete, setConfirmDelete, onDelete }: {
+/** 两个分区共用同一个角色选择，编辑同一份策略草稿。 */
+export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange, mode }: PolicyDraftProps & {
   roleId: string
-  role: AccessRole
-  memberCount: number
-  candidates: string[]
-  view: AccessPolicyResp
-  update: (fn: (p: AccessPolicy) => AccessPolicy) => void
-  confirmDelete: boolean
-  setConfirmDelete: (on: boolean) => void
-  onDelete: () => void
+  onRoleChange: (id: string) => void
+  mode: 'capabilities' | 'push'
 }) {
-  const builtIn = roleId === GUEST_ROLE_ID || roleId === ADMIN_ROLE_ID
+  const [newName, setNewName] = useState('')
+  const [confirmRoleId, setConfirmRoleId] = useState<string | null>(null)
+  const role = draft.roles[roleId]!
+  const roleIds = [GUEST_ROLE_ID, ADMIN_ROLE_ID, ...Object.keys(draft.roles).filter(id => id !== GUEST_ROLE_ID && id !== ADMIN_ROLE_ID).sort()]
   const isGuest = roleId === GUEST_ROLE_ID
-  const patchRole = (patch: Partial<AccessRole>) => update(p => {
+  const builtIn = isGuest || roleId === ADMIN_ROLE_ID
+  const memberCount = Object.values(draft.people).filter(id => id === roleId).length
+  const agentOn = !isGuest && role.capabilities.agent
+  const patchRole = (patch: (current: typeof role) => Partial<typeof role>) => update(p => {
     const current = p.roles[roleId]
     if (!current) return p
-    return { ...p, roles: { ...p.roles, [roleId]: { ...current, ...patch } } }
+    return { ...p, roles: { ...p.roles, [roleId]: { ...current, ...patch(current) } } }
   })
-  const patchPush = (patch: Partial<RolePush>) => patchRole({ push: { ...role.push, ...patch } })
-  const patchCaps = (patch: Partial<RoleCapabilities>) => patchRole({ capabilities: { ...role.capabilities, ...patch } })
+  const patchPush = (patch: Partial<RolePush>) => patchRole(current => ({ push: { ...current.push, ...patch } }))
+  const patchCaps = (patch: Partial<RoleCapabilities>) => patchRole(current => ({ capabilities: { ...current.capabilities, ...patch } }))
   const toggleTool = (tool: PolicyTool, on: boolean) => patchCaps({
     tools: on ? [...role.capabilities.tools.filter(x => x !== tool), tool] : role.capabilities.tools.filter(x => x !== tool),
   })
-  const agentOn = !isGuest && role.capabilities.agent
 
-  return <div className="space-y-4 rounded-lg border p-3">
-    <div className="flex flex-wrap items-center gap-2">
-      <Input
-        className="h-8 w-44"
-        value={role.name}
-        onChange={e => patchRole({ name: e.target.value })}
-        aria-label={`角色 ${roleId} 的名称`}
-        placeholder="角色名称"
-      />
-      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{roleId}</code>
-      {builtIn ? <Badge variant="secondary">内置</Badge> : <Badge variant="outline">自定义</Badge>}
-      <span className="text-xs text-muted-foreground">显式指派 {memberCount} 人</span>
-      <div className="ml-auto flex items-center gap-2">
-        {!builtIn && (confirmDelete
-          ? <>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Checkbox checked onCheckedChange={c => setConfirmDelete(c === true)} aria-label="确认删除角色" />
-              成员将回游客
-            </label>
-            <Button type="button" variant="outline" size="xs" onClick={() => setConfirmDelete(false)}>取消</Button>
-            <Button type="button" variant="destructive" size="xs" onClick={onDelete}>确认删除</Button>
-          </>
-          : <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
-            <Trash2 className="size-3.5" />删除角色
-          </Button>)}
-      </div>
-    </div>
+  const create = () => {
+    const name = newName.trim()
+    if (!name) return
+    const { id, role: created } = newCustomRole(name, roleIds)
+    update(p => ({ ...p, roles: { ...p.roles, [id]: created } }))
+    onRoleChange(id)
+    setNewName('')
+    toast.success(`已加入角色「${name}」的草稿，能力与推送默认关闭`)
+  }
+  const remove = () => {
+    update(p => deleteRole(p, roleId))
+    onRoleChange(GUEST_ROLE_ID)
+    setConfirmRoleId(null)
+    toast.warning(`已从草稿删除角色「${role.name}」${memberCount ? `，${memberCount} 名成员改为游客` : ''}`)
+  }
 
-    <div className="space-y-2">
-      <div className="flex items-center gap-2">
-        <Label className="text-sm font-bold">推送</Label>
-        <span className="text-xs text-muted-foreground">只允许私聊本人及显式勾选的已保存白名单工号</span>
+  return <Card className="gap-0">
+    <CardContent className="space-y-5">
+      <div>
+        <h2 className="text-base font-bold">{mode === 'capabilities' ? '角色能力' : '角色的推送规则'}</h2>
+        <p className="mt-1 text-sm leading-6 text-muted-foreground">{mode === 'capabilities'
+          ? '消息获准接入后，按人员的唯一角色决定可用能力。执行定时任务需要 Agent 和定时任务能力，不等于能推送结果。'
+          : '这是角色的主动发送授权，不影响正常的原路回复。即时派发和定时推送分别开启，均只发私聊。'}</p>
       </div>
-      <div className="grid gap-3 md:grid-cols-3">
-        <div className="space-y-1.5">
-          <Label className="text-xs text-muted-foreground">推送范围</Label>
+      <div className="flex flex-wrap items-center gap-3 rounded-md bg-muted/40 p-3">
+        <Label htmlFor={`permission-${mode}-role`}>编辑角色</Label>
+        <Select value={roleId} onValueChange={id => { setConfirmRoleId(null); onRoleChange(id) }}>
+          <SelectTrigger id={`permission-${mode}-role`} className="w-full sm:w-56"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {roleIds.map(id => <SelectItem key={id} value={id}>{draft.roles[id]!.name || id}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Badge variant={builtIn ? 'secondary' : 'outline'}>{builtIn ? '内置角色' : '自定义角色'}</Badge>
+        <span className="text-xs text-muted-foreground">草稿中 {memberCount} 名成员</span>
+      </div>
+
+      {mode === 'push' ? <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
+            <span><span className="block text-sm font-bold">即时派发</span><span className="text-xs text-muted-foreground">发起时立即发送</span></span>
+            <Switch checked={role.push.immediate} disabled={role.push.scope === 'reply_only'} onCheckedChange={checked => patchPush({ immediate: checked })} aria-label="即时派发" />
+          </label>
+          <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
+            <span><span className="block text-sm font-bold">定时推送</span><span className="text-xs text-muted-foreground">定时任务的结果通知</span></span>
+            <Switch checked={role.push.scheduled} disabled={role.push.scope === 'reply_only'} onCheckedChange={checked => patchPush({ scheduled: checked })} aria-label="定时推送" />
+          </label>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="permission-push-scope">推送范围</Label>
           <Select value={role.push.scope} onValueChange={value => {
             const scope = value as RolePush['scope']
             patchPush({
@@ -175,166 +168,86 @@ function RoleCard({ roleId, role, memberCount, candidates, view, update, confirm
               ...(scope === 'reply_only' ? { immediate: false, scheduled: false } : {}),
             })
           }}>
-            <SelectTrigger className="w-full" aria-label={`角色 ${roleId} 的推送范围`}><SelectValue /></SelectTrigger>
+            <SelectTrigger id="permission-push-scope" className="w-full sm:w-72"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="reply_only">仅原路回复</SelectItem>
               <SelectItem value="self">仅私聊本人</SelectItem>
               <SelectItem value="selected">私聊本人及指定白名单成员</SelectItem>
             </SelectContent>
           </Select>
+          <p className="text-xs leading-5 text-muted-foreground">{role.push.scope === 'reply_only'
+            ? '此范围不允许主动发送。选定私聊范围后，再分别开启即时或定时推送。'
+            : '本人是发起人的 WeLink 工号，定时通知本人也算主动推送。'}</p>
         </div>
-        <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
-          <span className="text-sm">主动派发（immediate）</span>
-          <Switch checked={role.push.immediate} disabled={role.push.scope === 'reply_only'} onCheckedChange={checked => patchPush({ immediate: checked })} aria-label={`角色 ${roleId} 的主动派发`} />
-        </label>
-        <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
-          <span className="text-sm">定时推送（scheduled）</span>
-          <Switch checked={role.push.scheduled} disabled={role.push.scope === 'reply_only'} onCheckedChange={checked => patchPush({ scheduled: checked })} aria-label={`角色 ${roleId} 的定时推送`} />
-        </label>
-      </div>
-      {role.push.scope === 'selected' && <CandidatePicker
-        candidates={candidates}
-        selected={role.push.recipients}
-        onToggle={(id, on) => patchPush({
-          recipients: on
-            ? [...role.push.recipients.filter(x => normId(x) !== normId(id)), id]
-            : role.push.recipients.filter(x => normId(x) !== normId(id)),
-        })}
-      />}
-    </div>
-
-    <div className="space-y-2 rounded-lg border bg-muted/15 p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Label className="text-sm font-bold">能力</Label>
-        {isGuest && <span className="text-xs text-muted-foreground">内置游客固定关闭 Agent / 定时 / 文件与网络工具 / 工作区，无开启入口</span>}
-      </div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="flex items-center justify-between gap-3 rounded-lg border bg-card p-3">
-          <span className="text-sm">Agent 会话</span>
-          <Switch checked={agentOn} disabled={isGuest} onCheckedChange={checked => patchCaps({ agent: checked })} aria-label="Agent 会话" />
-        </label>
-        <label className="flex items-center justify-between gap-3 rounded-lg border bg-card p-3">
-          <span className="text-sm">定时任务</span>
-          <Switch checked={!isGuest && role.capabilities.schedule} disabled={isGuest} onCheckedChange={checked => patchCaps({ schedule: checked })} aria-label="定时任务" />
-        </label>
-        <div className="space-y-1.5">
-          <Label className="text-xs text-muted-foreground">工作区</Label>
-          <Select
-            value={isGuest ? 'none' : role.capabilities.workspace}
-            onValueChange={value => patchCaps({ workspace: value as RoleCapabilities['workspace'] })}
-            disabled={isGuest}
-          >
-            <SelectTrigger className="w-full" aria-label="工作区"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">none（无工作区）</SelectItem>
-              <SelectItem value="read">read（只读）</SelectItem>
-              <SelectItem value="write">write（读写）</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      <div className="space-y-1.5">
-        <Label className="text-xs text-muted-foreground">文件与网络工具</Label>
-        <div className="flex flex-wrap gap-x-4 gap-y-2">
-          {POLICY_TOOLS.map(tool => <label key={tool} className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={!isGuest && role.capabilities.tools.includes(tool)}
-              disabled={isGuest}
-              onCheckedChange={checked => toggleTool(tool, checked === true)}
-              aria-label={TOOL_LABELS[tool]}
-            />
-            <span>{TOOL_LABELS[tool]}</span>
-            <span className="font-mono text-[10px] text-muted-foreground">{tool}</span>
-          </label>)}
-        </div>
-        <p className="text-xs text-muted-foreground">bash 本机执行、邮件、Skill、MCP 不在本策略内开放，不提供开启入口。</p>
-      </div>
-      {agentOn
-        ? <div className="space-y-1.5">
-            <Label className="text-xs text-muted-foreground">行为提示（behaviorPrompt）</Label>
-            <Textarea
-              className="min-h-20 font-mono text-xs"
-              value={role.capabilities.behaviorPrompt}
-              onChange={e => patchCaps({ behaviorPrompt: e.target.value })}
-              placeholder="注入该角色 Agent 会话的行为约束提示"
-              aria-label={`角色 ${roleId} 的行为提示`}
-            />
+        {role.push.scope === 'selected' && <CandidatePicker
+          key={roleId}
+          candidates={selectableRecipients(view.candidates, draft)}
+          selected={role.push.recipients}
+          onToggle={(id, on) => patchPush({
+            recipients: on
+              ? [...role.push.recipients.filter(x => normId(x) !== normId(id)), id]
+              : role.push.recipients.filter(x => normId(x) !== normId(id)),
+          })}
+        />}
+      </div> : <>
+        {isGuest ? <Alert><AlertDescription>游客可使用已发布的 FAQ，不开放 Agent、定时任务、工作区或工具。</AlertDescription></Alert> : <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
+              <span className="text-sm font-bold">Agent 会话</span>
+              <Switch checked={agentOn} onCheckedChange={checked => patchCaps({ agent: checked })} aria-label="Agent 会话" />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
+              <span className="text-sm font-bold">定时任务执行</span>
+              <Switch checked={role.capabilities.schedule} onCheckedChange={checked => patchCaps({ schedule: checked })} aria-label="定时任务执行" />
+            </label>
           </div>
-        : <p className="text-xs text-muted-foreground">未启用 Agent：无行为提示（不展示编辑）。</p>}
-    </div>
-  </div>
-}
-
-/** ① 策略角色：内置 guest/admin + 自定义角色（ID 稳定生成，不接受手填）。 */
-export function PolicyRolesCard({ draft, view, update }: PolicyDraftProps) {
-  const [newName, setNewName] = useState('')
-  const [confirmRoleId, setConfirmRoleId] = useState<string | null>(null)
-  const roleIds = Object.keys(draft.roles)
-  const customIds = roleIds.filter(id => id !== GUEST_ROLE_ID && id !== ADMIN_ROLE_ID).sort()
-  const memberCountOf = (roleId: string) => Object.values(draft.people).filter(x => x === roleId).length
-  // 收件候选 = 已保存白名单（服务端 candidates 唯一判定）− 本草稿已拉黑/已删除人员。
-  const recipientsCandidates = selectableRecipients(view.candidates, draft)
-  const create = () => {
-    const name = newName.trim()
-    if (!name) return
-    const { id, role } = newCustomRole(name, roleIds)
-    update(p => ({ ...p, roles: { ...p.roles, [id]: role } }))
-    setNewName('')
-    toast.success(`已新建自定义角色「${name}」（ID ${id}，能力与推送默认关闭）`)
-  }
-  const renderRole = (roleId: string) => <RoleCard
-    key={roleId}
-    roleId={roleId}
-    role={draft.roles[roleId]!}
-    memberCount={memberCountOf(roleId)}
-    candidates={recipientsCandidates}
-    view={view}
-    update={update}
-    confirmDelete={confirmRoleId === roleId}
-    setConfirmDelete={on => setConfirmRoleId(on ? roleId : null)}
-    onDelete={() => {
-      const count = memberCountOf(roleId)
-      update(p => deleteRole(p, roleId))
-      setConfirmRoleId(null)
-      if (count > 0) toast.warning(`已删除角色 ${roleId}，${count} 名成员回游客`)
-      else toast.success(`已删除角色 ${roleId}`)
-    }}
-  />
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-4 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">策略角色</h2>
-        <Badge variant="secondary">整份策略原子保存</Badge>
-      </div>
-      <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer font-medium">角色口径</summary>
-        <p className="mt-2 leading-5">
-          系统内置 guest / admin 两个角色（不可删除）；自定义角色由后台按名称生成稳定 ID，不接受手填 ID（team 为保留 ID，不再使用）。
-          删除自定义角色后其成员回游客；一人一角色，人员白名单（policy.people）不提升角色，黑名单 = 拒绝唤醒。
-        </p>
-      </details>
-      {renderRole(GUEST_ROLE_ID)}
-      {renderRole(ADMIN_ROLE_ID)}
-      {customIds.map(renderRole)}
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
-        <Input
-          className="h-8 w-56"
-          value={newName}
-          onChange={e => setNewName(e.target.value)}
-          placeholder="新角色名称（ID 自动生成）"
-          aria-label="新角色名称"
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); create() } }}
-        />
-        <Button type="button" variant="outline" size="sm" onClick={create} disabled={!newName.trim()}>
-          <Plus className="size-4" />新建自定义角色
-        </Button>
-        <span className="text-xs text-muted-foreground">新建后能力与推送默认全关（fail-closed），需显式开启。</span>
-      </div>
+          <div className="space-y-3 rounded-lg border p-4">
+            <h3 className="text-sm font-bold">Agent 的工作区与工具</h3>
+            <div className="space-y-1.5">
+              <Label htmlFor="permission-workspace">个人工作区</Label>
+              <Select value={role.capabilities.workspace} onValueChange={value => patchCaps({ workspace: value as RoleCapabilities['workspace'] })}>
+                <SelectTrigger id="permission-workspace" className="w-full sm:w-56"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">无工作区</SelectItem>
+                  <SelectItem value="read">只读</SelectItem>
+                  <SelectItem value="write">读写</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="text-sm font-medium">文件与网络工具</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {POLICY_TOOLS.map(tool => <label key={tool} className="flex items-center gap-2 text-sm">
+                <Checkbox checked={role.capabilities.tools.includes(tool)} onCheckedChange={checked => toggleTool(tool, checked === true)} aria-label={TOOL_LABELS[tool]} />
+                <span>{TOOL_LABELS[tool]}</span>
+              </label>)}
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">本机命令、邮件、Skill 和 MCP 不在此开放。{!agentOn && '未启用 Agent 时，不使用此处的工具与工作区。'}</p>
+          </div>
+          {agentOn && <div className="space-y-1.5">
+            <Label htmlFor="permission-behavior-prompt">行为提示</Label>
+            <Textarea id="permission-behavior-prompt" className="min-h-20" value={role.capabilities.behaviorPrompt} onChange={e => patchCaps({ behaviorPrompt: e.target.value })} placeholder="描述该角色的 Agent 应遵守的行为约束（不授予额外权限）" />
+          </div>}
+        </div>}
+        <div className="space-y-3 border-t pt-4">
+          <h3 className="text-sm font-bold">管理角色</h3>
+          <p className="text-xs leading-5 text-muted-foreground">仅游客和管理员是内置角色，不可删除。自定义角色的能力和推送默认关闭；删除后，该角色的成员回到游客。</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input className="w-full sm:w-56" value={role.name} onChange={e => patchRole(() => ({ name: e.target.value }))} aria-label="当前角色名称" placeholder="当前角色名称" />
+            {!builtIn && (confirmRoleId === roleId ? <>
+              <Button type="button" variant="destructive" size="sm" onClick={remove}>确认删除角色</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmRoleId(null)}>取消</Button>
+            </> : <Button type="button" variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setConfirmRoleId(roleId)}><Trash2 className="size-4" />删除角色</Button>)}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input className="w-full sm:w-56" value={newName} onChange={e => setNewName(e.target.value)} placeholder="新角色名称" aria-label="新角色名称" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); create() } }} />
+            <Button type="button" variant="outline" size="sm" onClick={create} disabled={!newName.trim()}><Plus className="size-4" />新建自定义角色</Button>
+          </div>
+        </div>
+      </>}
     </CardContent>
   </Card>
 }
 
-/** ② 人员指派与拉黑：policy.people 即人员白名单（新增=guest、选游客保留记录）；删除/拉黑联动清指派、收件人、绑定。 */
 export function PolicyPeopleCard({ draft, view, update }: PolicyDraftProps) {
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState<'all' | 'assigned'>('all')
@@ -347,171 +260,103 @@ export function PolicyPeopleCard({ draft, view, update }: PolicyDraftProps) {
     const id = newPerson.trim()
     if (!id) return
     if (blockedSet.has(normId(id))) {
-      toast.warning(`${id} 在黑名单中：请先解除拉黑再加入人员名单`)
+      toast.warning(`${id} 在黑名单中：请先解除拉黑再加入白名单`)
       return
     }
-    if (Object.keys(draft.people).some(k => normId(k) === normId(id))) {
-      toast.message(`${id} 已在人员名单中`)
+    if (Object.keys(draft.people).some(key => normId(key) === normId(id))) {
+      toast.message(`${id} 已在人员白名单中`)
       setNewPerson('')
       return
     }
     update(p => ({ ...p, people: { ...p.people, [id]: GUEST_ROLE_ID } }))
     setNewPerson('')
-    toast.success(`已加入 ${id}（游客）——保存后生效；收件人勾选需保存后才可选`)
+    toast.success(`已将 ${id} 加入草稿（游客），保存后生效`)
   }
 
-  const assign = (id: string, roleId: string) => update(p => {
-    // 每条记录必须保留：选游客 = 显式 guest 记录，不删除；显式指派走同一原子保存。
-    return assignPersonRole(p, id, roleId)
-  })
-
-  const block = (id: string) => {
-    const roleId = draft.people[id]
-    const recipientRoles = Object.entries(draft.roles)
-      .filter(([, role]) => role.push.recipients.some(x => normId(x) === normId(id)))
-      .map(([rid]) => rid)
-    const boundAccounts = Object.values(draft.adminBindings).filter(bound => normId(bound) === normId(id))
-    const cleared: string[] = []
-    if (roleId) cleared.push('角色指派')
-    if (recipientRoles.length) cleared.push(`${recipientRoles.length} 个角色的收件人`)
-    if (boundAccounts.length) cleared.push(`${boundAccounts.length} 个后台账号绑定`)
-    update(p => blockPerson(p, id))
-    toast.warning(`已拉黑 ${id}，同时清除：${cleared.length ? cleared.join('、') : '（无关联指派/收件人/绑定）'}`)
+  const revoke = (id: string, blocked: boolean) => {
+    update(p => blocked ? blockPerson(p, id) : removePerson(p, id))
+    toast.warning(`已在草稿中${blocked ? '拉黑' : '移除'} ${id}，并清除关联的角色、收件人和账号绑定`)
   }
 
-  const remove = (id: string) => {
-    const roleId = draft.people[id]
-    const recipientRoles = Object.entries(draft.roles)
-      .filter(([, role]) => role.push.recipients.some(x => normId(x) === normId(id)))
-      .map(([rid]) => rid)
-    const boundAccounts = Object.values(draft.adminBindings).filter(bound => normId(bound) === normId(id))
-    update(p => removePerson(p, id))
-    const bits: string[] = []
-    if (roleId) bits.push(`角色 ${roleId}`)
-    if (recipientRoles.length) bits.push(`${recipientRoles.length} 个角色的收件人`)
-    if (boundAccounts.length) bits.push(`${boundAccounts.length} 个后台账号绑定`)
-    toast.warning(`已从人员名单移除 ${id}${bits.length ? `，并清除：${bits.join('、')}` : ''}`)
-  }
+  const q = normId(query)
+  const rows = Object.keys(draft.people).filter(id => (!q || normId(id).includes(q)) && (only === 'all' || draft.people[id] !== GUEST_ROLE_ID))
 
-  const q = query.trim().toLowerCase()
-  const rows = Object.keys(draft.people).filter(id => {
-    if (q && !id.toLowerCase().includes(q)) return false
-    if (only === 'assigned') return draft.people[id] !== GUEST_ROLE_ID
-    return true
-  })
-
-  return <Card className="border-0 bg-transparent shadow-none" id="users-people">
-    <CardContent className="space-y-4 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-bold">人员指派与拉黑</h2>
-        <Badge variant="secondary">policy.people 即人员白名单</Badge>
-      </div>
-      <p className="text-xs leading-5 text-muted-foreground">
-        这里的人员名单（policy.people）就是 Bot 的私聊人员白名单：一人一角色，新增默认游客；选「游客」会保留记录（不删除），删除/拉黑会联动清掉该人的角色指派、角色收件人引用与后台账号绑定；保存后新人员约 5 秒生效。
-      </p>
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
-        <Input
-          className="h-8 w-56"
-          value={newPerson}
-          onChange={e => setNewPerson(e.target.value)}
-          placeholder="新增工号（默认游客）"
-          aria-label="新增工号"
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addPerson() } }}
-        />
-        <Button type="button" variant="outline" size="sm" onClick={addPerson} disabled={!newPerson.trim()}>
-          <UserPlus className="size-4" />新增人员
-        </Button>
-        <span className="text-xs text-muted-foreground">新增后需保存策略才生效；角色收件人勾选以已保存名单为准（服务端唯一判定）。</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          className="h-9 max-w-xs"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="搜索工号"
-          aria-label="搜索工号"
-        />
-        <div className="flex gap-1">
-          {([['all', '全部'], ['assigned', '已指派']] as const).map(([value, label]) => (
-            <Button key={value} type="button" size="xs" variant={only === value ? 'default' : 'outline'} onClick={() => setOnly(value)}>{label}</Button>
-          ))}
+  return <div className="space-y-4">
+    <section aria-labelledby="permission-person-outcomes" className="rounded-lg border bg-card p-4 sm:p-5">
+      <h2 id="permission-person-outcomes" className="text-base font-bold">来源通过后，按工号判断</h2>
+      <p className="mt-1 text-sm leading-6 text-muted-foreground">可信私聊和通过群门禁的消息共用这份人员名单。以下结果以权限策略有效为前提，管理员也不例外。</p>
+      <dl className="mt-3 grid gap-3 md:grid-cols-3">
+        <div className="rounded-md bg-destructive/7 p-3"><dt className="text-sm font-bold">黑名单 · 静默</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">优先拒绝。不回复，不进入会话。</dd></div>
+        <div className="rounded-md bg-mint/65 p-3"><dt className="text-sm font-bold">白名单 · 可对话</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">允许建立会话，再按该人的唯一角色处理。</dd></div>
+        <div className="rounded-md bg-muted/40 p-3"><dt className="text-sm font-bold">名单外 · 仅提示</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">只回固定开通提示，不建会话、不查 FAQ、不调用 Agent。</dd></div>
+      </dl>
+    </section>
+    <Card className="gap-0">
+      <CardContent className="space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-base font-bold">人员白名单 <Badge variant="secondary">{Object.keys(draft.people).length} 人</Badge></h2>
+          <p className="text-sm leading-6 text-muted-foreground">新增默认游客，保存后才能改角色或被勾为收件人。拉黑或移除会同时撤销角色、收件人引用和后台绑定；重新加入不会恢复旧授权。</p>
         </div>
-        <span className="text-xs text-muted-foreground">人员 {Object.keys(draft.people).length} 人；收件人候选共 {view.candidates.length} 人（已保存）。</span>
-      </div>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>工号</TableHead>
-            <TableHead className="w-56">角色</TableHead>
-            <TableHead className="w-40">操作</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.length === 0 && (
-            <TableRow><TableCell colSpan={3} className="text-sm text-muted-foreground">没有匹配的人员</TableCell></TableRow>
-          )}
-          {rows.map(id => {
-            const roleId = draft.people[id]
-            const unknownRole = roleId && !draft.roles[roleId]
-            return <TableRow key={id}>
-              <TableCell className="font-mono text-xs">{id}</TableCell>
-              <TableCell>
-                <Select
-                  value={roleId ?? GUEST_ROLE_ID}
-                  onValueChange={value => assign(id, value)}
-                  disabled={blockedSet.has(normId(id)) || !savedPeople.has(normId(id))}
-                >
-                  <SelectTrigger className="w-full" aria-label={`${id} 的角色`}><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {unknownRole && <SelectItem value={roleId!} disabled>未知角色 {roleId}</SelectItem>}
-                    {roleEntries.map(([rid, role]) => (
-                      <SelectItem key={rid} value={rid}>
-                        {rid === GUEST_ROLE_ID ? `${role.name}（显式记录）` : `${role.name}（${rid}）`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </TableCell>
-              <TableCell>
-                <div className="flex items-center gap-1">
-                  {blockedSet.has(normId(id))
-                    ? <Button type="button" variant="outline" size="xs" onClick={() => update(p => unblockPerson(p, id))}>解除拉黑</Button>
-                    : <>
-                      <Button type="button" variant="outline" size="xs" onClick={() => block(id)}><Ban className="size-3.5" />拉黑</Button>
-                      <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" onClick={() => remove(id)}>
-                        <Trash2 className="size-3.5" />移除
-                      </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input className="w-full sm:w-56" value={newPerson} onChange={e => setNewPerson(e.target.value)} placeholder="新增工号（默认游客）" aria-label="新增工号" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addPerson() } }} />
+          <Button type="button" variant="outline" size="sm" onClick={addPerson} disabled={!newPerson.trim()}><UserPlus className="size-4" />新增人员</Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <Input className="h-8 w-full sm:w-56" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索工号" aria-label="搜索工号" />
+          <div className="flex gap-1">
+            {([['all', '全部'], ['assigned', '非游客']] as const).map(([value, label]) => <Button key={value} type="button" size="xs" aria-pressed={only === value} variant={only === value ? 'default' : 'outline'} onClick={() => setOnly(value)}>{label}</Button>)}
+          </div>
+          <span className="text-xs text-muted-foreground">已保存的收件人候选 {view.candidates.length} 人</span>
+        </div>
+        <Table>
+          <TableHeader><TableRow><TableHead>工号</TableHead><TableHead className="w-56">角色（单选）</TableHead><TableHead className="w-40">操作</TableHead></TableRow></TableHeader>
+          <TableBody>
+            {rows.length === 0 && <TableRow><TableCell colSpan={3} className="text-sm text-muted-foreground">{Object.keys(draft.people).length ? '没有匹配的人员' : '白名单暂无人员'}</TableCell></TableRow>}
+            {rows.map(id => {
+              const roleId = draft.people[id]!
+              const saved = savedPeople.has(normId(id))
+              const blocked = blockedSet.has(normId(id))
+              return <TableRow key={id}>
+                <TableCell className="whitespace-nowrap font-mono text-xs">{id} {!saved && <Badge variant="outline" className="ml-1 font-sans">待保存</Badge>}</TableCell>
+                <TableCell>
+                  <Select value={roleId} onValueChange={value => update(p => assignPersonRole(p, id, value))} disabled={blocked || !saved}>
+                    <SelectTrigger className="w-full min-w-24" aria-label={`${id} 的角色`}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {!draft.roles[roleId] && <SelectItem value={roleId} disabled>未知角色 {roleId}</SelectItem>}
+                      {roleEntries.map(([rid, role]) => <SelectItem key={rid} value={rid}>{role.name || rid}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1">
+                    {blocked ? <Button type="button" variant="outline" size="xs" onClick={() => update(p => unblockPerson(p, id))}>解除拉黑</Button> : <>
+                      <Button type="button" variant="outline" size="xs" onClick={() => revoke(id, true)} aria-label={`拉黑 ${id}`}><Ban className="size-3.5" />拉黑</Button>
+                      <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" onClick={() => revoke(id, false)} aria-label={`移除 ${id}`}><Trash2 className="size-3.5" />移除</Button>
                     </>}
-                </div>
-              </TableCell>
-            </TableRow>
-          })}
-        </TableBody>
-      </Table>
-
-      {draft.blocked.length > 0 && <div className="space-y-1.5">
-        <Label className="text-xs text-muted-foreground">黑名单（拒绝唤醒，{draft.blocked.length} 人）</Label>
-        <div className="flex flex-wrap gap-1">
-          {draft.blocked.map(id => <span key={id} className="inline-flex items-center gap-1">
-            <Badge variant="destructive" className="font-mono">{id}</Badge>
-            <button
-              type="button"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => update(p => unblockPerson(p, id))}
-              aria-label={`解除拉黑 ${id}`}
-            ><X className="size-3.5" /></button>
-          </span>)}
-        </div>
-        <p className="text-xs text-muted-foreground">解除拉黑后如需恢复使用，请在人员名单重新添加（默认游客）。</p>
-      </div>}
-    </CardContent>
-  </Card>
+                  </div>
+                </TableCell>
+              </TableRow>
+            })}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+    <Card className="gap-0">
+      <CardContent className="space-y-2">
+        <h2 className="text-base font-bold">人员黑名单 <Badge variant="outline">{draft.blocked.length} 人</Badge></h2>
+        <p className="text-sm leading-6 text-muted-foreground">黑名单优先。解除拉黑不会自动加入白名单；如需恢复，请重新添加。</p>
+        {draft.blocked.length === 0 ? <p className="text-sm text-muted-foreground">黑名单暂无人员。</p> : <div className="flex flex-wrap gap-2">
+          {draft.blocked.map(id => <Badge key={id} variant="destructive" className="font-mono">
+            {id}<button type="button" className="ml-0.5" onClick={() => update(p => unblockPerson(p, id))} aria-label={`解除拉黑 ${id}`}><X className="size-3" /></button>
+          </Badge>)}
+        </div>}
+      </CardContent>
+    </Card>
+  </div>
 }
 
-/** ③ 后台账号绑定：现有用户列表逐个下拉绑定人员名单工号，不自动推断。 */
 export function PolicyBindingsCard({ draft, view, update }: PolicyDraftProps) {
   const blockedSet = new Set(draft.blocked.map(normId))
-  const peopleSet = new Set(Object.keys(draft.people).map(normId))
   const bindable = Object.keys(draft.people).filter(id => !blockedSet.has(normId(id)))
   const bind = (operatorId: number, personId: string | null) => update(p => {
     const key = String(operatorId)
@@ -525,74 +370,39 @@ export function PolicyBindingsCard({ draft, view, update }: PolicyDraftProps) {
     boundCounts.set(normId(bound), (boundCounts.get(normId(bound)) ?? 0) + 1)
   }
   const duplicated = [...boundCounts.entries()].filter(([, n]) => n > 1).map(([id]) => id)
-  const roleOfBound = (bound: string): { roleId: string; name: string } | null => {
-    const norm = normId(bound)
-    for (const [key, roleId] of Object.entries(draft.people)) {
-      if (normId(key) === norm) {
-        const role = draft.roles[roleId]
-        return role ? { roleId, name: role.name } : { roleId, name: `未知角色 ${roleId}` }
-      }
-    }
-    return null
-  }
 
-  return <Card className="border-0 bg-transparent shadow-none">
-    <CardContent className="space-y-4 px-0 py-5">
-      <div className="flex flex-wrap items-center gap-2">
+  return <Card className="gap-0">
+    <CardContent className="space-y-4">
+      <div>
         <h2 className="text-base font-bold">后台账号绑定</h2>
-        <Badge variant="secondary">不自动推断</Badge>
+        <p className="mt-1 text-sm leading-6 text-muted-foreground">后台登录账号 → 白名单工号 → 该工号的角色。绑定用于核实手动派发或创建定时任务的发起身份，不改变后台登录权限。</p>
       </div>
-      <p className="text-xs leading-5 text-muted-foreground">
-        把后台账号（登录用户名）显式绑定到 WeLink 工号：绑定后，本页「主动派发」与定时任务收件范围都按该工号所属角色的推送范围执行。
-        只能从现有用户列表与人员名单中选，不做任何自动推断；已拉黑工号不可绑定。
-      </p>
-      {view.operators.length === 0 ? (
-        <p className="text-sm text-muted-foreground">暂无后台账号（用户列表为空）。</p>
-      ) : <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>后台账号</TableHead>
-            <TableHead className="w-64">绑定 WeLink 工号</TableHead>
-            <TableHead>绑定后角色</TableHead>
-          </TableRow>
-        </TableHeader>
+      <Alert><AlertDescription>未绑定不能代发或创建定时任务。保存前，后台仍按已保存的绑定和角色授权运行。</AlertDescription></Alert>
+      {view.operators.length === 0 ? <p className="text-sm text-muted-foreground">暂无可绑定的后台账号。</p> : <Table>
+        <TableHeader><TableRow><TableHead>后台登录账号</TableHead><TableHead className="w-64">WeLink 工号</TableHead><TableHead>绑定后角色</TableHead></TableRow></TableHeader>
         <TableBody>
           {view.operators.map(op => {
             const bound = draft.adminBindings[String(op.id)]
-            const missing = bound && !peopleSet.has(normId(bound))
-            const role = bound ? roleOfBound(bound) : null
+            const person = bound && bindable.find(id => normId(id) === normId(bound))
+            const role = person ? draft.roles[draft.people[person]!] : undefined
             return <TableRow key={op.id}>
+              <TableCell><span className="font-mono text-xs">{op.username}</span>{op.id === view.requestingUserId && <Badge variant="info" className="ml-2">当前登录</Badge>}</TableCell>
               <TableCell>
-                <span className="font-mono text-xs">{op.username}</span>
-                {op.id === view.requestingUserId && <Badge variant="info" className="ml-2">当前登录</Badge>}
-              </TableCell>
-              <TableCell>
-                <Select
-                  value={bound ?? '__none__'}
-                  onValueChange={value => bind(op.id, value === '__none__' ? null : value)}
-                >
-                  <SelectTrigger className="w-full" aria-label={`${op.username} 的绑定工号`}><SelectValue /></SelectTrigger>
+                <Select value={person || bound || '__none__'} onValueChange={value => bind(op.id, value === '__none__' ? null : value)}>
+                  <SelectTrigger className="w-full min-w-28" aria-label={`${op.username} 的绑定工号`}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none__">未绑定</SelectItem>
-                    {missing && <SelectItem value={bound!} disabled>{bound}（不在人员名单）</SelectItem>}
+                    {bound && !person && <SelectItem value={bound} disabled>{bound}（不在有效白名单）</SelectItem>}
                     {bindable.map(id => <SelectItem key={id} value={id}>{id}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </TableCell>
-              <TableCell>
-                {bound
-                  ? (role ? <Badge variant="secondary">{role.name}</Badge> : <Badge variant="warning">未指派（按游客）</Badge>)
-                  : <span className="text-xs text-muted-foreground">未绑定（派发 / 定时推送不可用）</span>}
-              </TableCell>
+              <TableCell>{role ? <Badge variant="secondary">{role.name}</Badge> : bound ? <Badge variant="warning">绑定工号无有效角色</Badge> : <span className="text-xs text-muted-foreground">未绑定</span>}</TableCell>
             </TableRow>
           })}
         </TableBody>
       </Table>}
-      {duplicated.length > 0 && (
-        <Alert>
-          <AlertDescription>多个后台账号绑定同一工号（{duplicated.join('、')}）：推送会按同一角色范围执行，建议保持一人一号。</AlertDescription>
-        </Alert>
-      )}
+      {duplicated.length > 0 && <Alert><AlertDescription>多个后台账号绑定同一工号（{duplicated.join('、')}），将按同一角色范围授权。</AlertDescription></Alert>}
     </CardContent>
   </Card>
 }

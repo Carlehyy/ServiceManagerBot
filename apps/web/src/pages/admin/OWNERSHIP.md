@@ -9,7 +9,7 @@
 | 运行总览 | `/overview` | `apps/web/src/pages/admin/overview/**` | 01 |
 | 定时任务 | `/schedule` | `apps/web/src/pages/admin/schedule/**` | 02 |
 | 知识治理 | `/knowledge` | `apps/web/src/pages/admin/knowledge/**` | 03 |
-| 用户配置 | `/users` | `apps/web/src/pages/admin/users/**` | 04 |
+| 权限配置 | `/users` | `apps/web/src/pages/admin/users/**` | 04 |
 | 会话记录 | `/sessions` | `apps/web/src/pages/admin/sessions/**` | 05 |
 | 模型配置 | `/models` | `apps/web/src/pages/admin/models/**` | 06 |
 | 系统配置 | `/system` | `apps/web/src/pages/admin/system/**` | 07 |
@@ -19,9 +19,21 @@
 - 壳子（00）独占：`App.tsx`、`main.tsx`、`components/layout.tsx`、`lib/router.ts`。发现自己 Tab 的路由漏了，只允许补自己的路由注册并汇报，不得改其它 Tab 的文案或顺序。
 - 共享（勿无故改 API）：`pages/Login.tsx`、`lib/api.ts`、`lib/botApi.ts`、`lib/botConfig.ts`、`components/ui/*`。
 
-## 系统配置必须跳过、改由用户配置编辑的键清单（04/07 遵守，避免双入口）
+## 权限配置的区块深链
 
-以下键**只**在「用户配置」Tab（`pages/admin/users/`）编辑；「系统配置」的通用配置表单（`pages/admin/system/ConfigSection.tsx` 的 `USERS_OWNED_CONFIG_KEYS`）必须跳过它们，不得提供第二套编辑器：
+| 区块 | 深链 |
+|---|---|
+| 接入范围 | `/users#users-access-lists` |
+| 人员与角色 | `/users#users-people` |
+| 角色能力 | `/users#users-role-capabilities` |
+| 主动推送 | `/users#users-push` |
+| 后台绑定 | `/users#users-bindings` |
+
+## 权限配置与系统配置的字段归属（04/07）
+
+「权限配置」使用专用接口维护 `access_policy` 下的人员名单、角色、能力、主动推送和后台绑定。群聊接入名单也从该页维护。
+
+「系统配置」通用表单继续按 `USERS_OWNED_CONFIG_KEYS`（由 `pages/admin/system/ConfigSection.tsx` 再导出）跳过下列字段：
 
 `admins`、`team_members`、`role_policies`、`team_workspace_root`、
 `dm_whitelist`、`dm_blacklist`、
@@ -32,6 +44,7 @@
 
 注意：
 
-- `admin_acct` **留在系统配置**（系统通知账号 / 名单缺省派生源）；用户配置只以说明文字引用，不提供第二套编辑器。
-- `schedule_allowed` / `watcher_allowed` 是**旧名单**，放在用户配置是为了和工号名单一起管理，不得当成「第二套角色白名单」去覆盖 `admins` / `team_members`：`/定时` 与后台定时任务现在**仅管理员**可用，`schedule_allowed` 只保留“旧版按团队角色推导 / 兼容旧名单”的作用，不再单独授权调度；`watcher_allowed` 仍是观察类命令的许可名单。
-- 其余全部 L1 字段与 L2 文案（prompts / templates）归系统配置（07）；运维区（进程/端口/日志/PM2，原「运行」页）也在系统配置，不是运行总览。
+- `admin_acct` 归系统配置，用作系统通知账号及旧名单缺省派生源。现行管理员角色在权限配置的「人员与角色」分配。
+- 旧 `team` 角色、`schedule_allowed`、`watcher_allowed` 属于兼容配置。现行角色授权来自 `access_policy`。
+- 治理模式下，后台定时任务的创建、编辑执行内容和重新启用要求绑定工号及 `schedule`、`agent` 能力。编辑执行内容和重新启用还要求可信任务所有者。定时推送开关与收件范围在「主动推送」单独配置。
+- 其余全部 L1 字段与 L2 文案（prompts / templates）归系统配置（07）。运维区（进程/端口/日志/PM2，原「运行」页）也归系统配置。

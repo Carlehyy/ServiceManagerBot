@@ -7,12 +7,29 @@
  * SPA fallback（apps/smbot/src/http/server.ts 的 setNotFoundHandler）保证。
  */
 
+/** 权限配置页面的分区锚点，由页内导航和后台其他页面共用。 */
+export const ADMIN_PERMISSION_HASHES = {
+  accessLists: '#users-access-lists',
+  people: '#users-people',
+  roleCapabilities: '#users-role-capabilities',
+  push: '#users-push',
+  bindings: '#users-bindings',
+} as const
+
+export const ADMIN_PERMISSION_LINKS = {
+  accessLists: `/users${ADMIN_PERMISSION_HASHES.accessLists}`,
+  people: `/users${ADMIN_PERMISSION_HASHES.people}`,
+  roleCapabilities: `/users${ADMIN_PERMISSION_HASHES.roleCapabilities}`,
+  push: `/users${ADMIN_PERMISSION_HASHES.push}`,
+  bindings: `/users${ADMIN_PERMISSION_HASHES.bindings}`,
+} as const
+
 /** 7 个核心 Tab 的路由 path（顺序 = 顶部导航顺序，勿改） */
 export const ADMIN_TABS = [
   ['/overview', '运行总览'],
   ['/schedule', '定时任务'],
   ['/knowledge', '知识治理'],
-  ['/users', '用户配置'],
+  ['/users', '权限配置'],
   ['/sessions', '会话记录'],
   ['/models', '模型配置'],
   ['/system', '系统配置'],

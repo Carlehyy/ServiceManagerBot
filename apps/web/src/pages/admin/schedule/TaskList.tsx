@@ -102,7 +102,7 @@ export function UserTasksTab({ tasks, stateTasks, loading, access, identityMap, 
       <EmptyState
         icon={<CalendarClock className="size-4" />}
         title="还没有定时任务"
-        desc="创建任务后，ServiceManagerBot 会按 cron 频率自动执行；收件人按当前登录账号角色的推送范围勾选，执行成功后私聊通知。"
+        desc="任务按 cron 频率调度。启用权限治理时，私聊通知的收件人由定时推送策略决定。"
         action={(
           <Button type="button" onClick={onCreate} disabled={!canCreate} title={createDisabledReason || undefined}>
             <Plus className="size-4" />新建第一个任务
@@ -257,7 +257,9 @@ export function UserTasksTab({ tasks, stateTasks, loading, access, identityMap, 
                     ) : (
                       <span className="text-xs text-muted-foreground">未声明（只执行，不通知）</span>
                     )}
-                    <span className="text-[11px] text-muted-foreground">以任务内容中的「收件人：」行为准</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {gate.governed ? '实际投递以定时推送授权为准' : '以任务内容中的「收件人：」行为准'}
+                    </span>
                   </div>
 
                   {openRuns && (

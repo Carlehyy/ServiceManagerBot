@@ -7,7 +7,7 @@
  * 分类标注（现有已有 / 仅归位 / 未确认不做）见同目录 `NOTES.md`。
  */
 
-/** 归「用户配置」编辑的键：系统配置表单必须跳过（清单见 pages/admin/OWNERSHIP.md，04/07 遵守，避免双入口） */
+/** 系统配置表单跳过的权限字段（群聊接入及旧版兼容，归属见 pages/admin/OWNERSHIP.md）。 */
 export const USERS_OWNED_CONFIG_KEYS = new Set([
   'admins', 'team_members', 'role_policies', 'team_workspace_root',
   'dm_whitelist', 'dm_blacklist',
@@ -49,7 +49,7 @@ export const SECRET_STATUS_KEYS = new Set([
 
 export type SectionId = 'identity' | 'feature' | 'agentPath'
 
-/** 未落入 ①③ 且非密钥、非用户配置专属的现有键，归 ② 功能参数（保持可编辑，不发明新能力）。 */
+/** 未落入 ①③ 的其他可编辑字段归 ② 功能参数，密钥状态单独归 ④。 */
 export function sectionOf(key: string, value: unknown): SectionId | 'secret' {
   if (SECRET_STATUS_KEYS.has(key) || (value && typeof value === 'object' && (value as any).secret)) return 'secret'
   if (IDENTITY_KEYS.has(key)) return 'identity'

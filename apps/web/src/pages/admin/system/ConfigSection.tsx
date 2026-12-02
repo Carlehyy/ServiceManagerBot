@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
 import type { Cfg, FieldMeta } from '@/lib/botConfig'
+import { ADMIN_PERMISSION_LINKS } from '@/lib/router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,7 +15,7 @@ import { Search } from 'lucide-react'
 import { SectionHead } from '@/components/layout'
 import { USERS_OWNED_CONFIG_KEYS, sectionOf, type SectionId } from './sections'
 
-/** 07 系统配置：键位小节归位定义（用户配置专属键跳过清单等）见 ./sections.ts；此处保留再导出以维持 OWNERSHIP.md 所指入口不变。 */
+/** 07 系统配置。字段归类与权限配置跳过清单见 ./sections.ts，保留 OWNERSHIP.md 所指的再导出。 */
 export { USERS_OWNED_CONFIG_KEYS } from './sections'
 
 /** 07 系统配置：小节 ①–④（身份与对话行为 / 功能参数 / Agent 与路径 / 密钥状态）。L2 文案与运行日志在 L2Section / RuntimePage。 */
@@ -48,9 +49,17 @@ function ValueEditor({ k, value, meta, onChange }: { k: string; value: any; meta
   return <Input value={value ?? ''} onChange={e => onChange(e.target.value)} />
 }
 
-const KEY_NOTES: Record<string, string> = {
-  admin_acct: '系统通知账号 / 名单缺省派生源，本页可编；真正的管理员名单在「用户配置」维护。',
-  group_id: '默认群 ID（chat_key 兜底），不是响应名单；群响应名单在「用户配置」维护。',
+const KEY_NOTES: Record<string, ReactNode> = {
+  admin_acct: <>
+    系统通知账号，也用于旧名单的缺省推导。请在
+    <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 人员与角色</a>
+    分配管理员角色。
+  </>,
+  group_id: <>
+    默认群 ID，用于 chat_key 兜底。请在
+    <a href={ADMIN_PERMISSION_LINKS.accessLists} className="text-green-strong underline">权限配置 · 接入范围</a>
+    设置群聊响应名单。
+  </>,
 }
 
 const SECTIONS: Record<SectionId, { title: string; desc: string }> = {
@@ -92,7 +101,7 @@ export function SystemConfigSection() {
   const load = () => botApi<Cfg>('GET', '/config').then(d => { setCfg(d); setDraft({ ...d.values }) }).catch((e: any) => toast.error(e.message))
   useEffect(() => { load() }, [])
 
-  /** 跳过用户配置专属键（OWNERSHIP.md 清单）后，按小节归位；密钥键按值形状识别。 */
+  /** 应用 OWNERSHIP.md 的权限字段跳过清单后按小节归类。 */
   const grouped = useMemo(() => {
     const out: Record<SectionId | 'secret', string[]> = { identity: [], feature: [], agentPath: [], secret: [] }
     if (!cfg) return out

@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { ADMIN_PERMISSION_LINKS } from '@/lib/router'
 import { cn } from '@/lib/utils'
 import {
   createScheduleTask,
@@ -322,10 +323,10 @@ export function TaskDialog({ open, task, access, identity, onOpenChange, onSaved
           <DialogTitle>{viewMode ? '查看定时任务' : editing ? '编辑定时任务' : '新建定时任务'}</DialogTitle>
           <DialogDescription>
             {viewMode
-              ? '当前账号不是任务可信所有者：仅可查看执行配置（不发送修改）；暂停 / 删除请在任务列表操作。'
+              ? '当前仅可查看执行配置。编辑须为任务可信所有者，且具备定时任务与 Agent 能力。已绑定工号的账号可在任务列表暂停或删除。'
               : editing
                 ? <>任务 <span className="font-mono">{task?.id}</span>：修改后按新频率重新计算下次执行时间。</>
-                : '管理员创建的任务由 ServiceManagerBot 调度执行；执行成功后可私聊收件人（按当前登录账号角色的推送范围勾选）。'}
+                : '定时任务由 ServiceManagerBot 调度执行。执行成功后可向允许的收件人发送私聊通知。'}
           </DialogDescription>
         </DialogHeader>
 
@@ -403,11 +404,16 @@ export function TaskDialog({ open, task, access, identity, onOpenChange, onSaved
               </div>
               {!access.schedule ? (
                 <p className="text-xs text-muted-foreground">
-                  当前登录账号的角色未开启定时推送（scheduled）：任务只执行、不发送私聊；如需推送请到「用户配置 · 角色与策略」开启该角色的定时推送并勾选收件人。
+                  当前角色缺少定时任务能力（schedule）。请查看
+                  <a href={ADMIN_PERMISSION_LINKS.roleCapabilities} className="text-green-strong underline">权限配置 · 角色能力</a>。
                 </p>
               ) : access.candidates.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  当前登录账号的角色没有可推送收件人：需在「用户配置 · 角色与策略」为该角色勾选收件人（收件人需先加入人员名单并保存），未勾选时任务只执行、不发送私聊。
+                  当前角色没有可用的定时推送收件人。请在
+                  <a href={ADMIN_PERMISSION_LINKS.push} className="text-green-strong underline">权限配置 · 主动推送</a>
+                  查看定时推送开关和范围。指定收件人需先加入
+                  <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 人员与角色</a>
+                  中的人员白名单并保存。
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -439,7 +445,7 @@ export function TaskDialog({ open, task, access, identity, onOpenChange, onSaved
                   </AlertDescription>
                 </Alert>
               )}
-              <p className="text-xs text-muted-foreground">未勾选时只执行、不发送私聊。</p>
+              <p className="text-xs text-muted-foreground">未勾选收件人时不会发送私聊通知。</p>
             </div>
           )}
 

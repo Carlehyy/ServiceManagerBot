@@ -16,9 +16,8 @@ export interface SchedulePaths {
 export type SchedulerMode = 'shared' | 'isolated' | string
 
 /**
- * GET /api/admin/schedule 的收件治理块（additive）：governed 时定时任务收件人
- * 只能从 recipientCandidates（当前登录账号角色的推送范围）里勾选，无自由输入。
- * owner 为当前账号绑定信息；schedule 为当前角色是否开启定时推送；
+ * GET /api/admin/schedule 的权限视图：owner 为当前账号绑定信息，schedule 为当前角色的定时任务能力。
+ * 权限治理下，服务端按角色的定时推送策略生成 recipientCandidates，收件人只能从中勾选。
  * identity 为按任务 id 映射的归属/暂停信息（{owner, reason, origin, paused}，形状由 format.ts 容错解析）。
  */
 export interface ScheduleAccess {

@@ -73,7 +73,7 @@ export function taskActionGate(
 /** 创建门禁：登录绑定工号 + canManageAgentTasks（schedule+agent；服务端创建时复检收件人）。非治理旧轨全开。 */
 export function canCreateTask(access: ScheduleAccessView): { allowed: boolean; reason: string } {
   if (!access.governed) return { allowed: true, reason: '' }
-  if (!access.ownerLabel) return { allowed: false, reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「用户配置 · 后台账号绑定」绑定）' }
+  if (!access.ownerLabel) return { allowed: false, reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「权限配置 · 后台绑定」完成绑定）' }
   if (!access.canManageAgentTasks) return { allowed: false, reason: '当前账号角色的定时任务能力不足（需 schedule + agent），不能创建定时任务' }
   return { allowed: true, reason: '' }
 }

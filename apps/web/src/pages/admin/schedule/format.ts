@@ -142,7 +142,7 @@ export interface ScheduleAccessView {
   ownerLabel: string
   /** 当前登录后台账号 ID（admin origin 任务的编辑条件：task.webOperatorId === operatorId）。 */
   operatorId: number | null
-  /** 当前登录账号角色是否开启定时推送（governed 时收件人选择的先决条件）。 */
+  /** 当前登录账号角色的定时任务能力。定时推送范围以 candidates 为准。 */
   schedule: boolean
   /** governed 下的创建/编辑/启用门禁（绑定工号 + schedule + agent，后端 canManageAgentTasks）；非治理旧轨不使用此字段。 */
   canManageAgentTasks: boolean
@@ -150,7 +150,7 @@ export interface ScheduleAccessView {
   candidates: string[]
 }
 
-/** GET /schedule access 块容错视图：governed + schedule 时收件人只能从候选里勾选。 */
+/** 解析 GET /schedule 的 access 块，分别保留任务能力与服务端收件候选。 */
 export function scheduleAccessView(raw: unknown): ScheduleAccessView {
   const access = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
   const owner = access.owner

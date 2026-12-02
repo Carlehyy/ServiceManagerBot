@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CalendarClock, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { ADMIN_PERMISSION_LINKS } from '@/lib/router'
 import { PageHead } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -143,7 +144,7 @@ export function BotSchedulePage() {
     <PageHead
       eyebrow="管理"
       title="定时任务"
-      desc="管理员创建的任务由 ServiceManagerBot 按 cron 自动执行。收件人按当前登录账号角色的推送范围勾选（无自由输入）；不选则只执行不通知。"
+      desc="定时任务由 ServiceManagerBot 按 cron 自动调度。权限治理下，收件人只能从角色的定时推送范围内勾选。未选收件人的任务只执行、不通知。"
       right={(
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" onClick={() => void load(true)} disabled={loading || refreshing}>
@@ -220,7 +221,14 @@ export function BotSchedulePage() {
         <Alert variant="warning">
           <TriangleAlert />
           <AlertTitle>当前账号不能新建定时任务</AlertTitle>
-          <AlertDescription>{createGate.reason}；创建需登录绑定工号且角色保留 schedule 与 agent 能力。</AlertDescription>
+          <AlertDescription>
+            {createGate.reason}。
+            {!access.ownerLabel ? (
+              <a href={ADMIN_PERMISSION_LINKS.bindings}>去绑定工号</a>
+            ) : (
+              <a href={ADMIN_PERMISSION_LINKS.roleCapabilities}>权限配置 · 角色能力</a>
+            )}
+          </AlertDescription>
         </Alert>
       )}
 
