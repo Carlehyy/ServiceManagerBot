@@ -60,7 +60,7 @@ function PushChannelStatus({ label, channel, configured }: { label: string; chan
   return <div className="rounded-md bg-muted/40 p-3">
     <dt className="text-sm font-bold">{label}</dt>
     <dd className="mt-1 text-xs leading-5 text-muted-foreground">
-      {!configured ? '权限策略尚未生效。' : channel.allowed ? <>
+      {!configured ? '还没保存权限设置。' : channel.allowed ? <>
         {channel.recipients.length} 位可选收件人
         <ul className="mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
           {channel.recipients.map(id => <li key={id}><Badge variant="outline" className="font-mono">{id}</Badge></li>)}
@@ -127,6 +127,7 @@ function DispatchCard({ view, paused, onDone }: { view: AccessPolicyResp; paused
           <h3 className="text-sm font-bold">手动派发</h3>
           {!allowed && <Badge variant="outline">当前不可发送</Badge>}
         </div>
+        {!allowed && <p className="text-xs leading-5 text-muted-foreground">先在「用户配置」绑定你的工号，再到「角色配置」为该角色开启即时派发并设置收件范围。</p>}
         <div className="space-y-1.5">
           <Label htmlFor="permission-dispatch-recipient">收件人</Label>
           {!allowed || push.role?.push.scope === 'self' ? (
@@ -215,6 +216,27 @@ function AuditCard({ refreshKey }: { refreshKey: number }) {
   </Card>
 }
 
+/** 权限概览条：让管理员一眼看到白名单规模、角色数、主动推送的风险敞口，以及自己当前能发给谁。 */
+function PermissionOverview({ view }: { view: AccessPolicyResp }) {
+  const people = Object.keys(view.policy.people).length
+  const roles = Object.keys(view.policy.roles).length
+  const pushRoles = Object.values(view.policy.roles).filter(r => (r.push.immediate || r.push.scheduled) && r.push.scope !== 'reply_only').length
+  const configured = view.configured && !view.invalid
+  const mine = configured ? deriveOperatorPush(view.policy, view.operators, view.requestingUserId, view.candidates).immediate.recipients.length : 0
+  const items: Array<{ label: string; value: number; warn?: boolean }> = [
+    { label: '白名单人数', value: people },
+    { label: '角色数', value: roles },
+    { label: '可主动推送的角色', value: pushRoles, warn: pushRoles > 0 },
+    { label: '我可主动发给（人）', value: mine },
+  ]
+  return <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    {items.map(it => <div key={it.label} className={`rounded-lg border p-3.5 ${it.warn ? 'border-warning/30 bg-warning-surface' : 'bg-card'}`}>
+      <dt className="text-xs text-muted-foreground">{it.label}</dt>
+      <dd className={`mt-1 font-numeric text-2xl font-bold ${it.warn ? 'text-warning' : ''}`}>{it.value}</dd>
+    </div>)}
+  </dl>
+}
+
 /** 编辑状态独立于 TabsContent，切换分区时保留草稿及选中的角色。 */
 export function PermissionPolicySections({ section }: { section: PermissionSection }) {
   const [view, setView] = useState<AccessPolicyResp | null>(null)
@@ -297,12 +319,13 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
   const busy = loading || saving
 
   return <TabsContent key={section} value={section} className="mt-3 space-y-4">
+    <PermissionOverview view={view} />
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-3.5 md:sticky md:top-0 md:z-10">
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-bold">权限策略</span>
           <Badge variant={view.invalid ? 'destructive' : view.configured ? 'secondary' : 'warning'}>
-            {view.invalid ? '策略无效' : view.configured ? '已配置' : '待首次配置'}
+            {view.invalid ? '策略无效' : view.configured ? '已配置' : '未启用'}
           </Badge>
           {dirty && <Badge variant="info">草稿未保存</Badge>}
         </div>

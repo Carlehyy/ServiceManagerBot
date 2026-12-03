@@ -286,15 +286,17 @@ export function PolicyPeopleCard({ draft, view, update }: PolicyDraftProps) {
   const rows = Object.keys(draft.people).filter(id => (!q || normId(id).includes(q)) && (only === 'all' || draft.people[id] !== GUEST_ROLE_ID))
 
   return <div className="space-y-4">
-    <section aria-labelledby="permission-person-outcomes" className="rounded-lg border bg-card p-4 sm:p-5">
-      <h2 id="permission-person-outcomes" className="text-base font-bold">来源通过后，按工号判断</h2>
-      <p className="mt-1 text-sm leading-6 text-muted-foreground">可信私聊和通过群门禁的消息共用这份人员名单。以下结果以权限策略有效为前提，管理员也不例外。</p>
-      <dl className="mt-3 grid gap-3 md:grid-cols-3">
-        <div className="rounded-md bg-destructive/7 p-3"><dt className="text-sm font-bold">黑名单 · 静默</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">优先拒绝。不回复，不进入会话。</dd></div>
-        <div className="rounded-md bg-mint/65 p-3"><dt className="text-sm font-bold">白名单 · 可对话</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">允许建立会话，再按该人的归属角色处理。</dd></div>
-        <div className="rounded-md bg-muted/40 p-3"><dt className="text-sm font-bold">名单外 · 仅提示</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">只回固定开通提示，不建会话、不查 FAQ、不调用 Agent。</dd></div>
-      </dl>
-    </section>
+    <details className="rounded-lg border bg-card">
+      <summary className="cursor-pointer list-none px-4 py-2.5 text-sm font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">来源通过后如何按工号判断？（黑名单 / 白名单 / 名单外）</summary>
+      <div className="border-t p-4">
+        <p className="text-sm leading-6 text-muted-foreground">可信私聊和通过群门禁的消息共用这份人员名单。以下结果以权限策略有效为前提，管理员也不例外。</p>
+        <dl className="mt-3 grid gap-3 md:grid-cols-3">
+          <div className="rounded-md bg-destructive/7 p-3"><dt className="text-sm font-bold">黑名单 · 静默</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">优先拒绝。不回复，不进入会话。</dd></div>
+          <div className="rounded-md bg-mint/65 p-3"><dt className="text-sm font-bold">白名单 · 可对话</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">允许建立会话，再按该人的归属角色处理。</dd></div>
+          <div className="rounded-md bg-muted/40 p-3"><dt className="text-sm font-bold">名单外 · 仅提示</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">只回固定开通提示，不建会话、不查 FAQ、不调用 Agent。</dd></div>
+        </dl>
+      </div>
+    </details>
     <Card className="gap-0">
       <CardContent className="space-y-4">
         <div className="space-y-1">
@@ -315,7 +317,7 @@ export function PolicyPeopleCard({ draft, view, update }: PolicyDraftProps) {
         <Table>
           <TableHeader><TableRow><TableHead>工号</TableHead><TableHead className="w-56">归属角色（必选）</TableHead><TableHead className="w-40">操作</TableHead></TableRow></TableHeader>
           <TableBody>
-            {rows.length === 0 && <TableRow><TableCell colSpan={3} className="text-sm text-muted-foreground">{Object.keys(draft.people).length ? '没有匹配的人员' : '白名单暂无人员'}</TableCell></TableRow>}
+            {rows.length === 0 && <TableRow><TableCell colSpan={3} className="text-sm text-muted-foreground">{Object.keys(draft.people).length ? '没有匹配的人员' : '白名单暂无人员，点上方「新增人员」输入工号添加'}</TableCell></TableRow>}
             {rows.map(id => {
               const roleId = draft.people[id]!
               const saved = savedPeople.has(normId(id))

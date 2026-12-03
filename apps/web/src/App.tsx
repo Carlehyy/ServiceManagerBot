@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ComponentType } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, type ElementType } from 'react'
 import {
   BookOpen, CalendarClock, Cpu, KeyRound, LayoutDashboard, Loader2, LogOut,
   Menu, MessagesSquare, Settings2, ShieldCheck, UserRound, UsersRound,
@@ -6,23 +6,26 @@ import {
 } from 'lucide-react'
 import { api, type AuthUserView } from '@/lib/api'
 import { ADMIN_TABS, normalizeRoute, type RoutePath } from '@/lib/router'
-import { OverviewPage } from '@/pages/admin/overview/OverviewPage'
-import { BotSchedulePage } from '@/pages/admin/schedule/SchedulePage'
-import { BotFaqPage } from '@/pages/admin/knowledge/FaqPage'
-import { UsersPage } from '@/pages/admin/users/UsersPage'
-import { SessionsPage } from '@/pages/admin/sessions/SessionsPage'
-import { BotModelsPage } from '@/pages/admin/models/ModelsPage'
-import { SystemPage } from '@/pages/admin/system/SystemPage'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
-const ROUTE_PAGES: Record<RoutePath, ComponentType> = {
+// 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
+const OverviewPage = lazy(() => import('@/pages/admin/overview/OverviewPage').then(m => ({ default: m.OverviewPage })))
+const BotSchedulePage = lazy(() => import('@/pages/admin/schedule/SchedulePage').then(m => ({ default: m.BotSchedulePage })))
+const BotFaqPage = lazy(() => import('@/pages/admin/knowledge/FaqPage').then(m => ({ default: m.BotFaqPage })))
+const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
+const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
+const BotModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage').then(m => ({ default: m.BotModelsPage })))
+const SystemPage = lazy(() => import('@/pages/admin/system/SystemPage').then(m => ({ default: m.SystemPage })))
+
+const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/overview': OverviewPage,
   '/schedule': BotSchedulePage,
   '/knowledge': BotFaqPage,
@@ -181,7 +184,7 @@ export function App() {
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             <main id="admin-main" className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-5 sm:px-6 lg:px-7 lg:py-6">
-              <div key={route} className="admin-page-enter min-w-0"><RoutePage /></div>
+              <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}><RoutePage /></Suspense></div>
             </main>
           </div>
         </div>

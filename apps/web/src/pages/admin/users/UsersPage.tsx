@@ -52,20 +52,25 @@ export function UsersPage() {
 
   return <>
     <PageHead title="权限配置" />
-    <div className="mb-5 grid gap-3 md:grid-cols-2">
-      <PermissionFlow
-        title="收到消息"
-        icon={<MessageSquare className="size-4" aria-hidden />}
-        steps={['核实来源与触发', '查人员黑白名单', '按归属角色处理']}
-        note="私聊直回，群引用本轮消息。原路回复无需主动推送授权。"
-      />
-      <PermissionFlow
-        title="主动发送"
-        icon={<Send className="size-4" aria-hidden />}
-        steps={['确认发起工号', '查角色的即时或定时授权', '只发角色允许的收件人']}
-        note="后台操作先绑定工号。管理员也必须通过授权检查，收件人限白名单内。"
-      />
-    </div>
+    <details className="mb-4 rounded-lg border bg-card">
+      <summary className="cursor-pointer list-none px-4 py-2.5 text-sm font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        权限如何判断？（收到消息 / 主动发送规则）
+      </summary>
+      <div className="grid gap-3 border-t p-4 md:grid-cols-2">
+        <PermissionFlow
+          title="收到消息"
+          icon={<MessageSquare className="size-4" aria-hidden />}
+          steps={['核实来源与触发', '查人员黑白名单', '按归属角色处理']}
+          note="私聊直回，群引用本轮消息。原路回复无需主动推送授权。"
+        />
+        <PermissionFlow
+          title="主动发送"
+          icon={<Send className="size-4" aria-hidden />}
+          steps={['确认发起工号', '查角色的即时或定时授权', '只发角色允许的收件人']}
+          note="后台操作先绑定工号。管理员也必须通过授权检查，收件人限白名单内。"
+        />
+      </div>
+    </details>
     <Tabs value={section} onValueChange={selectSection} activationMode="manual">
       <div ref={sectionNav} className="scroll-mt-4">
         <TabsList aria-label="权限配置分区" className="h-auto w-full flex-wrap border sm:w-fit">
