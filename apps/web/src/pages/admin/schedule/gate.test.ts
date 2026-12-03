@@ -123,7 +123,7 @@ describe('canCreateTask：创建门禁', () => {
   it('治理下需绑定工号及任务能力，定时推送候选不影响创建门禁', () => {
     expect(canCreateTask(access({ ownerLabel: '' }))).toEqual({
       allowed: false,
-      reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「权限配置 · 后台绑定」完成绑定）',
+      reason: '当前后台账号未绑定 WeLink 工号，不能创建定时任务（请在「权限配置 · 用户配置」完成绑定）',
     })
     const pushWithoutTaskManagement = canCreateTask(access({
       canManageAgentTasks: false,

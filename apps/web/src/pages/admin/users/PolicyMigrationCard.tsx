@@ -136,7 +136,7 @@ export function PolicyMigrationCard({ draft, view, update }: PolicyDraftProps) {
           <div className="space-y-1 text-xs text-muted-foreground">
             <div>白名单（{migration.groups.allowed.length} 个）：{migration.groups.allowed.length ? <span className="font-mono">{migration.groups.allowed.join('、')}</span> : '—'}</div>
             <div>黑名单（{migration.groups.blocked.length} 个）：{migration.groups.blocked.length ? <span className="font-mono">{migration.groups.blocked.join('、')}</span> : '—'}</div>
-            <p>群名单在<a href={ADMIN_PERMISSION_HASHES.accessLists} className="mx-1 font-medium underline underline-offset-3">接入范围</a>中单独维护，不随权限策略迁移。</p>
+            <p>群接入在<a href={ADMIN_PERMISSION_HASHES.people} className="mx-1 font-medium underline underline-offset-3">用户配置</a>的「启用群列表」中单独维护，不随权限策略迁移。</p>
           </div>
         </div>
       )}

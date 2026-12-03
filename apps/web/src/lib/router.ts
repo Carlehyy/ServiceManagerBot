@@ -7,18 +7,20 @@
  * SPA fallback（apps/smbot/src/http/server.ts 的 setNotFoundHandler）保证。
  */
 
-/** 权限配置页面的分区锚点，由页内导航和后台其他页面共用。 */
+/** 权限配置页面的分区锚点。两个正式分区：角色配置（roles）、用户配置（people）；其余为旧五分区锚点，保留用于旧书签映射。 */
 export const ADMIN_PERMISSION_HASHES = {
-  accessLists: '#users-access-lists',
+  roles: '#users-roles',
   people: '#users-people',
+  accessLists: '#users-access-lists',
   roleCapabilities: '#users-role-capabilities',
   push: '#users-push',
   bindings: '#users-bindings',
 } as const
 
 export const ADMIN_PERMISSION_LINKS = {
-  accessLists: `/users${ADMIN_PERMISSION_HASHES.accessLists}`,
+  roles: `/users${ADMIN_PERMISSION_HASHES.roles}`,
   people: `/users${ADMIN_PERMISSION_HASHES.people}`,
+  accessLists: `/users${ADMIN_PERMISSION_HASHES.accessLists}`,
   roleCapabilities: `/users${ADMIN_PERMISSION_HASHES.roleCapabilities}`,
   push: `/users${ADMIN_PERMISSION_HASHES.push}`,
   bindings: `/users${ADMIN_PERMISSION_HASHES.bindings}`,

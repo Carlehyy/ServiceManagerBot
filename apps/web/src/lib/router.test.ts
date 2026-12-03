@@ -14,14 +14,14 @@ describe('管理后台最小路由', () => {
     ])
   })
 
-  it('权限配置深链使用已约定的五个区块锚点', () => {
-    expect(ADMIN_PERMISSION_LINKS).toEqual({
-      accessLists: '/users#users-access-lists',
-      people: '/users#users-people',
-      roleCapabilities: '/users#users-role-capabilities',
-      push: '/users#users-push',
-      bindings: '/users#users-bindings',
-    })
+  it('权限配置深链包含两个正式分区锚点，并保留旧锚点用于兼容', () => {
+    expect(ADMIN_PERMISSION_LINKS.roles).toBe('/users#users-roles')
+    expect(ADMIN_PERMISSION_LINKS.people).toBe('/users#users-people')
+    // 旧五分区锚点仍保留（映射由 permissionSections 负责），旧书签不失效。
+    expect(ADMIN_PERMISSION_LINKS.accessLists).toBe('/users#users-access-lists')
+    expect(ADMIN_PERMISSION_LINKS.roleCapabilities).toBe('/users#users-role-capabilities')
+    expect(ADMIN_PERMISSION_LINKS.push).toBe('/users#users-push')
+    expect(ADMIN_PERMISSION_LINKS.bindings).toBe('/users#users-bindings')
     for (const href of Object.values(ADMIN_PERMISSION_LINKS)) {
       expect(normalizeRoute(new URL(href, 'https://admin.example').pathname)).toBe('/users')
     }

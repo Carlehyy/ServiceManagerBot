@@ -405,14 +405,14 @@ export function TaskDialog({ open, task, access, identity, onOpenChange, onSaved
               {!access.schedule ? (
                 <p className="text-xs text-muted-foreground">
                   当前角色缺少定时任务能力（schedule）。请查看
-                  <a href={ADMIN_PERMISSION_LINKS.roleCapabilities} className="text-green-strong underline">权限配置 · 角色能力</a>。
+                  <a href={ADMIN_PERMISSION_LINKS.roleCapabilities} className="text-green-strong underline">权限配置 · 角色配置</a>。
                 </p>
               ) : access.candidates.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   当前角色没有可用的定时推送收件人。请在
-                  <a href={ADMIN_PERMISSION_LINKS.push} className="text-green-strong underline">权限配置 · 主动推送</a>
+                  <a href={ADMIN_PERMISSION_LINKS.push} className="text-green-strong underline">权限配置 · 角色配置</a>
                   查看定时推送开关和范围。指定收件人需先加入
-                  <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 人员与角色</a>
+                  <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 用户配置</a>
                   中的人员白名单并保存。
                 </p>
               ) : (

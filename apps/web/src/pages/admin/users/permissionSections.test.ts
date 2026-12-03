@@ -3,13 +3,19 @@ import { permissionSectionFromHash } from './permissionSections'
 
 describe('权限配置分区深链', () => {
   it.each([
-    ['#users-access-lists', 'access'],
+    ['#users-roles', 'roles'],
     ['#users-people', 'people'],
-    ['#users-command-permits', 'access'],
-    ['#users-role-capabilities', 'capabilities'],
-    ['#users-push', 'push'],
-    ['#users-bindings', 'bindings'],
-  ])('将 %s 定位到 %s', (hash, section) => {
+  ])('正式分区锚点 %s 定位到 %s', (hash, section) => {
+    expect(permissionSectionFromHash(hash)).toBe(section)
+  })
+
+  it.each([
+    ['#users-access-lists', 'people'],
+    ['#users-role-capabilities', 'roles'],
+    ['#users-push', 'roles'],
+    ['#users-bindings', 'people'],
+    ['#users-command-permits', 'people'],
+  ])('旧锚点 %s 兼容映射到 %s', (hash, section) => {
     expect(permissionSectionFromHash(hash)).toBe(section)
   })
 

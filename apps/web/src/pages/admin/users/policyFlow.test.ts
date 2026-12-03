@@ -306,6 +306,47 @@ describe('deriveOperatorPush：当前登录账号的推送范围', () => {
   })
 })
 
+describe('推送管控：白名单内的恶意用户 A 不能发给未授权的领导', () => {
+  const LEADER = 'leader001'
+  const candidates = ['a00000001', 'b00000002', LEADER]
+  function maliciousPolicy(recipients: string[] = ['b00000002']): AccessPolicy {
+    return policy({
+      people: { a00000001: 'member', b00000002: 'guest', [LEADER]: 'guest' },
+      adminBindings: { '1': 'a00000001' },
+      roles: {
+        ...policy().roles,
+        member: { name: '普通成员', push: { scope: 'selected', recipients, immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: [], workspace: 'none', behaviorPrompt: '' } },
+      },
+    })
+  }
+
+  it('A 的可选收件人只有本人和被授权的 B；领导即使在白名单也不可选', () => {
+    const view = deriveOperatorPush(maliciousPolicy(), OPERATORS, 1, candidates)
+    expect(view.boundId).toBe('a00000001')
+    expect(view.immediate.allowed).toBe(true)
+    expect(view.immediate.recipients).toContain('a00000001')
+    expect(view.immediate.recipients).toContain('b00000002')
+    expect(view.immediate.recipients).not.toContain(LEADER)
+  })
+
+  it('角色的范围为「仅原路回复」时，A 不能主动发给任何人', () => {
+    const p = maliciousPolicy()
+    p.roles.member!.push = { scope: 'reply_only', recipients: [], immediate: false, scheduled: false }
+    const view = deriveOperatorPush(p, OPERATORS, 1, candidates)
+    expect(view.immediate.allowed).toBe(false)
+    expect(view.immediate.recipients).toEqual([])
+  })
+
+  it('领导被移除或拉黑后，即使曾被写入收件范围也会被联动过滤', () => {
+    const withLeader = maliciousPolicy([LEADER])
+    expect(deriveOperatorPush(withLeader, OPERATORS, 1, candidates).immediate.recipients).toContain(LEADER)
+    const removed = removePerson(withLeader, LEADER)
+    expect(removed.roles.member!.push.recipients).not.toContain(LEADER)
+    expect(selectableRecipients(candidates, removed)).not.toContain(LEADER)
+    expect(deriveOperatorPush(removed, OPERATORS, 1, candidates).immediate.recipients).not.toContain(LEADER)
+  })
+})
+
 describe('定时任务「收件人：」行拆分与合成', () => {
   it('容忍行首空白/列表符/全半角冒号，多行合并去重', () => {
     const src = '汇总昨天的构建结果\n  收件人：h00914276, a00000001\n- 收件人：h00914276；z00100001\n•收件人:a00000001\n正常正文'

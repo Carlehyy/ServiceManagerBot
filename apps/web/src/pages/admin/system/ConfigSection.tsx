@@ -52,13 +52,13 @@ function ValueEditor({ k, value, meta, onChange }: { k: string; value: any; meta
 const KEY_NOTES: Record<string, ReactNode> = {
   admin_acct: <>
     系统通知账号，也用于旧名单的缺省推导。请在
-    <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 人员与角色</a>
+    <a href={ADMIN_PERMISSION_LINKS.people} className="text-green-strong underline">权限配置 · 用户配置</a>
     分配管理员角色。
   </>,
   group_id: <>
     默认群 ID，用于 chat_key 兜底。请在
-    <a href={ADMIN_PERMISSION_LINKS.accessLists} className="text-green-strong underline">权限配置 · 接入范围</a>
-    设置群聊响应名单。
+    <a href={ADMIN_PERMISSION_LINKS.accessLists} className="text-green-strong underline">权限配置 · 用户配置</a>
+    设置启用的群。
   </>,
 }
 

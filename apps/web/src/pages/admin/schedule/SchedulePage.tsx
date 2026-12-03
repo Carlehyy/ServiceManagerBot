@@ -226,7 +226,7 @@ export function BotSchedulePage() {
             {!access.ownerLabel ? (
               <a href={ADMIN_PERMISSION_LINKS.bindings}>去绑定工号</a>
             ) : (
-              <a href={ADMIN_PERMISSION_LINKS.roleCapabilities}>权限配置 · 角色能力</a>
+              <a href={ADMIN_PERMISSION_LINKS.roleCapabilities}>权限配置 · 角色配置</a>
             )}
           </AlertDescription>
         </Alert>

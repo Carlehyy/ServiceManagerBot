@@ -28,6 +28,7 @@ import {
 } from './policyFlow'
 import { PolicyBindingsCard, PolicyPeopleCard, PolicyRolesCard } from './PolicyEditor'
 import { PolicyMigrationCard } from './PolicyMigrationCard'
+import { AccessPanel } from './AccessListCard'
 import type { PermissionSection } from './permissionSections'
 import { policyReadErrorText, readPolicySnapshot } from './policySnapshot'
 
@@ -245,10 +246,10 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
     }
   }, [acceptSnapshot])
   useEffect(() => {
-    if (section === 'access' || loadStarted.current) return
+    if (loadStarted.current) return
     loadStarted.current = true
     void load()
-  }, [section, load])
+  }, [load])
 
   const update = useCallback((fn: (policy: AccessPolicy) => AccessPolicy) => {
     setDraft(previous => previous ? fn(previous) : previous)
@@ -281,7 +282,6 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
     }
   }
 
-  if (section === 'access') return null
   if (!view || !draft) return <TabsContent key={section} value={section} className="mt-3">
     {loading ? <Skeleton className="h-64" /> : <Alert variant="destructive">
       <AlertTitle>权限策略加载失败</AlertTitle>
@@ -325,7 +325,7 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
       <AlertDescription>
         {view.invalid && '机器人入口保持静默。保存会覆盖无效策略。'}
-        保存前请{section === 'people' ? '在下方展开「旧名单迁移预览」' : <>到<a href={ADMIN_PERMISSION_HASHES.people} className="mx-1 font-medium underline underline-offset-3">人员与角色</a>展开「旧名单迁移预览」</>}核对旧黑名单和迁移候选。
+        保存前请{section === 'people' ? '在下方展开「旧名单迁移预览」' : <>到<a href={ADMIN_PERMISSION_HASHES.people} className="mx-1 font-medium underline underline-offset-3">用户配置</a>展开「旧名单迁移预览」</>}核对旧黑名单和迁移候选。
       </AlertDescription>
     </Alert>}
     {stale && <Alert variant="destructive">
@@ -339,19 +339,19 @@ export function PermissionPolicySections({ section }: { section: PermissionSecti
       </AlertDescription>
     </Alert>}
     <div inert={busy} className="space-y-4">
-      {section === 'people' && <>
-        <PolicyPeopleCard {...draftProps} />
-        <PolicyMigrationCard {...draftProps} />
-      </>}
-      {(section === 'capabilities' || section === 'push') && <PolicyRolesCard
+      {section === 'roles' && <PolicyRolesCard
         {...draftProps}
         roleId={activeRole}
         onRoleChange={setSelectedRole}
-        mode={section}
       />}
-      {section === 'bindings' && <PolicyBindingsCard {...draftProps} />}
+      {section === 'people' && <>
+        <PolicyPeopleCard {...draftProps} />
+        <AccessPanel />
+        <PolicyBindingsCard {...draftProps} />
+        <PolicyMigrationCard {...draftProps} />
+      </>}
     </div>
-    {section === 'push' && <>
+    {section === 'roles' && <>
       <DispatchCard view={view} paused={busy || stale || Boolean(loadError)} onDone={refreshAudit} />
       <AuditCard refreshKey={auditKey} />
     </>}

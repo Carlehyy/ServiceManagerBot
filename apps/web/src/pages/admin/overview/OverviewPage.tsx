@@ -138,7 +138,7 @@ function DesktopServiceMap({ data }: { data: OverviewData }) {
 
     <MapSource total={data.sessions?.total} dm={data.dm?.total} group={data.group?.total} />
 
-    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 人员与角色">
+    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 用户配置">
       <rect x="30" y="264" width="236" height="94" rx="8" fill="#fff" stroke="#dfe1e4" />
       <text x="52" y="294" fontSize="13" fontWeight="700" fill="#6b6d70">权限配置</text>
       <text x="52" y="324" fontSize="15" fontWeight="700" fill="#000000">管理员 {metric(admins)} · 团队 {metric(team)}</text>
@@ -214,7 +214,7 @@ function MobileServiceMap({ data }: { data: OverviewData }) {
       </g>
       <text x="180" y="209" textAnchor="middle" fontSize="15" fontWeight="700" fill="#000000">{short(displayName, 13)}</text>
     </g>
-    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 人员与角色">
+    <a href={ADMIN_PERMISSION_LINKS.people} className="service-map-link" aria-label="查看权限配置 · 用户配置">
       <rect x="20" y="230" width="154" height="72" rx="8" fill="#fff" stroke="#dfe1e4" />
       <text x="36" y="252" fontSize="12" fontWeight="700" fill="#6b6d70">权限配置</text>
       <text x="36" y="275" fontSize="13" fontWeight="700" fill="#000000">旧版管理员 {metric(admins)}</text>

@@ -48,9 +48,9 @@ export const FLOW_STAGES: FlowStage[] = [
     points: [
       '群白名单：只有登记过的群能通过名单检查。空名单时，所有群都不接话（空名单 = 拒所有群）。',
       '权限策略全局黑名单：命中后消息静默拦截，不回复，也不进入 FAQ 或其他能力处理。',
-      '群黑名单和群内人员名单也会限制群消息接入。',
+      '只有加入「启用群列表」的群才会接入；未启用的群一律静默。',
     ],
-    links: [{ path: ADMIN_PERMISSION_LINKS.accessLists, label: '去权限配置查看接入范围' }],
+    links: [{ path: ADMIN_PERMISSION_LINKS.accessLists, label: '去权限配置查看用户配置' }],
   },
   {
     id: 'roles',
@@ -61,7 +61,7 @@ export const FLOW_STAGES: FlowStage[] = [
       '权限策略内置管理员和游客，也支持自定义角色。旧版 team 不再授予权限。',
       '名单外工号不会自动获得游客角色。',
     ],
-    links: [{ path: ADMIN_PERMISSION_LINKS.people, label: '去权限配置查看人员与角色' }],
+    links: [{ path: ADMIN_PERMISSION_LINKS.people, label: '去权限配置查看用户配置' }],
   },
   {
     id: 'tasks',
@@ -70,9 +70,9 @@ export const FLOW_STAGES: FlowStage[] = [
     summary: '服务经理Bot 按发送人角色的能力配置处理请求。',
     points: [
       'Agent、定时任务、工具和工作区权限以角色能力配置为准。',
-      '定时推送在「主动推送」单独配置。',
+      '主动推送在「角色配置」中按角色配置范围。',
     ],
-    links: [{ path: ADMIN_PERMISSION_LINKS.roleCapabilities, label: '去权限配置查看角色能力' }],
+    links: [{ path: ADMIN_PERMISSION_LINKS.roleCapabilities, label: '去权限配置查看角色配置' }],
   },
   {
     id: 'reply',
