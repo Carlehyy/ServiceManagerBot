@@ -8,7 +8,9 @@ import {
   hostTargetText,
   hostUsageText,
   presetsForHost,
-  presetOptionText,
+  assistantRows,
+  hostEnvironments,
+  newAssistantForm,
   profileFormError,
   profileFormFrom,
   profilesUsingHost,
@@ -45,6 +47,9 @@ const PROFILES: AcpProfile[] = [
 const WORKSPACE: AcpWorkspaceView = {
   revision: 'r1',
   status: 'ready',
+  agents: [...PROFILES.map(({ id, name }) => ({ id, name })), { id: 'agent', name: '原有助手' }],
+  agentRegistryStatus: 'ready',
+  offlineAgentIds: ['remote-review', 'agent'],
   hosts: HOSTS,
   profiles: PROFILES,
   presets: [
@@ -124,9 +129,13 @@ describe('助手表单校验与预设过滤', () => {
   it('本机显示所有预设并标注检测状态，远程主机仅显示 remote=true', () => {
     expect(presetsForHost(WORKSPACE.presets, undefined)).toEqual(WORKSPACE.presets)
     expect(presetsForHost(WORKSPACE.presets, 'dev').map(p => p.id)).toEqual(['claude-code-remote'])
-    expect(presetOptionText(WORKSPACE.presets[0]!, false)).toBe('Claude Code（已检测到）')
-    expect(presetOptionText(WORKSPACE.presets[1]!, false)).toBe('Gemini CLI（未检测到）')
-    expect(presetOptionText(WORKSPACE.presets[2]!, true)).toBe('Claude Code 远程')
+    expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'claude-code-remote')).toBeNull()
+    const entry = { id: 'claude-code-remote', name: 'Claude Code', installed: true, command: 'claude', installPackages: [], instructions: '' }
+    const inspection = { environments: [entry], defaultCwd: '/home/demo' }
+    expect(newAssistantForm(WORKSPACE, '助手', 'dev', entry.id, inspection)).toMatchObject({ id: 'agent-2', hostId: 'dev', cwd: '/home/demo' })
+    expect(newAssistantForm(WORKSPACE, '助手', 'dev', entry.id, { environments: [entry] })).toBeNull()
+    expect(newAssistantForm(WORKSPACE, '助手', 'dev', entry.id, { ...inspection, environments: [{ ...entry, installed: false }] })).toBeNull()
+    expect(newAssistantForm(WORKSPACE, '本机', '', entry.id, inspection)?.cwd).toBe(WORKSPACE.defaultCwd)
   })
 
   it('完整助手登记通过；名称 / ID / 目录 / 模型按规则拦截', () => {
@@ -177,14 +186,40 @@ describe('引用防护与展示文案', () => {
 describe('提交口径：PUT /acp/workspace 与 POST /acp/test', () => {
   it('请求体整份替换 hosts 与 profiles 并携带 revision，浅拷贝不共享原对象', () => {
     const body = workspacePutBody(WORKSPACE, [HOSTS[1]!], [PROFILES[0]!])
-    expect(body).toEqual({ revision: 'r1', hosts: [HOSTS[1]], profiles: [PROFILES[0]] })
+    expect(body).toEqual({ revision: 'r1', hosts: [HOSTS[1]], profiles: [PROFILES[0]], offlineAgentIds: ['agent'] })
     expect(body.hosts[0]).not.toBe(HOSTS[1])
   })
 
   it('putWorkspace 调用 PUT /acp/workspace', async () => {
     vi.mocked(botApi).mockResolvedValue({ ok: true })
     await putWorkspace(WORKSPACE, [], [])
-    expect(botApi).toHaveBeenCalledWith('PUT', '/acp/workspace', { revision: 'r1', hosts: [], profiles: [] })
+    expect(botApi).toHaveBeenCalledWith('PUT', '/acp/workspace', { revision: 'r1', hosts: [], profiles: [], offlineAgentIds: ['agent'] })
+  })
+
+  it('新增默认下线，切换一个助手不影响其他助手与机主登记', () => {
+    const next = [...PROFILES, { ...PROFILES[0]!, id: 'new' }]
+    expect(workspacePutBody(WORKSPACE, HOSTS, next).offlineAgentIds).toEqual(['remote-review', 'agent', 'new'])
+    expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES, 'agent').offlineAgentIds).toEqual(['remote-review'])
+    expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES, 'writer').offlineAgentIds).toEqual(['remote-review', 'agent', 'writer'])
+    expect(WORKSPACE.offlineAgentIds).toEqual(['remote-review', 'agent'])
+  })
+
+  it('按名称、公开 ID、主机、预设、模型、状态筛选', () => {
+    for (const query of ['复核', 'REMOTE-', '开发机', 'SSH', 'glm-4', 'CLAUDE']) {
+      expect(assistantRows(WORKSPACE, query, 'offline').map(row => row.id)).toEqual(['remote-review'])
+    }
+    expect(assistantRows(WORKSPACE, '', 'online').map(row => row.id)).toEqual(['writer'])
+    expect(assistantRows(WORKSPACE, '原有', 'all')[0]?.preset).toBe('机主登记')
+  })
+
+  it('按主机请求检测和安装，仅传版本、主机和预设 ID', async () => {
+    vi.mocked(botApi).mockResolvedValue({ environments: [] })
+    await hostEnvironments('r1', '')
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/environments', { revision: 'r1' })
+    await hostEnvironments('r1', 'dev', 'opencode')
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/environments/install', { revision: 'r1', hostId: 'dev', preset: 'opencode' })
+    vi.mocked(botApi).mockResolvedValue({})
+    await expect(hostEnvironments('r1', 'dev')).rejects.toThrow('重新检测')
   })
 
   it('testAcpAgent 携带 revision 与 agentId，收敛模型列表', async () => {

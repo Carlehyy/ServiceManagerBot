@@ -9,12 +9,11 @@ import {
   withAgentRegistry,
   type AccessPolicy,
   type AccessPolicyResp,
-  type AgentRegistryView,
 } from './policyFlow'
 import { policyReadErrorText, readPolicySnapshot } from './policySnapshot'
 
 /**
- * 权限策略草稿的共享 store：用户配置 / 角色配置 / 助手配置三个页面编辑同一份
+ * 权限策略草稿的共享 store：用户配置 / 角色配置两个页面编辑同一份
  * GET/PUT /api/admin/access-policy 快照。Provider 挂在后台壳子里，页面间切换不丢草稿；
  * 首个策略页被打开时才发起首次读取，退出登录（Provider 卸载）即丢弃。
  * 本文件只含状态机与上下文，不引 UI 组件，避免被主包拖进页面级代码。
@@ -32,7 +31,8 @@ export interface PolicyDraftState {
   load: () => Promise<void>
   save: () => Promise<void>
   refreshAudit: () => void
-  syncRegistry: (registry: AgentRegistryView) => void
+  /** 静默重读快照并只把新的 ACP 登记表合入视图，草稿与策略版本不动。 */
+  refreshAgentRegistry: () => Promise<void>
 }
 
 const PolicyDraftContext = createContext<PolicyDraftState | null>(null)
@@ -116,14 +116,18 @@ export function PolicyDraftProvider({ active, children }: { active: boolean; chi
     }
   }, [view, draft, loading, saving, stale, loadError, acceptSnapshot, refreshAudit])
 
-  // 助手和主机独立保存。仅合入新的登记列表，不替换权限策略版本和跨页草稿。
-  const syncRegistry = useCallback((registry: AgentRegistryView) => {
-    setView(current => current ? withAgentRegistry(current, registry) : current)
+  // 助手登记在助手配置页即时保存（独立于本草稿）。角色配置等需要最新登记表的页面
+  // 静默重读快照：只把新的登记表合入视图，策略、版本、候选人与草稿都不动。
+  const refreshAgentRegistry = useCallback(async () => {
+    try {
+      const fresh = await readPolicySnapshot(() => botApi('GET', '/access-policy'))
+      setView(current => (current ? withAgentRegistry(current, fresh) : current))
+    } catch { /* 刷新失败保留原登记表；保存被拒的路径另有提示 */ }
   }, [])
 
   const value = useMemo<PolicyDraftState>(() => ({
-    view, draft, loading, loadError, saving, stale, auditKey, update, load, save, refreshAudit, syncRegistry,
-  }), [view, draft, loading, loadError, saving, stale, auditKey, update, load, save, refreshAudit, syncRegistry])
+    view, draft, loading, loadError, saving, stale, auditKey, update, load, save, refreshAudit, refreshAgentRegistry,
+  }), [view, draft, loading, loadError, saving, stale, auditKey, update, load, save, refreshAudit, refreshAgentRegistry])
 
   return <PolicyDraftContext.Provider value={value}>{children}</PolicyDraftContext.Provider>
 }

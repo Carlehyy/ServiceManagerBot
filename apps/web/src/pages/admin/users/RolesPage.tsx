@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Send } from 'lucide-react'
 import { PageHead } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -11,8 +11,9 @@ import { AuditCard } from './AuditCard'
 import { DispatchCard, OperatorPushCard } from './DispatchPanels'
 
 /**
- * 角色配置：角色的行为提示与主动推送（即时派发），以及交办动作审计、当前账号推送权限与手动派发。
- * 助手的显式分配在助手配置页；策略草稿与用户配置 / 助手配置共享，保存统一走顶部「保存权限策略」。
+ * 角色配置：为每个角色分配 / 改绑 / 解除 ACP 助手、编辑行为提示与主动推送（即时派发），
+ * 以及交办动作审计、当前账号推送权限与手动派发。助手本体（本机 / SSH / WSL）在助手配置页登记；
+ * 策略草稿与用户配置共享，保存统一走顶部「保存权限策略」。
  */
 export function RolesPage() {
   /** 页头「手动派发」的定位请求：每点一次加一，由手动派发卡消费。 */
@@ -21,7 +22,7 @@ export function RolesPage() {
   return <>
     <PageHead
       title="角色配置"
-      desc="角色行为提示与主动推送，助手的分配在助手配置页"
+      desc="为角色绑定助手，配置行为提示与主动推送"
       right={<Button type="button" variant="outline" onClick={() => setDispatchRequest(request => request + 1)}><Send data-icon="inline-start" />手动派发</Button>}
     />
     <PolicyDraftFrame migrationHintTo="users"><RolesSections dispatchRequest={dispatchRequest} /></PolicyDraftFrame>
@@ -29,8 +30,11 @@ export function RolesPage() {
 }
 
 function RolesSections({ dispatchRequest }: { dispatchRequest: number }) {
-  const { view, draft, update, loading, saving, stale, loadError, auditKey, refreshAudit } = usePolicyDraft()
+  const { view, draft, update, loading, saving, stale, loadError, auditKey, refreshAudit, refreshAgentRegistry } = usePolicyDraft()
   const [selectedRole, setSelectedRole] = useState(ADMIN_ROLE_ID)
+  // 助手登记在助手配置页即时保存（不走本草稿）：进入本页时静默刷新快照里的登记表，
+  // 让各角色「配置」里能选到最新登记的助手；草稿与策略版本不动。
+  useEffect(() => { void refreshAgentRegistry() }, [refreshAgentRegistry])
   // 当前账号的推送权限随快照变化（含 409 后的只读刷新），同一份快照内保持引用稳定。
   const operatorPush = useMemo(
     () => view ? deriveOperatorPush(view.policy, view.operators, view.requestingUserId, view.candidates) : null,

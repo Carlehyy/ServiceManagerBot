@@ -36,8 +36,8 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   })
 
   app.get("/api/admin/acp/workspace", async () => {
-    const { status, revision, hosts, profiles } = workspace.read()
-    return { ok: true, status, revision, hosts, profiles, defaultCwd: workspace.defaultCwd, presets: acpPresets(), ...registry.publicSnapshot() }
+    const { status, revision, hosts, profiles, offlineAgentIds } = workspace.read()
+    return { ok: true, status, revision, hosts, profiles, offlineAgentIds, defaultCwd: workspace.defaultCwd, presets: acpPresets(), ...registry.publicSnapshot() }
   })
 
   app.put("/api/admin/acp/workspace", { bodyLimit: WORKSPACE_MAX_BYTES }, async (req, reply) => {
@@ -46,7 +46,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
       return reply.code(status).send({ ok: false, error })
     }
     const body = req.body as Record<string, unknown> | null
-    if (!body || typeof body.revision !== "string" || Object.keys(body).some(k => !["revision", "hosts", "profiles"].includes(k))) {
+    if (!body || typeof body.revision !== "string" || Object.keys(body).some(k => !["revision", "hosts", "profiles", "offlineAgentIds"].includes(k))) {
       return reject(400, "请提交完整的助手和主机配置及版本号")
     }
     const current = workspace.read()
@@ -55,12 +55,26 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     if (current.revision !== body.revision) return reject(409, CHANGED)
     let next
     try {
-      next = parseWorkspace({ version: 1, hosts: body.hosts, profiles: body.profiles })
+      // 旧请求不携带下线清单：沿用已保存的下线状态，防止旧客户端把助手误上线；携带时按提交内容校验。
+      next = parseWorkspace({
+        version: 1, hosts: body.hosts, profiles: body.profiles,
+        offlineAgentIds: Object.hasOwn(body, "offlineAgentIds") ? body.offlineAgentIds : current.offlineAgentIds,
+      })
     } catch (error) {
       return reject(400, error instanceof Error ? error.message : "助手配置无效")
     }
     const ids = new Set(next.profiles.map(p => p.id))
     if (next.profiles.some(p => local.agents.has(p.id))) return reject(400, "助手 ID 与机主登记重复，请换一个 ID")
+    // 机主暂时撤下私有登记时允许保留原下线状态，避免阻塞其他保存或恢复登记时意外上线。
+    // 已删除的托管助手不保留。全新下线条目仍须存在于本次登记中。
+    const previousManaged = new Set(current.profiles.map(p => p.id))
+    const previousPrivate = new Set(current.offlineAgentIds.filter(id => !previousManaged.has(id)))
+    const knownOffline = (id: string) => ids.has(id) || local.agents.has(id) || previousPrivate.has(id)
+    if (Object.hasOwn(body, "offlineAgentIds")) {
+      const unknown = next.offlineAgentIds?.find(id => !knownOffline(id))
+      if (unknown) return reject(400, `下线助手 ${unknown} 尚未登记，请刷新助手清单后重试`)
+    }
+    const offlineAgentIds = (next.offlineAgentIds ?? []).filter(knownOffline)
     try {
       // 只认已落盘的角色绑定。丢失的机主登记也不能被同名预设静默接管。
       const config = deps.loader.readFileConfig(true)
@@ -72,13 +86,13 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
         if (managed !== ids.has(agentId)) return reject(400, "该助手 ID 仍被角色绑定，请先解除绑定并保存权限策略")
       }
       if (next.profiles.some(p => !p.hostId && p.cwd === workspace.defaultCwd)) mkdirSync(workspace.defaultCwd, { recursive: true })
-      atomicWriteJson(workspace.file, next, WORKSPACE_MAX_BYTES)
+      atomicWriteJson(workspace.file, { version: 1 as const, hosts: next.hosts, profiles: next.profiles, ...(offlineAgentIds.length ? { offlineAgentIds } : {}) }, WORKSPACE_MAX_BYTES)
     } catch {
       return reject(500, "无法读取权限策略或写入助手登记，请检查运行目录及配置文件")
     }
     // 使连续修改 A → B → A 也被当前进程观察到。
     registry.catalog()
-    audit(req, "acp-workspace-update", true, `助手 ${ids.size} 个，主机 ${next.hosts.length} 台`)
+    audit(req, "acp-workspace-update", true, `助手 ${ids.size} 个，主机 ${next.hosts.length} 台，下线 ${offlineAgentIds.length} 个`)
     return { ok: true }
   })
 

@@ -43,8 +43,8 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/system': SystemPage,
 }
 
-/** 三个策略页（用户 / 角色 / 助手配置）编辑同一份 access-policy 草稿。 */
-const POLICY_ROUTES: readonly RoutePath[] = ['/users', '/roles', '/assistants']
+/** 用户与角色共享策略草稿，助手只读写独立工作区。 */
+const POLICY_ROUTES: readonly RoutePath[] = ['/users', '/roles']
 
 export function App() {
   const [route, setRoute] = useState<RoutePath>(() => resolveRoute(window.location.pathname, window.location.hash))
@@ -161,7 +161,7 @@ export function App() {
             </header>
             <SidebarInset id="admin-main" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
-                {/* 策略草稿 Provider 包住三个策略页：页面间切换不丢草稿，退出登录即丢弃。 */}
+                {/* 用户与角色共享策略草稿，切到助手页也保留，退出登录即丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
                   <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}><RoutePage /></Suspense></div>
                 </PolicyDraftProvider>

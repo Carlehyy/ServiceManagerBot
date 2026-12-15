@@ -14,6 +14,8 @@ import { registerMessagePushRoutes } from "./message-push.js"
 import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
+import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
+import type { AcpEnvironments } from "../agent/acp/environments.js"
 import { auditPath } from "../agent/audit.js"
 import { type ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
@@ -52,6 +54,8 @@ export interface AdminDeps {
   pm2App?: string
   /** 禁用本机端口探测与 PM2 操作，供隔离预览和测试使用。 */
   hostDiagnostics?: false
+  /** 隔离预览显式提供合成环境，不执行真实的主机检测或安装。 */
+  acpEnvironments?: AcpEnvironments
   startedAt?: Date
   auth?: AuthService
   failDelayMs?: number
@@ -373,6 +377,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   await registerAccessPolicyRoutes(app, deps, auth)
   registerAcpRoutes(app, deps)
+  registerAcpEnvironmentRoutes(app, deps)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

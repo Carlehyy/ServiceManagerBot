@@ -9,7 +9,7 @@ import { McpAccessCard } from './McpAccessCard'
 
 /**
  * 用户配置：人员白名单与黑名单、群接入（启用群列表）、后台账号绑定、MCP 令牌与旧名单迁移。
- * 策略草稿与角色配置 / 助手配置共享，保存统一走顶部「保存权限策略」。
+ * 策略草稿与角色配置共享，保存统一走顶部「保存权限策略」。
  */
 export function UsersPage() {
   return <>

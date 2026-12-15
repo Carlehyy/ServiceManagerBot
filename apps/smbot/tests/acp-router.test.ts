@@ -11,7 +11,8 @@
  * - ACP 是唯一后端：未绑定（acp_agent_unbound）、无能力（access_denied）与匿名一律拒绝，没有其他后端可回落；
  * - 来源槽（群、用户、场景、话题）互相隔离，同槽复用同一进程与会话；
  * - 排队和执行中的撤权、换绑、登记表更新都会作废在途请求；
- * - 换回原绑定不复用旧会话；显式重置与冷启动后的会话元数据不用于恢复。
+ * - 换回原绑定不复用旧会话；显式重置与冷启动后的会话元数据不用于恢复；
+ * - 机主登记助手可逐个下线（工作区文件的下线清单）：每次路由与在途复核拒绝，重新上线是新一代。
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
@@ -95,6 +96,7 @@ interface World {
   control: string
   registry: AcpRegistry
   registryFile: string
+  workspaceFile: string
   dbFile: string
   /** 每个 Agent 一份记录文件（登记表的 env 按条目固定）。 */
   logs: Record<string, string>
@@ -105,6 +107,7 @@ interface World {
   routers: AcpAgentRouter[]
   stores: AgentSessionStore[]
   registryClock: number
+  wsClock: number
 }
 
 interface Handle {
@@ -136,6 +139,7 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
     dir,
     control,
     registryFile,
+    workspaceFile: path.join(path.dirname(registryFile), "acp-workspace.json"),
     registry: new AcpRegistry(registryFile),
     dbFile: path.join(dir, "sessions.db"),
     logs,
@@ -146,6 +150,7 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
     routers: [],
     stores: [],
     registryClock: 0,
+    wsClock: 0,
   }
   w.policy.save(rawPolicy())
   const agents = o.registry ?? ["faux", "faux2"]
@@ -192,6 +197,14 @@ function agentEntry(w: World, id: string, o: { command?: string; name?: string }
 /** 整文件替换登记表。修改时间取递增的固定值：同一测试内连续改写（内容与大小相同时也一样）都会被重新读取。 */
 function putRegistry(w: World, agents: unknown[]): void {
   writeRegistry(w, JSON.stringify({ version: 1, agents }, null, 2))
+}
+
+/** 改写工作区文件里的下线清单（机主登记的助手也经此上下线）。时间戳约定与登记表相同。 */
+function putOffline(w: World, offlineAgentIds: string[]): void {
+  w.wsClock += 1
+  writeFileSync(w.workspaceFile, JSON.stringify({ version: 1, hosts: [], profiles: [], offlineAgentIds }, null, 2), "utf8")
+  const at = new Date(Date.UTC(2026, 0, 1) + w.wsClock * 1000)
+  utimesSync(w.workspaceFile, at, at)
 }
 
 function writeRegistry(w: World, text: string): void {
@@ -1161,5 +1174,50 @@ describe("AcpAgentRouter：冷启动与回收", () => {
     const next = echo(await ask(router, CHAT1, P1, "进程退出后"))
     expect(next.pid).not.toBe(first.pid)
     expect(next.sessionId).not.toBe(first.sessionId)
+  })
+})
+
+describe("AcpAgentRouter：机主登记助手的逐助手下线", () => {
+  it("下线的登记助手每次路由都拒绝：acp_agent_offline，不启动进程；其他登记助手不受影响", { timeout: 40_000 }, async () => {
+    const w = world()
+    w.policy.save(rawPolicy({ people: { [P1]: "reviewer", [P2]: "writer", [ADMIN]: "admin" }, roles: { writer: boundRole("faux2") } }))
+    const { router } = open(w)
+    const fp = (id: string): string => w.registry.catalog().agents.get(id)!.fingerprint
+    const warm2 = echo(await ask(router, CHAT2, P2, "faux2 会话"))
+    const fp2 = fp("faux2")
+
+    putOffline(w, ["faux"])
+    // 公开快照仍含全部登记助手：下线只影响路由，不影响 ID 与名称的可见性。
+    expect(w.registry.publicSnapshot().agents.map(({ id }) => id)).toEqual(["faux", "faux2"])
+    expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "faux", error: "acp_agent_offline" })
+    expect(await ask(router, CHAT1, P1, "不该送达的问题")).toMatchObject(acpFailure("acp_agent_offline"))
+    expect(router.hasSession(CHAT1)).toBe(false)
+    expect(pids(w, "faux")).toEqual([])
+    expect(acpRows(w).map((row) => row.agent_id)).toEqual(["faux2"])
+
+    // 未下线的登记助手照常续用，指纹不变。
+    expect(fp("faux2")).toBe(fp2)
+    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(warm2.sessionId)
+  })
+
+  it("会话中的登记助手下线：在途回合按 acp_agent_offline 中止，进程退出；重新上线是新一代", { timeout: 60_000 }, async () => {
+    const w = world()
+    const { router } = open(w)
+    const warm = echo(await ask(router, CHAT1, P1, "先建立会话"))
+    const pending = ask(router, CHAT1, P1, "慢问题 [[hold:ws-offline]]", { timeoutSec: 8 })
+    await until(() => promptsBy(w, "faux", warm.pid).length === 2, "在途 prompt 已送达")
+
+    putOffline(w, ["faux"])
+    expect(await pending).toMatchObject(acpFailure("acp_agent_offline", "faux", true))
+    expect(router.hasSession(CHAT1)).toBe(false)
+    expect(acpRows(w)).toEqual([])
+    await until(() => exited(w, "faux", warm.pid), "下线后 Agent 进程退出")
+    expect(methodsOf(w, "faux", warm.pid)).toContain("session/cancel")
+
+    // 重新上线不复用下线前的会话：新进程、新会话。
+    putOffline(w, [])
+    const back = echo(await ask(router, CHAT1, P1, "重新上线"))
+    expect(back.pid).not.toBe(warm.pid)
+    expect(back.sessionId).not.toBe(warm.sessionId)
   })
 })

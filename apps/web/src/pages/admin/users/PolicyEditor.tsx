@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ban, ChevronDown, Plus, Trash2, UserPlus, X } from 'lucide-react'
+import { Ban, ChevronDown, CircleAlert, Link2Off, Plus, Trash2, UserPlus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -19,16 +19,23 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   ADMIN_ROLE_ID,
   GUEST_ROLE_ID,
+  UNASSIGNED_AGENT,
+  acpBindingFaults,
+  acpBindingFaultText,
   assignPersonRole,
   blockPerson,
   deleteRole,
   newCustomRole,
   normId,
   removePerson,
+  roleAgentOptions,
   selectableRecipients,
+  setRoleAgent,
   unblockPerson,
   type AccessPolicy,
   type AccessPolicyResp,
+  type AgentRegistryView,
+  type PolicyAgent,
   type RoleCapabilities,
   type RolePush,
 } from './policyFlow'
@@ -76,10 +83,72 @@ function CandidatePicker({ candidates, selected, onToggle }: {
   </div>
 }
 
-/** 助手列摘要：按显式绑定判定有效性；agent 标记只在绑定时才有意义。 */
-function agentSummary(roleId: string, agentId: string | undefined): string {
+/** 助手列摘要：优先显示登记名称（缺省回落 ID）；按显式绑定判定，游客一律不可用。 */
+function agentCellText(roleId: string, agentId: string | undefined, agents: PolicyAgent[]): string {
   if (roleId === GUEST_ROLE_ID) return '不可用'
-  return agentId ? '已绑定' : '未绑定'
+  if (!agentId) return '未绑定'
+  return agents.find(agent => agent.id === agentId)?.name ?? agentId
+}
+
+/**
+ * 角色配置弹窗的「Agent 会话」分区：为本角色分配 / 改绑 / 解除 ACP 助手（登记表来自策略快照，
+ * 助手本体在助手配置页登记）。存量绑定的问题就地提示并可一键解除；游客不可绑定，
+ * 误存的绑定同样就地解除。绑定与解除一并维护 capabilities.agent，保存仍在顶部统一生效。
+ */
+export function RoleAgentSection({ draft, view, update, roleId }: PolicyDraftProps & { roleId: string }) {
+  const role = draft.roles[roleId]
+  if (!role) return null
+  const registry: AgentRegistryView = { agents: view.agents, agentRegistryStatus: view.agentRegistryStatus }
+  const faults = role.agentId ? acpBindingFaults(draft, registry, roleId) : []
+  const unbind = () => update(p => setRoleAgent(p, roleId, null))
+
+  if (roleId === GUEST_ROLE_ID) return <>
+    <Alert><AlertDescription>游客不绑定助手，也不开放 Agent 会话与主动推送。</AlertDescription></Alert>
+    {/* 游客不能绑定助手；只有存量数据里误存了绑定时才提示并就地解除。 */}
+    {role.agentId && <Alert variant="destructive">
+      <AlertDescription className="flex flex-wrap items-center gap-2">
+        <span>该游客角色带着存量绑定「{role.agentId}」，保存会被拒绝。</span>
+        <Button type="button" variant="outline" size="xs" onClick={unbind}><Link2Off data-icon="inline-start" />解除绑定</Button>
+      </AlertDescription>
+    </Alert>}
+  </>
+
+  return <div className="flex flex-col gap-3">
+    <Field className="gap-1.5">
+      <FieldLabel htmlFor="permission-role-agent">绑定助手</FieldLabel>
+      <Select
+        value={role.agentId ?? UNASSIGNED_AGENT}
+        onValueChange={next => update(p => setRoleAgent(p, roleId, next === UNASSIGNED_AGENT ? null : next))}
+      >
+        <SelectTrigger id="permission-role-agent" className="w-full sm:w-72" aria-label={`角色 ${role.name || roleId} 的绑定助手`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {roleAgentOptions(draft, registry, roleId).map(option => (
+              <SelectItem key={option.value} value={option.value} disabled={option.disabled}>{option.label}</SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+      <FieldDescription className="text-xs leading-5">
+        {view.agentRegistryStatus === 'invalid'
+          ? 'ACP 登记配置无效：暂无可选助手，也无法核对新绑定。请到助手配置检查登记文件后重新加载策略；已保存的绑定保留，可先解除。'
+          : view.agents.length === 0
+            ? <>尚未登记 ACP 助手，暂无可绑定。先到<a href="/assistants" className="mx-1 font-medium underline underline-offset-3">助手配置</a>登记本机、SSH 或 WSL 助手。</>
+            : '保存权限策略且助手上线后，本角色即可使用 Agent 会话。改选即改绑，原助手随之释放。已被其他角色绑定的助手不可选，请先在对应角色中解绑。'}
+      </FieldDescription>
+    </Field>
+    {faults.length > 0 && <Alert variant="destructive">
+      <AlertDescription className="flex flex-wrap items-center gap-2">
+        <span className="flex items-start gap-1.5">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          {faults.map(fault => acpBindingFaultText(fault, roleId, role.agentId!)).join('；')}。
+        </span>
+        <Button type="button" variant="outline" size="xs" onClick={unbind}><Link2Off data-icon="inline-start" />解除绑定</Button>
+      </AlertDescription>
+    </Alert>}
+  </div>
 }
 
 function pushScopeLabel(p: RolePush): string {
@@ -107,7 +176,7 @@ function roleTone(id: string): string {
   return ROLE_TONES[hash % ROLE_TONES.length]
 }
 
-/** 角色配置：表格列出全部角色，点「配置」在弹窗中编辑该角色的行为提示与推送范围，编辑同一份策略草稿。 */
+/** 角色配置：表格列出全部角色，点「配置」在弹窗中绑定助手、编辑行为提示与推送范围，编辑同一份策略草稿。 */
 export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: PolicyDraftProps & {
   roleId: string
   onRoleChange: (id: string) => void
@@ -148,15 +217,11 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
     toast.warning(`已从草稿删除角色「${name}」，其成员改为游客`)
   }
 
-  const boundAgent = role?.agentId
-    ? view.agents.find(agent => agent.id === role.agentId) ?? null
-    : null
-
   return <>
     <Card className="gap-4">
       <CardHeader>
         <CardTitle asChild className="text-base"><h2>角色配置</h2></CardTitle>
-        <CardDescription className="leading-6">每个角色定义一类人能主动收到什么。点「配置」编辑行为提示与推送；助手的分配在助手配置页，保存仍在顶部「保存权限策略」统一生效。</CardDescription>
+        <CardDescription className="leading-6">每个角色定义一类人能主动收到什么。点「配置」绑定助手、编辑行为提示与推送，保存仍在顶部「保存权限策略」统一生效。</CardDescription>
         <CardAction><Button type="button" size="sm" variant="accent" onClick={() => setCreating(true)}><Plus data-icon="inline-start" />新建角色</Button></CardAction>
       </CardHeader>
       <CardContent>
@@ -173,6 +238,8 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
               const r = draft.roles[id]!
               const built = id === GUEST_ROLE_ID || id === ADMIN_ROLE_ID
               const count = Object.values(draft.people).filter(x => x === id).length
+              const faulty = r.agentId ? acpBindingFaults(draft, { agents: view.agents, agentRegistryStatus: view.agentRegistryStatus }, id).length > 0 : false
+              const agentText = agentCellText(id, r.agentId, view.agents)
               return <TableRow key={id}>
                 <TableCell>
                   <div className="flex items-center gap-3">
@@ -186,7 +253,11 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
                   </div>
                 </TableCell>
                 <TableCell className="font-numeric">{count}</TableCell>
-                <TableCell className="text-xs text-muted-foreground" title={r.agentId ?? undefined}>{agentSummary(id, r.agentId)}</TableCell>
+                <TableCell className="whitespace-normal text-xs text-muted-foreground" title={r.agentId ?? undefined}>
+                  {faulty
+                    ? <span className="flex items-center gap-1 text-destructive"><CircleAlert className="size-3.5 shrink-0" aria-hidden />{agentText}（需处理）</span>
+                    : agentText}
+                </TableCell>
                 <TableCell><PushCell push={r.push} /></TableCell>
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-3">
@@ -225,7 +296,7 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>配置角色{role ? `：${role.name || roleId}` : ''}</DialogTitle>
-          <DialogDescription>编辑该角色的行为提示与主动推送范围。修改先进入草稿，点页面顶部「保存权限策略」后统一生效。</DialogDescription>
+          <DialogDescription>绑定该角色的 ACP 助手，编辑行为提示与主动推送范围。修改先进入草稿，点页面顶部「保存权限策略」后统一生效。</DialogDescription>
         </DialogHeader>
         {role && <div className="flex flex-col gap-5">
           <Field className="gap-1.5">
@@ -235,35 +306,12 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
 
           <div className="flex flex-col gap-3 border-t pt-4">
             <h3 className="text-sm font-bold">Agent 会话</h3>
-            {isGuest ? <>
-              <Alert><AlertDescription>游客不绑定助手，也不开放 Agent 会话与主动推送。</AlertDescription></Alert>
-              {/* 游客不能绑定助手；只有存量数据里误存了绑定时才提示去助手配置页解除。 */}
-              {role.agentId && <Alert variant="destructive">
-                <AlertDescription>
-                  该游客角色带着存量绑定「{role.agentId}」，保存会被拒绝。请到
-                  <a href="/assistants" className="mx-1 font-medium underline underline-offset-3">助手配置</a>
-                  解除后再次保存。
-                </AlertDescription>
-              </Alert>}
-            </> : <>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold">{role.agentId ? '已绑定助手' : '未绑定助手'}</p>
-                  <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-                    {role.agentId
-                      ? <>当前绑定 <span className="font-mono">{boundAgent ? `${boundAgent.name}（${boundAgent.id}）` : role.agentId}</span>。</>
-                      : '该角色还未分配助手，成员无法使用 Agent 会话。'}
-                    助手的分配与解除在<a href="/assistants" className="mx-1 font-medium underline underline-offset-3">助手配置</a>进行，绑定后本角色即可使用 Agent 会话。
-                  </p>
-                </div>
-                <Button type="button" variant="outline" size="sm" asChild><a href="/assistants">去助手配置</a></Button>
-              </div>
-              <Field className="gap-1.5">
-                <FieldLabel htmlFor="permission-behavior-prompt">行为提示</FieldLabel>
-                <Textarea id="permission-behavior-prompt" className="min-h-20" value={role.capabilities.behaviorPrompt} onChange={e => patchCaps({ behaviorPrompt: e.target.value })} placeholder="描述该角色绑定助手后应遵守的行为约束（不授予额外权限）" />
-                <FieldDescription className="text-xs leading-5">行为提示在角色绑定助手后随会话生效，是否可用以助手的显式绑定为准。</FieldDescription>
-              </Field>
-            </>}
+            <RoleAgentSection draft={draft} view={view} update={update} roleId={roleId} />
+            {!isGuest && <Field className="gap-1.5">
+              <FieldLabel htmlFor="permission-behavior-prompt">行为提示</FieldLabel>
+              <Textarea id="permission-behavior-prompt" className="min-h-20" value={role.capabilities.behaviorPrompt} onChange={e => patchCaps({ behaviorPrompt: e.target.value })} placeholder="描述该角色绑定助手后应遵守的行为约束（不授予额外权限）" />
+              <FieldDescription className="text-xs leading-5">行为提示在角色绑定助手后随会话生效，是否可用以助手的显式绑定为准。</FieldDescription>
+            </Field>}
           </div>
 
           <div className="flex flex-col gap-3 border-t pt-4">

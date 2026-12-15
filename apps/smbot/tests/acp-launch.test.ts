@@ -8,8 +8,9 @@
  * - 远端脚本是纯常量模板（不含会话路径/模型），ssh/wsl 的传输参数固定；
  * - 环境变量只按基础白名单 + 预设的精确名非凭据变量透传：ANTHROPIC_*、OPENAI_* 等 `*` 前缀
  *   一律不透传（可能带密钥），密钥走各 CLI 已登录的自身配置；
- * - Windows 的 .cmd/.ps1 包装器不直接运行：解析出包里的 js 入口用启动器的 node 跑；
- *   PATH 只认绝对目录，本机路径要求真正的盘符绝对路径。
+ * - Windows 的 .cmd/.ps1/npm 无扩展名 sh 包装器不直接运行：解析出包里的 js/.mjs/.cjs 入口用启动器的
+ *   node 跑；PATH 只认绝对目录，本机路径要求真正的盘符绝对路径。固定 opencode 命令的包装器明确引用
+ *   node_modules\@opencode\cli\bin\opencode.exe 且存在时直用该包内 exe（仅此一例，不放开其它 .exe）。
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -106,6 +107,76 @@ const CMD_SHIM = (relative: string) =>
 /** npm 风格的 .ps1 包装器。 */
 const PS1_SHIM = (relative: string) =>
   `#!/usr/bin/env pwsh\r\n$basedir=Split-Path $MyInvocation.MyCommand.Path -Parent\r\n& "$basedir/${relative}" $args\r\n`
+
+/** npm 风格的无扩展名 sh shim（给 bash/MSYS 用，Windows 上不能直接运行）。 */
+const SH_SHIM = (relative: string) =>
+  [
+    "#!/bin/sh",
+    `basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")`,
+    "",
+    "case `uname` in",
+    '    *CYGWIN*|*MINGW*|*MSYS*) basedir=`cygpath -w "$basedir"`;;',
+    "esac",
+    "",
+    'if [ -x "$basedir/node.exe" ]; then',
+    `  exec "$basedir/node.exe"  "$basedir/${relative}" "$@"`,
+    "else",
+    `  exec node  "$basedir/${relative}" "$@"`,
+    "fi",
+  ].join("\n")
+
+/** @opencode/cli 的 npm .cmd 包装器（公开 bin opencode -> bin/opencode.exe 是非脚本的 exe：无 node 探测，直接调用包内 exe）。 */
+const OC_CMD_SHIM_EXE = (relative: string) =>
+  [
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    `"%dp0%\\${relative}"  %*`,
+  ].join("\r\n")
+
+/** 手写 %~dp0 直引形式的 .cmd 包装器（同样要认）。 */
+const OC_CMD_SHIM_EXE_TILDE = (relative: string) => `@echo off\r\n"%~dp0\\${relative}" %*\r\n`
+
+/** @opencode/cli 的 npm .ps1 包装器（bin 是包内原生 exe）。 */
+const OC_PS1_SHIM_EXE = (relative: string) =>
+  [
+    "#!/usr/bin/env pwsh",
+    "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent",
+    "",
+    '$exe=""',
+    'if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {',
+    '  $exe=".exe"',
+    "}",
+    "# Support pipeline input",
+    "if ($MyInvocation.ExpectingInput) {",
+    `  $input | & "$basedir/${relative}" $args`,
+    "} else {",
+    `  & "$basedir/${relative}" $args`,
+    "}",
+    "exit $LASTEXITCODE",
+  ].join("\r\n")
+
+/** @opencode/cli 的 npm 无扩展名 sh shim（bin 是包内原生 exe）。 */
+const OC_SH_SHIM_EXE = (relative: string) =>
+  [
+    "#!/bin/sh",
+    `basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")`,
+    "",
+    "case `uname` in",
+    "    *CYGWIN*|*MINGW*|*MSYS*)",
+    "        if command -v cygpath > /dev/null 2>&1; then",
+    '            basedir=`cygpath -w "$basedir"`',
+    "        fi",
+    "    ;;",
+    "esac",
+    "",
+    `exec "$basedir/${relative}" "$@"`,
+  ].join("\n")
 
 const SSH_HOST: AcpHost = { id: "h1", name: "web", kind: "ssh", target: "user@web.example.com", port: 2222 }
 const WSL_HOST: AcpHost = { id: "w1", name: "distro", kind: "wsl", target: "Ubuntu-22.04" }
@@ -298,6 +369,32 @@ describe("启动入口解析（只查文件，不执行）", () => {
     expect(resolveCommandFile(NAME, { PATH: "" }, "win32")).toBeNull()
   })
 
+  it("win32：包的 bin 是 .mjs/.cjs 时包装器同样解析出入口", () => {
+    const mjsDir = binDir("mjs-bin", {
+      [`${NAME}.cmd`]: CMD_SHIM("node_modules\\x\\cli.mjs"),
+      "node_modules/x/cli.mjs": "",
+    })
+    expect(resolveCommandFile(NAME, { PATH: mjsDir }, "win32")).toEqual({ kind: "node", js: path.win32.resolve(mjsDir, "node_modules\\x\\cli.mjs") })
+
+    const cjsDir = binDir("cjs-bin", {
+      [`${NAME}.ps1`]: PS1_SHIM("pkg/bin.cjs"),
+      "pkg/bin.cjs": "",
+    })
+    expect(resolveCommandFile(NAME, { PATH: cjsDir }, "win32")).toEqual({ kind: "node", js: path.win32.resolve(cjsDir, "pkg/bin.cjs") })
+  })
+
+  it("win32：npm 的无扩展名 sh shim 解析出 js 入口；普通文件与 .bat 不算已装", () => {
+    const shDir = binDir("sh-bin", {
+      [NAME]: SH_SHIM("node_modules/@p/bin/cli.mjs"),
+      "node_modules/@p/bin/cli.mjs": "",
+    })
+    expect(resolveCommandFile(NAME, { PATH: shDir }, "win32")).toEqual({ kind: "node", js: path.win32.resolve(shDir, "node_modules/@p/bin/cli.mjs") })
+
+    // 无扩展名的普通文件（不是 shim）、.bat 包装器都不据此判定已装，也不直接运行
+    expect(resolveCommandFile(NAME, { PATH: binDir("plain-bin", { [NAME]: "just some data\n" }) }, "win32")).toBeNull()
+    expect(resolveCommandFile(NAME, { PATH: binDir("bat-bin", { [`${NAME}.bat`]: "@echo off\r\n" }) }, "win32")).toBeNull()
+  })
+
   it("executableOnly 时只要可执行文件（cmd 包装器不算）", () => {
     const cmdDir = binDir("exe-only-bin", {
       [`${NAME}.cmd`]: CMD_SHIM("node_modules/@p/cli.js"),
@@ -334,6 +431,72 @@ describe("启动入口解析（只查文件，不执行）", () => {
     } finally {
       process.chdir(previous)
     }
+  })
+})
+
+describe("win32：@opencode/cli 的 npm 包装器指向包内 bin/opencode.exe", () => {
+  const OC_CMD_REL = "node_modules\\@opencode\\cli\\bin\\opencode.exe"
+  const OC_BASE_REL = "node_modules/@opencode/cli/bin/opencode.exe"
+  const pkgExe = (dir: string) => path.win32.resolve(dir, OC_CMD_REL)
+
+  it("正向：.cmd（%dp0% 与 %~dp0）、.ps1、无扩展名 sh shim 都解析为包内 exe 的 direct", () => {
+    const cmdDir = binDir("oc-cmd-bin", { "opencode.cmd": OC_CMD_SHIM_EXE(OC_CMD_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: cmdDir }, "win32")).toEqual({ kind: "direct", file: pkgExe(cmdDir) })
+
+    const tildeDir = binDir("oc-tilde-bin", { "opencode.cmd": OC_CMD_SHIM_EXE_TILDE(OC_CMD_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: tildeDir }, "win32")).toEqual({ kind: "direct", file: pkgExe(tildeDir) })
+
+    const ps1Dir = binDir("oc-ps1-bin", { "opencode.ps1": OC_PS1_SHIM_EXE(OC_BASE_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: ps1Dir }, "win32")).toEqual({ kind: "direct", file: pkgExe(ps1Dir) })
+
+    const shDir = binDir("oc-sh-bin", { opencode: OC_SH_SHIM_EXE(OC_BASE_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: shDir }, "win32")).toEqual({ kind: "direct", file: pkgExe(shDir) })
+  })
+
+  it("负向：包内 exe 不存在、路径不是固定的 @opencode/cli/bin/opencode.exe、缺基目录标记都不认", () => {
+    // 引用了固定路径但包内 exe 实际不存在
+    const missingDir = binDir("oc-missing-bin", { "opencode.cmd": OC_CMD_SHIM_EXE(OC_CMD_REL) })
+    expect(resolveCommandFile("opencode", { PATH: missingDir }, "win32")).toBeNull()
+    // 指向别的 .exe：不放开任意路径
+    const evilDir = binDir("oc-evil-bin", { "opencode.cmd": OC_CMD_SHIM_EXE("node_modules\\evil\\bin\\opencode.exe"), "node_modules/evil/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: evilDir }, "win32")).toBeNull()
+    // ../ 上跳到包装器目录之外的 exe 也不认
+    const upRoot = binDir("oc-up-root", { "bin/opencode.cmd": OC_CMD_SHIM_EXE("..\\..\\opencode.exe"), "opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: path.join(upRoot, "bin") }, "win32")).toBeNull()
+    // 没有基目录标记的裸引用无从定位，不认
+    const bareDir = binDir("oc-bare-bin", { "opencode.ps1": `& "${OC_BASE_REL}" $args\r\n`, "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: bareDir }, "win32")).toBeNull()
+  })
+
+  it("负向：例外只给固定 opencode 命令，其它命令同样的包装器不认", () => {
+    const dir = binDir("oc-other-bin", { "zcode-acp.cmd": OC_CMD_SHIM_EXE(OC_CMD_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("zcode-acp", { PATH: dir }, "win32")).toBeNull()
+  })
+
+  it("原有 js 分支保留：包装器指向 js 入口（@opencode/cli 旧版）仍用启动器的 node 跑", () => {
+    const dir = binDir("oc-js-bin", {
+      "opencode.cmd": CMD_SHIM("node_modules\\@opencode\\cli\\bin\\opencode.js"),
+      "node_modules/@opencode/cli/bin/opencode.js": "",
+    })
+    expect(resolveCommandFile("opencode", { PATH: dir }, "win32"))
+      .toEqual({ kind: "node", js: path.win32.resolve(dir, "node_modules\\@opencode\\cli\\bin\\opencode.js") })
+  })
+
+  it("executableOnly（ssh/wsl 传输检测）时 npm 包装器仍不算可执行", () => {
+    const dir = binDir("oc-exeonly-bin", { "opencode.cmd": OC_CMD_SHIM_EXE(OC_CMD_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    expect(resolveCommandFile("opencode", { PATH: dir }, "win32", { executableOnly: true })).toBeNull()
+  })
+
+  it.skipIf(!IS_WINDOWS)("planLaunch：opencode 经 npm 包装器直用包内 exe，参数固定 acp", () => {
+    const dir = binDir("oc-plan-bin", { "opencode.cmd": OC_CMD_SHIM_EXE(OC_CMD_REL), "node_modules/@opencode/cli/bin/opencode.exe": "" })
+    withEnv({ PATH: dir }, () => {
+      expect(presetInstalled("opencode", { PATH: dir })).toBe(true)
+      const plan = planLaunch(profile({ preset: "opencode" }))
+      expect(plan?.command).toBe(pkgExe(dir))
+      expect(plan?.args).toEqual(["acp"])
+      expect(plan?.cwd).toBe("D:\\work")
+      expect(plan?.sessionCwd).toBe("D:\\work")
+    })
   })
 })
 

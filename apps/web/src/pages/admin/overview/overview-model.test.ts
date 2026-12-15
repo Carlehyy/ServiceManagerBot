@@ -70,7 +70,7 @@ describe('overview product view', () => {
     expect(cards[1]).toMatchObject({ value: '策略已生效', detail: '名单与角色按策略生效', tone: 'ok', href: '/roles', actionLabel: '去角色配置' })
     expect(cards[2]).toMatchObject({ value: 'ACP 内核已接入', tone: 'ok', href: '/system' })
     expect(cards[3]).toMatchObject({
-      value: '2 个助手已登记', detail: '1 个角色已绑定助手', tone: 'ok', href: '/assistants', actionLabel: '管理助手分配',
+      value: '2 个助手已登记', detail: '1 个角色已绑定助手', tone: 'ok', href: '/roles', actionLabel: '管理助手分配',
     })
     // agent.state=ok 只说明执行内核为 ACP，卡片文案不得暗示助手进程测活。
     expect(cards[2]!.detail).toContain('助手可用性看绑定')
@@ -97,12 +97,15 @@ describe('overview product view', () => {
     const zeroRegistered = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'ready', registered: 0, boundRoles: 0, unavailableBindings: 0 }
     }))[3]
-    expect(zeroRegistered).toMatchObject({ value: '尚未登记助手', tone: 'neutral', actionLabel: '去助手配置' })
+    // 没有登记时只能先去登记（助手配置），谈不上绑定。
+    expect(zeroRegistered).toMatchObject({ value: '尚未登记助手', tone: 'neutral', actionLabel: '去助手配置', href: '/assistants' })
     const zeroBound = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'ready', registered: 2, boundRoles: 0, unavailableBindings: 0 }
     }))[3]
-    // 零分配是运营待办（acp_agent_unbound），不给中性色。
-    expect(zeroBound).toMatchObject({ value: '2 个助手已登记', detail: '0 个角色已绑定助手', tone: 'warning' })
+    // 零分配是运营待办（acp_agent_unbound），不给中性色；绑定入口在角色配置。
+    expect(zeroBound).toMatchObject({
+      value: '2 个助手已登记', detail: '0 个角色已绑定助手', tone: 'warning', actionLabel: '去角色配置', href: '/roles',
+    })
     const unknownCounts = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'ready', registered: null, boundRoles: null, unavailableBindings: null }
     }))[3]
@@ -110,11 +113,11 @@ describe('overview product view', () => {
     const missing = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'missing', registered: null, boundRoles: null, unavailableBindings: null }
     }))[3]
-    expect(missing).toMatchObject({ value: '登记文件不存在', tone: 'warning' })
+    expect(missing).toMatchObject({ value: '登记文件不存在', tone: 'warning', actionLabel: '去助手配置', href: '/assistants' })
     const invalid = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'invalid', registered: null, boundRoles: null, unavailableBindings: null }
     }))[3]
-    expect(invalid).toMatchObject({ value: '登记配置无效', tone: 'error' })
+    expect(invalid).toMatchObject({ value: '登记配置无效', tone: 'error', actionLabel: '去助手配置', href: '/assistants' })
     const broken = overviewCards(response((draft) => {
       draft.health.assistants = { state: 'ready', registered: 2, boundRoles: 1, unavailableBindings: 1 }
     }))[3]

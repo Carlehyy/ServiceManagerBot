@@ -11,10 +11,13 @@ export interface WorkspaceData {
   version: 1
   hosts: AcpHost[]
   profiles: AcpProfile[]
+  /** 下线助手 ID（托管预设与机主登记通用）：缺省即全部上线，兼容不带此字段的旧文件。 */
+  offlineAgentIds?: string[]
 }
 export interface WorkspaceSnapshot extends WorkspaceData {
   status: "missing" | "invalid" | "ready"
   revision: string
+  offlineAgentIds: string[]
 }
 
 function row(value: unknown, keys: string[]): Record<string, unknown> {
@@ -40,9 +43,12 @@ function uniqueId(value: unknown, ids: Set<string>): string {
 
 /** 管理端只能保存固定预设和位置。磁盘热加载与 API 保存始终用同一份校验。 */
 export function parseWorkspace(value: unknown): WorkspaceData {
-  const doc = row(value, ["version", "hosts", "profiles"])
+  const doc = row(value, ["version", "hosts", "profiles", "offlineAgentIds"])
   if (doc.version !== 1 || !Array.isArray(doc.hosts) || !Array.isArray(doc.profiles) || doc.hosts.length > 100 || doc.profiles.length > 100) {
     throw new Error("助手配置格式错误，主机和助手各最多 100 个")
+  }
+  if (doc.offlineAgentIds !== undefined && !Array.isArray(doc.offlineAgentIds)) {
+    throw new Error("下线助手清单格式错误，应为一组助手 ID")
   }
   const hostIds = new Set<string>()
   const hosts = doc.hosts.map((item): AcpHost => {
@@ -77,11 +83,21 @@ export function parseWorkspace(value: unknown): WorkspaceData {
       ...(entry.model === undefined ? {} : { model: text(entry.model, "模型 ID", 256) }),
     }
   })
-  return { version: 1, hosts, profiles }
+  // 下线清单只做格式与去重校验：条目是否存在（托管或机主登记）由保存时的管理接口对照 catalog 校验，
+  // 机主事后撤销登记不应让整个工作区文件变成 invalid。
+  const offlineIds = new Set<string>()
+  const offlineAgentIds = doc.offlineAgentIds?.map((item): string => {
+    if (typeof item !== "string" || !ACP_AGENT_ID.test(item)) throw new Error("下线助手 ID 须以小写字母开头，只能含小写字母、数字、下划线或连字符，最长 48 位")
+    if (offlineIds.has(item)) throw new Error(`下线助手 ID ${item} 重复`)
+    offlineIds.add(item)
+    return item
+  })
+  if (offlineAgentIds !== undefined && offlineAgentIds.length > 200) throw new Error("下线助手最多 200 个")
+  return { version: 1, hosts, profiles, ...(offlineAgentIds === undefined ? {} : { offlineAgentIds }) }
 }
 
 function unavailable(status: "missing" | "invalid"): WorkspaceSnapshot {
-  return { version: 1, status, revision: status, hosts: [], profiles: [] }
+  return { version: 1, status, revision: status, hosts: [], profiles: [], offlineAgentIds: [] }
 }
 
 /** 文件不在 config.json 中。读取异常不能作为空白配置写回。 */
@@ -107,7 +123,7 @@ export class AcpWorkspace {
       if (raw.length > WORKSPACE_MAX_BYTES || `${after.dev}:${after.ino}:${after.size}:${after.mtimeMs}:${after.ctimeMs}` !== marker) throw new Error()
       const data = parseWorkspace(JSON.parse(raw.toString("utf8").replace(/^\uFEFF/, "")))
       const revision = createHash("sha256").update(raw).digest("hex")
-      this.snapshot = { ...data, status: "ready", revision }
+      this.snapshot = { ...data, status: "ready", revision, offlineAgentIds: data.offlineAgentIds ?? [] }
       this.marker = marker
     } catch (error) {
       const status = (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "invalid"

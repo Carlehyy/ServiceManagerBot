@@ -16,6 +16,7 @@
  *
  * 场景：
  *   ok               正常：流式返回「你好！」后 end_turn；另发一条其他 session 的文本块（应被忽略）
+ *   preview_models   同 ok，额外提供两种合成模型供后台预览切换与诊断
  *   echo             单块返回 "echo:" + prompt 文本，end_turn
  *   max_tokens       流式返回「截断」后 stopReason=max_tokens
  *   noise_updates    混入思考块、工具调用、非文本块、其他 session 的文本块；正文为 "AB"
@@ -234,6 +235,12 @@ lines.on("line", (line) => {
   if (SCENARIO === "hang") return
   if (typeof message.method === "string") {
     if (message.method === "initialize") void onInitialize(message)
+    else if (message.method === "session/new" && SCENARIO === "preview_models") {
+      void reply(message.id, {
+        sessionId: SESSION_ID,
+        models: { currentModelId: "demo/default", availableModels: [{ modelId: "demo/default" }, { modelId: "demo/fast" }] },
+      })
+    } else if (message.method === "session/set_model" && SCENARIO === "preview_models") void reply(message.id, {})
     else if (message.method === "session/new") void reply(message.id, { sessionId: SESSION_ID })
     else if (message.method === "session/prompt") void onPrompt(message)
     return
