@@ -8,6 +8,7 @@ import { ACCESS_POLICY_KEY, accessPolicyIsCanonical, emptyAccessPolicy, readAcce
 import { ACP_REGISTRY_FILE, AcpRegistry } from "../agent/acp/registry.js"
 
 export const SECRET_KEYS = new Set(["agent_app_id", "agent_api_key", "ws_secret", "codehub_token", "smbot_llm_api_key"])
+const LEGACY_GROUP_LISTS = ["group_whitelist", "group_blacklist", "group_member_whitelist", "group_member_blacklist"]
 
 /** 旧配置键名 → 现行键名：读取兼容旧拼写（如复数 modules_scan_interval_sec），落盘时归一到现行键。 */
 const CONFIG_KEY_ALIASES: Readonly<Record<string, string>> = {
@@ -69,7 +70,7 @@ export class ConfigLoader {
     const local = this.readJson(path.join(this.configDir(), "local.json"))
     // 权限只有一个事实来源。local.json 仍可覆盖开发参数，但不覆盖准入或群限制。
     const merged = { ...file, ...local }
-    for (const key of [ACCESS_POLICY_KEY, "group_whitelist", "group_blacklist", "group_ids", "group_member_whitelist", "group_member_blacklist"]) {
+    for (const key of [ACCESS_POLICY_KEY, "group_ids", ...LEGACY_GROUP_LISTS]) {
       if (Object.hasOwn(file, key)) merged[key] = file[key]
       else delete merged[key]
     }
@@ -163,7 +164,12 @@ export class ConfigLoader {
       const canonical = canonicalConfigKey(key)
       if (canonical !== key && Object.hasOwn(patch, canonical)) delete merged[key]
     }
-    const aclErrors = validateAclValues(merged)
+    // 旧群名单已退役，历史冲突不能阻塞其它配置。只从校验副本排除，磁盘保留原值供回退。
+    const toValidate = { ...merged }
+    if (!LEGACY_GROUP_LISTS.some(key => Object.hasOwn(patch, key))) {
+      for (const key of LEGACY_GROUP_LISTS) delete toValidate[key]
+    }
+    const aclErrors = validateAclValues(toValidate)
     if (aclErrors.length) {
       const err = new Error("名单冲突，未保存。同一来源下同一对象不能同时出现在白名单和黑名单里。")
       ;(err as Error & { conflicts: string[] }).conflicts = aclErrors

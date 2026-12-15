@@ -90,7 +90,7 @@ export function OperatorPushCard({ view, push }: { view: AccessPolicyResp; push:
         <ChainValue label="WeLink 工号" value={push.boundId ?? undefined} tone={push.boundId ? 'normal' : 'muted'}>
           {push.boundId
             ? <span className="font-numeric">{push.boundId}</span>
-            : <a href="/users" className="font-medium text-primary underline underline-offset-3">去后台绑定</a>}
+            : <span className="text-muted-foreground">未绑定</span>}
         </ChainValue>
         <ChevronRight aria-hidden className="mb-1.5 size-3.5 text-muted-foreground" />
         <ChainValue label="绑定角色" value={push.role?.name ?? '未识别'} tone={push.role ? 'emphasis' : 'muted'} />

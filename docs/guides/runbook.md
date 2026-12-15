@@ -39,13 +39,13 @@ npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ### 迁移步骤（合成预览优先，旧名单绝不自我授权）
 
 1. **备份先行**：切换前备份 `eabot_config/`（含 `config.json`、`acp-agents.json`）与 `data/`（含 sessions SQLite 库、`tasks_user.json`、`watchers.json`）。恢复必须**整文件恢复备份**，不要只删 `config.json` 里的 `access_policy` 键——删除后仍是治理严格轨的「策略缺失=全员静默」，不等于回退。
-2. 登录后台「用户配置」（`GET /api/admin/access-policy`）查看 `migration` 合成预览：旧名单（`admins`/`team_members`/`dm_whitelist`/`schedule_allowed`/`watcher_allowed`/`mr_progress_allowed`/`mr_review_trigger_accounts`/`admin_acct`/各群 `group_member_whitelist`）合成的人员×来源清单、旧黑名单、群白/黑名单汇总。**预览只作建议，不自动入白名单**；「旧名单迁移预览」卡里勾选迁入的人员一律落游客（建议 admin 仅展示参考）。
+2. 登录后台后，通过 `GET /api/admin/access-policy` 的 `migration` 字段查看合成预览：旧名单（`admins`/`team_members`/`dm_whitelist`/`schedule_allowed`/`watcher_allowed`/`mr_progress_allowed`/`mr_review_trigger_accounts`/`admin_acct`/各群 `group_member_whitelist`）合成的人员×来源清单、黑名单建议（`dm_blacklist` 与各群 `group_member_blacklist` 的并集）、群白/黑名单汇总。**预览只作建议，不自动入白名单**；迁入的人员一律落游客（建议 admin 仅展示参考）。旧群内黑名单在严格轨不再生效：其中仍需拒收的人，由管理员在用户配置里拉黑（全局生效，含私聊）。界面已不再提供「旧名单迁移预览」卡片，核对预览数据直接调该 GET 接口。
 3. **首存**：先保存人员白名单（`people`，一人一角色；建议角色默认游客，仅 `admins`/`admin_acct` 来源建议管理员）。两个内置角色 `guest`/`admin` 必须保留，`guest` 保持零能力。**空名单=未列名的人只得到「未入白名单」固定提示，不等于全员服务**——切流前至少把必须服务的人列名。
-4. 再配置角色的能力与推送：现行角色形状是 `capabilities={agent, behaviorPrompt}` 与 `push={scope, recipients, immediate}`（推送范围 reply_only/self/selected，收件人必须在已保存白名单内；主动推送只剩**即时**一种授权，`scheduled` 已随定时任务一并清退）。旧字段（`push.scheduled`、`capabilities.schedule/tools/workspace`）**读取兼容、保存时自动清理**，类型不符的旧值仍按无效处理。**没有人员白名单时保存带收件范围的角色会被拒**（先名单、后范围）。
-5. **绑定后台账号**（`adminBindings`：后台账号稳定 ID → 白名单内工号）。对外派发、MCP 代发都以该绑定为准；Bearer token（无登录会话）不能派发。
+4. 新增人员或从黑名单移回白名单时，先在「用户配置」保存为游客，再到「角色配置」打开对应角色的「配置」，在「成员」区添加人员并保存。拉黑或移除人员会清除角色指派、推送收件人引用与后台账号绑定，重新加入不会恢复这些授权。角色的能力与推送使用 `capabilities={agent, behaviorPrompt}` 与 `push={scope, recipients, immediate}`（推送范围 reply_only/self/selected，收件人必须在已保存白名单内；主动推送只剩**即时**一种授权，`scheduled` 已随定时任务一并清退）。旧字段（`push.scheduled`、`capabilities.schedule/tools/workspace`）**读取兼容、保存时自动清理**，类型不符的旧值仍按无效处理。**没有人员白名单时保存带收件范围的角色会被拒**（先名单、后范围）。
+5. **绑定后台账号**（`adminBindings`：后台账号稳定 ID → 白名单内工号；由机主经 `PUT /api/admin/access-policy` 维护，界面不再提供绑定卡片）。对外派发、MCP 代发都以该绑定为准；Bearer token（无登录会话）不能派发。
 6. 每次保存携带 `GET` 返回的 `revision`；他人改过会 409（旧表单整体拒绝），刷新重填后再存。
 7. **定时/监听不迁移**：定时任务与消息监听已整体下线，存量 `tasks_user.json`/`watchers.json` 不再执行、不再推送（`/定时`、`/监听` 命令回固定下线文案），TS 侧也没有重登记入口。这些文件保持原样即可，回退 Python 后按旧语义继续跑；**不要**为「迁移」手工改写它们。
-8. 旧人员名单留作迁移和 Python 回退。人员、角色和账号绑定通过权限策略保存，旧 `/api/admin/roles` 返回 `410`。用户配置仍可通过通用配置接口维护群黑白名单和成员限制。启用群列表包含旧 `group_ids` 中的群，保留仍启用的旧 ID。
+8. 旧人员名单留作迁移和 Python 回退。人员、角色和账号绑定通过权限策略保存，旧 `/api/admin/roles` 返回 `410`。群白/黑名单与群内成员名单键已退役：通用配置接口写入返回 400，磁盘旧值只读兼容（旧轨与 Python 回退仍读），**不得清理**。`group_ids` 不再参与入站管控，在系统配置页编辑，只作 MR 进度摘要的目标群；磁盘上仍启用的旧 ID 原样保留。
 
 ### 上线顺序警告
 
@@ -63,8 +63,8 @@ npm run build
 
 重点核对（对应 `apps/smbot/tests/inbound-strict.test.ts`、`apps/smbot/tests/access-policy-admin.test.ts` 等用例的验收口径）：
 
-- **无帧断言**：静默/被拒场景必须断言零帧——黑名单/群门禁未过/群无验证 @/策略缺失静默（`outbox.frames` 长度为 0）、`POST /send` 410、`POST /review` 410、旧 `/api/admin/roles` 410、群目标投递零帧、`/推送` 确认时已撤权与待确认超时/取消（无主动投递帧）。
-- 入站口径按 pipeline 实现：策略缺失/畸形 → 全员静默（含私聊）；策略有效但发送人未列名 → 合法私聊（或已验证群 @）回「未入白名单」固定提示一次；黑名单/群未列入白名单/群消息无可证 @/缺 msgId → 一律静默零帧。
+- **无帧断言**：静默/被拒场景必须断言零帧——黑名单/群 ID 非法/群无验证 @（含 @全体）/缺 msgId/策略缺失静默（`outbox.frames` 长度为 0）、`POST /send` 410、`POST /review` 410、旧 `/api/admin/roles` 410、群目标投递零帧、`/推送` 确认时已撤权与待确认超时/取消（无主动投递帧）。
+- 入站口径按 pipeline 实现：策略缺失/畸形 → 全员静默（含私聊）；策略有效但发送人未列名 → 合法私聊（或已验证群 @）回「未入白名单」固定提示一次；黑名单/群 ID 非法/群消息无可证 @（含 @全体）/缺 msgId → 一律静默零帧。群聊与私聊共用同一份工号名单，不再按群名单门禁（群聊仅保留协议性检查）。
 - `/推送` 预览→确认流：未授权收件人拒绝文案不含内部细节；确认时已撤权则不发送。
 - 已准入但未开通/未绑定 ACP：固定提示一次（见 `docs/architecture/local-acp.md` 4.3 节），无表情、无业务问答记录；`/定时`、`/监听`、`/autofix` 回固定下线文案，不触发任何执行。
 - 保存策略：缺 revision 400、旧 revision 409、畸形 400 整体不落盘；`access_policy` 不能经 `PUT /api/admin/config` 写入；旧字段（`scheduled`/`schedule`/`tools`/`workspace`）读取兼容、保存后落盘为清理后的 canonical 形态。

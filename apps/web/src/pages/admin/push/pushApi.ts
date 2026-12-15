@@ -9,6 +9,8 @@
  *   parts 为逐分片线上原文：多分片含 "(i/n)\n" 前缀，单分片恰为正文本身（恒返回、非可选）。
  * - POST /message-push/send     {confirmation}         => { mode, status, sentChunks, totalChunks, code? }；
  *   无效 / 过期 / 重放的 confirmation 以结构化 HTTP 错误（{error, code}）返回。
+ * - POST /message-push/directory/lookup {accounts}      => { employees:[{name,employeeNo,account,department}],
+ *   unresolved:string[] }；按 WeLink 账号批量解析姓名/部门（只读目录、不发消息），目录不可用 503。
  * - 密钥：GET/POST /message-push/keys、PATCH/DELETE /message-push/keys/:id；
  *   GET 返回 {keys, enabled}，未启用入口时仅可查询和撤销；PATCH 不接受名称。
  * HTTP 错误体统一 { error, code }；401 与 lib/api.ts 一致派发全局 smbot:unauthorized。
@@ -145,6 +147,21 @@ export async function searchPushRecipients(query: string, signal?: AbortSignal):
   return {
     employees: list(raw.employees).map(normalizeEmployee).filter(e => e.account || e.employeeNo || e.name),
     truncated: bool(raw.truncated),
+  }
+}
+
+/** 批量按 WeLink 账号解析的结果：查到的给姓名/部门；查不到（离职、无完整账号）的原样放在 unresolved。 */
+export interface PushLookupResult { employees: PushEmployee[]; unresolved: string[] }
+
+/**
+ * 批量按账号取姓名/部门（用户配置页展示用；服务端内存缓存约 5 分钟、不落盘）。
+ * 一次最多 500 个账号；目录不可用以 503 directory_unavailable 返回，由调用方回落为只显示工号。
+ */
+export async function lookupPushAccounts(accounts: string[], signal?: AbortSignal): Promise<PushLookupResult> {
+  const raw = await requestJson('POST', '/message-push/directory/lookup', { accounts }, signal)
+  return {
+    employees: list(raw.employees).map(normalizeEmployee).filter(e => e.account),
+    unresolved: list(raw.unresolved).map(str).filter(Boolean),
   }
 }
 

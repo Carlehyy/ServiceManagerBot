@@ -30,7 +30,6 @@ export interface DispatchGuide {
 }
 
 const GUIDE = {
-  bind: { label: '去绑定工号', path: '/users' },
   roles: { label: '去角色配置调整', path: '/roles' },
   people: { label: '去用户配置核对', path: '/users' },
 } as const satisfies Record<string, DispatchGuide>
@@ -42,8 +41,9 @@ export const DISPATCH_DENY_TEXT: Record<DispatchDenyReason, { detail: string; gu
   empty_text: { detail: '消息内容不能为空。', guide: null },
   text_too_long: { detail: '消息内容超过 6000 字，请精简或分条发送。', guide: null },
   actor_not_allowed: {
-    detail: '当前后台账号没有绑定有效的 WeLink 工号，无法以本人身份发起派发。',
-    guide: GUIDE.bind,
+    // 后台不再提供绑定入口：绑定由机主经权限策略（adminBindings）维护，没有可跳转的就地处理页面。
+    detail: '当前后台账号没有绑定有效的 WeLink 工号，无法以本人身份发起派发。工号绑定由机主在权限策略里维护。',
+    guide: null,
   },
   push_not_allowed: {
     detail: '绑定工号所在的角色没有开启即时派发。',
@@ -130,7 +130,7 @@ export function dispatchBlockHint(push: OperatorPushView, state: { usable: boole
   const reason = push.immediate.reason
   switch (reason) {
     case 'unbound':
-      return { text: '当前后台账号尚未绑定工号。绑定后，由该工号所在角色的推送设置决定能发给谁。', guide: GUIDE.bind }
+      return { text: '当前后台账号尚未绑定工号，无法发起派发。工号绑定由机主在权限策略里维护。', guide: null }
     case 'unassigned':
       return { text: '绑定的工号没有有效角色（不在人员名单里，或已被拉黑）。', guide: GUIDE.people }
     case 'immediate_off':

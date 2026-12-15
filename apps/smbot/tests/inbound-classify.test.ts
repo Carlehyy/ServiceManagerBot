@@ -1,6 +1,7 @@
 /**
- * 入站治理专用测试（严格轨纯函数）：classifyInbound 门禁顺序、黑名单静默、
- * 可证 @ 证据 fail closed、空策略关固定提示。不连网关、不写业务数据。
+ * 入站治理专用测试（严格轨纯函数）：classifyInbound 判定顺序、黑名单静默、
+ * 可证 @ 证据 fail closed、空策略关固定提示、群聊与私聊同一份工号名单（旧群名单不再设门禁）。
+ * 不连网关、不写业务数据。
  * 注意：群消息的 @ 证据在本仓库当前协议下不可证明——这里的 verified 证据全部是
  * 测试合成的内部事件（synthetic），不代表真机协议已具备 @ 元数据。
  */
@@ -10,6 +11,7 @@ import { hasVerifiedMention, looksLikeAtAll, parseWsMessage, type MentionVerifie
 import { emptyAccessPolicy, newAccessRole, validateAccessPolicy, type AccessPolicy } from "../src/acl/access-policy.js"
 
 const GID = "1022664912033419453"
+const OTHER_GID = "999888777666"
 const ADMIN = "h00914276"
 const QA = "a00100003"
 const TARGET = "z00100002"
@@ -38,21 +40,43 @@ function buildPolicy(people: Record<string, string>, opts: { blocked?: string[];
   return policy
 }
 
+/** 严格轨真实装配不再注入任何旧名单（assemble.ts 只在 legacy 测试轨注入）。 */
 function ctxOf(policy?: AccessPolicy | null): PipelineContext {
   return {
     botDisplayName: "服务经理Bot",
     mentionNames: ["服务经理Bot"],
     selfSender: SELF,
     publicSenderMaxRounds: 5,
-    acl: {
-      groupWhitelist: [GID],
-      groupBlacklist: [],
-      groupIdsLegacy: [],
-      memberWhitelistMap: {},
-      memberBlacklistMap: {},
-    },
+    acl: {},
     ...(policy === undefined ? {} : { accessPolicy: policy }),
   }
+}
+
+/**
+ * 对本用例最不利的旧名单组合：只认 GID 一个群、群内只认 QA、群内拉黑 ADMIN。
+ * 旧群门禁下这组名单会拒掉绝大多数消息；严格轨必须完全无视它们。
+ */
+function ctxWithHostileLegacyGroupLists(policy?: AccessPolicy | null): PipelineContext {
+  const ctx = ctxOf(policy)
+  ctx.acl = {
+    groupWhitelist: [GID],
+    groupBlacklist: [OTHER_GID],
+    groupIdsLegacy: [],
+    memberWhitelistMap: { [GID]: [QA] },
+    memberBlacklistMap: { [GID]: [ADMIN] },
+  }
+  return ctx
+}
+
+/**
+ * 对本用例最不利的旧私聊名单组合：在上面那份旧群名单之上，旧私聊白名单只认 QA、旧私聊
+ * 黑名单拉黑 ADMIN。旧私聊门禁下 ADMIN 会被黑名单拒收、QA 会被白名单放行；严格轨必须
+ * 完全无视它们——群聊与私聊只看 access_policy。
+ */
+function ctxWithHostileLegacyDmLists(policy?: AccessPolicy | null): PipelineContext {
+  const ctx = ctxWithHostileLegacyGroupLists(policy)
+  ctx.acl = { ...ctx.acl, dmWhitelist: [QA], dmBlacklist: [ADMIN] }
+  return ctx
 }
 
 let seq = 0
@@ -75,24 +99,54 @@ describe("严格入站判定 classifyInbound", () => {
     expect(cls.batchable).toBe(false)
   })
 
-  it("旧 dm_blacklist 不再作严格轨全局黑名单（迁移预览口径）：仅 policy.blocked 生效", () => {
+  it("未列名工号私聊仅返回固定开通提示", () => {
     const policy = buildPolicy({ [ADMIN]: "admin" })
     const cls = classifyInbound(msg({ sender: QA, text: "帮我看下工单" }), ctxOf(policy))
     expect(cls.kind).toBe("policy_closed")
   })
 
-  it("群内人员黑名单保留：本群拉黑即静默", () => {
+  it("旧私聊白/黑名单不再拦人：同一份最不利旧名单下，群聊与私聊的判定成对一致", () => {
+    // 上一条只验证「未列名回落固定提示」；这里把旧私聊黑名单真正指向发送人、旧私聊白名单排除发送人，
+    // 证明拒收与放行都只来自 access_policy，且群聊和私聊得到同一个结论。
+    const pair = (policy: AccessPolicy, sender: string) => {
+      const ctx = ctxWithHostileLegacyDmLists(policy)
+      const dm = classifyInbound(msg({ sender, text: "你好" }), ctx)
+      const grp = classifyInbound(msg({ sender, groupId: GID, text: "你好", mention: syntheticMention() }), ctx)
+      // 场所差异（isPrivate / receiverId / buffer / convKey）之外，两者的判定必须相同
+      expect(grp.kind).toBe(dm.kind)
+      expect(grp.reason).toBe(dm.reason)
+      expect(grp.batchable).toBe(dm.batchable)
+      expect(grp.access).toEqual(dm.access)
+      if (dm.kind !== "allow") expect(grp.buffer).toBeUndefined()
+      return dm
+    }
+    // 已列名：旧私聊黑名单拉黑了 ADMIN、旧私聊白名单不含 ADMIN → 群、私聊同样放行，且是同一个角色
+    const listed = pair(buildPolicy({ [ADMIN]: "admin" }), ADMIN)
+    expect(listed).toMatchObject({ kind: "allow", batchable: true })
+    expect(listed.access?.id).toBe("admin")
+    // 策略黑名单：群、私聊同样静默——拒收只来自 policy.blocked
+    const blocked = pair(buildPolicy({ [ADMIN]: "admin" }, { blocked: [ADMIN] }), ADMIN)
+    expect(blocked).toMatchObject({ kind: "silent", reason: "blocked", batchable: false })
+    // 名单外：QA 在旧私聊白名单里也不因此获得能力 → 群、私聊同样回固定提示
+    const outsider = pair(buildPolicy({ [ADMIN]: "admin" }), QA)
+    expect(outsider).toMatchObject({ kind: "policy_closed", batchable: true })
+  })
+
+  it("旧群内人员黑名单不再生效：群聊与私聊只看 policy.blocked", () => {
     const policy = buildPolicy({ [ADMIN]: "admin" })
-    const cls = classifyInbound(
-      msg({ sender: ADMIN, groupId: GID, text: "你好", mention: syntheticMention() }),
-      ctxOf({ ...policy, blocked: [] }),
-    )
-    expect(cls.kind).toBe("allow")
-    const withMemberBlack = ctxOf(policy)
-    withMemberBlack.acl.memberBlacklistMap = { [GID]: [ADMIN] }
-    const denied = classifyInbound(msg({ sender: ADMIN, groupId: GID, text: "你好", mention: syntheticMention() }), withMemberBlack)
-    expect(denied.kind).toBe("silent")
-    expect(denied.reason).toBe("blocked")
+    const withMemberBlack = ctxWithHostileLegacyGroupLists(policy)
+    // 旧名单在 GID 群里拉黑了 ADMIN：严格轨仍按策略放行（群、私聊同口径）
+    const grp = classifyInbound(msg({ sender: ADMIN, groupId: GID, text: "你好", mention: syntheticMention() }), withMemberBlack)
+    expect(grp.kind).toBe("allow")
+    const dm = classifyInbound(msg({ sender: ADMIN, text: "你好" }), withMemberBlack)
+    expect(dm.kind).toBe("allow")
+    // 真正的拒收来源只有策略黑名单：群里和私聊一样静默
+    const blocked = ctxWithHostileLegacyGroupLists(buildPolicy({ [ADMIN]: "admin" }, { blocked: [ADMIN] }))
+    for (const groupId of [GID, ""]) {
+      const cls = classifyInbound(msg({ sender: ADMIN, groupId, text: "你好", ...(groupId ? { mention: syntheticMention() } : {}) }), blocked)
+      expect(cls).toMatchObject({ kind: "silent", reason: "blocked", batchable: false })
+      expect(cls.buffer).toBeUndefined()
+    }
   })
 
   it("不可信来源（非完整工号）一律静默，且无上下文写入", () => {
@@ -105,23 +159,33 @@ describe("严格入站判定 classifyInbound", () => {
     }
   })
 
-  it("群门禁（群白/黑名单）先行：未注册群静默", () => {
-    const policy = buildPolicy({ [ADMIN]: "admin" })
-    const cls = classifyInbound(msg({ groupId: "999888777666", text: "你好", mention: syntheticMention() }), ctxOf(policy))
-    expect(cls.kind).toBe("silent")
-    expect(cls.reason).toBe("group_denied")
+  it("旧群白/黑名单不再拦群：未列入旧白名单的群、命中旧黑名单的群，已列名人员照常放行", () => {
+    const ctx = ctxWithHostileLegacyGroupLists(buildPolicy({ [ADMIN]: "admin" }))
+    for (const groupId of [OTHER_GID, "1022664912033419454"]) {
+      const cls = classifyInbound(msg({ groupId, text: "你好", mention: syntheticMention() }), ctx)
+      expect(cls).toMatchObject({ kind: "allow", batchable: true })
+      expect(cls.receiverId).toBe(groupId)
+    }
   })
 
-  it("群内白名单是额外门禁，管理员与名单外人员都不能绕过", () => {
-    const ctx = ctxOf(buildPolicy({ [ADMIN]: "admin", [QA]: "qa" }))
-    ctx.acl.memberWhitelistMap = { [GID]: [QA] }
-    for (const sender of [ADMIN, UNKNOWN]) {
-      const denied = classifyInbound(msg({ sender, groupId: GID, text: "你好", mention: syntheticMention() }), ctx)
-      expect(denied).toMatchObject({ kind: "silent", reason: "group_denied", batchable: false })
-      expect(denied.buffer).toBeUndefined()
+  it("群 ID 不合法仍然静默（无法引用回复），与群名单无关", () => {
+    const policy = buildPolicy({ [ADMIN]: "admin" })
+    for (const groupId of ["not-a-group", "12345"]) {
+      const cls = classifyInbound(msg({ groupId, text: "你好", mention: syntheticMention() }), ctxWithHostileLegacyGroupLists(policy))
+      expect(cls).toMatchObject({ kind: "silent", reason: "invalid_group_id", batchable: false })
+      expect(cls.buffer).toBeUndefined()
     }
-    expect(classifyInbound(msg({ sender: QA, groupId: GID, text: "你好", mention: syntheticMention() }), ctx).kind).toBe("allow")
+  })
+
+  it("旧群内人员白名单不再拦人：名单外人员按策略回固定提示，已列名人员放行", () => {
+    const ctx = ctxWithHostileLegacyGroupLists(buildPolicy({ [ADMIN]: "admin", [QA]: "qa" }))
+    const outsider = classifyInbound(msg({ sender: UNKNOWN, groupId: GID, text: "你好", mention: syntheticMention() }), ctx)
+    expect(outsider).toMatchObject({ kind: "policy_closed", batchable: true })
+    expect(outsider.buffer).toBeUndefined()
+    // 管理员不在旧群内白名单里，但策略里有角色：放行（群、私聊一致）
+    expect(classifyInbound(msg({ sender: ADMIN, groupId: GID, text: "你好", mention: syntheticMention() }), ctx).kind).toBe("allow")
     expect(classifyInbound(msg({ sender: ADMIN, text: "你好" }), ctx).kind).toBe("allow")
+    expect(classifyInbound(msg({ sender: QA, groupId: GID, text: "你好", mention: syntheticMention() }), ctx).kind).toBe("allow")
   })
 
   it("群无可证 @：文本里手打 @名字 不算证据，静默且零上下文副作用", () => {
@@ -174,7 +238,7 @@ describe("严格入站判定 classifyInbound", () => {
     expect(policyClosedText("服务经理Bot")).toContain("尚未纳入服务白名单")
   })
 
-  it("空有效策略：已验证群（可证 @ + msgId + 群门禁过）同样回固定提示，未验证群静默", () => {
+  it("空有效策略：已验证群（可证 @ + msgId + 群 ID 合法）同样回固定提示，未验证群静默", () => {
     const policy = emptyAccessPolicy()
     const ctx = ctxOf(policy)
     const verified = classifyInbound(msg({ groupId: GID, text: "你好", mention: syntheticMention() }), ctx)

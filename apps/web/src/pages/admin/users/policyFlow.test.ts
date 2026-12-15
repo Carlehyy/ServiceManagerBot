@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   ADMIN_ROLE_ID,
   GUEST_ROLE_ID,
+  hasPolicyChanges,
   assignPersonRole,
   blockPerson,
   DEFAULT_ADMIN_ROLE,
   DEFAULT_GUEST_ROLE,
   deleteRole,
   deriveOperatorPush,
-  migrationApplyRole,
   newCustomRole,
   normalizeAccessPolicy,
   normalizeAccessPolicyResp,
@@ -170,7 +170,32 @@ describe('validatePolicyDraft：保存前严格校验', () => {
   })
 })
 
+describe('人员名单草稿判定', () => {
+  const saved = policy({ people: { wx100001: 'guest', wx100002: 'admin' }, blocked: ['wx100003', 'wx100004'] })
+
+  it('移除游客或解黑后原样加回，名单仅改变顺序时不要求保存', () => {
+    const reordered = assignPersonRole(removePerson(saved, 'wx100001'), 'wx100001', 'guest')
+    expect(hasPolicyChanges(blockPerson(unblockPerson(reordered, 'wx100003'), 'wx100003'), saved)).toBe(false)
+  })
+
+  it('同人数换人、角色变更、绑定或黑名单改变都需要保存', () => {
+    expect(hasPolicyChanges({ ...saved, people: { wx100005: 'guest', wx100002: 'admin' } }, saved)).toBe(true)
+    expect(hasPolicyChanges(assignPersonRole(saved, 'wx100001', 'admin'), saved)).toBe(true)
+    expect(hasPolicyChanges({ ...saved, adminBindings: { '1': 'wx100001' } }, saved)).toBe(true)
+    expect(hasPolicyChanges({ ...saved, blocked: ['wx100003', 'wx100005'] }, saved)).toBe(true)
+    expect(hasPolicyChanges({ ...saved, roles: { ...saved.roles, review: DEFAULT_GUEST_ROLE } }, saved)).toBe(true)
+  })
+})
+
 describe('删除/拉黑联动清理与角色删除回游客', () => {
+  it('工号大小写不同也会清掉原始指派和关联绑定', () => {
+    const base = policy({ people: { WX100001: 'admin' }, adminBindings: { '1': 'WX100001' } })
+    const blocked = blockPerson(base, 'wx100001')
+    expect(blocked.people).toEqual({})
+    expect(blocked.adminBindings).toEqual({})
+    expect(blocked.blocked).toEqual(['wx100001'])
+  })
+
   it('blockPerson 清指派/收件人/绑定并入黑名单；unblock 只移黑名单', () => {
     const base = policy({
       people: { h00914276: 'admin' },
@@ -213,14 +238,6 @@ describe('删除/拉黑联动清理与角色删除回游客', () => {
     const next = deleteRole(base, 'reviewer')
     expect(next.roles.reviewer).toBeUndefined()
     expect(next.people).toEqual({ h00914276: GUEST_ROLE_ID, a00000001: GUEST_ROLE_ID, z00100001: 'admin' })
-  })
-})
-
-describe('迁移建议落地', () => {
-  it('迁移首存一律游客：不采用建议角色，也不自动新建角色', () => {
-    expect(migrationApplyRole()).toBe(GUEST_ROLE_ID)
-    const base = policy()
-    expect(base.roles.team).toBeUndefined() // team 保留不用，迁移也不创建
   })
 })
 

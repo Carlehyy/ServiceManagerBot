@@ -57,14 +57,10 @@ function ValueEditor({ id, describedBy, k, value, meta, onChange }: {
 const KEY_NOTES: Record<string, ReactNode> = {
   admin_acct: <>
     系统通知账号，也用于旧名单的缺省推导。请在
-    <a href="/users" className="text-green-strong underline">用户配置</a>
-    分配管理员角色。
+    <a href="/roles" className="text-green-strong underline">角色配置</a>
+    把该工号加入管理员角色。
   </>,
-  group_id: <>
-    默认群 ID，用于 chat_key 兜底。请在
-    <a href="/users" className="text-green-strong underline">用户配置</a>
-    设置启用的群。
-  </>,
+  group_id: <>默认群 ID，用于 chat_key 兜底。</>,
 }
 
 const SECTIONS: Record<SectionId, { title: string; desc: string }> = {

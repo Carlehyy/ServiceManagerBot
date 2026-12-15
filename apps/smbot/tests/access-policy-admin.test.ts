@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { accessGrantFingerprint, authorizePush, emptyAccessPolicy, newAccessRole, type AccessPolicy } from "../src/acl/access-policy.js"
+import { accessGrantFingerprint, authorizePush, emptyAccessPolicy, newAccessRole, previewLegacyAccess, type AccessPolicy } from "../src/acl/access-policy.js"
 import { AuthService, SESSION_COOKIE, USERS_FILE } from "../src/admin/auth.js"
 import { readAdminAudit } from "../src/admin/audit.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
@@ -123,6 +123,13 @@ describe("新版人员、角色和后台派发", () => {
     expect(view.migration.groups).toMatchObject({ allowed: [GROUP] })
     expect((view.migration as Record<string, unknown>).tasks).toBeUndefined()
     expect(f.loader.accessPolicy()).toBeNull()
+    // 严格轨不再读旧群内黑名单：并入黑名单建议，是否全局拉黑由管理员确认
+    const preview = previewLegacyAccess({
+      dm_blacklist: [OTHER], group_member_blacklist: { [GROUP]: [LEGACY_ONLY.toUpperCase()], "111111111": [OTHER] },
+      group_member_whitelist: { [GROUP]: [TARGET] },
+    })
+    expect(preview.blocked).toEqual([OTHER, LEGACY_ONLY])
+    expect(preview.people).toEqual([{ id: TARGET, sources: [`group_member_whitelist:${GROUP}`], suggestedRole: "guest" }])
     view.policy.people[ACTOR.toUpperCase()] = "admin"
     // 故意给非法 scope（窄模型 push 只有 reply_only/self/selected）：保存必须整体拒绝
     view.policy.roles.admin!.push = { scope: "everyone" as never, recipients: [ACTOR], immediate: true }

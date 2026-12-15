@@ -7,11 +7,14 @@
  * 分类标注（现有已有 / 仅归位 / 未确认不做）见同目录 `NOTES.md`。
  */
 
-/** 系统配置表单跳过的权限字段（群聊接入及旧版兼容，归属见 pages/admin/OWNERSHIP.md）。 */
+/**
+ * 系统配置表单跳过的权限字段（人员名单与已退役的旧群名单键，归属见 pages/admin/OWNERSHIP.md）。
+ * `group_ids` 不在其中：群接入卡片下线后它是 MR 进度摘要目标群的唯一界面编辑入口，归 ② 功能参数。
+ */
 export const USERS_OWNED_CONFIG_KEYS = new Set([
   'admins', 'team_members', 'role_policies', 'team_workspace_root',
   'dm_whitelist', 'dm_blacklist',
-  'group_whitelist', 'group_blacklist', 'group_ids',
+  'group_whitelist', 'group_blacklist',
   'group_member_whitelist', 'group_member_blacklist',
   'sender_whitelist', 'sender_blacklist',
   'schedule_allowed', 'watcher_allowed',

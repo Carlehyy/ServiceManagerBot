@@ -47,8 +47,8 @@
 | `dm_whitelist` / `group_member_whitelist` | 白名单内=放行（空=全放行 fail-open） | 派生 `team_members`；**语义变化**：名单外不再是 DENY_NO_PERM 也不是全功能放行，而是进入游客管道（仅 FAQ 问答） |
 | `schedule_allowed` / `watcher_allowed` | 群内创建定时/监听的白名单 | 派生 `team_members`；创建门禁收敛为「当前仅管理员」（见 §4） |
 | `mr_progress_allowed` / `mr_progress_allowed_by_group` / `mr_review_trigger_accounts` | MR 进度/检视触发白名单 | 派生 `team_members`；MR 检视属「待归类」，当前仅管理员可触发 |
-| `group_whitelist` / `group_ids`（legacy） | 群白名单 | **原样保留**：空=拒所有群（fail-closed），仍是第一道闸 |
-| `dm_blacklist` / `group_member_blacklist` / `group_blacklist` | 黑名单拒绝 | **原样保留**：= 拒绝唤醒（连 FAQ 也不响应）。目标模型中黑名单无对应物，去向待管理员归类确认，未删除未放宽 |
+| `group_whitelist` / `group_ids`（legacy） | 群白名单 | 旧轨与 Python 回退**原样保留**（空=拒所有群，fail-closed）。严格轨下群门禁已下线：`group_whitelist` 退役（写入 400，磁盘旧值只读），`group_ids` 只作 MR 进度摘要的目标群，不再决定群聊是否响应 |
+| `dm_blacklist` / `group_member_blacklist` / `group_blacklist` | 黑名单拒绝 | 旧轨与 Python 回退**原样保留**（= 拒绝唤醒，连 FAQ 也不响应）。严格轨不读这三个键：拒收一律看 `access_policy.blocked`；`dm_blacklist` 与各群 `group_member_blacklist` 只进入迁移预览的黑名单建议，是否全局拉黑由管理员在用户配置确认，`group_blacklist` 汇总进预览的群列表。磁盘旧值未删除 |
 | `sender_whitelist` / `sender_blacklist`（legacy） | 仅保存校验，运行时不消费 | 保持不动 |
 
 `isAdmin` 名单化后已逐一核对调用点：`features/intent/handlers.ts`（/config、/会话重置）、`features/schedule-user.ts`、`features/watcher.ts`、`bot/orchestrator.ts`（管理员私聊通道、补检批复、MR 进度聚合、跨会话取消）、`mr-review`。行为保持一致（主管理员不变；`admins` 名单新增的管理员在 `http/callback.ts /review` 入口的等价改造属 http 域，列后续任务，见 §7）。
@@ -124,7 +124,7 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 
 - 分支：`tmp/smbot-welink-permission-review`（工作区含未合入代码）。依据：已批准方案「TypeScript + 管理后台 v1 access_policy」。
 - 本文只描述已落地的接口与**迁移/上线口径**；不表示测试已运行、代码已集成合入、或现网已切换。全程约束：不对真实网关/现网配置/邮件/现网调度器做任何操作，不读取真实名单数据，不提交不推送。
-- **与 §1-§9 的关系**：§1-§9 的「admins/team_members 两名单」方案是第一版落点；v1 访问策略（配置键 `access_policy`）接管角色认定后，§2 映射表中的旧名单**全部降级为「迁移预览来源」**，不再作为运行时放权依据（仅群白/黑名单与群内人员名单作为第一道闸原样保留，见 §10.4）。旧对拍语义经测试助手显式 `legacyTestMode` 冻结保留，生产行为以严格轨为准。
+- **与 §1-§9 的关系**：§1-§9 的「admins/team_members 两名单」方案是第一版落点；v1 访问策略（配置键 `access_policy`）接管角色认定后，§2 映射表中的旧名单**全部降级为「迁移预览来源」**，不再作为运行时放权依据（旧群门禁亦已随用户配置收敛下线：严格轨不再读群白/黑名单与群内人员名单，群聊与私聊统一按 `access_policy` 工号名单管控，磁盘旧键留给旧轨、迁移预览与 Python 回退）。旧对拍语义经测试助手显式 `legacyTestMode` 冻结保留，生产行为以严格轨为准。
 - 核心入口源码（本节引用的精确接口，均在本分支工作区）：
   - `apps/smbot/src/acl/access-policy.ts`：`AccessPolicy`/`AccessRole`、`validateAccessPolicy`、`accessRoleFor`、`authorizePush`、`previewLegacyAccess`、`accessGrantFingerprint`
   - `apps/smbot/src/chat/pipeline.ts`：`classifyInbound`、`SilentReason`、`policyClosedText`
@@ -161,8 +161,8 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 
 **口径：迁移只出「合成预览」，绝不自动写入。**
 
-1. 管理员登录后台「用户配置 → 角色、派发与审计」，`GET /api/admin/access-policy` 返回（已核对 `snapshot()` 实现）：`policy`（未配置时给空策略模板，并把迁移黑名单预置进 `blocked`）、`revision`、`candidates`（仅已配置时=当前 `people` 键）、`migration` 块、`operators`（后台账号 id+username）、`configured`/`invalid`/`requestingUserId`。`migration` 由旧名单（`admins`、`team_members`、`dm_whitelist`、`schedule_allowed`、`watcher_allowed`、`mr_progress_allowed`、`mr_review_trigger_accounts`、`admin_acct`、各群 `group_member_whitelist`）合成「人员 × 来源」清单，并附旧黑名单合成、群白/黑名单汇总、**存量任务清单**——按**当前策略 `gateTask`** 判定（用户任务表里 `enabled` 但未过闸的任务逐条附 `note` 原因：无可信创建标记 `no_trusted_marker` / `owner_not_active` / `operator_binding_changed` / 无 schedule·agent 能力），**不按 `owner_id` 或 action 字段判定**。
-   - UI（「旧名单迁移预览」卡，逐项与前端实现对过）：人员逐条**显式勾选**迁入且一律迁为游客（`admins`/`admin_acct` 来源的建议 `admin` 仅展示参考，须到「人员指派与拉黑」显式指派）；拉黑勾选会同时清该工号的角色指派、角色收件人引用与后台账号绑定；群白/黑名单与存量定时任务仅预览、不可迁。
+1. 管理员登录后台「用户配置」，`GET /api/admin/access-policy` 返回（已核对 `snapshot()` 实现）：`policy`（未配置时给空策略模板，并把迁移黑名单预置进 `blocked`）、`revision`、`candidates`（仅已配置时=当前 `people` 键）、`migration` 块、`operators`（后台账号 id+username）、`configured`/`invalid`/`requestingUserId`。`migration` 由旧名单（`admins`、`team_members`、`dm_whitelist`、`schedule_allowed`、`watcher_allowed`、`mr_progress_allowed`、`mr_review_trigger_accounts`、`admin_acct`、各群 `group_member_whitelist`）合成「人员 × 来源」清单，并附旧黑名单合成、群白/黑名单汇总、**存量任务清单**——按**当前策略 `gateTask`** 判定（用户任务表里 `enabled` 但未过闸的任务逐条附 `note` 原因：无可信创建标记 `no_trusted_marker` / `owner_not_active` / `operator_binding_changed` / 无 schedule·agent 能力），**不按 `owner_id` 或 action 字段判定**。
+   - 迁移操作口径（原「旧名单迁移预览」卡已从用户配置页移除，预览数据仍由该 GET 接口返回）：人员逐条**显式确认**迁入且一律迁为游客（`admins`/`admin_acct` 来源的建议 `admin` 仅展示参考，须到人员名单显式指派）；拉黑会同时清该工号的角色指派、角色收件人引用与后台账号绑定；群白/黑名单与存量定时任务仅预览、不可迁。
 2. **建议角色默认 `guest`**；只有来源含 `admins`/`admin_acct` 才建议 `admin`——仅是建议，不自动入白名单、不自动获得推送权限（接口自带注释即此口径；UI 勾选迁入也一律落游客）。管理员逐人确认后显式保存。
 3. 首存约束：`people` 为空时保存带收件范围的角色会被拒（「请先保存人员白名单，再配置收件范围」）；即**先存人员白名单，再配推送范围**。
 4. 编辑时只清理确实在本次被撤权的既有引用；畸形/超限/收件人不在白名单/绑定工号不在白名单，一律 400 整体拒绝（绝不部分落盘）。
@@ -185,7 +185,7 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 1. `skip_self`：机器人回显静默，不写群上下文。
 2. `untrusted_sender`：发送人工号格式不可核实，静默。
 3. 群消息须有合法群号、可证定向 @ 和原消息 ID；`not_mentioned`、`at_all_or_mixed`、`missing_group_msg_id` 均静默，不进入合并或监听。
-4. `group_denied` / `blocked`：群未开放、违反群内人员限制或被拉黑时静默。群内人员白名单是额外闸门，管理员也不能绕过；新版人员黑名单优先于人员白名单。
+4. `blocked`：人员黑名单静默，黑名单优先于白名单。群聊不再按群白/黑名单与群内人员名单门禁（旧群门禁已下线，磁盘旧值留给旧轨与迁移预览），只保留第 3 条的协议性检查。
 5. `policy_disabled`：策略缺失或损坏时全员静默，连固定提示也不回。
 6. `policy_closed`：策略有效但工号未入白名单，只回一次固定原路提示；不写聊天记录、群缓冲或会话轨迹，不进入 FAQ、Agent 或监听。出队时复核，等待期间后来加白的旧消息也不进入会话。
 7. `allow`：携当前角色授权进入会话；只有获准的入站群消息可写入群缓冲。
@@ -233,7 +233,7 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 ## 19. 验收口径（离线；本文不声称任何测试已运行）
 
 - 全部 e2e 离线：经 `OutboxTransport` 落内存与 `logs/smbot-outbox.jsonl`，不连任何网关。
-- **显式「无帧」断言**：被拒场景必须断言主动消息零帧（`outbox.frames` 中无对应投递帧），至少覆盖：黑名单/群门禁未过/群无验证 @（无验证器场景）/策略缺失（`policy_disabled`）静默、`POST /send` 与 `POST /review` 410、旧 `/api/admin/roles` 410、撤权后定时暂停、群目标投递零帧、`/推送` 确认时已撤权不发送、待确认超时/取消不投递。
+- **显式「无帧」断言**：被拒场景必须断言主动消息零帧（`outbox.frames` 中无对应投递帧），至少覆盖：黑名单/群 ID 非法/群无验证 @（无验证器场景）/策略缺失（`policy_disabled`）静默、`POST /send` 与 `POST /review` 410、旧 `/api/admin/roles` 410、撤权后定时暂停、群目标投递零帧、`/推送` 确认时已撤权不发送、待确认超时/取消不投递。
 - `apps/smbot/tests/pi-access-policy.test.ts`（本分支新增）按 describe 覆盖：`resolveAccessGrant`（策略缺失/未授权 fail-closed、授权带指纹）、`bindAccessSessionPolicy`（拒未知能力、无 bash、工具∩安全集、写类工具仅 workspace=write）、`PiAgent` 三重检查+授权指纹会话归属+`askOnce` 零工具内部路径、factory 治理模式（仅 Pi/none 后端、旧 `role_policies.admin.bash`/`pi_cwd` 不生效）、真实本地扩展（无扩展时 skipIf）。
 - 旧对拍测试经 `legacyTestMode` 显式退回旧轨（§1-§9 行为冻结），生产不可达该路径。
 - 现网切换前的完整命令与步骤见 `docs/guides/runbook.md` 的「权限治理模式」章节；**切换、发布本轮不执行**。

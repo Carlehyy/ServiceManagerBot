@@ -7,15 +7,15 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { validatePolicyDraft, type AccessPolicyResp } from './policyFlow'
+import { hasPolicyChanges, validatePolicyDraft, type AccessPolicyResp } from './policyFlow'
 import { usePolicyDraft } from './policyDraftContext'
 import { permissionOverview } from './policyView'
 
 /** 首次读取策略时的占位，比例与保存条 / 统计卡 / 主卡片一致。 */
-function PolicySkeleton() {
+function PolicySkeleton({ showOverview }: { showOverview: boolean }) {
   return <div role="status" aria-label="正在读取权限策略" className="flex flex-col gap-4">
     <Skeleton className="h-[72px] rounded-2xl" />
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-[92px] rounded-2xl" />)}</div>
+    {showOverview && <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-[92px] rounded-2xl" />)}</div>}
     <Skeleton className="h-[420px] rounded-2xl" />
   </div>
 }
@@ -43,7 +43,7 @@ function PolicyStatusBar({ view, dirty, loading, saving, stale, canSave, onLoad,
             </Badge>
             {dirty && <Badge variant="warning">草稿未保存</Badge>}
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">人员、角色、助手分配与推送权限在此一次保存。</p>
+          <p className="text-xs leading-5 text-muted-foreground">保存将同时提交用户、角色和助手配置页的权限草稿。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" onClick={onLoad} disabled={busy}>
@@ -76,13 +76,9 @@ function PermissionOverview({ view }: { view: AccessPolicyResp }) {
  * 策略页共享框架：保存条 + 读取/冲突/校验提示 + 概览统计。
  * 首次读取时给骨架；读取失败给重试。children 在拿到快照后渲染。
  */
-export function PolicyDraftFrame({ migrationHintTo, children }: {
-  /** 首次保存前迁移核对提示指向的页面（当前页没有迁移卡时给跳转）。 */
-  migrationHintTo?: 'users'
-  children: ReactNode
-}) {
+export function PolicyDraftFrame({ children, showOverview = true }: { children: ReactNode; showOverview?: boolean }) {
   const { view, draft, loading, loadError, saving, stale, load, save } = usePolicyDraft()
-  if (!view || !draft) return loading ? <PolicySkeleton /> : <Alert variant="destructive">
+  if (!view || !draft) return loading ? <PolicySkeleton showOverview={showOverview} /> : <Alert variant="destructive">
     <AlertTitle>权限策略加载失败</AlertTitle>
     <AlertDescription>
       <p>{loadError}</p>
@@ -90,7 +86,7 @@ export function PolicyDraftFrame({ migrationHintTo, children }: {
     </AlertDescription>
   </Alert>
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(view.policy)
+  const dirty = hasPolicyChanges(draft, view.policy)
   const errors = validatePolicyDraft(draft, view)
   const canSave = dirty && !loading && !saving && !stale && !loadError && errors.length === 0
   const busy = loading || saving
@@ -116,9 +112,7 @@ export function PolicyDraftFrame({ migrationHintTo, children }: {
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
       <AlertDescription>
         {view.invalid && '机器人入口保持静默。保存会覆盖无效策略。'}
-        保存前请{migrationHintTo
-          ? <>到<a href="/users" className="mx-1 font-medium underline underline-offset-3">用户配置</a>展开「旧名单迁移预览」</>
-          : '在下方展开「旧名单迁移预览」'}核对旧黑名单和迁移候选。
+        保存前请在用户配置中核对白名单与黑名单。未列名的人只会收到开通提示，黑名单中的人不会收到回复。
       </AlertDescription>
     </Alert>}
     {stale && <Alert variant="destructive">
@@ -131,7 +125,7 @@ export function PolicyDraftFrame({ migrationHintTo, children }: {
         <ul className="list-disc pl-4">{errors.map((error, i) => <li key={i} className="mt-0.5 first:mt-0">{error}</li>)}</ul>
       </AlertDescription>
     </Alert>}
-    <PermissionOverview view={view} />
+    {showOverview && <PermissionOverview view={view} />}
     {children}
   </div>
 }

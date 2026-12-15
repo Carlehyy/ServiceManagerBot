@@ -24,6 +24,13 @@
  * 前端静态目录：优先 ACP_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。须先 npm run build。
  * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
  * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
+ *
+ * 员工目录（用户配置页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
+ * 默认不写目录 Cookie：首屏演示「目录不可用 → 只显示工号」的回落；在基目录执行以下任一操作后点「重试」或走登录即恢复：
+ *   - 写 eabot_config/smbot_w3_cookie.txt，内容为桩 Cookie（stub_session=good）；
+ *   - 点「登录员工目录」后创建基目录下的 login-approved 文件（模拟在 SSO 页面完成登录）。
+ * 目录登录的长轮询由本地假实现接管，登录页地址只是占位，不会请求真实 SSO。
+ * ACP_PREVIEW_DIRECTORY_READY=1 可在启动时就写好 Cookie（跳过不可用演示）。
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import net from "node:net"
@@ -42,7 +49,11 @@ import { ConfigLoader } from "../../src/config/loader.js"
 import { PRODUCTION_PORTS, type ListenPorts } from "../../src/config/ports.js"
 import { startServers } from "../../src/http/server.js"
 import { log } from "../../src/logger.js"
-import { runtimeDataPath } from "../../src/paths.js"
+import { MessagePushService } from "../../src/message-push/service.js"
+import { W3_COOKIE_FILE, W3EmployeeDirectory } from "../../src/message-push/w3-directory.js"
+import { W3DirectoryLogin } from "../../src/message-push/w3-login.js"
+import { CONFIG_DIR_NAME, runtimeDataPath } from "../../src/paths.js"
+import { STUB_COOKIE, W3DirectoryStub } from "../w3-directory-stub.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "../../../..")
@@ -54,6 +65,7 @@ const LOGIN_USER = "admin"
 const LOGIN_PASSWORD = "acp-preview-pass"
 const HIST_PERSON = "h00920001" // 历史 Pi 会话的主人（member 角色，未绑定 ACP）
 const ACP_PERSON = "h00920002" // 新 ACP 会话的主人（reviewer 角色，绑定 preview_agent）
+const BLOCKED_PERSON = "h00920003" // 黑名单里的合成人员（员工目录里查不到，用来验证只显示工号）
 const AGENT_ID = "preview_agent"
 const HIST_SLOT = `pi:chat|dm_${HIST_PERSON}|public|main`
 const HIST_PI_SESSION = "pi-sess-preview-0001"
@@ -106,7 +118,7 @@ function seed(baseDir: string): void {
   const policy = {
     version: 1 as const,
     people: { [HIST_PERSON]: "member", [ACP_PERSON]: "reviewer" },
-    blocked: [],
+    blocked: [BLOCKED_PERSON],
     roles: { guest: base.roles.guest!, admin: base.roles.admin!, member, reviewer },
     adminBindings: { "1": ACP_PERSON },
   }
@@ -118,6 +130,8 @@ function seed(baseDir: string): void {
     self_sender: "p_smbot",
     send_chunk_chars: 1200,
     enable_intent_router: false,
+    // 现网 config.json 带此键：保留它才能在系统配置页核对 MR 进度摘要目标群的编辑入口。
+    group_ids: [],
     access_policy: policy,
   }, null, 2), "utf8")
 
@@ -215,6 +229,7 @@ async function main(): Promise<void> {
 
   // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
   let serversRef: { close(): Promise<void> } | null = null
+  let directoryStub: W3DirectoryStub | undefined
   let stopping = false
   const shutdown = async (): Promise<void> => {
     if (stopping) return
@@ -223,8 +238,12 @@ async function main(): Promise<void> {
     try {
       if (serversRef) await serversRef.close()
     } finally {
-      bot.close()
-      process.exit(0)
+      try {
+        await directoryStub?.stop()
+      } finally {
+        bot.close()
+        process.exit(0)
+      }
     }
   }
   process.on("SIGINT", () => void shutdown())
@@ -258,6 +277,41 @@ async function main(): Promise<void> {
   }
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
   const token = loadOrCreateToken(configDir, {})
+
+  // 员工目录接到本地桩：合成人员 + 桩 Cookie 鉴权，绝不触网、绝不用真实 Cookie。
+  directoryStub = new W3DirectoryStub([
+    { name: "合成·历史用户", employeeNo: "20000001", account: HIST_PERSON, active: true },
+    { name: "合成·问答用户", employeeNo: "20000002", account: ACP_PERSON, active: true },
+    { name: "合成·张工", employeeNo: "30000001", account: "wx300001", active: true },
+    { name: "合成·李工", employeeNo: "30000002", account: "wx300002", active: true },
+    { name: "合成·离职用户", employeeNo: "30000003", account: "wx300003", active: false },
+  ])
+  const directoryUrl = await directoryStub.start()
+  const cookieFile = path.join(configDir, W3_COOKIE_FILE)
+  if (process.env.ACP_PREVIEW_DIRECTORY_READY === "1") writeFileSync(cookieFile, STUB_COOKIE)
+  const directory = new W3EmployeeDirectory({ baseDir, url: directoryUrl, cacheTtlMs: 0 })
+  const push = new MessagePushService({ baseDir, mode: "outbox", messenger: bot.messenger, directory })
+  // 登录服务的长轮询由本地假实现接管：等到 login-approved 文件出现即返回桩 Cookie，全程不请求真实 SSO。
+  const loginApproved = path.join(baseDir, "login-approved")
+  const directoryLogin = new W3DirectoryLogin({
+    baseDir,
+    idaasBase: "http://127.0.0.1:1/preview-idaas", // 仅用于拼登录页地址；请求由下面的 fetch 接管，不会发出
+    verify: cookie => directory.whoami(cookie),
+    fetch: async (input, init) => {
+      if (!String(input).includes("/longpolling")) {
+        return new Response("<html>preview login</html>", { status: 200, headers: { "content-type": "text/html" } })
+      }
+      const signal = init?.signal ?? null
+      while (!existsSync(loginApproved)) {
+        await sleep(200)
+        signal?.throwIfAborted()
+      }
+      return new Response(JSON.stringify({ cookie: `hwsso_login=preview; ${STUB_COOKIE}`, msg: "success", user: "preview" }), {
+        status: 200, headers: { "content-type": "application/json" },
+      })
+    },
+    log: message => log("预览", message),
+  })
   const ports: ListenPorts = {
     host: "127.0.0.1",
     callback,
@@ -282,6 +336,8 @@ async function main(): Promise<void> {
       dataMode: bot.mode,
       accessPolicy: () => loader.accessPolicy(),
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
+      messagePush: push,
+      messagePushDirectoryLogin: directoryLogin,
       agentBackend: bot.deps.agent.agent.backend,
       overviewRuntime: {
         gateway: () => ({ enabled: false, connected: false, authenticated: false }),
@@ -300,7 +356,10 @@ async function main(): Promise<void> {
   console.log(`  基目录：${baseDir}`)
   console.log(`  出站回信：${outboxFile}`)
   console.log(`  假 Agent 日志：${path.join(baseDir, "logs", "fake-acp.jsonl")}`)
-  console.log(`  合成会话：历史 Pi=${HIST_PERSON}（dm） 新 ACP=${ACP_PERSON}（dm）`)
+  console.log(`  合成会话：历史 Pi=${HIST_PERSON}（dm） 新 ACP=${ACP_PERSON}（dm） 黑名单=${BLOCKED_PERSON}`)
+  console.log(`  员工目录桩：${directoryUrl}`)
+  console.log(`  目录 Cookie：${cookieFile}${existsSync(cookieFile) ? "（已就绪）" : "（未写入：首屏演示目录不可用回落）"}`)
+  console.log(`  模拟 SSO 完成：创建文件 ${loginApproved}`)
   console.log(`  前端静态目录：${webDir}`)
   console.log("  停止：本终端 Ctrl+C")
   console.log("============================================================")

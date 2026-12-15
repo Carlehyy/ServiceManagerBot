@@ -5,7 +5,7 @@
 ## 现有已有（本页保持可编辑）
 
 - ① 身份与对话行为（21 键）：`bot_display_name`、`bot_mention_names`、`self_sender`、`admin_acct`（系统通知账号及旧名单缺省派生源。现行管理员角色在「权限配置 · 人员与角色」分配）、`group_id`、`session_idle_sec`、`group_context_max_messages`、`group_context_ttl_sec`、`public_sender_max_rounds`、`session_topic_enabled`、`session_topic_max`、`session_chitchat_split`、`session_migration_enabled`、`session_audit_enabled`、`answer_timeout_sec`、`max_reply_len`、`send_chunk_chars`、`reply_question_max_chars`、`context_window`、`router_timeout_sec`、`enable_intent_router`。
-- ② 功能参数（57 键，现有已有）：全部 `mr_*`（36）、watcher 数值/文案参数（10，不含 `watcher_allowed`）、`duty_reminder_enabled`、`duty_reminder_group_id`、`schedule_max_per_user`、`pending_ttl_sec`、`internal_group_ids`、`account_patterns`、`group_behaviors`、`large_log_zip_mb`、`large_log_timeout_sec`、`module_scan_interval_sec`、`scheduler_agent_timeout_sec`。
+- ② 功能参数（58 键，现有已有）：全部 `mr_*`（36）、`group_ids`（MR 进度摘要的目标群，自用户配置的群接入卡片移入）、watcher 数值/文案参数（10，不含 `watcher_allowed`）、`duty_reminder_enabled`、`duty_reminder_group_id`、`schedule_max_per_user`、`pending_ttl_sec`、`internal_group_ids`、`account_patterns`、`group_behaviors`、`large_log_zip_mb`、`large_log_timeout_sec`、`module_scan_interval_sec`、`scheduler_agent_timeout_sec`。
 - ③ Agent 与路径（L0 需重启，19 键）：`agent_backend`、`agent_permission_mode`、`agent_fallback_to_print`、`agent_global_slots`、`agent_log_session_ttl_sec`、`ws_url`、`callback_port`、`source_repo`、`codeagent`、`codeagent_cwd`、`codeagent_ca_cert`、`welinkbot_exe`、`welinkbot_config`、`records_dir`、`state_file`、`skill_path`、`data_files`、`path_search_hints`、`enable_config_hot_reload`。
 - ④ 密钥（schema 内 4 键 + 运行时 `smbot_llm_api_key`）：只显「已配置（不回显）/未配置」；本页无密钥填写器，凭据写入走 `eabot_config/secrets.json`，接口侧对密钥键读写均拒绝（后端 `SECRET_KEYS` 防线不变）。
 

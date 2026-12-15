@@ -15,7 +15,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Eye, RotateCcw, Send, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { cancelDirectoryLogin, createPushPreview, getDirectoryLogin, sendPush, startDirectoryLogin, type DirectoryLoginState, type PushEmployee, type PushPreview } from './pushApi'
+import { createPushPreview, sendPush, type PushEmployee, type PushPreview } from './pushApi'
+import { DirectoryLoginPanel, useDirectoryLogin } from './DirectoryLogin'
 import {
   canConfirmSend, canPreview, describePreviewMode, describeSendError, describeSendResult, expiryText,
   isPreviewExpired, previewIntegrityError, previewMatches, type PreviewLease, type SendOutcomeView,
@@ -61,37 +62,9 @@ export function PushComposeTab() {
   const [result, setResult] = useState<SendOutcomeView | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const { query, setQuery, state: search, refresh } = useRecipientSearch()
-  const [login, setLogin] = useState<DirectoryLoginState | null>(null)
   const searchInputId = useRef(`push-recipient-search-${Math.random().toString(36).slice(2, 8)}`).current
-
-  // 员工目录登录：发起后服务端长轮询等待浏览器完成 SSO，这里轮询状态；成功后重跑检索。
-  const beginLogin = async () => {
-    try {
-      const next = await startDirectoryLogin()
-      setLogin(next)
-      if (next.status === 'waiting') window.open(next.loginUrl, '_blank', 'noopener,noreferrer')
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : '发起登录失败')
-    }
-  }
-  const cancelLogin = async () => {
-    try { setLogin(await cancelDirectoryLogin()) } catch { /* 取消失败时保持当前状态 */ }
-  }
-  useEffect(() => {
-    if (login?.status !== 'waiting') return
-    const timer = setInterval(() => {
-      void getDirectoryLogin().then(next => {
-        setLogin(next)
-        if (next.status === 'done') {
-          toast.success('员工目录登录成功')
-          refresh()
-        } else if (next.status === 'failed') {
-          toast.error(next.error)
-        }
-      }).catch(() => { /* 轮询失败时保持等待 */ })
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [login?.status, refresh])
+  // 员工目录登录：登录成功后重跑检索。
+  const { login, begin: beginLogin, cancel: cancelLogin } = useDirectoryLogin(refresh)
 
   // 同 Tab 串行化：预览/发送互斥（ref 同步防连击与闭包过期），请求序号丢弃错序的旧响应。
   const previewingRef = useRef(false)
@@ -196,17 +169,7 @@ export function PushComposeTab() {
   const modeView = preview ? describePreviewMode(preview.mode) : null
   // 目录不可用（Cookie 缺失或失效）时给出自助登录入口；其它错误不显示。
   const directoryAction = search.status === 'error' && search.errorCode === 'directory_unavailable'
-    ? <div className="flex flex-col gap-2 text-foreground">
-      {login?.status === 'waiting'
-        ? <>
-          <p className="text-xs leading-5">请在打开的页面完成登录；若没有自动打开，请访问 <a className="underline" href={login.loginUrl} target="_blank" rel="noreferrer">登录页</a>。</p>
-          <Button type="button" variant="outline" size="xs" onClick={() => void cancelLogin()}>取消登录</Button>
-        </>
-        : <>
-          {login?.status === 'failed' && <p className="text-xs leading-5">{login.error}</p>}
-          <Button type="button" variant="outline" size="xs" onClick={() => void beginLogin()}>登录员工目录</Button>
-        </>}
-    </div>
+    ? <DirectoryLoginPanel login={login} onBegin={() => void beginLogin()} onCancel={() => void cancelLogin()} />
     : undefined
 
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">

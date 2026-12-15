@@ -2,19 +2,16 @@ import { useEffect } from 'react'
 import { PageHead } from '@/components/layout'
 import { usePolicyDraft } from './policyDraftContext'
 import { PolicyDraftFrame } from './policyDraftFrame'
-import { PolicyBindingsCard, PolicyPeopleCard } from './PolicyEditor'
-import { AccessPanel } from './AccessListCard'
-import { PolicyMigrationCard } from './PolicyMigrationCard'
-import { McpAccessCard } from './McpAccessCard'
+import { PolicyPeopleTable } from './PeopleTable'
 
 /**
- * 用户配置：人员白名单与黑名单、群接入（启用群列表）、后台账号绑定、MCP 令牌与旧名单迁移。
+ * 用户配置：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
  * 策略草稿与角色配置 / 助手配置共享，保存统一走顶部「保存权限策略」。
  */
 export function UsersPage() {
   return <>
-    <PageHead title="用户配置" desc="人员名单与黑名单、群接入与后台绑定" />
-    <PolicyDraftFrame><PeopleSections /></PolicyDraftFrame>
+    <PageHead title="用户配置" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
+    <PolicyDraftFrame showOverview={false}><PeopleSections /></PolicyDraftFrame>
   </>
 }
 
@@ -25,17 +22,9 @@ function PeopleSections() {
     const id = window.location.hash.slice(1)
     document.getElementById(id)?.scrollIntoView({ block: 'start' })
   }, [])
-  // 框架保证快照就绪后才挂载这些分区；兜底空值，避免把 null 传给只认快照的卡片。
+  // 框架保证快照就绪后才挂载名单；兜底空值。
   if (!draft || !view) return null
   return <div className="flex flex-col gap-4">
-    <div id="users-people">
-      <div id="users-command-permits" />
-      <PolicyPeopleCard draft={draft} view={view} update={update} />
-    </div>
-    <div id="users-access-lists"><AccessPanel /></div>
-    <div id="users-bindings"><PolicyBindingsCard draft={draft} view={view} update={update} /></div>
-    {/* MCP 令牌跟随登录账号而不是策略草稿；放在后台绑定之后，提示「能发给谁」沿用绑定的工号与角色。 */}
-    <McpAccessCard origin={window.location.origin} />
-    <PolicyMigrationCard draft={draft} view={view} update={update} />
+    <PolicyPeopleTable draft={draft} saved={view.policy} operators={view.operators} update={update} />
   </div>
 }

@@ -120,7 +120,7 @@
     "group_ids": {
       "type": "array", "items": {"type": "string"},
       "default": [],
-      "description": "历史群白名单字段，与 group_whitelist 取并集生效。空且 group_whitelist 也为空时，不响应任何群（行为已变更）。",
+      "description": "群号列表。TypeScript 严格轨只把它作为 MR 进度摘要的目标群（私聊聚合时按各群成员权限筛选），不参与入站管控：群聊是否响应只看协议校验与工号黑白名单。Python 回退时仍与 group_whitelist 取并集作为群白名单。",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
     },
     "sender_whitelist": {

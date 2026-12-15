@@ -41,7 +41,7 @@ export function AssistantsPage() {
       desc="配置本机、SSH 或 WSL 助手，为每个角色分配一个 ACP 助手。"
       right={view && view.agentRegistryStatus === 'ready' && view.agents.length > 0 ? <Badge variant="secondary">{view.agents.length} 个已登记</Badge> : undefined}
     />
-    <PolicyDraftFrame migrationHintTo="users"><AssistantWorkspace /></PolicyDraftFrame>
+    <PolicyDraftFrame><AssistantWorkspace /></PolicyDraftFrame>
   </>
 }
 

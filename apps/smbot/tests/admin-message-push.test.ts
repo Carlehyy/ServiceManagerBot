@@ -222,3 +222,52 @@ describe("Web 单人消息推送", () => {
     expect(JSON.stringify(audit)).not.toContain("private transport detail")
   })
 })
+
+describe("目录批量解析（用户配置页展示姓名/部门）", () => {
+  const shape = ({ name, employeeNo, account }: typeof FIRST) => ({ name, employeeNo, account, department: "合成部门" })
+
+  it("登录后按账号批量解析：查到的给姓名部门，其余原样返回未解析；no-store、不发消息、不写审计", async () => {
+    const f = await setup()
+    const response = await f.post("directory/lookup", {
+      accounts: [FIRST.account, SECOND.account, INACTIVE.account, "x00999989", "X00999981", "not-an-account"],
+    })
+    expect(response.statusCode).toBe(200)
+    expect(response.headers["cache-control"]).toBe("no-store")
+    expect(response.json()).toEqual({ employees: [shape(FIRST), shape(SECOND)], unresolved: [INACTIVE.account, "x00999989", "not-an-account"] })
+    expect(f.stub.requests).toHaveLength(4)
+    // 5 分钟内再查走缓存，不重复打目录
+    expect((await f.post("directory/lookup", { accounts: [FIRST.account] })).json()).toEqual({ employees: [shape(FIRST)], unresolved: [] })
+    expect(f.stub.requests).toHaveLength(4)
+    expect(f.outbox.frames).toEqual([])
+    expect(JSON.stringify(readAdminAudit(f.baseDir))).not.toContain(FIRST.name)
+  })
+
+  it("拒绝无登录、管理 Bearer、跨源与会话失效；请求形状不合法 400 且不打目录", async () => {
+    const f = await setup()
+    const accounts = [FIRST.account]
+    expect((await f.post("directory/lookup", { accounts }, {})).statusCode).toBe(401)
+    expect((await f.post("directory/lookup", { accounts }, { authorization: `Bearer ${MANAGEMENT_TOKEN}` })).statusCode).toBe(401)
+    expect((await f.post("directory/lookup", { accounts }, { ...f.headers, origin: "https://different.invalid", host: "localhost" })).statusCode).toBe(403)
+    const malformed = [{}, { accounts: [] }, { accounts: "x00999981" }, { accounts: [1] }, { accounts: Array.from({ length: 501 }, () => FIRST.account) }]
+    for (const payload of malformed) {
+      expect((await f.post("directory/lookup", payload)).json()).toMatchObject({ code: "invalid_accounts" })
+    }
+    expect(f.stub.requests).toHaveLength(0)
+    f.auth.expireAllSessions()
+    // 会话过期后请求到不了路由：由后台登录校验统一拦成 401
+    const expired = await f.post("directory/lookup", { accounts })
+    expect(expired.statusCode).toBe(401)
+    expect(expired.json()).toMatchObject({ ok: false, error: "请先登录" })
+    expect(f.stub.requests).toHaveLength(0)
+  })
+
+  it("目录不可用时 503（界面回落为只显示工号），恢复后可解析；失败的结果不缓存", async () => {
+    const f = await setup()
+    f.stub.mode = "broken"
+    expect((await f.post("directory/lookup", { accounts: [FIRST.account, SECOND.account] })).json()).toMatchObject({ code: "directory_unavailable" })
+    f.stub.mode = "ok"
+    expect((await f.post("directory/lookup", { accounts: [FIRST.account, SECOND.account] })).json()).toEqual({
+      employees: [shape(FIRST), shape(SECOND)], unresolved: [],
+    })
+  })
+})

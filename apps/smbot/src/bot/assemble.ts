@@ -164,20 +164,20 @@ export function assembleBot(o: AssembleOptions): Bot {
       mentionNames: live<string[]>("bot_mention_names", []) ?? [],
       selfSender: String(live("self_sender", "") || ""),
       publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,
-      acl: {
+      // 严格轨群聊/私聊统一按工号名单（access_policy）管控：旧群白/黑名单与群内成员名单
+      // 只在 legacy 测试轨（accessPolicy 未注入）注入，真实装配不再读取这些键。
+      acl: legacy ? {
+        adminAcct: String(live("admin_acct", "") || ""),
+        dmWhitelist: live("dm_whitelist", []),
+        dmBlacklist: live("dm_blacklist", []),
         groupWhitelist: live("group_whitelist", []),
         groupBlacklist: live("group_blacklist", []),
         groupIdsLegacy: live("group_ids", []),
         memberWhitelistMap: live("group_member_whitelist", {}),
         memberBlacklistMap: live("group_member_blacklist", {}),
-        ...(legacy ? {
-          adminAcct: String(live("admin_acct", "") || ""),
-          dmWhitelist: live("dm_whitelist", []),
-          dmBlacklist: live("dm_blacklist", []),
-          admins: [...legacy.admins],
-          teamMembers: [...legacy.teamMembers],
-        } : {}),
-      },
+        admins: [...legacy.admins],
+        teamMembers: [...legacy.teamMembers],
+      } : {},
     }
   }
   const orchestrator = new Orchestrator({

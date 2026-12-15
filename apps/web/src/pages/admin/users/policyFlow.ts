@@ -1,6 +1,6 @@
 /**
  * 访问策略（GET/PUT /api/admin/access-policy）页的纯逻辑：
- * 类型、容错规范化、保存前校验、旧名单迁移勾选、删除/拉黑的联动清理、
+ * 类型、容错规范化、保存前校验、删除/拉黑的联动清理、
  * 当前登录账号的派发范围推导、角色与已登记 ACP 助手的显式绑定。
  *
  * 策略合同（瘦形，服务端负责规范化补全其余字段）：
@@ -192,6 +192,18 @@ export function normalizeAccessPolicy(raw: unknown): AccessPolicy {
     roles,
     adminBindings: normalizeRecord(p.adminBindings),
   }
+}
+
+/** 名单内顺序不影响授权。移除后原样加回不应触发保存和会话授权代次轮换。 */
+export function hasPolicyChanges(draft: AccessPolicy, saved: AccessPolicy): boolean {
+  if (draft === saved) return false
+  if (Object.keys(draft.people).length !== Object.keys(saved.people).length
+    || Object.keys(draft.people).some(id => draft.people[id] !== saved.people[id])) return true
+  if (draft.blocked.length !== saved.blocked.length) return true
+  const blocked = new Set(saved.blocked)
+  if (draft.blocked.some(id => !blocked.has(id))) return true
+  return JSON.stringify(draft.roles) !== JSON.stringify(saved.roles)
+    || JSON.stringify(draft.adminBindings) !== JSON.stringify(saved.adminBindings)
 }
 
 /** 保存前兜底：内置游客固定零能力、零推送（UI 本就不提供开启入口）。 */
@@ -418,8 +430,7 @@ export function selectableRecipients(candidates: string[], policy: AccessPolicy)
 /** 删除/拉黑的统一联动清理：清角色指派、所有角色的收件人引用、指向该人的后台绑定。 */
 function stripPersonRefs(policy: AccessPolicy, id: string): AccessPolicy {
   const norm = normId(id)
-  const people = { ...policy.people }
-  delete people[id]
+  const people = Object.fromEntries(Object.entries(policy.people).filter(([key]) => normId(key) !== norm))
   const roles: Record<string, AccessRole> = {}
   for (const [roleId, role] of Object.entries(policy.roles)) {
     roles[roleId] = role.push.recipients.some(r => normId(r) === norm)
@@ -469,15 +480,6 @@ export function deleteRole(policy: AccessPolicy, roleId: string): AccessPolicy {
   const people: Record<string, string> = {}
   for (const [id, r] of Object.entries(policy.people)) people[id] = r === roleId ? GUEST_ROLE_ID : r
   return { ...policy, roles, people }
-}
-
-/**
- * 迁移首存一律游客：勾选迁入只把工号写入 policy.people（role=guest，记录一律显式保留）；
- * 建议角色（suggestedRole）仅作展示参考，迁入后由管理员在人员表里显式指派。
- * 建议角色不存在时也不自动新建角色。
- */
-export function migrationApplyRole(): string {
-  return GUEST_ROLE_ID
 }
 
 export type PushBlockReason = 'no_operator' | 'unbound' | 'unassigned' | 'immediate_off' | 'reply_only' | ''

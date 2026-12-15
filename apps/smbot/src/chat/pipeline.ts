@@ -4,7 +4,8 @@
  * - decideInbound：legacy 纯函数（accessPolicy 未注入时的旧语义），仅供显式 legacy opt-out
  *   的旧单测对拍保留，行为冻结不再演进；
  * - classifyInbound：新严格入站判定（真实装配恒注入 accessPolicy: AccessPolicy | null 时启用），
- *   先核实来源和触发，再判断人员名单；黑名单静默，名单外只回固定提示。
+ *   先核实来源和触发，再统一按工号人员名单判定——群聊与私聊同一规则，不再有按群的名单门禁；
+ *   黑名单静默，名单外只回固定提示。
  */
 
 import {
@@ -192,11 +193,11 @@ export function shouldWriteWritableTranscript(result: InboundResult): boolean {
 
 // ── 严格入站判定（入站治理）──────────────────────────────────────────────
 
-/** 严格模式下静默的原因（黑名单/未@/@全体/不可信来源/缺 msgId/群门禁/策略关）。 */
+/** 严格模式下静默的原因（黑名单/未@/@全体/不可信来源/群 ID 非法/缺 msgId/策略关）。 */
 export type SilentReason =
-  | "blocked" // 黑名单（策略黑名单或旧通道黑名单）：静默，不回任何固定文案，不写业务数据/emoji/上下文
+  | "blocked" // 策略黑名单：静默，不回任何固定文案，不写业务数据/emoji/上下文
   | "untrusted_sender" // 发送人不是可信工号（normalizePersonId 不通过）
-  | "group_denied" // 群未在白名单 / 命中群黑名单 / 本群人员名单拒绝（第一道闸原样保留）
+  | "invalid_group_id" // 群消息的群 ID 不合法（无法引用回复；与群名单无关，群聊不设来源门禁）
   | "not_mentioned" // 群消息无可证 @（含未注入协议验证器：无可证协议即 fail closed）
   | "at_all_or_mixed" // 命中 @全体（含与 @机器人混合）：不是定向 @
   | "missing_group_msg_id" // 群消息缺 msgId（无法引用回复）
@@ -216,7 +217,7 @@ export interface ClassifiedInbound {
   reason?: SilentReason
   /** 是否允许进入合并处理批（allow / policy_closed 才有；普通群消息绝不借合并混入）。 */
   batchable: boolean
-  /** 可写入群只读上下文缓冲的事件（门禁已过且可信、未拉黑；黑名单/不可信/未过群门禁恒无）。 */
+  /** 可写入群只读上下文缓冲的事件（已放行的群消息才有；黑名单/不可信/未放行恒无）。 */
   buffer?: BufferEvent
   isPrivate?: boolean
   receiverId?: string
@@ -229,29 +230,9 @@ export interface ClassifiedInbound {
 }
 
 /**
- * 严格模式频道门禁：沿用 evaluateInbound 的群白/黑名单 + 群内人员名单（原样保留第一道闸），
- * 但不带 legacy 管理员旁路（策略角色的授权由 AccessPolicy 判定，不豁免群门禁）。
- */
-export function channelGateOf(ctx: PipelineContext, sender: string, groupId: string): AclDecision {
-  return evaluateInbound({
-    isPrivate: isPrivateChat(groupId),
-    sender,
-    groupId,
-    admins: [],
-    adminAcct: "",
-    dmWhitelist: ctx.acl.dmWhitelist,
-    dmBlacklist: ctx.acl.dmBlacklist,
-    groupWhitelist: ctx.acl.groupWhitelist,
-    groupBlacklist: ctx.acl.groupBlacklist,
-    groupIdsLegacy: ctx.acl.groupIdsLegacy,
-    memberWhitelistMap: ctx.acl.memberWhitelistMap,
-    memberBlacklistMap: ctx.acl.memberBlacklistMap,
-  })
-}
-
-/**
  * 严格入站判定（receive 前与处理/回信前共用，保证两处同一口径复核）。
- * 先核实来源和触发（私聊或开放群的可证定向 @ 及引用锚点），再判断人员黑白名单。
+ * 先核实来源和触发（私聊，或群消息的可证定向 @ 及引用锚点），再统一按工号人员名单判定：
+ * 群聊与私聊同一份黑白名单，不按群或群内成员名单设来源门禁（旧群名单键仅留给 Python 回退）。
  */
 export function classifyInbound(parsed: ParsedInbound, ctx: PipelineContext): ClassifiedInbound {
   const sender = parsed.sender
@@ -273,21 +254,14 @@ export function classifyInbound(parsed: ParsedInbound, ctx: PipelineContext): Cl
   if (!person) return silent("untrusted_sender")
 
   if (!isPrivate) {
-    if (!normalizeGroupId(groupId)) return silent("group_denied")
+    if (!normalizeGroupId(groupId)) return silent("invalid_group_id")
     // 文本不能证明点名；协议或文本显示全体/混合点名时保守拒绝。
     if (parsed.mention?.note === "at_all" || looksLikeAtAll(text)) return silent("at_all_or_mixed")
     if (!hasVerifiedMention(parsed)) return silent("not_mentioned")
     if (!parsed.msgId.trim()) return silent("missing_group_msg_id")
-
-    const gate = channelGateOf(ctx, sender, groupId)
-    if (gate === DENY_SILENT) return silent("group_denied")
-    if (gate !== ALLOW) {
-      const blocked = personBlacklisted({ isPrivate: false, sender, groupId, memberBlacklistMap: ctx.acl.memberBlacklistMap })
-      return silent(blocked ? "blocked" : "group_denied")
-    }
   }
 
-  // 旧私聊名单只作迁移预览；新版全局黑名单优先于人员白名单。
+  // 群聊与私聊共用工号名单，黑名单优先于白名单。旧私聊和群内名单不参与判定。
   const policy = ctx.accessPolicy ?? null
   if (!policy) return silent("policy_disabled")
   if (isBlockedPerson(policy, person)) return silent("blocked")

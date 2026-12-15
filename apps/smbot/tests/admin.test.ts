@@ -16,6 +16,9 @@ async function appAt() {
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
+    // 名单冲突校验仍覆盖这两份旧名单键（本夹具未注入 accessPolicy，治理键不拒）
+    admins: [],
+    team_members: [],
   }, null, 2))
   const loader = new ConfigLoader(base)
   loader.load()
@@ -53,15 +56,24 @@ describe("admin api", () => {
     await app.close()
   })
 
-  it("rejects acl conflicts and pm2 denylist", async () => {
+  it("rejects acl conflicts, retired group list keys and pm2 denylist", async () => {
     const { app } = await appAt()
     const auth = { authorization: "Bearer test-token-value" }
     const bad = await app.inject({
       method: "PUT", url: "/api/admin/config", headers: { ...auth, "content-type": "application/json" },
-      payload: { values: { group_whitelist: ["1"], group_blacklist: ["1"] } },
+      payload: { values: { admins: ["t00100001"], team_members: ["t00100001"] } },
     })
     expect(bad.statusCode).toBe(400)
     expect(bad.json().error).toContain("名单冲突")
+
+    // 旧群门禁已下线：群白/黑名单与群内成员名单不再接受编辑，磁盘旧值只读保留
+    const retired = await app.inject({
+      method: "PUT", url: "/api/admin/config", headers: { ...auth, "content-type": "application/json" },
+      payload: { values: { group_whitelist: ["1"], group_blacklist: ["2"] } },
+    })
+    expect(retired.statusCode).toBe(400)
+    expect(retired.json().error).toContain("已退役")
+    expect(retired.json().retired).toEqual(["group_whitelist", "group_blacklist"])
 
     const pm2 = await app.inject({
       method: "POST", url: "/api/admin/pm2", headers: { ...auth, "content-type": "application/json" },

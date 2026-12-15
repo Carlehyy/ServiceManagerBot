@@ -23,7 +23,7 @@
   - `index.ts` 入口：拉起回调 / 管理 / 后台监听。开发期不启动、不接管现网 WeLinkBot，也不连接 4080。
   - `gateway/`：WS/HTTP 协议适配
   - `session/`：一人一场所 `dm_{人}` / `group_{群}_{人}`；空闲 30 分钟或「新任务」/「/会话重置」清上下文；兼容旧的 scene|scope|tier|topic 路由
-  - `acl/`：按来源三维名单。空群白名单则群静默；人员拒绝回「没有权限」且不写入可写会话；admin 始终可对话
+  - `acl/`：严格轨按 `access_policy` 工号名单管控——白名单可对话、黑名单静默、名单外回固定提示；群聊与私聊共用同一份名单，旧群门禁仅旧轨（`legacyTestMode`）保留
   - `chat/`：收发解析、群引用 / 私聊直回、群只读上下文（默认 50 条 / 4 小时）、入站主路径、附件下载降级
   - `agent/`：可插拔模型后端、并发闸门、会话持久化、工具审计、SDK 权限交互与 Fallback
   - `templates/`：提示词与 JSON 模板（仓库根 `prompts/`、`templates/`，与 Python 共用）

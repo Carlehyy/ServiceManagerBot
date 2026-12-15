@@ -261,7 +261,11 @@ export function authorizePush(policy: AccessPolicy | null | undefined, actor: un
 
 export interface MigrationPerson { id: string; sources: string[]; suggestedRole: string }
 
-/** 仅做建议，不把旧列表（特别是仅群或命令许可）写成全局授权。 */
+/**
+ * 仅做建议，不把旧列表（特别是仅群或命令许可）写成全局授权。
+ * 旧黑名单（私聊黑名单与各群群内黑名单）并入 blocked 建议：严格轨不再读这些键，
+ * 其中仍需拒收的人由管理员在用户配置里拉黑为全局黑名单。
+ */
 export function previewLegacyAccess(config: Record<string, unknown>): { people: MigrationPerson[]; blocked: string[]; groups: { allowed: string[]; blocked: string[] } } {
   const people = new Map<string, Set<string>>()
   const blocked = new Set<string>()
@@ -280,6 +284,7 @@ export function previewLegacyAccess(config: Record<string, unknown>): { people: 
   if (!Array.isArray(config.admins)) add([config.admin_acct], "admin_acct")
   for (const [group, list] of Object.entries(asObject(config.group_member_whitelist) ?? {})) add(list, `group_member_whitelist:${group}`)
   add(config.dm_blacklist, "dm_blacklist", true)
+  for (const [group, list] of Object.entries(asObject(config.group_member_blacklist) ?? {})) add(list, `group_member_blacklist:${group}`, true)
   const groupIds = (value: unknown): string[] => Array.isArray(value) ? value.map(normalizeGroupId).filter((id): id is string => Boolean(id)) : []
   const blockedGroups = new Set(groupIds(config.group_blacklist))
   const allowedGroups = new Set([...groupIds(config.group_whitelist), ...groupIds(config.group_ids)].filter((id) => !blockedGroups.has(id)))

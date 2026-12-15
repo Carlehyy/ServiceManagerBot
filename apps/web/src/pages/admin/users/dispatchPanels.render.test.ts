@@ -78,11 +78,12 @@ describe('DispatchCard：可发送', () => {
 })
 
 describe('DispatchCard：不可发送时的提示与指引', () => {
-  it('未绑定工号：指向用户配置去绑定', () => {
+  it('未绑定工号：说明由机主维护绑定，不再给跳转', () => {
     const html = render(policy({ ...NO_PUSH }, undefined, {}))
     expect(html).toContain('当前不可发送')
     expect(html).toContain('当前后台账号尚未绑定工号')
-    expect(links(html)).toEqual([['/users', '去绑定工号']])
+    expect(html).toContain('工号绑定由机主在权限策略里维护')
+    expect(links(html)).toEqual([])
   })
 
   it('角色未开启即时派发、仅原路回复：指向角色配置', () => {

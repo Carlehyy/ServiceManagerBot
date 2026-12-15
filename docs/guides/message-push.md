@@ -71,6 +71,16 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 3. 若要真实外发，先完成现网切换前置（网关连接、`SMBOT_DATA_MODE=shared` 等，见 [运行手册](runbook.md)），未连网关前一切“发送”都只进发件箱；
 4. `logs/` 目录可写（审计落盘，见第五节）。
 
+### 2.6 批量按账号解析（`directory/lookup`，其它后台页面共用）
+
+只读批量解析接口 `POST /api/admin/message-push/directory/lookup`，供其它后台页面按工号展示姓名与部门（用户配置页的人员名单即来自它）：
+
+- 请求体 `{accounts: string[]}`：1–500 个 WeLink 账号；数量越界或类型不对返回 HTTP 400 `invalid_accounts`。账号经大小写 / 首尾空白归一后去重，不是完整 WeLink 账号的条目按「未解析」原样返回，不拖垮整次解析。
+- 返回 `{employees:[{name, employeeNo, account, department}], unresolved: string[]}`；字段裁剪口径同 2.2（只取姓名 / 工号 / 账号 / 部门，其余一律丢弃）。
+- 需要登录会话且同源；目录不可用（含 Cookie 缺失 / 失效）返回 503 `directory_unavailable`，调用方回落为只显示工号。
+- 服务端内存缓存约 5 分钟（含「查无此人」，目录故障不缓存）：不落盘、不发消息、不写审计。
+- 添加人员时的单人检索沿用 `GET /api/admin/message-push/recipients?query=`（只返回在职人员）；目录搜不到时可手输 WeLink 工号。
+
 ## 三、后台 Web `/push` 使用（操作人）
 
 ### 3.1 入口与登录

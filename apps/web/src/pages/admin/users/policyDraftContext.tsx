@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import {
+  hasPolicyChanges,
   normalizeAccessPolicyResp,
   sanitizePolicyForSave,
   validatePolicyDraft,
@@ -83,7 +84,7 @@ export function PolicyDraftProvider({ active, children }: { active: boolean; chi
 
   const save = useCallback(async () => {
     if (!view || !draft) return
-    const dirty = JSON.stringify(draft) !== JSON.stringify(view.policy)
+    const dirty = hasPolicyChanges(draft, view.policy)
     const errors = validatePolicyDraft(draft, view)
     if (!dirty || loading || saving || stale || loadError || errors.length > 0) return
     const policy = sanitizePolicyForSave(draft)

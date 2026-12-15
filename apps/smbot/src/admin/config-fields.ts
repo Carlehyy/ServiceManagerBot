@@ -19,8 +19,8 @@
 const ADMIN_CONFIG_KEYS: ReadonlySet<string> = new Set([
   // 身份与称呼
   "bot_display_name", "bot_mention_names", "self_sender", "admin_acct",
-  // 群与接入控制（群黑白名单在治理模式下仍独立生效）
-  "group_whitelist", "group_blacklist", "group_ids", "group_member_whitelist", "group_member_blacklist",
+  // 群与接入控制（group_ids 仍被 MR 进度摘要消费，在系统配置页编辑；群白/黑名单与群内成员名单已退役，见 RETIRED_CONFIG_KEYS）
+  "group_ids",
   "group_behaviors", "internal_group_ids", "public_sender_max_rounds",
   // 会话与群上下文
   "session_idle_sec", "group_context_max_messages", "group_context_ttl_sec",
@@ -62,10 +62,14 @@ export const STRICT_MR_ACCOUNT_KEYS: ReadonlySet<string> = new Set([
  * 已退役键：随功能下线不再提供后台编辑。磁盘旧值仅作兼容读取：
  * - role_policies / team_workspace_root：Pi 会话策略与团队工作区随 ACP 升级下线；
  * - faq_path：答疑知识改为 prompts/acp-qa.md（ACP 助手自带知识），不再注入旧 FAQ 文件路径；
- * - pi_cwd：仅出站脱敏仍读磁盘旧值（已知历史路径），不提供编辑。
+ * - pi_cwd：仅出站脱敏仍读磁盘旧值（已知历史路径），不提供编辑；
+ * - group_whitelist / group_blacklist / group_member_whitelist / group_member_blacklist：
+ *   旧群门禁已下线，群聊与私聊统一按 access_policy 的工号黑白名单管控；磁盘旧值留给
+ *   Python 回退与迁移预览（群白/黑名单汇总为群列表，群内黑名单并入黑名单建议），后台不再读写。
  */
 export const RETIRED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "role_policies", "team_workspace_root", "faq_path", "pi_cwd",
+  "group_whitelist", "group_blacklist", "group_member_whitelist", "group_member_blacklist",
 ])
 
 /** 该键是否为 TypeScript 后台实际消费的生效配置字段（以装配为依据，不依赖共享 schema 版本）。 */

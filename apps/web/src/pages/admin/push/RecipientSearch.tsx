@@ -41,7 +41,10 @@ export function useRecipientSearch() {
     setState(prev => ({ ...prev, status: 'loading', error: '', errorCode: '' }))
     const timer = setTimeout(() => {
       searchPushRecipients(q, controller.signal)
-        .then(result => setState({ status: 'done', employees: result.employees, truncated: result.truncated, error: '', errorCode: '' }))
+        .then(result => {
+          if (controller.signal.aborted) return
+          setState({ status: 'done', employees: result.employees, truncated: result.truncated, error: '', errorCode: '' })
+        })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return
           setState({
@@ -72,20 +75,26 @@ export function RecipientSearchInput({ value, onChange, placeholder, disabled, i
   return <div className="relative">
     <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
     <Input id={id} className="pl-9" value={value} disabled={disabled} maxLength={RECIPIENT_MAX_QUERY}
+      aria-label={id ? undefined : placeholder ?? '姓名 / 工号 / WeLink 账号'}
       placeholder={placeholder ?? '姓名 / 工号 / WeLink 账号'}
       onChange={e => onChange(e.target.value)} />
   </div>
 }
 
-/** 检索结果列表：一次一条流（单选高亮），由 onPick 决定单选或多选行为。 */
-export function RecipientResults({ query, state, selectedAccounts, onPick, maxRows, action }: {
+/**
+ * 检索结果列表：一次一条流（单选高亮），由 onPick 决定单选或多选行为；
+ * 传入 trailing 时每行右侧改放自定义操作（如「白名单 / 黑名单」），整行不再可点。
+ */
+export function RecipientResults({ query, state, selectedAccounts, onPick, maxRows, action, trailing }: {
   query: string
   state: RecipientSearchState
   selectedAccounts?: string[]
-  onPick: (employee: PushEmployee) => void
+  onPick?: (employee: PushEmployee) => void
   maxRows?: boolean
   /** 检索失败时附加的操作（如「登录员工目录」）。 */
   action?: ReactNode
+  /** 每行右侧的操作区；提供后整行不再作为按钮。 */
+  trailing?: (employee: PushEmployee) => ReactNode
 }) {
   if (query.trim().length < RECIPIENT_MIN_QUERY) {
     return <p className="rounded-lg border border-dashed p-3 text-xs leading-5 text-muted-foreground">
@@ -114,22 +123,27 @@ export function RecipientResults({ query, state, selectedAccounts, onPick, maxRo
     <ul className="divide-y">
       {state.employees.map(employee => {
         const active = selected.has(employee.account)
-        return <li key={employee.account || employee.employeeNo || employee.name}>
-          <Button type="button" variant="ghost" aria-pressed={active} onClick={() => onPick(employee)}
-            className={cn(
-              'h-auto w-full items-center justify-start gap-3 rounded-none px-3 py-2 text-left font-normal whitespace-normal',
-              active ? 'bg-mint hover:bg-mint' : 'hover:bg-muted',
-            )}>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{employee.name || '（未命名）'}</span>
-              <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">
-                {[employee.employeeNo, employee.account].filter(Boolean).join(' · ') || '—'}
-              </span>
-              {employee.department && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{employee.department}</span>}
+        const body = <>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium">{employee.name || '（未命名）'}</span>
+            <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">
+              {[employee.employeeNo, employee.account].filter(Boolean).join(' · ') || '—'}
             </span>
-            {employee.account && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">WeLink</span>}
-            {active && <Check className="size-4 shrink-0 text-green-strong" aria-hidden />}
-          </Button>
+            {employee.department && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{employee.department}</span>}
+          </span>
+          {employee.account && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">WeLink</span>}
+          {active && <Check className="size-4 shrink-0 text-green-strong" aria-hidden />}
+        </>
+        return <li key={employee.account || employee.employeeNo || employee.name}>
+          {trailing
+            ? <div className={cn('flex w-full items-center gap-3 px-3 py-2 text-left whitespace-normal', active && 'bg-mint')}>
+              {body}{trailing(employee)}
+            </div>
+            : <Button type="button" variant="ghost" aria-pressed={active} onClick={() => onPick?.(employee)}
+              className={cn(
+                'h-auto w-full items-center justify-start gap-3 rounded-none px-3 py-2 text-left font-normal whitespace-normal',
+                active ? 'bg-mint hover:bg-mint' : 'hover:bg-muted',
+              )}>{body}</Button>}
         </li>
       })}
     </ul>

@@ -48,7 +48,6 @@ describe('手动派发结果：成功', () => {
 describe('手动派发结果：被拒', () => {
   it('每种被拒原因都有说明；需要改配置的原因指向对应的配置页', () => {
     const expectedGuides: Partial<Record<DispatchDenyReason, { label: string; path: string }>> = {
-      actor_not_allowed: { label: '去绑定工号', path: '/users' },
       push_not_allowed: { label: '去角色配置调整', path: '/roles' },
       recipient_out_of_scope: { label: '去角色配置调整', path: '/roles' },
       recipient_not_allowed: { label: '去用户配置核对', path: '/users' },
@@ -96,8 +95,8 @@ describe('不可发送时的提示', () => {
     expect(unidentified.immediate.reason).toBe('no_operator')
     expect(dispatchBlockHint(unidentified, usable)).toEqual({ text: '无法识别当前登录账号。', guide: null })
     expect(dispatchBlockHint(pushOf({ ...policy(), adminBindings: {} }), usable)).toEqual({
-      text: '当前后台账号尚未绑定工号。绑定后，由该工号所在角色的推送设置决定能发给谁。',
-      guide: { label: '去绑定工号', path: '/users' },
+      text: '当前后台账号尚未绑定工号，无法发起派发。工号绑定由机主在权限策略里维护。',
+      guide: null,
     })
     expect(dispatchBlockHint(pushOf(policy({ ...NO_PUSH })), usable)).toEqual({
       text: '绑定工号所在的角色没有开启即时派发。',

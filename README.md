@@ -21,7 +21,7 @@ Python 版（`earobot.py` / `eabot/`，原 PM2 名 `weitsmbot`，端口 4081/408
 WeLinkBot.exe  (网关，WS :4080，第三方，不改)
         ↑↓ WebSocket（仅在明确切换现网后连接）
 Node  dist/smbot/index.js
-   ├─ 消息编排：严格入站治理（黑名单/群门禁/可证 @/策略关，fail closed）、会话隔离、意图路由
+   ├─ 消息编排：严格入站治理（工号黑白名单/可证 @/策略关，fail closed）、会话隔离、意图路由
    ├─ Agent：ACP 助手，本机 / SSH / WSL 拉起（角色显式绑定，一助手一角色；无绑定回固定提示）
    ├─ 业务：CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 /推送 代发
    ├─ 管理 API + 管理后台（同一进程；8 个页面，MCP 消息通道、独立消息推送面 /push 与推送 MCP）
@@ -106,7 +106,7 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-管理后台 8 个页面：`/overview` 运行总览、`/sessions` 会话记录、`/push` 消息推送（在线员工目录检索收件人、富文本编写、确认发送与推送密钥）、`/users` 用户配置（白名单/黑名单/后台账号绑定/MCP 接入）、`/roles` 角色配置（行为提示/推送授权/手动派发）、`/assistants` 助手配置（本机、SSH、WSL 助手登记、远程主机管理与角色分配）、`/knowledge` 知识治理（建设中）、`/system` 系统配置。旧链接兼容：`/schedule` 跳 `/overview`、`/models` 跳 `/assistants`、`#users-people` 等旧锚点跳 `/users` 或 `/roles`。
+管理后台 8 个页面：`/overview` 运行总览、`/sessions` 会话记录、`/push` 消息推送（在线员工目录检索收件人、富文本编写、确认发送与推送密钥）、`/users` 用户配置（人员名单：白名单/黑名单同表，按工号在线解析姓名与部门）、`/roles` 角色配置（行为提示/推送授权/手动派发/角色成员）、`/assistants` 助手配置（本机、SSH、WSL 助手登记、远程主机管理与角色分配）、`/knowledge` 知识治理（建设中）、`/system` 系统配置。旧链接兼容：`/schedule` 跳 `/overview`、`/models` 跳 `/assistants`、`#users-people` 等旧锚点跳 `/users` 或 `/roles`。
 
 权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 

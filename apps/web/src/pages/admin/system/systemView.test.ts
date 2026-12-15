@@ -5,6 +5,7 @@ import type { Cfg } from '@/lib/botConfig'
 import { fetchSystemConfig, putSystemConfig, SystemConfigSection, type SystemConfigState } from './ConfigSection'
 import { fetchRuntimeLog, fetchRuntimeStatus, requestPm2Action, RuntimeLogPanel, RuntimeOverview, type Pm2Control } from './RuntimePage'
 import { LogSummaryCard, RuntimeStatusCard } from './RuntimeSidebar'
+import { USERS_OWNED_CONFIG_KEYS, sectionOf } from './sections'
 import { SystemPage } from './SystemPage'
 
 /** 组件静态渲染测试：不启动服务，只校验「标签 / 未保存标记 / 编辑器」的分格结构、空态与真实数据的映射。 */
@@ -241,5 +242,15 @@ describe('运行与日志页', () => {
     expect(panel).toContain('第一行\n第二行')
     expect(panel).toContain('/logs/data.log（2 行）')
     expect(panel).not.toContain('无法读取')
+  })
+})
+
+describe('权限字段跳过清单', () => {
+  it('退役的群名单键不在系统配置出现；group_ids 归功能参数，保持为可编辑字段', () => {
+    for (const key of ['group_whitelist', 'group_blacklist', 'group_member_whitelist', 'group_member_blacklist', 'dm_blacklist']) {
+      expect(USERS_OWNED_CONFIG_KEYS.has(key)).toBe(true)
+    }
+    expect(USERS_OWNED_CONFIG_KEYS.has('group_ids')).toBe(false)
+    expect(sectionOf('group_ids', [])).toBe('feature')
   })
 })

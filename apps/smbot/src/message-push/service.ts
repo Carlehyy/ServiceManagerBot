@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { recordAdminAudit } from "../admin/audit.js"
 import type { DirectedPushResult, DirectedPushStop, Messenger } from "../chat/sender.js"
 import { normalizePersonId } from "../validators.js"
-import type { Employee, EmployeeDirectoryProvider, EmployeeSearch } from "./types.js"
+import type { Employee, EmployeeDirectoryProvider, EmployeeLookup, EmployeeSearch } from "./types.js"
 import { PushError } from "./errors.js"
 import { documentToMessage, validateMessageText } from "./text.js"
 
@@ -74,6 +74,23 @@ export class MessagePushService {
     const grant = requireGrant(source)
     const allowed = grant.scope === "all" ? null : new Set(grant.recipients)
     return this.directory.search(query, (account) => allowed === null || allowed.has(account))
+  }
+
+  /**
+   * 批量解析 WeLink 账号的姓名/部门（用户配置页展示用）：只要来源仍有效即可，与推送范围无关——
+   * 这里只读目录、不发消息、不落盘、不审计。目录实现没有批量接口时逐个按账号核验回落。
+   */
+  async lookup(accounts: readonly string[], source: PushSource): Promise<EmployeeLookup> {
+    requireGrant(source)
+    if (this.directory.lookup) return this.directory.lookup(accounts)
+    const employees: Employee[] = []
+    const unresolved: string[] = []
+    for (const raw of new Set(accounts)) {
+      const employee = await this.directory.find(raw)
+      if (employee) employees.push(employee)
+      else unresolved.push(raw)
+    }
+    return { employees, unresolved }
   }
 
   async previewWeb(input: { recipient: unknown; document: unknown }, source: WebPushSource) {

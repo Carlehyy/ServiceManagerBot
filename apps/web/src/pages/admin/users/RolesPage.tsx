@@ -21,10 +21,10 @@ export function RolesPage() {
   return <>
     <PageHead
       title="角色配置"
-      desc="角色行为提示与主动推送，助手的分配在助手配置页"
+      desc="管理角色成员、行为提示与主动推送，助手的分配在助手配置页"
       right={<Button type="button" variant="outline" onClick={() => setDispatchRequest(request => request + 1)}><Send data-icon="inline-start" />手动派发</Button>}
     />
-    <PolicyDraftFrame migrationHintTo="users"><RolesSections dispatchRequest={dispatchRequest} /></PolicyDraftFrame>
+    <PolicyDraftFrame><RolesSections dispatchRequest={dispatchRequest} /></PolicyDraftFrame>
   </>
 }
 

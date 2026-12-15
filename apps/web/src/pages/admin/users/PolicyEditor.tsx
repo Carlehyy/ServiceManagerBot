@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ban, ChevronDown, Plus, Trash2, UserPlus, X } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -7,7 +7,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -15,23 +14,19 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   ADMIN_ROLE_ID,
   GUEST_ROLE_ID,
-  assignPersonRole,
-  blockPerson,
   deleteRole,
   newCustomRole,
   normId,
-  removePerson,
   selectableRecipients,
-  unblockPerson,
   type AccessPolicy,
   type AccessPolicyResp,
   type RoleCapabilities,
   type RolePush,
 } from './policyFlow'
+import { RoleMembersSection } from './RoleMembers'
 
 export interface PolicyDraftProps {
   draft: AccessPolicy
@@ -156,7 +151,7 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
     <Card className="gap-4">
       <CardHeader>
         <CardTitle asChild className="text-base"><h2>角色配置</h2></CardTitle>
-        <CardDescription className="leading-6">每个角色定义一类人能主动收到什么。点「配置」编辑行为提示与推送；助手的分配在助手配置页，保存仍在顶部「保存权限策略」统一生效。</CardDescription>
+        <CardDescription className="leading-6">每个角色定义一类人能主动收到什么。点「配置」维护成员、行为提示与推送；助手的分配在助手配置页，保存仍在顶部「保存权限策略」统一生效。</CardDescription>
         <CardAction><Button type="button" size="sm" variant="accent" onClick={() => setCreating(true)}><Plus data-icon="inline-start" />新建角色</Button></CardAction>
       </CardHeader>
       <CardContent>
@@ -225,13 +220,15 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>配置角色{role ? `：${role.name || roleId}` : ''}</DialogTitle>
-          <DialogDescription>编辑该角色的行为提示与主动推送范围。修改先进入草稿，点页面顶部「保存权限策略」后统一生效。</DialogDescription>
+          <DialogDescription>编辑该角色的成员、行为提示与主动推送范围。修改先进入草稿，点页面顶部「保存权限策略」后统一生效。</DialogDescription>
         </DialogHeader>
         {role && <div className="flex flex-col gap-5">
           <Field className="gap-1.5">
             <FieldLabel htmlFor="permission-role-name">角色名称</FieldLabel>
             <Input id="permission-role-name" value={role.name} onChange={e => patchRole(() => ({ name: e.target.value }))} placeholder="角色名称" />
           </Field>
+
+          <RoleMembersSection key={roleId} draft={draft} update={update} roleId={roleId} savedWhitelist={view.candidates} />
 
           <div className="flex flex-col gap-3 border-t pt-4">
             <h3 className="text-sm font-bold">Agent 会话</h3>
@@ -311,176 +308,4 @@ export function PolicyRolesCard({ draft, view, update, roleId, onRoleChange }: P
       </DialogContent>
     </Dialog>
   </>
-}
-
-export function PolicyPeopleCard({ draft, view, update }: PolicyDraftProps) {
-  const [query, setQuery] = useState('')
-  const [only, setOnly] = useState<'all' | 'assigned'>('all')
-  const [newPerson, setNewPerson] = useState('')
-  const blockedSet = new Set(draft.blocked.map(normId))
-  const savedPeople = new Set(view.candidates.map(normId))
-  const roleEntries = Object.entries(draft.roles)
-
-  const addPerson = () => {
-    const id = newPerson.trim()
-    if (!id) return
-    if (blockedSet.has(normId(id))) {
-      toast.warning(`${id} 在黑名单中：请先解除拉黑再加入白名单`)
-      return
-    }
-    if (Object.keys(draft.people).some(key => normId(key) === normId(id))) {
-      toast.message(`${id} 已在人员白名单中`)
-      setNewPerson('')
-      return
-    }
-    update(p => ({ ...p, people: { ...p.people, [id]: GUEST_ROLE_ID } }))
-    setNewPerson('')
-    toast.success(`已将 ${id} 加入草稿（游客），保存后生效`)
-  }
-
-  const revoke = (id: string, blocked: boolean) => {
-    update(p => blocked ? blockPerson(p, id) : removePerson(p, id))
-    toast.warning(`已在草稿中${blocked ? '拉黑' : '移除'} ${id}，并清除关联的角色、收件人和账号绑定`)
-  }
-
-  const q = normId(query)
-  const rows = Object.keys(draft.people).filter(id => (!q || normId(id).includes(q)) && (only === 'all' || draft.people[id] !== GUEST_ROLE_ID))
-
-  return <div className="flex flex-col gap-4">
-    <Collapsible className="group rounded-lg border bg-card">
-      <CollapsibleTrigger asChild>
-        <Button type="button" variant="ghost" className="h-auto w-full justify-start gap-2 rounded-lg px-4 py-2.5 text-left text-sm font-medium whitespace-normal text-muted-foreground hover:bg-transparent hover:text-foreground">
-          来源通过后如何按工号判断？（黑名单 / 白名单 / 名单外）
-          <ChevronDown aria-hidden data-icon="inline-end" className="ml-auto size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
-        </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="border-t p-4">
-        <p className="text-sm leading-6 text-muted-foreground">可信私聊和通过群门禁的消息共用这份人员名单。以下结果以权限策略有效为前提，管理员也不例外。</p>
-        <dl className="mt-3 grid gap-3 md:grid-cols-3">
-          <div className="rounded-md bg-destructive/7 p-3"><dt className="text-sm font-bold">黑名单 · 静默</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">优先拒绝。不回复，不进入会话。</dd></div>
-          <div className="rounded-md bg-mint/65 p-3"><dt className="text-sm font-bold">白名单 · 可对话</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">允许建立会话，再按该人的归属角色处理。</dd></div>
-          <div className="rounded-md bg-muted/40 p-3"><dt className="text-sm font-bold">名单外 · 仅提示</dt><dd className="mt-1 text-xs leading-5 text-muted-foreground">只回固定开通提示，不建会话、不调用助手。</dd></div>
-        </dl>
-      </CollapsibleContent>
-    </Collapsible>
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle asChild className="text-base"><h2>人员白名单 <Badge variant="secondary">{Object.keys(draft.people).length} 人</Badge></h2></CardTitle>
-        <CardDescription className="leading-6">新增默认游客，保存后才能改角色或被勾为收件人。白名单里的人必须归属一个角色。拉黑或移除会同时撤销角色、收件人引用和后台绑定；重新加入不会恢复旧授权。</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Input className="w-full sm:w-56" value={newPerson} onChange={e => setNewPerson(e.target.value)} placeholder="新增工号（默认游客）" aria-label="新增工号" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addPerson() } }} />
-          <Button type="button" variant="outline" size="sm" onClick={addPerson} disabled={!newPerson.trim()}><UserPlus data-icon="inline-start" />新增人员</Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-          <Input className="h-8 w-full sm:w-56" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索工号" aria-label="搜索工号" />
-          <ToggleGroup type="single" value={only} onValueChange={value => { if (value) setOnly(value as 'all' | 'assigned') }} className="gap-1">
-            {([['all', '全部'], ['assigned', '非游客']] as const).map(([value, label]) => <ToggleGroupItem key={value} value={value} size="sm" variant="outline" className="h-6 min-w-0 px-2 text-xs data-[state=on]:border-transparent data-[state=on]:bg-primary data-[state=on]:text-primary-foreground">{label}</ToggleGroupItem>)}
-          </ToggleGroup>
-          <span className="text-xs text-muted-foreground">已保存的收件人候选 {view.candidates.length} 人</span>
-        </div>
-        <Table>
-          <TableHeader><TableRow><TableHead>工号</TableHead><TableHead className="w-56">归属角色（必选）</TableHead><TableHead className="w-40">操作</TableHead></TableRow></TableHeader>
-          <TableBody>
-            {rows.length === 0 && <TableRow><TableCell colSpan={3} className="text-sm text-muted-foreground">{Object.keys(draft.people).length ? '没有匹配的人员' : '白名单暂无人员，点上方「新增人员」输入工号添加'}</TableCell></TableRow>}
-            {rows.map(id => {
-              const roleId = draft.people[id]!
-              const saved = savedPeople.has(normId(id))
-              const blocked = blockedSet.has(normId(id))
-              return <TableRow key={id}>
-                <TableCell className="whitespace-nowrap font-mono text-xs">{id} {!saved && <Badge variant="outline" className="ml-1 font-sans">待保存</Badge>}</TableCell>
-                <TableCell>
-                  <Select value={roleId} onValueChange={value => update(p => assignPersonRole(p, id, value))} disabled={blocked || !saved}>
-                    <SelectTrigger className="w-full min-w-24" aria-label={`${id} 的角色`}><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {!draft.roles[roleId] && <SelectItem value={roleId} disabled>未知角色 {roleId}</SelectItem>}
-                        {roleEntries.map(([rid, role]) => <SelectItem key={rid} value={rid}>{role.name || rid}</SelectItem>)}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-1">
-                    {blocked ? <Button type="button" variant="outline" size="xs" onClick={() => update(p => unblockPerson(p, id))}>解除拉黑</Button> : <>
-                      <Button type="button" variant="outline" size="xs" onClick={() => revoke(id, true)} aria-label={`拉黑 ${id}`}><Ban data-icon="inline-start" />拉黑</Button>
-                      <Button type="button" variant="ghost" size="xs" className="text-destructive hover:text-destructive" onClick={() => revoke(id, false)} aria-label={`移除 ${id}`}><Trash2 data-icon="inline-start" />移除</Button>
-                    </>}
-                  </div>
-                </TableCell>
-              </TableRow>
-            })}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-    <Card className="gap-2">
-      <CardHeader>
-        <CardTitle asChild className="text-base"><h2>人员黑名单 <Badge variant="outline">{draft.blocked.length} 人</Badge></h2></CardTitle>
-        <CardDescription className="leading-6">黑名单优先。解除拉黑不会自动加入白名单；如需恢复，请重新添加。</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {draft.blocked.length === 0 ? <p className="text-sm text-muted-foreground">黑名单暂无人员。</p> : <div className="flex flex-wrap gap-2">
-          {draft.blocked.map(id => <Badge key={id} variant="destructive" className="font-mono">
-            {id}<Button type="button" variant="ghost" size="icon-xs" className="ml-0.5 size-4 hover:bg-transparent" onClick={() => update(p => unblockPerson(p, id))} aria-label={`解除拉黑 ${id}`}><X /></Button>
-          </Badge>)}
-        </div>}
-      </CardContent>
-    </Card>
-  </div>
-}
-
-export function PolicyBindingsCard({ draft, view, update }: PolicyDraftProps) {
-  const blockedSet = new Set(draft.blocked.map(normId))
-  const bindable = Object.keys(draft.people).filter(id => !blockedSet.has(normId(id)))
-  const bind = (operatorId: number, personId: string | null) => update(p => {
-    const key = String(operatorId)
-    const adminBindings = { ...p.adminBindings }
-    if (personId) adminBindings[key] = personId
-    else delete adminBindings[key]
-    return { ...p, adminBindings }
-  })
-  const boundCounts = new Map<string, number>()
-  for (const bound of Object.values(draft.adminBindings)) {
-    boundCounts.set(normId(bound), (boundCounts.get(normId(bound)) ?? 0) + 1)
-  }
-  const duplicated = [...boundCounts.entries()].filter(([, n]) => n > 1).map(([id]) => id)
-
-  return <Card className="gap-4">
-    <CardHeader>
-      <CardTitle asChild className="text-base"><h2>后台账号绑定</h2></CardTitle>
-      <CardDescription className="leading-6">后台登录账号 → 白名单工号 → 该工号的角色。绑定用于核实手动派发、MCP 发消息的发起身份，不改变后台登录权限。</CardDescription>
-    </CardHeader>
-    <CardContent className="flex flex-col gap-4">
-      <Alert><AlertDescription>未绑定不能代发消息。保存前，后台仍按已保存的绑定和角色授权运行。</AlertDescription></Alert>
-      {view.operators.length === 0 ? <p className="text-sm text-muted-foreground">暂无可绑定的后台账号。</p> : <Table>
-        <TableHeader><TableRow><TableHead>后台登录账号</TableHead><TableHead className="w-64">WeLink 工号</TableHead><TableHead>绑定后角色</TableHead></TableRow></TableHeader>
-        <TableBody>
-          {view.operators.map(op => {
-            const bound = draft.adminBindings[String(op.id)]
-            const person = bound && bindable.find(id => normId(id) === normId(bound))
-            const role = person ? draft.roles[draft.people[person]!] : undefined
-            return <TableRow key={op.id}>
-              <TableCell><span className="font-mono text-xs">{op.username}</span>{op.id === view.requestingUserId && <Badge variant="info" className="ml-2">当前登录</Badge>}</TableCell>
-              <TableCell>
-                <Select value={person || bound || '__none__'} onValueChange={value => bind(op.id, value === '__none__' ? null : value)}>
-                  <SelectTrigger className="w-full min-w-28" aria-label={`${op.username} 的绑定工号`}><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="__none__">未绑定</SelectItem>
-                      {bound && !person && <SelectItem value={bound} disabled>{bound}（不在有效白名单）</SelectItem>}
-                      {bindable.map(id => <SelectItem key={id} value={id}>{id}</SelectItem>)}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </TableCell>
-              <TableCell>{role ? <Badge variant="secondary">{role.name}</Badge> : bound ? <Badge variant="warning">绑定工号无有效角色</Badge> : <span className="text-xs text-muted-foreground">未绑定</span>}</TableCell>
-            </TableRow>
-          })}
-        </TableBody>
-      </Table>}
-      {duplicated.length > 0 && <Alert><AlertDescription>多个后台账号绑定同一工号（{duplicated.join('、')}），将按同一角色范围授权。</AlertDescription></Alert>}
-    </CardContent>
-  </Card>
 }

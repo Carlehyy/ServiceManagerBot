@@ -267,3 +267,93 @@ describe("在线员工目录（W3 找人搜索）", () => {
     expect(headers.origin).toBe("https://ai.huawei.com")
   })
 })
+
+describe("批量解析（lookup，用户配置页展示姓名/部门用）", () => {
+  const shape = ({ name, employeeNo, account }: StubEmployee) => ({ name, employeeNo, account, department: "合成部门" })
+  const EIGHT = Array.from({ length: 8 }, (_, i) => `x0099998${i}`)
+
+  it("按账号逐个在线解析：查到的给姓名部门，离职/查无此人/非法账号按未解析原样返回；大小写归一并去重", async () => {
+    const f = await setup()
+    const result = await f.make().lookup([FIRST.account, SECOND.account, INACTIVE.account, "x00999989", "not-an-account", "X00999981", FIRST.account])
+    expect(result).toEqual({
+      employees: [shape(FIRST), shape(SECOND)],
+      unresolved: [INACTIVE.account, "x00999989", "not-an-account"],
+    })
+    // 4 个合法账号各查一次；大小写变体与重复项不重复查询；非法账号不发请求
+    expect([...f.stub.requests.map((r) => r.search_txt)].sort()).toEqual([FIRST.account, INACTIVE.account, SECOND.account, "x00999989"].sort())
+    expect(f.stub.requests[0]).toMatchObject({ page_size: 20, dismission_flag: "N", cookie: STUB_COOKIE })
+    expect(await f.make().lookup([])).toEqual({ employees: [], unresolved: [] })
+    expect(f.stub.requests).toHaveLength(4)
+  })
+
+  it("结果（含查无此人）按 lookupTtlMs 缓存：期间不再请求，过期后重新查询；0 表示不缓存", async () => {
+    const f = await setup()
+    let now = Date.UTC(2026, 0, 1)
+    const directory = f.make({ now: () => now, lookupTtlMs: 1_000 })
+    await directory.lookup([FIRST.account, "x00999989"])
+    await directory.lookup([FIRST.account, "x00999989"])
+    expect(f.stub.requests).toHaveLength(2)
+    now += 1_001
+    await directory.lookup([FIRST.account, "x00999989"])
+    expect(f.stub.requests).toHaveLength(4)
+    const uncached = f.make({ lookupTtlMs: 0 })
+    await uncached.lookup([FIRST.account])
+    await uncached.lookup([FIRST.account])
+    expect(f.stub.requests).toHaveLength(6)
+  })
+
+  it("Cookie 缺失时只报一次不可用、不发请求；补上后可解析", async () => {
+    const f = await setup([FIRST], null)
+    const directory = f.make()
+    expect((await unavailable(directory.lookup([FIRST.account, SECOND.account]))).message).toContain("未配置登录 Cookie")
+    expect(f.reasons).toEqual(["cookie_missing"])
+    expect(f.stub.requests).toHaveLength(0)
+    writeFileSync(f.cookieFile, STUB_COOKIE)
+    expect((await directory.lookup([FIRST.account])).employees).toEqual([shape(FIRST)])
+  })
+
+  it("目录故障整体抛 503 且不缓存；恢复后重新解析，故障前查到的仍走缓存", async () => {
+    const f = await setup()
+    const directory = f.make({ maxConcurrent: 1 })
+    expect((await directory.lookup([FIRST.account])).employees).toEqual([shape(FIRST)])
+    f.stub.mode = "server_error"
+    await unavailable(directory.lookup([FIRST.account, SECOND.account]))
+    expect(f.reasons).toEqual(["http_500"])
+    f.stub.mode = "ok"
+    expect((await directory.lookup([FIRST.account, SECOND.account])).employees).toEqual([shape(FIRST), shape(SECOND)])
+    // 首个账号命中缓存只为第二个账号补查：共 3 次请求（成功、失败、成功）
+    expect(f.stub.requests).toHaveLength(3)
+  })
+
+  it("登录失效时首批即停：不为整份名单逐个打接口", async () => {
+    const f = await setup()
+    f.stub.requiredCookie = "stub_session=rotated"
+    expect((await unavailable(f.make({ maxConcurrent: 2 }).lookup(EIGHT))).message).toContain("登录已失效")
+    expect(f.stub.requests.length).toBeLessThanOrEqual(2)
+    expect(f.reasons).toEqual(["auth_expired", "auth_expired"])
+  })
+
+  it("并发不超过目录上限", async () => {
+    const f = await setup()
+    f.stub.setDelay(20)
+    await f.make({ maxConcurrent: 2 }).lookup(EIGHT)
+    expect(f.stub.maxInFlight).toBeGreaterThan(1)
+    expect(f.stub.maxInFlight).toBeLessThanOrEqual(2)
+  })
+
+  it("个别账号被通讯录判为敏感词只算未解析，不影响其余账号", async () => {
+    const f = await setup()
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { search_txt: string }
+      const payload = body.search_txt === SECOND.account
+        ? { status: "fail", error_code: "Error.001", message: "sensitive" }
+        : { status: "success", data: { data: [{ employee_cn_name: FIRST.name, empNumber: FIRST.employeeNo, w3_account: FIRST.account, department_name: "合成部门" }], total: 1 } }
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } })
+    })
+    const directory = new W3EmployeeDirectory({
+      baseDir: f.baseDir, url: "https://directory.invalid/unisearch/isp_unisearch__employee",
+      fetch: fetchImpl as unknown as typeof globalThis.fetch, maxConcurrent: 1,
+    })
+    expect(await directory.lookup([FIRST.account, SECOND.account])).toEqual({ employees: [shape(FIRST)], unresolved: [SECOND.account] })
+  })
+})

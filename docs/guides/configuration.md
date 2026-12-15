@@ -19,7 +19,7 @@
 | `eabot_config/acp-workspace.example.json` | 预设助手工作区模板（只含占位值） | ❌ 否 | 提交 git |
 
 加载顺序（TS）：`config.json` → `local.json` **浅合并**（同名顶层键整键覆盖，不递归）→ `secrets.json`（凭据按需读取）。
-`local.json` 只覆盖开发参数：`access_policy` 与群准入键（`group_whitelist`/`group_blacklist`/`group_ids`/`group_member_whitelist`/`group_member_blacklist`）**只认 `config.json`，不受 `local.json` 覆盖**（权限只有一个事实来源）。
+`local.json` 只覆盖开发参数：`access_policy` 与旧群名单键（`group_whitelist`/`group_blacklist`/`group_ids`/`group_member_whitelist`/`group_member_blacklist`）**只认 `config.json`，不受 `local.json` 覆盖**（权限只有一个事实来源）。
 
 > ACP 登记独立于 `config.json`：机主私有登记（`acp-agents.json`，可含密钥）与预设工作区（`acp-workspace.json`，只能选固定预设与运行位置，写不进凭据）都不是配置项，通用配置接口不回显其内容，角色只在 `access_policy` 里引用助手的 ID。启动命令、参数和环境变量不要写进 `config.json` 或 `local.json`。登记格式、绑定规则与边界见 `docs/architecture/local-acp.md`。
 
@@ -88,7 +88,8 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `group_whitelist` / `group_ids` | `[]` | 群响应白名单（现行键 `group_whitelist`，`group_ids` 为兼容旧键，两者取并集）。**空名单 fail closed：未列入的群一律静默拒绝**，不是「响应所有群」；改完 5 秒生效 |
+| `group_whitelist` / `group_blacklist` / `group_member_whitelist` / `group_member_blacklist` | `[]` | **已退役**：严格轨不再按群名单门禁（群聊与私聊共用 `access_policy` 工号名单，黑名单静默、白名单可对话、名单外固定提示）。`PUT /api/admin/config` 写入返回 400，磁盘旧值只读兼容（旧轨道、Python 回退与迁移预览仍读；其中群内黑名单并入预览的黑名单建议，是否全局拉黑由管理员在用户配置确认） |
+| `group_ids` | `[]` | 在系统配置页编辑：MR 进度摘要的目标群（私聊聚合时按各群成员权限筛选），入站管控不消费；改完 5 秒生效 |
 | `internal_group_ids` | `[]` | WeITSM 内部群——信息红线（MR/CR 等）在这些群豁免 |
 | `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留，仅供 Python 回退）：TS 主线定时/监听已整体下线（`/定时`、`/监听` 回固定下线文案），两键不再参与任何授权 |
 
@@ -235,7 +236,7 @@ python earobot.py
 
 | 场景 | 做法 |
 |---|---|
-| 加一个响应群 | 改 `group_whitelist`（兼容 `group_ids`）加群号 → 5 秒生效（或私聊发 `/config` 立即生效）；名单为空时所有群静默 |
+| 调整 MR 进度摘要的目标群 | 在系统配置页改 `group_ids`（或经通用配置接口）→ 5 秒生效（或私聊发 `/config` 立即生效）。入站管控不按群名单：群白 / 黑名单键已退役（写入 400、磁盘旧值只读兼容） |
 | 机器人改名 | 改 `bot_display_name` + `bot_mention_names`（都热生效，含防自激） |
 | 群里被问到 MR 想放行 | 把群号加进 `internal_group_ids` → 红线豁免即时生效 |
 | 公共账号 bot 对刷 | 调低/调高 `public_sender_max_rounds` |

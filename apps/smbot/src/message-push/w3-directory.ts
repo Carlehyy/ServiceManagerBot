@@ -12,13 +12,15 @@
  *   status:"success" 但没有结果列表时按「无匹配」处理。
  * - 检索结果做 30 秒内存缓存（上限 500 条），请求并发上限 5；按账号核验（find）每次都重新查询，
  *   保证预览与发送之间的复核看到的是最新状态。
+ * - 批量解析（lookup，用户配置页展示姓名/部门用）：逐个账号在线查询，结果连同「查无此人」
+ *   内存缓存 5 分钟（上限 5000 个账号）；目录故障整体抛 503 且不缓存，已查到的结果随缓存保留。
  */
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { normalizePersonId } from "../validators.js"
 import { isRecord, PushError } from "./errors.js"
-import type { Employee, EmployeeDirectoryProvider, EmployeeSearch } from "./types.js"
+import type { Employee, EmployeeDirectoryProvider, EmployeeLookup, EmployeeSearch } from "./types.js"
 
 export const W3_COOKIE_FILE = "smbot_w3_cookie.txt"
 export const W3_DIRECTORY_URL = "https://ai.huawei.com/unisearch/isp_unisearch__employee"
@@ -36,6 +38,8 @@ const DEFAULT_TIMEOUT_MS = 5_000
 const DEFAULT_CACHE_TTL_MS = 30_000
 const CACHE_MAX = 500
 const DEFAULT_MAX_CONCURRENT = 5
+const DEFAULT_LOOKUP_TTL_MS = 5 * 60_000
+const LOOKUP_CACHE_MAX = 5_000
 
 const COOKIE_MISSING = "员工目录未配置登录 Cookie，请联系维护人员"
 const AUTH_EXPIRED = "员工目录登录已失效，请重新获取 Cookie"
@@ -49,6 +53,8 @@ export interface W3EmployeeDirectoryOptions {
   cookieFile?: string
   timeoutMs?: number
   cacheTtlMs?: number
+  /** 批量解析结果（含查无此人）的缓存时长，默认 5 分钟；0 表示不缓存。 */
+  lookupTtlMs?: number
   maxConcurrent?: number
   fetch?: typeof globalThis.fetch
   now?: () => number
@@ -92,12 +98,15 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
   private readonly cookieFile: string
   private readonly timeoutMs: number
   private readonly cacheTtlMs: number
+  private readonly lookupTtlMs: number
   private readonly maxConcurrent: number
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly now: () => number
   private readonly onUnavailable?: (reason: string) => void
   private readonly renew?: () => Promise<boolean>
   private readonly cache = new Map<string, { expiresAt: number; page: DirectoryPage }>()
+  /** 批量解析缓存：账号 → 员工（null=查无此人）。 */
+  private readonly known = new Map<string, { expiresAt: number; employee: Employee | null }>()
   private readonly inflight = new Map<string, Promise<DirectoryPage>>()
   private readonly waiting: Array<() => void> = []
   private active = 0
@@ -107,6 +116,7 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
     this.cookieFile = opts.cookieFile ?? path.join(opts.baseDir, CONFIG_DIR_NAME, W3_COOKIE_FILE)
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.cacheTtlMs = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+    this.lookupTtlMs = opts.lookupTtlMs ?? DEFAULT_LOOKUP_TTL_MS
     this.maxConcurrent = Math.max(1, opts.maxConcurrent ?? DEFAULT_MAX_CONCURRENT)
     this.fetchImpl = opts.fetch ?? globalThis.fetch
     this.now = opts.now ?? Date.now
@@ -135,6 +145,71 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
     const page = await this.load(`find:${normalized}`, normalized, false)
     const employee = page.rows.find((row) => row.account === normalized)
     return employee ? { ...employee } : null
+  }
+
+  /**
+   * 批量按 WeLink 账号取姓名/部门（用户配置页展示用）。逐个账号在线查询（与 find 同一口径），
+   * 结果连同「查无此人」缓存 lookupTtlMs；非法账号直接按未解析返回，不发请求。
+   * 目录故障（Cookie 缺失/失效、超时、非 200）整体抛 503，保留已成功的查询，不缓存失败账号，停止分派后续查询。
+   * 个别账号被通讯录判为敏感词（query_rejected）只算未解析，不影响其余账号。
+   */
+  async lookup(accounts: readonly string[]): Promise<EmployeeLookup> {
+    const order: string[] = []
+    const invalid: string[] = []
+    const seen = new Set<string>()
+    for (const raw of new Set(accounts)) {
+      const account = normalizePersonId(raw)
+      if (!account) invalid.push(raw)
+      else if (!seen.has(account)) {
+        seen.add(account)
+        order.push(account)
+      }
+    }
+    const resolved = new Map<string, Employee>()
+    const missing: string[] = []
+    const now = this.now()
+    for (const account of order) {
+      const hit = this.known.get(account)
+      if (hit && hit.expiresAt > now) {
+        if (hit.employee) resolved.set(account, hit.employee)
+      } else {
+        this.known.delete(account)
+        missing.push(account)
+      }
+    }
+    // 先确认 Cookie 可读：缺失时只报一次不可用，不为每个账号各发一次请求、各记一条日志。
+    if (missing.length) this.readCookie()
+    let failure: unknown = null
+    let next = 0
+    const worker = async (): Promise<void> => {
+      while (failure === null) {
+        const account = missing[next++]
+        if (account === undefined) return
+        try {
+          const employee = await this.find(account)
+          if (employee) resolved.set(account, employee)
+          this.remember(account, employee)
+        } catch (error) {
+          if (!(error instanceof PushError && error.code === "query_rejected")) failure = error
+        }
+      }
+    }
+    // 与目录并发上限一致的分批查询：首个故障即停，避免 Cookie 失效时为整份名单各打一次接口。
+    await Promise.all(Array.from({ length: Math.min(this.maxConcurrent, missing.length) }, () => worker()))
+    if (failure) throw failure
+    return {
+      employees: order.flatMap((account) => { const employee = resolved.get(account); return employee ? [{ ...employee }] : [] }),
+      unresolved: [...order.filter((account) => !resolved.has(account)), ...invalid],
+    }
+  }
+
+  private remember(account: string, employee: Employee | null): void {
+    if (this.lookupTtlMs <= 0) return
+    if (this.known.size >= LOOKUP_CACHE_MAX) {
+      const oldest = this.known.keys().next().value
+      if (oldest !== undefined) this.known.delete(oldest)
+    }
+    this.known.set(account, { expiresAt: this.now() + this.lookupTtlMs, employee })
   }
 
   /** 相同键的并发请求只发一次；只有检索结果进缓存，核验请求始终取最新。 */

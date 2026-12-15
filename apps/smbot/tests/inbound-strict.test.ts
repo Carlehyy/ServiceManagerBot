@@ -148,7 +148,7 @@ describe("严格轨：策略未启用与空策略", () => {
   })
 })
 
-describe("严格轨：群门禁与可证 @（fail closed）", () => {
+describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", () => {
   it("群消息无可证 @（文本手打 @名字 不算证据）：静默零外发", async () => {
     const { bot, outbox } = makeStrictBot()
     bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 你好" }))
@@ -181,8 +181,31 @@ describe("严格轨：群门禁与可证 @（fail closed）", () => {
     bot.close()
   })
 
-  it("管理员未通过群内人员白名单时不入会话，但不影响该账号私聊", async () => {
-    const { bot, outbox, agent } = makeStrictBot({ config: { group_member_whitelist: { [GID]: [QA] } } })
+  it("旧群名单不再拦人拦群：群在旧黑名单、人不在群内白名单，已列名人员照常入会话", async () => {
+    const { bot, outbox, agent } = makeStrictBot({
+      config: {
+        group_whitelist: [],
+        group_blacklist: [GID],
+        group_member_whitelist: { [GID]: [QA] },
+        group_member_blacklist: { [GID]: [ADMIN] },
+      },
+    })
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 群内测试", mention: atBot() }))
+    await pump(bot)
+    const quotes = outbox.frames.filter((f) => f.action === "im_send_combine_forward_message_reply")
+    expect(quotes.length).toBeGreaterThan(0)
+    expect(quotes[0]!.params.receiverId).toBe(GID)
+    expect(agent.calls.filter((c) => !c.once).some((c) => c.prompt.includes("群内测试"))).toBe(true)
+    expect(bot.deps.store.listApprovedSessions().filter((r) => r.convKey.startsWith("group_")).length).toBe(1)
+
+    bot.orchestrator.receive(msg({ text: "私聊测试" }))
+    await pump(bot)
+    expect(texts({ outbox })).toContainEqual(expect.stringContaining("默认回答"))
+    bot.close()
+  })
+
+  it("群聊与私聊同一份策略黑名单：被拉黑的人在群里 @ 机器人同样静默、零外发、不入会话", async () => {
+    const { bot, outbox, agent } = makeStrictBot({ policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) })
     bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 群内测试", mention: atBot() }))
     await pump(bot)
     expect(outbox.frames).toHaveLength(0)
@@ -191,7 +214,34 @@ describe("严格轨：群门禁与可证 @（fail closed）", () => {
 
     bot.orchestrator.receive(msg({ text: "私聊测试" }))
     await pump(bot)
-    expect(texts({ outbox })).toContainEqual(expect.stringContaining("默认回答"))
+    expect(outbox.frames).toHaveLength(0)
+    bot.close()
+  })
+
+  it("名单外工号在群里 @ 机器人：只回一次固定提示（引用到本群），不拉起模型、不入会话；私聊同口径", async () => {
+    const { bot, outbox, agent } = makeStrictBot()
+    const anchor = msg({ sender: UNKNOWN, groupId: GID, text: "@服务经理Bot 帮我看下工单", mention: atBot() })
+    bot.orchestrator.receive(anchor)
+    await pump(bot)
+    // 固定提示走固定原路回复：恰好一帧群引用（无表情回执、无其它外发），锚定触发的那条消息
+    expect(outbox.frames).toHaveLength(1)
+    const [quote] = outbox.frames
+    expect(quote!.action).toBe("im_send_combine_forward_message_reply")
+    expect(quote!.params.receiverId).toBe(GID)
+    expect(quote!.params.msgId).toBe(anchor.msgId)
+    expect(String(quote!.params.replyContent)).toContain("尚未纳入服务白名单")
+    expect(agent.calls).toHaveLength(0)
+    expect(bot.deps.store.listApprovedSessions()).toEqual([])
+    // 同一个人改私聊：同一份工号名单 → 同样只回一次固定提示（直发本人）
+    bot.orchestrator.receive(msg({ sender: UNKNOWN, text: "帮我看下工单" }))
+    await pump(bot)
+    expect(outbox.frames).toHaveLength(2)
+    const direct = outbox.frames[1]!
+    expect(direct.action).toBe("im_send_text_message_to_single")
+    expect(direct.params.account).toBe(UNKNOWN)
+    expect(String(direct.params.text)).toContain("尚未纳入服务白名单")
+    expect(agent.calls).toHaveLength(0)
+    expect(bot.deps.store.listApprovedSessions()).toEqual([])
     bot.close()
   })
 
@@ -467,18 +517,18 @@ describe("严格轨：最终授权逐片校验（guard）", () => {
     bot.close()
   })
 
-  it("群额外限制（群内人员黑名单）在合并等待期内收紧：出队默认拒，零外发", async () => {
+  it("合并等待期内策略黑名单收紧：群消息出队复核静默，零外发、不入会话", async () => {
     const { bot, outbox, configPath, config } = makeStrictBot()
     bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 查一下工单", mention: atBot() }))
-    // 合并批等待期内（batchDebounce 20ms）收紧群内人员黑名单：出队复核默认拒
-    writeFileSync(configPath, JSON.stringify({ ...config, group_member_blacklist: { [GID]: [ADMIN] } }), "utf8")
+    // 合并批等待期内（batchDebounce 20ms）在策略黑名单里拉黑发送人：出队复核默认拒
+    writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) }), "utf8")
     await pump(bot)
     expect(outbox.frames.length).toBe(0)
     expect(bot.deps.store.listApprovedSessions().filter((r) => r.convKey.startsWith("group_"))).toEqual([])
     bot.close()
   })
 
-  it("群额外限制在处理期间收紧：最终回信默认拒（只留表情回执）", async () => {
+  it("处理期间策略黑名单收紧：最终回信默认拒（不引用回复、不向群发文本）", async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => { release = r })
     let started = false
@@ -495,8 +545,8 @@ describe("严格轨：最终授权逐片校验（guard）", () => {
     })
     const p1 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@服务经理Bot 慢问题", mention: atBot() }))
     for (let i = 0; i < 100 && !started; i++) await sleep(10)
-    // 处理中收紧群内人员黑名单（指纹不变，靠频道门禁复核拒）
-    writeFileSync(configPath, JSON.stringify({ ...config, group_member_blacklist: { [GID]: [ADMIN] } }), "utf8")
+    // 处理中在策略黑名单里拉黑发送人：回信前复核静默
+    writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) }), "utf8")
     release()
     await p1
     await bot.orchestrator.idle()

@@ -3,7 +3,7 @@
  * 双轨：真实装配（恒注入 accessPolicy）走严格入站治理（classifyInbound 在 receive 前与
  * 处理/回信前双重复核）；测试助手显式 legacy opt-out（accessPolicy===undefined）保留旧流程。
  *
- * 严格轨顺序：classifyInbound（黑名单先行静默 → 可信工号 → 群门禁 → 可证 @/msgId → 策略关
+ * 严格轨顺序：classifyInbound（可信工号 → 群 ID 合法及可证 @/msgId → 策略有效 → 工号黑白名单
  * → 角色放行）→ 防环/去重 → 取消/新任务 → 会话锁 + 获准会话记录 → /推送 显式代发（独立于
  * Agent 绑定）→ 已下线命令（定时/监听/autofix）固定下线回复 → 无 Agent 能力/未绑定 ACP 的
  * 固定就地提示（无 FAQ、不发表情、不落业务问答）→ 有约束意图路由（自定义角色不得提权进
@@ -186,7 +186,7 @@ export class Orchestrator {
 
   /**
    * 网关推送（已 parseWsMessage）。真实装配（恒注入 accessPolicy: policy|null）先做严格入站
-   * 判定：黑名单/不可信来源/群门禁未过/策略关的连合并缓冲都不进；未点名与 @全体（含混合）
+   * 判定：黑名单/不可信来源/群协议校验失败/策略关的连合并缓冲都不进；未点名与 @全体（含混合）
    * 绝对不入任何群上下文、不带进下一轮。legacy opt-out（accessPolicy===undefined，仅测试助手）
    * 保留旧行为：角色认定 → 监听检查 → 合并缓冲。
    */
@@ -998,7 +998,7 @@ export class Orchestrator {
         this.dropChat(chatKey, false)
       }
       audit({ requesterId: sender, convKey: chatKey, tool: "session_start", data: "", allowed: true, runId, baseDir: this.d.baseDir })
-      // 会话锁等待返回后：按同一授权 + 群门禁整条复核——变化（含降权/群限制收紧）即止，
+      // 会话锁等待返回后：复核入站资格与授权，变化（含拉黑、移除或降权）即止，
       // 不进下方命令/门禁/意图路径（仅严格轨）。
       if (!this.checkRun(run)) return
       const bn = botName(this.d)
