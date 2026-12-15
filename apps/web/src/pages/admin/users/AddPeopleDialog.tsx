@@ -1,7 +1,7 @@
 /**
  * 「添加人员」弹窗：优先在线检索员工目录选人（与消息推送同一检索接口，只返回在职人员），
  * 目录里搜不到时展开手输 WeLink 工号兜底。选中的人进入草稿：加入白名单（默认游客）或加入黑名单，
- * 点顶部「保存权限策略」后生效。
+ * 点人员名单标题右侧的「保存权限策略」后生效（有未保存改动时才出现）。
  *
  * 安全口径：弹窗只改草稿，不直接写策略；已在白名单且带角色 / 绑定的人不在这里直接拉黑，
  * 请到名单里对其点「拉黑」走二次确认。
@@ -96,7 +96,7 @@ export function AddPeopleDialog({ open, onOpenChange, draft, operators, update, 
       <DialogHeader>
         <DialogTitle>添加人员</DialogTitle>
         <DialogDescription>
-          按姓名、工号或 WeLink 账号搜索同事，也可手动输入工号。添加后请在页面顶部保存权限策略。
+          按姓名、工号或 WeLink 账号搜索同事，也可手动输入工号。添加后请在人员名单标题右侧点「保存权限策略」。
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-2">

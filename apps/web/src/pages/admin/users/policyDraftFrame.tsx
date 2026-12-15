@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { RefreshCw, Save } from 'lucide-react'
+import { RefreshCw, Save, Undo2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -59,6 +59,33 @@ function PolicyStatusBar({ view, dirty, loading, saving, stale, canSave, onLoad,
   </div>
 }
 
+/** 保存条与页面内保存入口共用的草稿状态：是否有改动、能否保存，以及重新加载 / 保存。 */
+export function usePolicyDraftControls() {
+  const { view, draft, loading, loadError, saving, stale, load, save } = usePolicyDraft()
+  const dirty = view && draft ? hasPolicyChanges(draft, view.policy) : false
+  const errors = view && draft ? validatePolicyDraft(draft, view) : []
+  const canSave = dirty && !loading && !saving && !stale && !loadError && errors.length === 0
+  return { view, draft, dirty, errors, canSave, busy: loading || saving, loading, saving, stale, loadError, load, save }
+}
+
+/**
+ * 页面内的保存入口，给不显示顶部保存条的页面用（用户配置）：没有未保存改动时不渲染，
+ * 有改动时给「保存权限策略」与「撤销改动」。加载或保存期间由外层框架整体 inert。
+ */
+export function PolicySaveActions() {
+  const { dirty, canSave, saving, load, save } = usePolicyDraftControls()
+  if (!dirty) return null
+  return <>
+    <Button type="button" variant="ghost" size="sm" onClick={() => void load()}
+      title="放弃未保存的改动（用户、角色和助手页共用一份草稿），重新读取已保存的策略">
+      <Undo2 data-icon="inline-start" />撤销改动
+    </Button>
+    <Button type="button" size="sm" onClick={() => void save()} disabled={!canSave}>
+      {saving ? <Spinner data-icon="inline-start" /> : <Save data-icon="inline-start" />}{saving ? '保存中…' : '保存权限策略'}
+    </Button>
+  </>
+}
+
 /** 权限概览：白名单规模、角色数、主动推送的风险敞口，以及当前账号能发给谁；数值取自已加载的已保存策略。 */
 function PermissionOverview({ view }: { view: AccessPolicyResp }) {
   return <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -75,9 +102,14 @@ function PermissionOverview({ view }: { view: AccessPolicyResp }) {
 /**
  * 策略页共享框架：保存条 + 读取/冲突/校验提示 + 概览统计。
  * 首次读取时给骨架；读取失败给重试。children 在拿到快照后渲染。
+ * statusBar=false 时不显示顶部保存条：页面需自行放置保存入口（PolicySaveActions），重载按钮并入对应提示。
  */
-export function PolicyDraftFrame({ children, showOverview = true }: { children: ReactNode; showOverview?: boolean }) {
-  const { view, draft, loading, loadError, saving, stale, load, save } = usePolicyDraft()
+export function PolicyDraftFrame({ children, showOverview = true, statusBar = true }: {
+  children: ReactNode
+  showOverview?: boolean
+  statusBar?: boolean
+}) {
+  const { view, draft, dirty, errors, canSave, busy, loading, saving, stale, loadError, load, save } = usePolicyDraftControls()
   if (!view || !draft) return loading ? <PolicySkeleton showOverview={showOverview} /> : <Alert variant="destructive">
     <AlertTitle>权限策略加载失败</AlertTitle>
     <AlertDescription>
@@ -86,13 +118,8 @@ export function PolicyDraftFrame({ children, showOverview = true }: { children: 
     </AlertDescription>
   </Alert>
 
-  const dirty = hasPolicyChanges(draft, view.policy)
-  const errors = validatePolicyDraft(draft, view)
-  const canSave = dirty && !loading && !saving && !stale && !loadError && errors.length === 0
-  const busy = loading || saving
-
   return <div className="flex flex-col gap-4" inert={busy}>
-    <PolicyStatusBar
+    {statusBar && <PolicyStatusBar
       view={view}
       dirty={dirty}
       loading={loading}
@@ -101,11 +128,12 @@ export function PolicyDraftFrame({ children, showOverview = true }: { children: 
       canSave={canSave}
       onLoad={() => void load()}
       onSave={() => void save()}
-    />
+    />}
     {loadError && <Alert variant="destructive">
       <AlertTitle>权限策略重新加载失败</AlertTitle>
       <AlertDescription>
         {loadError} 已保留当前草稿。请重新加载策略后再保存或派发。
+        {!statusBar && <Button type="button" variant="outline" size="sm" onClick={() => void load()}>重新加载策略</Button>}
       </AlertDescription>
     </Alert>}
     {!view.configured && <Alert variant={view.invalid ? 'destructive' : 'warning'}>
@@ -117,7 +145,10 @@ export function PolicyDraftFrame({ children, showOverview = true }: { children: 
     </Alert>}
     {stale && <Alert variant="destructive">
       <AlertTitle>策略已被其他会话更新</AlertTitle>
-      <AlertDescription>当前草稿仍保留，保存已停用。核对草稿后，重新加载最新策略再编辑。</AlertDescription>
+      <AlertDescription>
+        当前草稿仍保留，保存已停用。核对草稿后，重新加载最新策略再编辑。
+        {!statusBar && <Button type="button" variant="outline" size="sm" onClick={() => void load()}>放弃草稿并重载</Button>}
+      </AlertDescription>
     </Alert>}
     {errors.length > 0 && <Alert variant="destructive">
       <AlertTitle>权限策略有 {errors.length} 项需要修正</AlertTitle>

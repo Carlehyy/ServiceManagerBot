@@ -1,17 +1,17 @@
 import { useEffect } from 'react'
 import { PageHead } from '@/components/layout'
 import { usePolicyDraft } from './policyDraftContext'
-import { PolicyDraftFrame } from './policyDraftFrame'
+import { PolicyDraftFrame, PolicySaveActions } from './policyDraftFrame'
 import { PolicyPeopleTable } from './PeopleTable'
 
 /**
  * 用户配置：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
- * 策略草稿与角色配置共享，保存统一走顶部「保存权限策略」。
+ * 策略草稿与角色配置共享；本页不显示顶部保存条，保存入口在人员名单标题右侧，有未保存改动时才出现。
  */
 export function UsersPage() {
   return <>
     <PageHead title="用户配置" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
-    <PolicyDraftFrame showOverview={false}><PeopleSections /></PolicyDraftFrame>
+    <PolicyDraftFrame showOverview={false} statusBar={false}><PeopleSections /></PolicyDraftFrame>
   </>
 }
 
@@ -25,6 +25,6 @@ function PeopleSections() {
   // 框架保证快照就绪后才挂载名单；兜底空值。
   if (!draft || !view) return null
   return <div className="flex flex-col gap-4">
-    <PolicyPeopleTable draft={draft} saved={view.policy} operators={view.operators} update={update} />
+    <PolicyPeopleTable draft={draft} saved={view.policy} operators={view.operators} update={update} actions={<PolicySaveActions />} />
   </div>
 }

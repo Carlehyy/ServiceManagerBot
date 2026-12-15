@@ -9,8 +9,8 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: v
 
 /**
  * 人员名单表的渲染回归（node 环境静态渲染，不执行副作用）：
- * 用户配置页只剩这一张表（白名单 / 黑名单同表），不再有归属角色列与旧卡片；
- * 姓名解析是副作用，静态渲染下不执行，表格回落为只显示工号。
+ * 用户配置页只剩这一张表（白名单 / 黑名单同表），不再有归属角色列、旧卡片与判定说明折叠块；
+ * 保存入口由页面经 actions 传到标题右侧。姓名解析是副作用，静态渲染下不执行，表格回落为只显示工号。
  */
 
 const ID = 't00990001'
@@ -54,12 +54,14 @@ describe('PolicyPeopleTable', () => {
     expect(count(render(policy({ people: { [ID]: GUEST_ROLE_ID } }), saved), '待保存')).toBe(0)
   })
 
-  it('页面不再出现归属角色列与已删除的卡片', () => {
+  it('页面不再出现归属角色列、已删除的卡片与判定说明折叠块', () => {
     const html = render(policy({ people: { [ID]: GUEST_ROLE_ID }, blocked: [THIRD] }))
-    for (const gone of ['归属角色', '群接入', '后台账号绑定', 'MCP 接入', '旧名单迁移预览', '启用群', '新增工号']) {
+    for (const gone of ['归属角色', '群接入', '后台账号绑定', 'MCP 接入', '旧名单迁移预览', '启用群', '新增工号',
+      '收到消息后如何判定', '黑名单 · 静默', '白名单 · 可对话', '名单外 · 仅提示']) {
       expect(html, gone).not.toContain(gone)
     }
     expect(html).not.toContain('data-slot="select-trigger"')
+    expect(html).not.toContain('data-slot="collapsible-trigger"')
   })
 
   it('空名单给出添加入口说明；添加人员按钮与状态筛选项常驻', () => {
@@ -67,6 +69,20 @@ describe('PolicyPeopleTable', () => {
     expect(html).toContain('名单暂无人员，点右上角「添加人员」搜索同事或输入工号')
     expect(html).toContain('添加人员')
     expect(count(html, 'data-slot="toggle-group-item"')).toBe(3)
-    expect(html).toContain('收到消息后如何判定？（黑名单 / 白名单 / 名单外）')
+    expect(html).not.toContain('保存权限策略')
+  })
+
+  it('actions 操作区渲染在标题操作位、「添加人员」之前；不传时不出现多余按钮', () => {
+    const actions = createElement('button', { type: 'button' }, '保存权限策略')
+    const html = renderToStaticMarkup(createElement(PolicyPeopleTable, { draft: policy(), saved: policy(), operators: [], update: () => {}, actions }))
+    const slot = html.indexOf('data-slot="card-action"')
+    const save = html.indexOf('>保存权限策略</button>')
+    const add = html.indexOf('>添加人员</button>')
+    expect(slot).toBeGreaterThan(-1)
+    expect(save).toBeGreaterThan(slot)
+    expect(add).toBeGreaterThan(save)
+    // 不传 actions：只剩 3 个状态筛选项与「添加人员」，没有多余的保存 / 重载按钮。
+    expect(count(html, '<button')).toBe(5)
+    expect(count(render(policy()), '<button')).toBe(4)
   })
 })
