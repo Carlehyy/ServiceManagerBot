@@ -56,8 +56,8 @@ describe('PolicyPeopleTable', () => {
 
   it('页面不再出现归属角色列、已删除的卡片与判定说明折叠块', () => {
     const html = render(policy({ people: { [ID]: GUEST_ROLE_ID }, blocked: [THIRD] }))
-    for (const gone of ['归属角色', '群接入', '后台账号绑定', 'MCP 接入', '旧名单迁移预览', '启用群', '新增工号',
-      '收到消息后如何判定', '黑名单 · 静默', '白名单 · 可对话', '名单外 · 仅提示']) {
+    // 折叠块关闭时内容不进静态标记，所以只认触发器的文案与结构。
+    for (const gone of ['归属角色', '群接入', '后台账号绑定', 'MCP 接入', '旧名单迁移预览', '启用群', '新增工号', '收到消息后如何判定']) {
       expect(html, gone).not.toContain(gone)
     }
     expect(html).not.toContain('data-slot="select-trigger"')

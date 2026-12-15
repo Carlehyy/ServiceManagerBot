@@ -83,11 +83,26 @@ describe('PolicySaveActions', () => {
     expect(html).not.toContain(' disabled=""')
   })
 
-  it('保存中显示「保存中…」；策略已被其他会话更新时保存禁用', () => {
+  it('重新加载在途：「撤销改动」转圈并显示「加载中…」，两个按钮都禁用', () => {
+    set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy(), { loading: true })
+    const html = actions()
+    expect(html).toContain('加载中…')
+    expect(count(html, ' disabled=""')).toBe(2)
+  })
+
+  it('保存中显示「保存中…」，「撤销改动」一并禁用', () => {
     set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy(), { saving: true })
     expect(actions()).toContain('保存中…')
-    expect(count(actions(), ' disabled=""')).toBe(1)
-    set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy(), { stale: true })
+    expect(count(actions(), ' disabled=""')).toBe(2)
+  })
+
+  it('策略被他人更新、重新加载失败或草稿有错时保存禁用，「撤销改动」仍可用', () => {
+    const changed = policy({ people: { [NEW]: GUEST_ROLE_ID } })
+    for (const patch of [{ stale: true }, { loadError: '网络异常' }]) {
+      set(changed, policy(), patch)
+      expect(count(actions(), ' disabled=""'), JSON.stringify(patch)).toBe(1)
+    }
+    set(policy({ people: { [NEW]: 'missing-role' } }), policy())
     expect(count(actions(), ' disabled=""')).toBe(1)
   })
 })
@@ -112,6 +127,21 @@ describe('PolicyDraftFrame statusBar', () => {
     set(policy(), policy(), { stale: true })
     expect(count(alertBlock(page(false), '策略已被其他会话更新'), '</button>')).toBe(1)
     expect(count(alertBlock(page(), '策略已被其他会话更新'), '</button>')).toBe(0)
+  })
+
+  it('并入告警的重载按钮：有未保存改动时说明会放弃草稿，在途时转圈', () => {
+    set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy(), { loadError: '网络异常' })
+    expect(alertBlock(page(false), '权限策略重新加载失败')).toContain('放弃草稿并重载')
+    set(policy(), policy(), { loadError: '网络异常' })
+    expect(alertBlock(page(false), '权限策略重新加载失败')).toContain('重新加载策略')
+    set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy(), { stale: true, loading: true })
+    expect(alertBlock(page(false), '策略已被其他会话更新')).toContain('加载中…')
+  })
+
+  it('首次读取时的骨架屏不为已隐藏的保存条占位', () => {
+    ctx.current = { ...ctx.current, view: null, draft: null, loading: true }
+    expect(count(page(false), 'data-slot="skeleton"')).toBe(1)
+    expect(count(page(), 'data-slot="skeleton"')).toBe(2)
   })
 })
 
