@@ -17,13 +17,18 @@ export interface LocalAcpAgent extends PublicAcpAgent {
   readonly env: Readonly<Record<string, string>>
   readonly fingerprint: string
 }
+/** 机主登记在 catalog 里的形态：叠加下线状态，指纹含下线代次（上下线即换代）。 */
+export interface OfflineLocalAcpAgent extends LocalAcpAgent {
+  readonly offline: boolean
+}
 
 interface ManagedAgent extends PublicAcpAgent {
   profile: AcpProfile
   host?: AcpHost
+  offline: boolean
   fingerprint: string
 }
-export type RegisteredAgent = LocalAcpAgent | ManagedAgent
+export type RegisteredAgent = OfflineLocalAcpAgent | ManagedAgent
 
 export interface AcpRegistrySnapshot<T extends PublicAcpAgent = LocalAcpAgent> {
   status: "ready" | "missing" | "invalid"
@@ -96,12 +101,14 @@ export class AcpRegistry {
   readonly workspace: AcpWorkspace
   private merged?: { local: AcpRegistrySnapshot; workspace: WorkspaceSnapshot; result: AcpRegistrySnapshot<RegisteredAgent> }
   private managedEpoch = 0
+  /** 机主登记条目的有效代次：登记文件没变时，只有上下线状态变化的条目换代。 */
+  private localCatalog?: { local: AcpRegistrySnapshot; gens: Map<string, { offline: boolean; fingerprint: string }> }
 
   constructor(private readonly file: string, private readonly plan: typeof planLaunch = planLaunch) {
     this.workspace = new AcpWorkspace(path.dirname(file))
   }
 
-  /** 连接测试和真实会话使用同一启动计划，隔离预览通过构造参数替换为离线适配器。 */
+  /** 连接测试和真实会话使用同一启动计划，隔离预览通过构造参数替换为离线适配器。下线状态不影响诊断用的启动计划。 */
   launchOptions(agent: RegisteredAgent): AcpConnectionOptions | null {
     return "profile" in agent ? this.plan(agent.profile, agent.host) : agent
   }
@@ -128,17 +135,34 @@ export class AcpRegistry {
     const local = this.read()
     const workspace = this.workspace.read()
     if (this.merged?.local === local && this.merged.workspace === workspace) return this.merged.result
-    const agents = new Map<string, RegisteredAgent>(local.agents)
-    const invalid = local.status === "invalid" || workspace.status === "invalid" || workspace.profiles.some(p => agents.has(p.id))
-    if (invalid) agents.clear()
-    else for (const profile of workspace.profiles) {
-      const host = workspace.hosts.find(h => h.id === profile.hostId)
-      const previous = this.merged?.result.agents.get(profile.id)
-      // 只换代发生变化的助手；改回原配置也不能复用更早一代的会话。
-      const unchanged = previous && "profile" in previous && JSON.stringify([previous.profile, previous.host]) === JSON.stringify([profile, host])
-      const fingerprint = unchanged ? previous.fingerprint
-        : createHash("sha256").update(JSON.stringify(["managed", ++this.managedEpoch, profile, host])).digest("hex")
-      agents.set(profile.id, { id: profile.id, name: profile.name, profile, host, fingerprint })
+    const offline = new Set(workspace.offlineAgentIds)
+    const agents = new Map<string, RegisteredAgent>()
+    const invalid = local.status === "invalid" || workspace.status === "invalid" || workspace.profiles.some(p => local.agents.has(p.id))
+    if (!invalid) {
+      // 机主登记也支持上下线（下线清单存放在工作区文件）。登记文件重读时全部换代；
+      // 登记文件没变时，只有下线状态翻转的条目换代，其余沿用原代次。
+      const cached = this.localCatalog
+      const gens = cached && cached.local === local ? cached.gens : new Map<string, { offline: boolean; fingerprint: string }>()
+      for (const [id, agent] of local.agents) {
+        const isOffline = offline.has(id)
+        const gen = gens.get(id)
+        const fingerprint = gen && gen.offline === isOffline ? gen.fingerprint
+          : createHash("sha256").update(JSON.stringify(["local", ++this.managedEpoch, agent.fingerprint, isOffline])).digest("hex")
+        gens.set(id, { offline: isOffline, fingerprint })
+        agents.set(id, Object.freeze({ ...agent, offline: isOffline, fingerprint }))
+      }
+      this.localCatalog = { local, gens }
+      for (const profile of workspace.profiles) {
+        const host = workspace.hosts.find(h => h.id === profile.hostId)
+        const isOffline = offline.has(profile.id)
+        const previous = this.merged?.result.agents.get(profile.id)
+        // 只换代发生变化的助手（含上下线翻转）；改回原配置也不能复用更早一代的会话。
+        const unchanged = previous && "profile" in previous && previous.offline === isOffline
+          && JSON.stringify([previous.profile, previous.host]) === JSON.stringify([profile, host])
+        const fingerprint = unchanged ? previous.fingerprint
+          : createHash("sha256").update(JSON.stringify(["managed", ++this.managedEpoch, profile, host, isOffline])).digest("hex")
+        agents.set(profile.id, { id: profile.id, name: profile.name, profile, host, offline: isOffline, fingerprint })
+      }
     }
     const status = invalid ? "invalid" : local.status === "ready" || workspace.status === "ready" ? "ready" : "missing"
     const result: AcpRegistrySnapshot<RegisteredAgent> = { status, agents }

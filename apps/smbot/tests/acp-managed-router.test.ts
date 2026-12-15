@@ -16,7 +16,9 @@
  *   session/set_model；未指定或等于当前值时不重发；清单外模型按 acp_model_unavailable 失败且不提交 prompt；
  *   agent 确认的当前模型与请求不符按 acp_protocol_error 失败且不提交 prompt；
  * - 同角色两个用户、同一用户两个话题各自新会话，切回续用；改主机 A→B→A 每次都换代（catalog 可观测），
- *   旧A会话不能复用、其他助手指纹不受影响；执行中撤权时结果中止、不交付。
+ *   旧A会话不能复用、其他助手指纹不受影响；执行中撤权时结果中止、不交付；
+ * - 逐助手下线：公开快照仍含全部助手，路由与在途复核一律拒绝（acp_agent_offline）且不启动进程，
+ *   已有会话作废；下线再上线换代（新进程新会话），其他助手不受影响。
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
@@ -236,9 +238,9 @@ function world(): World {
 }
 
 /** 整文件替换工作区。修改时间取递增的固定值：连续改写（内容相同时也一样）都会被重新读取。 */
-function putWorkspace(w: World, hostList: unknown[], profiles: Array<Record<string, unknown>>): void {
+function putWorkspace(w: World, hostList: unknown[], profiles: Array<Record<string, unknown>>, offlineAgentIds: string[] = []): void {
   w.wsClock += 1
-  writeFileSync(w.workspaceFile, JSON.stringify({ version: 1, hosts: hostList, profiles }, null, 2), "utf8")
+  writeFileSync(w.workspaceFile, JSON.stringify({ version: 1, hosts: hostList, profiles, ...(offlineAgentIds.length ? { offlineAgentIds } : {}) }, null, 2), "utf8")
   const at = new Date(Date.UTC(2026, 0, 1) + w.wsClock * 1000)
   utimesSync(w.workspaceFile, at, at)
 }
@@ -590,5 +592,70 @@ describe("托管助手：主机与授权变化", () => {
     expect(acpRows(w)).toEqual([])
     await until(() => exited(w, "pssh", warm.pid), "撤权后 Agent 进程退出")
     expect(methodsOf(w, "pssh", warm.pid)).toContain("session/cancel")
+  })
+})
+
+describe("托管助手：逐助手下线", () => {
+  it("下线助手照常出现在公开快照与合并目录，但每次路由都拒绝：不启动进程、不留会话", { timeout: 40_000 }, async () => {
+    const w = world()
+    const router = open(w)
+    putWorkspace(w, hosts(), baseProfiles(w.workDir), ["pssh"])
+
+    // 公开快照仍含全部助手（ID 与名称不丢失），绑定侧不受影响。
+    expect(w.registry.publicSnapshot().agents.map(({ id }) => id)).toEqual(["plocal", "pssh", "pwsl"])
+    expect(w.registry.catalog().agents.get("pssh")?.offline).toBe(true)
+    expect(w.registry.catalog().agents.get("pwsl")?.offline).toBe(false)
+    expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "pssh", error: "acp_agent_offline" })
+    expect(await ask(router, CHAT1, P1, "不该送达的问题")).toMatchObject({
+      ok: false, error: "acp_agent_offline", text: "", sessionId: "", accepted: false, meta: { backend: "acp", agentId: "pssh" },
+    })
+    expect(router.hasSession(CHAT1)).toBe(false)
+    expect(pids(w, "pssh")).toEqual([])
+    expect(acpRows(w)).toEqual([])
+    // 未下线的助手照常服务。
+    expect((echo(await ask(router, CHAT2, P2, "WSL 正常"))).agent).toBe("pwsl")
+  })
+
+  it("会话中的助手下线：在途回合按 acp_agent_offline 中止，会话与元数据丢弃，进程退出", { timeout: 60_000 }, async () => {
+    const w = world()
+    const router = open(w)
+    const warm = echo(await ask(router, CHAT1, P1, "先建立会话"))
+    const pending = ask(router, CHAT1, P1, "慢问题 [[hold:offline]]", { timeoutSec: 8 })
+    await until(() => promptsBy(w, "pssh", warm.pid).length === 2, "在途 prompt 已送达")
+
+    putWorkspace(w, hosts(), baseProfiles(w.workDir), ["pssh"])
+    expect(await pending).toMatchObject({ ok: false, error: "acp_agent_offline", text: "", sessionId: "", accepted: true, meta: { backend: "acp", agentId: "pssh" } })
+    expect(router.hasSession(CHAT1)).toBe(false)
+    expect(acpRows(w)).toEqual([])
+    await until(() => exited(w, "pssh", warm.pid), "下线后 Agent 进程退出")
+    expect(methodsOf(w, "pssh", warm.pid)).toContain("session/cancel")
+  })
+
+  it("下线再上线必须换代：三代指纹互不相同，新进程新会话；其他助手指纹与会话不受影响", { timeout: 60_000 }, async () => {
+    const w = world()
+    const router = open(w)
+    const fp = (id: string): string => w.registry.catalog().agents.get(id)!.fingerprint
+    const first = echo(await ask(router, CHAT1, P1, "上线第一代"))
+    const wsl = echo(await ask(router, CHAT2, P2, "WSL 会话"))
+    const fpOnline1 = fp("pssh")
+    const fpWsl = fp("pwsl")
+
+    putWorkspace(w, hosts(), baseProfiles(w.workDir), ["pssh"])
+    const fpOffline = fp("pssh")
+    expect(fpOffline).not.toBe(fpOnline1)
+    expect(fp("pwsl"), "未下线的助手指纹不变").toBe(fpWsl)
+    expect(router.hasSession(CHAT1), "下线后旧槽立即失效").toBe(false)
+    await until(() => exited(w, "pssh", first.pid), "下线后 Agent 进程退出")
+
+    // 重新上线是新一代：不能复用下线前（或下线期间）的任何会话。
+    putWorkspace(w, hosts(), baseProfiles(w.workDir))
+    const fpOnline2 = fp("pssh")
+    expect(new Set([fpOnline1, fpOffline, fpOnline2]).size).toBe(3)
+    expect(fp("pwsl")).toBe(fpWsl)
+
+    const again = echo(await ask(router, CHAT1, P1, "重新上线"))
+    expect(again.pid).not.toBe(first.pid)
+    expect(again.sessionId).not.toBe(first.sessionId)
+    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(wsl.sessionId)
   })
 })

@@ -189,6 +189,8 @@ export function overviewCards(response: OverviewResponse): OverviewCard[] {
   const unavailable = assistants.unavailableBindings ?? 0
   const registered = assistants.registered
   const boundRoles = assistants.boundRoles
+  // 绑定/改绑在「角色配置」的角色「配置」里随权限策略保存；登记（主机、助手与上下线）留在「助手配置」。
+  const assistantsBindable = assistants.state === 'ready' && registered !== null && registered > 0
   const assistantsValue = assistants.state === 'ready'
     ? registered === null
       ? '登记数量未知'
@@ -203,9 +205,9 @@ export function overviewCards(response: OverviewResponse): OverviewCard[] {
   const assistantsDetail = assistants.state === 'ready'
     ? registered !== null && registered > 0
       ? boundRoles === null ? '绑定数量未知' : `${boundRoles} 个角色已绑定助手`
-      : '由机主在配置目录登记 ACP 助手'
+      : '在「助手配置」登记主机与助手'
     : assistants.state === 'missing'
-      ? '需由机主登记 ACP 助手后重新加载'
+      ? '需在「助手配置」登记助手后重新读取'
       : assistants.state === 'invalid'
         ? '登记文件无法解析，暂不能分配'
         : '登记表暂不可用'
@@ -241,10 +243,10 @@ export function overviewCards(response: OverviewResponse): OverviewCard[] {
       id: 'assistants', title: '助手绑定', value: assistantsValue, detail: assistantsDetail,
       ...(unavailable > 0 ? { note: `${unavailable} 个绑定当前不可用` } : {}),
       tone: assistantsTone(assistants),
-      actionLabel: assistants.state === 'ready' && registered !== null && registered > 0 && boundRoles !== null && boundRoles > 0
-        ? '管理助手分配'
+      actionLabel: assistantsBindable
+        ? boundRoles !== null && boundRoles > 0 ? '管理助手分配' : '去角色配置'
         : '去助手配置',
-      href: '/assistants',
+      href: assistantsBindable ? '/roles' : '/assistants',
     },
   ]
 }

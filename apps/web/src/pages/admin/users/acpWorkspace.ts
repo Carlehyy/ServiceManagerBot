@@ -7,7 +7,7 @@ import { errorText } from './policyView'
  * 本文件只含纯函数与请求封装，不引 React / UI 组件，单测在 node 环境直接覆盖（acpWorkspace.test.ts）。
  *
  * 登记与角色分配是两件事：这里的登记保存（PUT）立即生效；
- * 「哪个角色用哪个助手」仍走权限策略草稿，由助手页的分配表另行保存。
+ * 助手的使用权限由角色配置单独保存。
  */
 
 /** 与后端登记口径一致：小写字母开头，其后为小写字母、数字、下划线或连字符，最长 48 位。 */
@@ -23,7 +23,19 @@ export const ACP_MODEL_MAX = 200
 export type AcpHost = { id: string; name: string; kind: 'ssh' | 'wsl'; target: string; port?: number }
 export type AcpProfile = { id: string; name: string; preset: string; hostId?: string; cwd: string; model?: string }
 export type AcpPresetView = { id: string; name: string; remote: boolean; installed: boolean }
+export type AcpEnvironment = {
+  id: string
+  name: string
+  installed: boolean
+  command: string
+  installPackages: string[]
+  instructions: string
+}
+export type AcpInspection = { environments: AcpEnvironment[]; defaultCwd?: string }
 export type AcpWorkspaceView = {
+  agents: { id: string; name: string }[]
+  agentRegistryStatus: 'ready' | 'missing' | 'invalid'
+  offlineAgentIds: string[]
   revision: string
   status: 'ready' | 'missing' | 'invalid'
   hosts: AcpHost[]
@@ -144,10 +156,37 @@ export function presetsForHost(presets: readonly AcpPresetView[], hostId: string
   return presets.filter(preset => !hostId || preset.remote)
 }
 
-/** 预设下拉文本：本机预设标注检测状态，远程预设只给名称。 */
-export function presetOptionText(preset: AcpPresetView, onHost: boolean): string {
-  if (onHost) return preset.name
-  return `${preset.name}（${preset.installed ? '已检测到' : '未检测到'}）`
+export type AssistantStatus = 'all' | 'online' | 'offline'
+
+export function assistantRows(workspace: AcpWorkspaceView, query: string, status: AssistantStatus) {
+  const offline = new Set(workspace.offlineAgentIds)
+  const profiles = new Map(workspace.profiles.map(profile => [profile.id, profile]))
+  const needle = query.trim().toLowerCase()
+  return workspace.agents.map(agent => {
+    const profile = profiles.get(agent.id)
+    const host = workspace.hosts.find(item => item.id === profile?.hostId)
+    const preset = profile ? workspace.presets.find(item => item.id === profile.preset)?.name ?? profile.preset : '机主登记'
+    const location = host ? `${hostKindLabel(host.kind)} · ${host.name}` : '本地主机'
+    return { ...agent, profile, preset, location, offline: offline.has(agent.id) }
+  }).filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
+    [row.id, row.name, row.preset, row.location, row.profile?.model].some(text => text?.toLowerCase().includes(needle)))
+}
+
+/** 主机检测和安装只传登记 ID，不能把本机的 installed 当成远端检测结果。 */
+export async function hostEnvironments(revision: string, hostId: string, preset?: string): Promise<AcpInspection> {
+  const result = await botApi<AcpInspection>('POST', `/acp/environments${preset ? '/install' : ''}`, {
+    revision, ...(hostId ? { hostId } : {}), ...(preset ? { preset } : {}),
+  })
+  if (!Array.isArray(result?.environments)) throw new Error('未取得完整的主机环境信息，请重新检测。')
+  return result
+}
+
+export function newAssistantForm(workspace: AcpWorkspaceView, name: string, hostId: string, preset: string, inspection?: AcpInspection): ProfileFormState | null {
+  if (!inspection?.environments.some(item => item.id === preset && item.installed)) return null
+  const cwd = hostId ? inspection.defaultCwd : workspace.defaultCwd
+  if (!cwd || (hostId && !cwd.startsWith('/'))) return null
+  const id = suggestAcpId(name, [...workspace.agents.map(item => item.id), ...workspace.offlineAgentIds])
+  return { id, name, hostId, preset, cwd, model: '' }
 }
 
 /** 引用防护：正在使用某主机的助手登记。 */
@@ -177,22 +216,27 @@ export function testModelsText(models: readonly string[]): string {
   return models.join('、')
 }
 
-/** PUT /acp/workspace 的请求体：整份替换 hosts 与 profiles，并携带当前 revision。 */
-export function workspacePutBody(workspace: AcpWorkspaceView, hosts: readonly AcpHost[], profiles: readonly AcpProfile[]): {
-  revision: string
-  hosts: AcpHost[]
-  profiles: AcpProfile[]
-} {
+/** 新增默认下线，移除托管记录时只清理对应状态，保留机主登记。 */
+export function workspacePutBody(workspace: AcpWorkspaceView, hosts: readonly AcpHost[], profiles: readonly AcpProfile[], toggleId?: string) {
+  const offline = new Set(workspace.offlineAgentIds)
+  const before = new Set(workspace.profiles.map(item => item.id))
+  const after = new Set(profiles.map(item => item.id))
+  for (const id of before) if (!after.has(id)) offline.delete(id)
+  for (const id of after) if (!before.has(id)) offline.add(id)
+  if (toggleId) {
+    if (offline.has(toggleId)) offline.delete(toggleId)
+    else offline.add(toggleId)
+  }
   return {
     revision: workspace.revision,
     hosts: hosts.map(host => ({ ...host })),
     profiles: profiles.map(profile => ({ ...profile })),
+    offlineAgentIds: [...offline],
   }
 }
 
-/** 保存登记：立即生效。409（revision 冲突）与 400（校验失败）由后端给中文原因，这里原样抛给界面提示。 */
-export function putWorkspace(workspace: AcpWorkspaceView, hosts: readonly AcpHost[], profiles: readonly AcpProfile[]): Promise<{ ok: boolean }> {
-  return botApi('PUT', '/acp/workspace', workspacePutBody(workspace, hosts, profiles))
+export function putWorkspace(workspace: AcpWorkspaceView, hosts: readonly AcpHost[], profiles: readonly AcpProfile[], toggleId?: string): Promise<{ ok: boolean }> {
+  return botApi('PUT', '/acp/workspace', workspacePutBody(workspace, hosts, profiles, toggleId))
 }
 
 /** 测试连接：实际握手并新建会话，不发送 prompt；失败以非 200 返回中文原因，这里收敛为可展示的结果。 */

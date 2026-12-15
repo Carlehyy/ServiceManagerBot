@@ -4,6 +4,7 @@ import {
   DEFAULT_ADMIN_ROLE,
   DEFAULT_GUEST_ROLE,
   GUEST_ROLE_ID,
+  UNASSIGNED_AGENT,
   acpBindingFaults,
   assignPersonRole,
   blockPerson,
@@ -11,6 +12,7 @@ import {
   normalizeAccessPolicy,
   normalizeAccessPolicyResp,
   removePerson,
+  roleAgentOptions,
   sanitizePolicyForSave,
   setRoleAgent,
   unblockPerson,
@@ -295,5 +297,51 @@ describe('withAgentRegistry：只替换登记表', () => {
     expect(agentsBefore).toEqual(AGENTS)
     expect(statusBefore).toBe('ready')
     expect(view).toMatchObject({ revision: 'r9', candidates: ['h00914276'] })
+  })
+})
+
+describe('roleAgentOptions：角色配置里的绑定下拉', () => {
+  it('未绑定 + 已登记助手按登记顺序；已被其他角色绑定的助手禁用并注明占用角色', () => {
+    const draft = policy({
+      roles: {
+        ...policy().roles,
+        reviewer: role('复核'),
+        duty: role('值班', { agentId: 'writer', capabilities: { agent: true, behaviorPrompt: '' } }),
+      },
+    })
+    expect(roleAgentOptions(draft, registry(), 'reviewer')).toEqual([
+      { value: UNASSIGNED_AGENT, label: '未绑定', disabled: false },
+      { value: 'reviewer-bot', label: '复核助手', disabled: false },
+      { value: 'writer', label: 'writer（已绑定 值班）', disabled: true },
+      { value: 'audit', label: '审计 Agent', disabled: false },
+    ])
+  })
+
+  it('自己绑定的助手不算被占用；未登记的当前绑定保留为选项并标注，便于就地核对', () => {
+    const bound = boundPolicy()
+    expect(roleAgentOptions(bound, registry(), 'reviewer').find(option => option.value === 'reviewer-bot'))
+      .toMatchObject({ label: '复核助手', disabled: false })
+    const ghost = boundPolicy({ roles: { ...boundPolicy().roles, reviewer: role('复核', { agentId: 'ghost' }) } })
+    expect(roleAgentOptions(ghost, registry(), 'reviewer')).toEqual([
+      { value: UNASSIGNED_AGENT, label: '未绑定', disabled: false },
+      { value: 'ghost', label: 'ghost（未登记）', disabled: false },
+      { value: 'reviewer-bot', label: '复核助手', disabled: false },
+      { value: 'writer', label: 'writer', disabled: false },
+      { value: 'audit', label: '审计 Agent', disabled: false },
+    ])
+  })
+
+  it('登记表缺失或无效时没有可选助手，只剩未绑定（与未登记的当前绑定）', () => {
+    expect(roleAgentOptions(policy(), registry([], 'missing'), ADMIN_ROLE_ID))
+      .toEqual([{ value: UNASSIGNED_AGENT, label: '未绑定', disabled: false }])
+    expect(roleAgentOptions(policy(), registry([], 'invalid'), ADMIN_ROLE_ID))
+      .toEqual([{ value: UNASSIGNED_AGENT, label: '未绑定', disabled: false }])
+  })
+
+  it('同一助手被两个角色占用时，第三方视角注明首个占用角色（保存前校验另行拒绝）', () => {
+    const reused = boundPolicy({ roles: { ...boundPolicy().roles, duty: role('值班', { agentId: 'reviewer-bot' }) } })
+    expect(roleAgentOptions(reused, registry(), ADMIN_ROLE_ID).find(option => option.value === 'reviewer-bot'))
+      .toMatchObject({ disabled: true, label: '复核助手（已绑定 复核）' })
+    expect(validatePolicyDraft(reused, { ...INPUT, ...registry() })).toHaveLength(2)
   })
 })

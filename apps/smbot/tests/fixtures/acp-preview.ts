@@ -12,7 +12,7 @@
  * - 不创建 GatewayClient（不连真实网关）；管理面 hostDiagnostics=false（不做本机端口探测与 PM2 操作）；
  *   回调入口传 { disabled: true }（/send、/review 一律 410）。
  * - Agent 后端走真实装配（assembleBot 不注入 Agent、不用 legacyTestMode）：AcpAgentRouter 按登记表启动
- *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 场景子进程（不联网、除日志文件外不写任何文件）。
+ *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 或 preview_models 场景（不联网、除日志文件外不写任何文件）。
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
@@ -38,6 +38,8 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ACP_REGISTRY_FILE, AcpRegistry } from "../../src/agent/acp/registry.js"
+import { acpPresetSpecs, type AcpHost } from "../../src/agent/acp/launch.js"
+import { toEnvironment, type AcpEnvironments } from "../../src/agent/acp/environments.js"
 import { AgentSessionStore } from "../../src/agent/session-store.js"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessRole } from "../../src/acl/access-policy.js"
 import { AuthService } from "../../src/admin/auth.js"
@@ -193,6 +195,23 @@ async function pickPort(envName: string, taken: Set<number>): Promise<number> {
   throw new Error("无法分配空闲回环端口")
 }
 
+/** 每次预览独立的内存环境，目标 offline.invalid 可模拟检测失败。 */
+function previewEnvironments(): AcpEnvironments {
+  const installed = new Set<string>()
+  const key = (id: string, host?: AcpHost) => JSON.stringify([host?.kind, host?.target, host?.port, id])
+  return {
+    async inspect(host) {
+      if (host?.target === "offline.invalid") throw new Error("synthetic host unavailable")
+      const environments = acpPresetSpecs(Boolean(host)).map(spec => {
+        const seeded = host ? spec.id === "codex" : spec.id === "opencode" || spec.id === "claude"
+        return toEnvironment(spec, seeded || installed.has(key(spec.id, host)))
+      })
+      return { environments, ...(host ? { defaultCwd: "/home/preview" } : {}) }
+    },
+    async install(id, host) { installed.add(key(id, host)) },
+  }
+}
+
 async function main(): Promise<void> {
   const taken = new Set<number>()
   const callback = await pickPort("ACP_PREVIEW_CALLBACK_PORT", taken)
@@ -207,7 +226,7 @@ async function main(): Promise<void> {
 
   // 预览中的新增助手同样隔离：任何预设、SSH 和 WSL 目标都只启动合成适配器。
   const registry = new AcpRegistry(path.join(configDir, ACP_REGISTRY_FILE), profile => ({
-    command: process.execPath, args: [FAKE_ACP, "ok"], cwd: baseDir,
+    command: process.execPath, args: [FAKE_ACP, "preview_models"], cwd: baseDir,
     sessionCwd: profile.cwd, model: profile.model, env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
   }))
   const loader = new ConfigLoader(baseDir, undefined, registry)
@@ -333,6 +352,7 @@ async function main(): Promise<void> {
       env: {},
       auth,
       hostDiagnostics: false,
+      acpEnvironments: previewEnvironments(),
       dataMode: bot.mode,
       accessPolicy: () => loader.accessPolicy(),
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
@@ -350,7 +370,8 @@ async function main(): Promise<void> {
 
   console.log("============================================================")
   console.log("  ACP-only 候选 · 隔离验收预览（合成数据，绝不触碰 3111/4080/4081/4082）")
-  console.log(`  后台 UI：http://127.0.0.1:${ui}/`)
+  // 用 localhost 访问回环监听，避免与 127.0.0.1 上的正式后台共享登录状态。
+  console.log(`  后台 UI：http://localhost:${ui}/`)
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log(`  登录账号：${LOGIN_USER} / ${LOGIN_PASSWORD}`)
   console.log(`  基目录：${baseDir}`)

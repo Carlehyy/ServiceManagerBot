@@ -25,6 +25,7 @@ import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ACP_REGISTRY_FILE } from "../src/agent/acp/registry.js"
+import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { emptyAccessPolicy, type AccessRole } from "../src/acl/access-policy.js"
 import { assembleBot, type Bot } from "../src/bot/assemble.js"
 import type { ParsedInbound } from "../src/chat/messaging.js"
@@ -626,6 +627,7 @@ describe("ACP 编排链路：缺登记、超时与失败的回执", () => {
     name: string
     registry?: Registry
     agentId?: string
+    offline?: boolean
     config?: Record<string, unknown>
     question?: string
     reply: string
@@ -635,6 +637,7 @@ describe("ACP 编排链路：缺登记、超时与失败的回执", () => {
     { name: "登记文件不存在", registry: "missing", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
     { name: "登记文件损坏", registry: "invalid", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
     { name: "绑定了未登记的 Agent", agentId: "ghost", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
+    { name: "已下线的 Agent", offline: true, reply: "已下线，请联系管理员重新上线。", prompts: [0, 0] },
     {
       name: "意图分类超时", registry: [{ id: "alpha", kind: "shared", scenario: "hang_prompt" }], config: { router_timeout_sec: 2 },
       reply: "处理超时，请稍后重试。", prompts: [1, 0],
@@ -659,6 +662,11 @@ describe("ACP 编排链路：缺登记、超时与失败的回执", () => {
       ...(c.registry !== undefined ? { registry: c.registry } : {}),
       ...(c.config ? { config: c.config } : {}),
     })
+    if (c.offline) {
+      writeStamped(w, path.join(path.dirname(w.registryPath), ACP_WORKSPACE_FILE), JSON.stringify({
+        version: 1, hosts: [], profiles: [], offlineAgentIds: [c.agentId ?? "alpha"],
+      }))
+    }
     const { bot, outbox } = open(w)
     const message = dm(BOUND, c.question ?? QUESTION)
     await deliver(bot, message)

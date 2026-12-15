@@ -34,6 +34,7 @@ interface Session {
 interface Call {
   convKey: string
   key: string
+  requesterId: string
   controller: AbortController
   authorized: () => boolean
   error: string
@@ -72,7 +73,8 @@ function conversationScope(convKey: string): string {
  * ACP 是唯一 Agent 后端：角色显式绑定（agentId）已登记的本机、SSH 或 WSL 助手才能使用。
  * 未绑定（acp_agent_unbound）或无 Agent 能力（access_denied）一律拒绝，不回落任何其他后端；
  * 匿名（不带身份与来源）的一次性调用同样拒绝。绑定/ACL/原路授权与授权指纹、会话槽、
- * 并发控制、取消、历史会话读的口径与入站编排一致。
+ * 并发控制、取消、历史会话读的口径与入站编排一致。下线助手（acp_agent_offline）在每次
+ * 路由与在途复核时拒绝，已建立的会话随换代作废；重新上线是新一代，不复用旧会话。
  *
  * ACP 会话只在原进程、原来源槽和原授权下续用。SQLite 映射仅用于会话列表，冷启动从新会话开始。
  */
@@ -112,6 +114,8 @@ export class AcpAgentRouter implements AgentClient {
       const registry = this.options.registry.catalog()
       const instance = registry.agents.get(agentId)
       if (!instance) return { ...base, error: registry.status === "invalid" ? "acp_registry_invalid" : "acp_agent_not_registered" }
+      // 下线助手在每次路由计算时拒绝（真实会话不拉起）；管理端的连接测试不经此路径，下线仍可诊断。
+      if (instance.offline) return { ...base, error: "acp_agent_offline" }
       return { ...base, instance }
     } catch {
       return { backend: "denied", reason: "access_denied" }
@@ -176,7 +180,7 @@ export class AcpAgentRouter implements AgentClient {
     const timeoutSec = Number.isFinite(opts.timeoutSec) ? Math.max(0, opts.timeoutSec) : 60
     const deadline = Date.now() + timeoutSec * 1000
     const call: Call = {
-      convKey: source.convKey, key: slot ?? "", controller: new AbortController(), error: "",
+      convKey: source.convKey, key: slot ?? "", requesterId, controller: new AbortController(), error: "",
       authorized: () => !this.closed && !source.signal?.aborted && agentSourceAllowed(source) && sameRoute(route, this.route(requesterId)),
     }
     const relayAbort = () => this.abort(call, "aborted")
@@ -261,7 +265,9 @@ export class AcpAgentRouter implements AgentClient {
   private checkCall(call: Call): boolean {
     if (call.controller.signal.aborted) return false
     if (call.authorized()) return true
-    this.abort(call, "acp_authorization_changed")
+    // 在途复核失败的原因可归为助手下线时按下线报告，其余（撤权、换绑、登记换代）仍按授权变化。
+    const current = this.route(call.requesterId)
+    this.abort(call, current.backend === "acp" && current.error === "acp_agent_offline" ? "acp_agent_offline" : "acp_authorization_changed")
     return false
   }
 

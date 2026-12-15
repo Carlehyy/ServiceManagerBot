@@ -12,6 +12,8 @@
  * - 无效主机/预设/字段/ID 冲突/revision 冲突整体拒绝，磁盘保持原样并留审计；
  * - 文件损坏（工作区、机主登记、权限策略）时拒绝保存且不覆盖；
  * - 受治理的角色变更：被角色绑定的助手不能删，先解绑再删；成功与被拒都留审计；
+ * - 逐助手下线：offlineAgentIds 默认空（兼容旧文件），PUT 支持该字段且旧请求缺失时保留已有下线状态，
+ *   不存在/重复/非法 ID 整体拒绝，删除助手时清理条目，机主登记只读不改写，下线不影响连接测试诊断；
  * - 连接测试：真实握手只有 initialize 与 session/new（不发 session/prompt），错误按口径呈现，并发重复被限流。
  */
 import Fastify, { type FastifyInstance } from "fastify"
@@ -50,6 +52,7 @@ interface WorkspaceView {
   revision: string
   hosts: AcpHost[]
   profiles: AcpProfile[]
+  offlineAgentIds: string[]
   defaultCwd: string
   presets: Array<{ id: string; name: string; remote: boolean; installed: boolean }>
   agents: Array<{ id: string; name: string }>
@@ -84,7 +87,7 @@ async function setup() {
     command: process.execPath,
     args: profile.id === "slow-helper" ? [FAKE_ACP, "ok", "--delay=700"]
       : profile.id === "lab-helper" ? [FAKE_ACP, "offline"]
-        : [FAKE_ACP, "ok"],
+        : [FAKE_ACP, profile.id === "model-helper" ? "preview_models" : "ok"],
     cwd: baseDir,
     env: { FAKE_ACP_LOG: logFile(profile.id) },
     sessionCwd: profile.cwd,
@@ -135,8 +138,8 @@ async function setup() {
     expect(res.statusCode).toBe(200)
     return res.json<WorkspaceView>()
   }
-  const save = (hosts: unknown[], profiles: unknown[], revision: string, sendWith: Record<string, string> = headers) =>
-    app.inject({ method: "PUT", url: WORKSPACE_URL, headers: sendWith, payload: { revision, hosts, profiles } })
+  const save = (hosts: unknown[], profiles: unknown[], revision: string, sendWith: Record<string, string> = headers, extra: Record<string, unknown> = {}) =>
+    app.inject({ method: "PUT", url: WORKSPACE_URL, headers: sendWith, payload: { revision, hosts, profiles, ...extra } })
   const connect = (agentId: unknown, revision: unknown) =>
     app.inject({ method: "POST", url: TEST_URL, headers, payload: { agentId, revision } })
 
@@ -444,6 +447,146 @@ describe("管理端工作区：受治理的角色变更", () => {
   })
 })
 
+describe("管理端工作区：逐助手下线", () => {
+  it("GET 一律返回 offlineAgentIds（默认 []）；旧形状保存不往磁盘新增字段", async () => {
+    const f = await setup()
+    const first = await f.read()
+    expect(first.offlineAgentIds).toEqual([])
+
+    // 旧客户端形状（不带 offlineAgentIds）保存：磁盘不出现新字段，读回仍是空清单。
+    expect((await f.save([], [localProfile(first, "a-one")], first.revision)).statusCode).toBe(200)
+    const view = await f.read()
+    expect(view.offlineAgentIds).toEqual([])
+    expect(Object.keys(JSON.parse(fileText(f.workspaceFile)))).toEqual(["version", "hosts", "profiles"])
+  })
+
+  it("PUT 提交 offlineAgentIds：保存与读回一致，revision 等于文件内容哈希", async () => {
+    const f = await setup()
+    const first = await f.read()
+    const profiles = [localProfile(first, "a"), localProfile(first, "b")]
+    expect((await f.save([], profiles, first.revision)).statusCode).toBe(200)
+    const view = await f.read()
+
+    const res = await f.save([], profiles, view.revision, f.headers, { offlineAgentIds: ["a"] })
+    expect(res.statusCode).toBe(200)
+    const after = await f.read()
+    expect(after.offlineAgentIds).toEqual(["a"])
+    expect(JSON.parse(fileText(f.workspaceFile))).toMatchObject({ version: 1, offlineAgentIds: ["a"] })
+    expect(after.revision).toBe(revisionOf(f.workspaceFile))
+    expect((await f.save([], profiles, view.revision)).json()).toMatchObject({ ok: false, error: CHANGED })
+  })
+
+  it("旧请求缺失字段：保留已有下线状态不误上线；删除助手时清理其下线条目", async () => {
+    const f = await setup()
+    const first = await f.read()
+    const profiles = [localProfile(first, "a"), localProfile(first, "b")]
+    expect((await f.save([], profiles, first.revision)).statusCode).toBe(200)
+    let view = await f.read()
+    expect((await f.save([], profiles, view.revision, f.headers, { offlineAgentIds: ["a", "b"] })).statusCode).toBe(200)
+    view = await f.read()
+    expect(view.offlineAgentIds).toEqual(["a", "b"])
+
+    // 旧客户端只改助手清单：下线状态原样保留，不会把助手误上线。
+    expect((await f.save([], profiles, view.revision)).statusCode).toBe(200)
+    expect((await f.read()).offlineAgentIds).toEqual(["a", "b"])
+
+    // 旧客户端删除 a：a 的下线条目随之清理，b 仍下线。
+    const afterDelete = await f.read()
+    expect((await f.save([], [localProfile(first, "b")], afterDelete.revision)).statusCode).toBe(200)
+    const cleaned = await f.read()
+    expect(cleaned.offlineAgentIds).toEqual(["b"])
+    expect(JSON.parse(fileText(f.workspaceFile)).offlineAgentIds).toEqual(["b"])
+
+    // 新客户端显式提交空清单是明确的全员上线，不是「未携带」。
+    expect((await f.save([], [localProfile(first, "b")], cleaned.revision, f.headers, { offlineAgentIds: [] })).statusCode).toBe(200)
+    expect((await f.read()).offlineAgentIds).toEqual([])
+  })
+
+  it("下线清单校验：不存在、重复、非法格式与非数组整体拒绝，磁盘保持原样并留被拒审计", async () => {
+    const f = await setup()
+    const first = await f.read()
+    expect((await f.save([], [localProfile(first, "a")], first.revision)).statusCode).toBe(200)
+    f.ownerRegisters(["owner-tool"])
+    const before = await f.read()
+    const diskBefore = fileText(f.workspaceFile)
+
+    const cases: Array<[string, unknown, string]> = [
+      ["不存在的助手", ["ghost"], "下线助手 ghost 尚未登记"],
+      ["重复 ID", ["a", "a"], "下线助手 ID a 重复"],
+      ["非法格式", ["Bad-ID"], "下线助手 ID 须以小写字母开头"],
+      ["非数组", "a", "下线助手清单格式错误"],
+    ]
+    for (const [label, offlineAgentIds, error] of cases) {
+      const res = await f.save([], [localProfile(first, "a")], before.revision, f.headers, { offlineAgentIds })
+      expect(res.statusCode, label).toBe(400)
+      expect(res.json(), label).toMatchObject({ ok: false, error: expect.stringContaining(error) })
+      expectNoLaunchDetails(res.body)
+    }
+    expect(fileText(f.workspaceFile)).toBe(diskBefore)
+
+    const audit = readAdminAudit(f.baseDir).filter((r) => r.action === "acp-workspace-update" && !r.allowed)
+    expect(audit.filter((r) => r.scope === "保存失败 400").length).toBeGreaterThanOrEqual(cases.length)
+    expectNoLaunchDetails(JSON.stringify(audit))
+  })
+
+  it("机主登记助手可下线：登记文件不被改写，公开快照仍只有 ID 与名称", async () => {
+    const f = await setup()
+    const view = await f.read()
+    f.ownerRegisters(["owner-tool"])
+    const current = await f.read()
+    const registryBefore = fileText(f.registryFile)
+
+    expect((await f.save([], [], current.revision, f.headers, { offlineAgentIds: ["owner-tool"] })).statusCode).toBe(200)
+    const after = await f.read()
+    expect(after.offlineAgentIds).toEqual(["owner-tool"])
+    expect(after.agents).toEqual([{ id: "owner-tool", name: "机主助手 owner-tool" }])
+    expectNoLaunchDetails(JSON.stringify(after))
+    expect(fileText(f.registryFile)).toBe(registryBefore)
+
+    const audit = readAdminAudit(f.baseDir).filter((r) => r.action === "acp-workspace-update" && r.allowed)
+    expect(audit.at(-1)?.scope).toContain("下线 1 个")
+    expectNoLaunchDetails(JSON.stringify(audit))
+  })
+
+  it("机主暂时撤销私有登记不阻塞其他保存，恢复登记后仍下线", async () => {
+    const f = await setup()
+    f.ownerRegisters(["owner-tool", "other"])
+    const first = await f.read()
+    expect((await f.save([], [], first.revision, f.headers, { offlineAgentIds: ["owner-tool"] })).statusCode).toBe(200)
+
+    f.ownerRegisters(["other"])
+    const removed = await f.read()
+    expect(removed.agents.map(agent => agent.id)).toEqual(["other"])
+    const profiles = [localProfile(removed, "local-helper")]
+    expect((await f.save([], profiles, removed.revision, f.headers, { offlineAgentIds: [...removed.offlineAgentIds, "ghost"] })).statusCode).toBe(400)
+    expect((await f.save([], profiles, removed.revision, f.headers, { offlineAgentIds: removed.offlineAgentIds })).statusCode).toBe(200)
+    const saved = await f.read()
+    expect((await f.save([], profiles, saved.revision)).statusCode).toBe(200)
+
+    f.ownerRegisters(["owner-tool", "other"])
+    expect((await f.read()).offlineAgentIds).toEqual(["owner-tool"])
+    expect(f.loader.acpRegistry.catalog().agents.get("owner-tool")?.offline).toBe(true)
+    expect(f.loader.acpRegistry.catalog().agents.get("local-helper")?.offline).toBe(false)
+  })
+
+  it("连接测试在下线时仍可用于诊断：托管助手下线后照常握手", async () => {
+    const f = await setup()
+    const view = await f.read()
+    expect((await f.save([], [localProfile(view, "local-helper")], view.revision)).statusCode).toBe(200)
+    const saved = await f.read()
+    expect((await f.save([], [localProfile(view, "local-helper")], saved.revision, f.headers, { offlineAgentIds: ["local-helper"] })).statusCode).toBe(200)
+
+    const fresh = await f.read()
+    const res = await f.connect("local-helper", fresh.revision)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ ok: true, models: [] })
+    expectNoLaunchDetails(res.body)
+    // 握手仍然只有 initialize 与 session/new。
+    const lines = fileText(f.logFile("local-helper")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines.filter((entry) => typeof entry.method === "string").map((entry) => entry.method)).toEqual(["initialize", "session/new"])
+  })
+})
+
 describe("管理端工作区：连接测试", () => {
   it("成功路径：真实握手只有 initialize 与 session/new，没有 session/prompt，环境不带宿主变量", async () => {
     const f = await setup()
@@ -465,6 +608,19 @@ describe("管理端工作区：连接测试", () => {
     expect(ready?.env).toHaveProperty("FAKE_ACP_LOG")
     expect(ready?.env).not.toHaveProperty("ACP_API_KEY")
     expect(ready?.env).not.toHaveProperty("SMBOT_ADMIN_PASSWORD")
+  })
+
+  it("下线助手可切换到已配置的模型进行诊断，不发送业务问题", async () => {
+    const f = await setup()
+    const view = await f.read()
+    const profile = localProfile(view, "model-helper", { model: "demo/fast" })
+    const saved = await f.save([], [profile], view.revision, f.headers, { offlineAgentIds: ["model-helper"] })
+    expect(saved.statusCode).toBe(200)
+    const res = await f.connect("model-helper", (await f.read()).revision)
+    expect(res.json()).toEqual({ ok: true, models: ["demo/default", "demo/fast"] })
+    const requests = fileText(f.logFile("model-helper")).trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.method)
+    expect(requests.map(entry => entry.method)).toEqual(["initialize", "session/new", "session/set_model"])
+    expect(requests[2].params.modelId).toBe("demo/fast")
   })
 
   it("错误呈现：SSH 传输失败、助手要求登录、未登记与非法输入、旧 revision、并发重复", async () => {

@@ -6,7 +6,7 @@ import { PolicyPeopleTable } from './PeopleTable'
 
 /**
  * 用户配置：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
- * 策略草稿与角色配置 / 助手配置共享，保存统一走顶部「保存权限策略」。
+ * 策略草稿与角色配置共享，保存统一走顶部「保存权限策略」。
  */
 export function UsersPage() {
   return <>

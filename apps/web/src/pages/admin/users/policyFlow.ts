@@ -284,7 +284,7 @@ export function withAgentRegistry(view: AccessPolicyResp, registry: AgentRegistr
   return { ...view, agents: registry.agents, agentRegistryStatus: registry.agentRegistryStatus }
 }
 
-/** 「不分配」在下拉里的占位值；助手 ID 必须以字母开头，不会与它撞值。 */
+/** 「不分配 / 未绑定」在下拉里的占位值；助手 ID 必须以字母开头，不会与它撞值。 */
 export const UNASSIGNED_AGENT = '__none__'
 
 /** 分配下拉里可选择的角色：游客除外，内置管理员在前，其余按角色 ID 排序（与页面表格一致）。 */
@@ -317,6 +317,37 @@ export function agentAssignmentOptions(policy: AccessPolicy, agentId: string): A
         disabled: Boolean(usedByAgent),
       }
     }),
+  ]
+}
+
+export interface RoleAgentOption {
+  value: string
+  label: string
+  disabled: boolean
+}
+
+/**
+ * 角色配置「绑定助手」下拉的选项：未绑定 + 登记表里的助手。
+ * 已被其他角色绑定的助手禁用并注明占用角色（重复不可占用，改绑先到占用角色的配置里解除）；
+ * 当前绑定未登记时仍保留为选项并标注，便于就地核对与解除。
+ */
+export function roleAgentOptions(policy: AccessPolicy, registry: AgentRegistryView, roleId: string): RoleAgentOption[] {
+  const optionFor = (id: string, name: string): RoleAgentOption => {
+    const occupier = Object.entries(policy.roles).find(([otherId, other]) => otherId !== roleId && other.agentId === id)
+    return {
+      value: id,
+      label: occupier ? `${name}（已绑定 ${occupier[1].name || occupier[0]}）` : name,
+      disabled: Boolean(occupier),
+    }
+  }
+  const currentId = policy.roles[roleId]?.agentId
+  const unregisteredCurrent = currentId && !registry.agents.some(agent => agent.id === currentId)
+    ? [optionFor(currentId, `${currentId}（未登记）`)]
+    : []
+  return [
+    { value: UNASSIGNED_AGENT, label: '未绑定', disabled: false },
+    ...unregisteredCurrent,
+    ...registry.agents.map(agent => optionFor(agent.id, agent.name)),
   ]
 }
 

@@ -74,7 +74,7 @@ const SECTIONS: Record<SectionId, { title: string; desc: string }> = {
   },
   agentPath: {
     title: '路径与运行参数',
-    desc: '带有「需重启」标记的字段，保存后需重启服务经理Bot 才能生效。角色与 ACP 助手的绑定在助手配置中管理。',
+    desc: '带有「需重启」标记的字段，保存后需重启服务经理Bot 才能生效。角色与 ACP 助手的绑定在角色配置中管理。',
   },
 }
 const SECRET_DESC = '只读，不回显。'

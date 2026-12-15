@@ -291,12 +291,13 @@ describe("严格轨：角色能力编排", () => {
     bot.close()
   })
 
-  it("已启用 Agent 能力但未绑定 ACP 助手（acp_agent_unbound 口径）：固定提示，不拉起模型", async () => {
+  it("已启用 Agent 能力但未绑定 ACP 助手（acp_agent_unbound 口径）：固定提示引导到角色配置，不拉起模型", async () => {
     const { bot, outbox, agent } = makeStrictBot({ policy: buildPolicy(DEFAULT_PEOPLE, { qaUnbound: true }) })
     bot.orchestrator.receive(msg({ sender: QA, text: "这个问题怎么处理" }))
     await pump(bot)
     const t = texts({ outbox })
-    expect(t.some((x) => x.includes("尚未绑定 ACP 助手") && x.includes("在「助手配置」中分配助手并保存权限策略"))).toBe(true)
+    expect(t.some((x) => x.includes("尚未绑定 ACP 助手") && x.includes("在「角色配置」的「配置」中绑定助手并保存权限策略"))).toBe(true)
+    expect(t.every((x) => !x.includes("「助手配置」中分配助手"))).toBe(true)
     expect(outbox.frames.some((f) => f.action === "im_add_emoji_reply")).toBe(false)
     expect(agent.calls.length).toBe(0)
     bot.close()

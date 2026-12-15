@@ -785,9 +785,9 @@ export class Orchestrator {
     return `🤖【${botName_}】当前角色「${roleName}」未开通智能问答（Agent）能力，暂不支持业务问答；如有需要请联系管理员。`
   }
 
-  /** 已启用 Agent 能力但未绑定 ACP 助手的固定就地提示（acp_agent_unbound）。 */
+  /** 已启用 Agent 能力但未绑定 ACP 助手的固定就地提示（acp_agent_unbound）：绑定/改绑都在角色配置里做。 */
   private unboundAgentText(botName_: string, roleName: string): string {
-    return `🤖【${botName_}】当前角色「${roleName}」尚未绑定 ACP 助手，暂不支持智能问答。请联系管理员在「助手配置」中分配助手并保存权限策略。`
+    return `🤖【${botName_}】当前角色「${roleName}」尚未绑定 ACP 助手，暂不支持智能问答。请联系管理员在「角色配置」的「配置」中绑定助手并保存权限策略。`
   }
 
   /** 非管理员自定义角色的能力拒绝提示。 */
