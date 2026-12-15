@@ -1,13 +1,8 @@
-/** 对拍：SDK 权限/降级、FAQ 审核、进度汇总、保护链、续跑、模块扫描、记录完整性、附件下载降级。 */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, utimesSync } from "node:fs"
+/** 对拍：进度汇总、保护链、续跑、模块扫描、记录完整性、附件下载降级、问答记录（SDK/Fallback/Pi、FAQ 审核已退役删除）。 */
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, utimesSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
-import { judgePermission, permissionSummary, conservativeAnswers } from "../src/agent/permission.js"
-import { SdkAgent, FakeSdkRuntime } from "../src/agent/sdk.js"
-import { FallbackAgent } from "../src/agent/fallback.js"
-import { buildAgent, FakeAgent } from "../src/agent/index.js"
-import { FaqService, parsePendingEntries, parseReviewReply, nextFaqQnum, faqPathsFor } from "../src/features/faq.js"
 import { ModuleScanner, WEITSM_MODULES, buildModulesDesc } from "../src/features/modules.js"
 import { BizIntegrity } from "../src/features/records.js"
 import {
@@ -21,131 +16,15 @@ import { planAutoResolve, planReplyVerdicts, applyAutoResolve, archiveBadSmells,
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import { gatewayDownloader } from "../src/chat/download.js"
 import { dataMode, isolatedOrShared, recordsDir } from "../src/paths.js"
-import { ADMIN, USER, GID, MR_GID, makeBot, msg } from "./helpers.js"
+import { ADMIN, USER, MR_GID, makeBot, msg } from "./helpers.js"
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), "smbot-rem-"))
 
-describe("SDK 权限判定与保守问答", () => {
-  it("默认拒绝未知工具；只读/安全工具放行；危险 shell 和受保护文件拒绝", () => {
-    expect(judgePermission({ permission: "Read" })[0]).toBe("allow")
-    expect(judgePermission({ permission: "Grep" })[0]).toBe("allow")
-    expect(judgePermission({ permission: "mystery_tool" })).toEqual(["reject", "unknown_tool:mystery_tool"])
-    expect(judgePermission({ permission: "Bash", metadata: { is_danger: true } })[0]).toBe("reject")
-    expect(judgePermission({ permission: "Bash", metadata: { command: "rm -rf /tmp/x" } })[0]).toBe("reject")
-    expect(judgePermission({ permission: "Bash", metadata: { command: "ls -la" } })[0]).toBe("allow")
-    expect(judgePermission({ permission: "Write", metadata: { path: "data/FAQ.md" } })[0]).toBe("reject")
-    expect(judgePermission({ permission: "Write", metadata: { path: "notes/ok.md" } })[0]).toBe("allow")
-    expect(judgePermission({ permission: "Bash", metadata: { command: "cat data/FAQ.md" } })[0]).toBe("allow")
-    expect(judgePermission({ permission: "Bash", metadata: { command: "cat data/FAQ.md > out" } })[0]).toBe("reject")
-  })
-
-  it("摘要脱敏 token；提问优先选否定项，否则最后一项", () => {
-    const sum = permissionSummary({ permission: "Bash", metadata: { command: "curl -H token=abc123 https://x" } })
-    expect(sum).not.toContain("abc123")
-    expect(sum).toContain("***")
-    expect(conservativeAnswers([{ options: [{ label: "是" }, { label: "否" }] }])).toEqual([["否"]])
-    expect(conservativeAnswers([{ options: [{ label: "继续" }, { label: "Cancel" }] }])).toEqual([["Cancel"]])
-    expect(conservativeAnswers([{ options: [] }])).toBeNull()
-  })
-})
-
-describe("SdkAgent + FallbackAgent", () => {
-  it("完成文本、权限自动回复；stream_down 在受理前不标记 accepted", async () => {
-    const rt = new FakeSdkRuntime()
-    rt.autoComplete = (sid, text) => [
-      { type: "permission.asked", sessionId: sid, props: { id: "p1", permission: "Read", metadata: { path: "a.ts" } } },
-      { type: "question.asked", sessionId: sid, props: { id: "q1", questions: [{ options: [{ label: "Yes" }, { label: "取消" }] }] } },
-      { type: "session.completed", sessionId: sid, text: `SDK:${text}` },
-    ]
-    const agent = new SdkAgent({ runtime: rt })
-    const r = await agent.ask("hello", { chatKey: "dm:u", timeoutSec: 5 })
-    expect(r.ok).toBe(true)
-    expect(r.accepted).toBe(true)
-    expect(r.text).toBe("SDK:hello")
-    expect(rt.perms).toEqual([{ id: "p1", decision: "allow" }])
-    expect(rt.questions[0]!.answers).toEqual([["取消"]])
-
-    rt.alive = false
-    const down = await agent.ask("x", { chatKey: "dm:u2", timeoutSec: 2 })
-    expect(down.accepted).toBe(false)
-    expect(down.error).toBe("stream_down")
-  })
-
-  it("已受理失败不降级；未受理才降级到 fallback", async () => {
-    const primary = new FakeAgent(() => "P")
-    const fallback = new FakeAgent(() => "F")
-    // wrap by hacking results via a tiny stub
-    const failAccepted = { backend: "sdk", ask: async () => ({ ok: false, text: "", error: "stream_lost", accepted: true, meta: {} }), askOnce: async () => ({ ok: false, text: "", error: "stream_lost", accepted: true, meta: {} }), hasSession: () => false, sessionAge: () => Infinity, dropSession: () => {}, health: () => true, close: () => {} }
-    const failNotAccepted = { ...failAccepted, ask: async () => ({ ok: false, text: "", error: "connect_failed", accepted: false, meta: {} }), askOnce: async () => ({ ok: false, text: "", error: "connect_failed", accepted: false, meta: {} }) }
-    const noRetry = new FallbackAgent(failAccepted as never, fallback)
-    const retried = new FallbackAgent(failNotAccepted as never, fallback)
-    const a = await noRetry.ask("q", { chatKey: "k", timeoutSec: 3 })
-    expect(a.accepted).toBe(true)
-    expect(a.meta?.no_retry_reason).toBe("already_accepted")
-    expect(fallback.calls.length).toBe(0)
-    const b = await retried.ask("q", { chatKey: "k", timeoutSec: 3 })
-    expect(b.text).toBe("F")
-    expect(b.meta?.degraded).toBe(true)
-  })
-
-  it("buildAgent：agent_backend=sdk 由 Pi 接替，权限门未通过时返回 none，不抛错也不回落 print", () => {
-    const dir = tmp()
-    const a = buildAgent({ baseDir: dir, config: { agent_backend: "sdk" }, env: {}, store: null, callbackPort: 4181, exists: () => false })
-    expect(a.backend).toBe("none")
-  })
-})
-
-describe("FAQ 合并与审核（只写隔离副本）", () => {
-  it("解析 pending / 批复，写入隔离 FAQ，不碰现网文件", async () => {
-    const dir = tmp()
-    mkdirSync(path.join(dir, "data"), { recursive: true })
-    const prod = path.join(dir, "data", "FAQ.md")
-    writeFileSync(prod, "## 七、其他\n\n---\n", "utf8")
-    const paths = faqPathsFor(dir, "isolated")
-    expect(paths.faq).toContain("smbot-dev")
-    expect(paths.productionFaq).toBe(prod)
-    const faq = new FaqService(paths)
-    faq.writeKb("如何升级？", "先备份再升。", USER)
-    const pending = readFileSync(paths.pending, "utf8")
-    expect(parsePendingEntries(pending)).toHaveLength(1)
-    expect(nextFaqQnum("### Q3: x")).toBe(4)
-
-    const queue = [
-      { no: 1, question: "如何升级？", answer: "先备份再升。", section: 1, suggest: "keep" as const, origin: "如何升级？" },
-      { no: 2, question: "废话", answer: "嗯", section: 7, suggest: "drop" as const, origin: "废话" },
-    ]
-    expect(parseReviewReply("all", queue)[0]).toEqual([1])
-    expect(parseReviewReply("全部丢弃", queue)[0]).toEqual([])
-    expect(parseReviewReply("drop 1", queue)[0]).toEqual([2])
-    expect(parseReviewReply("今天天气如何", queue)[0]).toBeNull()
-
-    faq.saveReviewQueue(queue)
-    const report = faq.applyReviewReply("1")
-    expect(report).toContain("写入 1 条")
-    expect(existsSync(paths.faq)).toBe(true)
-    expect(readFileSync(paths.faq, "utf8")).toContain("如何升级？")
-    expect(readFileSync(prod, "utf8")).toBe("## 七、其他\n\n---\n")
-    expect(faq.loadReviewQueue()).toEqual([])
-  })
-
-  it("管理员私聊批复走编排；非批复不吞消息；问答写入隔离 pending 与 records", async () => {
-    const { bot, outbox, baseDir } = makeBot({ reply: () => "这是模型答案" })
-    const prod = path.join(baseDir, "data", "FAQ.md")
-    mkdirSync(path.dirname(prod), { recursive: true })
-    writeFileSync(prod, "## 七、其他\n\n---\n", "utf8")
-    bot.faq.saveReviewQueue([{ no: 3, question: "Q", answer: "A", section: 7, suggest: "keep", origin: "Q" }])
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "3" }))
-    expect(outbox.texts().join("\n")).toContain("FAQ 审核完成")
-    expect(readFileSync(bot.faq.paths.faq, "utf8")).toContain("### Q1: Q")
-    expect(readFileSync(prod, "utf8")).toBe("## 七、其他\n\n---\n")
-
-    const n = outbox.frames.length
-    bot.faq.saveReviewQueue([{ no: 4, question: "待审", answer: "x", section: 7, suggest: "keep", origin: "待审" }])
+describe("编排：普通问答写入隔离 records（FAQ 写入/审核已下线）", () => {
+  it("管理员普通问题走模型回答，记录 questions/chat；不再产生 FAQ pending", async () => {
+    const { bot, outbox } = makeBot({ reply: () => "这是模型答案" })
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "普通问题请回答" }))
-    expect(outbox.frames.length).toBeGreaterThan(n)
     expect(outbox.texts().at(-1)).toContain("这是模型答案")
-    expect(existsSync(bot.faq.paths.pending)).toBe(true)
-    expect(readFileSync(bot.faq.paths.pending, "utf8")).toContain("普通问题请回答")
     expect(readFileSync(bot.records.questions, "utf8")).toContain("普通问题请回答")
     expect(readFileSync(bot.records.chat, "utf8")).toContain("普通问题请回答")
     expect(bot.records.dir).toContain("smbot-dev")

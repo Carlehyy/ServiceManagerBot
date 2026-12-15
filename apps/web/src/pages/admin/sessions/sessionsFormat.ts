@@ -1,5 +1,5 @@
 /** 会话记录页的展示映射：徽标文案 / 颜色、时间与大小格式化。 */
-import { fmtMs, type SessionCounts, type SessionKind, type SessionRole, type SessionTrace } from './sessionsApi'
+import { fmtMs, type SessionCounts, type SessionKind, type SessionRole, type SessionRoleSource, type SessionTrace } from './sessionsApi'
 
 export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'info' | 'warning' | 'premium' | 'outline' | 'ghost'
 
@@ -29,9 +29,23 @@ export function roleBadgeVariant(role: SessionRole | string): BadgeVariant {
   return 'outline'
 }
 
+/** 角色展示来源的说明：接口带 roleSource 时标注角色信息的出处。 */
+const ROLE_SOURCE_LABELS: Record<SessionRoleSource, string> = {
+  policy: '现行策略',
+  recorded: '获准记录',
+  legacy: '旧名单（迁移期）',
+  none: '未核实',
+}
+
+export function roleSourceLabel(source: SessionRoleSource | string | undefined): string {
+  if (!source) return ''
+  return ROLE_SOURCE_LABELS[source as SessionRoleSource] ?? ''
+}
+
 const SOURCE_LABELS: Record<string, string> = {
   trajectory: '轨迹',
   session_map: '会话映射',
+  acp_sessions: 'ACP 会话',
   chat: '问答',
   questions: '问答',
   idle: '闲置',
@@ -45,11 +59,17 @@ export function sourceLabel(source: string): string {
 
 export function sourceBadgeVariant(source: string): BadgeVariant {
   if (source === 'trajectory') return 'default'
-  if (source === 'session_map') return 'info'
+  if (source === 'session_map' || source === 'acp_sessions') return 'info'
   if (source === 'chat' || source === 'questions') return 'secondary'
   if (source === 'records') return 'warning'
   if (source === 'idle') return 'outline'
   return 'outline'
+}
+
+/** 执行后端的展示名：ACP 用规范写法，其余沿用接口原值。 */
+export function backendLabel(backend: string | null | undefined): string {
+  const raw = String(backend ?? '')
+  return raw.trim().toLowerCase() === 'acp' ? 'ACP' : raw
 }
 
 const OUTCOME_LABELS: Record<string, string> = {
@@ -71,7 +91,9 @@ export function outcomeLabel(outcome: string): string {
 
 export function outcomeBadgeVariant(outcome: string): BadgeVariant {
   if (outcome === 'replied') return 'default'
-  if (outcome === 'failed' || outcome === 'denied') return 'destructive'
+  if (outcome === 'failed') return 'destructive'
+  // 被拒绝是策略拦截的预期结果，按设计稿用警示色，不与执行失败同级。
+  if (outcome === 'denied') return 'warning'
   if (outcome === 'loop_guard') return 'warning'
   if (outcome === 'buffered' || outcome === 'queued') return 'info'
   return 'outline'
@@ -139,7 +161,10 @@ export function countParts(counts: SessionCounts | null): string[] {
 
 export function fmtWhen(ts: number | string): string {
   if (typeof ts === 'number') return fmtMs(ts)
-  return ts.trim() || '—'
+  const raw = ts.trim()
+  if (!raw) return '—'
+  const parsed = Date.parse(raw)
+  return Number.isNaN(parsed) ? raw : fmtMs(parsed)
 }
 
 export function fmtBytes(size: number | null | undefined): string {

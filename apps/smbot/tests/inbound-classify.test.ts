@@ -19,11 +19,13 @@ const SELF = "p_smbot"
 
 function buildPolicy(people: Record<string, string>, opts: { blocked?: string[]; generation?: string } = {}): AccessPolicy {
   const base = emptyAccessPolicy()
+  // 内置管理员默认未启用 Agent（显式启用即绑定口径）：按用例需要显式打开。
+  base.roles.admin!.capabilities = { agent: true, behaviorPrompt: "" }
   const qa = newAccessRole("问答")
-  qa.capabilities = { agent: true, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" }
+  qa.capabilities = { agent: true, behaviorPrompt: "" }
   const pusher = newAccessRole("推送员")
-  pusher.push = { scope: "selected", recipients: Object.hasOwn(people, TARGET) ? [TARGET] : [], immediate: true, scheduled: false }
-  pusher.capabilities = { agent: false, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" }
+  pusher.push = { scope: "selected", recipients: Object.hasOwn(people, TARGET) ? [TARGET] : [], immediate: true }
+  pusher.capabilities = { agent: false, behaviorPrompt: "" }
   const { policy, errors } = validateAccessPolicy({
     version: 1,
     people,

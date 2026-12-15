@@ -5,7 +5,7 @@ import path from "node:path"
 import { unzipSync } from "fflate"
 import { assertInside } from "../paths.js"
 import { log } from "../logger.js"
-import { answerTimeout, infoRedline, kbReply, outboundHint, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
+import { acpFailure, answerTimeout, infoRedline, kbReply, outboundHint, roleOf, type BotDeps, type HandlerInput, type HandlerResult } from "./context.js"
 import { pyRegex } from "../pyre.js"
 
 const CMD_RE = pyRegex("^/(日志分析|log)\\b", "i")
@@ -61,7 +61,7 @@ export function isLargeLogZip(file: string, extractDir = "", thresholdMb = 10): 
 
 export class LogAnalysisService {
   /** /日志分析 先到、文件后到：暂存命令 5 分钟。 */
-  private pendingCmd = new Map<string, { question: string; ts: number }>()
+  private pendingCmd = new Map<string, { question: string; ts: number; slot?: string; stillAllowed?: () => boolean }>()
 
   constructor(private readonly d: BotDeps) {}
 
@@ -87,16 +87,22 @@ export class LogAnalysisService {
     return false
   }
 
-  rememberCommand(chatKey: string, question: string): void {
-    this.pendingCmd.set(chatKey, { question, ts: this.now() })
+  rememberCommand(chatKey: string, question: string, stillAllowed?: () => boolean): void {
+    this.pendingCmd.set(chatKey, { question, ts: this.now(), slot: stillAllowed ? this.key(chatKey) : undefined, stillAllowed })
   }
 
-  /** 文件到达且有 5 分钟内的待处理命令 → 返回原命令。 */
+  /** 开新话题会复用槽号，未完成的两步上传不能只靠槽号判断归属。 */
+  clearPendingCommand(chatKey: string): void {
+    this.pendingCmd.delete(chatKey)
+  }
+
+  /** 只消费五分钟内、仍获准且位于原槽的命令。旧轨没有授权快照，保持原行为。 */
   takePendingCommand(chatKey: string): string | null {
     const p = this.pendingCmd.get(chatKey)
     if (!p) return null
     this.pendingCmd.delete(chatKey)
-    return this.now() - p.ts < 300 ? p.question : null
+    if (this.now() - p.ts >= 300 || (p.stillAllowed && (!p.stillAllowed() || p.slot !== this.key(chatKey)))) return null
+    return p.question
   }
 
   waitMessage(botName: string, imagePath: string): string {
@@ -141,7 +147,7 @@ export class LogAnalysisService {
       : this.d.prompts.get("log-analysis", { user_cmd: userCmd, attachment_hint: hint, info_redline: redline, outbound_hint: outboundHint(this.d, h.sender) })
     const timeout = isLargeLogZip(h.imagePath, extractDir) ? 3600 : answerTimeout(this.d) * 3
     if (!followup) agent.dropSession(key) // 新分析 = 强制新会话
-    const res = await this.d.agent.askResult(prompt, key, { timeoutSec: timeout, kind: "log", requesterId: h.sender, role: roleOf(this.d, h.sender) })
-    return kbReply((res.ok ? res.text : "") || "日志分析未能完成，请稍后再试。")
+    const res = await this.d.agent.askResult(prompt, key, { timeoutSec: timeout, kind: "log", requesterId: h.sender, role: roleOf(this.d, h.sender), source: h.agentSource })
+    return acpFailure(h, res) ?? kbReply((res.ok ? res.text : "") || "日志分析未能完成，请稍后再试。")
   }
 }

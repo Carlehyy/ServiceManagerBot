@@ -4,8 +4,8 @@
  *
  * 覆盖 SPEC §3.1/§8 的写侧可观测行为：
  * - 每回合一行（convKey/person/role/chatKey/runId/inbound/outbound/steps/outcome/durationMs）
- * - 游客 FAQ 直答、团队待归类、管理员 Pi 回合三条角色路径
- * - Pi tool_execution_* → 工具步骤；超时标 timedOut 且 outcome=failed
+ * - 游客/团队成员固定提示、管理员回合三条角色路径
+ * - agent 会话事件 tool_execution_* → 工具步骤；超时标 timedOut 且 outcome=failed
  * - 回合内出站并入 outbound.replies，回合外推送单独 kind="push" 行
  * - 早退原因（silent/buffered/denied/duplicate/cancelled/reset/loop_guard/queued）
  * - 杀开关与写失败非阻塞；既有 chat.jsonl/questions.jsonl 语义不变
@@ -17,7 +17,6 @@ import { describe, expect, it } from "vitest"
 import { ConfigLoader } from "../src/config/loader.js"
 import { OutboxTransport } from "../src/chat/sender.js"
 import { FakeAgent, agentResult, type AgentClient } from "../src/agent/index.js"
-import { emitPiSessionEvent } from "../src/agent/pi/observer.js"
 import { assembleBot, type Bot } from "../src/bot/assemble.js"
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import type { TrajectoryLine } from "../src/features/trajectory.js"
@@ -87,15 +86,15 @@ async function waitFor(cond: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-/** 管理员 Pi 回合的桩：ask 内同步发 Pi 会话事件（模拟 SDK），再返回结果。 */
-function piAgent(text = "最终答案：入口在 index.ts"): AgentClient {
+/** 管理员回合的桩（会话事件直灌轨迹记录器）：ask 内同步发会话事件，再返回结果。 */
+function piAgent(text: string, emit: (sid: string, ev: unknown) => void): AgentClient {
   return {
     backend: "pi",
     ask: async () => {
       const sid = "pi-sess-1"
-      emitPiSessionEvent(sid, { type: "tool_execution_start", toolCallId: "c1", toolName: "read_file", args: { path: "apps/smbot/src/index.ts" } })
-      emitPiSessionEvent(sid, { type: "tool_execution_end", toolCallId: "c1", toolName: "read_file", result: "ok", isError: false })
-      emitPiSessionEvent(sid, {
+      emit(sid, { type: "tool_execution_start", toolCallId: "c1", toolName: "read_file", args: { path: "apps/smbot/src/index.ts" } })
+      emit(sid, { type: "tool_execution_end", toolCallId: "c1", toolName: "read_file", result: "ok", isError: false })
+      emit(sid, {
         type: "message_end",
         message: {
           role: "assistant",
@@ -116,8 +115,11 @@ function piAgent(text = "最终答案：入口在 index.ts"): AgentClient {
 }
 
 describe("trajectory 端到端：写侧回合/步骤/出站", () => {
-  it("管理员 Pi 回合：一行轨迹含回合字段、工具步骤、用量与出站（不落 thinking）", async () => {
-    const { bot, outbox } = mkTrajBot({ agent: piAgent() })
+  it("管理员回合：一行轨迹含回合字段、工具步骤、用量与出站（不落 thinking）", async () => {
+    let botRef: Bot | null = null
+    const emit = (sid: string, ev: unknown) => botRef?.recorder.notePiEvent(sid, ev)
+    const { bot, outbox } = mkTrajBot({ agent: piAgent("最终答案：入口在 index.ts", emit) })
+    botRef = bot
     try {
       await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "帮我看下入口在哪" }))
       const file = bot.records.trajectory
@@ -185,10 +187,12 @@ describe("trajectory 端到端：写侧回合/步骤/出站", () => {
   })
 
   it("Pi 超时：timedOut 标记 + outcome=failed，但兜底文案仍然发出", async () => {
+    let botRef: Bot | null = null
+    const emit = (sid: string, ev: unknown) => botRef?.recorder.notePiEvent(sid, ev)
     const agent: AgentClient = {
       backend: "pi",
       ask: async () => {
-        emitPiSessionEvent("pi-timeout", { type: "tool_execution_start", toolCallId: "t1", toolName: "slow_tool", args: {} })
+        emit("pi-timeout", { type: "tool_execution_start", toolCallId: "t1", toolName: "slow_tool", args: {} })
         return agentResult({ ok: false, error: "timeout", accepted: true, sessionId: "pi-timeout", meta: { backend: "pi" } })
       },
       askOnce: async () => agentResult({ text: "qa", sessionId: "router-2", accepted: true }),
@@ -199,6 +203,7 @@ describe("trajectory 端到端：写侧回合/步骤/出站", () => {
       close: () => {},
     }
     const { bot, outbox } = mkTrajBot({ agent })
+    botRef = bot
     try {
       await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "跑个会超时的工具" }))
       const line = lastLine(bot.records.trajectory)
@@ -218,26 +223,22 @@ describe("trajectory 端到端：写侧回合/步骤/出站", () => {
     }
   })
 
-  it("游客 FAQ 直答 / 团队待归类：role_gated 回合标 fromKb，不拉起 agent", async () => {
-    const { bot, outbox, baseDir } = mkTrajBot()
+  it("游客/团队成员：role_gated 回合固定提示（无 FAQ、fromKb=false），不拉起 agent", async () => {
+    const { bot, outbox } = mkTrajBot()
     try {
-      // FAQ 在装配后才落盘：faq 路径按请求时读取，游客/团队都能命中同一条已发布 FAQ。
-      mkdirSync(path.join(baseDir, "data", "smbot-dev"), { recursive: true })
-      writeFileSync(path.join(baseDir, "data", "smbot-dev", "FAQ.md"), "# 权限\n怎么申请权限：找管理员开单。\n", "utf8")
-
       await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "怎么申请权限" }))
       const lines = trajLines(bot.records.trajectory)
       const guest = lines[0]
       expect(guest?.role).toBe("guest")
       expect(guest?.convKey).toBe(`dm_${GUEST}`)
       expect(guest?.intent).toBe("role_gated")
-      expect(guest?.outbound?.fromKb).toBe(true)
+      expect(guest?.outbound?.fromKb).toBe(false)
       expect(guest?.outbound?.sent).toBe(true)
-      expect(guest?.outbound?.text ?? "").toContain("找管理员开单")
+      expect(guest?.outbound?.text ?? "").toContain("未开通智能问答")
       expect(guest?.agentBackend).toBeUndefined()
       expect(guest?.agent).toBeUndefined()
       expect(stepKinds(guest!)).toEqual(["router"])
-      expect(outbox.texts().join("\n")).toContain("找管理员开单")
+      expect(outbox.texts().join("\n")).toContain("未开通智能问答")
 
       await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查源码" }))
       const team = lastLine(bot.records.trajectory)
@@ -246,7 +247,7 @@ describe("trajectory 端到端：写侧回合/步骤/出站", () => {
       expect(team.intent).toBe("role_gated")
       expect(team.outbound?.fromKb).toBe(false)
       expect(team.outbound?.sent).toBe(true)
-      expect(team.outbound?.text ?? "").toMatch(/待管理员确认归类|准入单分析/)
+      expect(team.outbound?.text ?? "").toContain("当前角色「团队成员」未开通智能问答")
     } finally {
       bot.close()
     }

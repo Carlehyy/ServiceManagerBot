@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest"
 import { Messenger, OutboxTransport, pushTargets, type SentNotice } from "../src/chat/sender.js"
 import { readAccessPolicy, type AccessPolicy } from "../src/acl/access-policy.js"
 
-/** 策略夹具：admin（h00914276）可 scheduled push 到 h00914276/z00100001；成员 t00100002 仅 self；
+/** 策略夹具：admin（h00914276）可即时推送到 h00914276/z00100001；成员 t00100002 仅 self；
  * v00100003 无 agent 能力（角色 viewer）。 */
 function policyFixture(over: Record<string, unknown> = {}): AccessPolicy {
   const raw = {
@@ -17,10 +17,10 @@ function policyFixture(over: Record<string, unknown> = {}): AccessPolicy {
     people: { h00914276: "admin", z00100001: "member", t00100002: "member", v00100003: "viewer" },
     blocked: [],
     roles: {
-      guest: { name: "游客", push: { scope: "reply_only", recipients: [], immediate: false, scheduled: false }, capabilities: { agent: false, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" } },
-      admin: { name: "管理员", push: { scope: "selected", recipients: ["h00914276", "z00100001"], immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: ["read"], workspace: "read", behaviorPrompt: "" } },
-      member: { name: "成员", push: { scope: "self", recipients: [], immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: [], workspace: "none", behaviorPrompt: "" } },
-      viewer: { name: "观察", push: { scope: "reply_only", recipients: [], immediate: false, scheduled: false }, capabilities: { agent: false, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" } },
+      guest: { name: "游客", push: { scope: "reply_only", recipients: [], immediate: false }, capabilities: { agent: false, behaviorPrompt: "" } },
+      admin: { name: "管理员", push: { scope: "selected", recipients: ["h00914276", "z00100001"], immediate: true }, capabilities: { agent: true, behaviorPrompt: "" } },
+      member: { name: "成员", push: { scope: "self", recipients: [], immediate: true }, capabilities: { agent: true, behaviorPrompt: "" } },
+      viewer: { name: "观察", push: { scope: "reply_only", recipients: [], immediate: false }, capabilities: { agent: false, behaviorPrompt: "" } },
     },
     adminBindings: { "1": "h00914276" },
     ...over,
@@ -51,7 +51,7 @@ describe("Messenger·未接线（旧独立单测行为）", () => {
     expect(await m.sendText("内容", "h00914276")).toBe(true)
     expect(await m.sendTo("内容2", { type: "private", id: "z00100001" })).toBe(true)
     expect(outbox.frames).toHaveLength(2)
-    const r = await m.push("内容", "h00914276", "h00914276", "scheduled")
+    const r = await m.push("内容", "h00914276", "h00914276", "immediate")
     expect(r.ok).toBe(false)
     expect(r.outcomes).toEqual([{ recipient: "h00914276", ok: false, reason: "policy_not_wired" }])
     expect(outbox.frames).toHaveLength(2)
@@ -83,7 +83,7 @@ describe("Messenger·新策略接线", () => {
     const outbox = new OutboxTransport(null)
     const t = taps()
     const m = new Messenger(outbox, { chunkGapMs: 0, onSent: t.onSent, accessPolicy: () => policyFixture() })
-    const ok = await m.push("结果全文", "z00100001", "h00914276", "scheduled")
+    const ok = await m.push("结果全文", "z00100001", "h00914276", "immediate")
     expect(ok.ok).toBe(true)
     expect(ok.outcomes).toEqual([{ recipient: "z00100001", ok: true }])
     expect(outbox.frames).toHaveLength(1)
@@ -92,13 +92,13 @@ describe("Messenger·新策略接线", () => {
     expect(t.sent[0]).toMatchObject({ target: "z00100001", via: "push", ok: true })
 
     // admin 的 selected 范围不含 t00100002：拒收件人（recipient_out_of_scope）
-    const denied = await m.push("结果", "t00100002", "h00914276", "scheduled")
+    const denied = await m.push("结果", "t00100002", "h00914276", "immediate")
     expect(denied.ok).toBe(false)
     expect(denied.outcomes).toEqual([{ recipient: "t00100002", ok: false, reason: "recipient_out_of_scope" }])
     expect(outbox.frames).toHaveLength(1)
 
     // 多收件人混合：允许的照发、被拒的零帧
-    const mixed = await m.push("结果", ["h00914276", "t00100002"], "h00914276", "scheduled")
+    const mixed = await m.push("结果", ["h00914276", "t00100002"], "h00914276", "immediate")
     expect(mixed.ok).toBe(false)
     expect(mixed.outcomes).toEqual([
       { recipient: "h00914276", ok: true },
@@ -116,11 +116,11 @@ describe("Messenger·新策略接线", () => {
     expect(self.outcomes).toEqual([{ recipient: "v00100003", ok: false, reason: "push_not_allowed" }])
     expect(outbox.frames).toHaveLength(0)
     // 不在生效名单的收件人
-    const unknown = await m.push("结果", "x00999999", "h00914276", "scheduled")
+    const unknown = await m.push("结果", "x00999999", "h00914276", "immediate")
     expect(unknown.outcomes).toEqual([{ recipient: "x00999999", ok: false, reason: "recipient_not_allowed" }])
     // 策略未配置（access_policy 缺失）：fail-closed
     policy = null
-    const none = await m.push("结果", "h00914276", "h00914276", "scheduled")
+    const none = await m.push("结果", "h00914276", "h00914276", "immediate")
     expect(none.outcomes).toEqual([{ recipient: "h00914276", ok: false, reason: "policy_not_configured" }])
     expect(outbox.frames).toHaveLength(0)
   })
@@ -130,7 +130,7 @@ describe("Messenger·新策略接线", () => {
     let policy: AccessPolicy | null = policyFixture()
     const m = new Messenger(outbox, { chunkGapMs: 0, chunkChars: 4, accessPolicy: () => policy })
     policy = null
-    const r = await m.push("超过四字的内容", "h00914276", "h00914276", "scheduled")
+    const r = await m.push("超过四字的内容", "h00914276", "h00914276", "immediate")
     expect(r.ok).toBe(false)
     expect(r.outcomes).toEqual([{ recipient: "h00914276", ok: false, reason: "policy_not_configured" }])
     expect(outbox.frames).toHaveLength(0)
@@ -141,7 +141,7 @@ describe("Messenger·新策略接线", () => {
     const m = new Messenger(outbox, { chunkGapMs: 0, chunkChars: 4, accessPolicy: () => policyFixture() })
     let calls = 0
     const recheck = (): boolean => (++calls <= 1)
-    const r = await m.push("超过四字的内容", "h00914276", "h00914276", "scheduled", recheck)
+    const r = await m.push("超过四字的内容", "h00914276", "h00914276", "immediate", recheck)
     expect(r.ok).toBe(false)
     expect(r.outcomes).toEqual([{ recipient: "h00914276", ok: false, reason: "source_revoked" }])
     expect(outbox.frames).toHaveLength(1)
@@ -172,7 +172,7 @@ describe("Messenger·新策略接线", () => {
   it("push 显式 group Receiver 一律拒（即便 id 形似白名单工号）：零帧 + group_target_rejected", async () => {
     const outbox = new OutboxTransport(null)
     const m = new Messenger(outbox, { chunkGapMs: 0, accessPolicy: () => policyFixture() })
-    const r = await m.push("内容", [{ type: "group", id: "h00914276" } as never, "h00914276"], "h00914276", "scheduled")
+    const r = await m.push("内容", [{ type: "group", id: "h00914276" } as never, "h00914276"], "h00914276", "immediate")
     expect(r.ok).toBe(false)
     expect(r.outcomes).toEqual([
       { recipient: "h00914276", ok: false, reason: "group_target_rejected" },

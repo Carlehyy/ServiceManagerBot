@@ -1,0 +1,34 @@
+{
+  "_comment": "TypeScript 部署示例。复制为 eabot_config/config.json，填写本机 WeLink 身份，登录后台配置人员与角色。机主通过 acp-agents.json 登记 ACP 助手，再由后台分配。网关口令放在 secrets.json。",
+  "bot_display_name": "服务经理Bot",
+  "bot_mention_names": ["服务经理Bot"],
+  "self_sender": "p_smbot",
+  "group_whitelist": [],
+  "group_blacklist": [],
+  "group_member_whitelist": {},
+  "group_member_blacklist": {},
+  "source_repo": "",
+  "module_scan_interval_sec": 300,
+  "records_dir": "records",
+  "answer_timeout_sec": 600,
+  "enable_intent_router": true,
+  "agent_global_slots": 3,
+  "access_policy": {
+    "version": 1,
+    "people": {},
+    "blocked": [],
+    "roles": {
+      "guest": {
+        "name": "游客",
+        "push": { "scope": "reply_only", "recipients": [], "immediate": false },
+        "capabilities": { "agent": false, "behaviorPrompt": "" }
+      },
+      "admin": {
+        "name": "管理员",
+        "push": { "scope": "reply_only", "recipients": [], "immediate": false },
+        "capabilities": { "agent": false, "behaviorPrompt": "" }
+      }
+    },
+    "adminBindings": {}
+  }
+}

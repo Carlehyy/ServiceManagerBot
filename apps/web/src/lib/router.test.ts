@@ -1,47 +1,70 @@
 import { describe, expect, it } from 'vitest'
-import { ADMIN_PERMISSION_LINKS, ADMIN_TABS, DEFAULT_ROUTE, normalizeRoute } from './router'
+import { ADMIN_TABS, DEFAULT_ROUTE, isManagedPath, normalizeRoute, resolveRoute } from './router'
 
 describe('管理后台最小路由', () => {
-  it('7 条路由 path 与顺序与导航约定一致', () => {
+  it('一级路由 path 与顺序与导航约定一致', () => {
     expect(ADMIN_TABS.map(([p, n]) => `${p} ${n}`)).toEqual([
       '/overview 运行总览',
-      '/schedule 定时任务',
-      '/knowledge 知识治理',
-      '/users 权限配置',
       '/sessions 会话记录',
-      '/models 模型配置',
+      '/push 消息推送',
+      '/users 用户配置',
+      '/roles 角色配置',
+      '/assistants 助手配置',
+      '/knowledge 知识治理',
       '/system 系统配置',
     ])
-  })
-
-  it('权限配置深链包含两个正式分区锚点，并保留旧锚点用于兼容', () => {
-    expect(ADMIN_PERMISSION_LINKS.roles).toBe('/users#users-roles')
-    expect(ADMIN_PERMISSION_LINKS.people).toBe('/users#users-people')
-    // 旧五分区锚点仍保留（映射由 permissionSections 负责），旧书签不失效。
-    expect(ADMIN_PERMISSION_LINKS.accessLists).toBe('/users#users-access-lists')
-    expect(ADMIN_PERMISSION_LINKS.roleCapabilities).toBe('/users#users-role-capabilities')
-    expect(ADMIN_PERMISSION_LINKS.push).toBe('/users#users-push')
-    expect(ADMIN_PERMISSION_LINKS.bindings).toBe('/users#users-bindings')
-    for (const href of Object.values(ADMIN_PERMISSION_LINKS)) {
-      expect(normalizeRoute(new URL(href, 'https://admin.example').pathname)).toBe('/users')
-    }
   })
 
   it('默认落在运行总览', () => {
     expect(DEFAULT_ROUTE).toBe('/overview')
   })
 
-  it('7 条路径原样识别（支持带查询串）', () => {
+  it('现行路径原样识别（支持带查询串）', () => {
     for (const [p] of ADMIN_TABS) {
       expect(normalizeRoute(p)).toBe(p)
       expect(normalizeRoute(`${p}?x=1`)).toBe(p)
     }
   })
 
+  it('消息推送是独立入口且支持直接打开', () => {
+    expect(isManagedPath('/push')).toBe(true)
+    expect(resolveRoute('/push/', '#users-push')).toBe('/push')
+  })
+
   it('根路径、尾斜杠与未知路径统一归一到运行总览', () => {
     expect(normalizeRoute('/')).toBe('/overview')
-    expect(normalizeRoute('/models/')).toBe('/models')
+    expect(normalizeRoute('/users/')).toBe('/users')
     expect(normalizeRoute('/config')).toBe('/overview')
     expect(normalizeRoute('/api/admin/whatever')).toBe('/overview')
+  })
+
+  it('已退役路由重定向：/schedule 回总览，/models 到助手配置（尾斜杠同样处理）', () => {
+    expect(normalizeRoute('/schedule')).toBe('/overview')
+    expect(normalizeRoute('/schedule/')).toBe('/overview')
+    expect(normalizeRoute('/models')).toBe('/assistants')
+    expect(normalizeRoute('/models/')).toBe('/assistants')
+    expect(isManagedPath('/schedule')).toBe(true)
+    expect(isManagedPath('/models')).toBe(true)
+    expect(isManagedPath('/users')).toBe(true)
+    expect(isManagedPath('/docs')).toBe(false)
+    expect(isManagedPath('/api/admin/whatever')).toBe(false)
+  })
+
+  it('旧「权限配置」分区锚点映射到现行独立页面（旧书签可达）', () => {
+    expect(resolveRoute('/users', '#users-roles')).toBe('/roles')
+    expect(resolveRoute('/users', '#users-role-capabilities')).toBe('/roles')
+    expect(resolveRoute('/users', '#users-push')).toBe('/roles')
+    expect(resolveRoute('/users', '#users-people')).toBe('/users')
+    expect(resolveRoute('/users', '#users-access-lists')).toBe('/users')
+    expect(resolveRoute('/users', '#users-bindings')).toBe('/users')
+    expect(resolveRoute('/users', '#users-command-permits')).toBe('/users')
+  })
+
+  it('/users 上的未知或缺失锚点仍落在用户配置；其他路由不受锚点影响', () => {
+    expect(resolveRoute('/users')).toBe('/users')
+    expect(resolveRoute('/users', '#unknown')).toBe('/users')
+    expect(resolveRoute('/users/', '#users-roles')).toBe('/roles')
+    expect(resolveRoute('/overview', '#users-roles')).toBe('/overview')
+    expect(resolveRoute('/schedule', undefined)).toBe('/overview')
   })
 })

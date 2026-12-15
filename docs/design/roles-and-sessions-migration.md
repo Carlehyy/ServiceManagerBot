@@ -237,3 +237,54 @@ npm run test        # vitest 全绿（含 tests/roles.test.ts 20 个用例）
 - `apps/smbot/tests/pi-access-policy.test.ts`（本分支新增）按 describe 覆盖：`resolveAccessGrant`（策略缺失/未授权 fail-closed、授权带指纹）、`bindAccessSessionPolicy`（拒未知能力、无 bash、工具∩安全集、写类工具仅 workspace=write）、`PiAgent` 三重检查+授权指纹会话归属+`askOnce` 零工具内部路径、factory 治理模式（仅 Pi/none 后端、旧 `role_policies.admin.bash`/`pi_cwd` 不生效）、真实本地扩展（无扩展时 skipIf）。
 - 旧对拍测试经 `legacyTestMode` 显式退回旧轨（§1-§9 行为冻结），生产不可达该路径。
 - 现网切换前的完整命令与步骤见 `docs/guides/runbook.md` 的「权限治理模式」章节；**切换、发布本轮不执行**。
+
+---
+
+# 角色绑定本机 ACP Agent（2026-12-10）
+
+> **历史标注（2026-12-11 ACP-only 升级后本文 §20-§22 口径已被取代，仅作设计过程留档）**：现行契约为 ACP 唯一后端——内置 `admin` 与自定义角色（启用 Agent）都可绑定、`guest` 不可；未绑定角色不回落 Pi（固定提示）；保存策略时仅校验**新增/改绑**的绑定；`push.scheduled`、`capabilities.schedule/tools/workspace` 读取兼容、保存时清理。现行口径以 `docs/architecture/local-acp.md` 与 `docs/guides/runbook.md` 为准。
+
+## 20. 对策略模型的扩展
+
+对 §11 角色模型的扩展。登记格式、机主操作与边界说明见 `docs/architecture/local-acp.md`；本节只记录它对策略模型和管理接口的影响。
+
+- **角色新增可选字段 `agentId`**（`AccessRole.agentId`）：该角色使用的本机 ACP Agent 的 ID；省略即沿用默认 Pi Agent，解除绑定就是去掉这个字段。
+- **登记表独立于策略**：`eabot_config/acp-agents.json` 由机主维护、不入库，保存每个 Agent 的启动命令、参数、工作目录和环境变量。策略只引用 ID；`config.schema.json` 没有登记表的顶层键，通用配置接口因此不回显也写不到它。
+- **绑定条件**（`canBindAcp`）：自定义角色，开启 Agent、关闭定时任务、无工作区、无工具。行为提示与主动推送不参与判断。内置 `guest` 与 `admin` 不能绑定，一个 Agent 只能绑定一个角色。角色只接受 `name`、`agentId`、`push`、`capabilities` 四个字段，夹带启动参数即整份策略无效。
+- **保存时对照登记表**（`ConfigLoader.writeAccessPolicy`）：提交的策略里只要有 Agent 绑定，就要求登记表可用且包含该 Agent，否则 400，`config.json` 与登记表都不改动。登记表损坏或 Agent 被移除后，带绑定的保存一律被拒；修好登记表或先把角色改为「不绑定」才能继续保存。
+- **授权指纹**：`accessGrantFingerprint` 的输入包含整个角色（含 `agentId`），改绑或解除绑定都会让该角色人员的原有授权失效。登记表每次被重新读取都会开启新一代，所有 ACP Agent 的会话随之换代。
+- **黑名单仍然优先**（§11、§14）：被拉黑的人员即使指派了绑定 ACP 的角色，也拿不到角色与授权；保存时一并撤销他的角色指派、收件人引用与后台账号绑定，解黑后只回到游客。
+
+管理接口 `GET`、`PUT /api/admin/access-policy` 在 §12 列出的字段之外增加两个字段：
+
+| 字段 | 含义 |
+|---|---|
+| `agents` | 登记表的公开快照：`{ id, name }` 数组，按 ID 排序。不含启动命令、参数、工作目录与环境变量 |
+| `agentRegistryStatus` | 登记表状态：`ready` 可用，`missing` 文件不存在，`invalid` 文件无法解析 |
+
+登记表与策略的版本号（`revision`）相互独立：机主改了登记表，下一次读取即反映，`revision` 不变。
+
+PUT 因绑定被拒时的 `errors`：
+
+| 情形 | 提示 |
+|---|---|
+| 绑定了未登记的 Agent | 角色 X 绑定了未登记的 ACP Agent Y |
+| 登记表无法解析 | 本机 ACP 登记配置无效，无法校验角色 X 的绑定 |
+| 同一个 Agent 绑定到两个角色 | ACP Agent Y 已由角色 X 绑定，不能同时绑定角色 Z |
+| 内置角色，或能力不满足绑定条件 | 角色 X 绑定本地 ACP 时必须是自定义角色，启用 Agent 并关闭定时、工作区和工具 |
+| `agentId` 不符合 ID 语法，或角色里有其他字段 | 角色 X 配置或能力无效 |
+
+## 21. 边界
+
+- 启动参数只存在于机主维护的登记表；管理后台只读写 Agent 的 ID。
+- 机器人不经过 shell，按登记表原样启动 Agent，参数逐个传入。启动器是否受限由机主保证；传输层不降低 Agent 进程的操作系统权限。
+- 机器人不声明文件与终端能力，Agent 经协议发来的权限请求一律得到 `cancelled`，其余请求得到 method not found。这只是协议层的不代办，不是沙箱：Agent 进程与机器人使用同一个操作系统账号，能自行读写文件和执行命令。
+- Agent 的环境变量就是登记表里的 `env`，不并入机器人进程的环境变量。
+
+## 22. 验收口径（离线）
+
+只用临时目录与合成数据，不启动真实 Agent，不连接网关或现网服务：
+
+- `apps/smbot/tests/acp-registry.test.ts`：登记文件的格式与上限、三种状态、公开快照只含 ID 与名称、替换即换代、入库示例可被真实规则读取。
+- `apps/smbot/tests/acp-access-policy.test.ts`：绑定条件、绑定唯一性、角色不能夹带启动参数、黑名单优先、保存时对照登记表、schema 与运行时规则一致。
+- `apps/smbot/tests/acp-admin-interface.test.ts`：管理接口的公开快照、登记表与策略相互独立、保存校验与审计、经接口拉黑、通用配置接口碰不到登记表。

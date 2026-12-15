@@ -1,7 +1,7 @@
 # 服务经理Bot 配置指南
 
 > 配置化改造（`docs/config-driven-design.md`）落地后的运维手册。
-> 目标读者：部署/运维人员。所有配置项的字段定义在 `eabot_config/config.schema.json`。
+> 目标读者：部署/运维人员。TS 与 Python 共用 `eabot_config/`：`config.schema.json` 的 `access_policy` 已同步现行瘦结构，历史 Python 能力键仍登记在 schema 内供回退；共享 `config.example.json` 保留作旧模板。TS 部署模板用 `eabot_config/smbot.config.example.json`（复制后落盘仍叫 `config.json`），TS 主线现行口径以本文与代码为准。
 
 ## 一、配置文件总览
 
@@ -9,12 +9,19 @@
 |---|---|---|---|
 | `eabot_config/config.json` | 主配置（L0 部署 + L1 策略） | ✅ 是 | 直接编辑 |
 | `eabot_config/secrets.json` | 凭据（L0） | ✅ 是 | 直接编辑 |
-| `eabot_config/local.json` | 本机覆盖（可选，深合并） | ✅ 是 | 直接编辑 |
-| `eabot_config/config.example.json` | 可入库模板 | ❌ 否 | 提交 git |
-| `eabot_config/config.schema.json` | 字段定义/类型/默认值 | ❌ 否 | 提交 git |
+| `eabot_config/local.json` | 本机覆盖（可选，浅合并） | ✅ 是 | 直接编辑 |
+| `eabot_config/config.example.json` | 旧模板（保留，偏 Python 口径） | ❌ 否 | 提交 git |
+| `eabot_config/smbot.config.example.json` | TS 主线部署模板（现行字段；复制为 `config.json`） | ❌ 否 | 提交 git |
+| `eabot_config/config.schema.json` | 字段定义/类型/默认值（共享；`access_policy` 为现行结构，历史 Python 键保留） | ❌ 否 | 提交 git |
+| `eabot_config/acp-agents.json` | 本机 ACP Agent 私有登记（自管启动命令、参数、工作目录、环境变量），机主维护；含密钥 | ✅ 是 | 直接编辑，整文件替换 |
+| `eabot_config/acp-agents.example.json` | 本机 ACP Agent 私有登记模板（只含占位值） | ❌ 否 | 提交 git |
+| `eabot_config/acp-workspace.json` | 预设助手工作区（十种固定预设 × 本机/SSH/WSL 运行位置 + 远程主机；不含凭据） | ✅ 是 | 后台「助手配置」保存（立即生效），或直接编辑（同一份校验，整文件替换） |
+| `eabot_config/acp-workspace.example.json` | 预设助手工作区模板（只含占位值） | ❌ 否 | 提交 git |
 
-加载顺序：`config.json` → `local.json`（深合并覆盖）→ `secrets.json`（凭据合并优先）。
-同一字段后加载的值生效。
+加载顺序（TS）：`config.json` → `local.json` **浅合并**（同名顶层键整键覆盖，不递归）→ `secrets.json`（凭据按需读取）。
+`local.json` 只覆盖开发参数：`access_policy` 与群准入键（`group_whitelist`/`group_blacklist`/`group_ids`/`group_member_whitelist`/`group_member_blacklist`）**只认 `config.json`，不受 `local.json` 覆盖**（权限只有一个事实来源）。
+
+> ACP 登记独立于 `config.json`：机主私有登记（`acp-agents.json`，可含密钥）与预设工作区（`acp-workspace.json`，只能选固定预设与运行位置，写不进凭据）都不是配置项，通用配置接口不回显其内容，角色只在 `access_policy` 里引用助手的 ID。启动命令、参数和环境变量不要写进 `config.json` 或 `local.json`。登记格式、绑定规则与边界见 `docs/architecture/local-acp.md`。
 
 > ⚠️ **为什么叫 `eabot_config/` 而不是 `config/`**（十三章）：WeLinkBot.exe 以
 > 自身所在目录为工作目录创建 `config/config.json`（含 robot_api_key/ws_port）。
@@ -31,7 +38,7 @@
 | **L0 基础设施** | 凭据（secrets.json）+ 部署路径/端口/数据文件路径 | ❌ 需重启 |
 | **L1 策略** | 白名单、权限、阈值、超时、@ 名单、账号正则 | ✅ 5 秒内 |
 | **L2 内容** | `prompts/*.md` + `templates/*.json` | ✅ 5 秒内 |
-| **L3 运行态** | 会话/任务/监听规则数据（state.json 等） | 由代码管理 |
+| **L3 运行态** | 会话等运行数据（state.json 等）；任务/监听数据文件 TS 不再读写，保留供 Python 回退 | 由代码管理 |
 
 改 L1/L2 文件保存后，bot 后台线程（5 秒轮询）自动重载并打日志
 `[配置] ✅ 热重载生效`；改 L0 会打 WARN 提示需重启（进程内仍是旧值）。
@@ -43,10 +50,10 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `ws_url` | `ws://127.0.0.1:4080` | WeLinkBot.exe WS 桥接地址 |
-| `callback_port` | `4081` | HTTP 回调端口（send_msg.py 走它发消息） |
-| `source_repo` | （必填） | WeITSM 源码工作区根目录；启动时校验存在，缺了直接退出 |
-| `codeagent` | （必填，仅回退链） | codeagentcli 可执行文件路径；同上校验。仅 Python 回退版与显式 `SMBOT_AGENT_BACKEND=codeagent` 后端使用；TS 主线默认 Pi，不依赖 |
+| `ws_url` | `ws://127.0.0.1:4080` | WeLinkBot.exe WS 桥接地址。**TS 侧网关地址来自 `SMBOT_WS_URL` 环境变量**（不设置用开发提示口 4180），本键仅 Python 回退版读取 |
+| `callback_port` | `4081` | HTTP 回调端口。**TS 侧监听端口全部来自 `SMBOT_*` 环境变量**（`SMBOT_CALLBACK_PORT`/`SMBOT_ADMIN_PORT`/`SMBOT_UI_PORT`，开发默认 4181/4182/3111），本键仅 Python 回退版读取 |
+| `source_repo` | （Python 必填） | WeITSM 源码工作区根目录。**TS 侧可选**：未配置或不存在只跳过模块扫描，照常启动；Python 回退版启动时校验存在，缺了直接退出 |
+| `codeagent` | （Python 必填，仅回退链） | codeagentcli 可执行文件路径；同上校验。仅 Python 回退版使用；TS 主线 ACP-only，`SMBOT_AGENT_BACKEND=codeagent` 不再启用任何后端，不依赖 |
 | `codeagent_cwd` | `""` | codeagent 工作目录（仅回退链使用） |
 | `codeagent_ca_cert` | `""` | CA 证书路径（仅回退链使用） |
 | `welinkbot_exe` | `""` | WeLinkBot.exe 路径；留空按 `path_search_hints` 探测（支持 `*` 通配） |
@@ -59,19 +66,21 @@
 
 | 字段 | 说明 |
 |---|---|
-| `agent_app_id` / `agent_api_key` | SDK 常驻 serve 后端凭据；缺了自动回落 `-p` 模式 |
-| `ws_secret` | WeLinkBot WS 认证口令（空=不校验） |
+| `agent_app_id` / `agent_api_key` | SDK 常驻 serve 后端凭据（仅 Python 回退版；缺了自动回落 `-p` 模式） |
+| `ws_secret` | WeLinkBot WS 认证口令。TS 读取顺序：`SMBOT_WS_SECRET` 环境变量 → `secrets.json` → `config.json`（空=不校验） |
 | `codehub_token` | 预留：CodeHub MR 查询 |
 
 ## 四、L1 策略字段（改完 5 秒自动生效）
 
 ### 4.1 身份与 @ 识别
 
+> 「必填」沿用 Python 校验口径；TS 侧缺省时按默认值降级运行（如 `self_sender` 为空则关闭防自激比对），现网仍应配齐。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `group_id` | （必填） | 默认群（chat_key 兜底，不限制响应范围） |
 | `self_sender` | （必填） | 机器人 WeLink 公共账号（防自激用） |
-| `admin_acct` | （必填） | 管理员：FAQ 审核批复、/config、跨人操作 |
+| `admin_acct` | （必填） | 管理员：/config、跨人操作（治理模式下角色认定走 `access_policy`，本键仅旧轨与迁移预览用） |
 | `bot_display_name` | 自动推导 | 回复前缀/防自激/值班提醒共用；留空从 self_sender 去 `p_` 推导 |
 | `bot_mention_names` | 兼容名单 | @ 识别名列表；留空用内置历史名单（含 EA 旧名兼容） |
 
@@ -79,20 +88,20 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `group_ids` | `[]`（响应所有群） | 群响应白名单；改完 5 秒生效，无需重启 |
+| `group_whitelist` / `group_ids` | `[]` | 群响应白名单（现行键 `group_whitelist`，`group_ids` 为兼容旧键，两者取并集）。**空名单 fail closed：未列入的群一律静默拒绝**，不是「响应所有群」；改完 5 秒生效 |
 | `internal_group_ids` | `[]` | WeITSM 内部群——信息红线（MR/CR 等）在这些群豁免 |
-| `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留）：/定时 目前仅管理员可用（`isAdmin`），`schedule_allowed` 不再作为授权依据；/监听 仍按此名单 |
+| `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留，仅供 Python 回退）：TS 主线定时/监听已整体下线（`/定时`、`/监听` 回固定下线文案），两键不再参与任何授权 |
 
 ### 4.3 并发/后端
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `agent_backend` | `print` | TS 主线：未配置/`auto`/`sdk`/`print`/`pi` 均映射到 **Pi**（默认 Pi 后端）；仅显式 `SMBOT_AGENT_BACKEND=codeagent` 走旧回退链；Pi 权限门失败返回 NullAgent，不自动回落。见 `docs/architecture/pi-backend.md` |
-| `agent_global_slots` | `8` | Agent 并发槽：TS 主线 Pi 并发闸复用同一字段；Python 回退版 SDK 检视与答疑共享（`-p` 后端强制串行=1，防 EBADF） |
-| `agent_fallback_to_print` | `true` | 仅 Python 回退版/显式 codeagent 后端：SDK 不可用自动回落（TS 主线 Pi 不自动回落） |
+| `agent_backend` | `auto` | TS 主线：**ACP 是唯一 Agent 后端（本机 / SSH / WSL 三个运行位置）**，由访问策略的角色显式绑定（`agentId`）决定；旧取值（`auto`/`pi`/`sdk`/`print`/`http`/`codeagent`）不再启用任何后端，仅 `none`（或 `SMBOT_AGENT_ENABLED=0`）为全局停用开关。见 `docs/architecture/local-acp.md` |
+| `agent_global_slots` | `3`（TS） | Agent 并发槽：每会话键串行 + 全局 slot 上限；Python 回退版 SDK 检视与答疑共享（`-p` 后端强制串行=1，防 EBADF） |
+| `agent_fallback_to_print` | `true` | 仅 Python 回退版：SDK 不可用自动回落（TS 主线无回落，未绑定 ACP 的角色回固定提示） |
 | `agent_permission_mode` | `default` | 仅 Python 回退版：SDK 权限模式 |
 
-**serve 死亡自愈（2026-11-13 起；仅 Python 回退版常驻 serve 后端的语义，TS 主线默认 Pi、不涉及）**：常驻 serve 死亡/僵死时，答疑与路由自动降级 `-p` 并**复用同一会话**继续服务（日志特征：`SDK 未受理即失败(stream_down/connect_failed)，降级 -p`），延迟约 +5~10s 但不再整批回兜底文案。排查看 `logs/bot-stdout.log` 的 `SSE 订阅断开` 与 `[agent] 失败(...)|detail` 行；恢复手段：重启 bot 重新拉起 serve。详见 `docs/design_agent-fallback-fix.md`。
+**serve 死亡自愈（2026-11-13 起；仅 Python 回退版常驻 serve 后端的语义，TS 主线 ACP-only、不涉及）**：常驻 serve 死亡/僵死时，答疑与路由自动降级 `-p` 并**复用同一会话**继续服务（日志特征：`SDK 未受理即失败(stream_down/connect_failed)，降级 -p`），延迟约 +5~10s 但不再整批回兜底文案。排查看 `logs/bot-stdout.log` 的 `SSE 订阅断开` 与 `[agent] 失败(...)|detail` 行；恢复手段：重启 bot 重新拉起 serve。详见 `docs/design_agent-fallback-fix.md`。
 
 ### 4.4 超时/阈值（节选，schema 有完整清单）
 
@@ -104,7 +113,7 @@
 | `context_window` | `8` | 群答疑携带的上下文轮数 |
 | `public_sender_max_rounds` | `5` | 防 bot↔bot 死循环：公共账号连续应答上限 |
 | `module_scan_interval_sec` | `300` | 模块子仓自动扫描周期 |
-| `pending_ttl_sec` | `300` | /定时 /监听 待确认有效期 |
+| `pending_ttl_sec` | `300` | TS 主线：`/推送` 预览后的待确认有效期（超时未确认自动作废）；Python 回退版旧语义为 /定时 /监听 待确认有效期 |
 | `enable_intent_router` | `true` | LLM 意图路由开关 |
 | `account_patterns` | （内置正则） | 账号校验正则（person/group）单一来源 |
 
@@ -116,7 +125,7 @@
 | `duty_reminder_group_id` | `""` | 值班提醒目标群（duty_reminder.py 用） |
 | `duty_reminder_enabled` | `false` | 值班提醒开关（触发时间由 Windows 计划任务控制） |
 
-### 4.6 行为模式（十六章，设计 `docs/design_behavior-module.md`）
+### 4.6 行为模式（十六章，设计 `docs/design_behavior-module.md`；TS 治理轨下 MR 自动检视/续跑/进度整体关闭，本组键现行仅 Python 回退版使用）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -172,23 +181,9 @@
 
 **mr_review 模式行为**：群内出现 codehub MR 链接（免 @）→ 回「收到」表情 → 后台检视（异步不阻塞消息泵）→ 完成后按结论回表情（high→叉；medium/low/none→勾；失败→叉+说明文本）+ 概要消息。同 MR 24h 内不重复检视；@bot 提问照常答疑。
 
-### 4.5 定时任务 v1（管理员后台）
+### 4.5 定时任务 v1（已下线，历史口径见设计文档）
 
-后台「定时」页通过 `/api/admin/schedule*` 管理任务；权限沿用后台登录（cookie/Bearer），不另建授权模型。设计细节见 `docs/design/scheduled-tasks-v2.md`。
-
-| 项 | 说明 |
-|---|---|
-| 系统任务表 | `data_files.tasks_system`（默认 `data/tasks.json`；越界或非字符串路径装配时告警并回退默认）；后台 PUT 整体替换，仅在 `SMBOT_DATA_MODE=shared` 允许，隔离模式 409。合并时会保留 `timezone`/`tick_sec`/未知顶层字段，不会因为只提交 `tasks` 丢配置；`timezone` 必须是合法 IANA 名、`tick_sec` 必须是 5..3600 的整数，否则 400 且不改文件；并发 PUT 由同文件串行锁保护 |
-| 用户任务表 | `data/tasks_user.json`（shared）/ `data/smbot-dev/tasks_user.json`（isolated）；`POST/PATCH/DELETE /api/admin/schedule/tasks*` 原子写 + 单文件串行锁 |
-| 执行记录 | `data/scheduler_runs.jsonl`（shared）/ `data/smbot-dev/scheduler_runs.jsonl`（isolated）；每行一条 JSON，超过 5000 条自动裁剪为最近 4000 条；`GET /api/admin/schedule/runs?taskId=&limit=` 读取（默认 50，最大 500） |
-| 调度状态 | `data/smbot_scheduler_state.json`（shared）/ `data/smbot-dev/smbot_scheduler_state.json`（isolated）；任务文件被删除时清理残留状态；任务文件解析失败时保留状态（修好后继续补跑），仅停用（`enabled:false`）不清理 |
-| 收件人行 | 任务内容中单独一行 `收件人：h00914276,z00100001`（行首可空白并容忍一个 Markdown 列表符 `-`/`*`/`•`；分隔符 `,，、;；` 或空白）；仅 person 账号、自动去重、最多 50 个；去掉该行后的正文不能为空。无该行则只执行不通知；正文提到「收件人」但没解析出收件人行时只给非阻断提示 |
-| 投递语义 | 执行成功 → 逐个私聊收件人（每人一条结果全文）；执行失败/超时 → 全部记 `skipped`，不投递。单个收件人失败只影响该条投递记录，**不改任务状态** |
-| 默认值 | 新建任务：`enabled=true`、`timeout_sec=600`、`retries=1`、`catchup=true`、`catchup_window_sec=3600`；`receiver` 回填创建人操作者，`notify_on` 后台新建固定 `never`（`/定时` 创建时按有无收件人行推导：无收件人 → `always`，即通知创建人） |
-| 审计 | 写操作记入 `logs/admin-audit.jsonl`，分类「定时任务」：`schedule-write`、`schedule-task-create/-update/-delete`（含被拒绝的写） |
-| 环境变量 | `SMBOT_SCHEDULER=1` 才启动调度；`SMBOT_DATA_MODE` 决定加载哪套数据文件 |
-
-后台接口一览：`GET /api/admin/schedule`（数据/路径/模式/调度开关）、`PUT /api/admin/schedule`（仅系统任务表）、`POST /api/admin/schedule/tasks`、`PATCH /api/admin/schedule/tasks/:id`、`DELETE /api/admin/schedule/tasks/:id`、`POST /api/admin/schedule/preview`（cron 下次执行时间 + 收件人解析，cron 非法 400，收件人问题以 `errors[]` 返回 200）、`GET /api/admin/schedule/runs`。
+定时任务与后台「定时任务」管理页已随 ACP-only 升级整体下线：TS 侧没有调度器与环境开关，`/定时` 命令回固定下线文案，存量任务不再执行、不再推送；`data/tasks.json`、`data/tasks_user.json` 与调度状态/执行记录文件原样保留，供 Python 回退按旧语义继续使用。历史接口与数据格式见 `docs/design/scheduled-tasks-v2.md`（历史设计，不删）。
 
 ## 五、L2 内容文件
 
@@ -212,7 +207,7 @@
 
 ## 六、新机器部署（一次性；本节为 Python 回退版部署）
 
-> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；默认 Pi 后端，先在后台「模型配置」保存 provider 与默认模型，不依赖 codeagent 可执行文件）。
+> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；ACP 唯一后端，先登记助手——后台「助手配置」按预设登记（本机/SSH/WSL）或机主维护 `acp-agents.json`——再完成角色分配；TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
 
 ```powershell
 git clone <repo>; cd 服务经理Bot
@@ -240,33 +235,37 @@ python earobot.py
 
 | 场景 | 做法 |
 |---|---|
-| 加一个响应群 | 改 `group_ids` 加群号 → 5 秒生效（或私聊发 `/config` 立即生效） |
+| 加一个响应群 | 改 `group_whitelist`（兼容 `group_ids`）加群号 → 5 秒生效（或私聊发 `/config` 立即生效）；名单为空时所有群静默 |
 | 机器人改名 | 改 `bot_display_name` + `bot_mention_names`（都热生效，含防自激） |
 | 群里被问到 MR 想放行 | 把群号加进 `internal_group_ids` → 红线豁免即时生效 |
 | 公共账号 bot 对刷 | 调低/调高 `public_sender_max_rounds` |
 | 换机器 | 改 L0 路径字段 → **重启**（热加载对 L0 无效，日志会提示） |
 | 修改红线/回复文案 | 编辑 `prompts/`、`templates/` 下对应文件 → 5 秒生效 |
 | 看当前生效值 | 管理员私聊 `/config show` |
+| 让某个角色使用 ACP 助手（本机/SSH/WSL） | 两种登记任选：后台「助手配置」按十种固定预设登记本机/SSH/WSL 助手（保存立即生效，可逐行「测试」连接），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）→ 在分配表把助手分配给内置管理员或自定义角色（一助手一角色，游客不可）→「保存权限策略」。见 `docs/architecture/local-acp.md` |
+| 用 SSH/WSL 远端助手答疑 | 后台「助手配置」先登记远程主机（SSH 别名/主机名/`user@host` 可选端口，或 WSL 发行版名，立即生效）→ 新建助手选远端预设（仅 claude/codex/opencode/codeagent 支持远端）并填远端已存在的绝对工作目录 → 分配角色并保存策略。前提：本机 ssh 无提示可登录且主机已受信、WSL 发行版已装、远端已装适配器并完成 CLI 登录；机器人不代装、不传文件 |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |
-| 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串 |
-| 监听解析太严格/太松 | 调 `watcher_min_confidence`（默认 0.6）→ 热生效 |
-| 新建监听规则想改默认冷却/超时 | `watcher_default_cooldown_sec` / `watcher_default_timeout_sec`（只影响**新建**；存量规则是落盘快照，经 `/监听 修改` 更新） |
-| 换监听用法里的业务示例 | 改 `watcher_usage_example` → 裸 `/监听`、空列表、README 展示的示例同步换 |
-| 改监听交互文案（确认卡片/通知） | 编辑 `templates/watcher-formats.json` → 5 秒生效 |
-| 群话题串台（问新主题带旧上下文） | 群里发 `/新话题`（历史切断，旧话题 `/会话切 tN` 可回） |
-| 查看本会话点（场景×话题） | `/会话`（含活跃时间与当前话题槽） |
-| 群移出内部白名单后旧记忆 | **保留不清理**（key 绑定群号）；重新加入自动续用旧 internal 会话；清理用 `/会话重置` |
-| 闲聊污染技术上下文 | `session_chitchat_split: false` 可关拆分（默认拆） |
-| 话题轮换总开关 | `session_topic_enabled`（关则固定 main 槽） |
+| 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串（Python 回退版） |
+| 监听解析太严格/太松 | （Python 回退）调 `watcher_min_confidence`（默认 0.6）→ 热生效；TS 侧监听已下线 |
+| 新建监听规则想改默认冷却/超时 | （Python 回退）`watcher_default_cooldown_sec` / `watcher_default_timeout_sec`（只影响**新建**；存量规则是落盘快照，经 `/监听 修改` 更新） |
+| 换监听用法里的业务示例 | （Python 回退）改 `watcher_usage_example` → 裸 `/监听`、空列表、README 展示的示例同步换 |
+| 改监听交互文案（确认卡片/通知） | （Python 回退）编辑 `templates/watcher-formats.json` → 5 秒生效 |
+| 在私聊或群聊里换话题 | 单独发 `/新话题`，再发新问题。`/会话 切 main` 回到主话题，`/会话 切 t1` 回到第一个分支。问答、群聊闲聊、日志追问一起切换，其他成员不受影响。关闭 `enable_intent_router` 后话题命令仍然有效。群聊仅受理网关可验证的单独 @ 机器人消息 |
+| 查看本会话点（场景×话题） | `/会话` 显示活跃时间与当前话题。原 ACP 进程退出、空闲回收或授权失效后，切回同名话题也无法续用旧上下文 |
+| 群移出内部白名单后旧记忆 | `internal` 与 `public` 会话分开。重新加入后，只有仍有效的 `internal` 会话可以继续使用。`/会话重置` 清理本人在当前来源的会话 |
+| 群聊闲聊和问答的会话 | 默认分别保留上下文，`session_chitchat_split: false` 可让两者共用会话。私聊始终共用当前话题的问答会话 |
+| 话题开关与分支数 | 关闭 `session_topic_enabled` 时固定使用 `main`。`session_topic_max` 取 2–20 的整数，默认 5，主话题另计。分支全满时再次开话题会清空并复用下一个分支 |
 | 会话命令文案 | 编辑 `templates/session-formats.json` → 5 秒生效 |
 | 回复里「📌 问题」回显太长 | `reply_question_max_chars`（默认 100 截断加 `…`；0=不截断）→ 热生效 |
-| 让某个群自动检视 MR 链接 | `group_behaviors` 加 `"群ID": "mr_review"` → 5 秒生效；群内贴 MR 链接即触发（免 @） |
-| MR 群想临时只做快速分级 | `mr_review_depth: quick` → 热生效（不写 MR 评论/通知，~30s） |
-| MR 检视结论表情不对 | `mr_review_emoji_map`（high/medium/low/none/fail → 表情名；实测勾/叉有效）→ 热生效 |
-| 有人贴链接刷屏 | `mr_review_trigger_accounts` 白名单收紧，或 `mr_review_dedup_window_sec` 调大 |
-| 查检视历史/去重状态 | `state.json` 的 `mr_reviews` 表（mr_url/status/risk_level/emoji_sent/finished_ts） |
+| 让某个群自动检视 MR 链接 | （Python 回退）`group_behaviors` 加 `"群ID": "mr_review"`；TS 治理轨下 MR 自动触发整体关闭 |
+| MR 群想临时只做快速分级 | （Python 回退）`mr_review_depth: quick`（不写 MR 评论/通知，~30s） |
+| MR 检视结论表情不对 | （Python 回退）`mr_review_emoji_map`（high/medium/low/none/fail → 表情名；实测勾/叉有效） |
+| 有人贴链接刷屏 | （Python 回退）`mr_review_trigger_accounts` 白名单收紧，或 `mr_review_dedup_window_sec` 调大 |
+| 查检视历史/去重状态 | （Python 回退）`state.json` 的 `mr_reviews` 表（mr_url/status/risk_level/emoji_sent/finished_ts） |
 
 ## 八、配置出错时的行为
+
+以下启动 fail-fast 行为是 **Python 回退版**的口径（TS 侧 `source_repo` 等路径缺失只跳过对应能力并打日志，端口/网关参数走 `SMBOT_*` 环境变量）：
 
 | 错误 | 表现 |
 |---|---|

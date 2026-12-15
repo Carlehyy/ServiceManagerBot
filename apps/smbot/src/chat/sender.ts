@@ -6,7 +6,7 @@
  *
  * 新策略接线（permission-governance）：
  * - opts.accessPolicy 提供时（生产装配必传）：裸 sendTo/sendText 一律拒（默认拒，零帧），
- *   主动消息只能走 push()，由发送端对每个收件人（含每个分片）调用 authorizePush 校验；
+ *   聊天与调度主动消息走 push()，由发送端逐片检查角色策略；独立消息推送使用自己的逐片守卫；
  * - 固定提示（入口拒绝/引导文案）用 reply()：与 userReply 同通道，但不进 onSent 轨迹、不写群缓冲；
  * - 未提供 accessPolicy 时保持既有行为（仅旧独立单测）。
  */
@@ -16,6 +16,7 @@ import type { GatewayClient } from "../gateway/client.js"
 import { emojiReplyAction, quoteReplyAction, sendTextAction, type ActionFrame } from "../gateway/protocol.js"
 import { authorizePush, type AccessPolicy, type PushKind } from "../acl/access-policy.js"
 import { log } from "../logger.js"
+import { normalizePersonId } from "../validators.js"
 import { splitMessage } from "./messaging.js"
 import { replyMode, REPLY_QUOTE } from "./reply.js"
 
@@ -97,6 +98,14 @@ export type PushTarget = string | string[]
 /** 逐片来源复核：每个分片发送前回调，返回 false 视为来源已失效（如后台账号解绑、任务已删/撤权），中止后续分片。 */
 export type PushRecheck = () => boolean
 
+export type DirectedPushStop = "source_revoked" | "recipient_out_of_scope" | "directory_unavailable" | "recipient_unavailable" | "recipient_changed"
+
+export interface DirectedPushResult {
+  sentChunks: number
+  totalChunks: number
+  code?: DirectedPushStop | "send_failed"
+}
+
 export interface MessengerOptions {
   chunkChars?: number
   chunkGapMs?: number
@@ -104,7 +113,7 @@ export interface MessengerOptions {
   /** 出站旁路（只观察，不影响发送结果；抛错被吞掉）。 */
   onSent?: (notice: SentNotice) => void
   /**
-   * 新策略接线（生产装配必传）：开启后裸 sendTo/sendText 默认拒，主动消息走 push()。
+   * 新策略接线（生产装配必传）：开启后裸 sendTo/sendText 默认拒，聊天与调度主动消息走 push()。
    * 未提供仅用于旧独立单测的既有方法行为。
    */
   accessPolicy?: () => AccessPolicy | null
@@ -175,6 +184,35 @@ export class Messenger {
         : { recipient: decision.recipient, ok: false, reason: delivered.reason ?? "send_failed" })
     }
     return { ok: outcomes.length > 0 && outcomes.every((o) => o.ok), outcomes }
+  }
+
+  /** 预览和投递共用实际分片及编号。 */
+  directedPushParts(text: string): string[] {
+    const chunks = splitMessage(text, Math.max(2, this.opts.chunkChars ?? 1200), true)
+    return chunks.length > 1 ? chunks.map((part, i) => `(${i + 1}/${chunks.length})\n${part}`) : chunks
+  }
+
+  /** Web/MCP 单人派发：每片必须复核来源与收件人（复核可异步，在线目录每次重查），不将正文写入出站轨迹。 */
+  async sendDirectedPush(text: string, recipient: string, recheck: () => DirectedPushStop | null | Promise<DirectedPushStop | null>): Promise<DirectedPushResult> {
+    const parts = this.directedPushParts(text)
+    const totalChunks = parts.length
+    let sentChunks = 0
+    const target = normalizePersonId(recipient)
+    if (!text || !target || target !== recipient) return { sentChunks, totalChunks, code: "recipient_unavailable" }
+    for (const part of parts) {
+      let code: DirectedPushStop | null
+      try { code = await recheck() } catch { code = "source_revoked" }
+      if (code !== null) return { sentChunks, totalChunks, code: code ?? "source_revoked" }
+      try {
+        if (!await this.transport.send(sendTextAction(recipient, part))) return { sentChunks, totalChunks, code: "send_failed" }
+      } catch {
+        return { sentChunks, totalChunks, code: "send_failed" }
+      }
+      sentChunks++
+      const gap = this.opts.chunkGapMs ?? 400
+      if (sentChunks < totalChunks && gap > 0) await new Promise((resolve) => setTimeout(resolve, gap))
+    }
+    return { sentChunks, totalChunks }
   }
 
   async quoteReply(receiverId: string, msgId: string, text: string): Promise<boolean> {

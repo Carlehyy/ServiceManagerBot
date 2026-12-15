@@ -1,39 +1,48 @@
-import { Bot, ChevronRight, TriangleAlert, UserRound, Wrench } from 'lucide-react'
+import { useId, useState } from 'react'
+import { Bot, ChevronDown, TriangleAlert, UserRound } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Spike } from '@/components/layout'
 import { cn } from '@/lib/utils'
 import {
+  backendLabel,
   fmtDuration,
   fmtWhen,
   outcomeBadgeVariant,
   outcomeLabel,
-  roleBadgeVariant,
-  roleLabel,
-  stepKindLabel,
   turnKindBadgeVariant,
   turnKindLabel,
+  type BadgeVariant,
 } from './sessionsFormat'
-import type { DetailMessage, SessionTrace, SessionTurn, TraceStep } from './sessionsApi'
+import {
+  extraRepliesOf,
+  fmtActiveTime,
+  fmtDayTime,
+  turnBotTextOf,
+  turnErrorOf,
+  turnFailed,
+  turnSummaryOf,
+  turnTimeMs,
+  tsToMs,
+  turnsNewestFirst,
+} from './sessionsFlow'
+import type { DetailMessage, SessionTrace, SessionTurn } from './sessionsApi'
 
-/** 原始问答气泡：历史数据、以及有轨迹时另开的“原始问答记录”共用。 */
+/** 原始问答气泡：站在用户视角，用户消息靠右，Bot 回复靠左。 */
 export function MessageBubble({ message }: { message: DetailMessage }) {
   const isUser = message.role === 'user'
   return (
-    <div className={cn('flex gap-2', isUser ? 'justify-start' : 'justify-end')}>
-      <div
-        className={cn(
-          'max-w-[92%] min-w-0 rounded-xl border px-3 py-2 text-sm',
-          isUser ? 'bg-muted/50' : 'border-primary/20 bg-primary/5',
-        )}
-      >
-        <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+    <div className={cn('flex gap-2', isUser ? 'justify-end' : 'justify-start')}>
+      <div className={cn('max-w-[92%] min-w-0 rounded-2xl px-4 py-3 text-sm', isUser ? 'bg-accent' : 'bg-secondary')}>
+        <div className={cn('mb-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground', isUser && 'justify-end')}>
           {isUser ? <UserRound className="size-3" /> : <Bot className="size-3" />}
           <span>{isUser ? '用户' : 'Bot'}</span>
           {message.sender ? <span className="font-mono">{message.sender}</span> : null}
           {message.fromKb ? <Badge variant="info">知识库</Badge> : null}
-          <span className="ml-auto">{fmtWhen(message.ts)}</span>
+          <span>{fmtWhen(message.ts)}</span>
         </div>
-        <p className="whitespace-pre-wrap break-words leading-6">
+        <p className={cn('whitespace-pre-wrap break-words leading-6', !isUser && 'text-muted-foreground')}>
           {message.text || <span className="text-muted-foreground">（空消息）</span>}
         </p>
       </div>
@@ -43,22 +52,12 @@ export function MessageBubble({ message }: { message: DetailMessage }) {
 
 export function MessageList({ messages }: { messages: DetailMessage[] }) {
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {messages.map((m, i) => (
         <MessageBubble key={`${m.role}-${String(m.ts)}-${i}`} message={m} />
       ))}
     </div>
   )
-}
-
-/** 详情接口的 ts 可能是毫秒数，也可能是 chat.jsonl 里的时间字符串。 */
-function tsToMs(ts: number | string): number {
-  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0
-  const raw = ts.trim()
-  if (!raw) return 0
-  if (/^\d{10,}$/.test(raw)) return Number(raw)
-  const parsed = Date.parse(raw)
-  return Number.isNaN(parsed) ? 0 : parsed
 }
 
 /**
@@ -107,7 +106,7 @@ export function TraceNotice({ trace }: { trace: SessionTrace }) {
   if (trace.available) {
     if (!trace.reason && trace.notes.length === 0) return null
     return (
-      <div className="space-y-1">
+      <div className="flex flex-col gap-1">
         {trace.reason ? <p className="text-xs text-muted-foreground">{trace.reason}</p> : null}
         {trace.notes.map((n) => (
           <p key={n} className="text-xs text-muted-foreground">
@@ -124,9 +123,9 @@ export function TraceNotice({ trace }: { trace: SessionTrace }) {
       <AlertDescription>
         <p className="break-words">{trace.reason || '升级前的历史数据没有执行过程记录，仅还原问答。'}</p>
         {trace.notes.length > 0 ? (
-          <ul className="mt-1 list-inside list-disc space-y-0.5">
+          <ul className="mt-1 list-inside list-disc">
             {trace.notes.map((n) => (
-              <li key={n}>{n}</li>
+              <li key={n} className="mt-0.5 first:mt-0">{n}</li>
             ))}
           </ul>
         ) : null}
@@ -136,269 +135,187 @@ export function TraceNotice({ trace }: { trace: SessionTrace }) {
   )
 }
 
-interface ToolCall {
-  name: string
-  args: string
-  result: string
-  isError: boolean
-  durationMs: number
-  sessionId: string
+/** 回合结果的文字颜色：与列表结果徽标同色，这里只着色不加底，贴近设计稿的「已回复」。对话区与执行过程共用。 */
+export const OUTCOME_TEXT: Record<BadgeVariant, string> = {
+  default: 'text-success',
+  secondary: 'text-secondary-foreground',
+  destructive: 'text-destructive',
+  info: 'text-cold',
+  warning: 'text-warning',
+  premium: 'text-premium',
+  outline: 'text-foreground',
+  ghost: 'text-muted-foreground',
 }
 
-/** 把 tool_start / tool_end 按工具名配对；配不上的也单独展示，不吞掉过程。 */
-function pairToolCalls(steps: TraceStep[]): { calls: ToolCall[]; others: TraceStep[] } {
-  const calls: ToolCall[] = []
-  const others: TraceStep[] = []
-  const pending = new Map<string, TraceStep[]>()
-  for (const step of steps) {
-    if (step.kind === 'tool_start') {
-      const key = step.tool || 'tool'
-      const queue = pending.get(key) ?? []
-      queue.push(step)
-      pending.set(key, queue)
-      continue
-    }
-    if (step.kind === 'tool_end') {
-      const key = step.tool || 'tool'
-      const start = pending.get(key)?.shift()
-      calls.push({
-        name: step.tool || start?.tool || '工具',
-        args: start?.args ?? '',
-        result: step.result || step.text,
-        isError: step.isError,
-        durationMs: step.durationMs || start?.durationMs || 0,
-        sessionId: step.sessionId || start?.sessionId || '',
-      })
-      continue
-    }
-    others.push(step)
-  }
-  for (const queue of pending.values()) {
-    for (const start of queue) {
-      calls.push({
-        name: start.tool || '工具',
-        args: start.args,
-        result: start.result,
-        isError: start.isError,
-        durationMs: start.durationMs,
-        sessionId: start.sessionId,
-      })
-    }
-  }
-  return { calls, others }
-}
-
-function StepText({ label, text, error }: { label: string; text: string; error?: boolean }) {
-  return (
-    <div className="min-w-0">
-      <p className="mb-1 text-[11px] font-medium text-muted-foreground">{label}</p>
-      {text ? (
-        <pre
-          className={cn(
-            'max-h-56 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-[11px] leading-5 whitespace-pre-wrap break-all',
-            error && 'text-destructive',
-          )}
-        >
-          {text}
-        </pre>
-      ) : (
-        <p className="text-[11px] text-muted-foreground">—</p>
-      )}
-    </div>
-  )
-}
-
-function ToolCallRow({ call }: { call: ToolCall }) {
-  return (
-    <details className="group/tool rounded-md border bg-card">
-      <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs">
-        <ChevronRight className="size-3.5 shrink-0 transition-transform group-open/tool:rotate-90" />
-        <Wrench className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="font-mono font-semibold">{call.name}</span>
-        {call.isError ? <Badge variant="destructive">错误</Badge> : <Badge variant="outline">完成</Badge>}
-        {call.durationMs > 0 ? <span className="text-muted-foreground">耗时 {fmtDuration(call.durationMs)}</span> : null}
-        {call.sessionId ? (
-          <span className="max-w-[14rem] truncate font-mono text-[10px] text-muted-foreground">{call.sessionId}</span>
-        ) : null}
-        {!call.args && !call.result ? <span className="text-muted-foreground">（无参数/结果）</span> : null}
-      </summary>
-      <div className="space-y-2 border-t px-3 py-2">
-        <StepText label="参数" text={call.args} />
-        <StepText label="结果" text={call.result} error={call.isError} />
-      </div>
-    </details>
-  )
-}
-
-function OtherStepRow({ step }: { step: TraceStep }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border bg-card px-3 py-2 text-xs">
-      <Badge variant="outline">{stepKindLabel(step.kind)}</Badge>
-      {step.tool ? <span className="font-mono">{step.tool}</span> : null}
-      {step.durationMs > 0 ? <span className="text-muted-foreground">耗时 {fmtDuration(step.durationMs)}</span> : null}
-      {step.text ? <span className="min-w-0 break-words text-muted-foreground">{step.text}</span> : null}
-      {step.isError ? <Badge variant="destructive">错误</Badge> : null}
-    </div>
-  )
-}
-
-function TurnCard({ turn, trace }: { turn: SessionTurn; trace: SessionTrace }) {
-  const { calls, others } = pairToolCalls(turn.steps)
-  const assistantText = turn.steps
-    .filter((s) => s.kind === 'assistant')
-    .map((s) => s.text)
-    .filter(Boolean)
-    .join('\n\n')
-  // 提前结束的回合（管理指令切换、审核批复、定时待确认、附件下载失败等）写侧只填 outbound.replies
-  // 的分条发送内容，没有 outbound.text 也没有 assistant 步骤；这里用 replies 兜底，避免显示"（没有推送文本）"。
-  const replies = (turn.outbound?.replies ?? []).filter((r) => r.trim() !== '')
-  const repliesJoined = replies.join('\n\n')
-  const botText = turn.outbound?.text || assistantText || repliesJoined
-  // 正常回合 outbound.text 已包含整段回复，replies 只是同一段文本的分条：不重复铺一遍。
-  // 仅当分多条、或单条内容与正文不同（提前结束只发了分条）时才单独列出，并做截断。
-  const repliesAreBody = repliesJoined !== '' && repliesJoined.trim() === botText.trim()
-  const showReplies =
-    !repliesAreBody && (replies.length > 1 || (replies.length === 1 && replies[0].trim() !== botText.trim()))
+/**
+ * 单个回合：失败回合默认展开完整对话，其余折叠成一行摘要；点击标题切换。
+ * 展开区始终保留在 DOM 中（仅隐藏），让 aria-controls 始终指向真实节点。
+ */
+function TurnCard({ turn, onShowExecution }: { turn: SessionTurn; onShowExecution?: () => void }) {
+  const bodyId = useId()
+  const failed = turnFailed(turn)
+  const [open, setOpen] = useState(failed)
+  const errorText = turnErrorOf(turn)
+  const botText = turnBotTextOf(turn)
+  const replies = extraRepliesOf(turn)
   const isPush = turn.kind === 'push'
-  const isLegacy = turn.kind === 'turn' && turn.traceSource !== 'trajectory' && turn.traceSource !== 'tool_audit'
-  const errorText = turn.error || turn.outbound?.error || ''
+  // 与原先「执行过程」自动展开的判定保持一致：有错误文本，或任一步骤报错。
+  const failedSteps = Boolean(errorText) || turn.steps.some((step) => step.isError)
+  // 仅失败回合展示的排查信息
   const meta = [
     turn.intent ? `意图：${turn.intent}` : '',
-    turn.agentBackend ? `后端：${turn.agentBackend}` : '',
+    turn.agentBackend ? `后端：${backendLabel(turn.agentBackend)}` : '',
+    // ACP 回合带 Agent ID：与后端并列展示，轨迹里的 agentId 据此可见。
+    turn.agentId ? `Agent：${turn.agentId}` : '',
     turn.agentSlot ? `槽位：${turn.agentSlot}` : '',
     turn.sceneKey ? `场景：${turn.sceneKey}` : '',
     turn.runId ? `run：${turn.runId}` : '',
   ].filter(Boolean)
+  // 错误框里的补充信息按段渲染：窄屏换行时不会把「耗时」这类词从中间断开。
+  const failureContext = [
+    turn.agentBackend ? `后端 ${backendLabel(turn.agentBackend)}` : '',
+    turn.durationMs > 0 ? `耗时 ${fmtDuration(turn.durationMs)}` : '',
+  ].filter(Boolean)
+  const summary = turnSummaryOf(turn)
 
   return (
-    <article className="overflow-hidden rounded-xl border bg-card">
-      <header className="flex flex-wrap items-center gap-1.5 border-b bg-muted/30 px-3 py-2">
-        <Badge variant={turnKindBadgeVariant(turn.kind)}>{turnKindLabel(turn.kind)}</Badge>
-        {turn.role ? <Badge variant={roleBadgeVariant(turn.role)}>{roleLabel(turn.role)}</Badge> : null}
-        {isLegacy ? <Badge variant="outline">历史回合</Badge> : null}
-        <span className="text-[11px] text-muted-foreground">{fmtWhen(turn.ts || turn.at)}</span>
-        {turn.durationMs > 0 ? (
-          <span className="text-[11px] text-muted-foreground">耗时 {fmtDuration(turn.durationMs)}</span>
-        ) : null}
-        {turn.outcome ? <Badge variant={outcomeBadgeVariant(turn.outcome)}>{outcomeLabel(turn.outcome)}</Badge> : null}
-        {turn.turnId ? <span className="ml-auto font-mono text-[10px] text-muted-foreground">{turn.turnId}</span> : null}
-      </header>
+    <article className="min-w-0 overflow-hidden rounded-xl border border-border/80 bg-card">
+      <Button
+        type="button"
+        variant="ghost"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setOpen((value) => !value)}
+        className="group h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/25"
+      >
+        <span className="flex shrink-0 flex-wrap items-center gap-2">
+          <span className="rounded-full bg-secondary px-3 py-1 text-xs font-medium text-foreground">{fmtActiveTime(turnTimeMs(turn))}</span>
+          {turn.kind !== 'turn' ? <Badge variant={turnKindBadgeVariant(turn.kind)}>{turnKindLabel(turn.kind)}</Badge> : null}
+          {turn.outcome ? (
+            <span className={cn('text-xs font-semibold', OUTCOME_TEXT[outcomeBadgeVariant(turn.outcome)])}>{outcomeLabel(turn.outcome)}</span>
+          ) : null}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] leading-5 text-muted-foreground">
+            {summary || (isPush ? '推送回合' : '没有提问内容')}
+          </span>
+          {botText && !open ? <span className="mt-0.5 block truncate text-xs leading-5 text-muted-foreground/80">{botText}</span> : null}
+        </span>
+        <ChevronDown
+          aria-hidden
+          className={cn('mt-1 size-4 shrink-0 text-muted-foreground transition-transform group-hover:text-foreground', open && 'rotate-180')}
+        />
+      </Button>
 
-      <div className="space-y-2.5 px-3 py-3">
-        {isLegacy ? (
-          <Alert variant="warning" className="py-2">
-            <TriangleAlert />
-            <AlertTitle>历史回合</AlertTitle>
-            <AlertDescription className="break-words">
-              {trace.reason || '升级前的历史数据没有执行过程记录，仅还原问答。'}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
+      <div id={bodyId} hidden={!open} className="flex min-w-0 flex-col gap-3 border-t border-border/80 px-4 pb-4 pt-4">
         {turn.inbound && (turn.inbound.text || turn.inbound.quoted) ? (
-          <div className="min-w-0 rounded-lg border bg-muted/40 px-3 py-2">
-            <p className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              <UserRound className="size-3" />
-              用户
-              {turn.role ? <span>{roleLabel(turn.role)}</span> : null}
-              {turn.person ? <span className="font-mono">{turn.person}</span> : null}
-            </p>
-            {turn.inbound.text ? (
-              <p className="whitespace-pre-wrap break-words text-sm leading-6">{turn.inbound.text}</p>
-            ) : null}
-            {turn.inbound.quoted ? (
-              <p className="mt-1 break-words text-[11px] text-muted-foreground">引用：{turn.inbound.quoted}</p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {botText || isPush ? (
-          <div
-            className={cn(
-              'min-w-0 rounded-lg border px-3 py-2',
-              isPush ? 'border-warning/30 bg-warning-surface' : 'border-primary/20 bg-primary/5',
-            )}
-          >
-            <p className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Bot className="size-3" />
-              {isPush ? '推送内容' : 'Bot 回复'}
-              {turn.outbound?.fromKb ? <Badge variant="info">知识库</Badge> : null}
-              {turn.outbound?.sent === false ? <Badge variant="warning">未发送</Badge> : null}
-              {turn.traceSource === 'push' ? <Badge variant="outline">push</Badge> : null}
-            </p>
-            {botText ? (
-              <p className="whitespace-pre-wrap break-words text-sm leading-6">{botText}</p>
-            ) : (
-              <p className="text-xs text-muted-foreground">（没有推送文本）</p>
-            )}
-            {showReplies ? (
-              <div className="mt-2 border-t pt-1.5">
-                <p className="text-[11px] text-muted-foreground">连续回复 {replies.length} 条</p>
-                <ul className="mt-1 space-y-1">
-                  {replies.map((r, i) => (
-                    <li
-                      key={`${i}-${r.slice(0, 12)}`}
-                      className="line-clamp-3 overflow-hidden whitespace-pre-wrap break-words rounded bg-background/60 px-1.5 py-1 text-[11px] leading-5 text-muted-foreground"
-                    >
-                      {r}
-                    </li>
-                  ))}
-                </ul>
+          <div className="flex justify-end">
+            <div className="min-w-0 max-w-[85%]">
+              <div className="rounded-2xl bg-accent px-4 py-3">
+                {turn.inbound.text ? <p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground">{turn.inbound.text}</p> : null}
+                {turn.inbound.quoted ? (
+                  <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">引用：{turn.inbound.quoted}</p>
+                ) : null}
               </div>
-            ) : null}
+              <p className="mt-1.5 text-right text-xs text-muted-foreground">{turn.person || '用户'}</p>
+            </div>
           </div>
         ) : null}
 
-        {errorText ? (
-          <Alert variant="destructive" className="py-2">
-            <TriangleAlert />
-            <AlertDescription className="break-words">失败：{errorText}</AlertDescription>
-          </Alert>
+        {/* 失败但没有回复文本的回合（例如模型超时）也要有 Bot 行，否则错误提示无处展示。 */}
+        {botText || isPush || errorText ? (
+          <div className="flex items-start gap-3">
+            <Spike size={36} className="mt-0.5 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-foreground">服务经理 Bot</span>
+                <span className="text-xs text-muted-foreground">{fmtDayTime(turnTimeMs(turn))}</span>
+                {turn.outbound?.sent === false ? <Badge variant="warning">未发送</Badge> : null}
+                {turn.traceSource === 'push' ? <Badge variant="outline">push</Badge> : null}
+              </div>
+              <div className="rounded-2xl bg-secondary px-4 py-3">
+                {turn.outbound?.fromKb ? <Badge variant="info" className="mb-2">知识库</Badge> : null}
+                {botText ? (
+                  <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground">{botText}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">{isPush ? '（没有推送文本）' : '（没有回复内容）'}</p>
+                )}
+                {replies.length > 0 ? (
+                  <div className="mt-2 border-t border-border pt-1.5">
+                    <p className="text-xs text-muted-foreground">连续回复 {replies.length} 条</p>
+                    <ul className="mt-1 flex flex-col gap-1">
+                      {replies.map((reply, index) => (
+                        <li
+                          key={`${index}-${reply.slice(0, 12)}`}
+                          className="line-clamp-3 overflow-hidden whitespace-pre-wrap break-words rounded bg-card/60 px-1.5 py-1 text-xs leading-5 text-muted-foreground"
+                        >
+                          {reply}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {errorText ? (
+                  <div className="mt-3 rounded-xl border border-border/80 bg-card p-2">
+                    <Alert className="border-0 bg-accent px-3 py-2.5 text-destructive">
+                      <TriangleAlert />
+                      <AlertTitle className="break-words">
+                        <span className="sr-only">执行失败：</span>
+                        {errorText}
+                      </AlertTitle>
+                      {failureContext.length > 0 ? <AlertDescription className="break-words">
+                        {failureContext.map((part, index) => (
+                          <span key={part} className="whitespace-nowrap">{index > 0 ? ' · ' : ''}{part}</span>
+                        ))}
+                      </AlertDescription> : null}
+                    </Alert>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
         ) : null}
 
-        {calls.length > 0 || others.length > 0 ? (
-          <details className="group/steps rounded-lg border bg-muted/20">
-            <summary className="flex cursor-pointer flex-wrap items-center gap-1.5 px-3 py-2 text-xs font-medium">
-              <ChevronRight className="size-3.5 transition-transform group-open/steps:rotate-90" />
-              <Wrench className="size-3.5 text-muted-foreground" />
-              执行过程
-              <Badge variant="outline">{calls.length} 工具</Badge>
-              <Badge variant="outline">{turn.steps.length} 步骤</Badge>
-            </summary>
-            <div className="space-y-2 border-t px-3 py-2">
-              {calls.map((call, i) => (
-                <ToolCallRow key={`${call.name}-${i}`} call={call} />
-              ))}
-              {others
-                .filter((s) => s.kind !== 'assistant')
-                .map((step, i) => (
-                  <OtherStepRow key={`${step.kind}-${i}`} step={step} />
-                ))}
-            </div>
-          </details>
+        {failed ? (
+          <p className="text-xs font-medium text-destructive">
+            {onShowExecution ? (
+              <Button
+                type="button"
+                variant="link"
+                onClick={onShowExecution}
+                className="h-auto rounded-sm p-0 text-xs font-medium text-destructive hover:text-destructive/80 focus-visible:ring-2 focus-visible:ring-ring/25 xl:hidden"
+              >
+                失败回合已自动展开执行过程
+              </Button>
+            ) : null}
+            {/* 窄屏下执行过程排在对话下方，文案改为可点击跳转；桌面端双栏并排，只保留说明。 */}
+            <span className={onShowExecution ? 'hidden xl:inline' : undefined}>失败回合已自动展开执行过程</span>
+          </p>
+        ) : null}
+
+        {failedSteps && meta.length > 0 ? (
+          <p className="flex flex-wrap gap-x-3 gap-y-1 border-t border-border/80 pt-3 text-xs text-muted-foreground">
+            {meta.map((item) => (
+              <span key={item} className="break-all">
+                {item}
+              </span>
+            ))}
+          </p>
         ) : null}
       </div>
-
-      {meta.length > 0 ? (
-        <footer className="flex flex-wrap gap-x-3 gap-y-1 border-t px-3 py-2 text-[10px] text-muted-foreground">
-          {meta.map((m) => (
-            <span key={m} className="break-all">
-              {m}
-            </span>
-          ))}
-        </footer>
-      ) : null}
     </article>
   )
 }
 
-/** 回合时间线：用户 → Bot，工具调用按 start/end 配对折叠展示。 */
-export function TurnTimeline({ turns, trace }: { turns: SessionTurn[]; trace: SessionTrace }) {
+/** 对话记录：最新回合在前，失败回合默认展开、其余折叠为摘要行。 */
+export function TurnTimeline({ turns, onShowExecution }: { turns: SessionTurn[]; onShowExecution?: () => void }) {
   return (
-    <div className="space-y-3">
-      {turns.map((turn, i) => (
-        <TurnCard key={`${turn.turnId || turn.at}-${i}`} turn={turn} trace={trace} />
+    <ol aria-label="对话回合" className="flex min-w-0 flex-col gap-3">
+      {turnsNewestFirst(turns).map((turn, index) => (
+        <li key={turn.turnId || `${turn.at}-${index}`} className="min-w-0">
+          <TurnCard turn={turn} onShowExecution={onShowExecution} />
+        </li>
       ))}
-    </div>
+    </ol>
   )
 }

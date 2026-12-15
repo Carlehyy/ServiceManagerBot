@@ -1,11 +1,9 @@
 /** 意图 handler（对拍 eabot/intent/handlers.py 中 help/chitchat/skill/qa/session/config）。 */
-import path from "node:path"
 import { pyRegex } from "../../pyre.js"
-import { DATA_FILE_DEFAULTS } from "../../paths.js"
-import { groupIdFromKey, isDmKey, isGroupKey, normalizeId, personIdFromKey } from "../../session/keys.js"
+import { isDmKey, normalizeId, personIdFromKey } from "../../session/keys.js"
 import { fmtTime } from "../util.js"
 import {
-  adminAcct, answerTimeout, botName, clip, infoRedline, isAdmin, kbReply, maxReplyLen,
+  acpFailure, adminAcct, answerTimeout, botName, clip, infoRedline, isAdmin, kbReply, maxReplyLen,
   outboundHint, roleOf,
   type BotDeps, type HandlerInput, type HandlerResult,
 } from "../context.js"
@@ -15,10 +13,6 @@ export interface CoreHandlerDeps extends BotDeps {
   groupBehavior: (groupId: string) => string
   reloadConfig?: () => "changed" | "same" | { error: string }
   configSnapshot?: () => Record<string, unknown>
-}
-
-function absOrJoin(baseDir: string, p: string): string {
-  return path.isAbsolute(p) ? p : path.join(baseDir, p)
 }
 
 const SKILL_FALLBACK: Record<string, string> = { codehub: "codehub-skill", onebox: "onebox-cli", wiki: "wiki-cli" }
@@ -39,7 +33,7 @@ function key(d: BotDeps, chatKey: string, scene: string): string {
 }
 
 export function handleHelp(d: BotDeps): HandlerResult {
-  return kbReply(d.templates.text("help-text.md") || "（能力清单模板缺失，请检查 templates/help-text.md）")
+  return kbReply(d.templates.text("acp-help-text.md") || "能力清单暂不可用。")
 }
 
 export async function handleChitchat(d: BotDeps, h: HandlerInput): Promise<HandlerResult> {
@@ -47,8 +41,10 @@ export async function handleChitchat(d: BotDeps, h: HandlerInput): Promise<Handl
     question: h.question, context: h.context.slice(0, isDmKey(h.chatKey) ? 2200 : 300), info_redline: infoRedline(d, h.chatKey),
     outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, chitchatScene(d, h.chatKey)), { kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })) || "收到～"
-  return kbReply(clip(answer, maxReplyLen(d)))
+  const result = await d.agent.askResult(prompt, key(d, h.chatKey, chitchatScene(d, h.chatKey)), {
+    kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender), source: h.agentSource,
+  })
+  return acpFailure(h, result) ?? kbReply(clip((result.ok ? result.text : "") || "收到～", maxReplyLen(d)))
 }
 
 export async function handleSkill(d: BotDeps, intent: string, h: HandlerInput): Promise<HandlerResult> {
@@ -58,34 +54,33 @@ export async function handleSkill(d: BotDeps, intent: string, h: HandlerInput): 
     skill_name: skill, user_cmd: stripCommandPrefix(h.question, intent), context: h.context.slice(0, 200),
     info_redline: infoRedline(d, h.chatKey), outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = (await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })) || "操作未能完成，请稍后再试。"
-  return kbReply(clip(answer, maxReplyLen(d)))
+  const result = await d.agent.askResult(prompt, key(d, h.chatKey, "chat"), {
+    timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender), source: h.agentSource,
+  })
+  return acpFailure(h, result) ?? kbReply(clip((result.ok ? result.text : "") || "操作未能完成，请稍后再试。", maxReplyLen(d)))
 }
 
-/** 答疑（answer_question）：FAQ 优先 → 源码分析；私聊不限长，群聊截断。 */
+/** 由角色绑定的 ACP 助手答疑，私聊保留完整回答，群聊按长度截断。 */
 export async function answerQuestion(d: CoreHandlerDeps, h: HandlerInput): Promise<HandlerResult> {
   const isPrivate = isDmKey(h.chatKey)
-  const gid = isGroupKey(h.chatKey) ? groupIdFromKey(h.chatKey) : ""
-  const mrFaq = gid && d.groupBehavior(gid) === "mr_review" ? path.join(d.baseDir, DATA_FILE_DEFAULTS.faq_mr_review) : ""
-  const prompt = d.prompts.get("qa", {
+  const prompt = d.prompts.get("acp-qa", {
     question: h.question,
     scope_line: isPrivate ? "私聊中有这么一个问题" : "群里有这么一个问题",
     length_line: isPrivate ? "最终输出完整、清晰的回答，可分段、可用列表，不要加字数限制。" : "最终只输出可直接发回群里的极简回答（100 字以内，最多 2 句话，不要列表）。",
-    image_hint: h.imagePath ? `以下是用户发来的图片/文件路径，请用 Read 工具查看其内容：\n${h.imagePath}\n\n` : "",
+    image_hint: h.imagePath ? `以下是用户发来的图片/文件路径，可在有权访问时查看其内容：\n${h.imagePath}\n\n` : "",
     context: h.context,
-    // live("faq_path") 在装配层已经是绝对路径；相对路径才拼 baseDir（直接 path.join 会得到 base\\base\\data\\FAQ.md 这种无效路径）。
-    faq_path: absOrJoin(d.baseDir, String(d.live("faq_path", DATA_FILE_DEFAULTS.faq))),
-    mr_faq_path: mrFaq,
-    mr_knowledge_path: mrFaq ? path.join(d.baseDir, "prompts", "_shared", "mr-knowledge.md") : "",
     source_repo: String(d.live("source_repo", "")),
     modules_desc: String(d.live("modules_desc", "")),
     info_redline: infoRedline(d, h.chatKey),
-    // send_msg.py 主动外发指引按角色条件化：仅管理员交办场景保留（说明书 §2.4/§7）
-    outbound_hint: outboundHint(d, h.sender),
   })
-  const answer = await d.agent.ask(prompt, key(d, h.chatKey, "chat"), { timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender) })
-  if (!answer) return { answer: "抱歉，这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", fromKb: false, writeKb: true }
-  return { answer: isPrivate ? answer : clip(answer, maxReplyLen(d)), fromKb: false, writeKb: true }
+  const result = await d.agent.askResult(prompt, key(d, h.chatKey, "chat"), {
+    timeoutSec: answerTimeout(d) * 2, kind: "chat", requesterId: h.sender, role: roleOf(d, h.sender), source: h.agentSource,
+  })
+  const failure = acpFailure(h, result)
+  if (failure) return failure
+  const answer = result.ok ? result.text : ""
+  if (!answer) return { answer: "这个问题处理超时或未能生成回答，请稍后重试，或简化问题后再问。", fromKb: false }
+  return { answer: isPrivate ? answer : clip(answer, maxReplyLen(d)), fromKb: false }
 }
 
 const SESSION_FMT = "session-formats.json"
@@ -101,14 +96,19 @@ export function handleSession(d: BotDeps, h: HandlerInput): HandlerResult {
   const topicOn = d.live("session_topic_enabled", true)
   if (q.startsWith("/新话题")) {
     if (!topicOn) return kbReply(sessionRender(d, "topic_disabled", {}))
-    return kbReply(sessionRender(d, "topic_rotated", { topic: d.router.rotateTopic(ck, "chat") }))
+    const { topic, replacedKeys } = d.router.openTopic(ck, "chat", d.live<string[]>("internal_group_ids", []))
+    for (const oldKey of replacedKeys) {
+      d.agent.agent.dropSession(oldKey)
+      d.store.drop(oldKey)
+    }
+    return kbReply(sessionRender(d, replacedKeys.length ? "topic_rotated_wrap" : "topic_rotated", { topic }))
   }
   const body = q.replace(/^\/会话(列表)?\s*/u, "").trim()
   if (body.startsWith("切")) {
     const arg = body.slice(1).trim()
     if (!topicOn) return kbReply(sessionRender(d, "topic_disabled", {}))
     if (d.router.switchTopic(ck, "chat", arg)) return kbReply(sessionRender(d, "topic_switched", { topic: arg }))
-    return kbReply(sessionRender(d, "topic_invalid", { topic: arg || "?", max: Number(d.live("session_topic_max", 5)) || 5 }))
+    return kbReply(sessionRender(d, "topic_invalid", { topic: arg || "?", max: d.router.topicMax }))
   }
   if (body.startsWith("重置")) {
     const k = key(d, ck, "chat")
@@ -128,7 +128,7 @@ export function handleSession(d: BotDeps, h: HandlerInput): HandlerResult {
   for (const r of rows.slice(0, 10)) {
     const ts = Number(r.updated_at ?? 0)
     const updated = ts ? fmtTime(new Date(ts * 1000)).slice(5) : "-"
-    const mark = r.scene === "chat" && r.topic === cur ? " ←当前" : ""
+    const mark = r.topic === cur ? " ←当前" : ""
     lines.push(sessionRender(d, "list_item", { scene: r.scene, scope: r.scope, tier: r.tier, topic: String(r.topic) + mark, updated }))
   }
   lines.push(sessionRender(d, "list_footer", {}))

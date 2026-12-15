@@ -1,5 +1,7 @@
 /** 业务 handler 共享依赖（装配点注入，handler 不直接读全局）。 */
 import type { AgentService } from "../agent/service.js"
+import type { AgentSource } from "../agent/clients.js"
+import type { AgentResult } from "../agent/result.js"
 import type { AgentSessionStore } from "../agent/session-store.js"
 import type { Messenger } from "../chat/sender.js"
 import type { SessionRouter } from "../session/router.js"
@@ -28,15 +30,43 @@ export interface HandlerInput {
   imagePath: string
   chatKey: string
   sender: string
+  agentSource?: AgentSource
+  acp?: boolean
 }
 
 export interface HandlerResult {
   answer: string
   fromKb: boolean
-  writeKb: boolean
+  agentFailed?: boolean
 }
 
-export const kbReply = (answer: string): HandlerResult => ({ answer, fromKb: true, writeKb: false })
+export const kbReply = (answer: string): HandlerResult => ({ answer, fromKb: true })
+
+export function acpFailureReply(code: string): HandlerResult {
+  let message = "未能完成本轮请求，请稍后重试。"
+  switch (code) {
+    case "timeout": case "queue_timeout": case "acp_timeout":
+      message = "处理超时，请稍后重试。"
+      break
+    case "acp_agent_not_registered": case "acp_registry_invalid": case "acp_role_not_supported":
+      message = "绑定或登记已失效，请联系管理员。"
+      break
+    case "acp_model_unavailable":
+      message = "不支持当前配置的模型，请联系管理员。"
+      break
+    case "acp_auth_required":
+      message = "需要登录授权，请联系管理员。"
+      break
+    case "agent_disabled": case "agent_backend_not_allowed": case "acp_spawn_failed": case "acp_transport_offline":
+      message = "暂时不可用，请联系管理员。"
+      break
+  }
+  return { answer: `当前角色绑定的 ACP Agent ${message}`, fromKb: false, agentFailed: true }
+}
+
+export function acpFailure(h: HandlerInput, result: AgentResult): HandlerResult | undefined {
+  if (!result.ok && (h.acp || result.meta.backend === "acp")) return acpFailureReply(result.error)
+}
 
 export function botName(d: BotDeps): string {
   return String(d.live("bot_display_name", "服务经理Bot") || "服务经理Bot")

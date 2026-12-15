@@ -7,6 +7,7 @@ const root = dirname(fileURLToPath(import.meta.url))
 export default defineConfig({
   resolve: {
     alias: {
+      '@': resolve(root, 'apps/web/src'),
       '@smbot': resolve(root, 'apps/smbot/src'),
     },
   },

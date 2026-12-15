@@ -53,7 +53,7 @@ export function looksLikeAtAll(text: string): boolean {
   return AT_ALL_RE.test(String(text ?? ""))
 }
 
-export function splitMessage(text: string, limit = 1200): string[] {
+export function splitMessage(text: string, limit = 1200, preserveSurrogates = false): string[] {
   if (!text || text.length <= limit) return text ? [text] : [""]
   const chunks: string[] = []
   let cur = ""
@@ -65,8 +65,11 @@ export function splitMessage(text: string, limit = 1200): string[] {
         chunks.push(cur.replace(/\n$/, ""))
         cur = ""
       }
-      chunks.push(line.slice(0, limit))
-      line = line.slice(limit)
+      const cut = preserveSurrogates && limit > 1 && /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(line.slice(limit - 1, limit + 1))
+        ? limit - 1
+        : limit
+      chunks.push(line.slice(0, cut))
+      line = line.slice(cut)
     }
     if (cur.length + line.length > limit) {
       chunks.push(cur.replace(/\n$/, ""))

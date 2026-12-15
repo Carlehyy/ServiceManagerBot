@@ -4,13 +4,13 @@
  * 构造一个只有旧 chat.jsonl / questions.jsonl + session_map 的真实数据目录：
  * - 没有 records/trajectory.jsonl；
  * - session_map 里同时有真实 Pi 会话槽（pi:chat|dm_…|…）和旧键 p:{工号}；
- * - 历史记录里还有群级旧键 g:{群}。
+ * - 历史记录里的旧群级 g:{群} 键按 sender 归一为 group_{群}_{人员} 成员会话。
  *
  * 断言读侧：
  * - 旧会话仍然出现在列表里（不能因为缺轨迹就消失）；
  * - 追溯能力明确为「升级前的历史数据没有执行过程记录，仅还原问答」（available=false / coverage=replies）；
  * - sessionId / agentSlot 仍能从 session_map 解析；
- * - 群级旧键不展开成员内容（详情 400）。
+ * - 拆分后的群成员会话可展开；直接请求旧群级 key 仍保护性返回 400。
  *
  * 只读验证：不写现网数据、不改实现；临时目录内自建数据并清理。
  */
@@ -52,7 +52,8 @@ function mkLegacyFixture(): LegacyFixture {
 
   // 升级前的私聊问答（真实 Pi 会话槽存在，但没有 trajectory）。
   line(chat, { ts: "2026-01-05T09:00:00.000Z", msgId: "legacy-m1", sender: ADMIN, content: "升级前的历史问题", answered: true, chatKey: `dm_${ADMIN}` })
-  line(chat, { ts: "2026-01-05T09:10:03.000Z", msgId: "legacy-m2", sender: USER, content: "升级前的群聊问题", answered: true, chatKey: `g:${GID}` })
+  line(chat, { ts: "2026-01-05T09:10:03.000Z", msgId: "legacy-m2", sender: USER, content: "@服务经理Bot 升级前的群聊问题", answered: true, chatKey: `g:${GID}` })
+  line(chat, { ts: "2026-01-05T09:10:04.000Z", msgId: "legacy-context", sender: USER, content: "普通群闲聊，没有 @Bot", answered: false, chatKey: `g:${GID}` })
   line(qa, { ts: "2026-01-05T09:00:02.000Z", sender: ADMIN, question: "升级前的历史问题", answer: "升级前的历史回答", from_kb: true, chatKey: `dm_${ADMIN}` })
 
   // 会话库：真实 Pi 会话槽 + 旧键 p:{工号}（读侧必须归一到 dm_{工号} 并取最新槽）。
@@ -132,6 +133,14 @@ interface Diagnostics {
   trajectory: { path: string; exists: boolean; size: number; lines: number }
   db: { path: string; exists: boolean; size: number; mtime: number; error: string }
   limits: { pageSize: number; chatBytes: number; trajectoryBytes: number; toolAuditBytes: number }
+  skipped: {
+    sessionMapRows: number
+    recordsLines: number
+    systemEntries: number
+    unresolvedKeys: string[]
+    groupLevelRecords?: number
+    contextOnlyRecords?: number
+  }
 }
 
 interface ListResponse {
@@ -243,18 +252,21 @@ describe("会话记录端到端：升级前历史数据仍可见、明确无执�
       expect(dm.sceneKey).toBe("chat")
       expect(dm.agentBackend).toBe("pi")
 
-      // 群级旧键：列表可见但无人员归属、不允许展开详情
-      const group = list.items.find((i) => i.key === `group_${GID}`)
-      if (!group) throw new Error(`列表缺少群级历史 group_${GID}: ${list.items.map((i) => i.key).join(",")}`)
+      // 旧群级 g: 键按 sender 归一为成员会话；正常列表不再出现无人员群级条目
+      const groupKey = `group_${GID}_${USER}`
+      const group = list.items.find((i) => i.key === groupKey)
+      if (!group) throw new Error(`列表缺少归一化群成员会话 ${groupKey}: ${list.items.map((i) => i.key).join(",")}`)
       expect(group.kind).toBe("group")
-      expect(group.person).toBe("")
+      expect(group.person).toBe(USER)
       expect(group.groupId).toBe(GID)
       expect(group.legacy).toBe(true)
-      expect(group.detailAllowed).toBe(false)
+      expect(group.detailAllowed).toBe(true)
       expect(group.counts).toMatchObject({ turns: 1, user: 1, bot: 0, tools: 0, errors: 0 })
       expect(group.trace.available).toBe(false)
       expect(group.trace.coverage).toBe("replies")
       expect(group.trace.reason).toBe(LEGACY_REASON)
+      expect(list.items.some((i) => i.key === `group_${GID}`)).toBe(false)
+      expect(list.diagnostics.skipped.contextOnlyRecords).toBe(1)
 
       // 详情：私聊按 chat/questions 还原问答，明示历史来源与局限
       const detailRes = await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=dm_${ADMIN}`, headers: AUTH })

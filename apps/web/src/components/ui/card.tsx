@@ -1,4 +1,5 @@
 import * as React from "react"
+import { Slot } from "radix-ui"
 import { cn } from "@/lib/utils"
 
 function Card({ className, size = "default", ...props }: React.ComponentProps<"div"> & { size?: "default" | "sm" }) {
@@ -6,7 +7,7 @@ function Card({ className, size = "default", ...props }: React.ComponentProps<"d
     data-slot="card"
     data-size={size}
     className={cn(
-      "group/card flex min-w-0 flex-col gap-(--card-spacing) rounded-lg border border-border bg-card py-(--card-spacing) text-sm text-card-foreground shadow-none [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 *:[img:first-child]:rounded-t-lg *:[img:last-child]:rounded-b-lg",
+      "group/card flex min-w-0 flex-col gap-(--card-spacing) rounded-2xl border border-border/80 bg-card py-(--card-spacing) text-sm text-card-foreground shadow-card [--card-spacing:--spacing(5)] has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 *:[img:first-child]:rounded-t-2xl *:[img:last-child]:rounded-b-2xl",
       className
     )}
     {...props}
@@ -24,8 +25,10 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
   />
 }
 
-function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="card-title" className={cn("font-heading text-lg leading-snug font-bold group-data-[size=sm]/card:text-sm", className)} {...props} />
+function CardTitle({ className, asChild = false, ...props }: React.ComponentProps<"div"> & { asChild?: boolean }) {
+  // asChild 让卡片标题可以保留 h2 等真实标题语义（本后台原有卡片标题均为 h2）。
+  const Comp = asChild ? Slot.Root : "div"
+  return <Comp data-slot="card-title" className={cn("font-heading text-lg leading-snug font-bold group-data-[size=sm]/card:text-sm", className)} {...props} />
 }
 
 function CardDescription({ className, ...props }: React.ComponentProps<"div">) {

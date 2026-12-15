@@ -1,5 +1,5 @@
 import Fastify from "fastify"
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -231,7 +231,7 @@ async function appAt(opts: { withData?: boolean; config?: Record<string, unknown
     startedAt: STARTED_AT,
     agentBackend: "pi",
   })
-  return { app, base }
+  return { app, base, loader }
 }
 
 describe("admin sessions api", () => {
@@ -254,9 +254,9 @@ describe("admin sessions api", () => {
     const r = await app.inject({ method: "GET", url: "/api/admin/sessions", headers: AUTH })
     expect(r.statusCode).toBe(200)
     const body = r.json()
-    // A、B、群A、群E（仅记录）、旧键 C、仅记录 D、Pi 槽 F、群级推送、未知键 + 20 个填充 = 28（系统键默认隐藏）
+    // A、B、群A、群E（仅记录）、旧键 C、仅记录 D、Pi 槽 F、未知键 + 20 个填充 = 28；群级推送不是用户会话
     expect(body.ok).toBe(true)
-    expect(body.total).toBe(29)
+    expect(body.total).toBe(28)
     expect(body.page).toBe(1)
     expect(body.pageSize).toBe(20)
     expect(body.sessions).toHaveLength(20)
@@ -267,33 +267,33 @@ describe("admin sessions api", () => {
     const b = body.sessions.find((s: { key: string }) => s.key === `dm_${PERSON_B}`)
     expect(b.lastActiveAt).toBe(ms("2026-11-29 11:30:00"))
     // 真实 Pi 会话槽归一到 dm_ 键
-    expect(body.sessions.map((s: { key: string }) => s.key)).toEqual(expect.arrayContaining([`dm_${PERSON_F}`, `group_${GID}`]))
+    expect(body.sessions.map((s: { key: string }) => s.key)).toEqual(expect.arrayContaining([`dm_${PERSON_F}`]))
+    expect(body.sessions.some((s: { key: string }) => s.key === `group_${GID}`)).toBe(false)
     const page2 = (await app.inject({ method: "GET", url: "/api/admin/sessions?page=2", headers: AUTH })).json()
     expect(page2.page).toBe(2)
-    expect(page2.items).toHaveLength(9)
-    expect(Number(page2.total)).toBe(29)
+    expect(page2.items).toHaveLength(8)
+    expect(Number(page2.total)).toBe(28)
     // pageSize 上限 100
     const big = (await app.inject({ method: "GET", url: "/api/admin/sessions?pageSize=200", headers: AUTH })).json()
     expect(big.pageSize).toBe(100)
-    expect(big.sessions).toHaveLength(29)
+    expect(big.sessions).toHaveLength(28)
     await app.close()
   })
 
   it("filters by kind and person (fuzzy); rejects bad kind/role", async () => {
     const { app } = await appAt()
     const group = (await app.inject({ method: "GET", url: "/api/admin/sessions?kind=group", headers: AUTH })).json()
-    // 群A（session_map）+ 群E（仅存在于记录中）+ 群级推送条目
-    expect(group.total).toBe(3)
+    // 群A（session_map）+ 群E（仅存在于记录中）；群级推送不混入
+    expect(group.total).toBe(2)
     expect(group.sessions.map((s: { key: string }) => s.key)).toContain(GROUP_SELF)
     const self = group.sessions.find((s: { key: string }) => s.key === GROUP_SELF)
     expect(self.kind).toBe("group")
     expect(self.groupId).toBe(GID)
     expect(self.person).toBe(PERSON_A)
     expect(self.detailAllowed).toBe(true)
-    // 群级键只有群号，不展开成员内容
-    const groupLevel = group.sessions.find((s: { key: string }) => s.key === `group_${GID}`)
-    expect(groupLevel.person).toBe("")
-    expect(groupLevel.detailAllowed).toBe(false)
+    // 正常列表只产出带人员的成员会话；旧群级 key 的直接详情请求仍由 400 用例保护
+    expect(group.sessions.some((s: { key: string }) => s.key === `group_${GID}`)).toBe(false)
+    expect(group.sessions.every((s: { detailAllowed: boolean }) => s.detailAllowed)).toBe(true)
     const dmB = (await app.inject({ method: "GET", url: `/api/admin/sessions?kind=dm&person=${PERSON_B}`, headers: AUTH })).json()
     expect(dmB.total).toBe(1)
     expect(dmB.sessions[0].key).toBe(`dm_${PERSON_B}`)
@@ -694,8 +694,7 @@ describe("admin sessions api", () => {
       "utf8",
     )
     const list = (await app.inject({ method: "GET", url: "/api/admin/sessions?kind=group&pageSize=100", headers: AUTH })).json()
-    const groupLevel = list.sessions.find((s: { key: string }) => s.key === `group_${gid}`)
-    expect(groupLevel).toMatchObject({ kind: "group", groupId: gid, person: "", detailAllowed: false })
+    expect(list.sessions.some((s: { key: string }) => s.key === `group_${gid}`)).toBe(false)
     const memberItem = list.sessions.find((s: { key: string }) => s.key === member)
     expect(memberItem).toMatchObject({ kind: "group", groupId: gid, person, detailAllowed: true })
     expect(list.sessions.find((s: { key: string }) => s.key === `group_${gid}_${PERSON_E}`)).toMatchObject({ person: PERSON_E })
@@ -746,7 +745,7 @@ describe("admin sessions api", () => {
     // 默认隐藏系统条目，includeSystem=1 才展示
     expect(body.items.every((i: { kind: string }) => i.kind !== "system")).toBe(true)
     const all = (await app.inject({ method: "GET", url: "/api/admin/sessions?includeSystem=1&pageSize=100", headers: AUTH })).json()
-    expect(all.total).toBe(30)
+    expect(all.total).toBe(29)
     expect(all.diagnostics.skipped.systemEntries).toBe(0)
     const sys = all.items.find((i: { kind: string }) => i.kind === "system")
     expect(sys.key).toBe("sched:digest")
@@ -757,32 +756,299 @@ describe("admin sessions api", () => {
     // 未知键仍展示，但不可展开
     const unknown = all.items.find((i: { key: string }) => i.key === "adhoc-7f3a")
     expect(unknown).toMatchObject({ kind: "unknown", source: "unknown", detailAllowed: false })
-    // 只有外部推送的条目：不谎称有用户消息
-    const push = all.items.find((i: { key: string }) => i.key === `group_${GID}`)
-    expect(push.counts.user).toBe(0)
-    expect(push.trace).toEqual({
-      available: true,
-      reason: "该条目只有外部推送，没有用户消息",
-      coverage: "none",
-      steps: 0,
-      notes: [],
+    // 群级推送不进入普通会话列表；跳过单独计数，不伪装成解析失败
+    expect(all.items.some((i: { key: string }) => i.key === `group_${GID}`)).toBe(false)
+    expect(all.diagnostics.skipped.groupLevelRecords).toBe(1)
+    expect(all.diagnostics.skipped.recordsLines).toBe(0)
+    await app.close()
+  })
+
+  it("filters current execution failures before pagination and keeps delivery errors visible", async () => {
+    const { app, base } = await appAt()
+    const trajectory = path.join(base, "data", "smbot-dev", "records", "trajectory.jsonl")
+    for (let i = 0; i < 25; i++) {
+      const person = `h009020${String(i).padStart(2, "0")}`
+      const ts = new Date(Date.parse("2026-11-01T00:00:00Z") + i * 1000).toISOString()
+      const sendFailure = i === 24
+      appendFileSync(trajectory, JSON.stringify({
+        ts,
+        ts_epoch: Date.parse(ts),
+        kind: "turn",
+        turnId: `failed-${i}`,
+        convKey: `dm_${person}`,
+        person,
+        isPrivate: true,
+        inbound: { text: `合成失败问题 ${i}`, quoted: "", msgId: `failed-message-${i}` },
+        outbound: sendFailure
+          ? { text: "待发送回复", sent: false, fromKb: false, error: "发送失败 token=SuperSecret99", replies: [] }
+          : { text: "", sent: false, fromKb: false, error: "", replies: [] },
+        steps: [],
+        outcome: sendFailure ? "replied" : "failed",
+        error: sendFailure ? "" : "模型执行失败 token=SuperSecret99",
+      }) + "\n", "utf8")
+    }
+    const first = (await app.inject({ method: "GET", url: "/api/admin/sessions?abnormal=1&pageSize=20", headers: AUTH })).json()
+    expect(first.total).toBe(24)
+    expect(first.items).toHaveLength(20)
+    expect(first.items.every((item: { executionStatus: string }) => item.executionStatus === "failed")).toBe(true)
+    // 发送失败不是 Agent 执行失败，因此该会话不进入筛选；但错误仍在详情中可见。
+    expect(first.items.some((item: { key: string }) => item.key === "dm_h00902024")).toBe(false)
+    const sendOnly = (await app.inject({ method: "GET", url: "/api/admin/sessions?person=h00902024", headers: AUTH })).json()
+    expect(sendOnly.items[0].executionStatus).toBe("normal")
+    const sendDetail = (await app.inject({ method: "GET", url: "/api/admin/sessions/detail?key=dm_h00902024", headers: AUTH })).json()
+    expect(sendDetail.turns[0].outbound.error).toContain("发送失败")
+    expect(sendDetail.turns[0].outbound.error).not.toContain("SuperSecret99")
+    const second = (await app.inject({ method: "GET", url: "/api/admin/sessions?abnormal=1&page=2&pageSize=20", headers: AUTH })).json()
+    expect(second.total).toBe(24)
+    expect(second.items).toHaveLength(4)
+    expect(second.items[0].lastOutcome).toBe("failed")
+    expect(second.items[0].executionError).toContain("模型执行失败")
+    for (const value of ["true", "yes", "on"]) {
+      const result = (await app.inject({ method: "GET", url: `/api/admin/sessions?abnormal=${value}`, headers: AUTH })).json()
+      expect(result.total).toBe(24)
+    }
+    const combined = (await app.inject({ method: "GET", url: "/api/admin/sessions?abnormal=1&kind=dm&person=h009020", headers: AUTH })).json()
+    expect(combined.total).toBe(24)
+    for (const value of ["0", "abc"]) {
+      const result = (await app.inject({ method: "GET", url: `/api/admin/sessions?abnormal=${value}`, headers: AUTH })).json()
+      expect(result.total).toBe(53)
+    }
+    await app.close()
+  })
+
+  it("tracks the latest agent execution status and recovers after a later success", async () => {
+    const { app, base } = await appAt()
+    const trajectory = path.join(base, "data", "smbot-dev", "records", "trajectory.jsonl")
+    let sequence = 0
+    const write = (key: string, ts: string, kind: "turn" | "push" | "skip", outcome = "", error = "", sendError = "") => {
+      sequence += 1
+      appendFileSync(trajectory, JSON.stringify({
+        ts,
+        ts_epoch: Date.parse(ts),
+        kind,
+        turnId: `execution-${sequence}`,
+        convKey: key,
+        person: key.slice(3),
+        inbound: { text: `合成执行 ${sequence}`, quoted: "", msgId: `execution-message-${sequence}` },
+        outbound: { text: kind === "turn" ? `合成回复 ${sequence}` : "", sent: !sendError, fromKb: false, error: sendError, replies: [] },
+        steps: [],
+        outcome,
+        error,
+      }) + "\n", "utf8")
+    }
+    const recovered = "dm_h00904001"
+    write(recovered, "2026-12-02T09:00:00Z", "turn", "failed", "LLM 配额耗尽")
+    write(recovered, "2026-12-02T09:01:00Z", "turn", "replied")
+    write(recovered, "2026-12-02T09:02:00Z", "push")
+    write(recovered, "2026-12-02T09:03:00Z", "skip")
+    const currentFailure = "dm_h00904002"
+    write(currentFailure, "2026-12-02T11:00:00Z", "turn", "replied")
+    write(currentFailure, "2026-12-02T11:01:00Z", "turn", "failed", "模型资源耗尽")
+    write(currentFailure, "2026-12-02T11:02:00Z", "push")
+    write(currentFailure, "2026-12-02T11:03:00Z", "skip")
+    const sendOnly = "dm_h00904003"
+    write(sendOnly, "2026-12-02T12:00:00Z", "turn", "replied", "", "WeLink 发送失败")
+    const reset = "dm_h00904004"
+    write(reset, "2026-12-02T13:00:00Z", "turn", "failed", "旧执行错误")
+    write(reset, "2026-12-02T13:01:00Z", "turn", "reset")
+    const inProgress = "dm_h00904005"
+    write(inProgress, "2026-12-02T14:00:00Z", "turn")
+
+    const list = (await app.inject({ method: "GET", url: "/api/admin/sessions?pageSize=100", headers: AUTH })).json()
+    const byKey = new Map<string, any>(list.items.map((item: any) => [item.key, item]))
+    expect(byKey.get(recovered)).toMatchObject({ executionStatus: "normal", executionError: "", executionAt: Date.parse("2026-12-02T09:01:00Z") })
+    expect(byKey.get(recovered)?.counts.errors).toBe(1) // 历史仍在，但不主导当前状态
+    expect(byKey.get(currentFailure)).toMatchObject({ executionStatus: "failed", executionError: "模型资源耗尽", executionAt: Date.parse("2026-12-02T11:01:00Z") })
+    expect(byKey.get(sendOnly)).toMatchObject({ executionStatus: "normal", executionError: "", executionAt: Date.parse("2026-12-02T12:00:00Z") })
+    expect(byKey.get(reset)).toMatchObject({ executionStatus: "normal", executionError: "", executionAt: Date.parse("2026-12-02T13:01:00Z") })
+    expect(byKey.get(inProgress)).toMatchObject({ executionStatus: "unknown", executionError: "", executionAt: Date.parse("2026-12-02T14:00:00Z") })
+    expect(byKey.get(`dm_${PERSON_D}`)?.executionStatus).toBe("unknown")
+
+    const failed = (await app.inject({ method: "GET", url: "/api/admin/sessions?abnormal=1&pageSize=100", headers: AUTH })).json()
+    expect(failed.total).toBe(1)
+    expect(failed.items.map((item: { key: string }) => item.key)).toEqual([currentFailure])
+    const sendDetail = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=${sendOnly}`, headers: AUTH })).json()
+    expect(sendDetail.turns[0].outbound.error).toBe("WeLink 发送失败")
+    await app.close()
+  })
+
+  it("keeps scan caches isolated per app instance", async () => {
+    const empty = await appAt({ withData: false })
+    const populated = await appAt()
+    const request = (app: typeof empty.app) => app.inject({ method: "GET", url: "/api/admin/sessions", headers: AUTH })
+    expect((await request(empty.app)).json().total).toBe(0)
+    expect((await request(populated.app)).json().total).toBe(28)
+    expect((await request(empty.app)).json().total).toBe(0)
+    await empty.app.close()
+    await populated.app.close()
+  })
+
+  it("invalidates cached scans for appended records and live role changes", async () => {
+    const { app, base, loader } = await appAt({ config: { admins: [PERSON_A], team_members: [] } })
+    const first = (await app.inject({ method: "GET", url: "/api/admin/sessions?pageSize=100", headers: AUTH })).json()
+    expect(first.sessions.find((item: { key: string }) => item.key === `dm_${PERSON_A}`).role).toBe("admin")
+    const person = "h00903001"
+    const ts = "2026-12-02T00:00:00.000Z"
+    appendFileSync(path.join(base, "data", "smbot-dev", "records", "trajectory.jsonl"), JSON.stringify({
+      ts,
+      ts_epoch: Date.parse(ts),
+      kind: "turn",
+      turnId: "cache-new-record",
+      convKey: `dm_${person}`,
+      person,
+      inbound: { text: "新增合成记录", quoted: "", msgId: "cache-new-message" },
+      outbound: { text: "已完成", sent: true, fromKb: false, error: "", replies: [] },
+      steps: [],
+      outcome: "replied",
+    }) + "\n", "utf8")
+    const appended = (await app.inject({ method: "GET", url: "/api/admin/sessions?pageSize=100", headers: AUTH })).json()
+    expect(appended.total).toBe(29)
+    expect(appended.sessions.some((item: { key: string }) => item.key === `dm_${person}`)).toBe(true)
+    writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
+      bot_display_name: "服务经理Bot",
+      admin_acct: PERSON_B,
+      admins: [PERSON_B],
+      team_members: [],
+    }))
+    loader.load()
+    const changed = (await app.inject({ method: "GET", url: "/api/admin/sessions?pageSize=100", headers: AUTH })).json()
+    expect(changed.sessions.find((item: { key: string }) => item.key === `dm_${PERSON_B}`).role).toBe("admin")
+    const detail = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=dm_${PERSON_B}`, headers: AUTH })).json()
+    expect(detail.turns.every((turn: { role: string }) => turn.role === "admin")).toBe(true)
+    await app.close()
+  })
+
+  it("attributes legacy group records by sender without cross-member leakage", async () => {
+    const { app, base } = await appAt({ config: { admins: [PERSON_A], team_members: [PERSON_E], bot_mention_names: ["小鲁班"], self_sender: "p_ServiceManager" } })
+    const records = path.join(base, "data", "smbot-dev", "records")
+    const chat = path.join(records, "chat.jsonl")
+    const qa = path.join(records, "questions.jsonl")
+    const trajectory = path.join(records, "trajectory.jsonl")
+    const line = (file: string, row: Record<string, unknown>) => appendFileSync(file, JSON.stringify(row) + "\n", "utf8")
+    // group_{群} 与 g:{群} 两种旧形态都覆盖；同一群两个 sender 必须分开。
+    line(chat, { ts: "2026-12-01T09:00:00Z", msgId: "legacy-group-a", sender: PERSON_A, content: "旧群 A 提问", answered: true, chatKey: `group_${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:00Z", msgId: "legacy-group-e", sender: PERSON_E, content: "旧群 E 提问", answered: true, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:10Z", msgId: "legacy-group-c", sender: PERSON_C, content: "@小鲁班 旧群 C 提问", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:15Z", msgId: "legacy-group-d", sender: PERSON_D, content: "@p_servicemanager 旧群 D 提问", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:20Z", msgId: "legacy-group-noise", sender: PERSON_B, content: "哈哈哈哈宝宝 好搞笑", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:30Z", msgId: "legacy-group-other", sender: PERSON_B, content: "@其他人 普通群消息", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:02:00Z", msgId: "legacy-group-none", sender: "", content: "无人员群消息", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:03:00Z", msgId: "legacy-group-zero", sender: PERSON_A, content: "零群号不得变私聊", answered: false, chatKey: "g:0" })
+    line(qa, { ts: "2026-12-01T09:00:02Z", sender: PERSON_A, question: "旧群 A 提问", answer: "旧群 A 回答", chatKey: `group_${GID}` })
+    line(qa, { ts: "2026-12-01T09:01:02Z", sender: PERSON_E, question: "旧群 E 提问", answer: "旧群 E 回答", chatKey: `g:${GID}` })
+    line(qa, { ts: "2026-12-01T09:02:02Z", sender: "", question: "无人员群问题", answer: "无人员群回答", chatKey: `g:${GID}` })
+    line(trajectory, {
+      ts: "2026-12-01T10:00:00Z", ts_epoch: ms("2026-12-01 10:00:00"), kind: "turn", turnId: "legacy-turn-a",
+      convKey: `g:${GID}`, person: PERSON_A, inbound: { text: "旧群 A 回合", quoted: "", msgId: "legacy-turn-message-a" },
+      outbound: { text: "旧群 A 回合回答", sent: true, fromKb: false, error: "", replies: [] }, steps: [], outcome: "replied",
     })
+    // person 在这里是推送目标，不是发言人，必须直接跳过。
+    line(trajectory, {
+      ts: "2026-12-01T10:01:00Z", ts_epoch: ms("2026-12-01 10:01:00"), kind: "push", turnId: "group-push-target",
+      convKey: `group_${GID}`, person: PERSON_E, outbound: { text: "群日报推送", sent: true, fromKb: false, replies: [] }, steps: [],
+    })
+    line(trajectory, {
+      ts: "2026-12-01T10:02:00Z", ts_epoch: ms("2026-12-01 10:02:00"), kind: "turn", turnId: "redacted-person",
+      convKey: `g:${GID}`, person: "（敏感内容已打码）", inbound: { text: "脱敏人员", quoted: "", msgId: "redacted-message" },
+      outbound: { text: "不得生成会话", sent: true, fromKb: false, replies: [] }, steps: [], outcome: "replied",
+    })
+    line(trajectory, {
+      ts: "2026-12-01T10:03:00Z", ts_epoch: ms("2026-12-01 10:03:00"), kind: "turn", turnId: "secret-shaped-person",
+      convKey: `g:${GID}`, person: "A".repeat(45), inbound: { text: "疑似密钥人员", quoted: "", msgId: "secret-message" },
+      outbound: { text: "不得生成会话", sent: true, fromKb: false, replies: [] }, steps: [], outcome: "replied",
+    })
+    // 共享群槽位没有人员，不能给任何成员设置 hasSession；真实成员槽位则可以。
+    const db = new DatabaseSync(path.join(base, "data", "smbot-dev", "smbot_sessions.db"))
+    db.prepare("INSERT INTO session_map(conv_key, session_id, kind, created_at, updated_at, last_active_at) VALUES(?, ?, ?, ?, ?, ?)")
+      .run(`g:${GID}`, "shared-group-slot", "chat", sec("2026-12-01 08:00:00"), sec("2026-12-01 08:00:00"), sec("2026-12-01 08:00:00"))
+    db.prepare("INSERT INTO idle(conv_key, last_active_at) VALUES(?, ?)").run(`g:${GID}`, sec("2026-12-01 08:00:00"))
+    const memberSlot = `pi:chat|${GROUP_SELF}|public|main`
+    db.prepare("INSERT INTO session_map(conv_key, session_id, kind, created_at, updated_at, last_active_at) VALUES(?, ?, ?, ?, ?, ?)")
+      .run(memberSlot, "member-a-slot", "chat", sec("2026-12-01 11:00:00"), sec("2026-12-01 11:00:00"), sec("2026-12-01 11:00:00"))
+    db.close()
+    const audit = path.join(base, "logs", "tool-audit.jsonl")
+    line(audit, { ts: "2026-12-01T10:04:00Z", requester_id: PERSON_A, conv_key: `g:${GID}`, run_id: "legacy-audit-a", tool: "read", allowed: true })
+    line(audit, { ts: "2026-12-01T10:05:00Z", requester_id: PERSON_E, conv_key: `g:${GID}`, run_id: "legacy-audit-e", tool: "read", allowed: true })
+
+    const list = (await app.inject({ method: "GET", url: "/api/admin/sessions?kind=group&pageSize=100", headers: AUTH })).json()
+    expect(list.total).toBe(4)
+    expect(list.items.every((item: { person: string; detailAllowed: boolean }) => item.person && item.detailAllowed)).toBe(true)
+    expect(list.items.some((item: { key: string }) => item.key === `group_${GID}` || item.key === `g:${GID}`)).toBe(false)
+    const a = list.items.find((item: { key: string }) => item.key === GROUP_SELF)
+    expect(a).toMatchObject({ person: PERSON_A, role: "admin", legacy: true, detailAllowed: true, hasSession: true, sessionId: "member-a-slot" })
+    expect(a.sources).toEqual(expect.arrayContaining(["trajectory", "session_map", "chat", "questions"]))
+    const e = list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_E}`)
+    expect(e).toMatchObject({ person: PERSON_E, role: "team", legacy: true, detailAllowed: true, hasSession: false })
+    expect(e.sources).toEqual(expect.arrayContaining(["chat", "questions"]))
+    // 明确 @Bot（显示名或 self_sender 账号，账号不区分大小写）即使没有 QA 也可展开；普通闲聊和 @其他人不生成会话。
+    expect(list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_C}`)).toMatchObject({ person: PERSON_C, legacy: true, detailAllowed: true })
+    expect(list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_D}`)).toMatchObject({ person: PERSON_D, legacy: true, detailAllowed: true, lastQuestion: "@p_servicemanager 旧群 D 提问" })
+    expect(list.items.some((item: { key: string }) => item.key === `group_${GID}_${PERSON_B}`)).toBe(false)
+    expect(list.diagnostics.skipped.contextOnlyRecords).toBe(2)
+    expect(list.diagnostics.skipped.groupLevelRecords).toBe(9)
+    expect(list.diagnostics.skipped.recordsLines).toBe(0)
+    expect(list.diagnostics.skipped.sessionMapRows).toBe(0)
+
+    const detailA = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=${GROUP_SELF}`, headers: AUTH })).json()
+    expect(detailA.sessionId).toBe("member-a-slot")
+    expect(JSON.stringify(detailA.messages)).toContain("旧群 A")
+    expect(JSON.stringify(detailA.messages)).not.toContain("旧群 E")
+    expect(JSON.stringify(detailA.turns)).not.toContain("群日报推送")
+    expect(detailA.toolEvents.map((event: { run_id: string }) => event.run_id)).toContain("legacy-audit-a")
+    expect(detailA.toolEvents.map((event: { run_id: string }) => event.run_id)).not.toContain("legacy-audit-e")
+
+    const detailE = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=group_${GID}_${PERSON_E}`, headers: AUTH })).json()
+    expect(JSON.stringify(detailE.messages)).toContain("旧群 E")
+    expect(JSON.stringify(detailE.messages)).not.toContain("旧群 A")
+    expect(JSON.stringify(detailE.turns)).not.toContain("群日报推送")
+    expect(detailE.toolEvents.map((event: { run_id: string }) => event.run_id)).toContain("legacy-audit-e")
+    expect(detailE.toolEvents.map((event: { run_id: string }) => event.run_id)).not.toContain("legacy-audit-a")
+    const detailC = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=group_${GID}_${PERSON_C}`, headers: AUTH })).json()
+    expect(JSON.stringify(detailC.messages)).toContain("@小鲁班 旧群 C 提问")
+    const detailD = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=group_${GID}_${PERSON_D}`, headers: AUTH })).json()
+    expect(detailD.messages).toHaveLength(1)
+    expect(detailD.messages[0]).toMatchObject({ role: "user", sender: PERSON_D, text: "@p_servicemanager 旧群 D 提问" })
     await app.close()
   })
 
   it("degrades gracefully when the sessions db is corrupt", async () => {
-    const { app } = await appAt({ dbCorrupt: true })
+    const { app, base } = await appAt({ dbCorrupt: true })
     const r = await app.inject({ method: "GET", url: "/api/admin/sessions", headers: AUTH })
     expect(r.statusCode).toBe(200)
     const body = r.json()
     expect(body.ok).toBe(true)
     expect(body.total).toBe(0)
+    expect(body.degraded).toBe(true)
+    expect(body.degradedSources).toEqual(["sessions_db"])
     expect(body.diagnostics.db.exists).toBe(true)
     expect(body.diagnostics.db.error.length).toBeGreaterThan(0)
     const detail = await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=dm_${PERSON_A}`, headers: AUTH })
     expect(detail.statusCode).toBe(200)
     expect(detail.json().session).toBe(null)
+    expect(detail.json().degraded).toBe(true)
     expect(detail.json().diagnostics.db.error.length).toBeGreaterThan(0)
+    const dbFile = path.join(base, "data", "smbot-dev", "smbot_sessions.db")
+    rmSync(dbFile)
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session_map (
+        conv_key TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'chat',
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        last_active_at REAL NOT NULL
+      );
+      CREATE TABLE idle (conv_key TEXT PRIMARY KEY, last_active_at REAL NOT NULL);
+    `)
+    db.prepare("INSERT INTO session_map(conv_key, session_id, kind, created_at, updated_at, last_active_at) VALUES(?, ?, ?, ?, ?, ?)")
+      .run("dm_h00909999", "restored-session", "chat", sec("2026-12-01 08:00:00"), sec("2026-12-01 08:00:00"), sec("2026-12-01 08:00:00"))
+    db.close()
+    const recovered = (await app.inject({ method: "GET", url: "/api/admin/sessions", headers: AUTH })).json()
+    expect(recovered.degraded).toBe(false)
+    expect(recovered.degradedSources).toEqual([])
+    expect(recovered.total).toBe(1)
+    expect(recovered.items[0].key).toBe("dm_h00909999")
     await app.close()
   })
 
@@ -792,6 +1058,8 @@ describe("admin sessions api", () => {
     expect(list.statusCode).toBe(200)
     expect(list.json().ok).toBe(true)
     expect(list.json().total).toBe(0)
+    expect(list.json().degraded).toBe(false)
+    expect(list.json().degradedSources).toEqual([])
     expect(list.json().sessions).toEqual([])
     expect(list.json().items).toEqual([])
     expect(list.json().diagnostics.db.exists).toBe(false)

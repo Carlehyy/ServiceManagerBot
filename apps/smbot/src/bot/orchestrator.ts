@@ -4,13 +4,16 @@
  * 处理/回信前双重复核）；测试助手显式 legacy opt-out（accessPolicy===undefined）保留旧流程。
  *
  * 严格轨顺序：classifyInbound（黑名单先行静默 → 可信工号 → 群门禁 → 可证 @/msgId → 策略关
- * → 角色放行）→ 防环/去重 → 取消/新任务 → 会话锁 + 获准会话记录 + 角色能力编排
- * （无 Agent 仅 FAQ；capabilities.schedule 统一裁定定时/监听；自定义角色有 Agent 走有约束对话，
- * 不得提权进 admin 分支；MR 自动触发/续跑/进度与非 @ 监听关闭）→ /推送 显式代发 → 意图路由
- * → handler → 统一回复（群引用/私聊直发；固定提示/拒绝走 Messenger.reply 固定原路）。
+ * → 角色放行）→ 防环/去重 → 取消/新任务 → 会话锁 + 获准会话记录 → /推送 显式代发（独立于
+ * Agent 绑定）→ 已下线命令（定时/监听/autofix）固定下线回复 → 无 Agent 能力/未绑定 ACP 的
+ * 固定就地提示（无 FAQ、不发表情、不落业务问答）→ 有约束意图路由（自定义角色不得提权进
+ * admin 分支；MR 自动触发/续跑/进度关闭）→ handler → 统一回复（群引用/私聊直发；固定提示/
+ * 拒绝走 Messenger.reply 固定原路）。
  */
 import { randomUUID } from "node:crypto"
 import { audit } from "../agent/audit.js"
+import type { AgentSource } from "../agent/clients.js"
+import { deriveTier } from "../session/router.js"
 import { decideInbound, classifyInbound, policyClosedText, aclOf, roleIn, type ClassifiedInbound, type PipelineContext } from "../chat/pipeline.js"
 import { imageTextPart, parseImageFromContent, stripBotMention, type ParsedInbound } from "../chat/messaging.js"
 import type { GroupContextBuffer } from "../chat/group-context.js"
@@ -20,32 +23,27 @@ import {
 } from "../acl/index.js"
 import { accessGrantFingerprint, accessRoleFor, authorizePush, type AccessPolicy, type AccessRole } from "../acl/access-policy.js"
 import { normalizePersonId } from "../validators.js"
-import { guestFaqAnswer, faqDirectAnswer } from "../features/faq.js"
-import { teamPendingText, type Role } from "../acl/roles.js"
+import type { Role } from "../acl/roles.js"
 import { isPrivateChat, writableConvKey, normalizeId } from "../session/keys.js"
 import { isCancelCommand, isResetCommand, resetAck, type SessionIdleTracker } from "../session/idle.js"
 import { PendingQueue } from "../features/pending.js"
+import { matchRetiredCommand, retiredReply, RETIRED_INTENTS, type RetiredCommand } from "../features/retired.js"
 import { log } from "../logger.js"
-import { botName, adminAcct, clip, isAdmin, maxReplyLen, type HandlerInput, type HandlerResult } from "../features/context.js"
+import { acpFailureReply, botName, adminAcct, clip, isAdmin, kbReply, maxReplyLen, type HandlerInput, type HandlerResult } from "../features/context.js"
 import {
-  classifyIntent, compileRules, matchChitchat, matchCommand, pendingVerdict, stripModifyPrefix, DEFAULT_COMMAND_RULES,
+  classifyIntent, compileRules, matchChitchat, matchCommand, DEFAULT_COMMAND_RULES,
   answerQuestion, handleChitchat, handleConfig, handleHelp, handleSession, handleSkill, type CoreHandlerDeps, type CommandRule,
 } from "../features/intent/index.js"
-import type { WatcherService } from "../features/watcher.js"
-import type { ScheduleService } from "../features/schedule-user.js"
 import type { LogAnalysisService } from "../features/log-analysis.js"
 import type { TeamworkService } from "../features/teamwork.js"
-import type { AutofixService } from "../features/autofix.js"
 import type { MrReviewService } from "../features/mr-review/service.js"
 import type { MrProgressService } from "../features/mr-review/digest.js"
 import type { MrResumeService } from "../features/mr-review/resume.js"
-import type { FaqService } from "../features/faq.js"
-import { parseReviewReply } from "../features/faq.js"
 import { logMsg, logQa, type BizIntegrity, type RecordPaths } from "../features/records.js"
 import { getTrajectory, type TurnSeed } from "../features/trajectory.js"
 import { recentDmHistory } from "../features/dm-history.js"
-import { FILTERED_INTENTS, LEAK_FALLBACK, sanitizeOutbound } from "../features/outbound-filter.js"
-import { scrubChitchatIdentity } from "../agent/pi/identity.js"
+import { FILTERED_INTENTS, sanitizeOutbound } from "../features/outbound-filter.js"
+import { scrubChitchatIdentity } from "../agent/identity.js"
 import { render } from "../templates/render.js"
 
 export interface OrchestratorDeps {
@@ -53,13 +51,9 @@ export interface OrchestratorDeps {
   pipeline: () => PipelineContext
   groupCtx: GroupContextBuffer
   idle: SessionIdleTracker
-  watcher: WatcherService
-  schedule: ScheduleService
   logs: LogAnalysisService
   teamwork: TeamworkService
-  autofix: AutofixService
   mr: MrReviewService
-  faq?: FaqService
   records?: RecordPaths
   integrity?: BizIntegrity
   progress?: MrProgressService
@@ -73,9 +67,11 @@ interface RunInfo {
   runId: string
   requester: string
   cancelled: boolean
-  /** 本回合的授权指纹（accessGrantFingerprint）：严格轨恒传入；指纹变化的消息不合入本回合、
-   *  不取消本回合（legacy 轨不使用）。 */
-  fingerprint?: string
+  grant?: BatchGrant
+  controller?: AbortController
+  currentParsed?: ParsedInbound
+  source?: AgentSource
+  acceptsFollowups?: boolean
 }
 
 /** /推送 代发计划（待确认项）。 */
@@ -92,8 +88,8 @@ interface Admission {
   grantedAt: number
 }
 
-/** 非管理员（自定义角色）有 Agent 能力时可走的有约束意图集合；admin 分支外的能力默认拒绝。 */
-const CONSTRAINED_INTENTS = new Set(["qa", "chitchat", "help", "session", "codehub", "onebox", "wiki", "log_analysis", "schedule", "watch"])
+/** 非管理员（自定义角色）绑定 ACP 后可走的有约束意图集合；admin 分支外的能力默认拒绝（定时/监听/autofix 已下线）。 */
+const CONSTRAINED_INTENTS = new Set(["qa", "chitchat", "help", "session", "codehub", "onebox", "wiki", "log_analysis"])
 
 class Mutex {
   private tail = Promise.resolve()
@@ -108,17 +104,42 @@ class Mutex {
 interface BatchGrant {
   kind: "allow" | "policy_closed"
   fingerprint: string
+  convKey: string
+  tier: AgentSource["tier"]
+  resetVersion: number
+  routeCurrent?: () => boolean
+}
+
+function isStrictResetCommand(question: string): boolean {
+  return isResetCommand(question) || /^\/会话\s+重置/u.test(question.trim())
+}
+
+function isSessionCommand(question: string): boolean {
+  return /^\/(?:新话题|会话)/u.test(question.trimStart())
+}
+
+function isStrictCancelCommand(question: string): boolean {
+  return !question.trim().startsWith("/取消推送") && isCancelCommand(question)
+}
+
+interface Followup {
+  parsed: ParsedInbound
+  question: string
+  grant?: BatchGrant
 }
 
 export class Orchestrator {
   private batches = new Map<string, { msgs: ParsedInbound[]; timer: NodeJS.Timeout; grant?: BatchGrant }>()
+  /** 等待同一来源的会话命令完成，后面的提问才能读取新话题、去重或追加。 */
+  private sessionCommands = new Map<string, Promise<void>>()
   private recent = new Map<string, number>()
   private rounds = new Map<string, number>()
   private locks = new Map<string, Mutex>()
+  private resetVersions = new Map<string, number>()
   readonly runs = new Map<string, RunInfo>()
   readonly inflight = new Set<Promise<void>>()
   /** 同一会话在生成回复时追加的消息，立刻入列并取消当前回复。 */
-  private followups = new Map<string, { parsed: ParsedInbound; question: string }[]>()
+  private followups = new Map<string, Followup[]>()
   /** 显式聊天代发（/推送）的待确认队列：按 convKey（sender×来源）隔离，只有发起人可确认。 */
   private readonly pushPending = new PendingQueue<PushPlan>(
     () => Number(this.d.live("pending_ttl_sec", 300)) || 300,
@@ -142,9 +163,25 @@ export class Orchestrator {
     return policy ? accessGrantFingerprint(policy, sender) ?? "" : ""
   }
 
-  /** 严格轨合并批键：同 convKey 只有同一授权指纹的消息才合并（政策改版/换角色不混批）。 */
-  private strictBatchKey(convKey: string, fingerprint: string): string {
-    return fingerprint ? `${convKey}#${fingerprint.slice(0, 16)}` : convKey
+  private captureGrant(parsed: ParsedInbound, cls: ClassifiedInbound, ctx: PipelineContext): BatchGrant | undefined {
+    if (cls.kind !== "allow" && cls.kind !== "policy_closed") return undefined
+    const { kind, convKey } = cls
+    return {
+      kind, convKey,
+      fingerprint: kind === "allow" ? this.grantFingerprintOf(ctx.accessPolicy ?? null, parsed.sender) : "",
+      tier: deriveTier(convKey, this.d.live<string[]>("internal_group_ids", [])),
+      resetVersion: this.resetVersions.get(convKey) ?? 0,
+      routeCurrent: kind === "allow" ? this.d.agent.agent.captureRoute?.(parsed.sender) : undefined,
+    }
+  }
+
+  private grantCurrent(parsed: ParsedInbound, grant: BatchGrant, ctx = this.o.pipeline(), cls = classifyInbound(parsed, ctx)): boolean {
+    return ctx.accessPolicy !== undefined && cls.kind === grant.kind && cls.convKey === grant.convKey
+      && (this.resetVersions.get(grant.convKey) ?? 0) === grant.resetVersion
+      && deriveTier(grant.convKey, this.d.live<string[]>("internal_group_ids", [])) === grant.tier
+      && (grant.kind === "policy_closed" || (Boolean(grant.fingerprint)
+        && this.grantFingerprintOf(ctx.accessPolicy ?? null, parsed.sender) === grant.fingerprint
+        && (grant.routeCurrent?.() ?? true)))
   }
 
   /**
@@ -156,36 +193,52 @@ export class Orchestrator {
   receive(parsed: ParsedInbound): void {
     const ctx = this.o.pipeline()
     if (ctx.accessPolicy === undefined) {
-      if (parsed.text) {
-        const role = roleIn(ctx, parsed.sender)
-        if (role !== "guest") this.o.watcher.check(parsed.groupId || "", parsed.sender || "", parsed.text)
-      }
       this.batch(writableConvKey(parsed.groupId, parsed.sender) || parsed.sender, parsed)
       return
     }
-    const policy = ctx.accessPolicy ?? null
     const cls = classifyInbound(parsed, ctx)
     if (!cls.batchable) return
-    // 监听（watcher）：严格轨只对放行消息评估——未 @ 群消息不再触发监听（非 @ 监听关闭）。
-    if (cls.kind === "allow" && parsed.text) {
-      this.o.watcher.check(parsed.groupId || "", parsed.sender || "", parsed.text)
+    const grant = this.captureGrant(parsed, cls, ctx)
+    if (!grant) return
+    const question = cls.question ?? ""
+    // 控制命令独立处理，避免和同一合并窗口内的普通问题拼在一起。
+    if (grant.kind === "allow" && (isStrictResetCommand(question) || isStrictCancelCommand(question))) {
+      this.track(this.safeHandle(parsed, grant))
+      return
     }
-    // 同一获准会话内，不同授权指纹（政策改版/换角色）分开合并批；批带入队授权快照，
-    // 出队（flush）按快照复核换代旧事件即拒收。
-    this.batch(
-      this.strictBatchKey(cls.convKey, this.grantFingerprintOf(policy, parsed.sender)),
-      parsed,
-      { kind: cls.kind === "allow" ? "allow" : "policy_closed", fingerprint: this.grantFingerprintOf(policy, parsed.sender) },
-    )
+    const key = `${grant.convKey}#${grant.fingerprint}#${grant.tier}#${grant.resetVersion}`
+    if (grant.kind === "allow" && isSessionCommand(question)) {
+      // 先把命令前的消息送进原会话锁。命令单独执行，不能与前后任一批合并。
+      this.flush(key)
+      const command = this.afterSessionCommand(key, parsed, grant)
+      this.sessionCommands.set(key, command)
+      this.track(command.finally(() => {
+        if (this.sessionCommands.get(key) === command) this.sessionCommands.delete(key)
+      }))
+      return
+    }
+    this.batch(key, parsed, grant)
+  }
+
+  private afterSessionCommand(key: string, parsed: ParsedInbound, grant?: BatchGrant): Promise<void> {
+    const previous = this.sessionCommands.get(key)
+    const handle = () => this.safeHandle(parsed, grant)
+    return previous ? previous.then(handle) : handle()
+  }
+
+  private track(promise: Promise<void>): void {
+    const p = promise.finally(() => this.inflight.delete(p))
+    this.inflight.add(p)
   }
 
   /** 按「场所+人」合并缓冲（3 秒）。严格轨只有 allow / policy_closed 消息可进入。 */
   private batch(key: string, parsed: ParsedInbound, grant?: BatchGrant): void {
     const cur = this.batches.get(key)
     if (cur) clearTimeout(cur.timer)
-    const msgs = [...(cur?.msgs ?? []), parsed]
+    const keep = cur && (!cur.grant?.routeCurrent || cur.grant.routeCurrent()) ? cur : undefined
+    const msgs = [...(keep?.msgs ?? []), parsed]
     const timer = setTimeout(() => this.flush(key), this.o.batchDebounceMs ?? 3000)
-    this.batches.set(key, { msgs, timer, ...(grant || cur?.grant ? { grant: grant ?? cur?.grant } : {}) })
+    this.batches.set(key, { msgs, timer, grant: keep?.grant ?? grant })
   }
 
   /**
@@ -200,32 +253,26 @@ export class Orchestrator {
     const b = this.batches.get(key)
     this.batches.delete(key)
     if (!b?.msgs.length) return
+    clearTimeout(b.timer) // 会话命令会提前出队，旧定时器不能再触发下一批。
     const merged = Orchestrator.combine(b.msgs)
-    const ctx = this.o.pipeline()
-    if (b.grant && ctx.accessPolicy !== undefined) {
+    const grant = b.grant
+    if (grant) {
+      const ctx = this.o.pipeline()
       const cls = classifyInbound(merged, ctx)
+      if (!this.grantCurrent(merged, grant, ctx, cls)) return
       if (cls.kind === "policy_closed") {
-        // 名单外固定提示不能升格为会话：等待中获准（升格）或其它变动即弃。
-        if (b.grant.kind !== "policy_closed") return
-        const p = this.flushPolicyClosed(cls, merged, ctx)
-          .finally(() => this.inflight.delete(p))
-        this.inflight.add(p)
-        return
-      }
-      // allow 批：换代（指纹变化）或复核不再获准 → 旧事件拒收（不重算 allow 重新接纳）。
-      if (cls.kind !== "allow" || b.grant.kind !== "allow" || this.grantFingerprintOf(ctx.accessPolicy ?? null, merged.sender) !== b.grant.fingerprint) {
+        this.track(this.flushPolicyClosed(cls, merged, ctx, grant))
         return
       }
     }
-    const p = this.safeHandle(merged, b.grant).finally(() => this.inflight.delete(p))
-    this.inflight.add(p)
+    this.track(this.afterSessionCommand(key, merged, grant))
   }
 
-  /** flush 层的名单外固定提示：固定原路直发（不建轨迹回合、不写群缓冲/业务数据；去重防刷，按完整 convKey）。 */
-  private async flushPolicyClosed(cls: ClassifiedInbound, parsed: ParsedInbound, ctx: PipelineContext): Promise<void> {
+  /** 名单外固定提示不建回合；逐片仍按入站快照复核。 */
+  private async flushPolicyClosed(cls: ClassifiedInbound, parsed: ParsedInbound, ctx: PipelineContext, grant: BatchGrant): Promise<void> {
     if (this.isDuplicate(parsed.sender, parsed.text, cls.convKey)) return
     await this.fixedReply(cls.isPrivate === true, cls.receiverId || "", parsed.msgId, policyClosedText(ctx.botDisplayName),
-      () => this.replyAuthorized(parsed, undefined, "policy_closed")).catch(() => undefined)
+      () => this.grantCurrent(parsed, grant)).catch(() => undefined)
   }
 
   /** 合并：文本按空格拼接，图片取第一条（说明文字并入），元数据用最后一条。 */
@@ -274,48 +321,43 @@ export class Orchestrator {
    * 错误回执基准（严格轨）：来自本轮接受的授权——出队 batchGrant 优先；直调则在开始时
    * 按当时策略快照。绝不在捕获异常时按新授权重定基准：班次（授权换代）变了即零帧。
    */
-  private errorReceiptBaseline(parsed: ParsedInbound, batchGrant?: BatchGrant): { kind: "allow" | "policy_closed"; fingerprint: string } | null {
+  private errorReceiptBaseline(parsed: ParsedInbound, batchGrant?: BatchGrant): BatchGrant | undefined {
+    if (batchGrant) return batchGrant
     const ctx = this.o.pipeline()
-    if (ctx.accessPolicy === undefined) return null
-    if (batchGrant) return { kind: batchGrant.kind, fingerprint: batchGrant.fingerprint }
-    const cls = classifyInbound(parsed, ctx)
-    if (cls.kind !== "allow" && cls.kind !== "policy_closed") return null
-    return {
-      kind: cls.kind,
-      fingerprint: cls.kind === "allow" ? this.grantFingerprintOf(ctx.accessPolicy ?? null, parsed.sender) : "",
-    }
+    if (ctx.accessPolicy === undefined) return undefined
+    return this.captureGrant(parsed, classifyInbound(parsed, ctx), ctx)
   }
 
   async safeHandle(parsed: ParsedInbound, batchGrant?: BatchGrant): Promise<void> {
     const traj = getTrajectory()
     const self = String(this.o.pipeline().selfSender || "").toLowerCase()
     const baseline = this.errorReceiptBaseline(parsed, batchGrant)
+    const receipt: { run?: RunInfo } = {}
     const run = async (): Promise<void> => {
       try {
-        await this.handle(parsed, batchGrant)
+        await this.handle(parsed, baseline, receipt)
       } catch (e) {
         const err = e as Error
         // 轨迹：本回合记异常（细节只进日志/轨迹），严格轨不再向外回执底层异常。
         traj?.noteError(`${err.name}: ${err.message}`)
         traj?.noteOutcome("failed")
         log("消息处理异常", `${err.name}: ${err.message}\n${err.stack ?? ""}`)
-        const isPrivate = isPrivateChat(parsed.groupId)
-        const target = isPrivate ? parsed.sender : parsed.groupId
-        if (target) {
-          const ctx = this.o.pipeline()
-          if (ctx.accessPolicy === undefined) {
-            // legacy 轨：保持原错误回执（文案与 userReply 均冻结）。
-            await this.d.messenger.userReply(isPrivate, target, parsed.msgId,
-              `🤖【${botName(this.d)}】处理这条消息时出错：${err.name}: ${err.message}\n请稍后重试；若持续出现，请把这条错误发给管理员 ${adminAcct(this.d)}。`).catch(() => undefined)
-            return
-          }
-          // 严格轨：不走裸 userReply；仅按本轮接受的授权基准回固定原路提示且不泄漏底层异常；
-          // 基准缺失（开始时即静默类）或授权换代（班次变了）一律零帧（fail closed）。
-          if (!baseline) return
-          await this.fixedReply(isPrivate, target, parsed.msgId,
-            `🤖【${botName(this.d)}】处理这条消息时出错，请稍后重试；若持续出现，请联系管理员。`,
-            () => this.replyAuthorized(parsed, baseline.fingerprint, baseline.kind)).catch(() => undefined)
+        const anchor = receipt.run?.currentParsed ?? parsed
+        const isPrivate = isPrivateChat(anchor.groupId)
+        const target = isPrivate ? anchor.sender : anchor.groupId
+        if (!target) return
+        if (!baseline && this.o.pipeline().accessPolicy === undefined) {
+          // legacy 轨：保持原错误回执（文案与 userReply 均冻结）。
+          await this.d.messenger.userReply(isPrivate, target, anchor.msgId,
+            `🤖【${botName(this.d)}】处理这条消息时出错：${err.name}: ${err.message}\n请稍后重试；若持续出现，请把这条错误发给管理员 ${adminAcct(this.d)}。`).catch(() => undefined)
+          return
         }
+        if (!baseline) return
+        // 已经开始执行的回合还要核对取消信号；未执行的仍使用原入站快照。
+        const failedRun = receipt.run
+        await this.fixedReply(isPrivate, target, anchor.msgId,
+          `🤖【${botName(this.d)}】处理这条消息时出错，请稍后重试；若持续出现，请联系管理员。`,
+          () => failedRun ? this.runAllowed(failedRun) : this.grantCurrent(parsed, baseline)).catch(() => undefined)
       }
     }
     // 自身回显单独成回合会把机器人回复当提问，直接跳过；未启用轨迹时零开销。
@@ -342,7 +384,7 @@ export class Orchestrator {
     return m
   }
 
-  private takeFollowups(key: string): Array<{ parsed: ParsedInbound; question: string }> {
+  private takeFollowups(key: string): Followup[] {
     const a = this.followups.get(key) ?? []
     this.followups.delete(key)
     return a
@@ -352,6 +394,41 @@ export class Orchestrator {
     const rest = extras.map((q) => q.trim()).filter(Boolean)
     if (!rest.length) return base
     return `${base.trim()}\n\n【用户追加】\n${rest.join("\n")}`
+  }
+
+  private abortRun(run: RunInfo): void {
+    run.cancelled = true
+    run.controller?.abort()
+  }
+
+  private stopRun(convKey: string, run: RunInfo): void {
+    run.acceptsFollowups = false
+    this.followups.delete(convKey)
+    this.abortRun(run)
+  }
+
+  private renewRun(run: RunInfo, parsed: ParsedInbound, grant: BatchGrant): void {
+    run.controller?.abort()
+    const controller = new AbortController()
+    run.controller = controller
+    run.cancelled = false
+    run.currentParsed = parsed
+    run.grant = grant
+    let allowed = true
+    run.source = {
+      convKey: grant.convKey, tier: grant.tier, signal: controller.signal,
+      stillAllowed: () => (allowed = allowed && this.grantCurrent(parsed, grant)),
+    }
+  }
+
+  private runAllowed(run: RunInfo): boolean {
+    return !run.cancelled && !run.controller?.signal.aborted && run.source?.stillAllowed() === true
+  }
+
+  private checkRun(run: RunInfo): boolean {
+    if (this.runAllowed(run)) return true
+    getTrajectory()?.noteOutcome(run.cancelled ? "cancelled" : "denied")
+    return false
   }
 
   cancelRun(convKey: string, requester: string, arg = "", adminOverride?: boolean): string {
@@ -364,13 +441,19 @@ export class Orchestrator {
     }
     if (!info) return "没有正在进行的任务可以取消。"
     if (!admin && normalizeId(info.requester) !== normalizeId(requester)) return "只能取消自己的任务。"
-    info.cancelled = true
+    if (info.grant) this.stopRun(target, info)
+    else this.abortRun(info)
     return `已取消任务 ${info.runId || target}。`
   }
 
   /** 丢弃该场所的答疑会话：同时清裸键与场景化键（Python 版只清裸键，场景化会话实际未重置）。 */
-  private dropChat(convKey: string): void {
+  private dropChat(convKey: string, abortActive = true): void {
+    const active = this.runs.get(convKey)
+    if (abortActive && active) this.abortRun(active)
+    this.followups.delete(convKey)
+    this.o.logs.clearPendingCommand(convKey)
     const a = this.d.agent.agent
+    a.dropConversation?.(convKey)
     a.dropSession(convKey)
     a.dropSession(this.d.router.key(convKey, "chat", "", this.d.live<string[]>("internal_group_ids", [])))
   }
@@ -406,7 +489,10 @@ export class Orchestrator {
 
   private compiledRules(): Array<[RegExp, string]> {
     const raw = this.d.templates.load("command-rules.json") as unknown
-    const rules = Array.isArray(raw) ? (raw as CommandRule[]) : DEFAULT_COMMAND_RULES
+    // command-rules.json 与 Python 回退共用（/定时、/监听、/autofix 规则仍在文件里）；
+    // TS 侧过滤退役 intent，命中统一由 features/retired.ts 固定下线回复兜住。
+    const rules = (Array.isArray(raw) ? (raw as CommandRule[]) : DEFAULT_COMMAND_RULES)
+      .filter((r) => !RETIRED_INTENTS.has(r.intent))
     return compileRules(rules)
   }
 
@@ -421,17 +507,17 @@ export class Orchestrator {
   }
 
   /** 入站分流：真实装配（恒注入 accessPolicy）走严格轨；仅测试助手的显式 legacy opt-out 走旧轨。 */
-  async handle(parsed: ParsedInbound, batchGrant?: BatchGrant): Promise<void> {
+  async handle(parsed: ParsedInbound, batchGrant?: BatchGrant, receipt?: { run?: RunInfo }): Promise<void> {
     const ctx = this.o.pipeline()
-    if (ctx.accessPolicy === undefined) return this.handleLegacy(parsed, ctx)
-    return this.handleStrict(parsed, ctx, ctx.accessPolicy ?? null, batchGrant)
+    if (ctx.accessPolicy === undefined) {
+      if (!batchGrant) await this.handleLegacy(parsed, ctx)
+      return
+    }
+    await this.handleStrict(parsed, ctx, batchGrant, receipt)
   }
 
-  /**
-   * 严格轨（入站治理）：classifyInbound 在 receive 前已判过一次，这里合并后整条复核（处理/回信前），
-   * 群门禁、黑名单与本轮 msgId 一律以复核结果为准；等待/处理期间撤权则不回旧回复。
-   */
-  private async handleStrict(parsed: ParsedInbound, ctx: PipelineContext, policy: AccessPolicy | null, batchGrant?: BatchGrant): Promise<void> {
+  /** 严格轨复核合并后的来源；等待或处理期间换代则不接纳旧消息、不回旧回复。 */
+  private async handleStrict(parsed: ParsedInbound, ctx: PipelineContext, batchGrant?: BatchGrant, receipt?: { run?: RunInfo }): Promise<void> {
     const traj = getTrajectory()
     const cls = classifyInbound(parsed, ctx)
     if (cls.kind === "skip_self") return
@@ -439,27 +525,22 @@ export class Orchestrator {
       traj?.noteOutcome("silent")
       return
     }
-    const { sender, groupId, text, msgId } = parsed
-    const isPrivate = cls.isPrivate === true
-    const convKey = cls.convKey
-    const receiverId = cls.receiverId || ""
-
-    // 空策略关：有效策略但此人无角色 → 只对合法 DM / 已验证群回固定提示（走固定原路，不写业务数据）。
-    // 来自合并批的事件已在 flush 层直发并核对授权快照（防升格），此处仅兜底直调路径。
-    if (cls.kind === "policy_closed") {
-      if (batchGrant && batchGrant.kind !== "policy_closed") return
+    const grant = batchGrant ?? this.captureGrant(parsed, cls, ctx)
+    if (!grant || !this.grantCurrent(parsed, grant, ctx, cls)) {
       traj?.noteOutcome("denied")
-      if (this.isDuplicate(sender, text, convKey)) return
-      await this.fixedReply(isPrivate, receiverId, msgId, policyClosedText(ctx.botDisplayName),
-        () => this.replyAuthorized(parsed, undefined, "policy_closed"))
       return
     }
+    const { sender, text, msgId } = parsed
+    const isPrivate = cls.isPrivate === true
+    const convKey = grant.convKey
+    const receiverId = cls.receiverId || ""
+    const replyGuard = () => this.grantCurrent(parsed, grant)
 
-    const fingerprint = this.grantFingerprintOf(policy, sender)
-    // 出队复核（纵深防御）：来自合并批的旧事件若等待期间授权换代（指纹变化），一律拒收——
-    // 不只重算 allow 就重新接纳旧消息；名单外批也不得升格为获准会话。
-    if (batchGrant && (batchGrant.kind !== "allow" || !fingerprint || batchGrant.fingerprint !== fingerprint)) {
+    // 合并批的名单外提示已在 flush 层处理；这里只处理直调路径。
+    if (cls.kind === "policy_closed") {
       traj?.noteOutcome("denied")
+      if (this.isDuplicate(sender, text, convKey)) return
+      await this.fixedReply(isPrivate, receiverId, msgId, policyClosedText(ctx.botDisplayName), replyGuard)
       return
     }
 
@@ -474,50 +555,54 @@ export class Orchestrator {
       log("防死循环", `公共账号 ${sender} 在 ${convKey} 超过上限，本轮不再应答`)
       return
     }
-    if (this.isDuplicate(sender, text, convKey)) {
+    const question = cls.question ?? ""
+    const cancel = isStrictCancelCommand(question)
+    const reset = isStrictResetCommand(question)
+    // 同文可在不同话题立即追问。会话命令优先按消息 ID 去重，区分重投和用户连续开话题。
+    const sessionCommand = isSessionCommand(question)
+    const scope = sessionCommand && msgId ? `session:${msgId}`
+      : question.trimStart().startsWith("/") ? "" : this.d.router.currentTopic(convKey, "chat")
+    const dedupScope = cancel || reset ? convKey : `${convKey}#${grant.resetVersion}#${scope}`
+    if (this.isDuplicate(sender, text, dedupScope)) {
       traj?.noteOutcome("duplicate")
       log("消息", `重复消息跳过: ${sender} → ${text.slice(0, 50)}`)
       return
     }
-    if (cls.buffer) this.o.groupCtx.append(cls.buffer.groupId, cls.buffer.userId, cls.buffer.displayName, cls.buffer.text)
     const bn = botName(this.d)
-    const question = cls.question ?? ""
-    const replyGuard = () => this.replyAuthorized(parsed, fingerprint, "allow")
-    if (isCancelCommand(question)) {
+    if (cancel) {
       traj?.noteOutcome("cancelled")
       await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}】${this.cancelRun(convKey, sender, question.split(/\s+/, 2)[1] ?? "", cls.access?.id === "admin")}`, replyGuard)
       return
     }
-    if (isResetCommand(question)) {
+    if (reset) {
       traj?.noteOutcome("reset")
+      const resetGrant = { ...grant, resetVersion: grant.resetVersion + 1 }
+      this.resetVersions.set(convKey, resetGrant.resetVersion)
+      for (const [key, batch] of this.batches) {
+        if (batch.grant?.convKey !== convKey) continue
+        clearTimeout(batch.timer)
+        this.batches.delete(key)
+      }
       this.dropChat(convKey)
       this.o.idle.clear(convKey)
-      await this.reply(isPrivate, receiverId, msgId, resetAck(bn), replyGuard)
+      await this.reply(isPrivate, receiverId, msgId, resetAck(bn), () => this.grantCurrent(parsed, resetGrant))
       return
     }
 
-    // 获准会话记录（含指纹/epoch）：随聊天记录一并落盘，供注入侧按当前指纹精确过滤。
-    const admission = this.admitSession(cls, parsed, policy, fingerprint)
-    const stamp = fingerprint ? { fingerprint, epoch: admission?.grantedAt ?? 0 } : undefined
-    if (this.o.records) logMsg(this.o.records, sender, text, msgId, convKey, parsed.quoted_content, undefined, stamp)
-    if (this.runs.has(convKey)) {
-      const active = this.runs.get(convKey)
-      // 同 convKey 排队/合并须同一授予指纹：指纹变化（政策改版/换角色）不合入在跑回合、
-      // 不取消在跑回复；重新入合并批（带本事件自己的授权快照），出队时按快照复核。
-      if (active?.fingerprint && fingerprint && active.fingerprint !== fingerprint) {
-        this.batch(this.strictBatchKey(convKey, fingerprint), parsed, { kind: "allow", fingerprint })
-        return
-      }
+    const active = this.runs.get(convKey)
+    if (active && (!active.grant || active.grant.fingerprint !== grant.fingerprint
+      || !active.source?.stillAllowed())) {
+      this.stopRun(convKey, active)
+    } else if (active?.acceptsFollowups && !sessionCommand) {
       const list = this.followups.get(convKey) ?? []
-      list.push({ parsed, question })
+      list.push({ parsed, question, grant })
       this.followups.set(convKey, list)
-      const run = this.runs.get(convKey)
-      if (run) run.cancelled = true
+      this.abortRun(active)
       traj?.noteOutcome("queued")
       await this.d.messenger.emoji(receiverId, msgId).catch(() => undefined)
       return
     }
-    await this.lock(convKey).run(() => this.handleLockedStrict(parsed, cls, admission, ctx, policy, fingerprint))
+    await this.lock(convKey).run(() => this.handleLockedStrict(parsed, grant, receipt))
   }
 
   /** legacy 轨（对拍 wsbot.handle_message）：仅测试助手显式 opt-out 时可达，行为冻结保持旧单测对拍。 */
@@ -612,32 +697,28 @@ export class Orchestrator {
   }
 
   /**
-   * 游客/团队职责门禁（第二层；入口 ACL 是第一道闸）：游客仅公开 FAQ 问答（不拉起 Pi、
-   * 不触发本地检索/执行/定时/监听/外发/写文件）；团队成员本轮仅「准入单分析」入口（后续任务
-   * 上线），其余现网能力默认拒绝并提示待管理员归类——但已发布 FAQ 命中的问题与游客一致直接
-   * 引用（t10/F1：文案与实现保持一致）。管理员走既有全流程。
+   * 游客/团队职责门禁（第二层；入口 ACL 是第一道闸；仅 legacy 测试轨）：FAQ 已下线、
+   * 本地 ACP 是唯一 Agent 后端，未绑定 Agent 的角色一律固定就地提示（不拉起模型、
+   * 不触发本地检索/执行/外发/写文件）。管理员走既有全流程。
    */
   private async handleRoleGated(
     role: Role, question: string, receiverId: string, isPrivate: boolean, chatKey: string,
     parsed: ParsedInbound, run: RunInfo,
   ): Promise<void> {
     const bn = botName(this.d)
+    const roleName = role === "guest" ? "游客" : "团队成员"
     let q = question
     while (true) {
-      // 游客：FAQ 命中直引，未命中明确告知；团队：FAQ 命中同样直引，未命中才回待归类提示
-      const hit = faqDirectAnswer(this.o.faq, q)
-      const answer = role === "guest"
-        ? guestFaqAnswer(this.o.faq, bn, q)
-        : hit ?? teamPendingText(bn)
       if (run.cancelled) {
         getTrajectory()?.noteOutcome("cancelled")
         return
       }
-      // 轨迹：职责门禁回合（未进管理员流程）单独标意图，FAQ 直引标 fromKb
+      // 轨迹：职责门禁回合（未进管理员流程）单独标意图；固定提示非 FAQ，fromKb 恒 false。
       getTrajectory()?.noteIntent("role_gated")
+      const answer = this.noAgentText(bn, roleName)
       const replyText = this.formatReply(q, clip(answer, maxReplyLen(this.d)), "qa")
       const sent = await this.reply(isPrivate, receiverId, parsed.msgId, replyText)
-      getTrajectory()?.noteReply(replyText, { fromKb: hit !== null, sent })
+      getTrajectory()?.noteReply(replyText, { fromKb: false, sent })
       log("消息", `处理完成: role=${role} q=${q.slice(0, 40)} a=${answer.slice(0, 120)}`)
       const more = this.takeFollowups(chatKey)
       if (!more.length) return
@@ -653,8 +734,20 @@ export class Orchestrator {
    * 记录当前授权指纹；首次获准 / 政策改版 / 换角色即视为新认证会话（granted_at 重置）。
    * 记录失败按 null 返回：不注入任何历史（fail closed），绝不因记录失败放行旧历史。
    */
+  private admitAndRecord(
+    cls: ClassifiedInbound, parsed: ParsedInbound, fingerprint: string,
+  ): Admission | null {
+    if (cls.buffer) this.o.groupCtx.append(cls.buffer.groupId, cls.buffer.userId, cls.buffer.displayName, cls.buffer.text)
+    const admission = this.admitSession(cls, parsed, fingerprint)
+    if (this.o.records) {
+      logMsg(this.o.records, parsed.sender, parsed.text, parsed.msgId, cls.convKey, parsed.quoted_content, undefined,
+        { fingerprint, epoch: admission?.grantedAt ?? 0 })
+    }
+    return admission
+  }
+
   private admitSession(
-    cls: ClassifiedInbound, parsed: ParsedInbound, policy: AccessPolicy | null, fingerprint: string,
+    cls: ClassifiedInbound, parsed: ParsedInbound, fingerprint: string,
   ): Admission | null {
     const isPrivate = cls.isPrivate === true
     const person = normalizePersonId(parsed.sender) ?? ""
@@ -687,19 +780,21 @@ export class Orchestrator {
     return false
   }
 
-  /** 无 Agent 能力（含内置 guest）的固定提示：仅 FAQ 问答。 */
+  /** 无 Agent 能力（含内置 guest）的固定就地提示：无 FAQ 问答，也不拉起任何模型。 */
   private noAgentText(botName_: string, roleName: string): string {
-    return `🤖【${botName_}】当前角色「${roleName}」未开通智能问答（Agent）能力，仅支持已发布 FAQ 范围内的问答。`
+    return `🤖【${botName_}】当前角色「${roleName}」未开通智能问答（Agent）能力，暂不支持业务问答；如有需要请联系管理员。`
+  }
+
+  /** 已启用 Agent 能力但未绑定 ACP 助手的固定就地提示（acp_agent_unbound）。 */
+  private unboundAgentText(botName_: string, roleName: string): string {
+    return `🤖【${botName_}】当前角色「${roleName}」尚未绑定 ACP 助手，暂不支持智能问答。请联系管理员在「助手配置」中分配助手并保存权限策略。`
   }
 
   /** 非管理员自定义角色的能力拒绝提示。 */
   private capabilityDeniedText(intent: string, access: { id: string; role: AccessRole }): string {
     const bn = botName(this.d)
     const name = access.role.name || access.id
-    if (intent === "schedule" || intent === "watch") {
-      return `🤖【${bn}】当前角色「${name}」未开通定时/监听能力，如需开通请联系管理员调整角色权限。`
-    }
-    return `🤖【${bn}】当前角色「${name}」未开放这项能力（当前支持：问答/FAQ/已发布技能查询${access.role.capabilities.schedule ? "/定时" : ""}）。`
+    return `🤖【${bn}】当前角色「${name}」未开放这项能力（当前支持：问答/闲聊/已发布技能查询/日志分析/会话管理）。`
   }
 
   /** /推送 授权拒绝原因 → 固定提示（不泄漏策略内部细节）。 */
@@ -728,17 +823,14 @@ export class Orchestrator {
   ): Promise<boolean> {
     const q = (cls.question ?? "").trim()
     if (!q.startsWith("/")) return false
-    // await（emoji 等）之后进入代发分支：先按指纹复核（撤权后不再进入代发流程）。
-    if (!this.grantFresh(parsed.sender, run.fingerprint)) {
-      getTrajectory()?.noteOutcome("denied")
-      return true
-    }
+    // 等待表情回执期间，来源、授权或路由可能已变。
+    if (!this.checkRun(run)) return true
     const bn = botName(this.d)
     const isPrivate = cls.isPrivate === true
     const receiverId = cls.receiverId || ""
     const msgId = parsed.msgId
     const sender = parsed.sender
-    const replyGuard = () => this.replyAuthorized(parsed, run.fingerprint, "allow")
+    const replyGuard = () => this.runAllowed(run)
 
     const m = q.match(/^\/推送\s+(\S+)\s+([\s\S]+)$/u)
     if (m) {
@@ -787,7 +879,7 @@ export class Orchestrator {
   private async pushViaMessenger(plan: PushPlan, actor: string): Promise<string> {
     const bn = botName(this.d)
     const push = (this.d.messenger as {
-      push?: (text: string, recipient: string, actor: string, kind: "immediate" | "scheduled") => Promise<{
+      push?: (text: string, recipient: string, actor: string, kind: "immediate") => Promise<{
         ok: boolean
         outcomes?: Array<{ recipient: string; ok: boolean; reason?: string }>
       }>
@@ -808,108 +900,91 @@ export class Orchestrator {
     }
   }
 
-  /**
-   * 敏感分支/发送前的授权指纹复核（每个 await 之后都按当前策略重算）：等待或处理期间
-   * 政策改版、换角色、降权成游客（仍是 allow）都视为撤权——已撤权回合的后续回复立即停止。
-   * 指纹缺失（策略关/算不出/无基准）一律按已撤权处理（fail closed）。
-   */
-  private grantFresh(sender: string, expectedFingerprint: string | undefined): boolean {
-    const ctx = this.o.pipeline()
-    if (ctx.accessPolicy === undefined) return true
-    if (!expectedFingerprint) return false
-    const now = this.grantFingerprintOf(ctx.accessPolicy ?? null, sender)
-    return Boolean(now) && now === expectedFingerprint
+  /** 追加消息只能延续仍获准的原回合；显式取消、重置或换代后不再拼回旧问题。 */
+  private takeValidFollowups(chatKey: string, run: RunInfo): Array<Followup & { grant: BatchGrant }> {
+    const entries = this.takeFollowups(chatKey)
+    if (!run.acceptsFollowups || !run.source?.stillAllowed()) return []
+    return entries.filter((e): e is Followup & { grant: BatchGrant } =>
+      Boolean(e.grant && e.grant.fingerprint === run.grant?.fingerprint && this.grantCurrent(e.parsed, e.grant)))
   }
 
-  /**
-   * 回信/逐片最终授权复核（严格轨）：按当前策略重新入站复核 + 授权指纹比对。
-   * - allow 回信：复核仍为 allow 且指纹一致（群额外限制变化=群门禁复核收紧，同样默认拒）；
-   * - policy_closed 固定提示：复核仍为 policy_closed（转静默/拉黑/群限制收紧即停发）。
-   */
-  private replyAuthorized(parsed: ParsedInbound, expectedFingerprint: string | undefined, expectedKind: "allow" | "policy_closed"): boolean {
-    const ctx = this.o.pipeline()
-    if (ctx.accessPolicy === undefined) return true
-    const cls = classifyInbound(parsed, ctx)
-    if (cls.kind !== expectedKind) return false
-    if (expectedKind === "allow") return this.grantFresh(parsed.sender, expectedFingerprint)
-    return true
+  /** 追加消息构成新执行回合：废弃旧 signal，并把授权、路由和回复锚点切换到最新消息。 */
+  private renewForFollowups(run: RunInfo, followups: Array<Followup & { grant: BatchGrant }>): void {
+    for (const { parsed, grant } of followups) {
+      this.admitAndRecord(classifyInbound(parsed, this.o.pipeline()), parsed, grant.fingerprint)
+    }
+    const last = followups[followups.length - 1]
+    if (last) this.renewRun(run, last.parsed, last.grant)
   }
 
-  /** 出队的追加消息逐条复核（等待期间群额外限制/授权变化后默认拒）：只保留仍获准的。 */
-  private takeValidFollowups(chatKey: string, run: RunInfo): Array<{ parsed: ParsedInbound; question: string }> {
-    return this.takeFollowups(chatKey).filter((e) => this.replyAuthorized(e.parsed, run.fingerprint, "allow"))
-  }
-
-  /** 无 Agent 能力角色（含 guest）的 FAQ-only 流程：FAQ 命中直引，未命中回固定提示。 */
-  private async handleFaqOnly(
-    cls: ClassifiedInbound, parsed: ParsedInbound, run: RunInfo,
+  /** 无 Agent 能力/未绑定 ACP 角色的固定就地提示：不发表情、不拉起模型、无 FAQ，也不落业务问答记录。 */
+  private async handleNoAgentOnly(
+    cls: ClassifiedInbound, parsed: ParsedInbound, run: RunInfo, notice: string,
   ): Promise<void> {
-    const bn = botName(this.d)
     const isPrivate = cls.isPrivate === true
     const receiverId = cls.receiverId || ""
     let q = cls.question ?? ""
     // 回复锚点：在跑回合追加消息后，回复锚定追加批（合法来源）的最后一个原消息 ID。
     let anchorMsgId = parsed.msgId
+    run.acceptsFollowups = true
     while (true) {
-      const hit = faqDirectAnswer(this.o.faq, q)
-      const answer = cls.access?.id === "guest"
-        ? guestFaqAnswer(this.o.faq, bn, q)
-        : hit ?? this.noAgentText(bn, cls.access?.role.name ?? "")
       if (run.cancelled) {
         getTrajectory()?.noteOutcome("cancelled")
         return
       }
       // 回信前复核（兼作逐片 guard）：等待/处理期间撤权（指纹变化，含降权成游客）不再回旧回复。
-      const replyGuard = () => this.replyAuthorized(parsed, run.fingerprint, "allow")
+      const replyGuard = () => this.runAllowed(run)
       if (!replyGuard()) {
         getTrajectory()?.noteOutcome("denied")
         return
       }
       getTrajectory()?.noteIntent("role_gated")
-      const replyText = this.formatReply(q, clip(answer, maxReplyLen(this.d)), "qa")
-      const sent = await this.reply(isPrivate, receiverId, anchorMsgId, replyText, replyGuard)
-      getTrajectory()?.noteReply(replyText, { fromKb: hit !== null, sent })
-      log("消息", `处理完成: role=${cls.access?.id ?? "?"} q=${q.slice(0, 40)} a=${answer.slice(0, 120)}`)
+      const sent = await this.reply(isPrivate, receiverId, anchorMsgId, notice, replyGuard)
+      getTrajectory()?.noteReply(notice, { fromKb: false, sent })
+      log("消息", `处理完成: role=${cls.access?.id ?? "?"} q=${q.slice(0, 40)}（无 Agent 固定提示）`)
       const more = this.takeValidFollowups(cls.convKey, run)
       if (!more.length) return
       q = more.map((e) => e.question).filter((x) => x.trim()).join("\n")
       const lastMore = more[more.length - 1]?.parsed.msgId
       if (lastMore) anchorMsgId = lastMore
-      run.cancelled = false
+      this.renewForFollowups(run, more)
     }
   }
 
-  /** 非管理员（自定义角色）意图约束：admin 分支外默认拒绝，定时/监听按 capabilities.schedule。 */
+  /** 非管理员（自定义角色）意图约束：admin 分支外默认拒绝（无 Agent/未绑定的回合在路由前已被固定提示拦截）。 */
   private constrainedDenial(admin: boolean, access: { id: string; role: AccessRole }, intent: string): string | null {
     if (admin) return null
-    if (!access.role.capabilities.agent) return this.noAgentText(botName(this.d), access.role.name || access.id)
-    if (intent === "schedule" || intent === "watch") {
-      return access.role.capabilities.schedule ? null : this.capabilityDeniedText(intent, access)
-    }
     return CONSTRAINED_INTENTS.has(intent) ? null : this.capabilityDeniedText(intent, access)
   }
 
   /**
    * 严格轨实际执行（会话锁内）：
-   * /推送 显式代发（任何获准角色，authorizePush 裁定）→ 无 Agent 仅 FAQ →
-   * admin 分支仅 roleId=admin（MR 自动触发/续跑/进度在严格轨关闭）→ 定时/监听批复按
-   * capabilities.schedule → 意图路由（非管理员受约束意图集合）→ 出站过滤 → 回信前复核。
+   * /推送 显式代发（任何获准角色，authorizePush 裁定，独立于 Agent 绑定）→ 已下线命令固定
+   * 下线回复 → 无 Agent 能力/未绑定 ACP 的固定就地提示 → 意图路由（非管理员受约束意图集合；
+   * MR 自动触发/续跑/进度在严格轨关闭）→ 出站过滤 → 回信前复核。
    */
-  private async handleLockedStrict(
-    parsed: ParsedInbound, cls: ClassifiedInbound, admission: Admission | null, ctx: PipelineContext, policy: AccessPolicy | null,
-    fingerprint: string,
-  ): Promise<void> {
-    if (!this.replyAuthorized(parsed, fingerprint, "allow")) {
+  private async handleLockedStrict(parsed: ParsedInbound, grant: BatchGrant, receipt?: { run?: RunInfo }): Promise<void> {
+    const ctx = this.o.pipeline()
+    const cls = classifyInbound(parsed, ctx)
+    if (!this.grantCurrent(parsed, grant, ctx, cls) || cls.kind !== "allow" || !cls.access) {
       getTrajectory()?.noteOutcome("denied")
       return
     }
+    const policy = ctx.accessPolicy ?? null
     const { sender, text, msgId } = parsed
     const isPrivate = cls.isPrivate === true
-    const chatKey = cls.convKey
+    const chatKey = grant.convKey
     const receiverId = cls.receiverId || ""
-    const access = cls.access!
+    const access = cls.access
+    // 「本回合是否真 ACP 后端」按 Agent 客户端后端判定，而非仅看角色绑定：
+    // 真实 ACP（外部 Agent 进程）自带按来源/场景/话题槽的会话，通用私聊历史不区分这些槽，
+    // 绝不注入（见 promptContext）；测试替身（fake/pi 桩）仍按授权版本注入历史以覆盖记录链路。
+    const acp = this.d.agent.agent.backend === "acp"
     const runId = randomUUID().replaceAll("-", "").slice(0, 12)
-    const run: RunInfo = { runId, requester: sender, cancelled: false, fingerprint }
+    const run: RunInfo = { runId, requester: sender, cancelled: false }
+    this.renewRun(run, parsed, grant)
+    if (receipt) receipt.run = run
+    const replyGuard = () => this.runAllowed(run)
     this.runs.set(chatKey, run)
     const turn = getTrajectory()?.current()
     if (turn) {
@@ -917,43 +992,23 @@ export class Orchestrator {
       turn.runId = runId
     }
     try {
+      const admission = this.admitAndRecord(cls, parsed, grant.fingerprint)
       if (this.o.idle.maybeIdleReset(chatKey, this.now(), Number(this.d.live("session_idle_sec", 1800)) || 1800)) {
         log("会话", `会话空闲超时，重置: ${chatKey}`)
-        this.dropChat(chatKey)
+        this.dropChat(chatKey, false)
       }
       audit({ requesterId: sender, convKey: chatKey, tool: "session_start", data: "", allowed: true, runId, baseDir: this.d.baseDir })
-      await this.d.messenger.emoji(receiverId, msgId)
-      // 会话锁等待与首次表情回执（两处异步等待）返回后：按同一授权 + 群门禁整条复核——
-      // 变化（含降权/群限制收紧）即止，不进下方审阅/意图路径（仅严格轨）。
-      if (!this.replyAuthorized(parsed, run.fingerprint, "allow")) {
-        getTrajectory()?.noteOutcome("denied")
-        return
-      }
+      // 会话锁等待返回后：按同一授权 + 群门禁整条复核——变化（含降权/群限制收紧）即止，
+      // 不进下方命令/门禁/意图路径（仅严格轨）。
+      if (!this.checkRun(run)) return
       const bn = botName(this.d)
 
-      // 显式聊天代发（先于 FAQ/意图路由；模型文本不会到这里）
+      // 显式聊天代发（先于已下线命令与 Agent 门禁；推送能力独立于 Agent 绑定，模型文本不会到这里）
+      const qCmd = (cls.question ?? "").trim()
+      if (/^\/(推送|确认推送(?![A-Za-z0-9_])|取消推送(?![A-Za-z0-9_]))/u.test(qCmd)) {
+        await this.d.messenger.emoji(receiverId, msgId).catch(() => undefined)
+      }
       if (await this.handlePushCommands(policy, access, parsed, cls, run)) return
-
-      // 无 Agent 能力（含内置 guest）：仅 FAQ，不拉起模型
-      if (!access.role.capabilities.agent) {
-        await this.handleFaqOnly(cls, parsed, run)
-        return
-      }
-
-      const admin = access.id === "admin"
-
-      // 管理员专属分支（自定义角色不得提权进入；MR 自动触发/续跑/进度汇总在严格轨整体关闭）
-      if (admin && isPrivate && this.o.faq) {
-        const queue = this.o.faq.loadReviewQueue()
-        if (queue.length && parseReviewReply(text, queue)[0] !== null) {
-          const result = this.o.faq.applyReviewReply(text)
-          await this.fixedReply(true, sender, msgId, result,
-            () => this.replyAuthorized(parsed, run.fingerprint, "allow"))
-          this.o.integrity?.refresh()
-          log("审核", `管理员批复已处理: ${text.slice(0, 60)}`)
-          return
-        }
-      }
 
       // 问题文本（附件消息保留命令前缀与说明文字）
       let question: string
@@ -969,49 +1024,42 @@ export class Orchestrator {
         }
       }
 
-      // 定时/监听待确认批复（只认发起人）：创建统一按 capabilities.schedule 裁定（调度侧还会二次复核）
-      const verdict = pendingVerdict(question)
-      const schOwner = this.o.schedule.pending.owner(chatKey)
-      const watchOwner = this.o.watcher.pending.owner(chatKey)
-      const replyGuard = () => this.replyAuthorized(parsed, run.fingerprint, "allow")
-      // 回复锚点：在跑回合追加消息后，真正回复锚定追加批（合法来源）的最后一个原消息 ID，而非旧回合锚点。
-      let anchorMsgId = msgId
-      if (verdict) {
-        if (!access.role.capabilities.schedule) {
-          getTrajectory()?.noteOutcome("denied")
-          await this.fixedReply(isPrivate, receiverId, msgId, this.capabilityDeniedText("schedule", access), replyGuard)
-          return
-        }
-        // 创建（敏感分支）前的指纹复核：等待/处理期间撤权（含降权）不再创建任务。
-        if (!this.grantFresh(sender, run.fingerprint)) {
-          getTrajectory()?.noteOutcome("denied")
-          return
-        }
-        if (schOwner && schOwner !== sender) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时】这条待确认任务由 ${schOwner} 发起，只有发起人可以确认/修改/取消。`, replyGuard)
-          return
-        }
-        if (!schOwner && !watchOwner) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时/监听】当前没有待确认的任务或规则（待确认有效期 5 分钟）。请重新发送创建命令。`, replyGuard)
-          return
-        }
-        if (schOwner === sender) {
-          const out = await this.o.schedule.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
-          if (out) {
-            await this.reply(isPrivate, receiverId, msgId, out, replyGuard)
-            return
-          }
-        } else if (watchOwner && watchOwner !== sender) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·监听】这条待确认规则由 ${watchOwner} 发起，只有发起人可以确认/修改/取消。`, replyGuard)
-          return
-        } else if (watchOwner === sender) {
-          const out = await this.o.watcher.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
-          if (out) {
-            await this.reply(isPrivate, receiverId, msgId, out, replyGuard)
-            return
-          }
-        }
+      // 已下线命令（/定时、/监听、/autofix）：固定下线回复（固定原路），绝不转成模型提示
+      const retired = matchRetiredCommand(question || text)
+      if (retired) {
+        getTrajectory()?.noteIntent("retired_command")
+        const replyText = retiredReply(this.d.templates, bn, retired)
+        const sent = await this.fixedReply(isPrivate, receiverId, msgId, replyText, replyGuard)
+        getTrajectory()?.noteReply(replyText, { fromKb: false, sent })
+        log("已下线", `命令已固定回复: cmd=${retired} q=${question.slice(0, 40)}`)
+        return
       }
+
+      const rules = this.compiledRules()
+      const cmd = matchCommand(question, rules)
+      // /日志分析 两步的「命令步」是本地暂存（不拉起模型），先于 Agent 门禁：
+      // 未绑定角色也能登记命令并收到上传提示；后续分析回合才需要绑定的 Agent。
+      if (cmd === "log_analysis" && !text.includes("/:um_begin")) {
+        this.o.logs.rememberCommand(chatKey, question, replyGuard)
+        await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}】请发送日志压缩包（zip）或截图，我将为您分析。`, replyGuard)
+        return
+      }
+
+      // 无 Agent 能力或未绑定 ACP 助手（含内置 guest）：固定就地提示——不发表情、
+      // 不拉起模型、无 FAQ，也不落业务问答记录（routeInfo 口径：access_denied / acp_agent_unbound）。
+      if (!access.role.capabilities.agent || !access.role.agentId) {
+        const notice = access.role.capabilities.agent
+          ? this.unboundAgentText(bn, access.role.name || access.id)
+          : this.noAgentText(bn, access.role.name || access.id)
+        await this.handleNoAgentOnly(cls, parsed, run, notice)
+        return
+      }
+
+      const admin = access.id === "admin"
+
+      // 首次表情回执（获准且已绑定 Agent 的回合；无 Agent 固定提示与已下线命令不发表情）
+      await this.d.messenger.emoji(receiverId, msgId)
+      if (!this.checkRun(run)) return
 
       // 附件下载
       let imagePath = ""
@@ -1019,6 +1067,7 @@ export class Orchestrator {
         const [url, code, fname] = parseImageFromContent(text)
         if (url) {
           imagePath = (await this.o.downloadFile?.(url, code, fname)) ?? ""
+          if (!this.checkRun(run)) return
           if (!imagePath) {
             log("消息", "附件下载失败，跳过")
             return
@@ -1027,9 +1076,12 @@ export class Orchestrator {
         }
       }
 
-      const rules = this.compiledRules()
-      const cmd = matchCommand(question, rules)
-      const groupCtxText = () => this.promptContext(chatKey, sender, parsed.quoted_content, runId, { msgId, text: question }, admission)
+      // ACP 的上下文由来源、场景、话题槽内的会话提供；通用私聊记录不区分这些槽，不能注入。
+      const groupCtxText = () => {
+        const anchor = run.currentParsed ?? parsed
+        return this.promptContext(chatKey, sender, anchor.quoted_content, runId,
+          { msgId: anchor.msgId, text: question }, acp ? null : admission)
+      }
 
       // /teamwork 切换（非管理员拒绝）
       if (cmd === "teamwork") {
@@ -1041,110 +1093,86 @@ export class Orchestrator {
         }
         const t = this.o.teamwork.toggle(chatKey, question)
         await this.reply(isPrivate, receiverId, msgId, t.reply, replyGuard)
-        if (t.task) {
-          const res = await this.o.teamwork.handle({ question: t.task, context: groupCtxText(), imagePath, chatKey, sender })
-          // 团队协作任务执行含 await：回信前按指纹复核，撤权即止。
-          if (!run.cancelled && this.grantFresh(sender, run.fingerprint)) {
+        if (t.task && this.checkRun(run)) {
+          const res = await this.o.teamwork.handle({ question: t.task, context: groupCtxText(), imagePath, chatKey, sender, agentSource: run.source!, acp })
+          if (this.checkRun(run)) {
             await this.reply(isPrivate, receiverId, msgId, this.formatReply(question, res.answer, "teamwork"), replyGuard)
           }
         }
         return
       }
 
-      // 日志分析两步：命令先到存住；文件后到合并
-      if (cmd === "log_analysis" && !imagePath) {
-        this.o.logs.rememberCommand(chatKey, question)
-        await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}】请发送日志压缩包（zip）或截图，我将为您分析。`, replyGuard)
-        return
-      }
+      // 日志分析两步：命令步已在 Agent 门禁前暂存（见上）；文件后到合并为分析回合
       if (!cmd && imagePath) {
         const pendingQ = this.o.logs.takePendingCommand(chatKey)
         if (pendingQ) question = pendingQ
       }
 
-      while (true) {
-      const context = groupCtxText()
-      let intent = "qa"
-      if (this.d.live("enable_intent_router", true)) {
-        intent = matchCommand(question, rules) ?? "qa"
-        if (intent === "qa" && matchChitchat(question)) intent = "chitchat"
-        if (intent === "qa") {
-          if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
-          else if (this.o.logs.followupActive(chatKey)) intent = "log_analysis"
-          else {
-            let routerTpl = ""
-            try { routerTpl = this.d.prompts.raw("router").replace(/\n+$/, "") } catch { /* 缺失则默认 qa */ }
-            // 私聊的上下文是本人最近对话（用于识别「我刚才说了什么」这类追问），给路由更长的窗口；群聊保持 200。
-            intent = await classifyIntent(this.d.agent, routerTpl, question, context, Number(this.d.live("router_timeout_sec", 60)) || 60, isPrivate ? 1000 : 200)
+      const appendFollowups = (replace = false): boolean => {
+        const more = this.takeValidFollowups(chatKey, run)
+        if (!more.length) return false
+        const questions = more.map((entry) => entry.question)
+        question = replace ? questions.filter((q) => q.trim()).join("\n") : this.mergeQuestions(question, questions)
+        this.renewForFollowups(run, more)
+        return true
+      }
+      run.acceptsFollowups = true
+      while (this.checkRun(run)) {
+        const context = groupCtxText()
+        const source = run.source!
+        const anchorMsgId = run.currentParsed?.msgId || msgId
+        // 关闭模型分类仍保留本地命令，/新话题 和 /会话 不应作为普通问题发给助手。
+        let intent = matchCommand(question, rules) ?? "qa"
+        let routingFailure: HandlerResult | undefined
+        if (this.d.live("enable_intent_router", true)) {
+          if (intent === "qa" && matchChitchat(question)) intent = "chitchat"
+          if (intent === "qa") {
+            if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
+            else if (this.o.logs.followupActive(chatKey)) intent = "log_analysis"
+            else {
+              let routerTpl = ""
+              try { routerTpl = this.d.prompts.raw("router").replace(/\n+$/, "") } catch { /* 缺失则默认 qa */ }
+              // 私聊分类可以读取更长的本轮上下文；群聊沿用 200 字。
+              const routed = await classifyIntent(this.d.agent, routerTpl, question, context,
+                Number(this.d.live("router_timeout_sec", 60)) || 60, isPrivate ? 1000 : 200, { requesterId: sender, source, acp })
+              if ("error" in routed) routingFailure = acpFailureReply(routed.error)
+              else intent = routed.intent
+            }
           }
+        } else if (intent === "qa" && this.o.teamwork.isActive(chatKey)) intent = "teamwork"
+        if (appendFollowups()) continue
+        if (!this.checkRun(run)) return
+
+        log("意图路由", `${intent} q=${question.slice(0, 40)}`)
+        getTrajectory()?.noteIntent(intent)
+        const deny = this.constrainedDenial(admin, access, intent)
+        if (deny) {
+          getTrajectory()?.noteOutcome("denied")
+          await this.fixedReply(isPrivate, receiverId, anchorMsgId, deny, replyGuard)
+          if (appendFollowups(true)) continue
+          return
         }
-      } else if (this.o.teamwork.isActive(chatKey)) intent = "teamwork"
-      log("意图路由", `${intent} q=${question.slice(0, 40)}`)
-      getTrajectory()?.noteIntent(intent)
-      // 意图能力约束（非管理员）：admin 分支外默认拒绝；定时/监听按 capabilities.schedule
-      const deny = this.constrainedDenial(admin, access, intent)
-      if (deny) {
-        getTrajectory()?.noteOutcome("denied")
-        await this.fixedReply(isPrivate, receiverId, msgId, deny, replyGuard)
-        return
-      }
-      const arrived = this.takeValidFollowups(chatKey, run)
-      if (arrived.length) {
-        question = this.mergeQuestions(question, arrived.map((e) => e.question))
-        const lastArrived = arrived[arrived.length - 1]?.parsed.msgId
-        if (lastArrived) anchorMsgId = lastArrived
-        run.cancelled = false
-        continue
-      }
+        if (intent === "log_analysis") {
+          await this.reply(isPrivate, receiverId, anchorMsgId, this.o.logs.waitMessage(bn, imagePath), replyGuard)
+          if (appendFollowups()) continue
+          if (!this.checkRun(run)) return
+        }
+        const h: HandlerInput = { question, context, imagePath, chatKey, sender, agentSource: source, acp }
+        const result = this.scrub(intent, routingFailure ?? await this.dispatch(intent, h))
+        if (appendFollowups()) continue
+        if (!this.checkRun(run)) return
 
-      if (intent === "log_analysis") await this.reply(isPrivate, receiverId, anchorMsgId, this.o.logs.waitMessage(bn, imagePath), replyGuard)
-      const h: HandlerInput = { question, context, imagePath, chatKey, sender }
-      // 敏感分支（agent/工具调用）前的指纹复核：路由等 await 之后撤权（含降权）即止，不进 handler。
-      if (!this.grantFresh(sender, run.fingerprint)) {
-        getTrajectory()?.noteOutcome("denied")
-        return
-      }
-      const result = this.scrub(intent, await this.dispatch(intent, h))
-      const extra = this.takeValidFollowups(chatKey, run)
-      if (extra.length) {
-        question = this.mergeQuestions(question, extra.map((e) => e.question))
-        const lastExtra = extra[extra.length - 1]?.parsed.msgId
-        if (lastExtra) anchorMsgId = lastExtra
-        run.cancelled = false
-        continue
-      }
-      if (run.cancelled) {
-        getTrajectory()?.noteOutcome("cancelled")
-        log("消息", `任务已取消，不再回复: ${runId}`)
-        return
-      }
-      // 回信前复核（兼作逐片 guard）：等待/处理期间撤权（指纹变化，含降权成游客仍是 allow）
-      // 或群额外限制收紧，都不回旧回复。
-      if (!replyGuard()) {
-        getTrajectory()?.noteOutcome("denied")
-        return
-      }
-      this.o.integrity?.check()
-      if (result.writeKb && !result.fromKb && !result.answer.includes("抱歉") && this.o.faq) {
-        this.o.faq.writeKb(question, result.answer, sender)
-      }
-      this.o.integrity?.refresh()
-      if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey, undefined,
-        run.fingerprint ? { fingerprint: run.fingerprint, epoch: admission?.grantedAt ?? 0 } : undefined)
-      const replyText = this.formatReply(question, result.answer, intent)
-      const sent = await this.reply(isPrivate, receiverId, anchorMsgId, replyText, replyGuard)
-      getTrajectory()?.noteReply(replyText, { fromKb: result.fromKb, sent })
-      log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
-      const more = this.takeValidFollowups(chatKey, run)
-      if (more.length) {
-        question = more.map((e) => e.question).filter((q) => q.trim()).join("\n")
-        const lastMore = more[more.length - 1]?.parsed.msgId
-        if (lastMore) anchorMsgId = lastMore
-        run.cancelled = false
-        continue
-      }
-      return
-
+        if (!result.agentFailed) {
+          this.o.integrity?.check()
+          this.o.integrity?.refresh()
+          if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey, undefined,
+            { fingerprint: grant.fingerprint, epoch: admission?.grantedAt ?? 0 })
+        }
+        const replyText = this.formatReply(question, result.answer, intent)
+        const sent = await this.reply(isPrivate, receiverId, anchorMsgId, replyText, replyGuard)
+        getTrajectory()?.noteReply(replyText, { fromKb: result.fromKb, sent })
+        log("消息", `处理完成: intent=${intent} q=${question.slice(0, 40)} a=${result.answer.slice(0, 200)}`)
+        if (!appendFollowups(sent)) return
       }
     } finally {
       if (this.runs.get(chatKey)?.runId === runId) this.runs.delete(chatKey)
@@ -1168,7 +1196,7 @@ export class Orchestrator {
     try {
       if (this.o.idle.maybeIdleReset(chatKey, this.now(), Number(this.d.live("session_idle_sec", 1800)) || 1800)) {
         log("会话", `会话空闲超时，重置: ${chatKey}`)
-        this.dropChat(chatKey)
+        this.dropChat(chatKey, false)
       }
       audit({ requesterId: sender, convKey: chatKey, tool: "session_start", data: "", allowed: true, runId, baseDir: this.d.baseDir })
       await this.d.messenger.emoji(receiverId, msgId)
@@ -1195,18 +1223,6 @@ export class Orchestrator {
         }
       }
 
-      // 管理员私聊且有待审核队列：先按 FAQ 审核批复处理；无法识别则继续答疑。
-      if (isPrivate && isAdmin(this.d, sender) && this.o.faq) {
-        const queue = this.o.faq.loadReviewQueue()
-        if (queue.length && parseReviewReply(text, queue)[0] !== null) {
-          const result = this.o.faq.applyReviewReply(text)
-          await this.d.messenger.sendText(result, sender)
-          this.o.integrity?.refresh()
-          log("审核", `管理员批复已处理: ${text.slice(0, 60)}`)
-          return
-        }
-      }
-
       // 问题文本（附件消息保留命令前缀与说明文字）
       let question: string
       if (text.includes("/:um_begin")) {
@@ -1221,35 +1237,12 @@ export class Orchestrator {
         }
       }
 
-      // 定时 / 监听待确认批复（只认发起人）
-      const verdict = pendingVerdict(question)
-      const schOwner = this.o.schedule.pending.owner(chatKey)
-      const watchOwner = this.o.watcher.pending.owner(chatKey)
-      if (verdict) {
-        if (schOwner && schOwner !== sender) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时】这条待确认任务由 ${schOwner} 发起，只有发起人可以确认/修改/取消。`)
-          return
-        }
-        if (!schOwner && !watchOwner) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·定时/监听】当前没有待确认的任务或规则（待确认有效期 5 分钟）。请重新发送创建命令。`)
-          return
-        }
-        if (schOwner === sender) {
-          const out = await this.o.schedule.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
-          if (out) {
-            await this.reply(isPrivate, receiverId, msgId, out)
-            return
-          }
-        } else if (watchOwner && watchOwner !== sender) {
-          await this.reply(isPrivate, receiverId, msgId, `🤖【${bn}·监听】这条待确认规则由 ${watchOwner} 发起，只有发起人可以确认/修改/取消。`)
-          return
-        } else if (watchOwner === sender) {
-          const out = await this.o.watcher.handleVerdict(chatKey, sender, verdict, stripModifyPrefix(question))
-          if (out) {
-            await this.reply(isPrivate, receiverId, msgId, out)
-            return
-          }
-        }
+      // 已下线命令（/定时、/监听、/autofix）：固定下线回复，绝不转成模型提示
+      const retired = matchRetiredCommand(question || text)
+      if (retired) {
+        await this.reply(isPrivate, receiverId, msgId, retiredReply(this.d.templates, bn, retired))
+        log("已下线", `命令已固定回复: cmd=${retired} q=${question.slice(0, 40)}`)
+        return
       }
 
       // 附件下载
@@ -1333,9 +1326,6 @@ export class Orchestrator {
         return
       }
       this.o.integrity?.check()
-      if (result.writeKb && !result.fromKb && !result.answer.includes("抱歉") && this.o.faq) {
-        this.o.faq.writeKb(question, result.answer, sender)
-      }
       this.o.integrity?.refresh()
       if (this.o.records) logQa(this.o.records, sender, question, result.answer, result.fromKb, chatKey)
       const replyText = this.formatReply(question, result.answer, intent)
@@ -1370,8 +1360,8 @@ export class Orchestrator {
     if (s.changed) log("出站过滤", `已隐藏内部路径/权限细节: intent=${intent} len=${r.answer.length}→${s.text.length}`)
     if (ident.changed) log("出站过滤", "闲聊回复把自身定位成 WeITSM，已替换为人设兜底")
     if (!s.changed && !ident.changed) return r
-    const writeKb = (s.changed && s.text === LEAK_FALLBACK) || ident.changed ? false : r.writeKb
-    return { ...r, answer: ident.text, writeKb }
+    // 旧 FAQ 写入（writeKb）已随 FaqService 下线：过滤后仅改写出站文本。
+    return { ...r, answer: ident.text }
   }
 
   /**
@@ -1414,14 +1404,21 @@ export class Orchestrator {
     switch (intent) {
       case "help": return handleHelp(this.d)
       case "config": return handleConfig(this.d, h)
-      case "session": return handleSession(this.d, h)
+      case "session": {
+        const result = handleSession(this.d, h)
+        if (h.question.trimStart().startsWith("/新话题") && this.d.live("session_topic_enabled", true)) {
+          this.o.logs.clearPendingCommand(h.chatKey)
+        }
+        return result
+      }
       case "chitchat": return handleChitchat(this.d, h)
       case "codehub": case "onebox": case "wiki": return handleSkill(this.d, intent, h)
       case "teamwork": return this.o.teamwork.handle(h)
       case "log_analysis": return this.o.logs.handle(h)
-      case "autofix": return this.o.autofix.start(h).reply
-      case "schedule": return this.o.schedule.handle(h)
-      case "watch": return this.o.watcher.handle(h)
+      // 退役 intent 不再路由到任何实现：万一漏进 dispatch（规则过滤+入站拦截之外的第二道
+      // 防线），也固定回下线文案，绝不落回模型答疑。
+      case "autofix": case "schedule": case "watch":
+        return kbReply(retiredReply(this.d.templates, botName(this.d), intent as RetiredCommand))
       default: return answerQuestion(this.d, h)
     }
   }

@@ -4,7 +4,7 @@
  * 验收限制：群消息的 @ 证据在本仓库当前协议下不可证明，verified 证据全部为测试合成
  * 的内部事件（synthetic），不代表真机协议已具备 @ 元数据。
  */
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -29,18 +29,22 @@ const BLOCKED = "d00100007"
 const GUEST = "x00000009"
 const GID = "1022664912033419453"
 
-function buildPolicy(people: Record<string, string>, opts: { blocked?: string[]; generation?: string } = {}): AccessPolicy {
+function buildPolicy(people: Record<string, string>, opts: { blocked?: string[]; generation?: string; qaUnbound?: boolean } = {}): AccessPolicy {
   const base = emptyAccessPolicy()
+  const admin = base.roles.admin!
+  admin.capabilities = { agent: true, behaviorPrompt: "" }
+  admin.agentId = "admin-local-agent"
   const qa = newAccessRole("问答")
-  qa.capabilities = { agent: true, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" }
+  qa.capabilities = { agent: true, behaviorPrompt: "" }
+  if (!opts.qaUnbound) qa.agentId = "qa-local-agent"
   const pusher = newAccessRole("推送员")
-  pusher.push = { scope: "selected", recipients: Object.hasOwn(people, TARGET) ? [TARGET] : [], immediate: true, scheduled: false }
-  pusher.capabilities = { agent: false, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" }
+  pusher.push = { scope: "selected", recipients: Object.hasOwn(people, TARGET) ? [TARGET] : [], immediate: true }
+  pusher.capabilities = { agent: false, behaviorPrompt: "" }
   const { policy, errors } = validateAccessPolicy({
     version: 1,
     people,
     blocked: opts.blocked ?? [],
-    roles: { guest: base.roles.guest!, admin: base.roles.admin!, qa, pusher },
+    roles: { guest: base.roles.guest!, admin, qa, pusher },
     adminBindings: {},
     ...(opts.generation ? { generation: opts.generation } : {}),
   })
@@ -59,6 +63,8 @@ function makeStrictBot(o: {
   chunkGapMs?: number
   /** 复用既有运行目录（重启/上下文隔离测试） */
   baseDir?: string
+  downloadFile?: (url: string, code: string, name: string) => Promise<string>
+  batchDebounceMs?: number
 } = {}) {
   const baseDir = o.baseDir ?? mkdtempSync(path.join(os.tmpdir(), "smbot-strict-"))
   mkdirSync(path.join(baseDir, "eabot_config"), { recursive: true })
@@ -80,7 +86,8 @@ function makeStrictBot(o: {
   const agent = new FakeAgent(o.reply ?? ((p: string) => (p.includes("意图分类器") ? "qa" : "默认回答")))
   const bot = assembleBot({
     baseDir, loader, transport: outbox, callbackPort: 4181, env: {}, agent, codehub: new FakeCodeHub(),
-    dataMode: "isolated", templateRoot: REPO_ROOT, chunkGapMs: o.chunkGapMs ?? 0, batchDebounceMs: 20,
+    dataMode: "isolated", templateRoot: REPO_ROOT, chunkGapMs: o.chunkGapMs ?? 0,
+    batchDebounceMs: o.batchDebounceMs ?? 20, downloadFile: o.downloadFile,
   })
   return { bot, outbox, agent, baseDir, config, configPath }
 }
@@ -101,6 +108,14 @@ function atBot(): ParsedInbound["mention"] {
 }
 const texts = (bot: { outbox: OutboxTransport }) =>
   bot.outbox.frames.map((f) => String(f.params.text ?? f.params.replyContent ?? ""))
+
+function waitPoint() {
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>((resolve) => { enter = resolve })
+  const released = new Promise<void>((resolve) => { release = resolve })
+  return { entered, release, pause: () => { enter(); return released } }
+}
 
 describe("严格轨：策略未启用与空策略", () => {
   it("accessPolicy 未配置（null）：真实运行一律静默，连固定提示也不回", async () => {
@@ -205,17 +220,18 @@ describe("严格轨：群门禁与可证 @（fail closed）", () => {
 })
 
 describe("严格轨：角色能力编排", () => {
-  it("内置 guest（agent 关）：仅 FAQ，不拉起模型", async () => {
+  it("内置 guest（agent 关）：固定就地提示（无 FAQ、不发表情），不拉起模型", async () => {
     const { bot, outbox, agent } = makeStrictBot({ policy: buildPolicy({ ...DEFAULT_PEOPLE, [GUEST]: "guest" }) })
     bot.orchestrator.receive(msg({ sender: GUEST, text: "这个问题怎么处理" }))
     await pump(bot)
     const t = texts({ outbox })
-    expect(t.some((x) => x.includes("FAQ"))).toBe(true)
+    expect(t.some((x) => x.includes("未开通智能问答"))).toBe(true)
+    expect(outbox.frames.some((f) => f.action === "im_add_emoji_reply")).toBe(false)
     expect(agent.calls.length).toBe(0)
     bot.close()
   })
 
-  it("无 Agent 能力的自定义角色：FAQ 未命中回固定提示", async () => {
+  it("无 Agent 能力的自定义角色：固定提示", async () => {
     const { bot, outbox, agent } = makeStrictBot()
     bot.orchestrator.receive(msg({ sender: PUSHER, text: "这个问题怎么处理" }))
     await pump(bot)
@@ -225,13 +241,24 @@ describe("严格轨：角色能力编排", () => {
     bot.close()
   })
 
-  it("capabilities.schedule 统一裁定定时创建（不再只 isAdmin）：无能力即拒且不进待确认", async () => {
-    const { bot, outbox } = makeStrictBot()
+  it("已启用 Agent 能力但未绑定 ACP 助手（acp_agent_unbound 口径）：固定提示，不拉起模型", async () => {
+    const { bot, outbox, agent } = makeStrictBot({ policy: buildPolicy(DEFAULT_PEOPLE, { qaUnbound: true }) })
+    bot.orchestrator.receive(msg({ sender: QA, text: "这个问题怎么处理" }))
+    await pump(bot)
+    const t = texts({ outbox })
+    expect(t.some((x) => x.includes("尚未绑定 ACP 助手") && x.includes("在「助手配置」中分配助手并保存权限策略"))).toBe(true)
+    expect(outbox.frames.some((f) => f.action === "im_add_emoji_reply")).toBe(false)
+    expect(agent.calls.length).toBe(0)
+    bot.close()
+  })
+
+  it("/定时 已下线：固定下线回复，不进待确认也不拉起模型", async () => {
+    const { bot, outbox, agent } = makeStrictBot()
     bot.orchestrator.receive(msg({ sender: QA, text: "/定时 每天9点提醒我喝水" }))
     await pump(bot)
     const t = texts({ outbox })
-    expect(t.some((x) => x.includes("未开通定时/监听能力"))).toBe(true)
-    expect(bot.schedule.pending.owner("dm_" + QA)).toBe("")
+    expect(t.some((x) => x.includes("定时任务功能已下线"))).toBe(true)
+    expect(agent.calls.length).toBe(0)
     bot.close()
   })
 
@@ -558,32 +585,25 @@ describe("严格轨：safeHandle 异常回执（固定原路、不泄漏、按�
   })
 
   it("等待期间授权换代（班次变了）：错误回执按本轮接受授权基准 → 零帧", async () => {
-    let release!: () => void
-    const gate = new Promise<void>((r) => { release = r })
-    let started = false
-    const { bot, outbox, configPath, config } = makeStrictBot({
-      reply: async (p) => {
-        if (p.includes("意图分类器")) return "qa"
-        if (!started) { started = true; await gate; return "慢" }
-        return "默认回答"
-      },
-    })
-    ;(bot.deps.agent as unknown as { ask: (p: string, k: string) => Promise<string> }).ask = async () => {
-      started = true
-      await gate
+    const gate = waitPoint()
+    const { bot, outbox, configPath, config } = makeStrictBot({ config: { enable_intent_router: false } })
+    const failed = vi.spyOn(bot.deps.agent, "askResult").mockImplementationOnce(async () => {
+      await gate.pause()
       throw new Error("内部细节不应该泄漏")
-    }
+    })
     const p1 = bot.orchestrator.safeHandle(msg({ text: "会出错的问题" }))
-    for (let i = 0; i < 100 && !started; i++) await sleep(10)
-    // 处理中政策改版（generation）：基准是开始时的授权，班次变了 → 错误回执零帧
-    writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { generation: "v2" }) }), "utf8")
-    release()
-    await p1
-    await bot.orchestrator.idle()
-    const t = texts({ outbox })
-    expect(t.every((x) => !x.includes("处理这条消息时出错"))).toBe(true)
-    expect(t.every((x) => !x.includes("内部细节"))).toBe(true)
-    bot.close()
+    try {
+      await gate.entered
+      writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { generation: "v2" }) }), "utf8")
+      gate.release()
+      await p1
+      expect(failed).toHaveBeenCalledTimes(1)
+      expect(texts({ outbox }).filter(Boolean)).toEqual([])
+    } finally {
+      gate.release()
+      await p1
+      bot.close()
+    }
   })
 })
 
@@ -646,7 +666,7 @@ describe("严格轨：在跑回合追加消息的回复锚点", () => {
     bot.close()
   })
 
-  it("FAQ-only 回合的追加消息：回复同样锚定追加批最后一个原消息 ID", async () => {
+  it("无 Agent 固定提示回合的追加消息：回复同样锚定追加批最后一个原消息 ID", async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => { release = r })
     let started = false
@@ -670,6 +690,144 @@ describe("严格轨：在跑回合追加消息的回复锚点", () => {
     expect(quotes).toHaveLength(1)
     expect(quotes[0]!.params.msgId).toBe("faq-new")
     bot.close()
+  })
+})
+
+describe("严格轨：重置、取消与异步等待", () => {
+  it("重置立即丢弃合并缓冲中的旧消息，不影响同一来源的新问题", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const { bot, outbox, agent } = makeStrictBot({ config: { enable_intent_router: false } })
+    try {
+      bot.orchestrator.receive(msg({ text: "合并缓冲里的旧问题" }))
+      bot.orchestrator.receive(msg({ text: "新任务" }))
+      await bot.orchestrator.idle()
+      expect(texts({ outbox }).filter(Boolean)).toEqual([expect.stringContaining("本会话上下文已重置")])
+      bot.orchestrator.receive(msg({ text: "重置后的新问题" }))
+      await vi.advanceTimersByTimeAsync(100)
+      await bot.orchestrator.idle()
+      expect(agent.calls).toHaveLength(1)
+      expect(agent.calls[0]!.prompt).toContain("重置后的新问题")
+      expect(agent.calls[0]!.prompt).not.toContain("合并缓冲里的旧问题")
+    } finally {
+      bot.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it("/会话 重置不等待会话锁：锁内异常不回执，锁前旧消息不入 Agent 或私聊历史", async () => {
+    const gate = waitPoint()
+    const { bot, outbox, agent } = makeStrictBot({ config: { enable_intent_router: false } })
+    const emoji = bot.deps.messenger.emoji.bind(bot.deps.messenger)
+    vi.spyOn(bot.deps.messenger, "emoji").mockImplementationOnce(async () => {
+      await gate.pause()
+      throw new Error("重置前等待的旧回合")
+    })
+    const active = bot.orchestrator.safeHandle(msg({ text: "正在等待表情的旧问题" }))
+    let queued: Promise<void> | undefined
+    try {
+      await gate.entered
+      queued = bot.orchestrator.safeHandle(msg({ text: "会话锁里的旧问题" }))
+      await bot.orchestrator.safeHandle(msg({ text: "/会话 重置" }))
+      expect(texts({ outbox }).filter(Boolean)).toEqual([expect.stringContaining("本会话上下文已重置")])
+      gate.release()
+      await Promise.all([active, queued])
+      expect(agent.calls).toHaveLength(0)
+      expect(texts({ outbox }).filter(Boolean)).toHaveLength(1)
+      await bot.orchestrator.safeHandle(msg({ text: "重置后的正常问题" }))
+      expect(agent.calls).toHaveLength(1)
+      expect(agent.calls[0]!.prompt).not.toContain("会话锁里的旧问题")
+    } finally {
+      gate.release()
+      await Promise.all([active, queued])
+      bot.deps.messenger.emoji = emoji
+      bot.close()
+    }
+  })
+
+  it("显式取消不让已并入的追加消息恢复旧回合，也不吞掉取消后的新问题", async () => {
+    const gate = waitPoint()
+    let first = true
+    const { bot, outbox, agent } = makeStrictBot({
+      config: { enable_intent_router: false },
+      reply: async () => {
+        if (first) {
+          first = false
+          await gate.pause()
+          return "不应发送的旧答案"
+        }
+        return "新回合答案"
+      },
+    })
+    const active = bot.orchestrator.safeHandle(msg({ text: "取消前的首个问题" }))
+    let next: Promise<void> | undefined
+    try {
+      await gate.entered
+      await bot.orchestrator.safeHandle(msg({ text: "已并入的追加问题" }))
+      await bot.orchestrator.safeHandle(msg({ text: "/cancel" }))
+      next = bot.orchestrator.safeHandle(msg({ text: "取消后的独立问题" }))
+      gate.release()
+      await Promise.all([active, next])
+      expect(agent.calls).toHaveLength(2)
+      expect(agent.calls[1]!.prompt).toContain("取消后的独立问题")
+      expect(agent.calls[1]!.prompt).not.toContain("已并入的追加问题")
+      expect(texts({ outbox }).filter(Boolean)).toEqual([
+        expect.stringContaining("已取消任务"), expect.stringContaining("新回合答案"),
+      ])
+    } finally {
+      gate.release()
+      await Promise.all([active, next])
+      bot.close()
+    }
+  })
+
+  it("附件等待期间撤权：不启动 Agent，也不切换协作模式", async () => {
+    const gate = waitPoint()
+    const downloadFile = vi.fn(async () => { await gate.pause(); return "synthetic-attachment.png" })
+    const { bot, outbox, agent, configPath, config } = makeStrictBot({ downloadFile })
+    const active = bot.orchestrator.safeHandle(msg({
+      text: "/teamwork 分析附件 /:um_begin{synthetic|Img|1|test.png|0|1;1;test}/:um_end",
+    }))
+    try {
+      await gate.entered
+      writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) }), "utf8")
+      gate.release()
+      await active
+      expect(downloadFile).toHaveBeenCalledWith("synthetic", "test", "test.png")
+      expect(agent.calls).toHaveLength(0)
+      expect(bot.deps.store.section("teamwork", {})).toEqual({})
+      expect(texts({ outbox }).filter(Boolean)).toEqual([])
+    } finally {
+      gate.release()
+      await active
+      bot.close()
+    }
+  })
+
+  it("协作进入提示等待期间撤权：提交首任务前停止；正常路径携带来源和取消信号", async () => {
+    const gate = waitPoint()
+    const { bot, outbox, configPath, config } = makeStrictBot()
+    const reply = bot.deps.messenger.reply.bind(bot.deps.messenger)
+    vi.spyOn(bot.deps.messenger, "reply").mockImplementationOnce(async (...args) => {
+      await gate.pause()
+      return reply(...args)
+    })
+    const ask = vi.spyOn(bot.deps.agent, "askResult")
+    const active = bot.orchestrator.safeHandle(msg({ text: "/teamwork 被撤权的首任务" }))
+    try {
+      await gate.entered
+      writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { generation: "teamwork-v2" }) }), "utf8")
+      gate.release()
+      await active
+      expect(ask).not.toHaveBeenCalled()
+      expect(texts({ outbox }).filter(Boolean)).toEqual([])
+      await bot.orchestrator.safeHandle(msg({ text: "/teamwork 新版本的任务" }))
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(ask.mock.calls[0]![2]?.source).toMatchObject({ convKey: `dm_${ADMIN}`, tier: "public", signal: expect.any(AbortSignal) })
+    } finally {
+      gate.release()
+      await active
+      bot.close()
+    }
   })
 })
 

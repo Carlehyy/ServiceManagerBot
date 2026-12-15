@@ -4,9 +4,34 @@ import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { validateAclValues } from "../acl/index.js"
-import { ACCESS_POLICY_KEY, emptyAccessPolicy, readAccessPolicy, validateAccessPolicy, type AccessPolicy } from "../acl/access-policy.js"
+import { ACCESS_POLICY_KEY, accessPolicyIsCanonical, emptyAccessPolicy, readAccessPolicy, validateAccessPolicy, type AccessPolicy } from "../acl/access-policy.js"
+import { ACP_REGISTRY_FILE, AcpRegistry } from "../agent/acp/registry.js"
 
 export const SECRET_KEYS = new Set(["agent_app_id", "agent_api_key", "ws_secret", "codehub_token", "smbot_llm_api_key"])
+
+/** 旧配置键名 → 现行键名：读取兼容旧拼写（如复数 modules_scan_interval_sec），落盘时归一到现行键。 */
+const CONFIG_KEY_ALIASES: Readonly<Record<string, string>> = {
+  modules_scan_interval_sec: "module_scan_interval_sec",
+}
+
+/** 旧键名归一到现行键名；无别名的键原样返回。 */
+export function canonicalConfigKey(key: string): string {
+  return CONFIG_KEY_ALIASES[key] ?? key
+}
+
+/** 把配置记录里的旧键名折叠到现行键（现行键与旧键并存时以现行键的值为准），用于读取展示与落盘。 */
+export function canonicalConfigRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  // 第一遍落现行键；第二遍仅在现行键缺失时用旧键值补上（旧值只作回退，不覆盖现行值）
+  for (const [key, value] of Object.entries(record)) {
+    if (canonicalConfigKey(key) === key) out[key] = value
+  }
+  for (const [key, value] of Object.entries(record)) {
+    const canonical = canonicalConfigKey(key)
+    if (canonical !== key && !Object.hasOwn(out, canonical)) out[canonical] = value
+  }
+  return out
+}
 
 export interface LiveConfig {
   [key: string]: unknown
@@ -25,7 +50,11 @@ export class ConfigLoader {
   private policySource: unknown
   private policy: AccessPolicy | null = null
 
-  constructor(readonly baseDir: string, private readonly configDirName = CONFIG_DIR_NAME) {}
+  readonly acpRegistry: AcpRegistry
+
+  constructor(readonly baseDir: string, private readonly configDirName = CONFIG_DIR_NAME, registry?: AcpRegistry) {
+    this.acpRegistry = registry ?? new AcpRegistry(path.join(this.configDir(), ACP_REGISTRY_FILE))
+  }
 
   configDir(): string {
     return path.join(this.baseDir, this.configDirName)
@@ -77,6 +106,18 @@ export class ConfigLoader {
     // 损坏的策略可由后台修复，但不能借修复恢复其中已无法核实的授权。
     const { policy, errors } = validateAccessPolicy(value, previous ?? emptyAccessPolicy())
     if (!policy) return { ok: false, status: 400, errors }
+    // 只有新增或变更的绑定需要对照有效登记表：既有绑定原样保存不依赖登记表，
+    // 登记表损坏时仍可独立撤权、解绑（修复）后再重新绑定。
+    const previousRoles = previous?.roles ?? {}
+    const changedBindings = Object.entries(policy.roles).filter(([id, role]) =>
+      role.agentId && previousRoles[id]?.agentId !== role.agentId)
+    if (changedBindings.length) {
+      const { status, agents } = this.acpRegistry.catalog()
+      const missing = changedBindings.filter(([, role]) => !agents.has(role.agentId!))
+      if (missing.length) return { ok: false, status: 400, errors: missing.map(([id, role]) => (
+        status === "invalid" ? `ACP 登记配置无效，无法校验角色 ${id} 的绑定` : `角色 ${id} 绑定了未登记的 ACP Agent ${role.agentId}`
+      ) ) }
+    }
     const invalidBindings = Object.keys(policy.adminBindings).filter((key) => !operatorIds.has(key))
     if (invalidBindings.length) return { ok: false, status: 400, errors: ["存在无效的后台账号绑定"] }
     if (!previous && Object.values(policy.roles).some((role) => role.push.recipients.length)) {
@@ -85,7 +126,16 @@ export class ConfigLoader {
     const previousContent = previous && { ...previous, generation: undefined }
     const nextContent = { ...policy, generation: undefined }
     if (previous?.generation && JSON.stringify(previousContent) === JSON.stringify(nextContent)) {
-      return { ok: true, policy: previous, revision }
+      // 内容没变也要看磁盘上的原始片段：仍含 v1 旧字段（schedule/tools/workspace/scheduled）或
+      // 键序不一时落下 canonical 清理，沿用原授权代次，不重置任何人的会话。
+      if (accessPolicyIsCanonical(current[ACCESS_POLICY_KEY], previous)) {
+        return { ok: true, policy: previous, revision }
+      }
+      const cleanup = { ...policy, generation: previous.generation }
+      const next = { ...current, [ACCESS_POLICY_KEY]: cleanup }
+      atomicWriteJson(this.configPath(), next)
+      this.load()
+      return { ok: true, policy: cleanup, revision: accessPolicyRevision(next) }
     }
     const updated = { ...policy, generation: randomUUID() }
     const next = { ...current, [ACCESS_POLICY_KEY]: updated }
@@ -99,14 +149,20 @@ export class ConfigLoader {
     return fallback as T
   }
 
-  readFileConfig(): LiveConfig {
-    return this.readJson(this.configPath())
+  readFileConfig(strict = false): LiveConfig {
+    return this.readJson(this.configPath(), strict)
   }
 
-  writeFileConfig(patch: LiveConfig): { restartKeys: string[] } {
+  writeFileConfig(rawPatch: LiveConfig): { restartKeys: string[] } {
+    // 键名迁移：入参旧拼写归一到现行键；现行键落盘的同时清掉旧键，旧值不再滞留双写
+    const patch = canonicalConfigRecord(rawPatch)
     if (Object.hasOwn(patch, ACCESS_POLICY_KEY)) throw new Error("请通过专用权限接口保存人员名单与角色")
     const current = this.readJson(this.configPath(), true)
     const merged = { ...current, ...patch }
+    for (const key of Object.keys(merged)) {
+      const canonical = canonicalConfigKey(key)
+      if (canonical !== key && Object.hasOwn(patch, canonical)) delete merged[key]
+    }
     const aclErrors = validateAclValues(merged)
     if (aclErrors.length) {
       const err = new Error("名单冲突，未保存。同一来源下同一对象不能同时出现在白名单和黑名单里。")

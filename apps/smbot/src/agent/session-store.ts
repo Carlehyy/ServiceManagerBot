@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { atomicWriteJson } from "../config/loader.js"
 import type { SessionStore as TopicStore } from "../session/router.js"
-import { SessionSqlite, sessionsDbPathFromStateFile, type ApprovedSessionRow, type InboundSourceRow } from "../session/sqlite.js"
+import { SessionSqlite, sessionsDbPathFromStateFile, type AcpSessionWrite, type ApprovedSessionRow, type InboundSourceRow } from "../session/sqlite.js"
 
 export interface SessionMeta {
   kind?: string
@@ -74,6 +74,22 @@ export class AgentSessionStore implements TopicStore {
     this.sql.drop(key)
   }
 
+  setAcpSession(session: AcpSessionWrite): void {
+    this.sql.setAcpSession(session)
+  }
+
+  touchAcpSession(key: string): void {
+    this.sql.touchAcpSession(key)
+  }
+
+  dropAcpSession(key: string): void {
+    this.sql.dropAcpSession(key)
+  }
+
+  dropAcpConversation(convKey: string): void {
+    this.sql.dropAcpConversation(convKey)
+  }
+
   /** 距上次使用秒数；无记录返回 Infinity。 */
   age(key: string): number {
     const row = this.sql.get(key)
@@ -94,6 +110,11 @@ export class AgentSessionStore implements TopicStore {
     const out: Record<string, SessionMeta> = {}
     for (const [k, v] of Object.entries(raw)) {
       out[k.replace(/^(print|sdk|http|fake|pi):/, "")] = v
+    }
+    for (const row of this.sql.acpSessionMetadata()) {
+      const existing = out[row.conv_key]
+      if ((existing?.updated_at ?? 0) > row.updated_at) continue
+      out[row.conv_key] = { kind: "acp", created_at: row.created_at, updated_at: row.updated_at }
     }
     return out
   }

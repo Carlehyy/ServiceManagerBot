@@ -11,7 +11,6 @@ import { Messenger, OutboxTransport } from "../src/chat/sender.js"
 import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
 import { resolvePorts } from "../src/config/ports.js"
 import type { ActionFrame } from "../src/gateway/protocol.js"
-import { runtimeDataPath } from "../src/paths.js"
 import { normalizeGroupId, normalizePersonId } from "../src/validators.js"
 
 const ACTOR = "a00001001"
@@ -28,7 +27,7 @@ interface PolicyView {
   configured: boolean
   invalid: boolean
   requestingUserId?: number
-  migration: { people: Array<{ id: string; sources: string[] }>; tasks: Array<{ id: string; reason: string }> }
+  migration: { people: Array<{ id: string; sources: string[]; suggestedRole: string }>; blocked: string[]; groups: { allowed: string[]; blocked: string[] } }
 }
 
 class TestOutbox extends OutboxTransport {
@@ -44,7 +43,7 @@ class TestOutbox extends OutboxTransport {
 function configuredPolicy(): AccessPolicy {
   const policy = emptyAccessPolicy()
   policy.people = { [ACTOR]: "admin", [TARGET]: "guest", [OTHER]: "guest" }
-  policy.roles.admin!.push = { scope: "selected", recipients: [TARGET], immediate: true, scheduled: false }
+  policy.roles.admin!.push = { scope: "selected", recipients: [TARGET], immediate: true }
   policy.adminBindings = { "1": ACTOR }
   return policy
 }
@@ -115,21 +114,20 @@ describe("新版人员、角色和后台派发", () => {
     expect(normalizeGroupId(GROUP)).toBe(GROUP)
   })
 
-  it("初次保存只显式加入人员且默认游客；旧名单与未核实任务只进入预览", async () => {
+  it("初次保存只显式加入人员且默认游客；旧名单只进入迁移预览（不再预览任务）", async () => {
     const f = await setup()
-    atomicWriteJson(runtimeDataPath(f.baseDir, "tasks_user", "isolated"), {
-      tasks: [{ id: "legacy-task", cron: "0 9 * * *", action: "agent", instruction: "fixture task", created_by: ACTOR, creator_role: "admin" }],
-    })
     const view = await f.read()
     expect(view.configured).toBe(false)
     expect(view.candidates).toEqual([])
     expect(view.migration.people).toContainEqual({ id: LEGACY_ONLY, sources: ["admins", "dm_whitelist"], suggestedRole: "admin" })
-    expect(view.migration.tasks).toEqual([expect.objectContaining({ id: "legacy-task" })])
+    expect(view.migration.groups).toMatchObject({ allowed: [GROUP] })
+    expect((view.migration as Record<string, unknown>).tasks).toBeUndefined()
     expect(f.loader.accessPolicy()).toBeNull()
     view.policy.people[ACTOR.toUpperCase()] = "admin"
-    view.policy.roles.admin!.push = { scope: "selected", recipients: [ACTOR], immediate: true, scheduled: true }
+    // 故意给非法 scope（窄模型 push 只有 reply_only/self/selected）：保存必须整体拒绝
+    view.policy.roles.admin!.push = { scope: "everyone" as never, recipients: [ACTOR], immediate: true }
     expect((await f.save(view)).statusCode).toBe(400)
-    view.policy.roles.admin!.push.recipients = []
+    view.policy.roles.admin!.push = { scope: "selected", recipients: [], immediate: true }
     expect((await f.save(view)).statusCode).toBe(200)
     const next = await f.read()
     expect(next.policy.people).toEqual({ [ACTOR]: "guest" })
@@ -166,7 +164,7 @@ describe("新版人员、角色和后台派发", () => {
     expect([a.requestingUserId, b.requestingUserId]).toEqual([1, 2])
     expect(b.revision).toBe(a.revision)
     a.policy.roles.admin!.push.immediate = false
-    b.policy.roles.admin!.push.scheduled = true
+    b.policy.roles.admin!.push.recipients = [ACTOR]
     const results = await Promise.all([f.save(a), f.save(b, second, secondCookie)])
     expect(results.map((res) => res.statusCode).sort()).toEqual([200, 409])
     const firstWon = results[0].statusCode === 200
@@ -235,6 +233,36 @@ describe("新版人员、角色和后台派发", () => {
     expect((await f.dispatch(TARGET)).statusCode).toBe(200)
     expect(f.outbox.frames).toEqual([expect.objectContaining({ action: "im_send_text_message_to_single", params: { account: TARGET, text: "synthetic dispatch" } })])
     expect(JSON.stringify(readAdminAudit(f.baseDir))).not.toContain(deniedText)
+  })
+
+  it("手动派发被拒时给出机器可读的 reason / code（文案与状态码沿用旧口径）；裸工号唯一后缀匹配时补全", async () => {
+    const f = await setup(configuredPolicy())
+    const operator = f.cookie(1)
+    const send = (payload: Record<string, unknown>, headers: Record<string, string> = operator) =>
+      f.app.inject({ method: "POST", url: "/api/admin/dispatch", headers, payload })
+
+    const unconfirmed = await send({ recipient: TARGET, text: "synthetic dispatch" })
+    expect(unconfirmed.statusCode).toBe(400)
+    expect(unconfirmed.json()).toEqual({
+      ok: false, error: "对外派发必须显式确认（confirm=true），并明确收件人与内容范围",
+      reason: "confirm_missing", code: "dispatch_confirm_missing",
+    })
+    const bearer = await send({ recipient: TARGET, text: "synthetic dispatch", confirm: true }, BEARER)
+    expect(bearer.statusCode).toBe(403)
+    expect(bearer.json()).toMatchObject({ ok: false, error: "后台账号未绑定有效的 WeLink 工号", reason: "actor_not_allowed", code: "dispatch_actor_not_allowed" })
+    const outside = await send({ recipient: OTHER, text: "synthetic dispatch", confirm: true })
+    expect(outside.statusCode).toBe(403)
+    expect(outside.json()).toMatchObject({ ok: false, error: "收件人不在当前角色的即时推送范围", reason: "recipient_out_of_scope" })
+    const unmatched = await send({ recipient: "00009999", text: "synthetic dispatch", confirm: true })
+    expect(unmatched.statusCode).toBe(400)
+    expect(unmatched.json()).toMatchObject({ ok: false, reason: "invalid_recipient", code: "dispatch_invalid_recipient" })
+    expect(f.outbox.frames).toHaveLength(0)
+
+    // a00001001 以 00001001 结尾且在生效白名单内唯一 → 补全后按完整工号授权并发送（本人始终在推送范围内）
+    const completed = await send({ recipient: "00001001", text: "synthetic dispatch", confirm: true })
+    expect(completed.statusCode).toBe(200)
+    expect(completed.json()).toMatchObject({ ok: true, recipient: ACTOR })
+    expect(f.outbox.frames).toEqual([expect.objectContaining({ action: "im_send_text_message_to_single", params: { account: ACTOR, text: "synthetic dispatch" } })])
   })
 
   it("后台派发期间解绑操作人，已发分片不可撤回，剩余分片零帧", async () => {

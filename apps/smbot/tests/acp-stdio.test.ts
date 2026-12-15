@@ -1,0 +1,464 @@
+/**
+ * ACP stdio 传输测试：全部使用本地假 agent 子进程（tests/fixtures/fake-acp.mjs），不联网、不读真实数据。
+ * 假 agent 的入站报文与生命周期事件记录在临时目录的 JSONL 文件里，断言据此检查线路上的实际内容。
+ */
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { ACP_ERROR, ACP_EXIT_GRACE_MS, ACP_MAX_FRAME_BYTES, AcpConnection, AcpError } from "../src/agent/acp/stdio.js"
+
+const FIXTURE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
+const IS_WINDOWS = process.platform === "win32"
+const NEVER = new AbortController().signal
+
+let dir = ""
+let seq = 0
+let opened: AcpConnection[] = []
+let logged: string[] = []
+
+type Entry = Record<string, unknown>
+type Options = { args?: string[]; env?: Record<string, string>; command?: string }
+
+/** 启动一个假 agent。子进程的 env 只有这里给出的键，便于断言「不合并宿主环境」。 */
+function open(scenario: string, options: Options = {}): { conn: AcpConnection; logFile: string } {
+  const logFile = path.join(dir, `log-${++seq}.jsonl`)
+  const conn = new AcpConnection({
+    command: options.command ?? process.execPath,
+    args: [FIXTURE, scenario, ...(options.args ?? [])],
+    cwd: dir,
+    env: { FAKE_ACP_LOG: logFile, SMBOT_TEST_MARKER: "1", ...(options.env ?? {}) },
+  })
+  opened.push(conn)
+  return { conn, logFile }
+}
+
+function entries(file: string): Entry[] {
+  let text: string
+  try {
+    text = readFileSync(file, "utf8")
+  } catch {
+    return [] // 假 agent 尚未启动
+  }
+  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Entry)
+}
+/** 假 agent 收到的 JSON-RPC 报文（按顺序）。 */
+const inbound = (file: string): Entry[] => entries(file).filter((entry) => typeof entry.method === "string")
+const methods = (file: string): unknown[] => inbound(file).map((entry) => entry.method)
+const events = (file: string, name: string): Entry[] => entries(file).filter((entry) => entry.__event === name)
+
+async function waitFor(condition: () => boolean, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("等待条件超时")
+    await new Promise((resolve) => setTimeout(resolve, 15))
+  }
+}
+
+/** 等待 agent 进程结束（传输层的 onClose 在进程真正结束或无法启动后触发）。 */
+function ended(conn: AcpConnection): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("agent 进程未结束")), 8000)
+    conn.onClose(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+async function failure(promise: Promise<unknown>): Promise<AcpError> {
+  const error: unknown = await promise.then(
+    () => null,
+    (reason: unknown) => reason,
+  )
+  expect(error).toBeInstanceOf(AcpError)
+  return error as AcpError
+}
+
+/** 完成握手并返回会话 id。 */
+async function handshake(conn: AcpConnection): Promise<string> {
+  await conn.initialize(NEVER)
+  const sessionId = await conn.newSession(NEVER)
+  expect(sessionId).toBe("s-fake")
+  return sessionId
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-"))
+  seq = 0
+  opened = []
+  logged = []
+  // 传输层的诊断日志走 console.log：收集起来供「不泄漏」断言使用，同时保持测试输出干净。
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    logged.push(args.map(String).join(" "))
+  })
+})
+
+afterEach(async () => {
+  try {
+    const ending = opened.map((conn) => ended(conn))
+    for (const conn of opened) conn.close()
+    await Promise.all(ending)
+  } finally {
+    // 即使有 agent 进程未能结束（测试因此失败），也要清掉本次的临时目录。
+    vi.restoreAllMocks()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe("ACP stdio：请求路由与流式回复", () => {
+  it("按 ACP v1 发送握手、建会话与 prompt，并只收集当前会话的文本块", async () => {
+    const { conn, logFile } = open("ok")
+    const sessionId = await handshake(conn)
+    await expect(conn.prompt(sessionId, "你好吗", NEVER)).resolves.toEqual({ text: "你好！", stopReason: "end_turn" })
+
+    const [initialize, fresh, prompt] = inbound(logFile)
+    expect(initialize).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "smbot", version: "1" } },
+    })
+    expect(fresh).toEqual({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: dir, mcpServers: [] } })
+    expect(prompt).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: "s-fake", prompt: [{ type: "text", text: "你好吗" }] },
+    })
+  })
+
+  it("按给定的参数、cwd 与私有 env 启动 agent：不经过 shell，不合并宿主环境", async () => {
+    // 只存在于宿主进程环境里的探针变量：传输层不得把它带给 agent。
+    process.env.SMBOT_HOST_ENV_PROBE = "host-only-value"
+    try {
+      // 含空格与 shell 元字符的参数：若经过 shell 会被拆分或解释，无法原样到达。
+      const note = "note with space & meta;chars"
+      const { conn, logFile } = open("ok", { args: [note], env: { SMBOT_PRIVATE_VALUE: "value-1" } })
+      await handshake(conn)
+
+      const [ready] = events(logFile, "ready")
+      expect(ready?.argv).toEqual(["ok", note])
+      expect(realpathSync(ready?.cwd as string)).toBe(realpathSync(dir))
+      // 平台本身可能向子进程注入 PATH、TEMP 等系统变量（不经过传输层），所以只断言：
+      // 给定的键值原样到达，且宿主独有的变量没有出现。
+      const childEnv = ready?.env as Record<string, string>
+      expect(childEnv).toMatchObject({ FAKE_ACP_LOG: logFile, SMBOT_TEST_MARKER: "1", SMBOT_PRIVATE_VALUE: "value-1" })
+      expect(Object.keys(childEnv)).not.toContain("SMBOT_HOST_ENV_PROBE")
+    } finally {
+      delete process.env.SMBOT_HOST_ENV_PROBE
+    }
+  })
+
+  it("原样返回 stopReason，忽略思考、工具、非文本与其他会话的更新", async () => {
+    const noisy = open("noise_updates")
+    await handshake(noisy.conn)
+    await expect(noisy.conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "AB", stopReason: "end_turn" })
+
+    const limited = open("max_tokens")
+    await handshake(limited.conn)
+    await expect(limited.conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "截断", stopReason: "max_tokens" })
+
+    const odd = open("bad_result")
+    await handshake(odd.conn)
+    await expect(odd.conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "", stopReason: "weird_reason" })
+  })
+
+  it("同一连接上的下一次 prompt 不会带入上一轮的文本", async () => {
+    const { conn } = open("echo")
+    await handshake(conn)
+    await expect(conn.prompt("s-fake", "one", NEVER)).resolves.toEqual({ text: "echo:one", stopReason: "end_turn" })
+    await expect(conn.prompt("s-fake", "two", NEVER)).resolves.toEqual({ text: "echo:two", stopReason: "end_turn" })
+  })
+})
+
+describe("ACP stdio：入站请求一律拒绝", () => {
+  it("对 session/request_permission 始终回复 cancelled，请求文案不构成授权", async () => {
+    for (const scenario of ["permission", "permission_described"]) {
+      const { conn, logFile } = open(scenario)
+      await handshake(conn)
+      await expect(conn.prompt("s-fake", "run", NEVER)).resolves.toEqual({ text: "denied", stopReason: "end_turn" })
+      expect(events(logFile, "permission_response")[0]?.response).toEqual({
+        jsonrpc: "2.0",
+        id: 1000,
+        result: { outcome: { outcome: "cancelled" } },
+      })
+    }
+  })
+
+  it("对文件、终端与未知方法的请求一律回复 method not found", async () => {
+    const { conn, logFile } = open("tool_requests")
+    await handshake(conn)
+    await expect(conn.prompt("s-fake", "run", NEVER)).resolves.toEqual({ text: "ok", stopReason: "end_turn" })
+
+    const answered = events(logFile, "request_response")
+    expect(answered.map((entry) => entry.method)).toEqual(["fs/read_text_file", "terminal/create", "x/custom"])
+    for (const entry of answered) {
+      expect(entry.response).toEqual({
+        jsonrpc: "2.0",
+        id: expect.any(Number),
+        error: { code: -32601, message: "Method not found" },
+      })
+    }
+  })
+})
+
+describe("ACP stdio：错误映射", () => {
+  it("agent 要求登录时返回 acp_auth_required，错误信息不含 agent 原文", async () => {
+    const { conn } = open("auth_required")
+    const error = await failure(conn.initialize(NEVER))
+    expect(error).toMatchObject({ code: ACP_ERROR.AUTH_REQUIRED, accepted: false })
+    expect(error.message).not.toMatch(/Authentication required|FAKE-AUTH-TOKEN-XYZ|acp\.invalid/)
+    expect(conn.alive).toBe(false)
+  })
+
+  it("agent 进程退出后返回 acp_transport_offline，之后的操作立即失败", async () => {
+    const { conn } = open("offline")
+    const error = await failure(conn.initialize(NEVER))
+    expect(error).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
+    expect(await failure(conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
+    expect(conn.alive).toBe(false)
+  })
+
+  it("启动器无法启动时返回 acp_spawn_failed", async () => {
+    const { conn } = open("ok", { command: path.join(dir, "missing-agent.exe") })
+    expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.SPAWN_FAILED, accepted: false })
+    expect(conn.alive).toBe(false)
+  })
+
+  it("prompt 期间进程崩溃：acp_transport_offline，且 accepted=true 表示不得重试", async () => {
+    const { conn } = open("crash_on_prompt")
+    await handshake(conn)
+    expect(await failure(conn.prompt("s-fake", "x", NEVER))).toMatchObject({
+      code: ACP_ERROR.TRANSPORT_OFFLINE,
+      accepted: true,
+    })
+    expect(conn.alive).toBe(false)
+  })
+
+  it("握手后进程结束：之后的操作返回 acp_transport_offline", async () => {
+    // 空闲期间进程结束：没有在途操作，连接被标记为不可用，之后的操作立即失败。
+    const idle = open("eof_after_init")
+    await expect(idle.conn.initialize(NEVER)).resolves.toBeUndefined()
+    await waitFor(() => !idle.conn.alive)
+    expect(await failure(idle.conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
+
+    // 进程恰好在上一个操作结束后退出：下一个操作无论在哪一步遇到进程退出，结果都相同。
+    const racing = open("eof_after_init")
+    await expect(racing.conn.initialize(NEVER)).resolves.toBeUndefined()
+    expect(await failure(racing.conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
+  })
+
+  it("agent 应答后立即退出：应答仍然送达，连接随后标记为不可用", async () => {
+    const { conn } = open("reply_then_exit")
+    await handshake(conn)
+    await expect(conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "bye", stopReason: "end_turn" })
+    await waitFor(() => !conn.alive)
+    expect(await failure(conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
+  })
+
+  it("协议数据无效或版本不受支持时返回 acp_protocol_error", async () => {
+    const garbage = open("bad_json")
+    expect(await failure(garbage.conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.PROTOCOL_ERROR, accepted: false })
+
+    const version = open("bad_version")
+    expect(await failure(version.conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.PROTOCOL_ERROR, accepted: false })
+    expect(version.conn.alive).toBe(false)
+  })
+
+  it("入站帧超过上限时返回 acp_frame_too_large", async () => {
+    const { conn } = open("bad_frame")
+    expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.FRAME_TOO_LARGE, accepted: false })
+  })
+
+  it("agent 对 prompt 返回错误时返回 acp_agent_error，且 accepted=true", async () => {
+    const { conn } = open("agent_error")
+    await handshake(conn)
+    const error = await failure(conn.prompt("s-fake", "x", NEVER))
+    expect(error).toMatchObject({ code: ACP_ERROR.AGENT_ERROR, accepted: true })
+    expect(error.message).not.toContain("FAKE-AGENT-ERROR-XYZ")
+  })
+
+  it("回复文本超过上限时中止 prompt 并返回 acp_reply_too_large", async () => {
+    const { conn } = open("big_reply")
+    await handshake(conn)
+    expect(await failure(conn.prompt("s-fake", "x", NEVER))).toMatchObject({ code: ACP_ERROR.REPLY_TOO_LARGE, accepted: true })
+    expect(conn.alive).toBe(false)
+  })
+
+  it("请求帧超过上限时不发送，返回 acp_request_too_large，连接仍可用", async () => {
+    const { conn, logFile } = open("ok")
+    await handshake(conn)
+    const error = await failure(conn.prompt("s-fake", "x".repeat(ACP_MAX_FRAME_BYTES), NEVER))
+    expect(error).toMatchObject({ code: ACP_ERROR.REQUEST_TOO_LARGE, accepted: false })
+    expect(methods(logFile)).toEqual(["initialize", "session/new"])
+    await expect(conn.prompt("s-fake", "small", NEVER)).resolves.toEqual({ text: "你好！", stopReason: "end_turn" })
+  })
+
+  it("prompt 参数无效时不发送", async () => {
+    const { conn, logFile } = open("ok")
+    await handshake(conn)
+    const blank = await failure(conn.prompt("", "x", NEVER))
+    expect(blank).toMatchObject({ code: ACP_ERROR.INVALID_PROMPT, accepted: false })
+    const untyped = await failure(conn.prompt("s-fake", 42 as unknown as string, NEVER))
+    expect(untyped).toMatchObject({ code: ACP_ERROR.INVALID_PROMPT, accepted: false })
+    expect(methods(logFile)).toEqual(["initialize", "session/new"])
+  })
+})
+
+describe("ACP stdio：取消、超时与关闭", () => {
+  it("同一连接上的并发操作被拒绝，不影响在途操作", async () => {
+    const { conn, logFile } = open("hang_prompt")
+    await handshake(conn)
+    const first = conn.prompt("s-fake", "first", NEVER)
+    await waitFor(() => methods(logFile).includes("session/prompt"))
+
+    const extra = await failure(conn.newSession(NEVER))
+    expect(extra).toMatchObject({ code: ACP_ERROR.BUSY, accepted: false })
+    const second = await failure(conn.prompt("s-fake", "second", NEVER))
+    expect(second).toMatchObject({ code: ACP_ERROR.BUSY, accepted: false })
+
+    conn.close()
+    expect(await failure(first)).toMatchObject({ code: ACP_ERROR.CLOSED, accepted: true })
+  })
+
+  it("调用方的超时 signal 映射为 acp_timeout", async () => {
+    const stalled = open("hang")
+    const handshakeError = await failure(stalled.conn.initialize(AbortSignal.timeout(200)))
+    expect(handshakeError).toMatchObject({ code: ACP_ERROR.TIMEOUT, accepted: false })
+    expect(stalled.conn.alive).toBe(false)
+
+    const turn = open("hang_prompt")
+    await handshake(turn.conn)
+    const turnError = await failure(turn.conn.prompt("s-fake", "x", AbortSignal.timeout(200)))
+    expect(turnError).toMatchObject({ code: ACP_ERROR.TIMEOUT, accepted: true })
+  })
+
+  it("取消在途 prompt：尽力发送 session/cancel，随后清理进程", async () => {
+    const { conn, logFile } = open("hang_prompt")
+    await handshake(conn)
+    const done = ended(conn)
+    const controller = new AbortController()
+    const turn = conn.prompt("s-fake", "x", controller.signal)
+    await waitFor(() => methods(logFile).includes("session/prompt"))
+
+    controller.abort()
+    expect(await failure(turn)).toMatchObject({ code: ACP_ERROR.ABORTED, accepted: true })
+
+    // 等 agent 进程结束后再核对记录：取消通知是在 stdin 上异步送达的。
+    await done
+    expect(methods(logFile)).toEqual(["initialize", "session/new", "session/prompt", "session/cancel"])
+    expect(inbound(logFile).at(-1)).toEqual({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s-fake" } })
+    expect(events(logFile, "exit")).toEqual([{ __event: "exit", code: 0 }])
+  })
+
+  it("signal 已取消时不发送任何请求，直接清理进程", async () => {
+    const { conn, logFile } = open("ok")
+    const done = ended(conn)
+    const controller = new AbortController()
+    controller.abort()
+
+    const error = await failure(conn.prompt("s-fake", "x", controller.signal))
+    expect(error).toMatchObject({ code: ACP_ERROR.ABORTED, accepted: false })
+    expect(conn.alive).toBe(false)
+    expect(inbound(logFile)).toEqual([])
+    await done
+
+    const early = open("ok")
+    expect(await failure(early.conn.initialize(controller.signal))).toMatchObject({ code: ACP_ERROR.ABORTED, accepted: false })
+    expect(early.conn.alive).toBe(false)
+  })
+
+  it("close() 幂等：agent 收到 stdin EOF 后自行退出，之后的操作返回 acp_closed", async () => {
+    const { conn, logFile } = open("ok")
+    await handshake(conn)
+    const done = ended(conn)
+    expect(conn.alive).toBe(true)
+
+    conn.close()
+    conn.close()
+    expect(conn.alive).toBe(false)
+    expect(await failure(conn.prompt("s-fake", "x", NEVER))).toMatchObject({ code: ACP_ERROR.CLOSED, accepted: false })
+
+    await done
+    expect(events(logFile, "stdin_eof")).toHaveLength(1)
+    expect(events(logFile, "exit")).toEqual([{ __event: "exit", code: 0 }])
+  })
+
+  it("stdin EOF 后在宽限时间内仍未退出的进程会被终止", async () => {
+    const { conn, logFile } = open("ignore_eof")
+    await handshake(conn)
+    const done = ended(conn)
+    const started = Date.now()
+
+    conn.close()
+    await waitFor(() => events(logFile, "stdin_eof").length === 1)
+    await done
+
+    expect(Date.now() - started).toBeGreaterThanOrEqual(ACP_EXIT_GRACE_MS - 200)
+    expect(events(logFile, "exit")).toEqual([])
+  })
+
+  it("prompt 结束之后才到达的取消不影响结果", async () => {
+    const { conn } = open("ok")
+    await handshake(conn)
+    const controller = new AbortController()
+    await expect(conn.prompt("s-fake", "x", controller.signal)).resolves.toEqual({ text: "你好！", stopReason: "end_turn" })
+
+    controller.abort()
+    expect(conn.alive).toBe(true)
+  })
+})
+
+describe("ACP stdio：诊断不泄漏", () => {
+  it("诊断只记录错误码、退出码与字节数，不含 stderr、agent 原文、提示词或认证信息", async () => {
+    const noisy = open("stderr_noise")
+    await handshake(noisy.conn)
+    const noisyDone = ended(noisy.conn)
+    const controller = new AbortController()
+    const turn = noisy.conn.prompt("s-fake", "private prompt text", controller.signal)
+    controller.abort()
+    await failure(turn)
+    await noisyDone
+
+    const auth = open("auth_required")
+    const authError = await failure(auth.conn.initialize(NEVER))
+
+    const broken = open("agent_error")
+    await handshake(broken.conn)
+    const brokenError = await failure(broken.conn.prompt("s-fake", "private prompt text", NEVER))
+
+    const text = [...logged, authError.message, brokenError.message].join("\n")
+    expect(text).toMatch(/stderr=\d+B/)
+    for (const secret of [
+      "secret-token-XYZ",
+      "Authentication required",
+      "FAKE-AUTH-TOKEN-XYZ",
+      "acp.invalid",
+      "agent internal failure",
+      "FAKE-AGENT-ERROR-XYZ",
+      "private prompt text",
+    ]) {
+      expect(text).not.toContain(secret)
+    }
+  })
+})
+
+// Windows 上 Node 子进程关闭自身的 stdout/stdin 句柄后，父进程要到进程退出才能观察到，
+// 这两种链路故障无法在 Windows 上稳定复现。
+describe.skipIf(IS_WINDOWS)("ACP stdio：进程仍在运行时的链路故障", () => {
+  it("响应流在应答到达前关闭：acp_response_eof", async () => {
+    const { conn } = open("close_stdout")
+    expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.RESPONSE_EOF, accepted: false })
+    expect(conn.alive).toBe(false)
+  })
+
+  it("请求无法写入 agent 的 stdin：acp_write_failed", async () => {
+    const { conn, logFile } = open("close_stdin")
+    // 等 agent 先关闭 stdin，确保之后的写入必然失败。
+    await waitFor(() => events(logFile, "stdin_closed").length === 1)
+    expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.WRITE_FAILED, accepted: false })
+    expect(conn.alive).toBe(false)
+  })
+})

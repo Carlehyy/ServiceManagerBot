@@ -96,25 +96,3 @@ export function findRoleListConflicts(values: Record<string, unknown>): string[]
     : new Set<string>()
   return [...team].filter((id) => admins.has(id)).sort()
 }
-
-/** 游客提示（说明书 §3.1：游客只能走已发布的 FAQ 一类问答）。 */
-export function guestNotice(botDisplayName: string): string {
-  return `🤖【${botDisplayName}】当前你以游客身份使用公开服务，仅支持已发布 FAQ 范围内的问答。` +
-    `如需更多服务，请联系管理员把你的工号加入团队成员名单。`
-}
-
-/** 游客问题未命中 FAQ 时的回复。 */
-export function guestFaqMissText(botDisplayName: string): string {
-  return `抱歉，这个问题暂未收录在已发布的 FAQ 中。${guestNotice(botDisplayName)}`
-}
-
-/**
- * 团队成员「待归类」提示（说明书 §3.2）：本轮已确认职责仅「准入单分析」（入口后续上线）。
- * 与实现保持一致（t10/F1）：已发布 FAQ 命中的问题走 faqDirectAnswer 直接引用，
- * 本提示只在 FAQ 未命中时作为团队兜底文案。
- */
-export function teamPendingText(botDisplayName: string): string {
-  return `🤖【${botDisplayName}】团队成员已确认的职责目前仅有「准入单分析」（入口待上线）。` +
-    `你请求的这项能力尚未归类，待管理员确认归类后会再开放；` +
-    `已发布 FAQ 范围内的问题可继续直接提问（与游客一致）。`
-}

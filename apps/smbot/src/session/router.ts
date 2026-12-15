@@ -49,11 +49,20 @@ export interface SessionStore {
   allSessionMeta(): Record<string, { kind?: string; updated_at?: number; created_at?: number }>
 }
 
-export class SessionRouter {
-  readonly topicMax: number
+/** 话题由成员在当前来源统一选择，答疑、群闲聊、日志分析各自持有独立的 ACP 会话。 */
+const CHAT_SCENES = ["chat", "chitchat", "log"]
 
-  constructor(private store: SessionStore, topicMax = 5) {
-    this.topicMax = Math.max(2, Number(topicMax) || 5)
+export class SessionRouter {
+  constructor(
+    private readonly store: SessionStore,
+    private readonly topicMaxSource: number | (() => number) = 5,
+    private readonly topicEnabled: () => boolean = () => true,
+  ) {}
+
+  /** 话题槽上限：与 config.schema.json 的 session_topic_max（integer 2..20，默认 5）一致；非法值回落默认。 */
+  get topicMax(): number {
+    const v = Number(typeof this.topicMaxSource === "function" ? this.topicMaxSource() : this.topicMaxSource)
+    return Number.isInteger(v) && v >= 2 && v <= 20 ? v : 5
   }
 
   key(chatKey: string, scene: Scene | string, tier = "", internalGroupIds?: Iterable<unknown>): string {
@@ -63,11 +72,13 @@ export class SessionRouter {
   }
 
   private topicSlotId(chatKey: string, scene: Scene | string): string {
-    return `${scene}@${chatKey}`
+    return `${CHAT_SCENES.includes(scene) ? "chat" : scene}@${chatKey}`
   }
 
   private cursor(chatKey: string, scene: Scene | string): number {
-    return Number(this.store.getTopics()[this.topicSlotId(chatKey, scene)] ?? 0)
+    if (!this.topicEnabled()) return 0
+    const n = Number(this.store.getTopics()[this.topicSlotId(chatKey, scene)] ?? 0)
+    return Number.isInteger(n) && n > 0 && n <= this.topicMax ? n : 0
   }
 
   currentTopic(chatKey: string, scene: Scene | string): string {
@@ -82,7 +93,36 @@ export class SessionRouter {
     return `t${n}`
   }
 
+  /** 任一关联场景有会话即为占用。优先选空槽，全满才覆盖后继话题并交给调用方回收其所有会话。 */
+  openTopic(
+    chatKey: string, scene: Scene | string, internalGroupIds?: Iterable<unknown>,
+  ): { topic: string; replacedKeys: string[] } {
+    const max = this.topicMax
+    const start = this.cursor(chatKey, scene) % max
+    const tier = deriveTier(chatKey, internalGroupIds ?? [])
+    const scenes = CHAT_SCENES.includes(scene) ? CHAT_SCENES : [scene]
+    const meta = this.store.allSessionMeta()
+    const occupied = (topic: string) => scenes
+      .map(s => sessionKey({ scene: s, scope: chatKey, tier, topic }))
+      .filter(key => meta[key])
+    for (let i = 0; i < max; i++) {
+      const n = ((start + i) % max) + 1
+      const topic = `t${n}`
+      if (!occupied(topic).length) {
+        this.store.setTopic(this.topicSlotId(chatKey, scene), n)
+        return { topic, replacedKeys: [] }
+      }
+    }
+    const topic = this.rotateTopic(chatKey, scene)
+    return { topic, replacedKeys: occupied(topic) }
+  }
+
+  /** 切换话题槽：main（回主会话，游标归 0）或 tN；非法值与超上限返回 false。 */
   switchTopic(chatKey: string, scene: Scene | string, topic: string): boolean {
+    if (topic === "main") {
+      this.store.setTopic(this.topicSlotId(chatKey, scene), 0)
+      return true
+    }
     if (!(topic.startsWith("t") && /^\d+$/.test(topic.slice(1)))) return false
     const n = Number(topic.slice(1))
     if (n < 1 || n > this.topicMax) return false
@@ -96,6 +136,9 @@ export class SessionRouter {
       const parsed = parseSessionKey(key)
       if (!parsed) continue
       if (chatKey && parsed.scope !== chatKey) continue
+      // 只列当前仍可用的会话：main 恒可用；tN 超出当前 topicMax（配置收紧后的旧槽）不再展示。
+      const n = /^t\d+$/.test(parsed.topic) ? Number(parsed.topic.slice(1)) : 0
+      if (parsed.topic !== "main" && (n < 1 || n > this.topicMax)) continue
       out.push({
         key,
         ...parsed,

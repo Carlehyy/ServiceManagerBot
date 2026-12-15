@@ -8,6 +8,9 @@
  *   回合之外的出站（定时/巡检/HTTP /send 等推送）落独立的 kind="push" 行；
  * - 所有文本统一脱敏（出站过滤 + secrets 打码）+ 截断：单行 ≤16KB、steps ≤40、
  *   args/result ≤300 字、正文 ≤2000 字，thinking 只累计字符数绝不落原文；
+ * - Agent 标识按后端落盘：ACP 回合只写 agentBackend="acp" 与 agentId（本机登记的 Agent），
+ *   远端 agent 的会话 id（行级 agentSessionId 与步骤 sessionId）一律不落盘；
+ *   Pi 等本机后端的会话 id 照旧保留；
  * - 任何序列化/写盘失败只记日志，绝不外冒影响回复（非阻塞）。
  *
  * 该文件只做「新增」，不改 chat.jsonl / questions.jsonl 语义。
@@ -30,12 +33,13 @@ const MAX_FIELD_CHARS = 300
 const MAX_BODY_CHARS = 2000
 const MAX_REPLIES = 20
 const MAX_SESSION_BINDINGS = 64
+const MAX_AGENT_ID_CHARS = 64
 const SESSION_TURN_TTL_MS = 5 * 60 * 1000
 const REDACTION_FALLBACK = "（内部内容已过滤）"
 
 export type TrajectoryKind = "turn" | "skip" | "push"
 export type TrajectoryRole = "admin" | "team" | "guest"
-export type TrajectoryBackend = "pi" | "print" | "codeagent" | "none"
+export type TrajectoryBackend = "pi" | "acp" | "print" | "codeagent" | "none"
 export type TrajectoryOutcome =
   | "replied"
   | "silent"
@@ -99,7 +103,11 @@ export interface TrajectoryLine {
   chatKey?: string
   sceneKey?: string | null
   agentSlot?: string | null
+  /** Agent 后端（SPEC 枚举）；ACP 回合恒为 "acp"。 */
   agentBackend?: TrajectoryBackend
+  /** ACP 回合的 Agent ID（本机登记标识）；非 ACP 回合不写。 */
+  agentId?: string
+  /** 本机 Agent 运行时的会话 id（Pi 等）；ACP 回合一律不写。 */
   agentSessionId?: string
   person: string
   groupId?: string
@@ -154,6 +162,9 @@ export interface TurnState {
   sceneKey?: string | null
   agentSlot?: string | null
   agentBackend?: TrajectoryBackend
+  /** 仅当回合是 ACP 回合（见 isAcpMeta）时有值；回合回到其它本机后端时清空。 */
+  agentId?: string
+  /** 只保存本机 Agent 运行时的会话 id；ACP 结果的 sessionId 从不写入这里。 */
   agentSessionId?: string
   /** 内部：最近一次 agent.ask 的会话键（拼 agentSlot 用）。 */
   agentKey?: string
@@ -179,6 +190,12 @@ export interface NoteAgentStartMeta {
 
 export interface NoteAgentResultMeta {
   backend?: string
+  /** ACP 回合的 Agent ID（本机登记标识）；只有结果按 ACP 处理时才落盘。 */
+  agentId?: string
+  /**
+   * 本机 Agent 运行时的会话 id（Pi 等），照旧落盘。
+   * ACP 结果里它是远端 agent 的会话标识，只在进程内续用：既不保存也不绑定，绝不落盘。
+   */
   sessionId?: string
   accepted?: boolean
   error?: string
@@ -242,16 +259,25 @@ function errorText(err: unknown): string {
   }
 }
 
-/** Agent 后端名 → SPEC 枚举（pi/print 原样，http/sdk/sdk+print 归为 codeagent）。 */
+/** Agent 后端名 → SPEC 枚举（pi/acp/print 原样，http/sdk/sdk+print 归为 codeagent）。 */
 export function trajectoryBackend(raw?: string): TrajectoryBackend | undefined {
   const b = String(raw ?? "").toLowerCase()
   if (!b) return undefined
   if (b === "pi") return "pi"
+  if (b === "acp") return "acp"
   if (b === "print") return "print"
   if (b === "none") return "none"
   if (b.startsWith("http") || b.startsWith("sdk") || b === "codeagent") return "codeagent"
   if (b.startsWith("fallback")) return "codeagent"
   return undefined
+}
+
+/**
+ * 落盘口径的 ACP 判定（与读侧 admin/sessions 的 isAcpTurn 同款从宽）：后端为 acp，或带 Agent ID。
+ * 一旦算作 ACP，会话 id（行级 agentSessionId 与步骤 sessionId）都按远端 agent 的会话标识处理，不落盘。
+ */
+function isAcpMeta(backend: string | undefined, agentId: string | undefined): boolean {
+  return backend === "acp" || Boolean(agentId)
 }
 
 /** 推送目标 → convKey：纯数字（群 id，现网 9 位如 490481024）用 group_，其余（工号 h00914276 等）按私聊 dm_。 */
@@ -418,9 +444,20 @@ export class TrajectoryRecorder {
     const st = this.current()
     if (!st) return
     const backend = trajectoryBackend(meta.backend)
-    if (backend) st.agentBackend = backend
-    if (backend && st.agentKey) st.agentSlot = `${backend}:${st.agentKey}`
-    if (meta.sessionId) {
+    // ACP 结果从宽认定：后端标为 acp，或带 Agent ID（只有 ACP 路径会给出）。
+    const agentId = clip(this.clean(str(meta.agentId)), MAX_AGENT_ID_CHARS)
+    const acp = isAcpMeta(backend, agentId)
+    if (acp) {
+      st.agentBackend = "acp"
+      st.agentId = agentId || undefined
+    } else if (backend) {
+      // 回合回到本机后端：这一行不再属于 ACP，Agent ID 一并清掉
+      st.agentBackend = backend
+      st.agentId = undefined
+    }
+    if (st.agentBackend && st.agentKey) st.agentSlot = `${st.agentBackend}:${st.agentKey}`
+    // ACP 结果的 sessionId 是远端 agent 的会话标识：不保存、不绑定；落盘时整行也不带任何会话 id。
+    if (meta.sessionId && !acp) {
       st.agentSessionId = clip(this.clean(meta.sessionId), 200)
       this.bindSession(st.agentSessionId, st)
     }
@@ -445,6 +482,7 @@ export class TrajectoryRecorder {
   /**
    * Pi 事件 → 轨迹步骤。优先当前回合；否则按 sessionId 找最近 5 分钟内的回合；
    * 都没有就丢弃（不产生无主行）。
+   * ACP 回合没有 Pi 会话：步骤照记，但落盘时不带 sessionId（见 buildLine）。
    */
   notePiEvent(sessionId: string, event: unknown): void {
     if (this.dead || !this.enabled) return
@@ -527,7 +565,10 @@ export class TrajectoryRecorder {
 
   private buildLine(state: TurnState): TrajectoryLine {
     const ts = this.clock()
-    const steps = this.trimSteps(state)
+    // ACP 回合：远端 agent 的会话标识绝不落盘 —— 行级 agentSessionId 与每一步的 sessionId 都不写。
+    // 同回合更早的其它调用留下的会话 id 也不保留：整行以后端为准（读侧对 ACP 回合同样不输出会话 id）。
+    const acp = isAcpMeta(state.agentBackend, state.agentId)
+    const steps = this.trimSteps(state).map((step) => (acp ? { ...step, sessionId: undefined } : step))
     return {
       ts: nowText(new Date(ts)),
       ts_epoch: ts,
@@ -539,7 +580,8 @@ export class TrajectoryRecorder {
       sceneKey: state.sceneKey ?? null,
       agentSlot: state.agentSlot ?? null,
       agentBackend: state.agentBackend,
-      agentSessionId: state.agentSessionId,
+      agentId: acp ? state.agentId : undefined,
+      agentSessionId: acp ? undefined : state.agentSessionId,
       person: state.person,
       groupId: state.groupId,
       role: state.role ?? null,

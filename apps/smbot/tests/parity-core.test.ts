@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest"
 import { render, pyFormat, MissingVariable, UnknownPartial } from "../src/templates/render.js"
 import { pyRegex } from "../src/pyre.js"
 import {
-  matchCommand, matchChitchat, parseRouterLabel, pendingVerdict, stripModifyPrefix, stripQuotePrefix, classifyIntent,
+  matchCommand, matchChitchat, parseRouterLabel, stripQuotePrefix, classifyIntent,
 } from "../src/features/intent/index.js"
+import { matchRetiredCommand } from "../src/features/retired.js"
 import {
-  AgentService, AgentSessionStore, ConcurrencyGate, FakeAgent, NullAgent, PrintAgent, QueueTimeoutError,
+  AgentService, ConcurrencyGate, FakeAgent, NullAgent, QueueTimeoutError,
   buildAgent, classifyError, extractFinalReply, stripThinking,
 } from "../src/agent/index.js"
 
@@ -38,25 +39,26 @@ describe("pyRegex（Python Unicode \\b/\\w）", () => {
 })
 
 describe("intent.classify", () => {
-  it("命令规则与引用前缀", () => {
+  it("命令规则与引用前缀（定时/监听/autofix 已下线，不再进入命令路由）", () => {
     expect(matchCommand("/日志分析 帮我看")).toBe("log_analysis")
     expect(matchCommand("/HELP")).toBe("help")
-    expect(matchCommand("胡溢洋 h00914276：/监听删除 w1")).toBe("watch")
-    expect(matchCommand("回复【张三】：/定时列表")).toBe("schedule")
+    expect(matchCommand("胡溢洋 h00914276：/监听删除 w1")).toBeNull()
+    expect(matchCommand("回复【张三】：/定时列表")).toBeNull()
     expect(matchCommand("第一行\n/teamwork 一起看")).toBe("teamwork")
     expect(matchCommand("怎么配置环境")).toBeNull()
     expect(stripQuotePrefix("@服务经理Bot /help")).toBe("/help")
+    // 已下线命令由 retired 匹配器固定兜住（同一候选口径：整句/剥引用前缀/逐行）
+    expect(matchRetiredCommand("胡溢洋 h00914276：/监听删除 w1")).toBe("watch")
+    expect(matchRetiredCommand("回复【张三】：/定时列表")).toBe("schedule")
+    expect(matchRetiredCommand("/autofix 登录")).toBe("autofix")
+    expect(matchRetiredCommand("/自动修复 --dry-run")).toBe("autofix")
+    expect(matchRetiredCommand("怎么配置定时提醒")).toBeNull()
   })
-  it("闲聊、路由标签、待确认批复", () => {
+  it("闲聊、路由标签", () => {
     expect(matchChitchat("谢谢你")).toBe(true)
     expect(matchChitchat("怎么提单")).toBe(false)
     expect(parseRouterLabel("\x1b[32mLabel: wiki\x1b[0m")).toBe("wiki")
     expect(parseRouterLabel("teamwork")).toBe("qa") // 只能显式命令触发
-    expect(pendingVerdict("好的。")).toBe("yes")
-    expect(pendingVerdict("算了")).toBe("no")
-    expect(pendingVerdict("修改 每天 9 点")).toBe("modify")
-    expect(pendingVerdict("好的那请问怎么提单")).toBe("")
-    expect(stripModifyPrefix("修改：每天 9 点")).toBe("每天 9 点")
   })
   it("LLM 路由失败/无 agent 默认 qa", async () => {
     expect(await classifyIntent(null, "{question}", "x")).toBe("qa")
@@ -92,50 +94,19 @@ describe("ConcurrencyGate", () => {
   })
 })
 
-describe("PrintAgent（codeagent -p，假 runner）", () => {
-  it("首轮 --session-id，续轮 --sessions，续轮空输出丢弃会话且不重发", async () => {
-    const calls: string[][] = []
-    let reply = "Model: m\n答案一"
-    const agent = new PrintAgent({ codeagent: "codeagent", runner: async (cmd) => { calls.push(cmd); return reply } }, new AgentSessionStore(null))
-    const r1 = await agent.ask("p1", { chatKey: "dm_u1", timeoutSec: 5 })
-    expect(r1.text).toBe("答案一")
-    expect(calls[0]!.slice(1, 3)).toEqual(["-p", "--session-id"])
-    reply = "答案二"
-    await agent.ask("p2", { chatKey: "dm_u1", timeoutSec: 5 })
-    expect(calls[1]![2]).toBe("--sessions")
-    expect(calls[1]![3]).toBe(calls[0]![3])
-    reply = ""
-    const r3 = await agent.ask("p3", { chatKey: "dm_u1", timeoutSec: 5 })
-    expect(r3.ok).toBe(false)
-    expect(calls).toHaveLength(3) // 不重发
-    expect(agent.hasSession("dm_u1")).toBe(false)
+describe("buildAgent（ACP 唯一后端，无密钥安全回落）", () => {
+  const base = { baseDir: "/nonexistent-smbot", store: null, accessPolicy: () => null }
+  it("默认装配本机 ACP 路由：未配置策略按拒绝口径返回失败而非抛错", async () => {
+    const a = buildAgent({ ...base, config: {}, env: {} })
+    expect(a.backend).toBe("acp")
+    expect(a.routeInfo?.("h00914276")).toEqual({ backend: "denied", reason: "access_denied" })
+    const r = await a.askOnce("x", { timeoutSec: 5, requesterId: "h00914276" })
+    expect(r.ok).toBe(false)
   })
-})
-
-describe("buildAgent 回落（无密钥安全）", () => {
-  const base = { baseDir: "/nonexistent-smbot", store: null, callbackPort: 4181 }
-  it("无 http 配置且无 codeagent → NullAgent，返回失败而非抛错", async () => {
-    const a = buildAgent({ ...base, config: {}, env: {}, exists: () => false })
-    expect(a).toBeInstanceOf(NullAgent)
-    const svc = new AgentService(a)
-    expect(await svc.ask("x", "dm_u")).toBe("")
-  })
-  it("SMBOT_AGENT_ENABLED=0 强制关闭；配置 http 但缺 key 不会启用 http", () => {
-    expect(buildAgent({ ...base, config: {}, env: { SMBOT_AGENT_ENABLED: "0" }, exists: () => true })).toBeInstanceOf(NullAgent)
-    const a = buildAgent({ ...base, config: { smbot_llm_base_url: "http://llm", smbot_llm_model: "m" }, env: {}, exists: () => false })
-    expect(a.backend).not.toBe("http")
-  })
-  it("http 后端：key 只进请求头，不进结果/meta", async () => {
-    const seen: Array<{ url: string; init: RequestInit }> = []
-    const fetch = async (url: string, init: RequestInit) => {
-      seen.push({ url, init })
-      return new Response(JSON.stringify({ choices: [{ message: { content: "你好" } }] }), { status: 200 })
-    }
-    const a = buildAgent({ ...base, config: { smbot_llm_base_url: "http://llm/v1", smbot_llm_model: "m" }, env: { SMBOT_LLM_API_KEY: "sk-secret-123" }, fetch: fetch as never, exists: () => false })
-    expect(a.backend).toBe("http")
-    const r = await a.ask("hi", { chatKey: "dm_u", timeoutSec: 5 })
-    expect(r.text).toBe("你好")
-    expect(JSON.stringify(r)).not.toContain("sk-secret-123")
-    expect(String((seen[0]!.init.headers as Record<string, string>).authorization)).toContain("sk-secret-123")
+  it("SMBOT_AGENT_ENABLED=0 / agent_backend=none 整体停用；旧后端取值不再启用任何其他后端", () => {
+    expect(buildAgent({ ...base, config: {}, env: { SMBOT_AGENT_ENABLED: "0" } })).toBeInstanceOf(NullAgent)
+    expect(buildAgent({ ...base, config: { agent_backend: "none" }, env: {} })).toBeInstanceOf(NullAgent)
+    const legacy = buildAgent({ ...base, config: { agent_backend: "http", smbot_llm_base_url: "http://llm", smbot_llm_model: "m" }, env: { SMBOT_LLM_API_KEY: "sk-secret-123" } })
+    expect(legacy.backend).toBe("acp")
   })
 })

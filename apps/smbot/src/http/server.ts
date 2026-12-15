@@ -6,6 +6,7 @@ import { AuthService } from "../admin/auth.js"
 import { registerAdminRoutes, type AdminDeps } from "../admin/routes.js"
 import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
 import type { ListenPorts } from "../config/ports.js"
+import { PUSH_MCP_ENDPOINT, registerMcpMessageRoutes } from "../push-mcp/message-routes.js"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { log } from "../logger.js"
 
@@ -14,6 +15,11 @@ export interface HttpOptions {
   admin: AdminDeps
   callback: CallbackDeps
   webDir?: string
+}
+
+function isApiPath(url: string): boolean {
+  const path = url.split("?")[0]!
+  return path.startsWith("/api/") || path === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
 }
 
 export async function startServers(opts: HttpOptions) {
@@ -26,12 +32,12 @@ export async function startServers(opts: HttpOptions) {
 
   const adminApp = Fastify({ logger: false })
   await adminApp.register(async (instance) => {
-    await registerAdminRoutes(instance, admin)
+    await registerAdminRoutes(instance, { ...admin, messagePushMcpEnabled: false })
   })
   if (opts.webDir && existsSync(opts.webDir)) {
     await adminApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
     adminApp.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith("/api/")) return reply.code(404).send({ ok: false, error: "not found" })
+      if (isApiPath(req.url)) return reply.code(404).send({ ok: false, error: "not found" })
       return reply.sendFile("index.html")
     })
   }
@@ -41,13 +47,20 @@ export async function startServers(opts: HttpOptions) {
 
   // UI 与管理 API 共用同一套路由：3111 提供页面 + /api，4182 提供 API
   const uiApp = Fastify({ logger: false })
+  const push = admin.messagePush
+  const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
-    await registerAdminRoutes(instance, admin)
+    await registerAdminRoutes(instance, { ...admin, messagePushMcpEnabled })
   })
+  if (push && messagePushMcpEnabled) {
+    await uiApp.register(async (instance) => {
+      await registerMcpMessageRoutes(instance, { baseDir: admin.baseDir, auth, push })
+    })
+  }
   if (opts.webDir && existsSync(opts.webDir)) {
     await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
     uiApp.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith("/api/")) return reply.code(404).send({ ok: false, error: "not found" })
+      if (isApiPath(req.url)) return reply.code(404).send({ ok: false, error: "not found" })
       return reply.sendFile("index.html")
     })
   }

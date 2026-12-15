@@ -6,7 +6,7 @@
  * - 措辞：按句整句删除；代码块（```）内只处理路径，不删句。
  */
 
-export const LEAK_FALLBACK = "抱歉，这个问题我暂时没找到确切答案，已记录下来，稍后请团队同学补充～也可以换个说法再问我一次。"
+export const LEAK_FALLBACK = "这个问题我暂时没找到确切答案。可以补充相关信息，或换个说法再问一次。"
 export const PATH_PLACEHOLDER = "（内部路径已隐藏）"
 
 const LEAK_SENTENCE_RES: RegExp[] = [
@@ -37,13 +37,27 @@ export interface SanitizeOptions {
 
 export interface SanitizeResult { text: string; changed: boolean }
 
+const ROOT_REGEX_CACHE_LIMIT = 64
+const ROOT_REGEX_CACHE = new Map<string, RegExp>()
+
 function rootRegex(root: string): RegExp {
+  const cached = ROOT_REGEX_CACHE.get(root)
+  if (cached) {
+    cached.lastIndex = 0
+    return cached
+  }
   const flex = root
     .split(/[\\/]+/)
     .filter(Boolean)
     .map((seg) => seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("[\\\\/]+")
-  return new RegExp(flex + "(?:[\\\\/]" + PATH_TAIL + ")?", "gi")
+  const regex = new RegExp(flex + "(?:[\\\\/]" + PATH_TAIL + ")?", "gi")
+  if (ROOT_REGEX_CACHE.size >= ROOT_REGEX_CACHE_LIMIT) {
+    const oldest = ROOT_REGEX_CACHE.keys().next().value
+    if (oldest !== undefined) ROOT_REGEX_CACHE.delete(oldest)
+  }
+  ROOT_REGEX_CACHE.set(root, regex)
+  return regex
 }
 
 function redactPaths(line: string, roots: RegExp[]): string {

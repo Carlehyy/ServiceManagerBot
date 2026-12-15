@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 import {
   canonicalKey,
   equivalentKeys,
+  isAcpBackend,
   isDetailAllowed,
   isGroupLevel,
+  parseAcpSlot,
   resolveReadKey,
   resolveRows,
 } from "../src/session/read-key.js"
@@ -256,5 +258,59 @@ describe("归一幂等性（合并去重的前提）", () => {
       expect(twice.person).toBe(once.person)
       expect(twice.groupId).toBe(once.groupId)
     }
+  })
+})
+
+describe("ACP 逻辑槽（parseAcpSlot / isAcpBackend）", () => {
+  const slot = (scene: string, scope: string, tier = "public", topic = "main") => `${scene}|${scope}|${tier}|${topic}`
+
+  it("本人的现行会话键加允许的场景 / 层级 / 话题，才是可归属的 ACP 逻辑槽", () => {
+    expect(parseAcpSlot(slot("chat", `dm_${A}`))).toEqual({
+      slot: slot("chat", `dm_${A}`), scene: "chat", convKey: `dm_${A}`, person: A, groupId: "", tier: "public", topic: "main",
+    })
+    expect(parseAcpSlot(slot("log", `group_${GID}_${A}`, "internal", "t2"))).toEqual({
+      slot: slot("log", `group_${GID}_${A}`, "internal", "t2"), scene: "log", convKey: `group_${GID}_${A}`, person: A, groupId: GID, tier: "internal", topic: "t2",
+    })
+    for (const scene of ["chat", "chitchat", "log"]) expect(parseAcpSlot(slot(scene, `dm_${A}`))?.scene).toBe(scene)
+    for (const tier of ["internal", "public"]) expect(parseAcpSlot(slot("chat", `dm_${A}`, tier))?.tier).toBe(tier)
+    for (const topic of ["main", "t1", "t12"]) expect(parseAcpSlot(slot("chat", `dm_${A}`, "public", topic))?.topic).toBe(topic)
+  })
+
+  it("接受一层 acp: 前缀并返回裸槽；工号大小写与首尾空白按会话键归一", () => {
+    expect(parseAcpSlot(`acp:${slot("chat", `dm_${A}`)}`)?.slot).toBe(slot("chat", `dm_${A}`))
+    expect(parseAcpSlot(`ACP:${slot("chat", `dm_${A}`)}`)?.slot).toBe(slot("chat", `dm_${A}`))
+    expect(parseAcpSlot(`  ${slot("chat", `dm_${A.toUpperCase()}`)}  `)).toMatchObject({ convKey: `dm_${A}`, person: A })
+  })
+
+  it("群级键、旧键、系统键、无法识别的键与嵌套槽都不算 ACP 逻辑槽", () => {
+    expect(parseAcpSlot(slot("chat", `group_${GID}`))).toBeNull() // 群级：没有人员归属
+    expect(parseAcpSlot(slot("chat", `p:${A}`))).toBeNull() // 旧私聊键
+    expect(parseAcpSlot(slot("chat", `g:${GID}`))).toBeNull() // 旧群键
+    expect(parseAcpSlot(slot("chat", "sched:digest"))).toBeNull()
+    expect(parseAcpSlot(slot("chat", `pi:chat|dm_${A}|public|main`))).toBeNull() // 嵌套槽
+    expect(parseAcpSlot(slot("chat", "nonsense"))).toBeNull()
+    expect(parseAcpSlot(slot("chat", "dm_"))).toBeNull()
+  })
+
+  it("场景、层级、话题或段数不合规时返回 null", () => {
+    expect(parseAcpSlot(slot("teamwork", `dm_${A}`))).toBeNull()
+    expect(parseAcpSlot(slot("sched", `dm_${A}`))).toBeNull()
+    expect(parseAcpSlot(slot("chat", `dm_${A}`, "secret"))).toBeNull()
+    expect(parseAcpSlot(slot("chat", `dm_${A}`, "public", "t0"))).toBeNull()
+    expect(parseAcpSlot(slot("chat", `dm_${A}`, "public", "main|extra"))).toBeNull() // 五段
+    expect(parseAcpSlot(`chat|dm_${A}|public`)).toBeNull() // 三段
+    expect(parseAcpSlot(`dm_${A}`)).toBeNull()
+    for (const empty of ["", null, undefined, "acp:", "||||"]) expect(parseAcpSlot(empty)).toBeNull()
+  })
+
+  it("acp 是 backend 前缀：带前缀的键归一到会话键并标出后端，裸槽本身不带后端", () => {
+    const bare = slot("chat", `dm_${A}`)
+    expect(resolveReadKey(`acp:${bare}`)).toMatchObject({ convKey: `dm_${A}`, kind: "dm", agentBackend: "acp", agentSlot: `acp:${bare}` })
+    // 裸槽没有后端前缀：会话键照常归一，是否为 ACP 由数据来源（acp_sessions）决定
+    expect(resolveReadKey(bare)).toMatchObject({ convKey: `dm_${A}`, agentBackend: "" })
+    expect(isAcpBackend("acp")).toBe(true)
+    expect(isAcpBackend(" ACP ")).toBe(true)
+    expect(isAcpBackend("pi")).toBe(false)
+    expect(isAcpBackend(undefined)).toBe(false)
   })
 })

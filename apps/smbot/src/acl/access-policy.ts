@@ -1,15 +1,20 @@
 import { createHash } from "node:crypto"
+import { ACP_AGENT_ID } from "../agent/acp/registry.js"
 import { normalizeGroupId, normalizePersonId } from "../validators.js"
 
 export const ACCESS_POLICY_KEY = "access_policy"
-export const ACCESS_TOOLS = ["read", "grep", "find", "ls", "glob", "write", "edit", "webfetch"] as const
-export type AccessTool = typeof ACCESS_TOOLS[number]
-export type PushKind = "immediate" | "scheduled"
+/**
+ * 主动推送只剩即时一种。保留类型别名是为了原即时推送调用签名（authorizePush(policy, actor, "immediate", …)）
+ * 不变；旧的 "scheduled" 值在读取与保存时一并归一移除。
+ */
+export type PushKind = "immediate"
 export type PushScope = "reply_only" | "self" | "selected"
 export interface AccessRole {
   name: string
-  push: { scope: PushScope; recipients: string[]; immediate: boolean; scheduled: boolean }
-  capabilities: { agent: boolean; schedule: boolean; tools: AccessTool[]; workspace: "none" | "read" | "write"; behaviorPrompt: string }
+  /** 显式绑定的 ACP 助手 ID。助手的运行位置由登记表决定。 */
+  agentId?: string
+  push: { scope: PushScope; recipients: string[]; immediate: boolean }
+  capabilities: { agent: boolean; behaviorPrompt: string }
 }
 
 export interface AccessPolicy {
@@ -23,6 +28,12 @@ export interface AccessPolicy {
 }
 
 export type PushDecision = { ok: true; recipient: string } | { ok: false; reason: string }
+
+/** v1 旧字段：读取与保存时兼容校验，归一后不再保留（schedule/tools/workspace/scheduled 已随 Pi 一并清退）。 */
+const LEGACY_PUSH_KEYS = ["scheduled"] as const
+const LEGACY_CAPABILITY_KEYS = ["schedule", "tools", "workspace"] as const
+/** v1 允许的工具清单，仅用于校验旧值是否良性；新策略不再有工具能力。 */
+const LEGACY_TOOLS = ["read", "grep", "find", "ls", "glob", "write", "edit", "webfetch"] as const
 
 const MAX_PEOPLE = 10_000
 const MAX_ROLES = 100
@@ -40,42 +51,85 @@ function only(value: Record<string, unknown>, keys: readonly string[]): boolean 
 export function newAccessRole(name: string): AccessRole {
   return {
     name,
-    push: { scope: "reply_only", recipients: [], immediate: false, scheduled: false },
-    capabilities: { agent: false, schedule: false, tools: [], workspace: "none", behaviorPrompt: "" },
+    push: { scope: "reply_only", recipients: [], immediate: false },
+    capabilities: { agent: false, behaviorPrompt: "" },
   }
 }
 
 export function emptyAccessPolicy(): AccessPolicy {
-  const admin = newAccessRole("管理员")
-  admin.capabilities = { agent: true, schedule: true, tools: ["read", "grep", "find", "ls", "glob"], workspace: "read", behaviorPrompt: "" }
-  return { version: 1, people: {}, blocked: [], roles: { guest: newAccessRole("游客"), admin }, adminBindings: {} }
+  return { version: 1, people: {}, blocked: [], roles: { guest: newAccessRole("游客"), admin: newAccessRole("管理员") }, adminBindings: {} }
+}
+
+/** 显式绑定即启用：只有启用 Agent 的非游客角色（内置管理员或自定义角色）可以绑定 ACP 助手。 */
+export function canBindAcp(roleId: string, capabilities: AccessRole["capabilities"]): boolean {
+  return roleId !== "guest" && capabilities.agent
+}
+
+interface LegacyRoleFields {
+  scheduled: boolean
+  schedule: boolean
+  tools: string[]
+  workspace: "none" | "read" | "write"
+}
+
+const EMPTY_LEGACY: LegacyRoleFields = { scheduled: false, schedule: false, tools: [], workspace: "none" }
+
+/** v1 旧能力字段的兼容校验：类型或取值与 v1 口径不符时仍按无效处理，良性旧值随后归一丢弃。 */
+function readLegacy(push: Record<string, unknown>, capabilities: Record<string, unknown>): LegacyRoleFields | null {
+  const out: LegacyRoleFields = { ...EMPTY_LEGACY }
+  if (own(push, "scheduled")) {
+    if (typeof push.scheduled !== "boolean") return null
+    out.scheduled = push.scheduled
+  }
+  if (own(capabilities, "schedule")) {
+    if (typeof capabilities.schedule !== "boolean") return null
+    out.schedule = capabilities.schedule
+  }
+  if (own(capabilities, "tools")) {
+    const tools = capabilities.tools
+    if (!Array.isArray(tools) || tools.length > LEGACY_TOOLS.length) return null
+    if (tools.some((tool: unknown) => typeof tool !== "string" || !(LEGACY_TOOLS as readonly string[]).includes(tool))) return null
+    out.tools = tools as string[]
+  }
+  if (own(capabilities, "workspace")) {
+    const workspace = capabilities.workspace
+    if (workspace !== "none" && workspace !== "read" && workspace !== "write") return null
+    out.workspace = workspace
+  }
+  // v1 的跨字段约束同样保留：写类工具只允许出现在可写工作区里。
+  if (out.workspace !== "write" && (out.tools.includes("write") || out.tools.includes("edit"))) return null
+  return out
 }
 
 function readRole(id: string, value: unknown): AccessRole | null {
   const role = asObject(value)
-  if (!role || !only(role, ["name", "push", "capabilities"]) || typeof role.name !== "string") return null
+  if (!role || !only(role, ["name", "push", "capabilities", "agentId"]) || typeof role.name !== "string") return null
+  const agentId = role.agentId
+  if (Object.hasOwn(role, "agentId") && (typeof agentId !== "string" || !ACP_AGENT_ID.test(agentId))) return null
   const name = role.name.trim()
   const push = asObject(role.push)
   const capabilities = asObject(role.capabilities)
   if (!name || name.length > 60 || !push || !capabilities) return null
-  if (!only(push, ["scope", "recipients", "immediate", "scheduled"]) || !only(capabilities, ["agent", "schedule", "tools", "workspace", "behaviorPrompt"])) return null
-  const { scope, recipients, immediate, scheduled } = push
-  const { agent, schedule, tools, workspace, behaviorPrompt } = capabilities
+  if (!only(push, ["scope", "recipients", "immediate", ...LEGACY_PUSH_KEYS])) return null
+  if (!only(capabilities, ["agent", "behaviorPrompt", ...LEGACY_CAPABILITY_KEYS])) return null
+  const { scope, recipients, immediate } = push
+  const { agent, behaviorPrompt } = capabilities
+  const binding = typeof agentId === "string" ? { agentId } : {}
   if (scope !== "reply_only" && scope !== "self" && scope !== "selected") return null
-  if (typeof immediate !== "boolean" || typeof scheduled !== "boolean" || !Array.isArray(recipients) || recipients.length > MAX_PEOPLE) return null
-  if (typeof agent !== "boolean" || typeof schedule !== "boolean" || !Array.isArray(tools) || tools.length > ACCESS_TOOLS.length) return null
-  if (workspace !== "none" && workspace !== "read" && workspace !== "write") return null
-  if (typeof behaviorPrompt !== "string" || behaviorPrompt.length > 6000) return null
-  if (tools.some((tool: unknown) => !ACCESS_TOOLS.includes(tool as AccessTool))) return null
-  if (id === "guest" && (agent || schedule || tools.length || workspace !== "none" || behaviorPrompt.trim())) return null
-  if (workspace !== "write" && (tools.includes("write") || tools.includes("edit"))) return null
+  if (typeof immediate !== "boolean" || !Array.isArray(recipients) || recipients.length > MAX_PEOPLE) return null
+  if (typeof agent !== "boolean" || typeof behaviorPrompt !== "string" || behaviorPrompt.length > 6000) return null
+  const legacy = readLegacy(push, capabilities)
+  if (!legacy) return null
+  // 游客始终零能力：v1 旧字段同样不允许给游客留下任何能力。
+  if (id === "guest" && (agent || behaviorPrompt.trim() || legacy.schedule || legacy.tools.length || legacy.workspace !== "none")) return null
   const ids = recipients.map(normalizePersonId)
   if (ids.some((person) => person === null)) return null
   const builtInName = id === "admin" ? "管理员" : id === "guest" ? "游客" : name
   return {
     name: builtInName,
-    push: { scope, recipients: scope === "selected" ? [...new Set(ids as string[])].sort() : [], immediate: scope !== "reply_only" && immediate, scheduled: scope !== "reply_only" && scheduled },
-    capabilities: { agent, schedule, tools: ACCESS_TOOLS.filter((tool) => tools.includes(tool)), workspace, behaviorPrompt: behaviorPrompt.trim() },
+    ...binding,
+    push: { scope, recipients: scope === "selected" ? [...new Set(ids as string[])].sort() : [], immediate: scope !== "reply_only" && immediate },
+    capabilities: { agent, behaviorPrompt: behaviorPrompt.trim() },
   }
 }
 
@@ -93,10 +147,21 @@ export function validateAccessPolicy(value: unknown, previous?: AccessPolicy): {
   }
   const errors: string[] = []
   const roles: Record<string, AccessRole> = Object.create(null)
+  const boundAgents = new Map<string, string>()
   for (const [id, value] of Object.entries(rolesRaw)) {
     const role = ROLE_ID.test(id) && id !== "team" && !own(Object.prototype, id) ? readRole(id, value) : null
-    if (!role) errors.push(`角色 ${id} 配置或能力无效`)
-    else roles[id] = role
+    if (!role) {
+      errors.push(`角色 ${id} 配置或能力无效`)
+      continue
+    }
+    roles[id] = role
+    if (!role.agentId) continue
+    if (!canBindAcp(id, role.capabilities)) {
+      errors.push(`角色 ${id} 绑定 ACP 助手时必须启用 Agent，且游客角色不能绑定`)
+    }
+    const previousRole = boundAgents.get(role.agentId)
+    if (previousRole) errors.push(`ACP Agent ${role.agentId} 已由角色 ${previousRole} 绑定，不能同时绑定角色 ${id}`)
+    boundAgents.set(role.agentId, id)
   }
   if (!own(roles, "admin") || !own(roles, "guest")) errors.push("必须保留游客和管理员两个内置角色")
   const blocked = new Set<string>()
@@ -141,6 +206,17 @@ export function validateAccessPolicy(value: unknown, previous?: AccessPolicy): {
 export function readAccessPolicy(config: Record<string, unknown>): AccessPolicy | null {
   const value = config[ACCESS_POLICY_KEY]
   return value === undefined ? null : validateAccessPolicy(value).policy
+}
+
+/** 磁盘上的原始片段是否已经是 canonical 形态（不含 v1 旧字段、无多余键）：保存时据此决定是否需要落盘清理。 */
+export function accessPolicyIsCanonical(raw: unknown, policy: AccessPolicy): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false
+  try {
+    return JSON.stringify({ ...(raw as Record<string, unknown>), generation: undefined })
+      === JSON.stringify({ ...policy, generation: undefined })
+  } catch {
+    return false
+  }
 }
 
 export function isBlockedPerson(policy: AccessPolicy | null | undefined, value: unknown): boolean {

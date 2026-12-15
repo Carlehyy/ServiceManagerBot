@@ -1,13 +1,11 @@
 /**
  * 一人一角色（说明书《岗位与权限》§2/§3）：两份名单配置与迁移 fail-safe、入口角色认定、
- * 游客/团队职责门禁（游客仅 FAQ、团队待归类拒绝）、延后执行沿用创建人角色、
+ * 游客/团队职责门禁（旧 FAQ/定时/监听已下线，未开通 Agent 的角色一律固定口径提示）、
  * 会话按来源建立（dm_/group_ 键、A/B 群隔离、私聊不进群、角色不因场所改变）。
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import path from "node:path"
 import { describe, expect, it } from "vitest"
 import {
-  effectiveRoleLists, findRoleListConflicts, legacyTeamCandidates, resolveRole, type Role,
+  effectiveRoleLists, findRoleListConflicts, legacyTeamCandidates, resolveRole,
 } from "../src/acl/roles.js"
 import { DENY_NO_PERM_TEXT, evaluateInbound, validateAclValues } from "../src/acl/index.js"
 import { writableConvKey } from "../src/session/keys.js"
@@ -72,22 +70,22 @@ describe("角色名单：配置、默认游客与迁移 fail-safe", () => {
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "/config show" }))
     expect(textsOf(outbox)).toContain("当前生效配置")
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查源码" }))
-    expect(textsOf(outbox)).toContain("尚未归类")
+    expect(textsOf(outbox)).toContain("当前角色「团队成员」未开通智能问答")
     await bot.orchestrator.safeHandle(msg({ sender: USER, text: "帮我查源码" }))
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     bot.close()
   })
 
   it("e2e：显式空名单接管后 admin_acct 也是游客", async () => {
     const { bot, outbox } = makeBot({ config: { admins: [], team_members: [] } })
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "/config show" }))
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     bot.close()
   })
 })
 
 describe("入口认定与黑名单", () => {
-  it("黑名单=拒绝唤醒（连 FAQ 也不响应），维持现网行为", () => {
+  it("黑名单=拒绝唤醒（固定提示也不响应），维持现网行为", () => {
     const decision = evaluateInbound({
       isPrivate: true, sender: GUEST, groupId: "", adminAcct: ADMIN,
       dmWhitelist: [], dmBlacklist: [GUEST], groupWhitelist: [], groupBlacklist: [], groupIdsLegacy: [],
@@ -98,33 +96,25 @@ describe("入口认定与黑名单", () => {
   })
 })
 
-describe("游客：仅公开 FAQ 问答，其余全部拒绝且不拉起 Pi", () => {
-  it("FAQ 命中直接引用；未命中明确提示；全程零 agent 调用、不写 FAQ_pending", async () => {
-    const { bot, outbox, agent, baseDir } = makeBot()
-    const faq = path.join(baseDir, "data", "smbot-dev", "FAQ.md")
-    mkdirSync(path.dirname(faq), { recursive: true })
-    writeFileSync(faq, "# 权限\n怎么申请权限：找管理员开单。\n", "utf8")
+describe("游客：固定口径提示，不拉起模型", () => {
+  it("普通问题（含旧 FAQ 命中口径的问题）一律回固定提示；全程零 agent 调用", async () => {
+    const { bot, outbox, agent } = makeBot({ reply: () => "不该出现的回答" })
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "怎么申请权限" }))
-    const hit = textsOf(outbox)
-    expect(hit).toContain("找管理员开单")
-    expect(hit).not.toContain("仅支持已发布 FAQ")
-    const before = outbox.frames.length
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "帮我分析源码根因" }))
-    expect(textsOf(outbox).slice(before)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     expect(agent.calls).toHaveLength(0)
-    // 游客不写任何文件：FAQ_pending 不应被创建
-    expect(existsSync(bot.faq.paths.pending)).toBe(false)
+    expect(textsOf(outbox)).not.toContain("不该出现的回答")
     bot.close()
   })
 
-  it("游客无法创建定时/监听（无任务落盘）", async () => {
-    const { bot, outbox } = makeBot()
+  it("游客无法创建定时/监听（角色门禁先于已下线命令，零任务落盘）", async () => {
+    const { bot, outbox, agent } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "/定时 每天9点汇总告警" }))
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "/监听 有人说 X 时提醒我" }))
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
-    expect(bot.schedule.store.list(GUEST)).toHaveLength(0)
-    expect(bot.watcher.store.list(GUEST)).toHaveLength(0)
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
+    expect(agent.calls).toHaveLength(0)
     bot.close()
   })
 
@@ -133,99 +123,68 @@ describe("游客：仅公开 FAQ 问答，其余全部拒绝且不拉起 Pi", ()
     const { bot, outbox, agent } = makeBot({ reply: () => "RISK: low" })
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: MR_GID, text: `@服务经理Bot 请检视 ${url}` }))
     expect(agent.calls).toHaveLength(0)
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     expect(Object.keys(bot.mr.state())).toHaveLength(0)
     bot.close()
   })
 
-  it("游客群聊 @ 仍只回本群（引用回复），回复里只有 FAQ 答案", async () => {
+  it("游客群聊 @ 仍只回本群（引用回复），回复只有固定口径提示", async () => {
     const { bot, outbox, agent } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@服务经理Bot 怎么申请权限" }))
     expect(agent.calls).toHaveLength(0)
     const reply = outbox.frames.find((f) => f.action === "im_send_combine_forward_message_reply")!
     expect(reply).toBeTruthy()
-    expect(String(reply.params.replyContent)).toContain("仅支持已发布 FAQ")
-    bot.close()
-  })
-
-  it("游客消息不触发监听评估（角色认定先于 watcher.check）", async () => {
-    const plan = { ok: true, label: "发布提醒", from: [], keywords: ["EA.30已发布"], keywords_any: [], regex: "", instruction: "汇总发布内容", confidence: 0.9 }
-    const { bot, outbox } = makeBot({ reply: (p) => (p.includes("监听任务") ? "已汇总" : "qa") })
-    bot.watcher.store.add(bot.watcher.build(plan, GID, ADMIN, { type: "group", id: GID }))
-    const before = outbox.frames.length
-    bot.orchestrator.receive(msg({ sender: GUEST, groupId: GID, text: "通知：EA.30已发布" }))
-    await bot.watcher.idle()
-    expect(outbox.frames.slice(before).some((f) => String(f.params.text ?? "").includes("已汇总"))).toBe(false)
-    bot.orchestrator.receive(msg({ sender: ADMIN, groupId: GID, text: "通知：EA.30已发布" }))
-    await bot.watcher.idle()
-    expect(outbox.frames.slice(before).some((f) => String(f.params.text ?? "").includes("已汇总"))).toBe(true)
+    expect(String(reply.params.replyContent)).toContain("当前角色「游客」未开通智能问答")
     bot.close()
   })
 })
 
-describe("团队成员：仅「准入单分析」入口，其余待归类默认拒绝", () => {
-  it("源码答疑/闲聊/技能/定时/监听全部拒绝并提示待归类，且不调用 agent", async () => {
+describe("团队成员：未开通 Agent 一律固定口径提示", () => {
+  it("源码答疑/闲聊/技能/定时/监听全部回固定提示，且不调用 agent", async () => {
     const { bot, outbox, agent } = makeBot({ reply: () => "不该出现的回答" })
     for (const text of ["帮我查源码", "你好", "/codehub 查 MR123", "/定时 每天9点汇总", "/监听 有人说 X", "/日志分析 看崩溃"]) {
       await bot.orchestrator.safeHandle(msg({ sender: TEAM, text }))
-      expect(textsOf(outbox)).toContain("尚未归类")
+      expect(textsOf(outbox)).toContain("当前角色「团队成员」未开通智能问答")
     }
     expect(agent.calls).toHaveLength(0)
-    expect(bot.schedule.store.list(TEAM)).toHaveLength(0)
-    expect(bot.watcher.store.list(TEAM)).toHaveLength(0)
+    expect(textsOf(outbox)).not.toContain("不该出现的回答")
     bot.close()
   })
 
-  it("/config 属待归类能力：团队成员被角色门禁拦截（handler 内 isAdmin 校验为兜底）", async () => {
+  it("/config 属受限能力：团队成员被角色门禁拦截（handler 内 isAdmin 校验为兜底）", async () => {
     const { bot, outbox } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "/config show" }))
-    expect(textsOf(outbox)).toContain("尚未归类")
+    expect(textsOf(outbox)).toContain("当前角色「团队成员」未开通智能问答")
     bot.close()
   })
 
-  it("MR 检视群贴链接：团队成员收到待归类提示，不触发检视", async () => {
+  it("MR 检视群贴链接：团队成员收到固定提示，不触发检视", async () => {
     const url = "https://codehub-g.huawei.com/team/repo/merge_requests/42"
     const { bot, outbox, agent } = makeBot({ reply: () => "RISK: low" })
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: MR_GID, text: `@服务经理Bot 请检视 ${url}` }))
-    expect(textsOf(outbox)).toContain("尚未归类")
+    expect(textsOf(outbox)).toContain("当前角色「团队成员」未开通智能问答")
     expect(agent.calls).toHaveLength(0)
     expect(Object.keys(bot.mr.state())).toHaveLength(0)
     bot.close()
   })
 
-  it("群聊/私聊不改变角色：同一团队成员两个场所都收到待归类提示", async () => {
+  it("群聊/私聊不改变角色：同一团队成员两个场所都收到固定提示", async () => {
     const { bot, outbox } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查源码" }))
     const dmReply = outbox.frames.filter((f) => f.action === "im_send_text_message_to_single").at(-1)!
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: GID, text: "@服务经理Bot 帮我查源码" }))
     const groupReply = outbox.frames.filter((f) => f.action === "im_send_combine_forward_message_reply").at(-1)!
-    expect(String(dmReply.params.text)).toContain("尚未归类")
-    expect(String(groupReply.params.replyContent)).toContain("尚未归类")
+    expect(String(dmReply.params.text)).toContain("当前角色「团队成员」未开通智能问答")
+    expect(String(groupReply.params.replyContent)).toContain("当前角色「团队成员」未开通智能问答")
     bot.close()
   })
 
-  it("t10/F1：团队成员先走已发布 FAQ 检索——命中直接引用（与游客一致），未命中才回待归类提示", async () => {
-    const { bot, outbox, agent, baseDir } = makeBot()
-    const faq = path.join(baseDir, "data", "smbot-dev", "FAQ.md")
-    mkdirSync(path.dirname(faq), { recursive: true })
-    writeFileSync(faq, "# 权限\n怎么申请权限：找管理员开单。\n", "utf8")
-    const lastReply = () => {
-      const f = outbox.frames.at(-1)!
-      return String(f.params.text ?? f.params.replyContent ?? "")
-    }
-    // 命中：直接引用已发布 FAQ，不再回待归类提示
+  it("游客与团队成员的固定提示按角色名区分（不串口径）", async () => {
+    const { bot, outbox } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "怎么申请权限" }))
-    expect(lastReply()).toContain("找管理员开单")
-    expect(lastReply()).not.toContain("尚未归类")
-    // 未命中：回待归类提示（文案与实现一致：FAQ 范围内可继续提问）
-    await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查源码" }))
-    expect(lastReply()).toContain("尚未归类")
-    expect(lastReply()).toContain("已发布 FAQ 范围内的问题可继续直接提问")
-    // 全程零 agent 调用（不拉起 Pi）
-    expect(agent.calls).toHaveLength(0)
-    // 游客行为不回归：同样命中直引
+    expect(outbox.frames.at(-1) && String(outbox.frames.at(-1)!.params.text)).toContain("当前角色「团队成员」未开通智能问答")
     await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "怎么申请权限" }))
-    expect(lastReply()).toContain("找管理员开单")
+    expect(outbox.frames.at(-1) && String(outbox.frames.at(-1)!.params.text)).toContain("当前角色「游客」未开通智能问答")
     bot.close()
   })
 })
@@ -233,7 +192,7 @@ describe("团队成员：仅「准入单分析」入口，其余待归类默认�
 describe("t10/F2：handleLockedLegacy 角色 fail-closed（不默认管理员）", () => {
   type LockedFn = (parsed: ReturnType<typeof msg>, q0: string, receiverId: string, isPrivate: boolean, chatKey: string, role?: string) => Promise<void>
 
-  it("未传 role / 传入非法 role：按当前配置重算，TEAM 走团队门禁（FAQ 未命中回待归类），不进管理员流程", async () => {
+  it("未传 role / 传入非法 role：按当前配置重算，TEAM 走团队门禁（固定口径提示），不进管理员流程", async () => {
     const { bot, outbox, agent } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "管理员全流程答案") })
     const locked = bot.orchestrator as unknown as { handleLockedLegacy: LockedFn }
     const lastReply = () => {
@@ -241,9 +200,9 @@ describe("t10/F2：handleLockedLegacy 角色 fail-closed（不默认管理员）
       return String(f.params.text ?? f.params.replyContent ?? "")
     }
     await locked.handleLockedLegacy(msg({ sender: TEAM, text: "帮我查源码" }), "帮我查源码", TEAM, true, `dm_${TEAM}`)
-    expect(lastReply()).toContain("尚未归类")
+    expect(lastReply()).toContain("当前角色「团队成员」未开通智能问答")
     await locked.handleLockedLegacy(msg({ sender: TEAM, text: "再问一句" }), "再问一句", TEAM, true, `dm_${TEAM}`, "superadmin")
-    expect(lastReply()).toContain("尚未归类")
+    expect(lastReply()).toContain("当前角色「团队成员」未开通智能问答")
     expect(agent.calls).toHaveLength(0)
     expect(textsOf(outbox)).not.toContain("管理员全流程答案")
     bot.close()
@@ -260,12 +219,12 @@ describe("t10/F2：handleLockedLegacy 角色 fail-closed（不默认管理员）
 })
 
 describe("t10/F3：入口管理员旁路按生效 admins 名单（显式接管贯通）", () => {
-  it("admins 显式且不含 admin_acct：该账号不再未登记群唤醒，也不获管理员能力（按游客管道）", async () => {
+  it("admins 显式且不含 admin_acct：该账号不再未登记群唤醒，也不获管理员能力（按游客固定口径）", async () => {
     const { bot, outbox } = makeBot({ config: { admins: [USER], team_members: [] } })
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@服务经理Bot hi" }))
     expect(outbox.frames).toHaveLength(0)
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "/config show" }))
-    expect(textsOf(outbox)).toContain("仅支持已发布 FAQ")
+    expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     bot.close()
   })
 
@@ -277,44 +236,6 @@ describe("t10/F3：入口管理员旁路按生效 admins 名单（显式接管�
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@服务经理Bot 在吗" }))
     expect(textsOf(outbox)).toContain("管理员答案")
     expect(agent.calls.some((c) => !c.once)).toBe(true)
-    bot.close()
-  })
-})
-
-describe("延后执行沿用创建人角色（不换面孔）", () => {
-  it("定时任务执行时把创建人工号+角色传到 agent 边界", async () => {
-    const plan = { ok: true, label: "早报", cron: "0 9 * * *", instruction: "汇总昨日告警", confidence: 0.9 }
-    const { bot, agent } = makeBot({
-      reply: (p) => (p.includes("定时任务解析器") ? JSON.stringify(plan) : p.includes("无人值守的定时任务") ? "告警 3 条" : "qa"),
-    })
-    await bot.orchestrator.safeHandle(msg({ sender: USER, text: "/定时 每天9点汇总昨日告警" }))
-    await bot.orchestrator.safeHandle(msg({ sender: USER, text: "好的" }))
-    const runner = bot.makeScheduler()
-    expect(runner.tasks).toHaveLength(1)
-    await runner.runTask(runner.tasks[0]!)
-    const sched = agent.calls.filter((c) => c.kind === "sched").at(-1)!
-    expect(sched.requesterId).toBe(USER)
-    expect(sched.role).toBe("admin")
-    bot.close()
-  })
-
-  it("监听触发时沿用创建人（而非触发人）的工号+角色；存量规则缺角色时缺省传（fail-closed）", async () => {
-    const plan = { ok: true, label: "提醒", from: [], keywords: ["EA.30已发布"], keywords_any: [], regex: "", instruction: "汇总", confidence: 0.9 }
-    const { bot, agent } = makeBot({ reply: (p) => (p.includes("监听任务") ? "已汇总" : "qa") })
-    bot.watcher.store.add(bot.watcher.build(plan, GID, ADMIN, { type: "group", id: GID }))
-    bot.watcher.check(GID, GUEST, "EA.30已发布")
-    await bot.watcher.idle()
-    const watch = agent.calls.filter((c) => c.kind === "watch").at(-1)!
-    expect(watch.requesterId).toBe(ADMIN)
-    expect(watch.role).toBe("admin")
-    // grandfathered：存量规则无 creator_role → 角色缺省传（下游按最保守策略处理）
-    bot.watcher.store.add({ ...bot.watcher.build(plan, GID, "z00999999", { type: "group", id: GID }), creator_role: undefined })
-    const calls = agent.calls.length
-    bot.watcher.check(GID, GUEST, "EA.30已发布")
-    await bot.watcher.idle()
-    const legacy = agent.calls.slice(calls).find((c) => c.kind === "watch")!
-    expect(legacy.requesterId).toBe("z00999999")
-    expect(legacy.role).toBeUndefined()
     bot.close()
   })
 })

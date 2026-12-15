@@ -43,6 +43,9 @@ tmp_*.md
 eabot_config/config.json
 eabot_config/local.json
 eabot_config/secrets.json
+eabot_config/acp-agents.json
+eabot_config/acp-workspace.json
+eabot_config/acp-workspace.json.tmp
 secrets.json
 
 # Config audit logs (阶段四热加载审计)
@@ -92,6 +95,11 @@ data/smbot-dev/
 backups/
 eabot_config/smbot_admin_users.json
 eabot_config/smbot_admin_sessions.json
+eabot_config/smbot_w3_cookie.txt
+eabot_config/smbot_w3_cookie.txt.tmp
+eabot_config/smbot_push_mcp_keys.json
+eabot_config/smbot_push_mcp_keys.json.tmp
+eabot_config/smbot_mcp_tokens.json
 data/smbot_state.json
 data/smbot_sessions.db
 data/smbot_sessions.db-*

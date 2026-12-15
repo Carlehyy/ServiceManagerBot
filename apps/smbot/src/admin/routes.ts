@@ -2,26 +2,30 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
-import { validateAclValues } from "../acl/index.js"
+import { ACCESS_POLICY_KEY, type AccessPolicy } from "../acl/access-policy.js"
 import { effectiveRoleLists, resolveRole } from "../acl/roles.js"
-import { ACCESS_POLICY_KEY, accessRoleFor, authorizePush, boundWeLinkAccount, type AccessPolicy } from "../acl/access-policy.js"
+import { validAccount } from "../validators.js"
+import { McpTokenStore } from "../mcp/tokens.js"
+import { registerMcpRoutes } from "../mcp/routes.js"
+import { registerMcpKeyRoutes } from "../push-mcp/keys.js"
+import type { MessagePushService } from "../message-push/service.js"
+import type { W3DirectoryLogin } from "../message-push/w3-login.js"
+import { registerMessagePushRoutes } from "./message-push.js"
+import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
+import { registerAcpRoutes } from "./acp.js"
 import { auditPath } from "../agent/audit.js"
-import { CONFIG_KEY_ROLE_POLICIES, CONFIG_KEY_TEAM_WORKSPACE_ROOT } from "../agent/pi/role-policy.js"
-import { ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
+import { type ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText } from "../logger.js"
-import { DATA_FILE_DEFAULTS, DATA_DIR_NAME, LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataFilePath } from "../paths.js"
-import { normalizePersonId, validAccount } from "../validators.js"
+import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside } from "../paths.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
-import { registerModelRoutes } from "./models.js"
-import { registerFaqRoutes } from "./faq.js"
-import { registerScheduleRoutes } from "./schedule.js"
 import { registerSessionsRoutes } from "./sessions.js"
+import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
-import { ROLE_CONFIG_KEYS, describeRoleChange, roleConfigView, validateRoleConfig } from "./roles.js"
+import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
 import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
 
 const PM2_APP_DEFAULT = "smbot"
@@ -31,8 +35,14 @@ const PM2_DENYLIST = new Set([
 ])
 const PM2_ACTIONS = new Set(["start", "stop", "restart"])
 const L2_ROOTS = ["prompts", "templates"]
+/** L2 共享回退项：留给现网 Python 用（TS 已切到 acp-* 现行项），仍可浏览/编辑但不算 TS 活跃项。 */
+const L2_SHARED_FALLBACK = new Set(["prompts/qa.md", "templates/help-text.md"])
+/** 随 FAQ 合并/定时/监听功能退役的孤儿提示词与模板：仅存档展示，不算活跃项。 */
+const L2_RETIRED = new Set([
+  "prompts/faq-merge.md", "prompts/sched-agent.md", "prompts/schedule-parse.md",
+  "prompts/watcher-agent.md", "prompts/watcher-parse.md", "templates/watcher-formats.json",
+])
 const MAX_LOG_LINES = 1000
-const GOVERNED_CONFIG_KEYS = new Set(["admins", "team_members", "dm_whitelist", "dm_blacklist", "sender_whitelist", "sender_blacklist", "role_policies"])
 
 export interface AdminDeps {
   baseDir: string
@@ -46,15 +56,25 @@ export interface AdminDeps {
   auth?: AuthService
   failDelayMs?: number
   env?: NodeJS.Dict<string>
-  /** 当前 agent 后端（pi / codeagent…），只用于会话记录诊断展示；缺省显示空。 */
+  /** 当前 Agent 后端，只用于会话记录的全局诊断，不用于推断历史后端。 */
   agentBackend?: string
   /** 数据模式（isolated / shared）；缺省按 env 推断。 */
   dataMode?: "isolated" | "shared"
   /** 生产接入实时策略；不传只用于独立的历史契约测试。 */
   accessPolicy?: () => AccessPolicy | null
+  /** 总览只读运行态；缺失的提供者按 unknown 返回，不用配置意图冒充运行事实。 */
+  overviewRuntime?: OverviewRuntime
   pushDispatch?: (text: string, recipient: string, actor: string, recheck: PushRecheck) => Promise<PushResult>
   /** 旧版独立测试的内存发送替身。 */
   dispatchSend?: (account: string, text: string) => Promise<void>
+  /** MCP 令牌存储；不传则落 eabot_config/smbot_mcp_tokens.json（哈希存储）。 */
+  mcpTokens?: McpTokenStore
+  /** 独立于角色策略的 Web/MCP 单人推送。 */
+  messagePush?: MessagePushService
+  /** 此应用是否同时提供专用的回环 MCP 传输。 */
+  messagePushMcpEnabled?: boolean
+  /** 员工目录登录（浏览器 SSO + 长轮询）；不传则不挂登录接口。 */
+  messagePushDirectoryLogin?: W3DirectoryLogin
 }
 
 declare module "fastify" {
@@ -75,22 +95,6 @@ function fieldMeta(schema: { properties?: Record<string, any> }, key: string) {
   let hot = prop["x-hot-reload"]
   if (hot === undefined) hot = layer !== "L0"
   return { layer, hotReload: Boolean(hot), description: prop.description || "", type: prop.type }
-}
-
-function dataRel(loader: ConfigLoader, key: string): string {
-  const files = (loader.get("data_files", {}) ?? {}) as Record<string, string>
-  return files[key] || (DATA_FILE_DEFAULTS as Record<string, string>)[key] || path.join(DATA_DIR_NAME, key)
-}
-
-function dataPath(deps: AdminDeps, key: string): string {
-  const p = dataFilePath(deps.baseDir, dataRel(deps.loader, key))
-  assertInside(deps.baseDir, p)
-  return p
-}
-
-function loadJson(file: string, fallback: unknown): unknown {
-  if (!existsSync(file)) return fallback
-  return JSON.parse(readFileSync(file, "utf8"))
 }
 
 async function probePort(port: number, host = "127.0.0.1"): Promise<boolean> {
@@ -254,9 +258,6 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       }
     }
     const cfg = deps.loader.current
-    let sched: any = {}
-    try { sched = loadJson(dataPath(deps, "scheduler_state"), {}) } catch { sched = {} }
-    const stateTasks = sched && typeof sched === "object" ? sched.tasks : {}
     return {
       ok: true,
       time: nowText(),
@@ -264,7 +265,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
         displayName: cfg.bot_display_name || "服务经理Bot",
         adminAcct: cfg.admin_acct || "",
         selfSender: cfg.self_sender || "",
-        hotReloadEnabled: cfg.enable_config_hot_reload !== false,
+        // 运行事实：TS 进程始终 5 秒热加载（checkReload 不受 enable_config_hot_reload 键控制）
+        hotReloadEnabled: true,
       },
       ports: deps.hostDiagnostics === false ? {} : {
         [String(deps.ports.callback)]: await probePort(deps.ports.callback, deps.ports.host),
@@ -276,20 +278,28 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       },
       pm2: pm2Info,
       pm2Error,
-      scheduler: { ids: stateTasks && typeof stateTasks === "object" ? Object.keys(stateTasks) : [] },
       pm2Note: `本后台只允许操作 TypeScript 进程 ${pm2App}，不会启动/停止/重启现网 Python 进程 weitsmbot，也不会动采集器或其他 PM2 应用。4080/4081/4082 仅只读展示。`,
     }
   })
 
   app.get("/api/admin/config", async () => {
     const schema = schemaOf(deps.baseDir)
-    const merged = { ...deps.loader.current }
-    const fileCfg = deps.loader.readFileConfig()
+    // 旧键名（如复数 modules_scan_interval_sec）折叠到现行键展示：现行键优先，旧值只作回退。
+    const merged = canonicalConfigRecord({ ...deps.loader.current })
+    const fileCfg = canonicalConfigRecord(deps.loader.readFileConfig())
     const secretFlags = deps.loader.secretsPresent()
-    const keys = new Set([...Object.keys(schema.properties ?? {}), ...Object.keys(fileCfg), ...Object.keys(merged)])
+    // 旧键名不单独出现：schema 里的旧拼写折叠到现行键（值已在上面的 canonical 视图里合并）
+    const keys = new Set<string>()
+    for (const key of [...Object.keys(schema.properties ?? {}), ...Object.keys(fileCfg), ...Object.keys(merged)]) {
+      if (canonicalConfigKey(key) === key) keys.add(key)
+    }
     keys.delete("_comment")
     keys.delete(ACCESS_POLICY_KEY)
-    if (deps.accessPolicy) for (const key of GOVERNED_CONFIG_KEYS) keys.delete(key)
+    if (deps.accessPolicy) {
+      for (const key of GOVERNED_CONFIG_KEYS) keys.delete(key)
+      // 严格轨：MR 专属账号名单与新版权限策略并行会造成两个放行口径，治理模式下不展示不可改
+      for (const key of STRICT_MR_ACCOUNT_KEYS) keys.delete(key)
+    }
     const fields: Record<string, unknown> = {}
     const values: Record<string, unknown> = {}
     for (const key of [...keys].sort()) {
@@ -312,30 +322,29 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   app.put("/api/admin/config", async (req, reply) => {
     const body = (req.body ?? {}) as { values?: Record<string, unknown> }
-    const patch = body.values
-    if (!patch || typeof patch !== "object" || Array.isArray(patch) || !Object.keys(patch).length) {
+    const raw = body.values
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Object.keys(raw).length) {
       return reply.code(400).send({ ok: false, error: "需要 values 对象" })
     }
+    // 旧键名平滑迁移：按现行键落盘（如复数 modules_scan_interval_sec → 单数 module_scan_interval_sec）
+    const patch = canonicalConfigRecord(raw)
     const schema = schemaOf(deps.baseDir)
     const props = schema.properties ?? {}
     const rejected: string[] = []
+    const retired: string[] = []
     const unknown: string[] = []
-    const fileCfg = deps.loader.readFileConfig()
+    const fileCfg = canonicalConfigRecord(deps.loader.readFileConfig())
     for (const key of Object.keys(patch)) {
-      if (SECRET_KEYS.has(key) || key === "_comment" || key === ACCESS_POLICY_KEY || (deps.accessPolicy && GOVERNED_CONFIG_KEYS.has(key))) rejected.push(key)
-      else if (!(key in props) && !(key in fileCfg)) unknown.push(key)
+      if (SECRET_KEYS.has(key)
+        || key === "_comment"
+        || key === ACCESS_POLICY_KEY
+        || (deps.accessPolicy && (GOVERNED_CONFIG_KEYS.has(key) || STRICT_MR_ACCOUNT_KEYS.has(key)))) rejected.push(key)
+      else if (RETIRED_CONFIG_KEYS.has(key)) retired.push(key)
+      else if (!(key in props) && !(key in fileCfg) && !isAdminConfigKey(key)) unknown.push(key)
     }
     if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释或新版人员权限", rejected })
+    if (retired.length) return reply.code(400).send({ ok: false, error: "已退役的配置键（人员权限请用新版用户配置；其余键磁盘旧值仅兼容读取）", retired })
     if (unknown.length) return reply.code(400).send({ ok: false, error: "未知配置项", unknown })
-    // 岗位与权限四键走专用接口同一套 fail-closed 校验（ask→deny 改写、拒绝 yolo/未知开关/红线工作区根），防止绕过
-    const roleTouched = ROLE_CONFIG_KEYS.some((k) => Object.prototype.hasOwnProperty.call(patch, k))
-    if (roleTouched) {
-      const rv = validateRoleConfig(patch, deps.baseDir)
-      if (rv.errors.length) {
-        return reply.code(400).send({ ok: false, error: "角色配置校验失败，未保存（fail-closed）", errors: rv.errors })
-      }
-      for (const [k, v] of Object.entries(rv.normalized)) patch[k] = v
-    }
     const l0: string[] = []
     for (const key of Object.keys(patch)) {
       const meta = fieldMeta(schema, key)
@@ -344,17 +353,6 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     try { deps.loader.writeFileConfig(patch) } catch (error) {
       const { message, conflicts } = error as Error & { conflicts?: string[] }
       return reply.code(400).send({ ok: false, error: message, conflicts })
-    }
-    if (roleTouched) {
-      recordAdminAudit({
-        baseDir: deps.baseDir,
-        operator: operatorOf(req),
-        category: "名单与策略",
-        action: "config-update",
-        target: ROLE_CONFIG_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(patch, k)).join(","),
-        scope: "经通用配置接口保存岗位与权限键（已过同一套 fail-closed 校验）",
-        allowed: true,
-      })
     }
     return {
       ok: true, restartRequired: l0.length > 0, restartKeys: l0, reloaded: true,
@@ -371,86 +369,47 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     return p
   }
 
-  // ---- 岗位与权限（说明书 §5）：两份工号名单 + 三角色 Pi 策略 + 团队工作区根 ----
-  // 数据源与角色认定（acl/roles.ts）、agent 侧策略绑定共用 eabot_config/config.json（gitignored 运行态）。
+  // ---- 名单与策略：新版权限策略接口（人员/角色/助手绑定）；旧三角色接口已随 Pi 策略退役 ----
 
   await registerAccessPolicyRoutes(app, deps, auth)
-  app.get("/api/admin/roles", async (_req, reply) => deps.accessPolicy
-    ? reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置" })
-    : roleConfigView(deps.loader, deps.baseDir))
-
-  app.put("/api/admin/roles", async (req, reply) => {
-    if (deps.accessPolicy) return reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置" })
-    const body = (req.body ?? {}) as Record<string, unknown>
-    if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length) {
-      return reply.code(400).send({ ok: false, error: "需要 admins/team_members/role_policies/team_workspace_root 至少一项" })
-    }
-    const rv = validateRoleConfig(body, deps.baseDir)
-    if (rv.errors.length) {
-      recordAdminAudit({
-        baseDir: deps.baseDir, operator: operatorOf(req), category: "名单与策略", action: "roles-update",
-        target: Object.keys(body).join(","), scope: "校验失败被整体拒绝（fail-closed）", allowed: false,
-      })
-      return reply.code(400).send({ ok: false, error: "角色配置校验失败，未保存（fail-closed）", errors: rv.errors })
-    }
-    const fileCfg = deps.loader.readFileConfig()
-    const merged = { ...fileCfg, ...rv.normalized }
-    const conflicts = validateAclValues(merged)
-    if (conflicts.length) {
-      recordAdminAudit({
-        baseDir: deps.baseDir, operator: operatorOf(req), category: "名单与策略", action: "roles-update",
-        target: Object.keys(body).join(","), scope: "名单冲突被拒绝", allowed: false,
-      })
-      return reply.code(400).send({ ok: false, error: "名单冲突，未保存。同一工号不能同时是团队成员和管理员（一人一角色）。", conflicts })
-    }
-    const before: Record<string, unknown> = {
-      admins: fileCfg.admins ?? null,
-      team_members: fileCfg.team_members ?? null,
-      role_policies: fileCfg.role_policies ?? null,
-      team_workspace_root: fileCfg.team_workspace_root ?? null,
-    }
-    const current = { ...fileCfg, ...rv.normalized }
-    atomicWriteText(deps.loader.configPath(), JSON.stringify(current, null, 2) + "\n")
-    deps.loader.load()
-    const changed = ROLE_CONFIG_KEYS.filter((k) => JSON.stringify(current[k] ?? null) !== JSON.stringify(before[k] ?? null))
-    const restartKeys = changed.filter((k) => k === CONFIG_KEY_ROLE_POLICIES || k === CONFIG_KEY_TEAM_WORKSPACE_ROOT)
-    recordAdminAudit({
-      baseDir: deps.baseDir,
-      operator: operatorOf(req),
-      category: "名单与策略",
-      action: "roles-update",
-      target: changed.join(",") || "-",
-      scope: describeRoleChange(before, current),
-      allowed: true,
-    })
-    return {
-      ok: true,
-      changed,
-      restartRequired: restartKeys.length > 0,
-      restartKeys,
-      warnings: rv.warnings,
-      message: restartKeys.length
-        ? "已写入。名单约 5 秒热加载生效；role_policies / team_workspace_root 为装配期快照，需重启服务经理Bot 进程后生效（本后台不会自动重启进程）。"
-        : "已写入，名单约 5 秒内热加载生效。",
-    }
-  })
+  registerAcpRoutes(app, deps)
+  app.get("/api/admin/roles", async (_req, reply) =>
+    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置（/api/admin/access-policy）" }))
+  app.put("/api/admin/roles", async (_req, reply) =>
+    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置（/api/admin/access-policy）" }))
 
   // ---- 管理员交办：对外派发（说明书 §3.3/§7：仅管理员交办，须明确收件人与内容范围，并审计）----
 
   app.post("/api/admin/dispatch", async (req, reply) => {
-    const body = (req.body ?? {}) as { recipient?: unknown; text?: unknown; confirm?: boolean }
+    const body = (req.body ?? {}) as { recipient?: unknown; text?: unknown; confirm?: unknown }
     const operator = operatorOf(req)
     const base = { baseDir: deps.baseDir, operator }
     const recipient = typeof body.recipient === "string" ? body.recipient.trim() : ""
     const text = typeof body.text === "string" ? body.text.trim() : ""
+
+    // 治理模式：校验 → 绑定工号 → 推送范围 → 逐分片复核 → 审计，与 MCP send_message 共用 governedDispatch。
+    // 失败时 error 文案与状态码沿用旧口径，另给机器可读的 reason / code 供界面说明「为什么发不了」。
+    if (deps.accessPolicy) {
+      const operatorId = req.authUser?.id
+      const outcome = await governedDispatch(
+        { baseDir: deps.baseDir, accessPolicy: deps.accessPolicy, pushDispatch: deps.pushDispatch },
+        {
+          recipient, text, confirm: body.confirm === true, operator, operatorId, action: "dispatch",
+          sourceValid: () => operatorId !== undefined && auth.userBySession(req.sessionToken)?.id === operatorId,
+        },
+      )
+      if (outcome.ok) return { ok: true, recipient: outcome.recipient, role: outcome.roleId, note: "已派发并记审计" }
+      return reply.code(outcome.status).send({ ok: false, error: outcome.message, reason: outcome.reason, code: `dispatch_${outcome.reason}` })
+    }
+
     const auditDeny = (scope: string) => recordAdminAudit({ ...base, category: "对外派发", action: "dispatch", target: recipient || "-", scope, allowed: false })
     if (body.confirm !== true) {
       auditDeny("缺少显式确认（confirm=true），拒绝派发")
       return reply.code(400).send({ ok: false, error: "对外派发必须显式确认（confirm=true），并明确收件人与内容范围" })
     }
-    if (!(deps.accessPolicy ? normalizePersonId(recipient) : validAccount(recipient))) {
+    if (!validAccount(recipient)) {
       auditDeny("收件人账号格式无效，拒绝派发")
-      return reply.code(400).send({ ok: false, error: deps.accessPolicy ? "收件人必须是人员白名单中的有效工号" : "收件人账号格式无效（个人工号或群 ID）" })
+      return reply.code(400).send({ ok: false, error: "收件人账号格式无效（个人工号或群 ID）" })
     }
     if (!text) {
       auditDeny("内容为空，拒绝派发")
@@ -459,36 +418,6 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     if (text.length > 6000) {
       auditDeny(`内容 ${text.length} 字超过上限，拒绝派发`)
       return reply.code(400).send({ ok: false, error: `内容过长（${text.length} 字，上限 6000）` })
-    }
-    const policyOf = deps.accessPolicy
-    if (policyOf) {
-      const policy = policyOf()
-      const operatorId = req.authUser?.id
-      const actor = boundWeLinkAccount(policy, operatorId)
-      if (!actor) {
-        auditDeny("后台账号未绑定有效的 WeLink 工号")
-        return reply.code(403).send({ ok: false, error: "后台账号未绑定有效的 WeLink 工号" })
-      }
-      const decision = authorizePush(policy, actor, "immediate", recipient)
-      if (!decision.ok || !deps.pushDispatch) {
-        auditDeny(decision.ok ? "派发通道未启用" : decision.reason)
-        return reply.code(403).send({ ok: false, error: "收件人不在当前角色的即时推送范围" })
-      }
-      const recheck = () => auth.userBySession(req.sessionToken)?.id === operatorId && boundWeLinkAccount(policyOf(), operatorId) === actor
-      let result: PushResult
-      try {
-        result = await deps.pushDispatch(text, decision.recipient, actor, recheck)
-      } catch {
-        auditDeny("send_failed")
-        return reply.code(502).send({ ok: false, error: "未能派发消息", reason: "send_failed" })
-      }
-      if (!result.ok) {
-        const reason = result.outcomes[0]?.reason ?? "send_failed"
-        auditDeny(reason)
-        return reply.code(reason === "send_failed" ? 502 : 403).send({ ok: false, error: "未能派发消息", reason })
-      }
-      recordAdminAudit({ ...base, category: "对外派发", action: "dispatch", target: decision.recipient, scope: `发起工号 ${actor}；内容 ${text.length} 字`, allowed: true })
-      return { ok: true, recipient: decision.recipient, role: accessRoleFor(policyOf(), decision.recipient)?.id, note: "已派发并记审计" }
     }
     const roles = effectiveRoleLists(deps.loader.current)
     const role = resolveRole(recipient, roles)
@@ -528,7 +457,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       }
       walk(dir, root)
     }
-    return { ok: true, files }
+    // 活跃项 = 全量文件去掉共享回退项（Python 侧继续用）与退役孤儿项；现行答疑/帮助入口：
+    // prompts/acp-qa.md 与 templates/acp-help-text.md。
+    const active = files.filter((f) => !L2_SHARED_FALLBACK.has(f) && !L2_RETIRED.has(f))
+    return { ok: true, files, active }
   })
   app.get("/api/admin/l2-file", async (req, reply) => {
     const rel = String((req.query as { path?: string }).path || "")
@@ -551,9 +483,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
   })
 
-  await registerFaqRoutes(app, deps)
-
-  await registerScheduleRoutes(app, deps)
+  // 旧「FAQ 知识治理」「定时任务」「模型配置」后台接口已随对应功能退役（知识/任务改走聊天侧与新版用户配置）。
 
   const logSources: Record<string, string> = {
     "pm-out": path.join(LOGS_DIR_NAME, "pm-out.log"),
@@ -612,7 +542,15 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
   })
 
-  await registerModelRoutes(app, deps)
+  await registerOverviewRoutes(app, deps)
   await registerSessionsRoutes(app, deps)
+
+  if (deps.messagePush) {
+    registerMessagePushRoutes(app, auth, deps.messagePush, deps.messagePushDirectoryLogin)
+    await registerMcpKeyRoutes(app, { baseDir: deps.baseDir, auth, push: deps.messagePush, enabled: deps.messagePushMcpEnabled === true })
+  }
+
+  // MCP（/mcp 与令牌管理接口）：治理模式下启用，与手动派发共用授权链与审计。
+  if (deps.accessPolicy) registerMcpRoutes(app, { baseDir: deps.baseDir, auth, accessPolicy: deps.accessPolicy, pushDispatch: deps.pushDispatch, tokens: deps.mcpTokens ?? new McpTokenStore(path.join(deps.baseDir, CONFIG_DIR_NAME)) })
 }
 

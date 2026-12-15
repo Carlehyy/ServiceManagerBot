@@ -4,8 +4,8 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
-  return <div data-slot="table-container" className="relative w-full max-w-full overflow-x-auto overscroll-x-contain rounded-lg bg-card">
-    <table data-slot="table" className={cn("w-full caption-bottom text-sm font-medium", className)} {...props} />
+  return <div data-slot="table-container" className="relative w-full max-w-full overflow-x-auto overscroll-x-contain rounded-2xl bg-card">
+    <table data-slot="table" className={cn("w-full caption-bottom text-sm font-normal", className)} {...props} />
   </div>
 }
 

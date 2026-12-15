@@ -4,19 +4,19 @@ import { cn } from "@/lib/utils"
 import { Slot } from "radix-ui"
 
 const badgeVariants = cva(
-  "group/badge inline-flex h-6 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 py-0.5 text-xs font-bold whitespace-nowrap transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/25 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&>svg]:pointer-events-none [&>svg]:size-3!",
+  "group/badge inline-flex h-6 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/20 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 [&>svg]:pointer-events-none [&>svg]:size-3!",
   {
     variants: {
       variant: {
-        default: "bg-mint text-green-strong [a]:hover:bg-primary [a]:hover:text-primary-foreground",
+        default: "bg-success/10 text-success [a]:hover:bg-success/15",
         secondary: "border-card bg-secondary text-secondary-foreground [a]:hover:bg-border",
-        destructive: "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 [a]:hover:bg-destructive/20",
+        destructive: "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 [a]:hover:bg-destructive/15",
         info: "bg-cold/10 text-cold [a]:hover:bg-cold/15",
         warning: "bg-warning-surface text-warning [a]:hover:bg-warning-surface/80",
         premium: "bg-premium/10 text-premium [a]:hover:bg-premium/15",
         outline: "border-border bg-card text-foreground [a]:hover:bg-muted",
         ghost: "text-muted-foreground hover:bg-muted hover:text-foreground",
-        link: "text-green-strong underline-offset-4 hover:underline",
+        link: "text-primary underline-offset-4 hover:underline",
       },
     },
     defaultVariants: { variant: "default" },

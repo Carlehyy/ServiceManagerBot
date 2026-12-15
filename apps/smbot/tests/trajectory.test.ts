@@ -1,16 +1,22 @@
 /**
  * 轨迹记录器单测（写侧）：一回合一行、Pi 工具过程、推送行、超时不出「成功」、
- * 脱敏/截断/单行 16KB、写失败非阻塞、关闭开关。
+ * 脱敏/截断/单行 16KB、写失败非阻塞、关闭开关；
+ * ACP 回合只落 Agent 标识（后端 + agentId），远端会话 id 绝不落盘。
  */
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
+import type { AgentClient } from "../src/agent/clients.js"
+import { agentResult } from "../src/agent/result.js"
+import { AgentService } from "../src/agent/service.js"
 import {
   TRAJECTORY_MAX_LINE_BYTES,
   TRAJECTORY_NAME,
   TrajectoryRecorder,
+  initTrajectory,
   pushConvKey,
+  trajectoryBackend,
   type TurnSeed,
 } from "../src/features/trajectory.js"
 
@@ -304,5 +310,221 @@ describe("轨迹：脱敏、截断与非阻塞", () => {
       on.rec.noteReply("y", { sent: true })
     })
     expect(lines(on.file)).toHaveLength(1)
+  })
+})
+
+describe("轨迹：ACP 回合的 Agent 标识（写侧）", () => {
+  const SLOT = "chat|dm_u1|public|main"
+  /** 远端 agent 的会话 id：合成值，任何一行落盘文本里都不得出现。 */
+  const REMOTE = "remote-acp-session-7f3a9c"
+  const dirs: string[] = []
+
+  function mkAcpRec() {
+    const baseDir = mkdtempSync(path.join(os.tmpdir(), "smbot-traj-acp-"))
+    dirs.push(baseDir)
+    const recordsDir = path.join(baseDir, "data", "smbot-dev", "records")
+    const rec = new TrajectoryRecorder({ recordsDir, baseDir, dataMode: "isolated" })
+    return { rec, file: path.join(recordsDir, TRAJECTORY_NAME) }
+  }
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  const stepsOf = (line: Record<string, any>): Record<string, any>[] => (line.steps as Record<string, any>[] | undefined) ?? []
+  const rawOf = (file: string): string => readFileSync(file, "utf8")
+
+  it("trajectoryBackend：ACP 映射为 acp（大小写不敏感），Pi 口径不变", () => {
+    expect(trajectoryBackend("acp")).toBe("acp")
+    expect(trajectoryBackend("ACP")).toBe("acp")
+    expect(trajectoryBackend("pi")).toBe("pi")
+    expect(trajectoryBackend("")).toBeUndefined()
+  })
+
+  it("ACP 回合：后端记 acp、带 agentId 与 acp: 槽位；远端会话 id 不进行级 agentSessionId", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      rec.noteAgentResult({ backend: "acp", agentId: "writer", sessionId: REMOTE, accepted: true, durationMs: 20 })
+      rec.noteReply("已改好", { sent: true })
+    })
+
+    const all = lines(file)
+    expect(all).toHaveLength(1)
+    const line = all[0]!
+    expect(line.agentBackend).toBe("acp")
+    expect(line.agentId).toBe("writer")
+    expect(line.agentSlot).toBe(`acp:${SLOT}`)
+    expect(line.sceneKey).toBe(SLOT)
+    expect(line.agent).toMatchObject({ accepted: true, durationMs: 20 })
+    expect(line.outcome).toBe("replied")
+    // 行级不出现远端会话 id（连键都不写），整份落盘文本里也没有
+    expect(line).not.toHaveProperty("agentSessionId")
+    expect(rawOf(file)).not.toContain(REMOTE)
+  })
+
+  it("ACP 回合里带远端会话 id 的事件：工具步骤照记，步骤 sessionId 不落盘", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      // 结果返回前到达的事件（此时回合还没标后端）
+      rec.notePiEvent(REMOTE, { type: "tool_execution_start", toolCallId: "c1", toolName: "read_file", args: { path: "a.ts" } })
+      rec.notePiEvent(REMOTE, { type: "tool_execution_end", toolCallId: "c1", toolName: "read_file", result: "ok" })
+      rec.noteAgentResult({ backend: "acp", agentId: "writer", sessionId: REMOTE, accepted: true })
+      // 结果返回后到达的事件
+      rec.notePiEvent(REMOTE, { type: "tool_execution_start", toolCallId: "c2", toolName: "edit_file", args: { path: "b.ts" } })
+      rec.notePiEvent(REMOTE, { type: "agent_end" })
+    })
+
+    const steps = stepsOf(lines(file)[0]!)
+    expect(steps.map((s) => s.kind)).toEqual(["agent_start", "tool_start", "tool_end", "tool_start", "agent_end"])
+    expect(steps.find((s) => s.kind === "tool_start" && s.tool === "edit_file")).toBeDefined()
+    for (const step of steps) expect(step).not.toHaveProperty("sessionId")
+    expect(rawOf(file)).not.toContain(REMOTE)
+  })
+
+  it("同一回合先 Pi（路由）后 ACP：整行按 ACP 落盘，不带任何会话 id", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteIntent("qa")
+      rec.noteAgentStart({ key: "once", kind: "router" })
+      rec.noteAgentResult({ backend: "pi", sessionId: "pi-router-1", accepted: true })
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      rec.noteAgentResult({ backend: "acp", agentId: "writer", sessionId: REMOTE, accepted: true })
+      rec.noteReply("已改好", { sent: true })
+    })
+
+    const line = lines(file)[0]!
+    expect(line.agentBackend).toBe("acp")
+    expect(line.agentId).toBe("writer")
+    expect(line.agentSlot).toBe(`acp:${SLOT}`)
+    expect(line).not.toHaveProperty("agentSessionId")
+    const raw = rawOf(file)
+    expect(raw).not.toContain(REMOTE)
+    // 这一行是 ACP 回合：更早的 Pi 路由会话 id 也不留在这一行（纯 Pi 回合不受影响，见下一条）
+    expect(raw).not.toContain("pi-router-1")
+    for (const step of stepsOf(line)) expect(step).not.toHaveProperty("sessionId")
+    expect(stepsOf(line).map((s) => s.kind)).toEqual(["router", "agent_start", "agent_start"])
+  })
+
+  it("同一回合先 ACP 后 Pi：整行回到 Pi，保留 Pi 会话 id，不带 agentId 与远端会话 id", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentStart({ key: "once", kind: "router" })
+      rec.noteAgentResult({ backend: "acp", agentId: "writer", sessionId: REMOTE, accepted: true })
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      rec.notePiEvent("pi-sess-9", { type: "tool_execution_start", toolCallId: "c1", toolName: "read_file", args: {} })
+      rec.noteAgentResult({ backend: "pi", sessionId: "pi-sess-9", accepted: true })
+    })
+
+    const line = lines(file)[0]!
+    expect(line.agentBackend).toBe("pi")
+    expect(line).not.toHaveProperty("agentId")
+    expect(line.agentSlot).toBe(`pi:${SLOT}`)
+    expect(line.agentSessionId).toBe("pi-sess-9")
+    expect(stepsOf(line).find((s) => s.kind === "tool_start")!.sessionId).toBe("pi-sess-9")
+    const raw = rawOf(file)
+    expect(raw).not.toContain(REMOTE)
+    expect(raw).not.toContain("writer")
+  })
+
+  it("ACP 结果没带 Agent ID：后端仍记 acp，会话 id 依旧不落盘", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      rec.noteAgentResult({ backend: "acp", sessionId: REMOTE, accepted: false, error: "acp_unavailable" })
+    })
+
+    const line = lines(file)[0]!
+    expect(line.agentBackend).toBe("acp")
+    expect(line).not.toHaveProperty("agentId")
+    expect(line.agentSlot).toBe(`acp:${SLOT}`)
+    expect(line.agent).toMatchObject({ error: "acp_unavailable" })
+    expect(line.outcome).toBe("failed")
+    expect(rawOf(file)).not.toContain(REMOTE)
+  })
+
+  it("带 Agent ID 的结果一律按 ACP 落盘（后端缺失或标成其它后端也一样）", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentResult({ agentId: "writer", sessionId: REMOTE, accepted: true })
+    })
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentResult({ backend: "pi", agentId: "writer", sessionId: REMOTE, accepted: true })
+    })
+
+    const all = lines(file)
+    expect(all).toHaveLength(2)
+    for (const line of all) {
+      expect(line.agentBackend).toBe("acp")
+      expect(line.agentId).toBe("writer")
+      expect(line).not.toHaveProperty("agentSessionId")
+    }
+    expect(rawOf(file)).not.toContain(REMOTE)
+  })
+
+  it("Pi 回合照旧：行级与工具步骤都保留 Pi 会话 id，不带 agentId", async () => {
+    const { rec, file } = mkAcpRec()
+    await rec.withTurn(seed(), async () => {
+      rec.noteAgentStart({ key: SLOT, kind: "chat" })
+      rec.notePiEvent("pi-sess-1", { type: "tool_execution_start", toolCallId: "c1", toolName: "read_file", args: { path: "a.ts" } })
+      rec.notePiEvent("pi-sess-1", { type: "tool_execution_end", toolCallId: "c1", toolName: "read_file", result: "ok" })
+      rec.noteAgentResult({ backend: "pi", sessionId: "pi-sess-1", accepted: true })
+    })
+
+    const line = lines(file)[0]!
+    expect(line.agentBackend).toBe("pi")
+    expect(line).not.toHaveProperty("agentId")
+    expect(line.agentSlot).toBe(`pi:${SLOT}`)
+    expect(line.agentSessionId).toBe("pi-sess-1")
+    const tools = stepsOf(line).filter((s) => s.kind.startsWith("tool_"))
+    expect(tools).toHaveLength(2)
+    for (const step of tools) expect(step.sessionId).toBe("pi-sess-1")
+  })
+
+  it("回合外推送：agentBackend=acp 原样映射，推送行不带会话 id", () => {
+    const { rec, file } = mkAcpRec()
+    rec.recordPush({ convKey: "dm_u1", person: "u1", text: "巡检正常", sent: true, agentBackend: "acp" })
+
+    const line = lines(file)[0]!
+    expect(line.kind).toBe("push")
+    expect(line.agentBackend).toBe("acp")
+    expect(line).not.toHaveProperty("agentSessionId")
+  })
+
+  it("经 AgentService 的真实调用形态：ACP 结果的远端会话 id 不进轨迹", async () => {
+    const baseDir = mkdtempSync(path.join(os.tmpdir(), "smbot-traj-acp-svc-"))
+    dirs.push(baseDir)
+    const recordsDir = path.join(baseDir, "data", "smbot-dev", "records")
+    const file = path.join(recordsDir, TRAJECTORY_NAME)
+    const rec = initTrajectory({ recordsDir, baseDir, dataMode: "isolated" })
+    try {
+      const agent: AgentClient = {
+        backend: "pi",
+        // 路由调用仍走 Pi（结果不带 meta.backend，由 AgentService 回退到 agent.backend）
+        askOnce: async () => agentResult({ text: "qa", sessionId: "pi-router-1", accepted: true }),
+        // 业务调用被路由到本机 ACP：结果带 backend / agentId 与远端会话 id
+        ask: async () => agentResult({ text: "已改好", sessionId: REMOTE, accepted: true, meta: { backend: "acp", agentId: "writer" } }),
+        hasSession: () => false,
+        sessionAge: () => 0,
+        dropSession: () => {},
+        health: () => true,
+        close: () => {},
+      }
+      const service = new AgentService(agent)
+      await rec.withTurn(seed(), async () => {
+        await service.askOnce("分类")
+        await service.ask("帮我改一下", SLOT, { timeoutSec: 5 })
+      })
+
+      const all = lines(file)
+      expect(all).toHaveLength(1)
+      expect(all[0]).toMatchObject({ agentBackend: "acp", agentId: "writer", agentSlot: `acp:${SLOT}` })
+      const raw = rawOf(file)
+      expect(raw).not.toContain(REMOTE)
+      expect(raw).not.toContain("pi-router-1")
+    } finally {
+      rec.close()
+    }
   })
 })

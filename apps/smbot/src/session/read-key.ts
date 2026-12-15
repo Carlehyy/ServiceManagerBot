@@ -5,6 +5,7 @@
  * - 可写键 `dm_{工号}` / `group_{群}_{工号}`（session/router、chat.jsonl、questions.jsonl）
  * - 旧键 `p:{工号}` / `g:{群}`（升级前的 chat/questions/audit，群键无人员归属）
  * - 真实 Pi 会话槽 `pi:chat|dm_{工号}|public|main`（session_map，带 backend 前缀 + 场景槽）
+ * - ACP 逻辑槽 `chat|dm_{工号}|public|main`（acp_sessions，不带 backend 前缀；用 parseAcpSlot 校验）
  * - 系统键 `log:` / `teamwork:` / `watch:` / `sched:`（不是真人会话）
  *
  * 读侧一律先过 `resolveReadKey` 归一成 `convKey`，再按 `convKey` 合并多来源。
@@ -35,8 +36,58 @@ export interface ResolvedReadKey {
   raw: string
 }
 
-const BACKEND_PREFIX_RE = /^(pi|print|sdk|http|fake|once|codeagent):/i
+const BACKEND_PREFIX_RE = /^(pi|print|sdk|http|fake|once|codeagent|acp):/i
 const SYSTEM_PREFIX_RE = /^(log|teamwork|watch|sched):/i
+
+/** ACP 后端名（trajectory.agentBackend 与带前缀的 ACP 键使用的规范值）。 */
+export const ACP_BACKEND = "acp"
+
+const ACP_PREFIX_RE = /^acp:/i
+/** 逻辑槽里允许的场景 / 层级 / 话题，与写侧 ACP 路由对来源槽的校验一致。 */
+const ACP_SLOT_SCENES = new Set(["chat", "chitchat", "log"])
+const ACP_SLOT_TIERS = new Set(["internal", "public"])
+const ACP_SLOT_TOPIC_RE = /^(?:main|t[1-9]\d*)$/
+
+/** 读侧归一后的 ACP 逻辑槽：只有来源身份（场景 / 会话 / 层级 / 话题），不含远端会话 id 与授权指纹。 */
+export interface AcpSlot {
+  /** 裸槽：`scene|scope|tier|topic`（已去掉可能存在的 `acp:` 前缀）。 */
+  slot: string
+  scene: string
+  /** 获准来源的会话键：`dm_{工号}` / `group_{群}_{工号}`。 */
+  convKey: string
+  person: string
+  groupId: string
+  tier: string
+  topic: string
+}
+
+/** 是否是 ACP 后端名（大小写不敏感）。 */
+export function isAcpBackend(value: unknown): boolean {
+  return String(value ?? "").trim().toLowerCase() === ACP_BACKEND
+}
+
+/**
+ * 解析 ACP 逻辑槽（acp_sessions.conv_key 的落盘形态，也接受带一层 `acp:` 前缀的写法）。
+ *
+ * 只有能归属到唯一获准来源的槽才返回非 null：四段齐全，场景 chat / chitchat / log，
+ * 层级 internal / public，话题 main / tN，且 scope 是本人的现行会话键（`dm_` / `group_{群}_{人}`）。
+ * 群级键、旧键（`p:` / `g:`）、系统键、嵌套槽、段数不对的键一律返回 null：
+ * 调用方不得据此把一条记录归并到任何人的会话。
+ */
+export function parseAcpSlot(value: unknown): AcpSlot | null {
+  const text = String(value ?? "").trim().replace(ACP_PREFIX_RE, "")
+  if (!text) return null
+  const parts = text.split("|")
+  if (parts.length !== 4) return null
+  const [scene, scope, tier, topic] = parts as [string, string, string, string]
+  if (!ACP_SLOT_SCENES.has(scene) || !ACP_SLOT_TIERS.has(tier) || !ACP_SLOT_TOPIC_RE.test(topic)) return null
+  const rr = resolveReadKey(scope)
+  if (rr.legacy || rr.agentSlot || rr.agentBackend) return null
+  if (rr.kind !== "dm" && !(rr.kind === "group" && rr.person)) return null
+  // scope 必须本身就是会话键：归一前后一致，排除夹带空白或其它前缀的写法。
+  if (rr.convKey !== normalizeId(scope)) return null
+  return { slot: text, scene, convKey: rr.convKey, person: rr.person, groupId: rr.groupId, tier, topic }
+}
 
 function blank(raw: string): ResolvedReadKey {
   return {
@@ -142,7 +193,7 @@ function parseConvPart(part: string, legacy: boolean): ResolvedReadKey | null {
 /**
  * 把任意落盘会话键归一成读侧键（SPEC §4.1，顺序敏感）：
  *
- * 1. 去掉一层 backend 前缀（`pi:` / `print:` / `sdk:` / `http:` / `fake:` / `once:` / `codeagent:`）；
+ * 1. 去掉一层 backend 前缀（`pi:` / `print:` / `sdk:` / `http:` / `fake:` / `once:` / `codeagent:` / `acp:`）；
  * 2. 若含 `|` 且不少于 4 段，视为真实会话槽 `scene|scope|tier|topic`：保留原样到 `agentSlot`，
  *    `sceneKey=第一段`，再用第二段按规则 3 解析；
  * 3. `dm_…` → dm；`group_…` → group（首个 `_` 前是群号，其余是工号）；`p:` → dm 旧键；`g:` → 群级旧键；

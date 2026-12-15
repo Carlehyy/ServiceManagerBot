@@ -1,31 +1,16 @@
 import type { FastifyInstance } from "fastify"
-import { ACCESS_POLICY_KEY, emptyAccessPolicy, previewLegacyAccess, type AccessPolicy } from "../acl/access-policy.js"
+import { ACCESS_POLICY_KEY, emptyAccessPolicy, previewLegacyAccess } from "../acl/access-policy.js"
 import { accessPolicyRevision } from "../config/loader.js"
-import { gateTask, loadTaskFile } from "../features/scheduler.js"
-import { dataMode, runtimeDataPath } from "../paths.js"
 import type { AuthService } from "./auth.js"
 import { recordAdminAudit } from "./audit.js"
 import type { AdminDeps } from "./routes.js"
-
-function previewTasks(deps: AdminDeps, policy: AccessPolicy | null): Array<{ id: string; label: string; reason: string }> {
-  const mode = deps.dataMode ?? dataMode(deps.env ?? process.env)
-  const file = runtimeDataPath(deps.baseDir, "tasks_user", mode)
-  try {
-    const [, tasks] = loadTaskFile(file)
-    return tasks.flatMap((task) => {
-      if (!task.enabled) return []
-      const gate = gateTask(policy, task)
-      return gate.allowed ? [] : [{ id: task.id, label: (task.label || task.id).slice(0, 100), reason: gate.note }]
-    })
-  } catch { return [] }
-}
 
 export async function registerAccessPolicyRoutes(app: FastifyInstance, deps: AdminDeps, auth: AuthService): Promise<void> {
   const snapshot = (requestingUserId?: number) => {
     deps.loader.checkReload()
     const config = deps.loader.readFileConfig()
     const current = deps.loader.accessPolicy()
-    const migration = { ...previewLegacyAccess(config), tasks: previewTasks(deps, current), note: "旧名单仅作迁移预览；候选不自动入白名单或获得推送权限。" }
+    const migration = { ...previewLegacyAccess(config), note: "旧名单仅作迁移预览；候选不自动入白名单或获得推送权限。" }
     const policy = current ?? { ...emptyAccessPolicy(), blocked: migration.blocked }
     return {
       ok: true,
@@ -34,6 +19,7 @@ export async function registerAccessPolicyRoutes(app: FastifyInstance, deps: Adm
       candidates: current ? Object.keys(current.people).sort() : [],
       migration,
       operators: auth.listUsers().map(({ id, username }) => ({ id, username })),
+      ...deps.loader.acpRegistry.publicSnapshot(),
       configured: Boolean(current),
       invalid: !current && Object.hasOwn(config, ACCESS_POLICY_KEY),
       requestingUserId,

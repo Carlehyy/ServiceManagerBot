@@ -1,6 +1,6 @@
 # Pi 后端与第一期权限门（隔离开发）
 
-本说明只覆盖隔离分支 `feat/pi-backend`，**不切换现网**。现网 TypeScript 进程与 WeLink 网关保持原样。
+本说明记录历史 `feat/pi-backend` 的行为。`scripts/pi-smoke.ts`、`scripts/pi-dm-smoke.ts` 与 `scripts/pi-identity-smoke.ts` 保留作历史参考，在对应的旧版工作树及其锁定依赖中运行。现行 TypeScript 版使用[本机 ACP](./local-acp.md)。
 
 在本分支里 **Pi 接替原 CodeAgent 的位置，是默认 Agent 后端**；CodeAgent 只保留为显式回退开关。模型由后台「模型配置」管理，见 [pi-model-config.md](./pi-model-config.md)。
 

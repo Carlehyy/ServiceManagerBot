@@ -4,7 +4,6 @@ import {
   GUEST_ROLE_ID,
   assignPersonRole,
   blockPerson,
-  composeRecipientsLine,
   DEFAULT_ADMIN_ROLE,
   DEFAULT_GUEST_ROLE,
   deleteRole,
@@ -16,7 +15,6 @@ import {
   removePerson,
   sanitizePolicyForSave,
   selectableRecipients,
-  splitInstructionRecipients,
   stableRoleId,
   unblockPerson,
   validatePolicyDraft,
@@ -24,7 +22,7 @@ import {
   type PolicyOperator,
 } from './policyFlow'
 
-/** 访问策略页纯逻辑口径锁定（node 环境，不渲染组件、不依赖 DOM）。 */
+/** 访问策略页纯逻辑口径锁定（node 环境，不渲染组件、不依赖 DOM）。策略为瘦形合同：capabilities={agent,behaviorPrompt}、push={scope,recipients,immediate}。 */
 
 function policy(patch: Partial<AccessPolicy> = {}): AccessPolicy {
   return {
@@ -33,7 +31,7 @@ function policy(patch: Partial<AccessPolicy> = {}): AccessPolicy {
     blocked: [],
     roles: {
       [GUEST_ROLE_ID]: { ...DEFAULT_GUEST_ROLE, push: { ...DEFAULT_GUEST_ROLE.push }, capabilities: { ...DEFAULT_GUEST_ROLE.capabilities } },
-      [ADMIN_ROLE_ID]: { ...DEFAULT_ADMIN_ROLE, push: { ...DEFAULT_ADMIN_ROLE.push }, capabilities: { ...DEFAULT_ADMIN_ROLE.capabilities, tools: [...DEFAULT_ADMIN_ROLE.capabilities.tools] } },
+      [ADMIN_ROLE_ID]: { ...DEFAULT_ADMIN_ROLE, push: { ...DEFAULT_ADMIN_ROLE.push }, capabilities: { ...DEFAULT_ADMIN_ROLE.capabilities } },
     },
     adminBindings: {},
     ...patch,
@@ -54,35 +52,35 @@ describe('normalizeAccessPolicy：容错规范化', () => {
     expect(p.people).toEqual({})
     expect(p.blocked).toEqual([])
     expect(Object.keys(p.roles).sort()).toEqual(['admin', 'guest'])
-    expect(p.roles.admin!.capabilities.tools).toEqual(['read', 'grep', 'find', 'ls', 'glob'])
     expect(p.roles.admin!.capabilities.agent).toBe(true)
+    expect(p.roles.admin!.capabilities.behaviorPrompt).toBe('')
     expect(p.roles.admin!.push.immediate).toBe(false)
     expect(p.roles.guest!.capabilities.agent).toBe(false)
   })
 
-  it('保留自定义角色并规范化非法枚举与未知工具；名单去重去空', () => {
+  it('保留自定义角色并规范化非法枚举与旧全量形状的退休字段；名单去重去空', () => {
     const p = normalizeAccessPolicy({
       version: 1,
       people: { h00914276: 'admin', '': 'admin' },
       blocked: ['x1', 'x1', ' x1 ', ''],
       roles: {
-        guest: { name: '游客', push: { scope: 'wrong', recipients: 'not-array' }, capabilities: { tools: ['read', 'bash', 'read'], workspace: 'oops' } },
+        guest: { name: '游客', push: { scope: 'wrong', recipients: 'not-array', scheduled: true }, capabilities: { tools: ['read'], workspace: 'oops' } },
         admin: { name: '管理员', push: { scope: 'self' }, capabilities: {} },
-        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['h00914276', 'h00914276'] }, capabilities: { tools: ['grep'] } },
+        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['h00914276', 'h00914276'], scheduled: true }, capabilities: { agent: true, schedule: true, behaviorPrompt: '提示' } },
       },
       adminBindings: { '1': 'h00914276', '9': 123 },
     })
     expect(p.people).toEqual({ h00914276: 'admin' })
     expect(p.blocked).toEqual(['x1'])
     expect(p.roles.guest!.push.scope).toBe('reply_only')
-    expect(p.roles.guest!.capabilities.tools).toEqual(['read'])
-    expect(p.roles.guest!.capabilities.workspace).toBe('none')
+    expect(p.roles.guest!.capabilities).toEqual({ agent: false, behaviorPrompt: '' })
     expect(p.roles.admin!.push.scope).toBe('self')
     expect(p.roles.reviewer!.push.recipients).toEqual(['h00914276'])
+    expect(p.roles.reviewer!.capabilities).toEqual({ agent: true, behaviorPrompt: '提示' })
     expect(p.adminBindings).toEqual({ '1': 'h00914276' })
   })
 
-  it('normalizeAccessPolicyResp：响应容错，字段缺口回落空/缺省', () => {
+  it('normalizeAccessPolicyResp：响应容错，字段缺口回落空/缺省；migration 不再有 tasks', () => {
     const resp = normalizeAccessPolicyResp({ ok: true, revision: 'r1', candidates: ['A1 ', 'a1'], configured: false })
     expect(resp.revision).toBe('r1')
     expect(resp.candidates).toEqual(['A1']) // 规范化工号去重（大小写不敏感）
@@ -94,7 +92,7 @@ describe('normalizeAccessPolicy：容错规范化', () => {
     expect(resp.policy.roles.guest).toBeDefined()
     const dirty = normalizeAccessPolicyResp({ policy: { roles: { x: 'nope' } }, migration: { people: [{ id: 'u1', sources: ['admins'], suggestedRole: 'admin' }, { id: '', sources: [] }], tasks: [{ id: 't1', label: 'L', reason: 'R' }] } })
     expect(dirty.migration.people).toEqual([{ id: 'u1', sources: ['admins'], suggestedRole: 'admin' }])
-    expect(dirty.migration.tasks).toEqual([{ id: 't1', label: 'L', reason: 'R' }])
+    expect('tasks' in dirty.migration).toBe(false)
     expect(dirty.policy.roles.x!.name).toBe('x')
   })
 })
@@ -125,8 +123,8 @@ describe('stableRoleId：稳定自定义 ID 生成', () => {
     expect(stableRoleId('复核', ['role'])).toBe('role-2')
     const created = newCustomRole('复核', ['role'])
     expect(created.id).toBe('role-2')
-    expect(created.role.push).toEqual({ scope: 'reply_only', recipients: [], immediate: false, scheduled: false })
-    expect(created.role.capabilities).toEqual({ agent: false, schedule: false, tools: [], workspace: 'none', behaviorPrompt: '' })
+    expect(created.role.push).toEqual({ scope: 'reply_only', recipients: [], immediate: false })
+    expect(created.role.capabilities).toEqual({ agent: false, behaviorPrompt: '' })
   })
 })
 
@@ -136,7 +134,7 @@ describe('validatePolicyDraft：保存前严格校验', () => {
       people: { h00914276: 'admin', ghost: 'guest' },
       roles: {
         ...policy().roles,
-        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['z00100001', 'nobody'], immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: ['read'], workspace: 'read', behaviorPrompt: '' } },
+        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['z00100001', 'nobody'], immediate: true }, capabilities: { agent: true, behaviorPrompt: '' } },
       },
       adminBindings: { '1': 'h00914276', '2': 'stranger', '99': 'h00914276', root: 'h00914276' },
     })
@@ -150,7 +148,7 @@ describe('validatePolicyDraft：保存前严格校验', () => {
 
   it('未知角色、缺名、拉黑并存、绑定已拉黑均报错；干净草案无错', () => {
     const errors = validatePolicyDraft(
-      policy({ people: { h00914276: 'team', a00000001: 'admin' }, blocked: ['a00000001'], adminBindings: { '1': 'a00000001' }, roles: { ...policy().roles, broken: { name: '', push: { scope: 'reply_only', recipients: [], immediate: false, scheduled: false }, capabilities: { agent: false, schedule: false, tools: [], workspace: 'none', behaviorPrompt: '' } } } }),
+      policy({ people: { h00914276: 'team', a00000001: 'admin' }, blocked: ['a00000001'], adminBindings: { '1': 'a00000001' }, roles: { ...policy().roles, broken: { name: '', push: { scope: 'reply_only', recipients: [], immediate: false }, capabilities: { agent: false, behaviorPrompt: '' } } } }),
       { candidates: CANDIDATES, operators: OPERATORS },
     )
     expect(errors.some(e => e.includes('指向未知角色 team'))).toBe(true)
@@ -161,12 +159,12 @@ describe('validatePolicyDraft：保存前严格校验', () => {
     expect(clean).toEqual([])
   })
 
-  it('sanitizePolicyForSave 兜底固定游客零能力（不改名字与推送）', () => {
+  it('sanitizePolicyForSave 兜底固定游客零能力零推送（不改名字）', () => {
     const dirty = policy()
-    dirty.roles.guest = { name: '游客', push: { scope: 'selected', recipients: ['h00914276'], immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: ['read'], workspace: 'write', behaviorPrompt: 'x' } }
+    dirty.roles.guest = { name: '游客', push: { scope: 'selected', recipients: ['h00914276'], immediate: true }, capabilities: { agent: true, behaviorPrompt: 'x' } }
     const clean = sanitizePolicyForSave(dirty)
-    expect(clean.roles.guest!.capabilities).toEqual({ agent: false, schedule: false, tools: [], workspace: 'none', behaviorPrompt: '' })
-    expect(clean.roles.guest!.push).toEqual(dirty.roles.guest!.push)
+    expect(clean.roles.guest!.capabilities).toEqual({ agent: false, behaviorPrompt: '' })
+    expect(clean.roles.guest!.push).toEqual({ scope: 'reply_only', recipients: [], immediate: false })
     const untouched = policy()
     expect(sanitizePolicyForSave(untouched)).toBe(untouched) // 已干净时原样返回（同一引用）
   })
@@ -178,7 +176,7 @@ describe('删除/拉黑联动清理与角色删除回游客', () => {
       people: { h00914276: 'admin' },
       roles: {
         ...policy().roles,
-        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['h00914276', 'a00000001'], immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: ['read'], workspace: 'read', behaviorPrompt: '' } },
+        reviewer: { name: '复核', push: { scope: 'selected', recipients: ['h00914276', 'a00000001'], immediate: true }, capabilities: { agent: true, behaviorPrompt: '' } },
       },
       adminBindings: { '1': 'h00914276', '2': 'z00100001' },
     })
@@ -207,7 +205,7 @@ describe('删除/拉黑联动清理与角色删除回游客', () => {
   it('deleteRole：内置不可删；自定义删除后成员回游客', () => {
     const base = policy({
       people: { h00914276: 'reviewer', a00000001: 'reviewer', z00100001: 'admin' },
-      roles: { ...policy().roles, reviewer: { name: '复核', push: { scope: 'reply_only', recipients: [], immediate: false, scheduled: false }, capabilities: { agent: true, schedule: true, tools: [], workspace: 'none', behaviorPrompt: '' } } },
+      roles: { ...policy().roles, reviewer: { name: '复核', push: { scope: 'reply_only', recipients: [], immediate: false }, capabilities: { agent: true, behaviorPrompt: '' } } },
     })
     expect(deleteRole(base, GUEST_ROLE_ID)).toBe(base)
     expect(deleteRole(base, ADMIN_ROLE_ID)).toBe(base)
@@ -250,46 +248,42 @@ describe('人员记录保留：选游客不删除记录', () => {
 })
 
 describe('deriveOperatorPush：当前登录账号的推送范围', () => {
-  function pushPolicy(scope: 'reply_only' | 'self' | 'selected', immediate: boolean, scheduled: boolean, recipients: string[] = []): AccessPolicy {
-    const p = policy({
+  function pushPolicy(scope: 'reply_only' | 'self' | 'selected', immediate: boolean, recipients: string[] = []): AccessPolicy {
+    return policy({
       people: { h00914276: 'reviewer', a00000001: 'guest', z00100001: 'guest', b00000002: 'guest' },
       adminBindings: { '1': 'h00914276' },
       roles: {
         ...policy().roles,
-        reviewer: { name: '复核', push: { scope, recipients, immediate, scheduled }, capabilities: { agent: true, schedule: true, tools: [], workspace: 'none', behaviorPrompt: '' } },
+        reviewer: { name: '复核', push: { scope, recipients, immediate }, capabilities: { agent: true, behaviorPrompt: '' } },
       },
     })
-    return p
   }
 
   it('未绑定/无法识别账号一律禁用', () => {
     const unbound = deriveOperatorPush(policy({ people: { h00914276: 'admin' } }), OPERATORS, 1, CANDIDATES)
     expect(unbound.boundId).toBeNull()
     expect(unbound.immediate).toEqual({ allowed: false, recipients: [], reason: 'unbound' })
-    expect(unbound.scheduled.reason).toBe('unbound')
-    const unknown = deriveOperatorPush(pushPolicy('selected', true, true), OPERATORS, 99, CANDIDATES)
+    const unknown = deriveOperatorPush(pushPolicy('selected', true), OPERATORS, 99, CANDIDATES)
     expect(unknown.immediate.reason).toBe('no_operator')
   })
 
-  it('immediate/scheduled 关闭或范围仅被动回复时禁用', () => {
-    expect(deriveOperatorPush(pushPolicy('selected', false, true), OPERATORS, 1, CANDIDATES).immediate.reason).toBe('immediate_off')
-    expect(deriveOperatorPush(pushPolicy('selected', true, false), OPERATORS, 1, CANDIDATES).scheduled.reason).toBe('scheduled_off')
-    expect(deriveOperatorPush(pushPolicy('reply_only', true, true), OPERATORS, 1, CANDIDATES).immediate.reason).toBe('reply_only')
+  it('immediate 关闭或范围仅被动回复时禁用', () => {
+    expect(deriveOperatorPush(pushPolicy('selected', false), OPERATORS, 1, CANDIDATES).immediate.reason).toBe('immediate_off')
+    expect(deriveOperatorPush(pushPolicy('reply_only', true), OPERATORS, 1, CANDIDATES).immediate.reason).toBe('reply_only')
   })
 
   it('self 只发本人；selected 包含本人及明确勾选的有效白名单成员', () => {
-    const self = deriveOperatorPush(pushPolicy('self', true, true), OPERATORS, 1, CANDIDATES)
+    const self = deriveOperatorPush(pushPolicy('self', true), OPERATORS, 1, CANDIDATES)
     expect(self.immediate).toEqual({ allowed: true, recipients: ['h00914276'], reason: '' })
-    const p = pushPolicy('selected', true, true, ['a00000001', 'A00000001', 'z00100001', 'b00000002', 'gone'])
+    const p = pushPolicy('selected', true, ['a00000001', 'A00000001', 'z00100001', 'b00000002', 'gone'])
     p.blocked = ['z00100001']
     const selected = deriveOperatorPush(p, OPERATORS, 1, [...CANDIDATES, 'gone'])
     expect(selected.immediate.recipients).toEqual(['h00914276', 'a00000001'])
-    expect(selected.scheduled.recipients).toEqual(['h00914276', 'a00000001'])
-    expect(deriveOperatorPush(pushPolicy('selected', true, true), OPERATORS, 1, CANDIDATES).immediate.recipients).toEqual(['h00914276'])
+    expect(deriveOperatorPush(pushPolicy('selected', true), OPERATORS, 1, CANDIDATES).immediate.recipients).toEqual(['h00914276'])
   })
 
   it('只以稳定 ID 读取绑定，账号改名后有效，工号撤权后禁用', () => {
-    const p = pushPolicy('self', true, true)
+    const p = pushPolicy('self', true)
     const renamed = [{ id: 1, username: 'renamed' }, { id: 2, username: 'root' }]
     expect(deriveOperatorPush(p, renamed, 1, CANDIDATES).immediate.recipients).toEqual(['h00914276'])
     p.adminBindings.root = 'h00914276'
@@ -315,7 +309,7 @@ describe('推送管控：白名单内的恶意用户 A 不能发给未授权的�
       adminBindings: { '1': 'a00000001' },
       roles: {
         ...policy().roles,
-        member: { name: '普通成员', push: { scope: 'selected', recipients, immediate: true, scheduled: true }, capabilities: { agent: true, schedule: true, tools: [], workspace: 'none', behaviorPrompt: '' } },
+        member: { name: '普通成员', push: { scope: 'selected', recipients, immediate: true }, capabilities: { agent: true, behaviorPrompt: '' } },
       },
     })
   }
@@ -331,7 +325,7 @@ describe('推送管控：白名单内的恶意用户 A 不能发给未授权的�
 
   it('角色的范围为「仅原路回复」时，A 不能主动发给任何人', () => {
     const p = maliciousPolicy()
-    p.roles.member!.push = { scope: 'reply_only', recipients: [], immediate: false, scheduled: false }
+    p.roles.member!.push = { scope: 'reply_only', recipients: [], immediate: false }
     const view = deriveOperatorPush(p, OPERATORS, 1, candidates)
     expect(view.immediate.allowed).toBe(false)
     expect(view.immediate.recipients).toEqual([])
@@ -344,29 +338,5 @@ describe('推送管控：白名单内的恶意用户 A 不能发给未授权的�
     expect(removed.roles.member!.push.recipients).not.toContain(LEADER)
     expect(selectableRecipients(candidates, removed)).not.toContain(LEADER)
     expect(deriveOperatorPush(removed, OPERATORS, 1, candidates).immediate.recipients).not.toContain(LEADER)
-  })
-})
-
-describe('定时任务「收件人：」行拆分与合成', () => {
-  it('容忍行首空白/列表符/全半角冒号，多行合并去重', () => {
-    const src = '汇总昨天的构建结果\n  收件人：h00914276, a00000001\n- 收件人：h00914276；z00100001\n•收件人:a00000001\n正常正文'
-    const { body, recipients } = splitInstructionRecipients(src)
-    expect(body).toBe('汇总昨天的构建结果\n正常正文')
-    expect(recipients).toEqual(['h00914276', 'a00000001', 'z00100001'])
-  })
-
-  it('句中收件人不识别；无收件人行原样返回', () => {
-    const { body, recipients } = splitInstructionRecipients('把结果发给收件人：h00914276\n正文')
-    expect(recipients).toEqual([])
-    expect(body).toBe('把结果发给收件人：h00914276\n正文')
-  })
-
-  it('composeRecipientsLine 合成独立一行并去重；空返回 null；与拆分可往返', () => {
-    expect(composeRecipientsLine([' h00914276 ', 'h00914276', 'a00000001'])).toBe('收件人：h00914276,a00000001')
-    expect(composeRecipientsLine([])).toBeNull()
-    const line = composeRecipientsLine(['h00914276', 'a00000001'])!
-    const { body, recipients } = splitInstructionRecipients(`正文\n${line}`)
-    expect(body).toBe('正文')
-    expect(recipients).toEqual(['h00914276', 'a00000001'])
   })
 })

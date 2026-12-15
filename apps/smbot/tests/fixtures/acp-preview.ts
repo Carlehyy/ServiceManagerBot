@@ -1,0 +1,312 @@
+/**
+ * ACP-only 候选的隔离浏览器验收预览（手动运行的局部夹具，不是 vitest 用例）。
+ *
+ * 启动（仓库根目录）：
+ *   npx tsx apps/smbot/tests/fixtures/acp-preview.ts
+ * 停止：运行终端按 Ctrl+C（先关三个 HTTP 监听，再 bot.close() 结束假 Agent 子进程）。
+ *
+ * 隔离保证（对齐 Agent.md「独立工作树、运行目录和合成数据自测」）：
+ * - 每次从空的 os.tmpdir()/smbot-acp-preview-* 播种合成数据，不复制真实配置，退出不自动删除目录。
+ * - 不读写仓库 eabot_config 与现网 data/，不占用 3111/4080/4081/4082（固定端口属现网，动态分配天然避开，
+ *   固定值也会被拒绝）；host 一律 127.0.0.1。
+ * - 不创建 GatewayClient（不连真实网关）；管理面 hostDiagnostics=false（不做本机端口探测与 PM2 操作）；
+ *   回调入口传 { disabled: true }（/send、/review 一律 410）。
+ * - Agent 后端走真实装配（assembleBot 不注入 Agent、不用 legacyTestMode）：AcpAgentRouter 按登记表启动
+ *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 场景子进程（不联网、除日志文件外不写任何文件）。
+ *
+ * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
+ *   用户名 admin / 密码 acp-preview-pass
+ * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
+ *
+ * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
+ * reviewer 角色绑定 preview_agent；member 角色未绑定；preview_admin 预留用于验证管理员分配。
+ *
+ * 前端静态目录：优先 ACP_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。须先 npm run build。
+ * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
+ * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
+ */
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { ACP_REGISTRY_FILE, AcpRegistry } from "../../src/agent/acp/registry.js"
+import { AgentSessionStore } from "../../src/agent/session-store.js"
+import { emptyAccessPolicy, validateAccessPolicy, type AccessRole } from "../../src/acl/access-policy.js"
+import { AuthService } from "../../src/admin/auth.js"
+import { loadOrCreateToken } from "../../src/admin/token.js"
+import { assembleBot } from "../../src/bot/assemble.js"
+import type { ParsedInbound } from "../../src/chat/messaging.js"
+import { OutboxTransport } from "../../src/chat/sender.js"
+import { ConfigLoader } from "../../src/config/loader.js"
+import { PRODUCTION_PORTS, type ListenPorts } from "../../src/config/ports.js"
+import { startServers } from "../../src/http/server.js"
+import { log } from "../../src/logger.js"
+import { runtimeDataPath } from "../../src/paths.js"
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(HERE, "../../../..")
+const FAKE_ACP = path.join(HERE, "fake-acp.mjs")
+const PREVIEW_PREFIX = "smbot-acp-preview-"
+
+/** 固定合成值：登录账号、两条会话的工号、登记的假 Agent。 */
+const LOGIN_USER = "admin"
+const LOGIN_PASSWORD = "acp-preview-pass"
+const HIST_PERSON = "h00920001" // 历史 Pi 会话的主人（member 角色，未绑定 ACP）
+const ACP_PERSON = "h00920002" // 新 ACP 会话的主人（reviewer 角色，绑定 preview_agent）
+const AGENT_ID = "preview_agent"
+const HIST_SLOT = `pi:chat|dm_${HIST_PERSON}|public|main`
+const HIST_PI_SESSION = "pi-sess-preview-0001"
+const HIST_AT = "2026-11-20 09:30:00"
+const NO_PUSH = { scope: "reply_only" as const, recipients: [] as string[], immediate: false }
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** 历史 Pi 会话的合成数据：与写侧 trajectory 落盘形态一致（对齐 admin-sessions-acp 契约测试的行结构）。 */
+function seedHistoricalPiTurn(recordsDir: string): void {
+  const tsEpoch = Date.parse(HIST_AT.replace(" ", "T"))
+  const row = {
+    ts: HIST_AT,
+    ts_epoch: tsEpoch,
+    kind: "turn",
+    turnId: `preview-pi-${tsEpoch}`,
+    isPrivate: true,
+    convKey: `dm_${HIST_PERSON}`,
+    chatKey: `dm_${HIST_PERSON}`,
+    person: HIST_PERSON,
+    sceneKey: `chat|dm_${HIST_PERSON}|public|main`,
+    agentSlot: HIST_SLOT,
+    agentBackend: "pi",
+    agentSessionId: HIST_PI_SESSION,
+    inbound: { text: "升级前的合成提问：工单提交后为什么一直停在待处理？", quoted: "", msgId: "preview-msg-pi-0001" },
+    outbound: { text: "升级前的合成回答（Pi 后端口径）：已联系值班同事跟进，请稍候。", sent: true, fromKb: false, error: "", replies: [] },
+    steps: [
+      { at: HIST_AT, kind: "agent_start", sessionId: HIST_PI_SESSION },
+      { at: HIST_AT, kind: "tool_start", tool: "read", args: "{}", sessionId: HIST_PI_SESSION },
+      { at: HIST_AT, kind: "tool_end", tool: "read", result: "ok", sessionId: HIST_PI_SESSION },
+    ],
+    outcome: "replied",
+    durationMs: 1200,
+  }
+  appendFileSync(path.join(recordsDir, "trajectory.jsonl"), `${JSON.stringify(row)}\n`, "utf8")
+}
+
+/** 全新基目录播种：合成配置（含权限策略）+ ACP 登记表 + 历史 Pi 会话映射与轨迹。 */
+function seed(baseDir: string): void {
+  const configDir = path.join(baseDir, "eabot_config")
+  mkdirSync(configDir, { recursive: true })
+  const base = emptyAccessPolicy()
+  const member: AccessRole = { name: "成员", push: { ...NO_PUSH }, capabilities: { agent: true, behaviorPrompt: "" } }
+  const reviewer: AccessRole = {
+    name: "预览问答",
+    agentId: AGENT_ID,
+    push: { ...NO_PUSH },
+    capabilities: { agent: true, behaviorPrompt: "" },
+  }
+  const policy = {
+    version: 1 as const,
+    people: { [HIST_PERSON]: "member", [ACP_PERSON]: "reviewer" },
+    blocked: [],
+    roles: { guest: base.roles.guest!, admin: base.roles.admin!, member, reviewer },
+    adminBindings: { "1": ACP_PERSON },
+  }
+  const checked = validateAccessPolicy(policy)
+  if (!checked.policy) throw new Error(`合成权限策略无效: ${checked.errors.join("；")}`)
+  writeFileSync(path.join(configDir, "config.json"), JSON.stringify({
+    bot_display_name: "服务经理Bot",
+    bot_mention_names: ["服务经理Bot"],
+    self_sender: "p_smbot",
+    send_chunk_chars: 1200,
+    enable_intent_router: false,
+    access_policy: policy,
+  }, null, 2), "utf8")
+
+  const acpLog = path.join(baseDir, "logs", "fake-acp.jsonl")
+  mkdirSync(path.dirname(acpLog), { recursive: true })
+  writeFileSync(path.join(configDir, ACP_REGISTRY_FILE), JSON.stringify({
+    version: 1,
+    agents: [[AGENT_ID, "预览问答助手"], ["preview_admin", "预览管理员助手"]].map(([id, name]) => ({
+      id,
+      name,
+      command: process.execPath,
+      args: [FAKE_ACP, "ok"],
+      cwd: baseDir,
+      env: { FAKE_ACP_LOG: acpLog },
+    })),
+  }, null, 2), "utf8")
+
+  const dbFile = runtimeDataPath(baseDir, "sessions_db", "isolated")
+  mkdirSync(path.dirname(dbFile), { recursive: true })
+  const store = new AgentSessionStore(null, undefined, dbFile)
+  try {
+    store.set(HIST_SLOT, HIST_PI_SESSION, "chat")
+  } finally {
+    store.close()
+  }
+  const recordsDir = runtimeDataPath(baseDir, "records_dir", "isolated")
+  mkdirSync(recordsDir, { recursive: true })
+  seedHistoricalPiTurn(recordsDir)
+}
+
+/** 监听 127.0.0.1:0 拿一个空闲端口后立即释放（现网端口已被占用，不会被分配到）。 */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.on("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address() as net.AddressInfo
+      server.close(() => resolve(address.port))
+    })
+  })
+}
+
+async function pickPort(envName: string, taken: Set<number>): Promise<number> {
+  const forbidden = new Set([PRODUCTION_PORTS.ws, PRODUCTION_PORTS.callback, PRODUCTION_PORTS.admin, 3111])
+  const fixed = Number(process.env[envName] ?? "")
+  if (Number.isInteger(fixed) && fixed > 0) {
+    if (forbidden.has(fixed)) throw new Error(`${envName}=${fixed} 属于现网端口（3111/4080/4081/4082），拒绝使用`)
+    if (taken.has(fixed)) throw new Error(`${envName}=${fixed} 与其它预览端口重复`)
+    taken.add(fixed)
+    return fixed
+  }
+  for (let i = 0; i < 10; i++) {
+    const port = await freePort()
+    if (!forbidden.has(port) && !taken.has(port)) {
+      taken.add(port)
+      return port
+    }
+  }
+  throw new Error("无法分配空闲回环端口")
+}
+
+async function main(): Promise<void> {
+  const taken = new Set<number>()
+  const callback = await pickPort("ACP_PREVIEW_CALLBACK_PORT", taken)
+  const admin = await pickPort("ACP_PREVIEW_ADMIN_PORT", taken)
+  const ui = await pickPort("ACP_PREVIEW_UI_PORT", taken)
+  const webDir = process.env.ACP_PREVIEW_WEB_DIR?.trim() || path.join(REPO_ROOT, "dist", "web")
+  if (!existsSync(path.join(webDir, "index.html"))) throw new Error("未找到候选前端产物，请先 npm run build")
+  const baseDir = mkdtempSync(path.join(os.tmpdir(), PREVIEW_PREFIX))
+  const configDir = path.join(baseDir, "eabot_config")
+  seed(baseDir)
+  log("预览", `已播种合成数据到 ${baseDir}`)
+
+  // 预览中的新增助手同样隔离：任何预设、SSH 和 WSL 目标都只启动合成适配器。
+  const registry = new AcpRegistry(path.join(configDir, ACP_REGISTRY_FILE), profile => ({
+    command: process.execPath, args: [FAKE_ACP, "ok"], cwd: baseDir,
+    sessionCwd: profile.cwd, model: profile.model, env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
+  }))
+  const loader = new ConfigLoader(baseDir, undefined, registry)
+  loader.load()
+  const outboxFile = runtimeDataPath(baseDir, "outbox", "isolated")
+  const outbox = new OutboxTransport(outboxFile)
+  const bot = assembleBot({
+    baseDir,
+    loader,
+    transport: outbox,
+    callbackPort: callback,
+    env: {}, // 不继承真实进程的 SMBOT_* 环境，杜绝误连网关/误用现网配置
+    dataMode: "isolated",
+    templateRoot: REPO_ROOT,
+    chunkGapMs: 0,
+    batchDebounceMs: 20,
+  })
+  log("预览", `装配完成：数据模式=${bot.mode} agent=${bot.deps.agent.agent.backend} 发送=outbox`)
+
+  // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
+  let serversRef: { close(): Promise<void> } | null = null
+  let stopping = false
+  const shutdown = async (): Promise<void> => {
+    if (stopping) return
+    stopping = true
+    log("预览", "正在退出（仅本预览实例，不影响现网进程）")
+    try {
+      if (serversRef) await serversRef.close()
+    } finally {
+      bot.close()
+      process.exit(0)
+    }
+  }
+  process.on("SIGINT", () => void shutdown())
+  process.on("SIGTERM", () => void shutdown())
+
+  const inbound: ParsedInbound = {
+    sender: ACP_PERSON,
+    groupId: "",
+    text: "ACP 预览验收：这条合成问题应经本机假 Agent 回答",
+    msgId: "preview-msg-acp-0001",
+    quoted_content: "",
+    senderName: "ACP预览用户",
+  }
+  bot.orchestrator.receive(inbound)
+  const deadline = Date.now() + 30_000
+  while (!outbox.texts().some(text => text.includes("你好！")) && Date.now() < deadline) await sleep(100)
+  await bot.orchestrator.idle()
+  if (!outbox.texts().some(text => text.includes("你好！"))) throw new Error("假 ACP 未返回预期答复")
+  log("预览", "合成 ACP 私聊已通过真实编排收到假助手的预期答复")
+
+  let failures = Number(process.env.ACP_PREVIEW_POLICY_READ_FAILURES ?? 0) === 2 ? 2 : 0
+  class PreviewAuth extends AuthService {
+    override listUsers(): ReturnType<AuthService["listUsers"]> {
+      if (failures > 0) {
+        failures -= 1
+        log("预览", `模拟策略读取 503，剩余 ${failures} 次`)
+        throw Object.assign(new Error("合成策略读取故障"), { statusCode: 503 })
+      }
+      return super.listUsers()
+    }
+  }
+  const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
+  const token = loadOrCreateToken(configDir, {})
+  const ports: ListenPorts = {
+    host: "127.0.0.1",
+    callback,
+    admin,
+    ui,
+    connectGateway: false,
+    wsUrl: "ws://127.0.0.1:4180", // 仅占位，connectGateway=false 时绝不连接
+  }
+
+  const servers = await startServers({
+    ports,
+    webDir,
+    admin: {
+      baseDir,
+      loader,
+      token,
+      ports,
+      startedAt: new Date(),
+      env: {},
+      auth,
+      hostDiagnostics: false,
+      dataMode: bot.mode,
+      accessPolicy: () => loader.accessPolicy(),
+      pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
+      agentBackend: bot.deps.agent.agent.backend,
+      overviewRuntime: {
+        gateway: () => ({ enabled: false, connected: false, authenticated: false }),
+        agent: () => ({ backend: bot.deps.agent.agent.backend }),
+      },
+    },
+    callback: { disabled: true },
+  })
+  serversRef = servers
+
+  console.log("============================================================")
+  console.log("  ACP-only 候选 · 隔离验收预览（合成数据，绝不触碰 3111/4080/4081/4082）")
+  console.log(`  后台 UI：http://127.0.0.1:${ui}/`)
+  console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
+  console.log(`  登录账号：${LOGIN_USER} / ${LOGIN_PASSWORD}`)
+  console.log(`  基目录：${baseDir}`)
+  console.log(`  出站回信：${outboxFile}`)
+  console.log(`  假 Agent 日志：${path.join(baseDir, "logs", "fake-acp.jsonl")}`)
+  console.log(`  合成会话：历史 Pi=${HIST_PERSON}（dm） 新 ACP=${ACP_PERSON}（dm）`)
+  console.log(`  前端静态目录：${webDir}`)
+  console.log("  停止：本终端 Ctrl+C")
+  console.log("============================================================")
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exit(1)
+})

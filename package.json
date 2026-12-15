@@ -19,20 +19,17 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "0.80.10",
-    "@earendil-works/pi-coding-agent": "0.80.10",
-    "@earendil-works/pi-tui": "0.80.10",
     "@fastify/static": "^11.0.0",
-    "@sinclair/typebox": "0.34.52",
-    "croner": "^11.0.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@tiptap/react": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
     "fastify": "^5.12.8",
     "fflate": "^0.8.3",
-    "jsonc-parser": "3.3.1",
-    "pi-permission-system": "0.8.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@fontsource/mulish": "^5.3.0",
+    "@fontsource/inter": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
@@ -41,6 +38,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
     "lucide-react": "^1.81.0",
     "next-themes": "^0.4.6",
     "radix-ui": "^1.8.1",

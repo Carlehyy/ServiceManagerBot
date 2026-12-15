@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
-import { Database, FolderOpen, HardDrive, Route, TriangleAlert } from 'lucide-react'
+import { ChevronRight, Database, FolderOpen, HardDrive, Route, TriangleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
 import { dataModeLabel, fmtBytes } from './sessionsFormat'
 import { fmtMs, type SessionsDiagnostics } from './sessionsApi'
@@ -42,7 +43,7 @@ export function DiagnosticsDetails({
   }
   const { db, trajectory, toolAudit, limits, skipped } = diagnostics
   return (
-    <div className={cn('space-y-3 text-xs', className)}>
+    <div className={cn('flex flex-col gap-3 text-xs', className)}>
       <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[6.5rem_1fr]">
         <Row label="数据模式">
           <span>{dataModeLabel(diagnostics.dataMode)}</span>
@@ -54,7 +55,7 @@ export function DiagnosticsDetails({
         <Row label="目录标签">{diagnostics.recordsDirLabel || recordsDirLabel || '—'}</Row>
         <Row label="会话库">
           {db ? (
-            <span className="space-y-0.5">
+            <span className="flex flex-col gap-0.5">
               <span className="block break-all font-mono text-[11px]">{db.path || '—'}</span>
               <span className="block text-muted-foreground">
                 {db.exists ? '存在' : '不存在'} · {fmtBytes(db.size)} · 更新于 {fmtMs(db.mtime)}
@@ -67,7 +68,7 @@ export function DiagnosticsDetails({
         </Row>
         <Row label="执行轨迹">
           {trajectory ? (
-            <span className="space-y-0.5">
+            <span className="flex flex-col gap-0.5">
               <span className="block break-all font-mono text-[11px]">{trajectory.path || '—'}</span>
               <span className="block text-muted-foreground">
                 {trajectory.exists ? `存在 · ${fmtBytes(trajectory.size)} · ${trajectory.lines} 行` : '不存在（升级后产生的新会话才会写入）'}
@@ -79,7 +80,7 @@ export function DiagnosticsDetails({
         </Row>
         <Row label="工具审计">
           {toolAudit ? (
-            <span className="space-y-0.5">
+            <span className="flex flex-col gap-0.5">
               <span className="block break-all font-mono text-[11px]">{toolAudit.path || '—'}</span>
               <span className="block text-muted-foreground">
                 {toolAudit.exists ? `存在 · ${fmtBytes(toolAudit.size)}` : '不存在'} · {toolAudit.hasToolEvents ? '含工具事件' : '无工具事件'}
@@ -105,6 +106,7 @@ export function DiagnosticsDetails({
           {skipped ? (
             <span className="text-muted-foreground">
               session_map {skipped.sessionMapRows} 行 · records {skipped.recordsLines} 行 · 系统条目 {skipped.systemEntries} 条
+              {skipped.acpSlotRows ? ` · 未归属的 ACP 槽 ${skipped.acpSlotRows} 行` : ''}
               {skipped.unresolvedKeys.length > 0 ? (
                 <span className="mt-1 block break-all font-mono text-[11px]">
                   未解析键：{skipped.unresolvedKeys.join('、')}
@@ -117,7 +119,7 @@ export function DiagnosticsDetails({
         </Row>
       </dl>
       {diagnostics.records.length > 0 && (
-        <div className="space-y-1">
+        <div className="flex flex-col gap-1">
           <p className="text-muted-foreground">记录文件（尾部窗口）</p>
           {diagnostics.records.map((r) => (
             <div key={r.name || r.path} className="rounded-md border bg-muted/30 px-2 py-1.5">
@@ -162,7 +164,7 @@ export function SessionsDiagnosticsBar({
   const trajectory = diagnostics?.trajectory ?? null
   const anyTruncated = diagnostics?.records.some((r) => r.truncated) ?? false
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       {error ? (
         <Alert variant="destructive">
           <TriangleAlert />
@@ -201,7 +203,7 @@ export function SessionsDiagnosticsBar({
 
         {diagnostics ? (
           <div className="grid gap-3 px-4 py-3 text-xs sm:grid-cols-3">
-            <div className="min-w-0 space-y-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <div className="flex items-center gap-1 text-muted-foreground">
                 <FolderOpen className="size-3.5" />
                 记录目录
@@ -209,7 +211,7 @@ export function SessionsDiagnosticsBar({
               <PathLine path={diagnostics.recordsDir} fallback={recordsDirLabel} />
               <p className="text-[11px] text-muted-foreground">标签：{diagnostics.recordsDirLabel || recordsDirLabel || '—'}</p>
             </div>
-            <div className="min-w-0 space-y-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <div className="flex items-center gap-1 text-muted-foreground">
                 <HardDrive className="size-3.5" />
                 会话库 sessions.db
@@ -221,7 +223,7 @@ export function SessionsDiagnosticsBar({
                   : '后端未提供'}
               </p>
             </div>
-            <div className="min-w-0 space-y-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <div className="flex items-center gap-1 text-muted-foreground">
                 <Route className="size-3.5" />
                 执行轨迹 trajectory.jsonl
@@ -237,7 +239,7 @@ export function SessionsDiagnosticsBar({
             </div>
           </div>
         ) : (
-          <div className="space-y-1 border-b px-4 py-3 text-xs leading-5 text-muted-foreground">
+          <div className="flex flex-col gap-1 border-b px-4 py-3 text-xs leading-5 text-muted-foreground">
             <p>
               当前后端未返回诊断信息（旧版本接口）。记录目录标签：
               <span className="font-mono">{recordsDirLabel || '未知'}</span>
@@ -264,10 +266,14 @@ export function SessionsDiagnosticsBar({
           <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">记录文件按尾部窗口读取，较早内容可能未纳入统计。</p>
         ) : null}
 
-        <details className="group border-t px-4 py-2.5 text-xs">
-          <summary className="cursor-pointer text-muted-foreground">展开诊断详情</summary>
-          <DiagnosticsDetails diagnostics={diagnostics} recordsDirLabel={recordsDirLabel} note={note} className="mt-3" />
-        </details>
+        <Collapsible className="group border-t px-4 py-2.5 text-xs">
+          <CollapsibleTrigger asChild>
+            <Button type="button" variant="ghost" className="h-auto gap-1 p-0 text-xs font-normal text-muted-foreground hover:bg-transparent hover:text-foreground">
+              展开诊断详情<ChevronRight aria-hidden data-icon="inline-end" className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent><DiagnosticsDetails diagnostics={diagnostics} recordsDirLabel={recordsDirLabel} note={note} className="mt-3" /></CollapsibleContent>
+        </Collapsible>
       </section>
     </div>
   )

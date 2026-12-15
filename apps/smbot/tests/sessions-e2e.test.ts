@@ -6,16 +6,18 @@
  * （GET /api/admin/sessions、GET /api/admin/sessions/detail），断言列表/详情/诊断的可见性契约。
  *
  * 覆盖：
- * - 游客 FAQ 私信、团队私信、管理员私信、管理员群 @：列表可见、角色/计数/最后问答正确
- * - 管理员 Pi 回合：会话 id 可解析、tools 计数、trace.available / coverage、详情步骤明细
+ * - 游客/团队固定提示私信、管理员私信、管理员群 @：列表可见、角色/计数/最后问答正确
+ * - 管理员回合（会话事件桩）：会话 id 可解析、tools 计数、trace.available / coverage、详情步骤明细
  * - 外部推送（POST /send）：kind=push 行在列表/详情可见
  * - 会话库损坏：诊断报错但列表不空（绝不返回空列表掩盖故障）
  * - 早退回合（取消/重置只走分条回复）：详情与列表聚合都按 replies 回退可见（列表计入 bot 计数与最后回答）
  *
- * 注意：本文件是独立验证用例，不修改任何既有用例与实现。
+ * 注意：本文件是独立验证用例，不修改任何既有用例与实现。Pi 后端已退役：写侧用会话型桩
+ * （backend=pi 标签仅为轨迹口径兼容）直灌记录器，读侧断言不变。
  */
 import Fastify from "fastify"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
@@ -25,12 +27,11 @@ import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { OutboxTransport } from "../src/chat/sender.js"
 import type { ActionFrame } from "../src/gateway/protocol.js"
-import { FakeAgent } from "../src/agent/index.js"
-import { FakePiRuntime, PiAgent, preparePiAgentDir } from "../src/agent/pi/index.js"
-import { emitPiSessionEvent } from "../src/agent/pi/observer.js"
+import { agentResult, type AgentClient, type AgentSessionStore } from "../src/agent/index.js"
+import type { AskOptions } from "../src/agent/clients.js"
 import { assembleBot, type Bot } from "../src/bot/assemble.js"
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
-import type { TrajectoryLine } from "../src/features/trajectory.js"
+import type { TrajectoryLine, TrajectoryRecorder } from "../src/features/trajectory.js"
 import { ADMIN, BASE_CONFIG, GID, GUEST, REPO_ROOT, TEAM, msg } from "./helpers.js"
 
 const TOKEN = "test-token-value"
@@ -49,25 +50,60 @@ class SwitchableOutbox extends OutboxTransport {
   }
 }
 
+/** 会话型桩（backend=pi 仅为轨迹落盘口径）：会话入库 + 工具/消息事件直灌轨迹记录器。 */
+class EventedSessionAgent implements AgentClient {
+  readonly backend = "pi"
+  constructor(
+    private readonly store: () => AgentSessionStore,
+    private readonly recorder: () => TrajectoryRecorder | null,
+    private readonly reply: (p: string) => string,
+  ) {}
+  private slot(key: string): string { return `pi:${key}` }
+  async ask(_prompt: string, o: AskOptions): Promise<ReturnType<typeof agentResult>> {
+    const slot = this.slot(o.chatKey)
+    let sess = this.store().get(slot) ?? ""
+    if (sess) this.store().touch(slot)
+    else {
+      sess = randomUUID()
+      this.store().set(slot, sess, o.kind ?? "chat")
+    }
+    const text = await this.reply(_prompt)
+    const emit = (ev: unknown) => this.recorder()?.notePiEvent(sess, ev)
+    emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "read_file", args: { path: "apps/smbot/src/bot/assemble.ts" } })
+    emit({ type: "tool_execution_end", toolCallId: "call-1", toolName: "read_file", result: "ok: assembleBot", isError: false })
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text },
+          { type: "thinking", thinking: "内部推理" },
+        ],
+        usage: { input: 12, output: 7, totalTokens: 19 },
+        stopReason: "end_turn",
+      },
+    })
+    return agentResult({ text, sessionId: sess, ok: true, accepted: true, meta: { backend: "pi" } })
+  }
+  async askOnce(): Promise<ReturnType<typeof agentResult>> {
+    return agentResult({ text: "qa", ok: true })
+  }
+  hasSession(key: string): boolean { return Boolean(this.store().get(this.slot(key))) }
+  sessionAge(): number { return 0 }
+  dropSession(key: string): void { this.store().drop(this.slot(key)) }
+  health(): boolean { return true }
+  close(): void {}
+}
+
 interface Fixture {
   baseDir: string
   bot: Bot
   outbox: SwitchableOutbox
   loader: ConfigLoader
-  runtime: FakePiRuntime
-  pi: PiAgent
+  agent: EventedSessionAgent
 }
 
-function fakeEnv(baseDir: string): ReturnType<typeof preparePiAgentDir> {
-  const root = path.join(baseDir, "pi-env")
-  const stub = path.join(root, "ext")
-  mkdirSync(stub, { recursive: true })
-  writeFileSync(path.join(stub, "package.json"), JSON.stringify({ name: "pi-permission-system", version: "0.8.0" }))
-  writeFileSync(path.join(stub, "index.ts"), "export default function () {}\n")
-  return preparePiAgentDir({ agentDir: path.join(root, "pi-agent"), cwd: root, extensionSourceDir: stub })
-}
-
-/** 真实装配 + 真实 PiAgent（FakePiRuntime）：轨迹/会话映射都走真实写侧。 */
+/** 真实装配 + 会话事件桩：轨迹/会话映射都走真实写侧。 */
 function mkFixture(piReply = "管理员最终答案：入口在 assemble.ts。"): Fixture {
   const baseDir = mkdtempSync(path.join(os.tmpdir(), "smbot-sessions-e2e-"))
   mkdirSync(path.join(baseDir, "eabot_config"), { recursive: true })
@@ -76,21 +112,24 @@ function mkFixture(piReply = "管理员最终答案：入口在 assemble.ts。")
     JSON.stringify({ ...BASE_CONFIG, enable_intent_router: false }),
     "utf8",
   )
-  // FAQ 在装配前写好：游客/团队直引需要它已发布。
-  const dataDir = path.join(baseDir, "data", "smbot-dev")
-  mkdirSync(dataDir, { recursive: true })
-  writeFileSync(path.join(dataDir, "FAQ.md"), "# 权限\n\n怎么申请权限：找管理员开单。\n", "utf8")
 
+  let botRef: Bot | null = null
   const loader = new ConfigLoader(baseDir)
   loader.load()
   const outbox = new SwitchableOutbox(null)
+  const agent = new EventedSessionAgent(
+    // store 在装配时创建：桩懒取，首次 ask 前一定已完成装配。
+    () => botRef!.deps.store,
+    () => botRef?.recorder ?? null,
+    () => piReply,
+  )
   const bot = assembleBot({
     baseDir,
     loader,
     transport: outbox,
     callbackPort: 4181,
     env: {},
-    agent: new FakeAgent(() => "默认回答"),
+    agent,
     codehub: new FakeCodeHub(),
     dataMode: "isolated",
     templateRoot: REPO_ROOT,
@@ -98,43 +137,12 @@ function mkFixture(piReply = "管理员最终答案：入口在 assemble.ts。")
     batchDebounceMs: 20,
     legacyTestMode: true,
   })
-
-  const runtime = new FakePiRuntime()
-  runtime.autoReply = (sessionId: string) => {
-    emitPiSessionEvent(sessionId, {
-      type: "tool_execution_start",
-      toolCallId: "call-1",
-      toolName: "read_file",
-      args: { path: "apps/smbot/src/bot/assemble.ts" },
-    })
-    emitPiSessionEvent(sessionId, {
-      type: "tool_execution_end",
-      toolCallId: "call-1",
-      toolName: "read_file",
-      result: "ok: assembleBot",
-      isError: false,
-    })
-    emitPiSessionEvent(sessionId, {
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text: piReply },
-          { type: "thinking", thinking: "内部推理" },
-        ],
-        usage: { input: 12, output: 7, totalTokens: 19 },
-        stopReason: "end_turn",
-      },
-    })
-    return { accepted: true, text: piReply }
-  }
-  const pi = new PiAgent({ env: fakeEnv(baseDir), runtime, store: bot.deps.store })
-  bot.deps.agent.agent = pi
-  return { baseDir, bot, outbox, loader, runtime, pi }
+  botRef = bot
+  return { baseDir, bot, outbox, loader, agent }
 }
 
 function closeFixture(f: Fixture): void {
-  try { f.pi.close() } catch { /* 已关闭 */ }
+  try { f.agent.close() } catch { /* 已关闭 */ }
   try { f.bot.close() } catch { /* 已关闭 */ }
   rmSync(f.baseDir, { recursive: true, force: true })
 }
@@ -307,11 +315,11 @@ describe("会话记录端到端：写侧落盘 → 管理面列表/详情", () =
       const groupLine = lines.find((l) => l.convKey === `group_${GID}_${ADMIN}`)
       if (!guestLine || !teamLine || !adminLine || !groupLine) throw new Error("轨迹缺少角色会话行")
 
-      // 写侧：角色路径与 Pi 会话/步骤
+      // 写侧：角色路径与会话/步骤
       expect(guestLine.role).toBe("guest")
       expect(guestLine.intent).toBe("role_gated")
-      expect(guestLine.outbound?.fromKb).toBe(true)
-      expect(outText(guestLine)).toContain("找管理员开单")
+      expect(guestLine.outbound?.fromKb).toBe(false)
+      expect(outText(guestLine)).toContain("未开通智能问答")
       expect(kinds(guestLine)).toEqual(["router"])
       expect(guestLine.agentSessionId ?? "").toBe("")
 
@@ -354,7 +362,7 @@ describe("会话记录端到端：写侧落盘 → 管理面列表/详情", () =
       expect(guest.counts).toMatchObject({ turns: 1, user: 1, bot: 1, tools: 0, errors: 0 })
       expect(guest.hasSession).toBe(false)
       expect(guest.sessionId).toBe("")
-      expect(guest.lastAnswer).toContain("找管理员开单")
+      expect(guest.lastAnswer).toContain("未开通智能问答")
       expect(guest.sources).toContain("trajectory")
 
       const team = itemOfKey(list, `dm_${TEAM}`)
@@ -423,13 +431,13 @@ describe("会话记录端到端：写侧落盘 → 管理面列表/详情", () =
       expect(msgs.some((m) => m.role === "user" && m.text === "帮我看下入口在哪")).toBe(true)
       expect(msgs.some((m) => m.role === "bot" && m.text.includes("管理员最终答案"))).toBe(true)
 
-      // 详情：游客（无会话映射、FAQ 回复可见）
+      // 详情：游客（无会话映射、固定提示回复可见）
       const guestDetail = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=dm_${GUEST}`, headers: AUTH })).json() as DetailResponse
       expect(guestDetail.hasSession).toBe(false)
       expect(guestDetail.sessionId).toBe("")
       expect(guestDetail.turns).toHaveLength(1)
-      expect(guestDetail.turns[0]?.outbound.fromKb).toBe(true)
-      expect(guestDetail.session?.messages.some((m) => m.role === "bot" && m.text.includes("找管理员开单"))).toBe(true)
+      expect(guestDetail.turns[0]?.outbound.fromKb).toBe(false)
+      expect(guestDetail.session?.messages.some((m) => m.role === "bot" && m.text.includes("未开通智能问答"))).toBe(true)
 
       // 未登录必须 401（沿用既有鉴权，不因新增路由放宽）
       const anon = await app.inject({ method: "GET", url: "/api/admin/sessions" })
@@ -496,7 +504,7 @@ describe("会话记录端到端：写侧落盘 → 管理面列表/详情", () =
       expect(trajLines(bot.records.trajectory)).toHaveLength(1)
       const dbPath = path.join(baseDir, "data", "smbot-dev", "smbot_sessions.db")
       expect(existsSync(dbPath)).toBe(true)
-      f.pi.close()
+      f.agent.close()
       bot.close()
       writeFileSync(dbPath, "this is not a sqlite database")
 

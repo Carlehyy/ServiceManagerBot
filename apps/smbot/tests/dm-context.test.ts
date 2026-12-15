@@ -26,7 +26,7 @@ describe("私聊：同一人的上下文与会话", () => {
     expect(router.prompt.split("我刚才给你发了哪些消息呢").length - 1).toBe(1) // 当前这条不重复进上下文
     const chat = agent.calls.filter((c) => !c.once)
     const chitchat = chat.find((c) => c.prompt.includes("请使用 chitchat skill"))!
-    const qa = chat.find((c) => c.prompt.includes("请使用 group-answer skill"))!
+    const qa = chat.find((c) => c.prompt.includes("私聊中有这么一个问题"))!
     expect(qa.prompt).toContain("私聊最近记录")
     expect(qa.prompt).toContain("你好呀，我是服务经理Bot")
     expect(qa.chatKey).toBe(chitchat.chatKey) // A：同一个会话
@@ -62,16 +62,18 @@ describe("私聊：同一人的上下文与会话", () => {
   })
 })
 
-describe("答疑提示词里的 FAQ 路径", () => {
-  it("是有效的绝对路径，不会被拼成 base\\base\\data\\FAQ.md", async () => {
-    const { bot, agent, baseDir } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "答") })
+describe("ACP 答疑提示词", () => {
+  it("忽略旧 FAQ 路径配置", async () => {
+    const legacyPath = "legacy-faq-private-marker.md"
+    const { bot, agent } = makeBot({
+      config: { faq_path: legacyPath },
+      reply: (p) => (p.includes("意图分类器") ? "qa" : "答"),
+    })
     await say(bot, "怎么重置密码")
-    const qa = agent.calls.find((c) => !c.once && c.prompt.includes("请使用 group-answer skill"))!
-    const line = qa.prompt.split("\n").find((l) => l.startsWith("FAQ 知识库文件"))!
-    const p = line.slice(line.lastIndexOf("）：") + 2).trim()
-    expect(p).toMatch(/FAQ\.md$/)
-    expect(p.startsWith(baseDir)).toBe(true)
-    expect(p.split(baseDir).length - 1).toBe(1)
+    const qa = agent.calls.find((c) => !c.once && c.prompt.includes("私聊中有这么一个问题"))!
+    expect(qa.prompt).toContain("怎么重置密码")
+    expect(qa.prompt).not.toMatch(/FAQ(?:_pending)?\.md|group-answer skill/i)
+    expect(qa.prompt).not.toContain(legacyPath)
     bot.close()
   })
 })
@@ -87,7 +89,7 @@ describe("出站兜底过滤接入编排", () => {
     bot.close()
   })
 
-  it("整条都是泄露内容时回退通用话术，并且不写入 FAQ 待审", async () => {
+  it("整条都是泄露内容时回退通用话术", async () => {
     const { bot, outbox } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "读取被策略拒绝。") })
     await say(bot, "一个很奇怪的问题")
     const all = sentTexts(outbox).join("\n")

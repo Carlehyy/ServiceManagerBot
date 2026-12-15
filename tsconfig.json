@@ -11,6 +11,7 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
+    "noEmitOnError": true,
     "outDir": "dist/smbot",
     "rootDir": "apps/smbot/src",
     "declaration": true,

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 
 export const MIN_LEN = 8
 
@@ -29,19 +29,21 @@ export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { ope
         <DialogTitle>{forced ? '请修改密码' : '修改密码'}</DialogTitle>
         <DialogDescription>{forced ? '为了账号安全，建议现在设置一个新密码，也可以稍后再改。' : `修改后，其它设备上的登录会立即退出。新密码至少 ${MIN_LEN} 位。`}</DialogDescription>
       </DialogHeader>
-      <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (can) submit() }}>
-        <div className="space-y-2"><Label htmlFor="cp-cur">当前密码</Label>
-          <Input id="cp-cur" type="password" autoComplete="current-password" autoFocus value={cur} onChange={e => setCur(e.target.value)} /></div>
-        <div className="space-y-2"><Label htmlFor="cp-new">新密码</Label>
-          <Input id="cp-new" type="password" autoComplete="new-password" placeholder={`至少 ${MIN_LEN} 位`} value={next} onChange={e => setNext(e.target.value)} /></div>
-        <div className="space-y-2"><Label htmlFor="cp-again">确认新密码</Label>
-          <Input id="cp-again" type="password" autoComplete="new-password" value={again} onChange={e => setAgain(e.target.value)} /></div>
-        {(err || problem) && <div role="alert" className="text-sm text-hot">{err || problem}</div>}
-        <button type="submit" className="hidden" />
+      <form onSubmit={e => { e.preventDefault(); if (can) submit() }}>
+        <FieldGroup className="gap-4">
+          <Field><FieldLabel htmlFor="cp-cur">当前密码</FieldLabel>
+            <Input id="cp-cur" type="password" autoComplete="current-password" autoFocus value={cur} onChange={e => setCur(e.target.value)} /></Field>
+          <Field data-invalid={!!problem || undefined}><FieldLabel htmlFor="cp-new">新密码</FieldLabel>
+            <Input id="cp-new" type="password" autoComplete="new-password" placeholder={`至少 ${MIN_LEN} 位`} aria-invalid={!!problem || undefined} aria-describedby={problem ? 'cp-error' : undefined} value={next} onChange={e => setNext(e.target.value)} /></Field>
+          <Field data-invalid={!!problem || undefined}><FieldLabel htmlFor="cp-again">确认新密码</FieldLabel>
+            <Input id="cp-again" type="password" autoComplete="new-password" aria-invalid={!!problem || undefined} aria-describedby={problem ? 'cp-error' : undefined} value={again} onChange={e => setAgain(e.target.value)} /></Field>
+          {(err || problem) && <FieldError id="cp-error">{err || problem}</FieldError>}
+          <Button type="submit" className="hidden" tabIndex={-1} aria-hidden />
+        </FieldGroup>
       </form>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>{forced ? '暂不修改' : '取消'}</Button>
-        <Button disabled={!can} onClick={submit}>{busy && <Loader2 className="animate-spin" />}修改密码</Button>
+        <Button disabled={!can} onClick={submit}>{busy && <Spinner data-icon="inline-start" />}修改密码</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

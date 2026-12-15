@@ -1,83 +1,41 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, MessageSquare, Send } from 'lucide-react'
+import { useEffect } from 'react'
 import { PageHead } from '@/components/layout'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { PermissionPolicySections } from './RolesPage'
-import { PERMISSION_SECTIONS, permissionSectionFromHash, type PermissionSection } from './permissionSections'
+import { usePolicyDraft } from './policyDraftContext'
+import { PolicyDraftFrame } from './policyDraftFrame'
+import { PolicyBindingsCard, PolicyPeopleCard } from './PolicyEditor'
+import { AccessPanel } from './AccessListCard'
+import { PolicyMigrationCard } from './PolicyMigrationCard'
+import { McpAccessCard } from './McpAccessCard'
 
-function PermissionFlow({ title, icon, steps, note }: { title: string; icon: ReactNode; steps: string[]; note: string }) {
-  return <section className="min-w-0 rounded-lg border bg-card p-4 sm:p-5">
-    <h2 className="flex items-center gap-2.5 text-sm font-bold">
-      <span className="grid size-8 place-items-center rounded-md bg-mint text-green-strong">{icon}</span>
-      {title}
-    </h2>
-    <ol className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
-      {steps.map((step, index) => <li key={step} className="flex items-center gap-2">
-        {index > 0 && <ArrowRight className="size-3.5 text-muted-foreground" aria-hidden />}
-        {step}
-      </li>)}
-    </ol>
-    <p className="mt-2 text-xs leading-5 text-muted-foreground">{note}</p>
-  </section>
+/**
+ * 用户配置：人员白名单与黑名单、群接入（启用群列表）、后台账号绑定、MCP 令牌与旧名单迁移。
+ * 策略草稿与角色配置 / 助手配置共享，保存统一走顶部「保存权限策略」。
+ */
+export function UsersPage() {
+  return <>
+    <PageHead title="用户配置" desc="人员名单与黑名单、群接入与后台绑定" />
+    <PolicyDraftFrame><PeopleSections /></PolicyDraftFrame>
+  </>
 }
 
-export function UsersPage() {
-  const [section, setSection] = useState<PermissionSection>(() => permissionSectionFromHash(window.location.hash) ?? 'roles')
-  const sectionNav = useRef<HTMLDivElement>(null)
-
+function PeopleSections() {
+  const { draft, view, update } = usePolicyDraft()
   useEffect(() => {
-    let frame = 0
-    const syncSection = () => {
-      const hash = window.location.hash
-      const next = permissionSectionFromHash(hash)
-      if (hash && !next) return
-      setSection(next ?? 'roles')
-      window.cancelAnimationFrame(frame)
-      if (next) frame = window.requestAnimationFrame(() => sectionNav.current?.scrollIntoView({ block: 'start' }))
-    }
-    syncSection()
-    window.addEventListener('hashchange', syncSection)
-    return () => {
-      window.cancelAnimationFrame(frame)
-      window.removeEventListener('hashchange', syncSection)
-    }
+    // 权限快照和页面模块异步加载，书签目标可能在浏览器初次尝试滚动后才挂载。
+    const id = window.location.hash.slice(1)
+    document.getElementById(id)?.scrollIntoView({ block: 'start' })
   }, [])
-
-  function selectSection(value: string) {
-    const next = PERMISSION_SECTIONS.find(item => item.id === value)
-    if (!next) return
-    setSection(next.id)
-    window.history.replaceState(window.history.state, '', next.hash)
-  }
-
-  return <>
-    <PageHead title="权限配置" />
-    <details className="mb-4 rounded-lg border bg-card">
-      <summary className="cursor-pointer list-none px-4 py-2.5 text-sm font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        权限如何判断？（收到消息 / 主动发送规则）
-      </summary>
-      <div className="grid gap-3 border-t p-4 md:grid-cols-2">
-        <PermissionFlow
-          title="收到消息"
-          icon={<MessageSquare className="size-4" aria-hidden />}
-          steps={['核实来源与触发', '查人员黑白名单', '按归属角色处理']}
-          note="私聊直回，群引用本轮消息。原路回复无需主动推送授权。"
-        />
-        <PermissionFlow
-          title="主动发送"
-          icon={<Send className="size-4" aria-hidden />}
-          steps={['确认发起工号', '查角色的即时或定时授权', '只发角色允许的收件人']}
-          note="后台操作先绑定工号。管理员也必须通过授权检查，收件人限白名单内。"
-        />
-      </div>
-    </details>
-    <Tabs value={section} onValueChange={selectSection} activationMode="manual">
-      <div ref={sectionNav} className="scroll-mt-4">
-        <TabsList aria-label="权限配置分区" className="h-auto w-full flex-wrap border sm:w-fit">
-          {PERMISSION_SECTIONS.map(item => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}
-        </TabsList>
-      </div>
-      <PermissionPolicySections section={section} />
-    </Tabs>
-  </>
+  // 框架保证快照就绪后才挂载这些分区；兜底空值，避免把 null 传给只认快照的卡片。
+  if (!draft || !view) return null
+  return <div className="flex flex-col gap-4">
+    <div id="users-people">
+      <div id="users-command-permits" />
+      <PolicyPeopleCard draft={draft} view={view} update={update} />
+    </div>
+    <div id="users-access-lists"><AccessPanel /></div>
+    <div id="users-bindings"><PolicyBindingsCard draft={draft} view={view} update={update} /></div>
+    {/* MCP 令牌跟随登录账号而不是策略草稿；放在后台绑定之后，提示「能发给谁」沿用绑定的工号与角色。 */}
+    <McpAccessCard origin={window.location.origin} />
+    <PolicyMigrationCard draft={draft} view={view} update={update} />
+  </div>
 }

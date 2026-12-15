@@ -16,6 +16,31 @@ export interface SessionRow {
   lastActiveAt: number
 }
 
+export interface AcpSessionWrite {
+  key: string
+  person: string
+  agentId: string
+  grantFingerprint: string
+  configFingerprint: string
+}
+
+export interface AcpSessionMetadata {
+  conv_key: string
+  person: string
+  agent_id: string
+  created_at: number
+  updated_at: number
+  last_active_at: number
+}
+
+/** 兼容早期会话库。此读模型只提供列表元数据。 */
+export function readAcpSessionMetadata(db: DatabaseSync): AcpSessionMetadata[] {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'acp_sessions'").get()) return []
+  return db.prepare(`
+    SELECT conv_key, person, agent_id, created_at, updated_at, last_active_at FROM acp_sessions
+  `).all() as unknown as AcpSessionMetadata[]
+}
+
 /** 入站治理：获准会话记录（复用 writableConvKey；不动 Agent session_map）。 */
 export interface ApprovedSessionRow {
   convKey: string
@@ -85,6 +110,17 @@ CREATE TABLE IF NOT EXISTS inbound_sources (
   last_seen_at REAL NOT NULL,
   msgs INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (conv_key, person, kind)
+);
+CREATE TABLE IF NOT EXISTS acp_sessions (
+  conv_key TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  person TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  grant_fingerprint TEXT NOT NULL,
+  config_fingerprint TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  last_active_at REAL NOT NULL
 );
 `
 
@@ -184,6 +220,38 @@ export class SessionSqlite {
   drop(key: string): void {
     this.db.prepare("DELETE FROM session_map WHERE conv_key = ?").run(key)
     this.markHeartbeat()
+  }
+
+  /** ACP 的会话 ID 只在进程内使用；旧库的非空列为兼容保留，写入固定空值。 */
+  setAcpSession(session: AcpSessionWrite): void {
+    const t = this.now()
+    this.db.prepare(`
+      INSERT INTO acp_sessions(conv_key, session_id, person, agent_id, grant_fingerprint, config_fingerprint, created_at, updated_at, last_active_at)
+      VALUES(?, '', ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conv_key) DO UPDATE SET
+        session_id = '', person = excluded.person, agent_id = excluded.agent_id,
+        grant_fingerprint = excluded.grant_fingerprint, config_fingerprint = excluded.config_fingerprint,
+        created_at = excluded.created_at, updated_at = excluded.updated_at, last_active_at = excluded.last_active_at
+    `).run(session.key, session.person, session.agentId, session.grantFingerprint, session.configFingerprint, t, t, t)
+  }
+
+  touchAcpSession(key: string): void {
+    const t = this.now()
+    this.db.prepare("UPDATE acp_sessions SET updated_at = ?, last_active_at = ? WHERE conv_key = ?").run(t, t, key)
+  }
+
+  dropAcpSession(key: string): void {
+    this.db.prepare("DELETE FROM acp_sessions WHERE conv_key = ?").run(key)
+  }
+
+  dropAcpConversation(convKey: string): void {
+    // 字段是场景槽，不使用 LIKE（来源键包含下划线）。完整分隔符保证不会前缀匹配到其他会话。
+    if (!convKey || convKey.includes("|")) return
+    this.db.prepare("DELETE FROM acp_sessions WHERE instr(conv_key, ?) > 0").run(`|${convKey}|`)
+  }
+
+  acpSessionMetadata(): AcpSessionMetadata[] {
+    return readAcpSessionMetadata(this.db)
   }
 
   allMeta(): Record<string, { kind?: string; created_at?: number; updated_at?: number }> {

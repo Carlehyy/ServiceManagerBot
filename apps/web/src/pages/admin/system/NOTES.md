@@ -30,3 +30,13 @@
 
 - `agent_backend` / `agent_permission_mode` / `agent_fallback_to_print`（及必填的 `answer_timeout_sec` / `max_reply_len`）在 schema 未标 `x-layer`，后端 `fieldMeta` 兜底为「L1 热加载」徽章；语义上它们是装配期快照，保存后需重启服务经理Bot 进程生效——已在 ③ 小节文字注明，徽章维持字段 meta 不另造标记。
 - `enable_config_hot_reload` 层标 L1 但 `x-hot-reload:false`，徽章正确显示「L0 需重启」，归 ③ 小节。
+
+## 表现层对齐设计稿（08-system）
+
+仅调整前端表现与页面组合，接口、字段归类、L0/L1 判定、保存与重启语义均未改动。
+
+- 页面组合：`SystemPage.tsx` 负责页头（说明 + 「保存改动（N）」）、标签栏（右侧为生效说明）与「参数区 + 侧栏」两栏布局（≥ xl 并排，侧栏 360px；更窄时上下堆叠）。参数草稿由 `useSystemConfig`（`ConfigSection.tsx`）持有并提升到页面级，页头按钮与参数区共用同一份草稿。
+- 字段行：`FieldRow` 用 CSS 网格把 键名 / 层级与未保存标记 / 编辑器 放进独立网格单元（窄屏「键名 | 标记」换行后接说明与整行编辑器；≥ md 为「键名 | 标记」+「说明 | 编辑器」），任何宽度下不重叠、不截断。层级徽标文案为 `L1 · 热加载` / `L0 需重启`，判定规则仍是字段 meta（见 `fieldPresentation.ts`）。键名与编辑器通过 `for`/`id` 关联。
+- 侧栏：`RuntimeSidebar.tsx` 的内容全部来自现有 `GET /api/admin/status` 与 `GET /api/admin/logs`（后台审计 / 业务日志 / 错误日志三个既有日志源），不新增接口、不造数据；缺失时显示空态。PM2 按钮仍是 启动 / 重启 / 停止 三个既有动作，并复用原确认对话框（`usePm2Control` + `Pm2ConfirmDialog`，在 `RuntimePage.tsx`）。
+- 纯函数集中在 `fieldPresentation.ts`（字段说明两级拆分、徽标文案）与 `runtimeSummary.ts`（状态 / 端口 / 日志行的摘要），对应 `*.test.ts`；`systemView.test.ts` 为组件静态渲染测试。
+- 设计稿中的示例键名与取值（如示例显示名、天数、PID、端口、日志行）未写入代码，界面只展示接口返回的真实数据。

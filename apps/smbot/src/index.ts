@@ -12,28 +12,20 @@ import { CONFIG_DIR_NAME, projectRoot } from "./paths.js"
 import { log, nowText } from "./logger.js"
 import { GatewayTransport, OutboxTransport, type Transport } from "./chat/sender.js"
 import { parseWsMessage } from "./chat/messaging.js"
+import { MessagePushService } from "./message-push/service.js"
+import { W3EmployeeDirectory } from "./message-push/w3-directory.js"
+import { W3DirectoryLogin } from "./message-push/w3-login.js"
 import { gatewayDownloader } from "./chat/download.js"
 import { existsSync } from "node:fs"
 import { runtimeDataPath, dataMode } from "./paths.js"
 import { assembleBot } from "./bot/assemble.js"
 import { readSecret } from "./agent/factory.js"
-import { resolvePiAgentDir } from "./agent/pi/models.js"
-import { MODEL_SYNC_INTERVAL_MS, startModelSync } from "./agent/pi/model-sync.js"
-import type { TaskRunner } from "./features/scheduler.js"
 
 async function main(): Promise<void> {
   const baseDir = process.env.SMBOT_BASE_DIR?.trim() || projectRoot()
   const ports = resolvePorts(process.env)
   const loader = new ConfigLoader(baseDir)
   try { loader.load() } catch (e) { log("配置", `加载警告: ${e}`) }
-
-  // 平台模型配置是唯一事实源：启动即预置空配置并同步到 Pi，之后每 5s 单向幂等同步（Pi 侧手工改动会被覆盖回来）。
-  const modelSync = startModelSync({
-    baseDir,
-    agentDir: () => resolvePiAgentDir(baseDir, loader.current as Record<string, unknown>, process.env),
-    intervalMs: MODEL_SYNC_INTERVAL_MS,
-    log: (m) => log("模型同步", m),
-  })
 
   const token = loadOrCreateToken(path.join(baseDir, CONFIG_DIR_NAME))
   const display = String(loader.get("bot_display_name", "服务经理Bot"))
@@ -82,17 +74,25 @@ async function main(): Promise<void> {
   const reload = setInterval(() => { try { loader.checkReload() } catch { /* 保留旧配置 */ } }, 5000)
   reload.unref()
 
-  let scheduler: TaskRunner | null = null
-  if (process.env.SMBOT_SCHEDULER === "1") {
-    scheduler = bot.makeScheduler()
-    scheduler.start()
-    log("调度", `已启用（数据模式=${bot.mode}；共享模式加载系统 tasks.json + 用户任务表；发送=${transport.name}）`)
-  } else log("调度", "未启用（设置 SMBOT_SCHEDULER=1 开启）")
-
   const webDir = [
     path.join(baseDir, "dist", "web"),
     path.join(baseDir, "apps", "web", "dist"),
   ].find((p) => existsSync(path.join(p, "index.html")))
+
+  // 在线员工目录 + 自助登录（借鉴 ops_cli 的 IDaaS 浏览器登录办法，不依赖 ops_cli）。
+  const directory = new W3EmployeeDirectory({
+    baseDir,
+    url: process.env.SMBOT_DIRECTORY_URL?.trim() || undefined,
+    onUnavailable: (reason) => log("目录", `员工目录不可用：${reason}`),
+    renew: () => directoryLogin.renew(),
+  })
+  const directoryLogin = new W3DirectoryLogin({
+    baseDir,
+    verify: (cookie) => directory.whoami(cookie),
+    log: (message) => log("目录", message),
+  })
+  // 定时静默续签（默认每 30 分钟）；查询遇到登录失效时也会即时续签一次。
+  directoryLogin.startKeeper()
 
   const servers = await startServers({
     ports,
@@ -107,15 +107,32 @@ async function main(): Promise<void> {
       dataMode: bot.mode,
       accessPolicy,
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
+      messagePush: new MessagePushService({
+        baseDir,
+        mode: ports.connectGateway ? "gateway" : "outbox",
+        messenger: bot.messenger,
+        directory,
+      }),
+      messagePushDirectoryLogin: directoryLogin,
       agentBackend: bot.deps.agent.agent.backend,
+      overviewRuntime: {
+        gateway: () => ({
+          enabled: ports.connectGateway,
+          connected: gateway.connected,
+          authenticated: gateway.authenticated,
+        }),
+        agent: () => {
+          const agent = bot.deps.agent.agent
+          const reason = "reason" in agent && typeof agent.reason === "string" ? agent.reason : undefined
+          return { backend: agent.backend, ...(reason ? { reason } : {}) }
+        },
+      },
     },
     callback: { disabled: true },
   })
 
   const shutdown = async () => {
     log("进程", "正在退出（不影响现网 Python Bot）")
-    scheduler?.stop()
-    modelSync.stop()
     bot.close()
     gateway.close()
     await servers.close()

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "hosts": [
+    {
+      "id": "dev-linux",
+      "name": "示例 SSH 主机",
+      "kind": "ssh",
+      "target": "acp-dev-alias",
+      "port": 22
+    },
+    {
+      "id": "local-wsl",
+      "name": "示例 WSL 发行版",
+      "kind": "wsl",
+      "target": "ExampleDistro"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "claude-local",
+      "name": "本机 Claude Code 助手",
+      "preset": "claude",
+      "cwd": "C:\\acp-work\\claude"
+    },
+    {
+      "id": "codex-remote",
+      "name": "SSH Codex 助手",
+      "preset": "codex",
+      "hostId": "dev-linux",
+      "cwd": "/home/dev/acp-work/codex"
+    },
+    {
+      "id": "opencode-wsl",
+      "name": "WSL OpenCode 助手",
+      "preset": "opencode",
+      "hostId": "local-wsl",
+      "cwd": "/home/dev/acp-work/opencode"
+    }
+  ]
+}

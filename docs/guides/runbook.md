@@ -1,68 +1,59 @@
-# 服务经理Bot 运行手册（1.0.0-rc.3）
+# 服务经理Bot 运行手册（ACP-only 升级工作副本）
 
 作者：胡溢洋 / h00914276
 
 本手册覆盖开发自测、现网切换准备和 Python 回退。**切换与发布本轮不执行**，只把步骤写清楚。
 
-## 开发自测（默认）
+> 本版对应分支 `tmp/acp-module-upgrade-20261211` 的 ACP-only 升级：本机 ACP 成为唯一 Agent 后端，旧 TS Pi/模型配置、定时任务、消息监听、旧 FAQ 工作台与自动修复下线；即时 `/推送`、后台手动派发与 MCP 消息通道保留。升级未切换现网（`3111` 仍连真实 WeLink 网关，维护窗口未获批不动）。上一稳定候选是 1.0.0-rc.3。
 
-在仓库根目录：
+## 隔离自测
+
+在独立工作树根目录运行：
 
 ```powershell
-npm install
-npm test
+npm ci
 npm run typecheck
+npm test
 npm run build
-npm start
+npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ```
 
-默认监听：
+夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`。
 
-- 后台 UI：http://127.0.0.1:3111/
-- 管理 API：http://127.0.0.1:4182/api/admin/health
-- 回调端口：http://127.0.0.1:4181/（端口仍监听，但 `POST /send`、`POST /review` **一律 410**——生产装配传 `disabled: true`，无身份的主动发送/注入通道已默认停用）
+`POST /send` 与 `POST /review` 返回 `410`。即时派发用授权的聊天命令、后台手动派发或 MCP 验证。定时和监听的旧数据文件留作回退。
 
-必要约束：
+给指定人发消息（后台「手动派发」卡片，以及给 Agent 用的 MCP `send_message`）的范围、令牌与排查见 [mcp-messaging.md](./mcp-messaging.md)。MCP 令牌文件 `eabot_config/smbot_mcp_tokens.json`（只存哈希）按凭据对待，已 gitignore，不入库。
 
-- 不要设置 `SMBOT_CONNECT_GATEWAY=1`。
-- 不要占用 4080/4081/4082。
-- 不要 `pm2 start ecosystem.smbot.config.cjs` 去替代现网；开发可直接 `npm start` / `node dist/smbot/index.js`。
-- `SMBOT_DATA_MODE` 默认 `isolated`，数据写 `data/smbot-dev/`。
-- 调度器默认关闭。隔离模式不加载系统 `data/tasks.json`（仅 `SMBOT_DATA_MODE=shared` + `SMBOT_SCHEDULER=1` 时加载并执行）。
-- `python scripts/smbot_send.py <账号> <消息>` 只打到 4181（`SMBOT_CALLBACK_PORT=4081` 会被拒绝），且当前装配下 `/send` 返回 410——**它不再是外发自测手段**（替代口径见下文「权限治理模式」一节）。
-
-登录后台使用 `eabot_config/smbot_admin.token`，不要改写现网 `admin_api.token` 或 `eabot_config/config.json` 里的生产名单（保存会使仍在运行的 Python 热加载）。
+独立「消息推送」面（后台 `/push` 页与推送专用 MCP `/mcp/message-push`）见 [message-push.md](./message-push.md)：走在线员工目录与推送密钥，是另一条能力线，不改变角色派发口径。其密钥文件 `eabot_config/smbot_push_mcp_keys.json`（只存哈希）与目录 Cookie 文件 `eabot_config/smbot_w3_cookie.txt`（由后台「登录员工目录」自助获取的个人登录 Cookie，数小时过期）同为 gitignored 运行态，按凭据/敏感数据对待，不入库；`/mcp/message-push` 只在 UI 监听绑定回环地址时注册，现网非回环绑定下不存在属预期。
 
 ## 权限治理模式（access_policy v1）迁移与验收（只写步骤，本轮不切换）
 
-本节对应分支 `tmp/smbot-welink-permission-review`（设计细节见 `docs/design/roles-and-sessions-migration.md` §10-§19）。治理模式下角色认定只有一个事实来源：`eabot_config/config.json` 的 `access_policy` 键（gitignored 运行态，不入库；schema 登记在 `eabot_config/config.schema.json`）。**本任务不执行切换、不碰真网关/现网配置/邮件/现网调度器，不提交不推送**；以下是切换前的准备与验收步骤。
+本节对应分支 `tmp/smbot-welink-permission-review` 起步的治理模式，并随 ACP-only 升级更新（设计细节见 `docs/design/roles-and-sessions-migration.md` §10-§19）。治理模式下角色认定只有一个事实来源：`eabot_config/config.json` 的 `access_policy` 键（gitignored 运行态，不入库；共享 `config.schema.json` 的 `access_policy` 已同步现行瘦结构，历史 Python 键保留供回退）。**本任务不执行切换、不碰真网关/现网配置/邮件，不提交不推送**；以下是切换前的准备与验收步骤。
 
 ### 开发自测的替代口径（治理模式）
 
-- 治理模式下 `POST /send` **一律 410（含开发端口 4181）**：`python scripts/smbot_send.py` 不再是外发验证手段。外发验证改用：聊天入口 `/推送 <工号> <内容>` + `/确认推送`（需该工号角色开通 immediate 推送），或后台「对外派发」（需后台账号绑定工号）。
-- 开发自测仍可用 `npm start`（隔离模式、不连网关）；未保存 `access_policy` 时机器人对全员静默是**预期**（策略缺失 fail-closed），先在后台「用户配置」保存一份策略再测对话。
+- 治理模式下 `POST /send` **一律 410（含开发端口 4181）**：`python scripts/smbot_send.py` 不再是外发验证手段。外发验证改用：聊天入口 `/推送 <工号> <内容>` + `/确认推送`（需该工号角色开通 immediate 推送），或后台「角色配置 → 手动派发」（需后台账号绑定工号）。
+- 使用上文的隔离夹具验证问答。实际部署时，`access_policy` 缺失或无效会使机器人入口静默。切换前先在隔离环境核对待迁入人员与角色绑定。
 - 旧 e2e 对拍测试经 `legacyTestMode` 显式退回旧轨，不受治理逻辑影响。
 
 ### 迁移步骤（合成预览优先，旧名单绝不自我授权）
 
-1. **备份先行**：切换前备份 `eabot_config/`（含 `config.json`）与 `data/`（含 sessions SQLite 库、`tasks_user.json`、`watchers.json`、调度状态）。恢复必须**整文件恢复备份**，不要只删 `config.json` 里的 `access_policy` 键——删除后仍是治理严格轨的「策略缺失=全员静默」，不等于回退。
-2. 登录后台「用户配置 → 角色、派发与审计」（`GET /api/admin/access-policy`）查看 `migration` 合成预览：旧名单（`admins`/`team_members`/`dm_whitelist`/`schedule_allowed`/`watcher_allowed`/`mr_progress_allowed`/`mr_review_trigger_accounts`/`admin_acct`/各群 `group_member_whitelist`）合成的人员×来源清单、旧黑名单、群白/黑名单汇总，以及**存量任务清单**（用户任务表里启用但按当前策略 `gateTask` 未放行的任务，逐条附暂停原因——**不按 owner_id 或 action 字段判定**）。**预览只作建议，不自动入白名单**；「旧名单迁移预览」卡里勾选迁入的人员一律落游客（建议 admin 仅展示参考）。
+1. **备份先行**：切换前备份 `eabot_config/`（含 `config.json`、`acp-agents.json`）与 `data/`（含 sessions SQLite 库、`tasks_user.json`、`watchers.json`）。恢复必须**整文件恢复备份**，不要只删 `config.json` 里的 `access_policy` 键——删除后仍是治理严格轨的「策略缺失=全员静默」，不等于回退。
+2. 登录后台「用户配置」（`GET /api/admin/access-policy`）查看 `migration` 合成预览：旧名单（`admins`/`team_members`/`dm_whitelist`/`schedule_allowed`/`watcher_allowed`/`mr_progress_allowed`/`mr_review_trigger_accounts`/`admin_acct`/各群 `group_member_whitelist`）合成的人员×来源清单、旧黑名单、群白/黑名单汇总。**预览只作建议，不自动入白名单**；「旧名单迁移预览」卡里勾选迁入的人员一律落游客（建议 admin 仅展示参考）。
 3. **首存**：先保存人员白名单（`people`，一人一角色；建议角色默认游客，仅 `admins`/`admin_acct` 来源建议管理员）。两个内置角色 `guest`/`admin` 必须保留，`guest` 保持零能力。**空名单=未列名的人只得到「未入白名单」固定提示，不等于全员服务**——切流前至少把必须服务的人列名。
-4. 再配置角色的推送范围与能力：推送范围（reply_only/self/selected，收件人必须在已保存白名单内；`immediate`/`scheduled` **两类授权默认关闭**，须逐角色显式开启）、工具与工作区（写类工具仅工作区=write；bash 永不）。**没有人员白名单时保存带收件范围的角色会被拒**（先名单、后范围）。
-5. **绑定后台账号**（`adminBindings`：后台账号稳定 ID → 白名单内工号）。后续建定时任务、对外派发都以该绑定为准；Bearer token（无登录会话）不能建任务。
+4. 再配置角色的能力与推送：现行角色形状是 `capabilities={agent, behaviorPrompt}` 与 `push={scope, recipients, immediate}`（推送范围 reply_only/self/selected，收件人必须在已保存白名单内；主动推送只剩**即时**一种授权，`scheduled` 已随定时任务一并清退）。旧字段（`push.scheduled`、`capabilities.schedule/tools/workspace`）**读取兼容、保存时自动清理**，类型不符的旧值仍按无效处理。**没有人员白名单时保存带收件范围的角色会被拒**（先名单、后范围）。
+5. **绑定后台账号**（`adminBindings`：后台账号稳定 ID → 白名单内工号）。对外派发、MCP 代发都以该绑定为准；Bearer token（无登录会话）不能派发。
 6. 每次保存携带 `GET` 返回的 `revision`；他人改过会 409（旧表单整体拒绝），刷新重填后再存。
-7. **旧任务重登记**：无 `origin` 标记的旧任务（预览里的「存量任务清单」）在新策略下默认暂停（`skipped_owner`，执行记录可查）。**不要手工编辑 `tasks_user.json` 的 `origin`/`created_by`/`webOperatorId` 字段**：由具备 schedule（agent 动作另需 agent）能力的工号经聊天入口、或后台绑定会话重新创建。仅 `faq_merge` 等受控内置无通知动作无标记也可继续执行。
-   - **共享系统任务表（`data/tasks.json`）同样不能凭表行身份运行**：治理态下系统表来源的任务一律不采信行内身份字段（`origin`/`created_by`/`creator_role`/`webOperatorId`），仅 `faq_merge` 等受控内置无通知动作可执行；后台编辑系统任务表时携带身份字段会被逐字段 400 拒收。
-   - **后台「定时任务」编辑边界**：执行内容（指令/频率/收件人/超时/重试/重新启用）仅任务可信所有者本人可改（后台创建的任务还须同一后台账号），且该工号当前保留 schedule+agent 双能力；其他有效绑定账号只能暂停/删除。
-8. 旧名单键一律不要再改（治理模式下 `PUT /api/admin/config` 已拒收 `access_policy` 与受治理键，`GET` 也不再返回它们；旧 `/api/admin/roles` 410）；但**也不要删除**——回退 Python 时仍靠它们兜底（见下）。
+7. **定时/监听不迁移**：定时任务与消息监听已整体下线，存量 `tasks_user.json`/`watchers.json` 不再执行、不再推送（`/定时`、`/监听` 命令回固定下线文案），TS 侧也没有重登记入口。这些文件保持原样即可，回退 Python 后按旧语义继续跑；**不要**为「迁移」手工改写它们。
+8. 旧人员名单留作迁移和 Python 回退。人员、角色和账号绑定通过权限策略保存，旧 `/api/admin/roles` 返回 `410`。用户配置仍可通过通用配置接口维护群黑白名单和成员限制。启用群列表包含旧 `group_ids` 中的群，保留仍启用的旧 ID。
 
 ### 上线顺序警告
 
-- 顺序必须是：**先在后台保存好 `access_policy`（至少人员白名单+后台账号绑定），再切 TypeScript 进程**。新代码 + 无策略 = 机器人对全员静默（私聊也只静默不提示）。
+- 顺序必须是：**先在后台保存好 `access_policy`（至少人员白名单+后台账号绑定，需答疑的角色绑好 ACP 助手），再切 TypeScript 进程**。新代码 + 无策略 = 机器人对全员静默（私聊也只静默不提示）；有策略但角色未绑 ACP 助手 = 已准入人员只收到固定提示。
 - **群聊在协议验证器落地前整体静默是预期**：当前网关事件字段未经验证，群消息一律按「未定向 @」处理（含 @全体）。值班/验收口径按「群聊暂时不可用、私聊可用」对待，不要当作故障回滚。
-- 定时结果不再投递到群；需要通知的任务在创建时从**已保存白名单**勾选收件人（后台只出候选，无自由输入；聊天入口用「收件人：」行，创建预览会逐人给出可投递/不可投递原因）。
+- 主动推送只剩即时一种：`/推送`、后台「手动派发」与角色派发 MCP `send_message` 都按角色 `push` 授权裁定，没有定时投递。后台另有独立「消息推送」页（`/push`）与推送专用 MCP（`/mcp/message-push`），走员工目录与推送密钥，不按角色 `push` 授权、也不改变上述角色派发口径，见 [message-push.md](./message-push.md)。
 
-### 离线验收清单（切换前；本文不声称已运行）
+### 离线验收清单（切换前；本文不声称已运行，实际验收结果由发布负责人在发布记录中填写）
 
 ```powershell
 npm run typecheck
@@ -70,13 +61,17 @@ npm test        # 全部离线：OutboxTransport 落内存/logs/smbot-outbox.jso
 npm run build
 ```
 
-重点核对（对应 `apps/smbot/tests/pi-access-policy.test.ts` 等用例的验收口径）：
+重点核对（对应 `apps/smbot/tests/inbound-strict.test.ts`、`apps/smbot/tests/access-policy-admin.test.ts` 等用例的验收口径）：
 
-- **无帧断言**：静默/被拒场景必须断言零帧——黑名单/群门禁未过/群无验证 @/策略缺失静默（`outbox.frames` 长度为 0）、`POST /send` 410、`POST /review` 410、旧 `/api/admin/roles` 410、撤权后定时暂停（无投递帧）、群目标投递零帧、`/推送` 确认时已撤权与待确认超时/取消（无主动投递帧）。
-- 策略缺失/畸形时私聊静默、合法私聊回「未入白名单」固定提示一次。
+- **无帧断言**：静默/被拒场景必须断言零帧——黑名单/群门禁未过/群无验证 @/策略缺失静默（`outbox.frames` 长度为 0）、`POST /send` 410、`POST /review` 410、旧 `/api/admin/roles` 410、群目标投递零帧、`/推送` 确认时已撤权与待确认超时/取消（无主动投递帧）。
+- 入站口径按 pipeline 实现：策略缺失/畸形 → 全员静默（含私聊）；策略有效但发送人未列名 → 合法私聊（或已验证群 @）回「未入白名单」固定提示一次；黑名单/群未列入白名单/群消息无可证 @/缺 msgId → 一律静默零帧。
 - `/推送` 预览→确认流：未授权收件人拒绝文案不含内部细节；确认时已撤权则不发送。
-- 保存策略：缺 revision 400、旧 revision 409、畸形 400 整体不落盘；`access_policy` 不能经 `PUT /api/admin/config` 写入。
-- 重启后：SQLite 审批元数据（`approved_sessions`/`inbound_sources`）保留，Pi 会话保守重建（首轮回复变冷是预期）；改策略后旧 Pi 会话按指纹失效重建。
+- 已准入但未开通/未绑定 ACP：固定提示一次（见 `docs/architecture/local-acp.md` 4.3 节），无表情、无业务问答记录；`/定时`、`/监听`、`/autofix` 回固定下线文案，不触发任何执行。
+- 保存策略：缺 revision 400、旧 revision 409、畸形 400 整体不落盘；`access_policy` 不能经 `PUT /api/admin/config` 写入；旧字段（`scheduled`/`schedule`/`tools`/`workspace`）读取兼容、保存后落盘为清理后的 canonical 形态。
+- 本机 ACP 登记与绑定：`npx vitest run apps/smbot/tests/acp-registry.test.ts apps/smbot/tests/acp-access-policy.test.ts apps/smbot/tests/acp-admin-interface.test.ts apps/smbot/tests/acp-router.test.ts apps/smbot/tests/acp-orchestrator.test.ts`。只用临时目录与合成数据，不启动真实 Agent；覆盖登记文件的格式与上限、绑定条件与唯一性（内置管理员与自定义角色可绑、游客不可）、黑名单优先、保存时仅新增/改绑对照登记表、管理接口只公开 Agent 的 ID 与名称、通用配置接口碰不到登记表。
+- MCP 消息通道：`npx vitest run apps/smbot/tests/mcp.test.ts`（令牌、限流、授权链与审计，不连网关）。
+- 消息推送面：`npx vitest run apps/smbot/tests/admin-message-push.test.ts apps/smbot/tests/mcp-message-push.test.ts`（Web 发送/密钥管理与推送 MCP 全链路，合成目录与合成账号，不连网关）。
+- 重启后：SQLite 审批元数据（`approved_sessions`/`inbound_sources`）保留；ACP 会话不跨进程续用（重启、登记表换代或改绑后旧会话失效，首轮回复变冷是预期），改策略后按授权指纹失效重建。
 
 ### 备份与回滚（尊重边界）
 
@@ -84,20 +79,34 @@ npm run build
 - **复原只有「备份 + 旧代码 + 旧配置」这一条路**：治理行为没有就地关闭的开关——回退治理前的行为 = 停掉治理版进程 + 整文件恢复 `eabot_config/config.json` 切换前备份 + 跑治理前的旧代码（治理前 TypeScript 或 Python 回退）。只删 `config.json` 里的 `access_policy` 键不是回退（删键后仍是「策略缺失=全员静默」）；SQLite 库恢复同理整文件恢复（治理新增两张独立表，不动 `session_map`，Python 不读它们，无需清理）。
 - `tasks_user.json` 新增 `origin`/`webOperatorId`/`recipients` 字段：回退 Python 后被忽略、不报错（Python 仍按 `receiver` 发）；治理前备份是回滚基准。
 
+### 本机 ACP Agent 登记（机主操作；切换前核对）
+
+内置管理员与自定义角色可以使用本机已登记的 ACP Agent（游客不可）。ACP 是唯一 Agent 后端，需答疑的角色都要显式分配一个助手。登记与绑定是两件事，格式和规则见 `docs/architecture/local-acp.md`。
+
+- **登记表独立于策略**：`eabot_config/acp-agents.json` 由机主直接编辑，写明每个 Agent 的启动命令、参数、工作目录和环境变量。它不是 `config.json` 的配置项，管理后台只拿到 Agent 的 ID 与名称，不读写启动参数。
+- **绑定在后台完成**：后台「助手配置」页把已登记的 Agent 分配给一个角色（一助手一角色）；分配即开启该角色的 Agent 能力，解除即关闭。未绑定的已准入角色只收到固定提示，没有默认后端。
+- **顺序**：先登记，再绑定。保存策略时只校验**新增/改绑**的绑定（未登记会被拒）；既有绑定原样保存不依赖登记表。下线 Agent 时顺序相反：先在后台改为「不分配」，再从登记表删除。
+- **登记表损坏时**：绑定该 Agent 的角色人员收到固定回复；原样保留的绑定仍可保存（可借机解绑修复），新增/改绑被拒。
+- **备份**：`acp-agents.json` 的环境变量里通常有 Agent 自己的密钥，按凭据文件对待。备份 `eabot_config/` 时一并备份，备份件同样不入库、不外发。
+- **停用与回滚**：把所有角色改为「不分配」即停用本机 ACP，各角色智能问答随之停用（固定提示）。Python 回退版不读 `acp-agents.json`，回退后不会启动任何已登记的 Agent；回退 Python 仍按上文「备份与回滚」整文件恢复切换前的 `config.json` 并使用旧代码。
+- **不要手工编辑 `config.json` 里的绑定**：绑定不合规会让整份策略按无效处理，所有人员都得不到服务。
+
 ### Python 回退边界（不等价；本轮不切换）
 
-- Python 版**没有** `access_policy` 概念：回退即回到旧名单语义（旧白名单 fail-open、管理员单账号旁路），治理能力（一人一角色、推送授权、可信任务来源、无帧默认拒）全部失效。因此迁移期间旧名单键必须保留，不得清理。
+- Python 版**没有** `access_policy` 概念：回退即回到旧名单语义（旧白名单 fail-open、管理员单账号旁路），治理能力（一人一角色、推送授权、ACP 助手绑定、无帧默认拒）全部失效，定时/监听等已下线能力也会随 Python 回退一并恢复旧形态。因此迁移期间旧名单键必须保留，不得清理。
 - 回退操作沿用下文「Python 回退」一节；如 TypeScript 期间改过共享文件（FAQ/`watchers.json`/`tasks_user.json`），以切换前备份为准回滚。
 
-## 现网切换（下一步才做，本轮不做）
+## 现网切换（等维护窗口；本文不声称已执行）
 
-前提：本候选自测通过、WeLinkBot.exe 已在 4080 登录、Python `weitsmbot` 已主动停止（切换瞬间只允许一个客户端连同一 appid）。
+**当前 `3111` 上运行的是升级前的 TypeScript 实例，且已连接真实 WeLink 网关**：切换必须等约定的维护窗口，本轮只写清步骤，不执行、不预先占用生产端口。
+
+前提：候选版本离线验收通过、维护窗口已约定、回滚路径（见上文「备份与回滚」）已核实。
 
 建议步骤：
 
-1. 再次 `npm test`、`npm run build`，确认构建产物是候选版本。
-2. 停止 Python 现网进程（PM2 名 `weitsmbot`，入口 `python earobot.py`）。不要删代码树。
-3. 用 TypeScript 进程接管生产端口（**必须**同时带上这些环境变量）：
+1. **核对现有入口**：确认 `3111` 的监听进程、运行目录与实际返回的前后端版本；确认它与 4081/4082 的共用关系、以及它连接的 4080 WeLink 网关（WeLinkBot.exe 仍在 4080 登录）。切换瞬间同一网关账号只允许一个连接实例，不要另起第二份去抢。
+2. **留档回滚材料**：把现运行的前后端产物（`dist/`）与启动配置、环境变量快照留档；再次 `npm test`、`npm run build`，确认候选产物版本。
+3. 同一维护窗口内**原地替换目标进程**：停掉现有 TS 进程释放 4081/4082/3111，用候选版本以相同生产参数拉起（**必须**同时带上这些环境变量）：
 
    - `SMBOT_ALLOW_PROD_PORTS=1`（否则进程会拒绝监听 4081/4082、拒绝连 4080）
    - `SMBOT_CALLBACK_PORT=4081`
@@ -106,32 +115,30 @@ npm run build
    - `SMBOT_CONNECT_GATEWAY=1`
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
    - `SMBOT_DATA_MODE=shared`
-   - `SMBOT_SCHEDULER=1`（若需要午夜 FAQ 合并等系统任务；**共享模式下才会加载执行系统 `data/tasks.json`**，隔离模式只跑隔离 `tasks_user.json`）
-   - 定时任务在后台「定时任务」页管理：治理模式下创建需登录会话绑定工号，且该工号具备 schedule+agent 双能力（Bearer 令牌不能建）；执行内容（指令/频率/收件人/超时/重试/重新启用）仅任务可信所有者本人可改（后台创建的任务还须同一后台账号），其他有效绑定账号只能暂停/删除；收件人从已保存白名单候选勾选（结构化多选优先，兼容任务内容「收件人：工号[,工号]」行）→ 执行成功后逐个私聊（仅 person 账号、最多 50 个、自动去重），无收件人只执行不通知。共享系统 `data/tasks.json` 来源的任务不采信行内身份，仅 `faq_merge` 等受控内置无通知动作可执行。每次执行记录写入 `scheduler_runs.jsonl`（shared 在 `data/`，isolated 在 `data/smbot-dev/`），看板接口 `GET /api/admin/schedule/runs`。详见 `docs/design/scheduled-tasks-v2.md`
-   - Agent 默认走 Pi（`agent_backend` 为 sdk/print/pi/未配置都映射到 Pi）：先在后台「模型配置」保存 provider 与默认模型，并保证 `node_modules/pi-permission-system` 已安装。**治理模式下后端只允许 Pi/none**：显式 `SMBOT_AGENT_BACKEND=codeagent` 或 `http` 会被拒绝（禁止无闸回退），CodeAgent 不再是可选后端。详见 `docs/architecture/pi-backend.md`
+   - 定时任务已下线：没有调度器开关（`SMBOT_SCHEDULER` 不再使用），`data/tasks.json`、`data/tasks_user.json` 与调度状态/执行记录文件留在原地不再读写（供回退与留档），切换前一并备份。
+   - Agent 只走本机 ACP：切换前先由机主登记、管理员在后台「助手配置」给需答疑的角色分配助手（见上文「本机 ACP Agent 登记」）。旧 `agent_backend` 取值（auto/pi/sdk/print/http/codeagent）不再启用任何后端，仅 `none` 与 `SMBOT_AGENT_ENABLED=0` 可整体停用；Pi 后端与「模型配置」页已下线（`/models` 跳转到 `/assistants`）。
 
-4. PM2 建议用独立应用名 `smbot`（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
-5. 确认：4080 仍是 WeLinkBot；4081/4082/3111 是 Node；日志出现网关认证成功；**验证用已授权工号的私聊**（保存过 `access_policy` 后私聊可收到回复）。**群里 @ 机器人没有反应是预期**——协议验证器落地前群聊整体静默（见上文「上线顺序警告」），不要当作切换失败，也不要声称真机群聊已验证。
+4. PM2 沿用现网应用名与启动方式（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
+5. **窗口内验收**（结果记入发布记录，由发布负责人填写，本文不代填）：4080 仍是 WeLinkBot；4081/4082/3111 是新进程、实际资源版本为候选版本；日志出现网关认证成功；用已授权工号私聊验证可收到回复、后台登录后关键页面与授权接口可用（`/users#users-people` 等旧链接可达）。**群里 @ 机器人没有反应是预期**——协议验证器落地前群聊整体静默（见上文「上线顺序警告」），不要当作切换失败，也不要声称真机群聊已验证。
 6. 数据：
 
-   - `watchers.json`、`tasks_user.json`、FAQ 在 `shared` 下使用现网 `data/` 文件，切换前备份 `data/` 与 `eabot_config/`。
+   - 切换前备份 `data/` 与 `eabot_config/`。`tasks.json`、`tasks_user.json`、`watchers.json` 与调度状态/执行记录（`smbot_scheduler_state.json`、`scheduler_runs.jsonl`）TS 升级后不再读写，留在原地供回退。
    - 会话状态文件名是 `data/smbot_state.json`（不会覆盖 Python 的 `data/state.json`）。
-   - 调度状态是 `data/smbot_scheduler_state.json`，执行记录是 `data/scheduler_runs.jsonl`（Python 回退版不写这个文件，回退前如需留档先备份）。
-   - 后台只允许在 shared 模式改系统任务表 `data/tasks.json`；隔离模式返回 409 且不落盘。用户任务写入 `data/tasks_user.json`，会保留 `recipients` 字段——Python 回退版忽略该字段（仍按 `receiver` 发），不会因此报错。
    - 管理令牌仍可用 `smbot_admin.token`；不要和 Python 的 `admin_api.token` 混写。
 
 7. CodeHub 写操作默认关闭（`SMBOT_CODEHUB_WRITE`）。治理轨下 MR 自动触发/中断续跑/进度聚合整体关闭，该开关当前无对外效果；确认保护链无误后再考虑。
 8. 中断检视的自动续跑：治理轨下整体关闭（`index.ts` 不再采集续跑队列，`SMBOT_RESUME` 不再恢复对外续跑）；旧口径仅保留在测试助手显式 `legacyTestMode` 的旧轨里，不作为上线项。
+9. 窗口内验收失败或需回退时：停掉候选进程，按「备份与回滚」整文件恢复并跑留档的旧版产物；若要退到 Python 回退版，见下节。
 
-## Python 回退
+## Python 回退（更深的回退档位）
 
-若 TypeScript 现网出现问题：
+若需退到 Python 回退版（先按上文「备份与回滚」恢复治理前的 `config.json`——Python 读取带 `access_policy` 的配置会在加载时失败）：
 
-1. 停止 Node 进程（PM2 名 `smbot` 或手动启动的 `dist/smbot/index.js`），释放 4081/4082。
+1. 停止 Node 进程（PM2 名 `smbot` 或手动启动的 `dist/smbot/index.js`），释放 4081/4082/3111。
 2. 确认 WeLinkBot.exe 仍在 4080。
 3. 用原来的 `ecosystem.config.js` 启动 `weitsmbot`（`python earobot.py`）。
-4. 确认 4081/4082 恢复监听，群里 @ 机器人可回复（Python 旧轨语义：按旧名单放行，**非权限等价**，见下节边界）。
-5. Python 读的是原 `data/state.json` 与 `data/scheduler_state.json`。若切换期间 TypeScript 改过共享的 `FAQ.md` / `watchers.json` / `tasks_user.json`，以切换前备份为准回滚这些文件。
+4. 确认 4081/4082 恢复监听，群里 @ 机器人可回复（Python 旧轨语义：按旧名单放行，定时/监听/自动修复随回退恢复旧形态，**非权限等价**，见下节边界）。
+5. Python 读的是原 `data/state.json` 与 `data/scheduler_state.json`。若 TypeScript 期间改过共享的 `FAQ.md` / `watchers.json` / `tasks_user.json`，以切换前备份为准回滚这些文件。
 
 不要删除 `earobot.py`、`eabot/`、`requirements.txt` 或 Python 测试。
 

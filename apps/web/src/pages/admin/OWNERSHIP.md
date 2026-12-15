@@ -1,50 +1,35 @@
-# 管理后台 Tab 目录所有权（00 前置壳子落地，后续任务必须遵守）
+# 管理后台页面与字段归属
 
-本文件由 00（前端 Tab 拆分）写死，是 01–07 并行开发的边界契约。改路由或导航只能由壳子负责人做；各任务只改自己 `pages/admin/<tab>/**` 与自己的后端注册文件（在 `apps/smbot/src/admin/routes.ts` 只允许追加自己的 `registerXxx` 一行）。
-
-## 路由 path 表（保持稳定，勿改名）
-
-| Tab 名称（顶部导航顺序） | 路由 path | 目录（仅对应任务可改） | 负责任务 |
+| 分组 | 页面 | 路径 | 目录 |
 |---|---|---|---|
-| 运行总览 | `/overview` | `apps/web/src/pages/admin/overview/**` | 01 |
-| 定时任务 | `/schedule` | `apps/web/src/pages/admin/schedule/**` | 02 |
-| 知识治理 | `/knowledge` | `apps/web/src/pages/admin/knowledge/**` | 03 |
-| 权限配置 | `/users` | `apps/web/src/pages/admin/users/**` | 04 |
-| 会话记录 | `/sessions` | `apps/web/src/pages/admin/sessions/**` | 05 |
-| 模型配置 | `/models` | `apps/web/src/pages/admin/models/**` | 06 |
-| 系统配置 | `/system` | `apps/web/src/pages/admin/system/**` | 07 |
+| 运行 | 运行总览 | `/overview` | `overview/` |
+| 运行 | 会话记录 | `/sessions` | `sessions/` |
+| 运行 | 消息推送 | `/push` | `push/` |
+| 配置 | 用户配置 | `/users` | `users/` |
+| 配置 | 角色配置 | `/roles` | `users/` |
+| 配置 | 助手配置 | `/assistants` | `users/` |
+| 拓展 | 知识治理 | `/knowledge` | `knowledge/` |
+| 拓展 | 系统配置 | `/system` | `system/` |
 
-- 登录后默认落在运行总览：`/` 与未知路径都归一到 `/overview`（见 `apps/web/src/lib/router.ts` 的 `normalizeRoute`）。
-- 深链由静态站 SPA fallback 保证（`apps/smbot/src/http/server.ts` 的 `setNotFoundHandler` 对非 `/api/` 路径回发 `index.html`）。
-- 壳子（00）独占：`App.tsx`、`main.tsx`、`components/layout.tsx`、`lib/router.ts`。发现自己 Tab 的路由漏了，只允许补自己的路由注册并汇报，不得改其它 Tab 的文案或顺序。
-- 共享（勿无故改 API）：`pages/Login.tsx`、`lib/api.ts`、`lib/botApi.ts`、`lib/botConfig.ts`、`components/ui/*`。
+导航和路由由 `App.tsx` 与 `lib/router.ts` 统一维护。根路径和未知路径归到运行总览，深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。`/schedule` 跳到运行总览，`/models` 跳到助手配置。
 
-## 权限配置的区块深链
+## 权限配置与旧书签
 
-| 区块 | 深链 |
+三个配置页共用 `/api/admin/access-policy` 和同一份权限草稿。用户配置负责人员黑白名单、后台账号绑定和角色派发 MCP 令牌。群接入规则也在用户配置中管理，通过通用配置接口保存。角色配置负责角色行为、即时推送权限、手动派发和交办审计。
+
+助手配置负责登记助手与远程主机。本机支持十种固定预设，其中四种也可在 SSH 或 WSL 上运行。逐行连接测试只握手建会话，不发 prompt。助手和主机登记经 `/api/admin/acp/workspace` 保存后立即生效，不进权限策略草稿。机主私有登记（`acp-agents.json`）在这里只显示 ID 与名称，可测试、不可编辑。为管理员或自定义角色分配助手仍在共享草稿里，随「保存权限策略」生效。
+
+消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与用户配置的角色派发 MCP 令牌互不通用，详见 `docs/guides/message-push.md`。
+
+| 旧地址 | 当前去向 |
 |---|---|
-| 接入范围 | `/users#users-access-lists` |
-| 人员与角色 | `/users#users-people` |
-| 角色能力 | `/users#users-role-capabilities` |
-| 主动推送 | `/users#users-push` |
-| 后台绑定 | `/users#users-bindings` |
+| `/users#users-people`、`/users#users-command-permits` | 用户配置的人员名单 |
+| `/users#users-access-lists` | 用户配置的群接入 |
+| `/users#users-bindings` | 用户配置的后台账号绑定 |
+| `/users#users-roles`、`/users#users-role-capabilities`、`/users#users-push` | 角色配置 |
 
-## 权限配置与系统配置的字段归属（04/07）
+## 系统配置
 
-「权限配置」使用专用接口维护 `access_policy` 下的人员名单、角色、能力、主动推送和后台绑定。群聊接入名单也从该页维护。
+通用表单按 `system/sections.ts` 中的 `USERS_OWNED_CONFIG_KEYS` 跳过权限字段，包括群黑白名单、旧 `group_ids` 与群内成员名单。`admin_acct` 归系统配置，用于系统通知和推导旧名单的迁移候选。现行角色来自专用权限策略。
 
-「系统配置」通用表单继续按 `USERS_OWNED_CONFIG_KEYS`（由 `pages/admin/system/ConfigSection.tsx` 再导出）跳过下列字段：
-
-`admins`、`team_members`、`role_policies`、`team_workspace_root`、
-`dm_whitelist`、`dm_blacklist`、
-`group_whitelist`、`group_blacklist`、`group_ids`、
-`group_member_whitelist`、`group_member_blacklist`、
-`sender_whitelist`、`sender_blacklist`、
-`schedule_allowed`、`watcher_allowed`。
-
-注意：
-
-- `admin_acct` 归系统配置，用作系统通知账号及旧名单缺省派生源。现行管理员角色在权限配置的「人员与角色」分配。
-- 旧 `team` 角色、`schedule_allowed`、`watcher_allowed` 属于兼容配置。现行角色授权来自 `access_policy`。
-- 治理模式下，后台定时任务的创建、编辑执行内容和重新启用要求绑定工号及 `schedule`、`agent` 能力。编辑执行内容和重新启用还要求可信任务所有者。定时推送开关与收件范围在「主动推送」单独配置。
-- 其余全部 L1 字段与 L2 文案（prompts / templates）归系统配置（07）。运维区（进程/端口/日志/PM2，原「运行」页）也归系统配置。
+系统配置维护其余现行运行参数、可编辑文案和运维信息。知识治理目前保留导航入口。

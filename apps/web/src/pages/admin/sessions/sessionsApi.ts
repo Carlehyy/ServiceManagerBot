@@ -8,7 +8,13 @@
 import { ApiError } from '@/lib/api'
 
 export type SessionKind = 'dm' | 'group' | 'system' | 'unknown'
+export type ExecutionStatus = 'normal' | 'failed' | 'unknown'
 export type SessionRole = 'admin' | 'team' | 'guest'
+/**
+ * 角色展示来源：现行权限策略 / 获准记录（无现行授权时按记录还原并标注）/
+ * 旧名单（未配置策略的迁移期口径）/ 无。仅为展示口径，不构成任何授权。
+ */
+export type SessionRoleSource = 'policy' | 'recorded' | 'legacy' | 'none'
 export type TraceCoverage = 'full' | 'replies' | 'none'
 
 type Obj = Record<string, unknown>
@@ -50,6 +56,21 @@ export interface SessionTrace {
   notes: string[]
 }
 
+/**
+ * ACP 逻辑槽：只有来源身份（场景 / 会话 / 层级 / 话题）、Agent 与时间。
+ * 远端会话 id 与授权指纹不进管理面，这里也没有对应字段。
+ */
+export interface AcpSlotView {
+  slot: string
+  sceneKey: string
+  tier: string
+  topic: string
+  agentId: string
+  createdAt: number
+  updatedAt: number
+  lastActiveAt: number
+}
+
 /** 列表项。旧接口只有 key/kind/person/legacy/hasSession/source/时间，新字段缺失时取保守默认值。 */
 export interface SessionListItem {
   key: string
@@ -58,6 +79,13 @@ export interface SessionListItem {
   person: string
   groupId: string
   role: SessionRole | ''
+  /** 现行策略的角色 ID；没有现行授权时为空串。旧接口缺省。 */
+  roleId?: string
+  /** 角色展示名（策略角色名或按获准记录还原的标签，已脱敏）；旧接口缺省时回退三档标签。 */
+  roleLabel?: string
+  roleSource?: SessionRoleSource
+  /** 已撤权 / 角色已删除等标注；空串表示无需说明。 */
+  roleNote?: string
   legacy: boolean
   hasSession: boolean
   sessionId: string
@@ -65,6 +93,10 @@ export interface SessionListItem {
   agentSlot: string
   sceneKey: string
   agentBackend: string
+  /** 当前槽位为 ACP 时的 Agent ID；不是 ACP 时为空串。旧接口缺省，手工构造的对象可省略。 */
+  agentId?: string
+  /** 本会话的 ACP 逻辑槽；旧接口缺省，手工构造的对象可省略。 */
+  acpSlots?: AcpSlotView[]
   createdAt: number
   updatedAt: number
   lastActiveAt: number
@@ -75,6 +107,11 @@ export interface SessionListItem {
   lastQuestion: string
   lastAnswer: string
   lastOutcome: string
+  lastError: string
+  /** 新后端按最近实际用户回合派生；旧后端缺省时只用 lastOutcome 保守回退。 */
+  executionStatus?: ExecutionStatus
+  executionError: string
+  executionAt: number
   /** 旧接口无轨迹信息 → null。 */
   trace: SessionTrace | null
   detailAllowed: boolean
@@ -96,6 +133,7 @@ export interface DiagnosticsRecordFile {
   mtime: number
   windowBytes: number
   truncated: boolean
+  error: string
 }
 
 export interface DiagnosticsTrajectory {
@@ -103,6 +141,7 @@ export interface DiagnosticsTrajectory {
   exists: boolean
   size: number
   lines: number
+  error: string
 }
 
 export interface DiagnosticsToolAudit {
@@ -110,6 +149,7 @@ export interface DiagnosticsToolAudit {
   exists: boolean
   size: number
   hasToolEvents: boolean
+  error: string
 }
 
 export interface DiagnosticsLimits {
@@ -124,6 +164,12 @@ export interface DiagnosticsSkipped {
   recordsLines: number
   systemEntries: number
   unresolvedKeys: string[]
+  /** 新后端单独报告无归属/群级记录；旧后端缺省为 0。 */
+  groupLevelRecords?: number
+  /** 仅用于诊断，不表示读取错误。 */
+  contextOnlyRecords?: number
+  /** 无法归属到唯一获准来源而跳过的 ACP 槽行；旧后端缺省为 0。 */
+  acpSlotRows?: number
 }
 
 /** 列表/详情共用的诊断块；旧接口没有 → null。 */
@@ -157,6 +203,8 @@ export interface SessionsListResult {
   /** 旧接口的 recordsDir 只是标签（如 "records（现网）"）；绝对路径优先取 diagnostics.recordsDir。 */
   recordsDirLabel: string
   recordsDirPath: string
+  degraded: boolean
+  degradedSources: string[]
 }
 
 /** 兼容旧调用方（如概览页）的类型别名。 */
@@ -168,6 +216,7 @@ export interface SessionsListParams {
   kind?: string
   role?: string
   person?: string
+  abnormal?: boolean
 }
 
 /* ---------------------------------- 详情 ---------------------------------- */
@@ -227,6 +276,8 @@ export interface SessionTurn {
   sceneKey: string
   agentSlot: string
   agentBackend: string
+  /** ACP 回合的 Agent ID；非 ACP 回合为空串。旧接口缺省，手工构造的对象可省略。 */
+  agentId?: string
   agentSessionId: string
   runId: string
   intent: string
@@ -259,6 +310,8 @@ export interface SessionDetailResult {
   limitations: string[]
   toolEvents: ToolEvent[]
   note: string
+  degraded: boolean
+  degradedSources: string[]
 }
 
 /** 兼容旧调用方的类型别名。 */
@@ -275,8 +328,8 @@ export class SessionsApiError extends ApiError {
 }
 
 /** 与 lib/api.ts 相同的取数语义，额外保留错误响应里的 diagnostics。 */
-async function requestJson(path: string): Promise<Obj> {
-  const res = await fetch('/api/admin' + path, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+async function requestJson(path: string, signal?: AbortSignal): Promise<Obj> {
+  const res = await fetch('/api/admin' + path, { credentials: 'same-origin', headers: { accept: 'application/json' }, signal })
   const text = await res.text()
   let data: unknown = null
   try {
@@ -294,7 +347,7 @@ async function requestJson(path: string): Promise<Obj> {
   return body
 }
 
-export async function fetchSessions(params: SessionsListParams): Promise<SessionsListResult> {
+export async function fetchSessions(params: SessionsListParams, signal?: AbortSignal): Promise<SessionsListResult> {
   const q = new URLSearchParams()
   q.set('page', String(params.page))
   q.set('pageSize', String(params.pageSize))
@@ -302,11 +355,12 @@ export async function fetchSessions(params: SessionsListParams): Promise<Session
   if (params.role) q.set('role', params.role)
   const person = (params.person ?? '').trim()
   if (person) q.set('person', person)
-  return normalizeListResponse(await requestJson(`/sessions?${q.toString()}`))
+  if (params.abnormal) q.set('abnormal', '1')
+  return normalizeListResponse(await requestJson(`/sessions?${q.toString()}`, signal))
 }
 
-export async function fetchSessionDetail(key: string): Promise<SessionDetailResult> {
-  return normalizeDetailResponse(await requestJson(`/sessions/detail?key=${encodeURIComponent(key)}`))
+export async function fetchSessionDetail(key: string, signal?: AbortSignal): Promise<SessionDetailResult> {
+  return normalizeDetailResponse(await requestJson(`/sessions/detail?key=${encodeURIComponent(key)}`, signal))
 }
 
 /* --------------------------------- 归一化 --------------------------------- */
@@ -343,6 +397,10 @@ function parseRole(v: unknown): SessionRole | '' {
   return v === 'admin' || v === 'team' || v === 'guest' ? v : ''
 }
 
+function parseRoleSource(v: unknown): SessionRoleSource | undefined {
+  return v === 'policy' || v === 'recorded' || v === 'legacy' || v === 'none' ? v : undefined
+}
+
 function parseCounts(v: unknown): SessionCounts | null {
   if (!isObj(v)) return null
   return {
@@ -367,6 +425,28 @@ function parseTrace(v: unknown): SessionTrace | null {
   }
 }
 
+/** ACP 逻辑槽只取约定的元数据字段；其余字段（包括任何会话标识）一律不带进界面数据。 */
+function parseAcpSlots(v: unknown): AcpSlotView[] {
+  return list(v)
+    .filter(isObj)
+    .filter((slot) => Boolean(str(slot.slot)))
+    .map((slot) => ({
+      slot: str(slot.slot),
+      sceneKey: str(slot.sceneKey),
+      tier: str(slot.tier),
+      topic: str(slot.topic),
+      agentId: str(slot.agentId),
+      createdAt: num(slot.createdAt),
+      updatedAt: num(slot.updatedAt),
+      lastActiveAt: num(slot.lastActiveAt),
+    }))
+}
+
+/** ACP 回合的判定与后端读侧一致并从宽：算作 ACP 的回合，会话标识字段一律清空。 */
+function isAcpPayload(turn: { agentBackend: string; agentId: string; agentSlot: string }): boolean {
+  return turn.agentBackend.trim().toLowerCase() === 'acp' || turn.agentId !== '' || /^acp:/i.test(turn.agentSlot)
+}
+
 function normalizeListItem(v: unknown, fallbackKey = ''): SessionListItem {
   const o = isObj(v) ? v : {}
   const key = str(o.key) || str(o.convKey) || fallbackKey
@@ -381,6 +461,10 @@ function normalizeListItem(v: unknown, fallbackKey = ''): SessionListItem {
     person: str(o.person) || inferred.person,
     groupId: str(o.groupId) || inferred.groupId,
     role: parseRole(o.role),
+    roleId: str(o.roleId),
+    roleLabel: str(o.roleLabel),
+    roleSource: parseRoleSource(o.roleSource),
+    roleNote: str(o.roleNote),
     legacy: bool(o.legacy) || inferred.legacy,
     hasSession: bool(o.hasSession),
     sessionId: str(o.sessionId),
@@ -388,6 +472,8 @@ function normalizeListItem(v: unknown, fallbackKey = ''): SessionListItem {
     agentSlot: str(o.agentSlot),
     sceneKey: str(o.sceneKey),
     agentBackend: str(o.agentBackend),
+    agentId: str(o.agentId),
+    acpSlots: parseAcpSlots(o.acpSlots),
     createdAt: num(o.createdAt),
     updatedAt: num(o.updatedAt),
     lastActiveAt: num(o.lastActiveAt),
@@ -397,6 +483,10 @@ function normalizeListItem(v: unknown, fallbackKey = ''): SessionListItem {
     lastQuestion: str(o.lastQuestion),
     lastAnswer: str(o.lastAnswer),
     lastOutcome: str(o.lastOutcome),
+    lastError: str(o.lastError),
+    executionStatus: o.executionStatus === 'normal' || o.executionStatus === 'failed' || o.executionStatus === 'unknown' ? o.executionStatus : undefined,
+    executionError: str(o.executionError),
+    executionAt: num(o.executionAt),
     trace: parseTrace(o.trace),
     detailAllowed: o.detailAllowed !== false,
   }
@@ -427,11 +517,12 @@ function normalizeDiagnostics(v: unknown): SessionsDiagnostics | null {
           mtime: num(r.mtime),
           windowBytes: num(r.windowBytes),
           truncated: bool(r.truncated),
+          error: str(r.error),
         }
       })
       .filter((r): r is DiagnosticsRecordFile => r !== null),
     trajectory: trajectoryRaw
-      ? { path: str(trajectoryRaw.path), exists: bool(trajectoryRaw.exists), size: num(trajectoryRaw.size), lines: num(trajectoryRaw.lines) }
+      ? { path: str(trajectoryRaw.path), exists: bool(trajectoryRaw.exists), size: num(trajectoryRaw.size), lines: num(trajectoryRaw.lines), error: str(trajectoryRaw.error) }
       : null,
     toolAudit: toolAuditRaw
       ? {
@@ -439,6 +530,7 @@ function normalizeDiagnostics(v: unknown): SessionsDiagnostics | null {
           exists: bool(toolAuditRaw.exists),
           size: num(toolAuditRaw.size),
           hasToolEvents: bool(toolAuditRaw.hasToolEvents),
+          error: str(toolAuditRaw.error),
         }
       : null,
     instanceStartedAt: num(v.instanceStartedAt),
@@ -457,6 +549,9 @@ function normalizeDiagnostics(v: unknown): SessionsDiagnostics | null {
           recordsLines: num(skippedRaw.recordsLines),
           systemEntries: num(skippedRaw.systemEntries),
           unresolvedKeys: list(skippedRaw.unresolvedKeys).map(str).filter(Boolean),
+          groupLevelRecords: num(skippedRaw.groupLevelRecords),
+          contextOnlyRecords: num(skippedRaw.contextOnlyRecords),
+          acpSlotRows: num(skippedRaw.acpSlotRows),
         }
       : null,
   }
@@ -474,6 +569,8 @@ function normalizeListResponse(raw: Obj): SessionsListResult {
     note: str(raw.note),
     recordsDirLabel: diagnostics?.recordsDirLabel || str(raw.recordsDir),
     recordsDirPath: diagnostics?.recordsDir ?? '',
+    degraded: raw.degraded === true,
+    degradedSources: list(raw.degradedSources).map(str).filter(Boolean),
   }
 }
 
@@ -523,6 +620,11 @@ function normalizeTurn(v: unknown): SessionTurn {
   const kind: SessionTurn['kind'] = o.kind === 'skip' || o.kind === 'push' ? o.kind : 'turn'
   const inboundRaw = isObj(o.inbound) ? o.inbound : null
   const outboundRaw = isObj(o.outbound) ? o.outbound : null
+  const agentSlot = str(o.agentSlot)
+  const agentBackend = str(o.agentBackend)
+  const agentId = str(o.agentId)
+  // ACP 回合没有可展示的会话标识：远端会话 id 不进界面数据，回合级与步骤级一并清空。
+  const acp = isAcpPayload({ agentBackend, agentId, agentSlot })
   return {
     turnId: str(o.turnId),
     kind,
@@ -532,9 +634,10 @@ function normalizeTurn(v: unknown): SessionTurn {
     role: parseRole(o.role),
     convKey: str(o.convKey),
     sceneKey: str(o.sceneKey),
-    agentSlot: str(o.agentSlot),
-    agentBackend: str(o.agentBackend),
-    agentSessionId: str(o.agentSessionId),
+    agentSlot,
+    agentBackend,
+    agentId,
+    agentSessionId: acp ? '' : str(o.agentSessionId),
     runId: str(o.runId),
     intent: str(o.intent),
     outcome: str(o.outcome),
@@ -552,7 +655,7 @@ function normalizeTurn(v: unknown): SessionTurn {
           replies: list(outboundRaw.replies).map(str).filter(Boolean),
         }
       : null,
-    steps: list(o.steps).map(normalizeStep),
+    steps: list(o.steps).map(normalizeStep).map((step) => (acp ? { ...step, sessionId: '' } : step)),
     traceSource: str(o.traceSource) || (kind === 'push' ? 'push' : 'trajectory'),
   }
 }
@@ -628,6 +731,8 @@ function normalizeDetailResponse(raw: Obj): SessionDetailResult {
     limitations,
     toolEvents: list(raw.toolEvents).map(normalizeToolEvent),
     note: str(raw.note),
+    degraded: raw.degraded === true,
+    degradedSources: list(raw.degradedSources).map(str).filter(Boolean),
   }
 }
 

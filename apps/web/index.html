@@ -3,6 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 首屏防闪烁：React 挂载前应用已保存的主题，解析规则与 src/lib/theme.ts 一致。
+      (function () {
+        try {
+          var stored = localStorage.getItem('smbot-theme')
+          var preference = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system'
+          var dark = preference === 'dark' || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          document.documentElement.classList.toggle('dark', dark)
+        } catch (error) {}
+      })()
+    </script>
     <title>服务经理Bot 后台</title>
   </head>
   <body class="min-h-screen bg-background text-foreground antialiased">

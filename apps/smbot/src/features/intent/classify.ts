@@ -1,6 +1,7 @@
 /** 意图分类（对拍 eabot/intent/classify.py）：命令规则 → 闲聊规则 → LLM 路由，失败默认 qa。 */
 import { pyRegex } from "../../pyre.js"
 import { pyFormat } from "../../templates/render.js"
+import type { AgentSource } from "../../agent/clients.js"
 import type { AgentService } from "../../agent/service.js"
 
 export interface CommandRule {
@@ -8,7 +9,7 @@ export interface CommandRule {
   intent: string
 }
 
-/** 与 templates/command-rules.json 一致；文件缺失时作兜底。 */
+/** 与 templates/command-rules.json 一致；文件缺失时作兜底。定时/监听/autofix 已下线（TS 侧不再路由，见 features/retired.ts），不在默认规则里。 */
 export const DEFAULT_COMMAND_RULES: CommandRule[] = [
   { pattern: "^/help\\b", intent: "help" },
   { pattern: "^/config\\b|^/配置\\b", intent: "config" },
@@ -17,9 +18,6 @@ export const DEFAULT_COMMAND_RULES: CommandRule[] = [
   { pattern: "^/onebox\\b", intent: "onebox" },
   { pattern: "^/wiki\\b", intent: "wiki" },
   { pattern: "^/日志分析\\b|^/log\\b", intent: "log_analysis" },
-  { pattern: "^/autofix\\b|^/自动修复\\b", intent: "autofix" },
-  { pattern: "^/定时", intent: "schedule" },
-  { pattern: "^/监听", intent: "watch" },
   { pattern: "^/会话", intent: "session" },
   { pattern: "^/新话题", intent: "session" },
 ]
@@ -55,14 +53,19 @@ export function compileRules(rules: CommandRule[]): Array<[RegExp, string]> {
 
 const DEFAULT_COMPILED = compileRules(DEFAULT_COMMAND_RULES)
 
-/** 整句或任意一行以命令开头即命中（含引用前缀剥离）。 */
-export function matchCommand(text: string, compiled: Array<[RegExp, string]> = DEFAULT_COMPILED): string | null {
+/** 命令匹配候选：整句 / 剥引用前缀 / 逐行（含逐行剥前缀）。 */
+export function commandCandidates(text: string): string[] {
   const cands = [text.trim(), stripQuotePrefix(text)]
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim()
     if (line) cands.push(line, stripQuotePrefix(line))
   }
-  for (const c of cands) for (const [re, label] of compiled) if (re.test(c)) return label
+  return cands
+}
+
+/** 整句或任意一行以命令开头即命中（含引用前缀剥离）。 */
+export function matchCommand(text: string, compiled: Array<[RegExp, string]> = DEFAULT_COMPILED): string | null {
+  for (const c of commandCandidates(text)) for (const [re, label] of compiled) if (re.test(c)) return label
   return null
 }
 
@@ -76,7 +79,7 @@ export function matchChitchat(text: string): boolean {
   return CHITCHAT_PATTERNS.some((p) => p.test(t))
 }
 
-/** help/teamwork/autofix 只能显式命令触发，自然语言一律落 qa。 */
+/** help/teamwork 等只能显式命令触发，自然语言一律落 qa。 */
 export const LLM_ROUTABLE_LABELS = new Set(["qa", "chitchat", "codehub", "onebox", "wiki", "log_analysis"])
 
 export function parseRouterLabel(stdout: string): string {
@@ -88,33 +91,23 @@ export function parseRouterLabel(stdout: string): string {
   return "qa"
 }
 
-export async function classifyIntent(agent: AgentService | null, routerTemplate: string, question: string, context = "", timeoutSec = 60, contextLimit = 200): Promise<string> {
-  if (!agent || !routerTemplate) return "qa"
+export type IntentTurn = { requesterId: string; source: AgentSource; acp: boolean }
+export type IntentResult = { intent: string } | { error: string }
+
+export function classifyIntent(agent: AgentService | null, routerTemplate: string, question: string, context?: string, timeoutSec?: number, contextLimit?: number): Promise<string>
+export function classifyIntent(agent: AgentService | null, routerTemplate: string, question: string, context: string, timeoutSec: number, contextLimit: number, turn: IntentTurn): Promise<IntentResult>
+export async function classifyIntent(
+  agent: AgentService | null, routerTemplate: string, question: string, context = "", timeoutSec = 60, contextLimit = 200, turn?: IntentTurn,
+): Promise<string | IntentResult> {
+  if (!agent || !routerTemplate) return turn ? { intent: "qa" } : "qa"
   let prompt: string
   try {
     prompt = pyFormat(routerTemplate, { question: question.slice(0, 300), context: context.slice(0, contextLimit) })
   } catch {
-    return "qa"
+    return turn ? { intent: "qa" } : "qa"
   }
-  return parseRouterLabel(await agent.askOnce(prompt, timeoutSec))
-}
-
-const MODIFY_RE = pyRegex("^(修改|改一下|调整|revise|edit|modify)\\b", "i")
-const VERDICT_YES = new Set(["是", "是的", "对", "对的对的", "好", "好的", "行", "可以", "同意", "确认", "创建", "yes", "y", "ok", "通过"])
-const VERDICT_NO = new Set(["否", "取消", "不", "不要", "不用", "算了", "算了不用了", "no", "n", "cancel"])
-
-/** 待确认批复：yes / no / modify；不是批复返回 ""（避免吞掉正常提问）。 */
-export function pendingVerdict(text: string): "" | "yes" | "no" | "modify" {
-  const v = text.trim().replace(/^[@\s]+/, "").trim()
-  if (!v || v.length > 200) return ""
-  const low = v.toLowerCase()
-  if (MODIFY_RE.test(low)) return "modify"
-  const core = low.replace(/^[。.!！~ ]+|[。.!！~ ]+$/g, "")
-  if (VERDICT_YES.has(core)) return "yes"
-  if (VERDICT_NO.has(core)) return "no"
-  return ""
-}
-
-export function stripModifyPrefix(text: string): string {
-  return text.trim().replace(/^[@\s]+/, "").replace(pyRegex("^(修改|改一下|调整|revise|edit|modify)[\\s:：]*", "i"), "").trim()
+  if (!turn) return parseRouterLabel(await agent.askOnce(prompt, timeoutSec))
+  const result = await agent.askOnceResult(prompt, { timeoutSec, requesterId: turn.requesterId, source: turn.source })
+  if (!result.ok && (turn.acp || result.meta.backend === "acp")) return { error: result.error }
+  return { intent: parseRouterLabel(result.ok ? result.text : "") }
 }
