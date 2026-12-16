@@ -124,7 +124,7 @@ function MapTileItem({ tile, tone, query, dimmed, active, flash, onOpen }: {
   onOpen: (id: string) => void
 }) {
   const body = <>
-    {tile.index !== undefined && <span className="shrink-0 font-numeric text-xs font-semibold">{tile.index}</span>}
+    {tile.index !== undefined && <span className="shrink-0 leading-5 font-numeric text-xs font-semibold">{tile.index}</span>}
     <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]"><Highlight text={tile.label} query={query} /></span>
     {tile.href && <ExternalLink data-icon="inline-end" aria-hidden />}
   </>
@@ -137,9 +137,10 @@ function MapTileItem({ tile, tone, query, dimmed, active, flash, onOpen }: {
   const shared = { id: tile.id, variant: 'link' as const, title, 'aria-label': tile.label }
   return tile.href
     ? <Button {...shared} asChild
-      className={cn(TILE_SHAPE, 'hover:no-underline', tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>
+      // 带序号的条目顶对齐：标题折成两行时，序号跟着首行走，而不是落在两行中间。
+      className={cn(TILE_SHAPE, tile.index !== undefined && 'items-start', 'hover:no-underline', tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>
       <a href={tile.href} target="_blank" rel="noopener noreferrer">{body}</a>
     </Button>
     : <Button {...shared} type="button" aria-haspopup="dialog" onClick={() => onOpen(tile.id)}
-      className={cn(TILE_SHAPE, tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>{body}</Button>
+      className={cn(TILE_SHAPE, tile.index !== undefined && 'items-start', tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>{body}</Button>
 }

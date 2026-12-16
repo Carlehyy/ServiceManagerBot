@@ -111,6 +111,8 @@
     --ring: var(--color-zinc-500);
     /* 品牌红取 #d83434：白字对比度 4.71:1，主按钮与侧栏选中态达到正文级的 AA 要求。 */
     --primary: #d83434;
+    /* 主按钮悬停态的实色：安装版把底色调成 80% 透明，浅色下白字对比度不足（覆盖规则见文件末尾）。 */
+    --primary-hover: #c93232;
     --primary-foreground: #ffffff;
     --accent: #fdebec;
     --accent-foreground: #c82f3b;
@@ -179,7 +181,8 @@
     --primary-foreground: #ffffff;
     --accent: #33232a;
     --accent-foreground: #ff9da4;
-    --destructive: #ff7b72;
+    /* 比安装版的 #ff7b72 提亮一档：红色淡底按钮与徽章上的文字在深色下才过 4.5:1。 */
+    --destructive: #ff9f98;
     --code: #111216;
     --code-foreground: #e7e9ee;
     --banner-from: #d63535;
@@ -228,6 +231,15 @@
   pre { @apply font-mono; }
   ::selection { @apply bg-accent text-accent-foreground; }
 }
+
+/* —— 安装版部件里写死的透明度带来的对比度缺口：不改安装产物，在主题层按实测补齐 —— */
+/* 主按钮悬停：安装版把底色调成 80% 透明，浅色下白字只剩 3.6:1；换成实色的深一档（5.3:1）。 */
+:root:not(.dark) [data-slot="button"][data-variant="default"]:hover:not(:disabled) { background-color: var(--primary-hover); }
+/* 未激活的标签页：安装版用 60% 的前景色，浅色底上只有 4.0:1；提到 68%（5.1:1）。 */
+:root:not(.dark) [data-slot="tabs-trigger"]:not([data-state="active"]) { color: color-mix(in oklch, var(--foreground) 68%, transparent); }
+/* 说明文字避免末行只剩一两个字（浏览器支持时生效）。 */
+[data-slot="dialog-description"], [data-slot="field-description"], [data-slot="alert-description"],
+[data-slot="frame-description"], [data-slot="empty-description"] { text-wrap: pretty; }
 
 /* 滚动条 gutter 移到内容滚动区（App.tsx），文档级不再滚动，避免右侧空白槽顶满全屏。 */
 html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }

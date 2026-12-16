@@ -141,12 +141,13 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
     }
   }
   return <Dialog open onOpenChange={open => { if (!open && !saving) close() }}>
-    <DialogContent showCloseButton={!saving} className="sm:max-w-[min(44rem,calc(100%-2rem))]">
-      <DialogHeader><DialogTitle>助手配置</DialogTitle>
+    <DialogContent showCloseButton={!saving} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(44rem,calc(100%-2rem))]">
+      <DialogHeader className="shrink-0"><DialogTitle>助手配置</DialogTitle>
         <DialogDescription className="wrap-anywhere">ID · {agent.id}　一个助手绑定一台远程主机和一个 Agent，保存后立即生效。</DialogDescription>
       </DialogHeader>
-      <form className="flex min-w-0 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
-        <FieldGroup className="gap-5">
+      <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
+        {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
+        <FieldGroup className="-my-1 min-h-0 flex-1 gap-5 overflow-y-auto py-1 overscroll-contain">
           <FieldSet>
             <FieldLegend>基本信息</FieldLegend>
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>

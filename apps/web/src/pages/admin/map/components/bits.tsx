@@ -33,7 +33,7 @@ export function RefChip({ onJump, icon: Icon, children }: { onJump: () => void; 
  */
 export function PendingNote({ text, tone = 'pending', className }: { text: string; tone?: 'pending' | 'todo'; className?: string }) {
   const pending = tone === 'pending'
-  return <p className={cn('flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-xs leading-5', pending ? 'bg-warning/10 text-warning-foreground dark:text-warning' : 'bg-info/10 text-foreground', className)}>
+  return <p className={cn('flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-xs leading-5 text-pretty', pending ? 'bg-warning/10 text-warning-foreground dark:text-warning' : 'bg-info/10 text-foreground', className)}>
     {pending
       ? <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
       : <Info className="mt-0.5 size-3.5 shrink-0 text-info-foreground dark:text-info" aria-hidden />}

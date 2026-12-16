@@ -125,6 +125,7 @@
 - **实色底上不用 `*-foreground` 以外的文字色，也不在实色 `bg-<state>` 上用 `text-<state>-foreground`。** 实色徽章与实色按钮自带正确的文字色。
 - **状态色不外溢。** 不给 `Card`、`Frame`、图标底座随意加状态色；唯一的彩色块是徽章、提示条和对话框里的 `AlertDialogMedia`（红色淡底 + 垃圾桶图标）。
 - 作战地图只用 `index.css` 的 `map-*` 令牌：填充、描边用 `map-accent` / `map-alt`；淡底上的文字（模块标题、外链）用 `map-title` / `map-title-alt`，比填充色深一档，浅色与深色模式都达到 4.5:1。地图条目按钮取 `variant="link"`：安装版 `outline` 变体自带深色模式的边框与底色覆盖，会压掉分区配色。
+- 安装版部件里写死的透明度带来三处对比度缺口，在 `index.css` 末尾按实测补齐，不改安装产物：浅色主按钮悬停改用实色的 `--primary-hover`（5.3:1），未激活标签页的前景提到 68%（5.1:1），深色 `--destructive` 提亮到 `#ff9f98`（静止 5.2:1，悬停态 4.1:1 仍记为遗留）。页面不要再覆盖这两类部件的颜色。
 - **深色模式逐项检查。** 令牌会自动切换；任何手写颜色都要同时看两种主题的对比度（正文 ≥ 4.5:1）。
 - **彩色底上的文字不用透明度。** 实色按钮、侧栏选中态、品牌横幅上的字一律不透明；需要弱化层级时换更小的字号或换成中性色文字，不要降低透明度。
 
@@ -262,7 +263,8 @@
 
 - 表单与设置用 `Dialog`（点遮罩可关）；必须回答的确认用 `AlertDialog`；侧滑用 `Sheet`；轻量选择用 `DropdownMenu` / `Popover`。
 - `DialogContent` 的宽度用 `className` 上的 `sm:max-w-*` 表达，不改圆角与内边距；登记过的例外只有作战地图详情（通栏表头、正文贴边滚动）。
-- 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，深链直接打开的用 `returnFocusTo` 指定去处。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
+- 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，即使首个字段带 `autoFocus` 也记得住触发元素。触发元素不可用时（深链直接打开，或触发它的那一行已经不在页面里）交给 `returnFocusTo` 返回的元素。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
+- 对话框默认限制在视口内（最高 `100dvh - 2rem`），内容超出时整体滚动。内容很长的对话框写成“标题固定、正文滚动”：`DialogContent` 写 `flex flex-col overflow-hidden`，标题区 `shrink-0`，正文 `min-h-0 flex-1 overflow-y-auto`（作战地图详情、助手配置）。
 - 所有可关闭的弹层支持 `Esc`；打开时焦点进入首个字段或标题，关闭后回到触发元素。
 
 ### 三态
