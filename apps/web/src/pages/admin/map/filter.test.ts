@@ -1,47 +1,42 @@
 import { describe, expect, it } from 'vitest'
-import { filterWork, splitByTerms, type WorkFilterHit } from './filter'
+import { filterTiles, splitByTerms } from './filter'
+import { allTiles, tileById } from './tiles'
 
-const textOf = (hit: WorkFilterHit) => {
-  const { sub } = hit.ref
-  return [sub.title, sub.summary, ...sub.practices, ...sub.items.flatMap(item => [item.title, item.detail])].join(' ')
-}
+const ids = (query: string) => filterTiles(query, allTiles())
 
-/** 工作地图的关键词筛选与高亮切分。 */
-describe('工作地图筛选', () => {
+/** 作战地图的关键词筛选与高亮切分。 */
+describe('作战地图筛选', () => {
   it('空查询不筛选', () => {
-    expect(filterWork('')).toEqual([])
-    expect(filterWork('   ')).toEqual([])
+    expect(ids('')).toEqual(new Set())
+    expect(ids('   ')).toEqual(new Set())
   })
 
-  it('按工作项命中时，返回命中的工作项标题', () => {
-    const hit = filterWork('账号纳管').find(item => item.ref.sub.id === 'work-s02')
-    expect(hit).toBeDefined()
-    expect(hit?.items.has('账号纳管&问题整改')).toBe(true)
-    expect(hit?.items.size ?? 99).toBeLessThan(7)
-  })
-
-  it('小类自身（标题、概述、优秀实践）命中时展示全部工作项', () => {
-    const hit = filterWork('T级').find(item => item.ref.sub.id === 'work-s01')
-    expect(hit).toBeDefined()
-    expect(hit?.items.size).toBe(0)
+  it('按工作项命中时，所在的小类条目算命中', () => {
+    expect(ids('账号纳管').has('work-s02')).toBe(true)
+    expect(ids('T级').has('work-s01')).toBe(true)
   })
 
   it('空格分词，所有词都命中才算', () => {
-    const hits = filterWork('准入 集中作业')
-    expect(hits.length).toBeGreaterThan(0)
-    expect(hits.some(hit => hit.ref.sub.id === 'work-s02')).toBe(true)
-    for (const hit of hits) {
-      expect(textOf(hit)).toContain('准入')
-      expect(textOf(hit)).toContain('集中作业')
+    const hits = ids('准入 集中作业')
+    expect(hits.size).toBeGreaterThan(0)
+    expect(hits.has('work-s02')).toBe(true)
+    for (const id of hits) {
+      const text = tileById(id)?.text
+      expect(text, id).toContain('准入')
+      expect(text, id).toContain('集中作业')
     }
-    // 两个词分别只出现在不同工作项里时，小类仍算命中，工作项全部照常展示。
-    const spread = filterWork('账号纳管 集中作业').find(hit => hit.ref.sub.id === 'work-s02')
-    expect(spread).toBeDefined()
-    expect(spread?.items.size).toBe(0)
   })
 
-  it('没有命中返回空数组', () => {
-    expect(filterWork('不存在的词xyzq')).toEqual([])
+  it('岗位、领域、成长、资料各分区的条目都能筛到', () => {
+    expect(ids('职责').size).toBeGreaterThan(0)
+    expect([...ids('职责')].some(id => id.startsWith('duty-') || id.startsWith('boundary-'))).toBe(true)
+    expect(ids('销售业务').has('domain-flow-sales')).toBe(true)
+    expect([...ids('WarRoom')].some(id => id.startsWith('growth-t'))).toBe(true)
+    expect([...ids('团队空间')].some(id => tileById(id)?.ref.kind === 'resource')).toBe(true)
+  })
+
+  it('没有命中返回空集合', () => {
+    expect(ids('不存在的词xyzq')).toEqual(new Set())
   })
 })
 

@@ -79,6 +79,8 @@ describe('作战地图数据', () => {
     expect(sourceLabel({ doc: 'ppt-duty-v13', loc: 'A23—A24' })).toBe('职责汇报 V1.3 第 23—24 页')
     expect(sourceLabel({ doc: 'ppt-org-v13', loc: 'B6、B8—B9' })).toBe('组织运作 V1.3 第 6、8—9 页')
     expect(sourceLabel({ doc: 'checklist-v2', loc: '大类五 · 连接与协同' })).toBe('工作 Checklist v2.0 · 大类五 · 连接与协同')
+    // 定位里已经带了资料名时不重复前缀。
+    expect(sourceLabel({ doc: 'plan-metaerp', loc: '培养计划 · 第4讲' })).toBe('培养计划 · 第4讲')
   })
 
   it('不出现工号、手机号、个人称谓与课程日期', () => {

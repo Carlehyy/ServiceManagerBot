@@ -1,23 +1,20 @@
-import type { LucideIcon } from 'lucide-react'
-import { ClipboardList, FolderOpen, GraduationCap, Map, Network } from 'lucide-react'
 import type { DomainEntryKind, ResourceKind, SourceId } from './data/types'
 
-/** 页内分区：id 即锚点，顺序与页顶分区导航一致。 */
+/** 页内分区：id 即锚点，顺序与页面上的分区行一致（资料来源行只作补充说明，不进搜索）。 */
 export interface MapSection {
   id: string
   label: string
-  icon: LucideIcon
 }
 
 export const MAP_SECTIONS: readonly MapSection[] = [
-  { id: 'overview', label: '总览', icon: Map },
-  { id: 'work', label: '工作地图', icon: ClipboardList },
-  { id: 'domain', label: '领域地图', icon: Network },
-  { id: 'growth', label: '成长路径', icon: GraduationCap },
-  { id: 'resources', label: '资料索引', icon: FolderOpen },
+  { id: 'overview', label: '岗位使命' },
+  { id: 'work', label: '工作地图' },
+  { id: 'domain', label: '领域地图' },
+  { id: 'growth', label: '成长路径' },
+  { id: 'resources', label: '资料索引' },
 ]
 
-/** 作战总图上五大类的短名；完整大类名以数据为准。 */
+/** 工作地图五大类的短名，用作模块标题；完整大类名以数据为准。 */
 export const CATEGORY_SHORT_LABELS: Readonly<Record<string, string>> = {
   'work-c1': '准入质量',
   'work-c2': '可用性能力',

@@ -228,7 +228,8 @@ export function App() {
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh overflow-hidden">
           <AppSidebar route={route} section={section} navigate={navigate} />
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+          {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
+          <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
               <SidebarTrigger className="mr-1 lg:hidden" aria-label="打开导航" />
               <AccountMenu

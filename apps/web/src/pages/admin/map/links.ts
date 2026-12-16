@@ -74,6 +74,9 @@ function formatLoc(loc: string): string {
 }
 
 export function sourceLabel(ref: SourceRef): string {
+  const name = SOURCE_SHORT_LABELS[ref.doc]
   const loc = formatLoc(ref.loc)
-  return loc === ref.loc ? `${SOURCE_SHORT_LABELS[ref.doc]} · ${loc}` : `${SOURCE_SHORT_LABELS[ref.doc]} ${loc}`
+  // 定位本身已经写了资料名（如「培养计划 · 第4讲」）时不再重复前缀。
+  if (loc.startsWith(name)) return loc
+  return loc === ref.loc ? `${name} · ${loc}` : `${name} ${loc}`
 }

@@ -1,10 +1,4 @@
-import { allSubcategories, type SubcategoryRef } from './links'
-
-export interface WorkFilterHit {
-  ref: SubcategoryRef
-  /** 命中的工作项标题；小类自身命中但没有工作项命中时为空，表示全部展示。 */
-  items: Set<string>
-}
+import type { MapTile } from './tiles'
 
 function termsOf(query: string): string[] {
   return Array.from(new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean)))
@@ -16,21 +10,15 @@ function matches(text: string, terms: string[]): boolean {
 }
 
 /**
- * 按关键词筛工作地图：空格分词，所有词都出现在小类的标题、概述、优秀实践或工作项里才算命中。
- * 命中的工作项标题单独返回，用来给没命中的工作项变淡。
+ * 按关键词筛选地图条目：空格分词，所有词都出现在条目的标题或内容里才算命中。
+ * 返回命中的条目 id；页面据此把没命中的条目变淡，布局保持不动。
  */
-export function filterWork(query: string): WorkFilterHit[] {
+export function filterTiles(query: string, tiles: readonly MapTile[]): Set<string> {
   const terms = termsOf(query)
-  if (terms.length === 0) return []
-  const hits: WorkFilterHit[] = []
-  for (const ref of allSubcategories()) {
-    const own = [ref.sub.title, ref.sub.summary, ...ref.sub.practices]
-    const items = ref.sub.items.flatMap(item => [item.title, item.detail])
-    if (!matches([...own, ...items].join('\n'), terms)) continue
-    const matched = new Set(ref.sub.items.filter(item => matches(`${item.title} ${item.detail}`, terms)).map(item => item.title))
-    // 小类自身命中，或关键词分散在多个工作项里时，全部工作项照常展示。
-    const whole = own.some(text => matches(text, terms)) || matched.size === 0
-    hits.push({ ref, items: whole ? new Set<string>() : matched })
+  if (terms.length === 0) return new Set()
+  const hits = new Set<string>()
+  for (const tile of tiles) {
+    if (matches(tile.text, terms)) hits.add(tile.id)
   }
   return hits
 }

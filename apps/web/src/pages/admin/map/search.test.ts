@@ -38,14 +38,15 @@ describe('全局搜索的地图条目', () => {
 })
 
 describe('页内锚点解析', () => {
-  it('分区、小类、学习主题各有类型，其余登记过的节点只滚动定位', () => {
+  it('分区、模块、条目各有类型，其余登记过的节点只滚动定位', () => {
     expect(parseMapAnchor('#work')).toEqual({ kind: 'section', id: 'work' })
     expect(parseMapAnchor('#overview')).toEqual({ kind: 'section', id: 'overview' })
-    expect(parseMapAnchor('#work-s03')).toEqual({ kind: 'subcategory', id: 'work-s03' })
-    expect(parseMapAnchor('#growth-t7')).toEqual({ kind: 'growth-topic', id: 'growth-t7' })
-    expect(parseMapAnchor('#role')).toEqual({ kind: 'node', id: 'role' })
-    expect(parseMapAnchor('#work-c2')).toEqual({ kind: 'node', id: 'work-c2' })
-    expect(parseMapAnchor('#domain-flow-sales')).toEqual({ kind: 'node', id: 'domain-flow-sales' })
+    expect(parseMapAnchor('#work-s03')).toEqual({ kind: 'tile', id: 'work-s03' })
+    expect(parseMapAnchor('#growth-t7')).toEqual({ kind: 'tile', id: 'growth-t7' })
+    expect(parseMapAnchor('#duty-1')).toEqual({ kind: 'tile', id: 'duty-1' })
+    expect(parseMapAnchor('#role-duty')).toEqual({ kind: 'module', id: 'role-duty' })
+    expect(parseMapAnchor('#work-c2')).toEqual({ kind: 'module', id: 'work-c2' })
+    expect(parseMapAnchor('#domain-flow-sales')).toEqual({ kind: 'tile', id: 'domain-flow-sales' })
   })
 
   it('没有登记的锚点不处理', () => {
