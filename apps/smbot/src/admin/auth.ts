@@ -11,6 +11,8 @@ import { normalizePersonId } from "../validators.js"
 export const SESSION_COOKIE = "smbot_session"
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000
 export const MIN_PASSWORD_LEN = 8
+/** 显示名称长度上限，按 Unicode 码点计（去首尾空白之后）。 */
+export const DISPLAY_NAME_MAX = 40
 export const DEFAULT_USER = "admin"
 export const USERS_FILE = "smbot_admin_users.json"
 export const SESSIONS_FILE = "smbot_admin_sessions.json"
@@ -59,6 +61,8 @@ export interface AuthUser {
   username: string
   role: PlatformRole
   mustChangePassword: boolean
+  /** 有效展示名：本人设置的显示名 > 管理员录入的姓名 > 登录账号，所以对外总有值。 */
+  displayName: string
 }
 
 /** 账号管理 API 的唯一对外投影；不包含哈希、凭据版本或时间戳。 */
@@ -71,12 +75,34 @@ export interface PlatformAccount {
   mustChangePassword: boolean
 }
 
+/** 落盘的账号行：比对外视图多密码哈希与时间戳；displayName 是后加的持久字段，旧记录可以没有。 */
 interface UserRow extends PlatformAccount {
+  /** 本人设置的显示名，与管理员录入的姓名 name 是两个字段；没有时回退姓名，再回退 username。 */
+  displayName?: string
   passwordHash: string
   createdAt: string
   updatedAt: string
   /** 每次管理员重置或本人改密递增；旧会话即使清理失败也不能继续使用。 */
   credentialsVersion: number
+}
+
+export type DisplayNameCheck = { ok: true; value: string } | { ok: false; error: string }
+
+/** 不允许的字符：控制字符（含换行、制表）与行/段分隔符。与前端是同一条规则，不另加格式字符黑名单。 */
+const DISPLAY_NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u
+
+/**
+ * 校验并规范化显示名称：必须是字符串，去首尾空白后 1~DISPLAY_NAME_MAX 个 Unicode 码点，
+ * 且不含换行与控制字符（与前端同一顺序、同一规则）。emoji、各国文字以及 emoji 连写用的
+ * ZWJ / ZWNJ 都放行。返回的 value 是可以直接落盘的规范化结果。
+ */
+export function checkDisplayName(raw: unknown): DisplayNameCheck {
+  if (typeof raw !== "string") return { ok: false, error: "显示名称必须是字符串" }
+  const value = raw.trim()
+  if (!value) return { ok: false, error: "显示名称不能为空" }
+  if (Array.from(value).length > DISPLAY_NAME_MAX) return { ok: false, error: `显示名称最多 ${DISPLAY_NAME_MAX} 个字符` }
+  if (DISPLAY_NAME_FORBIDDEN.test(value)) return { ok: false, error: "显示名称不能包含换行或控制字符" }
+  return { ok: true, value }
 }
 
 interface SessionRow {
@@ -262,8 +288,11 @@ export class AuthService {
     this.saveSessions(sessions)
   }
 
+  /** 有效展示名逐级回退；被手改成空串、纯空白或非字符串的 displayName / name 都当作没有设置。 */
   private toUser(r: UserRow): AuthUser {
-    return { id: r.id, username: r.username, role: r.role, mustChangePassword: r.mustChangePassword }
+    const own = typeof r.displayName === "string" ? r.displayName.trim() : ""
+    const name = typeof r.name === "string" ? r.name.trim() : ""
+    return { id: r.id, username: r.username, role: r.role, mustChangePassword: r.mustChangePassword, displayName: own || name || r.username }
   }
 
   private toAccount(r: UserRow): PlatformAccount {
@@ -430,6 +459,22 @@ export class AuthService {
     this.saveUsers(users)
     const sessionsCleared = this.persistSessionRevocation(userId, "", users[idx]!.credentialsVersion)
     return { ok: true, user: this.toAccount(users[idx]!), initialPassword, sessionsCleared }
+  }
+
+  /**
+   * 更新本人的显示名：只改 displayName 与 updatedAt，不重写密码哈希，也不碰会话（资料变更不让会话失效）。
+   * 与其它写入一样走 users() 的严格读取：账号文件读不出或结构不对时抛 AccountStoreError，不能当成空表继续。
+   * 账号不存在返回 null；落盘失败直接抛出，调用方必须按失败处理，不能冒充成功。
+   */
+  updateProfile(userId: number, displayName: string): AuthUser | null {
+    const checked = checkDisplayName(displayName)
+    if (!checked.ok) throw new Error(checked.error)
+    const users = this.users()
+    const row = users.find((u) => u.id === userId)
+    if (!row) return null
+    const next: UserRow = { ...row, displayName: checked.value, updatedAt: iso(this.now()) }
+    this.saveUsers(users.map((u) => (u.id === userId ? next : u)))
+    return this.toUser(next)
   }
 }
 

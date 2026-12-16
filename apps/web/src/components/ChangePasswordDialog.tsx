@@ -16,9 +16,11 @@ export function allowsPasswordDialogDismiss(forced: boolean): boolean {
 }
 
 /** 修改密码弹窗。forced 时只能完成改密或退出登录，Esc、遮罩与关闭请求均不解除门禁。 */
-export function ChangePasswordDialog({ open, forced, onClose, onChanged, onLogout }: {
+export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged, onLogout }: {
   open: boolean
   forced: boolean
+  /** 从账户菜单打开时传入触发按钮，关闭后把焦点交还给它；强制改密时没有工作区，不传。 */
+  trigger?: HTMLButtonElement | null
   onClose: () => void
   onChanged: () => void
   onLogout?: () => void
@@ -48,6 +50,11 @@ export function ChangePasswordDialog({ open, forced, onClose, onChanged, onLogou
       showCloseButton={!forced}
       onEscapeKeyDown={event => { if (forced) event.preventDefault() }}
       onPointerDownOutside={event => { if (forced) event.preventDefault() }}
+      onCloseAutoFocus={event => {
+        if (!trigger) return
+        event.preventDefault()
+        trigger.focus()
+      }}
     >
       <DialogHeader>
         <DialogTitle>{forced ? '首次登录请修改密码' : '修改密码'}</DialogTitle>

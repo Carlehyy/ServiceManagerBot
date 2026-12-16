@@ -147,7 +147,8 @@ describe("平台账号管理契约", () => {
 
     const userLogin = await login(EMPLOYEE, initialPassword)
     expect(userLogin.statusCode).toBe(200)
-    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true })
+    // 登录身份带有效显示名：本人未设置时取管理员录入的姓名
+    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
     const user = cookieOf(userLogin)
     const blocked = await app!.inject({ url: "/api/admin/status", headers: { cookie: user } })
     expect(blocked.statusCode).toBe(403)
@@ -157,7 +158,7 @@ describe("平台账号管理契约", () => {
     expect(accountWhileForced.json()).toEqual({ error: "请先修改初始密码", code: "password_change_required" })
     const me = await app!.inject({ url: "/api/auth/me", headers: { cookie: user } })
     expect(me.statusCode).toBe(200)
-    expect(me.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true })
+    expect(me.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
 
     const changed = await app!.inject({
       method: "POST", url: "/api/auth/change-password", headers: { cookie: user },
@@ -165,7 +166,7 @@ describe("平台账号管理契约", () => {
     })
     expect(changed.statusCode).toBe(200)
     const changedMe = await app!.inject({ url: "/api/auth/me", headers: { cookie: user } })
-    expect(changedMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false })
+    expect(changedMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: "合成用户" })
     expect((await app!.inject({ url: "/api/admin/status", headers: { cookie: user } })).statusCode).toBe(200)
     const denied = await app!.inject({ url: "/api/admin/platform-users", headers: { cookie: user } })
     expect(denied.statusCode).toBe(403)
@@ -250,7 +251,7 @@ describe("平台账号管理契约", () => {
     expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: oldCookie } })).statusCode).toBe(401)
     const newLogin = await login(EMPLOYEE, newPassword)
     expect(newLogin.statusCode).toBe(200)
-    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true })
+    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "待重置用户" })
     expect(readFileSync(usersPath, "utf8")).not.toContain(newPassword)
 
     const audit = readAdminAudit(f.dir).filter((row) => row.action.startsWith("platform-user-"))
@@ -280,13 +281,14 @@ describe("存量账号与会话兼容", () => {
     ])
     expect(readFileSync(usersPath, "utf8")).toBe(before)
     const adminLogin = await login("admin", ADMIN_PASS)
-    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: false })
+    // 存量行没有姓名：显示名回退为登录名
+    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
     expect((await login("ADMIN", ADMIN_PASS)).statusCode).toBe(401)
     const userLogin = await login(EMPLOYEE.toUpperCase(), CHANGED_PASS)
-    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false })
+    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: EMPLOYEE })
     const legacyMe = await app!.inject({ url: "/api/auth/me", headers: { cookie: `${SESSION_COOKIE}=${token}` } })
     expect(legacyMe.statusCode).toBe(200)
-    expect(legacyMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false })
+    expect(legacyMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: EMPLOYEE })
   })
 
   it("精确 admin 行不唯一时不授予任何该行管理员角色", async () => {
@@ -356,7 +358,7 @@ describe("账号管理边界绑定在路由上", () => {
       { id: 1, username: "admin", passwordHash: hashPassword(ADMIN_PASS), mustChangePassword: true, createdAt: ts, updatedAt: ts },
     ] } })
     const adminLogin = await login("admin", ADMIN_PASS)
-    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: true })
+    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: true, displayName: "admin" })
     const admin = cookieOf(adminLogin)
     const denied = await app!.inject({ url: PLATFORM_USERS_PATH, headers: { cookie: admin } })
     expect(denied.statusCode).toBe(403)
@@ -488,7 +490,7 @@ describe("账号管理边界绑定在路由上", () => {
     expect((await login(EMPLOYEE, user.password)).statusCode).toBe(401)
     const newLogin = await login(EMPLOYEE, newPassword)
     expect(newLogin.statusCode).toBe(200)
-    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true })
+    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
     const record = readAdminAudit(f.dir).find((row) => row.action === "platform-user-reset-password")
     expect(record).toMatchObject({ operator: "admin", target: `${user.id} / ${EMPLOYEE}`, allowed: true })
     expect(record?.scope).toContain("旧会话清理未落盘，已由凭据版本拒绝")

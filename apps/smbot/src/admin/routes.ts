@@ -29,7 +29,7 @@ import { registerSessionsRoutes } from "./sessions.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
-import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser, type PasswordChangeResult } from "./auth.js"
+import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, checkDisplayName, parseCookies, type AuthUser, type DisplayNameCheck, type PasswordChangeResult } from "./auth.js"
 import { accountStoreFailure, isPlatformUserRoute, isPlatformUsersPath, registerPlatformUserRoutes } from "./platform-users.js"
 
 const PM2_APP_DEFAULT = "smbot"
@@ -174,6 +174,19 @@ function operatorOf(req: FastifyRequest): string {
   return req.authUser?.username || "bearer-token"
 }
 
+/** 对外的账号信息（登录、me、个人资料共用）：只含公开字段，不带密码哈希等内部内容。 */
+function publicUser(u: AuthUser) {
+  return { username: u.username, role: u.role, mustChangePassword: u.mustChangePassword, displayName: u.displayName }
+}
+
+/** 个人资料请求体只认 { displayName: string }：多出的键一律拒绝，用户名、权限等不经过这个接口。 */
+function profileBody(body: unknown): DisplayNameCheck {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "请求体必须是 { displayName: string }" }
+  const keys = Object.keys(body)
+  if (keys.length !== 1 || keys[0] !== "displayName") return { ok: false, error: "只允许修改 displayName，请求体不能带其它字段" }
+  return checkDisplayName((body as { displayName: unknown }).displayName)
+}
+
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
@@ -226,12 +239,30 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     limiter.reset(ip)
     const { token } = auth.createSession(user.id)
     setSessionCookie(req, reply, token, Math.floor(SESSION_TTL_MS / 1000))
-    return { ok: true, user: { username: user.username, role: user.role, mustChangePassword: user.mustChangePassword } }
+    return { ok: true, user: publicUser(user) }
   })
 
   app.get("/api/auth/me", async (req, reply) => {
     if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
-    return { user: { username: req.authUser.username, role: req.authUser.role, mustChangePassword: req.authUser.mustChangePassword } }
+    return { user: publicUser(req.authUser) }
+  })
+
+  app.put("/api/auth/profile", async (req, reply) => {
+    // 身份只认登录会话：Bearer 管理令牌没有账号身份，不能改个人资料。
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改个人资料）", code: "login_required" })
+    const checked = profileBody(req.body)
+    if (!checked.ok) return reply.code(400).send({ ok: false, error: checked.error })
+    try {
+      const user = auth.updateProfile(req.authUser.id, checked.value)
+      if (!user) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
+      return { ok: true, user: publicUser(user) }
+    } catch (cause) {
+      // 与自助改密同一套失败口径：读取不出、写不进去都如实返回失败，不把没写进去的资料报成成功，
+      // 也不回显底层异常或文件路径。
+      const failure = accountStoreFailure(cause)
+      log("账号", `修改个人资料未完成（${failure.code}）；操作人 ${req.authUser.username}`)
+      return reply.code(failure.status).send({ ok: false, error: failure.message, code: failure.code })
+    }
   })
 
   app.post("/api/auth/logout", async (req, reply) => {

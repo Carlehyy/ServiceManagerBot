@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { AuthService, LoginLimiter, SESSION_COOKIE, hashPassword, verifyPassword, initialAdminPassword, ADMIN_PASSWORD_ENV } from "../src/admin/auth.js"
+import { AuthService, LoginLimiter, SESSION_COOKIE, hashPassword, verifyPassword, initialAdminPassword, ADMIN_PASSWORD_ENV, DISPLAY_NAME_MAX, checkDisplayName } from "../src/admin/auth.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
@@ -20,16 +20,10 @@ function cookieOf(r: { headers: Record<string, unknown> }): string {
   return String(([] as string[]).concat((r.headers["set-cookie"] as string | string[] | undefined) ?? [])[0] ?? "").split(";")[0] ?? ""
 }
 
-async function mk(extra: { failDelayMs?: number; env?: NodeJS.Dict<string>; token?: string } = {}) {
-  dir = mkdtempSync(path.join(tmpdir(), "smbot-auth-"))
-  mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
-  mkdirSync(path.join(dir, "data"), { recursive: true })
-  writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
-    admin_acct: "h00914276",
-    group_whitelist: ["1022664912033419453"],
-    group_blacklist: [],
-  }, null, 2))
+type BootOptions = { failDelayMs?: number; env?: NodeJS.Dict<string>; token?: string }
+
+/** 在现有 dir 上装配服务：mk 首次调用，restart 复用以模拟进程重启后重新启动。 */
+async function boot(extra: BootOptions = {}) {
   const loader = new ConfigLoader(dir)
   loader.load()
   const env = { [ADMIN_PASSWORD_ENV]: TEST_PASS, ...(extra.env ?? {}) }
@@ -52,6 +46,25 @@ async function mk(extra: { failDelayMs?: number; env?: NodeJS.Dict<string>; toke
     failDelayMs: extra.failDelayMs ?? 0,
     env,
   })
+}
+
+async function mk(extra: BootOptions = {}) {
+  dir = mkdtempSync(path.join(tmpdir(), "smbot-auth-"))
+  mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
+  mkdirSync(path.join(dir, "data"), { recursive: true })
+  writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({
+    bot_display_name: "服务经理Bot",
+    admin_acct: "h00914276",
+    group_whitelist: ["1022664912033419453"],
+    group_blacklist: [],
+  }, null, 2))
+  await boot(extra)
+}
+
+/** 用同一个数据目录重建服务：账号文件与会话都沿用磁盘上的内容，等价于重启进程后再启动。 */
+async function restart(extra: BootOptions = {}) {
+  await app.close()
+  await boot(extra)
 }
 
 async function login(u = "admin", p = TEST_PASS, headers: Record<string, string> = {}) {
@@ -93,7 +106,7 @@ describe("账号密码登录", () => {
     await mk()
     const r = await login()
     expect(r.statusCode).toBe(200)
-    expect(j(r).user).toEqual({ username: "admin", role: "admin", mustChangePassword: false })
+    expect(j(r).user).toEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
     const sc = String(r.headers["set-cookie"])
     expect(sc).toContain(`${SESSION_COOKIE}=`)
     expect(sc).toContain("HttpOnly")
@@ -246,6 +259,278 @@ describe("自助改密的写故障", () => {
     expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(200)
     expect((await chg(c, TEST_PASS, NEW_PASS)).json()).toEqual({ ok: true })
     expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(200)
+  })
+})
+
+describe("个人资料显示名", () => {
+  const usersFile = () => path.join(dir, "eabot_config", "smbot_admin_users.json")
+  const sessionsFile = () => path.join(dir, "eabot_config", "smbot_admin_sessions.json")
+  const usersJson = () => readFileSync(usersFile(), "utf8")
+  const adminRow = () => JSON.parse(usersJson()).users[0]
+  const me = (cookie: string) => app.inject({ url: "/api/auth/me", headers: { cookie } })
+  /** 以 JSON 发送 PUT /api/auth/profile。 */
+  const put = (payload: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method: "PUT", url: "/api/auth/profile", headers: { "content-type": "application/json", ...headers }, payload: JSON.stringify(payload) })
+  const label = (v: unknown) => JSON.stringify(v) ?? "no-body"
+
+  it("旧记录没有 displayName：登录与 me 回退为 username，账号文件不会为了补字段被改写", async () => {
+    await mk()
+    const before = usersJson()
+    expect(adminRow()).not.toHaveProperty("displayName")
+    const r = await login()
+    expect(j(r).user).toStrictEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
+    const res = await me(cookieOf(r))
+    expect(res.statusCode).toBe(200)
+    expect(j(res).user).toStrictEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
+    expect(usersJson()).toBe(before)
+  })
+
+  it("手改过的账号文件：displayName 或 name 缺失、空串、纯空白、非字符串，都按 显示名 > 姓名 > 登录账号 逐级回退", async () => {
+    await mk()
+    const seeded = adminRow()
+    // [本人设置的 displayName, 管理员录入的 name, 期望展示]
+    const cases: Array<[unknown, unknown, string]> = [
+      [undefined, undefined, "legacy"],
+      ["", "张三", "张三"],
+      ["   ", "张三", "张三"],
+      [123, "张三", "张三"],
+      [null, "张三", "张三"],
+      [" 值班张三 ", "张三", "值班张三"],
+      [undefined, "张三", "张三"],
+      [undefined, "   ", "legacy"],
+      [undefined, 123, "legacy"],
+      [undefined, null, "legacy"],
+    ]
+    const withField = (key: string, value: unknown) => (value === undefined ? {} : { [key]: value })
+    const users = cases.map(([displayName, name], i) => ({
+      id: i + 1,
+      username: `legacy-${i}`,
+      passwordHash: seeded.passwordHash,
+      mustChangePassword: false,
+      createdAt: seeded.createdAt,
+      updatedAt: seeded.updatedAt,
+      ...withField("name", name),
+      ...withField("displayName", displayName),
+    }))
+    writeFileSync(usersFile(), JSON.stringify({ users }, null, 2))
+    for (const [index, [, , expected]] of cases.entries()) {
+      const username = `legacy-${index}`
+      expect(auth.verifyLogin(username, TEST_PASS)?.displayName, username).toBe(expected === "legacy" ? username : expected)
+    }
+  })
+
+  it("平台账号：显示名默认取管理员录入的姓名；完成首次改密后才能自行设置，之后管理员重置密码也不丢", async () => {
+    await mk()
+    const created = auth.createPlatformUser({ username: "t00990001", name: "张三", email: "zhangsan@example.com" })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    // 登录身份带回有效显示名；账号管理接口的投影保持原样，不混入 displayName
+    const first = await login("t00990001", created.initialPassword)
+    expect(j(first).user).toStrictEqual({ username: "t00990001", role: "user", mustChangePassword: true, displayName: "张三" })
+    expect(auth.listPlatformAccounts().find((account) => account.id === created.user.id)).toEqual(created.user)
+
+    const c = cookieOf(first)
+    // 未完成首次改密：个人资料与其它非自助接口一样被门禁拦下
+    const gated = await put({ displayName: "值班张三" }, { cookie: c })
+    expect(gated.statusCode).toBe(403)
+    expect(j(gated).code).toBe("password_change_required")
+    const changed = await app.inject({
+      method: "POST",
+      url: "/api/auth/change-password",
+      headers: { cookie: c },
+      payload: { currentPassword: created.initialPassword, newPassword: NEW_PASS },
+    })
+    expect(changed.statusCode).toBe(200)
+    expect((await put({ displayName: "值班张三" }, { cookie: c })).statusCode).toBe(200)
+    expect(j(await me(c)).user).toStrictEqual({ username: "t00990001", role: "user", mustChangePassword: false, displayName: "值班张三" })
+
+    // 管理员重置密码：旧密码与该账号的会话失效，本人设置的显示名保留
+    const reset = auth.resetPlatformPassword(created.user.id)
+    expect(reset.ok).toBe(true)
+    if (!reset.ok) return
+    expect((await me(c)).statusCode).toBe(401)
+    const again = await login("t00990001", reset.initialPassword)
+    expect(j(again).user).toStrictEqual({ username: "t00990001", role: "user", mustChangePassword: true, displayName: "值班张三" })
+  })
+
+  it("修改显示名：只改 displayName 与 updatedAt，密码、用户名、会话都不动，原 Cookie 继续可用", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const other = cookieOf(await login())
+    const before = adminRow()
+    const sessionsBefore = readFileSync(sessionsFile(), "utf8")
+
+    const r = await put({ displayName: "  值班经理  " }, { cookie: c })
+    expect(r.statusCode).toBe(200)
+    expect(j(r)).toStrictEqual({ ok: true, user: { username: "admin", role: "admin", mustChangePassword: false, displayName: "值班经理" } })
+
+    const after = adminRow()
+    // 除 displayName / updatedAt 之外逐字段不变（含 passwordHash、username、id、mustChangePassword、createdAt）
+    expect(after).toStrictEqual({ ...before, displayName: "值班经理", updatedAt: after.updatedAt })
+    expect(after.updatedAt >= before.updatedAt).toBe(true)
+    expect(Object.keys(after).sort()).toEqual([...Object.keys(before), "displayName"].sort())
+    // 会话文件一字未动：资料变更不销毁、不重发会话
+    expect(readFileSync(sessionsFile(), "utf8")).toBe(sessionsBefore)
+    expect(auth.sessionCount()).toBe(2)
+
+    expect(j(await me(c)).user.displayName).toBe("值班经理")
+    expect((await me(other)).statusCode).toBe(200)
+    expect((await app.inject({ url: "/api/admin/status", headers: { cookie: c } })).statusCode).toBe(200)
+    // 原密码仍可登录，登录响应带回新的显示名
+    const again = await login()
+    expect(again.statusCode).toBe(200)
+    expect(j(again).user.displayName).toBe("值班经理")
+  })
+
+  it("修改后重建服务（等同重启）仍能读到新的显示名，会话也未失效", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    expect((await put({ displayName: "张三" }, { cookie: c })).statusCode).toBe(200)
+    await restart()
+    const res = await me(c)
+    expect(res.statusCode).toBe(200)
+    expect(j(res).user.displayName).toBe("张三")
+    expect(j(await login()).user.displayName).toBe("张三")
+  })
+
+  it("规则与前端一致：先 trim，再按 Unicode 码点计长（40 通过、41 拒绝），只拒绝换行与控制字符", async () => {
+    expect(checkDisplayName(" 字\u00a0三\u3000 ")).toEqual({ ok: true, value: "字\u00a0三" })
+    expect(checkDisplayName("张三\n")).toEqual({ ok: true, value: "张三" })
+    expect(checkDisplayName("字\u00a0三")).toEqual({ ok: true, value: "字\u00a0三" })
+    expect(checkDisplayName("😀".repeat(DISPLAY_NAME_MAX))).toEqual({ ok: true, value: "😀".repeat(DISPLAY_NAME_MAX) })
+    expect(checkDisplayName("😀".repeat(DISPLAY_NAME_MAX + 1))).toEqual({ ok: false, error: `显示名称最多 ${DISPLAY_NAME_MAX} 个字符` })
+    expect(checkDisplayName(42)).toEqual({ ok: false, error: "显示名称必须是字符串" })
+    expect(checkDisplayName("  ")).toEqual({ ok: false, error: "显示名称不能为空" })
+    // emoji 连写里的 ZWJ（U+200D）、变体选择符（U+FE0F）以及各国文字都放行
+    const joined = "\u{1F9D1}\u200D\u{1F4BC}"
+    expect(checkDisplayName(joined)).toEqual({ ok: true, value: joined })
+    expect(checkDisplayName("\u2764\uFE0F")).toEqual({ ok: true, value: "\u2764\uFE0F" })
+    const intl = "Jos\u00E9 N\u00FA\u00F1ez e\u0301 \u0645\u06CC\u200C\u0631\u0648\u0645"
+    expect(checkDisplayName(intl)).toEqual({ ok: true, value: intl })
+    // 字符规则与前端完全一致：只拒绝 Cc / Zl / Zp，不另加格式字符黑名单
+    expect(checkDisplayName("\u5F20\u200B\u4E09").ok).toBe(true)
+
+    await mk()
+    const c = cookieOf(await login())
+    const max = "😀".repeat(DISPLAY_NAME_MAX)
+    expect((await put({ displayName: ` ${max} ` }, { cookie: c })).statusCode).toBe(200)
+    expect(adminRow().displayName).toBe(max)
+    expect(j(await me(c)).user.displayName).toBe(max)
+    const emoji = `张三 ${joined}`
+    expect((await put({ displayName: emoji }, { cookie: c })).statusCode).toBe(200)
+    expect(adminRow().displayName).toBe(emoji)
+  })
+
+  it("字段校验：非字符串、缺字段、空、超长、换行/控制字符一律 400，且不落盘", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const before = usersJson()
+    const bad: unknown[] = [
+      null, 123, true, "x", [], {},
+      { displayName: null }, { displayName: 123 }, { displayName: ["x"] }, { displayName: { value: "x" } },
+      { displayName: "" }, { displayName: "   " }, { displayName: "\u3000" },
+      { displayName: "a".repeat(DISPLAY_NAME_MAX + 1) },
+      { displayName: "😀".repeat(DISPLAY_NAME_MAX + 1) },
+      { displayName: "a\nb" }, { displayName: "a\rb" }, { displayName: "a\tb" },
+      { displayName: "a\u0000b" }, { displayName: "a\u000bb" }, { displayName: "a\u0085b" },
+      { displayName: "a\u2028b" }, { displayName: "a\u2029b" },
+    ]
+    for (const payload of bad) {
+      const r = await put(payload, { cookie: c })
+      expect(r.statusCode, label(payload)).toBe(400)
+    }
+    // 没有请求体、或不是 JSON 对象（text/plain 原始串）同样 400，并带回 ok:false
+    const noBody = await app.inject({ method: "PUT", url: "/api/auth/profile", headers: { cookie: c } })
+    expect(noBody.statusCode).toBe(400)
+    expect(j(noBody).ok).toBe(false)
+    const text = await app.inject({ method: "PUT", url: "/api/auth/profile", headers: { cookie: c, "content-type": "text/plain" }, payload: "{not json" })
+    expect(text.statusCode).toBe(400)
+
+    expect(usersJson()).toBe(before)
+    expect(j(await me(c)).user.displayName).toBe("admin")
+  })
+
+  it("请求体多带字段（用户名、权限、密码哈希、id）一律 400：这些不经过个人资料接口", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const before = usersJson()
+    const extras = [{ username: "root" }, { mustChangePassword: false }, { passwordHash: "scrypt$x" }, { id: 2 }, { role: "superadmin" }]
+    for (const extra of extras) {
+      const r = await put({ displayName: "新名字", ...extra }, { cookie: c })
+      expect(r.statusCode, JSON.stringify(extra)).toBe(400)
+      expect(j(r).ok).toBe(false)
+    }
+    expect(usersJson()).toBe(before)
+    expect(j(await me(c)).user).toStrictEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
+  })
+
+  it("未登录、伪造 Cookie、仅 Bearer 令牌、已退出或已过期的会话都不能修改个人资料", async () => {
+    await mk()
+    const before = usersJson()
+    const bearer = { authorization: "Bearer test-token-value" }
+    expect((await put({ displayName: "x" })).statusCode).toBe(401)
+    expect((await put({ displayName: "x" }, { cookie: `${SESSION_COOKIE}=forged` })).statusCode).toBe(401)
+    expect((await put({ displayName: "x" }, bearer)).statusCode).toBe(401)
+    expect((await put({ displayName: "x" }, { ...bearer, cookie: `${SESSION_COOKIE}=forged` })).statusCode).toBe(401)
+    // 同一个 Bearer 令牌访问其它管理接口是通的：401 来自“令牌方式不能改个人资料”，不是令牌失效
+    expect((await app.inject({ url: "/api/admin/status", headers: bearer })).statusCode).toBe(200)
+
+    const c = cookieOf(await login())
+    expect((await app.inject({ method: "POST", url: "/api/auth/logout", headers: { cookie: c } })).statusCode).toBe(200)
+    expect((await put({ displayName: "x" }, { cookie: c })).statusCode).toBe(401)
+
+    const d = cookieOf(await login())
+    auth.expireAllSessions()
+    expect((await put({ displayName: "x" }, { cookie: d })).statusCode).toBe(401)
+    expect(usersJson()).toBe(before)
+  })
+
+  it("落盘失败按写故障口径返回 500 且不报成功，原文件不变；恢复后可以再保存", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const before = usersJson()
+    // 占住原子写的临时文件名（同名目录），让这次写入必然失败
+    const blocker = usersFile() + ".tmp"
+    mkdirSync(blocker)
+    try {
+      const r = await put({ displayName: "新名字" }, { cookie: c })
+      // 与自助改密同一套失败口径：固定文案 + 机器可读 code，不回显路径
+      expect(r.statusCode).toBe(500)
+      expect(r.json()).toEqual({ ok: false, error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
+      expect(r.body).not.toContain("smbot-auth-")
+      expect(usersJson()).toBe(before)
+      expect(j(await me(c)).user.displayName).toBe("admin")
+    } finally {
+      rmSync(blocker, { recursive: true, force: true })
+    }
+    expect((await put({ displayName: "新名字" }, { cookie: c })).statusCode).toBe(200)
+    expect(adminRow().displayName).toBe("新名字")
+  })
+
+  it("服务层：账号不存在不是成功；非法值绕过路由也写不进；账号文件读不出来时抛错且不覆盖原文件", async () => {
+    await mk()
+    expect(auth.updateProfile(999, "新名字")).toBeNull()
+    expect(() => auth.updateProfile(1, "bad\nname")).toThrow()
+    expect(adminRow()).not.toHaveProperty("displayName")
+    for (const broken of ['{"users": [', '{"users": "nope"}', "[]", "null"]) {
+      writeFileSync(usersFile(), broken)
+      expect(() => auth.updateProfile(1, "新名字"), broken).toThrow()
+      expect(usersJson()).toBe(broken)
+    }
+  })
+
+  it("改过显示名后仍能正常改密码，显示名保留", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    expect((await put({ displayName: "张三" }, { cookie: c })).statusCode).toBe(200)
+    const r = await app.inject({
+      method: "POST",
+      url: "/api/auth/change-password",
+      headers: { cookie: c },
+      payload: { currentPassword: TEST_PASS, newPassword: NEW_PASS },
+    })
+    expect(r.statusCode).toBe(200)
+    expect(j(await login("admin", NEW_PASS)).user).toStrictEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "张三" })
   })
 })
 
