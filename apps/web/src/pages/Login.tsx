@@ -51,20 +51,14 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
       <Brand inverse onBrand iconSize={40} subtitle="SERVICE MANAGER" className="relative z-10" />
       <div className="relative z-10 flex max-w-[560px] flex-1 flex-col justify-center gap-7">
         <h1 className="text-[42px] font-semibold leading-[1.3] tracking-tight text-banner-foreground xl:text-[46px]">让每一次服务，<br />都更聪明。</h1>
-        <p className="text-lg leading-8 text-banner-foreground/90">按角色分配助手，<br />在同一个工作台管理权限和查看会话记录。</p>
+        <p className="text-lg leading-8 text-banner-foreground">按角色分配助手，<br />在同一个工作台管理权限和查看会话记录。</p>
         <div className="flex flex-wrap gap-3">
           {features.map(({ icon: Icon, label }) => <span key={label} className="inline-flex items-center gap-2 rounded-full border border-banner-foreground/10 bg-banner-chip px-4 py-2.5 text-sm font-medium text-banner-foreground">
             <Icon className="size-4" />{label}
           </span>)}
         </div>
       </div>
-      <div className="relative z-10 flex flex-col gap-5 rounded-[20px] border border-banner-foreground/15 bg-banner-chip p-6">
-        <p className="text-sm font-medium text-banner-foreground">一个工作台，连接完整服务流程</p>
-        <div className="grid grid-cols-3 gap-4 text-xs text-banner-foreground/90">
-          <span>ACP 助手问答</span><span>分角色授权</span><span>会话记录追溯</span>
-        </div>
-      </div>
-      <p className="relative z-10 text-xs text-banner-foreground/70">© 2026 Service Manager · 企业数字员工</p>
+      <p className="relative z-10 text-xs text-banner-foreground">© 2026 Service Manager · 企业数字员工</p>
     </section>
 
     <section className="flex items-center justify-center px-6 py-12 sm:px-12">
@@ -105,12 +99,9 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
             <Button type="submit" form="login-form" size="lg" className="w-full" disabled={!can}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在登录…' : '登录'}</Button>
           </CardFooter>
         </Card>
-        <Alert variant="info">
-          <ShieldCheck />
-          <AlertTitle>登录会话有效期 7 天</AlertTitle>
-          <AlertDescription>首次登录或密码过期时将要求修改密码</AlertDescription>
-        </Alert>
-        <p className="text-center text-xs text-muted-foreground">安全登录 · 数据加密传输</p>
+        <p className="flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
+          <ShieldCheck aria-hidden className="size-3.5" />安全登录 · 会话有效期 7 天
+        </p>
       </div>
     </section>
   </main>

@@ -227,7 +227,8 @@ export function App() {
           <AppSidebar route={route} section={section} navigate={navigate} />
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
-              <SidebarTrigger type="button" className="lg:hidden" aria-label="打开导航" />
+              {/* 窄屏下与右侧账户按钮同排：安装版触发器默认 28px，这里提到与默认按钮相同的 32px。 */}
+              <SidebarTrigger type="button" size="icon" className="lg:hidden" aria-label="打开导航" />
               <AccountMenu
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}

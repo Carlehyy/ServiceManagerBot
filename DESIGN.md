@@ -95,14 +95,16 @@
 
 | 令牌 | 浅色 | 深色 | 用途 |
 | --- | --- | --- | --- |
-| `primary` | `#ec4141` | `#ef4f4f` | 主操作、选中态、品牌徽章、链接 |
+| `primary` | `#d83434` | `#da3636` | 主操作、选中态、品牌徽章、链接 |
 | `primary-foreground` | `#ffffff` | `#ffffff` | 红底上的文字 |
 | `accent` | `#fdebec` | `#33232a` | 品牌淡底：菜单项选中、高亮行 |
 | `accent-foreground` | `#c82f3b` | `#ff9da4` | 淡底上的文字 |
 | `sidebar` | `#1d1e26` | `#18191f` | 侧栏与壳层底色（两种主题下都是深色） |
-| `sidebar-foreground` | `#a9acb8` | `#a9acb8` | 侧栏文字 |
-| `sidebar-accent` | `#ec4141` | `#ef4f4f` | 侧栏选中项底色，文字为白 |
-| `banner-*` | `#ef4b4b → #d03c4b` | `#d94545 → #b93241` | 仅登录页品牌横幅 |
+| `sidebar-foreground` | `#b4b7c3` | `#b4b7c3` | 侧栏文字 |
+| `sidebar-accent`（`sidebar-primary` 同值） | `#d83434` | `#da3636` | 侧栏选中项底色，文字为白 |
+| `banner-*` | `#d83434 → #b02a3a`，胶囊底 `#b5283a` | `#d63535 → #a8262e`，胶囊底 `#ab2830` | 仅登录页品牌横幅 |
+
+品牌红取 `#d83434` 而不是更亮的红，是为了对比度：白字在其上是 4.71:1（深色 `#da3636` 为 4.60:1），主按钮与侧栏选中态的 14px 白字才达到正文级的 4.5:1；更亮的 `#ec4141` 只有 3.89:1。侧栏文字 `#b4b7c3` 同理——`Sidebar` 自带的分组标签是 70% 透明，合成后仍有 4.77:1。横幅渐变两端与胶囊底上的白字分别是 4.71、6.48、6.31，所以横幅里的文字一律不透明。调整这些令牌前先复核对比度（正文 ≥ 4.5:1，大字与图形 ≥ 3:1）。
 
 ### 状态（ReUI 扩展令牌，取官方值）
 
@@ -123,21 +125,24 @@
 - **实色底上不用 `*-foreground` 以外的文字色，也不在实色 `bg-<state>` 上用 `text-<state>-foreground`。** 实色徽章与实色按钮自带正确的文字色。
 - **状态色不外溢。** 不给 `Card`、`Frame`、图标底座随意加状态色；唯一的彩色块是徽章、提示条和对话框里的 `AlertDialogMedia`（红色淡底 + 垃圾桶图标）。
 - **深色模式逐项检查。** 令牌会自动切换；任何手写颜色都要同时看两种主题的对比度（正文 ≥ 4.5:1）。
+- **彩色底上的文字不用透明度。** 实色按钮、侧栏选中态、品牌横幅上的字一律不透明；需要弱化层级时换更小的字号或换成中性色文字，不要降低透明度。
 
 ### 业务状态映射
 
-同一业务含义在所有页面用同一个变体，不再各页自定。
+同一业务含义在所有页面用同一个变体，不再各页自定。先看徽章出现在哪里：列表里逐行重复的状态，和页面上只出现一次的结果性提示，用的是两套规则。
 
-| 业务含义 | 徽章变体 |
-| --- | --- |
-| 成功、在线、已启用、已通过、已完成 | `success-light` |
-| 信息、同步中、机器人、助手、草稿 | `info-light` |
-| 待处理、降级、即将过期、需关注 | `warning-light` |
-| 失败、离线、已禁用、错误、异常 | `destructive-light` |
-| 管理员、当前用户、品牌相关 | `primary-light` |
-| ID、版本、数量、类型、环境等技术标签 | `outline` |
+| 业务含义 | 单处的结果性提示 | 列表里逐行重复的状态 |
+| --- | --- | --- |
+| 正常、在线、已上线、已启用、已通过、已完成、已回复 | `success-light` | `outline` |
+| 信息、同步中、草稿 | `info-light` | `outline` |
+| 待处理、降级、即将过期、已下线、待修改密码 | `warning-light` | `warning-light` |
+| 失败、离线、已禁用、错误、异常、黑名单 | `destructive-light` | `destructive-light` |
+| 管理员、当前用户 | `primary-light` | 角色是事实标签，用 `outline` |
+| 来源、类型、范围、ID、版本、数量、环境 | `outline` | `outline` |
 
-一行最多一个状态徽章；其余用中性 `outline` 或直接写成文字。
+- 一列里十行有九行相同的状态不需要颜色：颜色只留给需要被看见的少数行（待处理、失败）。`success-light`、`primary-light`、`info-light` 因此不进入逐行重复的列表列，只用于“创建成功”“已检测到”这类只出现一次的结论。
+- 映射函数集中放（会话页在 `sessions/sessionsFormat.ts`、`sessions/sessionsFlow.ts`），不在页面里各写一套三元表达式。
+- 一行最多一个彩色徽章；其余用中性 `outline` 或直接写成文字。
 
 ## 排版
 
@@ -146,9 +151,10 @@
 | 页面标题 | `<h1 className="text-lg font-semibold tracking-tight">` | 每页一个，位于页头左侧 |
 | 页面描述 | `text-sm text-muted-foreground`，与标题 `gap-0.5` | 页头标题下，一句话 |
 | 区块标题 | `FrameTitle` / `CardTitle`，**不写尺寸类** | 面板标题栏 |
+| 卡内节标题 | `<h3 className="text-sm font-medium">`，所在 `<section>` 用 `aria-labelledby` 指向它 | 一张 `Card` 里的两节以上内容 |
 | 区块描述 | `FrameDescription` / `CardDescription` | 面板标题下 |
 | 正文 | `text-sm` | 表格内容、表单、说明 |
-| 辅助信息 | `text-xs text-muted-foreground` | 时间戳、计数、表头说明 |
+| 辅助信息 | `text-xs text-muted-foreground` | 时间戳、计数、字段说明 |
 | 关键数值 | `text-2xl font-semibold tracking-tight tabular-nums` | 概览卡片里唯一的焦点数字 |
 | 等宽 | `font-mono` | ID、密钥、日志、代码；不用于普通正文 |
 
@@ -178,16 +184,23 @@
 | `Empty` | 空状态 | 标题、一句话、一个主操作 |
 
 - 一屏尽量只用一种容器家族。既有指标又有表格时：指标用 `Card`、表格用 `Frame`。`Card` 与 `Frame` 不互相嵌套。
+- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
 - 面板永远是 `Frame` 或 `Card`，不是带 `rounded-* border bg-card` 的 `div`。
 - 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。唯一例外：`Frame` 里的 `data-grid` 外层写 `<FramePanel className="p-0">`。
-- 密度：操作面默认用默认密度，表格与工具栏内的控件用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
+- 密度：操作面默认用默认密度；筛选行里的控件一律默认尺寸（与输入框同高），只有表格行内的操作用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
+
+### 工具栏与筛选行
+
+- 同一行的控件必须同高：`Input`、`InputGroup`、`SelectTrigger`、`ToggleGroup`、`Button` 并排时全部用默认尺寸（32px）。`Input` 没有 `size` 参数，所以一行里只要出现输入框，其余控件就不写 `size="sm"`。
+- 筛选条件就地排布（搜索框、状态选择、类型切换），两三个条件不用 `@reui/filters`——官方文档明确它是给大量条件的场景用的。
+- 分页用 `DataGridPagination` 的默认尺寸，不单独把每页行数与页码按钮改小。
 
 ## 组件规则
 
 ### 按钮
 
 - 每个区域一个主操作（`variant="default"`），其余次要动作用 `variant="outline"`，行内与表格里的动作用 `variant="ghost"`，危险动作用 `variant="destructive"`。没有“第二个红色按钮”。
-- 尺寸按位置选：工具栏、表格行、密集面板用 `size="sm"`；表单、对话框、页头主操作用默认；`size="lg"` 只用于登录等流程页。
+- 尺寸按位置选：与输入框、选择器同行的按钮用默认尺寸；表格行操作与整行只有按钮的工具行用 `size="sm"`；表单、对话框、页头主操作用默认；`size="lg"` 只用于登录等流程页。
 - 图标放在按钮内不写 `size-*`（控件会定尺寸）；纯图标按钮用 `icon-sm` / `icon` 并写 `aria-label`。图标在文字左边：`data-icon="inline-start"`。
 - 提交中把图标换成 `<Spinner data-icon="inline-start" />` 并 `disabled`，不要只变文字。
 - 不存在实心红的危险按钮：危险确认按下面的 `AlertDialog` 范式表达。
@@ -230,9 +243,10 @@
 
 ### 表格
 
-- 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useReactTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数传给 `rowCount`。
-- 纯展示的短列表用 `Table`（`TableHeader` / `TableBody` / `TableRow` / `TableHead` / `TableCell`），放在 `Frame` 或 `Card` 里。表头 `text-xs text-muted-foreground`，单元格 `text-sm`。
-- 行操作用 `variant="ghost" size="icon-xs"`（或 `size="sm"` 的文字按钮），对齐行尾；超过两个操作收进 `DropdownMenu`。
+- 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useReactTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数同时传给 `rowCount` 与 `recordCount`。
+- 纯展示的短列表用 `Table`（`TableHeader` / `TableBody` / `TableRow` / `TableHead` / `TableCell`），放在 `Frame` 或 `Card` 里。
+- 表头不写字号、颜色、字重覆盖类，也不加底色：`Table` 与 `data-grid` 各自的默认表头就是外观基线。
+- 行操作用 `variant="ghost" size="sm"` 的文字按钮或 `size="icon-xs"` 的图标按钮，对齐行尾；超过两个操作收进 `DropdownMenu`。
 - 状态列用徽章；ID、密钥列用 `font-mono text-xs`；数值列右对齐并 `tabular-nums`。
 - 表格在 `Frame` 内横向滚动，永远不让整页横向滚动。
 
@@ -241,7 +255,7 @@
 - 结构固定为 `Field` → `FieldLabel` → 控件 → 可选 `FieldDescription` / `FieldError`；`FieldGroup` 负责间距。
 - 标签在上，一句话说明在控件下方；必填不另加星号，错误用 `FieldError` 表达。
 - 一个表单一个主操作；按钮行放在 `DialogFooter` 或 `CardFooter`，取消在左（`variant="ghost"`），主操作在右。
-- 弹层里的表单控件用默认尺寸；密集面板里的筛选用 `size="sm"`。
+- 弹层与筛选行里的表单控件都用默认尺寸。
 
 ### 弹层
 

@@ -79,6 +79,8 @@ export function PushComposeTab() {
   const [now, setNow] = useState(() => Date.now())
   const { query, setQuery, state: search, refresh } = useRecipientSearch()
   const searchInputId = useId()
+  const recipientsHeadingId = useId()
+  const contentHeadingId = useId()
   // 员工目录登录：登录成功后重跑检索。
   const { login, begin: beginLogin, cancel: cancelLogin } = useDirectoryLogin(refresh)
 
@@ -198,37 +200,37 @@ export function PushComposeTab() {
     : undefined
 
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-    {/* 左列：工作区 */}
-    <div className="min-w-0 flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>收件人</CardTitle>
-          <CardDescription>在线检索员工目录（只返回在职人员）；一次发送只选择一位收件人。</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
+    {/* 左列：撰写区。收件人与内容同属一张表单，合在一个 Card 里用节标题分隔，
+        与右侧预览 Card 一起，同屏只有两个加框块。 */}
+    <Card className="min-w-0">
+      <CardHeader>
+        <CardTitle>新消息</CardTitle>
+        <CardDescription>先选择收件人，再编写内容；一次只发送给一位在职同事</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6">
+        <section className="flex flex-col gap-3" aria-labelledby={recipientsHeadingId}>
+          <h3 id={recipientsHeadingId} className="text-sm font-medium">收件人</h3>
           {recipient
             ? <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <IconTile size="sm" aria-hidden><UserRound /></IconTile>
                 <div className="min-w-0 flex-1"><RecipientSummary employee={recipient} /></div>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={clearRecipient} disabled={sending || previewing}><X data-icon="inline-start" />更换收件人</Button>
+              <Button type="button" variant="outline" onClick={clearRecipient} disabled={sending || previewing}><X data-icon="inline-start" />更换收件人</Button>
             </div>
             : <>
               <RecipientSearchInput id={searchInputId} value={query} onChange={setQuery} />
               <RecipientResults query={query} state={search} onPick={pickRecipient} maxRows action={directoryAction} onRetry={refresh} />
             </>}
-        </CardContent>
-      </Card>
+        </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>消息内容</CardTitle>
-          <CardDescription>支持加粗、斜体与列表；提交给后端的是受限结构化 JSON，不接收 HTML。</CardDescription>
-        </CardHeader>
-        <CardContent><RichTextEditor value={doc} onChange={changeDoc} disabled={sending} /></CardContent>
-      </Card>
-    </div>
+        <section className="flex flex-col gap-3" aria-labelledby={contentHeadingId}>
+          <h3 id={contentHeadingId} className="text-sm font-medium">消息内容</h3>
+          <RichTextEditor value={doc} onChange={changeDoc} disabled={sending} />
+          <p className="text-xs text-muted-foreground">支持加粗、斜体与列表；提交给后端的是受限结构化 JSON，不接收 HTML</p>
+        </section>
+      </CardContent>
+    </Card>
 
     {/* 右列：预览与发送 */}
     <div className="min-w-0 flex flex-col gap-4 lg:sticky lg:top-2">

@@ -25,7 +25,7 @@ export function ComingSoonPage({ path }: { path: RoutePath }) {
     desc={`${name}正在建设中，上线后将在此提供。`}
   />
 
-  return <div className="flex flex-col gap-6">
+  return <div className="flex flex-col gap-4">
     <PageHead title={title} />
     {sections.length === 0 ? empty(title) : <div className="flex flex-col gap-6">
       {sections.map(item => <section key={item.id} id={item.id} aria-labelledby={`${item.id}-title`} className="flex scroll-mt-4 flex-col gap-3">

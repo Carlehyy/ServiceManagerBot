@@ -13,20 +13,21 @@ export function PlatformUsersTable({ users, resettingId, onReset }: {
   return <Table className="min-w-[760px]">
     <TableCaption className="sr-only">平台登录账号列表</TableCaption>
     <TableHeader><TableRow>
-      <TableHead className="text-xs text-muted-foreground">工号</TableHead>
-      <TableHead className="text-xs text-muted-foreground">姓名</TableHead>
-      <TableHead className="text-xs text-muted-foreground">邮箱</TableHead>
-      <TableHead className="text-xs text-muted-foreground">角色</TableHead>
-      <TableHead className="text-xs text-muted-foreground">密码状态</TableHead>
-      <TableHead className="w-36 text-right text-xs text-muted-foreground">操作</TableHead>
+      <TableHead>工号</TableHead>
+      <TableHead>姓名</TableHead>
+      <TableHead>邮箱</TableHead>
+      <TableHead>角色</TableHead>
+      <TableHead>密码状态</TableHead>
+      <TableHead className="w-36 text-right">操作</TableHead>
     </TableRow></TableHeader>
     <TableBody>
       {users.map(account => <TableRow key={account.id}>
         <TableCell className="font-mono text-xs font-medium">{account.username}</TableCell>
         <TableCell className="max-w-40 whitespace-normal break-words">{account.name || '—'}</TableCell>
         <TableCell className="max-w-64 whitespace-normal break-all text-muted-foreground">{account.email || '—'}</TableCell>
-        <TableCell><Badge variant={account.role === 'admin' ? 'primary-light' : 'outline'}>{account.role === 'admin' ? '管理员' : '普通用户'}</Badge></TableCell>
-        <TableCell><Badge variant={account.mustChangePassword ? 'warning-light' : 'success-light'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
+        {/* 角色与“正常”都是事实和预期中的状态，用中性轮廓徽章；只有待修改密码需要提醒。 */}
+        <TableCell><Badge variant="outline">{account.role === 'admin' ? '管理员' : '普通用户'}</Badge></TableCell>
+        <TableCell><Badge variant={account.mustChangePassword ? 'warning-light' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
         <TableCell className="text-right">
           {account.role === 'admin'
             ? <span className="text-xs text-muted-foreground" aria-label="管理员账号不提供重置操作">—</span>

@@ -99,22 +99,25 @@
     --input: #d5d9e2;
     /* 焦点环用中性色：在红色实心按钮和白色输入框上都清晰可辨。 */
     --ring: var(--color-zinc-500);
-    --primary: #ec4141;
+    /* 品牌红取 #d83434：白字对比度 4.71:1，主按钮与侧栏选中态达到正文级的 AA 要求。 */
+    --primary: #d83434;
     --primary-foreground: #ffffff;
     --accent: #fdebec;
     --accent-foreground: #c82f3b;
     --destructive: #b42318;
     --code: #f0f2f6;
     --code-foreground: #20232d;
-    --banner-from: #ef4b4b;
-    --banner-to: #d03c4b;
+    /* 横幅渐变两端与胶囊底都保证白字 ≥ 4.5:1（4.71 / 6.48 / 6.31），横幅文字一律不透明。 */
+    --banner-from: #d83434;
+    --banner-to: #b02a3a;
     --banner-foreground: #ffffff;
-    --banner-chip: #c53444;
+    --banner-chip: #b5283a;
+    /* 侧栏文字提亮到 #b4b7c3：Sidebar 自带的分组标签是 /70 透明，合成后仍达到 4.77:1。 */
     --sidebar: #1d1e26;
-    --sidebar-foreground: #a9acb8;
-    --sidebar-primary: #ec4141;
+    --sidebar-foreground: #b4b7c3;
+    --sidebar-primary: #d83434;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #ec4141;
+    --sidebar-accent: #d83434;
     --sidebar-accent-foreground: #ffffff;
     --sidebar-border: #32333d;
     --sidebar-ring: var(--ring);
@@ -152,22 +155,22 @@
     --border: #2b2d36;
     --input: #34363f;
     --ring: var(--color-zinc-400);
-    --primary: #ef4f4f;
+    --primary: #da3636;
     --primary-foreground: #ffffff;
     --accent: #33232a;
     --accent-foreground: #ff9da4;
     --destructive: #ff7b72;
     --code: #111216;
     --code-foreground: #e7e9ee;
-    --banner-from: #d94545;
-    --banner-to: #b93241;
+    --banner-from: #d63535;
+    --banner-to: #a8262e;
     --banner-foreground: #ffffff;
-    --banner-chip: #b0311f;
+    --banner-chip: #ab2830;
     --sidebar: #18191f;
-    --sidebar-foreground: #a9acb8;
-    --sidebar-primary: #ef4f4f;
+    --sidebar-foreground: #b4b7c3;
+    --sidebar-primary: #da3636;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #ef4f4f;
+    --sidebar-accent: #da3636;
     --sidebar-accent-foreground: #ffffff;
     --sidebar-border: #2a2b33;
     --sidebar-ring: var(--ring);

@@ -279,12 +279,12 @@ export function PushKeysTab() {
           />
         ) : <Table className="min-w-[840px]">
           <TableHeader>
-            <TableRow className="bg-muted/50">
-              <TableHead className="text-xs text-muted-foreground">名称</TableHead>
-              <TableHead className="text-xs text-muted-foreground">范围</TableHead>
-              <TableHead className="text-xs text-muted-foreground">白名单收件人</TableHead>
-              <TableHead className="text-xs text-muted-foreground">创建时间</TableHead>
-              <TableHead className="w-44 text-xs text-muted-foreground">操作</TableHead>
+            <TableRow>
+              <TableHead>名称</TableHead>
+              <TableHead>范围</TableHead>
+              <TableHead>白名单收件人</TableHead>
+              <TableHead>创建时间</TableHead>
+              <TableHead className="w-44">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
