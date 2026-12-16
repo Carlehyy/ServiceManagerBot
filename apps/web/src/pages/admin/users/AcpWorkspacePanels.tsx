@@ -180,7 +180,7 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
     {profile && dialog === 'config' && <ConfigureDialog ctx={ctx} profile={profile} close={() => setDialog(null)} />}
     {(deleting || dialog === 'offline') && <Dialog open onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
       <DialogContent><DialogHeader><DialogTitle>{deleting ? '删除助手' : '下线助手'}</DialogTitle>
-        <DialogDescription className="wrap-anywhere">{deleting ? `确定删除「${name}」？助手配置将被移除，主机和运行环境会保留。` : `「${name}」将停止接收请求。配置会保留，重新上线后从新会话开始。`}</DialogDescription>
+        <DialogDescription className="wrap-anywhere">{deleting ? `确定删除「${name}」？该助手将被移除，主机和运行环境会保留。` : `「${name}」将停止接收请求。配置会保留，重新上线后从新会话开始。`}</DialogDescription>
       </DialogHeader><DialogFooter><Button variant="outline" disabled={saving} onClick={() => setDialog(null)}>取消</Button>
         <Button variant={deleting ? 'destructive-solid' : 'default'} disabled={locked} onClick={() => void (deleting ? remove() : toggle())}>{deleting ? '确认删除' : '确认下线'}</Button>
       </DialogFooter></DialogContent>

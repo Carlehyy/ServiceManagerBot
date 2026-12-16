@@ -26,7 +26,7 @@ export const DISPATCH_DENY_TEXT: Record<DispatchDenyReason, string> = {
   empty_text: "消息内容不能为空。",
   text_too_long: `消息内容超过 ${DISPATCH_TEXT_MAX} 字。`,
   actor_not_allowed: "签发令牌的后台账号没有绑定有效的 WeLink 工号，请联系机主在权限策略（access_policy 的 adminBindings）中补齐绑定。",
-  push_not_allowed: "绑定工号所在的角色没有开启即时派发，或推送范围是「仅原路回复」，请先在后台「角色配置」调整。",
+  push_not_allowed: "绑定工号所在的角色没有开启即时派发，或推送范围是「仅原路回复」，请先由管理员调整该角色的权限策略。",
   recipient_not_allowed: "收件人不在生效的人员白名单内。",
   recipient_out_of_scope: "收件人不在当前角色的推送范围内。",
   channel_unavailable: "派发通道未启用。",

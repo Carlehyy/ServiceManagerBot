@@ -9,7 +9,7 @@
 
 **正式运行形态是 TypeScript**：一个 Node 进程同时负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
 
-**ACP 是唯一 Agent 后端，支持本机 / SSH / WSL 三个运行位置**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。助手两种来源：后台「助手配置」按十种固定预设登记本机/SSH/WSL 助手（`eabot_config/acp-workspace.json`，不含凭据，保存立即生效），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）。未绑定/未开通的角色回固定提示，不回落 Pi/CodeAgent 等旧后端（见 `docs/architecture/local-acp.md`）。
+**ACP 是唯一 Agent 后端，支持本机 / SSH / WSL 三个运行位置**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。助手两种来源：后台「助手管理」按十种固定预设登记本机/SSH/WSL 助手（`eabot_config/acp-workspace.json`，不含凭据，保存立即生效），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）。角色分配与助手绑定由机主经 `PUT /api/admin/access-policy` 或修改配置维护。未绑定/未开通的角色回固定提示，不回落 Pi/CodeAgent 等旧后端（见 `docs/architecture/local-acp.md`）。
 
 Python 版（`earobot.py` / `eabot/`，原 PM2 名 `weitsmbot`，端口 4081/4082）**完整保留，仅作回退**，不要删除；相关历史配置键与数据文件原样保留以便回滚。升级以 TypeScript 自测为准，自测通过并约定维护窗口后再切换现网。
 
@@ -24,7 +24,7 @@ Node  dist/smbot/index.js
    ├─ 消息编排：严格入站治理（工号黑白名单/可证 @/策略关，fail closed）、会话隔离、意图路由
    ├─ Agent：ACP 助手，本机 / SSH / WSL 拉起（角色显式绑定，一助手一角色；无绑定回固定提示）
    ├─ 业务：CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 /推送 代发
-   ├─ 管理 API + 管理后台（同一进程；8 个页面，MCP 消息通道、独立消息推送面 /push 与推送 MCP）
+   ├─ 管理 API + 管理后台（同一进程；侧栏 8 个页面，Ctrl+K「更多页面」另有 /sessions 与 /push，MCP 消息通道、独立消息推送面 /push 与推送 MCP）
    └─ 开发期发送只进隔离发件箱，不连网关、不进生产群
 ```
 
@@ -57,8 +57,8 @@ npm start
 - **不**连接 WeLink 网关。不要设置 `SMBOT_CONNECT_GATEWAY=1`。
 - 发送只写 `data/smbot-dev/smbot-outbox.jsonl`。
 - 运行数据写 `data/smbot-dev/`，不覆盖现网 `data/FAQ.md`、`data/state.json` 等。
-- 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退。
-- `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**；治理模式下回调 `/send` 一律 410（外发验证走 `/推送`、后台手动派发或 MCP）。
+- 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退；数字员工页的「定时任务」分区建设中，本轮仅占位，不代表功能恢复。
+- `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**；治理模式下回调 `/send` 一律 410（外发验证走 `/推送`、角色派发 MCP 或独立消息推送页 `/push`）。
 
 完整运行、回退与切换步骤见 `docs/guides/runbook.md`。架构说明见 `docs/architecture/typescript-target.md`；ACP 助手登记与角色绑定见 `docs/architecture/local-acp.md`。最近一次完整自测记录见 `docs/releases/1.0.0-rc.2.md`（1.0.0-rc.1/rc.3 见 `CHANGELOG.md`）。Pi 后端与模型配置文档（`docs/architecture/pi-backend.md`、`pi-model-config.md`）已随本次升级转为历史参考。
 
@@ -106,7 +106,7 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-管理后台 8 个页面：`/overview` 运行总览、`/sessions` 会话记录、`/push` 消息推送（在线员工目录检索收件人、富文本编写、确认发送与推送密钥）、`/users` 用户配置（人员名单：白名单/黑名单同表，按工号在线解析姓名与部门）、`/roles` 角色配置（行为提示/推送授权/手动派发/角色成员）、`/assistants` 助手配置（本机、SSH、WSL 助手登记、远程主机管理与角色分配）、`/knowledge` 知识治理（建设中）、`/system` 系统配置。旧链接兼容：`/schedule` 跳 `/overview`、`/models` 跳 `/assistants`、`#users-people` 等旧锚点跳 `/users` 或 `/roles`。
+管理后台侧栏 8 个页面，按分组为：「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）；「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）；「知识治理」含 `/knowledge` 服务经理知识库（沿用原知识库空态页，改标题）；「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容：`/overview`、`/schedule`、`/system`、`/` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
 
 权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 
@@ -114,10 +114,10 @@ ServiceManagerBot/
 
 - ACP 助手是唯一答疑后端：未保存 `access_policy` 全员静默（fail closed）；已准入但角色未绑助手只回固定提示。切换顺序见 runbook「上线顺序警告」。
 - SSH/WSL 助手只依赖机主已有条件：远端机器自行安装适配器并完成 CLI 登录，本机 ssh 无提示可登录且主机已受信、WSL 发行版已装；机器人不安装/升级适配器、不用密码装密钥、不做远端文件传输（见 `docs/architecture/local-acp.md`）。
-- 旧 TS Pi 后端与「模型配置」页、定时任务、消息监听、旧 FAQ 工作台、自动修复均已下线；相关历史设计文档转为历史参考（见 `docs/README.md`），Python 侧代码、配置键与数据不动以便回滚。
+- 旧 TS Pi 后端与「模型配置」页、定时任务、消息监听、旧 FAQ 工作台、自动修复均已下线；数字员工页的「定时任务」分区仅为建设中占位，不代表功能恢复。相关历史设计文档转为历史参考（见 `docs/README.md`），Python 侧代码、配置键与数据不动以便回滚。
 - 群聊在协议验证器落地前整体静默是预期（含 @全体）；值班/验收口径按「群聊暂不可用、私聊可用」对待。
 - 中断 MR 检视的自动续跑/进度聚合在治理轨下整体关闭；CodeHub 写操作默认关闭。
-- `eabot_config/config.schema.json` 的 `access_policy` 已是现行瘦结构，历史 Python 能力键保留供回退；共享 `config.example.json` 保留作旧模板，TS 部署模板用 `eabot_config/smbot.config.example.json`（复制为 `config.json`），后台「系统配置」只显示现行字段。
+- `eabot_config/config.schema.json` 的 `access_policy` 已是现行瘦结构，历史 Python 能力键保留供回退；共享 `config.example.json` 保留作旧模板，TS 部署模板用 `eabot_config/smbot.config.example.json`（复制为 `config.json`）。原「系统配置」页已下线，上述字段由配置文件或管理接口维护。
 
 ## 发布
 

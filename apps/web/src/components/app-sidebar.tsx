@@ -1,19 +1,14 @@
+import { useState } from 'react'
 import {
-  Bot,
-  BookOpen,
+  ChevronRight,
   KeyRound,
-  LayoutDashboard,
   LogOut,
-  MessagesSquare,
-  Send,
-  Settings2,
   ShieldCheck,
   UserRound,
-  UsersRound,
-  type LucideIcon,
 } from 'lucide-react'
 import type { AuthUserView } from '@/lib/api'
-import { ADMIN_TABS, type RoutePath } from '@/lib/router'
+import { routeLabel, type RoutePath } from '@/lib/router'
+import { NAV_GROUPS, ROUTE_ICONS, sectionsOf } from '@/lib/nav'
 import { Brand } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
@@ -25,61 +20,88 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarSeparator,
   useSidebar,
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
-export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
-  '/overview': LayoutDashboard,
-  '/sessions': MessagesSquare,
-  '/push': Send,
-  '/users': UsersRound,
-  '/roles': ShieldCheck,
-  '/assistants': Bot,
-  '/knowledge': BookOpen,
-  '/system': Settings2,
-}
-
-export const NAV_GROUPS: Array<{ label: string; paths: RoutePath[] }> = [
-  { label: '运行', paths: ['/overview', '/sessions', '/push'] },
-  { label: '配置', paths: ['/users', '/roles', '/assistants'] },
-  { label: '拓展', paths: ['/knowledge', '/system'] },
-]
-
-function Navigation({ route, navigate }: { route: RoutePath; navigate: (path: RoutePath) => void }) {
+function Navigation({ route, section, navigate }: {
+  route: RoutePath
+  section: string
+  navigate: (path: RoutePath) => void
+}) {
   const { isMobile, setOpenMobile } = useSidebar()
+  // 手动展开/收起只对所在页面有效：切换页面后回到「只展开当前页所在父级」。
+  const [manual, setManual] = useState<{ route: RoutePath; expanded: Partial<Record<RoutePath, boolean>> }>({ route, expanded: {} })
+  const expanded = manual.route === route ? manual.expanded : {}
+  const setExpanded = (path: RoutePath, value: boolean) => setManual({ route, expanded: { ...expanded, [path]: value } })
+
   return <nav aria-label="管理后台主导航" className="flex flex-col gap-7">
     {NAV_GROUPS.map(group => (
       <SidebarGroup key={group.label} role="region" aria-label={group.label} className="p-0">
-          <SidebarGroupLabel asChild className="mb-3 h-auto px-3 text-[11px] font-medium text-sidebar-foreground/75">
-            <p>{group.label}</p>
-          </SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {group.paths.map(path => {
-                const label = ADMIN_TABS.find(([routePath]) => routePath === path)?.[1] ?? path
-                const Icon = ROUTE_ICONS[path]
-                const active = route === path
-                return <SidebarMenuItem key={path}>
-                  <SidebarMenuButton
-                    isActive={active}
-                    aria-current={active ? 'page' : undefined}
-                    className="h-[42px] gap-3 rounded-[10px] px-3"
-                    onClick={() => {
-                      navigate(path)
-                      if (isMobile) setOpenMobile(false)
-                    }}
+        <SidebarGroupLabel asChild className="mb-3 h-auto px-3 text-[11px] font-medium text-sidebar-foreground/75">
+          <p>{group.label}</p>
+        </SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {group.paths.map(path => {
+              const label = routeLabel(path)
+              const Icon = ROUTE_ICONS[path]
+              const sections = sectionsOf(path)
+              const active = route === path
+              const open = (expanded[path] ?? active) && sections.length > 0
+              const subId = `nav-sub-${path.slice(1)}`
+              return <SidebarMenuItem key={path}>
+                <SidebarMenuButton
+                  isActive={active}
+                  aria-current={active ? 'page' : undefined}
+                  className="h-[42px] gap-3 rounded-[10px] px-3"
+                  onClick={() => {
+                    navigate(path)
+                    if (sections.length > 0) setExpanded(path, true)
+                    if (isMobile) setOpenMobile(false)
+                  }}
+                >
+                  <Icon className={cn('size-[18px]', !active && 'text-sidebar-foreground group-hover/menu-button:text-sidebar-hover-foreground')} />
+                  <span>{label}</span>
+                </SidebarMenuButton>
+                {sections.length > 0 && <>
+                  {/* 折叠按钮与导航按钮做成兄弟节点：按钮不能嵌套，父级点击始终进入页面并展开分区。 */}
+                  <SidebarMenuAction
+                    aria-expanded={open}
+                    aria-controls={subId}
+                    aria-label={`${open ? '收起' : '展开'}${label}`}
+                    onClick={() => setExpanded(path, !open)}
                   >
-                    <Icon className={cn('size-[18px]', !active && 'text-sidebar-foreground group-hover/menu-button:text-sidebar-hover-foreground')} />
-                    <span>{label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
+                    <ChevronRight className={cn('transition-transform', open && 'rotate-90')} />
+                  </SidebarMenuAction>
+                  {open && <SidebarMenuSub id={subId}>
+                    {sections.map(item => {
+                      const itemActive = active && section === item.id
+                      return <SidebarMenuSubItem key={item.id}>
+                        <SidebarMenuSubButton asChild isActive={itemActive}>
+                          <a
+                            href={`${path}#${item.id}`}
+                            aria-current={itemActive ? 'location' : undefined}
+                            onClick={() => { if (isMobile) setOpenMobile(false) }}
+                          >
+                            <span>{item.label}</span>
+                          </a>
+                        </SidebarMenuSubButton>
+                      </SidebarMenuSubItem>
+                    })}
+                  </SidebarMenuSub>}
+                </>}
+              </SidebarMenuItem>
+            })}
+          </SidebarMenu>
+        </SidebarGroupContent>
       </SidebarGroup>
     ))}
   </nav>
@@ -108,8 +130,10 @@ function AccountActions({ user, onPassword, onLogout, mobile = false }: {
   </div>
 }
 
-export function AppSidebar({ route, navigate, user, onPassword, onLogout }: {
+export function AppSidebar({ route, section = '', navigate, user, onPassword, onLogout }: {
   route: RoutePath
+  /** 当前页内分区（地址栏锚点去掉 #），用于高亮二级菜单。 */
+  section?: string
   navigate: (path: RoutePath) => void
   user: AuthUserView
   onPassword: () => void
@@ -121,7 +145,7 @@ export function AppSidebar({ route, navigate, user, onPassword, onLogout }: {
       <Brand inverse />
     </SidebarHeader>
     <SidebarContent className="px-3 py-6">
-      <Navigation route={route} navigate={navigate} />
+      <Navigation route={route} section={section} navigate={navigate} />
     </SidebarContent>
     <SidebarFooter className="shrink-0 p-3">
       <AccountActions mobile={isMobile} user={user} onPassword={onPassword} onLogout={onLogout} />

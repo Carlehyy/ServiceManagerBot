@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Search } from 'lucide-react'
 import { ADMIN_TABS, type RoutePath } from '@/lib/router'
-import { ROUTE_ICONS } from '@/components/app-sidebar'
+import { HIDDEN_ROUTES, MORE_GROUP_LABEL, ROUTE_ICONS } from '@/lib/nav'
 import { Button } from '@/components/ui/button'
 import {
   CommandDialog,
@@ -33,6 +33,16 @@ export function GlobalSearch({ navigate }: { navigate: (path: RoutePath) => void
     setOpen(false)
   }
 
+  // 不在侧栏的页面（会话记录、消息推送）单独成组，仍可经搜索进入。
+  const visible = ADMIN_TABS.filter(([path]) => !HIDDEN_ROUTES.includes(path))
+  const hidden = ADMIN_TABS.filter(([path]) => HIDDEN_ROUTES.includes(path))
+  const item = ([path, label]: readonly [RoutePath, string]) => {
+    const Icon = ROUTE_ICONS[path]
+    return <CommandItem key={path} value={`${label} ${path}`} onSelect={() => go(path)}>
+      <Icon /><span>{label}</span><span className="ml-auto font-mono text-[10px] text-muted-foreground">{path}</span>
+    </CommandItem>
+  }
+
   return <>
     <Button
       type="button"
@@ -51,14 +61,8 @@ export function GlobalSearch({ navigate }: { navigate: (path: RoutePath) => void
       <CommandInput wrapperClassName="h-12 border-b" placeholder="搜索页面或功能" aria-label="搜索页面或功能" />
       <CommandList>
         <CommandEmpty>没有匹配的页面或功能</CommandEmpty>
-        <CommandGroup heading="页面导航">
-          {ADMIN_TABS.map(([path, label]) => {
-            const Icon = ROUTE_ICONS[path]
-            return <CommandItem key={path} value={`${label} ${path}`} onSelect={() => go(path)}>
-              <Icon /><span>{label}</span><span className="ml-auto font-mono text-[10px] text-muted-foreground">{path}</span>
-            </CommandItem>
-          })}
-        </CommandGroup>
+        <CommandGroup heading="页面导航">{visible.map(item)}</CommandGroup>
+        <CommandGroup heading={MORE_GROUP_LABEL}>{hidden.map(item)}</CommandGroup>
       </CommandList>
     </CommandDialog>
   </>

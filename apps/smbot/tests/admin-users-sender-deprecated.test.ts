@@ -1,5 +1,5 @@
 /**
- * 04 用户配置 — sender_whitelist / sender_blacklist「已弃用」语义回归（t3 测试核验）。
+ * 04 消息路由 — sender_whitelist / sender_blacklist「已弃用」语义回归（t3 测试核验）。
  *
  * schema 层（eabot_config/config.schema.json:73-84）声明：
  * 「已弃用：请改用 dm_whitelist 与 group_member_whitelist。运行时不再作为收消息名单。」

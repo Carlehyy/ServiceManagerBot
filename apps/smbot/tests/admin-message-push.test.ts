@@ -223,7 +223,7 @@ describe("Web 单人消息推送", () => {
   })
 })
 
-describe("目录批量解析（用户配置页展示姓名/部门）", () => {
+describe("目录批量解析（消息路由页展示姓名/部门）", () => {
   const shape = ({ name, employeeNo, account }: typeof FIRST) => ({ name, employeeNo, account, department: "合成部门" })
 
   it("登录后按账号批量解析：查到的给姓名部门，其余原样返回未解析；no-store、不发消息、不写审计", async () => {

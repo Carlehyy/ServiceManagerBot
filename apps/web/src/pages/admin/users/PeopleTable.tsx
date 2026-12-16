@@ -1,5 +1,5 @@
 /**
- * 用户配置页「人员名单」：一张表管全部消息入站——白名单可对话、黑名单静默拒收，群聊与私聊共用同一份工号名单。
+ * 消息路由页「人员名单」：一张表管全部消息入站——白名单可对话、黑名单静默拒收，群聊与私聊共用同一份工号名单。
  * 姓名与部门按工号在线解析、只用于展示（不写回策略）；目录不可用时回落为只显示工号，名单功能不受影响。
  *
  * 安全口径：所有操作只改草稿，保存入口由页面放在标题右侧（actions，仅在有未保存改动时渲染）；
@@ -45,7 +45,7 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
   saved: AccessPolicy
   operators: readonly PolicyOperator[]
   update: (fn: (p: AccessPolicy) => AccessPolicy) => void
-  /** 标题右侧、「添加人员」左边的操作区：用户配置页把保存入口放在这里。 */
+  /** 标题右侧、「添加人员」左边的操作区：消息路由页把保存入口放在这里。 */
   actions?: ReactNode
 }) {
   const [query, setQuery] = useState('')
@@ -121,7 +121,7 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
           </h2>
         </CardTitle>
         <CardDescription className="leading-6">
-          新人默认为游客。保存白名单后，可在「角色配置」中分配角色。群聊需由网关验证单独 @ 机器人，无法验证时不回复。
+          新人默认为游客，保存后生效。群聊需由网关验证单独 @ 机器人，无法验证时不回复。
         </CardDescription>
         <CardAction>
           <div className="flex flex-wrap items-center justify-end gap-2">

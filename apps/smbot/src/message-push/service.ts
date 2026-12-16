@@ -77,7 +77,7 @@ export class MessagePushService {
   }
 
   /**
-   * 批量解析 WeLink 账号的姓名/部门（用户配置页展示用）：只要来源仍有效即可，与推送范围无关——
+   * 批量解析 WeLink 账号的姓名/部门（消息路由页展示用）：只要来源仍有效即可，与推送范围无关——
    * 这里只读目录、不发消息、不落盘、不审计。目录实现没有批量接口时逐个按账号核验回落。
    */
   async lookup(accounts: readonly string[], source: PushSource): Promise<EmployeeLookup> {

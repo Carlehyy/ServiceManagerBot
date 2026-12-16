@@ -106,12 +106,12 @@ describe("退役接口不再触发", () => {
     await app.close()
   })
 
-  it("旧三角色接口固定 410 并指向新版用户配置", async () => {
+  it("旧三角色接口固定 410 并指向新版消息路由", async () => {
     const { app, get, put } = await appAt()
     const g = await get("/api/admin/roles")
     expect(g.statusCode).toBe(410)
     expect(g.json()).toMatchObject({ ok: false })
-    expect(g.json().error).toContain("新版用户配置")
+    expect(g.json().error).toContain("新版消息路由")
     const p = await put("/api/admin/roles", { admins: ["h00914276"] })
     expect(p.statusCode).toBe(410)
     expect(p.json().ok).toBe(false)

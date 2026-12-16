@@ -264,7 +264,7 @@ export interface MigrationPerson { id: string; sources: string[]; suggestedRole:
 /**
  * 仅做建议，不把旧列表（特别是仅群或命令许可）写成全局授权。
  * 旧黑名单（私聊黑名单与各群群内黑名单）并入 blocked 建议：严格轨不再读这些键，
- * 其中仍需拒收的人由管理员在用户配置里拉黑为全局黑名单。
+ * 其中仍需拒收的人由管理员在消息路由里拉黑为全局黑名单。
  */
 export function previewLegacyAccess(config: Record<string, unknown>): { people: MigrationPerson[]; blocked: string[]; groups: { allowed: string[]; blocked: string[] } } {
   const people = new Map<string, Set<string>>()

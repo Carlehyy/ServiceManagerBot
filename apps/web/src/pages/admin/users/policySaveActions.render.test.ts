@@ -111,11 +111,11 @@ describe('PolicyDraftFrame statusBar', () => {
   it('默认保留顶部保存条；statusBar=false 时不再输出保存条，仍渲染页面内容', () => {
     const withBar = page()
     expect(withBar).toContain('<h2')
-    expect(withBar).toContain('保存将同时提交用户、角色和助手配置页的权限草稿')
+    expect(withBar).toContain('保存将提交当前权限策略草稿')
     expect(withBar).toContain('重新加载策略')
     const withoutBar = page(false)
     expect(withoutBar).toContain('名单内容')
-    expect(withoutBar).not.toContain('保存将同时提交用户、角色和助手配置页的权限草稿')
+    expect(withoutBar).not.toContain('保存将提交当前权限策略草稿')
     expect(withoutBar).not.toContain('重新加载策略')
   })
 
@@ -148,13 +148,13 @@ describe('PolicyDraftFrame statusBar', () => {
 describe('UsersPage', () => {
   it('人员名单上方没有保存条和判定说明；无改动时标题右侧只有「添加人员」', () => {
     const html = renderToStaticMarkup(createElement(UsersPage))
-    expect(html).toContain('用户配置')
+    expect(html).toContain('消息路由')
     expect(html).toContain('人员名单')
     expect(html).toContain('添加人员')
-    for (const gone of ['保存将同时提交', '重新加载策略', '收到消息后如何判定', '保存权限策略', '撤销改动']) {
+    for (const gone of ['保存将提交当前权限策略草稿', '重新加载策略', '收到消息后如何判定', '保存权限策略', '撤销改动']) {
       expect(html, gone).not.toContain(gone)
     }
-    expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('用户配置'))
+    expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('消息路由'))
     expect(html.indexOf('data-slot="table"')).toBeGreaterThan(html.indexOf('人员名单'))
   })
 
@@ -168,6 +168,6 @@ describe('UsersPage', () => {
     expect(undo).toBeGreaterThan(title)
     expect(save).toBeGreaterThan(undo)
     expect(add).toBeGreaterThan(save)
-    expect(html).not.toContain('保存将同时提交')
+    expect(html).not.toContain('保存将提交当前权限策略草稿')
   })
 })

@@ -1,11 +1,11 @@
 /**
- * 04 用户配置 — 旧群名单键退役的回归（document-behavior）。
+ * 04 消息路由 — 旧群名单键退役的回归（document-behavior）。
  *
  * 背景：群聊与私聊统一按 access_policy 的工号黑白名单管控后，旧群门禁
  * （group_whitelist / group_blacklist / group_member_whitelist / group_member_blacklist）
  * 从后台通用配置接口退役。本用例锁定当前真实行为：
  * - 退役键经 PUT /api/admin/config 一律 400「已退役的配置键」，整次写入不落盘；
- * - group_ids 仍可编辑（MR 进度摘要仍消费，界面在系统配置页），GET 仍回显磁盘上的旧群名单（只读）；
+ * - group_ids 仍可编辑（MR 进度摘要仍消费，由通用配置接口编辑），GET 仍回显磁盘上的旧群名单（只读）；
  * - 旧纯函数 validateAclValues / evaluateInbound 行为冻结不变：legacy 测试轨与 Python 回退
  *   仍按旧名单语义运行，严格轨（classifyInbound）不再读取这些键
  *   （见 inbound-classify.test.ts）。

@@ -59,7 +59,7 @@ describe('基础组件', () => {
       createElement(BreadcrumbList, null,
         createElement(BreadcrumbItem, null, '管理工作区'),
         createElement(BreadcrumbSeparator),
-        createElement(BreadcrumbItem, null, createElement(BreadcrumbPage, null, '运行总览')),
+        createElement(BreadcrumbItem, null, createElement(BreadcrumbPage, null, '作战地图')),
       ),
     ))
     expect(html).toContain('aria-label="面包屑"')
@@ -140,25 +140,51 @@ describe('基础组件', () => {
 })
 
 describe('应用外壳', () => {
-  it('侧栏：七个页面入口、分组标签与当前页 aria-current', () => {
-    const html = renderToStaticMarkup(createElement(SidebarProvider, null,
-      createElement(AppSidebar, {
-        route: '/overview',
-        navigate: () => {},
-        user: { username: 'admin', mustChangePassword: false },
-        onPassword: () => {},
-        onLogout: () => {},
-      }),
-    ))
-    for (const label of ['运行总览', '会话记录', '用户配置', '角色配置', '助手配置', '知识治理', '系统配置']) {
+  const sidebar = (props: Partial<Parameters<typeof AppSidebar>[0]>) => renderToStaticMarkup(createElement(SidebarProvider, null,
+    createElement(AppSidebar, {
+      route: '/map',
+      navigate: () => {},
+      user: { username: 'admin', mustChangePassword: false },
+      onPassword: () => {},
+      onLogout: () => {},
+      ...props,
+    }),
+  ))
+
+  it('侧栏：四个分组、八个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
+    const html = sidebar({ route: '/map' })
+    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '服务经理知识库', '消息路由', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
-    for (const group of ['运行', '配置', '拓展']) expect(html).toContain(group)
+    for (const group of ['服务', '共享', '知识治理', '配置']) expect(html).toContain(group)
+    // 会话记录、消息推送只经全局搜索进入；用户配置、角色配置、系统配置、运行总览已改名或下线。
+    for (const gone of ['会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
+      expect(html).not.toContain(gone)
+    }
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).toContain('data-slot="sidebar-menu-button"')
     expect(html).toContain('admin')
     expect(html).toContain('修改密码')
     expect(html).toContain('退出登录')
+  })
+
+  it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
+    const html = sidebar({ route: '/todo', section: 'calendar' })
+    expect(html).toContain('href="/todo#projects"')
+    expect(html).toContain('href="/todo#calendar"')
+    expect(html).not.toContain('定时任务')
+    expect(html).not.toContain('热点话题速览')
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(html.match(/aria-current="location"/g)).toHaveLength(1)
+    expect(html).toContain('<a href="/todo#calendar" aria-current="location"')
+    expect(html).toContain('aria-controls="nav-sub-todo"')
+    expect(html).toContain('id="nav-sub-todo"')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html.match(/aria-expanded="false"/g)).toHaveLength(2)
+    expect(html).toContain('aria-label="收起待办事项"')
+    expect(html).toContain('aria-label="展开数字员工"')
+    // 地址栏没有分区时不高亮任何二级菜单
+    expect(sidebar({ route: '/todo' }).match(/aria-current="location"/g)).toBeNull()
   })
 
   it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {

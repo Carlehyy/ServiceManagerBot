@@ -1,5 +1,7 @@
 # 管理面 DESIGN.md 落地说明
 
+> 历史标注：后台导航已于 2026-12-16 重构；本文「七个 Tab」等描述仅对应当时设计范围，现行导航见 `apps/web/src/pages/admin/OWNERSHIP.md`。
+
 本轮唯一设计来源为仓库根目录 `DESIGN.md`；`docs/admin-ui-oil-design.md` 仅保留为历史记录。该来源是 getdesign.md 对公开界面的独立分析，与 mydealz 无隶属或背书关系，也不构成官方品牌授权。
 
 - **色彩与表面**：画布 `#f3f5f7`、卡片 `#ffffff`、发丝线 `#dfe1e4`；品牌绿 `#30a83c` 用于主操作和关键数字，浅底绿字使用 `#197e25`。热红、冷蓝、升势橙、强调紫和警告黄只承载状态。

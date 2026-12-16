@@ -6,7 +6,7 @@
  *   永远可编辑（即便共享 schema 落后一个版本），保证键名迁移（如单数扫描周期）平滑；
  * - 治理键（GOVERNED_CONFIG_KEYS）在新版权限策略接线后由 /api/admin/access-policy 管理，
  *   通用配置接口不再读写；严格轨（治理模式）下 MR 专属账号名单（STRICT_MR_ACCOUNT_KEYS）
- *   同样禁改——权限一律走新版用户配置，不再按配置名单放行；
+ *   同样禁改——权限一律走新版消息路由，不再按配置名单放行；
  * - 退役键（RETIRED_CONFIG_KEYS）随功能下线，任何模式都不再提供后台编辑；
  *   磁盘旧值仅作兼容读取（如 pi_cwd 只用于已知历史路径的出站脱敏）；
  * - 键名别名在 config/loader.ts 单点维护：读取兼容旧拼写，显示/保存都归一到现行键。
@@ -19,7 +19,7 @@
 const ADMIN_CONFIG_KEYS: ReadonlySet<string> = new Set([
   // 身份与称呼
   "bot_display_name", "bot_mention_names", "self_sender", "admin_acct",
-  // 群与接入控制（group_ids 仍被 MR 进度摘要消费，在系统配置页编辑；群白/黑名单与群内成员名单已退役，见 RETIRED_CONFIG_KEYS）
+  // 群与接入控制（group_ids 仍被 MR 进度摘要消费，由通用配置接口编辑；群白/黑名单与群内成员名单已退役，见 RETIRED_CONFIG_KEYS）
   "group_ids",
   "group_behaviors", "internal_group_ids", "public_sender_max_rounds",
   // 会话与群上下文
@@ -53,7 +53,7 @@ export const GOVERNED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "sender_whitelist", "sender_blacklist",
 ])
 
-/** 严格轨（治理模式）禁改的 MR 专属账号名单键：触发/进度权限一律走新版用户配置。 */
+/** 严格轨（治理模式）禁改的 MR 专属账号名单键：触发/进度权限一律走新版消息路由。 */
 export const STRICT_MR_ACCOUNT_KEYS: ReadonlySet<string> = new Set([
   "mr_progress_allowed", "mr_progress_allowed_by_group", "mr_review_trigger_accounts",
 ])

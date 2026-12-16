@@ -300,7 +300,7 @@ describe('withAgentRegistry：只替换登记表', () => {
   })
 })
 
-describe('roleAgentOptions：角色配置里的绑定下拉', () => {
+describe('roleAgentOptions：角色绑定下拉', () => {
   it('未绑定 + 已登记助手按登记顺序；已被其他角色绑定的助手禁用并注明占用角色', () => {
     const draft = policy({
       roles: {

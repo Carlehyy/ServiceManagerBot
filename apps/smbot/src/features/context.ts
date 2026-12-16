@@ -79,7 +79,7 @@ export function adminAcct(d: BotDeps): string {
   return String(d.live("admin_acct", "") || "")
 }
 
-/** 角色配置快照：两份名单缺省时从旧分散白名单 fail-safe 派生（acl/roles.ts 单一来源）。 */
+/** 旧角色名单快照：两份名单缺省时从旧分散白名单 fail-safe 派生（acl/roles.ts 单一来源）。 */
 function roleConfigOf(d: BotDeps): Record<string, unknown> {
   return {
     admins: d.live("admins", undefined),

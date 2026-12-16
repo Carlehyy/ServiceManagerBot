@@ -43,7 +43,7 @@ function PolicyStatusBar({ view, dirty, loading, saving, stale, canSave, onLoad,
             </Badge>
             {dirty && <Badge variant="warning">草稿未保存</Badge>}
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">保存将同时提交用户、角色和助手配置页的权限草稿。</p>
+          <p className="text-xs leading-5 text-muted-foreground">保存将提交当前权限策略草稿。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" onClick={onLoad} disabled={busy}>
@@ -69,7 +69,7 @@ export function usePolicyDraftControls() {
 }
 
 /**
- * 页面内的保存入口，给不显示顶部保存条的页面用（用户配置）：没有未保存改动时不渲染，
+ * 页面内的保存入口，给不显示顶部保存条的页面用（消息路由）：没有未保存改动时不渲染，
  * 有改动时给「保存权限策略」与「撤销改动」。加载或保存期间由外层框架整体 inert。
  */
 export function PolicySaveActions() {
@@ -77,13 +77,13 @@ export function PolicySaveActions() {
   if (!dirty) return null
   return <>
     <Button type="button" variant="ghost" size="sm" onClick={() => void load()} disabled={busy}
-      aria-label="撤销改动：放弃用户、角色和助手页的全部未保存改动，重新读取已保存的策略"
-      title="放弃未保存的改动（用户、角色和助手页共用一份草稿），重新读取已保存的策略">
+      aria-label="撤销改动：放弃全部未保存改动，重新读取已保存的策略"
+      title="放弃全部未保存改动，重新读取已保存的策略">
       {loading ? <Spinner data-icon="inline-start" /> : <Undo2 data-icon="inline-start" />}
       {loading ? '加载中…' : '撤销改动'}
     </Button>
     <Button type="button" size="sm" onClick={() => void save()} disabled={!canSave}
-      title="保存用户、角色和助手页的全部未保存改动">
+      title="保存全部未保存改动">
       {saving ? <Spinner data-icon="inline-start" /> : <Save data-icon="inline-start" />}{saving ? '保存中…' : '保存权限策略'}
     </Button>
   </>
@@ -151,7 +151,7 @@ export function PolicyDraftFrame({ children, showOverview = true, statusBar = tr
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
       <AlertDescription>
         {view.invalid && '机器人入口保持静默。保存会覆盖无效策略。'}
-        保存前请在用户配置中核对白名单与黑名单。未列名的人只会收到开通提示，黑名单中的人不会收到回复。
+        保存前请在消息路由中核对白名单与黑名单。未列名的人只会收到开通提示，黑名单中的人不会收到回复。
       </AlertDescription>
     </Alert>}
     {stale && <Alert variant="destructive">
