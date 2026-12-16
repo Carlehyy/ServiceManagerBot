@@ -1,46 +1,73 @@
+/**
+ * 平台账号管理路由：/api/admin/platform-users（列表 / 创建 / 重置密码 / 停用启用）。
+ *
+ * - 只对“管理员 Cookie 会话 + 同源”开放：匿名 401、仅 Bearer 403 session_required、成员 403 admin_required、
+ *   待首次改密的管理员 403 password_change_required、跨站 403 origin_rejected；全部响应 no-store。
+ * - 角色（admin / user）随创建落盘，缺省为普通成员；不从用户名推断角色。
+ * - 重置 / 停用 / 启用推进凭据版本：目标账号的登录与已有会话立即失效，重新启用后旧会话不恢复。
+ * - 保护：保留账号 admin 不能重置 / 停用；不能停用自己；至少保留一名启用的管理员。
+ * - 审计只写操作人 / 动作 / 目标 / 固定文案，不含邮箱、姓名、口令、哈希、路径与底层异常。
+ * - 存储故障是固定口径：读失败 503 account_store_unavailable，写不进 500 account_store_write_failed。
+ */
 import Fastify, { type FastifyInstance } from "fastify"
 import { createHash } from "node:crypto"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import fs, { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { AccountStoreError, AuthService, SESSION_COOKIE, SESSIONS_FILE, USERS_FILE, hashPassword } from "../src/admin/auth.js"
-import { PLATFORM_USERS_PATH, PLATFORM_USERS_RESET_PATH, accountStoreFailure, isPlatformUserRoute, isPlatformUsersPath } from "../src/admin/platform-users.js"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { readAdminAudit, type AdminAuditRecord } from "../src/admin/audit.js"
+import { AccountStoreError, ADMIN_PASSWORD_ENV, AuthService, SESSIONS_FILE, SESSION_COOKIE, USERS_FILE, hashPassword, type PlatformRole } from "../src/admin/auth.js"
+import {
+  PLATFORM_USERS_ITEM_PATH,
+  PLATFORM_USERS_PATH,
+  PLATFORM_USERS_RESET_PATH,
+  accountStoreFailure,
+  isPlatformUserRoute,
+  isPlatformUsersPath,
+  routeAccessKind,
+} from "../src/admin/platform-users.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
-import { readAdminAudit } from "../src/admin/audit.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
 
-const ADMIN_PASS = "admin-test-pass-1"
-const BEARER = "Bearer synthetic-management-token"
-const EMPLOYEE = "t00990001"
-const CHANGED_PASS = "changed-user-pass-2026"
+const TOKEN = "test-token-value"
+const ADMIN_PASS = "admin-pass-123"
+const ACCOUNT_PASS = "account-pass-123"
+const LIST = PLATFORM_USERS_PATH
+const CREATE = PLATFORM_USERS_PATH
+const item = (id: number | string) => `${LIST}/${id}`
+const reset = (id: number | string) => `${LIST}/${id}/reset-password`
 
-type Fixture = { dir: string; auth: AuthService }
-let app: FastifyInstance | null = null
-let fixture: Fixture | null = null
+let app: FastifyInstance
+let dir: string
+let auth: AuthService
 
-function cookieOf(r: { headers: Record<string, unknown> }): string {
-  return String(([] as string[]).concat((r.headers["set-cookie"] as string | string[] | undefined) ?? [])[0] ?? "").split(";")[0] ?? ""
-}
-
-async function mk(options: { users?: unknown; sessions?: unknown; rawUsers?: string } = {}): Promise<Fixture> {
-  const dir = mkdtempSync(path.join(tmpdir(), "smbot-platform-users-"))
+async function mk(options: { users?: unknown; sessions?: unknown; rawUsers?: string } = {}) {
+  dir = mkdtempSync(path.join(tmpdir(), "smbot-platform-users-"))
   mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
   mkdirSync(path.join(dir, "data"), { recursive: true })
-  writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({ bot_display_name: "服务经理Bot" }))
+  writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({
+    bot_display_name: "服务经理Bot",
+    admin_acct: "h00914276",
+    group_whitelist: ["1022664912033419453"],
+    group_blacklist: [],
+  }, null, 2))
   if (options.rawUsers !== undefined) writeFileSync(path.join(dir, "eabot_config", USERS_FILE), options.rawUsers)
   else if (options.users !== undefined) writeFileSync(path.join(dir, "eabot_config", USERS_FILE), JSON.stringify(options.users))
   if (options.sessions !== undefined) writeFileSync(path.join(dir, "eabot_config", SESSIONS_FILE), JSON.stringify(options.sessions))
   const loader = new ConfigLoader(dir)
   loader.load()
-  const auth = new AuthService({ dir: path.join(dir, "eabot_config"), env: { SMBOT_ADMIN_PASSWORD: ADMIN_PASS } })
+  const env = { [ADMIN_PASSWORD_ENV]: ADMIN_PASS }
+  auth = new AuthService({ dir: path.join(dir, "eabot_config"), env })
   app = Fastify()
   await registerAdminRoutes(app, {
     baseDir: dir,
     loader,
-    token: "synthetic-management-token",
+    token: TOKEN,
     hostDiagnostics: false,
+    auth,
+    failDelayMs: 0,
+    env,
     ports: {
       host: "127.0.0.1",
       callback: DEV_DEFAULT_PORTS.callback,
@@ -49,604 +76,637 @@ async function mk(options: { users?: unknown; sessions?: unknown; rawUsers?: str
       connectGateway: false,
       wsUrl: "ws://127.0.0.1:4180",
     },
-    auth,
-    failDelayMs: 0,
   })
-  fixture = { dir, auth }
-  return fixture
 }
 
-async function login(username: string, password: string) {
-  return app!.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } })
-}
+afterEach(async () => {
+  vi.restoreAllMocks()
+  if (app) await app.close()
+})
 
+const cookieOf = (r: { headers: Record<string, unknown> }): string =>
+  String(([] as string[]).concat((r.headers["set-cookie"] as string | string[] | undefined) ?? [])[0] ?? "").split(";")[0] ?? ""
+
+/** 管理员（内置 admin；部署时显式配置了初始口令，不强制改密）的会话。 */
 async function adminCookie(): Promise<string> {
-  const r = await login("admin", ADMIN_PASS)
+  const r = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "admin", password: ADMIN_PASS } })
   expect(r.statusCode).toBe(200)
   return cookieOf(r)
 }
 
-function usersFile(dir: string): { users: Array<Record<string, any>> } {
-  return JSON.parse(readFileSync(path.join(dir, "eabot_config", USERS_FILE), "utf8"))
-}
-
-/** 让某个文件的原子写入失败而读取不受影响：占用它的 .tmp 路径。返回占位目录，验证完用 unblockWrite 释放。 */
-function blockWrite(dir: string, file: string): string {
-  const tmp = path.join(dir, `${file}.tmp`)
-  mkdirSync(tmp)
-  return tmp
-}
-
-function unblockWrite(tmp: string): void {
-  rmSync(tmp, { recursive: true, force: true })
-}
-
-async function createUser(admin: string, username = EMPLOYEE) {
-  const created = await app!.inject({
-    method: "POST", url: PLATFORM_USERS_PATH, headers: { cookie: admin },
-    payload: { username, name: "合成用户", email: "user@example.com" },
+/**
+ * 建一个平台账号。finish=false 时停在“初始密码待修改”的状态（登录得到的就是待首次改密的会话）；
+ * finish=true 时完成首次改密，返回可直接使用的会话。
+ */
+async function newAccount(username: string, role: PlatformRole = "user", finish = true) {
+  const created = auth.createPlatformUser({ username, name: `成员${username.slice(-2)}`, email: `${username}@example.com`, role })
+  if (!created.ok) throw new Error(created.code)
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: created.initialPassword } })
+  expect(login.statusCode).toBe(200)
+  const cookie = cookieOf(login)
+  if (!finish) return { cookie, id: created.user.id, initialPassword: created.initialPassword }
+  const changed = await app.inject({
+    method: "POST", url: "/api/auth/change-password", headers: { cookie },
+    payload: { currentPassword: created.initialPassword, newPassword: ACCOUNT_PASS },
   })
-  expect(created.statusCode).toBe(201)
-  const password = created.json().initialPassword as string
-  const userLogin = await login(username, password)
-  expect(userLogin.statusCode).toBe(200)
-  return { id: created.json().user.id as number, password, cookie: cookieOf(userLogin) }
+  expect(changed.statusCode, changed.body).toBe(200)
+  return { cookie, id: created.user.id, initialPassword: created.initialPassword }
 }
 
-function changePassword(cookie: string, currentPassword: string, newPassword: string) {
-  return app!.inject({ method: "POST", url: "/api/auth/change-password", headers: { cookie }, payload: { currentPassword, newPassword } })
+const memberCookie = async (username = "wx200001") => (await newAccount(username, "user")).cookie
+const otherAdminCookie = async (username = "wx200002") => (await newAccount(username, "admin")).cookie
+
+const usersPath = () => path.join(dir, "eabot_config", "smbot_admin_users.json")
+const listUsers = async (cookie: string) => (await app.inject({ url: LIST, headers: { cookie } })).json().users as Array<Record<string, any>>
+const meStatus = (cookie: string) => app.inject({ url: "/api/auth/me", headers: { cookie } }).then((r) => r.statusCode)
+const loginStatus = (username: string, password: string) =>
+  app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } }).then((r) => r.statusCode)
+const auditText = () => JSON.stringify(readAdminAudit(dir))
+const auditWhere = (predicate: (record: AdminAuditRecord) => boolean) => readAdminAudit(dir).filter(predicate)
+const expectNoTempFiles = () => expect(readdirSync(path.dirname(usersPath())).filter((name) => name.endsWith(".tmp"))).toEqual([])
+
+/** 让“替换到目标文件”的原子写入失败（不可重试的错误码）；返回解除注入的函数，须在请求完成之后调用。 */
+function failRenameTo(target: string): () => void {
+  const rename = fs.renameSync
+  const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (path.resolve(String(to)) === path.resolve(target)) throw Object.assign(new Error("synthetic EROFS"), { code: "EROFS" })
+    return rename(from, to)
+  })
+  return () => spy.mockRestore()
 }
 
-afterEach(async () => {
-  if (app) await app.close()
-  app = null
-  if (fixture) rmSync(fixture.dir, { recursive: true, force: true })
-  fixture = null
+function failUsersWrite(): () => void {
+  return failRenameTo(usersPath())
+}
+
+describe("账号管理：管理员会话下的契约", () => {
+  it("列表返回不含哈希与版本的账号投影，响应 no-store", async () => {
+    await mk()
+    await newAccount("wx200001", "user")
+    const cookie = await adminCookie()
+    const r = await app.inject({ url: LIST, headers: { cookie } })
+    expect(r.statusCode).toBe(200)
+    expect(r.headers["cache-control"]).toBe("no-store")
+    const users = r.json().users
+    expect(users.map((u: { username: string; role: string; enabled: boolean }) => [u.username, u.role, u.enabled])).toEqual([
+      ["admin", "admin", true], ["wx200001", "user", true],
+    ])
+    expect(Object.keys(users[1]).sort()).toEqual(["email", "enabled", "id", "mustChangePassword", "name", "role", "username"])
+    expect(r.body).not.toContain("scrypt$")
+    expect(r.body).not.toContain("credentialsVersion")
+    expect(r.body).not.toContain(dir)
+  })
+
+  it("创建：缺省普通成员，可显式指定管理员；初始密码仅本次返回，可登录且须改密；角色落盘并在重启后保留", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const input = (username: string, extra: Record<string, unknown> = {}) => ({ username, name: "张三", email: `${username}@example.com`, ...extra })
+    const member = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input("wx200001") })
+    expect(member.statusCode).toBe(201)
+    expect(member.headers["cache-control"]).toBe("no-store")
+    expect(member.json().user).toMatchObject({ username: "wx200001", name: "张三", role: "user", enabled: true, mustChangePassword: true })
+    const memberInitial = String(member.json().initialPassword)
+    expect(memberInitial.length).toBeGreaterThanOrEqual(16)
+    expect(member.body).not.toContain("scrypt$")
+    // 初始密码不再出现在任何接口里：列表与身份接口都只有投影。
+    const listing = await app.inject({ url: LIST, headers: { cookie } })
+    expect(listing.body).not.toContain(memberInitial)
+    expect(Object.keys(listing.json().users[1])).not.toContain("initialPassword")
+
+    const admin = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input("wx200002", { role: "admin" }) })
+    expect(admin.statusCode).toBe(201)
+    expect(admin.json().user).toMatchObject({ username: "wx200002", role: "admin", mustChangePassword: true })
+
+    // 用初始密码登录：身份里带须改密标记，改密前拿不到管理能力。
+    const first = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "wx200002", password: admin.json().initialPassword } })
+    expect(first.json().user).toEqual({ username: "wx200002", role: "admin", mustChangePassword: true, displayName: "张三" })
+    expect((await app.inject({ url: LIST, headers: { cookie: cookieOf(first) } })).json().code).toBe("password_change_required")
+
+    // 角色随账号落盘：重启后仍是授权依据。
+    const restarted = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: ADMIN_PASS } })
+    expect(restarted.listPlatformAccounts().map((u) => [u.username, u.role])).toEqual([
+      ["admin", "admin"], ["wx200001", "user"], ["wx200002", "admin"],
+    ])
+  })
+
+  it("创建被拒：逐项校验，稳定 code 与状态码，不落账号", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const input = (extra: Record<string, unknown>) => ({ username: "wx200003", name: "李四", email: "wx200003@example.com", ...extra })
+    const cases: Array<[string, Record<string, unknown>, number, string]> = [
+      ["非法工号", input({ username: "zhang-san" }), 400, "invalid_username"],
+      ["工号缺失", input({ username: undefined }), 400, "invalid_username"],
+      ["工号不是字符串", input({ username: 123 }), 400, "invalid_username"],
+      ["保留账号", input({ username: "admin" }), 409, "reserved_username"],
+      ["保留账号大小写与空白变体", input({ username: " ADMIN " }), 409, "reserved_username"],
+      ["非法角色", input({ role: "superadmin" }), 400, "invalid_role"],
+      ["角色大小写变体", input({ role: "Admin" }), 400, "invalid_role"],
+      ["角色不是字符串", input({ role: 1 }), 400, "invalid_role"],
+      ["非法邮箱", input({ email: "not-an-email" }), 400, "invalid_email"],
+      ["邮箱缺失", input({ email: undefined }), 400, "invalid_email"],
+      ["姓名为空", input({ name: "   " }), 400, "invalid_name"],
+      ["姓名超长", input({ name: "长".repeat(101) }), 400, "invalid_name"],
+    ]
+    for (const [label, payload, status, code] of cases) {
+      const r = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload })
+      expect(r.statusCode, label).toBe(status)
+      expect(r.json().code, label).toBe(code)
+      expect(r.headers["cache-control"], label).toBe("no-store")
+    }
+    const first = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input({ username: "wx200001" }) })
+    expect(first.statusCode).toBe(201)
+    const again = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input({ username: "wx200001" }) })
+    expect(again.statusCode).toBe(409)
+    expect(again.json().code).toBe("employee_id_conflict")
+    // 请求体不是对象（数组 / JSON 标量 / 文本）：不进入任何字段校验。
+    const nonObjects: Array<[string, Record<string, string>]> = [
+      ["[]", { "content-type": "application/json" }],
+      ["null", { "content-type": "application/json" }],
+      ["1", { "content-type": "application/json" }],
+      ["str", { "content-type": "text/plain" }],
+    ]
+    for (const [payload, headers] of nonObjects) {
+      const r = await app.inject({ method: "POST", url: CREATE, headers: { cookie, ...headers }, payload: payload as never })
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400)
+      expect(r.json().code, JSON.stringify(payload)).toBe("invalid_request")
+    }
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx200001"])
+  })
+
+  it("重置密码：返回新初始密码；旧密码与旧会话失效；新密码登录须改密", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const target = await newAccount("wx200001", "user")
+    expect(await meStatus(target.cookie)).toBe(200)
+    const r = await app.inject({ method: "POST", url: reset(target.id), headers: { cookie } })
+    expect(r.statusCode).toBe(200)
+    expect(r.headers["cache-control"]).toBe("no-store")
+    expect(r.json().user).toMatchObject({ id: target.id, username: "wx200001", mustChangePassword: true })
+    const next = String(r.json().initialPassword)
+    expect(next.length).toBeGreaterThanOrEqual(16)
+    expect(next).not.toBe(target.initialPassword)
+    // 旧密码、旧会话立即失效。
+    expect(await meStatus(target.cookie)).toBe(401)
+    expect(await loginStatus("wx200001", ACCOUNT_PASS)).toBe(401)
+    const first = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "wx200001", password: next } })
+    expect(first.json().user).toEqual({ username: "wx200001", role: "user", mustChangePassword: true, displayName: "成员01" })
+  })
+
+  it("重置时会话文件写失败：一次性凭据照常返回，旧会话由已落盘的凭据版本拒绝", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const target = await newAccount("wx200001", "user")
+    const sessionsPath = path.join(dir, "eabot_config", SESSIONS_FILE)
+    const before = readFileSync(sessionsPath, "utf8")
+    const restore = failRenameTo(sessionsPath)
+    let r: Awaited<ReturnType<typeof app.inject>>
+    try {
+      r = await app.inject({ method: "POST", url: reset(target.id), headers: { cookie } })
+    } finally {
+      restore()
+    }
+    expect(r.statusCode).toBe(200)
+    expect(r.headers["cache-control"]).toBe("no-store")
+    expect(Object.keys(r.json()).sort()).toEqual(["initialPassword", "user"])
+    expect(r.body).not.toContain("smbot-platform-users-")
+    expect(r.body).not.toContain(".tmp")
+    const next = String(r.json().initialPassword)
+    // 会话文件保持原样，但残留会话的版本低于账号文件里已落盘的新版本。
+    expect(readFileSync(sessionsPath, "utf8")).toBe(before)
+    expect(await meStatus(target.cookie)).toBe(401)
+    expect(await meStatus(cookie)).toBe(200)
+    expect(await loginStatus("wx200001", ACCOUNT_PASS)).toBe(401)
+    expect(await loginStatus("wx200001", next)).toBe(200)
+    const record = auditWhere((x) => x.action === "platform-user-reset-password").at(-1)
+    expect(record).toMatchObject({ operator: "admin", target: `${target.id} / wx200001`, allowed: true })
+    expect(record?.scope).toContain("旧会话清理未落盘，已由凭据版本拒绝")
+    expect(JSON.stringify(record)).not.toContain(next)
+    expectNoTempFiles()
+  })
+
+  it("重置密码的保护与入参：保留账号、不存在的账号、非法 ID", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const reserved = await app.inject({ method: "POST", url: reset(1), headers: { cookie } })
+    expect(reserved.statusCode).toBe(409)
+    expect(reserved.json().code).toBe("reserved_account")
+    const missing = await app.inject({ method: "POST", url: reset(999), headers: { cookie } })
+    expect(missing.statusCode).toBe(404)
+    expect(missing.json().code).toBe("user_not_found")
+    for (const id of ["abc", "0", "-1", "1.5", "01", "99999999999999999999", "1x", "%20"]) {
+      const r = await app.inject({ method: "POST", url: reset(id), headers: { cookie } })
+      expect(r.statusCode, id).toBe(400)
+      expect(r.json().code, id).toBe("invalid_user_id")
+    }
+    // 内置 admin 的口令没有被任何一次请求改动。
+    expect(await loginStatus("admin", ADMIN_PASS)).toBe(200)
+  })
+
+  it("停用：目标账号的会话与登录立即失效；启用后旧会话不恢复，可重新登录", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const target = await newAccount("wx200001", "user")
+    expect(await meStatus(target.cookie)).toBe(200)
+    const off = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } })
+    expect(off.statusCode).toBe(200)
+    expect(off.headers["cache-control"]).toBe("no-store")
+    expect(off.json().user).toMatchObject({ id: target.id, username: "wx200001", role: "user", enabled: false })
+    expect(Object.keys(off.json())).toEqual(["user"])
+    expect(await meStatus(target.cookie)).toBe(401)
+    const blocked = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "wx200001", password: ACCOUNT_PASS } })
+    expect(blocked.statusCode).toBe(401)
+    expect(blocked.json().code).toBe("account_disabled")
+    // 停用的账号仍在列表里（带状态），不会从账号文件里消失。
+    expect((await listUsers(cookie)).find((u) => u.id === target.id)).toMatchObject({ enabled: false, role: "user" })
+
+    const on = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: true } })
+    expect(on.statusCode).toBe(200)
+    expect(on.json().user.enabled).toBe(true)
+    expect(await meStatus(target.cookie)).toBe(401)
+    expect(await loginStatus("wx200001", ACCOUNT_PASS)).toBe(200)
+  })
+
+  it("停用保护：保留账号不可停用、当前登录账号不能自停；入参不合规一律拒绝且不改账号", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const other = await newAccount("wx200002", "admin")
+    const reserved = await app.inject({ method: "PATCH", url: item(1), headers: { cookie }, payload: { enabled: false } })
+    expect(reserved.statusCode).toBe(409)
+    expect(reserved.json().code).toBe("reserved_account")
+
+    const self = await app.inject({ method: "PATCH", url: item(other.id), headers: { cookie: other.cookie }, payload: { enabled: false } })
+    expect(self.statusCode).toBe(409)
+    expect(self.json().code).toBe("self_disable")
+
+    const missing = await app.inject({ method: "PATCH", url: item(999), headers: { cookie }, payload: { enabled: false } })
+    expect(missing.statusCode).toBe(404)
+    expect(missing.json().code).toBe("user_not_found")
+    for (const id of ["abc", "0", "1.5"]) {
+      const r = await app.inject({ method: "PATCH", url: item(id), headers: { cookie }, payload: { enabled: false } })
+      expect(r.statusCode, id).toBe(400)
+      expect(r.json().code, id).toBe("invalid_user_id")
+    }
+    const badBodies: Array<[unknown, Record<string, string>]> = [
+      [{}, {}], [{ enabled: "false" }, {}], [{ enabled: 0 }, {}], [{ enabled: null }, {}],
+      [{ enabled: true, role: "admin" }, {}], [{ enabled: false, id: 1 }, {}],
+      [[], { "content-type": "application/json" }], ["null", { "content-type": "application/json" }],
+    ]
+    for (const [payload, headers] of badBodies) {
+      const r = await app.inject({ method: "PATCH", url: item(2), headers: { cookie, ...headers }, payload: payload as never })
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400)
+      expect(r.json().code, JSON.stringify(payload)).toBe("invalid_request")
+    }
+    expect(auth.listPlatformAccounts().map((u) => [u.role, u.enabled])).toEqual([["admin", true], ["admin", true]])
+
+    // 最后管理员保护是服务层兜底：内置 admin 不可停用、任何人不能自停，所以经接口正常操作时
+    // 总会剩至少一名启用的管理员。即使账号文件被带外改坏（内置 admin 已停用），服务层仍然拒绝停掉最后一位。
+    const rows = JSON.parse(readFileSync(usersPath(), "utf8")) as { users: Array<{ id: number; enabled: boolean }> }
+    rows.users[0]!.enabled = false
+    writeFileSync(usersPath(), JSON.stringify(rows))
+    expect(auth.setPlatformUserEnabled(other.id, false, 999)).toEqual({ ok: false, code: "last_admin" })
+    expect(auth.setPlatformUserEnabled(other.id, false, other.id)).toEqual({ ok: false, code: "self_disable" })
+    expect(auth.listPlatformAccounts().find((u) => u.id === other.id)?.enabled).toBe(true)
+    // 启用方向不受最后管理员保护影响：可以把带外停用的管理员重新启用（内置 admin 也在内）。
+    expect(auth.setPlatformUserEnabled(1, true, other.id)).toMatchObject({ ok: true, user: { enabled: true } })
+    // 恢复后另一位管理员又可以被停用。
+    expect(auth.setPlatformUserEnabled(other.id, false, other.id)).toEqual({ ok: false, code: "self_disable" })
+    expect(auth.setPlatformUserEnabled(other.id, false, 1)).toMatchObject({ ok: true, user: { enabled: false } })
+  })
+
+  it("仍有另一名启用的管理员时可以停用其中一位；被停者不能再登录", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const other = await newAccount("wx200002", "admin")
+    const third = await newAccount("wx200003", "admin")
+    // 当前登录的是 wx200002：它不是唯一启用的管理员（内置 admin 与 wx200003 仍启用），可以停用 wx200003。
+    const off = await app.inject({ method: "PATCH", url: item(third.id), headers: { cookie: other.cookie }, payload: { enabled: false } })
+    expect(off.statusCode).toBe(200)
+    expect(await meStatus(third.cookie)).toBe(401)
+    expect(await loginStatus("wx200003", ACCOUNT_PASS)).toBe(401)
+    expect((await listUsers(other.cookie)).map((u) => [u.username, u.role, u.enabled])).toEqual([
+      ["admin", "admin", true], ["wx200002", "admin", true], ["wx200003", "admin", false],
+    ])
+    // 被停用的管理员不再算“启用的管理员”，但其记录还在，重新启用后恢复管理员能力。
+    const on = await app.inject({ method: "PATCH", url: item(third.id), headers: { cookie }, payload: { enabled: true } })
+    expect(on.json().user).toMatchObject({ role: "admin", enabled: true })
+    expect(await loginStatus("wx200003", ACCOUNT_PASS)).toBe(200)
+  })
+
+  it("重复设置同一状态是幂等的：不改凭据版本，已有会话继续有效", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const target = await newAccount("wx200001", "user")
+    const on = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: true } })
+    expect(on.statusCode).toBe(200)
+    expect(on.json().user.enabled).toBe(true)
+    expect(await meStatus(target.cookie)).toBe(200)
+    await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } })
+    const again = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } })
+    expect(again.statusCode).toBe(200)
+    expect(again.json().user.enabled).toBe(false)
+    expect(auditWhere((x) => x.action === "platform-user-disable").map((x) => x.scope)).toEqual([
+      expect.stringContaining("停用平台账号"), "启用状态未变化，未写入",
+    ])
+  })
+
+  it("审计只记操作人 / 动作 / 目标 / 固定文案，不含邮箱、姓名、口令、哈希、路径", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const NAME = "张三丰"
+    const EMAIL = "wx200001@example.com"
+    const created = await app.inject({
+      method: "POST", url: CREATE, headers: { cookie },
+      payload: { username: "wx200001", name: NAME, email: EMAIL, role: "user" },
+    })
+    const id = created.json().user.id as number
+    const resetRes = await app.inject({ method: "POST", url: reset(id), headers: { cookie } })
+    await app.inject({ method: "PATCH", url: item(id), headers: { cookie }, payload: { enabled: false } })
+    await app.inject({ method: "PATCH", url: item(id), headers: { cookie }, payload: { enabled: true } })
+    // 一次被拒的创建（非法工号）也进入审计，但请求里的其它字段不进入。
+    await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: { username: "bad", name: "王五", email: "secret@example.com" } })
+
+    const records = auditWhere((x) => x.action.startsWith("platform-user-"))
+    expect(records.filter((x) => x.allowed).map((x) => [x.operator, x.action, x.target, x.category])).toEqual([
+      ["admin", "platform-user-create", `${id} / wx200001`, "名单与策略"],
+      ["admin", "platform-user-reset-password", `${id} / wx200001`, "名单与策略"],
+      ["admin", "platform-user-disable", `${id} / wx200001`, "名单与策略"],
+      ["admin", "platform-user-enable", `${id} / wx200001`, "名单与策略"],
+    ])
+    expect(records.find((x) => x.action === "platform-user-create" && x.allowed)?.scope).toContain("角色 user")
+    expect(records.find((x) => x.action === "platform-user-create" && !x.allowed)).toMatchObject({ target: "-", allowed: false })
+
+    const text = auditText()
+    for (const secret of [NAME, EMAIL, String(created.json().initialPassword), String(resetRes.json().initialPassword), "scrypt$", dir, "王五", "secret@example.com"]) {
+      expect(text, secret).not.toContain(secret)
+    }
+  })
+
+  it("账号文件损坏时 fail closed：已有会话立即失效（401），不自动重建账号、不覆盖文件", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const before = readFileSync(usersPath(), "utf8")
+    writeFileSync(usersPath(), "{ this is not json", "utf8")
+    const corrupt = readFileSync(usersPath(), "utf8")
+    const r = await app.inject({ url: LIST, headers: { cookie } })
+    expect(r.statusCode).toBe(401)
+    expect(r.json().code).toBe("login_required")
+    expect(r.headers["cache-control"]).toBe("no-store")
+    expect(r.body).not.toContain("this is not json")
+    expect(readFileSync(usersPath(), "utf8")).toBe(corrupt)
+    const restarted = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: ADMIN_PASS } })
+    expect(() => restarted.listPlatformAccounts()).toThrow(AccountStoreError)
+    expect(() => restarted.createPlatformUser({ username: "wx200001", name: "张三", email: "z@example.com" })).toThrow(AccountStoreError)
+    expect(readFileSync(usersPath(), "utf8")).toBe(corrupt)
+    // 恢复后同一个会话继续有效（凭据版本没变）。
+    writeFileSync(usersPath(), before, "utf8")
+    expect((await app.inject({ url: LIST, headers: { cookie } })).statusCode).toBe(200)
+  })
+
+  it("存储故障是固定口径：读不到 503 account_store_unavailable，写不进 500 account_store_write_failed，都不回显路径", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const target = await newAccount("wx200001", "user")
+    // 守卫已认出管理员之后，处理器里的读取才失败。
+    const readSpy = vi.spyOn(auth, "listPlatformAccounts").mockImplementation(() => { throw new AccountStoreError() })
+    const unreadable = await app.inject({ url: LIST, headers: { cookie } })
+    readSpy.mockRestore()
+    expect(unreadable.statusCode).toBe(503)
+    expect(unreadable.json()).toEqual({ ok: false, error: "账号存储暂时不可用，请稍后重试", code: "account_store_unavailable" })
+    expect(unreadable.headers["cache-control"]).toBe("no-store")
+
+    const attempts: Array<[string, () => Promise<{ statusCode: number; json: () => any; body: string }>, string]> = [
+      ["创建", () => app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: { username: "wx200002", name: "李四", email: "wx200002@example.com" } }), "platform-user-create"],
+      ["重置", () => app.inject({ method: "POST", url: reset(target.id), headers: { cookie } }), "platform-user-reset-password"],
+      ["停用", () => app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } }), "platform-user-disable"],
+    ]
+    for (const [label, run, action] of attempts) {
+      const restore = failUsersWrite()
+      let r: Awaited<ReturnType<typeof run>>
+      try {
+        r = await run()
+      } finally {
+        restore()
+      }
+      expect(r.statusCode, label).toBe(500)
+      expect(r.json(), label).toEqual({ ok: false, error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
+      expect(r.body, label).not.toContain("smbot-platform-users-")
+      expect(r.body, label).not.toContain("EROFS")
+      expect(r.body, label).not.toContain("initialPassword")
+      expect(auditWhere((x) => x.action === action && !x.allowed).at(-1)?.scope, label).toContain("账号存储写入失败")
+    }
+    // 三次写失败都没有改变任何账号：目标账号的密码与会话照旧，没有多出账号，没有临时文件残留。
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx200001"])
+    expect(await meStatus(target.cookie)).toBe(200)
+    expect(await loginStatus("wx200001", ACCOUNT_PASS)).toBe(200)
+    expectNoTempFiles()
+    // 故障解除后同一个操作可以成功。
+    expect((await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } })).statusCode).toBe(200)
+  })
 })
 
-describe("平台账号管理契约", () => {
-  it("管理员创建账号：规范化工号、限定角色，初始密码只展示一次并强制改密", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const anonymous = await app!.inject({ url: "/api/admin/platform-users" })
-    expect(anonymous.statusCode).toBe(401)
-    expect(anonymous.json()).toEqual({ error: "请先登录", code: "login_required" })
-    expect(anonymous.headers["cache-control"]).toBe("no-store")
-    const bearer = await app!.inject({ url: "/api/admin/platform-users", headers: { authorization: BEARER } })
-    expect(bearer.statusCode).toBe(403)
-    expect(bearer.json().code).toBe("session_required")
-
-    const listed = await app!.inject({ url: "/api/admin/platform-users", headers: { cookie: admin } })
-    expect(listed.statusCode).toBe(200)
-    expect(listed.headers["cache-control"]).toBe("no-store")
-    expect(listed.json()).toEqual({ users: [{
-      id: 1, username: "admin", name: null, email: null, role: "admin", mustChangePassword: false,
-    }] })
-
-    const created = await app!.inject({
-      method: "POST", url: "/api/admin/platform-users", headers: { cookie: admin },
-      payload: { username: ` ${EMPLOYEE.toUpperCase()} `, name: " 合成用户 ", email: " User@Example.com ", role: "admin" },
+describe("存量账号与无版本会话兼容", () => {
+  it("保留 ID、工号与哈希；无版本旧会话按版本 0 使用，改密保留当前会话，重置后全部失效", async () => {
+    const ts = new Date().toISOString()
+    const username = "wx200001"
+    const adminHash = hashPassword(ADMIN_PASS)
+    const memberHash = hashPassword(ACCOUNT_PASS)
+    const token = "legacy-session-token"
+    const otherToken = "legacy-session-other"
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex")
+    await mk({
+      users: { users: [
+        { id: 1, username: "admin", passwordHash: adminHash, mustChangePassword: false, createdAt: ts, updatedAt: ts },
+        { id: 7, username, passwordHash: memberHash, mustChangePassword: false, createdAt: ts, updatedAt: ts },
+      ] },
+      sessions: { sessions: [
+        { tokenHash: hash(token), userId: 7, createdAt: ts, expiresAt: Date.now() + 60_000 },
+        { tokenHash: hash(otherToken), userId: 7, createdAt: ts, expiresAt: Date.now() + 60_000 },
+      ] },
     })
-    expect(created.statusCode).toBe(201)
-    expect(created.headers["cache-control"]).toBe("no-store")
-    expect(Object.keys(created.json()).sort()).toEqual(["initialPassword", "user"])
-    const initialPassword = created.json().initialPassword as string
-    expect(typeof initialPassword).toBe("string")
-    expect(initialPassword.length).toBeGreaterThanOrEqual(18)
-    const account = { id: 2, username: EMPLOYEE, name: "合成用户", email: "User@Example.com", role: "user", mustChangePassword: true }
-    expect(created.json().user).toEqual(account)
+    expect(auth.listUsers().map((row) => [row.id, row.username, row.role, row.passwordHash])).toEqual([
+      [1, "admin", "admin", adminHash], [7, username, "user", memberHash],
+    ])
+    expect(auth.userBySession(token)).toMatchObject({ username, displayName: username })
+    expect(auth.userBySession(otherToken)).toMatchObject({ username })
+    const legacyMe = await app.inject({ url: "/api/auth/me", headers: { cookie: `${SESSION_COOKIE}=${token}` } })
+    expect(legacyMe.statusCode).toBe(200)
+    expect(legacyMe.json().user).toEqual({ username, role: "user", mustChangePassword: false, displayName: username })
 
-    const afterCreate = await app!.inject({ url: "/api/admin/platform-users", headers: { cookie: admin } })
-    expect(afterCreate.json()).toEqual({ users: [
-      { id: 1, username: "admin", name: null, email: null, role: "admin", mustChangePassword: false },
-      account,
-    ] })
-    const storedText = readFileSync(path.join(f.dir, "eabot_config", USERS_FILE), "utf8")
-    expect(storedText).not.toContain(initialPassword)
-    expect(usersFile(f.dir).users[1]).toMatchObject({ role: "user", mustChangePassword: true, passwordHash: expect.stringMatching(/^scrypt\$/) })
-
-    const userLogin = await login(EMPLOYEE, initialPassword)
-    expect(userLogin.statusCode).toBe(200)
-    // 登录身份带有效显示名：本人未设置时取管理员录入的姓名
-    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
-    const user = cookieOf(userLogin)
-    const blocked = await app!.inject({ url: "/api/admin/status", headers: { cookie: user } })
-    expect(blocked.statusCode).toBe(403)
-    expect(blocked.json()).toEqual({ ok: false, error: "请先修改初始密码", code: "password_change_required" })
-    const accountWhileForced = await app!.inject({ url: "/api/admin/platform-users", headers: { cookie: user } })
-    expect(accountWhileForced.statusCode).toBe(403)
-    expect(accountWhileForced.json()).toEqual({ error: "请先修改初始密码", code: "password_change_required" })
-    const me = await app!.inject({ url: "/api/auth/me", headers: { cookie: user } })
-    expect(me.statusCode).toBe(200)
-    expect(me.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
-
-    const changed = await app!.inject({
-      method: "POST", url: "/api/auth/change-password", headers: { cookie: user },
-      payload: { currentPassword: initialPassword, newPassword: CHANGED_PASS },
+    const changedPassword = "changed-member-pass-1"
+    const changed = await app.inject({
+      method: "POST", url: "/api/auth/change-password", headers: { cookie: `${SESSION_COOKIE}=${token}` },
+      payload: { currentPassword: ACCOUNT_PASS, newPassword: changedPassword },
     })
     expect(changed.statusCode).toBe(200)
-    const changedMe = await app!.inject({ url: "/api/auth/me", headers: { cookie: user } })
-    expect(changedMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: "合成用户" })
-    expect((await app!.inject({ url: "/api/admin/status", headers: { cookie: user } })).statusCode).toBe(200)
-    const denied = await app!.inject({ url: "/api/admin/platform-users", headers: { cookie: user } })
-    expect(denied.statusCode).toBe(403)
-    expect(denied.json()).toEqual({ error: "仅管理员可管理平台账号", code: "admin_required" })
-    expect((await login(EMPLOYEE, initialPassword)).statusCode).toBe(401)
-    expect((await login(EMPLOYEE, CHANGED_PASS)).statusCode).toBe(200)
-  })
+    expect(auth.userBySession(token)).toMatchObject({ username, mustChangePassword: false })
+    expect(auth.userBySession(otherToken)).toBeNull()
 
-  it("创建时校验必填与限长，工号去空白忽略大小写查重，admin 保留", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const first = await app!.inject({
-      method: "POST", url: "/api/admin/platform-users", headers: { cookie: admin },
-      payload: { username: EMPLOYEE, name: "已存在", email: "existing@example.com" },
-    })
-    expect(first.statusCode).toBe(201)
-    const duplicate = await app!.inject({
-      method: "POST", url: "/api/admin/platform-users", headers: { cookie: admin },
-      payload: { username: ` ${EMPLOYEE.toUpperCase()} `, name: "重复用户", email: "duplicate@example.com" },
-    })
-    expect(duplicate.statusCode).toBe(409)
-    expect(duplicate.json()).toEqual({ error: "该工号已存在平台账号", code: "employee_id_conflict" })
-
-    const cases = [
-      { payload: { username: "", name: "用户", email: "a@example.com" }, status: 400, code: "invalid_username" },
-      { payload: { username: "sip:t00990001", name: "用户", email: "a@example.com" }, status: 400, code: "invalid_username" },
-      { payload: { username: "admin", name: "用户", email: "a@example.com" }, status: 409, code: "reserved_username" },
-      { payload: { username: " ADMIN ", name: "用户", email: "a@example.com" }, status: 409, code: "reserved_username" },
-      { payload: { username: "t00990002", name: "  ", email: "a@example.com" }, status: 400, code: "invalid_name" },
-      { payload: { username: "t00990002", name: "名".repeat(101), email: "a@example.com" }, status: 400, code: "invalid_name" },
-      { payload: { username: "t00990002", name: "用户", email: "" }, status: 400, code: "invalid_email" },
-      { payload: { username: "t00990002", name: "用户", email: "not-an-email" }, status: 400, code: "invalid_email" },
-      { payload: { username: "t00990002", name: "用户", email: `${"a".repeat(250)}@example.com` }, status: 400, code: "invalid_email" },
-    ]
-    for (const item of cases) {
-      const r = await app!.inject({ method: "POST", url: "/api/admin/platform-users", headers: { cookie: admin }, payload: item.payload })
-      expect(r.statusCode).toBe(item.status)
-      expect(r.json().code).toBe(item.code)
-      expect(r.headers["cache-control"]).toBe("no-store")
-    }
-    expect(usersFile(f.dir).users).toHaveLength(2)
-  })
-
-  it("重置立即使旧密码与旧会话失效，并保留管理员会话；审计不含口令", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const usersPath = path.join(f.dir, "eabot_config", USERS_FILE)
-    const beforeAdminReset = readFileSync(usersPath, "utf8")
-    const reserved = await app!.inject({ method: "POST", url: "/api/admin/platform-users/1/reset-password", headers: { cookie: admin } })
-    expect(reserved.statusCode).toBe(409)
-    expect(reserved.json()).toEqual({ error: "admin 为保留账号，不能在此重置密码", code: "reserved_account" })
-    expect(readFileSync(usersPath, "utf8")).toBe(beforeAdminReset)
-    expect((await app!.inject({ method: "POST", url: "/api/admin/platform-users/nope/reset-password", headers: { cookie: admin } })).statusCode).toBe(400)
-    expect((await app!.inject({ method: "POST", url: "/api/admin/platform-users/999/reset-password", headers: { cookie: admin } })).statusCode).toBe(404)
-
-    const created = await app!.inject({
-      method: "POST", url: "/api/admin/platform-users", headers: { cookie: admin },
-      payload: { username: EMPLOYEE, name: "待重置用户", email: "reset@example.com" },
-    })
-    const oldPassword = created.json().initialPassword as string
-    const oldLogin = await login(EMPLOYEE, oldPassword)
-    const oldCookie = cookieOf(oldLogin)
-    const oldHash = createHash("sha256").update(oldCookie.split("=")[1]!).digest("hex")
-
-    const reset = await app!.inject({ method: "POST", url: "/api/admin/platform-users/2/reset-password", headers: { cookie: admin } })
-    expect(reset.statusCode).toBe(200)
-    expect(Object.keys(reset.json()).sort()).toEqual(["initialPassword", "user"])
-    const newPassword = reset.json().initialPassword as string
-    expect(newPassword).not.toBe(oldPassword)
-    expect(reset.json().user).toEqual({
-      id: 2, username: EMPLOYEE, name: "待重置用户", email: "reset@example.com", role: "user", mustChangePassword: true,
-    })
-    expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: oldCookie } })).statusCode).toBe(401)
-    expect((await login(EMPLOYEE, oldPassword)).statusCode).toBe(401)
-    expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: admin } })).statusCode).toBe(200)
-    expect(f.auth.sessionHashes()).not.toContain(oldHash)
-
-    // 模拟会话清理未落盘：残留的旧版本会话仍必须被凭据版本拒绝。
-    writeFileSync(path.join(f.dir, "eabot_config", SESSIONS_FILE), JSON.stringify({ sessions: [{
-      tokenHash: oldHash, userId: 2, createdAt: new Date().toISOString(), expiresAt: Date.now() + 60_000, credentialsVersion: 0,
-    }] }))
-    expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: oldCookie } })).statusCode).toBe(401)
-    const newLogin = await login(EMPLOYEE, newPassword)
-    expect(newLogin.statusCode).toBe(200)
-    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "待重置用户" })
-    expect(readFileSync(usersPath, "utf8")).not.toContain(newPassword)
-
-    const audit = readAdminAudit(f.dir).filter((row) => row.action.startsWith("platform-user-"))
-    expect(audit.map((row) => row.action)).toContain("platform-user-create")
-    expect(audit.map((row) => row.action)).toContain("platform-user-reset-password")
-    expect(JSON.stringify(audit)).not.toContain(oldPassword)
-    expect(JSON.stringify(audit)).not.toContain(newPassword)
+    const cookie = await adminCookie()
+    const resetResult = await app.inject({ method: "POST", url: reset(7), headers: { cookie } })
+    expect(resetResult.statusCode).toBe(200)
+    expect(auth.userBySession(token)).toBeNull()
+    expect(await loginStatus(username, changedPassword)).toBe(401)
+    expect(await loginStatus(username, String(resetResult.json().initialPassword))).toBe(200)
   })
 })
 
-describe("存量账号与会话兼容", () => {
-  it("保留 ID、用户名和哈希，兼容无版本旧会话；持久化角色不能提权", async () => {
-    const ts = new Date().toISOString()
-    const legacyUsers = { users: [
-      { id: 1, username: "admin", role: "user", passwordHash: hashPassword(ADMIN_PASS), mustChangePassword: false, createdAt: ts, updatedAt: ts },
-      { id: 7, username: EMPLOYEE, role: "Admin", passwordHash: hashPassword(CHANGED_PASS), mustChangePassword: false, createdAt: ts, updatedAt: ts },
-    ] }
-    const token = "legacy-session-token"
-    const tokenHash = createHash("sha256").update(token).digest("hex")
-    const f = await mk({ users: legacyUsers, sessions: { sessions: [{
-      tokenHash, userId: 7, createdAt: ts, expiresAt: Date.now() + 60_000,
-    }] } })
-    const usersPath = path.join(f.dir, "eabot_config", USERS_FILE)
-    const before = readFileSync(usersPath, "utf8")
-    expect(f.auth.listUsers().map(({ id, username, role }) => ({ id, username, role }))).toEqual([
-      { id: 1, username: "admin", role: "admin" }, { id: 7, username: EMPLOYEE, role: "user" },
-    ])
-    expect(readFileSync(usersPath, "utf8")).toBe(before)
-    const adminLogin = await login("admin", ADMIN_PASS)
-    // 存量行没有姓名：显示名回退为登录名
-    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: false, displayName: "admin" })
-    expect((await login("ADMIN", ADMIN_PASS)).statusCode).toBe(401)
-    const userLogin = await login(EMPLOYEE.toUpperCase(), CHANGED_PASS)
-    expect(userLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: EMPLOYEE })
-    const legacyMe = await app!.inject({ url: "/api/auth/me", headers: { cookie: `${SESSION_COOKIE}=${token}` } })
-    expect(legacyMe.statusCode).toBe(200)
-    expect(legacyMe.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: false, displayName: EMPLOYEE })
-  })
+describe("账号管理只对管理员 Cookie 会话 + 同源开放", () => {
+  type Response = Awaited<ReturnType<FastifyInstance["inject"]>>
+  const targets: Array<{ label: string; send: (headers: Record<string, string>) => Promise<Response> }> = [
+    { label: "列表", send: (headers) => app.inject({ url: LIST, headers }) },
+    {
+      label: "创建",
+      send: (headers) => app.inject({ method: "POST", url: CREATE, headers, payload: { username: "wx200009", name: "赵六", email: "wx200009@example.com" } }),
+    },
+    { label: "重置", send: (headers) => app.inject({ method: "POST", url: reset(2), headers }) },
+    { label: "停用", send: (headers) => app.inject({ method: "PATCH", url: item(2), headers, payload: { enabled: false } }) },
+  ]
 
-  it("精确 admin 行不唯一时不授予任何该行管理员角色", async () => {
-    const ts = new Date().toISOString()
-    const hash = hashPassword(ADMIN_PASS)
-    const f = await mk({ users: { users: [
-      { id: 1, username: "admin", passwordHash: hash, mustChangePassword: false, createdAt: ts, updatedAt: ts },
-      { id: 2, username: "admin", passwordHash: hash, mustChangePassword: false, createdAt: ts, updatedAt: ts },
-    ] } })
-    expect(f.auth.listUsers().map((row) => row.role)).toEqual(["user", "user"])
-    expect((await login("admin", ADMIN_PASS)).statusCode).toBe(401)
-  })
-
-  it("非空损坏账号文件不会被重新 seed 或覆盖，账号写入拒绝", async () => {
-    const broken = '{"users": ['
-    const f = await mk({ rawUsers: broken })
-    const usersPath = path.join(f.dir, "eabot_config", USERS_FILE)
-    expect(readFileSync(usersPath, "utf8")).toBe(broken)
-    expect((await login("admin", ADMIN_PASS)).statusCode).toBe(401)
-    expect(() => f.auth.createPlatformUser({ username: EMPLOYEE, name: "用户", email: "a@example.com" })).toThrow()
-    expect(readFileSync(usersPath, "utf8")).toBe(broken)
-  })
-})
-
-describe("账号管理边界绑定在路由上", () => {
-  it("三条账号路由都带守卫：一律 no-store，匿名 / 仅 Bearer / 待首次改密 / 普通用户都被拒绝且不落盘", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const user = await createUser(admin)
-    const before = usersFile(f.dir)
-    const routes = [
-      { method: "GET" as const, url: PLATFORM_USERS_PATH },
-      { method: "POST" as const, url: PLATFORM_USERS_PATH, payload: { username: "t00990002", name: "不应创建", email: "nobody@example.com" } },
-      { method: "POST" as const, url: `${PLATFORM_USERS_PATH}/${user.id}/reset-password` },
-      // Fastify 为 GET 自动注册的 HEAD 路由同样受守卫保护
-      { method: "HEAD" as const, url: PLATFORM_USERS_PATH },
-    ]
-    const expectDenied = async (headers: Record<string, string>, status: number, body: unknown) => {
-      for (const route of routes) {
-        const r = await app!.inject({ ...route, headers })
-        expect(r.statusCode).toBe(status)
+  for (const target of targets) {
+    it(`${target.label}：匿名 401、仅 Bearer 403 session_required、成员 403 admin_required、待首次改密 403；全部 no-store 且不改任何账号`, async () => {
+      await mk()
+      const member = await memberCookie()
+      const forced = await newAccount("wx200002", "admin", false)
+      const anonymous = await target.send({})
+      expect(anonymous.statusCode).toBe(401)
+      expect(anonymous.json()).toEqual({ ok: false, error: "请先登录", code: "login_required" })
+      const bearer = await target.send({ authorization: `Bearer ${TOKEN}` })
+      expect(bearer.statusCode).toBe(403)
+      expect(bearer.json()).toEqual({ ok: false, error: "账号管理需要管理员登录会话", code: "session_required" })
+      // Bearer 与成员 Cookie 同时带：全局 Bearer 不能把成员会话抬成管理员（按成员身份拒绝，也不是“缺会话”）。
+      const hybrid = await target.send({ authorization: `Bearer ${TOKEN}`, cookie: member })
+      expect(hybrid.statusCode).toBe(403)
+      expect(hybrid.json()).toEqual({ ok: false, error: "仅管理员可执行此操作", code: "admin_required" })
+      const asMember = await target.send({ cookie: member })
+      expect(asMember.statusCode).toBe(403)
+      expect(asMember.json()).toEqual({ ok: false, error: "仅管理员可执行此操作", code: "admin_required" })
+      const asForced = await target.send({ cookie: forced.cookie })
+      expect(asForced.statusCode).toBe(403)
+      expect(asForced.json().code).toBe("password_change_required")
+      // 伪造、被停用账号的 Cookie 都只是匿名。
+      const forged = await target.send({ cookie: "smbot_session=forged-token-value" })
+      expect(forged.statusCode).toBe(401)
+      await app.inject({ method: "PATCH", url: item(forced.id), headers: { cookie: await adminCookie() }, payload: { enabled: false } })
+      const disabled = await target.send({ cookie: forced.cookie })
+      expect(disabled.statusCode).toBe(401)
+      expect(disabled.json().code).toBe("login_required")
+      for (const r of [anonymous, bearer, hybrid, asMember, asForced, forged, disabled]) {
         expect(r.headers["cache-control"]).toBe("no-store")
-        if (route.method !== "HEAD") expect(r.json()).toEqual(body)
+        expect(r.body).not.toContain("initialPassword")
       }
-    }
-    await expectDenied({}, 401, { error: "请先登录", code: "login_required" })
-    await expectDenied({ authorization: BEARER }, 403, { error: "平台账号管理需要管理员登录会话", code: "session_required" })
-    await expectDenied({ cookie: user.cookie }, 403, { error: "请先修改初始密码", code: "password_change_required" })
-    expect(usersFile(f.dir)).toEqual(before)
-    // 用户完成自己的首次改密（这是唯一允许的写入），之后以普通用户身份重试
-    expect((await changePassword(user.cookie, user.password, CHANGED_PASS)).statusCode).toBe(200)
-    const afterChange = usersFile(f.dir)
-    await expectDenied({ cookie: user.cookie }, 403, { error: "仅管理员可管理平台账号", code: "admin_required" })
-    expect(usersFile(f.dir)).toEqual(afterChange)
-
-    // 既有权限不受影响：独立 Bearer 与普通用户会话仍能访问旧后台接口；管理员访问账号列表照常带 no-store
-    expect((await app!.inject({ url: "/api/admin/status", headers: { authorization: BEARER } })).statusCode).toBe(200)
-    expect((await app!.inject({ url: "/api/admin/status", headers: { cookie: user.cookie } })).statusCode).toBe(200)
-    const listed = await app!.inject({ url: PLATFORM_USERS_PATH, headers: { cookie: admin } })
-    expect(listed.statusCode).toBe(200)
-    expect(listed.headers["cache-control"]).toBe("no-store")
-  })
-
-  it("管理员自身带首次改密标记时同样被拒绝，完成改密后才可管理账号", async () => {
-    const ts = new Date().toISOString()
-    await mk({ users: { users: [
-      { id: 1, username: "admin", passwordHash: hashPassword(ADMIN_PASS), mustChangePassword: true, createdAt: ts, updatedAt: ts },
-    ] } })
-    const adminLogin = await login("admin", ADMIN_PASS)
-    expect(adminLogin.json().user).toEqual({ username: "admin", role: "admin", mustChangePassword: true, displayName: "admin" })
-    const admin = cookieOf(adminLogin)
-    const denied = await app!.inject({ url: PLATFORM_USERS_PATH, headers: { cookie: admin } })
-    expect(denied.statusCode).toBe(403)
-    expect(denied.json()).toEqual({ error: "请先修改初始密码", code: "password_change_required" })
-    expect(denied.headers["cache-control"]).toBe("no-store")
-    expect((await changePassword(admin, ADMIN_PASS, CHANGED_PASS)).statusCode).toBe(200)
-    const allowed = await app!.inject({ url: PLATFORM_USERS_PATH, headers: { cookie: admin } })
-    expect(allowed.statusCode).toBe(200)
-  })
-
-  it("显式跨源的请求一律被拒绝且不落盘；同源或不带 Origin 的请求正常", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const user = await createUser(admin)
-    const before = usersFile(f.dir)
-    const foreign = { cookie: admin, host: "127.0.0.1:3111", origin: "https://other.example" }
-    const same = { cookie: admin, host: "127.0.0.1:3111", origin: "http://127.0.0.1:3111" }
-    const create = {
-      method: "POST" as const, url: PLATFORM_USERS_PATH,
-      payload: { username: "t00990002", name: "跨站创建", email: "cross@example.com" },
-    }
-    const reset = { method: "POST" as const, url: `${PLATFORM_USERS_PATH}/${user.id}/reset-password` }
-    for (const route of [{ method: "GET" as const, url: PLATFORM_USERS_PATH }, create, reset]) {
-      const r = await app!.inject({ ...route, headers: foreign })
-      expect(r.statusCode).toBe(403)
-      expect(r.json()).toEqual({ error: "不允许跨站管理平台账号", code: "origin_rejected" })
-      expect(r.headers["cache-control"]).toBe("no-store")
-    }
-    expect(usersFile(f.dir)).toEqual(before)
-    expect((await login(EMPLOYEE, user.password)).statusCode).toBe(200)
-    const crossAudit = readAdminAudit(f.dir).filter((row) => row.scope === "跨站请求，拒绝")
-    expect(crossAudit.map((row) => [row.operator, row.action, row.target, row.allowed])).toEqual([
-      ["admin", "platform-user-list", "-", false],
-      ["admin", "platform-user-create", "-", false],
-      ["admin", "platform-user-reset-password", "-", false],
-    ])
-    // 未登录的跨源请求仍按未登录处理
-    const anonymous = await app!.inject({ ...create, headers: { host: "127.0.0.1:3111", origin: "https://other.example" } })
-    expect(anonymous.statusCode).toBe(401)
-    // 同源
-    expect((await app!.inject({ ...create, headers: same })).statusCode).toBe(201)
-    // 不带 Origin 的非浏览器客户端
-    const plain = await app!.inject({ ...reset, headers: { cookie: admin } })
-    expect(plain.statusCode).toBe(200)
-    expect(typeof plain.json().initialPassword).toBe("string")
-  })
-
-  it("脱敏审计：拒绝与失败按操作人、目标、结果记录，不含邮箱、姓名、口令、哈希或底层路径", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const user = await createUser(admin)
-    const create = (username: string, email: string, headers: Record<string, string> = { cookie: admin }) => app!.inject({
-      method: "POST", url: PLATFORM_USERS_PATH, headers, payload: { username, name: "审计合成姓名", email },
+      // 所有被拒的请求都没有改动目标账号。
+      const accounts = auth.listPlatformAccounts()
+      expect(accounts.find((u) => u.id === 2)).toMatchObject({ username: "wx200001", enabled: true, mustChangePassword: false })
+      expect(accounts.map((u) => u.username)).toEqual(["admin", "wx200001", "wx200002"])
     })
-    const member = { cookie: user.cookie }
-    const anonymous = await app!.inject({ url: PLATFORM_USERS_PATH })
-    const bearer = await app!.inject({ url: PLATFORM_USERS_PATH, headers: { authorization: BEARER } })
-    const forced = await create("t00990002", "forced@example.com", member)
-    expect([anonymous.statusCode, bearer.statusCode, forced.statusCode]).toEqual([401, 403, 403])
-    expect((await changePassword(user.cookie, user.password, CHANGED_PASS)).statusCode).toBe(200)
-    const asMember = [
-      await app!.inject({ url: PLATFORM_USERS_PATH, headers: member }),
-      await create("t00990002", "member@example.com", member),
-      await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/${user.id}/reset-password`, headers: member }),
-    ]
-    expect(asMember.map((r) => r.statusCode)).toEqual([403, 403, 403])
-    const outcomes = [
-      await create(EMPLOYEE, "duplicate-secret@example.com"),
-      await create("t00990002", "not-an-email"),
-      await create("admin", "reserved-secret@example.com"),
-      await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/999/reset-password`, headers: { cookie: admin } }),
-      await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/1/reset-password`, headers: { cookie: admin } }),
-      await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/abc/reset-password`, headers: { cookie: admin } }),
-      await create("t00990002", "cross-secret@example.com", { cookie: admin, host: "127.0.0.1:3111", origin: "https://other.example" }),
-    ]
-    expect(outcomes.map((r) => r.statusCode)).toEqual([409, 400, 409, 404, 409, 400, 403])
-    const blocked = blockWrite(path.join(f.dir, "eabot_config"), USERS_FILE)
-    const failed = await create("t00990002", "write-fail@example.com")
-    unblockWrite(blocked)
-    expect(failed.statusCode).toBe(500)
-    expect(failed.json()).toEqual({ error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
-    expect(failed.body).not.toContain("smbot-platform-users-")
-
-    const audit = readAdminAudit(f.dir).filter((row) => row.action.startsWith("platform-user-"))
-    const text = JSON.stringify(audit)
-    for (const secret of ["@example.com", "审计合成姓名", user.password, CHANGED_PASS, "scrypt$", f.dir, "smbot-platform-users-", "EPERM", "EISDIR", ".tmp"]) {
-      expect(text).not.toContain(secret)
-    }
-    expect(audit).toEqual(expect.arrayContaining([
-      expect.objectContaining({ operator: "bearer-token", category: "名单与策略", action: "platform-user-list", target: "-", scope: "仅提供独立 Bearer，不具备账号身份，拒绝访问平台账号管理", allowed: false }),
-      expect.objectContaining({ operator: EMPLOYEE, action: "platform-user-create", target: "-", scope: "尚未完成首次改密，拒绝访问平台账号管理", allowed: false }),
-      expect.objectContaining({ operator: EMPLOYEE, action: "platform-user-list", target: "-", scope: "非管理员，拒绝访问平台账号管理", allowed: false }),
-      expect.objectContaining({ operator: EMPLOYEE, action: "platform-user-create", target: "-", scope: "非管理员，拒绝访问平台账号管理", allowed: false }),
-      expect.objectContaining({ operator: EMPLOYEE, action: "platform-user-reset-password", target: "-", scope: "非管理员，拒绝访问平台账号管理", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: EMPLOYEE, scope: "工号已存在平台账号，拒绝创建", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: "t00990002", scope: "邮箱格式无效，拒绝创建", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: "admin", scope: "admin 为保留账号，拒绝创建", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-reset-password", target: "999", scope: "平台账号不存在，未重置", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-reset-password", target: "1", scope: "admin 为保留账号，拒绝在此重置", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-reset-password", target: "-", scope: "账号 ID 无效，拒绝重置", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: "-", scope: "跨站请求，拒绝", allowed: false }),
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: "t00990002", scope: "账号存储写入失败，未创建账号", allowed: false }),
-      // 成功记录保持原有口径
-      expect.objectContaining({ operator: "admin", action: "platform-user-create", target: `${user.id} / ${EMPLOYEE}`, allowed: true }),
-    ]))
-    // 匿名请求不落审计：出现的操作人只有固定 bearer-token 与登录名
-    expect([...new Set(audit.map((row) => row.operator))].sort()).toEqual([EMPLOYEE, "admin", "bearer-token"].sort())
-  })
-
-  it("重置时会话文件写失败：一次性凭据照常返回，旧会话由已落盘的版本拒绝", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const user = await createUser(admin)
-    const sessionsPath = path.join(f.dir, "eabot_config", SESSIONS_FILE)
-    const sessionsBefore = readFileSync(sessionsPath, "utf8")
-    const blocked = blockWrite(path.join(f.dir, "eabot_config"), SESSIONS_FILE)
-    const reset = await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/${user.id}/reset-password`, headers: { cookie: admin } })
-    unblockWrite(blocked)
-    expect(reset.statusCode).toBe(200)
-    expect(reset.headers["cache-control"]).toBe("no-store")
-    expect(Object.keys(reset.json()).sort()).toEqual(["initialPassword", "user"])
-    expect(reset.body).not.toContain("smbot-platform-users-")
-    expect(reset.body).not.toContain(".tmp")
-    const newPassword = reset.json().initialPassword as string
-    expect(typeof newPassword).toBe("string")
-    // 会话文件没有被改写：残留的旧会话仍在，但版本低于已落盘的版本
-    expect(readFileSync(sessionsPath, "utf8")).toBe(sessionsBefore)
-    expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: user.cookie } })).statusCode).toBe(401)
-    expect((await login(EMPLOYEE, user.password)).statusCode).toBe(401)
-    const newLogin = await login(EMPLOYEE, newPassword)
-    expect(newLogin.statusCode).toBe(200)
-    expect(newLogin.json().user).toEqual({ username: EMPLOYEE, role: "user", mustChangePassword: true, displayName: "合成用户" })
-    const record = readAdminAudit(f.dir).find((row) => row.action === "platform-user-reset-password")
-    expect(record).toMatchObject({ operator: "admin", target: `${user.id} / ${EMPLOYEE}`, allowed: true })
-    expect(record?.scope).toContain("旧会话清理未落盘，已由凭据版本拒绝")
-    expect(JSON.stringify(record)).not.toContain(newPassword)
-  })
-
-  it("重置时账号文件写失败：固定文案且不回显路径，密码与会话都不变", async () => {
-    const f = await mk()
-    const admin = await adminCookie()
-    const user = await createUser(admin)
-    const usersPath = path.join(f.dir, "eabot_config", USERS_FILE)
-    const before = readFileSync(usersPath, "utf8")
-    const blocked = blockWrite(path.join(f.dir, "eabot_config"), USERS_FILE)
-    const reset = await app!.inject({ method: "POST", url: `${PLATFORM_USERS_PATH}/${user.id}/reset-password`, headers: { cookie: admin } })
-    unblockWrite(blocked)
-    expect(reset.statusCode).toBe(500)
-    expect(reset.json()).toEqual({ error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
-    expect(reset.body).not.toContain("smbot-platform-users-")
-    expect(readFileSync(usersPath, "utf8")).toBe(before)
-    expect((await login(EMPLOYEE, user.password)).statusCode).toBe(200)
-    expect((await app!.inject({ url: "/api/auth/me", headers: { cookie: user.cookie } })).statusCode).toBe(200)
-    expect(readAdminAudit(f.dir).find((row) => row.action === "platform-user-reset-password")).toMatchObject({
-      operator: "admin", target: String(user.id), scope: "账号存储写入失败，未重置密码", allowed: false,
-    })
-  })
-})
-
-describe("凭据版本与写故障（单元）", () => {
-  const scratch: string[] = []
-  afterEach(() => {
-    for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true })
-  })
-
-  function newStore() {
-    const dir = mkdtempSync(path.join(tmpdir(), "smbot-account-version-"))
-    scratch.push(dir)
-    const auth = new AuthService({ dir, env: { SMBOT_ADMIN_PASSWORD: ADMIN_PASS } })
-    const created = auth.createPlatformUser({ username: EMPLOYEE, name: "版本用户", email: "version@example.com" })
-    if (!created.ok) throw new Error("合成账号创建失败")
-    return { dir, auth, created }
   }
 
-  it("重置：账号文件落盘后会话清理写失败，仍返回新密码；残留旧会话被版本拒绝，管理员会话不受影响", () => {
-    const { dir, auth, created } = newStore()
-    const old = auth.createSession(created.user.id).token
-    const other = auth.createSession(created.user.id).token
-    const admin = auth.createSession(1).token
-    const blocked = blockWrite(dir, SESSIONS_FILE)
-    const reset = auth.resetPlatformPassword(created.user.id)
-    unblockWrite(blocked)
-    if (!reset.ok) throw new Error("重置应成功")
-    expect(reset.sessionsCleared).toBe(false)
-    expect(reset.initialPassword).not.toBe(created.initialPassword)
-    expect(auth.userBySession(old)).toBeNull()
-    expect(auth.userBySession(other)).toBeNull()
-    expect(auth.userBySession(admin)?.username).toBe("admin")
-    expect(auth.verifyLogin(EMPLOYEE, created.initialPassword)).toBeNull()
-    expect(auth.verifyLogin(EMPLOYEE, reset.initialPassword)?.username).toBe(EMPLOYEE)
-  })
-
-  it("重置：账号文件写失败时抛出，密码与会话都不变", () => {
-    const { dir, auth, created } = newStore()
-    const old = auth.createSession(created.user.id).token
-    const other = auth.createSession(created.user.id).token
-    const blocked = blockWrite(dir, USERS_FILE)
-    expect(() => auth.resetPlatformPassword(created.user.id)).toThrow()
-    unblockWrite(blocked)
-    expect(auth.verifyLogin(EMPLOYEE, created.initialPassword)?.username).toBe(EMPLOYEE)
-    expect(auth.userBySession(old)?.username).toBe(EMPLOYEE)
-    expect(auth.userBySession(other)?.username).toBe(EMPLOYEE)
-  })
-
-  it("自助改密：账号文件落盘后会话文件写失败，仍按成功返回；其它会话失效，当前会话需重新登录", () => {
-    const { dir, auth, created } = newStore()
-    const current = auth.createSession(created.user.id).token
-    const other = auth.createSession(created.user.id).token
-    const blocked = blockWrite(dir, SESSIONS_FILE)
-    expect(auth.changePassword(created.user.id, created.initialPassword, CHANGED_PASS, current)).toBe("ok_relogin_required")
-    unblockWrite(blocked)
-    // 当前会话没能升到新版本：下一次请求被拒绝，而不是带着旧版本继续有效
-    expect(auth.userBySession(current)).toBeNull()
-    expect(auth.userBySession(other)).toBeNull()
-    expect(auth.verifyLogin(EMPLOYEE, created.initialPassword)).toBeNull()
-    const fresh = auth.verifyLogin(EMPLOYEE, CHANGED_PASS)
-    expect(fresh).toMatchObject({ username: EMPLOYEE, mustChangePassword: false })
-    if (!fresh) throw new Error("新密码应可登录")
-    expect(auth.userBySession(auth.createSession(fresh.id).token)?.username).toBe(EMPLOYEE)
-  })
-
-  it("自助改密：账号文件写失败时抛出，密码与会话都不变，恢复后可正常改密", () => {
-    const { dir, auth, created } = newStore()
-    const current = auth.createSession(created.user.id).token
-    const other = auth.createSession(created.user.id).token
-    const blocked = blockWrite(dir, USERS_FILE)
-    expect(() => auth.changePassword(created.user.id, created.initialPassword, CHANGED_PASS, current)).toThrow()
-    unblockWrite(blocked)
-    expect(auth.verifyLogin(EMPLOYEE, created.initialPassword)?.username).toBe(EMPLOYEE)
-    expect(auth.userBySession(current)?.username).toBe(EMPLOYEE)
-    expect(auth.userBySession(other)?.username).toBe(EMPLOYEE)
-    expect(auth.changePassword(created.user.id, created.initialPassword, CHANGED_PASS, current)).toBe("ok")
-    expect(auth.userBySession(current)?.username).toBe(EMPLOYEE)
-    expect(auth.userBySession(other)).toBeNull()
-  })
-
-  it("无版本旧会话：改密或重置前可用，之后被已落盘的新版本拒绝", () => {
-    const legacy = () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "smbot-account-legacy-"))
-      scratch.push(dir)
-      const auth = new AuthService({ dir, env: { SMBOT_ADMIN_PASSWORD: ADMIN_PASS } })
-      const ts = new Date().toISOString()
-      writeFileSync(path.join(dir, USERS_FILE), JSON.stringify({ users: [
-        { id: 1, username: "admin", passwordHash: hashPassword(ADMIN_PASS), mustChangePassword: false, createdAt: ts, updatedAt: ts },
-        { id: 7, username: EMPLOYEE, passwordHash: hashPassword(CHANGED_PASS), mustChangePassword: false, createdAt: ts, updatedAt: ts },
-      ] }))
-      const tokenA = "legacy-session-a"
-      const tokenB = "legacy-session-b"
-      const hash = (t: string) => createHash("sha256").update(t).digest("hex")
-      writeFileSync(path.join(dir, SESSIONS_FILE), JSON.stringify({ sessions: [
-        { tokenHash: hash(tokenA), userId: 7, createdAt: ts, expiresAt: Date.now() + 60_000 },
-        { tokenHash: hash(tokenB), userId: 7, createdAt: ts, expiresAt: Date.now() + 60_000 },
-      ] }))
-      return { dir, auth, tokenA, tokenB }
+  it("GET 自动注册的 HEAD 路由同样绑定账号守卫与 no-store", async () => {
+    await mk()
+    const member = await memberCookie()
+    const forced = await newAccount("wx200002", "admin", false)
+    const cases: Array<[Record<string, string>, number]> = [
+      [{}, 401],
+      [{ authorization: `Bearer ${TOKEN}` }, 403],
+      [{ cookie: member }, 403],
+      [{ cookie: forced.cookie }, 403],
+    ]
+    for (const [headers, status] of cases) {
+      const r = await app.inject({ method: "HEAD", url: LIST, headers })
+      expect(r.statusCode).toBe(status)
+      expect(r.headers["cache-control"]).toBe("no-store")
     }
-    // 改密：被保留的当前会话升到新版本后继续可用；其它无版本旧会话按版本 0 被拒绝
-    const a = legacy()
-    expect(a.auth.userBySession(a.tokenA)?.username).toBe(EMPLOYEE)
-    expect(a.auth.changePassword(7, CHANGED_PASS, "another-pass-9", a.tokenA)).toBe("ok")
-    expect(a.auth.userBySession(a.tokenA)?.username).toBe(EMPLOYEE)
-    expect(a.auth.userBySession(a.tokenB)).toBeNull()
-    // 重置：无版本旧会话全部被拒绝
-    const b = legacy()
-    expect(b.auth.userBySession(b.tokenA)?.username).toBe(EMPLOYEE)
-    expect(b.auth.resetPlatformPassword(7)).toMatchObject({ ok: true, sessionsCleared: true })
-    expect(b.auth.userBySession(b.tokenA)).toBeNull()
-    expect(b.auth.userBySession(b.tokenB)).toBeNull()
-    // 重置时会话清理没有落盘：结果相同
-    const c = legacy()
-    const blocked = blockWrite(c.dir, SESSIONS_FILE)
-    expect(c.auth.resetPlatformPassword(7)).toMatchObject({ ok: true, sessionsCleared: false })
-    unblockWrite(blocked)
-    expect(c.auth.userBySession(c.tokenA)).toBeNull()
-    expect(c.auth.userBySession(c.tokenB)).toBeNull()
+    const allowed = await app.inject({ method: "HEAD", url: LIST, headers: { cookie: await adminCookie() } })
+    expect(allowed.statusCode).toBe(200)
+    expect(allowed.headers["cache-control"]).toBe("no-store")
   })
-})
 
-describe("路由识别与失败口径", () => {
-  it("账号路由按匹配到的路由模板识别；原始 URL 前缀只作辅助信号", () => {
+  it("跨站：带管理员会话的任何方法（含 GET）一律 403 origin_rejected；同源 Origin 与不带 Origin 放行", async () => {
+    await mk()
+    const cookie = await adminCookie()
+    const foreign = { cookie, origin: "https://evil.example" }
+    const list = await app.inject({ url: LIST, headers: foreign })
+    expect(list.statusCode).toBe(403)
+    expect(list.json()).toEqual({ ok: false, error: "不允许跨站请求", code: "origin_rejected" })
+    const create = await app.inject({
+      method: "POST", url: CREATE, headers: foreign,
+      payload: { username: "wx200009", name: "赵六", email: "wx200009@example.com" },
+    })
+    expect(create.statusCode).toBe(403)
+    expect(create.json().code).toBe("origin_rejected")
+    expect((await app.inject({ method: "POST", url: reset(1), headers: foreign })).json().code).toBe("origin_rejected")
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin"])
+    // 同源 Origin（浏览器对默认端口不带端口；经 TLS 终止代理时按 x-forwarded-proto 还原协议）与不带 Origin 都放行。
+    expect((await app.inject({ url: LIST, headers: { cookie, origin: "http://localhost" } })).statusCode).toBe(200)
+    expect((await app.inject({ url: LIST, headers: { cookie, origin: "https://localhost:80", "x-forwarded-proto": "https" } })).statusCode).toBe(200)
+    expect((await app.inject({ url: LIST, headers: { cookie } })).statusCode).toBe(200)
+    // 端口或主机不同都算跨站；格式非法的 Origin 也按跨站处理。
+    expect((await app.inject({ url: LIST, headers: { cookie, origin: "http://localhost:8080" } })).json().code).toBe("origin_rejected")
+    expect((await app.inject({ url: LIST, headers: { cookie, origin: "http://127.0.0.1" } })).json().code).toBe("origin_rejected")
+    expect((await app.inject({ url: LIST, headers: { cookie, origin: "null" } })).json().code).toBe("origin_rejected")
+  })
+
+  it("被拒的访问进入审计：操作人是登录名或固定 bearer-token，匿名不落审计", async () => {
+    await mk()
+    const forced = await newAccount("wx200002", "admin", false)
+    const member = await memberCookie()
+    const send = (headers: Record<string, string>) =>
+      app.inject({ method: "POST", url: CREATE, headers, payload: { username: "wx200009", name: "赵六", email: "secret@example.com" } })
+    await send({})
+    expect(auditWhere((x) => x.action.startsWith("platform-user-"))).toEqual([])
+    await send({ authorization: `Bearer ${TOKEN}` })
+    await send({ cookie: member })
+    await send({ cookie: forced.cookie })
+    const admin = await adminCookie()
+    await send({ cookie: admin, origin: "https://evil.example" })
+    expect(auditWhere((x) => x.action === "platform-user-create").map((x) => [x.operator, x.target, x.scope, x.allowed])).toEqual([
+      ["bearer-token", "-", "仅提供独立 Bearer，不具备账号身份，拒绝访问平台账号管理", false],
+      ["wx200001", "-", "非管理员，拒绝访问平台账号管理", false],
+      ["wx200002", "-", "尚未完成首次改密，拒绝访问平台账号管理", false],
+      ["admin", "-", "跨站请求，拒绝访问平台账号管理", false],
+    ])
+    expect(auditText()).not.toContain(TOKEN)
+    expect(auditText()).not.toContain("secret@example.com")
+    expect(auditText()).not.toContain("evil.example")
+  })
+
+  it("账号路由按路由器匹配到的模板识别，模板外的写法不被当作账号路由", () => {
+    expect(routeAccessKind(PLATFORM_USERS_PATH)).toBe("account")
+    expect(routeAccessKind(PLATFORM_USERS_ITEM_PATH)).toBe("account")
+    expect(routeAccessKind(PLATFORM_USERS_RESET_PATH)).toBe("account")
+    // 显示名是个人资料自助接口；全局钩子仍按既有契约对首次改密前的写请求单独加门禁。
+    expect(routeAccessKind("/api/auth/profile")).toBe("self")
+    expect(routeAccessKind("/api/admin/status")).toBe("platform")
     expect(isPlatformUserRoute(PLATFORM_USERS_PATH)).toBe(true)
+    expect(isPlatformUserRoute(PLATFORM_USERS_ITEM_PATH)).toBe(true)
     expect(isPlatformUserRoute(PLATFORM_USERS_RESET_PATH)).toBe(true)
     expect(isPlatformUserRoute("/api/admin/status")).toBe(false)
-    expect(isPlatformUserRoute("/api/admin/platform-users/2")).toBe(false)
     expect(isPlatformUserRoute(undefined)).toBe(false)
     expect(isPlatformUsersPath(PLATFORM_USERS_PATH)).toBe(true)
     expect(isPlatformUsersPath(`${PLATFORM_USERS_PATH}/2/reset-password`)).toBe(true)
     expect(isPlatformUsersPath("/api/admin/platform-users-other")).toBe(false)
     expect(isPlatformUsersPath("/api/admin/status")).toBe(false)
+    for (const lookalike of [
+      `${PLATFORM_USERS_PATH}/x/reset-password/extra`, `${PLATFORM_USERS_PATH}-export`, `${PLATFORM_USERS_PATH}/`, "/api/admin/platform-user",
+      `${PLATFORM_USERS_PATH}/1/password`, "/api/auth/me/extra", "",
+    ]) {
+      expect(routeAccessKind(lookalike), lookalike).toBe("platform")
+    }
+    // 请求行里的写法不改变判定：真正发出去的请求由路由器归一到已注册模板。
+    expect(PLATFORM_USERS_RESET_PATH).toBe("/api/admin/platform-users/:id/reset-password")
+  })
+
+  it("平台成员可访问共享状态接口，未匹配路径按 404 处理", async () => {
+    await mk()
+    const member = await memberCookie()
+    const status = await app.inject({ url: "/api/admin/status", headers: { cookie: member } })
+    expect(status.statusCode).toBe(200)
+    expect(status.json()).toMatchObject({ ok: true, bot: { displayName: "服务经理Bot" }, pm2: null })
+    for (const url of [`${LIST}/2/password`, `${LIST}/export`, `${LIST}/`, "/api/admin/platform-user"]) {
+      const r = await app.inject({ method: "POST", url, headers: { cookie: member }, payload: {} })
+      expect(r.statusCode, url).toBe(404)
+      expect(r.headers["cache-control"], url).toBe("no-store")
+    }
   })
 
   it("账号文件异常只映射为固定文案与稳定 code，不带出底层异常或路径", () => {
@@ -658,5 +718,29 @@ describe("路由识别与失败口径", () => {
       status: 500, code: "account_store_write_failed", message: "账号保存失败，请稍后重试", scope: "账号存储写入失败",
     })
     expect(JSON.stringify(failure)).not.toContain("private")
+  })
+})
+
+describe("平台通用后台接口", () => {
+  it("成员会话读取共享配置接口，完整响应与管理员一致、不按角色裁剪", async () => {
+    await mk()
+    const member = await memberCookie()
+    const admin = await adminCookie()
+    const read = (cookie: string) => app.inject({ url: "/api/admin/config", headers: { cookie } })
+    const asAdmin = await read(admin)
+    const asMember = await read(member)
+    expect(asAdmin.statusCode).toBe(200)
+    expect(asMember.statusCode).toBe(200)
+    expect(asMember.json()).toEqual(asAdmin.json())
+    expect(asMember.json()).toMatchObject({ ok: true, values: { bot_display_name: "服务经理Bot" } })
+  })
+
+  it("成员会话访问 account 类仍然是 admin_required", async () => {
+    await mk()
+    const member = await memberCookie()
+    const r = await app.inject({ url: LIST, headers: { cookie: member } })
+    expect(r.statusCode).toBe(403)
+    expect(r.json()).toEqual({ ok: false, error: "仅管理员可执行此操作", code: "admin_required" })
+    expect(r.headers["cache-control"]).toBe("no-store")
   })
 })

@@ -27,7 +27,7 @@ import { cn } from '@/lib/utils'
 function Navigation({ route, section, navigate, groups, ariaLabel }: {
   route: RoutePath
   section: string
-  navigate: (path: RoutePath) => void
+  navigate: (path: RoutePath, hash?: string) => void
   groups: NavGroup[]
   ariaLabel: string
 }) {
@@ -105,7 +105,7 @@ export function AppSidebar({ route, section = '', navigate }: {
   route: RoutePath
   /** 当前页内分区，用于高亮二级菜单。 */
   section?: string
-  navigate: (path: RoutePath) => void
+  navigate: (path: RoutePath, hash?: string) => void
 }) {
   const managingUsers = route === '/admin/users'
   return <Sidebar role="complementary" variant="inset">

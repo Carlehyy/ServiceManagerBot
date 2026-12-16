@@ -1,15 +1,21 @@
 # 服务经理Bot
 
 作者：胡溢洋 / h00914276  
-版本：**1.0.0-rc.3**（源码版本；实际部署状态以发布记录为准）
+版本：**1.0.0-rc.3**（源码版本；本期团队账号、助手管理与 SSH 主机支持改动待切换，实际部署状态以发布记录为准）
 
-面向服务经理团队的 WeLink 机器人：私聊答疑（角色显式绑定 ACP 助手，本机/SSH/WSL）、意图路由、CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 `/推送`，以及管理后台。
+面向服务经理团队的 WeLink 机器人：私聊答疑（角色显式绑定 ACP 助手，经 SSH 在 Windows 或 Linux 主机运行）、意图路由、CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 `/推送`，以及管理后台。
 
 ## 当前形态
 
 **正式运行形态是 TypeScript**：一个 Node 进程同时负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
 
-**ACP 是唯一 Agent 后端，支持本机 / SSH / WSL 三个运行位置**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。助手两种来源：后台「助手管理」按十种固定预设登记本机/SSH/WSL 助手（`eabot_config/acp-workspace.json`，不含凭据，保存立即生效），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）。角色分配与助手绑定由机主经 `PUT /api/admin/access-policy` 或修改配置维护。未绑定/未开通的角色回固定提示，不回落 Pi/CodeAgent 等旧后端（见 `docs/architecture/local-acp.md`）。
+**ACP 是唯一 Agent 后端，运行位置仅保留 SSH**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。后台「助手管理」只提供 **ZCode、CodeAgent 3.x、DeepSeek** 三种白名单预设；Windows SSH 是主要目标，检测与启动规划使用一次性 PowerShell，实际 ACP 由 cmd 直启原生入口并保持 stdio 原始字节转发，同时兼容 Linux SSH。登记存于 `eabot_config/acp-workspace.json`（现行 version 2，含账号归属，不含明文凭据），保存立即生效。角色分配与助手绑定由机主经 `PUT /api/admin/access-policy` 或修改配置维护。未绑定/未开通的角色回固定提示，不回落旧后端（见 `docs/architecture/local-acp.md`）。
+
+**团队账号由管理员创建**：创建时可选 `admin` / `user`，默认普通成员（`user`）。普通成员只能查看、管理、连接测试和使用自己名下的 SSH 主机与助手；管理员在服务端可访问全量资源，界面入口不在本次范围。团队账号角色与消息侧 `access_policy` 的人员角色和 Agent 绑定是两套职责；legacy / 共享角色只能绑定**处于启用状态的管理员账号名下**的助手，普通成员的个人助手不能进入共享角色。助手的「启用 / 停用」只表示配置是否允许接收请求，不代表 SSH 或 ACP 当前在线；独立「测试连接」窗口只执行 ACP `initialize` 与 `session/new`，不发送 prompt。
+
+每个助手可单独登记一组 WeLink AK/SK，并成对更换。凭据以 AES-256-GCM 加密，主密钥在 Windows 由 DPAPI CurrentUser 保护；界面和接口只显示是否已配置，不回显 AK、SK 或主密钥。本期不新增使用这些凭据的 WeLink 收发链路，连接测试也不验证 WeLink 凭据。
+
+本机、WSL、其他预设与旧机主私有启动器不再作为现行入口。升级时须用 `dist/smbot/agent/acp/migrate-cli.js` 先 dry-run、后显式 `--apply`，清理其登记、角色引用和可恢复的 ACP 会话；保留的合规 SSH 资源统一归到初始管理员或 `--admin-id` 指定账号。聊天业务历史、会话业务记录及用户项目目录内容不在清理范围内。若本次切换后助手列表为空，须按现行 SSH-only 与白名单口径重新登记，不恢复已淘汰入口。精确命令见运行手册，实际结果只记入发布记录。
 
 Python 版（`earobot.py` / `eabot/`，原 PM2 名 `weitsmbot`，端口 4081/4082）**完整保留，仅作回退**，不要删除；相关历史配置键与数据文件原样保留以便回滚。升级以 TypeScript 自测为准，自测通过并约定维护窗口后再切换现网。
 
@@ -22,7 +28,7 @@ WeLinkBot.exe  (网关，WS :4080，第三方，不改)
         ↑↓ WebSocket（仅在明确切换现网后连接）
 Node  dist/smbot/index.js
    ├─ 消息编排：严格入站治理（工号黑白名单/可证 @/策略关，fail closed）、会话隔离、意图路由
-   ├─ Agent：ACP 助手，本机 / SSH / WSL 拉起（角色显式绑定，一助手一角色；无绑定回固定提示）
+   ├─ Agent：ACP 助手，仅经 SSH 在 Windows / Linux 主机拉起（角色显式绑定，一助手一角色；无绑定回固定提示）
    ├─ 业务：CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 /推送 代发
    ├─ 管理 API + Web 工作区（同一进程；管理员工作区 /admin/users 与现有平台业务页，另有角色派发与消息推送 MCP）
    └─ 开发期发送只进隔离发件箱，不连网关、不进生产群
@@ -32,7 +38,7 @@ Node  dist/smbot/index.js
 
 ## 快速开始（开发 / 自测）
 
-需要 Node 22+。在独立工作树根目录，用合成数据进行后台自测：
+需要 Node 22+（ACP 迁移 CLI 使用 `node:sqlite`）。在独立工作树根目录，用合成数据进行后台自测：
 
 ```powershell
 npm ci
@@ -111,24 +117,28 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-登录后分为两个工作区。管理员从根地址登录后进入 `/admin/users`，可以查看账号、按工号/姓名/邮箱创建员工账号、重置员工密码；管理员目前只有用户管理一个工作区：左侧导航只有「用户管理」，平台页面地址（含 `/map` 与旧地址）对管理员一律回到 `/admin/users`，平台页面由平台用户账号使用。初始密码和重置密码只显示一次，由管理员私下交付；员工下次登录须先改密。重置会使旧密码和该账号原有的 Web 登录会话失效，但不会撤销独立的 Bearer 或 MCP 凭据。新建账号不改变机器人消息路由。平台用户完成改密后，可调用既有后台业务接口；本期不做逐接口授权或账号间数据隔离，权限包含消息路由策略与人员名单读写、非密钥配置、助手与主机管理、提示词与模板、消息推送及个人推送/MCP 凭据、会话/日志/审计查看和本应用 PM2 操作。只有新增的平台账号名册、创建和重置接口仅限保留账号 `admin`。密码重置不撤销独立 Bearer、角色派发 MCP 令牌或推送密钥；这些凭据需按各自机制处理。只应向已获准承担上述共享管理能力的人员发放平台账号。
+登录后分为两个工作区。管理员从根地址登录后进入 `/admin/users`，可以查看账号、按工号/姓名/邮箱创建账号（角色可选 `admin` / `user`，默认 `user`）、重置密码、停用/启用；管理员目前只有用户管理一个工作区：左侧导航只有「用户管理」，平台页面地址（含 `/map` 与旧地址）对管理员一律回到 `/admin/users`，平台页面由平台用户账号使用。初始密码和重置密码只显示一次，由管理员私下交付；员工下次登录须先改密。重置会使旧密码和该账号原有的 Web 登录会话失效，但不会撤销独立 Bearer、角色派发 MCP 令牌或推送密钥；这些凭据需按各自机制处理。新建账号不改变机器人消息路由。平台用户完成改密后默认进入 `/map`。
+
+平台用户完成首次改密后，可调用既有后台业务接口；现有后台业务 API 只要求有效平台 Cookie 会话或既有管理 Bearer，不按 `admin`/`user` 角色逐接口授权。权限包含消息路由策略与人员名单读写、非密钥配置、助手与主机管理、提示词与模板、消息推送及个人推送/MCP 凭据、会话/日志/审计查看和本应用 PM2 操作。本功能新增的助手相关接口在此之上按资源归属校验：普通成员只能查看、管理、连接测试和使用自己名下的主机与助手，管理员在服务端可访问全量资源，界面入口不在本次范围；WeLink AK/SK 与 SSH 私钥不回显，WeLink 身份只显示是否已配置，SSH 设置只展示公钥。会话、日志、审计和访问策略等共享视图仍由平台用户共享可见，不按助手归属过滤。账号管理名册、创建、重置和停用/启用接口只接受已完成首次改密的管理员登录会话，Bearer 一律 403。只应向已获准承担上述共享管理能力的人员发放平台账号。
 
 每个账号有一个显示名，显示在顶栏左侧的账户菜单和头像上：默认取管理员录入的姓名，没有姓名时取登录账号；本人可在账户菜单「用户信息」里修改（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录账号、密码与会话都不受影响。账户菜单另有修改密码与退出登录。
 
 平台工作区侧栏 8 个页面，按分组为：
 
-- 「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
+- 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
 - 「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
-- 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。
+- 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 SSH 主机、三种白名单助手、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（空页，建设中）。
 
-`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
+`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。平台用户的旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。管理员访问上述平台地址仍一律回 `/admin/users`。
 
 权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 
 ## 本升级已知边界（不挡住自测，切换前要心里有数）
 
-- ACP 助手是唯一答疑后端：未保存 `access_policy` 全员静默（fail closed）；已准入但角色未绑助手只回固定提示。切换顺序见 runbook「上线顺序警告」。
-- SSH/WSL 助手只依赖机主已有条件：远端机器自行安装适配器并完成 CLI 登录，本机 ssh 无提示可登录且主机已受信、WSL 发行版已装；机器人不安装/升级适配器、不用密码装密钥、不做远端文件传输（见 `docs/architecture/local-acp.md`）。
+- ACP 助手是唯一答疑后端：未保存 `access_policy` 全员静默（fail closed）；已准入但角色未绑助手只回固定提示。仅支持 SSH 上的 ZCode、CodeAgent 3.x、DeepSeek；本机、WSL 和其他预设须先按本期迁移口径退役清理，不能继续登记。切换顺序见 runbook「上线顺序警告」。
+- 平台为每个成员 / 主机生成专用 Ed25519 SSH 密钥对，只向用户展示公钥。用户把公钥安装到目标 Windows OpenSSH 账号（或 Linux SSH 账号），首次连接须人工核对并确认主机指纹；服务端限制私钥文件 ACL，不收集或保存 SSH 密码。目标主机的 CLI 安装与登录仍由使用者准备，机器人不做远端文件传输（见 `docs/architecture/local-acp.md`）。
+- 助手 Switch 的「启用」不是在线状态，必须经双向确认对话框修改；连接测试是另一个独立 Dialog，只握手和建会话，不发 prompt，也不反向改写启用状态。
+- WeLink AK/SK 只是一助手一组的加密登记，可成对改绑且不回显；本期不接新的 WeLink 收发，不把它作为现有网关、角色派发或独立消息推送已连通的证明。
 - 旧 TS Pi 后端与「模型配置」页、定时任务、消息监听、旧 FAQ 工作台、自动修复均已下线；数字员工页的「定时任务」分区仅为建设中占位，不代表功能恢复。相关历史设计文档转为历史参考（见 `docs/README.md`），Python 侧代码、配置键与数据不动以便回滚。
 - 群聊在协议验证器落地前整体静默是预期（含 @全体）；值班/验收口径按「群聊暂不可用、私聊可用」对待。
 - 中断 MR 检视的自动续跑/进度聚合在治理轨下整体关闭；CodeHub 写操作默认关闭。
@@ -144,6 +154,6 @@ ServiceManagerBot/
 
 ## 安全
 
-- `eabot_config/config.json`、`secrets.json`、token、密钥不入库。
+- `eabot_config/config.json`、`secrets.json`、token、密钥不入库；`acp-ssh/` 下的 SSH 私钥与信任材料、`acp-secrets.json` 密文、`acp-secrets.key` 主密钥保护文件及事务暂存文件同样不入库、不截图、不外发。`eabot_config/backups/acp-workspace-migration-*` 的回滚配置和 ACP 会话转储也按秘密运行态保护。
 - 信息红线：不对外披露 CodeAgent 产品仓内部信息；服务经理Bot 自身仓默认也不披露。
 - 开发期禁止连接 4080、禁止占用 4081/4082，除非已明确进入现网切换并设置 `SMBOT_ALLOW_PROD_PORTS=1`。

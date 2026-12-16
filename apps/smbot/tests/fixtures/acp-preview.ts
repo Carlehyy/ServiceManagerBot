@@ -11,8 +11,11 @@
  *   固定值也会被拒绝）；host 一律 127.0.0.1。
  * - 不创建 GatewayClient（不连真实网关）；管理面 hostDiagnostics=false（不做本机端口探测与 PM2 操作）；
  *   回调入口传 { disabled: true }（/send、/review 一律 410）。
- * - Agent 后端走真实装配（assembleBot 不注入 Agent、不用 legacyTestMode）：AcpAgentRouter 按登记表启动
- *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 或 preview_models 场景（不联网、除日志文件外不写任何文件）。
+ * - Agent 后端走真实装配（assembleBot 不注入 Agent、不用 legacyTestMode）：AcpAgentRouter 按助手工作区
+ *   （acp-workspace.json：一台合成 SSH 主机、两个归属管理员账号的托管助手）路由，启动计划由夹具替换为
+ *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 或 preview_models 场景（不联网、不发起 SSH、除日志文件外不写任何文件）。
+ * - 共享角色只能绑定管理员名下的助手：注册表的归属判定与 http/server.ts 一样接到本夹具的合成账号库。
+ *   主机的公钥生成、连接检查与指纹信任需要真实 SSH，本夹具一律返回 503「当前实例未启用真实 SSH 操作」。
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
@@ -20,6 +23,7 @@
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
  * reviewer 角色绑定 preview_agent；member 角色未绑定；preview_admin 预留用于验证管理员分配。
+ * 两个助手都挂在合成主机 preview_host 上、归属管理员账号（id 1），因此都可用于共享角色。
  *
  * 前端静态目录：优先 ACP_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。须先 npm run build。
  * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
@@ -37,8 +41,9 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACP_REGISTRY_FILE, AcpRegistry } from "../../src/agent/acp/registry.js"
+import { AcpRegistry } from "../../src/agent/acp/registry.js"
 import { acpPresetSpecs, type AcpHost } from "../../src/agent/acp/launch.js"
+import { ACP_WORKSPACE_FILE, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace } from "../../src/agent/acp/workspace.js"
 import { toEnvironment, type AcpEnvironments } from "../../src/agent/acp/environments.js"
 import { AgentSessionStore } from "../../src/agent/session-store.js"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessRole } from "../../src/acl/access-policy.js"
@@ -69,6 +74,9 @@ const HIST_PERSON = "h00920001" // 历史 Pi 会话的主人（member 角色，�
 const ACP_PERSON = "h00920002" // 新 ACP 会话的主人（reviewer 角色，绑定 preview_agent）
 const BLOCKED_PERSON = "h00920003" // 黑名单里的合成人员（员工目录里查不到，用来验证只显示工号）
 const AGENT_ID = "preview_agent"
+const HOST_ID = "preview_host"
+/** AuthService 首次启动种入的管理员账号 id；主机与助手都归属它，才能被共享角色绑定。 */
+const ADMIN_OWNER_ID = 1
 const HIST_SLOT = `pi:chat|dm_${HIST_PERSON}|public|main`
 const HIST_PI_SESSION = "pi-sess-preview-0001"
 const HIST_AT = "2026-11-20 09:30:00"
@@ -105,7 +113,7 @@ function seedHistoricalPiTurn(recordsDir: string): void {
   appendFileSync(path.join(recordsDir, "trajectory.jsonl"), `${JSON.stringify(row)}\n`, "utf8")
 }
 
-/** 全新基目录播种：合成配置（含权限策略）+ ACP 登记表 + 历史 Pi 会话映射与轨迹。 */
+/** 全新基目录播种：合成配置（含权限策略）+ 助手工作区 + 历史 Pi 会话映射与轨迹。 */
 function seed(baseDir: string): void {
   const configDir = path.join(baseDir, "eabot_config")
   mkdirSync(configDir, { recursive: true })
@@ -137,19 +145,19 @@ function seed(baseDir: string): void {
     access_policy: policy,
   }, null, 2), "utf8")
 
-  const acpLog = path.join(baseDir, "logs", "fake-acp.jsonl")
-  mkdirSync(path.dirname(acpLog), { recursive: true })
-  writeFileSync(path.join(configDir, ACP_REGISTRY_FILE), JSON.stringify({
-    version: 1,
-    agents: [[AGENT_ID, "预览问答助手"], ["preview_admin", "预览管理员助手"]].map(([id, name]) => ({
-      id,
-      name,
-      command: process.execPath,
-      args: [FAKE_ACP, "ok"],
-      cwd: baseDir,
-      env: { FAKE_ACP_LOG: acpLog },
+  // 工作区只收预设与位置，不收启动参数：与真实文件走同一份校验和序列化，格式变了这里会先报错。
+  const workspace = parseWorkspace({
+    version: WORKSPACE_VERSION,
+    hosts: [{
+      id: HOST_ID, ownerId: ADMIN_OWNER_ID, name: "预览 SSH 主机", kind: "ssh",
+      os: "linux", target: `preview@127.0.0.1`,
+    }],
+    profiles: [[AGENT_ID, "预览问答助手"], ["preview_admin", "预览管理员助手"]].map(([id, name]) => ({
+      id, ownerId: ADMIN_OWNER_ID, name, preset: "zcode", hostId: HOST_ID, cwd: "/home/preview",
     })),
-  }, null, 2), "utf8")
+  })
+  mkdirSync(path.join(baseDir, "logs"), { recursive: true })
+  writeFileSync(path.join(configDir, ACP_WORKSPACE_FILE), serializeWorkspace(workspace), "utf8")
 
   const dbFile = runtimeDataPath(baseDir, "sessions_db", "isolated")
   mkdirSync(path.dirname(dbFile), { recursive: true })
@@ -225,10 +233,27 @@ async function main(): Promise<void> {
   log("预览", `已播种合成数据到 ${baseDir}`)
 
   // 预览中的新增助手同样隔离：任何预设、SSH 和 WSL 目标都只启动合成适配器。
-  const registry = new AcpRegistry(path.join(configDir, ACP_REGISTRY_FILE), profile => ({
+  let failures = Number(process.env.ACP_PREVIEW_POLICY_READ_FAILURES ?? 0) === 2 ? 2 : 0
+  class PreviewAuth extends AuthService {
+    override listUsers(): ReturnType<AuthService["listUsers"]> {
+      if (failures > 0) {
+        failures -= 1
+        log("预览", `模拟策略读取 503，剩余 ${failures} 次`)
+        throw Object.assign(new Error("合成策略读取故障"), { statusCode: 503 })
+      }
+      return super.listUsers()
+    }
+  }
+  // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
+  const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
+  const registry = new AcpRegistry(configDir, profile => ({
     command: process.execPath, args: [FAKE_ACP, "preview_models"], cwd: baseDir,
     sessionCwd: profile.cwd, model: profile.model, env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
   }))
+  registry.isAdminOwner = ownerId => auth.isAdminOwner(ownerId)
+  const seeded = registry.catalog()
+  if (seeded.status !== "ready" || !seeded.agents.has(AGENT_ID)) throw new Error(`合成助手工作区无效（${seeded.status}）`)
+  if (!registry.shareable(AGENT_ID)) throw new Error("合成助手不是管理员名下的可共享助手")
   const loader = new ConfigLoader(baseDir, undefined, registry)
   loader.load()
   const outboxFile = runtimeDataPath(baseDir, "outbox", "isolated")
@@ -283,18 +308,6 @@ async function main(): Promise<void> {
   if (!outbox.texts().some(text => text.includes("你好！"))) throw new Error("假 ACP 未返回预期答复")
   log("预览", "合成 ACP 私聊已通过真实编排收到假助手的预期答复")
 
-  let failures = Number(process.env.ACP_PREVIEW_POLICY_READ_FAILURES ?? 0) === 2 ? 2 : 0
-  class PreviewAuth extends AuthService {
-    override listUsers(): ReturnType<AuthService["listUsers"]> {
-      if (failures > 0) {
-        failures -= 1
-        log("预览", `模拟策略读取 503，剩余 ${failures} 次`)
-        throw Object.assign(new Error("合成策略读取故障"), { statusCode: 503 })
-      }
-      return super.listUsers()
-    }
-  }
-  const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
   const token = loadOrCreateToken(configDir, {})
 
   // 员工目录接到本地桩：合成人员 + 桩 Cookie 鉴权，绝不触网、绝不用真实 Cookie。

@@ -1,5 +1,5 @@
 {
-  "_comment": "TypeScript 部署示例。复制为 eabot_config/config.json，填写本机 WeLink 身份，登录后台配置人员与角色。机主通过 acp-agents.json 登记 ACP 助手，再由后台分配。网关口令放在 secrets.json。",
+  "_comment": "TypeScript 部署示例。复制为 eabot_config/config.json，填写本机 WeLink 身份，登录后台配置人员与角色。团队账号和 SSH 主机、助手在后台按账号归属管理；共享角色只能绑定启用管理员名下的助手。网关口令放在 secrets.json。",
   "bot_display_name": "服务经理Bot",
   "bot_mention_names": ["服务经理Bot"],
   "self_sender": "p_smbot",

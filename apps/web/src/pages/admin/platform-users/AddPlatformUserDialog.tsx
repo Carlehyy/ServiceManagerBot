@@ -5,10 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import type { CreatePlatformUserInput } from './platformUsersApi'
-import { normalizePlatformUserInput, validatePlatformUser, type PlatformUserFormErrors } from './platformUsersValidation'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import type { CreatePlatformUserInput, PlatformRole } from './platformUsersApi'
+import { DEFAULT_PLATFORM_ROLE, isPlatformRole, normalizePlatformUserInput, validatePlatformUser, type PlatformUserFormErrors } from './platformUsersValidation'
 
-const EMPTY_INPUT: CreatePlatformUserInput = { username: '', name: '', email: '' }
+const EMPTY_INPUT: CreatePlatformUserInput = { username: '', name: '', email: '', role: DEFAULT_PLATFORM_ROLE }
+
+export const PLATFORM_ROLE_LABELS: Record<PlatformRole, string> = { admin: '管理员', user: '普通成员' }
 
 export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmit }: {
   open: boolean
@@ -22,6 +25,7 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
   const usernameRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const emailRef = useRef<HTMLInputElement>(null)
+  const roleRef = useRef<HTMLButtonElement>(null)
   const submitLock = useRef(false)
   const submitEpoch = useRef(0)
 
@@ -43,9 +47,9 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
     if (busy || submitLock.current) return
     const nextErrors = validatePlatformUser(input)
     setErrors(nextErrors)
-    const firstInvalid = (['username', 'name', 'email'] as const).find(field => nextErrors[field])
+    const firstInvalid = (['username', 'name', 'email', 'role'] as const).find(field => nextErrors[field])
     if (firstInvalid) {
-      ({ username: usernameRef, name: nameRef, email: emailRef })[firstInvalid].current?.focus()
+      ({ username: usernameRef, name: nameRef, email: emailRef, role: roleRef }[firstInvalid]).current?.focus()
       return
     }
     submitLock.current = true
@@ -90,6 +94,25 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
               aria-invalid={Boolean(errors.email)} aria-describedby={errors.email ? 'platform-user-email-error' : undefined}
               onChange={event => update('email', event.target.value)} />
             {errors.email && <FieldError id="platform-user-email-error">{errors.email}</FieldError>}
+          </Field>
+          <Field data-invalid={Boolean(errors.role)}>
+            <FieldLabel htmlFor="platform-user-role">角色</FieldLabel>
+            <Select value={isPlatformRole(input.role) ? input.role : DEFAULT_PLATFORM_ROLE} disabled={busy}
+              onValueChange={value => update('role', value)}>
+              <SelectTrigger ref={roleRef} id="platform-user-role" name="role" className="w-full"
+                aria-invalid={Boolean(errors.role)} aria-describedby={errors.role ? 'platform-user-role-error' : 'platform-user-role-description'}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper"><SelectGroup>
+                <SelectItem value="user">{PLATFORM_ROLE_LABELS.user}</SelectItem>
+                <SelectItem value="admin">{PLATFORM_ROLE_LABELS.admin}</SelectItem>
+              </SelectGroup></SelectContent>
+            </Select>
+            {errors.role
+              ? <FieldError id="platform-user-role-error">{errors.role}</FieldError>
+              : <FieldDescription id="platform-user-role-description">
+                普通成员只管理自己的助手与主机；管理员在此维护平台账号，不开放管理员工作区的平台页面入口。
+              </FieldDescription>}
           </Field>
           {error && <Alert variant="destructive"><AlertTitle>添加用户失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter>

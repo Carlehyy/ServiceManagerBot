@@ -15,7 +15,12 @@ export function allowsPasswordDialogDismiss(forced: boolean): boolean {
   return !forced
 }
 
-/** 修改密码弹窗。forced 时只能完成改密或退出登录，Esc、遮罩与关闭请求均不解除门禁。 */
+/** 服务端已改密但会话文件未能更新时返回 reloginRequired：当前会话随即失效，只能重新登录。 */
+export function passwordChangeOutcome(result: unknown): 'changed' | 'relogin' {
+  return (result as { reloginRequired?: unknown } | null | undefined)?.reloginRequired === true ? 'relogin' : 'changed'
+}
+
+/** 修改密码弹窗。forced（首次登录的初始密码）时只能完成改密或退出登录，Esc、遮罩与关闭请求均不解除门禁。 */
 export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged, onLogout }: {
   open: boolean
   forced: boolean
@@ -33,13 +38,12 @@ export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged
   const submit = async () => {
     setBusy(true); setErr('')
     try {
-      const result = await api<{ reloginRequired?: boolean }>('POST', '/api/auth/change-password', { currentPassword: cur, newPassword: next })
-      if (result.reloginRequired) {
-        toast.info('密码已修改，请重新登录')
-        onLogout?.()
+      const result = await api<{ reloginRequired?: boolean } | null>('POST', '/api/auth/change-password', { currentPassword: cur, newPassword: next })
+      if (passwordChangeOutcome(result) === 'relogin') {
+        toast.info('密码已修改，请使用新密码重新登录')
+        if (onLogout) onLogout(); else onChanged()
       } else {
-        toast.success('密码已修改，其它设备上的登录已退出')
-        onChanged()
+        toast.success('密码已修改，其它设备上的登录已退出'); onChanged()
       }
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }

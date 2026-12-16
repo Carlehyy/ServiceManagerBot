@@ -18,6 +18,12 @@ const LIBRARY_PREFIXES = ['./components/ui/', './components/reui/']
 const isLibraryFile = (name: string) => LIBRARY_PREFIXES.some(prefix => name.startsWith(prefix))
 /** 主题切换器需要按 .dark 切换太阳 / 月亮图标（shadcn 官方 dark-mode 示例的做法）。 */
 const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
+/**
+ * 标题会折行的内容块按钮（作战地图条目、详情里的链接片）：固定高度的按钮装不下两行标题，
+ * 所以只有这些文件里的 Button 允许 h-auto 加 min-h-*（最小高度与同尺寸按钮相当）；圆角、字号、阴影照旧由风格拥有。
+ * 新增这类按钮先在 DESIGN.md「最高优先级约束」登记理由，再把文件加进来。
+ */
+const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx'])
 /** ReUI 规定的行内状态文字成对写法（浅色用 -foreground、深色用裸色），是页面里唯一允许的 dark: 覆盖。 */
 const DARK_STATUS_TEXT_PAIR = /\bdark:text-(?:success|warning|info|destructive)(?=["'`\s])/g
 
@@ -198,8 +204,10 @@ function checkJsxAst(name: string, source: string): AstViolation[] {
     if (from.startsWith('@/components/') && STYLE_OWNED.has(component)) {
       for (const token of tokens) {
         const owned = STYLE_CLASSES.find(([pattern]) => pattern.test(token))
-        // 多行文本域需要更高的最小高度，这是唯一允许写在部件上的尺寸类。
+        // 多行文本域需要更高的最小高度，允许把最小高度写在部件上。
         if (owned && component === 'Textarea' && owned[1] === '高度' && /^\s*min-h-/.test(` ${token}`)) continue
+        // 标题会折行的内容块按钮：高度随内容，只保留最小高度（见 CONTENT_BLOCK_BUTTONS）。
+        if (owned && component === 'Button' && owned[1] === '高度' && CONTENT_BLOCK_BUTTONS.has(name) && /^(?:h-auto|min-h-)/.test(token)) continue
         if (owned) violations.push({ id: 'style-owned-class', message: `${where}：${owned[1]}由风格拥有（${token}），改用 size / variant / spacing` })
       }
     }

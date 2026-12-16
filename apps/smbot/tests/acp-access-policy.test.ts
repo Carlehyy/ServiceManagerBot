@@ -1,14 +1,14 @@
 /**
- * 角色绑定本机 ACP Agent 的策略层验收（acl/access-policy.ts 与 config/loader.ts）。
+ * 角色绑定 v2 SSH 工作区 ACP Agent 的策略层验收（acl/access-policy.ts 与 config/loader.ts）。
  *
- * 全部使用临时目录与合成数据：登记文件写在临时配置目录，不启动任何 agent 进程。
+ * 全部使用临时目录与合成数据：工作区文件写在临时配置目录，不启动任何 agent 进程。
  * 验收口径：
  * - 显式绑定即启用：管理员与自定义角色在「启用 Agent」时可以绑定；游客不能；绑定与能力必须同时开/关；
  * - 绑定唯一性：同一个 Agent 只能绑定一个角色，角色也不能夹带启动参数；
  * - v1 兼容：capabilities.schedule/tools/workspace 与 push.scheduled 读取时兼容校验、归一移除，
  *   正常保存把 canonical 形态落盘（授权代次不变）；既有 agent=true 无 agentId 可读且无授权；
  * - 黑名单优先：被拉黑的人员即使绑定了 ACP 角色也拿不到角色与授权，保存时一并撤销相关引用；
- * - 保存时只对照「新增/变更」的绑定与有效登记表：登记损坏时仍可独立撤权/解绑；
+ * - 保存时只对照「新增/变更」的绑定与有效工作区：登记损坏时仍可独立撤权/解绑；
  * - 配置 schema（eabot_config/config.schema.json）对绑定的描述与运行时规则一致。
  *
  * 保存流程的既有口径：首次保存只把人员加入白名单并一律指派游客，角色要在之后的保存里指派。
@@ -31,8 +31,10 @@ import {
   type AccessPolicy,
   type AccessRole,
 } from "../src/acl/access-policy.js"
-import { ACP_AGENT_ID, ACP_REGISTRY_FILE } from "../src/agent/acp/registry.js"
+import { ACP_AGENT_ID } from "../src/agent/acp/registry.js"
+import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { ConfigLoader, accessPolicyRevision } from "../src/config/loader.js"
+import { acpV2Workspace, MEMBER_OWNER_ID } from "./acp-v2-fixtures.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const REVIEWER = "60001002"
@@ -59,40 +61,37 @@ function policy(roles: Record<string, AccessRole> = {}, people: Record<string, s
   return { ...base, roles: { ...base.roles, reviewer: boundRole("reviewer"), ...roles }, people: { ...people } }
 }
 
-function registered(baseDir: string, id: string): Record<string, unknown> {
-  return { id, name: `合成 Agent ${id}`, command: path.join(baseDir, `${id}.exe`), cwd: baseDir }
-}
-
 const temps: string[] = []
 let clock = 0
 afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-/** 临时运行目录：config.json 只放与策略无关的合成键，登记文件按参数写入。 */
+/** 临时运行目录：config.json 只放与策略无关的合成键，v2 SSH 工作区按参数写入。 */
 function setup(registry: "missing" | "invalid" | string[] = ["reviewer", "writer"]): ConfigLoader {
   const baseDir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-policy-"))
   temps.push(baseDir)
   clock = 0
   const loader = new ConfigLoader(baseDir)
+  loader.acpRegistry.isAdminOwner = ownerId => ownerId === 1
   mkdirSync(loader.configDir(), { recursive: true })
   writeFileSync(loader.configPath(), JSON.stringify({ admins: ["wx001004"], bot_display_name: "合成机器人" }), "utf8")
   loader.load()
-  if (Array.isArray(registry)) putRegistry(loader, JSON.stringify({ version: 1, agents: registry.map((id) => registered(baseDir, id)) }))
-  else if (registry === "invalid") putRegistry(loader, "{broken")
+  if (Array.isArray(registry)) putWorkspace(loader, JSON.stringify(acpV2Workspace(registry.map((id) => ({ id })))))
+  else if (registry === "invalid") putWorkspace(loader, "{broken")
   return loader
 }
 
-/** 写登记文件并固定修改时间：同一测试内多次改写时，读取方一定重新解析。 */
-function putRegistry(loader: ConfigLoader, content: string): void {
-  const file = path.join(loader.configDir(), ACP_REGISTRY_FILE)
+/** 写 v2 工作区并固定修改时间：同一测试内多次改写时，读取方一定重新解析。 */
+function putWorkspace(loader: ConfigLoader, content: string): void {
+  const file = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
   clock += 1
   writeFileSync(file, content, "utf8")
   const at = new Date(Date.UTC(2026, 0, 1) + clock * 1000)
   utimesSync(file, at, at)
 }
 
-const registryFile = (loader: ConfigLoader): Buffer => readFileSync(path.join(loader.configDir(), ACP_REGISTRY_FILE))
+const workspaceFile = (loader: ConfigLoader): Buffer => readFileSync(path.join(loader.configDir(), ACP_WORKSPACE_FILE))
 const revision = (loader: ConfigLoader): string => accessPolicyRevision(loader.readFileConfig())
 const save = (loader: ConfigLoader, value: unknown) => loader.writeAccessPolicy(value, revision(loader), OPERATORS)
 type Saved = Extract<ReturnType<ConfigLoader["writeAccessPolicy"]>, { ok: true }>
@@ -141,7 +140,7 @@ describe("策略校验：角色的 Agent 绑定", () => {
     expect(Object.hasOwn(saved!.roles.plain!, "agentId")).toBe(false)
   })
 
-  it("agentId 必须是单个字符串并符合登记表的 ID 语法", () => {
+  it("agentId 必须是单个字符串并符合工作区的 ID 语法", () => {
     for (const agentId of ["Reviewer", "1reviewer", "reviewer bot", "a".repeat(49), "", null, ["reviewer", "writer"], 7]) {
       const result = validateAccessPolicy(policy({ reviewer: boundRole(agentId as string) }))
       expect(result.policy, `agentId=${JSON.stringify(agentId)}`).toBeNull()
@@ -372,7 +371,7 @@ describe("黑名单优先于 ACP 角色绑定", () => {
     expect(accessGrantFingerprint(restored.policy, REVIEWER)).not.toBe(original)
   })
 
-  it("登记表损坏不影响拉黑判断：拉黑的人员始终拿不到授权", () => {
+  it("工作区损坏不影响拉黑判断：拉黑的人员始终拿不到授权", () => {
     const loader = setup("invalid")
     const stored = JSON.parse(readFileSync(loader.configPath(), "utf8")) as Record<string, unknown>
     writeFileSync(loader.configPath(), JSON.stringify({ ...stored, access_policy: policy() }), "utf8")
@@ -384,7 +383,7 @@ describe("黑名单优先于 ACP 角色绑定", () => {
   })
 })
 
-describe("保存策略时对照登记表（仅新增/变更绑定）", () => {
+describe("保存策略时对照工作区（仅新增/变更绑定）", () => {
   it("绑定未登记的 Agent：拒绝保存，错误指明角色与 Agent，config.json 保持原样", () => {
     const loader = setup()
     const original = readFileSync(loader.configPath(), "utf8")
@@ -394,14 +393,14 @@ describe("保存策略时对照登记表（仅新增/变更绑定）", () => {
     expect(loader.accessPolicy()).toBeNull()
   })
 
-  it("登记文件无法解析：新增绑定的保存被拒绝并说明无法校验", () => {
+  it("工作区文件无法解析：新增绑定的保存被拒绝并说明无法校验", () => {
     const loader = setup("invalid")
     const result = save(loader, policy())
     expect(result).toEqual({ ok: false, status: 400, errors: ["ACP 登记配置无效，无法校验角色 reviewer 的绑定"] })
     expect(readFileSync(loader.configPath(), "utf8")).not.toContain("access_policy")
   })
 
-  it("登记文件不存在：按未登记处理", () => {
+  it("工作区文件不存在：按未登记处理", () => {
     const loader = setup("missing")
     expect(save(loader, policy())).toEqual({ ok: false, status: 400, errors: ["角色 reviewer 绑定了未登记的 ACP Agent reviewer"] })
   })
@@ -435,23 +434,23 @@ describe("保存策略时对照登记表（仅新增/变更绑定）", () => {
     expect(Object.values(both.policy.roles).filter((role) => role.agentId === "reviewer").map((role) => role.name)).toEqual(["值班"])
   })
 
-  it("保存策略只改 access_policy：config.json 的其他键与登记文件保持原样", () => {
+  it("保存策略只改 access_policy：config.json 的其他键与工作区文件保持原样", () => {
     const loader = setup()
-    const registryBefore = registryFile(loader)
+    const registryBefore = workspaceFile(loader)
     expect(save(loader, policy()).ok).toBe(true)
     const stored = JSON.parse(readFileSync(loader.configPath(), "utf8")) as Record<string, unknown>
     expect(stored.admins).toEqual(["wx001004"])
     expect(stored.bot_display_name).toBe("合成机器人")
     expect(Object.keys(stored).sort()).toEqual(["access_policy", "admins", "bot_display_name"])
-    expect(registryFile(loader).equals(registryBefore)).toBe(true)
+    expect(workspaceFile(loader).equals(registryBefore)).toBe(true)
   })
 
-  it("登记表变为不可用后：既有绑定原样保存成功（canonical 维持），新增或改绑被拒绝并说明原因", () => {
+  it("工作区变为不可用后：既有绑定原样保存成功（canonical 维持），新增或改绑被拒绝并说明原因", () => {
     const loader = setup()
     const before = assigned(loader)
-    putRegistry(loader, "{broken")
+    putWorkspace(loader, "{broken")
 
-    expect(loader.acpRegistry.read().status).toBe("invalid")
+    expect(loader.acpRegistry.catalog().status).toBe("invalid")
     expect(loader.accessPolicy()?.roles.reviewer?.agentId).toBe("reviewer")
     const unchanged = saved(save(loader, before))
     expect(unchanged.policy.generation).toBe(before.generation)
@@ -462,10 +461,10 @@ describe("保存策略时对照登记表（仅新增/变更绑定）", () => {
     expect(added).toEqual({ ok: false, status: 400, errors: ["ACP 登记配置无效，无法校验角色 duty 的绑定"] })
   })
 
-  it("登记表损坏时可独立解绑（含禁用 Agent）：修复后的策略不依赖登记表", () => {
+  it("工作区损坏时可独立解绑（含禁用 Agent）：修复后的策略不依赖工作区", () => {
     const loader = setup()
     const before = assigned(loader)
-    putRegistry(loader, "{broken")
+    putWorkspace(loader, "{broken")
 
     const unbound: AccessPolicy = { ...before, roles: { ...before.roles, reviewer: newAccessRole("复核") } }
     const repaired = saved(save(loader, unbound))
@@ -473,14 +472,26 @@ describe("保存策略时对照登记表（仅新增/变更绑定）", () => {
     expect(loader.accessPolicy()?.roles.reviewer?.capabilities.agent).toBe(false)
   })
 
-  it("登记表恢复后，可以重新绑定同一个 Agent 或换绑", () => {
+  it("工作区恢复后，可以重新绑定同一个 Agent 或换绑", () => {
     const loader = setup()
     const before = assigned(loader)
-    putRegistry(loader, "{broken")
+    putWorkspace(loader, "{broken")
     expect(save(loader, { ...before, roles: { ...before.roles, reviewer: boundRole("writer") } }).ok).toBe(false)
 
-    putRegistry(loader, JSON.stringify({ version: 1, agents: [registered(loader.baseDir, "reviewer")] }))
+    putWorkspace(loader, JSON.stringify(acpV2Workspace([{ id: "reviewer" }, { id: "writer" }])))
     expect(saved(save(loader, before)).policy.roles.reviewer?.agentId).toBe("reviewer")
+  })
+  it("成员名下的个人助手不能绑定共享角色，config.json 保持原样", () => {
+    const loader = setup()
+    putWorkspace(loader, JSON.stringify(acpV2Workspace([
+      { id: "reviewer", ownerId: MEMBER_OWNER_ID }, { id: "writer" },
+    ])))
+    const original = readFileSync(loader.configPath(), "utf8")
+    expect(save(loader, policy())).toEqual({
+      ok: false, status: 400,
+      errors: ["角色 reviewer 不能绑定个人助手（仅管理员名下的助手可用于共享角色）"],
+    })
+    expect(readFileSync(loader.configPath(), "utf8")).toBe(original)
   })
 })
 
@@ -530,7 +541,7 @@ describe("配置 schema 对绑定的描述", () => {
     expect(validate(legacy)).toBe(false)
   })
 
-  it("登记表不是 config.json 的键：schema 没有任何 ACP 登记相关的顶层配置项", () => {
+  it("工作区不是 config.json 的键：schema 没有任何 ACP 登记相关的顶层配置项", () => {
     expect(Object.keys(schema.properties).some((key) => /acp/i.test(key))).toBe(false)
     expect(Object.keys(schema.properties)).toContain("access_policy")
   })

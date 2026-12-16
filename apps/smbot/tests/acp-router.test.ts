@@ -3,16 +3,16 @@
  *
  * 全部使用临时目录与合成数据，不连接真实 Agent、网关、现网服务或 3111：
  * - 策略在内存里按真实契约（validateAccessPolicy）解析；缺省每次保存换新的 generation，与后台保存时一致；
- * - 登记文件、会话库（SQLite）和 Agent 的工作目录都在临时目录；
+ * - v2 SSH 工作区、会话库（SQLite）和 Agent 的工作目录都在临时目录；
  * - ACP Agent 是本地 faux 进程（tests/fixtures/faux-acp-router.mjs）：回复回显进程号与会话 id，
  *   测试据此判断两次调用是否复用了同一进程、同一会话；需要「执行中」的用例由测试决定何时放行。
  *
  * 传输层的协议行为由 acp-stdio.test.ts 覆盖，这里不重复；本文件只验证路由：
  * - ACP 是唯一后端：未绑定（acp_agent_unbound）、无能力（access_denied）与匿名一律拒绝，没有其他后端可回落；
  * - 来源槽（群、用户、场景、话题）互相隔离，同槽复用同一进程与会话；
- * - 排队和执行中的撤权、换绑、登记表更新都会作废在途请求；
+ * - 排队和执行中的撤权、换绑、工作区更新都会作废在途请求；
  * - 换回原绑定不复用旧会话；显式重置与冷启动后的会话元数据不用于恢复；
- * - 机主登记助手可逐个下线（工作区文件的下线清单）：每次路由与在途复核拒绝，重新上线是新一代。
+ * - SSH 工作区助手可逐个下线（工作区文件的下线清单）：每次路由与在途复核拒绝，重新上线是新一代。
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
@@ -23,12 +23,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessPolicy, type AccessRole } from "../src/acl/access-policy.js"
 import { AcpAgentRouter } from "../src/agent/acp/router.js"
 import { ACP_REGISTRY_FILE, AcpRegistry } from "../src/agent/acp/registry.js"
+import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import type { AgentSource } from "../src/agent/clients.js"
 import { ConcurrencyGate } from "../src/agent/gate.js"
 import type { AgentResult } from "../src/agent/result.js"
 import { AgentSessionStore } from "../src/agent/session-store.js"
 import { parseSessionKey } from "../src/session/router.js"
 import { readAcpSessionMetadata } from "../src/session/sqlite.js"
+import { acpV2Workspace, MEMBER_OWNER_ID, type AcpV2AgentFixture } from "./acp-v2-fixtures.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/faux-acp-router.mjs", import.meta.url))
 
@@ -95,10 +97,12 @@ interface World {
   dir: string
   control: string
   registry: AcpRegistry
-  registryFile: string
   workspaceFile: string
+  agents: AcpV2AgentFixture[]
+  offlineAgentIds: string[]
+  launchFailures: Set<string>
   dbFile: string
-  /** 每个 Agent 一份记录文件（登记表的 env 按条目固定）。 */
+  /** 每个 Agent 一份记录文件；这些 fake 环境只由注入 plan 提供，不进入工作区。 */
   logs: Record<string, string>
   clock: { now: number }
   idleSec: { value: number }
@@ -106,7 +110,6 @@ interface World {
   gate: ConcurrencyGate
   routers: AcpAgentRouter[]
   stores: AgentSessionStore[]
-  registryClock: number
   wsClock: number
 }
 
@@ -131,16 +134,18 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
   const dir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-router-"))
   const control = path.join(dir, "control")
   mkdirSync(control)
-  const registryFile = path.join(dir, "eabot_config", ACP_REGISTRY_FILE)
-  mkdirSync(path.dirname(registryFile), { recursive: true })
+  const workspaceFile = path.join(dir, "eabot_config", ACP_WORKSPACE_FILE)
+  mkdirSync(path.dirname(workspaceFile), { recursive: true })
   const logs: Record<string, string> = {}
   for (const id of ["faux", "faux2", "faux3"]) logs[id] = path.join(dir, `log-${id}.jsonl`)
   const w: World = {
     dir,
     control,
-    registryFile,
-    workspaceFile: path.join(path.dirname(registryFile), "acp-workspace.json"),
-    registry: new AcpRegistry(registryFile),
+    workspaceFile,
+    registry: undefined!,
+    agents: [],
+    offlineAgentIds: [],
+    launchFailures: new Set(),
     dbFile: path.join(dir, "sessions.db"),
     logs,
     clock: { now: Date.now() / 1000 },
@@ -149,13 +154,28 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
     gate: o.gate ?? new ConcurrencyGate(4),
     routers: [],
     stores: [],
-    registryClock: 0,
     wsClock: 0,
   }
+  // 工作区仍是严格校验的 SSH-only v2；仅启动计划替换为本机 Node fake，绝不恢复生产本机入口。
+  w.registry = new AcpRegistry(path.dirname(workspaceFile), (profile, host) => {
+    if (w.launchFailures.has(profile.id)) return null
+    if (!host || host.kind !== "ssh" || host.ownerId !== profile.ownerId) return null
+    return {
+      command: process.execPath,
+      args: [FIXTURE],
+      cwd: w.dir,
+      env: {
+        FAUX_ACP_LOG: w.logs[profile.id]!, FAUX_ACP_CONTROL: w.control, FAUX_ACP_LABEL: profile.id,
+        ...(process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+      sessionCwd: profile.cwd,
+    }
+  })
+  w.registry.isAdminOwner = ownerId => ownerId === 1
   w.policy.save(rawPolicy())
   const agents = o.registry ?? ["faux", "faux2"]
-  if (agents === "invalid") writeRegistry(w, "{broken")
-  else if (agents !== "missing") putRegistry(w, agents.map((id) => agentEntry(w, id)))
+  if (agents === "invalid") writeWorkspace(w, "{broken")
+  else if (agents !== "missing") putWorkspace(w, agents.map((id) => agentEntry(w, id)))
   worlds.push(w)
   return w
 }
@@ -183,35 +203,27 @@ async function shutdown(w: World): Promise<void> {
   for (const store of w.stores.splice(0)) store.close()
 }
 
-function agentEntry(w: World, id: string, o: { command?: string; name?: string } = {}): Record<string, unknown> {
-  return {
-    id,
-    name: o.name ?? `合成 Agent ${id}`,
-    command: o.command ?? process.execPath,
-    args: [FIXTURE],
-    cwd: w.dir,
-    env: { FAUX_ACP_LOG: w.logs[id]!, FAUX_ACP_CONTROL: w.control, FAUX_ACP_LABEL: id },
-  }
+function agentEntry(_w: World, id: string, o: { name?: string; ownerId?: number } = {}): AcpV2AgentFixture {
+  return { id, name: o.name ?? `合成 Agent ${id}`, ownerId: o.ownerId ?? 1 }
 }
 
-/** 整文件替换登记表。修改时间取递增的固定值：同一测试内连续改写（内容与大小相同时也一样）都会被重新读取。 */
-function putRegistry(w: World, agents: unknown[]): void {
-  writeRegistry(w, JSON.stringify({ version: 1, agents }, null, 2))
+/** 整文件替换 v2 工作区。修改时间取递增的固定值，确保热更新读取到最新内容。 */
+function putWorkspace(w: World, agents: AcpV2AgentFixture[]): void {
+  w.agents = agents
+  writeWorkspace(w, JSON.stringify(acpV2Workspace(agents, w.offlineAgentIds), null, 2))
 }
 
-/** 改写工作区文件里的下线清单（机主登记的助手也经此上下线）。时间戳约定与登记表相同。 */
+/** 只改工作区的下线清单，保留现有 SSH 主机与助手。 */
 function putOffline(w: World, offlineAgentIds: string[]): void {
+  w.offlineAgentIds = offlineAgentIds
+  writeWorkspace(w, JSON.stringify(acpV2Workspace(w.agents, offlineAgentIds), null, 2))
+}
+
+function writeWorkspace(w: World, text: string): void {
   w.wsClock += 1
-  writeFileSync(w.workspaceFile, JSON.stringify({ version: 1, hosts: [], profiles: [], offlineAgentIds }, null, 2), "utf8")
+  writeFileSync(w.workspaceFile, text, "utf8")
   const at = new Date(Date.UTC(2026, 0, 1) + w.wsClock * 1000)
   utimesSync(w.workspaceFile, at, at)
-}
-
-function writeRegistry(w: World, text: string): void {
-  w.registryClock += 1
-  writeFileSync(w.registryFile, text, "utf8")
-  const at = new Date(Date.UTC(2026, 0, 1) + w.registryClock * 1000)
-  utimesSync(w.registryFile, at, at)
 }
 
 /** 放行 prompt 里带 [[hold:<key>]] 的在途回合。 */
@@ -436,20 +448,58 @@ describe("AcpAgentRouter：ACP 是唯一后端（无绑定即拒绝）", () => {
     const w = world()
     const { router } = open(w)
 
-    rmSync(w.registryFile)
-    expect(await ask(router, CHAT1, P1, "问题"), "登记文件不存在").toMatchObject(acpFailure("acp_agent_not_registered"))
+    rmSync(w.workspaceFile)
+    expect(await ask(router, CHAT1, P1, "问题"), "工作区文件不存在").toMatchObject(acpFailure("acp_agent_not_registered"))
     // 当前路由仍是该角色的 ACP Agent：编排层据此按 ACP 故障处理，而不是回落到知识库
     expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "faux", error: "acp_agent_not_registered" })
 
-    writeRegistry(w, "{broken")
-    expect(await ask(router, CHAT1, P1, "问题"), "登记文件无法解析").toMatchObject(acpFailure("acp_registry_invalid"))
+    writeWorkspace(w, "{broken")
+    expect(await ask(router, CHAT1, P1, "问题"), "工作区文件无法解析").toMatchObject(acpFailure("acp_registry_invalid"))
     expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "faux", error: "acp_registry_invalid" })
-    putRegistry(w, [agentEntry(w, "faux2")])
-    expect(await ask(router, CHAT1, P1, "问题"), "登记表里没有绑定的 Agent").toMatchObject(acpFailure("acp_agent_not_registered"))
+    putWorkspace(w, [agentEntry(w, "faux2")])
+    expect(await ask(router, CHAT1, P1, "问题"), "工作区里没有绑定的 Agent").toMatchObject(acpFailure("acp_agent_not_registered"))
 
     expect(pids(w, "faux")).toEqual([])
     expect(pids(w, "faux2")).toEqual([])
     expect(acpRows(w)).toEqual([])
+  })
+
+  it("成员个人助手不能经共享角色运行；管理员判定异常时 fail-closed，恢复后管理员助手可用", { timeout: 40_000 }, async () => {
+    const w = world()
+    putWorkspace(w, [agentEntry(w, "faux", { ownerId: MEMBER_OWNER_ID }), agentEntry(w, "faux2")])
+    w.policy.save(rawPolicy({
+      people: { [P1]: "reviewer", [P2]: "writer", [ADMIN]: "admin" },
+      roles: { writer: boundRole("faux2", "") },
+    }))
+    const { router } = open(w)
+
+    expect(w.registry.catalog().status).toBe("ready")
+    expect(w.registry.publicSnapshot().agents).toEqual([{ id: "faux2", name: "合成 Agent faux2" }])
+    expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "faux", error: "acp_agent_personal" })
+    expect(await ask(router, CHAT1, P1, "成员个人助手不应送达")).toMatchObject(acpFailure("acp_agent_personal"))
+    expect(pids(w, "faux")).toEqual([])
+
+    w.registry.isAdminOwner = () => { throw new Error("synthetic account lookup failure") }
+    expect(router.routeInfo(P2)).toEqual({ backend: "acp", agentId: "faux2", error: "acp_agent_personal" })
+    expect(await ask(router, CHAT2, P2, "归属不可判定不应送达")).toMatchObject(acpFailure("acp_agent_personal", "faux2"))
+    expect(pids(w, "faux2")).toEqual([])
+
+    w.registry.isAdminOwner = ownerId => ownerId === 1
+    expect(echo(await ask(router, CHAT2, P2, "管理员助手恢复")).agent).toBe("faux2")
+  })
+
+  it("legacy acp-agents.json 不再作为登记来源：只有旧文件时仍按未登记拒绝", async () => {
+    const w = world({ registry: "missing" })
+    const { router } = open(w)
+    writeFileSync(path.join(path.dirname(w.workspaceFile), ACP_REGISTRY_FILE), JSON.stringify({
+      version: 1,
+      agents: [{ id: "faux", name: "旧本机助手", command: process.execPath, args: [FIXTURE], cwd: w.dir }],
+    }), "utf8")
+
+    expect(w.registry.catalog()).toMatchObject({ status: "missing" })
+    expect(router.routeInfo(P1)).toEqual({ backend: "acp", agentId: "faux", error: "acp_agent_not_registered" })
+    expect(await ask(router, CHAT1, P1, "旧登记不应生效")).toMatchObject(acpFailure("acp_agent_not_registered"))
+    expect(pids(w, "faux")).toEqual([])
   })
 
   it("角色不满足绑定条件（绕过校验写入的策略）：acp_role_not_supported，不启动 Agent", async () => {
@@ -472,12 +522,11 @@ describe("AcpAgentRouter：ACP 是唯一后端（无绑定即拒绝）", () => {
     const w = world({ registry: ["faux"] })
     const { router } = open(w)
 
-    const launch = agentEntry(w, "faux")
-    putRegistry(w, [{ ...launch, command: path.join(w.dir, "missing-agent.exe") }])
-    expect(await ask(router, CHAT1, P1, "问题"), "启动器不存在").toMatchObject(acpFailure("acp_spawn_failed"))
+    w.launchFailures.add("faux")
+    expect(await ask(router, CHAT1, P1, "问题"), "注入启动计划拒绝拉起").toMatchObject(acpFailure("acp_spawn_failed"))
     expect(router.hasSession(CHAT1)).toBe(false)
 
-    putRegistry(w, [launch])
+    w.launchFailures.delete("faux")
     expect(await ask(router, CHAT1, P1, "出错了 [[rpc_error]]"), "Agent 返回错误").toMatchObject(acpFailure("acp_agent_error", "faux", true))
     expect(await ask(router, CHAT1, P1, "崩溃 [[crash]]"), "Agent 进程崩溃").toMatchObject(acpFailure("acp_transport_offline", "faux", true))
     expect(router.hasSession(CHAT1)).toBe(false)
@@ -533,7 +582,7 @@ describe("AcpAgentRouter：ACP 是唯一后端（无绑定即拒绝）", () => {
 })
 
 describe("AcpAgentRouter：来源槽隔离与同槽复用", () => {
-  it("同一来源槽复用同一进程与同一会话；Agent 只按登记表启动", async () => {
+  it("同一来源槽复用同一进程与同一会话；Agent 只按工作区启动", async () => {
     const w = world()
     const { router } = open(w)
     // 只存在于宿主进程环境里的探针变量：路由层不得把它带给 Agent。
@@ -553,7 +602,7 @@ describe("AcpAgentRouter：来源槽隔离与同槽复用", () => {
       expect(router.health()).toBe(true)
       expect(acpRows(w)).toEqual([{ conv_key: CHAT1, person: P1, agent_id: "faux" }])
 
-      // 启动参数与环境变量就是登记表里的那一项，路由层没有附加任何内容。
+      // 启动参数与环境变量就是工作区里的那一项，路由层没有附加任何内容。
       // 操作系统自身会向子进程注入 PATH、TEMP 等变量，它们不经过路由层：
       // 所以只断言登记的键到达、宿主独有的键没有出现。
       const ready = entries(w, "faux").find((e) => e.__event === "ready")
@@ -683,7 +732,7 @@ describe("AcpAgentRouter：来源槽隔离与同槽复用", () => {
   })
 })
 
-describe("AcpAgentRouter：排队与执行中的撤权、换绑、登记表更新", () => {
+describe("AcpAgentRouter：排队与执行中的撤权、换绑、工作区更新", () => {
   /**
    * 并发闸只有一个槽：先让一个人的回合占住它，之后的请求只能排队。
    * 返回占槽的那次调用（它要等测试放行才结束）。不能从 async 函数直接返回这个 Promise：
@@ -738,7 +787,7 @@ describe("AcpAgentRouter：排队与执行中的撤权、换绑、登记表更�
     const w = world({ gate: new ConcurrencyGate(1) })
     const { router } = open(w)
     const roles = { reviewer: boundRole("faux"), writer: boundRole("faux2", ""), editor: boundRole("faux3", "") }
-    putRegistry(w, ["faux", "faux2", "faux3"].map((id) => agentEntry(w, id)))
+    putWorkspace(w, ["faux", "faux2", "faux3"].map((id) => agentEntry(w, id)))
     w.policy.save(rawPolicy({ roles, people: { [P1]: "reviewer", [P2]: "writer", [ADMIN]: "admin" } }), { generation: false })
     const { holder } = await occupy(w, router)
 
@@ -816,18 +865,18 @@ describe("AcpAgentRouter：排队与执行中的撤权、换绑、登记表更�
     expect(acpRows(w)).toEqual([{ conv_key: CHAT1, person: P1, agent_id: "faux2" }])
   })
 
-  it("执行中登记表被替换（即使内容不变）：在途回合作废；之后不复用替换前的会话", { timeout: 30_000 }, async () => {
+  it("执行中工作区内容更新：在途回合作废；之后不复用更新前的会话", { timeout: 30_000 }, async () => {
     const w = world()
     const { router } = open(w)
     const warm = echo(await ask(router, CHAT1, P1, "先建立会话"))
     const pending = ask(router, CHAT1, P1, "慢问题 [[hold:registry]]", { timeoutSec: 8 })
     await until(() => promptsBy(w, "faux", warm.pid).length === 2, "在途 prompt 已送达")
 
-    putRegistry(w, [agentEntry(w, "faux"), agentEntry(w, "faux2")]) // 与初始登记完全相同的内容
+    putWorkspace(w, [agentEntry(w, "faux", { name: "合成 Agent faux（热更新）" }), agentEntry(w, "faux2")])
     expect(await pending).toMatchObject(acpFailure("acp_authorization_changed", "faux", true))
     expect(router.hasSession(CHAT1)).toBe(false)
 
-    const next = echo(await ask(router, CHAT1, P1, "登记表更新后"))
+    const next = echo(await ask(router, CHAT1, P1, "工作区更新后"))
     expect(next.agent).toBe("faux")
     expect(next.pid).not.toBe(warm.pid)
     expect(pids(w, "faux")).toHaveLength(2)
@@ -935,42 +984,44 @@ describe("AcpAgentRouter：换回原绑定不复用旧会话", () => {
     expect(pids(w, "faux")).toHaveLength(2)
   })
 
-  it("登记表改掉又改回原样：每次替换都是新的一代，不复用替换前的会话", { timeout: 40_000 }, async () => {
+  it("工作区改掉又改回原样：每次替换都是新的一代，不复用替换前的会话", { timeout: 40_000 }, async () => {
     const w = world()
     const { router } = open(w)
     const original = agentEntry(w, "faux")
     const first = echo(await ask(router, CHAT1, P1, "替换前"))
 
-    putRegistry(w, [{ ...original, name: "合成 Agent（改名）" }]) // 只改名称，启动方式不变
+    putWorkspace(w, [{ ...original, name: "合成 Agent（改名）" }]) // 只改名称，启动方式不变
     const second = echo(await ask(router, CHAT1, P1, "替换后"))
     expect(second.pid).not.toBe(first.pid)
 
-    putRegistry(w, [original]) // 改回原样
+    putWorkspace(w, [original]) // 改回原样
     const third = echo(await ask(router, CHAT1, P1, "改回后"))
     expect([first.pid, second.pid]).not.toContain(third.pid)
     expect(new Set([first.sessionId, second.sessionId, third.sessionId]).size).toBe(3)
     expect(pids(w, "faux")).toHaveLength(3)
   })
 
-  it("路由复核：登记表或授权变化后失效且不恢复；未绑定人员的拒绝路由不受登记表与授权代次影响", async () => {
+  it("路由复核：工作区或授权变化后失效且不恢复；未绑定人员的拒绝路由不受工作区与授权代次影响", async () => {
     const w = world()
     const { router } = open(w)
     const acpRoute = router.captureRoute(P1)
     const deniedRoute = router.captureRoute(ADMIN)
 
-    // 登记表：替换（内容不变）、缺失、无法解析、恢复——任何一次变化都让已有的复核失效，改回原样也不恢复
-    putRegistry(w, [agentEntry(w, "faux"), agentEntry(w, "faux2")])
+    // 工作区：同内容重写不换代；实际内容变化、缺失、无法解析、恢复都让已有复核失效。
+    putWorkspace(w, [agentEntry(w, "faux"), agentEntry(w, "faux2")])
+    expect(acpRoute()).toBe(true)
+    putWorkspace(w, [agentEntry(w, "faux", { name: "合成 Agent faux（路由热更新）" }), agentEntry(w, "faux2")])
     expect(acpRoute()).toBe(false)
     const afterReplace = router.captureRoute(P1)
-    rmSync(w.registryFile)
+    rmSync(w.workspaceFile)
     expect(afterReplace()).toBe(false)
-    writeRegistry(w, "{broken")
+    writeWorkspace(w, "{broken")
     const whileBroken = router.captureRoute(P1)
     expect(whileBroken()).toBe(true) // 登记不可用期间路由没有再变：仍指向该 Agent，只是没有可用的登记项
-    putRegistry(w, [agentEntry(w, "faux"), agentEntry(w, "faux2")])
+    putWorkspace(w, [agentEntry(w, "faux"), agentEntry(w, "faux2")])
     expect(whileBroken()).toBe(false)
     expect(router.captureRoute(P1)()).toBe(true)
-    expect(deniedRoute()).toBe(true) // 未绑定人员的拒绝路由与登记表无关
+    expect(deniedRoute()).toBe(true) // 未绑定人员的拒绝路由与工作区无关
 
     // 授权：拉黑、解除绑定都让复核失效，且不因之后的保存而恢复
     w.policy.save(rawPolicy({ blocked: [P1] }))

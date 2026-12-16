@@ -13,10 +13,10 @@
 
 ## 最高优先级约束
 
-这五条没有例外，`apps/web/src/ui-conventions.test.ts` 与 `npm test` 会拦住违反它们的提交。
+这五条只有第 2 条末尾列出的两处登记过的例外，`apps/web/src/ui-conventions.test.ts` 与 `npm test` 会拦住违反它们的提交。
 
 1. **组件只来自两个安装目录。** `@/components/reui/*`（ReUI 原语）与 `@/components/ui/*`（ReUI 风格下的 shadcn 组件）。没有手写面板、手写表格、手写弹窗、原生 `<button>` / `<input>` / `<select>` / `<table>`，没有第二套组件库。
-2. **尺寸由风格拥有。** 不在 `Button`、`Input`、`SelectTrigger`、`Card`、`Frame`、`Badge`、`Alert` 等部件上写 `h-*`、`rounded-*`（`rounded-full` 除外）、`px-*`、`py-*`、`shadow-*` 或字号类。密度只通过 `size`、`variant`、`Card size="sm"`、`Frame spacing` 表达；`className` 只写布局（位置、宽度、`gap`、`min-w-0`、`flex-1`）。
+2. **尺寸由风格拥有。** 不在 `Button`、`Input`、`SelectTrigger`、`Card`、`Frame`、`Badge`、`Alert` 等部件上写 `h-*`、`rounded-*`（`rounded-full` 除外）、`px-*`、`py-*`、`shadow-*` 或字号类。密度只通过 `size`、`variant`、`Card size="sm"`、`Frame spacing` 表达；`className` 只写布局（位置、宽度、`gap`、`min-w-0`、`flex-1`）。登记过的例外只有两处：多行 `Textarea` 可写 `min-h-*`；**标题会折行的内容块按钮**（作战地图条目、详情里的链接片）可写 `h-auto` + `min-h-*` + `whitespace-normal`，高度随内容、最小高度与同尺寸按钮相当（链接片 24px，地图条目 34px）。不要为“对齐”沿用这种写法；确有新的内容块按钮时先在这里写明理由，再把文件加进守卫的白名单。
 3. **颜色只来自语义令牌。** 页面里没有十六进制色值、没有 `bg-red-500` 这类裸调色板表示状态、没有 `text-white` / `bg-black`、没有页面私有的颜色变量、没有 `dark:` 覆盖（深浅色差异全部由 `index.css` 的 `.dark` 令牌承担）。状态色只通过 `@reui/badge` 与 `@reui/alert` 的变体表达。
 4. **间距用父级 `gap-*`。** 不用 `space-x-*` / `space-y-*`，不用子元素 `mt-*` / `ml-*` 排版同级内容。
 5. **字号不小于 `text-xs`。** 正文 `text-sm`（14px），辅助信息 `text-xs`（12px）；不出现 `text-[11px]`、`text-[13px]` 这类任意值（登录页标语等展示性大字除外，且只用于放大）。
