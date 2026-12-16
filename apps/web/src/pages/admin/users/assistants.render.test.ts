@@ -29,6 +29,8 @@ describe('独立助手清单', () => {
       expect(html).toContain(text)
       expect(html.indexOf(text)).toBeLessThan(html.indexOf('<table '))
     }
+    expect(html).toContain('data-slot="data-grid-table"')
+    expect(html).toContain('data-slot="data-grid-scroll-area"')
     expect(html).not.toMatch(/策略|角色|白名单|绑定|分配/)
   })
 

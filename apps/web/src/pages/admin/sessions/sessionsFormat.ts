@@ -10,8 +10,7 @@ export function kindLabel(kind: SessionKind | string): string {
   return KIND_LABELS[kind as SessionKind] ?? '未知'
 }
 
-export function kindBadgeVariant(kind: SessionKind | string): BadgeVariant {
-  if (kind === 'dm') return 'info-light'
+export function kindBadgeVariant(_kind: SessionKind | string): BadgeVariant {
   return 'outline'
 }
 
@@ -21,9 +20,7 @@ export function roleLabel(role: SessionRole | string): string {
   return ROLE_LABELS[role as SessionRole] ?? '未识别'
 }
 
-export function roleBadgeVariant(role: SessionRole | string): BadgeVariant {
-  if (role === 'admin') return 'primary-light'
-  if (role === 'team') return 'info-light'
+export function roleBadgeVariant(_role: SessionRole | string): BadgeVariant {
   return 'outline'
 }
 
@@ -56,7 +53,6 @@ export function sourceLabel(source: string): string {
 }
 
 export function sourceBadgeVariant(source: string): BadgeVariant {
-  if (source === 'session_map' || source === 'acp_sessions') return 'info-light'
   if (source === 'records') return 'warning-light'
   return 'outline'
 }
@@ -85,7 +81,7 @@ export function outcomeLabel(outcome: string): string {
 }
 
 export function outcomeBadgeVariant(outcome: string): BadgeVariant {
-  if (outcome === 'replied') return 'success-light'
+  if (outcome === 'replied') return 'outline'
   if (outcome === 'failed') return 'destructive-light'
   // 被拒绝是策略拦截的预期结果，不与执行失败同级。
   if (outcome === 'denied' || outcome === 'loop_guard') return 'warning-light'
@@ -112,7 +108,7 @@ export function traceBadge(trace: SessionTrace | null): { label: string; variant
     if (trace.coverage === 'replies') {
       return { label: '仅问答', variant: 'outline', title: trace.reason || '有回复记录，但没有工具调用步骤' }
     }
-    return { label: '有轨迹', variant: 'success-light', title: trace.reason || `已记录 ${trace.steps} 个执行过程步骤` }
+    return { label: '有轨迹', variant: 'outline', title: trace.reason || `已记录 ${trace.steps} 个执行过程步骤` }
   }
   return { label: '无轨迹', variant: 'warning-light', title: trace.reason || '升级前的历史数据没有执行过程记录' }
 }

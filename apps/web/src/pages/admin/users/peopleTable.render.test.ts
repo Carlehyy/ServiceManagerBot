@@ -33,6 +33,8 @@ describe('PolicyPeopleTable', () => {
     const html = render(draft)
     expect(html).toContain('id="users-people"')
     expect(html).toContain('data-slot="frame"')
+    expect(html).toContain('data-slot="data-grid-table"')
+    expect(html).toContain('data-slot="data-grid-scroll-area"')
     expect(html).not.toContain('data-slot="card"')
     expect(html).toContain('人员名单')
     expect(html).toContain('新人默认为游客，保存后生效')
@@ -45,7 +47,7 @@ describe('PolicyPeopleTable', () => {
     expect(html).toContain(`aria-label="拉黑 ${ID}"`)
     expect(html).toContain(`aria-label="移除 ${ID}"`)
     expect(html).toContain(`aria-label="解除拉黑 ${THIRD}"`)
-    expect(count(html, '移回白名单')).toBe(1)
+    expect(count(html, '>移回白名单</button>')).toBe(1)
     expect(html).not.toContain(`aria-label="拉黑 ${THIRD}"`)
   })
 
@@ -83,8 +85,8 @@ describe('PolicyPeopleTable', () => {
     expect(slot).toBeGreaterThan(-1)
     expect(save).toBeGreaterThan(slot)
     expect(add).toBeGreaterThan(save)
-    // 不传 actions：只剩 3 个状态筛选项与「添加人员」，没有多余的保存 / 重载按钮。
-    expect(count(html, '<button')).toBe(5)
-    expect(count(render(policy()), '<button')).toBe(4)
+    // 不传 actions：3 个状态筛选项，加上标题与空态各一个「添加人员」，没有多余的保存 / 重载按钮。
+    expect(count(html, '<button')).toBe(6)
+    expect(count(render(policy()), '<button')).toBe(5)
   })
 })

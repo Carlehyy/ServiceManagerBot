@@ -91,7 +91,7 @@ describe('列表展示映射', () => {
 
   it('详情状态徽标在页头与执行卡片上使用同一判定', () => {
     expect(executionBadgeOf(item({ executionStatus: 'failed' }))).toEqual({ label: '当前失败', short: '失败', variant: 'destructive-light' })
-    expect(executionBadgeOf(item({ executionStatus: 'normal' }))).toEqual({ label: '执行正常', short: '正常', variant: 'success-light' })
+    expect(executionBadgeOf(item({ executionStatus: 'normal' }))).toEqual({ label: '执行正常', short: '正常', variant: 'outline' })
     expect(executionBadgeOf(item({ executionStatus: 'unknown' }))).toBeNull()
   })
 
@@ -381,8 +381,19 @@ describe('已加载状态的版面', () => {
     const html = renderToStaticMarkup(createElement(SessionsRows, {
       items: list.items,
       onOpenDetail: (session) => { opened.push(session.key) },
+      total: 80,
+      page: 2,
+      pageSize: 20,
+      onPageChange: () => {},
     }))
     for (const label of ['会话 / 人员', '最近任务与结果', '最近活跃', '最近执行', '操作']) expect(html).toContain(label)
+    expect(html).toContain('data-slot="data-grid-table"')
+    expect(html).toContain('data-slot="data-grid-scroll-area"')
+    expect(html).toContain('data-slot="data-grid-pagination"')
+    expect(html).toContain('第 2 / 4 页，共 80 条')
+    expect(html).toContain('每页行数')
+    expect(html).toContain('上一页')
+    expect(html).toContain('下一页')
     expect(html).toContain('如何申请临时权限')
     expect(html).toContain('已回复')
     expect(html).toContain('正常')

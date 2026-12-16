@@ -294,7 +294,7 @@ export function executionBadgeOf(item: ExecutionItem): { label: string; short: s
   const state = executionStateOf(item)
   if (!state) return null
   if (state.tone === 'fail') return { label: '当前失败', short: '失败', variant: 'destructive-light' }
-  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'success-light' }
+  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'outline' }
   if (state.tone === 'warn') return { label: state.text, short: state.text, variant: 'warning-light' }
   return { label: state.text, short: state.text, variant: 'outline' }
 }
