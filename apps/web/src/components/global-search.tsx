@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Search } from 'lucide-react'
-import { ADMIN_TABS, type RoutePath } from '@/lib/router'
+import type { AuthRole } from '@/lib/api'
+import { ADMIN_TABS, USER_MANAGEMENT_TABS, type RoutePath, type RouteTab } from '@/lib/router'
 import { HIDDEN_ROUTES, MORE_GROUP_LABEL, ROUTE_ICONS } from '@/lib/nav'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,8 +14,13 @@ import {
 } from '@/components/ui/command'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
 
+/** 平台搜索范围不变；只有 admin 额外看到用户管理，缺省按普通用户处理以避免误暴露入口。 */
+export function searchableTabs(role: AuthRole = 'user'): readonly RouteTab[] {
+  return role === 'admin' ? [...ADMIN_TABS, ...USER_MANAGEMENT_TABS] : ADMIN_TABS
+}
+
 /** 顶栏页面搜索：shadcn 标准的命令面板——搜索按钮 + Ctrl/Cmd+K 打开 CommandDialog，方向键选择、回车跳转。 */
-export function GlobalSearch({ navigate }: { navigate: (path: RoutePath) => void }) {
+export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: RoutePath) => void; role?: AuthRole }) {
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
@@ -33,8 +39,9 @@ export function GlobalSearch({ navigate }: { navigate: (path: RoutePath) => void
     setOpen(false)
   }
 
-  // 不在侧栏的页面（会话记录、消息推送）单独成组，仍可经搜索进入。
-  const visible = ADMIN_TABS.filter(([path]) => !HIDDEN_ROUTES.includes(path))
+  // 不在平台侧栏的页面（会话记录、消息推送）单独成组；管理入口仅加入 admin 的页面导航。
+  const tabs = searchableTabs(role)
+  const visible = tabs.filter(([path]) => !HIDDEN_ROUTES.includes(path))
   const hidden = ADMIN_TABS.filter(([path]) => HIDDEN_ROUTES.includes(path))
   const item = ([path, label]: readonly [RoutePath, string]) => {
     const Icon = ROUTE_ICONS[path]

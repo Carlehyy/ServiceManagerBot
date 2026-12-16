@@ -1,7 +1,7 @@
 # 服务经理Bot
 
 作者：胡溢洋 / h00914276  
-版本：**1.0.0-rc.3**（上一稳定候选：Pi 默认后端）之上，工作区分支 `tmp/acp-module-upgrade-20261211` 进行 **ACP-only 升级**（未发布、未切换现网）
+版本：**1.0.0-rc.3**（源码版本；实际部署状态以发布记录为准）
 
 面向服务经理团队的 WeLink 机器人：私聊答疑（角色显式绑定 ACP 助手，本机/SSH/WSL）、意图路由、CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 `/推送`，以及管理后台。
 
@@ -24,7 +24,7 @@ Node  dist/smbot/index.js
    ├─ 消息编排：严格入站治理（工号黑白名单/可证 @/策略关，fail closed）、会话隔离、意图路由
    ├─ Agent：ACP 助手，本机 / SSH / WSL 拉起（角色显式绑定，一助手一角色；无绑定回固定提示）
    ├─ 业务：CodeHub/OneBox/WIKI 查询、日志分析、协作、即时 /推送 代发
-   ├─ 管理 API + 管理后台（同一进程；侧栏 8 个页面，Ctrl+K「更多页面」另有 /sessions 与 /push，MCP 消息通道、独立消息推送面 /push 与推送 MCP）
+   ├─ 管理 API + Web 工作区（同一进程；管理员工作区 /admin/users 与现有平台业务页，另有角色派发与消息推送 MCP）
    └─ 开发期发送只进隔离发件箱，不连网关、不进生产群
 ```
 
@@ -32,15 +32,17 @@ Node  dist/smbot/index.js
 
 ## 快速开始（开发 / 自测）
 
-需要 Node 20+（本机现为 22）。在仓库根目录：
+需要 Node 22+。在独立工作树根目录，用合成数据进行后台自测：
 
 ```powershell
-npm install
-npm test
+npm ci
 npm run typecheck
+npm test
 npm run build
-npm start
+npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ```
+
+夹具使用独立临时目录和空闲回环端口，按终端提示登录；自测后关闭夹具。不要用开发默认端口接管正式后台。
 
 开发期默认端口（**禁止占用 4080/4081/4082**）：
 
@@ -50,7 +52,7 @@ npm start
 | 管理 API | http://127.0.0.1:4182/api/admin/health | `SMBOT_ADMIN_PORT` |
 | 后台 UI | http://127.0.0.1:3111/ | `SMBOT_UI_PORT` |
 
-用 `eabot_config/smbot_admin.token` 登录后台（与现网 `admin_api.token` 分开）。
+浏览器使用工号和密码登录；`admin` 是保留的管理员工号。`eabot_config/smbot_admin.token` 仅用于既有 API 的 Bearer 认证，不是网页登录凭据，也不能调用平台账号管理接口。
 
 默认行为（不要改，除非你在做已批准的现网切换）：
 
@@ -106,7 +108,9 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-管理后台侧栏 8 个页面，按分组为：「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）；「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）；「知识治理」含 `/knowledge` 服务经理知识库（沿用原知识库空态页，改标题）；「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容：`/overview`、`/schedule`、`/system`、`/` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
+登录后分为两个工作区。管理员从根地址登录后进入 `/admin/users`，可以查看账号、按工号/姓名/邮箱创建员工账号、重置员工密码，也可以切换到平台工作区。初始密码和重置密码只显示一次，由管理员私下交付；员工下次登录须先改密。重置会使旧密码和该账号原有的 Web 登录会话失效，但不会撤销独立的 Bearer 或 MCP 凭据。新建账号不改变机器人消息路由。平台用户完成改密后，可调用既有后台业务接口；本期不做逐接口授权或账号间数据隔离，权限包含消息路由策略与人员名单读写、非密钥配置、助手与主机管理、提示词与模板、消息推送及个人推送/MCP 凭据、会话/日志/审计查看和本应用 PM2 操作。只有新增的平台账号名册、创建和重置接口仅限保留账号 `admin`。密码重置不撤销独立 Bearer、角色派发 MCP 令牌或推送密钥；这些凭据需按各自机制处理。只应向已获准承担上述共享管理能力的人员发放平台账号。
+
+平台工作区侧栏 8 个页面，按分组为：「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）；「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）；「知识治理」含 `/knowledge` 服务经理知识库（沿用原知识库空态页，改标题）；「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
 
 权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 

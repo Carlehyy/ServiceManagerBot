@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto"
 import path from "node:path"
 import { atomicWriteJson } from "../config/loader.js"
+import { normalizePersonId } from "../validators.js"
 
 export const SESSION_COOKIE = "smbot_session"
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000
@@ -14,8 +15,12 @@ export const DEFAULT_USER = "admin"
 export const USERS_FILE = "smbot_admin_users.json"
 export const SESSIONS_FILE = "smbot_admin_sessions.json"
 export const ADMIN_PASSWORD_ENV = "SMBOT_ADMIN_PASSWORD"
+export const PLATFORM_NAME_MAX_LENGTH = 100
+export const PLATFORM_EMAIL_MAX_LENGTH = 254
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 }
+const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
+const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/
 
 export function hashPassword(pw: string): string {
   const salt = randomBytes(16)
@@ -47,16 +52,31 @@ export function initialAdminPassword(env: NodeJS.Dict<string> = process.env): st
   return fromEnv || fallbackInitialPassword()
 }
 
+export type PlatformRole = "admin" | "user"
+
 export interface AuthUser {
   id: number
   username: string
+  role: PlatformRole
   mustChangePassword: boolean
 }
 
-interface UserRow extends AuthUser {
+/** 账号管理 API 的唯一对外投影；不包含哈希、凭据版本或时间戳。 */
+export interface PlatformAccount {
+  id: number
+  username: string
+  name: string | null
+  email: string | null
+  role: PlatformRole
+  mustChangePassword: boolean
+}
+
+interface UserRow extends PlatformAccount {
   passwordHash: string
   createdAt: string
   updatedAt: string
+  /** 每次管理员重置或本人改密递增；旧会话即使清理失败也不能继续使用。 */
+  credentialsVersion: number
 }
 
 interface SessionRow {
@@ -64,6 +84,8 @@ interface SessionRow {
   userId: number
   createdAt: string
   expiresAt: number
+  /** 旧会话没有此字段，按凭据版本 0 兼容。 */
+  credentialsVersion?: number
 }
 
 export interface AuthServiceOptions {
@@ -72,13 +94,93 @@ export interface AuthServiceOptions {
   now?: () => number
 }
 
+export type PlatformUserCreateResult =
+  | { ok: true; user: PlatformAccount; initialPassword: string }
+  | { ok: false; code: "invalid_username" | "reserved_username" | "invalid_name" | "invalid_email" | "employee_id_conflict" }
+
+/**
+ * sessionsCleared=false 表示新凭据版本已落盘、但旧会话的物理清理没有写进会话文件。
+ * 此时一次性凭据必须照常返回给调用方；残留的旧会话由凭据版本比对拒绝。
+ */
+export type PlatformPasswordResetResult =
+  | { ok: true; user: PlatformAccount; initialPassword: string; sessionsCleared: boolean }
+  | { ok: false; code: "user_not_found" | "reserved_account" }
+
+export type PasswordChangeResult = "ok" | "ok_relogin_required" | "wrong_current" | "too_short" | "same"
+
+export class AccountStoreError extends Error {
+  readonly code = "account_store_unavailable"
+  constructor() {
+    super("账号存储不可用")
+    this.name = "AccountStoreError"
+  }
+}
+
 function iso(ms: number): string {
   return new Date(ms).toISOString()
+}
+
+/**
+ * 存量行不做破坏性迁移：ID、用户名和密码哈希原样保留。
+ * 角色只由“唯一且精确为 admin 的行”推导，持久化角色（含大小写变体）不能授予权限。
+ */
+function decodeUsers(raw: unknown): UserRow[] {
+  if (!raw || typeof raw !== "object" || !Array.isArray((raw as { users?: unknown }).users)) {
+    throw new Error("账号文件格式无效")
+  }
+  const rows = (raw as { users: unknown[] }).users
+  const parsed = rows.map((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("账号行格式无效")
+    const row = value as Record<string, unknown>
+    const id = row.id
+    const username = row.username
+    const passwordHash = row.passwordHash
+    if (!Number.isSafeInteger(id) || Number(id) <= 0 || typeof username !== "string" || !username || typeof passwordHash !== "string") {
+      throw new Error("账号行缺少必要字段")
+    }
+    return {
+      ...row,
+      id: Number(id),
+      username,
+      passwordHash,
+      name: typeof row.name === "string" ? row.name : null,
+      email: typeof row.email === "string" ? row.email : null,
+      mustChangePassword: row.mustChangePassword === true,
+      credentialsVersion: Number.isSafeInteger(row.credentialsVersion) && Number(row.credentialsVersion) >= 0 ? Number(row.credentialsVersion) : 0,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : "",
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : "",
+    }
+  })
+  if (new Set(parsed.map((row) => row.id)).size !== parsed.length) throw new Error("账号 ID 重复")
+  const adminCount = parsed.filter((row) => row.username === DEFAULT_USER).length
+  return parsed.map((row) => ({
+    ...row,
+    role: row.username === DEFAULT_USER && adminCount === 1 ? "admin" as const : "user" as const,
+  }))
+}
+
+function validName(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const name = value.trim()
+  return Boolean(name) && !CONTROL_PATTERN.test(name) && Array.from(name).length <= PLATFORM_NAME_MAX_LENGTH
+}
+
+function validEmail(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const email = value.trim()
+  return email.length > 0 && email.length <= PLATFORM_EMAIL_MAX_LENGTH && EMAIL_PATTERN.test(email)
+}
+
+function nextCredentialVersion(current: number): number {
+  const next = current + 1
+  if (!Number.isSafeInteger(next)) throw new AccountStoreError()
+  return next
 }
 
 export class AuthService {
   private readonly usersPath: string
   private readonly sessionsPath: string
+  private usersError: unknown = null
 
   constructor(private readonly opts: AuthServiceOptions) {
     this.usersPath = path.join(opts.dir, USERS_FILE)
@@ -91,14 +193,30 @@ export class AuthService {
     return this.opts.now ? this.opts.now() : Date.now()
   }
 
+  /** 读取失败时返回空集合并记录错误；调用方必须用 users() 决定是否 fail-closed。 */
   private loadUsers(): UserRow[] {
+    this.usersError = null
     if (!existsSync(this.usersPath)) return []
+    let text: string
     try {
-      const raw = JSON.parse(readFileSync(this.usersPath, "utf8")) as { users?: UserRow[] }
-      return Array.isArray(raw.users) ? raw.users : []
-    } catch {
+      text = readFileSync(this.usersPath, "utf8")
+    } catch (error) {
+      this.usersError = error
       return []
     }
+    if (!text.trim()) return []
+    try {
+      return decodeUsers(JSON.parse(text) as unknown)
+    } catch (error) {
+      this.usersError = error
+      return []
+    }
+  }
+
+  private users(): UserRow[] {
+    const users = this.loadUsers()
+    if (this.usersError) throw new AccountStoreError()
+    return users
   }
 
   private saveUsers(users: UserRow[]): void {
@@ -119,16 +237,20 @@ export class AuthService {
     atomicWriteJson(this.sessionsPath, { sessions })
   }
 
-  /** 首次启动（没有任何用户）时创建默认账号，不覆盖已有用户。 */
+  /** 首次启动（没有任何用户）时创建默认账号；非空损坏文件绝不重新 seed 或覆盖。 */
   private seed(): void {
     const users = this.loadUsers()
-    if (users.length) return
+    if (this.usersError || users.length) return
     const t = iso(this.now())
     this.saveUsers([{
       id: 1,
       username: DEFAULT_USER,
+      name: null,
+      email: null,
+      role: "admin",
       passwordHash: hashPassword(initialAdminPassword(this.opts.env ?? process.env)),
       mustChangePassword: false,
+      credentialsVersion: 0,
       createdAt: t,
       updatedAt: t,
     }])
@@ -141,11 +263,26 @@ export class AuthService {
   }
 
   private toUser(r: UserRow): AuthUser {
-    return { id: r.id, username: r.username, mustChangePassword: !!r.mustChangePassword }
+    return { id: r.id, username: r.username, role: r.role, mustChangePassword: r.mustChangePassword }
+  }
+
+  private toAccount(r: UserRow): PlatformAccount {
+    return {
+      id: r.id,
+      username: r.username,
+      name: r.name,
+      email: r.email,
+      role: r.role,
+      mustChangePassword: r.mustChangePassword,
+    }
   }
 
   listUsers(): UserRow[] {
-    return this.loadUsers()
+    return this.users()
+  }
+
+  listPlatformAccounts(): PlatformAccount[] {
+    return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
   }
 
   sessionCount(): number {
@@ -161,19 +298,23 @@ export class AuthService {
     this.saveSessions(sessions.map((s) => ({ ...s, expiresAt: this.now() - 1 })))
   }
 
-  /** 校验账号密码；用户不存在时也做一次哈希，避免通过耗时枚举用户名。 */
+  /** 精确匹配优先保留 admin 原登录语义；普通工号可去首尾空白并忽略大小写。 */
   verifyLogin(username: string, password: string): AuthUser | null {
     const users = this.loadUsers()
-    const r = users.find((u) => u.username === username)
+    const normalized = normalizePersonId(username)
+    const matches = users.filter((u) => u.username === username || (normalized !== null && normalizePersonId(u.username) === normalized))
+    const r = matches.length === 1 ? matches[0] : undefined
     const ok = verifyPassword(password, r?.passwordHash ?? hashPassword("x"))
     return r && ok ? this.toUser(r) : null
   }
 
   createSession(userId: number): { token: string; expiresAt: number } {
+    const user = this.users().find((item) => item.id === userId)
+    if (!user) throw new AccountStoreError()
     const token = randomBytes(32).toString("base64url")
     const expiresAt = this.now() + SESSION_TTL_MS
     const sessions = this.loadSessions().filter((s) => s.expiresAt >= this.now())
-    sessions.push({ tokenHash: sha256(token), userId, createdAt: iso(this.now()), expiresAt })
+    sessions.push({ tokenHash: sha256(token), userId, createdAt: iso(this.now()), expiresAt, credentialsVersion: user.credentialsVersion })
     this.saveSessions(sessions)
     return { token, expiresAt }
   }
@@ -187,8 +328,12 @@ export class AuthService {
       this.destroySession(token)
       return null
     }
-    const user = this.loadUsers().find((u) => u.id === s.userId)
-    return user ? this.toUser(user) : null
+    const users = this.loadUsers()
+    if (this.usersError) return null
+    const user = users.find((u) => u.id === s.userId)
+    // 凭据版本是重置生效的最终依据，会话文件清理失败也不会恢复旧会话。
+    if (!user || (s.credentialsVersion ?? 0) !== user.credentialsVersion) return null
+    return this.toUser(user)
   }
 
   destroySession(token: string | null | undefined): void {
@@ -197,18 +342,94 @@ export class AuthService {
     this.saveSessions(this.loadSessions().filter((s) => s.tokenHash !== h))
   }
 
-  changePassword(userId: number, current: string, next: string, keepToken?: string | null): "ok" | "wrong_current" | "too_short" | "same" {
+  /**
+   * 仅在新凭据版本已写入账号文件之后调用：删除该用户的其它会话，
+   * 并把 keepHash 对应的当前会话升到新版本（keepHash 为空表示全部删除）。
+   *
+   * 这是尽力而为的物理清理，返回 false 表示会话文件没能写入。此时不回滚也不再补救写入：
+   * 残留会话（含当前会话）记录的版本都低于已落盘版本，会被 userBySession 拒绝，
+   * 失效以落盘版本为准，不依赖这次清理。
+   */
+  private persistSessionRevocation(userId: number, keepHash: string, credentialsVersion: number): boolean {
+    try {
+      const keep = (s: SessionRow) => Boolean(keepHash) && s.tokenHash === keepHash
+      const rest = this.loadSessions().filter((s) => s.userId !== userId || keep(s))
+      this.saveSessions(rest.map((s) => s.userId === userId && keep(s) ? { ...s, credentialsVersion } : s))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 密码是否已修改以账号文件的落盘结果为准。账号文件写入失败会抛出，此时什么都没变；
+   * 写入成功后即使会话文件写失败也按成功返回：ok_relogin_required 表示当前会话没能升到新版本，
+   * 下一次请求会被凭据版本比对拒绝，需要用新密码重新登录。其它会话一律失效。
+   */
+  changePassword(userId: number, current: string, next: string, keepToken?: string | null): PasswordChangeResult {
     if (next.length < MIN_PASSWORD_LEN) return "too_short"
-    const users = this.loadUsers()
+    const users = this.users()
     const idx = users.findIndex((u) => u.id === userId)
     if (idx < 0 || !verifyPassword(current, users[idx]!.passwordHash)) return "wrong_current"
     if (current === next) return "same"
-    const now = iso(this.now())
-    users[idx] = { ...users[idx]!, passwordHash: hashPassword(next), mustChangePassword: false, updatedAt: now }
+    const row = users[idx]!
+    const credentialsVersion = nextCredentialVersion(row.credentialsVersion)
+    users[idx] = { ...row, passwordHash: hashPassword(next), mustChangePassword: false, credentialsVersion, updatedAt: iso(this.now()) }
     this.saveUsers(users)
-    const keep = keepToken ? sha256(keepToken) : ""
-    this.saveSessions(this.loadSessions().filter((s) => s.userId !== userId || (keep && s.tokenHash === keep)))
-    return "ok"
+    return this.persistSessionRevocation(userId, keepToken ? sha256(keepToken) : "", credentialsVersion) ? "ok" : "ok_relogin_required"
+  }
+
+  createPlatformUser(input: { username?: unknown; name?: unknown; email?: unknown }): PlatformUserCreateResult {
+    const rawUsername = typeof input.username === "string" ? input.username.trim() : ""
+    const username = normalizePersonId(rawUsername)
+    if (rawUsername.toLowerCase() === DEFAULT_USER) return { ok: false, code: "reserved_username" }
+    if (!rawUsername || !username) return { ok: false, code: "invalid_username" }
+    if (!validName(input.name)) return { ok: false, code: "invalid_name" }
+    if (!validEmail(input.email)) return { ok: false, code: "invalid_email" }
+
+    const users = this.users()
+    if (users.some((row) => normalizePersonId(row.username) === username)) return { ok: false, code: "employee_id_conflict" }
+    const id = Math.max(0, ...users.map((row) => row.id)) + 1
+    if (!Number.isSafeInteger(id)) throw new AccountStoreError()
+    const now = iso(this.now())
+    const initialPassword = randomBytes(18).toString("base64url")
+    const row: UserRow = {
+      id,
+      username,
+      name: input.name.trim(),
+      email: input.email.trim(),
+      role: "user",
+      passwordHash: hashPassword(initialPassword),
+      mustChangePassword: true,
+      credentialsVersion: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.saveUsers([...users, row])
+    return { ok: true, user: this.toAccount(row), initialPassword }
+  }
+
+  /**
+   * 逻辑失效以账号文件里落盘的凭据版本为准。会话清理失败时一次性凭据必须照常返回：
+   * 旧密码已被覆盖，调用方若拿不到新密码就只能再重置一次；残留的旧会话由版本比对拒绝。
+   */
+  resetPlatformPassword(userId: number): PlatformPasswordResetResult {
+    const users = this.users()
+    const idx = users.findIndex((row) => row.id === userId)
+    if (idx < 0) return { ok: false, code: "user_not_found" }
+    const row = users[idx]!
+    if (row.username === DEFAULT_USER) return { ok: false, code: "reserved_account" }
+    const initialPassword = randomBytes(18).toString("base64url")
+    users[idx] = {
+      ...row,
+      passwordHash: hashPassword(initialPassword),
+      mustChangePassword: true,
+      credentialsVersion: nextCredentialVersion(row.credentialsVersion),
+      updatedAt: iso(this.now()),
+    }
+    this.saveUsers(users)
+    const sessionsCleared = this.persistSessionRevocation(userId, "", users[idx]!.credentialsVersion)
+    return { ok: true, user: this.toAccount(users[idx]!), initialPassword, sessionsCleared }
   }
 }
 
