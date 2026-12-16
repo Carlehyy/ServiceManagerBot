@@ -46,6 +46,17 @@ eabot_config/secrets.json
 eabot_config/acp-agents.json
 eabot_config/acp-workspace.json
 eabot_config/acp-workspace.json.tmp
+# 配置原子写入的随机暂存文件可能含账号、会话或凭据
+eabot_config/*.tmp
+# 工作区与凭据密文的两文件事务：事务日志含密文字节，暂存文件是写入中途的内容，都不入库
+eabot_config/acp-workspace.json.*.tmp
+eabot_config/acp-workspace.journal.json
+# 成员 SSH 身份、主机信任与 WeLink 密文
+eabot_config/acp-ssh/
+eabot_config/acp-secrets.json
+eabot_config/acp-secrets.json.*
+eabot_config/acp-secrets.key
+eabot_config/acp-secrets.key.*
 secrets.json
 
 # Config audit logs (阶段四热加载审计)

@@ -3,6 +3,7 @@ import fastifyStatic from "@fastify/static"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { AuthService } from "../admin/auth.js"
+import { AcpSshService } from "../admin/acp-ssh.js"
 import { registerAdminRoutes, type AdminDeps } from "../admin/routes.js"
 import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
 import type { ListenPorts } from "../config/ports.js"
@@ -28,7 +29,14 @@ export async function startServers(opts: HttpOptions) {
     dir: path.join(opts.admin.baseDir, CONFIG_DIR_NAME),
     env: opts.admin.env,
   })
-  const admin = { ...opts.admin, auth }
+  const admin = {
+    ...opts.admin,
+    auth,
+    // SSH 材料目录取自注册表：密钥生成、指纹信任与助手实际启动必须读写同一个目录。
+    acpSsh: opts.admin.acpSsh ?? (opts.admin.hostDiagnostics === false ? undefined
+      : new AcpSshService(opts.admin.loader.acpRegistry.configDir)),
+  }
+  opts.admin.loader.acpRegistry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
 
   const adminApp = Fastify({ logger: false })
   await adminApp.register(async (instance) => {

@@ -1,11 +1,11 @@
 /**
- * 角色绑定本机 ACP Agent 后的严格消息链路（编排层端到端，本地 ACP 改造）。
+ * 角色绑定 v2 SSH 工作区 ACP Agent 后的严格消息链路（编排层端到端）。
  *
  * 全部使用临时运行目录与合成数据，不连接网关、模型服务、现网服务或 3111/4080：
- * - 真实 ConfigLoader + assembleBot（不注入 Agent）：本机 ACP 是唯一后端（角色显式绑定才启用）；
+ * - 真实 ConfigLoader + assembleBot（不注入 Agent）：ACP 是唯一后端，仅 registry 的 plan 注入 Node fake；
  * - ACP Agent 是本地假进程：多数用例用本文件写进临时目录的小脚本（进程号、会话 id、挂起与放行都可观测），
  *   分类超时与分类失败另用公用 fixtures/fake-acp.mjs 的 hang_prompt / agent_error 场景；
- * - 出站全部落在 OutboxTransport（内存）；策略、登记文件、会话库与记录文件只写临时目录。
+ * - 出站全部落在 OutboxTransport（内存）；策略、工作区文件、会话库与记录文件只写临时目录。
  *
  * 覆盖：
  * - 一轮里意图分类与问答都发给绑定的 ACP；分类每次用独立的临时会话，答疑会话跨轮复用；群聊同样走 ACP；
@@ -24,7 +24,7 @@ import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ACP_REGISTRY_FILE } from "../src/agent/acp/registry.js"
+import { AcpRegistry } from "../src/agent/acp/registry.js"
 import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { emptyAccessPolicy, type AccessRole } from "../src/acl/access-policy.js"
 import { assembleBot, type Bot } from "../src/bot/assemble.js"
@@ -35,6 +35,7 @@ import type { TrajectoryLine } from "../src/features/trajectory.js"
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import type { ActionFrame } from "../src/gateway/protocol.js"
 import { runtimeDataPath } from "../src/paths.js"
+import { acpV2Workspace } from "./acp-v2-fixtures.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const SHARED_FAKE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
@@ -61,7 +62,7 @@ const BOUND_SLOT = `chat|dm_${BOUND}|public|main`
  * - 可观测：每条记录都带进程号；会话 id 形如 s-<进程号>-<序号>；问答回复「标签|正文」；
  * - 可控：意图分类（router 模板）回复 [[label:标签]]，缺省 qa。问答 prompt 里第一次出现 [[hold:键]] 时，
  *   等到控制目录出现 release-键（或连接关闭）才应答，同一个键只挂起一次；[[rpc_error]] 返回 JSON-RPC 错误；
- *   登记表 env 给了 BOT_ACP_LONG 时正文为指定字数。
+ *   工作区 env 给了 BOT_ACP_LONG 时正文为指定字数。
  * stdin 读到 EOF 即退出；父进程失联时最多存活 60 秒。
  */
 const AGENT_SCRIPT = String.raw`import { appendFileSync, existsSync, writeFileSync } from "node:fs"
@@ -141,7 +142,7 @@ lines.on("close", () => finish(0))
 record({ __event: "ready", label: LABEL })
 `
 
-// ── 合成策略与登记表 ──────────────────────────────────────────────────────
+// ── 合成策略与工作区 ──────────────────────────────────────────────────────
 
 /** 满足 ACP 绑定条件的角色能力。 */
 const BINDABLE: AccessRole["capabilities"] = { agent: true, behaviorPrompt: BEHAVIOR }
@@ -171,14 +172,24 @@ function policy(
 type AgentSpec = { id: string; name?: string } & ({ kind: "bot"; long?: number } | { kind: "shared"; scenario: string })
 type Registry = "missing" | "invalid" | AgentSpec[]
 
+interface LaunchObservation {
+  agentId: string
+  hostKind: string
+  target: string
+  ownerId: number
+  sessionCwd: string
+}
+
 interface World {
   dir: string
   script: string
   configPath: string
-  registryPath: string
+  workspacePath: string
+  agents: AgentSpec[]
+  launches: LaunchObservation[]
   /** 挂起控制目录（假 Agent 在这里等待 release-<键>）。 */
   control: string
-  /** 每个 Agent 一份记录文件（登记表的 env 按条目固定）。 */
+  /** 每个 Agent 一份记录文件；fake 环境只由注入 plan 提供。 */
   logs: Record<string, string>
   clock: number
   loader: ConfigLoader
@@ -198,22 +209,12 @@ function writeStamped(w: World, file: string, text: string): void {
   utimesSync(file, at, at)
 }
 
-function agentEntry(w: World, spec: AgentSpec): Record<string, unknown> {
-  const common = { id: spec.id, name: spec.name ?? `合成 Agent ${spec.id}`, command: process.execPath, cwd: w.dir }
-  return spec.kind === "shared"
-    ? { ...common, args: [SHARED_FAKE, spec.scenario], env: { FAKE_ACP_LOG: w.logs[spec.id] } }
-    : {
-      ...common, args: [w.script],
-      env: {
-        BOT_ACP_LOG: w.logs[spec.id]!, BOT_ACP_CONTROL: w.control, BOT_ACP_LABEL: spec.id,
-        ...(spec.long ? { BOT_ACP_LONG: String(spec.long) } : {}),
-      },
-    }
-}
-
-/** 整文件替换登记表：即使内容相同也算新一代。 */
-function putRegistry(w: World, agents: AgentSpec[]): void {
-  writeStamped(w, w.registryPath, JSON.stringify({ version: 1, agents: agents.map((a) => agentEntry(w, a)) }, null, 2))
+/** 整文件替换合法 v2 SSH 工作区；实际内容变化才触发对应助手换代。 */
+function putWorkspace(w: World, agents: AgentSpec[], offlineAgentIds: string[] = []): void {
+  w.agents = agents
+  writeStamped(w, w.workspacePath, JSON.stringify(acpV2Workspace(
+    agents.map((agent) => ({ id: agent.id, name: agent.name })), offlineAgentIds,
+  ), null, 2))
 }
 
 /** 只替换 config.json 里的 access_policy，其余键保持不变。 */
@@ -222,14 +223,16 @@ function setPolicy(w: World, next: Record<string, unknown>): void {
   writeStamped(w, w.configPath, JSON.stringify({ ...config, access_policy: next }))
 }
 
-/** 临时运行目录：小脚本、登记表、config.json（含策略）各就各位；登记表缺省只有 alpha。 */
+/** 临时运行目录：小脚本、v2 SSH 工作区、config.json（含策略）各就各位；缺省只有管理员助手 alpha。 */
 function world(o: { policy: Record<string, unknown>; registry?: Registry; config?: Record<string, unknown> }): World {
   const dir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-orchestrator-"))
   const w: World = {
     dir,
     script: path.join(dir, "bot-acp.mjs"),
     configPath: path.join(dir, "eabot_config", "config.json"),
-    registryPath: path.join(dir, "eabot_config", ACP_REGISTRY_FILE),
+    workspacePath: path.join(dir, "eabot_config", ACP_WORKSPACE_FILE),
+    agents: [],
+    launches: [],
     control: path.join(dir, "control"),
     logs: { alpha: path.join(dir, "logs", "alpha.jsonl"), beta: path.join(dir, "logs", "beta.jsonl") },
     clock: 0,
@@ -247,9 +250,31 @@ function world(o: { policy: Record<string, unknown>; registry?: Registry; config
     ...(o.config ?? {}),
     access_policy: o.policy,
   }))
-  if (o.registry === "invalid") writeStamped(w, w.registryPath, "{broken")
-  else if (o.registry !== "missing") putRegistry(w, o.registry ?? [{ id: "alpha", kind: "bot" }])
-  w.loader = new ConfigLoader(dir)
+  if (o.registry === "invalid") writeStamped(w, w.workspacePath, "{broken")
+  else if (o.registry !== "missing") putWorkspace(w, o.registry ?? [{ id: "alpha", kind: "bot" }])
+
+  // 真实装配仍创建 AcpAgentRouter；仅 registry 的 plan 被替换成 Node fake，不恢复生产本机启动。
+  const registry = new AcpRegistry(path.dirname(w.workspacePath), (profile, host) => {
+    const spec = w.agents.find((agent) => agent.id === profile.id)
+    if (!spec || !host || host.kind !== "ssh" || host.ownerId !== profile.ownerId) return null
+    w.launches.push({ agentId: profile.id, hostKind: host.kind, target: host.target, ownerId: host.ownerId, sessionCwd: profile.cwd })
+    const systemEnv: Record<string, string> = process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}
+    return spec.kind === "shared"
+      ? {
+        command: process.execPath, args: [SHARED_FAKE, spec.scenario], cwd: w.dir, sessionCwd: profile.cwd,
+        env: { ...systemEnv, FAKE_ACP_LOG: w.logs[spec.id]! },
+      }
+      : {
+        command: process.execPath, args: [w.script], cwd: w.dir, sessionCwd: profile.cwd,
+        env: {
+          ...systemEnv,
+          BOT_ACP_LOG: w.logs[spec.id]!, BOT_ACP_CONTROL: w.control, BOT_ACP_LABEL: spec.id,
+          ...(spec.long ? { BOT_ACP_LONG: String(spec.long) } : {}),
+        },
+      }
+  })
+  registry.isAdminOwner = ownerId => ownerId === 1
+  w.loader = new ConfigLoader(dir, "eabot_config", registry)
   w.loader.load()
   worlds.push(w)
   return w
@@ -289,7 +314,7 @@ interface LogEntry {
   pid?: number
   __event?: string
   method?: string
-  params?: { sessionId?: string; prompt?: Array<{ text?: string }> }
+  params?: { sessionId?: string; cwd?: string; prompt?: Array<{ text?: string }> }
 }
 interface Prompt { pid?: number; sessionId: string; text: string }
 
@@ -465,6 +490,10 @@ describe("ACP 编排链路：绑定角色的一轮对话", () => {
     expect(answeredAgain.pid).toBe(answered[0]!.pid)
     expect(answeredAgain.sessionId).toBe(answered[0]!.sessionId)
     expect(newSessions(log)).toBe(3)
+    // 三次启动都来自 v2 SSH 主机，远端目录只经 session/new 传给 fake 的 ACP 协议层。
+    expect(w.launches).toHaveLength(3)
+    expect(w.launches.every((launch) => launch.hostKind === "ssh" && launch.ownerId === 1 && launch.sessionCwd === "/srv/alpha")).toBe(true)
+    expect(entries(log).filter((entry) => entry.method === "session/new").every((entry) => entry.params?.cwd === "/srv/alpha")).toBe(true)
     await until(() => exited(log, routedAgain.pid!), "第二轮的临时进程退出")
     const db = new DatabaseSync(runtimeDataPath(w.dir, "sessions_db", "isolated"), { readOnly: true })
     try {
@@ -634,8 +663,8 @@ describe("ACP 编排链路：缺登记、超时与失败的回执", () => {
     /** 期望 alpha 收到的 prompt 数：[意图分类, 问答]。 */
     prompts: [number, number]
   }> = [
-    { name: "登记文件不存在", registry: "missing", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
-    { name: "登记文件损坏", registry: "invalid", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
+    { name: "工作区文件不存在", registry: "missing", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
+    { name: "工作区文件损坏", registry: "invalid", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
     { name: "绑定了未登记的 Agent", agentId: "ghost", reply: "绑定或登记已失效，请联系管理员。", prompts: [0, 0] },
     { name: "已下线的 Agent", offline: true, reply: "已下线，请联系管理员重新上线。", prompts: [0, 0] },
     {
@@ -662,11 +691,7 @@ describe("ACP 编排链路：缺登记、超时与失败的回执", () => {
       ...(c.registry !== undefined ? { registry: c.registry } : {}),
       ...(c.config ? { config: c.config } : {}),
     })
-    if (c.offline) {
-      writeStamped(w, path.join(path.dirname(w.registryPath), ACP_WORKSPACE_FILE), JSON.stringify({
-        version: 1, hosts: [], profiles: [], offlineAgentIds: [c.agentId ?? "alpha"],
-      }))
-    }
+    if (c.offline) putWorkspace(w, w.agents, [c.agentId ?? "alpha"])
     const { bot, outbox } = open(w)
     const message = dm(BOUND, c.question ?? QUESTION)
     await deliver(bot, message)
@@ -761,10 +786,10 @@ describe("ACP 编排链路：策略、绑定或登记发生变化", () => {
     expect(agentPrompts(w.logs.alpha!)).toHaveLength(2)
   })
 
-  it("登记文件被替换（绑定不变）：旧回合不回发，新请求按新登记新建会话", { timeout: 30_000 }, async () => {
+  it("工作区文件被替换（绑定不变）：旧回合不回发，新请求按新登记新建会话", { timeout: 30_000 }, async () => {
     const w = world({ policy: policy() })
     const { handle, established } = await changeDuringTurn(
-      w, (w) => putRegistry(w, [{ id: "alpha", kind: "bot", name: "合成 Agent alpha（登记已更新）" }]),
+      w, (w) => putWorkspace(w, [{ id: "alpha", kind: "bot", name: "合成 Agent alpha（登记已更新）" }]),
     )
     const { bot, outbox } = handle
 
@@ -850,10 +875,10 @@ describe("ACP 编排链路：分片与重置", () => {
     let armed = false
     const { bot, outbox } = open(w, {
       afterSend: (frame) => {
-        // 长回复的第一个分片落地后，立刻整文件替换登记表。
+        // 长回复的第一个分片落地后，立刻整文件替换工作区。
         if (armed && frame.action === TEXT_ACTION && String(frame.params.text ?? "").startsWith("(1/")) {
           armed = false
-          putRegistry(w, [{ id: "alpha", kind: "bot", long: 300, name: "合成 Agent alpha（登记已更新）" }])
+          putWorkspace(w, [{ id: "alpha", kind: "bot", long: 300, name: "合成 Agent alpha（登记已更新）" }])
         }
       },
     })

@@ -54,6 +54,9 @@ export function acpFailureReply(code: string): HandlerResult {
     case "acp_agent_offline":
       message = "已下线，请联系管理员重新上线。"
       break
+    case "acp_agent_personal":
+      message = "归属或权限已变更，请联系管理员重新配置。"
+      break
     case "acp_model_unavailable":
       message = "不支持当前配置的模型，请联系管理员。"
       break

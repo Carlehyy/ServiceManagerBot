@@ -70,7 +70,8 @@ function conversationScope(convKey: string): string {
 }
 
 /**
- * ACP 是唯一 Agent 后端：角色显式绑定（agentId）已登记的本机、SSH 或 WSL 助手才能使用。
+ * ACP 是唯一 Agent 后端：共享角色显式绑定（agentId）已登记、且归属启用管理员账号的 SSH 助手才能使用。
+ * 普通成员的个人助手不进入共享角色；本机、WSL 与其他预设已退役，不提供启动入口。
  * 未绑定（acp_agent_unbound）或无 Agent 能力（access_denied）一律拒绝，不回落任何其他后端；
  * 匿名（不带身份与来源）的一次性调用同样拒绝。绑定/ACL/原路授权与授权指纹、会话槽、
  * 并发控制、取消、历史会话读的口径与入站编排一致。下线助手（acp_agent_offline）在每次
@@ -114,6 +115,8 @@ export class AcpAgentRouter implements AgentClient {
       const registry = this.options.registry.catalog()
       const instance = registry.agents.get(agentId)
       if (!instance) return { ...base, error: registry.status === "invalid" ? "acp_registry_invalid" : "acp_agent_not_registered" }
+      // 成员名下的个人助手不得经共享角色执行：归属判定缺失或不可读时同样拒绝（fail-closed）。
+      if (!this.options.registry.shareable(agentId)) return { ...base, error: "acp_agent_personal" }
       // 下线助手在每次路由计算时拒绝（真实会话不拉起）；管理端的连接测试不经此路径，下线仍可诊断。
       if (instance.offline) return { ...base, error: "acp_agent_offline" }
       return { ...base, instance }

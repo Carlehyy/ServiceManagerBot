@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it } from "vitest"
 import { emptyAccessPolicy } from "../src/acl/access-policy.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import type { OverviewResponse, OverviewRuntime } from "../src/admin/overview.js"
-import { ACP_REGISTRY_FILE } from "../src/agent/acp/registry.js"
+import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { ConfigLoader } from "../src/config/loader.js"
+import { acpV2Workspace } from "./acp-v2-fixtures.js"
 import { resolvePorts } from "../src/config/ports.js"
 
 const TOKEN = "test-token-value"
@@ -34,6 +35,7 @@ async function appAt(options: FixtureOptions = {}) {
   const app = Fastify()
   fixtures.push({ app, baseDir })
   const loader = new ConfigLoader(baseDir)
+  loader.acpRegistry.isAdminOwner = ownerId => ownerId === 1
   mkdirSync(loader.configDir(), { recursive: true })
   const policy = emptyAccessPolicy()
   const binding = options.binding === undefined ? "reviewer" : options.binding
@@ -49,16 +51,13 @@ async function appAt(options: FixtureOptions = {}) {
     ...(state === "invalid" ? { access_policy: { version: 99 } } : {}),
   }), "utf8")
 
-  const registryPath = path.join(loader.configDir(), ACP_REGISTRY_FILE)
+  const workspacePath = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
   const registry = options.registry ?? "ready"
-  if (registry === "ready") writeFileSync(registryPath, JSON.stringify({
-    version: 1,
-    agents: [{
-      id: "reviewer", name: "合成助手", command: path.join(baseDir, "private-command"),
-      args: ["private-argument"], cwd: baseDir, env: { ACP_API_KEY: "synthetic-secret-value" },
-    }],
-  }), "utf8")
-  if (registry === "invalid") writeFileSync(registryPath, "{bad-registry", "utf8")
+  if (registry === "ready") writeFileSync(workspacePath, JSON.stringify(acpV2Workspace([{
+    id: "reviewer", name: "合成助手", target: "builder@private-command.example.test",
+    cwd: "/srv/private-argument", model: "synthetic-secret-value",
+  }])), "utf8")
+  if (registry === "invalid") writeFileSync(workspacePath, "{bad-registry", "utf8")
 
   loader.load()
   const env = { SMBOT_DATA_MODE: "isolated" }
@@ -72,15 +71,15 @@ async function appAt(options: FixtureOptions = {}) {
   })
   const get = () => app.inject({ method: "GET", url: "/api/admin/overview", headers: AUTH })
   const snapshot = async () => (await get()).json<OverviewResponse>()
-  return { app, baseDir, loader, registryPath, get, snapshot }
+  return { app, baseDir, loader, workspacePath, get, snapshot }
 }
 
 describe("admin overview api", () => {
   it("requires auth and returns a read-only ACP snapshot without launch details", async () => {
-    const { app, baseDir, registryPath, get } = await appAt()
+    const { app, baseDir, workspacePath, get } = await appAt()
     const denied = await app.inject({ method: "GET", url: "/api/admin/overview" })
     expect(denied.statusCode).toBe(401)
-    const before = readFileSync(registryPath, "utf8")
+    const before = readFileSync(workspacePath, "utf8")
     const res = await get()
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({
@@ -98,7 +97,7 @@ describe("admin overview api", () => {
       expect(res.body).not.toContain(privateValue)
     }
     expect(Object.keys(res.json().health).sort()).toEqual(["accessPolicy", "agent", "assistants", "gateway", "overall"])
-    expect(readFileSync(registryPath, "utf8")).toBe(before)
+    expect(readFileSync(workspacePath, "utf8")).toBe(before)
   })
 
   it("falls back to the product name when displayName is blank", async () => {

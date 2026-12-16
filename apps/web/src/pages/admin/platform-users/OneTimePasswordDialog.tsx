@@ -67,7 +67,7 @@ export function OneTimePasswordDialog({ credential, onClose }: {
       <DialogHeader>
         <DialogTitle>{credential.action === 'create' ? '用户创建成功' : '密码重置成功'}</DialogTitle>
         <DialogDescription>
-          {passwordLabel}仅在此弹窗显示一次。请立即复制并私下交给用户；关闭或离开本页后将无法再次查看。
+          {passwordLabel}仅在此弹窗显示一次。请立即复制并私下交给本人；关闭或离开本页后将无法再次查看。
         </DialogDescription>
       </DialogHeader>
       <FieldGroup>
