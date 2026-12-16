@@ -1,9 +1,9 @@
 import Fastify from "fastify"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { AuthService, LoginLimiter, SESSION_COOKIE, hashPassword, verifyPassword, initialAdminPassword, ADMIN_PASSWORD_ENV, DISPLAY_NAME_MAX, checkDisplayName } from "../src/admin/auth.js"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { AccountStoreError, AuthService, LoginLimiter, SESSION_COOKIE, hashPassword, verifyPassword, initialAdminPassword, ADMIN_PASSWORD_ENV, DISPLAY_NAME_MAX, checkDisplayName } from "../src/admin/auth.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
@@ -77,6 +77,24 @@ afterEach(async () => {
 
 const j = (r: { body: string }) => JSON.parse(r.body)
 
+/**
+ * 让“替换到某个目标文件”的原子写入失败（不可重试的错误码，立即失败），返回解除注入的函数。
+ * 账号 / 会话文件都经共享的 atomicWriteText 落盘：临时文件名随机，所以故障注入点固定在 rename 这一步，
+ * 其它文件的写入不受影响；解除后（必须在请求完成之后）同一个文件可以正常写入。
+ */
+function failRenameTo(target: string): () => void {
+  const rename = fs.renameSync
+  const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (path.resolve(String(to)) === path.resolve(target)) throw Object.assign(new Error("synthetic EROFS"), { code: "EROFS" })
+    return rename(from, to)
+  })
+  return () => spy.mockRestore()
+}
+
+const expectNoTempFiles = (directory: string) => {
+  expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([])
+}
+
 describe("账号密码登录", () => {
   it("首次启动自动创建 admin，密码是 scrypt 加盐哈希，且不强制改密", async () => {
     await mk()
@@ -100,6 +118,49 @@ describe("账号密码登录", () => {
   it("初始密码优先读环境变量", () => {
     expect(initialAdminPassword({ [ADMIN_PASSWORD_ENV]: "env-pass-ok1" })).toBe("env-pass-ok1")
     expect(initialAdminPassword({ [ADMIN_PASSWORD_ENV]: "  " }).length).toBeGreaterThanOrEqual(8)
+  })
+
+  it("未配置环境口令：回退默认口令种入的管理员必须首次改密，改密前除自助接口外一律 403", async () => {
+    await mk({ env: { [ADMIN_PASSWORD_ENV]: "   " } })
+    const fallback = initialAdminPassword({})
+    const usersPath = path.join(dir, "eabot_config", "smbot_admin_users.json")
+    expect(JSON.parse(readFileSync(usersPath, "utf8")).users[0]).toMatchObject({ username: "admin", role: "admin", mustChangePassword: true })
+    const r = await login("admin", fallback)
+    expect(r.statusCode).toBe(200)
+    expect(j(r).user).toEqual({ username: "admin", role: "admin", mustChangePassword: true, displayName: "admin" })
+    const cookie = cookieOf(r)
+    // 默认口令是公开的：拿到会话也进不了任何管理接口（含账号管理），只能读自己的身份、改密、退出。
+    for (const url of ["/api/admin/config", "/api/admin/sessions", "/api/admin/acp/workspace", "/api/admin/platform-users"]) {
+      const denied = await app.inject({ url, headers: { cookie } })
+      expect(denied.statusCode, url).toBe(403)
+      expect(j(denied).code, url).toBe("password_change_required")
+    }
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie } })).statusCode).toBe(200)
+    const changed = await app.inject({
+      method: "POST", url: "/api/auth/change-password", headers: { cookie },
+      payload: { currentPassword: fallback, newPassword: NEW_PASS },
+    })
+    expect(j(changed)).toEqual({ ok: true })
+    expect((await app.inject({ url: "/api/admin/config", headers: { cookie } })).statusCode).toBe(200)
+    // 默认口令在改密后失效。
+    expect((await login("admin", fallback)).statusCode).toBe(401)
+    expect((await login("admin", NEW_PASS)).json().user.mustChangePassword).toBe(false)
+  })
+
+  it("强制改密只在种入时决定：已存在的初始账号不会因为后来没配置环境口令而被改写", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "smbot-auth-"))
+    mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
+    const configDir = path.join(dir, "eabot_config")
+    // 部署时显式配置了口令：既有契约，不强制改密。
+    new AuthService({ dir: configDir, env: { [ADMIN_PASSWORD_ENV]: TEST_PASS } })
+    const usersPath = path.join(configDir, "smbot_admin_users.json")
+    const seeded = readFileSync(usersPath, "utf8")
+    expect(JSON.parse(seeded).users[0].mustChangePassword).toBe(false)
+    // 之后进程在未配置口令的环境里重启：账号文件原样保留，不回写、不强制。
+    const restarted = new AuthService({ dir: configDir, env: { [ADMIN_PASSWORD_ENV]: "" } })
+    expect(readFileSync(usersPath, "utf8")).toBe(seeded)
+    expect(restarted.verifyLogin("admin", TEST_PASS)).toMatchObject({ role: "admin", mustChangePassword: false })
+    expect(restarted.verifyLogin("admin", initialAdminPassword({}))).toBeNull()
   })
 
   it("登录成功：下发 httpOnly + SameSite=Lax 会话 Cookie，服务端只存哈希，不把令牌写入 Cookie", async () => {
@@ -220,6 +281,181 @@ describe("账号密码登录", () => {
   })
 })
 
+describe("账号角色与迁移", () => {
+  const usersFile = () => path.join(dir, "eabot_config", "smbot_admin_users.json")
+  const readUsers = () => JSON.parse(readFileSync(usersFile(), "utf8")).users as Array<Record<string, any>>
+  const row = (id: number, username: string, extra: Record<string, unknown> = {}) => ({
+    id, username, passwordHash: hashPassword(`pw-${username}`), mustChangePassword: false,
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...extra,
+  })
+  /** 直接写入一份存量账号文件（未经 AuthService），用于验证启动时的迁移。 */
+  const legacy = (rows: Array<Record<string, unknown>>) => {
+    dir = mkdtempSync(path.join(tmpdir(), "smbot-auth-"))
+    mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
+    writeFileSync(usersFile(), JSON.stringify({ users: rows }, null, 2))
+  }
+  const service = () => new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: TEST_PASS } })
+
+  it("首次启动：admin 以管理员角色落盘，带启用状态与凭据版本 0", async () => {
+    await mk()
+    expect(readUsers()).toHaveLength(1)
+    expect(readUsers()[0]).toMatchObject({ id: 1, username: "admin", role: "admin", enabled: true, mustChangePassword: false, credentialsVersion: 0 })
+    expect(auth.listPlatformAccounts()).toEqual([
+      { id: 1, username: "admin", name: null, email: null, role: "admin", mustChangePassword: false, enabled: true },
+    ])
+  })
+
+  it("存量账号文件：唯一的 admin 迁为管理员，其余无角色账号迁为普通成员并写回；ID、工号与哈希不变", () => {
+    const rows = [row(1, "admin"), row(2, "wx100001"), row(3, "h00914276")]
+    legacy(rows)
+    service()
+    const migrated = readUsers()
+    expect(migrated.map((u) => [u.id, u.username, u.role, u.enabled])).toEqual([
+      [1, "admin", "admin", true], [2, "wx100001", "user", true], [3, "h00914276", "user", true],
+    ])
+    expect(migrated.map((u) => u.passwordHash)).toEqual(rows.map((r) => r.passwordHash))
+    // 角色一旦落盘，再次启动不再改写文件。
+    const text = readFileSync(usersFile(), "utf8")
+    service()
+    expect(readFileSync(usersFile(), "utf8")).toBe(text)
+  })
+
+  it("禁止无角色默认为管理者：没有 admin 或 admin 不唯一时，全部账号都只是普通成员", () => {
+    legacy([row(1, "h00914276"), row(2, "admin"), row(3, "admin")])
+    const svc = service()
+    expect(readUsers().map((u) => u.role)).toEqual(["user", "user", "user"])
+    expect(svc.verifyLogin("h00914276", "pw-h00914276")?.role).toBe("user")
+    // 重名账号无法确定身份：不能登录，也就不能凭用户名拿到管理员能力。
+    expect(svc.verifyLogin("admin", "pw-admin")).toBeNull()
+    expect(svc.verifyLogin("ADMIN", "pw-admin")).toBeNull()
+  })
+
+  it("已持久化的角色原样保留，不按用户名改写；非法角色值按无角色重新迁移", () => {
+    legacy([
+      row(1, "admin", { role: "user", enabled: false }),
+      row(2, "wx100001", { role: "admin" }),
+      row(3, "wx100002", { role: "superadmin" }),
+    ])
+    const svc = service()
+    expect(svc.verifyLogin("wx100001", "pw-wx100001")?.role).toBe("admin")
+    expect(svc.verifyLoginState("admin", "pw-admin")).toEqual({ status: "disabled" })
+    expect(svc.verifyLogin("wx100002", "pw-wx100002")?.role).toBe("user")
+    expect(readUsers().map((u) => u.role)).toEqual(["user", "admin", "user"])
+  })
+
+  it("存量迁移写回失败不阻断启动：本次仍按迁移结果鉴权，文件保持原样等待下次启动", () => {
+    legacy([row(1, "admin"), row(2, "wx100001")])
+    const before = readFileSync(usersFile(), "utf8")
+    let svc: AuthService | undefined
+    const restore = failRenameTo(usersFile())
+    try {
+      expect(() => { svc = service() }).not.toThrow()
+    } finally {
+      restore()
+    }
+    expect(svc!.verifyLogin("admin", "pw-admin")?.role).toBe("admin")
+    expect(svc!.verifyLogin("wx100001", "pw-wx100001")?.role).toBe("user")
+    // 旧文件字节不变，失败的写入不留临时文件。
+    expect(readFileSync(usersFile(), "utf8")).toBe(before)
+    expectNoTempFiles(path.dirname(usersFile()))
+    service()
+    expect(readUsers().map((u) => u.role)).toEqual(["admin", "user"])
+  })
+})
+
+describe("停用账号", () => {
+  it("停用后不能登录、已有会话立即失效；重新启用后旧会话不可恢复", async () => {
+    await mk()
+    const created = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "zhangsan@example.com" })
+    if (!created.ok) throw new Error(created.code)
+    const first = await login("wx100001", created.initialPassword)
+    expect(first.statusCode).toBe(200)
+    expect(j(first).user).toEqual({ username: "wx100001", role: "user", mustChangePassword: true, displayName: "张三" })
+    const c = cookieOf(first)
+    const me = await app.inject({ url: "/api/auth/me", headers: { cookie: c } })
+    expect(me.statusCode).toBe(200)
+    expect(j(me).user.role).toBe("user")
+
+    expect(auth.setPlatformUserEnabled(created.user.id, false, 1)).toMatchObject({ ok: true, changed: true })
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(401)
+    const blocked = await login("wx100001", created.initialPassword)
+    expect(blocked.statusCode).toBe(401)
+    expect(j(blocked)).toEqual({ ok: false, error: "账号已停用，请联系管理员", code: "account_disabled" })
+    expect(blocked.headers["set-cookie"]).toBeUndefined()
+
+    expect(auth.setPlatformUserEnabled(created.user.id, true, 1)).toMatchObject({ ok: true, changed: true })
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(401)
+    expect((await login("wx100001", created.initialPassword)).statusCode).toBe(200)
+    // 重复设置同一状态是幂等的，不推进凭据版本。
+    expect(auth.setPlatformUserEnabled(created.user.id, true, 1)).toMatchObject({ ok: true, changed: false })
+  })
+
+  it("创建时可指定角色，缺省为普通成员；非法角色拒绝而不是降级", async () => {
+    await mk()
+    const member = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "z@example.com" })
+    const admin = auth.createPlatformUser({ username: "wx100002", name: "李四", email: "l@example.com", role: "admin" })
+    expect(member).toMatchObject({ ok: true, user: { role: "user", mustChangePassword: true, enabled: true } })
+    expect(admin).toMatchObject({ ok: true, user: { role: "admin", mustChangePassword: true, enabled: true } })
+    for (const role of ["superadmin", null, "Admin", 1, ""]) {
+      expect(auth.createPlatformUser({ username: "wx100003", name: "王五", email: "w@example.com", role })).toEqual({ ok: false, code: "invalid_role" })
+    }
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx100001", "wx100002"])
+    // 角色随账号落盘，重启后仍是授权依据。
+    const again = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: TEST_PASS } })
+    expect(again.listPlatformAccounts().map((u) => u.role)).toEqual(["admin", "user", "admin"])
+  })
+})
+
+describe("资源归属谓词 isAdminOwner", () => {
+  it("只认启用且角色为 admin 的账号，账号文件变化后立即刷新", async () => {
+    await mk()
+    const created = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "z@example.com", role: "admin" })
+    if (!created.ok) throw new Error(created.code)
+    expect(auth.isAdminOwner(1)).toBe(true)
+    expect(auth.isAdminOwner(created.user.id)).toBe(true)
+    expect(auth.isAdminOwner(999)).toBe(false)
+    auth.setPlatformUserEnabled(created.user.id, false, 1)
+    expect(auth.isAdminOwner(created.user.id)).toBe(false)
+    expect(auth.isAdminOwner(1)).toBe(true)
+  })
+
+  it("普通成员不是任何资源的管理员归属；账号文件不可用时 fail closed", async () => {
+    await mk()
+    const created = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "z@example.com" })
+    if (!created.ok) throw new Error(created.code)
+    expect(auth.isAdminOwner(created.user.id)).toBe(false)
+    rmSync(path.join(dir, "eabot_config", "smbot_admin_users.json"))
+    expect(auth.isAdminOwner(1)).toBe(false)
+  })
+
+  it("瞬时读失败不会被缓存：账号文件没变时下一次调用立即重读，不把共享助手永久拒绝", async () => {
+    await mk()
+    const svc = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: TEST_PASS } })
+    // users() 是生产的私有读取入口：测试只在实例上注入瞬时读故障，不扩大生产的可见性。
+    type UsersReader = { users: () => unknown[] }
+    const reader = svc as unknown as UsersReader
+    const readUsers = reader.users
+    let failing = false
+    const spy = vi.spyOn(reader, "users").mockImplementation(function (this: UsersReader) {
+      if (failing) throw new AccountStoreError()
+      return readUsers.call(this)
+    })
+    try {
+      // 冷缓存时读失败：本次 fail closed。
+      failing = true
+      expect(svc.isAdminOwner(1)).toBe(false)
+      failing = false
+      // 账号文件元数据未变：读取失败的结果不得留在缓存里，下一次调用必须重读并恢复。
+      expect(svc.isAdminOwner(1)).toBe(true)
+      // 成功结果照常按文件元数据缓存：之后的读失败不影响已缓存的结论。
+      failing = true
+      expect(svc.isAdminOwner(1)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
 describe("自助改密的写故障", () => {
   const chg = (cookie: string, currentPassword: string, newPassword: string) =>
     app.inject({ method: "POST", url: "/api/auth/change-password", headers: { cookie }, payload: { currentPassword, newPassword } })
@@ -229,17 +465,21 @@ describe("自助改密的写故障", () => {
     const c = cookieOf(await login())
     const sessionsPath = path.join(dir, "eabot_config", "smbot_admin_sessions.json")
     const before = readFileSync(sessionsPath, "utf8")
-    // 占用 .tmp 路径：会话文件读取正常，但写入失败
-    const blocked = `${sessionsPath}.tmp`
-    mkdirSync(blocked)
-    const r = await chg(c, TEST_PASS, NEW_PASS)
-    rmSync(blocked, { recursive: true, force: true })
+    // 会话文件读取正常，但落盘失败
+    const restore = failRenameTo(sessionsPath)
+    let r: Awaited<ReturnType<typeof chg>>
+    try {
+      r = await chg(c, TEST_PASS, NEW_PASS)
+    } finally {
+      restore()
+    }
     expect(r.statusCode).toBe(200)
     expect(r.json()).toEqual({ ok: true, reloginRequired: true })
     expect(r.body).not.toContain("smbot-auth-")
     expect(r.body).not.toContain(".tmp")
     // 会话文件没有被改写：当前会话仍是旧版本，下一次请求被拒绝
     expect(readFileSync(sessionsPath, "utf8")).toBe(before)
+    expectNoTempFiles(path.dirname(sessionsPath))
     expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(401)
     expect((await login("admin", TEST_PASS)).statusCode).toBe(401)
     expect((await login("admin", NEW_PASS)).statusCode).toBe(200)
@@ -248,11 +488,18 @@ describe("自助改密的写故障", () => {
   it("账号文件写失败：固定文案且不回显路径，旧密码与当前会话继续有效，恢复后可正常改密", async () => {
     await mk()
     const c = cookieOf(await login())
-    const blocked = path.join(dir, "eabot_config", "smbot_admin_users.json.tmp")
-    mkdirSync(blocked)
-    const r = await chg(c, TEST_PASS, NEW_PASS)
-    rmSync(blocked, { recursive: true, force: true })
+    const usersPath = path.join(dir, "eabot_config", "smbot_admin_users.json")
+    const before = readFileSync(usersPath, "utf8")
+    const restore = failRenameTo(usersPath)
+    let r: Awaited<ReturnType<typeof chg>>
+    try {
+      r = await chg(c, TEST_PASS, NEW_PASS)
+    } finally {
+      restore()
+    }
     expect(r.statusCode).toBe(500)
+    expect(readFileSync(usersPath, "utf8")).toBe(before)
+    expectNoTempFiles(path.dirname(usersPath))
     expect(r.json()).toEqual({ ok: false, error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
     expect(r.body).not.toContain("smbot-auth-")
     expect((await login("admin", TEST_PASS)).statusCode).toBe(200)
@@ -489,9 +736,7 @@ describe("个人资料显示名", () => {
     await mk()
     const c = cookieOf(await login())
     const before = usersJson()
-    // 占住原子写的临时文件名（同名目录），让这次写入必然失败
-    const blocker = usersFile() + ".tmp"
-    mkdirSync(blocker)
+    const restore = failRenameTo(usersFile())
     try {
       const r = await put({ displayName: "新名字" }, { cookie: c })
       // 与自助改密同一套失败口径：固定文案 + 机器可读 code，不回显路径
@@ -499,9 +744,10 @@ describe("个人资料显示名", () => {
       expect(r.json()).toEqual({ ok: false, error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
       expect(r.body).not.toContain("smbot-auth-")
       expect(usersJson()).toBe(before)
+      expectNoTempFiles(path.dirname(usersFile()))
       expect(j(await me(c)).user.displayName).toBe("admin")
     } finally {
-      rmSync(blocker, { recursive: true, force: true })
+      restore()
     }
     expect((await put({ displayName: "新名字" }, { cookie: c })).statusCode).toBe(200)
     expect(adminRow().displayName).toBe("新名字")

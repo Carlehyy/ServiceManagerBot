@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AssistantsBody } from './AssistantsPage'
+import { AssistantsBody, AssistantsPage } from './AssistantsPage'
 import { AcpWorkspaceProvider } from './AcpWorkspacePanels'
 import type { AcpWorkspaceView } from './acpWorkspace'
 
@@ -9,11 +9,11 @@ vi.mock('sonner', () => ({ toast: {} }))
 vi.mock('./policyDraftContext', () => ({ usePolicyDraft: () => { throw new Error('助手页不得读取策略草稿') } }))
 
 const workspace: AcpWorkspaceView = {
-  agents: [{ id: 'reviewer-bot', name: '复核助手' }, { id: 'writer', name: '写作助手' }],
-  revision: 'r1', status: 'ready', defaultCwd: '/tmp/work', agentRegistryStatus: 'ready', offlineAgentIds: ['writer'],
-  hosts: [{ id: 'dev', kind: 'ssh', name: '开发机', target: 'demo.invalid' }],
-  presets: [{ id: 'codex', name: 'Codex', remote: true, installed: false }],
-  profiles: [{ id: 'writer', name: '写作助手', preset: 'codex', hostId: 'dev', cwd: '/home/demo', model: 'demo/model' }],
+  agents: [{ id: 'reviewer-bot', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }],
+  revision: 'r1', secretsStatus: 'ready', status: 'ready', agentRegistryStatus: 'ready', offlineAgentIds: ['writer'],
+  hosts: [{ id: 'dev', kind: 'ssh', os: 'windows', name: '开发机', target: 'demo.invalid', ownerId: 1 }],
+  presets: [{ id: 'zcode', name: 'ZCode', remote: true, installed: false }],
+  profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\work', model: 'demo/model', ownerId: 1, welinkConfigured: true }],
 }
 
 function render(data: AcpWorkspaceView) {
@@ -23,27 +23,54 @@ function render(data: AcpWorkspaceView) {
 }
 
 describe('独立助手清单', () => {
-  it('检索和主机、新增入口在表格上方，页面不展示人员或策略', () => {
+  it('检索和远程主机、新增入口位于表格上方，不出现本机、WSL 或策略内容', () => {
     const html = render(workspace)
-    for (const text of ['搜索助手', '上线状态', '主机管理', '新增助手']) {
+    for (const text of ['搜索助手', '启用状态', '主机管理', '新增助手']) {
       expect(html).toContain(text)
       expect(html.indexOf(text)).toBeLessThan(html.indexOf('<table '))
     }
-    expect(html).not.toMatch(/策略|角色|白名单|绑定|分配/)
+    expect(html).not.toMatch(/本机|WSL|策略|角色|白名单|分配/)
   })
 
-  it('一行一个助手，展示对应主机、预设、状态与行内操作', () => {
+  it('名称 ID 左对齐，其余主要列与操作居中，启用列使用 Switch', () => {
+    const html = render(workspace)
+    const header = html.match(/<thead\b.*?<\/thead>/s)![0]
+    expect(header).toContain('助手名称 / ID')
+    expect(header).toContain('text-left')
+    expect(header.match(/text-center/g)!.length).toBeGreaterThanOrEqual(4)
+    expect(html).toContain('role="switch"')
+    expect(html).toContain('>Agent</th>')
+    expect(html).toContain('>启用</th>')
+  })
+
+  it('一行一个助手，展示一对一主机、固定 Agent、启停和独立操作', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
     expect(rows).toHaveLength(3)
-    for (const text of ['复核助手', 'reviewer-bot', '机主登记', '本地主机', '已上线', '测试连接', '下线']) expect(rows[1]).toContain(text)
-    for (const text of ['写作助手', 'writer', 'Codex', 'demo/model', 'SSH · 开发机', '已下线', '配置', '测试连接', '上线']) expect(rows[2]).toContain(text)
-    expect(rows[2]).not.toContain('/home/demo')
+    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定主机', '已启用', '测试连接']) expect(rows[1]).toContain(text)
+    expect(rows[1]).not.toMatch(/上线|下线/)
+    for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows SSH · 开发机', '已停用', '配置', '测试连接', '删除']) expect(rows[2]).toContain(text)
+    expect(rows[2]).not.toContain('C:\\work')
+    expect(rows[2]).not.toMatch(/连接成功|连接失败/)
   })
 
-  it('空登记依然可以管理主机和创建助手', () => {
+  it('加载状态与资源表提供可访问名称，窄屏由表格容器横向滚动', () => {
+    const loading = renderToStaticMarkup(createElement(AssistantsPage))
+    expect(loading).toContain('role="status"')
+    expect(loading).toContain('正在加载助手')
+    const html = render(workspace)
+    expect(html).toContain('aria-label="助手资源列表"')
+    expect(html).toContain('min-w-[48rem]')
+    expect(html).toContain('overflow-x-auto')
+    const hint = html.match(/<p[^>]*>左右滑动查看主机与操作<\/p>/)?.[0]
+    expect(hint).toContain('sm:hidden')
+    expect(hint).toContain('border-t')
+  })
+
+  it('空登记和筛选空态均保留可用的新增与主机管理入口', () => {
     const html = render({ ...workspace, agents: [], profiles: [], offlineAgentIds: [], status: 'missing', agentRegistryStatus: 'missing' })
     expect(html).toContain('还没有助手')
     expect(html).toContain('新增助手')
     expect(html).toContain('主机管理')
+    expect(html).toContain('远程 SSH 主机')
   })
 })

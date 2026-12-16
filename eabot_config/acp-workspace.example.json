@@ -1,40 +1,40 @@
 {
-  "version": 1,
+  "version": 2,
   "hosts": [
     {
       "id": "dev-linux",
-      "name": "示例 SSH 主机",
+      "ownerId": 1,
+      "name": "示例 Linux SSH 主机",
       "kind": "ssh",
-      "target": "acp-dev-alias",
+      "os": "linux",
+      "target": "dev@example.com",
       "port": 22
     },
     {
-      "id": "local-wsl",
-      "name": "示例 WSL 发行版",
-      "kind": "wsl",
-      "target": "ExampleDistro"
+      "id": "dev-windows",
+      "ownerId": 1,
+      "name": "示例 Windows SSH 主机",
+      "kind": "ssh",
+      "os": "windows",
+      "target": "dev@example.net"
     }
   ],
   "profiles": [
     {
-      "id": "claude-local",
-      "name": "本机 Claude Code 助手",
-      "preset": "claude",
-      "cwd": "C:\\acp-work\\claude"
-    },
-    {
-      "id": "codex-remote",
-      "name": "SSH Codex 助手",
-      "preset": "codex",
+      "id": "zcode-remote",
+      "ownerId": 1,
+      "name": "远程 ZCode 助手",
+      "preset": "zcode",
       "hostId": "dev-linux",
-      "cwd": "/home/dev/acp-work/codex"
+      "cwd": "/home/dev/acp-work/zcode"
     },
     {
-      "id": "opencode-wsl",
-      "name": "WSL OpenCode 助手",
-      "preset": "opencode",
-      "hostId": "local-wsl",
-      "cwd": "/home/dev/acp-work/opencode"
+      "id": "deepseek-remote",
+      "ownerId": 1,
+      "name": "远程 DeepSeek 助手",
+      "preset": "deepseek",
+      "hostId": "dev-windows",
+      "cwd": "C:\\acp-work\\deepseek"
     }
   ]
 }

@@ -1,16 +1,16 @@
 /**
  * AcpAgentRouter × AcpRegistry 托管助手（eabot_config/acp-workspace.json）集成测试。
  *
- * 与 acp-router.test.ts（机主登记文件 acp-agents.json 的本地直启）互补，这里只覆盖托管侧的行为；
+ * 与 acp-router.test.ts（通用路由、隔离、撤权与回收）互补，这里覆盖 SSH 托管侧的传输与模型行为；
  * 撤权口径、排队、冷启动等通用路由行为不重复。全部使用临时目录与合成数据：不连接真实
- * ssh / WSL / Agent，不联网，不读真实凭据或本机 OpenSSH 配置。
+ * ssh / Agent，不联网，不读真实凭据或本机 OpenSSH 配置。
  *
  * 测试通过 AcpRegistry(file, plan) 注入启动规划：先跑真实 planLaunch（读到的是临时主目录、
  * 临时 PATH/SystemRoot 与两个探针密钥构成的环境），只把可执行文件换成 node +
  * tests/fixtures/acp-managed.mjs 的合成 agent。因此夹具进程看到的 argv / cwd / env 就是真实规划的
  * 传输参数，本文件据此验证：
  * - 只有 acp-workspace.json（机主登记文件缺失）时 catalog 也能就绪；公开快照只暴露 ID 与名称；
- * - ssh / wsl / 本机三个位置的传输参数、白名单 env、sessionCwd 与 model 原样生效：
+ * - 三个独立 SSH 位置的传输参数、白名单 env、sessionCwd 与 model 原样生效：
  *   远端位置的本机进程 cwd 是主目录，远端会话目录只经 session/new 传递，两者不混；
  * - 模型经协议层选择：新版 configOptions（含分组）走 session/set_config_option，旧版 models 走
  *   session/set_model；未指定或等于当前值时不重发；清单外模型按 acp_model_unavailable 失败且不提交 prompt；
@@ -28,8 +28,8 @@ import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessPolicy, type AccessRole } from "../src/acl/access-policy.js"
 import { AcpAgentRouter } from "../src/agent/acp/router.js"
-import { ACP_REGISTRY_FILE, AcpRegistry } from "../src/agent/acp/registry.js"
-import { planLaunch, remoteExecScript, sshCommandArgs, wslCommandArgs } from "../src/agent/acp/launch.js"
+import { AcpRegistry } from "../src/agent/acp/registry.js"
+import { planLaunch, remoteExecScript, sshCommandArgs, type AcpLaunchContext } from "../src/agent/acp/launch.js"
 import { ConcurrencyGate } from "../src/agent/gate.js"
 import type { AgentResult } from "../src/agent/result.js"
 import { AgentSessionStore } from "../src/agent/session-store.js"
@@ -86,15 +86,16 @@ class PolicyState {
   }
 }
 
-/** 合成的主机与助手（acp-workspace.json 的内容）：三个位置各一个，远端目录是 POSIX 绝对路径。 */
-const SSH_HOST = { id: "hweb", name: "构建机", kind: "ssh", target: "build@web.example.com", port: 2222 }
-const WSL_HOST = { id: "hwsl", name: "本机发行版", kind: "wsl", target: "Ubuntu-22.04" }
-const hosts = (): unknown[] => [SSH_HOST, WSL_HOST]
-function baseProfiles(workDir: string): Array<Record<string, unknown>> {
+/** 三个互相独立的 SSH 位置，均显式声明 Linux。 */
+const SSH_HOST = { id: "hweb", ownerId: 7, name: "构建机", kind: "ssh", os: "linux", target: "build@web.example.com", port: 2222 }
+const SSH_HOST_2 = { id: "hwsl", ownerId: 7, name: "第二构建机", kind: "ssh", os: "linux", target: "build@web-second.example.com", port: 2223 }
+const SSH_HOST_3 = { id: "hlocal", ownerId: 7, name: "第三构建机", kind: "ssh", os: "linux", target: "build@web-third.example.com", port: 2224 }
+const hosts = (): Array<Record<string, unknown>> => [SSH_HOST, SSH_HOST_2, SSH_HOST_3]
+function baseProfiles(_workDir: string): Array<Record<string, unknown>> {
   return [
-    { id: "pssh", name: "SSH 助手", preset: "claude", hostId: "hweb", cwd: "/srv/build", model: "m-b" },
-    { id: "pwsl", name: "WSL 助手", preset: "opencode", hostId: "hwsl", cwd: "/home/dev/work", model: "m-a" },
-    { id: "plocal", name: "本机助手", preset: "deepseek", cwd: workDir },
+    { id: "pssh", ownerId: 7, name: "SSH 助手", preset: "zcode", hostId: "hweb", cwd: "/srv/build", model: "m-b" },
+    { id: "pwsl", ownerId: 7, name: "第二 SSH 助手", preset: "codeagent", hostId: "hwsl", cwd: "/home/dev/work", model: "m-a" },
+    { id: "plocal", ownerId: 7, name: "第三 SSH 助手", preset: "deepseek", hostId: "hlocal", cwd: "/home/dev/third" },
   ]
 }
 const withProfile = (workDir: string, id: string, patch: Record<string, unknown>): Array<Record<string, unknown>> =>
@@ -102,6 +103,9 @@ const withProfile = (workDir: string, id: string, patch: Record<string, unknown>
 
 /** 真实 planLaunch 读取时被临时替换进 process.env 的探针密钥：断言它们不进任何启动环境。 */
 const PROBES = { ANTHROPIC_API_KEY: "synthetic-anthropic-key-1f", SMBOT_MANAGED_SECRET: "synthetic-managed-secret-9a" }
+const IDENTITY: AcpLaunchContext = IS_WINDOWS
+  ? { identityFile: "D:\\测试 材料\\id_ed25519", knownHostsFile: "D:\\测试 材料\\known_hosts" }
+  : { identityFile: "/tmp/测试 材料/id_ed25519", knownHostsFile: "/tmp/测试 材料/known_hosts" }
 
 interface LaunchRecord {
   profileId: string
@@ -139,7 +143,7 @@ const worlds: World[] = []
  * 注入的启动规划：以真实 planLaunch 的产物为基础（传输参数、白名单 env、sessionCwd、model 原样保留），
  * 只把可执行文件换成 node + 合成夹具，并附带夹具所需的观测变量。planLaunch 只在调用期间读到
  * 临时主目录、临时 PATH/SystemRoot 和探针密钥构成的环境，调用结束即恢复；解析出的传输程序
- * （临时 SystemRoot 下的 ssh.exe / wsl.exe）记录在 launches 里供断言。唯一例外是传给子进程的
+ * （临时 SystemRoot 下的 ssh.exe）记录在 launches 里供断言。唯一例外是传给子进程的
  * SystemRoot 恢复为真实值：node 子进程初始化会用到真实的系统目录，假的值会让它启动即崩溃。
  */
 function planFor(w: World): typeof planLaunch {
@@ -152,7 +156,7 @@ function planFor(w: World): typeof planLaunch {
       process.env[key] = overrides[key]!
     }
     try {
-      const real = planLaunch(profile, host)
+      const real = planLaunch(profile, host, IDENTITY)
       if (real === null) return null
       w.launches.push({
         profileId: profile.id,
@@ -197,16 +201,12 @@ function world(): World {
   const binDir = path.join(dir, "bin")
   const systemRoot = path.join(dir, "sysroot")
   for (const target of [path.join(dir, "eabot_config"), home, workDir, control, binDir]) mkdirSync(target)
-  // 假入口只要求文件存在（planLaunch 只做存在性检测，从不执行）；Windows 优先系统目录里的 ssh/wsl。
+  // 假入口只要求文件存在（planLaunch 从不执行）；三个位置都经同一 ssh。
   if (IS_WINDOWS) {
     mkdirSync(path.join(systemRoot, "System32", "OpenSSH"), { recursive: true })
     writeFileSync(path.join(systemRoot, "System32", "OpenSSH", "ssh.exe"), "")
-    writeFileSync(path.join(systemRoot, "System32", "wsl.exe"), "")
-    writeFileSync(path.join(binDir, "dsh-acp.exe"), "")
   } else {
     writeFileSync(path.join(binDir, "ssh"), "")
-    writeFileSync(path.join(binDir, "wsl"), "")
-    writeFileSync(path.join(binDir, "dsh-acp"), "")
   }
   const w: World = {
     dir,
@@ -229,7 +229,8 @@ function world(): World {
   }
   // 机主登记文件（acp-agents.json）保持缺失：托管助手只来自 acp-workspace.json。
   const configDir = path.join(dir, "eabot_config")
-  w.registry = new AcpRegistry(path.join(configDir, ACP_REGISTRY_FILE), planFor(w))
+  w.registry = new AcpRegistry(configDir, planFor(w))
+  w.registry.isAdminOwner = ownerId => ownerId === 7
   w.workspaceFile = path.join(configDir, "acp-workspace.json")
   w.policy.save(rawPolicy())
   putWorkspace(w, hosts(), baseProfiles(workDir))
@@ -240,7 +241,7 @@ function world(): World {
 /** 整文件替换工作区。修改时间取递增的固定值：连续改写（内容相同时也一样）都会被重新读取。 */
 function putWorkspace(w: World, hostList: unknown[], profiles: Array<Record<string, unknown>>, offlineAgentIds: string[] = []): void {
   w.wsClock += 1
-  writeFileSync(w.workspaceFile, JSON.stringify({ version: 1, hosts: hostList, profiles, ...(offlineAgentIds.length ? { offlineAgentIds } : {}) }, null, 2), "utf8")
+  writeFileSync(w.workspaceFile, JSON.stringify({ version: 2, hosts: hostList, profiles, ...(offlineAgentIds.length ? { offlineAgentIds } : {}) }, null, 2), "utf8")
   const at = new Date(Date.UTC(2026, 0, 1) + w.wsClock * 1000)
   utimesSync(w.workspaceFile, at, at)
 }
@@ -375,21 +376,37 @@ describe("AcpRegistry 托管助手：登记合并与公开快照", () => {
     expect([...snapshot.agents.keys()].sort()).toEqual(["plocal", "pssh", "pwsl"])
     expect(w.registry.publicSnapshot()).toEqual({
       agents: [
-        { id: "plocal", name: "本机助手" },
+        { id: "plocal", name: "第三 SSH 助手" },
         { id: "pssh", name: "SSH 助手" },
-        { id: "pwsl", name: "WSL 助手" },
+        { id: "pwsl", name: "第二 SSH 助手" },
       ],
       agentRegistryStatus: "ready",
     })
     // 公开快照里不出现主机目标、预设、会话目录、模型、传输程序或探针密钥
     const text = JSON.stringify(w.registry.publicSnapshot())
-    for (const secret of ["web.example.com", "Ubuntu-22.04", "/srv/build", "/home/dev/work", "claude-agent-acp", "dsh-acp", "m-b", "System32", ...Object.values(PROBES)]) {
+    for (const secret of ["web.example.com", "web-second.example.com", "/srv/build", "/home/dev/work", "zcode-acp", "dsh-acp", "m-b", "System32", ...Object.values(PROBES)]) {
       expect(text).not.toContain(secret)
     }
   })
+
+  it("公开共享快照只含管理员 owner；成员资源仍留在 catalog，归属判定失败时 fail-closed", () => {
+    const w = world()
+    putWorkspace(
+      w,
+      hosts().map((host) => host.id === "hweb" ? { ...host, ownerId: 8 } : host),
+      withProfile(w.workDir, "pssh", { ownerId: 8 }),
+    )
+    expect(w.registry.catalog().status).toBe("ready")
+    expect(w.registry.catalog().agents.get("pssh")?.ownerId).toBe(8)
+    expect(w.registry.publicSnapshot().agents.map(({ id }) => id)).toEqual(["plocal", "pwsl"])
+
+    w.registry.isAdminOwner = () => { throw new Error("synthetic owner lookup failure") }
+    expect(w.registry.catalog().status).toBe("ready")
+    expect(w.registry.publicSnapshot().agents).toEqual([])
+  })
 })
 
-describe("AcpAgentRouter：ssh / wsl / 本机三个位置", () => {
+describe("AcpAgentRouter：三个独立 SSH 位置", () => {
   it("ssh：系统 ssh、固定传输参数、目标在 -- 之后；本机进程 cwd 是主目录，远端目录只经 session/new 传递", { timeout: 40_000 }, async () => {
     const w = world()
     const router = open(w)
@@ -399,7 +416,7 @@ describe("AcpAgentRouter：ssh / wsl / 本机三个位置", () => {
 
     const plan = launchOf(w, "pssh")
     expect(plan.command).toBe(IS_WINDOWS ? path.join(w.systemRoot, "System32", "OpenSSH", "ssh.exe") : path.join(w.binDir, "ssh"))
-    expect(plan.args).toEqual(sshCommandArgs("build@web.example.com", 2222, remoteExecScript("claude-agent-acp", [])))
+    expect(plan.args).toEqual(sshCommandArgs("build@web.example.com", 2222, remoteExecScript("zcode-acp", ["server"]), IDENTITY))
     expect(plan.cwd, "远端位置的传输进程从本机主目录出发").toBe(w.home)
     expect(plan.sessionCwd, "会话目录是远端机器上的路径").toBe("/srv/build")
     expect(plan.model).toBe("m-b")
@@ -428,23 +445,45 @@ describe("AcpAgentRouter：ssh / wsl / 本机三个位置", () => {
     expect(ready.envKeys).toContain("FAUX_MANAGED_LOG")
   })
 
-  it("wsl：wsl.exe、WSL_UTF8=1 与固定参数；旧版 models 走 session/set_model", { timeout: 40_000 }, async () => {
+  it("Windows SSH 经真实 planLaunch 生成隐藏且关闭延迟展开的批处理入口", { timeout: 40_000 }, async () => {
+    const w = world()
+    const windowsCwd = "D:\\工作 目录\\项目"
+    putWorkspace(
+      w,
+      hosts().map(host => host.id === "hweb" ? { ...host, os: "windows" } : host),
+      withProfile(w.workDir, "pssh", { cwd: windowsCwd }),
+    )
+    const router = open(w)
+    const reply = echo(await ask(router, CHAT1, P1, "Windows 规划"))
+    expect(reply.agent).toBe("pssh")
+    const plan = launchOf(w, "pssh")
+    expect(plan.command).toBe(IS_WINDOWS ? path.join(w.systemRoot, "System32", "OpenSSH", "ssh.exe") : path.join(w.binDir, "ssh"))
+    expect(plan.args.at(-1)).toContain("cmd.exe /D /V:OFF /S /C")
+    expect(plan.args.at(-1)?.length).toBeLessThanOrEqual(7000)
+    expect(plan.sessionCwd).toBe(windowsCwd)
+    expect(plan.args.join(" ")).not.toContain(windowsCwd)
+    const ready = entries(w, "pssh").find(entry => entry.__event === "ready")!
+    expect(ready.argv).toEqual(plan.args)
+    expect(entries(w, "pssh").find(entry => entry.method === "session/new")!.params).toMatchObject({ cwd: windowsCwd })
+  })
+
+  it("第二 SSH：独立目标与端口；旧版 models 走 session/set_model", { timeout: 40_000 }, async () => {
     const w = world()
     const router = open(w)
-    const reply = echo(await ask(router, CHAT2, P2, "WSL 会话"))
+    const reply = echo(await ask(router, CHAT2, P2, "第二 SSH 会话"))
     expect(reply.agent).toBe("pwsl")
-    expect(reply.text).toBe("WSL 会话")
+    expect(reply.text).toBe("第二 SSH 会话")
 
     const plan = launchOf(w, "pwsl")
-    expect(plan.command).toBe(IS_WINDOWS ? path.join(w.systemRoot, "System32", "wsl.exe") : path.join(w.binDir, "wsl"))
-    expect(plan.args).toEqual(wslCommandArgs("Ubuntu-22.04", remoteExecScript("opencode", ["acp"])))
+    expect(plan.command).toBe(IS_WINDOWS ? path.join(w.systemRoot, "System32", "OpenSSH", "ssh.exe") : path.join(w.binDir, "ssh"))
+    expect(plan.args).toEqual(sshCommandArgs("build@web-second.example.com", 2223, remoteExecScript("codeagent", ["--acp"]), IDENTITY))
     expect(plan.cwd).toBe(w.home)
     expect(plan.sessionCwd).toBe("/home/dev/work")
     expect(plan.model).toBe("m-a")
 
     const ready = entries(w, "pwsl").find((e) => e.__event === "ready")!
     expect(realpathSync(ready.cwd as string)).toBe(realpathSync(w.home))
-    expect(ready.envKeys).toContain("WSL_UTF8")
+    expect(ready.envKeys).not.toContain("WSL_UTF8")
     expect(entries(w, "pwsl").find((e) => e.method === "session/new")!.params).toMatchObject({ cwd: "/home/dev/work" })
 
     const set = entries(w, "pwsl").find((e) => e.method === "session/set_model")!
@@ -452,22 +491,22 @@ describe("AcpAgentRouter：ssh / wsl / 本机三个位置", () => {
     expect(methodsOf(w, "pwsl", reply.pid)).toEqual(["initialize", "session/new", "session/set_model", "session/prompt"])
   })
 
-  it("本机：预设入口直启，进程 cwd 与会话目录都是本机工作目录；未指定模型不发选择请求", { timeout: 40_000 }, async () => {
+  it("第三 SSH：DeepSeek 仍经 ssh；未指定模型不发选择请求", { timeout: 40_000 }, async () => {
     const w = world()
     const router = open(w)
-    const reply = echo(await ask(router, CHAT3, P3, "本机问题"))
+    const reply = echo(await ask(router, CHAT3, P3, "第三 SSH 问题"))
     expect(reply.agent).toBe("plocal")
 
     const plan = launchOf(w, "plocal")
-    expect(plan.command).toBe(path.join(w.binDir, IS_WINDOWS ? "dsh-acp.exe" : "dsh-acp"))
-    expect(plan.args).toEqual([])
-    expect(plan.cwd).toBe(w.workDir)
-    expect(plan.sessionCwd).toBe(w.workDir)
+    expect(plan.command).toBe(IS_WINDOWS ? path.join(w.systemRoot, "System32", "OpenSSH", "ssh.exe") : path.join(w.binDir, "ssh"))
+    expect(plan.args).toEqual(sshCommandArgs("build@web-third.example.com", 2224, remoteExecScript("dsh-acp", []), IDENTITY))
+    expect(plan.cwd).toBe(w.home)
+    expect(plan.sessionCwd).toBe("/home/dev/third")
     expect(plan.model).toBe("")
 
     const ready = entries(w, "plocal").find((e) => e.__event === "ready")!
-    expect(realpathSync(ready.cwd as string)).toBe(realpathSync(w.workDir))
-    expect(entries(w, "plocal").find((e) => e.method === "session/new")!.params).toMatchObject({ cwd: w.workDir })
+    expect(realpathSync(ready.cwd as string)).toBe(realpathSync(w.home))
+    expect(entries(w, "plocal").find((e) => e.method === "session/new")!.params).toMatchObject({ cwd: "/home/dev/third" })
     expect(methodsOf(w, "plocal", reply.pid)).toEqual(["initialize", "session/new", "session/prompt"])
     expect(entries(w, "plocal").some((e) => typeof e.method === "string" && e.method.startsWith("session/set_"))).toBe(false)
   })
@@ -499,7 +538,7 @@ describe("托管助手：模型选择", () => {
     expect(entries(w, "pssh").some((e) => e.method === "session/prompt")).toBe(false)
 
     const text = JSON.stringify(result)
-    for (const secret of ["/srv/build", "web.example.com", "claude-agent-acp", ...Object.values(PROBES)]) expect(text).not.toContain(secret)
+    for (const secret of ["/srv/build", "web.example.com", "zcode-acp", ...Object.values(PROBES)]) expect(text).not.toContain(secret)
   })
 
   it("agent 确认的当前模型与请求不符：acp_protocol_error，prompt 不提交、不留会话", { timeout: 40_000 }, async () => {
@@ -542,17 +581,17 @@ describe("托管助手：主机与授权变化", () => {
     const original = hosts()
 
     const sessionA = echo(await ask(router, CHAT1, P1, "主机A"))
-    const wsl = echo(await ask(router, CHAT2, P2, "WSL 会话"))
+    const second = echo(await ask(router, CHAT2, P2, "第二 SSH 会话"))
     const fpA1 = fp("pssh")
-    const fpWsl = fp("pwsl")
+    const fpSecond = fp("pwsl")
     const route = router.captureRoute(P1)
     expect(route()).toBe(true)
 
     // A→B：只有 pssh 换代，旧槽立即失效
-    putWorkspace(w, [{ ...SSH_HOST, target: "build@web2.example.com" }, WSL_HOST], baseProfiles(w.workDir))
+    putWorkspace(w, [{ ...SSH_HOST, target: "build@web2.example.com" }, SSH_HOST_2, SSH_HOST_3], baseProfiles(w.workDir))
     const fpB = fp("pssh")
     expect(fpB).not.toBe(fpA1)
-    expect(fp("pwsl"), "未改动的助手指纹不变").toBe(fpWsl)
+    expect(fp("pwsl"), "未改动的助手指纹不变").toBe(fpSecond)
     expect(router.hasSession(CHAT1), "换主机后旧槽立即失效").toBe(false)
     expect(route()).toBe(false)
     expect(router.hasSession(CHAT2), "未改动的主机照常续用").toBe(true)
@@ -562,21 +601,21 @@ describe("托管助手：主机与授权变化", () => {
     const sessionB = echo(await ask(router, CHAT1, P1, "主机B"))
     expect(sessionB.pid).not.toBe(sessionA.pid)
     expect(sessionB.sessionId).not.toBe(sessionA.sessionId)
-    expect(launchOf(w, "pssh").args).toEqual(sshCommandArgs("build@web2.example.com", 2222, remoteExecScript("claude-agent-acp", [])))
+    expect(launchOf(w, "pssh").args).toEqual(sshCommandArgs("build@web2.example.com", 2222, remoteExecScript("zcode-acp", ["server"]), IDENTITY))
 
     // B→A：改回原配置也是新的一代，不能复用更早一代（A）的会话
     putWorkspace(w, original, baseProfiles(w.workDir))
     const fpA2 = fp("pssh")
     expect(new Set([fpA1, fpB, fpA2]).size).toBe(3)
-    expect(fp("pwsl")).toBe(fpWsl)
+    expect(fp("pwsl")).toBe(fpSecond)
     expect(router.hasSession(CHAT1), "改回原样后B代会话同样失效").toBe(false)
     await until(() => exited(w, "pssh", sessionB.pid), "B 代 Agent 进程退出")
 
     const sessionA2 = echo(await ask(router, CHAT1, P1, "改回主机A"))
     expect(new Set([sessionA.pid, sessionB.pid, sessionA2.pid])).toHaveLength(3)
     expect(new Set([sessionA.sessionId, sessionB.sessionId, sessionA2.sessionId])).toHaveLength(3)
-    expect(launchOf(w, "pssh").args).toEqual(sshCommandArgs("build@web.example.com", 2222, remoteExecScript("claude-agent-acp", [])))
-    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(wsl.sessionId)
+    expect(launchOf(w, "pssh").args).toEqual(sshCommandArgs("build@web.example.com", 2222, remoteExecScript("zcode-acp", ["server"]), IDENTITY))
+    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(second.sessionId)
   })
 
   it("执行中撤权：结果以 acp_authorization_changed 中止且不交付，会话与元数据丢弃，Agent 收到取消", { timeout: 60_000 }, async () => {
@@ -613,7 +652,7 @@ describe("托管助手：逐助手下线", () => {
     expect(pids(w, "pssh")).toEqual([])
     expect(acpRows(w)).toEqual([])
     // 未下线的助手照常服务。
-    expect((echo(await ask(router, CHAT2, P2, "WSL 正常"))).agent).toBe("pwsl")
+    expect((echo(await ask(router, CHAT2, P2, "第二 SSH 正常"))).agent).toBe("pwsl")
   })
 
   it("会话中的助手下线：在途回合按 acp_agent_offline 中止，会话与元数据丢弃，进程退出", { timeout: 60_000 }, async () => {
@@ -636,14 +675,14 @@ describe("托管助手：逐助手下线", () => {
     const router = open(w)
     const fp = (id: string): string => w.registry.catalog().agents.get(id)!.fingerprint
     const first = echo(await ask(router, CHAT1, P1, "上线第一代"))
-    const wsl = echo(await ask(router, CHAT2, P2, "WSL 会话"))
+    const second = echo(await ask(router, CHAT2, P2, "第二 SSH 会话"))
     const fpOnline1 = fp("pssh")
-    const fpWsl = fp("pwsl")
+    const fpSecond = fp("pwsl")
 
     putWorkspace(w, hosts(), baseProfiles(w.workDir), ["pssh"])
     const fpOffline = fp("pssh")
     expect(fpOffline).not.toBe(fpOnline1)
-    expect(fp("pwsl"), "未下线的助手指纹不变").toBe(fpWsl)
+    expect(fp("pwsl"), "未下线的助手指纹不变").toBe(fpSecond)
     expect(router.hasSession(CHAT1), "下线后旧槽立即失效").toBe(false)
     await until(() => exited(w, "pssh", first.pid), "下线后 Agent 进程退出")
 
@@ -651,11 +690,11 @@ describe("托管助手：逐助手下线", () => {
     putWorkspace(w, hosts(), baseProfiles(w.workDir))
     const fpOnline2 = fp("pssh")
     expect(new Set([fpOnline1, fpOffline, fpOnline2]).size).toBe(3)
-    expect(fp("pwsl")).toBe(fpWsl)
+    expect(fp("pwsl")).toBe(fpSecond)
 
     const again = echo(await ask(router, CHAT1, P1, "重新上线"))
     expect(again.pid).not.toBe(first.pid)
     expect(again.sessionId).not.toBe(first.sessionId)
-    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(wsl.sessionId)
+    expect((echo(await ask(router, CHAT2, P2, "续用"))).sessionId).toBe(second.sessionId)
   })
 })

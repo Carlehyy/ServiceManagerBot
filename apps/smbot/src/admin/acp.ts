@@ -1,133 +1,337 @@
-import { mkdirSync } from "node:fs"
-import type { FastifyInstance, FastifyRequest } from "fastify"
+/**
+ * 助手工作区管理接口。
+ * 成员只能看到和改写自己名下的分区（他人的主机、助手、下线状态原样保留）；管理员与全局 Bearer 可改全量，
+ * 但既有的归属账号不会被静默改写。
+ * 保存顺序：完整校验 → 一次性提交（助手配置与凭据密文同成同败）。校验不通过时磁盘上什么都不变。
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../acl/access-policy.js"
 import { acpPresets } from "../agent/acp/launch.js"
+import type { AcpRegistry } from "../agent/acp/registry.js"
+import { AcpSecretStore, hasWelinkIdentity, validateWelinkIdentity, withoutWelinkIdentities, type SecretDocument, type WelinkIdentity } from "../agent/acp/secrets.js"
+import { sshAddressKey } from "../agent/acp/ssh-identity.js"
 import { AcpConnection, AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
-import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES } from "../agent/acp/workspace.js"
-import { atomicWriteJson } from "../config/loader.js"
+import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, type AcpHost, type AcpProfile, type WorkspaceData, type WorkspaceSnapshot } from "../agent/acp/workspace.js"
+import { commitWorkspace, removeSshMaterial, removeSshMaterialOf } from "../agent/acp/workspace-commit.js"
 import { recordAdminAudit } from "./audit.js"
+import { ACP_LOGIN_REQUIRED, ACP_PASSWORD_CHANGE_REQUIRED, AcpScopeError, acpAccess, canAccess, creationOwner, type AcpOperator } from "./acp-access.js"
 import type { AdminDeps } from "./routes.js"
 
 const CHANGED = "助手或主机配置已更新，请核对最新配置后重试"
+const STALE = "助手配置无效或仍是旧版本，请先运行助手工作区迁移"
+const OWNER_UNRESOLVED = "无法确定新资源的归属账号，请用管理员账号登录后再试"
+/** 按 ID 访问助手时，他人名下与不存在回同一句话。 */
+const NO_AGENT = "助手不存在或无权访问"
+export const ACP_IDENTITY_BODY_MAX = 16 * 1024
 
-function testError(error: unknown, transport?: "ssh" | "wsl"): string {
+// 提交失败的提示。涉及密文与主密钥时只引导检查服务运行账号、权限与备份恢复，
+// 绝不建议删除或移走密文文件、重新生成密钥：那会让已保存的 WeLink 凭据永久丢失。
+const COMMIT_ERRORS: Record<string, string> = {
+  acp_workspace_write_failed: "保存失败，已恢复原配置。请检查配置目录的写入权限后重试",
+  acp_workspace_commit_pending: "保存未完成且自动恢复失败，配置目录留有事务日志，服务会在下次读写时自动收尾。请联系管理员检查",
+  acp_journal_recovery_failed: "上一次保存尚未收尾且无法自动恢复。请联系管理员检查配置目录中的事务日志",
+  acp_workspace_too_large: "助手配置保存后超过大小上限（256 KB），未保存任何改动。请精简主机、助手或工作目录等内容后重试",
+  acp_secrets_invalid: "WeLink 凭据密文文件已损坏，未保存任何改动。请保留该文件并联系管理员从备份恢复，不要删除或移走它，否则已保存的凭据会丢失",
+  acp_secrets_unreadable: "WeLink 凭据密文文件无法读取，未保存任何改动。请检查服务账号对配置目录的读取权限，或文件是否被占用；不要删除或移走它，否则已保存的凭据会丢失",
+  acp_welink_identity_invalid: "WeLink AK 和 SK 必须同时填写，且只能包含可打印 ASCII 字符（各不超过 256 位）",
+  acp_master_key_unavailable: "凭据主密钥无法解开，未保存任何改动。请确认服务仍以保存凭据时的同一系统账号运行（主密钥由该账号保护），或联系管理员检查 SMBOT_ACP_MASTER_KEY 与密钥文件；不要删除密钥文件或凭据密文文件",
+  acp_master_key_unreadable: "凭据主密钥文件无法读取，未保存任何改动。请检查服务账号对配置目录里密钥文件的读取权限；不要删除密钥文件或凭据密文文件，否则已保存的凭据会丢失",
+  acp_master_key_invalid: "凭据主密钥不可用，未保存任何改动。请检查 SMBOT_ACP_MASTER_KEY（32 字节密钥的十六进制或 Base64）与密钥文件；不要重新生成密钥，也不要删除凭据密文文件",
+}
+
+function testError(error: unknown): string {
   if (error instanceof AcpError) {
     switch (error.code) {
       case ACP_ERROR.MODEL_UNAVAILABLE: return "助手未提供指定模型，请清空模型 ID 后测试可选模型"
-      case ACP_ERROR.AUTH_REQUIRED: return "请在助手所在的机器上先登录 Agent"
+      case ACP_ERROR.AUTH_REQUIRED: return "请在助手所在的远程主机上先登录 Agent"
       case ACP_ERROR.TIMEOUT: return "等待 ACP 应答超时，请检查连接和适配器状态"
       case ACP_ERROR.PROTOCOL_ERROR: return "收到无效的 ACP 应答，请检查适配器版本和启动输出"
       case ACP_ERROR.AGENT_ERROR: return "Agent 拒绝了请求，请检查工作目录、模型与登录状态"
     }
   }
-  if (transport === "ssh") return "SSH 助手启动失败，请检查已知主机、非交互登录与远端适配器"
-  if (transport === "wsl") return "WSL 助手启动失败，请检查发行版与 Linux 内的适配器"
-  return "本机助手启动失败，请检查适配器和工作目录"
+  return "SSH 助手启动失败，请检查主机密钥是否已确认、公钥是否已加入远端，以及远端适配器是否可用"
 }
 
-/** 只管理预设，不提供读取或改写机主启动参数的途径。 */
+/** 凭据密文是否可用：文件缺失算可用（尚未配置任何凭据）；损坏或读不了时为 unavailable，此时不判断任何助手是否已配置。 */
+export type SecretsStatus = "ready" | "unavailable"
+
+/** welinkConfigured 为 null 表示凭据密文不可用、无法判断是否已配置，不能当成“未配置”。 */
+type ProfileView = AcpProfile & { welinkConfigured: boolean | null }
+interface View {
+  status: string
+  revision: string
+  hosts: AcpHost[]
+  profiles: ProfileView[]
+  offlineAgentIds: string[]
+  secretsStatus: SecretsStatus
+}
+
+/** 读取密文文档；读不了时按不可用处理（由视图如实标出，保存时 fail-closed）。只判断“是否已配置”，不解密。 */
+function loadSecrets(store: AcpSecretStore): SecretDocument | null {
+  try {
+    return store.load()
+  } catch {
+    return null
+  }
+}
+
+/** 按操作人裁剪可见分区，并标出已配置 WeLink 凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
+function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStore): View {
+  const current = registry.workspace.read()
+  const secrets = loadSecrets(store)
+  const visible = <T extends { ownerId: number }>(items: readonly T[]): T[] => operator.isAdmin ? [...items] : items.filter((item) => item.ownerId === operator.userId)
+  const profiles = visible(current.profiles)
+  const hosts = visible(current.hosts)
+  const ids = new Set(profiles.map((profile) => profile.id))
+  return {
+    status: registry.catalog().status,
+    revision: current.revision,
+    hosts,
+    secretsStatus: secrets === null ? "unavailable" : "ready",
+    profiles: profiles.map((profile) => ({ ...profile, welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id) })),
+    offlineAgentIds: current.offlineAgentIds.filter((id) => ids.has(id)),
+  }
+}
+
+function row(value: unknown, kind: "主机" | "助手"): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as Record<string, unknown>).id !== "string") {
+    throw new AcpScopeError(400, `${kind}清单格式错误`)
+  }
+  return value as Record<string, unknown>
+}
+
+function ownerFor(row: Record<string, unknown>, existing: { ownerId: number } | undefined, kind: string, operator: AcpOperator, deps: AdminDeps): number {
+  if (existing !== undefined) {
+    if (row.ownerId !== undefined && row.ownerId !== existing.ownerId) throw new AcpScopeError(400, `${kind} ${String(row.id)} 的归属账号不可变更`)
+    return existing.ownerId
+  }
+  if (row.ownerId !== undefined && operator.userId !== null && row.ownerId !== operator.userId) throw new AcpScopeError(400, "新资源只能登记在创建者自己名下")
+  const owner = creationOwner(operator, deps)
+  if (owner === null) throw new AcpScopeError(403, OWNER_UNRESOLVED)
+  if (row.ownerId !== undefined && row.ownerId !== owner) throw new AcpScopeError(400, "新资源只能登记在创建者自己名下")
+  return owner
+}
+
+/**
+ * 把请求体合并进操作人可写的范围：
+ * - 成员：他人的条目原样保留；请求里出现他人的 ID 一律拒绝，新条目的归属只能是自己。
+ * - 管理员 / Bearer：全量覆盖；既有条目的归属不变，新条目只能落在创建者自己名下。
+ */
+function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps: AdminDeps, body: Record<string, unknown>): { hosts: unknown[]; profiles: unknown[]; offlineAgentIds: string[] } {
+  if (!Array.isArray(body.hosts) || !Array.isArray(body.profiles)) throw new AcpScopeError(400, "请提交完整的助手和主机配置及版本号")
+  const foreignHosts = new Set(operator.isAdmin ? [] : current.hosts.filter((host) => host.ownerId !== operator.userId).map((host) => host.id))
+  const foreignProfiles = new Set(operator.isAdmin ? [] : current.profiles.filter((profile) => profile.ownerId !== operator.userId).map((profile) => profile.id))
+  const hostsBefore = new Map(current.hosts.map((host) => [host.id, host] as const))
+  const profilesBefore = new Map(current.profiles.map((profile) => [profile.id, profile] as const))
+  const rows = (list: unknown[], kind: "主机" | "助手", foreign: Set<string>, existing: Map<string, { ownerId: number }>): Record<string, unknown>[] =>
+    list.map((raw) => {
+      const entry = row(raw, kind)
+      if (foreign.has(entry.id as string)) throw new AcpScopeError(403, `不能修改他人名下的${kind} ${String(entry.id)}`)
+      return { ...entry, ownerId: ownerFor(entry, existing.get(entry.id as string), kind, operator, deps) }
+    })
+  const hosts = rows(body.hosts, "主机", foreignHosts, hostsBefore)
+  const profiles = rows(body.profiles, "助手", foreignProfiles, profilesBefore)
+  const mine = new Set(profiles.map((profile) => profile.id as string))
+  let submitted: string[]
+  if (body.offlineAgentIds === undefined) {
+    // 旧请求不携带下线清单：沿用已保存的下线状态，且只保留仍然存在的助手。
+    submitted = current.offlineAgentIds.filter((id) => mine.has(id))
+  } else {
+    if (!Array.isArray(body.offlineAgentIds) || body.offlineAgentIds.some((id) => typeof id !== "string")) throw new AcpScopeError(400, "下线助手清单格式错误，应为一组助手 ID")
+    submitted = body.offlineAgentIds as string[]
+  }
+  const foreignOffline = current.offlineAgentIds.filter((id) => foreignProfiles.has(id))
+  if (submitted.some((id) => !mine.has(id) && !foreignOffline.includes(id))) throw new AcpScopeError(400, "下线助手尚未登记或不在你的工作区内，请刷新助手清单后重试")
+  // 成员分区合并：他人名下的主机与助手从磁盘现状原样带回，只替换操作人自己的那一份。
+  const foreignHostItems = operator.isAdmin ? [] : current.hosts.filter((host) => host.ownerId !== operator.userId)
+  const foreignProfileItems = operator.isAdmin ? [] : current.profiles.filter((profile) => profile.ownerId !== operator.userId)
+  return {
+    hosts: [...foreignHostItems, ...hosts],
+    profiles: [...foreignProfileItems, ...profiles],
+    offlineAgentIds: [...new Set([...foreignOffline, ...submitted.filter((id) => mine.has(id))])],
+  }
+}
+
+/** 把单个助手写进当前配置（同 ID 整条替换，否则追加），其余条目与顺序不动；字段由 parseWorkspace 校验。 */
+function mergeOneProfile(current: WorkspaceSnapshot, profile: Record<string, unknown>): Record<string, unknown> {
+  const exists = current.profiles.some((item) => item.id === profile.id)
+  return {
+    version: WORKSPACE_VERSION,
+    hosts: current.hosts,
+    profiles: exists ? current.profiles.map((item) => (item.id === profile.id ? profile : item)) : [...current.profiles, profile],
+    ...(current.offlineAgentIds.length ? { offlineAgentIds: current.offlineAgentIds } : {}),
+  }
+}
+
+/** 助手工作区只管理固定预设与远程主机，不提供读取或改写启动参数的途径。 */
 export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const registry = deps.loader.acpRegistry
-  const workspace = registry.workspace
+  const secrets = new AcpSecretStore(registry.configDir)
   const tests = new Set<string>()
-  const audit = (req: FastifyRequest, action: string, allowed: boolean, scope: string) => recordAdminAudit({
-    baseDir: deps.baseDir, operator: req.authUser?.username ?? "bearer-token", category: "名单与策略",
-    action, target: "ACP", scope, allowed,
+  const audit = (req: FastifyRequest, operator: string, action: string, allowed: boolean, scope: string) => recordAdminAudit({
+    baseDir: deps.baseDir, operator, category: "名单与策略", action, target: "ACP", scope, allowed,
   })
 
-  app.get("/api/admin/acp/workspace", async () => {
-    const { status, revision, hosts, profiles, offlineAgentIds } = workspace.read()
-    return { ok: true, status, revision, hosts, profiles, offlineAgentIds, defaultCwd: workspace.defaultCwd, presets: acpPresets(), ...registry.publicSnapshot() }
+  app.get("/api/admin/acp/workspace", async (req) => {
+    const access = acpAccess(req)
+    if (!access.ok) return { ok: false, error: access.error }
+    const visible = view(registry, access.operator, secrets)
+    const { agents, agentRegistryStatus } = publicAgents(registry, access.operator)
+    return { ok: true, ...visible, status: agentRegistryStatus, presets: acpPresets(), agents, agentRegistryStatus }
   })
 
   app.put("/api/admin/acp/workspace", { bodyLimit: WORKSPACE_MAX_BYTES }, async (req, reply) => {
-    const reject = (status: number, error: string) => {
-      audit(req, "acp-workspace-update", false, `保存失败 ${status}`)
-      return reply.code(status).send({ ok: false, error })
+    const access = acpAccess(req)
+    const reject = (status: number, error: string, extra: Record<string, unknown> = {}) => {
+      if (access.ok) audit(req, access.operator.label, "acp-workspace-update", false, `保存失败 ${status}`)
+      return reply.code(status).send({ ok: false, error, ...extra })
     }
+    if (!access.ok) return reject(access.status, access.error)
+    const { operator } = access
     const body = req.body as Record<string, unknown> | null
     if (!body || typeof body.revision !== "string" || Object.keys(body).some(k => !["revision", "hosts", "profiles", "offlineAgentIds"].includes(k))) {
       return reject(400, "请提交完整的助手和主机配置及版本号")
     }
-    const current = workspace.read()
-    const local = registry.read()
-    if (current.status === "invalid" || local.status === "invalid") return reject(400, "登记文件损坏，未覆盖配置。请先修复登记文件")
+    const current = registry.workspace.read()
+    if (current.status === "invalid") return reject(409, STALE)
     if (current.revision !== body.revision) return reject(409, CHANGED)
-    let next
+    let next: WorkspaceData
     try {
-      // 旧请求不携带下线清单：沿用已保存的下线状态，防止旧客户端把助手误上线；携带时按提交内容校验。
-      next = parseWorkspace({
-        version: 1, hosts: body.hosts, profiles: body.profiles,
-        offlineAgentIds: Object.hasOwn(body, "offlineAgentIds") ? body.offlineAgentIds : current.offlineAgentIds,
-      })
+      next = parseWorkspace({ version: WORKSPACE_VERSION, ...mergeWorkspace(current, operator, deps, body) })
     } catch (error) {
-      return reject(400, error instanceof Error ? error.message : "助手配置无效")
+      const scoped = error instanceof AcpScopeError
+      return reject(scoped ? error.status : 400, error instanceof Error ? error.message : "助手配置无效")
     }
     const ids = new Set(next.profiles.map(p => p.id))
-    if (next.profiles.some(p => local.agents.has(p.id))) return reject(400, "助手 ID 与机主登记重复，请换一个 ID")
-    // 机主暂时撤下私有登记时允许保留原下线状态，避免阻塞其他保存或恢复登记时意外上线。
-    // 已删除的托管助手不保留。全新下线条目仍须存在于本次登记中。
-    const previousManaged = new Set(current.profiles.map(p => p.id))
-    const previousPrivate = new Set(current.offlineAgentIds.filter(id => !previousManaged.has(id)))
-    const knownOffline = (id: string) => ids.has(id) || local.agents.has(id) || previousPrivate.has(id)
-    if (Object.hasOwn(body, "offlineAgentIds")) {
-      const unknown = next.offlineAgentIds?.find(id => !knownOffline(id))
-      if (unknown) return reject(400, `下线助手 ${unknown} 尚未登记，请刷新助手清单后重试`)
-    }
-    const offlineAgentIds = (next.offlineAgentIds ?? []).filter(knownOffline)
+    const unknown = next.offlineAgentIds?.find(id => !ids.has(id))
+    if (unknown) return reject(400, `下线助手 ${unknown} 尚未登记，请刷新助手清单后重试`)
     try {
-      // 只认已落盘的角色绑定。丢失的机主登记也不能被同名预设静默接管。
+      // 只认已落盘的角色绑定：被删除的助手若仍被角色引用，必须先解除绑定并保存权限策略。
       const config = deps.loader.readFileConfig(true)
       const policy = readAccessPolicy(config)
       if (!policy && Object.hasOwn(config, ACCESS_POLICY_KEY)) return reject(400, "请先修复无效的权限策略")
       for (const { agentId } of Object.values(policy?.roles ?? {})) {
-        if (!agentId) continue
-        const managed = current.profiles.some(p => p.id === agentId)
-        if (managed !== ids.has(agentId)) return reject(400, "该助手 ID 仍被角色绑定，请先解除绑定并保存权限策略")
+        if (agentId && current.profiles.some(p => p.id === agentId) !== ids.has(agentId)) {
+          return reject(400, "该助手仍被角色绑定，请先解除绑定并保存权限策略")
+        }
       }
-      if (next.profiles.some(p => !p.hostId && p.cwd === workspace.defaultCwd)) mkdirSync(workspace.defaultCwd, { recursive: true })
-      atomicWriteJson(workspace.file, { version: 1 as const, hosts: next.hosts, profiles: next.profiles, ...(offlineAgentIds.length ? { offlineAgentIds } : {}) }, WORKSPACE_MAX_BYTES)
     } catch {
-      return reject(500, "无法读取权限策略或写入助手登记，请检查运行目录及配置文件")
+      return reject(500, "无法读取权限策略，未保存任何改动")
     }
-    // 使连续修改 A → B → A 也被当前进程观察到。
+    const removedProfiles = current.profiles.filter(p => !ids.has(p.id)).map(p => p.id)
+    const removedHosts = current.hosts.filter((host) => !next.hosts.some(item => item.id === host.id))
+    const result = commitWorkspace(registry.configDir, next,
+      removedProfiles.length ? (doc) => withoutWelinkIdentities(doc, removedProfiles) : undefined, secrets)
+    if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动", { code: result.error, ...(result.partial ? { partial: true } : {}) })
+    // 删除主机后清理平台为它生成的 SSH 材料；只动配置目录内的本地文件。
+    for (const host of removedHosts) removeSshMaterial(registry.configDir, host)
+    // 地址或端口变更后，旧地址的专用密钥与信任记录不再参与连接；新地址的材料在另一个子目录，尚未生成。
+    // 比较用材料目录的同一口径：端口显式填 22 与留空是同一份材料，不算变更。
+    for (const host of current.hosts) {
+      const kept = next.hosts.find(item => item.id === host.id)
+      if (kept && sshAddressKey(kept) !== sshAddressKey(host)) removeSshMaterialOf(registry.configDir, host)
+    }
     registry.catalog()
-    audit(req, "acp-workspace-update", true, `助手 ${ids.size} 个，主机 ${next.hosts.length} 台，下线 ${offlineAgentIds.length} 个`)
-    return { ok: true }
+    audit(req, operator.label, "acp-workspace-update", true, `助手 ${ids.size} 个，主机 ${next.hosts.length} 台，下线 ${next.offlineAgentIds?.length ?? 0} 个`)
+    const saved = view(registry, operator, secrets)
+    return { ok: true, revision: saved.revision, secretsStatus: saved.secretsStatus }
+  })
+
+  /** 助手配置与 WeLink 凭据一次提交：路径给出助手 ID，归属由服务端补齐（新建即操作人，已存在则沿用）。 */
+  app.put("/api/admin/acp/assistants/:id/welink-identity", { bodyLimit: ACP_IDENTITY_BODY_MAX }, async (req, reply) => {
+    const access = acpAccess(req)
+    const reject = (status: number, error: string, extra: Record<string, unknown> = {}) => {
+      if (access.ok) audit(req, access.operator.label, "acp-welink-identity", false, `保存失败 ${status}`)
+      return reply.code(status).send({ ok: false, error, ...extra })
+    }
+    if (!access.ok) return reject(access.status, access.error)
+    const { operator } = access
+    const id = (req.params as { id?: unknown }).id
+    const body = req.body as Record<string, unknown> | null
+    const patch = body?.profile as Record<string, unknown> | undefined
+    const hasOnly = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(k => keys.includes(k))
+    if (typeof id !== "string" || !ACP_AGENT_ID.test(id) || !body || typeof body.revision !== "string"
+      || !hasOnly(body, ["revision", "profile", "ak", "sk"])
+      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "preset", "hostId", "cwd", "model"])) {
+      return reject(400, "请提交完整的助手配置及 WeLink AK 和 SK")
+    }
+    let identity: WelinkIdentity
+    try {
+      identity = validateWelinkIdentity({ ak: body.ak, sk: body.sk })
+    } catch {
+      return reject(400, COMMIT_ERRORS.acp_welink_identity_invalid!)
+    }
+    const current = registry.workspace.read()
+    if (current.status === "invalid") return reject(409, STALE)
+    if (current.revision !== body.revision) return reject(409, CHANGED)
+    const existing = current.profiles.find(p => p.id === id)
+    // 他人名下的助手与不存在的助手回同一个 404 和同一句话，不借接口探测别人有哪些助手。
+    if (existing !== undefined && !canAccess(operator, existing.ownerId)) return reject(404, NO_AGENT)
+    const ownerId = existing?.ownerId ?? creationOwner(operator, deps)
+    if (ownerId === null || ownerId === undefined) return reject(403, OWNER_UNRESOLVED)
+    const host = current.hosts.find(item => item.id === patch.hostId)
+    if (!host || !canAccess(operator, host.ownerId)) return reject(400, "所选远程主机不存在或无权访问")
+    if (host.ownerId !== ownerId) return reject(403, "助手只能运行在归属账号自己的主机上")
+    let next: WorkspaceData
+    try {
+      // 路径上的 ID 与服务端补齐的归属优先于请求体；其余字段交给同一份持久化校验。
+      next = parseWorkspace(mergeOneProfile(current, { ...patch, id, ownerId }))
+    } catch (error) {
+      return reject(400, error instanceof Error ? error.message : "助手配置无效")
+    }
+    const savedProfile = next.profiles.find(item => item.id === id)!
+    const result = commitWorkspace(registry.configDir, next, (doc) => secrets.put(doc, savedProfile.ownerId, savedProfile.id, identity), secrets)
+    if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动", { code: result.error, ...(result.partial ? { partial: true } : {}) })
+    registry.catalog()
+    audit(req, operator.label, "acp-welink-identity", true, `助手 ${id}`)
+    return { ok: true, revision: registry.workspace.read().revision, secretsStatus: "ready", profile: { ...savedProfile, welinkConfigured: true } }
   })
 
   app.post("/api/admin/acp/test", async (req, reply) => {
+    const access = acpAccess(req)
     const reject = (status: number, error: string) => {
-      audit(req, "acp-test", false, `连接测试失败 ${status}`)
+      if (access.ok) audit(req, access.operator.label, "acp-test", false, `连接测试失败 ${status}`)
       return reply.code(status).send({ ok: false, error })
     }
+    if (!access.ok) return reject(access.status, access.error)
+    const { operator } = access
     const body = req.body as Record<string, unknown> | null
     const id = body?.agentId
     if (!body || typeof id !== "string" || !ACP_AGENT_ID.test(id) || Object.keys(body).some(k => !["agentId", "revision"].includes(k))) {
       return reject(400, "请选择已登记的助手")
     }
-    if (body.revision !== workspace.read().revision) return reject(409, CHANGED)
+    const current = registry.workspace.read()
+    if (current.revision !== body.revision) return reject(409, CHANGED)
+    if (!current.profiles.some(p => p.id === id && canAccess(operator, p.ownerId))) return reject(404, NO_AGENT)
     const agent = registry.catalog().agents.get(id)
     if (!agent) return reject(400, "助手尚未登记或登记已失效")
     if (tests.size >= 3 || tests.has(id)) return reject(429, "连接测试正在进行，请稍后重试")
     tests.add(id)
     let connection: AcpConnection | undefined
-    const host = "host" in agent ? agent.host : undefined
     try {
       const launch = registry.launchOptions(agent)
-      if (!launch) return reject(400, host ? "未找到对应的 SSH 或 WSL 客户端" : "未检测到本机适配器，请先安装并检查服务运行账号的 PATH")
+      if (!launch) return reject(400, "无法启动 SSH 助手：请确认主机指纹已信任、公钥已加入远端，并检查本机 OpenSSH")
       connection = new AcpConnection(launch)
       const signal = AbortSignal.timeout(30_000)
       await connection.initialize(signal)
       await connection.newSession(signal)
       if (registry.catalog().agents.get(id)?.fingerprint !== agent.fingerprint) return reject(409, CHANGED)
-      audit(req, "acp-test", true, `助手 ${id} 连接成功`)
+      audit(req, operator.label, "acp-test", true, `助手 ${id} 连接成功`)
       return { ok: true, models: connection.models.slice(0, 100) }
     } catch (error) {
-      return reject(502, testError(error, host?.kind))
+      return reject(502, testError(error))
     } finally {
       connection?.close()
       tests.delete(id)
     }
   })
+}
+
+/** 工作区页的助手清单按操作人裁剪：成员只看到自己的助手，管理员看到全部。 */
+function publicAgents(registry: AcpRegistry, operator: AcpOperator): { agents: { id: string; name: string }[]; agentRegistryStatus: string } {
+  const { status, agents } = registry.catalog()
+  return {
+    agents: [...agents.values()].filter((agent) => canAccess(operator, agent.ownerId)).map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
+    agentRegistryStatus: status,
+  }
 }

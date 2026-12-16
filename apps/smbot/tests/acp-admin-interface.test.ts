@@ -1,15 +1,15 @@
 /**
- * 管理接口对本机 ACP 绑定的验收（GET/PUT /api/admin/access-policy 与通用配置接口）。
+ * 管理接口对 v2 SSH 工作区 ACP 绑定的验收（GET/PUT /api/admin/access-policy 与通用配置接口）。
  *
- * 请求全部经进程内注入完成：不监听端口，不连接网关或现网服务；运行目录、登记文件、
+ * 请求全部经进程内注入完成：不监听端口，不连接网关或现网服务；运行目录、工作区文件、
  * 后台账号与审计都是临时目录里的合成数据。验收口径：
- * - 公开快照：管理接口只拿到登记表的 ID 与名称，以及登记表的状态；启动命令、参数、
+ * - 公开快照：管理接口只拿到工作区的 ID 与名称，以及工作区的状态；启动命令、参数、
  *   工作目录与环境变量不出现在任何响应里；
- * - 独立登记：登记表由机主维护，改动后下一次读取立即反映，策略内容与 revision 不受影响；
- * - 保存：新增或变更的绑定会对照登记表，未登记、重复、游客角色、未启用 Agent 或夹带启动参数一律整体拒绝，
- *   config.json 与登记文件保持原样，并留下被拒的审计记录；既有绑定原样保存不依赖登记表；
- * - 黑名单优先：拉黑持有 ACP 角色的人员不需要登记表参与，保存后立即失去授权；
- * - 通用配置接口：既不回显登记表，也不能写入 access_policy 或任何未登记的键。
+ * - 独立登记：工作区由机主维护，改动后下一次读取立即反映，策略内容与 revision 不受影响；
+ * - 保存：新增或变更的绑定会对照工作区，未登记、重复、游客角色、未启用 Agent 或夹带启动参数一律整体拒绝，
+ *   config.json 与工作区文件保持原样，并留下被拒的审计记录；既有绑定原样保存不依赖工作区；
+ * - 黑名单优先：拉黑持有 ACP 角色的人员不需要工作区参与，保存后立即失去授权；
+ * - 通用配置接口：既不回显工作区，也不能写入 access_policy 或任何未登记的键。
  */
 import Fastify, { type FastifyInstance } from "fastify"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
@@ -22,8 +22,9 @@ import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { readAdminAudit } from "../src/admin/audit.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { Messenger, OutboxTransport } from "../src/chat/sender.js"
-import { ACP_REGISTRY_FILE } from "../src/agent/acp/registry.js"
+import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
+import { acpV2Workspace, MEMBER_OWNER_ID } from "./acp-v2-fixtures.js"
 import { resolvePorts } from "../src/config/ports.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
@@ -34,7 +35,7 @@ const FIRST = "a00001001"
 const SECOND = "60001002"
 const BIND_ERROR = "绑定 ACP 助手时必须启用 Agent，且游客角色不能绑定"
 
-/** 只应出现在登记文件里的合成内容：用来确认它们不会经由任何管理接口出现。 */
+/** 只应出现在工作区文件里的合成内容：用来确认它们不会经由任何管理接口出现。 */
 const PRIVATE = {
   command: "synthetic-launcher-marker-a1",
   arg: "synthetic-argument-marker-b2",
@@ -60,15 +61,15 @@ function boundRole(agentId: string, overrides: Partial<AccessRole> = {}): Access
   }
 }
 
-/** 一条带私有启动参数的合成登记。 */
-function registration(dir: string, id: string): Record<string, unknown> {
+/** 一条带私有 SSH 目标、远端目录和模型标记的 v2 合成助手。 */
+function registration(id: string, ownerId = 1) {
   return {
     id,
+    ownerId,
     name: `合成 Agent ${id}`,
-    command: path.join(dir, PRIVATE.command, `${id}.exe`),
-    args: [PRIVATE.arg],
-    cwd: path.join(dir, PRIVATE.cwd),
-    env: { [PRIVATE.envName]: PRIVATE.envValue },
+    target: `builder@${PRIVATE.command}.example.test`,
+    cwd: `/${PRIVATE.cwd}`,
+    model: PRIVATE.arg,
   }
 }
 
@@ -85,6 +86,7 @@ async function setup() {
   const apps: FastifyInstance[] = []
   fixtures.push({ baseDir, apps })
   const loader = new ConfigLoader(baseDir)
+  loader.acpRegistry.isAdminOwner = ownerId => ownerId === 1
   mkdirSync(loader.configDir(), { recursive: true })
   // 通用配置接口按仓库的 config.schema.json 判定未知键：把它复制进临时目录，不引用仓库里的文件做写入。
   copyFileSync(path.join(REPO_ROOT, "eabot_config", "config.schema.json"), path.join(loader.configDir(), "config.schema.json"))
@@ -104,22 +106,22 @@ async function setup() {
   })
 
   let clock = 0
-  /** 机主改写登记文件：每次用不同的修改时间，下一次读取一定重新解析。 */
-  const ownerRegisters = (ids: string[]) => {
+  /** 改写 v2 SSH 工作区：每次用不同的修改时间，下一次读取一定重新解析。 */
+  const ownerRegisters = (ids: string[], ownerId = 1) => {
     clock += 1
-    const file = path.join(loader.configDir(), ACP_REGISTRY_FILE)
-    writeFileSync(file, JSON.stringify({ version: 1, agents: ids.map((id) => registration(baseDir, id)) }), "utf8")
+    const file = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
+    writeFileSync(file, JSON.stringify(acpV2Workspace(ids.map((id) => registration(id, ownerId)))), "utf8")
     const at = new Date(Date.UTC(2026, 0, 1) + clock * 1000)
     utimesSync(file, at, at)
   }
   const ownerBreaksRegistry = () => {
     clock += 1
-    const file = path.join(loader.configDir(), ACP_REGISTRY_FILE)
+    const file = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
     writeFileSync(file, "{broken", "utf8")
     const at = new Date(Date.UTC(2026, 0, 1) + clock * 1000)
     utimesSync(file, at, at)
   }
-  const registryFile = (): Buffer => readFileSync(path.join(loader.configDir(), ACP_REGISTRY_FILE))
+  const workspaceFile = (): Buffer => readFileSync(path.join(loader.configDir(), ACP_WORKSPACE_FILE))
   const configText = (): string => readFileSync(loader.configPath(), "utf8")
 
   const read = async (auth: Record<string, string> = headers): Promise<View> => {
@@ -140,7 +142,7 @@ async function setup() {
     return read()
   }
 
-  return { app, baseDir, loader, headers, bearer: { authorization: `Bearer ${TOKEN}` }, ownerRegisters, ownerBreaksRegistry, registryFile, configText, read, save, assigned }
+  return { app, baseDir, loader, headers, bearer: { authorization: `Bearer ${TOKEN}` }, ownerRegisters, ownerBreaksRegistry, workspaceFile, configText, read, save, assigned }
 }
 
 const privateValues = Object.values(PRIVATE)
@@ -148,7 +150,7 @@ function expectNoLaunchDetails(text: string): void {
   for (const value of privateValues) expect(text).not.toContain(value)
 }
 
-describe("管理接口：登记表的公开快照", () => {
+describe("管理接口：工作区的公开快照", () => {
   it("未登录拿不到快照", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer"])
@@ -175,7 +177,7 @@ describe("管理接口：登记表的公开快照", () => {
     expectNoLaunchDetails(JSON.stringify(byToken))
   })
 
-  it("登记表不存在、可用、无法解析三种状态如实出现在快照里；无法解析时仍能读到策略", async () => {
+  it("工作区不存在、可用、无法解析三种状态如实出现在快照里；无法解析时仍能读到策略", async () => {
     const f = await setup()
     expect(await f.read()).toMatchObject({ agents: [], agentRegistryStatus: "missing" })
 
@@ -193,7 +195,7 @@ describe("管理接口：登记表的公开快照", () => {
     expect(broken.revision).toBe(ready.revision)
   })
 
-  it("登记表与策略相互独立：机主改了登记表，下一次读取立即反映，策略内容与 revision 不变", async () => {
+  it("工作区与策略相互独立：机主改了工作区，下一次读取立即反映，策略内容与 revision 不变", async () => {
     const f = await setup()
     const empty = await f.read()
     f.ownerRegisters(["reviewer"])
@@ -213,22 +215,38 @@ describe("管理接口：登记表的公开快照", () => {
   })
 })
 
-describe("管理接口：保存时对照登记表", () => {
-  it("绑定已登记的 Agent：保存成功，读取与落盘都只含 ID，登记文件不被改写", async () => {
+describe("管理接口：保存时对照工作区", () => {
+  it("成员个人助手不出现在共享快照，也不能绑定共享角色", async () => {
+    const f = await setup()
+    f.ownerRegisters(["reviewer"], MEMBER_OWNER_ID)
+    const view = await f.read()
+    expect(view.agents).toEqual([])
+    expect(view.agentRegistryStatus).toBe("ready")
+    const draft = { ...view.policy, roles: { ...view.policy.roles, reviewer: boundRole("reviewer") }, people: { [FIRST]: "reviewer" } }
+    const res = await f.save(draft, view.revision)
+    expect(res.statusCode).toBe(400)
+    expect(res.json()).toMatchObject({
+      ok: false,
+      error: "角色 reviewer 不能绑定个人助手（仅管理员名下的助手可用于共享角色）",
+    })
+    expect(f.configText()).not.toContain("access_policy")
+  })
+
+  it("绑定已登记的 Agent：保存成功，读取与落盘都只含 ID，工作区文件不被改写", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer"])
-    const registryBefore = f.registryFile()
+    const registryBefore = f.workspaceFile()
     const view = await f.assigned()
 
     expect(view.policy.roles.reviewer?.agentId).toBe("reviewer")
     expect(view.policy.people).toEqual({ [FIRST]: "reviewer", [SECOND]: "reviewer" })
     expect(view.agents).toEqual([{ id: "reviewer", name: "合成 Agent reviewer" }])
     expect(accessRoleFor(view.policy, FIRST)?.role.agentId).toBe("reviewer")
-    // 策略落盘的内容里没有任何启动参数；它们只在登记文件里。
+    // 策略落盘的内容里没有任何启动参数；它们只在工作区文件里。
     const stored = JSON.parse(f.configText()) as { access_policy: { roles: Record<string, Record<string, unknown>> } }
     expect(Object.keys(stored.access_policy.roles.reviewer!).sort()).toEqual(["agentId", "capabilities", "name", "push"])
     expectNoLaunchDetails(f.configText())
-    expect(f.registryFile().equals(registryBefore)).toBe(true)
+    expect(f.workspaceFile().equals(registryBefore)).toBe(true)
   })
 
   it("未登记的 Agent 不能绑定；机主登记之后，同一份内容可以原样保存", async () => {
@@ -246,12 +264,12 @@ describe("管理接口：保存时对照登记表", () => {
     expect(accepted.json<View>().policy.roles.reviewer?.agentId).toBe("reviewer")
   })
 
-  it("不合规的绑定一律整体拒绝：config.json 与登记文件保持原样，并留下被拒的审计记录", async () => {
+  it("不合规的绑定一律整体拒绝：config.json 与工作区文件保持原样，并留下被拒的审计记录", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer", "writer"])
     const before = await f.assigned()
     const configBefore = f.configText()
-    const registryBefore = f.registryFile()
+    const registryBefore = f.workspaceFile()
     const bound = before.policy.roles.reviewer!
     const roles = (reviewer: AccessRole) => ({ ...before.policy.roles, reviewer })
     const withRole = (reviewer: AccessRole): AccessPolicy => ({ ...before.policy, roles: roles(reviewer) })
@@ -276,7 +294,7 @@ describe("管理接口：保存时对照登记表", () => {
       expectNoLaunchDetails(res.body)
     }
 
-    // 登记表损坏时无法核对新绑定：改绑被拒；既有绑定原样保存不受影响（见下个用例）。
+    // 工作区损坏时无法核对新绑定：改绑被拒；既有绑定原样保存不受影响（见下个用例）。
     f.ownerBreaksRegistry()
     const broken = await f.save(withRole({ ...bound, agentId: "writer" }), before.revision)
     expect(broken.statusCode).toBe(400)
@@ -286,14 +304,14 @@ describe("管理接口：保存时对照登记表", () => {
 
     expect(f.configText()).toBe(configBefore)
     f.ownerRegisters(["reviewer", "writer"])
-    expect(f.registryFile().equals(registryBefore)).toBe(true)
+    expect(f.workspaceFile().equals(registryBefore)).toBe(true)
     const audit = readAdminAudit(f.baseDir).filter((record) => record.action === "access-policy-update" && !record.allowed)
     expect(audit).toHaveLength(cases.length + 1)
     expect(audit.every((record) => record.scope === "配置校验失败")).toBe(true)
     expect(JSON.stringify(audit)).not.toContain(TOKEN)
   })
 
-  it("登记表损坏时仍可解除绑定：只含默认后端角色的策略不依赖登记表", async () => {
+  it("工作区损坏时仍可解除绑定：只含默认后端角色的策略不依赖工作区", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer"])
     const before = await f.assigned()
@@ -343,8 +361,8 @@ describe("管理接口：黑名单优先于 ACP 角色绑定", () => {
   })
 })
 
-describe("管理接口：通用配置接口碰不到登记表", () => {
-  it("GET /api/admin/config 不返回登记表内容，也不返回 access_policy", async () => {
+describe("管理接口：通用配置接口碰不到工作区", () => {
+  it("GET /api/admin/config 不返回工作区内容，也不返回 access_policy", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer"])
     await f.assigned()
@@ -359,7 +377,7 @@ describe("管理接口：通用配置接口碰不到登记表", () => {
   it("PUT /api/admin/config 不能写入 access_policy，也没有任何键能写入登记或启动参数", async () => {
     const f = await setup()
     f.ownerRegisters(["reviewer"])
-    const registryBefore = f.registryFile()
+    const registryBefore = f.workspaceFile()
     const configBefore = f.configText()
     const put = (values: Record<string, unknown>) => f.app.inject({ method: "PUT", url: CONFIG_URL, headers: f.bearer, payload: { values } })
 
@@ -376,6 +394,6 @@ describe("管理接口：通用配置接口碰不到登记表", () => {
     }
 
     expect(f.configText()).toBe(configBefore)
-    expect(f.registryFile().equals(registryBefore)).toBe(true)
+    expect(f.workspaceFile().equals(registryBefore)).toBe(true)
   })
 })

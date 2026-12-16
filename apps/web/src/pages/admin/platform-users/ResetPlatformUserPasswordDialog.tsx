@@ -5,11 +5,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Spinner } from '@/components/ui/spinner'
-import type { PlatformAccount } from './platformUsersApi'
-
-export function accountLabel(account: PlatformAccount): string {
-  return account.name?.trim() ? `${account.name}（${account.username}）` : account.username
-}
+import { accountLabel, type PlatformAccount } from './platformUsersApi'
 
 export function ResetPlatformUserPasswordDialog({ account, busy, error, onOpenChange, onConfirm }: {
   account: PlatformAccount | null
@@ -42,7 +38,7 @@ export function ResetPlatformUserPasswordDialog({ account, busy, error, onOpenCh
       <AlertDialogHeader>
         <AlertDialogTitle>重置 {accountLabel(account)} 的密码？</AlertDialogTitle>
         <AlertDialogDescription>
-          重置后，原密码立即失效，该账号已有的登录会话也会失效。新密码由服务端生成，仅显示一次，请私下交给用户。
+          重置后，原密码立即失效，该账号已有的登录会话也会失效。新密码由服务端生成，仅显示一次，请私下交给本人。
         </AlertDialogDescription>
       </AlertDialogHeader>
       {error && <Alert variant="destructive"><AlertTitle>重置密码失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}

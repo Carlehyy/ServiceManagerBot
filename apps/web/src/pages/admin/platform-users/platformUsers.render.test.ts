@@ -2,16 +2,22 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { PlatformUsersPage } from './PlatformUsersPage'
-import { PlatformUsersTable } from './PlatformUsersTable'
+import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
+import { PLATFORM_ROLE_LABELS } from './AddPlatformUserDialog'
+import { enableConfirmation } from './SetPlatformUserEnabledDialog'
+import { DEFAULT_PLATFORM_ROLE } from './platformUsersValidation'
 import type { PlatformAccount } from './platformUsersApi'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 const admin: PlatformAccount = {
-  id: 1, username: 'admin', name: '系统管理员', email: 'admin@example.com', role: 'admin', mustChangePassword: false,
+  id: 1, username: 'admin', name: '系统管理员', email: 'admin@example.com', role: 'admin', mustChangePassword: false, enabled: true,
 }
 const user: PlatformAccount = {
-  id: 2, username: 'wx100001', name: '张三', email: 'zhangsan@example.com', role: 'user', mustChangePassword: true,
+  id: 2, username: 'wx100001', name: '张三', email: 'zhangsan@example.com', role: 'user', mustChangePassword: true, enabled: true,
+}
+const disabled: PlatformAccount = {
+  id: 3, username: 'wx100002', name: null, email: null, role: 'user', mustChangePassword: false, enabled: false,
 }
 const count = (html: string, text: string) => html.split(text).length - 1
 
@@ -25,23 +31,75 @@ describe('平台用户静态渲染', () => {
     expect(html).not.toContain('一次性新密码')
   })
 
-  it('管理员行没有重置按钮，每个普通账号有可访问名称明确的重置按钮', () => {
-    const other = { ...user, id: 3, username: 'wx100002', name: null, email: null }
-    const html = renderToStaticMarkup(createElement(PlatformUsersTable, { users: [admin, user, other], resettingId: null, onReset: () => {} }))
+  it('管理员行保留账号不出重置与停用，其它账号各有可访问名称明确的重置与停用 / 启用按钮', () => {
+    const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
+      users: [admin, user, disabled], currentUsername: 'admin', pending: null, onReset: () => {}, onToggleEnabled: () => {},
+    }))
     expect(html).toContain('平台登录账号列表')
     expect(html).toContain('管理员')
-    expect(count(html, '普通用户')).toBe(2)
+    expect(count(html, '普通成员')).toBe(2)
+    expect(html).toContain('保留账号')
     expect(html).toContain('重置密码：张三（wx100001）')
+    expect(html).toContain('停用：张三（wx100001）')
     expect(html).toContain('重置密码：wx100002')
+    expect(html).toContain('启用：wx100002')
     expect(html).not.toContain('重置密码：系统管理员')
+    expect(html).not.toContain('停用：系统管理员')
     expect(count(html, '>重置密码</button>')).toBe(2)
+    expect(count(html, '>停用</button>')).toBe(1)
+    expect(count(html, '>启用</button>')).toBe(1)
     expect(html).toContain('待修改密码')
-    expect(html).toContain('正常')
+    expect(html).toContain('已停用')
+    expect(count(html, '已启用')).toBe(2)
   })
 
-  it('重置进行中禁用所有重置入口，防止过渡中重复签发', () => {
-    const html = renderToStaticMarkup(createElement(PlatformUsersTable, { users: [user], resettingId: user.id, onReset: () => {} }))
+  it('当前登录账号不出现在本页的重置与停用入口', () => {
+    const other = { ...user, id: 4, username: 'wx100009', role: 'admin' as const }
+    const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
+      users: [admin, other], currentUsername: 'wx100009', pending: null, onReset: () => {}, onToggleEnabled: () => {},
+    }))
+    expect(html).toContain('当前账号')
+    expect(html).not.toContain('重置密码：wx100009')
+    expect(html).not.toContain('停用：wx100009')
+    // 内置 admin 对其他管理员仍只是保留账号，不因角色是管理员而放开。
+    expect(html).not.toContain('重置密码：系统管理员')
+  })
+
+  it('操作进行中禁用所有行内入口，防止过渡期重复提交', () => {
+    const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
+      users: [user, disabled], currentUsername: 'admin', pending: { kind: 'reset', id: user.id }, onReset: () => {}, onToggleEnabled: () => {},
+    }))
     expect(html).toContain('data-slot="button"')
-    expect(html).toContain('disabled=""')
+    expect(count(html, 'disabled=""')).toBe(4)
+  })
+
+  it('行内操作开放规则只认保留账号与当前登录账号', () => {
+    expect(accountActions({ username: 'admin' }, 'wx100001')).toBe('reserved')
+    expect(accountActions({ username: 'admin' }, 'admin')).toBe('reserved')
+    expect(accountActions({ username: 'wx100001' }, 'wx100001')).toBe('self')
+    expect(accountActions({ username: 'wx100001' }, 'admin')).toBe('open')
+    expect(accountActions({ username: 'wx100001' }, '')).toBe('open')
+  })
+
+  it('添加用户弹窗默认普通成员，角色只有管理员与普通成员两种', () => {
+    // Radix Dialog 只在客户端挂载后经 Portal 渲染，静态渲染不输出内容；这里核对驱动下拉的数据。
+    expect(DEFAULT_PLATFORM_ROLE).toBe('user')
+    expect(PLATFORM_ROLE_LABELS).toEqual({ admin: '管理员', user: '普通成员' })
+  })
+
+  it('停用 / 启用确认文案按目标状态说明后果，不夹带任何凭据值', () => {
+    const disable = enableConfirmation(false)
+    expect(disable.title).toBe('停用')
+    expect(disable.confirm).toBe('确认停用')
+    expect(disable.description).toContain('立即退出登录')
+    expect(disable.description).toContain('可以随时重新启用')
+    const enable = enableConfirmation(true)
+    expect(enable.title).toBe('启用')
+    expect(enable.confirm).toBe('确认启用')
+    expect(enable.description).toContain('不会恢复')
+    for (const text of [disable, enable]) {
+      expect(text.description).not.toContain('zhangsan@example.com')
+      expect(text.description).not.toMatch(/[A-Za-z0-9_-]{20,}/)
+    }
   })
 })

@@ -1,7 +1,6 @@
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { spawn } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { randomUUID } from "node:crypto"
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { ACCESS_POLICY_KEY, type AccessPolicy } from "../acl/access-policy.js"
 import { effectiveRoleLists, resolveRole } from "../acl/roles.js"
@@ -18,7 +17,7 @@ import { registerAcpRoutes } from "./acp.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import type { AcpEnvironments } from "../agent/acp/environments.js"
 import { auditPath } from "../agent/audit.js"
-import { type ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
+import { atomicWriteText, type ConfigLoader, SECRET_KEYS } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText, log } from "../logger.js"
@@ -29,8 +28,15 @@ import { registerSessionsRoutes } from "./sessions.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
-import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, checkDisplayName, parseCookies, type AuthUser, type DisplayNameCheck, type PasswordChangeResult } from "./auth.js"
-import { accountStoreFailure, isPlatformUserRoute, isPlatformUsersPath, registerPlatformUserRoutes } from "./platform-users.js"
+import {
+  AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN,
+  checkDisplayName, isSameOriginRequest, parseCookies, SAFE_HTTP_METHODS,
+  type AuthUser, type DisplayNameCheck, type PasswordChangeResult,
+} from "./auth.js"
+import {
+  accountStoreFailure, denyAccess, routeAccessKind, registerPlatformUserRoutes, type AccessDenialCode,
+} from "./platform-users.js"
+import { registerAcpSshRoutes, type AcpSshService } from "./acp-ssh.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -81,13 +87,8 @@ export interface AdminDeps {
   messagePushMcpEnabled?: boolean
   /** 员工目录登录（浏览器 SSO + 长轮询）；不传则不挂登录接口。 */
   messagePushDirectoryLogin?: W3DirectoryLogin
-}
-
-declare module "fastify" {
-  interface FastifyRequest {
-    authUser: AuthUser | null
-    sessionToken: string | null
-  }
+  /** 每成员主机 SSH 密钥与信任服务；多端口实例应共享同一个服务以共用主机锁。缺省由路由模块自行构造。 */
+  acpSsh?: AcpSshService
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -175,8 +176,8 @@ function operatorOf(req: FastifyRequest): string {
 }
 
 /** 对外的账号信息（登录、me、个人资料共用）：只含公开字段，不带密码哈希等内部内容。 */
-function publicUser(u: AuthUser) {
-  return { username: u.username, role: u.role, mustChangePassword: u.mustChangePassword, displayName: u.displayName }
+function publicUser(user: AuthUser) {
+  return { username: user.username, role: user.role, mustChangePassword: user.mustChangePassword, displayName: user.displayName }
 }
 
 /** 个人资料请求体只认 { displayName: string }：多出的键一律拒绝，用户名、权限等不经过这个接口。 */
@@ -187,56 +188,116 @@ function profileBody(body: unknown): DisplayNameCheck {
   return checkDisplayName((body as { displayName: unknown }).displayName)
 }
 
+/** 全局钩子拒绝带身份的写请求时进入审计的固定文案；不记原始 URL、查询串或请求体。 */
+const DENIED_SCOPES: Record<AccessDenialCode, string> = {
+  login_required: "未登录，拒绝访问管理接口",
+  session_required: "仅提供独立 Bearer，不具备账号身份，拒绝访问账号管理",
+  password_change_required: "尚未完成首次改密，拒绝访问",
+  admin_required: "普通成员访问账号管理接口，拒绝",
+  origin_rejected: "跨站请求，拒绝",
+}
+
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
   const limiter = new LoginLimiter(5, 60_000)
   const failDelay = deps.failDelayMs ?? 300
-  const selfService = new Set(["/api/auth/me", "/api/auth/change-password", "/api/auth/logout"])
-  const publicRoutes = new Set(["/api/admin/health", "/api/auth/login"])
 
   app.decorateRequest("authUser", null)
   app.decorateRequest("sessionToken", null)
+  app.decorateRequest("adminBearer", false)
   // 无 body 的 POST（logout）经代理转发时可能带任意 content-type，不要因此 415
   app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body === "" ? undefined : body))
 
+  /** 只审计带身份的写请求被拒：匿名请求不落审计，避免未认证流量无成本地放大审计文件。 */
+  const auditDenied = (req: FastifyRequest, route: string, code: AccessDenialCode) => {
+    if (SAFE_HTTP_METHODS.has(req.method)) return
+    const operator = req.authUser?.username ?? (req.adminBearer ? "bearer-token" : "")
+    if (operator) {
+      recordAdminAudit({ baseDir: deps.baseDir, operator, category: "名单与策略", action: "access-denied", target: route || "(unmatched)", scope: DENIED_SCOPES[code], allowed: false })
+    }
+  }
+
   app.addHook("preHandler", async (req, reply) => {
-    // rawUrl 来自请求行，由客户端书写；route 是路由器实际匹配到的模板（未匹配、即 404 时为 undefined）。
-    // 两者的字面形式可能不同，所以授权范围按“任一命中”判定：原有行为不变，也不再只依赖原始 URL。
+    // rawUrl 来自请求行，由客户端书写；route 是路由器实际匹配到的模板（未匹配、即 404 时为空串）。
+    // 授权只按模板判定：模板来自已注册路由，不受客户端 URL 写法影响；未匹配路由仍要求平台登录或全局 Bearer。
     const rawUrl = req.url.split("?")[0] || ""
     const route = req.routeOptions.url ?? ""
     if (!rawUrl.startsWith("/api/") && !route.startsWith("/api/")) return
-    if (rawUrl.startsWith("/api/auth/") || route.startsWith("/api/auth/") || isPlatformUserRoute(route) || isPlatformUsersPath(rawUrl)) {
-      reply.header("cache-control", "no-store")
-    }
-    if (publicRoutes.has(rawUrl) || publicRoutes.has(route)) return
-    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
-    req.sessionToken = token ?? null
-    req.authUser = auth.userBySession(token)
+    const kind = routeAccessKind(route)
+    // 公开路由不在此处统一加 no-store：health 允许中间层缓存；login 的处理器对全部响应（含失败）自行设置 no-store。
+    if (kind === "public") return
+    // 其余 API 响应（含错误与未匹配的 /api/*）一律不允许被缓存。
+    reply.header("cache-control", "no-store")
 
-    // 账号管理（/api/admin/platform-users*）的授权、no-store 与同源限制绑定在 platform-users.ts 的路由守卫上：
-    // 那里只接受管理员 Cookie 会话，并先于本钩子执行。
-    // 旧后台接口保留原有 Cookie / Bearer 可访问性，不逐项追加角色授权。
-    if (!req.authUser && !bearerOk(req, deps.token)) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
-    if (req.authUser?.mustChangePassword && !selfService.has(route) && !selfService.has(rawUrl)) {
-      return reply.code(403).send({ ok: false, error: "请先修改初始密码", code: "password_change_required" })
+    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE] ?? null
+    const bearer = bearerOk(req, deps.token)
+    req.sessionToken = token
+    req.authUser = token ? auth.userBySession(token) : null
+    req.adminBearer = bearer
+    const user = req.authUser
+
+    // 带会话 Cookie 的写请求必须同源（在 SameSite 之上再加一层）：显式跨源的请求一律拒绝。
+    // 只对将凭 Cookie 放行的请求生效；全局 Bearer 不是浏览器能跨站携带的凭据。
+    if (token && !bearer && !SAFE_HTTP_METHODS.has(req.method) && !isSameOriginRequest(req)) {
+      auditDenied(req, route, "origin_rejected")
+      return denyAccess(reply, "origin_rejected")
     }
+    // 自助接口只操作自己的账号，由各处理器要求登录会话（Bearer 没有账号身份）。
+    // 个人资料也属自助，但保持既有契约：仅 Cookie 的待首次改密会话仍不能修改显示名。
+    if (kind === "self") {
+      if (route === "/api/auth/profile" && !bearer && user?.mustChangePassword) {
+        auditDenied(req, route, "password_change_required")
+        return denyAccess(reply, "password_change_required")
+      }
+      return
+    }
+    // 全局 Bearer 保留原有平台能力：除账号管理外的路由都可访问，且不受会话的首次改密门禁影响。
+    if (bearer && kind !== "account") return
+    if (!user) {
+      auditDenied(req, route, "login_required")
+      return denyAccess(reply, bearer ? "session_required" : "login_required")
+    }
+    // 未完成首次改密的会话除自助接口外一律拒绝。
+    if (user.mustChangePassword) {
+      auditDenied(req, route, "password_change_required")
+      return denyAccess(reply, "password_change_required")
+    }
+    // 成员 ACP 接口与平台通用接口都不按账号角色拦截；ACP 接口内部继续校验资源归属。
+    if (kind === "member" || kind === "platform") return
+    // 只剩账号管理：仅管理员。路由自身守卫另要求任意方法都同源，这里保留全局防线。
+    if (user.role !== "admin") {
+      auditDenied(req, route, "admin_required")
+      return denyAccess(reply, "admin_required")
+    }
+    if (!isSameOriginRequest(req)) {
+      auditDenied(req, route, "origin_rejected")
+      return denyAccess(reply, "origin_rejected")
+    }
+    return
   })
 
   app.post("/api/auth/login", async (req, reply) => {
+    // 登录响应带账号身份与 Set-Cookie：成功与失败一律不允许被缓存。
+    reply.header("cache-control", "no-store")
+    // 显式跨源的登录请求一律拒绝（后台与接口同源部署）；非浏览器客户端不带 Origin，不受影响。
+    if (!isSameOriginRequest(req)) return denyAccess(reply, "origin_rejected")
     const ip = clientIp(req)
     const wait = limiter.blockedFor(ip)
     if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, code: "rate_limited", retryAfter: wait })
-    const body = (req.body ?? {}) as { username?: string; password?: string }
-    const username = String(body.username ?? "").trim()
-    const password = String(body.password ?? "")
-    const user = username && password ? auth.verifyLogin(username, password) : null
-    if (!user) {
+    const body = (req.body ?? {}) as { username?: unknown; password?: unknown }
+    const username = typeof body.username === "string" ? body.username.trim() : ""
+    const password = typeof body.password === "string" ? body.password : ""
+    const outcome = username && password ? auth.verifyLoginState(username, password) : null
+    if (!outcome) {
       limiter.fail(ip)
       await new Promise((r) => setTimeout(r, failDelay))
       return reply.code(401).send({ ok: false, error: "账号或密码不正确", code: "invalid_credentials" })
     }
+    // 密码正确但账号已停用：只有持正确凭据时才会看到这条提示，不构成账号枚举。
+    if (outcome.status === "disabled") return reply.code(401).send({ ok: false, error: "账号已停用，请联系管理员", code: "account_disabled" })
     limiter.reset(ip)
+    const user = outcome.user
     const { token } = auth.createSession(user.id)
     setSessionCookie(req, reply, token, Math.floor(SESSION_TTL_MS / 1000))
     return { ok: true, user: publicUser(user) }
@@ -276,9 +337,9 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const ip = clientIp(req)
     const wait = limiter.blockedFor(ip)
     if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, code: "rate_limited", retryAfter: wait })
-    const body = (req.body ?? {}) as { currentPassword?: string; newPassword?: string }
-    const cur = String(body.currentPassword ?? "")
-    const next = String(body.newPassword ?? "")
+    const body = (req.body ?? {}) as { currentPassword?: unknown; newPassword?: unknown }
+    const cur = typeof body.currentPassword === "string" ? body.currentPassword : ""
+    const next = typeof body.newPassword === "string" ? body.newPassword : ""
     let r: PasswordChangeResult
     try {
       r = auth.changePassword(req.authUser.id, cur, next, req.sessionToken)
@@ -303,6 +364,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     return { ok: true }
   })
 
+  // 账号管理：授权、同源与 no-store 绑定在账号路由自身的守卫上，只接受管理员 Cookie 会话。
   registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
 
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
@@ -426,23 +488,27 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
   })
 
+  const L2_DENIED = "路径不允许"
+  const L2_MAX_BYTES = 2 * 1024 * 1024
+  /** 可直接展示给调用方的 L2 错误；其它异常（文件系统错误等）一律按「路径不允许」处理，不回显底层信息与路径。 */
+  class L2Error extends Error {}
   const l2Path = (rel: string) => {
     const normalized = rel.replace(/\\/g, "/").replace(/^\/+/, "")
-    if (!normalized) throw new Error("路径不允许")
+    if (!normalized) throw new L2Error(L2_DENIED)
     const parts = normalized.split("/")
     const top = parts[0]
-    if (!L2_ROOTS.includes(top || "")) throw new Error("路径不允许")
+    if (!L2_ROOTS.includes(top || "")) throw new L2Error(L2_DENIED)
     // 先拒绝路径语义段，再做目录级包含检查；否则 prompts/../eabot_config 会仍落在 baseDir 内。
     if (parts.some((part) => !part || part === "." || part === ".." || part.includes(":") || part.includes("\0"))) {
-      throw new Error("路径不允许")
+      throw new L2Error(L2_DENIED)
     }
-    if (parts.length < 2) throw new Error("路径不允许")
+    if (parts.length < 2) throw new L2Error(L2_DENIED)
     const root = path.resolve(deps.baseDir, top!)
     const p = path.resolve(root, ...parts.slice(1))
     const assertL2Inside = (rootPath: string, targetPath: string) => {
       const relative = path.relative(path.resolve(rootPath), path.resolve(targetPath))
       if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        throw new Error("路径不允许")
+        throw new L2Error(L2_DENIED)
       }
     }
     assertL2Inside(root, p)
@@ -451,7 +517,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     for (const part of parts) {
       current = path.join(current, part)
       try {
-        if (lstatSync(current).isSymbolicLink()) throw new Error("路径不允许")
+        if (lstatSync(current).isSymbolicLink()) throw new L2Error(L2_DENIED)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") break
         throw error
@@ -464,34 +530,33 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const realRoot = realpathSync(root)
     const realFile = realpathSync(file)
     assertL2Inside(realRoot, realFile)
-    if (!statSync(realFile).isFile()) throw new Error("路径不允许")
+    if (!statSync(realFile).isFile()) throw new L2Error(L2_DENIED)
     return realFile
   }
 
-  const atomicWriteL2Text = (file: string, content: string) => {
-    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) throw new Error("内容超过 2097152 字节")
-    const temporary = `${file}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(temporary, content, { encoding: "utf8", flag: "wx" })
-      renameSync(temporary, file)
-    } finally {
-      try { unlinkSync(temporary) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-      }
-    }
+  const writeL2Text = (file: string, content: string) => {
+    // 超限是调用方可修正的入参问题：在创建任何临时文件之前判定，用可直接展示的文案返回。
+    if (Buffer.byteLength(content, "utf8") > L2_MAX_BYTES) throw new L2Error(`内容超过 ${L2_MAX_BYTES} 字节上限`)
+    // 与配置 / 账号文件共用同一套原子写入：随机临时名 + 独占创建 + 替换，Windows 上短暂占用会重试。
+    atomicWriteText(file, content, L2_MAX_BYTES)
   }
+
+  const l2ErrorBody = (error: unknown) => ({ ok: false, error: error instanceof L2Error ? error.message : L2_DENIED })
 
   // ---- 名单与策略：新版权限策略接口（人员/角色/助手绑定）；旧三角色接口已随 Pi 策略退役 ----
 
   await registerAccessPolicyRoutes(app, deps, auth)
   registerAcpRoutes(app, deps)
   registerAcpEnvironmentRoutes(app, deps)
+  // 成员主机 SSH 密钥/检测/指纹确认：始终注册，由模块内部决定可用性（隔离环境返回 503）。
+  // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
+  registerAcpSshRoutes(app, { ...deps, auth })
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
 
-  // ---- 管理员交办：对外派发（说明书 §3.3/§7：仅管理员交办，须明确收件人与内容范围，并审计）----
+  // ---- 平台用户交办：对外派发（须明确收件人与内容范围，并审计）----
 
   app.post("/api/admin/dispatch", async (req, reply) => {
     const body = (req.body ?? {}) as { recipient?: unknown; text?: unknown; confirm?: unknown }
@@ -579,27 +644,30 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.get("/api/admin/l2-file", async (req, reply) => {
     const rel = (req.query as { path?: unknown }).path
     try {
-      if (typeof rel !== "string") throw new Error("路径不允许")
+      if (typeof rel !== "string") throw new L2Error(L2_DENIED)
       const target = l2Path(rel)
       if (!existsSync(target.path)) return reply.code(404).send({ ok: false, error: "not found" })
       const file = requireL2File(target.root, target.path, target.assertInside)
       return { ok: true, path: rel, content: readFileSync(file, "utf8") }
-    } catch {
-      return reply.code(400).send({ ok: false, error: "路径不允许" })
+    } catch (error) {
+      return reply.code(400).send(l2ErrorBody(error))
     }
   })
   app.put("/api/admin/l2-file", async (req, reply) => {
     const body = (req.body ?? {}) as { path?: unknown; content?: unknown }
     try {
-      if (typeof body.path !== "string" || typeof body.content !== "string") throw new Error("路径不允许")
+      if (typeof body.path !== "string" || typeof body.content !== "string") throw new L2Error(L2_DENIED)
       const target = l2Path(body.path)
       const parent = path.dirname(target.path)
-      if (!existsSync(target.path) || !existsSync(parent)) throw new Error("路径不允许")
+      if (!existsSync(target.path) || !existsSync(parent)) throw new L2Error(L2_DENIED)
       const file = requireL2File(target.root, target.path, target.assertInside)
-      atomicWriteL2Text(file, body.content)
+      writeL2Text(file, body.content)
       return { ok: true }
-    } catch {
-      return reply.code(400).send({ ok: false, error: "路径不允许" })
+    } catch (error) {
+      if (error instanceof L2Error) return reply.code(400).send(l2ErrorBody(error))
+      // 路径校验已通过之后的写入故障（占用、磁盘、权限）：不是路径问题，按服务端故障返回；只记错误码，不回显路径。
+      log("后台", `L2 文件写入失败：${String((error as NodeJS.ErrnoException).code ?? "unknown").slice(0, 32)}`)
+      return reply.code(500).send({ ok: false, error: "写入失败，请稍后重试" })
     }
   })
 
