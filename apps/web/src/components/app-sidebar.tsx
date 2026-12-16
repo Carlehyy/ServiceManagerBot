@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  ArrowLeft,
   ChevronRight,
   KeyRound,
   LogOut,
@@ -122,12 +121,11 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
   </nav>
 }
 
-function AccountActions({ user, onPassword, onLogout, onManageUsers, onSwitchPlatform, mobile = false }: {
+function AccountActions({ user, onPassword, onLogout, onManageUsers, mobile = false }: {
   user: AuthUserView
   onPassword: () => void
   onLogout: () => void
   onManageUsers?: () => void
-  onSwitchPlatform?: () => void
   mobile?: boolean
 }) {
   return <div className="flex flex-col gap-2 pt-1">
@@ -142,9 +140,6 @@ function AccountActions({ user, onPassword, onLogout, onManageUsers, onSwitchPla
     </div>
     {onManageUsers && <Button variant="ghost" size="sm" className="justify-start text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onManageUsers}>
       <UsersRound data-icon="inline-start" />账号管理
-    </Button>}
-    {onSwitchPlatform && <Button variant="ghost" size="sm" className="justify-start text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onSwitchPlatform}>
-      <ArrowLeft data-icon="inline-start" />返回平台工作区
     </Button>}
     <div className="grid grid-cols-2 gap-1">
       <Button variant="ghost" size="sm" className="text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onPassword}><KeyRound data-icon="inline-start" />修改密码</Button>
@@ -178,6 +173,7 @@ export function AppSidebar({ route, section = '', navigate, user, onPassword, on
         ariaLabel={managingUsers ? '管理员工作区导航' : '平台工作区主导航'}
       />
     </SidebarContent>
+    {/* 管理员工作区暂不提供进入平台页面的入口：左侧只保留用户管理，平台深链仍可直达。 */}
     <SidebarFooter className="shrink-0 p-3">
       <AccountActions
         mobile={isMobile}
@@ -185,7 +181,6 @@ export function AppSidebar({ route, section = '', navigate, user, onPassword, on
         onPassword={onPassword}
         onLogout={onLogout}
         onManageUsers={!managingUsers && user.role === 'admin' ? () => switchWorkspace('/admin/users') : undefined}
-        onSwitchPlatform={managingUsers && user.role === 'admin' ? () => switchWorkspace('/map') : undefined}
       />
     </SidebarFooter>
   </Sidebar>
