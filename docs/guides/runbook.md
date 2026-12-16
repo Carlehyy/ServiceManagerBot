@@ -142,7 +142,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 - **主机仅 SSH**：Windows 为主要目标，Linux 兼容；只登记主机地址 / 可选端口，不登记密码或私钥。助手只选 ZCode、CodeAgent 3.x、DeepSeek，必须引用同账号主机。旧 `acp-agents.json` 不再是自管本机启动器入口。
 - **专用密钥与材料**：平台按“成员 + 主机 + 地址 + 端口”生成 Ed25519 密钥对，端口留空与显式 22 使用同一份材料；后台只展示公钥，服务端限制私钥 ACL，不保存密码。用户把公钥安装到 Windows OpenSSH 目标账号（管理员账号可能是 `%ProgramData%\ssh\administrators_authorized_keys`）或 Linux 账号。删除主机或变更地址 / 端口会带重试清理旧材料；SSH 管理和助手启动共用注册表配置目录。
 - **指纹扫描与信任**：首选 `ssh-keyscan`，缺失、启动失败、超时、非零退出或无唯一 Ed25519 密钥时自动回退到普通 ssh 握手。回退只产生待确认候选指纹，确认时重新扫描比对；真实连接始终严格检查 `known_hosts`。三处 `UserKnownHostsFile` 引用共用 Windows 正斜杠、选项内引号与 `%` → `%%` 规则。
-- **Windows 实际启动**：一次性 PowerShell 解析运行时并写入唯一临时 `.cmd`，随后由 `cmd.exe /D /V:OFF /S /C` 直启原生 ACP，PowerShell 不驻留 stdio。DeepSeek 另有只重定向 `console.*` 到 stderr 的 preflight `.cjs`；独立 WMI 清理进程以隐藏窗口启动（`ShowWindow=0`），延迟 1 秒删除临时文件，不依赖 Agent 自行收尾。Linux 使用固定登录 shell。
+- **Windows 实际启动**：一次性 PowerShell 解析运行时并写入唯一临时 `.cmd`，随后由 `cmd.exe /D /V:OFF /S /C` 直启原生 ACP，PowerShell 不驻留 stdio。DeepSeek 另有只重定向 `console.*` 到 stderr 的 preflight `.cjs`；独立 WMI 清理进程以 `-WindowStyle Hidden` 启动，延迟 1 秒删除临时文件，不依赖 Agent 自行收尾。Linux 使用固定登录 shell。
 - **Windows 部署形态**：平台本机 ssh 全部隐藏窗口，但目标机由 sshd 派生的控制台没有隐藏参数。成员主机的 OpenSSH Server 必须以 Windows 服务运行（会话 0）；手工交互式 sshd 会在连接时闪窗，不能作为正式部署方式。
 - **安装位置检测**：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根，未命中再查卸载登记、开始菜单快捷方式和运行中进程，并逐项校验程序文件。自选目录且未加入 PATH 的安装也可识别；HKCU、用户开始菜单和进程可见性以 SSH 登录账号为准。ZCode 需要 Node.js 22+ 与 `zcode-acp-server`，CodeAgent 3.x 需安装程序，DeepSeek 需桌面端与 `@openma/deepseek-harness-acp`。无法可靠定位的解压即用版本应按提示改用安装程序。
 - **检测与复检原因**：主机管理列表和安装说明弹窗会显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时优先返回具体原因，没有原因时才给通用建议。
@@ -167,7 +167,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 - 三种 Agent 的正常关闭和临时 `.cmd` / `.cjs` 删除均已核对。人为 100 ms 超时与仅终止本机 ssh 客户端的断开清理由 ZCode 验证，远端进程和临时文件无残留；另外两种 Agent 没有这两项结果。
 - 成员专用密钥从生成、首次指纹确认到再检查通过共 2352 ms。修正版指纹回退 0.57 秒取得正确指纹；错误指纹不写文件，正确指纹确认后恰好一行。
 - 安装检测在本机原样、剥离 PATH 与默认目录、仅保留注册表来源三种场景下均识别三种 Agent，单次 1.6–2.0 秒；快路径命中时不执行第二层。
-- 未覆盖边界：特殊字符 `& ( ) % ^ !`、中文和空格路径的检测与临时批处理回环由 Windows 执行级测试覆盖，但未经真实 SSH 启动 Agent 验证；WMI 清理进程的隐藏窗口启动只核对了生成命令；目标机默认 shell 为 PowerShell 的完整运行未测；真实 Linux 主机只有兼容性单元测试；超时 / 断开清理未覆盖 CodeAgent 和 DeepSeek；正式后台 `3111` 与真实问答不在本项结论内。
+- 未覆盖边界：特殊字符 `& ( ) % ^ !`、中文和空格路径的检测与临时批处理回环由 Windows 执行级测试覆盖，但未经真实 SSH 启动 Agent 验证；清理调用已在本机执行级测试中真实执行，隐藏效果未在目标机桌面观察；目标机默认 shell 为 PowerShell 的完整运行未测；真实 Linux 主机只有兼容性单元测试；超时 / 断开清理未覆盖 CodeAgent 和 DeepSeek；正式后台 `3111` 与真实问答不在本项结论内。
 
 ### SSH 故障排查
 

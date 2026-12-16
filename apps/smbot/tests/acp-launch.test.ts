@@ -277,9 +277,10 @@ describe("Windows PowerShell 与三种运行时", () => {
       expect(script).toContain("WriteAllLines")
       expect(script).toContain("set SMBOT_EXIT=%ERRORLEVEL%")
       expect(script).toContain("Invoke-CimMethod -ClassName Win32_Process -MethodName Create")
-      expect(script).toContain("New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly")
-      expect(script).toContain("$Startup.ShowWindow = 0")
-      expect(script).toContain("ProcessStartup=$Startup")
+      // 清理进程一启动就隐藏自己的控制台窗口；不传 Win32_ProcessStartup：
+      // PowerShell 5.1 的 New-CimInstance -ClientOnly 造出的对象没有可写的 ShowWindow，整行会抛异常而静默不清理。
+      expect(script).toContain("powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand")
+      expect(script).not.toContain("Win32_ProcessStartup")
       expect(script).toContain("Remove-Item -LiteralPath")
       expect(script).toContain("exit 127")
       expect(script).not.toContain("if not defined SMBOT_SELECTED")

@@ -375,7 +375,7 @@ $CleanupPaths = ConvertTo-PsLiteral $CmdFile
 if ($null -ne $Runtime -and $Runtime.ContainsKey('Electron')) { $CleanupPaths += ',' + (ConvertTo-PsLiteral $ShimFile) }
 $CleanupScript = 'Start-Sleep -Seconds 1; Remove-Item -LiteralPath ' + $CleanupPaths + ' -Force -ErrorAction SilentlyContinue'
 $CleanupEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($CleanupScript))
-$CreateScript = '$Startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly; $Startup.ShowWindow = 0; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=' + (ConvertTo-PsLiteral "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand $CleanupEncoded") + '; ProcessStartup=$Startup} | Out-Null'
+$CreateScript = "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $CleanupEncoded'} | Out-Null"
 $CreateEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($CreateScript))
 $Lines.Add('powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $CreateEncoded)
 $Lines.Add('exit %SMBOT_EXIT%')

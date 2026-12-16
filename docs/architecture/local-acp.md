@@ -287,7 +287,7 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 - **CodeAgent 3.x**：运行安装目录 `bin\codeagentcli.exe`（或 `codeagent-launcher.exe`）并传 `--acp`，不运行可能提权的 `codeagent.bat`；自动设置 `CLI_INSTALL_DIR`，证书文件存在时设置 `NODE_EXTRA_CA_CERTS` 与 `SSL_CERT_FILE` 指向 `custom\cert.pem`。
 - **DeepSeek**：桌面端 exe 以 `ELECTRON_RUN_AS_NODE=1` 运行 `@openma/deepseek-harness-acp\dist\bin.js --dsh-path <resources\app.asar>\dsh`。同目录唯一临时 preflight `.cjs` 通过 `--require` 加载，只把 `console.*` 诊断重定向到 stderr，不重写 ACP 的 `process.stdout` 字节。
 
-临时 `.cmd` 和 DeepSeek `.cjs` 不由 ACP 进程自行收尾：启动脚本通过 WMI `Win32_Process.Create` 拉起独立清理进程（`Win32_ProcessStartup` 的 `ShowWindow=0`，不在目标机桌面弹窗），延迟 1 秒删除这些文件，用于正常关闭和异常退出后的清理；实际验证范围见 11.2。
+临时 `.cmd` 和 DeepSeek `.cjs` 不由 ACP 进程自行收尾：启动脚本通过 WMI `Win32_Process.Create` 拉起独立清理进程（`powershell.exe -WindowStyle Hidden`），延迟 1 秒删除这些文件，用于正常关闭和异常退出后的清理；实际验证范围见 11.2。清理调用不附带 `Win32_ProcessStartup`：PowerShell 5.1 的 `New-CimInstance -ClientOnly` 造出的对象没有可写的 `ShowWindow`，传入后进程创建失败且被 `| Out-Null` 吞掉，临时文件不会被清理。
 
 平台本机拉起的 ssh 进程全部使用隐藏窗口方式。目标机上由 sshd 派生的 `cmd.exe` / PowerShell 没有隐藏参数：OpenSSH Server 以 Windows 服务运行时会话 0 不显示在用户桌面；手工启动的交互式 sshd 则可能在每次连接时闪出控制台。因此正式成员主机的 OpenSSH Server **必须以 Windows 服务方式运行**，不能把交互式临时 sshd 当作部署形态。
 
@@ -444,8 +444,8 @@ Linux 目标通常核对 `/etc/ssh/ssh_host_ed25519_key.pub`，以实际 sshd �
 
 仍未验证或只有有限覆盖的边界：
 
-- 路径含 `& ( ) % ^ !`、中文和空格时，检测脚本的路径接受 / 拒绝与临时批处理的参数回环由 Windows 执行级测试覆盖（`acp-windows-exec.test.ts`，本机隐藏窗口执行）；经真实 SSH 启动 Agent 的完整实机运行结论仍只有常规路径。
-- WMI 清理进程的隐藏窗口启动（`ShowWindow=0`）只核对了生成命令，未在目标机桌面实际观察。
+- 路径含 `& ( ) % ^ !`、中文和空格时，检测脚本的路径接受 / 拒绝、临时批处理的参数回环，以及批处理末尾的清理调用（在本机真实拉起清理进程并删除该路径下的临时脚本）由 Windows 执行级测试覆盖（`acp-windows-exec.test.ts`，本机隐藏窗口执行）；经真实 SSH 启动 Agent 的完整实机运行结论仍只有常规路径。
+- 清理进程以 `-WindowStyle Hidden` 启动：清理调用已在本机执行级测试中真实执行，隐藏效果未在目标机桌面实际观察。
 - 目标机默认 shell 设为 PowerShell 时，三种 Agent 的完整运行未实测。
 - 真实 Linux 主机 SSH 未实测，目前只有兼容性单元测试。
 - 超时和断开清理由 ZCode 单独覆盖，未对 CodeAgent / DeepSeek 逐项验证。
