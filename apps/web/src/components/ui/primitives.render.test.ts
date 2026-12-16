@@ -181,12 +181,12 @@ describe('应用外壳', () => {
     expect(userHtml).not.toContain('返回平台工作区')
   })
 
-  it('管理员工作区只有用户管理，保留账户操作并可返回平台', () => {
+  it('管理员工作区只有用户管理：不提供平台页面入口，保留账户操作', () => {
     const html = sidebar({ route: '/admin/users' })
     expect(html).toContain('aria-label="管理员工作区导航"')
     expect(html).toContain('账号管理')
     expect(html).toContain('用户管理')
-    expect(html).toContain('返回平台工作区')
+    expect(html).not.toContain('返回平台工作区')
     expect(html).toContain('修改密码')
     expect(html).toContain('退出登录')
     for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '服务经理知识库', '消息路由', '助手管理', '外部集成']) {
