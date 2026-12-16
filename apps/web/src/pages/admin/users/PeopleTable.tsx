@@ -6,18 +6,20 @@
  * 拉黑 / 移除会一并清掉该人的角色、收件人引用与后台绑定，有关联时先二次确认（后台绑定清除后当前界面没有重新绑定的入口）。
  */
 import { useMemo, useState, type ReactNode } from 'react'
-import { Ban, Plus, Trash2 } from 'lucide-react'
+import { Ban, CircleAlert, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { EmptyState } from '@/components/layout'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Spinner } from '@/components/spinner'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle,
+  AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { DirectoryLoginPanel, useDirectoryLogin } from '../push/DirectoryLogin'
@@ -102,7 +104,7 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
   }
 
   const directoryHint = (() => {
-    if (directory.status === 'loading') return <span className="flex items-center gap-1.5"><Spinner className="size-3.5" />正在解析姓名…</span>
+    if (directory.status === 'loading') return <span className="flex items-center gap-1.5"><Spinner />正在解析姓名…</span>
     if (directory.status === 'unsupported') return <span>当前实例未接入员工目录，只显示工号</span>
     if (directory.status === 'ready') {
       return <span>姓名与部门来自在线员工目录{unresolved > 0 && `，${unresolved} 人未查到，只显示工号`}</span>
@@ -111,71 +113,78 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
   })()
 
   return <div id="users-people" className="flex flex-col gap-4">
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle asChild className="text-base">
-          <h2 className="flex flex-wrap items-center gap-2">
-            人员名单
-            <Badge variant="default">{whiteCount} 人在白名单</Badge>
-            <Badge variant={blockedCount > 0 ? 'destructive' : 'outline'}>{blockedCount} 人在黑名单</Badge>
-          </h2>
-        </CardTitle>
-        <CardDescription className="leading-6">
-          新人默认为游客，保存后生效。群聊需由网关验证单独 @ 机器人，无法验证时不回复。
-        </CardDescription>
-        <CardAction>
+    <Frame spacing="default">
+      <FrameHeader className="gap-4">
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <FrameTitle>人员名单</FrameTitle>
+              <Badge variant="outline">{whiteCount} 人在白名单</Badge>
+              <Badge variant="outline">{blockedCount} 人在黑名单</Badge>
+            </div>
+            <FrameDescription>
+              新人默认为游客，保存后生效。群聊需由网关验证单独 @ 机器人，无法验证时不回复。
+            </FrameDescription>
+          </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {actions}
-            <Button type="button" variant="accent" size="sm" onClick={() => setAdding(true)}><Plus data-icon="inline-start" />添加人员</Button>
+            <Button type="button" size="sm" onClick={() => setAdding(true)}><Plus data-icon="inline-start" />添加人员</Button>
           </div>
-        </CardAction>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-          <Input className="h-8 w-full sm:w-60" value={query} onChange={e => setQuery(e.target.value)}
-            placeholder="搜索姓名 / 工号 / 部门" aria-label="搜索人员" />
-          <ToggleGroup type="single" value={filter} onValueChange={value => { if (value) setFilter(value as PersonFilter) }} className="gap-1">
-            {FILTERS.map(([value, label]) => <ToggleGroupItem key={value} value={value} size="sm" variant="outline"
-              className="h-6 min-w-0 px-2 text-xs data-[state=on]:border-transparent data-[state=on]:bg-primary data-[state=on]:text-primary-foreground">{label}</ToggleGroupItem>)}
-          </ToggleGroup>
-          <span className="ml-auto text-xs leading-5 text-muted-foreground">{directoryHint}</span>
         </div>
-        {directory.status === 'unavailable' && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed p-3 text-xs">
-          <span className="leading-5 text-muted-foreground" title={directory.error}>
-            员工目录暂不可用，暂只显示工号{directory.errorCode === 'directory_unavailable' ? '。' : `：${directory.error}`}
-          </span>
-          <Button type="button" variant="outline" size="xs" onClick={directory.refresh}>重试</Button>
-          {directory.errorCode === 'directory_unavailable'
-            && <DirectoryLoginPanel login={login} onBegin={() => void begin()} onCancel={() => void cancel()} />}
-        </div>}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Input className="w-full sm:w-60" value={query} onChange={e => setQuery(e.target.value)}
+              placeholder="搜索姓名 / 工号 / 部门" aria-label="搜索人员" />
+            <ToggleGroup type="single" value={filter} variant="outline" size="sm" spacing={1} aria-label="人员状态筛选"
+              onValueChange={value => { if (value) setFilter(value as PersonFilter) }}>
+              {FILTERS.map(([value, itemLabel]) => <ToggleGroupItem key={value} value={value}>{itemLabel}</ToggleGroupItem>)}
+            </ToggleGroup>
+          </div>
+          {directoryHint && <span className="text-xs text-muted-foreground">{directoryHint}</span>}
+        </div>
+      </FrameHeader>
 
-        <Table>
+      {directory.status === 'unavailable' && <FramePanel>
+        <Alert variant="warning">
+          <AlertTitle>员工目录暂不可用</AlertTitle>
+          <AlertDescription>
+            <span title={directory.error}>暂只显示工号{directory.errorCode === 'directory_unavailable' ? '。' : `：${directory.error}`}</span>
+          </AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={directory.refresh}>重试</Button>
+            {directory.errorCode === 'directory_unavailable'
+              && <DirectoryLoginPanel login={login} onBegin={() => void begin()} onCancel={() => void cancel()} />}
+          </AlertAction>
+        </Alert>
+      </FramePanel>}
+
+      {visible.length === 0 ? <FramePanel>
+        {rows.length === 0
+          ? <EmptyState title="暂无人员" desc="名单暂无人员，点右上角「添加人员」搜索同事或输入工号" />
+          : <EmptyState title="没有匹配的人员" desc="请调整搜索词或状态筛选。" />}
+      </FramePanel> : <FramePanel className="p-0">
+        <Table className="min-w-[640px]">
           <TableHeader><TableRow>
-            <TableHead>人员</TableHead>
-            <TableHead>部门</TableHead>
-            <TableHead className="w-32">状态</TableHead>
-            <TableHead className="w-56">操作</TableHead>
+            <TableHead className="text-xs text-muted-foreground">人员</TableHead>
+            <TableHead className="text-xs text-muted-foreground">部门</TableHead>
+            <TableHead className="w-32 text-xs text-muted-foreground">状态</TableHead>
+            <TableHead className="w-56 text-xs text-muted-foreground">操作</TableHead>
           </TableRow></TableHeader>
-          <TableBody className="[&_tr:nth-child(even)]:bg-secondary/60">
-            {visible.length === 0 && <TableRow><TableCell colSpan={4} className="text-sm text-muted-foreground">
-              {rows.length === 0
-                ? '名单暂无人员，点右上角「添加人员」搜索同事或输入工号'
-                : query.trim() || filter !== 'all' ? '没有匹配的人员' : '名单暂无人员'}
-            </TableCell></TableRow>}
+          <TableBody>
             {visible.map(row => {
               const employee = people.get(row.id)
               const name = nameOf(row.id)
               return <TableRow key={row.id}>
                 <TableCell>
                   <div className="flex items-center gap-3">
-                    <Avatar className="size-9 bg-muted" aria-hidden>
-                      <AvatarFallback className="bg-transparent text-xs font-bold">{initials(employee?.name || row.id)}</AvatarFallback>
+                    <Avatar size="lg" aria-hidden>
+                      <AvatarFallback className="bg-transparent font-medium">{initials(employee?.name || row.id)}</AvatarFallback>
                     </Avatar>
-                    <div className="min-w-0">
+                    <div className="flex min-w-0 flex-col gap-0.5">
                       {employee?.name?.trim()
                         ? <>
                           <p className="font-medium">{employee.name}</p>
-                          <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{row.id}</p>
+                          <p className="truncate font-mono text-xs text-muted-foreground">{row.id}</p>
                         </>
                         : <p className="font-mono text-xs">{row.id}</p>}
                     </div>
@@ -184,23 +193,21 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
                 <TableCell className="text-xs text-muted-foreground">{employee?.department?.trim() || '—'}</TableCell>
                 <TableCell>
                   <span className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={row.status === 'blocked' ? 'destructive' : 'default'}>{row.status === 'blocked' ? '黑名单' : '白名单'}</Badge>
-                    {row.unsaved && <Badge variant="outline">待保存</Badge>}
+                    <Badge variant={row.status === 'blocked' ? 'destructive-light' : 'success-light'}>{row.status === 'blocked' ? '黑名单' : '白名单'}</Badge>
+                    {row.unsaved && <span className="text-xs text-muted-foreground">待保存</span>}
                   </span>
                 </TableCell>
                 <TableCell>
                   {row.status === 'blocked'
                     ? <div className="flex flex-wrap items-center gap-1">
-                      <Button type="button" variant="outline" size="xs" onClick={() => restore(row.id)}>移回白名单</Button>
-                      <Button type="button" variant="ghost" size="xs" className="text-destructive hover:bg-transparent hover:text-destructive"
-                        onClick={() => unblock(row.id)} aria-label={`解除拉黑 ${name}`}>解除拉黑</Button>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => restore(row.id)}>移回白名单</Button>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => unblock(row.id)} aria-label={`解除拉黑 ${name}`}>解除拉黑</Button>
                     </div>
                     : <div className="flex flex-wrap items-center gap-1">
-                      <Button type="button" variant="outline" size="xs" onClick={() => request('block', row)} aria-label={`拉黑 ${name}`}>
+                      <Button type="button" variant="outline" size="sm" onClick={() => request('block', row)} aria-label={`拉黑 ${name}`}>
                         <Ban data-icon="inline-start" />拉黑
                       </Button>
-                      <Button type="button" variant="ghost" size="xs" className="text-destructive hover:bg-transparent hover:text-destructive"
-                        onClick={() => request('remove', row)} aria-label={`移除 ${name}`}>
+                      <Button type="button" variant="destructive" size="sm" onClick={() => request('remove', row)} aria-label={`移除 ${name}`}>
                         <Trash2 data-icon="inline-start" />移除
                       </Button>
                     </div>}
@@ -209,37 +216,45 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
             })}
           </TableBody>
         </Table>
-      </CardContent>
-    </Card>
+      </FramePanel>}
+    </Frame>
 
     <AddPeopleDialog open={adding} onOpenChange={setAdding} draft={draft} operators={operators} update={update}
       searchState={searchState} directoryLogin={directoryLogin} onKnown={directory.remember} />
 
     <AlertDialog open={pending !== null} onOpenChange={open => { if (!open) setPending(null) }}>
-      {pending && <AlertDialogContent>
+      {pending && <AlertDialogContent size="sm">
         <AlertDialogHeader>
+          <AlertDialogMedia className="bg-destructive/10 text-destructive">
+            {pending.mode === 'remove' ? <Trash2 aria-hidden /> : <CircleAlert aria-hidden />}
+          </AlertDialogMedia>
           <AlertDialogTitle>{pending.mode === 'remove' ? '移除' : '拉黑'} {label(pending.row.id)}？</AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div>
-              {pending.mode === 'remove'
+            <div className="flex flex-col gap-2 text-left">
+              <p>{pending.mode === 'remove'
                 ? '移除后该同事回到名单外，只会收到固定提示。'
-                : '拉黑后该同事在群聊和私聊里发来的消息都会静默拒收。'}
-              将同时清除：
-              <ul className="mt-1 list-disc pl-4">
-                {pending.dependencies.map(item => <li key={item}>{item}</li>)}
-              </ul>
-              重新加入白名单不会恢复这些授权。
-              {pending.dependencies.some(item => item.includes('工号绑定')) && '后台账号的工号绑定清除后，当前后台没有重新绑定的入口，请确认是否继续。'}
+                : '拉黑后该同事在群聊和私聊里发来的消息都会静默拒收。'}</p>
+              <div>
+                将同时清除：
+                <ul className="list-disc pl-4">
+                  {pending.dependencies.map(item => <li key={item}>{item}</li>)}
+                </ul>
+              </div>
+              <p>重新加入白名单不会恢复这些授权。
+                {pending.dependencies.some(item => item.includes('工号绑定')) && '后台账号的工号绑定清除后，当前后台没有重新绑定的入口，请确认是否继续。'}</p>
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive-solid" onClick={() => {
+          <AlertDialogCancel variant="ghost">取消</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => {
             setPending(null)
             if (pending.mode === 'block') applyBlock(pending.row.id)
             else applyRemove(pending.row.id)
-          }}>{pending.mode === 'remove' ? '确认移除' : '确认拉黑'}</AlertDialogAction>
+          }}>
+            {pending.mode === 'remove' ? <Trash2 data-icon="inline-start" aria-hidden /> : <CircleAlert data-icon="inline-start" aria-hidden />}
+            {pending.mode === 'remove' ? '确认移除' : '确认拉黑'}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>}
     </AlertDialog>

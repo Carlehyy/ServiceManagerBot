@@ -52,6 +52,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
               const subId = `nav-sub-${path.slice(1).replaceAll('/', '-')}`
               return <SidebarMenuItem key={path}>
                 <SidebarMenuButton
+                  type="button"
                   isActive={active}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => {
@@ -66,6 +67,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
                 {sections.length > 0 && <>
                   {/* 折叠按钮与导航按钮做成兄弟节点，父级点击始终进入页面并展开分区。 */}
                   <SidebarMenuAction
+                    type="button"
                     aria-expanded={open}
                     aria-controls={subId}
                     aria-label={`${open ? '收起' : '展开'}${label}`}
@@ -77,7 +79,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
                     {sections.map(item => {
                       const itemActive = active && section === item.id
                       return <SidebarMenuSubItem key={item.id}>
-                        <SidebarMenuSubButton asChild isActive={itemActive}>
+                        <SidebarMenuSubButton asChild size="sm" isActive={itemActive}>
                           <a
                             href={`${path}#${item.id}`}
                             aria-current={itemActive ? 'location' : undefined}
@@ -107,7 +109,7 @@ export function AppSidebar({ route, section = '', navigate }: {
 }) {
   const managingUsers = route === '/admin/users'
   return <Sidebar role="complementary" variant="inset">
-    <SidebarHeader className="h-16 shrink-0 justify-center px-4">
+    <SidebarHeader className="h-16 shrink-0 justify-center">
       <Brand inverse />
     </SidebarHeader>
     <SidebarContent>

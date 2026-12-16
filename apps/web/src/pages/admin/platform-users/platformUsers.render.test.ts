@@ -21,6 +21,8 @@ describe('平台用户静态渲染', () => {
     expect(html).toContain('用户管理')
     expect(html).toContain('添加用户')
     expect(html).toContain('正在加载用户列表')
+    expect(html).toContain('data-slot="frame"')
+    expect(count(html, 'data-slot="skeleton"')).toBe(5)
     expect(html).not.toContain('初始密码</')
     expect(html).not.toContain('一次性新密码')
   })

@@ -28,53 +28,57 @@ export const Brand = ({ className, compact = false, inverse = false, onBrand = f
   subtitle?: string
   iconSize?: number
 }) =>
-  <span className={cn('flex items-center gap-2.5 whitespace-nowrap', className)}>
+  <span className={cn('flex items-center gap-2 whitespace-nowrap', className)}>
     <Spike onBrand={onBrand} size={iconSize} />
-    <span className="flex flex-col gap-1">
-      <span className={cn('text-[16px] font-bold leading-none', inverse ? 'text-primary-foreground' : 'text-foreground')}>服务经理Bot</span>
-      {!compact && <span className={cn('text-xs font-medium leading-none', inverse ? 'text-primary-foreground/50' : 'text-muted-foreground')}>{subtitle ?? '数字员工工作台'}</span>}
+    <span className="flex flex-col gap-0.5">
+      <span className={cn('text-base leading-none font-semibold tracking-tight', inverse ? 'text-primary-foreground' : 'text-foreground')}>服务经理Bot</span>
+      {!compact && <span className={cn('text-xs leading-none font-medium', inverse ? 'text-primary-foreground/50' : 'text-muted-foreground')}>{subtitle ?? '数字员工工作台'}</span>}
     </span>
   </span>
 
+/**
+ * 页头：标题与一句话说明在左，动作在右（1 个主操作，其余 outline）。
+ * 自身不带外边距，页面根元素用 flex flex-col gap-* 负责它与下方内容的间距。
+ */
 export function PageHead({ eyebrow, title, desc, right }: { eyebrow?: string; title: string; desc?: string; right?: ReactNode }) {
-  return <div className="mb-5 flex min-h-14 flex-col justify-between gap-3 sm:flex-row sm:items-center">
-    <div className="min-w-0">
-      <div className="flex items-center gap-3">
-        {eyebrow && <span className="shrink-0 text-xs font-medium text-primary">{eyebrow}</span>}
-        <h1 className="truncate text-[26px] font-bold leading-8 tracking-[-0.02em]">{title}</h1>
-      </div>
-      {desc && <p className="mt-1.5 text-[13px] leading-5 text-muted-foreground">{desc}</p>}
+  return <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex min-w-0 flex-col gap-0.5">
+      {eyebrow && <span className="text-xs font-medium text-primary">{eyebrow}</span>}
+      <h1 className="truncate text-lg font-semibold tracking-tight">{title}</h1>
+      {desc && <p className="text-sm text-muted-foreground">{desc}</p>}
     </div>
     {right && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">{right}</div>}
   </div>
 }
 
+/** 一组区块的小标题：标题、一句话说明，右侧可放该组的动作。 */
 export function SectionHead({ title, desc, action, id }: { title: string; desc?: string; action?: ReactNode; id?: string }) {
   return <div className="flex flex-wrap items-center justify-between gap-3">
-    <div className="min-w-0">
-      <h2 id={id} className="text-[15px] font-bold leading-6">{title}</h2>
-      {desc && <p className="mt-1 max-w-4xl text-xs leading-5 text-muted-foreground">{desc}</p>}
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <h2 id={id} className="text-base font-semibold tracking-tight">{title}</h2>
+      {desc && <p className="max-w-4xl text-sm text-muted-foreground">{desc}</p>}
     </div>
     {action}
   </div>
 }
 
+/** 空状态：一个图标、一句标题、一行说明、一个主操作。 */
 export function EmptyState({ title, desc, action, icon }: { title: string; desc?: string; action?: ReactNode; icon?: ReactNode }) {
-  return <Empty className="min-h-40 gap-0 rounded-lg border border-border bg-card px-6 py-10 md:px-6 md:py-10">
-    <EmptyHeader className="max-w-md gap-0">
-      <EmptyMedia variant="icon" className="mb-3 size-9 rounded-full bg-secondary text-muted-foreground">{icon ?? <Inbox />}</EmptyMedia>
-      <EmptyTitle className="text-sm font-bold">{title}</EmptyTitle>
-      {desc && <EmptyDescription className="mt-1 text-xs leading-5">{desc}</EmptyDescription>}
+  return <Empty>
+    <EmptyHeader>
+      <EmptyMedia variant="icon">{icon ?? <Inbox />}</EmptyMedia>
+      <EmptyTitle>{title}</EmptyTitle>
+      {desc && <EmptyDescription>{desc}</EmptyDescription>}
     </EmptyHeader>
-    {action && <EmptyContent className="mt-4 gap-0">{action}</EmptyContent>}
+    {action && <EmptyContent>{action}</EmptyContent>}
   </Empty>
 }
 
 export function Footer() {
-  return <footer className="border-t bg-card px-6 py-4 text-xs text-muted-foreground"><span>服务经理Bot · 数字员工工作台</span></footer>
+  return <footer className="border-t bg-card px-6 py-3 text-xs text-muted-foreground"><span>服务经理Bot · 数字员工工作台</span></footer>
 }
 
 /** 代码窗口（JSON / 日志 / 原始记录）。 */
 export function CodeWindow({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn('max-w-full overflow-auto overscroll-contain rounded-lg border bg-code p-3 font-mono text-xs font-medium leading-relaxed text-code-foreground', className)}>{children}</div>
+  return <div className={cn('max-w-full overflow-auto overscroll-contain rounded-lg border bg-code p-3 font-mono text-xs leading-relaxed break-all text-code-foreground select-all', className)}>{children}</div>
 }

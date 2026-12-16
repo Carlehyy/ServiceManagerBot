@@ -10,6 +10,9 @@ import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
 import { PolicyDraftProvider } from '@/pages/admin/users/policyDraftContext'
+import { Spinner } from '@/components/spinner'
+import { Button } from '@/components/ui/button'
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import {
   Breadcrumb,
@@ -21,7 +24,6 @@ import {
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
-import { Spinner } from '@/components/ui/spinner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
@@ -66,15 +68,15 @@ function currentLocation(): LocationLike {
 
 /** 首次改密时只渲染门禁背景与对话框，不挂载任何工作区、业务页面或策略草稿。 */
 function ForcedPasswordGate() {
-  return <main className="relative flex min-h-dvh items-center justify-center bg-card px-6 py-12">
+  return <main className="relative flex min-h-dvh items-center justify-center bg-background px-6 py-12">
     <div className="absolute right-4 top-4 sm:right-6 sm:top-6"><ThemeToggle /></div>
-    <div className="flex max-w-sm flex-col items-center gap-6 text-center">
-      <Brand />
-      <div>
-        <h1 className="text-xl font-bold">首次登录需要修改密码</h1>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">请在弹窗中设置新密码，或退出登录。完成前不会加载工作区内容。</p>
-      </div>
-    </div>
+    <Card className="w-full max-w-sm">
+      <CardHeader className="items-center text-center">
+        <Brand />
+        <CardTitle><h1>首次登录需要修改密码</h1></CardTitle>
+        <CardDescription>请在弹窗中设置新密码，或退出登录。完成前不会加载工作区内容。</CardDescription>
+      </CardHeader>
+    </Card>
   </main>
 }
 
@@ -219,13 +221,13 @@ export function App() {
         <Brand />
         <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />正在检查登录状态</div>
       </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : <>
-        <a href="#admin-main" className="fixed left-3 top-3 z-[100] -translate-y-20 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:translate-y-0">跳到主要内容</a>
+        <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh overflow-hidden">
           <AppSidebar route={route} section={section} navigate={navigate} />
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
-              <SidebarTrigger className="mr-1 lg:hidden" aria-label="打开导航" />
+              <SidebarTrigger type="button" className="lg:hidden" aria-label="打开导航" />
               <AccountMenu
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
@@ -235,10 +237,10 @@ export function App() {
               {/* 管理员工作区只管平台账号：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
               {!managingUsers && <>
                 <GlobalSearch navigate={navigate} role={user.role} />
-                <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
+                <Separator orientation="vertical" className="my-auto hidden h-4 sm:block" />
               </>}
-              <Breadcrumb className="ml-auto min-w-0 text-xs">
-                <BreadcrumbList className="flex-nowrap gap-2 text-xs">
+              <Breadcrumb aria-label="面包屑" className="ml-auto min-w-0">
+                <BreadcrumbList className="flex-nowrap gap-2">
                   <BreadcrumbItem className="hidden sm:inline-flex">{managingUsers ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
                   <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-medium">{routeName}</BreadcrumbPage></BreadcrumbItem>

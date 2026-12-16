@@ -12,6 +12,7 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Bold, Italic, List, ListOrdered, Redo2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
 import { pushDocKey, sanitizePushDoc, type PushDoc } from './pushDoc'
 
@@ -98,7 +99,7 @@ export function RichTextEditor({ value, onChange, disabled }: {
     { key: 'orderedList', label: '编号列表', icon: ListOrdered, active: toolbar.orderedList },
   ]
 
-  return <div className={cn('overflow-hidden rounded-lg border bg-card', disabled && 'opacity-60')}>
+  return <div className={cn('min-w-0 overflow-hidden rounded-lg border', disabled && 'opacity-60')}>
     <div role="toolbar" aria-label="富文本格式" className="flex flex-wrap items-center gap-0.5 border-b bg-muted/30 px-2 py-1.5">
       {tools.map(({ key, label, icon: Icon, active }) => <Button
         key={key}
@@ -109,12 +110,12 @@ export function RichTextEditor({ value, onChange, disabled }: {
         aria-pressed={active}
         disabled={disabled}
         onClick={() => run(key)}
-        className={cn(active && 'bg-mint text-green-strong hover:bg-mint hover:text-green-strong')}
-      ><Icon className="size-4" /></Button>)}
-      <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" disabled={disabled || !toolbar.canUndo} onClick={() => run('undo')}><Undo2 className="size-4" /></Button>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="重做" disabled={disabled || !toolbar.canRedo} onClick={() => run('redo')}><Redo2 className="size-4" /></Button>
-      <span className="ml-auto hidden pr-1 text-[11px] text-muted-foreground sm:block">Shift+Enter 段内换行</span>
+        className={cn(active && 'bg-muted')}
+      ><Icon /></Button>)}
+      <Separator orientation="vertical" className="h-4" />
+      <Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" disabled={disabled || !toolbar.canUndo} onClick={() => run('undo')}><Undo2 /></Button>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label="重做" disabled={disabled || !toolbar.canRedo} onClick={() => run('redo')}><Redo2 /></Button>
+      <span className="hidden flex-1 text-right text-xs text-muted-foreground sm:block">Shift+Enter 段内换行</span>
     </div>
     <EditorContent
       editor={editor}

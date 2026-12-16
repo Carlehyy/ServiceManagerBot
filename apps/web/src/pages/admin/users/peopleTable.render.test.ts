@@ -32,6 +32,8 @@ describe('PolicyPeopleTable', () => {
     const draft = policy({ people: { [ID]: GUEST_ROLE_ID, [OTHER]: GUEST_ROLE_ID }, blocked: [THIRD] })
     const html = render(draft)
     expect(html).toContain('id="users-people"')
+    expect(html).toContain('data-slot="frame"')
+    expect(html).not.toContain('data-slot="card"')
     expect(html).toContain('人员名单')
     expect(html).toContain('新人默认为游客，保存后生效')
     expect(html).toContain('网关')
@@ -75,7 +77,7 @@ describe('PolicyPeopleTable', () => {
   it('actions 操作区渲染在标题操作位、「添加人员」之前；不传时不出现多余按钮', () => {
     const actions = createElement('button', { type: 'button' }, '保存权限策略')
     const html = renderToStaticMarkup(createElement(PolicyPeopleTable, { draft: policy(), saved: policy(), operators: [], update: () => {}, actions }))
-    const slot = html.indexOf('data-slot="card-action"')
+    const slot = html.indexOf('data-slot="frame-panel-header"')
     const save = html.indexOf('>保存权限策略</button>')
     const add = html.indexOf('>添加人员</button>')
     expect(slot).toBeGreaterThan(-1)

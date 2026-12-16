@@ -1,6 +1,3 @@
-"use client"
-
-import * as React from "react"
 import { Collapsible as CollapsiblePrimitive } from "radix-ui"
 
 function Collapsible({
@@ -20,10 +17,6 @@ function CollapsibleTrigger({
   )
 }
 
-/**
- * 关闭时 Radix 会卸载 children；forceMount 只保留外层容器与 hidden 语义。
- * 折叠后仍需保留内部状态的内容，应把状态提升到父组件，或使用 Button + hidden。
- */
 function CollapsibleContent({
   ...props
 }: React.ComponentProps<typeof CollapsiblePrimitive.CollapsibleContent>) {

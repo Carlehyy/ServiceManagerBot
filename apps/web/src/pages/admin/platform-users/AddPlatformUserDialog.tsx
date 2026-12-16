@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
 import type { CreatePlatformUserInput } from './platformUsersApi'
 import { normalizePlatformUserInput, validatePlatformUser, type PlatformUserFormErrors } from './platformUsersValidation'
 
@@ -66,17 +66,17 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
       <form onSubmit={event => void submit(event)} noValidate>
         <FieldGroup>
           <Field data-invalid={Boolean(errors.username)}>
-            <FieldLabel htmlFor="platform-user-username">工号<span className="text-destructive" aria-hidden> *</span></FieldLabel>
+            <FieldLabel htmlFor="platform-user-username">工号</FieldLabel>
             <Input ref={usernameRef} id="platform-user-username" name="username" required autoFocus autoComplete="off"
               autoCapitalize="none" spellCheck={false} placeholder="例如 wx100001" value={input.username}
               disabled={busy} aria-invalid={Boolean(errors.username)} aria-describedby={errors.username ? 'platform-user-username-error' : undefined}
               onChange={event => update('username', event.target.value)} />
             {errors.username
               ? <FieldError id="platform-user-username-error">{errors.username}</FieldError>
-              : <FieldDescription className="text-xs">请输入有效的 WeLink 工号，最终由服务端校验。</FieldDescription>}
+              : <FieldDescription>请输入有效的 WeLink 工号，最终由服务端校验。</FieldDescription>}
           </Field>
           <Field data-invalid={Boolean(errors.name)}>
-            <FieldLabel htmlFor="platform-user-name">姓名<span className="text-destructive" aria-hidden> *</span></FieldLabel>
+            <FieldLabel htmlFor="platform-user-name">姓名</FieldLabel>
             <Input ref={nameRef} id="platform-user-name" name="name" required autoComplete="name" placeholder="请输入姓名"
               value={input.name} disabled={busy} aria-invalid={Boolean(errors.name)}
               aria-describedby={errors.name ? 'platform-user-name-error' : undefined}
@@ -84,7 +84,7 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
             {errors.name && <FieldError id="platform-user-name-error">{errors.name}</FieldError>}
           </Field>
           <Field data-invalid={Boolean(errors.email)}>
-            <FieldLabel htmlFor="platform-user-email">邮箱<span className="text-destructive" aria-hidden> *</span></FieldLabel>
+            <FieldLabel htmlFor="platform-user-email">邮箱</FieldLabel>
             <Input ref={emailRef} id="platform-user-email" name="email" type="email" required autoComplete="email"
               inputMode="email" placeholder="name@example.com" value={input.email} disabled={busy}
               aria-invalid={Boolean(errors.email)} aria-describedby={errors.email ? 'platform-user-email-error' : undefined}
@@ -93,7 +93,7 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
           </Field>
           {error && <Alert variant="destructive"><AlertTitle>添加用户失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>
             <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在创建…' : '创建用户'}</Button>
           </DialogFooter>
         </FieldGroup>

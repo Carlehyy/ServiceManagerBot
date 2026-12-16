@@ -26,8 +26,8 @@ export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
 
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button ref={triggerRef} variant="ghost" className="min-w-0 gap-2" aria-label={`账户菜单，${name}`}>
-        <Avatar className="size-8">
+      <Button ref={triggerRef} type="button" variant="ghost" className="min-w-0 gap-2" aria-label={`账户菜单，${name}`}>
+        <Avatar size="sm">
           <AvatarFallback>{initial}</AvatarFallback>
         </Avatar>
         <span className="hidden max-w-28 truncate sm:inline">{name}</span>

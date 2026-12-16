@@ -16,19 +16,29 @@
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "reui": "node scripts/reui-add.mjs"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/modifiers": "^9.0.0",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
     "@fastify/static": "^11.0.0",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@tanstack/react-table": "^9.3.1",
+    "@tanstack/react-virtual": "^3.15.1",
     "@tiptap/react": "3.35.2",
     "@tiptap/starter-kit": "3.35.2",
+    "cn": "^0.5.2",
     "fastify": "^5.12.8",
     "fflate": "^0.8.3",
     "ws": "^8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.15",
     "@fontsource/inter": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",

@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { CircleAlert } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
@@ -59,9 +61,13 @@ export function AcpHostForm({ host, workspace, locked, onSave, onCancel }: {
             <Input id="acp-host-port" inputMode="numeric" value={form.port} placeholder="默认端口" onChange={e => patch({ port: e.target.value })} />
           </Field>}
         </div>
-        {confirm && <p role="alert" className="text-warning">这台主机有 {uses} 个助手，修改会立即影响它们的连接。请确认目标无误。</p>}
-        {error && <p role="alert" className="text-destructive">{error}</p>}
-        <DialogFooter><Button type="button" variant="outline" disabled={locked} onClick={onCancel}>取消</Button>
+        {confirm && <Alert variant="warning">
+          <CircleAlert />
+          <AlertTitle>确认主机变更</AlertTitle>
+          <AlertDescription>这台主机有 {uses} 个助手，修改会立即影响它们的连接。请确认目标无误。</AlertDescription>
+        </Alert>}
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter><Button type="button" variant="ghost" disabled={locked} onClick={onCancel}>取消</Button>
           <Button type="submit" disabled={locked}>{confirm ? '确认修改' : host ? '保存主机' : '添加并检测'}</Button></DialogFooter>
       </form>
     </DialogContent>

@@ -1,20 +1,30 @@
 import { describe, expect, it } from 'vitest'
+import { parse } from '@babel/parser'
+
+/** 只依赖 Babel AST 的结构形状，不引入 @babel/types 的类型声明。 */
+type Node = { type: string; [key: string]: unknown }
+type JsxAttribute = { type: 'JSXAttribute'; name: { name: string }; value?: unknown }
 
 /**
- * 界面约定守卫：本后台的交互控件与配色统一走 shadcn 组件与设计令牌。
- * 新增页面/卡片时若出现原生控件、硬编码颜色或 space 工具类，这条测试会指出位置。
- * 源码经 Vite 的 raw glob 读取，与生产构建同源，不依赖 node 运行时类型。
+ * 界面约定守卫：本后台的界面统一走 ReUI（`components/reui` 原语 + ReUI 风格下的 `components/ui`）与 `index.css` 的语义令牌。
+ * 规则见 DESIGN.md「最高优先级约束」。新增页面时若出现原生控件、手写面板、部件上的尺寸类、硬编码颜色或旧版私有变体，
+ * 这条测试会指出位置。源码经 Vite 的 raw glob 读取，与生产构建同源。
  */
 const SOURCES = import.meta.glob('./**/*.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
 const CONFIG_TEXT = import.meta.glob('../../../components.json', { query: '?raw', import: 'default', eager: true })
 
-/** 组件库自身（components/ui）负责渲染原生元素，不在此规则的扫描范围内。 */
-const EXCLUDED_PREFIX = './components/ui/'
+/** 安装产物（components/ui、components/reui）负责渲染原生元素，不在此规则的扫描范围内；它们另有一条“不得手改”的检查。 */
+const LIBRARY_PREFIXES = ['./components/ui/', './components/reui/']
+const isLibraryFile = (name: string) => LIBRARY_PREFIXES.some(prefix => name.startsWith(prefix))
 /** 主题切换器需要按 .dark 切换太阳 / 月亮图标（shadcn 官方 dark-mode 示例的做法）。 */
 const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
+/** ReUI 规定的行内状态文字成对写法（浅色用 -foreground、深色用裸色），是页面里唯一允许的 dark: 覆盖。 */
+const DARK_STATUS_TEXT_PAIR = /\bdark:text-(?:success|warning|info|destructive)(?=["'`\s])/g
 
-const RULES: Array<{ id: string; pattern: RegExp; hint: string; allowlist?: Set<string> }> = [
-  // 大小写敏感：原生元素是小写标签，shadcn 组件（Button / Input / Label…）不该被误判。
+type LineRule = { id: string; pattern: RegExp; hint: string; allowlist?: Set<string>; prepare?: (line: string) => string }
+
+const LINE_RULES: LineRule[] = [
+  // 大小写敏感：原生元素是小写标签，ReUI 组件（Button / Input / Badge…）不该被误判。
   {
     id: 'raw-button',
     pattern: /<button\b/,
@@ -37,13 +47,18 @@ const RULES: Array<{ id: string; pattern: RegExp; hint: string; allowlist?: Set<
   },
   {
     id: 'hex-color',
-    pattern: /#[0-9a-fA-F]{6}\b/,
+    pattern: /#[0-9a-fA-F]{3,8}\b/,
     hint: '颜色只能来自 index.css 里的语义令牌（--primary、--muted 等）',
+  },
+  {
+    id: 'raw-palette-color',
+    pattern: /\b(?:bg|text|border|ring|from|via|to|fill|stroke|outline|divide)-(?:red|rose|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|pink|fuchsia|slate|gray|zinc|neutral|stone)-\d{2,3}\b/,
+    hint: '状态用 @reui/badge、@reui/alert 的变体，其余颜色用语义令牌；不在页面里写调色板色号',
   },
   {
     id: 'white-black-utility',
     pattern: /\b(?:text|bg|border|ring|from|via|to|fill|stroke|divide|outline)-(?:white|black)(?:\/|\b)/,
-    hint: '深/浅色表面用 sidebar-*、surface-dark-*、banner-* 等令牌，不要写死黑白',
+    hint: '深浅色表面用 card、sidebar、banner 等令牌，不要写死黑白',
   },
   {
     id: 'space-utilities',
@@ -53,12 +68,13 @@ const RULES: Array<{ id: string; pattern: RegExp; hint: string; allowlist?: Set<
   {
     id: 'dark-variant',
     pattern: /\bdark:/,
-    hint: '颜色差异由 .dark 令牌承担，不要在页面里写 dark: 覆盖',
+    hint: '颜色差异由 .dark 令牌承担；页面里只允许 text-success-foreground dark:text-success 这类行内状态文字的成对写法',
     allowlist: DARK_VARIANT_ALLOWLIST,
+    prepare: line => line.replace(DARK_STATUS_TEXT_PAIR, ''),
   },
   {
     id: 'raw-structure-elements',
-    pattern: /<(?:table|hr|dialog|img|progress|iframe)\b/,
+    pattern: /<(?:table|thead|tbody|tr|th|td|hr|dialog|img|progress|iframe)\b/,
     hint: '分别使用 Table / Separator / Dialog / Avatar / Progress 等组件，不要直接写原生结构元素',
   },
   {
@@ -66,40 +82,199 @@ const RULES: Array<{ id: string; pattern: RegExp; hint: string; allowlist?: Set<
     pattern: /\bLoader2\b|\banimate-spin\b/,
     hint: '加载指示统一使用 Spinner（组件库内的 Spinner 实现除外）',
   },
+  {
+    id: 'legacy-variant',
+    pattern: /variant="(?:destructive-solid|accent|premium|hot|cold|warm|mint)"/,
+    hint: '旧版 Shadcn 定制组件的私有变体已删除，按 Agent.md「旧写法迁移对照」替换',
+  },
+  {
+    id: 'legacy-token',
+    pattern: /\b(?:bg|text|border|ring|from|via|to|fill|stroke)-(?:hot|cold|warm|premium|mint|green-strong|primary-hover|warning-surface|destructive-solid)(?:-[\w]+)?(?![\w-])|\bdestructive-solid\b/,
+    hint: 'mydealz 遗留令牌已删除：状态改用 success / info / warning / destructive 令牌或徽章、提示变体',
+  },
+  {
+    id: 'shadcn-badge-alert',
+    pattern: /@\/components\/ui\/(?:badge|alert)['"]/,
+    hint: 'Badge 与 Alert 只从 @/components/reui/badge、@/components/reui/alert 引入',
+  },
+  {
+    id: 'transition-all',
+    pattern: /\btransition-all\b/,
+    hint: '悬停用 transition-colors，揭示用 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]，只动 transform 与 opacity',
+  },
+  {
+    id: 'off-scale-type',
+    pattern: /\btext-\[(?:[0-9]|1[0-5])px\]/,
+    hint: '字号用 text-sm（正文）或 text-xs（辅助），不写小于 16px 的任意值；更大的任意值只用于登录页标语',
+  },
+  {
+    id: 'state-text-without-pair',
+    pattern: /(?:^|[^:\w-])text-(?:success|warning|info)(?![\w-])/,
+    hint: '浅色下 success / warning 裸色对比度不足：写成 text-success-foreground dark:text-success，或改用徽章、提示变体',
+  },
 ]
 
+/** 圆角、高度、内边距、阴影、字号由已安装风格拥有的部件：className 只写布局。 */
+const STYLE_OWNED = new Set([
+  'Button', 'AlertDialogAction', 'AlertDialogCancel', 'SidebarMenuButton', 'SidebarMenuSubButton', 'SidebarMenuSubButton', 'SidebarTrigger',
+  'InputGroupButton', 'Input', 'Textarea', 'SelectTrigger', 'Checkbox', 'Switch', 'TabsTrigger', 'ToggleGroupItem', 'CommandInput', 'Kbd',
+  'Card', 'CardHeader', 'CardTitle', 'CardDescription', 'CardAction', 'CardContent', 'CardFooter',
+  'Frame', 'FramePanel', 'FrameHeader', 'FrameTitle', 'FrameDescription', 'FrameFooter',
+  'Badge', 'Alert', 'AlertTitle', 'AlertDescription', 'AlertAction', 'Empty', 'EmptyHeader', 'EmptyMedia', 'EmptyTitle', 'EmptyDescription',
+])
+const STYLE_CLASSES: Array<[RegExp, string]> = [
+  [/(^|\s)(min-)?h-\S+/, '高度'],
+  [/(^|\s)rounded-(?!full\b)\S+/, '圆角'],
+  [/(^|\s)px-\S+/, '横向内边距'],
+  [/(^|\s)shadow-(?!none\b)\S+/, '阴影'],
+  [/(^|\s)text-(?:xs|sm|base|lg|xl|2xl)\b/, '字号'],
+]
+/** 内边距由容器决定的槽位；唯一例外是 Frame 里承载 data-grid 的 FramePanel 写 p-0。 */
+const PADDING_SLOTS = new Set([
+  'CardHeader', 'CardContent', 'CardFooter', 'FrameHeader', 'FramePanel', 'FrameFooter', 'SheetHeader', 'SheetContent', 'SheetFooter',
+  'DialogHeader', 'DialogContent', 'DialogFooter', 'AlertDialogHeader', 'AlertDialogContent', 'AlertDialogFooter',
+  'PopoverContent', 'DropdownMenuContent', 'TabsContent',
+])
+const PADDING_CLASS = /(^|\s)(?:p|px|py|pt|pb|pl|pr)-\S+/
+const PANEL_SURFACE = /(^|\s)bg-(?:card|popover|background|muted)(?:\/|\s|$)/
+
+const SKIP_KEYS = new Set(['loc', 'start', 'end', 'range', 'extra', 'leadingComments', 'trailingComments', 'innerComments'])
+function walk(node: Node, visit: (node: Node) => void) {
+  visit(node)
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIP_KEYS.has(key)) continue
+    if (Array.isArray(value)) value.forEach(child => child && typeof child.type === 'string' && walk(child as Node, visit))
+    else if (value && typeof (value as Node).type === 'string') walk(value as Node, visit)
+  }
+}
+
+/** 取 className 表达式里的全部类名字符串（字符串字面量、模板字符串、cn() 的参数）。 */
+function classNameTokens(expr: unknown): string[] {
+  if (!expr) return []
+  const tokens: string[] = []
+  const add = (text: string) => tokens.push(...text.split(/\s+/).filter(Boolean))
+  walk(expr as unknown as Node, node => {
+    if (node.type === 'StringLiteral') add((node as unknown as { value: string }).value)
+    else if (node.type === 'TemplateLiteral') {
+      (node as unknown as { quasis: Array<{ value: { cooked: string | null } }> }).quasis.forEach(quasi => add(quasi.value.cooked ?? ''))
+    }
+  })
+  return tokens
+}
+
+type AstViolation = { id: string; message: string }
+
+function checkJsxAst(name: string, source: string): AstViolation[] {
+  const violations: AstViolation[] = []
+  const ast = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }) as unknown as { program: Node }
+  const imported = new Map<string, string>()
+  walk(ast.program, node => {
+    if (node.type !== 'ImportDeclaration') return
+    const from = String((node.source as { value: string }).value)
+    for (const specifier of node.specifiers as Array<{ type: string; local: { name: string }; imported?: { name?: string; value?: string } }>) {
+      if (specifier.type !== 'ImportSpecifier') continue
+      const importedName = specifier.imported?.name ?? specifier.imported?.value ?? ''
+      imported.set(specifier.local.name, `${importedName} @ ${from}`)
+    }
+  })
+  const line = (node: Node) => ((node as { loc?: { start: { line: number } } }).loc?.start.line ?? 0)
+  walk(ast.program, node => {
+    if (node.type !== 'JSXOpeningElement') return
+    const element = node as unknown as { name: { type: string; name?: string }; attributes: JsxAttribute[] }
+    if (element.name.type !== 'JSXIdentifier' || !element.name.name) return
+    const attribute = element.attributes.find(attr => attr.type === 'JSXAttribute' && attr.name.name === 'className') as JsxAttribute | undefined
+    const tokens = attribute ? classNameTokens(attribute.value) : []
+    const where = `${name}:${line(node)} <${element.name.name}>`
+    // 原生容器不来自 import，必须在 origin 判断之前检查。
+    if (/^(div|section|article)$/.test(element.name.name)) {
+      const has = (pattern: RegExp) => tokens.some(token => pattern.test(` ${token}`))
+      if (has(/(^|\s)rounded-\S+/) && has(/(^|\s)(border|ring)-/) && has(PANEL_SURFACE)) {
+        violations.push({ id: 'hand-rolled-panel', message: `${where}：面板用 Frame 或 Card，不用 div 加圆角、边框与底色` })
+      }
+    }
+    const origin = imported.get(element.name.name)
+    if (!origin) return
+    const [component, from] = origin.split(' @ ')
+    if (from.startsWith('@/components/') && STYLE_OWNED.has(component)) {
+      for (const token of tokens) {
+        const owned = STYLE_CLASSES.find(([pattern]) => pattern.test(token))
+        // 多行文本域需要更高的最小高度，这是唯一允许写在部件上的尺寸类。
+        if (owned && component === 'Textarea' && owned[1] === '高度' && /^\s*min-h-/.test(` ${token}`)) continue
+        if (owned) violations.push({ id: 'style-owned-class', message: `${where}：${owned[1]}由风格拥有（${token}），改用 size / variant / spacing` })
+      }
+    }
+    if (from.startsWith('@/components/') && PADDING_SLOTS.has(component)) {
+      for (const token of tokens) {
+        if (!PADDING_CLASS.test(` ${token}`)) continue
+        if (component === 'FramePanel' && token === 'p-0') continue
+        violations.push({ id: 'slot-padding', message: `${where}：槽位内边距由容器决定（${token}），密度用 Card size / Frame spacing` })
+      }
+    }
+    if (from === '@/components/reui/badge' && component === 'Badge' && !element.attributes.some(attr => attr.type === 'JSXAttribute' && attr.name.name === 'variant')) {
+      violations.push({ id: 'badge-without-variant', message: `${where}：省略 variant 会得到实色品牌底，请显式写出 variant` })
+    }
+    if (/^(div|section|article)$/.test(element.name.name) || (!origin && element.name.name === 'div')) {
+      const has = (pattern: RegExp) => tokens.some(token => pattern.test(` ${token}`))
+      if (has(/(^|\s)rounded-\S+/) && has(/(^|\s)(border|ring)-/) && has(PANEL_SURFACE)) {
+        violations.push({ id: 'hand-rolled-panel', message: `${where}：面板用 Frame 或 Card，不用 div 加圆角、边框与底色` })
+      }
+    }
+  })
+  return violations
+}
+
 describe('界面约定', () => {
-  const files = Object.entries(SOURCES)
-    .filter(([name]) => !name.startsWith(EXCLUDED_PREFIX) && !name.includes('.test.'))
-    .map(([name, source]) => ({ name, lines: source.split(/\r?\n/) }))
+  const all = Object.entries(SOURCES)
+  const files = all
+    .filter(([name]) => !isLibraryFile(name) && !name.includes('.test.'))
+    .map(([name, source]) => ({ name, source, lines: source.split(/\r?\n/) }))
 
   it('扫描到全部页面与共享组件源码', () => {
     expect(files.length).toBeGreaterThan(20)
     expect(files.some(file => file.name === './App.tsx')).toBe(true)
   })
 
-  for (const rule of RULES) {
+  for (const rule of LINE_RULES) {
     it(`${rule.id}：${rule.hint}`, () => {
       const violations: string[] = []
       for (const { name, lines } of files) {
         if (rule.allowlist?.has(name)) continue
-        lines.forEach((line, index) => {
-          if (rule.pattern.test(line)) violations.push(`${name}:${index + 1} ${line.trim().slice(0, 120)}`)
+        lines.forEach((raw, index) => {
+          const line = rule.prepare ? rule.prepare(raw) : raw
+          if (rule.pattern.test(line)) violations.push(`${name}:${index + 1} ${raw.trim().slice(0, 120)}`)
         })
       }
       expect(violations).toEqual([])
     })
   }
 
-  it('components.json 指向本项目的组件目录、样式与图标库', () => {
+  it('部件与槽位上不写风格拥有的尺寸类，面板不用 div 手写', () => {
+    const violations = files.flatMap(({ name, source }) => checkJsxAst(name, source).map(v => v.message))
+    expect(violations).toEqual([])
+  })
+
+  it('安装产物不得手改', () => {
+    // 注册表内容是纯英文的；出现中文说明有人把项目文案写进了 components/ui 或 components/reui。
+    const edited = all
+      .filter(([name]) => isLibraryFile(name) && !name.includes('.test.'))
+      .filter(([, source]) => /[\u4e00-\u9fff]/.test(source))
+      .map(([name]) => name)
+    expect(edited).toEqual([])
+  })
+
+  it('components.json 指向 ReUI 风格、注册表与本项目目录', () => {
     const raw = Object.values(CONFIG_TEXT)[0]
     expect(raw).toBeTruthy()
     const config = JSON.parse(raw) as {
+      style: string
+      registries: Record<string, string>
       tsx: boolean
       iconLibrary: string
       tailwind: { css: string }
       aliases: { ui: string; utils: string }
     }
+    expect(config.style).toBe('radix-nova')
+    expect(config.registries['@reui']).toBe('https://reui.io/r/{style}/{name}.json')
     expect(config.tsx).toBe(true)
     expect(config.iconLibrary).toBe('lucide')
     expect(config.tailwind.css).toBe('apps/web/src/index.css')

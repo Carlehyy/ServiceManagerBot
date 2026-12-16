@@ -86,13 +86,13 @@ ServiceManagerBot/
 
 ## 管理后台前端（apps/web）
 
-- 前端组件统一依赖 Shadcn。先复用 `apps/web/src/components/ui/` 与现有业务封装，已有控件不得重复手写。缺少组件时先查官方 Shadcn 注册项，再按 `components.json` 引入。Radix、Lucide 与 Sonner 沿用现有依赖，不引入第二套组件库。完整约束见 `Agent.md`。
-- 后台当前红色品牌主题继续保留。根 `DESIGN.md` 的绿色规范只作历史参考，冲突时以 `docs/admin-ui-design-md.md` 与现有语义令牌为准，这不表示全站更换主题。
-- 颜色只取 `apps/web/src/index.css` 的语义令牌。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名。深色面板与品牌横幅另有 `surface-dark-*` 和 `banner-*` 令牌。
+- 前端组件统一走 ReUI（`components.json` 的风格为 `radix-nova`）：基础控件是 ReUI 风格下的 shadcn 组件，位于 `apps/web/src/components/ui/`；ReUI 原语（badge、alert、frame、data-grid 等）位于 `apps/web/src/components/reui/`。先复用这两个安装目录与现有业务封装，已有控件不得重复手写。缺少组件时只用项目命令 `npm run reui -- add <名称>` 引入（文件自动落到 `apps/web/src/`，安装产物不手改），不手工复制。Lucide 与 Sonner 沿用现有依赖；只使用 ReUI 的免费组件与示例，不引入第二套组件库。完整约束见 `Agent.md` 与根 `DESIGN.md`，写界面时先读项目内 Skill `.agents/skills/reui/`。
+- 后台保留红色品牌、深色侧栏与浅灰画布。根 `DESIGN.md` 是现行设计规范（ReUI 外观基线加本项目的颜色、排版与组件规则）；`docs/admin-ui-design-md.md`、`docs/admin-ui-oil-design.md` 是历史记录，冲突时以 `DESIGN.md`、`Agent.md` 与 `index.css` 的语义令牌为准。
+- 颜色只取 `apps/web/src/index.css` 的语义令牌（含 ReUI 的 success / info / warning / destructive 扩展令牌）。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名，页面里不写 `dark:` 覆盖。品牌横幅另有 `banner-*` 令牌。
 - 主题切换由 `next-themes` 提供，支持浅色、深色和跟随系统，存储键为 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
-- 壳层沿用现有 shadcn Sidebar 的 inset 工作区。头像账户菜单与搜索放在右侧工作区顶栏左侧，主题切换放在侧栏底部。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
+- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。头像账户菜单与搜索放在右侧工作区顶栏左侧，主题切换放在侧栏底部。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
 - 账户菜单包含用户信息、修改密码与退出登录。用户信息可编辑显示名并由后台持久化，登录名保留；修改密码与退出登录沿用现有流程，菜单内不切换账号，也不提供头像上传。
-- `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、硬编码颜色、`space-x/y-*` 和页面里的 `dark:` 覆盖都会让测试失败。
+- `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、手写面板、硬编码颜色、`space-x/y-*`、页面里的 `dark:` 覆盖、部件上的尺寸类和旧版私有变体都会让测试失败。
 
 ## 使用要点
 

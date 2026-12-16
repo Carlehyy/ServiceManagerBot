@@ -1,11 +1,16 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Plus, Server, Trash2 } from 'lucide-react'
+import { ChevronDown, CircleAlert, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
+import { Spinner } from '@/components/spinner'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { errorText } from './policyView'
@@ -59,10 +64,10 @@ export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
   const [mode, setMode] = useState<'hosts' | 'create' | null>(null)
   if (!ctx) return null
   return <div className="flex flex-wrap items-center gap-2">
-    <Button type="button" variant="outline" className="h-9" disabled={ctx.locked} onClick={() => setMode('hosts')}>
+    <Button type="button" variant="outline" size="sm" disabled={ctx.locked} onClick={() => setMode('hosts')}>
       <Server data-icon="inline-start" />主机管理 · {ctx.workspace.hosts.length + 1}
     </Button>
-    <Button type="button" className="h-9" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
+    <Button type="button" size="sm" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
   </div>
 }
@@ -122,9 +127,9 @@ function ConfigureDialog({ profile, ctx, close }: { profile: AcpProfile; ctx: Wo
             <Input id="assistant-model" maxLength={ACP_MODEL_MAX} value={form.model} placeholder="留空使用默认模型" onChange={e => setForm({ ...form, model: e.target.value })} />
           </Field>
         </FieldGroup>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
-        <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={close}>取消</Button>
-          <Button type="submit" disabled={locked}>{saving ? '保存中…' : '保存配置'}</Button></DialogFooter>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter><Button type="button" variant="ghost" disabled={saving} onClick={close}>取消</Button>
+          <Button type="submit" disabled={locked}>{saving && <Spinner data-icon="inline-start" />}{saving ? '保存中…' : '保存配置'}</Button></DialogFooter>
       </form>
     </DialogContent>
   </Dialog>
@@ -163,12 +168,14 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   return <div className="flex min-w-max flex-col items-end gap-1.5">
     <div className="flex items-center justify-end gap-1">
       {profile && <Button type="button" size="sm" variant="ghost" disabled={locked || testing} onClick={() => setDialog('config')}>配置</Button>}
-      <Button type="button" size="sm" variant="ghost" disabled={locked || testing} onClick={() => void connect()}>{testing ? '测试中…' : '测试连接'}</Button>
-      <Button type="button" size="sm" variant="outline" disabled={locked || testing} onClick={() => offline ? void toggle() : setDialog('offline')}>{offline ? '上线' : '下线'}</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={locked || testing} onClick={() => void connect()}>
+        {testing && <Spinner data-icon="inline-start" />}{testing ? '测试中…' : '测试连接'}
+      </Button>
+      <Button type="button" size="sm" variant="ghost" disabled={locked || testing} onClick={() => offline ? void toggle() : setDialog('offline')}>{offline ? '上线' : '下线'}</Button>
       {profile && <Button type="button" size="icon-sm" variant="ghost" className="text-muted-foreground hover:text-destructive" aria-label={`删除助手 ${name}`} title="删除助手" disabled={locked || testing} onClick={() => setDialog('delete')}><Trash2 /></Button>}
     </div>
     {outcome && <div role="status" className="max-w-64 text-right text-xs leading-5 wrap-anywhere">
-      {outcome.ok ? <><p className="text-success">{testOutcomeText(outcome.models)}</p>
+      {outcome.ok ? <><p className="text-success-foreground dark:text-success">{testOutcomeText(outcome.models)}</p>
         {outcome.models.length > 0 && <Collapsible className="group text-muted-foreground">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="ghost" size="xs">查看模型<ChevronDown aria-hidden data-icon="inline-end" className="transition-transform group-data-[state=open]:rotate-180" /></Button>
@@ -178,12 +185,21 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
         : <p className="text-destructive">{outcome.error}</p>}
     </div>}
     {profile && dialog === 'config' && <ConfigureDialog ctx={ctx} profile={profile} close={() => setDialog(null)} />}
-    {(deleting || dialog === 'offline') && <Dialog open onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
-      <DialogContent><DialogHeader><DialogTitle>{deleting ? '删除助手' : '下线助手'}</DialogTitle>
-        <DialogDescription className="wrap-anywhere">{deleting ? `确定删除「${name}」？该助手将被移除，主机和运行环境会保留。` : `「${name}」将停止接收请求。配置会保留，重新上线后从新会话开始。`}</DialogDescription>
-      </DialogHeader><DialogFooter><Button variant="outline" disabled={saving} onClick={() => setDialog(null)}>取消</Button>
-        <Button variant={deleting ? 'destructive-solid' : 'default'} disabled={locked} onClick={() => void (deleting ? remove() : toggle())}>{deleting ? '确认删除' : '确认下线'}</Button>
-      </DialogFooter></DialogContent>
-    </Dialog>}
+    {(deleting || dialog === 'offline') && <AlertDialog open onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogMedia className="bg-destructive/10 text-destructive">{deleting ? <Trash2 /> : <CircleAlert />}</AlertDialogMedia>
+          <AlertDialogTitle>{deleting ? '删除助手？' : '下线助手？'}</AlertDialogTitle>
+          <AlertDialogDescription className="wrap-anywhere">{deleting ? `确定删除「${name}」？该助手将被移除，主机和运行环境会保留。` : `「${name}」将停止接收请求。配置会保留，重新上线后从新会话开始。`}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel variant="ghost" disabled={saving}>取消</AlertDialogCancel>
+          <AlertDialogAction variant={deleting ? 'destructive' : 'default'} disabled={locked} onClick={event => { event.preventDefault(); void (deleting ? remove() : toggle()) }}>
+            {saving ? <Spinner data-icon="inline-start" /> : deleting ? <Trash2 data-icon="inline-start" /> : <CircleAlert data-icon="inline-start" />}
+            {saving ? (deleting ? '删除中…' : '下线中…') : deleting ? '确认删除' : '确认下线'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>}
   </div>
 }

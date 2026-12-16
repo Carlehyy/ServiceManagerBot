@@ -155,7 +155,8 @@ describe('UsersPage', () => {
       expect(html, gone).not.toContain(gone)
     }
     expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('消息路由'))
-    expect(html.indexOf('data-slot="table"')).toBeGreaterThan(html.indexOf('人员名单'))
+    expect(html.indexOf('data-slot="empty"')).toBeGreaterThan(html.indexOf('人员名单'))
+    expect(html).not.toContain('data-slot="table"')
   })
 
   it('有未保存改动时，保存入口出现在人员名单标题右侧、「添加人员」之前', () => {

@@ -169,7 +169,7 @@ export interface RoleDisplay {
 export function roleDisplayOf(item: Pick<SessionListItem, 'role' | 'roleId' | 'roleLabel' | 'roleSource' | 'roleNote'>): RoleDisplay {
   const label = item.roleLabel || (item.role ? roleLabel(item.role) : '')
   const note = item.roleNote || ''
-  const variant = item.roleSource === 'recorded' ? 'warning' : roleBadgeVariant(item.role)
+  const variant = item.roleSource === 'recorded' ? 'warning-light' : roleBadgeVariant(item.role)
   const title = [
     label,
     item.roleId ? `角色 ${item.roleId}` : '',
@@ -293,9 +293,9 @@ export function executionStateOf(item: ExecutionItem): { text: string; tone: Exe
 export function executionBadgeOf(item: ExecutionItem): { label: string; short: string; variant: BadgeVariant } | null {
   const state = executionStateOf(item)
   if (!state) return null
-  if (state.tone === 'fail') return { label: '当前失败', short: '失败', variant: 'destructive' }
-  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'default' }
-  if (state.tone === 'warn') return { label: state.text, short: state.text, variant: 'warning' }
+  if (state.tone === 'fail') return { label: '当前失败', short: '失败', variant: 'destructive-light' }
+  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'success-light' }
+  if (state.tone === 'warn') return { label: state.text, short: state.text, variant: 'warning-light' }
   return { label: state.text, short: state.text, variant: 'outline' }
 }
 

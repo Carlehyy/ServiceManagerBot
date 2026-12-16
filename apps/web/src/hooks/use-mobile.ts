@@ -1,7 +1,6 @@
 import * as React from "react"
 
-/** 与外壳断点一致：小于 lg（1024px）时使用移动端抽屉导航。 */
-const MOBILE_BREAKPOINT = 1024
+const MOBILE_BREAKPOINT = 768
 
 export function useIsMobile() {
   const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)

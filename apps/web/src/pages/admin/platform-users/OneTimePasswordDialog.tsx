@@ -94,7 +94,7 @@ export function OneTimePasswordDialog({ credential, onClose }: {
               {copyLabel('password')}
             </Button>
           </div>
-          <FieldDescription id="one-time-copy-status" role="status" aria-live="polite" className="text-xs leading-5">
+          <FieldDescription id="one-time-copy-status" role="status" aria-live="polite">
             {statusMessage}
           </FieldDescription>
         </Field>

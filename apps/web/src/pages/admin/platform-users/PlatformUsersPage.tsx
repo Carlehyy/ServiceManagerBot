@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Plus, RefreshCw, UserPlus } from 'lucide-react'
+import { RefreshCw, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import { EmptyState, PageHead } from '@/components/layout'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AddPlatformUserDialog } from './AddPlatformUserDialog'
 import { OneTimePasswordDialog, type OneTimeCredential } from './OneTimePasswordDialog'
 import {
@@ -173,42 +174,64 @@ export function PlatformUsersPage() {
     }
   }
 
-  return <>
-    <PageHead title="用户管理" desc="管理平台登录账号、初始密码与密码重置。" right={<>
-      <Button type="button" variant="outline" size="sm" disabled={listBusy} onClick={() => void loadUsers()}>
+  return <div className="flex flex-col gap-4">
+    <PageHead title="用户管理" desc="管理平台登录账号、初始密码与密码重置。" right={
+      <Button type="button" variant="outline" disabled={listBusy} onClick={() => void loadUsers()}>
         {listBusy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新
       </Button>
-      <Button type="button" size="sm" disabled={createBusy || resetBusy} onClick={openCreate}>
-        <UserPlus data-icon="inline-start" />添加用户
-      </Button>
-    </>} />
+    } />
 
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle asChild className="text-base">
-          <h2 className="flex flex-wrap items-center gap-2">平台账号{list.loaded && <Badge variant="outline">{list.users.length} 个账号</Badge>}</h2>
-        </CardTitle>
-        <CardDescription>这里仅管理平台登录资格，不改变消息路由名单或权限策略。</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {list.loaded && list.error && <Alert variant="destructive">
+    <Frame spacing="default">
+      <FrameHeader className="gap-3">
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <FrameTitle>平台账号</FrameTitle>
+              {list.loaded && <Badge variant="outline">{list.users.length} 个账号</Badge>}
+            </div>
+            <FrameDescription>这里仅管理平台登录资格，不改变消息路由名单或权限策略。</FrameDescription>
+          </div>
+          <Button type="button" size="sm" disabled={createBusy || resetBusy} onClick={openCreate}>
+            <UserPlus data-icon="inline-start" />添加用户
+          </Button>
+        </div>
+      </FrameHeader>
+
+      {list.loaded && list.error && <FramePanel>
+        <Alert variant="destructive">
           <AlertTitle>账号操作与列表状态</AlertTitle>
           <AlertDescription>{list.error}</AlertDescription>
-          <AlertAction><Button type="button" variant="outline" size="xs" disabled={listBusy} onClick={() => void loadUsers()}>重试</Button></AlertAction>
-        </Alert>}
-        {!list.loaded && list.status === 'loading' && <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm text-muted-foreground" role="status" aria-live="polite">
-          <Spinner className="size-5" /><p>正在加载用户列表…</p>
-        </div>}
-        {!list.loaded && list.status === 'error' && <EmptyState title="用户列表加载失败" desc={list.error}
-          action={<Button type="button" variant="outline" disabled={listBusy} onClick={() => void loadUsers()}>重试</Button>} />}
-        {list.loaded && list.users.length === 0 && <EmptyState title="暂无平台用户" desc="点击「添加用户」创建第一个账号。"
-          action={<Button type="button" onClick={openCreate}><Plus data-icon="inline-start" />添加用户</Button>} />}
-        {list.users.length > 0 && <PlatformUsersTable users={list.users} resettingId={resetBusy ? resetTarget?.id ?? null : null} onReset={requestReset} />}
-      </CardContent>
-    </Card>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={listBusy} onClick={() => void loadUsers()}>
+            {listBusy && <Spinner data-icon="inline-start" />}重试
+          </Button></AlertAction>
+        </Alert>
+      </FramePanel>}
+      {!list.loaded && list.status === 'loading' && <FramePanel>
+        <div className="flex flex-col gap-3" role="status" aria-live="polite">
+          <span className="sr-only">正在加载用户列表…</span>
+          <Skeleton className="h-10 w-full" />
+          {[0, 1, 2, 3].map(row => <Skeleton key={row} className="h-12 w-full" />)}
+        </div>
+      </FramePanel>}
+      {!list.loaded && list.status === 'error' && <FramePanel>
+        <Alert variant="destructive">
+          <AlertTitle>用户列表加载失败</AlertTitle>
+          <AlertDescription>{list.error}</AlertDescription>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={listBusy} onClick={() => void loadUsers()}>
+            {listBusy && <Spinner data-icon="inline-start" />}重试
+          </Button></AlertAction>
+        </Alert>
+      </FramePanel>}
+      {list.loaded && list.users.length === 0 && <FramePanel>
+        <EmptyState title="暂无平台用户" desc="点击「添加用户」创建第一个账号。" />
+      </FramePanel>}
+      {list.users.length > 0 && <FramePanel className="p-0">
+        <PlatformUsersTable users={list.users} resettingId={resetBusy ? resetTarget?.id ?? null : null} onReset={requestReset} />
+      </FramePanel>}
+    </Frame>
 
     <AddPlatformUserDialog open={addOpen} busy={createBusy} error={createError} onOpenChange={changeAddOpen} onSubmit={create} />
     <ResetPlatformUserPasswordDialog account={resetTarget} busy={resetBusy} error={resetError} onOpenChange={changeResetOpen} onConfirm={reset} />
     {credential && <OneTimePasswordDialog key={`${credential.action}-${credential.user.id}`} credential={credential} onClose={() => setCredential(null)} />}
-  </>
+  </div>
 }
