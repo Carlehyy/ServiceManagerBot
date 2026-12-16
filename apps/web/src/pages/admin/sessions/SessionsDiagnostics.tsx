@@ -167,7 +167,7 @@ export function SessionsDiagnosticsBar({
         <FrameHeader className="gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Database aria-hidden className="size-4 text-muted-foreground" />
-            <FrameTitle>数据诊断</FrameTitle>
+            <FrameTitle role="heading" aria-level={2}>数据诊断</FrameTitle>
             {diagnostics ? (
               <Badge variant={diagnostics.dataMode === 'shared' ? 'info-light' : 'outline'}>{dataModeLabel(diagnostics.dataMode)}</Badge>
             ) : <Badge variant="outline">旧接口无诊断</Badge>}

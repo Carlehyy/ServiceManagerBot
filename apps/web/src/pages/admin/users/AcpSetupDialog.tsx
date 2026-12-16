@@ -9,11 +9,13 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Spinner } from '@/components/spinner'
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -272,7 +274,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
         <FrameHeader className="gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <FrameTitle>{managing ? 'Agent 运行环境' : '选择 Agent'}</FrameTitle>
+              <FrameTitle role="heading" aria-level={2}>{managing ? 'Agent 运行环境' : '选择 Agent'}</FrameTitle>
               {inspection && <Badge variant="outline" className="tabular-nums">已检测到 {environments.filter(item => item.installed).length} 项</Badge>}
             </div>
             <div className="flex items-center gap-1">

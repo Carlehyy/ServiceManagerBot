@@ -235,8 +235,8 @@ export function App() {
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
-              {/* 窄屏下与右侧账户按钮同排：安装版触发器默认 28px，这里提到与默认按钮相同的 32px。 */}
-              <SidebarTrigger type="button" size="icon" className="lg:hidden" aria-label="打开导航" />
+              {/* 窄屏下与右侧账户按钮同排：安装版触发器默认 28px，这里提到与默认按钮相同的 32px；侧栏从 md 起固定展开，所以按钮到 md 就隐藏。 */}
+              <SidebarTrigger type="button" size="icon" className="md:hidden" aria-label="打开导航" />
               <AccountMenu
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}

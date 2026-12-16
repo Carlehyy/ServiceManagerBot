@@ -3,7 +3,8 @@ import { ExternalLink, FolderOpen, GraduationCap, Network } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FramePanel } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { cn } from '@/lib/utils'
 import { DOMAINS, ROLE } from '../data'
 import type { WorkFacts } from '../data/types'
@@ -263,7 +264,7 @@ export function DetailHeading({ tile }: { tile: MapTile }) {
 }
 
 /**
- * 条目详情对话框：标题区固定，正文单独滚动。
+ * 条目详情对话框：标题区固定，正文单独滚动；通栏表头，正文贴着对话框边缘滚动，内边距写在页眉与正文上。
  * 点详情里的关联内容时交给 onJump 换一条展示；关闭时交回页面清掉地址栏锚点。
  */
 export function DetailDialog({ tile, onJump, onClose }: {
@@ -272,13 +273,14 @@ export function DetailDialog({ tile, onJump, onClose }: {
   onClose: () => void
 }) {
   return <Dialog open={tile !== null} onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl">
+    <DialogContent returnFocusTo={() => tile && document.getElementById(tile.id)}
+      className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
       {tile && <>
-        <DialogHeader className="border-b border-border/80">
+        <DialogHeader className="border-b border-border/80 px-4 py-4 sm:px-6">
           <div className="flex flex-col gap-2 pr-8"><DetailHeading tile={tile} /></div>
         </DialogHeader>
         {/* 换一条内容时正文回到顶部。 */}
-        <div key={tile.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div key={tile.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
           <DetailBody tile={tile} onJump={onJump} />
         </div>
       </>}

@@ -21,6 +21,7 @@
 | 旧写法 | ReUI 写法 |
 | --- | --- |
 | `Button variant="destructive-solid"` | `variant="destructive"`；删除确认按 `AlertDialog` 范式：`AlertDialogMedia` 放红色垃圾桶图标，`AlertDialogCancel variant="ghost"`，`AlertDialogAction variant="destructive"` |
+| 没有 `DialogTrigger` 的受控对话框直接用安装版 `DialogContent`（关闭后焦点掉回页面顶部） | `DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取，关闭后焦点交还给打开它的元素 |
 | `Button variant="accent"` | `variant="outline"`（次要）或 `default`（主要）；需要表达状态时改用 `@reui/badge` |
 | `@/components/ui/badge` 及其 `warning`、`info`、`destructive` 变体 | `@/components/reui/badge` 的 `warning-light`、`info-light`、`destructive-light`；中性信息用 `outline` |
 | `@/components/ui/alert` | `@/components/reui/alert`，变体 `info`、`success`、`warning`、`destructive` |

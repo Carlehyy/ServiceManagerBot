@@ -149,7 +149,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <FrameTitle>助手列表</FrameTitle>
+        <FrameTitle role="heading" aria-level={2}>助手列表</FrameTitle>
         <FrameDescription>管理远程主机、Agent 与启用状态</FrameDescription>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -178,7 +178,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
         tableLayout={{ width: 'auto' }}
         tableClassNames={{ base: 'min-w-[48rem]' }}
       >
-        <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表" className="overflow-x-auto"><DataGridTable /></DataGridScrollArea>
+        <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表"><DataGridTable /></DataGridScrollArea>
       </DataGrid>
     </FramePanel>
   </Frame>

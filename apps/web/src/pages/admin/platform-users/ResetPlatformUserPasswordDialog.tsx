@@ -3,9 +3,10 @@ import { CircleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { accountLabel, type PlatformAccount } from './platformUsersApi'
 
 export function ResetPlatformUserPasswordDialog({ account, busy, error, onOpenChange, onConfirm }: {

@@ -1,7 +1,7 @@
 /** 会话页纯展示与状态逻辑：不访问 DOM，便于在 node 环境单测。 */
 import type { SessionDetailResult, SessionListItem, SessionsDiagnostics, SessionRole, SessionTurn, TraceStep, TurnOutbound } from './sessionsApi'
 import { fmtMs } from './sessionsApi'
-import { fmtDuration, kindLabel, outcomeLabel, roleBadgeVariant, roleLabel, roleSourceLabel, stepKindLabel, type BadgeVariant } from './sessionsFormat'
+import { fmtDuration, kindLabel, outcomeLabel, roleLabel, roleSourceLabel, stepKindLabel, type BadgeVariant } from './sessionsFormat'
 
 export type SessionKindFilter = '' | 'dm' | 'group'
 /** 角色筛选沿用后端旧三档：自定义角色在接口侧归入 team。 */
@@ -169,7 +169,7 @@ export interface RoleDisplay {
 export function roleDisplayOf(item: Pick<SessionListItem, 'role' | 'roleId' | 'roleLabel' | 'roleSource' | 'roleNote'>): RoleDisplay {
   const label = item.roleLabel || (item.role ? roleLabel(item.role) : '')
   const note = item.roleNote || ''
-  const variant = item.roleSource === 'recorded' ? 'warning-light' : roleBadgeVariant(item.role)
+  const variant = item.roleSource === 'recorded' ? 'warning-light' : 'outline'
   const title = [
     label,
     item.roleId ? `角色 ${item.roleId}` : '',

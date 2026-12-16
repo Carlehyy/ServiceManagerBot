@@ -77,6 +77,8 @@
     --color-map-alt: var(--map-alt);
     --color-map-alt-foreground: var(--map-alt-foreground);
     --color-map-alt-soft: var(--map-alt-soft);
+    --color-map-title: var(--map-title);
+    --color-map-title-alt: var(--map-title-alt);
 
     /* 圆角阶梯随 --radius 推导：控件 rounded-lg 10px，Card / Frame rounded-xl 14px */
     --radius-sm: calc(var(--radius) - 4px);
@@ -127,6 +129,9 @@
     --map-alt: #7a78d0;
     --map-alt-foreground: #ffffff;
     --map-alt-soft: rgba(91, 105, 253, 0.08);
+    /* 淡底上的文字色：填充色直接当字色对比度不够，文字用更深的一档（深色模式用更浅的一档）。 */
+    --map-title: #0958d9;
+    --map-title-alt: #5b54c9;
     /* 侧栏文字提亮到 #b4b7c3：Sidebar 自带的分组标签是 /70 透明，合成后仍达到 4.77:1。 */
     --sidebar: #1d1e26;
     --sidebar-foreground: #b4b7c3;
@@ -184,6 +189,8 @@
     /* 深色下实色条不变，模块淡底略加深，保证淡底上的标题读得清。 */
     --map-soft: rgba(24, 144, 255, 0.13);
     --map-alt-soft: rgba(122, 120, 208, 0.15);
+    --map-title: #1890ff;
+    --map-title-alt: #8f8ddd;
     --sidebar: #18191f;
     --sidebar-foreground: #b4b7c3;
     --sidebar-primary: #da3636;

@@ -10,18 +10,10 @@ export function kindLabel(kind: SessionKind | string): string {
   return KIND_LABELS[kind as SessionKind] ?? '未知'
 }
 
-export function kindBadgeVariant(_kind: SessionKind | string): BadgeVariant {
-  return 'outline'
-}
-
 const ROLE_LABELS: Record<SessionRole, string> = { admin: '管理员', team: '团队成员', guest: '游客' }
 
 export function roleLabel(role: SessionRole | string): string {
   return ROLE_LABELS[role as SessionRole] ?? '未识别'
-}
-
-export function roleBadgeVariant(_role: SessionRole | string): BadgeVariant {
-  return 'outline'
 }
 
 /** 角色展示来源的说明：接口带 roleSource 时标注角色信息的出处。 */

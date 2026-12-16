@@ -64,7 +64,8 @@ describe('独立助手清单', () => {
     const html = render(workspace)
     expect(html).toContain('aria-label="助手资源列表"')
     expect(html).toContain('min-w-[48rem]')
-    expect(html).toContain('overflow-x-auto')
+    // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
+    expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
     const hint = html.match(/<p[^>]*>左右滑动查看主机与操作<\/p>/)?.[0]
     expect(hint).toContain('sm:hidden')
     expect(hint).toContain('border-t')

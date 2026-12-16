@@ -19,9 +19,10 @@ import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Spinner } from '@/components/spinner'
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -197,7 +198,7 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
         <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <FrameTitle>人员名单</FrameTitle>
+              <FrameTitle role="heading" aria-level={2}>人员名单</FrameTitle>
               <Badge variant="outline">{whiteCount} 人在白名单</Badge>
               <Badge variant="outline">{blockedCount} 人在黑名单</Badge>
             </div>

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { PlatformUsersPage } from './PlatformUsersPage'
 import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
 import { PLATFORM_ROLE_LABELS } from './AddPlatformUserDialog'
-import { enableConfirmation } from './SetPlatformUserEnabledDialog'
+import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
 import { DEFAULT_PLATFORM_ROLE } from './platformUsersValidation'
 import type { PlatformAccount } from './platformUsersApi'
 
@@ -87,6 +87,11 @@ describe('平台用户静态渲染', () => {
     // Radix Dialog 只在客户端挂载后经 Portal 渲染，静态渲染不输出内容；这里核对驱动下拉的数据。
     expect(DEFAULT_PLATFORM_ROLE).toBe('user')
     expect(PLATFORM_ROLE_LABELS).toEqual({ admin: '管理员', user: '普通成员' })
+  })
+
+  it('停用用红色强调、启用用主色：确认按钮跟着本次操作的后果走', () => {
+    expect(confirmAccent(true)).toBe('destructive')
+    expect(confirmAccent(false)).toBe('default')
   })
 
   it('停用 / 启用确认文案按目标状态说明后果，不夹带任何凭据值', () => {

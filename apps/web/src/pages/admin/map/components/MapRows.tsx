@@ -11,6 +11,7 @@ interface Tone {
   bar: string
   /** 行首说明条与模块的淡底。 */
   soft: string
+  /** 模块标题与外链的文字色：比填充色深一档，在淡底上才读得清（令牌 --map-title）。 */
   title: string
   tile: string
   active: string
@@ -21,14 +22,14 @@ const TONES: Record<'main' | 'alt', Tone> = {
   main: {
     bar: 'bg-map-accent text-map-accent-foreground',
     soft: 'bg-map-soft',
-    title: 'text-map-accent',
+    title: 'text-map-title',
     tile: 'border-map-accent/40 hover:border-map-accent hover:bg-map-accent hover:text-map-accent-foreground',
     active: 'border-map-accent bg-map-accent text-map-accent-foreground',
   },
   alt: {
     bar: 'bg-map-alt text-map-alt-foreground',
     soft: 'bg-map-alt-soft',
-    title: 'text-map-alt',
+    title: 'text-map-title-alt',
     tile: 'border-map-alt/40 hover:border-map-alt hover:bg-map-alt hover:text-map-alt-foreground',
     active: 'border-map-alt bg-map-alt text-map-alt-foreground',
   },
@@ -105,6 +106,14 @@ function MapModuleItem({ module, tone, aligned, basis, query, hits, active, flas
   </div>
 }
 
+/** 条目的固定形态：标题按设计折成两行（列宽按两行预算计算，见 tiles.ts 的 tileMinWidth），高度随内容、最小 34px。 */
+const TILE_SHAPE = 'h-auto min-h-[34px] w-full min-w-0 gap-1.5 py-1.5 text-center leading-5 font-normal whitespace-normal'
+
+/** 待补充的条目用虚线框与弱化文字，其余用点线框加分区配色。 */
+const tileLook = (tile: MapTile, tone: Tone) => tile.pending
+  ? 'border-dashed border-border bg-card/60 text-muted-foreground hover:border-map-accent/60 hover:bg-card hover:text-foreground'
+  : cn('border-dotted bg-card text-foreground', tone.tile)
+
 function MapTileItem({ tile, tone, query, dimmed, active, flash, onOpen }: {
   tile: MapTile
   tone: Tone
@@ -114,17 +123,6 @@ function MapTileItem({ tile, tone, query, dimmed, active, flash, onOpen }: {
   flash: boolean
   onOpen: (id: string) => void
 }) {
-  // 条目是“内容块形态的按钮”：标题按设计折成两行（列宽按两行预算计算，见 tiles.ts 的 tileMinWidth），
-  // 高度随内容、最小 34px；颜色、圆角与焦点环沿用安装版 outline 按钮。
-  const className = cn(
-    'h-auto min-h-[34px] w-full min-w-0 gap-1.5 py-1.5 text-center leading-5 font-normal whitespace-normal',
-    tile.pending
-      ? 'border-dashed border-border bg-card/60 text-muted-foreground hover:border-map-accent/60 hover:bg-card hover:text-foreground'
-      : cn('border-dotted bg-card text-foreground', tone.tile),
-    dimmed && 'opacity-40',
-    active && tone.active,
-    flash && FLASH_CLASS,
-  )
   const body = <>
     {tile.index !== undefined && <span className="shrink-0 font-numeric text-xs font-semibold">{tile.index}</span>}
     <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]"><Highlight text={tile.label} query={query} /></span>
@@ -135,8 +133,13 @@ function MapTileItem({ tile, tone, query, dimmed, active, flash, onOpen }: {
     : tile.hint ? `${tile.label}：${tile.hint}` : tile.label
 
   // 条目一律走 Button：有地址的用 asChild 渲染成链接，其余点开详情。
-  const props = { id: tile.id, variant: 'outline' as const, className, title, 'aria-label': tile.label }
+  // 取 link 变体是为了只要按钮的基础形态：outline 变体自带的深色模式边框与底色会压掉这里的分区配色。
+  const shared = { id: tile.id, variant: 'link' as const, title, 'aria-label': tile.label }
   return tile.href
-    ? <Button {...props} asChild><a href={tile.href} target="_blank" rel="noopener noreferrer">{body}</a></Button>
-    : <Button {...props} type="button" aria-haspopup="dialog" onClick={() => onOpen(tile.id)}>{body}</Button>
+    ? <Button {...shared} asChild
+      className={cn(TILE_SHAPE, 'hover:no-underline', tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>
+      <a href={tile.href} target="_blank" rel="noopener noreferrer">{body}</a>
+    </Button>
+    : <Button {...shared} type="button" aria-haspopup="dialog" onClick={() => onOpen(tile.id)}
+      className={cn(TILE_SHAPE, tileLook(tile, tone), dimmed && 'opacity-40', active && tone.active, flash && FLASH_CLASS)}>{body}</Button>
 }

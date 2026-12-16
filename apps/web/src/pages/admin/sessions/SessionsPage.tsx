@@ -394,7 +394,7 @@ export function SessionsPage() {
       <Frame spacing="sm" className="min-w-0">
         <FrameHeader className="gap-3">
           <div className="flex min-w-0 flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
-            <div className="flex min-w-0 flex-col gap-0.5"><FrameTitle>会话列表</FrameTitle><FrameDescription>按人员、场景与执行状态筛选</FrameDescription></div>
+            <div className="flex min-w-0 flex-col gap-0.5"><FrameTitle role="heading" aria-level={2}>会话列表</FrameTitle><FrameDescription>按人员、场景与执行状态筛选</FrameDescription></div>
             <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center xl:justify-end">
               <div className="w-full sm:w-56">
                 <Label htmlFor="session-person" className="sr-only">人员工号</Label>

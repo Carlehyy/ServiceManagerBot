@@ -84,9 +84,10 @@ export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: Rou
   const tabs = searchableTabs(role)
   const visible = tabs.filter(([path]) => !HIDDEN_ROUTES.includes(path))
   const hidden = ADMIN_TABS.filter(([path]) => HIDDEN_ROUTES.includes(path))
+  // 匹配用标签加路径：输入 push、sessions 这样的路径词也能搜到页面。
   const item = ([path, label]: readonly [RoutePath, string]) => {
     const Icon = ROUTE_ICONS[path]
-    return <CommandItem key={path} value={label} onSelect={() => go(path)}>
+    return <CommandItem key={path} value={`${label} ${path}`} onSelect={() => go(path)}>
       <Icon /><span>{label}</span><CommandShortcut className="font-mono">{path}</CommandShortcut>
     </CommandItem>
   }

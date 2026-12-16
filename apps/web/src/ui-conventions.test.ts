@@ -24,6 +24,12 @@ const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
  * 新增这类按钮先在 DESIGN.md「最高优先级约束」登记理由，再把文件加进来。
  */
 const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx'])
+/** 通栏表头的对话框：正文要贴着对话框边缘滚动，所以内容区不写内边距，页眉与正文各自留白。 */
+const EDGE_TO_EDGE_DIALOGS = new Set(['./pages/admin/map/components/DetailDialog.tsx'])
+/** 受控对话框的内容部件：只有 dialog-content 这一处会在关闭后把焦点交还给触发元素。 */
+const DIALOG_CONTENTS = new Set(['DialogContent', 'AlertDialogContent'])
+const DIALOG_CONTENT_SOURCE = '@/components/dialog-content'
+const DIALOG_CONTENT_WRAPPER = './components/dialog-content.tsx'
 /** ReUI 规定的行内状态文字成对写法（浅色用 -foreground、深色用裸色），是页面里唯一允许的 dark: 覆盖。 */
 const DARK_STATUS_TEXT_PAIR = /\bdark:text-(?:success|warning|info|destructive)(?=["'`\s])/g
 
@@ -154,8 +160,11 @@ function walk(node: Node, visit: (node: Node) => void) {
   }
 }
 
-/** 取 className 表达式里的全部类名字符串（字符串字面量、模板字符串、cn() 的参数）。 */
-function classNameTokens(expr: unknown): string[] {
+/**
+ * 取 className 表达式里的全部类名字符串（字符串字面量、模板字符串、cn() 的参数）。
+ * constants 是同文件顶层的字符串常量，className 里用名字引用它们时按常量解析。
+ */
+function classNameTokens(expr: unknown, constants: Map<string, string[]> = new Map()): string[] {
   if (!expr) return []
   const tokens: string[] = []
   const add = (text: string) => tokens.push(...text.split(/\s+/).filter(Boolean))
@@ -163,9 +172,28 @@ function classNameTokens(expr: unknown): string[] {
     if (node.type === 'StringLiteral') add((node as unknown as { value: string }).value)
     else if (node.type === 'TemplateLiteral') {
       (node as unknown as { quasis: Array<{ value: { cooked: string | null } }> }).quasis.forEach(quasi => add(quasi.value.cooked ?? ''))
+    } else if (node.type === 'Identifier') {
+      const constant = constants.get((node as unknown as { name: string }).name)
+      if (constant) tokens.push(...constant)
     }
   })
   return tokens
+}
+
+/** 文件顶层的字符串常量：字面量，或只用字面量拼成的 cn()。 */
+function stringConstants(program: Node): Map<string, string[]> {
+  const constants = new Map<string, string[]>()
+  for (const statement of program.body as Node[]) {
+    if (statement.type !== 'VariableDeclaration') continue
+    for (const declaration of statement.declarations as Array<{ id: Node; init?: Node }>) {
+      const init = declaration.init
+      if (declaration.id.type !== 'Identifier' || !init) continue
+      const literal = init.type === 'StringLiteral' || init.type === 'TemplateLiteral'
+      const joined = init.type === 'CallExpression' && (init.callee as Node).type === 'Identifier' && (init.callee as unknown as { name: string }).name === 'cn'
+      if (literal || joined) constants.set((declaration.id as unknown as { name: string }).name, classNameTokens(init))
+    }
+  }
+  return constants
 }
 
 type AstViolation = { id: string; message: string }
@@ -184,12 +212,13 @@ function checkJsxAst(name: string, source: string): AstViolation[] {
     }
   })
   const line = (node: Node) => ((node as { loc?: { start: { line: number } } }).loc?.start.line ?? 0)
+  const constants = stringConstants(ast.program)
   walk(ast.program, node => {
     if (node.type !== 'JSXOpeningElement') return
     const element = node as unknown as { name: { type: string; name?: string }; attributes: JsxAttribute[] }
     if (element.name.type !== 'JSXIdentifier' || !element.name.name) return
     const attribute = element.attributes.find(attr => attr.type === 'JSXAttribute' && attr.name.name === 'className') as JsxAttribute | undefined
-    const tokens = attribute ? classNameTokens(attribute.value) : []
+    const tokens = attribute ? classNameTokens(attribute.value, constants) : []
     const where = `${name}:${line(node)} <${element.name.name}>`
     // 原生容器不来自 import，必须在 origin 判断之前检查。
     if (/^(div|section|article)$/.test(element.name.name)) {
@@ -202,16 +231,29 @@ function checkJsxAst(name: string, source: string): AstViolation[] {
     if (!origin) return
     const [component, from] = origin.split(' @ ')
     if (from.startsWith('@/components/') && STYLE_OWNED.has(component)) {
+      const heights = tokens.filter(token => STYLE_CLASSES[0][0].test(token))
+      // 内容块按钮的高度只能写成 h-auto 加一个 min-h-*，两者成对出现（见 CONTENT_BLOCK_BUTTONS）。
+      const contentBlock = component === 'Button' && CONTENT_BLOCK_BUTTONS.has(name) && heights.length > 0
+      if (contentBlock) {
+        const paired = heights.length === 2 && heights.includes('h-auto') && heights.some(token => /^min-h-\S+$/.test(token))
+        if (!paired) violations.push({ id: 'content-block-height', message: `${where}：内容块按钮的高度只能写成 h-auto 加一个 min-h-*` })
+      }
       for (const token of tokens) {
         const owned = STYLE_CLASSES.find(([pattern]) => pattern.test(token))
         // 多行文本域需要更高的最小高度，允许把最小高度写在部件上。
         if (owned && component === 'Textarea' && owned[1] === '高度' && /^\s*min-h-/.test(` ${token}`)) continue
-        // 标题会折行的内容块按钮：高度随内容，只保留最小高度（见 CONTENT_BLOCK_BUTTONS）。
-        if (owned && component === 'Button' && owned[1] === '高度' && CONTENT_BLOCK_BUTTONS.has(name) && /^(?:h-auto|min-h-)/.test(token)) continue
+        if (owned && owned[1] === '高度' && contentBlock) continue
         if (owned) violations.push({ id: 'style-owned-class', message: `${where}：${owned[1]}由风格拥有（${token}），改用 size / variant / spacing` })
       }
     }
-    if (from.startsWith('@/components/') && PADDING_SLOTS.has(component)) {
+    // 受控对话框没有触发器可交还焦点：内容部件用带焦点交还的 dialog-content，或者自己写出 onCloseAutoFocus。
+    if (from.startsWith('@/components/') && DIALOG_CONTENTS.has(component) && from !== DIALOG_CONTENT_SOURCE && name !== DIALOG_CONTENT_WRAPPER
+      && !element.attributes.some(attr => attr.type === 'JSXAttribute' && attr.name.name === 'onCloseAutoFocus')) {
+      violations.push({ id: 'dialog-content-without-return-focus', message: `${where}：受控对话框的内容部件从 @/components/dialog-content 取；要自己决定焦点去向时写出 onCloseAutoFocus` })
+    }
+    // 通栏表头的对话框自己安排页眉与正文的留白，只在 EDGE_TO_EDGE_DIALOGS 里登记过的文件放开。
+    const edgeToEdge = EDGE_TO_EDGE_DIALOGS.has(name) && (component === 'DialogContent' || component === 'DialogHeader')
+    if (from.startsWith('@/components/') && PADDING_SLOTS.has(component) && !edgeToEdge) {
       for (const token of tokens) {
         if (!PADDING_CLASS.test(` ${token}`)) continue
         if (component === 'FramePanel' && token === 'p-0') continue
@@ -259,6 +301,40 @@ describe('界面约定', () => {
   it('部件与槽位上不写风格拥有的尺寸类，面板不用 div 手写', () => {
     const violations = files.flatMap(({ name, source }) => checkJsxAst(name, source).map(v => v.message))
     expect(violations).toEqual([])
+  })
+
+  it('内容块按钮的高度只放行成对的 h-auto 与 min-h-*，同文件的字符串常量也算数', () => {
+    const source = (height: string) => [
+      "import { Button } from '@/components/ui/button'",
+      `const SHAPE = '${height}'`,
+      'export const Tile = () => <Button variant="link" className={cn(SHAPE, tileLook(tile), \'opacity-40\')} />',
+    ].join('\n')
+    const ids = (name: string, height: string) => checkJsxAst(name, source(height)).map(v => v.id)
+    const mapRows = './pages/admin/map/components/MapRows.tsx'
+    expect(ids(mapRows, 'h-auto min-h-[34px] w-full')).toEqual([])
+    expect(ids(mapRows, 'min-h-[34px]')).toEqual(['content-block-height'])
+    expect(ids(mapRows, 'h-auto min-h-[34px] h-40')).toEqual(['content-block-height'])
+    expect(ids('./pages/admin/users/Other.tsx', 'h-auto min-h-[34px]')).toEqual(['style-owned-class', 'style-owned-class'])
+  })
+
+  it('受控对话框的内容部件从 dialog-content 取，或者自己写出 onCloseAutoFocus', () => {
+    const page = (source: string, extra = '') => [
+      `import { DialogContent } from '${source}'`,
+      `export const Panel = () => <DialogContent${extra} className="sm:max-w-md" />`,
+    ].join('\n')
+    const other = './pages/admin/users/Other.tsx'
+    expect(checkJsxAst(other, page(DIALOG_CONTENT_SOURCE))).toEqual([])
+    expect(checkJsxAst(other, page('@/components/ui/dialog', ' onCloseAutoFocus={focusBack}'))).toEqual([])
+    expect(checkJsxAst(other, page('@/components/ui/dialog')).map(v => v.id)).toEqual(['dialog-content-without-return-focus'])
+  })
+
+  it('只有登记过的对话框可以自己安排页眉与正文的留白', () => {
+    const page = [
+      "import { DialogContent, DialogHeader } from '@/components/dialog-content'",
+      'export const Detail = () => <DialogContent className="p-0"><DialogHeader className="px-4" /></DialogContent>',
+    ].join('\n')
+    expect(checkJsxAst('./pages/admin/map/components/DetailDialog.tsx', page)).toEqual([])
+    expect(checkJsxAst('./pages/admin/users/Other.tsx', page).map(v => v.id)).toEqual(['slot-padding', 'slot-padding'])
   })
 
   it('安装产物不得手改', () => {

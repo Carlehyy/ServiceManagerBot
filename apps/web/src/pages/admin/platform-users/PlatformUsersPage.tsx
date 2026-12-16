@@ -243,7 +243,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
         <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <FrameTitle>平台账号</FrameTitle>
+              <FrameTitle role="heading" aria-level={2}>平台账号</FrameTitle>
               {list.loaded && <Badge variant="outline">{list.users.length} 个账号</Badge>}
             </div>
             <FrameDescription>这里仅管理平台登录资格，不改变消息路由名单或权限策略。</FrameDescription>
@@ -280,7 +280,10 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
         </Alert>
       </FramePanel>}
       {list.loaded && list.users.length === 0 && <FramePanel>
-        <EmptyState title="暂无平台用户" desc="点击「添加用户」创建第一个账号。" />
+        <EmptyState title="暂无平台用户" desc="创建第一个平台登录账号，初始密码由服务端生成。"
+          action={<Button type="button" size="sm" disabled={actionsLocked} onClick={openCreate}>
+            <UserPlus data-icon="inline-start" />添加用户
+          </Button>} />
       </FramePanel>}
       {list.users.length > 0 && <FramePanel className="p-0">
         <PlatformUsersTable users={list.users} currentUsername={currentUsername} pending={pending}

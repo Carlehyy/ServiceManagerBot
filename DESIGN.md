@@ -13,10 +13,10 @@
 
 ## 最高优先级约束
 
-这五条只有第 2 条末尾列出的两处登记过的例外，`apps/web/src/ui-conventions.test.ts` 与 `npm test` 会拦住违反它们的提交。
+这五条只有第 2 条末尾列出的三处登记过的例外，`apps/web/src/ui-conventions.test.ts` 与 `npm test` 会拦住违反它们的提交。
 
 1. **组件只来自两个安装目录。** `@/components/reui/*`（ReUI 原语）与 `@/components/ui/*`（ReUI 风格下的 shadcn 组件）。没有手写面板、手写表格、手写弹窗、原生 `<button>` / `<input>` / `<select>` / `<table>`，没有第二套组件库。
-2. **尺寸由风格拥有。** 不在 `Button`、`Input`、`SelectTrigger`、`Card`、`Frame`、`Badge`、`Alert` 等部件上写 `h-*`、`rounded-*`（`rounded-full` 除外）、`px-*`、`py-*`、`shadow-*` 或字号类。密度只通过 `size`、`variant`、`Card size="sm"`、`Frame spacing` 表达；`className` 只写布局（位置、宽度、`gap`、`min-w-0`、`flex-1`）。登记过的例外只有两处：多行 `Textarea` 可写 `min-h-*`；**标题会折行的内容块按钮**（作战地图条目、详情里的链接片）可写 `h-auto` + `min-h-*` + `whitespace-normal`，高度随内容、最小高度与同尺寸按钮相当（链接片 24px，地图条目 34px）。不要为“对齐”沿用这种写法；确有新的内容块按钮时先在这里写明理由，再把文件加进守卫的白名单。
+2. **尺寸由风格拥有。** 不在 `Button`、`Input`、`SelectTrigger`、`Card`、`Frame`、`Badge`、`Alert` 等部件上写 `h-*`、`rounded-*`（`rounded-full` 除外）、`px-*`、`py-*`、`shadow-*` 或字号类。密度只通过 `size`、`variant`、`Card size="sm"`、`Frame spacing` 表达；`className` 只写布局（位置、宽度、`gap`、`min-w-0`、`flex-1`）。登记过的例外只有三处：多行 `Textarea` 可写 `min-h-*`；**标题会折行的内容块按钮**（作战地图条目、详情里的链接片）可写 `h-auto` + `min-h-*` + `whitespace-normal`，高度随内容、最小高度与同尺寸按钮相当（链接片 24px，地图条目 34px），`h-auto` 与 `min-h-*` 成对出现；**通栏表头的对话框**（作战地图详情）内容区写 `p-0`，内边距落在 `DialogHeader` 与正文上。不要为“对齐”沿用这种写法；确有新的内容块按钮时先在这里写明理由，再把文件加进守卫的白名单。
 3. **颜色只来自语义令牌。** 页面里没有十六进制色值、没有 `bg-red-500` 这类裸调色板表示状态、没有 `text-white` / `bg-black`、没有页面私有的颜色变量、没有 `dark:` 覆盖（深浅色差异全部由 `index.css` 的 `.dark` 令牌承担）。状态色只通过 `@reui/badge` 与 `@reui/alert` 的变体表达。
 4. **间距用父级 `gap-*`。** 不用 `space-x-*` / `space-y-*`，不用子元素 `mt-*` / `ml-*` 排版同级内容。
 5. **字号不小于 `text-xs`。** 正文 `text-sm`（14px），辅助信息 `text-xs`（12px）；不出现 `text-[11px]`、`text-[13px]` 这类任意值（登录页标语等展示性大字除外，且只用于放大）。
@@ -124,6 +124,7 @@
 - **浅色下不要用 `text-success`、`text-warning` 作正文。** 行内状态文字写 `text-success-foreground dark:text-success` 这类成对类。深色下 `info` 文字对比度不足 4.5:1：需要阅读的文字用 `text-foreground`，只给图标上色。
 - **实色底上不用 `*-foreground` 以外的文字色，也不在实色 `bg-<state>` 上用 `text-<state>-foreground`。** 实色徽章与实色按钮自带正确的文字色。
 - **状态色不外溢。** 不给 `Card`、`Frame`、图标底座随意加状态色；唯一的彩色块是徽章、提示条和对话框里的 `AlertDialogMedia`（红色淡底 + 垃圾桶图标）。
+- 作战地图只用 `index.css` 的 `map-*` 令牌：填充、描边用 `map-accent` / `map-alt`；淡底上的文字（模块标题、外链）用 `map-title` / `map-title-alt`，比填充色深一档，浅色与深色模式都达到 4.5:1。地图条目按钮取 `variant="link"`：安装版 `outline` 变体自带深色模式的边框与底色覆盖，会压掉分区配色。
 - **深色模式逐项检查。** 令牌会自动切换；任何手写颜色都要同时看两种主题的对比度（正文 ≥ 4.5:1）。
 - **彩色底上的文字不用透明度。** 实色按钮、侧栏选中态、品牌横幅上的字一律不透明；需要弱化层级时换更小的字号或换成中性色文字，不要降低透明度。
 
@@ -243,7 +244,7 @@
 
 ### 表格
 
-- 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useReactTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数同时传给 `rowCount` 与 `recordCount`。
+- 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数同时传给 `rowCount` 与 `recordCount`。
 - 纯展示的短列表用 `Table`（`TableHeader` / `TableBody` / `TableRow` / `TableHead` / `TableCell`），放在 `Frame` 或 `Card` 里。
 - 表头不写字号、颜色、字重覆盖类，也不加底色：`Table` 与 `data-grid` 各自的默认表头就是外观基线。
 - 行操作用 `variant="ghost" size="sm"` 的文字按钮或 `size="icon-xs"` 的图标按钮，对齐行尾；超过两个操作收进 `DropdownMenu`。
@@ -253,14 +254,15 @@
 ### 表单
 
 - 结构固定为 `Field` → `FieldLabel` → 控件 → 可选 `FieldDescription` / `FieldError`；`FieldGroup` 负责间距。
-- 标签在上，一句话说明在控件下方；必填不另加星号，错误用 `FieldError` 表达。
+- 标签在上，一句话说明在控件下方；必填项在标签后加 `RequiredMark`（红色星号），选填项不标，默认值写进说明；错误用 `FieldError` 就近表达。
 - 一个表单一个主操作；按钮行放在 `DialogFooter` 或 `CardFooter`，取消在左（`variant="ghost"`），主操作在右。
 - 弹层与筛选行里的表单控件都用默认尺寸。
 
 ### 弹层
 
 - 表单与设置用 `Dialog`（点遮罩可关）；必须回答的确认用 `AlertDialog`；侧滑用 `Sheet`；轻量选择用 `DropdownMenu` / `Popover`。
-- `DialogContent` 的宽度用 `className` 上的 `sm:max-w-*` 表达，不改圆角与内边距。
+- `DialogContent` 的宽度用 `className` 上的 `sm:max-w-*` 表达，不改圆角与内边距；登记过的例外只有作战地图详情（通栏表头、正文贴边滚动）。
+- 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，深链直接打开的用 `returnFocusTo` 指定去处。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
 - 所有可关闭的弹层支持 `Esc`；打开时焦点进入首个字段或标题，关闭后回到触发元素。
 
 ### 三态
