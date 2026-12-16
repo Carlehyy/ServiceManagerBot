@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, normalizeRoute, resolveAuthorizedLocation, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
+import { isManagedPath, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -25,7 +25,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
-const MapPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.MapPage })))
+const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage })))
 const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
 const CommunityPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.CommunityPage })))
@@ -176,14 +176,19 @@ export function App() {
   }, [clearSession, enter])
 
   // 侧栏与全局搜索入口：进入页面；已在同一页时清掉分区锚点并回到页顶。
-  const navigate = useCallback((path: RoutePath) => {
-    const outcome = resolveNav({ pathname: path, search: '', hash: '' }, currentLocation(), userRef.current?.role)
+  // 带 hash 时是跳到页内落点（全局搜索命中作战地图条目）：改写地址后通知页面展开并高亮目标。
+  const navigate = useCallback((path: RoutePath, hash?: string) => {
+    const outcome = resolveNav({ pathname: path, search: '', hash: hash ? `#${hash}` : '' }, currentLocation(), userRef.current?.role)
     if (outcome.type === 'push') {
       window.history.pushState({}, '', outcome.url)
       setRoute(outcome.route)
       setSection(outcome.section)
+    } else if (outcome.type === 'native') {
+      // 同页锚点本来交给浏览器原生滚动；这里是程序跳转，没有点击可交托，地址由这里改写。
+      window.history.pushState({}, '', `${path}#${hash ?? ''}`)
     }
     scrollMainToTop()
+    if (hash) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
   }, [])
 
   const logout = async () => {
@@ -223,7 +228,8 @@ export function App() {
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh overflow-hidden">
           <AppSidebar route={route} section={section} navigate={navigate} />
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+          {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
+          <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
               <SidebarTrigger className="mr-1 lg:hidden" aria-label="打开导航" />
               <AccountMenu

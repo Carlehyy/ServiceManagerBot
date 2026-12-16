@@ -48,6 +48,13 @@
     --color-chart-3: var(--chart-3);
     --color-chart-2: var(--chart-2);
     --color-chart-1: var(--chart-1);
+    /* 作战地图：分区色与辅助色各一组（实色条、条上的文字、模块淡底）。 */
+    --color-map-accent: var(--map-accent);
+    --color-map-accent-foreground: var(--map-accent-foreground);
+    --color-map-soft: var(--map-soft);
+    --color-map-alt: var(--map-alt);
+    --color-map-alt-foreground: var(--map-alt-foreground);
+    --color-map-alt-soft: var(--map-alt-soft);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -119,6 +126,13 @@
     --chart-3: #f0a43c;
     --chart-4: #b42318;
     --chart-5: #7457dd;
+    /* 作战地图沿用变更知识地图的蓝、紫两色；想与品牌红一致时只改这里。 */
+    --map-accent: #1890ff;
+    --map-accent-foreground: #ffffff;
+    --map-soft: rgba(24, 144, 255, 0.08);
+    --map-alt: #7a78d0;
+    --map-alt-foreground: #ffffff;
+    --map-alt-soft: rgba(91, 105, 253, 0.08);
     --radius: 0.625rem;
     --sidebar: #1d1e26;
     --sidebar-foreground: #a9acb8;
@@ -186,6 +200,9 @@
     --chart-3: #f6b355;
     --chart-4: #ff7b72;
     --chart-5: #a894ff;
+    /* 深色下实色条不变，模块淡底略加深，保证淡底上的标题读得清。 */
+    --map-soft: rgba(24, 144, 255, 0.13);
+    --map-alt-soft: rgba(122, 120, 208, 0.15);
     --sidebar: #18191f;
     --sidebar-foreground: #a9acb8;
     --sidebar-primary: #ef4f4f;
