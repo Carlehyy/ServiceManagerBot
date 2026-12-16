@@ -1,5 +1,5 @@
 {
-  "_comment": "模板：复制为 config/config.json 后按本机修改。凭据（agent_app_id/agent_api_key/ws_secret/codehub_token）放 config/secrets.json，不放这里。字段说明见 config.schema.json。本机 ACP Agent 的启动命令、参数、工作目录与环境变量只登记在 eabot_config/acp-agents.json（模板 acp-agents.example.json），不放这里，管理后台也不读写。",
+  "_comment": "模板：复制为 config/config.json 后按本机修改。凭据（agent_app_id/agent_api_key/ws_secret/codehub_token）放 config/secrets.json，不放这里。字段说明见 config.schema.json。旧机主 ACP 登记入口已退役；TypeScript 现行 SSH 助手配置见 docs/architecture/local-acp.md。",
   "group_id": "490481024",
   "group_ids": [
     "1028026356555883083",

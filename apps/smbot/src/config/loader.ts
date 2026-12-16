@@ -1,7 +1,8 @@
 
-import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync, renameSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
+import { atomicWriteText } from "./atomic-write.js"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { validateAclValues } from "../acl/index.js"
 import { ACCESS_POLICY_KEY, accessPolicyIsCanonical, emptyAccessPolicy, readAccessPolicy, validateAccessPolicy, type AccessPolicy } from "../acl/access-policy.js"
@@ -118,6 +119,11 @@ export class ConfigLoader {
       if (missing.length) return { ok: false, status: 400, errors: missing.map(([id, role]) => (
         status === "invalid" ? `ACP 登记配置无效，无法校验角色 ${id} 的绑定` : `角色 ${id} 绑定了未登记的 ACP Agent ${role.agentId}`
       ) ) }
+      // 成员名下的个人助手不能进入共享的 WeLink 角色：保存策略时按归属拒绝（运行时路由还会再拦一次）。
+      const personal = changedBindings.filter(([, role]) => !this.acpRegistry.shareable(role.agentId!))
+      if (personal.length) {
+        return { ok: false, status: 400, errors: personal.map(([id]) => `角色 ${id} 不能绑定个人助手（仅管理员名下的助手可用于共享角色）`) }
+      }
     }
     const invalidBindings = Object.keys(policy.adminBindings).filter((key) => !operatorIds.has(key))
     if (invalidBindings.length) return { ok: false, status: 400, errors: ["存在无效的后台账号绑定"] }
@@ -220,13 +226,7 @@ export class ConfigLoader {
   }
 }
 
-export function atomicWriteText(filePath: string, text: string, maxBytes = 2 * 1024 * 1024): void {
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`内容超过 ${maxBytes} 字节`)
-  mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = filePath + ".tmp"
-  writeFileSync(tmp, text, "utf8")
-  renameSync(tmp, filePath)
-}
+export { atomicWriteText }
 
 export function atomicWriteJson(filePath: string, obj: unknown, maxBytes?: number): void {
   atomicWriteText(filePath, JSON.stringify(obj, null, 2) + "\n", maxBytes)

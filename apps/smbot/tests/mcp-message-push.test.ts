@@ -79,6 +79,9 @@ function makeBase(tag: string, withPolicy = false): string {
       id,
       username: `mcp-admin-${id}`,
       passwordHash: hashPassword(`pw-mcp-${id}`),
+      // 管理接口按角色授权：无角色的旧账号迁为普通成员，这里显式声明为管理员。
+      role: "admin" as const,
+      enabled: true,
       mustChangePassword: false,
       createdAt: ts,
       updatedAt: ts,
@@ -802,7 +805,9 @@ describe("MCP 密钥管理（生产装配停用形态）：GET/DELETE 自有键�
       payload: { name: "停用期新键", scope: "whitelist", recipients: ["t00900002"] },
     })
     expect(cross.statusCode).toBe(403)
-    expect(cross.json().code).toBe("cross_origin")
+    // 经 registerAdminRoutes 装配时，全局路由守卫先于密钥路由自己的同源校验拒绝（同为 403）。
+    expect(cross.json().code).toBe("origin_rejected")
+    expect(cross.headers["cache-control"]).toContain("no-store")
 
     const post = await adminApp.inject({
       method: "POST", url: KEYS_URL,

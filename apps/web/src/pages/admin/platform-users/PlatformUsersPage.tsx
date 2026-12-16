@@ -10,11 +10,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { AddPlatformUserDialog } from './AddPlatformUserDialog'
 import { OneTimePasswordDialog, type OneTimeCredential } from './OneTimePasswordDialog'
 import {
-  createPlatformUser, listPlatformUsers, platformUserErrorMessage, resetPlatformUserPassword,
+  createPlatformUser, listPlatformUsers, platformUserErrorMessage, resetPlatformUserPassword, setPlatformUserEnabled,
   type CreatePlatformUserInput, type PlatformAccount,
 } from './platformUsersApi'
-import { PlatformUsersTable } from './PlatformUsersTable'
+import { PlatformUsersTable, type AccountActionPending } from './PlatformUsersTable'
 import { ResetPlatformUserPasswordDialog } from './ResetPlatformUserPasswordDialog'
+import { SetPlatformUserEnabledDialog } from './SetPlatformUserEnabledDialog'
 
 export type { PlatformAccount } from './platformUsersApi'
 
@@ -27,7 +28,7 @@ type ListState = {
 
 const INITIAL_LIST: ListState = { users: [], loaded: false, status: 'loading', error: '' }
 
-export function PlatformUsersPage() {
+export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: string }) {
   const [list, setList] = useState<ListState>(INITIAL_LIST)
   const [listBusy, setListBusy] = useState(true)
   const [credential, setCredential] = useState<OneTimeCredential | null>(null)
@@ -37,10 +38,14 @@ export function PlatformUsersPage() {
   const [resetTarget, setResetTarget] = useState<PlatformAccount | null>(null)
   const [resetBusy, setResetBusy] = useState(false)
   const [resetError, setResetError] = useState('')
+  const [enabledTarget, setEnabledTarget] = useState<PlatformAccount | null>(null)
+  const [enabledBusy, setEnabledBusy] = useState(false)
+  const [enabledError, setEnabledError] = useState('')
   const mounted = useRef(false)
   const listRequest = useRef(0)
   const createLock = useRef(false)
   const resetLock = useRef(false)
+  const enabledLock = useRef(false)
   const operationEpoch = useRef(0)
 
   const loadUsers = useCallback(async (successNotice?: string) => {
@@ -76,12 +81,16 @@ export function PlatformUsersPage() {
       setCredential(null)
       setAddOpen(false)
       setResetTarget(null)
+      setEnabledTarget(null)
       setCreateError('')
       setResetError('')
+      setEnabledError('')
       setCreateBusy(false)
       setResetBusy(false)
+      setEnabledBusy(false)
       createLock.current = false
       resetLock.current = false
+      enabledLock.current = false
     }
     window.addEventListener('pagehide', destroySensitiveState)
     window.addEventListener('smbot:unauthorized', destroySensitiveState)
@@ -95,7 +104,7 @@ export function PlatformUsersPage() {
   }, [loadUsers])
 
   const openCreate = () => {
-    if (createLock.current || resetLock.current) return
+    if (createLock.current || resetLock.current || enabledLock.current) return
     setCreateError('')
     setAddOpen(true)
   }
@@ -135,7 +144,7 @@ export function PlatformUsersPage() {
   }
 
   const requestReset = (account: PlatformAccount) => {
-    if (resetLock.current || createLock.current) return
+    if (resetLock.current || createLock.current || enabledLock.current) return
     setResetError('')
     setResetTarget(account)
   }
@@ -173,12 +182,60 @@ export function PlatformUsersPage() {
     }
   }
 
+  const requestToggleEnabled = (account: PlatformAccount) => {
+    if (enabledLock.current || resetLock.current || createLock.current) return
+    setEnabledError('')
+    setEnabledTarget(account)
+  }
+
+  const changeEnabledOpen = (open: boolean) => {
+    if (!open && enabledLock.current) return
+    if (!open) {
+      setEnabledTarget(null)
+      setEnabledError('')
+    }
+  }
+
+  const toggleEnabled = async (account: PlatformAccount) => {
+    if (enabledLock.current || !mounted.current) return
+    enabledLock.current = true
+    const epoch = operationEpoch.current
+    setEnabledBusy(true)
+    setEnabledError('')
+    const enabling = !account.enabled
+    try {
+      // 请求体只带目标状态：确认弹窗里的账号是打开时的快照，不随列表刷新变化。
+      await setPlatformUserEnabled(account.id, enabling)
+      if (!mounted.current || epoch !== operationEpoch.current) return
+      setEnabledTarget(null)
+      toast.success(enabling ? '账号已启用' : '账号已停用，其登录会话已失效')
+      void loadUsers(enabling ? '账号已启用' : '账号已停用')
+    } catch (error) {
+      if (mounted.current && epoch === operationEpoch.current) {
+        setEnabledError(platformUserErrorMessage(error, enabling ? '启用失败，请稍后重试' : '停用失败，请稍后重试'))
+      }
+    } finally {
+      if (epoch === operationEpoch.current) {
+        enabledLock.current = false
+        if (mounted.current) setEnabledBusy(false)
+      }
+    }
+  }
+
+  // 任一行内操作进行中都锁住全部操作入口，避免同一账号被并发重置与停用。
+  const pending: AccountActionPending | null = resetBusy && resetTarget
+    ? { kind: 'reset', id: resetTarget.id }
+    : enabledBusy && enabledTarget
+      ? { kind: enabledTarget.enabled ? 'disable' : 'enable', id: enabledTarget.id }
+      : null
+  const actionsLocked = createBusy || resetBusy || enabledBusy
+
   return <>
-    <PageHead title="用户管理" desc="管理平台登录账号、初始密码与密码重置。" right={<>
+    <PageHead title="用户管理" desc="管理平台登录账号：开通、角色、启用状态与密码重置。" right={<>
       <Button type="button" variant="outline" size="sm" disabled={listBusy} onClick={() => void loadUsers()}>
         {listBusy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新
       </Button>
-      <Button type="button" size="sm" disabled={createBusy || resetBusy} onClick={openCreate}>
+      <Button type="button" size="sm" disabled={actionsLocked} onClick={openCreate}>
         <UserPlus data-icon="inline-start" />添加用户
       </Button>
     </>} />
@@ -203,12 +260,14 @@ export function PlatformUsersPage() {
           action={<Button type="button" variant="outline" disabled={listBusy} onClick={() => void loadUsers()}>重试</Button>} />}
         {list.loaded && list.users.length === 0 && <EmptyState title="暂无平台用户" desc="点击「添加用户」创建第一个账号。"
           action={<Button type="button" onClick={openCreate}><Plus data-icon="inline-start" />添加用户</Button>} />}
-        {list.users.length > 0 && <PlatformUsersTable users={list.users} resettingId={resetBusy ? resetTarget?.id ?? null : null} onReset={requestReset} />}
+        {list.users.length > 0 && <PlatformUsersTable users={list.users} currentUsername={currentUsername} pending={pending}
+          onReset={requestReset} onToggleEnabled={requestToggleEnabled} />}
       </CardContent>
     </Card>
 
     <AddPlatformUserDialog open={addOpen} busy={createBusy} error={createError} onOpenChange={changeAddOpen} onSubmit={create} />
     <ResetPlatformUserPasswordDialog account={resetTarget} busy={resetBusy} error={resetError} onOpenChange={changeResetOpen} onConfirm={reset} />
+    <SetPlatformUserEnabledDialog account={enabledTarget} busy={enabledBusy} error={enabledError} onOpenChange={changeEnabledOpen} onConfirm={toggleEnabled} />
     {credential && <OneTimePasswordDialog key={`${credential.action}-${credential.user.id}`} credential={credential} onClose={() => setCredential(null)} />}
   </>
 }
