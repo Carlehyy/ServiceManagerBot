@@ -59,8 +59,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
 /** 侧栏分组与页面顺序。 */
 export const NAV_GROUPS: Array<{ label: string; paths: RoutePath[] }> = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
-  { label: '共享', paths: ['/community'] },
-  { label: '知识治理', paths: ['/knowledge'] },
+  { label: '共享', paths: ['/community', '/knowledge'] },
   { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
 ]
 

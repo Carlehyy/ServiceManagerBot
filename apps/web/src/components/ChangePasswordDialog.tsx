@@ -10,7 +10,7 @@ import { Spinner } from '@/components/ui/spinner'
 export const MIN_LEN = 8
 
 /** 修改密码弹窗。forced 时不可点遮罩关闭，但仍可选择稍后再改。 */
-export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { open: boolean; forced: boolean; onClose: () => void; onChanged: () => void }) {
+export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged }: { open: boolean; forced: boolean; trigger?: HTMLButtonElement | null; onClose: () => void; onChanged: () => void }) {
   const [cur, setCur] = useState(''); const [next, setNext] = useState(''); const [again, setAgain] = useState('')
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false)
   useEffect(() => { if (open) { setCur(''); setNext(''); setAgain(''); setErr('') } }, [open])
@@ -24,7 +24,15 @@ export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { ope
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   return <Dialog open={open} onOpenChange={o => { if (!o) onClose() }}>
-    <DialogContent className="sm:max-w-md" showCloseButton={!forced}>
+    <DialogContent
+      className="sm:max-w-md"
+      showCloseButton={!forced}
+      onCloseAutoFocus={event => {
+        if (!trigger) return
+        event.preventDefault()
+        trigger.focus()
+      }}
+    >
       <DialogHeader>
         <DialogTitle>{forced ? '请修改密码' : '修改密码'}</DialogTitle>
         <DialogDescription>{forced ? '为了账号安全，建议现在设置一个新密码，也可以稍后再改。' : `修改后，其它设备上的登录会立即退出。新密码至少 ${MIN_LEN} 位。`}</DialogDescription>

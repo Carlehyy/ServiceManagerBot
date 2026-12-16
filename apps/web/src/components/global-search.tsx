@@ -49,13 +49,13 @@ export function GlobalSearch({ navigate }: { navigate: (path: RoutePath) => void
       variant="outline"
       aria-label="搜索页面或功能"
       onClick={() => setOpen(true)}
-      className="hidden h-10 w-full max-w-[360px] justify-between gap-2 rounded-full border-0 bg-secondary px-4 font-normal text-muted-foreground hover:bg-secondary hover:text-muted-foreground md:flex"
+      className="h-10 min-w-0 justify-start gap-2 sm:w-64 sm:justify-between"
     >
       <span className="flex min-w-0 items-center gap-2">
-        <Search className="size-4 shrink-0" />
-        <span className="truncate">搜索页面或功能</span>
+        <Search data-icon="inline-start" />
+        <span className="hidden truncate sm:inline">搜索页面或功能</span>
       </span>
-      <KbdGroup className="shrink-0"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></KbdGroup>
+      <KbdGroup className="hidden shrink-0 sm:flex"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></KbdGroup>
     </Button>
     <CommandDialog open={open} onOpenChange={setOpen} showCloseButton={false}>
       <CommandInput wrapperClassName="h-12 border-b" placeholder="搜索页面或功能" aria-label="搜索页面或功能" />

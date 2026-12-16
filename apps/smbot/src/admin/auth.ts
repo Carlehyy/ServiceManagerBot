@@ -10,6 +10,8 @@ import { atomicWriteJson } from "../config/loader.js"
 export const SESSION_COOKIE = "smbot_session"
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000
 export const MIN_PASSWORD_LEN = 8
+/** 显示名称长度上限，按 Unicode 码点计（去首尾空白之后）。 */
+export const DISPLAY_NAME_MAX = 40
 export const DEFAULT_USER = "admin"
 export const USERS_FILE = "smbot_admin_users.json"
 export const SESSIONS_FILE = "smbot_admin_sessions.json"
@@ -51,12 +53,35 @@ export interface AuthUser {
   id: number
   username: string
   mustChangePassword: boolean
+  /** 展示名。旧记录没有存这个字段，此时回退为 username，所以对外总有值。 */
+  displayName: string
 }
 
-interface UserRow extends AuthUser {
+/** 落盘的账号行：比对外视图多密码哈希与时间戳；displayName 是后加的持久字段，旧记录可以没有。 */
+interface UserRow extends Omit<AuthUser, "displayName"> {
+  displayName?: string
   passwordHash: string
   createdAt: string
   updatedAt: string
+}
+
+export type DisplayNameCheck = { ok: true; value: string } | { ok: false; error: string }
+
+/** 不允许的字符：控制字符（含换行、制表）与行/段分隔符。与前端是同一条规则，不另加格式字符黑名单。 */
+const DISPLAY_NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u
+
+/**
+ * 校验并规范化显示名称：必须是字符串，去首尾空白后 1~DISPLAY_NAME_MAX 个 Unicode 码点，
+ * 且不含换行与控制字符（与前端同一顺序、同一规则）。emoji、各国文字以及 emoji 连写用的
+ * ZWJ / ZWNJ 都放行。返回的 value 是可以直接落盘的规范化结果。
+ */
+export function checkDisplayName(raw: unknown): DisplayNameCheck {
+  if (typeof raw !== "string") return { ok: false, error: "显示名称必须是字符串" }
+  const value = raw.trim()
+  if (!value) return { ok: false, error: "显示名称不能为空" }
+  if (Array.from(value).length > DISPLAY_NAME_MAX) return { ok: false, error: `显示名称最多 ${DISPLAY_NAME_MAX} 个字符` }
+  if (DISPLAY_NAME_FORBIDDEN.test(value)) return { ok: false, error: "显示名称不能包含换行或控制字符" }
+  return { ok: true, value }
 }
 
 interface SessionRow {
@@ -141,7 +166,13 @@ export class AuthService {
   }
 
   private toUser(r: UserRow): AuthUser {
-    return { id: r.id, username: r.username, mustChangePassword: !!r.mustChangePassword }
+    return {
+      id: r.id,
+      username: r.username,
+      mustChangePassword: !!r.mustChangePassword,
+      // 旧记录没有 displayName（或被手改成空串/非字符串）时回退 username。
+      displayName: typeof r.displayName === "string" && r.displayName.trim() ? r.displayName : r.username,
+    }
   }
 
   listUsers(): UserRow[] {
@@ -209,6 +240,29 @@ export class AuthService {
     const keep = keepToken ? sha256(keepToken) : ""
     this.saveSessions(this.loadSessions().filter((s) => s.userId !== userId || (keep && s.tokenHash === keep)))
     return "ok"
+  }
+
+  /** 严格读取：文件不存在才算没有账号；文件在但读不出或结构不对时抛出，不能当成“没有账号”继续处理。 */
+  private readUsersOrThrow(): UserRow[] {
+    if (!existsSync(this.usersPath)) return []
+    const raw = JSON.parse(readFileSync(this.usersPath, "utf8")) as { users?: unknown } | null
+    if (!raw || !Array.isArray(raw.users)) throw new Error("账号文件格式无效")
+    return raw.users as UserRow[]
+  }
+
+  /**
+   * 更新显示名：只改 displayName 与 updatedAt，不重写密码哈希，也不碰会话（资料变更不让会话失效）。
+   * 账号不存在返回 null；读取或落盘失败直接抛出，调用方必须按失败处理，不能冒充成功。
+   */
+  updateProfile(userId: number, displayName: string): AuthUser | null {
+    const checked = checkDisplayName(displayName)
+    if (!checked.ok) throw new Error(checked.error)
+    const users = this.readUsersOrThrow()
+    const row = users.find((u) => u.id === userId)
+    if (!row) return null
+    const next: UserRow = { ...row, displayName: checked.value, updatedAt: iso(this.now()) }
+    this.saveUsers(users.map((u) => (u.id === row.id ? next : u)))
+    return this.toUser(next)
   }
 }
 

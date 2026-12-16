@@ -84,10 +84,13 @@ ServiceManagerBot/
 
 ## 管理后台前端（apps/web）
 
-- 组件统一使用 shadcn/ui（radix 风格），单一组件源在 `apps/web/src/components/ui/`，工程配置见根目录 `components.json`。新增页面不要再写原生 `<button>` / `<select>` / `<details>` 等控件，统一用这里的组件。
-- 颜色只取 `apps/web/src/index.css` 的语义令牌：`:root` 是浅色、`.dark` 是深色，两种主题共用同一套类名；深色面板与品牌横幅另有 `surface-dark-*` / `banner-*` 令牌。
-- 主题切换由 `next-themes` 提供（浅色 / 深色 / 跟随系统），存储键 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
-- `apps/web/src/ui-conventions.test.ts` 是约定守卫：原生控件、硬编码颜色、`space-x/y-*`、页面里的 `dark:` 覆盖都会让测试失败。
+- 前端组件统一依赖 Shadcn。先复用 `apps/web/src/components/ui/` 与现有业务封装，已有控件不得重复手写。缺少组件时先查官方 Shadcn 注册项，再按 `components.json` 引入。Radix、Lucide 与 Sonner 沿用现有依赖，不引入第二套组件库。完整约束见 `Agent.md`。
+- 后台当前红色品牌主题继续保留。根 `DESIGN.md` 的绿色规范只作历史参考，冲突时以 `docs/admin-ui-design-md.md` 与现有语义令牌为准，这不表示全站更换主题。
+- 颜色只取 `apps/web/src/index.css` 的语义令牌。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名。深色面板与品牌横幅另有 `surface-dark-*` 和 `banner-*` 令牌。
+- 主题切换由 `next-themes` 提供，支持浅色、深色和跟随系统，存储键为 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
+- 壳层沿用现有 shadcn Sidebar 的 inset 工作区。头像账户菜单与搜索放在右侧工作区顶栏左侧，主题切换放在侧栏底部。
+- 账户菜单保留个人信息、修改密码与登出。个人信息可编辑显示名并由后台持久化，登录名保留，修改密码与登出沿用现有流程，不提供多账号切换或头像上传。
+- `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、硬编码颜色、`space-x/y-*` 和页面里的 `dark:` 覆盖都会让测试失败。
 
 ## 使用要点
 
@@ -106,7 +109,13 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-管理后台侧栏 8 个页面，按分组为：「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）；「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）；「知识治理」含 `/knowledge` 服务经理知识库（沿用原知识库空态页，改标题）；「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容：`/overview`、`/schedule`、`/system`、`/` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
+管理后台侧栏保留 8 个页面，分组与入口如下。
+
+- 「服务」含 `/map` 作战地图（空页，建设中，默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
+- 「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
+- 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（原助手页改名，助手与主机登记功能不变）、`/integrations` 外部集成（空页，建设中）。
+
+`/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。旧链接兼容规则保持不变，`/overview`、`/schedule`、`/system`、`/` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`。旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。
 
 权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 

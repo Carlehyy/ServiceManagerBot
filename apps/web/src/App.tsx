@@ -5,10 +5,11 @@ import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { AppSidebar } from '@/components/app-sidebar'
 import { GlobalSearch } from '@/components/global-search'
-import { ThemeToggle } from '@/components/theme-toggle'
+import { AccountMenu } from '@/components/account-menu'
+import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
 import { PolicyDraftProvider } from '@/pages/admin/users/policyDraftContext'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Separator } from '@/components/ui/separator'
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -68,6 +69,8 @@ export function App() {
   const [authChecking, setAuthChecking] = useState(true)
   const [user, setUser] = useState<AuthUserView | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [dialogTrigger, setDialogTrigger] = useState<HTMLButtonElement | null>(null)
 
   const enter = (u: AuthUserView) => {
     setUser(u)
@@ -131,7 +134,7 @@ export function App() {
     api<{ user: AuthUserView }>('GET', '/api/auth/me')
       .then(r => enter(r.user))
       .catch(() => { setNeedLogin(true); setAuthChecking(false) })
-    const onUnauthorized = () => { setNeedLogin(true); setUser(null); setAuthChecking(false); setPwdOpen(false) }
+    const onUnauthorized = () => { setNeedLogin(true); setUser(null); setAuthChecking(false); setPwdOpen(false); setProfileOpen(false) }
     window.addEventListener('smbot:unauthorized', onUnauthorized)
     return () => window.removeEventListener('smbot:unauthorized', onUnauthorized)
   }, [])
@@ -152,6 +155,7 @@ export function App() {
     setUser(null)
     setNeedLogin(true)
     setPwdOpen(false)
+    setProfileOpen(false)
   }
 
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
@@ -166,39 +170,41 @@ export function App() {
       </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : <>
         <a href="#admin-main" className="fixed left-3 top-3 z-[100] -translate-y-20 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:translate-y-0">跳到主要内容</a>
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
-        <SidebarProvider open className="h-dvh">
-          <AppSidebar route={route} section={section} navigate={navigate} user={user} onPassword={() => setPwdOpen(true)} onLogout={logout} />
-          {/* 滚动收在内容区：文档级不滚动，滚动条只出现在顶栏以下，不再顶到导航。 */}
-          <div className="flex h-dvh min-w-0 flex-1 flex-col">
-            <header className="z-30 flex h-[72px] shrink-0 items-center border-b bg-card px-4 sm:px-6 lg:px-8">
+        <SidebarProvider open className="h-dvh overflow-hidden">
+          <AppSidebar route={route} section={section} navigate={navigate} />
+          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+            <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
               <SidebarTrigger className="mr-1 lg:hidden" aria-label="打开导航" />
-              <Breadcrumb className="min-w-0 shrink-0 text-xs">
+              <AccountMenu
+                user={user}
+                onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
+                onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+                onLogout={logout}
+              />
+              <GlobalSearch navigate={navigate} />
+              <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
+              <Breadcrumb className="ml-auto min-w-0 text-xs">
                 <BreadcrumbList className="flex-nowrap gap-2 text-xs">
                   <BreadcrumbItem className="hidden sm:inline-flex">管理工作区</BreadcrumbItem>
                   <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-medium">{routeName}</BreadcrumbPage></BreadcrumbItem>
                 </BreadcrumbList>
               </Breadcrumb>
-              <div className="flex min-w-0 flex-1 justify-center px-4"><GlobalSearch navigate={navigate} /></div>
-              <div className="flex shrink-0 items-center gap-3">
-                <ThemeToggle className="size-9" />
-                <span className="hidden max-w-28 truncate text-xs font-medium sm:inline">{user.username}</span>
-                <Avatar className="size-9 bg-mint" aria-hidden>
-                  <AvatarFallback className="bg-transparent text-sm font-bold text-primary">{user.username.trim().charAt(0).toUpperCase() || '管'}</AvatarFallback>
-                </Avatar>
-              </div>
             </header>
-            <SidebarInset id="admin-main" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            {/* 文档级不滚动，页内锚点与回顶逻辑继续作用于同一个内容容器。 */}
+            <div id="admin-main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
                 {/* 策略草稿由壳子持有：切到其他页面不丢，退出登录（壳子卸载）即丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
                   <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}><RoutePage /></Suspense></div>
                 </PolicyDraftProvider>
               </div>
-            </SidebarInset>
-          </div>
+            </div>
+          </SidebarInset>
         </SidebarProvider>
+        <ProfileDialog open={profileOpen} user={user} trigger={dialogTrigger} onClose={() => setProfileOpen(false)} onSaved={setUser} />
         <ChangePasswordDialog
+          trigger={dialogTrigger}
           open={pwdOpen}
           forced={!!user.mustChangePassword}
           onClose={() => setPwdOpen(false)}

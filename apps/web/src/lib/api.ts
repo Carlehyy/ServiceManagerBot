@@ -7,10 +7,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(method: string, url: string, body?: unknown): Promise<T> {
+export async function api<T = any>(method: string, url: string, body?: unknown, options: { signal?: AbortSignal } = {}): Promise<T> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
+  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal: options.signal })
   const text = await res.text()
   let data: any = text
   try { data = text ? JSON.parse(text) : null } catch { /* 非 JSON */ }
@@ -22,4 +22,4 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
   return data as T
 }
 
-export interface AuthUserView { username: string; mustChangePassword: boolean }
+export interface AuthUserView { username: string; displayName?: string; mustChangePassword: boolean }

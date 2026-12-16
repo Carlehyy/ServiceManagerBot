@@ -8,7 +8,7 @@
 | 服务 | 数字员工 | `/digital-employee` | 一页；页内分区为定时任务（`#schedule`）与资料空间（`#materials`），建设中，本轮仅占位 | `coming-soon/` |
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），建设中，本轮仅占位 | `coming-soon/` |
 | 共享 | 开放社区 | `/community` | 一页；页内分区为热点话题速览（`#hot-topics`）、优秀实践分享（`#best-practices`）与优化意见反馈（`#feedback`），本轮仅占位 | `coming-soon/` |
-| 知识治理 | 服务经理知识库 | `/knowledge` | 沿用原知识库空态页，改标题 | `knowledge/` |
+| 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
 | 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机 | `users/` |
 | 配置 | 外部集成 | `/integrations` | 空页（建设中） | `coming-soon/` |
@@ -22,6 +22,12 @@
 | `/overview`、`/schedule`、`/system`、`/` 及未知路径 | `/map` |
 | `/roles` | `/users` |
 | `/models` | `/assistants` |
+
+## 工作区壳层与账户
+
+壳层沿用 `apps/web/src/components/ui/sidebar.tsx` 提供的 shadcn inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。头像账户菜单与搜索位于右侧工作区顶栏左侧，主题切换位于侧栏底部。现有控件与业务封装优先复用，不另建第二套壳层。
+
+账户菜单包含个人信息、修改密码与登出。个人信息支持编辑显示名，保存后由后台持久化，登录名保留且继续作为登录标识。修改密码与登出沿用现有流程，不增加多账号切换，也不提供头像上传。
 
 ## 权限配置与旧书签
 

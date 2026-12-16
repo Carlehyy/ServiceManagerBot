@@ -13,7 +13,7 @@ describe('管理后台最小路由', () => {
       '/digital-employee 数字员工',
       '/todo 待办事项',
       '/community 开放社区',
-      '/knowledge 服务经理知识库',
+      '/knowledge 知识治理',
       '/users 消息路由',
       '/assistants 助手管理',
       '/integrations 外部集成',
