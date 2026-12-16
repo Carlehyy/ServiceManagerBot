@@ -1,6 +1,6 @@
-/** Windows 生成脚本的执行级回环：只跑函数与合成 Node 探针，不执行真实 Agent、SSH 或清理进程。 */
+/** Windows 生成脚本的执行级回环：只跑函数与合成 Node 探针，不执行真实 Agent 或 SSH；清理进程只针对合成批处理在本机隐藏窗口执行。 */
 import { spawn } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gunzipSync } from "node:zlib"
@@ -193,7 +193,11 @@ $Json = $Output | ConvertTo-Json -Depth 5 -Compress
     ]))
   }, 15_000)
 
-  it("合成批处理原样回环元字符、参数与退出码，载荷不泄漏且不启动清理进程", async () => {
+  /** 让真实的写入段落盘一份批处理：运行时换成合成 Node 探针，安装目录带空格、中文、`%` 与批处理元字符。 */
+  async function generateBatch(): Promise<{
+    cmdFile: string; file: string; generated: string; cleanupLine: string; env: Record<string, string>
+    temp: string; zcodeBin: string; certFile: string; maliciousArgument: string
+  }> {
     const root = mkdtempSync(path.join(os.tmpdir(), "smbot-windows-exec-"))
     roots.push(root)
     const temp = path.join(root, "A B^&()%!x", "100%", "中文 目录")
@@ -219,28 +223,30 @@ $Json = $Output | ConvertTo-Json -Depth 5 -Compress
       "}",
     ].join("\n")
     const writerBody = launch.slice(launch.indexOf(resolveLine)).replace(resolveLine, runtime)
-    const testFileFunction = takeFunction(decodeRemote(windowsInspectCommand()), "Test-SmbotFile")
-    expect(testFileFunction).toBeTruthy()
-    const writer = `$ErrorActionPreference = 'Stop'\n${testFileFunction}\n${writerBody}`
+    const writer = `$ErrorActionPreference = 'Stop'\n${takeFunction(decodeRemote(windowsInspectCommand()), "Test-SmbotFile")}\n${writerBody}`
     const env = { ...safeEnvironment(), TEMP: temp, TMP: temp, SMBOT_ACP_GZIP: "synthetic-payload-must-be-cleared" }
     const written = await runPowerShell(writer, env)
     expect(written.code).toBe(0)
     const cmdFile = path.join(temp, file!)
     const generated = readFileSync(cmdFile, "utf8")
+    const cleanupLine = generated.split(/\r?\n/).find(line => line.startsWith("powershell.exe "))
+    expect(cleanupLine).toBeTruthy()
+    return { cmdFile, file: file!, generated, cleanupLine: cleanupLine!, env, temp, zcodeBin, certFile, maliciousArgument }
+  }
+
+  it("合成批处理原样回环元字符、参数与退出码，载荷不泄漏", async () => {
+    const { cmdFile, file, generated, cleanupLine, env, temp, zcodeBin, certFile, maliciousArgument } = await generateBatch()
     expect(generated).toContain("set SMBOT_ACP_GZIP=")
 
-    // 先解码核对真实清理内容与隐藏窗口参数，再删除调用；测试本身绝不执行 WMI 创建。
-    const lines = generated.split(/\r?\n/)
-    const cleanupLine = lines.find(line => line.startsWith("powershell.exe "))
-    expect(cleanupLine).toBeTruthy()
-    const createScript = decodePowerShellArgument(cleanupLine!)
-    expect(createScript).toContain("New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly")
-    expect(createScript).toContain("$Startup.ShowWindow = 0")
-    expect(createScript).toContain("ProcessStartup=$Startup")
+    // 先解码核对真实清理内容；本用例的批处理回环不执行 WMI 创建，清理调用由下一个用例真实执行。
+    const createScript = decodePowerShellArgument(cleanupLine)
+    expect(createScript).toContain("Invoke-CimMethod -ClassName Win32_Process -MethodName Create")
+    expect(createScript).toContain("powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand")
+    expect(createScript).not.toContain("Win32_ProcessStartup")
     const cleanupScript = decodePowerShellArgument(createScript)
     expect(cleanupScript).toContain(psLiteral(cmdFile))
     expect(cleanupScript).toContain("Remove-Item -LiteralPath")
-    writeFileSync(cmdFile, lines.filter(line => line !== cleanupLine).join("\r\n"), "utf8")
+    writeFileSync(cmdFile, generated.split(/\r?\n/).filter(line => line !== cleanupLine).join("\r\n"), "utf8")
 
     const executed = await runHidden(CMD, ["/D", "/V:OFF", "/S", "/C", `""%TEMP%\\${file}""`], env, true)
     expect(executed.stderr).toBe("")
@@ -260,4 +266,21 @@ $Json = $Output | ConvertTo-Json -Depth 5 -Compress
     expect(output.ssl).toBe(certFile)
     expect(output.gzip).toBeNull()
   }, 15_000)
+
+  it("批处理末尾的清理调用真实拉起清理进程，延迟后删除含元字符路径的临时脚本", async () => {
+    const { cmdFile, cleanupLine, env, temp } = await generateBatch()
+    const runner = "run-cleanup.cmd"
+    // 只放与真实生成物逐字相同的清理行：Agent 探针与退出码不影响清理，这里不重复执行。
+    writeFileSync(path.join(temp, runner), ["@echo off", cleanupLine, ""].join("\r\n"), "utf8")
+    const started = Date.now()
+    const executed = await runHidden(CMD, ["/D", "/V:OFF", "/S", "/C", `""%TEMP%\\${runner}""`], env, true)
+    // 清理行里的 PowerShell 若抛出终止性错误（例如 WMI 参数不被接受），批处理以它的退出码结束。
+    expect(executed.code).toBe(0)
+    // 清理进程独立于批处理，延迟 1 秒后删除；WMI 创建与启动另有开销，轮询等待而不是固定睡眠。
+    for (let waited = 0; existsSync(cmdFile) && waited < 12_000; waited += 250) {
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    expect(existsSync(cmdFile)).toBe(false)
+    expect(Date.now() - started).toBeLessThan(15_000)
+  }, 20_000)
 })
