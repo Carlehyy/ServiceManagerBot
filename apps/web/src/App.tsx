@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ElementType } from 'react'
 import { api, type AuthUserView } from '@/lib/api'
-import { isManagedPath, normalizeRoute, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
+import { isManagedPath, normalizeRoute, PAGE_ANCHOR_EVENT, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { AppSidebar } from '@/components/app-sidebar'
@@ -23,7 +23,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
-const MapPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.MapPage })))
+const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage })))
 const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
 const CommunityPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.CommunityPage })))
@@ -137,14 +137,19 @@ export function App() {
   }, [])
 
   // 侧栏与全局搜索入口：进入页面；已在同一页时清掉分区锚点并回到页顶。
-  const navigate = useCallback((path: RoutePath) => {
-    const outcome = resolveNav({ pathname: path, search: '', hash: '' }, currentLocation())
+  // 带 hash 时是跳到页内落点（全局搜索命中作战地图条目）：改写地址后通知页面展开并高亮目标。
+  const navigate = useCallback((path: RoutePath, hash?: string) => {
+    const outcome = resolveNav({ pathname: path, search: '', hash: hash ? `#${hash}` : '' }, currentLocation())
     if (outcome.type === 'push') {
       window.history.pushState({}, '', outcome.url)
       setRoute(outcome.route)
       setSection(outcome.section)
+    } else if (outcome.type === 'native') {
+      // 同页锚点本来交给浏览器原生滚动；这里是程序跳转，没有点击可交托，地址由这里改写。
+      window.history.pushState({}, '', `${path}#${hash ?? ''}`)
     }
     scrollMainToTop()
+    if (hash) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
   }, [])
 
   const logout = async () => {

@@ -71,6 +71,12 @@ export interface LocationLike {
 }
 
 /**
+ * 程序跳转到页内锚点（如全局搜索命中作战地图的小类）后通知页面落点。
+ * pushState 不触发 hashchange，页面靠这个事件展开并高亮目标。
+ */
+export const PAGE_ANCHOR_EVENT = 'smbot:page-anchor'
+
+/**
  * 一次站内导航的落点：
  * - native：同页锚点，交给浏览器原生滚动，地址由浏览器改写；
  * - unchanged：目标地址与当前完全一致，不新增历史记录；

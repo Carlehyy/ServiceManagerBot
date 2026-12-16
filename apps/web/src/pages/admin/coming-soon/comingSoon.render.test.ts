@@ -1,14 +1,14 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { CommunityPage, DigitalEmployeePage, IntegrationsPage, MapPage, TodoPage } from './pages'
+import { CommunityPage, DigitalEmployeePage, IntegrationsPage, TodoPage } from './pages'
 
 /** 建设中占位页的静态渲染回归：页面名称、空态文案与分区锚点在 node 环境即可锁定。 */
 describe('建设中占位页', () => {
   const html = (page: () => React.JSX.Element) => renderToStaticMarkup(createElement(page))
 
-  it('五个占位页各自显示自己的页面名称与一块「建设中」空态（无分区页面）', () => {
-    for (const [page, title] of [[MapPage, '作战地图'], [IntegrationsPage, '外部集成']] as const) {
+  it('无分区的占位页显示自己的页面名称与一块「建设中」空态', () => {
+    for (const [page, title] of [[IntegrationsPage, '外部集成']] as const) {
       const out = html(page)
       expect(out).toContain(`<h1 class="truncate text-[26px] font-bold leading-8 tracking-[-0.02em]">${title}</h1>`)
       expect(out.match(/新功能尚未开放/g)).toHaveLength(1)

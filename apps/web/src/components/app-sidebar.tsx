@@ -34,7 +34,7 @@ import { cn } from '@/lib/utils'
 function Navigation({ route, section, navigate }: {
   route: RoutePath
   section: string
-  navigate: (path: RoutePath) => void
+  navigate: (path: RoutePath, hash?: string) => void
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
   // 手动展开/收起只对所在页面有效：切换页面后回到「只展开当前页所在父级」。
@@ -134,7 +134,7 @@ export function AppSidebar({ route, section = '', navigate, user, onPassword, on
   route: RoutePath
   /** 当前页内分区（地址栏锚点去掉 #），用于高亮二级菜单。 */
   section?: string
-  navigate: (path: RoutePath) => void
+  navigate: (path: RoutePath, hash?: string) => void
   user: AuthUserView
   onPassword: () => void
   onLogout: () => void
