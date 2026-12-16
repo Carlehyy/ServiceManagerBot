@@ -7,7 +7,7 @@
  * - /config：密钥键只回 {secret,configured} 且 PUT 拒绝；未知键拒绝；L0 键触发 restartKeys。
  */
 import Fastify from "fastify"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
@@ -152,6 +152,7 @@ describe("admin /api/admin/l2 与 /l2-file 契约", () => {
   it("GET/PUT /l2-file 读写一致", async () => {
     const { app, base } = await appAt()
     writeFileSync(path.join(base, "prompts", "a.md"), "old", "utf8")
+    mkdirSync(path.join(base, "prompts", "sub"), { recursive: true })
     const put = await app.inject({
       method: "PUT", url: "/api/admin/l2-file",
       headers: { ...AUTH, "content-type": "application/json" },
@@ -169,21 +170,48 @@ describe("admin /api/admin/l2 与 /l2-file 契约", () => {
   })
 
   it("文件不存在 404；白名单根之外与路径越界 400「路径不允许」", async () => {
-    const { app } = await appAt()
+    const { app, base } = await appAt()
+    const protectedFile = path.join(base, "eabot_config", "local.json")
+    writeFileSync(protectedFile, "SYNTHETIC-SECRET-MARKER", "utf8")
     const missing = await app.inject({ method: "GET", url: "/api/admin/l2-file?path=prompts%2Fnope.md", headers: AUTH })
     expect(missing.statusCode).toBe(404)
-    for (const bad of ["data/FAQ.md", "eabot_config/config.json", "/etc/passwd", "other/x.md"]) {
+    for (const bad of [
+      "data/FAQ.md", "eabot_config/config.json", "/etc/passwd", "other/x.md",
+      "prompts/../eabot_config/config.json", "templates/../../eabot_config/config.json",
+      "prompts\\..\\eabot_config\\config.json", "prompts//a.md", "prompts/./a.md",
+    ]) {
       const r = await app.inject({ method: "GET", url: `/api/admin/l2-file?path=${encodeURIComponent(bad)}`, headers: AUTH })
       expect(r.statusCode, bad).toBe(400)
       expect(r.json().error, bad).toContain("路径不允许")
+      expect(r.body, bad).not.toContain("SYNTHETIC-SECRET-MARKER")
     }
-    const badPut = await app.inject({
+    const badWrites = ["data/FAQ.md", "prompts/../eabot_config/config.json", "templates/../../eabot_config/config.json"]
+    for (const bad of badWrites) {
+      const response = await app.inject({
+        method: "PUT", url: "/api/admin/l2-file",
+        headers: { ...AUTH, "content-type": "application/json" },
+        payload: { path: bad, content: "x" },
+      })
+      expect(response.statusCode, bad).toBe(400)
+      expect(response.json().error, bad).toContain("路径不允许")
+    }
+
+    const directory = await app.inject({ method: "GET", url: "/api/admin/l2-file?path=prompts", headers: AUTH })
+    expect(directory.statusCode).toBe(400)
+    const newFile = await app.inject({
       method: "PUT", url: "/api/admin/l2-file",
       headers: { ...AUTH, "content-type": "application/json" },
-      payload: { path: "data/FAQ.md", content: "x" },
+      payload: { path: "prompts/new.md", content: "x" },
     })
-    expect(badPut.statusCode).toBe(400)
-    expect(badPut.json().error).toContain("路径不允许")
+    expect(newFile.statusCode).toBe(400)
+
+    const link = path.join(base, "prompts", "config-link")
+    symlinkSync(path.join(base, "eabot_config"), link, "junction")
+    const linked = await app.inject({
+      method: "GET", url: `/api/admin/l2-file?path=${encodeURIComponent("prompts/config-link/config.json")}`, headers: AUTH,
+    })
+    expect(linked.statusCode).toBe(400)
+    expect(linked.body).not.toContain("config.json")
     await app.close()
   })
 })

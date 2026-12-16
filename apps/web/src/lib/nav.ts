@@ -9,6 +9,7 @@ import {
   Plug,
   Route as RouteIcon,
   Send,
+  UsersRound,
   type LucideIcon,
 } from 'lucide-react'
 import type { RoutePath } from '@/lib/router'
@@ -54,14 +55,25 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/integrations': Plug,
   '/sessions': MessagesSquare,
   '/push': Send,
+  '/admin/users': UsersRound,
 }
 
-/** 侧栏分组与页面顺序。 */
-export const NAV_GROUPS: Array<{ label: string; paths: RoutePath[] }> = [
+export interface NavGroup {
+  label: string
+  paths: RoutePath[]
+}
+
+/** 平台工作区侧栏分组与页面顺序，保持原有入口与 Ctrl+K 页面范围。 */
+export const NAV_GROUPS: NavGroup[] = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
   { label: '共享', paths: ['/community'] },
   { label: '知识治理', paths: ['/knowledge'] },
   { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
+]
+
+/** 管理员工作区只维护平台登录账号，与消息路由的人员名单互不混用。 */
+export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
+  { label: '账号管理', paths: ['/admin/users'] },
 ]
 
 /** 不在侧栏、只经全局搜索「更多页面」进入的页面。 */

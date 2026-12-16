@@ -22,4 +22,11 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
   return data as T
 }
 
-export interface AuthUserView { username: string; mustChangePassword: boolean }
+export type AuthRole = 'admin' | 'user'
+
+/** 登录与当前会话共用的最小身份视图；角色只用于前端工作区分流，接口授权仍以服务端为准。 */
+export interface AuthUserView {
+  username: string
+  role: AuthRole
+  mustChangePassword: boolean
+}

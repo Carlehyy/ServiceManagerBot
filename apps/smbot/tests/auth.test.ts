@@ -1,5 +1,5 @@
 import Fastify from "fastify"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -93,7 +93,7 @@ describe("账号密码登录", () => {
     await mk()
     const r = await login()
     expect(r.statusCode).toBe(200)
-    expect(j(r).user).toEqual({ username: "admin", mustChangePassword: false })
+    expect(j(r).user).toEqual({ username: "admin", role: "admin", mustChangePassword: false })
     const sc = String(r.headers["set-cookie"])
     expect(sc).toContain(`${SESSION_COOKIE}=`)
     expect(sc).toContain("HttpOnly")
@@ -204,6 +204,48 @@ describe("账号密码登录", () => {
       payload: { currentPassword: TEST_PASS, newPassword: NEW_PASS },
     })
     expect(r.statusCode).toBe(401)
+  })
+})
+
+describe("自助改密的写故障", () => {
+  const chg = (cookie: string, currentPassword: string, newPassword: string) =>
+    app.inject({ method: "POST", url: "/api/auth/change-password", headers: { cookie }, payload: { currentPassword, newPassword } })
+
+  it("会话文件写失败：密码已落盘，仍按成功返回并标记需重新登录；当前会话被版本拒绝，不回显路径", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const sessionsPath = path.join(dir, "eabot_config", "smbot_admin_sessions.json")
+    const before = readFileSync(sessionsPath, "utf8")
+    // 占用 .tmp 路径：会话文件读取正常，但写入失败
+    const blocked = `${sessionsPath}.tmp`
+    mkdirSync(blocked)
+    const r = await chg(c, TEST_PASS, NEW_PASS)
+    rmSync(blocked, { recursive: true, force: true })
+    expect(r.statusCode).toBe(200)
+    expect(r.json()).toEqual({ ok: true, reloginRequired: true })
+    expect(r.body).not.toContain("smbot-auth-")
+    expect(r.body).not.toContain(".tmp")
+    // 会话文件没有被改写：当前会话仍是旧版本，下一次请求被拒绝
+    expect(readFileSync(sessionsPath, "utf8")).toBe(before)
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(401)
+    expect((await login("admin", TEST_PASS)).statusCode).toBe(401)
+    expect((await login("admin", NEW_PASS)).statusCode).toBe(200)
+  })
+
+  it("账号文件写失败：固定文案且不回显路径，旧密码与当前会话继续有效，恢复后可正常改密", async () => {
+    await mk()
+    const c = cookieOf(await login())
+    const blocked = path.join(dir, "eabot_config", "smbot_admin_users.json.tmp")
+    mkdirSync(blocked)
+    const r = await chg(c, TEST_PASS, NEW_PASS)
+    rmSync(blocked, { recursive: true, force: true })
+    expect(r.statusCode).toBe(500)
+    expect(r.json()).toEqual({ ok: false, error: "账号保存失败，请稍后重试", code: "account_store_write_failed" })
+    expect(r.body).not.toContain("smbot-auth-")
+    expect((await login("admin", TEST_PASS)).statusCode).toBe(200)
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(200)
+    expect((await chg(c, TEST_PASS, NEW_PASS)).json()).toEqual({ ok: true })
+    expect((await app.inject({ url: "/api/auth/me", headers: { cookie: c } })).statusCode).toBe(200)
   })
 })
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { ADMIN_TABS, type RoutePath } from './router'
-import { HIDDEN_ROUTES, NAV_GROUPS, PAGE_SECTIONS, ROUTE_ICONS, sectionsOf } from './nav'
+import { ADMIN_TABS, ROUTE_TABS, USER_MANAGEMENT_TABS, type RoutePath } from './router'
+import { HIDDEN_ROUTES, NAV_GROUPS, PAGE_SECTIONS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, sectionsOf } from './nav'
+import { searchableTabs } from '@/components/global-search'
 
 describe('侧栏导航结构', () => {
   it('分组标签与各组页面顺序', () => {
@@ -10,6 +11,14 @@ describe('侧栏导航结构', () => {
       ['知识治理', ['/knowledge']],
       ['配置', ['/users', '/assistants', '/integrations']],
     ])
+  })
+
+  it('管理员工作区只有用户管理，不带入平台业务导航', () => {
+    expect(USER_MANAGEMENT_NAV_GROUPS).toEqual([{ label: '账号管理', paths: ['/admin/users'] }])
+    const platformPaths = NAV_GROUPS.flatMap(group => group.paths)
+    const managementPaths = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
+    expect(managementPaths).toEqual(USER_MANAGEMENT_TABS.map(([path]) => path))
+    for (const path of managementPaths) expect(platformPaths).not.toContain(path)
   })
 
   it('现行页面要么在侧栏、要么在隐藏清单，两边不重复也不遗漏', () => {
@@ -42,6 +51,12 @@ describe('侧栏导航结构', () => {
   })
 
   it('每个现行路由都有图标', () => {
-    for (const [path] of ADMIN_TABS) expect(ROUTE_ICONS[path]).toBeTruthy()
+    for (const [path] of ROUTE_TABS) expect(ROUTE_ICONS[path]).toBeTruthy()
+  })
+
+  it('平台全局搜索范围保持不变，只有 admin 增加用户管理入口', () => {
+    expect(searchableTabs('user')).toEqual(ADMIN_TABS)
+    expect(searchableTabs()).toEqual(ADMIN_TABS)
+    expect(searchableTabs('admin')).toEqual([...ADMIN_TABS, ...USER_MANAGEMENT_TABS])
   })
 })
