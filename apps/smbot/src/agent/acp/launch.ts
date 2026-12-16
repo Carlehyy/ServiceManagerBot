@@ -9,7 +9,10 @@
  * 无 --yolo 等跳过批准的参数；Windows 优先系统 OpenSSH/wsl.exe 与 .exe，npm bin 的 .cmd/.ps1/无扩展名
  * sh 包装器不直接运行（那要过 cmd/sh），解析出包里的 js/.mjs/.cjs 入口用启动器自己的 node 跑（唯一例外：
  * 固定 opencode 命令的包装器明确引用 node_modules\@opencode\cli\bin\opencode.exe 且该文件存在时直用该
- * 包内 exe，不放开任意 .exe 路径）；PATH 只认绝对目录、不从 cwd 查找，本机路径要求真正的盘符绝对路径。
+ * 包内 exe，不放开任意 .exe 路径）；官方安装程序装的 CodeAgent 3.x / 2.x（codeagent、nga）在 PATH 上的
+ * 入口是安装器自带的启动脚本，同样不运行，只用它定位安装目录、直接拉起安装目录 bin 里的可执行文件，
+ * 脚本里设置的环境变量照补（installerEntry / installerEnv）；PATH 只认绝对目录、不从 cwd 查找，本机
+ * 路径要求真正的盘符绝对路径。
  */
 import { readFileSync, statSync } from "node:fs"
 import os from "node:os"
@@ -33,18 +36,22 @@ export interface AcpProfile {
 export interface AcpPresetSpec { id: string; name: string; command: string; args: readonly string[]; remote: boolean; envWhitelist: readonly string[] }
 export interface AcpPresetInfo { id: string; name: string; remote: boolean; installed: boolean }
 
-/** 模型标识：允许常见模型名里的冒号、斜杠等（provider/model、llama3:8b）。 */
-export const ACP_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/
+/** 模型标识：允许常见模型名里的冒号、斜杠等（provider/model、llama3:8b），括号是 CodeAgent 3.x 的模型名里就有的（w3/GLM-5.3-Auto(Volcano-MaaS)）。 */
+export const ACP_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/()+-]{0,199}$/
 
-/** 十种预设：命令与参数固定（hermes 不带 --yolo，那会免掉命令审批）；envWhitelist 只收精确名非凭据变量。 */
+/**
+ * 十种预设：命令与参数固定（hermes 不带 --yolo，那会免掉命令审批）；envWhitelist 只收精确名非凭据变量。
+ * 名称与 WeLink-Bridge 的 AGENT_LABELS 一致；codeagent 是 CodeAgent 3.x，nga 是 CodeAgent 2.x（ID 沿用，已登记的助手不用改）。
+ */
 const PRESETS: readonly AcpPresetSpec[] = [
   { id: "claude", name: "Claude Code", command: "claude-agent-acp", args: [], remote: true, envWhitelist: ["MAX_THINKING_TOKENS"] },
   { id: "codex", name: "Codex", command: "codex-acp", args: [], remote: true, envWhitelist: [] },
   { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], remote: true, envWhitelist: [] },
   { id: "zcode", name: "ZCode", command: "zcode-acp", args: [], remote: false, envWhitelist: ["NODE_EXTRA_CA_CERTS"] },
   { id: "deepseek", name: "DeepSeek", command: "dsh-acp", args: [], remote: false, envWhitelist: [] },
-  { id: "codeagent", name: "CodeAgent", command: "codeagent", args: ["--acp"], remote: true, envWhitelist: ["CLI_INSTALL_DIR"] },
-  { id: "nga", name: "NGA", command: "nga", args: ["acp"], remote: false, envWhitelist: ["CODEAGENT_CONFIG_DIR", "CODEAGENT_CONFIG", "NODE_EXTRA_CA_CERTS", "OMO_SEND_ANONYMOUS_TELEMETRY"] },
+  // 刻意不透传 CODEAGENT_*：2.x 的安装器会把用户级 CODEAGENT_CONFIG_DIR 设成别处，带过去会把 3.x 带偏出 ~/.cac。
+  { id: "codeagent", name: "CodeAgent 3.x", command: "codeagent", args: ["--acp"], remote: true, envWhitelist: ["CLI_INSTALL_DIR"] },
+  { id: "nga", name: "CodeAgent 2.x", command: "nga", args: ["acp"], remote: false, envWhitelist: ["CODEAGENT_CONFIG_DIR", "CODEAGENT_CONFIG", "NGA_DATA_HOME", "XDG_DATA_HOME", "NODE_EXTRA_CA_CERTS", "OMO_SEND_ANONYMOUS_TELEMETRY"] },
   { id: "pi", name: "pi", command: "pi-acp", args: [], remote: false, envWhitelist: [] },
   { id: "omp", name: "oh-my-pi", command: "omp", args: ["acp"], remote: false, envWhitelist: [] },
   { id: "hermes", name: "Hermes", command: "hermes", args: ["acp"], remote: false, envWhitelist: [] },
@@ -62,7 +69,7 @@ export function acpPresetSpecs(remote: boolean): readonly AcpPresetSpec[] {
 /** 单个预设的本机检测（只查文件存在；env 可注入便于测试）。 */
 export function presetInstalled(id: string, env: Record<string, string | undefined> = process.env): boolean {
   const preset = PRESET_BY_ID.get(id)
-  return preset !== undefined && resolveCommandFile(preset.command, env, process.platform) !== null
+  return preset !== undefined && resolvePresetCommand(preset, env, process.platform) !== null
 }
 
 /** 预设清单与安装检测。installed 只是本机找得到入口；展示/保存侧另有校验，未装也允许保存。 */
@@ -159,6 +166,7 @@ export function sshCommandArgs(target: string, port: number | undefined, script:
 export function wslCommandArgs(distro: string, script: string): string[] { return ["-d", distro, "--cd", "~", "-e", "sh", "-c", script] }
 
 export type ResolvedCommand = { readonly kind: "direct"; readonly file: string } | { readonly kind: "node"; readonly js: string }
+type CommandCandidate = { dir: string; ext: string; file: string }
 
 /** npm .cmd/.ps1 包装器里的 js 入口（`%dp0%\<相对路径>.js` / `$basedir/<相对路径>.js`，可含 `..` 段）；包的 bin 也可能是 .mjs/.cjs。 */
 const CMD_SHIM_JS = /(?:%~dp0|%dp0%)\\([^"\r\n]+\.(?:m|c)?js)"/
@@ -204,6 +212,22 @@ function shimEntry(name: string, shimDir: string, shim: string, ext: string): Re
 }
 
 /**
+ * PATH 上名为 name 的候选文件，按目录顺序、同一目录按 extensions 顺序：PATH 只认绝对目录，空段与相对段
+ * （含 `.`、盘符相对路径）一律跳过，不从 cwd 查找；名字只收不带分隔符的裸名。
+ */
+function* commandCandidates(name: string, env: Record<string, string | undefined>, platform: NodeJS.Platform, extensions: readonly string[]): Generator<CommandCandidate, undefined> {
+  if (!COMMAND_NAME.test(name)) return
+  const p = platform === "win32" ? path.win32 : path.posix
+  for (const dir of (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : ":")) {
+    if (!p.isAbsolute(dir)) continue
+    for (const ext of extensions) {
+      const file = p.join(dir, `${name}${ext}`)
+      if (isRegularFile(file)) yield { dir, ext, file }
+    }
+  }
+}
+
+/**
  * 在 PATH 上找启动命令（只查文件存在，不执行）：PATH 只认绝对目录，空段与相对段（含 `.`、盘符相对
  * 路径）一律跳过，不从 cwd 查找；名字只收不带分隔符的裸名。Windows：`.exe` 直接可用（优先）；`.cmd`/
  * `.ps1`/npm 的无扩展名 sh shim 都是包装器、不直接运行，解析出包里的 js/.mjs/.cjs 入口（解析不出或不
@@ -216,25 +240,108 @@ export function resolveCommandFile(
   platform: NodeJS.Platform = process.platform,
   options: { executableOnly?: boolean } = {},
 ): ResolvedCommand | null {
-  if (!COMMAND_NAME.test(name)) return null
-  const p = platform === "win32" ? path.win32 : path.posix
   const extensions = platform === "win32" ? (options.executableOnly === true ? [".exe"] : [".exe", ".cmd", ".ps1", ""]) : [""]
-  for (const dir of (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : ":")) {
-    if (!p.isAbsolute(dir)) continue
-    for (const ext of extensions) {
-      const file = p.join(dir, `${name}${ext}`)
-      if (!isRegularFile(file)) continue
-      if (ext === ".cmd" || ext === ".ps1" || (ext === "" && platform === "win32")) {
-        // 包装器不直接运行：解析出包里的 js 入口（opencode 另认包内 bin/opencode.exe 的固定引用、直用）；
-        // 解析不出或不存在就当没装、继续找后面的目录
-        const entry = shimEntry(name, dir, file, ext)
-        if (entry !== null) return entry
-        continue
-      }
-      return { kind: "direct", file }
+  for (const { dir, ext, file } of commandCandidates(name, env, platform, extensions)) {
+    if (ext === ".cmd" || ext === ".ps1" || (ext === "" && platform === "win32")) {
+      // 包装器不直接运行：解析出包里的 js 入口（opencode 另认包内 bin/opencode.exe 的固定引用、直用）；
+      // 解析不出或不存在就当没装、继续找后面的目录
+      const entry = shimEntry(name, dir, file, ext)
+      if (entry !== null) return entry
+      continue
     }
+    return { kind: "direct", file }
   }
   return null
+}
+
+/** Windows 上安装器自带启动脚本的扩展名：.bat/.cmd 要过 cmd.exe，无扩展名的是给 bash 用的 sh 脚本。 */
+const WRAPPER_EXTENSIONS = [".bat", ".cmd", ".ps1", ""] as const
+/**
+ * CodeAgent 3.x 启动脚本里引用的可执行文件：.bat/.cmd 的 `"%~dp0bin\x.exe"`（或 `%dp0%\bin\x.exe`）、sh 脚本的
+ * `"$dp0/bin/x.exe"`。只认安装目录 bin 下的裸文件名，引用别处的不认。
+ */
+const CODEAGENT_BAT_EXE = /%(?:~dp0|dp0%)[\\]*bin[\\]([A-Za-z0-9._-]+\.exe)["\s]/i
+const CODEAGENT_SH_EXE = /\$dp0\/bin\/([A-Za-z0-9._-]+\.exe)["\s]/
+
+/** 读 CodeAgent 3.x 的启动脚本（只读文本、不执行），取它引用的安装目录 bin 下的可执行文件；引用别处或文件不存在返回 null。 */
+function codeagentExe(wrapper: CommandCandidate): string | null {
+  try {
+    const source = readFileSync(wrapper.file, "utf8").slice(0, 65536)
+    const name = (wrapper.ext === "" ? CODEAGENT_SH_EXE : CODEAGENT_BAT_EXE).exec(source)?.[1]
+    const file = name === undefined ? null : path.win32.join(wrapper.dir, "bin", name)
+    return file !== null && isRegularFile(file) ? file : null
+  } catch {
+    return null
+  }
+}
+
+/** 预设在本机的启动入口；installDir 是官方安装程序装的 CodeAgent 的安装目录（启动脚本所在目录），其余预设为 null。 */
+type PresetEntry = { entry: ResolvedCommand; installDir: string | null }
+
+/**
+ * 官方安装程序装的两种 CodeAgent 在本机（Windows）的入口：PATH 上的 codeagent / nga 是安装器自带的启动脚本，
+ * 不运行、只用它定位安装目录，直接拉起安装目录 bin 里的可执行文件。
+ * - 2.x（nga）：`bin\codeagent.exe`。官方的 nga.cmd 每次启动都提权建符号链接（弹 UAC），所以不经它。
+ * - 3.x（codeagent）：启动脚本明确引用的 `bin\<文件名>.exe`，版本不同文件名不同（1.2615 是 codeagentcli.exe，
+ *   1.2616 起是 codeagent-launcher.exe）。
+ * 找不到启动脚本或可执行文件就是没装，返回 null；非 Windows 平台不走这条。
+ */
+function installerEntry(id: string, command: string, env: Record<string, string | undefined>, platform: NodeJS.Platform): PresetEntry | null {
+  if (platform !== "win32") return null
+  const first = (extensions: readonly string[]) => commandCandidates(command, env, platform, extensions).next().value
+  if (id === "nga") {
+    const wrapper = first(WRAPPER_EXTENSIONS)
+    const file = wrapper === undefined ? null : path.win32.join(wrapper.dir, "bin", "codeagent.exe")
+    return wrapper !== undefined && file !== null && isRegularFile(file) ? { entry: { kind: "direct", file }, installDir: wrapper.dir } : null
+  }
+  if (id !== "codeagent") return null
+  for (const ext of [".bat", ".cmd", ""]) {
+    const wrapper = first([ext])
+    if (wrapper === undefined) continue
+    const file = codeagentExe(wrapper)
+    if (file !== null) return { entry: { kind: "direct", file }, installDir: wrapper.dir }
+  }
+  return null
+}
+
+/** 预设在本机的启动入口：先按通用规则在 PATH 上找 command（.exe，或能解析出 js 入口 / 包内 exe 的 npm 包装器），官方安装程序装的 CodeAgent 另按安装目录取可执行文件。 */
+function resolvePresetCommand(preset: AcpPresetSpec, env: Record<string, string | undefined>, platform: NodeJS.Platform): PresetEntry | null {
+  const entry = resolveCommandFile(preset.command, env, platform)
+  return entry === null ? installerEntry(preset.id, preset.command, env, platform) : { entry, installDir: null }
+}
+
+/** 按平台规则取名：Windows 的变量名不分大小写（白名单复制时保留机主环境里的原始拼写）。 */
+function envValue(env: Record<string, string | undefined>, name: string, platform: NodeJS.Platform): string | undefined {
+  const direct = env[name]
+  if (direct !== undefined || platform !== "win32") return direct
+  const key = Object.keys(env).find(candidate => candidate.toUpperCase() === name)
+  return key === undefined ? undefined : env[key]
+}
+
+/**
+ * 官方安装程序装的 CodeAgent 本机拉起时照启动脚本补上的变量（启动脚本本身不运行）。算出来的值一定是这次启动
+ * 用得上的，覆盖机主环境里的同名变量——官方脚本也是无条件设置的；代理变量不在白名单里，等同官方脚本清空代理。
+ * - 3.x（codeagent.bat）：NODE_EXTRA_CA_CERTS / SSL_CERT_FILE 指向安装目录 custom\cert.pem。
+ * - 2.x（ngagent.cmd）：package_tag、消息反馈 / AI 归因 / 匿名遥测三个开关，NODE_EXTRA_CA_CERTS 指向安装目录
+ *   cert.pem，XDG_DATA_HOME 依次取 NGA_DATA_HOME、已有的 XDG_DATA_HOME、%USERPROFILE%\.local\share。
+ */
+export function installerEnv(presetId: string, env: Record<string, string | undefined>, installDir: string, platform: NodeJS.Platform): Record<string, string> {
+  if (presetId === "codeagent") {
+    const cert = path.join(installDir, "custom", "cert.pem")
+    return isRegularFile(cert) ? { NODE_EXTRA_CA_CERTS: cert, SSL_CERT_FILE: cert } : {}
+  }
+  if (presetId !== "nga") return {}
+  const cert = path.join(installDir, "cert.pem")
+  const profile = envValue(env, "USERPROFILE", platform)
+  const dataHome = envValue(env, "NGA_DATA_HOME", platform) || envValue(env, "XDG_DATA_HOME", platform) || (profile ? path.join(profile, ".local", "share") : undefined)
+  return {
+    package_tag: "undefined",
+    CODEAGENT_USE_MESSAGE_FEEDBACK: "false",
+    CODEAGENT_AI_BLAME_ENABLED: "true",
+    OMO_SEND_ANONYMOUS_TELEMETRY: "0",
+    ...(isRegularFile(cert) ? { NODE_EXTRA_CA_CERTS: cert } : {}),
+    ...(dataHome ? { XDG_DATA_HOME: dataHome } : {}),
+  }
 }
 
 /** ssh/wsl.exe 可执行文件：Windows 优先系统自带（System32，PATH 上可能是 Git 的 ssh，它不认 Windows 的 ssh-agent）；POSIX 只有 PATH。 */
@@ -275,11 +382,17 @@ export function planLaunch(profile: AcpProfile, host?: AcpHost): AcpConnectionOp
   }
 
   if (host !== undefined || !isLocalAbsolute(profile.cwd)) return null
-  const resolved = resolveCommandFile(preset.command, process.env, process.platform)
-  if (resolved === null) return null
+  const found = resolvePresetCommand(preset, process.env, process.platform)
+  if (found === null) return null
+  const { entry: resolved, installDir } = found
   const env = localAgentEnv(preset.id, process.env)
-  // codeagent 的 launcher 要安装器写在用户环境变量里的 CLI_INSTALL_DIR；应用启动后才装的进程里没有，按入口所在目录补上。
-  if (preset.id === "codeagent" && env.CLI_INSTALL_DIR === undefined && resolved.kind === "direct") env.CLI_INSTALL_DIR = path.dirname(resolved.file)
+  // codeagent 的 launcher 要安装器写在用户环境变量里的 CLI_INSTALL_DIR（安装目录）；应用启动后才装的进程里
+  // 没有，按安装目录（PATH 上直接是 exe 时取它所在目录）补上，机主设过的优先。
+  if (preset.id === "codeagent" && envValue(env, "CLI_INSTALL_DIR", process.platform) === undefined && resolved.kind === "direct") {
+    env.CLI_INSTALL_DIR = installDir ?? path.dirname(resolved.file)
+  }
+  // 官方安装程序装的 CodeAgent：启动脚本不运行，它设置的变量照补
+  Object.assign(env, installDir === null ? {} : installerEnv(preset.id, env, installDir, process.platform))
   const command = resolved.kind === "node" ? process.execPath : resolved.file
   const args = resolved.kind === "node" ? [resolved.js, ...preset.args] : [...preset.args]
   return { command, args, cwd: profile.cwd, env, sessionCwd: profile.cwd, ...(model === undefined ? {} : { model }) }

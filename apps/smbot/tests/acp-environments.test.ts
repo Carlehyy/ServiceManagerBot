@@ -163,6 +163,9 @@ describe("内置安装目录", () => {
       expect(byId.get(id)?.installPackages).toEqual([])
       expect(byId.get(id)?.instructions.length).toBeGreaterThan(0)
     }
+    // 主机管理里显示的名称与 WeLink-Bridge 一致：命令名是 codeagent / nga，显示的是版本
+    expect(byId.get("codeagent")).toMatchObject({ name: "CodeAgent 3.x", command: "codeagent" })
+    expect(byId.get("nga")).toMatchObject({ name: "CodeAgent 2.x", command: "nga" })
     for (const item of environments) {
       expect(typeof item.installed).toBe("boolean")
       expect(item.name.length).toBeGreaterThan(0)

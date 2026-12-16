@@ -11,6 +11,8 @@
  * - Windows 的 .cmd/.ps1/npm 无扩展名 sh 包装器不直接运行：解析出包里的 js/.mjs/.cjs 入口用启动器的
  *   node 跑；PATH 只认绝对目录，本机路径要求真正的盘符绝对路径。固定 opencode 命令的包装器明确引用
  *   node_modules\@opencode\cli\bin\opencode.exe 且存在时直用该包内 exe（仅此一例，不放开其它 .exe）。
+ * - 官方安装程序装的 CodeAgent 3.x / 2.x（codeagent、nga）：PATH 上的入口是安装器自带的启动脚本，同样不运行，
+ *   只用它定位安装目录、直接拉起安装目录 bin 里的可执行文件，启动脚本里的环境变量照补。
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -202,8 +204,9 @@ describe("预设表", () => {
     expect(acpPreset("opencode")).toMatchObject({ command: "opencode", args: ["acp"], remote: true, envWhitelist: [] })
     expect(acpPreset("zcode")).toMatchObject({ command: "zcode-acp", args: [], remote: false, envWhitelist: ["NODE_EXTRA_CA_CERTS"] })
     expect(acpPreset("deepseek")).toMatchObject({ command: "dsh-acp", args: [], remote: false, envWhitelist: [] })
-    expect(acpPreset("codeagent")).toMatchObject({ command: "codeagent", args: ["--acp"], remote: true, envWhitelist: ["CLI_INSTALL_DIR"] })
-    expect(acpPreset("nga")).toMatchObject({ command: "nga", args: ["acp"], remote: false, envWhitelist: ["CODEAGENT_CONFIG_DIR", "CODEAGENT_CONFIG", "NODE_EXTRA_CA_CERTS", "OMO_SEND_ANONYMOUS_TELEMETRY"] })
+    expect(acpPreset("codeagent")).toMatchObject({ name: "CodeAgent 3.x", command: "codeagent", args: ["--acp"], remote: true, envWhitelist: ["CLI_INSTALL_DIR"] })
+    // 2.x 要用的几个精确名变量（安装器设的 CODEAGENT_CONFIG_DIR / CODEAGENT_CONFIG、数据目录）；刻意不含 CODEAGENT_* 前缀
+    expect(acpPreset("nga")).toMatchObject({ name: "CodeAgent 2.x", command: "nga", args: ["acp"], remote: false, envWhitelist: ["CODEAGENT_CONFIG_DIR", "CODEAGENT_CONFIG", "NGA_DATA_HOME", "XDG_DATA_HOME", "NODE_EXTRA_CA_CERTS", "OMO_SEND_ANONYMOUS_TELEMETRY"] })
     expect(acpPreset("pi")).toMatchObject({ command: "pi-acp", args: [], remote: false, envWhitelist: [] })
     expect(acpPreset("omp")).toMatchObject({ command: "omp", args: ["acp"], remote: false, envWhitelist: [] })
     expect(acpPreset("hermes")).toMatchObject({ command: "hermes", args: ["acp"], remote: false, envWhitelist: [] })
@@ -234,8 +237,8 @@ describe("预设表", () => {
     expect(presetInstalled("nope", {})).toBe(false)
   })
 
-  it("ACP_MODEL_ID：允许常见模型名里的冒号、斜杠等", () => {
-    for (const model of ["gpt-5", "claude-sonnet-4", "provider/model", "llama3:8b", "deepseek-chat/1.0", "Qwen3-Coder-4.5B", "o3+mini"]) {
+  it("ACP_MODEL_ID：允许常见模型名里的冒号、斜杠与 CodeAgent 3.x 模型名里的括号", () => {
+    for (const model of ["gpt-5", "claude-sonnet-4", "provider/model", "llama3:8b", "deepseek-chat/1.0", "Qwen3-Coder-4.5B", "o3+mini", "w3/GLM-5.3-Auto(Volcano-MaaS)"]) {
       expect(ACP_MODEL_ID.test(model), model).toBe(true)
     }
     for (const model of ["", "bad model!", "a b", "a\nb", "a\tb", " x", "-x", "a".repeat(200) + "b"]) {
@@ -323,8 +326,8 @@ describe("环境变量白名单（纯函数）", () => {
     expect(localAgentEnv("codex", env, "linux")).toEqual({ PATH: "/p", HOME: "/h" })
     expect(localAgentEnv("zcode", { PATH: "/p", NODE_EXTRA_CA_CERTS: "cert.pem", ZCODE_API_KEY: "k" }, "linux"))
       .toEqual({ PATH: "/p", NODE_EXTRA_CA_CERTS: "cert.pem" })
-    expect(localAgentEnv("nga", { PATH: "/p", CODEAGENT_CONFIG_DIR: "/c", NODE_EXTRA_CA_CERTS: "cert.pem", CODEAGENT_API_KEY: "k" }, "linux"))
-      .toEqual({ PATH: "/p", CODEAGENT_CONFIG_DIR: "/c", NODE_EXTRA_CA_CERTS: "cert.pem" })
+    expect(localAgentEnv("nga", { PATH: "/p", CODEAGENT_CONFIG_DIR: "/c", NODE_EXTRA_CA_CERTS: "cert.pem", NGA_DATA_HOME: "/d", CODEAGENT_API_KEY: "k", OPENAI_API_KEY: "o" }, "linux"))
+      .toEqual({ PATH: "/p", CODEAGENT_CONFIG_DIR: "/c", NODE_EXTRA_CA_CERTS: "cert.pem", NGA_DATA_HOME: "/d" })
     expect(localAgentEnv("codeagent", { path: "p", cli_install_dir: "D:\\cg" }, "win32")).toEqual({ path: "p", cli_install_dir: "D:\\cg" })
     expect(localAgentEnv("nope", { ANYTHING: "x" }, "linux")).toEqual({})
   })
@@ -497,6 +500,138 @@ describe("win32：@opencode/cli 的 npm 包装器指向包内 bin/opencode.exe",
       expect(plan?.cwd).toBe("D:\\work")
       expect(plan?.sessionCwd).toBe("D:\\work")
     })
+  })
+})
+
+/** CodeAgent 3.x 官方安装器放在安装目录的启动脚本（照本机 1.2615 的实物精简）。 */
+const CODEAGENT_BAT = (exe: string) => [
+  "@ECHO off",
+  'SET "NODE_EXTRA_CA_CERTS=%~dp0custom\\cert.pem"',
+  'SET "SSL_CERT_FILE=%~dp0custom\\cert.pem"',
+  `"%~dp0bin\\${exe}" %*`,
+].join("\r\n")
+
+describe("win32：官方安装程序装的 CodeAgent 3.x / 2.x", () => {
+  let seq = 0
+  /** 3.x 安装目录：启动脚本 + bin 里的可执行文件 + 自带证书；sh 是给 bash 用的那个启动脚本（负向用例传一份不含引用的）。 */
+  function codeagentDir(exe: string, bat = CODEAGENT_BAT(exe), sh = `#!/bin/bash\ndp0=$(cd "$(dirname "$0")"; pwd)\n"$dp0/bin/${exe}" "$@"\n`) {
+    return binDir(`ca3-${++seq}`, {
+      "codeagent.bat": bat,
+      "codeagent": sh,
+      [`bin/${exe}`]: "",
+      "custom/cert.pem": "cert",
+    })
+  }
+  /** 2.x 安装目录：nga.cmd 只是转调 ngagent.cmd；本机不经它，直接用 bin\\codeagent.exe。 */
+  function ngaDir() {
+    return binDir("ca2-dir", { "nga.cmd": '@ECHO off\r\ncall "%~dp0ngagent.cmd" %*\r\n', "nga": "#!/bin/bash\n", "bin/codeagent.exe": "", "cert.pem": "cert" })
+  }
+  type Plan = ReturnType<typeof planLaunch>
+  const planOf = (dir: string, preset: string, env: Record<string, string | undefined> = {}): Plan => {
+    let plan: Plan = null
+    withEnv({ PATH: dir, ...env }, () => { plan = planLaunch(profile({ preset })) })
+    return plan
+  }
+
+  it.skipIf(!IS_WINDOWS)("3.x（1.2615 布局）：不经 codeagent.bat，直接拉起 bin\\codeagentcli.exe --acp，证书变量与 CLI_INSTALL_DIR 照补", () => {
+    const dir = codeagentDir("codeagentcli.exe")
+    // 通用规则认不出安装器的启动脚本（.bat 不算、sh 脚本里没有 js 入口），靠安装目录规则检测
+    expect(resolveCommandFile("codeagent", { PATH: dir }, "win32")).toBeNull()
+    expect(presetInstalled("codeagent", { PATH: dir })).toBe(true)
+    const plan = planOf(dir, "codeagent", { CLI_INSTALL_DIR: undefined, NODE_EXTRA_CA_CERTS: "C:\\other.pem", CODEAGENT_CONFIG_DIR: "C:\\2x", HTTP_PROXY: "http://proxy:8080" })
+    expect(plan?.command).toBe(path.win32.join(dir, "bin", "codeagentcli.exe"))
+    expect(plan?.args).toEqual(["--acp"])
+    expect(plan?.env.CLI_INSTALL_DIR).toBe(dir)
+    const cert = path.win32.join(dir, "custom", "cert.pem")
+    expect(plan?.env.NODE_EXTRA_CA_CERTS).toBe(cert)
+    expect(plan?.env.SSL_CERT_FILE).toBe(cert)
+    // 2.x 安装器设的用户级变量不带进 3.x；代理照官方脚本清空（不在白名单里）
+    expect(plan?.env.CODEAGENT_CONFIG_DIR).toBeUndefined()
+    expect(plan?.env.HTTP_PROXY).toBeUndefined()
+    // 机主自己设过 CLI_INSTALL_DIR 的优先
+    expect(planOf(dir, "codeagent", { CLI_INSTALL_DIR: "D:\\Custom" })?.env.CLI_INSTALL_DIR).toBe("D:\\Custom")
+    // 安装目录里没有证书文件就不设置这两个变量
+    const noCert = binDir("ca3-nocert", { "codeagent.bat": CODEAGENT_BAT("codeagentcli.exe"), "bin/codeagentcli.exe": "" })
+    expect(planOf(noCert, "codeagent", { CLI_INSTALL_DIR: undefined })?.env.NODE_EXTRA_CA_CERTS).toBeUndefined()
+  })
+
+  it.skipIf(!IS_WINDOWS)("3.x：可执行文件名随版本变化，取启动脚本明确引用的那一个（.bat、.cmd、只有 sh 脚本都认）", () => {
+    // 1.2616 起是 codeagent-launcher.exe
+    const launcherDir = codeagentDir("codeagent-launcher.exe")
+    expect(planOf(launcherDir, "codeagent", { CLI_INSTALL_DIR: undefined })?.command).toBe(path.win32.join(launcherDir, "bin", "codeagent-launcher.exe"))
+    // 只有 .cmd（%dp0% 写法）
+    const cmdDir = binDir("ca3-cmd", { "codeagent.cmd": `@ECHO off\r\n"%dp0%\\bin\\codeagent-launcher.exe" %*\r\n`, "bin/codeagent-launcher.exe": "" })
+    expect(presetInstalled("codeagent", { PATH: cmdDir })).toBe(true)
+    expect(planOf(cmdDir, "codeagent", { CLI_INSTALL_DIR: undefined })).toMatchObject({ command: path.win32.join(cmdDir, "bin", "codeagent-launcher.exe"), env: { CLI_INSTALL_DIR: cmdDir } })
+    // 安装目录里只有给 bash 用的 sh 脚本
+    const shDir = binDir("ca3-sh", { "codeagent": `#!/bin/bash\ndp0=$(cd "$(dirname "$0")"; pwd)\n"$dp0/bin/codeagentcli.exe" "$@"\n`, "bin/codeagentcli.exe": "" })
+    expect(presetInstalled("codeagent", { PATH: shDir })).toBe(true)
+    expect(planOf(shDir, "codeagent", { CLI_INSTALL_DIR: undefined })?.command).toBe(path.win32.join(shDir, "bin", "codeagentcli.exe"))
+  })
+
+  it.skipIf(!IS_WINDOWS)("3.x 负向：只认安装目录 bin 下的裸文件名，引用别处或文件不存在就是没装", () => {
+    const plain = "#!/bin/bash\n"
+    // 上跳到安装目录之外
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", '@ECHO off\r\n"%~dp0..\\evil.exe" %*\r\n', plain) })).toBe(false)
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", '@ECHO off\r\n"%~dp0bin\\..\\evil.exe" %*\r\n', plain) })).toBe(false)
+    // 绝对路径指向别处
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", '@ECHO off\r\n"C:\\Windows\\System32\\cmd.exe" %*\r\n', plain) })).toBe(false)
+    // 引用的 exe 不存在
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", CODEAGENT_BAT("missing.exe"), plain) })).toBe(false)
+    // sh 脚本里同样不认上跳
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", '@ECHO off\r\n', '#!/bin/bash\n"$dp0/../evil.exe" "$@"\n') })).toBe(false)
+    // 只有启动脚本、没有可执行文件
+    expect(presetInstalled("codeagent", { PATH: binDir("ca3-empty", { "codeagent.bat": CODEAGENT_BAT("codeagentcli.exe") }) })).toBe(false)
+    // 没有基目录标记的裸引用无从定位
+    expect(presetInstalled("codeagent", { PATH: codeagentDir("codeagentcli.exe", '@ECHO off\r\n"bin\\codeagentcli.exe" %*\r\n', plain) })).toBe(false)
+  })
+
+  it.skipIf(!IS_WINDOWS)("3.x：.bat 认不出时退回同一目录的 sh 启动脚本", () => {
+    const dir = codeagentDir("codeagentcli.exe", "@ECHO off\r\n")
+    expect(presetInstalled("codeagent", { PATH: dir })).toBe(true)
+    expect(planOf(dir, "codeagent", { CLI_INSTALL_DIR: undefined })?.command).toBe(path.win32.join(dir, "bin", "codeagentcli.exe"))
+  })
+
+  it.skipIf(!IS_WINDOWS)("3.x：PATH 上是能解析出 js 入口的 npm 包装器时仍走通用规则，不补安装目录的变量", () => {
+    const dir = binDir("ca3-npm", { "codeagent.cmd": CMD_SHIM("node_modules\\x\\cli.js"), "node_modules/x/cli.js": "", "custom/cert.pem": "cert" })
+    const plan = planOf(dir, "codeagent", { CLI_INSTALL_DIR: undefined })
+    expect(plan?.command).toBe(process.execPath)
+    expect(plan?.args).toEqual([path.win32.resolve(dir, "node_modules\\x\\cli.js"), "--acp"])
+    expect(plan?.env.NODE_EXTRA_CA_CERTS).toBeUndefined()
+  })
+
+  it.skipIf(!IS_WINDOWS)("2.x：不经每次弹 UAC 的 nga.cmd，直接拉起 bin\\codeagent.exe acp，环境变量照 ngagent.cmd 补", () => {
+    const dir = ngaDir()
+    expect(resolveCommandFile("nga", { PATH: dir }, "win32")).toBeNull()
+    expect(presetInstalled("nga", { PATH: dir })).toBe(true)
+    const plan = planOf(dir, "nga", { NGA_DATA_HOME: undefined, XDG_DATA_HOME: undefined, USERPROFILE: "C:\\Users\\u", NODE_EXTRA_CA_CERTS: "C:\\other.pem", OC_INSTALL_DIR: "D:\\elsewhere" })
+    expect(plan?.command).toBe(path.win32.join(dir, "bin", "codeagent.exe"))
+    expect(plan?.args).toEqual(["acp"])
+    expect(plan?.env).toMatchObject({
+      package_tag: "undefined",
+      CODEAGENT_USE_MESSAGE_FEEDBACK: "false",
+      CODEAGENT_AI_BLAME_ENABLED: "true",
+      OMO_SEND_ANONYMOUS_TELEMETRY: "0",
+      NODE_EXTRA_CA_CERTS: path.win32.join(dir, "cert.pem"),
+      XDG_DATA_HOME: path.win32.join("C:\\Users\\u", ".local", "share"),
+    })
+    // OC_INSTALL_DIR 不在白名单，代理照官方脚本清空
+    expect(plan?.env.OC_INSTALL_DIR).toBeUndefined()
+    expect(plan?.env.HTTPS_PROXY).toBeUndefined()
+    // 数据目录：NGA_DATA_HOME 优先，其次已有的 XDG_DATA_HOME
+    expect(planOf(dir, "nga", { NGA_DATA_HOME: "D:\\nga-data", XDG_DATA_HOME: "D:\\xdg", USERPROFILE: "C:\\Users\\u" })?.env.XDG_DATA_HOME).toBe("D:\\nga-data")
+    expect(planOf(dir, "nga", { NGA_DATA_HOME: undefined, XDG_DATA_HOME: "D:\\xdg", USERPROFILE: "C:\\Users\\u" })?.env.XDG_DATA_HOME).toBe("D:\\xdg")
+    // Windows 变量名不分大小写（白名单复制时保留原始拼写）
+    expect(planOf(dir, "nga", { NGA_DATA_HOME: undefined, nga_data_home: "D:\\nga-data", USERPROFILE: "C:\\Users\\u" })?.env.XDG_DATA_HOME).toBe("D:\\nga-data")
+  })
+
+  it.skipIf(!IS_WINDOWS)("2.x 负向：PATH 上有 nga 但安装目录里没有 bin\\codeagent.exe 就是没装；不放开到别的预设", () => {
+    const noExe = binDir("ca2-noexe", { "nga.cmd": "@ECHO off\r\n" })
+    expect(presetInstalled("nga", { PATH: noExe })).toBe(false)
+    expect(planOf(noExe, "nga")).toBeNull()
+    // 同样布局的 claude-agent-acp 启动脚本不给认（规则只给这两种 CodeAgent）
+    const other = binDir("ca2-other", { "claude-agent-acp.cmd": "@ECHO off\r\n", "bin/claude-agent-acp.exe": "" })
+    expect(presetInstalled("claude", { PATH: other })).toBe(false)
   })
 })
 

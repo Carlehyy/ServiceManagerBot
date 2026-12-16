@@ -8,7 +8,7 @@
  * - install：只允许内置固定 npm 包清单做 `npm install -g`——本机解析出 npm 的 js 入口、用启动器自己的
  *   node 直跑（不运行 .cmd/.bat 包装器）；远端经同一 ssh/wsl 传输与登录 shell 执行同一固定命令。恒
  *   shell:false、env 只带 launch 的白名单（无密钥/代理/registry 来源）、无提权、不跳过 TLS 校验、不接受
- *   外部命令与参数；限时限量，超时或超量即终止。没有可靠 npm 安装方式的预设（ZCode、CodeAgent、NGA、
+ *   外部命令与参数；限时限量，超时或超量即终止。没有可靠 npm 安装方式的预设（ZCode、CodeAgent 3.x / 2.x、
  *   Hermes）只给手动 instructions，不给 installPackages。
  * - 模块无状态：并发互斥与审计由注入它的路由负责，安装完成后由调用方重新 inspect 复核。
  */
@@ -106,11 +106,11 @@ const INSTALL_SPECS: Readonly<Record<string, { packages: readonly string[]; inst
   },
   codeagent: {
     packages: [],
-    instructions: "由官方安装器安装（Windows 为 Cli3.0-Setup.exe），下载页 https://his.huawei.com/csop/index.html#/ToolInfo?samType=his&toolId=2033742101810335745；装完用 codeagent update -f 自更新",
+    instructions: "CodeAgent 3.x 由官方安装器安装（Windows 为 Cli3.0-Setup.exe），下载页 https://his.huawei.com/csop/index.html#/ToolInfo?samType=his&toolId=2033742101810335745；装完用 codeagent update -f 自更新",
   },
   nga: {
     packages: [],
-    instructions: "CodeAgent 2.x（命令 nga）由官方安装程序安装到 %USERPROFILE%\\OCHOME，无 npm 包",
+    instructions: "CodeAgent 2.x（命令 nga）由官方安装程序安装到 %USERPROFILE%\\OCHOME，无 npm 包；安装器会把安装目录加进 PATH，装完需重启服务进程才能检测到；未登录或登录过期时检测与连接测试照常通过，但提问会一直等到超时，需在终端运行 nga 重新登录",
   },
   pi: {
     packages: ["@earendil-works/pi-coding-agent", "pi-acp"],

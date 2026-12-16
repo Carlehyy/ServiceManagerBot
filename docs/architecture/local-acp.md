@@ -1,8 +1,8 @@
 # ACP Agent（本机 / SSH / WSL）：登记、角色绑定与边界
 
-- 2026-12-10 初版，2026-12-11 将 ACP 设为唯一 Agent 后端，2026-12-13 增加预设工作区与本机、SSH、WSL 运行位置，2026-12-14 补充多话题规则和真实联调结果，2026-12-15 主机统一为「主机管理」并增加环境检测、确认安装与助手上下线，角色分配移到角色配置页。
+- 2026-12-10 初版，2026-12-11 将 ACP 设为唯一 Agent 后端，2026-12-13 增加预设工作区与本机、SSH、WSL 运行位置，2026-12-14 补充多话题规则和真实联调结果，2026-12-15 主机统一为「主机管理」并增加环境检测、确认安装与助手上下线，角色分配移到角色配置页；同日预设名称对齐 WeLink-Bridge（`codeagent` 显示为 CodeAgent 3.x、`nga` 显示为 CodeAgent 2.x，ID 不变），本机改为直接运行官方安装目录里的可执行文件（见 3.4 节），并补上这两种预设的真实联调（见 11.4 节）。
 - 范围：角色使用已登记的 ACP（Agent Client Protocol）Agent——本机直启，或经 SSH / WSL 在远端拉起——时，与**配置、权限和管理接口**有关的部分。传输与路由实现在 `apps/smbot/src/agent/acp/`，本文只在说明配置口径时引用它的行为。
-- 第 10 节列出离线测试。第 11 节记录了 OpenCode 在隔离 Linux 环境中的本机直启与回环 SSH 实测。其他九个预设、WSL、独立远程主机及现网入口尚未实测。
+- 第 10 节列出离线测试。第 11 节记录了 OpenCode 在隔离 Linux 环境中的本机直启与回环 SSH 实测，以及 CodeAgent 3.x / 2.x 在 Windows 本机的直启实测。其余七个预设、WSL、独立远程主机及现网入口尚未实测。
 
 ## 1. 模型
 
@@ -117,16 +117,22 @@
 | `claude` | Claude Code | `claude-agent-acp` | 支持 | 支持 |
 | `codex` | Codex | `codex-acp` | 支持 | 支持 |
 | `opencode` | OpenCode | `opencode acp` | 支持 | 支持 |
-| `codeagent` | CodeAgent | `codeagent --acp` | 支持 | 支持 |
+| `codeagent` | CodeAgent 3.x | `codeagent --acp` | 支持 | 支持 |
 | `zcode` | ZCode | `zcode-acp` | 支持 | 不支持 |
 | `deepseek` | DeepSeek | `dsh-acp` | 支持 | 不支持 |
-| `nga` | NGA | `nga acp` | 支持 | 不支持 |
+| `nga` | CodeAgent 2.x | `nga acp` | 支持 | 不支持 |
 | `pi` | pi | `pi-acp` | 支持 | 不支持 |
 | `omp` | oh-my-pi | `omp acp` | 支持 | 不支持 |
 | `hermes` | Hermes | `hermes acp` | 支持 | 不支持 |
 
 - **十种预设都能本机直启**；其中 `claude`、`codex`、`opencode`、`codeagent` 四种另支持远端位置（经 `ssh` 拉起远程 Linux 主机，或经 `wsl.exe` 拉起本机 WSL 发行版），其余六种只能本机。给这六种绑定主机会被校验拒绝。
 - Windows 优先使用 PATH 上的 `.exe`。对于 npm 生成的 `.cmd`、`.ps1` 和无扩展名 sh 包装器，机器人只读取其中的入口路径，用自身的 Node 运行 `.js`、`.mjs` 或 `.cjs` 文件。OpenCode 还支持直接运行包装器明确引用的 `node_modules/@opencode/cli/bin/opencode.exe`，前提是该文件存在。
+- **官方安装程序装的 CodeAgent 3.x（`codeagent`）与 2.x（`nga`）**在 Windows 的 PATH 上是安装器自带的启动脚本（`codeagent.bat`、`nga.cmd` 和给 bash 用的无扩展名脚本），机器人同样不运行它们，只用脚本所在的目录定位安装目录，直接运行安装目录 `bin` 里的可执行文件，参数不变：
+  - 2.x 固定运行 `bin\codeagent.exe acp`。不经 `nga.cmd` 还因为官方脚本每次启动都提权建符号链接（弹 UAC），后台服务里不该弹提权窗口。
+  - 3.x 运行启动脚本明确引用的 `bin\<文件名>.exe --acp`，文件名随版本变化（1.2615 是 `codeagentcli.exe`，1.2616 起是 `codeagent-launcher.exe`）。只认安装目录 `bin` 下的裸文件名，引用别处、上跳或文件不存在都按未安装处理。
+  - 启动脚本里设置的环境变量由机器人照补（脚本本身不运行）：3.x 的 `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE` 指向安装目录 `custom\cert.pem`；2.x 的 `package_tag=undefined`、`CODEAGENT_USE_MESSAGE_FEEDBACK=false`、`CODEAGENT_AI_BLAME_ENABLED=true`、`OMO_SEND_ANONYMOUS_TELEMETRY=0`、指向安装目录 `cert.pem` 的 `NODE_EXTRA_CA_CERTS`，以及 `XDG_DATA_HOME`（依次取 `NGA_DATA_HOME`、已有的 `XDG_DATA_HOME`、`%USERPROFILE%\.local\share`）。这些值覆盖机器人环境里的同名变量，与官方脚本的无条件设置一致；代理变量不在白名单里，等同官方脚本清空代理。
+  - 与 WeLink-Bridge 一致，3.x 刻意不透传 `CODEAGENT_*`：2.x 的安装器会把用户级的 `CODEAGENT_CONFIG_DIR` 设成别处，带过去会把 3.x 带偏出 `~/.cac`。2.x 需要的 `CODEAGENT_CONFIG_DIR`、`CODEAGENT_CONFIG` 按精确名透传。
+  - 检测与启动都要求安装目录已在 PATH 上。安装器改的是用户级环境变量，安装前就已启动的服务进程看不到，装完要重启服务进程再复检；PM2 托管时只 `pm2 restart` 不够，见 11.4 节。
 - 预设**不自带任何凭据**：登录态、密钥由各 CLI 在所在机器上自己的配置里维护（本机或远端），机器人不生成也不转发（见 6.5、6.6 节）。
 
 ### 3.5 工作区文件的格式
@@ -166,7 +172,7 @@
 | `profiles[].preset` | 是 | 十种预设之一；绑定主机时必须是支持远端的四种之一 |
 | `profiles[].hostId` | 否 | 省略即本机启动；填写则必须指向已登记的主机 |
 | `profiles[].cwd` | 是 | 最长 4096。本机：Windows 必须是带盘符的绝对路径（`C:\…`）或 UNC 共享路径（`\\server\share\…`），非 Windows 以 `/` 开头；绑定主机（远端）：必须是远端机器上以 `/` 开头的绝对路径 |
-| `profiles[].model` | 否 | 模型 ID，须符合模型标识语法（允许 `:` `/` 等常见字符，最长 200）；省略即用该助手的默认模型 |
+| `profiles[].model` | 否 | 模型 ID，须符合模型标识语法（允许 `:` `/` `(` `)` 等常见字符，最长 200；括号是 CodeAgent 3.x 的模型名里就有的，如 `w3/GLM-5.3-Auto(Volcano-MaaS)`）；省略即用该助手的默认模型 |
 
 关于 `offlineAgentIds` 的补充口径：
 
@@ -341,7 +347,7 @@ ACP 是唯一后端，以下情形不回落、不拉起任何模型，也不落�
 ### 6.5 环境变量：白名单透传，不继承机器人环境
 
 - **机主登记**：Agent 进程的环境变量就是登记表里的 `env`，原样私有，不并入机器人进程的环境变量；机器人自己的配置、模型密钥、代理设置都不会带进去。
-- **预设本机启动**：只从机器人环境复制一份基础白名单（PATH、HOME/USERPROFILE、TEMP 等系统运行必需项），再叠该预设自己登记的少量非凭据变量（如 Claude Code 的 `MAX_THINKING_TOKENS`、ZCode/NGA 的 `NODE_EXTRA_CA_CERTS`、CodeAgent 的 `CLI_INSTALL_DIR`）。带 `*` 前缀的通配一律不收——`ANTHROPIC_*`、`OPENAI_*` 等可能携带密钥的变量不会透传。
+- **预设本机启动**：只从机器人环境复制一份基础白名单（PATH、HOME/USERPROFILE、TEMP 等系统运行必需项），再叠该预设自己登记的少量非凭据变量（如 Claude Code 的 `MAX_THINKING_TOKENS`、ZCode/CodeAgent 2.x 的 `NODE_EXTRA_CA_CERTS`、CodeAgent 3.x 的 `CLI_INSTALL_DIR`）。带 `*` 前缀的通配一律不收——`ANTHROPIC_*`、`OPENAI_*` 等可能携带密钥的变量不会透传。官方安装程序装的 CodeAgent 3.x / 2.x 另按安装目录补上启动脚本里设置的几个变量（见 3.4 节），其中证书路径与几个固定开关覆盖同名变量。
 - **远端拉起（ssh / wsl.exe）**：本机侧传输进程只带基础白名单（WSL 另加 `WSL_UTF8=1`）。凭据一律由 Agent 用**远端机器自己的登录配置**获取，机器人不经命令行、环境或协议转发任何密钥。
 
 `env`（机主登记）里因此常有密钥。该文件要按凭据文件对待：不入库、不截图、不放进工单。
@@ -437,7 +443,7 @@ ACP 是唯一后端，以下情形不回落、不拉起任何模型，也不落�
 | 测试 | 覆盖内容 |
 |---|---|
 | `apps/smbot/tests/acp-registry.test.ts` | 机主登记文件的格式与上限、路径规则、三种状态、公开快照只含 ID 与名称、替换即换代、入库示例可被真实规则读取 |
-| `apps/smbot/tests/acp-launch.test.ts` | 预设清单与固定命令、主机目标校验（别名/user@host/IPv4/发行版名/端口）、远端脚本与 ssh/wsl 传输参数为纯常量、环境白名单（不含 `*` 前缀密钥变量）、启动入口解析（`.exe` 优先、`.cmd`/`.ps1`/无扩展名 sh 包装器解析 js/.mjs/.cjs 入口）、`planLaunch` 的位置与路径组合 |
+| `apps/smbot/tests/acp-launch.test.ts` | 预设清单与固定命令、主机目标校验（别名/user@host/IPv4/发行版名/端口）、远端脚本与 ssh/wsl 传输参数为纯常量、环境白名单（不含 `*` 前缀密钥变量）、启动入口解析（`.exe` 优先、`.cmd`/`.ps1`/无扩展名 sh 包装器解析 js/.mjs/.cjs 入口）、官方安装目录里的 CodeAgent 3.x / 2.x（不运行启动脚本、只认 `bin` 下的裸文件名、环境变量照补）、`planLaunch` 的位置与路径组合 |
 | `apps/smbot/tests/acp-managed-router.test.ts` | 托管助手在本机 / SSH / WSL 三个位置的路由：系统 ssh/wsl.exe 与固定参数、模型选择与清单外失败、同角色两用户与同用户两话题的会话隔离、改主机后换代、执行中撤权中止 |
 | `apps/smbot/tests/acp-workspace-admin.test.ts` | 管理端工作区：登录与读取、热加载与机主私有登记（不泄漏参数、不可被同名预设覆盖、登记文件不被改写）、无效输入整体拒绝、文件损坏不被覆盖、被绑定助手的删除治理、连接测试只握手不发 prompt |
 | `apps/smbot/tests/acp-access-policy.test.ts` | 绑定条件（非游客且启用 Agent）、绑定唯一性、角色不能夹带启动参数、旧字段读取兼容与保存清理、黑名单优先、保存时仅新增/改绑对照登记 |
@@ -448,7 +454,7 @@ ACP 是唯一后端，以下情形不回落、不拉起任何模型，也不落�
 
 传输层的协议行为（握手内容、入站请求拒绝、诊断不泄漏）由 `apps/smbot/tests/acp-stdio.test.ts` 使用本地假 Agent 覆盖。会话记录侧的 ACP 展示见 `apps/smbot/tests/admin-sessions-acp.test.ts`。
 
-本节的集成测试使用 `apps/smbot/tests/fixtures/` 中的合成 ACP Agent 及模拟 SSH / WSL 传输。2026-12-14 的候选版本通过 `npm run typecheck`、`npm test -- --silent --reporter=dot` 和 `npm run build`。全量测试共 72 个文件，973 项通过，8 项跳过。
+本节的集成测试使用 `apps/smbot/tests/fixtures/` 中的合成 ACP Agent 及模拟 SSH / WSL 传输。2026-12-16 的候选版本（`develop` 的 `fad17a2` 加 11.4 节这次改动）通过 `npm run typecheck`、`npm test -- --silent --reporter=dot` 和 `npm run build`。全量测试共 87 个文件，1241 项通过，9 项跳过。
 
 ## 11. 真实 ACP 隔离联调
 
@@ -490,4 +496,24 @@ node scripts/acp-session-smoke.mjs --isolated wsl <预设ID> <模型ID> <Linux�
 
 小模型把数字记忆问题误判为 `log_analysis`，此前调试时也出现过一次分类空输出。日志路径的结果用于验证会话隔离和续聊，分类准确率与业务回答质量仍需用目标模型评估。
 
-本次未验证工具执行、真实 WSL、其他九种预设、跨机器 SSH 或正式网关收发。群聊使用合成的可验证 @ 消息做自动化测试。正式后台 `http://127.0.0.1:3111` 尚未切换到本次候选版本。
+本次未验证工具执行、真实 WSL、其他九种预设、跨机器 SSH 或正式网关收发。群聊使用合成的可验证 @ 消息做自动化测试。当时正式后台 `http://127.0.0.1:3111` 尚未切换到这一版。
+
+### 11.4 CodeAgent 3.x / 2.x 在 Windows 本机的直启实测
+
+2026-12-15，在 Windows 本机用候选版本的构建产物实测官方安装器安装的 CodeAgent 3.x（1.2615）与 2.x，按 3.4 节的规则直接运行安装目录 `bin` 下的可执行文件。策略、会话库和工作目录都在临时目录中，未连接正式 WeLink 网关，未占用现网端口。
+
+| 预设 | 本机检测 | 后台行内「测试连接」 | 11.1 节脚本 | 结果 |
+|---|---|---|---|---|
+| CodeAgent 3.x（`codeagent`） | 已检测到 | 连接成功，可用模型 11 个 | 通过 | 3 个独立会话与 3 次原会话续聊均答对，名单外与撤权请求在发给助手前被拒绝 |
+| CodeAgent 2.x（`nga`） | 已检测到 | 连接成功，可用模型 3 个 | 未通过 | 握手、建会话与模型列表正常；提问后收不到 `session/prompt` 的响应，直到客户端 120 秒超时 |
+
+另在隔离实例的后台里用合成账号走了一遍：主机管理的本机环境列出 CodeAgent 3.x 与 CodeAgent 2.x，均为已检测到；新增助手可以选到两者。3.x 的 11 个模型 ID 都带括号（如 `w3/GLM-5.3-Auto(Volcano-MaaS)`），模型 ID 的校验为此放行了括号，在后台「配置」里填写后保存与测试连接都正常。
+
+2.x 未通过的原因在本机的登录状态，不在启动方式：2.x 自己的日志显示登录已于 2026-08-09 到期，模型接口返回未授权。握手、建会话和模型列表不校验登录，所以检测和「测试连接」照样通过；提问失败后 2.x 在 ACP 下不返回错误，表现为一直等到超时。在终端运行 `nga` 重新登录后，需按 11.1 节复测这一项。
+
+两点边界：
+
+- 2.x 的官方启动脚本会先做工作目录信任确认，直接运行可执行文件时跳过了这一步。助手的工作目录由管理员在后台指定，2.x 会照常加载其中的项目级配置，相当于由管理员确认信任。
+- 安装器把安装目录写进用户级 PATH，服务进程的环境在启动时固定。PM2 托管时要在带有新 PATH 的终端里重新拉起进程，只做 `pm2 restart` 会沿用旧环境，仍然检测不到。
+
+以上都在隔离实例完成，正式后台尚未部署这一版。
