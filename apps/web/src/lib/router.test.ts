@@ -52,12 +52,20 @@ describe('管理后台最小路由', () => {
     expect(normalizeRoute('/admin/users/', 'user')).toBe('/map')
   })
 
-  it('显式平台深链不被管理员默认首页改写', () => {
-    expect(normalizeRoute('/users', 'admin')).toBe('/users')
-    expect(normalizeRoute('/map', 'admin')).toBe('/map')
+  it('admin 只有用户管理一个工作区：平台深链、旧地址与未知路径都回用户管理并丢弃旧锚点', () => {
+    for (const p of ['/map', '/users', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
+      expect(normalizeRoute(p, 'admin')).toBe('/admin/users')
+    }
     expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'admin')).toEqual({
-      route: '/users', url: '/users?from=bookmark#users-people', section: 'users-people',
+      route: '/admin/users', url: '/admin/users?from=bookmark', section: '',
     })
+  })
+
+  it('平台用户不受影响：平台页面地址原样可达，旧地址照常映射', () => {
+    for (const [p] of ADMIN_TABS) expect(normalizeRoute(p, 'user')).toBe(p)
+    expect(normalizeRoute('/overview', 'user')).toBe('/map')
+    expect(normalizeRoute('/roles', 'user')).toBe('/users')
+    expect(normalizeRoute('/models', 'user')).toBe('/assistants')
   })
 
   it('根路径、尾斜杠与未知路径统一归一到作战地图', () => {
@@ -131,6 +139,11 @@ describe('站内导航落点', () => {
     expect(resolveAuthorizedLocation(at('/admin/users#accounts'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
     expect(resolveNav(at('/admin/users#accounts'), at('/users'), 'user')).toEqual({ type: 'push', url: '/map', route: '/map', section: '' })
     expect(resolveNav(at('/admin/users'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
+  })
+
+  it('admin 点击或回退到平台页面链接时不离开用户管理', () => {
+    expect(resolveNav(at('/users#users-people'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
+    expect(resolveNav(at('/map'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
   })
 
   it('认证入口按角色替换根路径落点并保留查询串', () => {
