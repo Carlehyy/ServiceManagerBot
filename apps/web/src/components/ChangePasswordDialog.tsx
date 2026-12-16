@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { LogOut } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -9,8 +10,21 @@ import { Spinner } from '@/components/ui/spinner'
 
 export const MIN_LEN = 8
 
-/** 修改密码弹窗。forced 时不可点遮罩关闭，但仍可选择稍后再改。 */
-export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { open: boolean; forced: boolean; onClose: () => void; onChanged: () => void }) {
+/** 强制改密不接受任何关闭来源；普通改密保持原有取消行为。 */
+export function allowsPasswordDialogDismiss(forced: boolean): boolean {
+  return !forced
+}
+
+/** 修改密码弹窗。forced 时只能完成改密或退出登录，Esc、遮罩与关闭请求均不解除门禁。 */
+export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged, onLogout }: {
+  open: boolean
+  forced: boolean
+  /** 从账户菜单打开时传入触发按钮，关闭后把焦点交还给它；强制改密时没有工作区，不传。 */
+  trigger?: HTMLButtonElement | null
+  onClose: () => void
+  onChanged: () => void
+  onLogout?: () => void
+}) {
   const [cur, setCur] = useState(''); const [next, setNext] = useState(''); const [again, setAgain] = useState('')
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false)
   useEffect(() => { if (open) { setCur(''); setNext(''); setAgain(''); setErr('') } }, [open])
@@ -19,15 +33,34 @@ export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { ope
   const submit = async () => {
     setBusy(true); setErr('')
     try {
-      await api('POST', '/api/auth/change-password', { currentPassword: cur, newPassword: next })
-      toast.success('密码已修改，其它设备上的登录已退出'); onChanged()
+      const result = await api<{ reloginRequired?: boolean }>('POST', '/api/auth/change-password', { currentPassword: cur, newPassword: next })
+      if (result.reloginRequired) {
+        toast.info('密码已修改，请重新登录')
+        onLogout?.()
+      } else {
+        toast.success('密码已修改，其它设备上的登录已退出')
+        onChanged()
+      }
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
-  return <Dialog open={open} onOpenChange={o => { if (!o) onClose() }}>
-    <DialogContent className="sm:max-w-md" showCloseButton={!forced}>
+  const dismiss = () => { if (allowsPasswordDialogDismiss(forced)) onClose() }
+  return <Dialog open={open} onOpenChange={nextOpen => { if (!nextOpen) dismiss() }}>
+    <DialogContent
+      className="sm:max-w-md"
+      showCloseButton={!forced}
+      onEscapeKeyDown={event => { if (forced) event.preventDefault() }}
+      onPointerDownOutside={event => { if (forced) event.preventDefault() }}
+      onCloseAutoFocus={event => {
+        if (!trigger) return
+        event.preventDefault()
+        trigger.focus()
+      }}
+    >
       <DialogHeader>
-        <DialogTitle>{forced ? '请修改密码' : '修改密码'}</DialogTitle>
-        <DialogDescription>{forced ? '为了账号安全，建议现在设置一个新密码，也可以稍后再改。' : `修改后，其它设备上的登录会立即退出。新密码至少 ${MIN_LEN} 位。`}</DialogDescription>
+        <DialogTitle>{forced ? '首次登录请修改密码' : '修改密码'}</DialogTitle>
+        <DialogDescription>{forced
+          ? `为了账号安全，必须先设置新密码。完成前不会加载工作区内容；新密码至少 ${MIN_LEN} 位，也可以退出登录。`
+          : `修改后，其它设备上的登录会立即退出。新密码至少 ${MIN_LEN} 位。`}</DialogDescription>
       </DialogHeader>
       <form onSubmit={e => { e.preventDefault(); if (can) submit() }}>
         <FieldGroup className="gap-4">
@@ -42,7 +75,9 @@ export function ChangePasswordDialog({ open, forced, onClose, onChanged }: { ope
         </FieldGroup>
       </form>
       <DialogFooter>
-        <Button variant="outline" onClick={onClose}>{forced ? '暂不修改' : '取消'}</Button>
+        {forced
+          ? <Button type="button" variant="outline" disabled={busy || !onLogout} onClick={onLogout}><LogOut data-icon="inline-start" />退出登录</Button>
+          : <Button type="button" variant="outline" onClick={onClose}>取消</Button>}
         <Button disabled={!can} onClick={submit}>{busy && <Spinner data-icon="inline-start" />}修改密码</Button>
       </DialogFooter>
     </DialogContent>

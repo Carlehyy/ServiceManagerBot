@@ -1,8 +1,10 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { AUTH_ROLE_LABELS } from '@/lib/api'
 import { AppSidebar } from '@/components/app-sidebar'
 import { GlobalSearch } from '@/components/global-search'
+import { AccountMenu } from '@/components/account-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
   Breadcrumb,
@@ -144,28 +146,54 @@ describe('应用外壳', () => {
     createElement(AppSidebar, {
       route: '/map',
       navigate: () => {},
-      user: { username: 'admin', mustChangePassword: false },
-      onPassword: () => {},
-      onLogout: () => {},
       ...props,
     }),
   ))
 
-  it('侧栏：四个分组、八个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
+  it('侧栏：三个分组、八个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
-    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '服务经理知识库', '消息路由', '助手管理', '外部集成']) {
+    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
-    for (const group of ['服务', '共享', '知识治理', '配置']) expect(html).toContain(group)
+    for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
+    expect(html).toContain('data-variant="inset"')
     // 会话记录、消息推送只经全局搜索进入；用户配置、角色配置、系统配置、运行总览已改名或下线。
     for (const gone of ['会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
       expect(html).not.toContain(gone)
     }
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).toContain('data-slot="sidebar-menu-button"')
-    expect(html).toContain('admin')
-    expect(html).toContain('修改密码')
-    expect(html).toContain('退出登录')
+    expect(html).toContain('外观主题')
+    expect(html).toContain('aria-label="切换主题"')
+    expect(html).not.toContain('修改密码')
+    expect(html).not.toContain('退出登录')
+  })
+
+  it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口；两边都保留主题切换', () => {
+    // admin 访问平台地址会被路由送回用户管理（见 router.ts），平台侧栏只属于平台用户。
+    const platformHtml = sidebar({ route: '/map' })
+    expect(platformHtml).not.toContain('账号管理')
+    expect(platformHtml).not.toContain('返回平台工作区')
+    expect(platformHtml).not.toContain('用户管理')
+    expect(platformHtml).toContain('外观主题')
+    expect(sidebar({ route: '/admin/users' })).not.toContain('返回平台工作区')
+    expect(sidebar({ route: '/admin/users' })).toContain('外观主题')
+  })
+
+  it('管理员工作区只有用户管理：不提供平台页面入口，账户操作统一在顶栏账户菜单', () => {
+    const html = sidebar({ route: '/admin/users' })
+    expect(html).toContain('aria-label="管理员工作区导航"')
+    expect(html).toContain('账号管理')
+    expect(html).toContain('用户管理')
+    expect(html).not.toContain('返回平台工作区')
+    for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
+      expect(html).not.toContain(`>${platformEntry}</span>`)
+    }
+    // 修改密码、退出登录与角色说明已迁到顶栏的账户菜单，侧栏不再重复
+    for (const moved of ['修改密码', '退出登录', '平台管理员']) expect(html).not.toContain(moved)
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(html).toContain('外观主题')
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
@@ -180,11 +208,37 @@ describe('应用外壳', () => {
     expect(html).toContain('aria-controls="nav-sub-todo"')
     expect(html).toContain('id="nav-sub-todo"')
     expect(html).toContain('aria-expanded="true"')
-    expect(html.match(/aria-expanded="false"/g)).toHaveLength(2)
+    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(2)
     expect(html).toContain('aria-label="收起待办事项"')
     expect(html).toContain('aria-label="展开数字员工"')
     // 地址栏没有分区时不高亮任何二级菜单
     expect(sidebar({ route: '/todo' }).match(/aria-current="location"/g)).toBeNull()
+  })
+
+  it('账户入口显示显示名，未设置时回退登录名', () => {
+    const account = (displayName?: string) => renderToStaticMarkup(createElement(AccountMenu, {
+      user: { username: 'admin', role: 'admin', displayName, mustChangePassword: false },
+      onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
+    }))
+    expect(account('值班同事')).toContain('aria-label="账户菜单，值班同事"')
+    expect(account()).toContain('aria-label="账户菜单，admin"')
+    // 头像取显示名首字；入口是 Radix 菜单触发器，菜单内容在 Portal 中、关闭时不渲染。
+    expect(account('值班同事')).toContain('>值</span>')
+    expect(account()).toContain('>A</span>')
+    expect(account()).toContain('data-slot="dropdown-menu-trigger"')
+    expect(account()).toContain('aria-haspopup="menu"')
+    expect(account()).not.toContain('data-slot="dropdown-menu-content"')
+  })
+
+  it('账户菜单入口标注角色：管理员显示平台管理员，普通账号显示平台用户', () => {
+    // 角色说明从侧栏底部账号卡迁到这里；菜单内容在 Portal 中，这里只锁定入口与角色常量。
+    expect(AUTH_ROLE_LABELS).toEqual({ admin: '平台管理员', user: '平台用户' })
+    const trigger = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(AccountMenu, {
+      user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
+      onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
+    }))
+    expect(trigger('admin')).toContain('aria-label="账户菜单，张三"')
+    expect(trigger('user')).toContain('>张</span>')
   })
 
   it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {

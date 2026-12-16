@@ -71,15 +71,15 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
         <Brand className="mb-10 lg:hidden" />
         <div>
           <h2 className="text-[32px] font-bold leading-tight tracking-[-0.02em]">欢迎回来</h2>
-          <p className="mt-3 text-sm text-muted-foreground">登录管理控制台，继续你的服务工作</p>
+          <p className="mt-3 text-sm text-muted-foreground">使用工号登录服务工作台，继续你的服务工作</p>
         </div>
         <form onSubmit={submit} className="mt-10">
           <FieldGroup className="gap-6">
             <Field className="gap-2.5">
-              <FieldLabel htmlFor="username">管理员账号</FieldLabel>
+              <FieldLabel htmlFor="username">工号</FieldLabel>
               <InputGroup className="h-12">
                 <InputGroupAddon><UserRound className="size-[18px]" /></InputGroupAddon>
-                <InputGroupInput id="username" name="username" autoComplete="username" autoFocus className="h-full pl-0" placeholder="请输入管理员账号" value={username} onChange={e => setUsername(e.target.value)} />
+                <InputGroupInput id="username" name="username" autoComplete="username" autoFocus className="h-full pl-0" placeholder="请输入工号" value={username} onChange={e => setUsername(e.target.value)} />
               </InputGroup>
             </Field>
             <Field className="gap-2.5">
@@ -95,7 +95,7 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
               </InputGroup>
             </Field>
             {err && <Alert variant="destructive"><AlertDescription>{err}</AlertDescription></Alert>}
-            <Button type="submit" className="h-12 w-full" disabled={!can}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在登录…' : '登录管理控制台'}</Button>
+            <Button type="submit" className="h-12 w-full" disabled={!can}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在登录…' : '登录服务工作台'}</Button>
           </FieldGroup>
         </form>
         <div className="mt-8 flex gap-3 rounded-xl bg-secondary p-4">

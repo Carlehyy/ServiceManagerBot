@@ -10,16 +10,20 @@
  * 旧地址兼容（书签 / 历史记录里的旧链接仍可达）：
  * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（作战地图）；
  *   /roles（角色配置）→ /users（消息路由）；/models（模型配置）→ /assistants（助手管理）。
+ * - /admin → /admin/users；只有 admin 可进入用户管理，其余已认证角色回 /map。
+ * - admin 目前只有用户管理一个工作区：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
+ * - / 的默认落点依赖角色：admin 到 /admin/users，平台用户到 /map。未认证时不得提前改写 /。
  * - 旧「权限配置」页的分区锚点（/users#users-roles 等）不再跨页映射，一律落在 /users。
  */
+import type { AuthRole } from '@/lib/api'
 
-/** 后台一级路由与显示名称，顺序与左侧导航、全局搜索一致；末尾的隐藏页面不在侧栏（见 nav.ts）。 */
+/** 平台工作区一级路由与显示名称，顺序与平台侧栏、全局搜索一致。 */
 export const ADMIN_TABS = [
   ['/map', '作战地图'],
   ['/digital-employee', '数字员工'],
   ['/todo', '待办事项'],
   ['/community', '开放社区'],
-  ['/knowledge', '服务经理知识库'],
+  ['/knowledge', '知识治理'],
   ['/users', '消息路由'],
   ['/assistants', '助手管理'],
   ['/integrations', '外部集成'],
@@ -27,40 +31,66 @@ export const ADMIN_TABS = [
   ['/push', '消息推送'],
 ] as const
 
-export type RoutePath = (typeof ADMIN_TABS)[number][0]
+/** 管理员工作区独立的一级路由，不混入平台侧栏。 */
+export const USER_MANAGEMENT_TABS = [
+  ['/admin/users', '用户管理'],
+] as const
 
-const ROUTE_PATHS = new Set<string>(ADMIN_TABS.map(([p]) => p))
-export const DEFAULT_ROUTE: RoutePath = '/map'
+export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]
+export type UserManagementRoutePath = (typeof USER_MANAGEMENT_TABS)[number][0]
+export type RoutePath = PlatformRoutePath | UserManagementRoutePath
+export type RouteTab = readonly [RoutePath, string]
 
-/** 已退役页面的一级路径 → 现行路由。 */
+export const ROUTE_TABS: readonly RouteTab[] = [...ADMIN_TABS, ...USER_MANAGEMENT_TABS]
+const ROUTE_PATHS = new Set<string>(ROUTE_TABS.map(([path]) => path))
+const USER_MANAGEMENT_PATHS = new Set<string>(USER_MANAGEMENT_TABS.map(([path]) => path))
+export const DEFAULT_ROUTE: PlatformRoutePath = '/map'
+export const USER_MANAGEMENT_ROUTE: UserManagementRoutePath = '/admin/users'
+
+/** 已退役或别名页面的一级路径 → 现行路由。 */
 const LEGACY_PATH_REDIRECTS: Record<string, RoutePath> = {
   '/overview': '/map',
   '/schedule': '/map',
   '/system': '/map',
   '/roles': '/users',
   '/models': '/assistants',
+  '/admin': USER_MANAGEMENT_ROUTE,
 }
 
 function cleanPath(pathname: string): string {
   return (pathname || '/').split('?')[0].replace(/\/+$/, '') || '/'
 }
 
-/** 该一级路径是否由后台壳子接管（现行路由或已退役的旧路由，均不做整页跳转）。 */
-export function isManagedPath(pathname: string): boolean {
-  const p = cleanPath(pathname)
-  return ROUTE_PATHS.has(p) || Object.hasOwn(LEGACY_PATH_REDIRECTS, p)
+/** 已认证角色的根路径默认工作区；身份尚未读取时不调用它改写浏览器地址。 */
+export function defaultRouteForRole(role: AuthRole): RoutePath {
+  return role === 'admin' ? USER_MANAGEMENT_ROUTE : DEFAULT_ROUTE
 }
 
-/** 把浏览器 pathname 归一成一级路由：未知路径（含 / 与尾斜杠）与旧路由一律映射到现行路由。 */
-export function normalizeRoute(pathname: string): RoutePath {
+/** 该一级路径是否由后台壳子接管（现行路由、别名或已退役的旧路由）。 */
+export function isManagedPath(pathname: string): boolean {
   const p = cleanPath(pathname)
-  if (ROUTE_PATHS.has(p)) return p as RoutePath
-  return LEGACY_PATH_REDIRECTS[p] ?? DEFAULT_ROUTE
+  return p === '/' || ROUTE_PATHS.has(p) || Object.hasOwn(LEGACY_PATH_REDIRECTS, p)
+}
+
+/**
+ * 把 pathname 归一为已授权的一级路由。
+ * role 缺省只表示“尚未做角色判断”：保留管理深链，等待 login/me 后再分流，不把它当成管理员授权。
+ */
+export function normalizeRoute(pathname: string, role?: AuthRole): RoutePath {
+  const p = cleanPath(pathname)
+  const route: RoutePath = p === '/'
+    ? role === undefined ? DEFAULT_ROUTE : defaultRouteForRole(role)
+    : ROUTE_PATHS.has(p)
+      ? p as RoutePath
+      : LEGACY_PATH_REDIRECTS[p] ?? DEFAULT_ROUTE
+  if (role === 'user' && USER_MANAGEMENT_PATHS.has(route)) return DEFAULT_ROUTE
+  if (role === 'admin' && !USER_MANAGEMENT_PATHS.has(route)) return USER_MANAGEMENT_ROUTE
+  return route
 }
 
 /** 一级路由的显示名称（面包屑与空态页共用）。 */
 export function routeLabel(path: RoutePath): string {
-  return ADMIN_TABS.find(([routePath]) => routePath === path)?.[1] ?? path
+  return ROUTE_TABS.find(([routePath]) => routePath === path)?.[1] ?? path
 }
 
 /** 地址栏的路径、查询串与锚点（不含 origin）。 */
@@ -68,6 +98,27 @@ export interface LocationLike {
   pathname: string
   search: string
   hash: string
+}
+
+export interface AuthorizedLocation {
+  route: RoutePath
+  url: string
+  section: string
+}
+
+/**
+ * 认证入口、首次改密完成和 history 前进/后退共用的地址校正。
+ * 角色一旦确定便同步计算路由与地址，避免门禁结束后短暂渲染已拒绝的管理深链。
+ */
+export function resolveAuthorizedLocation(target: LocationLike, role: AuthRole): AuthorizedLocation {
+  const route = normalizeRoute(target.pathname, role)
+  // 仅规范尾斜杠时保留锚点；根路径分流、旧地址映射与未授权回退都丢弃旧锚点。
+  const keepsHash = cleanPath(target.pathname) === route
+  return {
+    route,
+    url: `${route}${target.search}${keepsHash ? target.hash : ''}`,
+    section: keepsHash ? target.hash.slice(1) : '',
+  }
 }
 
 /**
@@ -88,11 +139,11 @@ export type NavOutcome =
   | { type: 'push'; url: string; route: RoutePath; section: string }
 
 /** 解析一次站内导航：侧栏入口与页面内链接共用，保证地址栏、路由与分区高亮始终一致。 */
-export function resolveNav(target: LocationLike, current: LocationLike): NavOutcome {
-  const route = normalizeRoute(target.pathname)
+export function resolveNav(target: LocationLike, current: LocationLike, role?: AuthRole): NavOutcome {
+  const route = normalizeRoute(target.pathname, role)
   // 同页锚点保留浏览器原生滚动（分区高亮由 hashchange 同步）；跨页面链接不再整页刷新。
   if (route === current.pathname && target.hash && target.pathname === current.pathname) return { type: 'native' }
-  // 路由被旧地址映射改写时丢弃旧锚点，直接落到现行页面。
+  // 路由被旧地址映射或角色守卫改写时丢弃旧锚点，直接落到现行页面。
   const keepsHash = route === target.pathname
   const url = `${route}${target.search}${keepsHash ? target.hash : ''}`
   if (url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }

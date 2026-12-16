@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
 import { spawn } from "node:child_process"
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { ACCESS_POLICY_KEY, type AccessPolicy } from "../acl/access-policy.js"
 import { effectiveRoleLists, resolveRole } from "../acl/roles.js"
@@ -20,7 +21,7 @@ import { auditPath } from "../agent/audit.js"
 import { type ConfigLoader, SECRET_KEYS, atomicWriteText } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
-import { nowText } from "../logger.js"
+import { nowText, log } from "../logger.js"
 import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside } from "../paths.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
@@ -28,7 +29,8 @@ import { registerSessionsRoutes } from "./sessions.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
-import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, parseCookies, type AuthUser } from "./auth.js"
+import { AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN, checkDisplayName, parseCookies, type AuthUser, type DisplayNameCheck, type PasswordChangeResult } from "./auth.js"
+import { accountStoreFailure, isPlatformUserRoute, isPlatformUsersPath, registerPlatformUserRoutes } from "./platform-users.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -172,11 +174,26 @@ function operatorOf(req: FastifyRequest): string {
   return req.authUser?.username || "bearer-token"
 }
 
+/** 对外的账号信息（登录、me、个人资料共用）：只含公开字段，不带密码哈希等内部内容。 */
+function publicUser(u: AuthUser) {
+  return { username: u.username, role: u.role, mustChangePassword: u.mustChangePassword, displayName: u.displayName }
+}
+
+/** 个人资料请求体只认 { displayName: string }：多出的键一律拒绝，用户名、权限等不经过这个接口。 */
+function profileBody(body: unknown): DisplayNameCheck {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "请求体必须是 { displayName: string }" }
+  const keys = Object.keys(body)
+  if (keys.length !== 1 || keys[0] !== "displayName") return { ok: false, error: "只允许修改 displayName，请求体不能带其它字段" }
+  return checkDisplayName((body as { displayName: unknown }).displayName)
+}
+
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
   const limiter = new LoginLimiter(5, 60_000)
   const failDelay = deps.failDelayMs ?? 300
+  const selfService = new Set(["/api/auth/me", "/api/auth/change-password", "/api/auth/logout"])
+  const publicRoutes = new Set(["/api/admin/health", "/api/auth/login"])
 
   app.decorateRequest("authUser", null)
   app.decorateRequest("sessionToken", null)
@@ -184,20 +201,32 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body === "" ? undefined : body))
 
   app.addHook("preHandler", async (req, reply) => {
-    const url = req.url.split("?")[0] || ""
-    if (!url.startsWith("/api/")) return
+    // rawUrl 来自请求行，由客户端书写；route 是路由器实际匹配到的模板（未匹配、即 404 时为 undefined）。
+    // 两者的字面形式可能不同，所以授权范围按“任一命中”判定：原有行为不变，也不再只依赖原始 URL。
+    const rawUrl = req.url.split("?")[0] || ""
+    const route = req.routeOptions.url ?? ""
+    if (!rawUrl.startsWith("/api/") && !route.startsWith("/api/")) return
+    if (rawUrl.startsWith("/api/auth/") || route.startsWith("/api/auth/") || isPlatformUserRoute(route) || isPlatformUsersPath(rawUrl)) {
+      reply.header("cache-control", "no-store")
+    }
+    if (publicRoutes.has(rawUrl) || publicRoutes.has(route)) return
     const token = parseCookies(req.headers.cookie)[SESSION_COOKIE]
     req.sessionToken = token ?? null
     req.authUser = auth.userBySession(token)
-    if (url === "/api/admin/health" || url === "/api/auth/login") return
-    if (req.authUser || bearerOk(req, deps.token)) return
-    return reply.code(401).send({ ok: false, error: "请先登录" })
+
+    // 账号管理（/api/admin/platform-users*）的授权、no-store 与同源限制绑定在 platform-users.ts 的路由守卫上：
+    // 那里只接受管理员 Cookie 会话，并先于本钩子执行。
+    // 旧后台接口保留原有 Cookie / Bearer 可访问性，不逐项追加角色授权。
+    if (!req.authUser && !bearerOk(req, deps.token)) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
+    if (req.authUser?.mustChangePassword && !selfService.has(route) && !selfService.has(rawUrl)) {
+      return reply.code(403).send({ ok: false, error: "请先修改初始密码", code: "password_change_required" })
+    }
   })
 
   app.post("/api/auth/login", async (req, reply) => {
     const ip = clientIp(req)
     const wait = limiter.blockedFor(ip)
-    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, retryAfter: wait })
+    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, code: "rate_limited", retryAfter: wait })
     const body = (req.body ?? {}) as { username?: string; password?: string }
     const username = String(body.username ?? "").trim()
     const password = String(body.password ?? "")
@@ -205,17 +234,35 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     if (!user) {
       limiter.fail(ip)
       await new Promise((r) => setTimeout(r, failDelay))
-      return reply.code(401).send({ ok: false, error: "账号或密码不正确" })
+      return reply.code(401).send({ ok: false, error: "账号或密码不正确", code: "invalid_credentials" })
     }
     limiter.reset(ip)
     const { token } = auth.createSession(user.id)
     setSessionCookie(req, reply, token, Math.floor(SESSION_TTL_MS / 1000))
-    return { ok: true, user: { username: user.username, mustChangePassword: user.mustChangePassword } }
+    return { ok: true, user: publicUser(user) }
   })
 
   app.get("/api/auth/me", async (req, reply) => {
-    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录" })
-    return { user: { username: req.authUser.username, mustChangePassword: req.authUser.mustChangePassword } }
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
+    return { user: publicUser(req.authUser) }
+  })
+
+  app.put("/api/auth/profile", async (req, reply) => {
+    // 身份只认登录会话：Bearer 管理令牌没有账号身份，不能改个人资料。
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改个人资料）", code: "login_required" })
+    const checked = profileBody(req.body)
+    if (!checked.ok) return reply.code(400).send({ ok: false, error: checked.error })
+    try {
+      const user = auth.updateProfile(req.authUser.id, checked.value)
+      if (!user) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
+      return { ok: true, user: publicUser(user) }
+    } catch (cause) {
+      // 与自助改密同一套失败口径：读取不出、写不进去都如实返回失败，不把没写进去的资料报成成功，
+      // 也不回显底层异常或文件路径。
+      const failure = accountStoreFailure(cause)
+      log("账号", `修改个人资料未完成（${failure.code}）；操作人 ${req.authUser.username}`)
+      return reply.code(failure.status).send({ ok: false, error: failure.message, code: failure.code })
+    }
   })
 
   app.post("/api/auth/logout", async (req, reply) => {
@@ -225,23 +272,38 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   })
 
   app.post("/api/auth/change-password", async (req, reply) => {
-    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改账号密码）" })
+    if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改账号密码）", code: "login_required" })
     const ip = clientIp(req)
     const wait = limiter.blockedFor(ip)
-    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, retryAfter: wait })
+    if (wait > 0) return reply.code(429).header("retry-after", String(wait)).send({ ok: false, error: `尝试次数过多，请 ${wait} 秒后再试`, code: "rate_limited", retryAfter: wait })
     const body = (req.body ?? {}) as { currentPassword?: string; newPassword?: string }
     const cur = String(body.currentPassword ?? "")
     const next = String(body.newPassword ?? "")
-    const r = auth.changePassword(req.authUser.id, cur, next, req.sessionToken)
+    let r: PasswordChangeResult
+    try {
+      r = auth.changePassword(req.authUser.id, cur, next, req.sessionToken)
+    } catch (cause) {
+      // 走到这里说明账号文件没有写成功：密码与会话都没有变化。只返回固定文案，不回显底层异常或文件路径。
+      const failure = accountStoreFailure(cause)
+      log("账号", `自助改密未完成（${failure.code}）；操作人 ${req.authUser.username}`)
+      return reply.code(failure.status).send({ ok: false, error: failure.message, code: failure.code })
+    }
     if (r === "wrong_current") {
       limiter.fail(ip)
       await new Promise((x) => setTimeout(x, failDelay))
-      return reply.code(400).send({ ok: false, error: "当前密码不正确" })
+      return reply.code(400).send({ ok: false, error: "当前密码不正确", code: "wrong_current_password" })
     }
-    if (r === "too_short") return reply.code(400).send({ ok: false, error: `新密码至少 ${MIN_PASSWORD_LEN} 位` })
-    if (r === "same") return reply.code(400).send({ ok: false, error: "新密码不能与当前密码相同" })
+    if (r === "too_short") return reply.code(400).send({ ok: false, error: `新密码至少 ${MIN_PASSWORD_LEN} 位`, code: "password_too_short" })
+    if (r === "same") return reply.code(400).send({ ok: false, error: "新密码不能与当前密码相同", code: "password_same" })
+    if (r === "ok_relogin_required") {
+      // 密码已修改并落盘，不能报成失败；只是会话文件没能更新，当前会话下次请求会被凭据版本拒绝。
+      log("账号", `自助改密已落盘，但会话文件未能更新，当前会话需重新登录；操作人 ${req.authUser.username}`)
+      return { ok: true, reloginRequired: true }
+    }
     return { ok: true }
   })
+
+  registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
 
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
 
@@ -366,11 +428,57 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   const l2Path = (rel: string) => {
     const normalized = rel.replace(/\\/g, "/").replace(/^\/+/, "")
-    const top = normalized.split("/")[0]
+    if (!normalized) throw new Error("路径不允许")
+    const parts = normalized.split("/")
+    const top = parts[0]
     if (!L2_ROOTS.includes(top || "")) throw new Error("路径不允许")
-    const p = path.join(deps.baseDir, ...normalized.split("/"))
-    assertInside(deps.baseDir, p)
-    return p
+    // 先拒绝路径语义段，再做目录级包含检查；否则 prompts/../eabot_config 会仍落在 baseDir 内。
+    if (parts.some((part) => !part || part === "." || part === ".." || part.includes(":") || part.includes("\0"))) {
+      throw new Error("路径不允许")
+    }
+    if (parts.length < 2) throw new Error("路径不允许")
+    const root = path.resolve(deps.baseDir, top!)
+    const p = path.resolve(root, ...parts.slice(1))
+    const assertL2Inside = (rootPath: string, targetPath: string) => {
+      const relative = path.relative(path.resolve(rootPath), path.resolve(targetPath))
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error("路径不允许")
+      }
+    }
+    assertL2Inside(root, p)
+    // 白名单目录中的符号链接/联接点也不能把读写带出白名单根。
+    let current = path.resolve(deps.baseDir)
+    for (const part of parts) {
+      current = path.join(current, part)
+      try {
+        if (lstatSync(current).isSymbolicLink()) throw new Error("路径不允许")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") break
+        throw error
+      }
+    }
+    return { path: p, root, assertInside: assertL2Inside }
+  }
+
+  const requireL2File = (root: string, file: string, assertL2Inside: (rootPath: string, targetPath: string) => void) => {
+    const realRoot = realpathSync(root)
+    const realFile = realpathSync(file)
+    assertL2Inside(realRoot, realFile)
+    if (!statSync(realFile).isFile()) throw new Error("路径不允许")
+    return realFile
+  }
+
+  const atomicWriteL2Text = (file: string, content: string) => {
+    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) throw new Error("内容超过 2097152 字节")
+    const temporary = `${file}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(temporary, content, { encoding: "utf8", flag: "wx" })
+      renameSync(temporary, file)
+    } finally {
+      try { unlinkSync(temporary) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      }
+    }
   }
 
   // ---- 名单与策略：新版权限策略接口（人员/角色/助手绑定）；旧三角色接口已随 Pi 策略退役 ----
@@ -451,13 +559,14 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const files: string[] = []
     for (const root of L2_ROOTS) {
       const dir = path.join(deps.baseDir, root)
-      if (!existsSync(dir)) continue
+      if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) continue
       const walk = (d: string, prefix: string) => {
         for (const name of readdirSync(d)) {
           const full = path.join(d, name)
           const rel = prefix ? `${prefix}/${name}` : `${root}/${name}`
+          if (lstatSync(full).isSymbolicLink()) continue
           if (statSync(full).isDirectory()) walk(full, rel)
-          else files.push(rel.replace(/\\/g, "/"))
+          else if (statSync(full).isFile()) files.push(rel.replace(/\\/g, "/"))
         }
       }
       walk(dir, root)
@@ -468,23 +577,29 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     return { ok: true, files, active }
   })
   app.get("/api/admin/l2-file", async (req, reply) => {
-    const rel = String((req.query as { path?: string }).path || "")
+    const rel = (req.query as { path?: unknown }).path
     try {
-      const p = l2Path(rel)
-      if (!existsSync(p)) return reply.code(404).send({ ok: false, error: "not found" })
-      return { ok: true, path: rel, content: readFileSync(p, "utf8") }
-    } catch (e) {
-      return reply.code(400).send({ ok: false, error: (e as Error).message })
+      if (typeof rel !== "string") throw new Error("路径不允许")
+      const target = l2Path(rel)
+      if (!existsSync(target.path)) return reply.code(404).send({ ok: false, error: "not found" })
+      const file = requireL2File(target.root, target.path, target.assertInside)
+      return { ok: true, path: rel, content: readFileSync(file, "utf8") }
+    } catch {
+      return reply.code(400).send({ ok: false, error: "路径不允许" })
     }
   })
   app.put("/api/admin/l2-file", async (req, reply) => {
-    const body = (req.body ?? {}) as { path?: string; content?: string }
+    const body = (req.body ?? {}) as { path?: unknown; content?: unknown }
     try {
-      const p = l2Path(String(body.path || ""))
-      atomicWriteText(p, String(body.content ?? ""))
+      if (typeof body.path !== "string" || typeof body.content !== "string") throw new Error("路径不允许")
+      const target = l2Path(body.path)
+      const parent = path.dirname(target.path)
+      if (!existsSync(target.path) || !existsSync(parent)) throw new Error("路径不允许")
+      const file = requireL2File(target.root, target.path, target.assertInside)
+      atomicWriteL2Text(file, body.content)
       return { ok: true }
-    } catch (e) {
-      return reply.code(400).send({ ok: false, error: (e as Error).message })
+    } catch {
+      return reply.code(400).send({ ok: false, error: "路径不允许" })
     }
   })
 
