@@ -268,7 +268,7 @@ describe("在线员工目录（W3 找人搜索）", () => {
   })
 })
 
-describe("批量解析（lookup，用户配置页展示姓名/部门用）", () => {
+describe("批量解析（lookup，消息路由页展示姓名/部门用）", () => {
   const shape = ({ name, employeeNo, account }: StubEmployee) => ({ name, employeeNo, account, department: "合成部门" })
   const EIGHT = Array.from({ length: 8 }, (_, i) => `x0099998${i}`)
 

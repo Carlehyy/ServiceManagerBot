@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ElementType } from 'react'
 import { api, type AuthUserView } from '@/lib/api'
-import { ADMIN_TABS, isManagedPath, resolveRoute, type RoutePath } from '@/lib/router'
+import { isManagedPath, normalizeRoute, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { AppSidebar } from '@/components/app-sidebar'
@@ -23,31 +23,47 @@ import { Spinner } from '@/components/ui/spinner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
-const OverviewPage = lazy(() => import('@/pages/admin/overview/OverviewPage').then(m => ({ default: m.OverviewPage })))
+const MapPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.MapPage })))
+const DigitalEmployeePage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage })))
+const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
+const CommunityPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.CommunityPage })))
+const IntegrationsPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.IntegrationsPage })))
 const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
 const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
-const RolesPage = lazy(() => import('@/pages/admin/users/RolesPage').then(m => ({ default: m.RolesPage })))
 const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').then(m => ({ default: m.AssistantsPage })))
 const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
 const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
-const SystemPage = lazy(() => import('@/pages/admin/system/SystemPage').then(m => ({ default: m.SystemPage })))
 
 const ROUTE_PAGES: Record<RoutePath, ElementType> = {
-  '/overview': OverviewPage,
+  '/map': MapPage,
+  '/digital-employee': DigitalEmployeePage,
+  '/todo': TodoPage,
+  '/community': CommunityPage,
+  '/knowledge': KnowledgePage,
+  '/users': UsersPage,
+  '/assistants': AssistantsPage,
+  '/integrations': IntegrationsPage,
   '/sessions': SessionsPage,
   '/push': PushPage,
-  '/users': UsersPage,
-  '/roles': RolesPage,
-  '/assistants': AssistantsPage,
-  '/knowledge': KnowledgePage,
-  '/system': SystemPage,
 }
 
-/** 用户与角色共享策略草稿，助手只读写独立工作区。 */
-const POLICY_ROUTES: readonly RoutePath[] = ['/users', '/roles']
+/** 消息路由页读写策略草稿；助手页只读写独立工作区。 */
+const POLICY_ROUTES: readonly RoutePath[] = ['/users']
+
+/** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */
+function scrollMainToTop() {
+  document.getElementById('admin-main')?.scrollTo({ top: 0 })
+}
+
+function currentLocation(): LocationLike {
+  const { pathname, search, hash } = window.location
+  return { pathname, search, hash }
+}
 
 export function App() {
-  const [route, setRoute] = useState<RoutePath>(() => resolveRoute(window.location.pathname, window.location.hash))
+  // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
+  const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
+  const [section, setSection] = useState(() => window.location.hash.slice(1))
   const [needLogin, setNeedLogin] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
   const [user, setUser] = useState<AuthUserView | null>(null)
@@ -62,17 +78,27 @@ export function App() {
 
   useEffect(() => {
     document.title = '服务经理Bot · 管理控制台'
-    // 旧地址（/schedule、/models、/users#users-roles 等）解析为现行路由后原地改写地址栏，不新增历史记录。
+    // 旧地址（/overview、/roles、/system 等）解析为现行路由后原地改写地址栏，不新增历史记录。
     const { pathname, search, hash } = window.location
-    const initial = resolveRoute(pathname, hash)
+    const initial = normalizeRoute(pathname)
     if (pathname !== initial) {
+      // 仅规范写法（如尾斜杠）时保留锚点；被旧地址映射改写时丢弃旧锚点。
       const anchor = pathname.replace(/\/+$/, '') === initial ? hash : ''
       window.history.replaceState({}, '', `${initial}${search}${anchor}`)
     }
     setRoute(initial)
-    const onPop = () => setRoute(resolveRoute(window.location.pathname, window.location.hash))
-    window.addEventListener('popstate', onPop)
-    return () => window.removeEventListener('popstate', onPop)
+    setSection(window.location.hash.slice(1))
+    // 前进/后退与地址栏锚点变化都以地址栏为准重新同步（跨锚点的历史遍历两个事件都会触发）。
+    const onNavigate = () => {
+      setRoute(normalizeRoute(window.location.pathname))
+      setSection(window.location.hash.slice(1))
+    }
+    window.addEventListener('popstate', onNavigate)
+    window.addEventListener('hashchange', onNavigate)
+    return () => {
+      window.removeEventListener('popstate', onNavigate)
+      window.removeEventListener('hashchange', onNavigate)
+    }
   }, [])
 
   useEffect(() => {
@@ -84,17 +110,17 @@ export function App() {
       if (!href) return
       const url = new URL(href, window.location.href)
       if (url.origin !== window.location.origin) return
-      // 只接管现行路由与已退役的旧路由（含旧锚点映射），其余路径交给浏览器整页跳转。
+      // 只接管现行路由与已退役的旧路由，其余路径交给浏览器整页跳转。
       if (!isManagedPath(url.pathname)) return
-      const route = resolveRoute(url.pathname, url.hash)
-      // 同页锚点保留浏览器原生滚动；跨页面链接不再整页刷新。
-      if (route === window.location.pathname && url.hash && url.pathname === window.location.pathname) return
+      // 同页锚点交给浏览器原生滚动；其余站内链接一律接管（落点与当前一致时不新增历史记录，也不整页刷新）。
+      const outcome = resolveNav(url, currentLocation())
+      if (outcome.type === 'native') return
       event.preventDefault()
-      // 路由被旧地址映射改写时丢弃旧锚点，直接落到现行页面。
-      const next = route === url.pathname ? `${route}${url.search}${url.hash}` : `${route}${url.search}`
-      if (next === `${window.location.pathname}${window.location.search}${window.location.hash}`) return
-      window.history.pushState({}, '', next)
-      setRoute(route)
+      if (outcome.type === 'unchanged') return
+      window.history.pushState({}, '', outcome.url)
+      setRoute(outcome.route)
+      setSection(outcome.section)
+      scrollMainToTop()
     }
     document.addEventListener('click', onInternalLink)
     return () => document.removeEventListener('click', onInternalLink)
@@ -110,12 +136,15 @@ export function App() {
     return () => window.removeEventListener('smbot:unauthorized', onUnauthorized)
   }, [])
 
+  // 侧栏与全局搜索入口：进入页面；已在同一页时清掉分区锚点并回到页顶。
   const navigate = useCallback((path: RoutePath) => {
-    setRoute(current => {
-      if (path === current) return current
-      window.history.pushState({}, '', path)
-      return path
-    })
+    const outcome = resolveNav({ pathname: path, search: '', hash: '' }, currentLocation())
+    if (outcome.type === 'push') {
+      window.history.pushState({}, '', outcome.url)
+      setRoute(outcome.route)
+      setSection(outcome.section)
+    }
+    scrollMainToTop()
   }, [])
 
   const logout = async () => {
@@ -125,8 +154,8 @@ export function App() {
     setPwdOpen(false)
   }
 
-  const RoutePage = ROUTE_PAGES[route] ?? OverviewPage
-  const routeName = ADMIN_TABS.find(([path]) => path === route)?.[1] ?? '运行总览'
+  const RoutePage = ROUTE_PAGES[route] ?? MapPage
+  const routeName = routeLabel(route)
   const policyActive = POLICY_ROUTES.includes(route)
 
   return <TooltipProvider delayDuration={200}>
@@ -138,7 +167,7 @@ export function App() {
         <a href="#admin-main" className="fixed left-3 top-3 z-[100] -translate-y-20 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:translate-y-0">跳到主要内容</a>
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh">
-          <AppSidebar route={route} navigate={navigate} user={user} onPassword={() => setPwdOpen(true)} onLogout={logout} />
+          <AppSidebar route={route} section={section} navigate={navigate} user={user} onPassword={() => setPwdOpen(true)} onLogout={logout} />
           {/* 滚动收在内容区：文档级不滚动，滚动条只出现在顶栏以下，不再顶到导航。 */}
           <div className="flex h-dvh min-w-0 flex-1 flex-col">
             <header className="z-30 flex h-[72px] shrink-0 items-center border-b bg-card px-4 sm:px-6 lg:px-8">
@@ -161,7 +190,7 @@ export function App() {
             </header>
             <SidebarInset id="admin-main" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
-                {/* 用户与角色共享策略草稿，切到助手页也保留，退出登录即丢弃。 */}
+                {/* 策略草稿由壳子持有：切到其他页面不丢，退出登录（壳子卸载）即丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
                   <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}><RoutePage /></Suspense></div>
                 </PolicyDraftProvider>

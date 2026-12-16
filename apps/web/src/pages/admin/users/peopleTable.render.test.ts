@@ -9,7 +9,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: v
 
 /**
  * 人员名单表的渲染回归（node 环境静态渲染，不执行副作用）：
- * 用户配置页只剩这一张表（白名单 / 黑名单同表），不再有归属角色列、旧卡片与判定说明折叠块；
+ * 消息路由页只剩这一张表（白名单 / 黑名单同表），不再有归属角色列、旧卡片与判定说明折叠块；
  * 保存入口由页面经 actions 传到标题右侧。姓名解析是副作用，静态渲染下不执行，表格回落为只显示工号。
  */
 
@@ -33,7 +33,7 @@ describe('PolicyPeopleTable', () => {
     const html = render(draft)
     expect(html).toContain('id="users-people"')
     expect(html).toContain('人员名单')
-    expect(html).toContain('保存白名单后')
+    expect(html).toContain('新人默认为游客，保存后生效')
     expect(html).toContain('网关')
     expect(count(html, '<table')).toBe(1)
     expect(html).toContain('2 人在白名单')

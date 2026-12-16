@@ -73,7 +73,7 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 
 ### 2.6 批量按账号解析（`directory/lookup`，其它后台页面共用）
 
-只读批量解析接口 `POST /api/admin/message-push/directory/lookup`，供其它后台页面按工号展示姓名与部门（用户配置页的人员名单即来自它）：
+只读批量解析接口 `POST /api/admin/message-push/directory/lookup`，供其它后台页面按工号展示姓名与部门（消息路由页的人员名单即来自它）：
 
 - 请求体 `{accounts: string[]}`：1–500 个 WeLink 账号；数量越界或类型不对返回 HTTP 400 `invalid_accounts`。账号经大小写 / 首尾空白归一后去重，不是完整 WeLink 账号的条目按「未解析」原样返回，不拖垮整次解析。
 - 返回 `{employees:[{name, employeeNo, account, department}], unresolved: string[]}`；字段裁剪口径同 2.2（只取姓名 / 工号 / 账号 / 部门，其余一律丢弃）。
@@ -85,7 +85,7 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 
 ### 3.1 入口与登录
 
-- 后台导航「运行」分组下的「消息推送」或直接访问 `/push`（正式入口 `http://127.0.0.1:3111/push`，见第六节）。
+- 后台 Ctrl+K「更多页面」中的「消息推送」，或直接访问 `/push`（正式入口 `http://127.0.0.1:3111/push`，见第六节）。
 - 用后台管理员账号密码登录（Cookie 会话）。**不需要**绑定 WeLink 工号，也用不到 `smbot_admin.token`。
 - 页面两个 Tab：**发送**（检索 → 编写 → 预览 → 确认）与**推送密钥**（第四节）。
 

@@ -1,6 +1,6 @@
 /**
  * 员工目录登录（Cookie 缺失或失效时的自助入口）：发起后服务端长轮询等待浏览器完成 SSO，
- * 这里每 2 秒轮询一次状态；登录成功后通知调用方重跑查询。发送页与用户配置页共用。
+ * 这里每 2 秒轮询一次状态；登录成功后通知调用方重跑查询。发送页与消息路由页共用。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'

@@ -39,7 +39,7 @@ export function AssistantsPage() {
 
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   return <>
-    <PageHead title="助手配置" right={workspace && !invalid ? <Badge variant="secondary">共 {workspace.agents.length} 个助手</Badge> : null} />
+    <PageHead title="助手管理" right={workspace && !invalid ? <Badge variant="secondary">共 {workspace.agents.length} 个助手</Badge> : null} />
     {(error || invalid) && <Alert variant="destructive" className="mb-4">
       <AlertTitle>{error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{error || '请检查 acp-agents.json 和 acp-workspace.json 的格式与重复 ID，修复后重新读取。'}

@@ -15,7 +15,7 @@
 | `eabot_config/config.schema.json` | 字段定义/类型/默认值（共享；`access_policy` 为现行结构，历史 Python 键保留） | ❌ 否 | 提交 git |
 | `eabot_config/acp-agents.json` | 本机 ACP Agent 私有登记（自管启动命令、参数、工作目录、环境变量），机主维护；含密钥 | ✅ 是 | 直接编辑，整文件替换 |
 | `eabot_config/acp-agents.example.json` | 本机 ACP Agent 私有登记模板（只含占位值） | ❌ 否 | 提交 git |
-| `eabot_config/acp-workspace.json` | 预设助手工作区（十种固定预设 × 本机/SSH/WSL 运行位置 + 远程主机；不含凭据） | ✅ 是 | 后台「助手配置」保存（立即生效），或直接编辑（同一份校验，整文件替换） |
+| `eabot_config/acp-workspace.json` | 预设助手工作区（十种固定预设 × 本机/SSH/WSL 运行位置 + 远程主机；不含凭据） | ✅ 是 | 后台「助手管理」保存（立即生效），或直接编辑（同一份校验，整文件替换） |
 | `eabot_config/acp-workspace.example.json` | 预设助手工作区模板（只含占位值） | ❌ 否 | 提交 git |
 
 加载顺序（TS）：`config.json` → `local.json` **浅合并**（同名顶层键整键覆盖，不递归）→ `secrets.json`（凭据按需读取）。
@@ -88,8 +88,8 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `group_whitelist` / `group_blacklist` / `group_member_whitelist` / `group_member_blacklist` | `[]` | **已退役**：严格轨不再按群名单门禁（群聊与私聊共用 `access_policy` 工号名单，黑名单静默、白名单可对话、名单外固定提示）。`PUT /api/admin/config` 写入返回 400，磁盘旧值只读兼容（旧轨道、Python 回退与迁移预览仍读；其中群内黑名单并入预览的黑名单建议，是否全局拉黑由管理员在用户配置确认） |
-| `group_ids` | `[]` | 在系统配置页编辑：MR 进度摘要的目标群（私聊聚合时按各群成员权限筛选），入站管控不消费；改完 5 秒生效 |
+| `group_whitelist` / `group_blacklist` / `group_member_whitelist` / `group_member_blacklist` | `[]` | **已退役**：严格轨不再按群名单门禁（群聊与私聊共用 `access_policy` 工号名单，黑名单静默、白名单可对话、名单外固定提示）。`PUT /api/admin/config` 写入返回 400，磁盘旧值只读兼容（旧轨道、Python 回退与迁移预览仍读；其中群内黑名单并入预览的黑名单建议，是否全局拉黑由管理员在消息路由确认） |
+| `group_ids` | `[]` | 原系统配置页已下线，不再有界面编辑入口：直接编辑 `eabot_config/config.json` 或经通用配置接口维护 MR 进度摘要的目标群（私聊聚合时按各群成员权限筛选），入站管控不消费；改完 5 秒生效 |
 | `internal_group_ids` | `[]` | WeITSM 内部群——信息红线（MR/CR 等）在这些群豁免 |
 | `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留，仅供 Python 回退）：TS 主线定时/监听已整体下线（`/定时`、`/监听` 回固定下线文案），两键不再参与任何授权 |
 
@@ -184,7 +184,7 @@
 
 ### 4.5 定时任务 v1（已下线，历史口径见设计文档）
 
-定时任务与后台「定时任务」管理页已随 ACP-only 升级整体下线：TS 侧没有调度器与环境开关，`/定时` 命令回固定下线文案，存量任务不再执行、不再推送；`data/tasks.json`、`data/tasks_user.json` 与调度状态/执行记录文件原样保留，供 Python 回退按旧语义继续使用。历史接口与数据格式见 `docs/design/scheduled-tasks-v2.md`（历史设计，不删）。
+定时任务与后台原「定时任务」管理页已随 ACP-only 升级整体下线：TS 侧没有调度器与环境开关，`/定时` 命令回固定下线文案，存量任务不再执行、不再推送；数字员工页的「定时任务」分区建设中，本轮仅占位，不代表功能恢复。`data/tasks.json`、`data/tasks_user.json` 与调度状态/执行记录文件原样保留，供 Python 回退按旧语义继续使用。历史接口与数据格式见 `docs/design/scheduled-tasks-v2.md`（历史设计，不删）。
 
 ## 五、L2 内容文件
 
@@ -208,7 +208,7 @@
 
 ## 六、新机器部署（一次性；本节为 Python 回退版部署）
 
-> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；ACP 唯一后端，先登记助手——后台「助手配置」按预设登记（本机/SSH/WSL）或机主维护 `acp-agents.json`——再完成角色分配；TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
+> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；ACP 唯一后端，先登记助手——后台「助手管理」按预设登记（本机/SSH/WSL）或机主维护 `acp-agents.json`——再由机主经 `PUT /api/admin/access-policy` 或修改配置完成角色分配与绑定；TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
 
 ```powershell
 git clone <repo>; cd 服务经理Bot
@@ -236,15 +236,15 @@ python earobot.py
 
 | 场景 | 做法 |
 |---|---|
-| 调整 MR 进度摘要的目标群 | 在系统配置页改 `group_ids`（或经通用配置接口）→ 5 秒生效（或私聊发 `/config` 立即生效）。入站管控不按群名单：群白 / 黑名单键已退役（写入 400、磁盘旧值只读兼容） |
+| 调整 MR 进度摘要的目标群 | 原系统配置页已下线，直接编辑 `eabot_config/config.json` 的 `group_ids`（或经通用配置接口）→ 5 秒生效（或私聊发 `/config` 立即生效）。入站管控不按群名单：群白 / 黑名单键已退役（写入 400、磁盘旧值只读兼容） |
 | 机器人改名 | 改 `bot_display_name` + `bot_mention_names`（都热生效，含防自激） |
 | 群里被问到 MR 想放行 | 把群号加进 `internal_group_ids` → 红线豁免即时生效 |
 | 公共账号 bot 对刷 | 调低/调高 `public_sender_max_rounds` |
 | 换机器 | 改 L0 路径字段 → **重启**（热加载对 L0 无效，日志会提示） |
 | 修改红线/回复文案 | 编辑 `prompts/`、`templates/` 下对应文件 → 5 秒生效 |
 | 看当前生效值 | 管理员私聊 `/config show` |
-| 让某个角色使用 ACP 助手（本机/SSH/WSL） | 两种登记任选：后台「助手配置」按十种固定预设登记本机/SSH/WSL 助手（保存立即生效，可逐行「测试」连接），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）→ 在分配表把助手分配给内置管理员或自定义角色（一助手一角色，游客不可）→「保存权限策略」。见 `docs/architecture/local-acp.md` |
-| 用 SSH/WSL 远端助手答疑 | 后台「助手配置」先登记远程主机（SSH 别名/主机名/`user@host` 可选端口，或 WSL 发行版名，立即生效）→ 新建助手选远端预设（仅 claude/codex/opencode/codeagent 支持远端）并填远端已存在的绝对工作目录 → 分配角色并保存策略。前提：本机 ssh 无提示可登录且主机已受信、WSL 发行版已装、远端已装适配器并完成 CLI 登录；机器人不代装、不传文件 |
+| 让某个角色使用 ACP 助手（本机/SSH/WSL） | 两种登记任选：后台「助手管理」按十种固定预设登记本机/SSH/WSL 助手（保存立即生效，可逐行「测试」连接），或机主在 `eabot_config/acp-agents.json` 私有登记自管启动器（仅本机直启）→ 由机主经 `PUT /api/admin/access-policy` 或修改配置，把助手绑定给内置管理员或自定义角色并保存权限策略（一助手一角色，游客不可）。见 `docs/architecture/local-acp.md` |
+| 用 SSH/WSL 远端助手答疑 | 后台「助手管理」先登记远程主机（SSH 别名/主机名/`user@host` 可选端口，或 WSL 发行版名，立即生效）→ 新建助手选远端预设（仅 claude/codex/opencode/codeagent 支持远端）并填远端已存在的绝对工作目录 → 由机主经权限策略接口或配置绑定角色并保存。前提：本机 ssh 无提示可登录且主机已受信、WSL 发行版已装、远端已装适配器并完成 CLI 登录；机器人不代装、不传文件 |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |
 | 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串（Python 回退版） |
 | 监听解析太严格/太松 | （Python 回退）调 `watcher_min_confidence`（默认 0.6）→ 热生效；TS 侧监听已下线 |

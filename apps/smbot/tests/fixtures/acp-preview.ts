@@ -25,7 +25,7 @@
  * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
  * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
  *
- * 员工目录（用户配置页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
+ * 员工目录（消息路由页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
  * 默认不写目录 Cookie：首屏演示「目录不可用 → 只显示工号」的回落；在基目录执行以下任一操作后点「重试」或走登录即恢复：
  *   - 写 eabot_config/smbot_w3_cookie.txt，内容为桩 Cookie（stub_session=good）；
  *   - 点「登录员工目录」后创建基目录下的 login-approved 文件（模拟在 SSO 页面完成登录）。
@@ -132,7 +132,7 @@ function seed(baseDir: string): void {
     self_sender: "p_smbot",
     send_chunk_chars: 1200,
     enable_intent_router: false,
-    // 现网 config.json 带此键：保留它才能在系统配置页核对 MR 进度摘要目标群的编辑入口。
+    // 现网 config.json 带此键：保留它才能通过通用配置接口核对 MR 进度摘要目标群的编辑入口。
     group_ids: [],
     access_policy: policy,
   }, null, 2), "utf8")

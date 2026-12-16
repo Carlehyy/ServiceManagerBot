@@ -44,7 +44,7 @@ export function registerMessagePushRoutes(app: FastifyInstance, auth: AuthServic
     }
     return push.sendWeb(body.confirmation, source)
   }))
-  // 按账号批量取姓名/部门（用户配置页展示）：只读目录，不发消息。账号大小写/首尾空白归一后去重，
+  // 按账号批量取姓名/部门（消息路由页展示）：只读目录，不发消息。账号大小写/首尾空白归一后去重，
   // 不是完整 WeLink 账号的条目按「未解析」原样返回，不让一条脏数据拖垮整次解析。
   app.post(`${ROUTE}/directory/lookup`, { bodyLimit: 64 * 1024 }, handler(async (req, source) => {
     const raw = isRecord(req.body) ? req.body.accounts : undefined

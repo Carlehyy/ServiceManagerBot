@@ -5,12 +5,12 @@ import { PolicyDraftFrame, PolicySaveActions } from './policyDraftFrame'
 import { PolicyPeopleTable } from './PeopleTable'
 
 /**
- * 用户配置：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
- * 策略草稿与角色配置共享；本页不显示顶部保存条，保存入口在人员名单标题右侧，有未保存改动时才出现。
+ * 消息路由：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
+ * 本页不显示顶部保存条，保存入口在人员名单标题右侧，有未保存改动时才出现。
  */
 export function UsersPage() {
   return <>
-    <PageHead title="用户配置" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
+    <PageHead title="消息路由" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
     <PolicyDraftFrame showOverview={false} statusBar={false}><PeopleSections /></PolicyDraftFrame>
   </>
 }

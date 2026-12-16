@@ -7,7 +7,7 @@
 - 运行、切换准备与回退：`guides/runbook.md`
 - TypeScript 架构：`architecture/typescript-target.md`
 - 本机 ACP Agent（唯一后端；机主独立登记、角色显式绑定、管理接口与边界）：`architecture/local-acp.md`
-- 给指定人发消息（后台手动派发与 MCP 接入）：`guides/mcp-messaging.md`
+- 给指定人发消息（角色派发 MCP 接入；原后台手动派发入口已下线）：`guides/mcp-messaging.md`
 - 消息推送（独立 `/push` 页与推送专用 MCP `/mcp/message-push`、推送密钥与在线员工目录）：`guides/message-push.md`
 - 使用指南：`guides/服务经理Bot使用指南.md`
 - 配置说明（TS/Python 共享配置目录的现行口径）：`guides/configuration.md`

@@ -14,7 +14,7 @@ import {
 import { policyReadErrorText, readPolicySnapshot } from './policySnapshot'
 
 /**
- * 权限策略草稿的共享 store：用户配置 / 角色配置两个页面编辑同一份
+ * 权限策略草稿的共享 store：消息路由页编辑同一份
  * GET/PUT /api/admin/access-policy 快照。Provider 挂在后台壳子里，页面间切换不丢草稿；
  * 首个策略页被打开时才发起首次读取，退出登录（Provider 卸载）即丢弃。
  * 本文件只含状态机与上下文，不引 UI 组件，避免被主包拖进页面级代码。
@@ -117,7 +117,7 @@ export function PolicyDraftProvider({ active, children }: { active: boolean; chi
     }
   }, [view, draft, loading, saving, stale, loadError, acceptSnapshot, refreshAudit])
 
-  // 助手登记在助手配置页即时保存（独立于本草稿）。角色配置等需要最新登记表的页面
+  // 助手登记在助手管理页即时保存（独立于本草稿）。需要最新登记表的调用方可
   // 静默重读快照：只把新的登记表合入视图，策略、版本、候选人与草稿都不动。
   const refreshAgentRegistry = useCallback(async () => {
     try {

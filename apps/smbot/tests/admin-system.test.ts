@@ -1,5 +1,5 @@
 /**
- * 07 系统配置：/api/admin/logs、/l2、/l2-file、/config 的前后端契约锁定。
+ * 07 通用配置与日志接口：/api/admin/logs、/l2、/l2-file、/config 的前后端契约锁定。
  *
  * - /logs：后端形状为 { ok, source, path, lines: string[] }（文件不存在→lines:[]；
  *   未知源→HTTP 200 + ok:false + sources）；前端已改为读 lines（不再读 content/missing），此处锁定后端形状防回退。

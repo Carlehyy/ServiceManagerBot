@@ -347,7 +347,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       else if (!(key in props) && !(key in fileCfg) && !isAdminConfigKey(key)) unknown.push(key)
     }
     if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释或新版人员权限", rejected })
-    if (retired.length) return reply.code(400).send({ ok: false, error: "已退役的配置键（人员权限请用新版用户配置；其余键磁盘旧值仅兼容读取）", retired })
+    if (retired.length) return reply.code(400).send({ ok: false, error: "已退役的配置键（人员权限请用新版消息路由；其余键磁盘旧值仅兼容读取）", retired })
     if (unknown.length) return reply.code(400).send({ ok: false, error: "未知配置项", unknown })
     const l0: string[] = []
     for (const key of Object.keys(patch)) {
@@ -379,9 +379,9 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   registerAcpRoutes(app, deps)
   registerAcpEnvironmentRoutes(app, deps)
   app.get("/api/admin/roles", async (_req, reply) =>
-    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置（/api/admin/access-policy）" }))
+    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>
-    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版用户配置（/api/admin/access-policy）" }))
+    reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
 
   // ---- 管理员交办：对外派发（说明书 §3.3/§7：仅管理员交办，须明确收件人与内容范围，并审计）----
 
@@ -488,7 +488,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
   })
 
-  // 旧「FAQ 知识治理」「定时任务」「模型配置」后台接口已随对应功能退役（知识/任务改走聊天侧与新版用户配置）。
+  // 旧「FAQ 知识治理」「定时任务」「模型配置」后台接口已随对应功能退役（知识/任务改走聊天侧与新版消息路由）。
 
   const logSources: Record<string, string> = {
     "pm-out": path.join(LOGS_DIR_NAME, "pm-out.log"),

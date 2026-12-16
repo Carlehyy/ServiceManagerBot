@@ -1,4 +1,4 @@
-/** /api/admin/config 视图类型（原 ConfigPage 内定义，拆分后由用户配置与系统配置共用） */
+/** /api/admin/config 视图类型（系统配置页下线后已无页面引用；接口仍在，类型先保留） */
 
 export type FieldMeta = { layer: string; hotReload: boolean; description: string; type?: string }
 
