@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
-import { AppSidebar, navigateWorkspace } from '@/components/app-sidebar'
+import { describe, expect, it } from 'vitest'
+import { AppSidebar } from '@/components/app-sidebar'
 import { GlobalSearch } from '@/components/global-search'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
@@ -168,12 +168,12 @@ describe('应用外壳', () => {
     expect(html).toContain('退出登录')
   })
 
-  it('平台工作区向 admin 提供可见账号管理入口，普通用户不显示工作区切换', () => {
+  it('侧栏不提供工作区切换入口：admin 与普通用户在平台页面都没有账号管理按钮', () => {
     const adminHtml = sidebar({ route: '/map' })
-    expect(adminHtml).toContain('账号管理')
+    expect(adminHtml).toContain('平台管理员')
+    expect(adminHtml).not.toContain('账号管理')
     expect(adminHtml).not.toContain('返回平台工作区')
     expect(adminHtml).not.toContain('用户管理')
-    expect(adminHtml).toContain('平台管理员')
     const userHtml = sidebar({ route: '/map', user: { username: 'worker', role: 'user', mustChangePassword: false } })
     expect(userHtml).toContain('平台用户')
     expect(userHtml).not.toContain('平台管理员')
@@ -193,19 +193,6 @@ describe('应用外壳', () => {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
-  })
-
-  it('工作区切换在窄屏关闭侧栏抽屉，桌面不改变抽屉状态', () => {
-    const navigate = vi.fn()
-    const setOpenMobile = vi.fn()
-    navigateWorkspace('/map', navigate, true, setOpenMobile)
-    expect(navigate).toHaveBeenCalledWith('/map')
-    expect(setOpenMobile).toHaveBeenCalledTimes(1)
-    expect(setOpenMobile).toHaveBeenCalledWith(false)
-
-    navigateWorkspace('/admin/users', navigate, false, setOpenMobile)
-    expect(navigate).toHaveBeenLastCalledWith('/admin/users')
-    expect(setOpenMobile).toHaveBeenCalledTimes(1)
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {

@@ -5,7 +5,6 @@ import {
   LogOut,
   ShieldCheck,
   UserRound,
-  UsersRound,
 } from 'lucide-react'
 import type { AuthUserView } from '@/lib/api'
 import { routeLabel, type RoutePath } from '@/lib/router'
@@ -31,17 +30,6 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
-
-/** 工作区切换与普通导航一致：窄屏完成跳转后立即收起抽屉。 */
-export function navigateWorkspace(
-  path: RoutePath,
-  navigate: (path: RoutePath) => void,
-  isMobile: boolean,
-  setOpenMobile: (open: boolean) => void,
-) {
-  navigate(path)
-  if (isMobile) setOpenMobile(false)
-}
 
 function Navigation({ route, section, navigate, groups, ariaLabel }: {
   route: RoutePath
@@ -121,11 +109,10 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
   </nav>
 }
 
-function AccountActions({ user, onPassword, onLogout, onManageUsers, mobile = false }: {
+function AccountActions({ user, onPassword, onLogout, mobile = false }: {
   user: AuthUserView
   onPassword: () => void
   onLogout: () => void
-  onManageUsers?: () => void
   mobile?: boolean
 }) {
   return <div className="flex flex-col gap-2 pt-1">
@@ -138,9 +125,6 @@ function AccountActions({ user, onPassword, onLogout, onManageUsers, mobile = fa
       </div>
       <ShieldCheck className="size-4 text-sidebar-foreground" aria-label="企业账号" />
     </div>
-    {onManageUsers && <Button variant="ghost" size="sm" className="justify-start text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onManageUsers}>
-      <UsersRound data-icon="inline-start" />账号管理
-    </Button>}
     <div className="grid grid-cols-2 gap-1">
       <Button variant="ghost" size="sm" className="text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onPassword}><KeyRound data-icon="inline-start" />修改密码</Button>
       <Button variant="ghost" size="sm" className="text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-hover-foreground" onClick={onLogout}><LogOut data-icon="inline-start" />退出登录</Button>
@@ -157,9 +141,8 @@ export function AppSidebar({ route, section = '', navigate, user, onPassword, on
   onPassword: () => void
   onLogout: () => void
 }) {
-  const { isMobile, setOpenMobile } = useSidebar()
+  const { isMobile } = useSidebar()
   const managingUsers = route === '/admin/users'
-  const switchWorkspace = (path: RoutePath) => navigateWorkspace(path, navigate, isMobile, setOpenMobile)
   return <Sidebar role="complementary">
     <SidebarHeader className="h-[72px] shrink-0 justify-center px-5 py-0">
       <Brand inverse />
@@ -173,15 +156,9 @@ export function AppSidebar({ route, section = '', navigate, user, onPassword, on
         ariaLabel={managingUsers ? '管理员工作区导航' : '平台工作区主导航'}
       />
     </SidebarContent>
-    {/* 管理员工作区暂不提供进入平台页面的入口：左侧只保留用户管理，平台深链仍可直达。 */}
+    {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。 */}
     <SidebarFooter className="shrink-0 p-3">
-      <AccountActions
-        mobile={isMobile}
-        user={user}
-        onPassword={onPassword}
-        onLogout={onLogout}
-        onManageUsers={!managingUsers && user.role === 'admin' ? () => switchWorkspace('/admin/users') : undefined}
-      />
+      <AccountActions mobile={isMobile} user={user} onPassword={onPassword} onLogout={onLogout} />
     </SidebarFooter>
   </Sidebar>
 }
