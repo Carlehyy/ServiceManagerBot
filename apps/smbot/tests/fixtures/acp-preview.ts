@@ -48,6 +48,7 @@ import { toEnvironment, type AcpEnvironments } from "../../src/agent/acp/environ
 import { AgentSessionStore } from "../../src/agent/session-store.js"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessRole } from "../../src/acl/access-policy.js"
 import { AuthService } from "../../src/admin/auth.js"
+import { createFeedbackStore } from "../../src/admin/feedback-store.js"
 import { loadOrCreateToken } from "../../src/admin/token.js"
 import { assembleBot } from "../../src/bot/assemble.js"
 import type { ParsedInbound } from "../../src/chat/messaging.js"
@@ -367,6 +368,8 @@ async function main(): Promise<void> {
       hostDiagnostics: false,
       acpEnvironments: previewEnvironments(),
       dataMode: bot.mode,
+      // 与 index.ts 的正式装配一致：意见反馈存储只构造一次，3111 与 4182 两个管理路由实例共用（含限频与并发名额）。
+      feedback: createFeedbackStore(baseDir, bot.mode),
       accessPolicy: () => loader.accessPolicy(),
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
       messagePush: push,

@@ -44,7 +44,7 @@ function MapSearchGroup({ entries, onPick }: { entries: MapSearchEntry[]; onPick
   </CommandGroup>
 }
 
-/** 平台搜索范围不变；只有 admin 额外看到用户管理，缺省按普通用户处理以避免误暴露入口。 */
+/** 平台搜索范围不变；admin 额外看到管理员工作区的入口（用户管理与用户反馈），缺省按普通用户处理以避免误暴露入口。 */
 export function searchableTabs(role: AuthRole = 'user'): readonly RouteTab[] {
   return role === 'admin' ? [...ADMIN_TABS, ...USER_MANAGEMENT_TABS] : ADMIN_TABS
 }

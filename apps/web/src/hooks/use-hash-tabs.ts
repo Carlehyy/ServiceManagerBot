@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 
 /**
- * 页内标签与地址栏锚点同步：标签的 value 同时是锚点 id（如 /community#feedback）。
+ * 页内标签与地址栏锚点同步：标签的 value 同时是锚点 id（如 /community#best-practices）。
  * 切换标签即改写锚点，地址可以刷新、分享，并经浏览器前进、后退回到上一个标签。
  */
 

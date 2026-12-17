@@ -23,15 +23,18 @@ describe('修改密码弹窗门禁', () => {
 })
 
 describe('全局搜索范围', () => {
-  it('管理员搜索数据包含平台页面与用户管理；实际管理员工作区不挂载搜索入口', () => {
+  it('管理员搜索数据包含平台页面与管理员工作区；实际管理员工作区不挂载搜索入口', () => {
     expect(searchableTabs('admin')).toEqual([...ADMIN_TABS, ...USER_MANAGEMENT_TABS])
     expect(searchableTabs('admin').map(([path]) => path)).toContain('/admin/users')
+    expect(searchableTabs('admin').map(([path]) => path)).toContain('/admin/feedback')
+    expect(searchableTabs('admin').map(([path, label]) => label)).toContain('用户反馈')
   })
 
-  it('普通成员与缺省角色都可搜索全部平台页面，但不含用户管理', () => {
+  it('普通成员与缺省角色都可搜索全部平台页面，但不含管理员工作区', () => {
     for (const tabs of [searchableTabs('user'), searchableTabs()]) {
       expect(tabs).toEqual(ADMIN_TABS)
       expect(tabs.map(([path]) => path)).not.toContain('/admin/users')
+      expect(tabs.map(([path]) => path)).not.toContain('/admin/feedback')
     }
   })
 })

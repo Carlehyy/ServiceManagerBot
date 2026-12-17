@@ -1,6 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
+import { isAdminWorkspaceRoute } from '@/lib/nav'
+import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
+import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -31,6 +34,9 @@ const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').t
 const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
 const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
 const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
+const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
+// 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
+const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
 const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/map': MapPage,
@@ -44,6 +50,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/sessions': SessionsPage,
   '/push': PushPage,
   '/admin/users': PlatformUsersPage,
+  '/admin/feedback': FeedbackAdminPage,
 }
 
 /** 消息路由页读写策略草稿；助手页只读写独立工作区。 */
@@ -82,6 +89,11 @@ export function App() {
   const [user, setUser] = useState<AuthUserView | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  // 反馈弹窗带分页控件，第一次打开后才挂载并按需加载（见 FeedbackDialog 的懒加载）。
+  const [feedbackMounted, setFeedbackMounted] = useState(false)
+  // 管理员侧栏的待处理反馈计数；平台用户不显示，非管理员一律保持 0。
+  const [pendingFeedback, setPendingFeedback] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
   const [dialogTrigger, setDialogTrigger] = useState<HTMLButtonElement | null>(null)
   // 全局事件监听器只安装一次，通过 ref 读取最新角色，避免前进/后退使用旧身份。
@@ -113,6 +125,8 @@ export function App() {
     setAuthChecking(false)
     setPwdOpen(false)
     setProfileOpen(false)
+    setFeedbackOpen(false)
+    setPendingFeedback(0)
     setDialogTrigger(null)
   }, [])
 
@@ -216,7 +230,29 @@ export function App() {
     setUser(nextUser)
   }
 
-  const managingUsers = route === '/admin/users'
+  // 管理员侧栏的待处理计数：进入工作区、切换页面时拉一次，每 60 秒兜底一次；管理员页改完状态会广播事件立即刷新。
+  useEffect(() => {
+    if (!user || user.role !== 'admin' || user.mustChangePassword) {
+      setPendingFeedback(0)
+      return
+    }
+    let cancelled = false
+    const load = () => {
+      fetchPendingFeedbackCount()
+        .then(count => { if (!cancelled) setPendingFeedback(count) })
+        .catch(() => { /* 计数失败不打扰用户，保留上一次的数字 */ })
+    }
+    load()
+    const timer = window.setInterval(load, 60_000)
+    window.addEventListener(FEEDBACK_CHANGED_EVENT, load)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener(FEEDBACK_CHANGED_EVENT, load)
+    }
+  }, [user, route])
+
+  const adminWorkspace = isAdminWorkspaceRoute(route)
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
   const policyActive = POLICY_ROUTES.includes(route)
 
@@ -229,15 +265,21 @@ export function App() {
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh overflow-hidden">
-          {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给两个弹窗，关闭后焦点回到这里。 */}
+          {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <AppSidebar
             route={route}
             section={section}
             navigate={navigate}
+            badges={{ '/admin/feedback': pendingFeedback }}
             account={<AccountMenu
               user={user}
               onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
               onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+              onFeedback={trigger => {
+                setDialogTrigger(trigger)
+                setFeedbackMounted(true)
+                setFeedbackOpen(true)
+              }}
               onLogout={logout}
             />}
           />
@@ -245,8 +287,8 @@ export function App() {
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；右侧从左到右是搜索与主题切换，主题切换落在页面右上角。 */}
             <WorkspaceHeader route={route}>
-              {/* 管理员工作区只管平台账号：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
-              {!managingUsers && <GlobalSearch navigate={navigate} role={user.role} />}
+              {/* 管理员工作区只管平台账号与反馈：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
+              {!adminWorkspace && <GlobalSearch navigate={navigate} role={user.role} />}
               <ThemeToggle />
             </WorkspaceHeader>
             {/* 文档级不滚动，页内锚点与回顶逻辑继续作用于同一个内容容器。 */}
@@ -256,7 +298,7 @@ export function App() {
                 <PolicyDraftProvider active={policyActive}>
                   {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                   <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}>
-                    {managingUsers ? <PlatformUsersPage currentUsername={user.username} /> : <RoutePage />}
+                    {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} /> : <RoutePage />}
                   </Suspense></div>
                 </PolicyDraftProvider>
               </div>
@@ -280,5 +322,13 @@ export function App() {
         onClose={() => setProfileOpen(false)}
         onSaved={profileSaved}
       />}
+      {/* 意见反馈同样由账户菜单打开：首次打开后才挂载，弹窗里的分页控件随之按需加载。 */}
+      {user && !needLogin && !user.mustChangePassword && feedbackMounted && <Suspense fallback={null}>
+        <FeedbackDialog
+          open={feedbackOpen}
+          trigger={dialogTrigger}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      </Suspense>}
   </TooltipProvider>
 }

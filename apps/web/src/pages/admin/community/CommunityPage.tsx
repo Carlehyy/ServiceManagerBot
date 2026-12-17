@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookCheck, Flame, MessageSquareText } from 'lucide-react'
+import { BookCheck, Flame } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
@@ -8,19 +8,19 @@ import { cn } from '@/lib/utils'
 import { HotTopicsPanel } from './hot-topics/HotTopicsPanel'
 
 /**
- * 开放社区（/community）：页内标签切换热点话题、优秀实践与意见反馈。
+ * 开放社区（/community）：页内标签切换热点话题与优秀实践。
  * 不配侧栏二级菜单，也不设页头：页面名已在顶栏面包屑里，页内只给读屏软件留一个一级标题。
- * 标签 id 同时是地址栏锚点（如 /community#feedback），原二级导航的三个地址因此继续可达。
- * 热点话题展示动态列表，优秀实践与意见反馈仍保留建设中的空态。
+ * 标签 id 同时是地址栏锚点（如 /community#best-practices）。
+ * 热点话题展示动态列表，优秀实践仍保留建设中的空态。
+ * 意见反馈已改为账户菜单里的弹窗（见 components/FeedbackDialog.tsx），旧 #feedback 深链落到默认标签。
  */
 /**
  * 标签图标的身份色按模块区分。项目约定页面里不写调色板色号，也不自行写深色变体，
- * 所以取主题里现成的三组语义色，并按约定写成深浅色成对（浅色用 -foreground，深色用裸色）。
+ * 所以取主题里现成的语义色，并按约定写成深浅色成对（浅色用 -foreground，深色用裸色）。
  */
 const COMMUNITY_TABS = [
   { id: 'hot-topics', label: '热点话题', icon: Flame, tone: 'text-warning-foreground dark:text-warning' },
   { id: 'best-practices', label: '优秀实践', icon: BookCheck, tone: 'text-success-foreground dark:text-success' },
-  { id: 'feedback', label: '意见反馈', icon: MessageSquareText, tone: 'text-info-foreground dark:text-info' },
 ] as const
 
 type CommunityTabId = (typeof COMMUNITY_TABS)[number]['id']

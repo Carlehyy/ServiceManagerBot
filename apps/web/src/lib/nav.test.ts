@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_TABS, ROUTE_TABS, USER_MANAGEMENT_TABS, type RoutePath } from './router'
-import { HIDDEN_ROUTES, NAV_GROUPS, PAGE_SECTIONS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, sectionsOf } from './nav'
+import { ADMIN_WORKSPACE_PATHS, HIDDEN_ROUTES, NAV_GROUPS, PAGE_SECTIONS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf } from './nav'
 import { searchableTabs } from '@/components/global-search'
 
 describe('侧栏导航结构', () => {
@@ -12,12 +12,21 @@ describe('侧栏导航结构', () => {
     ])
   })
 
-  it('管理员工作区只有用户管理，不带入平台业务导航', () => {
-    expect(USER_MANAGEMENT_NAV_GROUPS).toEqual([{ label: '账号管理', paths: ['/admin/users'] }])
+  it('管理员工作区只有账号与反馈两组入口，不带入平台业务导航', () => {
+    expect(USER_MANAGEMENT_NAV_GROUPS).toEqual([
+      { label: '账号管理', paths: ['/admin/users'] },
+      { label: '反馈管理', paths: ['/admin/feedback'] },
+    ])
     const platformPaths = NAV_GROUPS.flatMap(group => group.paths)
     const managementPaths = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
     expect(managementPaths).toEqual(USER_MANAGEMENT_TABS.map(([path]) => path))
     for (const path of managementPaths) expect(platformPaths).not.toContain(path)
+  })
+
+  it('管理员工作区判断覆盖全部管理页面，平台页面一律不算', () => {
+    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback'])
+    for (const [path] of USER_MANAGEMENT_TABS) expect(isAdminWorkspaceRoute(path)).toBe(true)
+    for (const [path] of ADMIN_TABS) expect(isAdminWorkspaceRoute(path)).toBe(false)
   })
 
   it('现行页面要么在侧栏、要么在隐藏清单，两边不重复也不遗漏', () => {
@@ -56,9 +65,11 @@ describe('侧栏导航结构', () => {
     for (const [path] of ROUTE_TABS) expect(ROUTE_ICONS[path]).toBeTruthy()
   })
 
-  it('平台全局搜索范围保持不变，只有 admin 增加用户管理入口', () => {
+  it('平台全局搜索范围保持不变，只有 admin 增加管理员工作区的两个入口', () => {
     expect(searchableTabs('user')).toEqual(ADMIN_TABS)
     expect(searchableTabs()).toEqual(ADMIN_TABS)
     expect(searchableTabs('admin')).toEqual([...ADMIN_TABS, ...USER_MANAGEMENT_TABS])
+    expect(searchableTabs('user').map(([path]) => path)).not.toContain('/admin/feedback')
+    expect(searchableTabs('admin').map(([path]) => path)).toEqual(expect.arrayContaining(['/admin/users', '/admin/feedback']))
   })
 })

@@ -92,15 +92,26 @@ export const RUNTIME_FILES = {
   faq_pending: "FAQ_pending.md",
   faq_review: "FAQ_review.json",
   records_dir: "records",
+  /** 意见反馈记录；图片不落在这个文件里，而在 feedbackImagesDir 下按反馈 ID 分目录存放。 */
+  feedback: "smbot_feedback.json",
 } as const
 
 export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {
   return env.SMBOT_DATA_MODE === "shared" ? "shared" : "isolated"
 }
 
+/** 运行期数据的根目录：shared 用 data/，isolated 用 data/smbot-dev/。 */
+function runtimeDataDir(baseDir: string, mode: DataMode): string {
+  return path.join(baseDir, mode === "shared" ? DATA_DIR_NAME : path.join(DATA_DIR_NAME, "smbot-dev"))
+}
+
 export function runtimeDataPath(baseDir: string, key: keyof typeof RUNTIME_FILES, mode: DataMode): string {
-  const sub = mode === "shared" ? DATA_DIR_NAME : path.join(DATA_DIR_NAME, "smbot-dev")
-  return path.join(baseDir, sub, RUNTIME_FILES[key])
+  return path.join(runtimeDataDir(baseDir, mode), RUNTIME_FILES[key])
+}
+
+/** 意见反馈图片目录：data/feedback-images/（shared）或 data/smbot-dev/feedback-images/（isolated）；每条反馈一个子目录。 */
+export function feedbackImagesDir(baseDir: string, mode: DataMode): string {
+  return path.join(runtimeDataDir(baseDir, mode), "feedback-images")
 }
 
 /** 问答/消息流水：开发期隔离到 data/smbot-dev/records/，切换后用配置的 records_dir（默认 records/）。 */

@@ -5,6 +5,7 @@
 import path from "node:path"
 import { ConfigLoader } from "./config/loader.js"
 import { allowProductionPorts, resolvePorts } from "./config/ports.js"
+import { createFeedbackStore } from "./admin/feedback-store.js"
 import { GatewayClient } from "./gateway/client.js"
 import { startServers } from "./http/server.js"
 import { loadOrCreateToken } from "./admin/token.js"
@@ -105,6 +106,8 @@ async function main(): Promise<void> {
       startedAt: new Date(),
       env: process.env,
       dataMode: bot.mode,
+      // 意见反馈存储只在这里构造一次：3111 与 4182 两个管理路由实例共用同一份记录与图片。
+      feedback: createFeedbackStore(baseDir, bot.mode),
       accessPolicy,
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
       messagePush: new MessagePushService({

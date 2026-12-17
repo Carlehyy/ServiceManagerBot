@@ -2,6 +2,7 @@ import fs, { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } fro
 import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { atomicWriteBuffer } from "../src/config/atomic-write.js"
 import { atomicWriteJson, atomicWriteText } from "../src/config/loader.js"
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!
@@ -120,5 +121,41 @@ describe("atomicWriteText", () => {
 
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ok: true })
     expect(readdirSync(path.dirname(file)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  })
+})
+
+describe("atomicWriteBuffer", () => {
+  it("按字节原样写入，并与文本写入共用同一套临时文件与 Windows 重试", () => {
+    const file = path.join(dir, "image.bin")
+    const data = Buffer.from([0x00, 0xff, 0x41, 0x0a, 0x89])
+    const writeSpy = vi.spyOn(fs, "writeFileSync")
+    let attempts = 0
+    const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (attempts++ < 2) throw fsError("EBUSY")
+      originalRename(from, to)
+    })
+
+    atomicWriteBuffer(file, data)
+
+    expect(readFileSync(file)).toEqual(data)
+    expect(renameSpy).toHaveBeenCalledTimes(3)
+    const tmp = String(renameSpy.mock.calls[0]![0])
+    expect(path.basename(tmp)).toMatch(/^image\.bin\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/)
+    expect(renameSpy.mock.calls.every(([source]) => source === tmp)).toBe(true)
+    expect(writeSpy).toHaveBeenCalledWith(tmp, data, { flag: "wx" })
+    expectNoTempFiles()
+  })
+
+  it("替换失败时抛出，目标文件保持原样且无临时文件残留", () => {
+    const file = path.join(dir, "image.bin")
+    const original = Buffer.from([0x01, 0x02])
+    writeFileSync(file, original)
+    const error = fsError("EROFS")
+    vi.spyOn(fs, "renameSync").mockImplementation(() => { throw error })
+
+    expect(() => atomicWriteBuffer(file, Buffer.from("replacement"))).toThrow(error)
+
+    expect(readFileSync(file)).toEqual(original)
+    expectNoTempFiles()
   })
 })

@@ -22,8 +22,8 @@ describe('管理后台最小路由', () => {
     ])
   })
 
-  it('管理员工作区只有一个独立入口', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理']])
+  it('管理员工作区有两个独立入口：用户管理与用户反馈', () => {
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
   })
@@ -42,22 +42,30 @@ describe('管理后台最小路由', () => {
     }
   })
 
-  it('管理别名等待身份时保留，确定角色后分流；普通用户的管理深链归平台', () => {
+  it('管理地址在身份未知时保留；确定角色后分流：admin 两个工作区都可达，普通用户的管理深链归平台', () => {
     expect(normalizeRoute('/admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users')).toBe('/admin/users')
+    expect(normalizeRoute('/admin/feedback')).toBe('/admin/feedback')
     expect(normalizeRoute('/admin', 'admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users/', 'admin')).toBe('/admin/users')
+    expect(normalizeRoute('/admin/feedback/', 'admin')).toBe('/admin/feedback')
     expect(normalizeRoute('/admin', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/users', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/users/', 'user')).toBe('/map')
+    expect(normalizeRoute('/admin/feedback', 'user')).toBe('/map')
+    expect(normalizeRoute('/admin/feedback/', 'user')).toBe('/map')
   })
 
-  it('admin 只有用户管理一个工作区：平台深链、旧地址与未知路径都回用户管理并丢弃旧锚点', () => {
+  it('admin 只在管理员工作区内活动：平台深链、旧地址与未知路径都回用户管理并丢弃旧锚点', () => {
     for (const p of ['/map', '/users', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
       expect(normalizeRoute(p, 'admin')).toBe('/admin/users')
     }
     expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'admin')).toEqual({
       route: '/admin/users', url: '/admin/users?from=bookmark', section: '',
+    })
+    // 管理员工作区的另一个页面原样可达，锚点保留。
+    expect(resolveAuthorizedLocation(at('/admin/feedback?status=pending'), 'admin')).toEqual({
+      route: '/admin/feedback', url: '/admin/feedback?status=pending', section: '',
     })
   })
 
@@ -98,6 +106,7 @@ describe('管理后台最小路由', () => {
     expect(isManagedPath('/')).toBe(true)
     expect(isManagedPath('/admin')).toBe(true)
     expect(isManagedPath('/admin/users')).toBe(true)
+    expect(isManagedPath('/admin/feedback')).toBe(true)
     expect(isManagedPath('/docs')).toBe(false)
     expect(isManagedPath('/api/admin/whatever')).toBe(false)
   })
@@ -106,6 +115,7 @@ describe('管理后台最小路由', () => {
     expect(routeLabel('/map')).toBe('作战地图')
     expect(routeLabel('/users')).toBe('消息路由')
     expect(routeLabel('/admin/users')).toBe('用户管理')
+    expect(routeLabel('/admin/feedback')).toBe('用户反馈')
   })
 })
 
@@ -149,13 +159,17 @@ describe('站内导航落点', () => {
 
   it('非 admin 点击或回退到管理深链时归平台，不保留管理锚点', () => {
     expect(resolveAuthorizedLocation(at('/admin/users#accounts'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
+    expect(resolveAuthorizedLocation(at('/admin/feedback'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
     expect(resolveNav(at('/admin/users#accounts'), at('/users'), 'user')).toEqual({ type: 'push', url: '/map', route: '/map', section: '' })
+    expect(resolveNav(at('/admin/feedback'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
     expect(resolveNav(at('/admin/users'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
   })
 
-  it('admin 点击或回退到平台页面链接时不离开用户管理', () => {
+  it('admin 点击或回退到平台页面链接时不离开管理员工作区；两个工作区之间正常切换', () => {
     expect(resolveNav(at('/users#users-people'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
     expect(resolveNav(at('/map'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
+    expect(resolveNav(at('/admin/feedback'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
+    expect(resolveNav(at('/admin/users'), at('/admin/feedback'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
   })
 
   it('认证入口按角色替换根路径落点并保留查询串', () => {

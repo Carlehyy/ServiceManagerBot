@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
-import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, sectionsOf, type NavGroup } from '@/lib/nav'
+import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
 import { Brand } from '@/components/layout'
+import { Badge } from '@/components/reui/badge'
 import {
   Sidebar,
   SidebarContent,
@@ -23,12 +24,14 @@ import {
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
-function Navigation({ route, section, navigate, groups, ariaLabel }: {
+function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
   route: RoutePath
   section: string
   navigate: (path: RoutePath, hash?: string) => void
   groups: NavGroup[]
   ariaLabel: string
+  /** 需要显示的计数徽章：只给 > 0 的入口，超过 99 显示 99+。 */
+  badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
   // 手动展开/收起只对所在页面有效，切换页面后只展开当前页所在父级。
@@ -50,6 +53,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
               const active = route === path
               const open = (expanded[path] ?? active) && sections.length > 0
               const subId = `nav-sub-${path.slice(1).replaceAll('/', '-')}`
+              const badge = badges?.[path] ?? 0
               return <SidebarMenuItem key={path}>
                 <SidebarMenuButton
                   type="button"
@@ -63,6 +67,11 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
                 >
                   <Icon />
                   <span>{label}</span>
+                  {/* 徽章本身没有角色，aria-label 不会被播报；数字用隐藏文字说明含义，可见的「99+」只作视觉。 */}
+                  {badge > 0 && <Badge variant="outline" radius="full" className="ml-auto tabular-nums">
+                    <span className="sr-only">待处理 {badge} 条</span>
+                    <span aria-hidden>{badge > 99 ? '99+' : badge}</span>
+                  </Badge>}
                 </SidebarMenuButton>
                 {sections.length > 0 && <>
                   {/* 折叠按钮与导航按钮做成兄弟节点，父级点击始终进入页面并展开分区。 */}
@@ -104,15 +113,17 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
 export const WORKSPACE_TITLE = '服务经理智能团队'
 
-export function AppSidebar({ route, section = '', navigate, account }: {
+export function AppSidebar({ route, section = '', navigate, account, badges }: {
   route: RoutePath
   /** 当前页内分区，用于高亮二级菜单。 */
   section?: string
   navigate: (path: RoutePath, hash?: string) => void
   /** 左下角的账户入口（账户菜单），由 App 传入以便它同时持有改密与用户信息弹窗的触发元素。 */
   account: ReactNode
+  /** 侧栏入口的计数徽章（如用户反馈的待处理数），由 App 拉取后传入。 */
+  badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
-  const managingUsers = route === '/admin/users'
+  const adminWorkspace = isAdminWorkspaceRoute(route)
   return <Sidebar role="complementary" variant="inset">
     <SidebarHeader className="h-16 shrink-0 justify-center">
       <Brand inverse title={WORKSPACE_TITLE} compact />
@@ -122,8 +133,9 @@ export function AppSidebar({ route, section = '', navigate, account }: {
         route={route}
         section={section}
         navigate={navigate}
-        groups={managingUsers ? USER_MANAGEMENT_NAV_GROUPS : NAV_GROUPS}
-        ariaLabel={managingUsers ? '管理员工作区导航' : '平台工作区主导航'}
+        groups={adminWorkspace ? USER_MANAGEMENT_NAV_GROUPS : NAV_GROUPS}
+        ariaLabel={adminWorkspace ? '管理员工作区导航' : '平台工作区主导航'}
+        badges={badges}
       />
     </SidebarContent>
     {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。

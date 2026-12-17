@@ -102,6 +102,8 @@ logs/smbot-out.log
 logs/smbot-err.log
 
 data/smbot-dev/
+data/smbot_feedback.json
+data/feedback-images/
 
 backups/
 eabot_config/smbot_admin_users.json

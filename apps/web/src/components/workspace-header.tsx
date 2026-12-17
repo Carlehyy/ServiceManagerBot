@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { routeLabel, type RoutePath } from '@/lib/router'
+import { isAdminWorkspaceRoute } from '@/lib/nav'
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -20,7 +21,7 @@ export function WorkspaceHeader({ route, children }: { route: RoutePath; childre
     {/* 窄屏只留页名；页名过长时截断，不把右侧按钮挤出顶栏。 */}
     <Breadcrumb aria-label="面包屑" className="min-w-0">
       <BreadcrumbList className="flex-nowrap gap-2">
-        <BreadcrumbItem className="hidden sm:inline-flex">{route === '/admin/users' ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
+        <BreadcrumbItem className="hidden sm:inline-flex">{isAdminWorkspaceRoute(route) ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
         <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
         <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-medium">{routeLabel(route)}</BreadcrumbPage></BreadcrumbItem>
       </BreadcrumbList>

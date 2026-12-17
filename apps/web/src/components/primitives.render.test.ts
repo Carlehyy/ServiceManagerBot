@@ -429,12 +429,14 @@ describe('应用外壳', () => {
   })
 
   it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口', () => {
-    // admin 访问平台地址会被路由送回用户管理（见 router.ts），平台侧栏只属于平台用户。
+    // admin 访问平台地址会被路由送回管理员工作区（见 router.ts），平台侧栏只属于平台用户。
     const platformHtml = sidebar({ route: '/map' })
     expect(platformHtml).not.toContain('账号管理')
     expect(platformHtml).not.toContain('返回平台工作区')
     expect(platformHtml).not.toContain('用户管理')
+    expect(platformHtml).not.toContain('用户反馈')
     expect(sidebar({ route: '/admin/users' })).not.toContain('返回平台工作区')
+    expect(sidebar({ route: '/admin/feedback' })).not.toContain('返回平台工作区')
   })
 
   it('侧栏左上角是工作区名：两个工作区都显示「服务经理智能团队」，不带副标题', () => {
@@ -448,19 +450,37 @@ describe('应用外壳', () => {
     }
   })
 
-  it('管理员工作区只有用户管理：不提供平台页面入口；侧栏左下角留给账户入口', () => {
+  it('管理员工作区只有账号与反馈两组入口：不提供平台页面入口；侧栏左下角留给账户入口', () => {
     const html = sidebar({ route: '/admin/users' })
     expect(html).toContain('aria-label="管理员工作区导航"')
-    expect(html).toContain('账号管理')
-    expect(html).toContain('用户管理')
+    for (const group of ['账号管理', '反馈管理']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(2)
+    for (const entry of ['用户管理', '用户反馈']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('返回平台工作区')
     for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
-    // 修改密码、退出登录与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
-    for (const moved of ['修改密码', '退出登录', '平台管理员']) expect(html).not.toContain(moved)
+    // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
+    for (const moved of ['修改密码', '退出登录', '意见反馈', '平台管理员']) expect(html).not.toContain(moved)
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).not.toContain('外观主题')
+  })
+
+  it('用户反馈页把当前页标成 aria-current，待处理计数以徽章显示，0 时不出现', () => {
+    const atFeedback = sidebar({ route: '/admin/feedback' })
+    expect(atFeedback).toContain('<span>用户反馈</span>')
+    expect(atFeedback.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(atFeedback).toMatch(/aria-current="page"[^>]*>[\s\S]*?用户反馈/)
+    expect(atFeedback).not.toContain('条待处理')
+
+    // 计数徽章只标在用户反馈这一项上；超过 99 显示 99+，0 不显示。
+    // 徽章自身没有角色，含义写成隐藏文字，读屏由入口名「用户反馈」接上「待处理 3 条」。
+    expect(sidebar({ route: '/admin/feedback', badges: { '/admin/feedback': 3 } })).toContain('class="sr-only">待处理 3 条</span>')
+    expect(sidebar({ route: '/admin/feedback', badges: { '/admin/feedback': 3 } })).toContain('<span aria-hidden="true">3</span>')
+    expect(sidebar({ route: '/admin/feedback', badges: { '/admin/feedback': 120 } })).toContain('<span aria-hidden="true">99+</span>')
+    expect(sidebar({ route: '/admin/feedback', badges: { '/admin/feedback': 0 } })).not.toContain('待处理')
+    // 平台工作区不显示管理员计数。
+    expect(sidebar({ route: '/map', badges: { '/admin/feedback': 3 } })).not.toContain('条待处理')
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
@@ -497,7 +517,7 @@ describe('应用外壳', () => {
 
   it('账户入口显示显示名，未设置时回退登录名', () => {
     const account = (user: { username: string; displayName?: string; role: 'admin' | 'user' }) => renderToStaticMarkup(createElement(SidebarProvider, null,
-      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onLogout: () => {} })
+      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onLogout: () => {} })
     ))
     expect(account({ username: 'admin', displayName: '值班同事', role: 'admin' })).toContain('aria-label="账户菜单，值班同事"')
     expect(account({ username: 'admin', role: 'admin' })).toContain('aria-label="账户菜单，admin"')
@@ -518,7 +538,7 @@ describe('应用外壳', () => {
     const entry = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(AccountMenu, {
         user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
-        onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
+        onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onLogout: () => {},
       })
     ))
     expect(AUTH_ROLE_LABELS).toEqual({ admin: '平台管理员', user: '平台用户' })
@@ -529,7 +549,7 @@ describe('应用外壳', () => {
   })
 
   it('顶栏：当前页面导航在最左，右侧从左到右是搜索与主题切换', () => {
-    const header = (route: '/map' | '/admin/users', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
+    const header = (route: '/map' | '/admin/users' | '/admin/feedback', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(WorkspaceHeader, { route }, tools)
     ))
     const html = header('/map', [
@@ -555,6 +575,12 @@ describe('应用外壳', () => {
     expect(admin).not.toContain('平台工作区')
     expect(admin).not.toContain('搜索页面或功能')
     expect(admin.match(/<button[^>]*>/g)?.at(-1)).toContain('aria-label="切换主题"')
+
+    // 管理员工作区的另一个页面同样归「管理员工作区」，页名跟着路由走。
+    const feedback = header('/admin/feedback', createElement(ThemeToggle))
+    expect(feedback).toContain('管理员工作区')
+    expect(feedback).toContain('用户反馈')
+    expect(feedback).not.toContain('平台工作区')
   })
 
   it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {

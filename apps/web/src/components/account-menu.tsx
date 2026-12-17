@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
+import { ChevronDown, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
@@ -17,10 +17,11 @@ import {
  * 页面左下角的账户入口：头像、显示名与角色，点开是账户菜单。
  * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；菜单从按钮上方展开。
  */
-export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
+export function AccountMenu({ user, onProfile, onPassword, onFeedback, onLogout }: {
   user: AuthUserView
   onProfile: (trigger: HTMLButtonElement | null) => void
   onPassword: (trigger: HTMLButtonElement | null) => void
+  onFeedback: (trigger: HTMLButtonElement | null) => void
   onLogout: () => void
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -36,7 +37,7 @@ export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
         </Avatar>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
           <span className="truncate font-medium">{name}</span>
-          {/* 角色只作身份说明：admin 只在用户管理，平台用户只在平台工作区，两者之间没有切换入口。 */}
+          {/* 角色只作身份说明：admin 工作区现有用户管理与用户反馈两页，平台用户留在平台工作区，两者之间没有切换入口。 */}
           <span className="truncate text-xs text-sidebar-foreground/70">{AUTH_ROLE_LABELS[user.role]}</span>
         </span>
         <ChevronDown className="ml-auto" />
@@ -70,6 +71,10 @@ export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
           suppressNextMenuFocusRef.current = true
           onPassword(triggerRef.current)
         }}><KeyRound />修改密码</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => {
+          suppressNextMenuFocusRef.current = true
+          onFeedback(triggerRef.current)
+        }}><MessageSquareText />意见反馈</DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>

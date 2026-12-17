@@ -5,6 +5,7 @@ import {
   ListTodo,
   Map as MapIcon,
   Megaphone,
+  MessageSquareText,
   MessagesSquare,
   Plug,
   Route as RouteIcon,
@@ -51,6 +52,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/sessions': MessagesSquare,
   '/push': Send,
   '/admin/users': UsersRound,
+  '/admin/feedback': MessageSquareText,
 }
 
 export interface NavGroup {
@@ -65,10 +67,21 @@ export const NAV_GROUPS: NavGroup[] = [
   { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
 ]
 
-/** 管理员工作区只维护平台登录账号，与消息路由的人员名单互不混用。 */
+/** 管理员工作区只维护平台账号与用户反馈，与消息路由的人员名单互不混用。 */
 export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
+  { label: '反馈管理', paths: ['/admin/feedback'] },
 ]
+
+/**
+ * 管理员工作区的全部一级路由：侧栏分组、顶栏面包屑与搜索入口都据此判断“当前在管理员工作区”，
+ * 新增管理员页面只改 USER_MANAGEMENT_NAV_GROUPS 即可。
+ */
+export const ADMIN_WORKSPACE_PATHS: readonly RoutePath[] = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
+
+export function isAdminWorkspaceRoute(route: RoutePath): boolean {
+  return ADMIN_WORKSPACE_PATHS.includes(route)
+}
 
 /** 不在侧栏、只经全局搜索「更多页面」进入的页面。 */
 export const HIDDEN_ROUTES: readonly RoutePath[] = ['/sessions', '/push']
