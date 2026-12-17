@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import https from "node:https"
+import http, { type IncomingHttpHeaders } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -241,8 +242,24 @@ describe("上游发送", () => {
     expect(typeof createXiaolubanUpstream(ENDPOINT)).toBe("function")
   })
 
-  it("请求形态：固定地址、POST、不跟随跳转、Bearer 只带发送 Token、收件人固定且不设 sender", async () => {
-    const { fetch, calls } = stub(() => jsonResponse(200, { status: "ok" }))
+  /** 把生产传输里的 node:https 换成替身：记录请求选项与写出的请求体，并回一个只有状态码的假返回（status 为 null 表示拿不到状态码）。 */
+  function fakeHttps(status: number | null = 200) {
+    const seen: https.RequestOptions[] = []
+    const written: string[] = []
+    const spy = vi.spyOn(https, "request").mockImplementation(((_url: URL, options: https.RequestOptions, callback: (res: unknown) => void) => {
+      seen.push(options)
+      const request = new EventEmitter() as EventEmitter & { end: (chunk?: unknown) => void }
+      request.end = (chunk) => {
+        written.push(String(chunk))
+        callback(Object.assign(new Readable({ read() { this.push(null) } }), { statusCode: status ?? undefined, headers: {} }))
+      }
+      return request
+    }) as unknown as typeof https.request)
+    return { seen, written, restore: () => spy.mockRestore() }
+  }
+
+  it("请求形态：固定地址、POST、不跟随跳转、请求头不带 Authorization、Token 只在请求体的 auth 字段里", async () => {
+    const { fetch, calls } = stub(() => new Response(null, { status: 200 }))
     const send = createXiaolubanUpstream(`  ${ENDPOINT}  `, { fetch })!
     expect(await send(TOKEN, TEXT)).toBe("accepted")
     expect(calls).toHaveLength(1)
@@ -251,93 +268,153 @@ describe("上游发送", () => {
     expect(init.method).toBe("POST")
     expect(init.redirect).toBe("manual")
     expect(init.signal).toBeInstanceOf(AbortSignal)
-    expect(init.headers).toEqual({ authorization: `Bearer ${TOKEN}`, "content-type": "application/json", accept: "application/json" })
-    expect(JSON.parse(String(init.body))).toEqual({ recipient: "h00914276", text: TEXT })
+    expect(init.headers).toEqual({ "content-type": "application/json", accept: "application/json" })
+    expect(JSON.stringify(init.headers)).not.toContain(TOKEN)
+    expect(JSON.parse(String(init.body))).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
     expect(String(init.body)).not.toContain("sender")
   })
 
+  it("请求体按官方契约：只有 content、receiver、auth 三个字段，正文原样放入，特殊字符按 JSON 转义", () => {
+    const body = xiaolubanRequestBody(TEXT, TOKEN)
+    expect(Object.keys(JSON.parse(body))).toEqual(["content", "receiver", "auth"])
+    expect(JSON.parse(body)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+    const awkward = '带"引号"、\\反斜杠 与\n换行 😀'
+    expect(JSON.parse(xiaolubanRequestBody(awkward, TOKEN))).toEqual({ content: awkward, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+  })
+
   it.each([
-    ["200 且 status 为 ok 才算受理", 200, { status: "ok" }, "accepted"],
-    ["200 但 status 是别的失败状态", 200, { status: "error" }, "rejected"],
-    ["200 但没有 status", 200, { code: 0 }, "unknown"],
-    ["200 但返回不是 JSON 对象", 200, [{ status: "ok" }], "unknown"],
-    ["201 即使 status 为 ok 也不算明确受理", 201, { status: "ok" }, "unknown"],
-    ["处理完 POST 后再跳转的 302 说不清是否受理", 302, null, "unknown"],
-    ["303 同样按结果未确认", 303, null, "unknown"],
-    ["鉴权失败", 401, { status: "error" }, "rejected"],
-    ["不存在", 404, null, "rejected"],
-    ["请求超时：上游可能已经收到并处理", 408, null, "unknown"],
-    ["被上游限流", 429, null, "rejected"],
-    ["上游故障", 500, null, "unknown"],
-    ["网关超时", 504, null, "unknown"],
-  ])("结局分类：%s", async (_name, status, body, expected) => {
-    const response = body === null ? new Response(null, { status }) : jsonResponse(status, body)
-    const send = createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => response).fetch })!
+    ["200", 200, "accepted"],
+    ["201", 201, "accepted"],
+    ["202", 202, "accepted"],
+    ["204（没有返回正文）", 204, "accepted"],
+    ["299（2xx 的上界）", 299, "accepted"],
+    ["301", 301, "unknown"],
+    ["处理完 POST 后再跳转的 302", 302, "unknown"],
+    ["303 同样按结果未确认", 303, "unknown"],
+    ["307 与 308 都不跟随", 307, "unknown"],
+    ["308", 308, "unknown"],
+    ["400", 400, "rejected"],
+    ["鉴权失败", 401, "rejected"],
+    ["403", 403, "rejected"],
+    ["不存在", 404, "rejected"],
+    ["422", 422, "rejected"],
+    ["请求超时：上游可能已经收到并处理", 408, "unknown"],
+    ["被上游限流", 429, "rejected"],
+    ["上游故障", 500, "unknown"],
+    ["502", 502, "unknown"],
+    ["503", 503, "unknown"],
+    ["网关超时", 504, "unknown"],
+  ])("结局分类只看状态码：%s => %s", async (_name, status, expected) => {
+    const send = createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => new Response(null, { status })).fetch })!
     expect(await send(TOKEN, TEXT)).toBe(expected)
   })
 
-  it("超时、连接失败、证书校验失败、返回过大或不是 JSON：一律结果未确认，且不抛出", async () => {
+  it("返回正文不参与判定：200 配任何正文都受理，401 与 500 即使正文写着 ok 也不改变结局", async () => {
+    const sendWith = (response: Response) => createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => response).fetch })!(TOKEN, TEXT)
+    expect(await sendWith(jsonResponse(200, { status: "error" }))).toBe("accepted")
+    expect(await sendWith(new Response("not json"))).toBe("accepted")
+    expect(await sendWith(new Response(null, { status: 200 }))).toBe("accepted")
+    expect(await sendWith(jsonResponse(200, { status: "ok" }, { "content-length": String(100_000) }))).toBe("accepted")
+    const streamed = new Response(new ReadableStream({ pull: (controller) => { controller.enqueue(new Uint8Array(70_000)); controller.close() } }))
+    expect(await sendWith(streamed)).toBe("accepted")
+    // 一读取就会失败的返回正文：仍然受理，说明返回正文确实没有被读取。
+    const unreadable = new Response(new ReadableStream({ pull: () => { throw new Error("返回正文不应被读取") } }))
+    expect(await sendWith(unreadable)).toBe("accepted")
+    expect(await sendWith(jsonResponse(401, { status: "ok" }))).toBe("rejected")
+    expect(await sendWith(jsonResponse(500, { status: "ok" }))).toBe("unknown")
+  })
+
+  it("超时、连接失败、证书校验失败：一律结果未确认，且不抛出", async () => {
     const aborting = (async (_input: FetchInput, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))
     })) as typeof globalThis.fetch
     expect(await createXiaolubanUpstream(ENDPOINT, { fetch: aborting, timeoutMs: 20 })!(TOKEN, TEXT)).toBe("unknown")
     const failing = (async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("cert"), { code: "CERT_HAS_EXPIRED" }) }) }) as typeof globalThis.fetch
     expect(await createXiaolubanUpstream(ENDPOINT, { fetch: failing })!(TOKEN, TEXT)).toBe("unknown")
-    const oversized = stub(() => jsonResponse(200, { status: "ok" }, { "content-length": String(100_000) }))
-    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: oversized.fetch })!(TOKEN, TEXT)).toBe("unknown")
-    const streamed = new Response(new ReadableStream({ pull: (controller) => { controller.enqueue(new Uint8Array(70_000)); controller.close() } }))
-    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => streamed).fetch })!(TOKEN, TEXT)).toBe("unknown")
-    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => new Response("not json")).fetch })!(TOKEN, TEXT)).toBe("unknown")
   })
 
   it("生产传输每次请求都显式要求证书校验：即使进程设置了 NODE_TLS_REJECT_UNAUTHORIZED=0", async () => {
-    const seen: https.RequestOptions[] = []
-    const fakeResponse = () => Object.assign(new Readable({ read() { this.push(null) } }), { statusCode: 200, headers: {} })
-    const spy = vi.spyOn(https, "request").mockImplementation(((url: URL, options: https.RequestOptions, callback: (res: unknown) => void) => {
-      seen.push(options)
-      const request = new EventEmitter() as EventEmitter & { end: () => void }
-      request.end = () => { callback(fakeResponse()) }
-      return request
-    }) as unknown as typeof https.request)
+    const transport = fakeHttps()
     try {
       await withTlsSwitchOff(() => createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT))
-      expect(seen).toHaveLength(1)
-      expect(seen[0]).toMatchObject({ method: "POST", rejectUnauthorized: true, minVersion: "TLSv1.2", agent: false })
-      expect(seen[0]!.signal).toBeInstanceOf(AbortSignal)
-      expect(seen[0]!.headers).toEqual({
-        authorization: `Bearer ${TOKEN}`, "content-type": "application/json", accept: "application/json",
-        "content-length": String(Buffer.byteLength(xiaolubanRequestBody(TEXT))),
+      expect(transport.seen).toHaveLength(1)
+      expect(transport.seen[0]).toMatchObject({ method: "POST", rejectUnauthorized: true, minVersion: "TLSv1.2", agent: false })
+      expect(transport.seen[0]!.signal).toBeInstanceOf(AbortSignal)
+      expect(transport.seen[0]!.headers).toEqual({
+        "content-type": "application/json", accept: "application/json",
+        "content-length": String(Buffer.byteLength(xiaolubanRequestBody(TEXT, TOKEN))),
       })
+      expect(transport.seen[0]!.headers).not.toHaveProperty("authorization")
+      // 写到连接上的请求体与 content-length 一致，Token 只在请求体的 auth 字段里。
+      expect(transport.written).toEqual([xiaolubanRequestBody(TEXT, TOKEN)])
+      expect(JSON.parse(transport.written[0]!)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
     } finally {
-      spy.mockRestore()
+      transport.restore()
     }
   })
 
-  it.skipIf(!OPEN_SSL)("生产传输拒绝未经信任的证书：环境开关为 0 时仍然拒绝，请求到不了服务端", async () => {
+  it.each([
+    ["200", 200, "accepted"],
+    ["201", 201, "accepted"],
+    ["302", 302, "unknown"],
+    ["401", 401, "rejected"],
+    ["408", 408, "unknown"],
+    ["500", 500, "unknown"],
+    ["拿不到状态码", null, "unknown"],
+  ] as Array<[string, number | null, string]>)("生产传输同样只看状态码：%s => %s", async (_name, status, expected) => {
+    const transport = fakeHttps(status)
+    try {
+      expect(await createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT)).toBe(expected)
+      expect(transport.seen).toHaveLength(1)
+    } finally {
+      transport.restore()
+    }
+  })
+
+  it.skipIf(!OPEN_SSL)("生产传输校验证书：环境开关为 0 时未受信任的证书仍被拒绝、请求到不了服务端；受信任时按官方契约提交，返回 200 即受理", async () => {
     const tls = createSyntheticTls()
-    let handled = 0
-    const server = https.createServer({ cert: tls.cert, key: tls.key }, (_req, res) => {
-      handled += 1
-      res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify({ status: "ok" }))
+    const received: { headers: IncomingHttpHeaders; body: string }[] = []
+    const server = https.createServer({ cert: tls.cert, key: tls.key }, async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      received.push({ headers: req.headers, body: Buffer.concat(chunks).toString("utf8") })
+      // 返回 200 即可；正文故意不是 JSON，证明结局不依赖返回内容。
+      res.writeHead(200, { "content-type": "text/plain" })
+      res.end("ok")
     })
     try {
       await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve) })
-      const port = (server.address() as AddressInfo).port
+      const target = `https://127.0.0.1:${(server.address() as AddressInfo).port}/send`
       await withTlsSwitchOff(async () => {
         // 对照：显式信任这张合成证书的请求可以连通，说明下面被拒绝的原因确实是证书校验。
         const trusted = await new Promise<number | null>((resolve) => {
-          https.get({ host: "127.0.0.1", port, path: "/", agent: false, ca: tls.ca, rejectUnauthorized: true, minVersion: "TLSv1.2" }, (res) => {
+          https.get({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, path: "/", agent: false, ca: tls.ca, rejectUnauthorized: true, minVersion: "TLSv1.2" }, (res) => {
             res.resume()
             res.on("end", () => resolve(res.statusCode ?? null))
           }).on("error", () => resolve(null))
         })
         expect(trusted).toBe(200)
-        expect(handled).toBe(1)
+        expect(received).toHaveLength(1)
         // 生产传输没有注入替身：使用系统信任库，这张合成证书不在其中。
-        const send = createXiaolubanUpstream(`https://127.0.0.1:${port}/send`)!
-        expect(await send(TOKEN, TEXT)).toBe("unknown")
-        expect(handled).toBe(1)
+        expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT)).toBe("unknown")
+        expect(received).toHaveLength(1)
+        // 只在这一步把合成 CA 交给生产传输当信任锚（生产代码给出的请求选项原样保留，只多一个 ca）：
+        // 连通之后提交的是官方契约的请求体，请求头不带 Authorization。
+        const original = https.request
+        const spy = vi.spyOn(https, "request").mockImplementation(((url: URL, options: https.RequestOptions, callback: (res: unknown) => void) =>
+          original(url, { ...options, ca: tls.ca }, callback)) as unknown as typeof https.request)
+        try {
+          expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT)).toBe("accepted")
+        } finally {
+          spy.mockRestore()
+        }
+        expect(received).toHaveLength(2)
+        const sent = received[1]!
+        expect(JSON.parse(sent.body)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+        expect(sent.headers.authorization).toBeUndefined()
+        expect(sent.headers["content-type"]).toBe("application/json")
+        expect(sent.headers.accept).toBe("application/json")
+        expect(sent.headers["content-length"]).toBe(String(Buffer.byteLength(sent.body)))
       })
     } finally {
       server.closeAllConnections()
@@ -346,8 +423,17 @@ describe("上游发送", () => {
     }
   }, 60_000)
 
+  it("生产传输连不上上游（连接被拒绝）：按结果未确认回报，不抛出", async () => {
+    // 先占住一个回环端口再放开，得到一个确定没有监听的地址；只涉及本机回环，不访问真实网络。
+    const probe = http.createServer()
+    await new Promise<void>((resolve) => { probe.listen(0, "127.0.0.1", resolve) })
+    const port = (probe.address() as AddressInfo).port
+    await new Promise<void>((resolve) => { probe.close(() => resolve()) })
+    expect(await createXiaolubanUpstream(`https://127.0.0.1:${port}/send`, { timeoutMs: 5_000 })!(TOKEN, TEXT)).toBe("unknown")
+  })
+
   it("Token 或正文形态不对时不发请求，直接按未受理", async () => {
-    const { fetch, calls } = stub(() => jsonResponse(200, { status: "ok" }))
+    const { fetch, calls } = stub(() => new Response(null, { status: 200 }))
     const send = createXiaolubanUpstream(ENDPOINT, { fetch })!
     expect(await send("bad token", TEXT)).toBe("rejected")
     expect(await send(TOKEN, "")).toBe("rejected")

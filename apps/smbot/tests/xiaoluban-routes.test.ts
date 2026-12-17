@@ -9,7 +9,8 @@
  *    入口安全；限流；撤销、重置、改密、停用再启用、更换或断开连接后旧密钥一律失效且不复活。
  * 3. 新旧凭据隔离：小鲁班密钥、旧角色令牌、推送密钥、全局 Bearer、Cookie 各自只被自己的入口接受。
  * 4. 专用 HTTPS 监听：只挂一个路由；TLS 校验没有被关闭且只信任测试 CA；Host 与同源校验；
- *    鉴权前按来源（真实连接地址；IPv6 按规范化后的 /64）每分钟 120 个请求的闸门；回环入口按真实连接地址与 Host 双重判定，不因 Host 伪装而放行。
+ *    鉴权前按来源（真实连接地址；IPv6 按规范化后的 /64）每分钟 120 个请求的闸门；明文入口经使用者确认对局域网开放，
+ *    仍需 Bearer 密钥与同源校验，非回环来源受来源闸门约束、回环来源不受来源额度限制。
  * 5. 专用监听的配置读取与生产装配（startServers）：含启动失败时关闭已创建的应用，以及 ::1 监听时的地址回显。
  * 6. 上游未配置：可以保存与签发，但如实报告不能发送。
  *
@@ -525,7 +526,7 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     expect(sent.statusCode).toBe(200)
     expect(sent.json()).toEqual({ outcome: "accepted", replayed: false })
     expect(upstream.calls.slice(before)).toEqual([{ token: TOKENS[ADMIN], text: XIAOLUBAN_TEST_MESSAGE }])
-    expect(JSON.parse(xiaolubanRequestBody(XIAOLUBAN_TEST_MESSAGE))).toEqual({ recipient: XIAOLUBAN_RECIPIENT, text: XIAOLUBAN_TEST_MESSAGE })
+    expect(JSON.parse(xiaolubanRequestBody(XIAOLUBAN_TEST_MESSAGE, TOKENS[ADMIN]))).toEqual({ content: XIAOLUBAN_TEST_MESSAGE, receiver: XIAOLUBAN_RECIPIENT, auth: TOKENS[ADMIN] })
     // 同一编号重复提交（编号大小写不敏感）：返回已入账的结局，不再发送。
     const again = await test(admin, { confirm: true, request_id: requestId.toLowerCase() })
     expect(again.json()).toEqual({ outcome: "accepted", replayed: true })
@@ -839,7 +840,7 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
     } finally { await client.close() }
   })
 
-  it("入口安全：只认 Bearer 小鲁班密钥；GET/DELETE 405；批量与超大请求体拒绝；Host 伪装与异源被拒", async () => {
+  it("入口安全：只认 Bearer 小鲁班密钥；GET/DELETE 405；批量与超大请求体拒绝；异源被拒；局域网可达但需密钥", async () => {
     const key = keys[ADMIN].token
     // 只认 Bearer 小鲁班密钥：其它任何凭据都是 401，响应固定文案。
     const stranger = "SYNTHETIC-UNKNOWN-KEY-PROBE"
@@ -882,14 +883,20 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
     const huge = await post(JSON.stringify({ ...initializeMessage(), params: { pad: "x".repeat(70 * 1024) } }))
     expect(huge.statusCode).toBe(413)
     expect((huge.json() as RpcFailure).error.data.code).toBe("request_too_large")
-    // Host 伪装成异机：404；异机连接即使自称回环 Host：404（按真实连接地址判定）。
+    // 明文入口经使用者确认对局域网开放：伪装 Host / 非回环来源不再 404，但仍需有效密钥（此处带密钥 → 200）。
     for (const [headers, remoteAddress] of [
       [{ host: "xiaoluban.example:443" }, undefined], [{ host: "10.0.0.8:3111" }, undefined], [{}, "10.0.0.9"],
     ] as Array<[Record<string, string>, string | undefined]>) {
       const res = await post(JSON.stringify(initializeMessage()), headers, remoteAddress)
-      expect(res.statusCode, JSON.stringify(headers)).toBe(404)
-      expect((res.json() as RpcFailure).error.data.code).toBe("not_found")
+      expect(res.statusCode, JSON.stringify(headers)).toBe(200)
     }
+    // 非回环来源不带密钥：401（入口开放但权限仍由密钥把关）。
+    const lanNoKey = await mcp.app.inject({
+      method: "POST", url: XIAOLUBAN_MCP_PATH, payload: JSON.stringify(initializeMessage()),
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", host: "10.0.0.8:3111" },
+      remoteAddress: "10.0.0.9",
+    })
+    expect(lanNoKey.statusCode).toBe(401)
     // 异源：Origin 与访问地址不同源，或浏览器标记为跨站。
     const foreign: Array<Record<string, string>> = [{ origin: "http://evil.example" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]
     for (const headers of foreign) {
@@ -1310,7 +1317,7 @@ describe("专用 HTTPS 监听：只挂一个路由，TLS 校验保持开启，Ho
     }
   }, 60_000)
 
-  it("回环入口不因 Host 伪装而放行：按真实连接地址与 Host 双重判定", async () => {
+  it("明文入口对局域网开放（使用者确认）：仍需密钥；非回环来源按来源限流；回环来源不受来源额度限制", async () => {
     const host = `127.0.0.1:${loopback.port}`
     const inject = (headers: Record<string, string>, remoteAddress?: string) => loopback.app.inject({
       method: "POST", url: XIAOLUBAN_MCP_PATH, payload: JSON.stringify(initializeMessage()),
@@ -1320,17 +1327,24 @@ describe("专用 HTTPS 监听：只挂一个路由，TLS 校验保持开启，Ho
       ...(remoteAddress ? { remoteAddress } : {}),
     })
     expect((await inject({ host })).statusCode).toBe(200)
-    // 回环连接但 Host 伪装成异机：404，密钥有效也不放行。
+    // 入口不再按 Host / 来源拒绝：伪装 Host、非回环来源带有效密钥都可达。
     for (const forged of ["xiaoluban.example:443", "10.0.0.8:3111"]) {
-      const res = await inject({ host: forged })
-      expect(res.statusCode, forged).toBe(404)
-      expect((res.json() as RpcFailure).error.data.code).toBe("not_found")
+      expect((await inject({ host: forged })).statusCode, forged).toBe(200)
     }
-    // 异机连接即使自称回环 Host：404。
-    expect((await inject({ host }, "10.0.0.9")).statusCode).toBe(404)
-    // 真实回环 socket 上伪造 Host：同样 404。
-    expect((await httpProbe(loopback.port, { ...bearer(key.token), host: "xiaoluban.example:443" })).status).toBe(404)
+    expect((await inject({ host }, "10.0.0.9")).statusCode).toBe(200)
+    expect((await httpProbe(loopback.port, { ...bearer(key.token), host: "xiaoluban.example:443" })).status).toBe(200)
     expect((await httpProbe(loopback.port, bearer(key.token))).status).toBe(200)
+    // 非回环来源不带密钥：401；且该来源受每分钟 120 的来源闸门约束。
+    const noKey = (remote: string) => loopback.app.inject({
+      method: "POST", url: XIAOLUBAN_MCP_PATH, payload: JSON.stringify(initializeMessage()),
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", host: "10.0.0.8:3111" },
+      remoteAddress: remote,
+    })
+    expect((await noKey("10.0.0.9")).statusCode).toBe(401)
+    for (let i = 0; i < 120; i++) expect((await noKey("10.0.0.77")).statusCode).toBe(401)
+    expect((await noKey("10.0.0.77")).statusCode).toBe(429)
+    // 回环来源不占来源额度：连续多次仍到达鉴权（带密钥 200）。
+    for (let i = 0; i < 130; i++) expect((await inject({ host })).statusCode).toBe(200)
   })
 })
 

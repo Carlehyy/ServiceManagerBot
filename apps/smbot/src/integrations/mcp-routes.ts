@@ -93,11 +93,12 @@ function buildServer(service: XiaolubanService, token: string): Server {
 export function registerXiaolubanMcpRoutes(app: FastifyInstance, deps: {
   service: XiaolubanService
   limiter: McpRateLimiter
-  /** 只有独立 HTTPS 应用可传入；回环入口永远校验真实 socket 地址。 */
+  /** 只有独立 HTTPS 应用可传入；明文入口与后台同 origins 提供（含局域网），非回环来源按来源限流。 */
   publicUrl?: URL
 }): void {
-  // 专用 HTTPS 入口在读盘鉴权前按真实连接来源限流，并限制来源表容量（IPv6 按 /64 计为一个来源）。
-  const entryLimiter = deps.publicUrl ? new McpRateLimiter(120, 60_000, () => Date.now(), 1024) : null
+  // 来源限流闸门：专用 HTTPS 入口对所有来源生效；明文入口经使用者确认对局域网开放后，
+  // 仅对非回环来源生效（回环本机不受来源额度限制，仍受每账号额度约束），以约束局域网未鉴权探测。
+  const entryLimiter = new McpRateLimiter(120, 60_000, () => Date.now(), 1024)
   const failure = (reply: FastifyReply, status: number, kind: string, error: string) =>
     reply.code(status).send({ jsonrpc: "2.0", id: null, error: { code: status === 400 ? -32600 : -32000, message: error, data: { code: kind } } })
 
@@ -105,16 +106,21 @@ export function registerXiaolubanMcpRoutes(app: FastifyInstance, deps: {
     reply.header("cache-control", "no-store")
     const authority = req.headers.host?.toLowerCase()
     const target = deps.publicUrl
+    // 专用 HTTPS 入口校验协议与对外 Host；明文入口与后台同 origins 提供（含局域网，使用者已确认），
+    // 不再按回环拒绝——权限仍由 Bearer 密钥与同源校验把关。
     const reachable = target
       ? req.protocol === "https" && (authority === target.host || (!target.port && authority === `${target.host}:443`))
-      : isLocalRequest(req)
+      : true
     if (!reachable || req.url !== XIAOLUBAN_MCP_PATH) return failure(reply, 404, "not_found", "入口不存在")
     const fetchSite = req.headers["sec-fetch-site"]
     if (fetchSite === "cross-site" || fetchSite === "same-site" || !isSameOrigin(req)) {
       return failure(reply, 403, "origin_rejected", "不允许跨站请求")
     }
-    const retryAfter = entryLimiter?.hit(entrySourceKey(req.socket.remoteAddress)) ?? 0
-    if (retryAfter) return failure(reply.header("retry-after", String(retryAfter)), 429, "rate_limited", "请求过于频繁，请稍后重试")
+    const applyEntryLimit = target ? true : !isLocalRequest(req)
+    if (applyEntryLimit) {
+      const retryAfter = entryLimiter.hit(entrySourceKey(req.socket.remoteAddress))
+      if (retryAfter) return failure(reply.header("retry-after", String(retryAfter)), 429, "rate_limited", "请求过于频繁，请稍后重试")
+    }
   }
   const methodNotAllowed = async (_req: FastifyRequest, reply: FastifyReply) =>
     failure(reply.header("allow", "POST"), 405, "method_not_allowed", "仅支持 POST")
