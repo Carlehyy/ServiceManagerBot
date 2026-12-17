@@ -12,7 +12,7 @@ import {
 } from './integrationsApi'
 import {
   IDLE_TEST_REQUEST, mcpKeyNameError, normalizeMcpKeyName, normalizeXiaolubanToken,
-  resolveTestRequest, startTestRequest, xiaolubanTokenError,
+  resolveTestRequest, startTestRequest, xiaolubanRecipientError, xiaolubanTokenError,
   type IntegrationOperation, type IntegrationResultView, type TestRequestCycle,
 } from './integrationsFlow'
 import { IntegrationList, IntegrationsLoading } from './IntegrationList'
@@ -41,6 +41,7 @@ export function IntegrationsPage() {
   const [saveError, setSaveError] = useState('')
   const [connectionConfirmation, setConnectionConfirmation] = useState<ConnectionConfirmation>(null)
   const [testOpen, setTestOpen] = useState(false)
+  const [testRecipient, setTestRecipient] = useState('')
   const [testNotice, setTestNotice] = useState<IntegrationResultView | null>(null)
   const [testCycle, setTestCycle] = useState<TestRequestCycle>(IDLE_TEST_REQUEST)
   const [keyName, setKeyName] = useState('')
@@ -114,6 +115,7 @@ export function IntegrationsPage() {
       setSaveError('')
       setConnectionConfirmation(null)
       setTestOpen(false)
+      setTestRecipient('')
       setTestNotice(null)
       setTestCycle(IDLE_TEST_REQUEST)
       setKeyName('')
@@ -233,9 +235,11 @@ export function IntegrationsPage() {
   const runTest = async () => {
     const data = loadState.data
     if (!data || mutationLock.current) return
+    const recipient = testRecipient.trim()
+    if (xiaolubanRecipientError(recipient)) return
     const isNewRequest = testCycleRef.current.status === 'idle'
     if (isNewRequest
-      && (!data.connection.configured || !data.upstreamReady || !data.recipient.trim() || !data.testMessage.trim())) return
+      && (!data.connection.configured || !data.upstreamReady || !recipient || !data.testMessage.trim())) return
 
     const started = startTestRequest(testCycleRef.current, () => crypto.randomUUID())
     if (!started.started) return
@@ -247,7 +251,7 @@ export function IntegrationsPage() {
     try {
       const resolution = await resolveTestRequest(
         started.cycle,
-        sendXiaolubanTest,
+        requestId => sendXiaolubanTest(requestId, recipient),
         () => mounted.current && epoch === operationEpoch.current,
       )
       if (resolution.ignored || !resolution.notice) return
@@ -263,6 +267,8 @@ export function IntegrationsPage() {
 
   const openTest = () => {
     if (mutationLock.current || testCycleRef.current.status !== 'idle') return
+    // 默认收件人为本人工号（服务端按登录账号给出），打开后可编辑成他人。
+    setTestRecipient(loadState.data?.recipient ?? '')
     setTestOpen(true)
   }
 
@@ -374,12 +380,11 @@ export function IntegrationsPage() {
       </Button></AlertAction>
     </Alert>}
 
-    {data && <IntegrationList configured={configured} recipient={data.recipient} onManage={openPanel} />}
+    {data && <IntegrationList configured={configured} onManage={openPanel} />}
 
     {data && <IntegrationPanel
       open={panelOpen}
       configured={configured}
-      recipient={data.recipient}
       returnFocusTo={() => panelTrigger.current}
       onOpenChange={changePanelOpen}
     >
@@ -427,8 +432,10 @@ export function IntegrationsPage() {
     <TestConfirmDialog
       open={testOpen}
       busy={pending === 'test'}
-      recipient={data?.recipient ?? ''}
+      recipient={testRecipient}
+      recipientError={testRecipient.trim() ? xiaolubanRecipientError(testRecipient) : ''}
       message={data?.testMessage ?? ''}
+      onRecipientChange={setTestRecipient}
       onCloseAutoFocus={event => {
         // 结果未确认时「测试发送」被禁用、接不住焦点：交给紧接着要点的「查询结果」。
         const query = document.getElementById('xiaoluban-test-query')

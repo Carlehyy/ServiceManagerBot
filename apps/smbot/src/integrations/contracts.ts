@@ -1,14 +1,13 @@
 /**
  * 外部集成的公共契约（首期只有小鲁班）：固定常量、对外类型、安全错误与输入校验。
  *
- * - 收件人、测试正文、MCP 路径都由服务端固定，不接受请求指定；首期只做“给固定收件人发一条私聊”。
+ * - 收件人是请求级的，服务端没有任何固定收件人：界面测试由登录者填写（缺省值是本人的用户名，由前端给出），
+ *   MCP 不传时取密钥所属账号的本人用户名。测试正文与 MCP 路径仍由服务端固定。
  * - IntegrationError 的状态码、错误码与文案都是固定的：核心模块只从 INTEGRATION_ERRORS 取错误，
- *   任何运行期内容（Token、正文、文件路径、上游返回）都不会进入错误信息。
+ *   任何运行期内容（Token、正文、收件人、文件路径、上游返回）都不会进入错误信息。
  * - 这里的校验函数既服务管理接口也服务 MCP：路由层的严格校验之外，核心在真正动作前再校验一次。
  */
 
-/** 首期唯一收件人：所有发送（界面测试与 MCP）都只发给这一个 WeLink 账号。 */
-export const XIAOLUBAN_RECIPIENT = "h00914276"
 /** 界面“发送测试”的固定正文；测试与 MCP 走同一个幂等账本。 */
 export const XIAOLUBAN_TEST_MESSAGE = "【ServiceManagerBot 测试】这是一条小鲁班连接测试消息。"
 /** 给异机 Agent 用的 MCP 入口路径（与现有 /mcp、/mcp/message-push 相互独立）。 */
@@ -26,6 +25,12 @@ export const XIAOLUBAN_KEYS_PER_ACCOUNT = 5
 export const XIAOLUBAN_MCP_TOKEN_PREFIX = "smxb_"
 /** 鉴权入口接受的密钥明文长度上限：超长输入不计算哈希，直接判无效。 */
 export const XIAOLUBAN_MCP_TOKEN_MAX = 128
+/**
+ * 收件人（WeLink 账号，通常是工号）的形态：去掉首尾空白后，3 到 32 位英文字母或数字，
+ * 例如 h00914276、t00900001、WX1339991、00822680。不含空格、@、连字符、中文或其它符号。
+ * 收件人是每次请求带来的，服务端不设固定值，也不做缺省兜底。
+ */
+export const XIAOLUBAN_RECIPIENT_PATTERN = /^[A-Za-z0-9]{3,32}$/
 
 export type IntegrationOutcome = "accepted" | "rejected" | "unknown"
 
@@ -81,6 +86,7 @@ export const INTEGRATION_ERRORS = {
     status: 400,
     message: `消息正文须为 1 到 ${XIAOLUBAN_TEXT_MAX} 个字符，不能全是空白，且不含换行、回车、制表以外的控制字符`,
   },
+  integration_recipient_invalid: { status: 400, message: "收件人格式无效：须为 3 到 32 位英文字母或数字（工号）" },
   integration_request_id_invalid: { status: 400, message: "request_id 必须是随机生成的 UUID（第 4 版）" },
   integration_key_name_invalid: {
     status: 400,
@@ -167,6 +173,16 @@ export function validateIntegrationText(value: unknown): string {
     throw integrationError("integration_text_invalid")
   }
   return value
+}
+
+/**
+ * 收件人去掉首尾空白后返回，须匹配 XIAOLUBAN_RECIPIENT_PATTERN；不是字符串或不合规时返回 null。
+ * 不抛出：管理接口与 MCP 入口对非法收件人一律回 invalid_request，核心在发送前再按固定错误拒绝一次。
+ */
+export function normalizeXiaolubanRecipient(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const recipient = value.trim()
+  return XIAOLUBAN_RECIPIENT_PATTERN.test(recipient) ? recipient : null
 }
 
 /** 密钥名称去首尾空白后返回：1 到 XIAOLUBAN_KEY_NAME_MAX 个码点，不含换行与控制字符。 */

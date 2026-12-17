@@ -10,14 +10,14 @@
  * - 密钥丢失时不生成替代品：只有在还没有任何密文记录时才允许创建密钥文件。已有密文却找不到密钥文件、
  *   或解不开密钥文件，一律返回固定错误并保持原样——换一把新密钥会让已保存的 Token 永久丢失。
  * - 主密钥与 Token 只经标准输入传递给 PowerShell，不进命令行、不进日志、不进错误文案。
- * - 幂等账本要比较“同一 request_id 是否对应同一内容”时，用这里派生的带密钥 HMAC，账本里不存正文。
+ * - 幂等账本要比较“同一 request_id 是否对应同一内容（正文与收件人）”时，用这里派生的带密钥 HMAC，账本里不存正文。
  */
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { closeSync, fsyncSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { atomicWriteText } from "../config/atomic-write.js"
-import { XIAOLUBAN_RECIPIENT, XIAOLUBAN_TOKEN_MAX, IntegrationError, integrationError } from "./contracts.js"
+import { XIAOLUBAN_TOKEN_MAX, IntegrationError, integrationError } from "./contracts.js"
 
 export const XIAOLUBAN_SECRETS_FILE = "xiaoluban-secrets.json"
 export const XIAOLUBAN_SECRETS_KEY_FILE = "xiaoluban-secrets.key"
@@ -255,11 +255,16 @@ export class XiaolubanSecretStore {
 
   /**
    * 请求内容摘要：HMAC-SHA256（子密钥由主密钥经 HKDF 派生），取前 16 字节。
-   * 只用来判断“同一 request_id 是否对应同一内容”，从摘要反推不出正文；没有主密钥就无法计算，也就无法登记新请求。
+   * 只用来判断“同一 request_id 是否对应同一内容”，从摘要反推不出正文或收件人；没有主密钥就无法计算，也就无法登记新请求。
+   *
+   * 收件人是请求级的，属于“内容”的一部分：同一 request_id 只有在正文与收件人都相同时才算重放（返回已登记的结局，
+   * 不重复发送）；换了收件人摘要就不同，按 integration_request_conflict 拒绝。换收件人需换 request_id。
+   * 调用方须传入规范化（去首尾空白并校验过）的收件人。收件人在摘要里占据的位置与旧版写死的固定收件人相同：
+   * 旧版本登记的记录只有以同一收件人、同一正文重放时摘要才一致，其余情况一律按 conflict 拒绝，不会再次发送。
    */
-  requestDigest(accountId: number, requestId: string, text: string): string {
+  requestDigest(accountId: number, requestId: string, text: string, recipient: string): string {
     const digestKey = Buffer.from(hkdfSync("sha256", this.masterKey(false), Buffer.alloc(0), Buffer.from(DIGEST_CONTEXT, "utf8"), KEY_BYTES))
-    return createHmac("sha256", digestKey).update(JSON.stringify([accountId, requestId, XIAOLUBAN_RECIPIENT, text]), "utf8").digest().subarray(0, 16).toString("base64url")
+    return createHmac("sha256", digestKey).update(JSON.stringify([accountId, requestId, recipient, text]), "utf8").digest().subarray(0, 16).toString("base64url")
   }
 
   private now(): number {

@@ -4,12 +4,12 @@
  * 地址口径：
  * - 没有配置就返回 null（没有通道），不猜测、不补全任何官方域名；地址只能由部署方通过
  *   SMBOT_XIAOLUBAN_SEND_URL 注入（本模块不读取环境变量），管理接口与 MCP 的请求都无法影响它，
- *   调用方只传 Token 与正文。
+ *   调用方只传 Token、正文与收件人。
  * - 只接受 https，且不含用户信息与片段；配置不合规在构造时抛固定错误（文案不含地址本身）。
  *
  * 接口契约（已按官方发送接口落实）：
- * - 请求体是 JSON {content, receiver, auth}：content 是正文，receiver 是固定收件人，auth 是发送 Token。
- *   Token 只放在请求体的 auth 字段里，请求头不带 Authorization。
+ * - 请求体是 JSON {content, receiver, auth}：content 是正文，receiver 是本次请求的收件人（请求级，服务端没有
+ *   固定收件人），auth 是发送 Token。Token 只放在请求体的 auth 字段里，请求头不带 Authorization。
  * - 结局只按 HTTP 状态判定，返回正文不读取、不解析（见下面的结局口径）。
  *
  * 传输口径（生产传输是 Node 内置的 node:https，不依赖全局 fetch）：
@@ -29,9 +29,10 @@
  * 任何情况下都不把返回正文、异常信息、Token 或正文写进日志或错误。
  */
 import https from "node:https"
-import { XIAOLUBAN_RECIPIENT, XIAOLUBAN_TEXT_MAX, XIAOLUBAN_TOKEN_MAX, integrationError, type IntegrationOutcome } from "./contracts.js"
+import { XIAOLUBAN_TEXT_MAX, XIAOLUBAN_TOKEN_MAX, integrationError, normalizeXiaolubanRecipient, type IntegrationOutcome } from "./contracts.js"
 
-export type XiaolubanUpstream = (token: string, text: string) => Promise<IntegrationOutcome>
+/** 一次发送：发送 Token、正文与请求级的收件人（收件人由调用方校验过，这里发送前再校验一次）。 */
+export type XiaolubanUpstream = (token: string, text: string, recipient: string) => Promise<IntegrationOutcome>
 
 export interface XiaolubanUpstreamOptions {
   /** 从发起到拿到状态码的时间上限；超时按“结果未确认”处理。 */
@@ -45,11 +46,11 @@ const TOKEN_CHARS = /^[\x21-\x7e]+$/
 const TIMEOUT_MAX_MS = 2 ** 31 - 1
 
 /**
- * 提交给上游的请求体（官方契约）：正文、固定收件人与发送 Token 都在请求体里，Token 不进请求头。
- * 不设置自定义 sender，消息以 Token 所属账号的身份发出。
+ * 提交给上游的请求体（官方契约）：正文、本次请求的收件人与发送 Token 都在请求体里，Token 不进请求头。
+ * 不设置自定义 sender，消息以 Token 所属账号的身份发出。这里只做序列化，收件人的校验在发送函数里。
  */
-export function xiaolubanRequestBody(text: string, token: string): string {
-  return JSON.stringify({ content: text, receiver: XIAOLUBAN_RECIPIENT, auth: token })
+export function xiaolubanRequestBody(text: string, token: string, recipient: string): string {
+  return JSON.stringify({ content: text, receiver: recipient, auth: token })
 }
 
 /** 两条传输路径共用的最小返回视图：只有状态码。返回正文不读取、不解析，判定完就丢弃。 */
@@ -117,13 +118,16 @@ export function createXiaolubanUpstream(endpoint: string | undefined, options: X
   const timeoutMs = Number.isInteger(requested) && requested > 0 && requested <= TIMEOUT_MAX_MS ? requested : XIAOLUBAN_UPSTREAM_TIMEOUT_MS
   const fetchImpl = options.fetch
 
-  return async (token, text) => {
-    // 调用方不控地址：地址在上面固定；这里只接收 Token 与正文，发送前再做一次形态校验。
+  return async (token, text, recipient) => {
+    // 调用方不控地址：地址在上面固定；这里接收 Token、正文与收件人，发送前再做一次形态校验。
     if (typeof token !== "string" || token.length === 0 || token.length > XIAOLUBAN_TOKEN_MAX || !TOKEN_CHARS.test(token)) return "rejected"
     if (typeof text !== "string" || text.trim().length === 0 || Array.from(text).length > XIAOLUBAN_TEXT_MAX) return "rejected"
+    // 收件人不符合约定形态时不发请求：上游按什么账号处理这种输入无法预期，不能替调用方猜。
+    const to = normalizeXiaolubanRecipient(recipient)
+    if (to === null) return "rejected"
     // 官方契约：Token 只放在请求体的 auth 字段里，请求头不带 Authorization。
     const headers = { "content-type": "application/json", accept: "application/json" }
-    const body = xiaolubanRequestBody(text, token)
+    const body = xiaolubanRequestBody(text, token, to)
     let response: RawResponse
     try {
       response = fetchImpl

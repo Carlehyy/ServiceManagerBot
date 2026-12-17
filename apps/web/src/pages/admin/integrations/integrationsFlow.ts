@@ -33,13 +33,14 @@ export const TEST_OUTCOME_LABELS: Record<XiaolubanTestOutcome, string> = {
   unknown: '结果未知',
 }
 
-/**
- * 收件人由服务端固定，不是登录者本人：文案里如实写出这个账号，前面带回「给 …」。
- * 服务端没给出收件人时只返回空串，由调用方退回不点名收件人的说法。
- */
-export function xiaolubanRecipientTarget(recipient: string): string {
-  const name = recipient.trim()
-  return name ? `给 ${name} ` : ''
+/** 收件人为工号：默认本人、可改他人；格式与服务端校验一致（字母数字 3-32）。 */
+export const XIAOLUBAN_RECIPIENT_PATTERN = /^[A-Za-z0-9]{3,32}$/
+
+export function xiaolubanRecipientError(recipient: string): string {
+  const value = recipient.trim()
+  if (!value) return '请填写收件人工号。'
+  if (!XIAOLUBAN_RECIPIENT_PATTERN.test(value)) return '工号只能含字母与数字，长度 3-32。'
+  return ''
 }
 
 export function testOutcomeBadgeVariant(outcome: XiaolubanTestOutcome): 'success-light' | 'destructive-light' | 'warning-light' {

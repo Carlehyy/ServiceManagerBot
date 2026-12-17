@@ -56,11 +56,12 @@ export function disconnectXiaoluban(): Promise<XiaolubanIntegrationState> {
   return api<XiaolubanIntegrationState>('DELETE', XIAOLUBAN_INTEGRATIONS_PATH)
 }
 
-/** request_id 由调用方在一次测试周期内持有；未知结果的人工查询必须复用同一 ID。 */
-export function sendXiaolubanTest(requestId: string): Promise<XiaolubanTestResult> {
+/** request_id 由调用方在一次测试周期内持有；未知结果的人工查询必须复用同一 ID。recipient 为收件人工号（默认本人）。 */
+export function sendXiaolubanTest(requestId: string, recipient: string): Promise<XiaolubanTestResult> {
   return api<XiaolubanTestResult>('POST', `${XIAOLUBAN_INTEGRATIONS_PATH}/test`, {
     confirm: true,
     request_id: requestId,
+    recipient,
   })
 }
 

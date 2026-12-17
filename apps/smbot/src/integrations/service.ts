@@ -25,11 +25,15 @@
  *   绝不挤掉仍可能被重放的记录。
  * - 全进程同时在途的上游请求有上限，超过即拒绝（不登记）。限流计数与账本都是持久化的，重启不清零。
  * - 所有读写都是“读取、修改、原子写入”的同步代码，中间没有等待，单进程内不会互相覆盖。
+ * - 收件人是请求级的，服务端没有任何固定收件人：界面测试由登录者填写，MCP 不传时由入口取密钥所属账号的
+ *   本人用户名（defaultRecipient）后再传入。核心与上游只校验收件人的形态，不提供缺省值；收件人参与请求摘要，
+ *   同一 request_id 换收件人会被拒绝而不是再次发送（换收件人需换 request_id）。
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import {
   XIAOLUBAN_KEYS_PER_ACCOUNT, XIAOLUBAN_MCP_TOKEN_MAX, XIAOLUBAN_MCP_TOKEN_PREFIX, XIAOLUBAN_TEST_MESSAGE,
-  integrationError, isIntegrationOutcome, normalizeIntegrationKeyName, normalizeIntegrationRequestId, validateIntegrationText,
+  integrationError, isIntegrationOutcome, normalizeIntegrationKeyName, normalizeIntegrationRequestId, normalizeXiaolubanRecipient,
+  validateIntegrationText,
   type IntegrationAccount, type IntegrationKey, type IntegrationOutcome, type IntegrationSendResult, type XiaolubanStatus,
 } from "./contracts.js"
 import { XiaolubanSecretStore, validateXiaolubanToken, type XiaolubanSecretDocument, type XiaolubanSecretOptions, type XiaolubanSecretRecord } from "./secrets.js"
@@ -70,6 +74,11 @@ export interface XiaolubanServiceOptions {
    * 账号存储读不出来时可以抛错，核心会转成固定错误。
    */
   getAccount(id: number): IntegrationAccount | null
+  /**
+   * 按账号 ID 取本人用户名（工号），只用作 MCP 发送缺省的收件人；账号不存在时返回 null，
+   * 账号存储读不出来时可以抛错（核心转成固定错误）。不提供时 MCP 不传 recipient 的发送无法确定收件人。
+   */
+  getAccountUsername?(id: number): string | null
   /** 部署方配置并核验过的上游；未配置时为 null（可以保存与签发，不能发送）。 */
   upstream: XiaolubanUpstream | null
   now?: () => number
@@ -184,41 +193,64 @@ export class XiaolubanService {
     return account
   }
 
-  /** 界面上的“发送测试”：正文固定，request_id 由界面在一次测试周期内持有并复用。 */
-  sendTest(account: IntegrationAccount, requestId: string): Promise<IntegrationSendResult> {
-    const live = this.liveAccount(account)
-    return this.dispatch(live, normalizeIntegrationRequestId(requestId), XIAOLUBAN_TEST_MESSAGE)
+  /**
+   * MCP 发送缺省的收件人：密钥所属账号的本人用户名（工号）。账号不存在、没有注入查询或用户名不符合收件人
+   * 形态时返回 null，由入口拒绝；账号存储读不出来时抛固定错误。任何情况下都不退回到固定收件人。
+   */
+  defaultRecipient(accountId: number): string | null {
+    const lookup = this.opts.getAccountUsername
+    if (!lookup) return null
+    let username: string | null
+    try {
+      username = lookup(accountId)
+    } catch {
+      throw integrationError("integration_account_unavailable")
+    }
+    return normalizeXiaolubanRecipient(username)
   }
 
-  /** MCP 发送：收件人由服务端固定。每次调用都从密钥明文重新鉴权，不信任调用方此前拿到的账号。 */
-  sendWithKey(token: string, text: string, requestId: string): Promise<IntegrationSendResult> {
+  /** 界面上的“发送测试”：正文固定，收件人由本次请求指定；request_id 由界面在一次测试周期内持有并复用。 */
+  sendTest(account: IntegrationAccount, requestId: string, recipient: string): Promise<IntegrationSendResult> {
+    const live = this.liveAccount(account)
+    return this.dispatch(live, normalizeIntegrationRequestId(requestId), XIAOLUBAN_TEST_MESSAGE, recipient)
+  }
+
+  /**
+   * MCP 发送：收件人由调用方指定；不传 recipient 时由 MCP 入口用 defaultRecipient 解析出密钥所属账号的本人用户名后传入。
+   * 每次调用都从密钥明文重新鉴权，不信任调用方此前拿到的账号。
+   */
+  sendWithKey(token: string, text: string, requestId: string, recipient: string): Promise<IntegrationSendResult> {
     const value = validateIntegrationText(text)
     const id = normalizeIntegrationRequestId(requestId)
     const account = this.authenticate(token)
     if (!account) throw integrationError("integration_unauthorized")
-    return this.dispatch(account, id, value)
+    return this.dispatch(account, id, value, recipient)
   }
 
-  private async dispatch(account: IntegrationAccount, requestId: string, text: string): Promise<IntegrationSendResult> {
+  private async dispatch(account: IntegrationAccount, requestId: string, text: string, recipient: string): Promise<IntegrationSendResult> {
     const live = this.liveAccount(account)
+    // 收件人是请求级的，这里是所有发送的唯一入口：登记之前先拒绝不合规的收件人（不留痕迹，同一 request_id 改正后可以重试）。
+    const to = normalizeXiaolubanRecipient(recipient)
+    if (to === null) throw integrationError("integration_recipient_invalid")
     const doc = this.secrets.load()
     const record = this.recordOf(doc, live.id)
     if (!record) throw integrationError("integration_not_configured")
     const upstream = this.opts.upstream
     if (!upstream) throw integrationError("integration_not_ready")
     // 登记之前把可能失败的步骤做完：这些失败都不留痕迹，同一 request_id 可以重试。
-    const digest = this.secrets.requestDigest(live.id, requestId, text)
+    // 摘要覆盖正文与收件人：同一 request_id 只有两者都相同才算重放；换收件人需换 request_id。
+    const digest = this.secrets.requestDigest(live.id, requestId, text, to)
     const token = this.secrets.reveal(doc, live.id)
     const replay = this.register(live.id, requestId, digest, record.generation)
     if (replay) {
-      // 同一 request_id 只能对应同一份内容：内容不同却沿用旧编号，多半是调用方弄错了，不能冒充重放。
+      // 同一 request_id 只能对应同一份内容（正文与收件人）：内容不同却沿用旧编号，多半是调用方弄错了，不能冒充重放。
       if (replay.digest !== digest) throw integrationError("integration_request_conflict")
       return { outcome: replay.state === "done" && replay.outcome ? replay.outcome : "unknown", replayed: true }
     }
     this.inFlight += 1
     let outcome: IntegrationOutcome = "unknown"
     try {
-      outcome = await upstream(token, text)
+      outcome = await upstream(token, text, to)
     } catch {
       outcome = "unknown"
     } finally {

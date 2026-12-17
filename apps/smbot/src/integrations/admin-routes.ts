@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptio
 import { AccountStoreError, platformUserAccess, type AuthService } from "../admin/auth.js"
 import { recordAdminAudit } from "../admin/audit.js"
 import { isLocalRequest, isSameOrigin } from "../message-push/origin.js"
-import { XIAOLUBAN_RECIPIENT, XIAOLUBAN_TEST_MESSAGE, IntegrationError, type IntegrationAccount, type XiaolubanStatus } from "./contracts.js"
+import { XIAOLUBAN_TEST_MESSAGE, IntegrationError, normalizeXiaolubanRecipient, type IntegrationAccount, type XiaolubanStatus } from "./contracts.js"
 import type { XiaolubanService } from "./service.js"
 
 export const XIAOLUBAN_ADMIN_PATH = "/api/admin/integrations/xiaoluban"
@@ -82,10 +82,11 @@ export function registerXiaolubanAdminRoutes(app: FastifyInstance, deps: Integra
     [`POST ${XIAOLUBAN_ADMIN_PATH}/keys`]: "mcp-key-issue",
     [`DELETE ${XIAOLUBAN_ADMIN_PATH}/keys/:id`]: "mcp-key-revoke",
   } as Record<string, string>)[route] ?? null
+  // recipient 是前端“发送测试”的缺省收件人：当前登录账号的用户名（工号）。服务端没有固定收件人，也不替请求兜底。
   const project = (status: XiaolubanStatus, req: FastifyRequest) => ({
     ...status,
     ...deps.mcpAddress(req),
-    recipient: XIAOLUBAN_RECIPIENT,
+    recipient: req.authUser?.username ?? "",
     testMessage: XIAOLUBAN_TEST_MESSAGE,
   })
   const own = (handler: (account: IntegrationAccount, req: FastifyRequest, reply: FastifyReply) => unknown) =>
@@ -123,9 +124,13 @@ export function registerXiaolubanAdminRoutes(app: FastifyInstance, deps: Integra
     return project(deps.service.disconnect(account), req)
   }))
   app.post(`${XIAOLUBAN_ADMIN_PATH}/test`, options, own((account, req, reply) => {
-    const body = exactBody(req.body, ["confirm", "request_id"])
-    if (body?.confirm !== true || typeof body.request_id !== "string") return invalidBody(reply)
-    return deps.service.sendTest(account, body.request_id)
+    // 请求体严格为 {confirm, request_id, recipient}：收件人必填且须符合约定形态（去首尾空白后 3 到 32 位字母或数字），
+    // 缺失或不合规一律回固定文案的 invalid_request，不回显输入，也不退回到任何缺省收件人。
+    const body = exactBody(req.body, ["confirm", "request_id", "recipient"])
+    if (body?.confirm !== true || typeof body.request_id !== "string" || typeof body.recipient !== "string") return invalidBody(reply)
+    const recipient = normalizeXiaolubanRecipient(body.recipient)
+    if (recipient === null) return invalidBody(reply)
+    return deps.service.sendTest(account, body.request_id, recipient)
   }))
   app.post(`${XIAOLUBAN_ADMIN_PATH}/keys`, options, own((account, req, reply) => {
     const body = exactBody(req.body, ["name"])

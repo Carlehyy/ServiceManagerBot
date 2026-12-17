@@ -55,6 +55,9 @@ export async function startServers(opts: HttpOptions) {
   const xiaoluban = new XiaolubanService({
     dir: path.join(admin.baseDir, CONFIG_DIR_NAME),
     getAccount: (id) => auth.activeCredentialStamp(id),
+    // MCP 不传 recipient 时的缺省收件人：密钥所属账号的本人用户名（工号）。只读账号的对外视图，不碰口令哈希与会话。
+    // 注入在服务上而不是路由上：专用 HTTPS 监听（https-listener）另行装配 MCP 路由，拿到的是同一个服务实例。
+    getAccountUsername: (id) => auth.listPlatformAccounts().find((account) => account.id === id)?.username ?? null,
     upstream,
   })
   // MCP 地址的主机名跟随用户实际访问的主机名，端口固定为 UI 入口（MCP 只挂在 UI 应用上）；

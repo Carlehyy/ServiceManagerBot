@@ -43,13 +43,14 @@ describe('外部集成 API', () => {
     expect(mockedApi.mock.calls[1][2]).toBeUndefined()
   })
 
-  it('测试提交人工确认与调用方给出的 request_id，不在 API 层擅自换 ID 或重试', async () => {
+  it('测试提交人工确认、调用方给出的 request_id 与收件人，不在 API 层擅自换 ID 或重试', async () => {
     mockedApi.mockResolvedValue({ outcome: 'unknown', replayed: false })
-    await sendXiaolubanTest('request-fixed-1')
+    await sendXiaolubanTest('request-fixed-1', 'h00914276')
     expect(mockedApi).toHaveBeenCalledTimes(1)
     expect(mockedApi).toHaveBeenCalledWith('POST', `${XIAOLUBAN_INTEGRATIONS_PATH}/test`, {
       confirm: true,
       request_id: 'request-fixed-1',
+      recipient: 'h00914276',
     })
   })
 

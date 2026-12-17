@@ -98,13 +98,12 @@ const mcpProps = (data: XiaolubanIntegrationState): Parameters<typeof McpSection
 
 const renderMcp = (data: XiaolubanIntegrationState) => renderToStaticMarkup(createElement(McpSection, mcpProps(data)))
 
-const renderList = (configured: boolean, recipient = baseData.recipient) =>
-  renderToStaticMarkup(createElement(IntegrationList, { configured, recipient, onManage: () => {} }))
+const renderList = (configured: boolean) =>
+  renderToStaticMarkup(createElement(IntegrationList, { configured, onManage: () => {} }))
 
 const renderPanel = (data: XiaolubanIntegrationState) => renderToStaticMarkup(createElement(IntegrationPanel, {
   open: true,
   configured: data.connection.configured,
-  recipient: data.recipient,
   returnFocusTo: () => null,
   onOpenChange: () => {},
 },
@@ -150,12 +149,10 @@ describe('外部集成列表', () => {
     expect(connected.match(/data-slot="card"/g)).toHaveLength(2)
     expect(connected.match(/data-slot="card-footer"/g)).toHaveLength(2)
     expect(connected).toContain('小鲁班')
-    // 收件人由服务端固定：描述如实写出这个账号，不说消息发给登录者自己的 WeLink。
-    expect(connected).toContain('给 固定测试收件人 发送 WeLink 消息，可接入 MCP')
-    expect(connected).not.toContain('给你的')
-    // 服务端没给出收件人时退回不点名的说法，不留悬空的「给 …」。
-    expect(renderList(true, '  ')).toContain('发送 WeLink 消息，可接入 MCP')
-    expect(renderList(true, '  ')).not.toContain('给 ')
+    // 收件人改为请求级（默认本人、可改他人）：卡片描述不再点名固定账号。
+    expect(connected).toContain('发送 WeLink 消息，可接入 MCP')
+    expect(connected).not.toContain('给 固定测试收件人')
+    expect(renderList(true)).toContain('发送 WeLink 消息，可接入 MCP')
     // 已连接是唯一一处彩色徽章；Outlook 只有中性待开放徽章。
     expect(connected).toContain('bg-success/10')
     expect(connected).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>待开放/)
@@ -201,8 +198,7 @@ describe('外部集成配置面板', () => {
     expect(html).toContain('min-h-0 flex-1 overflow-y-auto')
     expect(html).toContain('>小鲁班</h2>')
     expect(html).toContain('未连接')
-    expect(html).toContain('给 固定测试收件人 发送 WeLink 消息，并在这里管理 MCP 接入密钥。')
-    expect(html).not.toContain('给你的')
+    expect(html).toContain('管理发送 Token、测试发送与 MCP 接入密钥。')
     for (const id of ['xiaoluban-token-title', 'xiaoluban-test-title', 'mcp-title', 'mcp-address-title', 'mcp-keys-title']) {
       expect(html).toContain(`id="${id}"`)
     }
@@ -223,8 +219,8 @@ describe('外部集成配置面板', () => {
     expect(html).toMatch(/maxlength="4096"/i)
     expect(html).toContain('p_xiaoluban')
     expect(html).toContain('获取发送token')
-    expect(html).toContain('不要输入 WeLink 密码')
-    expect(html).toContain('不会回显或保存在浏览器存储中')
+    expect(html).toContain('不要填 WeLink 密码')
+    expect(html).toContain('仅加密保存、不回显')
     expect(html).not.toContain('>synthetic-secret<')
     expect(html).toContain('aria-describedby="xiaoluban-token-help"')
     expect(html).toContain('保存 Token')
@@ -282,7 +278,7 @@ describe('外部集成配置面板', () => {
     const empty = renderMcp(preparedData)
     expect(empty).toContain('MCP 地址未配置')
     expect(empty).toContain('配置地址后才能接入客户端')
-    expect(empty).not.toContain('局域网设备可把主机名换成后台局域网 IP')
+    expect(empty).not.toContain('局域网可换主机名直连')
     expect(empty).toContain('还没有密钥')
     expect(empty).not.toContain('data-slot="table"')
     expect(buttonTag(empty, '签发密钥')).not.toContain('disabled=""')
@@ -294,9 +290,9 @@ describe('外部集成配置面板', () => {
       keys: [{ id: 'key-1', name: '值班电脑', createdAt: '2026-12-17T08:00:00Z' }],
     })
     expect(withKey).toContain('复制地址')
-    expect(withKey).toContain('局域网设备可把主机名换成后台局域网 IP')
+    expect(withKey).toContain('局域网可换主机名直连')
     expect(withKey).toContain('明文传输')
-    expect(withKey).toContain('专用 HTTPS 监听')
+    expect(withKey).toContain('跨网建议配置 HTTPS')
     expect(withKey).toMatch(/readonly=""/i)
     expect(withKey).toContain('aria-labelledby="mcp-address-title"')
     expect(withKey).toContain('divide-y')
@@ -316,23 +312,42 @@ describe('外部集成确认弹窗', () => {
     expect(pageSource).not.toContain('已断开小鲁班，旧 Token 已失效')
   })
 
-  it('测试前展示后端固定收件人与完整正文，并由人工点击确认发送', () => {
+  it('测试前收件人可编辑（默认本人工号）、正文固定只读，并由人工点击确认发送', () => {
     const html = renderToStaticMarkup(createElement(TestConfirmDialog, {
       open: true,
       busy: false,
       recipient: baseData.recipient,
+      recipientError: '',
       message: baseData.testMessage,
+      onRecipientChange: () => {},
       onOpenChange: () => {},
       onConfirm: async () => {},
     }))
     expect(html).toContain('确认测试发送')
-    expect(html).toContain('固定测试收件人')
+    expect(html).toContain('收件人（工号）')
+    expect(html).toContain('默认本人工号，可改为其他工号')
+    expect(html).toContain('value="固定测试收件人"')
     expect(html).toContain('固定测试正文\n第二行')
     expect(html).toContain('id="xiaoluban-test-recipient"')
     expect(html).toContain('id="xiaoluban-test-message"')
-    expect(html).toMatch(/readonly=""/i)
+    // 收件人可编辑、正文只读。
+    expect(html).not.toMatch(/id="xiaoluban-test-recipient"[^>]*readonly/i)
+    expect(html).toMatch(/id="xiaoluban-test-message"[^>]*readonly/i)
     expect(html).toContain('已受理不代表已送达')
     expect(html).toContain('确认发送')
+    // 非法工号：给出错误且禁用确认。
+    const invalid = renderToStaticMarkup(createElement(TestConfirmDialog, {
+      open: true,
+      busy: false,
+      recipient: 'bad recipient',
+      recipientError: '工号只能含字母与数字，长度 3-32。',
+      message: baseData.testMessage,
+      onRecipientChange: () => {},
+      onOpenChange: () => {},
+      onConfirm: async () => {},
+    }))
+    expect(invalid).toContain('工号只能含字母与数字')
+    expect(buttonTag(invalid, '确认发送')).toContain('disabled=""')
   })
 
   it('更换与断开只操作本地加密凭据，说明 MCP 密钥失效且不撤销官方 Token', () => {

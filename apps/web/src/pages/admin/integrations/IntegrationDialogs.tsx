@@ -9,7 +9,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { copyText } from '@/lib/clipboard'
@@ -58,17 +58,19 @@ export function ConnectionConfirmDialog({ action, busy, error, returnFocusTo, on
   </AlertDialog>
 }
 
-export function TestConfirmDialog({ open, busy, recipient, message, onCloseAutoFocus, onOpenChange, onConfirm }: {
+export function TestConfirmDialog({ open, busy, recipient, recipientError, message, onRecipientChange, onCloseAutoFocus, onOpenChange, onConfirm }: {
   open: boolean
   busy: boolean
   recipient: string
+  recipientError: string
   message: string
+  onRecipientChange: (value: string) => void
   /** 调用方要自己决定关闭后的焦点去向时用；不阻止默认行为时仍交还给触发按钮。 */
   onCloseAutoFocus?: CloseAutoFocus
   onOpenChange: (open: boolean) => void
   onConfirm: () => Promise<void>
 }) {
-  const complete = Boolean(recipient.trim() && message.trim())
+  const complete = Boolean(recipient.trim() && message.trim()) && !recipientError
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent
       className="sm:max-w-md"
@@ -79,17 +81,23 @@ export function TestConfirmDialog({ open, busy, recipient, message, onCloseAutoF
     >
       <DialogHeader>
         <DialogTitle>确认测试发送</DialogTitle>
-        <DialogDescription>请核对后端固定的收件人与正文。确认后只提交一次；已受理不代表已送达。</DialogDescription>
+        <DialogDescription>核对收件人与正文后确认；只提交一次，已受理不代表已送达。</DialogDescription>
       </DialogHeader>
       <FieldGroup className="gap-4">
-        <Field>
-          <FieldLabel htmlFor="xiaoluban-test-recipient">固定收件人</FieldLabel>
-          <Input id="xiaoluban-test-recipient" readOnly value={recipient} onFocus={event => event.currentTarget.select()} />
+        <Field data-invalid={Boolean(recipientError)}>
+          <FieldLabel htmlFor="xiaoluban-test-recipient">收件人（工号）</FieldLabel>
+          <Input id="xiaoluban-test-recipient" value={recipient} disabled={busy}
+            autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="本人工号"
+            aria-invalid={Boolean(recipientError)} aria-describedby={recipientError ? 'xiaoluban-test-recipient-error' : 'xiaoluban-test-recipient-help'}
+            onChange={event => onRecipientChange(event.target.value)} onFocus={event => event.currentTarget.select()} />
+          {recipientError
+            ? <FieldError id="xiaoluban-test-recipient-error">{recipientError}</FieldError>
+            : <FieldDescription id="xiaoluban-test-recipient-help">默认本人工号，可改为其他工号。</FieldDescription>}
         </Field>
         <Field>
-          <FieldLabel htmlFor="xiaoluban-test-message">固定正文</FieldLabel>
+          <FieldLabel htmlFor="xiaoluban-test-message">正文（固定）</FieldLabel>
           <Textarea id="xiaoluban-test-message" readOnly value={message} className="min-h-24" onFocus={event => event.currentTarget.select()} />
-          {!complete && <FieldDescription>固定收件人或正文为空，请刷新配置后再试。</FieldDescription>}
+          {!message.trim() && <FieldDescription>正文为空，请刷新配置后再试。</FieldDescription>}
         </Field>
       </FieldGroup>
       <DialogFooter>

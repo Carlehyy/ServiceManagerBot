@@ -3,9 +3,10 @@
  *
  * 覆盖口径（核心模块的存储内部另有独立测试，这里只验证经路由与真实 MCP 协议可观察的行为）：
  * 1. 个人配置（管理面，生产接线 registerAdminRoutes）：有效 Cookie 才可管理；首次改密门禁；全局 Bearer 不可访问；
- *    异源与非回环明文连接被拒；请求体严格校验；固定发送确认；管理员与普通成员都只能操作本人；
- *    四类写操作的审计只记本人的账号标识、固定动作与结果。
- * 2. MCP 协议（官方 SDK 客户端走真实回环 HTTP）：初始化、列出、发送、重复；严格入参（不接受 recipient，正文上限按码点计）；
+ *    异源与非回环明文连接被拒；请求体严格校验；发送确认（收件人是请求级的：前端给缺省值，服务端只校验、不兜底）；
+ *    管理员与普通成员都只能操作本人；四类写操作的审计只记本人的账号标识、固定动作与结果。
+ * 2. MCP 协议（官方 SDK 客户端走真实回环 HTTP）：初始化、列出、发送、重复；严格入参（recipient 可选，正文上限按码点计）；
+ *    收件人默认为密钥所属账号的用户名，也可以显式指定；同一 request_id 换收件人不会重复发送；
  *    入口安全；限流；撤销、重置、改密、停用再启用、更换或断开连接后旧密钥一律失效且不复活。
  * 3. 新旧凭据隔离：小鲁班密钥、旧角色令牌、推送密钥、全局 Bearer、Cookie 各自只被自己的入口接受。
  * 4. 专用 HTTPS 监听：只挂一个路由；TLS 校验没有被关闭且只信任测试 CA；Host 与同源校验；
@@ -17,7 +18,7 @@
  * 失败口径（管理面）：{ ok: false, code, error }，error 为固定文案。
  * 失败口径（MCP 入口）：{ jsonrpc: "2.0", id: null, error: { code, message, data: { code } } }。
  *
- * 夹具：账号、会话、Token、密钥都落在本次运行独占的临时目录；上游是进程内替身，只记录收到的 Token 与正文；
+ * 夹具：账号、会话、Token、密钥都落在本次运行独占的临时目录；上游是进程内替身，只记录收到的 Token、正文与收件人；
  * 凭据主密钥用测试注入，不落盘、不调用系统保护器；TLS 材料由 fixtures/xiaoluban-tls.ts 现场生成。
  */
 import Fastify, { type FastifyInstance } from "fastify"
@@ -47,7 +48,7 @@ import { McpRateLimiter } from "../src/push-mcp/rate-limit.js"
 import { CONFIG_DIR_NAME } from "../src/paths.js"
 import { IntegrationMcpAddress, registerXiaolubanAdminRoutes, XIAOLUBAN_ADMIN_PATH } from "../src/integrations/admin-routes.js"
 import {
-  XIAOLUBAN_KEYS_PER_ACCOUNT, XIAOLUBAN_MCP_PATH, XIAOLUBAN_MCP_TOKEN_PREFIX, XIAOLUBAN_RECIPIENT, XIAOLUBAN_TEST_MESSAGE,
+  XIAOLUBAN_KEYS_PER_ACCOUNT, XIAOLUBAN_MCP_PATH, XIAOLUBAN_MCP_TOKEN_PREFIX, XIAOLUBAN_TEST_MESSAGE,
   XIAOLUBAN_TEXT_MAX, XIAOLUBAN_TOKEN_MAX,
   type IntegrationKey, type IntegrationOutcome, type XiaolubanStatus,
 } from "../src/integrations/contracts.js"
@@ -67,13 +68,29 @@ const LOOPBACK_MCP_URL = `http://127.0.0.1:${DEV_DEFAULT_PORTS.ui}${XIAOLUBAN_MC
 /** 证书校验不通过时 Node/OpenSSL 给出的原因码；不同 OpenSSL 版本可能取其中不同的一个。 */
 const TLS_REJECTED = /^(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|DEPTH_ZERO_SELF_SIGNED_CERT)$/
 
-/** 合成账号的 ID。账号名只用于测试，不对应任何真实 WeLink 账号。 */
+/** 合成账号的 ID。 */
 const ADMIN = 1
 const MEMBER = 2
 const FRESH = 3
 const PEER = 4
 const OPS = 5
 const ALL = [ADMIN, MEMBER, PEER, OPS] as const
+
+/**
+ * 合成账号：两个管理员、三个普通成员；FRESH 尚未完成首次改密。
+ * 账号名只用于测试，不对应任何真实 WeLink 账号；它们符合收件人的形态（3 到 32 位字母或数字），
+ * 因为 MCP 不传 recipient 时的缺省收件人就是密钥所属账号的用户名。
+ */
+const ACCOUNTS = [
+  { id: ADMIN, username: "xladmin01", role: "admin", mustChangePassword: false },
+  { id: MEMBER, username: "xlmember02", role: "user", mustChangePassword: false },
+  { id: FRESH, username: "xlfresh03", role: "user", mustChangePassword: true },
+  { id: PEER, username: "xlpeer04", role: "user", mustChangePassword: false },
+  { id: OPS, username: "xlops05", role: "admin", mustChangePassword: false },
+]
+const usernameOf = (id: number): string => ACCOUNTS.find((account) => account.id === id)!.username
+/** 合成的显式收件人：只用来验证请求级收件人的透传；上游是进程内替身，不会发往任何真实账号。 */
+const SOMEONE = "t00900002"
 
 /** 合成的上游发送 Token：可见 ASCII、不含空白，只是测试数据。 */
 const TOKENS = {
@@ -90,25 +107,16 @@ interface IssuedKey { key: IntegrationKey; token: string }
 interface RpcFailure { jsonrpc: "2.0"; id: null; error: { code: number; message: string; data: { code: string } } }
 type TlsProbe = Awaited<ReturnType<typeof probeTls>>
 
-/** 进程内上游替身：只记录收到的 Token 与正文，按脚本返回结局；设为 Error 时抛出，用来模拟结果未确认。 */
+/** 进程内上游替身：只记录收到的 Token、正文与收件人，按脚本返回结局；设为 Error 时抛出，用来模拟结果未确认。 */
 class SyntheticUpstream {
-  readonly calls: Array<{ token: string; text: string }> = []
+  readonly calls: Array<{ token: string; text: string; recipient: string }> = []
   outcome: IntegrationOutcome | Error = "accepted"
-  readonly handler: XiaolubanUpstream = async (token, text) => {
-    this.calls.push({ token, text })
+  readonly handler: XiaolubanUpstream = async (token, text, recipient) => {
+    this.calls.push({ token, text, recipient })
     if (this.outcome instanceof Error) throw this.outcome
     return this.outcome
   }
 }
-
-/** 合成账号：两个管理员、三个普通成员；FRESH 尚未完成首次改密。 */
-const ACCOUNTS = [
-  { id: ADMIN, username: "xl-admin", role: "admin", mustChangePassword: false },
-  { id: MEMBER, username: "xl-member", role: "user", mustChangePassword: false },
-  { id: FRESH, username: "xl-fresh", role: "user", mustChangePassword: true },
-  { id: PEER, username: "xl-peer", role: "user", mustChangePassword: false },
-  { id: OPS, username: "xl-ops", role: "admin", mustChangePassword: false },
-]
 
 const tempDirs: string[] = []
 const tempDir = (prefix: string): string => {
@@ -118,7 +126,7 @@ const tempDir = (prefix: string): string => {
 }
 
 /** 临时仓库根：空权限策略（治理装配）+ 合成账号文件。 */
-function makeBase(tag: string): string {
+function makeBase(tag: string, accounts = ACCOUNTS): string {
   const base = tempDir(`smbot-xiaoluban-${tag}-`)
   const dir = path.join(base, CONFIG_DIR_NAME)
   mkdirSync(dir, { recursive: true })
@@ -130,7 +138,7 @@ function makeBase(tag: string): string {
   writeFileSync(path.join(dir, "config.schema.json"), JSON.stringify({ properties: {} }))
   const at = new Date().toISOString()
   writeFileSync(path.join(dir, USERS_FILE), JSON.stringify({
-    users: ACCOUNTS.map((account) => ({
+    users: accounts.map((account) => ({
       id: account.id, username: account.username, passwordHash: hashPassword(`pw-${account.id}`),
       role: account.role, enabled: true, mustChangePassword: account.mustChangePassword, createdAt: at, updatedAt: at,
     })),
@@ -150,9 +158,14 @@ afterAll(() => {
 const cookieOf = (auth: AuthService, id: number): string => `${SESSION_COOKIE}=${auth.createSession(id).token}`
 const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` })
 
-function newService(dir: string, auth: AuthService, upstream: XiaolubanUpstream | null): XiaolubanService {
+/** defaultRecipient:false 表示装配时没有提供“按账号取用户名”的查询，用来验证缺省收件人取不到时的行为。 */
+function newService(dir: string, auth: AuthService, upstream: XiaolubanUpstream | null, options: { defaultRecipient?: boolean } = {}): XiaolubanService {
   return new XiaolubanService({
     dir, getAccount: (id) => auth.activeCredentialStamp(id), upstream,
+    // 与生产装配（startServers）一致：MCP 不传 recipient 时，缺省收件人取密钥所属账号的用户名。
+    ...(options.defaultRecipient === false ? {} : {
+      getAccountUsername: (id: number) => auth.listPlatformAccounts().find((account) => account.id === id)?.username ?? null,
+    }),
     // 主密钥只存在于测试进程内：不落盘，也不调用系统保护器。
     secrets: { key: randomBytes(32) },
   })
@@ -365,7 +378,7 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
       { method: "GET" },
       { method: "PUT", payload: { token: TOKENS[OPS] } },
       { method: "DELETE" },
-      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID() } },
+      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID(), recipient: SOMEONE } },
       { method: "POST", url: KEYS_URL, payload: { name: "不应签出" } },
       { method: "DELETE", url: `${KEYS_URL}/${randomUUID()}` },
     ]
@@ -426,7 +439,7 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     expect(Object.keys(first.json()).sort()).toEqual(["connection", "keys", "mcpUrl", "recipient", "remoteMcp", "testMessage", "upstreamReady"])
     expect(first.json() as StatusView).toMatchObject({
       connection: { configured: false, savedAt: null, lastResult: null }, keys: [], upstreamReady: true,
-      mcpUrl: LOOPBACK_MCP_URL, remoteMcp: false, recipient: XIAOLUBAN_RECIPIENT, testMessage: XIAOLUBAN_TEST_MESSAGE,
+      mcpUrl: LOOPBACK_MCP_URL, remoteMcp: false, recipient: usernameOf(ADMIN), testMessage: XIAOLUBAN_TEST_MESSAGE,
     })
     const saved = await adminInject(app, { method: "PUT", cookie: admin, payload: { token: TOKENS[ADMIN] } })
     expect(saved.statusCode).toBe(200)
@@ -440,6 +453,9 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
       expect(view.body).not.toContain(TOKENS[ADMIN])
       expect(view.body).not.toContain(TOKENS[MEMBER])
     }
+    // recipient 是前端“发送测试”的缺省收件人：始终是当前登录账号自己的用户名，与管理员还是普通成员无关。
+    expect((await adminInject(app, { method: "GET", cookie: admin })).json().recipient).toBe(usernameOf(ADMIN))
+    expect((await adminInject(app, { method: "GET", cookie: member })).json().recipient).toBe(usernameOf(MEMBER))
     // 密文文件里没有 Token 明文。
     const stored = readFileSync(path.join(dir, XIAOLUBAN_SECRETS_FILE), "utf8")
     expect(stored).not.toContain(TOKENS[ADMIN])
@@ -465,9 +481,10 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
       { method: "DELETE", payload: {} },
       { method: "DELETE", url: `${KEYS_URL}/${randomUUID()}`, payload: {} },
       { method: "POST", url: KEYS_URL, payload: { name: "合成键", extra: 1 } },
-      // 正文与收件人都由平台固定，请求里带了就拒绝。
-      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID(), text: "自带正文" } },
-      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID(), recipient: "z00999999" } },
+      // 正文仍由平台固定，请求里带了就拒绝；收件人是必填项，缺失、带了多余字段都不接受。
+      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID(), recipient: SOMEONE, text: "自带正文" } },
+      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID() } },
+      { method: "POST", url: TEST_URL, payload: { confirm: true, request_id: randomUUID(), recipient: "z00999999", note: 1 } },
     ]
     for (const call of rejects) {
       const res = await adminInject(app, { ...call, cookie: admin })
@@ -492,44 +509,63 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     expect(upstream.calls).toEqual([])
   })
 
-  it("固定发送确认：必须 confirm:true 与 UUID v4；正文与收件人不可指定；重复 request_id 不重发", async () => {
+  it("发送确认：必须 confirm:true、UUID v4 与合规收件人（服务端不兜底）；收件人透传到上游；同一 request_id 不重发，换收件人被拒", async () => {
     const admin = cookieOf(auth, ADMIN)
     const peer = cookieOf(auth, PEER)
     const test = (cookie: string, payload: Record<string, unknown>) => adminInject(app, { method: "POST", url: TEST_URL, cookie, payload })
     // 未保存 Token：409，不发起发送。
-    const early = await test(peer, { confirm: true, request_id: randomUUID() })
+    const early = await test(peer, { confirm: true, request_id: randomUUID(), recipient: SOMEONE })
     expect(early.statusCode).toBe(409)
     expect(early.json().code).toBe("integration_not_configured")
     // 本用例自行准备：管理员已保存 Token（重新保存会开启新的连接代次）。
     await saveToken(app, admin, TOKENS[ADMIN])
     const before = upstream.calls.length
     const rejected: Array<{ payload: Record<string, unknown>; code: string }> = [
-      { payload: { confirm: false, request_id: randomUUID() }, code: "invalid_request" },
-      { payload: { request_id: randomUUID() }, code: "invalid_request" },
-      { payload: { confirm: true }, code: "invalid_request" },
-      { payload: { confirm: "true", request_id: randomUUID() }, code: "invalid_request" },
-      { payload: { confirm: 1, request_id: randomUUID() }, code: "invalid_request" },
-      { payload: { confirm: true, request_id: NIL_UUID }, code: "integration_request_id_invalid" },
-      { payload: { confirm: true, request_id: NOT_VERSION_4 }, code: "integration_request_id_invalid" },
-      { payload: { confirm: true, request_id: NOT_VARIANT_8_TO_B }, code: "integration_request_id_invalid" },
-      { payload: { confirm: true, request_id: "not-a-uuid" }, code: "integration_request_id_invalid" },
+      { payload: { confirm: false, request_id: randomUUID(), recipient: SOMEONE }, code: "invalid_request" },
+      { payload: { request_id: randomUUID(), recipient: SOMEONE }, code: "invalid_request" },
+      { payload: { confirm: true, recipient: SOMEONE }, code: "invalid_request" },
+      { payload: { confirm: "true", request_id: randomUUID(), recipient: SOMEONE }, code: "invalid_request" },
+      { payload: { confirm: 1, request_id: randomUUID(), recipient: SOMEONE }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: NIL_UUID, recipient: SOMEONE }, code: "integration_request_id_invalid" },
+      { payload: { confirm: true, request_id: NOT_VERSION_4, recipient: SOMEONE }, code: "integration_request_id_invalid" },
+      { payload: { confirm: true, request_id: NOT_VARIANT_8_TO_B, recipient: SOMEONE }, code: "integration_request_id_invalid" },
+      { payload: { confirm: true, request_id: "not-a-uuid", recipient: SOMEONE }, code: "integration_request_id_invalid" },
+      // 收件人必填：服务端没有任何缺省收件人。缺失或不是字符串一律 invalid_request。
+      { payload: { confirm: true, request_id: randomUUID() }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: null }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: 42 }, code: "invalid_request" },
+      // 收件人格式：空、纯空白、带空格、带 @、超长、含中文，一律 invalid_request。
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "" }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "   " }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "z00 99999" }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "PROBE-RECIPIENT-6e@example.com" }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "z".repeat(33) }, code: "invalid_request" },
+      { payload: { confirm: true, request_id: randomUUID(), recipient: "张三" }, code: "invalid_request" },
     ]
     for (const { payload, code } of rejected) {
       const res = await test(admin, payload)
       expect(res.statusCode, JSON.stringify(payload)).toBe(400)
-      expect(res.json().code).toBe(code)
+      expect(res.json()).toMatchObject({ ok: false, code })
+      if (code === "invalid_request") expect(res.json()).toEqual({ ok: false, code, error: "请求体格式不正确" })
+      // 固定文案不回显收件人。
+      expect(res.body).not.toContain("PROBE-RECIPIENT-6e")
+      expect(res.body).not.toContain("张三")
     }
     expect(upstream.calls.length).toBe(before)
-    // 确认后：固定正文，使用本人的 Token。收件人由服务端固定在上游请求体里。
+    // 确认后：固定正文，使用本人的 Token，收件人（去掉首尾空白后）透传到上游请求体的 receiver。
     const requestId = randomUUID().toUpperCase()
-    const sent = await test(admin, { confirm: true, request_id: requestId })
+    const sent = await test(admin, { confirm: true, request_id: requestId, recipient: `  ${SOMEONE}  ` })
     expect(sent.statusCode).toBe(200)
     expect(sent.json()).toEqual({ outcome: "accepted", replayed: false })
-    expect(upstream.calls.slice(before)).toEqual([{ token: TOKENS[ADMIN], text: XIAOLUBAN_TEST_MESSAGE }])
-    expect(JSON.parse(xiaolubanRequestBody(XIAOLUBAN_TEST_MESSAGE, TOKENS[ADMIN]))).toEqual({ content: XIAOLUBAN_TEST_MESSAGE, receiver: XIAOLUBAN_RECIPIENT, auth: TOKENS[ADMIN] })
-    // 同一编号重复提交（编号大小写不敏感）：返回已入账的结局，不再发送。
-    const again = await test(admin, { confirm: true, request_id: requestId.toLowerCase() })
+    expect(upstream.calls.slice(before)).toEqual([{ token: TOKENS[ADMIN], text: XIAOLUBAN_TEST_MESSAGE, recipient: SOMEONE }])
+    expect(JSON.parse(xiaolubanRequestBody(XIAOLUBAN_TEST_MESSAGE, TOKENS[ADMIN], SOMEONE))).toEqual({ content: XIAOLUBAN_TEST_MESSAGE, receiver: SOMEONE, auth: TOKENS[ADMIN] })
+    // 同一编号重复提交（编号大小写不敏感、收件人相同）：返回已入账的结局，不再发送。
+    const again = await test(admin, { confirm: true, request_id: requestId.toLowerCase(), recipient: SOMEONE })
     expect(again.json()).toEqual({ outcome: "accepted", replayed: true })
+    // 同一编号换了收件人：拒绝（换收件人需换 request_id），同样不发送。
+    const swapped = await test(admin, { confirm: true, request_id: requestId.toLowerCase(), recipient: "t00900003" })
+    expect(swapped.statusCode).toBe(409)
+    expect(swapped.json().code).toBe("integration_request_conflict")
     expect(upstream.calls.length).toBe(before + 1)
     expect((await adminInject(app, { method: "GET", cookie: admin })).json().connection.lastResult).toMatchObject({ outcome: "accepted", at: expect.any(String) })
   })
@@ -606,8 +642,8 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     expect((await adminInject(app, { method: "GET", cookie: admin })).json().connection.configured).toBe(true)
     expect(await keyIds(app, member)).toEqual([])
     await saveToken(app, member, TOKENS[MEMBER])
-    await adminInject(app, { method: "POST", url: TEST_URL, cookie: member, payload: { confirm: true, request_id: randomUUID() } })
-    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[MEMBER], text: XIAOLUBAN_TEST_MESSAGE })
+    await adminInject(app, { method: "POST", url: TEST_URL, cookie: member, payload: { confirm: true, request_id: randomUUID(), recipient: SOMEONE } })
+    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[MEMBER], text: XIAOLUBAN_TEST_MESSAGE, recipient: SOMEONE })
   })
 
   it("管理写操作审计：类别为外部集成，只记本人的账号标识、固定动作与结果，不含 Token、密钥名称或原始输入", async () => {
@@ -636,7 +672,7 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     for (const { call, status, scope } of rejected) {
       const res = await adminInject(app, call)
       expect(res.statusCode).toBe(status)
-      expect(mine().at(-1)).toMatchObject({ operator: "xl-peer", target: "account-4", scope, allowed: false })
+      expect(mine().at(-1)).toMatchObject({ operator: usernameOf(PEER), target: "account-4", scope, allowed: false })
     }
     expect((await adminInject(app, { method: "DELETE", url: `${KEYS_URL}/${issued.key.id}`, cookie: peer })).statusCode).toBe(200)
     expect((await adminInject(app, { method: "DELETE", cookie: peer })).statusCode).toBe(200)
@@ -657,13 +693,13 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
       ["token-disconnect", "操作完成", true],
     ])
     for (const record of records) {
-      expect(record.operator).toBe("xl-peer")
+      expect(record.operator).toBe(usernameOf(PEER))
       expect(record.target).toBe("account-4")
       expect(Object.keys(record).sort()).toEqual(["action", "allowed", "category", "operator", "scope", "target", "ts"])
     }
     // 审计里没有 Token、密钥明文、密钥名称、原始输入，也没有其它账号。
     const text = JSON.stringify(added())
-    for (const secret of [TOKENS[PEER], issued.token, "PROBE-KEY-NAME-3c", "PROBE-INPUT-3c", "PROBE-TOKEN-3c", rawId, "xl-admin", "xl-member"]) {
+    for (const secret of [TOKENS[PEER], issued.token, "PROBE-KEY-NAME-3c", "PROBE-INPUT-3c", "PROBE-TOKEN-3c", rawId, usernameOf(ADMIN), usernameOf(MEMBER)]) {
       expect(text, secret).not.toContain(secret)
     }
   })
@@ -697,27 +733,39 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
   const call = (client: Client, args: Record<string, unknown>) => client.callTool({ name: TOOL, arguments: args })
   const validArgs = () => ({ text: "集成测试消息：仅回环", confirm: true, request_id: randomUUID() })
 
-  it("初始化后 listTools 恰好暴露 send_welink_message；入参只有正文、确认与编号，没有 recipient", async () => {
+  it("初始化后 listTools 恰好暴露 send_welink_message；入参是正文、确认、编号与可选的收件人；说明里没有固定收件人", async () => {
     const client = await connectMcp(mcp.url, keys[ADMIN].token)
     try {
       const { tools } = await client.listTools()
       expect(tools.map((tool) => tool.name)).toEqual([TOOL])
       const schema = tools[0]!.inputSchema
       expect(schema.additionalProperties).toBe(false)
+      // recipient 可选：不传时默认为调用者本人工号。
       expect(schema.required).toEqual(["text", "confirm", "request_id"])
-      expect(Object.keys(schema.properties as object).sort()).toEqual(["confirm", "request_id", "text"])
+      const properties = schema.properties as Record<string, Record<string, unknown>>
+      expect(Object.keys(properties).sort()).toEqual(["confirm", "recipient", "request_id", "text"])
+      expect(properties.recipient).toMatchObject({ type: "string" })
+      // 说明：收件人默认为调用者本人工号、可指定他人；发送前须展示收件人与完整正文并取得确认；
+      // 不再出现“仅给某个固定收件人”的表述；request_id、不自动重发、已受理不代表已送达的语义保留。
+      const description = String(tools[0]!.description)
+      expect(description).not.toMatch(/h00914276|仅给/)
+      expect(description).toContain("收件人默认为调用者本人工号、可指定他人")
+      expect(description).toContain("向用户展示收件人与完整正文并取得确认")
+      expect(description).toContain("request_id")
+      expect(description).toContain("不要自动重发")
+      expect(description).toContain("不代表已送达")
       // 这是一次不可撤回的对外发送：如实标注为有副作用。
       expect(tools[0]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true })
     } finally { await client.close() }
   })
 
-  it("发送：确认后把密钥所属账号的 Token 与正文交给上游；三种结局分别回报，上游异常内容不回显", async () => {
+  it("发送：确认后把密钥所属账号的 Token、正文与收件人交给上游；三种结局分别回报，上游异常内容不回显", async () => {
     const client = await connectMcp(mcp.url, keys[MEMBER].token)
     try {
       const accepted = await call(client, validArgs())
       expect(isErrorOf(accepted)).toBe(false)
       expect(payloadOf(accepted)).toEqual({ ok: true, outcome: "accepted", replayed: false, message: expect.any(String) })
-      expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[MEMBER], text: "集成测试消息：仅回环" })
+      expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[MEMBER], text: "集成测试消息：仅回环", recipient: usernameOf(MEMBER) })
       upstream.outcome = "rejected"
       const rejected = await call(client, validArgs())
       expect(isErrorOf(rejected)).toBe(true)
@@ -734,10 +782,25 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
       await client.close()
       upstream.outcome = "accepted"
     }
-    // 每把密钥只代表签发它的账号：管理员密钥使用管理员自己的 Token。
+    // 每把密钥只代表签发它的账号：管理员密钥使用管理员自己的 Token，缺省收件人也是管理员自己的用户名。
     const asAdmin = await connectMcp(mcp.url, keys[ADMIN].token)
     try { await call(asAdmin, { ...validArgs(), text: "管理员的发送" }) } finally { await asAdmin.close() }
-    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[ADMIN], text: "管理员的发送" })
+    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[ADMIN], text: "管理员的发送", recipient: usernameOf(ADMIN) })
+  })
+
+  it("收件人是请求级的：不传 recipient 时默认为密钥所属账号的用户名；显式指定时按指定发送（去掉首尾空白）", async () => {
+    const before = upstream.calls.length
+    const asMember = await connectMcp(mcp.url, keys[MEMBER].token)
+    try {
+      expect(payloadOf(await call(asMember, validArgs()))).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
+    } finally { await asMember.close() }
+    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[MEMBER], text: validArgs().text, recipient: usernameOf(MEMBER) })
+    const asOps = await connectMcp(mcp.url, keys[OPS].token)
+    try {
+      expect(payloadOf(await call(asOps, { ...validArgs(), recipient: `  ${SOMEONE}  ` }))).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
+    } finally { await asOps.close() }
+    expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[OPS], text: validArgs().text, recipient: SOMEONE })
+    expect(upstream.calls.length).toBe(before + 2)
   })
 
   it("重复 request_id：返回已入账的结局且不重发；同一编号换了内容被拒；新编号才再次发送", async () => {
@@ -770,7 +833,32 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
     }
   })
 
-  it("严格入参：缺确认、非 true、非 UUID v4 编号、多出 recipient 或未知字段、非法正文都被拒，且不触发上游", async () => {
+  it("同一 request_id 换收件人：不重复发送，按 integration_request_conflict 拒绝；换新编号才发给新收件人", async () => {
+    const client = await connectMcp(mcp.url, keys[ADMIN].token)
+    try {
+      const args = { text: "换收件人验证", confirm: true, request_id: randomUUID(), recipient: SOMEONE }
+      const before = upstream.calls.length
+      expect(payloadOf(await call(client, args))).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
+      // 同一编号换成另一个显式收件人：收件人与登记时不同，不能冒充重放，也不发送。
+      const swapped = await call(client, { ...args, recipient: "h00900003" })
+      expect(isErrorOf(swapped)).toBe(true)
+      expect(payloadOf(swapped).code).toBe("integration_request_conflict")
+      // 同一编号不传 recipient（即默认收件人）：同样与登记时的收件人不同，同样被拒。
+      const omitted = await call(client, { text: args.text, confirm: true, request_id: args.request_id })
+      expect(isErrorOf(omitted)).toBe(true)
+      expect(payloadOf(omitted).code).toBe("integration_request_conflict")
+      expect(upstream.calls.length).toBe(before + 1)
+      // 换收件人需换 request_id：新编号才真正发给新收件人。
+      expect(payloadOf(await call(client, { ...args, request_id: randomUUID(), recipient: "h00900003" }))).toMatchObject({ ok: true, replayed: false })
+      expect(upstream.calls.length).toBe(before + 2)
+      expect(upstream.calls.slice(before)).toEqual([
+        { token: TOKENS[ADMIN], text: args.text, recipient: SOMEONE },
+        { token: TOKENS[ADMIN], text: args.text, recipient: "h00900003" },
+      ])
+    } finally { await client.close() }
+  })
+
+  it("严格入参：缺确认、非 true、非 UUID v4 编号、类型不对的 recipient、未知字段、非法正文都被拒，且不触发上游", async () => {
     const client = await connectMcp(mcp.url, keys[ADMIN].token)
     try {
       const valid = validArgs()
@@ -782,9 +870,9 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
         { ...valid, request_id: NOT_VERSION_4 },
         { ...valid, request_id: NOT_VARIANT_8_TO_B },
         { ...valid, request_id: "not-a-uuid" },
-        // 收件人由平台固定：即使填的正是固定收件人也不接受。
-        { ...valid, recipient: XIAOLUBAN_RECIPIENT },
-        { ...valid, recipient: "PROBE-RECIPIENT-6e" },
+        // recipient 是可选的字符串：其它类型（含 null）与其它名字的字段都不接受。
+        { ...valid, recipient: null },
+        { ...valid, recipient: 42 },
         { ...valid, to: "PROBE-RECIPIENT-6e" },
         { ...valid, text: "字".repeat(XIAOLUBAN_TEXT_MAX + 1) },
         { ...valid, text: 42 },
@@ -812,6 +900,21 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
       const unknownTool = await client.callTool({ name: "send_message", arguments: valid })
       expect(isErrorOf(unknownTool)).toBe(true)
       expect(payloadOf(unknownTool).code).toBe("tool_not_found")
+      expect(upstream.calls.length).toBe(before)
+    } finally { await client.close() }
+  })
+
+  it("收件人传了就必须合规：空、纯空白、带空格、带 @、超长、含中文一律 invalid_request（固定文案，不回显），不触发上游", async () => {
+    const client = await connectMcp(mcp.url, keys[ADMIN].token)
+    try {
+      const before = upstream.calls.length
+      for (const recipient of ["", "   ", "z00 99999", "PROBE-RECIPIENT-6e@example.com", "z".repeat(33), "张三"]) {
+        const result = await call(client, { ...validArgs(), recipient })
+        expect(isErrorOf(result), JSON.stringify(recipient)).toBe(true)
+        expect(payloadOf(result)).toEqual({ ok: false, code: "invalid_request", error: "收件人格式无效：须为 3 到 32 位英文字母或数字（工号）" })
+        expect(JSON.stringify(result)).not.toContain("PROBE-RECIPIENT-6e")
+        expect(JSON.stringify(result)).not.toContain("张三")
+      }
       expect(upstream.calls.length).toBe(before)
     } finally { await client.close() }
   })
@@ -848,7 +951,7 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
       {},
       bearer(SHARED_ADMIN_TOKEN),
       { cookie: cookieOf(auth, ADMIN) },
-      { authorization: `Basic ${Buffer.from("xl-admin:pw-1").toString("base64")}` },
+      { authorization: `Basic ${Buffer.from(`${usernameOf(ADMIN)}:pw-1`).toString("base64")}` },
       bearer(`smcp_${"x".repeat(43)}`),
       bearer(`${XIAOLUBAN_MCP_TOKEN_PREFIX}${"x".repeat(43)}`),
       bearer(stranger),
@@ -1002,7 +1105,7 @@ describe("MCP 协议（官方 SDK 客户端，回环入口）：发送、重复�
     const afterSwap = await issueKey(admin, cookie, "更换后签发")
     const client = await connectMcp(mcp.url, afterSwap.token)
     try { await call(client, { ...validArgs(), text: "更换后的发送" }) } finally { await client.close() }
-    expect(upstream.calls.at(-1)).toEqual({ token: swapped, text: "更换后的发送" })
+    expect(upstream.calls.at(-1)).toEqual({ token: swapped, text: "更换后的发送", recipient: usernameOf(ADMIN) })
     // 断开：当前密钥随之失效；重新保存开启新的连接代次。
     expect((await adminInject(admin, { method: "DELETE", cookie })).statusCode).toBe(200)
     expect((await postInitialize(mcp.app, mcp.port, bearer(afterSwap.token))).status).toBe(401)
@@ -1154,7 +1257,7 @@ describe("专用 HTTPS 监听：只挂一个路由，TLS 校验保持开启，Ho
     expect(statusOf(await probeTls(httpsPort, XIAOLUBAN_MCP_PATH, tls.ca, { method: "POST", headers, body }))).toBe(200)
   })
 
-  it("官方 SDK 客户端经专用 HTTPS 完成初始化、列出、发送与重复", async () => {
+  it("官方 SDK 客户端经专用 HTTPS 完成初始化、列出、发送与重复；不传 recipient 时同样默认为密钥所属账号的用户名", async () => {
     const client = await connectMcp(publicUrl.href, key.token, strictTlsFetch(tls.ca))
     try {
       expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([TOOL])
@@ -1163,7 +1266,8 @@ describe("专用 HTTPS 监听：只挂一个路由，TLS 校验保持开启，Ho
       expect(payloadOf(await client.callTool({ name: TOOL, arguments: args }))).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
       expect(payloadOf(await client.callTool({ name: TOOL, arguments: args }))).toMatchObject({ ok: true, outcome: "accepted", replayed: true })
       expect(upstream.calls.length).toBe(before + 1)
-      expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[ADMIN], text: "专用监听发送验证" })
+      // 专用监听另行装配 MCP 路由：缺省收件人取自同一个服务实例上注入的账号查询，与回环入口行为一致。
+      expect(upstream.calls.at(-1)).toEqual({ token: TOKENS[ADMIN], text: "专用监听发送验证", recipient: usernameOf(ADMIN) })
     } finally { await client.close() }
   })
 
@@ -1478,6 +1582,38 @@ describe("专用监听的配置读取与生产装配（startServers）", () => {
     }
   })
 
+  it("生产装配：管理面的缺省收件人是登录账号的用户名；MCP 不传 recipient 时取密钥所属账号的用户名（经 AuthService 的账号视图）", async () => {
+    const upstream = new SyntheticUpstream()
+    const assembly = await prepareAssembly(upstream.handler, "assembly-default-recipient")
+    const servers = await withEnv({}, assembly.start)
+    const { auth, ports } = assembly
+    try {
+      // 经真实监听的管理面保存 Token 并签发密钥（回环连接，不带 Origin 的非浏览器客户端视为同源）。
+      const origin = `http://127.0.0.1:${ports.admin}`
+      const cookie = cookieOf(auth, ADMIN)
+      const adminCall = async (method: string, url: string, payload?: unknown) => {
+        const res = await fetch(url, {
+          method, headers: { cookie, ...(payload === undefined ? {} : { "content-type": "application/json" }) },
+          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+        })
+        expect(res.status).toBe(method === "POST" ? 201 : 200)
+        return res.json() as Promise<Record<string, unknown>>
+      }
+      expect((await adminCall("GET", `${origin}${XIAOLUBAN_ADMIN_PATH}`)).recipient).toBe(usernameOf(ADMIN))
+      await adminCall("PUT", `${origin}${XIAOLUBAN_ADMIN_PATH}`, { token: TOKENS[ADMIN] })
+      const key = (await adminCall("POST", `${origin}${XIAOLUBAN_ADMIN_PATH}/keys`, { name: "生产装配用键" })) as unknown as IssuedKey
+      // UI 入口上的小鲁班 MCP：不传 recipient，缺省收件人由 startServers 注入的账号查询解析。
+      const client = await connectMcp(`http://127.0.0.1:${ports.ui}${XIAOLUBAN_MCP_PATH}`, key.token)
+      try {
+        const result = await client.callTool({ name: TOOL, arguments: { text: "生产装配下的缺省收件人", confirm: true, request_id: randomUUID() } })
+        expect(payloadOf(result)).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
+      } finally { await client.close() }
+      expect(upstream.calls).toEqual([{ token: TOKENS[ADMIN], text: "生产装配下的缺省收件人", recipient: usernameOf(ADMIN) }])
+    } finally {
+      await servers.close()
+    }
+  })
+
   it("配置后启动专用 HTTPS 监听：只有 MCP 路径，证书仍须被信任；管理面给出对外地址", async () => {
     const tls = syntheticTls()
     const files = tempDir("smbot-xiaoluban-assembly-")
@@ -1653,7 +1789,7 @@ describe("上游未配置：可以保存与签发，但不能发送", () => {
   it("界面与 MCP 都如实报告不能发送，不发起任何请求", async () => {
     const cookie = cookieOf(auth, ADMIN)
     expect((await adminInject(admin, { method: "GET", cookie })).json().upstreamReady).toBe(false)
-    const sent = await adminInject(admin, { method: "POST", url: TEST_URL, cookie, payload: { confirm: true, request_id: randomUUID() } })
+    const sent = await adminInject(admin, { method: "POST", url: TEST_URL, cookie, payload: { confirm: true, request_id: randomUUID(), recipient: SOMEONE } })
     expect(sent.statusCode).toBe(503)
     expect(sent.json().code).toBe("integration_not_ready")
     const client = await connectMcp(mcp.url, key.token)
@@ -1664,5 +1800,55 @@ describe("上游未配置：可以保存与签发，但不能发送", () => {
     } finally {
       await client.close()
     }
+  })
+})
+
+describe("缺省收件人取不到：MCP 不传 recipient 时拒绝（invalid_request），不猜测收件人；显式指定后照常发送", () => {
+  /** 合成的存量管理员账号：用户名带连字符，不符合收件人的形态。 */
+  const LEGACY_ACCOUNTS = [{ id: ADMIN, username: "legacy-admin", role: "admin", mustChangePassword: false }]
+  /** 入口的固定文案：不回显账号信息，只提示显式指定收件人。 */
+  const DEFAULT_UNAVAILABLE = "无法确定默认收件人：请用 recipient 指定收件人工号（3 到 32 位英文字母或数字）"
+
+  /** 用指定账号装配一套管理面与 MCP 入口，给管理员保存 Token 并签发一把密钥；send() 经官方客户端发一条消息。 */
+  async function entry(tag: string, accounts: typeof ACCOUNTS, withLookup: boolean) {
+    const base = makeBase(tag, accounts)
+    const dir = path.join(base, CONFIG_DIR_NAME)
+    const auth = new AuthService({ dir, env: {} })
+    const upstream = new SyntheticUpstream()
+    const service = newService(dir, auth, upstream.handler, { defaultRecipient: withLookup })
+    const admin = await bareAdminApp(base, auth, service)
+    const mcp = await startLoopbackMcp(service, new McpRateLimiter(1000))
+    const cookie = cookieOf(auth, ADMIN)
+    await saveToken(admin, cookie, TOKENS[ADMIN])
+    const key = await issueKey(admin, cookie, "缺省收件人用键")
+    const send = async (args: Record<string, unknown>) => {
+      const client = await connectMcp(mcp.url, key.token)
+      try { return await client.callTool({ name: TOOL, arguments: args }) } finally { await client.close() }
+    }
+    return { upstream, send, close: () => Promise.all([mcp.app.close(), admin.close()]) }
+  }
+
+  it("账号的用户名不符合收件人形态：不传 recipient 时 invalid_request 且不触发上游；显式指定收件人可以发送", async () => {
+    const context = await entry("default-legacy", LEGACY_ACCOUNTS, true)
+    try {
+      const result = await context.send({ text: "缺省收件人取不到", confirm: true, request_id: randomUUID() })
+      expect(isErrorOf(result)).toBe(true)
+      expect(payloadOf(result)).toEqual({ ok: false, code: "invalid_request", error: DEFAULT_UNAVAILABLE })
+      expect(JSON.stringify(result)).not.toContain("legacy-admin")
+      expect(context.upstream.calls).toEqual([])
+      const explicit = await context.send({ text: "缺省收件人取不到", confirm: true, request_id: randomUUID(), recipient: SOMEONE })
+      expect(payloadOf(explicit)).toMatchObject({ ok: true, outcome: "accepted", replayed: false })
+      expect(context.upstream.calls).toEqual([{ token: TOKENS[ADMIN], text: "缺省收件人取不到", recipient: SOMEONE }])
+    } finally { await context.close() }
+  })
+
+  it("装配时没有提供“按账号取用户名”的查询：不传 recipient 同样 invalid_request，不触发上游", async () => {
+    const context = await entry("default-missing", ACCOUNTS, false)
+    try {
+      const result = await context.send({ text: "没有缺省收件人", confirm: true, request_id: randomUUID() })
+      expect(isErrorOf(result)).toBe(true)
+      expect(payloadOf(result)).toEqual({ ok: false, code: "invalid_request", error: DEFAULT_UNAVAILABLE })
+      expect(context.upstream.calls).toEqual([])
+    } finally { await context.close() }
   })
 })

@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input'
 import { copyText } from '@/lib/clipboard'
 import type { XiaolubanIntegrationState, XiaolubanLastResult, XiaolubanMcpKey } from './integrationsApi'
 import {
-  formatIntegrationTime, TEST_OUTCOME_LABELS, XIAOLUBAN_KEY_NAME_MAX, XIAOLUBAN_TOKEN_MAX, xiaolubanRecipientTarget,
+  formatIntegrationTime, TEST_OUTCOME_LABELS, XIAOLUBAN_KEY_NAME_MAX, XIAOLUBAN_TOKEN_MAX,
   type IntegrationOperation, type IntegrationResultView, type TestRequestCycle,
 } from './integrationsFlow'
 
@@ -21,11 +21,9 @@ import {
  * 小鲁班的配置面板：居中弹窗，标题区固定、正文滚动。
  * 三个分区（发送 Token / 测试发送 / MCP 接入）全部搬进来，页面列表只保留入口。
  */
-export function IntegrationPanel({ open, configured, recipient, returnFocusTo, onOpenChange, children }: {
+export function IntegrationPanel({ open, configured, returnFocusTo, onOpenChange, children }: {
   open: boolean
   configured: boolean
-  /** 服务端固定的收件人：消息发给这个账号，不是发给登录者自己。 */
-  recipient: string
   /** 关闭后焦点交还给打开它的卡片按钮。 */
   returnFocusTo: () => HTMLElement | null
   onOpenChange: (open: boolean) => void
@@ -44,7 +42,7 @@ export function IntegrationPanel({ open, configured, recipient, returnFocusTo, o
               <DialogTitle>小鲁班</DialogTitle>
               <Badge variant={configured ? 'success-light' : 'outline'}>{configured ? '已连接' : '未连接'}</Badge>
             </div>
-            <DialogDescription>{xiaolubanRecipientTarget(recipient)}发送 WeLink 消息，并在这里管理 MCP 接入密钥。</DialogDescription>
+            <DialogDescription>管理发送 Token、测试发送与 MCP 接入密钥。</DialogDescription>
           </div>
         </div>
       </DialogHeader>
@@ -70,7 +68,7 @@ export function TokenSection({ configured, token, tokenError, saveError, pending
     <div className="flex min-w-0 flex-col gap-0.5">
       <h3 id="xiaoluban-token-title" className="text-sm font-medium">发送 Token</h3>
       <p id="xiaoluban-token-help" className="text-xs text-muted-foreground">
-        在 WeLink 中给 p_xiaoluban 发送「获取发送token」，将回复中的 Token 粘贴到这里。不要输入 WeLink 密码；Token 不会回显或保存在浏览器存储中。
+        向 p_xiaoluban 发送「获取发送token」获取；不要填 WeLink 密码；仅加密保存、不回显。
       </p>
     </div>
     <form noValidate className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); onSave() }}>
@@ -111,11 +109,11 @@ export function TestSection({ configured, upstreamReady, lastResult, testStatus,
   return <section aria-labelledby="xiaoluban-test-title" className="flex flex-col gap-3">
     <div className="flex min-w-0 flex-col gap-0.5">
       <h3 id="xiaoluban-test-title" className="text-sm font-medium">测试发送</h3>
-      <p className="text-xs text-muted-foreground">发送前会显示后端固定收件人和正文，必须人工确认。已受理不代表已送达。</p>
+      <p className="text-xs text-muted-foreground">发送前核对收件人与正文；已受理不代表已送达。</p>
     </div>
     {!upstreamReady && <Alert variant="info">
       <AlertTitle>测试发送暂不可用</AlertTitle>
-      <AlertDescription>上游尚未配置。仍可保存 Token 或签发 MCP 密钥，仅测试发送被禁用。</AlertDescription>
+      <AlertDescription>上游未配置，仅测试发送禁用。</AlertDescription>
     </Alert>}
     {testNotice && <Alert variant={testNotice.variant}>
       <AlertTitle>{testNotice.title}</AlertTitle>
@@ -156,13 +154,13 @@ export function McpSection({ data, name, nameError, issueError, pending, revokin
   return <section aria-labelledby="mcp-title" className="flex flex-col gap-4">
     <div className="flex min-w-0 flex-col gap-0.5">
       <h3 id="mcp-title" className="text-sm font-medium">MCP 接入</h3>
-      <p className="text-xs text-muted-foreground">复制服务地址，签发或撤销独立访问密钥。</p>
+      <p className="text-xs text-muted-foreground">复制地址并签发独立密钥，供 MCP 客户端接入。</p>
     </div>
     <McpAddress url={data.mcpUrl} remote={data.remoteMcp} />
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
         <h4 id="mcp-keys-title" className="text-sm font-medium">访问密钥</h4>
-        <p className="text-xs text-muted-foreground">需先保存 Token；签发不依赖小鲁班上游配置，密钥明文只显示一次。</p>
+        <p className="text-xs text-muted-foreground">需先保存 Token；密钥明文只显示一次。</p>
       </div>
       <form noValidate className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); onIssue() }}>
         <Field data-invalid={Boolean(nameError)}>
@@ -184,7 +182,7 @@ export function McpSection({ data, name, nameError, issueError, pending, revokin
       </form>
       {issueError && <Alert variant="destructive"><AlertTitle>密钥操作失败</AlertTitle><AlertDescription>{issueError}</AlertDescription></Alert>}
       {data.keys.length === 0
-        ? <p className="text-xs text-muted-foreground">还没有密钥。签发后在这里显示名称与创建时间。</p>
+        ? <p className="text-xs text-muted-foreground">还没有密钥。</p>
         : <ul aria-label="MCP 密钥列表" className="divide-y">
           {data.keys.map(key => <li key={key.id} className="flex min-w-0 items-center gap-3 py-2">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -243,6 +241,6 @@ function McpAddress({ url, remote }: { url: string | null; remote: boolean }) {
         {copyState === 'copied' ? 'MCP 地址已复制。' : copyState === 'failed' ? '自动复制不可用，已选中地址，请手动复制。' : ''}
       </p>
     </> : <p className="text-xs text-muted-foreground">MCP 地址未配置；配置地址后才能接入客户端。</p>}
-    {!remote && url && <p className="text-xs text-muted-foreground">回环地址仅本机可用；局域网设备可把主机名换成后台局域网 IP 直连（明文 HTTP，MCP 密钥会明文传输）；跨网或更高安全要求请配置专用 HTTPS 监听。</p>}
+    {!remote && url && <p className="text-xs text-muted-foreground">本机地址仅本机可用；局域网可换主机名直连（明文，密钥明文传输）；跨网建议配置 HTTPS。</p>}
   </div>
 }

@@ -6,18 +6,22 @@ import { z } from "zod"
 import { isIP } from "node:net"
 import { isLocalRequest, isSameOrigin } from "../message-push/origin.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
-import { XIAOLUBAN_MCP_PATH, XIAOLUBAN_RECIPIENT, XIAOLUBAN_TEXT_MAX, IntegrationError } from "./contracts.js"
+import {
+  INTEGRATION_ERRORS, XIAOLUBAN_MCP_PATH, XIAOLUBAN_TEXT_MAX, IntegrationError, normalizeXiaolubanRecipient,
+} from "./contracts.js"
 import type { XiaolubanService } from "./service.js"
 
 const BODY_LIMIT = 64 * 1024
 const SEND_TOOL: Tool = {
   name: "send_welink_message",
   title: "小鲁班发送 WeLink 私聊",
-  description: `以小鲁班名义仅给 ${XIAOLUBAN_RECIPIENT} 发私聊，单向且不可撤回。调用前向用户展示此收件人和完整正文并取得确认，再传 confirm: true。请保留 request_id；结果未确认时先到 WeLink 核对，不要自动重发或换一个 ID 再发。服务已受理不代表已送达。`,
+  description: "以小鲁班名义发 WeLink 私聊，单向且不可撤回。收件人默认为调用者本人工号、可指定他人；调用前向用户展示收件人与完整正文并取得确认再传 confirm: true。请保留 request_id；结果未确认时先到 WeLink 核对，不要自动重发或换一个 ID 再发。同一 request_id 只对应一次发送，换收件人或改正文都须换新的 request_id。服务已受理不代表已送达。",
   inputSchema: {
     type: "object",
     properties: {
       text: { type: "string", minLength: 1, maxLength: 6000, description: "用户确认的纯文本正文" },
+      // 这里不写 pattern / 长度：服务端的规则是“去首尾空白后再校验”，数据模式若卡原始长度会把服务端接受的写法提前拒掉。
+      recipient: { type: "string", description: "收件人工号（3 到 32 位英文字母或数字）；不传时默认为调用者本人工号" },
       confirm: { const: true, description: "已取得用户对收件人和正文的确认" },
       request_id: { type: "string", format: "uuid", description: "为这次发送生成并保留的 UUID v4" },
     },
@@ -28,9 +32,14 @@ const SEND_TOOL: Tool = {
 }
 const sendArgs = z.strictObject({
   text: z.string().min(1).refine(text => Array.from(text).length <= XIAOLUBAN_TEXT_MAX),
+  recipient: z.string().optional(),
   confirm: z.literal(true),
   request_id: z.uuidv4(),
 })
+/** 收件人不合规时的固定文案（与核心的固定错误同文）。 */
+const RECIPIENT_INVALID = INTEGRATION_ERRORS.integration_recipient_invalid.message
+/** 缺省收件人取不到时的固定文案：不回显账号信息，只提示显式指定。 */
+const RECIPIENT_DEFAULT_UNAVAILABLE = "无法确定默认收件人：请用 recipient 指定收件人工号（3 到 32 位英文字母或数字）"
 
 function toolError(code: string, error: string) {
   return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ ok: false, code, error }) }] }
@@ -69,15 +78,21 @@ function entrySourceKey(remote: string | undefined): string {
   return `6:${groups.slice(0, 4).join(":")}`
 }
 
-function buildServer(service: XiaolubanService, token: string): Server {
+/** accountId 是这把密钥所属的账号（入口已鉴权）：不传 recipient 时，缺省收件人按它解析。 */
+function buildServer(service: XiaolubanService, token: string, accountId: number): Server {
   const server = new Server({ name: "smbot-xiaoluban", version: "1.0.0" }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [SEND_TOOL] }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (params.name !== SEND_TOOL.name) return toolError("tool_not_found", "此 MCP 不提供该工具")
     const parsed = sendArgs.safeParse(params.arguments)
-    if (!parsed.success) return toolError("invalid_request", "只接受正文、显式确认和 UUID v4 请求编号；收件人由平台固定")
+    if (!parsed.success) return toolError("invalid_request", "只接受正文、显式确认、UUID v4 请求编号和可选的收件人工号")
     try {
-      const result = await service.sendWithKey(token, parsed.data.text, parsed.data.request_id)
+      // 收件人是请求级的：传了就按约定形态校验；不传则取密钥所属账号的本人用户名。
+      // 两种情况都得不到合规的收件人时一律拒绝，绝不退回到任何固定收件人。
+      const explicit = parsed.data.recipient
+      const recipient = explicit === undefined ? service.defaultRecipient(accountId) : normalizeXiaolubanRecipient(explicit)
+      if (recipient === null) return toolError("invalid_request", explicit === undefined ? RECIPIENT_DEFAULT_UNAVAILABLE : RECIPIENT_INVALID)
+      const result = await service.sendWithKey(token, parsed.data.text, parsed.data.request_id, recipient)
       const ok = result.outcome === "accepted"
       const message = ok ? "小鲁班已受理，请到 WeLink 核对是否收到"
         : result.outcome === "unknown" ? "结果未确认，请先到 WeLink 核对，不要自动重发" : "小鲁班未受理本次发送"
@@ -151,7 +166,7 @@ export function registerXiaolubanMcpRoutes(app: FastifyInstance, deps: {
       return failure(reply, 400, "invalid_request", "每个请求只支持一条 JSON-RPC 消息")
     }
 
-    const server = buildServer(deps.service, token)
+    const server = buildServer(deps.service, token, account.id)
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

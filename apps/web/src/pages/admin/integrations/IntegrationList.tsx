@@ -5,16 +5,13 @@ import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { xiaolubanRecipientTarget } from './integrationsFlow'
 
 /**
  * 外部集成：每个集成一张卡片，宽屏并排两列、窄屏上下堆叠，同屏只有这两张。
  * 卡片只放图标、名称、状态与描述；操作在卡片底栏，点开后在居中弹窗里配置，页面本身不铺表单。
  */
-export function IntegrationList({ configured, recipient, onManage }: {
+export function IntegrationList({ configured, onManage }: {
   configured: boolean
-  /** 服务端固定的收件人：消息发给这个账号，不是发给登录者自己。 */
-  recipient: string
   /** 交出被点击的按钮：关闭配置弹窗后焦点要回到它。 */
   onManage: (trigger: HTMLButtonElement) => void
 }) {
@@ -24,7 +21,7 @@ export function IntegrationList({ configured, recipient, onManage }: {
         icon={<Hammer />}
         tone="soft"
         title="小鲁班"
-        description={`${xiaolubanRecipientTarget(recipient)}发送 WeLink 消息，可接入 MCP`}
+        description="发送 WeLink 消息，可接入 MCP"
         state={configured ? <Badge variant="success-light">已连接</Badge> : <Badge variant="outline">未连接</Badge>}
         action={<Button
           type="button"

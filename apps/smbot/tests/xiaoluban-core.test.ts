@@ -1,5 +1,5 @@
 /**
- * 小鲁班集成核心测试：上游结局分类、密文与主密钥、持久数据、连接与密钥、发送的幂等与限流、鉴权生命周期。
+ * 小鲁班集成核心测试：上游结局分类、密文与主密钥、持久数据、连接与密钥、请求级收件人、发送的幂等与限流、鉴权生命周期。
  * 全部使用合成 Token、合成主密钥、替身上游与临时目录；不访问网络，不读取任何真实凭据。
  */
 import { execFileSync } from "node:child_process"
@@ -14,9 +14,9 @@ import path from "node:path"
 import { Readable } from "node:stream"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
-  INTEGRATION_ERRORS, IntegrationError, XIAOLUBAN_KEYS_PER_ACCOUNT, XIAOLUBAN_MCP_PATH, XIAOLUBAN_MCP_TOKEN_PREFIX,
-  XIAOLUBAN_RECIPIENT, XIAOLUBAN_TEST_MESSAGE, XIAOLUBAN_TEXT_MAX, XIAOLUBAN_TOKEN_MAX, integrationError,
-  normalizeIntegrationKeyName, normalizeIntegrationRequestId, validateIntegrationText, type IntegrationOutcome,
+  INTEGRATION_ERRORS, IntegrationError, XIAOLUBAN_KEYS_PER_ACCOUNT, XIAOLUBAN_MCP_PATH, XIAOLUBAN_MCP_TOKEN_PREFIX, XIAOLUBAN_RECIPIENT_PATTERN,
+  XIAOLUBAN_TEST_MESSAGE, XIAOLUBAN_TEXT_MAX, XIAOLUBAN_TOKEN_MAX, integrationError, normalizeIntegrationKeyName,
+  normalizeIntegrationRequestId, normalizeXiaolubanRecipient, validateIntegrationText, type IntegrationOutcome,
 } from "../src/integrations/contracts.js"
 import {
   XIAOLUBAN_SECRETS_FILE, XIAOLUBAN_SECRETS_KEY_FILE, XiaolubanSecretStore, dpapiProtector, emptyXiaolubanSecrets,
@@ -67,6 +67,9 @@ const OTHER_KEY = Buffer.alloc(32, 9)
 const TOKEN = "synthetic-xiaoluban-token-0001"
 const TOKEN_2 = "synthetic-xiaoluban-token-0002"
 const TEXT = "合成测试正文：请忽略这条消息。"
+/** 合成收件人（工号形态）：只用来验证请求级收件人的校验与透传，替身上游不会把消息发往任何真实账号。 */
+const RECIPIENT = "t00900001"
+const OTHER_RECIPIENT = "wx1339991"
 const START = Date.parse("2026-12-17T08:00:00.000Z")
 const SAVED_AT = "2026-12-17T08:00:00.000Z"
 const DPAPI_HEADER = Buffer.from("01000000d08c9ddf0115d1118c7a00c04fc297eb", "hex")
@@ -143,25 +146,27 @@ function breakResultWrite(): () => void {
 }
 
 /** 可调的账号表与时钟：账号凭据版本、限流窗口与记录保留都由测试控制。build() 用同一目录再建一个实例，模拟重启。 */
-function fixture(options: { upstream?: XiaolubanUpstream | null; limits?: Partial<XiaolubanLimits> } = {}) {
+function fixture(options: { upstream?: XiaolubanUpstream | null; limits?: Partial<XiaolubanLimits>; usernames?: Record<number, string> } = {}) {
   const dir = tempDir()
   const clock = { value: START }
   const versions = new Map<number, number>([[1, 0], [2, 0]])
   const getAccount = (id: number) => versions.has(id) ? { id, credentialsVersion: versions.get(id)! } : null
-  const calls: { token: string; text: string }[] = []
+  const calls: { token: string; text: string; recipient: string }[] = []
   const injected = options.upstream
-  const upstream: XiaolubanUpstream | null = injected === null ? null : async (token, text) => {
-    calls.push({ token, text })
-    return injected === undefined ? "accepted" : injected(token, text)
+  const upstream: XiaolubanUpstream | null = injected === null ? null : async (token, text, recipient) => {
+    calls.push({ token, text, recipient })
+    return injected === undefined ? "accepted" : injected(token, text, recipient)
   }
-  const build = () => new XiaolubanService({ dir, getAccount, upstream, now: () => clock.value, secrets: { key: KEY }, limits: options.limits })
+  const build = () => new XiaolubanService({
+    dir, getAccount, upstream, now: () => clock.value, secrets: { key: KEY }, limits: options.limits,
+    ...(options.usernames ? { getAccountUsername: (id: number) => options.usernames![id] ?? null } : {}),
+  })
   const account = (id = 1) => ({ id, credentialsVersion: versions.get(id) ?? 0 })
   return { dir, clock, versions, calls, account, build, upstream, service: build() }
 }
 
 describe("契约与输入校验", () => {
-  it("固定常量：收件人、测试正文、MCP 路径与各项上限", () => {
-    expect(XIAOLUBAN_RECIPIENT).toBe("h00914276")
+  it("固定常量：测试正文、MCP 路径与各项上限", () => {
     expect(XIAOLUBAN_TEST_MESSAGE).toBe("【ServiceManagerBot 测试】这是一条小鲁班连接测试消息。")
     expect(XIAOLUBAN_MCP_PATH).toBe("/mcp/integrations/xiaoluban")
     expect(XIAOLUBAN_TEXT_MAX).toBe(6000)
@@ -211,6 +216,20 @@ describe("契约与输入校验", () => {
       expectCode(() => validateXiaolubanToken(bad), "integration_token_invalid")
     }
   })
+
+  it("收件人是请求级的：去首尾空白后须为 3 到 32 位英文字母或数字；空值、带空格、带 @、超长、含中文都判为不合规（返回 null）", () => {
+    expect(XIAOLUBAN_RECIPIENT_PATTERN.source).toBe("^[A-Za-z0-9]{3,32}$")
+    for (const ok of ["h00914276", "t00900001", "WX1339991", "00822680", "abc", "a".repeat(32)]) {
+      expect(normalizeXiaolubanRecipient(ok), ok).toBe(ok)
+    }
+    // 首尾空白（含制表）视为粘贴带入的多余字符，去掉后采用。
+    expect(normalizeXiaolubanRecipient(`  ${RECIPIENT}\t`)).toBe(RECIPIENT)
+    for (const bad of [null, undefined, 42, {}, "", "   ", "ab", "a".repeat(33), "带 空格", "a b", "user@example.com", "张三", "a-b", "a_b", "a.b", `${RECIPIENT}\n4276`]) {
+      expect(normalizeXiaolubanRecipient(bad), JSON.stringify(bad) ?? String(bad)).toBeNull()
+    }
+    // 不合规收件人的固定错误：400，文案固定且不含任何输入。
+    expect(INTEGRATION_ERRORS.integration_recipient_invalid).toEqual({ status: 400, message: "收件人格式无效：须为 3 到 32 位英文字母或数字（工号）" })
+  })
 })
 
 describe("上游发送", () => {
@@ -258,28 +277,31 @@ describe("上游发送", () => {
     return { seen, written, restore: () => spy.mockRestore() }
   }
 
-  it("请求形态：固定地址、POST、不跟随跳转、请求头不带 Authorization、Token 只在请求体的 auth 字段里", async () => {
+  it("请求形态：固定地址、POST、不跟随跳转、请求头不带 Authorization、Token 只在请求体的 auth 字段里、收件人透传到 receiver", async () => {
     const { fetch, calls } = stub(() => new Response(null, { status: 200 }))
     const send = createXiaolubanUpstream(`  ${ENDPOINT}  `, { fetch })!
-    expect(await send(TOKEN, TEXT)).toBe("accepted")
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.url).toBe(ENDPOINT)
+    // 收件人是请求级的：每次发送各带各的收件人，原样进入请求体的 receiver 字段（没有任何服务端固定值）。
+    expect(await send(TOKEN, TEXT, OTHER_RECIPIENT)).toBe("accepted")
+    expect(await send(TOKEN, TEXT, RECIPIENT)).toBe("accepted")
+    expect(calls).toHaveLength(2)
+    for (const call of calls) expect(call.url).toBe(ENDPOINT)
     const init = calls[0]!.init
     expect(init.method).toBe("POST")
     expect(init.redirect).toBe("manual")
     expect(init.signal).toBeInstanceOf(AbortSignal)
     expect(init.headers).toEqual({ "content-type": "application/json", accept: "application/json" })
     expect(JSON.stringify(init.headers)).not.toContain(TOKEN)
-    expect(JSON.parse(String(init.body))).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ content: TEXT, receiver: OTHER_RECIPIENT, auth: TOKEN })
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ content: TEXT, receiver: RECIPIENT, auth: TOKEN })
     expect(String(init.body)).not.toContain("sender")
   })
 
-  it("请求体按官方契约：只有 content、receiver、auth 三个字段，正文原样放入，特殊字符按 JSON 转义", () => {
-    const body = xiaolubanRequestBody(TEXT, TOKEN)
+  it("请求体按官方契约：只有 content、receiver、auth 三个字段，正文原样放入，收件人放在 receiver，特殊字符按 JSON 转义", () => {
+    const body = xiaolubanRequestBody(TEXT, TOKEN, RECIPIENT)
     expect(Object.keys(JSON.parse(body))).toEqual(["content", "receiver", "auth"])
-    expect(JSON.parse(body)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+    expect(JSON.parse(body)).toEqual({ content: TEXT, receiver: RECIPIENT, auth: TOKEN })
     const awkward = '带"引号"、\\反斜杠 与\n换行 😀'
-    expect(JSON.parse(xiaolubanRequestBody(awkward, TOKEN))).toEqual({ content: awkward, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+    expect(JSON.parse(xiaolubanRequestBody(awkward, TOKEN, RECIPIENT))).toEqual({ content: awkward, receiver: RECIPIENT, auth: TOKEN })
   })
 
   it.each([
@@ -306,11 +328,11 @@ describe("上游发送", () => {
     ["网关超时", 504, "unknown"],
   ])("结局分类只看状态码：%s => %s", async (_name, status, expected) => {
     const send = createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => new Response(null, { status })).fetch })!
-    expect(await send(TOKEN, TEXT)).toBe(expected)
+    expect(await send(TOKEN, TEXT, RECIPIENT)).toBe(expected)
   })
 
   it("返回正文不参与判定：200 配任何正文都受理，401 与 500 即使正文写着 ok 也不改变结局", async () => {
-    const sendWith = (response: Response) => createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => response).fetch })!(TOKEN, TEXT)
+    const sendWith = (response: Response) => createXiaolubanUpstream(ENDPOINT, { fetch: stub(() => response).fetch })!(TOKEN, TEXT, RECIPIENT)
     expect(await sendWith(jsonResponse(200, { status: "error" }))).toBe("accepted")
     expect(await sendWith(new Response("not json"))).toBe("accepted")
     expect(await sendWith(new Response(null, { status: 200 }))).toBe("accepted")
@@ -328,26 +350,26 @@ describe("上游发送", () => {
     const aborting = (async (_input: FetchInput, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))
     })) as typeof globalThis.fetch
-    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: aborting, timeoutMs: 20 })!(TOKEN, TEXT)).toBe("unknown")
+    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: aborting, timeoutMs: 20 })!(TOKEN, TEXT, RECIPIENT)).toBe("unknown")
     const failing = (async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("cert"), { code: "CERT_HAS_EXPIRED" }) }) }) as typeof globalThis.fetch
-    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: failing })!(TOKEN, TEXT)).toBe("unknown")
+    expect(await createXiaolubanUpstream(ENDPOINT, { fetch: failing })!(TOKEN, TEXT, RECIPIENT)).toBe("unknown")
   })
 
   it("生产传输每次请求都显式要求证书校验：即使进程设置了 NODE_TLS_REJECT_UNAUTHORIZED=0", async () => {
     const transport = fakeHttps()
     try {
-      await withTlsSwitchOff(() => createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT))
+      await withTlsSwitchOff(() => createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT, RECIPIENT))
       expect(transport.seen).toHaveLength(1)
       expect(transport.seen[0]).toMatchObject({ method: "POST", rejectUnauthorized: true, minVersion: "TLSv1.2", agent: false })
       expect(transport.seen[0]!.signal).toBeInstanceOf(AbortSignal)
       expect(transport.seen[0]!.headers).toEqual({
         "content-type": "application/json", accept: "application/json",
-        "content-length": String(Buffer.byteLength(xiaolubanRequestBody(TEXT, TOKEN))),
+        "content-length": String(Buffer.byteLength(xiaolubanRequestBody(TEXT, TOKEN, RECIPIENT))),
       })
       expect(transport.seen[0]!.headers).not.toHaveProperty("authorization")
       // 写到连接上的请求体与 content-length 一致，Token 只在请求体的 auth 字段里。
-      expect(transport.written).toEqual([xiaolubanRequestBody(TEXT, TOKEN)])
-      expect(JSON.parse(transport.written[0]!)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+      expect(transport.written).toEqual([xiaolubanRequestBody(TEXT, TOKEN, RECIPIENT)])
+      expect(JSON.parse(transport.written[0]!)).toEqual({ content: TEXT, receiver: RECIPIENT, auth: TOKEN })
     } finally {
       transport.restore()
     }
@@ -364,7 +386,7 @@ describe("上游发送", () => {
   ] as Array<[string, number | null, string]>)("生产传输同样只看状态码：%s => %s", async (_name, status, expected) => {
     const transport = fakeHttps(status)
     try {
-      expect(await createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT)).toBe(expected)
+      expect(await createXiaolubanUpstream(ENDPOINT)!(TOKEN, TEXT, RECIPIENT)).toBe(expected)
       expect(transport.seen).toHaveLength(1)
     } finally {
       transport.restore()
@@ -396,21 +418,21 @@ describe("上游发送", () => {
         expect(trusted).toBe(200)
         expect(received).toHaveLength(1)
         // 生产传输没有注入替身：使用系统信任库，这张合成证书不在其中。
-        expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT)).toBe("unknown")
+        expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT, RECIPIENT)).toBe("unknown")
         expect(received).toHaveLength(1)
         // 只在这一步把合成 CA 交给生产传输当信任锚（生产代码给出的请求选项原样保留，只多一个 ca）：
-        // 连通之后提交的是官方契约的请求体，请求头不带 Authorization。
+        // 连通之后提交的是官方契约的请求体（收件人透传到 receiver），请求头不带 Authorization。
         const original = https.request
         const spy = vi.spyOn(https, "request").mockImplementation(((url: URL, options: https.RequestOptions, callback: (res: unknown) => void) =>
           original(url, { ...options, ca: tls.ca }, callback)) as unknown as typeof https.request)
         try {
-          expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT)).toBe("accepted")
+          expect(await createXiaolubanUpstream(target)!(TOKEN, TEXT, OTHER_RECIPIENT)).toBe("accepted")
         } finally {
           spy.mockRestore()
         }
         expect(received).toHaveLength(2)
         const sent = received[1]!
-        expect(JSON.parse(sent.body)).toEqual({ content: TEXT, receiver: XIAOLUBAN_RECIPIENT, auth: TOKEN })
+        expect(JSON.parse(sent.body)).toEqual({ content: TEXT, receiver: OTHER_RECIPIENT, auth: TOKEN })
         expect(sent.headers.authorization).toBeUndefined()
         expect(sent.headers["content-type"]).toBe("application/json")
         expect(sent.headers.accept).toBe("application/json")
@@ -429,14 +451,18 @@ describe("上游发送", () => {
     await new Promise<void>((resolve) => { probe.listen(0, "127.0.0.1", resolve) })
     const port = (probe.address() as AddressInfo).port
     await new Promise<void>((resolve) => { probe.close(() => resolve()) })
-    expect(await createXiaolubanUpstream(`https://127.0.0.1:${port}/send`, { timeoutMs: 5_000 })!(TOKEN, TEXT)).toBe("unknown")
+    expect(await createXiaolubanUpstream(`https://127.0.0.1:${port}/send`, { timeoutMs: 5_000 })!(TOKEN, TEXT, RECIPIENT)).toBe("unknown")
   })
 
-  it("Token 或正文形态不对时不发请求，直接按未受理", async () => {
+  it("Token、正文或收件人形态不对时不发请求，直接按未受理", async () => {
     const { fetch, calls } = stub(() => new Response(null, { status: 200 }))
     const send = createXiaolubanUpstream(ENDPOINT, { fetch })!
-    expect(await send("bad token", TEXT)).toBe("rejected")
-    expect(await send(TOKEN, "")).toBe("rejected")
+    expect(await send("bad token", TEXT, RECIPIENT)).toBe("rejected")
+    expect(await send(TOKEN, "", RECIPIENT)).toBe("rejected")
+    // 收件人由请求带来，上游这一层发送前再校验一次：空值、带空格、带 @、超长、含中文都不发请求。
+    for (const bad of ["", "   ", "a b", "user@example.com", "a".repeat(33), "张三"]) {
+      expect(await send(TOKEN, TEXT, bad), JSON.stringify(bad)).toBe("rejected")
+    }
     expect(calls).toHaveLength(0)
   })
 })
@@ -566,17 +592,19 @@ describe("密文与主密钥", () => {
     expect(existsSync(path.join(empty, XIAOLUBAN_SECRETS_KEY_FILE))).toBe(false)
   })
 
-  it("请求摘要：同一内容结果稳定，内容、账号或编号不同则不同，且不含正文", () => {
+  it("请求摘要：同一内容（正文与收件人）结果稳定，正文、收件人、账号或编号不同则不同，且不含正文", () => {
     const dir = tempDir()
     const secrets = store(dir)
     const id = randomUUID()
-    const digest = secrets.requestDigest(1, id, TEXT)
+    const digest = secrets.requestDigest(1, id, TEXT, RECIPIENT)
     expect(digest).toMatch(/^[A-Za-z0-9_-]{22}$/)
-    expect(secrets.requestDigest(1, id, TEXT)).toBe(digest)
-    expect(secrets.requestDigest(1, id, `${TEXT}!`)).not.toBe(digest)
-    expect(secrets.requestDigest(2, id, TEXT)).not.toBe(digest)
-    expect(secrets.requestDigest(1, randomUUID(), TEXT)).not.toBe(digest)
-    expect(store(dir, { key: OTHER_KEY }).requestDigest(1, id, TEXT)).not.toBe(digest)
+    expect(secrets.requestDigest(1, id, TEXT, RECIPIENT)).toBe(digest)
+    expect(secrets.requestDigest(1, id, `${TEXT}!`, RECIPIENT)).not.toBe(digest)
+    // 收件人属于请求内容：同一编号换了收件人，摘要就不同。
+    expect(secrets.requestDigest(1, id, TEXT, OTHER_RECIPIENT)).not.toBe(digest)
+    expect(secrets.requestDigest(2, id, TEXT, RECIPIENT)).not.toBe(digest)
+    expect(secrets.requestDigest(1, randomUUID(), TEXT, RECIPIENT)).not.toBe(digest)
+    expect(store(dir, { key: OTHER_KEY }).requestDigest(1, id, TEXT, RECIPIENT)).not.toBe(digest)
   })
 })
 
@@ -714,11 +742,11 @@ describe("连接与密钥", () => {
     const issued = service.issueKey(account(), "电脑")
     versions.delete(1)
     for (const run of [() => service.status(account()), () => service.save(account(), TOKEN), () => service.disconnect(account()), () => service.issueKey(account(), "x"),
-      () => service.revokeKey(account(), issued.key.id), () => service.sendTest(account(), randomUUID())]) {
+      () => service.revokeKey(account(), issued.key.id), () => service.sendTest(account(), randomUUID(), RECIPIENT)]) {
       expect(await failure(run)).toMatchObject({ code: "integration_account_invalid", status: 401 })
     }
     // 密钥还在，但签发它的账号已经不可用：按密钥无效处理。
-    expect(await failure(() => service.sendWithKey(issued.token, TEXT, randomUUID()))).toMatchObject({ code: "integration_unauthorized", status: 401 })
+    expect(await failure(() => service.sendWithKey(issued.token, TEXT, randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_unauthorized", status: 401 })
     // 账号回来了，但凭据版本已经不是调用方手里的那一个。
     versions.set(1, 5)
     expect(await failure(() => service.status({ id: 1, credentialsVersion: 0 }))).toMatchObject({ code: "integration_account_invalid", status: 401 })
@@ -735,40 +763,75 @@ describe("连接与密钥", () => {
     expect(service.status(account()).keys.map((key) => key.name)).toEqual(["甲"])
     expect(service.status(account(2)).keys.map((key) => key.name)).toEqual(["乙"])
   })
+
+  it("缺省收件人：取密钥所属账号的本人用户名并规范化；账号不存在、未注入查询或用户名不合规时为 null，账号存储读不出来抛固定错误", () => {
+    const usernames: Record<number, string> = { 1: `  ${RECIPIENT}  `, 2: "张三", 3: "legacy-admin" }
+    const { service, dir, upstream } = fixture({ usernames })
+    expect(service.defaultRecipient(1)).toBe(RECIPIENT)
+    // 用户名不是合规工号（含中文或连字符）时得不到缺省收件人：不猜测，也不退回到任何固定值。
+    expect(service.defaultRecipient(2)).toBeNull()
+    expect(service.defaultRecipient(3)).toBeNull()
+    expect(service.defaultRecipient(99)).toBeNull()
+    // 没有注入“按账号取用户名”的查询：同样为 null。
+    expect(fixture().service.defaultRecipient(1)).toBeNull()
+    const broken = new XiaolubanService({
+      dir, getAccount: () => ({ id: 1, credentialsVersion: 0 }), upstream, secrets: { key: KEY },
+      getAccountUsername: () => { throw new Error("synthetic account store failure with details") },
+    })
+    expectCode(() => broken.defaultRecipient(1), "integration_account_unavailable", 503)
+  })
 })
 
-describe("发送：幂等、限流与结局入账", () => {
-  /** 已保存 Token 并签发了一把密钥的现成环境；send() 用这把密钥发送。 */
+describe("发送：请求级收件人、幂等、限流与结局入账", () => {
+  /** 已保存 Token 并签发了一把密钥的现成环境；send() 用这把密钥发送，收件人缺省为 RECIPIENT（调用方显式传入）。 */
   function ready(options: { upstream?: XiaolubanUpstream | null; limits?: Partial<XiaolubanLimits> } = {}) {
     const context = fixture(options)
     context.service.save(context.account(), TOKEN)
     const issued = context.service.issueKey(context.account(), "电脑")
-    const send = (text: string, id: string = randomUUID()) => context.service.sendWithKey(issued.token, text, id)
+    const send = (text: string, id: string = randomUUID(), recipient: string = RECIPIENT) => context.service.sendWithKey(issued.token, text, id, recipient)
     return { ...context, issued, send }
   }
 
-  it("MCP 发送：上游拿到解密后的 Token 与原样正文；界面测试发送固定正文；最近结果随之更新", async () => {
+  it("MCP 发送：上游拿到解密后的 Token、原样正文与本次请求的收件人；界面测试发送固定正文；最近结果随之更新", async () => {
     const { service, calls, send, account, dir } = ready()
     expect(await send(TEXT)).toEqual({ outcome: "accepted", replayed: false })
-    expect(calls).toEqual([{ token: TOKEN, text: TEXT }])
+    // 收件人透传到上游（去首尾空白后的值），不是任何服务端固定值。
+    expect(await send(TEXT, randomUUID(), `  ${OTHER_RECIPIENT}  `)).toEqual({ outcome: "accepted", replayed: false })
+    expect(calls).toEqual([
+      { token: TOKEN, text: TEXT, recipient: RECIPIENT },
+      { token: TOKEN, text: TEXT, recipient: OTHER_RECIPIENT },
+    ])
     expect(service.status(account()).connection.lastResult).toEqual({ outcome: "accepted", at: SAVED_AT })
-    expect(await service.sendTest(account(), randomUUID())).toEqual({ outcome: "accepted", replayed: false })
-    expect(calls[1]).toEqual({ token: TOKEN, text: XIAOLUBAN_TEST_MESSAGE })
+    expect(await service.sendTest(account(), randomUUID(), OTHER_RECIPIENT)).toEqual({ outcome: "accepted", replayed: false })
+    expect(calls[2]).toEqual({ token: TOKEN, text: XIAOLUBAN_TEST_MESSAGE, recipient: OTHER_RECIPIENT })
     const ledger = readFileSync(path.join(dir, XIAOLUBAN_LEDGER_FILE), "utf8")
     expect(ledger).not.toContain(TEXT)
     expect(ledger).not.toContain(XIAOLUBAN_TEST_MESSAGE)
     expect(everythingUnder(dir)).not.toContain(TOKEN)
   })
 
+  it("收件人不合规：核心在登记前拒绝（400 固定错误，不回显收件人），不发请求、不留记录，改正后同一编号可以发送", async () => {
+    const { service, send, calls, account, dir } = ready()
+    const id = randomUUID()
+    for (const bad of ["", "   ", "带 空格", "user@example.com", "a".repeat(33), "张三"]) {
+      expect(await failure(() => send(TEXT, id, bad))).toMatchObject({ code: "integration_recipient_invalid", status: 400 })
+      expect(await failure(() => service.sendTest(account(), id, bad))).toMatchObject({ code: "integration_recipient_invalid", status: 400 })
+    }
+    expect(calls).toHaveLength(0)
+    expect(existsSync(path.join(dir, XIAOLUBAN_LEDGER_FILE))).toBe(false)
+    expect(await send(TEXT, id)).toEqual({ outcome: "accepted", replayed: false })
+    expect(calls).toEqual([{ token: TOKEN, text: TEXT, recipient: RECIPIENT }])
+  })
+
   it("发送前的拒绝：密钥无效 401、正文或编号不合规 400、未保存 Token 409、通道未配置 503，都不发请求、不留记录", async () => {
     const { service, calls, issued, send, account } = ready()
-    expect(await failure(() => service.sendWithKey("smxb_bad", TEXT, randomUUID()))).toMatchObject({ code: "integration_unauthorized", status: 401 })
+    expect(await failure(() => service.sendWithKey("smxb_bad", TEXT, randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_unauthorized", status: 401 })
     expect(await failure(() => send("", randomUUID()))).toMatchObject({ code: "integration_text_invalid", status: 400 })
     expect(await failure(() => send(TEXT, "not-a-uuid"))).toMatchObject({ code: "integration_request_id_invalid", status: 400 })
     service.revokeKey(account(), issued.key.id)
     expect(await failure(() => send(TEXT))).toMatchObject({ code: "integration_unauthorized", status: 401 })
     service.disconnect(account())
-    expect(await failure(() => service.sendTest(account(), randomUUID()))).toMatchObject({ code: "integration_not_configured", status: 409 })
+    expect(await failure(() => service.sendTest(account(), randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_not_configured", status: 409 })
     const offline = ready({ upstream: null })
     expect(offline.service.status(offline.account()).upstreamReady).toBe(false)
     expect(await failure(() => offline.send(TEXT))).toMatchObject({ code: "integration_not_ready", status: 503 })
@@ -781,7 +844,7 @@ describe("发送：幂等、限流与结局入账", () => {
     const id = randomUUID()
     expect(await send(TEXT, id)).toEqual({ outcome: "rejected", replayed: false })
     expect(await send(TEXT, id)).toEqual({ outcome: "rejected", replayed: true })
-    expect(await build().sendWithKey(issued.token, TEXT, id)).toEqual({ outcome: "rejected", replayed: true })
+    expect(await build().sendWithKey(issued.token, TEXT, id, RECIPIENT)).toEqual({ outcome: "rejected", replayed: true })
     expect(calls).toHaveLength(1)
   })
 
@@ -792,18 +855,32 @@ describe("发送：幂等、限流与结局入账", () => {
     // 换新代次：旧密钥随之失效，但账本按账号计，不受代次影响。
     service.save(account(), TOKEN)
     const fresh = service.issueKey(account(), "新密钥")
-    expect(await service.sendWithKey(fresh.token, TEXT, id)).toEqual({ outcome: "rejected", replayed: true })
+    expect(await service.sendWithKey(fresh.token, TEXT, id, RECIPIENT)).toEqual({ outcome: "rejected", replayed: true })
     expect(calls).toHaveLength(1)
   })
 
-  it("界面测试与 MCP 共用同一个账本：同一编号同一正文也只发一次", async () => {
+  it("界面测试与 MCP 共用同一个账本：同一编号、同一正文、同一收件人也只发一次", async () => {
     const { service, send, calls, account } = ready()
     const id = randomUUID()
-    await service.sendTest(account(), id)
-    expect(await send(XIAOLUBAN_TEST_MESSAGE, id)).toEqual({ outcome: "accepted", replayed: true })
+    await service.sendTest(account(), id, RECIPIENT)
+    expect(await send(XIAOLUBAN_TEST_MESSAGE, id, RECIPIENT)).toEqual({ outcome: "accepted", replayed: true })
     // 同一编号但正文不同（这里是测试正文与普通正文）：拒绝，不发送。
     expect(await failure(() => send(TEXT, id))).toMatchObject({ code: "integration_request_conflict", status: 409 })
     expect(calls).toHaveLength(1)
+  })
+
+  it("同一编号换了收件人：409，不发送也不冒充重放；换新编号才发给新收件人（换收件人需换 request_id）", async () => {
+    const { service, send, calls, account } = ready()
+    const id = randomUUID()
+    await send(TEXT, id)
+    expect(await failure(() => send(TEXT, id, OTHER_RECIPIENT))).toMatchObject({ code: "integration_request_conflict", status: 409 })
+    // 首尾空白不改变收件人：同一编号重放仍返回已入账的结局。
+    expect(await send(TEXT, id, `  ${RECIPIENT}  `)).toEqual({ outcome: "accepted", replayed: true })
+    // 界面测试与 MCP 共用账本：测试正文配另一个收件人，同一编号同样被拒。
+    expect(await failure(() => service.sendTest(account(), id, OTHER_RECIPIENT))).toMatchObject({ code: "integration_request_conflict", status: 409 })
+    expect(calls).toEqual([{ token: TOKEN, text: TEXT, recipient: RECIPIENT }])
+    expect(await send(TEXT, randomUUID(), OTHER_RECIPIENT)).toEqual({ outcome: "accepted", replayed: false })
+    expect(calls[1]).toEqual({ token: TOKEN, text: TEXT, recipient: OTHER_RECIPIENT })
   })
 
   it("同一编号换了内容：409，不发送也不冒充重放", async () => {
@@ -858,7 +935,7 @@ describe("发送：幂等、限流与结局入账", () => {
     restore()
     expect(calls).toHaveLength(1)
     expect(loadXiaolubanLedger(dir).requests["1"]?.[0]).toMatchObject({ requestId: id, state: "pending", outcome: null })
-    expect(await build().sendWithKey(issued.token, TEXT, id)).toEqual({ outcome: "unknown", replayed: true })
+    expect(await build().sendWithKey(issued.token, TEXT, id, RECIPIENT)).toEqual({ outcome: "unknown", replayed: true })
     expect(calls).toHaveLength(1)
   })
 
@@ -930,7 +1007,7 @@ describe("发送：幂等、限流与结局入账", () => {
     expect(await failure(() => send(TEXT))).toMatchObject({ code: "integration_rate_limited", status: 429 })
     expect(await send(TEXT, first)).toEqual({ outcome: "accepted", replayed: true })
     expect(calls).toHaveLength(2)
-    expect(await failure(() => build().sendWithKey(issued.token, TEXT, randomUUID()))).toMatchObject({ code: "integration_rate_limited" })
+    expect(await failure(() => build().sendWithKey(issued.token, TEXT, randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_rate_limited" })
     clock.value += 60_001
     expect(await send(TEXT)).toEqual({ outcome: "accepted", replayed: false })
     expect(calls).toHaveLength(3)
@@ -955,7 +1032,7 @@ describe("发送：幂等、限流与结局入账", () => {
     const context = ready({ limits: { requestsTotal: 2, requestRetentionMs: 60_000 } })
     context.service.save(context.account(2), TOKEN_2)
     const key2 = context.service.issueKey(context.account(2), "乙")
-    const send2 = (text: string) => context.service.sendWithKey(key2.token, text, randomUUID())
+    const send2 = (text: string) => context.service.sendWithKey(key2.token, text, randomUUID(), OTHER_RECIPIENT)
     await context.send(TEXT)
     context.clock.value += 60_001
     await send2(TEXT)
@@ -1004,7 +1081,7 @@ describe("状态损坏与密钥不可用时一律拒绝", () => {
     const token = service.issueKey(account(), "电脑").token
     const ledgerFile = path.join(dir, XIAOLUBAN_LEDGER_FILE)
     writeFileSync(ledgerFile, "{ broken", "utf8")
-    expect(await failure(() => service.sendWithKey(token, TEXT, randomUUID()))).toMatchObject({ code: "integration_store_unavailable" })
+    expect(await failure(() => service.sendWithKey(token, TEXT, randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_store_unavailable" })
     expect(readFileSync(ledgerFile, "utf8")).toBe("{ broken")
     expect(calls).toHaveLength(0)
   })
@@ -1019,7 +1096,7 @@ describe("状态损坏与密钥不可用时一律拒绝", () => {
     const account = { id: 1, credentialsVersion: 0 }
     expect(service.status(account).connection.configured).toBe(true)
     expect(await failure(() => service.save(account, TOKEN_2))).toMatchObject({ code: "integration_master_key_unavailable", status: 503 })
-    expect(await failure(() => service.sendTest(account, randomUUID()))).toMatchObject({ code: "integration_master_key_unavailable" })
+    expect(await failure(() => service.sendTest(account, randomUUID(), RECIPIENT))).toMatchObject({ code: "integration_master_key_unavailable" })
     expect(existsSync(path.join(dir, XIAOLUBAN_SECRETS_KEY_FILE))).toBe(false)
     expect(existsSync(path.join(dir, XIAOLUBAN_LEDGER_FILE))).toBe(false)
   })
