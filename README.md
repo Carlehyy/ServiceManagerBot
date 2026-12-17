@@ -68,6 +68,16 @@ npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 - 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退；数字员工页的「定时任务」分区建设中，本轮仅占位，不代表功能恢复。
 - `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**；治理模式下回调 `/send` 一律 410（外发验证走 `/推送`、角色派发 MCP 或独立消息推送页 `/push`）。
 
+### 局域网访问
+
+`SMBOT_HOST` 同时决定回调、管理 API 与后台 UI 三个端口的监听地址（`apps/smbot/src/config/ports.ts`，代码默认仍是 `127.0.0.1`）。要让内网其它设备打开后台，用 `ecosystem.smbot.config.cjs` 启动即可，它默认 `SMBOT_HOST=0.0.0.0`：
+
+- 本机 `http://127.0.0.1:3111/` 继续可用；其它设备用 `http://<本机内网 IP>:3111/`，地址以 `ipconfig` 为准。WSL 虚拟网卡地址（如 `172.19.x.1`）只对本机和 WSL 虚拟机可达，内网其它电脑用不到。
+- 会话 Cookie 不带 `Domain`，换 IP 或主机名就是另一个站点，需要重新登录一次。`admin` 账号登录后会被改写到 `/admin/users`，`/todo` 这类业务页用普通成员账号打开。
+- 非回环绑定下 `/mcp/message-push` 不注册（见 `docs/guides/message-push.md`）；需要回环时用 `SMBOT_HOST=127.0.0.1` 覆盖启动。
+- 3111 与 4182 都会把后台页面和全部管理 API 暴露到同一网络，绑定前确认管理员口令已改、并清楚暴露范围。
+- 除监听地址外，还需系统防火墙放行入站 TCP 3111（本机已有规则 `smbot UI 3111 (intranet)`，Windows 与 Hyper-V 各一条）；企业网若禁止客户端入站，需要网络侧放行。
+
 完整运行、回退与切换步骤见 `docs/guides/runbook.md`。架构说明见 `docs/architecture/typescript-target.md`；ACP 助手登记与角色绑定见 `docs/architecture/local-acp.md`。最近一次完整自测记录见 `docs/releases/1.0.0-rc.2.md`（1.0.0-rc.1/rc.3 见 `CHANGELOG.md`）。Pi 后端与模型配置文档（`docs/architecture/pi-backend.md`、`pi-model-config.md`）已随本次升级转为历史参考。
 
 ## 目录
