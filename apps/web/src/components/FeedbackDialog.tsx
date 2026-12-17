@@ -42,6 +42,9 @@ import {
   rejectionMessage,
   statusBadgeVariant,
   type FeedbackCategory,
+  previewBackView,
+  previewHelpText,
+  previewThumbnailKey,
 } from '@/lib/feedback'
 import {
   deleteFeedback,
@@ -54,6 +57,8 @@ import {
 
 /** 弹窗的三个视图：写反馈、我的反馈列表、单张截图的放大预览。 */
 type FeedbackDialogView = 'compose' | 'history' | 'preview'
+/** 预览来源：已提交反馈的历史截图，或写反馈里尚未提交的草稿截图。 */
+type FeedbackPreview = { kind: 'history'; item: FeedbackView; index: number } | { kind: 'draft'; index: number }
 
 /** 待提交的截图：url 是本地预览地址（object URL），提交时再把文件读成 base64。 */
 interface DraftImage {
@@ -174,13 +179,14 @@ export function FeedbackDialog({ open, trigger, onClose }: {
   const [reloadKey, setReloadKey] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState<FeedbackView | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [preview, setPreview] = useState<{ item: FeedbackView; index: number } | null>(null)
+  const [preview, setPreview] = useState<FeedbackPreview | null>(null)
   const draftKey = useRef(0)
   const draftsRef = useRef<DraftImage[]>([])
   /** 提交请求是否还在途：关弹窗时据此忽略关闭，重开时也不提前把 submitting 置回 false。 */
   const submittingRef = useRef(false)
   const backButtonRef = useRef<HTMLButtonElement>(null)
   const historyPanelRef = useRef<HTMLDivElement>(null)
+  const composePanelRef = useRef<HTMLDivElement>(null)
   const writeFeedbackRef = useRef<HTMLButtonElement>(null)
   /** 从预览返回时要聚焦的来源缩略图（`${id}:${index}`）；列表在预览期间卸载，回来后再查。 */
   const pendingThumbnailFocusRef = useRef<string | null>(null)
@@ -248,17 +254,18 @@ export function FeedbackDialog({ open, trigger, onClose }: {
     }
   }, [open, view, page, reloadKey])
 
-  // 视图切换后的焦点：进预览时落在「返回」，回列表时交还来源缩略图（列表重新挂载后按 data 属性找回）。
+  // 视图切换后的焦点：进预览时落在「返回」；回历史/写反馈时交还来源缩略图（列表重新挂载后按 data 属性找回）。
   useEffect(() => {
     if (view === 'preview') {
       backButtonRef.current?.focus()
       return
     }
-    if (view !== 'history') return
+    if (view !== 'history' && view !== 'compose') return
     const key = pendingThumbnailFocusRef.current
     if (!key) return
     pendingThumbnailFocusRef.current = null
-    historyPanelRef.current?.querySelector<HTMLElement>(`[data-feedback-thumbnail="${key}"]`)?.focus()
+    const panel = view === 'history' ? historyPanelRef.current : composePanelRef.current
+    panel?.querySelector<HTMLElement>(`[data-feedback-thumbnail="${key}"]`)?.focus()
   }, [view])
 
   // 删除成功后列表会重挂：焦点落到同一位置的删除按钮上；列表已经空了就交给「写反馈」。
@@ -379,15 +386,21 @@ export function FeedbackDialog({ open, trigger, onClose }: {
   }
 
   const openPreview = (item: FeedbackView, index: number) => {
-    setPreview({ item, index })
+    setPreview({ kind: 'history', item, index })
     setView('preview')
   }
 
-  const backToHistory = () => {
-    // 列表在预览期间卸载，记下来源键，视图回到 history 后由 effect 聚焦回去。
-    if (preview) pendingThumbnailFocusRef.current = `${preview.item.id}:${preview.index}`
+  const openDraftPreview = (index: number) => {
+    setPreview({ kind: 'draft', index })
+    setView('preview')
+  }
+
+  const backFromPreview = () => {
+    // 列表在预览期间卸载，记下来源键，视图回去后由 effect 聚焦回去。
+    if (preview) pendingThumbnailFocusRef.current = previewThumbnailKey(preview.kind, preview.kind === 'history' ? preview.item.id : null, preview.index)
+    const target = preview ? previewBackView(preview.kind) : 'history'
     setPreview(null)
-    setView('history')
+    setView(target)
   }
 
   // 分页只借用 data-grid 的分页控件：列表本身是弹窗里的轻量流水，不用表格。
@@ -414,7 +427,7 @@ export function FeedbackDialog({ open, trigger, onClose }: {
     ? '遇到问题或有改进建议都可以在这里提出；描述里可以直接粘贴截图。'
     : view === 'history'
       ? '按提交时间倒序排列，最新的在前。'
-      : '点「返回」回到我的反馈。'
+      : previewHelpText(preview?.kind ?? 'history')
 
   return <>
     {/* 提交期间忽略关闭请求：请求还在途时关掉弹窗，重开就会看到错误的提交态。Esc 与遮罩都走这里。 */}
@@ -433,7 +446,7 @@ export function FeedbackDialog({ open, trigger, onClose }: {
           <DialogDescription>{descriptionText}</DialogDescription>
         </DialogHeader>
 
-        {view === 'compose' && <div className="flex flex-col gap-4">
+        {view === 'compose' && <div ref={composePanelRef} className="flex flex-col gap-4">
           {dragging && <p role="status" className="text-sm font-medium">松开以添加截图</p>}
           <FieldGroup className="gap-4">
             <Field>
@@ -475,7 +488,7 @@ export function FeedbackDialog({ open, trigger, onClose }: {
             </div>
             {drafts.length > 0 && <ul className="flex flex-wrap gap-2">
               {drafts.map((draft, index) => <li key={draft.key} className="relative">
-                <Thumbnail src={draft.url} label={`第 ${index + 1} 张截图`} />
+                <Thumbnail src={draft.url} label={`查看第 ${index + 1} 张截图`} previewKey={`draft:${index}`} onOpen={() => openDraftPreview(index)} />
                 <Button
                   type="button"
                   variant="ghost"
@@ -523,17 +536,17 @@ export function FeedbackDialog({ open, trigger, onClose }: {
 
         {view === 'preview' && preview && <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button ref={backButtonRef} type="button" variant="ghost" size="sm" onClick={backToHistory}>
+            <Button ref={backButtonRef} type="button" variant="ghost" size="sm" onClick={backFromPreview}>
               <ArrowLeft data-icon="inline-start" aria-hidden />返回
             </Button>
-            <Badge variant="outline">{CATEGORY_LABELS[preview.item.category]}</Badge>
-            <span className="text-xs text-muted-foreground tabular-nums">{preview.index + 1} / {preview.item.images.length}</span>
+            <Badge variant="outline">{preview.kind === 'history' ? CATEGORY_LABELS[preview.item.category] : '草稿'}</Badge>
+            <span className="text-xs text-muted-foreground tabular-nums">{preview.index + 1} / {preview.kind === 'history' ? preview.item.images.length : drafts.length}</span>
           </div>
           <div
             role="img"
             aria-label={`第 ${preview.index + 1} 张截图`}
             className="min-h-[50vh] w-full bg-muted bg-contain bg-center bg-no-repeat"
-            style={{ backgroundImage: `url(${feedbackImageUrl(preview.item.id, preview.index)})` }}
+            style={{ backgroundImage: `url(${preview.kind === 'history' ? feedbackImageUrl(preview.item.id, preview.index) : drafts[preview.index]?.url ?? ''})` }}
           />
         </div>}
 

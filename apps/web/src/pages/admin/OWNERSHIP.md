@@ -53,7 +53,7 @@
 
 ### 意见反馈
 
-意见反馈是平台的站内反馈通道，用户侧弹窗与管理员收件箱共用同一数据源。平台用户与管理员从账户菜单「意见反馈」打开 `components/FeedbackDialog.tsx`：写反馈视图选择分类（问题 / 建议 / 其他，默认问题）、填写描述（必填，≤2000 字，仅保留换行）、以粘贴或拖拽方式添加最多 6 张截图（单张 ≤5MB，仅 PNG/JPEG/WebP/GIF，前端按类型/大小校验，后端按文件头再校验）；「我的反馈」视图分页展示本人反馈（每页 20 条），显示分类与处理状态徽章，截图可放大预览，本人反馈可经二次确认删除（连同截图清理）；截图预览视图展示大图并返回历史。管理员「用户反馈」（`feedback/FeedbackAdminPage.tsx`）是全量收件箱：按状态/分类筛选、服务端分页，详情弹窗查看提交人、描述与截图并标记待处理/已处理（状态变更写审计），变更后派发 `smbot:feedback-changed` 刷新侧栏计数。
+意见反馈是平台的站内反馈通道，用户侧弹窗与管理员收件箱共用同一数据源。平台用户与管理员从账户菜单「意见反馈」打开 `components/FeedbackDialog.tsx`：写反馈视图选择分类（问题 / 建议 / 其他，默认问题）、填写描述（必填，≤2000 字，仅保留换行）、以粘贴或拖拽方式添加最多 6 张截图（单张 ≤5MB，仅 PNG/JPEG/WebP/GIF，前端按类型/大小校验，后端按文件头再校验）；「我的反馈」视图分页展示本人反馈（每页 20 条），显示分类与处理状态徽章，截图可放大预览，本人反馈可经二次确认删除（连同截图清理）；写反馈视图的草稿截图缩略图同样可点击放大预览（草稿预览，徽章标「草稿」），预览视图展示大图并按来源返回历史或写反馈、焦点交还来源缩略图。管理员「用户反馈」（`feedback/FeedbackAdminPage.tsx`）是全量收件箱：按状态/分类筛选、服务端分页，详情弹窗查看提交人、描述与截图并标记待处理/已处理（状态变更写审计），变更后派发 `smbot:feedback-changed` 刷新侧栏计数。
 
 数据链路分用户侧与管理侧，实现在 `apps/smbot/src/admin/feedback.ts`（存储在 `feedback-store.ts`）：用户侧 `POST /api/feedback`（base64 JSON 上传，路由级 bodyLimit 48MiB，限频每用户 10 条/小时）、`GET /api/feedback/mine`、`DELETE /api/feedback/:id`、`GET /api/feedback/:id/images/:index`；管理侧 `GET /api/admin/feedback`、`PATCH /api/admin/feedback/:id/status`、`GET /api/admin/feedback/pending-count`。用户侧只认登录会话（Bearer 一律 403）并按归属隔离（他人反馈与截图同形 404）；管理侧在处理器内强制管理员；截图经带鉴权的 API 返回，不公开静态服务。反馈记录写 `data/smbot_feedback.json`（isolated 模式在 `data/smbot-dev/`，原子写、损坏 fail-closed 503、上限 8MiB），截图写 `data/feedback-images/<feedbackId>/<uuid>.<ext>`（isolated 模式在 `data/smbot-dev/` 下），均为 gitignored 运行态，随 `data/` 整体备份与回滚。侧栏待处理计数由 `App.tsx` 在挂载/路由变化时拉取并 60s 轮询、监听 `smbot:feedback-changed`，仅管理员显示（>99 显示 99+，0 不显示）。
 

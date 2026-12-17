@@ -27,6 +27,9 @@ import {
   rejectionMessage,
   remainingImageSlots,
   statusBadgeVariant,
+  previewBackView,
+  previewHelpText,
+  previewThumbnailKey,
   statusDetailBadgeVariant,
   validateImageFile,
 } from './feedback'
@@ -237,5 +240,20 @@ describe('接口错误文案归一', () => {
     expect(feedbackErrorMessage(new ApiError('Request body is too large', 413, 'FST_ERR_CTP_BODY_TOO_LARGE'), '提交失败')).toBe(BODY_TOO_LARGE_MESSAGE)
     // 错误体不是 JSON 时只剩状态码，同样不把英文原文透给用户。
     expect(feedbackErrorMessage(new ApiError('HTTP 413', 413), '提交失败')).toBe(BODY_TOO_LARGE_MESSAGE)
+  })
+})
+
+describe('预览来源与返回', () => {
+  it('历史预览回我的反馈，草稿预览回写反馈', () => {
+    expect(previewBackView('history')).toBe('history')
+    expect(previewBackView('draft')).toBe('compose')
+  })
+  it('来源缩略图键：历史带反馈 id，草稿用 draft 前缀', () => {
+    expect(previewThumbnailKey('history', '6f1d4c38', 2)).toBe('6f1d4c38:2')
+    expect(previewThumbnailKey('draft', null, 2)).toBe('draft:2')
+  })
+  it('说明文案区分两个返回去处', () => {
+    expect(previewHelpText('history')).toContain('我的反馈')
+    expect(previewHelpText('draft')).toContain('写反馈')
   })
 })

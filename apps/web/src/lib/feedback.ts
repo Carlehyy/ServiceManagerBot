@@ -169,3 +169,21 @@ export async function fileToBase64(file: Blob): Promise<string> {
   }
   return btoa(binary)
 }
+
+/** 预览来源：已提交反馈的历史截图，或写反馈里尚未提交的草稿截图。 */
+export type FeedbackPreviewKind = 'history' | 'draft'
+
+/** 预览返回去的视图：历史截图回我的反馈，草稿截图回写反馈。 */
+export function previewBackView(kind: FeedbackPreviewKind): 'history' | 'compose' {
+  return kind === 'history' ? 'history' : 'compose'
+}
+
+/** 预览返回后找回来源缩略图的键：历史用 `${feedbackId}:${index}`，草稿用 `draft:${index}`。 */
+export function previewThumbnailKey(kind: FeedbackPreviewKind, feedbackId: string | null, index: number): string {
+  return kind === 'history' ? `${feedbackId}:${index}` : `draft:${index}`
+}
+
+/** 预览视图的说明文案，告知「返回」会回到哪里。 */
+export function previewHelpText(kind: FeedbackPreviewKind): string {
+  return kind === 'history' ? '点「返回」回到我的反馈。' : '点「返回」回到写反馈。'
+}
