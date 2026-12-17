@@ -42,7 +42,8 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
       <SidebarGroup key={group.label} role="region" aria-label={group.label}>
         <SidebarGroupLabel asChild><p>{group.label}</p></SidebarGroupLabel>
         <SidebarGroupContent>
-          <SidebarMenu>
+          {/* 安装版菜单项之间没有间距，悬停与选中的底色块会上下贴在一起；导航菜单统一留 4px。 */}
+          <SidebarMenu className="gap-1">
             {group.paths.map(path => {
               const label = routeLabel(path)
               const Icon = ROUTE_ICONS[path]

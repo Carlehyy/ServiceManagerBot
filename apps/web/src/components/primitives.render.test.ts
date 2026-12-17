@@ -415,6 +415,11 @@ describe('应用外壳', () => {
     }
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).toContain('data-slot="sidebar-menu-button"')
+    // 安装版菜单项之间没有间距，悬停与选中的底色块会贴在一起：导航里的每个菜单都留 4px。
+    const navigation = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'))
+    const menus = [...navigation.matchAll(/<ul data-slot="sidebar-menu"[^>]*class="([^"]*)"/g)]
+    expect(menus).toHaveLength(3)
+    for (const menu of menus) expect(menu[1]).toContain('gap-1')
     expect(html).toContain('外观主题')
     expect(html).toContain('aria-label="切换主题"')
     expect(html).not.toContain('修改密码')

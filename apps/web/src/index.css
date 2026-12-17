@@ -241,6 +241,16 @@
 [data-slot="dialog-description"], [data-slot="field-description"], [data-slot="alert-description"],
 [data-slot="frame-description"], [data-slot="empty-description"] { text-wrap: pretty; }
 
+/* —— 侧栏菜单项的悬停：安装版把悬停底色也指向选中色（实色品牌红），悬停的红块会和相邻的选中项贴在一起 —— */
+/* 悬停与展开按钮改用半透明的 --sidebar-hover，红色只留给选中项与按下的一刻（按下态不在这个选择器里，仍是安装版的选中色）。 */
+[data-sidebar="menu-button"]:not([data-active="true"]):hover:not(:active),
+[data-sidebar="menu-sub-button"]:not([data-active="true"]):hover:not(:active),
+[data-sidebar="menu-action"]:hover:not(:active),
+[data-sidebar="group-action"]:hover:not(:active) {
+  background-color: var(--sidebar-hover);
+  color: var(--sidebar-hover-foreground);
+}
+
 /* 滚动条 gutter 移到内容滚动区（App.tsx），文档级不再滚动，避免右侧空白槽顶满全屏。 */
 html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }
 
