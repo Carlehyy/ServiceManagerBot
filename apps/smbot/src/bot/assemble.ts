@@ -121,7 +121,7 @@ export function assembleBot(o: AssembleOptions): Bot {
   const messenger = new Messenger(o.transport, {
     chunkChars: Number(live("send_chunk_chars", 1200)) || 1200,
     chunkGapMs: o.chunkGapMs,
-    onGroupReply: accessPolicy ? undefined : (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理Bot")), text),
+    onGroupReply: accessPolicy ? undefined : (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理智能团队")), text),
     onSent,
     accessPolicy,
   })
@@ -160,7 +160,7 @@ export function assembleBot(o: AssembleOptions): Bot {
     const legacy = accessPolicy ? undefined : effectiveRoleLists(o.loader.current)
     return {
       ...(accessPolicy ? { accessPolicy: policy ?? null } : {}),
-      botDisplayName: String(live("bot_display_name", "服务经理Bot")),
+      botDisplayName: String(live("bot_display_name", "服务经理智能团队")),
       mentionNames: live<string[]>("bot_mention_names", []) ?? [],
       selfSender: String(live("self_sender", "") || ""),
       publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,

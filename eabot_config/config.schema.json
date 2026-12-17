@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "服务经理Bot 配置（L0 基础设施 + L1 策略）",
+  "title": "服务经理智能团队 配置（L0 基础设施 + L1 策略）",
   "description": "阶段一一次性切换后的唯一配置来源。凭据字段（agent_app_id/agent_api_key/ws_secret/codehub_token）通常放 config/secrets.json，与本文件深合并后生效。",
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],

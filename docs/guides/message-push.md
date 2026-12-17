@@ -1,4 +1,4 @@
-# 服务经理Bot 消息推送指南（后台 /push + 推送 MCP）
+# 服务经理智能团队 消息推送指南（后台 /push + 推送 MCP）
 
 > 覆盖独立「消息推送」面：后台 Web `/push`（登录 Cookie 会话）与推送专用 MCP 密钥接入（`/mcp/message-push` Streamable HTTP）。
 > 不覆盖：管理 Bearer（`eabot_config/smbot_admin.token`，它既不能发消息也不能管密钥）、WeLink 账号绑定派发（`/api/admin/dispatch` 与 `access_policy` 的 adminBindings）、Bot 聊天白名单（dm_whitelist 等，消息推送完全不读它们），以及**角色派发 MCP**（旧 `/mcp` 端点与令牌接口 `/api/admin/mcp-tokens`，见 [mcp-messaging.md](mcp-messaging.md)）——那是「以绑定工号身份、按角色推送范围发私聊」的另一条通道；消息推送有自己独立的端点、密钥与存储，不与它互通，也不改动它的任何行为。

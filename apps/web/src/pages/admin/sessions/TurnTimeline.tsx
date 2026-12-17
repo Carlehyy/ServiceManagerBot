@@ -209,7 +209,7 @@ function TurnCard({ turn, onShowExecution }: { turn: SessionTurn; onShowExecutio
               <Spike size={36} className="shrink-0" />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-foreground">服务经理 Bot</span>
+                  <span className="text-sm font-semibold text-foreground">服务经理智能团队</span>
                   <span className="text-xs text-muted-foreground">{fmtDayTime(turnTimeMs(turn))}</span>
                   {turn.outbound?.sent === false ? <Badge variant="warning-light">未发送</Badge> : null}
                   {turn.traceSource === 'push' ? <Badge variant="outline">push</Badge> : null}

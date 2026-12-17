@@ -9,7 +9,7 @@
 - SSH ACP Agent（唯一后端；团队账号归属、Windows 优先、三种白名单、共享角色绑定、WeLink 密文与迁移边界）：`architecture/local-acp.md`
 - 给指定人发消息（角色派发 MCP 接入；原后台手动派发入口已下线）：`guides/mcp-messaging.md`
 - 消息推送（独立 `/push` 页与推送专用 MCP `/mcp/message-push`、推送密钥与在线员工目录）：`guides/message-push.md`
-- 使用指南：`guides/服务经理Bot使用指南.md`
+- 使用指南：`guides/服务经理智能团队使用指南.md`
 - 配置说明（TS/Python 共享配置目录的现行口径）：`guides/configuration.md`
 - 反馈表访问（配合 Python 回退版的 /autofix 历史能力）：`guides/feedback-sheet-access.md`
 - 版本记录见根 `CHANGELOG.md`（1.0.0-rc.3 为上一稳定候选，其后为「本地待发布」）。自测记录：`releases/1.0.0-rc.2.md`、`releases/1.0.0-rc.1.md`

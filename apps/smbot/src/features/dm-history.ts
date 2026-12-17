@@ -129,7 +129,7 @@ export function recentDmHistory(files: RecordPaths | undefined, chatKey: string,
       if (userSeen >= o.maxTurns) { from = i; break }
     }
   }
-  const lines = evs.slice(from).map((e) => `[${e.ts.slice(11, 16) || "--:--"}] ${e.role === "user" ? "用户" : "我(服务经理Bot)"}：${e.text}`)
+  const lines = evs.slice(from).map((e) => `[${e.ts.slice(11, 16) || "--:--"}] ${e.role === "user" ? "用户" : "我(服务经理智能团队)"}：${e.text}`)
   let total = lines.reduce((n, l) => n + l.length + 1, 0)
   while (lines.length > 1 && total > o.maxChars) total -= (lines.shift() as string).length + 1
   return ["【你与该用户的私聊最近记录（仅限本人，按时间先后，可用于回答「我刚才说了什么 / 你刚才回复了什么」）】", ...lines, "【私聊记录结束】"].join("\n")

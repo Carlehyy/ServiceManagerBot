@@ -140,7 +140,7 @@ export function buildOverviewSnapshot(deps: AdminDeps): OverviewResponse {
 
   return {
     ok: true,
-    bot: { displayName: String(deps.loader.get("bot_display_name", "服务经理Bot") || "").trim() || "服务经理Bot" },
+    bot: { displayName: String(deps.loader.get("bot_display_name", "服务经理智能团队") || "").trim() || "服务经理智能团队" },
     meta: { dataMode: mode, generatedAt: new Date().toISOString(), partial: errors.length > 0 },
     health,
     pending,

@@ -180,6 +180,19 @@ describe("messaging", () => {
     expect(stripBotMention("@服务经理Bot 你好", ["服务经理Bot"])).toBe("你好")
   })
 
+  it("新品牌名置首时 @ 剥离不被泛化别名截断，且旧别名仍兼容", () => {
+    // 与 smbot.config.example.json 的过渡名单同序：新全名必须在泛化「服务经理」之前，
+    // 否则 @服务经理智能团队 会先被「服务经理」剥掉，问题残留「智能团队 …」。
+    const names = ["服务经理智能团队", "服务经理Bot", "ServiceManagerBot", "服务经理"]
+    expect(isMentioned("@服务经理智能团队 你好", names)).toBe(true)
+    expect(stripBotMention("@服务经理智能团队 你好", names)).toBe("你好")
+    expect(stripBotMention("@服务经理智能团队 /help", names)).toBe("/help")
+    // 旧别名过渡期保留
+    expect(isMentioned("@服务经理Bot 你好", names)).toBe(true)
+    expect(stripBotMention("@服务经理Bot 你好", names)).toBe("你好")
+    expect(stripBotMention("@服务经理 你好", names)).toBe("你好")
+  })
+
   it("parses quote card", () => {
     const card = JSON.stringify({
       cardType: 65,

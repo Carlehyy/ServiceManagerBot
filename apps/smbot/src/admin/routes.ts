@@ -390,7 +390,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       ok: true,
       time: nowText(),
       bot: {
-        displayName: cfg.bot_display_name || "服务经理Bot",
+        displayName: cfg.bot_display_name || "服务经理智能团队",
         adminAcct: cfg.admin_acct || "",
         selfSender: cfg.self_sender || "",
         // 运行事实：TS 进程始终 5 秒热加载（checkReload 不受 enable_config_hot_reload 键控制）

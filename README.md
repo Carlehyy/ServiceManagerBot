@@ -1,4 +1,4 @@
-# 服务经理Bot
+# 服务经理智能团队
 
 作者：胡溢洋 / h00914276  
 版本：**1.0.0-rc.3**（源码版本；本期团队账号、助手管理与 SSH 主机支持改动待切换，实际部署状态以发布记录为准）
@@ -106,7 +106,7 @@ ServiceManagerBot/
 - 后台保留红色品牌、深色侧栏与浅灰画布。根 `DESIGN.md` 是现行设计规范（ReUI 外观基线加本项目的颜色、排版与组件规则）；`docs/admin-ui-design-md.md`、`docs/admin-ui-oil-design.md` 是历史记录，冲突时以 `DESIGN.md`、`Agent.md` 与 `index.css` 的语义令牌为准。
 - 颜色只取 `apps/web/src/index.css` 的语义令牌（含 ReUI 的 success / info / warning / destructive 扩展令牌）。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名，页面里不写 `dark:` 覆盖。品牌横幅另有 `banner-*` 令牌。
 - 主题切换由 `next-themes` 提供，支持浅色、深色和跟随系统，存储键为 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
-- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。侧栏左上角是工作区名「服务经理智能工作台」，左下角是账户入口；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索与主题切换。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
+- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。侧栏左上角是工作区名「服务经理智能团队」，左下角是账户入口；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索与主题切换。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
 - 账户菜单包含用户信息、修改密码与退出登录。用户信息可编辑显示名并由后台持久化，登录名保留；修改密码与退出登录沿用现有流程，菜单内不切换账号，也不提供头像上传。
 - `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、手写面板、硬编码颜色、`space-x/y-*`、页面里的 `dark:` 覆盖、部件上的尺寸类和旧版私有变体都会让测试失败。
 
@@ -141,7 +141,7 @@ ServiceManagerBot/
 
 `/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。平台用户的旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。管理员访问上述平台地址仍一律回 `/admin/users`。
 
-权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
+权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理智能团队使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
 
 ## 本升级已知边界（不挡住自测，切换前要心里有数）
 
@@ -165,5 +165,5 @@ ServiceManagerBot/
 ## 安全
 
 - `eabot_config/config.json`、`secrets.json`、token、密钥不入库；`acp-ssh/` 下的 SSH 私钥与信任材料、`acp-secrets.json` 密文、`acp-secrets.key` 主密钥保护文件及事务暂存文件同样不入库、不截图、不外发。`eabot_config/backups/acp-workspace-migration-*` 的回滚配置和 ACP 会话转储也按秘密运行态保护。
-- 信息红线：不对外披露 CodeAgent 产品仓内部信息；服务经理Bot 自身仓默认也不披露。
+- 信息红线：不对外披露 CodeAgent 产品仓内部信息；服务经理智能团队 自身仓默认也不披露。
 - 开发期禁止连接 4080、禁止占用 4081/4082，除非已明确进入现网切换并设置 `SMBOT_ALLOW_PROD_PORTS=1`。

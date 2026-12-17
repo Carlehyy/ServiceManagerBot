@@ -102,7 +102,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
 }
 
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
-export const WORKSPACE_TITLE = '服务经理智能工作台'
+export const WORKSPACE_TITLE = '服务经理智能团队'
 
 export function AppSidebar({ route, section = '', navigate, account }: {
   route: RoutePath
