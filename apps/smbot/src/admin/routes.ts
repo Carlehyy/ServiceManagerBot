@@ -99,7 +99,7 @@ export interface AdminDeps {
   /** 意见反馈存储；多端口实例应共享同一个存储（读-改-写与限频窗口都在进程内）。缺省按数据模式落 data/ 下的文件。 */
   feedback?: FeedbackStore
   /** 两个管理应用共用同一个外部集成服务实例。 */
-  xiaoluban?: { service: XiaolubanService; mcpAddress: () => IntegrationMcpAddress }
+  xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {

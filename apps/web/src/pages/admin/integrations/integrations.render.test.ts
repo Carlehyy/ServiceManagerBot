@@ -282,7 +282,7 @@ describe('外部集成配置面板', () => {
     const empty = renderMcp(preparedData)
     expect(empty).toContain('MCP 地址未配置')
     expect(empty).toContain('配置地址后才能接入客户端')
-    expect(empty).toContain('不能直接在其它机器使用')
+    expect(empty).not.toContain('此地址仅后台所在机器可用')
     expect(empty).toContain('还没有密钥')
     expect(empty).not.toContain('data-slot="table"')
     expect(buttonTag(empty, '签发密钥')).not.toContain('disabled=""')
@@ -294,6 +294,8 @@ describe('外部集成配置面板', () => {
       keys: [{ id: 'key-1', name: '值班电脑', createdAt: '2026-12-17T08:00:00Z' }],
     })
     expect(withKey).toContain('复制地址')
+    expect(withKey).toContain('此地址仅后台所在机器可用')
+    expect(withKey).toContain('专用 HTTPS 监听')
     expect(withKey).toMatch(/readonly=""/i)
     expect(withKey).toContain('aria-labelledby="mcp-address-title"')
     expect(withKey).toContain('divide-y')

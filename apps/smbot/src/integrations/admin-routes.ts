@@ -17,7 +17,7 @@ interface IntegrationRoutesDeps {
   auth: AuthService
   token: string
   service: XiaolubanService
-  mcpAddress: () => IntegrationMcpAddress
+  mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress
 }
 
 function failure(reply: FastifyReply, status: number, code: string, error: string) {
@@ -82,9 +82,9 @@ export function registerXiaolubanAdminRoutes(app: FastifyInstance, deps: Integra
     [`POST ${XIAOLUBAN_ADMIN_PATH}/keys`]: "mcp-key-issue",
     [`DELETE ${XIAOLUBAN_ADMIN_PATH}/keys/:id`]: "mcp-key-revoke",
   } as Record<string, string>)[route] ?? null
-  const project = (status: XiaolubanStatus) => ({
+  const project = (status: XiaolubanStatus, req: FastifyRequest) => ({
     ...status,
-    ...deps.mcpAddress(),
+    ...deps.mcpAddress(req),
     recipient: XIAOLUBAN_RECIPIENT,
     testMessage: XIAOLUBAN_TEST_MESSAGE,
   })
@@ -112,15 +112,15 @@ export function registerXiaolubanAdminRoutes(app: FastifyInstance, deps: Integra
       }
     }
 
-  app.get(XIAOLUBAN_ADMIN_PATH, options, own((account) => project(deps.service.status(account))))
+  app.get(XIAOLUBAN_ADMIN_PATH, options, own((account, req) => project(deps.service.status(account), req)))
   app.put(XIAOLUBAN_ADMIN_PATH, options, own((account, req, reply) => {
     const body = exactBody(req.body, ["token"])
     if (typeof body?.token !== "string") return invalidBody(reply)
-    return project(deps.service.save(account, body.token))
+    return project(deps.service.save(account, body.token), req)
   }))
   app.delete(XIAOLUBAN_ADMIN_PATH, options, own((account, req, reply) => {
     if (req.body !== undefined) return invalidBody(reply)
-    return project(deps.service.disconnect(account))
+    return project(deps.service.disconnect(account), req)
   }))
   app.post(`${XIAOLUBAN_ADMIN_PATH}/test`, options, own((account, req, reply) => {
     const body = exactBody(req.body, ["confirm", "request_id"])

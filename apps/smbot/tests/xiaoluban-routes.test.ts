@@ -1579,6 +1579,41 @@ describe("专用监听的配置读取与生产装配（startServers）", () => {
       await servers.close()
     }
   })
+
+  it("非回环绑定（局域网形态）：入口仍挂载，本机回环来源可用且地址随访问主机名；不再因绑定地址而整体缺席", async () => {
+    // 监听在非回环地址（127.0.0.2 仍只在本机可达），模拟现网 SMBOT_HOST=0.0.0.0 的装配。
+    const assembly = await prepareAssembly(new SyntheticUpstream().handler, "assembly-nonloopback", "127.0.0.2")
+    const servers = await withEnv({}, assembly.start)
+    // 来源固定为 127.0.0.1、Host 用回环主机名：等价于“在服务器本机打开回环地址”访问非回环监听。
+    const local = (port: number, method: string, path: string, headers: Record<string, string>, body?: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = httpRequest({
+          host: "127.0.0.2", port, localAddress: "127.0.0.1", method, path,
+          headers: { host: `127.0.0.1:${port}`, ...headers },
+        }, (res) => {
+          let text = ""
+          res.on("data", (chunk) => { text += chunk })
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, text }))
+        })
+        req.on("error", reject)
+        req.end(body)
+      })
+    try {
+      const entry = await local(assembly.ports.ui, "POST", XIAOLUBAN_MCP_PATH, {
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+      }, JSON.stringify(initializeMessage()))
+      // 入口已挂载：未带密钥是 401，而不是绑定非回环时的整体 404。
+      expect(entry.status).toBe(401)
+      const status = await local(assembly.ports.admin, "GET", XIAOLUBAN_ADMIN_PATH, { cookie: cookieOf(assembly.auth, ADMIN) })
+      expect(status.status).toBe(200)
+      // 地址主机名跟随本次访问（回环），端口固定为 UI 入口（MCP 只挂在 UI 应用上）。
+      expect(JSON.parse(status.text)).toMatchObject({
+        mcpUrl: `http://127.0.0.1:${assembly.ports.ui}${XIAOLUBAN_MCP_PATH}`, remoteMcp: false,
+      })
+    } finally {
+      await servers.close()
+    }
+  })
 })
 
 describe("上游未配置：可以保存与签发，但不能发送", () => {
