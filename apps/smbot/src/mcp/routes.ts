@@ -32,7 +32,7 @@ export const DISPATCH_DENY_TEXT: Record<DispatchDenyReason, string> = {
   channel_unavailable: "派发通道未启用。",
   policy_not_configured: "权限策略未配置或无效。",
   source_revoked: "发送途中授权被撤销，剩余内容没有发出。",
-  send_failed: "发送失败：服务经理Bot 没有连上 WeLink 网关，或网关拒收了这条消息。",
+  send_failed: "发送失败：服务经理智能团队 没有连上 WeLink 网关，或网关拒收了这条消息。",
 }
 
 const PUSH_ACCESS_TEXT: Record<PushAccessReason, string> = {

@@ -10,7 +10,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 
-/** 服务经理Bot 品牌标记；使用内联矢量，不依赖外部图形资产。onBrand 用于红色底上的反白版本。 */
+/** 服务经理智能团队 品牌标记；使用内联矢量，不依赖外部图形资产。onBrand 用于红色底上的反白版本。 */
 export function Spike({ size = 30, className, onBrand = false }: { size?: number; className?: string; onBrand?: boolean }) {
   const ink = onBrand ? 'var(--primary)' : 'var(--primary-foreground)'
   return <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden className={cn('text-primary', className)}>
@@ -21,7 +21,7 @@ export function Spike({ size = 30, className, onBrand = false }: { size?: number
 }
 
 /** title 默认是产品名；工作区侧栏传工作区名。compact 只留标题，图标与单行标题因此等高居中。 */
-export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title = '服务经理Bot' }: {
+export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title = '服务经理智能团队' }: {
   className?: string
   compact?: boolean
   inverse?: boolean
@@ -77,7 +77,7 @@ export function EmptyState({ title, desc, action, icon }: { title: string; desc?
 }
 
 export function Footer() {
-  return <footer className="border-t bg-card px-6 py-3 text-xs text-muted-foreground"><span>服务经理Bot · 数字员工工作台</span></footer>
+  return <footer className="border-t bg-card px-6 py-3 text-xs text-muted-foreground"><span>服务经理智能团队 · 数字员工工作台</span></footer>
 }
 
 /** 代码窗口（JSON / 日志 / 原始记录）。 */

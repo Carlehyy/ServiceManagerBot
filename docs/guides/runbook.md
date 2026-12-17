@@ -1,4 +1,4 @@
-# 服务经理Bot 运行手册（ACP-only 与团队助手平台改造工作副本）
+# 服务经理智能团队 运行手册（ACP-only 与团队助手平台改造工作副本）
 
 作者：胡溢洋 / h00914276
 
@@ -18,7 +18,7 @@ npm run build
 npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ```
 
-夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`。
+夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`（现网以 `SMBOT_HOST=0.0.0.0` 绑定，本机回环地址与内网地址 `http://<本机内网 IP>:3111/` 同时可用）。
 
 `POST /send` 与 `POST /review` 返回 `410`。即时派发用授权的聊天命令或角色派发 MCP 验证，也可使用独立「消息推送」面。定时和监听的旧数据文件留作回退。
 
@@ -140,7 +140,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 
 - **团队账号**：管理员可创建管理员或普通成员账号，角色可选 `admin` / `user`、默认 `user`，一次性初始密码只显示一次，首次登录必须改密。账号管理名册、创建、重置和停用 / 启用只接受已完成首次改密的管理员 Cookie 会话，Bearer 一律 403。普通成员只能管理、连接测试和使用自己的主机 / 助手；管理员服务端可管理全量，界面入口不在本次范围。
 - **主机仅 SSH**：Windows 为主要目标，Linux 兼容；只登记主机地址 / 可选端口，不登记密码或私钥。助手只选 ZCode、CodeAgent 3.x、DeepSeek，必须引用同账号主机。旧 `acp-agents.json` 不再是自管本机启动器入口。
-- **专用密钥与材料**：平台按“成员 + 主机 + 地址 + 端口”生成 Ed25519 密钥对，端口留空与显式 22 使用同一份材料；后台只展示公钥，服务端限制私钥 ACL，不保存密码。用户把公钥安装到 Windows OpenSSH 目标账号（管理员账号可能是 `%ProgramData%\ssh\administrators_authorized_keys`）或 Linux 账号。删除主机或变更地址 / 端口会带重试清理旧材料；SSH 管理和助手启动共用注册表配置目录。
+- **专用密钥与材料**：平台按“成员 + 主机 + 地址 + 端口”生成 Ed25519 密钥对，端口留空与显式 22 使用同一份材料；后台只展示公钥，服务端限制私钥 ACL，不保存密码。用户把公钥安装到 Windows OpenSSH 目标账号（管理员账号可能是 `%ProgramData%\ssh\administrators_authorized_keys`）或 Linux 账号；后台的 SSH 设置对话框给出可直接粘贴执行的命令（Windows 自动判断管理员账号与窗口权限，Linux 修正目录权限），并在折叠说明里提供开启 SSH 服务、核对指纹和常见报错的排查步骤。删除主机或变更地址 / 端口会带重试清理旧材料；SSH 管理和助手启动共用注册表配置目录。
 - **指纹扫描与信任**：首选 `ssh-keyscan`，缺失、启动失败、超时、非零退出或无唯一 Ed25519 密钥时自动回退到普通 ssh 握手。回退只产生待确认候选指纹，确认时重新扫描比对；真实连接始终严格检查 `known_hosts`。三处 `UserKnownHostsFile` 引用共用 Windows 正斜杠、选项内引号与 `%` → `%%` 规则。
 - **Windows 实际启动**：一次性 PowerShell 解析运行时并写入唯一临时 `.cmd`，随后由 `cmd.exe /D /V:OFF /S /C` 直启原生 ACP，PowerShell 不驻留 stdio。DeepSeek 另有只重定向 `console.*` 到 stderr 的 preflight `.cjs`；独立 WMI 清理进程以 `-WindowStyle Hidden` 启动，延迟 1 秒删除临时文件，不依赖 Agent 自行收尾。Linux 使用固定登录 shell。
 - **Windows 部署形态**：平台本机 ssh 全部隐藏窗口，但目标机由 sshd 派生的控制台没有隐藏参数。成员主机的 OpenSSH Server 必须以 Windows 服务运行（会话 0）；手工交互式 sshd 会在连接时闪窗，不能作为正式部署方式。
@@ -209,6 +209,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
    - `SMBOT_CALLBACK_PORT=4081`
    - `SMBOT_ADMIN_PORT=4082`
    - `SMBOT_UI_PORT=3111`（管理后台；不要去抢 4080，也不要改 3100 采集器）
+   - `SMBOT_HOST=0.0.0.0`（局域网访问：回调 / 管理 API / 后台 UI 三个端口共用这一监听地址。绑全网卡后本机 `http://127.0.0.1:3111` 仍可用，内网其它设备用 `http://<本机内网 IP>:3111/`；地址以 `ipconfig` 为准，WSL 虚拟网卡地址只对本机和 WSL 虚拟机可达。**现网即以此形态运行**，回环绑定会让内网访问整体失效；非回环绑定下 `/mcp/message-push` 不注册属预期，见 [message-push.md](./message-push.md)）
    - `SMBOT_CONNECT_GATEWAY=1`
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
    - `SMBOT_DATA_MODE=shared`

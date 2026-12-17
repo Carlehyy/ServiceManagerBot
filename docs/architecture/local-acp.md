@@ -153,7 +153,7 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
 平台按「成员账号 + 主机 ID + 目标地址 / 端口」生成独立 Ed25519 密钥对。端口留空与显式 22 归为同一地址；地址或端口实际变化后使用新材料，旧目标的信任不会隐式授予新地址。删除主机或变更地址 / 端口会清理旧材料，清理带重试；SSH 管理接口与助手实际启动都取注册表的同一个配置目录，不各拼一套材料路径。
 
 1. 后台只向用户展示公钥，私钥不进入浏览器、接口响应、日志或审计。
-2. 用户把公钥追加到目标账号的 `authorized_keys`。Windows 管理员账号按 sshd 配置可能使用 `%ProgramData%\ssh\administrators_authorized_keys`，其 ACL 必须遵循 Windows OpenSSH 要求。
+2. 用户把公钥追加到目标账号的 `authorized_keys`。Windows 管理员账号按 sshd 配置可能使用 `%ProgramData%\ssh\administrators_authorized_keys`，其 ACL 必须遵循 Windows OpenSSH 要求。后台的 SSH 设置对话框按目标系统给出可直接粘贴执行的命令（见 5.3），用户不需要自己判断账号类型或文件位置。
 3. 平台优先使用系统 `ssh-keyscan -T 8 -t ed25519` 取得唯一的 Ed25519 主机密钥。keyscan 缺失、启动失败、超时、返回非零或输出中没有唯一合规密钥时，自动回退为普通 `ssh` 客户端握手：把主机公钥写入系统临时目录下 `smbot-hostkey-` 前缀的一次性文件，读出后带重试删除整个临时目录。
 4. 两种扫描结果都只是**待用户确认的候选指纹**，确认前不用于任何连接。回退关闭全部可关的认证方式，并设置 `PermitLocalCommand=no`、`ClearAllForwardings=yes`；`StrictHostKeyChecking=no` 只作用于该一次性文件，不进入成员主机的信任库。用户确认时平台重新扫描并比对，一致才写入该成员该主机的 `known_hosts`；之后的真实连接一律 `StrictHostKeyChecking=yes`。
 5. 真实 SSH 连接使用专用 `known_hosts`、`BatchMode=yes`、唯一私钥，禁用 SSH agent、其他默认身份和全局 known-hosts；不使用服务账号的 `~/.ssh/config`，不支持现场输密码。
@@ -246,7 +246,16 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
 
 ### 5.3 主机管理：SSH 设置、环境检测与受限安装
 
-主机新增或编辑后进入 SSH 设置窗口，按 3.6 节完成公钥安装、指纹确认和非交互连接检查。随后环境检测使用同一套专用身份和固定传输参数：
+主机新增或编辑后进入 SSH 设置窗口，按两步引导完成：第 1 步在目标电脑上执行一段命令，第 2 步回到后台检查连接并确认指纹（3.6 节）。命令由前端按目标系统（Windows PowerShell / Linux Bash）和平台公钥拼出，可以直接整段粘贴执行，面向不熟悉 SSH 的成员：
+
+- Windows 命令自己判断当前账号是否属于管理员组、窗口是否已提权：普通账号写当前账号的 `.ssh\authorized_keys`；管理员账号在已提权的窗口里同时写 `%ProgramData%\ssh\administrators_authorized_keys` 并用 `icacls` 限制为 Administrators 与 SYSTEM；未提权时什么都不写，只提示换管理员窗口重新执行。管理员组用 `whoami /groups` 里的 SID 判断（写全路径，避免装了 Git 的电脑解析到另一个 `whoami`），与系统语言无关。命令开头打印当前登录的账号，便于核对与平台登记的是否一致；写入与改权限的步骤接住异常，只有没有任何警告时最后一行才显示「已完成」。前面没有报过问题时才检查 SSH 服务：找不到 `sshd` 服务提示「还没有安装 SSH 服务」（Windows 的默认状态，不是故障），服务存在但没在运行提示「没有在运行」，两种提示都指回折叠说明里的开启方法；公钥没写进去时不再说「公钥已写入」。
+- Linux 命令在子 shell 里创建 `~/.ssh`、把权限修正为 700 / 600（不改动终端的 `umask`），并在有 `restorecon` 的系统上恢复 SELinux 上下文。任何一步失败都不显示「已完成」。由 systemd 管理的电脑上依次检查 `ssh.service`、`sshd.service`、`ssh.socket`、`sshd.socket`，一个都没在运行时提示先开启 SSH 服务；没有 systemd 的环境（如 WSL）不下这个结论。
+- 两条命令都只在文件末尾追加并按公钥整行比对，重复执行不会写出重复行，也不改写已有内容；公钥格式不符合后端约定时对话框退回只展示公钥，不拼命令。
+- 开启 SSH 服务的命令（Windows 的 `Add-WindowsCapability`、Linux 的包管理器）会修改系统，只放在折叠说明里由用户主动展开；折叠区还有在目标电脑上核对指纹的命令、常见报错对应的排查顺序（后端报错会标出可能原因；最可能的原因是 SSH 服务没开启时，检查失败的提示里直接给出「目标电脑还没开启 SSH 服务？」的入口，内容与第 1 步的折叠说明相同，默认收起），以及「只想复制公钥」的手动方式。Windows 开启服务的命令出错即停；登记端口不是 22 时，防火墙放行用独立命名的规则，不去改系统自带那条放行 22 的规则。
+- 命令文本由 `apps/web/src/pages/admin/users/sshKeyGuide.ts` 生成。`sshKeyGuide.exec.test.ts` 在系统临时目录的沙箱里真实执行生成的命令原文，覆盖 Windows 普通账号、管理员已提权、管理员未提权、SSH 服务没有安装、SSH 服务未运行、写入失败几种分支和 Linux 的 Git Bash；沙箱脚本开头先核对用户目录与 `ProgramData` 已指向临时目录，否则中止。开启 SSH 服务的命令只做语法解析，不在测试里执行。Git Bash 没有真实的权限位和 systemd：Linux 的 `chmod` 与 `systemctl` 用会记录参数、可故意失败的替身验证调用与失败处理，`chmod` 的实际效果需要在真实 Linux 上确认。
+- 对话框的阶段流转（请求公钥、检查连接、核对指纹、失败后回到哪一步）集中在同目录 `sshSetupFlow.ts` 的纯函数里并有单元测试。确认指纹时若报「主机指纹已变化 / 校验失败」，回到两步指引让用户重新检查；其他失败留在原处可重试。选中的系统与主机登记的不一致时，第 2 步提示先修改登记，因为平台按登记的系统检查连接。
+
+随后环境检测使用同一套专用身份和固定传输参数：
 
 - Windows 执行一次性 UTF-16LE Base64 编码的 PowerShell 检测脚本，按 3.4 节两层来源定位，只返回三种运行时的安装状态、具体缺失原因和默认用户目录；不执行调用方提供的脚本。
 - Linux 使用固定登录 shell 检测脚本，只检查固定命令和默认目录。

@@ -8,8 +8,8 @@ import { buildMapSearchEntries } from './search'
 describe('全局搜索的地图条目', () => {
   const entries = buildMapSearchEntries()
 
-  it('包含 5 个分区、14 个小类、12 个学习主题与全部领域条目', () => {
-    expect(entries.filter(entry => entry.kind === 'section')).toHaveLength(5)
+  it('包含 4 个分区、14 个小类、12 个学习主题与全部领域条目', () => {
+    expect(entries.filter(entry => entry.kind === 'section')).toHaveLength(4)
     expect(entries.filter(entry => entry.kind === 'work')).toHaveLength(allSubcategories().length)
     expect(entries.filter(entry => entry.kind === 'growth')).toHaveLength(allGrowthTopics().length)
     expect(entries.filter(entry => entry.kind === 'domain')).toHaveLength(allDomainEntries().length)

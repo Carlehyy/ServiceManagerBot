@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, CircleAlert, Copy, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { Check, CircleAlert, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
@@ -8,13 +8,18 @@ import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+import { Skeleton } from '@/components/ui/skeleton'
+import { SshFailureNotice, SshSetupSteps, SshTrustNotice } from './AcpSshSetupSteps'
 import {
   ACP_NAME_MAX, ACP_TARGET_MAX, checkHostSsh, createHostSshKey, hostFormError, hostFormFrom,
   hostTargetText, profilesUsingHost, sanitizeHost, suggestAcpId, trustHostSsh,
   type AcpHost, type AcpHostInput, type AcpHostOs, type AcpWorkspaceView, type HostFormState,
 } from './acpWorkspace'
 import { errorText } from './policyView'
+import {
+  initialSshSetupState, showSshSteps, sshBusy, sshPrimaryAction, sshSetupReducer, type SshPhase,
+} from './sshSetupFlow'
+import { cn } from '@/lib/utils'
 
 export function AcpHostForm({ host, workspace, locked, onSave, onCancel }: {
   host: AcpHost | null
@@ -88,7 +93,7 @@ export function AcpHostForm({ host, workspace, locked, onSave, onCancel }: {
   </Dialog>
 }
 
-type SshPhase = 'loading' | 'ready' | 'checking' | 'trust' | 'trusting' | 'success'
+const COPY_FAILED = '复制没有成功。点击上方的内容可以全选，再按 Ctrl+C 手动复制。'
 
 export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, completeLabel = '完成并检测环境' }: {
   host: AcpHostInput
@@ -97,29 +102,27 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
   onReady: () => void
   completeLabel?: string
 }) {
-  const [phase, setPhase] = useState<SshPhase>('loading')
-  const [publicKey, setPublicKey] = useState('')
-  const [fingerprint, setFingerprint] = useState('')
-  const [revision, setRevision] = useState(workspaceRevision)
-  const [message, setMessage] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [state, dispatch] = useReducer(sshSetupReducer, workspaceRevision, initialSshSetupState)
+  const [os, setOs] = useState<AcpHostOs>(host.os)
+  const [copyHint, setCopyHint] = useState('')
+  const body = useRef<HTMLDivElement>(null)
+  const primaryButton = useRef<HTMLButtonElement>(null)
+  // 关闭或开始新的请求后，旧请求迟到的结果一律丢弃。
   const sequence = useRef(0)
-  const busy = phase === 'loading' || phase === 'checking' || phase === 'trusting'
+  const { phase, publicKey, fingerprint, revision, message } = state
+  const busy = sshBusy(phase)
+  const showSteps = showSshSteps(phase, publicKey)
+  const primary = sshPrimaryAction(phase, publicKey)
+  const onCopy = (ok: boolean) => setCopyHint(ok ? '' : COPY_FAILED)
 
   const generate = async () => {
     const request = ++sequence.current
-    setPhase('loading')
-    setMessage('')
-    setCopied(false)
+    dispatch({ type: 'generateStarted' })
     try {
       const result = await createHostSshKey(host.id, workspaceRevision)
-      if (request !== sequence.current) return
-      setPublicKey(result.publicKey)
-      setPhase('ready')
+      if (request === sequence.current) dispatch({ type: 'keyGenerated', publicKey: result.publicKey })
     } catch (error) {
-      if (request !== sequence.current) return
-      setMessage(errorText(error, '生成 SSH 公钥失败'))
-      setPhase('ready')
+      if (request === sequence.current) dispatch({ type: 'generateFailed', message: errorText(error, '生成 SSH 公钥失败') })
     }
   }
 
@@ -136,84 +139,108 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
   const check = async () => {
     if (!publicKey) return
     const request = ++sequence.current
-    setPhase('checking')
-    setMessage('')
+    dispatch({ type: 'checkStarted' })
     try {
       const result = await checkHostSsh(host.id, workspaceRevision)
       if (request !== sequence.current) return
       if (result.ok) {
-        setPhase('success')
+        dispatch({ type: 'connectionReady' })
       } else {
-        setFingerprint(result.fingerprint)
-        setRevision(result.revision)
-        setPhase('trust')
+        dispatch({ type: 'trustRequired', fingerprint: result.fingerprint, revision: result.revision })
       }
     } catch (error) {
-      if (request !== sequence.current) return
-      setMessage(errorText(error, 'SSH 连接检查失败'))
-      setPhase('ready')
+      if (request === sequence.current) dispatch({ type: 'checkFailed', message: errorText(error, 'SSH 连接检查失败') })
     }
   }
 
   const trust = async () => {
     if (!fingerprint) return
     const request = ++sequence.current
-    setPhase('trusting')
-    setMessage('')
+    dispatch({ type: 'trustStarted' })
     try {
       await trustHostSsh(host.id, revision, fingerprint)
       if (request !== sequence.current) return
       await check()
     } catch (error) {
-      if (request !== sequence.current) return
-      setMessage(errorText(error, '信任主机指纹失败'))
-      setPhase('trust')
+      if (request === sequence.current) dispatch({ type: 'trustFailed', message: errorText(error, '信任主机指纹失败') })
     }
   }
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(publicKey)
-      setCopied(true)
-      setMessage('')
-    } catch {
-      setMessage('自动复制失败，请手动选择公钥复制。')
-    }
-  }
+  const previous = useRef<SshPhase>(phase)
+  // 焦点被移到正文上时记下来：同一个按钮恢复可用后把焦点还给它，键盘用户可以直接再按一次。
+  const parked = useRef(false)
+  useEffect(() => {
+    const from = previous.current
+    previous.current = phase
+    if (from === phase) return
+    // 指引第一次出现时把焦点移到正文：键盘用户从第 1 步读起，而不是停在「稍后设置」上。
+    if (from === 'loading') { body.current?.focus(); return }
+    // 之后各个阶段里，原来聚焦的按钮可能被禁用或替换（例如「确认指纹并信任」换成「已执行，检查连接」）。
+    // 浏览器要到下一次绘制才收回禁用按钮上的焦点，所以放到本轮渲染之后判断，并把禁用中的按钮也算作落空。
+    const timer = window.setTimeout(() => {
+      const active = document.activeElement as HTMLElement | null
+      const lost = !active || active === document.body || (active as HTMLButtonElement).disabled === true
+      // 与上一阶段是同一个动作（例如检查失败后回到「已执行，检查连接」）且按钮可用时，把焦点还给它。
+      const sameAction = primary !== null && primary === sshPrimaryAction(from, publicKey) && !primaryButton.current?.disabled
+      if (lost) {
+        if (sameAction) { parked.current = false; primaryButton.current?.focus() }
+        else { parked.current = true; body.current?.focus() }
+      } else if (parked.current && active === body.current && sameAction) {
+        parked.current = false
+        primaryButton.current?.focus()
+      }
+    }, 0)
+    return () => { clearTimeout(timer) }
+  }, [phase])
 
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
-    <DialogContent className="sm:max-w-[min(42rem,calc(100%-2rem))]">
-      <DialogHeader>
-        <DialogTitle>设置 {host.name} 的 SSH 连接</DialogTitle>
-        <DialogDescription className="wrap-anywhere">{hostTargetText(host)} · 公钥只用于授权本服务连接目标账号。</DialogDescription>
+    {/* 指引比一般对话框长：正文单独滚动，页脚的「检查连接」始终留在屏幕内。 */}
+    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(46rem,calc(100%-2rem))]">
+      <DialogHeader className="shrink-0">
+        <DialogTitle className="wrap-anywhere pr-6">设置 {host.name} 的 SSH 连接</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          <span className="block">{hostTargetText(host)}</span>
+          <span>在目标电脑执行命令，再回来检查连接。</span>
+        </DialogDescription>
       </DialogHeader>
-      {phase === 'loading' && <div role="status" className="flex items-center justify-center gap-2 py-8 text-muted-foreground"><Spinner />正在生成服务公钥…</div>}
-      {publicKey && <FieldGroup>
-        <Field>
-          <FieldLabel htmlFor="acp-host-public-key">服务公钥</FieldLabel>
-          <Textarea id="acp-host-public-key" readOnly value={publicKey} onFocus={event => event.currentTarget.select()} className="font-mono leading-5 wrap-anywhere" />
-          <FieldDescription>将完整公钥追加到目标账号的 authorized_keys。Windows 管理员账号可能使用 administrators_authorized_keys。</FieldDescription>
-        </Field>
-        <div className="flex justify-end"><Button type="button" variant="outline" onClick={() => void copy()}>
-          {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied ? '已复制' : '复制公钥'}
-        </Button></div>
-      </FieldGroup>}
-      {phase === 'checking' && <p role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner />正在检查 SSH 连接与主机指纹…</p>}
-      {(phase === 'trust' || phase === 'trusting') && <Alert variant="warning">
-        <ShieldCheck /><AlertTitle>首次连接需要确认主机指纹</AlertTitle>
-        <AlertDescription><p>请通过可信渠道核对指纹。只有完全一致时才继续，确认后服务会固定信任此指纹。</p>
-          <code className="block font-mono text-xs leading-5 wrap-anywhere">{fingerprint}</code></AlertDescription>
-      </Alert>}
-      {phase === 'trusting' && <p role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner />正在保存指纹并重新检查…</p>}
-      {phase === 'success' && <Alert variant="success"><Check /><AlertTitle>SSH 连接已就绪</AlertTitle>
-        <AlertDescription>公钥与主机指纹验证完成，可以继续检测 Agent 运行环境。</AlertDescription></Alert>}
-      {message && <Alert variant="destructive"><AlertTitle>SSH 设置未完成</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>}
-      <DialogFooter>
-        {phase === 'success' ? <Button type="button" onClick={onReady}><Check data-icon="inline-start" />{completeLabel}</Button> : <>
-          <Button type="button" variant="ghost" onClick={close}>稍后设置</Button>
-          {!publicKey ? <Button type="button" disabled={busy} onClick={() => void generate()}>{busy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}{busy ? '生成中…' : '重新生成公钥'}</Button>
-            : phase === 'trust' || phase === 'trusting' ? <Button type="button" disabled={busy} onClick={() => void trust()}>{phase === 'trusting' ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}{phase === 'trusting' ? '确认中…' : '确认指纹并信任'}</Button>
-              : <Button type="button" disabled={busy} onClick={() => void check()}>{phase === 'checking' ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}{phase === 'checking' ? '检查中…' : '已配置公钥，检查连接'}</Button>}
+        {/* 没有两步指引时（核对指纹、连接成功、只剩报错）正文自己滚动；有指引时留给指引内部滚动，报错固定在它下方。
+            报错里的「目标电脑还没开启 SSH 服务？」展开后比正文还高：报错区自己滚动，高度不超过屏幕的 45%，上面的指引不会被挤没；
+            与指引区一样外扩一格再留出内边距，贴边的按钮焦点环不会被滚动容器裁掉。 */}
+      <div ref={body} tabIndex={-1}
+        className={cn('flex min-h-0 flex-1 flex-col gap-4 outline-none', !showSteps && 'overscroll-contain overflow-y-auto')}>
+        {/* 等公钥时按指引的真实版式占位，内容到了不会跳动。 */}
+        {phase === 'loading' && <div role="status" className="flex min-h-0 flex-1 flex-col gap-6">
+          <span className="sr-only">正在生成服务公钥…</span>
+          <div className="flex flex-col gap-3"><Skeleton className="h-5 w-40" /><Skeleton className="h-56 w-full" /><Skeleton className="h-8 w-28" /></div>
+          <Skeleton className="h-px w-full" />
+          <div className="flex flex-col gap-3"><Skeleton className="h-5 w-40" /><Skeleton className="h-4 w-full" /><Skeleton className="h-8 w-44" /></div>
+        </div>}
+        {/* 两侧各留出一格并整体外扩一格：贴边的按钮和代码块的焦点环不会被滚动容器裁掉。 */}
+        {showSteps && <div className="-m-1 flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto p-1 overscroll-contain">
+          <SshSetupSteps host={host} publicKey={publicKey} os={os} onOsChange={setOs} onCopy={onCopy} />
+        </div>}
+        {(phase === 'trust' || phase === 'trusting') && <div className="shrink-0">
+          <SshTrustNotice os={os} fingerprint={fingerprint} onCopy={onCopy} />
+        </div>}
+        {phase === 'checking' && <p role="status" className="flex shrink-0 items-center gap-2 text-muted-foreground"><Spinner />正在检查 SSH 连接与主机指纹…</p>}
+        {phase === 'trusting' && <p role="status" className="flex shrink-0 items-center gap-2 text-muted-foreground"><Spinner />正在保存指纹并重新检查…</p>}
+        {phase === 'success' && <Alert variant="success"><Check /><AlertTitle>SSH 连接已就绪</AlertTitle>
+          <AlertDescription>公钥与主机指纹验证完成，可以继续检测 Agent 运行环境。</AlertDescription></Alert>}
+        {message && <div className="-m-1 max-h-[calc(45dvh+0.5rem)] shrink-0 overflow-y-auto overscroll-contain p-1"><SshFailureNotice host={showSteps ? host : undefined} os={os} message={message} onCopy={onCopy} /></div>}
+        {copyHint && <p role="status" className="shrink-0 text-xs text-destructive">{copyHint}</p>}
+      </div>
+      <DialogFooter className="shrink-0">
+        {primary === null ? <Button type="button" onClick={onReady}><Check data-icon="inline-start" />{completeLabel}</Button> : <>
+          <Button type="button" variant="outline" onClick={close}>稍后设置</Button>
+          {primary === 'regenerate' && <Button ref={primaryButton} type="button" disabled={busy} onClick={() => void generate()}>
+            {busy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}{busy ? '生成中…' : '重新生成公钥'}
+          </Button>}
+          {primary === 'trust' && <Button ref={primaryButton} type="button" disabled={busy} onClick={() => void trust()}>
+            {phase === 'trusting' ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}{phase === 'trusting' ? '确认中…' : '确认指纹并信任'}
+          </Button>}
+          {primary === 'check' && <Button ref={primaryButton} type="button" disabled={busy} onClick={() => void check()}>
+            {phase === 'checking' ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}{phase === 'checking' ? '检查中…' : '已执行，检查连接'}
+          </Button>}
         </>}
       </DialogFooter>
     </DialogContent>

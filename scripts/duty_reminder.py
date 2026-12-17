@@ -50,7 +50,7 @@ def main() -> int:
     self_sender = cfg.get("self_sender", "") or "p_ServiceManager"
     bot_name = (cfg.get("bot_display_name")
                 or (self_sender[2:] if self_sender.startswith("p_") else self_sender)
-                or "服务经理Bot")
+                or "服务经理智能团队")
     msg = build_message(bot_name)
     print(f"[{now()}] 消息: {msg}")
 

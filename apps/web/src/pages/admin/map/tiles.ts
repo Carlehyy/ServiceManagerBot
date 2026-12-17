@@ -1,22 +1,20 @@
-import { DOMAINS, GROWTH, RESOURCES, ROLE, SOURCES, WORK } from './data'
+import { DOMAINS, GROWTH, ROLE, WORK } from './data'
 import type {
   DomainEntry,
   GrowthStage,
   GrowthTopic,
   Partner,
-  ResourceEntry,
-  ResourceGroup,
   RoleStatement,
-  SourceDoc,
   WorkCategory,
   WorkSubcategory,
 } from './data/types'
-import { categoryShortLabel, DOMAIN_LANES, RESOURCE_KIND_LABELS } from './labels'
+import { categoryShortLabel, DOMAIN_LANES } from './labels'
 
 /**
  * 作战地图的版式模型：把各部分内容整理成「分区行 → 模块 → 条目」三层。
  * 版式参照变更知识地图——一行一个分区，左侧是竖排的类别条，右侧的淡底模块里平铺条目；
- * 条目的内容与出处仍来自 data/，这里只决定谁和谁排在一起。
+ * 条目的内容与出处仍来自 data/，这里只决定谁和谁排在一起、各占多宽。
+ * 资料与出处不单独成分区：资料入口收在对应工作条目的详情里，出处收在每条详情的末尾。
  */
 
 /** 条目背后的内容：详情面板按它决定展示什么。 */
@@ -27,8 +25,6 @@ export type TileRef =
   | { kind: 'subcategory'; category: WorkCategory; sub: WorkSubcategory }
   | { kind: 'domain'; lane: string; entry: DomainEntry }
   | { kind: 'topic'; stage: GrowthStage; topic: GrowthTopic }
-  | { kind: 'resource'; group: ResourceGroup; entry: ResourceEntry }
-  | { kind: 'source'; doc: SourceDoc }
 
 export interface MapTile {
   id: string
@@ -37,10 +33,6 @@ export interface MapTile {
   hint?: string
   /** 工作小类的全团队序号。 */
   index?: number
-  /** 有地址的条目直接打开原链接，不进详情。 */
-  href?: string
-  /** 暂无地址的材料：置灰显示，点开只看说明。 */
-  pending?: boolean
   /** 关键词筛选时匹配的文本。 */
   text: string
   ref: TileRef
@@ -49,31 +41,19 @@ export interface MapTile {
 export interface MapModule {
   id: string
   title: string
-  /** 标题下的小字：模块的完整名称或范围。 */
+  /** 标题后的一句短说明：放得下就显示，放不下截断，悬停看全文。 */
   note?: string
-  /** 模块整体的入口，例如分组所在的团队空间目录。 */
-  href?: string
-  hrefLabel?: string
   tiles: MapTile[]
 }
 
 export interface MapRow {
   id: string
   label: string
-  /** 行首的一句定位说明。 */
-  intro?: string
   /** 模块按行排开：条目多时分几行，每行的模块并排。 */
   lines: MapModule[][]
-  /** 模块的最小宽度（像素）：决定宽屏下一行最多并排几个模块，窗口变窄时据此换行。 */
-  basis: number
-  /** 辅助色：用于补充说明性质的分区。 */
-  alt?: boolean
 }
 
 const text = (...parts: string[]) => parts.filter(Boolean).join(' ')
-
-/** 模块最小宽度的几档：两列并排的行用宽的，四个模块同排的行用窄的。 */
-const BASIS = { pair: 384, triple: 320, quad: 216 }
 
 const statementTiles = (area: 'duty' | 'boundary', statements: RoleStatement[]): MapTile[] => statements.map(statement => ({
   id: statement.id,
@@ -86,8 +66,6 @@ const statementTiles = (area: 'duty' | 'boundary', statements: RoleStatement[]):
 const roleRow: MapRow = {
   id: 'overview',
   label: '岗位使命',
-  intro: ROLE.positioning,
-  basis: BASIS.pair,
   lines: [
     [
       {
@@ -117,7 +95,6 @@ const roleRow: MapRow = {
 const workModules = (): MapModule[] => WORK.map<MapModule>(category => ({
   id: category.id,
   title: categoryShortLabel(category.id, category.title),
-  note: category.title,
   tiles: category.subcategories.map(sub => ({
     id: sub.id,
     label: sub.title,
@@ -131,41 +108,31 @@ const workModules = (): MapModule[] => WORK.map<MapModule>(category => ({
 const workRow: MapRow = {
   id: 'work',
   label: '工作地图',
-  basis: BASIS.triple,
-  // 条目标题最长的「可用性能力」与「准入质量」同排，各分到更多宽度；其余三类同排。
+  // 条目多的两大类同排，其余三类同排。
   lines: [workModules().slice(0, 2), workModules().slice(2)],
 }
 
 const domainRow = (): MapRow => {
   const domain = DOMAINS[0]
-  return {
-    id: 'domain',
-    label: '领域地图',
-    intro: `${domain.name}：${domain.summary}`,
-    basis: BASIS.quad,
-    lines: [[...DOMAIN_LANES.map<MapModule>(({ kind, label, hint }) => ({
-      id: `domain-${kind}`,
-      title: label,
-      note: hint,
-      tiles: domain[`${kind}s`].map(entry => ({
-        id: entry.id,
-        label: entry.title,
-        hint: entry.points[0],
-        text: text(entry.title, ...entry.points),
-        ref: { kind: 'domain', lane: label, entry },
-      })),
-    }))]],
-  }
+  const lanes = DOMAIN_LANES.map<MapModule>(({ kind, label, hint }) => ({
+    id: `domain-${kind}`,
+    title: label,
+    note: hint,
+    tiles: domain[`${kind}s`].map(entry => ({
+      id: entry.id,
+      label: entry.title,
+      hint: entry.points[0],
+      text: text(entry.title, ...entry.points),
+      ref: { kind: 'domain', lane: label, entry },
+    })),
+  }))
+  return { id: 'domain', label: '领域地图', lines: [lanes.slice(0, 2), lanes.slice(2)] }
 }
 
-const growthRow: MapRow = {
-  id: 'growth',
-  label: '成长路径',
-  basis: BASIS.quad,
-  lines: [[...GROWTH.map<MapModule>(stage => ({
+const growthRow = (): MapRow => {
+  const stages = GROWTH.map<MapModule>(stage => ({
     id: stage.id,
     title: stage.title,
-    note: stage.desc,
     tiles: stage.topics.map(topic => ({
       id: topic.id,
       label: topic.title,
@@ -173,63 +140,12 @@ const growthRow: MapRow = {
       text: text(topic.title, ...topic.points),
       ref: { kind: 'topic', stage, topic },
     })),
-  }))]],
-}
-
-const groupModule = (id: string): MapModule => {
-  const group = RESOURCES.find(item => item.id === id)
-  if (!group) throw new Error(`资料分组不存在：${id}`)
-  return {
-    id: group.id,
-    title: group.title,
-    href: group.url,
-    hrefLabel: group.urlLabel,
-    tiles: group.entries.map(entry => ({
-      id: entry.id,
-      label: entry.title,
-      hint: entry.note,
-      href: entry.url,
-      pending: !entry.url,
-      text: text(entry.title, entry.note, RESOURCE_KIND_LABELS[entry.kind]),
-      ref: { kind: 'resource', group, entry },
-    })),
-  }
-}
-
-const resourcesRow: MapRow = {
-  id: 'resources',
-  label: '资料索引',
-  basis: BASIS.pair,
-  // 条目标题最长的两组各占半行；其余按用途两两同排。
-  lines: [
-    ['res-role', 'res-c1'].map(groupModule),
-    ['res-c2', 'res-c3'].map(groupModule),
-    ['res-c4', 'res-c5'].map(groupModule),
-    ['res-plan', 'res-entry'].map(groupModule),
-  ],
-}
-
-const sourcesRow: MapRow = {
-  id: 'sources',
-  label: '资料来源',
-  basis: BASIS.quad,
-  alt: true,
-  lines: [[{
-    id: 'source-list',
-    title: '地图内容引用的材料',
-    tiles: SOURCES.map(doc => ({
-      id: `source-${doc.id}`,
-      label: text(doc.title, doc.version),
-      hint: doc.note,
-      pending: true,
-      text: text(doc.title, doc.version),
-      ref: { kind: 'source', doc },
-    })),
-  }]],
+  }))
+  return { id: 'growth', label: '成长路径', lines: [stages.slice(0, 2), stages.slice(2)] }
 }
 
 /** 页面上的分区行，自上而下。 */
-export const MAP_ROWS: readonly MapRow[] = [roleRow, workRow, domainRow(), growthRow, resourcesRow, sourcesRow]
+export const MAP_ROWS: readonly MapRow[] = [roleRow, workRow, domainRow(), growthRow()]
 
 const TILES: MapTile[] = MAP_ROWS.flatMap(row => row.lines.flat().flatMap(module => module.tiles))
 const TILE_BY_ID = new Map(TILES.map(tile => [tile.id, tile]))
@@ -237,23 +153,43 @@ const TILE_BY_ID = new Map(TILES.map(tile => [tile.id, tile]))
 export const allTiles = (): MapTile[] => TILES
 export const tileById = (id: string): MapTile | undefined => TILE_BY_ID.get(id)
 
+const TILE_GAP = 10
+const TILE_PADDING = 22
+/** 工作条目前面的序号：两位数字加上与标题的间距。 */
+const INDEX_WIDTH = 22
+const MODULE_PADDING = 20
+/** 文字宽度只是估算，每个条目再留一点余量，免得差一两像素就把单行标题挤成两行。 */
+const TILE_SLACK = 6
+
 /**
- * 条目方块的最小列宽：让最长的标题折成两行也放得下（正文 14px，一个汉字占一格）。
- * 带序号的工作条目再留出序号的位置，否则文字会被挤到第三行而截断。
+ * 14px 字号下的单字宽度，按浏览器实测取近似值：汉字 14px；
+ * 字母数字在 5–11px 之间，大写偏宽、小写与数字居中，按大写 10、小写 8、数字 9、其余符号 5 估算。
  */
-export function tileMinWidth(label: string, indexed = false): number {
-  const perLine = Math.ceil(label.length / 2)
-  return Math.max(96, perLine * 14 + 26 + (indexed ? 24 : 0))
+const charWidth = (char: string) => {
+  const code = char.charCodeAt(0)
+  if (code > 0x2e7f) return 14
+  if (code >= 65 && code <= 90) return 10
+  if (code >= 97 && code <= 122) return 8
+  if (code >= 48 && code <= 57) return 9
+  return 5
 }
 
-/** 模块里条目的网格：按最宽的一条定列宽，放得下几列就排几列。 */
-export function moduleGrid(module: MapModule): string {
-  const min = Math.max(...module.tiles.map(tile => tileMinWidth(tile.label, tile.index !== undefined)))
-  return `repeat(auto-fill, minmax(min(100%, ${min}px), 1fr))`
+/** 条目文字单行排开时的宽度；只用于伸缩的估算，实际宽度由浏览器排版决定。 */
+export function tileTextWidth(tile: MapTile): number {
+  const chars = Array.from(tile.label)
+  return Math.ceil(chars.reduce((sum, char) => sum + charWidth(char), 0) + TILE_PADDING + (tile.index !== undefined ? INDEX_WIDTH : 0))
 }
 
-/** 同一行里按内容分宽：标题长的模块分到更多宽度。 */
-export function moduleGrow(module: MapModule): number {
-  const longest = Math.max(0, ...module.tiles.map(tile => tile.label.length))
-  return Math.max(2, Math.min(6, longest / 6))
+/**
+ * 条目在模块里的伸缩：伸展权重取单行文字宽，行内有富余时按文字长短分摊；
+ * 最小宽度略高于单行文字宽的一半，放不下时文字折成两行而不是被挤出去。
+ */
+export function tileFlex(tile: MapTile): { grow: number; minWidth: number } {
+  const natural = tileTextWidth(tile)
+  return { grow: natural, minWidth: Math.ceil(natural / 2) + TILE_SLACK }
+}
+
+/** 模块在一行里的伸缩：基准与伸展权重都取条目单行排开的总宽（含余量），同一行放不下时按条目多少分摊增减。 */
+export function moduleBasis(module: MapModule): number {
+  return module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile) + TILE_SLACK, TILE_GAP * (module.tiles.length - 1)) + MODULE_PADDING
 }

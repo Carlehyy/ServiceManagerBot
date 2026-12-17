@@ -117,7 +117,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    document.title = '服务经理Bot · 服务工作台'
+    document.title = '服务经理智能团队 · 服务工作台'
     // 不在身份返回前规范化 / 或 /admin*：原始深链由 enter 按真实角色一次性分流。
     const onNavigate = () => {
       const currentUser = userRef.current

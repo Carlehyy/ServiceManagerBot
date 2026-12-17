@@ -114,7 +114,7 @@ MCP `send_message` 只能做一件事：**以某个 WeLink 工号的身份，给
 | `isError` + `actor_not_allowed` | 后台账号没绑工号 | 请机主经 `PUT /api/admin/access-policy` 的 `adminBindings` 绑定工号 |
 | `isError` + `push_not_allowed` / `recipient_out_of_scope` | 角色没开即时派发，或收件人不在范围里 | 由机主经 `PUT /api/admin/access-policy` 或修改配置开启即时派发 / 调整推送范围，保存策略 |
 | `isError` + `recipient_not_allowed` | 收件人未列名或被拉黑 | 消息路由 → 人员名单 |
-| `isError` + `send_failed` | 服务经理Bot 没连上 WeLink 网关，或网关拒收 | 检查网关 4080 与进程日志 |
+| `isError` + `send_failed` | 服务经理智能团队 没连上 WeLink 网关，或网关拒收 | 检查网关 4080 与进程日志 |
 | `isError` + `rate_limited` | 触发限流 | 稍后重试 |
 
 服务端是**无状态**的 Streamable HTTP：不分配会话、不提供服务器推送，`initialize` 之后发 `notifications/initialized`（回 202）即可调用工具。

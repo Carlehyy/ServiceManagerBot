@@ -1,4 +1,4 @@
-import type { MapTile } from './tiles'
+import type { MapRow, MapTile } from './tiles'
 
 function termsOf(query: string): string[] {
   return Array.from(new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean)))
@@ -11,7 +11,7 @@ function matches(text: string, terms: string[]): boolean {
 
 /**
  * 按关键词筛选地图条目：空格分词，所有词都出现在条目的标题或内容里才算命中。
- * 返回命中的条目 id；页面据此把没命中的条目变淡，布局保持不动。
+ * 返回命中的条目 id，供搜索浮层整理分组结果。
  */
 export function filterTiles(query: string, tiles: readonly MapTile[]): Set<string> {
   const terms = termsOf(query)
@@ -23,19 +23,16 @@ export function filterTiles(query: string, tiles: readonly MapTile[]): Set<strin
   return hits
 }
 
-export interface TextSegment {
-  text: string
-  hit: boolean
-}
+const rowTiles = (row: MapRow): MapTile[] => row.lines.flat().flatMap(module => module.tiles)
 
-/** 把文本按命中的词切成片段，供页面高亮；长词优先，避免「演练」抢了「演练体系」。 */
-export function splitByTerms(text: string, query: string): TextSegment[] {
-  const terms = termsOf(query).sort((a, b) => b.length - a.length)
-  if (terms.length === 0) return [{ text, hit: false }]
-  const pattern = new RegExp(`(${terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
-  const wanted = new Set(terms)
-  return text
-    .split(pattern)
-    .filter(part => part !== '')
-    .map(part => ({ text: part, hit: wanted.has(part.toLowerCase()) }))
+/**
+ * 搜索浮层的结果：空关键词列出全部条目，有关键词时只保留命中项。
+ * 分区和条目都沿用地图原有顺序，没有命中条目的分区不出现在结果里。
+ */
+export function groupHits(query: string, rows: readonly MapRow[]): Array<{ row: MapRow; tiles: MapTile[] }> {
+  const hits = query.trim() === '' ? null : filterTiles(query, rows.flatMap(rowTiles))
+  return rows.flatMap(row => {
+    const tiles = rowTiles(row).filter(tile => hits === null || hits.has(tile.id))
+    return tiles.length > 0 ? [{ row, tiles }] : []
+  })
 }
