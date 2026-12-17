@@ -1,4 +1,4 @@
-import Fastify from "fastify"
+import Fastify, { type FastifyRequest } from "fastify"
 import fastifyStatic from "@fastify/static"
 import { existsSync } from "node:fs"
 import path from "node:path"
@@ -57,10 +57,16 @@ export async function startServers(opts: HttpOptions) {
     getAccount: (id) => auth.activeCredentialStamp(id),
     upstream,
   })
-  const mcpAddress = () => integrationSettings
-    ? { mcpUrl: integrationSettings.url.href, remoteMcp: true }
-    : { mcpUrl: ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
-        ? `http://${ports.host === "::1" ? "[::1]" : ports.host.toLowerCase()}:${ports.ui}${XIAOLUBAN_MCP_PATH}` : null, remoteMcp: false }
+  // MCP 地址的主机名跟随用户实际访问的主机名，端口固定为 UI 入口（MCP 只挂在 UI 应用上）；
+  // 配置了专用 HTTPS 监听时给对外地址。入口本身始终挂载，是否放行由 mcp-routes 按
+  // “真实连接来源 + Host 回环”逐请求复核，局域网明文连接仍被拒。
+  const mcpAddress = (req: FastifyRequest) => {
+    if (integrationSettings) return { mcpUrl: integrationSettings.url.href, remoteMcp: true }
+    const fallbackHost = ports.host === "::1" ? "[::1]" : ports.host.toLowerCase()
+    // 去掉 Host 头里的端口（保留 IPv6 方括号），只取主机名；MCP 端口用 UI 端口。
+    const hostname = (req.headers.host ?? `${fallbackHost}:${ports.ui}`).replace(/:\d+$/, "")
+    return { mcpUrl: `${req.protocol}://${hostname}:${ports.ui}${XIAOLUBAN_MCP_PATH}`, remoteMcp: false }
+  }
   const adminWithIntegrations = { ...admin, xiaoluban: { service: xiaoluban, mcpAddress } }
 
   const adminApp = Fastify({ logger: false })
@@ -90,10 +96,9 @@ export async function startServers(opts: HttpOptions) {
       await registerMcpMessageRoutes(instance, { baseDir: admin.baseDir, auth, push })
     })
   }
-  // 仅在本机后台的管理权限边界上提供小鲁班 MCP，不扩展已有两个入口。
-  if (["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())) {
-    registerXiaolubanMcpRoutes(uiApp, { service: xiaoluban, limiter: integrationLimiter })
-  }
+  // 小鲁班 MCP 与后台页面同入口挂载；明文请求是否放行由 mcp-routes 逐请求按回环来源复核，
+  // 因此非回环绑定（如 0.0.0.0）下本机回环访问仍可用，局域网明文连接仍被拒。不扩展已有两个入口。
+  registerXiaolubanMcpRoutes(uiApp, { service: xiaoluban, limiter: integrationLimiter })
   if (opts.webDir && existsSync(opts.webDir)) {
     await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
     uiApp.setNotFoundHandler((req, reply) => {

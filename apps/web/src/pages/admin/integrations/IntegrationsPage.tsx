@@ -351,7 +351,7 @@ export function IntegrationsPage() {
 
   const data = loadState.data
   const configured = data?.connection.configured ?? false
-  return <div className="flex w-full min-w-0 max-w-4xl flex-col gap-4">
+  return <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
     <PageHead title="外部集成" desc="管理你自己的连接。每个账号各自配置，其他人看不到。" right={
       <Button type="button" variant="outline" disabled={refreshing || pending !== null} onClick={() => void load()}>
         {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新

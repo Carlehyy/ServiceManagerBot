@@ -95,7 +95,7 @@ export interface AdminDeps {
   /** 每成员主机 SSH 密钥与信任服务；多端口实例应共享同一个服务以共用主机锁。缺省由路由模块自行构造。 */
   acpSsh?: AcpSshService
   /** 两个管理应用共用同一个外部集成服务实例。 */
-  xiaoluban?: { service: XiaolubanService; mcpAddress: () => IntegrationMcpAddress }
+  xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {

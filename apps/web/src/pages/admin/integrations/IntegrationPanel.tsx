@@ -243,6 +243,6 @@ function McpAddress({ url, remote }: { url: string | null; remote: boolean }) {
         {copyState === 'copied' ? 'MCP 地址已复制。' : copyState === 'failed' ? '自动复制不可用，已选中地址，请手动复制。' : ''}
       </p>
     </> : <p className="text-xs text-muted-foreground">MCP 地址未配置；配置地址后才能接入客户端。</p>}
-    {!remote && <p className="text-xs text-muted-foreground">未配置异机访问地址；后台本机地址只能在后台所在机器使用，不能直接在其它机器使用。</p>}
+    {!remote && url && <p className="text-xs text-muted-foreground">此地址仅后台所在机器可用；异机接入需为后台配置专用 HTTPS 监听。</p>}
   </div>
 }
