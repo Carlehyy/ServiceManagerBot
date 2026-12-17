@@ -13,7 +13,7 @@
 | 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
 | 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机 | `users/` |
-| 配置 | 外部集成 | `/integrations` | 空页（建设中） | `coming-soon/` |
+| 配置 | 外部集成 | `/integrations` | 管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理独立 MCP 密钥；仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
 

@@ -57,7 +57,12 @@ describe('管理后台最小路由', () => {
   })
 
   it('admin 只在管理员工作区内活动：平台深链、旧地址与未知路径都回用户管理并丢弃旧锚点', () => {
-    for (const p of ['/map', '/users', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
+    // 外部集成是平台工作区页面，管理员地址进入时同样回用户管理。
+    expect(normalizeRoute('/integrations', 'admin')).toBe('/admin/users')
+    expect(resolveAuthorizedLocation(at('/integrations?from=sidebar'), 'admin')).toEqual({
+      route: '/admin/users', url: '/admin/users?from=sidebar', section: '',
+    })
+    for (const p of ['/map', '/users', '/integrations', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
       expect(normalizeRoute(p, 'admin')).toBe('/admin/users')
     }
     expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'admin')).toEqual({
@@ -170,6 +175,8 @@ describe('站内导航落点', () => {
     expect(resolveNav(at('/map'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
     expect(resolveNav(at('/admin/feedback'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
     expect(resolveNav(at('/admin/users'), at('/admin/feedback'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
+    // 外部集成也是平台页面：管理员点它仍停在用户管理。
+    expect(resolveNav(at('/integrations'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
   })
 
   it('认证入口按角色替换根路径落点并保留查询串', () => {

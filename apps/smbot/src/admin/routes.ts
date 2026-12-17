@@ -40,6 +40,8 @@ import {
 import { registerAcpSshRoutes, type AcpSshService } from "./acp-ssh.js"
 import type { FeedbackStore } from "./feedback-store.js"
 import { registerFeedbackRoutes } from "./feedback.js"
+import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
+import type { XiaolubanService } from "../integrations/service.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -96,6 +98,8 @@ export interface AdminDeps {
   acpSsh?: AcpSshService
   /** 意见反馈存储；多端口实例应共享同一个存储（读-改-写与限频窗口都在进程内）。缺省按数据模式落 data/ 下的文件。 */
   feedback?: FeedbackStore
+  /** 两个管理应用共用同一个外部集成服务实例。 */
+  xiaoluban?: { service: XiaolubanService; mcpAddress: () => IntegrationMcpAddress }
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -373,6 +377,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   // 账号管理：授权、同源与 no-store 绑定在账号路由自身的守卫上，只接受管理员 Cookie 会话。
   registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
+  if (deps.xiaoluban) registerXiaolubanAdminRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token, ...deps.xiaoluban })
 
   // 意见反馈：用户侧按 Cookie 会话归属隔离，管理侧由处理器强制管理员；no-store、同源与首次改密门禁沿用全局钩子。
   // 提交接口在读取请求体之前先过路由门禁（身份 / 长度 / 并发 / 限频），被全局钩子拒绝的写请求的审计沿用 auditDenied。

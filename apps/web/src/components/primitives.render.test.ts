@@ -435,6 +435,9 @@ describe('应用外壳', () => {
     expect(platformHtml).not.toContain('返回平台工作区')
     expect(platformHtml).not.toContain('用户管理')
     expect(platformHtml).not.toContain('用户反馈')
+    // 外部集成只从平台工作区进入：「配置」分组里有它，管理员侧栏里没有。
+    expect(platformHtml).toContain('aria-label="配置"')
+    expect(platformHtml).toContain('>外部集成</span>')
     expect(sidebar({ route: '/admin/users' })).not.toContain('返回平台工作区')
     expect(sidebar({ route: '/admin/feedback' })).not.toContain('返回平台工作区')
   })
@@ -549,7 +552,7 @@ describe('应用外壳', () => {
   })
 
   it('顶栏：当前页面导航在最左，右侧从左到右是搜索与主题切换', () => {
-    const header = (route: '/map' | '/admin/users' | '/admin/feedback', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
+    const header = (route: '/map' | '/integrations' | '/admin/users' | '/admin/feedback', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(WorkspaceHeader, { route }, tools)
     ))
     const html = header('/map', [
@@ -581,6 +584,15 @@ describe('应用外壳', () => {
     expect(feedback).toContain('管理员工作区')
     expect(feedback).toContain('用户反馈')
     expect(feedback).not.toContain('平台工作区')
+
+    // 外部集成属于平台工作区：面包屑仍是「平台工作区」，搜索照常挂载。
+    const integrations = header('/integrations', [
+      createElement(GlobalSearch, { key: 'search', navigate: () => {} }),
+      createElement(ThemeToggle, { key: 'theme' }),
+    ])
+    expect(integrations).toContain('平台工作区')
+    expect(integrations).not.toContain('管理员工作区')
+    expect(integrations).toContain('搜索页面或功能')
   })
 
   it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {

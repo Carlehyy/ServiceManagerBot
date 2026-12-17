@@ -18,7 +18,7 @@ import { nowText } from "../logger.js"
 
 export const ADMIN_AUDIT_NAME = "admin-audit.jsonl"
 
-export type AdminAuditCategory = "本机执行" | "定时任务" | "对外派发" | "名单与策略"
+export type AdminAuditCategory = "本机执行" | "定时任务" | "对外派发" | "名单与策略" | "外部集成"
 
 export interface AdminAuditRecord {
   ts: string

@@ -397,6 +397,13 @@ export class AuthService {
     return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
   }
 
+  /** 专用凭据签发与调用时实时重查；不返回密码哈希或任何会话信息。 */
+  activeCredentialStamp(userId: number): { id: number; credentialsVersion: number } | null {
+    const row = this.users().find((user) => user.id === userId)
+    if (!row?.enabled || row.mustChangePassword) return null
+    return { id: row.id, credentialsVersion: row.credentialsVersion }
+  }
+
   /** 指定账号是否处于启用状态；账号不存在或存储不可用时为 false。 */
   isAccountEnabled(userId: number): boolean {
     return this.users().find((row) => row.id === userId)?.enabled === true

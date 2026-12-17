@@ -1,22 +1,11 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { DigitalEmployeePage, IntegrationsPage, TodoPage } from './pages'
+import { DigitalEmployeePage, TodoPage } from './pages'
 
 /** 建设中占位页的静态渲染回归：页面名称、空态文案与分区锚点在 node 环境即可锁定。 */
 describe('建设中占位页', () => {
   const html = (page: () => React.JSX.Element) => renderToStaticMarkup(createElement(page))
-
-  it('无分区的占位页显示自己的页面名称与一块「建设中」空态', () => {
-    for (const [page, title] of [[IntegrationsPage, '外部集成']] as const) {
-      const out = html(page)
-      expect(out).toContain(`<h1 class="truncate text-lg font-semibold tracking-tight">${title}</h1>`)
-      expect(out.match(/data-slot="empty"/g)).toHaveLength(1)
-      expect(out).toContain('data-slot="empty-icon" data-variant="icon"')
-      expect(out.match(/新功能尚未开放/g)).toHaveLength(1)
-      expect(out).toContain(`${title}正在建设中，上线后将在此提供。`)
-    }
-  })
 
   it('有分区的页面：每个分区一块空态，锚点 id 与侧栏二级菜单同源', () => {
     const out = html(TodoPage)
