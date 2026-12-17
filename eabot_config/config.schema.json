@@ -7,7 +7,7 @@
   "properties": {
     "access_policy": {
       "type": "object",
-      "description": "TypeScript 权限配置 v1，通过后台用户配置、角色配置和助手配置管理。缺失或无效时拒绝业务消息及主动推送。启用 Agent 的非游客角色可用 agentId 引用 acp-workspace.json 中已登记且归属启用管理员账号的 SSH ACP 助手；普通成员的个人助手不能进入共享角色。助手只支持 ZCode、CodeAgent 3.x、DeepSeek 三种预设，启动命令和参数由服务端固定。",
+      "description": "TypeScript 权限配置 v1，通过后台用户配置、角色配置和助手配置管理。缺失或无效时拒绝业务消息及主动推送。启用 Agent 的非游客角色可用 agentId 引用 acp-workspace.json 中已登记且归属启用管理员账号的 ACP 助手（经用户电脑上的常驻 Daemon 运行，不再使用 SSH）；普通成员的个人助手不能进入共享角色。助手只支持 ZCode、CodeAgent 3.x、DeepSeek 三种预设，启动命令和参数由服务端固定。",
       "required": ["version", "people", "blocked", "roles", "adminBindings"],
       "properties": {
         "version": {"const": 1},
@@ -26,7 +26,7 @@
               "agentId": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_-]{0,47}$",
-                "description": "角色显式分配的助手 ID，取值为 acp-workspace.json 中已登记且归属启用管理员账号的 SSH 助手 ID。开启 Agent 的管理员和自定义角色可绑定，同一助手最多分配给一个角色；普通成员的个人助手不能用于共享角色。省略时该角色未开通智能问答。"
+                "description": "角色显式分配的助手 ID，取值为 acp-workspace.json 中已登记且归属启用管理员账号的 ACP 助手 ID（助手经用户电脑上的常驻 Daemon 运行，不再使用 SSH）。开启 Agent 的管理员和自定义角色可绑定，同一助手最多分配给一个角色；普通成员的个人助手不能用于共享角色。省略时该角色未开通智能问答。"
               },
               "push": {
                 "type": "object",

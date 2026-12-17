@@ -12,13 +12,16 @@
  * - 不创建 GatewayClient（不连真实网关）；管理面 hostDiagnostics=false（不做本机端口探测与 PM2 操作）；
  *   回调入口传 { disabled: true }（/send、/review 一律 410）。
  * - Agent 后端走真实装配（assembleBot 不注入 Agent、不用 legacyTestMode）：AcpAgentRouter 按助手工作区
- *   （acp-workspace.json：一台合成 SSH 主机、两个归属管理员账号的托管助手）路由，启动计划由夹具替换为
- *   本仓库 tests/fixtures/fake-acp.mjs 的 ok 或 preview_models 场景（不联网、不发起 SSH、除日志文件外不写任何文件）。
+ *   （acp-workspace.json：一台合成 Windows Daemon 主机、两个归属管理员账号的托管助手）路由，连接来源由夹具
+ *   替换为基于本仓库 tests/fixtures/fake-acp.mjs 的 preview_models 场景（不联网、不连接 Daemon、除日志文件外
+ *   不写任何文件）。
  * - 共享角色只能绑定管理员名下的助手：注册表的归属判定与 http/server.ts 一样接到本夹具的合成账号库。
- *   主机的公钥生成、连接检查与指纹信任需要真实 SSH，本夹具一律返回 503「当前实例未启用真实 SSH 操作」。
+ *   默认不启动 Daemon 接入（电脑一律按离线）；开启 ACP_PREVIEW_DAEMON 时只在本机回环端口上监听，
+ *   由测试用的假 Daemon 连接，环境检测与安装仍走内存假通道，不接触任何真实主机。
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
+ *   成员账号（仅 ACP_PREVIEW_DAEMON=1）：h00920100 / acp-preview-member
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -29,6 +32,14 @@
  * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
  * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
  *
+ * 可选 Daemon 通道（验证「添加电脑 / 电脑状态 / 升级」几组界面行为时开启）：
+ *   ACP_PREVIEW_DAEMON=1                在独立空闲回环端口上启动真实接入监听（TLS，注入 fixtures/tls 的测试证书），
+ *                                       并种一个成员角色的合成账号；
+ *   ACP_PREVIEW_DAEMON_RELEASE_VERSION 平台安装包版本（缺省 0.2.0；假 Daemon 缺省上报 0.1.0，因此页面有升级入口）。
+ * 成员账号的工号/密码固定并打印在预览日志里：管理员角色访问平台页面会回 /admin/users（既有设计），
+ * 所以「我的电脑」等页面必须用成员账号打开。未开启 ACP_PREVIEW_DAEMON 时行为与之前完全一致
+ * （Daemon 功能落到 disabledDaemon：enabled=false、pairingEnabled=false、release=null）。
+ *
  * 员工目录（消息路由页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
  * 默认不写目录 Cookie：首屏演示「目录不可用 → 只显示工号」的回落；在基目录执行以下任一操作后点「重试」或走登录即恢复：
  *   - 写 eabot_config/smbot_w3_cookie.txt，内容为桩 Cookie（stub_session=good）；
@@ -36,15 +47,19 @@
  * 目录登录的长轮询由本地假实现接管，登录页地址只是占位，不会请求真实 SSO。
  * ACP_PREVIEW_DIRECTORY_READY=1 可在启动时就写好 Cookie（跳过不可用演示）。
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { X509Certificate, randomBytes } from "node:crypto"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { AcpRegistry } from "../../src/agent/acp/registry.js"
-import { acpPresetSpecs, type AcpHost } from "../../src/agent/acp/launch.js"
+import { acpPresetIds } from "../../src/agent/acp/launch.js"
+import { publicKeyFingerprint, type DaemonTlsMaterial } from "../../src/agent/acp/daemon-tls.js"
 import { ACP_WORKSPACE_FILE, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace } from "../../src/agent/acp/workspace.js"
-import { toEnvironment, type AcpEnvironments } from "../../src/agent/acp/environments.js"
+import { createAcpEnvironments, type AcpEnvironments } from "../../src/agent/acp/environments.js"
+import { LocalAcpConnection } from "./local-acp.js"
+import { startDaemonHarness, type DaemonHarness } from "./daemon-harness.js"
 import { AgentSessionStore } from "../../src/agent/session-store.js"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessRole } from "../../src/acl/access-policy.js"
 import { AuthService } from "../../src/admin/auth.js"
@@ -75,12 +90,22 @@ const ACP_PERSON = "h00920002" // 新 ACP 会话的主人（reviewer 角色，�
 const BLOCKED_PERSON = "h00920003" // 黑名单里的合成人员（员工目录里查不到，用来验证只显示工号）
 const AGENT_ID = "preview_agent"
 const HOST_ID = "preview_host"
+/** 环境检测失败演示用的合成电脑 ID（不在工作区里，只用于触发固定错误码）。 */
+const OFFLINE_HOST_ID = "preview_offline_host"
 /** AuthService 首次启动种入的管理员账号 id；主机与助手都归属它，才能被共享角色绑定。 */
 const ADMIN_OWNER_ID = 1
 const HIST_SLOT = `pi:chat|dm_${HIST_PERSON}|public|main`
 const HIST_PI_SESSION = "pi-sess-preview-0001"
 const HIST_AT = "2026-11-20 09:30:00"
 const NO_PUSH = { scope: "reply_only" as const, recipients: [] as string[], immediate: false }
+
+/** 可选 Daemon 通道的合成数据：安装包版本、成员账号。 */
+const DAEMON_MODE = process.env.ACP_PREVIEW_DAEMON === "1"
+const DAEMON_RELEASE_VERSION = process.env.ACP_PREVIEW_DAEMON_RELEASE_VERSION?.trim() || "0.2.0"
+/** 假 Daemon 上报的旧版本：与安装包版本不同，页面才会显示升级入口。 */
+const DAEMON_FAKE_VERSION = "0.1.0"
+const MEMBER_USER = "h00920100"
+const MEMBER_PASSWORD = "acp-preview-member"
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -149,11 +174,10 @@ function seed(baseDir: string): void {
   const workspace = parseWorkspace({
     version: WORKSPACE_VERSION,
     hosts: [{
-      id: HOST_ID, ownerId: ADMIN_OWNER_ID, name: "预览 SSH 主机", kind: "ssh",
-      os: "linux", target: `preview@127.0.0.1`,
+      id: HOST_ID, ownerId: ADMIN_OWNER_ID, name: "预览 Windows 电脑", kind: "daemon", os: "windows",
     }],
     profiles: [[AGENT_ID, "预览问答助手"], ["preview_admin", "预览管理员助手"]].map(([id, name]) => ({
-      id, ownerId: ADMIN_OWNER_ID, name, preset: "zcode", hostId: HOST_ID, cwd: "/home/preview",
+      id, ownerId: ADMIN_OWNER_ID, name, preset: "zcode", hostId: HOST_ID, cwd: "C:\\preview",
     })),
   })
   mkdirSync(path.join(baseDir, "logs"), { recursive: true })
@@ -203,20 +227,49 @@ async function pickPort(envName: string, taken: Set<number>): Promise<number> {
   throw new Error("无法分配空闲回环端口")
 }
 
-/** 每次预览独立的内存环境，目标 offline.invalid 可模拟检测失败。 */
+/** 每次预览独立的内存环境通道：目标是固定的合成电脑 ID，可模拟检测失败与安装成功。 */
 function previewEnvironments(): AcpEnvironments {
   const installed = new Set<string>()
-  const key = (id: string, host?: AcpHost) => JSON.stringify([host?.kind, host?.target, host?.port, id])
-  return {
-    async inspect(host) {
-      if (host?.target === "offline.invalid") throw new Error("synthetic host unavailable")
-      const environments = acpPresetSpecs(Boolean(host)).map(spec => {
-        const seeded = host ? spec.id === "codex" : spec.id === "opencode" || spec.id === "claude"
-        return toEnvironment(spec, seeded || installed.has(key(spec.id, host)))
-      })
-      return { environments, ...(host ? { defaultCwd: "/home/preview" } : {}) }
+  return createAcpEnvironments({
+    async inspect(hostId) {
+      if (hostId === OFFLINE_HOST_ID) throw new Error("synthetic host unavailable")
+      return {
+        home: "C:\\preview",
+        installed: [...installed],
+        missing: acpPresetIds().filter(id => !installed.has(id)).map(id => ({ id, code: null })),
+      }
     },
-    async install(id, host) { installed.add(key(id, host)) },
+    async install(_hostId, preset) { installed.add(preset) },
+  })
+}
+
+/**
+ * 成员角色的合成账号：管理员访问平台页面会被路由带回 /admin/users（既有设计），
+ * 所以「我的电脑 / 添加电脑」这些页面只能用成员账号打开。先建账号再改成固定口令，
+ * 避免 mustChangePassword 把页面挡在首次改密门禁前。
+ */
+function seedMemberAccount(auth: AuthService): { id: number; username: string; password: string } {
+  const created = auth.createPlatformUser({
+    username: MEMBER_USER, name: "预览成员", email: `${MEMBER_USER}@example.com`, role: "user",
+  })
+  if (!created.ok) throw new Error(`无法种入成员账号（${created.code}）`)
+  const changed = auth.changePassword(created.user.id, created.initialPassword, MEMBER_PASSWORD)
+  if (changed !== "ok") throw new Error(`无法设置成员账号口令（${changed}）`)
+  return { id: created.user.id, username: created.user.username, password: MEMBER_PASSWORD }
+}
+
+/**
+ * Daemon 接入监听的测试证书材料（fixtures/tls，平台不再生成任何证书存储内容）。
+ * 证书与私钥是一对固定夹具；Daemon 固定的公钥指纹由证书算出。
+ */
+function previewTlsMaterial(): DaemonTlsMaterial {
+  const cert = readFileSync(path.join(HERE, "tls", "server-cert.pem"), "utf8")
+  return {
+    key: readFileSync(path.join(HERE, "tls", "server-key.pem"), "utf8"),
+    cert,
+    fingerprint: publicKeyFingerprint(cert),
+    notAfter: new Date(new X509Certificate(cert).validTo).toISOString(),
+    names: [],
   }
 }
 
@@ -232,7 +285,7 @@ async function main(): Promise<void> {
   seed(baseDir)
   log("预览", `已播种合成数据到 ${baseDir}`)
 
-  // 预览中的新增助手同样隔离：任何预设、SSH 和 WSL 目标都只启动合成适配器。
+  // 预览中的新增助手同样隔离：任何预设、任何电脑都只启动合成适配器。
   let failures = Number(process.env.ACP_PREVIEW_POLICY_READ_FAILURES ?? 0) === 2 ? 2 : 0
   class PreviewAuth extends AuthService {
     override listUsers(): ReturnType<AuthService["listUsers"]> {
@@ -246,9 +299,12 @@ async function main(): Promise<void> {
   }
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
-  const registry = new AcpRegistry(configDir, profile => ({
+  // 可选 Daemon 通道：成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1。
+  const member = DAEMON_MODE ? seedMemberAccount(auth) : null
+  const registry = new AcpRegistry(configDir, agent => new LocalAcpConnection({
     command: process.execPath, args: [FAKE_ACP, "preview_models"], cwd: baseDir,
-    sessionCwd: profile.cwd, model: profile.model, env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
+    sessionCwd: agent.profile.cwd, model: agent.profile.model,
+    env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
   }))
   registry.isAdminOwner = ownerId => auth.isAdminOwner(ownerId)
   const seeded = registry.catalog()
@@ -271,6 +327,20 @@ async function main(): Promise<void> {
   })
   log("预览", `装配完成：数据模式=${bot.mode} agent=${bot.deps.agent.agent.backend} 发送=outbox`)
 
+  // 可选 Daemon 接入监听：与应用共用同一个注册表（工作区与节点代次只有一份，和 http/server.ts 一致）。
+  // 注入 fixtures/tls 的测试证书走 TLS：平台不再自动签发或续期这份夹具材料。
+  let daemon: DaemonHarness | null = null
+  if (DAEMON_MODE) {
+    daemon = await startDaemonHarness({
+      configDir, registry,
+      release: { version: DAEMON_RELEASE_VERSION, bytes: randomBytes(600 * 1024) },
+      downloadOrigin: `http://127.0.0.1:${admin}`,
+      secure: true,
+      tls: previewTlsMaterial(),
+    })
+    log("预览", `Daemon 接入监听 ${daemon.url}（TLS，安装包版本 ${DAEMON_RELEASE_VERSION}）`)
+  }
+
   // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
   let serversRef: { close(): Promise<void> } | null = null
   let directoryStub: W3DirectoryStub | undefined
@@ -283,10 +353,15 @@ async function main(): Promise<void> {
       if (serversRef) await serversRef.close()
     } finally {
       try {
-        await directoryStub?.stop()
+        // 接入监听不在 startServers 的关闭链里（服务是注入的），这里显式关掉：Daemon 会收到 SERVER_SHUTDOWN。
+        await daemon?.close()
       } finally {
-        bot.close()
-        process.exit(0)
+        try {
+          await directoryStub?.stop()
+        } finally {
+          bot.close()
+          process.exit(0)
+        }
       }
     }
   }
@@ -366,6 +441,8 @@ async function main(): Promise<void> {
       auth,
       hostDiagnostics: false,
       acpEnvironments: previewEnvironments(),
+      // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。
+      ...(daemon ? { acpDaemon: daemon.service } : {}),
       dataMode: bot.mode,
       accessPolicy: () => loader.accessPolicy(),
       pushDispatch: (text, recipient, actor, recheck) => bot.messenger.push(text, recipient, actor, "immediate", recheck),
@@ -386,7 +463,15 @@ async function main(): Promise<void> {
   // 用 localhost 访问回环监听，避免与 127.0.0.1 上的正式后台共享登录状态。
   console.log(`  后台 UI：http://localhost:${ui}/`)
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
-  console.log(`  登录账号：${LOGIN_USER} / ${LOGIN_PASSWORD}`)
+  console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
+  if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
+  if (daemon) {
+    console.log(`  Daemon 接入：${daemon.url}（TLS，安装包 ${daemon.release?.version ?? "-"}，公钥指纹 ${daemon.tls?.fingerprint ?? "-"}）`)
+    console.log(`  假 Daemon 缺省版本：${DAEMON_FAKE_VERSION}（与安装包版本不同才会出现升级入口）`)
+    console.log(`  Daemon 安装包：${daemon.releaseDir}`)
+  } else {
+    console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
+  }
   console.log(`  基目录：${baseDir}`)
   console.log(`  出站回信：${outboxFile}`)
   console.log(`  假 Agent 日志：${path.join(baseDir, "logs", "fake-acp.jsonl")}`)

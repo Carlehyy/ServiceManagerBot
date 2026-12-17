@@ -3,16 +3,17 @@
  * 成员只能看到和改写自己名下的分区（他人的主机、助手、下线状态原样保留）；管理员与全局 Bearer 可改全量，
  * 但既有的归属账号不会被静默改写。
  * 保存顺序：完整校验 → 一次性提交（助手配置与凭据密文同成同败）。校验不通过时磁盘上什么都不变。
+ * 电脑只能经 Daemon 配对添加（见 acp-daemon.ts）；这里保存的是电脑之上的助手配置。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../acl/access-policy.js"
 import { acpPresets } from "../agent/acp/launch.js"
 import type { AcpRegistry } from "../agent/acp/registry.js"
 import { AcpSecretStore, hasWelinkIdentity, validateWelinkIdentity, withoutWelinkIdentities, type SecretDocument, type WelinkIdentity } from "../agent/acp/secrets.js"
-import { sshAddressKey } from "../agent/acp/ssh-identity.js"
-import { AcpConnection, AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
+import { AcpError, ACP_ERROR, type AcpConnection } from "../agent/acp/stdio.js"
 import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, type AcpHost, type AcpProfile, type WorkspaceData, type WorkspaceSnapshot } from "../agent/acp/workspace.js"
-import { commitWorkspace, removeSshMaterial, removeSshMaterialOf } from "../agent/acp/workspace-commit.js"
+import { commitWorkspace } from "../agent/acp/workspace-commit.js"
+import { DAEMON_UNAVAILABLE_INFO, type AcpDaemonInfo, type AcpDaemonService, type AcpNodeView } from "../agent/acp/daemon-service.js"
 import { recordAdminAudit } from "./audit.js"
 import { ACP_LOGIN_REQUIRED, ACP_PASSWORD_CHANGE_REQUIRED, AcpScopeError, acpAccess, canAccess, creationOwner, type AcpOperator } from "./acp-access.js"
 import type { AdminDeps } from "./routes.js"
@@ -22,6 +23,8 @@ const STALE = "助手配置无效或仍是旧版本，请先运行助手工作�
 const OWNER_UNRESOLVED = "无法确定新资源的归属账号，请用管理员账号登录后再试"
 /** 按 ID 访问助手时，他人名下与不存在回同一句话。 */
 const NO_AGENT = "助手不存在或无权访问"
+/** 整份保存里出现未登记的电脑：电脑只能经配对添加。 */
+const NEW_HOST = "清单里有尚未配对的电脑。请先在「添加电脑」里生成安装命令完成配对，再刷新页面"
 export const ACP_IDENTITY_BODY_MAX = 16 * 1024
 
 // 提交失败的提示。涉及密文与主密钥时只引导检查服务运行账号、权限与备份恢复，
@@ -47,9 +50,11 @@ function testError(error: unknown): string {
       case ACP_ERROR.TIMEOUT: return "等待 ACP 应答超时，请检查连接和适配器状态"
       case ACP_ERROR.PROTOCOL_ERROR: return "收到无效的 ACP 应答，请检查适配器版本和启动输出"
       case ACP_ERROR.AGENT_ERROR: return "Agent 拒绝了请求，请检查工作目录、模型与登录状态"
+      case ACP_ERROR.HOST_OFFLINE: return "这台电脑未连接，请确认 Daemon 正在运行后重试"
+      case ACP_ERROR.HOST_REVOKED: return "这台电脑的连接已撤销，请重新配对后再试"
     }
   }
-  return "SSH 助手启动失败，请检查主机密钥是否已确认、公钥是否已加入远端，以及远端适配器是否可用"
+  return "Agent 启动失败，请确认这台电脑上已安装对应 Agent（可在电脑管理里重新检测环境）"
 }
 
 /** 凭据密文是否可用：文件缺失算可用（尚未配置任何凭据）；损坏或读不了时为 unavailable，此时不判断任何助手是否已配置。 */
@@ -64,6 +69,10 @@ interface View {
   profiles: ProfileView[]
   offlineAgentIds: string[]
   secretsStatus: SecretsStatus
+  /** Daemon 接入是否可用、安装命令所需的信息；未接线时为固定的「未启用」。 */
+  daemon: AcpDaemonInfo
+  /** 每台可见电脑的连接状态，按主机 ID 索引。 */
+  nodes: Record<string, AcpNodeView>
 }
 
 /** 读取密文文档；读不了时按不可用处理（由视图如实标出，保存时 fail-closed）。只判断“是否已配置”，不解密。 */
@@ -76,7 +85,7 @@ function loadSecrets(store: AcpSecretStore): SecretDocument | null {
 }
 
 /** 按操作人裁剪可见分区，并标出已配置 WeLink 凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
-function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStore): View {
+function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStore, daemon: AcpDaemonService | undefined): View {
   const current = registry.workspace.read()
   const secrets = loadSecrets(store)
   const visible = <T extends { ownerId: number }>(items: readonly T[]): T[] => operator.isAdmin ? [...items] : items.filter((item) => item.ownerId === operator.userId)
@@ -90,6 +99,8 @@ function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStor
     secretsStatus: secrets === null ? "unavailable" : "ready",
     profiles: profiles.map((profile) => ({ ...profile, welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id) })),
     offlineAgentIds: current.offlineAgentIds.filter((id) => ids.has(id)),
+    daemon: daemon?.info() ?? DAEMON_UNAVAILABLE_INFO,
+    nodes: daemon?.nodeViews(hosts) ?? {},
   }
 }
 
@@ -116,6 +127,8 @@ function ownerFor(row: Record<string, unknown>, existing: { ownerId: number } | 
  * 把请求体合并进操作人可写的范围：
  * - 成员：他人的条目原样保留；请求里出现他人的 ID 一律拒绝，新条目的归属只能是自己。
  * - 管理员 / Bearer：全量覆盖；既有条目的归属不变，新条目只能落在创建者自己名下。
+ * - 电脑只能经配对添加，未登记的电脑 ID 一律拒绝；默认电脑标记由服务端保留，不随整份保存改写
+ *   （它只由「设为默认电脑」接口修改，且不改助手指纹）。
  */
 function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps: AdminDeps, body: Record<string, unknown>): { hosts: unknown[]; profiles: unknown[]; offlineAgentIds: string[] } {
   if (!Array.isArray(body.hosts) || !Array.isArray(body.profiles)) throw new AcpScopeError(400, "请提交完整的助手和主机配置及版本号")
@@ -129,7 +142,13 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
       if (foreign.has(entry.id as string)) throw new AcpScopeError(403, `不能修改他人名下的${kind} ${String(entry.id)}`)
       return { ...entry, ownerId: ownerFor(entry, existing.get(entry.id as string), kind, operator, deps) }
     })
-  const hosts = rows(body.hosts, "主机", foreignHosts, hostsBefore)
+  const hosts = rows(body.hosts, "主机", foreignHosts, hostsBefore).map((entry) => {
+    const before = hostsBefore.get(entry.id as string)
+    if (before === undefined) throw new AcpScopeError(400, NEW_HOST)
+    const kept: Record<string, unknown> = { ...entry }
+    delete kept.default
+    return before.default === true ? { ...kept, default: true } : kept
+  })
   const profiles = rows(body.profiles, "助手", foreignProfiles, profilesBefore)
   const mine = new Set(profiles.map((profile) => profile.id as string))
   let submitted: string[]
@@ -163,10 +182,11 @@ function mergeOneProfile(current: WorkspaceSnapshot, profile: Record<string, unk
   }
 }
 
-/** 助手工作区只管理固定预设与远程主机，不提供读取或改写启动参数的途径。 */
+/** 助手工作区只管理固定预设与已配对的电脑，不提供读取或改写启动参数的途径。 */
 export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const registry = deps.loader.acpRegistry
   const secrets = new AcpSecretStore(registry.configDir)
+  const daemon = deps.acpDaemon
   const tests = new Set<string>()
   const audit = (req: FastifyRequest, operator: string, action: string, allowed: boolean, scope: string) => recordAdminAudit({
     baseDir: deps.baseDir, operator, category: "名单与策略", action, target: "ACP", scope, allowed,
@@ -175,7 +195,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   app.get("/api/admin/acp/workspace", async (req) => {
     const access = acpAccess(req)
     if (!access.ok) return { ok: false, error: access.error }
-    const visible = view(registry, access.operator, secrets)
+    const visible = view(registry, access.operator, secrets, daemon)
     const { agents, agentRegistryStatus } = publicAgents(registry, access.operator)
     return { ok: true, ...visible, status: agentRegistryStatus, presets: acpPresets(), agents, agentRegistryStatus }
   })
@@ -219,21 +239,14 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
       return reject(500, "无法读取权限策略，未保存任何改动")
     }
     const removedProfiles = current.profiles.filter(p => !ids.has(p.id)).map(p => p.id)
-    const removedHosts = current.hosts.filter((host) => !next.hosts.some(item => item.id === host.id))
     const result = commitWorkspace(registry.configDir, next,
       removedProfiles.length ? (doc) => withoutWelinkIdentities(doc, removedProfiles) : undefined, secrets)
     if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动", { code: result.error, ...(result.partial ? { partial: true } : {}) })
-    // 删除主机后清理平台为它生成的 SSH 材料；只动配置目录内的本地文件。
-    for (const host of removedHosts) removeSshMaterial(registry.configDir, host)
-    // 地址或端口变更后，旧地址的专用密钥与信任记录不再参与连接；新地址的材料在另一个子目录，尚未生成。
-    // 比较用材料目录的同一口径：端口显式填 22 与留空是同一份材料，不算变更。
-    for (const host of current.hosts) {
-      const kept = next.hosts.find(item => item.id === host.id)
-      if (kept && sshAddressKey(kept) !== sshAddressKey(host)) removeSshMaterialOf(registry.configDir, host)
-    }
+    // 电脑被删除后，它的节点登记与在线连接一并清掉；助手配置已经落盘，这一步只动平台自己的登记文件。
+    daemon?.pruneHosts(next.hosts.map((host) => host.id))
     registry.catalog()
     audit(req, operator.label, "acp-workspace-update", true, `助手 ${ids.size} 个，主机 ${next.hosts.length} 台，下线 ${next.offlineAgentIds?.length ?? 0} 个`)
-    const saved = view(registry, operator, secrets)
+    const saved = view(registry, operator, secrets, daemon)
     return { ok: true, revision: saved.revision, secretsStatus: saved.secretsStatus }
   })
 
@@ -270,7 +283,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     const ownerId = existing?.ownerId ?? creationOwner(operator, deps)
     if (ownerId === null || ownerId === undefined) return reject(403, OWNER_UNRESOLVED)
     const host = current.hosts.find(item => item.id === patch.hostId)
-    if (!host || !canAccess(operator, host.ownerId)) return reject(400, "所选远程主机不存在或无权访问")
+    if (!host || !canAccess(operator, host.ownerId)) return reject(400, "所选电脑不存在或无权访问")
     if (host.ownerId !== ownerId) return reject(403, "助手只能运行在归属账号自己的主机上")
     let next: WorkspaceData
     try {
@@ -309,9 +322,10 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     tests.add(id)
     let connection: AcpConnection | undefined
     try {
-      const launch = registry.launchOptions(agent)
-      if (!launch) return reject(400, "无法启动 SSH 助手：请确认主机指纹已信任、公钥已加入远端，并检查本机 OpenSSH")
-      connection = new AcpConnection(launch)
+      // 与真实会话同一入口：经 Daemon 在电脑上启动 agent。电脑未连接或已撤销时抛出对应错误码。
+      const opened = registry.open(agent)
+      if (!opened) return reject(400, "无法启动 Agent：请确认这台电脑上已安装对应 Agent，且工作目录存在")
+      connection = opened
       const signal = AbortSignal.timeout(30_000)
       await connection.initialize(signal)
       await connection.newSession(signal)

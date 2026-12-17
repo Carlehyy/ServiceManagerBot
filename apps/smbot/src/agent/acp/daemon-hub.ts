@@ -1,0 +1,837 @@
+/**
+ * Daemon 接入层：平台一侧的 WebSocket 监听与帧处理。
+ *
+ * - 独立监听，只接受 DAEMON_WS_PATH；鉴权只看升级请求头（配对码或节点令牌），之后不再有任何帧携带凭据。
+ * - 一个节点同一时刻只保留一条连接：新连接完成握手后旧连接以 REPLACED 关闭，旧连接上的流全部结束。
+ * - 每个流对应一个 agent 进程：ACP 帧按行原样交给 AcpTransportSink，这里不解析、不改写。
+ * - 入站帧逐字段校验，不信任对端；无法解析的帧直接断开。
+ * - 日志只记节点、帧类型与字节数，不记令牌、配对码与帧内容。
+ */
+import { randomUUID } from "node:crypto"
+import type { IncomingMessage, Server } from "node:http"
+import type { Duplex } from "node:stream"
+import { WebSocket, WebSocketServer, type RawData } from "ws"
+import { log } from "../../logger.js"
+import {
+  DAEMON_CLOSE, DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS, DAEMON_PAIRING_CODE_RE, DAEMON_PROTOCOL_VERSION,
+  DAEMON_RPC_ERROR, DAEMON_STREAM_ERROR, DAEMON_WS_PATH, daemonUpdatePayload,
+  type DaemonHelloFrame, type DaemonOsName, type DaemonRpcMethod, type DaemonRpcParams, type DaemonRpcResults, type PlatformFrame,
+} from "./daemon-protocol.js"
+import type { AcpNodeRecord, DaemonSigning } from "./nodes.js"
+import type { AcpTransport, AcpTransportSink } from "./stdio.js"
+
+const HELLO_TIMEOUT_MS = 30_000
+const PING_INTERVAL_MS = 20_000
+const PING_TIMEOUT_MS = 60_000
+const AUTH_FAILURE_LIMIT = 10
+const AUTH_FAILURE_WINDOW_MS = 60_000
+/** 失败来源表的上限：IPv6 来源可以轮换地址，表必须有界。 */
+const AUTH_FAILURE_MAX_SOURCES = 1_024
+const UPDATE_CHUNK_BYTES = 256 * 1024
+const UPDATE_ACCEPT_TIMEOUT_MS = 30_000
+const UPDATE_APPLY_TIMEOUT_MS = 15 * 60_000
+/**
+ * 升级完成确认超时：Daemon 回 update.applied 只表示文件已替换并拉起新进程，还要等新进程连上来报告版本。
+ * 比 Daemon 侧 120 秒的回滚窗口略长，留出重连退避的余量。
+ */
+const UPDATE_CONFIRM_TIMEOUT_MS = 150_000
+/** 已超时的 RPC id 最多记这么多：迟到的应答直接忽略，但集合必须有界。 */
+const MAX_ABANDONED_RPC = 32
+/** 关闭时给连接自行收尾的宽限，超时强制断开，避免无响应的 Daemon 拖住停机。 */
+const CLOSE_GRACE_MS = 2_000
+const OS_NAMES: readonly DaemonOsName[] = ["windows", "linux", "macos"]
+const UPDATE_ANSWERS = new Set(["update.accept", "update.decline", "update.applied", "update.failed"])
+/**
+ * Daemon 升级协议里约定的失败机器码（update.decline / update.failed 的 reason）。
+ * 只有这些原样进节点视图，页面才能给出对应说明；Daemon 送回的其它文本只进日志，视图里归到 declined / failed。
+ */
+const DAEMON_UPDATE_REASONS = new Set([
+  "busy", "no_update_key", "invalid_offer", "same_version",
+  "incomplete", "size_mismatch", "sha256_mismatch", "signature_mismatch", "apply_failed",
+])
+
+export type DaemonUpdateState = "offering" | "transferring" | "applying" | "succeeded" | "failed"
+
+/**
+ * 一次升级在节点上的最终结果：以新连接上报的版本为准，不只信 update.applied。
+ * 每种终态保留到该节点下一次升级开始。
+ */
+export interface DaemonUpgradeOutcome {
+  state: "applying" | "succeeded" | "failed"
+  version: string
+  /**
+   * 失败原因（简短机器码）：平台侧的 declined / failed / release_unavailable / offline / timeout / confirm_timeout / rolled_back，
+   * 或 Daemon 送回的约定机器码（见 DAEMON_UPDATE_REASONS，如 busy）。进行中与成功时为 null。
+   */
+  reason: string | null
+  at: number
+}
+
+export class DaemonHubError extends Error {
+  constructor(readonly code: string) {
+    super(code)
+    this.name = "DaemonHubError"
+  }
+}
+
+export interface DaemonHubOptions {
+  /** 把配对码换成节点：占用配对码、提交工作区与节点登记都在这里完成。失败返回 null，配对码作废。 */
+  pair: (code: string) => { nodeId: string; token: string; generation: number } | null
+  nodes: {
+    byId(nodeId: string): AcpNodeRecord | null
+    byToken(token: string): AcpNodeRecord | null
+    signing(): DaemonSigning
+  }
+  release: () => { version: string; sha256: string; size: number } | null
+  releaseBytes: () => Buffer | null
+  now?: () => number
+  pingIntervalMs?: number
+  /** 测试可调的握手超时：配对或令牌校验通过后必须在这段时间内收到 hello。 */
+  helloTimeoutMs?: number
+  /** 测试可调的升级协商超时：offer 发出后等待 accept/decline 的时间。 */
+  updateAcceptTimeoutMs?: number
+  /** 测试可调的升级完成超时：update.done 发出后等待 applied/failed 的时间。 */
+  updateApplyTimeoutMs?: number
+  /** 测试可调的升级确认超时：update.applied 之后等待新版本连接的时间。 */
+  updateConfirmTimeoutMs?: number
+  /** 节点从在线变为离线（断线、被新连接替代、平台关闭）时调用；被替代的连接紧接着会由新连接接管。 */
+  onOffline?: (nodeId: string) => void
+  /** 节点 hello 通过校验、welcome 已发出后调用（每次重连都会调用）；回调抛错只记日志，不影响接入。 */
+  onHello?: (nodeId: string, hello: DaemonHelloFrame) => void
+}
+
+type Frame = Record<string, unknown>
+
+interface Waiter<T> { resolve: (value: T) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+
+interface UpdateState {
+  version: string
+  transferId: string
+  state: DaemonUpdateState
+  reason?: string
+  waiter: Waiter<Frame> | null
+}
+
+interface UpgradeRecord extends DaemonUpgradeOutcome { timer: NodeJS.Timeout | null }
+
+interface Session {
+  ws: WebSocket
+  remote: string
+  nodeId: string | null
+  hello: DaemonHelloFrame | null
+  connectedAt: number
+  lastSeenAt: number
+  streams: Map<string, DaemonStreamTransport>
+  rpc: ({ id: string } & Waiter<unknown>) | null
+  /** 已超时、已被放弃的 RPC id：迟到的应答直接忽略，不能按坏帧把整条连接断开。 */
+  abandoned: Set<string>
+  update: UpdateState | null
+  helloTimer: NodeJS.Timeout | null
+  online: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function clean(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value)
+}
+
+function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number } {
+  const protocol = frame.protocol
+  if (typeof protocol !== "number") return { close: DAEMON_CLOSE.BAD_FRAME }
+  if (protocol !== DAEMON_PROTOCOL_VERSION) return { close: DAEMON_CLOSE.PROTOCOL_MISMATCH }
+  const os = frame.os
+  if (!clean(frame.daemonVersion, 32) || !clean(frame.computerName, 64) || !isRecord(os)) return { close: DAEMON_CLOSE.BAD_FRAME }
+  if (typeof os.name !== "string" || !OS_NAMES.includes(os.name as DaemonOsName) || !clean(os.release, 64) || !clean(os.arch, 32)) {
+    return { close: DAEMON_CLOSE.BAD_FRAME }
+  }
+  let rolledBack: DaemonHelloFrame["rolledBack"]
+  const report = frame.rolledBack
+  if (report !== undefined) {
+    // 和 hello 的其它字段一样：告知字段非法就按坏帧处理。
+    if (!isRecord(report) || !clean(report.version, 32) || !clean(report.reason, 64)) {
+      return { close: DAEMON_CLOSE.BAD_FRAME }
+    }
+    rolledBack = { version: report.version, reason: report.reason }
+  }
+  return {
+    hello: {
+      t: "hello", protocol, daemonVersion: frame.daemonVersion, computerName: frame.computerName,
+      os: { name: os.name as DaemonOsName, release: os.release, arch: os.arch },
+      ...(rolledBack === undefined ? {} : { rolledBack }),
+    },
+  }
+}
+
+function parseAuth(header: unknown): { kind: "pair"; code: string } | { kind: "token"; token: string } | null {
+  if (typeof header !== "string" || header.length > 1024) return null
+  const pair = /^Pair ([A-Z2-9]{6}-[A-Z2-9]{6})$/.exec(header)
+  if (pair?.[1] !== undefined) return { kind: "pair", code: pair[1] }
+  const token = /^Bearer ([A-Za-z0-9_-]{16,256})$/.exec(header)
+  if (token?.[1] !== undefined) return { kind: "token", token: token[1] }
+  return null
+}
+
+function sendFrame(session: Session, frame: PlatformFrame): boolean {
+  if (session.ws.readyState !== WebSocket.OPEN) return false
+  try {
+    session.ws.send(JSON.stringify(frame))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 鉴权失败计数：按来源地址做 60 秒滑动窗口限速。
+ * 窗口外的记录在 sweep 时清理，来源数设上限（超限淘汰最旧的），IPv6 轮换地址也不会让表无限增长。
+ */
+export class DaemonAuthFailures {
+  private readonly hits = new Map<string, number[]>()
+
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+    private readonly maxSources = AUTH_FAILURE_MAX_SOURCES,
+  ) {}
+
+  /** 该来源是否已达到失败上限；只读，不记录本次。 */
+  blocked(remote: string, now: number): boolean {
+    return this.recent(remote, now).length >= this.limit
+  }
+
+  /** 记录一次失败；来源数超限时淘汰最旧的来源。 */
+  record(remote: string, now: number): void {
+    const recent = this.recent(remote, now)
+    recent.push(now)
+    // 重新插入以更新「最旧来源」的顺序。
+    this.hits.delete(remote)
+    this.hits.set(remote, recent)
+    while (this.hits.size > this.maxSources) {
+      const oldest = this.hits.keys().next().value
+      if (oldest === undefined) break
+      this.hits.delete(oldest)
+    }
+  }
+
+  /** 清理窗口内没有新失败的来源；定时巡检调用。 */
+  sweep(now: number): void {
+    for (const remote of [...this.hits.keys()]) {
+      if (this.recent(remote, now).length === 0) this.hits.delete(remote)
+    }
+  }
+
+  private recent(remote: string, now: number): number[] {
+    return (this.hits.get(remote) ?? []).filter((at) => now - at < this.windowMs)
+  }
+}
+
+/** 升级流程内部的失败：code 是给页面看的简短机器码，detail 只进日志与 update.reason。 */
+class UpdateFailure extends Error {
+  constructor(readonly code: string, readonly detail?: string) {
+    super(code)
+    this.name = "UpdateFailure"
+  }
+}
+
+/** 升级失败原因只保留机器码；异常原文（可能是路径或命令输出）不放进视图。 */
+function updateFailureCode(error: unknown): string {
+  if (error instanceof UpdateFailure) return error.code
+  const message = error instanceof Error ? error.message : ""
+  return message === "timeout" || message === "offline" || message === "send stalled" ? message : "failed"
+}
+
+/**
+ * 一个 agent 进程在接入层这一侧的传输：把 AcpConnection 的写入原样变成 Daemon 帧。
+ * 进程结束（或无法启动）后 finished 置位：此后连接不会再写入，迟到的帧也由接入层丢弃。
+ */
+class DaemonStreamTransport implements AcpTransport {
+  private stderr = 0
+  private finished = false
+
+  constructor(private readonly session: Session, readonly streamId: string, private readonly sink: AcpTransportSink) {}
+
+  get stderrBytes(): number { return this.stderr }
+
+  write(data: string): boolean {
+    return !this.finished && sendFrame(this.session, { t: "stream.stdin", streamId: this.streamId, data })
+  }
+
+  endInput(): void {
+    if (!this.finished) sendFrame(this.session, { t: "stream.stdin.end", streamId: this.streamId })
+  }
+
+  terminate(): void {
+    if (!this.finished) sendFrame(this.session, { t: "stream.kill", streamId: this.streamId, force: false })
+  }
+
+  kill(): void {
+    if (!this.finished) sendFrame(this.session, { t: "stream.kill", streamId: this.streamId, force: true })
+  }
+
+  /** Daemon 送来的一行完整输出（不含换行）；换行由这里补回，连接按行分帧。 */
+  onLine(line: string): void {
+    if (!this.finished) this.sink.data(`${line}\n`)
+  }
+
+  onStderr(bytes: number): void { this.stderr = bytes }
+  finish(): void { this.finished = true }
+
+  // 收尾通知：调用前已 finish()，这里不再看 finished，保证连接一定能得知进程已结束。
+  notifyExit(code: number | null, signal: string | null): void { this.sink.exit(code, signal) }
+  notifySpawnFailed(): void { this.sink.spawnFailed() }
+  notifyFrameTooLarge(): void { this.sink.frameTooLarge() }
+}
+
+export interface DaemonNodeStatus {
+  online: boolean
+  hello: DaemonHelloFrame | null
+  connectedAt: number | null
+  lastSeenAt: number | null
+  update: { state: DaemonUpdateState; version: string; reason?: string } | null
+}
+
+export class DaemonHub {
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES, perMessageDeflate: false })
+  private readonly sessions = new Map<string, Session>()
+  /** 已接入但还没完成握手的连接（含配对码或令牌已校验、等待 hello 的）。 */
+  private readonly pending = new Set<Session>()
+  private readonly failures = new DaemonAuthFailures(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS)
+  /** 节点级升级结果：确认可能来自一条新连接，不能只挂在原会话上。 */
+  private readonly upgrades = new Map<string, UpgradeRecord>()
+  private readonly now: () => number
+  private server: Server | null = null
+  private pingTimer: NodeJS.Timeout | null = null
+  private closed = false
+
+  constructor(private readonly options: DaemonHubOptions) {
+    this.now = options.now ?? Date.now
+  }
+
+  /** 绑定到独立监听；只处理 DAEMON_WS_PATH，其余路径直接断开。 */
+  attach(server: Server): void {
+    this.server = server
+    server.on("upgrade", this.onUpgrade)
+    this.pingTimer = setInterval(() => this.sweep(), this.options.pingIntervalMs ?? PING_INTERVAL_MS)
+    this.pingTimer.unref()
+  }
+
+  async close(): Promise<void> {
+    this.closed = true
+    if (this.pingTimer) clearInterval(this.pingTimer)
+    this.pingTimer = null
+    for (const record of this.upgrades.values()) {
+      if (record.timer) clearTimeout(record.timer)
+    }
+    this.upgrades.clear()
+    this.server?.off("upgrade", this.onUpgrade)
+    const sessions = [...this.sessions.values(), ...this.pending]
+    for (const session of sessions) {
+      this.retire(session)
+      if (session.ws.readyState === WebSocket.OPEN) session.ws.close(DAEMON_CLOSE.SERVER_SHUTDOWN, "server shutdown")
+      else session.ws.terminate()
+    }
+    // 无响应的 Daemon 可能一直不回关闭帧：先给 2 秒宽限，之后强制断开，不让停机等到 ws 的关闭超时。
+    await new Promise<void>((resolve) => {
+      const grace = setTimeout(() => {
+        for (const session of sessions) session.ws.terminate()
+        resolve()
+      }, CLOSE_GRACE_MS)
+      grace.unref()
+      this.wss.close(() => { clearTimeout(grace); resolve() })
+    })
+  }
+
+  nodeStatus(nodeId: string): DaemonNodeStatus {
+    const session = this.sessions.get(nodeId)
+    if (!session) return { online: false, hello: null, connectedAt: null, lastSeenAt: null, update: null }
+    return {
+      online: true, hello: session.hello, connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt,
+      update: session.update === null ? null : { state: session.update.state, version: session.update.version, ...(session.update.reason ? { reason: session.update.reason } : {}) },
+    }
+  }
+
+  /** 该节点最近一次升级的结果（含仍在确认中的）；从未升级过返回 null。 */
+  upgradeOutcome(nodeId: string): DaemonUpgradeOutcome | null {
+    const record = this.upgrades.get(nodeId)
+    return record === undefined ? null : { state: record.state, version: record.version, reason: record.reason, at: record.at }
+  }
+
+  /** 主动断开某节点（撤销、删除主机）：Daemon 收到 UNAUTHORIZED 后不再重连。 */
+  disconnect(nodeId: string, code: number, reason: string): void {
+    const session = this.sessions.get(nodeId)
+    if (session) this.closeSession(session, code, reason)
+  }
+
+  /**
+   * 在线节点上开一条 agent 流；节点不在线返回 null。
+   * 流数已满时抛 daemon_host_busy：与离线区分开，服务层会换成 acp_host_busy 并回收空闲会话。
+   */
+  openStream(nodeId: string, params: { preset: string; cwd: string }, sink: AcpTransportSink): AcpTransport | null {
+    const session = this.sessions.get(nodeId)
+    if (!session) return null
+    if (session.streams.size >= DAEMON_MAX_STREAMS) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
+    const streamId = randomUUID()
+    const transport = new DaemonStreamTransport(session, streamId, sink)
+    session.streams.set(streamId, transport)
+    if (!sendFrame(session, { t: "stream.open", streamId, preset: params.preset, cwd: params.cwd })) {
+      session.streams.delete(streamId)
+      return null
+    }
+    return transport
+  }
+
+  /** 单节点流数是否已满：服务层在建立连接前据此给出专用错误码。 */
+  isFull(nodeId: string): boolean {
+    const session = this.sessions.get(nodeId)
+    return session !== undefined && session.streams.size >= DAEMON_MAX_STREAMS
+  }
+
+  isOnline(nodeId: string): boolean {
+    return this.sessions.has(nodeId)
+  }
+
+  async rpc<K extends DaemonRpcMethod>(nodeId: string, method: K, params: DaemonRpcParams[K], timeoutMs: number): Promise<DaemonRpcResults[K]> {
+    const session = this.sessions.get(nodeId)
+    if (!session) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+    if (session.rpc !== null) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    const id = randomUUID()
+    return new Promise<DaemonRpcResults[K]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (session.rpc?.id === id) {
+          session.rpc = null
+          // 记下已放弃的 id：Daemon 稍后送回的应答不能把整条连接按坏帧断开。
+          this.abandon(session, id)
+        }
+        reject(new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT))
+      }, timeoutMs)
+      timer.unref()
+      session.rpc = { id, timer, resolve: value => resolve(value as DaemonRpcResults[K]), reject }
+      if (!sendFrame(session, { t: "rpc", id, method, params })) {
+        clearTimeout(timer)
+        session.rpc = null
+        reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
+      }
+    })
+  }
+
+  /** 开始给在线节点推送安装包；推送在后台进行，结果经 nodeStatus().update 与 upgradeOutcome() 反映。 */
+  startUpdate(nodeId: string): void {
+    const session = this.sessions.get(nodeId)
+    if (!session) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+    // 升级会重启 Daemon，正在运行的助手进程无法续接：有活动流时先拒绝（Daemon 收齐后还会再检查一次）。
+    if (session.streams.size > 0) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    const current = session.update
+    if (current && (current.state === "offering" || current.state === "transferring" || current.state === "applying")) {
+      throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    }
+    const release = this.options.release()
+    if (!release) throw new DaemonHubError("daemon_release_unavailable")
+    if (session.hello?.daemonVersion === release.version) throw new DaemonHubError("daemon_up_to_date")
+    // 新的升级开始：上一次升级的结果不再展示。
+    this.clearUpgrade(nodeId)
+    void this.pushUpdate(session, release)
+  }
+
+  private async pushUpdate(session: Session, release: { version: string; sha256: string; size: number }): Promise<void> {
+    const update: UpdateState = { version: release.version, transferId: randomUUID(), state: "offering", waiter: null }
+    session.update = update
+    const transferId = update.transferId
+    const nodeId = session.nodeId ?? "-"
+    try {
+      const signature = this.options.nodes.signing().sign(daemonUpdatePayload(release.version, release.sha256, release.size)).toString("hex")
+      if (!sendFrame(session, { t: "update.offer", ...release, signature, chunkSize: UPDATE_CHUNK_BYTES })) throw new Error("offline")
+      const answer = await this.waitFor(session, update, this.options.updateAcceptTimeoutMs ?? UPDATE_ACCEPT_TIMEOUT_MS)
+      if (answer.t !== "update.accept") {
+        const reason = clean(answer.reason, 64) ? answer.reason : "declined"
+        throw new UpdateFailure("declined", reason)
+      }
+      update.state = "transferring"
+      const exe = this.options.releaseBytes()
+      if (!exe) throw new UpdateFailure("release_unavailable")
+      for (let seq = 0, offset = 0; offset < exe.length; seq++, offset += UPDATE_CHUNK_BYTES) {
+        if (session.update !== update) throw new Error("offline")
+        if (!sendFrame(session, { t: "update.chunk", transferId, seq, data: exe.subarray(offset, offset + UPDATE_CHUNK_BYTES).toString("base64") })) {
+          throw new Error("offline")
+        }
+        await this.drain(session)
+      }
+      if (!sendFrame(session, { t: "update.done", transferId })) throw new Error("offline")
+      update.state = "applying"
+      const done = await this.waitFor(session, update, this.options.updateApplyTimeoutMs ?? UPDATE_APPLY_TIMEOUT_MS)
+      if (done.t !== "update.applied") {
+        const reason = clean(done.reason, 64) ? done.reason : "update failed"
+        throw new UpdateFailure("failed", reason)
+      }
+      // update.applied 只表示文件已替换并拉起新进程：以新连接上报的版本为准，等它连上来再定成功。
+      this.expectConfirm(nodeId, update.version)
+      log("daemon", `节点 ${nodeId} 已安装新版本 ${release.version}，等待新进程连接确认`)
+    } catch (error) {
+      const code = updateFailureCode(error)
+      const detail = error instanceof UpdateFailure ? error.detail : undefined
+      // Daemon 给了约定的机器码（如 busy）就用它；其余文本不进视图，用大类码。
+      const reason = detail !== undefined && DAEMON_UPDATE_REASONS.has(detail) ? detail : code
+      if (session.update === update) {
+        update.state = "failed"
+        update.reason = error instanceof UpdateFailure ? error.detail ?? error.code : code
+        log("daemon", `节点 ${nodeId} 升级未完成: ${update.reason}`)
+      }
+      this.failUpgrade(nodeId, update.version, reason)
+    }
+  }
+
+  /** 记录「已应用、等待新连接确认」；超时仍没等到目标版本就记为失败。 */
+  private expectConfirm(nodeId: string, version: string): void {
+    this.clearUpgrade(nodeId)
+    const timer = setTimeout(() => {
+      const record = this.upgrades.get(nodeId)
+      if (record === undefined || record.state !== "applying") return
+      record.state = "failed"
+      record.reason = "confirm_timeout"
+      record.at = this.now()
+      record.timer = null
+      log("daemon", `节点 ${nodeId} 升级后未等到版本 ${version} 的连接，记为未完成`)
+    }, this.options.updateConfirmTimeoutMs ?? UPDATE_CONFIRM_TIMEOUT_MS)
+    timer.unref()
+    this.upgrades.set(nodeId, { state: "applying", version, reason: null, at: this.now(), timer })
+  }
+
+  /** 新连接完成握手：版本与待确认记录一致才算升级成功；版本不同（旧进程重连）继续等。 */
+  private confirmUpgrade(nodeId: string, version: string): void {
+    const record = this.upgrades.get(nodeId)
+    if (record === undefined || record.state !== "applying" || record.version !== version) return
+    if (record.timer) clearTimeout(record.timer)
+    record.state = "succeeded"
+    record.reason = null
+    record.at = this.now()
+    record.timer = null
+    log("daemon", `节点 ${nodeId} 已升级到 ${version}`)
+  }
+
+  private clearUpgrade(nodeId: string): void {
+    const record = this.upgrades.get(nodeId)
+    if (record === undefined) return
+    if (record.timer) clearTimeout(record.timer)
+    this.upgrades.delete(nodeId)
+  }
+
+  private failUpgrade(nodeId: string, version: string, reason: string): void {
+    // 已经有更晚的升级记录时不要用旧结果覆盖。
+    if (this.upgrades.has(nodeId)) return
+    this.upgrades.set(nodeId, { state: "failed", version, reason, at: this.now(), timer: null })
+  }
+
+  private abandon(session: Session, id: string): void {
+    session.abandoned.add(id)
+    while (session.abandoned.size > MAX_ABANDONED_RPC) {
+      const oldest = session.abandoned.values().next().value
+      if (oldest === undefined) break
+      session.abandoned.delete(oldest)
+    }
+  }
+
+  /** 等待 Daemon 对升级某一阶段的答复；连接断开或被新连接替代时立即失败。 */
+  private waitFor(session: Session, update: UpdateState, ms: number): Promise<Frame> {
+    return new Promise<Frame>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (update.waiter?.timer === timer) update.waiter = null
+        reject(new Error("timeout"))
+      }, ms)
+      timer.unref()
+      update.waiter = { resolve, reject, timer }
+    })
+  }
+
+  /** 发送缓冲过大时等它落下去，避免把整份安装包堆进内存。 */
+  private async drain(session: Session): Promise<void> {
+    const deadline = this.now() + 30_000
+    while (session.ws.readyState === WebSocket.OPEN && session.ws.bufferedAmount > 2 * UPDATE_CHUNK_BYTES) {
+      if (this.now() > deadline) throw new Error("send stalled")
+      await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    }
+    if (session.ws.readyState !== WebSocket.OPEN) throw new Error("offline")
+  }
+
+  private onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    const remote = req.socket.remoteAddress ?? "-"
+    let pathname = ""
+    try {
+      pathname = new URL(req.url ?? "/", "http://daemon.local").pathname
+    } catch {
+      socket.destroy()
+      return
+    }
+    if (this.closed || pathname !== DAEMON_WS_PATH) {
+      socket.destroy()
+      return
+    }
+    // 失败次数过多的来源不再握手：配对码只有 12 位，必须挡住穷举。
+    if (this.failures.blocked(remote, this.now())) {
+      socket.destroy()
+      return
+    }
+    const auth = parseAuth(req.headers.authorization)
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      const session: Session = {
+        ws, remote, nodeId: null, hello: null, connectedAt: this.now(), lastSeenAt: this.now(),
+        streams: new Map(), rpc: null, abandoned: new Set(), update: null, helloTimer: null, online: false,
+      }
+      this.pending.add(session)
+      ws.on("message", (raw, isBinary) => this.onMessage(session, raw, isBinary))
+      ws.on("pong", () => { session.lastSeenAt = this.now() })
+      ws.on("error", () => this.retire(session))
+      ws.on("close", () => this.onClose(session))
+      if (auth === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+      if (auth.kind === "pair") return this.startPairing(session, auth.code)
+      return this.startToken(session, auth.token)
+    })
+  }
+
+  private refuse(session: Session, code: number): void {
+    this.failures.record(session.remote, this.now())
+    this.closeSession(session, code, "unauthorized")
+  }
+
+  private startPairing(session: Session, code: string): void {
+    if (!DAEMON_PAIRING_CODE_RE.test(code)) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+    const paired = this.options.pair(code)
+    if (paired === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+    session.nodeId = paired.nodeId
+    if (!sendFrame(session, { t: "paired", nodeId: paired.nodeId, token: paired.token, generation: paired.generation, protocol: DAEMON_PROTOCOL_VERSION })) {
+      return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
+    }
+    log("daemon", `节点完成配对: ${paired.nodeId}`)
+    this.expectHello(session)
+  }
+
+  private startToken(session: Session, token: string): void {
+    const node = this.options.nodes.byToken(token)
+    if (node === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+    session.nodeId = node.nodeId
+    this.expectHello(session)
+  }
+
+  private expectHello(session: Session): void {
+    session.helloTimer = setTimeout(() => this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "hello timeout"), this.options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
+    session.helloTimer.unref()
+  }
+
+  private onHello(session: Session, frame: Frame): void {
+    const parsed = parseHello(frame)
+    if ("close" in parsed) return this.closeSession(session, parsed.close, "hello invalid")
+    const nodeId = session.nodeId
+    if (nodeId === null) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "no node")
+    // 握手期间节点可能已被撤销或删除：以当前登记为准。
+    const node = this.options.nodes.byId(nodeId)
+    if (node === null || node.revoked) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "node revoked")
+    let updateKey: string
+    try {
+      updateKey = this.options.nodes.signing().publicKey
+    } catch {
+      log("daemon", "升级签名私钥无法解开，拒绝节点接入")
+      return this.closeSession(session, DAEMON_CLOSE.SERVER_SHUTDOWN, "signing key unavailable")
+    }
+    if (session.helloTimer) clearTimeout(session.helloTimer)
+    session.helloTimer = null
+    session.hello = parsed.hello
+    session.online = true
+    this.pending.delete(session)
+    const release = this.options.release()
+    const previous = this.sessions.get(nodeId)
+    this.sessions.set(nodeId, session)
+    if (!sendFrame(session, {
+      t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
+      updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
+    })) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
+    if (previous && previous !== session) this.closeSession(previous, DAEMON_CLOSE.REPLACED, "replaced")
+    // 升级后的确认来自一条新连接：版本相符才算升级成功。
+    this.confirmUpgrade(nodeId, parsed.hello.daemonVersion)
+    this.recordRollback(nodeId, parsed.hello.rolledBack)
+    log("daemon", `节点上线: ${parsed.hello.computerName} (${parsed.hello.os.name} ${parsed.hello.os.release}) daemon=${parsed.hello.daemonVersion}`)
+    try {
+      this.options.onHello?.(nodeId, parsed.hello)
+    } catch (error) {
+      // 与 onOffline 同理：ws 的 message 回调里不能抛。落盘失败只记日志，接入不受影响。
+      log("daemon", `节点 ${nodeId} 上线回调失败，已忽略（${(error as NodeJS.ErrnoException | null)?.code ?? "unknown"}）`)
+    }
+  }
+
+  /**
+   * 新进程连上后没活过健康窗口、旧进程已回滚并重连：升级记录已按新进程连上记成成功，这里改为失败。
+   * 只认版本相符的成功记录；之后又发起过升级的记录不碰。
+   */
+  private recordRollback(nodeId: string, rolledBack: { version: string; reason: string } | undefined): void {
+    if (rolledBack === undefined) return
+    const record = this.upgrades.get(nodeId)
+    if (record === undefined || record.state !== "succeeded" || record.version !== rolledBack.version) return
+    record.state = "failed"
+    record.reason = "rolled_back"
+    record.at = this.now()
+    log("daemon", `节点 ${nodeId} 新版本 ${rolledBack.version} 连上后退出，已回滚 reason=${rolledBack.reason}`)
+  }
+
+  private onClose(session: Session): void {
+    const wasOnline = session.online
+    this.retire(session)
+    if (wasOnline) log("daemon", `节点离线: ${session.hello?.computerName ?? session.nodeId ?? "-"}`)
+  }
+
+  /** 连接结束：摘除登记、结束全部流、了结在途请求。可重复调用；节点从在线变为离线只通知一次。 */
+  private retire(session: Session): void {
+    const wentOffline = session.online
+    const nodeId = session.nodeId
+    if (nodeId !== null && this.sessions.get(nodeId) === session) this.sessions.delete(nodeId)
+    this.pending.delete(session)
+    session.online = false
+    if (session.helloTimer) clearTimeout(session.helloTimer)
+    session.helloTimer = null
+    for (const [streamId, transport] of session.streams) {
+      session.streams.delete(streamId)
+      transport.finish()
+      transport.notifyExit(null, null)
+    }
+    const rpc = session.rpc
+    session.rpc = null
+    if (rpc) {
+      clearTimeout(rpc.timer)
+      rpc.reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
+    }
+    const update = session.update
+    if (update?.waiter) {
+      const waiter = update.waiter
+      update.waiter = null
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error("offline"))
+    }
+    if (wentOffline && nodeId !== null) {
+      try {
+        this.options.onOffline?.(nodeId)
+      } catch (error) {
+        // ws 的 close/error 回调里不能抛：写盘失败（杀软 / 索引器短暂占用）只记一条日志，进程继续服务。
+        const code = (error as NodeJS.ErrnoException | null)?.code ?? "unknown"
+        log("daemon", `节点 ${nodeId} 离线回调失败，已忽略（${code}）`)
+      }
+    }
+  }
+
+  private closeSession(session: Session, code: number, reason: string): void {
+    this.retire(session)
+    if (session.ws.readyState === WebSocket.OPEN) session.ws.close(code, reason)
+    else session.ws.terminate()
+  }
+
+  private sweep(): void {
+    const now = this.now()
+    this.failures.sweep(now)
+    for (const session of [...this.sessions.values(), ...this.pending]) {
+      if (now - session.lastSeenAt > PING_TIMEOUT_MS) {
+        log("daemon", `连接心跳超时: ${session.hello?.computerName ?? session.nodeId ?? session.remote}`)
+        this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "heartbeat timeout")
+      } else if (session.online) {
+        try {
+          session.ws.ping()
+        } catch {
+          /* 下一轮会按超时处理 */
+        }
+      }
+    }
+  }
+
+  private onMessage(session: Session, raw: RawData, isBinary: boolean): void {
+    session.lastSeenAt = this.now()
+    let frame: unknown
+    try {
+      if (isBinary) throw new Error("binary")
+      frame = JSON.parse(raw.toString())
+    } catch {
+      return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    }
+    if (!isRecord(frame) || typeof frame.t !== "string" || frame.t.length > 40) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    if (session.hello === null) {
+      if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
+      return this.onHello(session, frame)
+    }
+    if (frame.t.startsWith("stream.")) return this.onStreamFrame(session, frame)
+    switch (frame.t) {
+      case "hello": return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "duplicate hello")
+      case "rpc.result": return this.onRpcResult(session, frame)
+      case "update.accept": case "update.decline": case "update.applied": case "update.failed": case "update.progress":
+        return this.onUpdateFrame(session, frame)
+      default:
+        // 未知帧类型按向前兼容忽略；已知类型的字段错误才断开。
+        return
+    }
+  }
+
+  private onStreamFrame(session: Session, frame: Frame): void {
+    const streamId = frame.streamId
+    if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 64) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    const transport = session.streams.get(streamId)
+    // 已结束或未知的流：迟到的帧直接忽略。
+    if (transport === undefined) return
+    switch (frame.t) {
+      case "stream.spawned":
+        if (!Number.isInteger(frame.pid)) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+        return
+      case "stream.stdout":
+        if (typeof frame.data !== "string") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+        transport.onLine(frame.data)
+        return
+      case "stream.stderr":
+        if (!Number.isInteger(frame.bytes) || (frame.bytes as number) < 0) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+        transport.onStderr(frame.bytes as number)
+        return
+      case "stream.exit": {
+        const code = frame.code
+        const signal = frame.signal
+        if (!(code === null || Number.isInteger(code)) || !(signal === null || clean(signal, 32))) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+        session.streams.delete(streamId)
+        transport.finish()
+        transport.notifyExit(code as number | null, signal as string | null)
+        return
+      }
+      case "stream.failed": {
+        const error = frame.error
+        if (!isRecord(error) || !clean(error.code, 64)) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+        session.streams.delete(streamId)
+        transport.finish()
+        if (error.code === DAEMON_STREAM_ERROR.FRAME_TOO_LARGE) transport.notifyFrameTooLarge()
+        else transport.notifySpawnFailed()
+        return
+      }
+      default:
+        return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    }
+  }
+
+  private onRpcResult(session: Session, frame: Frame): void {
+    const id = frame.id
+    if (typeof id !== "string") return
+    // 已超时（已放弃）的请求：迟到的应答直接忽略，不能按坏帧断开连接。
+    if (session.abandoned.delete(id)) return
+    const rpc = session.rpc
+    // 没有在途请求时的应答（未知 id）按向前兼容忽略。
+    if (rpc === null) return
+    if (rpc.id !== id) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    session.rpc = null
+    clearTimeout(rpc.timer)
+    if (frame.ok === true) return rpc.resolve(frame.result)
+    if (frame.ok === false && isRecord(frame.error) && clean(frame.error.code, 64)) {
+      return rpc.reject(new DaemonHubError(frame.error.code))
+    }
+    this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    rpc.reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
+  }
+
+  private onUpdateFrame(session: Session, frame: Frame): void {
+    const update = session.update
+    if (update === null || update.waiter === null) return
+    if (typeof frame.t !== "string" || !UPDATE_ANSWERS.has(frame.t)) return
+    const waiter = update.waiter
+    update.waiter = null
+    clearTimeout(waiter.timer)
+    waiter.resolve(frame)
+  }
+}

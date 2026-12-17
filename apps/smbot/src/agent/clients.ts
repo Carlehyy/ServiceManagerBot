@@ -1,7 +1,7 @@
 /**
  * Agent 客户端契约与本进程内的安全/测试实现：
  * - NullAgent：无有效配置时的安全回落（全部返回失败结果，handler 走各自兜底文案）；
- * - FakeAgent：测试替身。产品统一走 ACP（acp/router.ts），支持本机、SSH 和 WSL。
+ * - FakeAgent：测试替身。产品统一走 ACP（acp/router.ts），助手在用户电脑上由常驻 Daemon 执行；本机、SSH 与 WSL 入口已退役。
  */
 import { randomUUID } from "node:crypto"
 import { ConcurrencyGate } from "./gate.js"

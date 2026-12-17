@@ -1,10 +1,15 @@
+import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import { errorText } from './policyView'
 
-/** 助手工作区只管理远程 SSH 主机；资源归属与成员可见性完全由后端判定。 */
+/**
+ * 助手工作区只管理通过用户级 Daemon 接入的 Windows 电脑；资源归属与成员可见性完全由后端判定。
+ * 目标机不需要 OpenSSH：电脑上的 Daemon 主动连接平台，在线状态、计算机名与升级进度都由 `nodes` 下发。
+ */
 export const ACP_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/
 export const ACP_NAME_MAX = 80
-export const ACP_TARGET_MAX = 255
+/** 添加电脑时填写的名称长度上限（1–40 字符）。 */
+export const ACP_HOST_NAME_MAX = 40
 export const ACP_MODEL_MAX = 200
 
 export const ACP_AGENT_PRESETS = [
@@ -17,16 +22,64 @@ const AGENT_PRESET_BY_ID = new Map<string, (typeof ACP_AGENT_PRESETS)[number]>(
   ACP_AGENT_PRESETS.map(preset => [preset.id, preset]),
 )
 
-export type AcpHostOs = 'windows' | 'linux'
-export type AcpHostInput = {
+/** 主机只剩 Daemon 一种接入方式，系统固定为 Windows。 */
+export type AcpHost = {
   id: string
+  ownerId: number
   name: string
-  kind: 'ssh'
-  os: AcpHostOs
-  target: string
-  port?: number
+  kind: 'daemon'
+  os: 'windows'
+  /** 每位用户最多一台默认电脑；只是新建助手时的预选项。 */
+  default?: true
 }
-export type AcpHost = AcpHostInput & { ownerId: number }
+export type AcpHostInput = { id: string; name: string; kind: 'daemon'; os: 'windows' }
+
+export type AcpNodeStateValue = 'online' | 'offline' | 'revoked'
+export type AcpDaemonUpdateState = 'offering' | 'transferring' | 'applying' | 'succeeded' | 'failed'
+
+export type AcpNodeUpdate = { state: AcpDaemonUpdateState; version: string; reason?: string }
+
+/** 后端在 Daemon 应答更新后写入的持久升级结果；state 为 null 表示没有结果。 */
+export type AcpNodeUpgradeState = 'applying' | 'succeeded' | 'failed'
+export type AcpNodeUpgrade = {
+  state: AcpNodeUpgradeState | null
+  /** 目标版本。 */
+  version: string
+  /** 失败时的简短机器码，如 confirm_timeout、busy。 */
+  reason: string | null
+  /** 结果时间（毫秒时间戳）。 */
+  at: number
+}
+
+/** 一台电脑的运行态；只有 daemon 主机有条目。 */
+export type AcpNodeState = {
+  state: AcpNodeStateValue
+  /** 最近一次在线时间（毫秒时间戳）；从未上线为 null。 */
+  lastSeenAt: number | null
+  daemonVersion: string | null
+  /** 目标机计算机名。 */
+  computerName: string | null
+  /** 展示用系统名，如 "Windows 10.0.22631"。 */
+  os: string | null
+  update: AcpNodeUpdate | null
+  /** 最近一次升级的持久结果；老后端不返回时视为没有结果。 */
+  upgrade?: AcpNodeUpgrade | null
+}
+
+export type AcpDaemonRelease = { version: string; sha256: string; size: number }
+
+/** 平台 Daemon 接入通道状态；未启用时页面不给配对入口。 */
+export type AcpDaemonInfo = {
+  enabled: boolean
+  /** 能否发起新的配对：enabled 且平台有可下发的安装包。 */
+  pairingEnabled: boolean
+  /** Daemon 服务器地址 wss://host:port。 */
+  serverUrl: string | null
+  release: AcpDaemonRelease | null
+  /** 未启用时给用户看的中文说明。 */
+  disabledReason: string | null
+}
+
 export type AcpProfileInput = {
   id: string
   name: string
@@ -57,15 +110,29 @@ export type AcpWorkspaceView = {
   profiles: AcpProfile[]
   presets: AcpPresetView[]
   secretsStatus: 'ready' | 'unavailable'
+  daemon: AcpDaemonInfo
+  /** 键是 hostId；只有 daemon 主机有条目。 */
+  nodes: Record<string, AcpNodeState>
 }
 
 export type AcpTestOutcome = { ok: true; models: string[] } | { ok: false; error: string }
-export type AcpSshKey = { ok: true; publicKey: string; revision: string }
-export type AcpSshCheck =
-  | { ok: true; revision: string }
-  | { ok: false; requiresTrust: true; fingerprint: string; revision: string }
 
-export interface HostFormState { id: string; name: string; os: AcpHostOs; target: string; port: string }
+export type AcpPairing = {
+  ok: true
+  pairingCode: string
+  expiresAt: number
+  hostId: string
+  /** 一条完整、可直接粘贴到 PowerShell 执行的命令；前端原样展示，不自己拼。 */
+  installCommand: string
+  serverUrl: string
+  pin: string
+  releaseVersion: string | null
+}
+export type AcpPairingState = 'pending' | 'paired' | 'expired' | 'unknown'
+export type AcpPairingStatus = { ok: true; state: AcpPairingState; hostId: string | null; expiresAt: number }
+export type AcpRevokeResult = { ok: true; revision: string; nodes: Record<string, AcpNodeState> }
+export type AcpDefaultResult = { ok: true; revision: string; hosts: AcpHost[] }
+
 export interface ProfileFormState { id: string; name: string; hostId: string; preset: string; cwd: string; model: string }
 
 export function slugifyAcpId(raw: string): string {
@@ -98,11 +165,6 @@ export function acpIdError(id: string): string | null {
   return null
 }
 
-export function hostFormFrom(host: AcpHost | null): HostFormState {
-  if (!host) return { id: '', name: '', os: 'windows', target: '', port: '' }
-  return { id: host.id, name: host.name, os: host.os, target: host.target, port: host.port === undefined ? '' : String(host.port) }
-}
-
 export function profileFormFrom(profile: AcpProfile | null): ProfileFormState {
   if (!profile) return { id: '', name: '', hostId: '', preset: '', cwd: '', model: '' }
   return {
@@ -115,17 +177,9 @@ export function profileFormFrom(profile: AcpProfile | null): ProfileFormState {
   }
 }
 
-/** ownerId 与 welinkConfigured 是只读服务端字段，绝不通过全量工作区写回。 */
+/** ownerId 与 default 是只读服务端字段：default 只由「设为默认」接口改，绝不通过全量工作区写回。 */
 export function hostInput(host: AcpHostInput): AcpHostInput {
-  const input: AcpHostInput = {
-    id: host.id,
-    name: host.name,
-    kind: 'ssh',
-    os: host.os,
-    target: host.target,
-  }
-  if (host.port !== undefined) input.port = host.port
-  return input
+  return { id: host.id, name: host.name, kind: 'daemon', os: 'windows' }
 }
 
 export function profileInput(profile: AcpProfileInput): AcpProfileInput {
@@ -140,18 +194,6 @@ export function profileInput(profile: AcpProfileInput): AcpProfileInput {
   return input
 }
 
-export function sanitizeHost(form: HostFormState): AcpHostInput {
-  const host: AcpHostInput = {
-    id: form.id.trim(),
-    name: form.name.trim(),
-    kind: 'ssh',
-    os: form.os,
-    target: form.target.trim(),
-  }
-  if (/^\d+$/.test(form.port.trim())) host.port = Number(form.port.trim())
-  return host
-}
-
 export function sanitizeProfile(form: ProfileFormState): AcpProfileInput {
   const profile: AcpProfileInput = {
     id: form.id.trim(),
@@ -163,31 +205,6 @@ export function sanitizeProfile(form: ProfileFormState): AcpProfileInput {
   const model = form.model.trim()
   if (model) profile.model = model
   return profile
-}
-
-export function hostFormError(form: HostFormState, hosts: readonly AcpHost[], ignoreId?: string): string | null {
-  const id = acpIdError(form.id)
-  if (id) return id
-  if (hosts.some(host => host.id === form.id.trim() && host.id !== ignoreId)) return `主机 ID「${form.id.trim()}」已存在。`
-  const name = form.name.trim()
-  if (!name) return '请填写主机名称。'
-  if (name.length > ACP_NAME_MAX) return `主机名称最多 ${ACP_NAME_MAX} 个字符。`
-  if (form.os !== 'windows' && form.os !== 'linux') return '请选择 Windows 或 Linux 主机。'
-  const target = form.target.trim()
-  if (!target) return '请填写用户名@主机地址，例如 user@192.168.1.10。'
-  if (/\s/.test(target)) return '连接目标不能包含空白字符。'
-  const [user, address, extra] = target.split('@')
-  if (!user || !address || extra !== undefined || !/^[A-Za-z0-9._-]{1,64}$/.test(user)
-    || !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(address)) {
-    return '请使用“用户名@IP 或 DNS 地址”，不要填写本机 SSH 别名。'
-  }
-  if (target.length > ACP_TARGET_MAX) return `连接目标最多 ${ACP_TARGET_MAX} 个字符。`
-  const port = form.port.trim()
-  if (port) {
-    const value = Number(port)
-    if (!/^\d+$/.test(port) || !Number.isInteger(value) || value < 1 || value > 65535) return '端口需为 1-65535 的数字，可不填。'
-  }
-  return null
 }
 
 export function isFixedAgentPreset(preset: string): boolean {
@@ -207,16 +224,16 @@ export function profileFormError(form: ProfileFormState, workspace: AcpWorkspace
   if (!name) return '请填写助手名称。'
   if (name.length > ACP_NAME_MAX) return `助手名称最多 ${ACP_NAME_MAX} 个字符。`
   const hostId = form.hostId.trim()
-  if (!hostId) return '一个助手必须绑定一台远程主机。'
+  if (!hostId) return '一个助手必须绑定一台电脑。'
   const host = workspace.hosts.find(item => item.id === hostId)
-  if (!host) return '所选远程主机不存在，请重新选择。'
+  if (!host) return '所选电脑不存在，请重新选择。'
   const existing = ignoreId ? workspace.profiles.find(profile => profile.id === ignoreId) : undefined
-  if (existing && host.ownerId !== existing.ownerId) return '改绑不能变更助手归属，请选择同一归属账号的主机。'
+  if (existing && host.ownerId !== existing.ownerId) return '改绑不能变更助手归属，请选择同一归属账号的电脑。'
   if (!form.preset) return '请选择 Agent。'
   if (!isFixedAgentPreset(form.preset)) return 'Agent 仅支持 ZCode、CodeAgent3.x 和 DeepSeek。'
   if (!workspace.presets.some(preset => preset.id === form.preset)) return '所选 Agent 已不可用，请重新选择。'
   if (!presetsForHost(workspace.presets, hostId).some(preset => preset.id === form.preset)) return '所选 Agent 不支持远程运行，请重新选择。'
-  const cwdError = hostCwdError(host, form.cwd)
+  const cwdError = hostCwdError(form.cwd)
   if (cwdError) return cwdError
   if (form.model.trim().length > ACP_MODEL_MAX) return `模型 ID 最多 ${ACP_MODEL_MAX} 个字符。`
   return null
@@ -240,7 +257,7 @@ export function assistantRows(workspace: AcpWorkspaceView, query: string, status
     const preset = profile
       ? AGENT_PRESET_BY_ID.get(profile.preset)?.name ?? workspace.presets.find(item => item.id === profile.preset)?.name ?? profile.preset
       : '未绑定 Agent'
-    const location = host ? `${hostOsLabel(host.os)} · ${host.name}` : '未绑定主机'
+    const location = host ? `Windows · ${host.name}` : '未绑定电脑'
     return { ...agent, profile, preset, location, offline: offline.has(agent.id) }
   }).filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
     [row.id, row.name, row.preset, row.location, row.profile?.model].some(text => text?.toLowerCase().includes(needle)))
@@ -252,17 +269,17 @@ export async function hostEnvironments(revision: string, hostId: string, preset?
     hostId,
     ...(preset ? { preset } : {}),
   })
-  if (result?.ok !== true || !Array.isArray(result.environments)) throw new Error('未取得完整的主机环境信息，请重新检测。')
+  if (result?.ok !== true || !Array.isArray(result.environments)) throw new Error('未取得完整的电脑环境信息，请重新检测。')
   return result
 }
 
-export function hostCwdError(host: AcpHost, cwd: string): string | null {
+/** 工作目录固定按 Windows 校验：Daemon 只接入 Windows 电脑。 */
+export function hostCwdError(cwd: string): string | null {
   const value = cwd.trim()
-  if (!value) return '请填写远程工作目录。'
+  if (!value) return '请填写工作目录。'
   if (value.length > 4096) return '工作目录最多 4096 个字符。'
-  if (host.os === 'linux' && !value.startsWith('/')) return 'Linux 工作目录必须是以 / 开头的绝对路径。'
-  if (host.os === 'windows' && !/^[a-zA-Z]:[\\/]/.test(value) && !value.startsWith('\\\\')) {
-    return 'Windows 工作目录必须是带盘符的绝对路径或 UNC 共享路径。'
+  if (!/^[a-zA-Z]:[\\/]/.test(value) && !value.startsWith('\\\\')) {
+    return '工作目录必须是带盘符的绝对路径或 UNC 共享路径。'
   }
   return null
 }
@@ -278,7 +295,7 @@ export function newAssistantForm(
   const host = workspace.hosts.find(item => item.id === hostId)
   if (!host || !isFixedAgentPreset(preset)) return null
   if (!inspection?.environments.some(item => item.id === preset && item.installed)) return null
-  if (hostCwdError(host, cwd)) return null
+  if (hostCwdError(cwd)) return null
   const id = suggestAcpId(name, [...workspace.agents.map(item => item.id), ...workspace.offlineAgentIds])
   return { id, name, hostId, preset, cwd: cwd.trim(), model: '' }
 }
@@ -287,17 +304,15 @@ export function profilesUsingHost(profiles: readonly AcpProfile[], hostId: strin
   return profiles.filter(profile => profile.hostId === hostId)
 }
 
-/** 新建不猜测操作人 owner；编辑既有助手时，改绑只能在其既有 owner 的主机间进行。 */
+/** 新建不猜测操作人 owner；编辑既有助手时，改绑只能在其既有 owner 的电脑间进行。 */
 export function hostsForAssistant(hosts: readonly AcpHost[], profile?: AcpProfile): AcpHost[] {
   return profile ? hosts.filter(host => host.ownerId === profile.ownerId) : [...hosts]
 }
 
-export function hostOsLabel(os: AcpHostOs): string {
-  return os === 'windows' ? 'Windows SSH' : 'Linux SSH'
-}
-
-export function hostTargetText(host: AcpHostInput): string {
-  return host.port === undefined ? host.target : `${host.target}:${host.port}`
+/** 新建助手时预选默认电脑；默认电脑不在列表里时退回第一台，没有电脑则为空。 */
+export function assistantHostId(hosts: readonly AcpHost[], profile?: AcpProfile | null): string {
+  if (profile && hosts.some(host => host.id === profile.hostId)) return profile.hostId
+  return hosts.find(host => host.default)?.id ?? hosts[0]?.id ?? ''
 }
 
 export function hostUsageText(usageCount: number): string {
@@ -323,6 +338,150 @@ export function welinkCredentialsError(ak: string, sk: string): string | null {
   const credentials = welinkCredentialsValue(ak, sk)
   if (credentials && (!credentials.ak || !credentials.sk)) return 'WeLink AK 和 SK 必须同时填写；留空两项则保留现有凭据。'
   return null
+}
+
+/** 主机运行态：只有 daemon 主机有条目，缺失时按未连接处理。 */
+export function acpNodeState(nodes: Record<string, AcpNodeState>, hostId: string): AcpNodeState | undefined {
+  return nodes[hostId]
+}
+
+export type AcpNodeBadgeVariant = 'outline' | 'warning-light' | 'destructive-light'
+
+/** 列表里逐行重复的在线状态不抢色：只有离线和已撤销需要被看见。 */
+export function acpNodeStatus(node?: AcpNodeState | null): { label: string; variant: AcpNodeBadgeVariant } {
+  if (!node) return { label: '未连接', variant: 'outline' }
+  if (node.state === 'online') return { label: '在线', variant: 'outline' }
+  if (node.state === 'revoked') return { label: '已撤销', variant: 'warning-light' }
+  return { label: '离线', variant: 'destructive-light' }
+}
+
+export function acpNodeOnline(node?: AcpNodeState | null): boolean {
+  return node?.state === 'online'
+}
+
+/** 已撤销的电脑需要重新配对，和普通离线分开提示。 */
+export function acpNodeOffline(node?: AcpNodeState | null): boolean {
+  return node?.state === 'offline'
+}
+
+export function acpHostComputerText(node?: AcpNodeState | null): string {
+  return node?.computerName ?? '未登记计算机名'
+}
+
+export function acpHostOsText(node?: AcpNodeState | null): string {
+  return node?.os ?? 'Windows'
+}
+
+/** 最近在线时间沿用后台已有的本地化写法；从未上线时给一句说明。 */
+export function formatLastSeenAt(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '从未上线'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '从未上线'
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 仅在电脑在线、平台有升级包且版本不同时提供升级入口；升级进行中把按钮换成进度文案。 */
+export function acpUpgradeState(daemon: AcpDaemonInfo, node?: AcpNodeState | null): { visible: boolean; busy: boolean; label: string } {
+  const busy = node?.update?.state === 'offering' || node?.update?.state === 'transferring' || node?.update?.state === 'applying'
+  if (busy) return { visible: true, busy: true, label: '升级中…' }
+  // 新版本已经装上、只是还没连回平台时不再给“升级 Daemon”，避免与升级结果提示互相矛盾。
+  const installed = node?.upgrade?.state === 'succeeded' || node?.update?.state === 'succeeded'
+  const installedVersion = node?.upgrade?.state === 'succeeded' ? node.upgrade.version : node?.update?.version
+  const visible = acpNodeOnline(node) && Boolean(daemon.release?.version) && node?.daemonVersion !== daemon.release?.version
+    && !(installed && installedVersion === daemon.release?.version)
+  return { visible, busy: false, label: '升级 Daemon' }
+}
+
+/** 点击升级后等待新版本连回平台的本地阶段：请求返回后才开始计时轮询。 */
+export type AcpUpgradeWaitPhase = 'requesting' | 'waiting' | 'timeout'
+export type AcpUpgradeWait = {
+  hostId: string
+  /** 点击升级的时间；更早的结果视为上一次升级的旧状态。 */
+  since: number
+  /** 请求返回、开始等待新版本的时间；轮询最长 60 秒从这里起算。 */
+  waitingSince?: number
+  phase: AcpUpgradeWaitPhase
+}
+
+export const UPGRADE_POLL_INTERVAL_MS = 3000
+export const UPGRADE_POLL_TIMEOUT_MS = 60_000
+export const UPGRADE_WAITING_TEXT = '新版本已安装，等待它连接平台…'
+export const UPGRADE_TIMEOUT_TEXT = '还没有收到升级结果，请稍后刷新查看'
+export const UPGRADE_UNKNOWN_REASON_TEXT = '升级未完成，请稍后重试'
+
+/** 失败原因按后端机器码换成中文；后端以后新增的码先走通用说明。 */
+const UPGRADE_REASON_TEXT: Record<string, string> = {
+  confirm_timeout: '新版本没有在限定时间内连上平台，已回滚到旧版本或已失联，请稍后重试',
+  busy: '这台电脑正在执行其他任务，请稍后再试',
+  declined: '这台电脑的 Daemon 拒绝了升级',
+  release_unavailable: '平台还没有可用的 Daemon 升级包',
+  offline: '这台电脑已断开连接',
+  timeout: '等待这台电脑响应超时，请稍后重试',
+  'send stalled': '升级包传输中断，请稍后重试',
+  no_update_key: '这台电脑的 Daemon 没有拿到平台的升级公钥，无法校验升级包，请稍后重试',
+  size_mismatch: '升级包传输不完整，这台电脑仍在运行旧版本，请稍后重试',
+  incomplete: '升级包传输不完整，这台电脑仍在运行旧版本，请稍后重试',
+  sha256_mismatch: '升级包校验未通过，这台电脑仍在运行旧版本，请稍后重试',
+  signature_mismatch: '升级包签名校验未通过，这台电脑仍在运行旧版本，请确认平台升级包来源后重试',
+  apply_failed: '新版本安装失败，已恢复旧版本，请稍后重试',
+  rolled_back: '新版本启动后没有正常运行，已回滚到旧版本，请确认升级包后再试',
+}
+
+export function upgradeReasonText(reason: string | null | undefined): string {
+  return (reason ? UPGRADE_REASON_TEXT[reason] : null) ?? UPGRADE_UNKNOWN_REASON_TEXT
+}
+
+export type AcpUpgradeNoticeTone = 'progress' | 'success' | 'failed' | 'warning'
+export type AcpUpgradeNotice = { tone: AcpUpgradeNoticeTone; text: string }
+
+/** 结果已是这一轮升级产生的终态：用于停止轮询和解除按钮的等待状态。 */
+export function acpUpgradeSettled(node?: AcpNodeState | null, wait?: AcpUpgradeWait | null): boolean {
+  const upgrade = node?.upgrade
+  if (!upgrade || (wait && upgrade.at < wait.since)) return false
+  return upgrade.state === 'succeeded' || upgrade.state === 'failed'
+}
+
+/**
+ * 升级提示的取舍：本轮升级的终态优先；等待期间不显示上一次的失败结果，
+ * 超时后给出可刷新查看的说明，而不是继续声称“升级中”。
+ */
+export function acpUpgradeNotice(node?: AcpNodeState | null, wait?: AcpUpgradeWait | null): AcpUpgradeNotice | null {
+  const upgrade = node?.upgrade
+  const current = upgrade && (!wait || upgrade.at >= wait.since) ? upgrade : null
+  if (current?.state === 'succeeded') return { tone: 'success', text: `已升级到 ${current.version}` }
+  if (current?.state === 'failed') return { tone: 'failed', text: upgradeReasonText(current.reason) }
+  if (wait?.phase === 'timeout') return { tone: 'warning', text: UPGRADE_TIMEOUT_TEXT }
+  if (wait?.phase === 'waiting') return { tone: 'progress', text: UPGRADE_WAITING_TEXT }
+  if (current?.state === 'applying') return { tone: 'progress', text: '升级中…' }
+  return null
+}
+
+/** 后端只给机器码时（error 字段是代码而不是句子）换成的中文说明；后端给了中文句子时直接用后端的。 */
+const DAEMON_ERROR_TEXT: Record<string, string> = {
+  daemon_disabled: '平台未启用 Daemon 接入，请联系管理员。',
+  daemon_host_offline: '这台电脑未连接，请确认 Daemon 正在运行。',
+  daemon_release_unavailable: '平台还没有可用的 Daemon 升级包。',
+  daemon_tls_unavailable: '接入证书不可用，请联系管理员检查配置目录。',
+  daemon_up_to_date: '这台电脑的 Daemon 已是最新版本。',
+  daemon_busy: '这台电脑正在执行其他任务，请稍后再试。',
+}
+
+/** 只含字母、数字、下划线的 error 字段是机器码（如 OFFLINE），不是给用户看的句子。 */
+const MACHINE_CODE = /^[A-Za-z0-9_]+$/
+
+/**
+ * 失败说明的取舍：后端的中文句子最能说明具体原因（缺安装包、证书不可用、电脑离线各不相同），
+ * 所以优先原样显示；只有 error 字段是机器码时才查表换成中文，查不到再按状态码给通用说明。
+ */
+export function daemonErrorText(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) return errorText(error, fallback)
+  const message = error.message.trim()
+  if (message && !MACHINE_CODE.test(message)) return message
+  const code = error.code ?? message
+  if (code && DAEMON_ERROR_TEXT[code]) return DAEMON_ERROR_TEXT[code]
+  if (error.status === 429) return '待配对请求太多，请稍后再试。'
+  if (error.status === 503) return '平台未启用 Daemon 接入，请联系管理员。'
+  return errorText(error, fallback)
 }
 
 /** enabled 存在时写入目标状态，而非盲目反转，确保 409 刷新后的再次确认幂等。 */
@@ -376,25 +535,54 @@ export function putWelinkIdentity(workspace: AcpWorkspaceView, agentId: string, 
   })
 }
 
-export async function createHostSshKey(hostId: string, revision: string): Promise<AcpSshKey> {
-  const result = await botApi<AcpSshKey>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/ssh/key`, { revision })
-  if (result?.ok !== true || typeof result.publicKey !== 'string' || !result.publicKey
-    || typeof result.revision !== 'string' || !result.revision) {
-    throw new Error('未取得完整的 SSH 公钥，请重试。')
+function isNodeMap(value: unknown): value is Record<string, AcpNodeState> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 发起配对：新建电脑传名称，重新配对传 hostId；installCommand 原样展示。 */
+export async function createAcpPairing(input: { name: string } | { hostId: string }): Promise<AcpPairing> {
+  const result = await botApi<AcpPairing>('POST', '/acp/hosts/pairing', input)
+  if (result?.ok !== true || typeof result.pairingCode !== 'string' || !result.pairingCode
+    || typeof result.hostId !== 'string' || !result.hostId
+    || typeof result.installCommand !== 'string' || !result.installCommand
+    || typeof result.expiresAt !== 'number' || !Number.isFinite(result.expiresAt)) {
+    throw new Error('未取得完整的安装命令，请重试。')
   }
   return result
 }
 
-export async function checkHostSsh(hostId: string, revision: string): Promise<AcpSshCheck> {
-  const result = await botApi<AcpSshCheck>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/ssh/check`, { revision })
-  if (result?.ok === true && typeof result.revision === 'string' && result.revision) return result
-  if (result?.ok === false && result.requiresTrust === true && typeof result.fingerprint === 'string'
-    && result.fingerprint && typeof result.revision === 'string' && result.revision) return result
-  throw new Error('SSH 检查响应不完整，请重试。')
+const PAIRING_STATES: readonly AcpPairingState[] = ['pending', 'paired', 'expired', 'unknown']
+
+export async function getAcpPairing(pairingCode: string): Promise<AcpPairingStatus> {
+  const result = await botApi<AcpPairingStatus>('GET', `/acp/pairing/${encodeURIComponent(pairingCode)}`)
+  if (result?.ok !== true || !PAIRING_STATES.includes(result.state)
+    || typeof result.expiresAt !== 'number' || !Number.isFinite(result.expiresAt)) {
+    throw new Error('配对状态响应不完整，请重试。')
+  }
+  return result
 }
 
-export function trustHostSsh(hostId: string, revision: string, fingerprint: string): Promise<{ ok: true; revision: string }> {
-  return botApi('POST', `/acp/hosts/${encodeURIComponent(hostId)}/ssh/trust`, { revision, fingerprint })
+/** 撤销连接：主机仍在列表里，状态变为已撤销，助手绑定保留。 */
+export async function revokeAcpHost(hostId: string, revision: string): Promise<AcpRevokeResult> {
+  const result = await botApi<AcpRevokeResult>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/revoke`, { revision })
+  if (result?.ok !== true || typeof result.revision !== 'string' || !result.revision || !isNodeMap(result.nodes)) {
+    throw new Error('撤销响应不完整，请重试。')
+  }
+  return result
+}
+
+export async function setAcpDefaultHost(hostId: string, revision: string, value: boolean): Promise<AcpDefaultResult> {
+  const result = await botApi<AcpDefaultResult>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/default`, { revision, value })
+  if (result?.ok !== true || typeof result.revision !== 'string' || !result.revision || !Array.isArray(result.hosts)) {
+    throw new Error('默认电脑响应不完整，请重试。')
+  }
+  return result
+}
+
+export async function upgradeAcpHost(hostId: string, revision: string): Promise<{ ok: true }> {
+  const result = await botApi<{ ok?: boolean }>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/upgrade`, { revision })
+  if (result?.ok !== true) throw new Error('升级响应不完整，请重试。')
+  return { ok: true }
 }
 
 export async function testAcpAgent(workspace: AcpWorkspaceView, agentId: string): Promise<AcpTestOutcome> {

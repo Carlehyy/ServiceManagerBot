@@ -17,7 +17,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "reui": "node scripts/reui-add.mjs"
+    "reui": "node scripts/reui-add.mjs",
+    "build:daemon": "node apps/smbot-daemon/scripts/build-exe.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -51,6 +52,7 @@
     "cmdk": "^1.1.1",
     "lucide-react": "^1.81.0",
     "next-themes": "^0.4.6",
+    "postject": "^1.0.0-alpha.6",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

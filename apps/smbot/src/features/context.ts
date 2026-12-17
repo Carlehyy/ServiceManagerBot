@@ -63,6 +63,15 @@ export function acpFailureReply(code: string): HandlerResult {
     case "acp_auth_required":
       message = "需要登录授权，请联系管理员。"
       break
+    case "acp_host_offline":
+      message = "所在的电脑未连接，请确认那台电脑上的 Daemon 正在运行。"
+      break
+    case "acp_host_revoked":
+      message = "所在的电脑连接已撤销，请联系管理员重新配对。"
+      break
+    case "acp_host_busy":
+      message = "所在的电脑上同时运行的会话已满，请稍后重试。"
+      break
     case "agent_disabled": case "agent_backend_not_allowed": case "acp_spawn_failed": case "acp_transport_offline":
       message = "暂时不可用，请联系管理员。"
       break

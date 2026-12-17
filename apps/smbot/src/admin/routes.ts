@@ -37,7 +37,8 @@ import {
 import {
   accountStoreFailure, denyAccess, routeAccessKind, registerPlatformUserRoutes, type AccessDenialCode,
 } from "./platform-users.js"
-import { registerAcpSshRoutes, type AcpSshService } from "./acp-ssh.js"
+import { registerAcpDaemonRoutes } from "./acp-daemon.js"
+import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -90,8 +91,8 @@ export interface AdminDeps {
   messagePushMcpEnabled?: boolean
   /** 员工目录登录（浏览器 SSO + 长轮询）；不传则不挂登录接口。 */
   messagePushDirectoryLogin?: W3DirectoryLogin
-  /** 每成员主机 SSH 密钥与信任服务；多端口实例应共享同一个服务以共用主机锁。缺省由路由模块自行构造。 */
-  acpSsh?: AcpSshService
+  /** Daemon 接入服务：配对、节点状态与 agent 连接的唯一入口；多端口实例必须共享同一个服务（同一个接入监听）。 */
+  acpDaemon?: AcpDaemonService
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -553,9 +554,9 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   await registerAccessPolicyRoutes(app, deps, auth)
   registerAcpRoutes(app, deps)
   registerAcpEnvironmentRoutes(app, deps)
-  // 成员主机 SSH 密钥/检测/指纹确认：始终注册，由模块内部决定可用性（隔离环境返回 503）。
+  // Daemon 电脑管理与安装包下载：始终注册，由模块内部决定可用性（未接线时管理接口返回 503）。
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
-  registerAcpSshRoutes(app, { ...deps, auth })
+  registerAcpDaemonRoutes(app, deps)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

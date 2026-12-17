@@ -7,7 +7,8 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ACP_ERROR, ACP_EXIT_GRACE_MS, ACP_MAX_FRAME_BYTES, AcpConnection, AcpError } from "../src/agent/acp/stdio.js"
+import { ACP_ERROR, ACP_EXIT_GRACE_MS, ACP_MAX_FRAME_BYTES, AcpError, type AcpConnection } from "../src/agent/acp/stdio.js"
+import { LocalAcpConnection } from "./fixtures/local-acp.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
 const IS_WINDOWS = process.platform === "win32"
@@ -24,10 +25,11 @@ type Options = { args?: string[]; env?: Record<string, string>; command?: string
 /** 启动一个假 agent。子进程的 env 只有这里给出的键，便于断言「不合并宿主环境」。 */
 function open(scenario: string, options: Options = {}): { conn: AcpConnection; logFile: string } {
   const logFile = path.join(dir, `log-${++seq}.jsonl`)
-  const conn = new AcpConnection({
+  const conn = new LocalAcpConnection({
     command: options.command ?? process.execPath,
     args: [FIXTURE, scenario, ...(options.args ?? [])],
     cwd: dir,
+    sessionCwd: dir,
     env: { FAKE_ACP_LOG: logFile, SMBOT_TEST_MARKER: "1", ...(options.env ?? {}) },
   })
   opened.push(conn)
@@ -241,7 +243,8 @@ describe("ACP stdio：错误映射", () => {
     // 空闲期间进程结束：没有在途操作，连接被标记为不可用，之后的操作立即失败。
     const idle = open("eof_after_init")
     await expect(idle.conn.initialize(NEVER)).resolves.toBeUndefined()
-    await waitFor(() => !idle.conn.alive)
+    await ended(idle.conn)
+    expect(idle.conn.alive).toBe(false)
     expect(await failure(idle.conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
 
     // 进程恰好在上一个操作结束后退出：下一个操作无论在哪一步遇到进程退出，结果都相同。
@@ -254,7 +257,10 @@ describe("ACP stdio：错误映射", () => {
     const { conn } = open("reply_then_exit")
     await handshake(conn)
     await expect(conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "bye", stopReason: "end_turn" })
-    await waitFor(() => !conn.alive)
+    // stdout 结束与进程退出两个信号的先后不固定：首个信号只把连接标记为不可用，要等进程退出处理完才定案。
+    // 所以等到进程结束再发下一个请求；只等「不可用」会恰好落在两者之间的宽限窗口里，拿到首个信号的原因码。
+    await ended(conn)
+    expect(conn.alive).toBe(false)
     expect(await failure(conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.TRANSPORT_OFFLINE, accepted: false })
   })
 

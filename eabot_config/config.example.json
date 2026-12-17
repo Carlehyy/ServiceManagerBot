@@ -1,5 +1,5 @@
 {
-  "_comment": "模板：复制为 config/config.json 后按本机修改。凭据（agent_app_id/agent_api_key/ws_secret/codehub_token）放 config/secrets.json，不放这里。字段说明见 config.schema.json。旧机主 ACP 登记入口已退役；TypeScript 现行 SSH 助手配置见 docs/architecture/local-acp.md。",
+  "_comment": "模板：复制为 config/config.json 后按本机修改。凭据（agent_app_id/agent_api_key/ws_secret/codehub_token）放 config/secrets.json，不放这里。字段说明见 config.schema.json。旧机主 ACP 登记入口已退役；TypeScript 现行 ACP 助手配置（助手经用户电脑上的常驻 Daemon 运行，不再使用 SSH）见 docs/architecture/local-acp.md。",
   "group_id": "490481024",
   "group_ids": [
     "1028026356555883083",

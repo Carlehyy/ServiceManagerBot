@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { ACP_MODEL_ID, acpPreset, isHostAbsolute, validateTarget } from "./launch.js"
+import { ACP_MODEL_ID, acpPreset, isHostAbsolute, validateHost } from "./launch.js"
 import type { AcpHost, AcpHostOs, AcpProfile } from "./launch.js"
 import { journalPath, recoverWorkspaceCommit } from "./workspace-journal.js"
 
 /**
  * 主机与助手的结构只有 launch.ts 一个出处，这里原样转出；本模块只负责持久化口径：
- * 归属账号必填、仅 SSH、主机系统必填、助手必须绑定主机、预设限三种。
+ * 归属账号必填、主机只经 Daemon 连接、主机系统必填、助手必须绑定主机、预设限三种、每人至多一台默认主机。
  */
 export type { AcpHost, AcpHostOs, AcpProfile } from "./launch.js"
 
@@ -15,10 +15,10 @@ export const ACP_WORKSPACE_FILE = "acp-workspace.json"
 export const ACP_AGENT_ID = /^[a-z][a-z0-9_-]{0,47}$/
 export const WORKSPACE_MAX_BYTES = 256 * 1024
 /**
- * 现行工作区格式。旧格式（version 1：本机与 WSL 位置、十种预设、没有归属账号）不在这里隐式转换：
- * 读到旧版本一律按无效处理，必须先由迁移工具（migration.ts）显式转换，避免归属被静默推断。
+ * 现行工作区格式。旧格式不在这里隐式转换，读到旧版本一律按无效处理，必须先由迁移工具（migration.ts）显式转换：
+ * version 1 是本机与 WSL 位置、十种预设、没有归属账号；version 2 是 SSH 主机，已整体下线。
  */
-export const WORKSPACE_VERSION = 2 as const
+export const WORKSPACE_VERSION = 3 as const
 
 /** 助手只能选这三种预设；每种预设的命令与参数固定在 launch.ts，这里只收 ID。 */
 export const ACP_PRESET_IDS = ["zcode", "codeagent", "deepseek"] as const
@@ -87,21 +87,23 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     throw new Error("下线助手清单格式错误，应为一组助手 ID")
   }
   const hostIds = new Set<string>()
+  const defaultOwners = new Set<number>()
   const hosts = doc.hosts.map((item): AcpHost => {
-    const entry = row(item, ["id", "ownerId", "name", "kind", "os", "target", "port"])
-    const { kind, port, os } = entry
-    if (kind !== "ssh") throw new Error("主机只能是 SSH 连接，不再支持本机与 WSL")
-    if (os !== "windows" && os !== "linux") throw new Error("请选择主机系统：Windows 或 Linux")
-    if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) {
-      throw new Error("端口范围为 1 到 65535")
+    const entry = row(item, ["id", "ownerId", "name", "kind", "os", "default"])
+    const { kind, os, default: isDefault } = entry
+    if (kind !== "daemon") throw new Error("主机只能通过 Daemon 连接，不再支持 SSH")
+    if (os !== "windows") throw new Error("第一版只支持 Windows 电脑")
+    if (isDefault !== undefined && isDefault !== true) throw new Error("默认主机标记无效")
+    const owner = ownerId(entry.ownerId, "主机")
+    if (isDefault === true) {
+      if (defaultOwners.has(owner)) throw new Error("每位用户只能有一台默认电脑")
+      defaultOwners.add(owner)
     }
     const host: AcpHost = {
-      id: uniqueId(entry.id, hostIds), ownerId: ownerId(entry.ownerId, "主机"), name: text(entry.name, "主机名称"), kind, os,
-      target: text(entry.target, "主机地址", 255),
-      ...(port === undefined ? {} : { port }),
+      id: uniqueId(entry.id, hostIds), ownerId: owner, name: text(entry.name, "主机名称"), kind, os,
+      ...(isDefault === undefined ? {} : { default: true }),
     }
-    // 启动统一带 -F NUL，不读取 ~/.ssh/config，因此不认 SSH config 里的别名，只认 用户名@主机 或 主机名/IP。
-    if (!validateTarget(host)) throw new Error("请填写 SSH 主机地址（用户名@主机 或 主机名/IP），不支持 SSH config 别名")
+    if (!validateHost(host)) throw new Error("主机记录无效")
     return host
   })
   const hostById = new Map(hosts.map((host) => [host.id, host] as const))
@@ -114,16 +116,14 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     const host = hostById.get(hostId)
     if (!host) throw new Error(`助手 ${id} 引用的主机不存在，请先调整助手的运行位置`)
     const owner = ownerId(entry.ownerId, "助手")
-    // 归属一致：助手与它运行的主机必须属于同一个账号，SSH 身份材料与 WeLink 凭据因此始终同属一人。
+    // 归属一致：助手与它运行的主机必须属于同一个账号，节点令牌与 WeLink 凭据因此始终同属一人。
     if (owner !== host.ownerId) throw new Error(`助手 ${id} 与其主机的归属账号不一致`)
     if (!isAcpPresetId(entry.preset) || acpPreset(entry.preset) === null) throw new Error("请选择 ZCode、CodeAgent 或 DeepSeek 预设")
-    const os = host.os ?? "linux"
-    if (!presetSupportsOs(entry.preset, os)) throw new Error(`所选 Agent 不能运行在 ${os === "windows" ? "Windows" : "Linux"} 主机上`)
+    const os = host.os
+    if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在 Windows 主机上")
     if (entry.model !== undefined && (typeof entry.model !== "string" || !ACP_MODEL_ID.test(entry.model))) throw new Error("请填写有效的模型 ID，或留空使用默认模型")
     const cwd = text(entry.cwd, "工作目录", 4096)
-    if (!isHostAbsolute(cwd, os)) {
-      throw new Error(os === "linux" ? "请填写以 / 开头的绝对工作目录" : "请填写带盘符或 UNC 共享的绝对工作目录")
-    }
+    if (!isHostAbsolute(cwd, os)) throw new Error("请填写带盘符或 UNC 共享的绝对工作目录")
     return {
       id, ownerId: owner, name: text(entry.name, "助手名称"), preset: entry.preset, hostId, cwd,
       ...(entry.model === undefined ? {} : { model: text(entry.model, "模型 ID", 256) }),
@@ -161,7 +161,7 @@ function unavailable(status: "missing" | "invalid"): WorkspaceSnapshot {
  */
 export class AcpWorkspace {
   readonly file: string
-  /** 配置目录（即工作区文件所在目录）：SSH 身份材料、WeLink 凭据密文与事务日志都按它定位。 */
+  /** 配置目录（即工作区文件所在目录）：节点令牌哈希、WeLink 凭据密文与事务日志都按它定位。 */
   readonly configDir: string
   private marker = ""
   private snapshot = unavailable("missing")

@@ -1,18 +1,19 @@
 /**
- * ACP 登记表（现行口径）：唯一来源是 v2 工作区；旧机主登记文件运行时不再读取。
- * 启动计划统一经 SSH 身份材料解析；共享能力按归属判定且缺省 fail-closed。
+ * ACP 登记表（现行口径）：唯一来源是 v3 工作区；旧机主登记文件运行时不再读取。
+ * 打开连接统一走 opener 或 Daemon 通道（planSession 产出的 sessionCwd/model）；共享能力按归属判定且缺省 fail-closed。
+ * 全部使用临时目录与合成数据，不启动任何进程、不连接任何主机。
  */
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { planLaunch, validateLaunchContext } from "../src/agent/acp/launch.js"
-import { ACP_REGISTRY_FILE, AcpRegistry } from "../src/agent/acp/registry.js"
-import { sshIdentityPaths } from "../src/agent/acp/ssh-identity.js"
+import { planSession, type AcpHost, type AcpProfile } from "../src/agent/acp/launch.js"
+import { ACP_REGISTRY_FILE, AcpRegistry, type AcpDaemonChannel, type ManagedAgent } from "../src/agent/acp/registry.js"
+import type { AcpConnection, AcpSessionOptions } from "../src/agent/acp/stdio.js"
 import { ACP_WORKSPACE_FILE, serializeWorkspace } from "../src/agent/acp/workspace.js"
 
-const HOST = { id: "dev", ownerId: 1, name: "开发机", kind: "ssh" as const, os: "linux" as const, target: "dev@example", port: 2222 }
-const PROFILE = { id: "helper", ownerId: 1, name: "助手", preset: "deepseek", hostId: "dev", cwd: "/home/dev/work", model: "deepseek-chat" }
+const HOST: AcpHost = { id: "dev", ownerId: 1, name: "开发电脑", kind: "daemon", os: "windows" }
+const PROFILE: AcpProfile = { id: "helper", ownerId: 1, name: "助手", preset: "deepseek", hostId: "dev", cwd: String.raw`C:\work`, model: "deepseek-chat" }
 const dirs: string[] = []
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -29,9 +30,12 @@ function fixture(init: { hosts?: unknown[]; profiles?: unknown[]; offlineAgentId
     const at = new Date(Date.UTC(2026, 0, 1) + ++clock * 1000)
     utimesSync(file, at, at)
   }
-  if (init !== null) write({ version: 2, hosts: init.hosts ?? [HOST], profiles: init.profiles ?? [PROFILE], ...(init.offlineAgentIds ? { offlineAgentIds: init.offlineAgentIds } : {}) })
+  if (init !== null) write({ version: 3, hosts: init.hosts ?? [HOST], profiles: init.profiles ?? [PROFILE], ...(init.offlineAgentIds ? { offlineAgentIds: init.offlineAgentIds } : {}) })
   return { configDir, write }
 }
+
+/** 占位连接：opener 只负责“打开”，这里不需要真实进程。 */
+const connection = (tag: string): AcpConnection => ({ tag }) as unknown as AcpConnection
 
 describe("登记表来源", () => {
   it("兼容旧接线的文件路径：只取所在目录作为配置目录；工作区缺失时为 missing", () => {
@@ -44,11 +48,13 @@ describe("登记表来源", () => {
     expect(new AcpRegistry(configDir).configDir).toBe(path.resolve(configDir))
   })
 
-  it("目录里只有 v2 工作区时就能就绪，条目带归属、主机与下线状态", () => {
+  it("目录里只有 v3 工作区时就能就绪，条目带归属、主机、下线状态与配对代次", () => {
     const registry = new AcpRegistry(fixture().configDir)
     const { status, agents } = registry.catalog()
     expect(status).toBe("ready")
-    expect(agents.get("helper")).toMatchObject({ id: "helper", name: "助手", ownerId: 1, offline: false, profile: PROFILE, host: HOST })
+    expect(agents.get("helper")).toMatchObject({
+      id: "helper", name: "助手", ownerId: 1, offline: false, nodeGeneration: 0, profile: PROFILE, host: HOST,
+    })
     expect(registry.catalog()).toBe(registry.catalog())
   })
 
@@ -67,58 +73,112 @@ describe("登记表来源", () => {
     expect(agents.get("helper")!.name).toBe("助手")
   })
 
-  it("旧版本或损坏的工作区按 invalid 处理，不提供任何可启动的助手", () => {
+  it("旧版本（v1/v2）或损坏的工作区按 invalid 处理，不提供任何可启动的助手", () => {
     const { configDir, write } = fixture()
-    write(JSON.stringify({ version: 1, hosts: [HOST], profiles: [PROFILE] }))
+    write(JSON.stringify({ version: 2, hosts: [HOST], profiles: [PROFILE] }))
     const stale = new AcpRegistry(configDir).catalog()
     expect(stale.status).toBe("invalid")
     expect(stale.agents.size).toBe(0)
+    write(JSON.stringify({ version: 1, hosts: [HOST], profiles: [PROFILE] }))
+    expect(new AcpRegistry(configDir).catalog().status).toBe("invalid")
     write("{ broken")
     expect(new AcpRegistry(configDir).catalog().status).toBe("invalid")
   })
+
+  it("助手引用的主机不存在时整份工作区无效（fail-closed，不留下半份登记表）", () => {
+    const { configDir } = fixture({ hosts: [], profiles: [PROFILE] })
+    const { status, agents } = new AcpRegistry(configDir).catalog()
+    expect(status).toBe("invalid")
+    expect(agents.size).toBe(0)
+  })
 })
 
-describe("启动计划", () => {
-  it("把按主机解析出的 SSH 身份材料作为第三参交给启动规划", () => {
+describe("打开连接", () => {
+  it("注入 opener 时把托管助手整体交给它，返回值原样作为连接", () => {
     const { configDir } = fixture()
-    const plan = vi.fn(() => ({ command: "planned" }) as never)
-    const registry = new AcpRegistry(configDir, plan)
+    const opened = connection("planned")
+    const opener = vi.fn((_agent: ManagedAgent) => opened)
+    const registry = new AcpRegistry(configDir, opener)
     const agent = registry.catalog().agents.get("helper")!
-    expect(registry.launchOptions(agent)).toEqual({ command: "planned" })
-    expect(plan).toHaveBeenCalledTimes(1)
-    const [profile, host, identity] = plan.mock.calls[0]! as unknown as [unknown, unknown, { identityFile: string; knownHostsFile: string }]
-    expect(profile).toEqual(PROFILE)
-    expect(host).toEqual(HOST)
-    expect(identity).toEqual(sshIdentityPaths(configDir, HOST))
-    expect(path.dirname(identity.identityFile)).toContain(path.join("acp-ssh", "1", "dev"))
-    expect(validateLaunchContext(identity)).toBe(true)
+    expect(registry.open(agent)).toBe(opened)
+    expect(opener).toHaveBeenCalledTimes(1)
+    const [passed] = opener.mock.calls[0]!
+    expect(passed).toBe(agent)
+    expect(passed.profile).toEqual(PROFILE)
+    expect(passed.host).toEqual(HOST)
+    expect(passed.ownerId).toBe(1)
+    expect(passed.offline).toBe(false)
   })
 
-  it("默认规划即真实 planLaunch，身份材料与共享模块解析结果一致", () => {
+  it("opener 返回 null 时 open() 返回 null，由调用方按 acp_spawn_failed 报告", () => {
+    const { configDir } = fixture()
+    const registry = new AcpRegistry(configDir, () => null)
+    expect(registry.open(registry.catalog().agents.get("helper")!)).toBeNull()
+  })
+
+  it("没有 opener 也没有 Daemon 通道时返回 null（运行时没有本机启动入口）", () => {
     const { configDir } = fixture()
     const registry = new AcpRegistry(configDir)
-    const launch = registry.launchOptions(registry.catalog().agents.get("helper")!)
-    const identity = sshIdentityPaths(configDir, HOST)
-    // 与直接调用真实规划的结果逐字段相同（本机没有 OpenSSH 时两边同为 null）。
-    expect(launch).toEqual(planLaunch(PROFILE, HOST, identity))
-    if (launch === null) return
-    expect(path.basename(launch.command).toLowerCase()).toBe("ssh.exe")
-    // 启动层把 known-hosts 路径统一成正斜杠并加引号后交给 ssh；这里只核对它确实来自共享材料模块。
-    const normalized = identity.knownHostsFile.split(path.sep).join("/")
-    const expected = process.platform === "win32" ? `UserKnownHostsFile="${normalized}"` : `UserKnownHostsFile=${normalized}`
-    expect(launch.args).toContain(expected)
-    expect(launch.args).toContain(identity.identityFile)
-    expect(launch.args.at(-2)).toBe("dev@example")
-    expect(launch.args.at(-1)).toContain("dsh-acp")
-    expect(launch.sessionCwd).toBe("/home/dev/work")
-    expect(launch.model).toBe("deepseek-chat")
-    expect(Object.values(launch.env).some((value) => value.includes("deepseek-chat"))).toBe(false)
+    expect(registry.daemon).toBeNull()
+    expect(registry.open(registry.catalog().agents.get("helper")!)).toBeNull()
   })
 
-  it("主机归属无效时无法启动（fail-closed）", () => {
-    const registry = new AcpRegistry(fixture().configDir, planLaunch)
+  it("有 Daemon 通道时用 planSession 的 sessionCwd 与 model 打开", () => {
+    const { configDir } = fixture()
+    const opened = connection("daemon")
+    const open = vi.fn((_agent: ManagedAgent, _options: AcpSessionOptions) => opened)
+    const channel: AcpDaemonChannel = { open, generation: () => 0, version: () => 0 }
+    const registry = new AcpRegistry(configDir)
+    registry.daemon = channel
     const agent = registry.catalog().agents.get("helper")!
-    expect(registry.launchOptions({ ...agent, host: { ...agent.host, ownerId: undefined as never } })).toBeNull()
+    expect(registry.open(agent)).toBe(opened)
+    expect(open).toHaveBeenCalledTimes(1)
+    const [passedAgent, options] = open.mock.calls[0]!
+    expect(passedAgent).toBe(agent)
+    expect(options).toEqual(planSession(PROFILE, HOST))
+    expect(options).toEqual({ sessionCwd: String.raw`C:\work`, model: "deepseek-chat" })
+  })
+
+  it("主机归属无效或规划不通过时不再调用 Daemon 通道（fail-closed）", () => {
+    const { configDir } = fixture()
+    const open = vi.fn((): AcpConnection | null => connection("daemon"))
+    const registry = new AcpRegistry(configDir)
+    registry.daemon = { open, generation: () => 0, version: () => 0 }
+    const agent = registry.catalog().agents.get("helper")!
+    expect(registry.open({ ...agent, host: { ...agent.host, ownerId: undefined as never } })).toBeNull()
+    expect(registry.open({ ...agent, profile: { ...agent.profile, cwd: "/srv/work" } })).toBeNull()
+    expect(registry.open({ ...agent, profile: { ...agent.profile, preset: "claude" } })).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe("Daemon 通道的代次与版本", () => {
+  it("节点配对代次进入条目与指纹；重新配对会让指纹变化", () => {
+    const { configDir } = fixture()
+    let generation = 0
+    let version = 1
+    const registry = new AcpRegistry(configDir)
+    registry.daemon = { open: () => null, generation: () => generation, version: () => version }
+    const first = registry.catalog().agents.get("helper")!
+    expect(first.nodeGeneration).toBe(0)
+    generation = 4
+    version += 1
+    const paired = registry.catalog().agents.get("helper")!
+    expect(paired.nodeGeneration).toBe(4)
+    expect(paired.fingerprint).not.toBe(first.fingerprint)
+  })
+
+  it("节点登记版本变化让缓存失效；没有变化时复用同一份结果", () => {
+    const { configDir } = fixture()
+    let version = 1
+    const registry = new AcpRegistry(configDir)
+    registry.daemon = { open: () => null, generation: () => 0, version: () => version }
+    const first = registry.catalog()
+    expect(registry.catalog()).toBe(first)
+    version = 2
+    const next = registry.catalog()
+    expect(next).not.toBe(first)
+    expect(next.status).toBe("ready")
   })
 })
 
@@ -129,16 +189,25 @@ describe("代次与共享能力", () => {
     const fingerprint = () => registry.catalog().agents.get("helper")!.fingerprint
     const first = fingerprint()
     expect(fingerprint()).toBe(first)
-    write({ version: 2, hosts: [HOST], profiles: [{ ...PROFILE, name: "改名" }] })
+    write({ version: 3, hosts: [HOST], profiles: [{ ...PROFILE, name: "改名" }] })
     const renamed = fingerprint()
     expect(renamed).not.toBe(first)
-    write({ version: 2, hosts: [HOST], profiles: [PROFILE], offlineAgentIds: ["helper"] })
+    write({ version: 3, hosts: [HOST], profiles: [PROFILE], offlineAgentIds: ["helper"] })
     const offline = fingerprint()
     expect(offline).not.toBe(renamed)
     expect(registry.catalog().agents.get("helper")!.offline).toBe(true)
-    write({ version: 2, hosts: [HOST], profiles: [PROFILE] })
+    write({ version: 3, hosts: [HOST], profiles: [PROFILE] })
     expect(fingerprint()).not.toBe(first)
     expect(fingerprint()).not.toBe(offline)
+  })
+
+  it("只改默认电脑标记不换代：它只影响界面预选，不能让助手会话失效", () => {
+    const { configDir, write } = fixture()
+    const registry = new AcpRegistry(configDir)
+    const first = registry.catalog().agents.get("helper")!.fingerprint
+    write({ version: 3, hosts: [{ ...HOST, default: true }], profiles: [PROFILE] })
+    expect(registry.catalog().agents.get("helper")!.host.default).toBe(true)
+    expect(registry.catalog().agents.get("helper")!.fingerprint).toBe(first)
   })
 
   it("shareable 缺省恒为 false；接上归属判定后只有管理员名下的助手可共享", () => {
@@ -165,5 +234,17 @@ describe("代次与共享能力", () => {
     registry.isAdminOwner = (() => "yes") as never
     expect(registry.shareable("helper")).toBe(false)
     expect(registry.publicSnapshot()).toEqual({ agents: [], agentRegistryStatus: "ready" })
+  })
+})
+
+describe("登记表目录", () => {
+  it("配置目录不存在时工作区为 missing（不创建任何文件）", () => {
+    const parent = mkdtempSync(path.join(tmpdir(), "smbot-acp-registry-"))
+    dirs.push(parent)
+    const missing = path.join(parent, "absent")
+    const registry = new AcpRegistry(missing)
+    expect(registry.configDir).toBe(path.resolve(missing))
+    expect(registry.catalog()).toMatchObject({ status: "missing" })
+    expect(registry.workspace.read()).toMatchObject({ status: "missing", profiles: [] })
   })
 })

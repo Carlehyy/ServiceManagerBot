@@ -51,12 +51,17 @@ eabot_config/*.tmp
 # 工作区与凭据密文的两文件事务：事务日志含密文字节，暂存文件是写入中途的内容，都不入库
 eabot_config/acp-workspace.json.*.tmp
 eabot_config/acp-workspace.journal.json
-# 成员 SSH 身份、主机信任与 WeLink 密文
+# 成员 SSH 身份、主机信任与 WeLink 密文（SSH 方式已下线；迁移前的旧部署可能仍有，保留忽略）
 eabot_config/acp-ssh/
 eabot_config/acp-secrets.json
 eabot_config/acp-secrets.json.*
 eabot_config/acp-secrets.key
 eabot_config/acp-secrets.key.*
+# Daemon 接入证书（自签 PEM 证书 + 经 DPAPI 保护的 PKCS#8 私钥，同一把密钥自动续期；旧的 PFX 记录已停用）与节点登记（只含令牌哈希，签名密钥受保护）
+eabot_config/acp-daemon-tls.json
+eabot_config/acp-daemon-tls.json.*
+eabot_config/acp-nodes.json
+eabot_config/acp-nodes.json.*
 secrets.json
 
 # Config audit logs (阶段四热加载审计)

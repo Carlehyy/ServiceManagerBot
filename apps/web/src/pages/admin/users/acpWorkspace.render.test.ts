@@ -2,23 +2,55 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpEnableControl, AcpRowActions, AcpWorkspaceActions, AcpWorkspaceProvider, TestConnectionActions } from './AcpWorkspacePanels'
-import { EnvironmentChoices, EnvironmentList } from './AcpSetupDialog'
-import type { AcpWorkspaceView } from './acpWorkspace'
+import { AcpHostPanel, AcpHostRow, AcpRevokeConfirm, EnvironmentChoices, EnvironmentList, HostConnectionHint } from './AcpSetupDialog'
+import type { AcpDaemonInfo, AcpHost, AcpNodeState, AcpUpgradeWait, AcpWorkspaceView } from './acpWorkspace'
 
+// Radix 的 Dialog / AlertDialog 依赖 Portal 与上下文，服务端渲染时根本不输出内容；
+// 这里用等价的普通容器替换，让对话框正文的版式与文案也能被静态渲染测试覆盖。
+vi.mock('@/components/ui/dialog', () => {
+  const Pass = ({ children }: { children?: unknown }) => children
+  const Shown = ({ open, children }: { open?: boolean; children?: unknown }) => (open ? children : null)
+  return {
+    Dialog: Shown, DialogHeader: Pass, DialogFooter: Pass, DialogTitle: Pass, DialogDescription: Pass,
+    DialogTrigger: Pass, DialogClose: Pass, DialogPortal: Pass, DialogOverlay: Pass, DialogContent: Pass,
+  }
+})
+vi.mock('@/components/ui/alert-dialog', () => {
+  const Pass = ({ children }: { children?: unknown }) => children
+  const Shown = ({ open, children }: { open?: boolean; children?: unknown }) => (open ? children : null)
+  return {
+    AlertDialog: Shown, AlertDialogHeader: Pass, AlertDialogFooter: Pass, AlertDialogTitle: Pass,
+    AlertDialogDescription: Pass, AlertDialogMedia: Pass, AlertDialogAction: Pass, AlertDialogCancel: Pass,
+    AlertDialogTrigger: Pass, AlertDialogPortal: Pass, AlertDialogOverlay: Pass, AlertDialogContent: Pass,
+  }
+})
+vi.mock('@/components/dialog-content', () => {
+  const Pass = ({ children }: { children?: unknown }) => children
+  return { DialogContent: Pass, AlertDialogContent: Pass }
+})
 vi.mock('sonner', () => ({ toast: {} }))
+
+const HOSTS: AcpHost[] = [
+  { id: 'dev', kind: 'daemon', os: 'windows', name: 'Windows 开发机', ownerId: 1, default: true },
+  { id: 'lab', kind: 'daemon', os: 'windows', name: '实验室电脑', ownerId: 2 },
+]
+const NODES: Record<string, AcpNodeState> = {
+  dev: { state: 'online', lastSeenAt: 1_700_000_000_000, daemonVersion: '1.2.0', computerName: 'DEV-PC', os: 'Windows 10.0.22631', update: null },
+  lab: { state: 'offline', lastSeenAt: null, daemonVersion: null, computerName: null, os: null, update: null },
+}
+const DAEMON: AcpDaemonInfo = { enabled: true, pairingEnabled: true, serverUrl: 'wss://platform:8443', release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1 }, disabledReason: null }
 const workspace: AcpWorkspaceView = {
   revision: 'r1', secretsStatus: 'ready', status: 'ready', agentRegistryStatus: 'ready', offlineAgentIds: ['writer'],
   agents: [{ id: 'owner', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }],
-  hosts: [
-    { id: 'dev', kind: 'ssh', os: 'windows', target: 'dev', name: 'Windows 开发机', ownerId: 1 },
-    { id: 'lab', kind: 'ssh', os: 'linux', target: 'lab', name: 'Linux 实验室', ownerId: 2 },
-  ],
+  hosts: HOSTS,
   profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\writer', ownerId: 1, welinkConfigured: true }],
   presets: [
     { id: 'zcode', name: 'ZCode', installed: true, remote: true },
     { id: 'codeagent', name: 'CodeAgent 3.x', installed: true, remote: true },
     { id: 'deepseek', name: 'DeepSeek', installed: true, remote: true },
   ],
+  daemon: DAEMON,
+  nodes: NODES,
 }
 
 function render(agentId?: string, patch: Partial<AcpWorkspaceView> = {}, disabled = false) {
@@ -30,6 +62,13 @@ function renderEnable(agentId: string, patch: Partial<AcpWorkspaceView> = {}, di
   return renderToStaticMarkup(createElement(AcpWorkspaceProvider, {
     workspace: { ...workspace, ...patch }, disabled, onChange: async () => {}, children: createElement(AcpEnableControl, { agentId }),
   }))
+}
+
+function renderHostRow(host: AcpHost = HOSTS[0]!, node: AcpNodeState | undefined = NODES.dev, pending: 'default' | 'upgrade' | 'revoke' | null = null, upgradeWait: AcpUpgradeWait | null = null) {
+  return renderToStaticMarkup(createElement('ul', null, createElement(AcpHostRow, {
+    host, node, daemon: DAEMON, disabled: false, pending, usage: 1, upgradeWait,
+    onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+  })))
 }
 
 describe('新增助手的固定 Agent 选择', () => {
@@ -65,12 +104,12 @@ describe('新增助手的固定 Agent 选择', () => {
   })
 })
 
-describe('助手与主机操作', () => {
-  it('主机数不再包含内置本机，空清单也可直接新增', () => {
-    expect(render()).toContain('主机管理 · 2')
-    expect(render(undefined, { hosts: [] })).toContain('主机管理 · 0')
+describe('助手与电脑操作', () => {
+  it('电脑数不再包含内置本机，空清单也可直接新增', () => {
+    expect(render()).toContain('我的电脑 · 2')
+    expect(render(undefined, { hosts: [] })).toContain('我的电脑 · 0')
     expect(render()).toContain('新增助手')
-    expect(render()).not.toMatch(/本机|WSL/)
+    expect(render()).not.toMatch(/本机|WSL|SSH/)
   })
 
   it('禁用状态和无效登记防止继续提交', () => {
@@ -96,7 +135,7 @@ describe('助手与主机操作', () => {
     expect(html).not.toContain('删除')
   })
 
-  it('凭据不可读只影响凭据替换，不锁住配置、测试、启停或主机入口', () => {
+  it('凭据不可读只影响凭据替换，不锁住配置、测试、启停或电脑入口', () => {
     const patch: Partial<AcpWorkspaceView> = {
       secretsStatus: 'unavailable',
       profiles: [{ ...workspace.profiles[0]!, welinkConfigured: null }],
@@ -119,40 +158,119 @@ describe('助手与主机操作', () => {
   })
 })
 
-describe('测试连接失败后的 SSH 恢复入口', () => {
-  it('失败且有绑定主机时提供 SSH 设置，同时保留关闭与重新测试', () => {
-    const html = renderToStaticMarkup(createElement(TestConnectionActions, {
-      testing: false,
-      outcome: { ok: false, error: 'SSH 非交互连接失败' },
-      onClose: vi.fn(), onRetry: vi.fn(), onSshSetup: vi.fn(),
-    }))
-    for (const label of ['关闭', 'SSH 设置', '重新测试']) expect(html).toContain(label)
-    expect(html.indexOf('关闭')).toBeLessThan(html.indexOf('SSH 设置'))
-    expect(html.indexOf('SSH 设置')).toBeLessThan(html.indexOf('重新测试'))
+describe('我的电脑列表', () => {
+  it('在线电脑显示名称、默认标记、计算机名与系统，不出现离线提示', () => {
+    const html = renderHostRow()
+    for (const text of ['Windows 开发机', '默认', '在线', 'DEV-PC', 'Windows 10.0.22631', 'Daemon 1.2.0', '已被 1 个助手使用', '环境检测', '更多']) {
+      expect(html).toContain(text)
+    }
+    expect(html).not.toContain('未连接，请确认这台电脑上的 Daemon 正在运行')
+    expect(html).not.toContain('SSH')
   })
 
-  it('没有绑定主机时不显示 SSH 设置，但失败结果仍可重试', () => {
+  it('离线电脑给出 Daemon 提示，计算机名与版本缺失时给占位说明', () => {
+    const html = renderHostRow(HOSTS[1], NODES.lab)
+    expect(html).toContain('离线')
+    expect(html).toContain('未连接，请确认这台电脑上的 Daemon 正在运行')
+    expect(html).toContain('未登记计算机名')
+    expect(html).toContain('尚未上报 Daemon 版本')
+    expect(html).not.toContain('默认')
+  })
+
+  it('已撤销电脑提示重新配对，最近在线时间显示从未上线', () => {
+    const html = renderHostRow(HOSTS[1], { ...NODES.lab!, state: 'revoked' })
+    expect(html).toContain('已撤销')
+    expect(html).toContain('需重新配对后才能运行助手')
+    expect(html).toContain('从未上线')
+  })
+
+  it('升级进行中在行内显示进度，升级按钮由版本差异决定', () => {
+    const html = renderHostRow(HOSTS[0], { ...NODES.dev!, update: { state: 'transferring', version: '1.3.0' } })
+    expect(html).toContain('升级中…')
+    const current = renderHostRow(HOSTS[0], { ...NODES.dev!, daemonVersion: '1.3.0' })
+    expect(current).not.toContain('升级中…')
+  })
+
+  it('升级完成显示目标版本，失败显示映射后的原因', () => {
+    const success = renderHostRow(HOSTS[0], { ...NODES.dev!, upgrade: { state: 'succeeded', version: '1.3.0', reason: null, at: 1 } })
+    expect(success).toContain('已升级到 1.3.0')
+    const timeout = renderHostRow(HOSTS[0], { ...NODES.dev!, upgrade: { state: 'failed', version: '1.3.0', reason: 'confirm_timeout', at: 1 } })
+    expect(timeout).toContain('新版本没有在限定时间内连上平台')
+    expect(timeout).toContain('请稍后重试')
+    const unknown = renderHostRow(HOSTS[0], { ...NODES.dev!, upgrade: { state: 'failed', version: '1.3.0', reason: 'future_code', at: 1 } })
+    expect(unknown).toContain('升级未完成，请稍后重试')
+  })
+
+  it('请求返回后提示等待新版本连接，超时后提示刷新，且不显示上一轮失败', () => {
+    const failedBefore = { ...NODES.dev!, upgrade: { state: 'failed' as const, version: '1.3.0', reason: 'busy', at: 100 } }
+    const wait: AcpUpgradeWait = { hostId: 'dev', since: 200, waitingSince: 250, phase: 'waiting' }
+    const waiting = renderHostRow(HOSTS[0], failedBefore, null, wait)
+    expect(waiting).toContain('新版本已安装，等待它连接平台')
+    expect(waiting).not.toContain('这台电脑正在执行其他任务')
+    const timedOut = renderHostRow(HOSTS[0], failedBefore, null, { ...wait, phase: 'timeout' })
+    expect(timedOut).toContain('还没有收到升级结果，请稍后刷新查看')
+    expect(timedOut).not.toContain('这台电脑正在执行其他任务')
+  })
+
+  it('撤销连接必须经过确认对话框', () => {
+    const html = renderToStaticMarkup(createElement(AcpRevokeConfirm, { name: 'Windows 开发机', pending: false, onCancel: vi.fn(), onConfirm: vi.fn() }))
+    expect(html).toContain('撤销连接？')
+    expect(html).toContain('Windows 开发机')
+    expect(html).toContain('助手绑定保留')
+    expect(html).toContain('确认撤销')
+    expect(html).toContain('取消')
+    const pending = renderToStaticMarkup(createElement(AcpRevokeConfirm, { name: 'Windows 开发机', pending: true, onCancel: vi.fn(), onConfirm: vi.fn() }))
+    expect(pending).toContain('撤销中…')
+  })
+})
+
+describe('我的电脑面板', () => {
+  const panel = (data: AcpWorkspaceView = workspace, pending: { kind: 'default' | 'upgrade' | 'revoke'; hostId: string } | null = null) =>
+    renderToStaticMarkup(createElement(AcpHostPanel, {
+      hosts: data.hosts, nodes: data.nodes, daemon: data.daemon, profiles: data.profiles, disabled: false, pending,
+      onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+    }))
+
+  it('列出电脑并提供添加入口，默认标记与状态徽标同时可见', () => {
+    const html = panel()
+    for (const text of ['电脑列表', '添加电脑', '每位成员最多一台默认电脑', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
+      expect(html).toContain(text)
+    }
+    expect(html).not.toMatch(/SSH|公钥|指纹|用户名@/)
+  })
+
+  it('没有电脑时给出空态与添加入口', () => {
+    const html = panel({ ...workspace, hosts: [], profiles: [], nodes: {} })
+    expect(html).toContain('还没有电脑')
+    expect(html).toContain('添加电脑')
+  })
+})
+
+describe('离线电脑的轻提示', () => {
+  it('在线电脑不渲染提示，离线与已撤销分别说明下一步', () => {
+    expect(renderToStaticMarkup(createElement(HostConnectionHint, { node: NODES.dev }))).toBe('')
+    expect(renderToStaticMarkup(createElement(HostConnectionHint, { node: undefined }))).toBe('')
+    const offline = renderToStaticMarkup(createElement(HostConnectionHint, { node: NODES.lab }))
+    expect(offline).toContain('未连接，请确认这台电脑上的 Daemon 正在运行')
+    expect(offline).toContain('仍可保存绑定')
+    const revoked = renderToStaticMarkup(createElement(HostConnectionHint, { node: { ...NODES.lab!, state: 'revoked' } }))
+    expect(revoked).toContain('需要重新配对后助手才能运行')
+  })
+})
+
+describe('测试连接失败提示', () => {
+  it('失败时只保留关闭与重新测试，错误原文来自后端', () => {
     const html = renderToStaticMarkup(createElement(TestConnectionActions, {
-      testing: false,
-      outcome: { ok: false, error: '连接失败' },
+      testing: false, outcome: { ok: false, error: '远程主机未连接，请确认目标电脑上的 Daemon 正在运行' },
       onClose: vi.fn(), onRetry: vi.fn(),
     }))
-    expect(html).not.toContain('SSH 设置')
-    expect(html).toContain('重新测试')
-    expect(html).toContain('关闭')
+    for (const label of ['关闭', '重新测试']) expect(html).toContain(label)
+    expect(html).not.toContain('SSH')
   })
 
-  it('成功或测试进行中不显示 SSH 设置，避免无关恢复动作', () => {
-    const success = renderToStaticMarkup(createElement(TestConnectionActions, {
-      testing: false, outcome: { ok: true, models: [] },
-      onClose: vi.fn(), onRetry: vi.fn(), onSshSetup: vi.fn(),
-    }))
-    expect(success).not.toContain('SSH 设置')
-    expect(success).toContain('重新测试')
-    const testing = renderToStaticMarkup(createElement(TestConnectionActions, {
-      testing: true, onClose: vi.fn(), onRetry: vi.fn(), onSshSetup: vi.fn(),
-    }))
-    expect(testing).not.toMatch(/SSH 设置|重新测试/)
-    expect(testing).toContain('关闭')
+  it('测试进行中不显示重新测试', () => {
+    const html = renderToStaticMarkup(createElement(TestConnectionActions, { testing: true, onClose: vi.fn(), onRetry: vi.fn() }))
+    expect(html).not.toContain('重新测试')
+    expect(html).toContain('关闭')
   })
 })

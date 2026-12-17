@@ -1,0 +1,433 @@
+/**
+ * Daemon 连接全链路：配对、鉴权头、hello/welcome、RPC、流、断线重连。
+ * 平台侧是 `tests/helpers/fake-platform.ts` 的回环服务，流用 `tests/fixtures/fake-acp.mjs`，
+ * 不连任何真实平台，也不写真实用户数据。
+ */
+import { gunzipSync } from "node:zlib"
+import { fileURLToPath } from "node:url"
+import { readFileSync } from "node:fs"
+import os from "node:os"
+import { afterEach, describe, expect, it } from "vitest"
+import { DAEMON_PROTOCOL_VERSION } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { DaemonClient, type DaemonClientOptions, type StopReason } from "../src/client.js"
+import { createMemoryLogger, silentLogger, type Logger } from "../src/log.js"
+import type { CommandRunner } from "../src/rpc.js"
+import type { StreamLauncher } from "../src/streams.js"
+import type { UpdateManager } from "../src/update.js"
+import { parseServerAddress, publicKeyFingerprint } from "../src/transport.js"
+import {
+  isProcessAlive,
+  startFakePlatform,
+  startSwappingPlatform,
+  TLS_CERT_PATH,
+  TLS_IMPOSTOR_CERT_PATH,
+  TLS_IMPOSTOR_KEY_PATH,
+  TLS_KEY_PATH,
+  waitForCondition,
+  type FakePlatform,
+} from "./helpers/fake-platform.js"
+
+const FIXTURE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
+const CWD = os.tmpdir()
+const INSPECT_MARK = "__SMBOT_ACP_ENV__"
+
+
+const clients: DaemonClient[] = []
+const platforms: FakePlatform[] = []
+
+afterEach(async () => {
+  for (const client of clients.splice(0)) client.stop("stopped")
+  for (const platform of platforms.splice(0)) await platform.close()
+})
+
+/** 假启动器：直接跑 node + 假 ACP 脚本。 */
+const launcher: StreamLauncher = async () => ({ file: process.execPath, args: [FIXTURE], env: {} })
+
+/** 从 `-EncodedCommand` 里还原脚本（长脚本走 gzip 引导，需要先解压）。 */
+function decodeScript(request: { args: string[]; env: NodeJS.Dict<string> }): string {
+  const encoded = request.args[request.args.length - 1] ?? ""
+  const text = Buffer.from(encoded, "base64").toString("utf16le")
+  if (!text.includes("SMBOT_ACP_GZIP")) return text
+  const payload = request.env.SMBOT_ACP_GZIP ?? ""
+  return gunzipSync(Buffer.from(payload, "base64")).toString("utf8")
+}
+
+function fakeRunner(handler: (script: string) => { code?: number; stdout: string }): CommandRunner {
+  return async (request) => {
+    const script = decodeScript(request)
+    const result = handler(script)
+    return { code: result.code ?? 0, stdout: result.stdout, stderrBytes: 0, timedOut: false, overflowed: false }
+  }
+}
+
+interface Context {
+  platform: FakePlatform
+  client: DaemonClient
+  reason: () => StopReason | undefined
+  run: () => Promise<StopReason>
+}
+
+function createClient(
+  platform: FakePlatform,
+  options: {
+    authorization?: string
+    pin?: string
+    singleShot?: boolean
+    runner?: CommandRunner
+    launch?: StreamLauncher
+    onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
+    log?: Logger
+    createUpdateManager?: DaemonClientOptions["createUpdateManager"]
+  } = {},
+): Context {
+  let settled: StopReason | undefined
+  const client = new DaemonClient({
+    endpoint: parseServerAddress(platform.url),
+    authorization: options.authorization ?? "Bearer test-token",
+    pin: options.pin ?? "0".repeat(64),
+    version: "0.1.0",
+    computerName: "TEST-PC",
+    log: options.log ?? silentLogger,
+    runner: options.runner ?? fakeRunner(() => ({ stdout: "" })),
+    launch: options.launch ?? launcher,
+    singleShot: options.singleShot ?? false,
+    reconnect: { initialDelayMs: 5, maxDelayMs: 20, jitter: 0 },
+    ...(options.onPaired === undefined ? {} : { onPaired: options.onPaired }),
+    ...(options.createUpdateManager === undefined ? {} : { createUpdateManager: options.createUpdateManager }),
+  })
+  clients.push(client)
+  const run = async (): Promise<StopReason> => {
+    settled = await client.run()
+    return settled
+  }
+  return { platform, client, reason: () => settled, run }
+}
+
+async function setup(options: Parameters<typeof createClient>[1] = {}): Promise<Context> {
+  const platform = await startFakePlatform()
+  platforms.push(platform)
+  return createClient(platform, options)
+}
+
+/** 平台侧走完 hello/welcome。 */
+async function handshake(context: Context, expectedAuthorization = "Bearer test-token") {
+  const peer = await context.platform.nextPeer()
+  const hello = await peer.waitFor("hello")
+  expect(hello).toMatchObject({ t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: "0.1.0", computerName: "TEST-PC" })
+  expect(String(peer.headers.authorization)).toBe(expectedAuthorization)
+  peer.send({
+    t: "welcome",
+    protocol: DAEMON_PROTOCOL_VERSION,
+    nodeId: "node-1",
+    generation: 1,
+    serverTime: Date.now(),
+    updateKey: "",
+    release: null,
+  })
+  await waitForCondition(() => context.client.isOnline)
+  return peer
+}
+
+describe("DaemonClient", () => {
+  it("配对：先收 paired 落盘令牌，再发 hello 收 welcome 后退出", async () => {
+    let pairedFrame: Record<string, unknown> | null = null
+    const context = await setup({
+      authorization: "Pair ABCDEF-GHJKLM",
+      singleShot: true,
+      onPaired: (frame) => {
+        pairedFrame = frame as unknown as Record<string, unknown>
+      },
+    })
+    const running = context.run()
+    const peer = await context.platform.nextPeer()
+    await peer.waitFor("hello")
+    expect(String(peer.headers.authorization)).toBe("Pair ABCDEF-GHJKLM")
+    peer.send({ t: "paired", nodeId: "node-1", token: "secret-token", generation: 3, protocol: DAEMON_PROTOCOL_VERSION })
+    await waitForCondition(() => pairedFrame !== null)
+    expect(pairedFrame).toMatchObject({ nodeId: "node-1", token: "secret-token", generation: 3 })
+    peer.send({
+      t: "welcome",
+      protocol: DAEMON_PROTOCOL_VERSION,
+      nodeId: "node-1",
+      generation: 3,
+      serverTime: Date.now(),
+      updateKey: "",
+      release: null,
+    })
+    expect(await running).toBe("stopped")
+  })
+
+  it("常驻连接用 Bearer 令牌并通过 hello/welcome 上线", async () => {
+    const context = await setup()
+    const running = context.run()
+    await handshake(context)
+    expect(context.client.isOnline).toBe(true)
+    context.client.stop("stopped")
+    expect(await running).toBe("stopped")
+  })
+
+  it("加密平台：只凭安装命令里的公钥指纹探测并连上，不需要任何持久化证书", async () => {
+    const platform = await startFakePlatform({ tls: true })
+    platforms.push(platform)
+    const context = createClient(platform, { pin: publicKeyFingerprint(readFileSync(TLS_CERT_PATH, "utf8")) })
+    const running = context.run()
+    await handshake(context)
+    expect(context.client.isOnline).toBe(true)
+    context.client.stop("stopped")
+    expect(await running).toBe("stopped")
+  })
+
+  it("加密平台：探测通过后数据连接换证书，最终按公钥不符中止且不发令牌", async () => {
+    // 探测（第 1 条连接）看到的是真证书，数据连接（第 2 条）看到的是另一把密钥签发的证书。
+    const platform = await startSwappingPlatform(
+      { key: readFileSync(TLS_KEY_PATH, "utf8"), cert: readFileSync(TLS_CERT_PATH, "utf8") },
+      { key: readFileSync(TLS_IMPOSTOR_KEY_PATH, "utf8"), cert: readFileSync(TLS_IMPOSTOR_CERT_PATH, "utf8") },
+    )
+    try {
+      const client = new DaemonClient({
+        endpoint: parseServerAddress(platform.url),
+        authorization: "Bearer test-token",
+        pin: publicKeyFingerprint(readFileSync(TLS_CERT_PATH, "utf8")),
+        version: "0.1.0",
+        computerName: "TEST-PC",
+        log: silentLogger,
+        runner: fakeRunner(() => ({ stdout: "" })),
+        launch: launcher,
+        reconnect: { initialDelayMs: 5, maxDelayMs: 20, jitter: 0 },
+      })
+      clients.push(client)
+      expect(await client.run()).toBe("fatal")
+      expect(client.failure).toContain("平台公钥与安装命令里的 --pin 不一致")
+      // 冒充者从没收到升级请求：节点令牌一条都没有发出去。
+      expect(platform.dataUpgradeHeaders).toHaveLength(0)
+      expect(platform.probeUpgradeHeaders).toHaveLength(0)
+    } finally {
+      await platform.close()
+    }
+  })
+
+  it("协议版本不一致时回 protocol_mismatch 并停止重连", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await context.platform.nextPeer()
+    await peer.waitFor("hello")
+    peer.send({
+      t: "welcome",
+      protocol: 99,
+      nodeId: "node-1",
+      generation: 1,
+      serverTime: Date.now(),
+      updateKey: "",
+      release: null,
+    })
+    expect(await running).toBe("protocol_mismatch")
+    expect(context.client.failure).toContain("协议版本不兼容")
+  })
+
+  it("UNAUTHORIZED 关闭码不再重连，并给出中文指引", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await context.platform.nextPeer()
+    await peer.waitFor("hello")
+    peer.closeWith(4000, "unauthorized")
+    expect(await running).toBe("unauthorized")
+    expect(context.client.failure).toContain("重新执行 install")
+  })
+
+  it("REPLACED 关闭码直接退出", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await context.platform.nextPeer()
+    await peer.waitFor("hello")
+    peer.closeWith(4002, "replaced")
+    expect(await running).toBe("replaced")
+  })
+
+  it("服务器停机后按注入的短退避重连", async () => {
+    const context = await setup()
+    const running = context.run()
+    const first = await context.platform.nextPeer()
+    await first.waitFor("hello")
+    first.closeWith(4003, "shutdown")
+    const second = await context.platform.nextPeer(5000)
+    const hello = await second.waitFor("hello")
+    expect(hello.t).toBe("hello")
+    context.client.stop("stopped")
+    expect(await running).toBe("stopped")
+  })
+
+  it("rpc inspect 把假输出解析成协议里的原始事实", async () => {
+    const context = await setup({
+      runner: fakeRunner((script) => {
+        if (!script.includes(INSPECT_MARK)) return { stdout: "" }
+        return {
+          stdout: [
+            INSPECT_MARK,
+            "C:\\Users\\tester",
+            "zcode:ok",
+            "codeagent:missing:app",
+            "deepseek:ok",
+            INSPECT_MARK,
+          ].join("\r\n"),
+        }
+      }),
+    })
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r1", method: "inspect", params: {} })
+    const reply = await peer.waitFor("rpc.result")
+    expect(reply).toMatchObject({
+      t: "rpc.result",
+      id: "r1",
+      ok: true,
+      result: {
+        home: "C:\\Users\\tester",
+        installed: ["zcode", "deepseek"],
+        missing: [{ id: "codeagent", code: "app" }],
+      },
+    })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("inspect 输出里没有固定 marker 时回失败", async () => {
+    const context = await setup({ runner: fakeRunner(() => ({ stdout: "garbage" })) })
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r2", method: "inspect", params: {} })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ t: "rpc.result", id: "r2", ok: false })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("install 只允许有 npm 包的预设", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r3", method: "install", params: { preset: "zcode" } })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({
+      t: "rpc.result",
+      id: "r3",
+      ok: false,
+      error: { code: "daemon_task_not_allowed" },
+    })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("未知方法回 daemon_not_supported", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r4", method: "shell", params: {} })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ ok: false, error: { code: "daemon_not_supported" } })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("stream：启动后回 spawned，stdout 按行转发，退出上报 code", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    // 平台紧接着 stream.open 就送 stdin，Daemon 必须缓存后回放。
+    peer.send({ t: "stream.open", streamId: "s1", preset: "zcode", cwd: CWD })
+    peer.send({ t: "stream.stdin", streamId: "s1", data: "hello\n" })
+    peer.send({ t: "stream.stdin.end", streamId: "s1" })
+    expect(await peer.waitFor("stream.spawned")).toMatchObject({ t: "stream.spawned", streamId: "s1" })
+    expect(await peer.waitFor("stream.stdout")).toEqual({ t: "stream.stdout", streamId: "s1", data: "echo:hello" })
+    expect(await peer.waitFor("stream.exit")).toMatchObject({ t: "stream.exit", streamId: "s1", code: 0 })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("stream.open 参数非法时回 stream.failed invalid_params", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "stream.open", streamId: "s2", preset: "unknown", cwd: CWD })
+    expect(await peer.waitFor("stream.failed")).toMatchObject({
+      t: "stream.failed",
+      streamId: "s2",
+      error: { code: "invalid_params" },
+    })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("连接断开时结束所有子进程树", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "stream.open", streamId: "s3", preset: "zcode", cwd: CWD })
+    await peer.waitFor("stream.spawned")
+    peer.send({ t: "stream.stdin", streamId: "s3", data: "child\n" })
+    const childLine = await peer.waitForWhere((frame) => frame.t === "stream.stdout" && String(frame.data).startsWith("child:"))
+    const grandchild = Number(String(childLine.data).slice("child:".length))
+    expect(isProcessAlive(grandchild)).toBe(true)
+    peer.closeWith(4003, "shutdown")
+    await waitForCondition(() => !isProcessAlive(grandchild), 8000)
+    expect(isProcessAlive(grandchild)).toBe(false)
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("未知帧类型只记日志，不断开连接", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "future.frame", payload: 1 })
+    peer.send({ t: "rpc", id: "r5", method: "nope", params: {} })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ id: "r5", ok: false })
+    expect(context.client.isOnline).toBe(true)
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("帧处理抛出未预期异常时记日志并重连，不带走进程", async () => {
+    const log = createMemoryLogger()
+    const platform = await startFakePlatform()
+    platforms.push(platform)
+    // 升级管理器注入成会抛错的对象：模拟某个帧处理路径出现未预期异常。
+    const brokenUpdate = {
+      setUpdateKey: () => {},
+      handleOffer: () => {
+        throw new Error("boom")
+      },
+      handleChunk: () => {},
+      handleDone: async () => {},
+      handleAbort: () => {},
+      handleReplaced: () => null,
+      pendingRollback: () => null,
+      acknowledgeRollback: () => {},
+      dispose: () => {},
+    } as unknown as UpdateManager
+    const context = createClient(platform, { log, createUpdateManager: () => brokenUpdate })
+    const running = context.run()
+    const first = await handshake(context)
+    first.send({ t: "update.offer", version: "9.9.9", size: 1, sha256: "a".repeat(64), signature: "00", chunkSize: 1 })
+    // 断开的是当前连接，既有退避逻辑会重连：等到下一条连接完成握手即可。
+    const second = await context.platform.nextPeer(5000)
+    expect((await second.waitFor("hello")).t).toBe("hello")
+    expect(log.lines.some((line) => line.includes("处理帧出错") && line.includes("update.offer"))).toBe(true)
+    context.client.stop("stopped")
+    expect(await running).toBe("stopped")
+  })
+})
+
+describe("DaemonClient 运行时定位失败", () => {
+  it("找不到运行时时回 spawn_failed", async () => {
+    const context = await setup({
+      launch: async () => {
+        throw new Error("未找到运行 zcode 所需的组件")
+      },
+    })
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "stream.open", streamId: "s9", preset: "zcode", cwd: CWD })
+    const failed = await peer.waitFor("stream.failed")
+    expect(failed).toMatchObject({ t: "stream.failed", streamId: "s9", error: { code: "spawn_failed" } })
+    expect(String((failed.error as Record<string, unknown>).message)).toContain("zcode")
+    context.client.stop("stopped")
+    await running
+  })
+})

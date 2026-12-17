@@ -1,0 +1,5 @@
+{
+  "main": "build/smbot-daemon.cjs",
+  "output": "build/sea-prep.blob",
+  "disableExperimentalSEAWarning": true
+}

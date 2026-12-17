@@ -7,6 +7,7 @@ import { ConcurrencyGate, QueueTimeoutError } from "../gate.js"
 import { agentResult, failResult, stripThinking, type AgentResult } from "../result.js"
 import type { AgentSessionStore } from "../session-store.js"
 import { AcpConnection, AcpError } from "./stdio.js"
+import { ACP_HOST_BUSY } from "./daemon-service.js"
 import type { AcpRegistry, RegisteredAgent } from "./registry.js"
 
 const MAX_IDLE_CONNECTIONS = 24
@@ -70,7 +71,7 @@ function conversationScope(convKey: string): string {
 }
 
 /**
- * ACP 是唯一 Agent 后端：共享角色显式绑定（agentId）已登记、且归属启用管理员账号的 SSH 助手才能使用。
+ * ACP 是唯一 Agent 后端：共享角色显式绑定（agentId）已登记、且归属启用管理员账号的 ACP 助手才能使用；助手在用户电脑上由常驻 Daemon 执行，不再走 SSH。
  * 普通成员的个人助手不进入共享角色；本机、WSL 与其他预设已退役，不提供启动入口。
  * 未绑定（acp_agent_unbound）或无 Agent 能力（access_denied）一律拒绝，不回落任何其他后端；
  * 匿名（不带身份与来源）的一次性调用同样拒绝。绑定/ACL/原路授权与授权指纹、会话槽、
@@ -214,9 +215,10 @@ export class AcpAgentRouter implements AgentClient {
           connection = session.connection
           sessionId = session.sessionId
         } else {
-          const launch = this.options.registry.launchOptions(instance)
-          if (!launch) throw new AcpError("acp_spawn_failed")
-          connection = new AcpConnection(launch)
+          // 节点不在线时注册表抛 acp_host_offline / acp_host_revoked，由下面的 catch 归类。
+          const opened = this.openOnHost(instance)
+          if (!opened) throw new AcpError("acp_spawn_failed")
+          connection = opened
           await connection.initialize(signal)
           if (!this.checkCall(call)) throw new AcpError(call.error)
           sessionId = await connection.newSession(signal)
@@ -263,6 +265,31 @@ export class AcpAgentRouter implements AgentClient {
       source.signal?.removeEventListener("abort", relayAbort)
       this.calls.delete(call)
     })
+  }
+
+  /**
+   * 打开连接。节点流数已满（acp_host_busy）时先回收本路由器名下同一台电脑最旧的空闲会话，
+   * 再重试一次；仍满则把 acp_host_busy 交给上层给出「会话太多」的提示。
+   */
+  private openOnHost(instance: RegisteredAgent): AcpConnection | null {
+    try {
+      return this.options.registry.open(instance)
+    } catch (error) {
+      if (!(error instanceof AcpError) || error.code !== ACP_HOST_BUSY) throw error
+      if (!this.evictHost(instance.host.id)) throw error
+    }
+    return this.options.registry.open(instance)
+  }
+
+  /** 回收指定电脑上最旧的空闲会话；没有可回收的返回 false。 */
+  private evictHost(hostId: string): boolean {
+    const idle = [...this.sessions.values()]
+      .filter((session) => !session.busy && session.route.instance?.host.id === hostId)
+      .sort((a, b) => a.lastUsed - b.lastUsed)
+    const oldest = idle[0]
+    if (oldest === undefined) return false
+    this.remove(oldest.key)
+    return true
   }
 
   private checkCall(call: Call): boolean {
