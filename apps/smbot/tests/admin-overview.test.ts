@@ -102,7 +102,7 @@ describe("admin overview api", () => {
 
   it("falls back to the product name when displayName is blank", async () => {
     const { snapshot } = await appAt({ displayName: "  " })
-    expect((await snapshot()).bot.displayName).toBe("服务经理Bot")
+    expect((await snapshot()).bot.displayName).toBe("服务经理智能团队")
   })
 
   it.each([

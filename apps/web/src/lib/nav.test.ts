@@ -31,8 +31,8 @@ describe('侧栏导航结构', () => {
     for (const path of [...inSidebar, ...HIDDEN_ROUTES]) expect(all).toContain(path)
   })
 
-  it('页内分区：只有带子项的三个页面有分区，id 在页面内唯一', () => {
-    expect(Object.keys(PAGE_SECTIONS).sort()).toEqual(['/community', '/digital-employee', '/todo'])
+  it('页内分区：只有带子项的两个页面有分区，id 在页面内唯一', () => {
+    expect(Object.keys(PAGE_SECTIONS).sort()).toEqual(['/digital-employee', '/todo'])
     for (const sections of Object.values(PAGE_SECTIONS)) {
       const ids = sections!.map(item => item.id)
       expect(new Set(ids).size).toBe(ids.length)
@@ -40,7 +40,10 @@ describe('侧栏导航结构', () => {
     }
     expect(sectionsOf('/todo').map(item => [item.id, item.label])).toEqual([['projects', '项目清单'], ['calendar', '日历展示']])
     expect(sectionsOf('/digital-employee').map(item => item.label)).toEqual(['定时任务', '资料空间'])
-    expect(sectionsOf('/community').map(item => item.label)).toEqual(['热点话题速览', '优秀实践分享', '优化意见反馈'])
+  })
+
+  it('开放社区不配侧栏二级菜单：三个模块在页内用标签切换', () => {
+    expect(sectionsOf('/community')).toEqual([])
   })
 
   it('没有分区的页面返回稳定的空数组', () => {

@@ -5,7 +5,7 @@ import { routeLabel, type RoutePath } from '@/lib/router'
 
 /**
  * 建设中模块的占位页：只给页头与「建设中」空态，不承载业务。
- * 带分区的模块（数字员工、待办事项、开放社区）每个分区各占一块，锚点 id 与侧栏二级菜单一致；
+ * 带分区的模块（数字员工、待办事项）每个分区各占一块，锚点 id 与侧栏二级菜单一致；
  * 进入时按地址栏锚点定位到对应分区。
  */
 export function ComingSoonPage({ path }: { path: RoutePath }) {

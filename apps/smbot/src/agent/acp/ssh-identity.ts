@@ -12,6 +12,19 @@ export interface SshIdentityHost { id: string; ownerId?: number; target: string;
 export interface SshCommandResult { code: number; stdout: string; stderr: string }
 export type SshCommandRunner = (command: string, args: string[], timeoutMs?: number) => Promise<SshCommandResult>
 
+export type SshFailureKind = "changed" | "unknown" | "denied" | "resolve" | "timeout" | "refused" | "other"
+
+/** 只按 OpenSSH 的稳定错误片段分类；调用方负责翻译成固定文案，不把 stderr 原文交给浏览器。 */
+export function sshFailureKind(stderr: string): SshFailureKind {
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(stderr)) return "changed"
+  if (/Host key verification failed/i.test(stderr)) return "unknown"
+  if (/Permission denied/i.test(stderr)) return "denied"
+  if (/Could not resolve hostname|Name or service not known|No such host is known/i.test(stderr)) return "resolve"
+  if (/timed out|operation timed out/i.test(stderr)) return "timeout"
+  if (/Connection refused/i.test(stderr)) return "refused"
+  return "other"
+}
+
 const ID = /^[a-z][a-z0-9_-]{0,47}$/
 const locks = new Map<string, Promise<unknown>>()
 
@@ -182,5 +195,6 @@ export async function trustSshHost(configDir: string, host: SshIdentityHost, fin
 export function sshConnectionArgs(host: SshIdentityHost, identity: SshIdentity, script: string): string[] {
   return ["-F", process.platform === "win32" ? "NUL" : "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
     "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "GlobalKnownHostsFile=none", "-o", sshKnownHostsOption(identity.knownHostsFile),
-    "-o", "ConnectTimeout=10", "-i", identity.identityFile, "-p", String(host.port ?? 22), "--", host.target, script]
+    "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+    "-i", identity.identityFile, "-p", String(host.port ?? 22), "--", host.target, script]
 }

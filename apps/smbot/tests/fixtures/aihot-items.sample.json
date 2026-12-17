@@ -1,0 +1,134 @@
+{
+  "_comment": "来源：AI Hot 官方开放接口 GET /api/v1/items?mode=all&window=7d&by=timeline&limit=100 的真实第一页响应；原样保留前 5 条完整 Item 及原始 query，供离线映射测试使用。page.nextCursor 是不透明游标、不落盘，这里换成占位串。",
+  "schemaVersion": 1,
+  "query": {
+    "mode": "all",
+    "category": null,
+    "window": "7d",
+    "q": null,
+    "by": "timeline",
+    "ordering": "timelineDesc"
+  },
+  "items": [
+    {
+      "id": "n4z7lw1ekutgdwieso3uxqc0t",
+      "title": "LlamaIndex 发布 OCRia-1.7 文档解析模型系列",
+      "originalTitle": "Introducing OCRia-1.7",
+      "summary": "LlamaIndex 发布 OCRia-1.7 文档解析模型系列，包含 4B 与 2B 两个版本，重点提升图表理解、复杂表格重建和视觉定位能力。在 ParseBench-2 评测中，两个版本的整体文档解析准确率均超过榜单上所有通用视觉模型，Agentic 档位首次突破 90 分。",
+      "source": {
+        "name": "LlamaIndex：产品、工程与评测"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/n4z7lw1ekutgdwieso3uxqc0t",
+        "original": "https://www.llamaindex.ai/blog/introducing-ocria-1-7"
+      },
+      "publishedAt": "2026-12-16T16:00:00.000Z",
+      "discoveredAt": "2026-12-17T05:57:22.904Z",
+      "category": "ai-models",
+      "score": 48,
+      "selected": false,
+      "reason": null,
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/n4z7lw1ekutgdwieso3uxqc0t"
+      }
+    },
+    {
+      "id": "maikboa4q4q421ma8jed2up58",
+      "title": "Gemini agent 可设为默认",
+      "originalTitle": "Yesterday, people got access to the Gemini agent and immediately started asking for a way to set it as the default because they loved it ...",
+      "summary": "昨天，人们获得了 Gemini agent 的使用权限，并立刻开始要求能把它设为默认，因为他们非常喜欢它。不到 24 小时，你的愿望就实现了！尽情享用！",
+      "source": {
+        "name": "X：Josh Woodward (@joshwoodward, Google Labs VP)"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/maikboa4q4q421ma8jed2up58",
+        "original": "https://x.com/joshwoodward/status/2133435077417943283"
+      },
+      "publishedAt": "2026-12-17T05:32:14.000Z",
+      "discoveredAt": "2026-12-17T05:53:04.399Z",
+      "category": "ai-products",
+      "score": 50,
+      "selected": false,
+      "reason": null,
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/maikboa4q4q421ma8jed2up58"
+      }
+    },
+    {
+      "id": "bn8305o39dljlutto03v1k4vt",
+      "title": "Perplexity 发布安全检测决策模型 Guardian 1 Decider",
+      "originalTitle": "Perplexity AI Releases Guardian 1 Decider, a Decision Model for Security Detection",
+      "summary": "Perplexity 发布安全检测决策模型 Guardian 1 Decider，读取日志、Agent 会话或工具调用，对每个问题返回 0 到 1 的概率，不生成文本。",
+      "source": {
+        "name": "MarkTechPost（RSS）"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/bn8305o39dljlutto03v1k4vt",
+        "original": "https://www.marktechpost.com/2026/12/16/perplexity-guardian-1-decider-security-detection-model/"
+      },
+      "publishedAt": "2026-12-17T05:25:14.000Z",
+      "discoveredAt": "2026-12-17T05:40:23.208Z",
+      "category": "ai-models",
+      "score": 61,
+      "selected": false,
+      "reason": null,
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/bn8305o39dljlutto03v1k4vt"
+      }
+    },
+    {
+      "id": "hzzvhcep6xxb2qknzj5ghax1y",
+      "title": "Replit 约 1.1 亿美元收购开源 AI 编程智能体 Cline",
+      "originalTitle": "约 1.1 亿美元买下 17 人团队：独角兽 Replit 发起史上最大规模收购，拿下 AI 开源工具 Cline",
+      "summary": "Replit 已收购开源 AI 编程智能体 Cline 背后公司，交易价值接近 Cline 最近一轮 1.1 亿美元估值，17 名工程师和研究人员人均对价约 650 万美元。Replit 称这是其迄今规模最大的一笔收购，Cline 以 VS Code 扩展形式发布，安装量约 625 万次。",
+      "source": {
+        "name": "IT之家·人工智能"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/hzzvhcep6xxb2qknzj5ghax1y",
+        "original": "https://www.ithome.com/1/043/340.htm"
+      },
+      "publishedAt": "2026-12-17T05:23:28.840Z",
+      "discoveredAt": "2026-12-17T05:31:29.408Z",
+      "category": "industry",
+      "score": 71,
+      "selected": false,
+      "reason": null,
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/hzzvhcep6xxb2qknzj5ghax1y"
+      }
+    },
+    {
+      "id": "ool519nsl4dd0xueo1jzy2jce",
+      "title": "Kling 4.5 Preview 上线 Krea",
+      "originalTitle": "Kling 4.5 Preview is now on Krea. #KlingAI",
+      "summary": "Kling 4.5 Preview 现已上线 Krea。\n支持 45 秒生成，原生对白、音乐与音效。\n480p 草稿，1080p 成片。",
+      "source": {
+        "name": "X：可灵 Kling AI (@Kling_ai)"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/ool519nsl4dd0xueo1jzy2jce",
+        "original": "https://x.com/Kling_ai/status/2133426980049784911"
+      },
+      "publishedAt": "2026-12-17T05:00:03.000Z",
+      "discoveredAt": "2026-12-17T05:22:03.435Z",
+      "category": "ai-models",
+      "score": 64,
+      "selected": false,
+      "reason": null,
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/ool519nsl4dd0xueo1jzy2jce"
+      }
+    }
+  ],
+  "page": {
+    "count": 100,
+    "hasMore": true,
+    "nextCursor": "opaque-cursor-placeholder"
+  }
+}

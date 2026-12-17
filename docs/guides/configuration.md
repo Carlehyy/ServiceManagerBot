@@ -1,4 +1,4 @@
-# 服务经理Bot 配置指南
+# 服务经理智能团队 配置指南
 
 > 配置化改造（`docs/config-driven-design.md`）落地后的运维手册。
 > 目标读者：部署/运维人员。TS 与 Python 共用 `eabot_config/`：`config.schema.json` 的 `access_policy` 已同步现行瘦结构，历史 Python 能力键仍登记在 schema 内供回退；共享 `config.example.json` 保留作旧模板。TS 部署模板用 `eabot_config/smbot.config.example.json`（复制后落盘仍叫 `config.json`），TS 主线现行口径以本文与代码为准。
@@ -159,7 +159,7 @@
 | `mr_progress_intent_timeout_sec` | `60` | 进度意图判定 LLM 调用超时（秒） |
 | `mr_progress_intent_max_chars` | `500` | 送入判定的用户消息截断长度 |
 | `mr_progress_intent_audit` | `true` | 判定结果写入 `logs/mr-progress-intent.jsonl` |
-| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 服务经理Bot MR 知识库 |
+| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 服务经理智能团队 MR 知识库 |
 | `mr_reply_judge_enabled` | `true` | 复检时用独立 LLM 判定 MR 作者回复语义（NON_ISSUE/FIXED_CLAIM/QUESTION/DISCUSSION/UNRELATED/NO_REPLY）；关闭后回退旧的关键词兜底 |
 | `mr_reply_judge_timeout_sec` | `120` | 回复语义判定单次 LLM 调用超时（秒） |
 | `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复条数（取最新 N 条） |
@@ -205,7 +205,7 @@
 |---|---|
 | `prompts/qa.md` 等 12 个主文件 | 各 handler 的 prompt（`{{var}}` / `{{#if}}` / `{{#each}}` 语法） |
 | `prompts/_shared/` 6 个片段 | 红线 ×3、解析器 base-rules ×2、监听触发上下文；主文件经 `{{> 名字}}` 引用 |
-| `prompts/_shared/mr-knowledge.md` | **服务经理Bot MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
+| `prompts/_shared/mr-knowledge.md` | **服务经理智能团队 MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
 | `templates/reply-formats.json` | 回复格式（按 intent 选择） |
 | `templates/command-rules.json` | 命令正则 → 意图 |
 | `templates/skill-names.json` | 意图 → skill 名 |

@@ -1,5 +1,5 @@
 /**
- * 服务经理Bot TypeScript 入口。
+ * 服务经理智能团队 TypeScript 入口。
  * 开发期默认监听 4181 / 4182 / 3111，绝不抢占现网 4080/4081/4082，也不连接现网网关。
  */
 import path from "node:path"
@@ -28,10 +28,10 @@ async function main(): Promise<void> {
   try { loader.load() } catch (e) { log("配置", `加载警告: ${e}`) }
 
   const token = loadOrCreateToken(path.join(baseDir, CONFIG_DIR_NAME))
-  const display = String(loader.get("bot_display_name", "服务经理Bot"))
+  const display = String(loader.get("bot_display_name", "服务经理智能团队"))
 
   console.log("============================================================")
-  console.log(`  服务经理Bot  (TypeScript)  ${nowText()}`)
+  console.log(`  服务经理智能团队  (TypeScript)  ${nowText()}`)
   console.log(`  作者：胡溢洋 / h00914276`)
   console.log(`  显示名：${display}`)
   console.log(`  仓库根：${baseDir}`)

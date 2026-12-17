@@ -38,7 +38,7 @@ class TestRedlineGolden(unittest.TestCase):
         original = (
             "\n【信息红线】当前在内部白名单群，ITSM（WeITSM）相关业务代码仓的内部信息"
             "（MR/CR、分支、tag、目录结构、门禁、发布计划等）可以正常回答。\n"
-            "**不包括服务经理Bot 自身实现仓**："
+            "**不包括服务经理智能团队 自身实现仓**："
             "该仓地址、分支、提交、MR/版本计划等信息不披露。\n"
         )
         self.assertEqual(
@@ -152,7 +152,7 @@ class TestChitchatGolden(unittest.TestCase):
     def test_chitchat(self):
         question, context, chat_key = "你好呀", "张三: 早", "g:490481024"
         original = (
-            "你是「服务经理Bot」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理Bot」，不要自称 WeITSM 助手或把定位说成 WeITSM 机器人。\n"
+            "你是「服务经理智能团队」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理智能团队」，不要自称 WeITSM 助手或把定位说成 WeITSM 机器人。\n"
             f"请使用 chitchat skill 回应。\n"
             f"群成员说：{question}\n"
             f"最近对话：{context[:300]}\n"

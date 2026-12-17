@@ -25,6 +25,7 @@ import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside } from "../paths.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
 import { registerSessionsRoutes } from "./sessions.js"
+import { registerHotTopicRoutes, type HotTopicsService } from "./hot-topics.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
 import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
@@ -78,6 +79,8 @@ export interface AdminDeps {
   accessPolicy?: () => AccessPolicy | null
   /** 总览只读运行态；缺失的提供者按 unknown 返回，不用配置意图冒充运行事实。 */
   overviewRuntime?: OverviewRuntime
+  /** 社区热点话题只读服务；测试注入假请求，缺省使用 AI Hot。 */
+  hotTopics?: HotTopicsService
   pushDispatch?: (text: string, recipient: string, actor: string, recheck: PushRecheck) => Promise<PushResult>
   /** 旧版独立测试的内存发送替身。 */
   dispatchSend?: (account: string, text: string) => Promise<void>
@@ -374,6 +377,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
 
+  registerHotTopicRoutes(app, deps.hotTopics)
+
   app.get("/api/admin/status", async () => {
     let pm2Info = null
     let pm2Error: string | null = null
@@ -395,7 +400,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
       ok: true,
       time: nowText(),
       bot: {
-        displayName: cfg.bot_display_name || "服务经理Bot",
+        displayName: cfg.bot_display_name || "服务经理智能团队",
         adminAcct: cfg.admin_acct || "",
         selfSender: cfg.self_sender || "",
         // 运行事实：TS 进程始终 5 秒热加载（checkReload 不受 enable_config_hot_reload 键控制）

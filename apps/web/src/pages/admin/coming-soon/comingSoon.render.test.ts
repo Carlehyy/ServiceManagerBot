@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { CommunityPage, DigitalEmployeePage, TodoPage } from './pages'
+import { DigitalEmployeePage, TodoPage } from './pages'
 
 /** 建设中占位页的静态渲染回归：页面名称、空态文案与分区锚点在 node 环境即可锁定。 */
 describe('建设中占位页', () => {
@@ -15,12 +15,7 @@ describe('建设中占位页', () => {
       expect(out).toContain(`${label}正在建设中，上线后将在此提供。`)
     }
     expect(out.match(/新功能尚未开放/g)).toHaveLength(2)
-    for (const [page, labels] of [
-      [DigitalEmployeePage, ['定时任务', '资料空间']],
-      [CommunityPage, ['热点话题速览', '优秀实践分享', '优化意见反馈']],
-    ] as const) {
-      const markup = html(page)
-      for (const label of labels) expect(markup).toContain(`${label}正在建设中，上线后将在此提供。`)
-    }
+    const markup = html(DigitalEmployeePage)
+    for (const label of ['定时任务', '资料空间']) expect(markup).toContain(`${label}正在建设中，上线后将在此提供。`)
   })
 })

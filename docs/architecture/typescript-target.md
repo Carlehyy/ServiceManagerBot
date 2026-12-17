@@ -1,4 +1,4 @@
-# 服务经理Bot TypeScript 架构
+# 服务经理智能团队 TypeScript 架构
 
 作者：胡溢洋 / h00914276  
 版本：1.0.0-rc.3（正式运行形态；Python 版仅作回退）

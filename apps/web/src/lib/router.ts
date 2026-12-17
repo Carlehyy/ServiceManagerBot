@@ -149,3 +149,12 @@ export function resolveNav(target: LocationLike, current: LocationLike, role?: A
   if (url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }
   return { type: 'push', url, route, section: keepsHash ? target.hash.slice(1) : '' }
 }
+
+/**
+ * 程序导航（侧栏入口、全局搜索、站内链接）用 pushState 改写地址，不触发 hashchange。
+ * 落点仍是当前页时页面不会重新挂载，要派发 PAGE_ANCHOR_EVENT 让页内内容按新地址同步（同页再点入口即清掉锚点）；
+ * 跨页由页面挂载时读地址栏初值，不需要通知。
+ */
+export function needsAnchorNotify(outcome: NavOutcome, current: LocationLike): boolean {
+  return outcome.type === 'push' && outcome.route === current.pathname
+}

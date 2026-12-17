@@ -30,11 +30,6 @@ export const PAGE_SECTIONS: Partial<Record<RoutePath, readonly PageSection[]>> =
     { id: 'projects', label: '项目清单' },
     { id: 'calendar', label: '日历展示' },
   ],
-  '/community': [
-    { id: 'hot-topics', label: '热点话题速览' },
-    { id: 'best-practices', label: '优秀实践分享' },
-    { id: 'feedback', label: '优化意见反馈' },
-  ],
 }
 
 const NO_SECTIONS: readonly PageSection[] = []

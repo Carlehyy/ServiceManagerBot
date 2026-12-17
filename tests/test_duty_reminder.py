@@ -195,7 +195,7 @@ class TestLiveAccessors(unittest.TestCase):
         self.assertIsInstance(earobot._group_ids(), frozenset)
         self.assertGreaterEqual(len(earobot._group_ids()), 7)
         self.assertGreaterEqual(len(earobot._internal_group_ids()), 6)
-        self.assertEqual(earobot._bot_display_name(), "服务经理Bot")
+        self.assertEqual(earobot._bot_display_name(), "服务经理智能团队")
         self.assertEqual(earobot._admin_acct(), "h00914276")
         self.assertEqual(earobot._max_reply_len(), 6000)
         self.assertEqual(earobot._public_sender_max_rounds(), 5)

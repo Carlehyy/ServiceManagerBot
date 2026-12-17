@@ -1,4 +1,4 @@
-# 服务经理Bot
+# 服务经理智能团队
 
 作者：胡溢洋 / h00914276  
 版本：**1.0.0-rc.3**（源码版本；本期团队账号、助手管理与 SSH 主机支持改动待切换，实际部署状态以发布记录为准）
@@ -68,6 +68,16 @@ npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 - 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退；数字员工页的「定时任务」分区建设中，本轮仅占位，不代表功能恢复。
 - `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**；治理模式下回调 `/send` 一律 410（外发验证走 `/推送`、角色派发 MCP 或独立消息推送页 `/push`）。
 
+### 局域网访问
+
+`SMBOT_HOST` 同时决定回调、管理 API 与后台 UI 三个端口的监听地址（`apps/smbot/src/config/ports.ts`，代码默认仍是 `127.0.0.1`）。要让内网其它设备打开后台，用 `ecosystem.smbot.config.cjs` 启动即可，它默认 `SMBOT_HOST=0.0.0.0`：
+
+- 本机 `http://127.0.0.1:3111/` 继续可用；其它设备用 `http://<本机内网 IP>:3111/`，地址以 `ipconfig` 为准。WSL 虚拟网卡地址（如 `172.19.x.1`）只对本机和 WSL 虚拟机可达，内网其它电脑用不到。
+- 会话 Cookie 不带 `Domain`，换 IP 或主机名就是另一个站点，需要重新登录一次。`admin` 账号登录后会被改写到 `/admin/users`，`/todo` 这类业务页用普通成员账号打开。
+- 非回环绑定下 `/mcp/message-push` 不注册（见 `docs/guides/message-push.md`）；需要回环时用 `SMBOT_HOST=127.0.0.1` 覆盖启动。
+- 3111 与 4182 都会把后台页面和全部管理 API 暴露到同一网络，绑定前确认管理员口令已改、并清楚暴露范围。
+- 除监听地址外，还需系统防火墙放行入站 TCP 3111（本机已有规则 `smbot UI 3111 (intranet)`，Windows 与 Hyper-V 各一条）；企业网若禁止客户端入站，需要网络侧放行。
+
 完整运行、回退与切换步骤见 `docs/guides/runbook.md`。架构说明见 `docs/architecture/typescript-target.md`；ACP 助手登记与角色绑定见 `docs/architecture/local-acp.md`。最近一次完整自测记录见 `docs/releases/1.0.0-rc.2.md`（1.0.0-rc.1/rc.3 见 `CHANGELOG.md`）。Pi 后端与模型配置文档（`docs/architecture/pi-backend.md`、`pi-model-config.md`）已随本次升级转为历史参考。
 
 ## 目录
@@ -96,7 +106,7 @@ ServiceManagerBot/
 - 后台保留红色品牌、深色侧栏与浅灰画布。根 `DESIGN.md` 是现行设计规范（ReUI 外观基线加本项目的颜色、排版与组件规则）；`docs/admin-ui-design-md.md`、`docs/admin-ui-oil-design.md` 是历史记录，冲突时以 `DESIGN.md`、`Agent.md` 与 `index.css` 的语义令牌为准。
 - 颜色只取 `apps/web/src/index.css` 的语义令牌（含 ReUI 的 success / info / warning / destructive 扩展令牌）。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名，页面里不写 `dark:` 覆盖。品牌横幅另有 `banner-*` 令牌。
 - 主题切换由 `next-themes` 提供，支持浅色、深色和跟随系统，存储键为 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
-- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。侧栏左上角是工作区名「服务经理智能工作台」，左下角是账户入口；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索与主题切换。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
+- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。侧栏左上角是工作区名「服务经理智能团队」，左下角是账户入口；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索与主题切换。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
 - 账户菜单包含用户信息、修改密码与退出登录。用户信息可编辑显示名并由后台持久化，登录名保留；修改密码与退出登录沿用现有流程，菜单内不切换账号，也不提供头像上传。
 - `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、手写面板、硬编码颜色、`space-x/y-*`、页面里的 `dark:` 覆盖、部件上的尺寸类和旧版私有变体都会让测试失败。
 
@@ -126,12 +136,12 @@ ServiceManagerBot/
 平台工作区侧栏 8 个页面，按分组为：
 
 - 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
-- 「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
+- 「共享」含 `/community` 开放社区（页内标签页切换热点话题、优秀实践与意见反馈，不配侧栏二级菜单；标签与地址栏锚点联动，依次为 `#hot-topics`、`#best-practices`、`#feedback`，可刷新、分享与后退；热点话题展示 AI Hot 最近 7 天的动态（最多 2000 条），按浏览器本地日期分组（收录时间优先，缺失时回退发布时间），日期从新到旧，以左侧时间轴逐页排列，每条独立成卡且无媒体预览，沿用原有分页，整卡点击在新标签页打开 AI Hot 详情页，数据由后端经其官方开放接口转出并做内存缓存与限流；优秀实践与意见反馈建设中，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
 - 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 SSH 主机、三种白名单助手、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理 MCP 密钥）。
 
 `/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。平台用户的旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。管理员访问上述平台地址仍一律回 `/admin/users`。
 
-权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。个人外部集成见 `docs/guides/external-integrations.md`，涵盖小鲁班发送 Token、平台独立 MCP 密钥与可选专用 HTTPS 入口。上游官方地址和协议待核实，当前发送能力须经部署配置开启；异机链路与真实 WeLink 收件尚待验收。
+权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理智能团队使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。个人外部集成见 `docs/guides/external-integrations.md`，涵盖小鲁班发送 Token、平台独立 MCP 密钥与可选专用 HTTPS 入口。上游官方地址和协议待核实，当前发送能力须经部署配置开启；异机链路与真实 WeLink 收件尚待验收。
 
 ## 本升级已知边界（不挡住自测，切换前要心里有数）
 
@@ -155,5 +165,5 @@ ServiceManagerBot/
 ## 安全
 
 - `eabot_config/config.json`、`secrets.json`、token、密钥不入库；`acp-ssh/` 下的 SSH 私钥与信任材料、`acp-secrets.json` 密文、`acp-secrets.key` 主密钥保护文件及事务暂存文件同样不入库、不截图、不外发。`eabot_config/backups/acp-workspace-migration-*` 的回滚配置和 ACP 会话转储也按秘密运行态保护。
-- 信息红线：不对外披露 CodeAgent 产品仓内部信息；服务经理Bot 自身仓默认也不披露。
+- 信息红线：不对外披露 CodeAgent 产品仓内部信息；服务经理智能团队 自身仓默认也不披露。
 - 开发期禁止连接 4080、禁止占用 4081/4082，除非已明确进入现网切换并设置 `SMBOT_ALLOW_PROD_PORTS=1`。

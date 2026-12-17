@@ -1,4 +1,4 @@
-# 服务经理Bot 运行手册（ACP-only 与团队助手平台改造工作副本）
+# 服务经理智能团队 运行手册（ACP-only 与团队助手平台改造工作副本）
 
 作者：胡溢洋 / h00914276
 
@@ -18,7 +18,7 @@ npm run build
 npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ```
 
-夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`。
+夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`（现网以 `SMBOT_HOST=0.0.0.0` 绑定，本机回环地址与内网地址 `http://<本机内网 IP>:3111/` 同时可用）。
 
 `POST /send` 与 `POST /review` 返回 `410`。即时派发用授权的聊天命令或角色派发 MCP 验证，也可使用独立「消息推送」面。定时和监听的旧数据文件留作回退。
 
@@ -209,6 +209,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
    - `SMBOT_CALLBACK_PORT=4081`
    - `SMBOT_ADMIN_PORT=4082`
    - `SMBOT_UI_PORT=3111`（管理后台；不要去抢 4080，也不要改 3100 采集器）
+   - `SMBOT_HOST=0.0.0.0`（局域网访问：回调 / 管理 API / 后台 UI 三个端口共用这一监听地址。绑全网卡后本机 `http://127.0.0.1:3111` 仍可用，内网其它设备用 `http://<本机内网 IP>:3111/`；地址以 `ipconfig` 为准，WSL 虚拟网卡地址只对本机和 WSL 虚拟机可达。**现网即以此形态运行**，回环绑定会让内网访问整体失效；非回环绑定下 `/mcp/message-push` 不注册属预期，见 [message-push.md](./message-push.md)）
    - `SMBOT_CONNECT_GATEWAY=1`
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
    - `SMBOT_DATA_MODE=shared`

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type RoutePath } from '@/lib/router'
+import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -23,7 +23,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage })))
 const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
-const CommunityPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.CommunityPage })))
+const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
 const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))
 const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
 const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
@@ -117,7 +117,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    document.title = '服务经理Bot · 服务工作台'
+    document.title = '服务经理智能团队 · 服务工作台'
     // 不在身份返回前规范化 / 或 /admin*：原始深链由 enter 按真实角色一次性分流。
     const onNavigate = () => {
       const currentUser = userRef.current
@@ -136,6 +136,14 @@ export function App() {
     }
   }, [applyAuthorizedLocation])
 
+  /** 程序导航改写地址并同步壳层分区状态；落点仍是当前页时通知页面跟上（pushState 不触发 hashchange）。 */
+  const commitNavigation = useCallback((outcome: Extract<NavOutcome, { type: 'push' }>, current: LocationLike) => {
+    window.history.pushState({}, '', outcome.url)
+    setRoute(outcome.route)
+    setSection(outcome.section)
+    if (needsAnchorNotify(outcome, current)) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
+  }, [])
+
   useEffect(() => {
     const onInternalLink = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -148,18 +156,17 @@ export function App() {
       // 只接管现行路由与已退役的旧路由，其余路径交给浏览器整页跳转。
       if (!isManagedPath(url.pathname)) return
       // 同页锚点交给浏览器原生滚动；其余站内链接一律接管（落点与当前一致时不新增历史记录，也不整页刷新）。
-      const outcome = resolveNav(url, currentLocation(), userRef.current?.role)
+      const current = currentLocation()
+      const outcome = resolveNav(url, current, userRef.current?.role)
       if (outcome.type === 'native') return
       event.preventDefault()
       if (outcome.type === 'unchanged') return
-      window.history.pushState({}, '', outcome.url)
-      setRoute(outcome.route)
-      setSection(outcome.section)
+      commitNavigation(outcome, current)
       scrollMainToTop()
     }
     document.addEventListener('click', onInternalLink)
     return () => document.removeEventListener('click', onInternalLink)
-  }, [])
+  }, [commitNavigation])
 
   // 登录态检查与未授权事件必须保留：深链刷新和接口 401 都回到统一登录页。
   useEffect(() => {
@@ -170,14 +177,13 @@ export function App() {
     return () => window.removeEventListener('smbot:unauthorized', clearSession)
   }, [clearSession, enter])
 
-  // 侧栏与全局搜索入口：进入页面；已在同一页时清掉分区锚点并回到页顶。
+  // 侧栏与全局搜索入口：进入页面；已在同一页时清掉分区锚点并回到页顶，页内内容经锚点事件跟着回到默认。
   // 带 hash 时是跳到页内落点（全局搜索命中作战地图条目）：改写地址后通知页面展开并高亮目标。
   const navigate = useCallback((path: RoutePath, hash?: string) => {
-    const outcome = resolveNav({ pathname: path, search: '', hash: hash ? `#${hash}` : '' }, currentLocation(), userRef.current?.role)
+    const current = currentLocation()
+    const outcome = resolveNav({ pathname: path, search: '', hash: hash ? `#${hash}` : '' }, current, userRef.current?.role)
     if (outcome.type === 'push') {
-      window.history.pushState({}, '', outcome.url)
-      setRoute(outcome.route)
-      setSection(outcome.section)
+      commitNavigation(outcome, current)
     } else if (outcome.type === 'native') {
       // 同页锚点本来交给浏览器原生滚动；这里是程序跳转，没有点击可交托，地址由这里改写。
       window.history.pushState({}, '', `${path}#${hash ?? ''}`)
@@ -186,7 +192,7 @@ export function App() {
     }
     scrollMainToTop()
     if (hash) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
-  }, [])
+  }, [commitNavigation])
 
   const logout = async () => {
     try { await api('POST', '/api/auth/logout') } catch { /* 忽略网络错误，本地仍退出 */ }

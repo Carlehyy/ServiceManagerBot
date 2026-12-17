@@ -145,7 +145,10 @@ describe('检查失败的常见原因', () => {
     const cases: Array<[string, string]> = [
       ['密钥登录被拒绝，请将平台公钥加入目标 Windows 账号允许的公钥列表', '公钥没有写到有效的位置'],
       ['无法取得主机指纹，请检查地址、端口和 SSH 服务', 'SSH 服务没有启动，或者网络不通'],
-      ['SSH 非交互连接失败，请核对目标账号、公钥权限和远程 Shell', 'SSH 服务没有启动，或者网络不通'],
+      ['SSH 连接被目标电脑拒绝，请确认 SSH 服务已启动，并检查登记端口和防火墙', 'SSH 服务没有监听登记的端口'],
+      ['SSH 连接超时，请确认目标电脑已开机且未休眠，并检查网络、VPN、登记地址和端口', 'SSH 服务没有启动，或者网络不通'],
+      ['无法解析 SSH 主机地址，请检查平台登记的主机名或 DNS', '平台无法解析登记的主机地址'],
+      ['SSH 非交互连接失败，请核对目标账号、公钥权限和远程 Shell', '远程账号或 Shell 没有正常执行检查命令'],
       ['主机指纹已变化，请重新检测并核对', '目标电脑的主机指纹变了'],
       ['主机指纹校验失败，请重新检测并核对指纹', '目标电脑的主机指纹变了'],
       ['这台主机正在执行 SSH 操作，请稍后重试', '平台一侧的问题'],
@@ -156,9 +159,11 @@ describe('检查失败的常见原因', () => {
         const list = sshTroubleshooting(os, message)
         expect(list[0]).toMatchObject({ title, related: true })
         expect(list.filter(item => item.related)).toHaveLength(1)
-        expect(list).toHaveLength(4)
-        // 只有“SSH 服务没有启动，或者网络不通”这一条的解决办法是开启 SSH 服务。
-        expect(list.filter(item => item.server).map(item => item.title)).toEqual(['SSH 服务没有启动，或者网络不通'])
+        expect(list).toHaveLength(7)
+        // 只有确实可能通过开启 / 修正 SSH 服务解决的两条原因会直接展示开启服务入口。
+        expect(list.filter(item => item.server).map(item => item.title).sort()).toEqual([
+          'SSH 服务没有监听登记的端口', 'SSH 服务没有启动，或者网络不通',
+        ].sort())
       }
     }
   })
@@ -167,13 +172,14 @@ describe('检查失败的常见原因', () => {
     for (const os of ['windows', 'linux'] as const) {
       const list = sshTroubleshooting(os)
       expect(list.map(item => item.title)).toEqual([
-        '公钥没有写到有效的位置', 'SSH 服务没有启动，或者网络不通', '目标电脑的主机指纹变了', '平台一侧的问题',
+        '公钥没有写到有效的位置', 'SSH 服务没有监听登记的端口', '平台无法解析登记的主机地址',
+        'SSH 服务没有启动，或者网络不通', '远程账号或 Shell 没有正常执行检查命令', '目标电脑的主机指纹变了', '平台一侧的问题',
       ])
       expect(list.every(item => !item.related)).toBe(true)
     }
     expect(sshTroubleshooting('windows')[0]!.detail).toContain('管理员身份')
     expect(sshTroubleshooting('linux')[0]!.detail).not.toContain('管理员身份')
-    expect(sshTroubleshooting('windows')[1]!.detail).toContain('休眠')
-    expect(sshTroubleshooting('linux')[1]!.detail).toContain('已安装并启动 SSH 服务')
+    expect(sshTroubleshooting('windows')[3]!.detail).toContain('休眠')
+    expect(sshTroubleshooting('linux')[3]!.detail).toContain('已安装并启动 SSH 服务')
   })
 })

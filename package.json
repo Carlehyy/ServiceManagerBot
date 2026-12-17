@@ -2,7 +2,7 @@
   "name": "service-manager-bot",
   "version": "1.0.0-rc.3",
   "private": true,
-  "description": "服务经理Bot：WeLink 团队机器人（TypeScript 正式运行形态；Python 版保留作回退）",
+  "description": "服务经理智能团队：WeLink 团队机器人（TypeScript 正式运行形态；Python 版保留作回退）",
   "author": "胡溢洋 <h00914276>",
   "license": "UNLICENSED",
   "type": "module",

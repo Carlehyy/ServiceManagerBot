@@ -43,4 +43,40 @@ describe("SSH 管理服务", () => {
     await expect(new AcpSshService(dir, runner).check(host)).rejects.toThrow("密钥登录被拒绝")
     try { await new AcpSshService(dir, runner).check(host) } catch (error) { expect(String(error)).not.toContain("never-expose") }
   })
+
+  it.each([
+    ["ssh: connect to host 127.0.0.1 port 22316: Connection refused", "连接被目标电脑拒绝"],
+    ["ssh: connect to host 127.0.0.1 port 22316: Connection timed out", "连接超时"],
+    ["ssh: Could not resolve hostname workstation.invalid: No such host is known.", "无法解析 SSH 主机地址"],
+  ])("把常见网络失败翻译成固定建议，不把 ssh 原始输出返回给用户：%s", async (stderr, expected) => {
+    const dir = temp()
+    let checking = false
+    const runner: SshCommandRunner = async command => {
+      if (/ssh-keyscan/.test(command)) return { code: 0, stdout: output, stderr: "" }
+      if (!checking) return { code: 0, stdout: output, stderr: "" }
+      return { code: 255, stdout: "", stderr: `${stderr} token=never-expose` }
+    }
+    await trustSshHost(dir, host, parseScannedHostKey(output, "127.0.0.1", host.port).fingerprint, runner)
+    checking = true
+    try {
+      await new AcpSshService(dir, runner).check(host)
+      expect.unreachable("连接失败时应抛出固定建议")
+    } catch (error) {
+      expect(String(error)).toContain(expected)
+      expect(String(error)).not.toContain("never-expose")
+    }
+  })
+
+  it("连接检查超时也转换成可操作的固定建议", async () => {
+    const dir = temp()
+    let checking = false
+    const runner: SshCommandRunner = async command => {
+      if (/ssh-keyscan/.test(command)) return { code: 0, stdout: output, stderr: "" }
+      if (!checking) return { code: 0, stdout: output, stderr: "" }
+      throw new Error("SSH 操作超时")
+    }
+    await trustSshHost(dir, host, parseScannedHostKey(output, "127.0.0.1", host.port).fingerprint, runner)
+    checking = true
+    await expect(new AcpSshService(dir, runner).check(host)).rejects.toThrow("连接超时")
+  })
 })

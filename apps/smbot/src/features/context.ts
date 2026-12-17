@@ -75,7 +75,7 @@ export function acpFailure(h: HandlerInput, result: AgentResult): HandlerResult 
 }
 
 export function botName(d: BotDeps): string {
-  return String(d.live("bot_display_name", "服务经理Bot") || "服务经理Bot")
+  return String(d.live("bot_display_name", "服务经理智能团队") || "服务经理智能团队")
 }
 
 export function adminAcct(d: BotDeps): string {

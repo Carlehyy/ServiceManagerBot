@@ -123,7 +123,7 @@ function makeBase(tag: string): string {
   mkdirSync(dir, { recursive: true })
   mkdirSync(path.join(base, "data"), { recursive: true })
   writeFileSync(path.join(dir, "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot", admin_acct: "t00900001", access_policy: emptyAccessPolicy(),
+    bot_display_name: "服务经理智能团队", admin_acct: "t00900001", access_policy: emptyAccessPolicy(),
     dm_whitelist: [], dm_blacklist: [], sender_whitelist: [], sender_blacklist: [],
   }), "utf8")
   writeFileSync(path.join(dir, "config.schema.json"), JSON.stringify({ properties: {} }))

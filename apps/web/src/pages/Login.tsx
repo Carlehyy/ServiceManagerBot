@@ -44,7 +44,7 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
 
   return <main className="relative grid min-h-dvh bg-background lg:grid-cols-[55%_45%]">
     <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6"><ThemeToggle /></div>
-    <section className="relative hidden overflow-hidden bg-linear-to-br from-banner-from to-banner-to p-12 text-banner-foreground lg:flex lg:flex-col lg:gap-8 xl:p-16" aria-label="服务经理 Bot 产品介绍">
+    <section className="relative hidden overflow-hidden bg-linear-to-br from-banner-from to-banner-to p-12 text-banner-foreground lg:flex lg:flex-col lg:gap-8 xl:p-16" aria-label="服务经理智能团队 产品介绍">
       <div className="pointer-events-none absolute -right-28 -bottom-40 size-[420px] rounded-full border border-banner-foreground/15" />
       <div className="pointer-events-none absolute -right-12 -bottom-24 size-[340px] rounded-full border border-banner-foreground/15" />
       <div className="pointer-events-none absolute right-20 bottom-4 size-[240px] rounded-full border border-banner-foreground/15" />
