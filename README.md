@@ -126,7 +126,7 @@ ServiceManagerBot/
 平台工作区侧栏 8 个页面，按分组为：
 
 - 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
-- 「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
+- 「共享」含 `/community` 开放社区（页内标签页切换热点话题、优秀实践与意见反馈，不配侧栏二级菜单；标签与地址栏锚点联动，依次为 `#hot-topics`、`#best-practices`、`#feedback`，可刷新、分享与后退；热点话题展示 AI Hot 最近 7 天的动态（最多 2000 条），按浏览器本地日期分组（收录时间优先，缺失时回退发布时间），日期从新到旧，以左侧时间轴逐页排列，每条独立成卡且无媒体预览，沿用原有分页，整卡点击在新标签页打开 AI Hot 详情页，数据由后端经其官方开放接口转出并做内存缓存与限流；优秀实践与意见反馈建设中，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
 - 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 SSH 主机、三种白名单助手、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（空页，建设中）。
 
 `/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。平台用户的旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。管理员访问上述平台地址仍一律回 `/admin/users`。
