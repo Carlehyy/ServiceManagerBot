@@ -203,7 +203,9 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
           <span>在目标电脑执行命令，再回来检查连接。</span>
         </DialogDescription>
       </DialogHeader>
-      {/* 没有两步指引时（核对指纹、连接成功、只剩报错）正文自己滚动；有指引时留给指引内部滚动，报错固定在它下方。 */}
+        {/* 没有两步指引时（核对指纹、连接成功、只剩报错）正文自己滚动；有指引时留给指引内部滚动，报错固定在它下方。
+            报错里的「目标电脑还没开启 SSH 服务？」展开后比正文还高：报错区自己滚动，高度不超过屏幕的 45%，上面的指引不会被挤没；
+            与指引区一样外扩一格再留出内边距，贴边的按钮焦点环不会被滚动容器裁掉。 */}
       <div ref={body} tabIndex={-1}
         className={cn('flex min-h-0 flex-1 flex-col gap-4 outline-none', !showSteps && 'overscroll-contain overflow-y-auto')}>
         {/* 等公钥时按指引的真实版式占位，内容到了不会跳动。 */}
@@ -224,7 +226,7 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
         {phase === 'trusting' && <p role="status" className="flex shrink-0 items-center gap-2 text-muted-foreground"><Spinner />正在保存指纹并重新检查…</p>}
         {phase === 'success' && <Alert variant="success"><Check /><AlertTitle>SSH 连接已就绪</AlertTitle>
           <AlertDescription>公钥与主机指纹验证完成，可以继续检测 Agent 运行环境。</AlertDescription></Alert>}
-        {message && <div className="shrink-0"><SshFailureNotice host={showSteps ? host : undefined} os={os} message={message} onCopy={onCopy} /></div>}
+        {message && <div className="-m-1 max-h-[calc(45dvh+0.5rem)] shrink-0 overflow-y-auto overscroll-contain p-1"><SshFailureNotice host={showSteps ? host : undefined} os={os} message={message} onCopy={onCopy} /></div>}
         {copyHint && <p role="status" className="shrink-0 text-xs text-destructive">{copyHint}</p>}
       </div>
       <DialogFooter className="shrink-0">
