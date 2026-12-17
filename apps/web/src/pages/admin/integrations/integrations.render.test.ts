@@ -120,8 +120,6 @@ describe('外部集成列表', () => {
     const html = renderToStaticMarkup(createElement(IntegrationsPage))
     expect(html).toContain('外部集成')
     expect(html).toContain('管理你自己的连接')
-    // 明文 HTTP 非本机访问的风险提醒存在于页面源码（SSR 无 window 不渲染）。
-    expect(pageSource).toContain('明文 HTTP 连接')
     expect(html.match(/data-slot="skeleton"/g)).toHaveLength(8)
     expect(html.match(/data-slot="card"/g)).toHaveLength(2)
     expect(html).not.toContain('data-slot="frame"')

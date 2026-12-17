@@ -357,21 +357,12 @@ export function IntegrationsPage() {
 
   const data = loadState.data
   const configured = data?.connection.configured ?? false
-  // 明文 HTTP 且非本机回环访问：Token 与会话明文传输，如实提醒；公网部署应启用 HTTPS。
-  const plaintextRemote = typeof window !== 'undefined'
-    && window.location.protocol === 'http:'
-    && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(window.location.hostname)
   return <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
     <PageHead title="外部集成" desc="管理你自己的连接。每个账号各自配置，其他人看不到。" right={
       <Button type="button" variant="outline" disabled={refreshing || pending !== null} onClick={() => void load()}>
         {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新
       </Button>
     } />
-
-    {plaintextRemote && <Alert variant="warning">
-      <AlertTitle>明文 HTTP 连接</AlertTitle>
-      <AlertDescription>当前经明文 HTTP 访问，Token 与会话会明文传输；公网部署请启用 HTTPS。</AlertDescription>
-    </Alert>}
 
     {loadState.loaded && loadState.error && <Alert variant="destructive">
       <AlertTitle>配置刷新失败</AlertTitle>
