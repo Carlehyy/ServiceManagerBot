@@ -7,9 +7,11 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AUTH_ROLE_LABELS } from '@/lib/api'
-import { AppSidebar } from '@/components/app-sidebar'
+import { AppSidebar, WORKSPACE_TITLE } from '@/components/app-sidebar'
+import { WorkspaceHeader } from '@/components/workspace-header'
 import { GlobalSearch } from '@/components/global-search'
 import { AccountMenu } from '@/components/account-menu'
+import { ThemeToggle } from '@/components/theme-toggle'
 import { Spinner } from '@/components/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -420,24 +422,31 @@ describe('应用外壳', () => {
     const menus = [...navigation.matchAll(/<ul data-slot="sidebar-menu"[^>]*class="([^"]*)"/g)]
     expect(menus).toHaveLength(3)
     for (const menu of menus) expect(menu[1]).toContain('gap-1')
-    expect(html).toContain('外观主题')
-    expect(html).toContain('aria-label="切换主题"')
-    expect(html).not.toContain('修改密码')
-    expect(html).not.toContain('退出登录')
+    // 主题切换在顶栏右侧，账户操作在账户菜单里：都不直接出现在侧栏的静态结构中。
+    for (const elsewhere of ['外观主题', 'aria-label="切换主题"', '修改密码', '退出登录']) expect(html).not.toContain(elsewhere)
   })
 
-  it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口；两边都保留主题切换', () => {
+  it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口', () => {
     // admin 访问平台地址会被路由送回用户管理（见 router.ts），平台侧栏只属于平台用户。
     const platformHtml = sidebar({ route: '/map' })
     expect(platformHtml).not.toContain('账号管理')
     expect(platformHtml).not.toContain('返回平台工作区')
     expect(platformHtml).not.toContain('用户管理')
-    expect(platformHtml).toContain('外观主题')
     expect(sidebar({ route: '/admin/users' })).not.toContain('返回平台工作区')
-    expect(sidebar({ route: '/admin/users' })).toContain('外观主题')
   })
 
-  it('管理员工作区只有用户管理：不提供平台页面入口，账户操作统一在顶栏账户菜单', () => {
+  it('侧栏左上角是工作区名：两个工作区都显示「服务经理智能工作台」，不带副标题', () => {
+    for (const route of ['/map', '/admin/users'] as const) {
+      const html = sidebar({ route })
+      expect(html).toContain(`>${WORKSPACE_TITLE}</span>`)
+      expect(WORKSPACE_TITLE).toBe('服务经理智能工作台')
+      // 副标题去掉后只剩单行标题，图标与标题由 Brand 的 items-center 等高居中。
+      expect(html).not.toContain('数字员工工作台')
+      expect(html).not.toContain('服务经理Bot')
+    }
+  })
+
+  it('管理员工作区只有用户管理：不提供平台页面入口；侧栏左下角留给账户入口', () => {
     const html = sidebar({ route: '/admin/users' })
     expect(html).toContain('aria-label="管理员工作区导航"')
     expect(html).toContain('账号管理')
@@ -446,10 +455,10 @@ describe('应用外壳', () => {
     for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
-    // 修改密码、退出登录与角色说明已迁到顶栏的账户菜单，侧栏不再重复
+    // 修改密码、退出登录与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
     for (const moved of ['修改密码', '退出登录', '平台管理员']) expect(html).not.toContain(moved)
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
-    expect(html).toContain('外观主题')
+    expect(html).not.toContain('外观主题')
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
@@ -472,29 +481,65 @@ describe('应用外壳', () => {
   })
 
   it('账户入口显示显示名，未设置时回退登录名', () => {
-    const account = (displayName?: string) => renderToStaticMarkup(createElement(AccountMenu, {
-      user: { username: 'admin', role: 'admin', displayName, mustChangePassword: false },
-      onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
-    }))
-    expect(account('值班同事')).toContain('aria-label="账户菜单，值班同事"')
-    expect(account()).toContain('aria-label="账户菜单，admin"')
-    // 头像取显示名首字；入口是 Radix 菜单触发器，菜单内容在 Portal 中、关闭时不渲染。
-    expect(account('值班同事')).toContain('>值</span>')
-    expect(account()).toContain('>A</span>')
-    expect(account()).toContain('data-slot="dropdown-menu-trigger"')
-    expect(account()).toContain('aria-haspopup="menu"')
-    expect(account()).not.toContain('data-slot="dropdown-menu-content"')
+    const account = (user: { username: string; displayName?: string; role: 'admin' | 'user' }) => renderToStaticMarkup(createElement(SidebarProvider, null,
+      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onLogout: () => {} })
+    ))
+    expect(account({ username: 'admin', displayName: '值班同事', role: 'admin' })).toContain('aria-label="账户菜单，值班同事"')
+    expect(account({ username: 'admin', role: 'admin' })).toContain('aria-label="账户菜单，admin"')
+    // 头像取显示名首字；入口是侧栏左下角的大号菜单按钮，菜单内容在 Portal 中、关闭时不渲染。
+    expect(account({ username: 'admin', displayName: '值班同事', role: 'admin' })).toContain('>值</span>')
+    expect(account({ username: 'admin', role: 'admin' })).toContain('>A</span>')
+    const html = account({ username: 'admin', role: 'admin' })
+    // 入口同时是下拉菜单触发器，data-slot 被触发器占用；侧栏按钮的身份在 data-sidebar 上（悬停规则也认它）。
+    expect(html).toContain('data-sidebar="menu-button"')
+    expect(html).toContain('data-size="lg"')
+    expect(html).toContain('data-slot="dropdown-menu-trigger"')
+    expect(html).toContain('aria-haspopup="menu"')
+    expect(html).not.toContain('data-slot="dropdown-menu-content"')
   })
 
-  it('账户菜单入口标注角色：管理员显示平台管理员，普通账号显示平台用户', () => {
-    // 角色说明从侧栏底部账号卡迁到这里；菜单内容在 Portal 中，这里只锁定入口与角色常量。
+  it('账户入口标注角色：管理员显示平台管理员，普通账号显示平台用户', () => {
+    // 角色说明直接显示在入口的第二行；菜单内容在 Portal 中，这里只锁定入口与角色常量。
+    const entry = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
+      createElement(AccountMenu, {
+        user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
+        onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
+      })
+    ))
     expect(AUTH_ROLE_LABELS).toEqual({ admin: '平台管理员', user: '平台用户' })
-    const trigger = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(AccountMenu, {
-      user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
-      onProfile: () => {}, onPassword: () => {}, onLogout: () => {},
-    }))
-    expect(trigger('admin')).toContain('aria-label="账户菜单，张三"')
-    expect(trigger('user')).toContain('>张</span>')
+    expect(entry('admin')).toContain('aria-label="账户菜单，张三"')
+    expect(entry('admin')).toContain('>平台管理员</span>')
+    expect(entry('user')).toContain('>张</span>')
+    expect(entry('user')).toContain('>平台用户</span>')
+  })
+
+  it('顶栏：当前页面导航在最左，右侧从左到右是搜索与主题切换', () => {
+    const header = (route: '/map' | '/admin/users', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
+      createElement(WorkspaceHeader, { route }, tools)
+    ))
+    const html = header('/map', [
+      createElement(GlobalSearch, { key: 'search', navigate: () => {} }),
+      createElement(ThemeToggle, { key: 'theme' }),
+    ])
+    const at = (marker: string) => html.indexOf(marker)
+    expect(at('aria-label="打开导航"')).toBeLessThan(at('aria-label="面包屑"'))
+    expect(html).toContain('平台工作区')
+    expect(html).toContain('作战地图')
+    // 面包屑不再被推到右边：窄屏导航按钮之后直接就是它，中间没有撑开的间距。
+    expect(html.slice(at('aria-label="打开导航"'), at('aria-label="面包屑"'))).not.toContain('ml-auto')
+    expect(at('aria-label="面包屑"')).toBeLessThan(at('aria-label="搜索页面或功能"'))
+    expect(at('aria-label="搜索页面或功能"')).toBeLessThan(at('aria-label="切换主题"'))
+    // 主题切换是顶栏的最后一个控件：它的右边没有任何按钮。
+    const buttons = html.match(/<button[^>]*>/g) ?? []
+    expect(buttons.length).toBeGreaterThan(1)
+    expect(buttons.at(-1)).toContain('aria-label="切换主题"')
+
+    // 管理员工作区没有搜索，主题切换仍是最右；面包屑换成「管理员工作区」。
+    const admin = header('/admin/users', createElement(ThemeToggle))
+    expect(admin).toContain('管理员工作区')
+    expect(admin).not.toContain('平台工作区')
+    expect(admin).not.toContain('搜索页面或功能')
+    expect(admin.match(/<button[^>]*>/g)?.at(-1)).toContain('aria-label="切换主题"')
   })
 
   it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {

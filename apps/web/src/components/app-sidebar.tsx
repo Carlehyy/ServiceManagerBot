@@ -1,9 +1,8 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, sectionsOf, type NavGroup } from '@/lib/nav'
 import { Brand } from '@/components/layout'
-import { ThemeToggle } from '@/components/theme-toggle'
 import {
   Sidebar,
   SidebarContent,
@@ -102,16 +101,21 @@ function Navigation({ route, section, navigate, groups, ariaLabel }: {
   </nav>
 }
 
-export function AppSidebar({ route, section = '', navigate }: {
+/** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
+export const WORKSPACE_TITLE = '服务经理智能工作台'
+
+export function AppSidebar({ route, section = '', navigate, account }: {
   route: RoutePath
   /** 当前页内分区，用于高亮二级菜单。 */
   section?: string
   navigate: (path: RoutePath, hash?: string) => void
+  /** 左下角的账户入口（账户菜单），由 App 传入以便它同时持有改密与用户信息弹窗的触发元素。 */
+  account: ReactNode
 }) {
   const managingUsers = route === '/admin/users'
   return <Sidebar role="complementary" variant="inset">
     <SidebarHeader className="h-16 shrink-0 justify-center">
-      <Brand inverse />
+      <Brand inverse title={WORKSPACE_TITLE} compact />
     </SidebarHeader>
     <SidebarContent>
       <Navigation
@@ -123,11 +127,11 @@ export function AppSidebar({ route, section = '', navigate }: {
       />
     </SidebarContent>
     {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。
-        修改密码与退出登录在顶栏的账户菜单，侧栏底部只放主题切换。 */}
+        页面左下角放账户入口；主题切换在顶栏右侧（App.tsx）。 */}
     <SidebarFooter>
       <SidebarSeparator />
       <SidebarMenu>
-        <SidebarMenuItem><ThemeToggle sidebar /></SidebarMenuItem>
+        <SidebarMenuItem>{account}</SidebarMenuItem>
       </SidebarMenu>
     </SidebarFooter>
   </Sidebar>

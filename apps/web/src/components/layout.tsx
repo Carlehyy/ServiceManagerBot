@@ -20,18 +20,20 @@ export function Spike({ size = 30, className, onBrand = false }: { size?: number
   </svg>
 }
 
-export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize }: {
+/** title 默认是产品名；工作区侧栏传工作区名。compact 只留标题，图标与单行标题因此等高居中。 */
+export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title = '服务经理Bot' }: {
   className?: string
   compact?: boolean
   inverse?: boolean
   onBrand?: boolean
   subtitle?: string
   iconSize?: number
+  title?: string
 }) =>
   <span className={cn('flex items-center gap-2 whitespace-nowrap', className)}>
     <Spike onBrand={onBrand} size={iconSize} />
     <span className="flex flex-col gap-0.5">
-      <span className={cn('text-base leading-none font-semibold tracking-tight', inverse ? 'text-primary-foreground' : 'text-foreground')}>服务经理Bot</span>
+      <span className={cn('text-base leading-none font-semibold tracking-tight', inverse ? 'text-primary-foreground' : 'text-foreground')}>{title}</span>
       {!compact && <span className={cn('text-xs leading-none font-medium', inverse ? 'text-primary-foreground/50' : 'text-muted-foreground')}>{subtitle ?? '数字员工工作台'}</span>}
     </span>
   </span>

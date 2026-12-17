@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, routeLabel, type LocationLike, type RoutePath } from '@/lib/router'
+import { isManagedPath, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type RoutePath } from '@/lib/router'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { AppSidebar } from '@/components/app-sidebar'
+import { WorkspaceHeader } from '@/components/workspace-header'
 import { GlobalSearch } from '@/components/global-search'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
@@ -13,15 +14,7 @@ import { PolicyDraftProvider } from '@/pages/admin/users/policyDraftContext'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Separator } from '@/components/ui/separator'
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb'
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -219,7 +212,6 @@ export function App() {
 
   const managingUsers = route === '/admin/users'
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
-  const routeName = routeLabel(route)
   const policyActive = POLICY_ROUTES.includes(route)
 
   return <TooltipProvider delayDuration={200}>
@@ -231,31 +223,26 @@ export function App() {
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
         <SidebarProvider open className="h-dvh overflow-hidden">
-          <AppSidebar route={route} section={section} navigate={navigate} />
+          {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给两个弹窗，关闭后焦点回到这里。 */}
+          <AppSidebar
+            route={route}
+            section={section}
+            navigate={navigate}
+            account={<AccountMenu
+              user={user}
+              onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
+              onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+              onLogout={logout}
+            />}
+          />
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
-            <header aria-label="工作区工具栏" className="flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
-              {/* 窄屏下与右侧账户按钮同排：安装版触发器默认 28px，这里提到与默认按钮相同的 32px；侧栏从 md 起固定展开，所以按钮到 md 就隐藏。 */}
-              <SidebarTrigger type="button" size="icon" className="md:hidden" aria-label="打开导航" />
-              <AccountMenu
-                user={user}
-                onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
-                onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
-                onLogout={logout}
-              />
+            {/* 顶栏：当前页面导航在最左；右侧从左到右是搜索与主题切换，主题切换落在页面右上角。 */}
+            <WorkspaceHeader route={route}>
               {/* 管理员工作区只管平台账号：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
-              {!managingUsers && <>
-                <GlobalSearch navigate={navigate} role={user.role} />
-                <Separator orientation="vertical" className="my-auto hidden h-4 sm:block" />
-              </>}
-              <Breadcrumb aria-label="面包屑" className="ml-auto min-w-0">
-                <BreadcrumbList className="flex-nowrap gap-2">
-                  <BreadcrumbItem className="hidden sm:inline-flex">{managingUsers ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
-                  <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
-                  <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-medium">{routeName}</BreadcrumbPage></BreadcrumbItem>
-                </BreadcrumbList>
-              </Breadcrumb>
-            </header>
+              {!managingUsers && <GlobalSearch navigate={navigate} role={user.role} />}
+              <ThemeToggle />
+            </WorkspaceHeader>
             {/* 文档级不滚动，页内锚点与回顶逻辑继续作用于同一个内容容器。 */}
             <div id="admin-main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
