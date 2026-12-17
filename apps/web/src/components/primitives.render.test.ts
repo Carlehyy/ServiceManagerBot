@@ -401,7 +401,6 @@ describe('应用外壳', () => {
       route: '/map',
       account: null,
       navigate: () => {},
-      account: null,
       ...props,
     }),
   ))
