@@ -1,13 +1,17 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { RESOURCES } from './data'
 import { parseMapAnchor } from './anchors'
 import { DetailBody } from './components/DetailDialog'
-import { allSubcategories } from './links'
+import { allSubcategories, resourceHref } from './links'
 import MapPage from './MapPage'
-import { allTiles, tileById } from './tiles'
+import { allTiles, MAP_ROWS, moduleBasis, tileById, tileFlex, tileTextWidth } from './tiles'
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** 全部资料，连同所在分组：资料的去向由条目地址或分组地址决定。 */
+const REFS = RESOURCES.flatMap(group => group.entries.map(entry => ({ group, entry })))
 
 const detailOf = (id: string) => {
   const tile = tileById(id)
@@ -15,7 +19,11 @@ const detailOf = (id: string) => {
   return renderToStaticMarkup(createElement(DetailBody, { tile, onJump: () => {} }))
 }
 
-const ROWS = { overview: '岗位使命', work: '工作地图', domain: '领域地图', growth: '成长路径', resources: '资料索引', sources: '资料来源' }
+/** 详情里的外部链接：去向与去掉标签后的文字（静态渲染里的 &amp; 还原成 &）。 */
+const anchorsOf = (html: string) =>
+  Array.from(html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs), match => ({ href: match[1]!.replace(/&amp;/g, '&'), text: match[2]!.replace(/<[^>]+>/g, ''), tag: match[0] }))
+
+const ROWS = { overview: '岗位使命', work: '工作地图', domain: '领域地图', growth: '成长路径' }
 
 /** 作战地图单页的静态渲染回归：分区顺序、落点、链接去向与详情内容在 node 环境即可锁定。 */
 describe('作战地图单页（静态渲染）', () => {
@@ -26,7 +34,7 @@ describe('作战地图单页（静态渲染）', () => {
     expect(out).not.toContain('data-slot="dialog-content"')
   })
 
-  it('六个分区按岗位使命、工作、领域、成长、资料、来源的顺序出现，各带竖排标题', () => {
+  it('四个分区按岗位使命、工作、领域、成长的顺序出现，各带竖排标题', () => {
     let last = -1
     for (const [id, label] of Object.entries(ROWS)) {
       const at = out.indexOf(`<section id="${id}" aria-labelledby="${id}-title"`)
@@ -37,9 +45,16 @@ describe('作战地图单页（静态渲染）', () => {
     }
   })
 
+  it('资料索引与资料来源不再是分区，页面上也不再有这两个词', () => {
+    expect(out).not.toContain('id="resources"')
+    expect(out).not.toContain('id="sources"')
+    expect(out).not.toContain('资料索引')
+    expect(out).not.toContain('资料来源')
+  })
+
   it('页内 id 互不重复，地址栏锚点才能唯一定位', () => {
-    const ids = Array.from(out.matchAll(/ id="([^"]+)"/g), match => match[1])
-    expect(ids.length).toBeGreaterThan(100)
+    const ids = Array.from(out.matchAll(/ id="([^"]+)"/g), match => match[1]!)
+    expect(ids.length).toBeGreaterThan(80)
     expect(new Set(ids).size).toBe(ids.length)
   })
 
@@ -51,30 +66,34 @@ describe('作战地图单页（静态渲染）', () => {
     }
   })
 
-  it('每个条目都是页内落点，深链按条目解析', () => {
-    expect(allTiles().length).toBeGreaterThan(80)
+  it('四层共 66 个条目，每个都是页内落点，深链按条目解析', () => {
+    expect(allTiles()).toHaveLength(66)
     for (const tile of allTiles()) {
-      expect(out, tile.id).toMatch(new RegExp(`<(button|a)[^>]*id="${tile.id}"`))
+      expect(out, tile.id).toMatch(new RegExp(`<button[^>]*id="${tile.id}"`))
       expect(parseMapAnchor(`#${tile.id}`), tile.id).toEqual({ kind: 'tile', id: tile.id })
     }
   })
 
-  it('外部链接一律在新窗口打开', () => {
-    const external = Array.from(out.matchAll(/<a [^>]*href="https?:[^"]*"[^>]*>/g), match => match[0])
-    expect(external.length).toBeGreaterThan(5)
-    for (const tag of external) {
-      expect(tag).toContain('target="_blank"')
-      expect(tag).toContain('rel="noopener noreferrer"')
-    }
+  it('地图上的条目都是打开详情的按钮，页面本身没有整页跳转的链接', () => {
+    expect(out).not.toMatch(/<a [^>]*href="/)
+  })
+})
+
+describe('版式模型', () => {
+  it('条目按自身文字定宽：标题越长伸展权重越大，最小宽度收到单行文字宽的一半', () => {
+    const short = tileFlex(tileById('work-s07')!)
+    const long = tileFlex(tileById('work-s05')!)
+    expect(long.grow).toBeGreaterThan(short.grow * 3)
+    expect(short.minWidth).toBe(Math.ceil(short.grow / 2))
+    // 带序号的工作条目把序号的宽度也算进去。
+    const plain = tileTextWidth({ ...tileById('work-s07')!, index: undefined })
+    expect(short.grow - plain).toBeGreaterThan(0)
   })
 
-  it('没有地址的条目置灰显示，不渲染成链接', () => {
-    const pending = allTiles().filter(tile => tile.pending)
-    expect(pending.length).toBeGreaterThan(5)
-    for (const tile of pending) {
-      expect(tile.href, tile.id).toBeUndefined()
-      expect(out, tile.id).toMatch(new RegExp(`<button[^>]*id="${tile.id}"`))
-    }
+  it('模块的基准宽度是条目单行宽度之和，加上条目间距与模块内边距', () => {
+    const module = MAP_ROWS.find(row => row.id === 'work')!.lines[0][1]!
+    const expected = module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile), 10 * (module.tiles.length - 1)) + 20
+    expect(moduleBasis(module)).toBe(expected)
   })
 })
 
@@ -100,23 +119,37 @@ describe('条目详情', () => {
     expect(html).not.toContain('href="#')
   })
 
-  it('带地址的资料在详情里提供新窗口打开的入口', () => {
-    const linked = allTiles().find(tile => tile.ref.kind === 'resource' && tile.href)
-    expect(linked).toBeDefined()
-    const html = detailOf(linked!.id)
-    expect(html).toContain(`href="${linked!.href}"`)
-    expect(html).toContain('target="_blank"')
+  it('资料跟着工作走：相关资料挂在对应小类的详情里，有去向的在新窗口打开', () => {
+    const linked = REFS.find(ref => resourceHref(ref) && ref.entry.workRefs.length > 0)!
+    const anchors = anchorsOf(detailOf(linked.entry.workRefs[0]!))
+    expect(anchors.length).toBeGreaterThan(0)
+    for (const { tag } of anchors) {
+      expect(tag).toContain('target="_blank"')
+      expect(tag).toContain('rel="noopener noreferrer"')
+    }
+    expect(anchors.some(({ text }) => text.includes(linked.entry.title))).toBe(true)
   })
 
+  it('有自己地址的资料用自己的地址，没有任何地址的只列名称', () => {
+    const own = REFS.find(ref => ref.entry.url && ref.entry.workRefs.length > 0)!
+    const bare = REFS.find(ref => !resourceHref(ref) && ref.entry.workRefs.length > 0)!
+    expect(bare).toBeDefined()
+    expect(anchorsOf(detailOf(own.entry.workRefs[0]!)).some(({ href }) => href === own.entry.url)).toBe(true)
+    const html = detailOf(bare.entry.workRefs[0]!)
+    expect(html).toContain(escapeHtml(bare.entry.title))
+    expect(anchorsOf(html).some(({ text }) => text.includes(bare.entry.title))).toBe(false)
+  })
+
+  it('没有对应到具体工作的岗位资料挂在使命的详情里', () => {
+    const html = detailOf('role-mission-1')
+    expect(html).toContain('岗位资料')
+    const loose = RESOURCES.flatMap(group => group.entries).filter(entry => entry.workRefs.length === 0)
+    expect(loose.length).toBeGreaterThan(0)
+    for (const entry of loose) expect(html).toContain(escapeHtml(entry.title))
+  })
   it('材料未定论与尚未核实的内容分别标出口径', () => {
     const every = allTiles().map(tile => detailOf(tile.id)).join('')
     expect(every).toContain('口径待确认')
     expect(every).toContain('待补充')
-  })
-
-  it('资料来源的详情解释两种口径标记，版本号只在标题区', () => {
-    const html = detailOf('source-checklist-v2')
-    expect(html).toContain('两种标记的含义')
-    expect(html).not.toContain('v2.0')
   })
 })

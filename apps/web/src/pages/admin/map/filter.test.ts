@@ -27,12 +27,12 @@ describe('作战地图筛选', () => {
     }
   })
 
-  it('岗位、领域、成长、资料各分区的条目都能筛到', () => {
+  it('岗位、工作、领域、成长各分区的条目都能筛到', () => {
     expect(ids('职责').size).toBeGreaterThan(0)
     expect([...ids('职责')].some(id => id.startsWith('duty-') || id.startsWith('boundary-'))).toBe(true)
     expect(ids('销售业务').has('domain-flow-sales')).toBe(true)
     expect([...ids('WarRoom')].some(id => id.startsWith('growth-t'))).toBe(true)
-    expect([...ids('团队空间')].some(id => tileById(id)?.ref.kind === 'resource')).toBe(true)
+    expect(ids('演练').size).toBeGreaterThan(0)
   })
 
   it('没有命中返回空集合', () => {

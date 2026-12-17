@@ -5,7 +5,7 @@
 | 工作区 / 分组 | 页面 | 路径 | 当前形态 | 目录 |
 |---|---|---|---|---|
 | 管理员 | 用户管理 | `/admin/users` | `admin` 专用：查看平台账号、添加员工、重置员工密码 | `platform-users/` |
-| 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）、资料索引（`#resources`）、资料来源（`#sources`）；条目点开居中详情，带地址的直接新窗口打开；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
+| 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；条目点开居中详情，资料入口与出处都收在详情里；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
 | 服务 | 数字员工 | `/digital-employee` | 一页；页内分区为定时任务（`#schedule`）与资料空间（`#materials`），建设中，本轮仅占位 | `coming-soon/` |
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），建设中，本轮仅占位 | `coming-soon/` |
 | 共享 | 开放社区 | `/community` | 一页；页内分区为热点话题速览（`#hot-topics`）、优秀实践分享（`#best-practices`）与优化意见反馈（`#feedback`），本轮仅占位 | `coming-soon/` |

@@ -1,6 +1,6 @@
-import type { DomainEntryKind, ResourceKind, SourceId } from './data/types'
+import type { DomainEntryKind, SourceId } from './data/types'
 
-/** 页内分区：id 即锚点，顺序与页面上的分区行一致（资料来源行只作补充说明，不进搜索）。 */
+/** 页内分区：id 即锚点，顺序与页面上的分区行一致。 */
 export interface MapSection {
   id: string
   label: string
@@ -11,7 +11,6 @@ export const MAP_SECTIONS: readonly MapSection[] = [
   { id: 'work', label: '工作地图' },
   { id: 'domain', label: '领域地图' },
   { id: 'growth', label: '成长路径' },
-  { id: 'resources', label: '资料索引' },
 ]
 
 /** 工作地图五大类的短名，用作模块标题；完整大类名以数据为准。 */
@@ -44,10 +43,3 @@ export const DOMAIN_LANES: ReadonlyArray<{ kind: DomainEntryKind; label: string;
   { kind: 'moment', label: '关键时刻', hint: '什么时候压力最大' },
   { kind: 'theme', label: '风险主题', hint: '要提前准备的地方' },
 ]
-
-export const RESOURCE_KIND_LABELS: Record<ResourceKind, string> = {
-  folder: '文件夹',
-  file: '文件',
-  map: '参考地图',
-  system: '工作系统',
-}

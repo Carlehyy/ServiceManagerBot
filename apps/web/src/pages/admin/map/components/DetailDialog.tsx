@@ -1,15 +1,13 @@
 import type { ReactNode } from 'react'
-import { ExternalLink, FolderOpen, GraduationCap, Network } from 'lucide-react'
+import { GraduationCap, Network } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { DOMAINS, ROLE } from '../data'
 import type { WorkFacts } from '../data/types'
-import { RESOURCE_KIND_LABELS } from '../labels'
-import { domainEntryById, subcategoryById, workBackRefs } from '../links'
+import { domainEntryById, roleResources, subcategoryById, workBackRefs } from '../links'
 import type { MapTile } from '../tiles'
-import { PendingNote, RefChip, SourceRefs } from './bits'
+import { PendingNote, RefChip, ResourceChips, SourceRefs } from './bits'
 
 const FACT_ROWS: ReadonlyArray<{ key: keyof WorkFacts; label: string }> = [
   { key: 'trigger', label: '何时做' },
@@ -24,8 +22,6 @@ const CRUMB_LABELS = {
   partner: '岗位使命 › 协作方',
   domain: '领域地图',
   growth: '成长路径',
-  resources: '资料索引',
-  sources: '资料来源',
   work: '工作地图',
 } as const
 
@@ -84,25 +80,16 @@ function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: R
         heading: <>{ref.sub.title}<Badge variant="secondary" className={cn(HEADING_BADGE, 'font-numeric')}>小类 {ref.sub.index}</Badge></>,
         lead: ref.sub.summary,
       }
-    case 'domain':
-      return { crumb: `${CRUMB_LABELS.domain} › ${ref.lane}`, heading: ref.entry.title }
+    case 'domain': {
+      const domain = DOMAINS[0]
+      // 领域的整体定位原先标在分区行首，现在放进每条领域条目的详情。
+      return { crumb: `${CRUMB_LABELS.domain} › ${ref.lane}`, heading: ref.entry.title, lead: `${domain.name}：${domain.summary}` }
+    }
     case 'topic':
       return {
         crumb: `${CRUMB_LABELS.growth} › ${ref.stage.title}`,
         heading: <>{ref.topic.title}<Badge variant="secondary" className={cn(HEADING_BADGE, 'font-numeric')}>第 {Number(ref.topic.id.slice('growth-t'.length))} 讲</Badge></>,
         lead: ref.stage.desc,
-      }
-    case 'resource':
-      return {
-        crumb: `${CRUMB_LABELS.resources} › ${ref.group.title}`,
-        heading: <>{ref.entry.title}<Badge variant="outline" className={HEADING_BADGE}>{RESOURCE_KIND_LABELS[ref.entry.kind]}</Badge></>,
-        lead: ref.entry.note,
-      }
-    case 'source':
-      return {
-        crumb: CRUMB_LABELS.sources,
-        heading: <>{ref.doc.title}{ref.doc.version && <Badge variant="outline" className={cn(HEADING_BADGE, 'font-numeric')}>{ref.doc.version}</Badge>}</>,
-        lead: ref.doc.note,
       }
   }
 }
@@ -111,13 +98,19 @@ function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: R
 function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
   const ref = tile.ref
   switch (ref.kind) {
-    case 'mission':
-      return <Block label="三条使命">
-        <ol className="flex flex-col gap-1.5">
-          {ROLE.mission.map((mission, i) => <li key={mission} className={cn('text-sm leading-6', i !== ref.index && 'text-muted-foreground')}>{mission}</li>)}
-        </ol>
-        <SourceRefs className="mt-2" sources={ROLE.sources} />
-      </Block>
+    case 'mission': {
+      const resources = roleResources()
+      return <>
+        <Block label="三条使命">
+          <ol className="flex flex-col gap-1.5">
+            {ROLE.mission.map((mission, i) => <li key={mission} className={cn('text-sm leading-6', i !== ref.index && 'text-muted-foreground')}>{mission}</li>)}
+          </ol>
+          <SourceRefs className="mt-2" sources={ROLE.sources} />
+        </Block>
+        {/* 没有对应到具体工作的岗位资料，统一挂在使命这里。 */}
+        {resources.length > 0 && <Block label="岗位资料"><ResourceChips refs={resources} /></Block>}
+      </>
+    }
 
     case 'statement':
       return <>
@@ -162,7 +155,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
             >{practice}</Badge>)}
           </ChipRow>
         </Block>}
-        {/* 相关内容：这件事之外，还连着哪些学习主题、领域知识和资料。 */}
+        {/* 相关内容：这件事之外，还连着哪些学习主题、领域知识，以及去哪里找资料。 */}
         {(back.growth.length > 0 || back.domain.length > 0 || back.resources.length > 0) && <Block label="相关内容">
           <dl className="flex flex-col gap-2">
             {back.growth.length > 0 && <RefRow label="成长路径">
@@ -171,9 +164,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
             {back.domain.length > 0 && <RefRow label="领域地图">
               {back.domain.map(({ entry }) => <RefChip key={entry.id} onJump={() => onJump(entry.id)} icon={Network}>{entry.title}</RefChip>)}
             </RefRow>}
-            {back.resources.length > 0 && <RefRow label="资料索引">
-              {back.resources.map(group => <RefChip key={group.id} onJump={() => onJump(group.id)} icon={FolderOpen}>{group.title}</RefChip>)}
-            </RefRow>}
+            {back.resources.length > 0 && <RefRow label="相关资料"><ResourceChips refs={back.resources} /></RefRow>}
           </dl>
         </Block>}
         {sub.pending?.length ? <Block>{sub.pending.map(text => <PendingNote key={text} text={text} className="[&+&]:mt-1.5" />)}</Block> : null}
@@ -187,7 +178,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
       return <>
         {entry.points.length > 0 && <Block label="内容要点"><Points points={entry.points} /></Block>}
         {entry.pending && <Block><PendingNote tone={entry.pendingTone ?? 'todo'} text={entry.pending} /></Block>}
-        {/* 整个领域的口径说明标在泳道之前，条目详情里一并提示。 */}
+        {/* 整个领域的口径说明不单独占页面位置，放进每条领域条目的详情里一并提示。 */}
         {domain.pending && <Block><PendingNote tone={domain.pendingTone ?? 'todo'} text={domain.pending} /></Block>}
         {entry.workRefs.length > 0 && <Block label="关联工作"><WorkChips ids={entry.workRefs} onJump={onJump} /></Block>}
         <Block><SourceRefs sources={entry.sources} /></Block>
@@ -209,34 +200,6 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
         <Block><SourceRefs sources={topic.sources} /></Block>
       </>
     }
-
-    case 'resource': {
-      const { group, entry } = ref
-      return <>
-        {entry.url
-          ? <Block>
-            <Button variant="outline" size="sm" asChild>
-              <a href={entry.url} target="_blank" rel="noopener noreferrer">在新窗口打开<ExternalLink data-icon="inline-end" /></a>
-            </Button>
-          </Block>
-          : group.url && <Block label="去哪里找">
-            <p className="mb-2 text-sm leading-6 text-muted-foreground">这条没有单独地址，到分组所在的目录里找。</p>
-            <Button variant="outline" size="sm" asChild>
-              <a href={group.url} target="_blank" rel="noopener noreferrer">{group.urlLabel ?? '打开目录'}<ExternalLink data-icon="inline-end" /></a>
-            </Button>
-          </Block>}
-        {entry.workRefs.length > 0 && <Block label="关联工作"><WorkChips ids={entry.workRefs} onJump={onJump} /></Block>}
-      </>
-    }
-
-    case 'source':
-      return <Block label="两种标记的含义">
-        <div className="flex flex-col gap-1.5">
-          <PendingNote text="材料之间说法不一，或尚未定论的内容。" />
-          <PendingNote tone="todo" text="材料没有写到、尚未核实的内容。" />
-        </div>
-        <p className="mt-2 text-[13px] leading-5 text-muted-foreground">地图内容在开发时预置、随代码维护，每条内容都带出处；受控内容以团队空间为准。</p>
-      </Block>
   }
 }
 
