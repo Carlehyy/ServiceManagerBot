@@ -3,17 +3,15 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { moduleBasis, tileFlex } from '../tiles'
 import type { MapModule, MapRow, MapTile } from '../tiles'
-import { FLASH_CLASS, Highlight } from './bits'
+import { FLASH_CLASS } from './bits'
 
 /**
  * 地图的分区行：一行一个分区，左侧竖排的类别条，右侧淡底模块里平铺条目。
  * 模块宽度跟着条目走：条目单行排开有多宽，模块就以它为基准，同一行放不下时再一起收窄。
- * 关键词筛选时没命中的条目变淡，位置不变；flash 是深链落点的短暂高亮，active 是详情正展示的条目。
+ * flash 是搜索点选或深链落点的短暂高亮，active 是详情正展示的条目。
  */
-export function MapRows({ rows, query, hits, active, flash, onOpen }: {
+export function MapRows({ rows, active, flash, onOpen }: {
   rows: readonly MapRow[]
-  query: string
-  hits?: ReadonlySet<string>
   active: string | null
   flash: string | null
   onOpen: (id: string) => void
@@ -28,18 +26,15 @@ export function MapRows({ rows, query, hits, active, flash, onOpen }: {
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         {/* 窄屏时模块放不下就换行；宽屏时同一行的模块一起收窄，不留半行空白。 */}
         {row.lines.map((line, i) => <div key={i} className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:gap-2.5 lg:flex-nowrap">
-          {line.map(module => <MapModuleItem key={module.id} module={module}
-            query={query} hits={hits} active={active} flash={flash} onOpen={onOpen} />)}
+          {line.map(module => <MapModuleItem key={module.id} module={module} active={active} flash={flash} onOpen={onOpen} />)}
         </div>)}
       </div>
     </section>)}
   </div>
 }
 
-function MapModuleItem({ module, query, hits, active, flash, onOpen }: {
+function MapModuleItem({ module, active, flash, onOpen }: {
   module: MapModule
-  query: string
-  hits?: ReadonlySet<string>
   active: string | null
   flash: string | null
   onOpen: (id: string) => void
@@ -55,8 +50,8 @@ function MapModuleItem({ module, query, hits, active, flash, onOpen }: {
     </div>
     {/* 同一行的模块等高，但条目不跟着拉伸：和变更知识地图一样，条目始终是一行文字的高度，靠上排，矮的模块底部留淡底。 */}
     <div className="flex flex-1 flex-wrap content-start gap-2.5">
-      {module.tiles.map(tile => <MapTileItem key={tile.id} tile={tile} query={query}
-        dimmed={hits !== undefined && !hits.has(tile.id)} active={active === tile.id} flash={flash === tile.id} onOpen={onOpen} />)}
+      {module.tiles.map(tile => <MapTileItem key={tile.id} tile={tile}
+        active={active === tile.id} flash={flash === tile.id} onOpen={onOpen} />)}
     </div>
   </div>
 }
@@ -70,10 +65,8 @@ const TILE_SHAPE = 'h-auto min-h-[34px] min-w-0 max-w-full shrink py-1 text-cent
 /** 条目的点线框加分区配色。 */
 const TILE_LOOK = 'border-dotted border-map-accent/40 bg-card text-foreground hover:border-map-accent hover:bg-map-accent hover:text-map-accent-foreground'
 
-function MapTileItem({ tile, query, dimmed, active, flash, onOpen }: {
+function MapTileItem({ tile, active, flash, onOpen }: {
   tile: MapTile
-  query: string
-  dimmed: boolean
   active: boolean
   flash: boolean
   onOpen: (id: string) => void
@@ -81,13 +74,13 @@ function MapTileItem({ tile, query, dimmed, active, flash, onOpen }: {
   const { grow, minWidth } = tileFlex(tile)
   const title = tile.hint ? `${tile.label}：${tile.hint}` : tile.label
   return <Button id={tile.id} type="button" variant="link" title={title} aria-label={tile.label} aria-haspopup="dialog"
-    className={cn(TILE_SHAPE, TILE_LOOK, dimmed && 'opacity-40', active && 'border-map-accent bg-map-accent text-map-accent-foreground', flash && FLASH_CLASS)}
+    className={cn(TILE_SHAPE, TILE_LOOK, active && 'border-map-accent bg-map-accent text-map-accent-foreground', flash && FLASH_CLASS)}
     style={{ flexGrow: grow, flexBasis: 'auto', minWidth }} onClick={() => onOpen(tile.id)}
   >
     {/* 序号跟着标题的首行走：作为行内文字排，标题折行时不会落到两行中间。 */}
     <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
       {tile.index !== undefined && <span className="me-1.5 font-numeric text-xs font-semibold">{tile.index}</span>}
-      <Highlight text={tile.label} query={query} />
+      {tile.label}
     </span>
   </Button>
 }

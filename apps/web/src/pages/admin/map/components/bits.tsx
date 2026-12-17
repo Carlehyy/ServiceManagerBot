@@ -1,9 +1,8 @@
-import { Fragment, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { AppWindow, BookMarked, ExternalLink, FileText, FolderOpen, Info, Map as MapIcon, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { ResourceKind, SourceRef } from '../data/types'
-import { splitByTerms } from '../filter'
 import { resourceHref, sourceLabel, type ResourceRef } from '../links'
 
 /** 深链落点的短暂高亮：地图主色描边，两秒左右消失。 */
@@ -65,12 +64,4 @@ export function PendingNote({ text, tone = 'pending', className }: { text: strin
       : <Info className="mt-0.5 size-3.5 shrink-0 text-info-foreground dark:text-info" aria-hidden />}
     <span><span className="font-medium">{pending ? '口径待确认' : '待补充'}</span>：{text}</span>
   </p>
-}
-
-/** 筛选时高亮命中的词。 */
-export function Highlight({ text, query }: { text: string; query: string }) {
-  if (!query.trim()) return <>{text}</>
-  return <>{splitByTerms(text, query).map((part, index) => part.hit
-    ? <mark key={index} className="rounded-sm bg-map-accent/25 text-inherit">{part.text}</mark>
-    : <Fragment key={index}>{part.text}</Fragment>)}</>
 }

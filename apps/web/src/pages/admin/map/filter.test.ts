@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { filterTiles, splitByTerms } from './filter'
-import { allTiles, tileById } from './tiles'
+import { filterTiles, groupHits } from './filter'
+import { allTiles, MAP_ROWS, tileById } from './tiles'
 
 const ids = (query: string) => filterTiles(query, allTiles())
 
-/** 作战地图的关键词筛选与高亮切分。 */
+/** 作战地图的关键词筛选与搜索浮层分组。 */
 describe('作战地图筛选', () => {
   it('空查询不筛选', () => {
     expect(ids('')).toEqual(new Set())
@@ -40,30 +40,29 @@ describe('作战地图筛选', () => {
   })
 })
 
-describe('高亮切分', () => {
-  it('长词优先，避免短词抢了长词的开头', () => {
-    expect(splitByTerms('集中作业推行', '作业 集中作业')).toEqual([
-      { text: '集中作业', hit: true },
-      { text: '推行', hit: false },
-    ])
+describe('搜索浮层分组', () => {
+  it('空关键词按地图顺序列出四个分区的全部 66 个条目', () => {
+    const groups = groupHits('', MAP_ROWS)
+    expect(groups.map(group => group.row.id)).toEqual(MAP_ROWS.map(row => row.id))
+    expect(groups.flatMap(group => group.tiles)).toHaveLength(66)
+    expect(groups.flatMap(group => group.tiles).map(tile => tile.id)).toEqual(allTiles().map(tile => tile.id))
   })
 
-  it('切分后拼回原文，命中片段确实包含关键词', () => {
-    const text = '围绕账务月结、半年结与年结开展保障，ITGC 与 SRE 协同。'
-    const query = '月结 itgc sre'
-    const parts = splitByTerms(text, query)
-    expect(parts.map(part => part.text).join('')).toBe(text)
-    expect(parts.filter(part => part.hit).map(part => part.text.toLowerCase())).toEqual(['月结', 'itgc', 'sre'])
+  it('关键词只保留命中条目，没有命中的分区不出现', () => {
+    const hits = ids('账号纳管')
+    const groups = groupHits('账号纳管', MAP_ROWS)
+    const expectedRows = MAP_ROWS.filter(row => row.lines.flat().some(module => module.tiles.some(tile => hits.has(tile.id))))
+    expect(groups.length).toBeLessThan(MAP_ROWS.length)
+    expect(groups.map(group => group.row.id)).toEqual(expectedRows.map(row => row.id))
+    expect(groups.flatMap(group => group.tiles).map(tile => tile.id))
+      .toEqual(allTiles().filter(tile => hits.has(tile.id)).map(tile => tile.id))
+    for (const group of groups) {
+      expect(group.tiles.length).toBeGreaterThan(0)
+      expect(group.tiles.every(tile => hits.has(tile.id))).toBe(true)
+    }
   })
 
-  it('关键词里的正则符号按字面匹配', () => {
-    expect(splitByTerms('a.b axb', 'a.b')).toEqual([
-      { text: 'a.b', hit: true },
-      { text: ' axb', hit: false },
-    ])
-  })
-
-  it('空查询整段返回', () => {
-    expect(splitByTerms('任意文本', '  ')).toEqual([{ text: '任意文本', hit: false }])
+  it('无意义关键词得到空数组', () => {
+    expect(groupHits('不存在的词xyzq', MAP_ROWS)).toEqual([])
   })
 })

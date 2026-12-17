@@ -35,6 +35,24 @@ describe('作战地图单页（静态渲染）', () => {
     expect(out).not.toContain('data-slot="dialog-content"')
   })
 
+  it('整列限宽 1180px 并居中', () => {
+    const root = out.match(/^<div\s([^>]*)>/)?.[1] ?? ''
+    expect(root).toContain('mx-auto')
+    expect(root).toContain('max-w-[1180px]')
+  })
+
+  it('页头渲染搜索触发按钮，浮层内容在打开前不渲染', () => {
+    // 按钮的可访问名称就是它显示的文字，不另写 aria-label。
+    expect(out).toMatch(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*搜索条目，如：变更、演练、财报/)
+    expect(out).not.toContain('aria-label="搜索并定位条目"')
+    expect(out).not.toContain('data-slot="popover-content"')
+  })
+
+  it('不再输出旧筛选的状态提示行与命中说明', () => {
+    expect(out).not.toContain('role="status"')
+    expect(out).not.toContain('命中')
+  })
+
   it('四个分区按岗位使命、工作、领域、成长的顺序出现，各带竖排标题', () => {
     let last = -1
     for (const [id, label] of Object.entries(ROWS)) {
@@ -105,15 +123,20 @@ describe('版式模型', () => {
   })
 
   it('条目靠上排、保持一行文字的高度，不跟着等高的模块拉伸', () => {
-    const html = renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, query: '', active: null, flash: null, onOpen: () => {} }))
+    const html = renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, active: null, flash: null, onOpen: () => {} }))
     // 每个模块的条目容器都带 content-start；没有条目写死高度。
     const containers = Array.from(html.matchAll(/<div class="([^"]*content-start[^"]*)"/g), match => match[1]!)
     expect(containers).toHaveLength(MAP_ROWS.flatMap(row => row.lines.flat()).length)
     expect(html).not.toMatch(/<button[^>]*class="[^"]*\bh-\d+/)
   })
 
+  it('条目不再随筛选变淡', () => {
+    const html = renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, active: null, flash: null, onOpen: () => {} }))
+    expect(html).not.toContain('opacity-40')
+  })
+
   it('深链落点的高亮落在分区、模块或条目自己身上，没有落点时不高亮', () => {
-    const render = (flash: string | null) => renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, query: '', active: null, flash, onOpen: () => {} }))
+    const render = (flash: string | null) => renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, active: null, flash, onOpen: () => {} }))
     // 逐个开标签取 id 与 class：ReUI 的按钮把 class 排在 id 前面，不能按固定顺序匹配。
     const ringed = (html: string) => Array.from(html.matchAll(/<(?:section|div|button)\s([^>]*)>/g), match => match[1]!)
       .filter(attrs => /\bring-2\b/.test((attrs.match(/ class="([^"]*)"/) ?? [])[1] ?? ''))
