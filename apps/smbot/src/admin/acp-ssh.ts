@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
 import {
-  ensureSshIdentity, runSshCommand, scanSshHost, sshAddressKey, sshConnectionArgs, sshIdentityPaths, sshTool,
+  ensureSshIdentity, runSshCommand, scanSshHost, sshAddressKey, sshConnectionArgs, sshFailureKind, sshIdentityPaths, sshTool,
   trustedSshHost, trustSshHost, type SshCommandRunner, type SshIdentityHost,
 } from "../agent/acp/ssh-identity.js"
 import { removeSshMaterial, removeSshMaterialOf } from "../agent/acp/workspace-commit.js"
@@ -10,6 +10,17 @@ import { acpAccess, canAccess } from "./acp-access.js"
 import type { AdminDeps } from "./routes.js"
 
 export interface SshCheckResult { ok: boolean; requiresTrust?: boolean; fingerprint?: string; changed?: boolean }
+
+function sshCheckMessage(kind: ReturnType<typeof sshFailureKind>, os: SshIdentityHost["os"]): string {
+  if (kind === "denied") return os === "linux"
+    ? "密钥登录被拒绝，请确认公钥已加入目标账号的 authorized_keys，并检查目录与文件权限"
+    : "密钥登录被拒绝，请将平台公钥加入目标 Windows 账号允许的公钥列表"
+  if (kind === "changed" || kind === "unknown") return "主机指纹校验失败，请重新检测并核对指纹"
+  if (kind === "refused") return "SSH 连接被目标电脑拒绝，请确认 SSH 服务已启动，并检查登记端口和防火墙"
+  if (kind === "timeout") return "SSH 连接超时，请确认目标电脑已开机且未休眠，并检查网络、VPN、登记地址和端口"
+  if (kind === "resolve") return "无法解析 SSH 主机地址，请检查平台登记的主机名或 DNS"
+  return "SSH 非交互连接失败，请核对目标账号、公钥权限和远程 Shell"
+}
 
 /** 两个后台监听入口共享同一服务，连接检查和指纹确认不会并发改写材料。 */
 export class AcpSshService {
@@ -35,12 +46,15 @@ export class AcpSshService {
       const script = host.os === "windows"
         ? `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(`[Console]::Write('${marker}')`, "utf16le").toString("base64")}`
         : `printf '${marker}'`
-      const result = await this.runner(sshTool("ssh"), sshConnectionArgs(host, sshIdentityPaths(this.configDir, host), script), 18_000)
-      if (result.code !== 0 || result.stdout.trim() !== marker) {
-        if (/Permission denied/i.test(result.stderr)) throw new Error("密钥登录被拒绝，请将平台公钥加入目标 Windows 账号允许的公钥列表")
-        if (/HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i.test(result.stderr)) throw new Error("主机指纹校验失败，请重新检测并核对指纹")
-        throw new Error("SSH 非交互连接失败，请核对目标账号、公钥权限和远程 Shell")
+      let result
+      try {
+        result = await this.runner(sshTool("ssh"), sshConnectionArgs(host, sshIdentityPaths(this.configDir, host), script), 20_000)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : ""
+        if (/SSH 操作超时/i.test(detail)) throw new Error(sshCheckMessage("timeout", host.os))
+        throw error
       }
+      if (result.code !== 0 || result.stdout.trim() !== marker) throw new Error(sshCheckMessage(sshFailureKind(result.stderr), host.os))
       return { ok: true }
     })
   }
@@ -99,7 +113,7 @@ export function registerAcpSshRoutes(app: FastifyInstance, deps: AdminDeps): voi
       } catch (error) {
         audit(502)
         // 仅允许模块定义的操作建议，底层子进程输出不进入响应。
-        const message = error instanceof Error && /^(这台主机|密钥登录|主机指纹|SSH 非交互|主机指纹已变化|无法取得主机指纹)/.test(error.message)
+        const message = error instanceof Error && /^(这台主机|密钥登录|主机指纹|SSH |主机指纹已变化|无法取得主机指纹|无法解析 SSH 主机地址)/.test(error.message)
           ? error.message : "SSH 操作失败，请检查 OpenSSH 工具、主机地址、账号公钥和文件权限"
         return reply.code(502).send({ ok: false, error: message })
       }
