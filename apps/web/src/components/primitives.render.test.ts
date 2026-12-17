@@ -395,10 +395,12 @@ describe('基础组件', () => {
 })
 
 describe('应用外壳', () => {
+  // 账户入口由 App 传入；只渲染侧栏时留空。
   const sidebar = (props: Partial<Parameters<typeof AppSidebar>[0]>) => renderToStaticMarkup(createElement(SidebarProvider, null,
     createElement(AppSidebar, {
       route: '/map',
       navigate: () => {},
+      account: null,
       ...props,
     }),
   ))
@@ -466,18 +468,31 @@ describe('应用外壳', () => {
     expect(html).toContain('href="/todo#projects"')
     expect(html).toContain('href="/todo#calendar"')
     expect(html).not.toContain('定时任务')
-    expect(html).not.toContain('热点话题速览')
+    expect(html).not.toContain('热点话题')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html.match(/aria-current="location"/g)).toHaveLength(1)
     expect(html).toContain('<a href="/todo#calendar" aria-current="location"')
     expect(html).toContain('aria-controls="nav-sub-todo"')
     expect(html).toContain('id="nav-sub-todo"')
     expect(html).toContain('aria-expanded="true"')
-    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(2)
+    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(1)
     expect(html).toContain('aria-label="收起待办事项"')
     expect(html).toContain('aria-label="展开数字员工"')
     // 地址栏没有分区时不高亮任何二级菜单
     expect(sidebar({ route: '/todo' }).match(/aria-current="location"/g)).toBeNull()
+  })
+
+  it('开放社区不配侧栏二级菜单：三个模块在页内用标签切换', () => {
+    const html = sidebar({ route: '/community' })
+    // 开放社区是普通一级入口：没有展开 / 收起按钮，也不出现三个模块名。
+    expect(html).not.toContain('nav-sub-community')
+    for (const label of ['热点话题', '优秀实践', '意见反馈']) expect(html).not.toContain(label)
+    // 仍带二级菜单的只有数字员工与待办事项；当前页不是它们，所以都保持收起。
+    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(2)
+    expect(html).toContain('aria-label="展开数字员工"')
+    expect(html).toContain('aria-label="展开待办事项"')
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(html).not.toContain('aria-current="location"')
   })
 
   it('账户入口显示显示名，未设置时回退登录名', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ADMIN_TABS, DEFAULT_ROUTE, USER_MANAGEMENT_TABS, defaultRouteForRole, isManagedPath, normalizeRoute, resolveAuthorizedLocation, resolveNav, routeLabel } from './router'
+import { ADMIN_TABS, DEFAULT_ROUTE, USER_MANAGEMENT_TABS, defaultRouteForRole, isManagedPath, needsAnchorNotify, normalizeRoute, resolveAuthorizedLocation, resolveNav, routeLabel } from './router'
 
 const at = (url: string) => {
   const { pathname, search, hash } = new URL(url, 'http://127.0.0.1')
@@ -123,6 +123,18 @@ describe('站内导航落点', () => {
   it('同页再点入口：清掉分区锚点；地址不变时不新增历史记录', () => {
     expect(resolveNav(at('/todo'), at('/todo#calendar'))).toEqual({ type: 'push', url: '/todo', route: '/todo', section: '' })
     expect(resolveNav(at('/todo'), at('/todo'))).toEqual({ type: 'unchanged' })
+  })
+
+  it('程序导航落点仍是当前页时要通知页面同步锚点；跨页、原生锚点与地址不变都不需要', () => {
+    // 同页再点入口会清掉锚点，页面不重新挂载，只能靠锚点事件跟上（页内标签回到默认）。
+    expect(needsAnchorNotify(resolveNav(at('/community'), at('/community#feedback')), at('/community#feedback'))).toBe(true)
+    expect(needsAnchorNotify(resolveNav(at('/todo'), at('/todo#calendar')), at('/todo#calendar'))).toBe(true)
+    // 跨页由页面挂载时读地址栏初值。
+    expect(needsAnchorNotify(resolveNav(at('/todo#calendar'), at('/map')), at('/map'))).toBe(false)
+    expect(needsAnchorNotify(resolveNav(at('/map'), at('/todo#calendar')), at('/todo#calendar'))).toBe(false)
+    // 同页锚点交给浏览器（会触发 hashchange），地址不变则什么都不做。
+    expect(needsAnchorNotify(resolveNav(at('/todo#calendar'), at('/todo')), at('/todo'))).toBe(false)
+    expect(needsAnchorNotify(resolveNav(at('/todo'), at('/todo')), at('/todo'))).toBe(false)
   })
 
   it('跨页保留查询串', () => {
