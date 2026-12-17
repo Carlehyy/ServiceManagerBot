@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptions } from "fastify"
 import { AccountStoreError, platformUserAccess, type AuthService } from "../admin/auth.js"
 import { recordAdminAudit } from "../admin/audit.js"
-import { isLocalRequest, isSameOrigin } from "../message-push/origin.js"
+import { isSameOrigin } from "../message-push/origin.js"
 import { XIAOLUBAN_TEST_MESSAGE, IntegrationError, normalizeXiaolubanRecipient, type IntegrationAccount, type XiaolubanStatus } from "./contracts.js"
 import type { XiaolubanService } from "./service.js"
 
@@ -48,11 +48,8 @@ export function registerXiaolubanAdminRoutes(app: FastifyInstance, deps: Integra
       failure(reply, 403, "origin_rejected", "不允许跨站请求")
       return null
     }
-    // 正式后台由本机操作。未加密的接口不得透过非回环连接接收上游 Token。
-    if (req.protocol !== "https" && !isLocalRequest(req)) {
-      failure(reply, 403, "secure_context_required", "请从本机后台管理外部集成")
-      return null
-    }
+    // 不再按“来源是否本机”拒绝：后台会话本就可在局域网/公网访问，个人配置沿用同一会话边界。
+    // 明文 HTTP 下 Token 与会话明文传输的风险由界面提示与部署侧 HTTPS 承担。
     return user.id
   }
   const options: RouteShorthandOptions = {

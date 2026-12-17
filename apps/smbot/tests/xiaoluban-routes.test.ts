@@ -402,7 +402,7 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
     expect(existsSync(path.join(dir, XIAOLUBAN_SECRETS_FILE))).toBe(false)
   })
 
-  it("异源请求与非回环明文连接一律 403，错误不回显 Origin 或请求体", async () => {
+  it("异源请求一律 403；非回环明文连接允许管理（会话边界一致），错误不回显 Origin 或请求体", async () => {
     const ops = cookieOf(auth, OPS)
     const probe = "SYNTHETIC-ORIGIN-PROBE-TOKEN"
     const foreign: Array<Record<string, string>> = [{ origin: "http://evil.example" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]
@@ -417,13 +417,13 @@ describe("个人配置（生产接线 registerAdminRoutes）：权限、请求�
       expect(get.statusCode, JSON.stringify(headers)).toBe(403)
       expect(get.json().code).toBe("origin_rejected")
     }
-    // 异机经明文连接：即使会话有效、请求同源，也不接收 Token。
-    for (const method of ["PUT", "GET"] as const) {
-      const remote = await adminInject(app, { method, cookie: ops, remoteAddress: "10.0.0.8", ...(method === "PUT" ? { payload: { token: probe } } : {}) })
-      expect(remote.statusCode).toBe(403)
-      expect(remote.json().code).toBe("secure_context_required")
-      expect(remote.body).not.toContain(probe)
-    }
+    // 异机经明文连接：会话有效且同源即允许读取（不再按来源拒绝）；明文风险由界面提示与部署 HTTPS 承担。
+    const remote = await adminInject(app, { method: "GET", cookie: ops, remoteAddress: "10.0.0.8" })
+    expect(remote.statusCode).toBe(200)
+    // 异机带异源 Origin 仍被拒。
+    const remoteForeign = await adminInject(app, { method: "GET", cookie: ops, remoteAddress: "10.0.0.8", headers: { origin: "http://evil.example" } })
+    expect(remoteForeign.statusCode).toBe(403)
+    expect(remoteForeign.json().code).toBe("origin_rejected")
     // 被拒的请求没有留下任何配置；对照：回环连接且同源的请求正常保存。
     expect((await adminInject(app, { method: "GET", cookie: ops })).json().connection.configured).toBe(false)
     const ok = await adminInject(app, { method: "PUT", cookie: ops, headers: { origin: "http://127.0.0.1:3111" }, payload: { token: TOKENS[OPS] } })
