@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { RESOURCES } from './data'
 import { parseMapAnchor } from './anchors'
 import { DetailBody } from './components/DetailDialog'
+import { MapRows } from './components/MapRows'
 import { allSubcategories, resourceHref } from './links'
 import MapPage from './MapPage'
 import { allTiles, MAP_ROWS, moduleBasis, tileById, tileFlex, tileTextWidth } from './tiles'
@@ -90,10 +91,37 @@ describe('版式模型', () => {
     expect(short.grow - plain).toBeGreaterThan(0)
   })
 
+  it('文字宽度按字形估算：汉字最宽，大写字母比小写宽，符号最窄', () => {
+    const widthOf = (label: string) => tileTextWidth({ ...tileById('growth-t2')!, label })
+    expect(widthOf('中中中')).toBeGreaterThan(widthOf('AAA'))
+    expect(widthOf('AAA')).toBeGreaterThan(widthOf('aaa'))
+    expect(widthOf('aaa')).toBeGreaterThan(widthOf('///'))
+  })
+
   it('模块的基准宽度是条目单行宽度加余量之和，再加上条目间距与模块内边距', () => {
     const module = MAP_ROWS.find(row => row.id === 'work')!.lines[0][1]!
     const expected = module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile) + 6, 10 * (module.tiles.length - 1)) + 20
     expect(moduleBasis(module)).toBe(expected)
+  })
+
+  it('条目靠上排、保持一行文字的高度，不跟着等高的模块拉伸', () => {
+    const html = renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, query: '', active: null, flash: null, onOpen: () => {} }))
+    // 每个模块的条目容器都带 content-start；没有条目写死高度。
+    const containers = Array.from(html.matchAll(/<div class="([^"]*content-start[^"]*)"/g), match => match[1]!)
+    expect(containers).toHaveLength(MAP_ROWS.flatMap(row => row.lines.flat()).length)
+    expect(html).not.toMatch(/<button[^>]*class="[^"]*\bh-\d+/)
+  })
+
+  it('深链落点的高亮落在分区、模块或条目自己身上，没有落点时不高亮', () => {
+    const render = (flash: string | null) => renderToStaticMarkup(createElement(MapRows, { rows: MAP_ROWS, query: '', active: null, flash, onOpen: () => {} }))
+    // 逐个开标签取 id 与 class：ReUI 的按钮把 class 排在 id 前面，不能按固定顺序匹配。
+    const ringed = (html: string) => Array.from(html.matchAll(/<(?:section|div|button)\s([^>]*)>/g), match => match[1]!)
+      .filter(attrs => /\bring-2\b/.test((attrs.match(/ class="([^"]*)"/) ?? [])[1] ?? ''))
+      .map(attrs => (attrs.match(/(?:^|\s)id="([^"]+)"/) ?? [])[1])
+    expect(ringed(render(null))).toEqual([])
+    expect(ringed(render('work'))).toEqual(['work'])
+    expect(ringed(render('work-c1'))).toEqual(['work-c1'])
+    expect(ringed(render('work-s03'))).toEqual(['work-s03'])
   })
 })
 

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { GraduationCap, Network } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
@@ -233,8 +234,11 @@ export function DetailDialog({ tile, onJump, onClose }: {
   onJump: (id: string) => void
   onClose: () => void
 }) {
+  /** 关闭时 tile 已经清空，记下最后展示的那一条：深链直接打开（没有触发它的按钮）时，焦点才知道交还给谁。 */
+  const lastTile = useRef<MapTile | null>(null)
+  useEffect(() => { if (tile) lastTile.current = tile }, [tile])
   return <Dialog open={tile !== null} onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent returnFocusTo={() => tile && document.getElementById(tile.id)}
+    <DialogContent returnFocusTo={() => (lastTile.current ? document.getElementById(lastTile.current.id) : null)}
       className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
       {tile && <>
         <DialogHeader className="border-b border-border/80 px-4 py-4 sm:px-6">

@@ -20,7 +20,7 @@ export function MapRows({ rows, query, hits, active, flash, onOpen }: {
 }) {
   return <div className="flex flex-col gap-3">
     {rows.map(row => <section key={row.id} id={row.id} aria-labelledby={`${row.id}-title`}
-      className="flex scroll-mt-6 flex-col gap-2 sm:flex-row sm:gap-2.5"
+      className={cn('flex scroll-mt-6 flex-col gap-2 rounded-md sm:flex-row sm:gap-2.5', flash === row.id && FLASH_CLASS)}
     >
       <h2 id={`${row.id}-title`}
         className="flex shrink-0 items-center justify-center bg-map-accent px-3 py-2 text-base leading-6 font-semibold text-map-accent-foreground sm:w-12 sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]"
@@ -46,15 +46,15 @@ function MapModuleItem({ module, query, hits, active, flash, onOpen }: {
 }) {
   const basis = moduleBasis(module)
   return <div id={module.id}
-    className="flex min-w-0 flex-col gap-2 rounded-md bg-map-soft px-2.5 pt-2.5 pb-3 lg:[flex:var(--grow)_1_var(--basis)]"
+    className={cn('flex min-w-0 flex-col gap-2 rounded-md bg-map-soft px-2.5 pt-2.5 pb-3 lg:[flex:var(--grow)_1_var(--basis)]', flash === module.id && FLASH_CLASS)}
     style={{ '--grow': basis, '--basis': `${basis}px` } as CSSProperties}
   >
     <div className="flex min-w-0 items-baseline gap-2">
       <h3 className="shrink-0 text-sm leading-5 font-semibold text-map-title">{module.title}</h3>
       {module.note && <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground" title={module.note}>{module.note}</span>}
     </div>
-    {/* 同一行的模块等高：条目跟着撑满模块高度，整行条目的底边对齐。 */}
-    <div className="flex flex-1 flex-wrap gap-2.5">
+    {/* 同一行的模块等高，但条目不跟着拉伸：和变更知识地图一样，条目始终是一行文字的高度，靠上排，矮的模块底部留淡底。 */}
+    <div className="flex flex-1 flex-wrap content-start gap-2.5">
       {module.tiles.map(tile => <MapTileItem key={tile.id} tile={tile} query={query}
         dimmed={hits !== undefined && !hits.has(tile.id)} active={active === tile.id} flash={flash === tile.id} onOpen={onOpen} />)}
     </div>

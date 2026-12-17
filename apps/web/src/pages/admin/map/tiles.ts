@@ -161,8 +161,18 @@ const MODULE_PADDING = 20
 /** 文字宽度只是估算，每个条目再留一点余量，免得差一两像素就把单行标题挤成两行。 */
 const TILE_SLACK = 6
 
-/** 14px 字号下，一个汉字约占 14px，字母、数字与标点约占 8px。 */
-const charWidth = (char: string) => (char.charCodeAt(0) > 0x2e7f ? 14 : 8)
+/**
+ * 14px 字号下的单字宽度，按浏览器实测取近似值：汉字 14px；
+ * 字母数字在 5–11px 之间，大写偏宽、小写与数字居中，按大写 10、小写 8、数字 9、其余符号 5 估算。
+ */
+const charWidth = (char: string) => {
+  const code = char.charCodeAt(0)
+  if (code > 0x2e7f) return 14
+  if (code >= 65 && code <= 90) return 10
+  if (code >= 97 && code <= 122) return 8
+  if (code >= 48 && code <= 57) return 9
+  return 5
+}
 
 /** 条目文字单行排开时的宽度；只用于伸缩的估算，实际宽度由浏览器排版决定。 */
 export function tileTextWidth(tile: MapTile): number {
