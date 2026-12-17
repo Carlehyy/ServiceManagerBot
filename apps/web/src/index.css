@@ -70,15 +70,11 @@
     --color-sidebar-hover-foreground: var(--sidebar-hover-foreground);
     --color-scrollbar-thumb: var(--scrollbar-thumb);
 
-    /* 作战地图专属身份色：分区色与辅助色各一组（实色条、条上的文字、模块淡底）。 */
+    /* 作战地图专属身份色：一组地图蓝（实色条、条上的文字、模块淡底、淡底上的标题）。 */
     --color-map-accent: var(--map-accent);
     --color-map-accent-foreground: var(--map-accent-foreground);
     --color-map-soft: var(--map-soft);
-    --color-map-alt: var(--map-alt);
-    --color-map-alt-foreground: var(--map-alt-foreground);
-    --color-map-alt-soft: var(--map-alt-soft);
     --color-map-title: var(--map-title);
-    --color-map-title-alt: var(--map-title-alt);
 
     /* 圆角阶梯随 --radius 推导：控件 rounded-lg 10px，Card / Frame rounded-xl 14px */
     --radius-sm: calc(var(--radius) - 4px);
@@ -124,16 +120,12 @@
     --banner-to: #b02a3a;
     --banner-foreground: #ffffff;
     --banner-chip: #b5283a;
-    /* 作战地图沿用变更知识地图的蓝、紫两色；想与品牌红一致时只改这里。 */
+    /* 作战地图沿用变更知识地图的蓝色；想与品牌红一致时只改这里。 */
     --map-accent: #1890ff;
     --map-accent-foreground: #ffffff;
     --map-soft: rgba(24, 144, 255, 0.08);
-    --map-alt: #7a78d0;
-    --map-alt-foreground: #ffffff;
-    --map-alt-soft: rgba(91, 105, 253, 0.08);
     /* 淡底上的文字色：填充色直接当字色对比度不够，文字用更深的一档（深色模式用更浅的一档）。 */
     --map-title: #0958d9;
-    --map-title-alt: #5b54c9;
     /* 侧栏文字提亮到 #b4b7c3：Sidebar 自带的分组标签是 /70 透明，合成后仍达到 4.77:1。 */
     --sidebar: #1d1e26;
     --sidebar-foreground: #b4b7c3;
@@ -191,9 +183,7 @@
     --banner-chip: #ab2830;
     /* 深色下实色条不变，模块淡底略加深，保证淡底上的标题读得清。 */
     --map-soft: rgba(24, 144, 255, 0.13);
-    --map-alt-soft: rgba(122, 120, 208, 0.15);
     --map-title: #1890ff;
-    --map-title-alt: #8f8ddd;
     --sidebar: #18191f;
     --sidebar-foreground: #b4b7c3;
     --sidebar-primary: #da3636;

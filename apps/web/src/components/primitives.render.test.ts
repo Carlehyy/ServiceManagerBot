@@ -398,6 +398,7 @@ describe('应用外壳', () => {
   const sidebar = (props: Partial<Parameters<typeof AppSidebar>[0]>) => renderToStaticMarkup(createElement(SidebarProvider, null,
     createElement(AppSidebar, {
       route: '/map',
+      account: null,
       navigate: () => {},
       ...props,
     }),

@@ -18,8 +18,8 @@ const replaceHash = (hash: string) => {
 
 /**
  * 作战地图：服务经理团队的单页面地图。
- * 版式参照变更知识地图：一行一个分区（岗位使命、工作地图、领域地图、成长路径、资料索引、资料来源），
- * 左侧是竖排的类别条，右侧的淡底模块里平铺条目；点条目看详情，带地址的直接打开原件。
+ * 版式参照变更知识地图：一行一个分区（岗位使命、工作地图、领域地图、成长路径），
+ * 左侧是竖排的类别条，右侧的淡底模块里平铺条目；点条目看详情，资料入口与出处都收在详情里。
  * 页内锚点可直达任意分区、模块或条目，深链与全局搜索跳转会滚到落点、高亮，条目还会直接打开详情。
  */
 export default function MapPage() {
@@ -72,7 +72,7 @@ export default function MapPage() {
 
   return <div className="flex flex-col gap-3">
     <PageHead title="作战地图"
-      desc="服务经理的岗位、工作与领域知识，一行一个分区；点条目看详情，带地址的条目直接打开原件。"
+      desc="服务经理的岗位、工作、领域与成长，一行一个分区；点条目看详情，资料入口与出处都在详情里。"
       right={<InputGroup className="w-full sm:w-72">
         <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
         <InputGroupInput value={query}
