@@ -178,6 +178,28 @@ describe('指纹核对与检查失败', () => {
     expect(html).toContain('其他情况见第 2 步里的「检查失败？常见原因」')
   })
 
+  it('最可能的原因是 SSH 服务没开启时，开启方法的入口直接放在原因下面，默认收起', () => {
+    const message = '无法取得主机指纹，请检查地址、端口和 SSH 服务'
+    // 只认折叠按钮：常见原因的说明文字里本来就会出现「目标电脑还没开启 SSH 服务？」这句话。
+    const triggers = (html: string) => [...html.matchAll(/<button[^>]*aria-expanded="false"[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1])
+    const html = render(createElement(SshFailureNotice, { host, os: 'windows', message, onCopy: noop }))
+    expect(html.match(/可能是这个原因/g)).toHaveLength(1)
+    expect(html).toContain('SSH 服务没有启动，或者网络不通')
+    // 报错下面就能找到入口，不用回第 1 步；会修改系统设置的命令仍然要点开才出现。
+    expect(triggers(html)).toHaveLength(1)
+    expect(triggers(html)[0]).toContain('目标电脑还没开启 SSH 服务？')
+    expect(html).not.toContain('Add-WindowsCapability')
+    expect(html.indexOf('可能是这个原因')).toBeLessThan(html.indexOf('aria-expanded="false"'))
+    // 对不上这一条原因、没有可复制的回调（例如只剩报错的那一步）时都不放，免得乱指路。
+    const other = render(createElement(SshFailureNotice, {
+      host, os: 'windows', message: '密钥登录被拒绝，请将平台公钥加入目标 Windows 账号允许的公钥列表', onCopy: noop,
+    }))
+    expect(triggers(other)).toHaveLength(0)
+    expect(triggers(render(createElement(SshFailureNotice, { host, os: 'windows', message })))).toHaveLength(0)
+    expect(triggers(render(createElement(SshFailureNotice, { os: 'windows', message, onCopy: noop })))).toHaveLength(0)
+    expect(triggers(render(createElement(SshFailureNotice, { host, os: 'linux', message, onCopy: noop })))).toHaveLength(1)
+  })
+
   it('报错对不上已知原因时列出全部原因，不乱标', () => {
     const html = render(createElement(SshFailureNotice, { host, os: 'linux', message: '连接失败' }))
     expect(html).not.toContain('可能是这个原因')

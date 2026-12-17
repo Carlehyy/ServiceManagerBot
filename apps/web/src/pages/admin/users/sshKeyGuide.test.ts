@@ -32,10 +32,15 @@ describe('公钥授权命令', () => {
     expect(guarded).toContain('icacls.exe')
     expect(command).toContain("  } catch {\n    $problems++\n    Write-Warning \"没有完成：写入公钥时出错。")
     expect(command).toContain("if ($problems -eq 0) { Write-Host '已完成")
+    // 前面已经报了问题（例如没写进去）就不再检查服务：那再说“公钥已写入”不符合事实。
+    expect(command).toContain("\n  }\n  if ($problems -eq 0) {\n    $sshd = Get-Service sshd -ErrorAction SilentlyContinue")
+    // 没装 OpenSSH 服务器（Windows 的默认状态，找不到 sshd 服务）与装了没启动分开说，两种说法都指回平台的开启方法。
+    expect(command).toContain("    if (-not $sshd) {\n      $problems++; Write-Warning '公钥已写入，但这台电脑还没有安装 SSH 服务（OpenSSH 服务器）。回到平台，展开「目标电脑还没开启 SSH 服务？」")
+    expect(command).toContain("    } elseif ($sshd.Status -ne 'Running') {\n      $problems++; Write-Warning '公钥已写入，但 SSH 服务没有在运行。回到平台，展开「目标电脑还没开启 SSH 服务？」")
     // 每一条警告都伴随问题计数加一：带警告时不可能再打印“已完成”。例外是“窗口没有管理员权限”，到那一步脚本就结束了。
     const lines = command.split('\n')
     const warnings = lines.flatMap((line, index) => line.includes('Write-Warning ') ? [line + lines[index - 1]] : [])
-    expect(warnings).toHaveLength(4)
+    expect(warnings).toHaveLength(5)
     expect(warnings[0]).toContain('管理员权限')
     expect(warnings.slice(1).every(text => /\$problems\+\+/.test(text))).toBe(true)
   })
@@ -152,6 +157,8 @@ describe('检查失败的常见原因', () => {
         expect(list[0]).toMatchObject({ title, related: true })
         expect(list.filter(item => item.related)).toHaveLength(1)
         expect(list).toHaveLength(4)
+        // 只有“SSH 服务没有启动，或者网络不通”这一条的解决办法是开启 SSH 服务。
+        expect(list.filter(item => item.server).map(item => item.title)).toEqual(['SSH 服务没有启动，或者网络不通'])
       }
     }
   })

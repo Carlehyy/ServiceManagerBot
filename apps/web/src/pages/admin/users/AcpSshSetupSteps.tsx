@@ -228,8 +228,17 @@ export function SshTrustNotice({ os, fingerprint, onCopy }: { os: AcpHostOs; fin
   </Alert>
 }
 
-/** 检查失败：报错原文，加上与之对应的一条原因。传了 host 才给排查建议。 */
-export function SshFailureNotice({ host, os, message }: { host?: AcpHostInput; os: AcpHostOs; message: string }) {
+/**
+ * 检查失败：报错原文，加上与之对应的一条原因。传了 host 才给排查建议。
+ * 最可能的原因是 SSH 服务没开启时，把开启方法直接放到原因下面（默认收起，内容与第 1 步的折叠说明相同），不用再回上面找。
+ */
+export function SshFailureNotice({ host, os, message, onCopy }: {
+  host?: AcpHostInput; os: AcpHostOs; message: string; onCopy?: CopyReporter
+}) {
+  const likely = sshTroubleshooting(os, message)[0]!
+  const serverHelp = host && onCopy && likely.related && likely.server
+    ? <Help title="目标电脑还没开启 SSH 服务？"><SshServerHelp os={os} port={host.port ?? 22} onCopy={onCopy} /></Help>
+    : null
   return <div className="flex w-full min-w-0 flex-col gap-3 text-muted-foreground">
     <Alert variant="destructive">
       <CircleAlert />
@@ -237,5 +246,6 @@ export function SshFailureNotice({ host, os, message }: { host?: AcpHostInput; o
       <AlertDescription className="wrap-anywhere"><p>{message}</p></AlertDescription>
     </Alert>
     {host && <SshTroubleshootingList host={host} os={os} message={message} />}
+    {serverHelp}
   </div>
 }

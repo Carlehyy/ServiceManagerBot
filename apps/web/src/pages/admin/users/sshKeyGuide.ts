@@ -9,7 +9,10 @@ import type { AcpHostInput, AcpHostOs } from './acpWorkspace'
 const PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [A-Za-z0-9 ._@:+/-]+)?$/
 
 const DONE = '已完成：公钥已写入。回到平台，点击「已执行，检查连接」。'
-const SSHD_NOT_RUNNING = '公钥已写入，但 SSH 服务没有在运行。回到平台，展开「目标电脑还没开启 SSH 服务？」，开启后把本命令再执行一次。'
+const SSH_SERVER_HINT = '回到平台，展开「目标电脑还没开启 SSH 服务？」，开启后把本命令再执行一次。'
+// Windows 默认没有安装 OpenSSH 服务器。“找不到 sshd 这个服务”与“服务装了但没启动”分开说：前一种不是出了故障，照平台的说明装上即可。
+const SSHD_NOT_INSTALLED = `公钥已写入，但这台电脑还没有安装 SSH 服务（OpenSSH 服务器）。${SSH_SERVER_HINT}`
+const SSHD_NOT_RUNNING = `公钥已写入，但 SSH 服务没有在运行。${SSH_SERVER_HINT}`
 
 /** whoami /groups 里管理员组的 SID 与系统语言无关；写全路径是因为装了 Git 的电脑会把 whoami 换成另一个程序。 */
 export const WINDOWS_ADMIN_PROBE = `$isAdmin = [bool](& "$env:SystemRoot\\System32\\whoami.exe" /groups | Select-String 'S-1-5-32-544')`
@@ -50,8 +53,15 @@ export function windowsAuthorizeCommand(publicKey: string): string | null {
     '    $problems++',
     '    Write-Warning "没有完成：写入公钥时出错。请把这条提示截图发给管理员。（$($_.Exception.Message)）"',
     '  }',
-    '  $sshd = Get-Service sshd -ErrorAction SilentlyContinue',
-    `  if (-not $sshd -or $sshd.Status -ne 'Running') { $problems++; Write-Warning '${SSHD_NOT_RUNNING}' }`,
+    // 前面已经报了问题时不再检查服务：这时公钥未必写进去了，先让用户解决已经报出来的那一条。
+    '  if ($problems -eq 0) {',
+    '    $sshd = Get-Service sshd -ErrorAction SilentlyContinue',
+    '    if (-not $sshd) {',
+    `      $problems++; Write-Warning '${SSHD_NOT_INSTALLED}'`,
+    "    } elseif ($sshd.Status -ne 'Running') {",
+    `      $problems++; Write-Warning '${SSHD_NOT_RUNNING}'`,
+    '    }',
+    '  }',
     // 有警告时不再打印“已完成”：用户往往只看最后一行，不能让他带着警告去点检查连接。
     `  if ($problems -eq 0) { Write-Host '${DONE}' }`,
     '}',
@@ -136,23 +146,26 @@ export function fingerprintCommand(os: AcpHostOs): string {
     : 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'
 }
 
-export interface SshTrouble { title: string; detail: string; related: boolean }
+/** server：这条原因的解决办法就是开启 SSH 服务。检查失败的提示据此把开启方法直接放到原因下面，不用再回第 1 步里找。 */
+export interface SshTrouble { title: string; detail: string; related: boolean; server: boolean }
 
 /** 平台记录的指纹与目标电脑现在的指纹不一致。只有重新检查才能拿到新指纹，所以这类失败要回到带「已执行，检查连接」的那一步。 */
 export function isFingerprintMismatch(message: string): boolean {
   return /主机指纹(校验失败|已变化)/.test(message)
 }
 
-const TROUBLES: Array<{ match: RegExp; title: string; windows: string; linux: string }> = [
+const TROUBLES: Array<{ match: RegExp; title: string; windows: string; linux: string; server: boolean }> = [
   {
     match: /密钥登录被拒绝/,
     title: '公钥没有写到有效的位置',
+    server: false,
     windows: '这个账号在目标电脑上是管理员时，第 1 步的命令必须在「管理员身份」的窗口里执行（Windows 只认系统级的管理员公钥文件）。再确认一下：执行命令时登录的账号，就是平台里登记的账号。',
     linux: '确认执行命令时登录的账号就是平台里登记的账号。如果目标电脑改过 sshd 的 AuthorizedKeysFile 位置，需要把公钥加到那个文件里。',
   },
   {
     match: /无法取得主机指纹|SSH 非交互连接失败|超时|timed out/i,
     title: 'SSH 服务没有启动，或者网络不通',
+    server: true,
     windows: '最常见的是目标电脑还没开启 SSH 服务：展开「目标电脑还没开启 SSH 服务？」照着做。其次依次确认：目标电脑开机且没有休眠；IP 和端口与平台登记的一致；防火墙放行了端口；平台所在服务器与目标电脑在同一网络，或已接入内网。',
     linux: '依次确认：目标电脑开机；已安装并启动 SSH 服务（展开「目标电脑还没开启 SSH 服务？」）；IP 和端口与平台登记的一致；防火墙放行了端口；平台所在服务器与目标电脑在同一网络，或已接入内网。',
   },
@@ -160,12 +173,14 @@ const TROUBLES: Array<{ match: RegExp; title: string; windows: string; linux: st
     match: /主机指纹(校验失败|已变化)/,
     // 与 isFingerprintMismatch 保持一致：这里决定排查提示的排序，那里决定回到哪一步。
     title: '目标电脑的主机指纹变了',
+    server: false,
     windows: '目标电脑重装系统或重装过 SSH 服务后，指纹会变化。如果这符合预期，重新点「已执行，检查连接」，核对新显示的指纹后点「确认指纹并信任」。',
     linux: '目标电脑重装系统或重装过 SSH 服务后，指纹会变化。如果这符合预期，重新点「已执行，检查连接」，核对新显示的指纹后点「确认指纹并信任」。',
   },
   {
     match: /SSH 操作失败|正在执行 SSH 操作/,
     title: '平台一侧的问题',
+    server: false,
     windows: '提示「正在执行 SSH 操作」时，等几秒再点一次。其他情况说明平台服务器上的 SSH 工具或配置有问题，请把报错内容发给管理员。',
     linux: '提示「正在执行 SSH 操作」时，等几秒再点一次。其他情况说明平台服务器上的 SSH 工具或配置有问题，请把报错内容发给管理员。',
   },
@@ -174,6 +189,6 @@ const TROUBLES: Array<{ match: RegExp; title: string; windows: string; linux: st
 /** 常见原因清单。传入后端报错时，与之对应的一条排到最前并标记为可能原因；只取清单顺序里第一条命中的。 */
 export function sshTroubleshooting(os: AcpHostOs, message = ''): SshTrouble[] {
   const hit = TROUBLES.findIndex(trouble => trouble.match.test(message))
-  return TROUBLES.map((trouble, index) => ({ title: trouble.title, detail: trouble[os], related: index === hit }))
+  return TROUBLES.map((trouble, index) => ({ title: trouble.title, detail: trouble[os], related: index === hit, server: trouble.server }))
     .sort((a, b) => Number(b.related) - Number(a.related))
 }

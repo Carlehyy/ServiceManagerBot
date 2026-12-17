@@ -36,13 +36,13 @@ function powershell(source: string, env: Env = process.env) {
   return { code: result.status, stdout: clean(result.stdout), stderr: clean(result.stderr) }
 }
 
-/** 命令里探测 SSH 服务的那一句。测试机上没法真的启停一个服务，只能把它换成字面值来覆盖两个分支。 */
+/** 命令里探测 SSH 服务的那一句。测试机上没法真的启停一个服务，只能把它换成字面值来覆盖各个分支。 */
 const SSHD_PROBE = 'Get-Service sshd -ErrorAction SilentlyContinue'
 
 function runWindows(
   dir: string,
   role: 'standard' | 'admin-elevated' | 'admin-not-elevated' | 'real',
-  sshd: 'running' | 'missing' | 'real' = 'running',
+  sshd: 'running' | 'stopped' | 'missing' | 'real' = 'running',
 ) {
   const profile = path.join(dir, 'profile')
   const programData = path.join(dir, 'programdata')
@@ -56,7 +56,8 @@ function runWindows(
   let script = role === 'real' ? command : command
     .replace(WINDOWS_ADMIN_PROBE, `$isAdmin = $${role !== 'standard'}`)
     .replace(WINDOWS_ELEVATION_PROBE, `$elevated = $${role === 'admin-elevated'}`)
-  if (sshd !== 'real') script = script.replace(SSHD_PROBE, sshd === 'running' ? "@{ Status = 'Running' }" : '$null')
+  // missing：没有叫 sshd 的服务（这台电脑没装 OpenSSH 服务器）；stopped：装了但没启动。
+  if (sshd !== 'real') script = script.replace(SSHD_PROBE, sshd === 'missing' ? '$null' : `@{ Status = '${sshd === 'running' ? 'Running' : 'Stopped'}' }`)
   const source = [
     '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
     // 与用户真实的控制台窗口一致：出错只显示一行，不中止。命令自己负责在出错时不说“已完成”。
@@ -234,12 +235,25 @@ describe.skipIf(process.platform !== 'win32')('Windows 授权命令的真实执�
     expect(readFileSync(third.userFile, 'latin1')).toBe(`${EXISTING}\r\n${KEY}\r\n`)
   }, TIMEOUT)
 
-  it('SSH 服务没有在运行：公钥照常写入，提示先开启服务，并且不说“已完成”', () => {
+  it('SSH 服务装了但没在运行：公钥照常写入，提示先开启服务，并且不说“已完成”', () => {
+    const run = runWindows(path.join(sandbox, 'sshd-stopped'), 'standard', 'stopped')
+    expect(run.code).toBe(0)
+    expect(run.stderr).not.toMatch(/Exception|FullyQualifiedErrorId|sandbox environment/)
+    expect(readFileSync(run.userFile, 'utf8')).toBe(`${KEY}\r\n`)
+    expect(run.stderr).toContain('公钥已写入，但 SSH 服务没有在运行。')
+    expect(run.stderr).not.toContain('还没有安装 SSH 服务')
+    expect(run.stderr).toContain('目标电脑还没开启 SSH 服务？')
+    expect(run.stdout).not.toContain('已完成')
+  }, TIMEOUT)
+
+  it('没有安装 SSH 服务（Windows 的默认状态）：提示“还没有安装”而不是“没有在运行”，同样指回平台的开启方法', () => {
     const run = runWindows(path.join(sandbox, 'no-sshd'), 'standard', 'missing')
     expect(run.code).toBe(0)
     expect(run.stderr).not.toMatch(/Exception|FullyQualifiedErrorId|sandbox environment/)
     expect(readFileSync(run.userFile, 'utf8')).toBe(`${KEY}\r\n`)
-    expect(run.stderr).toContain('SSH 服务没有在运行')
+    expect(run.stderr).toContain('公钥已写入，但这台电脑还没有安装 SSH 服务（OpenSSH 服务器）。')
+    expect(run.stderr).not.toContain('SSH 服务没有在运行')
+    expect(run.stderr).toContain('目标电脑还没开启 SSH 服务？')
     expect(run.stdout).not.toContain('已完成')
   }, TIMEOUT)
 
@@ -253,6 +267,8 @@ describe.skipIf(process.platform !== 'win32')('Windows 授权命令的真实执�
     expect(run.stderr).not.toMatch(/sandbox environment|FullyQualifiedErrorId/)
     expect(run.stdout).not.toContain('已完成')
     expect(run.stderr.match(/没有完成：写入公钥时出错/g)).toHaveLength(1)
+    // 写入失败后不再检查服务：不会再冒出一句与事实不符的“公钥已写入，但……”。
+    expect(run.stderr).not.toContain('公钥已写入')
   }, TIMEOUT)
 
   it('不做任何替换的生成命令也能原样跑通', () => {
@@ -266,7 +282,7 @@ describe.skipIf(process.platform !== 'win32')('Windows 授权命令的真实执�
       expect(existsSync(run.adminFile)).toBe(false)
     } else {
       expect(readFileSync(run.userFile, 'utf8')).toContain(KEY)
-      expect(run.stdout.includes('已完成') || run.stderr.includes('SSH 服务没有在运行')).toBe(true)
+      expect(run.stdout.includes('已完成') || run.stderr.includes('SSH 服务没有在运行') || run.stderr.includes('还没有安装 SSH 服务')).toBe(true)
     }
   }, TIMEOUT)
 })

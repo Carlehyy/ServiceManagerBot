@@ -224,7 +224,7 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
         {phase === 'trusting' && <p role="status" className="flex shrink-0 items-center gap-2 text-muted-foreground"><Spinner />正在保存指纹并重新检查…</p>}
         {phase === 'success' && <Alert variant="success"><Check /><AlertTitle>SSH 连接已就绪</AlertTitle>
           <AlertDescription>公钥与主机指纹验证完成，可以继续检测 Agent 运行环境。</AlertDescription></Alert>}
-        {message && <div className="shrink-0"><SshFailureNotice host={showSteps ? host : undefined} os={os} message={message} /></div>}
+        {message && <div className="shrink-0"><SshFailureNotice host={showSteps ? host : undefined} os={os} message={message} onCopy={onCopy} /></div>}
         {copyHint && <p role="status" className="shrink-0 text-xs text-destructive">{copyHint}</p>}
       </div>
       <DialogFooter className="shrink-0">
