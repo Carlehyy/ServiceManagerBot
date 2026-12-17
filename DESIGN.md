@@ -1,551 +1,369 @@
----
-version: alpha
-name: mydealz Analysis
-description: An analysis of mydealz's design language — a high-density German deals-community system built on a confident brand green, where a stacked white-card feed carries thousands of deals and every card wears the signature hot/cold temperature control that turns pricing into a crowd vote. Fully-round 540px pill buttons, Averta CY at two weights, cool-gray page canvas, and a compact red/blue/orange status vocabulary keep the information-dense feed scannable and playful at once.
-
-colors:
-  primary: "#30a83c"
-  on-primary: "#ffffff"
-  green-strong: "#197e25"
-  discount-surface: "#defde4"
-  hot: "#ce1736"
-  cold: "#034eb1"
-  warm: "#fb6001"
-  premium: "#7457dd"
-  canvas: "#f3f5f7"
-  surface: "#ffffff"
-  ink: "#000000"
-  body: "#6b6d70"
-  muted: "#a7a9ac"
-  hairline: "#dfe1e4"
-  warning-surface: "#faf9ca"
-  warning-text: "#9f5c0c"
-
-typography:
-  display:
-    fontFamily: Averta CY
-    fontSize: 48px
-    fontWeight: 700
-    lineHeight: 1.1
-    letterSpacing: 0
-  heading-lg:
-    fontFamily: Averta CY
-    fontSize: 24px
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: 0
-  heading:
-    fontFamily: Averta CY
-    fontSize: 20px
-    fontWeight: 700
-    lineHeight: 1.25
-    letterSpacing: 0
-  lead:
-    fontFamily: Averta CY
-    fontSize: 18px
-    fontWeight: 500
-    lineHeight: 1.4
-    letterSpacing: 0
-  body:
-    fontFamily: Averta CY
-    fontSize: 16px
-    fontWeight: 500
-    lineHeight: 1.5
-    letterSpacing: 0
-  ui:
-    fontFamily: Averta CY
-    fontSize: 14px
-    fontWeight: 700
-    lineHeight: 1.3
-    letterSpacing: 0
-  caption:
-    fontFamily: Averta CY
-    fontSize: 12px
-    fontWeight: 500
-    lineHeight: 1.3
-    letterSpacing: 0
-  micro:
-    fontFamily: Averta CY
-    fontSize: 10px
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: 0
-  mono:
-    fontFamily: monospace
-    fontSize: 16px
-    fontWeight: 500
-    lineHeight: 1.4
-    letterSpacing: 0
-
-rounded:
-  xs: 2px
-  sm: 4px
-  md: 8px
-  full: 540px
-  circle: 9999px
-
-spacing:
-  xxs: 2px
-  xs: 4px
-  sm: 8px
-  md: 12px
-  lg: 16px
-  xl: 24px
-  xxl: 40px
-
-components:
-  nav-bar:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.ui}"
-    borderColor: "{colors.hairline}"
-  button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.on-primary}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.full}"
-    padding: "0px 14px"
-  button-outline-green:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.primary}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.full}"
-    padding: "0px 14px"
-    borderColor: "{colors.primary}"
-  button-outline-neutral:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.full}"
-    padding: "0px 12px"
-    borderColor: "{colors.hairline}"
-  button-muted:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.body}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.full}"
-    padding: "0px 14px"
-    borderColor: "{colors.hairline}"
-  button-tag:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.body}"
-    rounded: "{rounded.md}"
-    padding: "0px 4px"
-  search-pill:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.body}"
-    typography: "{typography.body}"
-    rounded: "{rounded.full}"
-    borderColor: "{colors.hairline}"
-  deal-card:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    borderColor: "{colors.hairline}"
-    rounded: "{rounded.md}"
-    padding: "16px"
-  temperature-control:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.hot}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.full}"
-    borderColor: "{colors.hairline}"
-  temperature-up:
-    textColor: "{colors.hot}"
-    typography: "{typography.ui}"
-  temperature-down:
-    textColor: "{colors.cold}"
-    typography: "{typography.ui}"
-  price-lockup:
-    textColor: "{colors.primary}"
-    typography: "{typography.heading-lg}"
-  discount-badge:
-    backgroundColor: "{colors.discount-surface}"
-    textColor: "{colors.green-strong}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.sm}"
-    padding: "4px 8px"
-  badge-neutral-subtle:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.body}"
-    rounded: "{rounded.md}"
-    padding: "0px 4px"
-  badge-filled:
-    backgroundColor: "{colors.canvas}"
-    textColor: "{colors.body}"
-    typography: "{typography.body}"
-    rounded: "{rounded.sm}"
-    padding: "4px 8px"
-    borderColor: "{colors.surface}"
-  premium-badge:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.premium}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.sm}"
-  warning-badge:
-    backgroundColor: "{colors.warning-surface}"
-    textColor: "{colors.warning-text}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.sm}"
-    padding: "4px 8px"
-  text-input:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.body}"
-    rounded: "{rounded.full}"
-    padding: "9px 35px"
-  email-input:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.body}"
-    rounded: "{rounded.md}"
-    padding: "9px 16px"
-  timestamp-pill:
-    backgroundColor: "{colors.canvas}"
-    textColor: "{colors.body}"
-    typography: "{typography.caption}"
-    rounded: "{rounded.md}"
-  sidebar-card:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    borderColor: "{colors.hairline}"
-    rounded: "{rounded.md}"
-    padding: "16px"
-  avatar:
-    backgroundColor: "{colors.canvas}"
-    rounded: "{rounded.circle}"
-    borderColor: "{colors.surface}"
-  country-selector:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.body}"
-    rounded: "{rounded.md}"
-    borderColor: "{colors.hairline}"
-  footer:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.body}"
-    borderColor: "{colors.hairline}"
-
-  # ─── Examples (illustrative) — kit-mirror surfaces ───
-  ex-pricing-tier:
-    description: "Default Pricing tier card. Re-uses feature-card chrome with brand canvas-soft surface."
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    borderColor: "{colors.hairline}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-  ex-pricing-tier-featured:
-    description: "Featured/highlighted tier — polarity-flipped surface (dark fill + light text in light mode, light fill + dark text in dark mode)."
-    backgroundColor: "{colors.ink}"
-    textColor: "{colors.on-primary}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-  ex-product-selector:
-    description: "What's Included summary card — re-purposed for SaaS / B2B verticals (NOT a literal product gallery)."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-  ex-cart-drawer:
-    description: "Subscription summary — re-purposed for SaaS / B2B (line items per add-on, not literal cart)."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-    item-divider: "{colors.hairline}"
-  ex-app-shell-row:
-    description: "Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator."
-    backgroundColor: "{colors.canvas}"
-    activeIndicator: "{colors.primary}"
-    rounded: "{rounded.sm}"
-    padding: "{spacing.sm} {spacing.md}"
-  ex-data-table-cell:
-    description: "Default data-table th + td chrome. Header uses mono-caps eyebrow typography; body uses body-sm."
-    headerBackground: "{colors.surface}"
-    headerTypography: "{typography.caption}"
-    bodyTypography: "{typography.body}"
-    cellPadding: "{spacing.sm} {spacing.md}"
-    rowBorder: "{colors.hairline}"
-  ex-auth-form-card:
-    description: "Sign-in / sign-up card. Re-uses feature-card chrome with text-input primitives inside."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-  ex-modal-card:
-    description: "Modal dialog surface — same chrome as feature-card with elevated shadow."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
-  ex-empty-state-card:
-    description: "Empty-state illustration frame."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.xl}"
-    captionTypography: "{typography.body}"
-  ex-toast:
-    description: "Toast notification surface — feature-card shape + medium shadow."
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.sm} {spacing.md}"
-    typography: "{typography.body}"
-
----
-
-
-## Overview
-
-mydealz is a deals-community feed running at maximum density: a single cool-gray canvas (`{colors.canvas}`) stacked with hundreds of white deal cards (`{colors.surface}`), each one a compact bundle of thumbnail, title, price, and social signals. The design's whole job is to make that firehose scannable, and it does it with one confident brand green (`{colors.primary}`) — the color of every price, every "Zum Deal" pill, every submit action — plus a tight status vocabulary that keeps the eye moving.
-
-The signature move is the **temperature control**: every deal carries a pill showing a cold-blue down-arrow (`{colors.cold}`), the deal's crowd-voted temperature in hot-red (`{colors.hot}`), and a hot-red up-arrow — pricing turned into a live vote. That red/blue pairing, extended by a warm orange (`{colors.warm}`) for rising deals and a premium violet (`{colors.premium}`) for highlighted content, is the brand's playful counterweight to an otherwise businesslike grid. Discount percentages sit in soft mint pills (`{colors.discount-surface}`), so a card reads at a glance: green price, red-hot temperature, mint saving.
-
-Geometrically the system is defined by the **fully-round 540px pill** — buttons, the search field, the temperature control, filter chips all curve to a complete radius, while content cards settle at a friendly 8px. Averta CY carries everything at just two weights (medium 500, bold 700), keeping headlines punchy and the dense body legible. Depth is minimal: cards separate with a hairline (`{colors.hairline}`) and lift on the softest shadow only when they matter.
-
-**Key Characteristics:**
-- One brand green (`{colors.primary}`) owns every action and every price — the single unifying signal across a chaotic feed
-- Signature hot/cold **temperature control**: `{colors.cold}` down-vote, `{colors.hot}` up-vote and temperature reading, on every deal card
-- Fully-round `{rounded.full}` (540px) pills for buttons, search, chips, and the temperature control; 8px cards
-- Mint discount pills (`{colors.discount-surface}`) pairing green savings against the red-hot temperature
-- Averta CY at two weights (500/700) driving a punchy, high-density type system
-- Cool-gray canvas (`{colors.canvas}`) behind stacked white cards (`{colors.surface}`) — a scannable card feed, not a marketing page
-- A compact accent set — `{colors.warm}` orange for rising, `{colors.premium}` violet for highlighted — kept strictly functional
-
-## Colors
-
-### Brand & Accent
-- **Deal Green** (`{colors.primary}` — #30a83c): The brand's core. Fills every primary CTA pill, every deal price, submit actions, active links, and highlighted stats. On-color content is `{colors.on-primary}`.
-- **Strong Green** (`{colors.green-strong}`): A darker green for green text on light surfaces (discount-badge label, outline-button glyphs) where the fill green would be too light.
-- **Hot Red** (`{colors.hot}`): The temperature "hot" signal — the deal's degree reading and the up-vote arrow. The brand's excitement color.
-- **Cold Blue** (`{colors.cold}`): The temperature "cold" signal — the down-vote arrow. Always paired against `{colors.hot}` in the temperature control.
-- **Rising Orange** (`{colors.warm}`): A warm accent for rising/trending deals, sitting between cold and hot on the temperature spectrum.
-- **Premium Violet** (`{colors.premium}`): Highlight accent for premium / featured content markers.
-- **Discount Mint** (`{colors.discount-surface}`): The soft green pill behind a saving percentage.
-
-### Surface
-- **Canvas** (`{colors.canvas}`): The cool light-gray page ground that stacked white cards sit on.
-- **Surface** (`{colors.surface}`): Pure white — every card, the nav, the footer, buttons.
-- **Hairline** (`{colors.hairline}`): The 1px border on cards, buttons, and dividers.
-
-### Text
-- **Ink** (`{colors.ink}`): True black for deal titles, headings, and primary text.
-- **Body** (`{colors.body}`): Mid gray for secondary copy, metadata, muted button labels.
-- **Muted** (`{colors.muted}`): Light gray for the quietest captions and placeholder text.
-
-### Semantic
-- **Warning Surface / Text** (`{colors.warning-surface}` / `{colors.warning-text}`): The soft-yellow pill and amber-brown text used for expiring / caution deal states.
-
-## Typography
-
-### Font Family
-
-**Averta CY** — a humanist geometric sans — carries the entire system at two weights: medium (500) for body and lead copy, bold (700) for headings, UI labels, prices, and micro-labels. A **monospace** face appears in rare technical contexts (voucher codes). There is no light or black weight; the two-weight discipline keeps the dense feed consistent.
-
-### Hierarchy
-
-| Token | Size | Weight | Line Height | Letter Spacing | Use |
-|---|---|---|---|---|---|
-| `{typography.display}` | 48px | 700 | 1.1 | 0 | Page hero headline |
-| `{typography.heading-lg}` | 24px | 700 | 1.2 | 0 | Section titles, deal price |
-| `{typography.heading}` | 20px | 700 | 1.25 | 0 | Card / block headings |
-| `{typography.lead}` | 18px | 500 | 1.4 | 0 | Lead paragraphs, prominent links |
-| `{typography.body}` | 16px | 500 | 1.5 | 0 | Body copy, deal descriptions |
-| `{typography.ui}` | 14px | 700 | 1.3 | 0 | Button labels, temperature, badges |
-| `{typography.caption}` | 12px | 500 | 1.3 | 0 | Metadata, timestamps |
-| `{typography.micro}` | 10px | 700 | 1.2 | 0 | Micro-labels, counts |
-| `{typography.mono}` | 16px | 500 | 1.4 | 0 | Voucher codes |
-
-### Principles
-- Two weights only — 500 for reading, 700 for everything that signals or acts.
-- Prices and temperatures are always bold; they're the two numbers that matter most on a card.
-- The dense feed leans on size and weight, never on color, for text hierarchy (color is reserved for status).
-
-### Note on Font Substitutes
-Averta CY is a commercial face. For open-source builds, **Mulish** or **Nunito Sans** (500/700) reproduce the humanist-geometric warmth with near-identical metrics; keep the two-weight split. Any system monospace substitutes for the voucher-code face.
-
-## Layout
-
-### Spacing System
-- **Base unit**: 8px
-- **Tokens (front matter)**: `{spacing.xxs}` 2px · `{spacing.xs}` 4px · `{spacing.sm}` 8px · `{spacing.md}` 12px · `{spacing.lg}` 16px · `{spacing.xl}` 24px · `{spacing.xxl}` 40px
-- Cards pad `{spacing.lg}`; card rows stack with `{spacing.sm}`–`{spacing.md}` gaps for maximum density.
-
-### Grid & Container
-A two-column shell above ~768px: the main deal feed (single stacked column of full-width cards) plus a right sidebar of coupon, news, and discussion cards. Below the breakpoint the sidebar drops and the feed goes full-width. The container is wide and content-dense rather than a narrow reading column.
-
-### Whitespace Philosophy
-Whitespace is rationed — this is an information product, not a marketing page. Cards sit close together with tight internal padding; the cool-gray canvas gutters between white cards do the separating work, and the hairline borders keep each card crisp against its neighbors.
-
-### Responsive Strategy
-
-#### Breakpoints
-| Name | Width | Key Changes |
-|---|---|---|
-| Mobile | < 768px | Single-column feed; sidebar drops; nav collapses to the "Menü" pill; temperature control and CTA stack under the card body |
-| Desktop | ≥ 768px | Feed + right sidebar two-column shell; full nav row with search pill and category strip |
-
-#### Touch Targets
-Pill buttons (`{components.button-primary}`) and the temperature control clear a comfortable tap height; vote arrows, comment, share, and bookmark icons carry generous hit areas on the card foot.
-
-#### Collapsing Strategy
-The category strip and right sidebar collapse first; the nav condenses to the "Menü" pill + search + submit; deal cards reflow from a media-left row into a stacked thumbnail-over-body layout on narrow screens.
-
-#### Image Behavior
-Deal thumbnails are contained in `{rounded.md}` frames on the card's media side, never full-bleed; avatars are perfect circles (`{rounded.circle}`). Merchant logos and app-store badges render inline at fixed heights.
-
-## Elevation & Depth
-
-| Level | Treatment | Use |
-|---|---|---|
-| 0 | Flat on `{colors.canvas}` | Page ground, footer |
-| 1 | 1px `{colors.hairline}` border | Deal cards, sidebar cards, buttons, inputs |
-| 2 | Soft shadow `rgba(11,22,44,0.09) 0 4px 12px` | Elevated / hovered cards, dropdowns |
-| 3 | Deeper drop `rgba(0,0,0,0.38) -1px 11px 15px -11px` | Overlays, sticky bars |
-
-Depth is hairline-first. Cards separate by border and canvas gutter; the soft 4–12px shadow is reserved for elements that lift (menus, sticky bars, elevated cards). There are no heavy shadow stacks in the resting feed.
-
-### Decorative Depth
-The brand's playfulness lives in illustration, not gradients — a green cartoon frog mascot and companion characters appear in the consent and empty-state surfaces. The palette itself is flat; there are no brand gradients.
-
-## Shapes
-
-### Border Radius Scale
-
-| Token | Value | Use |
-|---|---|---|
-| `{rounded.xs}` | 2px | Tightest inline chips |
-| `{rounded.sm}` | 4px | Discount / filled badges, small tags |
-| `{rounded.md}` | 8px | Deal cards, sidebar cards, thumbnails, tag buttons |
-| `{rounded.full}` | 540px | Buttons, search pill, temperature control, filter chips — the pill signature |
-| `{rounded.circle}` | 9999px | Avatars, icon buttons |
-
-### Photography Geometry
-Deal thumbnails sit in `{rounded.md}` frames on the card's media column; author and community avatars are circles (`{rounded.circle}`). There is no hero photography — the product IS the card grid.
-
-## Components
-
-### Buttons
-
-**`button-primary`** — the green action ("Zum Deal", "Deal-Alarm anlegen", "Hinzufügen")
-- Fill `{colors.primary}`, label `{colors.on-primary}` in `{typography.ui}`, shape `{rounded.full}`, padding `0px 14px`, often with a trailing external-link or plus glyph
-
-**`button-outline-green`** — brand-tinted secondary ("+ Beitrag")
-- `{colors.surface}` fill, `{colors.primary}` label + border, `{rounded.full}`, padding `0px 14px`
-
-**`button-outline-neutral`** — quiet chrome ("Menü")
-- `{colors.surface}` fill, `{colors.ink}` label, `{colors.hairline}` border, `{rounded.full}`, padding `0px 12px`
-
-**`button-muted`** — de-emphasized action ("Ohne Zustimmung weiter")
-- `{colors.surface}` fill, `{colors.body}` label, `{colors.hairline}` border, `{rounded.full}`
-
-**`button-tag`** — compact utility control
-- `{colors.surface}` fill, `{colors.ink}` label, `{rounded.md}`, tight `0px 4px` padding
-
-### Cards & Containers
-
-**`deal-card`** — the feed's atom
-- `{colors.surface}` on `{colors.hairline}`, `{rounded.md}`, `{spacing.lg}` padding; media-left thumbnail, bold black title, a `price-lockup`, a `temperature-control`, merchant + author line, and a `button-primary` foot with comment/share/bookmark icons
-
-**`sidebar-card`** — coupon / news / discussion tiles
-- Same white-on-hairline `{rounded.md}` chrome as `deal-card`, in the right rail
-
-**`timestamp-pill`** — "Gepostet vor …" marker
-- `{colors.canvas}` fill, `{colors.body}` `{typography.caption}`, `{rounded.md}`, pinned top-right on a card
-
-### Inputs & Forms
-
-**`search-pill`** — the header search
-- `{colors.surface}` pill at `{rounded.full}`, `{colors.hairline}` border, `{colors.body}` placeholder in `{typography.body}`, magnifier glyph left
-
-**`text-input`**
-- `{colors.surface}` field, `{colors.ink}` text, navy-translucent border, fully-round `{rounded.full}`, padding `9px 35px`
-
-**`email-input`**
-- `{colors.surface}` field at `{rounded.md}` (square-cornered against the pill search), padding `9px 16px`
-
-### Navigation
-
-**`nav-bar`**
-- `{colors.surface}` bar with `{colors.hairline}` bottom rule: mydealz frog logo, `button-outline-neutral` "Menü", `search-pill`, "Deal-Alarm anlegen" and "Einloggen" text links, `button-outline-green` "+ Beitrag"; a category strip (Kategorien, Gutscheine, Freebies, Deals, Diskussionen, Club) sits below
-
-**`footer`**
-- `{colors.surface}` over a `{colors.hairline}` top rule; link columns (Firma, Community, Rechtliches) in `{colors.body}` with green links, social circle icons, app-store badges, and a `country-selector`
-
-**`country-selector`**
-- `{colors.surface}` `{rounded.md}` dropdown with flag + label, `{colors.hairline}` border
-
-### Signature Components
-
-**`temperature-control`** — the brand's defining component
-- A fully-round `{rounded.full}` pill: `temperature-down` cold-blue (`{colors.cold}`) down-arrow, the deal's temperature reading in hot-red (`{colors.hot}`), and a `temperature-up` hot-red up-arrow — the crowd's price vote made visible
-
-**`temperature-up`** / **`temperature-down`** — the vote arrows
-- Up in `{colors.hot}`, down in `{colors.cold}`, both in `{typography.ui}`
-
-**`price-lockup`** — the deal's number
-- `{colors.primary}` green current price in `{typography.heading-lg}`, a struck-through `{colors.muted}` original, and a `discount-badge`
-
-**`discount-badge`** — the saving
-- `{colors.discount-surface}` mint pill with `{colors.green-strong}` label in `{typography.ui}`, `{rounded.sm}`, `4px 8px`
-
-**`badge-neutral-subtle`** / **`badge-filled`** — status chips
-- Subtle: white / black / `{rounded.md}`. Filled: `{colors.canvas}` fill, `{colors.body}` text, `{rounded.sm}` with a white hairline
-
-**`premium-badge`** — highlighted-content marker
-- `{colors.premium}` violet label on `{colors.surface}`, `{rounded.sm}`
-
-**`warning-badge`** — expiring / caution state
-- `{colors.warning-surface}` soft-yellow pill, `{colors.warning-text}` amber-brown label, `{rounded.sm}`
-
-**`avatar`** — author / community
-- Circle (`{rounded.circle}`) on `{colors.canvas}` with a white ring
-
-### Examples (illustrative)
-
-> Kit-mirror demonstration surfaces. These are not brand-native components — each `ex-*` entry references the brand primitives above so every example surface is shaped by this spec rather than template defaults.
-
-**`ex-pricing-tier`** — Default Pricing tier card. Re-uses feature-card chrome with brand canvas-soft surface.
-- Properties: `backgroundColor`, `textColor`, `borderColor`, `rounded`, `padding`
-
-**`ex-pricing-tier-featured`** — Featured/highlighted tier — polarity-flipped surface (dark fill + light text in light mode, light fill + dark text in dark mode).
-- Properties: `backgroundColor`, `textColor`, `rounded`, `padding`
-
-**`ex-product-selector`** — What's Included summary card — re-purposed for SaaS / B2B verticals (NOT a literal product gallery).
-- Properties: `backgroundColor`, `rounded`, `padding`
-
-**`ex-cart-drawer`** — Subscription summary — re-purposed for SaaS / B2B (line items per add-on, not literal cart).
-- Properties: `backgroundColor`, `rounded`, `padding`, `item-divider`
-
-**`ex-app-shell-row`** — Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator.
-- Properties: `backgroundColor`, `activeIndicator`, `rounded`, `padding`
-
-**`ex-data-table-cell`** — Default data-table th + td chrome. Header uses mono-caps eyebrow typography; body uses body-sm.
-- Properties: `headerBackground`, `headerTypography`, `bodyTypography`, `cellPadding`, `rowBorder`
-
-**`ex-auth-form-card`** — Sign-in / sign-up card. Re-uses feature-card chrome with text-input primitives inside.
-- Properties: `backgroundColor`, `rounded`, `padding`
-
-**`ex-modal-card`** — Modal dialog surface — same chrome as feature-card with elevated shadow.
-- Properties: `backgroundColor`, `rounded`, `padding`
-
-**`ex-empty-state-card`** — Empty-state illustration frame.
-- Properties: `backgroundColor`, `rounded`, `padding`, `captionTypography`
-
-**`ex-toast`** — Toast notification surface — feature-card shape + medium shadow.
-- Properties: `backgroundColor`, `rounded`, `padding`, `typography`
-
-
-## Do's and Don'ts
-
-### Do
-- Reserve `{colors.primary}` green for actions and prices — it is the single thread tying the feed together.
-- Keep the `temperature-control` pairing intact: `{colors.cold}` down, `{colors.hot}` up and temperature — it's the brand's signature.
-- Pill every button, chip, search, and the temperature control to `{rounded.full}`; keep content cards at `{rounded.md}`.
-- Put savings in the `{colors.discount-surface}` mint badge beside the green price.
-- Hold typography to Averta CY 500 / 700; bold every price and temperature.
-- Separate cards with `{colors.hairline}` borders and the `{colors.canvas}` gutter, not heavy shadows.
-
-### Don't
-- Don't recolor prices or primary actions away from `{colors.primary}` green.
-- Don't split the temperature pairing or recolor the vote arrows — cold is blue, hot is red, always.
-- Don't introduce shadows on resting feed cards; the soft 4–12px shadow is for elements that lift.
-- Don't use a third or fourth type weight — the system is 500 and 700 only.
-- Don't let `{colors.warm}` orange or `{colors.premium}` violet drift into decorative use; they are functional status colors.
-- Don't square off the pills — the fully-round `{rounded.full}` button is the brand's shape signature.
+# ServiceManagerBot 管理后台设计规范
+
+> **给编码代理的说明。** 这份文件是本仓库界面外观与写法的唯一事实来源，面向 ZCode、Codex、Claude Code 等编码代理，也面向维护者。写界面之前读完它；拿不准时以它为准，而不是凭印象“做个好看的界面”。
+>
+> **权威顺序**（与 `.agents/skills/reui/SKILL.md` 一致）：
+> 1. 已安装的风格（`components.json` 的 `style: radix-nova`，固化在 `apps/web/src/components/ui` 与 `components/reui`）：它拥有圆角、高度、内边距、阴影与弹层动效。
+> 2. 已安装组件的变体与参数（`variant`、`size`、`spacing`）。
+> 3. ReUI 的规则文件（`.agents/skills/reui/rules/*.md`）。
+> 4. 本文件：只在前三者留有余地处做项目级决定（品牌令牌、业务状态映射、中文文案）。
+> 5. 其它设计技能与个人品味：与前四项冲突时一律让位。
+>
+> 需要改的是主题而非组件：改 `apps/web/src/index.css` 的令牌，或经用户确认后更换 `style` 并重装全部组件。**任何情况下都不手改安装产物。**
+
+## 最高优先级约束
+
+这五条只有第 2 条末尾列出的三处登记过的例外，`apps/web/src/ui-conventions.test.ts` 与 `npm test` 会拦住违反它们的提交。
+
+1. **组件只来自两个安装目录。** `@/components/reui/*`（ReUI 原语）与 `@/components/ui/*`（ReUI 风格下的 shadcn 组件）。没有手写面板、手写表格、手写弹窗、原生 `<button>` / `<input>` / `<select>` / `<table>`，没有第二套组件库。
+2. **尺寸由风格拥有。** 不在 `Button`、`Input`、`SelectTrigger`、`Card`、`Frame`、`Badge`、`Alert` 等部件上写 `h-*`、`rounded-*`（`rounded-full` 除外）、`px-*`、`py-*`、`shadow-*` 或字号类。密度只通过 `size`、`variant`、`Card size="sm"`、`Frame spacing` 表达；`className` 只写布局（位置、宽度、`gap`、`min-w-0`、`flex-1`）。登记过的例外只有三处：多行 `Textarea` 可写 `min-h-*`；**标题会折行的内容块按钮**（作战地图条目、详情里的链接片）可写 `h-auto` + `min-h-*` + `whitespace-normal`，高度随内容、最小高度与同尺寸按钮相当（链接片 24px，地图条目 34px），`h-auto` 与 `min-h-*` 成对出现；**通栏表头的对话框**（作战地图详情）内容区写 `p-0`，内边距落在 `DialogHeader` 与正文上。不要为“对齐”沿用这种写法；确有新的内容块按钮时先在这里写明理由，再把文件加进守卫的白名单。
+3. **颜色只来自语义令牌。** 页面里没有十六进制色值、没有 `bg-red-500` 这类裸调色板表示状态、没有 `text-white` / `bg-black`、没有页面私有的颜色变量、没有 `dark:` 覆盖（深浅色差异全部由 `index.css` 的 `.dark` 令牌承担）。状态色只通过 `@reui/badge` 与 `@reui/alert` 的变体表达。
+4. **间距用父级 `gap-*`。** 不用 `space-x-*` / `space-y-*`，不用子元素 `mt-*` / `ml-*` 排版同级内容。
+5. **字号不小于 `text-xs`。** 正文 `text-sm`（14px），辅助信息 `text-xs`（12px）；不出现 `text-[11px]`、`text-[13px]` 这类任意值（登录页标语等展示性大字除外，且只用于放大）。
+
+## 产品气质：安静、紧凑、可操作
+
+这是一个每天使用的内部管理工作台，不是营销页。界面应当**安静**（一个区域一个焦点，靠层级而非装饰引导视线）、**紧凑**（信息密度高，行高与内边距克制）、**可操作**（操作入口明确，状态一眼可辨）。
+
+- 留白服务于分组，不做营销式的大面积空隙；不使用入场式的逐项飞入。
+- 品牌红只出现在三类地方：每个区域的**唯一主操作**、侧栏选中态、品牌徽章。不用红色做大面积填充、装饰条或图标底色（登录页品牌横幅是唯一例外）。
+- 不用渐变（登录页横幅除外）、不用彩色阴影、不给图标随意上色；图标默认继承文字颜色，只有状态图标使用 `Alert` / `Badge` 变体带来的状态色。
+- 标题不抢戏：页面标题 18px、半粗，区块标题由 `FrameTitle` / `CardTitle` 自带，不额外加粗放大。
+- 文案克制：标题 1 到 6 个字，描述一句话，按钮 1 到 4 个字。超预算就删字，不要缩小字号。
+
+## 外观基线
+
+| 项 | 取值 |
+| --- | --- |
+| 风格 | ReUI `radix-nova`（底座 Radix UI；`components.json`） |
+| 图标 | Lucide（`components.json` 的 `iconLibrary`），同一屏只用这一个图标库 |
+| 字体 | 正文与标题 Inter，中文回退 HarmonyOS Sans SC、PingFang SC、Microsoft YaHei；等宽用于 ID、密钥、时间戳、代码 |
+| 基准字号 | `body` 14px；控件、正文 `text-sm`，辅助信息 `text-xs` |
+| 网格 | 4px；间距阶梯见下文 |
+| 深色模式 | `.dark` 类策略，`<html class="dark">` 开启；令牌自动切换 |
+
+### 控件尺寸（radix-nova 实际值）
+
+真实数值以已安装文件为准（`apps/web/src/components/ui/button.tsx` 等），这里列出常用项供布局时对齐。**不要为了让某个元素“对齐”而给组件加高度类**；需要并排的自定义元素从这个表取值。
+
+| 部件 | 尺寸 | 高度 | 用在哪 |
+| --- | --- | --- | --- |
+| `Button` | `size="xs"` | 24px | 表格内联操作、标签旁的小动作 |
+| `Button` | `size="sm"` | 28px | 工具栏、表格行操作、密集面板、侧栏内动作 |
+| `Button` | 默认 | 32px | 表单、对话框、页面主操作 |
+| `Button` | `size="lg"` | 36px | 仅登录页等流程页的主操作 |
+| `Button` | `icon-xs` / `icon-sm` / `icon` / `icon-lg` | 24 / 28 / 32 / 36px | 纯图标按钮，必须带 `aria-label`；与同行按钮等高 |
+| `Input`、`InputGroup` | 默认 | 32px | 与默认 `Button` 同行 |
+| `SelectTrigger` | 默认 | 与默认 `Button` 同行 | 由风格保证，不写高度 |
+| `SidebarMenuButton` | 默认 / `sm` | 32px / 28px | 侧栏菜单项 |
+| `Badge` | 默认 | 20px | 状态与标签；`size` 一律不写 |
+| `Kbd` | 默认 | 20px | 快捷键提示 |
+| `Spinner` | 默认 | 16px | 加载指示；行首用 `data-icon="inline-start"` |
+
+### 圆角阶梯（随 `--radius: 0.625rem` 推导）
+
+| 层级 | 令牌 | 值 | 用在 |
+| --- | --- | --- | --- |
+| 控件 | `rounded-lg` | 10px | `Button`、`Input`、`Select`、`Alert`、`FramePanel` |
+| 容器 | `rounded-xl` | 14px | `Card`、`Frame`、`Dialog`、弹层 |
+| 小号控件 | `rounded-md` | 8px | `size="xs"` / `sm"` 的 `Button`、菜单项 |
+| 徽章 | `rounded-sm` | 6px | `Badge` 默认；`radius="full"` 胶囊只用于计数与“新”标记 |
+
+## 色板
+
+全部定义在 `apps/web/src/index.css`。页面只使用 `bg-*` / `text-*` / `border-*` 形式的令牌工具类。
+
+### 表面与文字
+
+| 令牌 | 浅色 | 深色 | 用途 |
+| --- | --- | --- | --- |
+| `background` | `#f5f6fa` | `#141519` | 画布、工作区内嵌面板 |
+| `card` | `#ffffff` | `#1b1c22` | `Card`、`FramePanel` 表面 |
+| `popover` | `#ffffff` | `#202129` | 下拉、弹窗、菜单 |
+| `muted` | `#eceef4` | `#23242b` | 次级底色：ghost 悬停、表头、`CardFooter`、`TabsList`、骨架屏 |
+| `muted-foreground` | `#5f6673` | `#9298a6` | 说明文字、占位符、辅助标签 |
+| `secondary` | `#e6e9f0` | `#26272f` | 次级按钮、次级徽章的底 |
+| `foreground` | `#20232d` | `#e7e9ee` | 正文、标题、主文字 |
+| `border` | `#dadde5` | `#2b2d36` | 分隔线、描边按钮、面板边 |
+| `input` | `#d5d9e2` | `#34363f` | 输入框、选择框边框 |
+| `ring` | zinc-500 | zinc-400 | 焦点环（中性色，红色实心按钮与白色输入框上都可辨） |
+| `code` | `#f0f2f6` | `#111216` | 代码、密钥、日志块 |
+
+画布是浅灰而非白色，所以中性底色都比画布再深一档：`outline` 按钮的边、`ghost` 的悬停底在画布和卡片上才都看得见。新增令牌时沿用这一关系。
+
+### 品牌与侧栏
+
+| 令牌 | 浅色 | 深色 | 用途 |
+| --- | --- | --- | --- |
+| `primary` | `#d83434` | `#da3636` | 主操作、选中态、品牌徽章、链接 |
+| `primary-foreground` | `#ffffff` | `#ffffff` | 红底上的文字 |
+| `accent` | `#fdebec` | `#33232a` | 品牌淡底：菜单项选中、高亮行 |
+| `accent-foreground` | `#c82f3b` | `#ff9da4` | 淡底上的文字 |
+| `sidebar` | `#1d1e26` | `#18191f` | 侧栏与壳层底色（两种主题下都是深色） |
+| `sidebar-foreground` | `#b4b7c3` | `#b4b7c3` | 侧栏文字 |
+| `sidebar-accent`（`sidebar-primary` 同值） | `#d83434` | `#da3636` | 侧栏选中项底色与按下的一刻，文字为白；不用于悬停 |
+| `sidebar-hover` | `rgba(255,255,255,.05)` | `rgba(255,255,255,.07)` | 侧栏菜单项、二级菜单与展开按钮的悬停底色（半透明），文字为白 |
+| `banner-*` | `#d83434 → #b02a3a`，胶囊底 `#b5283a` | `#d63535 → #a8262e`，胶囊底 `#ab2830` | 仅登录页品牌横幅 |
+
+品牌红取 `#d83434` 而不是更亮的红，是为了对比度：白字在其上是 4.71:1（深色 `#da3636` 为 4.60:1），主按钮与侧栏选中态的 14px 白字才达到正文级的 4.5:1；更亮的 `#ec4141` 只有 3.89:1。侧栏文字 `#b4b7c3` 同理——`Sidebar` 自带的分组标签是 70% 透明，合成后仍有 4.77:1。横幅渐变两端与胶囊底上的白字分别是 4.71、6.48、6.31，所以横幅里的文字一律不透明。调整这些令牌前先复核对比度（正文 ≥ 4.5:1，大字与图形 ≥ 3:1）。
+
+### 状态（ReUI 扩展令牌，取官方值）
+
+裸色（`success`、`info`、`warning`）用于底、边、图标与圆点；同色底上的文字一律用对应的 `*-foreground`。
+
+| 语义 | 裸色 | 文字色（浅 / 深） | 表达方式 |
+| --- | --- | --- | --- |
+| 成功 | `success` = emerald-500 | emerald-900 / emerald-600 | `Badge variant="success-light"`、`Alert variant="success"` |
+| 信息 | `info` = violet-500 | violet-900 / violet-600 | `Badge variant="info-light"`、`Alert variant="info"` |
+| 警告 | `warning` = yellow-500 | yellow-900 / yellow-600 | `Badge variant="warning-light"`、`Alert variant="warning"` |
+| 危险 / 错误 | `destructive` = `#b42318`（深色 `#ff7b72`） | `destructive-foreground` = red-800 / red-600 | `Badge variant="destructive-light"`、`Alert variant="destructive"`、`Button variant="destructive"` |
+| 反色 | `invert` = zinc-900 / zinc-700 | `invert-foreground` = zinc-50 | `Badge variant="invert"`，仅用于需要压住画布的计数 |
+
+## 颜色用法规则
+
+- **含义用语义令牌，身份才可用裸调色板。** 状态、强调、表面、文字都走令牌，并且尽量通过已经携带令牌的 `Badge` / `Alert` 变体。只有图表序列、头像、标签色这类“身份”允许裸调色板，且必须成对写深色（`text-violet-600 dark:text-violet-400`）。本项目目前没有这种需求，新页面不要引入。
+- **浅色下不要用 `text-success`、`text-warning` 作正文。** 行内状态文字写 `text-success-foreground dark:text-success` 这类成对类。深色下 `info` 文字对比度不足 4.5:1：需要阅读的文字用 `text-foreground`，只给图标上色。
+- **实色底上不用 `*-foreground` 以外的文字色，也不在实色 `bg-<state>` 上用 `text-<state>-foreground`。** 实色徽章与实色按钮自带正确的文字色。
+- **状态色不外溢。** 不给 `Card`、`Frame`、图标底座随意加状态色；唯一的彩色块是徽章、提示条和对话框里的 `AlertDialogMedia`（红色淡底 + 垃圾桶图标）。
+- 作战地图只用 `index.css` 的 `map-*` 令牌：填充、描边用 `map-accent` / `map-alt`；淡底上的文字（模块标题、外链）用 `map-title` / `map-title-alt`，比填充色深一档，浅色与深色模式都达到 4.5:1。地图条目按钮取 `variant="link"`：安装版 `outline` 变体自带深色模式的边框与底色覆盖，会压掉分区配色。
+- 安装版部件里写死的透明度带来三处对比度缺口，在 `index.css` 末尾按实测补齐，不改安装产物：浅色主按钮悬停改用实色的 `--primary-hover`（5.3:1），未激活标签页的前景提到 68%（5.1:1），深色 `--destructive` 提亮到 `#ff9f98`（静止 5.2:1，悬停态 4.1:1 仍记为遗留）。页面不要再覆盖这两类部件的颜色。
+- 侧栏里红色只标“当前所在页”：安装版把菜单项的悬停底色也指向选中色，菜单项之间又没有间距，悬停的红块会和相邻的选中项贴在一起。`index.css` 末尾把悬停与展开按钮接回半透明的 `--sidebar-hover`；导航里的 `SidebarMenu` 统一写 `gap-1`（`app-sidebar.tsx`）。不要给 `SidebarMenuButton` 再加悬停底色类。
+- **壳层的四样东西各在其位，不新增第二处入口。** 侧栏左上角是工作区名「服务经理智能工作台」（`Brand` 的 `compact` 形态：单行标题与图标等高居中，不带副标题）；页面左下角是账户入口（`AccountMenu`，`SidebarMenuButton size="lg"`，显示头像、显示名与角色，菜单向上展开）；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索（仅平台工作区）与主题切换（`WorkspaceHeader`），主题切换因此落在页面右上角。登录页、检查登录态与首次改密门禁上的品牌仍是产品名「服务经理Bot」。
+- **深色模式逐项检查。** 令牌会自动切换；任何手写颜色都要同时看两种主题的对比度（正文 ≥ 4.5:1）。
+- **彩色底上的文字不用透明度。** 实色按钮、侧栏选中态、品牌横幅上的字一律不透明；需要弱化层级时换更小的字号或换成中性色文字，不要降低透明度。
+
+### 业务状态映射
+
+同一业务含义在所有页面用同一个变体，不再各页自定。先看徽章出现在哪里：列表里逐行重复的状态，和页面上只出现一次的结果性提示，用的是两套规则。
+
+| 业务含义 | 单处的结果性提示 | 列表里逐行重复的状态 |
+| --- | --- | --- |
+| 正常、在线、已上线、已启用、已通过、已完成、已回复 | `success-light` | `outline` |
+| 信息、同步中、草稿 | `info-light` | `outline` |
+| 待处理、降级、即将过期、已下线、待修改密码 | `warning-light` | `warning-light` |
+| 失败、离线、已禁用、错误、异常、黑名单 | `destructive-light` | `destructive-light` |
+| 管理员、当前用户 | `primary-light` | 角色是事实标签，用 `outline` |
+| 来源、类型、范围、ID、版本、数量、环境 | `outline` | `outline` |
+
+- 一列里十行有九行相同的状态不需要颜色：颜色只留给需要被看见的少数行（待处理、失败）。`success-light`、`primary-light`、`info-light` 因此不进入逐行重复的列表列，只用于“创建成功”“已检测到”这类只出现一次的结论。
+- 映射函数集中放（会话页在 `sessions/sessionsFormat.ts`、`sessions/sessionsFlow.ts`），不在页面里各写一套三元表达式。
+- 一行最多一个彩色徽章；其余用中性 `outline` 或直接写成文字。
+
+## 排版
+
+| 角色 | 写法 | 用在哪 |
+| --- | --- | --- |
+| 页面标题 | `<h1 className="text-lg font-semibold tracking-tight">` | 每页一个，位于页头左侧 |
+| 页面描述 | `text-sm text-muted-foreground`，与标题 `gap-0.5` | 页头标题下，一句话 |
+| 区块标题 | `FrameTitle` / `CardTitle`，**不写尺寸类** | 面板标题栏 |
+| 卡内节标题 | `<h3 className="text-sm font-medium">`，所在 `<section>` 用 `aria-labelledby` 指向它 | 一张 `Card` 里的两节以上内容 |
+| 区块描述 | `FrameDescription` / `CardDescription` | 面板标题下 |
+| 正文 | `text-sm` | 表格内容、表单、说明 |
+| 辅助信息 | `text-xs text-muted-foreground` | 时间戳、计数、字段说明 |
+| 关键数值 | `text-2xl font-semibold tracking-tight tabular-nums` | 概览卡片里唯一的焦点数字 |
+| 等宽 | `font-mono` | ID、密钥、日志、代码；不用于普通正文 |
+
+字重只用 `font-medium`（控件、标签）与 `font-semibold`（标题、关键数值）；不用 `font-bold`、不用全大写、不给标题加字距。数字一律 `tabular-nums`，页面里统计数字用 `.font-numeric` 保持等宽对齐。
+
+## 间距
+
+4px 网格，间距写在父容器的 `gap-*` 上。
+
+| 关系 | 取值 |
+| --- | --- |
+| 图标与文字、按钮与图标 | `gap-1` 到 `gap-1.5` |
+| 同一行内的元素 | `gap-2` |
+| 同一组内的元素 | `gap-3` 到 `gap-4` |
+| 区块与区块之间 | `gap-6` |
+| 标题到描述 | `gap-0.5` |
+| 页面外边距 | 工作区内边距由壳层统一提供，页面自己不再加外边距 |
+
+自定义并排元素（标签、触发器、装饰块）的高度与圆角取自同行的控件：与默认 `Button` 同行用 32px / 10px，与 `size="sm"` 同行用 28px / 8px。弹层与抽屉里的 `Frame` 用 `spacing="sm"`，密集数据面板也可用 `sm`；`xs` 与 `lg` 需要说明理由。
+
+## 容器层级
+
+| 容器 | 用途 | 结构 |
+| --- | --- | --- |
+| `Frame` | 数据与操作面：表格、列表、工具面板、需要标题栏与页脚的区块 | `FrameHeader`（标题、描述，右侧放动作）→ 一个或多个 `FramePanel` → 可选 `FrameFooter` |
+| `Card` | 有界区块：概览指标、独立表单、登录卡、对话框里的分组 | `CardHeader` → `CardContent` → 可选 `CardFooter` |
+| `Empty` | 空状态 | 标题、一句话、一个主操作 |
+
+- 一屏尽量只用一种容器家族。既有指标又有表格时：指标用 `Card`、表格用 `Frame`。`Card` 与 `Frame` 不互相嵌套。
+- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
+- 面板永远是 `Frame` 或 `Card`，不是带 `rounded-* border bg-card` 的 `div`。
+- 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。唯一例外：`Frame` 里的 `data-grid` 外层写 `<FramePanel className="p-0">`。
+- 密度：操作面默认用默认密度；筛选行里的控件一律默认尺寸（与输入框同高），只有表格行内的操作用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
+
+### 工具栏与筛选行
+
+- 同一行的控件必须同高：`Input`、`InputGroup`、`SelectTrigger`、`ToggleGroup`、`Button` 并排时全部用默认尺寸（32px）。`Input` 没有 `size` 参数，所以一行里只要出现输入框，其余控件就不写 `size="sm"`。
+- 筛选条件就地排布（搜索框、状态选择、类型切换），两三个条件不用 `@reui/filters`——官方文档明确它是给大量条件的场景用的。
+- 分页用 `DataGridPagination` 的默认尺寸，不单独把每页行数与页码按钮改小。
+
+## 组件规则
+
+### 按钮
+
+- 每个区域一个主操作（`variant="default"`），其余次要动作用 `variant="outline"`，行内与表格里的动作用 `variant="ghost"`，危险动作用 `variant="destructive"`。没有“第二个红色按钮”。
+- 尺寸按位置选：与输入框、选择器同行的按钮用默认尺寸；表格行操作与整行只有按钮的工具行用 `size="sm"`；表单、对话框、页头主操作用默认；`size="lg"` 只用于登录等流程页。
+- 图标放在按钮内不写 `size-*`（控件会定尺寸）；纯图标按钮用 `icon-sm` / `icon` 并写 `aria-label`。图标在文字左边：`data-icon="inline-start"`。
+- 提交中把图标换成 `<Spinner data-icon="inline-start" />` 并 `disabled`，不要只变文字。
+- 不存在实心红的危险按钮：危险确认按下面的 `AlertDialog` 范式表达。
+
+### 徽章
+
+- 状态徽章用 `<tone>-light`，中性标签用 `variant="outline"`，并且**总是显式写 `variant`**（省略会得到实色品牌底）。
+- 不写 `size`（默认 20px），计数与“新”标记需要胶囊时写 `radius="full"`。
+- 中性徽章紧跟标题或文字之后，不用 `ml-auto` 推到行尾。
+
+### 提示条
+
+- 页面级消息（登录失败、操作结果、不可恢复的错误）用 `@/components/reui/alert` 的 `Alert`，变体 `info` / `success` / `warning` / `destructive`，内部用 `AlertTitle` + `AlertDescription`；需要操作时放 `AlertAction`。
+- 表单字段的错误用 `FieldError`，不要为单个字段弹 `Alert`。
+
+### 危险确认
+
+不可逆操作（删除、重置、撤销全部改动）必须用 `AlertDialog`：
+
+```tsx
+<AlertDialogContent size="sm">
+  <AlertDialogHeader>
+    <AlertDialogMedia className="bg-destructive/10 text-destructive">
+      <Trash2Icon />
+    </AlertDialogMedia>
+    <AlertDialogTitle>删除助手？</AlertDialogTitle>
+    <AlertDialogDescription>删除后无法恢复，正在运行的任务会立即中断。</AlertDialogDescription>
+  </AlertDialogHeader>
+  <AlertDialogFooter>
+    <AlertDialogCancel variant="ghost">取消</AlertDialogCancel>
+    <AlertDialogAction variant="destructive" disabled={pending} onClick={...}>
+      {pending ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+      删除
+    </AlertDialogAction>
+  </AlertDialogFooter>
+</AlertDialogContent>
+```
+
+`size="sm"` 时页脚是等宽的两列，只放两个按钮；进行中不可关闭。
+
+### 表格
+
+- 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数同时传给 `rowCount` 与 `recordCount`。
+- 纯展示的短列表用 `Table`（`TableHeader` / `TableBody` / `TableRow` / `TableHead` / `TableCell`），放在 `Frame` 或 `Card` 里。
+- 表头不写字号、颜色、字重覆盖类，也不加底色：`Table` 与 `data-grid` 各自的默认表头就是外观基线。
+- 行操作用 `variant="ghost" size="sm"` 的文字按钮或 `size="icon-xs"` 的图标按钮，对齐行尾；超过两个操作收进 `DropdownMenu`。
+- 状态列用徽章；ID、密钥列用 `font-mono text-xs`；数值列右对齐并 `tabular-nums`。
+- 表格在 `Frame` 内横向滚动，永远不让整页横向滚动。
+
+### 表单
+
+- 结构固定为 `Field` → `FieldLabel` → 控件 → 可选 `FieldDescription` / `FieldError`；`FieldGroup` 负责间距。
+- 标签在上，一句话说明在控件下方；必填项在标签后加 `RequiredMark`（红色星号），选填项不标，默认值写进说明；错误用 `FieldError` 就近表达。
+- 一个表单一个主操作；按钮行放在 `DialogFooter` 或 `CardFooter`，取消在左（`variant="ghost"`），主操作在右。
+- 弹层与筛选行里的表单控件都用默认尺寸。
+
+### 弹层
+
+- 表单与设置用 `Dialog`（点遮罩可关）；必须回答的确认用 `AlertDialog`；侧滑用 `Sheet`；轻量选择用 `DropdownMenu` / `Popover`。
+- `DialogContent` 的宽度用 `className` 上的 `sm:max-w-*` 表达，不改圆角与内边距；登记过的例外只有作战地图详情（通栏表头、正文贴边滚动）。
+- 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，即使首个字段带 `autoFocus` 也记得住触发元素。触发元素不可用时（深链直接打开，或触发它的那一行已经不在页面里）交给 `returnFocusTo` 返回的元素。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
+- 对话框默认限制在视口内（最高 `100dvh - 2rem`），内容超出时整体滚动。内容很长的对话框写成“标题固定、正文滚动”：`DialogContent` 写 `flex flex-col overflow-hidden`，标题区 `shrink-0`，正文 `min-h-0 flex-1 overflow-y-auto`（作战地图详情、助手配置）。
+- 所有可关闭的弹层支持 `Esc`；打开时焦点进入首个字段或标题，关闭后回到触发元素。
+
+### 三态
+
+每个数据区域自己负责三态，不用整页一个转圈：
+
+| 状态 | 写法 |
+| --- | --- |
+| 空态 | `Empty`：一句标题、一行说明、一个主操作；没有可做的操作时只留文字 |
+| 加载 | 按真实布局铺 `Skeleton`（表格用骨架行，表单用骨架字段），首屏之外的小刷新可用 `Spinner` |
+| 错误 | 就地的 `Alert variant="destructive"` 加一个“重试”按钮（`variant="outline" size="sm"`） |
+
+按钮内的加载态用 `Spinner data-icon="inline-start"`。加载与错误消息通过 `role="status"` / `aria-live` 播报。
+
+## 动效
+
+- 安装好的组件自带动效，不要重复声明，也不要关掉。
+- 自己写的交互只有两种：悬停与按下用 `transition-colors`；内容揭示用 `duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]`，只动 `transform` 与 `opacity`，最长 300ms。
+- 不用 `transition-all`，不弹跳、不回弹过度、不做缩放到 0 的入场；每个视图最多一个入场动画（页面切换的淡入上移由壳层的 `.admin-page-enter` 提供，页面里不再加）。
+- `prefers-reduced-motion` 已在全局样式里降级为无动画。
+
+## 响应式
+
+- 390px 宽度下不出现整页横向滚动：栅格降为单列、侧栏降为抽屉、侧列堆叠；所有会收缩的父级写 `min-w-0`，单行标签写 `truncate`。
+- 页头与工具栏在窄屏保持可用：动作换行（`flex-wrap`）或收进菜单，不隐藏也不截断文字。
+- 表格在 `Frame` 内部横向滚动；`KPI` 行用 `grid-cols-1 sm:grid-cols-2 xl:grid-cols-4`。
+- 触屏下输入框字号保持 16px（全局样式已处理），避免聚焦时页面放大。
+
+## 可访问性与中文文案
+
+- 交互元素都可达且有可见焦点环（不要去掉 `outline` / `ring`）；图标按钮、仅数字按钮必须写 `aria-label`，装饰性图标写 `aria-hidden`。
+- 当前路由链接写 `aria-current="page"`；异步播报用 `role="status"` 或 `aria-live="polite"`。
+- 非提交按钮一律 `type="button"`。外链 `target="_blank"` 必须带 `rel="noopener noreferrer"`。
+- 中文文案用全角标点，句末不加句号（完整说明句除外）；中英文与数字之间留一个空格（如“3 个助手”“ACP 主机”）；不用感叹号，不用“您”，语气平实。
+- 错误与提示说明“发生了什么、接下来做什么”，不堆砌错误码；需要排查的细节放辅助信息或日志区。
+
+## 实现指引
+
+```bash
+npm run reui -- add @reui/<name>     # 安装 ReUI 原语（自动归位到 apps/web/src/components/reui/）
+npm run reui -- add <name>           # 安装 shadcn 标准组件（radix-nova 风格）
+npm run reui -- add <name> --dry-run # 只看会写入哪些文件、增加哪些依赖
+npm run typecheck && npm test && npm run build
+```
+
+- 写界面前的顺序：读 `.agents/skills/reui/SKILL.md` → 按其要求先写出七行计划（表面、原型、容器家族、密度、区域、三态、动效）→ 读已安装组件源码确认 API → 实现 → 跑检查。
+- 官方文档的 Markdown 版：在组件页地址后加 `.md`（`https://reui.io/components/<name>.md`），每页都列出适用场景与全部示例。
+- ReUI MCP（`https://mcp.reui.io`，免费但需 ReUI 账号登录授权）提供 `search`、`get_component`、`validate_usage`、`get_examples` 等工具；是否启用由维护者在 `.zcode/config.json` 的 `mcp.servers` 中配置，仓库不默认开启。
+- 检查：`apps/web/src/ui-conventions.test.ts` 覆盖本文件“最高优先级约束”的全部条目；提交前它必须是绿的。
+
+## 示例对照
+
+**按钮与间距**
+
+```tsx
+// 错：手写尺寸、私有变体、space 工具类
+<div className="space-y-3">
+  <Button variant="destructive-solid" className="h-10 rounded-[10px] px-5 text-[13px]">删除</Button>
+  <Button variant="accent" className="h-9 px-4">保存</Button>
+</div>
+
+// 对：密度用 size，层级用 variant，间距用 gap
+<div className="flex gap-2">
+  <Button variant="outline" size="sm">取消</Button>
+  <Button size="sm">保存</Button>
+</div>
+```
+
+**状态与面板**
+
+```tsx
+// 错：手写面板，用裸色表示状态
+<div className="rounded-lg border bg-card p-4">
+  <span className="text-green-600">在线</span>
+  <span className="text-[11px] text-yellow-600">待处理</span>
+</div>
+
+// 对：Frame 承载操作面，状态交给徽章变体
+<Frame>
+  <FrameHeader>
+    <FrameTitle>助手</FrameTitle>
+    <FrameDescription>当前账号可用的助手</FrameDescription>
+  </FrameHeader>
+  <FramePanel>
+    <Badge variant="success-light">在线</Badge>
+    <Badge variant="warning-light">待处理</Badge>
+  </FramePanel>
+</Frame>
+```
+
+**行内状态文字**
+
+```tsx
+// 错：浅色下对比度不足
+<span className="text-success">已同步</span>
+
+// 对：成对写法
+<span className="text-success-foreground dark:text-success">已同步</span>
+```

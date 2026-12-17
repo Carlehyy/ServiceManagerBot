@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
+import { Spinner } from '@/components/spinner'
 
 export const MIN_LEN = 8
 
@@ -80,9 +80,9 @@ export function ChangePasswordDialog({ open, forced, trigger, onClose, onChanged
       </form>
       <DialogFooter>
         {forced
-          ? <Button type="button" variant="outline" disabled={busy || !onLogout} onClick={onLogout}><LogOut data-icon="inline-start" />退出登录</Button>
-          : <Button type="button" variant="outline" onClick={onClose}>取消</Button>}
-        <Button disabled={!can} onClick={submit}>{busy && <Spinner data-icon="inline-start" />}修改密码</Button>
+          ? <Button type="button" variant="ghost" disabled={busy || !onLogout} onClick={onLogout}><LogOut data-icon="inline-start" />退出登录</Button>
+          : <Button type="button" variant="ghost" onClick={onClose}>取消</Button>}
+        <Button type="button" disabled={!can} onClick={submit}>{busy && <Spinner data-icon="inline-start" />}修改密码</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

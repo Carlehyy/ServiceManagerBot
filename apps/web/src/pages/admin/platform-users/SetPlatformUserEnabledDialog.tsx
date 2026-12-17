@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { CircleAlert, Play } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Spinner } from '@/components/spinner'
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Spinner } from '@/components/ui/spinner'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { accountLabel, type PlatformAccount } from './platformUsersApi'
 
 /** 停用 / 启用的二次确认文案；参数是要写入的目标状态，只描述后果，不含任何凭据信息。 */
@@ -22,6 +24,11 @@ export function enableConfirmation(target: boolean): { title: string; confirm: s
       working: '正在停用…',
       description: '停用后该账号立即退出登录且无法再登录，名下的助手与主机保留不动，可以随时重新启用。',
     }
+}
+
+/** 确认按钮的强调跟着本次操作的后果走：停用会让账号立刻下线，用红色；启用是常规确认，用主色。参数是账号当前是否已启用。 */
+export function confirmAccent(enabled: boolean): 'destructive' | 'default' {
+  return enabled ? 'destructive' : 'default'
 }
 
 export function SetPlatformUserEnabledDialog({ account, busy, error, onOpenChange, onConfirm }: {
@@ -53,19 +60,25 @@ export function SetPlatformUserEnabledDialog({ account, busy, error, onOpenChang
   // 弹窗按打开时的快照计算目标状态：当前已启用 → 本次是停用。
   const text = account ? enableConfirmation(!account.enabled) : null
   return <AlertDialog open={account !== null} onOpenChange={onOpenChange}>
-    {account && text && <AlertDialogContent aria-busy={busy}>
+    {account && text && <AlertDialogContent size="sm" aria-busy={busy}>
       <AlertDialogHeader>
+        <AlertDialogMedia className={account.enabled ? 'bg-destructive/10 text-destructive' : undefined}>
+          {account.enabled ? <CircleAlert aria-hidden /> : <Play aria-hidden />}
+        </AlertDialogMedia>
         <AlertDialogTitle>{text.title} {accountLabel(account)}？</AlertDialogTitle>
         <AlertDialogDescription>{text.description}</AlertDialogDescription>
       </AlertDialogHeader>
       {error && <Alert variant="destructive"><AlertTitle>{text.title}失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
       <AlertDialogFooter>
-        <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
-        <AlertDialogAction variant={!account.enabled ? 'destructive-solid' : undefined} disabled={busy} onClick={event => {
+        <AlertDialogCancel variant="ghost" disabled={busy}>取消</AlertDialogCancel>
+        <AlertDialogAction variant={confirmAccent(account.enabled)} disabled={busy} onClick={event => {
           event.preventDefault()
           void confirm()
         }}>
-          {busy && <Spinner data-icon="inline-start" />}{busy ? text.working : text.confirm}
+          {busy ? <Spinner data-icon="inline-start" /> : account.enabled
+            ? <CircleAlert data-icon="inline-start" aria-hidden />
+            : <Play data-icon="inline-start" aria-hidden />}
+          {busy ? text.working : text.confirm}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>}

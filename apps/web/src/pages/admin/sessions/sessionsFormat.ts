@@ -1,7 +1,8 @@
-/** 会话记录页的展示映射：徽标文案 / 颜色、时间与大小格式化。 */
+/** 会话记录页的展示映射：徽标文案 / ReUI 变体、时间与大小格式化。 */
 import { fmtMs, type SessionCounts, type SessionKind, type SessionRole, type SessionRoleSource, type SessionTrace } from './sessionsApi'
 
-export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'info' | 'warning' | 'premium' | 'outline' | 'ghost'
+/** 会话页只使用浅色状态徽章与中性轮廓徽章。 */
+export type BadgeVariant = 'outline' | 'primary-light' | 'info-light' | 'warning-light' | 'destructive-light' | 'success-light'
 
 const KIND_LABELS: Record<SessionKind, string> = { dm: '私聊', group: '群聊', system: '系统', unknown: '未知' }
 
@@ -9,24 +10,10 @@ export function kindLabel(kind: SessionKind | string): string {
   return KIND_LABELS[kind as SessionKind] ?? '未知'
 }
 
-export function kindBadgeVariant(kind: SessionKind | string): BadgeVariant {
-  if (kind === 'dm') return 'info'
-  if (kind === 'group') return 'default'
-  if (kind === 'system') return 'outline'
-  return 'secondary'
-}
-
 const ROLE_LABELS: Record<SessionRole, string> = { admin: '管理员', team: '团队成员', guest: '游客' }
 
 export function roleLabel(role: SessionRole | string): string {
   return ROLE_LABELS[role as SessionRole] ?? '未识别'
-}
-
-export function roleBadgeVariant(role: SessionRole | string): BadgeVariant {
-  if (role === 'admin') return 'premium'
-  if (role === 'team') return 'info'
-  if (role === 'guest') return 'secondary'
-  return 'outline'
 }
 
 /** 角色展示来源的说明：接口带 roleSource 时标注角色信息的出处。 */
@@ -58,11 +45,7 @@ export function sourceLabel(source: string): string {
 }
 
 export function sourceBadgeVariant(source: string): BadgeVariant {
-  if (source === 'trajectory') return 'default'
-  if (source === 'session_map' || source === 'acp_sessions') return 'info'
-  if (source === 'chat' || source === 'questions') return 'secondary'
-  if (source === 'records') return 'warning'
-  if (source === 'idle') return 'outline'
+  if (source === 'records') return 'warning-light'
   return 'outline'
 }
 
@@ -90,12 +73,11 @@ export function outcomeLabel(outcome: string): string {
 }
 
 export function outcomeBadgeVariant(outcome: string): BadgeVariant {
-  if (outcome === 'replied') return 'default'
-  if (outcome === 'failed') return 'destructive'
-  // 被拒绝是策略拦截的预期结果，按设计稿用警示色，不与执行失败同级。
-  if (outcome === 'denied') return 'warning'
-  if (outcome === 'loop_guard') return 'warning'
-  if (outcome === 'buffered' || outcome === 'queued') return 'info'
+  if (outcome === 'replied') return 'outline'
+  if (outcome === 'failed') return 'destructive-light'
+  // 被拒绝是策略拦截的预期结果，不与执行失败同级。
+  if (outcome === 'denied' || outcome === 'loop_guard') return 'warning-light'
+  if (outcome === 'buffered' || outcome === 'queued') return 'info-light'
   return 'outline'
 }
 
@@ -118,9 +100,9 @@ export function traceBadge(trace: SessionTrace | null): { label: string; variant
     if (trace.coverage === 'replies') {
       return { label: '仅问答', variant: 'outline', title: trace.reason || '有回复记录，但没有工具调用步骤' }
     }
-    return { label: '有轨迹', variant: 'default', title: trace.reason || `已记录 ${trace.steps} 个执行过程步骤` }
+    return { label: '有轨迹', variant: 'outline', title: trace.reason || `已记录 ${trace.steps} 个执行过程步骤` }
   }
-  return { label: '无轨迹', variant: 'warning', title: trace.reason || '升级前的历史数据没有执行过程记录' }
+  return { label: '无轨迹', variant: 'warning-light', title: trace.reason || '升级前的历史数据没有执行过程记录' }
 }
 
 export function turnKindLabel(kind: string): string {
@@ -130,9 +112,8 @@ export function turnKindLabel(kind: string): string {
 }
 
 export function turnKindBadgeVariant(kind: string): BadgeVariant {
-  if (kind === 'push') return 'warning'
-  if (kind === 'skip') return 'outline'
-  return 'secondary'
+  if (kind === 'push') return 'warning-light'
+  return 'outline'
 }
 
 export function stepKindLabel(kind: string): string {

@@ -3,7 +3,9 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
     "strict": true,
     "noImplicitOverride": true,
     "noUncheckedIndexedAccess": true,
@@ -16,8 +18,22 @@
     "rootDir": "apps/smbot/src",
     "declaration": true,
     "sourceMap": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@/*": [
+        "./apps/web/src/*"
+      ]
+    }
   },
-  "include": ["apps/smbot/src/**/*.ts"],
-  "exclude": ["apps/smbot/src/**/*.test.ts", "apps/web/**", "dist", "node_modules"]
+  "include": [
+    "apps/smbot/src/**/*.ts"
+  ],
+  "exclude": [
+    "apps/smbot/src/**/*.test.ts",
+    "apps/web/**",
+    "dist",
+    "node_modules"
+  ]
 }

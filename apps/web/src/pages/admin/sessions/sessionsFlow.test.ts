@@ -58,18 +58,18 @@ describe('会话页纯状态逻辑（node 环境，不渲染组件）', () => {
   })
 
   it('角色展示视图：接口角色名优先，旧接口回退三档标签；记录来源用警示色', () => {
-    // 现行策略的自定义角色：展示策略角色名，配色沿用三档
+    // 现行策略的自定义角色：展示策略角色名，角色是事实标签，统一用中性轮廓徽章
     expect(roleDisplayOf({ role: 'team', roleId: 'devops', roleLabel: '运维', roleSource: 'policy', roleNote: '' })).toEqual({
-      label: '运维', note: '', variant: 'info', title: '运维 · 角色 devops · 现行策略',
+      label: '运维', note: '', variant: 'outline', title: '运维 · 角色 devops · 现行策略',
     })
     // 已撤权：标签来自获准记录，note 如实标注，配色改警示
     const revoked = roleDisplayOf({ role: 'guest', roleId: '', roleLabel: '运维', roleSource: 'recorded', roleNote: '当前策略已无此授权（已撤权），角色按获准记录显示' })
     expect(revoked.label).toBe('运维')
     expect(revoked.note).toContain('已撤权')
-    expect(revoked.variant).toBe('warning')
+    expect(revoked.variant).toBe('warning-light')
     expect(revoked.title).toContain('获准记录')
     // 旧接口没有角色字段：回退三档标签
-    expect(roleDisplayOf({ role: 'admin' })).toMatchObject({ label: '管理员', variant: 'premium' })
+    expect(roleDisplayOf({ role: 'admin' })).toMatchObject({ label: '管理员', variant: 'outline' })
     expect(roleDisplayOf({ role: '' })).toEqual({ label: '', note: '', variant: 'outline', title: '' })
     // 迁移期旧名单口径
     expect(roleDisplayOf({ role: 'team', roleSource: 'legacy' }).title).toBe('团队成员 · 旧名单（迁移期）')

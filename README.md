@@ -92,13 +92,13 @@ ServiceManagerBot/
 
 ## 管理后台前端（apps/web）
 
-- 前端组件统一依赖 Shadcn。先复用 `apps/web/src/components/ui/` 与现有业务封装，已有控件不得重复手写。缺少组件时先查官方 Shadcn 注册项，再按 `components.json` 引入。Radix、Lucide 与 Sonner 沿用现有依赖，不引入第二套组件库。完整约束见 `Agent.md`。
-- 后台当前红色品牌主题继续保留。根 `DESIGN.md` 的绿色规范只作历史参考，冲突时以 `docs/admin-ui-design-md.md` 与现有语义令牌为准，这不表示全站更换主题。
-- 颜色只取 `apps/web/src/index.css` 的语义令牌。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名。深色面板与品牌横幅另有 `surface-dark-*` 和 `banner-*` 令牌。
+- 前端组件统一走 ReUI（`components.json` 的风格为 `radix-nova`）：基础控件是 ReUI 风格下的 shadcn 组件，位于 `apps/web/src/components/ui/`；ReUI 原语（badge、alert、frame、data-grid 等）位于 `apps/web/src/components/reui/`。先复用这两个安装目录与现有业务封装，已有控件不得重复手写。缺少组件时只用项目命令 `npm run reui -- add <名称>` 引入（文件自动落到 `apps/web/src/`，安装产物不手改），不手工复制。Lucide 与 Sonner 沿用现有依赖；只使用 ReUI 的免费组件与示例，不引入第二套组件库。完整约束见 `Agent.md` 与根 `DESIGN.md`，写界面时先读项目内 Skill `.agents/skills/reui/`。
+- 后台保留红色品牌、深色侧栏与浅灰画布。根 `DESIGN.md` 是现行设计规范（ReUI 外观基线加本项目的颜色、排版与组件规则）；`docs/admin-ui-design-md.md`、`docs/admin-ui-oil-design.md` 是历史记录，冲突时以 `DESIGN.md`、`Agent.md` 与 `index.css` 的语义令牌为准。
+- 颜色只取 `apps/web/src/index.css` 的语义令牌（含 ReUI 的 success / info / warning / destructive 扩展令牌）。`:root` 对应浅色，`.dark` 对应深色，两种主题共用同一套类名，页面里不写 `dark:` 覆盖。品牌横幅另有 `banner-*` 令牌。
 - 主题切换由 `next-themes` 提供，支持浅色、深色和跟随系统，存储键为 `smbot-theme`。`apps/web/index.html` 的内联脚本在 React 挂载前应用主题以避免首屏闪烁，解析规则与 `apps/web/src/lib/theme.ts` 一致。
-- 壳层沿用现有 shadcn Sidebar 的 inset 工作区。头像账户菜单与搜索放在右侧工作区顶栏左侧，主题切换放在侧栏底部。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
+- 壳层沿用 shadcn Sidebar 的 inset 工作区（ReUI 风格下的版本）。侧栏左上角是工作区名「服务经理智能工作台」，左下角是账户入口；顶栏最左是面包屑（当前页面导航），右侧从左到右是搜索与主题切换。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理，管理员工作区不显示面向平台页面的搜索。
 - 账户菜单包含用户信息、修改密码与退出登录。用户信息可编辑显示名并由后台持久化，登录名保留；修改密码与退出登录沿用现有流程，菜单内不切换账号，也不提供头像上传。
-- `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、硬编码颜色、`space-x/y-*` 和页面里的 `dark:` 覆盖都会让测试失败。
+- `apps/web/src/ui-conventions.test.ts` 是约定守卫。原生控件、手写面板、硬编码颜色、`space-x/y-*`、页面里的 `dark:` 覆盖、部件上的尺寸类和旧版私有变体都会让测试失败。
 
 ## 使用要点
 
@@ -121,7 +121,7 @@ ServiceManagerBot/
 
 平台用户完成首次改密后，可调用既有后台业务接口；现有后台业务 API 只要求有效平台 Cookie 会话或既有管理 Bearer，不按 `admin`/`user` 角色逐接口授权。权限包含消息路由策略与人员名单读写、非密钥配置、助手与主机管理、提示词与模板、消息推送及个人推送/MCP 凭据、会话/日志/审计查看和本应用 PM2 操作。本功能新增的助手相关接口在此之上按资源归属校验：普通成员只能查看、管理、连接测试和使用自己名下的主机与助手，管理员在服务端可访问全量资源，界面入口不在本次范围；WeLink AK/SK 与 SSH 私钥不回显，WeLink 身份只显示是否已配置，SSH 设置只展示公钥。会话、日志、审计和访问策略等共享视图仍由平台用户共享可见，不按助手归属过滤。账号管理名册、创建、重置和停用/启用接口只接受已完成首次改密的管理员登录会话，Bearer 一律 403。只应向已获准承担上述共享管理能力的人员发放平台账号。
 
-每个账号有一个显示名，显示在顶栏左侧的账户菜单和头像上：默认取管理员录入的姓名，没有姓名时取登录账号；本人可在账户菜单「用户信息」里修改（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录账号、密码与会话都不受影响。账户菜单另有修改密码与退出登录。
+每个账号有一个显示名，显示在侧栏左下角的账户入口与账户菜单里：默认取管理员录入的姓名，没有姓名时取登录账号；本人可在账户菜单「用户信息」里修改（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录账号、密码与会话都不受影响。账户菜单另有修改密码与退出登录。
 
 平台工作区侧栏 8 个页面，按分组为：
 

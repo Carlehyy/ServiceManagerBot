@@ -4,154 +4,153 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * 设计令牌 → 工具类。外观基线是 ReUI 的 radix-nova 风格（components.json），
+ * 这里只定义语义令牌：品牌红、深色侧栏、浅灰画布与白卡片，以及 ReUI 的扩展状态令牌。
+ * 规则见 DESIGN.md：页面只使用这些令牌，不新增页面私有的颜色变量。
+ */
 @theme inline {
-    --font-heading: var(--font-sans);
     --font-sans: 'Inter', 'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-heading: var(--font-sans);
     --font-numeric: 'Inter', var(--font-sans);
     --font-mono: ui-monospace, Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace;
+
+    /* 表面与文字 */
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+
+    /* 品牌与强调 */
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+
+    /* 状态（ReUI 扩展令牌）：*-foreground 用于同色底上的文字，裸色用于底、边、图标与圆点 */
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
     --color-success: var(--success);
+    --color-success-foreground: var(--success-foreground);
+    --color-info: var(--info);
+    --color-info-foreground: var(--info-foreground);
     --color-warning: var(--warning);
-    --color-hot: var(--hot);
-    --color-cold: var(--cold);
-    --color-warm: var(--warm);
-    --color-premium: var(--premium);
-    --color-mint: var(--mint);
-    --color-green-strong: var(--green-strong);
-    --color-warning-surface: var(--warning-surface);
+    --color-warning-foreground: var(--warning-foreground);
+    --color-focus: var(--focus);
+    --color-focus-foreground: var(--focus-foreground);
+    --color-invert: var(--invert);
+    --color-invert-foreground: var(--invert-foreground);
+
+    /* 代码块与侧栏 */
     --color-code: var(--code);
     --color-code-foreground: var(--code-foreground);
-    --color-primary-hover: var(--primary-hover);
-    --color-destructive-solid: var(--destructive-solid);
-    --color-destructive-solid-foreground: var(--destructive-solid-foreground);
-    --color-sidebar-ring: var(--sidebar-ring);
-    --color-sidebar-border: var(--sidebar-border);
-    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-    --color-sidebar-accent: var(--sidebar-accent);
-    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-    --color-sidebar-primary: var(--sidebar-primary);
-    --color-sidebar-foreground: var(--sidebar-foreground);
-    --color-sidebar: var(--sidebar);
-    --color-sidebar-hover: var(--sidebar-hover);
-    --color-sidebar-hover-foreground: var(--sidebar-hover-foreground);
-    --color-surface-dark: var(--surface-dark);
-    --color-surface-dark-foreground: var(--surface-dark-foreground);
-    --color-surface-dark-muted: var(--surface-dark-muted);
-    --color-surface-dark-chip: var(--surface-dark-chip);
-    --color-surface-dark-chip-hover: var(--surface-dark-chip-hover);
+    /* 登录页品牌横幅：两种主题下都保持品牌红渐变 */
     --color-banner-from: var(--banner-from);
     --color-banner-to: var(--banner-to);
     --color-banner-foreground: var(--banner-foreground);
     --color-banner-chip: var(--banner-chip);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-hover: var(--sidebar-hover);
+    --color-sidebar-hover-foreground: var(--sidebar-hover-foreground);
     --color-scrollbar-thumb: var(--scrollbar-thumb);
-    --color-chart-5: var(--chart-5);
-    --color-chart-4: var(--chart-4);
-    --color-chart-3: var(--chart-3);
-    --color-chart-2: var(--chart-2);
-    --color-chart-1: var(--chart-1);
-    /* 作战地图：分区色一组（实色条、条上的文字、模块淡底）。 */
+
+    /* 作战地图专属身份色：一组地图蓝（实色条、条上的文字、模块淡底、淡底上的标题）。 */
     --color-map-accent: var(--map-accent);
     --color-map-accent-foreground: var(--map-accent-foreground);
     --color-map-soft: var(--map-soft);
-    --color-ring: var(--ring);
-    --color-input: var(--input);
-    --color-border: var(--border);
-    --color-destructive: var(--destructive);
-    --color-accent-foreground: var(--accent-foreground);
-    --color-accent: var(--accent);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-secondary-foreground: var(--secondary-foreground);
-    --color-secondary: var(--secondary);
-    --color-primary-foreground: var(--primary-foreground);
-    --color-primary: var(--primary);
-    --color-popover-foreground: var(--popover-foreground);
-    --color-popover: var(--popover);
-    --color-card-foreground: var(--card-foreground);
-    --color-card: var(--card);
-    --color-foreground: var(--foreground);
-    --color-background: var(--background);
-    --radius-sm: 8px;
-    --radius-md: 10px;
-    --radius-lg: 12px;
-    --radius-xl: 16px;
-    --radius-2xl: 20px;
-    --radius-3xl: 24px;
-    --radius-4xl: 28px;
-    --shadow-lift: var(--shadow-lift-value);
-    --shadow-overlay: var(--shadow-overlay-value);
-    --shadow-card: var(--shadow-card-value);
+    --color-map-title: var(--map-title);
+
+    /* 圆角阶梯随 --radius 推导：控件 rounded-lg 10px，Card / Frame rounded-xl 14px */
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --radius-2xl: calc(var(--radius) + 8px);
+    --radius-3xl: calc(var(--radius) + 12px);
+    --radius-4xl: calc(var(--radius) + 16px);
 }
 
-/* 浅色（默认）：深色导航、红色品牌操作、浅灰画布与圆角白卡片。 */
+/* 浅色（默认）：深色导航、红色品牌操作、浅灰画布与白卡片。 */
 :root {
     color-scheme: light;
+    --radius: 0.625rem;
     --background: #f5f6fa;
     --foreground: #20232d;
     --card: #ffffff;
     --card-foreground: #20232d;
     --popover: #ffffff;
     --popover-foreground: #20232d;
-    --primary: #ec4141;
+    /* 画布是浅灰，所以中性底色都要比画布再深一档，ghost 悬停、次级按钮与描边按钮才看得见。 */
+    --muted: #eceef4;
+    --muted-foreground: #5f6673;
+    --secondary: #e6e9f0;
+    --secondary-foreground: #2b3040;
+    --border: #dadde5;
+    --input: #d5d9e2;
+    /* 焦点环用中性色：在红色实心按钮和白色输入框上都清晰可辨。 */
+    --ring: var(--color-zinc-500);
+    /* 品牌红取 #d83434：白字对比度 4.71:1，主按钮与侧栏选中态达到正文级的 AA 要求。 */
+    --primary: #d83434;
+    /* 主按钮悬停态的实色：安装版把底色调成 80% 透明，浅色下白字对比度不足（覆盖规则见文件末尾）。 */
+    --primary-hover: #c93232;
     --primary-foreground: #ffffff;
-    --primary-hover: #c82f3b;
-    --secondary: #f5f6fa;
-    --secondary-foreground: #666d7a;
-    --muted: #f5f6fa;
-    --muted-foreground: #666d7a;
     --accent: #fdebec;
     --accent-foreground: #c82f3b;
     --destructive: #b42318;
-    --destructive-solid: #b42318;
-    --destructive-solid-foreground: #ffffff;
-    --border: #eceef3;
-    --input: #e2e5eb;
-    --ring: #c82f3b;
-    --success: #27ae72;
-    --warning: #9f5c0c;
-    --warning-surface: #fff5e8;
-    --hot: #b42318;
-    --cold: #4c88e8;
-    --warm: #f0a43c;
-    --premium: #7457dd;
-    /* 兼容既有类名：mint / green-strong 现在承载品牌浅底与深红。 */
-    --mint: #fdebec;
-    --green-strong: #c82f3b;
-    --code: #f5f6fa;
+    --code: #f0f2f6;
     --code-foreground: #20232d;
-    --chart-1: #ec4141;
-    --chart-2: #4c88e8;
-    --chart-3: #f0a43c;
-    --chart-4: #b42318;
-    --chart-5: #7457dd;
+    /* 横幅渐变两端与胶囊底都保证白字 ≥ 4.5:1（4.71 / 6.48 / 6.31），横幅文字一律不透明。 */
+    --banner-from: #d83434;
+    --banner-to: #b02a3a;
+    --banner-foreground: #ffffff;
+    --banner-chip: #b5283a;
     /* 作战地图沿用变更知识地图的蓝色；想与品牌红一致时只改这里。 */
     --map-accent: #1890ff;
     --map-accent-foreground: #ffffff;
     --map-soft: rgba(24, 144, 255, 0.08);
-    --radius: 0.625rem;
+    /* 淡底上的文字色：填充色直接当字色对比度不够，文字用更深的一档（深色模式用更浅的一档）。 */
+    --map-title: #0958d9;
+    /* 侧栏文字提亮到 #b4b7c3：Sidebar 自带的分组标签是 /70 透明，合成后仍达到 4.77:1。 */
     --sidebar: #1d1e26;
-    --sidebar-foreground: #a9acb8;
-    --sidebar-primary: #ec4141;
+    --sidebar-foreground: #b4b7c3;
+    --sidebar-primary: #d83434;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #ec4141;
+    --sidebar-accent: #d83434;
     --sidebar-accent-foreground: #ffffff;
     --sidebar-border: #32333d;
-    --sidebar-ring: #f0777c;
+    --sidebar-ring: var(--ring);
     --sidebar-hover: rgba(255, 255, 255, 0.05);
     --sidebar-hover-foreground: #ffffff;
-    /* 深色面板（运行日志）与品牌横幅：两种主题下都保持深色 / 品牌红。 */
-    --surface-dark: #1d1e26;
-    --surface-dark-foreground: #ffffff;
-    --surface-dark-muted: #a9acb8;
-    --surface-dark-chip: rgba(255, 255, 255, 0.1);
-    --surface-dark-chip-hover: #34353f;
-    --banner-from: #ef4b4b;
-    --banner-to: #d03c4b;
-    --banner-foreground: #ffffff;
-    --banner-chip: #c53444;
     --scrollbar-thumb: #c4c7cf;
-    --shadow-lift-value: rgba(32, 35, 45, 0.05) 0 6px 20px;
-    --shadow-overlay-value: rgba(0, 0, 0, 0.3) -1px 11px 15px -11px;
-    --shadow-card-value: rgba(32, 35, 45, 0.035) 0 6px 20px;
+    /* ReUI 状态令牌（官方浅色取值） */
+    --destructive-foreground: var(--color-red-800);
+    --success: var(--color-emerald-500);
+    --success-foreground: var(--color-emerald-900);
+    --info: var(--color-violet-500);
+    --info-foreground: var(--color-violet-900);
+    --warning: var(--color-yellow-500);
+    --warning-foreground: var(--color-yellow-900);
+    /* ReUI Badge 的 focus 变体依赖；ReUI 主题未给出取值，这里补齐为天蓝色系。 */
+    --focus: var(--color-sky-500);
+    --focus-foreground: var(--color-sky-900);
+    --invert: var(--color-zinc-900);
+    --invert-foreground: var(--color-zinc-50);
 }
 
 /* 深色：保留品牌红与深色侧栏，提高次级文字与状态色的对比度。 */
@@ -163,75 +162,83 @@
     --card-foreground: #e7e9ee;
     --popover: #202129;
     --popover-foreground: #e7e9ee;
-    --primary: #ef4f4f;
-    --primary-foreground: #ffffff;
-    --primary-hover: #f2626a;
-    --secondary: #26272f;
-    --secondary-foreground: #a3a8b4;
     --muted: #23242b;
-    --muted-foreground: #8f94a1;
-    --accent: #33232a;
-    --accent-foreground: #ff9da4;
-    --destructive: #ff7b72;
-    --destructive-solid: #d9363e;
-    --destructive-solid-foreground: #ffffff;
+    --muted-foreground: #9298a6;
+    --secondary: #26272f;
+    --secondary-foreground: #d2d6df;
     --border: #2b2d36;
     --input: #34363f;
-    --ring: #ff8a90;
-    --success: #3ecf8e;
-    --warning: #f3b25c;
-    --warning-surface: #2d2518;
-    --hot: #ff7b72;
-    --cold: #7ab0ff;
-    --warm: #f6b355;
-    --premium: #a894ff;
-    --mint: #33232a;
-    --green-strong: #ff9da4;
+    --ring: var(--color-zinc-400);
+    --primary: #da3636;
+    --primary-foreground: #ffffff;
+    --accent: #33232a;
+    --accent-foreground: #ff9da4;
+    /* 比安装版的 #ff7b72 提亮一档：红色淡底按钮与徽章上的文字在深色下才过 4.5:1。 */
+    --destructive: #ff9f98;
     --code: #111216;
     --code-foreground: #e7e9ee;
-    --chart-1: #ef4f4f;
-    --chart-2: #7ab0ff;
-    --chart-3: #f6b355;
-    --chart-4: #ff7b72;
-    --chart-5: #a894ff;
+    --banner-from: #d63535;
+    --banner-to: #a8262e;
+    --banner-foreground: #ffffff;
+    --banner-chip: #ab2830;
     /* 深色下实色条不变，模块淡底略加深，保证淡底上的标题读得清。 */
     --map-soft: rgba(24, 144, 255, 0.13);
+    --map-title: #1890ff;
     --sidebar: #18191f;
-    --sidebar-foreground: #a9acb8;
-    --sidebar-primary: #ef4f4f;
+    --sidebar-foreground: #b4b7c3;
+    --sidebar-primary: #da3636;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #ef4f4f;
+    --sidebar-accent: #da3636;
     --sidebar-accent-foreground: #ffffff;
     --sidebar-border: #2a2b33;
-    --sidebar-ring: #f0777c;
+    --sidebar-ring: var(--ring);
     --sidebar-hover: rgba(255, 255, 255, 0.07);
     --sidebar-hover-foreground: #ffffff;
-    --surface-dark: #1b1c22;
-    --surface-dark-foreground: #ffffff;
-    --surface-dark-muted: #a9acb8;
-    --surface-dark-chip: rgba(255, 255, 255, 0.08);
-    --surface-dark-chip-hover: #34353f;
-    --banner-from: #d94545;
-    --banner-to: #b93241;
-    --banner-foreground: #ffffff;
-    --banner-chip: #b0313f;
     --scrollbar-thumb: #3a3c46;
-    --shadow-lift-value: rgba(0, 0, 0, 0.4) 0 6px 20px;
-    --shadow-overlay-value: rgba(0, 0, 0, 0.6) -1px 11px 15px -11px;
-    --shadow-card-value: rgba(0, 0, 0, 0.35) 0 6px 20px;
+    /* ReUI 状态令牌（官方深色取值） */
+    --destructive-foreground: var(--color-red-600);
+    --success: var(--color-emerald-500);
+    --success-foreground: var(--color-emerald-600);
+    --info: var(--color-violet-500);
+    --info-foreground: var(--color-violet-600);
+    --warning: var(--color-yellow-500);
+    --warning-foreground: var(--color-yellow-600);
+    --focus: var(--color-sky-500);
+    --focus-foreground: var(--color-sky-600);
+    --invert: var(--color-zinc-700);
+    --invert-foreground: var(--color-zinc-50);
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
   html { @apply font-sans; }
   body { @apply bg-background text-foreground antialiased; font-size: 14px; font-weight: 400; }
-  h1, h2, h3 { @apply text-foreground; font-weight: 700; letter-spacing: 0; }
+  h1, h2, h3 { @apply text-foreground; letter-spacing: 0; }
   button, input, textarea, select { font: inherit; }
   button, a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
   input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
-  code { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-[12px] font-medium text-foreground; }
+  code { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-xs font-medium text-foreground; }
   pre { @apply font-mono; }
-  ::selection { @apply bg-mint text-green-strong; }
+  ::selection { @apply bg-accent text-accent-foreground; }
+}
+
+/* —— 安装版部件里写死的透明度带来的对比度缺口：不改安装产物，在主题层按实测补齐 —— */
+/* 主按钮悬停：安装版把底色调成 80% 透明，浅色下白字只剩 3.6:1；换成实色的深一档（5.3:1）。 */
+:root:not(.dark) [data-slot="button"][data-variant="default"]:hover:not(:disabled) { background-color: var(--primary-hover); }
+/* 未激活的标签页：安装版用 60% 的前景色，浅色底上只有 4.0:1；提到 68%（5.1:1）。 */
+:root:not(.dark) [data-slot="tabs-trigger"]:not([data-state="active"]) { color: color-mix(in oklch, var(--foreground) 68%, transparent); }
+/* 说明文字避免末行只剩一两个字（浏览器支持时生效）。 */
+[data-slot="dialog-description"], [data-slot="field-description"], [data-slot="alert-description"],
+[data-slot="frame-description"], [data-slot="empty-description"] { text-wrap: pretty; }
+
+/* —— 侧栏菜单项的悬停：安装版把悬停底色也指向选中色（实色品牌红），悬停的红块会和相邻的选中项贴在一起 —— */
+/* 悬停与展开按钮改用半透明的 --sidebar-hover，红色只留给选中项与按下的一刻（按下态不在这个选择器里，仍是安装版的选中色）。 */
+[data-sidebar="menu-button"]:not([data-active="true"]):hover:not(:active),
+[data-sidebar="menu-sub-button"]:not([data-active="true"]):hover:not(:active),
+[data-sidebar="menu-action"]:hover:not(:active),
+[data-sidebar="group-action"]:hover:not(:active) {
+  background-color: var(--sidebar-hover);
+  color: var(--sidebar-hover-foreground);
 }
 
 /* 滚动条 gutter 移到内容滚动区（App.tsx），文档级不再滚动，避免右侧空白槽顶满全屏。 */
@@ -239,7 +246,8 @@ html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !im
 
 .font-numeric { font-family: var(--font-numeric); font-variant-numeric: tabular-nums; }
 
-.admin-page-enter { animation: admin-page-enter 220ms cubic-bezier(.22,.8,.3,1) both; }
+/* 页面切换入场：只动 transform / opacity，200ms，每个视图仅此一个动画。 */
+.admin-page-enter { animation: admin-page-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 @keyframes admin-page-enter {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }

@@ -4,13 +4,15 @@
  * 与机器人访问名单（Bot ACL）互不掺和。
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Search, UserRoundSearch } from 'lucide-react'
+import { Check, Search, UserRoundSearch, X } from 'lucide-react'
 import { ApiError } from '@/lib/api'
-import { searchPushRecipients, type PushEmployee } from './pushApi'
+import { EmptyState } from '@/components/layout'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { searchPushRecipients, type PushEmployee } from './pushApi'
 
 export const RECIPIENT_MIN_QUERY = 2
 /** 后端 search 关键词长度上限（归一后 2-80 字符）；输入框直接限长避免越界报错。 */
@@ -72,12 +74,22 @@ export function RecipientSearchInput({ value, onChange, placeholder, disabled, i
   disabled?: boolean
   id?: string
 }) {
-  return <div className="relative">
-    <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-    <Input id={id} className="pl-9" value={value} disabled={disabled} maxLength={RECIPIENT_MAX_QUERY}
-      aria-label={id ? undefined : placeholder ?? '姓名 / 工号 / WeLink 账号'}
+  return <InputGroup>
+    <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+    <InputGroupInput id={id} value={value} disabled={disabled} maxLength={RECIPIENT_MAX_QUERY}
+      aria-label={placeholder ?? '姓名 / 工号 / WeLink 账号'}
       placeholder={placeholder ?? '姓名 / 工号 / WeLink 账号'}
       onChange={e => onChange(e.target.value)} />
+  </InputGroup>
+}
+
+function RecipientResultsLoading() {
+  return <div role="status" aria-live="polite" className="flex flex-col gap-3">
+    <span className="sr-only">正在检索通讯录…</span>
+    {[0, 1, 2].map(item => <div key={item} className="flex items-center gap-3">
+      <Skeleton className="size-8 shrink-0" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-28" /><Skeleton className="h-3 w-44 max-w-full" /></div>
+    </div>)}
   </div>
 }
 
@@ -85,7 +97,7 @@ export function RecipientSearchInput({ value, onChange, placeholder, disabled, i
  * 检索结果列表：一次一条流（单选高亮），由 onPick 决定单选或多选行为；
  * 传入 trailing 时每行右侧改放自定义操作（如「白名单 / 黑名单」），整行不再可点。
  */
-export function RecipientResults({ query, state, selectedAccounts, onPick, maxRows, action, trailing }: {
+export function RecipientResults({ query, state, selectedAccounts, onPick, maxRows, action, trailing, onRetry }: {
   query: string
   state: RecipientSearchState
   selectedAccounts?: string[]
@@ -95,55 +107,46 @@ export function RecipientResults({ query, state, selectedAccounts, onPick, maxRo
   action?: ReactNode
   /** 每行右侧的操作区；提供后整行不再作为按钮。 */
   trailing?: (employee: PushEmployee) => ReactNode
+  onRetry?: () => void
 }) {
   if (query.trim().length < RECIPIENT_MIN_QUERY) {
-    return <p className="rounded-lg border border-dashed p-3 text-xs leading-5 text-muted-foreground">
-      输入至少 {RECIPIENT_MIN_QUERY} 个字符在线检索员工目录（只返回在职人员）；可用姓名、工号或 WeLink 账号。
-    </p>
+    return <EmptyState icon={<Search />} title="检索在职同事"
+      desc={`输入至少 ${RECIPIENT_MIN_QUERY} 个字符，可用姓名、工号或 WeLink 账号在线检索。`} />
   }
-  if (state.status === 'loading') {
-    return <p className="flex items-center gap-2 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-      <Spinner className="size-3.5" />正在检索通讯录…
-    </p>
-  }
+  if (state.status === 'loading') return <RecipientResultsLoading />
   if (state.status === 'error') {
-    return <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-      <p>{state.error || '检索失败'}</p>
+    return <div className="flex flex-col gap-2">
+      <Alert variant="destructive">
+        <AlertTitle>员工目录检索失败</AlertTitle>
+        <AlertDescription>{state.error || '检索失败'}</AlertDescription>
+        {onRetry && <AlertAction><Button type="button" variant="outline" size="sm" onClick={onRetry}>重试</Button></AlertAction>}
+      </Alert>
       {action}
     </div>
   }
   if (state.status === 'idle') return null
   if (state.employees.length === 0) {
-    return <p className="flex items-center gap-2 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-      <UserRoundSearch className="size-4" aria-hidden />没有匹配「{query.trim()}」的在职同事
-    </p>
+    return <EmptyState icon={<UserRoundSearch />} title={`没有匹配「${query.trim()}」的在职同事`} desc="请检查关键词，或改用姓名、工号与 WeLink 账号检索。" />
   }
   const selected = new Set(selectedAccounts ?? [])
   return <div className={cn('overflow-hidden rounded-lg border', maxRows && 'max-h-72 overflow-y-auto')}>
     <ul className="divide-y">
       {state.employees.map(employee => {
         const active = selected.has(employee.account)
+        const detail = [employee.employeeNo, employee.account, employee.department].filter(Boolean).join(' · ') || '—'
+        const label = [employee.name || '（未命名）', detail].join('，')
         const body = <>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium">{employee.name || '（未命名）'}</span>
-            <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">
-              {[employee.employeeNo, employee.account].filter(Boolean).join(' · ') || '—'}
-            </span>
-            {employee.department && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{employee.department}</span>}
-          </span>
-          {employee.account && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">WeLink</span>}
-          {active && <Check className="size-4 shrink-0 text-green-strong" aria-hidden />}
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{employee.name || '（未命名）'}</span>
+          <span className="min-w-0 flex-[2] truncate text-xs text-muted-foreground">{detail}</span>
+          {active && <Check aria-hidden />}
         </>
         return <li key={employee.account || employee.employeeNo || employee.name}>
           {trailing
-            ? <div className={cn('flex w-full items-center gap-3 px-3 py-2 text-left whitespace-normal', active && 'bg-mint')}>
+            ? <div className={cn('flex w-full items-center gap-3 px-3 py-2 text-left whitespace-normal', active && 'bg-accent text-accent-foreground')} aria-label={label}>
               {body}{trailing(employee)}
             </div>
-            : <Button type="button" variant="ghost" aria-pressed={active} onClick={() => onPick?.(employee)}
-              className={cn(
-                'h-auto w-full items-center justify-start gap-3 rounded-none px-3 py-2 text-left font-normal whitespace-normal',
-                active ? 'bg-mint hover:bg-mint' : 'hover:bg-muted',
-              )}>{body}</Button>}
+            : <Button type="button" variant="ghost" size="sm" aria-label={label} title={label} aria-pressed={active} onClick={() => onPick?.(employee)}
+              className={cn('w-full justify-start gap-3 text-left font-normal', active && 'bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground')}>{body}</Button>}
         </li>
       })}
     </ul>
@@ -172,10 +175,10 @@ export function RecipientChips({ employees, onRemove }: { employees: PushEmploye
   if (employees.length === 0) return <p className="text-xs text-muted-foreground">尚未选择白名单收件人</p>
   return <ul className="flex flex-wrap gap-1.5">
     {employees.map(employee => <li key={`${employee.account}|${employee.employeeNo}`}>
-      <Button type="button" variant="secondary" size="xs" className="font-mono" onClick={() => onRemove(employee.account)}
+      <Button type="button" variant="outline" size="xs" onClick={() => onRemove(employee.account)}
         aria-label={`移除 ${employee.name || employee.account}`}>
         {employee.name || employee.account}
-        <span className="text-muted-foreground" aria-hidden>×</span>
+        <X data-icon="inline-end" aria-hidden />
       </Button>
     </li>)}
   </ul>

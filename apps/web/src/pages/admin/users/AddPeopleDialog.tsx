@@ -10,8 +10,11 @@ import { useEffect, useState } from 'react'
 import { Ban, ChevronDown, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { DirectoryLoginPanel, type useDirectoryLogin } from '../push/DirectoryLogin'
 import { RecipientResults, RecipientSearchInput, type useRecipientSearch } from '../push/RecipientSearch'
@@ -56,8 +59,9 @@ export function AddPeopleDialog({ open, onOpenChange, draft, operators, update, 
   const block = new Set(draft.blocked.map(normId))
   const listed = [...white, ...block]
   const manualValid = normalizePersonId(manualId) !== null
+  const manualInvalid = Boolean(manualId) && !manualValid
   const directoryAction = search.status === 'error' && <div className="flex flex-wrap items-start gap-2">
-    <Button type="button" variant="outline" size="xs" onClick={refresh}>重试检索</Button>
+    <Button type="button" variant="outline" size="sm" onClick={refresh}>重试检索</Button>
     {search.errorCode === 'directory_unavailable'
       && <DirectoryLoginPanel login={login} onBegin={() => void begin()} onCancel={() => void cancel()} />}
   </div>
@@ -117,38 +121,44 @@ export function AddPeopleDialog({ open, onOpenChange, draft, operators, update, 
           }} />
       </div>
 
-      <Collapsible open={manualOpen} onOpenChange={setManualOpen} className="group rounded-lg border">
-        <CollapsibleTrigger asChild>
-          <Button type="button" variant="ghost"
-            className="h-auto w-full justify-start gap-2 rounded-lg px-3 py-2 text-left text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground">
-            <ChevronDown aria-hidden data-icon="inline-start" className="size-4 transition-transform group-data-[state=open]:rotate-180" />
-            搜不到？手动输入 WeLink 工号
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="border-t p-3">
-          <div className="flex flex-col gap-2">
-            <Input value={manualId} onChange={e => setManualId(e.target.value)} placeholder="例如 wx100001" aria-label="WeLink 工号"
-              aria-invalid={Boolean(manualId) && !manualValid} autoComplete="off" spellCheck={false}
-              onKeyDown={e => {
-                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
-                e.preventDefault()
-                if (manualValid) add('whitelist', manualId)
-              }} />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" size="sm" disabled={!manualValid} onClick={() => add('whitelist', manualId)}>
-                <UserPlus data-icon="inline-start" />加入白名单
+      <Collapsible open={manualOpen} onOpenChange={setManualOpen} className="group">
+        <Card size="sm">
+          <CardHeader>
+            <CollapsibleTrigger asChild>
+              <Button type="button" variant="ghost" className="w-full justify-start text-left">
+                <ChevronDown aria-hidden data-icon="inline-start" className="transition-transform group-data-[state=open]:rotate-180" />
+                搜不到？手动输入 WeLink 工号
               </Button>
-              <Button type="button" variant="outline" size="sm" disabled={!manualValid} onClick={() => add('blocklist', manualId)}>
-                <Ban data-icon="inline-start" />加入黑名单
-              </Button>
-            </div>
-            {manualId !== '' && !manualValid && <p className="text-xs text-destructive">不是有效的 WeLink 工号</p>}
-          </div>
-        </CollapsibleContent>
+            </CollapsibleTrigger>
+          </CardHeader>
+          <CollapsibleContent>
+            <CardContent className="flex flex-col gap-3">
+              <Field data-invalid={manualInvalid}>
+                <FieldLabel htmlFor="manual-person-id">WeLink 工号</FieldLabel>
+                <Input id="manual-person-id" value={manualId} onChange={e => setManualId(e.target.value)} placeholder="例如 wx100001"
+                  aria-label="WeLink 工号" aria-invalid={manualInvalid} aria-describedby={manualInvalid ? 'manual-person-id-error' : undefined}
+                  autoComplete="off" spellCheck={false} onKeyDown={e => {
+                    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                    e.preventDefault()
+                    if (manualValid) add('whitelist', manualId)
+                  }} />
+                {manualInvalid && <FieldError id="manual-person-id-error">不是有效的 WeLink 工号</FieldError>}
+              </Field>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" disabled={!manualValid} onClick={() => add('whitelist', manualId)}>
+                  <UserPlus data-icon="inline-start" />加入白名单
+                </Button>
+                <Button type="button" variant="outline" disabled={!manualValid} onClick={() => add('blocklist', manualId)}>
+                  <Ban data-icon="inline-start" />加入黑名单
+                </Button>
+              </div>
+            </CardContent>
+          </CollapsibleContent>
+        </Card>
       </Collapsible>
 
-      <DialogFooter>
-        <span className="mr-auto text-xs leading-5 text-muted-foreground">{added > 0 ? `本次已加入 ${added} 人` : '可连续添加多人'}</span>
+      <DialogFooter className="sm:items-center sm:justify-between">
+        <span className="text-xs text-muted-foreground">{added > 0 ? `本次已加入 ${added} 人` : '可连续添加多人'}</span>
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>完成</Button>
       </DialogFooter>
     </DialogContent>

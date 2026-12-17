@@ -9,10 +9,10 @@ import { PolicyPeopleTable } from './PeopleTable'
  * 本页不显示顶部保存条，保存入口在人员名单标题右侧，有未保存改动时才出现。
  */
 export function UsersPage() {
-  return <>
+  return <div className="flex flex-col gap-4">
     <PageHead title="消息路由" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
     <PolicyDraftFrame showOverview={false} statusBar={false}><PeopleSections /></PolicyDraftFrame>
-  </>
+  </div>
 }
 
 function PeopleSections() {

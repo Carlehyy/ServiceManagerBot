@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { PlatformUsersPage } from './PlatformUsersPage'
 import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
 import { PLATFORM_ROLE_LABELS } from './AddPlatformUserDialog'
-import { enableConfirmation } from './SetPlatformUserEnabledDialog'
+import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
 import { DEFAULT_PLATFORM_ROLE } from './platformUsersValidation'
 import type { PlatformAccount } from './platformUsersApi'
+// Vite 的 raw 导入：只读壳层源码，不执行 App（它会请求登录态）。
+import appSource from '../../../App.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -27,6 +29,8 @@ describe('平台用户静态渲染', () => {
     expect(html).toContain('用户管理')
     expect(html).toContain('添加用户')
     expect(html).toContain('正在加载用户列表')
+    expect(html).toContain('data-slot="frame"')
+    expect(count(html, 'data-slot="skeleton"')).toBe(5)
     expect(html).not.toContain('初始密码</')
     expect(html).not.toContain('一次性新密码')
   })
@@ -65,6 +69,11 @@ describe('平台用户静态渲染', () => {
     expect(html).not.toContain('重置密码：系统管理员')
   })
 
+  it('壳层把当前登录账号交给用户管理页：否则自己所在的一行会重新出现重置与停用', () => {
+    // App 按路由直接渲染页面组件；不传这个参数时表格按「没有当前账号」处理，上一条的保护就落空了。
+    expect(appSource).toContain('<PlatformUsersPage currentUsername={user.username} />')
+  })
+
   it('操作进行中禁用所有行内入口，防止过渡期重复提交', () => {
     const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
       users: [user, disabled], currentUsername: 'admin', pending: { kind: 'reset', id: user.id }, onReset: () => {}, onToggleEnabled: () => {},
@@ -85,6 +94,11 @@ describe('平台用户静态渲染', () => {
     // Radix Dialog 只在客户端挂载后经 Portal 渲染，静态渲染不输出内容；这里核对驱动下拉的数据。
     expect(DEFAULT_PLATFORM_ROLE).toBe('user')
     expect(PLATFORM_ROLE_LABELS).toEqual({ admin: '管理员', user: '普通成员' })
+  })
+
+  it('停用用红色强调、启用用主色：确认按钮跟着本次操作的后果走', () => {
+    expect(confirmAccent(true)).toBe('destructive')
+    expect(confirmAccent(false)).toBe('default')
   })
 
   it('停用 / 启用确认文案按目标状态说明后果，不夹带任何凭据值', () => {

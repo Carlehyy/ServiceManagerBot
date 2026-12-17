@@ -2,18 +2,20 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { CheckCircle2, KeyRound, Plus, Server, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { Spinner } from '@/components/spinner'
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { errorText } from './policyView'
 import { AcpSetupDialog } from './AcpSetupDialog'
@@ -78,10 +80,10 @@ export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
   const [mode, setMode] = useState<'hosts' | 'create' | null>(null)
   if (!ctx) return null
   return <div className="flex flex-wrap items-center gap-2">
-    <Button type="button" size="sm" variant="outline" disabled={ctx.locked} onClick={() => setMode('hosts')}>
+    <Button type="button" variant="outline" disabled={ctx.locked} onClick={() => setMode('hosts')}>
       <Server data-icon="inline-start" />主机管理 · {ctx.workspace.hosts.length}
     </Button>
-    <Button type="button" size="sm" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
+    <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
   </div>
 }
@@ -139,12 +141,13 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
     }
   }
   return <Dialog open onOpenChange={open => { if (!open && !saving) close() }}>
-    <DialogContent showCloseButton={!saving} className="sm:max-w-[min(44rem,calc(100%-2rem))]">
-      <DialogHeader><DialogTitle>助手配置</DialogTitle>
+    <DialogContent showCloseButton={!saving} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(44rem,calc(100%-2rem))]">
+      <DialogHeader className="shrink-0"><DialogTitle>助手配置</DialogTitle>
         <DialogDescription className="wrap-anywhere">ID · {agent.id}　一个助手绑定一台远程主机和一个 Agent，保存后立即生效。</DialogDescription>
       </DialogHeader>
-      <form className="min-w-0" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
-        <FieldGroup className="gap-5">
+      <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
+        {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
+        <FieldGroup className="-my-1 min-h-0 flex-1 gap-5 overflow-y-auto py-1 overscroll-contain">
           <FieldSet>
             <FieldLegend>基本信息</FieldLegend>
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
@@ -186,7 +189,7 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
           </FieldSet>
           <FieldSet>
             <FieldLegend className="flex items-center gap-2">WeLink 身份
-              <Badge variant={profile.welinkConfigured ? 'default' : 'secondary'}>{credentialsUnavailable ? '状态不可读' : profile.welinkConfigured ? '已配置' : '未配置'}</Badge>
+              <Badge variant={credentialsUnavailable ? 'warning-light' : profile.welinkConfigured ? 'success-light' : 'outline'}>{credentialsUnavailable ? '状态不可读' : profile.welinkConfigured ? '已配置' : '未配置'}</Badge>
             </FieldLegend>
             {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
               <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。主机、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
@@ -209,8 +212,8 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
           </FieldSet>
           {error && <FieldError>{error}</FieldError>}
         </FieldGroup>
-        <DialogFooter className="mt-5"><Button type="button" size="sm" variant="outline" disabled={saving} onClick={close}>取消</Button>
-          <Button type="submit" size="sm" disabled={locked}>{saving && <Spinner data-icon="inline-start" />}{saving ? '保存中…' : '保存配置'}</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="ghost" disabled={saving} onClick={close}>取消</Button>
+          <Button type="submit" disabled={locked}>{saving && <Spinner data-icon="inline-start" />}{saving ? '保存中…' : '保存配置'}</Button></DialogFooter>
       </form>
     </DialogContent>
   </Dialog>
@@ -244,18 +247,20 @@ export function AcpEnableControl({ agentId }: { agentId: string }) {
   }
   return <div className="inline-flex items-center justify-center gap-2">
     <Switch size="sm" checked={!offline} disabled={locked} aria-label={`${offline ? '启用' : '停用'}助手 ${name}`} onCheckedChange={enabled => { setPendingEnabled(enabled); setNotice('') }} />
-    <span className="text-xs text-muted-foreground">{offline ? '已停用' : '已启用'}</span>
+    <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge>
     <AlertDialog open={pendingEnabled !== null} onOpenChange={open => { if (!open) close() }}>
-      <AlertDialogContent>
-        <AlertDialogHeader><AlertDialogTitle>{pendingEnabled ? '启用助手' : '停用助手'}</AlertDialogTitle>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogMedia className={pendingEnabled ? undefined : 'bg-destructive/10 text-destructive'}>{pendingEnabled ? <CheckCircle2 /> : <XCircle />}</AlertDialogMedia>
+          <AlertDialogTitle>{pendingEnabled ? '启用助手' : '停用助手'}</AlertDialogTitle>
           <AlertDialogDescription className="wrap-anywhere">{pendingEnabled
             ? `确定启用「${name}」？启用后助手将开始接收请求。`
             : `确定停用「${name}」？配置会保留，停用后不再接收请求。`}</AlertDialogDescription>
         </AlertDialogHeader>
         {notice && <Alert variant="warning"><AlertDescription>{notice}</AlertDescription></Alert>}
         <AlertDialogFooter>
-          <AlertDialogCancel size="sm" disabled={saving} onClick={close}>取消</AlertDialogCancel>
-          <AlertDialogAction size="sm" disabled={locked} onClick={event => { event.preventDefault(); void confirm() }}>
+          <AlertDialogCancel variant="ghost" disabled={saving} onClick={close}>取消</AlertDialogCancel>
+          <AlertDialogAction variant={pendingEnabled ? 'default' : 'destructive'} disabled={locked} onClick={event => { event.preventDefault(); void confirm() }}>
             {saving && <Spinner data-icon="inline-start" />}{saving ? '提交中…' : pendingEnabled ? '确认启用' : '确认停用'}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -272,11 +277,11 @@ export function TestConnectionActions({ testing, outcome, onClose, onRetry, onSs
   onSshSetup?: () => void
 }) {
   return <>
-    <Button type="button" size="sm" variant="outline" onClick={onClose}>关闭</Button>
-    {!testing && outcome && !outcome.ok && onSshSetup && <Button type="button" size="sm" variant="outline" onClick={onSshSetup}>
+    <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
+    {!testing && outcome && !outcome.ok && onSshSetup && <Button type="button" variant="outline" onClick={onSshSetup}>
       <KeyRound data-icon="inline-start" />SSH 设置
     </Button>}
-    {!testing && outcome && <Button type="button" size="sm" onClick={onRetry}>重新测试</Button>}
+    {!testing && outcome && <Button type="button" onClick={onRetry}>重新测试</Button>}
   </>
 }
 
@@ -327,7 +332,9 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   }
   return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>配置</Button>}
-    <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>测试连接</Button>
+    <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
+      {testing && <Spinner data-icon="inline-start" />}{testing ? '测试中…' : '测试连接'}
+    </Button>
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}><Trash2 data-icon="inline-start" />删除</Button>}
     {profile && dialog === 'config' && <ConfigureDialog agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
@@ -347,12 +354,20 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
     {sshHost && <AcpSshSetupDialog key={`${sshHost.id}:${workspace.revision}`} host={sshHost} workspaceRevision={workspace.revision}
       completeLabel="完成" onClose={() => setSshHost(null)} onReady={() => setSshHost(null)} />}
     <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
-      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>删除助手</AlertDialogTitle>
-        <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，主机和运行环境会保留。</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
+          <AlertDialogTitle>删除助手</AlertDialogTitle>
+          <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，主机和运行环境会保留。</AlertDialogDescription>
+        </AlertDialogHeader>
         {message && <Alert variant="warning"><AlertDescription>{message}</AlertDescription></Alert>}
-        <AlertDialogFooter><AlertDialogCancel size="sm" disabled={saving}>取消</AlertDialogCancel>
-          <AlertDialogAction size="sm" variant="destructive-solid" disabled={locked} onClick={event => { event.preventDefault(); void remove() }}>确认删除</AlertDialogAction>
-        </AlertDialogFooter></AlertDialogContent>
+        <AlertDialogFooter>
+          <AlertDialogCancel variant="ghost" disabled={saving}>取消</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={locked} onClick={event => { event.preventDefault(); void remove() }}>
+            {saving ? <Spinner data-icon="inline-start" /> : <Trash2 data-icon="inline-start" />}{saving ? '删除中…' : '确认删除'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
     </AlertDialog>
   </div>
 }

@@ -20,18 +20,18 @@ export function ComingSoonPage({ path }: { path: RoutePath }) {
   }, [sections])
 
   const empty = (name: string) => <EmptyState
-    icon={<Icon className="size-4" />}
+    icon={<Icon />}
     title="新功能尚未开放"
     desc={`${name}正在建设中，上线后将在此提供。`}
   />
 
-  return <>
+  return <div className="flex flex-col gap-4">
     <PageHead title={title} />
     {sections.length === 0 ? empty(title) : <div className="flex flex-col gap-6">
-      {sections.map(item => <section key={item.id} id={item.id} aria-labelledby={`${item.id}-title`} className="scroll-mt-4">
+      {sections.map(item => <section key={item.id} id={item.id} aria-labelledby={`${item.id}-title`} className="flex scroll-mt-4 flex-col gap-3">
         <SectionHead id={`${item.id}-title`} title={item.label} />
-        <div className="mt-3">{empty(item.label)}</div>
+        {empty(item.label)}
       </section>)}
     </div>}
-  </>
+  </div>
 }

@@ -29,6 +29,8 @@ describe('独立助手清单', () => {
       expect(html).toContain(text)
       expect(html.indexOf(text)).toBeLessThan(html.indexOf('<table '))
     }
+    expect(html).toContain('data-slot="data-grid-table"')
+    expect(html).toContain('data-slot="data-grid-scroll-area"')
     expect(html).not.toMatch(/本机|WSL|策略|角色|白名单|分配/)
   })
 
@@ -39,8 +41,10 @@ describe('独立助手清单', () => {
     expect(header).toContain('text-left')
     expect(header.match(/text-center/g)!.length).toBeGreaterThanOrEqual(4)
     expect(html).toContain('role="switch"')
-    expect(html).toContain('>Agent</th>')
-    expect(html).toContain('>启用</th>')
+    const presetHeader = header.match(/<th\b[^>]*data-col-id="preset"[^>]*>.*?<\/th>/s)?.[0]
+    const enabledHeader = header.match(/<th\b[^>]*data-col-id="enabled"[^>]*>.*?<\/th>/s)?.[0]
+    expect(presetHeader).toContain('Agent')
+    expect(enabledHeader).toContain('启用')
   })
 
   it('一行一个助手，展示一对一主机、固定 Agent、启停和独立操作', () => {
@@ -60,7 +64,8 @@ describe('独立助手清单', () => {
     const html = render(workspace)
     expect(html).toContain('aria-label="助手资源列表"')
     expect(html).toContain('min-w-[48rem]')
-    expect(html).toContain('overflow-x-auto')
+    // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
+    expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
     const hint = html.match(/<p[^>]*>左右滑动查看主机与操作<\/p>/)?.[0]
     expect(hint).toContain('sm:hidden')
     expect(hint).toContain('border-t')

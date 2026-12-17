@@ -80,19 +80,19 @@ describe('作战地图单页（静态渲染）', () => {
 })
 
 describe('版式模型', () => {
-  it('条目按自身文字定宽：标题越长伸展权重越大，最小宽度收到单行文字宽的一半', () => {
+  it('条目按自身文字定宽：标题越长伸展权重越大，最小宽度略高于单行文字宽的一半', () => {
     const short = tileFlex(tileById('work-s07')!)
     const long = tileFlex(tileById('work-s05')!)
     expect(long.grow).toBeGreaterThan(short.grow * 3)
-    expect(short.minWidth).toBe(Math.ceil(short.grow / 2))
+    expect(short.minWidth).toBeGreaterThan(Math.ceil(short.grow / 2))
     // 带序号的工作条目把序号的宽度也算进去。
     const plain = tileTextWidth({ ...tileById('work-s07')!, index: undefined })
     expect(short.grow - plain).toBeGreaterThan(0)
   })
 
-  it('模块的基准宽度是条目单行宽度之和，加上条目间距与模块内边距', () => {
+  it('模块的基准宽度是条目单行宽度加余量之和，再加上条目间距与模块内边距', () => {
     const module = MAP_ROWS.find(row => row.id === 'work')!.lines[0][1]!
-    const expected = module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile), 10 * (module.tiles.length - 1)) + 20
+    const expected = module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile) + 6, 10 * (module.tiles.length - 1)) + 20
     expect(moduleBasis(module)).toBe(expected)
   })
 })

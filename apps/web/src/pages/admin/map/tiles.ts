@@ -158,6 +158,8 @@ const TILE_PADDING = 22
 /** 工作条目前面的序号：两位数字加上与标题的间距。 */
 const INDEX_WIDTH = 22
 const MODULE_PADDING = 20
+/** 文字宽度只是估算，每个条目再留一点余量，免得差一两像素就把单行标题挤成两行。 */
+const TILE_SLACK = 6
 
 /** 14px 字号下，一个汉字约占 14px，字母、数字与标点约占 8px。 */
 const charWidth = (char: string) => (char.charCodeAt(0) > 0x2e7f ? 14 : 8)
@@ -170,14 +172,14 @@ export function tileTextWidth(tile: MapTile): number {
 
 /**
  * 条目在模块里的伸缩：伸展权重取单行文字宽，行内有富余时按文字长短分摊；
- * 最小宽度是单行文字宽的一半，放不下时文字折成两行而不是被挤出去。
+ * 最小宽度略高于单行文字宽的一半，放不下时文字折成两行而不是被挤出去。
  */
 export function tileFlex(tile: MapTile): { grow: number; minWidth: number } {
   const natural = tileTextWidth(tile)
-  return { grow: natural, minWidth: Math.ceil(natural / 2) }
+  return { grow: natural, minWidth: Math.ceil(natural / 2) + TILE_SLACK }
 }
 
-/** 模块在一行里的伸缩：基准与伸展权重都取条目单行排开的总宽，同一行放不下时按条目多少分摊增减。 */
+/** 模块在一行里的伸缩：基准与伸展权重都取条目单行排开的总宽（含余量），同一行放不下时按条目多少分摊增减。 */
 export function moduleBasis(module: MapModule): number {
-  return module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile), TILE_GAP * (module.tiles.length - 1)) + MODULE_PADDING
+  return module.tiles.reduce((sum, tile) => sum + tileTextWidth(tile) + TILE_SLACK, TILE_GAP * (module.tiles.length - 1)) + MODULE_PADDING
 }

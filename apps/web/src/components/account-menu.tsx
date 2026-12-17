@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Button } from '@/components/ui/button'
+import { SidebarMenuButton } from '@/components/ui/sidebar'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,6 +13,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
+/**
+ * 页面左下角的账户入口：头像、显示名与角色，点开是账户菜单。
+ * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；菜单从按钮上方展开。
+ */
 export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
   user: AuthUserView
   onProfile: (trigger: HTMLButtonElement | null) => void
@@ -26,16 +30,22 @@ export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
 
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button ref={triggerRef} variant="ghost" className="min-w-0 gap-2" aria-label={`账户菜单，${name}`}>
-        <Avatar className="size-8">
+      <SidebarMenuButton ref={triggerRef} type="button" size="lg" aria-label={`账户菜单，${name}`}>
+        <Avatar>
           <AvatarFallback>{initial}</AvatarFallback>
         </Avatar>
-        <span className="hidden max-w-28 truncate sm:inline">{name}</span>
-        <ChevronDown data-icon="inline-end" />
-      </Button>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
+          <span className="truncate font-medium">{name}</span>
+          {/* 角色只作身份说明：admin 只在用户管理，平台用户只在平台工作区，两者之间没有切换入口。 */}
+          <span className="truncate text-xs text-sidebar-foreground/70">{AUTH_ROLE_LABELS[user.role]}</span>
+        </span>
+        <ChevronDown className="ml-auto" />
+      </SidebarMenuButton>
     </DropdownMenuTrigger>
     <DropdownMenuContent
       align="start"
+      side="top"
+      sideOffset={4}
       className="w-60"
       onCloseAutoFocus={event => {
         if (!suppressNextMenuFocusRef.current) return
@@ -47,7 +57,6 @@ export function AccountMenu({ user, onProfile, onPassword, onLogout }: {
         <div className="flex min-w-0 flex-col gap-1">
           <span className="truncate">{name}</span>
           <span className="truncate font-normal text-muted-foreground">登录账号 {user.username}</span>
-          {/* 角色只作身份说明：admin 只在用户管理，平台用户只在平台工作区，两者之间没有切换入口。 */}
           <span className="truncate font-normal text-muted-foreground">{AUTH_ROLE_LABELS[user.role]}</span>
         </div>
       </DropdownMenuLabel>

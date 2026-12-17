@@ -3,23 +3,28 @@ import { cn } from '@/lib/utils'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { avatarGlyphOf, avatarToneOf, type AvatarTone } from './sessionsFlow'
 
-/** 四种浅底色都取自设计令牌；只做装饰区分，不表达任何状态。 */
+/** 仅用中性或品牌表面区分身份，不在头像底座表达在线、角色等业务状态。 */
 const TONE_CLASS: Record<AvatarTone, string> = {
-  brand: 'bg-accent text-primary',
-  success: 'bg-success/10 text-success',
-  info: 'bg-cold/10 text-cold',
-  warning: 'bg-warning-surface text-warning',
+  brand: 'bg-accent text-accent-foreground',
+  success: 'bg-secondary text-secondary-foreground',
+  info: 'bg-muted text-foreground',
+  warning: 'bg-background text-muted-foreground',
 }
 
 /** 人员头像：对读屏隐藏；工号没有可读首字时显示人形图标。 */
-export function PersonAvatar({ name, className }: { name: string; className?: string }) {
+export function PersonAvatar({ name, className, size = 'default' }: {
+  name: string
+  className?: string
+  size?: 'default' | 'sm' | 'lg'
+}) {
   const glyph = avatarGlyphOf(name)
   return (
     <Avatar
       aria-hidden="true"
-      className={cn('select-none text-sm font-semibold', TONE_CLASS[avatarToneOf(name)], className)}
+      size={size}
+      className={cn('font-semibold', TONE_CLASS[avatarToneOf(name)], className)}
     >
-      <AvatarFallback className="bg-transparent text-sm font-semibold">
+      <AvatarFallback className="bg-transparent font-semibold">
         {glyph || <UserRound className="size-4" />}
       </AvatarFallback>
     </Avatar>

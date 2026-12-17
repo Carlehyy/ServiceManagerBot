@@ -74,7 +74,7 @@ export default function MapPage() {
     <PageHead title="作战地图"
       desc="服务经理的岗位、工作、领域与成长，一行一个分区；点条目看详情，资料入口与出处都在详情里。"
       right={<InputGroup className="w-full sm:w-72">
-        <InputGroupAddon><Search /></InputGroupAddon>
+        <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
         <InputGroupInput value={query}
           onChange={event => setQuery(event.target.value)}
           onCompositionStart={() => setComposing(true)}
@@ -82,11 +82,11 @@ export default function MapPage() {
           placeholder="筛选条目，如：变更、演练、财报" aria-label="筛选作战地图"
         />
         {query && <InputGroupAddon align="inline-end">
-          <InputGroupButton size="icon-xs" aria-label="清除筛选" onClick={() => setQuery('')}><X /></InputGroupButton>
+          <InputGroupButton size="icon-xs" aria-label="清除筛选" onClick={() => setQuery('')}><X aria-hidden /></InputGroupButton>
         </InputGroupAddon>}
       </InputGroup>}
     />
-    {filtering && <p role="status" className="text-[13px] leading-5 text-muted-foreground">
+    {filtering && <p role="status" className="text-sm leading-6 text-muted-foreground">
       「{query.trim()}」命中 {hits?.size ?? 0} 个条目{hits?.size ? '，命中的词已在条目里标出。' : '，换个说法试试，例如「变更」「演练」「财报」。'}
     </p>}
     <MapRows rows={MAP_ROWS} query={filtering ? query.trim() : ''} hits={hits} active={active} flash={flash} onOpen={open} />

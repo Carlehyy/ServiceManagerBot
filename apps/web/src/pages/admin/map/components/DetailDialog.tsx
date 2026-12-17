@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { GraduationCap, Network } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Badge } from '@/components/reui/badge'
+import { Frame, FramePanel } from '@/components/reui/frame'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { cn } from '@/lib/utils'
 import { DOMAINS, ROLE } from '../data'
 import type { WorkFacts } from '../data/types'
@@ -25,12 +27,10 @@ const CRUMB_LABELS = {
   work: '工作地图',
 } as const
 
-const HEADING_BADGE = 'ml-2 inline-flex translate-y-px font-normal'
-
 /** 详情里带小标题的一段；不带标题的用于出处、口径提示这类收尾内容。 */
 function Block({ label, children }: { label?: string; children: ReactNode }) {
-  return <section className="border-t border-border/80 pt-4 first:border-t-0 first:pt-0">
-    {label && <h3 className="mb-2 text-xs leading-5 font-semibold text-muted-foreground">{label}</h3>}
+  return <section className="flex flex-col gap-2">
+    {label && <h3 className="text-xs font-medium text-muted-foreground">{label}</h3>}
     {children}
   </section>
 }
@@ -38,7 +38,7 @@ function Block({ label, children }: { label?: string; children: ReactNode }) {
 /** 相关内容的一行：标签在左、链接片在右。 */
 function RefRow({ label, children }: { label: string; children: ReactNode }) {
   return <>
-    <dt className="pt-0.5 text-xs leading-5 font-semibold text-muted-foreground">{label}</dt>
+    <dt className="text-xs leading-5 font-medium text-muted-foreground">{label}</dt>
     <dd className="flex min-w-0 flex-wrap gap-1.5">{children}</dd>
   </>
 }
@@ -48,6 +48,12 @@ const ChipRow = ({ children }: { children: ReactNode }) => <div className="flex 
 const Points = ({ points }: { points: string[] }) => <ol className="flex flex-col gap-1.5">
   {points.map(point => <li key={point} className="text-sm leading-6">{point}</li>)}
 </ol>
+
+function TitleWithBadge({ title, badge, numeric = false }: { title: string; badge: string; numeric?: boolean }) {
+  return <span className="inline-flex flex-wrap items-baseline gap-2">
+    {title}<Badge variant="outline" className={cn(numeric && 'font-numeric')}>{badge}</Badge>
+  </span>
+}
 
 function WorkChips({ ids, onJump }: { ids: string[]; onJump: (id: string) => void }) {
   return <ChipRow>
@@ -77,7 +83,7 @@ function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: R
     case 'subcategory':
       return {
         crumb: `${CRUMB_LABELS.work} › ${ref.category.title}`,
-        heading: <>{ref.sub.title}<Badge variant="secondary" className={cn(HEADING_BADGE, 'font-numeric')}>小类 {ref.sub.index}</Badge></>,
+        heading: <TitleWithBadge title={ref.sub.title} badge={`小类 ${ref.sub.index}`} numeric />,
         lead: ref.sub.summary,
       }
     case 'domain': {
@@ -88,7 +94,7 @@ function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: R
     case 'topic':
       return {
         crumb: `${CRUMB_LABELS.growth} › ${ref.stage.title}`,
-        heading: <>{ref.topic.title}<Badge variant="secondary" className={cn(HEADING_BADGE, 'font-numeric')}>第 {Number(ref.topic.id.slice('growth-t'.length))} 讲</Badge></>,
+        heading: <TitleWithBadge title={ref.topic.title} badge={`第 ${Number(ref.topic.id.slice('growth-t'.length))} 讲`} numeric />,
         lead: ref.stage.desc,
       }
   }
@@ -105,7 +111,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
           <ol className="flex flex-col gap-1.5">
             {ROLE.mission.map((mission, i) => <li key={mission} className={cn('text-sm leading-6', i !== ref.index && 'text-muted-foreground')}>{mission}</li>)}
           </ol>
-          <SourceRefs className="mt-2" sources={ROLE.sources} />
+          <SourceRefs sources={ROLE.sources} />
         </Block>
         {/* 没有对应到具体工作的岗位资料，统一挂在使命这里。 */}
         {resources.length > 0 && <Block label="岗位资料"><ResourceChips refs={resources} /></Block>}
@@ -121,7 +127,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
     case 'partner':
       return <Block label="承担什么">
         <p className="text-sm leading-6">{ref.partner.duty}</p>
-        <SourceRefs className="mt-2" sources={ref.partner.sources} />
+        <SourceRefs sources={ref.partner.sources} />
       </Block>
 
     case 'subcategory': {
@@ -141,19 +147,19 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
           </ol>
         </Block>
         {factRows.length > 0 && <Block label="工作事实">
-          <dl className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/60 p-3">
-            {factRows.map(({ key, label, list }) => <div key={key} className="grid grid-cols-[4.5rem_1fr] gap-3 text-[13px] leading-5">
-              <dt className="font-semibold text-muted-foreground">{label}</dt>
-              <dd className="min-w-0">{list.join('；')}</dd>
-            </div>)}
-          </dl>
+          <Frame spacing="sm">
+            <FramePanel>
+              <dl className="flex flex-col gap-2">
+                {factRows.map(({ key, label, list }) => <div key={key} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3 text-sm leading-5">
+                  <dt className="font-medium text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0">{list.join('；')}</dd>
+                </div>)}
+              </dl>
+            </FramePanel>
+          </Frame>
         </Block>}
         {sub.practices.length > 0 && <Block label="优秀实践">
-          <ChipRow>
-            {sub.practices.map(practice => <Badge key={practice} variant="outline"
-              className="h-auto max-w-full whitespace-normal py-1 text-left font-normal leading-5"
-            >{practice}</Badge>)}
-          </ChipRow>
+          <Points points={sub.practices} />
         </Block>}
         {/* 相关内容：这件事之外，还连着哪些学习主题、领域知识，以及去哪里找资料。 */}
         {(back.growth.length > 0 || back.domain.length > 0 || back.resources.length > 0) && <Block label="相关内容">
@@ -167,7 +173,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
             {back.resources.length > 0 && <RefRow label="相关资料"><ResourceChips refs={back.resources} /></RefRow>}
           </dl>
         </Block>}
-        {sub.pending?.length ? <Block>{sub.pending.map(text => <PendingNote key={text} text={text} className="[&+&]:mt-1.5" />)}</Block> : null}
+        {sub.pending?.length ? <Block><div className="flex flex-col gap-1.5">{sub.pending.map(text => <PendingNote key={text} text={text} />)}</div></Block> : null}
         <Block><SourceRefs sources={sub.sources} /></Block>
       </>
     }
@@ -213,13 +219,13 @@ export function DetailHeading({ tile }: { tile: MapTile }) {
   const { crumb, heading, lead } = headingOf(tile)
   return <>
     <DialogDescription className="text-xs">{crumb}</DialogDescription>
-    <DialogTitle className="text-lg leading-7">{heading}</DialogTitle>
-    {lead && <p className="text-[13px] leading-5 text-muted-foreground">{lead}</p>}
+    <DialogTitle className="leading-7">{heading}</DialogTitle>
+    {lead && <p className="text-sm leading-6 text-muted-foreground">{lead}</p>}
   </>
 }
 
 /**
- * 条目详情对话框：标题区固定，正文单独滚动。
+ * 条目详情对话框：标题区固定，正文单独滚动；通栏表头，正文贴着对话框边缘滚动，内边距写在页眉与正文上。
  * 点详情里的关联内容时交给 onJump 换一条展示；关闭时交回页面清掉地址栏锚点。
  */
 export function DetailDialog({ tile, onJump, onClose }: {
@@ -228,13 +234,14 @@ export function DetailDialog({ tile, onJump, onClose }: {
   onClose: () => void
 }) {
   return <Dialog open={tile !== null} onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+    <DialogContent returnFocusTo={() => tile && document.getElementById(tile.id)}
+      className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
       {tile && <>
-        <DialogHeader className="border-b border-border pr-12 pl-6 pt-5 pb-4">
-          <DetailHeading tile={tile} />
+        <DialogHeader className="border-b border-border/80 px-4 py-4 sm:px-6">
+          <div className="flex flex-col gap-2 pr-8"><DetailHeading tile={tile} /></div>
         </DialogHeader>
         {/* 换一条内容时正文回到顶部。 */}
-        <div key={tile.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-6">
+        <div key={tile.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
           <DetailBody tile={tile} onJump={onJump} />
         </div>
       </>}

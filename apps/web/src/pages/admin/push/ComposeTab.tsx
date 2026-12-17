@@ -11,10 +11,22 @@
  *   不匹配时一律禁止发送（previewIntegrityError）；
  * - 草稿/收件人变化、在途响应被更新操作取代（序号防错序）、发送期间都不可发送；
  *   每次生成新预览都必须重新勾选确认；错误与超时不自动重发。
+ * - 有效期与倒计时必须读取实际时钟；Date.now 只用于判断凭据是否过期，不用于生成 ID。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Eye, RotateCcw, Send, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { CodeWindow, EmptyState } from '@/components/layout'
+import { Spinner } from '@/components/spinner'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { IconTile } from '@/components/reui/icon-tile'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { createPushPreview, sendPush, type PushEmployee, type PushPreview } from './pushApi'
 import { DirectoryLoginPanel, useDirectoryLogin } from './DirectoryLogin'
 import {
@@ -24,15 +36,6 @@ import {
 import { emptyPushDoc, pushDocKey, type PushDoc } from './pushDoc'
 import { RecipientResults, RecipientSearchInput, RecipientSummary, useRecipientSearch } from './RecipientSearch'
 import { RichTextEditor } from './RichTextEditor'
-import { SectionHead } from '@/components/layout'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Label } from '@/components/ui/label'
-import { Spinner } from '@/components/ui/spinner'
-import { cn } from '@/lib/utils'
 
 /** 预览态：服务端结果 + 签发时的草稿指纹（confirmation 一次性，草稿一变即作废）。 */
 type PreviewState = PushPreview & PreviewLease
@@ -40,29 +43,44 @@ type PreviewState = PushPreview & PreviewLease
 function ChunkPreview({ preview }: { preview: PreviewState }) {
   // 按服务端逐分片线上原文展示（含单分片：恰为正文原文；多分片含 "(i/n)\n" 前缀——线上将按此发送）。
   if (preview.parts.length > 0) {
-    return <div className="flex flex-col gap-2">
-      {preview.parts.map((part, i) => <div key={i} className="overflow-hidden rounded-md border">
-        <p className="border-b bg-muted/50 px-2.5 py-1 text-[11px] font-bold text-muted-foreground">分片 {i + 1}/{preview.totalChunks}（线上原文）</p>
-        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words p-2.5 font-mono text-xs leading-5">{part}</pre>
+    return <div className="flex flex-col gap-3">
+      {preview.parts.map((part, i) => <div key={i} className="flex flex-col gap-1.5">
+        <p className="text-xs font-medium text-muted-foreground tabular-nums">分片 {i + 1}/{preview.totalChunks}（线上原文）</p>
+        <CodeWindow className="max-h-56 whitespace-pre-wrap">{part}</CodeWindow>
       </div>)}
-      {preview.parts.length !== preview.totalChunks && <p className="text-xs text-destructive">服务端返回了 {preview.parts.length} 个分片原文，与分片计数 {preview.totalChunks} 不一致，已禁止发送。</p>}
+      {preview.parts.length !== preview.totalChunks && <Alert variant="destructive">
+        <AlertTitle>分片数量不一致</AlertTitle>
+        <AlertDescription>服务端返回了 {preview.parts.length} 个分片原文，与分片计数 {preview.totalChunks} 不一致，已禁止发送。</AlertDescription>
+      </Alert>}
     </div>
   }
   // parts 缺失属载荷异常（完整性校验会禁止发送），此处仅兜底展示正文纯文本。
-  return <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-xs leading-5">{preview.text || '（无文本）'}</pre>
+  return <CodeWindow className="max-h-72 whitespace-pre-wrap">{preview.text || '（无文本）'}</CodeWindow>
+}
+
+function PreviewLoading() {
+  return <div role="status" aria-live="polite" className="flex flex-col gap-3">
+    <span className="sr-only">正在生成纯文本预览</span>
+    <div className="flex gap-2"><Skeleton className="h-5 w-20" /><Skeleton className="h-5 w-16" /></div>
+    <Skeleton className="h-24 w-full" />
+    <Skeleton className="h-36 w-full" />
+  </div>
 }
 
 export function PushComposeTab() {
   const [doc, setDoc] = useState<PushDoc>(() => emptyPushDoc())
   const [recipient, setRecipient] = useState<PushEmployee | null>(null)
   const [preview, setPreview] = useState<PreviewState | null>(null)
+  const [previewError, setPreviewError] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [previewing, setPreviewing] = useState(false)
   const [sending, setSending] = useState(false)
   const [result, setResult] = useState<SendOutcomeView | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const { query, setQuery, state: search, refresh } = useRecipientSearch()
-  const searchInputId = useRef(`push-recipient-search-${Math.random().toString(36).slice(2, 8)}`).current
+  const searchInputId = useId()
+  const recipientsHeadingId = useId()
+  const contentHeadingId = useId()
   // 员工目录登录：登录成功后重跑检索。
   const { login, begin: beginLogin, cancel: cancelLogin } = useDirectoryLogin(refresh)
 
@@ -88,6 +106,7 @@ export function PushComposeTab() {
       requestSeq.current++
       setPreview(null)
     }
+    setPreviewError('')
     setConfirmed(false)
     setDoc(next)
   }
@@ -96,6 +115,7 @@ export function PushComposeTab() {
     requestSeq.current++
     setRecipient(employee)
     setPreview(null)
+    setPreviewError('')
     setConfirmed(false)
     setResult(null)
     setQuery('')
@@ -105,6 +125,7 @@ export function PushComposeTab() {
     requestSeq.current++
     setRecipient(null)
     setPreview(null)
+    setPreviewError('')
     setConfirmed(false)
     setResult(null)
     document.getElementById(searchInputId)?.focus()
@@ -115,6 +136,7 @@ export function PushComposeTab() {
     const seq = ++requestSeq.current
     previewingRef.current = true
     setPreviewing(true)
+    setPreviewError('')
     setResult(null)
     // 每次生成新预览都要求重新勾选确认（不可沿用旧确认）。
     setConfirmed(false)
@@ -127,7 +149,9 @@ export function PushComposeTab() {
     } catch (error) {
       if (seq !== requestSeq.current) return
       // 预览失败保持草稿不动，由用户手动重试。
-      toast.error(error instanceof Error ? error.message : '预览生成失败')
+      const message = error instanceof Error ? error.message : '预览生成失败'
+      setPreviewError(message)
+      toast.error(message)
     } finally {
       previewingRef.current = false
       setPreviewing(false)
@@ -139,6 +163,7 @@ export function PushComposeTab() {
     requestSeq.current++ // 发送期间不接受任何在途预览响应
     sendingRef.current = true
     setSending(true)
+    setPreviewError('')
     try {
       const response = await sendPush(preview.confirmation)
       setResult(describeSendResult(response))
@@ -158,6 +183,7 @@ export function PushComposeTab() {
     setDoc(emptyPushDoc())
     setRecipient(null)
     setPreview(null)
+    setPreviewError('')
     setConfirmed(false)
     setResult(null)
     setQuery('')
@@ -167,64 +193,76 @@ export function PushComposeTab() {
   // busy 同时覆盖发送与重新预览在途：旧预览凭据在新生成完成前不可发送。
   const sendable = canConfirmSend({ preview, lease: preview, docKey, recipient, confirmed, now, busy: sending || previewing })
   const modeView = preview ? describePreviewMode(preview.mode) : null
+  const modeBadgeVariant = modeView?.badge === 'destructive' ? 'destructive-light' : modeView?.badge === 'secondary' ? 'warning-light' : 'info-light'
   // 目录不可用（Cookie 缺失或失效）时给出自助登录入口；其它错误不显示。
   const directoryAction = search.status === 'error' && search.errorCode === 'directory_unavailable'
     ? <DirectoryLoginPanel login={login} onBegin={() => void beginLogin()} onCancel={() => void cancelLogin()} />
     : undefined
 
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-    {/* 左列：工作区 */}
-    <div className="min-w-0 flex flex-col gap-4">
-      <Card className="gap-0">
-        <CardContent className="flex flex-col gap-3">
-          <SectionHead title="收件人" desc="在线检索员工目录（只返回在职人员）；一次发送只选择一位收件人。" />
+    {/* 左列：撰写区。收件人与内容同属一张表单，合在一个 Card 里用节标题分隔，
+        与右侧预览 Card 一起，同屏只有两个加框块。 */}
+    <Card className="min-w-0">
+      <CardHeader>
+        <CardTitle>新消息</CardTitle>
+        <CardDescription>先选择收件人，再编写内容；一次只发送给一位在职同事</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6">
+        <section className="flex flex-col gap-3" aria-labelledby={recipientsHeadingId}>
+          <h3 id={recipientsHeadingId} className="text-sm font-medium">收件人</h3>
           {recipient
-            ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3.5 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-mint text-green-strong"><UserRound className="size-4" /></span>
-                <RecipientSummary employee={recipient} />
+            ? <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <IconTile size="sm" aria-hidden><UserRound /></IconTile>
+                <div className="min-w-0 flex-1"><RecipientSummary employee={recipient} /></div>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={clearRecipient} disabled={sending || previewing}><X className="size-3.5" />更换收件人</Button>
+              <Button type="button" variant="outline" onClick={clearRecipient} disabled={sending || previewing}><X data-icon="inline-start" />更换收件人</Button>
             </div>
             : <>
               <RecipientSearchInput id={searchInputId} value={query} onChange={setQuery} />
-              <RecipientResults query={query} state={search} onPick={pickRecipient} maxRows action={directoryAction} />
+              <RecipientResults query={query} state={search} onPick={pickRecipient} maxRows action={directoryAction} onRetry={refresh} />
             </>}
-        </CardContent>
-      </Card>
+        </section>
 
-      <Card className="gap-0">
-        <CardContent className="flex flex-col gap-3">
-          <SectionHead title="消息内容" desc="支持加粗、斜体与列表；提交给后端的是受限结构化 JSON，不接收 HTML。" />
+        <section className="flex flex-col gap-3" aria-labelledby={contentHeadingId}>
+          <h3 id={contentHeadingId} className="text-sm font-medium">消息内容</h3>
           <RichTextEditor value={doc} onChange={changeDoc} disabled={sending} />
-        </CardContent>
-      </Card>
-    </div>
+          <p className="text-xs text-muted-foreground">支持加粗、斜体与列表；提交给后端的是受限结构化 JSON，不接收 HTML</p>
+        </section>
+      </CardContent>
+    </Card>
 
     {/* 右列：预览与发送 */}
     <div className="min-w-0 flex flex-col gap-4 lg:sticky lg:top-2">
-      <Card className="gap-0">
+      <Card>
+        <CardHeader>
+          <CardTitle>纯文本预览</CardTitle>
+          <CardDescription>预览由服务端生成，仅用于核对；展示收件人将收到的逐分片原文。</CardDescription>
+          <CardAction><Button type="button" variant="outline" size="sm" onClick={() => void generatePreview()} disabled={!canPreview(recipient, doc) || previewing || sending}>
+            {previewing ? <Spinner data-icon="inline-start" /> : <Eye data-icon="inline-start" />}
+            {previewing ? '生成中…' : preview ? '重新生成预览' : '生成预览'}
+          </Button></CardAction>
+        </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <SectionHead
-            title="纯文本预览"
-            desc="预览由服务端生成，仅用于核对：不写入收件箱、不发送；展示收件人将收到的逐分片原文。"
-            action={<Button type="button" variant="outline" size="sm" onClick={() => void generatePreview()} disabled={!canPreview(recipient, doc) || previewing || sending}>
-              {previewing ? <Spinner className="size-3.5" /> : <Eye className="size-3.5" />}
-              {previewing ? '生成中…' : preview ? '重新生成预览' : '生成预览'}
-            </Button>}
-          />
-          {!recipient && <p className="rounded-lg border border-dashed p-3 text-xs leading-5 text-muted-foreground">先在左侧选择收件人，再生成预览。</p>}
-          {recipient && !preview && !previewing && <p className="rounded-lg border border-dashed p-3 text-xs leading-5 text-muted-foreground">编写内容后点击「生成预览」，核对服务端返回的收件人与分片原文无误，再勾选确认发送。</p>}
+          {!recipient && <EmptyState icon={<UserRound />} title="先选择收件人" desc="在左侧选择一位在职同事，再生成预览。" />}
+          {recipient && !preview && !previewing && !previewError && <EmptyState icon={<Eye />} title="生成预览"
+            desc="编写内容后生成预览，核对收件人与分片原文，再确认发送。" />}
+          {previewing && !preview && <PreviewLoading />}
+          {previewError && <Alert variant="destructive">
+            <AlertTitle>预览生成失败</AlertTitle>
+            <AlertDescription>{previewError}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void generatePreview()} disabled={previewing || sending}>重试</Button></AlertAction>
+          </Alert>}
           {preview && <>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={modeView!.badge}>{modeView!.label}</Badge>
+              <Badge variant={modeBadgeVariant}>{modeView!.label}</Badge>
               <Badge variant="outline" className="font-numeric">{preview.totalChunks} 分片</Badge>
-              <Badge variant={expired ? 'destructive' : 'outline'} className={cn('font-numeric', !expired && 'text-muted-foreground')}>
+              <Badge variant={expired ? 'destructive-light' : 'outline'} className="font-numeric">
                 {expired ? '凭据已过期' : `有效期 ${expiryText(now, preview.expiresAt)}`}
               </Badge>
             </div>
-            <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/30 px-3 py-2.5">
-              <p className="text-xs font-bold text-muted-foreground">服务端确认的收件人（实际发送以此为准）</p>
+            <div className="flex flex-col gap-1.5">
+              <p className="text-xs font-medium text-muted-foreground">服务端确认的收件人（实际发送以此为准）</p>
               <RecipientSummary employee={preview.recipient} />
             </div>
             <ChunkPreview preview={preview} />
@@ -241,16 +279,17 @@ export function PushComposeTab() {
               <AlertTitle>预览已过期</AlertTitle>
               <AlertDescription>发送凭据有时效，请重新生成预览。</AlertDescription>
             </Alert>}
-            <div className="flex flex-col gap-3 border-t pt-3">
-              <Label className="flex items-start gap-2.5 text-sm" htmlFor="push-send-confirm">
+            <Separator />
+            <div className="flex flex-col gap-3">
+              <Field orientation="horizontal" className="items-start">
                 <Checkbox id="push-send-confirm" checked={confirmed} disabled={sending || previewing || expired || !leaseCurrent || Boolean(integrityError)}
-                  onCheckedChange={v => setConfirmed(v === true)} className="mt-0.5" />
-                <span>我已核对服务端确认的收件人（{preview.recipient.name} / {preview.recipient.employeeNo} / {preview.recipient.account}）与全部 {preview.totalChunks} 个分片原文，确认发送。</span>
-              </Label>
+                  onCheckedChange={v => setConfirmed(v === true)} />
+                <FieldLabel htmlFor="push-send-confirm" className="flex-1 leading-5">我已核对服务端确认的收件人（{preview.recipient.name} / {preview.recipient.employeeNo} / {preview.recipient.account}）与全部 {preview.totalChunks} 个分片原文，确认发送。</FieldLabel>
+              </Field>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">发送失败或超时不会自动重发。</span>
                 <Button type="button" onClick={() => void send()} disabled={!sendable}>
-                  {sending ? <Spinner className="size-4" /> : <Send className="size-4" />}
+                  {sending ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}
                   {sending ? '发送中…' : '确认发送'}
                 </Button>
               </div>
@@ -259,11 +298,11 @@ export function PushComposeTab() {
         </CardContent>
       </Card>
 
-      {result && <Alert variant={result.tone === 'ok' ? 'default' : result.tone === 'warning' ? 'warning' : 'destructive'} className={cn(result.tone === 'ok' && 'border-primary/30 bg-muted/30')}>
-        <AlertTitle className="font-bold">{result.title}</AlertTitle>
+      {result && <Alert variant={result.tone === 'ok' ? 'success' : result.tone === 'warning' ? 'warning' : 'destructive'}>
+        <AlertTitle>{result.title}</AlertTitle>
         <AlertDescription>{result.detail}</AlertDescription>
         <AlertAction>
-          <Button type="button" variant="outline" size="sm" onClick={resetAll}><RotateCcw className="size-3.5" />再发一条</Button>
+          <Button type="button" variant="outline" size="sm" onClick={resetAll}><RotateCcw data-icon="inline-start" />再发一条</Button>
         </AlertAction>
       </Alert>}
     </div>

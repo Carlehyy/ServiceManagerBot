@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import type { PlatformAccount } from './platformUsersApi'
@@ -94,7 +95,7 @@ export function OneTimePasswordDialog({ credential, onClose }: {
               {copyLabel('password')}
             </Button>
           </div>
-          <FieldDescription id="one-time-copy-status" role="status" aria-live="polite" className="text-xs leading-5">
+          <FieldDescription id="one-time-copy-status" role="status" aria-live="polite">
             {statusMessage}
           </FieldDescription>
         </Field>

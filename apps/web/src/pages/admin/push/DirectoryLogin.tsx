@@ -52,15 +52,15 @@ export function DirectoryLoginPanel({ login, onBegin, onCancel }: {
   onBegin: () => void
   onCancel: () => void
 }) {
-  return <div className="flex flex-col gap-2 text-foreground">
+  return <div className="flex flex-col items-start gap-2 text-foreground" aria-live="polite">
     {login?.status === 'waiting'
       ? <>
-        <p className="text-xs leading-5">请在打开的页面完成登录；若没有自动打开，请访问 <a className="underline" href={login.loginUrl} target="_blank" rel="noreferrer">登录页</a>。</p>
-        <Button type="button" variant="outline" size="xs" onClick={onCancel}>取消登录</Button>
+        <p className="text-xs leading-5">请在打开的页面完成登录；若没有自动打开，请访问 <a className="underline" href={login.loginUrl} target="_blank" rel="noopener noreferrer">登录页</a>。</p>
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>取消登录</Button>
       </>
       : <>
         {login?.status === 'failed' && <p className="text-xs leading-5">{login.error}</p>}
-        <Button type="button" variant="outline" size="xs" onClick={onBegin}>登录员工目录</Button>
+        <Button type="button" variant="outline" size="sm" onClick={onBegin}>登录员工目录</Button>
       </>}
   </div>
 }

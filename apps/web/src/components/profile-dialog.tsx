@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
+import { Spinner } from '@/components/spinner'
 
 /** 保存请求超时：到点按失败处理并允许重试，弹窗不会无限期锁住。 */
 const PROFILE_SAVE_TIMEOUT_MS = 15_000
@@ -120,7 +120,7 @@ export function ProfileDialog({ open, user, trigger, onClose, onSaved }: {
         </FieldGroup>
       </form>
       <DialogFooter>
-        <Button variant="outline" onClick={close}>{busy ? '取消保存并关闭' : '取消'}</Button>
+        <Button type="button" variant="ghost" onClick={close}>{busy ? '取消保存并关闭' : '取消'}</Button>
         <Button type="submit" form="profile-form" disabled={!canSave}>{busy && <Spinner data-icon="inline-start" />}保存用户信息</Button>
       </DialogFooter>
     </DialogContent>

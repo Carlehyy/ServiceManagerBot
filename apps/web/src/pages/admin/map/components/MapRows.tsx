@@ -23,10 +23,11 @@ export function MapRows({ rows, query, hits, active, flash, onOpen }: {
       className="flex scroll-mt-6 flex-col gap-2 sm:flex-row sm:gap-2.5"
     >
       <h2 id={`${row.id}-title`}
-        className="flex shrink-0 items-center justify-center bg-map-accent px-3 py-2 text-lg leading-none font-bold text-map-accent-foreground sm:w-[50px] sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]"
+        className="flex shrink-0 items-center justify-center bg-map-accent px-3 py-2 text-base leading-6 font-semibold text-map-accent-foreground sm:w-12 sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]"
       >{row.label}</h2>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        {row.lines.map((line, i) => <div key={i} className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-start sm:gap-2.5 lg:flex-nowrap">
+        {/* 窄屏时模块放不下就换行；宽屏时同一行的模块一起收窄，不留半行空白。 */}
+        {row.lines.map((line, i) => <div key={i} className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:gap-2.5 lg:flex-nowrap">
           {line.map(module => <MapModuleItem key={module.id} module={module}
             query={query} hits={hits} active={active} flash={flash} onOpen={onOpen} />)}
         </div>)}
@@ -45,19 +46,29 @@ function MapModuleItem({ module, query, hits, active, flash, onOpen }: {
 }) {
   const basis = moduleBasis(module)
   return <div id={module.id}
-    className="flex min-w-0 flex-col rounded-md bg-map-soft px-2.5 pt-2.5 pb-3 transition-shadow lg:[flex:var(--grow)_1_var(--basis)]"
+    className="flex min-w-0 flex-col gap-2 rounded-md bg-map-soft px-2.5 pt-2.5 pb-3 lg:[flex:var(--grow)_1_var(--basis)]"
     style={{ '--grow': basis, '--basis': `${basis}px` } as CSSProperties}
   >
     <div className="flex min-w-0 items-baseline gap-2">
-      <h3 className="shrink-0 text-[15px] leading-[22px] font-bold text-map-accent">{module.title}</h3>
-      {module.note && <span className="min-w-0 truncate text-xs leading-[22px] text-muted-foreground" title={module.note}>{module.note}</span>}
+      <h3 className="shrink-0 text-sm leading-5 font-semibold text-map-title">{module.title}</h3>
+      {module.note && <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground" title={module.note}>{module.note}</span>}
     </div>
-    <div className="mt-1.5 flex flex-wrap gap-2.5">
+    {/* 同一行的模块等高：条目跟着撑满模块高度，整行条目的底边对齐。 */}
+    <div className="flex flex-1 flex-wrap gap-2.5">
       {module.tiles.map(tile => <MapTileItem key={tile.id} tile={tile} query={query}
         dimmed={hits !== undefined && !hits.has(tile.id)} active={active === tile.id} flash={flash === tile.id} onOpen={onOpen} />)}
     </div>
   </div>
 }
+
+/**
+ * 条目的形态：宽度按文字伸缩（见 tiles.ts 的 tileFlex），高度随内容、最小一行，放不下时文字折成均衡的两行。
+ * 取 link 变体是为了只要按钮的基础形态：outline 变体自带的深色模式边框与底色会压掉这里的分区配色。
+ */
+const TILE_SHAPE = 'h-auto min-h-[34px] min-w-0 max-w-full shrink py-1 text-center leading-5 font-normal whitespace-normal hover:no-underline [overflow-wrap:anywhere]'
+
+/** 条目的点线框加分区配色。 */
+const TILE_LOOK = 'border-dotted border-map-accent/40 bg-card text-foreground hover:border-map-accent hover:bg-map-accent hover:text-map-accent-foreground'
 
 function MapTileItem({ tile, query, dimmed, active, flash, onOpen }: {
   tile: MapTile
@@ -67,18 +78,16 @@ function MapTileItem({ tile, query, dimmed, active, flash, onOpen }: {
   flash: boolean
   onOpen: (id: string) => void
 }) {
-  const className = cn(
-    'h-auto min-h-[34px] min-w-0 max-w-full shrink gap-1.5 rounded-[4px] border px-2.5 py-1 text-center text-sm leading-5 font-normal whitespace-normal [overflow-wrap:anywhere]',
-    'border-dotted border-map-accent/40 bg-card text-foreground hover:border-map-accent hover:bg-map-accent hover:text-map-accent-foreground',
-    dimmed && 'opacity-40',
-    active && 'border-map-accent bg-map-accent text-map-accent-foreground',
-    flash && FLASH_CLASS,
-  )
   const { grow, minWidth } = tileFlex(tile)
-  return <Button id={tile.id} type="button" variant="ghost" className={className} title={tile.hint}
-    aria-haspopup="dialog" style={{ flexGrow: grow, flexBasis: 'auto', minWidth }} onClick={() => onOpen(tile.id)}
+  const title = tile.hint ? `${tile.label}：${tile.hint}` : tile.label
+  return <Button id={tile.id} type="button" variant="link" title={title} aria-label={tile.label} aria-haspopup="dialog"
+    className={cn(TILE_SHAPE, TILE_LOOK, dimmed && 'opacity-40', active && 'border-map-accent bg-map-accent text-map-accent-foreground', flash && FLASH_CLASS)}
+    style={{ flexGrow: grow, flexBasis: 'auto', minWidth }} onClick={() => onOpen(tile.id)}
   >
-    {tile.index !== undefined && <span className="font-numeric text-xs font-semibold opacity-70">{tile.index}</span>}
-    <span className="min-w-0 text-balance [overflow-wrap:anywhere]"><Highlight text={tile.label} query={query} /></span>
+    {/* 序号跟着标题的首行走：作为行内文字排，标题折行时不会落到两行中间。 */}
+    <span className="min-w-0 text-balance [overflow-wrap:anywhere]">
+      {tile.index !== undefined && <span className="me-1.5 font-numeric text-xs font-semibold">{tile.index}</span>}
+      <Highlight text={tile.label} query={query} />
+    </span>
   </Button>
 }

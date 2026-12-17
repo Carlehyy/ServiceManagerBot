@@ -89,9 +89,9 @@ describe('列表展示映射', () => {
     expect(failureReasonOf(item({ lastError: '旧错误' }))).toBe('旧错误')
   })
 
-  it('详情状态徽标在两张卡片上使用同一判定', () => {
-    expect(executionBadgeOf(item({ executionStatus: 'failed' }))).toEqual({ label: '当前失败', short: '失败', variant: 'destructive' })
-    expect(executionBadgeOf(item({ executionStatus: 'normal' }))).toEqual({ label: '执行正常', short: '正常', variant: 'default' })
+  it('详情状态徽标在页头与执行卡片上使用同一判定', () => {
+    expect(executionBadgeOf(item({ executionStatus: 'failed' }))).toEqual({ label: '当前失败', short: '失败', variant: 'destructive-light' })
+    expect(executionBadgeOf(item({ executionStatus: 'normal' }))).toEqual({ label: '执行正常', short: '正常', variant: 'outline' })
     expect(executionBadgeOf(item({ executionStatus: 'unknown' }))).toBeNull()
   })
 
@@ -381,8 +381,19 @@ describe('已加载状态的版面', () => {
     const html = renderToStaticMarkup(createElement(SessionsRows, {
       items: list.items,
       onOpenDetail: (session) => { opened.push(session.key) },
+      total: 80,
+      page: 2,
+      pageSize: 20,
+      onPageChange: () => {},
     }))
     for (const label of ['会话 / 人员', '最近任务与结果', '最近活跃', '最近执行', '操作']) expect(html).toContain(label)
+    expect(html).toContain('data-slot="data-grid-table"')
+    expect(html).toContain('data-slot="data-grid-scroll-area"')
+    expect(html).toContain('data-slot="data-grid-pagination"')
+    expect(html).toContain('第 2 / 4 页，共 80 条')
+    expect(html).toContain('每页行数')
+    expect(html).toContain('上一页')
+    expect(html).toContain('下一页')
     expect(html).toContain('如何申请临时权限')
     expect(html).toContain('已回复')
     expect(html).toContain('正常')
@@ -390,7 +401,7 @@ describe('已加载状态的版面', () => {
     // 失败行：徽标、接口返回的失败原因与行高亮
     expect(html).toContain('模型接口响应超时')
     expect(html).toContain('当前失败')
-    expect(html).toContain('td::before]:bg-accent/60')
+    expect(html).toContain('bg-accent/60')
     // 旧接口回退：结果标签原样显示，用警示色
     expect(html).toContain('被拒绝')
     // 群级历史不可展开：没有「查看」按钮，只给说明
@@ -449,6 +460,8 @@ describe('组件静态渲染', () => {
     expect(html).toContain('仅看执行失败')
     expect(html).toContain('id="session-kind"')
     expect(html).toContain('清除筛选')
+    expect(html).toContain('data-slot="frame"')
+    expect(html).toContain('data-slot="frame-panel"')
     // 首次渲染即为加载态
     expect(html).toContain('刷新中')
     expect(html).toContain('aria-label="正在加载会话记录"')

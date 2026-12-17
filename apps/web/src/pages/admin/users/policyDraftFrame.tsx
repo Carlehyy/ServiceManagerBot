@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
 import { RefreshCw, Save, Undo2 } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { hasPolicyChanges, validatePolicyDraft, type AccessPolicyResp } from './policyFlow'
 import { usePolicyDraft } from './policyDraftContext'
@@ -13,10 +13,10 @@ import { permissionOverview } from './policyView'
 
 /** 首次读取策略时的占位，比例与保存条 / 统计卡 / 主卡片一致；不显示保存条的页面也不占它的位。 */
 function PolicySkeleton({ showOverview, statusBar }: { showOverview: boolean; statusBar: boolean }) {
-  return <div role="status" aria-label="正在读取权限策略" className="flex flex-col gap-4">
-    {statusBar && <Skeleton className="h-[72px] rounded-2xl" />}
-    {showOverview && <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-[92px] rounded-2xl" />)}</div>}
-    <Skeleton className="h-[420px] rounded-2xl" />
+  return <div role="status" aria-label="正在读取权限策略" aria-live="polite" className="flex flex-col gap-4">
+    {statusBar && <Skeleton className="h-[72px]" />}
+    {showOverview && <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-[92px]" />)}</div>}
+    <Skeleton className="h-[420px]" />
   </div>
 }
 
@@ -32,18 +32,18 @@ function PolicyStatusBar({ view, dirty, loading, saving, stale, canSave, onLoad,
   onSave: () => void
 }) {
   const busy = loading || saving
-  return <div className="md:sticky md:top-0 md:z-10 md:mb-2 md:bg-background md:pb-2">
-    <Card className="gap-0 py-3.5 shadow-lift">
+  return <div className="md:sticky md:top-0 md:z-10 md:bg-background">
+    <Card size="sm">
       <CardContent className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
           <div aria-live="polite" className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base leading-6 font-bold">权限策略</h2>
-            <Badge variant={view.invalid ? 'destructive' : view.configured ? 'default' : 'warning'}>
+            <h2 className="text-base font-semibold">权限策略</h2>
+            <Badge variant={view.invalid ? 'destructive-light' : view.configured ? 'success-light' : 'warning-light'}>
               {view.invalid ? '策略无效' : view.configured ? '已配置' : '未启用'}
             </Badge>
-            {dirty && <Badge variant="warning">草稿未保存</Badge>}
+            {dirty && <Badge variant="warning-light">草稿未保存</Badge>}
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">保存将提交当前权限策略草稿。</p>
+          <p className="text-xs text-muted-foreground">保存将提交当前权限策略草稿。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" onClick={onLoad} disabled={busy}>
@@ -99,15 +99,19 @@ function InlineReloadButton({ discard, loading, onClick }: { discard: boolean; l
 
 /** 权限概览：白名单规模、角色数、主动推送的风险敞口，以及当前账号能发给谁；数值取自已加载的已保存策略。 */
 function PermissionOverview({ view }: { view: AccessPolicyResp }) {
-  return <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-    {permissionOverview(view).map(item => <Card key={item.key} className="gap-0 px-4 py-4 shadow-lift md:px-5">
-      <dt className="text-xs leading-5 text-muted-foreground">{item.label}</dt>
-      <dd className="mt-1.5 flex items-baseline gap-1.5">
-        <span className={cn('font-numeric text-[28px] leading-8 font-bold tracking-[-0.02em]', item.emphasized && 'text-primary')}>{item.value}</span>
-        {item.unit && <span className="text-xs text-muted-foreground">{item.unit}</span>}
-      </dd>
+  return <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+    {permissionOverview(view).map(item => <Card key={item.key} size="sm">
+      <CardContent>
+        <dl className="flex flex-col gap-1.5">
+          <dt className="text-xs text-muted-foreground">{item.label}</dt>
+          <dd className="flex items-baseline gap-1.5">
+            <span className={cn('font-numeric text-2xl font-semibold tracking-tight tabular-nums', item.emphasized && 'text-primary')}>{item.value}</span>
+            {item.unit && <span className="text-xs text-muted-foreground">{item.unit}</span>}
+          </dd>
+        </dl>
+      </CardContent>
     </Card>)}
-  </dl>
+  </div>
 }
 
 /**
@@ -123,10 +127,8 @@ export function PolicyDraftFrame({ children, showOverview = true, statusBar = tr
   const { view, draft, dirty, errors, canSave, busy, loading, saving, stale, loadError, load, save } = usePolicyDraftControls()
   if (!view || !draft) return loading ? <PolicySkeleton showOverview={showOverview} statusBar={statusBar} /> : <Alert variant="destructive">
     <AlertTitle>权限策略加载失败</AlertTitle>
-    <AlertDescription>
-      <p>{loadError}</p>
-      <Button type="button" variant="outline" size="sm" onClick={() => void load()}>重新加载权限策略</Button>
-    </AlertDescription>
+    <AlertDescription><p>{loadError}</p></AlertDescription>
+    <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void load()}>重新加载权限策略</Button></AlertAction>
   </Alert>
 
   return <div className="flex flex-col gap-4" inert={busy}>
@@ -142,10 +144,8 @@ export function PolicyDraftFrame({ children, showOverview = true, statusBar = tr
     />}
     {loadError && <Alert variant="destructive">
       <AlertTitle>权限策略重新加载失败</AlertTitle>
-      <AlertDescription>
-        <p>{loadError} 已保留当前草稿。请重新加载策略后再保存或派发。</p>
-        {!statusBar && <InlineReloadButton discard={dirty} loading={loading} onClick={() => void load()} />}
-      </AlertDescription>
+      <AlertDescription><p>{loadError} 已保留当前草稿。请重新加载策略后再保存或派发。</p></AlertDescription>
+      {!statusBar && <AlertAction><InlineReloadButton discard={dirty} loading={loading} onClick={() => void load()} /></AlertAction>}
     </Alert>}
     {!view.configured && <Alert variant={view.invalid ? 'destructive' : 'warning'}>
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
@@ -156,16 +156,12 @@ export function PolicyDraftFrame({ children, showOverview = true, statusBar = tr
     </Alert>}
     {stale && <Alert variant="destructive">
       <AlertTitle>策略已被其他会话更新</AlertTitle>
-      <AlertDescription>
-        <p>当前草稿仍保留，保存已停用。核对草稿后，重新加载最新策略再编辑。</p>
-        {!statusBar && <InlineReloadButton discard loading={loading} onClick={() => void load()} />}
-      </AlertDescription>
+      <AlertDescription><p>当前草稿仍保留，保存已停用。核对草稿后，重新加载最新策略再编辑。</p></AlertDescription>
+      {!statusBar && <AlertAction><InlineReloadButton discard loading={loading} onClick={() => void load()} /></AlertAction>}
     </Alert>}
     {errors.length > 0 && <Alert variant="destructive">
       <AlertTitle>权限策略有 {errors.length} 项需要修正</AlertTitle>
-      <AlertDescription>
-        <ul className="list-disc pl-4">{errors.map((error, i) => <li key={i} className="mt-0.5 first:mt-0">{error}</li>)}</ul>
-      </AlertDescription>
+      <AlertDescription><ul className="list-disc pl-4">{errors.map((error, i) => <li key={i}>{error}</li>)}</ul></AlertDescription>
     </Alert>}
     {showOverview && <PermissionOverview view={view} />}
     {children}

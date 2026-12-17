@@ -199,7 +199,7 @@ describe('角色字段（现行策略优先，记录回退）', () => {
     })))
     const item = (await fetchSessions({ page: 1, pageSize: 20 })).items[0]
     expect(item).toMatchObject({ roleId: '', roleLabel: '', roleSource: undefined, roleNote: '' })
-    expect(roleDisplayOf(item)).toMatchObject({ label: '管理员', variant: 'premium' })
+    expect(roleDisplayOf(item)).toMatchObject({ label: '管理员', variant: 'outline' })
   })
 
   it('详情头部显示角色展示名与撤权标注；技术信息里可见角色 ID 与来源', async () => {

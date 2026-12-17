@@ -1,5 +1,5 @@
 import { KeyRound, Pause, Play } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { accountLabel, isReservedAccount, type PlatformAccount } from './platformUsersApi'
@@ -45,25 +45,28 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
         return <TableRow key={account.id} data-account-id={account.id}>
           <TableCell className="font-mono text-xs font-medium">{account.username}</TableCell>
           <TableCell className="max-w-44 whitespace-normal break-words">
-            {account.name || '—'}
-            {actions === 'self' && <Badge variant="outline" className="ml-2">当前账号</Badge>}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span>{account.name || '—'}</span>
+              {actions === 'self' && <Badge variant="outline">当前账号</Badge>}
+            </div>
           </TableCell>
           <TableCell className="max-w-64 whitespace-normal break-all text-muted-foreground">{account.email || '—'}</TableCell>
-          <TableCell><Badge variant={account.role === 'admin' ? 'info' : 'secondary'}>{account.role === 'admin' ? '管理员' : '普通成员'}</Badge></TableCell>
-          <TableCell><Badge variant={account.enabled ? 'default' : 'destructive'}>{account.enabled ? '已启用' : '已停用'}</Badge></TableCell>
-          <TableCell><Badge variant={account.mustChangePassword ? 'warning' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
+          {/* 角色、已启用与密码正常都是逐行重复的事实状态；颜色只留给停用和待修改密码。 */}
+          <TableCell><Badge variant="outline">{account.role === 'admin' ? '管理员' : '普通成员'}</Badge></TableCell>
+          <TableCell><Badge variant={account.enabled ? 'outline' : 'destructive-light'}>{account.enabled ? '已启用' : '已停用'}</Badge></TableCell>
+          <TableCell><Badge variant={account.mustChangePassword ? 'warning-light' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
           <TableCell className="text-right">
             {actions !== 'open'
               ? <span className="text-xs text-muted-foreground"
-                title={actions === 'reserved' ? '保留账号：不在此页重置或停用' : '当前登录账号：请经顶栏账户菜单的「修改密码」维护自己的密码'}>
+                title={actions === 'reserved' ? '保留账号：不在此页重置或停用' : '当前登录账号：请经账户菜单的「修改密码」维护自己的密码'}>
                 {actions === 'reserved' ? '保留账号' : '—'}
               </span>
               : <span className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={`重置密码：${label}`} onClick={() => onReset(account)}>
+                <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={`重置密码：${label}`} onClick={() => onReset(account)}>
                   <KeyRound data-icon="inline-start" />重置密码
                 </Button>
-                <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={`${account.enabled ? '停用' : '启用'}：${label}`}
-                  className={account.enabled ? 'border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive' : undefined}
+                <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={`${account.enabled ? '停用' : '启用'}：${label}`}
+                  className={account.enabled ? 'text-destructive hover:text-destructive' : undefined}
                   onClick={() => onToggleEnabled(account)}>
                   {account.enabled ? <Pause data-icon="inline-start" /> : <Play data-icon="inline-start" />}{account.enabled ? '停用' : '启用'}
                 </Button>

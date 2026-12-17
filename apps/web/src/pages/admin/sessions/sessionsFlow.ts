@@ -1,7 +1,7 @@
 /** 会话页纯展示与状态逻辑：不访问 DOM，便于在 node 环境单测。 */
 import type { SessionDetailResult, SessionListItem, SessionsDiagnostics, SessionRole, SessionTurn, TraceStep, TurnOutbound } from './sessionsApi'
 import { fmtMs } from './sessionsApi'
-import { fmtDuration, kindLabel, outcomeLabel, roleBadgeVariant, roleLabel, roleSourceLabel, stepKindLabel, type BadgeVariant } from './sessionsFormat'
+import { fmtDuration, kindLabel, outcomeLabel, roleLabel, roleSourceLabel, stepKindLabel, type BadgeVariant } from './sessionsFormat'
 
 export type SessionKindFilter = '' | 'dm' | 'group'
 /** 角色筛选沿用后端旧三档：自定义角色在接口侧归入 team。 */
@@ -169,7 +169,7 @@ export interface RoleDisplay {
 export function roleDisplayOf(item: Pick<SessionListItem, 'role' | 'roleId' | 'roleLabel' | 'roleSource' | 'roleNote'>): RoleDisplay {
   const label = item.roleLabel || (item.role ? roleLabel(item.role) : '')
   const note = item.roleNote || ''
-  const variant = item.roleSource === 'recorded' ? 'warning' : roleBadgeVariant(item.role)
+  const variant = item.roleSource === 'recorded' ? 'warning-light' : 'outline'
   const title = [
     label,
     item.roleId ? `角色 ${item.roleId}` : '',
@@ -293,9 +293,9 @@ export function executionStateOf(item: ExecutionItem): { text: string; tone: Exe
 export function executionBadgeOf(item: ExecutionItem): { label: string; short: string; variant: BadgeVariant } | null {
   const state = executionStateOf(item)
   if (!state) return null
-  if (state.tone === 'fail') return { label: '当前失败', short: '失败', variant: 'destructive' }
-  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'default' }
-  if (state.tone === 'warn') return { label: state.text, short: state.text, variant: 'warning' }
+  if (state.tone === 'fail') return { label: '当前失败', short: '失败', variant: 'destructive-light' }
+  if (state.tone === 'success') return { label: '执行正常', short: '正常', variant: 'outline' }
+  if (state.tone === 'warn') return { label: state.text, short: state.text, variant: 'warning-light' }
   return { label: state.text, short: state.text, variant: 'outline' }
 }
 

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, RefreshCw, ShieldCheck } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Check, CircleAlert, Copy, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import {
   ACP_NAME_MAX, ACP_TARGET_MAX, checkHostSsh, createHostSshKey, hostFormError, hostFormFrom,
@@ -45,7 +46,7 @@ export function AcpHostForm({ host, workspace, locked, onSave, onCancel }: {
         <DialogTitle>{host ? '编辑 SSH 主机' : '新增远程主机'}</DialogTitle>
         <DialogDescription>仅使用远程 SSH。保存后配置服务公钥并确认首次连接指纹，无需在此填写密码或私钥。</DialogDescription>
       </DialogHeader>
-      <form className="min-w-0" onSubmit={event => { event.preventDefault(); submit() }}>
+      <form className="flex min-w-0 flex-col gap-5" onSubmit={event => { event.preventDefault(); submit() }}>
         <FieldGroup>
           <div className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
             <Field data-disabled={locked || undefined}>
@@ -74,13 +75,13 @@ export function AcpHostForm({ host, workspace, locked, onSave, onCancel }: {
               <Input id="acp-host-port" inputMode="numeric" disabled={locked} value={form.port} placeholder="22" onChange={e => patch({ port: e.target.value })} />
             </Field>
           </div>
-          {confirm && <Alert variant="warning"><AlertTitle>确认修改连接目标</AlertTitle>
+          {confirm && <Alert variant="warning"><CircleAlert /><AlertTitle>确认修改连接目标</AlertTitle>
             <AlertDescription>这台主机有 {uses} 个助手，修改会立即影响它们的连接。再次点击确认修改。</AlertDescription></Alert>}
           {error && <FieldError>{error}</FieldError>}
         </FieldGroup>
-        <DialogFooter className="mt-5">
-          <Button type="button" size="sm" variant="outline" disabled={locked} onClick={onCancel}>取消</Button>
-          <Button type="submit" size="sm" disabled={locked}>{locked ? '保存中…' : confirm ? '确认修改' : host ? '保存主机' : '保存并设置 SSH'}</Button>
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={locked} onClick={onCancel}>取消</Button>
+          <Button type="submit" disabled={locked}>{locked && <Spinner data-icon="inline-start" />}{locked ? '保存中…' : confirm ? '确认修改' : host ? '保存主机' : '保存并设置 SSH'}</Button>
         </DialogFooter>
       </form>
     </DialogContent>
@@ -190,10 +191,10 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
       {publicKey && <FieldGroup>
         <Field>
           <FieldLabel htmlFor="acp-host-public-key">服务公钥</FieldLabel>
-          <Textarea id="acp-host-public-key" readOnly value={publicKey} onFocus={event => event.currentTarget.select()} className="min-h-24 font-mono text-xs leading-5 wrap-anywhere" />
+          <Textarea id="acp-host-public-key" readOnly value={publicKey} onFocus={event => event.currentTarget.select()} className="font-mono leading-5 wrap-anywhere" />
           <FieldDescription>将完整公钥追加到目标账号的 authorized_keys。Windows 管理员账号可能使用 administrators_authorized_keys。</FieldDescription>
         </Field>
-        <div className="flex justify-end"><Button type="button" size="sm" variant="outline" onClick={() => void copy()}>
+        <div className="flex justify-end"><Button type="button" variant="outline" onClick={() => void copy()}>
           {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied ? '已复制' : '复制公钥'}
         </Button></div>
       </FieldGroup>}
@@ -201,18 +202,18 @@ export function AcpSshSetupDialog({ host, workspaceRevision, onClose, onReady, c
       {(phase === 'trust' || phase === 'trusting') && <Alert variant="warning">
         <ShieldCheck /><AlertTitle>首次连接需要确认主机指纹</AlertTitle>
         <AlertDescription><p>请通过可信渠道核对指纹。只有完全一致时才继续，确认后服务会固定信任此指纹。</p>
-          <code className="mt-2 block font-mono text-xs leading-5 wrap-anywhere">{fingerprint}</code></AlertDescription>
+          <code className="block font-mono text-xs leading-5 wrap-anywhere">{fingerprint}</code></AlertDescription>
       </Alert>}
       {phase === 'trusting' && <p role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner />正在保存指纹并重新检查…</p>}
       {phase === 'success' && <Alert variant="success"><Check /><AlertTitle>SSH 连接已就绪</AlertTitle>
         <AlertDescription>公钥与主机指纹验证完成，可以继续检测 Agent 运行环境。</AlertDescription></Alert>}
       {message && <Alert variant="destructive"><AlertTitle>SSH 设置未完成</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>}
       <DialogFooter>
-        {phase === 'success' ? <Button type="button" size="sm" onClick={onReady}><Check data-icon="inline-start" />{completeLabel}</Button> : <>
-          <Button type="button" size="sm" variant="outline" onClick={close}>稍后设置</Button>
-          {!publicKey ? <Button type="button" size="sm" disabled={busy} onClick={() => void generate()}><RefreshCw data-icon="inline-start" />{busy ? '生成中…' : '重新生成公钥'}</Button>
-            : phase === 'trust' || phase === 'trusting' ? <Button type="button" size="sm" disabled={busy} onClick={() => void trust()}><ShieldCheck data-icon="inline-start" />{phase === 'trusting' ? '确认中…' : '确认指纹并信任'}</Button>
-              : <Button type="button" size="sm" disabled={busy} onClick={() => void check()}>{phase === 'checking' ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}{phase === 'checking' ? '检查中…' : '已配置公钥，检查连接'}</Button>}
+        {phase === 'success' ? <Button type="button" onClick={onReady}><Check data-icon="inline-start" />{completeLabel}</Button> : <>
+          <Button type="button" variant="ghost" onClick={close}>稍后设置</Button>
+          {!publicKey ? <Button type="button" disabled={busy} onClick={() => void generate()}>{busy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}{busy ? '生成中…' : '重新生成公钥'}</Button>
+            : phase === 'trust' || phase === 'trusting' ? <Button type="button" disabled={busy} onClick={() => void trust()}>{phase === 'trusting' ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}{phase === 'trusting' ? '确认中…' : '确认指纹并信任'}</Button>
+              : <Button type="button" disabled={busy} onClick={() => void check()}>{phase === 'checking' ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}{phase === 'checking' ? '检查中…' : '已配置公钥，检查连接'}</Button>}
         </>}
       </DialogFooter>
     </DialogContent>
