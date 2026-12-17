@@ -111,6 +111,13 @@ eabot_config/smbot_w3_cookie.txt.tmp
 eabot_config/smbot_push_mcp_keys.json
 eabot_config/smbot_push_mcp_keys.json.tmp
 eabot_config/smbot_mcp_tokens.json
+eabot_config/xiaoluban-secrets.json
+eabot_config/xiaoluban-secrets.json.*.tmp
+eabot_config/xiaoluban-secrets.key
+eabot_config/xiaoluban-mcp-keys.json
+eabot_config/xiaoluban-mcp-keys.json.*.tmp
+eabot_config/xiaoluban-requests.json
+eabot_config/xiaoluban-requests.json.*.tmp
 data/smbot_state.json
 data/smbot_sessions.db
 data/smbot_sessions.db-*

@@ -117,7 +117,7 @@ ServiceManagerBot/
 
 已下线命令：`/定时`、`/监听`、`/autofix`（/自动修复）只回固定下线文案，存量任务/规则不再执行（数据保留供 Python 回退）。
 
-登录后分为两个工作区。管理员从根地址登录后进入 `/admin/users`，可以查看账号、按工号/姓名/邮箱创建账号（角色可选 `admin` / `user`，默认 `user`）、重置密码、停用/启用；管理员目前只有用户管理一个工作区：左侧导航只有「用户管理」，平台页面地址（含 `/map` 与旧地址）对管理员一律回到 `/admin/users`，平台页面由平台用户账号使用。初始密码和重置密码只显示一次，由管理员私下交付；员工下次登录须先改密。重置会使旧密码和该账号原有的 Web 登录会话失效，但不会撤销独立 Bearer、角色派发 MCP 令牌或推送密钥；这些凭据需按各自机制处理。新建账号不改变机器人消息路由。平台用户完成改密后默认进入 `/map`。
+登录后分为两个工作区。管理员从根地址登录后进入 `/admin/users`，可以查看账号、按工号/姓名/邮箱创建账号（角色可选 `admin` / `user`，默认 `user`）、重置密码、停用/启用；管理员目前只有用户管理一个工作区：左侧导航只有「用户管理」，平台页面地址（含 `/map` 与旧地址）对管理员一律回到 `/admin/users`，平台页面由平台用户账号使用。初始密码和重置密码只显示一次，由管理员私下交付；员工下次登录须先改密。重置会使旧密码、该账号原有的 Web 登录会话和小鲁班 MCP 密钥失效。独立管理 Bearer、角色派发 MCP 令牌与推送密钥继续按各自机制处理。新建账号不改变机器人消息路由。平台用户完成改密后默认进入 `/map`。
 
 平台用户完成首次改密后，可调用既有后台业务接口；现有后台业务 API 只要求有效平台 Cookie 会话或既有管理 Bearer，不按 `admin`/`user` 角色逐接口授权。权限包含消息路由策略与人员名单读写、非密钥配置、助手与主机管理、提示词与模板、消息推送及个人推送/MCP 凭据、会话/日志/审计查看和本应用 PM2 操作。本功能新增的助手相关接口在此之上按资源归属校验：普通成员只能查看、管理、连接测试和使用自己名下的主机与助手，管理员在服务端可访问全量资源，界面入口不在本次范围；WeLink AK/SK 与 SSH 私钥不回显，WeLink 身份只显示是否已配置，SSH 设置只展示公钥。会话、日志、审计和访问策略等共享视图仍由平台用户共享可见，不按助手归属过滤。账号管理名册、创建、重置和停用/启用接口只接受已完成首次改密的管理员登录会话，Bearer 一律 403。只应向已获准承担上述共享管理能力的人员发放平台账号。
 
@@ -127,11 +127,11 @@ ServiceManagerBot/
 
 - 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
 - 「共享」含 `/community` 开放社区（页内 `#hot-topics` 热点话题速览、`#best-practices` 优秀实践分享、`#feedback` 优化意见反馈，本轮仅占位）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
-- 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 SSH 主机、三种白名单助手、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（空页，建设中）。
+- 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 SSH 主机、三种白名单助手、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理 MCP 密钥）。
 
 `/sessions` 会话记录与 `/push` 消息推送不在侧栏，页面不变，经 Ctrl+K「更多页面」可达。平台用户的旧链接兼容：`/overview`、`/schedule`、`/system` 及未知业务路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`；旧 `/users#…` 七个分区锚点均落在 `/users`，其中 `#users-people` 人员名单深链保持不变。管理员访问上述平台地址仍一律回 `/admin/users`。
 
-权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。
+权限与角色、ACP 登记与绑定、MCP 消息通道的详细说明见 `docs/guides/服务经理Bot使用指南.md`、`docs/guides/configuration.md`、`docs/architecture/local-acp.md`、`docs/guides/mcp-messaging.md` 与 `docs/guides/message-push.md`（独立消息推送面与推送专用 MCP `/mcp/message-push`，不改变角色派发）。个人外部集成见 `docs/guides/external-integrations.md`，涵盖小鲁班发送 Token、平台独立 MCP 密钥与可选专用 HTTPS 入口。上游官方地址和协议待核实，当前发送能力须经部署配置开启；异机链路与真实 WeLink 收件尚待验收。
 
 ## 本升级已知边界（不挡住自测，切换前要心里有数）
 

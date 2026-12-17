@@ -37,6 +37,8 @@ import {
   accountStoreFailure, denyAccess, routeAccessKind, registerPlatformUserRoutes, type AccessDenialCode,
 } from "./platform-users.js"
 import { registerAcpSshRoutes, type AcpSshService } from "./acp-ssh.js"
+import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
+import type { XiaolubanService } from "../integrations/service.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -89,6 +91,8 @@ export interface AdminDeps {
   messagePushDirectoryLogin?: W3DirectoryLogin
   /** 每成员主机 SSH 密钥与信任服务；多端口实例应共享同一个服务以共用主机锁。缺省由路由模块自行构造。 */
   acpSsh?: AcpSshService
+  /** 两个管理应用共用同一个外部集成服务实例。 */
+  xiaoluban?: { service: XiaolubanService; mcpAddress: () => IntegrationMcpAddress }
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -366,6 +370,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   // 账号管理：授权、同源与 no-store 绑定在账号路由自身的守卫上，只接受管理员 Cookie 会话。
   registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
+  if (deps.xiaoluban) registerXiaolubanAdminRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token, ...deps.xiaoluban })
 
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
 

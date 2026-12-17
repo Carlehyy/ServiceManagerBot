@@ -10,17 +10,26 @@ import type { ListenPorts } from "../config/ports.js"
 import { PUSH_MCP_ENDPOINT, registerMcpMessageRoutes } from "../push-mcp/message-routes.js"
 import { CONFIG_DIR_NAME } from "../paths.js"
 import { log } from "../logger.js"
+import { XIAOLUBAN_MCP_PATH } from "../integrations/contracts.js"
+import { createXiaolubanUpstream, type XiaolubanUpstream } from "../integrations/upstream.js"
+import { XiaolubanService } from "../integrations/service.js"
+import { registerXiaolubanMcpRoutes } from "../integrations/mcp-routes.js"
+import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrations/https-listener.js"
+import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 
 export interface HttpOptions {
   ports: ListenPorts
   admin: AdminDeps
   callback: CallbackDeps
   webDir?: string
+  /** 自动化测试专用替身；生产上游地址只由进程环境提供。 */
+  xiaolubanUpstream?: XiaolubanUpstream | null
 }
 
 function isApiPath(url: string): boolean {
   const path = url.split("?")[0]!
   return path.startsWith("/api/") || path === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
+    || path === XIAOLUBAN_MCP_PATH || path.startsWith(`${XIAOLUBAN_MCP_PATH}/`)
 }
 
 export async function startServers(opts: HttpOptions) {
@@ -37,10 +46,26 @@ export async function startServers(opts: HttpOptions) {
       : new AcpSshService(opts.admin.loader.acpRegistry.configDir)),
   }
   opts.admin.loader.acpRegistry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
+  const integrationLimiter = new McpRateLimiter(20, 60_000)
+  const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
+  const upstream = opts.xiaolubanUpstream !== undefined
+    ? opts.xiaolubanUpstream
+    : createXiaolubanUpstream(process.env.SMBOT_XIAOLUBAN_SEND_URL)
+  if (!upstream) log("外部集成", "小鲁班官方 HTTPS 发送地址未配置，发送能力保持关闭")
+  const xiaoluban = new XiaolubanService({
+    dir: path.join(admin.baseDir, CONFIG_DIR_NAME),
+    getAccount: (id) => auth.activeCredentialStamp(id),
+    upstream,
+  })
+  const mcpAddress = () => integrationSettings
+    ? { mcpUrl: integrationSettings.url.href, remoteMcp: true }
+    : { mcpUrl: ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
+        ? `http://${ports.host === "::1" ? "[::1]" : ports.host.toLowerCase()}:${ports.ui}${XIAOLUBAN_MCP_PATH}` : null, remoteMcp: false }
+  const adminWithIntegrations = { ...admin, xiaoluban: { service: xiaoluban, mcpAddress } }
 
   const adminApp = Fastify({ logger: false })
   await adminApp.register(async (instance) => {
-    await registerAdminRoutes(instance, { ...admin, messagePushMcpEnabled: false })
+    await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled: false })
   })
   if (opts.webDir && existsSync(opts.webDir)) {
     await adminApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
@@ -58,12 +83,16 @@ export async function startServers(opts: HttpOptions) {
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
-    await registerAdminRoutes(instance, { ...admin, messagePushMcpEnabled })
+    await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
   })
   if (push && messagePushMcpEnabled) {
     await uiApp.register(async (instance) => {
       await registerMcpMessageRoutes(instance, { baseDir: admin.baseDir, auth, push })
     })
+  }
+  // 仅在本机后台的管理权限边界上提供小鲁班 MCP，不扩展已有两个入口。
+  if (["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())) {
+    registerXiaolubanMcpRoutes(uiApp, { service: xiaoluban, limiter: integrationLimiter })
   }
   if (opts.webDir && existsSync(opts.webDir)) {
     await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
@@ -73,16 +102,39 @@ export async function startServers(opts: HttpOptions) {
     })
   }
 
-  await callbackApp.listen({ host: ports.host, port: ports.callback })
-  log("回调", `HTTP 服务监听 http://${ports.host}:${ports.callback}/send`)
-  await adminApp.listen({ host: ports.host, port: ports.admin })
-  log("管理", `API 监听 http://${ports.host}:${ports.admin}/api/admin/health`)
-  await uiApp.listen({ host: ports.host, port: ports.ui })
-  log("后台", `UI 监听 http://${ports.host}:${ports.ui}/`)
+  let xiaolubanHttpsApp: ReturnType<typeof createXiaolubanHttpsApp> | null = null
+  try {
+    if (integrationSettings) {
+      xiaolubanHttpsApp = createXiaolubanHttpsApp(integrationSettings, xiaoluban, integrationLimiter)
+    }
+  } catch {
+    await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close()])
+    throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
+  }
+  try {
+    await callbackApp.listen({ host: ports.host, port: ports.callback })
+    log("回调", `HTTP 服务监听 http://${ports.host}:${ports.callback}/send`)
+    await adminApp.listen({ host: ports.host, port: ports.admin })
+    log("管理", `API 监听 http://${ports.host}:${ports.admin}/api/admin/health`)
+    await uiApp.listen({ host: ports.host, port: ports.ui })
+    log("后台", `UI 监听 http://${ports.host}:${ports.ui}/`)
+  } catch (error) {
+    await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
+    throw error
+  }
+  if (integrationSettings && xiaolubanHttpsApp) {
+    try {
+      await xiaolubanHttpsApp.listen({ host: integrationSettings.host, port: integrationSettings.port })
+      log("外部集成", "小鲁班 MCP 专用 HTTPS 监听已启动")
+    } catch {
+      await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp.close()])
+      throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
+    }
+  }
 
   return {
     async close() {
-      await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close()])
+      await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }
 }

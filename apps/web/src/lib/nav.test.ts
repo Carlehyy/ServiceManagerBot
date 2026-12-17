@@ -18,6 +18,9 @@ describe('侧栏导航结构', () => {
     const managementPaths = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
     expect(managementPaths).toEqual(USER_MANAGEMENT_TABS.map(([path]) => path))
     for (const path of managementPaths) expect(platformPaths).not.toContain(path)
+    // 外部集成只属于平台工作区：仍在「配置」分组，且仍是平台侧栏可达的一级路由。
+    expect(NAV_GROUPS.find(group => group.label === '配置')!.paths).toContain('/integrations')
+    expect(ADMIN_TABS.map(([path]) => path)).toContain('/integrations')
   })
 
   it('现行页面要么在侧栏、要么在隐藏清单，两边不重复也不遗漏', () => {
