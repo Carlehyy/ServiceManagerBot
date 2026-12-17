@@ -248,7 +248,10 @@ export function App() {
               <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
                 {/* Provider 跨两个工作区保持挂载：平台草稿在同次登录会话内保留，退出登录才丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
-                  <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}><RoutePage /></Suspense></div>
+                  {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
+                  <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}>
+                    {managingUsers ? <PlatformUsersPage currentUsername={user.username} /> : <RoutePage />}
+                  </Suspense></div>
                 </PolicyDraftProvider>
               </div>
             </div>

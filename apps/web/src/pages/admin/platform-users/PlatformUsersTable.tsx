@@ -58,7 +58,7 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
           <TableCell className="text-right">
             {actions !== 'open'
               ? <span className="text-xs text-muted-foreground"
-                title={actions === 'reserved' ? '保留账号：不在此页重置或停用' : '当前登录账号：请经顶栏账户菜单的「修改密码」维护自己的密码'}>
+                title={actions === 'reserved' ? '保留账号：不在此页重置或停用' : '当前登录账号：请经账户菜单的「修改密码」维护自己的密码'}>
                 {actions === 'reserved' ? '保留账号' : '—'}
               </span>
               : <span className="flex justify-end gap-2">

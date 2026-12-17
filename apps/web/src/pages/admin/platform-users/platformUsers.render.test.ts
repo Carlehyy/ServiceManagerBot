@@ -7,6 +7,8 @@ import { PLATFORM_ROLE_LABELS } from './AddPlatformUserDialog'
 import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
 import { DEFAULT_PLATFORM_ROLE } from './platformUsersValidation'
 import type { PlatformAccount } from './platformUsersApi'
+// Vite 的 raw 导入：只读壳层源码，不执行 App（它会请求登录态）。
+import appSource from '../../../App.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -65,6 +67,11 @@ describe('平台用户静态渲染', () => {
     expect(html).not.toContain('停用：wx100009')
     // 内置 admin 对其他管理员仍只是保留账号，不因角色是管理员而放开。
     expect(html).not.toContain('重置密码：系统管理员')
+  })
+
+  it('壳层把当前登录账号交给用户管理页：否则自己所在的一行会重新出现重置与停用', () => {
+    // App 按路由直接渲染页面组件；不传这个参数时表格按「没有当前账号」处理，上一条的保护就落空了。
+    expect(appSource).toContain('<PlatformUsersPage currentUsername={user.username} />')
   })
 
   it('操作进行中禁用所有行内入口，防止过渡期重复提交', () => {
