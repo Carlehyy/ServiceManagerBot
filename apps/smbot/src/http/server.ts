@@ -19,6 +19,9 @@ import { XiaolubanService } from "../integrations/service.js"
 import { registerXiaolubanMcpRoutes } from "../integrations/mcp-routes.js"
 import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrations/https-listener.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
+import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
+import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime } from "../admin/digital-employee.js"
+import { runtimeDataPath } from "../paths.js"
 
 export interface HttpOptions {
   ports: ListenPorts
@@ -71,7 +74,28 @@ export async function startServers(opts: HttpOptions) {
     acpDaemon = disabledDaemon()
   }
   // 三个端口的应用必须共用同一个接入服务：节点登记、配对码与在线状态只有一份。
-  const admin = { ...opts.admin, auth, acpDaemon }
+  let digitalEmployee: DigitalEmployeeRuntime
+  try {
+    digitalEmployee = opts.admin.digitalEmployee ?? createDigitalEmployeeRuntime(
+      new DigitalEmployeeStore(runtimeDataPath(opts.admin.baseDir, "digital_employee", opts.admin.dataMode ?? "isolated")),
+    )
+  } catch (error) {
+    // 数字员工存储起不来（目录不可写、库文件损坏、版本高于当前服务）时本次启动已经失败：
+    // 先关接入监听再抛出，Daemon 收到 SERVER_SHUTDOWN 后知道可以重连，监听端口与连接不会留在半启动的进程里。
+    const reason = error instanceof Error ? error.message : String(error)
+    log("数字员工", `数字员工存储初始化失败，服务无法启动: ${reason.slice(0, 200)}`)
+    await daemonClose?.()
+    throw error
+  }
+  // 存储建立之后启动中途失败时的统一收拾：先关接入监听（Daemon 收到 SERVER_SHUTDOWN 后知道可以重连），
+  // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
+  const closeStartup = async (): Promise<void> => {
+    await daemonClose?.()
+    await digitalEmployee.close()
+    digitalEmployee.store.close()
+  }
+  // 两个管理监听共享同一数据库句柄和同一 ACP 运行态，ASK 答复才能回到原连接。
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -143,7 +167,7 @@ export async function startServers(opts: HttpOptions) {
     }
   } catch {
     // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
-    await daemonClose?.()
+    await closeStartup()
     await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close()])
     throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
   }
@@ -156,7 +180,7 @@ export async function startServers(opts: HttpOptions) {
     log("后台", `UI 监听 http://${ports.host}:${ports.ui}/`)
   } catch (error) {
     // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
-    await daemonClose?.()
+    await closeStartup()
     await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     throw error
   }
@@ -166,7 +190,7 @@ export async function startServers(opts: HttpOptions) {
       log("外部集成", "小鲁班 MCP 专用 HTTPS 监听已启动")
     } catch {
       // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
-      await daemonClose?.()
+      await closeStartup()
       await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp.close()])
       throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
     }
@@ -176,6 +200,8 @@ export async function startServers(opts: HttpOptions) {
     async close() {
       // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
       await daemonClose?.()
+      await digitalEmployee.close()
+      digitalEmployee.store.close()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }

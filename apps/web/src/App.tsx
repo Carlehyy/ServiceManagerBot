@@ -24,7 +24,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
 const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
-const DigitalEmployeePage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage })))
+const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
 const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
 const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
 const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))

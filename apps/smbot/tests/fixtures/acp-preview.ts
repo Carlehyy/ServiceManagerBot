@@ -3,10 +3,12 @@
  *
  * 启动（仓库根目录）：
  *   npx tsx apps/smbot/tests/fixtures/acp-preview.ts
- * 停止：运行终端按 Ctrl+C（先关三个 HTTP 监听，再 bot.close() 结束假 Agent 子进程）。
+ * 停止：运行终端按 Ctrl+C（先关三个 HTTP 监听，再 bot.close() 结束假 Agent 子进程）；
+ * 数字员工预览模式还可用独立停止文件优雅退出并清理本次临时目录（见下）。
  *
  * 隔离保证（对齐 Agent.md「独立工作树、运行目录和合成数据自测」）：
- * - 每次从空的 os.tmpdir()/smbot-acp-preview-* 播种合成数据，不复制真实配置，退出不自动删除目录。
+ * - 每次从空的 os.tmpdir()/smbot-acp-preview-* 播种合成数据，不复制真实配置。默认退出不自动删除目录；
+ *   数字员工预览模式在优雅退出后删除本次目录（ACP_PREVIEW_KEEP_DATA=1 可保留）。
  * - 不读写仓库 eabot_config 与现网 data/，不占用 3111/4080/4081/4082（固定端口属现网，动态分配天然避开，
  *   固定值也会被拒绝）；host 一律 127.0.0.1。
  * - 不创建 GatewayClient（不连真实网关）；管理面 hostDiagnostics=false（不做本机端口探测与 PM2 操作）；
@@ -21,7 +23,7 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
- *   成员账号（仅 ACP_PREVIEW_DAEMON=1）：h00920100 / acp-preview-member
+ *   成员账号（ACP_PREVIEW_DAEMON=1 或 ACP_PREVIEW_DIGITAL_EMPLOYEE=1）：h00920100 / acp-preview-member
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -31,6 +33,19 @@
  * 前端静态目录：优先 ACP_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。须先 npm run build。
  * ACP_PREVIEW_POLICY_READ_FAILURES=2 可让首次策略读取及自动重试各失败一次，再由 GUI 手动重试恢复。
  * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
+ *
+ * 数字员工预览（ACP_PREVIEW_DIGITAL_EMPLOYEE=1）：用于浏览器验收 /digital-employee 的全链路。
+ *   - 普通成员账号名下种入两个助手（预览成员助手一/二，合成主机 preview_member_host，都归属该成员），
+ *     它们的 Agent 进程改用 fake-acp.mjs 的 digital_employee 场景（其余助手仍是 preview_models）。
+ *   - 普通回复带「助手 / 会话 / 输入」，据此核对某个会话收到的回答对应哪次输入、哪个会话；输入含
+ *     「长回复」得到约两万字正文（验证长消息渲染），含「慢回复」得到约 16 秒的流式正文（验证「停止」），
+ *     含「提问」（或「多问题 / 表单」）得到一个 6 字段的表单：建议文字与负整数必填、其余可选，
+ *     提交后助手按字段回显答案；表单不提交就停止或到时，本轮按中断/超时收尾。
+ *   - 优雅退出：创建停止文件（默认 <基目录>/STOP，可用 ACP_PREVIEW_STOP_FILE 指定绝对路径）后，夹具每 0.5 秒
+ *     轮询一次，发现即走与 Ctrl+C 相同的关闭链；关闭完成后删除本次临时目录（含合成数据库与日志）。
+ *     ACP_PREVIEW_KEEP_DATA=1 保留临时目录，便于排查。
+ *   - 端口默认动态分配，仍可用上面三个环境变量固定；host 一律 127.0.0.1。
+ *   未开启该开关时夹具的行为与之前完全一致。
  *
  * 可选 Daemon 通道（验证「添加电脑 / 电脑状态 / 升级」几组界面行为时开启）：
  *   ACP_PREVIEW_DAEMON=1                在独立空闲回环端口上启动真实接入监听（TLS，注入 fixtures/tls 的测试证书），
@@ -47,7 +62,7 @@
  * 目录登录的长轮询由本地假实现接管，登录页地址只是占位，不会请求真实 SSO。
  * ACP_PREVIEW_DIRECTORY_READY=1 可在启动时就写好 Cookie（跳过不可用演示）。
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { X509Certificate, randomBytes } from "node:crypto"
 import net from "node:net"
 import os from "node:os"
@@ -107,6 +122,21 @@ const DAEMON_RELEASE_VERSION = process.env.ACP_PREVIEW_DAEMON_RELEASE_VERSION?.t
 const DAEMON_FAKE_VERSION = "0.1.0"
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
+
+/** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
+const DIGITAL_MODE = process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
+/** 优雅退出后保留临时目录（默认删除本次预览的合成数据）。 */
+const KEEP_PREVIEW_DATA = process.env.ACP_PREVIEW_KEEP_DATA === "1"
+const MEMBER_HOST_ID = "preview_member_host"
+const MEMBER_AGENT_A = "preview_member_agent_a"
+const MEMBER_AGENT_B = "preview_member_agent_b"
+const DIGITAL_AGENT_IDS: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B])
+const DIGITAL_AGENT_NAMES: Readonly<Record<string, string>> = {
+  [MEMBER_AGENT_A]: "预览成员助手一",
+  [MEMBER_AGENT_B]: "预览成员助手二",
+}
+/** 数字员工预览的假助手最长存活 4 小时：浏览器验收可能持续较久，但仍要有上限。 */
+const DIGITAL_FAKE_LIFE_MS = 4 * 60 * 60_000
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -197,6 +227,31 @@ function seed(baseDir: string): void {
   seedHistoricalPiTurn(recordsDir)
 }
 
+/**
+ * 数字员工预览的助手工作区：在已播种的工作区上追加成员账号名下的合成主机与两个助手。
+ * 助手与主机的归属必须一致（workspace 校验），且都归普通成员，管理员角色看不到也管不到它们。
+ * 必须等成员账号创建完成（拿到 id）之后再写，注册表在之后才构造。
+ */
+function seedDigitalEmployeeWorkspace(configDir: string, memberId: number): void {
+  const file = path.join(configDir, ACP_WORKSPACE_FILE)
+  const current = JSON.parse(readFileSync(file, "utf8")) as { hosts?: unknown[]; profiles?: unknown[]; offlineAgentIds?: unknown[] }
+  const workspace = parseWorkspace({
+    version: WORKSPACE_VERSION,
+    hosts: [
+      ...(current.hosts ?? []),
+      { id: MEMBER_HOST_ID, ownerId: memberId, name: "预览成员电脑", kind: "daemon", os: "windows" },
+    ],
+    profiles: [
+      ...(current.profiles ?? []),
+      ...[MEMBER_AGENT_A, MEMBER_AGENT_B].map(id => ({
+        id, ownerId: memberId, name: DIGITAL_AGENT_NAMES[id], preset: "zcode", hostId: MEMBER_HOST_ID, cwd: `C:\\preview\\${id}`,
+      })),
+    ],
+    ...(current.offlineAgentIds === undefined ? {} : { offlineAgentIds: current.offlineAgentIds }),
+  })
+  writeFileSync(file, serializeWorkspace(workspace), "utf8")
+}
+
 /** 监听 127.0.0.1:0 拿一个空闲端口后立即释放（现网端口已被占用，不会被分配到）。 */
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -274,6 +329,24 @@ function previewTlsMaterial(): DaemonTlsMaterial {
   }
 }
 
+/**
+ * 数字员工预览的退出清理：只删本次 mkdtemp 出来的目录（合成配置、数据库、日志与出站回信都在里面）。
+ * 调用前必须已经关掉三个 HTTP 监听、数字员工运行态与数据库句柄，否则 Windows 上文件会一直被占用。
+ * ACP_PREVIEW_KEEP_DATA=1 时保留目录；清理失败也只记日志，不改变退出结果。
+ */
+function cleanupPreviewDir(baseDir: string): void {
+  if (KEEP_PREVIEW_DATA) {
+    log("预览", `已保留本次临时目录（ACP_PREVIEW_KEEP_DATA=1）：${baseDir}`)
+    return
+  }
+  try {
+    rmSync(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    log("预览", `已清理本次临时目录：${baseDir}`)
+  } catch (error) {
+    log("预览", `临时目录清理失败，可手动删除：${baseDir}（${error instanceof Error ? error.message : String(error)}）`)
+  }
+}
+
 async function main(): Promise<void> {
   const taken = new Set<number>()
   const callback = await pickPort("ACP_PREVIEW_CALLBACK_PORT", taken)
@@ -284,6 +357,9 @@ async function main(): Promise<void> {
   const baseDir = mkdtempSync(path.join(os.tmpdir(), PREVIEW_PREFIX))
   const configDir = path.join(baseDir, "eabot_config")
   seed(baseDir)
+  // 停止文件：数字员工预览可用创建文件的方式优雅退出；默认放在本次临时目录里，随清理一起消失。
+  const stopFile = process.env.ACP_PREVIEW_STOP_FILE?.trim() || path.join(baseDir, "STOP")
+  if (DIGITAL_MODE && existsSync(stopFile)) throw new Error(`停止文件已存在，请先删除后再启动：${stopFile}`)
   log("预览", `已播种合成数据到 ${baseDir}`)
 
   // 预览中的新增助手同样隔离：任何预设、任何电脑都只启动合成适配器。
@@ -300,17 +376,40 @@ async function main(): Promise<void> {
   }
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
-  // 可选 Daemon 通道：成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1。
-  const member = DAEMON_MODE ? seedMemberAccount(auth) : null
-  const registry = new AcpRegistry(configDir, agent => new LocalAcpConnection({
-    command: process.execPath, args: [FAKE_ACP, "preview_models"], cwd: baseDir,
-    sessionCwd: agent.profile.cwd, model: agent.profile.model,
-    env: { FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl") },
-  }))
+  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon 预览与数字员工预览都需要它。
+  const member = DAEMON_MODE || DIGITAL_MODE ? seedMemberAccount(auth) : null
+  // 数字员工预览：把两个助手追加到普通成员名下（归属校验要求助手与主机同属一个账号）。
+  if (DIGITAL_MODE) {
+    if (!member) throw new Error("数字员工预览缺少成员账号")
+    seedDigitalEmployeeWorkspace(configDir, member.id)
+  }
+  const registry = new AcpRegistry(configDir, agent => {
+    // 数字员工预览的两个成员助手走 digital_employee 场景；其余（管理员名下的共享助手）保持原来的 preview_models。
+    const digital = DIGITAL_MODE && DIGITAL_AGENT_IDS.has(agent.id)
+    return new LocalAcpConnection({
+      command: process.execPath,
+      args: [FAKE_ACP, digital ? "digital_employee" : "preview_models", ...(digital ? [`--life=${DIGITAL_FAKE_LIFE_MS}`] : [])],
+      cwd: baseDir,
+      sessionCwd: agent.profile.cwd,
+      model: agent.profile.model,
+      env: {
+        FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl"),
+        ...(digital ? { FAKE_ACP_LABEL: DIGITAL_AGENT_NAMES[agent.id] ?? agent.name } : {}),
+      },
+    })
+  })
   registry.isAdminOwner = ownerId => auth.isAdminOwner(ownerId)
   const seeded = registry.catalog()
   if (seeded.status !== "ready" || !seeded.agents.has(AGENT_ID)) throw new Error(`合成助手工作区无效（${seeded.status}）`)
   if (!registry.shareable(AGENT_ID)) throw new Error("合成助手不是管理员名下的可共享助手")
+  if (DIGITAL_MODE) {
+    for (const id of DIGITAL_AGENT_IDS) {
+      const agent = seeded.agents.get(id)
+      if (!agent) throw new Error(`数字员工预览缺少合成助手 ${id}`)
+      if (!member || agent.ownerId !== member.id) throw new Error(`合成助手 ${id} 未归属预览成员账号`)
+      if (agent.offline) throw new Error(`合成助手 ${id} 处于离线状态，数字员工聊天将无法使用`)
+    }
+  }
   const loader = new ConfigLoader(baseDir, undefined, registry)
   loader.load()
   const outboxFile = runtimeDataPath(baseDir, "outbox", "isolated")
@@ -360,14 +459,34 @@ async function main(): Promise<void> {
         try {
           await directoryStub?.stop()
         } finally {
-          bot.close()
-          process.exit(0)
+          try {
+            bot.close()
+          } finally {
+            // 数字员工预览退出后清理本次临时目录；其余模式保持原有「退出不自动删除目录」的行为。
+            // 稍等假 Agent 子进程退出，避免 Windows 上目录仍被其工作目录占用。
+            if (DIGITAL_MODE) {
+              await sleep(300)
+              cleanupPreviewDir(baseDir)
+            }
+            process.exit(0)
+          }
         }
       }
     }
   }
   process.on("SIGINT", () => void shutdown())
   process.on("SIGTERM", () => void shutdown())
+
+  // 数字员工预览的独立停止文件：外部脚本或另一个终端创建该文件即可优雅退出，不必给本进程发信号。
+  // 轮询本身不维持进程存活（HTTP 监听已经在维持）。stopping 标志保证只走一次关闭链。
+  if (DIGITAL_MODE) {
+    const stopWatcher = setInterval(() => {
+      if (stopping || !existsSync(stopFile)) return
+      log("预览", `检测到停止文件 ${stopFile}，开始优雅退出`)
+      void shutdown()
+    }, 500)
+    stopWatcher.unref()
+  }
 
   const inbound: ParsedInbound = {
     sender: ACP_PERSON,
@@ -467,13 +586,23 @@ async function main(): Promise<void> {
   console.log(`  后台 UI：http://localhost:${ui}/`)
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
-  if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
+  if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
   if (daemon) {
     console.log(`  Daemon 接入：${daemon.url}（TLS，安装包 ${daemon.release?.version ?? "-"}，公钥指纹 ${daemon.tls?.fingerprint ?? "-"}）`)
     console.log(`  假 Daemon 缺省版本：${DAEMON_FAKE_VERSION}（与安装包版本不同才会出现升级入口）`)
     console.log(`  Daemon 安装包：${daemon.releaseDir}`)
   } else {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
+  }
+  if (DIGITAL_MODE) {
+    console.log("  ── 数字员工预览：普通成员名下的两个助手 ──")
+    console.log(`  数字员工页面：http://localhost:${ui}/digital-employee`)
+    console.log(`  成员登录：${MEMBER_USER} / ${MEMBER_PASSWORD}（角色 user；管理员登录后会回 /admin/users）`)
+    console.log(`  助手：${DIGITAL_AGENT_NAMES[MEMBER_AGENT_A]}（id ${MEMBER_AGENT_A}）/ ${DIGITAL_AGENT_NAMES[MEMBER_AGENT_B]}（id ${MEMBER_AGENT_B}），合成主机 ${MEMBER_HOST_ID}`)
+    console.log("  普通消息：回复回显「助手 / 会话 / 输入」，用来核对答复对应的会话与输入")
+    console.log("  触发词：长回复→约两万字正文；慢回复→约 16 秒流式正文（可点「停止」）；提问→6 字段表单（建议文字与负整数必填，其余可选），提交后回显答案")
+    console.log(`  停止文件：${stopFile}（创建后 0.5 秒内优雅退出，随后${KEEP_PREVIEW_DATA ? "保留" : "清理"}本次临时目录）`)
+    console.log("  保留目录排查：ACP_PREVIEW_KEEP_DATA=1；端口默认动态分配，可用 ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 指定")
   }
   console.log(`  基目录：${baseDir}`)
   console.log(`  出站回信：${outboxFile}`)
@@ -483,7 +612,7 @@ async function main(): Promise<void> {
   console.log(`  目录 Cookie：${cookieFile}${existsSync(cookieFile) ? "（已就绪）" : "（未写入：首屏演示目录不可用回落）"}`)
   console.log(`  模拟 SSO 完成：创建文件 ${loginApproved}`)
   console.log(`  前端静态目录：${webDir}`)
-  console.log("  停止：本终端 Ctrl+C")
+  console.log(DIGITAL_MODE ? `  停止：本终端 Ctrl+C，或创建文件 ${stopFile}` : "  停止：本终端 Ctrl+C")
   console.log("============================================================")
 }
 

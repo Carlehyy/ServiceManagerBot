@@ -128,6 +128,7 @@ eabot_config/xiaoluban-requests.json.*.tmp
 data/smbot_state.json
 data/smbot_sessions.db
 data/smbot_sessions.db-*
+data/smbot_digital_employee.db*
 
 # Isolated Pi agent dir (never share with live data/ or eabot_config/)
 .smbot-pi-agent/

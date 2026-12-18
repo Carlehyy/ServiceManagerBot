@@ -67,7 +67,7 @@ npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 - **不**连接 WeLink 网关。不要设置 `SMBOT_CONNECT_GATEWAY=1`。
 - 发送只写 `data/smbot-dev/smbot-outbox.jsonl`。
 - 运行数据写 `data/smbot-dev/`，不覆盖现网 `data/FAQ.md`、`data/state.json` 等。
-- 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退；数字员工页的「定时任务」分区建设中，本轮仅占位，不代表功能恢复。
+- 定时任务已下线：没有调度器与 `SMBOT_SCHEDULER` 开关，`data/tasks.json`、`data/tasks_user.json` 原样保留供 Python 回退；数字员工聊天页不恢复该能力，原「定时任务」占位分区已移除。
 - `scripts/smbot_send.py` 只投递到 4181，**拒绝 4081**；治理模式下回调 `/send` 一律 410（外发验证走 `/推送`、角色派发 MCP 或独立消息推送页 `/push`）。
 
 ### 局域网访问
@@ -139,7 +139,7 @@ ServiceManagerBot/
 
 平台工作区侧栏 8 个页面，按分组为：
 
-- 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（页内 `#schedule` 定时任务、`#materials` 资料空间，建设中，本轮仅占位）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
+- 「服务」含 `/map` 作战地图（空页，建设中，平台用户默认首页）、`/digital-employee` 数字员工（正式聊天页：当前成员可用助手、多会话与服务端持久消息，支持多问题 ASK、事件轮询和停止任务，不配侧栏二级菜单）、`/todo` 待办事项（页内 `#projects` 项目清单、`#calendar` 日历展示，建设中，本轮仅占位）。
 - 「共享」含 `/community` 开放社区（页内标签页切换热点话题与优秀实践，不配侧栏二级菜单；标签与地址栏锚点联动，依次为 `#hot-topics`、`#best-practices`，可刷新、分享与后退；热点话题展示 AI Hot 最近 7 天的动态（最多 2000 条），按浏览器本地日期分组（收录时间优先，缺失时回退发布时间），日期从新到旧，以左侧时间轴逐页排列，每条独立成卡且无媒体预览，沿用原有分页，整卡点击在新标签页打开 AI Hot 详情页，数据由后端经其官方开放接口转出并做内存缓存与限流；优秀实践建设中，本轮仅占位；原 `#feedback` 锚点回退默认标签，意见反馈已移至账户菜单与管理员工作区）与 `/knowledge` 知识治理。`/knowledge` URL 不变，显示名从「服务经理知识库」改为「知识治理」，沿用原知识库空态页。
 - 「配置」含 `/users` 消息路由（原用户页改名，人员名单与群聊、私聊消息入站功能不变）、`/assistants` 助手管理（按账号归属管理 Daemon 电脑与配对、三种白名单助手、环境检测、启用状态、独立连接测试与 WeLink 身份登记）、`/integrations` 外部集成（管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理 MCP 密钥）。
 
@@ -153,7 +153,7 @@ ServiceManagerBot/
 - 电脑只能经配对添加：平台给出一次性配对码（15 分钟、单次有效）与整条安装命令，目标机执行后 Daemon 主动出站连接平台，平台从不反向连入。非回环地址恒为 `wss://`，平台首次启动接入监听时生成一对长期密钥（RSA 2048）并自签一张证书，安装命令里的 `--pin` 是**平台公钥**指纹（证书 SubjectPublicKeyInfo DER 的 SHA-256，不是整张证书的哈希）；Daemon 每次连接先用只握手的探测 socket 读取平台当前证书、比对公钥指纹与 `--pin`，相符后才以本次探测到的证书作为唯一 CA 建立真正的 WSS，指纹不符时在发出配对码或令牌之前就中止。证书在名字没被覆盖或剩余不足 30 天时用同一把密钥自动重签，公钥指纹不变，因此续期不需要任何电脑重新配对。节点令牌只存在目标机（DPAPI CurrentUser 保护）与平台的 SHA-256 记录里，与浏览器 Cookie、管理 Bearer 完全分离。目标机的 CLI 安装与登录仍由使用者准备，机器人不做远端文件传输也不采集任何 Cookie（见 `docs/architecture/local-acp.md`）。
 - 助手 Switch 的「启用」不是在线状态，必须经双向确认对话框修改；连接测试是另一个独立 Dialog，只握手和建会话，不发 prompt，也不反向改写启用状态。
 - WeLink AK/SK 只是一助手一组的加密登记，可成对改绑且不回显；本期不接新的 WeLink 收发，不把它作为现有网关、角色派发或独立消息推送已连通的证明。
-- 旧 TS Pi 后端与「模型配置」页、定时任务、消息监听、旧 FAQ 工作台、自动修复均已下线；数字员工页的「定时任务」分区仅为建设中占位，不代表功能恢复。相关历史设计文档转为历史参考（见 `docs/README.md`），Python 侧代码、配置键与数据不动以便回滚。
+- 旧 TS Pi 后端与「模型配置」页、定时任务、消息监听、旧 FAQ 工作台、自动修复均已下线；数字员工页的「定时任务」与「资料空间」占位分区和对应二级菜单已移除，当前页面只承载助手聊天，不代表这些旧能力恢复。相关历史设计文档转为历史参考（见 `docs/README.md`），Python 侧代码、配置键与数据不动以便回滚。
 - 群聊在协议验证器落地前整体静默是预期（含 @全体）；值班/验收口径按「群聊暂不可用、私聊可用」对待。
 - 中断 MR 检视的自动续跑/进度聚合在治理轨下整体关闭；CodeHub 写操作默认关闭。
 - `eabot_config/config.schema.json` 的 `access_policy` 已是现行瘦结构，历史 Python 能力键保留供回退；共享 `config.example.json` 保留作旧模板，TS 部署模板用 `eabot_config/smbot.config.example.json`（复制为 `config.json`）。原「系统配置」页已下线，上述字段由配置文件或管理接口维护。

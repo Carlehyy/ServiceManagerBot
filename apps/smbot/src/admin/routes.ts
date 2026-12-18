@@ -14,6 +14,7 @@ import { registerMessagePushRoutes } from "./message-push.js"
 import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
+import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime } from "./digital-employee.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import type { AcpEnvironments } from "../agent/acp/environments.js"
 import { auditPath } from "../agent/audit.js"
@@ -101,6 +102,8 @@ export interface AdminDeps {
   feedback?: FeedbackStore
   /** 两个管理应用共用同一个外部集成服务实例。 */
   xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
+  /** 数字员工独立聊天运行时；两个管理监听共用同一实例。 */
+  digitalEmployee?: DigitalEmployeeRuntime
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -577,6 +580,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // Daemon 电脑管理与安装包下载：始终注册，由模块内部决定可用性（未接线时管理接口返回 503）。
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
   registerAcpDaemonRoutes(app, deps)
+  if (deps.digitalEmployee) registerDigitalEmployeeRoutes(app, deps, deps.digitalEmployee)
+  else {
+    app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
+  }
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

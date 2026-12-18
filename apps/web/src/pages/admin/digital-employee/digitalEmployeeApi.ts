@@ -1,0 +1,166 @@
+import { api, ApiError } from '@/lib/api'
+
+/** 数字员工接口只认当前登录会话；可用助手、会话与消息均由服务端按成员归属过滤。 */
+export const DIGITAL_EMPLOYEE_PATH = '/api/admin/digital-employee'
+
+export type EmployeeConversationStatus = 'idle' | 'running' | 'waiting_input' | 'interrupted'
+export type EmployeeMessageStatus = 'complete' | 'running' | 'failed' | 'interrupted'
+export type EmployeeEventId = string | number
+
+export interface DigitalEmployeeAgent {
+  offline?: boolean
+  id: string
+  name: string
+  description?: string
+}
+
+export interface DigitalEmployeeConversation {
+  id: string
+  agentId: string
+  title: string
+  status: EmployeeConversationStatus
+  createdAt: number
+  updatedAt: number
+}
+
+export interface DigitalEmployeeMessage {
+  id: string
+  conversationId: string
+  clientMessageId?: string
+  role: 'user' | 'assistant' | 'system'
+  text: string
+  status: EmployeeMessageStatus
+  createdAt: number
+}
+
+export interface DigitalEmployeeAskOption {
+  value: string
+  label: string
+  description?: string
+}
+
+export interface DigitalEmployeeAskQuestion {
+  id: string
+  label: string
+  description?: string
+  required?: boolean
+  /** 缺省按 string 处理；integer 保留协议语义，options 只在 string 问题中生成单选或多选控件。 */
+  type?: 'text' | 'string' | 'number' | 'integer' | 'boolean'
+  options?: DigitalEmployeeAskOption[]
+  multiSelect?: boolean
+  minLength?: number
+  maxLength?: number
+  minimum?: number
+  maximum?: number
+  minItems?: number
+  maxItems?: number
+}
+
+export interface DigitalEmployeeAsk {
+  id: string
+  message?: string
+  questions: DigitalEmployeeAskQuestion[]
+}
+
+export type DigitalEmployeeEvent =
+  | { id: EmployeeEventId; type: 'message'; message: DigitalEmployeeMessage }
+  | { id: EmployeeEventId; type: 'ask'; ask: DigitalEmployeeAsk }
+  | { id: EmployeeEventId; type: 'status'; status: EmployeeConversationStatus }
+  | { id: EmployeeEventId; type: 'error'; error: string }
+
+export interface DigitalEmployeeEventsResult {
+  events: DigitalEmployeeEvent[]
+  lastEventId: EmployeeEventId
+  hasMore: boolean
+  status: EmployeeConversationStatus
+}
+
+export interface DigitalEmployeeConversationSnapshot {
+  messages: DigitalEmployeeMessage[]
+  asks: DigitalEmployeeAsk[]
+  lastEventId: EmployeeEventId
+  status: EmployeeConversationStatus
+}
+
+export interface DigitalEmployeeMessageRequest {
+  conversationId: string
+  clientMessageId: string
+  text: string
+}
+
+const conversationPath = (id: string) => `${DIGITAL_EMPLOYEE_PATH}/conversations/${encodeURIComponent(id)}`
+
+export function listDigitalEmployeeAgents(signal?: AbortSignal): Promise<{ agents: DigitalEmployeeAgent[] }> {
+  return api('GET', `${DIGITAL_EMPLOYEE_PATH}/agents`, undefined, { signal })
+}
+
+export function listDigitalEmployeeConversations(agentId?: string, signal?: AbortSignal): Promise<{ conversations: DigitalEmployeeConversation[] }> {
+  const query = agentId ? `?${new URLSearchParams({ agentId })}` : ''
+  return api('GET', `${DIGITAL_EMPLOYEE_PATH}/conversations${query}`, undefined, { signal })
+}
+
+export function createDigitalEmployeeConversation(input: { agentId: string; title?: string }): Promise<{ conversation: DigitalEmployeeConversation }> {
+  return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
+}
+
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+  return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
+}
+
+export function sendDigitalEmployeeMessage(id: string, input: { clientMessageId: string; text: string }): Promise<{ message: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
+  return api('POST', `${conversationPath(id)}/messages`, input)
+}
+
+/** 同一草稿发送失败后可安全重试；内容或会话变化才创建新的幂等键。 */
+export function resolveDigitalEmployeeMessageRequest(
+  previous: DigitalEmployeeMessageRequest | null,
+  conversationId: string,
+  text: string,
+  createClientMessageId: () => string = () => crypto.randomUUID(),
+): DigitalEmployeeMessageRequest {
+  if (previous?.conversationId === conversationId && previous.text === text) return previous
+  return { conversationId, clientMessageId: createClientMessageId(), text }
+}
+
+export function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, signal?: AbortSignal): Promise<DigitalEmployeeEventsResult> {
+  const query = after === undefined ? '' : `?${new URLSearchParams({ after: String(after) })}`
+  return api('GET', `${conversationPath(id)}/events${query}`, undefined, { signal })
+}
+
+/** 历史消息与 pending asks 已包含当前快照；只定位最新游标，不把历史事件作为增量重放。 */
+export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
+  const cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
+  const history = await listDigitalEmployeeMessages(id, signal)
+  return { messages: history.messages, asks: history.asks ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
+}
+
+/** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */
+export async function drainDigitalEmployeeEvents(id: string, after: EmployeeEventId = 0, signal?: AbortSignal): Promise<DigitalEmployeeEventsResult> {
+  const events: DigitalEmployeeEvent[] = []
+  let cursor = after
+  let result: DigitalEmployeeEventsResult
+  do {
+    result = await pollDigitalEmployeeEvents(id, cursor, signal)
+    events.push(...result.events)
+    cursor = result.lastEventId
+  } while (result.hasMore)
+  return { ...result, events }
+}
+
+export function answerDigitalEmployeeAsk(id: string, askId: string, answers: string[][]): Promise<{ ok: true }> {
+  return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers })
+}
+
+export function cancelDigitalEmployeeConversation(id: string): Promise<{ ok: true }> {
+  return api('POST', `${conversationPath(id)}/cancel`)
+}
+
+/** 4xx 的可处理原因原样展示；网络与 5xx 不泄露英文实现细节。 */
+export function digitalEmployeeErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return fallback
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && message.trim()) return message
+  }
+  return fallback
+}

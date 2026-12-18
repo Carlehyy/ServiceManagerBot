@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api, ApiError } from '@/lib/api'
+import {
+  answerDigitalEmployeeAsk,
+  cancelDigitalEmployeeConversation,
+  createDigitalEmployeeConversation,
+  DIGITAL_EMPLOYEE_PATH,
+  digitalEmployeeErrorMessage,
+  drainDigitalEmployeeEvents,
+  listDigitalEmployeeAgents,
+  listDigitalEmployeeConversations,
+  listDigitalEmployeeMessages,
+  loadDigitalEmployeeConversationSnapshot,
+  pollDigitalEmployeeEvents,
+  resolveDigitalEmployeeMessageRequest,
+  sendDigitalEmployeeMessage,
+} from './digitalEmployeeApi'
+
+vi.mock('@/lib/api', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, api: vi.fn() }
+})
+
+const mockedApi = vi.mocked(api)
+beforeEach(() => mockedApi.mockReset())
+
+describe('数字员工 API', () => {
+  it('可用助手与全量会话只使用当前登录会话，AbortSignal 不进入请求体', async () => {
+    const controller = new AbortController()
+    mockedApi.mockResolvedValue({ agents: [] })
+    await listDigitalEmployeeAgents(controller.signal)
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${DIGITAL_EMPLOYEE_PATH}/agents`, undefined, { signal: controller.signal })
+
+    mockedApi.mockResolvedValue({ conversations: [] })
+    await listDigitalEmployeeConversations(undefined, controller.signal)
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${DIGITAL_EMPLOYEE_PATH}/conversations`, undefined, { signal: controller.signal })
+  })
+
+  it('会话筛选编码 agentId，创建只提交 agentId 与可选标题', async () => {
+    mockedApi.mockResolvedValue({ conversations: [] })
+    await listDigitalEmployeeConversations('agent/a ?')
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${DIGITAL_EMPLOYEE_PATH}/conversations?agentId=agent%2Fa+%3F`, undefined, { signal: undefined })
+
+    mockedApi.mockResolvedValue({ conversation: { id: 'c1' } })
+    await createDigitalEmployeeConversation({ agentId: 'writer', title: '周报整理' })
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, { agentId: 'writer', title: '周报整理' })
+    await createDigitalEmployeeConversation({ agentId: 'writer' })
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, { agentId: 'writer' })
+  })
+
+  it('消息、事件、ASK 与停止接口对全部路径 ID 编码', async () => {
+    const root = `${DIGITAL_EMPLOYEE_PATH}/conversations/conv%2Fa%20%3F`
+    mockedApi.mockResolvedValue({ messages: [] })
+    await listDigitalEmployeeMessages('conv/a ?')
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${root}/messages`, undefined, { signal: undefined })
+
+    mockedApi.mockResolvedValue({ message: { id: 'm1' } })
+    await sendDigitalEmployeeMessage('conv/a ?', { clientMessageId: 'client-fixed-1', text: '整理本周进展' })
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', `${root}/messages`, { clientMessageId: 'client-fixed-1', text: '整理本周进展' })
+
+    mockedApi.mockResolvedValue({ events: [], lastEventId: 'event/2 ?', status: 'idle' })
+    await pollDigitalEmployeeEvents('conv/a ?', 'event/1 ?')
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${root}/events?after=event%2F1+%3F`, undefined, { signal: undefined })
+    await pollDigitalEmployeeEvents('conv/a ?')
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', `${root}/events`, undefined, { signal: undefined })
+
+    mockedApi.mockResolvedValue({ ok: true })
+    await answerDigitalEmployeeAsk('conv/a ?', 'ask/1 ?', [['答案一'], [], ['答案三']])
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', `${root}/asks/ask%2F1%20%3F/answer`, { answers: [['答案一'], [], ['答案三']] })
+    await cancelDigitalEmployeeConversation('conv/a ?')
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', `${root}/cancel`)
+  })
+
+  it('首次加载先定位最新事件游标，再单独读取消息和 pending asks，不回放历史事件', async () => {
+    const root = `${DIGITAL_EMPLOYEE_PATH}/conversations/c1`
+    const messages = [{ id: 'm1', conversationId: 'c1', role: 'user', text: '历史消息', status: 'complete', createdAt: 100 }]
+    const asks = [{ id: 'pending-ask', questions: [{ id: 'q1', label: '当前问题' }] }]
+    mockedApi
+      .mockResolvedValueOnce({
+        // 即使旧服务误返回历史 ASK，快照加载也不能把它当作增量事件消费。
+        events: [{ id: 99, type: 'ask', ask: { id: 'expired-ask', questions: [] } }],
+        lastEventId: 120, hasMore: false, status: 'running',
+      })
+      .mockResolvedValueOnce({ messages, asks })
+
+    await expect(loadDigitalEmployeeConversationSnapshot('c1')).resolves.toEqual({
+      messages, asks, lastEventId: 120, status: 'running',
+    })
+    expect(mockedApi.mock.calls.map(call => call[1])).toEqual([
+      `${root}/events?after=latest`,
+      `${root}/messages`,
+    ])
+  })
+
+  it('增量事件按 hasMore 持续 drain，中间页终态不会截断后续页', async () => {
+    const controller = new AbortController()
+    const firstEvent = { id: 200, type: 'status', status: 'idle' }
+    const lastEvent = { id: 201, type: 'status', status: 'idle' }
+    mockedApi
+      .mockResolvedValueOnce({ events: [firstEvent], lastEventId: 200, hasMore: true, status: 'idle' })
+      .mockResolvedValueOnce({ events: [lastEvent], lastEventId: 201, hasMore: true, status: 'idle' })
+      .mockResolvedValueOnce({ events: [], lastEventId: 201, hasMore: false, status: 'idle' })
+
+    await expect(drainDigitalEmployeeEvents('c1', 100, controller.signal)).resolves.toEqual({
+      events: [firstEvent, lastEvent], lastEventId: 201, hasMore: false, status: 'idle',
+    })
+    expect(mockedApi.mock.calls.map(call => call[1])).toEqual([
+      `${DIGITAL_EMPLOYEE_PATH}/conversations/c1/events?after=100`,
+      `${DIGITAL_EMPLOYEE_PATH}/conversations/c1/events?after=200`,
+      `${DIGITAL_EMPLOYEE_PATH}/conversations/c1/events?after=201`,
+    ])
+    expect(mockedApi.mock.calls.every(call => call[3]?.signal === controller.signal)).toBe(true)
+  })
+
+  it('同一会话的同一草稿重试复用 clientMessageId，内容或会话变化才生成新键', () => {
+    const createId = vi.fn()
+      .mockReturnValueOnce('client-a')
+      .mockReturnValueOnce('client-b')
+      .mockReturnValueOnce('client-c')
+    const first = resolveDigitalEmployeeMessageRequest(null, 'c1', '同一草稿', createId)
+    expect(first).toEqual({ conversationId: 'c1', text: '同一草稿', clientMessageId: 'client-a' })
+    expect(resolveDigitalEmployeeMessageRequest(first, 'c1', '同一草稿', createId)).toBe(first)
+    expect(resolveDigitalEmployeeMessageRequest(first, 'c1', '修改后的草稿', createId)).toMatchObject({ clientMessageId: 'client-b' })
+    expect(resolveDigitalEmployeeMessageRequest(first, 'c2', '同一草稿', createId)).toMatchObject({ clientMessageId: 'client-c' })
+    expect(createId).toHaveBeenCalledTimes(3)
+  })
+
+  it('网络与 5xx 使用中文兜底，4xx 保留可操作原因', () => {
+    expect(digitalEmployeeErrorMessage(new TypeError('Failed to fetch'), '加载失败')).toBe('加载失败')
+    expect(digitalEmployeeErrorMessage(new ApiError('Internal Server Error', 500), '发送失败')).toBe('发送失败')
+    expect(digitalEmployeeErrorMessage(new ApiError('会话不存在', 404), '加载失败')).toBe('会话不存在')
+    expect(digitalEmployeeErrorMessage({ message: ' ' }, '提交失败')).toBe('提交失败')
+  })
+})
