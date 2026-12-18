@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
+  DIRECTORY_AUTO_LOAD_LIMIT,
   directoryKey,
   failedDirectoryEntry,
   loadedDirectoryEntry,
@@ -222,6 +223,17 @@ describe('工作目录输入框', () => {
 
   it('没有下一页时不出现「加载更多」', () => {
     expect(render({ initialState: loadedState() })).not.toContain('加载更多')
+  })
+
+  it('已加载条目到达自动续页上限后，「加载更多」仍可点并带手动加载的说明', () => {
+    const folders = (count: number) => Array.from({ length: count }, (_, index) => ({ name: `folder-${index}`, path: `C:\\work\\folder-${index}` }))
+    const withRows = (count: number) => loadedState({
+      cache: { ...loadedState().cache, [directoryKey('dev', 'C:\\work')]: loadedDirectoryEntry(folders(count), { total: 3000, nextOffset: count }) },
+    })
+    expect(button(render({ initialState: withRows(DIRECTORY_AUTO_LOAD_LIMIT - 200) }), '加载更多')).not.toContain('手动加载')
+    const capped = button(render({ initialState: withRows(DIRECTORY_AUTO_LOAD_LIMIT) }), '加载更多')
+    expect(capped).toContain('手动加载')
+    expect(capped).not.toContain('disabled=""')
   })
 
   it('可以把浏览区初始化为展开，用于静态渲染测试', () => {

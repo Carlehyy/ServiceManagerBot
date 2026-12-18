@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api'
 import {
+  DIRECTORY_AUTO_LOAD_LIMIT,
   DIRECTORY_RETRY_DELAYS,
   DirectoryScheduler,
+  LOAD_MORE_REACH,
   createDirectoryBrowserState,
+  directoryAutoLoadAllowed,
   directoryBrowserReducer as reduce,
   directoryEntryAt,
   directoryErrorFrom,
@@ -11,6 +14,7 @@ import {
   directoryNeedsLoad,
   failedDirectoryEntry,
   isDirectoryExpanded,
+  loadMoreReached,
   loadedDirectoryEntry,
   loadingDirectoryEntry,
   normalizeDirectoryPath,
@@ -277,6 +281,46 @@ describe('目录错误映射', () => {
     expect(directoryErrorFrom(new ApiError('HTTP 502', 502, undefined)).message).toContain('没有响应')
     expect(directoryErrorFrom(new Error('网络中断'))).toEqual({ tone: 'destructive', message: '网络中断', code: 'unknown', status: null })
     expect(directoryErrorFrom('weird')).toMatchObject({ code: 'unknown', message: '读取目录失败，请重试。' })
+  })
+})
+
+describe('续页判定', () => {
+  // 浏览区高 218px：上沿 100、下沿 318；入口的位置用它的上沿表示。
+  const area = { top: 100, bottom: 318 }
+
+  it('入口还在浏览区下方（超出余量）时不触发，不预加载', () => {
+    expect(loadMoreReached({ top: 318 + LOAD_MORE_REACH + 1 }, area)).toBe(false)
+    expect(loadMoreReached({ top: 5000 }, area)).toBe(false)
+  })
+
+  it('入口上沿进入下沿下方的 48px 余量内即触发（按钮还没露出来）', () => {
+    expect(LOAD_MORE_REACH).toBe(48)
+    expect(loadMoreReached({ top: 318 + LOAD_MORE_REACH }, area)).toBe(true)
+    expect(loadMoreReached({ top: 319 }, area)).toBe(true)
+  })
+
+  it('入口在浏览区内触发', () => {
+    expect(loadMoreReached({ top: 318 }, area)).toBe(true)
+    expect(loadMoreReached({ top: 200 }, area)).toBe(true)
+    expect(loadMoreReached({ top: 100 }, area)).toBe(true)
+  })
+
+  it('入口被一步越过（停在浏览区上沿之外，不论多远）同样触发', () => {
+    expect(loadMoreReached({ top: 99 }, area)).toBe(true)
+    // 真机复现时的位置：入口在滚动内容 14232px 处，拖到底后浏览区上沿在 18010px。
+    expect(loadMoreReached({ top: 14232 - 18010 }, { top: 0, bottom: 218 })).toBe(true)
+  })
+
+  it('浏览区没有高度（隐藏或尚未布局）时不判定', () => {
+    expect(loadMoreReached({ top: 0 }, { top: 0, bottom: 0 })).toBe(false)
+  })
+
+  it('一个目录自动续页到 1000 条为止，之后只响应点击', () => {
+    expect(DIRECTORY_AUTO_LOAD_LIMIT).toBe(1000)
+    expect(directoryAutoLoadAllowed(200)).toBe(true)
+    expect(directoryAutoLoadAllowed(999)).toBe(true)
+    expect(directoryAutoLoadAllowed(1000)).toBe(false)
+    expect(directoryAutoLoadAllowed(14000)).toBe(false)
   })
 })
 
