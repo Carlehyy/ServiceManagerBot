@@ -3,7 +3,7 @@
  *
  * 全部使用临时目录与合成数据，不连接真实 Agent、网关、现网服务或 3111：
  * - 策略在内存里按真实契约（validateAccessPolicy）解析；缺省每次保存换新的 generation，与后台保存时一致；
- * - v2 SSH 工作区、会话库（SQLite）和 Agent 的工作目录都在临时目录；
+ * - v3 工作区（一台 Windows Daemon 主机）、会话库（SQLite）和 Agent 的工作目录都在临时目录；
  * - ACP Agent 是本地 faux 进程（tests/fixtures/faux-acp-router.mjs）：回复回显进程号与会话 id，
  *   测试据此判断两次调用是否复用了同一进程、同一会话；需要「执行中」的用例由测试决定何时放行。
  *
@@ -12,7 +12,7 @@
  * - 来源槽（群、用户、场景、话题）互相隔离，同槽复用同一进程与会话；
  * - 排队和执行中的撤权、换绑、工作区更新都会作废在途请求；
  * - 换回原绑定不复用旧会话；显式重置与冷启动后的会话元数据不用于恢复；
- * - SSH 工作区助手可逐个下线（工作区文件的下线清单）：每次路由与在途复核拒绝，重新上线是新一代。
+ * - 工作区助手可逐个下线（工作区文件的下线清单）：每次路由与在途复核拒绝，重新上线是新一代。
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
@@ -22,15 +22,18 @@ import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { emptyAccessPolicy, validateAccessPolicy, type AccessPolicy, type AccessRole } from "../src/acl/access-policy.js"
 import { AcpAgentRouter } from "../src/agent/acp/router.js"
+import { ACP_HOST_BUSY } from "../src/agent/acp/daemon-service.js"
 import { ACP_REGISTRY_FILE, AcpRegistry } from "../src/agent/acp/registry.js"
 import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
+import { AcpError } from "../src/agent/acp/stdio.js"
 import type { AgentSource } from "../src/agent/clients.js"
 import { ConcurrencyGate } from "../src/agent/gate.js"
 import type { AgentResult } from "../src/agent/result.js"
 import { AgentSessionStore } from "../src/agent/session-store.js"
 import { parseSessionKey } from "../src/session/router.js"
 import { readAcpSessionMetadata } from "../src/session/sqlite.js"
-import { acpV2Workspace, MEMBER_OWNER_ID, type AcpV2AgentFixture } from "./acp-v2-fixtures.js"
+import { acpWorkspace, MEMBER_OWNER_ID, type AcpAgentFixture } from "./fixtures/acp-workspace-fixtures.js"
+import { LocalAcpConnection } from "./fixtures/local-acp.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/faux-acp-router.mjs", import.meta.url))
 
@@ -98,9 +101,11 @@ interface World {
   control: string
   registry: AcpRegistry
   workspaceFile: string
-  agents: AcpV2AgentFixture[]
+  agents: AcpAgentFixture[]
   offlineAgentIds: string[]
   launchFailures: Set<string>
+  /** 大于 0 时下一次开连接抛 acp_host_busy（模拟节点流数已满），并递减。 */
+  busy: { remaining: number }
   dbFile: string
   /** 每个 Agent 一份记录文件；这些 fake 环境只由注入 plan 提供，不进入工作区。 */
   logs: Record<string, string>
@@ -146,6 +151,7 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
     agents: [],
     offlineAgentIds: [],
     launchFailures: new Set(),
+    busy: { remaining: 0 },
     dbFile: path.join(dir, "sessions.db"),
     logs,
     clock: { now: Date.now() / 1000 },
@@ -156,20 +162,25 @@ function world(o: { gate?: ConcurrencyGate; registry?: "missing" | "invalid" | s
     stores: [],
     wsClock: 0,
   }
-  // 工作区仍是严格校验的 SSH-only v2；仅启动计划替换为本机 Node fake，绝不恢复生产本机入口。
-  w.registry = new AcpRegistry(path.dirname(workspaceFile), (profile, host) => {
+  // 工作区仍是严格校验的 v3（只经 Daemon 运行）；仅连接来源替换为本机 Node fake，绝不恢复生产本机入口。
+  w.registry = new AcpRegistry(path.dirname(workspaceFile), (agent) => {
+    const { profile, host } = agent
+    if (w.busy.remaining > 0) {
+      w.busy.remaining -= 1
+      throw new AcpError(ACP_HOST_BUSY)
+    }
     if (w.launchFailures.has(profile.id)) return null
-    if (!host || host.kind !== "ssh" || host.ownerId !== profile.ownerId) return null
-    return {
+    if (host.kind !== "daemon" || host.ownerId !== profile.ownerId) return null
+    return new LocalAcpConnection({
       command: process.execPath,
       args: [FIXTURE],
       cwd: w.dir,
+      sessionCwd: profile.cwd,
       env: {
         FAUX_ACP_LOG: w.logs[profile.id]!, FAUX_ACP_CONTROL: w.control, FAUX_ACP_LABEL: profile.id,
         ...(process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       },
-      sessionCwd: profile.cwd,
-    }
+    })
   })
   w.registry.isAdminOwner = ownerId => ownerId === 1
   w.policy.save(rawPolicy())
@@ -203,20 +214,20 @@ async function shutdown(w: World): Promise<void> {
   for (const store of w.stores.splice(0)) store.close()
 }
 
-function agentEntry(_w: World, id: string, o: { name?: string; ownerId?: number } = {}): AcpV2AgentFixture {
+function agentEntry(_w: World, id: string, o: { name?: string; ownerId?: number } = {}): AcpAgentFixture {
   return { id, name: o.name ?? `合成 Agent ${id}`, ownerId: o.ownerId ?? 1 }
 }
 
-/** 整文件替换 v2 工作区。修改时间取递增的固定值，确保热更新读取到最新内容。 */
-function putWorkspace(w: World, agents: AcpV2AgentFixture[]): void {
+/** 整文件替换 v3 工作区。修改时间取递增的固定值，确保热更新读取到最新内容。 */
+function putWorkspace(w: World, agents: AcpAgentFixture[]): void {
   w.agents = agents
-  writeWorkspace(w, JSON.stringify(acpV2Workspace(agents, w.offlineAgentIds), null, 2))
+  writeWorkspace(w, JSON.stringify(acpWorkspace(agents, w.offlineAgentIds), null, 2))
 }
 
-/** 只改工作区的下线清单，保留现有 SSH 主机与助手。 */
+/** 只改工作区的下线清单，保留现有主机与助手。 */
 function putOffline(w: World, offlineAgentIds: string[]): void {
   w.offlineAgentIds = offlineAgentIds
-  writeWorkspace(w, JSON.stringify(acpV2Workspace(w.agents, offlineAgentIds), null, 2))
+  writeWorkspace(w, JSON.stringify(acpWorkspace(w.agents, offlineAgentIds), null, 2))
 }
 
 function writeWorkspace(w: World, text: string): void {
@@ -1270,5 +1281,47 @@ describe("AcpAgentRouter：机主登记助手的逐助手下线", () => {
     const back = echo(await ask(router, CHAT1, P1, "重新上线"))
     expect(back.pid).not.toBe(warm.pid)
     expect(back.sessionId).not.toBe(warm.sessionId)
+  })
+})
+
+describe("AcpAgentRouter：节点流数已满（acp_host_busy）", () => {
+  it("回收同一台电脑上最旧的空闲会话后重试；仍失败时返回 acp_host_busy", { timeout: 60_000 }, async () => {
+    const w = world()
+    // 两个助手绑定同一台电脑：新会话与该电脑上的空闲会话竞争同一个节点流上限。
+    writeWorkspace(w, JSON.stringify({
+      version: 3,
+      hosts: [{ id: "shared-pc", ownerId: 1, name: "共享电脑", kind: "daemon", os: "windows" }],
+      profiles: [
+        { id: "faux", ownerId: 1, name: "合成 Agent faux", preset: "zcode", hostId: "shared-pc", cwd: "C:\\srv\\faux" },
+        { id: "faux2", ownerId: 1, name: "合成 Agent faux2", preset: "zcode", hostId: "shared-pc", cwd: "C:\\srv\\faux2" },
+      ],
+    }, null, 2))
+    w.policy.save(rawPolicy({ people: { [P1]: "writer", [P2]: "reviewer" }, roles: { writer: boundRole("faux"), reviewer: boundRole("faux2") } }))
+    const { router } = open(w)
+
+    const first = echo(await ask(router, CHAT1, P1, "第一台"))
+    w.clock.now += 10
+    const second = echo(await ask(router, CHAT2, P2, "第二台"))
+    expect([first.agent, second.agent]).toEqual(["faux", "faux2"])
+    expect(router.hasSession(CHAT1)).toBe(true)
+    expect(router.hasSession(CHAT2)).toBe(true)
+
+    // 新会话遇到 acp_host_busy：回收最旧的空闲会话（CHAT1）后重试成功。
+    const THIRD = slot("chat", DM1, "public", "t2")
+    w.busy.remaining = 1
+    const third = echo(await ask(router, THIRD, P1, "第三台"))
+    expect(w.busy.remaining).toBe(0)
+    expect(router.hasSession(CHAT1)).toBe(false)
+    expect(router.hasSession(CHAT2)).toBe(true)
+    expect(router.hasSession(THIRD)).toBe(true)
+    expect(third.text).toContain("第三台")
+
+    // 连续两次都满：回收一个后仍失败，返回专用错误码。
+    const FOURTH = slot("chat", DM2, "public", "t2")
+    w.busy.remaining = 2
+    expect(await ask(router, FOURTH, P2, "第四台")).toMatchObject(acpFailure(ACP_HOST_BUSY, "faux2"))
+    expect(w.busy.remaining).toBe(0)
+    expect(router.hasSession(CHAT2)).toBe(false)
+    expect(router.hasSession(THIRD)).toBe(true)
   })
 })

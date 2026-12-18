@@ -8,7 +8,7 @@ import { registerAdminRoutes } from "../src/admin/routes.js"
 import type { OverviewResponse, OverviewRuntime } from "../src/admin/overview.js"
 import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { ConfigLoader } from "../src/config/loader.js"
-import { acpV2Workspace } from "./acp-v2-fixtures.js"
+import { acpWorkspace } from "./fixtures/acp-workspace-fixtures.js"
 import { resolvePorts } from "../src/config/ports.js"
 
 const TOKEN = "test-token-value"
@@ -53,9 +53,9 @@ async function appAt(options: FixtureOptions = {}) {
 
   const workspacePath = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
   const registry = options.registry ?? "ready"
-  if (registry === "ready") writeFileSync(workspacePath, JSON.stringify(acpV2Workspace([{
-    id: "reviewer", name: "合成助手", target: "builder@private-command.example.test",
-    cwd: "/srv/private-argument", model: "synthetic-secret-value",
+  if (registry === "ready") writeFileSync(workspacePath, JSON.stringify(acpWorkspace([{
+    id: "reviewer", name: "合成助手", hostName: "合成电脑-私有主机名",
+    cwd: String.raw`C:\srv\private-argument`, model: "synthetic-secret-value",
   }])), "utf8")
   if (registry === "invalid") writeFileSync(workspacePath, "{bad-registry", "utf8")
 
@@ -93,7 +93,7 @@ describe("admin overview api", () => {
       },
       pending: [], errors: [],
     })
-    for (const privateValue of [baseDir, "private-command", "private-argument", "ACP_API_KEY", "synthetic-secret-value"]) {
+    for (const privateValue of [baseDir, "private-argument", "私有主机名", "ACP_API_KEY", "synthetic-secret-value"]) {
       expect(res.body).not.toContain(privateValue)
     }
     expect(Object.keys(res.json().health).sort()).toEqual(["accessPolicy", "agent", "assistants", "gateway", "overall"])

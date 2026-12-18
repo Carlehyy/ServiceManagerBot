@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CheckCircle2, KeyRound, Plus, Server, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, Plus, Server, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -18,12 +18,11 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { errorText } from './policyView'
-import { AcpSetupDialog } from './AcpSetupDialog'
-import { AcpSshSetupDialog } from './AcpHostForm'
+import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import {
-  ACP_MODEL_MAX, ACP_NAME_MAX, hostCwdError, hostOsLabel, hostsForAssistant, presetsForHost, profileFormError, profileFormFrom,
-  putWelinkIdentity, putWorkspace, sanitizeProfile, testAcpAgent, testModelsText, testOutcomeText,
-  welinkCredentialsError, welinkCredentialsValue,
+  ACP_MODEL_MAX, ACP_NAME_MAX, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
+  presetsForHost, profileFormError, profileFormFrom, putWelinkIdentity, putWorkspace, sanitizeProfile,
+  testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
   type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
 } from './acpWorkspace'
 
@@ -81,7 +80,7 @@ export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
   if (!ctx) return null
   return <div className="flex flex-wrap items-center gap-2">
     <Button type="button" variant="outline" disabled={ctx.locked} onClick={() => setMode('hosts')}>
-      <Server data-icon="inline-start" />主机管理 · {ctx.workspace.hosts.length}
+      <Server data-icon="inline-start" />我的电脑 · {ctx.workspace.hosts.length}
     </Button>
     <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
@@ -102,8 +101,8 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
   const skInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const availableHosts = hostsForAssistant(workspace.hosts, profile)
-  const selectedHost = workspace.hosts.find(host => host.id === form.hostId)
-  const cwdError = selectedHost ? hostCwdError(selectedHost, form.cwd) : null
+  const selectedNode = acpNodeState(workspace.nodes, form.hostId)
+  const cwdError = hostCwdError(form.cwd)
   const credentialsUnavailable = workspace.secretsStatus === 'unavailable' || profile.welinkConfigured === null
   const credentialsError = credentialsUnavailable ? null : welinkCredentialsError(ak, sk)
   const options = presetsForHost(workspace.presets, form.hostId)
@@ -143,7 +142,7 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
   return <Dialog open onOpenChange={open => { if (!open && !saving) close() }}>
     <DialogContent showCloseButton={!saving} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(44rem,calc(100%-2rem))]">
       <DialogHeader className="shrink-0"><DialogTitle>助手配置</DialogTitle>
-        <DialogDescription className="wrap-anywhere">ID · {agent.id}　一个助手绑定一台远程主机和一个 Agent，保存后立即生效。</DialogDescription>
+        <DialogDescription className="wrap-anywhere">ID · {agent.id}　一个助手绑定一台电脑和一个 Agent，保存后立即生效。</DialogDescription>
       </DialogHeader>
       <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
         {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
@@ -158,15 +157,24 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
             <FieldLegend>运行环境</FieldLegend>
             <FieldGroup>
               <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">远程主机</FieldLabel>
+                <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
                   <Select value={form.hostId} disabled={saving} onValueChange={changeHost}>
-                    <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择远程主机" /></SelectTrigger>
+                    <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择电脑" /></SelectTrigger>
                     <SelectContent position="popper"><SelectGroup>
-                      {availableHosts.map(host => <SelectItem key={host.id} value={host.id}>{hostOsLabel(host.os)} · {host.name}</SelectItem>)}
+                      {availableHosts.map(host => {
+                        const status = acpNodeStatus(acpNodeState(workspace.nodes, host.id))
+                        return <SelectItem key={host.id} value={host.id}>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="truncate">{host.name}</span>
+                            <Badge variant={status.variant}>{status.label}</Badge>
+                          </span>
+                        </SelectItem>
+                      })}
                     </SelectGroup></SelectContent>
                   </Select>
-                  <FieldDescription>仅显示与助手归属相同的主机，改绑不会转移所有权。</FieldDescription>
-                  {!availableHosts.length && <FieldDescription>该归属账号没有可用主机，请先新增 SSH 主机。</FieldDescription>}
+                  <FieldDescription>仅显示与助手归属相同的电脑，改绑不会转移所有权。</FieldDescription>
+                  {!availableHosts.length && <FieldDescription>该归属账号没有可用电脑，请先添加电脑。</FieldDescription>}
+                  {form.hostId && <HostConnectionHint node={selectedNode} />}
                 </Field>
                 <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
                   <Select value={form.preset} disabled={saving} onValueChange={preset => { setForm({ ...form, preset, model: '' }); setError('') }}>
@@ -178,8 +186,8 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
               <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
                 <Input id="assistant-cwd" value={form.cwd} disabled={saving} className="font-mono" spellCheck={false}
                   aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
-                  placeholder={selectedHost?.os === 'linux' ? '/home/user/project' : 'C:\\work\\project'} onChange={event => setForm({ ...form, cwd: event.target.value })} />
-                <FieldDescription id="assistant-cwd-description">使用目标主机上的绝对路径；更换主机后需重新填写。</FieldDescription>
+                  placeholder="C:\\work\\project" onChange={event => setForm({ ...form, cwd: event.target.value })} />
+                <FieldDescription id="assistant-cwd-description">使用这台电脑上的绝对路径；更换电脑后需重新填写。</FieldDescription>
                 {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
               </Field>
               <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-model">模型 ID（可选）</FieldLabel>
@@ -192,7 +200,7 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
               <Badge variant={credentialsUnavailable ? 'warning-light' : profile.welinkConfigured ? 'success-light' : 'outline'}>{credentialsUnavailable ? '状态不可读' : profile.welinkConfigured ? '已配置' : '未配置'}</Badge>
             </FieldLegend>
             {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
-              <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。主机、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
+              <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
             <FieldGroup>
               <div className="grid min-w-0 gap-4 sm:grid-cols-2">
                 <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
@@ -269,18 +277,14 @@ export function AcpEnableControl({ agentId }: { agentId: string }) {
   </div>
 }
 
-export function TestConnectionActions({ testing, outcome, onClose, onRetry, onSshSetup }: {
+export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   testing: boolean
   outcome?: AcpTestOutcome
   onClose: () => void
   onRetry: () => void
-  onSshSetup?: () => void
 }) {
   return <>
     <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
-    {!testing && outcome && !outcome.ok && onSshSetup && <Button type="button" variant="outline" onClick={onSshSetup}>
-      <KeyRound data-icon="inline-start" />SSH 设置
-    </Button>}
     {!testing && outcome && <Button type="button" onClick={onRetry}>重新测试</Button>}
   </>
 }
@@ -291,7 +295,6 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   const [testOpen, setTestOpen] = useState(false)
   const [testing, setTesting] = useState(false)
   const [outcome, setOutcome] = useState<AcpTestOutcome>()
-  const [sshHost, setSshHost] = useState<AcpHostInput | null>(null)
   const [message, setMessage] = useState('')
   const testSequence = useRef(0)
   useEffect(() => () => { testSequence.current++ }, [])
@@ -300,7 +303,6 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   const agent = workspace.agents.find(item => item.id === agentId) ?? { id: agentId, name: agentId }
   const name = agent.name
   const profile = workspace.profiles.find(item => item.id === agentId)
-  const boundHost = profile ? workspace.hosts.find(host => host.id === profile.hostId) : undefined
   const connect = async () => {
     const request = ++testSequence.current
     setTestOpen(true)
@@ -316,11 +318,6 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
     setTestOpen(false)
     setTesting(false)
     setOutcome(undefined)
-  }
-  const openSshSetup = () => {
-    if (!boundHost) return
-    closeTest()
-    setSshHost(boundHost)
   }
   const remove = async () => {
     if (!profile) return
@@ -347,18 +344,15 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
           <AlertDescription>{outcome.models.length > 0 ? <p className="font-mono text-xs leading-5 wrap-anywhere">{testModelsText(outcome.models)}</p> : '可继续使用默认模型，或稍后重新测试。'}</AlertDescription></Alert>}
         {!testing && outcome && !outcome.ok && <Alert variant="destructive"><XCircle /><AlertTitle>连接失败</AlertTitle>
           <AlertDescription className="wrap-anywhere">{outcome.error}</AlertDescription></Alert>}
-        <DialogFooter><TestConnectionActions testing={testing} outcome={outcome} onClose={closeTest}
-          onRetry={() => void connect()} onSshSetup={boundHost ? openSshSetup : undefined} /></DialogFooter>
+        <DialogFooter><TestConnectionActions testing={testing} outcome={outcome} onClose={closeTest} onRetry={() => void connect()} /></DialogFooter>
       </DialogContent>
     </Dialog>
-    {sshHost && <AcpSshSetupDialog key={`${sshHost.id}:${workspace.revision}`} host={sshHost} workspaceRevision={workspace.revision}
-      completeLabel="完成" onClose={() => setSshHost(null)} onReady={() => setSshHost(null)} />}
     <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
           <AlertDialogTitle>删除助手</AlertDialogTitle>
-          <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，主机和运行环境会保留。</AlertDialogDescription>
+          <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，电脑和运行环境会保留。</AlertDialogDescription>
         </AlertDialogHeader>
         {message && <Alert variant="warning"><AlertDescription>{message}</AlertDescription></Alert>}
         <AlertDialogFooter>

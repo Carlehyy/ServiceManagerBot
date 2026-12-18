@@ -48,10 +48,11 @@ export function AssistantsPage() {
       if (!next?.revision || !Array.isArray(next.hosts) || !Array.isArray(next.profiles) || !Array.isArray(next.presets)
         || !Array.isArray(next.agents) || !Array.isArray(next.offlineAgentIds) || !next.agentRegistryStatus
         || (next.secretsStatus !== 'ready' && next.secretsStatus !== 'unavailable')
-        || !next.hosts.every(host => host.kind === 'ssh' && (host.os === 'windows' || host.os === 'linux') && typeof host.ownerId === 'number')
+        || typeof next.daemon !== 'object' || next.daemon === null || typeof next.nodes !== 'object' || next.nodes === null
+        || !next.hosts.every(host => host.kind === 'daemon' && host.os === 'windows' && typeof host.ownerId === 'number')
         || !next.profiles.every(profile => typeof profile.hostId === 'string' && profile.hostId
           && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null))) {
-        throw new Error('助手与主机数据不完整，请检查服务版本。')
+        throw new Error('助手与电脑数据不完整，请检查服务版本。')
       }
       setWorkspace(next)
       setError('')
@@ -59,7 +60,7 @@ export function AssistantsPage() {
     } catch (caught) {
       if (request !== sequence.current) return
       const status = caught instanceof ApiError ? caught.status : 0
-      setError(caught instanceof Error ? caught.message : '读取助手与主机失败')
+      setError(caught instanceof Error ? caught.message : '读取助手与电脑失败')
       setErrorStatus(status)
       if (status === 401 || status === 403) setWorkspace(undefined)
     }
@@ -77,13 +78,13 @@ export function AssistantsPage() {
       <AlertTitle>{permissionDenied ? '无权访问助手资源' : error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{permissionDenied
         ? '当前账号没有查看或管理这些资源的权限。团队成员仅能访问自己的资源，资源范围由服务端判定。'
-        : error || '请检查 ACP 登记与工作区格式、主机系统和重复 ID，修复后重新读取。'}</AlertDescription>
+        : error || '请检查 ACP 登记与工作区格式、电脑状态和重复 ID，修复后重新读取。'}</AlertDescription>
       {!permissionDenied && <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void reload()}>重新读取</Button></AlertAction>}
     </Alert>}
     {!workspace && !error && <AssistantsLoading />}
     {workspace && !invalid && workspace.secretsStatus === 'unavailable' && <Alert variant="warning">
       <AlertTitle>WeLink 凭据状态暂不可读</AlertTitle>
-      <AlertDescription>主机、Agent、普通配置保存和测试连接仍可使用，但暂不能更换凭据，删除助手也可能被拒绝。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription>
+      <AlertDescription>电脑、Agent、普通配置保存和测试连接仍可使用，但暂不能更换凭据，删除助手也可能被拒绝。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription>
     </Alert>}
     {workspace && !invalid && <AcpWorkspaceProvider workspace={workspace} disabled={Boolean(error)} onChange={reload}>
       <AssistantsBody workspace={workspace} />
@@ -114,7 +115,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
     },
     {
       id: 'location',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="所属主机" className="w-full justify-center" />,
+      header: ({ column }) => <DataGridColumnHeader column={column} title="所属电脑" className="w-full justify-center" />,
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-32 max-w-48 text-center whitespace-normal wrap-anywhere' },
       cell: ({ row }) => row.original.location,
     },
@@ -144,19 +145,19 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
   const emptyMessage = workspace.agents.length
     ? <EmptyState icon={<Search />} title="没有匹配的助手" desc="调整搜索词或启用状态后再试。"
       action={<Button type="button" size="sm" variant="outline" onClick={clear}><X data-icon="inline-start" />清除筛选</Button>} />
-    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加远程 SSH 主机并准备 Agent 环境，再创建助手。" />
+    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。" />
 
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
       <div className="flex min-w-0 flex-col gap-0.5">
         <FrameTitle role="heading" aria-level={2}>助手列表</FrameTitle>
-        <FrameDescription>管理远程主机、Agent 与启用状态</FrameDescription>
+        <FrameDescription>管理电脑、Agent 与启用状态</FrameDescription>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">
           <InputGroup className="min-w-0 max-w-sm flex-1 basis-56">
             <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-            <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索名称、ID、Agent 或主机" value={query} onChange={event => setQuery(event.target.value)} />
+            <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索名称、ID、Agent 或电脑" value={query} onChange={event => setQuery(event.target.value)} />
           </InputGroup>
           <Select value={status} onValueChange={value => setStatus(value as AssistantStatus)}>
             <SelectTrigger className="shrink-0" aria-label="启用状态"><SelectValue /></SelectTrigger>
@@ -168,7 +169,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
         <AcpWorkspaceActions onCreated={clear} />
       </div>
     </FrameHeader>
-    <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看主机与操作</p>
+    <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>
     <FramePanel className="p-0">
       <DataGrid
         table={table}

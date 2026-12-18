@@ -5,6 +5,7 @@
 import path from "node:path"
 import { ConfigLoader } from "./config/loader.js"
 import { allowProductionPorts, resolvePorts } from "./config/ports.js"
+import { resolveDaemonDownloadOrigin, resolveDaemonListen } from "./config/daemon.js"
 import { createFeedbackStore } from "./admin/feedback-store.js"
 import { GatewayClient } from "./gateway/client.js"
 import { startServers } from "./http/server.js"
@@ -25,6 +26,7 @@ import { readSecret } from "./agent/factory.js"
 async function main(): Promise<void> {
   const baseDir = process.env.SMBOT_BASE_DIR?.trim() || projectRoot()
   const ports = resolvePorts(process.env)
+  const daemonListen = resolveDaemonListen(process.env, baseDir, ports)
   const loader = new ConfigLoader(baseDir)
   try { loader.load() } catch (e) { log("配置", `加载警告: ${e}`) }
 
@@ -40,6 +42,9 @@ async function main(): Promise<void> {
   console.log(`  管理：http://${ports.host}:${ports.admin}/api/admin/health`)
   console.log(`  后台：http://${ports.host}:${ports.ui}/`)
   console.log(ports.connectGateway ? `  网关：${ports.wsUrl}` : `  现网 Python Bot（4080/4081/4082）保持不动`)
+  console.log(daemonListen
+    ? `  Daemon 接入：${daemonListen.publicUrl}（${daemonListen.secure ? "TLS" : "明文回环，仅供自测"}）`
+    : "  Daemon 接入：未启用（未配置 SMBOT_DAEMON_LISTEN_HOST，助手无法连接电脑）")
   console.log("============================================================")
 
   const wsSecret = ports.connectGateway
@@ -98,6 +103,8 @@ async function main(): Promise<void> {
   const servers = await startServers({
     ports,
     webDir,
+    daemon: daemonListen,
+    daemonDownloadOrigin: daemonListen ? resolveDaemonDownloadOrigin(process.env, ports, daemonListen) : "",
     admin: {
       baseDir,
       loader,

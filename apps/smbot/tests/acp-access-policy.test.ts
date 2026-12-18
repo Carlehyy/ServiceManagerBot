@@ -1,5 +1,5 @@
 /**
- * 角色绑定 v2 SSH 工作区 ACP Agent 的策略层验收（acl/access-policy.ts 与 config/loader.ts）。
+ * 角色绑定 v3 工作区（Windows Daemon 电脑）ACP Agent 的策略层验收（acl/access-policy.ts 与 config/loader.ts）。
  *
  * 全部使用临时目录与合成数据：工作区文件写在临时配置目录，不启动任何 agent 进程。
  * 验收口径：
@@ -34,7 +34,7 @@ import {
 import { ACP_AGENT_ID } from "../src/agent/acp/registry.js"
 import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { ConfigLoader, accessPolicyRevision } from "../src/config/loader.js"
-import { acpV2Workspace, MEMBER_OWNER_ID } from "./acp-v2-fixtures.js"
+import { acpWorkspace, MEMBER_OWNER_ID } from "./fixtures/acp-workspace-fixtures.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const REVIEWER = "60001002"
@@ -67,7 +67,7 @@ afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-/** 临时运行目录：config.json 只放与策略无关的合成键，v2 SSH 工作区按参数写入。 */
+/** 临时运行目录：config.json 只放与策略无关的合成键，v3 工作区按参数写入。 */
 function setup(registry: "missing" | "invalid" | string[] = ["reviewer", "writer"]): ConfigLoader {
   const baseDir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-policy-"))
   temps.push(baseDir)
@@ -77,7 +77,7 @@ function setup(registry: "missing" | "invalid" | string[] = ["reviewer", "writer
   mkdirSync(loader.configDir(), { recursive: true })
   writeFileSync(loader.configPath(), JSON.stringify({ admins: ["wx001004"], bot_display_name: "合成机器人" }), "utf8")
   loader.load()
-  if (Array.isArray(registry)) putWorkspace(loader, JSON.stringify(acpV2Workspace(registry.map((id) => ({ id })))))
+  if (Array.isArray(registry)) putWorkspace(loader, JSON.stringify(acpWorkspace(registry.map((id) => ({ id })))))
   else if (registry === "invalid") putWorkspace(loader, "{broken")
   return loader
 }
@@ -478,12 +478,12 @@ describe("保存策略时对照工作区（仅新增/变更绑定）", () => {
     putWorkspace(loader, "{broken")
     expect(save(loader, { ...before, roles: { ...before.roles, reviewer: boundRole("writer") } }).ok).toBe(false)
 
-    putWorkspace(loader, JSON.stringify(acpV2Workspace([{ id: "reviewer" }, { id: "writer" }])))
+    putWorkspace(loader, JSON.stringify(acpWorkspace([{ id: "reviewer" }, { id: "writer" }])))
     expect(saved(save(loader, before)).policy.roles.reviewer?.agentId).toBe("reviewer")
   })
   it("成员名下的个人助手不能绑定共享角色，config.json 保持原样", () => {
     const loader = setup()
-    putWorkspace(loader, JSON.stringify(acpV2Workspace([
+    putWorkspace(loader, JSON.stringify(acpWorkspace([
       { id: "reviewer", ownerId: MEMBER_OWNER_ID }, { id: "writer" },
     ])))
     const original = readFileSync(loader.configPath(), "utf8")

@@ -47,14 +47,16 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/test",
   "/api/admin/acp/environments",
   "/api/admin/acp/environments/install",
-  "/api/admin/acp/hosts/:hostId/ssh/key",
-  "/api/admin/acp/hosts/:hostId/ssh/check",
-  "/api/admin/acp/hosts/:hostId/ssh/trust",
+  "/api/admin/acp/hosts/pairing",
+  "/api/admin/acp/pairing/:code",
+  "/api/admin/acp/hosts/:hostId/revoke",
+  "/api/admin/acp/hosts/:hostId/default",
+  "/api/admin/acp/hosts/:hostId/upgrade",
   "/api/admin/acp/assistants/:id/welink-identity",
 ]
 
 /** 无需登录即可访问。 */
-const PUBLIC_ROUTES: ReadonlySet<string> = new Set(["/api/admin/health", "/api/auth/login"])
+const PUBLIC_ROUTES: ReadonlySet<string> = new Set(["/api/admin/health", "/api/auth/login", "/api/daemon/download"])
 /** 任何登录会话（含待首次改密）都可访问：只操作自己的账号。个人资料也属自助，但沿用首次改密门禁。 */
 const SELF_SERVICE_ROUTES: ReadonlySet<string> = new Set(["/api/auth/me", "/api/auth/logout", "/api/auth/change-password", "/api/auth/profile"])
 const ACCOUNT_ROUTES: ReadonlySet<string> = new Set([PLATFORM_USERS_PATH, PLATFORM_USERS_ITEM_PATH, PLATFORM_USERS_RESET_PATH])

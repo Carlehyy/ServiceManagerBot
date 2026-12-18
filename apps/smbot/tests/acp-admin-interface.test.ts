@@ -1,5 +1,5 @@
 /**
- * 管理接口对 v2 SSH 工作区 ACP 绑定的验收（GET/PUT /api/admin/access-policy 与通用配置接口）。
+ * 管理接口对 v3 工作区（Windows Daemon 主机）ACP 绑定的验收（GET/PUT /api/admin/access-policy 与通用配置接口）。
  *
  * 请求全部经进程内注入完成：不监听端口，不连接网关或现网服务；运行目录、工作区文件、
  * 后台账号与审计都是临时目录里的合成数据。验收口径：
@@ -24,7 +24,7 @@ import { registerAdminRoutes } from "../src/admin/routes.js"
 import { Messenger, OutboxTransport } from "../src/chat/sender.js"
 import { ACP_WORKSPACE_FILE } from "../src/agent/acp/workspace.js"
 import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
-import { acpV2Workspace, MEMBER_OWNER_ID } from "./acp-v2-fixtures.js"
+import { acpWorkspace, MEMBER_OWNER_ID } from "./fixtures/acp-workspace-fixtures.js"
 import { resolvePorts } from "../src/config/ports.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
@@ -61,14 +61,14 @@ function boundRole(agentId: string, overrides: Partial<AccessRole> = {}): Access
   }
 }
 
-/** 一条带私有 SSH 目标、远端目录和模型标记的 v2 合成助手。 */
+/** 一条带私有电脑名、远端目录和模型标记的 v3 合成助手（电脑只按 Daemon 主机登记）。 */
 function registration(id: string, ownerId = 1) {
   return {
     id,
     ownerId,
     name: `合成 Agent ${id}`,
-    target: `builder@${PRIVATE.command}.example.test`,
-    cwd: `/${PRIVATE.cwd}`,
+    hostName: `${PRIVATE.command}-host`,
+    cwd: `C:\\${PRIVATE.cwd}`,
     model: PRIVATE.arg,
   }
 }
@@ -106,11 +106,11 @@ async function setup() {
   })
 
   let clock = 0
-  /** 改写 v2 SSH 工作区：每次用不同的修改时间，下一次读取一定重新解析。 */
+  /** 改写 v3 工作区：每次用不同的修改时间，下一次读取一定重新解析。 */
   const ownerRegisters = (ids: string[], ownerId = 1) => {
     clock += 1
     const file = path.join(loader.configDir(), ACP_WORKSPACE_FILE)
-    writeFileSync(file, JSON.stringify(acpV2Workspace(ids.map((id) => registration(id, ownerId)))), "utf8")
+    writeFileSync(file, JSON.stringify(acpWorkspace(ids.map((id) => registration(id, ownerId)))), "utf8")
     const at = new Date(Date.UTC(2026, 0, 1) + clock * 1000)
     utimesSync(file, at, at)
   }

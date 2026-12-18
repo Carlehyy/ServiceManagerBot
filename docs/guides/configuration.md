@@ -14,13 +14,33 @@
 | `eabot_config/smbot.config.example.json` | TS 主线部署模板（现行字段；复制为 `config.json`） | ❌ 否 | 提交 git |
 | `eabot_config/config.schema.json` | 字段定义/类型/默认值（共享；`access_policy` 为现行结构，历史 Python 键保留） | ❌ 否 | 提交 git |
 | `eabot_config/acp-agents.json` | 旧机主 ACP 私有登记（已淘汰，仅供迁移输入与回滚备份；运行时不再读取） | ✅ 是 | 不新建；由本期迁移 CLI 先 dry-run 核对 |
-| `eabot_config/acp-workspace.json` | 现行 version 2 助手工作区（账号归属 + SSH 主机 + ZCode / CodeAgent 3.x / DeepSeek 三预设；不含明文凭据） | ✅ 是 | 后台「助手管理」保存（立即生效），或直接编辑（同一份校验，整文件替换） |
+| `eabot_config/acp-workspace.json` | 现行 version 3 助手工作区（账号归属 + Daemon 电脑 + ZCode / CodeAgent 3.x / DeepSeek 三预设；不含明文凭据） | ✅ 是 | 后台「助手管理」保存（立即生效），或直接编辑（同一份校验，整文件替换） |
+| `eabot_config/acp-nodes.json` | Daemon 节点登记（每台已配对电脑一条：令牌 SHA-256、配对代次、最近在线时间）与升级包签名私钥 | ✅ 是 | 由服务端在配对/撤销/升级时写入，不手工编辑；文件损坏时平台照常启动但 Daemon 功能不可用（页面 `disabledReason` 说明），从备份恢复或删除后让各电脑重新配对 |
+| `eabot_config/acp-daemon-tls.json` | 接入监听的平台长期密钥与自签证书（私钥以 PKCS#8 形态经 DPAPI 保护）、证书 PEM、公钥指纹与到期时间 | ✅ 是 | 首次启动自动生成，不手工编辑；请与工作区一起备份，丢失或换 Windows 系统账号后需要全员重新配对 |
 | `eabot_config/acp-workspace.example.json` | 预设助手工作区模板（只含占位值） | ❌ 否 | 提交 git |
 
 加载顺序（TS）：`config.json` → `local.json` **浅合并**（同名顶层键整键覆盖，不递归）→ `secrets.json`（凭据按需读取）。
 `local.json` 只覆盖开发参数：`access_policy` 与旧群名单键（`group_whitelist`/`group_blacklist`/`group_ids`/`group_member_whitelist`/`group_member_blacklist`）**只认 `config.json`，不受 `local.json` 覆盖**（权限只有一个事实来源）。
 
-> ACP 登记独立于 `config.json`：现行工作区（`acp-workspace.json` version 2）只登记账号归属、SSH 主机、三种白名单预设、工作目录和可选模型，写不进启动参数或明文凭据。旧 `acp-agents.json` 机主私有登记已淘汰，只供迁移和回滚。SSH 私钥、主机信任及 WeLink 密文分别保存在受保护的独立运行态中，通用配置接口不回显。共享角色只在 `access_policy` 里引用启用管理员账号名下的助手 ID；普通成员个人助手不能进入共享角色。登记格式、绑定规则与边界见 `docs/architecture/local-acp.md`。
+> ACP 登记独立于 `config.json`：现行工作区（`acp-workspace.json` version 3）只登记账号归属、Daemon 电脑、三种白名单预设、工作目录、可选模型和默认电脑标记，写不进启动参数或明文凭据。电脑只能经配对添加，后台不接受手工录入的主机地址或密码。旧 `acp-agents.json` 机主私有登记与 SSH 方式遗留的 `acp-ssh/` 材料已淘汰，只供迁移和回滚。节点令牌、接入证书及 WeLink 密文分别保存在受保护的独立运行态中，通用配置接口不回显。共享角色只在 `access_policy` 里引用启用管理员账号名下的助手 ID；普通成员个人助手不能进入共享角色。登记格式、配对与绑定规则见 `docs/architecture/local-acp.md`。
+
+### Daemon 接入（环境变量）
+
+平台经**独立接入监听**与目标机上的 Daemon 通信，默认关闭。以下参数全部是进程环境变量，改完必须重启；与 `config.json` 无关。
+
+| 环境变量 | 缺省 | 说明 |
+|---|---|---|
+| `SMBOT_DAEMON_LISTEN_HOST` | 不设 | 不设就不启动接入监听，Daemon 功能不可用（其余功能不受影响）。必须是明确的网卡 IP 或主机名，**不允许** `0.0.0.0` / `::` |
+| `SMBOT_DAEMON_PORT` | `443` | 接入监听端口；不得与回调 / 管理 / 后台端口冲突 |
+| `SMBOT_DAEMON_PUBLIC_HOST` | 等于监听地址 | 写进安装命令的服务器地址：平台 IP 或目标机能解析的计算机名均可（Daemon 认平台靠安装命令里的公钥指纹，不看名字解析） |
+| `SMBOT_DAEMON_TLS` | 回环为明文 | 设 `1` / `true` 在回环地址上开 TLS；非回环地址恒为 `wss://` |
+| `SMBOT_DAEMON_RELEASE_DIR` | `<运行目录>/apps/smbot-daemon/release` | 安装包目录，须含 `smbot-daemon.exe` 与 `release.json`；运行目录取 `SMBOT_BASE_DIR`，未设时为仓库根 |
+| `SMBOT_DAEMON_DOWNLOAD_ORIGIN` | `http://<后台主机>:<后台端口>` | 安装命令里下载安装包的来源，不含路径 |
+
+- 安装包用 `npm run build:daemon` 构建；平台每次读取都复核 `release.json` 里的 SHA-256 与大小，不一致视为没有安装包。
+- 非回环地址首次启动会生成一对平台长期密钥（RSA 2048）并自签一张证书：签发全由 Node 原生 DER 编码完成，不调用 PowerShell / .NET、不写 Windows 证书存储、不需要管理员权限；私钥经 DPAPI CurrentUser 保护后与证书一起存 `eabot_config/acp-daemon-tls.json`。证书有效期 365 天，剩余不足 30 天时用同一把密钥自动重签，公钥指纹不变，续期不需要任何电脑重新配对；只有这个文件丢失、换 Windows 系统账号运行或迁移时没有带走它，才需要全员重新配对。
+- 接入监听启动失败（端口被占用、证书生成失败、绑定地址非法）只让 Daemon 功能不可用，页面显示 `disabledReason`，平台其余部分照常服务。
+- 目标机侧相关的 `SMBOT_DAEMON_HOME` 只用于把 Daemon 数据目录重定向到临时目录，**仅供测试**，不要在生产目标机上设置。
 
 ### WeLink 主密钥投产限制
 
@@ -31,10 +51,10 @@
 ### Windows Agent 检测与启动
 
 - **安装位置分两层检测**：先按 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根快速定位，未命中再依次查 HKCU / HKLM / WOW6432Node 卸载登记、开始菜单快捷方式目标和运行中进程。候选必须通过文件校验，所以自选目录且未加入 PATH 的安装也可识别；快路径命中时不执行第二层。`C:\nvm4w\nodejs` 仅作为 nvm4w 默认符号链接目录保留，不代表要求安装到该目录。
-- **安装前提**：ZCode 需要 Node.js 22+ 与 `npm install -g zcode-acp-server`；CodeAgent 3.x 需使用安装程序；DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`，适配包可单独全局安装或随 `zcode-acp-server` 的依赖提供。HKCU、用户开始菜单和进程可见性以 SSH 登录账号为准；没有卸载登记、快捷方式且未运行的解压版本无法可靠定位，应改用安装程序。
-- **缺失原因与复检**：主机管理列表和安装说明弹窗优先显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时返回具体原因，没有原因才给通用建议。
-- **实际 ACP 启动**：一次性 PowerShell 解析运行时并写入唯一临时 `.cmd`，随后由 `cmd.exe /D /V:OFF /S /C` 直启原生入口，PowerShell 不驻留 stdio。DeepSeek 的 preflight `.cjs` 只重定向 `console.*` 到 stderr；独立 WMI 清理进程以隐藏窗口启动，延迟 1 秒删除临时文件。
-- **部署形态**：平台本机 ssh 进程隐藏窗口；目标机控制台是否出现在用户桌面取决于 sshd 运行方式。正式成员主机的 OpenSSH Server 必须以 Windows 服务运行（会话 0），手工交互式 sshd 会闪窗，不能作为交付形态。
+- **安装前提**：ZCode 需要 Node.js 22+ 与 `npm install -g zcode-acp-server`；CodeAgent 3.x 需使用安装程序；DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`，适配包可单独全局安装或随 `zcode-acp-server` 的依赖提供。HKCU、用户开始菜单和进程可见性以**运行 Daemon 的那个 Windows 账号**为准；没有卸载登记、快捷方式且未运行的解压版本无法可靠定位，应改用安装程序。
+- **缺失原因与复检**：电脑列表和安装说明弹窗优先显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时返回具体原因，没有原因才给通用建议。
+- **实际 ACP 启动**：Daemon 先以 `powershell.exe -EncodedCommand` 定位运行时（脚本与平台原格式一致，过长时走 gzip 载荷 + 短引导脚本），随后 `shell:false` 直接拉起原生可执行文件——不写临时 `.cmd`，PowerShell 也不驻留 stdio。DeepSeek 使用常驻的 `run\electron-console-shim.cjs` 只把 `console.*` 重定向到 stderr，不是每次启动都生成临时文件。
+- **部署形态**：Daemon 是目标机上的**用户级**进程，后台启动与「登录后自启动」都指向 GUI 子系统副本 `smbot-daemon-run.exe`，不弹控制台窗口；`smbot-daemon.exe run` 在前台常驻时会占用一个控制台窗口，属正常。目标机不需要 OpenSSH Server，也不需要开放入站端口。
 
 > ⚠️ **为什么叫 `eabot_config/` 而不是 `config/`**（十三章）：WeLinkBot.exe 以
 > 自身所在目录为工作目录创建 `config/config.json`（含 robot_api_key/ws_port）。
@@ -110,7 +130,7 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `agent_backend` | `auto` | TS 主线：**ACP 是唯一 Agent 后端，助手仅经 SSH 在 Windows / Linux 主机运行**，由访问策略的角色显式绑定（`agentId`）决定；共享角色只能使用启用管理员账号名下的 ZCode、CodeAgent 3.x、DeepSeek 助手，本机、WSL 和其他预设已退役。旧取值（`auto`/`pi`/`sdk`/`print`/`http`/`codeagent`）不再启用任何后端，仅 `none`（或 `SMBOT_AGENT_ENABLED=0`）为全局停用开关。见 `docs/architecture/local-acp.md` |
+| `agent_backend` | `auto` | TS 主线：**ACP 是唯一 Agent 后端，助手只在目标机 Daemon 上运行**（第一版仅 Windows 10/11），由访问策略的角色显式绑定（`agentId`）决定；共享角色只能使用启用管理员账号名下的 ZCode、CodeAgent 3.x、DeepSeek 助手，本机、WSL、SSH 主机和其他预设已退役。旧取值（`auto`/`pi`/`sdk`/`print`/`http`/`codeagent`）不再启用任何后端，仅 `none`（或 `SMBOT_AGENT_ENABLED=0`）为全局停用开关。见 `docs/architecture/local-acp.md` |
 | `agent_global_slots` | `3`（TS） | Agent 并发槽：每会话键串行 + 全局 slot 上限；Python 回退版 SDK 检视与答疑共享（`-p` 后端强制串行=1，防 EBADF） |
 | `agent_fallback_to_print` | `true` | 仅 Python 回退版：SDK 不可用自动回落（TS 主线无回落，未绑定 ACP 的角色回固定提示） |
 | `agent_permission_mode` | `default` | 仅 Python 回退版：SDK 权限模式 |
@@ -221,7 +241,7 @@
 
 ## 六、新机器部署（一次性；本节为 Python 回退版部署）
 
-> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build`；ACP 唯一后端，先完成工作区 v2 迁移和团队账号准备，再由平台用户在后台「助手管理」登记 SSH 主机与 ZCode / CodeAgent 3.x / DeepSeek 助手；共享角色只能由机主经 `PUT /api/admin/access-policy` 或修改配置绑定启用管理员账号名下的助手。TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
+> TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build` / `npm run build:daemon`；ACP 唯一后端，先配好 Daemon 接入监听、完成工作区 v2 → v3 迁移和团队账号准备，再由平台用户在后台「助手管理」逐台添加电脑并配对、检测环境、登记 ZCode / CodeAgent 3.x / DeepSeek 助手；共享角色只能由机主经 `PUT /api/admin/access-policy` 或修改配置绑定启用管理员账号名下的助手。TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
 
 ```powershell
 git clone <repo>; cd 服务经理Bot
@@ -256,9 +276,9 @@ python earobot.py
 | 换机器 | 改 L0 路径字段 → **重启**（热加载对 L0 无效，日志会提示） |
 | 修改红线/回复文案 | 编辑 `prompts/`、`templates/` 下对应文件 → 5 秒生效 |
 | 看当前生效值 | 管理员私聊 `/config show` |
-| 让某个共享角色使用 ACP 助手 | 确认处于启用状态的管理员账号名下已有可用的 SSH 主机和三种白名单助手；如需新登记，由管理员通过服务端工作区接口完成，界面入口不在本次范围 → 由机主经 `PUT /api/admin/access-policy` 或修改配置绑定该管理员助手并保存权限策略（一助手一角色，游客不可）。普通成员个人助手只能由本人管理、连接测试和使用，不能进入共享角色。见 `docs/architecture/local-acp.md` |
-| 用 SSH 远端助手答疑 | 后台「助手管理」登记 Windows 或 Linux SSH 主机（以 Windows 为主）→ 将平台为成员 / 主机生成的公钥安装到目标账号；指纹扫描优先使用 `ssh-keyscan`，缺失、启动失败、超时、非零退出或无唯一 Ed25519 密钥时自动回退到普通 `ssh` 握手，候选指纹经可信渠道核对后确认，真实连接仍严格检查 `known_hosts` → 检测并选择 ZCode、CodeAgent 3.x 或 DeepSeek，填写目标主机上的绝对工作目录。共享角色另须选择启用管理员账号名下的助手。平台不保存 SSH 密码、不传文件；CLI 安装和登录由使用者在目标主机准备 |
-| SSH 材料与信任路径 | 材料按“成员 + 主机 + 地址 + 端口”分目录，端口留空与显式 22 相同；删除主机或改地址 / 端口会带重试清理旧材料，SSH 管理和助手启动共用注册表配置目录。`UserKnownHostsFile` 三处调用共用 Windows 正斜杠、选项内引号和 `%` → `%%` 转义；指纹解析支持注释与 `host,IP` 多行记录，但只接受唯一 Ed25519 密钥 |
+| 让某个共享角色使用 ACP 助手 | 确认处于启用状态的管理员账号名下已有已配对的电脑和三种白名单助手；如需新登记，由管理员通过服务端工作区接口完成，界面入口不在本次范围 → 由机主经 `PUT /api/admin/access-policy` 或修改配置绑定该管理员助手并保存权限策略（一助手一角色，游客不可）。普通成员个人助手只能由本人管理、连接测试和使用，不能进入共享角色。见 `docs/architecture/local-acp.md` |
+| 用目标机上的助手答疑 | 后台「助手管理」→「我的电脑」→「添加电脑」填名称，平台给出配对码与整条安装命令 → 在目标电脑上粘贴执行（下载安装包、核对 SHA-256、配对并注册登录后自启动），Daemon 主动连上平台后电脑变为在线 → 环境检测并选择 ZCode、CodeAgent 3.x 或 DeepSeek，填写这台电脑上的绝对工作目录。共享角色另须选择启用管理员账号名下的助手。平台不传文件、不采集 Cookie；CLI 安装和登录由使用者在目标电脑准备 |
+| Daemon 凭据与证书 | 节点令牌用 DPAPI CurrentUser 保护后存在目标机 `%LOCALAPPDATA%\ServiceManagerBot\daemon\config.json`，平台只存 SHA-256；平台长期密钥、自签证书与公钥指纹存在 `eabot_config/acp-daemon-tls.json`。撤销或重新配对会轮换令牌并使助手指纹变化；证书到期前会用同一把密钥自动续期，公钥指纹不变，不需要重新配对 |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |
 | 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串（Python 回退版） |
 | 监听解析太严格/太松 | （Python 回退）调 `watcher_min_confidence`（默认 0.6）→ 热生效；TS 侧监听已下线 |

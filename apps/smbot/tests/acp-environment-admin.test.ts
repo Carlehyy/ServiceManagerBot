@@ -1,164 +1,306 @@
 /**
- * 管理端远端 ACP 环境接口（POST /api/admin/acp/environments 与 /install）的回归测试。
- * 请求全部经进程内注入完成：不监听端口、不联网；环境服务是内存替身，不执行真实 ssh、检测或安装。
+ * 管理端远端 ACP 环境接口（POST /api/admin/acp/environments 与 /install）的回归测试（Daemon 版）。
+ *
+ * 检测与安装都经 Daemon 通道完成：这里在 127.0.0.1 的空闲端口上启动真实接入监听，
+ * 由 FakeDaemon 经回环 WebSocket 连上并应答 rpc（inspect / install），不执行真实 ssh、npm 或 Agent。
+ * 请求全部经进程内注入完成；运行目录、工作区与审计都在临时目录里。
  */
 import Fastify, { type FastifyInstance, type InjectOptions } from "fastify"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { readAdminAudit } from "../src/admin/audit.js"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { AcpRegistry } from "../src/agent/acp/registry.js"
-import { sshIdentityPaths } from "../src/agent/acp/ssh-identity.js"
-import { serializeWorkspace } from "../src/agent/acp/workspace.js"
-import { ConfigLoader } from "../src/config/loader.js"
+import { serializeWorkspace, type WorkspaceData } from "../src/agent/acp/workspace.js"
+import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
 import { resolvePorts } from "../src/config/ports.js"
 import { CONFIG_DIR_NAME } from "../src/paths.js"
+import { startDaemonHarness, type DaemonHarness } from "./fixtures/daemon-harness.js"
+import { FakeDaemon, type FakeDaemonOptions, type FakeRpcAnswer } from "./fixtures/fake-daemon.js"
 
 const TOKEN = "synthetic-environment-token"
 const NO_HOST = "主机未登记或无权访问，请先刷新主机清单"
-const ENVIRONMENTS = ["zcode", "codeagent", "deepseek"].map((id) => ({ id, name: id, installed: id !== "deepseek", command: id, installPackages: id === "deepseek" ? ["@openma/deepseek-harness-acp"] : [], instructions: "" }))
+const OFFLINE = "这台电脑未连接，请确认 Daemon 正在运行后重新检测"
+const CHANGED = "主机或助手登记已变化，请刷新后重新检测"
+const URL_INSPECT = "/api/admin/acp/environments"
+const URL_INSTALL = "/api/admin/acp/environments/install"
 
-const fixtures: Array<{ baseDir: string; apps: FastifyInstance[] }> = []
+const fixtures: Array<{ baseDir: string; apps: FastifyInstance[]; daemons: FakeDaemon[]; harnesses: DaemonHarness[] }> = []
 afterEach(async () => {
-  for (const { baseDir, apps } of fixtures.splice(0)) {
+  for (const { baseDir, apps, daemons, harnesses } of fixtures.splice(0)) {
+    for (const daemon of daemons) daemon.close()
     await Promise.all(apps.map((app) => app.close()))
-    rmSync(baseDir, { recursive: true, force: true })
+    for (const harness of harnesses) await harness.close()
+    for (let attempt = 0; ; attempt++) {
+      try {
+        rmSync(baseDir, { recursive: true, force: true })
+        break
+      } catch (error) {
+        if (attempt >= 20) throw error
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+    }
   }
 })
 
-async function setup() {
+type Rpc = { method: string; params: unknown }
+
+interface World {
+  app: FastifyInstance
+  configDir: string
+  daemon: DaemonHarness | null
+  registry: AcpRegistry
+  member: { cookie: string }
+  admin: { cookie: string }
+  bearer: { authorization: string }
+  mine: WorkspaceData["hosts"][number]
+  theirs: WorkspaceData["hosts"][number]
+  revision: () => string
+  /** 打分：成员的电脑存在但还没有 Daemon 接进来；需要在线时用 pair() 连一个。 */
+  pair: (options?: Partial<FakeDaemonOptions> & { onRpc?: (method: string, params: unknown) => FakeRpcAnswer | Promise<FakeRpcAnswer> }) => Promise<FakeDaemon>
+  /** 身份既可以直接给 Cookie 字符串，也可以给完整的请求头（如全局 Bearer）。 */
+  post: (auth: string | Record<string, string>, url: string, payload: unknown) => Promise<{ statusCode: number; json: <T = any>() => T }>
+}
+
+async function setup(options: { daemon?: boolean } = { daemon: true }): Promise<World> {
   const baseDir = mkdtempSync(path.join(tmpdir(), "smbot-acp-env-"))
   const configDir = path.join(baseDir, CONFIG_DIR_NAME)
-  const registry = new AcpRegistry(configDir, () => null)
+  mkdirSync(configDir, { recursive: true })
+  const harness = options.daemon ? await startDaemonHarness({ configDir }) : null
+  const registry = harness?.registry ?? new AcpRegistry(configDir)
   const loader = new ConfigLoader(baseDir, undefined, registry)
+  atomicWriteJson(loader.configPath(), { bot_display_name: "合成机器人" })
+  loader.load()
   const env = { SMBOT_ADMIN_PASSWORD: "synthetic-password-for-local-test", SMBOT_DATA_MODE: "isolated" }
   const auth = new AuthService({ dir: configDir, env })
   const created = auth.createPlatformUser({ username: "a00002001", name: "成员一", email: "a00002001@example.com" })
   if (!created.ok) throw new Error("无法创建测试账号")
-  auth.changePassword(created.user.id, created.initialPassword, "synthetic-member-pass")
-  const mine = { id: "dev-a", ownerId: created.user.id, name: "成员主机", kind: "ssh" as const, os: "linux" as const, target: "a@example", port: 2222 }
-  const theirs = { id: "dev-b", ownerId: 1, name: "管理员主机", kind: "ssh" as const, os: "windows" as const, target: "b@example" }
-  writeFileSync(path.join(configDir, "acp-workspace.json"), serializeWorkspace({ version: 2, hosts: [mine, theirs], profiles: [] }), "utf8")
-  // 替身在 install 之后才把 deepseek 报成已安装，模拟“安装后复检到运行入口”。
-  const state = { deepseekInstalled: false }
-  const service = {
-    inspect: vi.fn(async () => ({ environments: ENVIRONMENTS.map((entry) => entry.id === "deepseek" ? { ...entry, installed: state.deepseekInstalled } : entry) })),
-    install: vi.fn(async () => { state.deepseekInstalled = true }),
-  }
+  expect(auth.changePassword(created.user.id, created.initialPassword, "synthetic-member-pass")).toBe("ok")
+  const mine = { id: "pc-a", ownerId: created.user.id, name: "成员电脑", kind: "daemon" as const, os: "windows" as const }
+  const theirs = { id: "pc-b", ownerId: 1, name: "管理员电脑", kind: "daemon" as const, os: "windows" as const }
+  writeFileSync(path.join(configDir, "acp-workspace.json"), serializeWorkspace({ version: 3, hosts: [mine, theirs], profiles: [] }), "utf8")
   const app = Fastify()
-  fixtures.push({ baseDir, apps: [app] })
+  const entry = { baseDir, apps: [app], daemons: [] as FakeDaemon[], harnesses: harness ? [harness] : [] }
+  fixtures.push(entry)
   await registerAdminRoutes(app, {
     baseDir, loader, auth, env, token: TOKEN, ports: resolvePorts(env), hostDiagnostics: false,
-    acpEnvironments: service, accessPolicy: () => loader.accessPolicy(),
+    accessPolicy: () => loader.accessPolicy(),
+    ...(harness ? { acpDaemon: harness.service } : {}),
   })
-  const post = (headers: Record<string, string>, url: string, payload: unknown) =>
-    app.inject({ method: "POST", url, headers, payload: payload as InjectOptions["payload"] }).then((response) => ({ statusCode: response.statusCode, json: <T = any>() => response.json<T>() }))
+  const post = (auth: string | Record<string, string>, url: string, payload: unknown) =>
+    app.inject({ method: "POST", url, headers: typeof auth === "string" ? { cookie: auth } : auth, payload: payload as InjectOptions["payload"] })
+      .then((response) => ({ statusCode: response.statusCode, json: <T = any>() => response.json<T>() }))
   return {
-    configDir, mine, theirs, service, post,
+    app, configDir, daemon: harness, registry, mine, theirs,
     member: { cookie: `${SESSION_COOKIE}=${auth.createSession(created.user.id).token}` },
     admin: { cookie: `${SESSION_COOKIE}=${auth.createSession(1).token}` },
     bearer: { authorization: `Bearer ${TOKEN}` },
     revision: () => registry.workspace.read().revision,
+    pair: async (pairOptions = {}) => {
+      const pairing = harness!.service.createPairing(mine.ownerId, { hostId: mine.id })
+      const fake = await FakeDaemon.connect({ url: harness!.url, pairCode: pairing.pairingCode, ...pairOptions })
+      entry.daemons.push(fake)
+      await fake.waitFor((frame) => frame.t === "welcome")
+      return fake
+    },
+    post,
   }
 }
 
-describe("环境检测与安装", () => {
-  it("必须指定已登记且自己名下的主机；他人主机与未登记主机不给区分", async () => {
+const inspectResult = (installed: string[], missing: { id: string; code: string | null }[] = [], home: string | null = "C:\\Users\\dev") => ({ home, installed, missing })
+
+describe("环境检测与安装（经 Daemon）", () => {
+  it("必须指定已登记且自己名下的主机；他人主机与未登记主机回同一句话且不发 RPC", async () => {
     const w = await setup()
     const revision = w.revision()
-    expect((await w.post({}, "/api/admin/acp/environments", { revision, hostId: "dev-a" })).statusCode).toBe(401)
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision })).statusCode).toBe(400)
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision, hostId: "dev-b" })).json()).toMatchObject({ ok: false, error: NO_HOST })
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision, hostId: "nope" })).json()).toMatchObject({ ok: false, error: NO_HOST })
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision, hostId: "dev-a", target: "evil@example" })).statusCode).toBe(400)
-    expect(w.service.inspect).not.toHaveBeenCalled()
+    expect((await w.post({}, URL_INSPECT, { revision, hostId: "pc-a" })).statusCode).toBe(401)
+    expect((await w.post(w.member.cookie, URL_INSPECT, { revision })).statusCode).toBe(400)
+    const foreign = await w.post(w.member.cookie, URL_INSPECT, { revision, hostId: "pc-b" })
+    const missing = await w.post(w.member.cookie, URL_INSPECT, { revision, hostId: "nope" })
+    expect([foreign.statusCode, foreign.json()]).toEqual([400, { ok: false, error: NO_HOST }])
+    expect([missing.statusCode, missing.json()]).toEqual([foreign.statusCode, foreign.json()])
+    // 请求体不能指定目标或包名：多带字段一律 400。
+    expect((await w.post(w.member.cookie, URL_INSPECT, { revision, hostId: "pc-a", target: "evil@example" })).statusCode).toBe(400)
+    expect((await w.post(w.member.cookie, URL_INSTALL, { revision, hostId: "pc-a", preset: "deepseek", packages: ["x"] })).statusCode).toBe(400)
   })
 
-  it("检测时把按主机解析出的 SSH 身份材料交给环境服务；响应不含默认目录", async () => {
+  it("未接 Daemon 时两条路由都 503，并留下被拒审计", async () => {
+    const w = await setup({ daemon: false })
+    const response = await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
+    expect(response.statusCode).toBe(503)
+    expect(response.json()).toEqual({ ok: false, error: "当前实例未启用主机环境操作" })
+    const install = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" })
+    expect(install.statusCode).toBe(503)
+    const denied = readAdminAudit(path.dirname(w.configDir)).filter((record) => !record.allowed && record.action.startsWith("acp-environment"))
+    expect(denied.map((record) => record.action).sort()).toEqual(["acp-environment-inspect", "acp-environment-install"])
+  })
+
+  it("电脑未连接时按冲突返回固定文案与 daemon_host_offline", async () => {
     const w = await setup()
-    const response = await w.post(w.member, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })
+    const response = await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
+    expect(response.statusCode).toBe(409)
+    expect(response.json()).toEqual({ ok: false, error: OFFLINE, code: "daemon_host_offline" })
+    const install = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" })
+    expect(install.statusCode).toBe(409)
+    expect(install.json()).toEqual({ ok: false, error: OFFLINE, code: "daemon_host_offline" })
+  })
+
+  it("在线检测经 rpc(inspect) 取原始事实并映射成环境清单；响应不含默认目录", async () => {
+    const w = await setup()
+    const calls: Rpc[] = []
+    await w.pair({
+      onRpc: (method, params) => {
+        calls.push({ method, params })
+        return { ok: true, result: inspectResult(["zcode"], [{ id: "codeagent", code: "app" }, { id: "deepseek", code: "package" }]) }
+      },
+    })
+    const response = await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toMatchObject({ ok: true, environments: ENVIRONMENTS })
+    expect(response.json()).toMatchObject({
+      ok: true,
+      environments: [
+        { id: "zcode", name: "ZCode", installed: true, command: "zcode-acp", installPackages: [], instructions: expect.any(String) },
+        { id: "codeagent", name: "CodeAgent 3.x", installed: false, command: "codeagent", missing: expect.stringContaining("codeagentcli.exe") },
+        { id: "deepseek", name: "DeepSeek", installed: false, command: "dsh-acp", installPackages: ["@openma/deepseek-harness-acp"], missing: expect.stringContaining("@openma/deepseek-harness-acp") },
+      ],
+    })
+    expect(response.json().environments[0]).not.toHaveProperty("missing")
     expect(response.json()).not.toHaveProperty("defaultCwd")
-    expect(w.service.inspect).toHaveBeenCalledWith(w.mine, sshIdentityPaths(w.configDir, w.mine))
+    // 平台只按主机 ID 请求检测，不下发任何目标或命令。
+    expect(calls).toEqual([{ method: "inspect", params: {} }])
+    const audit = readAdminAudit(path.dirname(w.configDir)).filter((record) => record.action === "acp-environment-inspect")
+    expect(audit.at(-1)).toMatchObject({ allowed: true, scope: "daemon/pc-a 200" })
   })
 
-  it("安装走同一份身份材料：先安装再复检，只有复检到运行入口才算成功", async () => {
+  it("安装走 rpc(install, { preset })：先安装再复检，只有复检到运行入口才算成功", async () => {
     const w = await setup()
-    const response = await w.post(w.member, "/api/admin/acp/environments/install", { revision: w.revision(), hostId: "dev-a", preset: "deepseek" })
+    const calls: Rpc[] = []
+    const state = { installed: ["zcode"] as string[], missing: [{ id: "deepseek", code: "package" as string | null }] }
+    await w.pair({
+      onRpc: (method, params) => {
+        calls.push({ method, params })
+        if (method === "install") {
+          state.installed = ["zcode", "deepseek"]
+          state.missing = []
+          return { ok: true, result: { tail: "added 1 package" } }
+        }
+        return { ok: true, result: inspectResult(state.installed, state.missing) }
+      },
+    })
+    const response = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" })
     expect(response.statusCode).toBe(200)
-    expect(w.service.install).toHaveBeenCalledWith("deepseek", w.mine, sshIdentityPaths(w.configDir, w.mine))
-    expect(w.service.inspect).toHaveBeenCalledTimes(2)
-    // 需要手动安装的预设不会被自动安装。
-    expect((await w.post(w.member, "/api/admin/acp/environments/install", { revision: w.revision(), hostId: "dev-a", preset: "zcode" })).statusCode).toBe(200)
-    expect((await w.post(w.member, "/api/admin/acp/environments/install", { revision: w.revision(), hostId: "dev-a", preset: "claude" })).statusCode).toBe(400)
-    expect(w.service.install).toHaveBeenCalledTimes(1)
+    expect(response.json().environments.find((entry: { id: string }) => entry.id === "deepseek")).toMatchObject({ installed: true })
+    expect(calls).toEqual([
+      { method: "inspect", params: {} },
+      { method: "install", params: { preset: "deepseek" } },
+      { method: "inspect", params: {} },
+    ])
+    const audit = readAdminAudit(path.dirname(w.configDir)).filter((record) => record.action === "acp-environment-install")
+    expect(audit.at(-1)).toMatchObject({ allowed: true, scope: "daemon/pc-a deepseek 200" })
+    // 需要手动安装的预设不会被自动安装；已安装的预设直接成功、不重复安装。
+    const manual = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "zcode" })
+    expect(manual.statusCode).toBe(200)
+    expect((await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "claude" })).json()).toEqual({ ok: false, error: "所选 Agent 预设无效" })
+    expect(calls.filter((call) => call.method === "install")).toHaveLength(1)
+  })
+
+  it("没有可自动安装的包时按手动安装拒绝，不发起安装", async () => {
+    const w = await setup()
+    const calls: Rpc[] = []
+    await w.pair({
+      onRpc: (method, params) => {
+        calls.push({ method, params })
+        return { ok: true, result: inspectResult([], [{ id: "zcode", code: "package" }]) }
+      },
+    })
+    const response = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "zcode" })
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toEqual({ ok: false, error: "此环境需要手动安装，请在这台电脑上按「安装说明」手动安装" })
+    expect(calls.filter((call) => call.method === "install")).toEqual([])
+  })
+
+  it("安装后复检仍未检测到入口时返回 502，且不启动第二次安装", async () => {
+    const w = await setup()
+    const calls: Rpc[] = []
+    await w.pair({
+      onRpc: (method, params) => {
+        calls.push({ method, params })
+        // 合成安装没有改变检测结果：复检仍然缺包。
+        return method === "install" ? { ok: true, result: { tail: "" } } : { ok: true, result: inspectResult([], [{ id: "deepseek", code: "package" }]) }
+      },
+    })
+    const response = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" })
+    expect(response.statusCode).toBe(502)
+    // 复检结果带着缺什么：页面据此直接给出下一步，而不是只报一句失败。
+    expect(response.json().error).toContain("安装后仍未检测到：")
+    expect(response.json().error).toContain("@openma/deepseek-harness-acp")
+    expect(calls.filter((call) => call.method === "install")).toHaveLength(1)
+    expect(calls.filter((call) => call.method === "inspect")).toHaveLength(2)
+  })
+
+  it("检测与安装失败只回固定文案，不透出 Daemon 的异常细节", async () => {
+    const w = await setup()
+    await w.pair({ onRpc: () => ({ ok: false, code: "daemon_spawn_failed", message: "sensitive-spawn-output" }) })
+    const failed = await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
+    expect(failed.statusCode).toBe(502)
+    expect(failed.json()).toEqual({ ok: false, error: "检测失败，请确认这台电脑上的 Daemon 正在运行，并查看 Daemon 日志后重试" })
+    expect(JSON.stringify(failed.json())).not.toContain("sensitive-spawn-output")
+  })
+
+  it("安装失败与复检失败都归到「安装或复检失败」", async () => {
+    const w = await setup()
+    const state = { installed: [] as string[] }
+    await w.pair({
+      onRpc: (method) => method === "install"
+        ? { ok: false, code: "daemon_failed", message: "sensitive-install-output" }
+        : { ok: true, result: inspectResult(state.installed, [{ id: "deepseek", code: "package" }]) },
+    })
+    const response = await w.post(w.member.cookie, URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" })
+    expect(response.statusCode).toBe(502)
+    expect(response.json().error).toContain("安装或复检失败")
+    expect(JSON.stringify(response.json())).not.toContain("sensitive-install-output")
   })
 
   it("同一主机检测未结束时拒绝并发操作，完成后释放限流", async () => {
     const w = await setup()
     let release!: () => void
-    w.service.inspect.mockImplementationOnce(() => new Promise(resolve => {
-      release = () => resolve({ environments: ENVIRONMENTS })
-    }))
-    const first = w.post(w.member, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })
-    await vi.waitFor(() => expect(w.service.inspect).toHaveBeenCalledTimes(1))
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let first = true
+    await w.pair({
+      onRpc: async () => {
+        if (first) {
+          first = false
+          await gate
+        }
+        return { ok: true, result: inspectResult([]) }
+      },
+    })
+    const pending = w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
+    await vi.waitFor(() => expect(first).toBe(false))
     try {
-      const limited = await w.post(w.member, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })
+      const limited = await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })
       expect(limited.statusCode).toBe(429)
-      expect(limited.json().error).toContain("稍后重新检测")
+      expect(limited.json()).toEqual({ ok: false, error: "这台电脑正在执行环境操作，请稍后重新检测" })
     } finally {
       release()
     }
-    expect((await first).statusCode).toBe(200)
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })).statusCode).toBe(200)
-  })
-
-  it("安装后复检仍未检测到入口时返回 502，且不启动第二次安装", async () => {
-    const w = await setup()
-    w.service.install.mockImplementationOnce(async () => { /* 合成安装没有改变检测结果 */ })
-    const response = await w.post(w.member, "/api/admin/acp/environments/install", { revision: w.revision(), hostId: "dev-a", preset: "deepseek" })
-    expect(response.statusCode).toBe(502)
-    expect(response.json().error).toContain("安装后仍未检测到运行入口")
-    expect(w.service.install).toHaveBeenCalledTimes(1)
-    expect(w.service.inspect).toHaveBeenCalledTimes(2)
-  })
-
-  it("installingNow 覆盖安装与复检异常，响应固定且不泄露子进程文本", async () => {
-    const duringInstall = await setup()
-    duringInstall.service.install.mockRejectedValueOnce(new Error("sensitive-install-output"))
-    const installFailure = await duringInstall.post(duringInstall.member, "/api/admin/acp/environments/install", { revision: duringInstall.revision(), hostId: "dev-a", preset: "deepseek" })
-    expect(installFailure.statusCode).toBe(502)
-    expect(installFailure.json().error).toContain("安装或复检失败")
-    expect(installFailure.json().error).not.toContain("sensitive-install-output")
-
-    const duringRecheck = await setup()
-    // 第一次返回未安装；第二次才模拟安装后的复检失败。
-    duringRecheck.service.inspect.mockImplementationOnce(async () => ({ environments: ENVIRONMENTS }))
-    duringRecheck.service.inspect.mockRejectedValueOnce(new Error("sensitive-recheck-output"))
-    const recheckFailure = await duringRecheck.post(duringRecheck.member, "/api/admin/acp/environments/install", { revision: duringRecheck.revision(), hostId: "dev-a", preset: "deepseek" })
-    expect(recheckFailure.statusCode).toBe(502)
-    expect(recheckFailure.json().error).toContain("安装或复检失败")
-    expect(recheckFailure.json().error).not.toContain("sensitive-recheck-output")
-    expect(duringRecheck.service.inspect).toHaveBeenCalledTimes(2)
+    expect((await pending).statusCode).toBe(200)
+    expect((await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })).statusCode).toBe(200)
   })
 
   it("版本不一致或登记仍是旧版本时拒绝；管理员与全局 Bearer 可操作任意主机", async () => {
     const w = await setup()
-    expect((await w.post(w.member, "/api/admin/acp/environments", { revision: "stale", hostId: "dev-a" })).statusCode).toBe(409)
-    expect((await w.post(w.admin, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })).statusCode).toBe(200)
-    expect((await w.post(w.bearer, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })).statusCode).toBe(200)
-    writeFileSync(path.join(w.configDir, "acp-workspace.json"), JSON.stringify({ version: 1, hosts: [], profiles: [] }), "utf8")
-    expect((await w.post(w.admin, "/api/admin/acp/environments", { revision: "invalid", hostId: "dev-a" })).json().error).toContain("迁移")
-  })
-
-  it("环境服务异常时不外泄子进程输出", async () => {
-    const w = await setup()
-    w.service.inspect.mockRejectedValueOnce(new Error("ssh: connect to host 10.0.0.9 port 22: Connection refused"))
-    const response = await w.post(w.member, "/api/admin/acp/environments", { revision: w.revision(), hostId: "dev-a" })
-    expect(response.statusCode).toBe(502)
-    expect(response.json().error).not.toContain("10.0.0.9")
+    await w.pair({ onRpc: () => ({ ok: true, result: inspectResult(["zcode"]) }) })
+    expect((await w.post(w.member.cookie, URL_INSPECT, { revision: "stale", hostId: "pc-a" })).statusCode).toBe(409)
+    expect((await w.post(w.member.cookie, URL_INSPECT, { revision: "stale", hostId: "pc-a" })).json()).toEqual({ ok: false, error: CHANGED })
+    expect((await w.post(w.admin.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })).statusCode).toBe(200)
+    expect((await w.post(w.bearer, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })).statusCode).toBe(200)
+    writeFileSync(path.join(w.configDir, "acp-workspace.json"), JSON.stringify({ version: 2, hosts: [], profiles: [] }), "utf8")
+    const stale = await w.post(w.admin.cookie, URL_INSPECT, { revision: "invalid", hostId: "pc-a" })
+    expect(stale.statusCode).toBe(400)
+    expect(stale.json().error).toContain("迁移")
   })
 })

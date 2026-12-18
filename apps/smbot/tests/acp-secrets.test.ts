@@ -258,9 +258,9 @@ describe("主密钥来源", () => {
 
 describe("事务保存入口的拒绝原因", () => {
   const WORKSPACE = {
-    version: 2 as const,
-    hosts: [{ id: "dev", ownerId: 1, name: "开发机", kind: "ssh" as const, os: "linux" as const, target: "dev@example" }],
-    profiles: [{ id: "helper", ownerId: 1, name: "助手", preset: "zcode" as const, hostId: "dev", cwd: "/srv/helper" }],
+    version: 3 as const,
+    hosts: [{ id: "dev", ownerId: 1, name: "开发电脑", kind: "daemon" as const, os: "windows" as const }],
+    profiles: [{ id: "helper", ownerId: 1, name: "助手", preset: "zcode" as const, hostId: "dev", cwd: String.raw`C:\srv\helper` }],
   }
   const workspaceFile = (dir: string) => path.join(dir, "acp-workspace.json")
 
@@ -287,7 +287,7 @@ describe("事务保存入口的拒绝原因", () => {
     const { dir, store } = fixture()
     const crowded = {
       ...WORKSPACE,
-      profiles: Array.from({ length: 70 }, (_, index) => ({ ...WORKSPACE.profiles[0]!, id: `helper-${index}`, cwd: `/srv/${index}/` + "d".repeat(4000) })),
+      profiles: Array.from({ length: 70 }, (_, index) => ({ ...WORKSPACE.profiles[0]!, id: `helper-${index}`, cwd: `C:\\srv\\${index}\\` + "d".repeat(4000) })),
     }
     expect(commitWorkspace(dir, crowded, undefined, store)).toEqual({ ok: false, status: 400, error: "acp_workspace_too_large", partial: false })
     expect(existsSync(workspaceFile(dir))).toBe(false)

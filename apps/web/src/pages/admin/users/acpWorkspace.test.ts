@@ -1,18 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import {
   ACP_AGENT_PRESETS,
   ACP_ID_PATTERN,
+  acpHostComputerText,
+  acpHostOsText,
+  acpNodeOffline,
+  acpNodeOnline,
+  acpNodeState,
+  acpNodeStatus,
+  acpUpgradeNotice,
+  acpUpgradeSettled,
+  acpUpgradeState,
+  assistantHostId,
   assistantRows,
-  checkHostSsh,
-  createHostSshKey,
+  createAcpPairing,
+  daemonErrorText,
   fixedAgentEnvironments,
+  formatLastSeenAt,
+  getAcpPairing,
   hostCwdError,
   hostEnvironments,
-  hostFormError,
-  hostFormFrom,
-  hostOsLabel,
-  hostTargetText,
   hostUsageText,
   hostsForAssistant,
   newAssistantForm,
@@ -22,31 +31,48 @@ import {
   profilesUsingHost,
   putWelinkIdentity,
   putWorkspace,
-  sanitizeHost,
+  revokeAcpHost,
   sanitizeProfile,
+  setAcpDefaultHost,
   slugifyAcpId,
   suggestAcpId,
   testAcpAgent,
   testModelsText,
   testOutcomeText,
-  trustHostSsh,
+  upgradeAcpHost,
+  upgradeReasonText,
+  UPGRADE_TIMEOUT_TEXT,
+  UPGRADE_UNKNOWN_REASON_TEXT,
+  UPGRADE_WAITING_TEXT,
   welinkCredentialsError,
   welinkCredentialsValue,
   workspacePutBody,
+  type AcpDaemonInfo,
   type AcpHost,
+  type AcpNodeState,
+  type AcpNodeUpgrade,
   type AcpProfile,
+  type AcpUpgradeWait,
   type AcpWorkspaceView,
 } from './acpWorkspace'
 
 vi.mock('@/lib/botApi', () => ({ botApi: vi.fn() }))
 
 const HOSTS: AcpHost[] = [
-  { id: 'dev', name: 'Windows 开发机', kind: 'ssh', os: 'windows', target: 'demo@dev', port: 2222, ownerId: 7 },
-  { id: 'lab', name: 'Linux 实验室', kind: 'ssh', os: 'linux', target: 'demo@lab.example', ownerId: 8 },
+  { id: 'dev', name: 'Windows 开发机', kind: 'daemon', os: 'windows', ownerId: 7, default: true },
+  { id: 'lab', name: '实验室电脑', kind: 'daemon', os: 'windows', ownerId: 8 },
 ]
+const NODES: Record<string, AcpNodeState> = {
+  dev: { state: 'online', lastSeenAt: 1_700_000_000_000, daemonVersion: '1.2.0', computerName: 'DEV-PC', os: 'Windows 10.0.22631', update: null },
+  lab: { state: 'offline', lastSeenAt: null, daemonVersion: null, computerName: null, os: null, update: null },
+}
+const DAEMON: AcpDaemonInfo = {
+  enabled: true, pairingEnabled: true, serverUrl: 'wss://platform.example:8443',
+  release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1024 }, disabledReason: null,
+}
 const PROFILES: AcpProfile[] = [
   { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', ownerId: 7, welinkConfigured: true },
-  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: '/home/user/review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false },
+  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: 'C:\\acp\\review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false },
 ]
 const WORKSPACE: AcpWorkspaceView = {
   revision: 'r1',
@@ -63,6 +89,8 @@ const WORKSPACE: AcpWorkspaceView = {
     { id: 'deepseek', name: 'DeepSeek', remote: true, installed: true },
     { id: 'claude', name: 'Claude Code', remote: true, installed: true },
   ],
+  daemon: DAEMON,
+  nodes: NODES,
 }
 
 beforeEach(() => vi.mocked(botApi).mockReset())
@@ -78,39 +106,18 @@ describe('ID 生成与校验', () => {
   })
 })
 
-describe('主机与助手表单', () => {
-  it('只回填 SSH 主机，Windows 为新建默认值，owner 与 WeLink 状态不进入表单', () => {
-    expect(hostFormFrom(null)).toEqual({ id: '', name: '', os: 'windows', target: '', port: '' })
-    expect(hostFormFrom(HOSTS[0])).toEqual({ id: 'dev', name: 'Windows 开发机', os: 'windows', target: 'demo@dev', port: '2222' })
+describe('助手表单', () => {
+  it('回填助手表单，owner 与 WeLink 状态不进入表单', () => {
     expect(profileFormFrom(PROFILES[0])).toEqual({ id: 'writer', name: '写作助手', hostId: 'dev', preset: 'zcode', cwd: 'C:\\acp\\writer', model: '' })
     expect(profileFormFrom(null)).toEqual({ id: '', name: '', hostId: '', preset: '', cwd: '', model: '' })
   })
 
-  it('sanitize 固定 kind=ssh，收敛可选端口与模型，不写入服务端只读字段', () => {
-    expect(sanitizeHost({ id: ' build ', name: ' 构建机 ', os: 'windows', target: ' build@ci ', port: '' }))
-      .toEqual({ id: 'build', name: '构建机', kind: 'ssh', os: 'windows', target: 'build@ci' })
-    expect(sanitizeHost({ id: 'ci', name: 'CI', os: 'linux', target: 'ci', port: '22' }))
-      .toEqual({ id: 'ci', name: 'CI', kind: 'ssh', os: 'linux', target: 'ci', port: 22 })
+  it('sanitize 收敛可选模型，不写入服务端只读字段', () => {
     expect(sanitizeProfile({ id: ' x ', name: ' X ', hostId: ' dev ', preset: 'zcode', cwd: ' C:\\w ', model: '  ' }))
       .toEqual({ id: 'x', name: 'X', hostId: 'dev', preset: 'zcode', cwd: 'C:\\w' })
   })
 
-  it('主机校验覆盖名称、目标、系统和端口，不再接受 WSL 字段', () => {
-    const base = { id: 'ci', name: '构建机', os: 'windows' as const, target: 'builder@ci', port: '' }
-    expect(hostFormError(base, HOSTS)).toBeNull()
-    expect(hostFormError({ ...base, os: 'linux', target: 'user@host.example', port: '2222' }, HOSTS)).toBeNull()
-    expect(hostFormError({ ...base, id: 'dev' }, HOSTS)).toContain('已存在')
-    expect(hostFormError({ ...base, id: 'dev' }, HOSTS, 'dev')).toBeNull()
-    expect(hostFormError({ ...base, name: '' }, [])).toContain('主机名称')
-    expect(hostFormError({ ...base, target: '' }, [])).toContain('用户名@主机地址')
-    expect(hostFormError({ ...base, target: 'user @host' }, [])).toContain('空白')
-    expect(hostFormError({ ...base, target: 'local-ssh-alias' }, [])).toContain('不要填写本机 SSH 别名')
-    expect(hostFormError({ ...base, port: '0' }, [])).toContain('端口')
-    expect(hostFormError({ ...base, port: '65536' }, [])).toContain('端口')
-    expect(hostFormError({ ...base, os: 'wsl' as 'windows' }, [])).toContain('Windows 或 Linux')
-  })
-
-  it('助手必须绑定一个已有主机和固定 Agent，可改绑但不能回本机', () => {
+  it('助手必须绑定一台已有电脑和固定 Agent，可改绑但不能回本机', () => {
     const base = { id: 'builder', name: '构建助手', hostId: 'dev', preset: 'zcode', cwd: 'C:\\acp\\build', model: '' }
     expect(profileFormError(base, WORKSPACE)).toBeNull()
     expect(profileFormError({ ...base, hostId: '' }, WORKSPACE)).toContain('必须绑定')
@@ -119,22 +126,30 @@ describe('主机与助手表单', () => {
     expect(profileFormError({ ...base, preset: 'claude' }, WORKSPACE)).toContain('仅支持')
     expect(profileFormError({ ...base, cwd: '' }, WORKSPACE)).toContain('工作目录')
     expect(profileFormError({ ...base, model: 'x'.repeat(201) }, WORKSPACE)).toContain('模型 ID')
-    expect(profileFormError({ ...base, hostId: 'lab', preset: 'deepseek', cwd: '/home/u/build' }, WORKSPACE)).toBeNull()
+    expect(profileFormError({ ...base, hostId: 'lab', preset: 'deepseek', cwd: 'C:\\build' }, WORKSPACE)).toBeNull()
     expect(profileFormError({ ...base, hostId: 'dev' }, WORKSPACE, 'writer')).toBeNull()
-    expect(profileFormError({ ...base, hostId: 'lab', preset: 'deepseek', cwd: '/home/u/build' }, WORKSPACE, 'writer')).toContain('不能变更助手归属')
+    expect(profileFormError({ ...base, hostId: 'lab', preset: 'deepseek', cwd: 'C:\\build' }, WORKSPACE, 'writer')).toContain('不能变更助手归属')
   })
 
-  it('既有助手只列出同 owner 主机；新建不在前端猜测或提交 owner', () => {
+  it('既有助手只列出同 owner 电脑；新建不在前端猜测或提交 owner', () => {
     expect(hostsForAssistant(HOSTS, PROFILES[0]).map(host => host.id)).toEqual(['dev'])
     expect(hostsForAssistant(HOSTS, PROFILES[1]).map(host => host.id)).toEqual(['lab'])
     expect(hostsForAssistant(HOSTS).map(host => host.id)).toEqual(['dev', 'lab'])
     expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES).hosts.every(host => !('ownerId' in host))).toBe(true)
     expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES).profiles.every(profile => !('ownerId' in profile))).toBe(true)
   })
+
+  it('新建助手预选默认电脑；默认电脑不在列表时退回第一台', () => {
+    expect(assistantHostId(HOSTS)).toBe('dev')
+    expect(assistantHostId([{ ...HOSTS[0]!, default: undefined }, HOSTS[1]!])).toBe('dev')
+    expect(assistantHostId([{ ...HOSTS[0]!, default: undefined }, { ...HOSTS[1]!, default: true }])).toBe('lab')
+    expect(assistantHostId([])).toBe('')
+    expect(assistantHostId(HOSTS, PROFILES[1])).toBe('lab')
+  })
 })
 
-describe('固定 Agent 与主机环境', () => {
-  it('只提供 ZCode、CodeAgent3.x、DeepSeek，其他预设和空主机均不可选', () => {
+describe('固定 Agent 与电脑环境', () => {
+  it('只提供 ZCode、CodeAgent3.x、DeepSeek，其他预设和空电脑均不可选', () => {
     expect(ACP_AGENT_PRESETS.map(item => item.id)).toEqual(['zcode', 'codeagent', 'deepseek'])
     expect(presetsForHost(WORKSPACE.presets, '').map(item => item.id)).toEqual([])
     expect(presetsForHost(WORKSPACE.presets, 'dev').map(item => [item.id, item.name])).toEqual([
@@ -154,19 +169,18 @@ describe('固定 Agent 与主机环境', () => {
     expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', 'C:\\Users\\demo', inspection))
       .toMatchObject({ id: 'agent-2', hostId: 'dev', cwd: 'C:\\Users\\demo' })
     expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', '/home/demo', inspection)).toBeNull()
-    expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'zcode', '/home/demo', inspection)).not.toBeNull()
-    expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'claude', '/home/demo', { ok: true, environments: [claude] })).toBeNull()
+    expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'zcode', 'C:\\Users\\demo', inspection)).not.toBeNull()
+    expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'claude', 'C:\\Users\\demo', { ok: true, environments: [claude] })).toBeNull()
     expect(inspection).not.toHaveProperty('defaultCwd')
   })
 
-  it('Windows/Linux 工作目录必须是各自系统的绝对路径', () => {
-    expect(hostCwdError(HOSTS[0], 'C:\\work')).toBeNull()
-    expect(hostCwdError(HOSTS[0], 'C:/work')).toBeNull()
-    expect(hostCwdError(HOSTS[0], '\\\\server\\share')).toBeNull()
-    expect(hostCwdError(HOSTS[0], 'relative/work')).toContain('Windows')
-    expect(hostCwdError(HOSTS[1], '/home/demo')).toBeNull()
-    expect(hostCwdError(HOSTS[1], 'home/demo')).toContain('Linux')
-    expect(hostCwdError(HOSTS[1], '')).toContain('请填写')
+  it('工作目录只接受 Windows 绝对路径或 UNC 共享路径', () => {
+    expect(hostCwdError('C:\\work')).toBeNull()
+    expect(hostCwdError('C:/work')).toBeNull()
+    expect(hostCwdError('\\\\server\\share')).toBeNull()
+    expect(hostCwdError('relative/work')).toContain('带盘符')
+    expect(hostCwdError('/home/demo')).toContain('带盘符')
+    expect(hostCwdError('')).toContain('请填写')
   })
 
   it('检测和安装始终携带 hostId，不提供本机请求', async () => {
@@ -181,35 +195,147 @@ describe('固定 Agent 与主机环境', () => {
 })
 
 describe('展示与筛选', () => {
-  it('主机引用、目标、系统与测试文案正确', () => {
+  it('默认电脑标记、助手引用与测试文案正确', () => {
     expect(profilesUsingHost(PROFILES, 'dev').map(item => item.id)).toEqual(['writer'])
     expect(profilesUsingHost(PROFILES, 'lab').map(item => item.id)).toEqual(['remote-review'])
     expect(hostUsageText(0)).toBe('未被使用')
     expect(hostUsageText(2)).toBe('已被 2 个助手使用')
-    expect(hostTargetText(HOSTS[0])).toBe('demo@dev:2222')
-    expect(hostOsLabel('windows')).toBe('Windows SSH')
-    expect(hostOsLabel('linux')).toBe('Linux SSH')
     expect(testOutcomeText(['glm-4.7', 'glm-4.6'])).toBe('连接成功 · 可用模型 2 个')
     expect(testOutcomeText([])).toContain('默认模型')
     expect(testModelsText(['a', 'b'])).toBe('a、b')
   })
 
-  it('按公开名称、ID、主机、Agent、模型和启停状态筛选，不暴露凭据', () => {
-    for (const query of ['复核', 'REMOTE-', 'Linux', 'CodeAgent3', 'glm-4']) {
+  it('按公开名称、ID、电脑、Agent、模型和启停状态筛选，不暴露凭据', () => {
+    for (const query of ['复核', 'REMOTE-', 'Windows', 'CodeAgent3', 'glm-4']) {
       expect(assistantRows(WORKSPACE, query, 'offline').map(row => row.id)).toEqual(['remote-review'])
     }
     expect(assistantRows(WORKSPACE, '', 'online').map(row => row.id)).toEqual(['writer'])
-    expect(assistantRows(WORKSPACE, '待绑定', 'all')[0]).toMatchObject({ preset: '未绑定 Agent', location: '未绑定主机' })
+    expect(assistantRows(WORKSPACE, '待绑定', 'all')[0]).toMatchObject({ preset: '未绑定 Agent', location: '未绑定电脑' })
+  })
+
+  it('状态徽标只给离线和已撤销上色，在线保持中性', () => {
+    expect(acpNodeStatus(NODES.dev)).toEqual({ label: '在线', variant: 'outline' })
+    expect(acpNodeStatus(NODES.lab)).toEqual({ label: '离线', variant: 'destructive-light' })
+    expect(acpNodeStatus({ ...NODES.lab!, state: 'revoked' })).toEqual({ label: '已撤销', variant: 'warning-light' })
+    expect(acpNodeStatus(undefined)).toEqual({ label: '未连接', variant: 'outline' })
+    expect(acpNodeOnline(NODES.dev)).toBe(true)
+    expect(acpNodeOnline(NODES.lab)).toBe(false)
+    expect(acpNodeOffline(NODES.lab)).toBe(true)
+    expect(acpNodeOffline({ ...NODES.lab!, state: 'revoked' })).toBe(false)
+    expect(acpNodeState(NODES, 'lab')).toBe(NODES.lab)
+    expect(acpNodeState(NODES, 'ghost')).toBeUndefined()
+  })
+
+  it('计算机名与系统缺失时给占位说明，最近在线时间本地化', () => {
+    expect(acpHostComputerText(NODES.dev)).toBe('DEV-PC')
+    expect(acpHostComputerText(NODES.lab)).toBe('未登记计算机名')
+    expect(acpHostOsText(NODES.dev)).toBe('Windows 10.0.22631')
+    expect(acpHostOsText(NODES.lab)).toBe('Windows')
+    expect(formatLastSeenAt(null)).toBe('从未上线')
+    expect(formatLastSeenAt(Number.NaN)).toBe('从未上线')
+    expect(formatLastSeenAt(1_700_000_000_000)).toMatch(/\d{4}/)
+  })
+
+  it('升级入口只在线且版本不同时出现，升级进行中显示进度', () => {
+    expect(acpUpgradeState(DAEMON, NODES.dev)).toEqual({ visible: true, busy: false, label: '升级 Daemon' })
+    expect(acpUpgradeState(DAEMON, NODES.lab).visible).toBe(false)
+    expect(acpUpgradeState(DAEMON, { ...NODES.dev!, daemonVersion: '1.3.0' }).visible).toBe(false)
+    expect(acpUpgradeState({ ...DAEMON, release: null }, NODES.dev).visible).toBe(false)
+    expect(acpUpgradeState(DAEMON, { ...NODES.dev!, update: { state: 'offering', version: '1.3.0' } }))
+      .toEqual({ visible: true, busy: true, label: '升级中…' })
+    expect(acpUpgradeState(DAEMON, { ...NODES.dev!, update: { state: 'failed', version: '1.3.0', reason: '网络中断' } }).visible).toBe(true)
+    // 新版本已经装好但旧进程还没上报新版本：不再提示“可以升级”，与升级结果保持一致。
+    const upgraded = { state: 'succeeded' as const, version: '1.3.0', reason: null, at: 1 }
+    expect(acpUpgradeState(DAEMON, { ...NODES.dev!, upgrade: upgraded }).visible).toBe(false)
+    expect(acpUpgradeState(DAEMON, { ...NODES.dev!, upgrade: { ...upgraded, version: '1.2.5' } }).visible).toBe(true)
+  })
+
+  it('后端给出中文句子时原样显示，不用状态码的通用说明盖掉具体原因', () => {
+    expect(daemonErrorText(new ApiError('平台还没有可用的 Daemon 升级包', 503, 'daemon_release_unavailable'), '兜底')).toBe('平台还没有可用的 Daemon 升级包')
+    expect(daemonErrorText(new ApiError('接入证书不可用，请联系管理员检查配置目录', 503, 'daemon_tls_unavailable'), '兜底')).toBe('接入证书不可用，请联系管理员检查配置目录')
+    expect(daemonErrorText(new ApiError('这台电脑未连接，请确认 Daemon 正在运行', 409, 'daemon_host_offline'), '兜底')).toBe('这台电脑未连接，请确认 Daemon 正在运行')
+  })
+
+  it('后端只给机器码时查表换成中文说明', () => {
+    expect(daemonErrorText(new ApiError('OFFLINE', 409, 'daemon_host_offline'), '兜底')).toBe('这台电脑未连接，请确认 Daemon 正在运行。')
+    expect(daemonErrorText(new ApiError('daemon_tls_unavailable', 503), '兜底')).toContain('接入证书不可用')
+    expect(daemonErrorText(new ApiError('daemon_host_offline', 409), '兜底')).toBe('这台电脑未连接，请确认 Daemon 正在运行。')
+    expect(daemonErrorText(new ApiError('daemon_release_unavailable', 409), '兜底')).toContain('升级包')
+    expect(daemonErrorText(new ApiError('daemon_up_to_date', 409), '兜底')).toContain('最新版本')
+    expect(daemonErrorText(new ApiError('daemon_busy', 409), '兜底')).toContain('稍后再试')
+    expect(daemonErrorText(new ApiError('too_many', 429), '兜底')).toContain('待配对请求太多')
+    expect(daemonErrorText(new ApiError('disabled', 503), '兜底')).toContain('未启用 Daemon')
+    expect(daemonErrorText(new Error('网络中断'), '兜底')).toBe('网络中断')
+    expect(daemonErrorText('unknown', '兜底')).toBe('兜底')
+  })
+})
+
+describe('升级结果提示', () => {
+  const nodeWithUpgrade = (upgrade: Partial<AcpNodeUpgrade>): AcpNodeState => ({
+    ...NODES.dev!,
+    upgrade: { state: 'succeeded', version: '1.3.0', reason: null, at: 1_000, ...upgrade },
+  })
+  const WAIT: AcpUpgradeWait = { hostId: 'dev', since: 2_000, waitingSince: 2_100, phase: 'waiting' }
+
+  it('成功、失败与进行中的结果分别给出明确文案', () => {
+    expect(acpUpgradeNotice(nodeWithUpgrade({}))).toEqual({ tone: 'success', text: '已升级到 1.3.0' })
+    expect(acpUpgradeNotice(nodeWithUpgrade({ state: 'failed', reason: 'busy' })))
+      .toEqual({ tone: 'failed', text: '这台电脑正在执行其他任务，请稍后再试' })
+    expect(acpUpgradeNotice(nodeWithUpgrade({ state: 'applying' }))).toEqual({ tone: 'progress', text: '升级中…' })
+    expect(acpUpgradeNotice({ ...NODES.dev!, upgrade: null })).toBeNull()
+    expect(acpUpgradeNotice(undefined)).toBeNull()
+  })
+
+  it('失败原因按机器码映射成中文，未知码给通用说明', () => {
+    const cases: Record<string, string> = {
+      confirm_timeout: '新版本没有在限定时间内连上平台，已回滚到旧版本或已失联，请稍后重试',
+      busy: '这台电脑正在执行其他任务，请稍后再试',
+      declined: '这台电脑的 Daemon 拒绝了升级',
+      release_unavailable: '平台还没有可用的 Daemon 升级包',
+      offline: '这台电脑已断开连接',
+      timeout: '等待这台电脑响应超时，请稍后重试',
+      'send stalled': '升级包传输中断，请稍后重试',
+      no_update_key: '这台电脑的 Daemon 没有拿到平台的升级公钥，无法校验升级包，请稍后重试',
+      size_mismatch: '升级包传输不完整，这台电脑仍在运行旧版本，请稍后重试',
+      incomplete: '升级包传输不完整，这台电脑仍在运行旧版本，请稍后重试',
+      sha256_mismatch: '升级包校验未通过，这台电脑仍在运行旧版本，请稍后重试',
+      signature_mismatch: '升级包签名校验未通过，这台电脑仍在运行旧版本，请确认平台升级包来源后重试',
+      apply_failed: '新版本安装失败，已恢复旧版本，请稍后重试',
+      rolled_back: '新版本启动后没有正常运行，已回滚到旧版本，请确认升级包后再试',
+    }
+    for (const [reason, text] of Object.entries(cases)) expect(upgradeReasonText(reason)).toBe(text)
+    expect(upgradeReasonText(null)).toBe(UPGRADE_UNKNOWN_REASON_TEXT)
+    expect(upgradeReasonText(undefined)).toBe(UPGRADE_UNKNOWN_REASON_TEXT)
+    expect(upgradeReasonText('future_code')).toBe(UPGRADE_UNKNOWN_REASON_TEXT)
+  })
+
+  it('等待期间隐藏上一轮失败，超时后提示刷新查看', () => {
+    const oldFailure = nodeWithUpgrade({ state: 'failed', reason: 'busy', at: 1_000 })
+    expect(acpUpgradeNotice(oldFailure, WAIT)).toEqual({ tone: 'progress', text: UPGRADE_WAITING_TEXT })
+    expect(acpUpgradeNotice(oldFailure, { ...WAIT, phase: 'requesting' })).toBeNull()
+    expect(acpUpgradeNotice(oldFailure, { ...WAIT, phase: 'timeout' }))
+      .toEqual({ tone: 'warning', text: UPGRADE_TIMEOUT_TEXT })
+  })
+
+  it('本轮终态优先于等待与超时，旧终态不会终止新一轮等待', () => {
+    const freshSuccess = nodeWithUpgrade({ at: 3_000 })
+    expect(acpUpgradeNotice(freshSuccess, WAIT)).toEqual({ tone: 'success', text: '已升级到 1.3.0' })
+    expect(acpUpgradeNotice(freshSuccess, { ...WAIT, phase: 'timeout' }))
+      .toEqual({ tone: 'success', text: '已升级到 1.3.0' })
+    expect(acpUpgradeSettled(nodeWithUpgrade({ state: 'failed', at: 1_000 }), WAIT)).toBe(false)
+    expect(acpUpgradeSettled(freshSuccess, WAIT)).toBe(true)
+    expect(acpUpgradeSettled(nodeWithUpgrade({ state: 'applying', at: 3_000 }), WAIT)).toBe(false)
+    expect(acpUpgradeSettled(undefined, WAIT)).toBe(false)
   })
 })
 
 describe('workspace 与 WeLink 保存契约', () => {
-  it('整份保存显式剥离 ownerId 和 welinkConfigured，新增默认停用', () => {
-    const body = workspacePutBody(WORKSPACE, HOSTS, [...PROFILES, { ...PROFILES[0], id: 'new' }])
-    expect(body.hosts[0]).toEqual({ id: 'dev', name: 'Windows 开发机', kind: 'ssh', os: 'windows', target: 'demo@dev', port: 2222 })
+  it('整份保存只提交 id / name / kind / os，新增默认停用', () => {
+    const body = workspacePutBody(WORKSPACE, HOSTS, [...PROFILES, { ...PROFILES[0]!, id: 'new' }])
+    expect(body.hosts[0]).toEqual({ id: 'dev', name: 'Windows 开发机', kind: 'daemon', os: 'windows' })
     expect(body.profiles[0]).toEqual({ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer' })
     expect(body.offlineAgentIds).toEqual(['remote-review', 'agent', 'new'])
-    expect(JSON.stringify(body)).not.toMatch(/ownerId|welinkConfigured|"ak"|"sk"/)
+    expect(JSON.stringify(body)).not.toMatch(/ownerId|welinkConfigured|"ak"|"sk"|"default"/)
   })
 
   it('显式 enabled 写入目标状态，409 刷新后重复确认不会反转', () => {
@@ -226,7 +352,7 @@ describe('workspace 与 WeLink 保存契约', () => {
 
   it('WeLink 双项整体替换时配置和凭据在同一 PUT 原子提交，不含 profile.id', async () => {
     vi.mocked(botApi).mockResolvedValue({ ok: true })
-    await putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0], ' new-ak ', ' new-sk ')
+    await putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0]!, ' new-ak ', ' new-sk ')
     expect(botApi).toHaveBeenCalledWith('PUT', '/acp/assistants/writer/welink-identity', {
       revision: 'r1',
       profile: { name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer' },
@@ -240,7 +366,7 @@ describe('workspace 与 WeLink 保存契约', () => {
       secretsStatus: 'unavailable',
       profiles: PROFILES.map(profile => ({ ...profile, welinkConfigured: null })),
     }
-    await expect(putWelinkIdentity(unavailable, 'writer', PROFILES[0], 'ak', 'sk')).rejects.toThrow('状态不可读')
+    await expect(putWelinkIdentity(unavailable, 'writer', PROFILES[0]!, 'ak', 'sk')).rejects.toThrow('状态不可读')
     expect(botApi).not.toHaveBeenCalled()
     expect(welinkCredentialsValue('', '')).toBeNull()
     vi.mocked(botApi).mockResolvedValue({ ok: true, revision: 'r2', secretsStatus: 'unavailable' })
@@ -253,33 +379,67 @@ describe('workspace 与 WeLink 保存契约', () => {
     expect(welinkCredentialsError('', '')).toBeNull()
     expect(welinkCredentialsError('ak', '')).toContain('同时填写')
     expect(welinkCredentialsError('', 'sk')).toContain('同时填写')
-    await expect(putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0], 'ak', '')).rejects.toThrow('同时填写')
+    await expect(putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0]!, 'ak', '')).rejects.toThrow('同时填写')
     expect(botApi).not.toHaveBeenCalled()
   })
 })
 
-describe('SSH 公钥与首次指纹信任契约', () => {
-  it('生成公钥、检查、信任使用主机专用接口并携带字符串 revision', async () => {
-    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, publicKey: 'ssh-ed25519 public-test', revision: 'r2' })
-    await expect(createHostSshKey('dev', 'r2')).resolves.toEqual({ ok: true, publicKey: 'ssh-ed25519 public-test', revision: 'r2' })
-    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/ssh/key', { revision: 'r2' })
+describe('配对与电脑连接契约', () => {
+  const PAIRING = {
+    ok: true as const, pairingCode: 'ABCDEF-234567', expiresAt: 1_700_000_900_000, hostId: 'dev',
+    installCommand: 'powershell -c "iwr https://platform/daemon/install.ps1 | iex"',
+    serverUrl: 'wss://platform.example:8443', pin: '123456', releaseVersion: '1.3.0',
+  }
 
-    vi.mocked(botApi).mockResolvedValueOnce({ ok: false, requiresTrust: true, fingerprint: 'ssh-ed25519 SHA256:test', revision: 'r2' })
-    await expect(checkHostSsh('dev', 'r2')).resolves.toEqual({ ok: false, requiresTrust: true, fingerprint: 'ssh-ed25519 SHA256:test', revision: 'r2' })
-    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/ssh/check', { revision: 'r2' })
-
-    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, revision: 'r2' })
-    await trustHostSsh('dev', 'r2', 'ssh-ed25519 SHA256:test')
-    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/ssh/trust', { revision: 'r2', fingerprint: 'ssh-ed25519 SHA256:test' })
+  it('新建电脑传名称，重新配对传 hostId，安装命令原样返回', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce(PAIRING)
+    await expect(createAcpPairing({ name: ' 我的工作电脑 ' })).resolves.toEqual(PAIRING)
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/pairing', { name: ' 我的工作电脑 ' })
+    vi.mocked(botApi).mockResolvedValueOnce(PAIRING)
+    await createAcpPairing({ hostId: 'dev' })
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/pairing', { hostId: 'dev' })
   })
 
-  it('检查成功与异常响应都严格校验', async () => {
+  it('安装命令缺失时拒绝使用不完整的响应', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce({ ...PAIRING, installCommand: '' })
+    await expect(createAcpPairing({ name: '电脑' })).rejects.toThrow('安装命令')
+    vi.mocked(botApi).mockResolvedValueOnce({ ...PAIRING, hostId: '' })
+    await expect(createAcpPairing({ name: '电脑' })).rejects.toThrow('安装命令')
+  })
+
+  it('轮询配对状态使用配对码路径并严格校验状态', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, state: 'paired', hostId: 'dev', expiresAt: 1 })
+    await expect(getAcpPairing('ABCDEF-234567')).resolves.toEqual({ ok: true, state: 'paired', hostId: 'dev', expiresAt: 1 })
+    expect(botApi).toHaveBeenLastCalledWith('GET', '/acp/pairing/ABCDEF-234567')
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, state: 'unknown-ish', hostId: null, expiresAt: 1 })
+    await expect(getAcpPairing('x')).rejects.toThrow('配对状态')
+  })
+
+  it('撤销连接与设为默认都携带 revision，并返回新的运行态', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, revision: 'r2', nodes: { dev: { ...NODES.dev!, state: 'revoked' } } })
+    await expect(revokeAcpHost('dev', 'r1')).resolves.toMatchObject({ revision: 'r2' })
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/revoke', { revision: 'r1' })
+
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, revision: 'r2', hosts: HOSTS })
+    await setAcpDefaultHost('dev', 'r1', true)
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/default', { revision: 'r1', value: true })
+
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: true, revision: 'r2', hosts: [] })
+    await setAcpDefaultHost('dev', 'r1', false)
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/default', { revision: 'r1', value: false })
+  })
+
+  it('撤销响应不完整时抛出可重试错误', async () => {
     vi.mocked(botApi).mockResolvedValueOnce({ ok: true, revision: 'r2' })
-    await expect(checkHostSsh('dev', 'r2')).resolves.toEqual({ ok: true, revision: 'r2' })
+    await expect(revokeAcpHost('dev', 'r1')).rejects.toThrow('撤销响应')
+  })
+
+  it('升级 Daemon 只带 revision，失败时由调用方按 409 机器码提示', async () => {
     vi.mocked(botApi).mockResolvedValueOnce({ ok: true })
-    await expect(checkHostSsh('dev', 'r2')).rejects.toThrow('响应不完整')
-    vi.mocked(botApi).mockResolvedValueOnce({ publicKey: '', revision: 'r2' })
-    await expect(createHostSshKey('dev', 'r2')).rejects.toThrow('公钥')
+    await expect(upgradeAcpHost('dev', 'r1')).resolves.toEqual({ ok: true })
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/upgrade', { revision: 'r1' })
+    vi.mocked(botApi).mockResolvedValueOnce({ ok: false })
+    await expect(upgradeAcpHost('dev', 'r1')).rejects.toThrow('升级响应')
   })
 })
 
@@ -288,7 +448,7 @@ describe('测试连接', () => {
     vi.mocked(botApi).mockResolvedValueOnce({ ok: true, models: ['glm-4.7'] })
     await expect(testAcpAgent(WORKSPACE, 'writer')).resolves.toEqual({ ok: true, models: ['glm-4.7'] })
     expect(botApi).toHaveBeenCalledWith('POST', '/acp/test', { revision: 'r1', agentId: 'writer' })
-    vi.mocked(botApi).mockRejectedValueOnce(new Error('助手进程启动失败（acp_spawn_failed）'))
-    await expect(testAcpAgent(WORKSPACE, 'writer')).resolves.toEqual({ ok: false, error: '助手进程启动失败（acp_spawn_failed）' })
+    vi.mocked(botApi).mockRejectedValueOnce(new ApiError('远程主机未连接，请确认目标电脑上的 Daemon 正在运行', 409))
+    await expect(testAcpAgent(WORKSPACE, 'writer')).resolves.toEqual({ ok: false, error: '远程主机未连接，请确认目标电脑上的 Daemon 正在运行' })
   })
 })

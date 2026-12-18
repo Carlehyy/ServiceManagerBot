@@ -3,12 +3,10 @@
  * 保存前不做任何可见修改：大小校验、主密钥生成、密文计算、文档校验全部在内存完成，最后一次性提交两个文件。
  * 任何一步失败都不写盘，磁盘上保持保存前的字节。
  */
-import { rmSync } from "node:fs"
 import path from "node:path"
 import { AcpSecretStore, AcpSecretError, ACP_SECRETS_FILE, type SecretDocument } from "./secrets.js"
-import { ACP_AGENT_ID, ACP_WORKSPACE_FILE, WORKSPACE_MAX_BYTES, serializeWorkspace, type WorkspaceData } from "./workspace.js"
+import { ACP_WORKSPACE_FILE, WORKSPACE_MAX_BYTES, serializeWorkspace, type WorkspaceData } from "./workspace.js"
 import { commitWorkspaceFiles, type CommitResult, type CommitTarget } from "./workspace-journal.js"
-import { sshIdentityPaths } from "./ssh-identity.js"
 
 export type SecretsMutation = (doc: SecretDocument) => SecretDocument
 
@@ -68,28 +66,4 @@ export function commitWorkspace(
     }
   }
   return commitWorkspaceFiles(configDir, targets)
-}
-
-/** 删除材料目录。保存前刚拉起的助手可能还握着旧地址的私钥，Windows 上文件占用解除得稍晚，带重试。 */
-function removeSshDir(dir: string): boolean {
-  try {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** 主机删除成功后清理平台为它生成的 SSH 密钥与已知主机记录：只删配置目录内的本地文件，不触碰远端。 */
-export function removeSshMaterial(configDir: string, host: { ownerId: number; id: string }): boolean {
-  if (!ACP_AGENT_ID.test(host.id) || !Number.isSafeInteger(host.ownerId) || host.ownerId < 1) return false
-  return removeSshDir(path.join(configDir, "acp-ssh", String(host.ownerId), host.id))
-}
-
-/**
- * 主机地址或端口变更后清理旧地址的 SSH 材料：只删该地址对应的子目录，同一主机其它地址的材料不受影响。
- * 材料按“成员 + 主机 + 地址”分目录，旧地址的私钥与信任记录此后不再参与任何连接，留着只会成为陈旧密钥。
- */
-export function removeSshMaterialOf(configDir: string, host: { ownerId: number; id: string; target: string; port?: number }): boolean {
-  try { return removeSshDir(path.dirname(sshIdentityPaths(configDir, host).identityFile)) } catch { return false }
 }

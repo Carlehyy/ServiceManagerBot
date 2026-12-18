@@ -1,22 +1,20 @@
 {
-  "version": 2,
+  "version": 3,
   "hosts": [
-    {
-      "id": "dev-linux",
-      "ownerId": 1,
-      "name": "示例 Linux SSH 主机",
-      "kind": "ssh",
-      "os": "linux",
-      "target": "dev@example.com",
-      "port": 22
-    },
     {
       "id": "dev-windows",
       "ownerId": 1,
-      "name": "示例 Windows SSH 主机",
-      "kind": "ssh",
+      "name": "示例 Windows 电脑（已配对 Daemon，默认）",
+      "kind": "daemon",
       "os": "windows",
-      "target": "dev@example.net"
+      "default": true
+    },
+    {
+      "id": "dev-windows-2",
+      "ownerId": 1,
+      "name": "示例第二台 Windows 电脑（已配对 Daemon）",
+      "kind": "daemon",
+      "os": "windows"
     }
   ],
   "profiles": [
@@ -25,8 +23,8 @@
       "ownerId": 1,
       "name": "远程 ZCode 助手",
       "preset": "zcode",
-      "hostId": "dev-linux",
-      "cwd": "/home/dev/acp-work/zcode"
+      "hostId": "dev-windows",
+      "cwd": "C:\\acp-work\\zcode"
     },
     {
       "id": "deepseek-remote",
@@ -34,7 +32,8 @@
       "name": "远程 DeepSeek 助手",
       "preset": "deepseek",
       "hostId": "dev-windows",
-      "cwd": "C:\\acp-work\\deepseek"
+      "cwd": "C:\\acp-work\\deepseek",
+      "model": "deepseek-v3"
     }
   ]
 }

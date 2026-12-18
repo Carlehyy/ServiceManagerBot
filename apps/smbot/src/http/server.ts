@@ -3,9 +3,12 @@ import fastifyStatic from "@fastify/static"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { AuthService } from "../admin/auth.js"
-import { AcpSshService } from "../admin/acp-ssh.js"
 import { registerAdminRoutes, type AdminDeps } from "../admin/routes.js"
+import { AcpDaemonService } from "../agent/acp/daemon-service.js"
+import { startDaemonListener } from "../agent/acp/daemon-listener.js"
+import { AcpSecretStore } from "../agent/acp/secrets.js"
 import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
+import type { DaemonListen } from "../config/daemon.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PUSH_MCP_ENDPOINT, registerMcpMessageRoutes } from "../push-mcp/message-routes.js"
 import { CONFIG_DIR_NAME } from "../paths.js"
@@ -22,6 +25,10 @@ export interface HttpOptions {
   admin: AdminDeps
   callback: CallbackDeps
   webDir?: string
+  /** Daemon 接入监听配置；缺省或 null 表示本实例不启用接入监听。 */
+  daemon?: DaemonListen | null
+  /** 安装命令里下载安装包的地址（协议 + 主机 + 后台端口）。 */
+  daemonDownloadOrigin?: string
   /** 自动化测试专用替身；生产上游地址只由进程环境提供。 */
   xiaolubanUpstream?: XiaolubanUpstream | null
 }
@@ -38,14 +45,33 @@ export async function startServers(opts: HttpOptions) {
     dir: path.join(opts.admin.baseDir, CONFIG_DIR_NAME),
     env: opts.admin.env,
   })
-  const admin = {
-    ...opts.admin,
-    auth,
-    // SSH 材料目录取自注册表：密钥生成、指纹信任与助手实际启动必须读写同一个目录。
-    acpSsh: opts.admin.acpSsh ?? (opts.admin.hostDiagnostics === false ? undefined
-      : new AcpSshService(opts.admin.loader.acpRegistry.configDir)),
+  const registry = opts.admin.loader.acpRegistry
+  registry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
+  const secrets = new AcpSecretStore(registry.configDir)
+  // 未启用或启动失败时的降级形态：不监听，所有电脑按离线处理，页面如实显示原因。
+  const disabledDaemon = (reason?: string) => new AcpDaemonService({ registry, listen: null, secrets, downloadOrigin: "", disabledReason: reason })
+  let acpDaemon: AcpDaemonService | undefined
+  let daemonClose: (() => Promise<void>) | null = null
+  if (opts.admin.acpDaemon) {
+    acpDaemon = opts.admin.acpDaemon
+  } else if (opts.daemon) {
+    try {
+      const listener = await startDaemonListener({
+        listen: opts.daemon, registry, secrets, downloadOrigin: opts.daemonDownloadOrigin ?? "",
+      })
+      acpDaemon = listener.service
+      daemonClose = listener.close
+    } catch (error) {
+      // 接入监听起不来（端口被占用、证书生成失败）只影响 Daemon 功能：记录原因、页面提示，平台其余部分照常启动。
+      const reason = error instanceof Error ? error.message : String(error)
+      log("Daemon", `接入监听启动失败，Daemon 功能暂不可用: ${reason}`)
+      acpDaemon = disabledDaemon(`接入监听启动失败：${reason.slice(0, 200)}。请检查 SMBOT_DAEMON_LISTEN_HOST、SMBOT_DAEMON_PORT、证书与端口占用后重启服务`)
+    }
+  } else {
+    acpDaemon = disabledDaemon()
   }
-  opts.admin.loader.acpRegistry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
+  // 三个端口的应用必须共用同一个接入服务：节点登记、配对码与在线状态只有一份。
+  const admin = { ...opts.admin, auth, acpDaemon }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -116,6 +142,8 @@ export async function startServers(opts: HttpOptions) {
       xiaolubanHttpsApp = createXiaolubanHttpsApp(integrationSettings, xiaoluban, integrationLimiter)
     }
   } catch {
+    // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
+    await daemonClose?.()
     await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close()])
     throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
   }
@@ -127,6 +155,8 @@ export async function startServers(opts: HttpOptions) {
     await uiApp.listen({ host: ports.host, port: ports.ui })
     log("后台", `UI 监听 http://${ports.host}:${ports.ui}/`)
   } catch (error) {
+    // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
+    await daemonClose?.()
     await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     throw error
   }
@@ -135,6 +165,8 @@ export async function startServers(opts: HttpOptions) {
       await xiaolubanHttpsApp.listen({ host: integrationSettings.host, port: integrationSettings.port })
       log("外部集成", "小鲁班 MCP 专用 HTTPS 监听已启动")
     } catch {
+      // 启动失败同样先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
+      await daemonClose?.()
       await Promise.allSettled([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp.close()])
       throw new Error("小鲁班 MCP 专用 HTTPS 监听启动失败")
     }
@@ -142,6 +174,8 @@ export async function startServers(opts: HttpOptions) {
 
   return {
     async close() {
+      // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
+      await daemonClose?.()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }

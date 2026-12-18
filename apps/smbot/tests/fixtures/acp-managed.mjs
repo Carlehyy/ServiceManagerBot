@@ -2,9 +2,9 @@
 /**
  * 托管（acp-workspace.json）路由测试专用的本地合成 ACP agent（仅测试用；见 tests/acp-managed-router.test.ts）。
  *
- * 测试注入的启动规划以真实 planLaunch 的产物为基础，仅把可执行文件换成 node + 本脚本：
- * 进程看到的 argv / cwd / env 即真实规划的传输参数（ssh / wsl / 本机三个位置），测试据此核对，
- * 不连接任何真实的 ssh、WSL 或 Agent。除 FAUX_MANAGED_LOG 指定的记录文件外不写任何文件。
+ * 测试注入的连接来源以真实 planSession 的产物为基础，仅把连接换成 node + 本脚本：
+ * 进程看到的 session/new cwd 与模型选择请求即 planSession 解析出的会话参数，测试据此核对，
+ * 不连接任何真实的 Daemon 或 Agent。除 FAUX_MANAGED_LOG 指定的记录文件外不写任何文件。
  *
  * 协议行为与 faux-acp-router.mjs 一致（stdio JSONL、回显「标签|pid|会话id|prompt 原文」、
  * [[hold:<key>]] 挂起等待控制目录出现 release-<key> 文件），另实现托管侧需要的模型元数据：

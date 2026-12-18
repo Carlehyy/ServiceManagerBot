@@ -1,29 +1,29 @@
 /**
- * ACP（Agent Client Protocol）v1 的 stdio JSONL 传输：一个连接对应一个 agent 子进程。
+ * ACP（Agent Client Protocol）v1 的 JSONL 传输：一个连接对应一个 agent 进程。
  *
- * - 构造即启动：`shell:false`、固定 args/cwd、原样私有 env（不合并 process.env），stdio 全管道。
+ * - 连接只负责 ACP 分帧、单在途请求、超时、取消与错误归类；agent 进程由 AcpTransport 承载。
+ *   生产环境只有一种传输：目标机上的 Daemon 经平台接入层提供的双向流；本机子进程传输只存在于测试夹具。
  * - 客户端不声明任何能力：initialize 不带 fs/terminal，session/new 只传 cwd 与空 mcpServers。
  * - 入站请求一律不放行：session/request_permission 回 cancelled，其余方法回 JSON-RPC -32601。
  *   请求里的标题、描述等文案只是数据，不作为任何授权依据。
- * - 出站请求不重试；连接一旦失败即清理进程（stdin EOF → 宽限 → 终止），之后不可复用。
+ * - 出站请求不重试；连接一旦失败即清理进程（输入 EOF → 宽限 → 终止），之后不可复用。
  * - 诊断只记录错误码、退出码和字节数：不记录 agent 的 stderr 内容、协议原文或 env。
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
-import { spawn, type ChildProcess } from "node:child_process"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
 
 export const ACP_PROTOCOL_VERSION = 1
-/** 单帧上限（字节）：入站帧与出站请求帧共用。 */
+/** 单帧上限（字节）：入站帧与出站请求帧共用。Daemon 按同一上限截断过长的行。 */
 export const ACP_MAX_FRAME_BYTES = 1024 * 1024
 /** 单次 prompt 收集到的回复文本上限（UTF-16 码元）。 */
 export const ACP_MAX_REPLY_CHARS = 1024 * 1024
-/** stdin EOF 之后等待 agent 自行退出的时间，以及升级到强制终止前的时间。 */
+/** 输入 EOF 之后等待 agent 自行退出的时间，以及升级到强制终止前的时间。 */
 export const ACP_EXIT_GRACE_MS = 2000
 export const ACP_KILL_GRACE_MS = 2000
 
-/** stdout EOF / stdin 写失败之后，等待进程 exit 事件的时间窗口（见 linkDown）。 */
+/** stdout EOF / 写失败之后，等待进程 exit 事件的时间窗口（见 linkDown）。 */
 export const ACP_LINK_GRACE_MS = 200
 
 const CLIENT_INFO = { name: "smbot", version: "1" }
@@ -44,8 +44,12 @@ export const ACP_ERROR = {
   /** agent 要求登录授权（initialize 的 authentication_required）。 */
   AUTH_REQUIRED: "acp_auth_required",
   MODEL_UNAVAILABLE: "acp_model_unavailable",
-  /** 启动器无法启动（找不到命令、无权限等）。 */
+  /** agent 无法启动（找不到运行时、无权限等）。 */
   SPAWN_FAILED: "acp_spawn_failed",
+  /** 远程主机上的 Daemon 未连接，agent 无从启动。 */
+  HOST_OFFLINE: "acp_host_offline",
+  /** 远程主机的连接已被撤销，需要重新配对。 */
+  HOST_REVOKED: "acp_host_revoked",
   /** agent 进程已退出或不可用。 */
   TRANSPORT_OFFLINE: "acp_transport_offline",
   /** 响应流在应答到达前关闭，而进程仍在运行。 */
@@ -78,6 +82,8 @@ const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.AUTH_REQUIRED]: "ACP agent 要求登录授权",
   [ACP_ERROR.MODEL_UNAVAILABLE]: "ACP agent 未提供指定模型",
   [ACP_ERROR.SPAWN_FAILED]: "ACP agent 进程启动失败",
+  [ACP_ERROR.HOST_OFFLINE]: "远程主机未连接",
+  [ACP_ERROR.HOST_REVOKED]: "远程主机的连接已撤销",
   [ACP_ERROR.TRANSPORT_OFFLINE]: "ACP agent 进程已退出或不可用",
   [ACP_ERROR.RESPONSE_EOF]: "ACP 响应流在应答到达前关闭",
   [ACP_ERROR.WRITE_FAILED]: "ACP 请求写入失败",
@@ -109,13 +115,44 @@ export class AcpError extends Error {
   }
 }
 
-export interface AcpConnectionOptions {
-  command: string
-  args: readonly string[]
-  cwd: string
-  env: Readonly<Record<string, string>>
-  /** SSH 和 WSL 的启动进程在本机，session/new 使用目标主机上的目录。 */
-  sessionCwd?: string
+/**
+ * 一个 agent 进程的双向字节通道。实现只搬运数据，不得解析或改写 ACP 帧。
+ * 所有方法都不得抛出：同步失败由返回值表示，异步失败经 sink 报告。
+ */
+export interface AcpTransport {
+  /** 写出一段 UTF-8 文本（含行尾）。返回 false 表示同步失败，之后连接不可用。 */
+  write(data: string): boolean
+  /** 关闭 agent 的输入（stdin EOF），agent 应自行退出。 */
+  endInput(): void
+  /** 请求 agent 退出；宽限之后调用方会升级到 kill。 */
+  terminate(): void
+  /** 立即强制结束 agent 及其子进程。幂等。 */
+  kill(): void
+  /** agent 的 stderr 累计字节数；内容一律不保留。 */
+  readonly stderrBytes: number
+}
+
+/** 传输向连接报告的事件；每个事件至多表示一种迹象，定案顺序由连接决定。 */
+export interface AcpTransportSink {
+  /** agent stdout 的一段数据，可能是半行。 */
+  data(chunk: string): void
+  /** stdout 结束，之后不会再有数据。 */
+  end(): void
+  /** agent 进程已退出。 */
+  exit(code: number | null, signal: string | null): void
+  /** 请求无法送达 agent。 */
+  writeFailed(): void
+  /** agent 无法启动。 */
+  spawnFailed(): void
+  /** agent 输出了超过单帧上限的一行，传输已结束该进程。 */
+  frameTooLarge(): void
+}
+
+export type AcpTransportFactory = (sink: AcpTransportSink) => AcpTransport
+
+export interface AcpSessionOptions {
+  /** session/new 使用的目录：按 agent 实际运行的主机解析，必须是该主机上的绝对路径。 */
+  sessionCwd: string
   model?: string
 }
 
@@ -176,8 +213,7 @@ export class AcpConnection {
   private availableModels: string[] = []
 
   get models(): readonly string[] { return this.availableModels }
-  private child: ChildProcess | null = null
-  private spawned = false
+  private transport: AcpTransport | null = null
   private exited = false
   private stdoutEnded = false
   /** 连接不可用后的错误码；null 表示仍可用。 */
@@ -191,48 +227,29 @@ export class AcpConnection {
   private killTimer: NodeJS.Timeout | null = null
   private decoder = new StringDecoder("utf8")
   private line = ""
-  private stderrBytes = 0
   private closeListeners = new Set<() => void>()
 
-  constructor(options: AcpConnectionOptions) {
-    this.sessionCwd = options.sessionCwd ?? options.cwd
+  constructor(open: AcpTransportFactory, options: AcpSessionOptions) {
+    this.sessionCwd = options.sessionCwd
     this.model = options.model
-    let child: ChildProcess
     try {
-      child = spawn(options.command, [...options.args], {
-        cwd: options.cwd,
-        env: { ...options.env },
-        stdio: ["pipe", "pipe", "pipe"],
-        shell: false,
-        windowsHide: true,
+      this.transport = open({
+        data: chunk => this.onData(chunk),
+        end: () => this.onStdoutEnd(),
+        exit: (code, signal) => this.onExit(code, signal),
+        writeFailed: () => this.linkDown(ACP_ERROR.WRITE_FAILED),
+        spawnFailed: () => this.onSpawnFailed(),
+        frameTooLarge: () => this.fail(ACP_ERROR.FRAME_TOO_LARGE),
       })
     } catch {
-      // 参数非法等同步失败：与启动失败同等处理，由首个操作报告。
+      // 传输无法建立：与启动失败同等处理，由首个操作报告。
       this.fail(ACP_ERROR.SPAWN_FAILED)
-      return
     }
-    this.child = child
-    child.stdin?.on("error", () => this.linkDown(ACP_ERROR.WRITE_FAILED))
-    child.stdout?.on("data", (chunk: Buffer) => this.onData(chunk))
-    child.stdout?.on("end", () => this.onStdoutEnd())
-    child.stdout?.on("error", () => this.onStdoutEnd())
-    // stderr 只用于排障且可能含敏感内容：必须消费（否则 agent 会阻塞），但不保留内容。
-    child.stderr?.on("data", (chunk: Buffer) => {
-      this.stderrBytes += chunk.length
-    })
-    child.stderr?.on("error", () => {
-      /* 诊断流读取失败不影响协议 */
-    })
-    child.on("spawn", () => {
-      this.spawned = true
-    })
-    child.on("error", (error: NodeJS.ErrnoException) => this.onChildError(error))
-    child.on("exit", (code, signal) => this.onExit(code, signal))
   }
 
   /** 进程已启动、未退出、未发生致命错误且未 close()。 */
   get alive(): boolean {
-    return this.child !== null && !this.exited && this.down === null
+    return this.transport !== null && !this.exited && this.down === null
   }
 
   /** 注册连接结束回调：agent 进程已结束（或无法启动）后触发一次；若已结束则异步立即触发。返回取消函数。 */
@@ -287,7 +304,7 @@ export class AcpConnection {
    * stopReason（end_turn / max_tokens / cancelled …）原样返回，由调用方决定如何处理。
    */
   async prompt(sessionId: string, text: string, signal: AbortSignal): Promise<{ text: string; stopReason: string }> {
-    if (typeof sessionId !== "string" || sessionId.length === 0 || sessionId.length > MAX_SESSION_ID_CHARS || typeof text !== "string") {
+    if (typeof sessionId !== "string" || sessionId === "" || sessionId.length > MAX_SESSION_ID_CHARS || typeof text !== "string") {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const { value, text: collected } = await this.request(
@@ -381,7 +398,7 @@ export class AcpConnection {
   }
 
   /**
-   * 链路出现断开迹象（stdout 结束、stdin 写失败、进程退出）。这些迹象的到来顺序因平台而异：
+   * 链路出现断开迹象（stdout 结束、写入失败、进程退出）。这些迹象的到来顺序因传输而异：
    * 进程退出时 stdout EOF 可能先于或后于 exit 事件，exit 事件也可能早于 stdout 中尚未读出的数据。
    * 因此首个迹象只把连接标记为不可用并开启一个短窗口：窗口内进程退出则归为 transport_offline，
    * 响应流结束则按首个原因定案，两者都没有时到期后按首个原因定案。
@@ -404,25 +421,24 @@ export class AcpConnection {
     }
   }
 
-  /** 清理启动器及其 agent：先关 stdin（ACP agent 收到 EOF 应自行退出），宽限后逐级终止。 */
+  /** 清理 agent：先关输入（ACP agent 收到 EOF 应自行退出），宽限后逐级终止。 */
   private teardown(): void {
-    const child = this.child
-    if (!child || this.exited) return
-    const stdin = child.stdin
+    const transport = this.transport
+    if (!transport || this.exited) return
     try {
-      if (stdin && !stdin.destroyed && !stdin.writableEnded) stdin.end()
+      transport.endInput()
     } catch {
       /* 尽力而为 */
     }
-    this.killTimer = setTimeout(() => this.kill(child), ACP_EXIT_GRACE_MS)
+    this.killTimer = setTimeout(() => this.terminate(transport), ACP_EXIT_GRACE_MS)
     this.killTimer.unref()
   }
 
-  private kill(child: ChildProcess): void {
+  private terminate(transport: AcpTransport): void {
     this.killTimer = null
     if (this.exited) return
     try {
-      child.kill("SIGTERM")
+      transport.terminate()
     } catch {
       /* 尽力而为 */
     }
@@ -430,7 +446,7 @@ export class AcpConnection {
       this.killTimer = null
       if (this.exited) return
       try {
-        child.kill("SIGKILL")
+        transport.kill()
       } catch {
         /* 尽力而为 */
       }
@@ -438,32 +454,28 @@ export class AcpConnection {
     this.killTimer.unref()
   }
 
-  private onChildError(error: NodeJS.ErrnoException): void {
-    if (this.spawned) {
-      // 进程已启动：只可能是终止失败，不影响已开始的清理。
-      log("acp", `agent 进程操作失败 code=${typeof error.code === "string" ? error.code : "ERR"}`)
-      return
-    }
+  private onSpawnFailed(): void {
     if (this.exited) return
     this.exited = true
-    log("acp", `agent 启动失败 code=${typeof error.code === "string" ? error.code : "ERR"}`)
+    log("acp", "agent 启动失败")
     this.fail(ACP_ERROR.SPAWN_FAILED)
   }
 
-  private onExit(code: number | null, signal: NodeJS.Signals | null): void {
+  private onExit(code: number | null, signal: string | null): void {
     if (this.exited) return
     this.exited = true
     this.clearLinkTimer()
     this.clearKillTimer()
     // 正常 close() 引起的退出不需要记录；其余退出（崩溃、超时、取消）保留退出码与 stderr 字节数。
-    if (this.down !== ACP_ERROR.CLOSED) log("acp", `agent 进程退出 code=${code ?? "-"} signal=${signal ?? "-"} stderr=${this.stderrBytes}B`)
+    const stderr = this.transport?.stderrBytes ?? 0
+    if (this.down !== ACP_ERROR.CLOSED) log("acp", `agent 进程退出 code=${code ?? "-"} signal=${signal ?? "-"} stderr=${stderr}B`)
     this.linkDown(ACP_ERROR.TRANSPORT_OFFLINE)
     // 连接此前已定案（例如正常 close()）时 linkDown 直接返回，这里必须单独通知进程已结束。
     this.notifyClosed()
   }
 
   private ended(): boolean {
-    return this.exited || this.child === null
+    return this.exited || this.transport === null
   }
 
   private notifyClosed(): void {
@@ -491,15 +503,11 @@ export class AcpConnection {
     this.killTimer = null
   }
 
-  /** 写出一行 JSON-RPC。同步失败返回 false；异步失败经 stdin error / 写回调进入 linkDown。 */
+  /** 写出一行 JSON-RPC。同步失败返回 false；异步失败经 writeFailed 进入 linkDown。 */
   private writeLine(frame: string): boolean {
-    const stdin = this.child?.stdin
-    if (this.down !== null || !stdin || stdin.destroyed || stdin.writableEnded) return false
+    if (this.down !== null) return false
     try {
-      stdin.write(frame, (error) => {
-        if (error) this.linkDown(ACP_ERROR.WRITE_FAILED)
-      })
-      return true
+      return this.transport?.write(frame) ?? false
     } catch {
       return false
     }
@@ -509,7 +517,7 @@ export class AcpConnection {
     if (!this.writeLine(`${JSON.stringify(message)}\n`)) this.linkDown(ACP_ERROR.WRITE_FAILED)
   }
 
-  private onData(chunk: Buffer): void {
+  private onData(chunk: string): void {
     if (this.final) return
     this.line += this.decoder.write(chunk)
     for (let nl = this.line.indexOf("\n"); nl !== -1; nl = this.line.indexOf("\n")) {

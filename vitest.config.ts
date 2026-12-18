@@ -13,7 +13,13 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['apps/smbot/src/**/*.test.ts', 'apps/smbot/tests/**/*.test.ts', 'apps/web/src/**/*.test.ts'],
+    include: [
+      'apps/smbot/src/**/*.test.ts',
+      'apps/smbot/tests/**/*.test.ts',
+      'apps/smbot-daemon/src/**/*.test.ts',
+      'apps/smbot-daemon/tests/**/*.test.ts',
+      'apps/web/src/**/*.test.ts',
+    ],
     testTimeout: 10_000,
   },
 })

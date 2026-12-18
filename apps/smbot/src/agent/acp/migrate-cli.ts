@@ -1,7 +1,7 @@
 /**
  * 助手工作区迁移命令行：默认只输出计划（dry-run），加 --apply 才会修改文件。
  *
- *   node dist/smbot/agent/acp/migrate-cli.js --base-dir <运行目录> [--admin-id <账号ID>] [--sessions-db <文件>] [--apply]
+ *   node dist/smbot/agent/acp/migrate-cli.js --base-dir <运行目录> [--sessions-db <文件>] [--apply]
  *
  * 建议先停止服务、先看 dry-run，再执行 apply；被改写的文件会先备份到 eabot_config/backups/ 下。
  */
@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
 import { CONFIG_DIR_NAME, DATA_DIR_NAME, RUNTIME_FILES } from "../../paths.js"
 import { applyAcpMigration, planAcpMigration } from "./migration.js"
 
-export interface MigrationCliArgs { baseDir?: string; adminId?: number; sessionsDb?: string; apply: boolean; help: boolean }
+export interface MigrationCliArgs { baseDir?: string; sessionsDb?: string; apply: boolean; help: boolean }
 
 export function parseMigrationArgs(argv: readonly string[]): MigrationCliArgs {
   const args: MigrationCliArgs = { apply: false, help: false }
@@ -25,17 +25,13 @@ export function parseMigrationArgs(argv: readonly string[]): MigrationCliArgs {
     if (flag === "--apply") args.apply = true
     else if (flag === "--help" || flag === "-h") args.help = true
     else if (flag === "--base-dir") args.baseDir = path.resolve(value())
-    else if (flag === "--admin-id") {
-      const id = Number(value())
-      if (!Number.isSafeInteger(id) || id < 1) throw new Error("--admin-id 必须是正整数")
-      args.adminId = id
-    } else if (flag === "--sessions-db") args.sessionsDb = path.resolve(value())
+    else if (flag === "--sessions-db") args.sessionsDb = path.resolve(value())
     else throw new Error(`未知参数 ${flag}`)
   }
   return args
 }
 
-const USAGE = "用法：migrate-cli --base-dir <运行目录> [--admin-id <账号ID>] [--sessions-db <文件>] [--apply]（缺省只输出计划，不修改文件）"
+const USAGE = "用法：migrate-cli --base-dir <运行目录> [--sessions-db <文件>] [--apply]（缺省只输出计划，不修改文件）"
 
 export function runMigrationCli(argv: readonly string[], log: (text: string) => void = (text) => process.stdout.write(text)): number {
   let args: MigrationCliArgs
@@ -52,7 +48,6 @@ export function runMigrationCli(argv: readonly string[], log: (text: string) => 
   const input = {
     configDir: path.join(args.baseDir, CONFIG_DIR_NAME),
     sessionsDb: args.sessionsDb ?? path.join(args.baseDir, DATA_DIR_NAME, RUNTIME_FILES.sessions_db),
-    ...(args.adminId === undefined ? {} : { adminId: args.adminId }),
   }
   try {
     const plan = planAcpMigration(input)

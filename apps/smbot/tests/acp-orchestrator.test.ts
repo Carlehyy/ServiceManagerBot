@@ -1,5 +1,5 @@
 /**
- * 角色绑定 v2 SSH 工作区 ACP Agent 后的严格消息链路（编排层端到端）。
+ * 角色绑定 v3 工作区（Windows Daemon 电脑）ACP Agent 后的严格消息链路（编排层端到端）。
  *
  * 全部使用临时运行目录与合成数据，不连接网关、模型服务、现网服务或 3111/4080：
  * - 真实 ConfigLoader + assembleBot（不注入 Agent）：ACP 是唯一后端，仅 registry 的 plan 注入 Node fake；
@@ -35,7 +35,8 @@ import type { TrajectoryLine } from "../src/features/trajectory.js"
 import { FakeCodeHub } from "../src/features/mr-review/codehub.js"
 import type { ActionFrame } from "../src/gateway/protocol.js"
 import { runtimeDataPath } from "../src/paths.js"
-import { acpV2Workspace } from "./acp-v2-fixtures.js"
+import { acpWorkspace } from "./fixtures/acp-workspace-fixtures.js"
+import { LocalAcpConnection } from "./fixtures/local-acp.js"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const SHARED_FAKE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
@@ -175,7 +176,7 @@ type Registry = "missing" | "invalid" | AgentSpec[]
 interface LaunchObservation {
   agentId: string
   hostKind: string
-  target: string
+  hostName: string
   ownerId: number
   sessionCwd: string
 }
@@ -209,10 +210,10 @@ function writeStamped(w: World, file: string, text: string): void {
   utimesSync(file, at, at)
 }
 
-/** 整文件替换合法 v2 SSH 工作区；实际内容变化才触发对应助手换代。 */
+/** 整文件替换合法 v3 工作区（每台是已配对的 Windows 电脑）；实际内容变化才触发对应助手换代。 */
 function putWorkspace(w: World, agents: AgentSpec[], offlineAgentIds: string[] = []): void {
   w.agents = agents
-  writeStamped(w, w.workspacePath, JSON.stringify(acpV2Workspace(
+  writeStamped(w, w.workspacePath, JSON.stringify(acpWorkspace(
     agents.map((agent) => ({ id: agent.id, name: agent.name })), offlineAgentIds,
   ), null, 2))
 }
@@ -223,7 +224,7 @@ function setPolicy(w: World, next: Record<string, unknown>): void {
   writeStamped(w, w.configPath, JSON.stringify({ ...config, access_policy: next }))
 }
 
-/** 临时运行目录：小脚本、v2 SSH 工作区、config.json（含策略）各就各位；缺省只有管理员助手 alpha。 */
+/** 临时运行目录：小脚本、v3 工作区、config.json（含策略）各就各位；缺省只有管理员助手 alpha。 */
 function world(o: { policy: Record<string, unknown>; registry?: Registry; config?: Record<string, unknown> }): World {
   const dir = mkdtempSync(path.join(os.tmpdir(), "smbot-acp-orchestrator-"))
   const w: World = {
@@ -253,25 +254,29 @@ function world(o: { policy: Record<string, unknown>; registry?: Registry; config
   if (o.registry === "invalid") writeStamped(w, w.workspacePath, "{broken")
   else if (o.registry !== "missing") putWorkspace(w, o.registry ?? [{ id: "alpha", kind: "bot" }])
 
-  // 真实装配仍创建 AcpAgentRouter；仅 registry 的 plan 被替换成 Node fake，不恢复生产本机启动。
-  const registry = new AcpRegistry(path.dirname(w.workspacePath), (profile, host) => {
-    const spec = w.agents.find((agent) => agent.id === profile.id)
-    if (!spec || !host || host.kind !== "ssh" || host.ownerId !== profile.ownerId) return null
-    w.launches.push({ agentId: profile.id, hostKind: host.kind, target: host.target, ownerId: host.ownerId, sessionCwd: profile.cwd })
+  // 真实装配仍创建 AcpAgentRouter；仅连接来源被替换成 Node fake，不恢复生产本机启动。
+  const registry = new AcpRegistry(path.dirname(w.workspacePath), (agent) => {
+    const { profile, host } = agent
+    const spec = w.agents.find((item) => item.id === profile.id)
+    if (!spec || host.kind !== "daemon" || host.ownerId !== profile.ownerId) return null
+    w.launches.push({ agentId: profile.id, hostKind: host.kind, hostName: host.name, ownerId: host.ownerId, sessionCwd: profile.cwd })
     const systemEnv: Record<string, string> = process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}
+    const common = { command: process.execPath, cwd: w.dir, sessionCwd: profile.cwd }
     return spec.kind === "shared"
-      ? {
-        command: process.execPath, args: [SHARED_FAKE, spec.scenario], cwd: w.dir, sessionCwd: profile.cwd,
+      ? new LocalAcpConnection({
+        ...common,
+        args: [SHARED_FAKE, spec.scenario],
         env: { ...systemEnv, FAKE_ACP_LOG: w.logs[spec.id]! },
-      }
-      : {
-        command: process.execPath, args: [w.script], cwd: w.dir, sessionCwd: profile.cwd,
+      })
+      : new LocalAcpConnection({
+        ...common,
+        args: [w.script],
         env: {
           ...systemEnv,
           BOT_ACP_LOG: w.logs[spec.id]!, BOT_ACP_CONTROL: w.control, BOT_ACP_LABEL: spec.id,
           ...(spec.long ? { BOT_ACP_LONG: String(spec.long) } : {}),
         },
-      }
+      })
   })
   registry.isAdminOwner = ownerId => ownerId === 1
   w.loader = new ConfigLoader(dir, "eabot_config", registry)
@@ -490,10 +495,10 @@ describe("ACP 编排链路：绑定角色的一轮对话", () => {
     expect(answeredAgain.pid).toBe(answered[0]!.pid)
     expect(answeredAgain.sessionId).toBe(answered[0]!.sessionId)
     expect(newSessions(log)).toBe(3)
-    // 三次启动都来自 v2 SSH 主机，远端目录只经 session/new 传给 fake 的 ACP 协议层。
+    // 三次启动都来自已配对的 Windows 电脑，会话目录只经 session/new 传给 fake 的 ACP 协议层。
     expect(w.launches).toHaveLength(3)
-    expect(w.launches.every((launch) => launch.hostKind === "ssh" && launch.ownerId === 1 && launch.sessionCwd === "/srv/alpha")).toBe(true)
-    expect(entries(log).filter((entry) => entry.method === "session/new").every((entry) => entry.params?.cwd === "/srv/alpha")).toBe(true)
+    expect(w.launches.every((launch) => launch.hostKind === "daemon" && launch.ownerId === 1 && launch.sessionCwd === String.raw`C:\srv\alpha`)).toBe(true)
+    expect(entries(log).filter((entry) => entry.method === "session/new").every((entry) => entry.params?.cwd === String.raw`C:\srv\alpha`)).toBe(true)
     await until(() => exited(log, routedAgain.pid!), "第二轮的临时进程退出")
     const db = new DatabaseSync(runtimeDataPath(w.dir, "sessions_db", "isolated"), { readOnly: true })
     try {

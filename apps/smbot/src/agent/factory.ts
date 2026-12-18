@@ -1,5 +1,5 @@
 /**
- * Agent 装配：ACP 是唯一后端，工作区负责成员 SSH 助手的启动规划。
+ * Agent 装配：ACP 是唯一后端，工作区（agent/acp/workspace.ts）登记成员归属的 ACP 助手，助手进程由用户电脑上的常驻 Daemon 启动。
  *
  * - 显式绑定即启用：角色在访问策略里绑定（agentId）已登记的 ACP Agent 才能使用 Agent；
  *   无有效配置不启动任何进程（未绑定/无能力一律拒绝，不回落 FAQ 之外的其他后端）。

@@ -1,0 +1,584 @@
+/**
+ * Daemon 的连接生命周期：连上去、握手、分发帧、心跳、断线与重连。
+ *
+ * 关不上连接时的处理由平台关闭码决定（见 `DAEMON_CLOSE`）：
+ *   UNAUTHORIZED / PROTOCOL_MISMATCH —— 重连也没用，交回给 CLI 打印中文指引后退出；
+ *   REPLACED —— 本进程被同节点的新连接替代：是本进程发起的升级就留观新版本的健康窗口，其余情况直接退出；
+ *   SERVER_SHUTDOWN / BAD_FRAME / 网络断开 —— 指数退避重连。
+ * 断线时先结束所有 ACP 子进程树，再决定重连：否则重连后旧 agent 仍在跑，没人认领。
+ */
+import { spawn, type ChildProcess } from "node:child_process"
+import os from "node:os"
+import path from "node:path"
+import WebSocket from "ws"
+import {
+  DAEMON_CLOSE,
+  DAEMON_MAX_STREAMS,
+  DAEMON_PROTOCOL_VERSION,
+  DAEMON_RPC_ERROR,
+  type DaemonFrame,
+  type DaemonInspectResult,
+} from "../../smbot/src/agent/acp/daemon-protocol.js"
+import type { Logger } from "./log.js"
+import { inspectEnvironment, installPackages, RpcError, type CommandRunner } from "./rpc.js"
+import { StreamManager, type StreamLauncher } from "./streams.js"
+import {
+  nextReconnectDelay,
+  openSocket,
+  probePinnedCertificate,
+  TransportError,
+  type BackoffOptions,
+  type ServerEndpoint,
+} from "./transport.js"
+import { UpdateManager, DAEMON_TAKEOVER_ENV } from "./update.js"
+
+/** 心跳：每 20s 发一次 ping，60s 内没有任何 pong 或帧就判定断线。 */
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000
+const HEARTBEAT_CHECK_INTERVAL_MS = 5_000
+
+/** 可自动安装的预设 → npm 包清单；与平台 `INSTALL_SPECS` 里非空的条目保持一致。 */
+export const INSTALLABLE_PRESETS: Readonly<Record<string, readonly string[]>> = {
+  deepseek: ["@openma/deepseek-harness-acp"],
+}
+
+export type StopReason = "stopped" | "replaced" | "unauthorized" | "protocol_mismatch" | "fatal"
+
+export interface DaemonClientOptions {
+  endpoint: ServerEndpoint
+  /** 升级请求头的值：`Pair <code>` 或 `Bearer <token>`。 */
+  authorization: string
+  /** 安装命令里的平台公钥指纹：每次连接前都拿它与本次探测到的证书比对。 */
+  pin: string
+  version: string
+  computerName: string
+  log: Logger
+  runner: CommandRunner
+  launch: StreamLauncher
+  /** 收到 `paired` 时回调（`install` 用它受保护落盘令牌）。抛错即中止配对。必须是同步的：
+   * 平台的 `welcome` 可能在它之后立刻到达，异步落盘会与「启动后台进程」竞争。 */
+  onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
+  /** 收到 `welcome` 时回调；`singleShot` 模式在它完成后退出。 */
+  onWelcome?: (frame: { protocol: number; nodeId: string; generation: number; serverTime: number; updateKey: string }) => void
+  /** 配对模式：收到 welcome 就结束，不进入常驻循环。 */
+  singleShot?: boolean
+  heartbeatIntervalMs?: number
+  heartbeatTimeoutMs?: number
+  reconnect?: BackoffOptions
+  maxStreams?: number
+  probeTimeoutMs?: number
+  isDirectory?: (dir: string) => boolean
+  /** 覆盖升级管理器（测试注入临时目录与假启动命令）。 */
+  createUpdateManager?: (send: (frame: DaemonFrame) => void, hasActiveStreams: () => boolean, onRetire: () => void) => UpdateManager
+  /** 升级交接：拉起新进程前让出控制管道（必须等关闭完成）。 */
+  beforeSpawn?: () => Promise<void>
+  /** 升级回滚后重新监听控制管道；失败只记日志。 */
+  afterRollback?: (reason: string) => Promise<void>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function platformOsName(): "windows" | "linux" | "macos" {
+  if (process.platform === "win32") return "windows"
+  if (process.platform === "darwin") return "macos"
+  return "linux"
+}
+
+export class DaemonClient {
+  private socket: WebSocket | null = null
+  private streams: StreamManager
+  private update: UpdateManager | null = null
+  private stopped = false
+  private stopReason: StopReason | null = null
+  private settle: ((reason: "retry" | StopReason) => void) | null = null
+  private sleepTimer: NodeJS.Timeout | null = null
+  private sleepResolve: (() => void) | null = null
+  private pingTimer: NodeJS.Timeout | null = null
+  private heartbeatTimer: NodeJS.Timeout | null = null
+  private lastActivityAt = 0
+  private attempts = 0
+  private online = false
+  /** 认证/协议类硬失败的原文，交回给 CLI 打印。 */
+  failure: string | null = null
+  private readonly pendingRpc = new Set<string>()
+
+  constructor(private readonly options: DaemonClientOptions) {
+    this.streams = new StreamManager({
+      launch: options.launch,
+      sink: {
+        spawned: (streamId, pid) => this.send({ t: "stream.spawned", streamId, pid }),
+        stdout: (streamId, data) => this.send({ t: "stream.stdout", streamId, data }),
+        stderr: (streamId, bytes) => this.send({ t: "stream.stderr", streamId, bytes }),
+        exit: (streamId, code, signal) => this.send({ t: "stream.exit", streamId, code, signal }),
+        failed: (streamId, code, message) => this.send({ t: "stream.failed", streamId, error: message === undefined ? { code } : { code, message } }),
+      },
+      log: options.log,
+      maxStreams: options.maxStreams ?? DAEMON_MAX_STREAMS,
+      ...(options.isDirectory === undefined ? {} : { isDirectory: options.isDirectory }),
+    })
+  }
+
+  /** 是否已经完成 hello/welcome 握手（测试与 status 用）。 */
+  get isOnline(): boolean {
+    return this.online
+  }
+
+  /** 常驻循环：一直重连，直到 stop() 或遇到不可重连的关闭码。 */
+  async run(): Promise<StopReason> {
+    while (!this.stopped) {
+      const result = await this.attempt()
+      if (result !== "retry") {
+        this.stopped = true
+        return result
+      }
+      if (this.stopped) return this.stopReason ?? "stopped"
+      const delay = nextReconnectDelay(this.attempts, this.options.reconnect)
+      this.attempts += 1
+      this.options.log.warn("client", `连接断开，${delay}ms 后重连（第 ${this.attempts} 次）`)
+      await this.sleep(delay)
+    }
+    return this.stopReason ?? "stopped"
+  }
+
+  stop(reason: StopReason = "stopped"): void {
+    if (this.stopped) return
+    this.stopped = true
+    this.stopReason = reason
+    this.online = false
+    this.clearTimers()
+    this.update?.dispose()
+    this.streams.closeAll(`本地停止 reason=${reason}`)
+    this.settle?.(reason)
+    this.settle = null
+    if (this.sleepResolve !== null) {
+      this.sleepResolve()
+      this.sleepResolve = null
+    }
+    this.closeSocket()
+  }
+
+  private sleep(ms: number): Promise<void> {
+    if (this.stopped) return Promise.resolve()
+    return new Promise((resolve) => {
+      this.sleepResolve = resolve
+      this.sleepTimer = setTimeout(() => {
+        this.sleepTimer = null
+        this.sleepResolve = null
+        resolve()
+      }, ms)
+    })
+  }
+
+  /** 一次完整连接（探测 → 握手 → 收发）直到连接结束。 */
+  private async attempt(): Promise<"retry" | StopReason> {
+    // 信任锚永远是本次连接前刚探测到的证书：平台用同一把密钥续期后，之前抓到的 PEM 已经过期。
+    let pinnedCertPem = ""
+    if (this.options.endpoint.secure) {
+      try {
+        pinnedCertPem = await probePinnedCertificate(this.options.endpoint, this.options.pin, this.options.probeTimeoutMs)
+      } catch (error) {
+        const code = error instanceof TransportError ? error.code : "tls_probe_failed"
+        const message = error instanceof Error ? error.message : String(error)
+        if (code === "certificate_mismatch" || code === "pin_invalid" || code === "server_url_invalid" || code === "server_scheme_insecure") {
+          this.failure = message
+          this.options.log.error("client", `连接被拒绝：${message}`)
+          return "fatal"
+        }
+        this.options.log.warn("client", `连接平台失败：${message}`)
+        return "retry"
+      }
+    }
+    if (this.stopped) return this.stopReason ?? "stopped"
+
+    return new Promise<"retry" | StopReason>((resolve) => {
+      let settled = false
+      const settle = (reason: "retry" | StopReason): void => {
+        if (settled) return
+        settled = true
+        this.settle = null
+        resolve(reason)
+      }
+      this.settle = settle
+      let socket: WebSocket
+      try {
+        socket = openSocket(this.options.endpoint, {
+          headers: { Authorization: this.options.authorization },
+          pinnedCertPem,
+        })
+      } catch (error) {
+        this.options.log.warn("client", `无法建立连接：${error instanceof Error ? error.message : String(error)}`)
+        settle("retry")
+        return
+      }
+      this.socket = socket
+      socket.on("open", () => {
+        this.lastActivityAt = Date.now()
+        this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
+        const rolledBack = this.update?.pendingRollback() ?? null
+        this.send({
+          t: "hello",
+          protocol: DAEMON_PROTOCOL_VERSION,
+          daemonVersion: this.options.version,
+          os: { name: platformOsName(), release: os.release(), arch: process.arch },
+          computerName: this.options.computerName,
+          // 上一次升级的新版本连上后又退出、已经回滚：告诉平台把记成的成功改为失败。
+          ...(rolledBack === null ? {} : { rolledBack }),
+        })
+        this.startHeartbeat()
+      })
+      socket.on("message", (data: WebSocket.RawData) => {
+        this.lastActivityAt = Date.now()
+        this.onMessage(data)
+      })
+      socket.on("pong", () => {
+        this.lastActivityAt = Date.now()
+      })
+      socket.on("ping", () => {
+        this.lastActivityAt = Date.now()
+      })
+      socket.on("error", (error: Error) => {
+        this.options.log.warn("client", `连接错误：${error.message}`)
+      })
+      socket.on("close", (code: number, reason: Buffer) => {
+        this.online = false
+        this.clearTimers()
+        this.streams.closeAll(`连接关闭 code=${code}`)
+        if (this.socket === socket) this.socket = null
+        if (this.stopped) {
+          settle(this.stopReason ?? "stopped")
+          return
+        }
+        const text = reason.toString("utf8").slice(0, 200)
+        this.options.log.info("client", `连接关闭 code=${code}${text === "" ? "" : ` reason=${text}`}`)
+        if (code === DAEMON_CLOSE.UNAUTHORIZED || code === DAEMON_CLOSE.PROTOCOL_MISMATCH) {
+          this.failure = code === DAEMON_CLOSE.UNAUTHORIZED
+            ? "平台拒绝了本机的节点令牌（可能已被移除或重新配对），请重新执行 install"
+            : `协议版本不兼容（Daemon ${this.options.version}），请升级 Daemon`
+          this.stopReason = code === DAEMON_CLOSE.UNAUTHORIZED ? "unauthorized" : "protocol_mismatch"
+          settle(this.stopReason)
+          return
+        }
+        if (code === DAEMON_CLOSE.REPLACED) {
+          // 升级交接：新进程已经接管连接。不是本进程发起的升级就直接退出；是的话留观健康窗口，
+          // 期间不能 settle——run() 一返回进程就会退出，窗口内的回滚和备份清理都来不及做。
+          const replaced = this.update?.handleReplaced() ?? null
+          if (replaced === null) {
+            this.options.log.info("client", "本机已有新连接接管（REPLACED），退出")
+            this.stopReason = "replaced"
+            settle("replaced")
+            return
+          }
+          void replaced.then((retired) => {
+            if (retired || this.stopped) return
+            // 新进程没活过健康窗口：文件已经恢复，回到重连循环继续用旧版本服务。
+            this.options.log.warn("client", "新版本没有正常运行，已回滚；重新连接平台")
+            settle("retry")
+          })
+          return
+        }
+        settle("retry")
+      })
+    })
+  }
+
+  private closeSocket(): void {
+    const socket = this.socket
+    this.socket = null
+    if (socket === null) return
+    try {
+      socket.removeAllListeners()
+      // 连接还没建立时 terminate 会 emit('error')：没有监听器就是未捕获异常，先挂一个空实现。
+      socket.on("error", () => {})
+      socket.terminate()
+    } catch {
+      // 已经关闭。
+    }
+  }
+
+  /** 处理帧失败时断开当前连接：`close` 事件会结束残留流并按既有退避重连。 */
+  private dropConnection(): void {
+    const socket = this.socket
+    if (socket === null) return
+    try {
+      socket.terminate()
+    } catch {
+      // 已经关闭。
+    }
+  }
+
+  private send(frame: DaemonFrame): void {
+    const socket = this.socket
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return
+    try {
+      socket.send(JSON.stringify(frame))
+    } catch (error) {
+      this.options.log.warn("client", `发送失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private onMessage(raw: WebSocket.RawData): void {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw.toString())
+    } catch {
+      // 无法解析的帧只记日志：断开重连也拿不到正确数据，但也不能让对端一句话把进程打挂。
+      this.options.log.warn("client", "收到无法解析的帧，已忽略")
+      return
+    }
+    if (!isRecord(parsed)) {
+      this.options.log.warn("client", "收到缺少 t 的帧，已忽略")
+      return
+    }
+    const frame = parsed
+    const type = frame.t
+    if (typeof type !== "string") {
+      this.options.log.warn("client", "收到缺少 t 的帧，已忽略")
+      return
+    }
+    try {
+      this.dispatch(frame, type)
+    } catch (error) {
+      // 未预期异常不能把常驻进程带走：记日志后断开当前连接，交给既有的断线清理与重连路径。
+      this.options.log.error("client", `处理帧出错 t=${type.slice(0, 40)}：${error instanceof Error ? error.message : String(error)}`)
+      this.dropConnection()
+    }
+  }
+
+  private dispatch(frame: Record<string, unknown>, type: string): void {
+    switch (type) {
+      case "paired":
+        void this.onPaired(frame)
+        return
+      case "welcome":
+        this.onWelcome(frame)
+        return
+      case "rpc":
+        void this.onRpc(frame)
+        return
+      case "stream.open":
+        this.streams.open({ streamId: String(frame.streamId ?? ""), preset: String(frame.preset ?? ""), cwd: String(frame.cwd ?? "") })
+        return
+      case "stream.stdin":
+        this.streams.write(String(frame.streamId ?? ""), typeof frame.data === "string" ? frame.data : "")
+        return
+      case "stream.stdin.end":
+        this.streams.endInput(String(frame.streamId ?? ""))
+        return
+      case "stream.kill":
+        this.streams.kill(String(frame.streamId ?? ""), frame.force === true)
+        return
+      case "update.offer":
+        this.onUpdateOffer(frame)
+        return
+      case "update.chunk":
+        this.update?.handleChunk(String(frame.transferId ?? ""), Number(frame.seq), typeof frame.data === "string" ? frame.data : "")
+        return
+      case "update.done":
+        void this.update?.handleDone(String(frame.transferId ?? ""))
+        return
+      case "update.abort":
+        this.update?.handleAbort(String(frame.transferId ?? ""))
+        return
+      default:
+        // 未知类型向前兼容：新平台可能加帧类型，旧 Daemon 忽略即可。
+        this.options.log.info("client", `忽略未知帧类型 t=${type.slice(0, 40)}`)
+    }
+  }
+
+  private async onPaired(frame: Record<string, unknown>): Promise<void> {
+    const { nodeId, token, generation, protocol } = frame
+    if (typeof nodeId !== "string" || typeof token !== "string" || typeof generation !== "number" || typeof protocol !== "number") {
+      this.options.log.error("client", "paired 帧字段无效，已断开")
+      this.stop("fatal")
+      this.failure = "平台返回的配对结果无效"
+      return
+    }
+    if (protocol !== DAEMON_PROTOCOL_VERSION) {
+      this.failure = `协议版本不兼容（平台 ${protocol}，Daemon ${DAEMON_PROTOCOL_VERSION}），请升级 Daemon`
+      this.options.log.error("client", this.failure)
+      this.stop("protocol_mismatch")
+      return
+    }
+    try {
+      this.options.onPaired?.({ nodeId, token, generation, protocol })
+    } catch (error) {
+      this.failure = `配对结果无法保存：${error instanceof Error ? error.message : String(error)}`
+      this.options.log.error("client", this.failure)
+      this.stop("fatal")
+    }
+  }
+
+  private onWelcome(frame: Record<string, unknown>): void {
+    const { protocol, nodeId, generation, serverTime, updateKey } = frame
+    if (typeof protocol !== "number" || typeof updateKey !== "string" || typeof nodeId !== "string"
+      || typeof generation !== "number" || typeof serverTime !== "number") {
+      this.options.log.error("client", "welcome 帧字段无效，已断开")
+      this.failure = "平台返回的 welcome 帧无效"
+      this.stop("fatal")
+      return
+    }
+    if (protocol !== DAEMON_PROTOCOL_VERSION) {
+      this.failure = `协议版本不兼容（平台 ${protocol}，Daemon ${DAEMON_PROTOCOL_VERSION}），请升级 Daemon`
+      this.options.log.error("client", this.failure)
+      this.stop("protocol_mismatch")
+      return
+    }
+    this.online = true
+    this.attempts = 0
+    if (this.update === null) {
+      const update = this.options.createUpdateManager === undefined
+        ? new UpdateManager({
+          exeDir: defaultExeDir(),
+          currentVersion: this.options.version,
+          log: this.options.log,
+          send: (out) => this.send(out),
+          hasActiveStreams: () => this.streams.size > 0,
+          spawnReplacement: (version, exeDir) => defaultSpawnReplacement(exeDir, version),
+          ...(this.options.beforeSpawn === undefined ? {} : { beforeSpawn: this.options.beforeSpawn }),
+          ...(this.options.afterRollback === undefined ? {} : { afterRollback: this.options.afterRollback }),
+          onRetire: () => this.stop("replaced"),
+        })
+        : this.options.createUpdateManager(
+          (out) => this.send(out),
+          () => this.streams.size > 0,
+          () => this.stop("replaced"),
+        )
+      this.update = update
+    }
+    this.update.setUpdateKey(updateKey)
+    // 平台已经收到这条连接的 hello：回滚告知送达，不必再随之后的连接重发。
+    this.update.acknowledgeRollback()
+    this.options.log.info("client", `握手完成 nodeId=${nodeId} generation=${generation} 平台时间=${serverTime}`)
+    this.options.onWelcome?.({ protocol, nodeId, generation, serverTime, updateKey })
+    if (this.options.singleShot === true) {
+      // 配对完成：不再进入常驻循环，交回给 CLI 启动后台进程。
+      this.stopped = true
+      this.stopReason = "stopped"
+      this.clearTimers()
+      this.settle?.("stopped")
+      this.settle = null
+      this.closeSocket()
+    }
+  }
+
+  private onUpdateOffer(frame: Record<string, unknown>): void {
+    const update = this.update
+    if (update === null) return
+    const decision = update.handleOffer({
+      version: typeof frame.version === "string" ? frame.version : "",
+      size: typeof frame.size === "number" ? frame.size : Number.NaN,
+      sha256: typeof frame.sha256 === "string" ? frame.sha256 : "",
+      signature: typeof frame.signature === "string" ? frame.signature : "",
+      chunkSize: typeof frame.chunkSize === "number" ? frame.chunkSize : Number.NaN,
+    })
+    if (decision.t === "accept") this.send({ t: "update.accept", version: String(frame.version) })
+    else this.send({ t: "update.decline", version: String(frame.version), reason: decision.reason })
+  }
+
+  private async onRpc(frame: Record<string, unknown>): Promise<void> {
+    const id = frame.id
+    if (typeof id !== "string" || id.length === 0 || id.length > 200) {
+      this.options.log.warn("client", "rpc 帧缺少有效 id，已忽略")
+      return
+    }
+    if (this.pendingRpc.has(id)) {
+      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.FAILED, message: "重复的请求 id" } })
+      return
+    }
+    this.pendingRpc.add(id)
+    try {
+      const method = frame.method
+      if (method === "inspect") {
+        const result: DaemonInspectResult = await inspectEnvironment(this.options.runner)
+        this.send({ t: "rpc.result", id, ok: true, result })
+        return
+      }
+      if (method === "install") {
+        const params = frame.params
+        const preset = isRecord(params) && typeof params.preset === "string" ? params.preset : ""
+        const packages = INSTALLABLE_PRESETS[preset]
+        if (packages === undefined) {
+          this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_ALLOWED, message: "该预设没有可自动安装的 npm 包" } })
+          return
+        }
+        const result = await installPackages(this.options.runner, packages)
+        this.send({ t: "rpc.result", id, ok: true, result })
+        return
+      }
+      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
+    } catch (error) {
+      const code = error instanceof RpcError ? error.code : DAEMON_RPC_ERROR.FAILED
+      const message = error instanceof Error ? error.message : String(error)
+      this.options.log.warn("client", `rpc 失败 id=${id} code=${code}`)
+      this.send({ t: "rpc.result", id, ok: false, error: { code, message } })
+    } finally {
+      this.pendingRpc.delete(id)
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.clearHeartbeat()
+    const interval = this.options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
+    const timeout = this.options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
+    this.pingTimer = setInterval(() => {
+      const socket = this.socket
+      if (socket === null || socket.readyState !== WebSocket.OPEN) return
+      try {
+        socket.ping()
+      } catch {
+        // 发送失败由 close 事件体现。
+      }
+    }, interval)
+    this.heartbeatTimer = setInterval(() => {
+      if (Date.now() - this.lastActivityAt <= timeout) return
+      this.options.log.warn("client", `${Math.round(timeout / 1000)}s 内没有收到任何心跳或帧，判定断线并重连`)
+      // 直接 terminate：半开连接上 close 不会自己到来。
+      const socket = this.socket
+      if (socket === null) return
+      try {
+        socket.terminate()
+      } catch {
+        // 已经关闭。
+      }
+    }, Math.min(HEARTBEAT_CHECK_INTERVAL_MS, Math.max(1, Math.floor(timeout / 4))))
+  }
+
+  private clearHeartbeat(): void {
+    if (this.pingTimer !== null) clearInterval(this.pingTimer)
+    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer)
+    this.pingTimer = null
+    this.heartbeatTimer = null
+  }
+
+  private clearTimers(): void {
+    this.clearHeartbeat()
+    if (this.sleepTimer !== null) clearTimeout(this.sleepTimer)
+    this.sleepTimer = null
+  }
+}
+
+/** 升级包与 GUI 副本所在目录。SEA 里没有 `__filename`，只能用 `process.execPath`。 */
+function defaultExeDir(): string {
+  return path.dirname(process.execPath)
+}
+
+function defaultSpawnReplacement(exeDir: string, version: string): ChildProcess | null {
+  const file = path.join(exeDir, "smbot-daemon-run.exe")
+  try {
+    const child = spawn(file, ["run"], {
+      detached: true,
+      windowsHide: true,
+      stdio: "ignore",
+      shell: false,
+      // 接管标记：旧进程（尤其没有先让出控制管道的旧版本）可能还占着管道，新进程要重试。
+      env: { ...process.env, [DAEMON_TAKEOVER_ENV]: "1" },
+    })
+    child.unref()
+    return child
+  } catch {
+    // 新版本起不来时由 UpdateManager 回滚。
+    return null
+  }
+}

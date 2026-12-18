@@ -1,23 +1,26 @@
 /**
- * 助手工作区 v2 持久化口径与磁盘读取：归属必填、仅 SSH、主机系统必填、助手必须绑定主机、预设限三种。
+ * 助手工作区 v3 持久化口径与磁盘读取：归属必填、主机只能是 Windows Daemon、助手必须绑定主机、
+ * 预设限三种、每人至多一台默认主机；旧版本（v1 本机/WSL、v2 SSH）一律按无效处理。
  * 全部用临时目录里的合成配置。
  */
 import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
-import { ACP_WORKSPACE_FILE, AcpWorkspace, parseWorkspace, serializeWorkspace, type WorkspaceData } from "../src/agent/acp/workspace.js"
+import { ACP_WORKSPACE_FILE, AcpWorkspace, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace, type WorkspaceData } from "../src/agent/acp/workspace.js"
 import { journalPath } from "../src/agent/acp/workspace-journal.js"
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const dirs: string[] = []
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-const HOST = { id: "dev", ownerId: 1, name: "开发机", kind: "ssh", os: "linux", target: "dev@example" }
+const HOST = { id: "dev", ownerId: 1, name: "开发电脑", kind: "daemon", os: "windows" }
 const WIN_CWD = String.raw`C:\work`
-const PROFILE = { id: "helper", ownerId: 1, name: "助手", preset: "deepseek", hostId: "dev", cwd: "/home/dev/work" }
-const doc = (patch: Record<string, unknown> = {}): WorkspaceData => ({ version: 2, hosts: [HOST], profiles: [PROFILE], ...patch }) as WorkspaceData
+const PROFILE = { id: "helper", ownerId: 1, name: "助手", preset: "deepseek", hostId: "dev", cwd: WIN_CWD }
+const doc = (patch: Record<string, unknown> = {}): WorkspaceData => ({ version: WORKSPACE_VERSION, hosts: [HOST], profiles: [PROFILE], ...patch }) as WorkspaceData
 
 function fixture() {
   const dir = mkdtempSync(path.join(tmpdir(), "smbot-acp-workspace-"))
@@ -25,46 +28,104 @@ function fixture() {
   return { dir, file: path.join(dir, ACP_WORKSPACE_FILE), workspace: new AcpWorkspace(dir) }
 }
 
-describe("parseWorkspace（v2）", () => {
+describe("parseWorkspace（v3）", () => {
   it("合法文档原样解析，序列化可往返", () => {
     expect(parseWorkspace(doc())).toEqual(doc())
     expect(parseWorkspace(JSON.parse(serializeWorkspace(doc())))).toEqual(doc())
+    expect(WORKSPACE_VERSION).toBe(3)
   })
 
-  it("旧版本一律无效并提示迁移，不隐式转换归属", () => {
+  it("旧版本（v1 本机/WSL、v2 SSH）一律无效并提示迁移，不隐式转换归属", () => {
     expect(() => parseWorkspace({ version: 1, hosts: [], profiles: [] })).toThrow("请先运行助手工作区迁移")
+    expect(() => parseWorkspace({ version: 2, hosts: [], profiles: [] })).toThrow("请先运行助手工作区迁移")
+    expect(() => parseWorkspace({ version: "3", hosts: [], profiles: [] })).toThrow("请先运行助手工作区迁移")
   })
 
-  it("主机：归属账号必填，只能是 SSH，主机系统必填", () => {
-    const bad = (host: unknown) => () => parseWorkspace({ version: 2, hosts: [host], profiles: [] })
+  it("主机：归属账号必填，kind 只能是 daemon，os 只能是 windows", () => {
+    const bad = (host: unknown) => () => parseWorkspace({ version: 3, hosts: [host], profiles: [] })
     expect(bad({ ...HOST, ownerId: undefined })).toThrow("缺少有效的归属账号")
     expect(bad({ ...HOST, ownerId: 0 })).toThrow("缺少有效的归属账号")
-    expect(bad({ ...HOST, kind: "wsl", target: "Ubuntu" })).toThrow("不再支持本机与 WSL")
-    expect(bad({ ...HOST, os: undefined })).toThrow("请选择主机系统")
-    expect(bad({ ...HOST, target: "-oProxyCommand=x" })).toThrow("SSH 主机")
+    expect(bad({ ...HOST, ownerId: 1.5 })).toThrow("缺少有效的归属账号")
+    expect(bad({ ...HOST, kind: "ssh" })).toThrow("Daemon")
+    expect(bad({ ...HOST, kind: "wsl" })).toThrow("Daemon")
+    expect(bad({ ...HOST, kind: undefined })).toThrow("Daemon")
+    expect(bad({ ...HOST, os: undefined })).toThrow("只支持 Windows")
+    expect(bad({ ...HOST, os: "linux" })).toThrow("只支持 Windows")
+    expect(bad({ ...HOST, target: "dev@example" })).toThrow("无效字段")
     expect(bad({ ...HOST, command: "sh" })).toThrow("无效字段")
+    expect(bad({ ...HOST, name: "" })).toThrow("不能为空")
   })
 
-  it("助手：必须绑定已登记的主机，归属与主机一致，预设限三种，工作目录按主机系统校验", () => {
-    const bad = (profile: unknown) => () => parseWorkspace({ version: 2, hosts: [HOST], profiles: [profile] })
+  it("默认主机标记只能是 true：每人至多一台，false 与其它值都拒绝", () => {
+    const hosts = (list: unknown[]) => () => parseWorkspace({ version: 3, hosts: list, profiles: [] })
+    expect(parseWorkspace({ version: 3, hosts: [{ ...HOST, default: true }], profiles: [] }).hosts[0]!.default).toBe(true)
+    expect(hosts([{ ...HOST, default: false }])).toThrow("默认主机标记无效")
+    expect(hosts([{ ...HOST, default: "true" }])).toThrow("默认主机标记无效")
+    expect(hosts([{ ...HOST, default: true }, { ...HOST, id: "dev2", default: true }])).toThrow("每位用户只能有一台默认电脑")
+    // 不同归属账号各有一台默认电脑是允许的。
+    expect(parseWorkspace({
+      version: 3,
+      hosts: [{ ...HOST, default: true }, { ...HOST, id: "dev2", ownerId: 2, default: true }],
+      profiles: [],
+    }).hosts).toHaveLength(2)
+  })
+
+  it("助手：必须绑定已登记的主机，归属与主机一致，预设限三种，工作目录是 Windows 绝对路径", () => {
+    const bad = (profile: unknown) => () => parseWorkspace({ version: 3, hosts: [HOST], profiles: [profile] })
     expect(bad({ ...PROFILE, hostId: undefined })).toThrow("必须选择运行主机")
+    expect(bad({ ...PROFILE, hostId: "" })).toThrow("必须选择运行主机")
     expect(bad({ ...PROFILE, hostId: "nope" })).toThrow("引用的主机不存在")
     expect(bad({ ...PROFILE, ownerId: 2 })).toThrow("归属账号不一致")
     expect(bad({ ...PROFILE, ownerId: undefined })).toThrow("缺少有效的归属账号")
     expect(bad({ ...PROFILE, preset: "claude" })).toThrow("ZCode、CodeAgent 或 DeepSeek")
-    expect(bad({ ...PROFILE, cwd: "C:\\work" })).toThrow("以 / 开头")
+    expect(bad({ ...PROFILE, preset: undefined })).toThrow("ZCode、CodeAgent 或 DeepSeek")
+    expect(bad({ ...PROFILE, cwd: "relative" })).toThrow("盘符或 UNC")
+    expect(bad({ ...PROFILE, cwd: "/srv/work" })).toThrow("盘符或 UNC")
+    expect(bad({ ...PROFILE, cwd: "" })).toThrow("不能为空")
     expect(bad({ ...PROFILE, model: "bad model" })).toThrow("模型 ID")
     expect(bad({ ...PROFILE, args: ["--acp"] })).toThrow("无效字段")
-    expect(() => parseWorkspace({ version: 2, hosts: [{ ...HOST, os: "windows" }], profiles: [{ ...PROFILE, cwd: "/work" }] })).toThrow("盘符或 UNC")
-    expect(parseWorkspace({ version: 2, hosts: [{ ...HOST, os: "windows" }], profiles: [{ ...PROFILE, preset: "zcode", cwd: WIN_CWD }] }).profiles[0]!.cwd).toBe(WIN_CWD)
+    expect(bad({ ...PROFILE, owner: 1 })).toThrow("无效字段")
+    expect(parseWorkspace({ version: 3, hosts: [HOST], profiles: [{ ...PROFILE, cwd: "\\\\server\\share" }] }).profiles[0]!.cwd)
+      .toBe("\\\\server\\share")
+    expect(parseWorkspace({ version: 3, hosts: [HOST], profiles: [{ ...PROFILE, preset: "zcode", model: "w3/GLM-5.3-Auto(Volcano-MaaS)" }] }).profiles[0]!.model)
+      .toBe("w3/GLM-5.3-Auto(Volcano-MaaS)")
   })
 
   it("ID 规则、重复与下线清单", () => {
+    expect(parseWorkspace(doc({ offlineAgentIds: ["helper"] })).offlineAgentIds).toEqual(["helper"])
     expect(() => parseWorkspace(doc({ profiles: [PROFILE, PROFILE] }))).toThrow("已被使用")
+    expect(() => parseWorkspace(doc({ profiles: [{ ...PROFILE, id: "Bad Id" }] }))).toThrow("ID 须以小写字母开头")
+    expect(() => parseWorkspace(doc({ hosts: [HOST, { ...HOST }] }))).toThrow("已被使用")
     expect(() => parseWorkspace(doc({ offlineAgentIds: ["helper", "helper"] }))).toThrow("重复")
     expect(() => parseWorkspace(doc({ offlineAgentIds: ["Bad Id"] }))).toThrow("下线助手 ID")
+    expect(() => parseWorkspace(doc({ offlineAgentIds: "helper" as unknown as string[] }))).toThrow("下线助手清单格式错误")
+    expect(() => parseWorkspace(doc({ offlineAgentIds: Array.from({ length: 201 }, (_, i) => `agent-${i}`) }))).toThrow("最多 200 个")
     // 下线条目是否存在由保存接口对照最终清单校验，这里只做格式校验。
     expect(parseWorkspace(doc({ offlineAgentIds: ["gone"] })).offlineAgentIds).toEqual(["gone"])
+    // 未给出下线清单时不产出该键（序列化也据此省略）。
+    expect(parseWorkspace(doc())).not.toHaveProperty("offlineAgentIds")
+  })
+
+  it("主机与助手各最多 100 个", () => {
+    expect(() => parseWorkspace({ version: 3, hosts: Array.from({ length: 101 }, (_, i) => ({ ...HOST, id: `host-${i}` })), profiles: [] })).toThrow("各最多 100 个")
+    expect(() => parseWorkspace({ version: 3, hosts: [HOST], profiles: Array.from({ length: 101 }, (_, i) => ({ ...PROFILE, id: `agent-${i}` })) })).toThrow("各最多 100 个")
+  })
+})
+
+describe("仓库示例配置", () => {
+  it("eabot_config/acp-workspace.example.json 是现行 v3 Daemon 模板，parseWorkspace 能直接接受", () => {
+    const example = JSON.parse(readFileSync(path.join(REPO_ROOT, "eabot_config", "acp-workspace.example.json"), "utf8")) as unknown
+    const parsed = parseWorkspace(example)
+    expect(parsed.version).toBe(WORKSPACE_VERSION)
+    expect(parsed.hosts.length).toBeGreaterThan(0)
+    expect(parsed.hosts.every((host) => host.kind === "daemon" && host.os === "windows")).toBe(true)
+    expect(parsed.profiles.length).toBeGreaterThan(0)
+    // 助手必须绑定同归属的示例电脑，且工作目录是 Windows 绝对路径。
+    for (const profile of parsed.profiles) {
+      const host = parsed.hosts.find((item) => item.id === profile.hostId)
+      expect(host?.ownerId).toBe(profile.ownerId)
+      expect(profile.cwd).toMatch(/^[A-Za-z]:\\/)
+    }
   })
 })
 
@@ -75,11 +136,12 @@ describe("AcpWorkspace 磁盘读取", () => {
     writeFileSync(file, serializeWorkspace(doc()), "utf8")
     const raw = readFileSync(file)
     expect(workspace.read()).toMatchObject({ status: "ready", revision: createHash("sha256").update(raw).digest("hex") })
+    expect(workspace.read().offlineAgentIds).toEqual([])
   })
 
   it("旧版本或损坏文件按 invalid 处理，且不会被当成空白配置", () => {
     const { file, workspace } = fixture()
-    writeFileSync(file, JSON.stringify({ version: 1, hosts: [], profiles: [] }), "utf8")
+    writeFileSync(file, JSON.stringify({ version: 2, hosts: [], profiles: [] }), "utf8")
     expect(workspace.read().status).toBe("invalid")
     writeFileSync(file, "{ broken", "utf8")
     expect(workspace.read()).toMatchObject({ status: "invalid", hosts: [], profiles: [] })

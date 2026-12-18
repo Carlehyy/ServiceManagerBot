@@ -1,7 +1,7 @@
 /**
  * WeLink 身份凭据（AK/SK）的密文存储。
  *
- * 本期只保存、不使用：凭据不会进入 Agent 进程、SSH 命令或环境变量，也不会出现在日志与接口响应里。
+ * 本期只保存、不使用：凭据不会进入 Agent 进程、Daemon 通道的 RPC 参数或环境变量，也不会出现在日志与接口响应里。
  * 每条记录用 AES-256-GCM 单独加密，AAD 绑定 归属账号 + 助手 ID + 代次（generation）：换归属或删除后重建同名助手都解不开旧密文。
  * 主密钥来源：注入（测试）> 环境变量 SMBOT_ACP_MASTER_KEY > 配置目录 acp-secrets.key
  *（Windows 由 DPAPI CurrentUser 保护，其它系统为 0600 文件；平台缺省取真实运行平台）。
