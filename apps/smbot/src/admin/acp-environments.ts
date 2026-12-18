@@ -2,6 +2,8 @@
  * 远端 ACP 环境检测与安装。
  * 只按登记的 hostId 选择主机，且必须是操作人自己名下的主机（管理员可操作全部）；
  * 目标、包名与启动命令一律不由请求指定：检测与安装都经 Daemon 在这台电脑上执行。
+ * 目录浏览是另一条只读接口（`acp-directories.ts`）：请求可以指定要列出的目标路径，
+ * 但只列文件夹名与路径，不执行命令，也不读文件内容。
  */
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
@@ -87,6 +89,8 @@ export function registerAcpEnvironmentRoutes(app: FastifyInstance, deps: AdminDe
       } catch (error) {
         // 电脑未连接按冲突返回，页面据此提示先启动 Daemon；其余失败只返回操作建议，不透出 Daemon 的异常细节。
         if (error instanceof AcpEnvironmentError && error.code === ACP_ENV_ERROR.HOST_OFFLINE) return reject(409, OFFLINE, "daemon_host_offline")
+        // 同一节点的 RPC 槽位被其它请求占用（例如正在浏览目录）：明确按「正忙」返回，不误报成检测/安装失败。
+        if (error instanceof AcpEnvironmentError && error.code === ACP_ENV_ERROR.BUSY) return reject(429, error.message, ACP_ENV_ERROR.BUSY)
         if (installingNow) return reject(502, "安装或复检失败，请检查目标主机的 Node.js、npm、网络和安装权限后重新检测")
         return reject(502, "检测失败，请确认这台电脑上的 Daemon 正在运行，并查看 Daemon 日志后重试")
       } finally {

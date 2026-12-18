@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AcpEnableControl, AcpRowActions, AcpWorkspaceActions, AcpWorkspaceProvider, TestConnectionActions } from './AcpWorkspacePanels'
+import { AcpEnableControl, AcpRowActions, AcpWorkspaceActions, AcpWorkspaceProvider, ConfigureDialog, TestConnectionActions } from './AcpWorkspacePanels'
 import { AcpHostPanel, AcpHostRow, AcpRevokeConfirm, EnvironmentChoices, EnvironmentList, HostConnectionHint } from './AcpSetupDialog'
 import type { AcpDaemonInfo, AcpHost, AcpNodeState, AcpUpgradeWait, AcpWorkspaceView } from './acpWorkspace'
 
@@ -243,6 +243,33 @@ describe('我的电脑面板', () => {
     const html = panel({ ...workspace, hosts: [], profiles: [], nodes: {} })
     expect(html).toContain('还没有电脑')
     expect(html).toContain('添加电脑')
+  })
+})
+
+describe('助手配置对话框', () => {
+  const ctx = {
+    workspace, locked: false, saving: false,
+    save: async () => 'success' as const,
+    saveIdentity: async () => 'success' as const,
+    saveSharing: async () => 'success' as const,
+    reload: async () => {},
+  }
+
+  it('工作目录保留原输入框 id，并换成可浏览的目录输入框', () => {
+    const html = renderToStaticMarkup(createElement(ConfigureDialog, {
+      agent: { id: 'writer', name: '写作助手' }, profile: workspace.profiles[0]!, ctx, close: vi.fn(),
+    }))
+    expect(html).toContain('id="assistant-cwd"')
+    expect(html).toContain('value="C:\\writer"')
+    expect(html).toContain('assistant-cwd-description')
+    expect(html).toContain('从这台电脑的目录里逐级选择，或直接输入绝对路径；更换电脑后需重新填写')
+    const browse = (html.match(/<button\b.*?<\/button>/gs) ?? []).find(item => item.includes('浏览'))
+    expect(browse).toBeDefined()
+    expect(browse).toContain('aria-expanded="false"')
+    // 配置弹窗没有环境检测 / 安装入口，电脑在线时可以直接浏览。
+    expect(browse).not.toContain('disabled=""')
+    expect(html).not.toContain('assistant-cwd-hint')
+    expect(html).not.toContain('此电脑')
   })
 })
 

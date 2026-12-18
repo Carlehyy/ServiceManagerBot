@@ -79,6 +79,23 @@ describe('新增助手对话框', () => {
     expect(button(render(), '我的电脑')).not.toContain('disabled=""')
   })
 
+  it('工作目录保留原输入框 id，并换成可浏览的目录输入框', () => {
+    const html = render()
+    expect(html).toContain('id="acp-create-cwd"')
+    expect(html).toContain('acp-create-cwd-description')
+    expect(html).toContain('从这台电脑的目录里逐级选择，或直接输入绝对路径')
+    const browse = button(html, '浏览')
+    expect(browse).toContain('aria-expanded="false"')
+    // 选中电脑后会立刻开始环境检测（测试里不执行 effect，因此一直处于“检测中”）：浏览按钮禁用但可手输。
+    expect(browse).toContain('disabled=""')
+    expect(html).toContain('id="acp-create-cwd-hint"')
+    expect(html).toContain('这台电脑正在检测或安装环境，完成后再浏览；也可以直接输入完整路径')
+    expect(html).toContain('aria-describedby="acp-create-cwd-description acp-create-cwd-hint"')
+    // 输入框不被自动预填：创建目录完全来自使用者输入或点选。
+    expect(html).toContain('value=""')
+    expect(html).not.toContain('此电脑')
+  })
+
   it('新增模式没有电脑时只给添加入口，不检测环境', () => {
     const html = render({ workspace: { ...workspace, hosts: [], nodes: {} } })
     expect(html).toContain('先添加一台电脑')

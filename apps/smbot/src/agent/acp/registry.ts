@@ -102,11 +102,13 @@ export class AcpRegistry {
         const isOffline = offline.has(profile.id)
         const generation = this.daemon?.generation(host.id) ?? 0
         const before = previous?.get(profile.id)
-        // 只换代发生变化的助手（含上下线翻转、节点重新配对）；改回原配置也不能复用更早一代的会话。
+        const runtimeProfile = { ...profile, shared: undefined }
+        const beforeRuntimeProfile = before ? { ...before.profile, shared: undefined } : undefined
+        // 共享开关只影响列表发现，不改变运行配置或在途会话代次。
         const unchanged = before !== undefined && before.offline === isOffline && before.nodeGeneration === generation
-          && JSON.stringify([before.profile, hostIdentity(before.host)]) === JSON.stringify([profile, hostIdentity(host)])
+          && JSON.stringify([beforeRuntimeProfile, hostIdentity(before.host)]) === JSON.stringify([runtimeProfile, hostIdentity(host)])
         const fingerprint = unchanged ? before.fingerprint
-          : createHash("sha256").update(JSON.stringify(["managed", ++this.epoch, profile, hostIdentity(host), isOffline, generation])).digest("hex")
+          : createHash("sha256").update(JSON.stringify(["managed", ++this.epoch, runtimeProfile, hostIdentity(host), isOffline, generation])).digest("hex")
         agents.set(profile.id, { id: profile.id, name: profile.name, profile, host, ownerId: profile.ownerId, offline: isOffline, nodeGeneration: generation, fingerprint })
       }
     }

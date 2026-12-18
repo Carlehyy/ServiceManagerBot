@@ -6,7 +6,8 @@ import path from "node:path"
 import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
 import {
-  DAEMON_CLOSE, DAEMON_PAIRING_CODE_RE, type DaemonInspectResult, type DaemonInstallResult,
+  DAEMON_CLOSE, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
+  type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import { DaemonHub, DaemonHubError, type DaemonUpgradeOutcome } from "./daemon-hub.js"
 import { readDaemonExe, readDaemonRelease, type DaemonRelease } from "./daemon-release.js"
@@ -36,6 +37,8 @@ export const ACP_HOST_BUSY = "acp_host_busy"
 /** 环境检测与安装的超时：安装要下载 npm 包，给足时间。 */
 export const DAEMON_INSPECT_TIMEOUT_MS = 60_000
 export const DAEMON_INSTALL_TIMEOUT_MS = 600_000
+/** 列目录的超时：比 Daemon 侧的 10 秒长，留出排队与回传的余量。 */
+export const DAEMON_LIST_DIRS_TIMEOUT_MS = 15_000
 
 /** 管理接口可直接回给页面的错误：status 是 HTTP 状态码，error 是机器可读的原因码。 */
 export class AcpDaemonError extends Error {
@@ -444,6 +447,16 @@ export class AcpDaemonService implements AcpDaemonChannel {
     if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择 ZCode、CodeAgent 或 DeepSeek")
     const record = this.nodeFor(hostId)
     return this.hub!.rpc(record.nodeId, "install", { preset }, DAEMON_INSTALL_TIMEOUT_MS)
+  }
+
+  /** 列出这台电脑上一个目录的下一级文件夹；页大小由平台固定，请求不能改。 */
+  async listDirs(hostId: string, params: { path: string | null; offset: number }): Promise<DaemonListDirsResult> {
+    const record = this.nodeFor(hostId)
+    return this.hub!.rpc(
+      record.nodeId, "listDirs",
+      { path: params.path, offset: params.offset, limit: DAEMON_LIST_DIRS_PAGE },
+      DAEMON_LIST_DIRS_TIMEOUT_MS,
+    )
   }
 
   // ----- 注册表入口 -----------------------------------------------------------

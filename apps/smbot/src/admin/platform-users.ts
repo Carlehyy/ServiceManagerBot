@@ -47,6 +47,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/test",
   "/api/admin/acp/environments",
   "/api/admin/acp/environments/install",
+  "/api/admin/acp/directories",
   "/api/admin/acp/hosts/pairing",
   "/api/admin/acp/pairing/:code",
   "/api/admin/acp/hosts/:hostId/revoke",
@@ -59,6 +60,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/digital-employee/conversations/:id/events",
   "/api/admin/digital-employee/conversations/:id/asks/:askId/answer",
   "/api/admin/digital-employee/conversations/:id/cancel",
+  "/api/admin/acp/assistants/:id/share",
 ]
 
 /** 无需登录即可访问。 */

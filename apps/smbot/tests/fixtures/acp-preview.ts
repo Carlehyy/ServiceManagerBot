@@ -20,6 +20,13 @@
  * - 共享角色只能绑定管理员名下的助手：注册表的归属判定与 http/server.ts 一样接到本夹具的合成账号库。
  *   默认不启动 Daemon 接入（电脑一律按离线）；开启 ACP_PREVIEW_DAEMON 时只在本机回环端口上监听，
  *   由测试用的假 Daemon 连接，环境检测与安装仍走内存假通道，不接触任何真实主机。
+ * - 目录浏览（POST /api/admin/acp/directories）的接线方式由 ACP_PREVIEW_DIRECTORIES 决定：
+ *     tree（未开 ACP_PREVIEW_DAEMON 时的缺省）  内存合成目录树：盘符 C:/D:、多级目录、空目录、无权限目录、
+ *                                              已被删除的目录，以及一个有 250 个子目录的分页目录；
+ *     upgrade（ACP_PREVIEW_DAEMON=1 时的缺省）  演示旧版 Daemon：一律 409 daemon_upgrade_required；
+ *     rpc（须同时 ACP_PREVIEW_DAEMON=1）         不注入合成实现，由连上来的 Daemon 实际列目录。
+ *   预览不主动启动任何 Daemon 连接，合成电脑缺省是离线的：界面上的「浏览」按钮只在电脑在线时可用，
+ *   要在界面里验收目录浏览，用 rpc 方式并让一个隔离的真实 Daemon 配对连上来。
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
@@ -73,6 +80,8 @@ import { acpPresetIds } from "../../src/agent/acp/launch.js"
 import { publicKeyFingerprint, type DaemonTlsMaterial } from "../../src/agent/acp/daemon-tls.js"
 import { ACP_WORKSPACE_FILE, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace } from "../../src/agent/acp/workspace.js"
 import { createAcpEnvironments, type AcpEnvironments } from "../../src/agent/acp/environments.js"
+import { ACP_DIRECTORY_ERROR, directoryError, type AcpDirectories, type DirectoryPage } from "../../src/agent/acp/directories.js"
+import { DAEMON_LIST_DIRS_PAGE } from "../../src/agent/acp/daemon-protocol.js"
 import { LocalAcpConnection } from "./local-acp.js"
 import { startDaemonHarness, type DaemonHarness } from "./daemon-harness.js"
 import { AgentSessionStore } from "../../src/agent/session-store.js"
@@ -120,6 +129,11 @@ const DAEMON_MODE = process.env.ACP_PREVIEW_DAEMON === "1"
 const DAEMON_RELEASE_VERSION = process.env.ACP_PREVIEW_DAEMON_RELEASE_VERSION?.trim() || "0.2.0"
 /** 假 Daemon 上报的旧版本：与安装包版本不同，页面才会显示升级入口。 */
 const DAEMON_FAKE_VERSION = "0.1.0"
+/**
+ * 目录浏览的接线方式：tree = 内存合成目录树；upgrade = 站在旧版 Daemon 的角度一律回「需升级」；
+ * rpc = 不注入合成实现，走真实 Daemon 通道（由连上来的 Daemon 实际列目录，须同时开启 ACP_PREVIEW_DAEMON）。
+ */
+const DIRECTORIES_MODE = process.env.ACP_PREVIEW_DIRECTORIES?.trim() || (DAEMON_MODE ? "upgrade" : "tree")
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
 
@@ -299,6 +313,58 @@ function previewEnvironments(): AcpEnvironments {
   })
 }
 
+/** 目录浏览用的合成 home 与滚动续页目录的子目录数。 */
+const PREVIEW_HOME = "C:\\Users\\demo"
+const PREVIEW_MANY = 250
+
+/** 内存目录树（键是规范化路径，值是下一级文件夹名）；绝不读真实文件系统。 */
+const PREVIEW_TREE: ReadonlyMap<string, readonly string[]> = new Map([
+  ["C:\\", ["Users", "work", "中文 目录", "空目录", "无权限目录"]],
+  ["C:\\Users", ["demo"]],
+  ["C:\\Users\\demo", ["Documents", "Downloads"]],
+  ["C:\\work", ["demo-project", "gone", "many"]],
+  ["C:\\work\\demo-project", ["docs", "src", "中文 文件夹"]],
+  ["C:\\work\\demo-project\\docs", []],
+  ["C:\\work\\demo-project\\src", []],
+  ["C:\\中文 目录", []],
+  ["C:\\空目录", []],
+  ["D:\\", ["backup", "projects"]],
+  ["D:\\backup", []],
+  ["D:\\projects", []],
+])
+
+/** 按合成树生成一页；无权限目录与已被删除的目录演示 Daemon 的两种固定失败。 */
+function previewDirectoryPage(path: string | null, offset: number): DirectoryPage {
+  if (path === null) {
+    return {
+      path: null, home: PREVIEW_HOME,
+      entries: [{ name: "C:", path: "C:\\" }, { name: "D:", path: "D:\\" }],
+      total: 2, nextOffset: null,
+    }
+  }
+  if (path === "C:\\无权限目录") throw directoryError(ACP_DIRECTORY_ERROR.DENIED)
+  if (path === "C:\\work\\gone") throw directoryError(ACP_DIRECTORY_ERROR.NOT_FOUND)
+  const names = path === "C:\\work\\many"
+    ? Array.from({ length: PREVIEW_MANY }, (_, index) => `item-${String(index + 1).padStart(3, "0")}`)
+    : PREVIEW_TREE.get(path)
+  if (names === undefined) throw directoryError(ACP_DIRECTORY_ERROR.NOT_FOUND)
+  const slice = names.slice(offset, offset + DAEMON_LIST_DIRS_PAGE)
+  const next = offset + slice.length < names.length ? offset + slice.length : null
+  return {
+    path, home: null,
+    entries: slice.map(name => ({ name, path: `${path}\\${name}` })),
+    total: names.length, nextOffset: next,
+  }
+}
+
+/** 目录浏览的合成实现；upgrade 方式站在旧版 Daemon 的角度一律回「需升级」。 */
+function previewDirectories(): AcpDirectories {
+  if (DIRECTORIES_MODE === "upgrade") {
+    return { async list() { throw directoryError(ACP_DIRECTORY_ERROR.UPGRADE) } }
+  }
+  return { async list(_hostId, { path, offset }) { return previewDirectoryPage(path, offset) } }
+}
+
 /**
  * 成员角色的合成账号：管理员访问平台页面会被路由带回 /admin/users（既有设计），
  * 所以「我的电脑 / 添加电脑」这些页面只能用成员账号打开。先建账号再改成固定口令，
@@ -348,6 +414,8 @@ function cleanupPreviewDir(baseDir: string): void {
 }
 
 async function main(): Promise<void> {
+  if (!["tree", "upgrade", "rpc"].includes(DIRECTORIES_MODE)) throw new Error(`ACP_PREVIEW_DIRECTORIES 只能是 tree / upgrade / rpc（当前：${DIRECTORIES_MODE}）`)
+  if (DIRECTORIES_MODE === "rpc" && !DAEMON_MODE) throw new Error("ACP_PREVIEW_DIRECTORIES=rpc 需要同时设置 ACP_PREVIEW_DAEMON=1")
   const taken = new Set<number>()
   const callback = await pickPort("ACP_PREVIEW_CALLBACK_PORT", taken)
   const admin = await pickPort("ACP_PREVIEW_ADMIN_PORT", taken)
@@ -561,6 +629,8 @@ async function main(): Promise<void> {
       auth,
       hostDiagnostics: false,
       acpEnvironments: previewEnvironments(),
+      // rpc 方式不注入：让目录接口落到真实 Daemon 通道，由连上来的 Daemon 实际列目录。
+      ...(DIRECTORIES_MODE === "rpc" ? {} : { acpDirectories: previewDirectories() }),
       // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。
       ...(daemon ? { acpDaemon: daemon.service } : {}),
       dataMode: bot.mode,
@@ -587,10 +657,17 @@ async function main(): Promise<void> {
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
+  if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
+  console.log("  目录浏览：", DIRECTORIES_MODE === "tree"
+    ? `内存合成目录树（home=${PREVIEW_HOME}，C:\\work\\many 共 ${PREVIEW_MANY} 项分两页）`
+    : DIRECTORIES_MODE === "upgrade"
+      ? "演示旧版 Daemon，POST /api/admin/acp/directories 一律 409 daemon_upgrade_required"
+      : "走真实 Daemon 通道，由连上来的 Daemon 实际列目录（POST /api/admin/acp/directories）")
   if (daemon) {
     console.log(`  Daemon 接入：${daemon.url}（TLS，安装包 ${daemon.release?.version ?? "-"}，公钥指纹 ${daemon.tls?.fingerprint ?? "-"}）`)
-    console.log(`  假 Daemon 缺省版本：${DAEMON_FAKE_VERSION}（与安装包版本不同才会出现升级入口）`)
-    console.log(`  Daemon 安装包：${daemon.releaseDir}`)
+    console.log("  假 Daemon 缺省版本：", DAEMON_FAKE_VERSION, "（与安装包版本不同才会出现升级入口）")
+    console.log("  Daemon 安装包：", daemon.releaseDir, "（随机字节的假包：页面上的整条安装命令不要执行，只用本地构建的 smbot-daemon.exe 配对）")
+    console.log("  预览不主动启动任何 Daemon 连接，合成电脑缺省离线：要在界面里点「浏览」，需让一个隔离的真实 Daemon 配对连上来")
   } else {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
   }

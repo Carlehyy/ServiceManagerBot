@@ -25,6 +25,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AcpPairingDialog } from './AcpPairingDialog'
+import { AcpCwdInput } from './AcpCwdInput'
 import {
   ACP_NAME_MAX, acpHostComputerText, acpHostOsText, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, acpUpgradeState, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
@@ -322,6 +323,8 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
   const environments = fixedAgentEnvironments(inspection?.environments ?? [])
   const disabled = locked || Boolean(installing)
   const busy = saving || Boolean(installing)
+  /** 环境检测 / 安装正在占用这台电脑：目录浏览要等它结束，避免与检测争同一个 Daemon 请求通道。 */
+  const daemonBusy = Boolean(host) && (!current || Boolean(installing))
   const selected = environments.find(item => item.id === preset && item.installed)
   const cwdError = host ? hostCwdError(cwd) : null
   const draft = host ? newAssistantForm(workspace, name, host.id, preset, cwd, inspection) : null
@@ -536,11 +539,12 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
             onChange={event => { setName(event.target.value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
         </Field>
         <Field data-invalid={Boolean(cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="acp-create-cwd">远程工作目录</FieldLabel>
-          <Input id="acp-create-cwd" value={cwd} disabled={disabled || !host} className="font-mono" spellCheck={false}
+          <AcpCwdInput id="acp-create-cwd" value={cwd} hostId={host?.id ?? ''} online={acpNodeOnline(node)}
+            busy={daemonBusy} disabled={disabled || !host}
+            className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
             aria-invalid={Boolean(cwd.trim() && cwdError) || undefined} aria-describedby={cwd.trim() && cwdError ? 'acp-create-cwd-description acp-create-cwd-error' : 'acp-create-cwd-description'}
-            placeholder="C:\\work\\project"
-            onChange={event => { setCwd(event.target.value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
-          <FieldDescription id="acp-create-cwd-description">请输入这台电脑上的绝对目录，创建前会校验路径格式。</FieldDescription>
+            onChange={value => { setCwd(value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
+          <FieldDescription id="acp-create-cwd-description">从这台电脑的目录里逐级选择，或直接输入绝对路径。</FieldDescription>
           {cwd.trim() && cwdError && <FieldError id="acp-create-cwd-error">{cwdError}</FieldError>}
         </Field>
       </FieldGroup>}

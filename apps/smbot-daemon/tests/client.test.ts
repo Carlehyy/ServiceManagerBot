@@ -5,8 +5,9 @@
  */
 import { gunzipSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
-import { readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import os from "node:os"
+import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { DAEMON_PROTOCOL_VERSION } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { DaemonClient, type DaemonClientOptions, type StopReason } from "../src/client.js"
@@ -14,6 +15,7 @@ import { createMemoryLogger, silentLogger, type Logger } from "../src/log.js"
 import type { CommandRunner } from "../src/rpc.js"
 import type { StreamLauncher } from "../src/streams.js"
 import type { UpdateManager } from "../src/update.js"
+import { DAEMON_VERSION } from "../src/version.js"
 import { parseServerAddress, publicKeyFingerprint } from "../src/transport.js"
 import {
   isProcessAlive,
@@ -34,11 +36,20 @@ const INSPECT_MARK = "__SMBOT_ACP_ENV__"
 
 const clients: DaemonClient[] = []
 const platforms: FakePlatform[] = []
+/** `listDirs` 用例的临时工作目录。 */
+const dirs: string[] = []
 
 afterEach(async () => {
   for (const client of clients.splice(0)) client.stop("stopped")
   for (const platform of platforms.splice(0)) await platform.close()
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+function makeDir(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "smbot-client-dirs-"))
+  dirs.push(dir)
+  return dir
+}
 
 /** 假启动器：直接跑 node + 假 ACP 脚本。 */
 const launcher: StreamLauncher = async () => ({ file: process.execPath, args: [FIXTURE], env: {} })
@@ -85,7 +96,7 @@ function createClient(
     endpoint: parseServerAddress(platform.url),
     authorization: options.authorization ?? "Bearer test-token",
     pin: options.pin ?? "0".repeat(64),
-    version: "0.1.0",
+    version: DAEMON_VERSION,
     computerName: "TEST-PC",
     log: options.log ?? silentLogger,
     runner: options.runner ?? fakeRunner(() => ({ stdout: "" })),
@@ -113,7 +124,7 @@ async function setup(options: Parameters<typeof createClient>[1] = {}): Promise<
 async function handshake(context: Context, expectedAuthorization = "Bearer test-token") {
   const peer = await context.platform.nextPeer()
   const hello = await peer.waitFor("hello")
-  expect(hello).toMatchObject({ t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: "0.1.0", computerName: "TEST-PC" })
+  expect(hello).toMatchObject({ t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: DAEMON_VERSION, computerName: "TEST-PC" })
   expect(String(peer.headers.authorization)).toBe(expectedAuthorization)
   peer.send({
     t: "welcome",
@@ -188,7 +199,7 @@ describe("DaemonClient", () => {
         endpoint: parseServerAddress(platform.url),
         authorization: "Bearer test-token",
         pin: publicKeyFingerprint(readFileSync(TLS_CERT_PATH, "utf8")),
-        version: "0.1.0",
+        version: DAEMON_VERSION,
         computerName: "TEST-PC",
         log: silentLogger,
         runner: fakeRunner(() => ({ stdout: "" })),
@@ -321,6 +332,45 @@ describe("DaemonClient", () => {
     const peer = await handshake(context)
     peer.send({ t: "rpc", id: "r4", method: "shell", params: {} })
     expect(await peer.waitFor("rpc.result")).toMatchObject({ ok: false, error: { code: "daemon_not_supported" } })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("rpc listDirs 列出工作目录的下一级文件夹", async () => {
+    const root = makeDir()
+    mkdirSync(path.join(root, "docs", "nested"), { recursive: true })
+    mkdirSync(path.join(root, "src"))
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r6", method: "listDirs", params: { path: root } })
+    const reply = await peer.waitFor("rpc.result")
+    expect(reply).toMatchObject({
+      t: "rpc.result",
+      id: "r6",
+      ok: true,
+      result: { path: root, home: null, total: 2, nextOffset: null },
+    })
+    const result = reply.result as { entries: { name: string; path: string }[] }
+    expect(result.entries).toEqual([
+      { name: "docs", path: path.win32.join(root, "docs") },
+      { name: "src", path: path.win32.join(root, "src") },
+    ])
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("rpc listDirs 路径非法回 daemon_invalid_path", async () => {
+    const context = await setup()
+    const running = context.run()
+    const peer = await handshake(context)
+    peer.send({ t: "rpc", id: "r7", method: "listDirs", params: { path: "C:\\a\\..\\b" } })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({
+      t: "rpc.result",
+      id: "r7",
+      ok: false,
+      error: { code: "daemon_invalid_path" },
+    })
     context.client.stop("stopped")
     await running
   })
