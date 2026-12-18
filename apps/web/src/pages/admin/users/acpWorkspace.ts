@@ -59,7 +59,7 @@ export type AcpNodeState = {
   daemonVersion: string | null
   /** 目标机计算机名。 */
   computerName: string | null
-  /** 展示用系统名，如 "Windows 10.0.22631"。 */
+  /** 展示用系统名，由后端按内部版本号映射，如 "Windows 11（10.0.22631）"。 */
   os: string | null
   update: AcpNodeUpdate | null
   /** 最近一次升级的持久结果；老后端不返回时视为没有结果。 */

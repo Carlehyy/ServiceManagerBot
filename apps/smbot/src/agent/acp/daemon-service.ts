@@ -111,8 +111,23 @@ function hostName(value: unknown): string {
   return name
 }
 
-/** 节点上报的系统写成页面显示的一行，例如「Windows 10.0.22631」。 */
-function osText(os: { name: string; release: string }): string {
+/**
+ * Windows 的 os.release() 在 Windows 10 与 11 上都是「10.0.<内部版本号>」，按内部版本号区分：
+ * 22000 起是 Windows 11，10240 起不足 22000 是 Windows 10；其余取值认不出，返回 null。
+ */
+function windowsProductName(release: string): "Windows 10" | "Windows 11" | null {
+  const build = /^10\.0\.(\d{1,6})$/.exec(release)?.[1]
+  if (build === undefined) return null
+  return Number(build) >= 22000 ? "Windows 11" : Number(build) >= 10240 ? "Windows 10" : null
+}
+
+/**
+ * 节点上报的系统写成页面显示的一行。Windows 带上产品名并保留原始版本号，例如「Windows 11（10.0.22631）」；
+ * 其它系统原样拼接，例如「linux 5.15.0-91-generic」。Windows Server 与桌面版共用内部版本号，这里不单独区分。
+ */
+export function osText(os: { name: string; release: string }): string {
+  const product = os.name === "windows" ? windowsProductName(os.release) : null
+  if (product !== null) return `${product}（${os.release}）`
   return `${os.name === "windows" ? "Windows" : os.name} ${os.release}`.trim()
 }
 

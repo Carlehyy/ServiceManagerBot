@@ -36,7 +36,7 @@ describe("Daemon 通道冒烟", () => {
     const saved = JSON.parse(readFileSync(path.join(h.registry.configDir, "acp-workspace.json"), "utf8"))
     expect(saved.version).toBe(3)
     expect(saved.hosts).toEqual([expect.objectContaining({ id: pairing.hostId, ownerId: 1, name: "我的工作电脑", kind: "daemon", os: "windows" })])
-    expect(h.service.nodeViews(h.registry.workspace.read().hosts)[pairing.hostId]).toMatchObject({ state: "online", computerName: "SMOKE-PC", os: "Windows 10.0.22631" })
+    expect(h.service.nodeViews(h.registry.workspace.read().hosts)[pairing.hostId]).toMatchObject({ state: "online", computerName: "SMOKE-PC", os: "Windows 11（10.0.22631）" })
 
     const revision = h.registry.workspace.read().revision
     writeWorkspace(h.registry.configDir, {

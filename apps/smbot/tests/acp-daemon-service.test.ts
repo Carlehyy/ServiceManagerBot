@@ -8,7 +8,7 @@ import os from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import {
-  AcpDaemonError, DAEMON_UNAVAILABLE_INFO, AcpDaemonService, type AcpPairingView,
+  AcpDaemonError, DAEMON_UNAVAILABLE_INFO, AcpDaemonService, type AcpPairingView, osText,
 } from "../src/agent/acp/daemon-service.js"
 import { DAEMON_RPC_ERROR, type PlatformFrame } from "../src/agent/acp/daemon-protocol.js"
 import { DAEMON_RELEASE_FILE } from "../src/agent/acp/daemon-release.js"
@@ -279,7 +279,7 @@ describe("配对完成、重新配对与撤销", () => {
     const views = viewsOf(h)
     expect(views[hostId]).toMatchObject({
       state: "online", lastSeenAt: expect.any(Number), daemonVersion: "0.1.0", computerName: "WORK-PC",
-      os: "Windows 10.0.22631", update: null,
+      os: "Windows 11（10.0.22631）", update: null,
     })
   })
 
@@ -438,13 +438,13 @@ describe("节点视图里的握手事实", () => {
     // 在线时是连接最近一次活动的时间（不是 null，也不取登记里的旧值）。
     const view = viewsOf(h)[hostId]
     expect(view).toMatchObject({
-      state: "online", computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10.0.19045",
+      state: "online", computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10（10.0.19045）",
     })
     expect(view?.lastSeenAt).toBeTypeOf("number")
     expect(Date.now() - (view?.lastSeenAt ?? 0)).toBeLessThan(5_000)
     // hello 同时落进登记：离线后仍然能读到这台电脑的事实。
     expect(h.service.nodes.byHost(hostId)).toMatchObject({
-      computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10.0.19045", lastSeenAt: clock.toISOString(),
+      computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10（10.0.19045）", lastSeenAt: clock.toISOString(),
     })
   })
 
@@ -453,7 +453,7 @@ describe("节点视图里的握手事实", () => {
     daemon!.close()
     await waitUntil(() => h.service.nodes.byHost(hostId)?.lastSeenAt === clock.toISOString(), 5_000, "离线时间")
     expect(viewsOf(h)[hostId]).toMatchObject({
-      state: "offline", lastSeenAt: clock.getTime(), computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10.0.19045",
+      state: "offline", lastSeenAt: clock.getTime(), computerName: "ONLINE-PC", daemonVersion: "0.3.0", os: "Windows 10（10.0.19045）",
     })
   })
 
@@ -462,6 +462,24 @@ describe("节点视图里的握手事实", () => {
     h.service.nodes.create({ ownerId: 2, hostId: freshHostId })
     expect(h.service.nodeViews([{ id: freshHostId, ownerId: 2, name: "从未上线", kind: "daemon", os: "windows" }])[freshHostId])
       .toMatchObject({ state: "offline", lastSeenAt: null, daemonVersion: null, computerName: null, os: null })
+  })
+})
+
+describe("系统显示名", () => {
+  it("Windows 按内部版本号区分 10 与 11，并保留原始版本号", () => {
+    // os.release() 在 Windows 10 与 11 上都是 10.0.<内部版本号>，只看主次版本号分不出来。
+    for (const build of ["22000", "22621", "22631", "26100", "26200"]) {
+      expect(osText({ name: "windows", release: `10.0.${build}` })).toBe(`Windows 11（10.0.${build}）`)
+    }
+    for (const build of ["10240", "14393", "17763", "19045"]) {
+      expect(osText({ name: "windows", release: `10.0.${build}` })).toBe(`Windows 10（10.0.${build}）`)
+    }
+  })
+
+  it("认不出的 Windows 版本号与其它系统原样拼接", () => {
+    expect(osText({ name: "windows", release: "10.0.9841" })).toBe("Windows 10.0.9841")
+    expect(osText({ name: "linux", release: "5.15.0-91-generic" })).toBe("linux 5.15.0-91-generic")
+    expect(osText({ name: "macos", release: "23.1.0" })).toBe("macos 23.1.0")
   })
 })
 

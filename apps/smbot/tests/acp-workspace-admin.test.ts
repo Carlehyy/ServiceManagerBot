@@ -259,7 +259,7 @@ describe("工作区视图里的 Daemon 状态", () => {
     expect(member.statusCode).toBe(200)
     expect(member.json().nodes).toEqual({
       "pc-a": expect.objectContaining({
-        state: "online", lastSeenAt: expect.any(Number), daemonVersion: "0.1.0", computerName: "MEMBER-PC", os: "Windows 10.0.22631", update: null, upgrade: null,
+        state: "online", lastSeenAt: expect.any(Number), daemonVersion: "0.1.0", computerName: "MEMBER-PC", os: "Windows 11（10.0.22631）", update: null, upgrade: null,
       }),
     })
     const admin = await w.get(`${SESSION_COOKIE}=${w.auth.createSession(1).token}`)
@@ -282,7 +282,7 @@ describe("工作区视图里的 Daemon 状态", () => {
     const view = await w.get(w.member)
     // 离线后仍显示最近一次 hello 上报的事实：页面不会因为断开而把电脑信息清空。
     expect(view.json().nodes["pc-a"]).toMatchObject({
-      state: "offline", daemonVersion: "0.1.0", computerName: "MEMBER-PC", os: "Windows 10.0.22631",
+      state: "offline", daemonVersion: "0.1.0", computerName: "MEMBER-PC", os: "Windows 11（10.0.22631）",
     })
     expect(typeof view.json().nodes["pc-a"].lastSeenAt).toBe("number")
   })
