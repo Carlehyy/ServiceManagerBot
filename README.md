@@ -9,7 +9,7 @@
 
 **正式运行形态是 TypeScript**：一个 Node 进程同时负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
 
-**ACP 是唯一 Agent 后端，助手运行在目标机的用户级 Daemon 上**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。后台「助手管理」只提供 **ZCode、CodeAgent 3.x、DeepSeek** 三种白名单预设；电脑只能经配对加入——平台生成配对码与安装命令，目标机上的 `smbot-daemon.exe`（Node SEA 单文件）主动出站连上平台的独立接入监听，经双向 WebSocket 通道完成环境检测与 Agent 执行。平台不登录任何主机，目标机不需要 OpenSSH Server；第一版只支持 Windows 10/11 目标机，协议层预留跨平台。登记存于 `eabot_config/acp-workspace.json`（现行 version 3，含账号归属、默认电脑标记，不含明文凭据），保存立即生效。角色分配与助手绑定由机主经 `PUT /api/admin/access-policy` 或修改配置维护。未绑定/未开通的角色回固定提示，不回落旧后端（见 `docs/architecture/local-acp.md`）。
+**ACP 是唯一 Agent 后端，助手运行在目标机的用户级 Daemon 上**：角色在权限策略里显式绑定登记的 ACP 助手才能答疑。后台「助手管理」只提供 **ZCode、CodeAgent 3.x、DeepSeek** 三种白名单预设；电脑只能经配对加入——平台生成配对码与安装命令，目标机上的 `smbot-daemon.exe`（Node SEA 单文件）主动出站连上平台的独立接入监听，经双向 WebSocket 通道完成环境检测与 Agent 执行。平台不登录任何主机，目标机不需要 OpenSSH Server；第一版只支持 Windows 10/11 目标机，协议层预留跨平台。登记存于 `eabot_config/acp-workspace.json`（现行 version 3，含账号归属、默认电脑标记，不含明文凭据），保存立即生效。新增或配置助手时，工作目录可以点「浏览」由目标电脑上的 Daemon 逐级列出文件夹后选择（只读、只列文件夹），手输照常可用；旧版 Daemon 会提示先升级。角色分配与助手绑定由机主经 `PUT /api/admin/access-policy` 或修改配置维护。未绑定/未开通的角色回固定提示，不回落旧后端（见 `docs/architecture/local-acp.md`）。
 
 **团队账号由管理员创建**：创建时可选 `admin` / `user`，默认普通成员（`user`）。普通成员只能查看、管理、配对、连接测试和使用自己名下的电脑与助手；管理员在服务端可访问全量资源，界面入口不在本次范围。团队账号角色与消息侧 `access_policy` 的人员角色和 Agent 绑定是两套职责；legacy / 共享角色只能绑定**处于启用状态的管理员账号名下**的助手，普通成员的个人助手不能进入共享角色。助手的「启用 / 停用」只表示配置是否允许接收请求，不代表电脑或 ACP 当前在线；独立「测试连接」窗口只执行 ACP `initialize` 与 `session/new`，不发送 prompt。电脑离线时提问会得到「所在的电脑未连接」固定提示。
 

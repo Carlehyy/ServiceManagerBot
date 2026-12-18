@@ -6,8 +6,12 @@
  *
  * 通道：Daemon 主动出站连接一个 WebSocket，一条连接承载三类流量——
  *   连接级：hello / welcome、升级协商；
- *   RPC：环境检测与安装，请求-应答；
+ *   RPC：按方法名分发的请求-应答，一个在途请求；
  *   流：每个 ACP Agent 进程一条双向流，ACP 帧按行原样搬运、不改写。
+ *
+ * RPC 的方法是封闭的登记表：平台下发的只有「方法名 + 参数」，绝不是命令或脚本。
+ * 新增一个能力 = 在这里登记方法与参数/结果类型 + Daemon 登记处理函数 + 平台加一个固定语义的接口；
+ * 通道、超时、配对与并发控制不用再动。不认识的方法 Daemon 回 daemon_not_supported。
  *
  * 鉴权只在升级请求头里：首次配对 `Authorization: Pair <code>`，
  * 之后每次 `Authorization: Bearer <token>`。令牌不出现在任何帧里。
@@ -60,6 +64,14 @@ export const DAEMON_RPC_ERROR = {
   SPAWN_FAILED: "daemon_spawn_failed",
   TIMEOUT: "daemon_timeout",
   FAILED: "daemon_failed",
+  /** 列目录：请求的路径不是带盘符的规范化绝对路径（相对路径、`..`、UNC、设备命名空间等）。 */
+  INVALID_PATH: "daemon_invalid_path",
+  /** 列目录：目录不存在。 */
+  NOT_FOUND: "daemon_not_found",
+  /** 列目录：Daemon 的运行账号无权读取该目录。 */
+  ACCESS_DENIED: "daemon_access_denied",
+  /** 列目录：目录条目过多，超出单次可列出的上限。 */
+  TOO_LARGE: "daemon_too_large",
 } as const
 export type DaemonRpcErrorCode = (typeof DAEMON_RPC_ERROR)[keyof typeof DAEMON_RPC_ERROR]
 
@@ -81,9 +93,47 @@ export interface DaemonInstallResult {
   tail: string
 }
 
-export type DaemonRpcMethod = "inspect" | "install"
-export type DaemonRpcParams = { inspect: Record<string, never>; install: { preset: string } }
-export type DaemonRpcResults = { inspect: DaemonInspectResult; install: DaemonInstallResult }
+/** 列目录：每页默认与上限条数。上限同时约束单帧大小。 */
+export const DAEMON_LIST_DIRS_PAGE = 200
+/** 列目录：目录内的条目总数超过这个数就不再列出（daemon_too_large），避免超大目录占用目标机资源。 */
+export const DAEMON_LIST_DIRS_MAX_ENTRIES = 50_000
+
+/**
+ * 列出某个目录的下一级文件夹，供使用者在平台上逐级选择工作目录。
+ * 只读：只返回文件夹的名称与完整路径，不涉及文件、不读取内容。
+ * path 为 null 时列出这台电脑的盘符根目录，并附带当前用户目录（home）供界面做快捷起点。
+ * 结果按名称排序后分页：total 是过滤后的总数，nextOffset 为 null 表示已到末尾。
+ */
+export interface DaemonListDirsParams {
+  path: string | null
+  /** 偏移量；省略或 0 为第一页 */
+  offset?: number
+  /** 本页条数；省略取默认值，超过上限按上限 */
+  limit?: number
+}
+
+export interface DaemonDirEntry {
+  /** 文件夹名；盘符是 `C:` 这样的形式 */
+  name: string
+  /** 规范化的完整路径；盘符是 `C:\` */
+  path: string
+}
+
+export interface DaemonListDirsResult {
+  /** 规范化的完整路径；列盘符时为 null */
+  path: string | null
+  /** 当前用户的用户目录；只在列盘符时返回，取不到为 null */
+  home: string | null
+  entries: DaemonDirEntry[]
+  /** 过滤与排序后的子目录总数 */
+  total: number
+  /** 下一页的偏移量；null 表示后面没有了 */
+  nextOffset: number | null
+}
+
+export type DaemonRpcMethod = "inspect" | "install" | "listDirs"
+export type DaemonRpcParams = { inspect: Record<string, never>; install: { preset: string }; listDirs: DaemonListDirsParams }
+export type DaemonRpcResults = { inspect: DaemonInspectResult; install: DaemonInstallResult; listDirs: DaemonListDirsResult }
 
 export const DAEMON_STREAM_ERROR = {
   INVALID_PARAMS: "invalid_params",

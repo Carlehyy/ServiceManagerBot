@@ -273,6 +273,39 @@ export async function hostEnvironments(revision: string, hostId: string, preset?
   return result
 }
 
+/** 目标电脑上的一个子文件夹；path 是后端规范化的完整路径。 */
+export type DirectoryEntry = { name: string; path: string }
+
+/**
+ * 目录列表的一页：path 为 null 表示盘符清单，home 是这台电脑当前用户的用户目录。
+ * nextOffset 不为 null 时还有下一页，续页把它当作 offset 再请求同一个 path。
+ */
+export type DirectoryPage = {
+  path: string | null
+  home: string | null
+  entries: DirectoryEntry[]
+  total: number
+  nextOffset: number | null
+}
+
+/** 列出目标电脑某个目录的下一级文件夹；路径与权限完全由后端与 Daemon 判定。 */
+export async function listHostDirectories(hostId: string, path: string | null, offset = 0): Promise<DirectoryPage> {
+  const result = await botApi<DirectoryPage>('POST', '/acp/directories', { hostId, path, offset })
+  if (!result || (result.path !== null && typeof result.path !== 'string')
+    || !Array.isArray(result.entries)
+    || typeof result.total !== 'number' || !Number.isFinite(result.total)
+    || result.entries.some(entry => !entry || typeof entry.name !== 'string' || typeof entry.path !== 'string')) {
+    throw new Error('未取得完整的目录列表，请重试。')
+  }
+  return {
+    path: result.path,
+    home: typeof result.home === 'string' && result.home ? result.home : null,
+    entries: result.entries,
+    total: result.total,
+    nextOffset: typeof result.nextOffset === 'number' && Number.isFinite(result.nextOffset) ? result.nextOffset : null,
+  }
+}
+
 /** 工作目录固定按 Windows 校验：Daemon 只接入 Windows 电脑。 */
 export function hostCwdError(cwd: string): string | null {
   const value = cwd.trim()

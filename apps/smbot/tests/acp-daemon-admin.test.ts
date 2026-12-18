@@ -502,6 +502,7 @@ describe("授权分类与成员可用路由", () => {
       "/api/admin/acp/hosts/:hostId/revoke",
       "/api/admin/acp/hosts/:hostId/default",
       "/api/admin/acp/hosts/:hostId/upgrade",
+      "/api/admin/acp/directories",
     ]
     for (const template of added) {
       expect(MEMBER_ROUTE_TEMPLATES).toContain(template)

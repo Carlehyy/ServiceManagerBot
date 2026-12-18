@@ -24,6 +24,7 @@ import {
   hostEnvironments,
   hostUsageText,
   hostsForAssistant,
+  listHostDirectories,
   newAssistantForm,
   presetsForHost,
   profileFormError,
@@ -440,6 +441,50 @@ describe('配对与电脑连接契约', () => {
     expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/hosts/dev/upgrade', { revision: 'r1' })
     vi.mocked(botApi).mockResolvedValueOnce({ ok: false })
     await expect(upgradeAcpHost('dev', 'r1')).rejects.toThrow('升级响应')
+  })
+})
+
+describe('目录列表契约', () => {
+  it('盘符请求 path 为 null，目录请求带 offset，响应收敛成可直接使用的分页', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce({
+      path: null, home: 'C:\\Users\\demo', entries: [{ name: 'C:', path: 'C:\\' }], total: 1, nextOffset: null,
+    })
+    await expect(listHostDirectories('dev', null)).resolves.toEqual({
+      path: null, home: 'C:\\Users\\demo', entries: [{ name: 'C:', path: 'C:\\' }], total: 1, nextOffset: null,
+    })
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/directories', { hostId: 'dev', path: null, offset: 0 })
+
+    vi.mocked(botApi).mockResolvedValueOnce({
+      path: 'C:\\work', home: null, entries: [{ name: 'project-a', path: 'C:\\work\\project-a' }], total: 3, nextOffset: 400,
+    })
+    await expect(listHostDirectories('dev', 'C:\\work', 200)).resolves.toMatchObject({ nextOffset: 400 })
+    expect(botApi).toHaveBeenLastCalledWith('POST', '/acp/directories', { hostId: 'dev', path: 'C:\\work', offset: 200 })
+  })
+
+  it('响应不完整时拒绝使用，缺失的可选字段按 null 处理', async () => {
+    vi.mocked(botApi).mockResolvedValueOnce({ path: 'C:\\work', entries: [{ name: 'a', path: 'C:\\work\\a' }], total: 1 })
+    const page = await listHostDirectories('dev', 'C:\\work')
+    expect(page).toEqual({ path: 'C:\\work', home: null, entries: [{ name: 'a', path: 'C:\\work\\a' }], total: 1, nextOffset: null })
+
+    for (const broken of [
+      {},
+      { path: null, entries: 'nope', total: 0 },
+      { path: null, entries: [], total: Number.NaN },
+      { path: null, entries: [{ name: 'a' }], total: 1 },
+      { path: 42, entries: [], total: 0 },
+    ]) {
+      vi.mocked(botApi).mockResolvedValueOnce(broken)
+      await expect(listHostDirectories('dev', null)).rejects.toThrow('目录列表')
+    }
+  })
+
+  it('后端错误原样透传，由目录浏览的调度器决定是否退避重试', async () => {
+    const error = new ApiError('这台电脑未连接', 409, 'daemon_host_offline')
+    vi.mocked(botApi).mockRejectedValueOnce(error)
+    await expect(listHostDirectories('dev', null)).rejects.toBe(error)
+    const busy = new ApiError('太频繁', 429)
+    vi.mocked(botApi).mockRejectedValueOnce(busy)
+    await expect(listHostDirectories('dev', 'C:\\work')).rejects.toBe(busy)
   })
 })
 
