@@ -95,7 +95,7 @@ export function EnvironmentChoices({ entries, selected, onSelect }: {
       {available.map(entry => <ToggleGroupItem key={entry.id} value={entry.id}>
         <span className="flex min-w-0 items-center gap-2"><span className="truncate">{entry.name}</span><Badge variant="outline">已检测到</Badge></span>
       </ToggleGroupItem>)}
-    </ToggleGroup> : <Alert variant="warning"><AlertTitle>当前电脑没有可用 Agent</AlertTitle><AlertDescription>请先在这台电脑上安装或查看安装说明。</AlertDescription></Alert>}
+    </ToggleGroup> : <Alert variant="warning"><AlertTitle>当前电脑没有可用 Agent</AlertTitle><AlertDescription>请点「我的电脑」，在这台电脑上安装或查看安装说明。</AlertDescription></Alert>}
     {missing.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
       <span className="inline-flex items-center gap-1"><CircleDashed aria-hidden />未检测到</span>
       {missing.map(item => <Badge key={item.id} variant="outline">{item.name}</Badge>)}
@@ -485,50 +485,49 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
         <DialogTitle>{managing ? '我的电脑' : '新增远程助手'}</DialogTitle>
         <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备三种 Agent 的运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
       </DialogHeader>
-      {managing ? <div className="flex min-w-0 flex-col gap-4">
-        <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending}
-          upgradeWait={upgradeWait}
-          onAdd={addComputer} onInspect={inspect} onSetDefault={host => void toggleDefault(host)}
-          onUpgrade={host => void upgrade(host)} onRepair={host => { setMessage(''); setPairing(host) }}
-          onRevoke={host => { setMessage(''); setRevoking(host) }} onDelete={setDeleting} />
-        {host && <Frame spacing="sm">
-          <FrameHeader className="gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <FrameTitle role="heading" aria-level={2}>Agent 运行环境</FrameTitle>
-                {inspection && <Badge variant="outline" className="tabular-nums">已检测到 {environments.filter(item => item.installed).length} 项</Badge>}
-              </div>
-              <div className="flex items-center gap-1">
-                {!managing && <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setMode('hosts')}>我的电脑</Button>}
-                <Button type="button" size="sm" variant="ghost" disabled={disabled || !current} onClick={retryInspection}><RefreshCw data-icon="inline-start" />重新检测</Button>
-              </div>
-            </div>
-            <FrameDescription>{host.name} · 安装或选择环境后，可继续新增助手。{!acpNodeOnline(node) && ' 这台电脑当前未连接。'}</FrameDescription>
-          </FrameHeader>
-          <FramePanel className="flex min-w-0 flex-col gap-3">
-            {!current && <EnvironmentLoading />}
-            {current?.error && <Alert variant="destructive">
-              <AlertTitle>电脑检测失败</AlertTitle>
-              <AlertDescription>{current.error}</AlertDescription>
-              <AlertAction><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryInspection}>重试</Button></AlertAction>
-            </Alert>}
-            {inspection && (managing
-              ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onInstall={setInstall} />
-              : <EnvironmentChoices entries={environments} selected={preset} onSelect={useEnvironment} />)}
-            {installing && <Alert variant="info" role="status">
-              <Spinner />
-              <AlertTitle>正在安装</AlertTitle>
-              <AlertDescription>完成后将自动重新检测，请保持此页面打开。</AlertDescription>
-            </Alert>}
-          </FramePanel>
-        </Frame>}
-      </div> : hosts.length ? <Field>
+      {managing ? <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending}
+        upgradeWait={upgradeWait}
+        onAdd={addComputer} onInspect={inspect} onSetDefault={host => void toggleDefault(host)}
+        onUpgrade={host => void upgrade(host)} onRepair={host => { setMessage(''); setPairing(host) }}
+        onRevoke={host => { setMessage(''); setRevoking(host) }} onDelete={setDeleting} /> : hosts.length ? <Field>
         <FieldLabel>电脑</FieldLabel>
         <AssistantHostSelect hosts={hosts} nodes={nodes} hostId={hostId} onSelect={selectHost} disabled={disabled} />
         <FieldDescription>新助手的归属由服务端设为当前创建者，不能借用其他成员的电脑。</FieldDescription>
         {host && <HostConnectionHint node={node} />}
       </Field> : <EmptyState icon={<Server />} title="先添加一台电脑" desc="在要运行的电脑上安装 Daemon，配对后即可创建助手。"
         action={<Button type="button" disabled={disabled} onClick={addComputer}><Plus data-icon="inline-start" />添加电脑</Button>} />}
+      {/* Agent 环境区两种模式共用：新增模式靠它选预设。并进上面的模式分支会让新增模式选不了 Agent，创建按钮永远不可用。 */}
+      {host && <Frame spacing="sm">
+        <FrameHeader className="gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <FrameTitle role="heading" aria-level={2}>{managing ? 'Agent 运行环境' : '选择 Agent'}</FrameTitle>
+              {inspection && <Badge variant="outline" className="tabular-nums">已检测到 {environments.filter(item => item.installed).length} 项</Badge>}
+            </div>
+            <div className="flex items-center gap-1">
+              {!managing && <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setMode('hosts')}>我的电脑</Button>}
+              <Button type="button" size="sm" variant="ghost" disabled={disabled || !current} onClick={retryInspection}><RefreshCw data-icon="inline-start" />重新检测</Button>
+            </div>
+          </div>
+          <FrameDescription>{host.name} · {managing ? '安装或选择环境后，可继续新增助手。' : '选择一个已检测到的 Agent 作为助手预设。'}{!acpNodeOnline(node) && ' 这台电脑当前未连接。'}</FrameDescription>
+        </FrameHeader>
+        <FramePanel className="flex min-w-0 flex-col gap-3">
+          {!current && <EnvironmentLoading />}
+          {current?.error && <Alert variant="destructive">
+            <AlertTitle>电脑检测失败</AlertTitle>
+            <AlertDescription>{current.error}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryInspection}>重试</Button></AlertAction>
+          </Alert>}
+          {inspection && (managing
+            ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onInstall={setInstall} />
+            : <EnvironmentChoices entries={environments} selected={preset} onSelect={useEnvironment} />)}
+          {installing && <Alert variant="info" role="status">
+            <Spinner />
+            <AlertTitle>正在安装</AlertTitle>
+            <AlertDescription>完成后将自动重新检测，请保持此页面打开。</AlertDescription>
+          </Alert>}
+        </FramePanel>
+      </Frame>}
       {/* 配对或安装对话框打开期间不提示，避免流程中途出现“列表可能已更新”的误导。 */}
       {!managing && !valid && hosts.length > 0 && !pairing && <Alert variant="warning"><AlertTitle>请选择电脑</AlertTitle><AlertDescription>电脑列表可能已更新，请重新选择后再检测。</AlertDescription></Alert>}
       {!managing && <FieldGroup>
