@@ -210,6 +210,18 @@ describe("代次与共享能力", () => {
     expect(registry.catalog().agents.get("helper")!.fingerprint).toBe(first)
   })
 
+  it("只切换列表共享标记不换代：共享开关不改变运行配置或现有会话", () => {
+    const { configDir, write } = fixture()
+    const registry = new AcpRegistry(configDir)
+    const first = registry.catalog().agents.get("helper")!.fingerprint
+    write({ version: 3, hosts: [HOST], profiles: [{ ...PROFILE, shared: true }] })
+    const shared = registry.catalog().agents.get("helper")!
+    expect(shared.profile.shared).toBe(true)
+    expect(shared.fingerprint).toBe(first)
+    write({ version: 3, hosts: [HOST], profiles: [PROFILE] })
+    expect(registry.catalog().agents.get("helper")!.fingerprint).toBe(first)
+  })
+
   it("shareable 缺省恒为 false；接上归属判定后只有管理员名下的助手可共享", () => {
     const { configDir } = fixture({
       hosts: [HOST, { ...HOST, id: "dev2", ownerId: 2 }, { ...HOST, id: "dev3", ownerId: 3 }],

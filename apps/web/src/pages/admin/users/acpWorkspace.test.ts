@@ -29,6 +29,7 @@ import {
   profileFormError,
   profileFormFrom,
   profilesUsingHost,
+  putAssistantSharing,
   putWelinkIdentity,
   putWorkspace,
   revokeAcpHost,
@@ -115,6 +116,12 @@ describe('助手表单', () => {
   it('sanitize 收敛可选模型，不写入服务端只读字段', () => {
     expect(sanitizeProfile({ id: ' x ', name: ' X ', hostId: ' dev ', preset: 'zcode', cwd: ' C:\\w ', model: '  ' }))
       .toEqual({ id: 'x', name: 'X', hostId: 'dev', preset: 'zcode', cwd: 'C:\\w' })
+  })
+
+  it('助手 ID 不得与本人或可见共享助手冲突', () => {
+    const form = { id: 'shared-one', name: '共享复用', hostId: 'dev', preset: 'zcode', cwd: 'C:\\acp\\build', model: '' }
+    const workspace = { ...WORKSPACE, sharedProfiles: [{ id: 'shared-one', name: '同事助手', preset: 'deepseek', hostName: '同事电脑', offline: false }] }
+    expect(profileFormError(form, workspace)).toContain('已被使用')
   })
 
   it('助手必须绑定一台已有电脑和固定 Agent，可改绑但不能回本机', () => {
@@ -211,6 +218,8 @@ describe('展示与筛选', () => {
     }
     expect(assistantRows(WORKSPACE, '', 'online').map(row => row.id)).toEqual(['writer'])
     expect(assistantRows(WORKSPACE, '待绑定', 'all')[0]).toMatchObject({ preset: '未绑定 Agent', location: '未绑定电脑' })
+    const withShared = { ...WORKSPACE, agents: [...WORKSPACE.agents, { id: 'shared-one', name: '共享助手' }], sharedProfiles: [{ id: 'shared-one', name: '共享助手', preset: 'deepseek', hostName: '同事电脑', model: 'demo/shared', offline: false }] }
+    expect(assistantRows(withShared, '同事电脑', 'online')[0]).toMatchObject({ canManage: false, shared: true, preset: 'DeepSeek', location: 'Windows · 同事电脑', model: 'demo/shared' })
   })
 
   it('状态徽标只给离线和已撤销上色，在线保持中性', () => {
@@ -338,6 +347,21 @@ describe('workspace 与 WeLink 保存契约', () => {
     expect(JSON.stringify(body)).not.toMatch(/ownerId|welinkConfigured|"ak"|"sk"|"default"/)
   })
 
+  it('整份编辑保留自有助手的共享标记，并为新助手保持私有', () => {
+    const sharedWriter = { ...PROFILES[0]!, shared: true }
+    const body = workspacePutBody({ ...WORKSPACE, profiles: [sharedWriter, PROFILES[1]!] }, HOSTS, [sharedWriter, { ...sharedWriter, id: 'new' }])
+    expect(body.profiles).toEqual([
+      { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', shared: true },
+      { id: 'new', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer' },
+    ])
+  })
+
+  it('共享状态通过独立接口按助手 ID 和 revision 提交', async () => {
+    vi.mocked(botApi).mockResolvedValue({ ok: true, revision: 'r2' })
+    await putAssistantSharing(WORKSPACE, 'writer', true)
+    expect(botApi).toHaveBeenCalledWith('PUT', '/acp/assistants/writer/share', { revision: 'r1', shared: true })
+  })
+
   it('显式 enabled 写入目标状态，409 刷新后重复确认不会反转', () => {
     expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES, 'agent', true).offlineAgentIds).toEqual(['remote-review'])
     expect(workspacePutBody(WORKSPACE, HOSTS, PROFILES, 'agent', true).offlineAgentIds).toEqual(['remote-review'])
@@ -352,10 +376,10 @@ describe('workspace 与 WeLink 保存契约', () => {
 
   it('WeLink 双项整体替换时配置和凭据在同一 PUT 原子提交，不含 profile.id', async () => {
     vi.mocked(botApi).mockResolvedValue({ ok: true })
-    await putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0]!, ' new-ak ', ' new-sk ')
+    await putWelinkIdentity(WORKSPACE, 'writer', { ...PROFILES[0]!, shared: true }, ' new-ak ', ' new-sk ')
     expect(botApi).toHaveBeenCalledWith('PUT', '/acp/assistants/writer/welink-identity', {
       revision: 'r1',
-      profile: { name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer' },
+      profile: { name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', shared: true },
       ak: 'new-ak', sk: 'new-sk',
     })
   })
