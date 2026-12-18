@@ -9,13 +9,15 @@ vi.mock('sonner', () => ({ toast: {} }))
 vi.mock('./policyDraftContext', () => ({ usePolicyDraft: () => { throw new Error('助手页不得读取策略草稿') } }))
 
 const workspace: AcpWorkspaceView = {
-  agents: [{ id: 'reviewer-bot', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }],
+  agents: [{ id: 'reviewer-bot', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }, { id: 'shared-review', name: '共享复核助手' }],
   revision: 'r1', secretsStatus: 'ready', status: 'ready', agentRegistryStatus: 'ready', offlineAgentIds: ['writer'],
   hosts: [{ id: 'dev', kind: 'daemon', os: 'windows', name: '开发机', ownerId: 1, default: true }],
   nodes: { dev: { state: 'online', lastSeenAt: 1_700_000_000_000, daemonVersion: '1.2.0', computerName: 'DEV-PC', os: 'Windows 10.0.22631', update: null } },
   daemon: { enabled: true, pairingEnabled: true, serverUrl: 'wss://platform:8443', release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1024 }, disabledReason: null },
   presets: [{ id: 'zcode', name: 'ZCode', remote: true, installed: false }],
   profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\work', model: 'demo/model', ownerId: 1, welinkConfigured: true }],
+  sharedProfiles: [{ id: 'shared-review', name: '共享复核助手', preset: 'deepseek', hostName: '同事电脑', model: 'demo/shared', offline: false }],
+  sharingEnabled: true,
 }
 
 function render(data: AcpWorkspaceView) {
@@ -46,19 +48,23 @@ describe('独立助手清单', () => {
     const presetHeader = header.match(/<th\b[^>]*data-col-id="preset"[^>]*>.*?<\/th>/s)?.[0]
     const locationHeader = header.match(/<th\b[^>]*data-col-id="location"[^>]*>.*?<\/th>/s)?.[0]
     const enabledHeader = header.match(/<th\b[^>]*data-col-id="enabled"[^>]*>.*?<\/th>/s)?.[0]
+    const sharingHeader = header.match(/<th\b[^>]*data-col-id="sharing"[^>]*>.*?<\/th>/s)?.[0]
     expect(presetHeader).toContain('Agent')
     expect(locationHeader).toContain('所属电脑')
     expect(enabledHeader).toContain('启用')
+    expect(sharingHeader).toContain('共享')
   })
 
   it('一行一个助手，展示一对一电脑、固定 Agent、启停和独立操作', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
-    expect(rows).toHaveLength(3)
-    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '测试连接']) expect(rows[1]).toContain(text)
+    expect(rows).toHaveLength(4)
+    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '未共享', '测试连接']) expect(rows[1]).toContain(text)
     expect(rows[1]).not.toMatch(/上线|下线/)
     for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '配置', '测试连接', '删除']) expect(rows[2]).toContain(text)
     expect(rows[2]).not.toContain('C:\\work')
     expect(rows[2]).not.toMatch(/连接成功|连接失败/)
+    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', 'Windows · 同事电脑', '已启用', '共享只读']) expect(rows[3]).toContain(text)
+    expect(rows[3]).not.toMatch(/配置|测试连接|删除|role="switch"/)
   })
 
   it('加载状态与资源表提供可访问名称，窄屏由表格容器横向滚动', () => {
@@ -67,7 +73,7 @@ describe('独立助手清单', () => {
     expect(loading).toContain('正在加载助手')
     const html = render(workspace)
     expect(html).toContain('aria-label="助手资源列表"')
-    expect(html).toContain('min-w-[48rem]')
+    expect(html).toContain('min-w-[56rem]')
     // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
     expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
     const hint = html.match(/<p[^>]*>左右滑动查看电脑与操作<\/p>/)?.[0]

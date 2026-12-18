@@ -109,7 +109,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
   const hostById = new Map(hosts.map((host) => [host.id, host] as const))
   const ids = new Set<string>()
   const profiles = doc.profiles.map((item): AcpProfile => {
-    const entry = row(item, ["id", "ownerId", "name", "preset", "hostId", "cwd", "model"])
+    const entry = row(item, ["id", "ownerId", "name", "preset", "hostId", "cwd", "model", "shared"])
     const id = uniqueId(entry.id, ids)
     const hostId = entry.hostId
     if (typeof hostId !== "string" || hostId === "") throw new Error(`助手 ${id} 必须选择运行主机`)
@@ -122,11 +122,13 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     const os = host.os
     if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在 Windows 主机上")
     if (entry.model !== undefined && (typeof entry.model !== "string" || !ACP_MODEL_ID.test(entry.model))) throw new Error("请填写有效的模型 ID，或留空使用默认模型")
+    if (entry.shared !== undefined && typeof entry.shared !== "boolean") throw new Error("共享状态格式错误")
     const cwd = text(entry.cwd, "工作目录", 4096)
     if (!isHostAbsolute(cwd, os)) throw new Error("请填写带盘符或 UNC 共享的绝对工作目录")
     return {
       id, ownerId: owner, name: text(entry.name, "助手名称"), preset: entry.preset, hostId, cwd,
       ...(entry.model === undefined ? {} : { model: text(entry.model, "模型 ID", 256) }),
+      ...(entry.shared === true ? { shared: true as const } : {}),
     }
   })
   // 下线清单只做格式与去重校验：条目是否存在由保存时的管理接口对照最终助手清单校验，
@@ -145,8 +147,9 @@ export function parseWorkspace(value: unknown): WorkspaceData {
 /** 落盘文本：保存、迁移与事务写入共用同一序列化，保证 revision 可复现。 */
 export function serializeWorkspace(data: WorkspaceData): string {
   const offline = data.offlineAgentIds ?? []
+  const profiles = data.profiles.map(({ shared, ...profile }) => ({ ...profile, ...(shared === true ? { shared: true } : {}) }))
   return `${JSON.stringify({
-    version: WORKSPACE_VERSION, hosts: data.hosts, profiles: data.profiles,
+    version: WORKSPACE_VERSION, hosts: data.hosts, profiles,
     ...(offline.length ? { offlineAgentIds: offline } : {}),
   }, null, 2)}\n`
 }

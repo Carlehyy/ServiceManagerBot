@@ -91,6 +91,15 @@ describe("parseWorkspace（v3）", () => {
       .toBe("w3/GLM-5.3-Auto(Volcano-MaaS)")
   })
 
+  it("共享标记仅接受布尔值，缺省与 false 均保持旧格式，true 可往返", () => {
+    expect(parseWorkspace(doc()).profiles[0]).not.toHaveProperty("shared")
+    expect(parseWorkspace(doc({ profiles: [{ ...PROFILE, shared: false }] })).profiles[0]).not.toHaveProperty("shared")
+    const shared = parseWorkspace(doc({ profiles: [{ ...PROFILE, shared: true }] }))
+    expect(shared.profiles[0]!.shared).toBe(true)
+    expect(parseWorkspace(JSON.parse(serializeWorkspace(shared))).profiles[0]!.shared).toBe(true)
+    expect(() => parseWorkspace(doc({ profiles: [{ ...PROFILE, shared: "yes" }] }))).toThrow("共享状态格式错误")
+  })
+
   it("ID 规则、重复与下线清单", () => {
     expect(parseWorkspace(doc({ offlineAgentIds: ["helper"] })).offlineAgentIds).toEqual(["helper"])
     expect(() => parseWorkspace(doc({ profiles: [PROFILE, PROFILE] }))).toThrow("已被使用")

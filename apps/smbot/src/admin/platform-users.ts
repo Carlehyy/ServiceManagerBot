@@ -53,6 +53,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/hosts/:hostId/default",
   "/api/admin/acp/hosts/:hostId/upgrade",
   "/api/admin/acp/assistants/:id/welink-identity",
+  "/api/admin/acp/assistants/:id/share",
 ]
 
 /** 无需登录即可访问。 */

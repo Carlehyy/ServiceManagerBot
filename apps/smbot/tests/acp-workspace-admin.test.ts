@@ -30,6 +30,7 @@ import { FakeDaemon, type FakeDaemonOptions } from "./fixtures/fake-daemon.js"
 
 const URL_WORKSPACE = "/api/admin/acp/workspace"
 const URL_TEST = "/api/admin/acp/test"
+const URL_SHARE = (id: string) => `/api/admin/acp/assistants/${id}/share`
 const TOKEN = "synthetic-workspace-token"
 const AK = "synthetic-welink-ak-7781"
 const SK = "synthetic-welink-sk-7781"
@@ -208,6 +209,85 @@ describe("身份与可见范围", () => {
     expect(member.json().agents).toEqual([{ id: "helper", name: "成员助手" }])
   })
 
+  it("所有者开启共享后其他成员仅发现摘要，关闭后不再发现且无管理权限", async () => {
+    const w = await setup()
+    w.seed({ profiles: [{ ...w.profiles[0]!, model: "demo/model" }, w.profiles[1]!] })
+    const initial = (await w.get(w.member)).json()
+    const opened = await w.put(w.member, URL_SHARE("helper"), { revision: initial.revision, shared: true })
+    expect(opened.statusCode).toBe(200)
+    const consumer = (await w.get(w.other)).json()
+    expect(consumer.sharedProfiles).toEqual([{
+      id: "helper", name: "成员助手", preset: "zcode", hostName: "成员电脑", model: "demo/model", offline: false,
+    }])
+    expect(consumer.profiles.map((p: { id: string }) => p.id)).toEqual(["other-helper"])
+    expect(consumer.hosts.map((host: { id: string }) => host.id)).toEqual(["pc-b"])
+    expect(consumer.nodes).not.toHaveProperty("pc-a")
+    expect(consumer.sharedProfiles[0]).not.toHaveProperty("cwd")
+    expect(consumer.sharedProfiles[0]).not.toHaveProperty("welinkConfigured")
+    const ownerView = (await w.get(w.member)).json()
+    const ownerSave = await w.put(w.member, URL_WORKSPACE, {
+      revision: ownerView.revision,
+      hosts: ownerView.hosts.map(strip),
+      profiles: ownerView.profiles.map((profile: Record<string, unknown>) => {
+        const input = strip(profile)
+        input.shared = false
+        return input
+      }),
+      offlineAgentIds: ownerView.offlineAgentIds,
+    })
+    expect(ownerSave.statusCode).toBe(200)
+    expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.find((p: { id: string }) => p.id === "helper").shared).toBe(true)
+    const refreshedConsumer = (await w.get(w.other)).json()
+    const directEdit = await w.put(w.other, URL_WORKSPACE, {
+      revision: refreshedConsumer.revision,
+      hosts: refreshedConsumer.hosts.map(strip),
+      profiles: [...refreshedConsumer.profiles.map(strip), { id: "helper", name: "伪造", preset: "zcode", hostId: "pc-a", cwd: "C:\\\\" }],
+      offlineAgentIds: [],
+    })
+    expect(directEdit.statusCode).toBe(403)
+    const latest = (await w.get(w.other)).json()
+    const probeTest = await w.post(w.other, URL_TEST, { revision: latest.revision, agentId: "helper" })
+    expect([probeTest.statusCode, probeTest.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
+    const probeShare = await w.put(w.other, URL_SHARE("helper"), { revision: latest.revision, shared: false })
+    expect([probeShare.statusCode, probeShare.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
+    const probeIdentity = await w.put(w.other, identityUrl("helper"), {
+      revision: latest.revision,
+      profile: { name: "越权尝试", preset: "zcode", hostId: "pc-a", cwd: "", shared: false }, ak: AK, sk: SK,
+    })
+    expect([probeIdentity.statusCode, probeIdentity.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
+    const owner = (await w.get(w.member)).json()
+    const closed = await w.put(w.member, URL_SHARE("helper"), { revision: owner.revision, shared: false })
+    expect(closed.statusCode).toBe(200)
+    expect((await w.get(w.other)).json().sharedProfiles).toEqual([])
+  })
+
+  it("非所有者不能打开共享，且共享开关校验 revision", async () => {
+    const w = await setup()
+    w.seed()
+    const consumer = (await w.get(w.other)).json()
+    expect((await w.put(w.other, URL_SHARE("helper"), { revision: consumer.revision, shared: true })).statusCode).toBe(404)
+    expect((await w.put(w.member, URL_SHARE("helper"), { revision: "stale", shared: true })).statusCode).toBe(409)
+  })
+
+  it("管理员可管理资源但不能代替所有者开关助手共享", async () => {
+    const w = await setup()
+    w.seed({ profiles: [{ ...w.profiles[0]!, shared: true }, w.profiles[1]!] })
+    const admin = `${SESSION_COOKIE}=${w.auth.createSession(1).token}`
+    const adminView = (await w.get(admin)).json()
+    expect(adminView.sharingEnabled).toBe(false)
+    expect(adminView.sharedProfiles).toEqual([])
+    const refused = await w.put(admin, URL_SHARE("helper"), { revision: adminView.revision, shared: false })
+    expect([refused.statusCode, refused.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
+    const saved = await w.put(admin, URL_WORKSPACE, {
+      revision: adminView.revision,
+      hosts: adminView.hosts.map(strip),
+      profiles: adminView.profiles.map((profile: Record<string, unknown>) => ({ ...strip(profile), shared: false })),
+      offlineAgentIds: adminView.offlineAgentIds,
+    })
+    expect(saved.statusCode).toBe(200)
+    expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.find((profile: { id: string }) => profile.id === "helper").shared).toBe(true)
+  })
+
   it("全局 Bearer 优先：带着成员 Cookie 仍可管理全部，新建助手归登录账号", async () => {
     const w = await setup()
     w.seed()
@@ -220,11 +300,14 @@ describe("身份与可见范围", () => {
       payload: {
         revision: both.json().revision,
         hosts: [strip(w.hosts[0]!), strip(w.hosts[1]!)],
-        profiles: [strip(w.profiles[0]!), { id: "second", name: "第二个", preset: "codeagent", hostId: "pc-a", cwd: w.configDir }],
+        profiles: [{ ...strip(w.profiles[0]!), shared: true }, { id: "second", name: "第二个", preset: "codeagent", hostId: "pc-a", cwd: w.configDir }],
       },
     })
     expect(created.statusCode).toBe(200)
-    expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.find((profile: { id: string }) => profile.id === "second").ownerId).toBe(w.memberId)
+    const savedProfiles = JSON.parse(w.bytes(w.workspaceFile)).profiles
+    expect(savedProfiles.find((profile: { id: string }) => profile.id === "helper").shared).toBeUndefined()
+    expect(savedProfiles.find((profile: { id: string }) => profile.id === "second").shared).toBeUndefined()
+    expect(savedProfiles.find((profile: { id: string }) => profile.id === "second").ownerId).toBe(w.memberId)
     const fresh = w.auth.createPlatformUser({ username: "a00002003", name: "新人", email: "a00002003@example.com" })
     const freshCookie = `${SESSION_COOKIE}=${w.auth.createSession(fresh.ok ? fresh.user.id : 0).token}`
     expect((await w.get(freshCookie)).statusCode).toBe(403)
@@ -433,12 +516,15 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
     const w = await setup()
     w.seed()
     const body = { ...patch(), cwd: w.configDir }
-    const revision = (await w.get(w.member)).json().revision
+    const initial = (await w.get(w.member)).json()
+    const shared = await w.put(w.member, URL_SHARE("helper"), { revision: initial.revision, shared: true })
+    expect(shared.statusCode).toBe(200)
+    const revision = shared.json().revision
     const created = await w.put(w.member, identityUrl("helper"), { revision, profile: body, ak: AK, sk: SK })
     expect(created.statusCode).toBe(200)
     expect(created.json()).toMatchObject({ ok: true, revision: expect.any(String), profile: { id: "helper", ownerId: w.memberId, welinkConfigured: true } })
     const disk = JSON.parse(w.bytes(w.workspaceFile))
-    expect(disk.profiles.find((p: { id: string }) => p.id === "helper")).toEqual({ id: "helper", ownerId: w.memberId, name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: w.configDir })
+    expect(disk.profiles.find((p: { id: string }) => p.id === "helper")).toEqual({ id: "helper", ownerId: w.memberId, name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: w.configDir, shared: true })
     expect(JSON.parse(w.bytes(w.secretsFile)).records.helper.ownerId).toBe(w.memberId)
     const view = await w.get(w.member)
     expect(view.json().profiles[0].welinkConfigured).toBe(true)

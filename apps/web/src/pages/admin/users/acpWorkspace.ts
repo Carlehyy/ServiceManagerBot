@@ -87,8 +87,10 @@ export type AcpProfileInput = {
   hostId: string
   cwd: string
   model?: string
+  shared?: boolean
 }
 export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null }
+export type AcpSharedProfile = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 export type AcpPresetView = { id: string; name: string; remote: boolean; installed: boolean }
 export type AcpEnvironment = {
   id: string
@@ -108,6 +110,8 @@ export type AcpWorkspaceView = {
   status: 'ready' | 'missing' | 'invalid'
   hosts: AcpHost[]
   profiles: AcpProfile[]
+  sharedProfiles?: AcpSharedProfile[]
+  sharingEnabled?: boolean
   presets: AcpPresetView[]
   secretsStatus: 'ready' | 'unavailable'
   daemon: AcpDaemonInfo
@@ -191,6 +195,7 @@ export function profileInput(profile: AcpProfileInput): AcpProfileInput {
     cwd: profile.cwd,
   }
   if (profile.model !== undefined) input.model = profile.model
+  if (profile.shared !== undefined) input.shared = profile.shared
   return input
 }
 
@@ -219,7 +224,8 @@ export function fixedAgentEnvironments(entries: readonly AcpEnvironment[]): AcpE
 export function profileFormError(form: ProfileFormState, workspace: AcpWorkspaceView, ignoreId?: string): string | null {
   const id = acpIdError(form.id)
   if (id) return id
-  if (workspace.profiles.some(profile => profile.id === form.id.trim() && profile.id !== ignoreId)) return `助手 ID「${form.id.trim()}」已被使用。`
+  if (workspace.profiles.some(profile => profile.id === form.id.trim() && profile.id !== ignoreId)
+    || (workspace.sharedProfiles ?? []).some(profile => profile.id === form.id.trim())) return `助手 ID「${form.id.trim()}」已被使用。`
   const name = form.name.trim()
   if (!name) return '请填写助手名称。'
   if (name.length > ACP_NAME_MAX) return `助手名称最多 ${ACP_NAME_MAX} 个字符。`
@@ -250,17 +256,32 @@ export type AssistantStatus = 'all' | 'online' | 'offline'
 export function assistantRows(workspace: AcpWorkspaceView, query: string, status: AssistantStatus) {
   const offline = new Set(workspace.offlineAgentIds)
   const profiles = new Map(workspace.profiles.map(profile => [profile.id, profile]))
+  const shared = new Map((workspace.sharedProfiles ?? []).map(profile => [profile.id, profile]))
   const needle = query.trim().toLowerCase()
-  return workspace.agents.map(agent => {
+  const rows = workspace.agents.map(agent => {
     const profile = profiles.get(agent.id)
+    const sharedProfile = shared.get(agent.id)
     const host = workspace.hosts.find(item => item.id === profile?.hostId)
-    const preset = profile
-      ? AGENT_PRESET_BY_ID.get(profile.preset)?.name ?? workspace.presets.find(item => item.id === profile.preset)?.name ?? profile.preset
+    const presetId = profile?.preset ?? sharedProfile?.preset
+    const preset = presetId
+      ? AGENT_PRESET_BY_ID.get(presetId)?.name ?? workspace.presets.find(item => item.id === presetId)?.name ?? presetId
       : '未绑定 Agent'
-    const location = host ? `Windows · ${host.name}` : '未绑定电脑'
-    return { ...agent, profile, preset, location, offline: offline.has(agent.id) }
-  }).filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
-    [row.id, row.name, row.preset, row.location, row.profile?.model].some(text => text?.toLowerCase().includes(needle)))
+    const location = sharedProfile ? `Windows · ${sharedProfile.hostName}` : host ? `Windows · ${host.name}` : '未绑定电脑'
+    const isShared = sharedProfile !== undefined
+    return {
+      ...agent,
+      profile,
+      sharedProfile,
+      shared: isShared || profile?.shared === true,
+      canManage: !isShared,
+      preset,
+      location,
+      offline: isShared ? sharedProfile.offline : offline.has(agent.id),
+      model: profile?.model ?? sharedProfile?.model,
+    }
+  })
+  return rows.filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
+    [row.id, row.name, row.preset, row.location, row.model].some(text => text?.toLowerCase().includes(needle)))
 }
 
 export async function hostEnvironments(revision: string, hostId: string, preset?: string): Promise<AcpInspection> {
@@ -507,7 +528,12 @@ export function workspacePutBody(
   return {
     revision: workspace.revision,
     hosts: hosts.map(hostInput),
-    profiles: profiles.map(profileInput),
+    profiles: profiles.map(profile => {
+      const input = profileInput(profile)
+      const existing = workspace.profiles.find(item => item.id === profile.id)
+      if (!existing?.shared) delete input.shared
+      return input
+    }),
     offlineAgentIds: [...offline],
   }
 }
@@ -520,6 +546,10 @@ export function putWorkspace(
   enabled?: boolean,
 ): Promise<{ ok: boolean }> {
   return botApi('PUT', '/acp/workspace', workspacePutBody(workspace, hosts, profiles, toggleId, enabled))
+}
+
+export function putAssistantSharing(workspace: AcpWorkspaceView, agentId: string, shared: boolean): Promise<{ ok: boolean; revision: string }> {
+  return botApi('PUT', `/acp/assistants/${encodeURIComponent(agentId)}/share`, { revision: workspace.revision, shared })
 }
 
 /** 凭据与助手配置由后端在同一事务保存；调用方不得降级为两次 HTTP。 */
