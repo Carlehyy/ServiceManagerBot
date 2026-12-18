@@ -17,10 +17,10 @@ import {
   DAEMON_PROTOCOL_VERSION,
   DAEMON_RPC_ERROR,
   type DaemonFrame,
-  type DaemonInspectResult,
 } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import type { Logger } from "./log.js"
-import { inspectEnvironment, installPackages, RpcError, type CommandRunner } from "./rpc.js"
+import { createRpcDispatch, type DaemonRpcDispatch } from "./methods.js"
+import { RpcError, type CommandRunner } from "./rpc.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 import {
   nextReconnectDelay,
@@ -37,10 +37,8 @@ export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000
 const HEARTBEAT_CHECK_INTERVAL_MS = 5_000
 
-/** 可自动安装的预设 → npm 包清单；与平台 `INSTALL_SPECS` 里非空的条目保持一致。 */
-export const INSTALLABLE_PRESETS: Readonly<Record<string, readonly string[]>> = {
-  deepseek: ["@openma/deepseek-harness-acp"],
-}
+/** 可自动安装的预设清单搬到了方法登记表里；这里保留导出，避免外部导入路径失效。 */
+export { INSTALLABLE_PRESETS } from "./methods.js"
 
 export type StopReason = "stopped" | "replaced" | "unauthorized" | "protocol_mismatch" | "fatal"
 
@@ -89,6 +87,8 @@ function platformOsName(): "windows" | "linux" | "macos" {
 export class DaemonClient {
   private socket: WebSocket | null = null
   private streams: StreamManager
+  /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
+  private readonly rpc: DaemonRpcDispatch
   private update: UpdateManager | null = null
   private stopped = false
   private stopReason: StopReason | null = null
@@ -105,6 +105,7 @@ export class DaemonClient {
   private readonly pendingRpc = new Set<string>()
 
   constructor(private readonly options: DaemonClientOptions) {
+    this.rpc = createRpcDispatch({ runner: options.runner, log: options.log })
     this.streams = new StreamManager({
       launch: options.launch,
       sink: {
@@ -490,24 +491,12 @@ export class DaemonClient {
     this.pendingRpc.add(id)
     try {
       const method = frame.method
-      if (method === "inspect") {
-        const result: DaemonInspectResult = await inspectEnvironment(this.options.runner)
-        this.send({ t: "rpc.result", id, ok: true, result })
+      if (!this.rpc.has(method)) {
+        this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
         return
       }
-      if (method === "install") {
-        const params = frame.params
-        const preset = isRecord(params) && typeof params.preset === "string" ? params.preset : ""
-        const packages = INSTALLABLE_PRESETS[preset]
-        if (packages === undefined) {
-          this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_ALLOWED, message: "该预设没有可自动安装的 npm 包" } })
-          return
-        }
-        const result = await installPackages(this.options.runner, packages)
-        this.send({ t: "rpc.result", id, ok: true, result })
-        return
-      }
-      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
+      const result = await this.rpc.run(method, frame.params)
+      this.send({ t: "rpc.result", id, ok: true, result })
     } catch (error) {
       const code = error instanceof RpcError ? error.code : DAEMON_RPC_ERROR.FAILED
       const message = error instanceof Error ? error.message : String(error)

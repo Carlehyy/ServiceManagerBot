@@ -24,6 +24,7 @@ export const ACP_ENV_ERROR = {
   UNKNOWN: "acp_env_unknown",
   NOT_INSTALLABLE: "acp_env_not_installable",
   HOST_OFFLINE: "acp_env_host_offline",
+  BUSY: "acp_env_busy",
   NOT_ALLOWED: "acp_env_not_allowed",
   SPAWN_FAILED: "acp_env_spawn_failed",
   TIMEOUT: "acp_env_timeout",
@@ -35,6 +36,7 @@ const ERROR_TEXT: Record<string, string> = {
   [ACP_ENV_ERROR.UNKNOWN]: "未知或不受支持的 ACP 预设",
   [ACP_ENV_ERROR.NOT_INSTALLABLE]: "该 Agent 需要手动安装，请按说明在这台电脑上安装",
   [ACP_ENV_ERROR.HOST_OFFLINE]: "这台电脑未连接，请确认 Daemon 正在运行",
+  [ACP_ENV_ERROR.BUSY]: "这台电脑正在处理其它请求（例如浏览目录），请稍后重试。",
   [ACP_ENV_ERROR.NOT_ALLOWED]: "这台电脑上的 Daemon 不支持该操作，请先升级 Daemon",
   [ACP_ENV_ERROR.SPAWN_FAILED]: "检测或安装进程无法启动，请检查这台电脑上的 Node.js 与 npm",
   [ACP_ENV_ERROR.TIMEOUT]: "检测或安装超时，请确认这台电脑没有休眠后重试",
@@ -130,6 +132,8 @@ function envError(error: unknown, operation: "inspect" | "install"): AcpEnvironm
   }
   if (code === DAEMON_RPC_ERROR.TIMEOUT) return new AcpEnvironmentError(ACP_ENV_ERROR.TIMEOUT)
   if (code === DAEMON_RPC_ERROR.SPAWN_FAILED) return new AcpEnvironmentError(ACP_ENV_ERROR.SPAWN_FAILED)
+  // 同一节点只有一个 RPC 槽位：目录浏览等请求在途时是「正忙」，不是检测或安装本身失败。
+  if (code === DAEMON_RPC_ERROR.BUSY) return new AcpEnvironmentError(ACP_ENV_ERROR.BUSY)
   if (code === DAEMON_RPC_ERROR.NOT_ALLOWED || code === DAEMON_RPC_ERROR.NOT_SUPPORTED) return new AcpEnvironmentError(ACP_ENV_ERROR.NOT_ALLOWED)
   return new AcpEnvironmentError(operation === "install" ? ACP_ENV_ERROR.INSTALL_FAILED : ACP_ENV_ERROR.INSPECT_FAILED)
 }

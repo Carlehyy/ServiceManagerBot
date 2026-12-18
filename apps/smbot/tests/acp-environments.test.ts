@@ -197,6 +197,7 @@ describe("createAcpEnvironments.inspect", () => {
       { error: new DaemonHubError("daemon_spawn_failed"), code: ACP_ENV_ERROR.SPAWN_FAILED },
       { error: new DaemonHubError("daemon_task_not_allowed"), code: ACP_ENV_ERROR.NOT_ALLOWED },
       { error: new DaemonHubError("daemon_not_supported"), code: ACP_ENV_ERROR.NOT_ALLOWED },
+      { error: new DaemonHubError("daemon_busy"), code: ACP_ENV_ERROR.BUSY },
       { error: new DaemonHubError("daemon_failed"), code: ACP_ENV_ERROR.INSPECT_FAILED },
       { error: new Error("boom"), code: ACP_ENV_ERROR.INSPECT_FAILED },
     ]
@@ -209,6 +210,18 @@ describe("createAcpEnvironments.inspect", () => {
     }).channel).inspect("h3"))
     expect(offline.message).toBe("这台电脑未连接，请确认 Daemon 正在运行")
     expect(offline.name).toBe("AcpEnvironmentError")
+  })
+
+  it("列目录等请求占用同一 RPC 槽位时按 acp_env_busy 拒绝，而不是检测/安装失败", async () => {
+    const expected = "这台电脑正在处理其它请求（例如浏览目录），请稍后重试。"
+    const inspectError = await errorOf(createAcpEnvironments(fakeChannel({
+      inspectError: new DaemonHubError("daemon_busy"),
+    }).channel).inspect("h5"))
+    expect([inspectError.code, inspectError.message]).toEqual([ACP_ENV_ERROR.BUSY, expected])
+    const installError = await errorOf(createAcpEnvironments(fakeChannel({
+      installError: new DaemonHubError("daemon_busy"),
+    }).channel).install("h5", "deepseek"))
+    expect([installError.code, installError.message]).toEqual([ACP_ENV_ERROR.BUSY, expected])
   })
 
   it("Daemon 返回的形状不合法时按检测失败处理，不生成半份环境列表", async () => {
@@ -266,6 +279,7 @@ describe("ACP_ENV_ERROR 常量", () => {
       UNKNOWN: "acp_env_unknown",
       NOT_INSTALLABLE: "acp_env_not_installable",
       HOST_OFFLINE: "acp_env_host_offline",
+      BUSY: "acp_env_busy",
       NOT_ALLOWED: "acp_env_not_allowed",
       SPAWN_FAILED: "acp_env_spawn_failed",
       TIMEOUT: "acp_env_timeout",

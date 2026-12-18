@@ -291,6 +291,41 @@ describe("环境检测与安装（经 Daemon）", () => {
     expect((await w.post(w.member.cookie, URL_INSPECT, { revision: w.revision(), hostId: "pc-a" })).statusCode).toBe(200)
   })
 
+  it("列目录在途时检测与安装按 acp_env_busy 返回 429，不误报成检测失败", async () => {
+    const w = await setup()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let held = false
+    await w.pair({
+      onRpc: async (method) => {
+        if (method === "listDirs") {
+          held = true
+          await gate
+          return { ok: true, result: { path: null, home: null, entries: [], total: 0, nextOffset: null } }
+        }
+        return { ok: false, code: "daemon_not_supported" }
+      },
+    })
+    const pending = w.post(w.member.cookie, "/api/admin/acp/directories", { hostId: "pc-a", path: null })
+    await vi.waitFor(() => expect(held).toBe(true))
+    try {
+      for (const [url, payload] of [
+        [URL_INSPECT, { revision: w.revision(), hostId: "pc-a" }],
+        [URL_INSTALL, { revision: w.revision(), hostId: "pc-a", preset: "deepseek" }],
+      ] as const) {
+        const response = await w.post(w.member.cookie, url, payload)
+        expect([url, response.statusCode, response.json()]).toEqual([url, 429, {
+          ok: false,
+          error: "这台电脑正在处理其它请求（例如浏览目录），请稍后重试。",
+          code: "acp_env_busy",
+        }])
+      }
+    } finally {
+      release()
+    }
+    expect((await pending).statusCode).toBe(200)
+  })
+
   it("版本不一致或登记仍是旧版本时拒绝；管理员与全局 Bearer 可操作任意主机", async () => {
     const w = await setup()
     await w.pair({ onRpc: () => ({ ok: true, result: inspectResult(["zcode"]) }) })

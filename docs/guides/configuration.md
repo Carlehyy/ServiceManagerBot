@@ -277,7 +277,7 @@ python earobot.py
 | 修改红线/回复文案 | 编辑 `prompts/`、`templates/` 下对应文件 → 5 秒生效 |
 | 看当前生效值 | 管理员私聊 `/config show` |
 | 让某个共享角色使用 ACP 助手 | 确认处于启用状态的管理员账号名下已有已配对的电脑和三种白名单助手；如需新登记，由管理员通过服务端工作区接口完成，界面入口不在本次范围 → 由机主经 `PUT /api/admin/access-policy` 或修改配置绑定该管理员助手并保存权限策略（一助手一角色，游客不可）。普通成员个人助手只能由本人管理、连接测试和使用，不能进入共享角色。见 `docs/architecture/local-acp.md` |
-| 用目标机上的助手答疑 | 后台「助手管理」→「我的电脑」→「添加电脑」填名称，平台给出配对码与整条安装命令 → 在目标电脑上粘贴执行（下载安装包、核对 SHA-256、配对并注册登录后自启动），Daemon 主动连上平台后电脑变为在线 → 环境检测并选择 ZCode、CodeAgent 3.x 或 DeepSeek，填写这台电脑上的绝对工作目录。共享角色另须选择启用管理员账号名下的助手。平台不传文件、不采集 Cookie；CLI 安装和登录由使用者在目标电脑准备 |
+| 用目标机上的助手答疑 | 后台「助手管理」→「我的电脑」→「添加电脑」填名称，平台给出配对码与整条安装命令 → 在目标电脑上粘贴执行（下载安装包、核对 SHA-256、配对并注册登录后自启动），Daemon 主动连上平台后电脑变为在线 → 环境检测并选择 ZCode、CodeAgent 3.x 或 DeepSeek，填写这台电脑上的绝对工作目录（也可点输入框旁的「浏览」逐级选择；网络共享路径仍需手输）。共享角色另须选择启用管理员账号名下的助手。平台不传文件、不采集 Cookie；CLI 安装和登录由使用者在目标电脑准备 |
 | Daemon 凭据与证书 | 节点令牌用 DPAPI CurrentUser 保护后存在目标机 `%LOCALAPPDATA%\ServiceManagerBot\daemon\config.json`，平台只存 SHA-256；平台长期密钥、自签证书与公钥指纹存在 `eabot_config/acp-daemon-tls.json`。撤销或重新配对会轮换令牌并使助手指纹变化；证书到期前会用同一把密钥自动续期，公钥指纹不变，不需要重新配对 |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |
 | 值班提醒 | `duty_reminder_enabled: true` + 配 `duty_reminder_group_id`；计划任务注册见 `duty_reminder.py` 文档字符串（Python 回退版） |

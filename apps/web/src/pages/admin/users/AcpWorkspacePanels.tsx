@@ -19,8 +19,9 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from '@/components/ui/switch'
 import { errorText } from './policyView'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
+import { AcpCwdInput } from './AcpCwdInput'
 import {
-  ACP_MODEL_MAX, ACP_NAME_MAX, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
+  ACP_MODEL_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
   presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
   testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
   type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
@@ -90,7 +91,8 @@ export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
   </div>
 }
 
-function ConfigureDialog({ agent, profile, ctx, close }: {
+/** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
+export function ConfigureDialog({ agent, profile, ctx, close }: {
   agent: { id: string; name: string }
   profile: AcpProfile
   ctx: WorkspaceContext
@@ -187,10 +189,11 @@ function ConfigureDialog({ agent, profile, ctx, close }: {
                 </Field>
               </div>
               <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
-                <Input id="assistant-cwd" value={form.cwd} disabled={saving} className="font-mono" spellCheck={false}
+                <AcpCwdInput id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
+                  className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
                   aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
-                  placeholder="C:\\work\\project" onChange={event => setForm({ ...form, cwd: event.target.value })} />
-                <FieldDescription id="assistant-cwd-description">使用这台电脑上的绝对路径；更换电脑后需重新填写。</FieldDescription>
+                  onChange={value => setForm({ ...form, cwd: value })} />
+                <FieldDescription id="assistant-cwd-description">从这台电脑的目录里逐级选择，或直接输入绝对路径；更换电脑后需重新填写。</FieldDescription>
                 {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
               </Field>
               <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-model">模型 ID（可选）</FieldLabel>
