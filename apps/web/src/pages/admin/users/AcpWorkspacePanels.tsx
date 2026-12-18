@@ -22,7 +22,7 @@ import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
   ACP_MODEL_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
-  presetsForHost, profileFormError, profileFormFrom, putWelinkIdentity, putWorkspace, sanitizeProfile,
+  presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
   testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
   type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
 } from './acpWorkspace'
@@ -35,6 +35,7 @@ interface WorkspaceContext {
   saving: boolean
   save: (hosts: AcpHostInput[], profiles: AcpProfileInput[], toggleId?: string, enabled?: boolean) => Promise<AcpSaveResult>
   saveIdentity: (agentId: string, profile: AcpProfileInput, ak: string, sk: string) => Promise<AcpSaveResult>
+  saveSharing: (agentId: string, shared: boolean) => Promise<AcpSaveResult>
   reload: () => Promise<void>
 }
 const Context = createContext<WorkspaceContext | null>(null)
@@ -72,7 +73,9 @@ export function AcpWorkspaceProvider({ workspace, disabled, onChange, children }
     execute(() => putWorkspace(workspace, hosts, profiles, toggleId, enabled))
   const saveIdentity: WorkspaceContext['saveIdentity'] = (agentId, profile, ak, sk) =>
     execute(() => putWelinkIdentity(workspace, agentId, profile, ak, sk))
-  return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, reload: onChange }}>{children}</Context.Provider>
+  const saveSharing: WorkspaceContext['saveSharing'] = (agentId, shared) =>
+    execute(() => putAssistantSharing(workspace, agentId, shared))
+  return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, saveSharing, reload: onChange }}>{children}</Context.Provider>
 }
 
 export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
@@ -230,7 +233,7 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
   </Dialog>
 }
 
-export function AcpEnableControl({ agentId }: { agentId: string }) {
+export function AcpEnableControl({ agentId, readOnly = false }: { agentId: string; readOnly?: boolean }) {
   const ctx = useContext(Context)
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null)
   const [notice, setNotice] = useState('')
@@ -238,7 +241,8 @@ export function AcpEnableControl({ agentId }: { agentId: string }) {
   const { workspace, locked, save, saving } = ctx
   const agent = workspace.agents.find(item => item.id === agentId)
   const name = agent?.name ?? agentId
-  const offline = workspace.offlineAgentIds.includes(agentId)
+  const offline = workspace.sharedProfiles?.find(item => item.id === agentId)?.offline ?? workspace.offlineAgentIds.includes(agentId)
+  if (readOnly) return <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge>
   const close = () => {
     if (saving) return
     setPendingEnabled(null)
@@ -280,6 +284,38 @@ export function AcpEnableControl({ agentId }: { agentId: string }) {
   </div>
 }
 
+export function AcpShareControl({ agentId }: { agentId: string }) {
+  const ctx = useContext(Context)
+  const [pending, setPending] = useState<boolean | null>(null)
+  const [notice, setNotice] = useState('')
+  if (!ctx) return null
+  const { workspace, locked, saving, saveSharing } = ctx
+  const profile = workspace.profiles.find(item => item.id === agentId)
+  if (!profile) return <Badge variant="outline">未共享</Badge>
+  if (workspace.sharingEnabled !== true) return <Badge variant="outline">仅普通用户</Badge>
+  const confirm = async () => {
+    if (pending === null || locked) return
+    const shared = pending
+    const result = await saveSharing(agentId, shared)
+    if (result === 'success') {
+      toast.success(`「${profile.name}」已${shared ? '开启' : '关闭'}共享`)
+      setPending(null)
+      setNotice('')
+    } else if (result === 'conflict') setNotice('助手配置已更新，请核对最新状态后重试。')
+  }
+  return <div className="inline-flex flex-col items-center gap-1">
+    <div className="inline-flex items-center justify-center gap-2">
+      <Switch size="sm" checked={profile.shared === true} disabled={locked} aria-label={`${profile.shared ? '关闭' : '开启'}共享 ${profile.name}`} onCheckedChange={checked => { setPending(checked); setNotice('') }} />
+      <Badge variant={profile.shared ? 'info-light' : 'outline'}>{profile.shared ? '已共享' : '未共享'}</Badge>
+    </div>
+    {pending !== null && <div role="group" aria-label={`确认共享 ${profile.name}`} className="flex flex-wrap items-center justify-center gap-1">
+      <Button type="button" size="sm" disabled={locked} onClick={() => void confirm()}>{saving ? '保存中…' : '确认'}</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setPending(null)}>取消</Button>
+    </div>}
+    {notice && <span className="text-xs text-muted-foreground">{notice}</span>}
+  </div>
+}
+
 export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   testing: boolean
   outcome?: AcpTestOutcome
@@ -306,6 +342,7 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   const agent = workspace.agents.find(item => item.id === agentId) ?? { id: agentId, name: agentId }
   const name = agent.name
   const profile = workspace.profiles.find(item => item.id === agentId)
+  const readOnlyShared = workspace.sharedProfiles?.some(item => item.id === agentId) === true
   const connect = async () => {
     const request = ++testSequence.current
     setTestOpen(true)
@@ -332,9 +369,10 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   }
   return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>配置</Button>}
-    <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
+    {!readOnlyShared && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
       {testing && <Spinner data-icon="inline-start" />}{testing ? '测试中…' : '测试连接'}
-    </Button>
+    </Button>}
+    {readOnlyShared && <Badge variant="info-light">共享只读</Badge>}
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}><Trash2 data-icon="inline-start" />删除</Button>}
     {profile && dialog === 'config' && <ConfigureDialog agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>

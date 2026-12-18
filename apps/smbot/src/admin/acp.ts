@@ -62,11 +62,13 @@ export type SecretsStatus = "ready" | "unavailable"
 
 /** welinkConfigured 为 null 表示凭据密文不可用、无法判断是否已配置，不能当成“未配置”。 */
 type ProfileView = AcpProfile & { welinkConfigured: boolean | null }
+type SharedProfileView = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 interface View {
   status: string
   revision: string
   hosts: AcpHost[]
   profiles: ProfileView[]
+  sharedProfiles: SharedProfileView[]
   offlineAgentIds: string[]
   secretsStatus: SecretsStatus
   /** Daemon 接入是否可用、安装命令所需的信息；未接线时为固定的「未启用」。 */
@@ -91,11 +93,23 @@ function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStor
   const visible = <T extends { ownerId: number }>(items: readonly T[]): T[] => operator.isAdmin ? [...items] : items.filter((item) => item.ownerId === operator.userId)
   const profiles = visible(current.profiles)
   const hosts = visible(current.hosts)
+  const hostById = new Map(current.hosts.map((host) => [host.id, host] as const))
   const ids = new Set(profiles.map((profile) => profile.id))
+  const sharedProfiles = operator.isAdmin ? [] : current.profiles
+    .filter((profile) => profile.shared === true && profile.ownerId !== operator.userId)
+    .flatMap((profile): SharedProfileView[] => {
+      const host = hostById.get(profile.hostId)
+      if (!host) return []
+      return [{
+        id: profile.id, name: profile.name, preset: profile.preset, hostName: host.name,
+        ...(profile.model === undefined ? {} : { model: profile.model }), offline: current.offlineAgentIds.includes(profile.id),
+      }]
+    })
   return {
     status: registry.catalog().status,
     revision: current.revision,
     hosts,
+    sharedProfiles,
     secretsStatus: secrets === null ? "unavailable" : "ready",
     profiles: profiles.map((profile) => ({ ...profile, welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id) })),
     offlineAgentIds: current.offlineAgentIds.filter((id) => ids.has(id)),
@@ -149,7 +163,18 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
     delete kept.default
     return before.default === true ? { ...kept, default: true } : kept
   })
-  const profiles = rows(body.profiles, "助手", foreignProfiles, profilesBefore)
+  const profiles = rows(body.profiles, "助手", foreignProfiles, profilesBefore).map((profile) => {
+    const existing = profilesBefore.get(profile.id as string)
+    if (!existing) {
+      const created = { ...profile }
+      delete created.shared
+      return created
+    }
+    // 共享只能通过所有者专用开关修改；整份保存不接受请求中的共享状态。
+    const kept = { ...profile }
+    delete kept.shared
+    return existing.shared === true ? { ...kept, shared: true } : kept
+  })
   const mine = new Set(profiles.map((profile) => profile.id as string))
   let submitted: string[]
   if (body.offlineAgentIds === undefined) {
@@ -173,11 +198,14 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
 
 /** 把单个助手写进当前配置（同 ID 整条替换，否则追加），其余条目与顺序不动；字段由 parseWorkspace 校验。 */
 function mergeOneProfile(current: WorkspaceSnapshot, profile: Record<string, unknown>): Record<string, unknown> {
-  const exists = current.profiles.some((item) => item.id === profile.id)
+  const existing = current.profiles.find((item) => item.id === profile.id)
+  const kept = { ...profile }
+  delete kept.shared
+  if (existing?.shared === true) kept.shared = true
   return {
     version: WORKSPACE_VERSION,
     hosts: current.hosts,
-    profiles: exists ? current.profiles.map((item) => (item.id === profile.id ? profile : item)) : [...current.profiles, profile],
+    profiles: existing ? current.profiles.map((item) => (item.id === profile.id ? kept as unknown as AcpProfile : item)) : [...current.profiles, kept as unknown as AcpProfile],
     ...(current.offlineAgentIds.length ? { offlineAgentIds: current.offlineAgentIds } : {}),
   }
 }
@@ -196,8 +224,38 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     const access = acpAccess(req)
     if (!access.ok) return { ok: false, error: access.error }
     const visible = view(registry, access.operator, secrets, daemon)
-    const { agents, agentRegistryStatus } = publicAgents(registry, access.operator)
-    return { ok: true, ...visible, status: agentRegistryStatus, presets: acpPresets(), agents, agentRegistryStatus }
+    const { agents: ownAgents, agentRegistryStatus } = publicAgents(registry, access.operator)
+    const sharedAgents = visible.sharedProfiles.map(({ id, name }) => ({ id, name }))
+    const agents = [...ownAgents, ...sharedAgents].sort((a, b) => a.id.localeCompare(b.id))
+    return { ok: true, ...visible, sharingEnabled: !access.operator.isAdmin, status: agentRegistryStatus, presets: acpPresets(), agents, agentRegistryStatus }
+  })
+
+  app.put("/api/admin/acp/assistants/:id/share", async (req, reply) => {
+    const access = acpAccess(req)
+    const reject = (status: number, error: string) => {
+      if (access.ok) audit(req, access.operator.label, "acp-assistant-share", false, `共享状态更新失败 ${status}`)
+      return reply.code(status).send({ ok: false, error })
+    }
+    if (!access.ok) return reject(access.status, access.error)
+    const id = (req.params as { id?: unknown }).id
+    const body = req.body as Record<string, unknown> | null
+    if (typeof id !== "string" || !ACP_AGENT_ID.test(id) || !body || Object.keys(body).some(k => !["revision", "shared"].includes(k))
+      || typeof body.revision !== "string" || typeof body.shared !== "boolean") return reject(400, "请提交有效的共享状态和助手版本")
+    const current = registry.workspace.read()
+    if (current.status !== "ready") return reject(409, STALE)
+    if (current.revision !== body.revision) return reject(409, CHANGED)
+    const profile = current.profiles.find((item) => item.id === id)
+    if (access.operator.isAdmin || !profile || access.operator.userId === null || profile.ownerId !== access.operator.userId) return reject(404, NO_AGENT)
+    const next = parseWorkspace({
+      version: WORKSPACE_VERSION, hosts: current.hosts,
+      profiles: current.profiles.map((item) => item.id === id ? { ...item, ...(body.shared ? { shared: true } : { shared: undefined }) } : item),
+      offlineAgentIds: current.offlineAgentIds,
+    })
+    const result = commitWorkspace(registry.configDir, next, undefined, secrets)
+    if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动")
+    registry.catalog()
+    audit(req, access.operator.label, "acp-assistant-share", true, `助手 ${id} ${body.shared ? "开启共享" : "关闭共享"}`)
+    return { ok: true, revision: registry.workspace.read().revision }
   })
 
   app.put("/api/admin/acp/workspace", { bodyLimit: WORKSPACE_MAX_BYTES }, async (req, reply) => {
@@ -265,7 +323,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     const hasOnly = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(k => keys.includes(k))
     if (typeof id !== "string" || !ACP_AGENT_ID.test(id) || !body || typeof body.revision !== "string"
       || !hasOnly(body, ["revision", "profile", "ak", "sk"])
-      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "preset", "hostId", "cwd", "model"])) {
+      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "preset", "hostId", "cwd", "model", "shared"])) {
       return reject(400, "请提交完整的助手配置及 WeLink AK 和 SK")
     }
     let identity: WelinkIdentity
@@ -288,7 +346,9 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     let next: WorkspaceData
     try {
       // 路径上的 ID 与服务端补齐的归属优先于请求体；其余字段交给同一份持久化校验。
-      next = parseWorkspace(mergeOneProfile(current, { ...patch, id, ownerId }))
+      // WeLink 更新只改助手配置；共享状态由专用所有者接口管理，忽略该补丁里的 shared。
+      const { shared: _ignoredShared, ...identityPatch } = patch
+      next = parseWorkspace(mergeOneProfile(current, { ...identityPatch, id, ownerId }))
     } catch (error) {
       return reject(400, error instanceof Error ? error.message : "助手配置无效")
     }

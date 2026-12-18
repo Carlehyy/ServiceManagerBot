@@ -251,6 +251,7 @@ describe('助手配置对话框', () => {
     workspace, locked: false, saving: false,
     save: async () => 'success' as const,
     saveIdentity: async () => 'success' as const,
+    saveSharing: async () => 'success' as const,
     reload: async () => {},
   }
 

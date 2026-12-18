@@ -6,13 +6,13 @@
 
 ## 1. 模型
 
-现行助手只有一个登记来源：后台「助手管理」维护的 `eabot_config/acp-workspace.json`（version 3）。每台电脑和助手都带 `ownerId`，对应团队账号的稳定账号 ID；助手与其运行电脑必须属于同一账号。
+现行助手只有一个登记来源：后台「助手管理」维护的 `eabot_config/acp-workspace.json`（version 3）。每台电脑和助手都带 `ownerId`，对应团队账号的稳定账号 ID；助手与其运行电脑必须属于同一账号。profile 可选 `shared: true` 表示该助手允许其他普通平台账号在助手列表中发现；缺省/false 为私有。此标记只用于列表发现，不改变运行、消息路由、配置、连接测试、启停或删除授权。
 
-- **团队账号**：由管理员创建。新建账号可选 `admin` / `user`，默认普通成员（`role=user`），首次登录必须修改一次性初始密码。普通成员只能查看、管理、配对、连接测试和使用自己名下的电脑与助手；管理员服务端可查看和管理全量资源，界面入口不在本次范围。
+- **团队账号**：由管理员创建。新建账号可选 `admin` / `user`，默认普通成员（`role=user`），首次登录必须修改一次性初始密码。普通成员只能管理、配对、连接测试自己名下的电脑与助手；可查看他人显式共享的助手列表摘要（只读，不含工作目录、凭据状态或主机连接状态）。管理员服务端可查看和管理全量资源，界面入口不在本次范围。列表共享不授予连接测试、配置、启停、删除或运行权限。
 - **电脑**：只能经 Daemon 配对加入，不接受手工登记地址。第一版只支持 Windows 10/11；登记里 `kind` 固定为 `daemon`、`os` 固定为 `windows`，协议层保留跨平台字段，Linux 等平台等 Daemon 支持后再开放。
 - **Daemon**：目标机上的用户级常驻进程，主动出站连接平台的独立接入监听。平台不在自己本机启动任何 Agent 进程，也不反向连接目标机；目标机不需要 OpenSSH Server，也不需要开放入站端口。
 - **助手**：一台助手绑定同账号的一台电脑和一个白名单预设。白名单只有 ZCode、CodeAgent 3.x、DeepSeek；启动命令和参数由 Daemon 按预设固定解析，后台不接受自定义命令、参数或环境变量。
-- **消息侧角色**：`access_policy` 仍决定哪位 WeLink 人员属于哪个角色、角色是否开启 Agent，以及角色绑定哪个助手 ID。legacy / 共享角色只能绑定**处于启用状态的管理员账号名下**的助手；普通成员的个人助手不能进入共享角色。团队账号的 `admin` / `user` 是后台资源权限，不与消息侧的 `admin` / `guest` / 自定义角色混为一谈。
+- **消息侧角色**：`access_policy` 仍决定哪位 WeLink 人员属于哪个角色、角色是否开启 Agent，以及角色绑定哪个助手 ID。legacy / 共享角色只能绑定**处于启用状态的管理员账号名下**的助手；普通成员的个人助手不能进入共享角色。这里的消息侧“共享角色”与 profile 的列表发现 `shared` 是两套互不关联的机制；团队账号的 `admin` / `user` 是后台资源权限，不与消息侧的 `admin` / `guest` / 自定义角色混为一谈。
 - **启用状态**：助手「启用」只表示配置允许接收请求，不代表电脑在线、ACP 进程已启动或模型在线。启用和停用是独立的配置动作；连接测试不会改写这个状态。
 
 **ACP 是唯一的 Agent 后端**：没有绑定的角色不回落任何默认后端。登记、账号归属和角色绑定是三层不同事实：登记决定助手在哪台电脑上运行，归属决定谁能管理和使用它，消息侧策略决定哪个角色可以经它答疑。
@@ -31,7 +31,7 @@
 
 | 数据 | 现行位置 | 职责与保护 |
 |---|---|---|
-| 助手工作区 | `eabot_config/acp-workspace.json` | version 3；电脑、助手、`ownerId`、预设、工作目录、可选模型、`default` 与 `offlineAgentIds`；不含令牌、密码、私钥或 WeLink 明文 |
+| 助手工作区 | `eabot_config/acp-workspace.json` | version 3；电脑、助手、`ownerId`、预设、工作目录、可选模型、可选的共享标记 `shared`、`default` 与 `offlineAgentIds`；不含令牌、密码、私钥或 WeLink 明文 |
 | Daemon 节点登记 | `eabot_config/acp-nodes.json` | 每台已配对电脑一条：`nodeId`、`hostId`、`ownerId`、配对代次、令牌 SHA-256、撤销标记、最近在线时间；同文件保存升级包签名私钥（Ed25519），私钥按主密钥同样的方式保护 |
 | 接入证书 | `eabot_config/acp-daemon-tls.json` | 平台长期密钥（RSA 2048）与其自签证书：私钥以 PKCS#8 形态经 DPAPI CurrentUser 保护后落盘（与主密钥同样的保护方式），证书 PEM、公钥指纹（SubjectPublicKeyInfo DER 的 SHA-256）、到期时间与证书覆盖的名字同文件保存 |
 | WeLink 密文 | `eabot_config/acp-secrets.json` | 每个助手一条独立 AK/SK 密文；AES-256-GCM，记录归属和代次；接口只暴露 `welinkConfigured` |
@@ -68,7 +68,8 @@
       "name": "代码复核助手",
       "preset": "zcode",
       "hostId": "h9f2c41a7b3e8",
-      "cwd": "C:\\acp-work\\reviewer"
+      "cwd": "C:\\acp-work\\reviewer",
+      "shared": true
     }
   ],
   "offlineAgentIds": ["reviewer"]
@@ -86,6 +87,7 @@
 | `preset` / `hostId` | 只能是三种白名单预设之一，且该预设必须支持电脑的操作系统；`hostId` 必填并指向同账号电脑 |
 | `cwd` | 这台电脑上的绝对路径：带盘符（`C:\...`）或明确的 `\\服务器\共享` UNC；不接受相对路径与引号等非法字符。输入框旁的「浏览」可经 Daemon 逐级列出这台电脑的文件夹后选择，手输照常可用；浏览只覆盖盘符路径，UNC 共享仍需手输 |
 | `model` | 可选模型 ID；留空使用助手默认值，不在模型不可用时静默换模型 |
+| `shared` | 可选布尔值；`false` 与缺省均为私有，序列化时省略 `false`。只有助手所有者能通过专用共享接口开关；其他配置保存路径保留既有状态并忽略请求中的该字段。开启后仅让其他普通用户在助手管理列表发现名称、Agent、电脑名称、模型 ID 与启停状态，不授予管理或运行权限 |
 | `offlineAgentIds` | 停用助手 ID 清单。新助手默认加入；清单省略表示已保存条目全部启用，用于兼容已落盘文件 |
 
 `welinkConfigured` 是读取时按密文记录和归属计算出的布尔值，不写回工作区。AK、SK、主密钥、节点令牌和证书都不是工作区字段，夹带其他字段会使校验失败。
@@ -100,7 +102,7 @@
 | `missing` | 尚无登记文件；可以经配对建立首台电脑 |
 | `invalid` | 文件无法读取、版本不受支持、字段或引用不合规；不能把它当成空白配置覆盖 |
 
-普通成员的清单、配对、撤销、默认电脑、环境检测、连接测试、改配和删除都由服务端按 `ownerId` 限制在自己的资源内；管理员按全量资源处理。前端隐藏条目不是授权措施，直接请求他人资源同样必须被拒绝，并避免泄露资源是否存在（他人电脑与不存在回同一 404、同一句话）。
+普通成员的电脑、配对、撤销、默认电脑、环境检测、连接测试、改配和删除都由服务端按 `ownerId` 限制在自己的资源内；助手列表可额外发现他人共享的只读摘要。共享摘要不包含工作目录、凭据状态或主机连接状态，也不授权直接请求他人资源。管理员按全量资源处理。前端隐藏条目不是授权措施，直接请求他人资源同样必须被拒绝，并避免泄露资源是否存在（电脑级接口对他人电脑与不存在的电脑回同一 400，助手级接口回同一 404，各为同一句话）。
 
 ### 3.3 校验只管格式，不把配置当在线事实
 
@@ -293,7 +295,8 @@ $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $d=Join-P
 | 分组 | 接口 | 权限要点 |
 |---|---|---|
 | 团队账号 | `GET` / `POST /api/admin/platform-users`、`PATCH /api/admin/platform-users/:id`、`POST .../:id/reset-password` | 仅已完成首次改密的管理员 Cookie 会话；全局 Bearer 不具备账号管理身份 |
-| 工作区 | `GET` / `PUT /api/admin/acp/workspace` | 成员限自己的电脑和助手，管理员全量；PUT 里出现尚未配对的电脑 → 400；`default` 只能经 `/default` 接口改 |
+| 工作区 | `GET` / `PUT /api/admin/acp/workspace` | 成员管理自己的电脑和助手；列表另含其他成员共享助手的只读摘要，管理员服务端可管理资源但不参与普通用户共享开关；PUT 里的 `shared` 不改变共享状态；未配对电脑 → 400；`default` 只能经 `/default` 接口改 |
+| 助手共享发现 | `GET /api/admin/acp/workspace` 中的 `sharedProfiles`、`PUT /api/admin/acp/assistants/:id/share` | `sharedProfiles` 仅含 `id/name/preset/hostName/model/offline`；`agents` 合并自有与共享助手；管理员响应的 `sharedProfiles` 为空。仅助手所有者能开关，开关操作单独审计；其他普通成员只读发现列表摘要，不因此获得测试、配置、启停、删除或运行权限 |
 | 电脑配对 | `POST /api/admin/acp/hosts/pairing`、`GET /api/admin/acp/pairing/:code`、`POST /api/admin/acp/hosts/:hostId/revoke`、`.../default`、`.../upgrade` | 成员限自己名下的电脑；他人电脑与不存在回同一 404 |
 | 安装包下载 | `GET /api/daemon/download` | 公开路由，不带登录态与配对码 |
 | ACP 测试 | `POST /api/admin/acp/test` | 只测调用方可管理的助手，不发 prompt |
@@ -301,7 +304,7 @@ $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $d=Join-P
 | 目录浏览 | `POST /api/admin/acp/directories` | 只能按已登记且有权限的 `hostId` 操作，经 Daemon 只列这台电脑上的文件夹名与完整路径；只读，不涉及文件内容，不接受 `limit` 等其它字段 |
 | WeLink 身份 | `PUT /api/admin/acp/assistants/:id/welink-identity` | 成员限自己的助手；配置和密文同一事务保存，只返回配置状态 |
 
-失败响应统一为 `{ ok: false, error: <中文说明>, code: <机器码> }`。审计动作包括 `acp-host-pairing` / `acp-host-revoke` / `acp-host-default` / `acp-host-upgrade` 与 `acp-environment-inspect` / `acp-environment-install`，以及目录浏览的 `acp-directory-list`（分类「本机执行」，成功与失败都记，范围字段只有路径与状态码）；审计不记录令牌、配对码、证书内容或 AK/SK。
+失败响应统一为 `{ ok: false, error: <中文说明>, code: <机器码> }`。审计动作包括 `acp-host-pairing` / `acp-host-revoke` / `acp-host-default` / `acp-host-upgrade`、`acp-assistant-share` 与 `acp-environment-inspect` / `acp-environment-install`，以及目录浏览的 `acp-directory-list`（分类「本机执行」，成功与失败都记，范围字段只有路径与状态码）；共享状态仅由专用接口变更，因此单独审计；审计不记录令牌、配对码、证书内容或 AK/SK。
 
 团队账号创建时可指定 `admin` / `user`，缺省为 `user`，其他角色取值一律拒绝。初始密码和重置密码只在本次响应展示一次；重置、改密、停用和启用都使旧登录会话按凭据版本失效。内置 `admin` 不能通过成员管理接口重置或停用，也不能停用最后一个可用管理员。
 
@@ -590,6 +593,7 @@ Daemon 在线升级、坏包回滚与「新版本连上后崩溃」的真实验�
 | 电脑离线与恢复 | 停止再启动隔离实例 | 通过：目录接口 409 `daemon_host_offline`；页面仍显示在线时就地提示「这台电脑未连接」且可重试，重新加载后「浏览」禁用并给出提示、手输保存不受影响；重新启动后数秒内恢复在线，刷新页面后可继续浏览 |
 | 旧 Daemon 降级 | 用 0.1.0 安装包重新配对接入 | 通过：目录接口对根目录与子目录都返回 409 `daemon_upgrade_required`；两处弹窗里点「浏览」显示「Daemon 版本过旧」及平台文案，手输可用，「我的电脑 → 更多」提供「升级 Daemon」 |
 | 自动续页（真实渲染） | 无头 Edge（Chromium 内核）真实渲染 `/assistants`，「配置」弹窗里展开含 208 个子目录的文件夹 | 通过：接近真实滚轮的小步长（每次 100px）滚到末尾时自动续页，列表变为 208 条且无重复，「加载更多」消失；每次 400px 的跳变滚轮与直接跳到底（等同拖动滚动条到底）同样触发，视图保持原位；20px 步长实测在按钮露出前 40px 触发（下方 48px 余量生效）；文件夹后面另有 21 个同级目录时一步到底不触发（按钮停在上沿之外 678px，超过一屏的余量），滚回去露出按钮即续页 |
+| 与「助手共享发现」并存（合入 develop 之后） | 同一预览实例换用合并后的构建，成员账号经接口建助手后用浏览器自动化走 `/assistants` | 通过：列表里的共享开关两步确认后接口读回 `shared: true`，提示「已开启共享」；「配置」弹窗字段完整，「浏览」可用，逐级点选回填并高亮当前目录；「保存配置」后弹窗关闭，接口读回的工作目录一致，共享状态不被整份保存改动；「新增助手」弹窗里浏览可用；两个弹窗里展开含 208 个子目录的文件夹，一步滚到底均自动续页为 208 条且无重复；全程无页面异常与 `console.error`。共享助手的非所有者视角未覆盖（夹具没有第二个普通账号） |
 
 如实记录演练中发现并已修正的一处问题：续页入口的交叉观察原先没有指定根（默认是整个视口），而浏览区的滚动容器会先把上沿之外的「加载更多」裁掉。后果有两条：配置的下方 48px 余量实际从不生效；拖动滚动条一步到底时，按钮只要停在上沿之外就不会自动续页（首次用 400px 跳变滚轮到底即复现，停在 200 条）。改为以浏览区自己的滚动容器（`data-browser-scroll`）为根、向下 48px、向上一屏后，上表各种滚动方式全部复测通过。
 

@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { AcpEnableControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
+import { AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
@@ -51,7 +51,9 @@ export function AssistantsPage() {
         || typeof next.daemon !== 'object' || next.daemon === null || typeof next.nodes !== 'object' || next.nodes === null
         || !next.hosts.every(host => host.kind === 'daemon' && host.os === 'windows' && typeof host.ownerId === 'number')
         || !next.profiles.every(profile => typeof profile.hostId === 'string' && profile.hostId
-          && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null))) {
+          && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null))
+        || typeof next.sharingEnabled !== 'boolean'
+        || (next.sharedProfiles !== undefined && (!Array.isArray(next.sharedProfiles) || !next.sharedProfiles.every(profile => typeof profile.id === 'string' && typeof profile.name === 'string' && typeof profile.preset === 'string' && typeof profile.hostName === 'string' && typeof profile.offline === 'boolean')))) {
         throw new Error('助手与电脑数据不完整，请检查服务版本。')
       }
       setWorkspace(next)
@@ -73,7 +75,7 @@ export function AssistantsPage() {
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   const permissionDenied = errorStatus === 401 || errorStatus === 403
   return <div className="flex flex-col gap-4">
-    <PageHead title="助手管理" right={workspace && !invalid ? <Badge variant="outline" className="tabular-nums">共 {workspace.agents.length} 个助手</Badge> : null} />
+    <PageHead title="助手管理" right={workspace && !invalid ? <Badge variant="outline" className="tabular-nums">共 {workspace.agents.length} 个助手{workspace.sharedProfiles?.length ? '（含共享）' : ''}</Badge> : null} />
     {(error || invalid) && <Alert variant="destructive">
       <AlertTitle>{permissionDenied ? '无权访问助手资源' : error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{permissionDenied
@@ -111,7 +113,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
       id: 'preset',
       header: ({ column }) => <DataGridColumnHeader column={column} title="Agent" className="w-full justify-center" />,
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-28 max-w-44 text-center whitespace-normal wrap-anywhere' },
-      cell: ({ row }) => <div className="flex flex-col gap-0.5">{row.original.preset}{row.original.profile?.model && <p className="text-xs text-muted-foreground">{row.original.profile.model}</p>}</div>,
+      cell: ({ row }) => <div className="flex flex-col gap-0.5">{row.original.preset}{row.original.model && <p className="text-xs text-muted-foreground">{row.original.model}</p>}</div>,
     },
     {
       id: 'location',
@@ -123,7 +125,13 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
       id: 'enabled',
       header: ({ column }) => <DataGridColumnHeader column={column} title="启用" className="w-full justify-center" />,
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
-      cell: ({ row }) => <AcpEnableControl agentId={row.original.id} />,
+      cell: ({ row }) => <AcpEnableControl agentId={row.original.id} readOnly={!row.original.canManage} />,
+    },
+    {
+      id: 'sharing',
+      header: ({ column }) => <DataGridColumnHeader column={column} title="共享" className="w-full justify-center" />,
+      meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
+      cell: ({ row }) => row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light">已共享</Badge>,
     },
     {
       id: 'actions',
@@ -177,7 +185,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
         i18n={ASSISTANT_GRID_I18N}
         emptyMessage={emptyMessage}
         tableLayout={{ width: 'auto' }}
-        tableClassNames={{ base: 'min-w-[48rem]' }}
+        tableClassNames={{ base: 'min-w-[56rem]' }}
       >
         <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表"><DataGridTable /></DataGridScrollArea>
       </DataGrid>
