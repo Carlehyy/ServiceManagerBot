@@ -51,6 +51,37 @@ export function sameDirectory(a: string | null, b: string | null): boolean {
   return left !== null && right !== null && left.toLowerCase() === right.toLowerCase()
 }
 
+/* ------------------------------- 续页判定 ------------------------------- */
+
+/**
+ * 续页入口提前触发的距离：入口上沿距浏览区下沿不足 48px（还没露出来）就算“已滚到”。
+ * 交叉观察向下预留的余量用的也是这个数。
+ */
+export const LOAD_MORE_REACH = 48
+
+/**
+ * 续页入口是否已被滚到：入口上沿不高于浏览区下沿加余量。
+ * 只看“到没到”，不看“在不在可视区内”：入口后面还有同级目录，拖动滚动条或按 End 一步越过它时，
+ * 交叉观察只在“进入”的那一帧回调，越过就收不到通知，使用者会以为这个文件夹只有前 200 项。
+ * 浏览区没有高度（隐藏或尚未布局）时不判定，避免误触发。
+ */
+export function loadMoreReached(entry: { top: number }, area: { top: number; bottom: number }, reach = LOAD_MORE_REACH): boolean {
+  if (!(area.bottom > area.top)) return false
+  return entry.top <= area.bottom + reach
+}
+
+/**
+ * 一个目录里自动续页的上限：已加载的条目达到 1000（每页 200 的 5 倍）后，「加载更多」只响应点击。
+ * 被越过的入口会一路续到列完，真机上万个子目录的文件夹（如系统的 WinSxS）就会被整个加载进来；
+ * 列表越长每追加一页重绘越慢（实测 5000 条时每页约 1.2 秒），页面会明显发卡。
+ */
+export const DIRECTORY_AUTO_LOAD_LIMIT = 1000
+
+/** 这个目录还能不能自动续页：已加载的条目未到上限时可以。 */
+export function directoryAutoLoadAllowed(loaded: number): boolean {
+  return loaded < DIRECTORY_AUTO_LOAD_LIMIT
+}
+
 /* ------------------------------- 错误映射 ------------------------------- */
 
 export type DirectoryErrorTone = 'destructive' | 'info' | 'warning'
