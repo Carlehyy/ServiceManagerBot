@@ -40,7 +40,7 @@ describe('数字员工页面静态结构', () => {
 
   it('右栏展示持久消息、发送框与键盘提示，空闲会话可以发送', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
-      conversation: conversations[0], agent: agents[0], messages, asks: [], loading: false, error: null,
+      conversation: conversations[0], agent: agents[0], messages, asks: [], askHistory: [], loading: false, error: null,
       pollingError: null, runtimeError: null, sendError: null, draft: '继续整理', sending: false, cancelling: false,
       answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
       onSend: noop, onCancel: noop, onAnswerAsk: noop,
@@ -49,6 +49,27 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('aria-label="聊天消息"')
     expect(html).toContain('id="employee-message"')
     expect(html).not.toContain('id="employee-message" disabled=""')
+  })
+
+  it('回答过的提问连同答案留在对应的助手回复前，等待回答时不再显示「等待助手输出」', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, {
+      conversation: { ...conversations[0], status: 'waiting_input' }, agent: agents[0],
+      messages: [...messages, { id: 'm3', conversationId: 'c1', role: 'user', text: '提问', status: 'complete', createdAt: 102 }, { id: 'm4', conversationId: 'c1', role: 'assistant', text: '', status: 'running', createdAt: 102 }],
+      asks: [{ id: 'ask-2', questions: [{ id: 'q9', label: '优先级', type: 'text' }] }], askHistory: [
+        { id: 'ask-1', messageId: 'm2', status: 'answered', createdAt: 101, questions: [{ id: 'q1', label: '优先级', type: 'text' }, { id: 'q2', label: '加急', type: 'boolean' }, { id: 'q3', label: '备注', type: 'text' }], answers: [['高', '紧急'], ['true'], []] },
+      ],
+      loading: false, error: null, pollingError: null, runtimeError: null, sendError: null, draft: '', sending: false, cancelling: false,
+      answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
+      onSend: noop, onCancel: noop, onAnswerAsk: noop,
+    }))
+    expect(html).toContain('已回答助手的提问')
+    expect(html).toContain('高、紧急')
+    expect(html).toContain('是')
+    expect(html).toContain('未填写')
+    expect(html).toContain('等待回答')
+    expect(html).toContain('助手在等你回答下面的提问')
+    expect(html).not.toContain('等待助手输出')
+    expect(html).toContain('请先回答上面的提问')
   })
 
   it('ASK 渲染多个独立问题、必填标记和说明', () => {
@@ -104,7 +125,7 @@ describe('数字员工页面静态结构', () => {
     expect(empty).toContain('href="/assistants"')
 
     const loading = renderToStaticMarkup(createElement(ConversationView, {
-      conversation: conversations[0], agent: agents[0], messages: [], asks: [], loading: true, error: null,
+      conversation: conversations[0], agent: agents[0], messages: [], asks: [], askHistory: [], loading: true, error: null,
       pollingError: null, runtimeError: null, sendError: null, draft: '', sending: false, cancelling: false,
       answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
       onSend: noop, onCancel: noop, onAnswerAsk: noop,
@@ -112,7 +133,7 @@ describe('数字员工页面静态结构', () => {
     expect(loading).toContain('aria-label="正在加载消息"')
 
     const failed = renderToStaticMarkup(createElement(ConversationView, {
-      conversation: conversations[0], agent: agents[0], messages: [], asks: [], loading: false, error: '记录暂不可用',
+      conversation: conversations[0], agent: agents[0], messages: [], asks: [], askHistory: [], loading: false, error: '记录暂不可用',
       pollingError: null, runtimeError: null, sendError: null, draft: '', sending: false, cancelling: false,
       answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
       onSend: noop, onCancel: noop, onAnswerAsk: noop,

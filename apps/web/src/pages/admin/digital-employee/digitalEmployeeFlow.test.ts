@@ -14,6 +14,8 @@ import {
   missingRequiredEmployeeAnswers,
   toggleEmployeeOption,
   upsertEmployeeConversation,
+  upsertEmployeeAsk,
+  employeeAnswerText,
 } from './digitalEmployeeFlow'
 
 const message = (overrides: Partial<DigitalEmployeeMessage> = {}): DigitalEmployeeMessage => ({
@@ -159,5 +161,23 @@ describe('会话状态与时间', () => {
     expect(formatEmployeeTime(1_700_000_000)).toContain('2023')
     expect(formatEmployeeTime(0)).toBe('')
     expect(formatEmployeeTime(Number.NaN)).toBe('')
+  })
+})
+
+describe('问答记录', () => {
+  it('回答文本：布尔显示是/否，多选用顿号连接，未填写与未记录分别说明', () => {
+    const ask = { id: 'a', questions: [{ id: 'q1', label: '加急', type: 'boolean' as const }, { id: 'q2', label: '标签', type: 'text' as const }, { id: 'q3', label: '备注', type: 'text' as const }, { id: 'q4', label: '旧记录', type: 'text' as const }], answers: [['false'], ['bug', 'question'], [], ['留痕']] }
+    expect(employeeAnswerText(ask, 0)).toBe('否')
+    expect(employeeAnswerText(ask, 1)).toBe('bug、question')
+    expect(employeeAnswerText(ask, 2)).toBe('未填写')
+    expect(employeeAnswerText({ ...ask, answers: [['true']] }, 3)).toBe('（未记录）')
+  })
+
+  it('按提问 ID 合并并按时间排序，重复的已回答事件不会产生两条记录', () => {
+    const first = { id: 'a', createdAt: 1, questions: [] }
+    const second = { id: 'b', createdAt: 2, questions: [] }
+    const history = upsertEmployeeAsk(upsertEmployeeAsk([], second), first)
+    expect(history.map(ask => ask.id)).toEqual(['a', 'b'])
+    expect(upsertEmployeeAsk(history, { ...first, status: 'answered', answers: [] })).toEqual([{ ...first, status: 'answered', answers: [] }, second])
   })
 })

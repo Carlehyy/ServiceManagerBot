@@ -84,7 +84,7 @@ describe('数字员工 API', () => {
       .mockResolvedValueOnce({ messages, asks })
 
     await expect(loadDigitalEmployeeConversationSnapshot('c1')).resolves.toEqual({
-      messages, asks, lastEventId: 120, status: 'running',
+      messages, asks, askHistory: [], lastEventId: 120, status: 'running',
     })
     expect(mockedApi.mock.calls.map(call => call[1])).toEqual([
       `${root}/events?after=latest`,

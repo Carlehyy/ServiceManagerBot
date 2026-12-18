@@ -1,4 +1,4 @@
-import type { DigitalEmployeeAskOption, DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage, EmployeeConversationStatus } from './digitalEmployeeApi'
+import type { DigitalEmployeeAsk, DigitalEmployeeAskOption, DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage, EmployeeConversationStatus } from './digitalEmployeeApi'
 
 export const CONVERSATION_STATUS_LABELS: Record<EmployeeConversationStatus, string> = {
   idle: '空闲',
@@ -136,6 +136,22 @@ export function employeeAskRequirements(question: DigitalEmployeeAskQuestion): s
   if (question.minItems !== undefined) requirements.push(`至少选择 ${question.minItems} 项`)
   if (question.maxItems !== undefined) requirements.push(`最多选择 ${question.maxItems} 项`)
   return requirements
+}
+
+/** 按提问 ID 合并：同一张表单只保留最新状态。 */
+export function upsertEmployeeAsk(items: DigitalEmployeeAsk[], incoming: DigitalEmployeeAsk): DigitalEmployeeAsk[] {
+  return items.some(item => item.id === incoming.id)
+    ? items.map(item => item.id === incoming.id ? { ...item, ...incoming } : item)
+    : [...items, incoming].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+}
+
+/** 聊天记录里一题的回答：布尔题显示「是 / 否」，多选用顿号连接；没填写或旧记录没有保存回答时如实说明。 */
+export function employeeAnswerText(ask: DigitalEmployeeAsk, index: number): string {
+  const answers = ask.answers?.[index]
+  if (!answers) return '（未记录）'
+  if (answers.length === 0) return '未填写'
+  const boolean = ask.questions[index]?.type === 'boolean'
+  return answers.map(value => boolean ? (value === 'true' ? '是' : '否') : value).join('、')
 }
 
 export function formatEmployeeTime(seconds: number): string {

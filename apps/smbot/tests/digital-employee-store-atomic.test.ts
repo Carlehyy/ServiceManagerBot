@@ -150,7 +150,7 @@ describe("DigitalEmployeeStore recordAsk / answerAsk", () => {
     expect(eventShape(store, conversation.id).slice(2)).toEqual([["ask", ""], ["status", "waiting_input"]])
     expect(store.events(conversation.id, 0)[2]?.payload).toMatchObject({ id: ask.id, requestId: 42 })
 
-    store.answerAsk(conversation.id, ask.id)
+    store.answerAsk(conversation.id, ask.id, [["已回答"]])
 
     expect(store.getAsk(ask.id, conversation.id)?.status).toBe("answered")
     expect(store.pendingAsks(conversation.id)).toEqual([])
@@ -171,7 +171,7 @@ describe("DigitalEmployeeStore recordAsk / answerAsk", () => {
     remove()
     const ask = store.recordAsk(conversation.id, reply.id, 42, { fields: [] })
     const removeStatus = failInsertOn(store, "events", "NEW.type='status'")
-    expect(() => store.answerAsk(conversation.id, ask.id)).toThrow("synthetic write failure")
+    expect(() => store.answerAsk(conversation.id, ask.id, [["已回答"]])).toThrow("synthetic write failure")
     expect(store.getAsk(ask.id, conversation.id)?.status).toBe("pending")
     expect(store.get(conversation.id, OWNER)?.status).toBe("waiting_input")
   })

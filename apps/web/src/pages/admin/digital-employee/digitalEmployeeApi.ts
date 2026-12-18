@@ -60,6 +60,12 @@ export interface DigitalEmployeeAsk {
   id: string
   message?: string
   questions: DigitalEmployeeAskQuestion[]
+  /** 所属的助手消息；已回答的提问按它归到聊天记录里对应的那条回复前。 */
+  messageId?: string
+  status?: 'pending' | 'answered' | 'cancelled'
+  createdAt?: number
+  /** 用户提交的回答，与问题列表逐题对应。 */
+  answers?: string[][]
 }
 
 export type DigitalEmployeeEvent =
@@ -78,6 +84,7 @@ export interface DigitalEmployeeEventsResult {
 export interface DigitalEmployeeConversationSnapshot {
   messages: DigitalEmployeeMessage[]
   asks: DigitalEmployeeAsk[]
+  askHistory: DigitalEmployeeAsk[]
   lastEventId: EmployeeEventId
   status: EmployeeConversationStatus
 }
@@ -103,7 +110,7 @@ export function createDigitalEmployeeConversation(input: { agentId: string; titl
   return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
 }
 
-export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
   return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
 }
 
@@ -131,7 +138,7 @@ export function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, s
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
   const cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
   const history = await listDigitalEmployeeMessages(id, signal)
-  return { messages: history.messages, asks: history.asks ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
+  return { messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
 }
 
 /** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */

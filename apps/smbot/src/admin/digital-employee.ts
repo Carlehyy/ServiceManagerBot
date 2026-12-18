@@ -126,6 +126,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const { id, status } = scope.conversation
     return {
       messages: store.messages(id).map(publicMessage), asks: store.pendingAsks(id).map(publicAsk),
+      // 已回答的提问随聊天记录返回，页面据此在对应回复前显示当时的问答。
+      askHistory: store.asks(id).filter(ask => ask.status === "answered").map(publicAsk),
       status, lastEventId: store.latestEventId(id),
     }
   })
@@ -224,7 +226,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const outcome = active.connection?.answerElicitation(pending.requestId, { action: "accept", content }, pending.sessionId)
     if (outcome !== "ok") return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
     // ASK 置为已回答、会话回到运行中与状态事件由 store 在一个事务里写入。
-    store.answerAsk(scope.conversation.id, ask.id)
+    store.answerAsk(scope.conversation.id, ask.id, body.answers as string[][])
     active.asks.delete(ask.id)
     return { ok: true }
   })
@@ -372,6 +374,10 @@ function publicAsk(ask: EmployeeAsk) {
   const questions = askFields(ask.payload) ?? []
   return {
     id: ask.id,
+    messageId: ask.messageId,
+    status: ask.status,
+    answers: ask.answers,
+    createdAt: ask.createdAt,
     message: typeof payload?.message === "string" ? payload.message : undefined,
     questions: questions.map(field => ({
       id: field.name, label: field.title || field.name, description: field.description, required: field.required ?? false,

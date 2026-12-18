@@ -40,6 +40,8 @@ export interface EmployeeAsk {
   requestId: number | string | null
   payload: unknown
   status: "pending" | "answered" | "cancelled"
+  /** 用户提交的回答，与问题列表逐题对应；未回答或已取消时为空数组。 */
+  answers: string[][]
   createdAt: number
 }
 
@@ -64,6 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_de_message_conversation_created ON digital_employ
 CREATE TABLE IF NOT EXISTS digital_employee_asks (
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   message_id TEXT NOT NULL, request_id_json TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,
+  answers_json TEXT NOT NULL DEFAULT '[]',
   UNIQUE(message_id, request_id_json)
 );
 CREATE TABLE IF NOT EXISTS digital_employee_events (
@@ -283,11 +286,15 @@ export class DigitalEmployeeStore {
     })
   }
 
-  /** 回答落库：ASK 置为已回答、会话回到运行中并记录状态事件，同一事务里完成。 */
-  answerAsk(conversationId: string, askId: string): void {
+  /** 回答落库：回答与「已回答」状态、会话回到运行中、状态事件和带回答的 ask 事件在同一事务里写入。 */
+  answerAsk(conversationId: string, askId: string, answers: string[][]): void {
     const createdAt = this.now()
     this.transaction(() => {
       this.finishAsk(askId, "answered")
+      this.db.prepare("UPDATE digital_employee_asks SET answers_json=? WHERE id=?").run(JSON.stringify(answers), askId)
+      const answered = this.getAsk(askId, conversationId)
+      // 带回答的 ask 事件让已打开的页面把这张表单归入聊天记录，不必刷新。
+      if (answered) this.insertEvent(conversationId, "ask", answered, createdAt)
       this.setConversationStatus(conversationId, "running")
       this.insertEvent(conversationId, "status", { status: "running" }, createdAt)
     })
@@ -316,7 +323,7 @@ export class DigitalEmployeeStore {
   }
 
   getAsk(id: string, conversationId: string): EmployeeAsk | null {
-    const row = this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,created_at FROM digital_employee_asks WHERE id=? AND conversation_id=?")
+    const row = this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE id=? AND conversation_id=?")
       .get(id, conversationId) as Record<string, unknown> | undefined
     return row ? askRow(row) : null
   }
@@ -326,7 +333,7 @@ export class DigitalEmployeeStore {
   }
 
   asks(conversationId: string): EmployeeAsk[] {
-    return (this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,created_at FROM digital_employee_asks WHERE conversation_id=? ORDER BY created_at, id")
+    return (this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE conversation_id=? ORDER BY created_at, id")
       .all(conversationId) as Array<Record<string, unknown>>).map(askRow)
   }
 
@@ -351,7 +358,7 @@ export class DigitalEmployeeStore {
     const id = randomUUID()
     this.db.prepare("INSERT INTO digital_employee_asks(id,conversation_id,message_id,request_id_json,payload_json,status,created_at) VALUES(?,?,?,?,?,'pending',?)")
       .run(id, conversationId, messageId, JSON.stringify(requestId), JSON.stringify(payload), createdAt)
-    return { id, conversationId, messageId, requestId, payload, status: "pending", createdAt }
+    return { id, conversationId, messageId, requestId, payload, status: "pending", answers: [], createdAt }
   }
 
   private messageById(id: string): EmployeeMessage | null {
@@ -402,6 +409,12 @@ function eventRow(row: Record<string, unknown>): EmployeeEvent {
 function decodeJson(raw: unknown): unknown {
   try { return JSON.parse(String(raw)) } catch { return null }
 }
+/** 回答列只接受「字符串数组的数组」，其余一律当作没有回答。 */
+function decodeAnswers(raw: unknown): string[][] {
+  const value = decodeJson(raw)
+  if (!Array.isArray(value)) return []
+  return value.map(item => Array.isArray(item) ? item.filter((entry): entry is string => typeof entry === "string") : [])
+}
 function askRow(row: Record<string, unknown>): EmployeeAsk {
   // requestId 只在解出数字或字符串时采用，记录损坏时为 null：一条坏记录不能让整个消息接口变成 500。
   const requestId = decodeJson(row.request_id_json)
@@ -409,5 +422,6 @@ function askRow(row: Record<string, unknown>): EmployeeAsk {
     id: String(row.id), conversationId: String(row.conversation_id), messageId: String(row.message_id),
     requestId: typeof requestId === "number" || typeof requestId === "string" ? requestId : null,
     payload: decodeJson(row.payload_json), status: row.status as EmployeeAsk["status"], createdAt: Number(row.created_at),
+    answers: decodeAnswers(row.answers_json),
   }
 }

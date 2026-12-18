@@ -453,6 +453,9 @@ describe("数字员工路由：ASK 回答", () => {
       expect(ok.statusCode).toBe(200)
       expect(connection.answers).toEqual([{ id: 7, sessionId: "session-1", answer: { action: "accept", content: { count: -12, ratio: 1.5 } } }])
       expect(f.store.getAsk(askId, conversationId)?.status).toBe("answered")
+      // 刷新页面时读到的聊天记录带着这次问答：已回答的提问不再出现在待答里。
+      const history = await f.get(`${CONVERSATIONS}/${conversationId}/messages`)
+      expect(history.json()).toMatchObject({ asks: [], askHistory: [{ id: askId, status: "answered", answers: [["-12"], ["1.5"]], questions: expect.any(Array) }] })
       expect(f.store.get(conversationId, OWNER.id)?.status).toBe("running")
 
       release()

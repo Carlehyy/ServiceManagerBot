@@ -25,7 +25,7 @@ import {
   type EmployeeConversationStatus,
   type EmployeeEventId,
 } from './digitalEmployeeApi'
-import { isConversationActive, mergeEmployeeMessage, upsertEmployeeConversation } from './digitalEmployeeFlow'
+import { isConversationActive, mergeEmployeeMessage, upsertEmployeeAsk, upsertEmployeeConversation } from './digitalEmployeeFlow'
 
 interface Selection {
   agentId: string
@@ -45,6 +45,7 @@ export function DigitalEmployeePage() {
 
   const [messages, setMessages] = useState<DigitalEmployeeMessage[]>([])
   const [asks, setAsks] = useState<DigitalEmployeeAsk[]>([])
+  const [askHistory, setAskHistory] = useState<DigitalEmployeeAsk[]>([])
   const [messagesLoading, setMessagesLoading] = useState(false)
   const [messagesError, setMessagesError] = useState<string | null>(null)
   const [messagesReload, setMessagesReload] = useState(0)
@@ -123,6 +124,7 @@ export function DigitalEmployeePage() {
     if (!id) {
       setMessages([])
       setAsks([])
+      setAskHistory([])
       setMessagesLoading(false)
       setMessagesError(null)
       return
@@ -133,10 +135,12 @@ export function DigitalEmployeePage() {
     setMessagesError(null)
     setMessages([])
     setAsks([])
+    setAskHistory([])
     loadDigitalEmployeeConversationSnapshot(id, controller.signal).then(result => {
       if (cancelled) return
       setMessages(result.messages)
       setAsks(result.asks)
+      setAskHistory(result.askHistory)
       eventCursorRef.current = result.lastEventId
       updateConversationStatus(id, result.status)
       setReadyConversationId(id)
@@ -150,7 +154,14 @@ export function DigitalEmployeePage() {
   const consumeEvents = useCallback((events: DigitalEmployeeEvent[]) => {
     for (const event of events) {
       if (event.type === 'message') setMessages(current => mergeEmployeeMessage(current, event.message))
-      else if (event.type === 'ask') setAsks(current => current.some(item => item.id === event.ask.id) ? current : [...current, event.ask])
+      else if (event.type === 'ask') {
+        const ask = event.ask
+        // 带回答的 ask 事件表示这张表单已经提交：从待答里移除并归入聊天记录。
+        if (ask.status === 'answered') {
+          setAsks(current => current.filter(item => item.id !== ask.id))
+          setAskHistory(current => upsertEmployeeAsk(current, ask))
+        } else setAsks(current => current.some(item => item.id === ask.id) ? current : [...current, ask])
+      }
       else if (event.type === 'error') setRuntimeError(event.error)
       else if (selectedConversationId) updateConversationStatus(selectedConversationId, event.status)
     }
@@ -250,7 +261,10 @@ export function DigitalEmployeePage() {
     setAskError(null)
     try {
       await answerDigitalEmployeeAsk(id, ask.id, answers)
-      if (selectionRef.current.conversationId === id) setAsks(current => current.filter(item => item.id !== ask.id))
+      if (selectionRef.current.conversationId === id) {
+        setAsks(current => current.filter(item => item.id !== ask.id))
+        setAskHistory(current => upsertEmployeeAsk(current, { ...ask, status: 'answered', answers }))
+      }
       updateConversationStatus(id, 'running')
     } catch (reason: unknown) {
       setAskError({ askId: ask.id, message: digitalEmployeeErrorMessage(reason, '回答提交失败，请稍后重试') })
@@ -283,7 +297,8 @@ export function DigitalEmployeePage() {
       </Button>}
     />
     {operationError && <Alert variant="destructive"><AlertTitle>操作失败</AlertTitle><AlertDescription>{operationError}</AlertDescription></Alert>}
-    <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
+    {/* 宽屏下工作区占满可视高度：页面本身不滚动，助手列表保持可见，只有消息区滚动。 */}
+    <div className="grid min-w-0 gap-6 lg:h-[calc(100dvh-13.125rem)] lg:grid-cols-[280px_minmax(0,1fr)]">
       <DigitalEmployeeSidebar
         agents={agents}
         conversations={conversations}
@@ -301,6 +316,7 @@ export function DigitalEmployeePage() {
         agent={selectedAgent}
         messages={messages}
         asks={asks}
+        askHistory={askHistory}
         loading={messagesLoading || (readyConversationId !== selectedConversationId && !messagesError)}
         error={messagesError}
         pollingError={selectedConversationStatus && isConversationActive(selectedConversationStatus) ? pollingError : null}

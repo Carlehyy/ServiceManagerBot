@@ -277,3 +277,35 @@ describe("DigitalEmployeeStore close", () => {
     expect(() => store.appendEvent(conversation.id, "status", { status: "idle" })).toThrow()
   })
 })
+
+describe("DigitalEmployeeStore 问答记录", () => {
+  it("回答与「已回答」状态、带回答的 ask 事件在同一事务里落库，刷新后仍能读回", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    const conversation = store.create(11, "agent-a")
+    const message = store.addMessage(conversation.id, "assistant", "", "running")
+    const ask = store.recordAsk(conversation.id, message.id, 7, { message: "请补充", fields: [{ name: "q", type: "string" }] })
+    expect(ask.answers).toEqual([])
+    expect(store.get(conversation.id, 11)?.status).toBe("waiting_input")
+
+    store.answerAsk(conversation.id, ask.id, [["打印机报错"], ["-3"]])
+    expect(store.getAsk(ask.id, conversation.id)).toMatchObject({ status: "answered", answers: [["打印机报错"], ["-3"]] })
+    expect(store.get(conversation.id, 11)?.status).toBe("running")
+    expect(store.pendingAsks(conversation.id)).toEqual([])
+    const events = store.events(conversation.id, 0)
+    const answeredEvent = events.find(event => event.type === "ask" && (event.payload as { status?: string }).status === "answered")
+    expect(answeredEvent).toBeDefined()
+    expect((answeredEvent!.payload as { answers?: unknown }).answers).toEqual([["打印机报错"], ["-3"]])
+    store.close()
+  })
+
+  it("回答列损坏时按没有回答处理，不影响提问本身", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    const conversation = store.create(11, "agent-a")
+    const message = store.addMessage(conversation.id, "assistant", "", "running")
+    const ask = store.recordAsk(conversation.id, message.id, 8, { fields: [] })
+    store.db.prepare("UPDATE digital_employee_asks SET answers_json=? WHERE id=?").run("{broken", ask.id)
+    const reopened = store.getAsk(ask.id, conversation.id)
+    expect(reopened).toMatchObject({ id: ask.id, answers: [] })
+    store.close()
+  })
+})
