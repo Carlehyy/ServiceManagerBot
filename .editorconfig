@@ -1,0 +1,21 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# Python（回退版）沿用 4 空格
+[*.py]
+indent_size = 4
+
+# Markdown 里的行尾双空格是换行语法，不裁剪
+[*.md]
+trim_trailing_whitespace = false
+
+# Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解析，中文会乱码，必须保留 BOM
+[*.ps1]
+charset = utf-8-bom

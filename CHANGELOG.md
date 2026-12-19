@@ -1,8 +1,18 @@
 # 更新记录
 
-## 本地待发布
+## 1.0.0-rc.4 — 2026-12-19（基线）
 
-相对 `origin/develop`（`f4b5bff`，1.0.0-rc.3 发布前整理）的本地 `develop` 提交，尚未推送到远程。不另立版本号，也不虚构发布日期。
+自 1.0.0-rc.3 以来的全部改动随本次基线整理并入本版本。版本号只标记代码基线，不代表每个条目都已部署；部署与验收状态见各条目说明与 `docs/releases/1.0.0-rc.4.md`。
+
+### 基线整理
+
+- 开发与托管形态：代码托管改为 GitHub 私有仓（默认分支 `main`），日常开发在 macOS 上进行，现网与目标机仍是 Windows 10 / 11。文档里的内网 CodeHub 远端与 `develop` 分支约定停用。
+- 文档入口：`AGENTS.md` 成为编码代理的唯一工作区指令（合并原 `Agent.md`），`Agent.md` 删除，并写入工作流程（先澄清需求再开发 → 对抗式自审 → 单元自测 → 按用户旅程真机验证）；`README.md` 收紧为总览，细节归位到运行手册与页面归属文档；`DESIGN.md` 收编旧写法迁移对照与安装约定；`docs/README.md` 重写为标注现行 / 历史 / 归档的全量索引；新增基线记录 `docs/releases/1.0.0-rc.4.md`。
+- 凭据清理：移除 `docs/archive/agent-space/forward.py` 里硬编码的网关凭据，改为从本机配置读取；该目录入库的配置改名为 `config.example.json`（空值模板），`config.json` 不再入库。
+- 基线元数据：新增 `.gitattributes`、`.editorconfig`、`.nvmrc`；`.gitignore` 补 macOS 与代理工具目录；`package.json` 版本升到 `1.0.0-rc.4`。
+- macOS 基线校验：`npm ci`、`npm run typecheck`、`npm run build` 与合成预览夹具通过；`npm test` 有 13 个文件、62 条用例因 Windows 专用语义失败；`npm run build:daemon` 只能在 Windows 上运行。逐文件归因见 `docs/releases/1.0.0-rc.4.md`。本次未在 Windows 上复跑，也未部署到现网。
+
+### 自 rc.3 以来的功能与修复
 
 - 角色权限与会话模型：一人一角色认定与入口、按来源分会话原路回复；Pi 策略按角色绑定、团队一人一工作区与路径门、默认禁执行；管理后台维护名单与三角色策略及交办审计。
 - 管理面 00–07：七个核心 Tab 壳子（路由与目录边界）；运行总览业务模块图；定时任务管理面；知识治理 FAQ；用户配置（角色 / 接入 / 命令许可名单）；会话记录分页与按需详情；模型配置（结构化发现、输入类型与推理档位）；系统配置归位（6 小节及 `/logs`、`/l2` 契约修复）。

@@ -26,7 +26,7 @@
 
 ## 组件与实现边界
 
-- 组件源为 `apps/web/src/components/ui`（ReUI 风格下的 shadcn 组件）与 `apps/web/src/components/reui`（ReUI 原语）。2026-12-17 起组件体系迁移到 ReUI，现行规范见根 `DESIGN.md` 与 `Agent.md`；继续复用 Radix、Lucide 与 Sonner。
+- 组件源为 `apps/web/src/components/ui`（ReUI 风格下的 shadcn 组件）与 `apps/web/src/components/reui`（ReUI 原语）。2026-12-17 起组件体系迁移到 ReUI，现行规范见根 `DESIGN.md`；继续复用 Radix、Lucide 与 Sonner。
 - 色彩、字号、间距、圆角和阴影先收敛到 `index.css` 与共享组件，再被七个页面引用。
 - 总览图形和小型分布图直接以 SVG 实现，不新增图表依赖。
 - 不修改 API、鉴权、schema、权限逻辑、Pi 版本、后端与运行时文件。

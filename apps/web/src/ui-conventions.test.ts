@@ -97,7 +97,7 @@ const LINE_RULES: LineRule[] = [
   {
     id: 'legacy-variant',
     pattern: /variant="(?:destructive-solid|accent|premium|hot|cold|warm|mint)"/,
-    hint: '旧版 Shadcn 定制组件的私有变体已删除，按 Agent.md「旧写法迁移对照」替换',
+    hint: '旧版 Shadcn 定制组件的私有变体已删除，按 DESIGN.md「旧写法迁移对照」替换',
   },
   {
     id: 'legacy-token',

@@ -149,3 +149,10 @@ vite.design-preview.config.ts
 .env.local
 cookies.txt
 .master-key.txt
+
+# 跨平台开发（macOS / Windows）与本机代理工具目录
+.DS_Store
+Thumbs.db
+Desktop.ini
+.v2c/
+.video_agent/

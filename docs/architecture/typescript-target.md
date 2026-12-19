@@ -1,17 +1,17 @@
 # 服务经理智能团队 TypeScript 架构
 
 作者：胡溢洋 / h00914276  
-版本：1.0.0-rc.3（正式运行形态；Python 版仅作回退）
+版本：1.0.0-rc.4（正式运行形态；Python 版仅作回退）
 
 > **ACP-only 升级覆盖说明（2026-12-11，分支 `tmp/acp-module-upgrade-20261211`，未切换现网）**：本文的进程形态、端口与安全隔离仍有效，但以下小节已按现行实现被取代——「Agent 后端」（本机 ACP 是唯一后端，Pi/http/codeagent 旧取值不再启用任何后端，见 `local-acp.md`）、「调度器」（定时任务整体下线，`SMBOT_SCHEDULER` 不再使用）、「FAQ / 记录」与「`/autofix` 权限」（旧 FAQ 工作台与自动修复下线）。后台侧栏现为 8 个页面，`/sessions` 与 `/push` 经 Ctrl+K「更多页面」可达；原 `/overview`、`/roles`、`/system` 页面已下线，`/`、`/overview`、`/schedule`、`/system` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`。现行口径见 `docs/architecture/local-acp.md`、`docs/guides/runbook.md` 与 `apps/web/src/pages/admin/OWNERSHIP.md`。
 
 本仓库以 **TypeScript 单进程** 为正式运行形态：消息处理、管理 API、管理后台都在 `apps/smbot` + `apps/web` 里。Python 版（`earobot.py` / `eabot/`，PM2 名 `weitsmbot`，端口 4081/4082）保留作回退，不要删除。配置目录仍为 `eabot_config/`（不要改名为 `config/`，以免和 WeLinkBot 冲突）。WeLinkBot.exe 仍是第三方依赖，放在 `gateway/`。
 
-运行、切换与回退步骤见 `docs/guides/runbook.md`。最近一次完整自测见 `docs/releases/1.0.0-rc.2.md`。
+运行、切换与回退步骤见 `docs/guides/runbook.md`。最近一次基线校验见 `docs/releases/1.0.0-rc.4.md`。
 
 ## 技术选型
 
-- Node 20+（本机现为 Node 22）、TypeScript strict
+- Node 22+（ACP 迁移 CLI 使用 `node:sqlite`）、TypeScript strict
 - HTTP：Fastify 5
 - 后台前端：React + Vite（只含 Bot 管理页，不含 3100 采集器业务）
 - 测试：Vitest
