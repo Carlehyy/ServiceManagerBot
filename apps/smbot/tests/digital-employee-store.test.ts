@@ -1,16 +1,17 @@
 /**
  * 数字员工会话存储：owner 隔离、消息幂等键、事件游标、ASK requestId 原样保留、
- * 待答/已回答过滤，以及数据库重开时把「运行态」收敛为中断/取消。
+ * 待答/已回答过滤、会话列表的最近文本与已结束回复，以及数据库重开时把「运行态」收敛为中断/取消。
  * 用注入时钟拿到确定的秒级时间戳；重开用例只在系统临时目录里落一个真实库文件，测试后删除。
  */
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { DigitalEmployeeStore, type EmployeeMessage } from "../src/admin/digital-employee-store.js"
 
 const dirs: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -209,6 +210,173 @@ describe("DigitalEmployeeStore ASK", () => {
 
     // 结算不删历史。
     expect(store.asks(conversation.id).map(ask => ask.id)).toEqual([first.id, second.id, third.id])
+  })
+})
+
+describe("DigitalEmployeeStore 会话列表的最近文本与已结束回复", () => {
+  /** 开一轮并返回运行中的助手回复：这里的用例只关心开跑之后的列表，重放与忙碌分支另有用例。 */
+  function start(store: DigitalEmployeeStore, conversationId: string, text: string, clientMessageId: string): EmployeeMessage {
+    const turn = store.startTurn(conversationId, text, clientMessageId)
+    if (turn.kind !== "started") throw new Error("用例里的会话应当可以开跑")
+    return turn.replyMessage
+  }
+
+  it("preview 是最后一条非空消息折成的单行，lastReplyId 是最新的已结束回复；生成中的回复不算已结束", () => {
+    const clock = fakeClock(1_000)
+    const store = new DigitalEmployeeStore(null, clock.now)
+    const conversation = store.create(11, "agent-a")
+    const listed = () => store.list(11).find(item => item.id === conversation.id)!
+
+    // 还没有消息：除了原有字段，不带 preview 与 lastReplyId。
+    expect(listed()).toEqual({ id: conversation.id, ownerId: 11, agentId: "agent-a", title: "新会话", status: "idle", createdAt: 1_000, updatedAt: 1_000 })
+
+    // 发送后回复还在生成、尚无正文：最近文本是用户这条消息；没有已结束的回复。
+    clock.set(1_010)
+    const first = start(store, conversation.id, "帮我整理\n\n本周的进展", "cmid-list-0001")
+    expect(listed()).toMatchObject({ status: "running", preview: "帮我整理 本周的进展" })
+    expect(listed()).not.toHaveProperty("lastReplyId")
+
+    // 生成中有了正文：最近文本跟着变成正在生成的回复，它仍不算已结束。
+    store.appendPartial(conversation.id, first.id, "好的，正在整理……")
+    expect(listed()).toMatchObject({ preview: "好的，正在整理……" })
+    expect(listed()).not.toHaveProperty("lastReplyId")
+
+    // 本轮完成：最近文本是这条回复折成的单行，lastReplyId 是它的 id。
+    clock.set(1_020)
+    store.finishRun(conversation.id, first.id, "## 本周进展\n\n1. 完成 A\n2. 启动 B", "complete")
+    expect(listed()).toMatchObject({ status: "idle", preview: "## 本周进展 1. 完成 A 2. 启动 B", lastReplyId: first.id })
+
+    // 第二轮在生成：lastReplyId 仍是上一条已结束的回复；新回复还没有正文，最近文本是这一轮的提问。
+    clock.set(1_030)
+    const second = start(store, conversation.id, "继续", "cmid-list-0002")
+    expect(listed()).toMatchObject({ preview: "继续", lastReplyId: first.id })
+
+    // 只有空白的正文同样算没有内容：不会把它当成最近文本。
+    store.appendPartial(conversation.id, second.id, "\n\n  \t\u3000")
+    expect(listed()).toMatchObject({ preview: "继续", lastReplyId: first.id })
+    store.appendPartial(conversation.id, second.id, "第二段回复的开头")
+    expect(listed()).toMatchObject({ preview: "第二段回复的开头", lastReplyId: first.id })
+
+    // 失败的回复也算已结束：id 换成它，最近文本是写给用户的失败原因。
+    clock.set(1_040)
+    store.finishRun(conversation.id, second.id, "助手未返回完整回复，请重新发送消息", "failed")
+    expect(listed()).toMatchObject({ status: "idle", preview: "助手未返回完整回复，请重新发送消息", lastReplyId: second.id })
+
+    // 被停止的回复同样算已结束；它没有留下正文，最近文本回到这一轮的提问。
+    clock.set(1_050)
+    const third = start(store, conversation.id, "再试一次", "cmid-list-0003")
+    store.interrupt(conversation.id)
+    expect(listed()).toMatchObject({ status: "interrupted", preview: "再试一次", lastReplyId: third.id })
+    expect(store.messages(conversation.id).at(-1)).toMatchObject({ id: third.id, status: "interrupted" })
+  })
+
+  it("等待提问回答（waiting_input）的回复仍算生成中：lastReplyId 保持在上一轮的回复上，回答并完成后才换成它", () => {
+    const clock = fakeClock(1_000)
+    const store = new DigitalEmployeeStore(null, clock.now)
+    const conversation = store.create(11, "agent-a")
+    const listed = () => store.list(11)[0]!
+    const first = start(store, conversation.id, "第一轮", "cmid-ask-0001")
+    store.finishRun(conversation.id, first.id, "第一轮的回复", "complete")
+
+    // 第二轮助手先提问：等待回答期间回复仍是运行中，lastReplyId 还是第一轮的回复，最近文本是这一轮的提问。
+    clock.set(1_010)
+    const second = start(store, conversation.id, "第二轮", "cmid-ask-0002")
+    const ask = store.recordAsk(conversation.id, second.id, 7, { message: "请补充数量", fields: [] })
+    expect(listed()).toMatchObject({ status: "waiting_input", preview: "第二轮", lastReplyId: first.id })
+
+    // 回答后继续生成，同样不算已结束。
+    store.answerAsk(conversation.id, ask.id, [["12"]])
+    expect(listed()).toMatchObject({ status: "running", preview: "第二轮", lastReplyId: first.id })
+
+    // 本轮完成后才纳入。
+    store.finishRun(conversation.id, second.id, "已记录", "complete")
+    expect(listed()).toMatchObject({ status: "idle", preview: "已记录", lastReplyId: second.id })
+  })
+
+  it("最近文本取自会话自己的消息：同一成员的多个会话各带各的，别的成员看不到", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    const first = store.create(11, "agent-a")
+    const second = store.create(11, "agent-a")
+    const theirs = store.create(22, "agent-b")
+    const firstReply = start(store, first.id, "第一个会话的问题", "cmid-own-0001")
+    store.finishRun(first.id, firstReply.id, "第一个会话的回复", "complete")
+    start(store, second.id, "第二个会话的问题", "cmid-own-0002")
+    const theirReply = start(store, theirs.id, "别人的问题", "cmid-own-0003")
+    store.finishRun(theirs.id, theirReply.id, "别人的回复", "complete")
+
+    const mine = new Map(store.list(11).map(item => [item.id, item]))
+    expect(mine.get(first.id)).toMatchObject({ ownerId: 11, agentId: "agent-a", preview: "第一个会话的回复", lastReplyId: firstReply.id })
+    expect(mine.get(second.id)).toMatchObject({ ownerId: 11, agentId: "agent-a", preview: "第二个会话的问题" })
+    expect(mine.get(second.id)).not.toHaveProperty("lastReplyId")
+    expect(store.list(22).map(item => [item.id, item.preview, item.lastReplyId])).toEqual([[theirs.id, "别人的回复", theirReply.id]])
+  })
+
+  it("预览最多 100 个字符：去掉行首空白，多行折成一行，截断处不留行尾空白；库里的正文原样保留", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    const conversation = store.create(11, "agent-a")
+    const reply = start(store, conversation.id, "长文", "cmid-long-0001")
+
+    const content = "　　\n\n" + "第一行\n第二行\n" + "长".repeat(200)
+    store.finishRun(conversation.id, reply.id, content, "complete")
+    expect(store.list(11)[0]?.preview).toBe(("第一行 第二行 " + "长".repeat(200)).slice(0, 100))
+    expect(store.messages(conversation.id).at(-1)?.content).toBe(content)
+
+    // 截断正好落在空白上：折叠后只留一个空格。
+    store.updateMessage(reply.id, "甲".repeat(60) + "\n\n" + "乙".repeat(60), "complete")
+    expect(store.list(11)[0]?.preview).toBe("甲".repeat(60) + " " + "乙".repeat(38))
+
+    // 截断处的空白在行尾：去掉，不以空格结尾。
+    store.updateMessage(reply.id, "甲".repeat(98) + "\n\n" + "乙".repeat(60), "complete")
+    expect(store.list(11)[0]?.preview).toBe("甲".repeat(98))
+  })
+
+  it("同一时刻的消息按写入先后（rowid）取最新，不按 id 的字典序", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    const conversation = store.create(11, "agent-a")
+    const insert = store.db.prepare("INSERT INTO digital_employee_messages(id,conversation_id,client_message_id,role,content,status,created_at) VALUES(?,?,NULL,?,?,?,1000)")
+
+    // id 的字典序与写入顺序相反：两条都已结束的回复里，后写入的才是最新的。
+    insert.run("z-first-written", conversation.id, "assistant", "先写入的回复", "complete")
+    insert.run("a-second-written", conversation.id, "assistant", "后写入的回复", "complete")
+    expect(store.list(11)[0]).toMatchObject({ lastReplyId: "a-second-written", preview: "后写入的回复" })
+
+    // 发送时会话的提问与运行中的回复同一时刻落库；提问后写入时，最近文本是这条提问。
+    const asked = store.create(11, "agent-a")
+    insert.run("a-reply-first", asked.id, "assistant", "同一时刻的回复", "complete")
+    insert.run("z-question-last", asked.id, "user", "同一时刻后写入的提问", "complete")
+    const listed = new Map(store.list(11).map(item => [item.id, item]))
+    expect(listed.get(asked.id)).toMatchObject({ lastReplyId: "a-reply-first", preview: "同一时刻后写入的提问" })
+  })
+
+  it("列表由一条语句取齐：查库次数不随会话数量增加，取消息的子查询走会话消息索引且不做全量排序", () => {
+    const store = new DigitalEmployeeStore(null, fakeClock().now)
+    for (let index = 0; index < 12; index += 1) {
+      const conversation = store.create(11, "agent-a")
+      const reply = start(store, conversation.id, `问题 ${index}`, `cmid-plan-${index}`)
+      store.finishRun(conversation.id, reply.id, `回复 ${index}`, "complete")
+    }
+
+    const prepare = vi.spyOn(store.db, "prepare")
+    const listed = store.list(11)
+    expect(listed).toHaveLength(12)
+    expect(listed.every(item => item.preview?.startsWith("回复 ") && item.lastReplyId)).toBe(true)
+    // 只编译执行了一条语句：没有逐个会话再查库。
+    expect(prepare).toHaveBeenCalledTimes(1)
+
+    const sql = String(prepare.mock.calls[0]![0])
+    const plan = (store.db.prepare("EXPLAIN QUERY PLAN " + sql).all(11) as Array<{ detail: string }>).map(row => row.detail)
+    // 取最近文本与取已结束回复的两个子查询都按会话走 idx_de_message_conversation_created，从最新一条往回找；
+    // 没有对会话消息的整表扫描，也没有对整个会话消息的排序（同一时刻写入的几条才需要在内存里分先后）。
+    const indexLookups = plan.filter(line => line.includes("idx_de_message_conversation_created"))
+    expect(indexLookups).toHaveLength(2)
+    for (const line of indexLookups) expect(line).toMatch(/^SEARCH m USING INDEX /)
+    expect(plan.some(line => /^SCAN m\b/.test(line) || /TEMP B-TREE FOR ORDER BY/.test(line))).toBe(false)
+
+    // 跳过空白消息所认的空白字符与 JavaScript 的 \s 是同一份：被跳过的消息折成单行后一定为空，不会漏判。
+    const codePoints = sql.match(/char\(([\d,]+)\)/)![1]!.split(",").map(Number)
+    const javaScriptBlanks: number[] = []
+    for (let code = 0; code <= 0xffff; code += 1) if (/\s/.test(String.fromCharCode(code))) javaScriptBlanks.push(code)
+    expect(codePoints).toEqual(javaScriptBlanks)
   })
 })
 

@@ -165,7 +165,7 @@ function renderBlock(block: Block, key: string): ReactNode {
     case 'quote':
       return <blockquote key={key} className="border-l-2 border-border pl-3 text-muted-foreground">{paragraphNodes(block.text, key)}</blockquote>
     case 'code':
-      return <Card key={key} size="sm">
+      return <Card key={key} size="sm" className="min-w-0 max-w-full">
         <CardHeader>
           <CardTitle>{block.language || '代码'}</CardTitle>
           <CardAction>
@@ -173,7 +173,7 @@ function renderBlock(block: Block, key: string): ReactNode {
           </CardAction>
         </CardHeader>
         <CardContent>
-          <pre className="overflow-x-auto font-mono text-xs leading-5 whitespace-pre"><code>{block.code}</code></pre>
+          <pre className="max-w-full overflow-x-auto font-mono text-xs leading-5 whitespace-pre"><code>{block.code}</code></pre>
         </CardContent>
       </Card>
     case 'table':
@@ -195,5 +195,5 @@ function renderBlock(block: Block, key: string): ReactNode {
 /** 助手回复正文。text 是到目前为止收到的全文，可以是不完整的 Markdown。 */
 export function ChatMarkdown({ text }: { text: string }) {
   const blocks = parseChatBlocks(text)
-  return <div className="flex min-w-0 flex-col gap-3">{blocks.map((block, index) => renderBlock(block, `block-${index}`))}</div>
+  return <div className="flex min-w-0 max-w-full flex-col gap-3">{blocks.map((block, index) => renderBlock(block, `block-${index}`))}</div>
 }

@@ -50,6 +50,16 @@
     --color-invert: var(--invert);
     --color-invert-foreground: var(--invert-foreground);
 
+    /* 通讯：发出消息与头像只区分身份，不表达业务状态。 */
+    --color-outgoing: var(--color-blue-600);
+    --color-outgoing-foreground: var(--color-white);
+    --color-identity-ocean: var(--color-sky-700);
+    --color-identity-iris: var(--color-violet-600);
+    --color-identity-leaf: var(--color-emerald-700);
+    --color-identity-rose: var(--color-rose-600);
+    --color-identity-amber: var(--color-amber-700);
+    --color-identity-foreground: var(--color-white);
+
     /* 代码块与侧栏 */
     --color-code: var(--code);
     --color-code-foreground: var(--code-foreground);
@@ -225,6 +235,8 @@
 /* —— 安装版部件里写死的透明度带来的对比度缺口：不改安装产物，在主题层按实测补齐 —— */
 /* 主按钮悬停：安装版把底色调成 80% 透明，浅色下白字只剩 3.6:1；换成实色的深一档（5.3:1）。 */
 :root:not(.dark) [data-slot="button"][data-variant="default"]:hover:not(:disabled) { background-color: var(--primary-hover); }
+/* 发出的消息使用通讯语义色。提高选择器优先级，覆盖 Bubble default 变体写在父级上的 primary 配色，不改安装原语。 */
+[data-slot="bubble"][data-variant="default"][data-align="end"] > [data-slot="bubble-content"] { @apply bg-outgoing text-outgoing-foreground; }
 /* 未激活的标签页：安装版用 60% 的前景色，浅色底上只有 4.0:1；提到 68%（5.1:1）。 */
 :root:not(.dark) [data-slot="tabs-trigger"]:not([data-state="active"]) { color: color-mix(in oklch, var(--foreground) 68%, transparent); }
 /* 说明文字避免末行只剩一两个字（浏览器支持时生效）。 */

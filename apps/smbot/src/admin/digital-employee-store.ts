@@ -12,6 +12,10 @@ export interface EmployeeConversation {
   status: EmployeeConversationStatus
   createdAt: number
   updatedAt: number
+  /** 最近一条非空消息折成的单行纯文本，100 字以内。只有 list() 返回；会话里还没有可显示的文字时不带。 */
+  preview?: string
+  /** 最近一条已结束（完成、失败或中断）的助手回复的 id，仍在生成的不算。只有 list() 返回；还没有已结束的回复时不带。 */
+  lastReplyId?: string
 }
 export interface EmployeeMessage {
   id: string
@@ -74,6 +78,32 @@ CREATE TABLE IF NOT EXISTS digital_employee_events (
   type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_de_event_conversation_id ON digital_employee_events(conversation_id, id);
+`
+
+/** 会话列表里每条会话带回的最近文本的长度上限（字符数）。截断在 SQLite 里完成，消息正文不整段读出。 */
+const PREVIEW_CHARS = 100
+/**
+ * 「消息非空」与预览所认的空白字符（码点），与 JavaScript 的 \s 是同一份：SQLite 的 trim 只按给出的字符集合裁剪，
+ * 用同一份表才能保证「跳过空白消息」（SQL）与「折成单行后是否为空」（JS）的判断一致。
+ */
+const BLANK_CODE_POINTS = [9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279]
+const SQL_BLANK = `char(${BLANK_CODE_POINTS.join(",")})`
+
+/**
+ * 会话列表：每条会话连同最近文本与最近一条已结束的助手回复，由一条语句取齐，不逐个会话再查库。
+ * 两个关联子查询都从会话最新的一条消息沿 idx_de_message_conversation_created 往回找，遇到第一条符合条件的消息即停，
+ * 不读取整个会话的消息。最新与否按「写入时间、同刻按写入先后（rowid）」判定，与 messages() 的顺序一致：
+ * 索引只保证按时间有序，所以同一时刻写入的那几条要在内存里再分先后。
+ */
+const LIST_CONVERSATIONS = `
+SELECT c.id, c.owner_id, c.agent_id, c.title, c.status, c.created_at, c.updated_at,
+  (SELECT m.id FROM digital_employee_messages m
+    WHERE m.conversation_id=c.id AND m.role='assistant' AND m.status<>'running'
+    ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_reply_id,
+  (SELECT substr(ltrim(m.content, ${SQL_BLANK}), 1, ${PREVIEW_CHARS}) FROM digital_employee_messages m
+    WHERE m.conversation_id=c.id AND ltrim(m.content, ${SQL_BLANK})<>''
+    ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS preview
+FROM digital_employee_conversations c WHERE c.owner_id=? ORDER BY c.updated_at DESC, c.id DESC
 `
 
 export class DigitalEmployeeStore {
@@ -171,9 +201,13 @@ export class DigitalEmployeeStore {
     return row ? conversationRow(row) : null
   }
 
+  /**
+   * 这个成员的会话列表（按更新时间倒序），每条附带最近文本 preview 与最近一条已结束的助手回复 lastReplyId，
+   * 两个字段没有对应的消息时不带。它们由同一条语句里的两个关联子查询取回：各自从会话最新的一条消息往回找，
+   * 找到第一条符合条件的消息即停；预览在库里截到 100 字以内，消息正文不整段读出。
+   */
   list(ownerId: number): EmployeeConversation[] {
-    return (this.db.prepare("SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE owner_id=? ORDER BY updated_at DESC, id DESC")
-      .all(ownerId) as Array<Record<string, unknown>>).map(conversationRow)
+    return (this.db.prepare(LIST_CONVERSATIONS).all(ownerId) as Array<Record<string, unknown>>).map(conversationListRow)
   }
 
   get(id: string, ownerId: number): EmployeeConversation | null {
@@ -417,6 +451,19 @@ export class DigitalEmployeeStore {
 
 function conversationRow(row: Record<string, unknown>): EmployeeConversation {
   return { id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), title: String(row.title), status: row.status as EmployeeConversationStatus, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }
+}
+/** 会话列表的行：在会话字段之外带上最近文本与已结束回复，库里没有取到对应消息的字段不带。 */
+function conversationListRow(row: Record<string, unknown>): EmployeeConversation {
+  const preview = typeof row.preview === "string" ? singleLine(row.preview) : ""
+  return {
+    ...conversationRow(row),
+    ...(preview ? { preview } : {}),
+    ...(typeof row.last_reply_id === "string" ? { lastReplyId: row.last_reply_id } : {}),
+  }
+}
+/** 折成单行：连续的空白（换行、制表符、全角空格等）压成一个空格，并去掉首尾空白。 */
+function singleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim()
 }
 function messageRow(row: Record<string, unknown>): EmployeeMessage {
   return {

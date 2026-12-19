@@ -1,7 +1,7 @@
 /**
  * 数字员工聊天路由：经真实的 Fastify 路由与运行时，ACP 连接用替身（不启动任何 agent 进程，不连任何电脑）。
- * 覆盖：只凭全局 Bearer 不能访问、发送幂等、事件分页与损坏记录过滤、数值答案的严格校验、
- * 取消收敛，以及本轮收尾写库失败不会留下未消费的 rejection。
+ * 覆盖：只凭全局 Bearer 不能访问、新建会话复用空会话、会话列表的最近文本与已结束回复、发送幂等、事件分页与损坏记录过滤、
+ * 数值答案的严格校验、取消收敛，以及本轮收尾写库失败不会留下未消费的 rejection。
  */
 import Fastify from "fastify"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -246,6 +246,126 @@ describe("数字员工路由：新建会话复用空会话", () => {
       expect((list.json() as { conversations: Array<{ id: string }> }).conversations.map(item => item.id).sort())
         .toEqual([first, created.id].sort())
     } finally { await f.close() }
+  })
+})
+
+/** 会话列表接口返回的一项：原有字段之外，带最近文本 preview 与最近一条已结束回复 lastReplyId（没有时不带）。 */
+type ListedConversation = { id: string; agentId: string; title: string; status: string; preview?: string; lastReplyId?: string }
+
+/** 当前登录账号的会话列表，可按助手过滤。 */
+const list = async (f: Awaited<ReturnType<typeof start>>, agentId?: string): Promise<ListedConversation[]> => {
+  const res = await f.get(agentId ? `${CONVERSATIONS}?agentId=${encodeURIComponent(agentId)}` : CONVERSATIONS)
+  expect(res.statusCode).toBe(200)
+  return res.json().conversations
+}
+
+describe("数字员工路由：会话列表的最近文本与已结束回复", () => {
+  it("生成中的回复不算已结束：列表带着正在生成的文本，lastReplyId 仍是上一条已结束的回复；完成、失败、停止后换成它", async () => {
+    const connection = new FakeConnection()
+    let prompts = 0
+    let release!: () => void
+    let emit!: (text: string) => void
+    let notifyStarted!: () => void
+    const secondStarted = new Promise<void>(resolve => { notifyStarted = resolve })
+    // 第一轮立即回复；第二轮挂起，等用例放行。
+    connection.script = ({ emitText }) => {
+      prompts += 1
+      if (prompts === 1) return Promise.resolve({ text: "本周进展已整理", stopReason: "end_turn" })
+      emit = emitText
+      notifyStarted()
+      return new Promise(resolve => { release = () => resolve({ text: "第二周进展已整理", stopReason: "end_turn" }) })
+    }
+    const f = await start({ connection })
+    try {
+      const conversationId = await f.createConversation()
+      const send = (clientMessageId: string, text: string) => f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId, text })
+      const replies = () => f.store.messages(conversationId).filter(message => message.role === "assistant")
+
+      // 还没有消息的会话不带这两个字段。
+      expect(await list(f)).toEqual([{ id: conversationId, ownerId: OWNER.id, agentId: f.agent.id, title: "新会话", status: "idle", createdAt: expect.any(Number), updatedAt: expect.any(Number) }])
+
+      // 第一轮完成：最近文本是这条回复，lastReplyId 是它的 id。
+      expect((await send("cmid-list-0001", "整理本周进展")).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+      const firstReply = replies()[0]!
+      expect(await list(f)).toEqual([expect.objectContaining({ id: conversationId, title: "整理本周进展", status: "idle", preview: "本周进展已整理", lastReplyId: firstReply.id })])
+
+      // 第二轮在生成：新回复还没有正文，最近文本是这一轮的提问；运行中的回复不算已结束。
+      expect((await send("cmid-list-0002", "继续整理第二周")).statusCode).toBe(200)
+      await secondStarted
+      expect(f.store.messages(conversationId).at(-1)?.status).toBe("running")
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "继续整理第二周", lastReplyId: firstReply.id })])
+
+      // 正文开始生成后，最近文本跟着变成正在生成的文本；lastReplyId 仍是第一条回复。
+      emit("正在整理第二周……")
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "正在整理第二周……", lastReplyId: firstReply.id })])
+
+      // 第二轮完成：两个字段都换成第二条回复。
+      release()
+      await f.waitForRun(conversationId)
+      const secondReply = replies()[1]!
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "idle", preview: "第二周进展已整理", lastReplyId: secondReply.id })])
+
+      // 失败的回复也算已结束：lastReplyId 是它，最近文本是写给用户的失败原因。
+      connection.script = async () => ({ text: "", stopReason: "refusal" })
+      expect((await send("cmid-list-0003", "再来一次")).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+      const failedReply = replies()[2]!
+      expect(failedReply.status).toBe("failed")
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "idle", preview: "助手未返回完整回复，请重新发送消息", lastReplyId: failedReply.id })])
+
+      // 被停止的回复同样算已结束。
+      connection.script = ({ signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new AcpError(ACP_ERROR.ABORTED)), { once: true })
+      })
+      expect((await send("cmid-list-0004", "最后一条")).statusCode).toBe(200)
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, {})).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+      const stoppedReply = replies()[3]!
+      expect(stoppedReply.status).toBe("interrupted")
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "interrupted", preview: "本轮已停止", lastReplyId: stoppedReply.id })])
+    } finally {
+      // 第二轮挂起在等待放行：断言失败时先放行再关闭，否则关闭会一直等这一轮结束，报出来的是超时而不是真正的断言。
+      release?.()
+      await f.close()
+    }
+  })
+
+  it("空会话不带这两个字段；列表仍按账号归属与助手过滤，顺序不变", async () => {
+    const mine = await start()
+    // 另一个账号共用同一个库：列表按登录账号取会话，看不到这个账号的会话和最近文本。
+    const theirs = await start({ user: OTHER, agent: makeAgent(OWNER.id), store: mine.store })
+    try {
+      const empty = await mine.createConversation()
+      const emptyItem = (await list(mine))[0]!
+      expect(emptyItem).toMatchObject({ id: empty, agentId: mine.agent.id, title: "新会话", status: "idle" })
+      expect(emptyItem).not.toHaveProperty("preview")
+      expect(emptyItem).not.toHaveProperty("lastReplyId")
+
+      // 同一成员的另一个助手也建一个会话：按助手过滤时各回各的。
+      const secondAgent = { ...makeAgent(OWNER.id), id: "agent-11-second" }
+      mine.agents.set(secondAgent.id, secondAgent)
+      const created = await mine.post(CONVERSATIONS, { agentId: secondAgent.id, title: "另一个助手的会话" })
+      expect(created.statusCode).toBe(200)
+      const other = (created.json() as { conversation: { id: string } }).conversation.id
+      expect((await mine.post(`${CONVERSATIONS}/${other}/messages`, { clientMessageId: "cmid-list-0005", text: "另一个助手的问题" })).statusCode).toBe(200)
+      await mine.waitForRun(other)
+      const otherReply = mine.store.messages(other).at(-1)!
+
+      // 最近更新过的会话排在前面。
+      expect(await list(mine)).toEqual([
+        expect.objectContaining({ id: other, agentId: secondAgent.id, title: "另一个助手的会话", preview: "默认回答", lastReplyId: otherReply.id }),
+        expect.objectContaining({ id: empty, agentId: mine.agent.id }),
+      ])
+      expect((await list(mine)).at(-1)).not.toHaveProperty("preview")
+      expect((await list(mine, mine.agent.id)).map(item => item.id)).toEqual([empty])
+      expect((await list(mine, secondAgent.id)).map(item => [item.id, item.preview, item.lastReplyId])).toEqual([[other, "默认回答", otherReply.id]])
+
+      expect(await list(theirs)).toEqual([])
+    } finally {
+      await mine.close()
+      await theirs.close()
+    }
   })
 })
 
@@ -599,6 +719,49 @@ describe("数字员工路由：ASK 回答", () => {
       release()
       await f.waitForRun(conversationId)
     } finally {
+      await f.close()
+    }
+  })
+
+  it("等待提问回答（waiting_input）的回复仍算生成中：lastReplyId 保持在上一轮的回复上，回答并完成后才换成它", async () => {
+    const connection = new FakeConnection()
+    const { f, conversationId, answer, release } = await askNumbers(connection)
+    try {
+      const replies = () => f.store.messages(conversationId).filter(message => message.role === "assistant")
+
+      // 第一轮就在等待回答：回复仍是运行中，没有已结束的回复；最近文本是这一轮的提问。
+      expect(f.store.messages(conversationId).at(-1)?.status).toBe("running")
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "waiting_input", preview: "开始" })])
+      expect((await list(f))[0]).not.toHaveProperty("lastReplyId")
+
+      // 回答后继续生成，同样不算已结束。
+      expect((await answer([["12"], []])).statusCode).toBe(200)
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "running" })])
+      expect((await list(f))[0]).not.toHaveProperty("lastReplyId")
+
+      // 本轮完成后才纳入。
+      release()
+      await f.waitForRun(conversationId)
+      const firstReply = replies()[0]!
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "idle", preview: "已记录", lastReplyId: firstReply.id })])
+
+      // 第二轮助手再次提问：等待回答期间，lastReplyId 保持在第一轮的回复上，最近文本是这一轮的提问。
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-numeric-002", text: "再补充一次" })).statusCode).toBe(200)
+      for (let round = 0; round < 400 && f.store.get(conversationId, OWNER.id)?.status !== "waiting_input"; round += 1) await new Promise(resolve => setTimeout(resolve, 5))
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "waiting_input", preview: "再补充一次", lastReplyId: firstReply.id })])
+
+      // 回答后继续生成：仍是第一轮的回复。
+      const secondAskId = f.store.pendingAsks(conversationId)[0]!.id
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/asks/${secondAskId}/answer`, { answers: [["3"], []] })).statusCode).toBe(200)
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "再补充一次", lastReplyId: firstReply.id })])
+
+      // 第二轮完成后才换成它的回复。
+      release()
+      await f.waitForRun(conversationId)
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "idle", preview: "已记录", lastReplyId: replies()[1]!.id })])
+    } finally {
+      // 本轮挂起在等待放行：无论断言在哪一步失败，都先放行再关闭，否则关闭会一直等这一轮结束。
+      release()
       await f.close()
     }
   })
