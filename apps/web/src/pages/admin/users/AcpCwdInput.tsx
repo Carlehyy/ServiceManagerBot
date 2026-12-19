@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
-  createDirectoryBrowserState, sameDirectory, useDirectoryBrowser,
+  LOAD_MORE_REACH, createDirectoryBrowserState, directoryAutoLoadAllowed, loadMoreReached, sameDirectory, useDirectoryBrowser,
   type DirectoryBrowserController, type DirectoryBrowserState, type DirectoryError, type DirectoryErrorTone, type DirectoryFetcher,
 } from './acpDirectoryBrowser'
 
@@ -26,11 +26,13 @@ const FAILURE_TITLE: Record<DirectoryErrorTone, string> = {
 const OFFLINE_HINT = '这台电脑当前未连接，连上后可以浏览；也可以直接输入完整路径。'
 const BUSY_HINT = '这台电脑正在检测或安装环境，完成后再浏览；也可以直接输入完整路径。'
 /**
- * 续页入口的交叉观察范围：滚动区向下扩 48px（列表露出按钮之前就续页）、向上扩一屏。
- * 根必须是滚动区自己：默认的根是整个视口，而滚动区会先把上沿之外的「加载更多」裁掉，余量对上方不生效，
- * 拖动滚动条一步到底时按钮停在上沿外就不会自动续页。向上只留一屏：再往上说明使用者在看别的分支，不代为加载。
+ * 续页入口的交叉观察范围：滚动区向下扩 LOAD_MORE_REACH（列表露出按钮之前就续页）、向上扩一屏。
+ * 根必须是滚动区自己：默认的根是整个视口，而滚动区会先把上沿之外的「加载更多」裁掉，余量对上方不生效。
+ * 交叉观察只管“进入”：一步越过入口的情况由滚动监听按“到没到”补上（见 loadMoreReached）。
  */
-const LOAD_MORE_ROOT_MARGIN = '100% 0px 48px 0px'
+const LOAD_MORE_ROOT_MARGIN = `100% 0px ${LOAD_MORE_REACH}px 0px`
+/** 自动续页到达上限后，按钮上的说明：之后的每一页都要手动点。 */
+const MANUAL_LOAD_HINT = '这个文件夹的条目较多，后面的条目需要手动加载'
 
 export interface AcpCwdInputProps {
   id: string
@@ -86,30 +88,49 @@ function DirectoryFailure({ path, error, depth, canRetry, onRetry }: {
   </div>
 }
 
-/** 列表末尾的续页入口：进入浏览区（含余量）时自动触发，也可以直接点。 */
-function LoadMoreRow({ path, depth, loadMore }: {
+/**
+ * 列表末尾的续页入口：滚到或一步越过都自动续页，也可以直接点；只触发一次。
+ * 交叉观察负责布局变化把入口带进可视区的情形（收起上方的分支等），滚动监听负责“到没到”。
+ * auto 为 false（这个目录已自动续到上限）时不再自动触发，按钮照常可以点。
+ */
+function LoadMoreRow({ path, depth, auto, loadMore }: {
   path: string | null
   depth: number
+  auto: boolean
   loadMore: (path: string | null) => void
 }) {
   const sentinel = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const node = sentinel.current
-    if (!node || typeof IntersectionObserver === 'undefined') return
-    // 找不到滚动区时传 null，即默认的视口根，行为退回到“按钮露出来才续页”。
+    if (!node || !auto) return
+    // 找不到滚动区时退回到视口：交叉观察传 null（默认根），滚动监听挂在 window 上（捕获阶段能收到任意滚动区的事件）。
     const root = node.closest<HTMLElement>('[data-browser-scroll]')
+    const area: Element = root ?? document.documentElement
+    const scrollSource: Element | Window = root ?? window
     let fired = false
-    const observer = new IntersectionObserver(entries => {
-      if (fired || !entries.some(entry => entry.isIntersecting)) return
-      fired = true
-      observer.disconnect()
-      loadMore(path)
+    const reached = () => loadMoreReached(node.getBoundingClientRect(), area.getBoundingClientRect())
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) fire()
     }, { root, rootMargin: LOAD_MORE_ROOT_MARGIN })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [loadMore, path])
+    const fire = () => {
+      if (fired) return
+      fired = true
+      observer?.disconnect()
+      scrollSource.removeEventListener('scroll', onScroll, true)
+      loadMore(path)
+    }
+    const onScroll = () => { if (reached()) fire() }
+    observer?.observe(node)
+    scrollSource.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    // 挂载时先判定一次：上一页追加后新入口直接落在浏览区下沿之上时，既没有滚动事件，交叉观察也不会回调。
+    onScroll()
+    return () => {
+      observer?.disconnect()
+      scrollSource.removeEventListener('scroll', onScroll, true)
+    }
+  }, [auto, loadMore, path])
   return <div ref={sentinel} className="flex min-w-0" style={{ marginLeft: depth * INDENT }}>
-    <Button type="button" variant="outline" size="sm" onClick={() => loadMore(path)}>加载更多</Button>
+    <Button type="button" variant="outline" size="sm" title={auto ? undefined : MANUAL_LOAD_HINT} onClick={() => loadMore(path)}>加载更多</Button>
   </div>
 }
 
@@ -139,7 +160,7 @@ function DirectoryContent({ path, depth, emptyText, browser, value, canRetry, on
     {entry.error && <DirectoryFailure path={path} error={entry.error} depth={depth} canRetry={canRetry} onRetry={browser.retry} />}
     {!entry.error && entry.nextOffset !== null && (entry.loadingMore
       ? <DirectoryLoading depth={depth} rows={1} />
-      : <LoadMoreRow path={path} depth={depth} loadMore={browser.loadMore} />)}
+      : <LoadMoreRow path={path} depth={depth} auto={directoryAutoLoadAllowed(entry.entries.length)} loadMore={browser.loadMore} />)}
   </>
 }
 
@@ -185,7 +206,7 @@ function CwdBrowser({ id, value, canRetry, onChange, browser }: {
         否则 min-height:auto 会按内容高度撑开，滚动区就失效了。FramePanel 自带 overflow-hidden，自动最小高度为 0，无需再加。 */}
     <Frame spacing="sm" className="min-w-0 flex-1" style={{ minHeight: 0 }}>
       <FramePanel className="flex min-w-0 flex-col">
-        {/* data-browser-scroll 标记滚动区：续页入口以它为交叉观察的根。 */}
+        {/* data-browser-scroll 标记滚动区：续页入口以它为交叉观察的根与“到没到”的比对基准。 */}
         <div data-browser-scroll="" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
           <p className="text-xs text-muted-foreground">此电脑</p>
           <DirectoryContent path={null} depth={0} emptyText="没有可浏览的目录" browser={browser} value={value}
