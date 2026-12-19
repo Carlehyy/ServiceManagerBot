@@ -294,6 +294,72 @@ export async function hostEnvironments(revision: string, hostId: string, preset?
   return result
 }
 
+/** 目标电脑上某个 Agent 运行时的一个 MCP server；凭据只报有无，不含内容。 */
+export type AcpAgentMcpServer = {
+  name: string
+  transport: string | null
+  enabled: boolean
+  /** 命令名或 URL 的主机部分；识别不出为 null。 */
+  target: string | null
+  hasSecrets: boolean
+}
+
+/** 目标电脑上某个 Agent 运行时的一个用户级 Skill。 */
+export type AcpAgentSkill = {
+  name: string
+  description: string | null
+  /** 模型能否自动调用。 */
+  modelInvocable: boolean
+  /** 是否出现在用户的斜杠命令里。 */
+  userInvocable: boolean
+}
+
+/** 某个 Agent 运行时的用户级配置：MCP server 与 Skill。 */
+export type AcpAgentConfig = {
+  preset: string
+  /** 该运行时是否读取本机 MCP 配置；false 时 mcp 恒为空，界面要说明原因而不是显示「未配置」。 */
+  mcpSupported: boolean
+  mcpFound: boolean
+  mcpSource: string | null
+  mcp: AcpAgentMcpServer[]
+  skillFound: boolean
+  skillSource: string
+  skills: AcpAgentSkill[]
+}
+
+function isAgentMcpServer(value: unknown): value is AcpAgentMcpServer {
+  const item = value as AcpAgentMcpServer | null
+  return Boolean(item) && typeof item!.name === 'string'
+    && (item!.transport === null || typeof item!.transport === 'string')
+    && typeof item!.enabled === 'boolean'
+    && (item!.target === null || typeof item!.target === 'string')
+    && typeof item!.hasSecrets === 'boolean'
+}
+
+function isAgentSkill(value: unknown): value is AcpAgentSkill {
+  const item = value as AcpAgentSkill | null
+  return Boolean(item) && typeof item!.name === 'string'
+    && (item!.description === null || typeof item!.description === 'string')
+    && typeof item!.modelInvocable === 'boolean' && typeof item!.userInvocable === 'boolean'
+}
+
+/**
+ * 读取目标电脑上某个 Agent 运行时的用户级 MCP 与 Skill 配置。
+ * 只读；读哪个文件由后端与 Daemon 按预设决定，这里只传预设名。
+ */
+export async function hostAgentConfig(revision: string, hostId: string, preset: string): Promise<AcpAgentConfig> {
+  const result = await botApi<{ ok: true; config: AcpAgentConfig }>('POST', '/acp/environments/config', { revision, hostId, preset })
+  const config = result?.config
+  if (result?.ok !== true || !config || typeof config.preset !== 'string'
+    || typeof config.mcpSupported !== 'boolean' || typeof config.mcpFound !== 'boolean'
+    || typeof config.skillFound !== 'boolean' || typeof config.skillSource !== 'string'
+    || !Array.isArray(config.mcp) || !config.mcp.every(isAgentMcpServer)
+    || !Array.isArray(config.skills) || !config.skills.every(isAgentSkill)) {
+    throw new Error('未取得完整的 Agent 配置，请重试。')
+  }
+  return config
+}
+
 /** 目标电脑上的一个子文件夹；path 是后端规范化的完整路径。 */
 export type DirectoryEntry = { name: string; path: string }
 

@@ -7,7 +7,7 @@ import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
 import {
   DAEMON_CLOSE, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
-  type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
+  type DaemonAgentConfigResult, type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import { DaemonHub, DaemonHubError, type DaemonUpgradeOutcome } from "./daemon-hub.js"
 import { readDaemonExe, readDaemonRelease, type DaemonRelease } from "./daemon-release.js"
@@ -39,6 +39,8 @@ export const DAEMON_INSPECT_TIMEOUT_MS = 60_000
 export const DAEMON_INSTALL_TIMEOUT_MS = 600_000
 /** 列目录的超时：比 Daemon 侧的 10 秒长，留出排队与回传的余量。 */
 export const DAEMON_LIST_DIRS_TIMEOUT_MS = 15_000
+/** 读 Agent 配置的超时：比 Daemon 侧的 15 秒长，留出排队与回传的余量。 */
+export const DAEMON_AGENT_CONFIG_TIMEOUT_MS = 25_000
 
 /** 管理接口可直接回给页面的错误：status 是 HTTP 状态码，error 是机器可读的原因码。 */
 export class AcpDaemonError extends Error {
@@ -457,6 +459,16 @@ export class AcpDaemonService implements AcpDaemonChannel {
       { path: params.path, offset: params.offset, limit: DAEMON_LIST_DIRS_PAGE },
       DAEMON_LIST_DIRS_TIMEOUT_MS,
     )
+  }
+
+  /**
+   * 读取这台电脑上某个预设的用户级 MCP 与 Skill 配置。
+   * 只传预设名：候选文件由 Daemon 按预设自己决定，平台无法指定要读哪个文件。
+   */
+  async agentConfig(hostId: string, preset: string): Promise<DaemonAgentConfigResult> {
+    if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择 ZCode、CodeAgent 或 DeepSeek")
+    const record = this.nodeFor(hostId)
+    return this.hub!.rpc(record.nodeId, "agentConfig", { preset }, DAEMON_AGENT_CONFIG_TIMEOUT_MS)
   }
 
   // ----- 注册表入口 -----------------------------------------------------------

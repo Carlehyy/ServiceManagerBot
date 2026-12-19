@@ -17,8 +17,10 @@ import { registerAcpRoutes } from "./acp.js"
 import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime } from "./digital-employee.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import { registerAcpDirectoryRoutes } from "./acp-directories.js"
+import { registerAcpAgentConfigRoutes } from "./acp-agent-config.js"
 import type { AcpEnvironments } from "../agent/acp/environments.js"
 import type { AcpDirectories } from "../agent/acp/directories.js"
+import type { AcpAgentConfig } from "../agent/acp/agent-config.js"
 import { auditPath } from "../agent/audit.js"
 import { atomicWriteText, type ConfigLoader, SECRET_KEYS } from "../config/loader.js"
 import type { ListenPorts } from "../config/ports.js"
@@ -75,6 +77,8 @@ export interface AdminDeps {
   acpEnvironments?: AcpEnvironments
   /** 隔离预览显式提供合成目录树，不读取目标机的真实目录。 */
   acpDirectories?: AcpDirectories
+  /** 隔离预览显式提供合成 Agent 配置，不读取目标机的真实配置文件。 */
+  acpAgentConfig?: AcpAgentConfig
   startedAt?: Date
   auth?: AuthService
   failDelayMs?: number
@@ -582,6 +586,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   registerAcpRoutes(app, deps)
   registerAcpEnvironmentRoutes(app, deps)
   registerAcpDirectoryRoutes(app, deps)
+  registerAcpAgentConfigRoutes(app, deps)
   // Daemon 电脑管理与安装包下载：始终注册，由模块内部决定可用性（未接线时管理接口返回 503）。
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
   registerAcpDaemonRoutes(app, deps)

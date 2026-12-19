@@ -89,12 +89,24 @@ describe('新增助手的固定 Agent 选择', () => {
     const reason = '未找到 CodeAgent 程序文件，请使用安装程序安装。'
     const html = renderToStaticMarkup(createElement(EnvironmentList, {
       entries: [{ ...missing, missing: reason }, { ...missing, id: 'deepseek', name: 'DeepSeek' }],
-      locked: false, installing: '', onUse: vi.fn(), onInstall: vi.fn(),
+      locked: false, installing: '', onUse: vi.fn(), onViewConfig: vi.fn(), onInstall: vi.fn(),
     }))
     expect(html).toContain('未检测到')
     expect(html).toContain(reason)
     expect(html.indexOf('CodeAgent3.x')).toBeLessThan(html.indexOf(reason))
     expect(html.match(/text-xs leading-5 text-muted-foreground/g)).toHaveLength(1)
+  })
+
+  it('已检测到的环境同时给出「新增助手」与「查看配置」，未检测到的环境不给查看配置', () => {
+    const html = renderToStaticMarkup(createElement(EnvironmentList, {
+      entries: [available, missing],
+      locked: false, installing: '', onUse: vi.fn(), onViewConfig: vi.fn(), onInstall: vi.fn(),
+    }))
+    expect(html).toContain('aria-label="用 ZCode 新增助手"')
+    expect(html).toContain('aria-label="查看 ZCode 的配置"')
+    // 未检测到的环境只有安装入口：没有可读的配置，不给「查看配置」。
+    expect(html).not.toContain('aria-label="查看 CodeAgent3.x 的配置"')
+    expect(html).toContain('aria-label="查看安装说明 CodeAgent3.x"')
   })
 
   it('没有受支持环境时使用 Empty，不渲染可操作按钮', () => {

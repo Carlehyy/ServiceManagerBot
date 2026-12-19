@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpCwdInput } from './AcpCwdInput'
+import { AcpAgentConfigDialog } from './AcpAgentConfigDialog'
 import {
   ACP_NAME_MAX, acpHostComputerText, acpHostOsText, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, acpUpgradeState, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
@@ -104,17 +105,18 @@ export function EnvironmentChoices({ entries, selected, onSelect }: {
   </div>
 }
 
-export function EnvironmentList({ entries, locked, installing, onUse, onInstall }: {
+export function EnvironmentList({ entries, locked, installing, onUse, onViewConfig, onInstall }: {
   entries: AcpEnvironment[]
   locked: boolean
   installing: string
   onUse: (id: string) => void
+  onViewConfig: (entry: AcpEnvironment) => void
   onInstall: (entry: AcpEnvironment) => void
 }) {
   if (!entries.length) return <NoSupportedAgents />
   const sorted = [...entries].sort((a, b) => Number(b.installed) - Number(a.installed))
   return <ul className="flex max-h-[48dvh] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain">
-    {sorted.map(item => <li key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_7rem]">
+    {sorted.map(item => <li key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 flex-col gap-0.5"><p className="font-medium">{item.name}</p><p className="font-mono text-xs text-muted-foreground wrap-anywhere">{item.command}</p></div>
         {!item.installed && item.missing && <p className="text-xs leading-5 text-muted-foreground wrap-anywhere">{item.missing}</p>}
@@ -122,9 +124,12 @@ export function EnvironmentList({ entries, locked, installing, onUse, onInstall 
       <Badge className="row-start-2 sm:row-start-auto" variant={item.installed ? 'outline' : 'warning-light'}>
         {item.installed ? <><CircleCheck aria-hidden />已检测到</> : <><CircleDashed aria-hidden />未检测到</>}
       </Badge>
-      <div className="col-start-2 row-start-1 justify-self-end sm:col-start-auto sm:row-start-auto">
-        {item.installed ? <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => onUse(item.id)} aria-label={`用 ${item.name} 新增助手`}>新增助手</Button>
-          : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onInstall(item)} aria-label={`${item.installPackages.length ? '安装' : '查看安装说明'} ${item.name}`}>
+      {/* 已检测到的行有两个动作：动作列按内容撑开，窄屏下允许换行，不把「新增助手」挤掉。 */}
+      <div className="col-start-2 row-start-1 flex flex-wrap items-center justify-end gap-1 sm:col-start-auto sm:row-start-auto">
+        {item.installed ? <>
+          <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => onUse(item.id)} aria-label={`用 ${item.name} 新增助手`}>新增助手</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onViewConfig(item)} aria-label={`查看 ${item.name} 的配置`}>查看配置</Button>
+        </> : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onInstall(item)} aria-label={`${item.installPackages.length ? '安装' : '查看安装说明'} ${item.name}`}>
             {item.installPackages.length ? <>
               {installing === item.id ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}
               {installing === item.id ? '安装中…' : '安装'}
@@ -311,6 +316,8 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
   const [upgradeWait, setUpgradeWait] = useState<AcpUpgradeWait | null>(null)
   const [install, setInstall] = useState<AcpEnvironment>()
   const [installing, setInstalling] = useState('')
+  /** 正在查看配置的 Agent；null 表示没有打开「查看配置」。 */
+  const [viewing, setViewing] = useState<AcpEnvironment>()
   const [state, setState] = useState<{ key: string; result?: AcpInspection; error?: string }>()
   const { revision, hosts, profiles, nodes, daemon } = workspace
   const host = hosts.find(item => item.id === hostId)
@@ -372,6 +379,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
     setCwd('')
     setMessage('')
     setInstall(undefined)
+    setViewing(undefined)
   }
   const addComputer = () => {
     setMessage('')
@@ -522,7 +530,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
             <AlertAction><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryInspection}>重试</Button></AlertAction>
           </Alert>}
           {inspection && (managing
-            ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onInstall={setInstall} />
+            ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onViewConfig={setViewing} onInstall={setInstall} />
             : <EnvironmentChoices entries={environments} selected={preset} onSelect={useEnvironment} />)}
           {installing && <Alert variant="info" role="status">
             <Spinner />
@@ -578,6 +586,8 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>}
+      {viewing && host && <AcpAgentConfigDialog revision={revision} hostId={host.id} hostName={host.name}
+        presetId={viewing.id} presetName={viewing.name} onClose={() => setViewing(undefined)} />}
       {install && <Dialog open onOpenChange={open => { if (!open) setInstall(undefined) }}>
         <DialogContent className="sm:max-w-[min(34rem,calc(100%-2rem))]"><DialogHeader>
           <DialogTitle>{install.installPackages.length ? `安装 ${install.name}` : `${install.name} 安装说明`}</DialogTitle>
