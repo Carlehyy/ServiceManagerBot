@@ -131,9 +131,84 @@ export interface DaemonListDirsResult {
   nextOffset: number | null
 }
 
-export type DaemonRpcMethod = "inspect" | "install" | "listDirs"
-export type DaemonRpcParams = { inspect: Record<string, never>; install: { preset: string }; listDirs: DaemonListDirsParams }
-export type DaemonRpcResults = { inspect: DaemonInspectResult; install: DaemonInstallResult; listDirs: DaemonListDirsResult }
+/**
+ * 读取某个 Agent 运行时的本机配置：MCP server 与 Skill。
+ *
+ * 只读、只看用户级：请求只能指定预设，不能指定路径——候选文件由 Daemon 按预设自己决定，
+ * 平台因此无法借这个方法读取目标机上的任意文件。结果里只有「有哪些条目、是否启用」这类事实，
+ * 凭据（env / headers / token 等）一律不返回值，只报「这个条目带凭据字段」。
+ * `sources` 是 Daemon 按预设给出的固定说明，不含绝对路径。
+ */
+export interface DaemonAgentConfigParams {
+  preset: string
+}
+
+/** 单个预设可返回的 MCP server 与 Skill 条数上限；超出部分直接丢弃，保证单帧不会顶到上限。 */
+export const DAEMON_AGENT_CONFIG_MAX_MCP = 100
+export const DAEMON_AGENT_CONFIG_MAX_SKILLS = 200
+/** 单个配置文件的体积上限；超过按 daemon_too_large 处理，不读进内存。 */
+export const DAEMON_AGENT_CONFIG_MAX_FILE_BYTES = 8 * 1024 * 1024
+/** server 名与 Skill 描述的长度上限（UTF-16 码元）。 */
+export const DAEMON_AGENT_CONFIG_MAX_NAME = 100
+export const DAEMON_AGENT_CONFIG_MAX_DESCRIPTION = 200
+
+export interface DaemonAgentMcpServer {
+  /** 配置里的 server 名。 */
+  name: string
+  /** 传输类型（配置里的 type）；识别不出为 null。 */
+  transport: string | null
+  /** 配置里的启用标记；缺省视为启用。false 表示条目存在但当前不生效。 */
+  enabled: boolean
+  /** 命令名或 URL 的主机部分；识别不出为 null。不含参数、路径、查询串与凭据。 */
+  target: string | null
+  /** 配置里是否带凭据类字段（env / headers / token 等）；只报有无，不报值。 */
+  hasSecrets: boolean
+}
+
+export interface DaemonAgentSkill {
+  /** frontmatter 的 name；缺省用目录名。 */
+  name: string
+  /** frontmatter 的 description 首行；缺省为 null。 */
+  description: string | null
+  /** 模型能否自动调用；frontmatter 里 disable-model-invocation 为 true 时为 false。 */
+  modelInvocable: boolean
+  /** 是否出现在用户的斜杠命令里；frontmatter 里 user-invocable 为 false 时为 false。 */
+  userInvocable: boolean
+}
+
+export interface DaemonAgentConfigResult {
+  /** 回显请求里的预设；平台据此校验，防止错配。 */
+  preset: string
+  /**
+   * 该运行时是否读取本机 MCP 配置。false 时 mcp 恒为空——界面要说明「这个运行时不加载本机 MCP」，
+   * 而不是显示「未配置」，两者是不同的事实。
+   */
+  mcpSupported: boolean
+  /** 是否找到了 MCP 配置文件。 */
+  mcpFound: boolean
+  /** MCP 配置来源的固定说明；不读本机 MCP 的运行时为 null。 */
+  mcpSource: string | null
+  mcp: DaemonAgentMcpServer[]
+  /** 是否找到了 Skill 目录。 */
+  skillFound: boolean
+  /** Skill 目录来源的固定说明。 */
+  skillSource: string
+  skills: DaemonAgentSkill[]
+}
+
+export type DaemonRpcMethod = "inspect" | "install" | "listDirs" | "agentConfig"
+export type DaemonRpcParams = {
+  inspect: Record<string, never>
+  install: { preset: string }
+  listDirs: DaemonListDirsParams
+  agentConfig: DaemonAgentConfigParams
+}
+export type DaemonRpcResults = {
+  inspect: DaemonInspectResult
+  install: DaemonInstallResult
+  listDirs: DaemonListDirsResult
+  agentConfig: DaemonAgentConfigResult
+}
 
 export const DAEMON_STREAM_ERROR = {
   INVALID_PARAMS: "invalid_params",

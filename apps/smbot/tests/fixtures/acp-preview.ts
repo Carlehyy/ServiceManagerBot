@@ -58,6 +58,9 @@
  *   ACP_PREVIEW_DAEMON=1                在独立空闲回环端口上启动真实接入监听（TLS，注入 fixtures/tls 的测试证书），
  *                                       并种一个成员角色的合成账号；
  *   ACP_PREVIEW_DAEMON_RELEASE_VERSION 平台安装包版本（缺省 0.2.0；假 Daemon 缺省上报 0.1.0，因此页面有升级入口）。
+ *   ACP_PREVIEW_REAL_ENVIRONMENTS=1    环境检测不注入合成实现，落到真实 Daemon 通道（须同时 ACP_PREVIEW_DAEMON=1）。
+ *                                       合成实现里 ZCode 与 CodeAgent 没有可安装的包、永远停在「未检测到」，
+ *                                       要验收已检测到的环境（含「查看配置」）必须走真实通道。
  * 成员账号的工号/密码固定并打印在预览日志里：管理员角色访问平台页面会回 /admin/users（既有设计），
  * 所以「我的电脑」等页面必须用成员账号打开。未开启 ACP_PREVIEW_DAEMON 时行为与之前完全一致
  * （Daemon 功能落到 disabledDaemon：enabled=false、pairingEnabled=false、release=null）。
@@ -134,6 +137,8 @@ const DAEMON_FAKE_VERSION = "0.1.0"
  * rpc = 不注入合成实现，走真实 Daemon 通道（由连上来的 Daemon 实际列目录，须同时开启 ACP_PREVIEW_DAEMON）。
  */
 const DIRECTORIES_MODE = process.env.ACP_PREVIEW_DIRECTORIES?.trim() || (DAEMON_MODE ? "upgrade" : "tree")
+/** 环境检测走真实 Daemon 通道（须同时开启 ACP_PREVIEW_DAEMON）；缺省仍是内存合成实现。 */
+const REAL_ENVIRONMENTS = process.env.ACP_PREVIEW_REAL_ENVIRONMENTS === "1"
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
 
@@ -416,6 +421,7 @@ function cleanupPreviewDir(baseDir: string): void {
 async function main(): Promise<void> {
   if (!["tree", "upgrade", "rpc"].includes(DIRECTORIES_MODE)) throw new Error(`ACP_PREVIEW_DIRECTORIES 只能是 tree / upgrade / rpc（当前：${DIRECTORIES_MODE}）`)
   if (DIRECTORIES_MODE === "rpc" && !DAEMON_MODE) throw new Error("ACP_PREVIEW_DIRECTORIES=rpc 需要同时设置 ACP_PREVIEW_DAEMON=1")
+  if (REAL_ENVIRONMENTS && !DAEMON_MODE) throw new Error("ACP_PREVIEW_REAL_ENVIRONMENTS=1 需要同时设置 ACP_PREVIEW_DAEMON=1")
   const taken = new Set<number>()
   const callback = await pickPort("ACP_PREVIEW_CALLBACK_PORT", taken)
   const admin = await pickPort("ACP_PREVIEW_ADMIN_PORT", taken)
@@ -628,7 +634,10 @@ async function main(): Promise<void> {
       env: {},
       auth,
       hostDiagnostics: false,
-      acpEnvironments: previewEnvironments(),
+      // 真实环境检测（ACP_PREVIEW_REAL_ENVIRONMENTS=1，须同时 ACP_PREVIEW_DAEMON=1）：不注入合成实现，
+      // 让环境检测落到真实 Daemon 通道，由连上来的 Daemon 实际检测这台电脑。合成实现里 ZCode 与 CodeAgent
+      // 没有可安装的包，永远停在「未检测到」，要验收已检测到的环境必须走真实通道。
+      ...(REAL_ENVIRONMENTS ? {} : { acpEnvironments: previewEnvironments() }),
       // rpc 方式不注入：让目录接口落到真实 Daemon 通道，由连上来的 Daemon 实际列目录。
       ...(DIRECTORIES_MODE === "rpc" ? {} : { acpDirectories: previewDirectories() }),
       // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。

@@ -47,6 +47,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/test",
   "/api/admin/acp/environments",
   "/api/admin/acp/environments/install",
+  "/api/admin/acp/environments/config",
   "/api/admin/acp/directories",
   "/api/admin/acp/hosts/pairing",
   "/api/admin/acp/pairing/:code",

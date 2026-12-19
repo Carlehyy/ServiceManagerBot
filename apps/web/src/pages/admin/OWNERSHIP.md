@@ -119,6 +119,7 @@
 |---|---|
 | `users/AcpCwdInput.tsx` | 远程工作目录字段：手输输入框 + 「浏览」按钮 + 内嵌懒加载目录树，新增助手与「配置」两处共用；电脑离线时只有按钮禁用、手输不受影响，未选电脑时整项禁用 |
 | `users/acpDirectoryBrowser.ts` | 目录浏览纯逻辑：路径工具、状态机、按电脑串行的请求调度（429 退避）与 React hook；接口封装在 `users/acpWorkspace.ts` 的 `listHostDirectories` |
+| `users/AcpAgentConfigDialog.tsx` | 「查看配置」只读弹窗：展示某个 Agent 运行时在这台电脑上的用户级 MCP 与 Skill；只展示用户级（项目级随助手工作目录而定），未启用的 MCP 折叠，凭据只标记有无不展示内容；接口封装在 `users/acpWorkspace.ts` 的 `hostAgentConfig` |
 
 ## 本轮下线的前端页面
 

@@ -35,6 +35,7 @@ describe("createRpcDispatch", () => {
     expect(dispatch.has("inspect")).toBe(true)
     expect(dispatch.has("install")).toBe(true)
     expect(dispatch.has("listDirs")).toBe(true)
+    expect(dispatch.has("agentConfig")).toBe(true)
     expect(dispatch.has("shell")).toBe(false)
     expect(dispatch.has("")).toBe(false)
     expect(dispatch.has(1)).toBe(false)
@@ -50,6 +51,19 @@ describe("createRpcDispatch", () => {
     }
     // 真正登记的预设才会走到执行器。
     await expect(dispatch.run("install", { preset: "deepseek" })).rejects.toThrow("测试不该执行 PowerShell")
+  })
+
+  it("读 Agent 配置的预设名同样只认登记表自己的键，且不执行任何命令", async () => {
+    const dispatch = createRpcDispatch({
+      runner,
+      log: silentLogger,
+      agentConfig: { homedir: () => "C:\\Users\\test", env: {} },
+    })
+    for (const preset of ["constructor", "__proto__", "toString", "claude"]) {
+      await expect(dispatch.run("agentConfig", { preset })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.NOT_ALLOWED })
+    }
+    // 登记过的预设只读文件，不会走到 PowerShell 执行器。
+    await expect(dispatch.run("agentConfig", { preset: "zcode" })).resolves.toMatchObject({ preset: "zcode", mcp: [], skills: [] })
   })
 
   it("列目录的成功日志走分发器的 logger：只记条数与耗时，不含目录内容", async () => {

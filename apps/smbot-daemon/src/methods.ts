@@ -9,6 +9,7 @@
  * 客户端已经回过一帧，不能再补第二帧。
  */
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
 import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
 import type { Logger } from "./log.js"
 import { INSPECT_TIMEOUT_MS, INSTALL_TIMEOUT_MS, RpcError, inspectEnvironment, installPackages, type CommandRunner } from "./rpc.js"
@@ -38,6 +39,8 @@ export interface RpcDispatchOptions {
   log: Logger
   /** 列目录的文件系统访问；测试注入假实现。 */
   dirs?: ListDirsOptions
+  /** 读 Agent 配置的文件系统与环境访问；测试注入假实现。 */
+  agentConfig?: AgentConfigOptions
   /** 覆盖各方法的处理超时（测试用短超时）。 */
   timeouts?: Partial<Record<DaemonRpcMethod, number>>
 }
@@ -101,6 +104,11 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
       timeoutMs: LIST_DIRS_TIMEOUT_MS,
       // 成功时记一条条数与耗时（不含目录名）：日志走分发器的 logger，测试可以经 dirs.log 换成自己的。
       handle: (params) => listDirs(params, { log: options.log, ...options.dirs }),
+    },
+    agentConfig: {
+      timeoutMs: AGENT_CONFIG_TIMEOUT_MS,
+      // 预设名由 agentConfig 自己按登记表校验；成功时只记条数，不记配置内容。
+      handle: (params) => agentConfig(params, { log: options.log, ...options.agentConfig }),
     },
   }
   const timeouts = options.timeouts ?? {}
