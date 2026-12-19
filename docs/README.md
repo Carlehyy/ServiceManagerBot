@@ -11,7 +11,7 @@
 | `AGENTS.md` | 现行 | 编码代理的工作区指令：硬性规则、常用命令、读取地图、交付与提交约定 |
 | `README.md` | 现行 | 项目总览、两套环境、快速开始、目录、安全与已知边界 |
 | `DESIGN.md` | 现行 | 管理后台设计规范：ReUI 外观基线加本项目的颜色、排版与组件规则，附旧写法迁移对照 |
-| `CHANGELOG.md` | 现行 | 版本记录 |
+| `CHANGELOG.md` | 现行 | 按日期维护的变更与决策记录 |
 
 ## 指南（`guides/`）
 
@@ -73,6 +73,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| `changelog-versions.md` | 按版本号整理的详细更新记录（1.0.0-rc.1 ～ rc.3 及基线之前的明细），已归档不再维护 |
 | `scheduled-tasks.md`、`watchers.md`、`deploy-guide.html`、`architecture.html` | Python 旧版的架构与部署文档，已加历史标注 |
 | `EA_CHANGELOG.md` | CodeAgent EA 版本 Changelog 汇编 |
 | `code-review.md` | 早期代码检视记录 |
