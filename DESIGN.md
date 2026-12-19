@@ -2,6 +2,8 @@
 
 > **给编码代理的说明。** 这份文件是本仓库界面外观与写法的唯一事实来源，面向 ZCode、Codex、Claude Code 等编码代理，也面向维护者。写界面之前读完它；拿不准时以它为准，而不是凭印象“做个好看的界面”。
 >
+> **入口在仓库根 `AGENTS.md`**：那里是每次会话都会加载的工作区指令（硬性规则、命令、读取地图）。本文件只在写界面或改样式时读取；两处同时提到某条界面约定时，以本文件的细则为准。
+>
 > **权威顺序**（与 `.agents/skills/reui/SKILL.md` 一致）：
 > 1. 已安装的风格（`components.json` 的 `style: radix-nova`，固化在 `apps/web/src/components/ui` 与 `components/reui`）：它拥有圆角、高度、内边距、阴影与弹层动效。
 > 2. 已安装组件的变体与参数（`variant`、`size`、`spacing`）。
@@ -320,6 +322,10 @@ npm run reui -- add <name> --dry-run # 只看会写入哪些文件、增加哪�
 npm run typecheck && npm test && npm run build
 ```
 
+- **安装只用项目命令。** 该命令绕开公司代理并保持证书校验，使用锁定的 CLI 版本，并把文件归位到 `apps/web/src/`；同名文件一律以注册表为准覆盖。不要直接运行 `npx shadcn add`，也不要 `npm install @reui/...`（那是他人的同名包）。根 `tsconfig.json` 的 `paths` 是 CLI 解析 `@/` 别名的依据，不能删除。
+- **装之前先读真实 API。** 参数、变体和尺寸只认三处：已安装的组件源码、`.agents/skills/reui/` 的规则、官方文档的 Markdown 版。没有在源码或文档里读到的 prop、变体或 `@reui/` 名称一律不得凭印象编写。
+- **该由谁承载就由谁承载。** 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`，纯展示的短列表用 `table`；条件很多的筛选栏用 `@reui/filters`（两三个条件不用，见「工具栏与筛选行」）；弹窗用 `dialog`，不可逆操作必须用 `alert-dialog` 确认；消息提示用 `sonner`；面板用 `frame`（数据与操作面）或 `card`（有界区块）。不用 `div` 加圆角和边框手写面板，不手写表格、弹窗或 Tabs。
+- **只用免费内容，底层不重复造。** 原语与 `c-*` 示例免费可用；需要 License 的 Pro Blocks、Icons、Templates 不引入。图标沿用 Lucide（`components.json` 的 `iconLibrary`），底层原语沿用 Radix，消息提示沿用 Sonner。
 - 写界面前的顺序：读 `.agents/skills/reui/SKILL.md` → 按其要求先写出七行计划（表面、原型、容器家族、密度、区域、三态、动效）→ 读已安装组件源码确认 API → 实现 → 跑检查。
 - 官方文档的 Markdown 版：在组件页地址后加 `.md`（`https://reui.io/components/<name>.md`），每页都列出适用场景与全部示例。
 - ReUI MCP（`https://mcp.reui.io`，免费但需 ReUI 账号登录授权）提供 `search`、`get_component`、`validate_usage`、`get_examples` 等工具；是否启用由维护者在 `.zcode/config.json` 的 `mcp.servers` 中配置，仓库不默认开启。
@@ -374,3 +380,21 @@ npm run typecheck && npm test && npm run build
 // 对：成对写法
 <span className="text-success-foreground dark:text-success">已同步</span>
 ```
+
+## 附录：旧写法迁移对照
+
+基于旧版 Shadcn 定制组件的代码，合并到当前分支前按此表替换。
+
+| 旧写法 | ReUI 写法 |
+| --- | --- |
+| `Button variant="destructive-solid"` | `variant="destructive"`；删除确认按 `AlertDialog` 范式：`AlertDialogMedia` 放红色垃圾桶图标，`AlertDialogCancel variant="ghost"`，`AlertDialogAction variant="destructive"` |
+| 没有 `DialogTrigger` 的受控对话框直接用安装版 `DialogContent`（关闭后焦点掉回页面顶部） | `DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取，关闭后焦点交还给打开它的元素 |
+| `Button variant="accent"` | `variant="outline"`（次要）或 `default`（主要）；需要表达状态时改用 `@reui/badge` |
+| `@/components/ui/badge` 及其 `warning`、`info`、`destructive` 变体 | `@/components/reui/badge` 的 `warning-light`、`info-light`、`destructive-light`；中性信息用 `outline` |
+| `@/components/ui/alert` | `@/components/reui/alert`，变体 `info`、`success`、`warning`、`destructive` |
+| `CardTitle asChild`、`Card asChild` | 直接使用 `CardTitle`；标题里的交互元素另起一行或放进 `CardAction` |
+| `CommandInput wrapperClassName` | 新版无此属性，输入区高度由风格决定 |
+| 按钮上的 `h-9 h-10 rounded-[10px] px-5 text-[13px]` | 删除这些类，按密度选 `size`：工具栏与密集面用 `size="sm"`，表单与页面主操作用默认尺寸，小标签用 `size="xs"` |
+| 手写分页、筛选行、`div` 面板 | `@reui/data-grid` 的 `DataGridPagination`、`@reui/filters`、`Frame` / `Card` |
+| `text-success`、`text-warning`（浅色下对比度不足） | 行内状态文字用 `text-success-foreground dark:text-success` 这类成对写法，或改用 Badge / Alert 变体 |
+| `--hot`、`--cold`、`--warm`、`--premium`、`--mint`、`--green-strong` 等令牌 | 已删除。对应 ReUI 状态令牌：`destructive`、`info`、`warning`；品牌强调用 `primary` |

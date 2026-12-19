@@ -1,44 +1,86 @@
 # 文档索引
 
-> 当前口径（团队账号与 Daemon 助手平台改造，未声称已部署或完成实机验收）：TypeScript smbot，ACP 是唯一 Agent 后端；助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台的独立接入监听，第一版目标机仅 Windows 10/11，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。SSH 远程主机方式已整体下线；Pi/CodeAgent 旧后端、定时任务、消息监听、旧 FAQ 工作台与自动修复已下线，Python 回退版及其数据保留。
+> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；ACP 是唯一 Agent 后端，助手运行在目标机的用户级 Daemon 上；第一版目标机仅 Windows 10 / 11，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
+>
+> **怎么用这份索引**：标「现行」的文档与代码同步维护；标「参考」的文档部分内容仍有效，按备注取用；标「历史」「归档」的文档描述的是已下线的能力或旧架构，只作回滚与设计背景参考。文档与现行代码冲突时，以代码、`architecture/local-acp.md` 和 `guides/runbook.md` 为准。
 
-## 现行文档（TypeScript smbot + 团队账号下的 Daemon ACP 助手）
+## 仓库根
 
-- 运行、切换准备与回退：`guides/runbook.md`
-- TypeScript 架构：`architecture/typescript-target.md`
-- Daemon ACP Agent（唯一后端；团队账号归属、配对与接入鉴权、平台公钥指纹与证书自动续期、三种白名单、共享角色绑定、WeLink 密文与迁移边界）：`architecture/local-acp.md`
-- 给指定人发消息（角色派发 MCP 接入；原后台手动派发入口已下线）：`guides/mcp-messaging.md`
-- 消息推送（独立 `/push` 页与推送专用 MCP `/mcp/message-push`、推送密钥与在线员工目录）：`guides/message-push.md`
-- 外部集成（个人小鲁班发送 Token、独立 MCP 密钥、可选 HTTPS 入口及当前上游契约待核实项）：`guides/external-integrations.md`
-- 使用指南：`guides/服务经理智能团队使用指南.md`
-- 配置说明（TS/Python 共享配置目录的现行口径）：`guides/configuration.md`
-- 反馈表访问（配合 Python 回退版的 /autofix 历史能力）：`guides/feedback-sheet-access.md`
-- 版本记录见根 `CHANGELOG.md`（1.0.0-rc.3 为上一稳定候选，其后为「本地待发布」）。自测记录：`releases/1.0.0-rc.2.md`、`releases/1.0.0-rc.1.md`
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `AGENTS.md` | 现行 | 编码代理的工作区指令：硬性规则、常用命令、读取地图、交付与提交约定 |
+| `README.md` | 现行 | 项目总览、两套环境、快速开始、目录、安全与已知边界 |
+| `DESIGN.md` | 现行 | 管理后台设计规范：ReUI 外观基线加本项目的颜色、排版与组件规则，附旧写法迁移对照 |
+| `CHANGELOG.md` | 现行 | 版本记录 |
 
-## 管理面与设计
+## 指南（`guides/`）
 
-- 设计系统源（getdesign.md 对公开界面的独立分析，非官方品牌授权）：仓库根目录 `DESIGN.md`
-- 按 DESIGN.md 落地说明（Mulish 替代、未照搬的社区形态）：`admin-ui-design-md.md`
-- oil-ui 二次重构设计说明（含历史验证记录）：`admin-ui-oil-design.md`
-- 角色与会话模型迁移说明（治理模式设计，§10-§19 为 access_policy 依据）：`design/roles-and-sessions-migration.md`
-- 定时任务 v1（**历史设计**：功能已随 ACP-only 升级下线，文档保留供回退参考）：`design/scheduled-tasks-v2.md`
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `runbook.md` | 现行 | 运行手册：隔离自测、Daemon 接入启用、`access_policy` 迁移、ACP 工作区迁移、现网切换、回滚、Python 回退、Daemon 故障排查 |
+| `configuration.md` | 现行 | 配置文件总览、`SMBOT_*` 环境变量、L0–L3 分层与字段清单。第六节起的部署步骤偏 Python 回退版 |
+| `服务经理智能团队使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、常见问题 |
+| `mcp-messaging.md` | 现行 | 角色派发 MCP `send_message`：范围、令牌与排查 |
+| `message-push.md` | 现行 | 独立「消息推送」页 `/push` 与推送专用 MCP `/mcp/message-push` |
+| `external-integrations.md` | 现行 | 个人小鲁班发送 Token、独立 MCP 密钥、可选 HTTPS 入口；上游契约待核实 |
+| `feedback-sheet-access.md` | 历史 | 反馈表读写方法，配合 Python 回退版的 `/autofix`（TS 侧已下线） |
 
-## 历史参考（不删；描述 Pi 时代口径，现行 ACP-only 下不适用）
+## 架构（`architecture/`）
 
-- Pi 智能后端（曾是默认后端，已清退）：`architecture/pi-backend.md`
-- Pi 模型配置（后台「模型配置」页已下线，`/models` 跳转 `/assistants`）：`architecture/pi-model-config.md`
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `local-acp.md` | 现行 | ACP 助手与 Daemon：账号归属、配对与鉴权、证书与公钥指纹、角色绑定、管理后台权限、离线验收与真机验收记录 |
+| `typescript-target.md` | 参考 | 进程形态、端口与开发期安全隔离仍有效；「Agent 后端」「调度器」等小节是 Pi 时代口径，已被 `local-acp.md` 取代 |
+| `config-driven-design.md` | 参考 | 配置分层（L0–L3）与 `eabot_config/` 的设计依据；涉及已下线能力的章节为历史 |
+| `design_behavior-module.md` | 历史 | 行为模式模块；现行仅 Python 回退版使用 |
+| `design_agent-fallback-fix.md` | 历史 | Agent 传输失败分级降级；回退链已随 ACP-only 下线 |
+| `design_gateway-health-watchdog.md` | 历史 | 重启后补检扫描；定时任务与监听已下线 |
+| `multi-group-memory-design.md` | 历史 | Python 旧版的多群 memory 独立化设计 |
+| `pi-backend.md` | 历史 | Pi 后端与第一期权限门；Pi 已清退 |
+| `pi-model-config.md` | 历史 | 后台「模型配置」页与 Pi 模型接入；页面已下线 |
 
-## 历史归档（`archive/`，不删，仅作回滚参考）
+## 设计与评审记录（`design/`）
 
-以下四份为 Python 旧版架构文档，已加历史标注归档，描述的是 `earobot.py` + codeagent 时代的架构与部署（Python 回退版本身仍在仓库保留）：
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |
+| `scheduled-tasks-v2.md` | 历史 | 定时任务 v1 设计；功能已下线 |
+| `design_mr-review-*.md`、`design_mr-progress-intent-llm.md`（15 份） | 历史 | MR 自动检视系列设计（排队、重检、续跑、回复判定等）；自动检视在治理轨下整体关闭 |
+| `README-mr-review.md` | 历史 | MR 自动检视使用说明（2026-11） |
+| `mr-description.md`、`mr-description-2.md`、`mr-description-3.md` | 历史 | 内网开发期的 MR 描述 |
+| `permission-config-ux-review.md` | 历史 | 权限配置页体验评审意见 |
 
-- 定时任务（Python 版）：`archive/scheduled-tasks.md`
-- 监听模式（Python 版）：`archive/watchers.md`
-- 部署指南（Python 版，HTML）：`archive/deploy-guide.html`
-- 架构设计（Python 版，HTML）：`archive/architecture.html`
+## 界面设计记录
 
-`archive/` 目录另有更早的历史材料：`archive/EA_CHANGELOG.md`（CodeAgent EA 版本汇编）、`archive/code-review.md`、`archive/agent-space/`。
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `apps/web/src/pages/admin/OWNERSHIP.md` | 现行 | 后台页面与字段归属、路由重定向、数字员工与开放社区的数据链路 |
+| `admin-ui-design-md.md` | 历史 | 2026-12-16 的后台设计说明；现行规范以根 `DESIGN.md` 为准 |
+| `admin-ui-oil-design.md` | 历史 | oil-ui 二次重构设计说明 |
+| `overview-page-ux-optimization.md`、`system-page-ux-optimization.md` | 历史 | 对应页面已于 2026-12-16 下线 |
+| `schedule-page-ux-optimization.md` | 历史 | 定时任务页已下线 |
+| `sessions-page-ux-optimization.md` | 历史 | 会话记录页的体验评审建议（2026-12-03）；是否落地以页面代码为准 |
 
-`design/`、`changes/` 是历史设计与改造记录，不是当前运行入口。
+## 变更过程材料（`changes/`）
 
-> 统一口径：历史文档描述 Python 旧版或 Pi 时代架构，仅作回滚参考；当前工作区为 TypeScript smbot + 目标机 Daemon 上的 ACP 唯一后端，本机 / WSL / SSH 主机 / 其他预设仅作为迁移退役对象，部署与实机结果以实际发布记录为准。
+| 文档 | 状态 | 内容 |
+|---|---|---|
+| `arch-refactor-and-bugfix-audit/` | 历史 | 2026-11 内网开发期的一次架构重构与存量 Bug 治理审计：需求、增量设计、测试用例、任务清单、验证与修复报告 |
+
+## 归档（`archive/`）
+
+只作回滚参考，不再维护。
+
+| 文档 | 内容 |
+|---|---|
+| `scheduled-tasks.md`、`watchers.md`、`deploy-guide.html`、`architecture.html` | Python 旧版的架构与部署文档，已加历史标注 |
+| `EA_CHANGELOG.md` | CodeAgent EA 版本 Changelog 汇编 |
+| `code-review.md` | 早期代码检视记录 |
+| `agent-space/` | WeLink × Agent Space 穿刺联调报告与转发脚本 |
+
+## 发布记录（`releases/`）
+
+| 文档 | 内容 |
+|---|---|
+| `1.0.0-rc.4.md` | 基线整理与 macOS 上的基线校验结果，含 13 个 Windows 专用测试文件的失败归因 |
+| `1.0.0-rc.2.md`、`1.0.0-rc.1.md` | Pi 时代的稳定候选自测记录 |

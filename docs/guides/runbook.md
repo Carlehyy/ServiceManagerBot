@@ -8,9 +8,9 @@
 
 ## 隔离自测
 
-在独立工作树根目录运行：
+在独立工作树根目录运行（macOS 与 Windows 上命令相同；`npm run build:daemon` 只能在 Windows 上运行，见 `docs/releases/1.0.0-rc.4.md`）：
 
-```powershell
+```sh
 npm ci
 npm run typecheck
 npm test
@@ -18,6 +18,8 @@ npm run build
 npm run build:daemon
 npx tsx apps/smbot/tests/fixtures/acp-preview.ts
 ```
+
+macOS 上 `npm test` 有 13 个测试文件因 Windows 专用语义（盘符路径、进程树终止、命名管道等）失败，属已知差异，清单见基线记录；全量测试是否全绿以 Windows 上的结果为准。
 
 夹具在新的临时目录播种合成账号、权限策略、历史 Pi 会话与一条本地假 ACP 问答。里面的电脑是合成 Daemon 主机，环境检测与安装走内存假通道，不连接真实电脑。它在空闲回环端口启动后台，使用 Outbox 记录出站消息。按终端提示使用合成账号实登。设置 `ACP_PREVIEW_POLICY_READ_FAILURES=2` 可验证策略加载失败后的手动重试。用 Ctrl+C 关闭自测实例。正式入口固定为 `http://127.0.0.1:3111`（现网以 `SMBOT_HOST=0.0.0.0` 绑定，本机回环地址与内网地址 `http://<本机内网 IP>:3111/` 同时可用）。意见反馈功能可用同一批合成账号验证：平台用户从账户菜单「意见反馈」提交带截图的反馈、查看/删除历史；管理员在「用户反馈」查看全量列表并标记处理状态。反馈数据写入夹具的临时运行目录，不触碰现网数据。
 
@@ -38,7 +40,7 @@ Daemon 接入走独立监听，默认关闭。启用前要准备三件事：监�
    - `SMBOT_DAEMON_TLS`：回环地址缺省明文 `ws://`（仅本机自测）；设 `1` / `true` 可在回环开 TLS。非回环地址恒为 `wss://`。
    - `SMBOT_DAEMON_RELEASE_DIR`：安装包目录，缺省 `<运行目录>/apps/smbot-daemon/release`（运行目录取 `SMBOT_BASE_DIR`，未设时为仓库根）。
    - `SMBOT_DAEMON_DOWNLOAD_ORIGIN`：安装命令里下载安装包的来源，缺省 `http://<后台主机>:<后台端口>`。
-2. **构建安装包**：仓库根执行 `npm run build:daemon`，产出 `apps/smbot-daemon/release/smbot-daemon.exe` 与 `release.json`（`version`、`sha256`、`size`、`builtAt`）。缺少安装包时页面仍可打开，但「添加电脑」只提示先构建安装包，不生成命令。
+2. **构建安装包**：在 Windows 上于仓库根执行 `npm run build:daemon`，产出 `apps/smbot-daemon/release/smbot-daemon.exe` 与 `release.json`（`version`、`sha256`、`size`、`builtAt`）。该脚本把宿主机的 Node 二进制拷成「EXE」：在 macOS 上会直接失败，即使跑通，产物里装的也是 macOS 的 Node，装不到 Windows 上。安装包只在 Windows 上构建，不要在开发机上构建后拷往现网。缺少安装包时页面仍可打开，但「添加电脑」只提示先构建安装包，不生成命令。
 3. **首次启动生成平台密钥与证书**：非回环地址首次启动时平台生成一对长期密钥（RSA 2048），并用 Node 原生 DER 编码自签一张证书（不调用 PowerShell / .NET、不写 Windows 证书存储、不需要管理员权限），私钥以经 DPAPI CurrentUser 保护的 PKCS#8 形态与证书一起存 `eabot_config/acp-daemon-tls.json`；安装命令里的 `--pin` 是**公钥指纹**（证书 SubjectPublicKeyInfo DER 的 SHA-256，不是整张证书的哈希）。启动日志会打印 `接入监听 wss://…/api/daemon/ws（… TLS）` 与 `接入证书有效期至 …，到期前自动续期`。
 4. **核对启动结果**：日志出现接入监听一行；「助手管理」→「我的电脑」→「添加电脑」能生成完整命令（TLS 形态含 `--pin`）。接入监听起不来（端口被占用、证书生成失败、绑定地址非法）只会让 Daemon 功能不可用，页面显示具体原因，平台其余部分照常服务。
 5. **证书续期不需要安排维护窗口**：证书有效期 365 天，剩余不足 30 天时平台用**同一把密钥**自动重签，公钥指纹不变，所以续期不需要任何电脑重新配对。启动时检查一次，运行期间每 6 小时检查一次；续期后热替换到监听，新连接拿到新证书、已有连接不受影响；热替换失败时只落盘并记日志「接入证书已续期并落盘…重启后生效」。把 `SMBOT_DAEMON_PUBLIC_HOST` 改成证书没覆盖的名字，也会在下次检查时用同一把密钥重签（新证书覆盖旧名字与新名字的并集）。**仍然会需要全员重新配对**的只有三种情况：`eabot_config/acp-daemon-tls.json` 丢失或被删除；平台换了 Windows 系统账号运行，DPAPI 解不开旧私钥；平台重装或迁移时没有带走这个文件。
@@ -220,7 +222,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
    - `SMBOT_CALLBACK_PORT=4081`
    - `SMBOT_ADMIN_PORT=4082`
    - `SMBOT_UI_PORT=3111`（管理后台；不要去抢 4080，也不要改 3100 采集器）
-   - `SMBOT_HOST=0.0.0.0`（局域网访问：回调 / 管理 API / 后台 UI 三个端口共用这一监听地址。绑全网卡后本机 `http://127.0.0.1:3111` 仍可用，内网其它设备用 `http://<本机内网 IP>:3111/`；地址以 `ipconfig` 为准，WSL 虚拟网卡地址只对本机和 WSL 虚拟机可达。**现网即以此形态运行**，回环绑定会让内网访问整体失效；非回环绑定下 `/mcp/message-push` 不注册属预期，见 [message-push.md](./message-push.md)）
+   - `SMBOT_HOST=0.0.0.0`（局域网访问：回调 / 管理 API / 后台 UI 三个端口共用这一监听地址。绑全网卡后本机 `http://127.0.0.1:3111` 仍可用，内网其它设备用 `http://<本机内网 IP>:3111/`；地址以 `ipconfig` 为准，WSL 虚拟网卡地址只对本机和 WSL 虚拟机可达。**现网即以此形态运行**，回环绑定会让内网访问整体失效；非回环绑定下 `/mcp/message-push` 不注册属预期，见 [message-push.md](./message-push.md)）。绑定前确认管理员口令已改，并清楚 `3111` 与 `4182` 会把后台页面和全部管理 API 暴露到同一网络。除监听地址外，还需系统防火墙放行入站 TCP 3111（本机已有规则 `smbot UI 3111 (intranet)`，Windows 与 Hyper-V 各一条）；企业网若禁止客户端入站，需要网络侧放行。
    - Daemon 接入（本期新增）：`SMBOT_DAEMON_LISTEN_HOST=<本机网卡 IP 或主机名>`、`SMBOT_DAEMON_PORT=443`、`SMBOT_DAEMON_PUBLIC_HOST=<目标机可解析的计算机名>`、`SMBOT_DAEMON_RELEASE_DIR=<安装包目录>`（缺省为运行目录下 `apps/smbot-daemon/release`）。不配 `SMBOT_DAEMON_LISTEN_HOST` 时 Daemon 功能不可用，助手无法连接任何电脑；接入地址必须是明确的网卡地址，不能用 `0.0.0.0`。
    - `SMBOT_CONNECT_GATEWAY=1`
    - `SMBOT_WS_URL=ws://127.0.0.1:4080`
@@ -255,9 +257,8 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 
 ## 发布
 
-- 当前 `origin`：`https://codehub-dg-g.huawei.com/h00914276/ServiceManagerBot.git`
-- 推送目标：`origin` 的 `develop`（该分支已存在，按快进推送；不要另建分支，也不要 `--force` 覆盖）
-- 禁止推送 `old-origin`：`https://codehub-dg-g.huawei.com/l30026134/WeITSMbot.git`（旧仓）
+- 代码托管：GitHub 私有仓 `Carlehyy/ServiceManagerBot`，默认分支 `main`。2026-12 之前内网 CodeHub 的 `origin` / `develop` / `old-origin` 约定已停用。
+- 提交前完成文档与敏感信息检查；没有明确要求不推送，不 `--force` 覆盖。
 - 不要提交密钥、token、活配置、`node_modules`、日志、隔离预览配置或过程截图。
 - `data/FAQ_review.json` 已从版本库移除，并由 `.gitignore` 忽略，不要再入库。
 - `data/duty.json`、`data/tasks.json` 仍在版本库中；日常运行改动属运行态，不要混进功能提交。

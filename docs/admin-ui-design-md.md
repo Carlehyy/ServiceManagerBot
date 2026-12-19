@@ -6,7 +6,7 @@
 
 ## 当前后台口径
 
-当前后台采用红色品牌、深色侧栏与浅灰画布。组件体系自 2026-12-17 起迁移到 ReUI（`components.json` 风格 `radix-nova`），与组件来源、尺寸、颜色令牌相关的描述以根 `DESIGN.md`、`Agent.md` 和 `apps/web/src/index.css` 的语义 token 为准；本文其余内容保留为 2026-12-16 导航重构时的记录。
+当前后台采用红色品牌、深色侧栏与浅灰画布。组件体系自 2026-12-17 起迁移到 ReUI（`components.json` 风格 `radix-nova`），与组件来源、尺寸、颜色令牌相关的描述以根 `DESIGN.md` 和 `apps/web/src/index.css` 的语义 token 为准；本文其余内容保留为 2026-12-16 导航重构时的记录。
 
 红色主题只描述管理后台的当前口径，不表示全站改用新主题，也不要求改造公开页面或其他产品。颜色继续通过语义 token 使用，不新增硬编码色板，状态色只表达状态，不与品牌色混用。
 
@@ -109,7 +109,7 @@
 
 回滚：更新前的前端产物、逐文件哈希与 PM2 环境快照留在本机回滚目录 `ServiceManagerBot-rollback-f384e53-20261217`（内有 `ROLLBACK.txt`）。只回滚前端时把目录里的 `dist/web/index.html` 放回主工作树即可，旧哈希文件仍保留在现网，不需要重启。
 
-2026-12-17 03:37 后台前端已迁到 ReUI 并部署到正式后台 http://127.0.0.1:3111（develop 的 `6e8b9f3`，只更新前端，前端为 `index-C7GxmUaS.js` 与 `index-C067dxpe.css`）。所有页面从定制 Shadcn 换成 ReUI：`components.json` 风格 `radix-nova`，`components/ui` 为 nova 版 shadcn（底座 Radix），`components/reui` 为 badge、alert、frame、icon-tile 与 data-grid（即 `@reui/data-grid`，源码从 `@/components/reui/data-grid` 引入，不是 npm 包）；三张表迁到 data-grid。品牌红沿用并加深，主题令牌、组件尺寸与写法约束写在根 `DESIGN.md` 与 `Agent.md`，`.agents/skills/reui/` 是给编码代理用的 ReUI 技能；只用 ReUI 的免费内容，没有引入需要授权的 Pro Blocks、Icons、Templates。发布前对同一份候选产物执行 typecheck、vitest 100 个文件 1331 项通过 / 3 项跳过和构建；合并前在隔离实例用两个合成账号（平台角色、管理员角色）核对：用户旅程 61 项、走查修正的定向探针 21 项全部通过，对话框探针覆盖桌面 1440×900 与手机 390×844、390×667 的浅色与深色。合入 develop 是快进，没有冲突，主工作区的未提交改动没有动；合并后在主工作树按锁文件补齐依赖（新增 17 个包、`cn` 升到 0.5.2，跳过安装脚本），主工作树 typecheck 与前端 441 项测试通过。
+2026-12-17 03:37 后台前端已迁到 ReUI 并部署到正式后台 http://127.0.0.1:3111（develop 的 `6e8b9f3`，只更新前端，前端为 `index-C7GxmUaS.js` 与 `index-C067dxpe.css`）。所有页面从定制 Shadcn 换成 ReUI：`components.json` 风格 `radix-nova`，`components/ui` 为 nova 版 shadcn（底座 Radix），`components/reui` 为 badge、alert、frame、icon-tile 与 data-grid（即 `@reui/data-grid`，源码从 `@/components/reui/data-grid` 引入，不是 npm 包）；三张表迁到 data-grid。品牌红沿用并加深，主题令牌、组件尺寸与写法约束写在根 `DESIGN.md` 与 `Agent.md`（后者已并入 `AGENTS.md`），`.agents/skills/reui/` 是给编码代理用的 ReUI 技能；只用 ReUI 的免费内容，没有引入需要授权的 Pro Blocks、Icons、Templates。发布前对同一份候选产物执行 typecheck、vitest 100 个文件 1331 项通过 / 3 项跳过和构建；合并前在隔离实例用两个合成账号（平台角色、管理员角色）核对：用户旅程 61 项、走查修正的定向探针 21 项全部通过，对话框探针覆盖桌面 1440×900 与手机 390×844、390×667 的浅色与深色。合入 develop 是快进，没有冲突，主工作区的未提交改动没有动；合并后在主工作树按锁文件补齐依赖（新增 17 个包、`cn` 升到 0.5.2，跳过安装脚本），主工作树 typecheck 与前端 441 项测试通过。
 
 走查修正两批（`b601a4a`、`6e8b9f3`）的要点：汉堡按钮改为 md 起隐藏；作战地图标题改用 `map-title` 令牌、条目改 `variant="link"`、带序号的条目顶对齐；受控对话框关闭后把焦点交还给打开它的元素（首个字段带 `autoFocus` 也记得住触发元素，触发元素不在时回到 `returnFocusTo` 指定的元素）；对话框默认不超出视口，助手配置改成标题与按钮固定、表单正文滚动（390×667 实测从高 999.75px、上下各越出约 78px，变为 635px、完整落在视口内）；浅色主按钮悬停、未激活标签页、深色破坏色三处对比度在主题层补齐；添加用户表单标出必填并写出角色默认值；停用确认为破坏性强调、启用为默认强调；全局搜索恢复按路径词可搜。
 

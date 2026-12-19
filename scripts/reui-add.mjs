@@ -4,7 +4,7 @@
 // 做三件事：不经过公司代理并保持证书校验；使用 node_modules 里锁定的 CLI 版本；
 // 把 CLI 落在仓库根 src/ 或 @/ 下的文件归位到 apps/web/src/。
 //
-// 组件文件以注册表为准、不允许手改（见 Agent.md），所以总是覆盖同名文件：
+// 组件文件以注册表为准、不允许手改（见 DESIGN.md），所以总是覆盖同名文件：
 // 否则 CLI 会在依赖有更新时弹出“是否覆盖”的交互确认，在代理等无人值守环境里装到一半就中止。
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync } from 'node:fs'
