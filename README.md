@@ -130,7 +130,7 @@ ServiceManagerBot/
 | `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
 | `docs/guides/configuration.md` | 配置项与环境变量 |
 | `docs/guides/服务经理智能团队使用指南.md` | 面向成员的使用指南与聊天命令 |
-| `CHANGELOG.md`、`docs/releases/` | 版本记录与各版本的自测、发布记录 |
+| `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
 
 ## 安全
 
