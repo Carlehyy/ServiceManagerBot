@@ -21,6 +21,9 @@ export interface DigitalEmployeeConversation {
   status: EmployeeConversationStatus
   createdAt: number
   updatedAt: number
+  /** 列表附带的短摘要和最近一条已结束的助手回复；创建、发送接口不一定附带。 */
+  preview?: string
+  lastReplyId?: string
 }
 
 export interface DigitalEmployeeMessage {

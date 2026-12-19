@@ -255,6 +255,7 @@ export function App() {
   const adminWorkspace = isAdminWorkspaceRoute(route)
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
   const policyActive = POLICY_ROUTES.includes(route)
+  const isChat = route === '/digital-employee'
 
   return <TooltipProvider delayDuration={200}>
       <Toaster position="top-center" />
@@ -291,14 +292,15 @@ export function App() {
               {!adminWorkspace && <GlobalSearch navigate={navigate} role={user.role} />}
               <ThemeToggle />
             </WorkspaceHeader>
-            {/* 文档级不滚动，页内锚点与回顶逻辑继续作用于同一个内容容器。 */}
-            <div id="admin-main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-              <div className="mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
+            {/* 聊天占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
+            <div id="admin-main" tabIndex={-1} className={isChat ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
+              <div className={isChat ? 'h-full min-w-0' : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'}>
                 {/* Provider 跨两个工作区保持挂载：平台草稿在同次登录会话内保留，退出登录才丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
                   {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
-                  <div key={route} className="admin-page-enter min-w-0"><Suspense fallback={<Skeleton className="h-64" />}>
-                    {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} /> : <RoutePage />}
+                  <div key={route} className={isChat ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
+                    {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
+                      : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : <RoutePage />}
                   </Suspense></div>
                 </PolicyDraftProvider>
               </div>

@@ -1,0 +1,159 @@
+import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
+import type { ReadPositions } from './employeeInbox'
+
+/** 浏览器里只按用户名保存会话读位置；草稿与消息正文始终留在内存中。 */
+export function employeeReadPositionsKey(username: string): string {
+  return `digital-employee:read-positions:${encodeURIComponent(username)}`
+}
+
+/** 没有会话时，草稿属于助手；创建或复用会话后再迁到会话名下。 */
+export function employeeDraftKey(agentId: string, conversationId: string): string {
+  return conversationId ? `conversation:${conversationId}` : `agent:${agentId}`
+}
+
+/** 目标已有另一份草稿时两份都保留，避免并发切换覆盖用户输入。 */
+export function moveEmployeeDraft(drafts: Record<string, string>, from: string, to: string): Record<string, string> {
+  if (from === to || drafts[from] === undefined || drafts[to] !== undefined) return drafts
+  const next = { ...drafts, [to]: drafts[from]! }
+  delete next[from]
+  return next
+}
+
+/** 只清掉实际已发送的文字；发送期间继续输入的新草稿必须保留。 */
+export function clearSentEmployeeDraft(drafts: Record<string, string>, keys: readonly string[], sentText: string): Record<string, string> {
+  const removable = keys.filter(key => drafts[key]?.trim() === sentText)
+  if (removable.length === 0) return drafts
+  const next = { ...drafts }
+  for (const key of removable) delete next[key]
+  return next
+}
+
+/** 与服务端列表一致：先左裁剪并截取 100 个 Unicode 码点，再折叠空白；全空白不清掉已知摘要。 */
+export function employeeMessagePreview(text: string, previous?: string): string | undefined {
+  const truncated = Array.from(text.trimStart()).slice(0, 100).join('')
+  return truncated.replace(/\s+/g, ' ').trim() || previous
+}
+
+/** 新出现的会话没有已读位置；已有位置绝不因列表刷新而回退或重置。 */
+export function ensureEmployeeReadPositions(positions: ReadPositions, conversations: DigitalEmployeeConversation[]): ReadPositions {
+  const missing = conversations.filter(item => positions[item.id] === undefined)
+  if (missing.length === 0) return positions
+  const next = { ...positions }
+  for (const item of missing) next[item.id] = ''
+  return next
+}
+
+/**
+ * 只接受当前消息序列里向后移动的读位置。完整快照可以恢复已经不在历史里的旧位置；
+ * 不完整或尚未通过新鲜度检查的列表没有这个能力，避免迟到回执让确认位置倒退。
+ */
+/** 只在完整快照里恢复缺失的视图读基线；不清空实际存储，等待真实可见回执再推进。 */
+export function normalizeEmployeeReadPosition(messages: DigitalEmployeeMessage[], currentId: string, completeHistory: boolean): string {
+  return completeHistory && currentId && !messages.some(message => message.id === currentId) ? '' : currentId
+}
+
+export function advanceEmployeeReadPosition(
+  messages: DigitalEmployeeMessage[],
+  currentId: string,
+  candidateId: string,
+  completeHistory = false,
+): string {
+  if (!candidateId || currentId === candidateId) return currentId
+  const candidate = messages.find(message => message.id === candidateId)
+  if (!candidate || candidate.role !== 'assistant' || candidate.status === 'running') return currentId
+  if (!currentId) return candidateId
+  const currentIndex = messages.findIndex(message => message.id === currentId)
+  const candidateIndex = messages.findIndex(message => message.id === candidateId)
+  if (currentIndex >= 0) return candidateIndex > currentIndex ? candidateId : currentId
+  return completeHistory ? candidateId : currentId
+}
+
+/** 只有当前会话从未完成完整快照时才阻断消息树；真实的空历史也属于已完成。 */
+export function employeeSnapshotIsBlocking(completeHistory: boolean, displayedConversationId: string | null, selectedConversationId: string): boolean {
+  return !completeHistory || displayedConversationId !== selectedConversationId
+}
+
+/** 列表只在这些会改变详情内容的字段变化时触发静默补拉，避免每轮无变化都请求。 */
+export function employeeConversationNeedsSnapshot(
+  current: DigitalEmployeeConversation | undefined,
+  incoming: DigitalEmployeeConversation | undefined,
+): boolean {
+  if (!current || !incoming || current.id !== incoming.id) return false
+  return current.status !== incoming.status || current.lastReplyId !== incoming.lastReplyId || current.preview !== incoming.preview
+}
+
+/**
+ * 快照请求期间发生发送、事件或列表状态变化时必须重取；已知最后回复缺失或仍在运行，
+ * 也说明这是旧/不完整响应。只有返回原快照才允许调用方一并应用消息、ASK、状态和事件游标。
+ */
+export function acceptEmployeeSnapshot<T extends { messages: DigitalEmployeeMessage[] }>(
+  snapshot: T,
+  baselineVersion: number,
+  currentVersion: number,
+  knownLastReplyId?: string,
+): T | null {
+  if (baselineVersion !== currentVersion) return null
+  if (knownLastReplyId && !snapshot.messages.some(message => message.id === knownLastReplyId && message.status !== 'running')) return null
+  return snapshot
+}
+
+/** 串行重取到可安全提交的快照；取消或中止由调用方已有的 AbortController 管理。 */
+export async function loadFreshEmployeeSnapshot<T extends { messages: DigitalEmployeeMessage[] }>({
+  load,
+  version,
+  knownLastReplyId,
+  cancelled,
+  commit,
+}: {
+  load: () => Promise<T>
+  version: () => number
+  knownLastReplyId: () => string | undefined
+  cancelled: () => boolean
+  commit: (snapshot: T) => void
+}): Promise<T | null> {
+  while (!cancelled()) {
+    const baselineVersion = version()
+    const expectedReplyId = knownLastReplyId()
+    const snapshot = await load()
+    if (cancelled()) return null
+    const accepted = acceptEmployeeSnapshot(snapshot, baselineVersion, version(), expectedReplyId)
+    if (accepted) {
+      // 最终检查与整份提交同步执行，不给发送完成等微任务留下再次变旧的间隙。
+      commit(accepted)
+      return accepted
+    }
+  }
+  return null
+}
+
+export function mergeEmployeeConversation(current: DigitalEmployeeConversation, incoming: DigitalEmployeeConversation): DigitalEmployeeConversation {
+  const next = { ...current, ...incoming }
+  // 创建、发送等响应允许省略列表专用摘要；显式 undefined 也不能清掉已知值。
+  if (incoming.preview === undefined) next.preview = current.preview
+  if (incoming.lastReplyId === undefined) next.lastReplyId = current.lastReplyId
+  return next
+}
+
+/**
+ * 串行列表刷新与本地事件共存的归并：请求期间发生过本地变化的会话跳过本次覆盖，
+ * 等下一轮再与服务端对齐；其它会话更新状态、摘要和最近回复，并按最近活动排序。
+ * 响应里没有且期间未变化的项由服务端决定移除；期间新建的本地项保留，避免慢响应误删。
+ */
+export function reconcileEmployeeConversations(
+  current: DigitalEmployeeConversation[],
+  incoming: DigitalEmployeeConversation[],
+  changedDuringRequest: ReadonlySet<string>,
+): DigitalEmployeeConversation[] {
+  const currentById = new Map(current.map(item => [item.id, item]))
+  const merged = incoming.map(item => {
+    const existing = currentById.get(item.id)
+    currentById.delete(item.id)
+    if (!existing) return item
+    if (changedDuringRequest.has(item.id) || item.updatedAt < existing.updatedAt) return existing
+    return mergeEmployeeConversation(existing, item)
+  })
+  for (const item of currentById.values()) {
+    if (changedDuringRequest.has(item.id)) merged.push(item)
+  }
+  return merged.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
+}

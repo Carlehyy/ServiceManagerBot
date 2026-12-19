@@ -9,13 +9,23 @@ import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLab
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import type { DigitalEmployeeAsk, DigitalEmployeeAskOption } from './digitalEmployeeApi'
+import type { DigitalEmployeeAsk, DigitalEmployeeAskOption, DigitalEmployeeAskQuestion } from './digitalEmployeeApi'
 import { employeeAskAnswers, employeeAskFieldErrors, employeeCompanionOf, employeeQuestionLabel, employeeAskRequirements, toggleEmployeeOption } from './digitalEmployeeFlow'
 
 const BOOLEAN_OPTIONS: DigitalEmployeeAskOption[] = [
   { value: 'true', label: '是' },
   { value: 'false', label: '否' },
 ]
+
+/** 多选题组本身不可聚焦，定位题组后把键盘焦点交给第一个真实复选框。 */
+export function resolveAskInvalidFocusTarget(questions: DigitalEmployeeAskQuestion[], fieldErrors: Record<number, string>, id: string) {
+  const index = questions.findIndex((_, questionIndex) => fieldErrors[questionIndex] !== undefined)
+  if (index < 0) return null
+  const question = questions[index]!
+  const inputId = `${id}-question-${index}`
+  const multiple = (!question.type || question.type === 'string') && question.multiSelect === true && (question.options?.length ?? 0) > 0
+  return { scrollTargetId: inputId, focusTargetId: multiple ? `${inputId}-option-0` : inputId }
+}
 
 export function AskForm({ ask, busy, error, onSubmit }: {
   ask: DigitalEmployeeAsk
@@ -32,7 +42,13 @@ export function AskForm({ ask, busy, error, onSubmit }: {
     if (busy) return
     const nextErrors = employeeAskFieldErrors(ask.questions, drafts)
     setFieldErrors(nextErrors)
-    if (Object.keys(nextErrors).length > 0) return
+    const invalidTarget = resolveAskInvalidFocusTarget(ask.questions, nextErrors, id)
+    if (invalidTarget) {
+      // 第一个错误之前的布局不变，可在本次提交中直接定位；聚焦不再二次滚动。
+      document.getElementById(invalidTarget.scrollTargetId)?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      document.getElementById(invalidTarget.focusTargetId)?.focus({ preventScroll: true })
+      return
+    }
     onSubmit(employeeAskAnswers(ask.questions, drafts))
   }
 
@@ -41,7 +57,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
       <h3 className="text-sm font-medium">需要补充信息</h3>
       {/* 助手随提问附带的说明原样保留，但作为次要文字：不少助手在这里写的是一句固定的英文提示。 */}
       {ask.message && <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">{ask.message}</p>}
-      <p className="text-xs text-muted-foreground">回答以下 {ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务</p>
+      <p className="text-sm text-muted-foreground">回答以下 {ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务</p>
     </div>
     {ask.questions.length === 0 ? <Alert variant="warning">
       <AlertTitle>问题内容为空</AlertTitle>
@@ -62,7 +78,8 @@ export function AskForm({ ask, busy, error, onSubmit }: {
         const singleChoice = question.type === 'boolean' || (stringQuestion && options.length > 0 && !multiple)
         const label = employeeQuestionLabel(question)
         const companionIndex = ask.questions.findIndex((_, candidateIndex) => employeeCompanionOf(ask.questions, candidateIndex) === index)
-        const requirements = employeeAskRequirements(question)
+        // minItems=0 不构成有效约束；其余协议说明原样保留。
+        const requirements = employeeAskRequirements(question).filter(requirement => requirement !== '至少选择 0 项')
         const details = [question.description, ...requirements].filter(Boolean)
         const describedBy = [details.length > 0 ? descriptionId : '', fieldError ? errorId : ''].filter(Boolean).join(' ') || undefined
         // 改写任意一题的答案：本题用 update，所属的「自定义回答」输入框用 setAnswers(companionIndex, …)。
@@ -151,7 +168,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
             id={`${id}-question-${companionIndex}`}
             disabled={busy}
             aria-label="自定义回答"
-            placeholder="其他：填写自定义回答（填写后优先于上面的选项）"
+            placeholder="其他：自定义回答（优先于选项）"
             maxLength={ask.questions[companionIndex]?.maxLength ?? 4000}
             value={drafts[companionIndex]?.[0] ?? ''}
             onChange={event => {
@@ -160,8 +177,8 @@ export function AskForm({ ask, busy, error, onSubmit }: {
               if (value) update([])
             }}
           />}
-          {details.length > 0 && <FieldDescription id={descriptionId}>{details.join('；')}</FieldDescription>}
           {fieldError && <FieldError id={errorId}>{fieldError}</FieldError>}
+          {details.length > 0 && <FieldDescription id={descriptionId}>{details.join('；')}</FieldDescription>}
         </Field>
       })}
     </FieldGroup>}
