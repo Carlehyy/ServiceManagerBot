@@ -71,7 +71,8 @@ export interface DigitalEmployeeAsk {
 export type DigitalEmployeeEvent =
   | { id: EmployeeEventId; type: 'message'; message: DigitalEmployeeMessage }
   | { id: EmployeeEventId; type: 'ask'; ask: DigitalEmployeeAsk }
-  | { id: EmployeeEventId; type: 'status'; status: EmployeeConversationStatus }
+  /** 运行中的附带说明，例如助手的授权请求被自动拒绝。 */
+  | { id: EmployeeEventId; type: 'status'; status: EmployeeConversationStatus; notice?: string }
   | { id: EmployeeEventId; type: 'error'; error: string }
 
 export interface DigitalEmployeeEventsResult {

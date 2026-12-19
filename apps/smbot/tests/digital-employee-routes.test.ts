@@ -35,6 +35,8 @@ type PromptScript = (context: {
   text: string
   signal: AbortSignal
   ask: (request: { id: number | string; message: string; fields: AcpElicitationField[] }) => void
+  /** 模拟 agent 陆续输出正文：参数是到目前为止的完整正文。 */
+  emitText: (text: string) => void
 }) => Promise<{ text: string; stopReason: string }>
 
 /** ACP 连接替身：只实现数字员工路由用到的方法，并记录收到的 prompt 与答复。 */
@@ -50,10 +52,11 @@ class FakeConnection {
   enableFormElicitation(): void { this.elicitationEnabled = true }
   async initialize(): Promise<void> { /* 握手即时完成 */ }
   async newSession(): Promise<string> { return "session-1" }
-  async prompt(sessionId: string, text: string, signal: AbortSignal, options?: { onElicitation?: (request: AcpElicitationRequest) => void }) {
+  async prompt(sessionId: string, text: string, signal: AbortSignal, options?: { onElicitation?: (request: AcpElicitationRequest) => void; onText?: (text: string) => void }) {
     this.prompts.push(text)
     return this.script({
       sessionId, text, signal,
+      emitText: partial => options?.onText?.(partial),
       ask: request => options?.onElicitation?.({ id: request.id, sessionId, message: request.message, fields: request.fields }),
     })
   }
@@ -203,7 +206,97 @@ describe("数字员工路由：身份与归属", () => {
   })
 })
 
+describe("数字员工路由：新建会话复用空会话", () => {
+  it("没有指定标题时连续新建返回同一个空会话，列表里只有一项", async () => {
+    const f = await start()
+    try {
+      const first = await f.createConversation()
+      const second = await f.createConversation()
+      expect(second).toBe(first)
+      const list = await f.get(CONVERSATIONS)
+      expect(list.statusCode).toBe(200)
+      expect((list.json() as { conversations: Array<{ id: string }> }).conversations.map(item => item.id)).toEqual([first])
+    } finally { await f.close() }
+  })
+
+  it("空会话有了消息后再次新建返回新的会话，列表里有两项", async () => {
+    const f = await start()
+    try {
+      const first = await f.createConversation()
+      await f.post(`${CONVERSATIONS}/${first}/messages`, { clientMessageId: "cmid-empty-0001", text: "你好" })
+      await f.waitForRun(first)
+      const second = await f.createConversation()
+      expect(second).not.toBe(first)
+      const list = await f.get(CONVERSATIONS)
+      expect((list.json() as { conversations: Array<{ id: string }> }).conversations.map(item => item.id).sort())
+        .toEqual([first, second].sort())
+    } finally { await f.close() }
+  })
+
+  it("指定了自定义标题时仍新建会话，不复用已有的空会话", async () => {
+    const f = await start()
+    try {
+      const first = await f.createConversation()
+      const res = await f.post(CONVERSATIONS, { agentId: f.agent.id, title: "季度复盘" })
+      expect(res.statusCode).toBe(200)
+      const created = (res.json() as { conversation: { id: string; title: string } }).conversation
+      expect(created.id).not.toBe(first)
+      expect(created.title).toBe("季度复盘")
+      const list = await f.get(CONVERSATIONS)
+      expect((list.json() as { conversations: Array<{ id: string }> }).conversations.map(item => item.id).sort())
+        .toEqual([first, created.id].sort())
+    } finally { await f.close() }
+  })
+})
+
 describe("数字员工路由：发送与事件", () => {
+  it("回复正文边生成边显示：正文分批到达时写入进度事件，结束后写入完整回复", async () => {
+    const connection = new FakeConnection()
+    connection.script = async ({ emitText }) => {
+      emitText("第一段")
+      await new Promise(resolve => setTimeout(resolve, 750))
+      emitText("第一段第二段")
+      await new Promise(resolve => setTimeout(resolve, 750))
+      return { text: "第一段第二段", stopReason: "end_turn" }
+    }
+    const f = await start({ connection })
+    try {
+      const conversationId = await f.createConversation()
+      await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-partial-001", text: "写一段" })
+      await f.waitForRun(conversationId)
+      const contents = f.store.events(conversationId, 0)
+        .filter(event => event.type === "message")
+        .map(event => (event.payload as { content?: string; status?: string }))
+        .filter(payload => payload.status === "running" && payload.content)
+        .map(payload => payload.content)
+      // 节流间隔内的第二次进度会合并；至少能看到一次运行中的进度，且不是空正文。
+      expect(contents.length).toBeGreaterThanOrEqual(1)
+      expect(contents.every(content => content === "第一段" || content === "第一段第二段")).toBe(true)
+      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "第一段第二段", status: "complete" })
+    } finally { await f.close() }
+  })
+
+  it("回复生成过程中被停止：保留停止前已经生成的内容，原因记在提示事件里", async () => {
+    const connection = new FakeConnection()
+    connection.script = async ({ emitText, signal }) => {
+      emitText("已经写好的内容")
+      await new Promise(resolve => setTimeout(resolve, 750))
+      await new Promise<void>(resolve => { if (signal.aborted) resolve(); signal.addEventListener("abort", () => resolve(), { once: true }) })
+      throw new AcpError(ACP_ERROR.ABORTED)
+    }
+    const f = await start({ connection })
+    try {
+      const conversationId = await f.createConversation()
+      await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-partial-002", text: "写一段长文" })
+      await new Promise(resolve => setTimeout(resolve, 900))
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, {})).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "已经写好的内容", status: "interrupted" })
+      expect(f.store.get(conversationId, OWNER.id)?.status).toBe("interrupted")
+      expect(f.store.events(conversationId, 0).some(event => event.type === "error" && (event.payload as { error?: string }).error === "本轮已停止")).toBe(true)
+    } finally { await f.close() }
+  })
+
   it("续聊沿用第一条消息命名与同一个连接，离线仍能读取历史但不能新发", async () => {
     const f = await start()
     try {
@@ -233,6 +326,21 @@ describe("数字员工路由：发送与事件", () => {
       await f.waitForRun(id)
       expect(f.store.messages(id).at(-1)?.status).toBe(status)
       expect(f.runtime.leases.size).toBe(0)
+    } finally { await f.close() }
+  })
+
+  it.each([
+    [ACP_ERROR.TIMEOUT, "助手响应超时，本轮已结束，请重新发送消息"],
+    [ACP_ERROR.ELICITATION_TIMEOUT, "助手的提问等待回答已超时，本轮已结束，请重新发送消息"],
+  ])("%s 超时按中断收尾，并写入可重新发送的提示", async (code, notice) => {
+    const f = await start()
+    try {
+      f.connection.script = async () => { throw new AcpError(code) }
+      const id = await f.createConversation()
+      await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "timeout-0001", text: "测试超时" })
+      await f.waitForRun(id)
+      expect(f.store.messages(id).at(-1)).toMatchObject({ status: "interrupted", content: notice })
+      expect(f.store.get(id, OWNER.id)?.status).toBe("interrupted")
     } finally { await f.close() }
   })
 

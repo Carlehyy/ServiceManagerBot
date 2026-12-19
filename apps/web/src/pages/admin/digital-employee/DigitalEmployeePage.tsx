@@ -46,6 +46,7 @@ export function DigitalEmployeePage() {
   const [messages, setMessages] = useState<DigitalEmployeeMessage[]>([])
   const [asks, setAsks] = useState<DigitalEmployeeAsk[]>([])
   const [askHistory, setAskHistory] = useState<DigitalEmployeeAsk[]>([])
+  const [notice, setNotice] = useState<string | null>(null)
   const [messagesLoading, setMessagesLoading] = useState(false)
   const [messagesError, setMessagesError] = useState<string | null>(null)
   const [messagesReload, setMessagesReload] = useState(0)
@@ -163,7 +164,11 @@ export function DigitalEmployeePage() {
         } else setAsks(current => current.some(item => item.id === ask.id) ? current : [...current, ask])
       }
       else if (event.type === 'error') setRuntimeError(event.error)
-      else if (selectedConversationId) updateConversationStatus(selectedConversationId, event.status)
+      else if (event.type === 'status') {
+        // 运行中的说明（如授权请求被自动拒绝）随状态事件带来；状态变化时清掉。
+        setNotice(event.notice ?? null)
+        if (selectedConversationId) updateConversationStatus(selectedConversationId, event.status)
+      }
     }
   }, [selectedConversationId, updateConversationStatus])
 
@@ -230,9 +235,10 @@ export function DigitalEmployeePage() {
     } finally { setCreating(false) }
   }
 
-  const sendMessage = async () => {
+  /** 发送输入框里的内容；点击起始建议时直接发送建议文字。 */
+  const sendMessage = async (suggestion?: string) => {
     const conversation = selectedConversation
-    const text = draft.trim()
+    const text = (suggestion ?? draft).trim()
     if (!conversation || !text || sending || isConversationActive(conversation.status)) return
     const id = conversation.id
     const request = resolveDigitalEmployeeMessageRequest(messageRequestRef.current, id, text)
@@ -317,10 +323,10 @@ export function DigitalEmployeePage() {
         messages={messages}
         asks={asks}
         askHistory={askHistory}
+        notice={notice}
         loading={messagesLoading || (readyConversationId !== selectedConversationId && !messagesError)}
         error={messagesError}
         pollingError={selectedConversationStatus && isConversationActive(selectedConversationStatus) ? pollingError : null}
-        runtimeError={runtimeError}
         sendError={sendError}
         draft={draft}
         sending={sending}
@@ -333,6 +339,7 @@ export function DigitalEmployeePage() {
         onSend={() => { void sendMessage() }}
         onCancel={() => { void cancelConversation() }}
         onAnswerAsk={(ask, answers) => { void answerAsk(ask, answers) }}
+        onSuggestion={text => { void sendMessage(text) }}
       />
     </div>
   </div>

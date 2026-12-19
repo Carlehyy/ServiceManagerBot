@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import type { DigitalEmployeeAsk, DigitalEmployeeAskOption } from './digitalEmployeeApi'
-import { employeeAskAnswers, employeeAskFieldErrors, employeeAskRequirements, toggleEmployeeOption } from './digitalEmployeeFlow'
+import { employeeAskAnswers, employeeAskFieldErrors, employeeCompanionOf, employeeQuestionLabel, employeeAskRequirements, toggleEmployeeOption } from './digitalEmployeeFlow'
 
 const BOOLEAN_OPTIONS: DigitalEmployeeAskOption[] = [
   { value: 'true', label: '是' },
@@ -39,14 +39,17 @@ export function AskForm({ ask, busy, error, onSubmit }: {
   return <form className="flex flex-col gap-4" aria-label="回答助手问题" aria-busy={busy} noValidate onSubmit={submit}>
     <div className="flex flex-col gap-0.5">
       <h3 className="text-sm font-medium">需要补充信息</h3>
-      {ask.message && <p className="text-sm">{ask.message}</p>}
-      <p className="text-xs text-muted-foreground">回答以下 {ask.questions.length} 个问题后，助手会继续当前任务</p>
+      {/* 助手随提问附带的说明原样保留，但作为次要文字：不少助手在这里写的是一句固定的英文提示。 */}
+      {ask.message && <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">{ask.message}</p>}
+      <p className="text-xs text-muted-foreground">回答以下 {ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务</p>
     </div>
     {ask.questions.length === 0 ? <Alert variant="warning">
       <AlertTitle>问题内容为空</AlertTitle>
       <AlertDescription>请稍后重试，或停止当前任务后重新发送消息</AlertDescription>
     </Alert> : <FieldGroup>
       {ask.questions.map((question, index) => {
+        // 「自定义回答」输入框紧跟在所属的选择题下面，不单独占一个问题。
+        if (employeeCompanionOf(ask.questions, index) !== null) return null
         const inputId = `${id}-question-${index}`
         const descriptionId = `${inputId}-description`
         const errorId = `${inputId}-error`
@@ -57,18 +60,22 @@ export function AskForm({ ask, busy, error, onSubmit }: {
         const numericQuestion = question.type === 'number' || question.type === 'integer'
         const multiple = stringQuestion && question.multiSelect === true && options.length > 0
         const singleChoice = question.type === 'boolean' || (stringQuestion && options.length > 0 && !multiple)
+        const label = employeeQuestionLabel(question)
+        const companionIndex = ask.questions.findIndex((_, candidateIndex) => employeeCompanionOf(ask.questions, candidateIndex) === index)
         const requirements = employeeAskRequirements(question)
         const details = [question.description, ...requirements].filter(Boolean)
         const describedBy = [details.length > 0 ? descriptionId : '', fieldError ? errorId : ''].filter(Boolean).join(' ') || undefined
-        const update = (values: string[]) => {
-          setDrafts(current => current.map((value, itemIndex) => itemIndex === index ? values : value))
+        // 改写任意一题的答案：本题用 update，所属的「自定义回答」输入框用 setAnswers(companionIndex, …)。
+        const setAnswers = (target: number, values: string[]) => {
+          setDrafts(current => current.map((value, itemIndex) => itemIndex === target ? values : value))
           setFieldErrors(current => {
-            if (current[index] === undefined) return current
+            if (current[target] === undefined) return current
             const next = { ...current }
-            delete next[index]
+            delete next[target]
             return next
           })
         }
+        const update = (values: string[]) => setAnswers(index, values)
         const common = {
           id: inputId,
           disabled: busy,
@@ -79,8 +86,8 @@ export function AskForm({ ask, busy, error, onSubmit }: {
 
         return <Field key={question.id} data-invalid={fieldError ? true : undefined}>
           {multiple
-            ? <FieldTitle id={`${inputId}-label`}>{question.label}{question.required && <RequiredMark />}</FieldTitle>
-            : <FieldLabel htmlFor={inputId}>{question.label}{question.required && <RequiredMark />}</FieldLabel>}
+            ? <FieldTitle id={`${inputId}-label`}>{label}{question.required && <RequiredMark />}</FieldTitle>
+            : <FieldLabel htmlFor={inputId}>{label}{question.required && <RequiredMark />}</FieldLabel>}
           {multiple ? <div
             id={inputId}
             role="group"
@@ -110,7 +117,11 @@ export function AskForm({ ask, busy, error, onSubmit }: {
             value={selected[0] ?? ''}
             disabled={busy}
             required={question.required}
-            onValueChange={value => update([value])}
+            onValueChange={value => {
+              update([value])
+              // 选了选项就清掉自定义内容：助手规定两者同时有值时只认自定义内容。
+              if (companionIndex >= 0 && value) setAnswers(companionIndex, [])
+            }}
           >
             <SelectTrigger {...common} className="w-full"><SelectValue placeholder="请选择" /></SelectTrigger>
             <SelectContent><SelectGroup>
@@ -135,6 +146,19 @@ export function AskForm({ ask, busy, error, onSubmit }: {
             inputMode={numericQuestion ? 'decimal' : undefined}
             value={selected[0] ?? ''}
             onChange={event => update([event.target.value])}
+          />}
+          {companionIndex >= 0 && <Input
+            id={`${id}-question-${companionIndex}`}
+            disabled={busy}
+            aria-label="自定义回答"
+            placeholder="其他：填写自定义回答（填写后优先于上面的选项）"
+            maxLength={ask.questions[companionIndex]?.maxLength ?? 4000}
+            value={drafts[companionIndex]?.[0] ?? ''}
+            onChange={event => {
+              const value = event.target.value
+              setAnswers(companionIndex, value ? [value] : [])
+              if (value) update([])
+            }}
           />}
           {details.length > 0 && <FieldDescription id={descriptionId}>{details.join('；')}</FieldDescription>}
           {fieldError && <FieldError id={errorId}>{fieldError}</FieldError>}

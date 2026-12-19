@@ -145,13 +145,18 @@ export function upsertEmployeeAsk(items: DigitalEmployeeAsk[], incoming: Digital
     : [...items, incoming].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
 }
 
-/** 聊天记录里一题的回答：布尔题显示「是 / 否」，多选用顿号连接；没填写或旧记录没有保存回答时如实说明。 */
+/** 聊天记录里一题的回答：布尔题显示「是 / 否」，选择题显示用户当时看到的选项文字而不是内部值，多选用顿号连接；没填写或旧记录没有保存回答时如实说明。 */
 export function employeeAnswerText(ask: DigitalEmployeeAsk, index: number): string {
   const answers = ask.answers?.[index]
   if (!answers) return '（未记录）'
   if (answers.length === 0) return '未填写'
-  const boolean = ask.questions[index]?.type === 'boolean'
-  return answers.map(value => boolean ? (value === 'true' ? '是' : '否') : value).join('、')
+  const question = ask.questions[index]
+  if (question?.type === 'boolean') return answers.map(value => (value === 'true' ? '是' : '否')).join('、')
+  if (question?.options?.length) {
+    const labelOf = (value: string) => question.options?.find(option => option.value === value)?.label || value
+    return answers.map(labelOf).join('、')
+  }
+  return answers.join('、')
 }
 
 export function formatEmployeeTime(seconds: number): string {
@@ -167,4 +172,42 @@ export function employeeMessageRole(role: DigitalEmployeeMessage['role']): strin
   if (role === 'user') return '我'
   if (role === 'assistant') return '助手'
   return '系统'
+}
+
+/** 回复被中断且没有任何正文时，消息里存的是这些说明之一；页面只显示一行提示，不再排成一段正文。 */
+export const EMPLOYEE_INTERRUPT_NOTICES: readonly string[] = [
+  '本轮已停止',
+  '助手等待超时，本轮已结束',
+  '助手等待超时，本轮已结束，请重新发送消息',
+  '助手响应超时，本轮已结束',
+  '助手响应超时，本轮已结束，请重新发送消息',
+  '助手的提问等待回答已超时，本轮已结束，请重新发送消息',
+  '目标电脑连接中断，请确认 Daemon 在线后重试',
+]
+
+/** 问题标题像占位符（field、field-1、question_0…）而说明里写着真正的问题时，用说明代替标题。 */
+export function employeeQuestionLabel(question: DigitalEmployeeAskQuestion): string {
+  const label = (question.label ?? '').trim()
+  const description = (question.description ?? '').trim()
+  if (/^(?:field|question|q|prompt|input)[\s_-]*\d*$/i.test(label) && description) return description
+  return label || '问题'
+}
+
+/**
+ * 选择题旁边的「自定义回答」输入框（ZCode 的 *_other、DeepSeek 的 *_custom）。
+ * 助手约定：填了自定义内容就忽略所选选项，所以两者必须互斥。返回它所属的选择题下标，不是伴随字段时返回 null。
+ */
+export function employeeCompanionOf(questions: DigitalEmployeeAskQuestion[], index: number): number | null {
+  const question = questions[index]
+  if (!question || question.multiSelect || (question.options?.length ?? 0) > 0) return null
+  if (question.type && question.type !== 'text' && question.type !== 'string') return null
+  const text = ' '.concat(question.label ?? '', ' ', question.description ?? '').trim()
+  const custom = /custom value|overrides the selection|type a custom answer|^↳/i.test(text)
+  for (let main = index - 1; main >= 0; main -= 1) {
+    const candidate = questions[main]
+    if ((candidate.options?.length ?? 0) === 0 || candidate.multiSelect) continue
+    const named = question.id === candidate.id + '_other' || question.id === candidate.id + '_custom' || question.id.startsWith(candidate.id + '_')
+    if (named || custom) return main
+  }
+  return null
 }

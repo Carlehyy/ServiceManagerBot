@@ -240,12 +240,21 @@ export type AcpElicitationReply = "ok" | "unknown" | "invalid"
 /** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
 export interface AcpPromptOptions {
   onElicitation?: (request: AcpElicitationRequest) => void
+  /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
+  onText?: (text: string) => void
+  /**
+   * 助手请求执行需要授权的操作（读写文件、运行命令等）时回调，参数是操作标题。
+   * 平台一律自动拒绝；回调只用于让调用方提示用户，不改变拒绝结果。
+   */
+  onPermissionDenied?: (title: string) => void
 }
 
 interface ActivePrompt {
   sessionId: string
   text: string
   onElicitation?: (request: AcpElicitationRequest) => void
+  onText?: (text: string) => void
+  onPermissionDenied?: (title: string) => void
 }
 
 interface ElicitationAsk {
@@ -687,8 +696,12 @@ export class AcpConnection {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const onElicitation = options?.onElicitation
+    const onText = options?.onText
+    const onPermissionDenied = options?.onPermissionDenied
     if (options !== undefined && (!isRecord(options)
-      || (onElicitation !== undefined && typeof onElicitation !== "function"))) {
+      || (onElicitation !== undefined && typeof onElicitation !== "function")
+      || (onText !== undefined && typeof onText !== "function")
+      || (onPermissionDenied !== undefined && typeof onPermissionDenied !== "function"))) {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const { value, text: collected } = await this.request(
@@ -696,7 +709,7 @@ export class AcpConnection {
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
-      { sessionId, onElicitation },
+      { sessionId, onElicitation, onText, onPermissionDenied },
     )
     return { text: collected, stopReason: value }
   }
@@ -732,7 +745,7 @@ export class AcpConnection {
     params: Record<string, unknown>,
     signal: AbortSignal,
     validate: (result: unknown) => T | null,
-    promptTurn?: { sessionId: string; onElicitation?: (request: AcpElicitationRequest) => void },
+    promptTurn?: { sessionId: string; onElicitation?: (request: AcpElicitationRequest) => void; onText?: (text: string) => void; onPermissionDenied?: (title: string) => void },
   ): Promise<{ value: T; text: string }> {
     return new Promise((resolve, reject) => {
       const down = this.down
@@ -989,8 +1002,15 @@ export class AcpConnection {
     // 请求内容（标题、描述、选项）不参与判断：无论写什么都按拒绝处理。
     const requestId = typeof id === "string" || typeof id === "number" ? id : null
     const reply = { jsonrpc: "2.0", id: requestId }
-    if (method === METHOD_PERMISSION) this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
-    else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
+    if (method === METHOD_PERMISSION) {
+      this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
+      // 记一条日志并通知调用方：用户看到的不能只有“正在思考”，要知道助手卡在授权上。
+      const params_ = isRecord(params) ? params : null
+      const toolCall = params_ && isRecord(params_.toolCall) ? params_.toolCall : null
+      const title = toolCall && typeof toolCall.title === "string" ? toolCall.title.replace(/\s+/g, " ").slice(0, 80) : ""
+      log("ACP", "已按安全设置拒绝助手的授权请求" + (title ? "：" + title : ""))
+      try { this.active?.onPermissionDenied?.(title) } catch { /* 提示回调不影响协议处理 */ }
+    } else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
   }
 
   /**
@@ -1121,6 +1141,8 @@ export class AcpConnection {
       return
     }
     active.text += content.text
+    // 展示回调不能影响协议处理：调用方抛错时忽略这一段通知。
+    try { active.onText?.(active.text) } catch { /* 忽略展示回调的异常 */ }
   }
 
   private detach(entry: Pending): void {

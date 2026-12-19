@@ -10,6 +10,8 @@ const MAX_TEXT = 12_000
 const POLL_MAX = 200
 const RUN_TIMEOUT_MS = 10 * 60_000
 const MAX_ACTIVE_RUNS = 4
+/** 回复正文边生成边展示的节流间隔：页面约 1.2 秒轮询一次，更频繁的保存没有收益。 */
+const PARTIAL_FLUSH_MS = 600
 const NO_CONVERSATION = "会话不存在或无权访问"
 const NO_AGENT = "助手不存在或无权访问"
 /** 数值答案的严格十进制写法：不带首尾空白、正号、指数或十六进制前缀；小数写法的小数点两侧都必须有数字。 */
@@ -117,7 +119,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!agent || agent.ownerId !== who.userId) return reply.code(404).send({ ok: false, error: NO_AGENT })
     if (agent.offline) return reply.code(409).send({ ok: false, error: "助手所在电脑当前未连接" })
     const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 120) : "新会话"
-    return { conversation: store.create(who.userId, agentId, title) }
+    // 没有指定标题时，如果这个助手下已经有一个还没发过消息的会话，直接回到它，不再新建一个空的「新会话」。
+    return { conversation: title === "新会话" ? (store.findEmpty(who.userId, agentId) ?? store.create(who.userId, agentId, title)) : store.create(who.userId, agentId, title) }
   })
 
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
@@ -268,6 +271,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const signal = AbortSignal.any([active.controller.signal, controller.signal])
     let connection: AcpConnection | null = null
     let sessionId: string | null = null
+    // 回复进度的节流状态：本轮结束后在 finally 里清掉未触发的保存。
+    let latestText: string | null = null
+    let lastFlush = 0
+    let flushTimer: NodeJS.Timeout | null = null
+    let permissionDenials = 0
     try {
       const currentAgent = registry.catalog().agents.get(agent.id)
       if (!currentAgent || currentAgent.ownerId !== conversation.ownerId || currentAgent.fingerprint !== agent.fingerprint || currentAgent.offline) throw new Error("助手配置或连接状态已变化，请刷新后重试")
@@ -302,7 +310,33 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       active.sessionId = sessionId
       const latestAgent = registry.catalog().agents.get(agent.id)
       if (!latestAgent || latestAgent.ownerId !== conversation.ownerId || latestAgent.fingerprint !== agent.fingerprint || latestAgent.offline) throw new Error("助手配置或连接状态已变化，本次回复未发送")
+      // 节流保存进度：每段正文到达时记下最新全文，最多每 PARTIAL_FLUSH_MS 落库一次；
+      // 本轮结束后由 settleRun 写入终态，这里不再补写。
+      const flushPartial = () => {
+        flushTimer = null
+        if (latestText === null) return
+        const partial = latestText
+        latestText = null
+        lastFlush = Date.now()
+        try { store.appendPartial(conversation.id, message.id, partial) } catch (error) { log("数字员工", `会话 ${conversation.id} 进度保存失败: ${errorText(error)}`) }
+      }
       const result = await connection.prompt(sessionId, text, signal, {
+        onPermissionDenied: () => {
+          // 助手请求读写文件、运行命令等授权时平台一律拒绝；把这件事告诉用户，前 3 次每次提示，之后每 10 次提示一次。
+          permissionDenials += 1
+          if (permissionDenials <= 3 || permissionDenials % 10 === 0) {
+            try {
+              const suffix = permissionDenials > 1 ? "（共 " + permissionDenials + " 次）" : ""
+              store.appendEvent(conversation.id, "status", { status: "running", notice: "助手请求执行需要授权的操作（如读写文件、运行命令），已按安全设置自动拒绝" + suffix })
+            } catch (error) { log("数字员工", "会话 " + conversation.id + " 授权提示写入失败: " + errorText(error)) }
+          }
+        },
+        onText: (partial: string) => {
+          latestText = partial
+          const wait = PARTIAL_FLUSH_MS - (Date.now() - lastFlush)
+          if (wait <= 0) flushPartial()
+          else if (flushTimer === null) flushTimer = setTimeout(flushPartial, wait).unref()
+        },
         onElicitation: (request: AcpElicitationRequest) => {
           // 问题记录、ask 事件与「等待输入」的会话状态由 store 在一个事务里写入。
           // 写入失败时这里抛出，连接层会把这次提问按取消处理，本轮照常继续或收尾。
@@ -311,7 +345,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         },
       })
       if (signal.aborted || result.stopReason === "cancelled") {
-        settleRun(conversation.id, message.id, "interrupted", controller.signal.aborted ? "助手等待超时，本轮已结束" : "本轮已停止")
+        settleRun(conversation.id, message.id, "interrupted", controller.signal.aborted ? "助手响应超时，本轮已结束" : "本轮已停止")
         connection.close()
         return
       }
@@ -332,10 +366,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
     } catch (error) {
       const interrupted = signal.aborted || (error instanceof AcpError && [ACP_ERROR.ABORTED, ACP_ERROR.CLOSED, ACP_ERROR.TIMEOUT, ACP_ERROR.ELICITATION_TIMEOUT, ACP_ERROR.TRANSPORT_OFFLINE, ACP_ERROR.RESPONSE_EOF].includes(error.code as never))
-      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", controller.signal.aborted ? "助手等待超时，本轮已结束，请重新发送消息" : publicRunError(error))
+      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", controller.signal.aborted ? "助手响应超时，本轮已结束，请重新发送消息" : publicRunError(error))
       connection?.close()
     } finally {
       clearTimeout(timer)
+      // 本轮已结束：不再补写进度，终态由 settleRun 负责。
+      if (flushTimer !== null) clearTimeout(flushTimer)
+      flushTimer = null
+      latestText = null
       // 连接与 ASK 登记的清理不经过数据库：即使上面的收尾写库失败，连接也要关掉、登记也要清空。
       const lease = leases.get(conversation.id)
       if (connection && lease?.connection === connection) lease.lastUsed = Date.now()
@@ -357,8 +395,9 @@ function publicRunError(error: unknown): string {
     case ACP_ERROR.TRANSPORT_OFFLINE:
     case ACP_ERROR.RESPONSE_EOF: return "目标电脑连接中断，请确认 Daemon 在线后重试"
     case ACP_ERROR.HOST_REVOKED: return "目标电脑配对已撤销，请重新配对后重试"
-    case ACP_ERROR.TIMEOUT:
-    case ACP_ERROR.ELICITATION_TIMEOUT: return "助手等待超时，本轮已结束，请重新发送消息"
+    case ACP_ERROR.TIMEOUT: return "助手响应超时，本轮已结束，请重新发送消息"
+    // 这一种超时是用户没有回答助手的提问，与助手本身没有响应区分开。
+    case ACP_ERROR.ELICITATION_TIMEOUT: return "助手的提问等待回答已超时，本轮已结束，请重新发送消息"
     case ACP_ERROR.ABORTED:
     case ACP_ERROR.CLOSED: return "本轮已停止"
     case ACP_ERROR.BUSY: return "助手当前正忙，请稍后重试"
@@ -446,8 +485,12 @@ function renderEvent(event: EmployeeEvent): Array<Record<string, unknown>> {
     return ask ? [{ id: event.id, type: "ask", ask: publicAsk(ask) }] : []
   }
   if (event.type === "status") {
-    const status = asRecord(event.payload)?.status
-    return typeof status === "string" && CONVERSATION_STATUSES.has(status) ? [{ id: event.id, type: "status", status }] : []
+    const payload = asRecord(event.payload)
+    const status = payload?.status
+    if (typeof status !== "string" || !CONVERSATION_STATUSES.has(status)) return []
+    // 运行中的附带说明（例如授权请求被自动拒绝）一并带给页面。
+    const notice = payload?.notice
+    return [{ id: event.id, type: "status", status, ...(typeof notice === "string" ? { notice } : {}) }]
   }
   if (event.type === "error") {
     const error = asRecord(event.payload)?.error

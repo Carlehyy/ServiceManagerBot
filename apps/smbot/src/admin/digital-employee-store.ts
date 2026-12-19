@@ -163,6 +163,14 @@ export class DigitalEmployeeStore {
     return this.get(id, ownerId)!
   }
 
+  /** 这个成员在该助手下还没有任何消息的空闲会话：再次点「新建会话」时回到它，历史列表里不会堆出一串空的「新会话」。 */
+  findEmpty(ownerId: number, agentId: string): EmployeeConversation | null {
+    const row = this.db.prepare(
+      "SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.status='idle' AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
+    ).get(ownerId, agentId) as Record<string, unknown> | undefined
+    return row ? conversationRow(row) : null
+  }
+
   list(ownerId: number): EmployeeConversation[] {
     return (this.db.prepare("SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE owner_id=? ORDER BY updated_at DESC, id DESC")
       .all(ownerId) as Array<Record<string, unknown>>).map(conversationRow)
@@ -225,13 +233,30 @@ export class DigitalEmployeeStore {
     this.transaction(() => {
       const message = this.messageById(messageId)
       if (message) {
-        this.db.prepare("UPDATE digital_employee_messages SET content=?, status=? WHERE id=?").run(content, status, messageId)
-        this.insertEvent(conversationId, "message", { ...message, content, status }, createdAt)
+        // 中断时保留停止前已经生成的内容；还没有任何正文时才写入停止原因。
+        const finalContent = status === "interrupted" && message.content.trim() ? message.content : content
+        this.db.prepare("UPDATE digital_employee_messages SET content=?, status=? WHERE id=?").run(finalContent, status, messageId)
+        this.insertEvent(conversationId, "message", { ...message, content: finalContent, status }, createdAt)
       }
+      // 失败或中断的原因单独记一条 error 事件，页面用它给出提示；消息正文在中断时保留已生成的内容。
       if (status !== "complete") this.insertEvent(conversationId, "error", { error: content }, createdAt)
       this.setConversationStatus(conversationId, conversationStatus)
       this.insertEvent(conversationId, "status", { status: conversationStatus }, createdAt)
       this.cancelPendingAsks(conversationId)
+    })
+  }
+
+  /**
+   * 回复生成过程中的一次进度保存：只更新仍在运行中的那条助手消息的正文，并写入对应的消息事件，
+   * 页面据此边生成边显示。消息已结束（完成、失败、中断）时不做任何事，避免覆盖终态。
+   */
+  appendPartial(conversationId: string, messageId: string, content: string): void {
+    const createdAt = this.now()
+    this.transaction(() => {
+      const message = this.messageById(messageId)
+      if (!message || message.status !== "running") return
+      this.db.prepare("UPDATE digital_employee_messages SET content=? WHERE id=? AND status='running'").run(content, messageId)
+      this.insertEvent(conversationId, "message", { ...message, content }, createdAt)
     })
   }
 

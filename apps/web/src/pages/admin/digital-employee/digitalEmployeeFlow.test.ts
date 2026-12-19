@@ -3,6 +3,7 @@ import type { DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEm
 import {
   CONVERSATION_STATUS_LABELS,
   conversationStatusVariant,
+  EMPLOYEE_INTERRUPT_NOTICES,
   employeeAskAnswers,
   employeeAskFieldErrors,
   employeeAskRequirements,
@@ -16,6 +17,8 @@ import {
   upsertEmployeeConversation,
   upsertEmployeeAsk,
   employeeAnswerText,
+  employeeQuestionLabel,
+  employeeCompanionOf,
 } from './digitalEmployeeFlow'
 
 const message = (overrides: Partial<DigitalEmployeeMessage> = {}): DigitalEmployeeMessage => ({
@@ -162,6 +165,11 @@ describe('会话状态与时间', () => {
     expect(formatEmployeeTime(0)).toBe('')
     expect(formatEmployeeTime(Number.NaN)).toBe('')
   })
+
+  it('中断提示收录助手响应超时与提问等待超时的文案', () => {
+    expect(EMPLOYEE_INTERRUPT_NOTICES).toContain('助手响应超时，本轮已结束，请重新发送消息')
+    expect(EMPLOYEE_INTERRUPT_NOTICES).toContain('助手的提问等待回答已超时，本轮已结束，请重新发送消息')
+  })
 })
 
 describe('问答记录', () => {
@@ -173,11 +181,52 @@ describe('问答记录', () => {
     expect(employeeAnswerText({ ...ask, answers: [['true']] }, 3)).toBe('（未记录）')
   })
 
+  it('选择题回答显示选项文字：多选用顿号连接，选项已不存在时保留原值', () => {
+    const ask = {
+      id: 'a',
+      questions: [
+        { id: 'q1', label: '颜色', type: 'string' as const, options: [{ value: 'red', label: '红色' }, { value: 'blue', label: '蓝色' }] },
+        { id: 'q2', label: '问题标签', type: 'string' as const, multiSelect: true, options: [{ value: 'bug', label: '缺陷' }, { value: 'question', label: '疑问' }] },
+        { id: 'q3', label: '加急', type: 'boolean' as const },
+        { id: 'q4', label: '备注', type: 'text' as const },
+      ],
+      answers: [['blue'], ['bug', 'question'], ['true'], ['原文 保留']],
+    }
+    expect(employeeAnswerText(ask, 0)).toBe('蓝色')
+    expect(employeeAnswerText(ask, 1)).toBe('缺陷、疑问')
+    expect(employeeAnswerText(ask, 2)).toBe('是')
+    expect(employeeAnswerText(ask, 3)).toBe('原文 保留')
+    const stale = { ...ask, answers: [['green'], ['bug', 'legacy'], ['false'], ['原值']] }
+    expect(employeeAnswerText(stale, 0)).toBe('green')
+    expect(employeeAnswerText(stale, 1)).toBe('缺陷、legacy')
+    expect(employeeAnswerText(stale, 2)).toBe('否')
+  })
+
   it('按提问 ID 合并并按时间排序，重复的已回答事件不会产生两条记录', () => {
     const first = { id: 'a', createdAt: 1, questions: [] }
     const second = { id: 'b', createdAt: 2, questions: [] }
     const history = upsertEmployeeAsk(upsertEmployeeAsk([], second), first)
     expect(history.map(ask => ask.id)).toEqual(['a', 'b'])
     expect(upsertEmployeeAsk(history, { ...first, status: 'answered', answers: [] })).toEqual([{ ...first, status: 'answered', answers: [] }, second])
+  })
+})
+
+describe('追问表单的标题与自定义回答', () => {
+  it('标题是占位符时用说明代替，正常标题保持不变', () => {
+    expect(employeeQuestionLabel({ id: 'field', label: 'field', description: '请选择颜色？', type: 'string', options: [{ value: 'red', label: '红' }] })).toBe('请选择颜色？')
+    expect(employeeQuestionLabel({ id: 'q1', label: '材料面向谁', type: 'text' })).toBe('材料面向谁')
+    expect(employeeQuestionLabel({ id: 'q2', label: '', type: 'text' })).toBe('问题')
+  })
+
+  it('识别紧跟选择题的自定义回答输入框：按名称或按说明，两者都找不到时不算', () => {
+    const questions: DigitalEmployeeAskQuestion[] = [
+      { id: 'q_0', label: '请选择颜色', type: 'string', options: [{ value: 'red', label: '红' }, { value: 'blue', label: '蓝' }] },
+      { id: 'q_0_other', label: '↳ or type a custom value (overrides the selection)', type: 'string' },
+      { id: 'question_1', label: '请选择尺寸', type: 'string', options: [{ value: 's', label: '小' }, { value: 'l', label: '大' }] },
+      { id: 'x', label: 'Other', description: 'Type a custom answer.', type: 'string' },
+      { id: 'note', label: '备注', type: 'text' },
+      { id: 'count', label: '数量', type: 'integer' },
+    ]
+    expect(questions.map((_, index) => employeeCompanionOf(questions, index))).toEqual([null, 0, null, 2, null, null])
   })
 })
