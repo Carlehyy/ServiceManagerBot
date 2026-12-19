@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ACP_ERROR, ACP_EXIT_GRACE_MS, ACP_MAX_FRAME_BYTES, AcpError, type AcpConnection } from "../src/agent/acp/stdio.js"
+import { ACP_ERROR, ACP_EXIT_GRACE_MS, ACP_MAX_FRAME_BYTES, AcpConnection, AcpError, type AcpElicitationRequest, type AcpTransportSink } from "../src/agent/acp/stdio.js"
 import { LocalAcpConnection } from "./fixtures/local-acp.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-acp.mjs", import.meta.url))
@@ -20,7 +20,7 @@ let opened: AcpConnection[] = []
 let logged: string[] = []
 
 type Entry = Record<string, unknown>
-type Options = { args?: string[]; env?: Record<string, string>; command?: string }
+type Options = { args?: string[]; env?: Record<string, string>; command?: string; elicitationTimeoutMs?: number }
 
 /** 启动一个假 agent。子进程的 env 只有这里给出的键，便于断言「不合并宿主环境」。 */
 function open(scenario: string, options: Options = {}): { conn: AcpConnection; logFile: string } {
@@ -31,6 +31,7 @@ function open(scenario: string, options: Options = {}): { conn: AcpConnection; l
     cwd: dir,
     sessionCwd: dir,
     env: { FAKE_ACP_LOG: logFile, SMBOT_TEST_MARKER: "1", ...(options.env ?? {}) },
+    ...(options.elicitationTimeoutMs === undefined ? {} : { elicitationTimeoutMs: options.elicitationTimeoutMs }),
   })
   opened.push(conn)
   return { conn, logFile }
@@ -78,8 +79,9 @@ async function failure(promise: Promise<unknown>): Promise<AcpError> {
   return error as AcpError
 }
 
-/** 完成握手并返回会话 id。 */
-async function handshake(conn: AcpConnection): Promise<string> {
+/** 完成握手并返回会话 id；elicitation=true 时按聊天连接的做法在 initialize 之前显式启用表单。 */
+async function handshake(conn: AcpConnection, options: { elicitation?: boolean } = {}): Promise<string> {
+  if (options.elicitation) conn.enableFormElicitation()
   await conn.initialize(NEVER)
   const sessionId = await conn.newSession(NEVER)
   expect(sessionId).toBe("s-fake")
@@ -203,6 +205,312 @@ describe("ACP stdio：入站请求一律拒绝", () => {
         error: { code: -32601, message: "Method not found" },
       })
     }
+  })
+})
+
+describe("ACP stdio：elicitation 表单往返", () => {
+  /** 假 agent 记录的所有 elicitation 应答（含被客户端直接 cancel 的）。 */
+  const elicitationResponses = (file: string): Entry[] =>
+    events(file, "client_response").filter((entry) => entry.method === "elicitation/create")
+
+  it("能力按连接显式声明：默认 initialize 不带 elicitation，启用后才声明 form", async () => {
+    const plain = open("ok")
+    await handshake(plain.conn)
+    expect(inbound(plain.logFile)[0]?.params).toEqual({
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: "smbot", version: "1" },
+    })
+
+    const chat = open("elicit")
+    await handshake(chat.conn, { elicitation: true })
+    expect(inbound(chat.logFile)[0]?.params).toEqual({
+      protocolVersion: 1,
+      clientCapabilities: { elicitation: { form: {} } },
+      clientInfo: { name: "smbot", version: "1" },
+    })
+  })
+
+  it("连接未启用表单能力时，即使 prompt 注册了回调也回 cancel 且不投递", async () => {
+    const { conn, logFile } = open("elicit")
+    await handshake(conn)
+    let calls = 0
+    await expect(conn.prompt("s-fake", "x", NEVER, { onElicitation: () => { calls += 1 } }))
+      .resolves.toEqual({ text: "补充:/", stopReason: "end_turn" })
+    expect(calls).toBe(0)
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+    ])
+    expect(conn.alive).toBe(true)
+  })
+
+  /**
+   * 只走内存的假 agent：夹具表单是固定的，负数边界这类报文只能在内存里构造。
+   * initialize / session/new 自动应答；prompt 与 elicitation 的应答由用例决定。
+   */
+  function memoryAgent(): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
+    const written: Entry[] = []
+    let sendFrame: (message: Entry) => void = () => {}
+    const conn = new AcpConnection((sink: AcpTransportSink) => {
+      sendFrame = (message) => sink.data(`${JSON.stringify(message)}\n`)
+      return {
+        stderrBytes: 0,
+        write(data: string) {
+          for (const line of data.split("\n").filter(Boolean)) {
+            const message = JSON.parse(line) as Entry
+            written.push(message)
+            if (message.method === "initialize") {
+              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } }))
+            }
+            if (message.method === "session/new") {
+              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { sessionId: "s-mem" } }))
+            }
+          }
+          return true
+        },
+        // 与真实 agent 的 stdin EOF 一致：收到 EOF 即结束，连接据此完成清理。
+        endInput: () => sink.exit(0, null),
+        terminate: () => {},
+        kill: () => {},
+      }
+    }, { sessionCwd: dir })
+    opened.push(conn)
+    return { conn, written, deliver: (message) => sendFrame(message) }
+  }
+
+  it("integer 的 minimum / maximum 允许负数，越界答复仍被拒绝", async () => {
+    const { conn, written, deliver } = memoryAgent()
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    await expect(conn.newSession(NEVER)).resolves.toBe("s-mem")
+
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-mem", "调整参数", NEVER, { onElicitation: (request) => asks.push(request) })
+    deliver({
+      jsonrpc: "2.0",
+      id: 1000,
+      method: "elicitation/create",
+      params: {
+        sessionId: "s-mem",
+        mode: "form",
+        message: "请填写偏移量",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            offset: { type: "integer", title: "偏移量", minimum: -10, maximum: -1 },
+            delta: { type: "integer", title: "增量", minimum: -5, maximum: -1, default: -2 },
+          },
+        },
+      },
+    })
+    await waitFor(() => asks.length === 1)
+
+    const ask = asks[0]!
+    expect(ask).toMatchObject({ id: 1000, sessionId: "s-mem", message: "请填写偏移量" })
+    const byName = new Map(ask.fields.map((field) => [field.name, field]))
+    expect(byName.get("offset")).toMatchObject({ type: "integer", minimum: -10, maximum: -1 })
+    expect(byName.get("delta")).toMatchObject({ type: "integer", minimum: -5, maximum: -1, default: -2 })
+
+    // 低于下限、非整数、超过上限：schema 不变，ASK 不被消耗。
+    expect(conn.answerElicitation(ask.id, { action: "accept", content: { offset: -11 } })).toBe("invalid")
+    expect(conn.answerElicitation(ask.id, { action: "accept", content: { offset: -2.5 } })).toBe("invalid")
+    expect(conn.answerElicitation(ask.id, { action: "accept", content: { offset: -1, delta: 0 } })).toBe("invalid")
+    // 取到负值下限的答复有效，且只写回这一次 accept。
+    expect(conn.answerElicitation(ask.id, { action: "accept", content: { offset: -10, delta: -5 } })).toBe("ok")
+    expect(written.filter((entry) => entry.id === 1000)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "accept", content: { offset: -10, delta: -5 } } },
+    ])
+
+    const promptId = written.find((entry) => entry.method === "session/prompt")?.id
+    expect(typeof promptId).toBe("number")
+    deliver({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } })
+    await expect(turn).resolves.toEqual({ text: "", stopReason: "end_turn" })
+  })
+
+  it("把多字段表单交给调用方；accept 后写回原 id 与 content，本轮继续完成", async () => {
+    const { conn, logFile } = open("elicit")
+    await handshake(conn, { elicitation: true })
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-fake", "报障", NEVER, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1)
+
+    const ask = asks[0]!
+    expect(ask).toMatchObject({ id: 1000, sessionId: "s-fake", message: "请补充工单信息", toolCallId: "tc-elicit" })
+    expect(ask.fields.map((field) => [field.name, field.type, field.required])).toEqual([
+      ["subject", "string", true],
+      ["priority", "string", true],
+      ["channel", "string", false],
+      ["tags", "array", false],
+      ["urgent", "boolean", false],
+      ["count", "integer", false],
+    ])
+    const byName = new Map(ask.fields.map((field) => [field.name, field]))
+    expect(byName.get("subject")).toMatchObject({ title: "主题", description: "一句话概括", minLength: 1, maxLength: 40 })
+    expect(byName.get("priority")?.options).toEqual([{ value: "low", title: "low" }, { value: "high", title: "high" }])
+    expect(byName.get("channel")?.options).toEqual([
+      { value: "web", title: "网页" },
+      { value: "phone", title: "电话", description: "电话接入" },
+    ])
+    expect(byName.get("tags")?.options).toEqual([{ value: "bug", title: "bug" }, { value: "question", title: "question" }])
+    expect(byName.get("count")).toMatchObject({ minimum: 1, maximum: 5 })
+
+    const content = { subject: "无法登录", priority: "high", channel: "web", tags: ["bug"], urgent: true, count: 2 }
+    expect(conn.answerElicitation(ask.id, { action: "accept", content })).toBe("ok")
+    await expect(turn).resolves.toEqual({ text: "补充:无法登录/high", stopReason: "end_turn" })
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "accept", content } },
+    ])
+
+    // 已结算的 ASK 不能再答，也不重复写回。
+    expect(conn.answerElicitation(ask.id, { action: "cancel" })).toBe("unknown")
+    expect(elicitationResponses(logFile)).toHaveLength(1)
+  })
+
+  it("decline / cancel 只写 action，不带 content；本轮继续完成", async () => {
+    for (const action of ["decline", "cancel"] as const) {
+      const { conn, logFile } = open("elicit")
+      await handshake(conn, { elicitation: true })
+      const asks: AcpElicitationRequest[] = []
+      const turn = conn.prompt("s-fake", "x", NEVER, { onElicitation: (request) => asks.push(request) })
+      await waitFor(() => asks.length === 1)
+
+      expect(conn.answerElicitation(asks[0]!.id, { action })).toBe("ok")
+      await expect(turn).resolves.toEqual({ text: "补充:/", stopReason: "end_turn" })
+      expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+        { jsonrpc: "2.0", id: 1000, result: { action } },
+      ])
+    }
+  })
+
+  it("答复必须符合 schema 且绑定原 session；无效答复不写回，之后仍可正常应答", async () => {
+    const { conn, logFile } = open("elicit")
+    await handshake(conn, { elicitation: true })
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-fake", "x", NEVER, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1)
+    const id = asks[0]!.id
+
+    // 缺必填、单选值不在候选、未知字段、多选重复、整数越界、布尔类型不对。
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x" } })).toBe("invalid")
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "urgent" } })).toBe("invalid")
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "low", extra: 1 } })).toBe("invalid")
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "low", tags: ["bug", "bug"] } })).toBe("invalid")
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "low", count: 9 } })).toBe("invalid")
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "low", urgent: "yes" } })).toBe("invalid")
+    // session 不符视为未知 ASK，不消耗这次问答。
+    expect(conn.answerElicitation(id, { action: "decline" }, "s-other")).toBe("unknown")
+    expect(elicitationResponses(logFile)).toHaveLength(0)
+
+    expect(conn.answerElicitation(id, { action: "accept", content: { subject: "x", priority: "low" } }, "s-fake")).toBe("ok")
+    await expect(turn).resolves.toEqual({ text: "补充:x/low", stopReason: "end_turn" })
+    expect(elicitationResponses(logFile)).toHaveLength(1)
+  })
+
+  it("prompt 未注册 onElicitation 时自动回 cancel，旧调用不受影响", async () => {
+    const { conn, logFile } = open("elicit")
+    await handshake(conn, { elicitation: true })
+    await expect(conn.prompt("s-fake", "x", NEVER)).resolves.toEqual({ text: "补充:/", stopReason: "end_turn" })
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+    ])
+    expect(conn.alive).toBe(true)
+  })
+
+  it("回调抛异常时回 cancel，turn 继续完成", async () => {
+    const { conn, logFile } = open("elicit")
+    await handshake(conn, { elicitation: true })
+    const turn = conn.prompt("s-fake", "x", NEVER, {
+      onElicitation: () => {
+        throw new Error("synthetic callback failure")
+      },
+    })
+    await expect(turn).resolves.toEqual({ text: "补充:/", stopReason: "end_turn" })
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+    ])
+    expect(conn.alive).toBe(true)
+  })
+
+  it("无效 schema、超过字段上限、session 不符的 elicitation 一律回 cancel 且不投递", async () => {
+    for (const scenario of ["elicit_invalid", "elicit_too_many", "elicit_wrong_session"]) {
+      const { conn, logFile } = open(scenario)
+      await handshake(conn, { elicitation: true })
+      let calls = 0
+      await expect(conn.prompt("s-fake", "x", NEVER, { onElicitation: () => { calls += 1 } }))
+        .resolves.toEqual({ text: "cancel", stopReason: "end_turn" })
+      expect(calls).toBe(0)
+      expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+        { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+      ])
+    }
+  })
+
+  it("同一连接同时只保留一个 ASK：第二个直接回 cancel，第一个仍可正常应答", async () => {
+    const { conn, logFile } = open("elicit_double")
+    await handshake(conn, { elicitation: true })
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-fake", "x", NEVER, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1 && elicitationResponses(logFile).length >= 1)
+
+    expect(asks).toHaveLength(1)
+    expect(conn.answerElicitation(asks[0]!.id, { action: "accept", content: { subject: "a", priority: "low" } })).toBe("ok")
+    await expect(turn).resolves.toEqual({ text: "first:accept;second:cancel", stopReason: "end_turn" })
+
+    const responses = new Map(elicitationResponses(logFile).map((entry) => [entry.id, entry.response]))
+    expect(responses.get(1001)).toEqual({ jsonrpc: "2.0", id: 1001, result: { action: "cancel" } })
+    expect(responses.get(1000)).toEqual({
+      jsonrpc: "2.0",
+      id: 1000,
+      result: { action: "accept", content: { subject: "a", priority: "low" } },
+    })
+  })
+
+  it("ASK 超过时限：先回 cancel，本轮以 acp_elicitation_timeout 结束并清理进程", async () => {
+    const { conn, logFile } = open("elicit_hang", { elicitationTimeoutMs: 120 })
+    await handshake(conn, { elicitation: true })
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-fake", "x", NEVER, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1)
+
+    expect(await failure(turn)).toMatchObject({ code: ACP_ERROR.ELICITATION_TIMEOUT, accepted: true })
+    expect(conn.alive).toBe(false)
+    expect(conn.answerElicitation(asks[0]!.id, { action: "decline" })).toBe("unknown")
+    await ended(conn)
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+    ])
+  })
+
+  it("prompt 被取消时未应答 ASK 一并作废，并尽力回 cancel", async () => {
+    const { conn, logFile } = open("elicit_hang")
+    await handshake(conn, { elicitation: true })
+    const controller = new AbortController()
+    const asks: AcpElicitationRequest[] = []
+    const done = ended(conn)
+    const turn = conn.prompt("s-fake", "x", controller.signal, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1)
+
+    controller.abort()
+    expect(await failure(turn)).toMatchObject({ code: ACP_ERROR.ABORTED, accepted: true })
+    expect(conn.answerElicitation(asks[0]!.id, { action: "decline" })).toBe("unknown")
+    await done
+    expect(methods(logFile)).toEqual(["initialize", "session/new", "session/prompt", "elicitation/create", "session/cancel"])
+    expect(elicitationResponses(logFile).map((entry) => entry.response)).toEqual([
+      { jsonrpc: "2.0", id: 1000, result: { action: "cancel" } },
+    ])
+  })
+
+  it("close() 使未应答 ASK 失效，迟到答复返回 unknown 且不写回", async () => {
+    const { conn, logFile } = open("elicit_hang")
+    await handshake(conn, { elicitation: true })
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-fake", "x", NEVER, { onElicitation: (request) => asks.push(request) })
+    await waitFor(() => asks.length === 1)
+
+    conn.close()
+    expect(await failure(turn)).toMatchObject({ code: ACP_ERROR.CLOSED, accepted: true })
+    expect(conn.answerElicitation(asks[0]!.id, { action: "decline" })).toBe("unknown")
+    expect(elicitationResponses(logFile)).toHaveLength(0)
   })
 })
 

@@ -1,0 +1,452 @@
+import { DatabaseSync } from "node:sqlite"
+import { randomUUID } from "node:crypto"
+import { chmodSync, mkdirSync } from "node:fs"
+import path from "node:path"
+
+export type EmployeeConversationStatus = "idle" | "running" | "waiting_input" | "interrupted"
+export interface EmployeeConversation {
+  id: string
+  ownerId: number
+  agentId: string
+  title: string
+  status: EmployeeConversationStatus
+  createdAt: number
+  updatedAt: number
+}
+export interface EmployeeMessage {
+  id: string
+  conversationId: string
+  clientMessageId?: string
+  role: "user" | "assistant" | "system"
+  content: string
+  status: "complete" | "running" | "failed" | "interrupted"
+  createdAt: number
+}
+
+export interface EmployeeEvent {
+  id: number
+  type: "message" | "ask" | "status" | "error"
+  payload: unknown
+  createdAt: number
+}
+export interface EmployeeAsk {
+  id: string
+  conversationId: string
+  messageId: string
+  /**
+   * agent 的 JSON-RPC id，原样保存。库里的记录损坏、解不出数字或字符串时为 null：
+   * 这条 ASK 仍可展示，但调用方不得据此回写答复。
+   */
+  requestId: number | string | null
+  payload: unknown
+  status: "pending" | "answered" | "cancelled"
+  /** 用户提交的回答，与问题列表逐题对应；未回答或已取消时为空数组。 */
+  answers: string[][]
+  createdAt: number
+}
+
+/** 发送消息的开跑结果：重放返回已有消息；会话仍在运行或等待输入时不写入。 */
+export type StartTurnResult =
+  | { kind: "replayed"; userMessage: EmployeeMessage }
+  | { kind: "busy" }
+  | { kind: "started"; userMessage: EmployeeMessage; replyMessage: EmployeeMessage }
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS digital_employee_conversations (
+  id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'idle', created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_de_conversation_owner_updated ON digital_employee_conversations(owner_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS digital_employee_messages (
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  client_message_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,
+  UNIQUE(conversation_id, client_message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_de_message_conversation_created ON digital_employee_messages(conversation_id, created_at, id);
+CREATE TABLE IF NOT EXISTS digital_employee_asks (
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL, request_id_json TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,
+  answers_json TEXT NOT NULL DEFAULT '[]',
+  UNIQUE(message_id, request_id_json)
+);
+CREATE TABLE IF NOT EXISTS digital_employee_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_de_event_conversation_id ON digital_employee_events(conversation_id, id);
+`
+
+export class DigitalEmployeeStore {
+  readonly db: DatabaseSync
+  private closed = false
+  /**
+   * 磁盘库的独占锁：相邻锁库 <库文件>.lock 上的写事务（BEGIN IMMEDIATE），从构造保持到 close()。
+   * 进程崩溃时操作系统随句柄收回，不需要清理。内存库与没有取得锁的进程为 null。
+   */
+  private lock: DatabaseSync | null = null
+  constructor(file: string | null = null, private readonly now = () => Date.now() / 1000) {
+    if (file && file !== ":memory:") {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      this.db = new DatabaseSync(file)
+      try { chmodSync(file, 0o600) } catch { /* Windows ACL 由运行账号控制 */ }
+    } else this.db = new DatabaseSync(":memory:")
+    try {
+      this.db.exec("PRAGMA foreign_keys=ON")
+      this.db.exec("PRAGMA busy_timeout=5000")
+      this.db.exec("PRAGMA journal_mode=WAL")
+      const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
+      if (version > 1) throw new Error("数字员工数据库版本高于当前服务支持版本")
+      // 启动收敛（把遗留的运行态改写为中断/取消）只由确认「没有别的进程在使用这个库」的那一个执行。
+      // 磁盘库用相邻锁库判定：取得锁说明上一个持有者已经退出（正常关闭或进程崩溃，锁都随句柄释放），
+      // 遗留的运行态确实是它留下的；取不到说明另一个服务正在使用同一个库，库里运行中的会话可能正是
+      // 它在跑的，保持原样。锁库只借 SQLite 的文件锁，不存数据，也不影响别的连接读写本库。
+      let recover = true
+      if (file && file !== ":memory:") {
+        try {
+          this.lock = new DatabaseSync(`${file}.lock`)
+          // 最多等 1 秒：重启时旧进程可能正在收尾，等它关掉数据库后由本进程接手收敛。
+          this.lock.exec("PRAGMA journal_mode=MEMORY")
+          this.lock.exec("PRAGMA busy_timeout=1000")
+          this.lock.exec("BEGIN IMMEDIATE")
+        } catch (error) {
+          this.lock?.close()
+          this.lock = null
+          // 锁被占用才是「别的进程在用」：本进程不收敛，照常启动。锁库打不开或已损坏属于异常，
+          // 带上锁库路径让初始化失败，免得被当成「别的进程在用」而悄悄跳过收敛。
+          const code = (error as { errcode?: unknown }).errcode
+          if (typeof code === "number" && (code & 0xff) === 5) recover = false
+          else throw new Error(`数字员工锁库不可用（${file}.lock）: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+        }
+      }
+      this.db.exec("BEGIN IMMEDIATE")
+      try {
+        this.db.exec(SCHEMA)
+        this.db.exec("PRAGMA user_version=1")
+        if (recover) {
+          this.db.prepare("UPDATE digital_employee_conversations SET status='interrupted' WHERE status IN ('running','waiting_input')").run()
+          this.db.prepare("UPDATE digital_employee_messages SET status='interrupted' WHERE status='running'").run()
+          this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE status='pending'").run()
+        }
+        this.db.exec("COMMIT")
+      } catch (error) {
+        this.db.exec("ROLLBACK")
+        throw error
+      }
+    } catch (error) {
+      // 初始化失败：数据库句柄与已经取得的锁都要放掉，再把最初的错误抛给调用方。
+      try { this.close() } catch { /* 收尾失败不覆盖最初的初始化错误 */ }
+      throw error
+    }
+  }
+
+  /**
+   * 多步写入共用一个写事务：work 里的写入要么全部提交，要么全部回滚，
+   * 失败时不会留下「用户消息已落库、助手回复没有」这类半截状态。构造初始化有自己的事务，不经过这里。
+   */
+  private transaction<T>(work: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      const result = work()
+      this.db.exec("COMMIT")
+      return result
+    } catch (error) {
+      try { this.db.exec("ROLLBACK") } catch { /* 连接已失效时回滚也会失败：仍抛出最初的写入错误 */ }
+      throw error
+    }
+  }
+
+  create(ownerId: number, agentId: string, title = "新会话"): EmployeeConversation {
+    const id = randomUUID()
+    const now = this.now()
+    this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+      .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now)
+    return this.get(id, ownerId)!
+  }
+
+  /** 这个成员在该助手下还没有任何消息的空闲会话：再次点「新建会话」时回到它，历史列表里不会堆出一串空的「新会话」。 */
+  findEmpty(ownerId: number, agentId: string): EmployeeConversation | null {
+    const row = this.db.prepare(
+      "SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.status='idle' AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
+    ).get(ownerId, agentId) as Record<string, unknown> | undefined
+    return row ? conversationRow(row) : null
+  }
+
+  list(ownerId: number): EmployeeConversation[] {
+    return (this.db.prepare("SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE owner_id=? ORDER BY updated_at DESC, id DESC")
+      .all(ownerId) as Array<Record<string, unknown>>).map(conversationRow)
+  }
+
+  get(id: string, ownerId: number): EmployeeConversation | null {
+    const row = this.db.prepare("SELECT id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
+      .get(id, ownerId) as Record<string, unknown> | undefined
+    return row ? conversationRow(row) : null
+  }
+
+  messages(conversationId: string): EmployeeMessage[] {
+    return (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, created_at FROM digital_employee_messages WHERE conversation_id=? ORDER BY created_at, rowid")
+      .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
+  }
+
+  events(conversationId: string, after: number, limit = 200): EmployeeEvent[] {
+    return (this.db.prepare("SELECT id,type,payload_json,created_at FROM digital_employee_events WHERE conversation_id=? AND id>? ORDER BY id LIMIT ?")
+      .all(conversationId, Math.max(0, after), Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>).map(eventRow)
+  }
+
+  /** 会话当前最大事件 id，没有事件时为 0：用作「从现在开始」的轮询游标。 */
+  latestEventId(conversationId: string): number {
+    const row = this.db.prepare("SELECT MAX(id) AS id FROM digital_employee_events WHERE conversation_id=?").get(conversationId) as { id: number | null } | undefined
+    return row?.id ?? 0
+  }
+
+  /**
+   * 发送消息的开跑写入：用户消息、两条消息事件、「运行中」的助手回复与会话状态在同一事务里落库。
+   * 幂等重放与「会话是否仍在运行」的判断都在事务内：同一 clientMessageId 只开跑一次，
+   * 运行中或等待输入的会话不会被写入新的一轮。写入中途失败时整轮回滚，会话保持发送前的样子。
+   */
+  startTurn(conversationId: string, text: string, clientMessageId: string): StartTurnResult {
+    const createdAt = this.now()
+    return this.transaction<StartTurnResult>(() => {
+      const prior = this.findClientMessage(conversationId, clientMessageId)
+      if (prior) return { kind: "replayed", userMessage: prior }
+      if (this.isConversationActive(conversationId)) return { kind: "busy" }
+      // 只在首条消息到达时替换默认标题，保留显式命名和后续轮次的标题。
+      const title = Array.from(text.trim().replace(/\s+/g, " ")).slice(0, 36).join("")
+      this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'
+        AND NOT EXISTS (SELECT 1 FROM digital_employee_messages WHERE conversation_id=? AND role='user')`)
+        .run(title, conversationId, conversationId)
+      const userMessage = this.insertMessage(conversationId, "user", text, "complete", clientMessageId, createdAt)
+      this.insertEvent(conversationId, "message", userMessage, createdAt)
+      const replyMessage = this.insertMessage(conversationId, "assistant", "", "running", undefined, createdAt)
+      this.insertEvent(conversationId, "message", replyMessage, createdAt)
+      this.setConversationStatus(conversationId, "running")
+      return { kind: "started", userMessage, replyMessage }
+    })
+  }
+
+  /**
+   * 本轮收尾：助手回复的终态、对应的消息事件、会话状态与状态事件在同一事务里落库；
+   * 失败或中断时再记一条 error 事件，仍在等待的 ASK 一并取消。写入中途失败时整笔回滚。
+   */
+  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted"): void {
+    const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
+    const createdAt = this.now()
+    this.transaction(() => {
+      const message = this.messageById(messageId)
+      if (message) {
+        // 中断时保留停止前已经生成的内容；还没有任何正文时才写入停止原因。
+        const finalContent = status === "interrupted" && message.content.trim() ? message.content : content
+        this.db.prepare("UPDATE digital_employee_messages SET content=?, status=? WHERE id=?").run(finalContent, status, messageId)
+        this.insertEvent(conversationId, "message", { ...message, content: finalContent, status }, createdAt)
+      }
+      // 失败或中断的原因单独记一条 error 事件，页面用它给出提示；消息正文在中断时保留已生成的内容。
+      if (status !== "complete") this.insertEvent(conversationId, "error", { error: content }, createdAt)
+      this.setConversationStatus(conversationId, conversationStatus)
+      this.insertEvent(conversationId, "status", { status: conversationStatus }, createdAt)
+      this.cancelPendingAsks(conversationId)
+    })
+  }
+
+  /**
+   * 回复生成过程中的一次进度保存：只更新仍在运行中的那条助手消息的正文，并写入对应的消息事件，
+   * 页面据此边生成边显示。消息已结束（完成、失败、中断）时不做任何事，避免覆盖终态。
+   */
+  appendPartial(conversationId: string, messageId: string, content: string): void {
+    const createdAt = this.now()
+    this.transaction(() => {
+      const message = this.messageById(messageId)
+      if (!message || message.status !== "running") return
+      this.db.prepare("UPDATE digital_employee_messages SET content=? WHERE id=? AND status='running'").run(content, messageId)
+      this.insertEvent(conversationId, "message", { ...message, content }, createdAt)
+    })
+  }
+
+  appendEvent(conversationId: string, type: EmployeeEvent["type"], payload: unknown): EmployeeEvent {
+    const createdAt = this.now()
+    const id = this.insertEvent(conversationId, type, payload, createdAt)
+    return { id, type, payload, createdAt }
+  }
+
+  addMessage(conversationId: string, role: EmployeeMessage["role"], content: string, status: EmployeeMessage["status"], clientMessageId?: string): EmployeeMessage {
+    const message = this.insertMessage(conversationId, role, content, status, clientMessageId, this.now())
+    this.touchConversation(conversationId, status === "running" ? "running" : undefined)
+    return message
+  }
+
+  findClientMessage(conversationId: string, clientMessageId: string): EmployeeMessage | null {
+    const row = this.db.prepare("SELECT id, conversation_id, role, content, status, created_at FROM digital_employee_messages WHERE conversation_id=? AND client_message_id=?")
+      .get(conversationId, clientMessageId) as Record<string, unknown> | undefined
+    return row ? messageRow(row) : null
+  }
+
+  updateMessage(id: string, content: string, status: EmployeeMessage["status"]): void {
+    this.db.prepare("UPDATE digital_employee_messages SET content=?, status=? WHERE id=?").run(content, status, id)
+  }
+
+  setConversationStatus(id: string, status: EmployeeConversationStatus): void {
+    this.db.prepare("UPDATE digital_employee_conversations SET status=?, updated_at=? WHERE id=?").run(status, this.now(), id)
+  }
+
+  touchConversation(id: string, status?: EmployeeConversationStatus): void {
+    this.db.prepare("UPDATE digital_employee_conversations SET updated_at=?, status=COALESCE(?,status) WHERE id=?").run(this.now(), status ?? null, id)
+  }
+
+  addAsk(conversationId: string, messageId: string, requestId: number | string, payload: unknown): EmployeeAsk {
+    const ask = this.insertAsk(conversationId, messageId, requestId, payload, this.now())
+    this.setConversationStatus(conversationId, "waiting_input")
+    return ask
+  }
+
+  /**
+   * 登记一次 ASK：问题记录、ask 事件、「等待输入」的会话状态与状态事件在同一事务里落库。
+   * 写入中途失败时整笔回滚，不会出现「会话已显示等待输入、问题却查不到」的状态。
+   */
+  recordAsk(conversationId: string, messageId: string, requestId: number | string, payload: unknown): EmployeeAsk {
+    const createdAt = this.now()
+    return this.transaction(() => {
+      const ask = this.insertAsk(conversationId, messageId, requestId, payload, createdAt)
+      this.insertEvent(conversationId, "ask", ask, createdAt)
+      this.setConversationStatus(conversationId, "waiting_input")
+      this.insertEvent(conversationId, "status", { status: "waiting_input" }, createdAt)
+      return ask
+    })
+  }
+
+  /** 回答落库：回答与「已回答」状态、会话回到运行中、状态事件和带回答的 ask 事件在同一事务里写入。 */
+  answerAsk(conversationId: string, askId: string, answers: string[][]): void {
+    const createdAt = this.now()
+    this.transaction(() => {
+      this.finishAsk(askId, "answered")
+      this.db.prepare("UPDATE digital_employee_asks SET answers_json=? WHERE id=?").run(JSON.stringify(answers), askId)
+      const answered = this.getAsk(askId, conversationId)
+      // 带回答的 ask 事件让已打开的页面把这张表单归入聊天记录，不必刷新。
+      if (answered) this.insertEvent(conversationId, "ask", answered, createdAt)
+      this.setConversationStatus(conversationId, "running")
+      this.insertEvent(conversationId, "status", { status: "running" }, createdAt)
+    })
+  }
+
+  /**
+   * 把会话遗留的运行态收敛为「已中断」：运行中的助手消息、等待中的 ASK、会话状态与对应事件在同一事务里落库。
+   * 返回被改写为中断的消息；会话没有遗留的运行态时不写入任何内容。
+   */
+  interrupt(conversationId: string): EmployeeMessage[] {
+    const createdAt = this.now()
+    return this.transaction(() => {
+      const running = (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, created_at FROM digital_employee_messages WHERE conversation_id=? AND status='running' ORDER BY created_at, rowid")
+        .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
+      const pending = (this.db.prepare("SELECT id FROM digital_employee_asks WHERE conversation_id=? AND status='pending'").all(conversationId) as unknown[]).length
+      if (running.length === 0 && pending === 0 && !this.isConversationActive(conversationId)) return []
+      for (const message of running) {
+        this.db.prepare("UPDATE digital_employee_messages SET status='interrupted' WHERE id=?").run(message.id)
+        this.insertEvent(conversationId, "message", { ...message, status: "interrupted" }, createdAt)
+      }
+      this.cancelPendingAsks(conversationId)
+      this.setConversationStatus(conversationId, "interrupted")
+      this.insertEvent(conversationId, "status", { status: "interrupted" }, createdAt)
+      return running
+    })
+  }
+
+  getAsk(id: string, conversationId: string): EmployeeAsk | null {
+    const row = this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE id=? AND conversation_id=?")
+      .get(id, conversationId) as Record<string, unknown> | undefined
+    return row ? askRow(row) : null
+  }
+
+  pendingAsks(conversationId: string): EmployeeAsk[] {
+    return this.asks(conversationId).filter(ask => ask.status === "pending")
+  }
+
+  asks(conversationId: string): EmployeeAsk[] {
+    return (this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE conversation_id=? ORDER BY created_at, id")
+      .all(conversationId) as Array<Record<string, unknown>>).map(askRow)
+  }
+
+  finishAsk(id: string, status: "answered" | "cancelled"): void {
+    this.db.prepare("UPDATE digital_employee_asks SET status=? WHERE id=? AND status='pending'").run(status, id)
+  }
+
+  private insertMessage(conversationId: string, role: EmployeeMessage["role"], content: string, status: EmployeeMessage["status"], clientMessageId: string | undefined, createdAt: number): EmployeeMessage {
+    const id = randomUUID()
+    this.db.prepare("INSERT INTO digital_employee_messages(id,conversation_id,client_message_id,role,content,status,created_at) VALUES(?,?,?,?,?,?,?)")
+      .run(id, conversationId, clientMessageId ?? null, role, content, status, createdAt)
+    return { id, conversationId, role, content, status, createdAt }
+  }
+
+  private insertEvent(conversationId: string, type: EmployeeEvent["type"], payload: unknown, createdAt: number): number {
+    const result = this.db.prepare("INSERT INTO digital_employee_events(conversation_id,type,payload_json,created_at) VALUES(?,?,?,?)")
+      .run(conversationId, type, JSON.stringify(payload), createdAt)
+    return Number(result.lastInsertRowid)
+  }
+
+  private insertAsk(conversationId: string, messageId: string, requestId: number | string, payload: unknown, createdAt: number): EmployeeAsk {
+    const id = randomUUID()
+    this.db.prepare("INSERT INTO digital_employee_asks(id,conversation_id,message_id,request_id_json,payload_json,status,created_at) VALUES(?,?,?,?,?,'pending',?)")
+      .run(id, conversationId, messageId, JSON.stringify(requestId), JSON.stringify(payload), createdAt)
+    return { id, conversationId, messageId, requestId, payload, status: "pending", answers: [], createdAt }
+  }
+
+  private messageById(id: string): EmployeeMessage | null {
+    const row = this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, created_at FROM digital_employee_messages WHERE id=?")
+      .get(id) as Record<string, unknown> | undefined
+    return row ? messageRow(row) : null
+  }
+
+  /** 会话仍在运行或等待输入（尚未回到空闲、中断）。 */
+  private isConversationActive(conversationId: string): boolean {
+    const row = this.db.prepare("SELECT status FROM digital_employee_conversations WHERE id=?").get(conversationId) as { status?: unknown } | undefined
+    return row?.status === "running" || row?.status === "waiting_input"
+  }
+
+  private cancelPendingAsks(conversationId: string): void {
+    this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE conversation_id=? AND status='pending'").run(conversationId)
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try { this.db.close() }
+    finally {
+      // 锁在数据库句柄之后放掉：下一个进程接手并收敛时，本进程已经不会再写库。
+      const lock = this.lock
+      this.lock = null
+      lock?.close()
+    }
+  }
+}
+
+function conversationRow(row: Record<string, unknown>): EmployeeConversation {
+  return { id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), title: String(row.title), status: row.status as EmployeeConversationStatus, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }
+}
+function messageRow(row: Record<string, unknown>): EmployeeMessage {
+  return {
+    id: String(row.id), conversationId: String(row.conversation_id),
+    ...(typeof row.client_message_id === "string" ? { clientMessageId: row.client_message_id } : {}),
+    role: row.role as EmployeeMessage["role"], content: String(row.content), status: row.status as EmployeeMessage["status"], createdAt: Number(row.created_at),
+  }
+}
+function eventRow(row: Record<string, unknown>): EmployeeEvent {
+  let payload: unknown = null
+  try { payload = JSON.parse(String(row.payload_json)) } catch { /* 损坏 payload 不回显原始 JSON */ }
+  return { id: Number(row.id), type: row.type as EmployeeEvent["type"], payload, createdAt: Number(row.created_at) }
+}
+/** 解一条 JSON 文本列：损坏时返回 null，不抛错，也不回显原始文本。 */
+function decodeJson(raw: unknown): unknown {
+  try { return JSON.parse(String(raw)) } catch { return null }
+}
+/** 回答列只接受「字符串数组的数组」，其余一律当作没有回答。 */
+function decodeAnswers(raw: unknown): string[][] {
+  const value = decodeJson(raw)
+  if (!Array.isArray(value)) return []
+  return value.map(item => Array.isArray(item) ? item.filter((entry): entry is string => typeof entry === "string") : [])
+}
+function askRow(row: Record<string, unknown>): EmployeeAsk {
+  // requestId 只在解出数字或字符串时采用，记录损坏时为 null：一条坏记录不能让整个消息接口变成 500。
+  const requestId = decodeJson(row.request_id_json)
+  return {
+    id: String(row.id), conversationId: String(row.conversation_id), messageId: String(row.message_id),
+    requestId: typeof requestId === "number" || typeof requestId === "string" ? requestId : null,
+    payload: decodeJson(row.payload_json), status: row.status as EmployeeAsk["status"], createdAt: Number(row.created_at),
+    answers: decodeAnswers(row.answers_json),
+  }
+}

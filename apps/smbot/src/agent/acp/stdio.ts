@@ -3,8 +3,11 @@
  *
  * - 连接只负责 ACP 分帧、单在途请求、超时、取消与错误归类；agent 进程由 AcpTransport 承载。
  *   生产环境只有一种传输：目标机上的 Daemon 经平台接入层提供的双向流；本机子进程传输只存在于测试夹具。
- * - 客户端不声明任何能力：initialize 不带 fs/terminal，session/new 只传 cwd 与空 mcpServers。
- * - 入站请求一律不放行：session/request_permission 回 cancelled，其余方法回 JSON-RPC -32601。
+ * - 客户端默认不声明任何能力：initialize 不带 fs/terminal/elicitation，session/new 只传 cwd 与空 mcpServers。
+ *   只有显式调用 enableFormElicitation() 的连接（数字员工聊天）才声明表单 elicitation。
+ * - 入站请求默认不放行：session/request_permission 回 cancelled，其余方法回 JSON-RPC -32601。
+ *   唯一例外是 elicitation/create：仅在连接显式启用、且 prompt 注册了 onElicitation、表单通过规范校验时交给调用方，
+ *   由 answerElicitation 把答复写回；其余情况（未启用、无回调、非法 schema、会话不符、已有在途 ASK）一律回 cancel。
  *   请求里的标题、描述等文案只是数据，不作为任何授权依据。
  * - 出站请求不重试；连接一旦失败即清理进程（输入 EOF → 宽限 → 终止），之后不可复用。
  * - 诊断只记录错误码、退出码和字节数：不记录 agent 的 stderr 内容、协议原文或 env。
@@ -26,11 +29,31 @@ export const ACP_KILL_GRACE_MS = 2000
 /** stdout EOF / 写失败之后，等待进程 exit 事件的时间窗口（见 linkDown）。 */
 export const ACP_LINK_GRACE_MS = 200
 
+/** elicitation ASK 的默认应答超时：到期回 cancel，并按既有终止逻辑结束本轮 prompt。 */
+export const ACP_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000
+/** 单张表单最多容纳的问题数。 */
+export const ACP_ELICITATION_MAX_FIELDS = 10
+/** 单个字段最多候选数（单选与多选共用）。 */
+export const ACP_ELICITATION_MAX_OPTIONS = 50
+/** requestedSchema 序列化后的字节上限。 */
+export const ACP_ELICITATION_MAX_SCHEMA_BYTES = 16 * 1024
+/** 表单提示文案长度上限。 */
+export const ACP_ELICITATION_MAX_MESSAGE_CHARS = 2000
+/** 标题、描述、候选值与选项标题的长度上限。 */
+export const ACP_ELICITATION_MAX_LABEL_CHARS = 200
+/** accept 时 content 序列化后的字节上限。 */
+export const ACP_ELICITATION_MAX_CONTENT_BYTES = 64 * 1024
+
 const CLIENT_INFO = { name: "smbot", version: "1" }
 const JSONRPC_METHOD_NOT_FOUND = -32601
 const AUTH_REQUIRED_REASON = "authentication_required"
 const MAX_SESSION_ID_CHARS = 4096
 const MAX_STOP_REASON_CHARS = 128
+const MAX_FIELD_NAME_CHARS = 100
+const MAX_TOOL_CALL_ID_CHARS = 200
+const MAX_SCHEMA_NUMBER = 1_000_000
+/** 不可作为表单字段名的键：避免下游把 JSON 数据当作对象原型写入。 */
+const RESERVED_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"])
 
 const METHOD_INITIALIZE = "initialize"
 const METHOD_NEW_SESSION = "session/new"
@@ -38,7 +61,9 @@ const METHOD_PROMPT = "session/prompt"
 const METHOD_CANCEL = "session/cancel"
 const METHOD_UPDATE = "session/update"
 const METHOD_PERMISSION = "session/request_permission"
+const METHOD_ELICITATION = "elicitation/create"
 const AGENT_MESSAGE_CHUNK = "agent_message_chunk"
+
 
 export const ACP_ERROR = {
   /** agent 要求登录授权（initialize 的 authentication_required）。 */
@@ -70,6 +95,8 @@ export const ACP_ERROR = {
   INVALID_PROMPT: "acp_invalid_prompt",
   /** 调用方的 signal 以 TimeoutError 超时。 */
   TIMEOUT: "acp_timeout",
+  /** elicitation ASK 在默认时限内没有应答：已回 cancel，本轮按超时终止。 */
+  ELICITATION_TIMEOUT: "acp_elicitation_timeout",
   /** 调用方取消了操作。 */
   ABORTED: "acp_aborted",
   /** 操作之前或进行中，连接被本地 close()。 */
@@ -94,6 +121,7 @@ const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.REQUEST_TOO_LARGE]: "ACP 请求帧超过上限",
   [ACP_ERROR.INVALID_PROMPT]: "ACP prompt 参数无效",
   [ACP_ERROR.TIMEOUT]: "ACP 操作超时",
+  [ACP_ERROR.ELICITATION_TIMEOUT]: "ACP 表单等待应答超时",
   [ACP_ERROR.ABORTED]: "ACP 操作已取消",
   [ACP_ERROR.CLOSED]: "ACP 连接已关闭",
   [ACP_ERROR.BUSY]: "ACP 连接正忙",
@@ -154,9 +182,90 @@ export interface AcpSessionOptions {
   /** session/new 使用的目录：按 agent 实际运行的主机解析，必须是该主机上的绝对路径。 */
   sessionCwd: string
   model?: string
+  /** elicitation ASK 的应答超时（毫秒）。默认 ACP_ELICITATION_TIMEOUT_MS；仅供测试缩短。 */
+  elicitationTimeoutMs?: number
+}
+
+/** 表单里的一个候选；value 是写回 content 的值，title 是展示文案。 */
+export interface AcpElicitationOption {
+  value: string
+  title: string
+  description?: string
+}
+
+/**
+ * 规范校验后的表单字段。type 只保留 elicitation 允许的原始类型：
+ * string（含单选 enum/oneOf）、number、integer、boolean、array（多选，元素为 string）。
+ * 原始 JSON Schema 里的其余关键字（pattern 等）只透传，不在客户端执行。
+ */
+export interface AcpElicitationField {
+  name: string
+  type: "string" | "number" | "integer" | "boolean" | "array"
+  title?: string
+  description?: string
+  required: boolean
+  /** 单选的候选；多选（array）的候选。自由文本 string 没有候选。 */
+  options?: AcpElicitationOption[]
+  format?: "email" | "uri" | "date" | "date-time"
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  minimum?: number
+  maximum?: number
+  minItems?: number
+  maxItems?: number
+  default?: string | number | boolean | string[]
+}
+
+/** agent 发起的 elicitation（ACP elicitation/create，仅 form 模式、仅当前 prompt 所属 session）。 */
+export interface AcpElicitationRequest {
+  /** agent 的 JSON-RPC id；回答时原样传给 answerElicitation。 */
+  id: number | string
+  sessionId: string
+  message: string
+  toolCallId?: string
+  /** 已规范校验，0..ACP_ELICITATION_MAX_FIELDS 个。 */
+  fields: AcpElicitationField[]
+}
+
+/** answerElicitation 的答复；accept 的 content 必须是 string/number/boolean/string[]。 */
+export type AcpElicitationAnswer =
+  | { action: "accept"; content?: Record<string, string | number | boolean | string[]> }
+  | { action: "decline" }
+  | { action: "cancel" }
+
+/** answerElicitation 的结果：ok=已写回；unknown=不存在/已回答/连接已关；invalid=答复不符合 schema。 */
+export type AcpElicitationReply = "ok" | "unknown" | "invalid"
+
+/** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
+export interface AcpPromptOptions {
+  onElicitation?: (request: AcpElicitationRequest) => void
+  /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
+  onText?: (text: string) => void
+  /**
+   * 助手请求执行需要授权的操作（读写文件、运行命令等）时回调，参数是操作标题。
+   * 平台一律自动拒绝；回调只用于让调用方提示用户，不改变拒绝结果。
+   */
+  onPermissionDenied?: (title: string) => void
+}
+
+interface ActivePrompt {
+  sessionId: string
+  text: string
+  onElicitation?: (request: AcpElicitationRequest) => void
+  onText?: (text: string) => void
+  onPermissionDenied?: (title: string) => void
+}
+
+interface ElicitationAsk {
+  id: number | string
+  sessionId: string
+  fields: AcpElicitationField[]
+  timer: NodeJS.Timeout
 }
 
 interface Pending {
+
   id: number
   method: string
   validate: (result: unknown) => unknown
@@ -207,9 +316,262 @@ function validateStopReason(result: unknown): string | null {
     : null
 }
 
+/** 可选文本：null 与缺省等价；类型不对或超长返回 null（调用方据此判定 schema 无效）。 */
+function optionalText(value: unknown, max: number): string | undefined | null {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "string" || value.length > max) return null
+  return value
+}
+
+/** 可选非负整数（长度与数量类边界用）。 */
+function optionalCount(value: unknown, max = MAX_SCHEMA_NUMBER): number | undefined | null {
+  if (value === undefined || value === null) return undefined
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null
+}
+
+/** 可选安全整数（integer 字段的 minimum / maximum）：与答复的取值口径一致，允许负数。 */
+function optionalInteger(value: unknown): number | undefined | null {
+  if (value === undefined || value === null) return undefined
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null
+}
+
+/** 可选有限数字（number 字段的边界）。 */
+function optionalFinite(value: unknown): number | undefined | null {
+  if (value === undefined || value === null) return undefined
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+/** enum：无标题的单选候选，值本身作为标题。 */
+function parseStringEnumOptions(raw: unknown): AcpElicitationOption[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > ACP_ELICITATION_MAX_OPTIONS) return null
+  const options: AcpElicitationOption[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== "string" || item.length > ACP_ELICITATION_MAX_LABEL_CHARS || seen.has(item)) return null
+    seen.add(item)
+    options.push({ value: item, title: item })
+  }
+  return options
+}
+
+/** oneOf / anyOf：带标题的候选。 */
+function parseTitledOptions(raw: unknown): AcpElicitationOption[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > ACP_ELICITATION_MAX_OPTIONS) return null
+  const options: AcpElicitationOption[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!isRecord(item)) return null
+    const { const: value, title } = item
+    if (typeof value !== "string" || value.length > ACP_ELICITATION_MAX_LABEL_CHARS || seen.has(value)) return null
+    if (typeof title !== "string" || title.length === 0 || title.length > ACP_ELICITATION_MAX_LABEL_CHARS) return null
+    const description = optionalText(item.description, ACP_ELICITATION_MAX_LABEL_CHARS)
+    if (description === null) return null
+    seen.add(value)
+    options.push(description === undefined ? { value, title } : { value, title, description })
+  }
+  return options
+}
+
+/**
+ * 校验单个字段的 JSON Schema 子集。只支持 ACP elicitation 明确允许的原始类型：
+ * string（自由文本 / enum / oneOf 单选）、number、integer、boolean、array（string 多选）。
+ * 其他 type（object、_custom 等）一律判为无效表单，避免把无法渲染的结构交给上层。
+ */
+function parseElicitationField(name: string, raw: unknown, required: boolean): AcpElicitationField | null {
+  if (!name || name.length > MAX_FIELD_NAME_CHARS || /[\x00-\x1f\x7f]/.test(name) || RESERVED_FIELD_NAMES.has(name)) return null
+  if (!isRecord(raw)) return null
+  const type = raw.type
+  if (type !== "string" && type !== "number" && type !== "integer" && type !== "boolean" && type !== "array") return null
+  const title = optionalText(raw.title, ACP_ELICITATION_MAX_LABEL_CHARS)
+  if (title === null) return null
+  const description = optionalText(raw.description, ACP_ELICITATION_MAX_LABEL_CHARS)
+  if (description === null) return null
+  const field: AcpElicitationField = { name, type, required }
+  if (title !== undefined) field.title = title
+  if (description !== undefined) field.description = description
+
+  if (type === "string") {
+    const format = raw.format
+    if (format !== undefined && format !== null) {
+      if (format !== "email" && format !== "uri" && format !== "date" && format !== "date-time") return null
+      field.format = format
+    }
+    const minLength = optionalCount(raw.minLength)
+    if (minLength === null) return null
+    const maxLength = optionalCount(raw.maxLength)
+    if (maxLength === null) return null
+    if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) return null
+    if (minLength !== undefined) field.minLength = minLength
+    if (maxLength !== undefined) field.maxLength = maxLength
+    // pattern 只作为展示/前端提示透传，不在客户端执行：agent 提供的正则不可信，避免 ReDoS。
+    const pattern = optionalText(raw.pattern, ACP_ELICITATION_MAX_LABEL_CHARS)
+    if (pattern === null) return null
+    if (pattern !== undefined) field.pattern = pattern
+    const hasEnum = raw.enum !== undefined && raw.enum !== null
+    const hasOneOf = raw.oneOf !== undefined && raw.oneOf !== null
+    if (hasEnum && hasOneOf) return null
+    const options = hasEnum ? parseStringEnumOptions(raw.enum) : hasOneOf ? parseTitledOptions(raw.oneOf) : undefined
+    if (options === null) return null
+    if (options !== undefined) field.options = options
+    if (raw.default !== undefined && raw.default !== null) {
+      const value = raw.default
+      if (typeof value !== "string" || value.length > ACP_ELICITATION_MAX_MESSAGE_CHARS) return null
+      if (minLength !== undefined && value.length < minLength) return null
+      if (maxLength !== undefined && value.length > maxLength) return null
+      if (options && !options.some(option => option.value === value)) return null
+      field.default = value
+    }
+    return field
+  }
+
+  if (type === "number" || type === "integer") {
+    const minimum = type === "integer" ? optionalInteger(raw.minimum) : optionalFinite(raw.minimum)
+    if (minimum === null) return null
+    const maximum = type === "integer" ? optionalInteger(raw.maximum) : optionalFinite(raw.maximum)
+    if (maximum === null) return null
+    if (minimum !== undefined && maximum !== undefined && minimum > maximum) return null
+    if (minimum !== undefined) field.minimum = minimum
+    if (maximum !== undefined) field.maximum = maximum
+    if (raw.default !== undefined && raw.default !== null) {
+      const value = raw.default
+      if (type === "integer" ? !Number.isSafeInteger(value) : typeof value !== "number" || !Number.isFinite(value)) return null
+      if (typeof value !== "number") return null
+      if (minimum !== undefined && value < minimum) return null
+      if (maximum !== undefined && value > maximum) return null
+      field.default = value
+    }
+    return field
+  }
+
+  if (type === "boolean") {
+    if (raw.default !== undefined && raw.default !== null) {
+      if (typeof raw.default !== "boolean") return null
+      field.default = raw.default
+    }
+    return field
+  }
+
+  // array：多选，items 必须是 string 的 enum 或带标题的 anyOf。
+  const items = raw.items
+  if (!isRecord(items)) return null
+  const options = items.type === "string" ? parseStringEnumOptions(items.enum) : parseTitledOptions(items.anyOf)
+  if (!options) return null
+  field.options = options
+  const minItems = optionalCount(raw.minItems, ACP_ELICITATION_MAX_OPTIONS)
+  if (minItems === null) return null
+  const maxItems = optionalCount(raw.maxItems, ACP_ELICITATION_MAX_OPTIONS)
+  if (maxItems === null) return null
+  if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) return null
+  if (minItems !== undefined) field.minItems = minItems
+  if (maxItems !== undefined) field.maxItems = maxItems
+  if (raw.default !== undefined && raw.default !== null) {
+    const value = raw.default
+    if (!Array.isArray(value) || value.length > ACP_ELICITATION_MAX_OPTIONS) return null
+    const seen = new Set<string>()
+    for (const item of value) {
+      if (typeof item !== "string" || seen.has(item) || !options.some(option => option.value === item)) return null
+      seen.add(item)
+    }
+    if (minItems !== undefined && value.length < minItems) return null
+    if (maxItems !== undefined && value.length > maxItems) return null
+    field.default = value as string[]
+  }
+  return field
+}
+
+/** 校验整张表单：object、properties 数量不超限、required 只能引用已有字段。 */
+function parseElicitationSchema(raw: unknown): AcpElicitationField[] | null {
+  if (!isRecord(raw)) return null
+  if (raw.type !== undefined && raw.type !== null && raw.type !== "object") return null
+  const properties = raw.properties === undefined || raw.properties === null ? {} : raw.properties
+  if (!isRecord(properties)) return null
+  const entries = Object.entries(properties)
+  if (entries.length > ACP_ELICITATION_MAX_FIELDS) return null
+  const required: string[] = []
+  if (raw.required !== undefined && raw.required !== null) {
+    if (!Array.isArray(raw.required) || raw.required.length > entries.length) return null
+    for (const name of raw.required) {
+      if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(properties, name)) return null
+      required.push(name)
+    }
+  }
+  const requiredNames = new Set(required)
+  const fields: AcpElicitationField[] = []
+  for (const [name, value] of entries) {
+    const field = parseElicitationField(name, value, requiredNames.has(name))
+    if (!field) return null
+    fields.push(field)
+  }
+  return fields
+}
+
+function numberInRange(value: number, field: AcpElicitationField): boolean {
+  if (field.minimum !== undefined && value < field.minimum) return false
+  if (field.maximum !== undefined && value > field.maximum) return false
+  return true
+}
+
+function valueMatchesField(field: AcpElicitationField, value: unknown): boolean {
+  if (field.type === "string") {
+    if (typeof value !== "string") return false
+    if (field.options && !field.options.some(option => option.value === value)) return false
+    if (field.minLength !== undefined && value.length < field.minLength) return false
+    if (field.maxLength !== undefined && value.length > field.maxLength) return false
+    return true
+  }
+  if (field.type === "number") {
+    return typeof value === "number" && Number.isFinite(value) && numberInRange(value, field)
+  }
+  if (field.type === "integer") {
+    return typeof value === "number" && Number.isSafeInteger(value) && numberInRange(value, field)
+  }
+  if (field.type === "boolean") return typeof value === "boolean"
+  if (!Array.isArray(value) || value.length > ACP_ELICITATION_MAX_OPTIONS) return false
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== "string" || seen.has(item)) return false
+    if (field.options && !field.options.some(option => option.value === item)) return false
+    seen.add(item)
+  }
+  if (field.minItems !== undefined && value.length < field.minItems) return false
+  if (field.maxItems !== undefined && value.length > field.maxItems) return false
+  return true
+}
+
+/**
+ * 把调用方的答复转成 ACP 的 result。accept 时 content 必须与表单严格对应：
+ * 未知字段、缺失必填、类型/范围/候选不符都判为无效；decline / cancel 不带 content。
+ */
+function validateElicitationAnswer(fields: AcpElicitationField[], answer: unknown): Record<string, unknown> | null {
+  if (!isRecord(answer)) return null
+  if (answer.action === "decline" || answer.action === "cancel") return { action: answer.action }
+  if (answer.action !== "accept") return null
+  const content = answer.content === undefined || answer.content === null ? {} : answer.content
+  if (!isRecord(content)) return null
+  const byName = new Map(fields.map(field => [field.name, field]))
+  for (const key of Object.keys(content)) {
+    if (!byName.has(key)) return null
+  }
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(content, field.name)) {
+      if (field.required) return null
+      continue
+    }
+    if (!valueMatchesField(field, content[field.name])) return null
+  }
+  let bytes = 0
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(content), "utf8")
+  } catch {
+    return null
+  }
+  return bytes <= ACP_ELICITATION_MAX_CONTENT_BYTES ? { action: "accept", content } : null
+}
+
 export class AcpConnection {
   private readonly sessionCwd: string
   private readonly model?: string
+  private readonly elicitationTimeoutMs: number
   private availableModels: string[] = []
 
   get models(): readonly string[] { return this.availableModels }
@@ -221,8 +583,12 @@ export class AcpConnection {
   private final = false
   private nextId = 1
   private pending = new Map<number, Pending>()
-  /** 在途 prompt：只收集该 session 的文本块。 */
-  private active: { sessionId: string; text: string } | null = null
+  /** 在途 prompt：只收集该 session 的文本块，并承载本轮 elicitation 回调。 */
+  private active: ActivePrompt | null = null
+  /** 本条连接是否显式启用了表单 elicitation；默认关闭，避免共享连接被动接收表单。 */
+  private formElicitation = false
+  /** 单连接最多一个未应答的 elicitation ASK。 */
+  private ask: ElicitationAsk | null = null
   private linkTimer: NodeJS.Timeout | null = null
   private killTimer: NodeJS.Timeout | null = null
   private decoder = new StringDecoder("utf8")
@@ -232,6 +598,10 @@ export class AcpConnection {
   constructor(open: AcpTransportFactory, options: AcpSessionOptions) {
     this.sessionCwd = options.sessionCwd
     this.model = options.model
+    const timeout = options.elicitationTimeoutMs
+    this.elicitationTimeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
+      ? Math.min(timeout, ACP_ELICITATION_TIMEOUT_MS)
+      : ACP_ELICITATION_TIMEOUT_MS
     try {
       this.transport = open({
         data: chunk => this.onData(chunk),
@@ -270,11 +640,23 @@ export class AcpConnection {
     }
   }
 
-  /** ACP v1 握手：不声明 fs / terminal 能力。 */
+  /**
+   * 为本条连接启用表单 elicitation。必须在 initialize() 之前调用；未启用时 initialize 的
+   * clientCapabilities 保持 {}，且入站的 elicitation/create 一律回 cancel。
+   */
+  enableFormElicitation(): void {
+    this.formElicitation = true
+  }
+
+  /** ACP v1 握手：默认不声明能力；显式启用后才声明表单 elicitation，始终不声明 fs / terminal。 */
   async initialize(signal: AbortSignal): Promise<void> {
     await this.request(
       METHOD_INITIALIZE,
-      { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: CLIENT_INFO },
+      {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: this.formElicitation ? { elicitation: { form: {} } } : {},
+        clientInfo: CLIENT_INFO,
+      },
       signal,
       validateInitialize,
     )
@@ -302,9 +684,24 @@ export class AcpConnection {
   /**
    * 发送一条文本 prompt，收集本次 prompt 期间该 session 的 agent_message_chunk 文本。
    * stopReason（end_turn / max_tokens / cancelled …）原样返回，由调用方决定如何处理。
+   * onElicitation 只把 ASK 交给调用方；本轮等调用方用 answerElicitation 写回答复后继续。
    */
-  async prompt(sessionId: string, text: string, signal: AbortSignal): Promise<{ text: string; stopReason: string }> {
+  async prompt(
+    sessionId: string,
+    text: string,
+    signal: AbortSignal,
+    options?: AcpPromptOptions,
+  ): Promise<{ text: string; stopReason: string }> {
     if (typeof sessionId !== "string" || sessionId === "" || sessionId.length > MAX_SESSION_ID_CHARS || typeof text !== "string") {
+      throw new AcpError(ACP_ERROR.INVALID_PROMPT)
+    }
+    const onElicitation = options?.onElicitation
+    const onText = options?.onText
+    const onPermissionDenied = options?.onPermissionDenied
+    if (options !== undefined && (!isRecord(options)
+      || (onElicitation !== undefined && typeof onElicitation !== "function")
+      || (onText !== undefined && typeof onText !== "function")
+      || (onPermissionDenied !== undefined && typeof onPermissionDenied !== "function"))) {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const { value, text: collected } = await this.request(
@@ -312,9 +709,30 @@ export class AcpConnection {
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
-      sessionId,
+      { sessionId, onElicitation, onText, onPermissionDenied },
     )
     return { text: collected, stopReason: value }
+  }
+
+  /**
+   * 写回 elicitation 的答复。content 会按收到的 schema 严格校验；
+   * 返回 unknown 表示该 ASK 不存在、已回答或连接已结束，调用方不应重试。
+   */
+  answerElicitation(id: number | string, answer: AcpElicitationAnswer, sessionId?: string): AcpElicitationReply {
+    if (this.down !== null) return "unknown"
+    const ask = this.ask
+    if (!ask || ask.id !== id) return "unknown"
+    if (sessionId !== undefined && sessionId !== ask.sessionId) return "unknown"
+    let result: Record<string, unknown> | null = null
+    try {
+      result = validateElicitationAnswer(ask.fields, answer)
+    } catch {
+      return "invalid"
+    }
+    if (!result) return "invalid"
+    this.clearAsk()
+    this.replyElicitation(ask.id, result)
+    return "ok"
   }
 
   /** 幂等。在途操作以 acp_closed 结束；agent 进程在宽限时间内未自行退出则被终止。 */
@@ -327,7 +745,7 @@ export class AcpConnection {
     params: Record<string, unknown>,
     signal: AbortSignal,
     validate: (result: unknown) => T | null,
-    collectSessionId?: string,
+    promptTurn?: { sessionId: string; onElicitation?: (request: AcpElicitationRequest) => void; onText?: (text: string) => void; onPermissionDenied?: (title: string) => void },
   ): Promise<{ value: T; text: string }> {
     return new Promise((resolve, reject) => {
       const down = this.down
@@ -353,7 +771,7 @@ export class AcpConnection {
       }
       this.pending.set(id, entry)
       signal.addEventListener("abort", entry.onAbort, { once: true })
-      if (collectSessionId !== undefined) this.active = { sessionId: collectSessionId, text: "" }
+      if (promptTurn !== undefined) this.active = { ...promptTurn, text: "" }
       // 写到这一步即视为 prompt 已尝试送达（accepted），之后的失败一律不重试。
       if (!this.writeLine(frame)) this.fail(ACP_ERROR.WRITE_FAILED)
     })
@@ -361,14 +779,15 @@ export class AcpConnection {
 
   private onAbort(entry: Pending): void {
     if (this.pending.get(entry.id) !== entry) return
-    // 尽力而为：先通知 agent 取消当前 turn，随后清理进程。
+    // 尽力而为：先结束未应答的 ASK，再通知 agent 取消当前 turn，随后清理进程。
+    if (this.ask) this.replyElicitation(this.ask.id, { action: "cancel" })
     if (entry.method === METHOD_PROMPT) {
       this.send({ jsonrpc: "2.0", method: METHOD_CANCEL, params: { sessionId: this.active?.sessionId } })
     }
     this.fail(abortCode(entry.signal))
   }
 
-  /** 连接进入终态：首个原因生效，在途操作全部失败，并开始清理进程。 */
+  /** 连接进入终态：首个原因生效，在途操作与未应答 ASK 全部失败，并开始清理进程。 */
   private fail(code: string): void {
     if (this.final) {
       this.notifyClosed()
@@ -377,6 +796,7 @@ export class AcpConnection {
     this.final = true
     this.down = code
     this.clearLinkTimer()
+    this.clearAsk()
     for (const entry of this.pending.values()) {
       entry.signal.removeEventListener("abort", entry.onAbort)
       entry.reject(new AcpError(code, entry.method === METHOD_PROMPT))
@@ -560,7 +980,7 @@ export class AcpConnection {
         if (message.method === METHOD_UPDATE) this.onUpdate(message.params)
         return
       }
-      this.answer(message.id, message.method)
+      this.answer(message.id, message.method, message.params)
       return
     }
     if (!("id" in message)) {
@@ -570,13 +990,105 @@ export class AcpConnection {
     this.onResponse(message.id, message)
   }
 
-  /** agent 发来的请求一律拒绝：权限请求回 cancelled，其余方法（文件、终端、工具等）回 method not found。 */
-  private answer(id: unknown, method: string): void {
+  /**
+   * agent 发来的请求：elicitation/create 交给当前 prompt 的 onElicitation（仅 form、仅当前 session），
+   * 权限请求仍回 cancelled，其余方法（文件、终端、工具等）仍回 method not found。
+   */
+  private answer(id: unknown, method: string, params: unknown): void {
+    if (method === METHOD_ELICITATION) {
+      this.onElicitationRequest(id, params)
+      return
+    }
     // 请求内容（标题、描述、选项）不参与判断：无论写什么都按拒绝处理。
     const requestId = typeof id === "string" || typeof id === "number" ? id : null
     const reply = { jsonrpc: "2.0", id: requestId }
-    if (method === METHOD_PERMISSION) this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
-    else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
+    if (method === METHOD_PERMISSION) {
+      this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
+      // 记一条日志并通知调用方：用户看到的不能只有“正在思考”，要知道助手卡在授权上。
+      const params_ = isRecord(params) ? params : null
+      const toolCall = params_ && isRecord(params_.toolCall) ? params_.toolCall : null
+      const title = toolCall && typeof toolCall.title === "string" ? toolCall.title.replace(/\s+/g, " ").slice(0, 80) : ""
+      log("ACP", "已按安全设置拒绝助手的授权请求" + (title ? "：" + title : ""))
+      try { this.active?.onPermissionDenied?.(title) } catch { /* 提示回调不影响协议处理 */ }
+    } else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
+  }
+
+  /**
+   * 处理 agent 的 elicitation/create。只有同时满足以下条件才会向上投递：
+   * - 本条连接已用 enableFormElicitation() 显式启用，且当前在途 prompt 注册了 onElicitation；
+   * - mode=form、sessionId 与在途 prompt 一致、没有其他未应答 ASK；
+   * - message / toolCallId / requestedSchema 通过规范校验与大小上限。
+   * 其余情况一律回 {action:"cancel"}：既不放行 URL 模式或请求作用域的 elicitation，也不中断本轮 turn。
+   */
+  private onElicitationRequest(id: unknown, params: unknown): void {
+    const requestId = typeof id === "string" || typeof id === "number" ? id : null
+    const reject = (): void => this.replyElicitation(requestId, { action: "cancel" })
+    const active = this.active
+    if (requestId === null || !this.formElicitation || !active || !active.onElicitation) return reject()
+    if (!isRecord(params) || params.mode !== "form") return reject()
+    if (typeof params.sessionId !== "string" || params.sessionId !== active.sessionId) return reject()
+    if (this.ask !== null) return reject()
+    const message = params.message
+    if (typeof message !== "string" || message.length > ACP_ELICITATION_MAX_MESSAGE_CHARS
+      || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) {
+      return reject()
+    }
+    let toolCallId: string | undefined
+    if (params.toolCallId !== undefined && params.toolCallId !== null) {
+      const raw = params.toolCallId
+      if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_TOOL_CALL_ID_CHARS || /[\x00-\x1f\x7f]/.test(raw)) {
+        return reject()
+      }
+      toolCallId = raw
+    }
+    const schema = params.requestedSchema
+    if (schema === undefined || schema === null) return reject()
+    try {
+      if (Buffer.byteLength(JSON.stringify(schema), "utf8") > ACP_ELICITATION_MAX_SCHEMA_BYTES) return reject()
+    } catch {
+      return reject()
+    }
+    const fields = parseElicitationSchema(schema)
+    if (!fields) return reject()
+    const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
+    if (toolCallId !== undefined) request.toolCallId = toolCallId
+    let ask!: ElicitationAsk
+    ask = {
+      id: requestId,
+      sessionId: active.sessionId,
+      fields,
+      timer: setTimeout(() => this.onElicitationTimeout(ask), this.elicitationTimeoutMs),
+    }
+    ask.timer.unref()
+    this.ask = ask
+    try {
+      active.onElicitation(request)
+    } catch {
+      // 回调自身的异常不改变 turn 的走向：只要 ASK 还没被应答，就按取消处理。
+      if (this.ask === ask) {
+        this.clearAsk()
+        this.replyElicitation(requestId, { action: "cancel" })
+      }
+    }
+  }
+
+  /** ASK 到期：先回 cancel，再按既有终止逻辑结束本轮（acp_elicitation_timeout）并清理进程。 */
+  private onElicitationTimeout(ask: ElicitationAsk): void {
+    if (this.ask !== ask) return
+    this.replyElicitation(ask.id, { action: "cancel" })
+    this.fail(ACP_ERROR.ELICITATION_TIMEOUT)
+  }
+
+  private replyElicitation(id: string | number | null, result: Record<string, unknown>): void {
+    this.send({ jsonrpc: "2.0", id, result })
+  }
+
+  private clearAsk(): ElicitationAsk | null {
+    const ask = this.ask
+    if (!ask) return null
+    clearTimeout(ask.timer)
+    this.ask = null
+    return ask
   }
 
   private onResponse(id: unknown, message: Record<string, unknown>): void {
@@ -629,11 +1141,16 @@ export class AcpConnection {
       return
     }
     active.text += content.text
+    // 展示回调不能影响协议处理：调用方抛错时忽略这一段通知。
+    try { active.onText?.(active.text) } catch { /* 忽略展示回调的异常 */ }
   }
 
   private detach(entry: Pending): void {
     entry.signal.removeEventListener("abort", entry.onAbort)
     this.pending.delete(entry.id)
-    if (entry.method === METHOD_PROMPT) this.active = null
+    if (entry.method === METHOD_PROMPT) {
+      this.clearAsk()
+      this.active = null
+    }
   }
 }

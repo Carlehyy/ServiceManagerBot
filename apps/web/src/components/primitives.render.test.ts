@@ -498,9 +498,10 @@ describe('应用外壳', () => {
     expect(html).toContain('aria-controls="nav-sub-todo"')
     expect(html).toContain('id="nav-sub-todo"')
     expect(html).toContain('aria-expanded="true"')
-    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(1)
+    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toBeNull()
     expect(html).toContain('aria-label="收起待办事项"')
-    expect(html).toContain('aria-label="展开数字员工"')
+    expect(html).not.toContain('aria-label="展开数字员工"')
+    expect(html).not.toContain('nav-sub-digital-employee')
     // 地址栏没有分区时不高亮任何二级菜单
     expect(sidebar({ route: '/todo' }).match(/aria-current="location"/g)).toBeNull()
   })
@@ -510,9 +511,9 @@ describe('应用外壳', () => {
     // 开放社区是普通一级入口：没有展开 / 收起按钮，也不出现三个模块名。
     expect(html).not.toContain('nav-sub-community')
     for (const label of ['热点话题', '优秀实践', '意见反馈']) expect(html).not.toContain(label)
-    // 仍带二级菜单的只有数字员工与待办事项；当前页不是它们，所以都保持收起。
-    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(2)
-    expect(html).toContain('aria-label="展开数字员工"')
+    // 仍带二级菜单的只有待办事项；数字员工与开放社区都是直接入口。
+    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(1)
+    expect(html).not.toContain('aria-label="展开数字员工"')
     expect(html).toContain('aria-label="展开待办事项"')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).not.toContain('aria-current="location"')
