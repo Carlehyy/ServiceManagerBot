@@ -39,6 +39,8 @@ BOT_MENTION_NAMES = CFG.get("bot_mention_names", [])
 _bot_name_cfg = CFG.get("bot_display_name", "")
 BOT_DISPLAY_NAME = _bot_name_cfg or (SELF_SENDER[2:] if SELF_SENDER.lower().startswith("p_") else SELF_SENDER)
 WEBHOOK_URL = CFG["agent_space_webhook_url"]
+# 网关凭据只从 config.json 读（由 config.example.json 复制而来，不入库），不写进脚本。
+APP_KEY = CFG.get("agent_space_app_key", "")
 FORWARD_TIMEOUT = CFG.get("forward_timeout_sec", 10)
 DEDUP_WINDOW = CFG.get("dedup_window_sec", 5)
 
@@ -412,7 +414,7 @@ class Forwarder:
         # POST 到 Agent Space
         headers = {
             "X-HW-ID": "com.huawei.ipd.innovation",
-            "X-HW-AppKey": "DgH0+En9L+gyWI7ZmifubKayqxBETDczNr9bK7huje4=",
+            "X-HW-AppKey": APP_KEY,
             "Content-Type": "application/json",
         }
         try:
