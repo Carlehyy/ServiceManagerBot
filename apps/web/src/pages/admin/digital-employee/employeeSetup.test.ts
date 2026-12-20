@@ -20,10 +20,19 @@ describe('数字员工开始使用清单', () => {
     expect(guide.steps[1]?.description).toContain('DeepSeek 支持一键安装')
   })
 
-  it('电脑接入未开通时告知联系管理员，并保留共享路径', () => {
+  it('电脑接入未开通时原样显示平台给出的原因，并保留共享路径；兜底说明指向平台部署负责人', () => {
     const guide = employeeSetupGuide(workspace({ daemon: { enabled: false, disabledReason: '接入暂不可用' } }))
     expect(guide.steps[0]).toMatchObject({ status: 'pending', action: null, description: '接入暂不可用' })
-    expect(guide.contactAdmin).toBe(true)
+    expect(guide.contactDeployer).toBe(true)
+    // 平台没给出原因时的兜底：开通接入是部署事项，后台的管理员账号改不了，不能把人支去「联系管理员」。
+    const fallback = employeeSetupGuide(workspace({ daemon: { enabled: false, disabledReason: null } }))
+    expect(fallback.steps[0]?.description).toBe('平台尚未开通电脑接入，请联系平台部署负责人')
+    expect(fallback.contactDeployer).toBe(true)
+  })
+
+  it('已有可用共享助手时不要求另找平台部署负责人开通电脑接入', () => {
+    const guide = employeeSetupGuide(workspace({ daemon: { enabled: false, disabledReason: null }, sharedProfiles: [{ id: 'shared', offline: false }] }))
+    expect(guide.contactDeployer).toBe(false)
   })
 
   it('有电脑但全离线时提示确认 Daemon；在线后标记电脑步骤完成', () => {

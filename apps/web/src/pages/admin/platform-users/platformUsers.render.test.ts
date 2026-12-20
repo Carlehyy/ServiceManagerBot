@@ -2,9 +2,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { PlatformUsersPage } from './PlatformUsersPage'
-import { AdminAssistantSharingPanel, adminShareableProfiles } from './AdminAssistantSharing'
-import { AcpWorkspaceProvider } from '../users/AcpWorkspacePanels'
-import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
 import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
 import { normalizePlatformUserInput } from './platformUsersValidation'
@@ -38,37 +35,18 @@ describe('平台用户静态渲染', () => {
     expect(html).toContain('添加用户')
     expect(html).toContain('正在加载用户列表')
     expect(html).toContain('data-slot="frame"')
-    expect(html).toContain('正在加载团队助手共享')
-    expect(count(html, 'data-slot="skeleton"')).toBe(8)
+    expect(count(html, 'data-slot="skeleton"')).toBe(5)
     expect(html).not.toContain('初始密码</')
     expect(html).not.toContain('一次性新密码')
-  })
-
-  it('团队助手共享区只列出服务端标记为本人所有的助手', () => {
-    const workspace: AcpWorkspaceView = {
-      agents: [{ id: 'own', name: '本人助手' }, { id: 'member', name: '成员助手' }],
-      agentRegistryStatus: 'ready', offlineAgentIds: [], revision: 'r1', status: 'ready',
-      hosts: [], profiles: [
-        { id: 'own', name: '本人助手', preset: 'zcode', hostId: 'pc', cwd: 'C:\\work', ownerId: 1, welinkConfigured: false, canShare: true },
-        { id: 'member', name: '成员助手', preset: 'zcode', hostId: 'other-pc', cwd: 'C:\\work', ownerId: 2, welinkConfigured: false, canShare: false },
-      ],
-      sharedProfiles: [], sharingEnabled: false, presets: [], secretsStatus: 'ready',
-      daemon: { enabled: true, pairingEnabled: true, serverUrl: null, release: null, disabledReason: null }, nodes: {},
-    }
-    const html = renderToStaticMarkup(createElement(AcpWorkspaceProvider, { workspace, disabled: false, onChange: async () => {}, children: createElement(AdminAssistantSharingPanel, { workspace }) }))
-    expect(html).toContain('本人助手')
-    expect(html).toContain('aria-label="开启共享 本人助手"')
-    expect(html).toContain('data-slot="switch"')
-    expect(adminShareableProfiles(workspace).map(profile => profile.id)).toEqual(['own'])
-    expect(html).not.toContain('成员助手')
-    expect(html).toContain('这不是系统级沙箱')
-    expect(html).toContain('aria-label="本人可共享的助手"')
   })
 
   it('页面说明里不再提角色：管理员只有一个保留账号，这里添加的都是普通成员', () => {
     const html = renderToStaticMarkup(createElement(PlatformUsersPage))
     expect(html).toContain('管理平台登录账号：开通、启用状态与密码重置。')
     expect(html).not.toContain('角色')
+    // 用户管理只管平台登录资格：助手共享是所有者本人在「助手管理」的开关，管理员不参与，这一页不放共享入口。
+    expect(html).not.toContain('助手共享')
+    expect(count(html, 'data-slot="frame"')).toBe(1)
   })
 
   it('列表只列管理员添加的成员：保留账号 admin 不占一行，也没有角色列', () => {

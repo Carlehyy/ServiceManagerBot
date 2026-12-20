@@ -12,7 +12,7 @@
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
-| 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机；共享开关仅助手所有者本人的登录账号可操作（管理员本人名下的助手同样适用，纯 Bearer 与他人名下的助手不可），`/assistants#computers`、`/assistants#new` 直接打开对应弹窗 | `users/` |
+| 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 直接打开对应弹窗 | `users/` |
 | 配置 | 外部集成 | `/integrations` | 管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理独立 MCP 密钥；仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
@@ -122,7 +122,7 @@
 
 助手管理负责登记有账号归属的电脑与助手：普通成员只管理、连接测试和使用自己的资源，管理员可管理全量。电脑只通过用户级 Daemon 接入，目标机不需要 OpenSSH Server：用户在「我的电脑」里输入名称，平台生成一条 PowerShell 安装命令，用户在自己的 Windows 电脑上执行后 Daemon 主动连接平台并出现在列表中。每台电脑显示在线 / 离线 / 已撤销三种状态，离线时保留默认标记与助手绑定；撤销后需重新配对，升级入口只在平台有更新包且电脑在线时出现。每位成员最多一台默认电脑，仅作为新建助手时的预选项。助手只支持 ZCode、CodeAgent 3.x、DeepSeek 三种预设，保存后默认停用；工作目录必填、不预填默认值，输入框旁的「浏览」可展开这台电脑的目录树逐级选择并回填，手输同样可用（网络共享路径只能手输）。Switch 启用和停用都需确认，启用只表示允许接收请求，不代表在线。独立「测试连接」Dialog 只执行 ACP `initialize` / `session/new`，不发 prompt，也不修改启用状态。每个助手可加密登记一组 WeLink AK/SK，但本期不接新的 WeLink 收发。共享角色只能绑定启用管理员账号名下的助手；旧机主私有登记示例、本机 / WSL 入口与 SSH 密钥、指纹流程已退役。
 
-助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（管理员本人名下同样适用）为真。纯 Bearer 与管理员操作其他账号名下的助手都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；授权请求仍一律自动拒绝但不是系统级沙箱，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗，打开后清掉地址栏锚点，不自动提交。
+助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（普通成员）为真，管理员一律为 false。纯 Bearer、管理员（包括其名下的助手）与非所有者都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；授权请求仍一律自动拒绝但不是系统级沙箱，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗，打开后清掉地址栏锚点，不自动提交。
 
 消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与角色派发 MCP 令牌（`smbmcp_`，经管理接口签发）互不通用，详见 `docs/guides/message-push.md`。
 

@@ -86,9 +86,12 @@ function loadSecrets(store: AcpSecretStore): SecretDocument | null {
   }
 }
 
-/** 共享开关只认助手所有者本人的登录账号：纯 Bearer 没有账号身份，管理员也不能开关他人名下的助手。 */
+/**
+ * 共享开关只认助手所有者本人的登录账号，而且管理员不参与助手共享：管理员既不能开关自己名下的，
+ * 也不能代管他人名下的；纯 Bearer 没有账号身份，同样不能开关。
+ */
 function canShareProfile(operator: AcpOperator, profile: { ownerId: number }): boolean {
-  return operator.userId !== null && profile.ownerId === operator.userId
+  return operator.userId !== null && !operator.isAdmin && profile.ownerId === operator.userId
 }
 
 /** 按操作人裁剪可见分区，并标出已配置 WeLink 凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
