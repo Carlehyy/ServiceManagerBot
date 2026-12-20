@@ -114,10 +114,10 @@ export class SharedAppsStore {
           const code = (error as { errcode?: unknown }).errcode
           try { this.lock.close() } catch { /* 锁库收尾不覆盖占用判断 */ }
           this.lock = null
-          // 另一个服务正在使用同一份库时，继续打开数据库但不持有启动锁；共享应用没有需要在启动时收敛的运行态。
+          // 另一个服务正在使用同一份库时，继续打开数据库但不持有启动锁；轻量应用没有需要在启动时收敛的运行态。
           // 锁库打不开或损坏仍然是初始化故障，不能悄悄降级。
           if (!(typeof code === "number" && (code & 0xff) === 5)) {
-            throw new Error(`共享应用锁库不可用（${file}.lock）: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+            throw new Error(`轻量应用锁库不可用（${file}.lock）: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
           }
         }
       } else db = new DatabaseSync(":memory:")
@@ -126,7 +126,7 @@ export class SharedAppsStore {
       this.db.exec("PRAGMA busy_timeout=5000")
       this.db.exec("PRAGMA journal_mode=WAL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
-      if (version > DB_VERSION) throw new Error("共享应用数据库版本高于当前服务支持版本")
+      if (version > DB_VERSION) throw new Error("轻量应用数据库版本高于当前服务支持版本")
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
@@ -158,17 +158,17 @@ export class SharedAppsStore {
 
   private ensureAppCapacity(): void {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS total FROM shared_apps").get() as { total: number }).total)
-    if (total >= MAX_APP_COUNT) throw new Error("共享应用数量已达上限")
+    if (total >= MAX_APP_COUNT) throw new Error("轻量应用数量已达上限")
   }
 
   private ensureRecordCapacity(appId: string): void {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS total FROM shared_app_records WHERE app_id=?").get(appId) as { total: number }).total)
-    if (total >= MAX_RECORD_COUNT) throw new Error("共享应用记录数量已达上限")
+    if (total >= MAX_RECORD_COUNT) throw new Error("轻量应用记录数量已达上限")
   }
 
   create(ownerId: number, name: string, description: string, fields: SharedAppField[]): SharedApp {
     const normalizedFields = normalizeSharedAppFields(fields)
-    if (!normalizedFields) throw new Error("共享应用字段无效")
+    if (!normalizedFields) throw new Error("轻量应用字段无效")
     return this.transaction(() => {
       this.ensureAppCapacity()
       const now = this.now()
@@ -188,7 +188,7 @@ export class SharedAppsStore {
         SELECT 1 FROM shared_app_records r WHERE r.app_id=a.id AND r.owner_id=?
       ) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
     const apps = rows.map(appRow)
-    if (apps.some(app => !app)) throw new Error("共享应用记录损坏")
+    if (apps.some(app => !app)) throw new Error("轻量应用记录损坏")
     return apps as SharedApp[]
   }
 
@@ -196,7 +196,7 @@ export class SharedAppsStore {
     const row = this.db.prepare("SELECT * FROM shared_apps WHERE id=?").get(id)
     if (!row) return null
     const app = appRow(row)
-    if (!app) throw new Error("共享应用记录损坏")
+    if (!app) throw new Error("轻量应用记录损坏")
     return app
   }
 
@@ -207,12 +207,12 @@ export class SharedAppsStore {
 
   update(ownerId: number, id: string, revision: number, name: string, description: string, fields: SharedAppField[]): SaveAppResult {
     const normalizedFields = normalizeSharedAppFields(fields)
-    if (!normalizedFields) throw new Error("共享应用字段无效")
+    if (!normalizedFields) throw new Error("轻量应用字段无效")
     return this.transaction(() => {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
       if (!current) return { kind: "missing" }
       const app = appRow(current)
-      if (!app) throw new Error("共享应用记录损坏")
+      if (!app) throw new Error("轻量应用记录损坏")
       if (app.revision !== revision) return { kind: "conflict" }
       const nextRevision = revision + 1
       const now = this.now()
@@ -227,7 +227,7 @@ export class SharedAppsStore {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
       if (!current) return { kind: "missing" }
       const app = appRow(current)
-      if (!app) throw new Error("共享应用记录损坏")
+      if (!app) throw new Error("轻量应用记录损坏")
       if (app.revision !== revision) return { kind: "conflict" }
       const nextRevision = revision + 1
       const now = this.now()
@@ -239,12 +239,12 @@ export class SharedAppsStore {
 
   createRecord(app: SharedApp, ownerId: number, values: Record<string, string>): SharedAppRecord {
     const normalized = normalizeSharedAppRecordValues(app, values, true)
-    if (!normalized) throw new Error("共享应用记录内容无效")
+    if (!normalized) throw new Error("轻量应用记录内容无效")
     return this.transaction(() => {
       this.ensureRecordCapacity(app.id)
-      const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND published=1").get(app.id)
+      const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND (published=1 OR owner_id=?)").get(app.id, ownerId)
       const actual = current ? appRow(current) : null
-      if (!actual || actual.revision !== app.revision) throw new Error("共享应用已更新，请刷新后重试")
+      if (!actual || actual.revision !== app.revision) throw new Error("轻量应用已更新，请刷新后重试")
       const record: SharedAppRecord = {
         id: randomUUID(), appId: app.id, ownerId, values: normalized, fields: actual.fields, createdAt: this.now(),
       }
@@ -260,7 +260,7 @@ export class SharedAppsStore {
     const total = Number((this.db.prepare(`SELECT COUNT(*) AS total FROM shared_app_records WHERE ${where}`).get(...args) as { total: number }).total)
     const rows = this.db.prepare(`SELECT * FROM shared_app_records WHERE ${where} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset)
     const records = rows.map(recordRow)
-    if (records.some(record => !record)) throw new Error("共享应用记录损坏")
+    if (records.some(record => !record)) throw new Error("轻量应用记录损坏")
     return { records: records as SharedAppRecord[], total }
   }
 
@@ -269,11 +269,11 @@ export class SharedAppsStore {
       const row = this.db.prepare("SELECT * FROM shared_app_records WHERE id=? AND app_id=? AND owner_id=?").get(id, appId, ownerId)
       if (!row) return null
       const current = recordRow(row)
-      if (!current) throw new Error("共享应用记录损坏")
+      if (!current) throw new Error("轻量应用记录损坏")
       const app = this.get(appId)
       if (!app) return null
       const normalized = normalizeSharedAppRecordValues(app, values, true)
-      if (!normalized) throw new Error("共享应用记录内容无效")
+      if (!normalized) throw new Error("轻量应用记录内容无效")
       this.db.prepare("UPDATE shared_app_records SET values_json=?,fields_json=? WHERE id=? AND app_id=? AND owner_id=?")
         .run(JSON.stringify(normalized), JSON.stringify(app.fields), id, appId, ownerId)
       return { ...current, values: normalized, fields: app.fields }

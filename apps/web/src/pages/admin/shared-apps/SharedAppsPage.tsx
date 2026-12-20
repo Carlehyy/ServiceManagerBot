@@ -21,14 +21,14 @@ function AppRow({ app, pending, onOpen, onPublish }: {
   return <TableRow>
     <TableCell className="min-w-48">
       <div className="flex min-w-0 flex-col gap-1"><span className="flex flex-wrap items-center gap-2 font-medium">{app.name}
-        <Badge variant={app.published ? 'outline' : 'outline'}>{app.published ? '团队可用' : '草稿'}</Badge></span>
-        <span className="line-clamp-2 text-sm text-muted-foreground">{app.description || `${app.fields.length} 项团队信息`}</span></div>
+        <Badge variant={app.published ? 'outline' : 'outline'}>{app.published ? '已共享' : '私人'}</Badge></span>
+        <span className="line-clamp-2 text-sm text-muted-foreground">{app.description || `${app.fields.length} 项信息`}</span></div>
     </TableCell>
     <TableCell className="text-muted-foreground">{app.fields.length} 项信息</TableCell>
     <TableCell className="text-right"><div className="flex justify-end gap-2">
       <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={event => onOpen(event.currentTarget)}>打开</Button>
       {app.ownedByMe && <Button type="button" variant={app.published ? 'ghost' : 'outline'} size="sm" disabled={pending} onClick={onPublish}>
-        {pending && <Spinner data-icon="inline-start" />}{app.published ? '停止共享' : '发布给团队'}
+        {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
       </Button>}
     </div></TableCell>
   </TableRow>
@@ -122,7 +122,7 @@ export function SharedAppsPage() {
       setSelectedFromUrl(next.id, editing ? 'replace' : 'push')
       setBuilderOpen(false)
       setEditing(null)
-      toast.success(editing ? '应用修改已保存' : '共享应用已创建')
+      toast.success(editing ? '应用修改已保存' : '轻量应用已创建')
     } catch (error) { setBuilderError(sharedAppsErrorMessage(error, '保存失败，请重试')) }
     finally { operationLock.current = false; setSaving(false) }
   }
@@ -134,8 +134,8 @@ export function SharedAppsPage() {
     try {
       const next = await setSharedAppPublished(app, published)
       setApps(current => sortSharedApps(current.map(item => item.id === next.id ? next : item)))
-      toast.success(published ? '应用已发布，团队成员现在可以使用' : '应用已停止共享')
-    } catch (error) { toast.error(sharedAppsErrorMessage(error, '发布状态更新失败，请刷新后重试')) }
+      toast.success(published ? '已开启共享，团队成员现在可以使用' : '已关闭共享')
+    } catch (error) { toast.error(sharedAppsErrorMessage(error, '共享状态更新失败，请刷新后重试')) }
     finally { operationLock.current = false; setPendingAppId(null) }
   }
 
@@ -172,7 +172,7 @@ export function SharedAppsPage() {
   </>
 
   return <div className="flex min-w-0 flex-col gap-4">
-    <PageHead title="共享应用" desc="团队成员可以直接使用彼此创建的小工具" right={
+    <PageHead title="轻量应用" desc="创建自己使用的轻量应用，也可以开启共享给团队" right={
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={refreshing} onClick={() => void load(true)}>
           {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新
@@ -180,31 +180,31 @@ export function SharedAppsPage() {
         <Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建应用</Button>
       </div>
     } />
-    <p className="text-sm text-muted-foreground">从团队工具开始使用，也可以把常用的收集表单分享给大家。发布后，所有平台成员都能查看和提交记录。</p>
+    <p className="text-sm text-muted-foreground">创建交接事项、信息收集或团队清单。应用默认只有自己可以使用；开启共享后，平台成员都能查看和提交记录。</p>
     <Frame>
-      <FrameHeader><FrameTitle role="heading" aria-level={2}>应用目录</FrameTitle><FrameDescription>团队正在使用的工具，以及你创建的草稿</FrameDescription></FrameHeader>
+      <FrameHeader><FrameTitle role="heading" aria-level={2}>应用目录</FrameTitle><FrameDescription>团队已共享的工具，以及你自己的私人应用</FrameDescription></FrameHeader>
       {loading && <FramePanel><div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>
         {[0, 1, 2].map(item => <Skeleton key={item} className="h-16 w-full" />)}</div></FramePanel>}
       {!loading && loadError && <FramePanel><Alert variant="destructive"><AlertTitle>应用目录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={() => void load()}>
           {refreshing && <Spinner data-icon="inline-start" />}重试
         </Button></AlertAction></Alert></FramePanel>}
-      {!loading && !loadError && apps.length === 0 && <FramePanel><EmptyState icon={<Blocks />} title="团队还没有共享应用"
-        desc="创建一个交接事项或信息收集工具，发布后团队成员就能直接使用。"
+      {!loading && !loadError && apps.length === 0 && <FramePanel><EmptyState icon={<Blocks />} title="还没有轻量应用"
+        desc="创建一个交接事项或信息收集工具，自己使用或开启共享给团队。"
         action={<Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建第一个应用</Button>} /></FramePanel>}
       {!loading && !loadError && apps.length > 0 && <FramePanel>
         <div className="flex flex-col gap-5">
           {published.length > 0 && <section aria-labelledby="shared-apps-published-title" className="flex flex-col gap-1">
-            <div className="flex items-center gap-2"><h2 id="shared-apps-published-title" className="text-sm font-medium">团队可用</h2><Badge variant="outline">{published.length}</Badge></div>
+            <div className="flex items-center gap-2"><h2 id="shared-apps-published-title" className="text-sm font-medium">已共享</h2><Badge variant="outline">{published.length}</Badge></div>
             <AppTable apps={published} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
           </section>}
           {drafts.length > 0 && <section aria-labelledby="shared-apps-mine-title" className="flex flex-col gap-1">
-            <div className="flex items-center gap-2"><h2 id="shared-apps-mine-title" className="text-sm font-medium">我创建的草稿</h2><Badge variant="outline">{drafts.length}</Badge></div>
+            <div className="flex items-center gap-2"><h2 id="shared-apps-mine-title" className="text-sm font-medium">我的私人应用</h2><Badge variant="outline">{drafts.length}</Badge></div>
             <AppTable apps={drafts} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
           </section>}
           {archived.length > 0 && <section aria-labelledby="shared-apps-archived-title" className="flex flex-col gap-1">
             <div className="flex items-center gap-2"><h2 id="shared-apps-archived-title" className="text-sm font-medium">我的历史记录</h2><Badge variant="outline">{archived.length}</Badge></div>
-            <p className="text-xs text-muted-foreground">已停止共享的应用，只保留你提交过的记录</p>
+            <p className="text-xs text-muted-foreground">已关闭共享的应用，只保留你提交过的记录</p>
             <AppTable apps={archived} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
           </section>}
         </div>

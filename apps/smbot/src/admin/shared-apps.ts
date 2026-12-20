@@ -11,7 +11,7 @@ const APP_BODY_LIMIT = 96 * 1024
 const RECORD_BODY_LIMIT = 12 * 1024
 const PUBLISH_BODY_LIMIT = 1024
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const MISSING = "共享应用不存在或无权访问"
+const MISSING = "轻量应用不存在或无权访问"
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -39,22 +39,22 @@ function appView(app: SharedApp, userId: number, hasMyRecord: boolean) {
 function requireMember(req: FastifyRequest, reply: FastifyReply): { id: number } | null {
   const user = req.authUser
   if (!user) {
-    reply.code(403).send({ ok: false, error: "请使用个人账号登录后访问共享应用", code: "session_required" })
+    reply.code(403).send({ ok: false, error: "请使用个人账号登录后访问轻量应用", code: "session_required" })
     return null
   }
   if (user.role !== "user") {
-    reply.code(403).send({ ok: false, error: "共享应用仅面向平台成员账号", code: "member_required" })
+    reply.code(403).send({ ok: false, error: "轻量应用仅面向平台成员账号", code: "member_required" })
     return null
   }
   if (user.mustChangePassword) {
-    reply.code(403).send({ ok: false, error: "请先修改初始密码，再使用共享应用", code: "password_change_required" })
+    reply.code(403).send({ ok: false, error: "请先修改初始密码，再使用轻量应用", code: "password_change_required" })
     return null
   }
   return { id: user.id }
 }
 
 function unavailable(reply: FastifyReply) {
-  return reply.code(503).send({ ok: false, error: "共享应用暂时不可用，请稍后重试", code: "shared_apps_unavailable" })
+  return reply.code(503).send({ ok: false, error: "轻量应用暂时不可用，请稍后重试", code: "shared_apps_unavailable" })
 }
 
 function missing(reply: FastifyReply) {
@@ -112,7 +112,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       return { app: appView(item, member.id, false) }
     } catch (error) {
       return isCapacityError(error)
-        ? reply.code(409).send({ ok: false, error: "共享应用数量已达上限，请先清理旧应用", code: "shared_app_limit" })
+        ? reply.code(409).send({ ok: false, error: "轻量应用数量已达上限，请先清理旧应用", code: "shared_app_limit" })
         : unavailable(reply)
     }
   })
@@ -202,7 +202,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     }
     try {
       const item = store.get(req.params.id)
-      if (!item || !item.published) return missing(reply)
+      if (!item || (!item.published && item.ownerId !== member.id)) return missing(reply)
       if (item.revision !== body.revision) return reply.code(409).send({ ok: false, error: "应用字段已更新，请刷新后重试", code: "revision_conflict" })
       const values = normalizeSharedAppRecordValues(item, body.values, true)
       if (!values) return reply.code(400).send({ ok: false, error: "请填写有效的记录内容", code: "invalid_record" })

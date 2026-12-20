@@ -20,7 +20,7 @@ const app: SharedApp = {
 
 beforeEach(() => mockedApi.mockReset())
 
-describe('共享应用 API 契约', () => {
+describe('轻量应用 API 契约', () => {
   it('目录与创建使用固定根路径，创建只提交表单字段', async () => {
     mockedApi.mockResolvedValue({ apps: [app] })
     await expect(listSharedApps()).resolves.toEqual([app])

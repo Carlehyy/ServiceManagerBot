@@ -14,7 +14,7 @@ const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
   revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
 })
 
-describe('共享应用地址状态', () => {
+describe('轻量应用地址状态', () => {
   it('从查询串读取应用 ID，去除空白；空值视为目录', () => {
     expect(sharedAppIdFromSearch('?app=abc&from=team')).toBe('abc')
     expect(sharedAppIdFromSearch('?app=%20abc%20')).toBe('abc')
@@ -49,7 +49,7 @@ describe('共享应用地址状态', () => {
   })
 })
 
-describe('共享应用记录表单与目录', () => {
+describe('轻量应用记录表单与目录', () => {
   it('空表单覆盖全部字段，记录值缺失时显示破折号', () => {
     const fields = [field(), field({ id: 'field_2', label: '负责人', required: false })]
     expect(emptyRecordValues(fields)).toEqual({ field_1: '', field_2: '' })
@@ -68,14 +68,15 @@ describe('共享应用记录表单与目录', () => {
     expect(isValidRecordInput(fields, {})).toBe(false)
   })
 
-  it('停止共享后不再显示新增表单，只有修改本人记录时才展开表单', () => {
-    expect(showsRecordForm(true, false)).toBe(true)
-    expect(showsRecordForm(true, true)).toBe(true)
-    expect(showsRecordForm(false, false)).toBe(false)
-    expect(showsRecordForm(false, true)).toBe(true)
+  it('已共享应用所有成员、私人应用创建者可新增，关闭共享后历史贡献者仅在修改本人记录时展开表单', () => {
+    expect(showsRecordForm(true, false, false)).toBe(true)
+    expect(showsRecordForm(true, true, false)).toBe(true)
+    expect(showsRecordForm(false, true, false)).toBe(true)
+    expect(showsRecordForm(false, false, false)).toBe(false)
+    expect(showsRecordForm(false, false, true)).toBe(true)
   })
 
-  it('团队可用筛选只看已发布，我的应用只看自己创建；排序按更新时间倒序', () => {
+  it('已共享筛选只看已共享，我的应用只看自己创建；排序按更新时间倒序', () => {
     const published = app({ id: 'published', published: true, updatedAt: 10 })
     const draft = app({ id: 'draft', published: false, ownedByMe: true, updatedAt: 30 })
     const archived = app({ id: 'archived', published: false, hasMyRecord: true, updatedAt: 20 })

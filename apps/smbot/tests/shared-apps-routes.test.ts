@@ -87,6 +87,41 @@ describe("shared-app route contracts", () => {
     expect((await request("DELETE", `${ROOT}/${app.id}/records/${recordId}`, undefined, OTHER.id)).statusCode).toBe(200)
   })
 
+  it("私人应用仅创建者可以记录，开启共享后其他成员才可查看和提交，关闭共享后创建者仍可使用", async () => {
+    current = await start()
+    const { request } = current
+    const created = await request("POST", ROOT, { name: "私人清单", description: "", fields: FIELDS })
+    const app = created.json().app as { id: string; revision: number; published: boolean }
+    expect(app.published).toBe(false)
+    const ownPrivate = await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: app.revision, values: { field_1: "私人记录", field_2: "普通" },
+    }, OWNER.id)
+    expect(ownPrivate.statusCode).toBe(200)
+    expect((await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: app.revision, values: { field_1: "不应写入", field_2: "普通" },
+    }, OTHER.id)).statusCode).toBe(404)
+    expect((await request("GET", `${ROOT}/${app.id}/records`, undefined, OWNER.id)).json().total).toBe(1)
+    expect((await request("GET", `${ROOT}/${app.id}/records`, undefined, OTHER.id)).statusCode).toBe(404)
+
+    const published = await request("POST", `${ROOT}/${app.id}/publish`, { revision: app.revision, published: true })
+    expect(published.statusCode).toBe(200)
+    const shared = published.json().app as { revision: number }
+    expect((await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: shared.revision, values: { field_1: "共享记录", field_2: "高" },
+    }, OTHER.id)).statusCode).toBe(200)
+
+    const stopped = await request("POST", `${ROOT}/${app.id}/publish`, { revision: shared.revision, published: false })
+    expect(stopped.statusCode).toBe(200)
+    const stoppedRevision = (stopped.json().app as { revision: number }).revision
+    expect((await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: stoppedRevision, values: { field_1: "不应提交", field_2: "普通" },
+    }, OTHER.id)).statusCode).toBe(404)
+    expect((await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: stoppedRevision, values: { field_1: "创建者私人记录", field_2: "高" },
+    }, OWNER.id)).statusCode).toBe(200)
+    expect((await request("GET", `${ROOT}/${app.id}/records`, undefined, OTHER.id)).json().total).toBe(1)
+  })
+
   it("校验结构、必填值、选项与过期 schema revision", async () => {
     current = await start()
     const { request } = current

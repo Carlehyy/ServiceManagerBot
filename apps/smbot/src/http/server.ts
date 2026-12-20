@@ -132,7 +132,7 @@ export async function startServers(opts: HttpOptions) {
     )
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    log("共享应用", `存储初始化失败，服务无法启动: ${reason.slice(0, 200)}`)
+    log("轻量应用", `存储初始化失败，服务无法启动: ${reason.slice(0, 200)}`)
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
@@ -162,7 +162,7 @@ export async function startServers(opts: HttpOptions) {
     sharedApps.close()
     community?.close()
   }
-  // 两个管理监听共享同一个数据库句柄、ACP 运行态、共享应用库与优秀实践库。
+  // 两个管理监听共享同一个数据库句柄、ACP 运行态、轻量应用库与优秀实践库。
   const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])

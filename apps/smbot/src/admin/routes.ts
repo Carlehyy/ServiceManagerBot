@@ -123,7 +123,7 @@ export interface AdminDeps {
   digitalEmployee?: DigitalEmployeeRuntime
   /** 隔离预览为数字员工运行时显式指定电脑在线状态与租约参数（不读真实环境、不等真实空闲时长）。 */
   digitalEmployeeOptions?: DigitalEmployeeRuntimeOptions
-  /** 团队共享应用存储；两个管理监听共用同一数据库实例。 */
+  /** 轻量应用存储；两个管理监听共用同一数据库实例。 */
   sharedApps?: SharedAppsStore
 }
 

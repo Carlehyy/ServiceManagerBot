@@ -31,9 +31,9 @@
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
  *   成员账号（ACP_PREVIEW_DAEMON=1 / ACP_PREVIEW_DIGITAL_EMPLOYEE=1 / ACP_PREVIEW_COMMUNITY=1 / ACP_PREVIEW_SHARED_APPS=1）：h00920100 / acp-preview-member
- *   第二个成员账号 h00920101：数字员工预览（ACP_PREVIEW_DIGITAL_EMPLOYEE=1）与共享应用预览（ACP_PREVIEW_SHARED_APPS=1）为 acp-preview-member2；
+ *   第二个成员账号 h00920101：数字员工预览（ACP_PREVIEW_DIGITAL_EMPLOYEE=1）与轻量应用预览（ACP_PREVIEW_SHARED_APPS=1）为 acp-preview-member2；
  *   优秀实践预览（ACP_PREVIEW_COMMUNITY=1）单独开启时为 acp-preview-reader（只能读到已发布的帖子）。多种预览同时开启时是
- *   同一个账号，口令按数字员工/共享应用预览的种，启动提示里照实打印。
+ *   同一个账号，口令按数字员工/轻量应用预览的种，启动提示里照实打印。
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -154,14 +154,14 @@ const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
 /**
  * 第二个普通成员（多种预览共用同一个账号名）：数字员工预览里是「同事共享的助手」的非所有者视角，
- * 优秀实践预览里是帖子的读者，共享应用预览里是跨成员创建、提交与归属验收的第二名成员。
+ * 优秀实践预览里是帖子的读者，轻量应用预览里是跨成员创建、提交与归属验收的第二名成员。
  * 各预览的显示名与口令不同，所以按开启的模式决定怎么种；同时开启时只种一次。
  */
 const MEMBER2_USER = "h00920101"
 const MEMBER2_PASSWORD = "acp-preview-member2"
 /** 优秀实践预览：第二个普通成员，用来验收「一个人写、另一个人读」。 */
 const COMMUNITY_MODE = process.env.ACP_PREVIEW_COMMUNITY === "1"
-/** 共享应用预览：两名普通成员用于跨成员创建、发布、提交与归属验收。 */
+/** 轻量应用预览：两名普通成员用于跨成员创建、发布、提交与归属验收。 */
 const SHARED_APPS_MODE = process.env.ACP_PREVIEW_SHARED_APPS === "1"
 const READER_NAME = "预览读者"
 const READER_PASSWORD = "acp-preview-reader"
@@ -483,10 +483,10 @@ async function main(): Promise<void> {
   }
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
-  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon、数字员工、优秀实践与共享应用预览都需要它。
+  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon、数字员工、优秀实践与轻量应用预览都需要它。
   const member = DAEMON_MODE || DIGITAL_MODE || COMMUNITY_MODE || SHARED_APPS_MODE ? seedMemberAccount(auth) : null
-  // 第二个普通成员只种一次：数字员工预览里是共享助手的非所有者视角，优秀实践预览里是读者，共享应用预览里是第二成员。
-  // 多个预览同时开启时同一个账号多种用途都承担，口令按数字员工/共享应用预览的种。
+  // 第二个普通成员只种一次：数字员工预览里是共享助手的非所有者视角，优秀实践预览里是读者，轻量应用预览里是第二成员。
+  // 多个预览同时开启时同一个账号多种用途都承担，口令按数字员工/轻量应用预览的种。
   const secondMemberNamedMember = DIGITAL_MODE || SHARED_APPS_MODE
   const member2 = DIGITAL_MODE || COMMUNITY_MODE || SHARED_APPS_MODE
     ? seedMemberAccount(auth, MEMBER2_USER, secondMemberNamedMember ? MEMBER2_PASSWORD : READER_PASSWORD, secondMemberNamedMember ? "预览成员二" : READER_NAME)
@@ -736,9 +736,9 @@ async function main(): Promise<void> {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
   }
   if (SHARED_APPS_MODE && member && member2) {
-    console.log("  ── 共享应用预览：两名普通成员，应用数据由浏览器操作产生 ──")
-    console.log(`  共享应用页面：http://localhost:${ui}/apps`)
-    console.log(`  共享应用第二成员：${member2.username} / ${member2.password}（用于跨成员创建、提交与归属验收）`)
+    console.log("  ── 轻量应用预览：两名普通成员，应用数据由浏览器操作产生 ──")
+    console.log(`  轻量应用页面：http://localhost:${ui}/apps`)
+    console.log(`  轻量应用第二成员：${member2.username} / ${member2.password}（用于跨成员创建、提交与归属验收）`)
   }
   if (COMMUNITY_MODE && member && reader) {
     console.log("  ── 优秀实践预览：两个普通成员账号 ──")

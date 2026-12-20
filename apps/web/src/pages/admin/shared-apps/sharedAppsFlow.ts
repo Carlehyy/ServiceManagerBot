@@ -53,7 +53,7 @@ export function isValidRecordInput(fields: readonly SharedAppField[], values: Re
   return fields.every(field => !field.required || Boolean(values[field.id]?.trim()))
 }
 
-/** 已发布应用可以新增记录；停止共享后只在修改本人历史记录时展开表单。 */
-export function showsRecordForm(published: boolean, editingRecord: boolean): boolean {
-  return published || editingRecord
+/** 已共享应用所有成员可新增记录；私人应用仅创建者可新增；关闭共享后历史贡献者只在修改本人记录时展开表单。 */
+export function showsRecordForm(published: boolean, ownedByMe: boolean, editingRecord: boolean): boolean {
+  return published || ownedByMe || editingRecord
 }

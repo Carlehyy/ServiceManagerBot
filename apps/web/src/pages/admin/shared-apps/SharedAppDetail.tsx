@@ -161,28 +161,29 @@ export function SharedAppDetail({ app, onBack, onEdit, onPublishChange, onRefres
   }
 
   const archivedForContributor = !app.published && !app.ownedByMe
+  const recordsTitle = archivedForContributor ? '我的历史记录' : app.published ? '团队记录' : '我的记录'
   const pageNumber = Math.floor(offset / RECORD_PAGE_SIZE) + 1
   const pageCount = Math.max(1, Math.ceil(total / RECORD_PAGE_SIZE))
 
   return <div className="flex min-w-0 flex-col gap-4">
-    <PageHead title={app.name} desc={app.description || '团队成员可以在这里共同提交和查看记录'} right={
+    <PageHead title={app.name} desc={app.description || (app.published ? '团队成员可以在这里共同提交和查看记录' : '自己使用的小工具；开启共享后团队成员可以查看和提交记录')} right={
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" onClick={onBack}><ArrowLeft data-icon="inline-start" />返回应用</Button>
         {app.ownedByMe && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑应用</Button>}
         {app.ownedByMe && <Button type="button" variant={app.published ? 'outline' : 'default'} onClick={() => void onPublishChange(app, !app.published)}>
-          {app.published ? '停止共享' : '发布给团队'}
+          {app.published ? '关闭共享' : '开启共享'}
         </Button>}
       </div>
     } />
     {!app.published && <Alert variant="warning">
-      <AlertTitle>{archivedForContributor ? '应用已停止共享' : '仅自己可见'}</AlertTitle>
-      <AlertDescription>{archivedForContributor ? '你提交过的历史记录仍保留，其他团队成员已不能继续访问这个应用。' : '发布后，团队成员就能找到并使用这个应用。'}</AlertDescription>
+      <AlertTitle>{archivedForContributor ? '应用已关闭共享' : '私人应用'}</AlertTitle>
+      <AlertDescription>{archivedForContributor ? '你提交过的历史记录仍保留，其他团队成员已不能继续访问这个应用。' : '应用目前只有你自己可以使用；开启共享后，团队成员就能找到并使用这个应用。'}</AlertDescription>
     </Alert>}
     {mutationError && <Alert variant="destructive"><AlertTitle>操作失败</AlertTitle><AlertDescription>{mutationError}</AlertDescription></Alert>}
 
-    {showsRecordForm(app.published, Boolean(editingRecord)) && <Frame>
+    {showsRecordForm(app.published, app.ownedByMe, Boolean(editingRecord)) && <Frame>
       <FrameHeader><FrameTitle role="heading" aria-level={2}>{editingRecord ? '修改记录' : '添加记录'}</FrameTitle>
-        <FrameDescription>{editingRecord ? archivedForContributor ? '修改后，仅你自己可以看到最新内容。' : '修改后，团队成员会看到最新内容。' : '提交后，团队成员都能查看；你可以修改或删除自己提交的记录。'}</FrameDescription></FrameHeader>
+        <FrameDescription>{editingRecord ? app.published ? '修改后，团队成员会看到最新内容。' : '修改后，只有你自己可以看到最新内容。' : app.published ? '提交后，团队成员都能查看；你可以修改或删除自己提交的记录。' : '记录只有你自己可以看到；开启共享后团队成员才能查看。'}</FrameDescription></FrameHeader>
       <FramePanel><form id="shared-record-form" onSubmit={event => void saveRecord(event)} noValidate><FieldGroup>
         {app.fields.map(field => <RecordField key={field.id} field={field} value={values[field.id] ?? ''}
           invalid={submitted && field.required && !values[field.id]?.trim()} onChange={value => setValues(current => ({ ...current, [field.id]: value }))} />)}
@@ -196,16 +197,18 @@ export function SharedAppDetail({ app, onBack, onEdit, onPublishChange, onRefres
     <Frame>
       <FrameHeader className="gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-2"><FrameTitle role="heading" aria-level={2}>团队记录</FrameTitle><Badge variant="outline">{total} 条</Badge></div>
-          <FrameDescription>{archivedForContributor ? '这里只显示你提交过的历史记录' : '最新提交的记录显示在前面'}</FrameDescription>
+          <div className="flex flex-wrap items-center gap-2"><FrameTitle role="heading" aria-level={2}>{recordsTitle}</FrameTitle><Badge variant="outline">{total} 条</Badge></div>
+          <FrameDescription>{archivedForContributor ? '这里只显示你提交过的历史记录' : app.published ? '最新提交的记录显示在前面' : '这些记录只有你自己可以看到'}</FrameDescription>
         </div>
         <Button type="button" variant="outline" disabled={refreshing} onClick={() => void load(offset, true)}>{refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新</Button>
       </FrameHeader>
-      {loading && <FramePanel><div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载团队记录</span>
+      {loading && <FramePanel><div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载记录</span>
         <Skeleton className="h-10 w-full" /><Skeleton className="h-24 w-full" /></div></FramePanel>}
       {!loading && loadError && <FramePanel><Alert variant="destructive"><AlertTitle>记录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void load(offset)}><RefreshCw data-icon="inline-start" />重试</Button></AlertAction></Alert></FramePanel>}
-      {!loading && !loadError && records.length === 0 && <FramePanel><EmptyState title="还没有团队记录" desc={app.published ? '提交第一条记录，让团队从这里开始协作' : '没有找到你提交过的历史记录'} /></FramePanel>}
+      {!loading && !loadError && records.length === 0 && <FramePanel><EmptyState
+        title={archivedForContributor ? '还没有历史记录' : app.published ? '还没有团队记录' : '还没有记录'}
+        desc={archivedForContributor ? '没有找到你提交过的历史记录' : app.published ? '提交第一条记录，让团队从这里开始协作' : '提交第一条记录，开始使用这个应用'} /></FramePanel>}
       {!loading && !loadError && records.length > 0 && <div className="flex flex-col gap-3">
         {records.map(record => <FramePanel key={record.id} className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2"><time className="text-xs text-muted-foreground tabular-nums" dateTime={new Date(record.createdAt * 1000).toISOString()}>{displayTime(record.createdAt)}</time>
@@ -233,7 +236,7 @@ export function SharedAppDetail({ app, onBack, onEdit, onPublishChange, onRefres
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 aria-hidden /></AlertDialogMedia>
           <AlertDialogTitle>删除这条记录？</AlertDialogTitle>
-          <AlertDialogDescription>删除后无法恢复，团队成员将不再看到这条记录。</AlertDialogDescription>
+          <AlertDialogDescription>{app.published ? '删除后无法恢复，团队成员将不再看到这条记录。' : '删除后无法恢复，这条记录将被移除。'}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel variant="ghost" disabled={deleteBusy}>取消</AlertDialogCancel>

@@ -86,8 +86,8 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
     <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl" showCloseButton={!busy} aria-busy={busy} returnFocusTo={returnFocusTo}>
 
       <DialogHeader>
-        <DialogTitle>{app ? '编辑应用' : '创建共享应用'}</DialogTitle>
-        <DialogDescription>{app ? '修改应用名称、用途和要收集的信息；已经提交的记录保持不变。' : '创建团队可共同填写的小工具。发布后，平台成员都能查看和提交记录。'}</DialogDescription>
+        <DialogTitle>{app ? '编辑应用' : '创建轻量应用'}</DialogTitle>
+        <DialogDescription>{app ? '修改应用名称、用途和要收集的信息；已经提交的记录保持不变。' : '创建自己使用的小工具；默认是私人应用，开启共享后平台成员都能查看和提交记录。'}</DialogDescription>
       </DialogHeader>
       <form onSubmit={event => void submit(event)} noValidate className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <FieldGroup>
@@ -100,8 +100,8 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
           <Field>
             <FieldLabel htmlFor="shared-app-description">用途说明</FieldLabel>
             <Textarea id="shared-app-description" value={draft.description} maxLength={300} disabled={busy}
-              placeholder="说明团队可以用它完成什么" onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} />
-            <FieldDescription>用一句话告诉团队什么时候使用</FieldDescription>
+              placeholder="说明这个应用用来记录什么" onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} />
+            <FieldDescription>用一句话说明什么时候使用</FieldDescription>
           </Field>
           <div className="flex flex-col gap-3" aria-label="应用字段">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -35,6 +35,21 @@ describe("SharedAppsStore", () => {
     reopened.close()
   })
 
+  it("私人应用仅创建者可记录，关闭共享后创建者仍可使用", () => {
+    const store = new SharedAppsStore(null)
+    const app = store.create(11, "事项", "", fields)
+    expect(store.createRecord(app, 11, { field_1: "私人记录", field_2: "高" }).ownerId).toBe(11)
+    expect(() => store.createRecord(app, 22, { field_1: "不应提交", field_2: "高" })).toThrow()
+    const published = store.publish(11, app.id, app.revision, true)
+    if (published.kind !== "saved") throw new Error("发布未成功")
+    expect(store.createRecord(published.app, 22, { field_1: "共享记录", field_2: "普通" }).ownerId).toBe(22)
+    const stopped = store.publish(11, app.id, published.app.revision, false)
+    if (stopped.kind !== "saved") throw new Error("停止共享未成功")
+    expect(() => store.createRecord(stopped.app, 22, { field_1: "不应提交", field_2: "高" })).toThrow()
+    expect(store.createRecord(stopped.app, 11, { field_1: "创建者记录", field_2: "高" }).ownerId).toBe(11)
+    store.close()
+  })
+
   it("同一应用保存只接受最新 revision；停止共享后不可再提交", () => {
     const store = new SharedAppsStore(null)
     const app = store.create(11, "事项", "", fields)
@@ -72,12 +87,12 @@ describe("SharedAppsStore", () => {
     const record = store.createRecord(published.app, 22, { field_1: "工作", field_2: "普通" })
 
     store.db.prepare("UPDATE shared_apps SET fields_json=? WHERE id=?").run("{broken", app.id)
-    expect(() => store.get(app.id)).toThrow("共享应用记录损坏")
-    expect(() => store.list(11)).toThrow("共享应用记录损坏")
+    expect(() => store.get(app.id)).toThrow("轻量应用记录损坏")
+    expect(() => store.list(11)).toThrow("轻量应用记录损坏")
 
     store.db.prepare("UPDATE shared_apps SET fields_json=? WHERE id=?").run(JSON.stringify(fields), app.id)
     store.db.prepare("UPDATE shared_app_records SET values_json=? WHERE id=?").run(JSON.stringify({ field_1: "工作", field_2: "未知" }), record.id)
-    expect(() => store.listRecords(app.id, 0, 20)).toThrow("共享应用记录损坏")
+    expect(() => store.listRecords(app.id, 0, 20)).toThrow("轻量应用记录损坏")
     expect(store.get(app.id)?.published).toBe(true)
     store.close()
   })
