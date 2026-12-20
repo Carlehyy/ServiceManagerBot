@@ -83,11 +83,10 @@ describe('轻量应用记录表单与目录', () => {
     expect(sharedAppOwnerLabel(app({ published: true, owner: { displayName: '  ' } }))).toBe('共享人：平台成员')
   })
 
-  it('应用类型标签与打开按钮区分表单和 AI Hot 热点资讯', () => {
+  it('应用类型标签区分表单和 AI Hot 热点资讯，所有卡片入口统一为进入应用', () => {
     expect(sharedAppKindLabel('form')).toBe('表单 / 清单')
     expect(sharedAppKindLabel('aihot')).toBe('AI Hot 热点资讯')
-    expect(sharedAppOpenLabel('form')).toBe('开始使用')
-    expect(sharedAppOpenLabel('aihot')).toBe('查看热点')
+    expect(sharedAppOpenLabel()).toBe('进入应用')
   })
 
   it('状态标签区分已共享、私人和关闭共享，更新时间可格式化', () => {

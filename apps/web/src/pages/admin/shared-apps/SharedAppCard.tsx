@@ -27,17 +27,19 @@ export function SharedAppCard({ app, pending, onOpen, onPublish }: {
   const hotTopics = app.kind === 'aihot'
   return <Card size="default" className="min-w-0" data-shared-app-card={app.id}>
     <CardHeader className="gap-3">
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <IconTile variant="soft" size="default" className={hotTopics ? 'text-warning-foreground dark:text-warning' : undefined}>
           {hotTopics ? <Flame aria-hidden /> : <Blocks aria-hidden />}
         </IconTile>
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <CardTitle role="heading" aria-level={3} className="min-w-0 break-words">{app.name}</CardTitle>
-            <Badge variant={sharedAppStatusVariant(app)}>{sharedAppStatusLabel(app)}</Badge>
-            {app.ownedByMe && <Badge variant="outline">我创建的</Badge>}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <CardTitle role="heading" aria-level={3} className="min-w-0 flex-1 break-words">{app.name}</CardTitle>
+            <Badge variant={sharedAppStatusVariant(app)} className="shrink-0">{sharedAppStatusLabel(app)}</Badge>
           </div>
-          <p className="min-w-0 break-words text-xs text-muted-foreground">{sharedAppOwnerLabel(app)}</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            {app.ownedByMe && <Badge variant="outline">我创建的</Badge>}
+            <p className="min-w-0 break-words text-xs text-muted-foreground">{sharedAppOwnerLabel(app)}</p>
+          </div>
         </div>
       </div>
     </CardHeader>
@@ -57,7 +59,7 @@ export function SharedAppCard({ app, pending, onOpen, onPublish }: {
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={event => onOpen(event.currentTarget)}>{sharedAppOpenLabel(app.kind)}</Button>
+        <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={event => onOpen(event.currentTarget)}>{sharedAppOpenLabel()}</Button>
         {app.ownedByMe && <Button type="button" variant={app.published ? 'ghost' : 'outline'} size="sm" disabled={pending} onClick={onPublish}>
           {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
         </Button>}

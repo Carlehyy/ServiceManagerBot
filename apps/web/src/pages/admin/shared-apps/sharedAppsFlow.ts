@@ -12,8 +12,8 @@ export function sharedAppKindLabel(kind: SharedAppKind): string {
   return SHARED_APP_KIND_LABELS[kind] ?? SHARED_APP_KIND_LABELS.form
 }
 
-export function sharedAppOpenLabel(kind: SharedAppKind): string {
-  return kind === 'aihot' ? '查看热点' : '开始使用'
+export function sharedAppOpenLabel(): string {
+  return '进入应用'
 }
 
 /** 卡片与详情页展示共享人；未开启共享的个人应用显示创建者。 */

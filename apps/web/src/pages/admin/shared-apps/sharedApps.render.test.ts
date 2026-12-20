@@ -37,7 +37,7 @@ describe('轻量应用页面静态渲染', () => {
     }))
     const owner = card({ ownedByMe: true, hasMyRecord: true })
     expect(owner).toContain('data-slot="card"')
-    expect(owner).toContain('开始使用')
+    expect(owner).toContain('进入应用')
     expect(owner).toContain('已共享')
     expect(owner).toContain('关闭共享')
     expect(owner).toContain('更新于')
@@ -45,7 +45,7 @@ describe('轻量应用页面静态渲染', () => {
     expect(owner).toContain('共享人：创建成员')
 
     const member = card()
-    expect(member).toContain('开始使用')
+    expect(member).toContain('进入应用')
     expect(member).not.toContain('关闭共享')
     expect(member).toContain('未提交')
 
@@ -59,10 +59,11 @@ describe('轻量应用页面静态渲染', () => {
     expect(archived).not.toContain('开启共享')
 
     const hotTopics = card({ kind: 'aihot', fields: [], published: true, ownedByMe: true })
-    expect(hotTopics).toContain('查看热点')
+    expect(hotTopics).toContain('进入应用')
     expect(hotTopics).toContain('热点资讯')
     expect(hotTopics).toContain('AI Hot')
     expect(hotTopics).not.toContain('开始使用')
+    expect(hotTopics).not.toContain('查看热点')
     expect(hotTopics).not.toContain('字段')
     expect(hotTopics).not.toContain('未提交')
   })
