@@ -399,6 +399,22 @@ export class AuthService {
     return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
   }
 
+  /**
+   * 批量解析账号 id 的对外展示名（与登录会话里的 displayName 同一回退规则：显示名 > 姓名 > 账号）。
+   * 只返回展示名，不暴露密码哈希、邮箱等内部字段；账号存储不可用时返回空表，由调用方显示通用称呼。
+   */
+  memberDisplayNames(userIds: Iterable<number>): Map<number, string> {
+    const wanted = new Set(userIds)
+    const names = new Map<number, string>()
+    if (wanted.size === 0) return names
+    try {
+      for (const row of this.users()) {
+        if (wanted.has(row.id)) names.set(row.id, this.toUser(row).displayName)
+      }
+    } catch { /* 账号存储不可用时由调用方显示通用称呼，不影响资源读取 */ }
+    return names
+  }
+
   /** 个人知识库口令不得与当前登录口令相同。只返回比较结果，不传出哈希。 */
   matchesLoginPassword(userId: number, candidate: string): boolean {
     const row = this.users().find((user) => user.id === userId)

@@ -26,6 +26,10 @@ function authUser(id: number): AuthUser {
   return id === OWNER.id ? OWNER : id === OTHER.id ? OTHER : ADMIN
 }
 
+const AUTH = {
+  memberDisplayNames: (ids: Iterable<number>) => new Map([...ids].map(id => [id, authUser(id).displayName])),
+}
+
 async function start() {
   const app = Fastify({ logger: false })
   const store = new SharedAppsStore(null)
@@ -33,7 +37,7 @@ async function start() {
     const id = Number(req.headers["x-test-user"] ?? OWNER.id)
     req.authUser = authUser(id)
   })
-  registerSharedAppRoutes(app, {} as AdminDeps, { store })
+  registerSharedAppRoutes(app, {} as AdminDeps, { store, auth: AUTH })
   const close = async () => { await app.close(); store.close() }
   const request = (method: string, url: string, body?: unknown, id = OWNER.id) => app.inject({
     method, url, payload: body as object | undefined, headers: { "x-test-user": String(id) },
@@ -61,6 +65,7 @@ describe("shared-app route contracts", () => {
     const { request } = current
     const created = await request("POST", ROOT, { name: "交接清单", description: "团队交接事项", fields: FIELDS })
     expect(created.statusCode).toBe(200)
+    expect(created.json().app.owner).toEqual({ displayName: OWNER.displayName })
     const app = created.json().app as { id: string; revision: number; published: boolean }
     const hidden = await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)
     expect(hidden.statusCode).toBe(404)
@@ -69,7 +74,10 @@ describe("shared-app route contracts", () => {
     expect(published.statusCode).toBe(200)
     const shared = published.json().app as { revision: number; published: boolean }
     expect(shared.published).toBe(true)
-    expect((await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)).statusCode).toBe(200)
+    const seenByOther = await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)
+    expect(seenByOther.statusCode).toBe(200)
+    expect(seenByOther.json().app.owner).toEqual({ displayName: OWNER.displayName })
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps[0].owner).toEqual({ displayName: OWNER.displayName })
 
     const submitted = await request("POST", `${ROOT}/${app.id}/records`, {
       revision: shared.revision, values: { field_1: "盘点交接事项", field_2: "高" },
@@ -193,13 +201,32 @@ describe("shared-app route contracts", () => {
     const app = Fastify({ logger: false })
     app.addHook("onRequest", async req => { req.authUser = pendingPassword })
     const store = new SharedAppsStore(null)
-    registerSharedAppRoutes(app, {} as AdminDeps, { store })
+    registerSharedAppRoutes(app, {} as AdminDeps, { store, auth: AUTH })
     expect((await app.inject({ url: ROOT })).statusCode).toBe(403)
     const created = await request("POST", ROOT, { name: "清单", description: "", fields: FIELDS })
     const id = created.json().app.id as string
     expect((await request("GET", `${ROOT}/${id}/records?offset=-1`)).statusCode).toBe(400)
     await app.close()
     store.close()
+  })
+
+  it("账号展示名暂时取不到时列表仍可用，共享人回退为平台成员", async () => {
+    const app = Fastify({ logger: false })
+    const store = new SharedAppsStore(null)
+    app.addHook("onRequest", async req => { req.authUser = OWNER })
+    registerSharedAppRoutes(app, {} as AdminDeps, {
+      store,
+      auth: { memberDisplayNames: () => { throw new Error("账号存储不可用") } },
+    })
+    try {
+      const created = await app.inject({ method: "POST", url: ROOT, payload: { name: "清单", description: "", fields: FIELDS } })
+      expect(created.statusCode).toBe(200)
+      expect(created.json().app.owner).toEqual({ displayName: "平台成员" })
+      expect((await app.inject({ url: ROOT })).json().apps[0].owner).toEqual({ displayName: "平台成员" })
+    } finally {
+      await app.close()
+      store.close()
+    }
   })
 
   it("经完整管理路由装配：Bearer 不能替代个人 Cookie，普通成员可用，管理员拒绝，跨站写被拦截", async () => {
@@ -215,7 +242,7 @@ describe("shared-app route contracts", () => {
       const at = new Date().toISOString()
       writeFileSync(path.join(configDir, USERS_FILE), JSON.stringify({
         users: [OWNER, OTHER, ADMIN].map(account => ({
-          id: account.id, username: account.username, passwordHash: hashPassword(`pw-${account.id}`),
+          id: account.id, username: account.username, name: account.displayName, passwordHash: hashPassword(`pw-${account.id}`),
           role: account.role, enabled: true, mustChangePassword: false, createdAt: at, updatedAt: at,
         })),
       }, null, 2))
@@ -271,6 +298,7 @@ describe("shared-app route contracts", () => {
         })
         expect(created.statusCode).toBe(200)
         expect(created.headers["cache-control"]).toBe("no-store")
+        expect(created.json().app.owner).toEqual({ displayName: OWNER.displayName })
         const appId = created.json().app.id as string
         const revision = created.json().app.revision as number
         const published = await app.inject({

@@ -11,7 +11,7 @@ import detailSource from './SharedAppDetail.tsx?raw'
 const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
   id: 'app-1', kind: 'form', name: '团队交接事项', description: '团队交接时登记待办事项和负责人',
   fields: [{ id: 'field_1', label: '事项内容', type: 'text', required: true }],
-  published: true, revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 2, ...patch,
+  published: true, revision: 1, ownedByMe: false, owner: { displayName: '创建成员' }, hasMyRecord: false, createdAt: 1, updatedAt: 2, ...patch,
 })
 
 const detail = (patch: Partial<SharedApp> = {}) => renderToStaticMarkup(createElement(SharedAppDetail, {
@@ -26,6 +26,9 @@ describe('轻量应用页面静态渲染', () => {
     expect(html).toContain('正在加载应用目录')
     expect(html).toContain('data-slot="card"')
     expect(html).not.toContain('data-slot="frame"')
+    expect(html).toContain('mx-auto')
+    expect(html).toContain('max-w-5xl')
+    expect(html).not.toContain('创建交接事项、信息收集或团队清单')
   })
 
   it('轻量应用以卡片展示状态、摘要和操作按钮', () => {
@@ -39,6 +42,7 @@ describe('轻量应用页面静态渲染', () => {
     expect(owner).toContain('关闭共享')
     expect(owner).toContain('更新于')
     expect(owner).toContain('已提交')
+    expect(owner).toContain('共享人：创建成员')
 
     const member = card()
     expect(member).toContain('开始使用')
@@ -48,6 +52,7 @@ describe('轻量应用页面静态渲染', () => {
     const privateApp = card({ published: false, ownedByMe: true })
     expect(privateApp).toContain('私人')
     expect(privateApp).toContain('开启共享')
+    expect(privateApp).toContain('创建者：创建成员')
 
     const archived = card({ published: false, ownedByMe: false, hasMyRecord: true })
     expect(archived).toContain('已关闭共享')
@@ -68,6 +73,7 @@ describe('轻量应用页面静态渲染', () => {
     expect(owner).toContain('编辑应用')
     expect(owner).toContain('关闭共享')
     expect(owner).toContain('提交记录')
+    expect(owner).toContain('共享人：创建成员')
 
     const member = detail()
     expect(member).toContain('返回应用')
@@ -84,6 +90,7 @@ describe('轻量应用页面静态渲染', () => {
   it('AI Hot 热点资讯应用展示热点资讯页，不展示记录表单和记录列表', () => {
     const html = detail({ kind: 'aihot', fields: [], published: true, ownedByMe: true })
     expect(html).toContain('AI Hot 热点资讯')
+    expect(html).toContain('共享人：创建成员')
     expect(html).toContain('来自 AI Hot 官方开放接口')
     expect(html).toContain('正在加载热点话题')
     expect(html).toContain('返回应用')

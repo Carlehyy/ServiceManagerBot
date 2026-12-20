@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { SharedApp } from './sharedAppsApi'
-import { formatSharedAppTime, sharedAppOpenLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
+import { formatSharedAppTime, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
 
 function AppStat({ label, value }: { label: string; value: string | number }) {
   return <div className="flex min-w-0 flex-col gap-0.5 rounded-lg bg-muted/60 px-2.5 py-2">
@@ -37,6 +37,7 @@ export function SharedAppCard({ app, pending, onOpen, onPublish }: {
             <Badge variant={sharedAppStatusVariant(app)}>{sharedAppStatusLabel(app)}</Badge>
             {app.ownedByMe && <Badge variant="outline">我创建的</Badge>}
           </div>
+          <p className="min-w-0 break-words text-xs text-muted-foreground">{sharedAppOwnerLabel(app)}</p>
         </div>
       </div>
     </CardHeader>

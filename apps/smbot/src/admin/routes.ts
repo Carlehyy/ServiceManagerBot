@@ -628,7 +628,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   else {
     app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
   }
-  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
+  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps, auth })
   else registerSharedAppUnavailableRoutes(app)
   if (deps.smartRouting !== undefined) registerSmartRoutingRoutes(app, { baseDir: deps.baseDir, auth }, deps.smartRouting)
   app.get("/api/admin/roles", async (_req, reply) =>

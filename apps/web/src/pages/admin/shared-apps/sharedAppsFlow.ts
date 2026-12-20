@@ -16,6 +16,12 @@ export function sharedAppOpenLabel(kind: SharedAppKind): string {
   return kind === 'aihot' ? '查看热点' : '开始使用'
 }
 
+/** 卡片与详情页展示共享人；未开启共享的个人应用显示创建者。 */
+export function sharedAppOwnerLabel(app: Pick<SharedApp, 'published' | 'owner'>): string {
+  const name = app.owner.displayName.trim() || '平台成员'
+  return app.published ? `共享人：${name}` : `创建者：${name}`
+}
+
 export const SHARED_APP_QUERY_KEY = 'app'
 
 export function sharedAppIdFromSearch(search: string): string | null {

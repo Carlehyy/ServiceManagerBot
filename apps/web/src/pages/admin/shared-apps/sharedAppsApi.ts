@@ -18,6 +18,7 @@ export interface SharedApp {
   published: boolean
   revision: number
   ownedByMe: boolean
+  owner: { displayName: string }
   hasMyRecord: boolean
   createdAt: number
   updatedAt: number

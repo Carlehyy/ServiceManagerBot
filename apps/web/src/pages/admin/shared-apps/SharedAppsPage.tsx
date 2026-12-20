@@ -13,7 +13,8 @@ import { SharedAppCard, SharedAppCardSkeleton } from './SharedAppCard'
 import { SharedAppDetail } from './SharedAppDetail'
 import { sharedAppHistoryState, sharedAppIdFromSearch, sharedAppSearch, sortSharedApps } from './sharedAppsFlow'
 
-const APP_GRID_CLASS = 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+const APP_GRID_CLASS = 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3'
+const PAGE_CLASS = 'mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-4'
 
 function AppGrid({ apps, pendingAppId, onOpen, onPublish }: {
   apps: SharedApp[]; pendingAppId: string | null; onOpen: (app: SharedApp, trigger: HTMLButtonElement) => void; onPublish: (app: SharedApp, published: boolean) => void
@@ -167,7 +168,7 @@ export function SharedAppsPage() {
       onOpenChange={setBuilderOpen} onSave={saveApp} returnFocusTo={() => document.querySelector('[data-shared-app-edit]')} />
   </>
 
-  return <div className="flex min-w-0 flex-col gap-4">
+  return <div className={PAGE_CLASS}>
     <PageHead title="轻量应用" desc="创建自己使用的轻量应用，也可以开启共享给团队" right={
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={refreshing} onClick={() => void load(true)}>
@@ -176,7 +177,6 @@ export function SharedAppsPage() {
         <Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建应用</Button>
       </div>
     } />
-    <p className="text-sm text-muted-foreground">创建交接事项、信息收集或团队清单，也可以创建 AI Hot 热点资讯页。应用默认只有自己可以使用；开启共享后，平台成员都能使用。</p>
     {loading && <div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>
       <div className={APP_GRID_CLASS}>{[0, 1, 2].map(item => <SharedAppCardSkeleton key={item} />)}</div></div>}
     {!loading && loadError && <Alert variant="destructive"><AlertTitle>应用目录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>

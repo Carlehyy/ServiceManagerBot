@@ -15,7 +15,7 @@ const mockedApi = vi.mocked(api)
 const app: SharedApp = {
   id: 'app/1', kind: 'form', name: '交接事项', description: '团队交接', fields: [
     { id: 'field_1', label: '事项内容', type: 'text', required: true },
-  ], published: true, revision: 3, ownedByMe: true, hasMyRecord: false, createdAt: 1, updatedAt: 2,
+  ], published: true, revision: 3, ownedByMe: true, owner: { displayName: '创建成员' }, hasMyRecord: false, createdAt: 1, updatedAt: 2,
 }
 
 beforeEach(() => mockedApi.mockReset())

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
 import {
   displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
-  sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppSearch, sharedAppStatusLabel, sharedAppStatusVariant,
-  showsRecordForm, sortSharedApps, visibleSharedApps,
+  sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppSearch, sharedAppStatusLabel,
+  sharedAppStatusVariant, showsRecordForm, sortSharedApps, visibleSharedApps,
 } from './sharedAppsFlow'
 
 const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
@@ -12,7 +12,7 @@ const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
 
 const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
   id: 'app-1', kind: 'form', name: '交接事项', description: '', fields: [field()], published: true,
-  revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
+  revision: 1, ownedByMe: false, owner: { displayName: '创建成员' }, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
 })
 
 describe('轻量应用地址状态', () => {
@@ -75,6 +75,12 @@ describe('轻量应用记录表单与目录', () => {
     expect(showsRecordForm(false, true, false)).toBe(true)
     expect(showsRecordForm(false, false, false)).toBe(false)
     expect(showsRecordForm(false, false, true)).toBe(true)
+  })
+
+  it('共享人标签区分已共享和个人应用，展示名缺失时回退', () => {
+    expect(sharedAppOwnerLabel(app({ published: true, owner: { displayName: '张三' } }))).toBe('共享人：张三')
+    expect(sharedAppOwnerLabel(app({ published: false, owner: { displayName: '张三' } }))).toBe('创建者：张三')
+    expect(sharedAppOwnerLabel(app({ published: true, owner: { displayName: '  ' } }))).toBe('共享人：平台成员')
   })
 
   it('应用类型标签与打开按钮区分表单和 AI Hot 热点资讯', () => {

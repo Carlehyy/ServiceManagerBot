@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AdminDeps } from "./routes.js"
+import type { AuthService } from "./auth.js"
 import {
   normalizeSharedAppInput,
   normalizeSharedAppRecordValues,
@@ -12,6 +13,7 @@ const RECORD_BODY_LIMIT = 12 * 1024
 const PUBLISH_BODY_LIMIT = 1024
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const MISSING = "轻量应用不存在或无权访问"
+const UNKNOWN_OWNER_NAME = "平台成员"
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -21,7 +23,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return Object.keys(value).every(key => keys.includes(key)) && keys.every(key => Object.hasOwn(value, key))
 }
 
-function appView(app: SharedApp, userId: number, hasMyRecord: boolean) {
+function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisplayName: string) {
   return {
     id: app.id,
     kind: app.kind,
@@ -31,10 +33,21 @@ function appView(app: SharedApp, userId: number, hasMyRecord: boolean) {
     published: app.published,
     revision: app.revision,
     ownedByMe: app.ownerId === userId,
+    owner: { displayName: ownerDisplayName },
     hasMyRecord,
     createdAt: app.createdAt,
     updatedAt: app.updatedAt,
   }
+}
+
+type MemberNames = Pick<AuthService, "memberDisplayNames">
+
+function ownerNames(auth: MemberNames, ownerIds: Iterable<number>): Map<number, string> {
+  try { return auth.memberDisplayNames(ownerIds) } catch { return new Map() }
+}
+
+function ownerNameOf(names: Map<number, string>, ownerId: number): string {
+  return names.get(ownerId) ?? UNKNOWN_OWNER_NAME
 }
 
 function requireMember(req: FastifyRequest, reply: FastifyReply): { id: number } | null {
@@ -76,6 +89,7 @@ const noStore = async (_req: FastifyRequest, reply: FastifyReply) => {
 
 export interface SharedAppsDeps {
   store: SharedAppsStore
+  auth: MemberNames
 }
 
 /** 存储未装配时仍登记完整路由集合，避免不同方法得到 404 / 503 两种口径。 */
@@ -94,12 +108,17 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
   }
 }
 
-export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, { store }: SharedAppsDeps): void {
+export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, { store, auth }: SharedAppsDeps): void {
+  const view = (item: SharedApp, userId: number, hasMyRecord: boolean, names?: Map<number, string>) =>
+    appView(item, userId, hasMyRecord, ownerNameOf(names ?? ownerNames(auth, [item.ownerId]), item.ownerId))
+
   app.get("/api/admin/shared-apps", { onRequest: noStore }, async (req, reply) => {
     const member = requireMember(req, reply)
     if (!member) return
     try {
-      return { apps: store.list(member.id).map(item => appView(item, member.id, store.hasRecordOwner(item.id, member.id))) }
+      const apps = store.list(member.id)
+      const names = ownerNames(auth, apps.map(item => item.ownerId))
+      return { apps: apps.map(item => view(item, member.id, store.hasRecordOwner(item.id, member.id), names)) }
     } catch { return unavailable(reply) }
   })
 
@@ -110,7 +129,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     if (!body) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
     try {
       const item = store.create(member.id, body.name, body.description, body.fields, body.kind)
-      return { app: appView(item, member.id, false) }
+      return { app: view(item, member.id, false) }
     } catch (error) {
       return isCapacityError(error)
         ? reply.code(409).send({ ok: false, error: "轻量应用数量已达上限，请先清理旧应用", code: "shared_app_limit" })
@@ -125,7 +144,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const item = store.get(req.params.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
-      return { app: appView(item, member.id, store.hasRecordOwner(item.id, member.id)) }
+      return { app: view(item, member.id, store.hasRecordOwner(item.id, member.id)) }
     } catch { return unavailable(reply) }
   })
 
@@ -145,7 +164,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       const result = store.update(member.id, req.params.id, body.revision as number, update.name, update.description, update.fields)
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
-      return { app: appView(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }
+      return { app: view(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }
     } catch { return unavailable(reply) }
   })
 
@@ -161,7 +180,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       const result = store.publish(member.id, req.params.id, body.revision as number, body.published)
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
-      return { app: appView(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }
+      return { app: view(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }
     } catch { return unavailable(reply) }
   })
 
