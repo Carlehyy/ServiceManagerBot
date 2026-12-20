@@ -1,3 +1,5 @@
+import { isConversationActive } from './digitalEmployeeFlow'
+import { splitAttachments } from './employeeAttachments'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import type { ReadPositions } from './employeeInbox'
 
@@ -61,8 +63,9 @@ export function clearEmployeeDrafts(drafts: Record<string, string>, keys: readon
 export const EMPLOYEE_CONVERSATION_PARAM = 'c'
 
 /** 从地址栏的查询串里取出会话深链；没有或为空时返回空串。 */
-export function employeeConversationFromSearch(search: string): string {
-  return new URLSearchParams(search).get(EMPLOYEE_CONVERSATION_PARAM) ?? ''
+export function employeeConversationFromSearch(search: string, remembered = ''): string {
+  const params = new URLSearchParams(search)
+  return params.get(EMPLOYEE_CONVERSATION_PARAM) ?? (params.has('agent') ? '' : remembered)
 }
 
 /** 把会话 ID 写进地址（或去掉）：路径、其余查询参数与锚点原样保留，只改这一项。 */
@@ -93,7 +96,9 @@ export function clearSentEmployeeDraft(drafts: Record<string, string>, keys: rea
 
 /** 与服务端列表一致：先左裁剪并截取 100 个 Unicode 码点，再折叠空白；全空白不清掉已知摘要。 */
 export function employeeMessagePreview(text: string, previous?: string): string | undefined {
-  const truncated = Array.from(text.trimStart()).slice(0, 100).join('')
+  const parts = splitAttachments(text)
+  const summary = parts.text.trimStart() || parts.paths.map(path => '[附件] ' + path.split('/').at(-1)).join(' · ')
+  const truncated = Array.from(summary).slice(0, 100).join('')
   return truncated.replace(/\s+/g, ' ').trim() || previous
 }
 
@@ -142,6 +147,8 @@ export function employeeConversationNeedsSnapshot(
   incoming: DigitalEmployeeConversation | undefined,
 ): boolean {
   if (!current || !incoming || current.id !== incoming.id) return false
+  // 仅当轮询会继续运行时才交给事件流；列表先返回终态会取消在途轮询，必须补拉最后一条回复。
+  if (isConversationActive(current.status) && isConversationActive(incoming.status)) return false
   return current.status !== incoming.status || current.lastReplyId !== incoming.lastReplyId || current.preview !== incoming.preview
 }
 
@@ -191,6 +198,10 @@ export async function loadFreshEmployeeSnapshot<T extends { messages: DigitalEmp
 
 export function mergeEmployeeConversation(current: DigitalEmployeeConversation, incoming: DigitalEmployeeConversation): DigitalEmployeeConversation {
   const next = { ...current, ...incoming }
+  if (!incoming.pinned) delete next.pinned
+  if (incoming.lastReplyId && !incoming.lastFailed) delete next.lastFailed
+  if (!incoming.archived) delete next.archived
+  if (!incoming.model) delete next.model
   // 创建、发送等响应允许省略列表专用摘要；显式 undefined 也不能清掉已知值。
   if (incoming.preview === undefined) next.preview = current.preview
   if (incoming.lastReplyId === undefined) next.lastReplyId = current.lastReplyId

@@ -1,0 +1,80 @@
+.employee-desk {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --primary: var(--color-outgoing);
+  --ring: var(--color-outgoing);
+  --secondary: color-mix(in oklab, var(--color-outgoing) 12%, var(--card));
+  --accent: color-mix(in oklab, var(--color-outgoing) 7%, var(--card));
+  --background: color-mix(in oklab, var(--color-identity-ocean) 4%, var(--card));
+}
+.employee-desk header { background: var(--card); }
+.employee-desk [data-slot="bubble-content"], .employee-desk #employee-message {
+  font-size: 0.96875rem;
+  line-height: 1.7;
+}
+.employee-desk [data-variant="muted"] > [data-slot="bubble-content"] {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+.employee-desk [aria-current="true"] { background: var(--secondary); }
+.employee-rail {
+  max-width: 40%;
+  transition: width 200ms cubic-bezier(.22,1,.36,1), opacity 150ms ease;
+}
+.employee-rail[data-collapsed="true"] { opacity: 0; pointer-events: none; }
+.employee-rail[data-dragging="true"] { transition: none; }
+.employee-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: var(--border);
+}
+.employee-divider:is(:hover,:focus-visible)::before,
+.employee-rail[data-dragging="true"] .employee-divider::before {
+  background: var(--ring);
+  width: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .employee-rail { transition-property: opacity; }
+}
+.employee-desk [data-slot="message-scroller-content"] {
+  max-width: 54rem;
+  margin-inline: auto;
+  padding-inline: clamp(2.25rem, 6%, 4rem);
+}
+.employee-desk [data-slot="bubble"][data-align="end"] > [data-slot="bubble-content"] {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.employee-desk form[aria-label="发送消息"] {
+  width: min(100%, 54rem);
+  margin-inline: auto;
+  background: transparent;
+  border: none;
+  padding-bottom: 1rem;
+}
+.employee-desk form[aria-label="发送消息"] [data-slot="input-group"] {
+  background: var(--card);
+  border-radius: 1.125rem;
+  padding-block: .5rem;
+}
+.employee-outline {
+  position: absolute;
+  inset-inline-start: .25rem;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  max-height: 66%;
+  width: 1.75rem;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.employee-outline:not([data-dismissed="true"]):is(:hover,:focus-within) {
+  width: min(18rem,80%);
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.employee-outline [data-slot="button"] { width: 100%; justify-content: start; gap: .75rem; }
+.employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) [data-slot="button"] { height: 1rem; padding-inline: .4rem; }
+.employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) .employee-outline-label { visibility: hidden; }

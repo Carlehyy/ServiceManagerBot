@@ -1,5 +1,7 @@
+import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
+import { exportConversation } from './employeeExport'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowDown, ArrowLeft, Clock, Copy, History, Info, Lock, MessagesSquare, MoreHorizontal, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Clock, Copy, History, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -13,7 +15,6 @@ import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller, useMessageScrollerVisibility } from '@/components/ui/message-scroller'
-import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
@@ -23,7 +24,9 @@ import { EmployeeAvatar } from './EmployeeContacts'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
-import { contactTime, startsTimeGroup, type ReadPositions } from './employeeInbox'
+import { deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
+import { AttachFiles, ModelPicker } from './EmployeeTools'
+import { type ReadPositions } from './employeeInbox'
 import { usePacedText } from './usePacedText'
 
 /** 输入框随内容自动增高，超过这个高度后在框内滚动。 */
@@ -133,17 +136,20 @@ function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; 
   </Bubble>
 }
 
-function CopyButton({ text, always }: { text: string; always: boolean }) {
+function messageTime(seconds: number) {
+  const date = new Date(seconds * 1000)
+  return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
+}
+
+function CopyButton({ text, mine }: { text: string; mine: boolean }) {
   return <Button
     type="button"
     variant="ghost"
     size="icon-xs"
-    aria-label="复制这条回复"
-    title="复制回复"
-    // 触屏上始终可见；桌面上更早的回复在悬停或键盘聚焦时出现。
-    className={cn('max-sm:opacity-100', !always && 'opacity-0 focus-visible:opacity-100 group-hover/message:opacity-100')}
+    aria-label={mine ? '复制这条消息' : '复制这条回复'}
+    title="复制消息"
     // 同事多用局域网 IP 打开后台，页面不是安全上下文、navigator.clipboard 不存在；copyText 自带回退。
-    onClick={() => { void copyText(text).then(copied => toast(copied ? '已复制回复内容' : '复制失败，请手动选择文字')) }}
+    onClick={() => { void copyText(text).then(copied => toast(copied ? '已复制消息内容' : '复制失败，请手动选择文字')) }}
   >
     <Copy aria-hidden />
   </Button>
@@ -156,22 +162,34 @@ function RetryButton({ onRetry, disabled }: { onRetry: () => void; disabled?: bo
   </Button>
 }
 
-function ChatMessageRow({ message, waiting, answered, latest, notice, runtimeError, continuation, onRetry, retryDisabled }: { message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; notice: string | null; runtimeError?: string | null; continuation?: string; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice, runtimeError, continuation, onRetry, retryDisabled }: { ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; notice: string | null; runtimeError?: string | null; continuation?: string; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
+  const parts = splitAttachments(message.text)
   const stopped = message.status === 'interrupted'
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
-  const showFooter = !mine && ((message.status === 'complete' && Boolean(message.text)) || message.status === 'failed')
+  const showFooter = message.status !== 'running'
   return <>
     <Message align={mine ? 'end' : 'start'}>
       <MessageContent>
         {mine
-          ? <Bubble variant="default" align="end" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text}</BubbleContent></Bubble>
+          ? <Bubble variant="default" align="end" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{parts.paths.map(path =>
+            <span key={path} className="flex items-center gap-1 text-sm"><Paperclip className="size-4" />{path.split('/').at(-1)}</span>
+          )}{parts.text}</BubbleContent></Bubble>
           : <>
             {answered.length > 0 && <AnsweredAsks asks={answered} />}
+            {message.status === 'complete' && message.elapsedMs !== undefined &&
+              <p className="text-xs text-muted-foreground">已完成，用时 {Math.max(0.1, Math.round(message.elapsedMs / 100) / 10)} 秒</p>}
             <AssistantBody message={message} waiting={waiting} />
+            {ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
+              <Button key={path} variant="outline" size="sm" className="max-w-full self-start" asChild>
+                <a href={DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(ownerAgent) + '/files?' + new URLSearchParams({ path, download: '1' })} download={path.split('/').at(-1)}>
+                  <Download /><span className="truncate">下载 {path}</span>
+                </a>
+              </Button>)}
           </>}
-        {showFooter && <MessageFooter>
-          {!mine && message.status === 'complete' && message.text && <CopyButton text={message.text} always={latest} />}
+        {showFooter && <MessageFooter className="gap-1">
+          <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
+          {message.text && <CopyButton text={message.text} mine={mine} />}
           {!mine && message.status === 'failed' && <Badge variant="destructive-light">失败</Badge>}
           {!mine && message.status === 'failed' && onRetry && <RetryButton onRetry={onRetry} disabled={retryDisabled} />}
         </MessageFooter>}
@@ -379,6 +397,10 @@ interface ConversationViewProps {
   onCreate?: () => void
   creating?: boolean
   onHistory?: () => void
+  collapsed?: boolean
+  onAttach?: (path: string) => void
+  onModel?: (model: string) => Promise<void>
+  onRestore?: () => void
   onBack?: () => void
   unreadMessageId?: string
   onRead?: (messageId: string) => void
@@ -402,11 +424,12 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queuedText = '', onQueue, onEditQueued, onRemoveQueued, continuations }: ConversationViewProps) {
+export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queuedText = '', onQueue, onEditQueued, onRemoveQueued, continuations }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const messageAreaRef = useRef<HTMLDivElement>(null)
+  const [outlineClosed, setOutlineClosed] = useState(false)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
   const focusHandledRef = useRef(false)
   const focusMovedWhileLoadingRef = useRef(false)
@@ -417,8 +440,10 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   // 发送请求和助手运行期间仍可继续写草稿；禁用输入框会让焦点和正在输入的内容上下文一起丢失。
   // 助手停用：会话只能看；电脑没连上：输入框暂不可用，恢复后接着聊。
   const agentBlock = employeeAgentBlock(agent)
-  const readOnly = agentBlock === 'disabled'
-  const composerLocked = !agent || agentBlock !== null || loading || Boolean(error)
+  const parts = splitAttachments(draft)
+  const [uploading, setUploading] = useState(false)
+  const readOnly = agentBlock === 'disabled' || conversation?.archived
+  const composerLocked = creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
   const canSend = !composerLocked && !sending && !active && Boolean(draft.trim())
   const canQueue = !composerLocked && !sending && active && Boolean(draft.trim())
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
@@ -437,7 +462,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         ? { label: CONVERSATION_STATUS_LABELS[conversation.status], variant: conversationStatusVariant(conversation.status) }
         : agent ? { label: '在线', variant: 'outline' as const } : null
   // 窄屏拆分标题和操作，停用、离线、运行中、待答时提前换行。
-  const stacked = Boolean(agent) && (agentBlock !== null || Boolean(conversation && conversation.status !== 'idle'))
+  const stacked = Boolean(agent) && (Boolean(onModel) || agentBlock !== null || Boolean(conversation && conversation.status !== 'idle'))
 
   // 输入框随内容增高；清空后回到一行的高度。
   useEffect(() => {
@@ -505,7 +530,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     : [...messages].reverse().find(message => message.role === 'assistant')?.status === 'complete'
       ? '等待发送'
       : '上一轮没有正常结束，这一条不会自动发送'
-  const showStarters = Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
+  const showStarters = !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const composerHint = canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行'
   const placeholder = !agent
     ? '先选择一位助手'
@@ -536,35 +561,50 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           <p className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>
         </div>
       </div>
-      <div className={cn('flex shrink-0 items-center gap-1 sm:gap-2', !stacked && '@max-[480px]:self-end', stacked && '@max-[640px]:self-end')}>
-        {agent && <Popover>
-          <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon-lg" aria-label="对话上下文说明" title="对话上下文说明"><Info aria-hidden /></Button></PopoverTrigger>
-          <PopoverContent align="end">
-            <PopoverHeader><PopoverTitle>对话上下文</PopoverTitle></PopoverHeader>
-            <PopoverDescription>聊天记录会持续保存。助手空闲较久或服务重启后，会自动接续这个会话此前的对话记录，接续时在回复下方标注。</PopoverDescription>
-          </PopoverContent>
-        </Popover>}
+      <div className={cn('flex max-w-full shrink-0 items-center gap-1', !stacked && '@max-[480px]:self-end', stacked && '@max-[640px]:self-end')}>
         {conversation && (onCopyConversation || onRename || onDelete) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-lg" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />导出完整会话 (JSON)</DropdownMenuItem>
             {onRename && <DropdownMenuItem disabled={managing} onSelect={onRename}><Pencil />重命名</DropdownMenuItem>}
             {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>}
-        {onHistory && <Button type="button" variant="ghost" size="icon-sm" className="xl:hidden" title="会话记录" aria-label="会话记录" onClick={onHistory}><History aria-hidden /></Button>}
-        {onCreate && <Button type="button" variant="ghost" size="lg" aria-label="新建会话" title="新建会话" disabled={!agent || agentBlock !== null || creating} onClick={onCreate}>
+        {agent && !agent.shared && onModel && <div className="min-w-0 overflow-hidden">
+          <ModelPicker agent={agent} model={conversation?.model} disabled={composerLocked || sending || active || creating || !!conversation?.archived} onChange={onModel} />
+        </div>}
+        {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={!agent || agentBlock !== null || creating || uploading} onClick={onCreate}>
           {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
           <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
           <span className="hidden @min-[560px]:inline">新建会话</span>
+        </Button>}
+        {onHistory && <Button type="button" variant="ghost" size="icon-sm" aria-label={collapsed ? '展开会话记录' : '收起会话记录'}
+          title={collapsed ? '展开会话记录' : '收起会话记录'} onClick={onHistory}>
+          {collapsed ? <PanelRightOpen aria-hidden /> : <PanelRightClose aria-hidden />}
         </Button>}
       </div>
     </header>
     </div>
 
-    <div ref={messageAreaRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={messageAreaRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {!loading && messages.some(m => m.role === 'user') && <nav className="employee-outline" aria-label="本次会话目录" data-dismissed={outlineClosed}
+        onPointerLeave={() => setOutlineClosed(false)} onFocus={() => setOutlineClosed(false)}>
+        {messages.filter(m => m.role === 'user').map((m, i, questions) => {
+          const title = splitAttachments(m.text).text || '附件'
+          return <Button type="button" key={m.id} variant="ghost" size="sm" aria-label={'定位第 ' + (i + 1) + ' 轮 ' + title.slice(0, 60)}
+            onClick={event => {
+              viewportRef.current?.querySelector('[data-message-id="' + CSS.escape(m.id) + '"]')?.scrollIntoView({ block: 'start' })
+              event.currentTarget.blur()
+              setOutlineClosed(true)
+            }}>
+            <span className={cn('h-0.5 shrink-0 rounded-full', i === questions.length - 1 ? 'w-4 bg-foreground' : 'w-3 bg-muted-foreground')} />
+            <span className="employee-outline-label truncate">{i + 1}. {title.slice(0, 80)}</span>
+          </Button>
+        })}
+      </nav>}
       {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
@@ -576,13 +616,11 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
                   <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
-                  const previous = messages[index - 1]
                   const last = index === messages.length - 1
                   return <Fragment key={message.id}>
-                    {startsTimeGroup(message.createdAt, previous?.createdAt) && <MessageScrollerItem messageId={`time-${message.id}`} className={positioningVisibility}><Marker variant="separator" className="text-xs"><MarkerContent>{contactTime(message.createdAt, new Date(), true)}</MarkerContent></Marker></MessageScrollerItem>}
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
                     <MessageScrollerItem messageId={message.id} scrollAnchor={message.role === 'user'} className={positioningVisibility}>
-                      <ChatMessageRow message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} continuation={message.role === 'assistant' ? continuations?.[message.id] : undefined} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
+                      <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} continuation={message.role === 'assistant' ? continuations?.[message.id] : undefined} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -608,7 +646,9 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </MessageScrollerProvider>}
     </div>
 
-    {readOnly && agent
+    {conversation?.archived ? <div className="flex items-center justify-center gap-2 border-t p-3 text-sm">
+      此会话已归档<Button size="sm" variant="outline" onClick={onRestore}>恢复会话</Button>
+    </div> : readOnly && agent
       ? <div className="flex shrink-0 border-t border-border bg-background px-3 py-2 sm:px-4">
         <Alert variant="warning">
           <Lock aria-hidden />
@@ -633,24 +673,35 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           {onRemoveQueued && <Button type="button" variant="ghost" size="sm" aria-label="移除排队消息" onClick={onRemoveQueued}>移除</Button>}
         </CardContent>
       </Card>}
+      {uploading && <span role="status" className="text-xs text-muted-foreground">正在上传…</span>}
+      {parts.paths.length > 0 && <div className="flex max-h-24 flex-wrap gap-1 overflow-auto">
+        {parts.paths.map((path, i) => <Button key={path} type="button" variant="outline" size="sm" className="max-w-full"
+          title="从消息移除，工作空间保留文件" aria-label={'移除附件 ' + path.split('/').at(-1)}
+          onClick={() => onDraftChange(withAttachments(parts.text, parts.paths.filter((_, n) => i !== n)))}>
+          <Paperclip /><span className="truncate">{path.split('/').at(-1)}</span><X />
+        </Button>)}
+      </div>}
       <InputGroup>
+        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start">
+          <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
+        </InputGroupAddon>}
         <InputGroupTextarea
           ref={composerRef}
           id="employee-message"
           aria-label="发送消息"
           className="min-h-10"
-          value={draft}
+          value={parts.text}
           disabled={composerLocked}
           rows={1}
           placeholder={placeholder}
           title={composerHint}
           aria-describedby="employee-message-hint"
-          onChange={event => onDraftChange(event.target.value)}
+          onChange={event => onDraftChange(withAttachments(event.target.value, parts.paths))}
           onKeyDown={onComposerKeyDown}
         />
         <span id="employee-message-hint" className="sr-only">{composerHint}</span>
         <InputGroupAddon align="inline-end" className="self-end">
-          {active ? <Button type="button" variant="secondary" size="icon" aria-label="停止生成" title="停止生成" disabled={cancelling} onClick={onCancel}>
+          {active ? <Button type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button type="submit" size="icon" aria-label="发送" title="发送" disabled={!canSend}>
             {sending ? <Spinner /> : <Send aria-hidden />}

@@ -103,6 +103,9 @@ describe('数字员工地址栏里的当前会话', () => {
     expect(employeeConversationFromSearch('?c=%E4%BC%9A')).toBe('会')
     expect(employeeConversationFromSearch('')).toBe('')
     expect(employeeConversationFromSearch('?x=1')).toBe('')
+    expect(employeeConversationFromSearch('', 'prior')).toBe('prior')
+    expect(employeeConversationFromSearch('?agent=writer', 'prior')).toBe('')
+    expect(employeeConversationFromSearch('?c=link', 'prior')).toBe('link')
   })
 })
 
@@ -146,6 +149,14 @@ describe('数字员工读位置', () => {
 })
 
 describe('数字员工消息摘要', () => {
+  it('切回后列表先于事件流到达终态时补拉快照，活动期间则继续原游标', () => {
+    const running = conversation({ status: 'running' })
+    expect(employeeConversationNeedsSnapshot(running, conversation({ lastReplyId: 'a2' }))).toBe(true)
+    expect(employeeConversationNeedsSnapshot(running, conversation({ status: 'interrupted' }))).toBe(true)
+    expect(employeeConversationNeedsSnapshot(running, conversation({ status: 'waiting_input' }))).toBe(false)
+    expect(employeeConversationNeedsSnapshot(running, { ...running, preview: '增量' })).toBe(false)
+  })
+
   it('多行长文与列表摘要同口径，搜索结果稳定且不会误触发补拉', () => {
     const content = '　\n第一行\n第二行\n' + '长'.repeat(120) + '尾部关键词'
     const expected = '第一行 第二行 ' + '长'.repeat(92)

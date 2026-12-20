@@ -41,7 +41,7 @@ export function mergeEmployeeMessages(items: DigitalEmployeeMessage[], incoming:
 
 export function upsertEmployeeConversation(items: DigitalEmployeeConversation[], incoming: DigitalEmployeeConversation): DigitalEmployeeConversation[] {
   const next = items.some(item => item.id === incoming.id)
-    ? items.map(item => item.id === incoming.id ? { ...item, ...incoming } : item)
+    ? items.map(item => item.id === incoming.id ? incoming : item)
     : [incoming, ...items]
   return [...next].sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
 }
@@ -149,7 +149,7 @@ export function employeeAskRequirements(question: DigitalEmployeeAskQuestion): s
 /** 按提问 ID 合并：同一张表单只保留最新状态。 */
 export function upsertEmployeeAsk(items: DigitalEmployeeAsk[], incoming: DigitalEmployeeAsk): DigitalEmployeeAsk[] {
   return items.some(item => item.id === incoming.id)
-    ? items.map(item => item.id === incoming.id ? { ...item, ...incoming } : item)
+    ? items.map(item => item.id === incoming.id ? incoming : item)
     : [...items, incoming].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
 }
 

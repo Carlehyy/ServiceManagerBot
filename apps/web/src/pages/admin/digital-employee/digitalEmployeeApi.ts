@@ -8,6 +8,7 @@ export type EmployeeMessageStatus = 'complete' | 'running' | 'failed' | 'interru
 export type EmployeeEventId = string | number
 
 export interface DigitalEmployeeAgent {
+  defaultModel?: string
   id: string
   name: string
   description?: string
@@ -22,6 +23,10 @@ export interface DigitalEmployeeAgent {
 }
 
 export interface DigitalEmployeeConversation {
+  model?: string
+  lastFailed?: boolean
+  pinned?: boolean
+  archived?: boolean
   id: string
   agentId: string
   title: string
@@ -39,6 +44,7 @@ export interface DigitalEmployeeMessage {
   clientMessageId?: string
   role: 'user' | 'assistant' | 'system'
   text: string
+  elapsedMs?: number
   status: EmployeeMessageStatus
   createdAt: number
 }

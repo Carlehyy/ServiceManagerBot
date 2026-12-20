@@ -12,6 +12,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
+  SidebarTrigger,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuButton,
@@ -125,8 +126,9 @@ export function AppSidebar({ route, section = '', navigate, account, badges }: {
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
   return <Sidebar role="complementary" variant="inset">
-    <SidebarHeader className="h-16 shrink-0 justify-center">
+    <SidebarHeader className="h-16 shrink-0 flex-row items-center justify-between">
       <Brand inverse title={WORKSPACE_TITLE} compact />
+      <SidebarTrigger className="hidden md:inline-flex" aria-label="收起平台导航" title="收起平台导航" />
     </SidebarHeader>
     <SidebarContent>
       <Navigation
