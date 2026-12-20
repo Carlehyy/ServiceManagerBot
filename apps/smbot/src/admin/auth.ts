@@ -399,12 +399,6 @@ export class AuthService {
     return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
   }
 
-  /** 个人知识库口令不得与当前登录口令相同。只返回比较结果，不传出哈希。 */
-  matchesLoginPassword(userId: number, candidate: string): boolean {
-    const row = this.users().find((user) => user.id === userId)
-    return Boolean(row?.enabled && verifyPassword(candidate, row.passwordHash))
-  }
-
   /** 专用凭据签发与调用时实时重查；不返回密码哈希或任何会话信息。 */
   activeCredentialStamp(userId: number): { id: number; credentialsVersion: number } | null {
     const row = this.users().find((user) => user.id === userId)

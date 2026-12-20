@@ -32,19 +32,18 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   管理员：admin / knowledge-preview-admin（创建共享库、维护成员授权：/api/admin/knowledge/libraries）
- *   成员一：wx990081 / knowledge-preview-member（私人库开通 / 上传 / 检索 / 下载 / 删除）
+ *   成员一：wx990081 / knowledge-preview-member（私人库自动创建 / 上传 / 检索 / 下载 / 删除）
  *   成员二：wx990082 / knowledge-preview-member（验证共享库授权与库间隔离）
  * 成员用户名须符合 normalizePersonId 的 wx\d{6} 口径；两人在预置共享库里分别演示「可管理 / 可读」两档授权。
- * 私人库解锁口令由成员在界面自设（12–128 字符且不得与登录口令相同），例如：
- *   knowledge-preview-unlock-phrase
+ * 私人库在成员第一次加载知识库列表时自动创建，登录即可使用，无需开通或口令。
  * WeKnora 合成 API Key 只出现在本进程内存与临时目录配置里，不读真实环境，也不打印。
  * 临时目录里另备三份合成 TXT/MD 样例（upload-samples/），供浏览器上传时直接选择。
  *
  * 预置共享演示库（缺省开启，KNOWLEDGE_PREVIEW_SEED_SHARED=0 关闭）：启动后经真实平台 HTTP 接口
  * （登录 → 管理员建共享库并授权 → 成员上传）预置一个名字明显区别于手工创建的共享库，内含一份已完成文档
  * 和一份持续「解析中」的演示文档（桩对文件名含「长解析」的上传永不置为 completed）。它只服务无法在
- * GUI 里挑文件的运行环境：浏览器上传、再建一个共享库、开通私人库的验收路径都不受影响，两个成员的
- * 私人库也保持「未开通」初始态。
+ * GUI 里挑文件的运行环境：浏览器上传、再建一个共享库、自动使用私人库的验收路径都不受影响，两个成员的
+ * 私人库在首次加载列表时由平台自动创建。
  *
  * 端口默认动态分配；可用 KNOWLEDGE_PREVIEW_UI_PORT / _ADMIN_PORT / _CALLBACK_PORT / _WEKNORA_PORT
  * 固定回环端口。前端静态目录优先 KNOWLEDGE_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。
@@ -779,7 +778,7 @@ async function main(): Promise<void> {
     if (seededShared) {
       console.log(`  预置共享库：${SEED_SHARED_NAME}（${SEED_SHARED_DONE_FILE} 已完成；${SEED_SHARED_PROCESSING_FILE} 持续解析中；关闭用 KNOWLEDGE_PREVIEW_SEED_SHARED=0）`)
     }
-    console.log("  私人库解锁口令由成员在界面自设（≠登录口令，12–128 字符），例如：knowledge-preview-unlock-phrase")
+    console.log("  私人库由平台在成员首次加载列表时自动创建，登录即可使用，无需开通或口令")
     console.log(`  上传样例目录：${samplesDir}（${UPLOAD_SAMPLES.map((sample) => sample.file).join("、")}）`)
     console.log("  建议检索词：预览排障 / 预览交接 / 预览常见问题（上传样例后按内容命中）")
     console.log(`  WeKnora 桩：${stubOrigin}（合成 Key × 2 → 私人/共享两个内存租户；上传约 ${PARSE_DONE_MS}ms 完成，删除约 ${DELETE_DONE_MS}ms 生效）`)

@@ -7,32 +7,27 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/r
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import {
-  changePrivatePassphrase, downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
-  lockPrivateLibrary, openPrivateLibrary, removeKnowledgeDocument, searchKnowledgeLibrary,
-  unlockPrivateLibrary, uploadKnowledgeDocument,
+  downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
+  removeKnowledgeDocument, searchKnowledgeLibrary, uploadKnowledgeDocument,
   type KnowledgeDocument, type KnowledgeLibrariesResult, type KnowledgeLibrary, type KnowledgeSearchResult,
 } from './memberApi'
 import {
   createRequestLane, dialogFocusTarget, documentsSignature, documentRemoveEntry, findKnowledgeLibrary,
   hasSettlingDocuments, isAccessLostError, KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage,
-  knowledgeFileProblem, libraryEntry, libraryRows, MAX_TIMER_DELAY_MS, needsPrivateSetup, nowEpochMs,
-  PRIVATE_UNLOCK_MINUTES, resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, type MemberOperation, type RequestLane,
+  knowledgeFileProblem, libraryRows, resolveLibrariesApply, searchQueryProblem, type MemberOperation, type RequestLane,
 } from './memberFlow'
 import { pickKnowledgeFile, saveKnowledgeDownload } from './memberFiles'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
-import {
-  PrivatePassphraseDialog, RemoveDocumentDialog, SharedUploadDialog,
-  type DialogError, type PrivateDialogMode, type PrivatePassphraseValues,
-} from './MemberDialogs'
+import { RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
 
 /**
- * 知识治理（成员）：第一次进入时直接设置口令，提交后自动创建并解锁私人库；共享库由平台管理员授权。
+ * 知识治理（成员）：登录即用，私人库由平台在第一次加载列表时自动建好；共享库由平台管理员授权。
  * 选中一个库后可以上传资料、查看解析进度、检索片段并下载原文。
  *
  * 内容隔离靠三条规则：
- * 1. 每条数据道（知识库列表、资料、检索）带代次：新请求顶掉旧请求，切库、锁定、退出登录后在途的一律作废；
- * 2. 私人库只要不再处于已解锁（手动锁定、到期、服务端拒绝、刷新后发现已锁定），内容立刻清空；
- * 3. 口令、检索词和内容只在内存里：不写浏览器存储，不进地址栏，离开页面即清。
+ * 1. 每条数据道（知识库列表、资料、检索）带代次：新请求顶掉旧请求，切库、退出登录后在途的一律作废；
+ * 2. 服务端不再放行当前库（撤权、内容不存在、登录态失效）时，内容立刻清空；
+ * 3. 检索词和内容只在内存里：不写浏览器存储，不进地址栏，离开页面即清。
  */
 
 type CloseAutoFocus = ComponentProps<typeof DialogContent>['onCloseAutoFocus']
@@ -104,12 +99,8 @@ interface Runtime {
   busy: MemberOperation
   selection: string | null
   librariesData: KnowledgeLibrariesResult | null
-  /** 设置口令或解锁成功后，列表回来时直接进入私人库。 */
-  selectPrivateAfterLoad: boolean
-  /** 本次进入页面是否已经自动弹出过「设置口令」；关掉之后不再反复弹，可从列表入口重新打开。 */
-  setupOffered: boolean
-  /** 对话框关闭后把焦点交给这个元素（成功后触发它的按钮已经换掉）。 */
-  focusAfterDialog: string | null
+  /** 首次加载后是否已经自动选中过私人库：只自动选一次，之后尊重成员自己的选择。 */
+  autoPickedPrivate: boolean
   pollSignature: string
   stalledPolls: number
   lastSearch: { status: 'ready' | 'error'; query: string } | null
@@ -119,10 +110,6 @@ interface Runtime {
   removeEntry: string | null
   /** 删除已提交：那一行随即消失或被禁用，关闭确认框时把焦点交给资料区标题。 */
   removeFocusTitle: boolean
-  /** 打开私人库弹窗的入口（设置口令、解锁或修改口令）：取消时把焦点交还给当前宽度下看得见的那个。 */
-  dialogEntry: string | null
-  /** 已经处理过的解锁到期时刻：同一个到期时刻只清一次内容、只刷新一次。 */
-  expiryHandled: number | null
 }
 
 function createRuntime(): Runtime {
@@ -142,9 +129,7 @@ function createRuntime(): Runtime {
     busy: null,
     selection: null,
     librariesData: null,
-    selectPrivateAfterLoad: false,
-    setupOffered: false,
-    focusAfterDialog: null,
+    autoPickedPrivate: false,
     pollSignature: '',
     stalledPolls: 0,
     lastSearch: null,
@@ -152,8 +137,6 @@ function createRuntime(): Runtime {
     removeTarget: null,
     removeEntry: null,
     removeFocusTitle: false,
-    dialogEntry: null,
-    expiryHandled: null,
   }
 }
 
@@ -168,8 +151,6 @@ export function KnowledgePage() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [operationError, setOperationError] = useState('')
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [dialog, setDialog] = useState<PrivateDialogMode | null>(null)
-  const [dialogError, setDialogError] = useState<DialogError | null>(null)
   const [uploadTarget, setUploadTargetState] = useState<UploadTarget | null>(null)
   const [uploadError, setUploadError] = useState('')
   const [removeTarget, setRemoveTargetState] = useState<KnowledgeDocument | null>(null)
@@ -178,14 +159,6 @@ export function KnowledgePage() {
 
   /** 请求知识库列表重新同步。经状态触发，回调之间不互相引用，避免闭包成环。 */
   const requestLibrariesReload = useCallback(() => { setLibrariesReload(value => value + 1) }, [])
-
-  const openDialog = useCallback((mode: PrivateDialogMode) => {
-    if (!rt.mounted || rt.busy !== null) return
-    rt.focusAfterDialog = null
-    rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)
-    setDialogError(null)
-    setDialog(mode)
-  }, [rt])
 
   const focusElement = useCallback((id: string) => {
     // 等这一帧提交完再看：原来的焦点元素被清掉了（按钮随内容消失）才接住焦点，落回页面顶部；
@@ -240,40 +213,18 @@ export function KnowledgePage() {
     setRemoveError('')
   }, [rt])
 
-/** 放弃当前选择的原因，决定告诉成员发生了什么。 */
-type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
-
-/** 放弃当前选择：内容清空，并按原因告诉成员发生了什么。 */
-  const dropSelection = useCallback((reason: DropReason) => {
+/** 放弃当前选择：内容清空，并提示成员重新选择。 */
+  const dropSelection = useCallback(() => {
     clearContent()
     rt.selection = null
     setSelection(null)
     focusElement('knowledge-library-heading')
-    if (reason === 'expired') {
-      setNotice({
-        variant: 'info',
-        title: '我的知识库已锁定',
-        message: `解锁时长已到期（${PRIVATE_UNLOCK_MINUTES} 分钟），或登录状态发生了变化。需要继续使用时重新解锁。`,
-      })
-    } else if (reason === 'changed') {
-      setNotice({
-        variant: 'info',
-        title: '口令已修改，我的知识库已重新锁定',
-        message: '修改口令后，之前的解锁全部失效。需要继续使用时用新口令解锁。',
-      })
-    } else if (reason === 'revoked') {
-      setNotice({
-        variant: 'warning',
-        title: '知识库已不可用',
-        message: '授权可能已变更，或内容已不存在。请刷新知识库列表后重新选择。',
-      })
-    }
+    setNotice({
+      variant: 'warning',
+      title: '知识库已不可用',
+      message: '授权可能已变更，或内容已不存在。请刷新知识库列表后重新选择。',
+    })
   }, [clearContent, focusElement, rt])
-
-  /** 当前选中的是不是私人库：同一个「不再放行」对私人库意味着重新锁定，对共享库意味着授权有变。 */
-  const privateSelected = useCallback((libraryId: string): boolean => {
-    return rt.librariesData?.private.library?.id === libraryId
-  }, [rt])
 
   /**
    * 请求被服务端拒绝后的状态同步：已经不放行这个选择时内容立即清掉，
@@ -284,14 +235,14 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     const code = knowledgeErrorCode(error)
     if (isAccessLostError(error)) {
       // 登录失效（login_required）已由壳层接管回到登录页：这里只清内容，不再发请求。
-      dropSelection(code === 'login_required' || code === 'unauthorized' ? 'locked' : privateSelected(libraryId) ? 'expired' : 'revoked')
+      dropSelection()
       if (code !== 'login_required' && code !== 'unauthorized') requestLibrariesReload()
       return
     }
     if (code === 'revision_conflict' || code === 'library_pending' || code === 'knowledge_unavailable') {
       requestLibrariesReload()
     }
-  }, [dropSelection, privateSelected, requestLibrariesReload, rt])
+  }, [dropSelection, requestLibrariesReload, rt])
 
   const loadDocuments = useCallback(async (silent = false) => {
     const libraryId = rt.selection
@@ -345,20 +296,20 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   }, [clearContent, focusElement, loadDocuments, rt])
 
   const applyLibraries = useCallback((result: KnowledgeLibrariesResult) => {
-    const plan = resolveLibrariesApply(rt.selection, result, rt.selectPrivateAfterLoad)
-    // 要按刷新前的快照判断原来选的是不是私人库：锁定后服务端不再返回它的库信息。
-    const wasPrivate = rt.selection !== null && privateSelected(rt.selection)
-    rt.selectPrivateAfterLoad = false
+    const plan = resolveLibrariesApply(rt.selection, result)
     rt.librariesData = result
     setLibraries({ data: result, loading: false, refreshing: false, error: '' })
-    if (plan.type === 'pick') {
-      // 刚设置口令或解锁成功：直接进入私人库。
-      selectLibrary(plan.libraryId, true)
-    } else if (plan.type === 'drop') {
-      // 服务端不再承认这个选择（授权被撤，或私人库已重新锁定）：不保留它，内容随之清空。
-      dropSelection(wasPrivate ? 'expired' : 'revoked')
+    if (plan.type === 'drop') {
+      // 服务端不再承认这个选择（授权被撤或库不可用）：不保留它，内容随之清空。
+      dropSelection()
+      return
     }
-  }, [dropSelection, privateSelected, rt, selectLibrary])
+    // 第一次加载：自动选中自己的私人库，登录进来就能直接使用。
+    if (rt.selection === null && !rt.autoPickedPrivate && result.private.state === 'ready' && result.private.library) {
+      rt.autoPickedPrivate = true
+      selectLibrary(result.private.library.id)
+    }
+  }, [dropSelection, rt, selectLibrary])
 
   const loadLibraries = useCallback(async () => {
     if (!rt.mounted) return
@@ -375,8 +326,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     } catch (error) {
       if (!rt.mounted || !rt.libraries.isCurrent(ticket) || controller.signal.aborted) return
       rt.librariesAbort = null
-      // 设置口令或解锁后列表没拉回来：不再自动进入私人库，由成员按刷新后的状态继续。
-      rt.selectPrivateAfterLoad = false
       const message = knowledgeErrorMessage(error, '知识库列表加载失败，请稍后重试')
       setLibraries(current => ({
         data: current.data,
@@ -422,15 +371,10 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     rt.busy = null
     rt.selection = null
     rt.librariesData = null
-    rt.selectPrivateAfterLoad = false
-    rt.setupOffered = false
-    rt.focusAfterDialog = null
-    rt.dialogEntry = null
+    rt.autoPickedPrivate = false
     clearContent()
     setSelection(null)
     setPending(null)
-    setDialog(null)
-    setDialogError(null)
     setNotice(null)
     setLibraries(LIBRARIES_INITIAL)
   }, [clearContent, rt])
@@ -461,13 +405,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     if (librariesReload > 0) void loadLibraries()
   }, [librariesReload, loadLibraries])
 
-  /** 第一次进入或私人库还没有设置口令：直接弹出「设置口令」，不用先找入口；本次进入只自动弹一次。 */
-  useEffect(() => {
-    if (!needsPrivateSetup(libraries.data, rt.setupOffered)) return
-    rt.setupOffered = true
-    openDialog('setup')
-  }, [libraries.data, openDialog, rt])
-
   const pollingPaused = documents.status !== 'ready' || documents.refreshing || documents.error !== '' || documents.stalled
     || !hasSettlingDocuments(documents.documents)
 
@@ -488,43 +425,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     }
   }, [documents, loadDocuments, pollingPaused])
 
-  const privateView = libraries.data?.private
-  const privateExpiresAt = privateView?.state === 'unlocked' ? privateView.expiresAt : undefined
-
-  /** 私人库到期：到点先清内容，再按服务端状态刷新，不让内容在本机认定的到期时刻之后继续显示。 */
-  useEffect(() => {
-    if (privateExpiresAt === undefined) return
-    // 同一个到期时刻只处理一次：刷新回来还是它（例如本机时钟偏快）时不再反复清空、反复刷新。
-    if (rt.expiryHandled === privateExpiresAt) return
-    const expire = () => {
-      if (rt.expiryHandled === privateExpiresAt) return
-      rt.expiryHandled = privateExpiresAt
-      if (rt.selection !== null && privateSelected(rt.selection)) dropSelection('expired')
-      requestLibrariesReload()
-    }
-    // 时钟只在副作用里读。
-    const delay = unlockRemainingMs(privateExpiresAt, nowEpochMs())
-    if (delay !== null && delay <= 0) {
-      // 已经过期的解锁证明：内容立即清掉，从干净的状态开始。
-      expire()
-      return
-    }
-    const timer = window.setTimeout(expire, Math.min(delay ?? MAX_TIMER_DELAY_MS, MAX_TIMER_DELAY_MS))
-    const onVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return
-      const remaining = unlockRemainingMs(privateExpiresAt, nowEpochMs())
-      if (remaining !== null && remaining <= 0) {
-        window.clearTimeout(timer)
-        expire()
-      }
-    }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [dropSelection, privateExpiresAt, privateSelected, requestLibrariesReload, rt])
-
   // ---------- 操作 ----------
 
   const begin = (operation: Exclude<MemberOperation, null>): boolean => {
@@ -537,89 +437,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   const end = () => {
     rt.busy = null
     if (rt.mounted) setPending(null)
-  }
-
-  const closeDialog = (open: boolean) => {
-    if (open) return
-    setDialog(null)
-    setDialogError(null)
-  }
-
-  /**
-   * 设置口令或解锁成功后入口已经换掉：焦点交给选中库的标题。取消时交还给入口——宽屏表格与窄屏列表各有一个，
-   * 取当前宽度下看得见的那个；入口不可用就交给知识库的标题。
-   */
-  const dialogCloseFocus: CloseAutoFocus = event => {
-    const target = dialogFocusTarget(document,
-      rt.focusAfterDialog ? document.getElementById(rt.focusAfterDialog) : null,
-      rt.dialogEntry, document.getElementById('knowledge-libraries-heading'))
-    rt.focusAfterDialog = null
-    rt.dialogEntry = null
-    if (!target) return
-    event.preventDefault()
-    target.focus({ preventScroll: true })
-  }
-
-  const submitPassphrase = async (values: PrivatePassphraseValues) => {
-    const mode = dialog
-    if (!mode) return
-    const operation: Exclude<MemberOperation, null> = mode === 'setup' ? 'open' : mode === 'unlock' ? 'unlock' : 'change'
-    if (!begin(operation)) return
-    setDialogError(null)
-    try {
-      if (mode === 'setup') await openPrivateLibrary(values.passphrase)
-      else if (mode === 'unlock') await unlockPrivateLibrary(values.passphrase)
-      else await changePrivatePassphrase(values.currentPassphrase, values.passphrase)
-      if (!rt.mounted) return
-      setDialog(null)
-      setDialogError(null)
-      if (mode === 'change') {
-        toast.success('口令已修改')
-        // 修改口令会让之前的解锁全部失效：不等刷新回来，旧内容立刻隐藏。
-        if (rt.selection !== null && privateSelected(rt.selection)) dropSelection('changed')
-      } else {
-        rt.selectPrivateAfterLoad = true
-        rt.focusAfterDialog = 'knowledge-library-heading'
-        toast.success(mode === 'setup' ? '我的知识库已创建并解锁' : '我的知识库已解锁')
-      }
-      requestLibrariesReload()
-    } catch (error) {
-      if (!rt.mounted) return
-      setDialogError({
-        code: knowledgeErrorCode(error),
-        message: knowledgeErrorMessage(error, mode === 'setup' ? '设置失败，请稍后重试' : mode === 'unlock' ? '解锁失败，请稍后重试' : '口令修改失败，请稍后重试'),
-      })
-      // 传输不安全、服务不可用或状态已变：刷新列表，让这一行显示真实状态。
-      const code = knowledgeErrorCode(error)
-      if (code === 'secure_transport_required' || code === 'knowledge_unavailable' || code === 'not_found'
-        || code === 'revision_conflict' || code === 'library_pending') {
-        requestLibrariesReload()
-      }
-    } finally {
-      end()
-    }
-  }
-
-  const lockPrivate = async () => {
-    // 只有选中的是已解锁的私人库时才有这个动作；其它情况一律不发请求。
-    if (rt.selection === null || rt.librariesData?.private.library?.id !== rt.selection || !begin('lock')) return
-    const token = rt.content.token()
-    setOperationError('')
-    try {
-      await lockPrivateLibrary()
-      if (!rt.mounted || !rt.content.isLive(token)) return
-      dropSelection('locked')
-      toast.success('我的知识库已锁定')
-      requestLibrariesReload()
-    } catch (error) {
-      if (!rt.mounted || !rt.content.isLive(token)) return
-      setOperationError(knowledgeErrorMessage(error, '锁定失败，请稍后重试'))
-      // 已经不在解锁状态：按服务端状态刷新这一行。
-      const code = knowledgeErrorCode(error)
-      if (code === 'not_found' || code === 'invalid_passphrase') requestLibrariesReload()
-    } finally {
-      end()
-    }
   }
 
   const uploadFile = async (libraryId: string, file: File, fromDialog: boolean) => {
@@ -663,7 +480,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
       if (rt.mounted && rt.content.isLive(token)) setOperationError('无法打开文件选择框，请更换浏览器后重试')
       return
     }
-    // 选择文件期间可能已经切库、锁定或退出登录：这次选择作废，不把文件传到别的库。
+    // 选择文件期间可能已经切库或退出登录：这次选择作废，不把文件传到别的库。
     if (!rt.mounted || !rt.content.isLive(token) || rt.selection !== libraryId || rt.busy !== null) return
     if (!file) return
     const problem = knowledgeFileProblem(file, rt.documentCount)
@@ -765,7 +582,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     setDownloadingId(documentId)
     try {
       const file = await downloadKnowledgeDocument(libraryId, documentId, documentName, controller.signal)
-      // 切库、锁定或退出登录之后才到达的文件不再存到本机。
+      // 切库或退出登录之后才到达的文件不再存到本机。
       if (!rt.mounted || !rt.content.isLive(token)) return
       saveKnowledgeDownload(file.blob, file.filename)
     } catch (error) {
@@ -792,7 +609,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   const data = libraries.data
   const rows = data ? libraryRows(data, selection) : []
   const selected = data ? findKnowledgeLibrary(data, selection) : null
-  const expiresAt = selected?.kind === 'private' ? privateExpiresAt : undefined
   const busy = pending !== null
   const documentCount = documents.status === 'ready' ? documents.documents.length : 0
   const documentsOutcome: DocumentsOutcome = documents.status === 'idle'
@@ -833,19 +649,14 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
       busy={busy}
       onRetry={() => void loadLibraries()}
       onUse={library => selectLibrary(library.id)}
-      onOpen={() => openDialog('setup')}
-      onUnlock={() => openDialog('unlock')}
     />
 
     <LibraryFrame
       library={selected}
-      expiresAt={expiresAt}
       busy={busy}
       pending={pending}
       uploadBlocked={documentCount >= KNOWLEDGE_DOCUMENT_LIMIT}
       operationError={operationError}
-      onLock={() => void lockPrivate()}
-      onChangePassphrase={() => openDialog('change')}
       onUpload={() => void startUpload()}
     >
       <SearchPanel
@@ -871,17 +682,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
       />
     </LibraryFrame>
 
-    <PrivatePassphraseDialog
-      mode={dialog ?? 'unlock'}
-      open={dialog !== null}
-      busy={pending === 'open' || pending === 'unlock' || pending === 'change'}
-      error={dialogError}
-      returnFocusTo={() => document.getElementById('knowledge-libraries-heading')}
-      onCloseAutoFocus={dialogCloseFocus}
-      onOpenChange={closeDialog}
-      onSubmit={values => void submitPassphrase(values)}
-      onClearError={() => setDialogError(null)}
-    />
     <SharedUploadDialog
       open={uploadTarget !== null}
       libraryName={uploadTarget?.libraryName ?? ''}

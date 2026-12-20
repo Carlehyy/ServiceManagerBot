@@ -3,11 +3,11 @@
  *
  * 错误统一成 KnowledgeApiError：只保留服务端的 code 与 HTTP 状态。服务端随错误返回的说明文字
  * 一律不进入界面（界面只显示本地文案），所以这里也不把它挂到 Error 上。
- * 检索词与口令只走请求体，不进地址栏；请求一律 `no-store`，私人库的响应不落浏览器缓存。
+ * 检索词只走请求体，不进地址栏；请求一律 `no-store`，私人库的响应不落浏览器缓存。
  */
 export const KNOWLEDGE_PATH = '/api/knowledge'
 
-const PRIVATE_STATES = ['unopened', 'locked', 'unlocked', 'unavailable'] as const
+const PRIVATE_STATES = ['ready', 'unavailable'] as const
 
 export type KnowledgeLibraryKind = 'private' | 'shared'
 
@@ -20,14 +20,12 @@ export interface KnowledgeLibrary {
   canManage: boolean
 }
 
-export type PrivateLibraryState = 'unopened' | 'locked' | 'unlocked' | 'unavailable'
+export type PrivateLibraryState = 'ready' | 'unavailable'
 
 export interface PrivateLibraryView {
   state: PrivateLibraryState
-  /** 待设置口令或暂不可用时没有库。 */
+  /** 暂不可用（建库结果待核对）时没有库；可用时一定有库。 */
   library?: KnowledgeLibrary
-  /** 已解锁时的到期时刻（epoch 毫秒）；服务端未给出时缺省。 */
-  expiresAt?: number
 }
 
 export interface KnowledgeLibrariesResult {
@@ -145,20 +143,19 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
 
 /**
  * 归一知识库列表。畸形或无法识别的内容一律往「不可用」收：
- * 缺少私人库分区、状态不认识、已解锁却没有库，都按 unavailable 处理，不给出设置口令或使用入口。
+ * 缺少私人库分区、状态不认识、可用却没有库，都按 unavailable 处理，不给使用入口。
  */
 export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
   const source = isRecord(raw) ? raw : {}
   const section = isRecord(source.private) ? source.private : {}
   const rawState = PRIVATE_STATES.find(state => state === section.state)
   const library = readLibrary(section.library, 'private')
-  const state: PrivateLibraryState = rawState === undefined || (rawState === 'unlocked' && !library) ? 'unavailable' : rawState
+  const state: PrivateLibraryState = rawState === undefined || (rawState === 'ready' && !library) ? 'unavailable' : rawState
   const shared = Array.isArray(source.shared)
     ? source.shared.map(item => readLibrary(item, 'shared')).filter((item): item is KnowledgeLibrary => item !== undefined)
     : []
-  const expiresAt = typeof section.expiresAt === 'number' && Number.isFinite(section.expiresAt) ? section.expiresAt : undefined
   return {
-    private: { state, ...(library ? { library } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}) },
+    private: { state, ...(library ? { library } : {}) },
     shared,
   }
 }
@@ -206,25 +203,6 @@ export async function listKnowledgeLibraries(signal?: AbortSignal): Promise<Know
 
 export async function listKnowledgeDocuments(libraryId: string, signal?: AbortSignal): Promise<KnowledgeDocument[]> {
   return readKnowledgeDocuments(await send(`${libraryPath(libraryId)}/documents`, { method: 'GET', signal }))
-}
-
-export async function openPrivateLibrary(passphrase: string): Promise<{ ok: true }> {
-  return expectOk(await send(`${KNOWLEDGE_PATH}/private/open`, { method: 'POST', json: { passphrase } })) as { ok: true }
-}
-
-export async function unlockPrivateLibrary(passphrase: string): Promise<{ ok: true }> {
-  return expectOk(await send(`${KNOWLEDGE_PATH}/private/unlock`, { method: 'POST', json: { passphrase } })) as { ok: true }
-}
-
-export async function lockPrivateLibrary(): Promise<{ ok: true }> {
-  return expectOk(await send(`${KNOWLEDGE_PATH}/private/lock`, { method: 'POST', json: {} })) as { ok: true }
-}
-
-export async function changePrivatePassphrase(currentPassphrase: string, newPassphrase: string): Promise<{ ok: true }> {
-  return expectOk(await send(`${KNOWLEDGE_PATH}/private/change-passphrase`, {
-    method: 'POST',
-    json: { currentPassphrase, newPassphrase },
-  })) as { ok: true }
 }
 
 /** 单个文件的原始二进制上传：文件名放在请求头，正文就是文件本身。 */

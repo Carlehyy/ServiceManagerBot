@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  changePrivatePassphrase, downloadFilename, downloadKnowledgeDocument, KnowledgeApiError,
-  knowledgeDocumentDownloadUrl, listKnowledgeDocuments, listKnowledgeLibraries, lockPrivateLibrary,
-  openPrivateLibrary, readKnowledgeLibraries, removeKnowledgeDocument, searchKnowledgeLibrary,
-  unlockPrivateLibrary, uploadKnowledgeDocument,
+  downloadFilename, downloadKnowledgeDocument, KnowledgeApiError,
+  knowledgeDocumentDownloadUrl, listKnowledgeDocuments, listKnowledgeLibraries,
+  readKnowledgeLibraries, removeKnowledgeDocument, searchKnowledgeLibrary, uploadKnowledgeDocument,
 } from './memberApi'
 import { knowledgeErrorMessage } from './memberFlow'
 
@@ -20,7 +19,7 @@ const headerOf = (init: RequestInit, name: string) => new Headers(init.headers).
 
 const librariesPayload = {
   ok: true,
-  private: { state: 'unlocked', library: { id: LIBRARY, name: '我的知识库', description: '', kind: 'private', canManage: true }, expiresAt: 1_800_000_000_000 },
+  private: { state: 'ready', library: { id: LIBRARY, name: '我的知识库', description: '', kind: 'private', canManage: true } },
   shared: [{ id: 'shared-1', name: '网点服务规范', description: '团队共用', kind: 'shared', canManage: false }],
 }
 
@@ -39,39 +38,9 @@ describe('成员知识库请求封装', () => {
     expect(init.credentials).toBe('same-origin')
     expect(init.cache).toBe('no-store')
     expect(init.signal).toBe(controller.signal)
-    expect(result.private.state).toBe('unlocked')
-    expect(result.private.expiresAt).toBe(1_800_000_000_000)
+    expect(result.private.state).toBe('ready')
+    expect(result.private.library?.id).toBe(LIBRARY)
     expect(result.shared).toHaveLength(1)
-  })
-
-  it('私人库写操作：口令只进请求体，字段名与路径固定；锁定发送空对象', async () => {
-    // 每次调用都给一个新的 Response：响应体只能读一次。
-    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ ok: true }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await openPrivateLibrary('synthetic-passphrase-1')
-    expect(lastCall(fetchMock)[0]).toBe('/api/knowledge/private/open')
-    expect(JSON.parse(lastCall(fetchMock)[1].body as string)).toEqual({ passphrase: 'synthetic-passphrase-1' })
-
-    await unlockPrivateLibrary('synthetic-passphrase-1')
-    expect(lastCall(fetchMock)[0]).toBe('/api/knowledge/private/unlock')
-    expect(JSON.parse(lastCall(fetchMock)[1].body as string)).toEqual({ passphrase: 'synthetic-passphrase-1' })
-
-    await lockPrivateLibrary()
-    expect(lastCall(fetchMock)[0]).toBe('/api/knowledge/private/lock')
-    expect(lastCall(fetchMock)[1].method).toBe('POST')
-    expect(JSON.parse(lastCall(fetchMock)[1].body as string)).toEqual({})
-
-    await changePrivatePassphrase('synthetic-current-1', 'synthetic-replaced-1')
-    expect(lastCall(fetchMock)[0]).toBe('/api/knowledge/private/change-passphrase')
-    expect(JSON.parse(lastCall(fetchMock)[1].body as string)).toEqual({ currentPassphrase: 'synthetic-current-1', newPassphrase: 'synthetic-replaced-1' })
-
-    // 口令从未进地址栏：所有请求路径都不含口令内容。
-    for (const [url] of fetchMock.mock.calls as Array<[string]>) expect(url).not.toContain('synthetic-')
-    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
-      expect(init.method).toBe('POST')
-      expect(headerOf(init, 'content-type')).toBe('application/json')
-    }
   })
 
   it('资料列表与删除：路径里的 ID 一律编码，不接受任意上游标识', async () => {
@@ -145,14 +114,14 @@ describe('成员知识库请求封装', () => {
 
 describe('成员知识库错误归一', () => {
   it('HTTP 失败与 2xx 里的 {ok:false} 都归一成带 code 的错误，且不携带服务端说明文字', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: false, code: 'invalid_passphrase', error: '服务端内部说明 <b>x</b>' }, 403)))
-    const failed = openPrivateLibrary('synthetic-passphrase-1')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: false, code: 'secure_transport_required', error: '服务端内部说明 <b>x</b>' }, 403)))
+    const failed = listKnowledgeLibraries()
     await expect(failed).rejects.toBeInstanceOf(KnowledgeApiError)
     const error = await failed.catch((reason: unknown) => reason as KnowledgeApiError) as KnowledgeApiError
-    expect(error.code).toBe('invalid_passphrase')
+    expect(error.code).toBe('secure_transport_required')
     expect(error.status).toBe(403)
     expect(error.message).not.toContain('服务端内部说明')
-    expect(knowledgeErrorMessage(error, '兜底')).toBe('口令不正确，请重新输入')
+    expect(knowledgeErrorMessage(error, '兜底')).toContain('安全传输')
 
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: false, code: 'rate_limited', error: 'slow down' }, 200)))
     await expect(listKnowledgeLibraries()).rejects.toMatchObject({ code: 'rate_limited', status: 200 })
@@ -176,30 +145,30 @@ describe('成员知识库错误归一', () => {
 
   it('写接口没有明确的 ok:true 不算成功', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({})))
-    await expect(lockPrivateLibrary()).rejects.toMatchObject({ code: 'bad_response' })
+    await expect(removeKnowledgeDocument(LIBRARY, DOCUMENT)).rejects.toMatchObject({ code: 'bad_response' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
     await expect(removeKnowledgeDocument(LIBRARY, DOCUMENT)).rejects.toMatchObject({ code: 'bad_response' })
   })
 })
 
 describe('成员知识库响应收口', () => {
-  it('私人库分区缺失、状态不认识、已解锁却没有库，都按暂不可用处理', () => {
+  it('私人库分区缺失、状态不认识、可用却没有库，都按暂不可用处理', () => {
     expect(readKnowledgeLibraries(null).private.state).toBe('unavailable')
     expect(readKnowledgeLibraries({ ok: true, private: { state: 'someday' }, shared: [] }).private.state).toBe('unavailable')
-    expect(readKnowledgeLibraries({ ok: true, private: { state: 'unlocked' }, shared: [] }).private).toEqual({ state: 'unavailable' })
-    expect(readKnowledgeLibraries({ ok: true, private: { state: 'locked' }, shared: [] }).private).toEqual({ state: 'locked' })
-    expect(readKnowledgeLibraries({ ok: true, private: { state: 'unopened' }, shared: 'not-a-list' }).shared).toEqual([])
+    expect(readKnowledgeLibraries({ ok: true, private: { state: 'ready' }, shared: [] }).private).toEqual({ state: 'unavailable' })
+    expect(readKnowledgeLibraries({ ok: true, private: { state: 'unavailable' }, shared: [] }).private).toEqual({ state: 'unavailable' })
+    expect(readKnowledgeLibraries({ ok: true, private: { state: 'unavailable' }, shared: 'not-a-list' }).shared).toEqual([])
   })
 
   it('库的权限缺省按只读；有一处说共享就按共享提示；畸形条目跳过', () => {
-    const result = readKnowledgeLibraries({ ok: true, private: { state: 'unopened' }, shared: [
+    const result = readKnowledgeLibraries({ ok: true, private: { state: 'unavailable' }, shared: [
       { id: 'a', name: '缺权限字段' },
       { id: 'b', name: '维护库', canManage: true },
       { id: 'c', name: '私人标记出现在共享名单', kind: 'private', canManage: true },
       { name: '缺 id' },
     ] })
     expect(result.shared.map(library => [library.canManage, library.kind])).toEqual([[false, 'shared'], [true, 'shared'], [true, 'shared']])
-    expect(readKnowledgeLibraries({ private: { state: 'unlocked', library: { id: 'p', name: 'x', kind: 'shared' } } }).private.library?.kind).toBe('shared')
+    expect(readKnowledgeLibraries({ private: { state: 'ready', library: { id: 'p', name: 'x', kind: 'shared' } } }).private.library?.kind).toBe('shared')
   })
 
   it('资料与检索结果整体不是数组算坏响应；单条资料状态不认识按 unknown', async () => {

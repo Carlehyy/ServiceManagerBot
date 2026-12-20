@@ -11,8 +11,6 @@ import {
   type PrivateLibraryState,
 } from './memberApi'
 
-export const PASSPHRASE_MIN = 12
-export const PASSPHRASE_MAX = 128
 export const KNOWLEDGE_FILE_MAX_BYTES = 10 * 1024 * 1024
 export const KNOWLEDGE_FILE_EXTENSIONS = ['pdf', 'docx', 'txt', 'md'] as const
 export const KNOWLEDGE_FILE_ACCEPT = KNOWLEDGE_FILE_EXTENSIONS.map(extension => `.${extension}`).join(',')
@@ -26,23 +24,15 @@ export const KNOWLEDGE_FILE_NAME_MAX = 180
 const FILE_NAME_FORBIDDEN = /[<>:"/\\|?*\p{Cf}]/u
 /** 检索词的输入上限：输入框按它限长，提交前再按码点核对一次。 */
 export const KNOWLEDGE_SEARCH_MAX = 200
-/** 解锁的有效时长，只用于文案；真正的到期时刻以服务端的 expiresAt 为准。 */
-export const PRIVATE_UNLOCK_MINUTES = 30
 export const DEFAULT_PRIVATE_LIBRARY_NAME = '我的知识库'
-/** setTimeout 的最大延时，超过它定时器会被浏览器当成 1 毫秒立即触发。 */
-export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
-
-/** 当前时刻（epoch 毫秒）。只在事件处理与副作用里调用，渲染期间不读时钟。 */
-export const nowEpochMs = (): number => Date.now()
 
 // ---------- 弹窗关闭后的焦点去处 ----------
 
 /**
- * 弹窗入口的标记：宽屏表格与窄屏列表各有一个的按钮（设置口令、解锁、修改口令、某份资料的删除）都带上它，
- * 关闭弹窗时按值找到当前宽度下看得见的那个。值由下面两个函数给出，不直接拼属性选择器。
+ * 弹窗入口的标记：宽屏表格与窄屏列表各有一个的删除按钮带上它，
+ * 关闭弹窗时按值找到当前宽度下看得见的那个。值由下面的函数给出，不直接拼属性选择器。
  */
 export const KNOWLEDGE_ENTRY_ATTR = 'data-knowledge-entry'
-export const libraryEntry = (action: 'open' | 'unlock' | 'change'): string => `library-${action}`
 export const documentRemoveEntry = (documentId: string): string => `document-remove:${documentId}`
 
 /**
@@ -65,49 +55,6 @@ export function dialogFocusTarget(
   if (preferred) return preferred
   const usable = entry ? visibleEntry(root, entry) : null
   return usable && !usable.disabled ? usable : heading
-}
-
-// ---------- 口令 ----------
-
-/** 与服务端一致的控制字符范围：Cc、Cs、行分隔符与段分隔符。 */
-const CONTROL_TEXT = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u
-
-/**
- * 口令长度按 Unicode 码点计：一个汉字或一个表情都算一个字符。
- * 与服务端一致：不裁剪。首尾空白与控制字符直接判为不合格，而不是悄悄改掉再发出去（发出去也会被拒）。
- */
-export function passphraseProblem(value: string): string {
-  if (!value) return '请输入口令'
-  if (value.trim() !== value) return '口令首尾不能有空格或换行'
-  if (CONTROL_TEXT.test(value)) return '口令不能包含控制字符'
-  const length = Array.from(value).length
-  if (length < PASSPHRASE_MIN) return `口令至少 ${PASSPHRASE_MIN} 个字符`
-  if (length > PASSPHRASE_MAX) return `口令不能超过 ${PASSPHRASE_MAX} 个字符`
-  return ''
-}
-
-export type PassphraseField = 'current' | 'passphrase' | 'confirm'
-export interface PassphraseProblem {
-  field: PassphraseField
-  message: string
-}
-
-/** 设置口令：设置一次并确认，提交后创建私人库并解锁。 */
-export function passphraseSetupProblem(passphrase: string, confirm: string): PassphraseProblem | null {
-  const problem = passphraseProblem(passphrase)
-  if (problem) return { field: 'passphrase', message: problem }
-  if (confirm !== passphrase) return { field: 'confirm', message: '两次输入的口令不一致' }
-  return null
-}
-
-/** 修改：当前口令必填，新口令不能与当前口令相同，并确认一次。 */
-export function passphraseChangeProblem(currentPassphrase: string, passphrase: string, confirm: string): PassphraseProblem | null {
-  if (!currentPassphrase) return { field: 'current', message: '请输入当前口令' }
-  const problem = passphraseProblem(passphrase)
-  if (problem) return { field: 'passphrase', message: problem }
-  if (passphrase === currentPassphrase) return { field: 'passphrase', message: '新口令不能与当前口令相同' }
-  if (confirm !== passphrase) return { field: 'confirm', message: '两次输入的新口令不一致' }
-  return null
 }
 
 // ---------- 上传文件 ----------
@@ -209,9 +156,7 @@ export interface StateBadge {
 }
 
 const PRIVATE_STATE_BADGE = new Map<PrivateLibraryState, StateBadge>([
-  ['unopened', { label: '待设置口令', variant: 'outline' }],
-  ['locked', { label: '已锁定', variant: 'outline' }],
-  ['unlocked', { label: '已解锁', variant: 'outline' }],
+  ['ready', { label: '可用', variant: 'outline' }],
   ['unavailable', { label: '暂不可用', variant: 'warning-light' }],
 ])
 
@@ -227,44 +172,23 @@ export function libraryAccessLabel(canManage: boolean): string {
   return canManage ? '可维护' : '只读'
 }
 
-/** 选中库的一句可见范围说明：私人库说锁定规则，共享库说谁能看到、本人能做什么。 */
-export function libraryScopeText(library: KnowledgeLibrary, expiresAt?: number): string {
-  if (library.kind === 'private') {
-    const clock = expiresAt === undefined ? '' : formatClock(expiresAt)
-    return clock
-      ? `只有你自己可见。将于 ${clock} 自动锁定，退出登录后也会立即锁定。`
-      : `只有你自己可见。解锁后 ${PRIVATE_UNLOCK_MINUTES} 分钟内保持解锁，到期或退出登录后自动锁定。`
-  }
+/** 选中库的一句可见范围说明：私人库说只有自己可见，共享库说谁能看到、本人能做什么。 */
+export function libraryScopeText(library: KnowledgeLibrary): string {
+  if (library.kind === 'private') return '只有你自己可见。'
   return library.canManage
     ? '共享知识库：所有获授权的成员都能检索并下载这里的资料。你可以上传和删除。'
     : '共享知识库：所有获授权的成员都能检索片段、下载原文。上传和删除由维护者负责。'
 }
 
-/** 本地时刻 HH:mm；无效时间返回空串。 */
-export function formatClock(epochMs: number): string {
-  const date = new Date(epochMs)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-}
-
-/**
- * 距离锁定还有多少毫秒。没有到期时刻或无效时返回 null：这时不排定时器，
- * 由服务端在到期后拒绝请求来兜底，避免客户端时钟偏快时反复清空、反复刷新。
- */
-export function unlockRemainingMs(expiresAt: number | undefined, now: number): number | null {
-  if (expiresAt === undefined || !Number.isFinite(expiresAt)) return null
-  return Math.ceil(expiresAt - now)
-}
-
-export type LibraryRowAction = 'select' | 'current' | 'open' | 'unlock' | 'none'
+export type LibraryRowAction = 'select' | 'current' | 'none'
 export interface LibraryRowModel {
   key: string
-  /** 待设置口令或暂不可用时没有库。 */
+  /** 暂不可用时没有库。 */
   library?: KnowledgeLibrary
   kind: KnowledgeLibraryKind
   name: string
   description?: string
-  /** null：还没有可谈的权限（待设置口令、暂不可用）。 */
+  /** null：还没有可谈的权限（暂不可用）。 */
   canManage: boolean | null
   /** 只有私人库有状态；共享库为 null。 */
   state: StateBadge | null
@@ -282,20 +206,10 @@ export function libraryRows(libraries: KnowledgeLibrariesResult, selectedId: str
     description: priv.library?.description,
   }
   let privateRow: LibraryRowModel
-  switch (priv.state) {
-    case 'unopened':
-      privateRow = { ...base, state: privateStateBadge('unopened'), canManage: null, action: 'open' }
-      break
-    case 'locked':
-      privateRow = { ...base, state: privateStateBadge('locked'), canManage: true, action: 'unlock' }
-      break
-    case 'unlocked':
-      privateRow = priv.library
-        ? { ...base, state: privateStateBadge('unlocked'), canManage: true, action: selectedId === priv.library.id ? 'current' : 'select' }
-        : { ...base, state: privateStateBadge('unavailable'), canManage: null, action: 'none' }
-      break
-    default:
-      privateRow = { ...base, state: privateStateBadge('unavailable'), canManage: null, action: 'none' }
+  if (priv.state === 'ready' && priv.library) {
+    privateRow = { ...base, state: privateStateBadge('ready'), canManage: true, action: selectedId === priv.library.id ? 'current' : 'select' }
+  } else {
+    privateRow = { ...base, state: privateStateBadge('unavailable'), canManage: null, action: 'none' }
   }
   return [
     privateRow,
@@ -312,15 +226,15 @@ export function libraryRows(libraries: KnowledgeLibrariesResult, selectedId: str
   ]
 }
 
-/** 当前可用的库：私人库只在已解锁时可用，共享库按授权名单。找不到就是不可用。 */
+/** 当前可用的库：私人库在可用时按本人库，共享库按授权名单。找不到就是不可用。 */
 export function findKnowledgeLibrary(libraries: KnowledgeLibrariesResult, libraryId: string | null): KnowledgeLibrary | null {
   if (!libraryId) return null
   const priv = libraries.private
-  if (priv.state === 'unlocked' && priv.library?.id === libraryId) return priv.library
+  if (priv.state === 'ready' && priv.library?.id === libraryId) return priv.library
   return libraries.shared.find(library => library.id === libraryId) ?? null
 }
 
-/** 刷新后重新核对选择：私人库不再处于已解锁、或共享库已不在授权名单里，就不再保留这个选择。 */
+/** 刷新后重新核对选择：私人库不再可用、或共享库已不在授权名单里，就不再保留这个选择。 */
 export function keepKnowledgeSelection(selectedId: string | null, libraries: KnowledgeLibrariesResult): string | null {
   return findKnowledgeLibrary(libraries, selectedId)?.id ?? null
 }
@@ -330,30 +244,11 @@ export type LibrariesApply =
   | { type: 'keep' }
   /** 服务端不再承认这个选择：内容清空。 */
   | { type: 'drop' }
-  /** 刚设置口令或解锁成功：直接进入私人库（此前选着别的库也切过去）。 */
-  | { type: 'pick'; libraryId: string }
 
-/**
- * 列表刷新回来后对当前选择的处置。设置口令或解锁成功后的自动进入优先于其它判断：
- * 即使此刻还没有选择，或原来的选择已经失效，也要进入私人库。
- */
-export function resolveLibrariesApply(
-  selectedId: string | null,
-  libraries: KnowledgeLibrariesResult,
-  wantsPrivate: boolean,
-): LibrariesApply {
-  const priv = libraries.private
-  if (wantsPrivate && priv.state === 'unlocked' && priv.library) return { type: 'pick', libraryId: priv.library.id }
+/** 列表刷新回来后对当前选择的处置：原来的选择失效就清空，其余保持。 */
+export function resolveLibrariesApply(selectedId: string | null, libraries: KnowledgeLibrariesResult): LibrariesApply {
   if (selectedId !== null && keepKnowledgeSelection(selectedId, libraries) === null) return { type: 'drop' }
   return { type: 'keep' }
-}
-
-/**
- * 第一次打开知识治理、私人库还没有设置口令时，直接弹出设置口令的窗口，不用再去找入口。
- * 每次进入页面只自动弹一次；关掉之后还能从列表里的「设置口令」重新打开。
- */
-export function needsPrivateSetup(libraries: KnowledgeLibrariesResult | null, offered: boolean): boolean {
-  return !offered && libraries !== null && libraries.private.state === 'unopened'
 }
 
 // ---------- 错误文案 ----------
@@ -384,11 +279,9 @@ const CODE_MESSAGES = new Map<string, string>([
   ['invalid_request', '提交的内容不符合要求，请检查后重试'],
   ['invalid_file', '文件内容或名称不符合要求：请选择有效的 PDF、DOCX、TXT 或 Markdown 文件，文件名 5 到 180 个字符且不含特殊符号'],
   ['file_too_large', `单个文件不能超过 ${KNOWLEDGE_FILE_MAX_LABEL}，请压缩或拆分后再试`],
-  ['invalid_passphrase', '口令不正确，请重新输入'],
-  ['passphrase_reused', '口令不能与登录密码相同，请换一个'],
   ['rate_limited', '操作过于频繁，请稍后再试'],
   ['busy', '当前操作较多，请稍后重试'],
-  ['library_exists', '我的知识库已经存在，请刷新后查看'],
+  ['library_exists', '知识库已经存在，请刷新后查看'],
   // 建库结果不明时要人工核对：界面不暗示它稍后会自己变好，也不引导重复提交。
   ['library_pending', '知识库的创建结果待核对，请不要重复提交，并联系平台维护人员'],
   ['document_limit', `这个知识库最多保存 ${KNOWLEDGE_DOCUMENT_LIMIT} 份资料，请先删除不再使用的资料`],
@@ -422,12 +315,11 @@ export function knowledgeErrorMessage(
 }
 
 /**
- * 这些错误码说明服务端已经不再放行当前选择：私人库重新锁定、授权被撤、内容不存在，或登录态失效。
- * 私人库锁定时服务端返回的是 not_found，所以它也在这里。
+ * 这些错误码说明服务端已经不再放行当前选择：授权被撤、内容不存在，或登录态失效。
  */
 export function isAccessLostError(error: unknown): boolean {
   const code = knowledgeErrorCode(error)
-  return code === 'not_found' || code === 'invalid_passphrase' || code === 'login_required'
+  return code === 'not_found' || code === 'login_required'
     || code === 'session_required' || code === 'password_change_required' || code === 'role_required'
     || code === 'unauthorized' || code === 'forbidden'
 }
@@ -435,7 +327,7 @@ export function isAccessLostError(error: unknown): boolean {
 // ---------- 进行中的操作 ----------
 
 /** 同一时刻只进行一个写操作；界面据此禁用会互相干扰的入口。 */
-export type MemberOperation = 'open' | 'unlock' | 'lock' | 'change' | 'upload' | 'remove' | null
+export type MemberOperation = 'upload' | 'remove' | null
 
 // ---------- 请求代次 ----------
 
@@ -449,14 +341,14 @@ export interface RequestLane {
   begin(): RequestTicket
   /** 只取当前代次，不推进序列：给写入操作与定时器这类不需要排队的结果用。 */
   token(): number
-  /** 切库、锁定、退出登录：这条道上在途的与之后到达的结果一律作废。 */
+  /** 切库、退出登录：这条道上在途的与之后到达的结果一律作废。 */
   invalidate(): void
   isCurrent(ticket: RequestTicket): boolean
   isLive(token: number): boolean
 }
 
 /**
- * 一条数据道的代次闸门。读取用 begin / isCurrent：新请求顶掉旧请求，切库或锁定后旧请求全部作废；
+ * 一条数据道的代次闸门。读取用 begin / isCurrent：新请求顶掉旧请求，切库后旧请求全部作废；
  * 写入用 token / isLive：只看发起之后内容有没有被清过。
  */
 export function createRequestLane(): RequestLane {

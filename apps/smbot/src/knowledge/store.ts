@@ -12,8 +12,6 @@ export const MAX_SHARED_LIBRARIES = 100
 export const KNOWLEDGE_STORE_MAX_BYTES = 2 * 1024 * 1024
 const LOCAL_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const UPSTREAM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
-// Only the KDF parameters produced by admin/auth.ts are accepted, including on disk.
-const PASSPHRASE_HASH = /^scrypt\$16384\$8\$1\$[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{86}==$/
 export const CONTROL_TEXT = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u
 
 export interface Grant {
@@ -25,7 +23,6 @@ interface BaseLibrary { id: string; upstreamId: string | null }
 export interface PrivateLibrary extends BaseLibrary {
   kind: "private"
   ownerId: number
-  passphraseHash: string
 }
 export interface SharedLibrary extends BaseLibrary {
   kind: "shared"
@@ -108,11 +105,12 @@ function parseState(value: unknown): KnowledgeState {
     if (item.kind === "private") {
       // Counted before its fields are read: a row past its quota is refused without further parsing.
       if (++counts.private > MAX_PRIVATE_LIBRARIES) invalid()
+      // 旧版登记里私人库还带着 passphraseHash（已不再使用）：读入时忽略，下次写入后就不再保留。
       if (!onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "passphraseHash"])
         || !positiveId(item.ownerId) || owners.has(item.ownerId)
-        || typeof item.passphraseHash !== "string" || !PASSPHRASE_HASH.test(item.passphraseHash)) invalid()
+        || (item.passphraseHash !== undefined && typeof item.passphraseHash !== "string")) invalid()
       owners.add(item.ownerId)
-      result.push({ ...base, kind: "private", ownerId: item.ownerId, passphraseHash: item.passphraseHash })
+      result.push({ ...base, kind: "private", ownerId: item.ownerId })
     } else if (item.kind === "shared") {
       if (++counts.shared > MAX_SHARED_LIBRARIES) invalid()
       if (!onlyKeys(item, ["id", "kind", "upstreamId", "name", "description", "revision", "grants"])
@@ -162,12 +160,12 @@ export class KnowledgeStore {
     } catch { invalid() }
   }
 
-  reservePrivate(ownerId: number, passphraseHash: string): PrivateLibrary {
+  reservePrivate(ownerId: number): PrivateLibrary {
     const rows = this.read()
     const prior = rows.find((row) => row.kind === "private" && row.ownerId === ownerId)
     if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
     if (rows.filter((row) => row.kind === "private").length >= MAX_PRIVATE_LIBRARIES) throw new KnowledgeStoreError("library_limit")
-    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, passphraseHash, upstreamId: null }
+    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, upstreamId: null }
     this.write([...rows, row])
     return row
   }
@@ -200,12 +198,5 @@ export class KnowledgeStore {
     if (!row.upstreamId) throw new KnowledgeStoreError("library_pending")
     if (row.revision !== revision) throw new KnowledgeStoreError("revision_conflict")
     this.write(rows.map((item) => item.id === id ? { ...row, revision: revision + 1, grants } : item))
-  }
-
-  changePassphrase(id: string, oldHash: string, passphraseHash: string) {
-    const rows = this.read()
-    const row = rows.find((item): item is PrivateLibrary => item.id === id && item.kind === "private")
-    if (!row?.upstreamId || row.passphraseHash !== oldHash) throw new KnowledgeStoreError("not_found")
-    this.write(rows.map((item) => item.id === id ? { ...row, passphraseHash } : item))
   }
 }

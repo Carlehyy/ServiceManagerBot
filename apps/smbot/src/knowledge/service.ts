@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto"
-import { hashPassword, verifyPassword, type AuthService, type AuthUser } from "../admin/auth.js"
+import type { AuthService, AuthUser } from "../admin/auth.js"
 import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type PrivateLibrary, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
-export const UNLOCK_TTL_MS = 30 * 60_000
 const WORKSPACE_TTL_MS = 60_000
 const DELETE_GUARD_MS = 5 * 60_000
 
@@ -19,8 +18,6 @@ export const KNOWLEDGE_ERRORS = {
   invalid_request: [400, "请求参数有误，请检查后再试"],
   invalid_file: [400, "文件内容或名称不符合要求，请选择有效的 PDF、DOCX、TXT 或 Markdown 文件"],
   file_too_large: [413, "单个文件不能超过 10 MiB"],
-  invalid_passphrase: [403, "解锁口令不正确"],
-  passphrase_reused: [400, "请设置不同于平台登录密码的解锁口令"],
   rate_limited: [429, "操作过于频繁，请稍后再试"],
   busy: [429, "当前操作较多，请稍后重试"],
   library_exists: [409, "知识库已存在，请刷新后查看"],
@@ -37,10 +34,8 @@ export class KnowledgeError extends Error {
 }
 
 export interface KnowledgeActor { user: AuthUser; session: string }
-interface Unlock { userId: number; credentialsVersion: number; passphraseHash: string; expiresAt: number }
-interface Access { row: ReadyLibrary; canManage: boolean; unlock?: Unlock }
+interface Access { row: ReadyLibrary; canManage: boolean }
 
-const sessionKey = (session: string) => createHash("sha256").update(session).digest("hex")
 // An upstream document is addressed only after re-listing this authorised library. No raw upstream ID is exposed.
 const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
 const privateName = "我的知识库"
@@ -62,7 +57,7 @@ interface ServiceOptions {
 
 export class KnowledgeService {
   private readonly now: () => number
-  private readonly unlocked = new Map<string, Unlock>()
+  private readonly privateCreations = new Map<number, Promise<void>>()
   private readonly attempts = new Map<string, { count: number; until: number }>()
   private readonly busyLibraries = new Set<string>()
   private readonly deleting = new Map<string, number>()
@@ -115,35 +110,8 @@ export class KnowledgeService {
     if (this.actor(actor).role !== "admin") throw new KnowledgeError("role_required")
   }
 
-  private checkLoginRecall(actor: KnowledgeActor, passphrase: string) {
-    if (this.auth.matchesLoginPassword(actor.user.id, passphrase)) throw new KnowledgeError("passphrase_reused")
-  }
-
   private privateRow(actor: KnowledgeActor): PrivateLibrary | undefined {
     return this.store.read().find((row): row is PrivateLibrary => row.kind === "private" && row.ownerId === actor.user.id)
-  }
-
-  private checkUnlock(actor: KnowledgeActor, row: PrivateLibrary): Unlock | undefined {
-    const key = sessionKey(actor.session)
-    const lease = this.unlocked.get(key)
-    if (!lease) return undefined
-    if (lease.expiresAt <= this.now() || lease.userId !== row.ownerId || lease.passphraseHash !== row.passphraseHash
-      || this.auth.activeCredentialStamp(row.ownerId)?.credentialsVersion !== lease.credentialsVersion) {
-      this.unlocked.delete(key)
-      return undefined
-    }
-    return lease
-  }
-
-  private grantUnlock(actor: KnowledgeActor, row: PrivateLibrary) {
-    this.member(actor)
-    const stamp = this.auth.activeCredentialStamp(row.ownerId)
-    if (!stamp) throw new KnowledgeError("login_required")
-    const now = this.now()
-    for (const [key, lease] of this.unlocked) if (lease.expiresAt <= now) this.unlocked.delete(key)
-    const key = sessionKey(actor.session)
-    if (!this.unlocked.has(key) && this.unlocked.size >= 2048) throw new KnowledgeError("busy")
-    this.unlocked.set(key, { userId: row.ownerId, passphraseHash: row.passphraseHash, credentialsVersion: stamp.credentialsVersion, expiresAt: now + UNLOCK_TTL_MS })
   }
 
   /** A read is rejected also on re-grant or downgrade while it was waiting on the upstream. */
@@ -154,9 +122,7 @@ export class KnowledgeService {
     const ready = { ...row, upstreamId: row.upstreamId }
     if (row.kind === "private") {
       if (row.ownerId !== actor.user.id) return notFound()
-      const unlock = this.checkUnlock(actor, row)
-      if (!unlock) return notFound()
-      return { row: ready, canManage: true, unlock }
+      return { row: ready, canManage: true }
     }
     const grant = row.grants.find((item) => item.userId === actor.user.id)
     if (!grant || (write && grant.access !== "manage")) return notFound()
@@ -167,8 +133,7 @@ export class KnowledgeService {
     const now = this.authorize(actor, access.row.id, write)
     const prior = access.row
     if (now.row.kind !== prior.kind || now.row.upstreamId !== prior.upstreamId
-      || (prior.kind === "shared" && now.row.kind === "shared" && now.row.revision !== prior.revision)
-      || now.unlock !== access.unlock) notFound()
+      || (prior.kind === "shared" && now.row.kind === "shared" && now.row.revision !== prior.revision)) notFound()
   }
 
   prepareUpload(actor: KnowledgeActor, id: string) {
@@ -179,15 +144,33 @@ export class KnowledgeService {
     return (filename: string, content: Buffer) => this.upload(actor, access, filename, content)
   }
 
-  list(actor: KnowledgeActor) {
+  /**
+   * 私人库不再需要口令或开通操作：成员首次查看列表时，平台自动为其在 WeKnora 私人工作区建好一人一库。
+   * 同一成员的并发请求共用一次创建；失败留下的待核对预留不自动重试。
+   */
+  private async ensurePrivateLibrary(actor: KnowledgeActor) {
+    const ownerId = actor.user.id
+    const existing = this.privateRow(actor)
+    if (existing) return
+    let inflight = this.privateCreations.get(ownerId)
+    if (!inflight) {
+      inflight = this.operate(async () => {
+        this.member(actor)
+        if (this.privateRow(actor)) return
+        await this.create(this.store.reservePrivate(ownerId))
+      }).finally(() => { this.privateCreations.delete(ownerId) })
+      this.privateCreations.set(ownerId, inflight)
+    }
+    await inflight
+  }
+
+  async list(actor: KnowledgeActor) {
     this.member(actor)
     if (!this.configured) return unavailable()
+    await this.ensurePrivateLibrary(actor)
     const rows = this.store.read()
     const row = rows.find((item): item is PrivateLibrary => item.kind === "private" && item.ownerId === actor.user.id)
-    const proof = row?.upstreamId && this.checkUnlock(actor, row)
-    const personal = !row ? { state: "unopened" } : !row.upstreamId ? { state: "unavailable" }
-      : proof ? { state: "unlocked", library: libraryView(row, true), expiresAt: proof.expiresAt }
-      : { state: "locked" }
+    const personal = row?.upstreamId ? { state: "ready", library: libraryView(row, true) } : { state: "unavailable" }
     const shared = rows.flatMap((item) => {
       if (item.kind !== "shared" || !item.upstreamId) return []
       const grant = item.grants.find((entry) => entry.userId === actor.user.id)
@@ -259,54 +242,6 @@ export class KnowledgeService {
     // If writing the mapping fails, keep the already-written reservation rather than create twice.
     try { this.store.complete(row.id, id) }
     catch { throw new KnowledgeError("library_pending") }
-  }
-
-  async openPrivate(actor: KnowledgeActor, passphrase: string) {
-    this.member(actor)
-    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
-    this.checkLoginRecall(actor, passphrase)
-    const credentials = this.auth.activeCredentialStamp(actor.user.id)?.credentialsVersion
-    const assertCurrent = () => {
-      this.member(actor)
-      if (credentials === undefined || this.auth.activeCredentialStamp(actor.user.id)?.credentialsVersion !== credentials) {
-        throw new KnowledgeError("login_required")
-      }
-    }
-    const hash = hashPassword(passphrase)
-    await this.operate(async () => {
-      assertCurrent()
-      const row = this.store.reservePrivate(actor.user.id, hash)
-      await this.create(row)
-      assertCurrent()
-      this.grantUnlock(actor, row)
-    })
-  }
-
-  unlockPrivate(actor: KnowledgeActor, passphrase: string) {
-    this.member(actor)
-    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
-    const row = this.privateRow(actor)
-    if (!row) return notFound()
-    if (!row.upstreamId) throw new KnowledgeError("library_pending")
-    if (!verifyPassword(passphrase, row.passphraseHash)) throw new KnowledgeError("invalid_passphrase")
-    this.grantUnlock(actor, row)
-  }
-
-  lockPrivate(actor: KnowledgeActor) {
-    this.member(actor)
-    this.unlocked.delete(sessionKey(actor.session))
-  }
-
-  changePassphrase(actor: KnowledgeActor, current: string, next: string) {
-    this.member(actor)
-    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
-    const row = this.privateRow(actor)
-    if (!row?.upstreamId) return notFound()
-    if (!verifyPassword(current, row.passphraseHash)) throw new KnowledgeError("invalid_passphrase")
-    this.checkLoginRecall(actor, next)
-    if (current === next) throw new KnowledgeError("invalid_request")
-    this.store.changePassphrase(row.id, row.passphraseHash, hashPassword(next))
-    for (const [key, lease] of this.unlocked) if (lease.userId === row.ownerId) this.unlocked.delete(key)
   }
 
   async createShared(actor: KnowledgeActor, name: string, description: string, grants: Grant[]) {

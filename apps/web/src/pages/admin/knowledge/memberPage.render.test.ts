@@ -3,10 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { KnowledgePage } from './KnowledgePage'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
-import { PrivatePassphraseDialog, RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
+import { RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
 import { libraryRows } from './memberFlow'
 import type { KnowledgeDocument, KnowledgeLibrary, KnowledgeLibrariesResult, KnowledgeSearchResult } from './memberApi'
-// 只读页面源码，锁定事件路径上的清理接线；不执行 App 或真实请求。
+// 只读页面源码，核对事件路径上的清理接线；不执行 App 或真实请求。
 import pageSource from './KnowledgePage.tsx?raw'
 import viewsSource from './MemberViews.tsx?raw'
 import dialogsSource from './MemberDialogs.tsx?raw'
@@ -34,7 +34,7 @@ const privateLibrary = { id: PRIVATE_ID, name: '我的知识库', kind: 'private
 const sharedReadOnly = { id: SHARED_ID, name: '网点服务规范', description: '团队共用', kind: 'shared' as const, canManage: false }
 const sharedManage = { ...sharedReadOnly, id: 'another-lib', name: '产品手册', canManage: true }
 const libraries = (state: KnowledgeLibrariesResult['private']['state'], shared = [sharedReadOnly]): KnowledgeLibrariesResult => ({
-  private: state === 'unlocked' ? { state, library: privateLibrary, expiresAt: new Date(2026, 11, 20, 14, 35).getTime() } : { state },
+  private: state === 'ready' ? { state, library: privateLibrary } : { state },
   shared,
 })
 const noop = () => {}
@@ -63,13 +63,13 @@ const ready = (list = documents): Extract<DocumentsOutcome, { status: 'ready' }>
 const renderLibraries = (data: KnowledgeLibrariesResult, selectedId: string | null = null, extra: Partial<Parameters<typeof LibrariesFrame>[0]> = {}) =>
   renderToStaticMarkup(createElement(LibrariesFrame, {
     rows: libraryRows(data, selectedId), loading: false, loadError: '', refreshError: '', refreshing: false, busy: false,
-    onRetry: noop, onUse: noop, onOpen: noop, onUnlock: noop, ...extra,
+    onRetry: noop, onUse: noop, ...extra,
   }))
 
 const renderLibrary = (library: KnowledgeLibrary | null, extra: Partial<Parameters<typeof LibraryFrame>[0]> = {}) =>
   renderToStaticMarkup(createElement(LibraryFrame, {
     library, busy: false, pending: null, uploadBlocked: false, operationError: '',
-    onLock: noop, onChangePassphrase: noop, onUpload: noop, ...extra,
+    onUpload: noop, ...extra,
   },
   createElement(SearchPanel, { query: '', outcome: { status: 'idle' }, busy: false, downloadingId: null, onQueryChange: noop, onSearch: noop, onRetry: noop, onDownload: noop }),
   createElement(DocumentsPanel, { outcome: ready(), canManage: Boolean(library?.canManage), busy: false, downloadingId: null, removingId: null,
@@ -111,45 +111,34 @@ describe('知识治理首屏', () => {
 
 describe('知识库列表', () => {
   it('窄屏用独立列表显示库状态和操作，桌面保留表格', () => {
-    const html = renderLibraries(libraries('unopened'))
+    const html = renderLibraries(libraries('ready'))
     const narrow = listMarkup(html, '知识库列表')
     expect(html).toMatch(/<div class="hidden lg:block"><div data-slot="table-container"/)
     expect(narrow).toMatch(/^<ul[^>]+\blg:hidden\b/)
     expect(narrow.indexOf('我的知识库')).toBeLessThan(narrow.indexOf('网点服务规范'))
-    expect(narrow).toContain('待设置口令')
-    expect(buttonTag(narrow, '设置口令')).toContain('data-size="sm"')
+    expect(narrow).toContain('可用')
+    expect(buttonTag(narrow, '使用')).toContain('data-size="sm"')
     expect(narrow).toContain('只读')
     expect(narrow).toContain('aria-label="使用：网点服务规范"')
     expect(narrow).toContain('团队共用')
-    // 关闭弹窗时按入口名找当前看得见的按钮：两套布局里的同一个入口带同一个名字，各只有一个。
-    expect(count(tableMarkup(html), 'data-knowledge-entry="library-open"')).toBe(1)
-    expect(count(narrow, 'data-knowledge-entry="library-open"')).toBe(1)
 
-    const lockedHtml = renderLibraries(libraries('locked'), null, { busy: true })
-    const locked = listMarkup(lockedHtml, '知识库列表')
-    expect(locked).toContain('已锁定')
-    expect(buttonTag(locked, '解锁')).toContain('disabled=""')
-    expect(count(tableMarkup(lockedHtml), 'data-knowledge-entry="library-unlock"')).toBe(1)
-    expect(count(locked, 'data-knowledge-entry="library-unlock"')).toBe(1)
-    const selected = listMarkup(renderLibraries(libraries('unlocked'), SHARED_ID), '知识库列表')
+    const busy = renderLibraries(libraries('ready'), null, { busy: true })
+    expect(buttonTag(listMarkup(busy, '知识库列表'), '使用')).toContain('disabled=""')
+    const selected = listMarkup(renderLibraries(libraries('ready'), SHARED_ID), '知识库列表')
     expect(selected).toMatch(/<li[^>]*aria-current="true"[^>]*>[\s\S]*?网点服务规范[\s\S]*?使用中/)
     expect(selected).not.toContain('aria-label="使用：网点服务规范"')
   })
 
-  it('待设置口令、已锁定、已解锁、暂不可用四种私人库状态各有正确的入口', () => {
-    const unopened = tableMarkup(renderLibraries(libraries('unopened', [])))
-    expect(unopened).toContain('data-slot="table"')
-    expect(unopened).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>私人<\/span>/)
-    expect(unopened).toContain('>待设置口令</span>')
-    expect(buttonTag(unopened, '设置口令')).toContain('data-variant="default"')
-    expect(buttonTag(unopened, '设置口令')).toContain('data-size="sm"')
-    expect(unopened).not.toContain('解锁')
-    expect(unopened.match(/<button/g)).toHaveLength(1)
-
-    const locked = renderLibraries(libraries('locked', []))
-    expect(locked).toContain('>已锁定</span>')
-    expect(buttonTag(locked, '解锁')).toContain('data-size="sm"')
-    expect(locked).not.toContain('设置口令')
+  it('可用与暂不可用两种私人库状态各有正确的入口', () => {
+    const available = tableMarkup(renderLibraries(libraries('ready', [])))
+    expect(available).toContain('data-slot="table"')
+    expect(available).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>私人<\/span>/)
+    expect(available).toContain('>可用</span>')
+    expect(buttonTag(available, '使用')).toContain('data-variant="ghost"')
+    expect(buttonTag(available, '使用')).toContain('data-size="sm"')
+    expect(available).not.toContain('解锁')
+    expect(available).not.toContain('设置口令')
+    expect(available.match(/<button/g)).toHaveLength(1)
 
     const unavailable = renderLibraries(libraries('unavailable', []))
     expect(unavailable).toContain('>暂不可用</span>')
@@ -157,10 +146,10 @@ describe('知识库列表', () => {
     expect(unavailable).toContain('bg-warning/10')
   })
 
-  it('已解锁的私人库可选，选中后标为使用中；两种宽度的入口数量与授权说明一致', () => {
+  it('可用的私人库可选，选中后标为使用中；两种宽度的入口数量与授权说明一致', () => {
     // 静态标记里两套布局同时存在：各自数一遍，数量必须相同，不用合计数掩盖某一侧多出或少掉入口。
     const layouts = (html: string) => [['宽屏表格', tableMarkup(html)], ['窄屏列表', listMarkup(html, '知识库列表')]] as const
-    for (const [label, view] of layouts(renderLibraries(libraries('unlocked')))) {
+    for (const [label, view] of layouts(renderLibraries(libraries('ready')))) {
       expect(buttonTag(view, '使用'), label).toContain('data-variant="ghost"')
       expect(count(view, 'aria-label="使用：'), label).toBe(2)
       expect(view.match(/<button/g), label).toHaveLength(2)
@@ -168,7 +157,7 @@ describe('知识库列表', () => {
       expect(view, label).toContain('团队共用')
     }
 
-    const selected = renderLibraries(libraries('unlocked'), PRIVATE_ID)
+    const selected = renderLibraries(libraries('ready'), PRIVATE_ID)
     expect(tableMarkup(selected)).toContain('data-state="selected"')
     for (const [label, view] of layouts(selected)) {
       expect(count(view, '>使用中</span>'), label).toBe(1)
@@ -179,22 +168,22 @@ describe('知识库列表', () => {
   })
 
   it('进行其它操作时禁用切换；刷新失败保留旧列表并给出重试，首载失败只剩提示与重试', () => {
-    const busy = renderLibraries(libraries('unlocked'), null, { busy: true })
+    const busy = renderLibraries(libraries('ready'), null, { busy: true })
     expect(count(tableMarkup(busy), 'disabled=""')).toBe(2)
     expect(count(listMarkup(busy, '知识库列表'), 'disabled=""')).toBe(2)
 
-    const refresh = renderLibraries(libraries('unlocked'), null, { refreshError: '刷新失败：网络连接失败，请检查网络后重试' })
+    const refresh = renderLibraries(libraries('ready'), null, { refreshError: '刷新失败：网络连接失败，请检查网络后重试' })
     expect(refresh).toContain('知识库列表刷新失败')
     expect(refresh).toContain('data-slot="table"')
     expect(buttonTag(refresh, '重试')).toContain('data-variant="outline"')
 
-    const failed = renderLibraries(libraries('unopened', []), null, { loadError: '知识服务暂时不可用' })
+    const failed = renderLibraries(libraries('unavailable', []), null, { loadError: '知识服务暂时不可用' })
     expect(failed).toContain('知识库加载失败')
     expect(failed).toContain('知识服务暂时不可用')
     expect(buttonTag(failed, '重试')).not.toContain('disabled=""')
     expect(failed).not.toContain('data-slot="table"')
 
-    const loading = renderLibraries(libraries('unopened', []), null, { loading: true })
+    const loading = renderLibraries(libraries('unavailable', []), null, { loading: true })
     expect(loading).toContain('正在加载知识库')
     expect(count(loading, 'data-slot="skeleton"')).toBe(15)
     expect(loading).not.toContain('data-slot="table"')
@@ -203,13 +192,11 @@ describe('知识库列表', () => {
 })
 
 describe('选中的知识库', () => {
-  it('私人库：页头有修改口令、锁定与唯一的主操作上传资料，说明可见范围与到期时刻', () => {
-    const html = renderLibrary(privateLibrary, { expiresAt: new Date(2026, 11, 20, 14, 35).getTime() })
+  it('私人库：页头只有唯一的主操作上传资料，说明只有自己可见', () => {
+    const html = renderLibrary(privateLibrary)
     expect(html).toContain('只有你自己可见')
-    expect(html).toMatch(/将于 \d{1,2}:35 自动锁定/)
-    expect(buttonTag(html, '修改口令')).toContain('data-variant="outline"')
-    expect(buttonTag(html, '锁定')).toContain('data-variant="outline"')
-    expect(count(html, 'data-knowledge-entry="library-change"')).toBe(1)
+    expect(html).not.toContain('修改口令')
+    expect(html).not.toContain('锁定')
     const upload = buttonTag(html, '上传资料')
     expect(upload).toContain('data-variant="default"')
     expect(html.match(/<button[^>]*data-variant="default"[^>]*>/g)).toHaveLength(1)
@@ -217,13 +204,12 @@ describe('选中的知识库', () => {
     expect(count(listMarkup(html, '资料列表'), '删除：')).toBe(documents.length)
   })
 
-  it('锁定进行中：按钮显示进度并禁用', () => {
-    const html = renderLibrary(privateLibrary, { busy: true, pending: 'lock' })
-    expect(buttonTag(html, '正在锁定…')).toContain('disabled=""')
-    expect(buttonTag(html, '上传资料')).toContain('disabled=""')
+  it('上传进行中：按钮显示进度并禁用', () => {
+    const html = renderLibrary(privateLibrary, { busy: true, pending: 'upload' })
+    expect(buttonTag(html, '正在上传…')).toContain('disabled=""')
   })
 
-  it('可维护的共享库：有上传入口，没有私人库的锁定与口令；说明所有获授权成员可见', () => {
+  it('可维护的共享库：有上传入口，说明所有获授权成员可见', () => {
     const html = renderLibrary(sharedManage)
     expect(html).toContain('上传资料')
     expect(html).toContain('所有获授权的成员都能检索并下载这里的资料')
@@ -247,7 +233,7 @@ describe('选中的知识库', () => {
   it('资料达到上限时禁用上传并说明原因；操作失败就地提示', () => {
     const limited = renderToStaticMarkup(createElement(LibraryFrame, {
       library: sharedManage, busy: false, pending: null, uploadBlocked: true, operationError: '',
-      onLock: noop, onChangePassphrase: noop, onUpload: noop,
+      onUpload: noop,
     },
     createElement(DocumentsPanel, {
       outcome: ready(Array.from({ length: 50 }, (_, index) => ({ id: `d${index}`, name: `资料${index}.txt`, status: 'completed' as const }))),
@@ -386,64 +372,7 @@ describe('资料列表', () => {
   })
 })
 
-describe('口令与上传确认弹窗', () => {
-  const dialogProps = { open: true, busy: false, onOpenChange: noop, onSubmit: noop, onClearError: noop, returnFocusTo: () => null } as const
-  const renderPassphrase = (mode: 'setup' | 'unlock' | 'change', error: { code: string; message: string } | null = null) =>
-    renderToStaticMarkup(createElement(PrivatePassphraseDialog, { ...dialogProps, mode, error }))
-
-  it('设置口令：设置并确认两个密码字段，说明会创建并解锁私人库、不可找回、独立于登录密码与 30 分钟', () => {
-    const html = renderPassphrase('setup')
-    expect(html).toContain('为你的私人知识库设置口令')
-    expect(html).toContain('提交后就会为你创建并解锁私人知识库')
-    expect(html).toContain('稍后再说')
-    expect(html).toContain('id="knowledge-passphrase"')
-    expect(html).toContain('id="knowledge-passphrase-confirm"')
-    expect(html).not.toContain('id="knowledge-passphrase-current"')
-    expect(count(html, 'type="password"')).toBe(2)
-    expect(count(html, 'autoComplete="new-password"')).toBe(2)
-    expect(html).toContain('忘记口令后无法找回')
-    expect(html).toContain('平台管理员也无法代为重置')
-    expect(html).toContain('独立于登录密码的口令')
-    expect(html).toContain('不要复用登录密码')
-    expect(html).toContain('解锁后 30 分钟内保持解锁')
-    expect(html).toContain('平台只保存口令的校验值')
-    const submit = html.match(/<button(?=[^>]*type="submit")[^>]*>/)?.[0] ?? ''
-    expect(submit).toContain('data-variant="default"')
-    expect(submit).not.toContain('disabled=""')
-    // 受控弹窗的内容部件从 dialog-content 取。
-    expect(dialogsSource).toContain("import { AlertDialogContent, DialogContent } from '@/components/dialog-content'")
-  })
-
-  it('解锁：口令不正确显示在字段上；其它失败显示为表单级提示', () => {
-    const rejected = renderPassphrase('unlock', { code: 'invalid_passphrase', message: '口令不正确，请重新输入' })
-    expect(rejected).toContain('解锁我的知识库')
-    expect(rejected).toContain('id="knowledge-passphrase-error"')
-    expect(rejected).toContain('口令不正确，请重新输入')
-    expect(rejected).toContain('aria-invalid="true"')
-    expect(rejected).not.toContain('解锁失败')
-    expect(rejected).toContain('忘记口令后无法找回')
-
-    const transport = renderPassphrase('unlock', { code: 'secure_transport_required', message: '当前连接不是安全传输，知识治理无法使用。请通过平台的 HTTPS 地址（或本机地址）打开后再试' })
-    expect(transport).toContain('解锁失败')
-    expect(transport).toContain('当前连接不是安全传输')
-    expect(transport).not.toContain('id="knowledge-passphrase-error"')
-  })
-
-  it('修改：当前口令、新口令、确认新口令三个字段，并说明改后要重新解锁；口令与登录密码相同时显示在字段上', () => {
-    const html = renderPassphrase('change')
-    expect(html).toContain('id="knowledge-passphrase-current"')
-    expect(count(html, 'type="password"')).toBe(3)
-    expect(html).toContain('autoComplete="current-password"')
-    expect(html).toContain('修改后知识库会重新锁定')
-    const reused = renderPassphrase('change', { code: 'passphrase_reused', message: '口令不能与登录密码相同，请换一个' })
-    expect(reused).toContain('id="knowledge-passphrase-error"')
-    expect(reused).toContain('口令不能与登录密码相同')
-    expect(reused).not.toContain('修改失败')
-    const wrong = renderPassphrase('change', { code: 'invalid_passphrase', message: '口令不正确，请重新输入' })
-    expect(wrong).toContain('当前口令不正确，或新口令不符合要求')
-    expect(wrong).not.toContain('id="knowledge-passphrase-error"')
-  })
-
+describe('上传与删除确认弹窗', () => {
   it('上传到共享库前确认可见范围，列出文件名与大小；进行中不可关闭', () => {
     const render = (busy: boolean) => renderToStaticMarkup(createElement(SharedUploadDialog, {
       open: true, libraryName: '产品手册', file: new File(['synthetic'], '排障手册.pdf'), busy, error: '',
@@ -460,6 +389,8 @@ describe('口令与上传确认弹窗', () => {
     const busy = render(true)
     expect(buttonTag(busy, '正在上传…')).toContain('disabled=""')
     expect(buttonTag(busy, '取消')).toContain('disabled=""')
+    // 受控弹窗的内容部件从 dialog-content 取。
+    expect(dialogsSource).toContain("import { AlertDialogContent, DialogContent } from '@/components/dialog-content'")
   })
 
   it('删除资料是危险确认：说明不可恢复与影响范围，进行中不可取消', () => {
@@ -488,36 +419,36 @@ describe('内容隔离接线', () => {
     const destroy = pageSource.slice(destroyStart, pageSource.indexOf('setLibraries(LIBRARIES_INITIAL)', destroyStart))
     expect(destroyStart).toBeGreaterThanOrEqual(0)
     expect(destroy).toContain('clearContent()')
-    expect(destroy).toContain('setDialog(null)')
+    expect(destroy).toContain('rt.autoPickedPrivate = false')
     expect(destroy).toContain('setSelection(null)')
     for (const forbidden of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState', 'location.hash', 'URLSearchParams']) {
       expect(pageSource).not.toContain(forbidden)
       expect(viewsSource).not.toContain(forbidden)
     }
-    // 列表刷新后按纯函数的处置执行：刚设置口令或解锁时先进入私人库，再考虑保留或放弃原选择。
-    expect(pageSource).toContain('resolveLibrariesApply(rt.selection, result, rt.selectPrivateAfterLoad)')
-    expect(pageSource).toContain("if (plan.type === 'pick')")
-    expect(pageSource).toContain("rt.selectPrivateAfterLoad = true")
+    // 列表刷新后按纯函数的处置执行：保留有效选择，丢掉失效选择。
+    expect(pageSource).toContain('resolveLibrariesApply(rt.selection, result)')
+    expect(pageSource).toContain("if (plan.type === 'drop')")
   })
 
-  it('第一次进入且私人库还没有口令时直接自动弹出设置口令，关掉后不再反复弹', () => {
-    expect(pageSource).toContain('needsPrivateSetup(libraries.data, rt.setupOffered)')
-    expect(pageSource).toContain("openDialog('setup')")
-    expect(pageSource).toContain('rt.setupOffered = true')
-    // 列表里的入口仍保留：关掉自动弹出的窗口后，从「设置口令」可以再次打开。
-    expect(pageSource).toContain('onOpen={() => openDialog(\'setup\')}')
+  it('去掉口令：首次加载自动选中私人库直接可用，页面与代码里不再有口令弹窗或口令接口', () => {
+    expect(pageSource).toContain("if (rt.selection === null && !rt.autoPickedPrivate && result.private.state === 'ready' && result.private.library)")
+    expect(pageSource).toContain('selectLibrary(result.private.library.id)')
+    expect(pageSource).not.toContain('PrivatePassphraseDialog')
+    expect(pageSource).not.toContain('openPrivateLibrary')
+    expect(pageSource).not.toContain('unlockPrivateLibrary')
+    expect(pageSource).not.toContain('lockPrivateLibrary')
+    expect(viewsSource).not.toContain('设置口令')
+    expect(viewsSource).not.toContain('解锁')
   })
 
-  it('两个弹窗关闭时都按入口找当前看得见的去处；打开时记入口，不记可能已被隐藏的按钮', () => {
-    expect(count(pageSource, 'dialogFocusTarget(document,')).toBe(2)
-    expect(pageSource).toContain("rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)")
+  it('删除确认框关闭时按入口找当前看得见的去处；不记可能已被隐藏的按钮', () => {
+    expect(count(pageSource, 'dialogFocusTarget(document,')).toBe(1)
     expect(pageSource).toContain('rt.removeEntry = item.id')
-    expect(pageSource).toContain('onCloseAutoFocus={dialogCloseFocus}')
     expect(pageSource).toContain('onCloseAutoFocus={removeCloseFocus}')
     for (const source of [pageSource, viewsSource]) expect(source).not.toContain('currentTarget')
   })
 
-  it('切库、锁定、撤权都走同一条清空路径：作废在途请求并清掉资料、检索词与弹窗', () => {
+  it('切库、撤权都走同一条清空路径：作废在途请求并清掉资料与检索词', () => {
     const clearStart = pageSource.indexOf('const clearContent = useCallback(() => {')
     const clear = pageSource.slice(clearStart, pageSource.indexOf('setRemoveError', clearStart))
     expect(clearStart).toBeGreaterThanOrEqual(0)
@@ -527,11 +458,7 @@ describe('内容隔离接线', () => {
     expect(clear).toContain('rt.uploadAbort?.abort()')
     expect(clear).toContain("setDocuments(DOCUMENTS_IDLE)")
     expect(clear).toContain("setQuery('')")
-    expect(pageSource).toContain("dropSelection('locked')")
-    // 修改口令成功后不等刷新，旧内容立刻隐藏。
-    expect(pageSource).toContain("dropSelection('changed')")
-    // 锁定只对已解锁的私人库发出。
-    expect(pageSource).toContain('rt.librariesData?.private.library?.id !== rt.selection')
+    expect(pageSource).toContain('dropSelection()')
     // 资料与检索各用一条数据道，只在结果仍属当前代次时写回。
     expect(pageSource).toContain('rt.documents.isCurrent(ticket)')
     expect(pageSource).toContain('rt.search.isCurrent(ticket)')
@@ -549,8 +476,5 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain('uploadKnowledgeDocument(libraryId, file, controller.signal)')
     // 上传与删除成功后不在本地伪造结果，刷新列表看服务端状态。
     expect(pageSource).toContain('void loadDocuments()')
-    // 到期：同一个到期时刻只处理一次。
-    expect(pageSource).toContain('rt.expiryHandled === privateExpiresAt')
-    expect(pageSource).toContain('unlockRemainingMs(privateExpiresAt, nowEpochMs())')
   })
 })
