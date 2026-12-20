@@ -6,12 +6,13 @@ import { AdminAssistantSharingPanel, adminShareableProfiles } from './AdminAssis
 import { AcpWorkspaceProvider } from '../users/AcpWorkspacePanels'
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
-import { PLATFORM_ROLE_LABELS } from './AddPlatformUserDialog'
 import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
-import { DEFAULT_PLATFORM_ROLE } from './platformUsersValidation'
-import type { PlatformAccount } from './platformUsersApi'
+import { normalizePlatformUserInput } from './platformUsersValidation'
+import { type PlatformAccount } from './platformUsersApi'
 // Vite 的 raw 导入：只读壳层源码，不执行 App（它会请求登录态）。
 import appSource from '../../../App.tsx?raw'
+// Radix Dialog 只在客户端挂载后经 Portal 渲染，静态渲染不输出内容；弹窗的表单结构只能读源码核对。
+import dialogSource from './AddPlatformUserDialog.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -23,6 +24,10 @@ const user: PlatformAccount = {
 }
 const disabled: PlatformAccount = {
   id: 3, username: 'wx100002', name: null, email: null, role: 'user', mustChangePassword: false, enabled: false,
+}
+/** 旧数据里已是 admin 角色的账号：创建接口已不再出管理员，但这样的行仍可能存在。 */
+const legacyAdmin: PlatformAccount = {
+  id: 4, username: 'wx100009', name: '李四', email: 'l@example.com', role: 'admin', mustChangePassword: false, enabled: true,
 }
 const count = (html: string, text: string) => html.split(text).length - 1
 
@@ -60,38 +65,45 @@ describe('平台用户静态渲染', () => {
     expect(html).toContain('aria-label="本人可共享的助手"')
   })
 
-  it('管理员行保留账号不出重置与停用，其它账号各有可访问名称明确的重置与停用 / 启用按钮', () => {
+  it('页面说明里不再提角色：管理员只有一个保留账号，这里添加的都是普通成员', () => {
+    const html = renderToStaticMarkup(createElement(PlatformUsersPage))
+    expect(html).toContain('管理平台登录账号：开通、启用状态与密码重置。')
+    expect(html).not.toContain('角色')
+  })
+
+  it('列表只列管理员添加的成员：保留账号 admin 不占一行，也没有角色列', () => {
     const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
       users: [admin, user, disabled], currentUsername: 'admin', pending: null, onReset: () => {}, onToggleEnabled: () => {},
     }))
     expect(html).toContain('平台登录账号列表')
-    expect(html).toContain('管理员')
-    expect(count(html, '普通成员')).toBe(2)
-    expect(html).toContain('保留账号')
+    expect(count(html, 'data-account-id=')).toBe(2)
+    for (const text of ['系统管理员', 'admin@example.com', '>admin<', '保留账号', '角色', '普通成员', '当前账号']) {
+      expect(html, text).not.toContain(text)
+    }
     expect(html).toContain('重置密码：张三（wx100001）')
     expect(html).toContain('停用：张三（wx100001）')
     expect(html).toContain('重置密码：wx100002')
     expect(html).toContain('启用：wx100002')
-    expect(html).not.toContain('重置密码：系统管理员')
-    expect(html).not.toContain('停用：系统管理员')
     expect(count(html, '>重置密码</button>')).toBe(2)
     expect(count(html, '>停用</button>')).toBe(1)
     expect(count(html, '>启用</button>')).toBe(1)
     expect(html).toContain('待修改密码')
     expect(html).toContain('已停用')
-    expect(count(html, '已启用')).toBe(2)
+    expect(count(html, '已启用')).toBe(1)
   })
 
-  it('当前登录账号不出现在本页的重置与停用入口', () => {
-    const other = { ...user, id: 4, username: 'wx100009', role: 'admin' as const }
+  it('旧数据里的管理员账号照常列出并带标记；当前登录账号不出现在本页的重置与停用入口', () => {
     const html = renderToStaticMarkup(createElement(PlatformUsersTable, {
-      users: [admin, other], currentUsername: 'wx100009', pending: null, onReset: () => {}, onToggleEnabled: () => {},
+      users: [admin, legacyAdmin, user], currentUsername: 'wx100009', pending: null, onReset: () => {}, onToggleEnabled: () => {},
     }))
+    expect(count(html, 'data-account-id=')).toBe(2)
+    expect(count(html, '>管理员</')).toBe(1)
     expect(html).toContain('当前账号')
-    expect(html).not.toContain('重置密码：wx100009')
-    expect(html).not.toContain('停用：wx100009')
-    // 内置 admin 对其他管理员仍只是保留账号，不因角色是管理员而放开。
-    expect(html).not.toContain('重置密码：系统管理员')
+    expect(html).not.toContain('重置密码：李四（wx100009）')
+    expect(html).not.toContain('停用：李四（wx100009）')
+    // 内置 admin 对其它管理员同样不占一行，不会因为角色是管理员而放开。
+    expect(html).not.toContain('系统管理员')
+    expect(html).toContain('重置密码：张三（wx100001）')
   })
 
   it('壳层把当前登录账号交给用户管理页：否则自己所在的一行会重新出现重置与停用', () => {
@@ -115,10 +127,14 @@ describe('平台用户静态渲染', () => {
     expect(accountActions({ username: 'wx100001' }, '')).toBe('open')
   })
 
-  it('添加用户弹窗默认普通成员，角色只有管理员与普通成员两种', () => {
-    // Radix Dialog 只在客户端挂载后经 Portal 渲染，静态渲染不输出内容；这里核对驱动下拉的数据。
-    expect(DEFAULT_PLATFORM_ROLE).toBe('user')
-    expect(PLATFORM_ROLE_LABELS).toEqual({ admin: '管理员', user: '普通成员' })
+  it('添加用户没有角色可选：提交的一律是普通成员', () => {
+    expect(dialogSource).not.toContain('SelectItem')
+    expect(dialogSource).not.toContain('name="role"')
+    expect(dialogSource).toContain('添加的都是普通成员，管理员只有系统保留的一个账号')
+    // 即使表单状态被带改成 admin，发出去的也只会是普通成员（服务端对显式的 admin 另有拒绝）。
+    expect(normalizePlatformUserInput({ username: ' WX123456 ', name: '  张三  ', email: ' zhangsan@example.com ', role: 'admin' })).toEqual({
+      username: 'wx123456', name: '张三', email: 'zhangsan@example.com', role: 'user',
+    })
   })
 
   it('停用用红色强调、启用用主色：确认按钮跟着本次操作的后果走', () => {

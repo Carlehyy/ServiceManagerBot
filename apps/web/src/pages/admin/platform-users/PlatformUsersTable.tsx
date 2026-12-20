@@ -2,7 +2,7 @@ import { KeyRound, Pause, Play } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { accountLabel, isReservedAccount, type PlatformAccount } from './platformUsersApi'
+import { accountLabel, isReservedAccount, managedAccounts, type PlatformAccount } from './platformUsersApi'
 
 export type AccountActionKind = 'reset' | 'disable' | 'enable'
 
@@ -19,6 +19,10 @@ export function accountActions(account: Pick<PlatformAccount, 'username'>, curre
   return 'open'
 }
 
+/**
+ * 用户管理的账号列表：管理员添加的普通成员。保留账号 admin 不占一行；
+ * 「管理员」标记只在旧数据里已有 admin 角色的账号上出现（创建接口已不再出管理员）。
+ */
 export function PlatformUsersTable({ users, currentUsername = '', pending = null, onReset, onToggleEnabled }: {
   users: readonly PlatformAccount[]
   currentUsername?: string
@@ -27,19 +31,18 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
   onToggleEnabled: (account: PlatformAccount) => void
 }) {
   const locked = pending !== null
-  return <Table className="min-w-[880px]">
+  return <Table className="min-w-[800px]">
     <TableCaption className="sr-only">平台登录账号列表</TableCaption>
     <TableHeader><TableRow>
       <TableHead>工号</TableHead>
       <TableHead>姓名</TableHead>
       <TableHead>邮箱</TableHead>
-      <TableHead>角色</TableHead>
       <TableHead>状态</TableHead>
       <TableHead>密码状态</TableHead>
       <TableHead className="w-60 text-right">操作</TableHead>
     </TableRow></TableHeader>
     <TableBody>
-      {users.map(account => {
+      {managedAccounts(users).map(account => {
         const label = accountLabel(account)
         const actions = accountActions(account, currentUsername)
         return <TableRow key={account.id} data-account-id={account.id}>
@@ -47,12 +50,12 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
           <TableCell className="max-w-44 whitespace-normal break-words">
             <div className="flex flex-wrap items-center gap-1.5">
               <span>{account.name || '—'}</span>
+              {account.role === 'admin' && <Badge variant="outline">管理员</Badge>}
               {actions === 'self' && <Badge variant="outline">当前账号</Badge>}
             </div>
           </TableCell>
           <TableCell className="max-w-64 whitespace-normal break-all text-muted-foreground">{account.email || '—'}</TableCell>
-          {/* 角色、已启用与密码正常都是逐行重复的事实状态；颜色只留给停用和待修改密码。 */}
-          <TableCell><Badge variant="outline">{account.role === 'admin' ? '管理员' : '普通成员'}</Badge></TableCell>
+          {/* 已启用与密码正常都是逐行重复的事实状态；颜色只留给停用和待修改密码。 */}
           <TableCell><Badge variant={account.enabled ? 'outline' : 'destructive-light'}>{account.enabled ? '已启用' : '已停用'}</Badge></TableCell>
           <TableCell><Badge variant={account.mustChangePassword ? 'warning-light' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
           <TableCell className="text-right">

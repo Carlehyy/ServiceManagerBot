@@ -6,9 +6,10 @@ import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import {
-  AcpDaemonError, DAEMON_UNAVAILABLE_INFO, AcpDaemonService, type AcpPairingView, osText,
+  AcpDaemonError, DAEMON_DOWNLOAD_UNAVAILABLE, DAEMON_UNAVAILABLE_INFO, AcpDaemonService, type AcpPairingView, osText,
 } from "../src/agent/acp/daemon-service.js"
 import { DAEMON_RPC_ERROR, type PlatformFrame } from "../src/agent/acp/daemon-protocol.js"
 import { DAEMON_RELEASE_FILE } from "../src/agent/acp/daemon-release.js"
@@ -722,7 +723,25 @@ describe("未启用 Daemon 接入", () => {
     expect(service.releaseBytes()).toBeNull()
     const error = thrown(() => service.createPairing(1, { name: "电脑" }))
     expectDaemonError(error, 503, "daemon_disabled")
-    expect((error as Error).message).toContain("未启用")
+    expect((error as Error).message).toContain("电脑接入")
+  })
+
+  it("未开通、缺安装包与证书不可用的说明都指向平台部署负责人，而不是后台的管理员账号", () => {
+    // 开通接入、构建安装包、检查证书是平台所在主机的部署事项；管理员账号只管平台账号和用户反馈，改不了这些。
+    const service = disabledService()
+    const reason = service.info().disabledReason
+    expect(reason).toBe("平台尚未开通电脑接入，需由平台部署负责人配置 Daemon 接入并重启服务")
+    expect((thrown(() => service.createPairing(1, { name: "电脑" })) as Error).message).toBe(reason)
+    expect(DAEMON_DOWNLOAD_UNAVAILABLE).toBe("Daemon 安装包不可用，请联系平台部署负责人")
+    for (const text of [reason, DAEMON_DOWNLOAD_UNAVAILABLE]) {
+      expect(text).toContain("平台部署负责人")
+      expect(text).not.toContain("管理员")
+    }
+    // 守卫整份源码：以后再给电脑接入加提示，也不能把普通成员支去帮不上的「管理员」那里。
+    for (const file of ["agent/acp/daemon-service.ts", "admin/acp-daemon.ts"]) {
+      const source = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src", file), "utf8")
+      expect(source, file).not.toContain("联系管理员")
+    }
   })
 
   it("setDefault 在工作区缺失时返回 409 acp_workspace_stale", () => {

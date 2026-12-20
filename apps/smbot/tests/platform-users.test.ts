@@ -3,7 +3,8 @@
  *
  * - 只对“管理员 Cookie 会话 + 同源”开放：匿名 401、仅 Bearer 403 session_required、成员 403 admin_required、
  *   待首次改密的管理员 403 password_change_required、跨站 403 origin_rejected；全部响应 no-store。
- * - 角色（admin / user）随创建落盘，缺省为普通成员；不从用户名推断角色。
+ * - 创建一律是普通成员：管理员只有保留账号 admin 一个，显式要求 admin 被拒（reserved_role）；列表也不列出 admin。
+ *   旧数据里已是 admin 的账号照常列出、照常生效，各项保护用带外写入的存量管理员行来验证。
  * - 重置 / 停用 / 启用推进凭据版本：目标账号的登录与已有会话立即失效，重新启用后旧会话不恢复。
  * - 保护：保留账号 admin 不能重置 / 停用；不能停用自己；至少保留一名启用的管理员。
  * - 审计只写操作人 / 动作 / 目标 / 固定文案，不含邮箱、姓名、口令、哈希、路径与底层异常。
@@ -16,7 +17,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { readAdminAudit, type AdminAuditRecord } from "../src/admin/audit.js"
-import { AccountStoreError, ADMIN_PASSWORD_ENV, AuthService, SESSIONS_FILE, SESSION_COOKIE, USERS_FILE, hashPassword, type PlatformRole } from "../src/admin/auth.js"
+import { AccountStoreError, ADMIN_PASSWORD_ENV, AuthService, SESSIONS_FILE, SESSION_COOKIE, USERS_FILE, hashPassword } from "../src/admin/auth.js"
 import {
   PLATFORM_USERS_ITEM_PATH,
   PLATFORM_USERS_PATH,
@@ -29,6 +30,7 @@ import {
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
+import { appendLegacyAdmin } from "./fixtures/legacy-admin.js"
 
 const TOKEN = "test-token-value"
 const ADMIN_PASS = "admin-pass-123"
@@ -95,11 +97,11 @@ async function adminCookie(): Promise<string> {
 }
 
 /**
- * 建一个平台账号。finish=false 时停在“初始密码待修改”的状态（登录得到的就是待首次改密的会话）；
+ * 建一个平台成员账号（创建接口只出普通成员）。finish=false 时停在“初始密码待修改”的状态（登录得到的就是待首次改密的会话）；
  * finish=true 时完成首次改密，返回可直接使用的会话。
  */
-async function newAccount(username: string, role: PlatformRole = "user", finish = true) {
-  const created = auth.createPlatformUser({ username, name: `成员${username.slice(-2)}`, email: `${username}@example.com`, role })
+async function newAccount(username: string, finish = true) {
+  const created = auth.createPlatformUser({ username, name: `成员${username.slice(-2)}`, email: `${username}@example.com` })
   if (!created.ok) throw new Error(created.code)
   const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: created.initialPassword } })
   expect(login.statusCode).toBe(200)
@@ -113,8 +115,18 @@ async function newAccount(username: string, role: PlatformRole = "user", finish 
   return { cookie, id: created.user.id, initialPassword: created.initialPassword }
 }
 
-const memberCookie = async (username = "wx200001") => (await newAccount(username, "user")).cookie
-const otherAdminCookie = async (username = "wx200002") => (await newAccount(username, "admin")).cookie
+/**
+ * 存量的第二个管理员：创建接口已不再出管理员，只能来自旧数据，所以直接写进账号文件（口令固定为 ACCOUNT_PASS）。
+ * pending=true 时停在“初始密码待修改”的状态，登录得到的就是待首次改密的管理员会话。
+ */
+async function legacyAdmin(username: string, pending = false) {
+  const id = appendLegacyAdmin(auth, path.join(dir, "eabot_config"), username, { password: ACCOUNT_PASS, mustChangePassword: pending })
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: ACCOUNT_PASS } })
+  expect(login.statusCode).toBe(200)
+  return { id, cookie: cookieOf(login) }
+}
+
+const memberCookie = async (username = "wx200001") => (await newAccount(username)).cookie
 
 const usersPath = () => path.join(dir, "eabot_config", "smbot_admin_users.json")
 const listUsers = async (cookie: string) => (await app.inject({ url: LIST, headers: { cookie } })).json().users as Array<Record<string, any>>
@@ -140,24 +152,25 @@ function failUsersWrite(): () => void {
 }
 
 describe("账号管理：管理员会话下的契约", () => {
-  it("列表返回不含哈希与版本的账号投影，响应 no-store", async () => {
+  it("列表返回不含哈希与版本的账号投影，响应 no-store；只列管理员添加的成员，保留账号 admin 不占一行", async () => {
     await mk()
-    await newAccount("wx200001", "user")
+    await newAccount("wx200001")
     const cookie = await adminCookie()
     const r = await app.inject({ url: LIST, headers: { cookie } })
     expect(r.statusCode).toBe(200)
     expect(r.headers["cache-control"]).toBe("no-store")
     const users = r.json().users
     expect(users.map((u: { username: string; role: string; enabled: boolean }) => [u.username, u.role, u.enabled])).toEqual([
-      ["admin", "admin", true], ["wx200001", "user", true],
+      ["wx200001", "user", true],
     ])
-    expect(Object.keys(users[1]).sort()).toEqual(["email", "enabled", "id", "mustChangePassword", "name", "role", "username"])
+    expect(Object.keys(users[0]).sort()).toEqual(["email", "enabled", "id", "mustChangePassword", "name", "role", "username"])
+    expect(r.body).not.toContain('"admin"')
     expect(r.body).not.toContain("scrypt$")
     expect(r.body).not.toContain("credentialsVersion")
     expect(r.body).not.toContain(dir)
   })
 
-  it("创建：缺省普通成员，可显式指定管理员；初始密码仅本次返回，可登录且须改密；角色落盘并在重启后保留", async () => {
+  it("创建：一律普通成员，显式要求管理员被拒且不落账号；初始密码仅本次返回，可登录且须改密；角色落盘并在重启后保留", async () => {
     await mk()
     const cookie = await adminCookie()
     const input = (username: string, extra: Record<string, unknown> = {}) => ({ username, name: "张三", email: `${username}@example.com`, ...extra })
@@ -171,22 +184,27 @@ describe("账号管理：管理员会话下的契约", () => {
     // 初始密码不再出现在任何接口里：列表与身份接口都只有投影。
     const listing = await app.inject({ url: LIST, headers: { cookie } })
     expect(listing.body).not.toContain(memberInitial)
-    expect(Object.keys(listing.json().users[1])).not.toContain("initialPassword")
+    expect(Object.keys(listing.json().users[0])).not.toContain("initialPassword")
 
-    const admin = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input("wx200002", { role: "admin" }) })
-    expect(admin.statusCode).toBe(201)
-    expect(admin.json().user).toMatchObject({ username: "wx200002", role: "admin", mustChangePassword: true })
+    // 管理员只有系统保留的 admin 一个：显式要求 admin 角色被拒，不落账号，被拒的原因进审计。
+    const rejected = await app.inject({ method: "POST", url: CREATE, headers: { cookie }, payload: input("wx200002", { role: "admin" }) })
+    expect(rejected.statusCode).toBe(400)
+    expect(rejected.headers["cache-control"]).toBe("no-store")
+    expect(rejected.json()).toEqual({ ok: false, error: "管理员只有系统保留的 admin 一个账号，这里只能添加普通成员", code: "reserved_role" })
+    expect(rejected.body).not.toContain("initialPassword")
+    expect(auditWhere((x) => x.action === "platform-user-create" && !x.allowed).at(-1)).toMatchObject({
+      operator: "admin", target: "wx200002", allowed: false, scope: "管理员只有保留账号 admin 一个，拒绝新增管理员",
+    })
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx200001"])
 
-    // 用初始密码登录：身份里带须改密标记，改密前拿不到管理能力。
-    const first = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "wx200002", password: admin.json().initialPassword } })
-    expect(first.json().user).toEqual({ username: "wx200002", role: "admin", mustChangePassword: true, displayName: "张三" })
+    // 用初始密码登录：身份里带须改密标记，改密前账号管理接口一律 403。
+    const first = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "wx200001", password: memberInitial } })
+    expect(first.json().user).toEqual({ username: "wx200001", role: "user", mustChangePassword: true, displayName: "张三" })
     expect((await app.inject({ url: LIST, headers: { cookie: cookieOf(first) } })).json().code).toBe("password_change_required")
 
     // 角色随账号落盘：重启后仍是授权依据。
     const restarted = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: ADMIN_PASS } })
-    expect(restarted.listPlatformAccounts().map((u) => [u.username, u.role])).toEqual([
-      ["admin", "admin"], ["wx200001", "user"], ["wx200002", "admin"],
-    ])
+    expect(restarted.listPlatformAccounts().map((u) => [u.username, u.role])).toEqual([["admin", "admin"], ["wx200001", "user"]])
   })
 
   it("创建被拒：逐项校验，稳定 code 与状态码，不落账号", async () => {
@@ -202,6 +220,7 @@ describe("账号管理：管理员会话下的契约", () => {
       ["非法角色", input({ role: "superadmin" }), 400, "invalid_role"],
       ["角色大小写变体", input({ role: "Admin" }), 400, "invalid_role"],
       ["角色不是字符串", input({ role: 1 }), 400, "invalid_role"],
+      ["新增管理员", input({ role: "admin" }), 400, "reserved_role"],
       ["非法邮箱", input({ email: "not-an-email" }), 400, "invalid_email"],
       ["邮箱缺失", input({ email: undefined }), 400, "invalid_email"],
       ["姓名为空", input({ name: "   " }), 400, "invalid_name"],
@@ -236,7 +255,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("重置密码：返回新初始密码；旧密码与旧会话失效；新密码登录须改密", async () => {
     await mk()
     const cookie = await adminCookie()
-    const target = await newAccount("wx200001", "user")
+    const target = await newAccount("wx200001")
     expect(await meStatus(target.cookie)).toBe(200)
     const r = await app.inject({ method: "POST", url: reset(target.id), headers: { cookie } })
     expect(r.statusCode).toBe(200)
@@ -255,7 +274,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("重置时会话文件写失败：一次性凭据照常返回，旧会话由已落盘的凭据版本拒绝", async () => {
     await mk()
     const cookie = await adminCookie()
-    const target = await newAccount("wx200001", "user")
+    const target = await newAccount("wx200001")
     const sessionsPath = path.join(dir, "eabot_config", SESSIONS_FILE)
     const before = readFileSync(sessionsPath, "utf8")
     const restore = failRenameTo(sessionsPath)
@@ -305,7 +324,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("停用：目标账号的会话与登录立即失效；启用后旧会话不恢复，可重新登录", async () => {
     await mk()
     const cookie = await adminCookie()
-    const target = await newAccount("wx200001", "user")
+    const target = await newAccount("wx200001")
     expect(await meStatus(target.cookie)).toBe(200)
     const off = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: false } })
     expect(off.statusCode).toBe(200)
@@ -329,7 +348,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("停用保护：保留账号不可停用、当前登录账号不能自停；入参不合规一律拒绝且不改账号", async () => {
     await mk()
     const cookie = await adminCookie()
-    const other = await newAccount("wx200002", "admin")
+    const other = await legacyAdmin("wx200002")
     const reserved = await app.inject({ method: "PATCH", url: item(1), headers: { cookie }, payload: { enabled: false } })
     expect(reserved.statusCode).toBe(409)
     expect(reserved.json().code).toBe("reserved_account")
@@ -376,15 +395,16 @@ describe("账号管理：管理员会话下的契约", () => {
   it("仍有另一名启用的管理员时可以停用其中一位；被停者不能再登录", async () => {
     await mk()
     const cookie = await adminCookie()
-    const other = await newAccount("wx200002", "admin")
-    const third = await newAccount("wx200003", "admin")
+    const other = await legacyAdmin("wx200002")
+    const third = await legacyAdmin("wx200003")
     // 当前登录的是 wx200002：它不是唯一启用的管理员（内置 admin 与 wx200003 仍启用），可以停用 wx200003。
     const off = await app.inject({ method: "PATCH", url: item(third.id), headers: { cookie: other.cookie }, payload: { enabled: false } })
     expect(off.statusCode).toBe(200)
     expect(await meStatus(third.cookie)).toBe(401)
     expect(await loginStatus("wx200003", ACCOUNT_PASS)).toBe(401)
+    // 旧数据里的管理员照常列出；保留账号 admin 不在列表里。
     expect((await listUsers(other.cookie)).map((u) => [u.username, u.role, u.enabled])).toEqual([
-      ["admin", "admin", true], ["wx200002", "admin", true], ["wx200003", "admin", false],
+      ["wx200002", "admin", true], ["wx200003", "admin", false],
     ])
     // 被停用的管理员不再算“启用的管理员”，但其记录还在，重新启用后恢复管理员能力。
     const on = await app.inject({ method: "PATCH", url: item(third.id), headers: { cookie }, payload: { enabled: true } })
@@ -395,7 +415,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("重复设置同一状态是幂等的：不改凭据版本，已有会话继续有效", async () => {
     await mk()
     const cookie = await adminCookie()
-    const target = await newAccount("wx200001", "user")
+    const target = await newAccount("wx200001")
     const on = await app.inject({ method: "PATCH", url: item(target.id), headers: { cookie }, payload: { enabled: true } })
     expect(on.statusCode).toBe(200)
     expect(on.json().user.enabled).toBe(true)
@@ -465,7 +485,7 @@ describe("账号管理：管理员会话下的契约", () => {
   it("存储故障是固定口径：读不到 503 account_store_unavailable，写不进 500 account_store_write_failed，都不回显路径", async () => {
     await mk()
     const cookie = await adminCookie()
-    const target = await newAccount("wx200001", "user")
+    const target = await newAccount("wx200001")
     // 守卫已认出管理员之后，处理器里的读取才失败。
     const readSpy = vi.spyOn(auth, "listPlatformAccounts").mockImplementation(() => { throw new AccountStoreError() })
     const unreadable = await app.inject({ url: LIST, headers: { cookie } })
@@ -566,7 +586,7 @@ describe("账号管理只对管理员 Cookie 会话 + 同源开放", () => {
     it(`${target.label}：匿名 401、仅 Bearer 403 session_required、成员 403 admin_required、待首次改密 403；全部 no-store 且不改任何账号`, async () => {
       await mk()
       const member = await memberCookie()
-      const forced = await newAccount("wx200002", "admin", false)
+      const forced = await legacyAdmin("wx200002", true)
       const anonymous = await target.send({})
       expect(anonymous.statusCode).toBe(401)
       expect(anonymous.json()).toEqual({ ok: false, error: "请先登录", code: "login_required" })
@@ -604,7 +624,7 @@ describe("账号管理只对管理员 Cookie 会话 + 同源开放", () => {
   it("GET 自动注册的 HEAD 路由同样绑定账号守卫与 no-store", async () => {
     await mk()
     const member = await memberCookie()
-    const forced = await newAccount("wx200002", "admin", false)
+    const forced = await legacyAdmin("wx200002", true)
     const cases: Array<[Record<string, string>, number]> = [
       [{}, 401],
       [{ authorization: `Bearer ${TOKEN}` }, 403],
@@ -648,7 +668,7 @@ describe("账号管理只对管理员 Cookie 会话 + 同源开放", () => {
 
   it("被拒的访问进入审计：操作人是登录名或固定 bearer-token，匿名不落审计", async () => {
     await mk()
-    const forced = await newAccount("wx200002", "admin", false)
+    const forced = await legacyAdmin("wx200002", true)
     const member = await memberCookie()
     const send = (headers: Record<string, string>) =>
       app.inject({ method: "POST", url: CREATE, headers, payload: { username: "wx200009", name: "赵六", email: "secret@example.com" } })

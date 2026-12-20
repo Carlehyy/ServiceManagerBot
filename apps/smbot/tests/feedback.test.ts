@@ -20,7 +20,7 @@ import { PassThrough } from "node:stream"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { readAdminAudit, type AdminAuditRecord } from "../src/admin/audit.js"
-import { ADMIN_PASSWORD_ENV, AuthService, type PlatformRole } from "../src/admin/auth.js"
+import { ADMIN_PASSWORD_ENV, AuthService } from "../src/admin/auth.js"
 import { feedbackStoreFailure } from "../src/admin/feedback.js"
 import {
   FEEDBACK_IMAGE_MAX_BYTES,
@@ -37,6 +37,7 @@ import { registerAdminRoutes, type AdminDeps } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
 import { feedbackImagesDir, runtimeDataPath } from "../src/paths.js"
+import { appendLegacyAdmin } from "./fixtures/legacy-admin.js"
 
 const TOKEN = "test-token-value"
 const ADMIN_PASS = "admin-pass-123"
@@ -125,11 +126,11 @@ async function adminCookie(): Promise<string> {
 }
 
 /**
- * 建一个平台账号并登录。finish=false 时停在「初始密码待修改」的状态（登录得到的就是待首次改密的会话）；
- * finish=true 时完成首次改密，返回可直接使用的会话。
+ * 建一个平台成员账号并登录（创建接口只出普通成员）。finish=false 时停在「初始密码待修改」的状态
+ * （登录得到的就是待首次改密的会话）；finish=true 时完成首次改密，返回可直接使用的会话。
  */
-async function account(username: string, role: PlatformRole = "user", finish = true): Promise<{ cookie: string; id: number }> {
-  const created = auth.createPlatformUser({ username, name: `成员${username.slice(-2)}`, email: `${username}@example.com`, role })
+async function account(username: string, finish = true): Promise<{ cookie: string; id: number }> {
+  const created = auth.createPlatformUser({ username, name: `成员${username.slice(-2)}`, email: `${username}@example.com` })
   if (!created.ok) throw new Error(created.code)
   const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: created.initialPassword } })
   expect(login.statusCode).toBe(200)
@@ -141,6 +142,17 @@ async function account(username: string, role: PlatformRole = "user", finish = t
   })
   expect(changed.statusCode, changed.body).toBe(200)
   return { cookie, id: created.user.id }
+}
+
+/**
+ * 旧数据里停在「初始密码待修改」的管理员账号：创建接口已不再出管理员，所以直接写进账号文件。
+ * 登录得到的就是待首次改密的管理员会话，用来验证首次改密门禁对管理员同样生效。
+ */
+async function pendingLegacyAdmin(username: string): Promise<{ cookie: string; id: number }> {
+  const id = appendLegacyAdmin(auth, path.join(dir, "eabot_config"), username, { password: ACCOUNT_PASS, mustChangePassword: true })
+  const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password: ACCOUNT_PASS } })
+  expect(login.statusCode).toBe(200)
+  return { cookie: cookieOf(login), id }
 }
 
 const memberCookie = async (username = "wx200001") => (await account(username)).cookie
@@ -452,7 +464,7 @@ function expectParserError(r: Response, status: number, code: string, label = ""
 describe("提交门禁：读取请求体之前拒绝", () => {
   it("未登录 401、仅 Bearer 403 session_required、待首次改密 403、跨站 403：请求体还没开始上传就应答，也不占名额", async () => {
     await mk()
-    const forced = (await account("wx200002", "user", false)).cookie
+    const forced = (await account("wx200002", false)).cookie
     const member = await memberCookie()
     const cases: Array<[string, Record<string, string>, number, string]> = [
       ["未登录", {}, 401, "login_required"],
@@ -489,7 +501,7 @@ describe("提交门禁：读取请求体之前拒绝", () => {
 
   it("门禁拒绝的写请求沿用全局钩子的审计：带身份的拒绝落 access-denied，匿名与仅 Bearer 不落", async () => {
     await mk()
-    const forced = (await account("wx200002", "user", false)).cookie
+    const forced = (await account("wx200002", false)).cookie
     const member = await memberCookie()
     const send = (headers: Record<string, string>) => heldSubmit(app, headers)
     await send({})
@@ -819,7 +831,7 @@ describe("限频、查询与删除（用户侧）", () => {
 describe("身份与来源门禁", () => {
   it("用户侧只认 Cookie 会话：未登录 401 login_required，仅全局 Bearer 403 session_required，待首次改密 403；全部 no-store 且不落数据", async () => {
     await mk()
-    const forced = (await account("wx200003", "user", false)).cookie
+    const forced = (await account("wx200003", false)).cookie
     const targets: Array<[string, (headers: Record<string, string>) => Promise<Response>]> = [
       ["提交", (headers) => app.inject({ method: "POST", url: SUBMIT, headers, payload: submission() })],
       ["查询", (headers) => app.inject({ url: MINE, headers })],
@@ -870,7 +882,7 @@ describe("身份与来源门禁", () => {
   it("管理侧只对管理员会话开放：匿名 401，仅 Bearer 与普通成员 403 admin_required，待首次改密 403（带不带 Bearer 都一样）；被拒的写请求进入审计", async () => {
     await mk()
     const member = await memberCookie()
-    const forced = (await account("wx200002", "admin", false)).cookie
+    const forced = (await pendingLegacyAdmin("wx200002")).cookie
     const admin = await adminCookie()
     const targets: Array<[string, (headers: Record<string, string>) => Promise<Response>]> = [
       ["列表", (headers) => app.inject({ url: ADMIN_LIST, headers })],

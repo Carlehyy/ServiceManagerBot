@@ -104,9 +104,11 @@ describe('添加电脑对话框', () => {
   })
 
   it('通道未启用时只展示原因，不展示表单', () => {
-    const html = render({}, { daemon: { ...DAEMON, pairingEnabled: false, disabledReason: '管理员还没有启用 Daemon 接入。' } })
+    const html = render({}, { daemon: { ...DAEMON, pairingEnabled: false, disabledReason: '平台尚未开通电脑接入，需由平台部署负责人配置 Daemon 接入并重启服务' } })
     expect(html).toContain('Daemon 接入未启用')
-    expect(html).toContain('管理员还没有启用 Daemon 接入。')
+    expect(html).toContain('平台尚未开通电脑接入，需由平台部署负责人配置 Daemon 接入并重启服务')
+    // 开通接入是部署事项：提示里不把普通成员支去后台的管理员账号那里。
+    expect(html).not.toContain('联系管理员')
     expect(html).not.toContain('电脑名称')
     expect(html).not.toContain('生成安装命令')
     expect(html).toContain('关闭')
