@@ -1,6 +1,6 @@
 /**
  * 成员知识库页的展示部件（无状态）：
- * - LibrariesFrame：知识库列表（Frame stack 的第一层），私人库在首位并带开通 / 解锁入口。
+ * - LibrariesFrame：知识库列表（Frame stack 的第一层），私人库在首位并带设置口令 / 解锁入口。
  * - LibraryFrame：选中的知识库（第二层），页头放可见范围说明与操作，正文是检索与资料两个面板。
  * 三态都由各数据区自己负责：骨架、就地错误加重试、空态。
  */
@@ -100,7 +100,7 @@ function libraryRowAction(row: LibraryRowModel, busy: boolean, handlers: Pick<Li
     case 'current':
       return <Badge variant="primary-light">使用中</Badge>
     case 'open':
-      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('open')} onClick={handlers.onOpen}>开通</Button>
+      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('open')} onClick={handlers.onOpen}>设置口令</Button>
     case 'unlock':
       return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('unlock')} onClick={handlers.onUnlock}>
         <LockOpen data-icon="inline-start" aria-hidden />解锁
@@ -157,7 +157,7 @@ function LibraryTable({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps)
           </TableCell>
           <TableCell><Badge variant="outline">{libraryKindLabel(row.kind)}</Badge></TableCell>
           <TableCell>{row.canManage === null ? <Dash /> : libraryAccessLabel(row.canManage)}</TableCell>
-          {/* 状态徽章在列表里逐行重复：已解锁、已锁定、未开通都用中性色，只有暂不可用需要被看见。 */}
+          {/* 状态徽章在列表里逐行重复：已解锁、已锁定、待设置口令都用中性色，只有暂不可用需要被看见。 */}
           <TableCell>{row.state ? <Badge variant={row.state.variant}>{row.state.label}</Badge> : <Dash />}</TableCell>
           <TableCell className="text-right">{libraryRowAction(row, busy, { onUse, onOpen, onUnlock })}</TableCell>
         </TableRow>
@@ -227,7 +227,7 @@ export function LibraryFrame({ library, expiresAt, busy, pending, uploadBlocked,
     {library
       ? children
       : <FramePanel>
-          <EmptyState icon={<Library aria-hidden />} title="选择一个知识库" desc="私人库需要先开通或解锁；共享库由平台管理员授权后出现在这里。" />
+          <EmptyState icon={<Library aria-hidden />} title="选择一个知识库" desc="私人库需要先设置口令或解锁；共享库由平台管理员授权后出现在这里。" />
         </FramePanel>}
   </Frame>
 }

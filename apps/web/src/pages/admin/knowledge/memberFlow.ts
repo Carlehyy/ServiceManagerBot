@@ -38,7 +38,7 @@ export const nowEpochMs = (): number => Date.now()
 // ---------- 弹窗关闭后的焦点去处 ----------
 
 /**
- * 弹窗入口的标记：宽屏表格与窄屏列表各有一个的按钮（开通、解锁、修改口令、某份资料的删除）都带上它，
+ * 弹窗入口的标记：宽屏表格与窄屏列表各有一个的按钮（设置口令、解锁、修改口令、某份资料的删除）都带上它，
  * 关闭弹窗时按值找到当前宽度下看得见的那个。值由下面两个函数给出，不直接拼属性选择器。
  */
 export const KNOWLEDGE_ENTRY_ATTR = 'data-knowledge-entry'
@@ -92,7 +92,7 @@ export interface PassphraseProblem {
   message: string
 }
 
-/** 开通：设置一次并确认。 */
+/** 设置口令：设置一次并确认，提交后创建私人库并解锁。 */
 export function passphraseSetupProblem(passphrase: string, confirm: string): PassphraseProblem | null {
   const problem = passphraseProblem(passphrase)
   if (problem) return { field: 'passphrase', message: problem }
@@ -209,7 +209,7 @@ export interface StateBadge {
 }
 
 const PRIVATE_STATE_BADGE = new Map<PrivateLibraryState, StateBadge>([
-  ['unopened', { label: '未开通', variant: 'outline' }],
+  ['unopened', { label: '待设置口令', variant: 'outline' }],
   ['locked', { label: '已锁定', variant: 'outline' }],
   ['unlocked', { label: '已解锁', variant: 'outline' }],
   ['unavailable', { label: '暂不可用', variant: 'warning-light' }],
@@ -259,12 +259,12 @@ export function unlockRemainingMs(expiresAt: number | undefined, now: number): n
 export type LibraryRowAction = 'select' | 'current' | 'open' | 'unlock' | 'none'
 export interface LibraryRowModel {
   key: string
-  /** 未开通或暂不可用时没有库。 */
+  /** 待设置口令或暂不可用时没有库。 */
   library?: KnowledgeLibrary
   kind: KnowledgeLibraryKind
   name: string
   description?: string
-  /** null：还没有可谈的权限（未开通、暂不可用）。 */
+  /** null：还没有可谈的权限（待设置口令、暂不可用）。 */
   canManage: boolean | null
   /** 只有私人库有状态；共享库为 null。 */
   state: StateBadge | null
@@ -330,11 +330,11 @@ export type LibrariesApply =
   | { type: 'keep' }
   /** 服务端不再承认这个选择：内容清空。 */
   | { type: 'drop' }
-  /** 刚开通或解锁成功：直接进入私人库（此前选着别的库也切过去）。 */
+  /** 刚设置口令或解锁成功：直接进入私人库（此前选着别的库也切过去）。 */
   | { type: 'pick'; libraryId: string }
 
 /**
- * 列表刷新回来后对当前选择的处置。开通或解锁成功后的自动进入优先于其它判断：
+ * 列表刷新回来后对当前选择的处置。设置口令或解锁成功后的自动进入优先于其它判断：
  * 即使此刻还没有选择，或原来的选择已经失效，也要进入私人库。
  */
 export function resolveLibrariesApply(
@@ -346,6 +346,14 @@ export function resolveLibrariesApply(
   if (wantsPrivate && priv.state === 'unlocked' && priv.library) return { type: 'pick', libraryId: priv.library.id }
   if (selectedId !== null && keepKnowledgeSelection(selectedId, libraries) === null) return { type: 'drop' }
   return { type: 'keep' }
+}
+
+/**
+ * 第一次打开知识治理、私人库还没有设置口令时，直接弹出设置口令的窗口，不用再去找入口。
+ * 每次进入页面只自动弹一次；关掉之后还能从列表里的「设置口令」重新打开。
+ */
+export function needsPrivateSetup(libraries: KnowledgeLibrariesResult | null, offered: boolean): boolean {
+  return !offered && libraries !== null && libraries.private.state === 'unopened'
 }
 
 // ---------- 错误文案 ----------
@@ -380,9 +388,9 @@ const CODE_MESSAGES = new Map<string, string>([
   ['passphrase_reused', '口令不能与登录密码相同，请换一个'],
   ['rate_limited', '操作过于频繁，请稍后再试'],
   ['busy', '当前操作较多，请稍后重试'],
-  ['library_exists', '我的知识库已经开通，请刷新后查看'],
-  // 建库结果不明时要人工核对：界面不暗示它稍后会自己变好，也不引导重复开通。
-  ['library_pending', '知识库的创建结果待核对，请不要重复开通，并联系平台维护人员'],
+  ['library_exists', '我的知识库已经存在，请刷新后查看'],
+  // 建库结果不明时要人工核对：界面不暗示它稍后会自己变好，也不引导重复提交。
+  ['library_pending', '知识库的创建结果待核对，请不要重复提交，并联系平台维护人员'],
   ['document_limit', `这个知识库最多保存 ${KNOWLEDGE_DOCUMENT_LIMIT} 份资料，请先删除不再使用的资料`],
   ['duplicate_file', '这个文件已在知识库里，无需重复上传'],
   ['revision_conflict', '成员权限刚刚更新，请刷新后重试'],

@@ -6,7 +6,7 @@ import {
   knowledgeFileExtension, KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_ENTRY_ATTR, KNOWLEDGE_FILE_MAX_BYTES,
   KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryEntry, libraryRows, libraryScopeText,
   passphraseChangeProblem, passphraseProblem, passphraseSetupProblem, PASSPHRASE_MAX, PASSPHRASE_MIN,
-  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, visibleEntry,
+  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, visibleEntry, needsPrivateSetup,
 } from './memberFlow'
 
 const PRIVATE_ID = '9c1f0d3a-1111-4222-8333-444455556666'
@@ -36,7 +36,7 @@ describe('口令校验（与服务端规则一致）', () => {
     expect(passphraseProblem('twelve\u2028chars-x')).toContain('控制字符')
   })
 
-  it('开通需要两次一致；修改需要当前口令，新口令不能与当前口令相同并再确认一次', () => {
+  it('设置口令需要两次一致；修改需要当前口令，新口令不能与当前口令相同并再确认一次', () => {
     expect(passphraseSetupProblem('x'.repeat(12), 'x'.repeat(12))).toBeNull()
     expect(passphraseSetupProblem('short', 'short')).toEqual({ field: 'passphrase', message: '口令至少 12 个字符' })
     expect(passphraseSetupProblem('x'.repeat(12), 'y'.repeat(12))).toEqual({ field: 'confirm', message: '两次输入的口令不一致' })
@@ -108,9 +108,9 @@ describe('资料状态与知识库文案', () => {
     expect(documentsSignature([{ id: 'a', status: 'pending' }, { id: 'b', status: 'completed' }])).toBe('a:pending|b:completed')
   })
 
-  it('私人库按状态给出开通、解锁、使用或使用中；共享库按授权给出权限', () => {
+  it('私人库按状态给出设置口令、解锁、使用或使用中；共享库按授权给出权限', () => {
     const row = (state: KnowledgeLibrariesResult['private']['state'], selectedId: string | null = null) => libraryRows(libraries(state), selectedId)[0]
-    expect(row('unopened')).toMatchObject({ action: 'open', canManage: null, state: { label: '未开通', variant: 'outline' }, name: '我的知识库' })
+    expect(row('unopened')).toMatchObject({ action: 'open', canManage: null, state: { label: '待设置口令', variant: 'outline' }, name: '我的知识库' })
     expect(row('locked')).toMatchObject({ action: 'unlock', canManage: true, state: { label: '已锁定', variant: 'outline' } })
     expect(row('unlocked')).toMatchObject({ action: 'select', canManage: true })
     expect(row('unlocked', PRIVATE_ID)).toMatchObject({ action: 'current' })
@@ -133,6 +133,15 @@ describe('资料状态与知识库文案', () => {
     expect(libraryScopeText(sharedLibrary)).toContain('所有获授权的成员')
   })
 
+  it('进入页面时私人库还没有口令就自动提示设置，且每次进入只自动提示一次', () => {
+    expect(needsPrivateSetup(null, false)).toBe(false)
+    expect(needsPrivateSetup(libraries('unopened'), false)).toBe(true)
+    expect(needsPrivateSetup(libraries('unopened'), true)).toBe(false)
+    expect(needsPrivateSetup(libraries('locked'), false)).toBe(false)
+    expect(needsPrivateSetup(libraries('unlocked'), false)).toBe(false)
+    expect(needsPrivateSetup(libraries('unavailable'), false)).toBe(false)
+  })
+
   it('选择只对可用的库有效：私人库仅在已解锁时可用', () => {
     expect(findKnowledgeLibrary(unlocked, PRIVATE_ID)).toBe(privateLibrary)
     expect(findKnowledgeLibrary(libraries('locked'), PRIVATE_ID)).toBeNull()
@@ -144,7 +153,7 @@ describe('资料状态与知识库文案', () => {
 })
 
 describe('列表刷新后对选择的处置', () => {
-  it('刚开通或解锁成功时直接进入私人库：此前没有选择、选择仍有效、选择已失效三种情况都进入', () => {
+  it('刚设置口令或解锁成功时直接进入私人库：此前没有选择、选择仍有效、选择已失效三种情况都进入', () => {
     expect(resolveLibrariesApply(null, unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })
     expect(resolveLibrariesApply(SHARED_ID, unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })
     expect(resolveLibrariesApply('revoked-id', unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })

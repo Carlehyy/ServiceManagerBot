@@ -24,7 +24,7 @@ export type PrivateLibraryState = 'unopened' | 'locked' | 'unlocked' | 'unavaila
 
 export interface PrivateLibraryView {
   state: PrivateLibraryState
-  /** 未开通或暂不可用时没有库。 */
+  /** 待设置口令或暂不可用时没有库。 */
   library?: KnowledgeLibrary
   /** 已解锁时的到期时刻（epoch 毫秒）；服务端未给出时缺省。 */
   expiresAt?: number
@@ -145,7 +145,7 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
 
 /**
  * 归一知识库列表。畸形或无法识别的内容一律往「不可用」收：
- * 缺少私人库分区、状态不认识、已解锁却没有库，都按 unavailable 处理，不给出开通或使用入口。
+ * 缺少私人库分区、状态不认识、已解锁却没有库，都按 unavailable 处理，不给出设置口令或使用入口。
  */
 export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
   const source = isRecord(raw) ? raw : {}
