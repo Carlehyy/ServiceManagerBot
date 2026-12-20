@@ -13,6 +13,7 @@ import {
   Route as RouteIcon,
   Send,
   UsersRound,
+  Waypoints,
   type LucideIcon,
 } from 'lucide-react'
 import type { RoutePath } from '@/lib/router'
@@ -46,6 +47,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/knowledge': BookOpen,
   '/apps': Blocks,
   '/users': RouteIcon,
+  '/smart-routing': Waypoints,
   '/assistants': Bot,
   '/integrations': Plug,
   '/sessions': MessagesSquare,
@@ -64,7 +66,7 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
   { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
-  { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
+  { label: '配置', paths: ['/users', '/smart-routing', '/assistants', '/integrations'] },
 ]
 
 /** 管理员工作区维护平台账号、用户反馈与共享知识库，与消息路由的人员名单互不混用。 */

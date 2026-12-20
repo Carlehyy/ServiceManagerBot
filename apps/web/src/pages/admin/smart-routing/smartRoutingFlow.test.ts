@@ -1,0 +1,102 @@
+/**
+ * 智能路由页面的纯逻辑：规则草稿校验、条件摘要、状态映射、时间、顺序调整与接入示例。
+ * 这些函数决定用户看到什么、什么能被保存，改坏了页面与接口都会跟着错，所以单独守住。
+ */
+import { describe, expect, it } from 'vitest'
+import type { SmartRoutingRule } from './smartRoutingApi'
+import {
+  MAX_RULES, agentNameOf, attentionLabel, describeConditions, emptyRuleDraft, formatRoutingTime,
+  ingestExample, ingestUrl, moveRule, ruleDraftError, runStatusView, sameRules,
+} from './smartRoutingFlow'
+
+const rule = (patch: Partial<SmartRoutingRule> = {}): SmartRoutingRule => ({
+  id: '11111111-1111-4111-8111-111111111111', name: '检查新工单', enabled: true, source: 'tickets', eventType: '', keyword: '',
+  agentId: 'helper', attention: 'needed', ...patch,
+})
+
+describe('规则草稿校验', () => {
+  it('名称、至少一个条件、目标助手缺一不可', () => {
+    expect(ruleDraftError(emptyRuleDraft('helper'))).toBe('请填写规则名称')
+    expect(ruleDraftError({ ...emptyRuleDraft('helper'), name: '规则' })).toBe('至少填写一个条件：来源、类型或关键词')
+    expect(ruleDraftError({ ...emptyRuleDraft(''), name: '规则', source: 'tickets' })).toBe('请选择一个已启用的助手')
+    expect(ruleDraftError({ ...emptyRuleDraft('helper'), name: '规则', source: 'tickets' })).toBeNull()
+  })
+
+  it('来源与类型只认标识符写法，关键词有长度上限', () => {
+    const base = { ...emptyRuleDraft('helper'), name: '规则' }
+    expect(ruleDraftError({ ...base, source: '工单 系统' })).toContain('来源只能包含')
+    expect(ruleDraftError({ ...base, eventType: 'created now' })).toContain('类型只能包含')
+    expect(ruleDraftError({ ...base, keyword: 'a'.repeat(101) })).toBe('关键词最多 100 个字符')
+    expect(ruleDraftError({ ...base, name: 'a'.repeat(65), source: 'tickets' })).toBe('规则名称最多 64 个字符')
+  })
+})
+
+describe('给用户看的说明', () => {
+  it('条件摘要把空条件略过，全部为空时返回空串', () => {
+    expect(describeConditions({ source: 'tickets', eventType: 'created', keyword: '无法登录' })).toBe('来源是 tickets，且 类型是 created，且 内容包含「无法登录」')
+    expect(describeConditions({ source: '', eventType: '', keyword: '  ' })).toBe('')
+  })
+
+  it('助手不在名册里时如实说明，不显示成空', () => {
+    expect(agentNameOf([{ id: 'helper', name: '值班助手', online: true }], 'helper')).toBe('值班助手')
+    expect(agentNameOf([], 'helper')).toBe('（助手已不可用）')
+  })
+
+  it('提醒策略用用户能懂的话', () => {
+    expect(attentionLabel('needed')).toBe('需要时才提醒我')
+    expect(attentionLabel('silent')).toBe('只留记录，不提醒')
+  })
+
+  it('状态映射：只有失败与需要被看见的少数行用彩色徽章', () => {
+    expect(runStatusView('completed')).toEqual({ label: '已完成', variant: 'outline' })
+    expect(runStatusView('running')).toEqual({ label: '处理中', variant: 'outline' })
+    expect(runStatusView('ignored')).toEqual({ label: '未执行', variant: 'outline' })
+    expect(runStatusView('failed')).toEqual({ label: '失败', variant: 'destructive-light' })
+    expect(runStatusView('cancelled')).toEqual({ label: '已取消', variant: 'warning-light' })
+    expect(runStatusView('interrupted')).toEqual({ label: '已中断', variant: 'warning-light' })
+  })
+
+  it('时间缺失或无效时显示占位，不显示 Invalid Date', () => {
+    expect(formatRoutingTime(null)).toBe('—')
+    expect(formatRoutingTime(undefined)).toBe('—')
+    expect(formatRoutingTime(Number.NaN)).toBe('—')
+    expect(formatRoutingTime(Date.UTC(2026, 11, 20, 8, 30))).toMatch(/\d{4}/)
+  })
+})
+
+describe('规则顺序与草稿比较', () => {
+  it('上移下移只换相邻两条，越界时原样返回', () => {
+    const rules = [rule({ name: '一' }), rule({ name: '二' }), rule({ name: '三' })]
+    expect(moveRule(rules, 2, -1).map(item => item.name)).toEqual(['一', '三', '二'])
+    expect(moveRule(rules, 0, 1).map(item => item.name)).toEqual(['二', '一', '三'])
+    expect(moveRule(rules, 0, -1).map(item => item.name)).toEqual(['一', '二', '三'])
+    expect(moveRule(rules, 2, 1).map(item => item.name)).toEqual(['一', '二', '三'])
+    expect(rules.map(item => item.name)).toEqual(['一', '二', '三'])
+  })
+
+  it('草稿与已保存规则逐字段比较，顺序也算改动', () => {
+    const saved = [rule({ name: '一' }), rule({ name: '二' })]
+    expect(sameRules(saved, [...saved])).toBe(true)
+    expect(sameRules(saved, [saved[1]!, saved[0]!])).toBe(false)
+    expect(sameRules(saved, [rule({ name: '一' })])).toBe(false)
+  })
+
+  it('规则条数上限与页面提示一致', () => {
+    expect(MAX_RULES).toBe(30)
+  })
+})
+
+describe('Webhook 接入说明', () => {
+  it('相对地址按当前站点补全成绝对地址', () => {
+    expect(ingestUrl('/api/smart-routing/ingest', 'https://example.test')).toBe('https://example.test/api/smart-routing/ingest')
+    expect(ingestUrl('/api/smart-routing/ingest', '')).toBe('/api/smart-routing/ingest')
+  })
+
+  it('示例请求用占位符，不含任何真实密钥', () => {
+    const example = ingestExample('https://example.test/api/smart-routing/ingest')
+    expect(example).toContain('https://example.test/api/smart-routing/ingest')
+    expect(example).toContain('<你的 Webhook 密钥>')
+    expect(example).not.toContain('smrt_')
+    expect(example).toContain('"event_id"')
+  })
+})

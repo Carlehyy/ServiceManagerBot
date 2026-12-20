@@ -1,0 +1,312 @@
+/**
+ * 智能路由接口：管理面（真实 registerAdminRoutes 装配 + Cookie 会话）与外部 Webhook 入站。
+ * 覆盖：匿名/仅 Bearer/他人资源的拒绝口径、规则与密钥的归属、revision 冲突、
+ * 入站鉴权与限流口径、幂等与内容冲突、执行记录与待办的属主隔离。
+ */
+import Fastify from "fastify"
+import { randomUUID } from "node:crypto"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { emptyAccessPolicy } from "../src/acl/access-policy.js"
+import { AuthService, hashPassword, SESSION_COOKIE, USERS_FILE, type AuthUser } from "../src/admin/auth.js"
+import { registerAdminRoutes } from "../src/admin/routes.js"
+import type { ManagedAgent } from "../src/agent/acp/registry.js"
+import { ConfigLoader } from "../src/config/loader.js"
+import { CONFIG_DIR_NAME } from "../src/paths.js"
+import type { RoutingExecutorInput } from "../src/smart-routing/executor.js"
+import { ADMIN_PATH, INGEST_PATH, type RoutingRule } from "../src/smart-routing/models.js"
+import { registerSmartRoutingIngest } from "../src/smart-routing/routes.js"
+import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../src/smart-routing/runtime.js"
+import { SmartRoutingStore } from "../src/smart-routing/store.js"
+
+const TOKEN = "synthetic-shared-admin-bearer"
+const OWNER: AuthUser = { id: 11, username: "srowner11", role: "user", mustChangePassword: false, displayName: "路由所有者" }
+const OTHER: AuthUser = { id: 22, username: "srother22", role: "user", mustChangePassword: false, displayName: "另一个账号" }
+const dirs: string[] = []
+const closers: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close()
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function makeAgent(ownerId: number, patch: Partial<ManagedAgent> = {}): ManagedAgent {
+  return {
+    id: `agent-${ownerId}`, name: `助手${ownerId}`, ownerId, offline: false, nodeGeneration: 1, fingerprint: `fp-${ownerId}`,
+    profile: { preset: "通用" } as never, host: { id: `host-${ownerId}`, ownerId } as never,
+    ...patch,
+  }
+}
+
+const rule = (patch: Partial<RoutingRule> = {}): RoutingRule => ({
+  id: randomUUID(), name: "检查新工单", enabled: true, source: "tickets", eventType: "", keyword: "",
+  agentId: `agent-${OWNER.id}`, attention: "needed", ...patch,
+})
+
+const event = (patch: Record<string, unknown> = {}) => ({ event_id: "ticket-17", source: "tickets", type: "created", title: "待跟进", ...patch })
+
+async function start() {
+  const base = mkdtempSync(path.join(tmpdir(), "smbot-smart-routing-routes-"))
+  dirs.push(base)
+  const configDir = path.join(base, CONFIG_DIR_NAME)
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ bot_display_name: "测试机器人", access_policy: emptyAccessPolicy() }), "utf8")
+  writeFileSync(path.join(configDir, "config.schema.json"), JSON.stringify({ properties: {} }))
+  const at = new Date().toISOString()
+  writeFileSync(path.join(configDir, USERS_FILE), JSON.stringify({
+    users: [OWNER, OTHER].map(account => ({
+      id: account.id, username: account.username, passwordHash: hashPassword(`pw-${account.id}`),
+      role: account.role, enabled: true, mustChangePassword: false, createdAt: at, updatedAt: at,
+    })),
+  }, null, 2))
+  const loader = new ConfigLoader(base)
+  loader.load()
+  const auth = new AuthService({ dir: configDir, env: {} })
+  const store = new SmartRoutingStore(null)
+  const agents = new Map([makeAgent(OWNER.id), makeAgent(OTHER.id), makeAgent(OWNER.id, { id: "agent-off", offline: true })].map(agent => [agent.id, agent]))
+  const calls: RoutingExecutorInput[] = []
+  const runtime: SmartRoutingRuntime = createSmartRoutingRuntime(store, {
+    registry: { catalog: () => ({ status: "ready" as const, agents }), open: () => { throw new Error("测试里不应打开真实连接") } },
+    executor: {
+      async run(input) {
+        calls.push(input)
+        return { text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天"] }) }
+      },
+    },
+  })
+  const app = Fastify({ logger: false })
+  await registerAdminRoutes(app, {
+    baseDir: base, loader, token: TOKEN,
+    ports: { host: "127.0.0.1", callback: 4181, admin: 4182, ui: 3111, connectGateway: false, wsUrl: "ws://127.0.0.1:4180" },
+    hostDiagnostics: false, auth, env: {}, accessPolicy: () => loader.accessPolicy(), smartRouting: runtime,
+  })
+  const ingest = Fastify({ logger: false })
+  registerSmartRoutingIngest(ingest, { auth }, runtime)
+  closers.push(async () => { await runtime.close(); store.close(); await app.close(); await ingest.close() })
+
+  const login = async (account: AuthUser) => {
+    const result = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: account.username, password: `pw-${account.id}` } })
+    expect(result.statusCode).toBe(200)
+    const session = result.cookies.find(item => item.name === SESSION_COOKIE)
+    return { cookie: `${SESSION_COOKIE}=${session!.value}` }
+  }
+  const call = (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, headers: Record<string, string>, payload?: object) =>
+    app.inject({ method, url, headers, ...(payload === undefined ? {} : { payload }) })
+  const send = (token: string | null, payload: object) =>
+    ingest.inject({ method: "POST", url: INGEST_PATH, headers: token ? { authorization: `Bearer ${token}` } : {}, payload })
+
+  /** 等某条执行记录结束（页面与测试都靠状态判断，而不是靠时间猜）。 */
+  const settled = async (headers: Record<string, string>, id: string) => {
+    for (let round = 0; round < 400; round += 1) {
+      const run = (await call("GET", `${ADMIN_PATH}/runs/${id}`, headers)).json().run as { status: string }
+      if (run.status !== "accepted" && run.status !== "running") return run
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    throw new Error("执行记录没有在预期时间内结束")
+  }
+
+  /** 走一遍「保存规则 → 启用 → 签发密钥」，返回密钥明文。 */
+  const ready = async (headers: Record<string, string>, rules: RoutingRule[] = [rule()]) => {
+    const view = (await call("GET", ADMIN_PATH, headers)).json()
+    expect((await call("PUT", `${ADMIN_PATH}/rules`, headers, { rules, revision: view.revision })).statusCode).toBe(200)
+    const current = (await call("GET", ADMIN_PATH, headers)).json()
+    expect((await call("PUT", `${ADMIN_PATH}/settings`, headers, { enabled: true, revision: current.revision })).statusCode).toBe(200)
+    const created = await call("POST", `${ADMIN_PATH}/keys`, headers, { name: "值班系统" })
+    expect(created.statusCode).toBe(201)
+    return created.json().token as string
+  }
+
+  return { app, ingest, store, runtime, auth, calls, login, call, send, settled, ready }
+}
+
+describe("智能路由管理面：身份与归属", () => {
+  it("匿名 401；只有全局 Bearer 没有账号身份，403", async () => {
+    const w = await start()
+    expect((await w.call("GET", ADMIN_PATH, {})).statusCode).toBe(401)
+    const bearer = { authorization: `Bearer ${TOKEN}` }
+    expect((await w.call("GET", ADMIN_PATH, bearer)).json()).toMatchObject({ ok: false, code: "session_required" })
+    expect((await w.call("PUT", `${ADMIN_PATH}/rules`, bearer, { rules: [], revision: "a".repeat(64) })).statusCode).toBe(403)
+  })
+
+  it("登录后只看得到自己的助手、密钥与记录", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const view = (await w.call("GET", ADMIN_PATH, owner)).json()
+    expect(view).toMatchObject({ enabled: false, rules: [], keys: [], endpoint: INGEST_PATH, pendingCount: 0 })
+    expect(view.agents.map((agent: { id: string }) => agent.id)).toEqual([`agent-${OWNER.id}`])
+    expect((await w.call("GET", ADMIN_PATH, other)).json().agents.map((agent: { id: string }) => agent.id)).toEqual([`agent-${OTHER.id}`])
+  })
+
+  it("规则只能选本人已启用的助手，且至少要有一个条件", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const { revision } = (await w.call("GET", ADMIN_PATH, owner)).json()
+    for (const invalid of [rule({ agentId: `agent-${OTHER.id}` }), rule({ agentId: "agent-off" }), rule({ source: "", keyword: "" })]) {
+      const result = await w.call("PUT", `${ADMIN_PATH}/rules`, owner, { rules: [invalid], revision })
+      expect(result.statusCode).toBe(400)
+      expect(result.json().error).not.toContain(invalid.agentId)
+    }
+    expect((await w.call("GET", ADMIN_PATH, owner)).json().rules).toEqual([])
+  })
+
+  it("保存规则带 revision：并发保存返回 409，不覆盖", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const first = (await w.call("GET", ADMIN_PATH, owner)).json()
+    const saved = await w.call("PUT", `${ADMIN_PATH}/rules`, owner, { rules: [rule()], revision: first.revision })
+    expect(saved.statusCode).toBe(200)
+    expect(saved.json().revision).not.toBe(first.revision)
+    const stale = await w.call("PUT", `${ADMIN_PATH}/rules`, owner, { rules: [], revision: first.revision })
+    expect(stale.statusCode).toBe(409)
+    expect((await w.call("GET", ADMIN_PATH, owner)).json().rules).toHaveLength(1)
+  })
+
+  it("密钥明文只在签发响应里出现一次；撤销只作用于本人", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const created = await w.call("POST", `${ADMIN_PATH}/keys`, owner, { name: "值班系统" })
+    expect(created.statusCode).toBe(201)
+    const { key, token } = created.json()
+    expect(token.startsWith("smrt_")).toBe(true)
+    const listed = (await w.call("GET", ADMIN_PATH, owner)).json().keys
+    expect(listed).toEqual([expect.objectContaining({ id: key.id, name: "值班系统", active: true })])
+    expect(JSON.stringify(listed)).not.toContain(token)
+    expect((await w.call("DELETE", `${ADMIN_PATH}/keys/${key.id}`, other)).statusCode).toBe(404)
+    expect((await w.call("DELETE", `${ADMIN_PATH}/keys/${key.id}`, owner)).statusCode).toBe(200)
+    expect((await w.call("GET", ADMIN_PATH, owner)).json().keys).toEqual([])
+  })
+})
+
+describe("智能路由入站：Webhook", () => {
+  it("没有密钥、密钥无效或已撤销一律 401，且不回显密钥", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const token = await w.ready(owner)
+    expect((await w.send(null, event())).statusCode).toBe(401)
+    const wrong = await w.send("smrt_not-a-real-key", event())
+    expect(wrong.statusCode).toBe(401)
+    expect(JSON.stringify(wrong.json())).not.toContain("smrt_")
+    const key = (await w.call("GET", ADMIN_PATH, owner)).json().keys[0]
+    await w.call("DELETE", `${ADMIN_PATH}/keys/${key.id}`, owner)
+    expect((await w.send(token, event())).statusCode).toBe(401)
+    expect(w.calls).toHaveLength(0)
+  })
+
+  it("改密后旧密钥失效：凭据版本一变就拒绝，不等撤销", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const token = await w.ready(owner)
+    expect((await w.send(token, event())).statusCode).toBe(202)
+    expect(w.auth.changePassword(OWNER.id, `pw-${OWNER.id}`, "new-password-11")).toBe("ok")
+    expect((await w.send(token, event({ event_id: "ticket-18" }))).statusCode).toBe(401)
+  })
+
+  it("事件格式错误、超大或夹带属主/助手字段一律拒绝，不进入规则", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const token = await w.ready(owner)
+    for (const invalid of [event({ ownerId: OWNER.id }), event({ agentId: `agent-${OWNER.id}` }), event({ url: "javascript:alert(1)" }), { ...event(), title: "" }]) {
+      expect((await w.send(token, invalid)).statusCode).toBe(400)
+    }
+    const oversized = await w.ingest.inject({
+      method: "POST", url: INGEST_PATH, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      payload: JSON.stringify(event({ body: "a".repeat(40_000) })),
+    })
+    expect(oversized.statusCode).toBe(413)
+    expect(w.calls).toHaveLength(0)
+    expect((await w.call("GET", `${ADMIN_PATH}/runs`, owner)).json().total).toBe(0)
+  })
+
+  it("受理后立即返回 202；同一事件重复到达不重复执行，内容变化返回 409", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const token = await w.ready(owner)
+    const first = await w.send(token, event({ body: "需要 review" }))
+    expect(first.statusCode).toBe(202)
+    expect(first.json().run).toMatchObject({ status: "accepted", replayed: false })
+    const again = await w.send(token, event({ body: "需要 review" }))
+    expect(again.json().run).toMatchObject({ id: first.json().run.id, replayed: true })
+    expect((await w.send(token, event({ body: "改过的正文" }))).statusCode).toBe(409)
+    await w.settled(owner, first.json().run.id)
+    expect(w.calls).toHaveLength(1)
+  })
+
+  it("未启用或没有规则命中时留下可解释的记录，不启动助手", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const first = (await w.call("GET", ADMIN_PATH, owner)).json()
+    await w.call("PUT", `${ADMIN_PATH}/rules`, owner, { rules: [rule({ source: "other" })], revision: first.revision })
+    const token = (await w.call("POST", `${ADMIN_PATH}/keys`, owner, { name: "值班系统" })).json().token
+
+    // 已启用但没有规则命中。
+    const enabled = (await w.call("GET", ADMIN_PATH, owner)).json()
+    await w.call("PUT", `${ADMIN_PATH}/settings`, owner, { enabled: true, revision: enabled.revision })
+    const unmatched = await w.send(token, event())
+    expect(unmatched.json().run.status).toBe("ignored")
+    expect(await w.settled(owner, unmatched.json().run.id)).toMatchObject({ status: "ignored", reason: "没有规则命中这条事件" })
+
+    // 暂停后即使有规则也不执行。
+    const current = (await w.call("GET", ADMIN_PATH, owner)).json()
+    await w.call("PUT", `${ADMIN_PATH}/settings`, owner, { enabled: false, revision: current.revision })
+    const paused = await w.send(token, event({ event_id: "ticket-18" }))
+    expect(await w.settled(owner, paused.json().run.id)).toMatchObject({ status: "ignored", reason: "智能路由已暂停，未执行" })
+    expect(w.calls).toHaveLength(0)
+  })
+
+  it("同一把密钥限流：超过每分钟上限返回 429，不执行", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const token = await w.ready(owner)
+    for (let i = 0; i < 20; i += 1) expect((await w.send(token, event({ event_id: `ticket-${i}` }))).statusCode).toBe(202)
+    const limited = await w.send(token, event({ event_id: "ticket-21" }))
+    expect(limited.statusCode).toBe(429)
+    expect(w.calls.length).toBeLessThanOrEqual(20)
+  })
+})
+
+describe("智能路由执行记录与待办", () => {
+  it("记录与待办按属主隔离；正文只在详情里出现，处理后待办清零", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const token = await w.ready(owner)
+    const accepted = await w.send(token, event({ body: "需要 review 的正文" }))
+    const id = accepted.json().run.id
+    const run = await w.settled(owner, id)
+    expect(run).toMatchObject({ status: "completed", result: "需要选值班人", agentName: `助手${OWNER.id}`, rule: { name: "检查新工单" } })
+
+    const list = (await w.call("GET", `${ADMIN_PATH}/runs`, owner)).json()
+    expect(list.total).toBe(1)
+    expect(list.items[0].body).toBeUndefined()
+    expect((await w.call("GET", `${ADMIN_PATH}/runs/${id}`, owner)).json().run.body).toBe("需要 review 的正文")
+    expect((await w.call("GET", `${ADMIN_PATH}/runs/${id}`, other)).statusCode).toBe(404)
+    expect((await w.call("GET", `${ADMIN_PATH}/runs`, other)).json().total).toBe(0)
+
+    const attention = (await w.call("GET", `${ADMIN_PATH}/attention`, owner)).json()
+    expect(attention.items).toEqual([expect.objectContaining({ runId: id, title: "检查新工单：待跟进", summary: "需要选值班人", options: ["今天"] })])
+    expect((await w.call("GET", `${ADMIN_PATH}/attention/count`, owner)).json().pendingCount).toBe(1)
+    expect((await w.call("GET", ADMIN_PATH, owner)).json().pendingCount).toBe(1)
+
+    const item = attention.items[0]
+    expect((await w.call("PATCH", `${ADMIN_PATH}/attention/${item.id}`, other, { status: "handled" })).statusCode).toBe(404)
+    expect((await w.call("PATCH", `${ADMIN_PATH}/attention/${item.id}`, owner, { status: "handled" })).json()).toEqual({ ok: true })
+    expect((await w.call("GET", `${ADMIN_PATH}/attention/count`, owner)).json().pendingCount).toBe(0)
+    expect((await w.call("PATCH", `${ADMIN_PATH}/attention/${item.id}`, owner, { status: "ignored" })).statusCode).toBe(404)
+  })
+
+  it("运行库不可用时入站一律 503，不放行任何事件；平台其余接口照常", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const unavailable = Fastify({ logger: false })
+    registerSmartRoutingIngest(unavailable, { auth: new AuthService({ dir: path.join(dirs[0]!, CONFIG_DIR_NAME), env: {} }) }, null)
+    closers.push(async () => { await unavailable.close() })
+    const result = await unavailable.inject({ method: "POST", url: INGEST_PATH, headers: { authorization: "Bearer smrt_whatever" }, payload: event() })
+    expect(result.statusCode).toBe(503)
+    expect(result.json()).toMatchObject({ ok: false, code: "routing_unavailable" })
+    expect((await w.call("GET", ADMIN_PATH, owner)).statusCode).toBe(200)
+  })
+})

@@ -114,6 +114,8 @@ import { MessagePushService } from "../../src/message-push/service.js"
 import { W3_COOKIE_FILE, W3EmployeeDirectory } from "../../src/message-push/w3-directory.js"
 import { W3DirectoryLogin } from "../../src/message-push/w3-login.js"
 import { CONFIG_DIR_NAME, runtimeDataPath } from "../../src/paths.js"
+import { SmartRoutingStore } from "../../src/smart-routing/store.js"
+import { createSmartRoutingRuntime } from "../../src/smart-routing/runtime.js"
 import { STUB_COOKIE, W3DirectoryStub } from "../w3-directory-stub.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -671,6 +673,17 @@ async function main(): Promise<void> {
     wsUrl: "ws://127.0.0.1:4180", // 仅占位，connectGateway=false 时绝不连接
   }
 
+  // 数字员工预览同时用于验收智能路由：合成电脑一律按在线显示，助手走本夹具的假 ACP 进程。
+  const previewOnlinePresence = (hosts: readonly { id: string }[]) => ({
+    ...(REAL_ENVIRONMENTS ? daemon?.service.nodeViews(hosts as never) : {}),
+    ...Object.fromEntries(hosts.filter(host => !REAL_ENVIRONMENTS || host.id === HOST_ID || host.id === MEMBER_HOST_ID)
+      .map(host => [host.id, { state: "online" as const }])),
+  })
+  const smartRouting = DIGITAL_MODE ? createSmartRoutingRuntime(
+    new SmartRoutingStore(runtimeDataPath(baseDir, "smart_routing", "isolated")),
+    { registry, presence: previewOnlinePresence as never },
+  ) : undefined
+
   const servers = await startServers({
     ports,
     webDir,
@@ -683,6 +696,7 @@ async function main(): Promise<void> {
       env: {},
       auth,
       hostDiagnostics: false,
+      ...(smartRouting ? { smartRouting } : {}),
       // 真实环境检测（ACP_PREVIEW_REAL_ENVIRONMENTS=1，须同时 ACP_PREVIEW_DAEMON=1）：不注入合成实现，
       // 让环境检测落到真实 Daemon 通道，由连上来的 Daemon 实际检测这台电脑。合成实现里 ZCode 与 CodeAgent
       // 没有可安装的包，永远停在「未检测到」，要验收已检测到的环境必须走真实通道。

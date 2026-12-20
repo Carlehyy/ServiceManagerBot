@@ -26,6 +26,7 @@ export const ADMIN_TABS = [
   ['/knowledge', '知识治理'],
   ['/apps', '轻量应用'],
   ['/users', '消息路由'],
+  ['/smart-routing', '智能路由'],
   ['/assistants', '助手管理'],
   ['/integrations', '外部集成'],
   ['/sessions', '会话记录'],

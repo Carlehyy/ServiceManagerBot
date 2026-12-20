@@ -69,6 +69,16 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/shared-apps/:id/records",
   "/api/admin/shared-apps/:id/records/:recordId",
   "/api/admin/acp/assistants/:id/share",
+  "/api/admin/smart-routing",
+  "/api/admin/smart-routing/settings",
+  "/api/admin/smart-routing/rules",
+  "/api/admin/smart-routing/keys",
+  "/api/admin/smart-routing/keys/:id",
+  "/api/admin/smart-routing/runs",
+  "/api/admin/smart-routing/runs/:id",
+  "/api/admin/smart-routing/attention",
+  "/api/admin/smart-routing/attention/count",
+  "/api/admin/smart-routing/attention/:id",
 ]
 
 /** 无需登录即可访问。 */
