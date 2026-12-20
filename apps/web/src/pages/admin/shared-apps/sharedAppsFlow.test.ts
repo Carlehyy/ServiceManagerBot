@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
+import {
+  displayedRecordValue, emptyRecordValues, isValidRecordInput, sharedAppHistoryState,
+  sharedAppIdFromSearch, sharedAppSearch, showsRecordForm, sortSharedApps, visibleSharedApps,
+} from './sharedAppsFlow'
+
+const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
+  id: 'field_1', label: '事项内容', type: 'text', required: true, ...patch,
+})
+
+const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
+  id: 'app-1', name: '交接事项', description: '', fields: [field()], published: true,
+  revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
+})
+
+describe('共享应用地址状态', () => {
+  it('从查询串读取应用 ID，去除空白；空值视为目录', () => {
+    expect(sharedAppIdFromSearch('?app=abc&from=team')).toBe('abc')
+    expect(sharedAppIdFromSearch('?app=%20abc%20')).toBe('abc')
+    expect(sharedAppIdFromSearch('?app=')).toBeNull()
+    expect(sharedAppIdFromSearch('?app=%20%20')).toBeNull()
+    expect(sharedAppIdFromSearch('')).toBeNull()
+  })
+
+  it('写入和清除应用 ID 时保留其它查询参数', () => {
+    expect(sharedAppSearch('?from=team&app=old', 'new id')).toBe('?from=team&app=new+id')
+    expect(sharedAppSearch('?from=team&app=old', null)).toBe('?from=team')
+    expect(sharedAppSearch('?app=old', null)).toBe('')
+    expect(sharedAppSearch('', 'abc')).toBe('?app=abc')
+  })
+
+  it('进入详情时标记历史记录；返回目录时只清除自己的标记，不污染历史状态', () => {
+    const original = { internal: 'keep' }
+    const opened = sharedAppHistoryState(original, 'app-1', 'push')
+    expect(opened).toEqual({ internal: 'keep', sharedAppDetail: true })
+    expect(original).toEqual({ internal: 'keep' })
+
+    expect(sharedAppHistoryState(opened, 'app-1', 'replace')).toBe(opened)
+
+    const closed = sharedAppHistoryState(opened, null, 'replace')
+    expect(closed).toEqual({ internal: 'keep' })
+    expect(opened).toEqual({ internal: 'keep', sharedAppDetail: true })
+
+    const plain = { internal: 'keep' }
+    expect(sharedAppHistoryState(plain, null, 'replace')).toBe(plain)
+    expect(sharedAppHistoryState(undefined, null, 'push')).toBeUndefined()
+    expect(sharedAppHistoryState(undefined, 'app-1', 'push')).toEqual({ sharedAppDetail: true })
+  })
+})
+
+describe('共享应用记录表单与目录', () => {
+  it('空表单覆盖全部字段，记录值缺失时显示破折号', () => {
+    const fields = [field(), field({ id: 'field_2', label: '负责人', required: false })]
+    expect(emptyRecordValues(fields)).toEqual({ field_1: '', field_2: '' })
+
+    const record: SharedAppRecord = {
+      id: 'record-1', appId: 'app-1', mine: true, values: { field_1: '完成交接' }, fields, createdAt: 1,
+    }
+    expect(displayedRecordValue(record, 'field_1')).toBe('完成交接')
+    expect(displayedRecordValue(record, 'field_2')).toBe('—')
+  })
+
+  it('只有必填字段为空时阻止提交', () => {
+    const fields = [field(), field({ id: 'field_2', label: '负责人', required: false })]
+    expect(isValidRecordInput(fields, { field_1: '完成交接', field_2: '' })).toBe(true)
+    expect(isValidRecordInput(fields, { field_1: '  ', field_2: '张三' })).toBe(false)
+    expect(isValidRecordInput(fields, {})).toBe(false)
+  })
+
+  it('停止共享后不再显示新增表单，只有修改本人记录时才展开表单', () => {
+    expect(showsRecordForm(true, false)).toBe(true)
+    expect(showsRecordForm(true, true)).toBe(true)
+    expect(showsRecordForm(false, false)).toBe(false)
+    expect(showsRecordForm(false, true)).toBe(true)
+  })
+
+  it('团队可用筛选只看已发布，我的应用只看自己创建；排序按更新时间倒序', () => {
+    const published = app({ id: 'published', published: true, updatedAt: 10 })
+    const draft = app({ id: 'draft', published: false, ownedByMe: true, updatedAt: 30 })
+    const archived = app({ id: 'archived', published: false, hasMyRecord: true, updatedAt: 20 })
+    const apps = [published, draft, archived]
+
+    expect(visibleSharedApps(apps, false).map(item => item.id)).toEqual(['published'])
+    expect(visibleSharedApps(apps, true).map(item => item.id)).toEqual(['draft'])
+    expect(sortSharedApps(apps).map(item => item.id)).toEqual(['draft', 'archived', 'published'])
+  })
+})

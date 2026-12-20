@@ -1,0 +1,205 @@
+import Fastify from "fastify"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { emptyAccessPolicy } from "../src/acl/access-policy.js"
+import { AuthService, hashPassword, SESSION_COOKIE, USERS_FILE, type AuthUser } from "../src/admin/auth.js"
+import { registerSharedAppRoutes } from "../src/admin/shared-apps.js"
+import { validateSharedAppFields } from "../src/admin/shared-apps-validation.js"
+import { SharedAppsStore } from "../src/admin/shared-apps-store.js"
+import { registerAdminRoutes, type AdminDeps } from "../src/admin/routes.js"
+import { MEMBER_ROUTE_TEMPLATES, routeAccessKind } from "../src/admin/platform-users.js"
+import { ConfigLoader } from "../src/config/loader.js"
+import { CONFIG_DIR_NAME } from "../src/paths.js"
+
+const OWNER: AuthUser = { id: 11, username: "appowner11", role: "user", mustChangePassword: false, displayName: "创建成员" }
+const OTHER: AuthUser = { id: 22, username: "appuser22", role: "user", mustChangePassword: false, displayName: "使用成员" }
+const ADMIN: AuthUser = { id: 1, username: "admin", role: "admin", mustChangePassword: false, displayName: "管理员" }
+const FIELDS = [
+  { id: "field_1", label: "交接内容", type: "text", required: true },
+  { id: "field_2", label: "优先级", type: "select", required: true, options: ["高", "普通"] },
+]
+const ROOT = "/api/admin/shared-apps"
+
+function authUser(id: number): AuthUser {
+  return id === OWNER.id ? OWNER : id === OTHER.id ? OTHER : ADMIN
+}
+
+async function start() {
+  const app = Fastify({ logger: false })
+  const store = new SharedAppsStore(null)
+  app.addHook("onRequest", async req => {
+    const id = Number(req.headers["x-test-user"] ?? OWNER.id)
+    req.authUser = authUser(id)
+  })
+  registerSharedAppRoutes(app, {} as AdminDeps, { store })
+  const close = async () => { await app.close(); store.close() }
+  const request = (method: string, url: string, body?: unknown, id = OWNER.id) => app.inject({
+    method, url, payload: body as object | undefined, headers: { "x-test-user": String(id) },
+  })
+  return { request, close }
+}
+
+describe("shared-app route contracts", () => {
+  let current: Awaited<ReturnType<typeof start>> | null = null
+  afterEach(async () => { await current?.close(); current = null })
+
+  it("只把精确的共享应用接口列为普通成员路由", () => {
+    const templates = [
+      ROOT, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
+    ]
+    for (const template of templates) {
+      expect(MEMBER_ROUTE_TEMPLATES).toContain(template)
+      expect(routeAccessKind(template)).toBe("member")
+    }
+    expect(routeAccessKind(`${ROOT}/:id/arbitrary`)).toBe("platform")
+  })
+
+  it("创建者发布后其他成员可提交并查看；不能编辑他人应用或删除他人记录", async () => {
+    current = await start()
+    const { request } = current
+    const created = await request("POST", ROOT, { name: "交接清单", description: "团队交接事项", fields: FIELDS })
+    expect(created.statusCode).toBe(200)
+    const app = created.json().app as { id: string; revision: number; published: boolean }
+    const hidden = await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)
+    expect(hidden.statusCode).toBe(404)
+    expect(hidden.json()).toMatchObject({ code: "shared_app_not_found" })
+    const published = await request("POST", `${ROOT}/${app.id}/publish`, { revision: app.revision, published: true })
+    expect(published.statusCode).toBe(200)
+    const shared = published.json().app as { revision: number; published: boolean }
+    expect(shared.published).toBe(true)
+    expect((await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)).statusCode).toBe(200)
+
+    const submitted = await request("POST", `${ROOT}/${app.id}/records`, {
+      revision: shared.revision, values: { field_1: "盘点交接事项", field_2: "高" },
+    }, OTHER.id)
+    expect(submitted.statusCode).toBe(200)
+    expect(submitted.json().record).toMatchObject({ mine: true, values: { field_1: "盘点交接事项" } })
+    expect(submitted.json().record.ownerId).toBeUndefined()
+    const listed = await request("GET", `${ROOT}/${app.id}/records`, undefined, OWNER.id)
+    expect(listed.statusCode).toBe(200)
+    expect(listed.json().records[0]).toMatchObject({ mine: false, values: { field_2: "高" } })
+    expect(listed.json().records[0].ownerId).toBeUndefined()
+    const recordId = submitted.json().record.id as string
+    expect((await request("DELETE", `${ROOT}/${app.id}/records/${recordId}`, undefined, OWNER.id)).statusCode).toBe(404)
+    expect((await request("PUT", `${ROOT}/${app.id}`, { revision: shared.revision, name: "伪改", description: "", fields: FIELDS }, OTHER.id)).statusCode).toBe(404)
+    expect((await request("DELETE", `${ROOT}/${app.id}/records/${recordId}`, undefined, OTHER.id)).statusCode).toBe(200)
+  })
+
+  it("校验结构、必填值、选项与过期 schema revision", async () => {
+    current = await start()
+    const { request } = current
+    expect(validateSharedAppFields([{ id: "bad", label: "X", type: "text", required: true, extra: "no" }])).toBe(false)
+    expect((await request("POST", ROOT, { name: "应用", description: "", fields: [{ id: "field_1", label: "X", type: "text", required: true, code: "alert(1)" }] })).statusCode).toBe(400)
+    const created = await request("POST", ROOT, { name: "清单", description: "", fields: FIELDS })
+    const app = created.json().app as { id: string; revision: number }
+    const published = await request("POST", `${ROOT}/${app.id}/publish`, { revision: app.revision, published: true })
+    const shared = published.json().app as { revision: number }
+    expect((await request("POST", `${ROOT}/${app.id}/records`, { revision: shared.revision, values: { field_1: "", field_2: "高" } }, OTHER.id)).statusCode).toBe(400)
+    expect((await request("POST", `${ROOT}/${app.id}/records`, { revision: shared.revision, values: { field_1: "事项", field_2: "未知" } }, OTHER.id)).statusCode).toBe(400)
+    const changed = await request("PUT", `${ROOT}/${app.id}`, { revision: shared.revision, name: "新清单", description: "", fields: FIELDS })
+    expect(changed.statusCode).toBe(200)
+    const stale = await request("POST", `${ROOT}/${app.id}/records`, { revision: shared.revision, values: { field_1: "事项", field_2: "高" } }, OTHER.id)
+    expect(stale.statusCode).toBe(409)
+  })
+
+  it("拒绝管理员、待改密账号与异常分页参数", async () => {
+    current = await start()
+    const { request } = current
+    expect((await request("GET", ROOT, undefined, ADMIN.id)).statusCode).toBe(403)
+    const pendingPassword: AuthUser = { ...OTHER, mustChangePassword: true }
+    const app = Fastify({ logger: false })
+    app.addHook("onRequest", async req => { req.authUser = pendingPassword })
+    const store = new SharedAppsStore(null)
+    registerSharedAppRoutes(app, {} as AdminDeps, { store })
+    expect((await app.inject({ url: ROOT })).statusCode).toBe(403)
+    const created = await request("POST", ROOT, { name: "清单", description: "", fields: FIELDS })
+    const id = created.json().app.id as string
+    expect((await request("GET", `${ROOT}/${id}/records?offset=-1`)).statusCode).toBe(400)
+    await app.close()
+    store.close()
+  })
+
+  it("经完整管理路由装配：Bearer 不能替代个人 Cookie，普通成员可用，管理员拒绝，跨站写被拦截", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "smbot-shared-apps-admin-"))
+    try {
+      const configDir = path.join(base, CONFIG_DIR_NAME)
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(path.join(configDir, "config.json"), JSON.stringify({
+        bot_display_name: "测试机器人", admin_acct: "t00900001", access_policy: emptyAccessPolicy(),
+        dm_whitelist: [], dm_blacklist: [], sender_whitelist: [], sender_blacklist: [],
+      }), "utf8")
+      writeFileSync(path.join(configDir, "config.schema.json"), JSON.stringify({ properties: {} }))
+      const at = new Date().toISOString()
+      writeFileSync(path.join(configDir, USERS_FILE), JSON.stringify({
+        users: [OWNER, OTHER, ADMIN].map(account => ({
+          id: account.id, username: account.username, passwordHash: hashPassword(`pw-${account.id}`),
+          role: account.role, enabled: true, mustChangePassword: false, createdAt: at, updatedAt: at,
+        })),
+      }, null, 2))
+      const loader = new ConfigLoader(base)
+      loader.load()
+      const auth = new AuthService({ dir: configDir, env: {} })
+      const store = new SharedAppsStore(null)
+      const app = Fastify({ logger: false })
+      await registerAdminRoutes(app, {
+        baseDir: base, loader, token: "synthetic-shared-apps-bearer",
+        ports: { host: "127.0.0.1", callback: 4181, admin: 4182, ui: 3111, connectGateway: false, wsUrl: "ws://127.0.0.1:4180" },
+        hostDiagnostics: false, auth, env: {}, accessPolicy: () => loader.accessPolicy(), sharedApps: store,
+      })
+      const login = async (account: AuthUser) => {
+        const result = await app.inject({
+          method: "POST", url: "/api/auth/login", payload: { username: account.username, password: `pw-${account.id}` },
+        })
+        expect(result.statusCode).toBe(200)
+        const session = result.cookies.find(item => item.name === SESSION_COOKIE)
+        expect(session).toBeDefined()
+        return `${SESSION_COOKIE}=${session!.value}`
+      }
+      try {
+        const bearer = { authorization: "Bearer synthetic-shared-apps-bearer" }
+        const bearerOnly = await app.inject({ method: "GET", url: ROOT, headers: bearer })
+        expect(bearerOnly.statusCode).toBe(403)
+        expect(bearerOnly.json()).toMatchObject({ ok: false, code: "session_required" })
+
+        const anonymous = await app.inject({ method: "GET", url: ROOT })
+        expect(anonymous.statusCode).toBe(401)
+        expect(anonymous.headers["cache-control"]).toBe("no-store")
+
+        const ownerCookie = await login(OWNER)
+        const otherCookie = await login(OTHER)
+        const adminCookie = await login(ADMIN)
+
+        const crossSite = await app.inject({
+          method: "POST", url: ROOT, headers: { cookie: ownerCookie, origin: "http://evil.example" },
+          payload: { name: "跨站写入", description: "", fields: FIELDS },
+        })
+        expect(crossSite.statusCode).toBe(403)
+        expect(crossSite.json()).toMatchObject({ code: "origin_rejected" })
+
+        const created = await app.inject({
+          method: "POST", url: ROOT, headers: { cookie: ownerCookie },
+          payload: { name: "清单", description: "", fields: FIELDS },
+        })
+        expect(created.statusCode).toBe(200)
+        expect(created.headers["cache-control"]).toBe("no-store")
+        const appId = created.json().app.id as string
+        const revision = created.json().app.revision as number
+        const published = await app.inject({
+          method: "POST", url: `${ROOT}/${appId}/publish`, headers: { cookie: ownerCookie },
+          payload: { revision, published: true },
+        })
+        expect(published.statusCode).toBe(200)
+        expect((await app.inject({ method: "GET", url: `${ROOT}/${appId}`, headers: { cookie: otherCookie } })).statusCode).toBe(200)
+        expect((await app.inject({ method: "GET", url: ROOT, headers: { cookie: adminCookie } })).statusCode).toBe(403)
+        expect((await app.inject({ method: "GET", url: `${ROOT}/${appId}`, headers: { cookie: ownerCookie } })).headers["cache-control"]).toBe("no-store")
+      } finally {
+        store.close()
+        await app.close()
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})

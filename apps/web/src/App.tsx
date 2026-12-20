@@ -32,6 +32,7 @@ const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').th
 const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
 const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').then(m => ({ default: m.AssistantsPage })))
 const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
+const SharedAppsPage = lazy(() => import('@/pages/admin/shared-apps/SharedAppsPage').then(m => ({ default: m.SharedAppsPage })))
 const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
 const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
 const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
@@ -46,6 +47,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/todo': TodoPage,
   '/community': CommunityPage,
   '/knowledge': KnowledgePage,
+  '/apps': SharedAppsPage,
   '/users': UsersPage,
   '/assistants': AssistantsPage,
   '/integrations': IntegrationsPage,

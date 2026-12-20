@@ -63,6 +63,11 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/digital-employee/conversations/:id/events",
   "/api/admin/digital-employee/conversations/:id/asks/:askId/answer",
   "/api/admin/digital-employee/conversations/:id/cancel",
+  "/api/admin/shared-apps",
+  "/api/admin/shared-apps/:id",
+  "/api/admin/shared-apps/:id/publish",
+  "/api/admin/shared-apps/:id/records",
+  "/api/admin/shared-apps/:id/records/:recordId",
   "/api/admin/acp/assistants/:id/share",
 ]
 

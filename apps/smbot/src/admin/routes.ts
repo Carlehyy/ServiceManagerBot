@@ -15,6 +15,8 @@ import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
 import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "./digital-employee.js"
+import { registerSharedAppRoutes, registerSharedAppUnavailableRoutes } from "./shared-apps.js"
+import type { SharedAppsStore } from "./shared-apps-store.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import { registerAcpDirectoryRoutes } from "./acp-directories.js"
 import { registerAcpAgentConfigRoutes } from "./acp-agent-config.js"
@@ -121,6 +123,8 @@ export interface AdminDeps {
   digitalEmployee?: DigitalEmployeeRuntime
   /** 隔离预览为数字员工运行时显式指定电脑在线状态与租约参数（不读真实环境、不等真实空闲时长）。 */
   digitalEmployeeOptions?: DigitalEmployeeRuntimeOptions
+  /** 团队共享应用存储；两个管理监听共用同一数据库实例。 */
+  sharedApps?: SharedAppsStore
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -617,6 +621,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   else {
     app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
   }
+  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
+  else registerSharedAppUnavailableRoutes(app)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

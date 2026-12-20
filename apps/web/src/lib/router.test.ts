@@ -14,6 +14,7 @@ describe('管理后台最小路由', () => {
       '/todo 待办事项',
       '/community 开放社区',
       '/knowledge 知识治理',
+      '/apps 共享应用',
       '/users 消息路由',
       '/assistants 助手管理',
       '/integrations 外部集成',

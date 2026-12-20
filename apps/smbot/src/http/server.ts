@@ -21,6 +21,7 @@ import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrat
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../admin/digital-employee.js"
+import { SharedAppsStore } from "../admin/shared-apps-store.js"
 import { communityMediaDir, runtimeDataPath } from "../paths.js"
 import { CommunityStore, communityLimitsFromEnv } from "../admin/community-store.js"
 import { createWeKnoraUpstream } from "../knowledge/upstream.js"
@@ -124,6 +125,19 @@ export async function startServers(opts: HttpOptions) {
     await daemonClose?.()
     throw error
   }
+  let sharedApps: SharedAppsStore
+  try {
+    sharedApps = opts.admin.sharedApps ?? new SharedAppsStore(
+      runtimeDataPath(opts.admin.baseDir, "shared_apps", opts.admin.dataMode ?? "isolated"),
+    )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    log("共享应用", `存储初始化失败，服务无法启动: ${reason.slice(0, 200)}`)
+    await daemonClose?.()
+    await digitalEmployee.close()
+    digitalEmployee.store.close()
+    throw error
+  }
   // 优秀实践存储起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
   let community: CommunityStore | null = null
   try {
@@ -145,10 +159,11 @@ export async function startServers(opts: HttpOptions) {
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
+    sharedApps.close()
     community?.close()
   }
-  // 两个管理监听共享同一个数据库句柄和同一 ACP 运行态，ASK 答复才能回到原连接。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, community }
+  // 两个管理监听共享同一个数据库句柄、ACP 运行态、共享应用库与优秀实践库。
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -269,6 +284,7 @@ export async function startServers(opts: HttpOptions) {
       await daemonClose?.()
       await digitalEmployee.close()
       digitalEmployee.store.close()
+      sharedApps.close()
       community?.close()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },

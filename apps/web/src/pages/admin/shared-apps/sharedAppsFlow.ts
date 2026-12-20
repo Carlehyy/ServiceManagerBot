@@ -1,0 +1,59 @@
+import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
+
+export const FIELD_TYPE_LABELS = {
+  text: '短文本', number: '数字', date: '日期', select: '单选',
+} as const
+
+export const SHARED_APP_QUERY_KEY = 'app'
+
+export function sharedAppIdFromSearch(search: string): string | null {
+  const id = new URLSearchParams(search).get(SHARED_APP_QUERY_KEY)?.trim()
+  return id || null
+}
+
+export function sharedAppSearch(search: string, appId: string | null): string {
+  const params = new URLSearchParams(search)
+  if (appId) params.set(SHARED_APP_QUERY_KEY, appId)
+  else params.delete(SHARED_APP_QUERY_KEY)
+  const query = params.toString()
+  return query ? `?${query}` : ''
+}
+
+export type SharedAppHistoryMode = 'push' | 'replace'
+
+export function sharedAppHistoryState(state: unknown, appId: string | null, mode: SharedAppHistoryMode): unknown {
+  const base = state && typeof state === 'object' ? state as Record<string, unknown> : null
+  if (appId === null) {
+    if (!base || !Object.hasOwn(base, 'sharedAppDetail')) return state
+    const next = { ...base }
+    delete next.sharedAppDetail
+    return next
+  }
+  if (mode === 'push') return { ...(base ?? {}), sharedAppDetail: true }
+  return state
+}
+
+export function emptyRecordValues(fields: readonly SharedAppField[]): Record<string, string> {
+  return Object.fromEntries(fields.map(field => [field.id, '']))
+}
+
+export function displayedRecordValue(record: SharedAppRecord, fieldId: string): string {
+  return record.values[fieldId] ?? '—'
+}
+
+export function visibleSharedApps(apps: readonly SharedApp[], mine: boolean): SharedApp[] {
+  return apps.filter(app => mine ? app.ownedByMe : app.published)
+}
+
+export function sortSharedApps(apps: readonly SharedApp[]): SharedApp[] {
+  return [...apps].sort((left, right) => right.updatedAt - left.updatedAt || left.name.localeCompare(right.name, 'zh-CN'))
+}
+
+export function isValidRecordInput(fields: readonly SharedAppField[], values: Record<string, string>): boolean {
+  return fields.every(field => !field.required || Boolean(values[field.id]?.trim()))
+}
+
+/** 已发布应用可以新增记录；停止共享后只在修改本人历史记录时展开表单。 */
+export function showsRecordForm(published: boolean, editingRecord: boolean): boolean {
+  return published || editingRecord
+}

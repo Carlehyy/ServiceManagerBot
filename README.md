@@ -118,7 +118,8 @@ ServiceManagerBot/
 ## 配置与后台
 
 - 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
-- 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈、在 `/admin/knowledge` 管理共享知识库。**平台用户**有作战地图、数字员工、待办事项、开放社区、知识治理、消息路由、助手管理、外部集成 8 个页面。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
+- 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈、在 `/admin/knowledge` 管理共享知识库。**平台用户**有作战地图、数字员工、待办事项、开放社区、知识治理、共享应用、消息路由、助手管理、外部集成 9 个页面。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
+- 「共享应用」面向普通成员提供团队表单/清单：成员配置字段后发布，其他成员直接提交和查看记录；平台只托管结构化数据，不运行用户上传的代码或自带服务。
 - 后台业务 API 不按 `admin` / `user` 逐接口授权，平台用户共享大部分管理能力。只向获准承担这些能力的人发放平台账号。知识治理是例外：它的接口按角色和资源归属逐次授权，拒绝全局 Bearer，私人库对管理员不可见，见 `docs/guides/knowledge.md`。
 - 前端组件只来自 ReUI（`apps/web/src/components/ui/` 与 `components/reui/`），缺组件用 `npm run reui -- add <名称>` 安装。设计规范是根目录 `DESIGN.md`，`apps/web/src/ui-conventions.test.ts` 是约定守卫。
 
