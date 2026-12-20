@@ -49,6 +49,17 @@ export function sortSharedApps(apps: readonly SharedApp[]): SharedApp[] {
   return [...apps].sort((left, right) => right.updatedAt - left.updatedAt || left.name.localeCompare(right.name, 'zh-CN'))
 }
 
+export function sharedAppStatusLabel(app: Pick<SharedApp, 'published' | 'ownedByMe'>): string {
+  if (app.published) return '已共享'
+  return app.ownedByMe ? '私人' : '已关闭共享'
+}
+
+export function formatSharedAppTime(seconds: number): string {
+  const date = new Date(seconds * 1000)
+  if (!Number.isFinite(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+}
+
 export function isValidRecordInput(fields: readonly SharedAppField[], values: Record<string, string>): boolean {
   return fields.every(field => !field.required || Boolean(values[field.id]?.trim()))
 }

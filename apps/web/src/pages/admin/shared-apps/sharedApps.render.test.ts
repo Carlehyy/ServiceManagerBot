@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { SharedAppCard } from './SharedAppCard'
 import { SharedAppDetail } from './SharedAppDetail'
 import { SharedAppsPage } from './SharedAppsPage'
 import type { SharedApp } from './sharedAppsApi'
@@ -23,7 +24,34 @@ describe('轻量应用页面静态渲染', () => {
     expect(html).toContain('轻量应用')
     expect(html).toContain('应用目录')
     expect(html).toContain('正在加载应用目录')
-    expect(html).toContain('data-slot="frame"')
+    expect(html).toContain('data-slot="card"')
+    expect(html).not.toContain('data-slot="frame"')
+  })
+
+  it('轻量应用以卡片展示状态、摘要和操作按钮', () => {
+    const card = (patch: Partial<SharedApp> = {}) => renderToStaticMarkup(createElement(SharedAppCard, {
+      app: app(patch), pending: false, onOpen: () => {}, onPublish: () => {},
+    }))
+    const owner = card({ ownedByMe: true, hasMyRecord: true })
+    expect(owner).toContain('data-slot="card"')
+    expect(owner).toContain('开始使用')
+    expect(owner).toContain('已共享')
+    expect(owner).toContain('关闭共享')
+    expect(owner).toContain('更新于')
+    expect(owner).toContain('已提交')
+
+    const member = card()
+    expect(member).toContain('开始使用')
+    expect(member).not.toContain('关闭共享')
+    expect(member).toContain('未提交')
+
+    const privateApp = card({ published: false, ownedByMe: true })
+    expect(privateApp).toContain('私人')
+    expect(privateApp).toContain('开启共享')
+
+    const archived = card({ published: false, ownedByMe: false, hasMyRecord: true })
+    expect(archived).toContain('已关闭共享')
+    expect(archived).not.toContain('开启共享')
   })
 
   it('创建者和团队成员看到不同的操作入口', () => {

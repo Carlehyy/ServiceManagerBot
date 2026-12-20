@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
 import {
-  displayedRecordValue, emptyRecordValues, isValidRecordInput, sharedAppHistoryState,
-  sharedAppIdFromSearch, sharedAppSearch, showsRecordForm, sortSharedApps, visibleSharedApps,
+  displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
+  sharedAppIdFromSearch, sharedAppSearch, sharedAppStatusLabel, showsRecordForm, sortSharedApps, visibleSharedApps,
 } from './sharedAppsFlow'
 
 const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
@@ -74,6 +74,14 @@ describe('轻量应用记录表单与目录', () => {
     expect(showsRecordForm(false, true, false)).toBe(true)
     expect(showsRecordForm(false, false, false)).toBe(false)
     expect(showsRecordForm(false, false, true)).toBe(true)
+  })
+
+  it('状态标签区分已共享、私人和关闭共享，更新时间可格式化', () => {
+    expect(sharedAppStatusLabel(app({ published: true }))).toBe('已共享')
+    expect(sharedAppStatusLabel(app({ published: false, ownedByMe: true }))).toBe('私人')
+    expect(sharedAppStatusLabel(app({ published: false, ownedByMe: false }))).toBe('已关闭共享')
+    expect(formatSharedAppTime(0)).not.toBe('—')
+    expect(formatSharedAppTime(Number.NaN)).toBe('—')
   })
 
   it('已共享筛选只看已共享，我的应用只看自己创建；排序按更新时间倒序', () => {

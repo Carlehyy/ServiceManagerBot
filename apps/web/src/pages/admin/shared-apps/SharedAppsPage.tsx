@@ -4,42 +4,38 @@ import { toast } from 'sonner'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
-import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { EmptyState, PageHead } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Skeleton } from '@/components/ui/skeleton'
 import { createSharedApp, listSharedApps, sharedAppsErrorMessage, setSharedAppPublished, updateSharedApp, type SharedApp } from './sharedAppsApi'
 import { SharedAppBuilderDialog } from './SharedAppBuilderDialog'
+import { SharedAppCard, SharedAppCardSkeleton } from './SharedAppCard'
 import { SharedAppDetail } from './SharedAppDetail'
 import { sharedAppHistoryState, sharedAppIdFromSearch, sharedAppSearch, sortSharedApps } from './sharedAppsFlow'
 
-function AppRow({ app, pending, onOpen, onPublish }: {
-  app: SharedApp; pending: boolean; onOpen: (trigger: HTMLButtonElement) => void; onPublish: () => void
-}) {
-  return <TableRow>
-    <TableCell className="min-w-48">
-      <div className="flex min-w-0 flex-col gap-1"><span className="flex flex-wrap items-center gap-2 font-medium">{app.name}
-        <Badge variant={app.published ? 'outline' : 'outline'}>{app.published ? '已共享' : '私人'}</Badge></span>
-        <span className="line-clamp-2 text-sm text-muted-foreground">{app.description || `${app.fields.length} 项信息`}</span></div>
-    </TableCell>
-    <TableCell className="text-muted-foreground">{app.fields.length} 项信息</TableCell>
-    <TableCell className="text-right"><div className="flex justify-end gap-2">
-      <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={event => onOpen(event.currentTarget)}>打开</Button>
-      {app.ownedByMe && <Button type="button" variant={app.published ? 'ghost' : 'outline'} size="sm" disabled={pending} onClick={onPublish}>
-        {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
-      </Button>}
-    </div></TableCell>
-  </TableRow>
-}
+const APP_GRID_CLASS = 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
 
-function AppTable({ apps, pendingAppId, onOpen, onPublish }: {
+function AppGrid({ apps, pendingAppId, onOpen, onPublish }: {
   apps: SharedApp[]; pendingAppId: string | null; onOpen: (app: SharedApp, trigger: HTMLButtonElement) => void; onPublish: (app: SharedApp, published: boolean) => void
 }) {
-  return <Table><TableHeader><TableRow><TableHead>应用</TableHead><TableHead>内容</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>
-    {apps.map(app => <AppRow key={app.id} app={app} pending={pendingAppId === app.id} onOpen={trigger => onOpen(app, trigger)} onPublish={() => onPublish(app, !app.published)} />)}
-  </TableBody></Table>
+  return <div className={APP_GRID_CLASS}>
+    {apps.map(app => <SharedAppCard key={app.id} app={app} pending={pendingAppId === app.id}
+      onOpen={trigger => onOpen(app, trigger)} onPublish={() => onPublish(app, !app.published)} />)}
+  </div>
+}
+
+function AppSection({ id, title, desc, apps, pendingAppId, onOpen, onPublish }: {
+  id: string; title: string; desc?: string; apps: SharedApp[]; pendingAppId: string | null
+  onOpen: (app: SharedApp, trigger: HTMLButtonElement) => void; onPublish: (app: SharedApp, published: boolean) => void
+}) {
+  return <section aria-labelledby={id} className="flex flex-col gap-3">
+    <div className="flex flex-wrap items-center gap-2">
+      <h2 id={id} className="text-sm font-medium">{title}</h2>
+      <Badge variant="outline">{apps.length}</Badge>
+    </div>
+    {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
+    <AppGrid apps={apps} pendingAppId={pendingAppId} onOpen={onOpen} onPublish={onPublish} />
+  </section>
 }
 
 export function SharedAppsPage() {
@@ -181,35 +177,23 @@ export function SharedAppsPage() {
       </div>
     } />
     <p className="text-sm text-muted-foreground">创建交接事项、信息收集或团队清单。应用默认只有自己可以使用；开启共享后，平台成员都能查看和提交记录。</p>
-    <Frame>
-      <FrameHeader><FrameTitle role="heading" aria-level={2}>应用目录</FrameTitle><FrameDescription>团队已共享的工具，以及你自己的私人应用</FrameDescription></FrameHeader>
-      {loading && <FramePanel><div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>
-        {[0, 1, 2].map(item => <Skeleton key={item} className="h-16 w-full" />)}</div></FramePanel>}
-      {!loading && loadError && <FramePanel><Alert variant="destructive"><AlertTitle>应用目录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>
-        <AlertAction><Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={() => void load()}>
-          {refreshing && <Spinner data-icon="inline-start" />}重试
-        </Button></AlertAction></Alert></FramePanel>}
-      {!loading && !loadError && apps.length === 0 && <FramePanel><EmptyState icon={<Blocks />} title="还没有轻量应用"
-        desc="创建一个交接事项或信息收集工具，自己使用或开启共享给团队。"
-        action={<Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建第一个应用</Button>} /></FramePanel>}
-      {!loading && !loadError && apps.length > 0 && <FramePanel>
-        <div className="flex flex-col gap-5">
-          {published.length > 0 && <section aria-labelledby="shared-apps-published-title" className="flex flex-col gap-1">
-            <div className="flex items-center gap-2"><h2 id="shared-apps-published-title" className="text-sm font-medium">已共享</h2><Badge variant="outline">{published.length}</Badge></div>
-            <AppTable apps={published} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
-          </section>}
-          {drafts.length > 0 && <section aria-labelledby="shared-apps-mine-title" className="flex flex-col gap-1">
-            <div className="flex items-center gap-2"><h2 id="shared-apps-mine-title" className="text-sm font-medium">我的私人应用</h2><Badge variant="outline">{drafts.length}</Badge></div>
-            <AppTable apps={drafts} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
-          </section>}
-          {archived.length > 0 && <section aria-labelledby="shared-apps-archived-title" className="flex flex-col gap-1">
-            <div className="flex items-center gap-2"><h2 id="shared-apps-archived-title" className="text-sm font-medium">我的历史记录</h2><Badge variant="outline">{archived.length}</Badge></div>
-            <p className="text-xs text-muted-foreground">已关闭共享的应用，只保留你提交过的记录</p>
-            <AppTable apps={archived} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />
-          </section>}
-        </div>
-      </FramePanel>}
-    </Frame>
+    {loading && <div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>
+      <div className={APP_GRID_CLASS}>{[0, 1, 2].map(item => <SharedAppCardSkeleton key={item} />)}</div></div>}
+    {!loading && loadError && <Alert variant="destructive"><AlertTitle>应用目录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>
+      <AlertAction><Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={() => void load()}>
+        {refreshing && <Spinner data-icon="inline-start" />}重试
+      </Button></AlertAction></Alert>}
+    {!loading && !loadError && apps.length === 0 && <EmptyState icon={<Blocks />} title="还没有轻量应用"
+      desc="创建一个交接事项或信息收集工具，自己使用或开启共享给团队。"
+      action={<Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建第一个应用</Button>} />}
+    {!loading && !loadError && apps.length > 0 && <div className="flex flex-col gap-6">
+      {published.length > 0 && <AppSection id="shared-apps-published-title" title="已共享" apps={published}
+        pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />}
+      {drafts.length > 0 && <AppSection id="shared-apps-mine-title" title="我的私人应用" apps={drafts}
+        pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />}
+      {archived.length > 0 && <AppSection id="shared-apps-archived-title" title="我的历史记录" desc="已关闭共享的应用，只保留你提交过的记录"
+        apps={archived} pendingAppId={pendingAppId} onOpen={openApp} onPublish={publish} />}
+    </div>}
     <SharedAppBuilderDialog open={builderOpen} busy={saving} error={builderError} app={editing}
       onOpenChange={setBuilderOpen} onSave={saveApp} returnFocusTo={() => document.querySelector('[data-shared-app-create]')} />
   </div>
