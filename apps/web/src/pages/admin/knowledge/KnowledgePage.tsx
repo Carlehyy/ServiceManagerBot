@@ -15,8 +15,8 @@ import {
 import {
   createRequestLane, dialogFocusTarget, documentsSignature, documentRemoveEntry, findKnowledgeLibrary,
   hasSettlingDocuments, isAccessLostError, KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage,
-  knowledgeFileProblem, libraryEntry, libraryRows, MAX_TIMER_DELAY_MS, nowEpochMs, PRIVATE_UNLOCK_MINUTES,
-  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, type MemberOperation, type RequestLane,
+  knowledgeFileProblem, libraryEntry, libraryRows, MAX_TIMER_DELAY_MS, needsPrivateSetup, nowEpochMs,
+  PRIVATE_UNLOCK_MINUTES, resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, type MemberOperation, type RequestLane,
 } from './memberFlow'
 import { pickKnowledgeFile, saveKnowledgeDownload } from './memberFiles'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
@@ -26,7 +26,7 @@ import {
 } from './MemberDialogs'
 
 /**
- * 知识治理（成员）：私人库按需开通、凭独立口令解锁；共享库由平台管理员授权。
+ * 知识治理（成员）：第一次进入时直接设置口令，提交后自动创建并解锁私人库；共享库由平台管理员授权。
  * 选中一个库后可以上传资料、查看解析进度、检索片段并下载原文。
  *
  * 内容隔离靠三条规则：
@@ -104,8 +104,10 @@ interface Runtime {
   busy: MemberOperation
   selection: string | null
   librariesData: KnowledgeLibrariesResult | null
-  /** 开通或解锁成功后，列表回来时直接进入私人库。 */
+  /** 设置口令或解锁成功后，列表回来时直接进入私人库。 */
   selectPrivateAfterLoad: boolean
+  /** 本次进入页面是否已经自动弹出过「设置口令」；关掉之后不再反复弹，可从列表入口重新打开。 */
+  setupOffered: boolean
   /** 对话框关闭后把焦点交给这个元素（成功后触发它的按钮已经换掉）。 */
   focusAfterDialog: string | null
   pollSignature: string
@@ -117,7 +119,7 @@ interface Runtime {
   removeEntry: string | null
   /** 删除已提交：那一行随即消失或被禁用，关闭确认框时把焦点交给资料区标题。 */
   removeFocusTitle: boolean
-  /** 打开私人库弹窗的入口（开通、解锁或修改口令）：取消时把焦点交还给当前宽度下看得见的那个。 */
+  /** 打开私人库弹窗的入口（设置口令、解锁或修改口令）：取消时把焦点交还给当前宽度下看得见的那个。 */
   dialogEntry: string | null
   /** 已经处理过的解锁到期时刻：同一个到期时刻只清一次内容、只刷新一次。 */
   expiryHandled: number | null
@@ -141,6 +143,7 @@ function createRuntime(): Runtime {
     selection: null,
     librariesData: null,
     selectPrivateAfterLoad: false,
+    setupOffered: false,
     focusAfterDialog: null,
     pollSignature: '',
     stalledPolls: 0,
@@ -175,6 +178,14 @@ export function KnowledgePage() {
 
   /** 请求知识库列表重新同步。经状态触发，回调之间不互相引用，避免闭包成环。 */
   const requestLibrariesReload = useCallback(() => { setLibrariesReload(value => value + 1) }, [])
+
+  const openDialog = useCallback((mode: PrivateDialogMode) => {
+    if (!rt.mounted || rt.busy !== null) return
+    rt.focusAfterDialog = null
+    rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)
+    setDialogError(null)
+    setDialog(mode)
+  }, [rt])
 
   const focusElement = useCallback((id: string) => {
     // 等这一帧提交完再看：原来的焦点元素被清掉了（按钮随内容消失）才接住焦点，落回页面顶部；
@@ -341,7 +352,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     rt.librariesData = result
     setLibraries({ data: result, loading: false, refreshing: false, error: '' })
     if (plan.type === 'pick') {
-      // 刚开通或解锁成功：直接进入私人库。
+      // 刚设置口令或解锁成功：直接进入私人库。
       selectLibrary(plan.libraryId, true)
     } else if (plan.type === 'drop') {
       // 服务端不再承认这个选择（授权被撤，或私人库已重新锁定）：不保留它，内容随之清空。
@@ -364,7 +375,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     } catch (error) {
       if (!rt.mounted || !rt.libraries.isCurrent(ticket) || controller.signal.aborted) return
       rt.librariesAbort = null
-      // 开通或解锁后列表没拉回来：不再自动进入私人库，由成员按刷新后的状态继续。
+      // 设置口令或解锁后列表没拉回来：不再自动进入私人库，由成员按刷新后的状态继续。
       rt.selectPrivateAfterLoad = false
       const message = knowledgeErrorMessage(error, '知识库列表加载失败，请稍后重试')
       setLibraries(current => ({
@@ -412,6 +423,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     rt.selection = null
     rt.librariesData = null
     rt.selectPrivateAfterLoad = false
+    rt.setupOffered = false
     rt.focusAfterDialog = null
     rt.dialogEntry = null
     clearContent()
@@ -448,6 +460,13 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   useEffect(() => {
     if (librariesReload > 0) void loadLibraries()
   }, [librariesReload, loadLibraries])
+
+  /** 第一次进入或私人库还没有设置口令：直接弹出「设置口令」，不用先找入口；本次进入只自动弹一次。 */
+  useEffect(() => {
+    if (!needsPrivateSetup(libraries.data, rt.setupOffered)) return
+    rt.setupOffered = true
+    openDialog('setup')
+  }, [libraries.data, openDialog, rt])
 
   const pollingPaused = documents.status !== 'ready' || documents.refreshing || documents.error !== '' || documents.stalled
     || !hasSettlingDocuments(documents.documents)
@@ -520,14 +539,6 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     if (rt.mounted) setPending(null)
   }
 
-  const openDialog = (mode: PrivateDialogMode) => {
-    if (!rt.mounted || rt.busy !== null) return
-    rt.focusAfterDialog = null
-    rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)
-    setDialogError(null)
-    setDialog(mode)
-  }
-
   const closeDialog = (open: boolean) => {
     if (open) return
     setDialog(null)
@@ -535,7 +546,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   }
 
   /**
-   * 开通或解锁成功后入口已经换掉：焦点交给选中库的标题。取消时交还给入口——宽屏表格与窄屏列表各有一个，
+   * 设置口令或解锁成功后入口已经换掉：焦点交给选中库的标题。取消时交还给入口——宽屏表格与窄屏列表各有一个，
    * 取当前宽度下看得见的那个；入口不可用就交给知识库的标题。
    */
   const dialogCloseFocus: CloseAutoFocus = event => {
@@ -569,14 +580,14 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
       } else {
         rt.selectPrivateAfterLoad = true
         rt.focusAfterDialog = 'knowledge-library-heading'
-        toast.success(mode === 'setup' ? '我的知识库已开通' : '我的知识库已解锁')
+        toast.success(mode === 'setup' ? '我的知识库已创建并解锁' : '我的知识库已解锁')
       }
       requestLibrariesReload()
     } catch (error) {
       if (!rt.mounted) return
       setDialogError({
         code: knowledgeErrorCode(error),
-        message: knowledgeErrorMessage(error, mode === 'setup' ? '开通失败，请稍后重试' : mode === 'unlock' ? '解锁失败，请稍后重试' : '口令修改失败，请稍后重试'),
+        message: knowledgeErrorMessage(error, mode === 'setup' ? '设置失败，请稍后重试' : mode === 'unlock' ? '解锁失败，请稍后重试' : '口令修改失败，请稍后重试'),
       })
       // 传输不安全、服务不可用或状态已变：刷新列表，让这一行显示真实状态。
       const code = knowledgeErrorCode(error)

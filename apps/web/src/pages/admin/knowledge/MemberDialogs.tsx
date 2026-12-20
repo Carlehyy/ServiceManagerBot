@@ -1,6 +1,6 @@
 /**
  * 成员知识库的弹窗：
- * - PrivatePassphraseDialog：开通（设置并确认口令）、解锁、修改口令。口令只存在于这份表单的状态里，
+ * - PrivatePassphraseDialog：设置口令（建库并解锁）、解锁、修改口令。口令只存在于这份表单的状态里，
  *   弹窗关闭即销毁；不写浏览器存储，不进地址栏。
  * - SharedUploadDialog：上传到共享库前确认可见范围。
  * - RemoveDocumentDialog：删除资料的危险确认。
@@ -76,7 +76,7 @@ export function PrivatePassphraseDialog({ mode, open, busy, error, returnFocusTo
   open: boolean
   busy: boolean
   error: DialogError | null
-  /** 触发按钮已经换掉时（开通、解锁成功）的焦点去处。 */
+  /** 触发按钮已经换掉时（设置口令、解锁成功）的焦点去处。 */
   returnFocusTo?: () => HTMLElement | null
   onCloseAutoFocus?: CloseAutoFocus
   onOpenChange: (open: boolean) => void
@@ -122,7 +122,7 @@ function PrivatePassphraseForm({ mode, busy, error, onCancel, onSubmit, onClearE
     if (mode === 'unlock' && rejected) setPassphrase('')
   }, [mode, rejected])
 
-  // 开通或修改时，「与登录密码相同」是口令字段自己的问题，显示在字段上。
+  // 设置或修改时，「与登录密码相同」是口令字段自己的问题，显示在字段上。
   const passphraseError = problem?.field === 'passphrase'
     ? problem.message
     : mode === 'unlock' && rejected
@@ -154,9 +154,9 @@ function PrivatePassphraseForm({ mode, busy, error, onCancel, onSubmit, onClearE
     onSubmit({ currentPassphrase, passphrase })
   }
 
-  const title = setup ? '开通我的知识库' : change ? '修改口令' : '解锁我的知识库'
+  const title = setup ? '为你的私人知识库设置口令' : change ? '修改口令' : '解锁我的知识库'
   const description = setup
-    ? `一人一库，只有你自己可见。设置一个独立于登录密码的口令，解锁后 ${PRIVATE_UNLOCK_MINUTES} 分钟内保持解锁。`
+    ? `一人一库，只有你自己可见。设置一个独立于登录密码的口令，提交后就会为你创建并解锁私人知识库，解锁后 ${PRIVATE_UNLOCK_MINUTES} 分钟内保持解锁。`
     : change
       ? `修改后知识库会重新锁定，需要用新口令解锁；新口令同样独立于登录密码，忘记后无法找回。`
       : `解锁后 ${PRIVATE_UNLOCK_MINUTES} 分钟内保持解锁，到期或退出登录后自动锁定。`
@@ -208,19 +208,19 @@ function PrivatePassphraseForm({ mode, busy, error, onCancel, onSubmit, onClearE
     </FieldGroup>
 
     {setup && <p className="text-xs text-muted-foreground">
-      开通后立即解锁，平台只保存口令的校验值。之后可以随时手动锁定，也可以凭当前口令修改。
+      设置后立即解锁，平台只保存口令的校验值。之后可以随时手动锁定，也可以凭当前口令修改。
     </p>}
 
     {formError && <Alert variant="destructive">
-      <AlertTitle>{setup ? '开通失败' : change ? '修改失败' : '解锁失败'}</AlertTitle>
+      <AlertTitle>{setup ? '设置失败' : change ? '修改失败' : '解锁失败'}</AlertTitle>
       <AlertDescription>{formError}</AlertDescription>
     </Alert>}
 
     <DialogFooter>
-      <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>取消</Button>
+      <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>{setup ? '稍后再说' : '取消'}</Button>
       <Button type="submit" disabled={busy}>
         {busy ? <Spinner data-icon="inline-start" /> : <KeyRound data-icon="inline-start" aria-hidden />}
-        {busy ? (setup ? '正在开通…' : change ? '正在保存…' : '正在解锁…') : (setup ? '开通' : change ? '保存' : '解锁')}
+        {busy ? (setup ? '正在设置…' : change ? '正在保存…' : '正在解锁…') : (setup ? '设置口令' : change ? '保存' : '解锁')}
       </Button>
     </DialogFooter>
   </form>

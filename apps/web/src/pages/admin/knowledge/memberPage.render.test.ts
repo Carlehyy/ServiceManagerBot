@@ -116,8 +116,8 @@ describe('知识库列表', () => {
     expect(html).toMatch(/<div class="hidden lg:block"><div data-slot="table-container"/)
     expect(narrow).toMatch(/^<ul[^>]+\blg:hidden\b/)
     expect(narrow.indexOf('我的知识库')).toBeLessThan(narrow.indexOf('网点服务规范'))
-    expect(narrow).toContain('未开通')
-    expect(buttonTag(narrow, '开通')).toContain('data-size="sm"')
+    expect(narrow).toContain('待设置口令')
+    expect(buttonTag(narrow, '设置口令')).toContain('data-size="sm"')
     expect(narrow).toContain('只读')
     expect(narrow).toContain('aria-label="使用：网点服务规范"')
     expect(narrow).toContain('团队共用')
@@ -136,20 +136,20 @@ describe('知识库列表', () => {
     expect(selected).not.toContain('aria-label="使用：网点服务规范"')
   })
 
-  it('未开通、已锁定、已解锁、暂不可用四种私人库状态各有正确的入口', () => {
+  it('待设置口令、已锁定、已解锁、暂不可用四种私人库状态各有正确的入口', () => {
     const unopened = tableMarkup(renderLibraries(libraries('unopened', [])))
     expect(unopened).toContain('data-slot="table"')
     expect(unopened).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>私人<\/span>/)
-    expect(unopened).toContain('>未开通</span>')
-    expect(buttonTag(unopened, '开通')).toContain('data-variant="default"')
-    expect(buttonTag(unopened, '开通')).toContain('data-size="sm"')
+    expect(unopened).toContain('>待设置口令</span>')
+    expect(buttonTag(unopened, '设置口令')).toContain('data-variant="default"')
+    expect(buttonTag(unopened, '设置口令')).toContain('data-size="sm"')
     expect(unopened).not.toContain('解锁')
     expect(unopened.match(/<button/g)).toHaveLength(1)
 
     const locked = renderLibraries(libraries('locked', []))
     expect(locked).toContain('>已锁定</span>')
     expect(buttonTag(locked, '解锁')).toContain('data-size="sm"')
-    expect(locked).not.toContain('开通')
+    expect(locked).not.toContain('设置口令')
 
     const unavailable = renderLibraries(libraries('unavailable', []))
     expect(unavailable).toContain('>暂不可用</span>')
@@ -391,9 +391,11 @@ describe('口令与上传确认弹窗', () => {
   const renderPassphrase = (mode: 'setup' | 'unlock' | 'change', error: { code: string; message: string } | null = null) =>
     renderToStaticMarkup(createElement(PrivatePassphraseDialog, { ...dialogProps, mode, error }))
 
-  it('开通：设置并确认两个密码字段，说明不可找回、独立于登录密码与 30 分钟', () => {
+  it('设置口令：设置并确认两个密码字段，说明会创建并解锁私人库、不可找回、独立于登录密码与 30 分钟', () => {
     const html = renderPassphrase('setup')
-    expect(html).toContain('开通我的知识库')
+    expect(html).toContain('为你的私人知识库设置口令')
+    expect(html).toContain('提交后就会为你创建并解锁私人知识库')
+    expect(html).toContain('稍后再说')
     expect(html).toContain('id="knowledge-passphrase"')
     expect(html).toContain('id="knowledge-passphrase-confirm"')
     expect(html).not.toContain('id="knowledge-passphrase-current"')
@@ -492,10 +494,18 @@ describe('内容隔离接线', () => {
       expect(pageSource).not.toContain(forbidden)
       expect(viewsSource).not.toContain(forbidden)
     }
-    // 列表刷新后按纯函数的处置执行：刚开通或解锁时先进入私人库，再考虑保留或放弃原选择。
+    // 列表刷新后按纯函数的处置执行：刚设置口令或解锁时先进入私人库，再考虑保留或放弃原选择。
     expect(pageSource).toContain('resolveLibrariesApply(rt.selection, result, rt.selectPrivateAfterLoad)')
     expect(pageSource).toContain("if (plan.type === 'pick')")
     expect(pageSource).toContain("rt.selectPrivateAfterLoad = true")
+  })
+
+  it('第一次进入且私人库还没有口令时直接自动弹出设置口令，关掉后不再反复弹', () => {
+    expect(pageSource).toContain('needsPrivateSetup(libraries.data, rt.setupOffered)')
+    expect(pageSource).toContain("openDialog('setup')")
+    expect(pageSource).toContain('rt.setupOffered = true')
+    // 列表里的入口仍保留：关掉自动弹出的窗口后，从「设置口令」可以再次打开。
+    expect(pageSource).toContain('onOpen={() => openDialog(\'setup\')}')
   })
 
   it('两个弹窗关闭时都按入口找当前看得见的去处；打开时记入口，不记可能已被隐藏的按钮', () => {
