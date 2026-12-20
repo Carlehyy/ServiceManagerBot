@@ -5,6 +5,7 @@
  *   未知源→HTTP 200 + ok:false + sources）；前端已改为读 lines（不再读 content/missing），此处锁定后端形状防回退。
  * - /l2 与 /l2-file：files 为 string[]（prompts/templates 下递归）；白名单根之外 400。
  * - /config：密钥键只回 {secret,configured} 且 PUT 拒绝；未知键拒绝；L0 键触发 restartKeys。
+ * - /config：只限环境变量的 SMBOT_WEKNORA_* 命名空间，误写进 config.json / local.json 的不回显、PUT 拒绝。
  */
 import Fastify from "fastify"
 import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, symlinkSync } from "node:fs"
@@ -14,11 +15,13 @@ import { describe, expect, it, vi } from "vitest"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
+import { WEKNORA_ENV_KEYS } from "../src/knowledge/upstream.js"
 import { REPO_ROOT } from "./helpers.js"
 
 const AUTH = { authorization: "Bearer test-token-value" }
 
-async function appAt() {
+/** seed：启动前写进 config.json / local.json 的附加键（合成数据），用来构造磁盘上的旧值。 */
+async function appAt(seed: { config?: Record<string, unknown>; local?: Record<string, unknown> } = {}) {
   const base = mkdtempSync(path.join(tmpdir(), "smbot-admin-sys-"))
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   // fieldMeta/PUT 校验依赖 schema：把仓库的运行时 schema 复制进临时 base（只在临时目录，不入库）
@@ -36,7 +39,9 @@ async function appAt() {
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
+    ...seed.config,
   }, null, 2))
+  if (seed.local) writeFileSync(path.join(base, "eabot_config", "local.json"), JSON.stringify(seed.local, null, 2), "utf8")
   const loader = new ConfigLoader(base)
   loader.load()
   const app = Fastify()
@@ -353,6 +358,73 @@ describe("admin /api/admin/config 密钥与防线契约", () => {
     expect(j.restartKeys).toContain("ws_url")
     const saved = JSON.parse(readFileSync(path.join(base, "eabot_config", "config.json"), "utf8"))
     expect(saved.ws_url).toBe("ws://127.0.0.1:4180")
+    await app.close()
+  })
+
+  // 六项知识治理设置的真实变量名：五项取自装配处（管理界面与文档引用同一份），后台入口 origin 那项目前只在 http/server.ts 读取。
+  // 它们只从进程环境变量读取；下面构造的是操作员误把它们写进旧配置文件的情形，值一律是合成标记。
+  const WEKNORA_RESERVED = [...Object.values(WEKNORA_ENV_KEYS), "SMBOT_WEKNORA_UI_ORIGIN"]
+  const caseVariants = (name: string) => [name, name.toLowerCase(), name[0] + name.slice(1).toLowerCase()]
+  const MARKER = "SYNTHETIC-WEKNORA-VALUE"
+  /** 六项轮流落进 config.json 与 local.json，每个文件里大写、小写、首字母大写三种写法各一个。 */
+  const weknoraSeed = () => {
+    const config: Record<string, unknown> = {}
+    const local: Record<string, unknown> = {}
+    WEKNORA_RESERVED.forEach((name, i) => {
+      (i % 2 === 0 ? config : local)[caseVariants(name)[i % 3]!] = `${MARKER}-${i}`
+    })
+    return { config, local }
+  }
+
+  it("GET /config 不回显误写进 config.json / local.json 的 SMBOT_WEKNORA_* 键（大小写不敏感）；命名空间之外的键照常", async () => {
+    expect(WEKNORA_RESERVED).toHaveLength(6)
+    const seed = weknoraSeed()
+    const { app } = await appAt({
+      // 六项之外的同前缀键按整个命名空间隐藏；不带下划线的近似键不在命名空间里，照常展示。
+      config: { ...seed.config, SMBOT_WEKNORA_NOT_ONE_OF_THE_SIX: `${MARKER}-extra` },
+      local: { ...seed.local, SMBOT_WEKNORA: "SYNTHETIC-LOOKALIKE" },
+    })
+    const r = await app.inject({ method: "GET", url: "/api/admin/config", headers: AUTH })
+    expect(r.statusCode).toBe(200)
+    expect(r.body).not.toContain(MARKER)
+    const j = r.json()
+    for (const key of [...Object.keys(j.values), ...Object.keys(j.fields)]) {
+      expect(key.toLowerCase().startsWith("smbot_weknora_"), key).toBe(false)
+    }
+    expect(j.values.SMBOT_WEKNORA).toBe("SYNTHETIC-LOOKALIKE")
+    expect(j.values.bot_display_name).toBe("服务经理Bot")
+    await app.close()
+  })
+
+  it("PUT /config 拒绝 SMBOT_WEKNORA_* 键：磁盘已有旧值、不在磁盘上、大小写变体都归入 rejected，整次不落盘", async () => {
+    const { app, base } = await appAt(weknoraSeed())
+    const configFile = path.join(base, "eabot_config", "config.json")
+    const localFile = path.join(base, "eabot_config", "local.json")
+    const before = { config: readFileSync(configFile, "utf8"), local: readFileSync(localFile, "utf8") }
+    const put = (values: Record<string, unknown>) => app.inject({
+      method: "PUT", url: "/api/admin/config", headers: { ...AUTH, "content-type": "application/json" }, payload: { values },
+    })
+    for (const name of WEKNORA_RESERVED) {
+      for (const key of caseVariants(name)) {
+        const r = await put({ [key]: "SYNTHETIC-ATTEMPT" })
+        expect(r.statusCode, key).toBe(400)
+        // 与凭据键同一口径：列出键名。磁盘上有旧值也不放行，也不归入 unknown
+        expect(r.json().rejected, key).toContain(key)
+        expect(r.json().unknown, key).toBeUndefined()
+      }
+    }
+    // 与合法键同批提交：整次拒绝，合法键也不落盘
+    const mixed = await put({ bot_display_name: "被连带拒绝", SMBOT_WEKNORA_UI_ORIGIN: "https://synthetic.invalid" })
+    expect(mixed.statusCode).toBe(400)
+    expect(mixed.json().rejected).toEqual(["SMBOT_WEKNORA_UI_ORIGIN"])
+    // 命名空间之外的近似键不受影响：不在磁盘上照旧按未知键拒绝
+    const lookalike = await put({ SMBOT_WEKNORA: "SYNTHETIC-ATTEMPT" })
+    expect(lookalike.statusCode).toBe(400)
+    expect(lookalike.json().rejected).toBeUndefined()
+    expect(lookalike.json().unknown).toEqual(["SMBOT_WEKNORA"])
+    // 只做防御：磁盘上误写的旧值原样保留，提交的值一个都没有写进去
+    expect(readFileSync(configFile, "utf8")).toBe(before.config)
+    expect(readFileSync(localFile, "utf8")).toBe(before.local)
     await app.close()
   })
 })

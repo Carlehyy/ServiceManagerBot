@@ -1,0 +1,251 @@
+import { isUtf8 } from "node:buffer"
+import { unzipSync } from "fflate"
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
+import { parseCookies, SESSION_COOKIE, type AuthService } from "../admin/auth.js"
+import { recordAdminAudit } from "../admin/audit.js"
+import type { DataMode } from "../paths.js"
+import { KNOWLEDGE_ERRORS, KnowledgeError, knowledgeErrorCode, type KnowledgeActor, type KnowledgeErrorCode, type KnowledgeService } from "./service.js"
+import { isLocalId, isObject, limitedText, onlyKeys, positiveId, validGrants } from "./store.js"
+import { WEKNORA_MAX_DOWNLOAD_BYTES } from "./upstream.js"
+
+const MEMBER_ROOT = "/api/knowledge"
+const ADMIN_LIBRARIES = "/api/admin/knowledge/libraries"
+const LIBRARY = `${MEMBER_ROOT}/libraries/:libraryId`
+const DOCS = `${LIBRARY}/documents`
+const DOC = `${DOCS}/:documentId`
+const UPLOAD_BYTES = WEKNORA_MAX_DOWNLOAD_BYTES
+const DOCX_EXPANSION_LIMIT = 40 * 1024 * 1024
+const DOCX_ENTRY_LIMIT = 500
+const DOC_ID = /^[a-f0-9]{64}$/
+const NAME_EXT = /\.(pdf|docx|txt|md)$/i
+const LOOPBACKS = new Set(["127.0.0.1", "::1", "[::1]", "::ffff:127.0.0.1", "localhost"])
+
+interface Deps {
+  service: KnowledgeService
+  auth: AuthService
+  baseDir: string
+  dataMode: DataMode
+  listenHost: string
+  uiOrigin?: string
+}
+interface LibParams { libraryId: string }
+interface DocParams extends LibParams { documentId: string }
+
+export function readKnowledgeUiOrigin(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  try {
+    const url = new URL(raw)
+    if (url.protocol === "https:" && !url.username && !url.password && url.href === `${url.origin}/`) return url.origin
+  } catch { /* Missing or malformed origin leaves non-test transport disabled. */ }
+  return undefined
+}
+
+function requestOrigin(req: FastifyRequest, deps: Deps): string | undefined {
+  const host = req.headers.host
+  const peer = req.socket.remoteAddress?.toLowerCase() ?? ""
+  if (!host) return undefined
+  try {
+    const url = new URL(`https://${host}`)
+    if (url.href !== `${url.origin}/` || url.username || url.password || /[\s\\/?#@]/.test(host)) return undefined
+    // Only the configured HTTPS host is recognised. Forwarding headers are trusted only on a loopback-only listener.
+    if (url.origin === deps.uiOrigin && (req.protocol === "https" || (LOOPBACKS.has(peer)
+      && LOOPBACKS.has(deps.listenHost.toLowerCase()) && req.headers["x-forwarded-proto"] === "https"))) return url.origin
+    if (deps.dataMode === "isolated" && LOOPBACKS.has(deps.listenHost.toLowerCase())
+      && LOOPBACKS.has(peer) && LOOPBACKS.has(url.hostname.toLowerCase()) && req.headers["x-forwarded-proto"] === undefined) {
+      return new URL(`http://${host}`).origin
+    }
+  } catch { /* Invalid host. */ }
+  return undefined
+}
+
+function reject(reply: FastifyReply, code: KnowledgeErrorCode) {
+  const [status, error] = KNOWLEDGE_ERRORS[code]
+  return reply.code(status).send({ ok: false, code, error })
+}
+
+function invalid(): never { throw new KnowledgeError("invalid_request") }
+function badFile(): never { throw new KnowledgeError("invalid_file") }
+function body(value: unknown, keys: readonly string[]) {
+  if (!isObject(value) || !onlyKeys(value, keys)) return invalid()
+  return value
+}
+function passphrase(value: unknown): string {
+  if (!limitedText(value, 12, 128) || value.trim() !== value) return invalid()
+  return value
+}
+function libraryId(value: unknown): string {
+  if (!isLocalId(value)) throw new KnowledgeError("not_found")
+  return value
+}
+function documentId(value: unknown): string {
+  if (typeof value !== "string" || !DOC_ID.test(value)) throw new KnowledgeError("not_found")
+  return value
+}
+function fileName(req: FastifyRequest) {
+  const header = req.headers["x-knowledge-filename"]
+  if (typeof header !== "string" || header.length > 2000) return badFile()
+  let name: string
+  try { name = decodeURIComponent(header).normalize("NFC") }
+  catch { return badFile() }
+  if (!limitedText(name, 5, 180) || Buffer.byteLength(name) > 220 || name.trim() !== name
+    || /^[. ]/.test(name) || /[<>:"/\\|?*\p{Cf}]/u.test(name) || !NAME_EXT.test(name)) return badFile()
+  return name
+}
+
+/** Inspect archive entries without extracting them. WeKnora's isolated parser owns content parsing. */
+function isDocx(data: Buffer) {
+  if (data.length < 22 || data.readUInt32LE(0) !== 0x04034b50) return false
+  const names = new Set<string>()
+  let bytes = 0
+  try {
+    unzipSync(data, { filter: (entry) => {
+      const name = entry.name
+      bytes += entry.originalSize
+      if (!name || name.length > 240 || names.has(name) || names.size >= DOCX_ENTRY_LIMIT
+        || !Number.isSafeInteger(bytes) || bytes > DOCX_EXPANSION_LIMIT || ![0, 8].includes(entry.compression)
+        || /[\p{Cc}\\:]/u.test(name) || name.startsWith("/") || name.split("/").some((part) => part === ".." || part === ".")) return badFile()
+      names.add(name)
+      return false
+    } })
+    return names.has("[Content_Types].xml") && names.has("word/document.xml")
+  } catch { return false }
+}
+
+function validateUpload(filename: string, value: unknown): Buffer {
+  if (!Buffer.isBuffer(value) || value.length === 0) return badFile()
+  if (value.length > UPLOAD_BYTES) throw new KnowledgeError("file_too_large")
+  const extension = NAME_EXT.exec(filename)?.[1]?.toLowerCase()
+  if (extension === "pdf") {
+    if (!/^%PDF-[12]\.\d/.test(value.toString("ascii", 0, 8))) return badFile()
+  } else if (extension === "docx") {
+    if (!isDocx(value)) return badFile()
+  } else if (!isUtf8(value) || !value.toString("utf8").trim()
+    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value.toString("utf8"))) return badFile()
+  return value
+}
+
+function attachment(name: string) {
+  // RFC 5987: only the bounded projection of the filename is used. Never forward upstream headers/types.
+  const clean = Array.from(name.replace(/[\p{Cc}\p{Cs}<>:"/\\|?*]/gu, "_")).slice(0, 180).join("") || "source"
+  const quoted = encodeURIComponent(clean).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `attachment; filename="source"; filename*=UTF-8''${quoted}`
+}
+
+/** Mount only on the browser application, not the general Bearer or callback listeners. */
+export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) {
+  const service = deps.service
+  const actors = new WeakMap<FastifyRequest, KnowledgeActor>()
+  const uploads = new WeakMap<FastifyRequest, { filename: string; timer: NodeJS.Timeout; submit: ReturnType<KnowledgeService["prepareUpload"]> }>()
+  const actor = (req: FastifyRequest) => {
+    const value = actors.get(req)
+    if (!value) throw new KnowledgeError("login_required")
+    return value
+  }
+  const guard = (role: "admin" | "user") => async (req: FastifyRequest, reply: FastifyReply) => {
+    reply.header("cache-control", "no-store, private").header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer")
+    const origin = requestOrigin(req, deps)
+    if (!origin) return reject(reply, "secure_transport_required")
+    if ((req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers["sec-fetch-site"] === "cross-site") {
+      return reject(reply, "origin_rejected")
+    }
+    if (req.headers.authorization !== undefined) return reject(reply, "session_required")
+    const session = parseCookies(req.headers.cookie)[SESSION_COOKIE]
+    const user = session ? deps.auth.userBySession(session) : null
+    if (!user || !session) return reject(reply, "login_required")
+    if (user.mustChangePassword) return reject(reply, "password_change_required")
+    if (user.role !== role) return reject(reply, "role_required")
+    if (!service.configured) return reject(reply, "knowledge_unavailable")
+    actors.set(req, { user, session })
+  }
+  const user = guard("user")
+  const admin = guard("admin")
+  const memberRoute = { onRequest: user }
+  const adminRoute = { onRequest: admin, bodyLimit: 16 * 1024 }
+  const secretRoute = { onRequest: user, bodyLimit: 4 * 1024 }
+  app.setErrorHandler((error: Error & { code?: string }, _req, reply) => {
+    reject(reply, error.code === "FST_ERR_CTP_BODY_TOO_LARGE" ? "file_too_large"
+      : error.code?.startsWith("FST_ERR_CTP_") ? "invalid_request" : knowledgeErrorCode(error))
+  })
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, content, done) => done(null, content))
+
+  app.get(`${MEMBER_ROOT}/libraries`, memberRoute, (req) => ({ ok: true, ...service.list(actor(req)) }))
+  app.post(`${MEMBER_ROOT}/private/open`, secretRoute, async (req) => {
+    await service.openPrivate(actor(req), passphrase(body(req.body, ["passphrase"]).passphrase))
+    return { ok: true }
+  })
+  app.post(`${MEMBER_ROOT}/private/unlock`, secretRoute, (req) => {
+    service.unlockPrivate(actor(req), passphrase(body(req.body, ["passphrase"]).passphrase))
+    return { ok: true }
+  })
+  app.post(`${MEMBER_ROOT}/private/lock`, secretRoute, (req) => {
+    body(req.body ?? {}, [])
+    service.lockPrivate(actor(req))
+    return { ok: true }
+  })
+  app.post(`${MEMBER_ROOT}/private/change-passphrase`, secretRoute, (req) => {
+    const data = body(req.body, ["currentPassphrase", "newPassphrase"])
+    service.changePassphrase(actor(req), passphrase(data.currentPassphrase), passphrase(data.newPassphrase))
+    return { ok: true }
+  })
+  app.get<{ Params: LibParams }>(DOCS, memberRoute, async (req) => ({
+    ok: true, documents: await service.documents(actor(req), libraryId(req.params.libraryId)),
+  }))
+  app.post<{ Params: LibParams }>(DOCS, {
+    bodyLimit: UPLOAD_BYTES,
+    onRequest: user,
+    preParsing: async (req, reply, payload) => {
+      const filename = fileName(req)
+      if (req.headers["content-type"] !== "application/octet-stream" || req.headers["content-encoding"] !== undefined) return badFile()
+      const length = req.headers["content-length"]
+      if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > UPLOAD_BYTES)) throw new KnowledgeError("file_too_large")
+      const submit = service.prepareUpload(actor(req), libraryId(req.params.libraryId))
+      const release = service.admitBuffer()
+      const timer = setTimeout(() => req.raw.destroy(), 30_000)
+      timer.unref()
+      uploads.set(req, { filename, timer, submit })
+      const finish = () => { clearTimeout(timer); release() }
+      reply.raw.once("finish", finish)
+      reply.raw.once("close", finish)
+      return payload
+    },
+  }, async (req) => {
+    const upload = uploads.get(req)
+    if (!upload) return badFile()
+    clearTimeout(upload.timer)
+    await upload.submit(upload.filename, validateUpload(upload.filename, req.body))
+    return { ok: true }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/search`, secretRoute, async (req) => {
+    const { query } = body(req.body, ["query"])
+    if (typeof query !== "string" || !limitedText(query.trim(), 1, 200)) return invalid()
+    return { ok: true, results: await service.search(actor(req), libraryId(req.params.libraryId), query.trim()) }
+  })
+  app.get<{ Params: DocParams }>(`${DOC}/download`, memberRoute, async (req, reply) => {
+    const file = await service.download(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId))
+    return reply.type("application/octet-stream").header("content-disposition", attachment(file.name))
+      .header("content-security-policy", "sandbox; default-src 'none'").send(file.data)
+  })
+  app.delete<{ Params: DocParams }>(DOC, memberRoute, async (req) => {
+    await service.remove(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId))
+    return { ok: true }
+  })
+
+  app.get(ADMIN_LIBRARIES, adminRoute, (req) => ({ ok: true, ...service.listShared(actor(req)) }))
+  app.post(ADMIN_LIBRARIES, adminRoute, async (req) => {
+    const data = body(req.body, ["name", "description", "grants"])
+    const name = typeof data.name === "string" ? data.name.trim() : data.name
+    const description = typeof data.description === "string" ? data.description.trim() : data.description
+    if (!limitedText(name, 1, 80) || !limitedText(description, 0, 240) || !validGrants(data.grants)) return invalid()
+    await service.createShared(actor(req), name, description, data.grants)
+    recordAdminAudit({ baseDir: deps.baseDir, operator: actor(req).user.username, category: "名单与策略", action: "knowledge-shared-create", scope: "创建共享知识库" })
+    return { ok: true }
+  })
+  app.put<{ Params: LibParams }>(`${ADMIN_LIBRARIES}/:libraryId/grants`, adminRoute, (req) => {
+    const data = body(req.body, ["revision", "grants"])
+    if (!positiveId(data.revision) || !validGrants(data.grants)) return invalid()
+    const id = libraryId(req.params.libraryId)
+    service.updateGrants(actor(req), id, data.revision, data.grants)
+    recordAdminAudit({ baseDir: deps.baseDir, operator: actor(req).user.username, category: "名单与策略", action: "knowledge-shared-grants", target: id, scope: "更新共享知识库成员授权" })
+    return { ok: true }
+  })
+}

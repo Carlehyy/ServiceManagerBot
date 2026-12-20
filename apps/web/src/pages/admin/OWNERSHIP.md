@@ -1,16 +1,17 @@
 # 管理后台页面与字段归属
 
-平台分为平台工作区和管理员工作区，共用工号登录。平台侧沿用现有业务导航；管理员侧单独维护平台登录账号与用户反馈。
+平台分为平台工作区和管理员工作区，共用工号登录。平台侧沿用现有业务导航；管理员侧单独维护平台登录账号、用户反馈与共享知识库。
 
 | 工作区 / 分组 | 页面 | 路径 | 当前形态 | 目录 |
 |---|---|---|---|---|
 | 管理员 | 用户管理 | `/admin/users` | `admin` 专用：查看平台账号、添加员工（一律普通成员，没有角色选项）、重置员工密码；列表不含保留账号 `admin` 本身，也不承载助手共享 | `platform-users/` |
 | 管理员 | 用户反馈 | `/admin/feedback` | `admin` 专用：全量用户反馈收件箱，按处理状态与分类筛选、服务端分页（每页 20 条），详情弹窗查看提交人、完整描述与截图并标记已处理 / 待处理；侧栏入口显示待处理计数（>99 显示 99+） | `feedback/` |
+| 管理员 | 共享知识库 | `/admin/knowledge` | `admin` 专用：新建共享库，维护成员授权（「可读」或「可管理」，保存带版本号，他人改过即提示刷新）；只列共享库，状态分已就绪、待核对、数据异常，后两种不给授权入口。私人库不进入管理员界面，也没有接管或重置的入口 | `knowledge/` |
 | 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
 | 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；右栏为持久消息、发送框与多问题 ASK 表单；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），建设中，本轮仅占位 | `coming-soon/` |
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
-| 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
+| 共享 | 知识治理 | `/knowledge` | 平台用户页，URL 不变：知识库列表首行固定「我的知识库」，其后是获授权的共享库（宽屏为表格，窄屏为逐条列表，开通 / 解锁 / 使用都在条目内）；私人库按需开通，凭独立口令解锁，30 分钟到期或退出登录即锁定；选中一个库后可检索片段、下载原文，资料列表同样宽屏为表格、窄屏为逐条列表（下载、删除在条目内），「可维护」的库另可上传与删除；共享库只列管理员明确授权给本人的库。服务端二次封装 WeKnora，候选实现，见 `docs/guides/knowledge.md` | `knowledge/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
 | 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 直接打开对应弹窗 | `users/` |
 | 配置 | 外部集成 | `/integrations` | 管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理独立 MCP 密钥；仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
@@ -85,6 +86,34 @@
 | `/models` | `/assistants`（`admin` 回到 `/admin/users`） |
 | `/community#feedback` | `/community` 默认标签（热点话题）；意见反馈已移至账户菜单弹窗 |
 
+## 知识治理（成员 `/knowledge` 与管理员 `/admin/knowledge`）
+
+两个页面共用 `knowledge/` 目录，接口与状态互不相通。产品口径、权限与隐私边界、部署与回退见 `docs/guides/knowledge.md`，环境变量见 `docs/guides/configuration.md`。知识治理目前是候选实现：没有在真实 WeKnora、Windows 真机和正式入口上验证过。
+
+### 知识治理页文件（`knowledge/`）
+
+| 文件 | 职责 |
+|---|---|
+| `knowledge/KnowledgePage.tsx` | 成员页：知识库表、选中库的检索与资料区、私人库的开通 / 解锁 / 锁定 / 修改口令、上传与删除。每条数据道带代次，切库、锁定、退出登录后在途请求一律作废；口令、检索词和内容只在内存里，不写浏览器存储、不进地址栏 |
+| `knowledge/MemberViews.tsx` | 成员页的展示部件（无状态）：知识库表、选中库的框架、检索面板、资料面板；各数据区自带骨架、可重试的错误与空态 |
+| `knowledge/MemberDialogs.tsx` | 成员页的弹窗：口令（开通 / 解锁 / 修改）、上传到共享库前的可见范围确认、删除的危险确认 |
+| `knowledge/memberApi.ts` | `/api/knowledge` 的接口封装与响应归一；只认同源登录会话，请求一律 `no-store`，服务端随错误返回的说明不进界面 |
+| `knowledge/memberFlow.ts` | 成员页纯逻辑：口令、文件与检索词校验，状态与文案映射，错误文案，请求代次 |
+| `knowledge/memberFiles.ts` | 调起系统文件选择框、把取回的原文交给浏览器保存 |
+| `knowledge/AdminKnowledgePage.tsx` | 管理员页：共享库列表与状态徽章、新建与授权的入口、三态 |
+| `knowledge/AdminKnowledgeDialogs.tsx` | 管理员页的弹窗：新建共享库、成员授权（含可搜索的添加成员选择器） |
+| `knowledge/adminKnowledgeApi.ts` | `/api/admin/knowledge/libraries` 的接口封装、列表归一与错误分类；返回不合契约时整份列表不显示 |
+| `knowledge/adminKnowledgeFlow.ts` | 管理员页的 reducer 与纯函数：授权草稿、版本号、冲突与待核对的锁定 |
+
+数据链路只有一条：前端 → `/api/knowledge/*`（成员）或 `/api/admin/knowledge/libraries*`（管理员）→ `apps/smbot/src/knowledge/` → WeKnora。服务端的 `upstream.ts` 是上游客户端，`store.ts` 是本地登记，`service.ts` 负责授权与状态，`routes.ts` 是路由；经 `http/server.ts` 装配，只挂在提供后台页面的那个监听上，不挂在管理 API 与回调监听上，浏览器不直连上游。
+
+成员接口：`GET /api/knowledge/libraries`；`POST /api/knowledge/private/open`、`/unlock`、`/lock`、`/change-passphrase`；`GET` 与 `POST /api/knowledge/libraries/:libraryId/documents`（上传是 `application/octet-stream` 原始请求体，文件名在 `X-Knowledge-Filename` 请求头）；`POST /api/knowledge/libraries/:libraryId/search`；`GET /api/knowledge/libraries/:libraryId/documents/:documentId/download`；`DELETE /api/knowledge/libraries/:libraryId/documents/:documentId`。管理接口：`GET` 与 `POST /api/admin/knowledge/libraries`，`PUT /api/admin/knowledge/libraries/:libraryId/grants`。
+
+- **授权是逐接口的**：所有知识接口只认浏览器登录会话，带 `Authorization` 头一律 `session_required`；成员接口要角色 `user`，管理接口要 `admin`。这是账号管理之外另一套按角色与资源归属逐次校验的接口，其余后台业务 API 的口径不变。
+- **安全入口**：现网数据模式下只认可 `SMBOT_WEKNORA_UI_ORIGIN` 对应的 HTTPS 入口，明文访问回 `secure_transport_required`；隔离自测放宽到回环明文。知识治理不新增监听或端口。
+- **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，只存库映射、授权与口令哈希；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
+- **界面口径**：两页都用 ReUI 的 Frame 与既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」就是成员界面上的「只读 / 可维护」。
+
 ## 工作区壳层与账户
 
 壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索与主题切换在工作区顶栏右侧（搜索只在平台工作区出现，主题切换因此落在页面右上角）。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
@@ -112,7 +141,7 @@
 - `/admin/users` 和 `/users` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者按工号管控机器人消息入站。开户注册不会改变消息路由名单或创建 `adminBindings`。
 - 管理员手填工号、姓名和邮箱；平台生成初始或重置密码，只在本次操作结果中显示，由管理员私下交付员工。新建或重置后的账号须先改密。重置撤销该账号已有的 Web 登录会话；管理员自身仍从账户菜单改密。
 - 管理员只有系统保留的 `admin` 一个：「添加用户」没有角色选项，一律创建普通成员，创建接口对显式的 `admin` 角色返回 400 `reserved_role`。用户管理的列表不列出 `admin` 本身（它不可重置、不可停用，密码经账户菜单自助修改），表格没有「角色」列；旧数据里已是 `admin` 角色的其他账号照常列出并标「管理员」，不自动降级。助手共享是所有者本人在「助手管理」的开关，管理员不参与，用户管理页不放共享入口。
-- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有两个页面：「账号管理 / 用户管理」与「反馈管理 / 用户反馈」（`/admin/feedback`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。
+- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有三个页面：「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）与「知识管理 / 共享知识库」（`/admin/knowledge`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
 
 ## 权限配置与旧书签
 

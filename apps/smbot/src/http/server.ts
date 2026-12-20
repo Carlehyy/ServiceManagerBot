@@ -23,6 +23,10 @@ import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../admin/digital-employee.js"
 import { communityMediaDir, runtimeDataPath } from "../paths.js"
 import { CommunityStore, communityLimitsFromEnv } from "../admin/community-store.js"
+import { createWeKnoraUpstream } from "../knowledge/upstream.js"
+import { KnowledgeStore } from "../knowledge/store.js"
+import { KnowledgeService } from "../knowledge/service.js"
+import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
 
 export interface HttpOptions {
   ports: ListenPorts
@@ -192,6 +196,20 @@ export async function startServers(opts: HttpOptions) {
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+  })
+  // Knowledge routes deliberately do not share the generic management/Bearer listener or its parser.
+  const knowledgeMode = admin.dataMode ?? "isolated"
+  const knowledgeEnv = admin.env ?? process.env
+  const knowledge = new KnowledgeService({
+    auth,
+    store: new KnowledgeStore(runtimeDataPath(admin.baseDir, "knowledge", knowledgeMode)),
+    upstream: createWeKnoraUpstream(knowledgeEnv, knowledgeMode),
+  })
+  await uiApp.register(async (instance) => {
+    await registerKnowledgeRoutes(instance, {
+      auth, service: knowledge, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
+      uiOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_UI_ORIGIN),
+    })
   })
   if (push && messagePushMcpEnabled) {
     await uiApp.register(async (instance) => {

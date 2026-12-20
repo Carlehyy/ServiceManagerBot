@@ -17,9 +17,10 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| `runbook.md` | 现行 | 运行手册：隔离自测、Daemon 接入启用、`access_policy` 迁移、ACP 工作区迁移、现网切换、回滚、Python 回退、Daemon 故障排查 |
-| `configuration.md` | 现行 | 配置文件总览、`SMBOT_*` 环境变量、L0–L3 分层与字段清单。第六节起的部署步骤偏 Python 回退版 |
-| `服务经理智能团队使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、常见问题 |
+| `runbook.md` | 现行 | 运行手册：隔离自测、Daemon 接入启用、`access_policy` 迁移、ACP 工作区迁移、知识治理（隔离自测、启用门槛、回退、待核对处置）、现网切换、回滚、Python 回退、Daemon 故障排查 |
+| `configuration.md` | 现行 | 配置文件总览、`SMBOT_*` 环境变量（含知识治理的 WeKnora 接入）、L0–L3 分层与字段清单。第六节起的部署步骤偏 Python 回退版 |
+| `服务经理智能团队使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、知识治理、常见问题 |
+| `knowledge.md` | 现行（候选实现） | 知识治理：成员 `/knowledge` 与管理员 `/admin/knowledge` 的旅程、私人库的独立口令与权限边界、两把工作区密钥、HTTPS 入口、部署方核对、投产门槛。真实 WeKnora、Windows 真机与现网均未验证 |
 | `mcp-messaging.md` | 现行 | 角色派发 MCP `send_message`：范围、令牌与排查 |
 | `message-push.md` | 现行 | 独立「消息推送」页 `/push` 与推送专用 MCP `/mcp/message-push` |
 | `external-integrations.md` | 现行 | 个人小鲁班发送 Token、独立 MCP 密钥、可选 HTTPS 入口；上游契约待核实 |
@@ -54,7 +55,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| `apps/web/src/pages/admin/OWNERSHIP.md` | 现行 | 后台页面与字段归属、路由重定向、数字员工与开放社区的数据链路 |
+| `apps/web/src/pages/admin/OWNERSHIP.md` | 现行 | 后台页面与字段归属、路由重定向、数字员工、开放社区与知识治理的数据链路 |
 | `admin-ui-design-md.md` | 历史 | 2026-12-16 的后台设计说明；现行规范以根 `DESIGN.md` 为准 |
 | `admin-ui-oil-design.md` | 历史 | oil-ui 二次重构设计说明 |
 | `overview-page-ux-optimization.md`、`system-page-ux-optimization.md` | 历史 | 对应页面已于 2026-12-16 下线 |

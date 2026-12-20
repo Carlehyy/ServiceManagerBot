@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ADMIN_TABS, ROUTE_TABS, USER_MANAGEMENT_TABS, type RoutePath } from './router'
+import { ADMIN_TABS, ROUTE_TABS, USER_MANAGEMENT_TABS, routeLabel as routeLabelOf, type RoutePath } from './router'
 import { ADMIN_WORKSPACE_PATHS, HIDDEN_ROUTES, NAV_GROUPS, PAGE_SECTIONS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf } from './nav'
 import { searchableTabs } from '@/components/global-search'
 
@@ -12,10 +12,11 @@ describe('侧栏导航结构', () => {
     ])
   })
 
-  it('管理员工作区只有账号与反馈两组入口，不带入平台业务导航', () => {
+  it('管理员工作区只有账号、反馈与知识管理三组入口，不带入平台业务导航', () => {
     expect(USER_MANAGEMENT_NAV_GROUPS).toEqual([
       { label: '账号管理', paths: ['/admin/users'] },
       { label: '反馈管理', paths: ['/admin/feedback'] },
+      { label: '知识管理', paths: ['/admin/knowledge'] },
     ])
     const platformPaths = NAV_GROUPS.flatMap(group => group.paths)
     const managementPaths = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
@@ -27,7 +28,7 @@ describe('侧栏导航结构', () => {
   })
 
   it('管理员工作区判断覆盖全部管理页面，平台页面一律不算', () => {
-    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback'])
+    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback', '/admin/knowledge'])
     for (const [path] of USER_MANAGEMENT_TABS) expect(isAdminWorkspaceRoute(path)).toBe(true)
     for (const [path] of ADMIN_TABS) expect(isAdminWorkspaceRoute(path)).toBe(false)
   })
@@ -68,11 +69,22 @@ describe('侧栏导航结构', () => {
     for (const [path] of ROUTE_TABS) expect(ROUTE_ICONS[path]).toBeTruthy()
   })
 
-  it('平台全局搜索范围保持不变，只有 admin 增加管理员工作区的两个入口', () => {
+  it('平台全局搜索范围保持不变，只有 admin 增加管理员工作区的入口', () => {
     expect(searchableTabs('user')).toEqual(ADMIN_TABS)
     expect(searchableTabs()).toEqual(ADMIN_TABS)
     expect(searchableTabs('admin')).toEqual([...ADMIN_TABS, ...USER_MANAGEMENT_TABS])
     expect(searchableTabs('user').map(([path]) => path)).not.toContain('/admin/feedback')
-    expect(searchableTabs('admin').map(([path]) => path)).toEqual(expect.arrayContaining(['/admin/users', '/admin/feedback']))
+    expect(searchableTabs('admin').map(([path]) => path)).toEqual(expect.arrayContaining(['/admin/users', '/admin/feedback', '/admin/knowledge']))
+  })
+
+  it('管理员的共享知识库与管理员工作区之外的「知识治理」是两个页面：入口名不混用', () => {
+    expect(routeLabelOf('/admin/knowledge')).toBe('共享知识库')
+    expect(ROUTE_ICONS['/admin/knowledge']).toBeTruthy()
+    expect(ROUTE_ICONS['/admin/knowledge']).not.toBe(ROUTE_ICONS['/knowledge'])
+    expect(isAdminWorkspaceRoute('/admin/knowledge')).toBe(true)
+    expect(isAdminWorkspaceRoute('/knowledge')).toBe(false)
+    expect(NAV_GROUPS.flatMap(group => group.paths)).not.toContain('/admin/knowledge')
+    expect(USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)).not.toContain('/knowledge')
+    expect(HIDDEN_ROUTES).not.toContain('/admin/knowledge')
   })
 })
