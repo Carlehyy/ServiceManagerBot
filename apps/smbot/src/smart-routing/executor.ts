@@ -1,0 +1,46 @@
+/**
+ * 智能路由的助手执行器：每条投递新开连接与新会话，跑完即关。
+ *
+ * 与数字员工聊天的区别：
+ * - 不启用表单 elicitation，助手发起的提问由连接层直接回 cancel，不会有后台任务等人回答；
+ * - 不复用聊天租约，自动事件不会带进人工对话的上下文；
+ * - 不申请任何文件、终端或外发能力，助手请求授权时由连接层一律拒绝。
+ */
+import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
+import { RoutingError } from "./models.js"
+
+export interface RoutingExecutorInput {
+  agent: ManagedAgent
+  fingerprint: string
+  prompt: string
+  signal: AbortSignal
+}
+export interface RoutingExecutor {
+  run(input: RoutingExecutorInput): Promise<{ text: string }>
+}
+
+type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
+
+export class AcpRoutingExecutor implements RoutingExecutor {
+  constructor(private readonly registry: RegistryPort) {}
+
+  async run({ agent, fingerprint, prompt, signal }: RoutingExecutorInput): Promise<{ text: string }> {
+    const connection = this.registry.open(agent)
+    if (!connection) throw new RoutingError(503, "agent_unavailable", "助手启动失败")
+    try {
+      await connection.initialize(signal)
+      const sessionId = await connection.newSession(signal)
+      // 送 prompt 之前再复核一次：等待期间助手被停用、改配或换电脑，都不再发送。
+      const current = this.registry.catalog().agents.get(agent.id)
+      if (!current || current.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
+      const result = await connection.prompt(sessionId, prompt, signal)
+      if (signal.aborted || result.stopReason === "cancelled") throw new RoutingError(499, "stopped", "本次执行已停止")
+      if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) {
+        throw new RoutingError(502, "empty_result", "助手没有返回结果")
+      }
+      return { text: result.text }
+    } finally {
+      connection.close()
+    }
+  }
+}

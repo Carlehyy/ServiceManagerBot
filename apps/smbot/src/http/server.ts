@@ -28,6 +28,9 @@ import { createWeKnoraUpstream } from "../knowledge/upstream.js"
 import { KnowledgeStore } from "../knowledge/store.js"
 import { KnowledgeService } from "../knowledge/service.js"
 import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
+import { SmartRoutingStore } from "../smart-routing/store.js"
+import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-routing/runtime.js"
+import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
 
 export interface HttpOptions {
   ports: ListenPorts
@@ -138,6 +141,17 @@ export async function startServers(opts: HttpOptions) {
     digitalEmployee.store.close()
     throw error
   }
+  // 智能路由运行库起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
+  let smartRouting: SmartRoutingRuntime | null = null
+  try {
+    smartRouting = opts.admin.smartRouting !== undefined ? opts.admin.smartRouting : createSmartRoutingRuntime(
+      new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
+      { registry, presence: hosts => acpDaemon?.nodeViews(hosts) ?? {} },
+    )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    log("智能路由", `运行库初始化失败，智能路由暂不可用: ${reason.slice(0, 200)}`)
+  }
   // 优秀实践存储起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
   let community: CommunityStore | null = null
   try {
@@ -161,9 +175,11 @@ export async function startServers(opts: HttpOptions) {
     digitalEmployee.store.close()
     sharedApps.close()
     community?.close()
+    await smartRouting?.close()
+    smartRouting?.store.close()
   }
-  // 两个管理监听共享同一个数据库句柄、ACP 运行态、共享应用库与优秀实践库。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community }
+  // 两个管理监听共享同一个数据库句柄、ACP 运行态、共享应用库、优秀实践库与智能路由运行态。
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -212,6 +228,8 @@ export async function startServers(opts: HttpOptions) {
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
   })
+  // 智能路由的外部入站只挂在 UI 入口：它认 Webhook 密钥、不经管理面的会话守卫，管理 API 端口不暴露这个入口。
+  registerSmartRoutingIngest(uiApp, { auth }, smartRouting)
   // Knowledge routes deliberately do not share the generic management/Bearer listener or its parser.
   const knowledgeMode = admin.dataMode ?? "isolated"
   const knowledgeEnv = admin.env ?? process.env
@@ -286,6 +304,8 @@ export async function startServers(opts: HttpOptions) {
       digitalEmployee.store.close()
       sharedApps.close()
       community?.close()
+      await smartRouting?.close()
+      smartRouting?.store.close()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }

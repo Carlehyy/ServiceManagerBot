@@ -222,6 +222,15 @@ const digitalLatestInput = (text) => {
  * 「记住 / 考记忆」用于验收断档续聊（见文件头的场景说明）。
  */
 async function onDigitalPrompt(message, sessionId, text) {
+  // 智能路由的提示要求结构化结果；事件标题/正文里带「需要我决定」时模拟需要本人做决定。
+  if (text.includes("触发规则：") && text.includes("外部系统自动送达的事件")) {
+    const title = /^标题：(.+)$/m.exec(text)?.[1] ?? "外部事件"
+    const needsAttention = /需要我决定/.test(text)
+    await chunk(sessionId, JSON.stringify(needsAttention
+      ? { status: "needs_attention", summary: `需要你确认「${title}」的处理方式`, options: ["按建议处理", "暂时忽略"] }
+      : { status: "completed", summary: `已处理「${title}」` }))
+    return reply(message.id, { stopReason: "end_turn" })
+  }
   const latest = digitalLatestInput(text).trim()
   const remember = /^记住\s*(.+)$/s.exec(latest)
   if (remember) {

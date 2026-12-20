@@ -16,6 +16,7 @@ describe('管理后台最小路由', () => {
       '/knowledge 知识治理',
       '/apps 共享应用',
       '/users 消息路由',
+      '/smart-routing 智能路由',
       '/assistants 助手管理',
       '/integrations 外部集成',
       '/sessions 会话记录',

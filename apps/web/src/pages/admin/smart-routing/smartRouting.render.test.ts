@@ -1,0 +1,142 @@
+/**
+ * 智能路由页面的静态渲染与源码约定（node 环境，不发真实请求、不执行浏览器事件）。
+ * 覆盖：首屏骨架、四视图标签与无障碍名称、规则空态与列表、密钥一次性弹窗不写进列表、
+ * 注意力空态、无助手提示指向助手管理、侧栏徽标接线。
+ */
+import { createElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { AttentionPanel } from './AttentionPanel'
+import { RulesPanel } from './RulesPanel'
+import { RunsPanel } from './RunsPanel'
+import { SmartRoutingPage } from './SmartRoutingPage'
+import { WebhookPanel } from './WebhookPanel'
+import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule } from './smartRoutingApi'
+import appSource from '@/App.tsx?raw'
+import navSource from '@/lib/nav.ts?raw'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+
+// node 环境直通 Radix Portal，验证真实弹窗内容；不执行任何浏览器事件。
+vi.mock('radix-ui', async importOriginal => {
+  const actual = await importOriginal<typeof import('radix-ui')>()
+  const React = await import('react')
+  const Portal = ({ children }: { children?: ReactNode }) => React.createElement(React.Fragment, null, children)
+  return {
+    ...actual,
+    Dialog: { ...actual.Dialog, Portal },
+    AlertDialog: { ...actual.AlertDialog, Portal },
+  }
+})
+
+beforeAll(() => { vi.stubGlobal('HTMLElement', class HTMLElement {}) })
+afterAll(() => { vi.unstubAllGlobals() })
+
+const agent: SmartRoutingAgent = { id: 'helper', name: '值班助手', online: true }
+const rule: SmartRoutingRule = {
+  id: '11111111-1111-4111-8111-111111111111', name: '检查新工单', enabled: true, source: 'tickets', eventType: '',
+  keyword: '', agentId: 'helper', attention: 'needed',
+}
+
+describe('智能路由页面', () => {
+  it('首屏先铺骨架并告知读屏软件，不闪出空态', () => {
+    const html = renderToStaticMarkup(createElement(SmartRoutingPage))
+    expect(html).toContain('智能路由')
+    expect(html).toContain('正在加载智能路由')
+    expect(html).toContain('role="status"')
+  })
+
+  it('源码接线：导航在消息路由与助手管理之间，壳层按待办数量显示徽标', () => {
+    expect(navSource).toContain("['/users', '/smart-routing', '/assistants'")
+    expect(appSource).toContain("'/smart-routing': SmartRoutingPage")
+    expect(appSource).toContain("'/smart-routing': pendingRouting")
+    expect(appSource).toContain('SMART_ROUTING_CHANGED_EVENT')
+    expect(appSource).toContain('getSmartRoutingAttentionCount')
+  })
+})
+
+describe('规则列表', () => {
+  const props = (extra: Partial<Parameters<typeof RulesPanel>[0]> = {}) => ({
+    rules: [] as SmartRoutingRule[], agents: [agent], dirty: false, pending: false,
+    onChange: () => {}, onSave: () => {}, onReset: () => {}, ...extra,
+  })
+
+  it('没有规则时说明价值，并给出新建入口', () => {
+    const html = renderToStaticMarkup(createElement(RulesPanel, props()))
+    expect(html).toContain('还没有规则')
+    expect(html).toContain('新建第一条规则')
+    expect(html).toContain('外部事件就会按它交给你的助手处理')
+  })
+
+  it('没有可用助手时不提供新建，提示先去助手管理', () => {
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({ agents: [] })))
+    expect(html).toContain('先到助手管理启用一个助手')
+    expect(html).not.toContain('新建第一条规则')
+  })
+
+  it('有规则时列出条件摘要、助手与提醒策略，行操作带无障碍名称', () => {
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules: [rule] })))
+    expect(html).toContain('检查新工单')
+    expect(html).toContain('来源是 tickets')
+    expect(html).toContain('值班助手')
+    expect(html).toContain('需要时才提醒我')
+    expect(html).toContain('aria-label="编辑规则：检查新工单"')
+    expect(html).toContain('aria-label="删除规则：检查新工单"')
+    expect(html).toContain('aria-label="上移规则：检查新工单"')
+    expect(html).toContain('aria-label="下移规则：检查新工单"')
+    // 首条不能再上移，末条不能再下移。
+    expect(html).toMatch(/aria-label="上移规则：检查新工单" disabled/)
+    expect(html).toMatch(/aria-label="下移规则：检查新工单" disabled/)
+  })
+
+  it('有未保存改动时才出现保存与撤销按钮', () => {
+    const clean = renderToStaticMarkup(createElement(RulesPanel, props({ rules: [rule] })))
+    expect(clean).not.toContain('保存规则</button>')
+    expect(clean).not.toContain('撤销改动</button>')
+    const dirty = renderToStaticMarkup(createElement(RulesPanel, props({ rules: [rule], dirty: true })))
+    expect(dirty).toContain('保存规则</button>')
+    expect(dirty).toContain('撤销改动</button>')
+  })
+})
+
+describe('Webhook 接入', () => {
+  const keys: SmartRoutingKey[] = [{ id: 'key-1', name: '工单系统', createdAt: 1_700_000_000_000, lastUsedAt: null, active: true }]
+  const render = (extra: { keys?: SmartRoutingKey[] } = {}) =>
+    renderToStaticMarkup(createElement(WebhookPanel, { endpoint: '/api/smart-routing/ingest', keys: extra.keys ?? [], onChanged: () => {} }))
+
+  it('展示事件地址、占位密钥的请求示例与去重说明', () => {
+    const html = render()
+    expect(html).toContain('/api/smart-routing/ingest')
+    expect(html).toContain('请求示例')
+    expect(html).toContain('&lt;你的 Webhook 密钥&gt;')
+    expect(html).toContain('同一个事件重复发送只会处理一次')
+  })
+
+  it('密钥列表只显示名称、签发与最近使用时间，不显示明文', () => {
+    const html = render({ keys })
+    expect(html).toContain('工单系统')
+    expect(html).toContain('签发于')
+    expect(html).toContain('最近使用')
+    expect(html).toContain('aria-label="撤销密钥：工单系统"')
+    expect(html).not.toContain('smrt_')
+  })
+
+  it('还没有密钥时给出空说明', () => {
+    expect(render()).toContain('还没有密钥')
+  })
+})
+
+describe('执行记录与待办', () => {
+  it('执行记录首屏是加载骨架而不是空白', () => {
+    const html = renderToStaticMarkup(createElement(RunsPanel))
+    expect(html).toContain('执行记录')
+    expect(html).toContain('正在加载执行记录')
+  })
+
+  it('待办首屏说明只显示需要本人处理的事项', () => {
+    const html = renderToStaticMarkup(createElement(AttentionPanel, { onChanged: () => {} }))
+    expect(html).toContain('需要你处理')
+    expect(html).toContain('助手顺利完成的处理不会出现在这里')
+    expect(html).toContain('正在加载待办')
+  })
+})

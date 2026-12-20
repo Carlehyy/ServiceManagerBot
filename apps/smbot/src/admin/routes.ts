@@ -52,6 +52,8 @@ import { registerCommunityRoutes } from "./community.js"
 import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
 import type { XiaolubanService } from "../integrations/service.js"
+import { registerSmartRoutingRoutes } from "../smart-routing/routes.js"
+import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 
 const PM2_APP_DEFAULT = "smbot"
 const PM2_DENYLIST = new Set([
@@ -125,6 +127,11 @@ export interface AdminDeps {
   digitalEmployeeOptions?: DigitalEmployeeRuntimeOptions
   /** 团队共享应用存储；两个管理监听共用同一数据库实例。 */
   sharedApps?: SharedAppsStore
+  /**
+   * 智能路由运行时；两个管理监听共用同一实例。null 表示运行库起不来，接口一律 503，平台其余功能照常。
+   * 未传（undefined）表示本次装配不提供智能路由，路由不注册。
+   */
+  smartRouting?: SmartRoutingRuntime | null
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -623,6 +630,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   }
   if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
   else registerSharedAppUnavailableRoutes(app)
+  if (deps.smartRouting !== undefined) registerSmartRoutingRoutes(app, { baseDir: deps.baseDir, auth }, deps.smartRouting)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>
