@@ -46,8 +46,8 @@ describe('智能路由页面', () => {
     expect(html).toContain('role="status"')
   })
 
-  it('源码接线：导航在消息路由与助手管理之间，壳层按待办数量显示徽标', () => {
-    expect(navSource).toContain("['/users', '/smart-routing', '/assistants'")
+  it('源码接线：导航在数字员工与待办事项之间，壳层按待办数量显示徽标', () => {
+    expect(navSource).toContain("['/map', '/digital-employee', '/smart-routing', '/todo']")
     expect(appSource).toContain("'/smart-routing': SmartRoutingPage")
     expect(appSource).toContain("'/smart-routing': pendingRouting")
     expect(appSource).toContain('SMART_ROUTING_CHANGED_EVENT')

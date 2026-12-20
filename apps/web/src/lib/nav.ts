@@ -64,9 +64,9 @@ export interface NavGroup {
 
 /** 平台工作区侧栏分组与页面顺序，保持原有入口与 Ctrl+K 页面范围。 */
 export const NAV_GROUPS: NavGroup[] = [
-  { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
+  { label: '服务', paths: ['/map', '/digital-employee', '/smart-routing', '/todo'] },
   { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
-  { label: '配置', paths: ['/users', '/smart-routing', '/assistants', '/integrations'] },
+  { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
 ]
 
 /** 管理员工作区维护平台账号、用户反馈与共享知识库，与消息路由的人员名单互不混用。 */
