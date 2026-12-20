@@ -73,8 +73,8 @@ const DAEMON: AcpDaemonInfo = {
   release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1024 }, disabledReason: null,
 }
 const PROFILES: AcpProfile[] = [
-  { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', ownerId: 7, welinkConfigured: true },
-  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: 'C:\\acp\\review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false },
+  { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', ownerId: 7, welinkConfigured: true, canShare: true },
+  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: 'C:\\acp\\review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false, canShare: false },
 ]
 const WORKSPACE: AcpWorkspaceView = {
   revision: 'r1',

@@ -3,19 +3,28 @@ import type { DigitalEmployeeConversation, DigitalEmployeeConversationSnapshot, 
 import {
   acceptEmployeeSnapshot,
   advanceEmployeeReadPosition,
+  clearEmployeeDrafts,
   clearSentEmployeeDraft,
+  employeeConversationFromSearch,
   employeeConversationNeedsSnapshot,
   employeeDraftKey,
+  employeeDraftsKey,
   employeeMessagePreview,
+  employeeQueueKey,
+  employeeQueueText,
   employeeReadPositionsKey,
   employeeSnapshotIsBlocking,
   ensureEmployeeReadPositions,
   loadFreshEmployeeSnapshot,
   moveEmployeeDraft,
   normalizeEmployeeReadPosition,
+  parseEmployeeDrafts,
   reconcileEmployeeConversations,
+  serializeEmployeeDrafts,
+  setEmployeeQueue,
+  withEmployeeConversationParam,
 } from './digitalEmployeeController'
-import { employeeContacts, matchEmployeeContact } from './employeeInbox'
+import { employeeRoster, matchEmployeeRosterItem } from './employeeRoster'
 
 const conversation = (overrides: Partial<DigitalEmployeeConversation> = {}): DigitalEmployeeConversation => ({
   id: 'c1', agentId: 'writer', title: '会话一', status: 'idle', createdAt: 100, updatedAt: 100, ...overrides,
@@ -44,6 +53,56 @@ describe('数字员工控制层草稿', () => {
     expect(clearSentEmployeeDraft({ 'conversation:c1': ' 原文 ' }, ['conversation:c1'], '原文')).toEqual({})
     const edited = { 'conversation:c1': '下一条草稿' }
     expect(clearSentEmployeeDraft(edited, ['conversation:c1'], '原文')).toBe(edited)
+  })
+})
+
+describe('数字员工草稿与排队的本地存储', () => {
+  it('草稿按用户名隔离；只存非空白草稿，一件不剩时返回 null', () => {
+    expect(employeeDraftsKey('alice')).not.toBe(employeeDraftsKey('bob'))
+    const stored = { 'conversation:c1': ' 下一条 ', 'queued:c1': '排队的' }
+    expect(parseEmployeeDrafts(serializeEmployeeDrafts(stored)!)).toEqual(stored)
+    expect(serializeEmployeeDrafts({ 'conversation:c1': '   ' })).toBeNull()
+    expect(serializeEmployeeDrafts({})).toBeNull()
+  })
+
+  it('存下来的草稿只认值为字符串的对象，损坏或异形的记录整体丢弃且不回显原文', () => {
+    expect(parseEmployeeDrafts(null)).toEqual({})
+    expect(parseEmployeeDrafts('')).toEqual({})
+    expect(parseEmployeeDrafts('{broken secret')).toEqual({})
+    expect(parseEmployeeDrafts('[{"a":1}]')).toEqual({})
+    expect(parseEmployeeDrafts('null')).toEqual({})
+    expect(parseEmployeeDrafts('"字符串"')).toEqual({})
+    expect(parseEmployeeDrafts(JSON.stringify({ ok: '保留', bad: 42, nested: { x: 1 }, nil: null }))).toEqual({ ok: '保留' })
+    expect(JSON.stringify(parseEmployeeDrafts('{broken secret'))).not.toContain('secret')
+  })
+
+  it('排队只留一条；移除与清空不改原对象，没有可删的键时原样返回', () => {
+    const queued = setEmployeeQueue({ 'conversation:c1': '', 'queued:c1': '旧的' }, 'c1', ' 排队的这条 ')
+    expect(queued).toEqual({ 'conversation:c1': '', 'queued:c1': ' 排队的这条 ' })
+    expect(employeeQueueText(queued, 'c1')).toBe(' 排队的这条 ')
+    expect(employeeQueueText(queued, 'c2')).toBe('')
+    expect(setEmployeeQueue(queued, 'c1', '   ')).toEqual({ 'conversation:c1': '' })
+    expect(clearEmployeeDrafts(queued, [employeeQueueKey('c1'), employeeDraftKey('', 'c1')])).toEqual({})
+    expect(queued).toEqual({ 'conversation:c1': '', 'queued:c1': ' 排队的这条 ' })
+    expect(clearEmployeeDrafts(queued, ['missing'])).toBe(queued)
+  })
+})
+
+describe('数字员工地址栏里的当前会话', () => {
+  it('写入与去掉只改这一项，路径、其余查询参数与锚点不动', () => {
+    const location = { pathname: '/digital-employee', search: '?x=1', hash: '#top' }
+    expect(withEmployeeConversationParam(location, 'abc def')).toBe('/digital-employee?x=1&c=abc+def#top')
+    expect(withEmployeeConversationParam({ pathname: '/digital-employee', search: '?x=1&c=old', hash: '' }, 'new')).toBe('/digital-employee?x=1&c=new')
+    expect(withEmployeeConversationParam({ pathname: '/digital-employee', search: '?x=1&c=old', hash: '' }, '')).toBe('/digital-employee?x=1')
+    expect(withEmployeeConversationParam({ pathname: '/digital-employee', search: '?c=only', hash: '' }, '')).toBe('/digital-employee')
+  })
+
+  it('从查询串里取回会话 ID，没有时为空串', () => {
+    expect(employeeConversationFromSearch('?c=abc')).toBe('abc')
+    expect(employeeConversationFromSearch('?x=1&c=abc&y=2')).toBe('abc')
+    expect(employeeConversationFromSearch('?c=%E4%BC%9A')).toBe('会')
+    expect(employeeConversationFromSearch('')).toBe('')
+    expect(employeeConversationFromSearch('?x=1')).toBe('')
   })
 })
 
@@ -98,8 +157,8 @@ describe('数字员工消息摘要', () => {
     )).toBe(false)
 
     const search = (preview: string | undefined, query: string) => {
-      const [contact] = employeeContacts([{ id: 'writer', name: '写作助手' }], [conversation({ preview })], {})
-      return matchEmployeeContact(contact, query, false)?.target?.id ?? null
+      const [item] = employeeRoster([{ id: 'writer', name: '写作助手' }], [conversation({ preview })], {}).active
+      return matchEmployeeRosterItem(item, query, false)?.target?.id ?? null
     }
     expect(search(localPreview, '第二行 长')).toBe('c1')
     expect(search(expected, '第二行 长')).toBe('c1')

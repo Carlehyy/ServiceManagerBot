@@ -24,6 +24,9 @@
  *                    流式返回（便于验证「停止」）；含「提问 / 多问题 / 表单」发一个 6 字段 elicitation
  *                    （建议文字与负整数必填，其余可选），收到答复后按字段回显，action 不是 accept 也回显。
  *                    助手名称取自 FAKE_ACP_LABEL（默认「假助手」）。
+ *                    记忆演示：「记住 <内容>」只记在当前 agent 会话里；「考记忆」时同一会话答得出来，
+ *                    新开的会话只有看到平台接续的此前对话记录（【此前对话记录】）才答得出来，否则答「不记得」。
+ *                    每个 session/new 返回不同的会话号，用来核对平台是否沿用了同一个 agent 会话。
  *   echo             单块返回 "echo:" + prompt 文本，end_turn
  *   max_tokens       流式返回「截断」后 stopReason=max_tokens
  *   noise_updates    混入思考块、工具调用、非文本块、其他 session 的文本块；正文为 "AB"
@@ -59,7 +62,7 @@
  *
  * 正常情况下 stdin 读到 EOF 即以退出码 0 结束；父进程失联时最多存活 --life 毫秒（默认 60 秒）。
  */
-import { appendFileSync } from "node:fs"
+import { appendFileSync, closeSync, openSync } from "node:fs"
 import { createInterface } from "node:readline"
 
 const argv = process.argv.slice(2)
@@ -80,6 +83,8 @@ const readLife = (fallbackMs) => {
 const SESSION_ID = "s-fake"
 /** 数字员工预览：每个会话由独立进程承载，用 pid + 随机后缀让回复里的会话标识可区分。 */
 const DIGITAL_SESSION_ID = `s-digit-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+/** digital_employee 场景里每次 session/new 给一个不同的会话号：同一进程里也能看出平台是否沿用了同一个会话。 */
+let digitalSessions = 0
 const DIGITAL_LABEL = process.env.FAKE_ACP_LABEL?.trim() || "假助手"
 
 const SCENARIO = argv.find((item) => !item.startsWith("--")) ?? process.env.FAKE_ACP_SCENARIO ?? "ok"
@@ -87,6 +92,7 @@ const DELAY_MS = readMillis("delay", "FAKE_ACP_DELAY_MS")
 const CHUNK_DELAY_MS = readMillis("chunk-delay", "FAKE_ACP_CHUNK_DELAY_MS")
 const LIFE_MS = readLife(60000)
 const LOG_FILE = process.env.FAKE_ACP_LOG ?? ""
+const DIGITAL_RETRY_ONCE_MARKER = process.env.FAKE_ACP_RETRY_ONCE_MARKER ?? ""
 
 // 父进程已断开时写入会失败：只忽略，不崩溃。
 process.stdout.on("error", () => {})
@@ -201,13 +207,53 @@ const digitalForm = (sessionId) => ({
   },
 })
 
+/** 本 agent 进程里各会话记住的内容：新开的连接是一个新进程，天然什么都不记得。 */
+const DIGITAL_MEMORY = new Map()
+/** 平台接续上下文时，本次消息排在「【记录结束】」之后的空行后面。 */
+const digitalLatestInput = (text) => {
+  const marker = "【记录结束】\n\n"
+  const at = text.lastIndexOf(marker)
+  return at >= 0 ? text.slice(at + marker.length) : text
+}
+
 /**
  * 数字员工预览的一轮 prompt：普通输入回显助手/会话/输入，便于核对会话与输入；
- * 「长回复」「慢回复」用于长消息与停止验收；「提问 / 多问题 / 表单」发多问题表单并回显答案。
+ * 「长回复」「慢回复」用于长消息与停止验收；「提问 / 多问题 / 表单」发多问题表单并回显答案；
+ * 「记住 / 考记忆」用于验收断档续聊（见文件头的场景说明）。
  */
 async function onDigitalPrompt(message, sessionId, text) {
-  const echo = `助手=${DIGITAL_LABEL}；会话=${sessionId}；输入=${JSON.stringify(shorten(text, 200))}`
-  if (/提问|多问题|表单/.test(text)) {
+  const latest = digitalLatestInput(text).trim()
+  const remember = /^记住\s*(.+)$/s.exec(latest)
+  if (remember) {
+    DIGITAL_MEMORY.set(sessionId, remember[1].trim())
+    await chunk(sessionId, `好的，我记住了：${remember[1].trim()}\n（会话 ${sessionId} 记住了这句话。隔一会儿（预览默认空闲 15 秒）再发「考记忆」，可以看到平台为新开的会话接续此前的对话）`)
+    return reply(message.id, { stopReason: "end_turn" })
+  }
+  if (/考记忆|你记得/.test(latest)) {
+    const restored = [...text.matchAll(/助手：好的，我记住了：(.+)/g)].map((match) => match[1].trim()).at(-1)
+    const local = DIGITAL_MEMORY.get(sessionId)
+    const answer = restored ?? local
+    await chunk(sessionId, [
+      answer ? `记忆演示：你之前让我记住的是——${answer}` : "记忆演示：我不记得你让我记住过什么。",
+      `会话=${sessionId}`,
+      restored ? "来源=平台为我接续了这个会话此前的对话记录（这是一个新开的 agent 会话）"
+        : local ? "来源=当前 agent 会话自己记得（平台沿用了同一个会话）"
+          : "来源=无（这是一个新开的 agent 会话，也没有看到此前的对话记录）",
+    ].join("\n"))
+    return reply(message.id, { stopReason: "end_turn" })
+  }
+  // 触发词只看本次输入：平台接续上下文时，回放的旧记录里也可能出现这些词。
+  const echo = `助手=${DIGITAL_LABEL}；会话=${sessionId}；输入=${JSON.stringify(shorten(latest, 200))}`
+  if (latest.includes('失败一次') && DIGITAL_RETRY_ONCE_MARKER) {
+    try {
+      const descriptor = openSync(DIGITAL_RETRY_ONCE_MARKER, 'wx')
+      closeSync(descriptor)
+      return replyError(message.id, { code: -32603, message: 'synthetic retry-once failure' })
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+  }
+  if (/提问|多问题|表单/.test(latest)) {
     const response = await ask("elicitation/create", digitalForm(sessionId), DIGITAL_ASK_TIMEOUT_MS)
     if (response?.__timeout) {
       await chunk(sessionId, `${echo}\n表单：等待答复超时或本轮已停止，未收到答案`)
@@ -227,14 +273,14 @@ async function onDigitalPrompt(message, sessionId, text) {
     ].join("\n"))
     return reply(message.id, { stopReason: "end_turn" })
   }
-  if (text.includes("长回复")) {
+  if (latest.includes("长回复")) {
     await chunk(sessionId, `${echo}\n长回复开始（约 ${DIGITAL_LONG_CHUNKS * DIGITAL_LONG_BODY.length} 字）：\n`)
     for (let index = 1; index <= DIGITAL_LONG_CHUNKS; index++) {
       await chunk(sessionId, `第 ${index}/${DIGITAL_LONG_CHUNKS} 段：${DIGITAL_LONG_BODY}\n`)
     }
     return reply(message.id, { stopReason: "end_turn" })
   }
-  if (text.includes("慢回复")) {
+  if (latest.includes("慢回复")) {
     await chunk(sessionId, `${echo}\n慢回复开始（约 ${(DIGITAL_SLOW_CHUNKS * DIGITAL_SLOW_CHUNK_MS) / 1000} 秒，可点「停止」）：\n`)
     for (let index = 1; index <= DIGITAL_SLOW_CHUNKS; index++) {
       await sleep(DIGITAL_SLOW_CHUNK_MS)
@@ -445,7 +491,7 @@ lines.on("line", (line) => {
         models: { currentModelId: "demo/default", availableModels: [{ modelId: "demo/default" }, { modelId: "demo/fast" }] },
       })
     } else if (message.method === "session/set_model" && SCENARIO === "preview_models") void reply(message.id, {})
-    else if (message.method === "session/new" && SCENARIO === "digital_employee") void reply(message.id, { sessionId: DIGITAL_SESSION_ID })
+    else if (message.method === "session/new" && SCENARIO === "digital_employee") void reply(message.id, { sessionId: `${DIGITAL_SESSION_ID}#${++digitalSessions}` })
     else if (message.method === "session/new") void reply(message.id, { sessionId: SESSION_ID })
     else if (message.method === "session/prompt") void onPrompt(message)
     return

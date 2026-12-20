@@ -1,14 +1,77 @@
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import type { ReadPositions } from './employeeInbox'
 
-/** 浏览器里只按用户名保存会话读位置；草稿与消息正文始终留在内存中。 */
+/** 浏览器里只按用户名保存会话读位置；消息正文始终只在内存里。 */
 export function employeeReadPositionsKey(username: string): string {
   return `digital-employee:read-positions:${encodeURIComponent(username)}`
+}
+
+/**
+ * 草稿与排队消息存在 sessionStorage（按标签页隔离，关闭标签页即清空），同样按用户名区分。
+ * 这里只存用户自己敲的字；读不出来或格式不对时按没有草稿处理。
+ */
+export function employeeDraftsKey(username: string): string {
+  return `digital-employee:drafts:${encodeURIComponent(username)}`
+}
+
+/** 存下来的草稿只认「值为字符串的对象」：损坏、被改成别的形状的记录整体丢弃，不回显原始内容。 */
+export function parseEmployeeDrafts(raw: string | null): Record<string, string> {
+  if (!raw) return {}
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return {} }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+}
+
+/** 空白草稿不保存；一件都不剩时返回 null，调用方据此删掉存储项。 */
+export function serializeEmployeeDrafts(drafts: Record<string, string>): string | null {
+  const kept = Object.entries(drafts).filter(([, value]) => value.trim())
+  return kept.length ? JSON.stringify(Object.fromEntries(kept)) : null
 }
 
 /** 没有会话时，草稿属于助手；创建或复用会话后再迁到会话名下。 */
 export function employeeDraftKey(agentId: string, conversationId: string): string {
   return conversationId ? `conversation:${conversationId}` : `agent:${agentId}`
+}
+
+/** 排队消息与输入框草稿存在同一份里，只是键不同：刷新后还在，关闭标签页即清空。 */
+export function employeeQueueKey(conversationId: string): string {
+  return `queued:${conversationId}`
+}
+
+export function employeeQueueText(drafts: Record<string, string>, conversationId: string): string {
+  return drafts[employeeQueueKey(conversationId)] ?? ''
+}
+
+/** 排队只留一条：后放的覆盖先放的。 */
+export function setEmployeeQueue(drafts: Record<string, string>, conversationId: string, text: string): Record<string, string> {
+  const key = employeeQueueKey(conversationId)
+  if (!text.trim()) return clearEmployeeDrafts(drafts, [key])
+  return { ...drafts, [key]: text }
+}
+
+export function clearEmployeeDrafts(drafts: Record<string, string>, keys: readonly string[]): Record<string, string> {
+  if (!keys.some(key => drafts[key] !== undefined)) return drafts
+  const next = { ...drafts }
+  for (const key of keys) delete next[key]
+  return next
+}
+
+/** 地址栏里用来恢复当前会话的查询参数名。 */
+export const EMPLOYEE_CONVERSATION_PARAM = 'c'
+
+/** 从地址栏的查询串里取出会话深链；没有或为空时返回空串。 */
+export function employeeConversationFromSearch(search: string): string {
+  return new URLSearchParams(search).get(EMPLOYEE_CONVERSATION_PARAM) ?? ''
+}
+
+/** 把会话 ID 写进地址（或去掉）：路径、其余查询参数与锚点原样保留，只改这一项。 */
+export function withEmployeeConversationParam(location: { pathname: string; search: string; hash: string }, conversationId: string): string {
+  const params = new URLSearchParams(location.search)
+  if (conversationId) params.set(EMPLOYEE_CONVERSATION_PARAM, conversationId)
+  else params.delete(EMPLOYEE_CONVERSATION_PARAM)
+  const search = params.toString()
+  return `${location.pathname}${search ? `?${search}` : ''}${location.hash}`
 }
 
 /** 目标已有另一份草稿时两份都保留，避免并发切换覆盖用户输入。 */

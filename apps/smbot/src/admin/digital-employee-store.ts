@@ -221,6 +221,37 @@ export class DigitalEmployeeStore {
       .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
   }
 
+  /**
+   * 某条消息之前的最近几条消息，由新到旧，供冷会话接续上下文。位置按「写入时间、同刻按写入先后」判定，
+   * 与 messages() 的顺序一致；锚点消息不存在（会话或消息已被删除）时返回空数组。
+   */
+  recentMessages(conversationId: string, beforeMessageId: string, limit: number): EmployeeMessage[] {
+    return (this.db.prepare(`SELECT id, conversation_id, client_message_id, role, content, status, created_at FROM digital_employee_messages
+      WHERE conversation_id=? AND (created_at, rowid) < (SELECT created_at, rowid FROM digital_employee_messages WHERE id=?)
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(conversationId, beforeMessageId, Math.max(1, Math.min(200, Math.floor(limit)))) as Array<Record<string, unknown>>).map(messageRow)
+  }
+
+  /** 重命名会话：只改标题，不动更新时间与排序；会话不属于该成员时返回 null。 */
+  rename(id: string, ownerId: number, title: string): EmployeeConversation | null {
+    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=? WHERE id=? AND owner_id=?").run(title, id, ownerId)
+    return Number(result.changes) > 0 ? this.get(id, ownerId) : null
+  }
+
+  /**
+   * 删除会话及其全部消息、提问与事件，同一事务。先按归属删会话本身：不是该成员的会话一行都不动，
+   * 子表更不会被牵连。子表虽有级联删除，这里仍逐表显式清理，不依赖连接上的外键开关。返回是否删掉了记录。
+   */
+  delete(id: string, ownerId: number): boolean {
+    return this.transaction(() => {
+      if (Number(this.db.prepare("DELETE FROM digital_employee_conversations WHERE id=? AND owner_id=?").run(id, ownerId).changes) === 0) return false
+      for (const table of ["digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
+        this.db.prepare(`DELETE FROM ${table} WHERE conversation_id=?`).run(id)
+      }
+      return true
+    })
+  }
+
   events(conversationId: string, after: number, limit = 200): EmployeeEvent[] {
     return (this.db.prepare("SELECT id,type,payload_json,created_at FROM digital_employee_events WHERE conversation_id=? AND id>? ORDER BY id LIMIT ?")
       .all(conversationId, Math.max(0, after), Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>).map(eventRow)

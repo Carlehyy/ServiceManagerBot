@@ -89,7 +89,7 @@ export type AcpProfileInput = {
   model?: string
   shared?: boolean
 }
-export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null }
+export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null; canShare: boolean }
 export type AcpSharedProfile = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 export type AcpPresetView = { id: string; name: string; remote: boolean; installed: boolean }
 export type AcpEnvironment = {

@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from '@/components/ui/skeleton'
 import { AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
+import { assistantDeepLinkAction } from './assistantDeepLink'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
 type AssistantRow = ReturnType<typeof assistantRows>[number]
@@ -37,6 +38,10 @@ function AssistantsLoading() {
 export function AssistantsPage() {
   const [workspace, setWorkspace] = useState<AcpWorkspaceView>()
   const [error, setError] = useState('')
+  const [initialAction, setInitialAction] = useState<'hosts' | 'create' | null>(() => {
+    if (typeof window === 'undefined') return null
+    return assistantDeepLinkAction(window.location.hash)
+  })
   const [errorStatus, setErrorStatus] = useState(0)
   const sequence = useRef(0)
   const reload = useCallback(async () => {
@@ -51,7 +56,8 @@ export function AssistantsPage() {
         || typeof next.daemon !== 'object' || next.daemon === null || typeof next.nodes !== 'object' || next.nodes === null
         || !next.hosts.every(host => host.kind === 'daemon' && host.os === 'windows' && typeof host.ownerId === 'number')
         || !next.profiles.every(profile => typeof profile.hostId === 'string' && profile.hostId
-          && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null))
+          && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null)
+          && typeof profile.canShare === 'boolean')
         || typeof next.sharingEnabled !== 'boolean'
         || (next.sharedProfiles !== undefined && (!Array.isArray(next.sharedProfiles) || !next.sharedProfiles.every(profile => typeof profile.id === 'string' && typeof profile.name === 'string' && typeof profile.preset === 'string' && typeof profile.hostName === 'string' && typeof profile.offline === 'boolean')))) {
         throw new Error('助手与电脑数据不完整，请检查服务版本。')
@@ -71,6 +77,14 @@ export function AssistantsPage() {
     void reload()
     return () => { sequence.current++ }
   }, [reload])
+  useEffect(() => {
+    const onHashChange = () => {
+      const action = assistantDeepLinkAction(window.location.hash)
+      if (action) setInitialAction(action)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
 
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   const permissionDenied = errorStatus === 401 || errorStatus === 403
@@ -89,12 +103,20 @@ export function AssistantsPage() {
       <AlertDescription>电脑、Agent、普通配置保存和测试连接仍可使用，但暂不能更换凭据，删除助手也可能被拒绝。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription>
     </Alert>}
     {workspace && !invalid && <AcpWorkspaceProvider workspace={workspace} disabled={Boolean(error)} onChange={reload}>
-      <AssistantsBody workspace={workspace} />
+      <AssistantsBody workspace={workspace} initialAction={initialAction} onInitialActionHandled={() => {
+        setInitialAction(null)
+        if (window.location.hash === '#computers' || window.location.hash === '#new') window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+      }} onRequestAction={mode => setInitialAction(mode)} />
     </AcpWorkspaceProvider>}
   </div>
 }
 
-export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
+export function AssistantsBody({ workspace, initialAction, onInitialActionHandled, onRequestAction }: {
+  workspace: AcpWorkspaceView
+  initialAction?: 'hosts' | 'create' | null
+  onInitialActionHandled?: () => void
+  onRequestAction?: (mode: 'hosts' | 'create') => void
+}) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
   const rows = useMemo(() => assistantRows(workspace, query, status), [workspace, query, status])
@@ -131,7 +153,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
       id: 'sharing',
       header: ({ column }) => <DataGridColumnHeader column={column} title="共享" className="w-full justify-center" />,
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
-      cell: ({ row }) => row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light">已共享</Badge>,
+      cell: ({ row }) => row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light" title="同事共享的助手：可以在「数字员工」里与它对话">已共享</Badge>,
     },
     {
       id: 'actions',
@@ -153,7 +175,8 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
   const emptyMessage = workspace.agents.length
     ? <EmptyState icon={<Search />} title="没有匹配的助手" desc="调整搜索词或启用状态后再试。"
       action={<Button type="button" size="sm" variant="outline" onClick={clear}><X data-icon="inline-start" />清除筛选</Button>} />
-    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。" />
+    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。"
+      action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
 
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
@@ -174,7 +197,7 @@ export function AssistantsBody({ workspace }: { workspace: AcpWorkspaceView }) {
             </SelectGroup></SelectContent>
           </Select>
         </div>
-        <AcpWorkspaceActions onCreated={clear} />
+        <AcpWorkspaceActions onCreated={clear} initialMode={initialAction} onInitialModeHandled={onInitialActionHandled} />
       </div>
     </FrameHeader>
     <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>

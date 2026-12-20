@@ -17,6 +17,7 @@ import {
 import { PlatformUsersTable, type AccountActionPending } from './PlatformUsersTable'
 import { ResetPlatformUserPasswordDialog } from './ResetPlatformUserPasswordDialog'
 import { SetPlatformUserEnabledDialog } from './SetPlatformUserEnabledDialog'
+import { AdminAssistantSharing } from './AdminAssistantSharing'
 
 export type { PlatformAccount } from './platformUsersApi'
 
@@ -290,6 +291,8 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
           onReset={requestReset} onToggleEnabled={requestToggleEnabled} />
       </FramePanel>}
     </Frame>
+
+    <AdminAssistantSharing />
 
     <AddPlatformUserDialog open={addOpen} busy={createBusy} error={createError} onOpenChange={changeAddOpen} onSubmit={create} />
     <ResetPlatformUserPasswordDialog account={resetTarget} busy={resetBusy} error={resetError} onOpenChange={changeResetOpen} onConfirm={reset} />

@@ -18,6 +18,14 @@ export function isConversationActive(status: EmployeeConversationStatus): boolea
   return status === 'running' || status === 'waiting_input'
 }
 
+/** 其它会话运行或等待用户回答时，缩短列表刷新间隔以便尽快发现进展。 */
+export function hasOtherActiveEmployeeConversation(
+  conversations: readonly DigitalEmployeeConversation[],
+  currentConversationId: string | null,
+): boolean {
+  return conversations.some(item => item.id !== currentConversationId && isConversationActive(item.status))
+}
+
 /** 服务端重发事件或幂等重试时按消息 ID 合并；客户端 ID 用于跨刷新识别同一条用户消息。 */
 export function mergeEmployeeMessage(items: DigitalEmployeeMessage[], incoming: DigitalEmployeeMessage): DigitalEmployeeMessage[] {
   const index = items.findIndex(item => item.id === incoming.id || (incoming.clientMessageId && item.clientMessageId === incoming.clientMessageId))
@@ -185,6 +193,22 @@ export const EMPLOYEE_INTERRUPT_NOTICES: readonly string[] = [
   '目标电脑连接中断，请确认 Daemon 在线后重试',
 ]
 
+/** 冷会话开跑时服务端写下的说明：这一轮助手带着此前的对话记录接续了上下文。它跟在这一轮的回复下面，本轮结束后也留着。 */
+const CONTINUATION_NOTICE = /^已为助手接续此前 \d+ 轮对话的上下文$/
+
+export function isContinuationNotice(notice: string | null | undefined): boolean {
+  return Boolean(notice && CONTINUATION_NOTICE.test(notice))
+}
+
+/** 会话标题：折成单行并去掉首尾空白，与服务端的长度口径一致（120 个字符，按码点计）。 */
+export function normalizeConversationTitle(raw: string): { ok: true; title: string } | { ok: false; error: string } {
+  const title = raw.replace(/\s+/g, ' ').trim()
+  if (!title) return { ok: false, error: '请输入会话标题' }
+  if (title.includes('\u0000')) return { ok: false, error: '标题包含无效字符' }
+  if (Array.from(title).length > 120) return { ok: false, error: '标题最多 120 个字符' }
+  return { ok: true, title }
+}
+
 /** 问题标题像占位符（field、field-1、question_0…）而说明里写着真正的问题时，用说明代替标题。 */
 export function employeeQuestionLabel(question: DigitalEmployeeAskQuestion): string {
   const label = (question.label ?? '').trim()
@@ -210,4 +234,126 @@ export function employeeCompanionOf(questions: DigitalEmployeeAskQuestion[], ind
     if (named || custom) return main
   }
   return null
+}
+
+/** 聊天记录里已经回答过的提问，整理成一题一行；「自定义回答」输入框的内容并入所属的选择题。页面与「复制对话」共用这一份口径。 */
+export function employeeAnsweredEntries(asks: readonly DigitalEmployeeAsk[]): Array<{ askId: string; index: number; label: string; answer: string }> {
+  const entries: Array<{ askId: string; index: number; label: string; answer: string }> = []
+  for (const ask of asks) {
+    ask.questions.forEach((question, index) => {
+      if (employeeCompanionOf(ask.questions, index) !== null) return
+      const companionIndex = ask.questions.findIndex((_, candidate) => employeeCompanionOf(ask.questions, candidate) === index)
+      const custom = companionIndex >= 0 ? employeeAnswerText(ask, companionIndex) : ''
+      const answer = employeeAnswerText(ask, index)
+      entries.push({ askId: ask.id, index, label: employeeQuestionLabel(question), answer: custom && custom !== '未填写' ? custom : answer })
+    })
+  }
+  return entries
+}
+
+/**
+ * 最后一条助手回复失败或被停止时，返回这一轮可以一键重发的用户原文；其余情况返回空串。
+ * 只认会话末尾的那一轮：更早的失败留在记录里，不再提供重试。
+ */
+export function retryablePrompt(messages: readonly DigitalEmployeeMessage[]): string {
+  const last = messages[messages.length - 1]
+  if (!last || last.role !== 'assistant' || (last.status !== 'failed' && last.status !== 'interrupted')) return ''
+  for (let index = messages.length - 2; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role !== 'user') continue
+    return message.status === 'complete' ? message.text.trim() : ''
+  }
+  return ''
+}
+
+/** 别的会话有了进展：一轮结束、需要用户补充信息，或没有完成。 */
+export type EmployeeConversationNoticeKind = 'replied' | 'waiting' | 'stopped'
+
+export interface EmployeeConversationNotice {
+  /** 会话、新状态与最后一条回复组成的去重键。 */
+  key: string
+  id: string
+  agentId: string
+  title: string
+  kind: EmployeeConversationNoticeKind
+}
+
+/**
+ * 列表刷新前后比对：别的会话从运行中（或等待回答）走出来时提醒一次，带「查看」直达。
+ * 当前正在看的会话不提醒（用户看得到）；刷新前不在列表里、或之前不在进行中的会话也不提醒。
+ * 调用方把返回的键记下来，同一状态不再重复提醒。
+ */
+export function employeeConversationNotices(
+  before: readonly DigitalEmployeeConversation[],
+  after: readonly DigitalEmployeeConversation[],
+  currentConversationId: string | null,
+  notified: ReadonlySet<string>,
+): { notices: EmployeeConversationNotice[]; keys: string[] } {
+  const previous = new Map(before.map(item => [item.id, item] as const))
+  const notices: EmployeeConversationNotice[] = []
+  const keys: string[] = []
+  for (const item of after) {
+    const prior = previous.get(item.id)
+    if (!prior || !isConversationActive(prior.status) || prior.status === item.status || item.status === 'running') continue
+    if (item.id === currentConversationId) continue
+    const kind: EmployeeConversationNoticeKind = item.status === 'waiting_input' ? 'waiting' : item.status === 'interrupted' ? 'stopped' : 'replied'
+    const key = `${item.id}:${item.status}:${item.lastReplyId ?? ''}`
+    if (notified.has(key)) continue
+    keys.push(key)
+    notices.push({ key, id: item.id, agentId: item.agentId, title: item.title, kind })
+  }
+  return { notices, keys }
+}
+
+export function employeeNoticeText(notice: Pick<EmployeeConversationNotice, 'title' | 'kind'>): string {
+  const title = notice.title.trim() || '新会话'
+  if (notice.kind === 'waiting') return `「${title}」在等你补充信息`
+  if (notice.kind === 'stopped') return `「${title}」这一轮没有完成`
+  return `「${title}」已回复`
+}
+
+/** 复制出来的对话里每条消息前的本地时间：月-日 时:分；无效时间留空。 */
+function transcriptStamp(seconds: number): string {
+  const date = new Date(seconds * 1000)
+  if (!Number.isFinite(seconds) || seconds <= 0 || Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * 把一段会话整理成可以直接粘贴的 Markdown：标题行之后按时间列出我说的话与助手的回复，
+ * 助手回答前被问过的问题连答案一起带上。运行中的回复、失败的占位文案和中断提示不是助手说过的话，不带；
+ * 没有任何可带的正文时返回空串。
+ */
+export function buildConversationTranscript(
+  conversation: { title: string },
+  agent: { name: string } | null,
+  messages: readonly DigitalEmployeeMessage[],
+  askHistory: readonly DigitalEmployeeAsk[] = [],
+): string {
+  const stamp = (seconds: number) => (transcriptStamp(seconds) ? `[${transcriptStamp(seconds)}] ` : '')
+  const blocks: string[] = []
+  for (const message of messages) {
+    const text = message.text.trim()
+    if (!text) continue
+    if (message.role === 'user') {
+      if (message.status !== 'complete') continue
+      blocks.push(`${stamp(message.createdAt)}我：\n${text}`)
+      continue
+    }
+    if (message.role !== 'assistant' || message.status === 'running' || message.status === 'failed') continue
+    // 被停止且只留下提示语的回复没有正文；留下了正文的照带，并注明不是完整回复。
+    if (message.status === 'interrupted' && EMPLOYEE_INTERRUPT_NOTICES.includes(text)) continue
+    const answered = askHistory.filter(ask => ask.messageId === message.id)
+    const asks = employeeAnsweredEntries(answered)
+    const lines = [
+      `${stamp(message.createdAt)}${agent?.name ?? '助手'}：`,
+      ...(asks.length ? ['（回答助手的提问）', ...asks.map(entry => `- ${entry.label}：${entry.answer}`)] : []),
+      text,
+      ...(message.status === 'interrupted' ? ['（以上为停止前已生成的内容）'] : []),
+    ]
+    blocks.push(lines.join('\n'))
+  }
+  if (!blocks.length) return ''
+  return [`# ${agent?.name ?? '助手'} · ${conversation.title.trim() || '新会话'}`, ...blocks].join('\n\n')
 }

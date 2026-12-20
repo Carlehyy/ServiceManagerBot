@@ -10,8 +10,9 @@ import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { emptyAccessPolicy } from "../src/acl/access-policy.js"
 import { AuthService, hashPassword, SESSION_COOKIE, USERS_FILE, type AuthUser } from "../src/admin/auth.js"
-import { createDigitalEmployeeRuntime, registerDigitalEmployeeRoutes } from "../src/admin/digital-employee.js"
-import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
+import { createDigitalEmployeeRuntime, registerDigitalEmployeeRoutes, continuationPrefix, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../src/admin/digital-employee.js"
+import { DigitalEmployeeStore, type EmployeeMessage } from "../src/admin/digital-employee-store.js"
+import { readAdminAudit } from "../src/admin/audit.js"
 import { registerAdminRoutes, type AdminDeps } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { ACP_ERROR, AcpError, type AcpConnection, type AcpElicitationAnswer, type AcpElicitationField, type AcpElicitationRequest } from "../src/agent/acp/stdio.js"
@@ -21,7 +22,9 @@ import { CONFIG_DIR_NAME } from "../src/paths.js"
 const TOKEN = "synthetic-shared-admin-bearer"
 const OWNER: AuthUser = { id: 11, username: "deowner11", role: "user", mustChangePassword: false, displayName: "会话所有者" }
 const OTHER: AuthUser = { id: 22, username: "deadmin22", role: "admin", mustChangePassword: false, displayName: "另一个账号" }
+const THIRD: AuthUser = { id: 33, username: "dethird33", role: "user", mustChangePassword: false, displayName: "第三个账号" }
 const CONVERSATIONS = "/api/admin/digital-employee/conversations"
+const AGENTS = "/api/admin/digital-employee/agents"
 
 const dirs: string[] = []
 afterEach(() => {
@@ -75,30 +78,45 @@ class FakeConnection {
   }
 }
 
-function makeAgent(ownerId: number): ManagedAgent {
+function makeAgent(ownerId: number, patch: Partial<ManagedAgent> = {}): ManagedAgent {
   return {
     id: `agent-${ownerId}`, name: "测试助手", ownerId, offline: false, nodeGeneration: 1, fingerprint: `fp-${ownerId}`,
-    profile: { preset: "通用" } as never, host: {} as never,
+    profile: { preset: "通用" } as never, host: { id: `host-${ownerId}` } as never,
+    ...patch,
   }
 }
 
-/** 只挂数字员工路由的轻量应用：请求身份直接注入，ACP 登记表与连接都是替身。 */
-async function start(options: { user?: AuthUser; agent?: ManagedAgent; connection?: FakeConnection; store?: DigitalEmployeeStore } = {}) {
+/**
+ * 只挂数字员工路由的轻量应用：请求身份直接注入，ACP 登记表与连接都是替身。
+ * agents 是登记表里的全部助手；connections 依次作为每次新开连接的结果（用完后回退到 connection）。
+ * 多个账号共用同一个运行时与库时传 runtime 与 store（运行名额、租约与审计才在同一份上计数）。
+ */
+async function start(options: {
+  user?: AuthUser; agent?: ManagedAgent; agents?: ManagedAgent[]; agentMap?: Map<string, ManagedAgent>
+  connection?: FakeConnection; connections?: FakeConnection[]
+  store?: DigitalEmployeeStore; runtime?: DigitalEmployeeRuntime; runtimeOptions?: DigitalEmployeeRuntimeOptions; baseDir?: string
+} = {}) {
   const store = options.store ?? new DigitalEmployeeStore(null)
-  const runtime = createDigitalEmployeeRuntime(store)
+  const runtime = options.runtime ?? createDigitalEmployeeRuntime(store, options.runtimeOptions)
   const connection = options.connection ?? new FakeConnection()
   const agent = options.agent ?? makeAgent(OWNER.id)
-  const agents = new Map<string, ManagedAgent>([[agent.id, agent]])
-  const registry = { catalog: () => ({ status: "ready" as const, agents }), open: () => connection as unknown as AcpConnection }
+  const agents = options.agentMap ?? new Map<string, ManagedAgent>((options.agents ?? [agent]).map(item => [item.id, item]))
+  const connections = options.connections ?? []
+  const registry = {
+    catalog: () => ({ status: "ready" as const, agents }),
+    open: () => (connections.length ? connections.shift()! : connection) as unknown as AcpConnection,
+  }
   const app = Fastify({ logger: false })
   const user = options.user ?? OWNER
   app.addHook("onRequest", async req => { req.authUser = user })
-  registerDigitalEmployeeRoutes(app, { loader: { acpRegistry: registry } } as unknown as AdminDeps, runtime)
+  registerDigitalEmployeeRoutes(app, { loader: { acpRegistry: registry }, baseDir: options.baseDir } as unknown as AdminDeps, runtime)
 
   const post = (url: string, payload?: object) => app.inject({ method: "POST", url, payload })
   const get = (url: string) => app.inject({ method: "GET", url })
-  const createConversation = async (): Promise<string> => {
-    const res = await post(CONVERSATIONS, { agentId: agent.id })
+  const patch = (url: string, payload?: object) => app.inject({ method: "PATCH", url, payload })
+  const del = (url: string) => app.inject({ method: "DELETE", url })
+  const createConversation = async (agentId = agent.id, title?: string): Promise<string> => {
+    const res = await post(CONVERSATIONS, { agentId, ...(title ? { title } : {}) })
     expect(res.statusCode).toBe(200)
     return (res.json() as { conversation: { id: string } }).conversation.id
   }
@@ -108,12 +126,13 @@ async function start(options: { user?: AuthUser; agent?: ManagedAgent; connectio
     expect(runtime.runs.has(conversationId)).toBe(false)
   }
   return {
-    app, store, runtime, connection, agent, agents, post, get, createConversation, waitForRun,
+    app, store, runtime, connection, agent, agents, post, get, patch, del, createConversation, waitForRun,
     close: async () => { await runtime.close(); store.close(); await app.close() },
   }
 }
 
 type EventsBody = { events: Array<{ id: number; type: string }>; lastEventId: number; hasMore: boolean; status: string }
+type RosterAgent = { id: string; shared: boolean; enabled: boolean; online: boolean }
 
 /** 把一条已写入的事件改成损坏记录（payload 不再是合法 JSON）。 */
 function corruptEvent(store: DigitalEmployeeStore, id: number): void {
@@ -183,6 +202,15 @@ describe("数字员工路由：身份与归属", () => {
       expect((await app.inject({ method: "GET", url: history, headers: { cookie } })).statusCode).toBe(200)
       const otherCookie = await login(OTHER)
       expect((await app.inject({ method: "GET", url: history, headers: { cookie: otherCookie } })).statusCode).toBe(404)
+      // 会话级的两个新接口登记在成员可用的路由里：经完整路由栈（角色守卫 + 归属校验）重命名与删除都可达。
+      const conversationUrl = `${CONVERSATIONS}/${created.json().conversation.id}`
+      const renamed = await app.inject({ method: "PATCH", url: conversationUrl, headers: { cookie }, payload: { title: "经完整路由重命名" } })
+      expect(renamed.statusCode).toBe(200)
+      expect(renamed.json().conversation.title).toBe("经完整路由重命名")
+      expect((await app.inject({ method: "DELETE", url: conversationUrl, headers: { cookie: otherCookie } })).statusCode).toBe(404)
+      expect((await app.inject({ method: "DELETE", url: conversationUrl, headers: { cookie } })).statusCode).toBe(200)
+      // 未登录或只带全局 Bearer 时，这两个接口与其余数字员工接口同一口径。
+      expect((await app.inject({ method: "DELETE", url: conversationUrl, headers: bearer })).statusCode).toBe(403)
     } finally {
       await runtime.close()
       store.close()
@@ -332,11 +360,14 @@ describe("数字员工路由：会话列表的最近文本与已结束回复", (
   })
 
   it("空会话不带这两个字段；列表仍按账号归属与助手过滤，顺序不变", async () => {
-    const mine = await start()
+    // 注入可推进的时钟：真实时钟下两个会话可能落在同一毫秒，排序会退化为按随机 id 比较。
+    let now = 1_000
+    const mine = await start({ store: new DigitalEmployeeStore(null, () => now) })
     // 另一个账号共用同一个库：列表按登录账号取会话，看不到这个账号的会话和最近文本。
     const theirs = await start({ user: OTHER, agent: makeAgent(OWNER.id), store: mine.store })
     try {
       const empty = await mine.createConversation()
+      now += 1
       const emptyItem = (await list(mine))[0]!
       expect(emptyItem).toMatchObject({ id: empty, agentId: mine.agent.id, title: "新会话", status: "idle" })
       expect(emptyItem).not.toHaveProperty("preview")
@@ -417,7 +448,7 @@ describe("数字员工路由：发送与事件", () => {
     } finally { await f.close() }
   })
 
-  it("续聊沿用第一条消息命名与同一个连接，离线仍能读取历史但不能新发", async () => {
+  it("续聊沿用第一条消息命名与同一个连接，停用后仍能读取历史但不能新发", async () => {
     const f = await start()
     try {
       const id = await f.createConversation()
@@ -430,7 +461,7 @@ describe("数字员工路由：发送与事件", () => {
       }
       expect(listener).toHaveBeenCalledTimes(1)
       f.agents.set(f.agent.id, { ...f.agent, offline: true })
-      expect((await f.get("/api/admin/digital-employee/agents")).json().agents[0].offline).toBe(true)
+      expect(((await f.get(AGENTS)).json() as { agents: RosterAgent[] }).agents[0]).toMatchObject({ enabled: false, shared: false })
       expect((await f.get(url)).json().messages).toHaveLength(4)
       expect((await f.post(url, { clientMessageId: "offline-001", text: "离线发送" })).statusCode).toBe(409)
       expect(f.connection.prompts).toHaveLength(2)
@@ -857,5 +888,511 @@ describe("数字员工路由：取消与收尾", () => {
     } finally {
       process.off("unhandledRejection", unhandled)
     }
+  })
+})
+
+/** 一轮挂起、等用例放行的脚本：把会话保持在运行中；被中止时按「已停止」收尾。 */
+function hangingScript() {
+  let release: () => void = () => {}
+  let notify: () => void = () => {}
+  const started = new Promise<void>(resolve => { notify = resolve })
+  const script: PromptScript = ({ signal }) => new Promise((resolve, reject) => {
+    release = () => resolve({ text: "挂起后的回答", stopReason: "end_turn" })
+    signal.addEventListener("abort", () => reject(new AcpError(ACP_ERROR.ABORTED)), { once: true })
+    notify()
+  })
+  return { script, started, release: () => release() }
+}
+
+describe("数字员工路由：名册与共享助手", () => {
+  const sharedAgent = () => makeAgent(OTHER.id, {
+    id: "agent-22-shared", name: "共享助手", host: { id: "host-22" } as never,
+    profile: { preset: "zcode", shared: true } as never,
+  })
+  const roster = async (f: Awaited<ReturnType<typeof start>>) => ((await f.get(AGENTS)).json() as { agents: RosterAgent[] }).agents
+
+  it("名册列出自己的和共享的助手，带启用与电脑在线状态；他人的私有助手不出现", async () => {
+    const agents = [
+      makeAgent(OWNER.id, { host: { id: "host-11-online" } as never }),
+      makeAgent(OWNER.id, { id: "agent-11-off", name: "停用助手", offline: true, host: { id: "host-11-online" } as never }),
+      sharedAgent(),
+      makeAgent(OTHER.id, { id: "agent-22-private", name: "他人私有" }),
+    ]
+    const presence = vi.fn<NonNullable<DigitalEmployeeRuntimeOptions["presence"]>>(() => ({ "host-11-online": { state: "online" }, "host-22": { state: "offline" } }))
+    const mine = await start({ agents, runtimeOptions: { presence } })
+    // 另一个账号共用登记表：只看到自己的两个助手，看不到别人的私有助手。
+    const theirs = await start({ user: OTHER, agents, agent: agents[3]!, runtimeOptions: { presence } })
+    try {
+      expect(await roster(mine)).toEqual([
+        { id: "agent-11", name: "测试助手", description: "通用", shared: false, enabled: true, online: true },
+        { id: "agent-11-off", name: "停用助手", description: "通用", shared: false, enabled: false, online: true },
+        { id: "agent-22-shared", name: "共享助手", description: "zcode", shared: true, enabled: true, online: false },
+      ])
+      // 电脑状态只按名册里助手所在的主机查询，一次取齐。
+      expect(presence).toHaveBeenCalledTimes(1)
+      expect(presence.mock.calls[0]![0].map(host => host.id)).toEqual(["host-11-online", "host-11-online", "host-22"])
+      expect((await roster(theirs)).map(item => [item.id, item.shared])).toEqual([["agent-22-shared", false], ["agent-22-private", false]])
+    } finally {
+      await theirs.close()
+      await mine.close()
+    }
+  })
+
+  it("共享助手可以对话，每轮写审计且不含内容；取消共享后名册与列表不再出现，发送被拒，历史仍可读可删", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "smbot-de-share-"))
+    dirs.push(base)
+    const agent = sharedAgent()
+    const f = await start({ agents: [agent], baseDir: base })
+    try {
+      const conversationId = await f.createConversation(agent.id)
+      const send = (clientMessageId: string, text: string) => f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId, text })
+      expect((await send("cmid-shared-001", "帮我看看这台电脑上的事")).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+      expect((await send("cmid-shared-002", "第二条")).statusCode).toBe(200)
+      await f.waitForRun(conversationId)
+
+      // 每一轮都留痕：谁、何时、用了哪个助手；对话内容不进审计。
+      const records = readAdminAudit(base).filter(record => record.action === "digital-employee-shared-run")
+      expect(records).toEqual([
+        expect.objectContaining({ operator: OWNER.username, category: "本机执行", target: "数字员工", scope: agent.id, allowed: true }),
+        expect.objectContaining({ operator: OWNER.username, category: "本机执行", scope: agent.id }),
+      ])
+      expect(JSON.stringify(records)).not.toContain("帮我看看这台电脑上的事")
+
+      // 所有者关闭共享：名册与会话列表里都不再出现；旧会话读得到、删得掉，但不能再发，也不能再新建。
+      f.agents.set(agent.id, { ...agent, profile: { preset: "zcode" } as never })
+      expect(await roster(f)).toEqual([])
+      expect(((await f.get(CONVERSATIONS)).json() as { conversations: unknown[] }).conversations).toEqual([])
+      expect((await f.get(`${CONVERSATIONS}/${conversationId}/messages`)).statusCode).toBe(200)
+      const refused = await send("cmid-shared-003", "还想再问")
+      expect(refused.statusCode).toBe(409)
+      expect(refused.json()).toMatchObject({ ok: false, code: "assistant_unavailable", error: "助手已被所有者取消共享，这个会话只能查看" })
+      expect(f.store.messages(conversationId)).toHaveLength(4)
+      expect((await f.post(CONVERSATIONS, { agentId: agent.id })).statusCode).toBe(404)
+      expect((await f.del(`${CONVERSATIONS}/${conversationId}`)).statusCode).toBe(200)
+      expect(f.store.get(conversationId, OWNER.id)).toBeNull()
+    } finally { await f.close() }
+  })
+
+  it("用自己或私有的助手对话不写共享审计", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "smbot-de-audit-"))
+    dirs.push(base)
+    const agents = [makeAgent(OWNER.id), sharedAgent()]
+    const mine = await start({ agents, baseDir: base })
+    const theirs = await start({ user: OTHER, agents, agent: agents[1], baseDir: base })
+    try {
+      for (const [f, agentId, clientMessageId] of [[mine, agents[0]!.id, "cmid-own-0001"], [theirs, agents[1]!.id, "cmid-shared-own-01"]] as const) {
+        const conversationId = await f.createConversation(agentId)
+        expect((await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId, text: "自己的助手" })).statusCode).toBe(200)
+        await f.waitForRun(conversationId)
+      }
+      expect(readAdminAudit(base).filter(record => record.action === "digital-employee-shared-run")).toEqual([])
+    } finally {
+      await theirs.close()
+      await mine.close()
+    }
+  })
+
+  it("已停用的助手：名册标为未启用，不能新建会话也不能发送，历史仍可读、可重命名、可删除", async () => {
+    const agents = [makeAgent(OWNER.id), sharedAgent()]
+    const f = await start({ agents })
+    try {
+      const own = await f.createConversation(agents[0]!.id)
+      const shared = await f.createConversation(agents[1]!.id)
+      f.agents.set(agents[0]!.id, { ...agents[0]!, offline: true })
+      f.agents.set(agents[1]!.id, { ...agents[1]!, offline: true })
+      expect((await roster(f)).map(item => [item.id, item.enabled, item.shared])).toEqual([["agent-11", false, false], ["agent-22-shared", false, true]])
+
+      const ownCreate = await f.post(CONVERSATIONS, { agentId: agents[0]!.id, title: "停用后新建" })
+      expect(ownCreate.statusCode).toBe(409)
+      expect(ownCreate.json()).toMatchObject({ code: "assistant_disabled", error: "助手已停用，可在助手管理中重新启用" })
+      const sharedCreate = await f.post(CONVERSATIONS, { agentId: agents[1]!.id, title: "停用后新建" })
+      expect(sharedCreate.statusCode).toBe(409)
+      expect(sharedCreate.json()).toMatchObject({ code: "assistant_disabled", error: "助手已被所有者停用" })
+
+      const ownSend = await f.post(`${CONVERSATIONS}/${own}/messages`, { clientMessageId: "cmid-disabled-01", text: "停用后发送" })
+      expect(ownSend.statusCode).toBe(409)
+      expect(ownSend.json()).toMatchObject({ code: "assistant_unavailable", error: "助手已停用，可在助手管理中重新启用后继续对话" })
+      const sharedSend = await f.post(`${CONVERSATIONS}/${shared}/messages`, { clientMessageId: "cmid-disabled-02", text: "停用后发送" })
+      expect(sharedSend.json()).toMatchObject({ code: "assistant_unavailable", error: "助手已被所有者停用，这个会话只能查看" })
+      // 既停用又取消共享：按「取消共享」说，免得对话人去等所有者重新启用。
+      f.agents.set(agents[1]!.id, { ...agents[1]!, offline: true, profile: { preset: "zcode" } as never })
+      expect((await f.post(`${CONVERSATIONS}/${shared}/messages`, { clientMessageId: "cmid-disabled-03", text: "停用后发送" })).json()).toMatchObject({ code: "assistant_unavailable", error: "助手已被所有者取消共享，这个会话只能查看" })
+      f.agents.set(agents[1]!.id, { ...agents[1]!, offline: true })
+      expect(f.store.messages(own)).toHaveLength(0)
+      expect(f.connection.prompts).toEqual([])
+      // 只读：历史与列表照常，个人命名与删除不受影响。
+      expect((await f.get(`${CONVERSATIONS}/${own}/messages`)).statusCode).toBe(200)
+      expect(((await f.get(CONVERSATIONS)).json() as { conversations: Array<{ id: string }> }).conversations.map(item => item.id).sort()).toEqual([own, shared].sort())
+      expect((await f.patch(`${CONVERSATIONS}/${own}`, { title: "留作记录" })).statusCode).toBe(200)
+      expect((await f.del(`${CONVERSATIONS}/${shared}`)).statusCode).toBe(200)
+      // 幂等重放先于可用性判断：停用前已发出的消息重发仍拿回原消息，不会再开跑。
+      f.agents.set(agents[0]!.id, { ...agents[0]!, offline: false })
+      const first = await f.post(`${CONVERSATIONS}/${own}/messages`, { clientMessageId: "cmid-disabled-03", text: "停用前发出的" })
+      expect(first.statusCode).toBe(200)
+      await f.waitForRun(own)
+      f.agents.set(agents[0]!.id, { ...agents[0]!, offline: true })
+      const replay = await f.post(`${CONVERSATIONS}/${own}/messages`, { clientMessageId: "cmid-disabled-03", text: "停用前发出的" })
+      expect(replay.statusCode).toBe(200)
+      expect(replay.json().message.id).toBe(first.json().message.id)
+      expect(f.connection.prompts).toHaveLength(1)
+    } finally { await f.close() }
+  })
+
+  it("电脑明确离线时不新建会话，发送也不落库；没有在线状态来源时不拦", async () => {
+    const presence = vi.fn<NonNullable<DigitalEmployeeRuntimeOptions["presence"]>>(() => ({ "host-11": { state: "offline" } }))
+    const f = await start({ runtimeOptions: { presence } })
+    try {
+      const created = await f.post(CONVERSATIONS, { agentId: f.agent.id })
+      expect(created.statusCode).toBe(409)
+      expect(created.json()).toMatchObject({ ok: false, code: "assistant_host_offline", error: "助手所在电脑当前未连接" })
+
+      presence.mockReturnValue({ "host-11": { state: "online" } })
+      expect((await roster(f))[0]?.online).toBe(true)
+      const conversationId = await f.createConversation()
+
+      // 配对被撤销同样视为连不上：这条消息不会以一条失败回复落库。
+      presence.mockReturnValue({ "host-11": { state: "revoked" } })
+      expect((await roster(f))[0]?.online).toBe(false)
+      const refused = await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-hostoff-01", text: "电脑离线时发送" })
+      expect(refused.statusCode).toBe(409)
+      expect(refused.json()).toMatchObject({ ok: false, code: "assistant_host_offline" })
+      expect(f.store.messages(conversationId)).toHaveLength(0)
+      expect(f.connection.prompts).toEqual([])
+    } finally { await f.close() }
+  })
+
+  it("握手期间助手被停用或取消共享：开跑前的复核发现后，不把消息发给助手", async () => {
+    const gate: { release: () => void; opened: () => void } = { release: () => {}, opened: () => {} }
+    const initializing = new Promise<void>(resolve => { gate.opened = resolve })
+    // 连接的握手停在用例放行之前：路由检查通过之后、消息发出之前，登记表还有机会变化。
+    class GatedConnection extends FakeConnection {
+      override async initialize(): Promise<void> {
+        gate.opened()
+        await new Promise<void>(resolve => { gate.release = resolve })
+      }
+    }
+    const run = async (agents: ManagedAgent[], change: (f: Awaited<ReturnType<typeof start>>) => void) => {
+      const connection = new GatedConnection()
+      const f = await start({ agents, connection })
+      try {
+        const id = await f.createConversation(agents[0]!.id)
+        expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-race-0001", text: "握手期间发生变化" })).statusCode).toBe(200)
+        await initializing
+        change(f)
+        gate.release()
+        await f.waitForRun(id)
+        // 消息没有发到助手上；这一轮按失败收尾，用户看到原因，可以重新发送。
+        expect(connection.prompts).toEqual([])
+        expect(f.store.messages(id).at(-1)).toMatchObject({ status: "failed", content: "助手的配置或启用状态已变化，本次消息未发送" })
+        expect(f.store.get(id, OWNER.id)?.status).toBe("idle")
+        expect(f.runtime.leases.size).toBe(0)
+      } finally {
+        gate.release()
+        await f.close()
+      }
+    }
+    // 自己的助手在握手期间被停用。
+    await run([makeAgent(OWNER.id)], f => { f.agents.set(f.agent.id, { ...f.agent, offline: true }) })
+    // 共享助手在握手期间被所有者取消共享：对话人不是所有者，同样不能再把消息发过去。
+    await run([sharedAgent()], f => {
+      const agent = f.agents.get("agent-22-shared")!
+      f.agents.set(agent.id, { ...agent, profile: { preset: "zcode" } as never })
+    })
+  })
+
+  it("路由检查通过后、开跑前助手已不可用：开跑前的复核同样不把消息发给助手", async () => {
+    // 登记表被读取三次：新建会话一次、发送时的归属检查一次、开跑前的复核一次。第三次读到的助手已经停用
+    // （模拟路由检查通过之后登记表被改写）。
+    const agent = makeAgent(OWNER.id)
+    let reads = 0
+    const agents = new Map<string, ManagedAgent>([[agent.id, agent]])
+    const get = agents.get.bind(agents)
+    agents.get = (key: string) => {
+      const item = get(key)
+      reads += 1
+      return item && reads >= 3 && item.id === agent.id ? { ...item, offline: true } : item
+    }
+    const f = await start({ agentMap: agents })
+    try {
+      const id = await f.createConversation()
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-race-0002", text: "开跑前被停用" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(f.connection.prompts).toEqual([])
+      expect(f.store.messages(id).at(-1)).toMatchObject({ status: "failed", content: "助手配置或启用状态已变化，请刷新后重试" })
+      expect(f.runtime.leases.size).toBe(0)
+    } finally { await f.close() }
+  })
+
+  it("单个成员同时运行超过两个会被拒；全局运行上限仍是四个", async () => {
+    const store = new DigitalEmployeeStore(null)
+    const runtime = createDigitalEmployeeRuntime(store)
+    // 三个账号共用一个共享助手：运行名额才能跨账号计数。
+    const agents = [makeAgent(OWNER.id, { profile: { preset: "通用", shared: true } as never })]
+    const hang = () => {
+      const state = hangingScript()
+      const connection = new FakeConnection()
+      connection.script = state.script
+      return { state, connection }
+    }
+    const a = hang(), b = hang(), c = hang(), d = hang()
+    const mine = await start({ store, runtime, agents, connections: [a.connection, b.connection] })
+    const theirs = await start({ user: OTHER, store, runtime, agents, agent: agents[0], connections: [c.connection, d.connection] })
+    const third = await start({ user: THIRD, store, runtime, agents, agent: agents[0] })
+    try {
+      // 指定标题才会各建一个新会话：不带标题时会复用同一个还没发过消息的空会话。
+      const mineFirst = await mine.createConversation(agents[0]!.id, "并发一")
+      const mineSecond = await mine.createConversation(agents[0]!.id, "并发二")
+      const mineThird = await mine.createConversation(agents[0]!.id, "并发三")
+      expect((await mine.post(`${CONVERSATIONS}/${mineFirst}/messages`, { clientMessageId: "cmid-cap-0001", text: "同时发" })).statusCode).toBe(200)
+      await a.state.started
+      expect((await mine.post(`${CONVERSATIONS}/${mineSecond}/messages`, { clientMessageId: "cmid-cap-0002", text: "同时发" })).statusCode).toBe(200)
+      await b.state.started
+
+      // 同一个成员的第三个会话：被个人上限挡下，不落库。
+      const personal = await mine.post(`${CONVERSATIONS}/${mineThird}/messages`, { clientMessageId: "cmid-cap-0003", text: "同时发" })
+      expect(personal.statusCode).toBe(429)
+      expect(personal.json()).toMatchObject({ ok: false, error: "你同时进行的对话已达 2 个，请等待其中一轮结束后再发" })
+      expect(mine.store.messages(mineThird)).toHaveLength(0)
+
+      // 另一个成员的两个会话占满全局名额后，第三个成员的第一个会话被全局上限挡下。
+      const theirsFirst = await theirs.createConversation(agents[0]!.id, "并发四")
+      const theirsSecond = await theirs.createConversation(agents[0]!.id, "并发五")
+      expect((await theirs.post(`${CONVERSATIONS}/${theirsFirst}/messages`, { clientMessageId: "cmid-cap-0004", text: "同时发" })).statusCode).toBe(200)
+      await c.state.started
+      expect((await theirs.post(`${CONVERSATIONS}/${theirsSecond}/messages`, { clientMessageId: "cmid-cap-0005", text: "同时发" })).statusCode).toBe(200)
+      await d.state.started
+      const thirdFirst = await third.createConversation(agents[0]!.id, "并发六")
+      const global = await third.post(`${CONVERSATIONS}/${thirdFirst}/messages`, { clientMessageId: "cmid-cap-0006", text: "同时发" })
+      expect(global.statusCode).toBe(429)
+      expect(global.json()).toMatchObject({ ok: false, error: "当前数字员工运行数量已达上限，请稍后重试" })
+
+      // 有一轮结束就腾出名额。
+      a.state.release()
+      await mine.waitForRun(mineFirst)
+      expect((await third.post(`${CONVERSATIONS}/${thirdFirst}/messages`, { clientMessageId: "cmid-cap-0007", text: "同时发" })).statusCode).toBe(200)
+      await third.waitForRun(thirdFirst)
+    } finally {
+      for (const item of [a, b, c, d]) item.state.release()
+      await third.close()
+      await theirs.close()
+      await mine.close()
+    }
+  })
+})
+
+describe("数字员工路由：会话重命名与删除", () => {
+  it("重命名：折成单行并去首尾空白，空白或超长拒绝；不改更新时间，首条消息不覆盖手动命名；改不了他人的会话", async () => {
+    const f = await start()
+    const theirs = await start({ user: OTHER, agents: [makeAgent(OWNER.id)], agent: makeAgent(OWNER.id), store: f.store })
+    try {
+      const id = await f.createConversation()
+      const before = f.store.get(id, OWNER.id)!
+      const renamed = await f.patch(`${CONVERSATIONS}/${id}`, { title: "  季度\n 复盘\t " })
+      expect(renamed.statusCode).toBe(200)
+      expect(renamed.json().conversation).toMatchObject({ id, title: "季度 复盘", updatedAt: before.updatedAt })
+
+      for (const title of ["", "   ", "\n\t", null, 42, "字".repeat(121), "标题\u0000"]) {
+        const rejected = await f.patch(`${CONVERSATIONS}/${id}`, { title })
+        expect(rejected.statusCode, String(title)).toBe(400)
+        expect(rejected.json(), String(title)).toMatchObject({ ok: false })
+      }
+      expect((await f.patch(`${CONVERSATIONS}/${id}`)).statusCode).toBe(400)
+      expect(f.store.get(id, OWNER.id)?.title).toBe("季度 复盘")
+      // 长度按字符（码点）计：120 个扩展区汉字也是合法标题。
+      const long = "𠮷".repeat(120)
+      expect((await f.patch(`${CONVERSATIONS}/${id}`, { title: long })).statusCode).toBe(200)
+      expect(f.store.get(id, OWNER.id)?.title).toBe(long)
+
+      // 自动命名只作用于仍叫「新会话」的会话：手动命名过的不会被首条消息覆盖。
+      await f.patch(`${CONVERSATIONS}/${id}`, { title: "季度 复盘" })
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-rename-001", text: "这条不该成为标题" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(f.store.get(id, OWNER.id)?.title).toBe("季度 复盘")
+
+      expect((await theirs.patch(`${CONVERSATIONS}/${id}`, { title: "改别人的" })).statusCode).toBe(404)
+      expect((await theirs.del(`${CONVERSATIONS}/${id}`)).statusCode).toBe(404)
+      expect(f.store.get(id, OWNER.id)).toMatchObject({ title: "季度 复盘", ownerId: OWNER.id })
+      expect((await f.patch(`${CONVERSATIONS}/missing-conversation`, { title: "不存在" })).statusCode).toBe(404)
+      expect((await f.del(`${CONVERSATIONS}/missing-conversation`)).statusCode).toBe(404)
+    } finally {
+      await theirs.close()
+      await f.close()
+    }
+  })
+
+  it("删除：消息、提问与事件一并清掉；重复删除与删他人的会话都是 404", async () => {
+    const f = await start()
+    const theirs = await start({ user: OTHER, agents: [makeAgent(OWNER.id)], agent: makeAgent(OWNER.id), store: f.store })
+    try {
+      const id = await f.createConversation()
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-delete-001", text: "会留下记录的消息" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      const stuck = f.store.addMessage(id, "assistant", "", "running")
+      f.store.addAsk(id, stuck.id, 7, { fields: [] })
+      const counts = () => ["digital_employee_messages", "digital_employee_asks", "digital_employee_events"].map(table =>
+        (f.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE conversation_id=?`).get(id) as { n: number }).n)
+      const before = counts()
+      expect(before.every(count => count > 0)).toBe(true)
+
+      // 不是本人的会话：一行都不动。
+      expect((await theirs.del(`${CONVERSATIONS}/${id}`)).statusCode).toBe(404)
+      expect(f.store.get(id, OWNER.id)).not.toBeNull()
+      expect(counts()).toEqual(before)
+
+      const removed = await f.del(`${CONVERSATIONS}/${id}`)
+      expect(removed.statusCode).toBe(200)
+      expect(removed.json()).toEqual({ ok: true })
+      expect(f.store.get(id, OWNER.id)).toBeNull()
+      expect(counts()).toEqual([0, 0, 0])
+      expect((await f.del(`${CONVERSATIONS}/${id}`)).statusCode).toBe(404)
+      expect((await f.get(`${CONVERSATIONS}/${id}/messages`)).statusCode).toBe(404)
+      expect(await list(f)).toEqual([])
+    } finally {
+      await theirs.close()
+      await f.close()
+    }
+  })
+
+  it("运行中删除：先中止这一轮并等它收尾，再删掉全部记录", async () => {
+    const hang = hangingScript()
+    const connection = new FakeConnection()
+    connection.script = hang.script
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-delete-002", text: "正在运行" })).statusCode).toBe(200)
+      await hang.started
+      expect(f.runtime.runs.has(id)).toBe(true)
+
+      expect((await f.del(`${CONVERSATIONS}/${id}`)).statusCode).toBe(200)
+      expect(f.runtime.runs.has(id)).toBe(false)
+      expect(connection.closed).toBe(true)
+      expect(f.runtime.leases.size).toBe(0)
+      expect(f.store.get(id, OWNER.id)).toBeNull()
+      expect(f.store.messages(id)).toEqual([])
+      expect(f.store.events(id, 0)).toEqual([])
+      // 中止后的收尾写库落在删除之前：删除返回后不再有迟到的写入。
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(f.store.events(id, 0)).toEqual([])
+    } finally {
+      hang.release()
+      await f.close()
+    }
+  })
+})
+
+describe("数字员工路由：断档续聊", () => {
+  const notices = (f: Awaited<ReturnType<typeof start>>, conversationId: string) =>
+    f.store.events(conversationId, 0).filter(event => event.type === "status").map(event => (event.payload as { notice?: string }).notice).filter(Boolean)
+
+  it("新开 agent 会话时带上此前的对话并提示；沿用租约时只发新消息；首条消息不带", async () => {
+    const connection = new FakeConnection()
+    const answers = ["第一答", "第二答", "第三答", "第四答"]
+    connection.script = async () => ({ text: answers.shift()!, stopReason: "end_turn" })
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      const send = (clientMessageId: string, text: string) => f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId, text })
+
+      // 首条消息：没有可接续的记录，只发原文。
+      expect((await send("cmid-resume-001", "第一问")).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(connection.prompts).toEqual(["第一问"])
+      expect(notices(f, id)).toEqual([])
+
+      // 租约还在：沿用同一个 agent 会话，只发新消息，不提示。
+      expect((await send("cmid-resume-002", "第二问")).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(connection.prompts[1]).toBe("第二问")
+      expect(notices(f, id)).toEqual([])
+
+      // 租约丢了（空闲回收、服务重启或助手配置变化）：新开的会话带着此前两轮对话，并在聊天里如实标注。
+      f.runtime.leases.clear()
+      expect((await send("cmid-resume-003", "第三问")).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(connection.prompts[2]).toBe([
+        "以下是你在本次会话中更早的对话记录，仅用于接续上下文。不要复述或总结这段记录，直接回应「记录结束」之后用户的最新消息。",
+        "【此前对话记录】",
+        "用户：第一问",
+        "助手：第一答",
+        "用户：第二问",
+        "助手：第二答",
+        "【记录结束】",
+        "",
+        "第三问",
+      ].join("\n"))
+      expect(notices(f, id)).toEqual(["已为助手接续此前 2 轮对话的上下文"])
+      // 本条用户消息只作为「最新消息」出现一次，不会在记录里重复。
+      expect(connection.prompts[2]!.split("第三问")).toHaveLength(2)
+      expect(f.store.messages(id).map(message => [message.role, message.status])).toEqual([
+        ["user", "complete"], ["assistant", "complete"], ["user", "complete"], ["assistant", "complete"], ["user", "complete"], ["assistant", "complete"],
+      ])
+
+      // 新开的会话结束后重新建立租约：下一轮又只发新消息。
+      expect((await send("cmid-resume-004", "第四问")).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(connection.prompts[3]).toBe("第四问")
+      expect(notices(f, id)).toHaveLength(1)
+    } finally { await f.close() }
+  })
+
+  it("空闲超过配置的时长后回收租约；下一次发送新开连接并接续上下文", async () => {
+    const first = new FakeConnection()
+    first.script = async () => ({ text: "旧会话的回答", stopReason: "end_turn" })
+    const second = new FakeConnection()
+    second.script = async () => ({ text: "新会话的回答", stopReason: "end_turn" })
+    const f = await start({ connections: [first, second], runtimeOptions: { leaseIdleMs: 40 } })
+    try {
+      const id = await f.createConversation()
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-lease-001", text: "先聊一句" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(f.runtime.leases.size).toBe(1)
+      // 巡检间隔不短于 1 秒：留出一次巡检的时间。
+      for (let round = 0; round < 100 && f.runtime.leases.size > 0; round += 1) await new Promise(resolve => setTimeout(resolve, 50))
+      expect(f.runtime.leases.size).toBe(0)
+      expect(first.closed).toBe(true)
+
+      expect((await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "cmid-lease-002", text: "隔了很久再聊" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(second.prompts[0]).toContain("用户：先聊一句\n助手：旧会话的回答\n【记录结束】\n\n隔了很久再聊")
+      expect(f.store.messages(id).at(-1)).toMatchObject({ content: "新会话的回答", status: "complete" })
+    } finally { await f.close() }
+  })
+
+  it("接续记录只含有正文的完整消息；单条截断、总量封顶、条数封顶，轮数按用户消息计", () => {
+    const message = (id: string, role: EmployeeMessage["role"], content: string, status: EmployeeMessage["status"] = "complete"): EmployeeMessage =>
+      ({ id, conversationId: "c", role, content, status, createdAt: Number(id) })
+    // 入参由新到旧。失败与中断的回复正文是写给用户的提示语，不能当作助手说过的话。
+    const prefix = continuationPrefix([
+      message("9", "assistant", "  最新的回答  "),
+      message("8", "user", " \n "),
+      message("7", "assistant", "助手未返回完整回复，请重新发送消息", "failed"),
+      message("6", "user", "被停止前的那一问"),
+      message("5", "assistant", "本轮已停止", "interrupted"),
+      message("4", "system", "系统提示"),
+      message("3", "user", "最早的问题"),
+    ])!
+    expect(prefix.turns).toBe(2)
+    expect(prefix.prompt).toContain("【此前对话记录】\n用户：最早的问题\n用户：被停止前的那一问\n助手：最新的回答\n【记录结束】\n")
+    for (const leak of ["请重新发送消息", "本轮已停止", "系统提示"]) expect(prefix.prompt).not.toContain(leak)
+    expect(continuationPrefix([message("1", "assistant", "本轮已停止", "interrupted"), message("0", "user", "  ")])).toBeNull()
+    expect(continuationPrefix([])).toBeNull()
+
+    // 单条超过 4000 字截断；合计不超过 16000 字；最新的一条总是带上。
+    const single = continuationPrefix([message("1", "assistant", "长".repeat(5_000))])!
+    expect(single.prompt).toContain("助手：" + "长".repeat(4_000) + "…")
+    expect(single.prompt).not.toContain("长".repeat(4_001))
+    const many = Array.from({ length: 12 }, (_, index) => message(String(index), index % 2 ? "assistant" : "user", "长".repeat(3_000)))
+    const capped = continuationPrefix(many)!
+    expect(capped.prompt.match(/长{3000}/g)).toHaveLength(5)
+    expect(capped.prompt.length).toBeLessThan(16_000 + 200)
+
+    // 条数不超过 20：由新到旧的第 21 条不在记录里，轮数只数用户消息。
+    const lots = Array.from({ length: 30 }, (_, index) => message(String(index), index % 2 ? "assistant" : "user", `消息${String(index).padStart(2, "0")}`))
+    const limited = continuationPrefix(lots)!
+    expect(limited.turns).toBe(10)
+    expect(limited.prompt).toContain("助手：消息19")
+    expect(limited.prompt).not.toContain("消息2")
   })
 })

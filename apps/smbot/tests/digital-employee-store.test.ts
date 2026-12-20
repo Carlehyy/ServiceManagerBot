@@ -477,3 +477,87 @@ describe("DigitalEmployeeStore 问答记录", () => {
     store.close()
   })
 })
+
+describe("DigitalEmployeeStore 重命名、删除与接续取数", () => {
+  const started = (result: ReturnType<DigitalEmployeeStore["startTurn"]>) => {
+    if (result.kind !== "started") throw new Error("用例里的开跑应当成功")
+    return result
+  }
+
+  it("rename 只改标题：更新时间、状态与列表排序都不变；不是本人的会话返回 null", () => {
+    const clock = fakeClock()
+    const store = new DigitalEmployeeStore(null, clock.now)
+    const mine = store.create(1, "agent-a", "新会话")
+    clock.set(2_000)
+    const later = store.create(1, "agent-a", "后建的会话")
+
+    expect(store.rename(mine.id, 1, "季度复盘")).toMatchObject({ id: mine.id, title: "季度复盘", status: "idle", updatedAt: 1_000 })
+    expect(store.get(mine.id, 1)?.title).toBe("季度复盘")
+    // 重命名不算一次更新：最近更新的会话仍排在前面。
+    expect(store.list(1).map(item => [item.id, item.title])).toEqual([[later.id, "后建的会话"], [mine.id, "季度复盘"]])
+
+    expect(store.rename(mine.id, 2, "改别人的")).toBeNull()
+    expect(store.rename("missing", 1, "不存在")).toBeNull()
+    expect(store.get(mine.id, 1)?.title).toBe("季度复盘")
+  })
+
+  it("delete 清掉会话与它的全部消息、提问、事件；不是本人时一行都不动；删除后读不到", () => {
+    const store = new DigitalEmployeeStore(null)
+    const mine = store.create(1, "agent-a", "待删除")
+    const theirs = store.create(2, "agent-a", "别人的会话")
+    for (const conversation of [mine, theirs]) {
+      const turn = started(store.startTurn(conversation.id, "你好", `cmid-${conversation.id}`))
+      store.finishRun(conversation.id, turn.replyMessage.id, "回答", "complete")
+      const stuck = store.addMessage(conversation.id, "assistant", "", "running")
+      store.addAsk(conversation.id, stuck.id, 7, { fields: [] })
+    }
+    const tables = ["digital_employee_messages", "digital_employee_asks", "digital_employee_events"]
+    const counts = (conversationId: string) => tables.map(table =>
+      (store.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE conversation_id=?`).get(conversationId) as { n: number }).n)
+    // 每个会话：一问一答加一条运行中的回复共 3 条消息、1 个提问、4 条事件（用户消息、运行中与完成的回复、状态）。
+    expect(counts(mine.id)).toEqual([3, 1, 4])
+    const theirsBefore = counts(theirs.id)
+
+    // 不是本人的会话：删不掉，子记录也都在。
+    expect(store.delete(mine.id, 2)).toBe(false)
+    expect(store.get(mine.id, 1)).not.toBeNull()
+    expect(counts(mine.id)).toEqual([3, 1, 4])
+
+    expect(store.delete(mine.id, 1)).toBe(true)
+    expect(store.get(mine.id, 1)).toBeNull()
+    expect(counts(mine.id)).toEqual([0, 0, 0])
+    expect(store.messages(mine.id)).toEqual([])
+    expect(store.events(mine.id, 0)).toEqual([])
+    expect(store.list(1)).toEqual([])
+    // 别人的会话原样保留。
+    expect(store.get(theirs.id, 2)?.title).toBe("别人的会话")
+    expect(counts(theirs.id)).toEqual(theirsBefore)
+    // 已经删除的会话再删一次：没有记录可删。
+    expect(store.delete(mine.id, 1)).toBe(false)
+  })
+
+  it("recentMessages 只取锚点之前的消息并由新到旧；同一时刻按写入先后；锚点不存在或不属于本会话时为空", () => {
+    const clock = fakeClock()
+    const store = new DigitalEmployeeStore(null, clock.now)
+    const conversation = store.create(1, "agent-a", "会话")
+    const id = conversation.id
+    // 时钟不推进：两轮消息的写入时间完全相同，先后只看写入顺序。
+    const first = started(store.startTurn(id, "第一问", "cmid-recent-0001"))
+    store.finishRun(id, first.replyMessage.id, "第一答", "complete")
+    const second = started(store.startTurn(id, "第二问", "cmid-recent-0002"))
+    const other = store.create(1, "agent-b", "另一个会话")
+    started(store.startTurn(other.id, "别处的消息", "cmid-recent-0003"))
+
+    // 以第二轮的用户消息为锚：之前只有第一轮的一问一答，且不包含锚点本身与正在生成的回复。
+    expect(store.recentMessages(id, second.userMessage.id, 10).map(message => [message.role, message.content, message.status]))
+      .toEqual([["assistant", "第一答", "complete"], ["user", "第一问", "complete"]])
+    expect(store.recentMessages(id, second.userMessage.id, 1).map(message => message.content)).toEqual(["第一答"])
+    // 上限按条数计，非法的上限被夹到 1 条。
+    expect(store.recentMessages(id, second.userMessage.id, 0)).toHaveLength(1)
+    expect(store.recentMessages(id, "missing-message", 10)).toEqual([])
+    // 别的会话里的消息不会混进来：另一个会话自己的第一条消息之前什么都没有。
+    expect(store.recentMessages(other.id, "别处没有锚点", 10)).toEqual([])
+    // 以第一答为锚：只剩第一问。
+    expect(store.recentMessages(id, first.replyMessage.id, 10).map(message => message.content)).toEqual(["第一问"])
+  })
+})

@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { PAGE_ANCHOR_EVENT } from '@/lib/router'
+import { digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
+import {
+  employeeConversationFromSearch,
+  employeeMessagePreview,
+  employeeReadPositionsKey,
+  ensureEmployeeReadPositions,
+  mergeEmployeeConversation,
+  reconcileEmployeeConversations,
+  withEmployeeConversationParam,
+} from './digitalEmployeeController'
+import { upsertEmployeeConversation } from './digitalEmployeeFlow'
+import { employeeAgentBlock } from './employeeRoster'
+import { initialPositions, type ReadPositions } from './employeeInbox'
+
+export interface EmployeeSelection {
+  agentId: string
+  conversationId: string
+}
+
+export const EMPTY_EMPLOYEE_SELECTION: EmployeeSelection = { agentId: '', conversationId: '' }
+
+export function sameSelection(left: EmployeeSelection, right: EmployeeSelection): boolean {
+  return left.agentId === right.agentId && left.conversationId === right.conversationId
+}
+
+/**
+ * 名册与选择：可用助手、会话列表、当前选中的会话、已读位置，以及低频列表刷新之外的全部列表维护。
+ * 消息流与发送在 useEmployeeStream 里，它只依赖这里，不反向依赖。
+ * 数据与权限以服务端为准；读位置按浏览器用户隔离。
+ */
+export function useEmployeeWorkspace(username: string) {
+  const [agents, setAgentsState] = useState<DigitalEmployeeAgent[]>([])
+  const agentsRef = useRef(agents)
+  agentsRef.current = agents
+  const setAgents = useCallback((next: DigitalEmployeeAgent[]) => {
+    agentsRef.current = next
+    setAgentsState(next)
+  }, [])
+
+  const [conversations, setConversationsState] = useState<DigitalEmployeeConversation[]>([])
+  const conversationsRef = useRef(conversations)
+  const updateConversations = useCallback((update: (current: DigitalEmployeeConversation[]) => DigitalEmployeeConversation[]) => {
+    const next = update(conversationsRef.current)
+    conversationsRef.current = next
+    setConversationsState(next)
+    return next
+  }, [])
+
+  const [selection, setSelectionState] = useState<EmployeeSelection>(EMPTY_EMPLOYEE_SELECTION)
+  const selectionRef = useRef(selection)
+  const updateSelection = useCallback((update: EmployeeSelection | ((current: EmployeeSelection) => EmployeeSelection)) => {
+    const next = typeof update === 'function' ? update(selectionRef.current) : update
+    selectionRef.current = next
+    setSelectionState(next)
+  }, [])
+  const [mobileChatOpen, setMobileChatOpen] = useState(false)
+  const [focusOnOpen, setFocusOnOpen] = useState(false)
+
+  const [workspaceLoading, setWorkspaceLoading] = useState(true)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [workspaceReload, setWorkspaceReload] = useState(0)
+  const selectionInitializedRef = useRef(false)
+  // 地址栏里的会话只在挂载时读一次：之后的地址栏由本页维护，还没选出会话时会先去掉参数，等列表回来再读就晚了。
+  const [initialConversationId] = useState(() => (typeof window === 'undefined' ? '' : employeeConversationFromSearch(window.location.search)))
+  const [selectionReady, setSelectionReady] = useState(false)
+
+  const readStorageKey = employeeReadPositionsKey(username)
+  const [positions, setPositionsState] = useState<ReadPositions>({})
+  const positionsRef = useRef(positions)
+  const positionsInitializedRef = useRef(false)
+  const readVersionsRef = useRef(new Map<string, number>())
+  const commitPositions = useCallback((next: ReadPositions, persist = false) => {
+    positionsRef.current = next
+    setPositionsState(next)
+    if (!persist) return
+    try { window.localStorage.setItem(readStorageKey, JSON.stringify(next)) } catch { /* 隐私模式或配额不足不影响本次阅读 */ }
+  }, [readStorageKey])
+  const ensurePositions = useCallback((items: DigitalEmployeeConversation[]) => {
+    if (!positionsInitializedRef.current) return
+    const next = ensureEmployeeReadPositions(positionsRef.current, items)
+    if (next !== positionsRef.current) commitPositions(next)
+  }, [commitPositions])
+
+  const conversationVersionsRef = useRef(new Map<string, number>())
+  const touchConversation = useCallback((id: string) => {
+    conversationVersionsRef.current.set(id, (conversationVersionsRef.current.get(id) ?? 0) + 1)
+  }, [])
+  const saveConversation = useCallback((incoming: DigitalEmployeeConversation) => {
+    touchConversation(incoming.id)
+    updateConversations(current => {
+      const existing = current.find(item => item.id === incoming.id)
+      return upsertEmployeeConversation(current, existing ? mergeEmployeeConversation(existing, incoming) : incoming)
+    })
+  }, [touchConversation, updateConversations])
+  const updateConversationStatus = useCallback((id: string, status: EmployeeConversationStatus) => {
+    const current = conversationsRef.current.find(item => item.id === id)
+    if (!current || current.status === status) return
+    touchConversation(id)
+    updateConversations(items => items.map(item => item.id === id ? { ...item, status } : item))
+  }, [touchConversation, updateConversations])
+  const updateConversationReply = useCallback((id: string, message: DigitalEmployeeMessage) => {
+    const current = conversationsRef.current.find(item => item.id === id)
+    if (!current) return
+    const preview = employeeMessagePreview(message.text, current.preview)
+    const lastReplyId = message.role === 'assistant' && message.status !== 'running' ? message.id : current.lastReplyId
+    if (preview === current.preview && lastReplyId === current.lastReplyId) return
+    touchConversation(id)
+    updateConversations(items => items.map(item => item.id === id ? { ...item, preview, lastReplyId } : item))
+  }, [touchConversation, updateConversations])
+  const applyConversationRefresh = useCallback((incoming: DigitalEmployeeConversation[], baseline: ReadonlyMap<string, number>) => {
+    const previous = conversationsRef.current
+    const next = updateConversations(current => {
+      const changed = new Set<string>()
+      const ids = new Set([...current.map(item => item.id), ...incoming.map(item => item.id)])
+      for (const id of ids) {
+        if (conversationVersionsRef.current.get(id) !== baseline.get(id)) changed.add(id)
+      }
+      return reconcileEmployeeConversations(current, incoming, changed)
+    })
+    const previousById = new Map(previous.map(item => [item.id, item]))
+    // 列表带回来的新活动也会推进版本：进行中的快照必须重取，且 ready=null 会阻止它竞争事件游标。
+    for (const item of next) {
+      const before = previousById.get(item.id)
+      if (before && (before.updatedAt !== item.updatedAt || before.status !== item.status || before.lastReplyId !== item.lastReplyId || before.preview !== item.preview)) {
+        touchConversation(item.id)
+      }
+    }
+    return next
+  }, [touchConversation, updateConversations])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+    const baseline = new Map(conversationVersionsRef.current)
+    setWorkspaceLoading(true)
+    setFocusOnOpen(false)
+    setWorkspaceError(null)
+    setRefreshError(null)
+    Promise.all([
+      listDigitalEmployeeAgents(controller.signal),
+      listDigitalEmployeeConversations(undefined, controller.signal),
+    ]).then(([agentResult, conversationResult]) => {
+      if (cancelled) return
+      const nextAgents = agentResult.agents
+      const nextConversations = applyConversationRefresh(conversationResult.conversations, baseline)
+      setAgents(nextAgents)
+      if (!positionsInitializedRef.current) {
+        let stored: string | null = null
+        try { stored = window.localStorage.getItem(readStorageKey) } catch { /* 无法读取时从当前历史位置开始 */ }
+        commitPositions(initialPositions(nextConversations, stored))
+        positionsInitializedRef.current = true
+      } else ensurePositions(nextConversations)
+
+      const hadSelection = selectionInitializedRef.current
+      let fromAddressBar = false
+      // 首次进入按地址栏里的会话恢复（刷新、从别的页面返回）；地址栏没有指定时落在最近的一段会话上。
+      updateSelection(current => {
+        const preferredId = current.conversationId || (hadSelection ? '' : initialConversationId)
+        const preferred = nextConversations.find(item => item.id === preferredId)
+        if (preferred) {
+          // 地址栏点名的会话：首次进入时窄屏直接打开这段对话，不停在名册上。之后的手动刷新不算，
+          // 否则在名册上点「刷新」会把人带回已经退出的对话。
+          fromAddressBar = !hadSelection && preferred.id === initialConversationId
+          return { agentId: preferred.agentId, conversationId: preferred.id }
+        }
+        // 手动刷新不能把正在输入首条消息的“助手草稿”自动替换成已有会话。
+        if (hadSelection && current.agentId && !current.conversationId && nextAgents.some(item => item.id === current.agentId)) return current
+        const agentId = nextAgents.find(item => item.id === current.agentId)?.id
+          ?? nextConversations[0]?.agentId ?? nextAgents.find(item => employeeAgentBlock(item) === null)?.id ?? nextAgents[0]?.id ?? ''
+        return { agentId, conversationId: nextConversations.find(item => item.agentId === agentId)?.id ?? '' }
+      })
+      selectionInitializedRef.current = true
+      setSelectionReady(true)
+      if (fromAddressBar) setMobileChatOpen(true)
+    }).catch((reason: unknown) => {
+      if (cancelled || controller.signal.aborted) return
+      setWorkspaceError(digitalEmployeeErrorMessage(reason, '数字员工工作区加载失败，请稍后重试'))
+    }).finally(() => { if (!cancelled) setWorkspaceLoading(false) })
+    return () => { cancelled = true; controller.abort() }
+  }, [applyConversationRefresh, commitPositions, ensurePositions, readStorageKey, setAgents, updateSelection, workspaceReload])
+
+  const selectedConversation = conversations.find(item => item.id === selection.conversationId) ?? null
+  const selectedAgent = agents.find(item => item.id === selection.agentId) ?? null
+  const selectedConversationId = selectedConversation?.id ?? null
+
+  // 当前会话写进地址栏（只替换当前这条历史记录）：刷新或从别的页面返回时回到同一段会话。
+  // 首次加载完成前不动地址栏：那时还没有选中会话，提前同步会把带进来的 ?c= 抹掉。
+  useEffect(() => {
+    if (!selectionReady) return
+    const next = withEmployeeConversationParam(window.location, selectedConversationId ?? '')
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
+      window.history.replaceState(window.history.state, '', next)
+    }
+  }, [selectedConversationId, selectionReady])
+
+  // 已在本次时再次点侧栏入口（或从全局搜索回到本页）等于回到名册首页：壳层已去掉地址里的会话参数，这里清掉当前选择。
+  useEffect(() => {
+    const onAnchor = () => {
+      updateSelection(EMPTY_EMPLOYEE_SELECTION)
+      setMobileChatOpen(false)
+      setFocusOnOpen(false)
+    }
+    window.addEventListener(PAGE_ANCHOR_EVENT, onAnchor)
+    return () => window.removeEventListener(PAGE_ANCHOR_EVENT, onAnchor)
+  }, [updateSelection])
+
+  const reloadWorkspace = useCallback(() => setWorkspaceReload(value => value + 1), [])
+
+  return {
+    username,
+    agents,
+    agentsRef,
+    setAgents,
+    conversations,
+    conversationsRef,
+    updateConversations,
+    selection,
+    selectionRef,
+    updateSelection,
+    selectedConversation,
+    selectedAgent,
+    selectedConversationId,
+    mobileChatOpen,
+    setMobileChatOpen,
+    focusOnOpen,
+    setFocusOnOpen,
+    workspaceLoading,
+    workspaceError,
+    refreshError,
+    setRefreshError,
+    reloadWorkspace,
+    readStorageKey,
+    positions,
+    positionsRef,
+    commitPositions,
+    ensurePositions,
+    readVersionsRef,
+    conversationVersionsRef,
+    touchConversation,
+    saveConversation,
+    updateConversationStatus,
+    updateConversationReply,
+    applyConversationRefresh,
+  }
+}
+
+export type EmployeeWorkspace = ReturnType<typeof useEmployeeWorkspace>

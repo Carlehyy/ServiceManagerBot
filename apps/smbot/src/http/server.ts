@@ -20,7 +20,7 @@ import { registerXiaolubanMcpRoutes } from "../integrations/mcp-routes.js"
 import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrations/https-listener.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
-import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime } from "../admin/digital-employee.js"
+import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../admin/digital-employee.js"
 import { communityMediaDir, runtimeDataPath } from "../paths.js"
 import { CommunityStore, communityLimitsFromEnv } from "../admin/community-store.js"
 
@@ -39,8 +39,39 @@ export interface HttpOptions {
 
 function isApiPath(url: string): boolean {
   const path = url.split("?")[0]!
-  return path.startsWith("/api/") || path === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
-    || path === XIAOLUBAN_MCP_PATH || path.startsWith(`${XIAOLUBAN_MCP_PATH}/`)
+  return path.startsWith("/api/") || url === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
+    || url === XIAOLUBAN_MCP_PATH || path.startsWith(`${XIAOLUBAN_MCP_PATH}/`)
+}
+
+/**
+ * 数字员工运行时的装配参数。名册里的「电脑是否在线」与发送前的离线拦截都取自接入服务的节点视图
+ * （没有接入监听时所有电脑按离线显示）；空闲时长取环境变量。隔离预览通过 digitalEmployeeOptions 覆盖这两项，生产装配不传。
+ */
+export function resolveDigitalEmployeeRuntimeOptions(
+  admin: Pick<AdminDeps, "digitalEmployeeOptions">,
+  env: NodeJS.Dict<string>,
+  daemon: Pick<AcpDaemonService, "nodeViews"> | undefined,
+): DigitalEmployeeRuntimeOptions {
+  return {
+    presence: hosts => daemon?.nodeViews(hosts) ?? {},
+    leaseIdleMs: digitalEmployeeLeaseIdleMs(env),
+    ...admin.digitalEmployeeOptions,
+  }
+}
+
+/**
+ * 数字员工会话上下文的空闲保留时长（毫秒）：SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC，单位秒，1 到 86400。
+ * 缺省或不是合法秒数时不传，由运行时用默认值（30 分钟）；不回显填写的值。
+ */
+function digitalEmployeeLeaseIdleMs(env: NodeJS.Dict<string>): number | undefined {
+  const raw = env.SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC
+  if (raw === undefined || raw.trim() === "") return undefined
+  const seconds = Number(raw)
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 86_400) {
+    log("数字员工", "SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC 应为 1 到 86400 之间的秒数，已按默认的 1800 秒处理")
+    return undefined
+  }
+  return seconds * 1000
 }
 
 export async function startServers(opts: HttpOptions) {
@@ -79,6 +110,7 @@ export async function startServers(opts: HttpOptions) {
   try {
     digitalEmployee = opts.admin.digitalEmployee ?? createDigitalEmployeeRuntime(
       new DigitalEmployeeStore(runtimeDataPath(opts.admin.baseDir, "digital_employee", opts.admin.dataMode ?? "isolated")),
+      resolveDigitalEmployeeRuntimeOptions(opts.admin, process.env, acpDaemon),
     )
   } catch (error) {
     // 数字员工存储起不来（目录不可写、库文件损坏、版本高于当前服务）时本次启动已经失败：

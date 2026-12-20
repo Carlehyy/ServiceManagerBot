@@ -8,10 +8,17 @@ export type EmployeeMessageStatus = 'complete' | 'running' | 'failed' | 'interru
 export type EmployeeEventId = string | number
 
 export interface DigitalEmployeeAgent {
-  offline?: boolean
   id: string
   name: string
   description?: string
+  /** 别人共享给我的助手（所有者开启了共享且没有停用）。 */
+  shared?: boolean
+  /** 所有者没有停用它；停用后名册里收进「已停用」，历史可读但不能对话。 */
+  enabled?: boolean
+  /** 所在电脑的 Daemon 在线。只在展示与发送前提示时使用，连不连得上以实际发送的结果为准。 */
+  online?: boolean
+  /** 旧版接口的停用标记：只在服务端还没更新时出现，新代码一律经 employeeAgentBlock 判断。 */
+  offline?: boolean
 }
 
 export interface DigitalEmployeeConversation {
@@ -164,6 +171,16 @@ export function answerDigitalEmployeeAsk(id: string, askId: string, answers: str
 
 export function cancelDigitalEmployeeConversation(id: string): Promise<{ ok: true }> {
   return api('POST', `${conversationPath(id)}/cancel`)
+}
+
+/** 重命名：只改标题，不动更新时间与列表排序。空白或超过 120 个字符由服务端拒绝。 */
+export function renameDigitalEmployeeConversation(id: string, title: string): Promise<{ conversation: DigitalEmployeeConversation }> {
+  return api('PATCH', conversationPath(id), { title })
+}
+
+/** 删除会话及其全部消息；正在运行的一轮先被停止。 */
+export function deleteDigitalEmployeeConversation(id: string): Promise<{ ok: true }> {
+  return api('DELETE', conversationPath(id))
 }
 
 /** 4xx 的可处理原因原样展示；网络与 5xx 不泄露英文实现细节。 */

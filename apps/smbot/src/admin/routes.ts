@@ -14,7 +14,7 @@ import { registerMessagePushRoutes } from "./message-push.js"
 import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
-import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime } from "./digital-employee.js"
+import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "./digital-employee.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import { registerAcpDirectoryRoutes } from "./acp-directories.js"
 import { registerAcpAgentConfigRoutes } from "./acp-agent-config.js"
@@ -119,6 +119,8 @@ export interface AdminDeps {
   xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
   /** 数字员工独立聊天运行时；两个管理监听共用同一实例。 */
   digitalEmployee?: DigitalEmployeeRuntime
+  /** 隔离预览为数字员工运行时显式指定电脑在线状态与租约参数（不读真实环境、不等真实空闲时长）。 */
+  digitalEmployeeOptions?: DigitalEmployeeRuntimeOptions
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
