@@ -44,10 +44,10 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <IconTile variant="soft" size="sm" className="text-info-foreground dark:text-info" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
-            <FrameTitle role="heading" aria-level={2}>规则</FrameTitle>
+            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>规则</FrameTitle></div>
             <FrameDescription>按顺序匹配，第一条命中的规则把事件交给它的助手。</FrameDescription>
           </div>
         </div>

@@ -91,10 +91,10 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <IconTile variant="soft" size="sm" className="text-success-foreground dark:text-success" aria-hidden><Webhook /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
-            <FrameTitle role="heading" aria-level={2}>Webhook 接入</FrameTitle>
+            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>Webhook 接入</FrameTitle></div>
             <FrameDescription>外部系统把事件发到这个地址，平台按你的规则交给助手处理。</FrameDescription>
           </div>
         </div>

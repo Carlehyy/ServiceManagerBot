@@ -67,10 +67,10 @@ export function RunsPanel() {
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <IconTile variant="outline" size="sm" aria-hidden><History /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
-            <FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle>
+            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle></div>
             <FrameDescription>保留最近一周。成功的处理只留在这里，不会打扰你。</FrameDescription>
           </div>
         </div>

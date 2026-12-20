@@ -73,7 +73,7 @@ describe('页面概览', () => {
     expect(html).toContain('还没有签发密钥')
     expect(html).toContain('需要你处理')
     expect(html).toContain('等待你决定或查看')
-    expect(html).toContain('>2</dd>')
+    expect(html).toContain('>2</span>')
   })
 
   it('没有助手与待办时给出对应说明，不出现空白数字', () => {
