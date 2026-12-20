@@ -11,8 +11,6 @@ import {
 // The registry counts its two kinds against separate quotas. Synthetic rows only: no account, upstream or gateway.
 const BINDING = "0".repeat(64)
 const TOP = Number.MAX_SAFE_INTEGER
-// Shaped like the scrypt record of admin/auth.ts, but derived from no password.
-const HASH = "scrypt$16384$8$1$" + "A".repeat(22) + "==$" + "A".repeat(86) + "=="
 // An assigned character encoded in 4 UTF-8 bytes: the widest input the text limits admit.
 const WIDE = "\u{20000}"
 // Outside both owner ranges the generators below produce.
@@ -23,7 +21,7 @@ afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, for
 
 /** A valid row with small fields, or with `wide` every field at the widest value the parser accepts. */
 function privateRow(index: number, wide = false): PrivateLibrary {
-  return { id: randomUUID(), kind: "private", ownerId: wide ? TOP - index : index + 1, passphraseHash: HASH,
+  return { id: randomUUID(), kind: "private", ownerId: wide ? TOP - index : index + 1,
     upstreamId: wide ? `p${index}`.padEnd(128, "a") : `p${index}` }
 }
 
@@ -62,17 +60,17 @@ describe("knowledge registry quotas are partitioned by kind", () => {
     expect(store.read()).toHaveLength(MAX_PRIVATE_LIBRARIES + MAX_SHARED_LIBRARIES)
     const before = readFileSync(file, "utf8")
     expect(outcome(() => store.reserveShared("再建一个", "", []))).toBe("library_limit")
-    expect(outcome(() => store.reservePrivate(NEW_OWNER, HASH))).toBe("library_limit")
+    expect(outcome(() => store.reservePrivate(NEW_OWNER))).toBe("library_limit")
     // An existing library, ready or still pending, is reported as such even when the quota is full.
     expect(outcome(() => store.reserveShared(ready.name, "", []))).toBe("library_exists")
     expect(outcome(() => store.reserveShared("库1", "", []))).toBe("library_pending")
-    expect(outcome(() => store.reservePrivate(1, HASH))).toBe("library_exists")
+    expect(outcome(() => store.reservePrivate(1))).toBe("library_exists")
     expect(readFileSync(file, "utf8")).toBe(before)
   })
 
   it("lets a member open a private library while every shared slot is taken, then refuses the next shared library", () => {
     const { store, file } = seeded(sharedRows(MAX_SHARED_LIBRARIES))
-    expect(store.reservePrivate(NEW_OWNER, HASH)).toMatchObject({ kind: "private", ownerId: NEW_OWNER, passphraseHash: HASH, upstreamId: null })
+    expect(store.reservePrivate(NEW_OWNER)).toMatchObject({ kind: "private", ownerId: NEW_OWNER, upstreamId: null })
     const before = readFileSync(file, "utf8")
     expect(outcome(() => store.reserveShared("团队资料", "", []))).toBe("library_limit")
     expect(outcome(() => store.reserveShared("库0", "", []))).toBe("library_exists")
@@ -81,13 +79,13 @@ describe("knowledge registry quotas are partitioned by kind", () => {
 
   it("stops private at its own quota while the registry holds more rows than that quota", () => {
     const { store, file } = seeded([...sharedRows(MAX_SHARED_LIBRARIES), ...privateRows(MAX_PRIVATE_LIBRARIES - 1)])
-    expect(store.reservePrivate(NEW_OWNER, HASH).kind).toBe("private")
+    expect(store.reservePrivate(NEW_OWNER).kind).toBe("private")
     expect(store.read()).toHaveLength(MAX_PRIVATE_LIBRARIES + MAX_SHARED_LIBRARIES)
     const before = readFileSync(file, "utf8")
-    expect(outcome(() => store.reservePrivate(NEW_OWNER + 1, HASH))).toBe("library_limit")
+    expect(outcome(() => store.reservePrivate(NEW_OWNER + 1))).toBe("library_limit")
     expect(outcome(() => store.reserveShared("团队资料", "", []))).toBe("library_limit")
-    expect(outcome(() => store.reservePrivate(NEW_OWNER, HASH))).toBe("library_pending")
-    expect(outcome(() => store.reservePrivate(1, HASH))).toBe("library_exists")
+    expect(outcome(() => store.reservePrivate(NEW_OWNER))).toBe("library_pending")
+    expect(outcome(() => store.reservePrivate(1))).toBe("library_exists")
     expect(readFileSync(file, "utf8")).toBe(before)
   })
 
@@ -99,7 +97,7 @@ describe("knowledge registry quotas are partitioned by kind", () => {
     const { store, file } = seeded(libraries())
     const before = readFileSync(file, "utf8")
     expect(outcome(() => store.read())).toBe("knowledge_unavailable")
-    expect(outcome(() => store.reservePrivate(NEW_OWNER, HASH))).toBe("knowledge_unavailable")
+    expect(outcome(() => store.reservePrivate(NEW_OWNER))).toBe("knowledge_unavailable")
     expect(outcome(() => store.reserveShared("团队资料", "", []))).toBe("knowledge_unavailable")
     expect(readFileSync(file, "utf8")).toBe(before)
   })
@@ -121,8 +119,21 @@ describe("knowledge registry quotas are partitioned by kind", () => {
       { ...sample, grants: [...sample.grants, { userId: 1, access: "read" as const }] },
     ]) { expect(outcome(() => seeded([wider]).store.read())).toBe("knowledge_unavailable") }
     const before = readFileSync(file, "utf8")
-    expect(outcome(() => store.reservePrivate(NEW_OWNER, HASH))).toBe("library_limit")
+    expect(outcome(() => store.reservePrivate(NEW_OWNER))).toBe("library_limit")
     expect(outcome(() => store.reserveShared("团队资料", "", []))).toBe("library_limit")
     expect(readFileSync(file, "utf8")).toBe(before)
+  })
+
+  it("reads a legacy private row that still carries passphraseHash, ignores the hash, and drops it on the next write", () => {
+    const legacyHash = "scrypt$16384$8$1$" + "A".repeat(22) + "==$" + "A".repeat(86) + "=="
+    const legacy = { ...privateRow(0), passphraseHash: legacyHash } as unknown as Library
+    const { store, file } = seeded([legacy])
+    const rows = store.read()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: "private", ownerId: 1, upstreamId: "p0" })
+    expect("passphraseHash" in rows[0]!).toBe(false)
+    expect(store.reservePrivate(NEW_OWNER).kind).toBe("private")
+    expect(readFileSync(file, "utf8")).not.toContain("passphraseHash")
+    expect(readFileSync(file, "utf8")).not.toContain(legacyHash)
   })
 })

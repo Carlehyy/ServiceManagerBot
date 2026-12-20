@@ -19,7 +19,7 @@
 | 即时推送 | `/推送 <工号> <内容>` 预览后 `/确认推送`，按角色 `push` 授权裁定 |
 | 管理后台 | 团队账号、电脑与助手配对、消息路由、数字员工对话、意见反馈、消息推送、会话记录、外部集成 |
 | Agent 通道 | 角色派发 MCP `send_message`；推送专用 MCP `/mcp/message-push` |
-| 知识治理 | 服务端二次封装 WeKnora：成员第一次进入 `/knowledge` 时设置口令并自动创建只属于自己的私人库，检索片段、下载原文，并使用获授权的共享库；管理员在 `/admin/knowledge` 建共享库、给成员授权。候选实现，尚未在真实 WeKnora、Windows 真机与现网验证，见 `docs/guides/knowledge.md` |
+| 知识治理 | 服务端二次封装 WeKnora：成员第一次打开 `/knowledge` 时自动创建只属于自己的私人库，登录即用，检索片段、下载原文，并使用获授权的共享库；管理员在 `/admin/knowledge` 建共享库、给成员授权。候选实现，尚未在真实 WeKnora、Windows 真机与现网验证，见 `docs/guides/knowledge.md` |
 
 定时任务、消息监听、旧 FAQ 工作台、自动修复、Pi / http / codeagent 后端、SSH 远程主机均已下线：命令只回固定文案，存量数据保留供回退。
 
@@ -133,7 +133,7 @@ ServiceManagerBot/
 | `docs/guides/runbook.md` | 运行手册：自测、Daemon 接入、迁移、现网切换、回滚 |
 | `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
 | `docs/guides/configuration.md` | 配置项与环境变量 |
-| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库的独立口令与权限边界、WeKnora 工作区密钥、HTTPS 入口、投产门槛（候选实现） |
+| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库与权限边界、WeKnora 工作区密钥、HTTPS 入口、投产门槛（候选实现） |
 | `docs/guides/服务经理智能团队使用指南.md` | 面向成员的使用指南与聊天命令 |
 | `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
 

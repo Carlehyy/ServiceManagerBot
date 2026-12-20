@@ -5,15 +5,13 @@ import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { registerKnowledgeRoutes } from "../src/knowledge/routes.js"
-import { KnowledgeService, UNLOCK_TTL_MS } from "../src/knowledge/service.js"
+import { KnowledgeService } from "../src/knowledge/service.js"
 import { KnowledgeStore } from "../src/knowledge/store.js"
 import { UpstreamError, type KnowledgeKind, type KnowledgeUpstream, type UpstreamDocument, type UpstreamHit } from "../src/knowledge/upstream.js"
 
 const K = "/api/knowledge"
 const A = "/api/admin/knowledge/libraries"
 const ADMIN_TOKEN = "synthetic-admin-token"
-const PASSPHRASE = "synthetic library phrase used only in tests"
-const REPLACEMENT = "another synthetic library phrase"
 const privateContent = "only the synthetic member can read this"
 const forest = "shared synthetic forest playbook"
 const contexts: Array<{ app: FastifyInstance; dir: string }> = []
@@ -101,21 +99,22 @@ async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin
   const upload = (lib: string, cookie: string, content: string, filename = "排障.txt") => req("POST", `${K}/libraries/${lib}/documents`, cookie, Buffer.from(content), {
     "content-type": "application/octet-stream", "x-knowledge-filename": encodeURIComponent(filename),
   })
-  const open = async () => {
-    expect((await req("POST", `${K}/private/open`, alice.cookie, { passphrase: PASSPHRASE })).statusCode).toBe(200)
-    return (await req("GET", `${K}/libraries`, alice.cookie)).json().private.library.id as string
+  const privateLibrary = async (cookie = alice.cookie) => {
+    const result = (await req("GET", `${K}/libraries`, cookie)).json()
+    expect(result.private.state).toBe("ready")
+    return result.private.library.id as string
   }
   const shared = async (grants: unknown[] = []) => {
     expect((await req("POST", A, admin, { name: "排障手册", description: "合成资料", grants })).statusCode).toBe(200)
     return (await req("GET", A, admin)).json().libraries[0] as { id: string; revision: number }
   }
-  return { app, auth, service, upstream: upstream!, dir, file, alice, bob, fresh, admin, req, upload, open, shared, tick: (ms: number) => { now += ms } }
+  return { app, auth, service, upstream: upstream!, dir, file, alice, bob, fresh, admin, req, upload, privateLibrary, shared, tick: (ms: number) => { now += ms } }
 }
 
 describe("knowledge governance on the platform session boundary", () => {
-  it("keeps private documents, excerpts and original files outside the administrator and peer views, even after a password reset", async () => {
-    const { auth, alice, bob, admin, req, upload, open, file, upstream } = await setup()
-    const lib = await open()
+  it("auto-creates each member's private library and keeps it outside peer and administrator views", async () => {
+    const { auth, alice, bob, admin, req, upload, privateLibrary, file, upstream } = await setup()
+    const lib = await privateLibrary()
     expect((await upload(lib, alice.cookie, privateContent)).statusCode).toBe(200)
     const listed = (await req("GET", `${K}/libraries/${lib}/documents`, alice.cookie)).json().documents
     const id = listed[0].id as string
@@ -129,12 +128,16 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(downloaded.headers["cache-control"]).toContain("no-store")
     const before = upstream.calls.length
     expect((await req("GET", A, admin)).json().libraries).toEqual([])
-    expect((await req("GET", `${K}/libraries`, bob.cookie)).json()).toEqual({ ok: true, private: { state: "unopened" }, shared: [] })
+    const bobList = (await req("GET", `${K}/libraries`, bob.cookie)).json()
+    expect(bobList.private.state).toBe("ready")
+    expect(bobList.private.library.id).not.toBe(lib)
+    expect(bobList.private.library.name).toBe("我的知识库")
+    expect(bobList.shared).toEqual([])
     for (const [cookie, status] of [[bob.cookie, 404], [admin, 403]] as const) {
       expect((await req("GET", resource, cookie)).statusCode).toBe(status)
       expect((await req("POST", `${K}/libraries/${lib}/search`, cookie, { query: "synthetic member" })).statusCode).toBe(status)
     }
-    expect(upstream.calls).toHaveLength(before)
+    expect(upstream.calls).toHaveLength(before + 1)
     const reset = auth.resetPlatformPassword(alice.id)
     expect(reset.ok).toBe(true)
     if (!reset.ok) throw new Error(reset.code)
@@ -142,15 +145,12 @@ describe("knowledge governance on the platform session boundary", () => {
     auth.changePassword(alice.id, reset.initialPassword, "synthetic-new-login-secret", taken)
     const resetCookie = `${SESSION_COOKIE}=${taken}`
     expect((await req("GET", resource, alice.cookie)).statusCode).toBe(401)
-    expect((await req("GET", `${K}/libraries`, resetCookie)).json().private).toEqual({ state: "locked" })
-    expect((await req("GET", resource, resetCookie)).statusCode).toBe(404)
-    expect((await req("POST", `${K}/private/open`, resetCookie, { passphrase: REPLACEMENT })).statusCode).toBe(409)
-    expect((await req("POST", `${K}/private/unlock`, resetCookie, { passphrase: REPLACEMENT })).statusCode).toBe(403)
-    expect((await req("POST", `${K}/private/change-passphrase`, resetCookie, { currentPassphrase: REPLACEMENT, newPassphrase: `${REPLACEMENT}2` })).statusCode).toBe(403)
-    expect((await req("POST", `${K}/private/unlock`, resetCookie, { passphrase: PASSPHRASE })).statusCode).toBe(200)
+    // 去掉独立口令后的边界：重置登录密码并以该账号登录，可以直接使用他的私人库。
+    expect((await req("GET", `${K}/libraries`, resetCookie)).json().private).toMatchObject({ state: "ready", library: { id: lib } })
     expect((await req("GET", resource, resetCookie)).body).toBe(privateContent)
     const disk = readFileSync(file, "utf8")
-    for (const secret of [PASSPHRASE, privateContent, "排障.txt", "synthetic member"]) expect(disk).not.toContain(secret)
+    for (const secret of [privateContent, "排障.txt", "synthetic member"]) expect(disk).not.toContain(secret)
+    expect(disk).not.toContain("passphraseHash")
     expect(upstream.calls[0]!.id).not.toContain(alice.username)
   })
 
@@ -196,29 +196,39 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(upstream.calls.some((item) => item.op === "upload")).toBe(false)
   })
 
-  it("invalidates an unlock on expiry, explicit lock, and change of the independent passphrase", async () => {
-    const { alice, req, open, tick } = await setup()
-    expect((await req("POST", `${K}/private/open`, alice.cookie, { passphrase: alice.login })).json().code).toBe("passphrase_reused")
-    const lib = await open()
-    const url = `${K}/libraries/${lib}/documents`
-    tick(UNLOCK_TTL_MS + 1)
-    expect((await req("GET", url, alice.cookie)).statusCode).toBe(404)
-    expect((await req("POST", `${K}/private/unlock`, alice.cookie, { passphrase: PASSPHRASE })).statusCode).toBe(200)
-    expect((await req("POST", `${K}/private/lock`, alice.cookie, {})).statusCode).toBe(200)
-    expect((await req("GET", url, alice.cookie)).statusCode).toBe(404)
-    expect((await req("POST", `${K}/private/change-passphrase`, alice.cookie, { currentPassphrase: PASSPHRASE, newPassphrase: REPLACEMENT })).statusCode).toBe(200)
-    expect((await req("POST", `${K}/private/unlock`, alice.cookie, { passphrase: PASSPHRASE })).statusCode).toBe(403)
-    expect((await req("POST", `${K}/private/unlock`, alice.cookie, { passphrase: REPLACEMENT })).statusCode).toBe(200)
-    expect((await req("GET", url, alice.cookie)).statusCode).toBe(200)
+  it("auto-creates exactly one private library on first listing, even under concurrent requests, with no passphrase step", async () => {
+    const { alice, bob, req, upload, upstream } = await setup()
+    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(0)
+    const [first, second] = await Promise.all([
+      req("GET", `${K}/libraries`, alice.cookie),
+      req("GET", `${K}/libraries`, alice.cookie),
+    ])
+    expect(first.statusCode).toBe(200)
+    expect(second.statusCode).toBe(200)
+    const personal = first.json().private
+    expect(personal).toMatchObject({ state: "ready", library: { kind: "private", name: "我的知识库", canManage: true } })
+    expect(second.json().private.library.id).toBe(personal.library.id)
+    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(1)
+    const again = (await req("GET", `${K}/libraries`, alice.cookie)).json().private
+    expect(again.library.id).toBe(personal.library.id)
+    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(1)
+    // 另一个成员得到自己的私人库；只有本人能访问。
+    const other = (await req("GET", `${K}/libraries`, bob.cookie)).json().private
+    expect(other.library.id).not.toBe(personal.library.id)
+    expect((await req("GET", `${K}/libraries/${personal.library.id}/documents`, bob.cookie)).statusCode).toBe(404)
+    expect((await upload(personal.library.id, alice.cookie, privateContent)).statusCode).toBe(200)
+    expect((await req("GET", `${K}/libraries/${personal.library.id}/documents`, alice.cookie)).statusCode).toBe(200)
+    // 旧的口令接口已经移除。
+    expect((await req("POST", `${K}/private/open`, alice.cookie, { passphrase: "synthetic-passphrase" })).statusCode).toBe(404)
   })
 
   it("fails closed before sending an upstream request for foreign files, invalid uploads, wrong identity, or broken state", async () => {
-    const { alice, admin, fresh, req, upload, open, shared, upstream, file } = await setup()
+    const { alice, admin, fresh, req, upload, privateLibrary, shared, upstream, file } = await setup()
     expect((await req("GET", `${K}/libraries`)).statusCode).toBe(401)
     expect((await req("GET", A, admin, undefined, { authorization: `Bearer ${ADMIN_TOKEN}` })).statusCode).toBe(403)
     expect((await req("GET", `${K}/libraries`, fresh.cookie)).json().code).toBe("password_change_required")
-    expect((await req("POST", `${K}/private/open`, alice.cookie, { passphrase: PASSPHRASE }, { origin: "https://elsewhere.invalid" })).statusCode).toBe(403)
-    const lib = await open()
+    expect((await req("GET", `${K}/libraries`, alice.cookie, undefined, { origin: "https://elsewhere.invalid" })).statusCode).toBe(403)
+    const lib = await privateLibrary()
     const team = await shared([{ userId: alice.id, access: "manage" }])
     expect((await upload(lib, alice.cookie, privateContent)).statusCode).toBe(200)
     expect((await upload(lib, alice.cookie, "fake pdf", "fake.pdf")).json().code).toBe("invalid_file")

@@ -4,9 +4,8 @@ import {
   createRequestLane, dialogFocusTarget, documentsSignature, documentStatusView, documentRemoveEntry, findKnowledgeLibrary,
   formatBytes, hasSettlingDocuments, isAccessLostError, keepKnowledgeSelection, knowledgeErrorMessage, knowledgeFileProblem,
   knowledgeFileExtension, KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_ENTRY_ATTR, KNOWLEDGE_FILE_MAX_BYTES,
-  KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryEntry, libraryRows, libraryScopeText,
-  passphraseChangeProblem, passphraseProblem, passphraseSetupProblem, PASSPHRASE_MAX, PASSPHRASE_MIN,
-  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, visibleEntry, needsPrivateSetup,
+  KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryRows, libraryScopeText,
+  resolveLibrariesApply, searchQueryProblem, visibleEntry,
 } from './memberFlow'
 
 const PRIVATE_ID = '9c1f0d3a-1111-4222-8333-444455556666'
@@ -15,38 +14,11 @@ const privateLibrary = { id: PRIVATE_ID, name: '我的知识库', kind: 'private
 const sharedLibrary = { id: SHARED_ID, name: '网点服务规范', description: '团队共用', kind: 'shared' as const, canManage: false }
 
 const libraries = (state: KnowledgeLibrariesResult['private']['state'], shared = [sharedLibrary]): KnowledgeLibrariesResult => ({
-  private: state === 'unlocked' ? { state, library: privateLibrary, expiresAt: 1_800_000_000_000 } : { state },
+  private: state === 'ready' ? { state, library: privateLibrary } : { state },
   shared,
 })
-const unlocked = libraries('unlocked')
+const ready = libraries('ready')
 const code = (name: string, status = 400) => new KnowledgeApiError(name, status)
-
-describe('口令校验（与服务端规则一致）', () => {
-  it('按码点计 12 到 128 个字符；空值、首尾空白、控制字符都不合格', () => {
-    expect(passphraseProblem('')).toContain('请输入')
-    expect(passphraseProblem('x'.repeat(PASSPHRASE_MIN - 1))).toContain('至少 12')
-    expect(passphraseProblem('x'.repeat(PASSPHRASE_MIN))).toBe('')
-    expect(passphraseProblem('密'.repeat(PASSPHRASE_MAX))).toBe('')
-    expect(passphraseProblem('密'.repeat(PASSPHRASE_MAX + 1))).toContain('不能超过 128')
-    expect(passphraseProblem('😀'.repeat(PASSPHRASE_MIN))).toBe('')
-    expect(passphraseProblem('  twelve-chars')).toContain('首尾')
-    expect(passphraseProblem('twelve-chars\n')).toContain('首尾')
-    expect(passphraseProblem('   ')).toContain('首尾')
-    expect(passphraseProblem('twelve\u0000chars-x')).toContain('控制字符')
-    expect(passphraseProblem('twelve\u2028chars-x')).toContain('控制字符')
-  })
-
-  it('设置口令需要两次一致；修改需要当前口令，新口令不能与当前口令相同并再确认一次', () => {
-    expect(passphraseSetupProblem('x'.repeat(12), 'x'.repeat(12))).toBeNull()
-    expect(passphraseSetupProblem('short', 'short')).toEqual({ field: 'passphrase', message: '口令至少 12 个字符' })
-    expect(passphraseSetupProblem('x'.repeat(12), 'y'.repeat(12))).toEqual({ field: 'confirm', message: '两次输入的口令不一致' })
-
-    expect(passphraseChangeProblem('', 'x'.repeat(12), 'x'.repeat(12))).toEqual({ field: 'current', message: '请输入当前口令' })
-    expect(passphraseChangeProblem('same-12-chars', 'same-12-chars', 'same-12-chars')).toEqual({ field: 'passphrase', message: '新口令不能与当前口令相同' })
-    expect(passphraseChangeProblem('current-12-ch', 'x'.repeat(12), 'y'.repeat(12))).toEqual({ field: 'confirm', message: '两次输入的新口令不一致' })
-    expect(passphraseChangeProblem('current-12-ch', 'x'.repeat(12), 'x'.repeat(12))).toBeNull()
-  })
-})
 
 describe('上传前校验', () => {
   const file = (name: string, size = 2048) => ({ name, size })
@@ -108,63 +80,43 @@ describe('资料状态与知识库文案', () => {
     expect(documentsSignature([{ id: 'a', status: 'pending' }, { id: 'b', status: 'completed' }])).toBe('a:pending|b:completed')
   })
 
-  it('私人库按状态给出设置口令、解锁、使用或使用中；共享库按授权给出权限', () => {
+  it('私人库可用时给出使用或使用中；不可用时没有入口；共享库按授权给出权限', () => {
     const row = (state: KnowledgeLibrariesResult['private']['state'], selectedId: string | null = null) => libraryRows(libraries(state), selectedId)[0]
-    expect(row('unopened')).toMatchObject({ action: 'open', canManage: null, state: { label: '待设置口令', variant: 'outline' }, name: '我的知识库' })
-    expect(row('locked')).toMatchObject({ action: 'unlock', canManage: true, state: { label: '已锁定', variant: 'outline' } })
-    expect(row('unlocked')).toMatchObject({ action: 'select', canManage: true })
-    expect(row('unlocked', PRIVATE_ID)).toMatchObject({ action: 'current' })
+    expect(row('ready')).toMatchObject({ action: 'select', canManage: true, state: { label: '可用', variant: 'outline' }, name: '我的知识库' })
+    expect(row('ready', PRIVATE_ID)).toMatchObject({ action: 'current' })
     expect(row('unavailable')).toMatchObject({ action: 'none', canManage: null, state: { label: '暂不可用', variant: 'warning-light' } })
-    const rows = libraryRows(unlocked, SHARED_ID)
+    const rows = libraryRows(ready, SHARED_ID)
     expect(rows).toHaveLength(2)
     expect(rows[1]).toMatchObject({ action: 'current', canManage: false, state: null, description: '团队共用' })
-    expect(libraryRows(unlocked, PRIVATE_ID)[1]).toMatchObject({ action: 'select' })
+    expect(libraryRows(ready, PRIVATE_ID)[1]).toMatchObject({ action: 'select' })
     expect(libraryAccessLabel(true)).toBe('可维护')
     expect(libraryAccessLabel(false)).toBe('只读')
   })
 
-  it('可见范围说明：私人库说锁定规则与到期时刻，共享库区分维护与只读', () => {
-    expect(libraryScopeText(privateLibrary)).toContain('解锁后 30 分钟内保持解锁')
-    const timed = libraryScopeText(privateLibrary, new Date(2026, 11, 20, 14, 35).getTime())
-    expect(timed).toContain('自动锁定')
-    expect(timed).toMatch(/\d{1,2}:35/)
+  it('可见范围说明：私人库只有自己可见，共享库区分维护与只读', () => {
+    expect(libraryScopeText(privateLibrary)).toBe('只有你自己可见。')
     expect(libraryScopeText({ ...sharedLibrary, canManage: true })).toContain('你可以上传和删除')
     expect(libraryScopeText(sharedLibrary)).toContain('上传和删除由维护者负责')
     expect(libraryScopeText(sharedLibrary)).toContain('所有获授权的成员')
   })
 
-  it('进入页面时私人库还没有口令就自动提示设置，且每次进入只自动提示一次', () => {
-    expect(needsPrivateSetup(null, false)).toBe(false)
-    expect(needsPrivateSetup(libraries('unopened'), false)).toBe(true)
-    expect(needsPrivateSetup(libraries('unopened'), true)).toBe(false)
-    expect(needsPrivateSetup(libraries('locked'), false)).toBe(false)
-    expect(needsPrivateSetup(libraries('unlocked'), false)).toBe(false)
-    expect(needsPrivateSetup(libraries('unavailable'), false)).toBe(false)
-  })
-
-  it('选择只对可用的库有效：私人库仅在已解锁时可用', () => {
-    expect(findKnowledgeLibrary(unlocked, PRIVATE_ID)).toBe(privateLibrary)
-    expect(findKnowledgeLibrary(libraries('locked'), PRIVATE_ID)).toBeNull()
-    expect(findKnowledgeLibrary(unlocked, 'unknown-id')).toBeNull()
-    expect(findKnowledgeLibrary(unlocked, null)).toBeNull()
-    expect(keepKnowledgeSelection(SHARED_ID, unlocked)).toBe(SHARED_ID)
-    expect(keepKnowledgeSelection(SHARED_ID, libraries('unlocked', []))).toBeNull()
+  it('选择只对可用的库有效：私人库仅在可用时可用', () => {
+    expect(findKnowledgeLibrary(ready, PRIVATE_ID)).toBe(privateLibrary)
+    expect(findKnowledgeLibrary(libraries('unavailable'), PRIVATE_ID)).toBeNull()
+    expect(findKnowledgeLibrary(ready, 'unknown-id')).toBeNull()
+    expect(findKnowledgeLibrary(ready, null)).toBeNull()
+    expect(keepKnowledgeSelection(SHARED_ID, ready)).toBe(SHARED_ID)
+    expect(keepKnowledgeSelection(SHARED_ID, libraries('ready', []))).toBeNull()
   })
 })
 
 describe('列表刷新后对选择的处置', () => {
-  it('刚设置口令或解锁成功时直接进入私人库：此前没有选择、选择仍有效、选择已失效三种情况都进入', () => {
-    expect(resolveLibrariesApply(null, unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })
-    expect(resolveLibrariesApply(SHARED_ID, unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })
-    expect(resolveLibrariesApply('revoked-id', unlocked, true)).toEqual({ type: 'pick', libraryId: PRIVATE_ID })
-  })
-
-  it('服务端没有回到已解锁时不进入；普通刷新保留有效选择、丢掉失效选择', () => {
-    expect(resolveLibrariesApply(null, libraries('locked'), true)).toEqual({ type: 'keep' })
-    expect(resolveLibrariesApply(SHARED_ID, unlocked, false)).toEqual({ type: 'keep' })
-    expect(resolveLibrariesApply(null, unlocked, false)).toEqual({ type: 'keep' })
-    expect(resolveLibrariesApply(SHARED_ID, libraries('unlocked', []), false)).toEqual({ type: 'drop' })
-    expect(resolveLibrariesApply(PRIVATE_ID, libraries('locked'), false)).toEqual({ type: 'drop' })
+  it('刷新保留有效选择、丢掉失效选择', () => {
+    expect(resolveLibrariesApply(SHARED_ID, ready)).toEqual({ type: 'keep' })
+    expect(resolveLibrariesApply(null, ready)).toEqual({ type: 'keep' })
+    expect(resolveLibrariesApply(PRIVATE_ID, ready)).toEqual({ type: 'keep' })
+    expect(resolveLibrariesApply(SHARED_ID, libraries('ready', []))).toEqual({ type: 'drop' })
+    expect(resolveLibrariesApply(PRIVATE_ID, libraries('unavailable'))).toEqual({ type: 'drop' })
   })
 })
 
@@ -174,8 +126,8 @@ describe('错误文案', () => {
     expect(serverText.message).not.toMatch(/[\u4e00-\u9fff]/)
     for (const name of [
       'not_found', 'knowledge_unavailable', 'secure_transport_required', 'origin_rejected', 'login_required', 'session_required',
-      'password_change_required', 'role_required', 'invalid_request', 'invalid_file', 'file_too_large', 'invalid_passphrase',
-      'passphrase_reused', 'rate_limited', 'busy', 'library_exists', 'library_pending', 'document_limit', 'duplicate_file',
+      'password_change_required', 'role_required', 'invalid_request', 'invalid_file', 'file_too_large',
+      'rate_limited', 'busy', 'library_exists', 'library_pending', 'document_limit', 'duplicate_file',
       'revision_conflict', 'bad_response', 'unauthorized', 'forbidden', 'unsupported_file',
     ]) {
       const message = knowledgeErrorMessage(code(name), '兜底文案')
@@ -198,8 +150,8 @@ describe('错误文案', () => {
     expect(knowledgeErrorMessage('not an error', '兜底')).toBe('兜底')
   })
 
-  it('不再放行的错误：私人库锁定时服务端给的是 not_found，它与登录失效等都算访问丢失', () => {
-    for (const name of ['not_found', 'invalid_passphrase', 'login_required', 'session_required', 'password_change_required', 'role_required']) {
+  it('不再放行的错误：not_found 与登录失效等都算访问丢失', () => {
+    for (const name of ['not_found', 'login_required', 'session_required', 'password_change_required', 'role_required']) {
       expect(isAccessLostError(code(name)), name).toBe(true)
     }
     for (const name of ['revision_conflict', 'library_pending', 'rate_limited', 'invalid_file', 'knowledge_unavailable']) {
@@ -222,7 +174,7 @@ describe('请求代次', () => {
     expect(lane.isCurrent(lane.begin())).toBe(true)
   })
 
-  it('写入只看内容代次：切库、锁定、退出登录之前的写入结果不再生效', () => {
+  it('写入只看内容代次：切库、退出登录之前的写入结果不再生效', () => {
     const lane = createRequestLane()
     const token = lane.token()
     expect(lane.isLive(token)).toBe(true)
@@ -243,16 +195,6 @@ describe('请求代次', () => {
   })
 })
 
-describe('解锁到期', () => {
-  it('没有到期时刻或无效时不排定时器；给出剩余毫秒数', () => {
-    expect(unlockRemainingMs(undefined, 1000)).toBeNull()
-    expect(unlockRemainingMs(Number.NaN, 1000)).toBeNull()
-    expect(unlockRemainingMs(1800, 1000)).toBe(800)
-    expect(unlockRemainingMs(1000, 1800)).toBe(-800)
-    expect(unlockRemainingMs(1800.2, 1000)).toBe(801)
-  })
-})
-
 describe('弹窗关闭后的焦点去处', () => {
   // 静态渲染的环境没有布局：用替身按「当前宽度下看不看得见」区分两套布局里的同一个入口。
   const node = (value: string, visible: boolean, disabled = false) => ({
@@ -266,18 +208,19 @@ describe('弹窗关闭后的焦点去处', () => {
   }
   const heading = () => ({ dataset: {}, disabled: false, getClientRects: () => [] }) as unknown as HTMLElement
 
-  it('取消时交给当前看得见的入口，不管它在表格里还是列表里；入口被禁用就交给区域标题', () => {
-    const wide = node('library-unlock', true)
-    const narrow = node('library-unlock', false)
-    expect(dialogFocusTarget(page(wide, narrow).root, null, 'library-unlock', heading())).toBe(wide)
-    expect(dialogFocusTarget(page(narrow, wide).root, null, 'library-unlock', heading())).toBe(wide)
+  it('取消时交给当前看得见的删除入口，不管它在表格里还是列表里；入口被禁用就交给区域标题', () => {
+    const entry = documentRemoveEntry('d1')
+    const wide = node(entry, true)
+    const narrow = node(entry, false)
+    expect(dialogFocusTarget(page(wide, narrow).root, null, entry, heading())).toBe(wide)
+    expect(dialogFocusTarget(page(narrow, wide).root, null, entry, heading())).toBe(wide)
     const title = heading()
-    expect(dialogFocusTarget(page(node('library-unlock', true, true)).root, null, 'library-unlock', title)).toBe(title)
+    expect(dialogFocusTarget(page(node(entry, true, true)).root, null, entry, title)).toBe(title)
   })
 
   it('成功后的指定去处优先；删除已提交或那一行已经不在时没有入口，交给区域标题', () => {
     const after = heading()
-    expect(dialogFocusTarget(page(node('library-open', true)).root, after, 'library-open', null)).toBe(after)
+    expect(dialogFocusTarget(page(node('document-remove:d1', true)).root, after, 'document-remove:d1', null)).toBe(after)
     const title = heading()
     expect(dialogFocusTarget(page().root, null, null, title)).toBe(title)
     expect(dialogFocusTarget(page().root, null, 'document-remove:d1', title)).toBe(title)
@@ -285,21 +228,21 @@ describe('弹窗关闭后的焦点去处', () => {
     expect(dialogFocusTarget(page().root, null, null, null)).toBeNull()
   })
 
-  it('入口名要整个相等：前缀相同的另一份资料、另一种入口都不算', () => {
+  it('入口名要整个相等：前缀相同的另一份资料不算', () => {
     const other = node('document-remove:d10', true)
     const own = node('document-remove:d1', false)
     expect(visibleEntry(page(other, own).root, documentRemoveEntry('d1'))).toBe(own)
-    expect(visibleEntry(page(node('library-unlock', true)).root, libraryEntry('open'))).toBeNull()
+    expect(visibleEntry(page(other).root, documentRemoveEntry('d1'))).toBeNull()
   })
 
   it('都没有布局信息时取第一个，查找用统一的属性名', () => {
-    const first = node('library-open', false)
-    const second = node('library-open', false)
+    const entry = documentRemoveEntry('d1')
+    const first = node(entry, false)
+    const second = node(entry, false)
     const { root, selectors } = page(first, second)
-    expect(visibleEntry(root, 'library-open')).toBe(first)
+    expect(visibleEntry(root, entry)).toBe(first)
     expect(selectors).toEqual([`[${KNOWLEDGE_ENTRY_ATTR}]`])
     expect(KNOWLEDGE_ENTRY_ATTR).toBe('data-knowledge-entry')
-    expect([libraryEntry('open'), libraryEntry('unlock'), libraryEntry('change')]).toEqual(['library-open', 'library-unlock', 'library-change'])
     expect(documentRemoveEntry('d1')).toBe('document-remove:d1')
   })
 })

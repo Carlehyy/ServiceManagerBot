@@ -69,10 +69,6 @@ function body(value: unknown, keys: readonly string[]) {
   if (!isObject(value) || !onlyKeys(value, keys)) return invalid()
   return value
 }
-function passphrase(value: unknown): string {
-  if (!limitedText(value, 12, 128) || value.trim() !== value) return invalid()
-  return value
-}
 function libraryId(value: unknown): string {
   if (!isLocalId(value)) throw new KnowledgeError("not_found")
   return value
@@ -168,25 +164,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
   })
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, content, done) => done(null, content))
 
-  app.get(`${MEMBER_ROOT}/libraries`, memberRoute, (req) => ({ ok: true, ...service.list(actor(req)) }))
-  app.post(`${MEMBER_ROOT}/private/open`, secretRoute, async (req) => {
-    await service.openPrivate(actor(req), passphrase(body(req.body, ["passphrase"]).passphrase))
-    return { ok: true }
-  })
-  app.post(`${MEMBER_ROOT}/private/unlock`, secretRoute, (req) => {
-    service.unlockPrivate(actor(req), passphrase(body(req.body, ["passphrase"]).passphrase))
-    return { ok: true }
-  })
-  app.post(`${MEMBER_ROOT}/private/lock`, secretRoute, (req) => {
-    body(req.body ?? {}, [])
-    service.lockPrivate(actor(req))
-    return { ok: true }
-  })
-  app.post(`${MEMBER_ROOT}/private/change-passphrase`, secretRoute, (req) => {
-    const data = body(req.body, ["currentPassphrase", "newPassphrase"])
-    service.changePassphrase(actor(req), passphrase(data.currentPassphrase), passphrase(data.newPassphrase))
-    return { ok: true }
-  })
+  app.get(`${MEMBER_ROOT}/libraries`, memberRoute, async (req) => ({ ok: true, ...(await service.list(actor(req))) }))
   app.get<{ Params: LibParams }>(DOCS, memberRoute, async (req) => ({
     ok: true, documents: await service.documents(actor(req), libraryId(req.params.libraryId)),
   }))

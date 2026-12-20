@@ -1,11 +1,11 @@
 /**
  * 成员知识库页的展示部件（无状态）：
- * - LibrariesFrame：知识库列表（Frame stack 的第一层），私人库在首位并带设置口令 / 解锁入口。
+ * - LibrariesFrame：知识库列表（Frame stack 的第一层），私人库在首位，建好后可直接选中使用。
  * - LibraryFrame：选中的知识库（第二层），页头放可见范围说明与操作，正文是检索与资料两个面板。
  * 三态都由各数据区自己负责：骨架、就地错误加重试、空态。
  */
 import type { ReactNode } from 'react'
-import { Download, FileUp, KeyRound, Library, Lock, LockOpen, Search, SearchX, Trash2, Upload } from 'lucide-react'
+import { Download, FileUp, Library, Search, SearchX, Trash2, Upload } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -19,7 +19,7 @@ import type { KnowledgeDocument, KnowledgeLibrary, KnowledgeSearchResult } from 
 import {
   documentStatusView, documentRemoveEntry, formatBytes, KNOWLEDGE_DOCUMENT_LIMIT,
   KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_FILE_TYPE_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel,
-  libraryEntry, libraryKindLabel, libraryScopeText, type LibraryRowModel, type MemberOperation,
+  libraryKindLabel, libraryScopeText, type LibraryRowModel, type MemberOperation,
 } from './memberFlow'
 
 const Dash = () => <span aria-hidden="true" className="text-xs text-muted-foreground">—</span>
@@ -44,11 +44,9 @@ export interface LibrariesFrameProps {
   busy: boolean
   onRetry: () => void
   onUse: (library: KnowledgeLibrary) => void
-  onOpen: () => void
-  onUnlock: () => void
 }
 
-export function LibrariesFrame({ rows, loading, loadError, refreshError, refreshing, busy, onRetry, onUse, onOpen, onUnlock }: LibrariesFrameProps) {
+export function LibrariesFrame({ rows, loading, loadError, refreshError, refreshing, busy, onRetry, onUse }: LibrariesFrameProps) {
   return <Frame>
     <FrameHeader>
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -73,8 +71,8 @@ export function LibrariesFrame({ rows, loading, loadError, refreshError, refresh
               <AlertAction><RetryButton disabled={refreshing} spinning={refreshing} onClick={onRetry} /></AlertAction>
             </Alert>
           : <>
-              <div className="hidden lg:block"><LibraryTable rows={rows} busy={busy} onUse={onUse} onOpen={onOpen} onUnlock={onUnlock} /></div>
-              <LibraryList rows={rows} busy={busy} onUse={onUse} onOpen={onOpen} onUnlock={onUnlock} />
+              <div className="hidden lg:block"><LibraryTable rows={rows} busy={busy} onUse={onUse} /></div>
+              <LibraryList rows={rows} busy={busy} onUse={onUse} />
             </>}
     </FramePanel>
   </Frame>
@@ -94,36 +92,23 @@ function LibrariesSkeleton() {
   </div>
 }
 
-function libraryRowAction(row: LibraryRowModel, busy: boolean, handlers: Pick<LibrariesFrameProps, 'onUse' | 'onOpen' | 'onUnlock'>): ReactNode {
-  const library = row.library
-  switch (row.action) {
-    case 'current':
-      return <Badge variant="primary-light">使用中</Badge>
-    case 'open':
-      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('open')} onClick={handlers.onOpen}>设置口令</Button>
-    case 'unlock':
-      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('unlock')} onClick={handlers.onUnlock}>
-        <LockOpen data-icon="inline-start" aria-hidden />解锁
-      </Button>
-    case 'select':
-      return library
-        ? <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`使用：${row.name}`} onClick={() => handlers.onUse(library)}>使用</Button>
-        : <Dash />
-    default:
-      return <Dash />
-  }
+function libraryRowAction(row: LibraryRowModel, busy: boolean, onUse: LibrariesFrameProps['onUse']): ReactNode {
+  if (row.action === 'current') return <Badge variant="primary-light">使用中</Badge>
+  return row.action === 'select' && row.library
+    ? <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`使用：${row.name}`} onClick={() => onUse(row.library!)}>使用</Button>
+    : <Dash />
 }
 
-type LibraryRowsProps = Pick<LibrariesFrameProps, 'rows' | 'busy' | 'onUse' | 'onOpen' | 'onUnlock'>
+type LibraryRowsProps = Pick<LibrariesFrameProps, 'rows' | 'busy' | 'onUse'>
 
 /** 窄屏把类型、权限和操作放回所属条目，不需要在表格里横向找按钮。 */
-function LibraryList({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps) {
+function LibraryList({ rows, busy, onUse }: LibraryRowsProps) {
   return <ul role="list" aria-label="知识库列表" className="min-w-0 divide-y divide-border lg:hidden">
     {rows.map(row => <li key={row.key} aria-current={row.action === 'current' ? 'true' : undefined}
       className="flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="min-w-0 wrap-anywhere text-sm font-medium">{row.name}</span>
-        {row.action !== 'none' && libraryRowAction(row, busy, { onUse, onOpen, onUnlock })}
+        {row.action !== 'none' && libraryRowAction(row, busy, onUse)}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">{libraryKindLabel(row.kind)}</Badge>
@@ -135,7 +120,7 @@ function LibraryList({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps) 
   </ul>
 }
 
-function LibraryTable({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps) {
+function LibraryTable({ rows, busy, onUse }: LibraryRowsProps) {
   return <Table className="min-w-[560px]">
     <TableCaption className="sr-only">知识库列表</TableCaption>
     <TableHeader><TableRow>
@@ -157,9 +142,9 @@ function LibraryTable({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps)
           </TableCell>
           <TableCell><Badge variant="outline">{libraryKindLabel(row.kind)}</Badge></TableCell>
           <TableCell>{row.canManage === null ? <Dash /> : libraryAccessLabel(row.canManage)}</TableCell>
-          {/* 状态徽章在列表里逐行重复：已解锁、已锁定、待设置口令都用中性色，只有暂不可用需要被看见。 */}
+          {/* 状态徽章在列表里逐行重复：可用的私人库用中性色，只有暂不可用需要被看见。 */}
           <TableCell>{row.state ? <Badge variant={row.state.variant}>{row.state.label}</Badge> : <Dash />}</TableCell>
-          <TableCell className="text-right">{libraryRowAction(row, busy, { onUse, onOpen, onUnlock })}</TableCell>
+          <TableCell className="text-right">{libraryRowAction(row, busy, onUse)}</TableCell>
         </TableRow>
       })}
     </TableBody>
@@ -170,21 +155,16 @@ function LibraryTable({ rows, busy, onUse, onOpen, onUnlock }: LibraryRowsProps)
 
 export interface LibraryFrameProps {
   library: KnowledgeLibrary | null
-  /** 私人库已解锁时的到期时刻（epoch 毫秒）。 */
-  expiresAt?: number
   busy: boolean
   pending: MemberOperation
   /** 上传入口不可用的原因（例如已达上限）；空串表示可以上传。 */
   uploadBlocked: boolean
   operationError: string
-  onLock: () => void
-  onChangePassphrase: () => void
   onUpload: () => void
   children?: ReactNode
 }
 
-export function LibraryFrame({ library, expiresAt, busy, pending, uploadBlocked, operationError, onLock, onChangePassphrase, onUpload, children }: LibraryFrameProps) {
-  const isPrivate = library?.kind === 'private'
+export function LibraryFrame({ library, busy, pending, uploadBlocked, operationError, onUpload, children }: LibraryFrameProps) {
   return <Frame>
     <FrameHeader>
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -198,19 +178,10 @@ export function LibraryFrame({ library, expiresAt, busy, pending, uploadBlocked,
             </>}
           </div>
           <FrameDescription>{library
-            ? libraryScopeText(library, expiresAt)
+            ? libraryScopeText(library)
             : '在上方选择知识库后，可以检索片段、下载原文；可维护的库还能上传和删除资料。'}</FrameDescription>
         </div>
         {library && <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {isPrivate && <>
-            <Button type="button" variant="outline" disabled={busy} data-knowledge-entry={libraryEntry('change')} onClick={onChangePassphrase}>
-              <KeyRound data-icon="inline-start" aria-hidden />修改口令
-            </Button>
-            <Button type="button" variant="outline" disabled={busy} onClick={onLock}>
-              {pending === 'lock' ? <Spinner data-icon="inline-start" /> : <Lock data-icon="inline-start" aria-hidden />}
-              {pending === 'lock' ? '正在锁定…' : '锁定'}
-            </Button>
-          </>}
           {library.canManage && <Button type="button" disabled={busy || uploadBlocked} onClick={onUpload}>
             {pending === 'upload' ? <Spinner data-icon="inline-start" /> : <Upload data-icon="inline-start" aria-hidden />}
             {pending === 'upload' ? '正在上传…' : '上传资料'}
@@ -227,7 +198,7 @@ export function LibraryFrame({ library, expiresAt, busy, pending, uploadBlocked,
     {library
       ? children
       : <FramePanel>
-          <EmptyState icon={<Library aria-hidden />} title="选择一个知识库" desc="私人库需要先设置口令或解锁；共享库由平台管理员授权后出现在这里。" />
+          <EmptyState icon={<Library aria-hidden />} title="选择一个知识库" desc="从上方选择一个知识库；共享库由平台管理员授权后出现在这里。" />
         </FramePanel>}
   </Frame>
 }
