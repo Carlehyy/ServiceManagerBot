@@ -21,6 +21,7 @@ import {
   deleteSharedAppRecord, listSharedAppRecords, sharedAppsErrorMessage, submitSharedAppRecord,
   updateSharedAppRecord, type SharedApp, type SharedAppField, type SharedAppRecord,
 } from './sharedAppsApi'
+import { HotTopicsPanel } from '../community/hot-topics/HotTopicsPanel'
 import { emptyRecordValues, isValidRecordInput, showsRecordForm } from './sharedAppsFlow'
 
 const RECORD_PAGE_SIZE = 20
@@ -53,13 +54,15 @@ function RecordField({ field, value, invalid, onChange }: {
   </Field>
 }
 
-export function SharedAppDetail({ app, onBack, onEdit, onPublishChange, onRefreshApp }: {
+interface SharedAppDetailProps {
   app: SharedApp
   onBack: () => void
   onEdit: () => void
   onPublishChange: (app: SharedApp, published: boolean) => Promise<void>
   onRefreshApp: (id: string) => Promise<SharedApp | null>
-}) {
+}
+
+function SharedAppFormDetail({ app, onBack, onEdit, onPublishChange, onRefreshApp }: SharedAppDetailProps) {
   const [records, setRecords] = useState<SharedAppRecord[]>([])
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -247,4 +250,35 @@ export function SharedAppDetail({ app, onBack, onEdit, onPublishChange, onRefres
       </AlertDialogContent>
     </AlertDialog>
   </div>
+}
+
+function SharedAppHotTopicsDetail({ app, onBack, onEdit, onPublishChange }: Omit<SharedAppDetailProps, 'onRefreshApp'>) {
+  return <div className="flex min-w-0 flex-col gap-4">
+    <PageHead title={app.name} desc={app.description || (app.published ? '团队成员可以在这里查看 AI Hot 热点资讯' : '自己使用的热点资讯页；开启共享后团队成员可以查看')} right={
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" onClick={onBack}><ArrowLeft data-icon="inline-start" />返回应用</Button>
+        {app.ownedByMe && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑应用</Button>}
+        {app.ownedByMe && <Button type="button" variant={app.published ? 'outline' : 'default'} onClick={() => void onPublishChange(app, !app.published)}>
+          {app.published ? '关闭共享' : '开启共享'}
+        </Button>}
+      </div>
+    } />
+    {!app.published && <Alert variant="warning">
+      <AlertTitle>私人应用</AlertTitle>
+      <AlertDescription>应用目前只有你自己可以使用；开启共享后，团队成员就能在这里查看热点资讯。</AlertDescription>
+    </Alert>}
+    <Frame>
+      <FrameHeader className="gap-1">
+        <FrameTitle role="heading" aria-level={2}>AI Hot 热点资讯</FrameTitle>
+        <FrameDescription>来自 AI Hot 官方开放接口，点击条目会在新标签页打开 AI Hot 详情。</FrameDescription>
+      </FrameHeader>
+      <FramePanel><HotTopicsPanel /></FramePanel>
+    </Frame>
+  </div>
+}
+
+export function SharedAppDetail(props: SharedAppDetailProps) {
+  return props.app.kind === 'aihot'
+    ? <SharedAppHotTopicsDetail app={props.app} onBack={props.onBack} onEdit={props.onEdit} onPublishChange={props.onPublishChange} />
+    : <SharedAppFormDetail {...props} />
 }

@@ -1,8 +1,20 @@
-import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
+import type { SharedApp, SharedAppField, SharedAppKind, SharedAppRecord } from './sharedAppsApi'
 
 export const FIELD_TYPE_LABELS = {
   text: '短文本', number: '数字', date: '日期', select: '单选',
 } as const
+
+export const SHARED_APP_KIND_LABELS = {
+  form: '表单 / 清单', aihot: 'AI Hot 热点资讯',
+} as const satisfies Record<SharedAppKind, string>
+
+export function sharedAppKindLabel(kind: SharedAppKind): string {
+  return SHARED_APP_KIND_LABELS[kind] ?? SHARED_APP_KIND_LABELS.form
+}
+
+export function sharedAppOpenLabel(kind: SharedAppKind): string {
+  return kind === 'aihot' ? '查看热点' : '开始使用'
+}
 
 export const SHARED_APP_QUERY_KEY = 'app'
 
@@ -54,10 +66,18 @@ export function sharedAppStatusLabel(app: Pick<SharedApp, 'published' | 'ownedBy
   return app.ownedByMe ? '私人' : '已关闭共享'
 }
 
+export type SharedAppStatusVariant = 'success-light' | 'info-light' | 'warning-light'
+
+export function sharedAppStatusVariant(app: Pick<SharedApp, 'published' | 'ownedByMe'>): SharedAppStatusVariant {
+  if (app.published) return 'success-light'
+  return app.ownedByMe ? 'info-light' : 'warning-light'
+}
+
 export function formatSharedAppTime(seconds: number): string {
   const date = new Date(seconds * 1000)
   if (!Number.isFinite(date.getTime())) return '—'
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 export function isValidRecordInput(fields: readonly SharedAppField[], values: Record<string, string>): boolean {

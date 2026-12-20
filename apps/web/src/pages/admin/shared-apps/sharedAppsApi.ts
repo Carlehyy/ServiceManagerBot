@@ -1,6 +1,7 @@
 import { api, ApiError } from '@/lib/api'
 
 export type SharedAppFieldType = 'text' | 'number' | 'date' | 'select'
+export type SharedAppKind = 'form' | 'aihot'
 export interface SharedAppField {
   id: string
   label: string
@@ -10,6 +11,7 @@ export interface SharedAppField {
 }
 export interface SharedApp {
   id: string
+  kind: SharedAppKind
   name: string
   description: string
   fields: SharedAppField[]
@@ -37,7 +39,7 @@ export async function listSharedApps(): Promise<SharedApp[]> {
   return result.apps
 }
 
-export async function createSharedApp(input: Pick<SharedApp, 'name' | 'description' | 'fields'>): Promise<SharedApp> {
+export async function createSharedApp(input: Pick<SharedApp, 'kind' | 'name' | 'description' | 'fields'>): Promise<SharedApp> {
   const result = await api<{ app: SharedApp }>('POST', ROOT, input)
   return result.app
 }

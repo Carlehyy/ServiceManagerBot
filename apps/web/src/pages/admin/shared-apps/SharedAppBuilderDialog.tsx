@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
 import { Spinner } from '@/components/spinner'
 import { RequiredMark } from '@/components/required-mark'
 import { DialogContent } from '@/components/dialog-content'
@@ -11,18 +12,20 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import type { SharedApp, SharedAppField, SharedAppFieldType } from './sharedAppsApi'
-import { FIELD_TYPE_LABELS } from './sharedAppsFlow'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import type { SharedApp, SharedAppField, SharedAppFieldType, SharedAppKind } from './sharedAppsApi'
+import { FIELD_TYPE_LABELS, SHARED_APP_KIND_LABELS, sharedAppKindLabel } from './sharedAppsFlow'
 
 interface FieldDraft { id: string; label: string; type: SharedAppFieldType; required: boolean; optionsText: string }
-interface BuilderDraft { name: string; description: string; fields: FieldDraft[] }
+interface BuilderDraft { kind: SharedAppKind; name: string; description: string; fields: FieldDraft[] }
 
 const DEFAULT_FIELD: FieldDraft = { id: 'field_1', label: '', type: 'text', required: true, optionsText: '' }
-const EMPTY_DRAFT: BuilderDraft = { name: '', description: '', fields: [DEFAULT_FIELD] }
+const EMPTY_DRAFT: BuilderDraft = { kind: 'form', name: '', description: '', fields: [DEFAULT_FIELD] }
 
 function toDraft(app?: SharedApp): BuilderDraft {
   if (!app) return { ...EMPTY_DRAFT, fields: [{ ...DEFAULT_FIELD }] }
   return {
+    kind: app.kind,
     name: app.name,
     description: app.description,
     fields: app.fields.map(field => ({ ...field, optionsText: field.options?.join('、') ?? '' })),
@@ -41,6 +44,7 @@ function toFields(fields: FieldDraft[]): SharedAppField[] {
 
 function validDraft(draft: BuilderDraft): boolean {
   if (!draft.name.trim() || draft.name.trim().length > 60 || draft.description.length > 300) return false
+  if (draft.kind === 'aihot') return true
   if (!draft.fields.length || draft.fields.length > 12) return false
   const ids = new Set<string>()
   return draft.fields.every((field, index) => {
@@ -59,7 +63,7 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
   error: string
   app: SharedApp | null
   onOpenChange: (open: boolean) => void
-  onSave: (input: Pick<SharedApp, 'name' | 'description' | 'fields'>) => Promise<void>
+  onSave: (input: Pick<SharedApp, 'kind' | 'name' | 'description' | 'fields'>) => Promise<void>
   returnFocusTo?: () => HTMLElement | null
 }) {
   const [draft, setDraft] = useState<BuilderDraft>(() => toDraft(app ?? undefined))
@@ -79,7 +83,12 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
     event.preventDefault()
     setSubmitted(true)
     if (busy || !validDraft(draft)) return
-    await onSave({ name: draft.name.trim(), description: draft.description.trim(), fields: toFields(draft.fields) })
+    await onSave({
+      kind: draft.kind,
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+      fields: draft.kind === 'aihot' ? [] : toFields(draft.fields),
+    })
   }
 
   return <Dialog open={open} onOpenChange={nextOpen => { if (!nextOpen && busy) return; onOpenChange(nextOpen) }}>
@@ -87,23 +96,45 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
 
       <DialogHeader>
         <DialogTitle>{app ? '编辑应用' : '创建轻量应用'}</DialogTitle>
-        <DialogDescription>{app ? '修改应用名称、用途和要收集的信息；已经提交的记录保持不变。' : '创建自己使用的小工具；默认是私人应用，开启共享后平台成员都能查看和提交记录。'}</DialogDescription>
+        <DialogDescription>{app
+          ? app.kind === 'aihot' ? '修改应用名称和用途说明；共享状态保持不变。' : '修改应用名称、用途和要收集的信息；已经提交的记录保持不变。'
+          : '创建自己使用的小工具或资讯页；默认是私人应用，开启共享后平台成员都能使用。'}</DialogDescription>
       </DialogHeader>
       <form onSubmit={event => void submit(event)} noValidate className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <FieldGroup>
+          <Field>
+            <FieldLabel>应用类型</FieldLabel>
+            {app
+              ? <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline">{sharedAppKindLabel(app.kind)}</Badge>
+                <span className="text-xs text-muted-foreground">应用类型创建后不能修改</span>
+              </div>
+              : <>
+                <ToggleGroup type="single" value={draft.kind} variant="outline" spacing={0} disabled={busy} aria-label="应用类型"
+                  onValueChange={value => { if (value === 'form' || value === 'aihot') setDraft(current => ({ ...current, kind: value })) }}>
+                  <ToggleGroupItem value="form">{SHARED_APP_KIND_LABELS.form}</ToggleGroupItem>
+                  <ToggleGroupItem value="aihot">{SHARED_APP_KIND_LABELS.aihot}</ToggleGroupItem>
+                </ToggleGroup>
+                <FieldDescription>{draft.kind === 'aihot'
+                  ? '在应用内打开 AI Hot 热点资讯页面，不需要配置字段；同样可以开启共享给团队。'
+                  : '配置要收集的信息，成员提交并共享记录。'}</FieldDescription>
+              </>}
+          </Field>
           <Field data-invalid={submitted && !draft.name.trim()}>
             <FieldLabel htmlFor="shared-app-name">应用名称<RequiredMark /></FieldLabel>
             <Input id="shared-app-name" autoFocus value={draft.name} maxLength={60} disabled={busy}
-              placeholder="例如：交接事项收集" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+              placeholder={draft.kind === 'aihot' ? '例如：AI 热点资讯' : '例如：交接事项收集'}
+              onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
             {submitted && !draft.name.trim() && <FieldError>请输入应用名称</FieldError>}
           </Field>
           <Field>
             <FieldLabel htmlFor="shared-app-description">用途说明</FieldLabel>
             <Textarea id="shared-app-description" value={draft.description} maxLength={300} disabled={busy}
-              placeholder="说明这个应用用来记录什么" onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} />
+              placeholder={draft.kind === 'aihot' ? '说明这个资讯页给谁看、什么时候打开' : '说明这个应用用来记录什么'}
+              onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} />
             <FieldDescription>用一句话说明什么时候使用</FieldDescription>
           </Field>
-          <div className="flex flex-col gap-3" aria-label="应用字段">
+          {draft.kind === 'form' && <div className="flex flex-col gap-3" aria-label="应用字段">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-medium">要收集的信息</p>
               <Button type="button" variant="outline" disabled={busy || draft.fields.length >= 12} onClick={() => setDraft(current => ({
@@ -143,7 +174,7 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
               </Field>
             </div>)}
             {submitted && !validDraft(draft) && <FieldError>请检查名称、字段和单选选项，单选至少需要 2 个不同选项</FieldError>}
-          </div>
+          </div>}
           {error && <Alert variant="destructive"><AlertTitle>保存失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>

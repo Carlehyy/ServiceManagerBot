@@ -1,6 +1,7 @@
 import type { SharedApp } from "./shared-apps-store.js"
 
 export type SharedAppFieldType = "text" | "number" | "date" | "select"
+export type SharedAppKind = "form" | "aihot"
 export interface SharedAppField {
   id: string
   label: string
@@ -24,6 +25,7 @@ export const SHARED_APP_RECORD_MAX_COUNT = 20_000
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const FIELD_TYPES: readonly SharedAppFieldType[] = ["text", "number", "date", "select"]
+const APP_KINDS: readonly SharedAppKind[] = ["form", "aihot"]
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
 const DECIMAL_RE = /^-?\d+(?:\.\d+)?$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -57,8 +59,15 @@ function normalizedOptions(value: unknown): string[] | null {
   return options
 }
 
+export function normalizeSharedAppKind(value: unknown): SharedAppKind | null {
+  return typeof value === "string" && APP_KINDS.includes(value as SharedAppKind) ? value as SharedAppKind : null
+}
+
 /** 解析、校验并规范化应用字段；持久化和入站请求共用这套规则。 */
-export function normalizeSharedAppFields(value: unknown): SharedAppField[] | null {
+export function normalizeSharedAppFields(value: unknown, kind: SharedAppKind = "form"): SharedAppField[] | null {
+  const normalizedKind = normalizeSharedAppKind(kind)
+  if (!normalizedKind) return null
+  if (normalizedKind === "aihot") return Array.isArray(value) && value.length === 0 ? [] : null
   if (!Array.isArray(value) || value.length < 1 || value.length > SHARED_APP_FIELD_MAX) return null
   const ids = new Set<string>()
   const fields: SharedAppField[] = []
@@ -90,12 +99,24 @@ export function validateSharedAppFields(value: unknown): value is SharedAppField
   return normalizeSharedAppFields(value) !== null
 }
 
-export function normalizeSharedAppInput(value: unknown): { name: string; description: string; fields: SharedAppField[] } | null {
-  if (!isObject(value) || !exactKeys(value, ["name", "description", "fields"])) return null
+/** 创建时允许 kind（缺省为表单，兼容旧客户端）；编辑时传入 existingKind，应用类型创建后不可更改。 */
+export function normalizeSharedAppInput(
+  value: unknown,
+  existingKind?: SharedAppKind,
+): { kind: SharedAppKind; name: string; description: string; fields: SharedAppField[] } | null {
+  if (!isObject(value)) return null
+  const keys = existingKind === undefined
+    ? (Object.hasOwn(value, "kind") ? ["kind", "name", "description", "fields"] : ["name", "description", "fields"])
+    : ["name", "description", "fields"]
+  if (!exactKeys(value, keys)) return null
+  const kind = existingKind === undefined
+    ? (Object.hasOwn(value, "kind") ? normalizeSharedAppKind(value.kind) : "form")
+    : normalizeSharedAppKind(existingKind)
+  if (!kind) return null
   if (!validText(value.name, SHARED_APP_NAME_MAX) || !validText(value.description, SHARED_APP_DESCRIPTION_MAX, true)) return null
-  const fields = normalizeSharedAppFields(value.fields)
+  const fields = normalizeSharedAppFields(value.fields, kind)
   if (!fields) return null
-  return { name: value.name.trim(), description: value.description.trim(), fields }
+  return { kind, name: value.name.trim(), description: value.description.trim(), fields }
 }
 
 function validDate(value: string): boolean {
@@ -138,13 +159,14 @@ export function validateStoredSharedApp(app: unknown): app is SharedApp {
   if (!isObject(app)) return false
   const ownerId = app.ownerId
   const revision = app.revision
-  if (typeof app.id !== "string" || !UUID_RE.test(app.id)
+  const kind = normalizeSharedAppKind(app.kind)
+  if (!kind || typeof app.id !== "string" || !UUID_RE.test(app.id)
     || !positiveSafeInteger(ownerId)
     || !validText(app.name, SHARED_APP_NAME_MAX) || !validText(app.description, SHARED_APP_DESCRIPTION_MAX, true)
     || typeof app.published !== "boolean" || !positiveSafeInteger(revision)
     || typeof app.createdAt !== "number" || !Number.isFinite(app.createdAt)
     || typeof app.updatedAt !== "number" || !Number.isFinite(app.updatedAt)) return false
-  return normalizeSharedAppFields(app.fields) !== null
+  return normalizeSharedAppFields(app.fields, kind) !== null
 }
 
 export function validateStoredSharedAppRecord(record: unknown): record is {

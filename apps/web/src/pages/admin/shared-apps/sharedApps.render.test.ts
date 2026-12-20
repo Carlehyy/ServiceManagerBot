@@ -9,7 +9,7 @@ import pageSource from './SharedAppsPage.tsx?raw'
 import detailSource from './SharedAppDetail.tsx?raw'
 
 const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
-  id: 'app-1', name: '团队交接事项', description: '团队交接时登记待办事项和负责人',
+  id: 'app-1', kind: 'form', name: '团队交接事项', description: '团队交接时登记待办事项和负责人',
   fields: [{ id: 'field_1', label: '事项内容', type: 'text', required: true }],
   published: true, revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 2, ...patch,
 })
@@ -52,6 +52,14 @@ describe('轻量应用页面静态渲染', () => {
     const archived = card({ published: false, ownedByMe: false, hasMyRecord: true })
     expect(archived).toContain('已关闭共享')
     expect(archived).not.toContain('开启共享')
+
+    const hotTopics = card({ kind: 'aihot', fields: [], published: true, ownedByMe: true })
+    expect(hotTopics).toContain('查看热点')
+    expect(hotTopics).toContain('热点资讯')
+    expect(hotTopics).toContain('AI Hot')
+    expect(hotTopics).not.toContain('开始使用')
+    expect(hotTopics).not.toContain('字段')
+    expect(hotTopics).not.toContain('未提交')
   })
 
   it('创建者和团队成员看到不同的操作入口', () => {
@@ -71,6 +79,17 @@ describe('轻量应用页面静态渲染', () => {
     expect(draft).toContain('私人应用')
     expect(draft).toContain('开启共享')
     expect(draft).toContain('提交记录')
+  })
+
+  it('AI Hot 热点资讯应用展示热点资讯页，不展示记录表单和记录列表', () => {
+    const html = detail({ kind: 'aihot', fields: [], published: true, ownedByMe: true })
+    expect(html).toContain('AI Hot 热点资讯')
+    expect(html).toContain('来自 AI Hot 官方开放接口')
+    expect(html).toContain('正在加载热点话题')
+    expect(html).toContain('返回应用')
+    expect(html).toContain('编辑应用')
+    expect(html).not.toContain('提交记录')
+    expect(html).not.toContain('团队记录')
   })
 
   it('关闭共享后的历史贡献者只看自己的历史记录，不能再新增记录', () => {

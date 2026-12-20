@@ -30,8 +30,8 @@ function AppSection({ id, title, desc, apps, pendingAppId, onOpen, onPublish }: 
 }) {
   return <section aria-labelledby={id} className="flex flex-col gap-3">
     <div className="flex flex-wrap items-center gap-2">
-      <h2 id={id} className="text-sm font-medium">{title}</h2>
-      <Badge variant="outline">{apps.length}</Badge>
+      <h2 id={id} className="text-base font-semibold tracking-tight">{title}</h2>
+      <Badge variant="outline" radius="full">{apps.length}</Badge>
     </div>
     {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
     <AppGrid apps={apps} pendingAppId={pendingAppId} onOpen={onOpen} onPublish={onPublish} />
@@ -107,13 +107,13 @@ export function SharedAppsPage() {
     setSelectedFromUrl(null, 'replace')
   }, [setSelectedFromUrl])
 
-  const saveApp = async (input: Pick<SharedApp, 'name' | 'description' | 'fields'>) => {
+  const saveApp = async (input: Pick<SharedApp, 'kind' | 'name' | 'description' | 'fields'>) => {
     if (operationLock.current) return
     operationLock.current = true
     setSaving(true)
     setBuilderError('')
     try {
-      const next = editing ? await updateSharedApp({ ...editing, ...input }) : await createSharedApp(input)
+      const next = editing ? await updateSharedApp({ ...editing, ...input, kind: editing.kind }) : await createSharedApp(input)
       setApps(current => sortSharedApps([next, ...current.filter(app => app.id !== next.id)]))
       setSelectedFromUrl(next.id, editing ? 'replace' : 'push')
       setBuilderOpen(false)
@@ -176,7 +176,7 @@ export function SharedAppsPage() {
         <Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建应用</Button>
       </div>
     } />
-    <p className="text-sm text-muted-foreground">创建交接事项、信息收集或团队清单。应用默认只有自己可以使用；开启共享后，平台成员都能查看和提交记录。</p>
+    <p className="text-sm text-muted-foreground">创建交接事项、信息收集或团队清单，也可以创建 AI Hot 热点资讯页。应用默认只有自己可以使用；开启共享后，平台成员都能使用。</p>
     {loading && <div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>
       <div className={APP_GRID_CLASS}>{[0, 1, 2].map(item => <SharedAppCardSkeleton key={item} />)}</div></div>}
     {!loading && loadError && <Alert variant="destructive"><AlertTitle>应用目录加载失败</AlertTitle><AlertDescription>{loadError}</AlertDescription>
@@ -184,7 +184,7 @@ export function SharedAppsPage() {
         {refreshing && <Spinner data-icon="inline-start" />}重试
       </Button></AlertAction></Alert>}
     {!loading && !loadError && apps.length === 0 && <EmptyState icon={<Blocks />} title="还没有轻量应用"
-      desc="创建一个交接事项或信息收集工具，自己使用或开启共享给团队。"
+      desc="创建一个交接事项、信息收集工具或 AI Hot 热点资讯页，自己使用或开启共享给团队。"
       action={<Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建第一个应用</Button>} />}
     {!loading && !loadError && apps.length > 0 && <div className="flex flex-col gap-6">
       {published.length > 0 && <AppSection id="shared-apps-published-title" title="已共享" apps={published}

@@ -4,17 +4,20 @@ import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
   normalizeSharedAppFields,
+  normalizeSharedAppKind,
   normalizeSharedAppRecordValues,
   validateStoredSharedApp,
   validateStoredSharedAppRecord,
   type SharedAppField,
   type SharedAppFieldType,
+  type SharedAppKind,
 } from "./shared-apps-validation.js"
 
-export type { SharedAppField, SharedAppFieldType }
+export type { SharedAppField, SharedAppFieldType, SharedAppKind }
 export interface SharedApp {
   id: string
   ownerId: number
+  kind: SharedAppKind
   name: string
   description: string
   fields: SharedAppField[]
@@ -34,7 +37,7 @@ export interface SharedAppRecord {
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS shared_apps (
-  id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+  id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'form', name TEXT NOT NULL, description TEXT NOT NULL,
   fields_json TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
   created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
@@ -48,7 +51,7 @@ CREATE INDEX IF NOT EXISTS idx_shared_app_records_app ON shared_app_records(app_
 CREATE INDEX IF NOT EXISTS idx_shared_app_records_owner ON shared_app_records(app_id, owner_id, created_at DESC);
 `
 
-const DB_VERSION = 1
+const DB_VERSION = 2
 const MAX_BYTES = 128 * 1024 * 1024
 const MAX_APP_COUNT = 1000
 const MAX_RECORD_COUNT = 20_000
@@ -60,14 +63,16 @@ function appRow(value: unknown): SharedApp | null {
   if (!value || typeof value !== "object") return null
   const row = value as Record<string, unknown>
   try {
-    const fields = normalizeSharedAppFields(JSON.parse(String(row.fields_json)))
+    const kind = normalizeSharedAppKind(row.kind)
+    if (!kind) return null
+    const fields = normalizeSharedAppFields(JSON.parse(String(row.fields_json)), kind)
     if (!fields || typeof row.id !== "string" || !UUID_RE.test(row.id) || !Number.isSafeInteger(row.owner_id) || (row.owner_id as number) < 1
       || typeof row.name !== "string" || typeof row.description !== "string"
       || (row.published !== 0 && row.published !== 1) || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1
       || typeof row.created_at !== "number" || !Number.isFinite(row.created_at)
       || typeof row.updated_at !== "number" || !Number.isFinite(row.updated_at)) return null
     const app: SharedApp = {
-      id: row.id, ownerId: row.owner_id as number, name: row.name, description: row.description,
+      id: row.id, ownerId: row.owner_id as number, kind, name: row.name, description: row.description,
       fields, published: row.published === 1, revision: row.revision as number,
       createdAt: row.created_at, updatedAt: row.updated_at,
     }
@@ -130,6 +135,15 @@ export class SharedAppsStore {
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
+        const hasKind = () => (this.db.prepare("PRAGMA table_info(shared_apps)").all() as Array<{ name?: unknown }>)
+          .some(column => column.name === "kind")
+        if (!hasKind()) {
+          try { this.db.exec("ALTER TABLE shared_apps ADD COLUMN kind TEXT NOT NULL DEFAULT 'form'") }
+          catch (error) {
+            // 多个进程同时启动时可能有一个已经补上列；确认列存在后继续，否则按初始化失败处理。
+            if (!hasKind()) throw error
+          }
+        }
         this.db.exec(`PRAGMA user_version=${DB_VERSION}`)
         this.db.exec("COMMIT")
       } catch (error) {
@@ -166,17 +180,19 @@ export class SharedAppsStore {
     if (total >= MAX_RECORD_COUNT) throw new Error("轻量应用记录数量已达上限")
   }
 
-  create(ownerId: number, name: string, description: string, fields: SharedAppField[]): SharedApp {
-    const normalizedFields = normalizeSharedAppFields(fields)
-    if (!normalizedFields) throw new Error("轻量应用字段无效")
+  create(ownerId: number, name: string, description: string, fields: SharedAppField[], kind: SharedAppKind = "form"): SharedApp {
+    const normalizedKind = normalizeSharedAppKind(kind)
+    const normalizedFields = normalizedKind ? normalizeSharedAppFields(fields, normalizedKind) : null
+    if (!normalizedKind || !normalizedFields) throw new Error("轻量应用字段无效")
     return this.transaction(() => {
       this.ensureAppCapacity()
       const now = this.now()
       const app: SharedApp = {
-        id: randomUUID(), ownerId, name, description, fields: normalizedFields, published: false, revision: 1, createdAt: now, updatedAt: now,
+        id: randomUUID(), ownerId, kind: normalizedKind, name, description, fields: normalizedFields,
+        published: false, revision: 1, createdAt: now, updatedAt: now,
       }
-      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,name,description,fields_json,published,revision,created_at,updated_at)
-        VALUES (?,?,?,?,?,0,1,?,?)`).run(app.id, ownerId, name, description, JSON.stringify(normalizedFields), now, now)
+      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,published,revision,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,0,1,?,?)`).run(app.id, ownerId, normalizedKind, name, description, JSON.stringify(normalizedFields), now, now)
       return app
     })
   }
@@ -206,13 +222,13 @@ export class SharedAppsStore {
   }
 
   update(ownerId: number, id: string, revision: number, name: string, description: string, fields: SharedAppField[]): SaveAppResult {
-    const normalizedFields = normalizeSharedAppFields(fields)
-    if (!normalizedFields) throw new Error("轻量应用字段无效")
     return this.transaction(() => {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
       if (!current) return { kind: "missing" }
       const app = appRow(current)
       if (!app) throw new Error("轻量应用记录损坏")
+      const normalizedFields = normalizeSharedAppFields(fields, app.kind)
+      if (!normalizedFields) throw new Error("轻量应用字段无效")
       if (app.revision !== revision) return { kind: "conflict" }
       const nextRevision = revision + 1
       const now = this.now()
@@ -238,6 +254,7 @@ export class SharedAppsStore {
   }
 
   createRecord(app: SharedApp, ownerId: number, values: Record<string, string>): SharedAppRecord {
+    if (app.kind !== "form") throw new Error("轻量应用不支持记录")
     const normalized = normalizeSharedAppRecordValues(app, values, true)
     if (!normalized) throw new Error("轻量应用记录内容无效")
     return this.transaction(() => {
@@ -245,6 +262,7 @@ export class SharedAppsStore {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND (published=1 OR owner_id=?)").get(app.id, ownerId)
       const actual = current ? appRow(current) : null
       if (!actual || actual.revision !== app.revision) throw new Error("轻量应用已更新，请刷新后重试")
+      if (actual.kind !== "form") throw new Error("轻量应用不支持记录")
       const record: SharedAppRecord = {
         id: randomUUID(), appId: app.id, ownerId, values: normalized, fields: actual.fields, createdAt: this.now(),
       }
@@ -272,6 +290,7 @@ export class SharedAppsStore {
       if (!current) throw new Error("轻量应用记录损坏")
       const app = this.get(appId)
       if (!app) return null
+      if (app.kind !== "form") throw new Error("轻量应用不支持记录")
       const normalized = normalizeSharedAppRecordValues(app, values, true)
       if (!normalized) throw new Error("轻量应用记录内容无效")
       this.db.prepare("UPDATE shared_app_records SET values_json=?,fields_json=? WHERE id=? AND app_id=? AND owner_id=?")

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { afterEach, describe, expect, it } from "vitest"
 import { SharedAppsStore, type SharedAppField } from "../src/admin/shared-apps-store.js"
 
@@ -66,6 +67,54 @@ describe("SharedAppsStore", () => {
     store.close()
   })
 
+  it("AI Hot 热点资讯应用不配置字段、不能提交记录，编辑保持类型不变", () => {
+    const store = new SharedAppsStore(null)
+    const app = store.create(11, "AI 热点资讯", "最近 7 天的热点", [], "aihot")
+    expect(app).toMatchObject({ kind: "aihot", fields: [] })
+    expect(() => store.create(11, "错误字段", "", fields, "aihot")).toThrow("轻量应用字段无效")
+    expect(() => store.create(11, "未知类型", "", [], "unknown" as never)).toThrow("轻量应用字段无效")
+    expect(() => store.createRecord(app, 11, {})).toThrow("轻量应用不支持记录")
+    expect(() => store.create(11, "空字段表单", "", [])).toThrow("轻量应用字段无效")
+
+    const published = store.publish(11, app.id, app.revision, true)
+    if (published.kind !== "saved") throw new Error("发布未成功")
+    expect(published.app.kind).toBe("aihot")
+    expect(() => store.createRecord(published.app, 22, {})).toThrow("轻量应用不支持记录")
+    const updated = store.update(11, app.id, published.app.revision, "AI 热点", "团队共享的资讯页", [])
+    if (updated.kind !== "saved") throw new Error("编辑未成功")
+    expect(updated.app).toMatchObject({ kind: "aihot", name: "AI 热点", fields: [] })
+    expect(() => store.update(11, app.id, updated.app.revision, "AI 热点", "", fields)).toThrow("轻量应用字段无效")
+    store.close()
+  })
+
+  it("旧版数据库迁移后已有应用默认是表单类型", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-shared-apps-migrate-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    const id = "00000000-0000-4000-8000-000000000001"
+    const old = new DatabaseSync(file)
+    old.exec(`
+      CREATE TABLE shared_apps (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+        fields_json TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+      );
+      CREATE TABLE shared_app_records (
+        id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES shared_apps(id) ON DELETE CASCADE,
+        owner_id INTEGER NOT NULL, values_json TEXT NOT NULL, fields_json TEXT NOT NULL, created_at REAL NOT NULL
+      );
+      PRAGMA user_version=1;
+    `)
+    old.prepare("INSERT INTO shared_apps (id,owner_id,name,description,fields_json,published,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(id, 11, "旧应用", "", JSON.stringify(fields), 1, 1, 100, 100)
+    old.close()
+
+    const store = new SharedAppsStore(file, () => 200)
+    expect(store.get(id)).toMatchObject({ id, kind: "form", name: "旧应用", published: true })
+    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(2)
+    store.close()
+  })
+
   it("删除记录同时校验记录提交者和应用", () => {
     const store = new SharedAppsStore(null)
     const app = store.create(11, "事项", "", fields)
@@ -88,7 +137,11 @@ describe("SharedAppsStore", () => {
 
     store.db.prepare("UPDATE shared_apps SET fields_json=? WHERE id=?").run("{broken", app.id)
     expect(() => store.get(app.id)).toThrow("轻量应用记录损坏")
+    store.db.prepare("UPDATE shared_apps SET fields_json=?, kind=? WHERE id=?").run(JSON.stringify(fields), "weird", app.id)
+    expect(() => store.get(app.id)).toThrow("轻量应用记录损坏")
     expect(() => store.list(11)).toThrow("轻量应用记录损坏")
+    store.db.prepare("UPDATE shared_apps SET kind=? WHERE id=?").run("form", app.id)
+    expect(store.list(11).map(item => item.id)).toEqual([app.id])
 
     store.db.prepare("UPDATE shared_apps SET fields_json=? WHERE id=?").run(JSON.stringify(fields), app.id)
     store.db.prepare("UPDATE shared_app_records SET values_json=? WHERE id=?").run(JSON.stringify({ field_1: "工作", field_2: "未知" }), record.id)

@@ -24,6 +24,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 function appView(app: SharedApp, userId: number, hasMyRecord: boolean) {
   return {
     id: app.id,
+    kind: app.kind,
     name: app.name,
     description: app.description,
     fields: app.fields,
@@ -108,7 +109,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     const body = normalizeSharedAppInput(req.body)
     if (!body) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
     try {
-      const item = store.create(member.id, body.name, body.description, body.fields)
+      const item = store.create(member.id, body.name, body.description, body.fields, body.kind)
       return { app: appView(item, member.id, false) }
     } catch (error) {
       return isCapacityError(error)
@@ -136,9 +137,11 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       || !Number.isSafeInteger(body.revision) || (body.revision as number) < 1) {
       return reply.code(400).send({ ok: false, error: "应用修改请求无效", code: "invalid_shared_app" })
     }
-    const update = normalizeSharedAppInput({ name: body.name, description: body.description, fields: body.fields })
-    if (!update) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
     try {
+      const item = store.get(req.params.id)
+      if (!item || item.ownerId !== member.id) return missing(reply)
+      const update = normalizeSharedAppInput({ name: body.name, description: body.description, fields: body.fields }, item.kind)
+      if (!update) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
       const result = store.update(member.id, req.params.id, body.revision as number, update.name, update.description, update.fields)
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
@@ -179,6 +182,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const item = store.get(req.params.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
+      if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       const ownOnly = !item.published && item.ownerId !== member.id
       const result = store.listRecords(item.id, offset, limit, ownOnly ? member.id : undefined)
       return {
@@ -203,6 +207,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const item = store.get(req.params.id)
       if (!item || (!item.published && item.ownerId !== member.id)) return missing(reply)
+      if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       if (item.revision !== body.revision) return reply.code(409).send({ ok: false, error: "应用字段已更新，请刷新后重试", code: "revision_conflict" })
       const values = normalizeSharedAppRecordValues(item, body.values, true)
       if (!values) return reply.code(400).send({ ok: false, error: "请填写有效的记录内容", code: "invalid_record" })
@@ -230,6 +235,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const item = store.get(req.params.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
+      if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       const values = normalizeSharedAppRecordValues(item, body.values, true)
       if (!values) return reply.code(400).send({ ok: false, error: "请填写有效的记录内容", code: "invalid_record" })
       const record = store.updateRecord(member.id, item.id, req.params.recordId, values)
@@ -248,6 +254,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const item = store.get(req.params.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
+      if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       if (!store.deleteRecord(member.id, item.id, req.params.recordId)) return reply.code(404).send({ ok: false, error: "记录不存在或无权删除", code: "shared_app_record_not_found" })
       return { ok: true }
     } catch { return unavailable(reply) }

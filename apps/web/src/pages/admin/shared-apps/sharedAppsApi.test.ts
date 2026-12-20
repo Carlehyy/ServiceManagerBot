@@ -13,7 +13,7 @@ vi.mock('@/lib/api', async importOriginal => {
 
 const mockedApi = vi.mocked(api)
 const app: SharedApp = {
-  id: 'app/1', name: '交接事项', description: '团队交接', fields: [
+  id: 'app/1', kind: 'form', name: '交接事项', description: '团队交接', fields: [
     { id: 'field_1', label: '事项内容', type: 'text', required: true },
   ], published: true, revision: 3, ownedByMe: true, hasMyRecord: false, createdAt: 1, updatedAt: 2,
 }
@@ -27,12 +27,20 @@ describe('轻量应用 API 契约', () => {
     expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps')
 
     mockedApi.mockResolvedValue({ app })
-    const input = { name: '交接事项', description: '团队交接', fields: app.fields }
+    const input = { kind: 'form' as const, name: '交接事项', description: '团队交接', fields: app.fields }
     await expect(createSharedApp(input)).resolves.toBe(app)
     expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps', input)
+
+    const hotTopics = { ...app, kind: 'aihot' as const, fields: [] }
+    mockedApi.mockResolvedValue({ app: hotTopics })
+    await expect(createSharedApp({ kind: 'aihot', name: hotTopics.name, description: hotTopics.description, fields: [] }))
+      .resolves.toEqual(hotTopics)
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps', {
+      kind: 'aihot', name: hotTopics.name, description: hotTopics.description, fields: [],
+    })
   })
 
-  it('编辑与发布带 revision，并编码应用 ID', async () => {
+  it('编辑只提交 name/description/fields，不发送创建后不可变的 kind', async () => {
     mockedApi.mockResolvedValue({ app })
     await updateSharedApp(app)
     expect(mockedApi).toHaveBeenLastCalledWith('PUT', '/api/admin/shared-apps/app%2F1', {

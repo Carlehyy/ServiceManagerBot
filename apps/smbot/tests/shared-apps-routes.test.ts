@@ -122,6 +122,52 @@ describe("shared-app route contracts", () => {
     expect((await request("GET", `${ROOT}/${app.id}/records`, undefined, OTHER.id)).json().total).toBe(1)
   })
 
+  it("AI Hot 热点资讯应用可共享查看，但不能读写记录，也不能修改应用类型", async () => {
+    current = await start()
+    const { request } = current
+    const created = await request("POST", ROOT, { kind: "aihot", name: "AI 热点资讯", description: "最近 7 天热点", fields: [] })
+    expect(created.statusCode).toBe(200)
+    const app = created.json().app as { id: string; kind: string; revision: number; fields: unknown[] }
+    expect(app).toMatchObject({ kind: "aihot", fields: [] })
+    expect((await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)).statusCode).toBe(404)
+
+    const published = await request("POST", `${ROOT}/${app.id}/publish`, { revision: app.revision, published: true })
+    expect(published.statusCode).toBe(200)
+    const shared = published.json().app as { revision: number }
+    const seen = await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)
+    expect(seen.statusCode).toBe(200)
+    expect(seen.json().app).toMatchObject({ kind: "aihot", fields: [] })
+
+    expect((await request("GET", `${ROOT}/${app.id}/records`, undefined, OTHER.id)).statusCode).toBe(400)
+    expect((await request("POST", `${ROOT}/${app.id}/records`, { revision: shared.revision, values: {} }, OTHER.id)).statusCode).toBe(400)
+    const recordId = "00000000-0000-4000-8000-000000000001"
+    expect((await request("PUT", `${ROOT}/${app.id}/records/${recordId}`, { values: {} }, OTHER.id)).statusCode).toBe(400)
+    expect((await request("DELETE", `${ROOT}/${app.id}/records/${recordId}`, undefined, OTHER.id)).statusCode).toBe(400)
+
+    expect((await request("PUT", `${ROOT}/${app.id}`, {
+      revision: shared.revision, name: "AI 热点", description: "新说明", fields: FIELDS,
+    })).statusCode).toBe(400)
+    expect((await request("PUT", `${ROOT}/${app.id}`, {
+      revision: shared.revision, kind: "form", name: "改类型", description: "", fields: [],
+    })).statusCode).toBe(400)
+    const updated = await request("PUT", `${ROOT}/${app.id}`, {
+      revision: shared.revision, name: "AI 热点", description: "新说明", fields: [],
+    })
+    expect(updated.statusCode).toBe(200)
+    expect(updated.json().app).toMatchObject({ kind: "aihot", name: "AI 热点", fields: [] })
+    const updatedRevision = updated.json().app.revision as number
+    const stopped = await request("POST", `${ROOT}/${app.id}/publish`, { revision: updatedRevision, published: false })
+    expect(stopped.statusCode).toBe(200)
+    expect((await request("GET", `${ROOT}/${app.id}`, undefined, OTHER.id)).statusCode).toBe(404)
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps).toEqual([])
+    expect((await request("GET", `${ROOT}/${app.id}`, undefined, OWNER.id)).statusCode).toBe(200)
+
+    expect((await request("POST", ROOT, { kind: "weird", name: "未知", description: "", fields: [] })).statusCode).toBe(400)
+    const legacy = await request("POST", ROOT, { name: "旧客户端表单", description: "", fields: FIELDS })
+    expect(legacy.statusCode).toBe(200)
+    expect(legacy.json().app.kind).toBe("form")
+  })
+
   it("校验结构、必填值、选项与过期 schema revision", async () => {
     current = await start()
     const { request } = current
@@ -182,6 +228,12 @@ describe("shared-app route contracts", () => {
         baseDir: base, loader, token: "synthetic-shared-apps-bearer",
         ports: { host: "127.0.0.1", callback: 4181, admin: 4182, ui: 3111, connectGateway: false, wsUrl: "ws://127.0.0.1:4180" },
         hostDiagnostics: false, auth, env: {}, accessPolicy: () => loader.accessPolicy(), sharedApps: store,
+        hotTopics: {
+          list: async () => ({
+            ok: true, page: 1, pageSize: 20, total: 0, totalExact: true, pageCount: 0,
+            stale: false, fetchedAt: new Date().toISOString(), items: [],
+          }),
+        },
       })
       const login = async (account: AuthUser) => {
         const result = await app.inject({
@@ -229,6 +281,9 @@ describe("shared-app route contracts", () => {
         expect((await app.inject({ method: "GET", url: `${ROOT}/${appId}`, headers: { cookie: otherCookie } })).statusCode).toBe(200)
         expect((await app.inject({ method: "GET", url: ROOT, headers: { cookie: adminCookie } })).statusCode).toBe(403)
         expect((await app.inject({ method: "GET", url: `${ROOT}/${appId}`, headers: { cookie: ownerCookie } })).headers["cache-control"]).toBe("no-store")
+        const hotTopics = await app.inject({ method: "GET", url: "/api/admin/community/hot-topics", headers: { cookie: otherCookie } })
+        expect(hotTopics.statusCode).toBe(200)
+        expect(hotTopics.headers["cache-control"]).toBe("no-store")
       } finally {
         store.close()
         await app.close()

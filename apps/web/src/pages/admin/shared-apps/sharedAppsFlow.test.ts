@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
 import {
   displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
-  sharedAppIdFromSearch, sharedAppSearch, sharedAppStatusLabel, showsRecordForm, sortSharedApps, visibleSharedApps,
+  sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppSearch, sharedAppStatusLabel, sharedAppStatusVariant,
+  showsRecordForm, sortSharedApps, visibleSharedApps,
 } from './sharedAppsFlow'
 
 const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
@@ -10,7 +11,7 @@ const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
 })
 
 const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
-  id: 'app-1', name: '交接事项', description: '', fields: [field()], published: true,
+  id: 'app-1', kind: 'form', name: '交接事项', description: '', fields: [field()], published: true,
   revision: 1, ownedByMe: false, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
 })
 
@@ -76,11 +77,21 @@ describe('轻量应用记录表单与目录', () => {
     expect(showsRecordForm(false, false, true)).toBe(true)
   })
 
+  it('应用类型标签与打开按钮区分表单和 AI Hot 热点资讯', () => {
+    expect(sharedAppKindLabel('form')).toBe('表单 / 清单')
+    expect(sharedAppKindLabel('aihot')).toBe('AI Hot 热点资讯')
+    expect(sharedAppOpenLabel('form')).toBe('开始使用')
+    expect(sharedAppOpenLabel('aihot')).toBe('查看热点')
+  })
+
   it('状态标签区分已共享、私人和关闭共享，更新时间可格式化', () => {
     expect(sharedAppStatusLabel(app({ published: true }))).toBe('已共享')
     expect(sharedAppStatusLabel(app({ published: false, ownedByMe: true }))).toBe('私人')
     expect(sharedAppStatusLabel(app({ published: false, ownedByMe: false }))).toBe('已关闭共享')
-    expect(formatSharedAppTime(0)).not.toBe('—')
+    expect(sharedAppStatusVariant(app({ published: true }))).toBe('success-light')
+    expect(sharedAppStatusVariant(app({ published: false, ownedByMe: true }))).toBe('info-light')
+    expect(sharedAppStatusVariant(app({ published: false, ownedByMe: false }))).toBe('warning-light')
+    expect(formatSharedAppTime(0)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
     expect(formatSharedAppTime(Number.NaN)).toBe('—')
   })
 
