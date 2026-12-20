@@ -15,6 +15,8 @@ import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
 import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime } from "./digital-employee.js"
+import { registerSharedAppRoutes, registerSharedAppUnavailableRoutes } from "./shared-apps.js"
+import type { SharedAppsStore } from "./shared-apps-store.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
 import { registerAcpDirectoryRoutes } from "./acp-directories.js"
 import { registerAcpAgentConfigRoutes } from "./acp-agent-config.js"
@@ -112,6 +114,8 @@ export interface AdminDeps {
   xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
   /** 数字员工独立聊天运行时；两个管理监听共用同一实例。 */
   digitalEmployee?: DigitalEmployeeRuntime
+  /** 团队共享应用存储；两个管理监听共用同一数据库实例。 */
+  sharedApps?: SharedAppsStore
 }
 
 function schemaOf(baseDir: string): { properties?: Record<string, any> } {
@@ -591,7 +595,9 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
   registerAcpDaemonRoutes(app, deps)
   if (deps.digitalEmployee) registerDigitalEmployeeRoutes(app, deps, deps.digitalEmployee)
-  else {
+  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
+  else registerSharedAppUnavailableRoutes(app)
+  if (!deps.digitalEmployee) {
     app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
   }
   app.get("/api/admin/roles", async (_req, reply) =>

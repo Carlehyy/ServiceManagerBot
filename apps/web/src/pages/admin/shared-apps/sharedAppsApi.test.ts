@@ -1,0 +1,78 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api, ApiError } from '@/lib/api'
+import {
+  createSharedApp, deleteSharedAppRecord, listSharedAppRecords, listSharedApps,
+  setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
+  updateSharedAppRecord, type SharedApp,
+} from './sharedAppsApi'
+
+vi.mock('@/lib/api', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, api: vi.fn() }
+})
+
+const mockedApi = vi.mocked(api)
+const app: SharedApp = {
+  id: 'app/1', name: '交接事项', description: '团队交接', fields: [
+    { id: 'field_1', label: '事项内容', type: 'text', required: true },
+  ], published: true, revision: 3, ownedByMe: true, hasMyRecord: false, createdAt: 1, updatedAt: 2,
+}
+
+beforeEach(() => mockedApi.mockReset())
+
+describe('共享应用 API 契约', () => {
+  it('目录与创建使用固定根路径，创建只提交表单字段', async () => {
+    mockedApi.mockResolvedValue({ apps: [app] })
+    await expect(listSharedApps()).resolves.toEqual([app])
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps')
+
+    mockedApi.mockResolvedValue({ app })
+    const input = { name: '交接事项', description: '团队交接', fields: app.fields }
+    await expect(createSharedApp(input)).resolves.toBe(app)
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps', input)
+  })
+
+  it('编辑与发布带 revision，并编码应用 ID', async () => {
+    mockedApi.mockResolvedValue({ app })
+    await updateSharedApp(app)
+    expect(mockedApi).toHaveBeenLastCalledWith('PUT', '/api/admin/shared-apps/app%2F1', {
+      revision: 3, name: '交接事项', description: '团队交接', fields: app.fields,
+    })
+
+    await setSharedAppPublished(app, false)
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps/app%2F1/publish', {
+      revision: 3, published: false,
+    })
+  })
+
+  it('记录列表带分页参数，提交带应用 revision，修改与删除编码应用和记录 ID', async () => {
+    const record = {
+      id: 'record/1', appId: app.id, mine: true, values: { field_1: '完成交接' }, fields: app.fields, createdAt: 3,
+    }
+    mockedApi.mockResolvedValue({ records: [record], total: 1 })
+    await expect(listSharedAppRecords(app.id, 20, 50)).resolves.toEqual({ records: [record], total: 1 })
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps/app%2F1/records?offset=20&limit=50')
+
+    mockedApi.mockResolvedValue({ record })
+    await submitSharedAppRecord(app, record.values)
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps/app%2F1/records', {
+      revision: 3, values: record.values,
+    })
+
+    await updateSharedAppRecord(app.id, record.id, record.values)
+    expect(mockedApi).toHaveBeenLastCalledWith('PUT', '/api/admin/shared-apps/app%2F1/records/record%2F1', {
+      values: record.values,
+    })
+
+    mockedApi.mockResolvedValue(undefined)
+    await deleteSharedAppRecord(app.id, record.id)
+    expect(mockedApi).toHaveBeenLastCalledWith('DELETE', '/api/admin/shared-apps/app%2F1/records/record%2F1')
+  })
+
+  it('错误文案保留服务端可处理提示，未知错误回退到调用方兜底', () => {
+    expect(sharedAppsErrorMessage(new ApiError('应用已更新，请刷新后重试', 409, 'revision_conflict'), '保存失败'))
+      .toBe('应用已更新，请刷新后重试')
+    expect(sharedAppsErrorMessage(new TypeError('Failed to fetch'), '保存失败')).toBe('保存失败')
+    expect(sharedAppsErrorMessage(null, '保存失败')).toBe('保存失败')
+  })
+})

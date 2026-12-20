@@ -30,7 +30,7 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
- *   成员账号（ACP_PREVIEW_DAEMON=1 或 ACP_PREVIEW_DIGITAL_EMPLOYEE=1）：h00920100 / acp-preview-member
+ *   成员账号（ACP_PREVIEW_DAEMON=1 / ACP_PREVIEW_DIGITAL_EMPLOYEE=1 / ACP_PREVIEW_SHARED_APPS=1）：h00920100 / acp-preview-member
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -141,6 +141,9 @@ const DIRECTORIES_MODE = process.env.ACP_PREVIEW_DIRECTORIES?.trim() || (DAEMON_
 const REAL_ENVIRONMENTS = process.env.ACP_PREVIEW_REAL_ENVIRONMENTS === "1"
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
+const SHARED_APPS_MODE = process.env.ACP_PREVIEW_SHARED_APPS === "1"
+const SHARED_MEMBER_USER = "h00920101"
+const SHARED_MEMBER_PASSWORD = "acp-preview-member-b"
 
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
 const DIGITAL_MODE = process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
@@ -375,14 +378,16 @@ function previewDirectories(): AcpDirectories {
  * 所以「我的电脑 / 添加电脑」这些页面只能用成员账号打开。先建账号再改成固定口令，
  * 避免 mustChangePassword 把页面挡在首次改密门禁前。
  */
-function seedMemberAccount(auth: AuthService): { id: number; username: string; password: string } {
+function seedMemberAccount(auth: AuthService, options: { username?: string; password?: string; name?: string } = {}): { id: number; username: string; password: string } {
+  const username = options.username ?? MEMBER_USER
+  const password = options.password ?? MEMBER_PASSWORD
   const created = auth.createPlatformUser({
-    username: MEMBER_USER, name: "预览成员", email: `${MEMBER_USER}@example.com`, role: "user",
+    username, name: options.name ?? "预览成员", email: `${username}@example.com`, role: "user",
   })
   if (!created.ok) throw new Error(`无法种入成员账号（${created.code}）`)
-  const changed = auth.changePassword(created.user.id, created.initialPassword, MEMBER_PASSWORD)
+  const changed = auth.changePassword(created.user.id, created.initialPassword, password)
   if (changed !== "ok") throw new Error(`无法设置成员账号口令（${changed}）`)
-  return { id: created.user.id, username: created.user.username, password: MEMBER_PASSWORD }
+  return { id: created.user.id, username: created.user.username, password }
 }
 
 /**
@@ -433,7 +438,7 @@ async function main(): Promise<void> {
   seed(baseDir)
   // 停止文件：数字员工预览可用创建文件的方式优雅退出；默认放在本次临时目录里，随清理一起消失。
   const stopFile = process.env.ACP_PREVIEW_STOP_FILE?.trim() || path.join(baseDir, "STOP")
-  if (DIGITAL_MODE && existsSync(stopFile)) throw new Error(`停止文件已存在，请先删除后再启动：${stopFile}`)
+  if ((DIGITAL_MODE || SHARED_APPS_MODE) && existsSync(stopFile)) throw new Error(`停止文件已存在，请先删除后再启动：${stopFile}`)
   log("预览", `已播种合成数据到 ${baseDir}`)
 
   // 预览中的新增助手同样隔离：任何预设、任何电脑都只启动合成适配器。
@@ -451,7 +456,10 @@ async function main(): Promise<void> {
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
   // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon 预览与数字员工预览都需要它。
-  const member = DAEMON_MODE || DIGITAL_MODE ? seedMemberAccount(auth) : null
+  const member = DAEMON_MODE || DIGITAL_MODE || SHARED_APPS_MODE ? seedMemberAccount(auth) : null
+  const sharedMember = SHARED_APPS_MODE ? seedMemberAccount(auth, {
+    username: SHARED_MEMBER_USER, password: SHARED_MEMBER_PASSWORD, name: "预览成员二",
+  }) : null
   // 数字员工预览：把两个助手追加到普通成员名下（归属校验要求助手与主机同属一个账号）。
   if (DIGITAL_MODE) {
     if (!member) throw new Error("数字员工预览缺少成员账号")
@@ -666,7 +674,7 @@ async function main(): Promise<void> {
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
-  if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
+  if (sharedMember) console.log(`  共享应用第二成员：${sharedMember.username} / ${sharedMember.password}（用于跨成员创建、提交与归属验收）`)
   console.log("  目录浏览：", DIRECTORIES_MODE === "tree"
     ? `内存合成目录树（home=${PREVIEW_HOME}，C:\\work\\many 共 ${PREVIEW_MANY} 项分两页）`
     : DIRECTORIES_MODE === "upgrade"
@@ -679,6 +687,10 @@ async function main(): Promise<void> {
     console.log("  预览不主动启动任何 Daemon 连接，合成电脑缺省离线：要在界面里点「浏览」，需让一个隔离的真实 Daemon 配对连上来")
   } else {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
+  }
+  if (SHARED_APPS_MODE) {
+    console.log("  ── 共享应用预览：两名普通成员，应用数据由浏览器操作产生 ──")
+    console.log(`  共享应用页面：http://localhost:${ui}/apps`)
   }
   if (DIGITAL_MODE) {
     console.log("  ── 数字员工预览：普通成员名下的两个助手 ──")
@@ -698,7 +710,7 @@ async function main(): Promise<void> {
   console.log(`  目录 Cookie：${cookieFile}${existsSync(cookieFile) ? "（已就绪）" : "（未写入：首屏演示目录不可用回落）"}`)
   console.log(`  模拟 SSO 完成：创建文件 ${loginApproved}`)
   console.log(`  前端静态目录：${webDir}`)
-  console.log(DIGITAL_MODE ? `  停止：本终端 Ctrl+C，或创建文件 ${stopFile}` : "  停止：本终端 Ctrl+C")
+  console.log(DIGITAL_MODE || SHARED_APPS_MODE ? `  停止：本终端 Ctrl+C，或创建文件 ${stopFile}` : "  停止：本终端 Ctrl+C")
   console.log("============================================================")
 }
 

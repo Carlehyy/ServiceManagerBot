@@ -21,6 +21,7 @@ import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrat
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime } from "../admin/digital-employee.js"
+import { SharedAppsStore } from "../admin/shared-apps-store.js"
 import { runtimeDataPath } from "../paths.js"
 
 export interface HttpOptions {
@@ -87,15 +88,29 @@ export async function startServers(opts: HttpOptions) {
     await daemonClose?.()
     throw error
   }
+  let sharedApps: SharedAppsStore
+  try {
+    sharedApps = opts.admin.sharedApps ?? new SharedAppsStore(
+      runtimeDataPath(opts.admin.baseDir, "shared_apps", opts.admin.dataMode ?? "isolated"),
+    )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    log("共享应用", `存储初始化失败，服务无法启动: ${reason.slice(0, 200)}`)
+    await daemonClose?.()
+    await digitalEmployee.close()
+    digitalEmployee.store.close()
+    throw error
+  }
   // 存储建立之后启动中途失败时的统一收拾：先关接入监听（Daemon 收到 SERVER_SHUTDOWN 后知道可以重连），
-  // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
+  // 再关运行态与数据库句柄——Windows 上文件句柄不关会阻止目录清理与服务重启。
   const closeStartup = async (): Promise<void> => {
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
+    sharedApps.close()
   }
-  // 两个管理监听共享同一数据库句柄和同一 ACP 运行态，ASK 答复才能回到原连接。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee }
+  // 两个管理监听共享同一数据库句柄、ACP 运行态和共享应用库。
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -202,6 +217,7 @@ export async function startServers(opts: HttpOptions) {
       await daemonClose?.()
       await digitalEmployee.close()
       digitalEmployee.store.close()
+      sharedApps.close()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }

@@ -405,9 +405,9 @@ describe('应用外壳', () => {
     }),
   ))
 
-  it('侧栏：三个分组、八个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
+  it('侧栏：三个分组、九个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
-    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
+    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '共享应用', '消息路由', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
     for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)

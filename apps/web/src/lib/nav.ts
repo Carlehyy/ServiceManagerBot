@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Blocks,
   Bot,
   Cpu,
   ListTodo,
@@ -42,6 +43,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/todo': ListTodo,
   '/community': Megaphone,
   '/knowledge': BookOpen,
+  '/apps': Blocks,
   '/users': RouteIcon,
   '/assistants': Bot,
   '/integrations': Plug,
@@ -59,7 +61,7 @@ export interface NavGroup {
 /** 平台工作区侧栏分组与页面顺序，保持原有入口与 Ctrl+K 页面范围。 */
 export const NAV_GROUPS: NavGroup[] = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
-  { label: '共享', paths: ['/community', '/knowledge'] },
+  { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
   { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
 ]
 
