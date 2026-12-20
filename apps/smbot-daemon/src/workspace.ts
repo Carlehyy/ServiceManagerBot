@@ -1,0 +1,64 @@
+import { constants } from "node:fs"
+import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises"
+import path from "node:path"
+import { DAEMON_RPC_ERROR, type WorkspaceRequest, type WorkspaceResult } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { RpcError } from "./rpc.js"
+
+function validPart(name: string) {
+  return name.length > 0 && name.length <= 255 && name !== "." && name !== ".." &&
+    !/[\\/:\x00-\x1f]/.test(name) && !/[. ]$/.test(name) &&
+    !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)
+}
+
+const chunk = 256 * 1024
+export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
+  try {
+    const p = input as WorkspaceRequest
+    if (!path.isAbsolute(p.root) || typeof p.path !== "string" || !Number.isSafeInteger(p.offset) || p.offset < 0) throw Error()
+    const root = await realpath(p.root)
+    if ((p.action === "upload" && root === path.parse(root).root) || !(await lstat(root)).isDirectory()) throw Error()
+    const parts = p.path ? p.path.split("/") : []
+    if (parts.length > 100 || !parts.every(validPart)) throw Error()
+    const writing = p.action === "upload"
+    if (writing) {
+      // Never overwrite an existing workspace file. Only append to a server-generated attachment.
+      if (parts.length !== 3 || parts[0] !== "附件" || !/^[a-f0-9-]{36}$/.test(parts[1]!) || !p.data || p.data.length > 350000) throw Error()
+    }
+    let file = root
+    for (const [i, part] of parts.entries()) {
+      file = path.join(file, part)
+      if (writing && i === 2 && !p.offset) break
+      if (writing && !p.offset) {
+        try { await mkdir(file, { mode: 0o700 }) }
+        catch (err) { if (i !== 0 || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err }
+      }
+      if ((await lstat(file)).isSymbolicLink() || await realpath(file) !== file) throw Error()
+    }
+    if (p.action === "list") {
+      const names = (await readdir(file, { withFileTypes: true })).filter(d => validPart(d.name) && (d.isDirectory() || d.isFile()))
+        .sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+      const entries = names.slice(p.offset, p.offset + 100).map(d => ({ name: d.name, directory: d.isDirectory() }))
+      return { entries, more: p.offset + entries.length < names.length }
+    }
+    if (!parts.length || (!writing && p.action !== "read")) throw Error()
+    if (!writing && !(await lstat(file)).isFile()) throw Error()
+    const flags = writing ? constants.O_WRONLY | (p.offset ? constants.O_APPEND : constants.O_CREAT | constants.O_EXCL) : constants.O_RDONLY
+    const handle = await open(file, flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600)
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.nlink !== 1 || await realpath(file) !== file) throw Error()
+      if (writing) {
+        const data = Buffer.from(p.data!, "base64")
+        if (data.length > chunk || stat.size !== p.offset || p.offset + data.length > 32 * 1024 * 1024) throw Error()
+        await handle.writeFile(data)
+        return { size: p.offset + data.length }
+      }
+      if (p.offset > stat.size) throw Error()
+      const buffer = Buffer.alloc(Math.min(chunk, stat.size - p.offset))
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, p.offset)
+      return { size: stat.size, data: buffer.subarray(0, bytesRead).toString("base64") }
+    } finally { await handle.close() }
+  } catch {
+    throw new RpcError(DAEMON_RPC_ERROR.FAILED, "无法访问工作空间中的文件或目录")
+  }
+}

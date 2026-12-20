@@ -10,6 +10,7 @@
  */
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
+import { workspaceRpc } from "./workspace.js"
 import { inspectPosix } from "./posix.js"
 import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
 import type { Logger } from "./log.js"
@@ -103,6 +104,7 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
         return installPackages(options.runner, packages)
       },
     },
+    workspace: { timeoutMs: 15000, handle: workspaceRpc },
     listDirs: {
       timeoutMs: LIST_DIRS_TIMEOUT_MS,
       // 成功时记一条条数与耗时（不含目录名）：日志走分发器的 logger，测试可以经 dirs.log 换成自己的。

@@ -204,16 +204,31 @@ export interface DaemonAgentConfigResult {
   skills: DaemonAgentSkill[]
 }
 
-export type DaemonRpcMethod = "inspect" | "install" | "listDirs" | "agentConfig"
+export interface WorkspaceRequest {
+  root: string
+  action: "list" | "read" | "upload"
+  path: string
+  offset: number
+  data?: string
+}
+export interface WorkspaceResult {
+  entries?: { name: string; directory: boolean }[]
+  more?: boolean
+  data?: string
+  size?: number
+}
+export type DaemonRpcMethod = "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
   inspect: Record<string, never>
   install: { preset: string }
+  workspace: WorkspaceRequest
   listDirs: DaemonListDirsParams
   agentConfig: DaemonAgentConfigParams
 }
 export type DaemonRpcResults = {
   inspect: DaemonInspectResult
   install: DaemonInstallResult
+  workspace: WorkspaceResult
   listDirs: DaemonListDirsResult
   agentConfig: DaemonAgentConfigResult
 }

@@ -3,6 +3,7 @@ import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
 import {
   employeeConversationFromSearch,
+  employeeConversationNeedsSnapshot,
   employeeMessagePreview,
   employeeReadPositionsKey,
   ensureEmployeeReadPositions,
@@ -65,7 +66,13 @@ export function useEmployeeWorkspace(username: string) {
   const selectionInitializedRef = useRef(false)
   // 地址栏里的会话只在挂载时读一次：之后的地址栏由本页维护，还没选出会话时会先去掉参数，等列表回来再读就晚了。
   const [initialAgent] = useState(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('agent'))
-  const [initialConversationId] = useState(() => (typeof window === 'undefined' ? '' : employeeConversationFromSearch(window.location.search)))
+  const selectionKey = `digital-employee:selection:${encodeURIComponent(username)}`
+  const [initialConversationId] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    let remembered = ''
+    try { remembered = window.sessionStorage.getItem(selectionKey) ?? '' } catch { /* 隐私模式下只读地址栏 */ }
+    return employeeConversationFromSearch(window.location.search, remembered)
+  })
   const [selectionReady, setSelectionReady] = useState(false)
 
   const readStorageKey = employeeReadPositionsKey(username)
@@ -107,10 +114,12 @@ export function useEmployeeWorkspace(username: string) {
     if (!current) return
     const preview = employeeMessagePreview(message.text, current.preview)
     const lastReplyId = message.role === 'assistant' && message.status !== 'running' ? message.id : current.lastReplyId
-    if (preview === current.preview && lastReplyId === current.lastReplyId) return
+    const lastFailed = message.role === 'assistant' ? message.status === 'failed' : current.lastFailed
+    if (preview === current.preview && lastReplyId === current.lastReplyId && lastFailed === current.lastFailed) return
     touchConversation(id)
-    updateConversations(items => items.map(item => item.id === id ? { ...item, preview, lastReplyId } : item))
+    updateConversations(items => items.map(item => item.id === id ? { ...item, preview, lastReplyId, lastFailed } : item))
   }, [touchConversation, updateConversations])
+  const [snapshotRevision, setSnapshotRevision] = useState(0)
   const applyConversationRefresh = useCallback((incoming: DigitalEmployeeConversation[], baseline: ReadonlyMap<string, number>) => {
     const previous = conversationsRef.current
     const next = updateConversations(current => {
@@ -122,6 +131,11 @@ export function useEmployeeWorkspace(username: string) {
       return reconcileEmployeeConversations(current, incoming, changed)
     })
     const previousById = new Map(previous.map(item => [item.id, item]))
+    // 后台刷新和手动重载共用此入口，避免任一路径先取消轮询却漏掉末尾消息。
+    const selectedId = selectionRef.current.conversationId
+    if (selectedId && employeeConversationNeedsSnapshot(previousById.get(selectedId), next.find(item => item.id === selectedId))) {
+      setSnapshotRevision(value => value + 1)
+    }
     // 列表带回来的新活动也会推进版本：进行中的快照必须重取，且 ready=null 会阻止它竞争事件游标。
     for (const item of next) {
       const before = previousById.get(item.id)
@@ -162,7 +176,7 @@ export function useEmployeeWorkspace(username: string) {
         if (!hadSelection && initialAgent && !initialConversationId) {
           if (!nextAgents.some(item => item.id === initialAgent)) return { agentId: '', conversationId: '' }
           fromAddressBar = true
-          return { agentId: initialAgent, conversationId: nextConversations.find(item => item.agentId === initialAgent)?.id ?? '' }
+          return { agentId: initialAgent, conversationId: nextConversations.find(item => !item.archived && item.agentId === initialAgent)?.id ?? '' }
         }
         const preferredId = current.conversationId || (hadSelection ? '' : initialConversationId)
         const preferred = nextConversations.find(item => item.id === preferredId)
@@ -176,7 +190,7 @@ export function useEmployeeWorkspace(username: string) {
         if (hadSelection && current.agentId && !current.conversationId && nextAgents.some(item => item.id === current.agentId)) return current
         const agentId = nextAgents.find(item => item.id === current.agentId)?.id
           ?? nextConversations.find(c => nextAgents.some(a => a.id === c.agentId && employeeAgentBlock(a) === null))?.agentId ?? nextAgents.find(item => employeeAgentBlock(item) === null)?.id ?? nextAgents[0]?.id ?? ''
-        return { agentId, conversationId: nextConversations.find(item => item.agentId === agentId)?.id ?? '' }
+        return { agentId, conversationId: nextConversations.find(item => !item.archived && item.agentId === agentId)?.id ?? '' }
       })
       selectionInitializedRef.current = true
       setSelectionReady(true)
@@ -196,6 +210,10 @@ export function useEmployeeWorkspace(username: string) {
   // 首次加载完成前不动地址栏：那时还没有选中会话，提前同步会把带进来的 ?c= 抹掉。
   useEffect(() => {
     if (!selectionReady) return
+    try {
+      if (selectedConversationId) window.sessionStorage.setItem(selectionKey, selectedConversationId)
+      else window.sessionStorage.removeItem(selectionKey)
+    } catch { /* 禁用存储不影响深链 */ }
     const url = new URL(window.location.href)
     if (selectedConversationId || !selection.agentId) url.searchParams.delete('agent')
     else url.searchParams.set('agent', selection.agentId)
@@ -203,7 +221,7 @@ export function useEmployeeWorkspace(username: string) {
     if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
       window.history.replaceState(window.history.state, '', next)
     }
-  }, [selectedConversationId, selectionReady, selection.agentId])
+  }, [selectedConversationId, selectionReady, selection.agentId, selectionKey])
 
   // 已在本次时再次点侧栏入口（或从全局搜索回到本页）等于回到名册首页：壳层已去掉地址里的会话参数，这里清掉当前选择。
   useEffect(() => {
@@ -253,6 +271,7 @@ export function useEmployeeWorkspace(username: string) {
     updateConversationStatus,
     updateConversationReply,
     applyConversationRefresh,
+    snapshotRevision,
   }
 }
 

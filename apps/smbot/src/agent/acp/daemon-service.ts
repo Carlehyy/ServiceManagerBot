@@ -484,6 +484,10 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.hub!.rpc(record.nodeId, "install", { preset }, DAEMON_INSTALL_TIMEOUT_MS)
   }
 
+  async workspace(hostId: string, params: import("./daemon-protocol.js").WorkspaceRequest) {
+    return this.hub!.rpc(this.nodeFor(hostId).nodeId, "workspace", params, 20000)
+  }
+
   /** 列出这台电脑上一个目录的下一级文件夹；页大小由平台固定，请求不能改。 */
   async listDirs(hostId: string, params: { path: string | null; offset: number }): Promise<DaemonListDirsResult> {
     const record = this.nodeFor(hostId)

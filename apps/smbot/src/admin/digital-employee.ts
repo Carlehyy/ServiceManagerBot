@@ -1,3 +1,5 @@
+import { ACP_MODEL_ID } from "../agent/acp/launch.js"
+import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AcpConnection, AcpElicitationRequest } from "../agent/acp/stdio.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
@@ -203,14 +205,47 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   /** 中止会话的活动运行并丢弃它的租约，等本轮收尾写库完成。 */
   async function stopRun(conversationId: string): Promise<void> {
     const active = activeRuns.get(conversationId)
-    if (!active) return
-    active.controller.abort()
-    active.connection?.close()
+    active?.controller.abort()
+    active?.connection?.close()
     const lease = leases.get(conversationId)
     lease?.connection.close()
     leases.delete(conversationId)
-    await active.done
+    await active?.done
   }
+
+  function owned(req: FastifyRequest, reply: FastifyReply, id: string) {
+    const who = operator(req, reply)
+    if (!who) return null
+    const agent = registry.catalog().agents.get(id)
+    if (!agent || agent.ownerId !== who.userId || agent.offline) {
+      reply.code(404).send({ error: NO_AGENT })
+      return null
+    }
+    return agent
+  }
+  registerEmployeeFiles(app, deps.acpDaemon, owned)
+  const modelLists = new Map<string, { fingerprint: string; ids: string[] }>()
+  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
+    const agent = owned(req, reply, req.params.id)
+    if (!agent) return
+    let probe: AcpConnection | null = null
+    try {
+      const cached = [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
+      if (!cached) {
+        const profile = { ...agent.profile }
+        delete profile.model
+        probe = registry.open({ ...agent, profile })
+        if (!probe) throw Error()
+        const signal = AbortSignal.timeout(25000)
+        await probe.initialize(signal)
+        await probe.newSession(signal)
+      }
+      const ids = [...new Set((cached?.connection ?? probe)!.models.filter(id => ACP_MODEL_ID.test(id)))]
+      modelLists.set(agent.id, { fingerprint: agent.fingerprint, ids })
+      return { ids }
+    } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
+    finally { probe?.close() }
+  })
 
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
     const who = operator(req, reply)
@@ -220,6 +255,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return {
       agents: visible.map(agent => ({
         id: agent.id, name: agent.name, description: agent.profile.preset,
+        ...(agent.ownerId === who.userId && agent.profile.model ? { defaultModel: agent.profile.model } : {}),
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
         // 电脑是否在线只给「在 / 不在」这一个事实，不带电脑名、目录或凭据状态。
         online: presence?.[agent.host.id]?.state === "online",
@@ -258,7 +294,26 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
-    const body = (req.body ?? {}) as { title?: unknown }
+    const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; archived?: unknown; model?: unknown }
+    if (typeof body.pinned === "boolean") return { conversation: store.preference(scope.conversation.id, scope.who.userId, "pinned", body.pinned) }
+    if (body.archived !== undefined || body.model !== undefined) {
+      const { agent, conversation, who } = scope
+      if (activeRuns.has(conversation.id) || conversation.status === "running" || conversation.status === "waiting_input") {
+        return reply.code(409).send({ error: "请等本轮回复完成后再操作" })
+      }
+      if (typeof body.archived === "boolean") {
+        if (body.archived) { leases.get(conversation.id)?.connection.close(); leases.delete(conversation.id) }
+        return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
+      }
+      const list = modelLists.get(agent.id)
+      if (agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
+        (body.model && (list?.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
+        return reply.code(400).send({ error: "请选择当前助手提供的模型" })
+      }
+      leases.get(conversation.id)?.connection.close()
+      leases.delete(conversation.id)
+      return { conversation: store.preference(conversation.id, who.userId, "model", body.model) }
+    }
     const title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : ""
     if (!title || Array.from(title).length > MAX_TITLE || /\u0000/.test(title)) {
       return reply.code(400).send({ ok: false, error: `会话标题须为 1 至 ${MAX_TITLE} 个字符` })
@@ -276,6 +331,18 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     await stopRun(scope.conversation.id)
     if (!store.delete(scope.conversation.id, scope.who.userId)) return reply.code(404).send({ ok: false, error: NO_CONVERSATION })
     return { ok: true }
+  })
+
+  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/export", async (req, reply) => {
+    const scope = conversationScope(req, reply, req.params.id)
+    if (!scope) return
+    const { id, title, agentId, createdAt, updatedAt, model, status, archived, pinned } = scope.conversation
+    reply.header("Cache-Control", "private, no-store")
+    return {
+      version: 1, exportedAt: new Date().toISOString(),
+      conversation: { id, title, agentId, agentName: scope.agent.name, createdAt, updatedAt, model, status, archived, pinned },
+      messages: store.messages(id).map(publicMessage), asks: store.asks(id).map(publicAsk),
+    }
   })
 
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
@@ -317,6 +384,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (prior) return { message: publicMessage(prior), conversation: scope.conversation }
     // 助手停用后不再开新的运行（在途的那一轮照常收尾或由本人停止）；历史仍可读。
     if (!scope.usable) return reply.code(409).send({ ok: false, code: "assistant_unavailable", error: unavailableText(scope.agent, scope.who.userId) })
+    if (scope.conversation.archived) return reply.code(409).send({ error: "请先恢复已归档会话" })
     if (scope.conversation.status === "running" || scope.conversation.status === "waiting_input") {
       return reply.code(409).send({ ok: false, error: "该会话已有未完成的助手运行" })
     }
@@ -467,7 +535,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           const oldest = [...leases.entries()].filter(([id]) => !activeRuns.has(id)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
           if (oldest) { oldest[1].connection.close(); leases.delete(oldest[0]) }
         }
-        connection = registry.open(agent)
+        connection = registry.open(conversation.model && conversation.ownerId === agent.ownerId
+          ? { ...agent, profile: { ...agent.profile, model: conversation.model } } : agent)
         if (!connection) throw new Error("ACP 助手启动失败，请检查电脑连接与预设配置")
         active.connection = connection
         connection.enableFormElicitation()
@@ -498,6 +567,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         latestText = null
         lastFlush = Date.now()
         try { store.appendPartial(conversation.id, message.id, partial) } catch (error) { log("数字员工", `会话 ${conversation.id} 进度保存失败: ${errorText(error)}`) }
+      }
+      if (agent.ownerId === conversation.ownerId && /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)) {
+        promptText = "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" + promptText
       }
       const result = await connection.prompt(sessionId, promptText, signal, {
         onPermissionDenied: () => {
@@ -602,7 +674,7 @@ function publicRunError(error: unknown): string {
 }
 
 function publicMessage(message: EmployeeMessage) {
-  return { id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), role: message.role, text: message.content, status: message.status, createdAt: message.createdAt }
+  return { id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.content, status: message.status, createdAt: message.createdAt }
 }
 function publicAsk(ask: EmployeeAsk) {
   const payload = asRecord(ask.payload)

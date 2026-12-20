@@ -25,8 +25,6 @@ const messages: DigitalEmployeeMessage[] = [
   { id: 'm2', conversationId: 'c1', role: 'assistant', text: '好的，请补充受众。', status: 'complete', createdAt: 101 },
 ]
 
-/** 对话上下文说明写在弹层里，静态渲染时弹层未打开：从源码核对文案。 */
-const viewSourceOfPopover = () => viewSource.slice(viewSource.indexOf('<PopoverContent'), viewSource.indexOf('</Popover>'))
 
 describe('数字员工页面静态结构', () => {
   it('App 从正式页面 lazy 分包，不再引用数字员工占位导出', () => {
@@ -53,8 +51,8 @@ describe('数字员工页面静态结构', () => {
     expect(history).toContain('本周总结')
     expect(history).not.toContain('其它助手会话')
     expect(history).toContain('aria-current="true"')
-    expect(html).toContain('仅看未读')
-    expect(html).toContain('role="status">无未读会话</span>')
+    expect(html).not.toContain('仅看未读')
+    expect(html).toContain('可用助手')
     expect(html).toContain('aria-label="搜索助手或会话"')
     // JSX 片段里的 // 不是注释：源码注释不得当成文字渲染出来（SVG 命名空间里的 // 不算）。
     expect(html).not.toMatch(/\/\/\s*[\u4e00-\u9fff]/)
@@ -77,7 +75,9 @@ describe('数字员工页面静态结构', () => {
       positions: { c1: 'a1', c3: '', c4: '' }, onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     // 顺序：待我回答（复核助手）→ 有未读（写作助手）→ 最近活动（共享助手）→ 电脑离线的仍按时间留在这里。
-    const order = ['复核助手', '写作助手', '共享助手', '离线助手'].map(name => html.indexOf(name))
+    expect(html).not.toContain('aria-label="未读会话"')
+    const roster = html.slice(html.indexOf('aria-label="助手名册"'))
+    const order = ['复核助手', '写作助手', '共享助手', '离线助手'].map(name => roster.indexOf(name))
     expect(order.every(index => index >= 0)).toBe(true)
     expect([...order].sort((left, right) => left - right)).toEqual(order)
     expect(html).toContain('>离线</span>')
@@ -158,7 +158,7 @@ describe('数字员工页面静态结构', () => {
       agents, conversations: unreadConversations, selectedAgentId: 'writer', loading: false, error: null,
       positions: { c1: 'a1', c2: 'b1', c3: 'a3' }, onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
-    expect(html).toContain('role="status">3 个会话未读</span>')
+    expect(html).not.toContain('仅看未读')
     expect(html).toContain('aria-label="2 个会话未读"')
     expect(html).toContain('aria-label="1 个会话未读"')
     expect(html).not.toContain('条未读')
@@ -342,7 +342,7 @@ describe('对话区', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('role="status"')
     expect(html).toContain('正在思考…')
-    expect(html).toContain('aria-label="停止生成"')
+    expect(html).toContain('aria-label="中断生成"')
     expect(html).not.toContain('aria-label="发送"')
     expect(html).not.toContain('id="employee-message" disabled=""')
   })
@@ -500,18 +500,17 @@ describe('对话区', () => {
     expect(html).toContain('lg:hidden')
     expect(html).toContain('aria-label="会话操作"')
     expect(html).toContain('aria-label="新建会话"')
-    expect(html).toContain('aria-label="对话上下文说明"')
+    expect(html).not.toContain('aria-label="对话上下文说明"')
     expect(html).toContain('@container')
     expect(html).toContain('>新建</span>')
     expect(html).toContain('>新建会话</span>')
     expect(html).toContain('@min-[400px]:inline')
     expect(html).toContain('@min-[560px]:inline')
     expect(html).not.toContain('@max-[640px]:flex-col')
-    expect(html.match(/data-size="icon-lg"/g)?.length).toBeGreaterThanOrEqual(3)
+    expect(html.match(/data-size="icon-lg"/g)?.length).toBeGreaterThanOrEqual(1)
     expect(html).not.toContain('max-w-3xl')
     // 顶栏里不再重复一份历史会话弹层：会话列表在名册里按助手展开。
     expect(html).not.toContain('aria-label="历史会话"')
-    expect(viewSourceOfPopover()).toContain('聊天记录会持续保存')
   })
 
   it('页面只负责布局：名册、消息流与草稿分别由各自的 hook 维护，当前会话写进地址栏', () => {
@@ -529,8 +528,8 @@ describe('对话区', () => {
   it('地址栏里的会话在挂载时读一次，首次加载完成前不改地址栏：刷新后回到原来那段会话', () => {
     // 读参数只能出现在 useState 的初始值里：放进列表请求返回后的回调就晚了，那时同步地址栏的副作用已经把 ?c= 抹掉，
     // 刷新会落到最近的一段会话而不是当前这段。
-    expect(workspaceSource.match(/employeeConversationFromSearch\(window\.location\.search\)/g)).toHaveLength(1)
-    expect(workspaceSource).toContain("useState(() => (typeof window === 'undefined' ? '' : employeeConversationFromSearch(window.location.search)))")
+    expect(workspaceSource.match(/employeeConversationFromSearch\(window\.location\.search, remembered\)/g)).toHaveLength(1)
+    expect(workspaceSource).toContain('sessionStorage.getItem(selectionKey)')
     const syncAt = workspaceSource.indexOf('// 当前会话写进地址栏')
     const anchorAt = workspaceSource.indexOf('// 已在本次时再次点侧栏入口')
     expect(syncAt).toBeGreaterThan(0)
@@ -561,7 +560,7 @@ describe('对话区', () => {
       expect(header).toContain('@max-[640px]:flex-col')
       expect(header).toContain('@max-[640px]:flex-none')
       expect(header).toContain('@max-[640px]:self-end')
-      for (const label of ['返回助手列表', '对话上下文说明', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
+      for (const label of ['返回助手列表', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
       // 助手自己有问题（离线、停用）时顶栏只报这一件事，不再叠加会话状态。
       if (item.label === '离线' || item.label === '已停用') expect(header).not.toContain('等待回答')
     }
@@ -601,8 +600,10 @@ describe('对话区', () => {
       ...base, conversation: conversations[0], messages: [user, { ...reply, createdAt: 1000 }], asks: [], notice: null, askHistory: [], draft: '',
       positions: { c1: '' }, unreadMessageId: 'a1', onRead: noop,
     }))
-    expect(positioned).toContain('data-message-id="time-u1"')
-    expect(positioned).toContain('data-message-id="time-a1"')
+    expect(positioned.match(/<time /g)).toHaveLength(2)
+    expect(positioned).toMatch(/\d+月\d+日 \d{2}:\d{2}/)
+    expect(positioned).toContain('aria-label="复制这条消息"')
+    expect(positioned).toContain('aria-label="复制这条回复"')
     expect(positioned).toContain('data-message-id="unread-a1"')
     expect(positioned).toContain('新消息')
     expect(positioned).toContain('[content-visibility:visible]')

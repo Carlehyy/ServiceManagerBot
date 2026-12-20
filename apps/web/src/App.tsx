@@ -296,8 +296,7 @@ export function App() {
         <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />正在检查登录状态</div>
       </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : <>
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
-        {/* 桌面固定展开侧栏；移动端由 SidebarProvider 管理抽屉开合，选中页面后自动关闭。 */}
-        <SidebarProvider open className="h-dvh overflow-hidden">
+        <SidebarProvider defaultOpen className="h-dvh overflow-hidden">
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <AppSidebar
             route={route}

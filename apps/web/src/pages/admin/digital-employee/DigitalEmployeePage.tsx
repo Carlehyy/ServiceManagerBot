@@ -1,6 +1,13 @@
+import './employee.css'
+import { EmployeeRail } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { api } from '@/lib/api'
+import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeConversation } from './digitalEmployeeApi'
+import { splitAttachments, withAttachments } from './employeeAttachments'
+import { EmployeeFiles } from './EmployeeTools'
 import { cn } from '@/lib/utils'
 import { DeleteConversationDialog, RenameConversationDialog } from './ConversationDialogs'
 import { ConversationView } from './DigitalEmployeeView'
@@ -27,10 +34,40 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   } = workspace
   const { selectedConversationStatus } = stream
 
+  const [fileRevision, refreshFiles] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const history = <EmployeeHistory agent={selectedAgent} conversations={conversations}
-    selectedConversationId={selectedConversationId ?? ''} positions={positions}
-    onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
+  const [collapsed, setCollapsed] = useState(false)
+  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 80rem)').matches)
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 80rem)')
+    const resize = () => { setWide(query.matches); setHistoryOpen(false) }
+    query.addEventListener('change', resize)
+    return () => query.removeEventListener('change', resize)
+  }, [])
+  const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string }) => {
+    try {
+      const result = await api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
+      workspace.saveConversation(result.conversation)
+      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '当前会话模型已更新' : patch.archived ? '会话已归档' : '会话已恢复')
+    } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
+  }
+  const history = <Tabs key={selectedAgent?.id} defaultValue="history" className="min-h-0 min-w-0 flex-1 gap-0">
+    <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
+      <TabsTrigger value="history">会话记录</TabsTrigger>
+      <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>
+    </TabsList>
+    <TabsContent value="history" className="flex min-h-0 flex-col">
+      <EmployeeHistory agent={selectedAgent} conversations={conversations}
+        selectedConversationId={selectedConversationId ?? ''} positions={positions}
+        onPin={(id, pinned) => void preference(id, { pinned })}
+        onRename={c => { setRenameError(null); setRenameTarget({ id: c.id, title: c.title }) }}
+        onArchive={(id, archived) => void preference(id, { archived })}
+        onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
+    </TabsContent>
+    <TabsContent value="files" className="flex min-h-0 flex-col">
+      {selectedAgent && <EmployeeFiles revision={fileRevision} agent={selectedAgent} />}
+    </TabsContent>
+  </Tabs>
 
   const [renameTarget, setRenameTarget] = useState<DialogTarget>(null)
   const [renameBusy, setRenameBusy] = useState(false)
@@ -87,12 +124,13 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     }
   }
 
-  return <div className="flex h-full min-h-0 min-w-0 flex-col bg-background">
+  return <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(240px,23%,304px)] lg:shrink-0 lg:border-r lg:border-border')}>
         <DigitalEmployeeSidebar
+          onCreateConversation={stream.createConversation}
           agents={agents}
           conversations={conversations}
           selectedAgentId={selection.agentId}
@@ -133,7 +171,21 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           mobileChatOpen={mobileChatOpen}
           managing={dialogBusy}
           onBack={() => { setMobileChatOpen(false); setFocusOnOpen(false) }}
-          onHistory={() => setHistoryOpen(true)}
+          onHistory={() => wide ? setCollapsed(value => !value) : setHistoryOpen(true)}
+          collapsed={!wide || collapsed}
+          onRestore={() => { if (selectedConversationId) void preference(selectedConversationId, { archived: false }) }}
+          onAttach={path => {
+            refreshFiles(value => value + 1)
+            updateDrafts(current => {
+              const key = stream.currentDraftKey
+              const draft = splitAttachments(current[key] ?? '')
+              return { ...current, [key]: withAttachments(draft.text, [...draft.paths, path]) }
+            })
+          }}
+          onModel={async model => {
+            const id = selectedConversationId ?? (await stream.createConversation())?.id
+            if (id) await preference(id, { model })
+          }}
           onCreate={() => { void stream.createConversation() }}
           onRetryReply={(text: string) => { void stream.sendMessage(text) }}
           onCopyConversation={() => { void stream.copyConversation().then(result => toast(result === 'empty' ? '还没有可复制的对话' : result === 'failed' ? '复制失败，请手动选择文字' : '已复制整段对话')) }}
@@ -152,15 +204,13 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>
-      <aside aria-label="当前助手会话" className="hidden min-h-0 min-w-0 shrink-0 flex-col border-l bg-card xl:flex xl:w-[clamp(224px,21%,288px)]">
-        {history}
-      </aside>
-      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+      {wide && <EmployeeRail collapsed={collapsed}>{history}</EmployeeRail>}
+      {!wide && <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
         <SheetContent aria-describedby={undefined}>
           <SheetTitle className="sr-only">会话记录</SheetTitle>
           {history}
         </SheetContent>
-      </Sheet>
+      </Sheet>}
     </div>
     <RenameConversationDialog target={renameTarget} busy={renameBusy} error={renameError} onOpenChange={open => { if (!open) setRenameTarget(null) }} onSubmit={submitRename} />
     <DeleteConversationDialog target={deleteTarget} busy={deleteBusy} error={deleteError} onOpenChange={open => { if (!open) setDeleteTarget(null) }} onConfirm={confirmDelete} />

@@ -260,7 +260,7 @@ describe("DigitalEmployeeStore 会话列表的最近文本与已结束回复", (
     // 失败的回复也算已结束：id 换成它，最近文本是写给用户的失败原因。
     clock.set(1_040)
     store.finishRun(conversation.id, second.id, "助手未返回完整回复，请重新发送消息", "failed")
-    expect(listed()).toMatchObject({ status: "idle", preview: "助手未返回完整回复，请重新发送消息", lastReplyId: second.id })
+    expect(listed()).toMatchObject({ status: "idle", preview: "助手未返回完整回复，请重新发送消息", lastFailed: true, lastReplyId: second.id })
 
     // 被停止的回复同样算已结束；它没有留下正文，最近文本回到这一轮的提问。
     clock.set(1_050)
@@ -365,10 +365,10 @@ describe("DigitalEmployeeStore 会话列表的最近文本与已结束回复", (
 
     const sql = String(prepare.mock.calls[0]![0])
     const plan = (store.db.prepare("EXPLAIN QUERY PLAN " + sql).all(11) as Array<{ detail: string }>).map(row => row.detail)
-    // 取最近文本与取已结束回复的两个子查询都按会话走 idx_de_message_conversation_created，从最新一条往回找；
+    // 最近文本、回复状态与已结束回复三个子查询都按会话走 idx_de_message_conversation_created，从最新一条往回找；
     // 没有对会话消息的整表扫描，也没有对整个会话消息的排序（同一时刻写入的几条才需要在内存里分先后）。
     const indexLookups = plan.filter(line => line.includes("idx_de_message_conversation_created"))
-    expect(indexLookups).toHaveLength(2)
+    expect(indexLookups).toHaveLength(3)
     for (const line of indexLookups) expect(line).toMatch(/^SEARCH m USING INDEX /)
     expect(plan.some(line => /^SCAN m\b/.test(line) || /TEMP B-TREE FOR ORDER BY/.test(line))).toBe(false)
 
@@ -560,4 +560,21 @@ describe("DigitalEmployeeStore 重命名、删除与接续取数", () => {
     // 以第一答为锚：只剩第一问。
     expect(store.recentMessages(id, first.replyMessage.id, 10).map(message => message.content)).toEqual(["第一问"])
   })
+})
+
+it("附件路径不占用会话标题，重新打开仍保留归档和模型", () => {
+  const file = tempDbFile()
+  const store = new DigitalEmployeeStore(file)
+  const id = store.create(1, "agent").id
+  const input = "附件（工作目录相对路径）：附件/11223344-abcd-abcd-abcd-123456789012/报告.pdf\n请总结报告"
+  try {
+    store.startTurn(id, input, "file-check-01")
+    store.preference(id, 1, "model", "demo")
+    store.preference(id, 1, "archived", true)
+  } finally { store.close() }
+  const next = new DigitalEmployeeStore(file)
+  try {
+    expect(next.list(1)[0]).toMatchObject({ title: "请总结报告", archived: true, model: "demo" })
+    expect(next.messages(id)[0]?.content).toBe(input)
+  } finally { next.close() }
 })

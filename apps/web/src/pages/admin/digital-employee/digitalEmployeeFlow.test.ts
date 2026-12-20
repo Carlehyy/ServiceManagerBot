@@ -54,6 +54,9 @@ describe('数字员工会话归并', () => {
 
   it('新会话置顶，已有会话保留最新状态并按更新时间排序', () => {
     const existing = conversation()
+    const restored = upsertEmployeeConversation([{ ...existing, archived: true, model: 'demo' }], existing)[0]
+    expect(restored.archived).toBeUndefined()
+    expect(restored.model).toBeUndefined()
     const other = conversation({ id: 'c2', title: '会话二', updatedAt: 200 })
     expect(upsertEmployeeConversation([existing], other).map(item => item.id)).toEqual(['c2', 'c1'])
     expect(upsertEmployeeConversation([other, existing], { ...existing, status: 'running' })[1]).toMatchObject({ id: 'c1', status: 'running' })

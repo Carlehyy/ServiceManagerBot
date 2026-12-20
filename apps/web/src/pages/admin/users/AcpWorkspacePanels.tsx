@@ -243,9 +243,9 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
   </Dialog>
 }
 
-export function AcpEnableControl({ agentId, readOnly = false }: { agentId: string; readOnly?: boolean }) {
+export function AcpEnableControl({ agentId, readOnly = false, initialEnabled, onDismiss }: { agentId: string; readOnly?: boolean; initialEnabled?: boolean; onDismiss?: () => void }) {
   const ctx = useContext(Context)
-  const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null)
+  const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(initialEnabled ?? null)
   const [notice, setNotice] = useState('')
   if (!ctx) return null
   const { workspace, locked, save, saving } = ctx
@@ -256,6 +256,7 @@ export function AcpEnableControl({ agentId, readOnly = false }: { agentId: strin
   const close = () => {
     if (saving) return
     setPendingEnabled(null)
+    onDismiss?.()
     setNotice('')
   }
   const confirm = async () => {
@@ -271,8 +272,8 @@ export function AcpEnableControl({ agentId, readOnly = false }: { agentId: strin
     }
   }
   return <div className="inline-flex items-center justify-center gap-2">
-    <Switch size="sm" checked={!offline} disabled={locked} aria-label={`${offline ? '启用' : '停用'}助手 ${name}`} onCheckedChange={enabled => { setPendingEnabled(enabled); setNotice('') }} />
-    <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge>
+    {!onDismiss && <><Switch size="sm" checked={!offline} disabled={locked} aria-label={`${offline ? '启用' : '停用'}助手 ${name}`} onCheckedChange={enabled => { setPendingEnabled(enabled); setNotice('') }} />
+    <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge></>}
     <AlertDialog open={pendingEnabled !== null} onOpenChange={open => { if (!open) close() }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
@@ -419,4 +420,16 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
       </AlertDialogContent>
     </AlertDialog>
   </div>
+}
+
+/** 数字员工复用管理页的配置表单和启停确认。 */
+export function AssistantShortcut({ agentId, action, close }: {
+  agentId: string; action: 'edit' | 'enable' | 'disable'; close: () => void
+}) {
+  const ctx = useContext(Context)
+  const profile = ctx?.workspace.profiles.find(p => p.id === agentId)
+  const agent = ctx?.workspace.agents.find(a => a.id === agentId)
+  if (!ctx || !profile || !agent) return null
+  if (action === 'edit') return <ConfigureDialog ctx={ctx} profile={profile} agent={agent} close={close} />
+  return <AcpEnableControl agentId={agentId} initialEnabled={action === 'enable'} onDismiss={close} />
 }

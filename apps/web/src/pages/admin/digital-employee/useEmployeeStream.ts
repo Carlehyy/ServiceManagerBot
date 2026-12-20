@@ -24,7 +24,6 @@ import {
   advanceEmployeeReadPosition,
   clearEmployeeDrafts,
   clearSentEmployeeDraft,
-  employeeConversationNeedsSnapshot,
   employeeDraftKey,
   employeeQueueKey,
   employeeQueueText,
@@ -98,11 +97,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const [messagesReload, setMessagesReload] = useState(0)
   const snapshotReasonRef = useRef<SnapshotReason>('retry')
   const [readyConversationId, setReadyConversationId] = useState<string | null>(null)
-  const readyConversationIdRef = useRef(readyConversationId)
-  readyConversationIdRef.current = readyConversationId
   const [displayedConversationId, setDisplayedConversationId] = useState<string | null>(null)
-  const displayedConversationIdRef = useRef(displayedConversationId)
-  displayedConversationIdRef.current = displayedConversationId
   const messagesCompleteRef = useRef(false)
   const snapshotInFlightRef = useRef<object | null>(null)
   const [pollingError, setPollingError] = useState<string | null>(null)
@@ -173,8 +168,6 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       requestController = controller
       const baseline = new Map(conversationVersionsRef.current)
       const beforeRefresh = [...conversationsRef.current]
-      const selectedIdAtStart = selectionRef.current.conversationId
-      const selectedBefore = beforeRefresh.find(item => item.id === selectedIdAtStart)
       let failed = false
       try {
         // 两个请求也依次执行，任一失败都不会留下另一个仍在飞的请求或半批状态。
@@ -190,19 +183,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         if (outcome.notices.length) setNotices(current => [...current, ...outcome.notices])
         const currentSelection = selectionRef.current
         if (currentSelection.conversationId && !next.some(item => item.id === currentSelection.conversationId)) {
-          const fallback = next.find(item => item.agentId === currentSelection.agentId)
+          const fallback = next.find(item => !item.archived && item.agentId === currentSelection.agentId)
           setFocusOnOpen(false)
           updateSelection({ agentId: currentSelection.agentId, conversationId: fallback?.id ?? '' })
         }
-        const selectedAfter = next.find(item => item.id === selectedIdAtStart)
-        const selectionStable = selectionRef.current.conversationId === selectedIdAtStart
-        const eventStreamCoversChange = selectedBefore && isConversationActive(selectedBefore.status) && readyConversationIdRef.current === selectedIdAtStart
-        if (
-          selectionStable && employeeConversationNeedsSnapshot(selectedBefore, selectedAfter)
-          && messagesCompleteRef.current && displayedConversationIdRef.current === selectedIdAtStart
-          && !snapshotInFlightRef.current && !sendingRef.current && !creatingRef.current && !answeringAskRef.current
-          && !eventStreamCoversChange
-        ) requestSnapshot('silent')
         ensurePositions(next)
         setRefreshError(null)
       } catch (reason: unknown) {
@@ -230,7 +214,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       requestController?.abort()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [applyConversationRefresh, ensurePositions, requestSnapshot, runningElsewhere, workspace.selection.conversationId, setAgents, setFocusOnOpen, setRefreshError, updateSelection, workspaceError, workspaceLoading])
+  }, [applyConversationRefresh, ensurePositions, runningElsewhere, workspace.selection.conversationId, setAgents, setFocusOnOpen, setRefreshError, updateSelection, workspaceError, workspaceLoading])
 
   /**
    * 显式换会话才清空内容；同会话前台恢复、停止和重试都在原消息树上后台更新。
@@ -241,6 +225,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     const opening = openedConversationRef.current !== id
     openedConversationRef.current = id
     const reason = opening ? 'open' : snapshotReasonRef.current
+    snapshotReasonRef.current = 'silent'
     const readId = id ? positionsRef.current[id] ?? '' : ''
     const readVersion = id ? readVersionsRef.current.get(id) ?? 0 : 0
     const blocking = id ? employeeSnapshotIsBlocking(messagesCompleteRef.current, displayedConversationId, id) : false
@@ -253,6 +238,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     setNotice(null)
     setMessagesError(null)
     if (opening) {
+      messagesCompleteRef.current = false
       eventCursorRef.current = 0
       setContinuations({})
       setRuntimeError(null)
@@ -299,6 +285,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
           cancelled: () => cancelled,
           commit: accepted => {
             // 检查与提交同步执行，消息、ASK、状态和游标属于同一份新鲜快照。
+            if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
             messagesRef.current = accepted.messages
             messagesCompleteRef.current = true
             setMessagesState(accepted.messages)
@@ -318,6 +305,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         })
       } catch (reason: unknown) {
         if (cancelled || controller.signal.aborted) return
+        if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
         const message = digitalEmployeeErrorMessage(reason, '聊天记录加载失败，请稍后重试')
         if (blocking) setMessagesError(message)
         else {
@@ -336,7 +324,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       controller.abort()
       if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
     }
-  }, [messagesReload, selectedConversationId, updateConversationStatus])
+  }, [messagesReload, selectedConversationId, updateConversationStatus, workspace.snapshotRevision])
 
   /** 空闲会话回到前台时补一次快照；活动会话继续用原游标，避免两个请求竞争游标。 */
   useEffect(() => {
@@ -382,7 +370,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   useEffect(() => {
     const id = selectedConversationId
     const status = selectedConversationStatus
-    if (!id || readyConversationId !== id || !status || !isConversationActive(status)) return
+    if (!id || snapshotInFlightRef.current || readyConversationId !== id || !status || !isConversationActive(status)) return
     const controller = new AbortController()
     let cancelled = false
     let failed = false
@@ -431,7 +419,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     const current = selectionRef.current
     const conversationId = current.agentId === agentId
       ? current.conversationId
-      : conversationsRef.current.find(item => item.agentId === agentId)?.id ?? ''
+      : conversationsRef.current.find(item => !item.archived && item.agentId === agentId)?.id ?? ''
     updateSelection({ agentId, conversationId })
     setMobileChatOpen(true)
     setFocusOnOpen(shouldFocusComposerOnOpen())
@@ -477,6 +465,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       // 正停在这个助手的「新对话」上时，输入到一半的首条消息跟着迁到新会话里。
       const migrateFrom = !origin.conversationId && origin.agentId === result.conversation.agentId ? origin : null
       acceptCreatedConversation(result.conversation, { migrateFrom, select: true, focusComposer })
+      return result.conversation
     } catch (reason: unknown) {
       setOperationError(digitalEmployeeErrorMessage(reason, '新建会话失败，请稍后重试'))
     } finally {
@@ -560,12 +549,13 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   useEffect(() => {
     const id = selectedConversationId
     const agentId = selectedAgent?.id
-    if (!id || !agentId || sending || creating || displayedConversationId !== id || !messagesCompleteRef.current) return
+    if (!id || !agentId || sending || creating || displayedConversationId !== id || readyConversationId !== id) return
+    if (snapshotInFlightRef.current || snapshotRefreshError || !messagesCompleteRef.current) return
     if (!queuedText || !selectedConversation || isConversationActive(selectedConversation.status)) return
     const lastReply = [...messages].reverse().find(message => message.role === 'assistant')
     if (!lastReply || lastReply.status !== 'complete') return
     void sendMessage(queuedText, { agentId, conversationId: id, fromQueue: true })
-  }, [creating, displayedConversationId, messages, queuedText, selectedAgent?.id, selectedConversation, selectedConversationId, sendMessage, sending])
+  }, [creating, displayedConversationId, messages, queuedText, readyConversationId, selectedAgent?.id, selectedConversation, selectedConversationId, sendMessage, sending, snapshotRefreshError])
 
   const queueMessage = useCallback(() => {
     const id = selectionRef.current.conversationId
@@ -681,7 +671,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     updateDrafts(current => clearEmployeeDrafts(current, [employeeDraftKey('', id), employeeQueueKey(id)]))
     if (selectionRef.current.conversationId === id) {
       const agentId = selectionRef.current.agentId
-      const fallback = conversationsRef.current.find(item => item.agentId === agentId)
+      const fallback = conversationsRef.current.find(item => !item.archived && item.agentId === agentId)
       setFocusOnOpen(false)
       if (!fallback) setMobileChatOpen(false)
       updateSelection({ agentId, conversationId: fallback?.id ?? '' })

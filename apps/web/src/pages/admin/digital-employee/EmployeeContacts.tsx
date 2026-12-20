@@ -1,5 +1,8 @@
+import { AgentMenu, RowMenu } from './EmployeeMenu'
+import { exportConversation } from './employeeExport'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useEffect, useMemo, useState } from 'react'
-import { Bot, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
+import { Pin, Bot, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -118,7 +121,9 @@ function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: Employ
 }
 
 /** 一位助手：主行打开它最该处理的一段会话。 */
-function RosterAgentRow({ item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+  reload: () => void
+  create?: (id: string) => void
   item: EmployeeRosterItem
   target?: DigitalEmployeeConversation
   selectedAgent: boolean
@@ -129,7 +134,7 @@ function RosterAgentRow({ item, target, selectedAgent, onSelectAgent, onSelectCo
   const block = employeeAgentBlock(agent)
   const summary = target ? contactPreviewText(target.preview) || '暂无消息摘要' : '尚未开始会话'
   return <li>
-      <div className="flex items-start gap-1">
+      <AgentMenu agent={agent} create={create} reload={reload}>
         <Button
           type="button"
           variant={selectedAgent ? 'secondary' : 'ghost'}
@@ -163,47 +168,70 @@ function RosterAgentRow({ item, target, selectedAgent, onSelectAgent, onSelectCo
             </span>
           </span>
         </Button>
-      </div>
+      </AgentMenu>
     </li>
 }
 
-export function EmployeeHistory({ agent, conversations, selectedConversationId, positions, onSelectConversation }: {
+export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: {
+  onPin?: (id: string, pinned: boolean) => void
+  onRename?: (c: DigitalEmployeeConversation) => void
+  onArchive?: (id: string, archived: boolean) => void
   agent: DigitalEmployeeAgent | null
   conversations: DigitalEmployeeConversation[]
   selectedConversationId: string
   positions: ReadPositions
   onSelectConversation: (id: string) => void
 }) {
-  const history = conversations.filter(item => item.agentId === agent?.id).sort((a, b) => b.updatedAt - a.updatedAt)
+  const all = conversations.filter(item => item.agentId === agent?.id)
+  const selectedArchived = Boolean(all.find(c => c.id === selectedConversationId)?.archived)
+  const [archived, setArchived] = useState(selectedArchived)
+  useEffect(() => { setArchived(selectedArchived) }, [selectedConversationId, selectedArchived])
+  const history = all.filter(item => Boolean(item.archived) === archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
     <div className="flex items-center gap-2">
-      <h2 className="text-sm font-semibold">会话记录</h2>
+      <h2 className="text-sm font-semibold">{archived ? '已归档' : '会话记录'}</h2>
       <Badge variant="outline">{history.length}</Badge>
+      <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setArchived(!archived)}>
+        {archived ? '返回列表' : '已归档 (' + all.filter(item => item.archived).length + ')'}
+      </Button>
     </div>
     {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
           {history.map(conversation => {
             const current = conversation.id === selectedConversationId
-            return <li key={conversation.id}>
-              <Button
-                type="button"
-                variant={current ? 'secondary' : 'ghost'}
-                className={CONVERSATION_ROW_BUTTON}
-                aria-current={current ? 'true' : undefined}
-                title={conversation.title || '新会话'}
-                onClick={() => onSelectConversation(conversation.id)}
-              >
-                <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', hasUnread(conversation, positions) ? 'bg-primary' : 'bg-transparent')} />
-                <span className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="truncate text-sm">{conversation.title || '新会话'}</span>
-                  <span className="truncate text-xs font-normal text-muted-foreground">{contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
-                </span>
-                {conversation.status === 'waiting_input'
-                  ? <Badge variant="warning-light">待答</Badge>
-                  : conversation.status === 'running' ? <Badge variant="outline">运行中</Badge> : <TimeText seconds={conversation.updatedAt} />}
-              </Button>
+            const unread = hasUnread(conversation, positions)
+            const busy = conversation.status === 'running' || conversation.status === 'waiting_input'
+            return <li key={conversation.id} className="flex min-w-0">
+              <RowMenu label={'操作会话 ' + conversation.title} items={<>
+                <DropdownMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onRename?.(conversation)}>重命名会话</DropdownMenuItem>
+                <DropdownMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? '恢复会话' : '归档会话'}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}>导出会话 (JSON)</DropdownMenuItem>
+              </>}>
+                <Button type="button" variant={current ? 'secondary' : 'ghost'}
+                  className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1')}
+                  aria-current={current ? 'true' : undefined} title={conversation.title || '新会话'}
+                  onClick={() => onSelectConversation(conversation.id)}>
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="flex min-w-0 items-center gap-1">
+                      {conversation.pinned && <Pin className="size-3" aria-label="已置顶" />}
+                      <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
+                      <TimeText seconds={conversation.updatedAt} />
+                    </span>
+                    <span className="truncate text-xs font-normal text-muted-foreground">{contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
+                    <span className="flex items-center gap-1">
+                      {conversation.status === 'waiting_input' ? <Badge variant="warning-light">待答</Badge>
+                        : conversation.status === 'running' ? <Badge variant="info-light"><Spinner />响应中</Badge>
+                        : conversation.status === 'interrupted' ? <Badge variant="warning-light">已中断</Badge>
+                        : conversation.lastFailed ? <Badge variant="destructive-light">异常</Badge> : null}
+                      {unread ? <Badge variant="default">未读</Badge> : !busy && !conversation.lastFailed && conversation.status === 'idle' &&
+                        <span className="text-xs font-normal text-muted-foreground">{conversation.lastReplyId ? '✓ 已读' : '新会话'}</span>}
+                    </span>
+                  </span>
+                </Button>
+              </RowMenu>
             </li>
           })}
-    </ul> : <p className="text-sm text-muted-foreground">{!agent ? '选择助手后查看会话' : employeeAgentBlock(agent) ? '没有可查看的会话' : '发送第一条消息后，会话将显示在这里'}</p>}
+    </ul> : <p className="text-sm text-muted-foreground">{archived ? '没有已归档的会话' : !agent ? '选择助手后查看会话' : employeeAgentBlock(agent) ? '没有可查看的会话' : '发送第一条消息后，会话将显示在这里'}</p>}
   </div>
 }
 
@@ -212,6 +240,7 @@ export function DigitalEmployeeSidebar({
   agents,
   conversations,
   selectedAgentId,
+  onCreateConversation,
   loading,
   error,
   onRetry,
@@ -222,6 +251,7 @@ export function DigitalEmployeeSidebar({
 }: {
   agents: DigitalEmployeeAgent[]
   conversations: DigitalEmployeeConversation[]
+  onCreateConversation?: (id: string) => void
   selectedAgentId: string
   loading: boolean
   error: string | null
@@ -232,18 +262,16 @@ export function DigitalEmployeeSidebar({
   refreshError?: string | null
 }) {
   const [query, setQuery] = useState('')
-  const [unreadOnly, setUnreadOnly] = useState(false)
   const [disabledOpen, setDisabledOpen] = useState(false)
   const [setupGuide, setSetupGuide] = useState<EmployeeSetupGuide | null>(null)
   const [setupLoading, setSetupLoading] = useState(false)
-  const roster = useMemo(() => employeeRoster(agents, conversations, positions), [agents, conversations, positions])
-  const unreadCount = roster.active.reduce((total, item) => total + item.unread.length, 0)
+  const roster = useMemo(() => employeeRoster(agents, conversations.filter(c => !c.archived), positions), [agents, conversations, positions])
   const searching = Boolean(query.trim())
   const visible = roster.active.flatMap(item => {
-    const match = matchEmployeeRosterItem(item, query, unreadOnly)
+    const match = matchEmployeeRosterItem(item, query, false)
     return match ? [match] : []
   })
-  const disabledVisible = searching || unreadOnly ? [] : roster.disabled
+  const disabledVisible = searching ? [] : roster.disabled
   const initialLoading = loading && agents.length === 0
 
   useEffect(() => {
@@ -269,7 +297,6 @@ export function DigitalEmployeeSidebar({
 
   const clearFilters = () => {
     setQuery('')
-    setUnreadOnly(false)
   }
 
   return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3" aria-label="数字员工名册">
@@ -297,16 +324,8 @@ export function DigitalEmployeeSidebar({
           {loading ? <Spinner /> : <RefreshCw aria-hidden="true" />}
         </Button>
       </div>
-      <div className="flex min-h-7 items-center justify-between gap-2">
-        <Button type="button" variant={unreadOnly ? 'secondary' : 'ghost'} size="sm" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(value => !value)}>
-          仅看未读
-        </Button>
-        {!initialLoading && !error && <span className="text-xs text-muted-foreground tabular-nums" role="status">
-          {unreadCount > 0 ? `${unreadCount} 个会话未读` : '无未读会话'}
-        </span>}
-      </div>
     </div>
-
+    {agents.length > 0 && <h2 className="px-3 pt-2 text-xs font-semibold text-muted-foreground">可用助手 · {roster.active.length}</h2>}
     {error && agents.length > 0 && <RetryAlert error={error} busy={loading} onRetry={onRetry} />}
     {refreshError && <Alert variant="destructive">
       <AlertTitle>刷新失败</AlertTitle>
@@ -318,15 +337,15 @@ export function DigitalEmployeeSidebar({
         <EmployeeSetupEmptyState guide={setupGuide} loading={setupLoading} />
       ) : visible.length === 0 ? (
         <EmptyState
-          title={searching ? '没有匹配的助手或会话' : unreadOnly ? '没有未读会话' : '没有已启用的助手'}
-          desc={searching ? '试试助手名称、会话标题或消息摘要' : unreadOnly ? '有新回复时会显示在这里' : '启用的助手会显示在这里；已停用的助手收在下方，历史会话仍可查看'}
+          title={searching ? '没有匹配的助手或会话' : '没有已启用的助手'}
+          desc={searching ? '试试助手名称、会话标题或消息摘要' : '启用的助手会显示在这里；已停用的助手收在下方，历史会话仍可查看'}
           icon={<Search aria-hidden="true" />}
-          action={searching || unreadOnly
+          action={searching
             ? <Button type="button" variant="outline" size="sm" onClick={clearFilters}>清除筛选</Button>
             : <Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button>}
         />
       ) : <ul className="flex flex-col gap-1" aria-label="助手名册">
-        {visible.map(({ item, target }) => <RosterAgentRow
+        {visible.map(({ item, target }) => <RosterAgentRow reload={onRetry} create={onCreateConversation}
           key={item.agent.id}
           item={item}
           target={target}
@@ -348,7 +367,7 @@ export function DigitalEmployeeSidebar({
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ul className="mt-1 flex flex-col gap-1" aria-label="已停用的助手">
-            {disabledVisible.map(item => <RosterAgentRow
+            {disabledVisible.map(item => <RosterAgentRow reload={onRetry} create={onCreateConversation}
               key={item.agent.id}
               item={item}
               target={item.recent}

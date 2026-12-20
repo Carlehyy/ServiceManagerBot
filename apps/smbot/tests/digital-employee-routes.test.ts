@@ -44,6 +44,7 @@ type PromptScript = (context: {
 
 /** ACP 连接替身：只实现数字员工路由用到的方法，并记录收到的 prompt 与答复。 */
 class FakeConnection {
+  readonly models = ["demo/test", "demo/fast"]
   closed = false
   elicitationEnabled = false
   readonly prompts: string[] = []
@@ -224,6 +225,11 @@ describe("数字员工路由：身份与归属", () => {
     const theirs = await start({ user: OTHER, agent: makeAgent(OWNER.id) })
     try {
       expect((await theirs.get(`${CONVERSATIONS}/${conversationId}/messages`)).statusCode).toBe(404)
+      expect((await theirs.get(`${CONVERSATIONS}/${conversationId}/export`)).statusCode).toBe(404)
+      expect((await mine.patch(`${CONVERSATIONS}/${conversationId}`, { pinned: true })).statusCode).toBe(200)
+      expect(mine.store.list(OWNER.id)[0]?.pinned).toBe(true)
+      await mine.patch(`${CONVERSATIONS}/${conversationId}`, { pinned: false })
+      expect(mine.store.list(OWNER.id)[0]?.pinned).toBeFalsy()
       expect((await theirs.post(CONVERSATIONS, { agentId: mine.agent.id })).statusCode).toBe(404)
       expect((await theirs.post(`${CONVERSATIONS}/${conversationId}/cancel`)).statusCode).toBe(404)
       expect(mine.store.get(conversationId, OWNER.id)?.status).toBe("idle")
@@ -531,7 +537,9 @@ describe("数字员工路由：发送与事件", () => {
       release()
       await f.waitForRun(conversationId)
 
-      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "本周进展已整理", status: "complete" })
+      const snapshot = (await f.get(`${CONVERSATIONS}/${conversationId}/export`)).json()
+      expect(snapshot.messages).toMatchObject([{ text: "整理本周进展" }, { text: "本周进展已整理", status: "complete", elapsedMs: expect.any(Number) }])
+      expect(snapshot.conversation).not.toHaveProperty("ownerId")
       expect(f.store.get(conversationId, OWNER.id)?.status).toBe("idle")
     } finally {
       await f.close()
@@ -1409,5 +1417,49 @@ describe("数字员工路由：断档续聊", () => {
     expect(limited.turns).toBe(10)
     expect(limited.prompt).toContain("助手：消息19")
     expect(limited.prompt).not.toContain("消息2")
+  })
+})
+
+describe("个人会话归档、模型与工作空间", () => {
+  it("已归档空会话不会被新建操作复用，恢复后可再次发送", async () => {
+    const f = await start()
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      expect((await f.patch(url, { archived: true })).json().conversation.archived).toBe(true)
+      expect(await f.createConversation()).not.toBe(id)
+      const payload = { text: "你好", clientMessageId: "archive-check" }
+      expect((await f.post(url + "/messages", payload)).statusCode).toBe(409)
+      await f.patch(url, { archived: false })
+      expect((await f.post(url + "/messages", payload)).statusCode).toBe(200)
+      await f.waitForRun(id)
+    } finally { await f.close() }
+  })
+
+  it("只允许选择助手公布的模型，切换后关掉旧连接，另一个会话保持默认", async () => {
+    const f = await start()
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      await f.post(url + "/messages", { text: "测试", clientMessageId: "model-check" })
+      await f.waitForRun(id)
+      expect((await f.get(AGENTS + "/" + f.agent.id + "/models")).json().ids).toContain("demo/fast")
+      expect((await f.patch(url, { model: "fake" })).statusCode).toBe(400)
+      expect((await f.patch(url, { model: "demo/fast" })).statusCode).toBe(200)
+      expect(f.store.get(id, OWNER.id)?.model).toBe("demo/fast")
+      expect(f.connection.closed).toBe(true)
+      expect(f.store.get(await f.createConversation(), OWNER.id)?.model).toBeUndefined()
+    } finally { await f.close() }
+  })
+
+  it("共享使用权不授予读取目录、写文件或切换模型的权限", async () => {
+    const f = await start({ agent: makeAgent(OTHER.id, { profile: { shared: true } as never }) })
+    try {
+      const url = AGENTS + "/" + f.agent.id
+      expect((await f.get(url + "/files")).statusCode).toBe(404)
+      expect((await f.post(url + "/files", { name: "a.png", data: "YWJj" })).statusCode).toBe(404)
+      expect((await f.get(url + "/models")).statusCode).toBe(404)
+      expect((await f.patch(CONVERSATIONS + "/" + await f.createConversation(), { model: "demo/test" })).statusCode).toBe(400)
+    } finally { await f.close() }
   })
 })
