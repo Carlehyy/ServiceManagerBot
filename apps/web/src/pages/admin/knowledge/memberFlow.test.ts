@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { KnowledgeApiError, type KnowledgeLibrariesResult } from './memberApi'
 import {
-  createRequestLane, documentsSignature, documentStatusView, findKnowledgeLibrary, formatBytes, hasSettlingDocuments,
-  isAccessLostError, keepKnowledgeSelection, knowledgeErrorMessage, knowledgeFileProblem, knowledgeFileExtension,
-  KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_FILE_MAX_BYTES, KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX,
-  libraryAccessLabel, libraryRows, libraryScopeText, passphraseChangeProblem, passphraseProblem, passphraseSetupProblem,
-  PASSPHRASE_MAX, PASSPHRASE_MIN, resolveLibrariesApply, searchQueryProblem, unlockRemainingMs,
+  createRequestLane, dialogFocusTarget, documentsSignature, documentStatusView, documentRemoveEntry, findKnowledgeLibrary,
+  formatBytes, hasSettlingDocuments, isAccessLostError, keepKnowledgeSelection, knowledgeErrorMessage, knowledgeFileProblem,
+  knowledgeFileExtension, KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_ENTRY_ATTR, KNOWLEDGE_FILE_MAX_BYTES,
+  KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryEntry, libraryRows, libraryScopeText,
+  passphraseChangeProblem, passphraseProblem, passphraseSetupProblem, PASSPHRASE_MAX, PASSPHRASE_MIN,
+  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, visibleEntry,
 } from './memberFlow'
 
 const PRIVATE_ID = '9c1f0d3a-1111-4222-8333-444455556666'
@@ -240,5 +241,56 @@ describe('解锁到期', () => {
     expect(unlockRemainingMs(1800, 1000)).toBe(800)
     expect(unlockRemainingMs(1000, 1800)).toBe(-800)
     expect(unlockRemainingMs(1800.2, 1000)).toBe(801)
+  })
+})
+
+describe('弹窗关闭后的焦点去处', () => {
+  // 静态渲染的环境没有布局：用替身按「当前宽度下看不看得见」区分两套布局里的同一个入口。
+  const node = (value: string, visible: boolean, disabled = false) => ({
+    dataset: { knowledgeEntry: value }, disabled,
+    getClientRects: () => (visible ? [{}] : []),
+  })
+  const page = (...nodes: object[]) => {
+    const selectors: string[] = []
+    const root = { querySelectorAll: (selector: string) => { selectors.push(selector); return nodes } } as unknown as ParentNode
+    return { root, selectors }
+  }
+  const heading = () => ({ dataset: {}, disabled: false, getClientRects: () => [] }) as unknown as HTMLElement
+
+  it('取消时交给当前看得见的入口，不管它在表格里还是列表里；入口被禁用就交给区域标题', () => {
+    const wide = node('library-unlock', true)
+    const narrow = node('library-unlock', false)
+    expect(dialogFocusTarget(page(wide, narrow).root, null, 'library-unlock', heading())).toBe(wide)
+    expect(dialogFocusTarget(page(narrow, wide).root, null, 'library-unlock', heading())).toBe(wide)
+    const title = heading()
+    expect(dialogFocusTarget(page(node('library-unlock', true, true)).root, null, 'library-unlock', title)).toBe(title)
+  })
+
+  it('成功后的指定去处优先；删除已提交或那一行已经不在时没有入口，交给区域标题', () => {
+    const after = heading()
+    expect(dialogFocusTarget(page(node('library-open', true)).root, after, 'library-open', null)).toBe(after)
+    const title = heading()
+    expect(dialogFocusTarget(page().root, null, null, title)).toBe(title)
+    expect(dialogFocusTarget(page().root, null, 'document-remove:d1', title)).toBe(title)
+    // 连标题都没有（内容已清空）时返回空：调用方保持默认行为。
+    expect(dialogFocusTarget(page().root, null, null, null)).toBeNull()
+  })
+
+  it('入口名要整个相等：前缀相同的另一份资料、另一种入口都不算', () => {
+    const other = node('document-remove:d10', true)
+    const own = node('document-remove:d1', false)
+    expect(visibleEntry(page(other, own).root, documentRemoveEntry('d1'))).toBe(own)
+    expect(visibleEntry(page(node('library-unlock', true)).root, libraryEntry('open'))).toBeNull()
+  })
+
+  it('都没有布局信息时取第一个，查找用统一的属性名', () => {
+    const first = node('library-open', false)
+    const second = node('library-open', false)
+    const { root, selectors } = page(first, second)
+    expect(visibleEntry(root, 'library-open')).toBe(first)
+    expect(selectors).toEqual([`[${KNOWLEDGE_ENTRY_ATTR}]`])
+    expect(KNOWLEDGE_ENTRY_ATTR).toBe('data-knowledge-entry')
+    expect([libraryEntry('open'), libraryEntry('unlock'), libraryEntry('change')]).toEqual(['library-open', 'library-unlock', 'library-change'])
+    expect(documentRemoveEntry('d1')).toBe('document-remove:d1')
   })
 })

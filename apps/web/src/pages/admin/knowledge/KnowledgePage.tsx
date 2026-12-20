@@ -13,10 +13,10 @@ import {
   type KnowledgeDocument, type KnowledgeLibrariesResult, type KnowledgeLibrary, type KnowledgeSearchResult,
 } from './memberApi'
 import {
-  createRequestLane, documentsSignature, findKnowledgeLibrary, hasSettlingDocuments, isAccessLostError,
-  KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage, knowledgeFileProblem, libraryRows,
-  MAX_TIMER_DELAY_MS, nowEpochMs, PRIVATE_UNLOCK_MINUTES, resolveLibrariesApply, searchQueryProblem,
-  unlockRemainingMs, type MemberOperation, type RequestLane,
+  createRequestLane, dialogFocusTarget, documentsSignature, documentRemoveEntry, findKnowledgeLibrary,
+  hasSettlingDocuments, isAccessLostError, KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage,
+  knowledgeFileProblem, libraryEntry, libraryRows, MAX_TIMER_DELAY_MS, nowEpochMs, PRIVATE_UNLOCK_MINUTES,
+  resolveLibrariesApply, searchQueryProblem, unlockRemainingMs, type MemberOperation, type RequestLane,
 } from './memberFlow'
 import { pickKnowledgeFile, saveKnowledgeDownload } from './memberFiles'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
@@ -113,9 +113,12 @@ interface Runtime {
   lastSearch: { status: 'ready' | 'error'; query: string } | null
   uploadTarget: UploadTarget | null
   removeTarget: KnowledgeDocument | null
-  removeTrigger: HTMLButtonElement | null
+  /** 打开删除确认框的那份资料：关闭时按它在两种宽度下找删除入口。 */
+  removeEntry: string | null
   /** 删除已提交：那一行随即消失或被禁用，关闭确认框时把焦点交给资料区标题。 */
   removeFocusTitle: boolean
+  /** 打开私人库弹窗的入口（开通、解锁或修改口令）：取消时把焦点交还给当前宽度下看得见的那个。 */
+  dialogEntry: string | null
   /** 已经处理过的解锁到期时刻：同一个到期时刻只清一次内容、只刷新一次。 */
   expiryHandled: number | null
 }
@@ -144,8 +147,9 @@ function createRuntime(): Runtime {
     lastSearch: null,
     uploadTarget: null,
     removeTarget: null,
-    removeTrigger: null,
+    removeEntry: null,
     removeFocusTitle: false,
+    dialogEntry: null,
     expiryHandled: null,
   }
 }
@@ -212,7 +216,7 @@ export function KnowledgePage() {
     rt.lastSearch = null
     rt.uploadTarget = null
     rt.removeTarget = null
-    rt.removeTrigger = null
+    rt.removeEntry = null
     rt.removeFocusTitle = false
     setDocuments(DOCUMENTS_IDLE)
     setSearch(SEARCH_IDLE)
@@ -409,6 +413,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     rt.librariesData = null
     rt.selectPrivateAfterLoad = false
     rt.focusAfterDialog = null
+    rt.dialogEntry = null
     clearContent()
     setSelection(null)
     setPending(null)
@@ -518,6 +523,7 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
   const openDialog = (mode: PrivateDialogMode) => {
     if (!rt.mounted || rt.busy !== null) return
     rt.focusAfterDialog = null
+    rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)
     setDialogError(null)
     setDialog(mode)
   }
@@ -528,15 +534,19 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     setDialogError(null)
   }
 
-  /** 开通或解锁成功后触发按钮已经换掉：焦点交给私人库的标题，而不是落回页面顶部。 */
+  /**
+   * 开通或解锁成功后入口已经换掉：焦点交给选中库的标题。取消时交还给入口——宽屏表格与窄屏列表各有一个，
+   * 取当前宽度下看得见的那个；入口不可用就交给知识库的标题。
+   */
   const dialogCloseFocus: CloseAutoFocus = event => {
-    const target = rt.focusAfterDialog
+    const target = dialogFocusTarget(document,
+      rt.focusAfterDialog ? document.getElementById(rt.focusAfterDialog) : null,
+      rt.dialogEntry, document.getElementById('knowledge-libraries-heading'))
     rt.focusAfterDialog = null
-    const element = target ? document.getElementById(target) : null
-    // 没有指定去处时保持默认：交还给打开它的按钮，或它给的兜底元素。
-    if (!element) return
+    rt.dialogEntry = null
+    if (!target) return
     event.preventDefault()
-    element.focus({ preventScroll: true })
+    target.focus({ preventScroll: true })
   }
 
   const submitPassphrase = async (values: PrivatePassphraseValues) => {
@@ -672,9 +682,9 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     void uploadFile(target.libraryId, target.file, true)
   }
 
-  const openRemove = (item: KnowledgeDocument, trigger: HTMLButtonElement) => {
+  const openRemove = (item: KnowledgeDocument) => {
     if (!rt.mounted || rt.busy !== null) return
-    rt.removeTrigger = trigger
+    rt.removeEntry = item.id
     rt.removeFocusTitle = false
     setRemoveError('')
     setRemoveTarget(item)
@@ -687,16 +697,18 @@ type DropReason = 'locked' | 'expired' | 'changed' | 'revoked'
     setRemoveError('')
   }
 
-  /** 触发删除的那一行已经消失或被禁用时接不住焦点：交给资料区的标题。 */
+  /**
+   * 取消时交还给这份资料的删除入口：宽屏表格与窄屏列表各有一个，取当前宽度下看得见的那个。
+   * 删除已提交、那一行已经消失或被禁用时接不住焦点，交给资料区的标题。
+   */
   const removeCloseFocus: CloseAutoFocus = event => {
-    const submitted = rt.removeFocusTitle
+    const entry = !rt.removeFocusTitle && rt.removeEntry !== null ? documentRemoveEntry(rt.removeEntry) : null
+    const target = dialogFocusTarget(document, null, entry, document.getElementById('knowledge-documents-title'))
     rt.removeFocusTitle = false
-    const trigger = rt.removeTrigger
-    if (!submitted && trigger?.isConnected && !trigger.disabled) return
-    const fallback = document.getElementById('knowledge-documents-title')
-    if (!fallback) return
+    rt.removeEntry = null
+    if (!target) return
     event.preventDefault()
-    fallback.focus({ preventScroll: true })
+    target.focus({ preventScroll: true })
   }
 
   const confirmRemove = async () => {

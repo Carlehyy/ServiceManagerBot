@@ -17,9 +17,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { KnowledgeDocument, KnowledgeLibrary, KnowledgeSearchResult } from './memberApi'
 import {
-  documentStatusView, formatBytes, KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_FILE_MAX_LABEL,
-  KNOWLEDGE_FILE_TYPE_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryKindLabel,
-  libraryScopeText, type LibraryRowModel, type MemberOperation,
+  documentStatusView, documentRemoveEntry, formatBytes, KNOWLEDGE_DOCUMENT_LIMIT,
+  KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_FILE_TYPE_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel,
+  libraryEntry, libraryKindLabel, libraryScopeText, type LibraryRowModel, type MemberOperation,
 } from './memberFlow'
 
 const Dash = () => <span aria-hidden="true" className="text-xs text-muted-foreground">—</span>
@@ -100,9 +100,9 @@ function libraryRowAction(row: LibraryRowModel, busy: boolean, handlers: Pick<Li
     case 'current':
       return <Badge variant="primary-light">使用中</Badge>
     case 'open':
-      return <Button type="button" size="sm" disabled={busy} onClick={handlers.onOpen}>开通</Button>
+      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('open')} onClick={handlers.onOpen}>开通</Button>
     case 'unlock':
-      return <Button type="button" size="sm" disabled={busy} onClick={handlers.onUnlock}>
+      return <Button type="button" size="sm" disabled={busy} data-knowledge-entry={libraryEntry('unlock')} onClick={handlers.onUnlock}>
         <LockOpen data-icon="inline-start" aria-hidden />解锁
       </Button>
     case 'select':
@@ -203,7 +203,7 @@ export function LibraryFrame({ library, expiresAt, busy, pending, uploadBlocked,
         </div>
         {library && <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           {isPrivate && <>
-            <Button type="button" variant="outline" disabled={busy} onClick={onChangePassphrase}>
+            <Button type="button" variant="outline" disabled={busy} data-knowledge-entry={libraryEntry('change')} onClick={onChangePassphrase}>
               <KeyRound data-icon="inline-start" aria-hidden />修改口令
             </Button>
             <Button type="button" variant="outline" disabled={busy} onClick={onLock}>
@@ -353,8 +353,7 @@ export interface DocumentsPanelProps {
   onUpload: () => void
   onRetry: () => void
   onDownload: (document: KnowledgeDocument) => void
-  /** 交出被点击的那一行按钮：删除后那一行会消失，关闭确认框时焦点另有去处。 */
-  onRemove: (document: KnowledgeDocument, trigger: HTMLButtonElement) => void
+  onRemove: (document: KnowledgeDocument) => void
 }
 
 export function DocumentsPanel({ outcome, canManage, busy, downloadingId, removingId, onUpload, onRetry, onDownload, onRemove }: DocumentsPanelProps) {
@@ -477,7 +476,7 @@ function DocumentActions({ item, canManage, busy, downloadingId, removingId, onD
     </Button>
     {canManage && <Button type="button" variant="ghost" size="sm" disabled={busy || deleting}
       className="text-destructive hover:text-destructive" aria-label={`删除：${item.name}`}
-      onClick={event => onRemove(item, event.currentTarget)}>
+      data-knowledge-entry={documentRemoveEntry(item.id)} onClick={() => onRemove(item)}>
       {removingId === item.id ? <Spinner data-icon="inline-start" /> : <Trash2 data-icon="inline-start" aria-hidden />}删除
     </Button>}
   </>

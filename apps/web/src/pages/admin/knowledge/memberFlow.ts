@@ -35,6 +35,38 @@ export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 /** 当前时刻（epoch 毫秒）。只在事件处理与副作用里调用，渲染期间不读时钟。 */
 export const nowEpochMs = (): number => Date.now()
 
+// ---------- 弹窗关闭后的焦点去处 ----------
+
+/**
+ * 弹窗入口的标记：宽屏表格与窄屏列表各有一个的按钮（开通、解锁、修改口令、某份资料的删除）都带上它，
+ * 关闭弹窗时按值找到当前宽度下看得见的那个。值由下面两个函数给出，不直接拼属性选择器。
+ */
+export const KNOWLEDGE_ENTRY_ATTR = 'data-knowledge-entry'
+export const libraryEntry = (action: 'open' | 'unlock' | 'change'): string => `library-${action}`
+export const documentRemoveEntry = (documentId: string): string => `document-remove:${documentId}`
+
+/**
+ * 取指定入口里当前看得见的那个：两套布局同时在页面里、靠宽度显隐，打开弹窗后宽度可能已经变了，
+ * 被点中的那个按钮还在页面里却接不住焦点。没有布局信息的环境（如静态渲染）里两个都「看不见」，取第一个。
+ */
+export function visibleEntry(root: ParentNode, entry: string): HTMLButtonElement | null {
+  const matches = Array.from(root.querySelectorAll<HTMLButtonElement>(`[${KNOWLEDGE_ENTRY_ATTR}]`))
+    .filter(node => node.dataset.knowledgeEntry === entry)
+  return matches.find(node => node.getClientRects().length > 0) ?? matches[0] ?? null
+}
+
+/**
+ * 弹窗关闭后接焦点的元素：成功后的指定去处优先；取消时交给看得见且没被禁用的入口；
+ * 入口没有了（例如那一行换了状态）或删除已提交，就交给所在区域的标题。任何一种情况都不落回页面顶部。
+ */
+export function dialogFocusTarget(
+  root: ParentNode, preferred: HTMLElement | null, entry: string | null, heading: HTMLElement | null,
+): HTMLElement | null {
+  if (preferred) return preferred
+  const usable = entry ? visibleEntry(root, entry) : null
+  return usable && !usable.disabled ? usable : heading
+}
+
 // ---------- 口令 ----------
 
 /** 与服务端一致的控制字符范围：Cc、Cs、行分隔符与段分隔符。 */

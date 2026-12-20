@@ -121,10 +121,16 @@ describe('知识库列表', () => {
     expect(narrow).toContain('只读')
     expect(narrow).toContain('aria-label="使用：网点服务规范"')
     expect(narrow).toContain('团队共用')
+    // 关闭弹窗时按入口名找当前看得见的按钮：两套布局里的同一个入口带同一个名字，各只有一个。
+    expect(count(tableMarkup(html), 'data-knowledge-entry="library-open"')).toBe(1)
+    expect(count(narrow, 'data-knowledge-entry="library-open"')).toBe(1)
 
-    const locked = listMarkup(renderLibraries(libraries('locked'), null, { busy: true }), '知识库列表')
+    const lockedHtml = renderLibraries(libraries('locked'), null, { busy: true })
+    const locked = listMarkup(lockedHtml, '知识库列表')
     expect(locked).toContain('已锁定')
     expect(buttonTag(locked, '解锁')).toContain('disabled=""')
+    expect(count(tableMarkup(lockedHtml), 'data-knowledge-entry="library-unlock"')).toBe(1)
+    expect(count(locked, 'data-knowledge-entry="library-unlock"')).toBe(1)
     const selected = listMarkup(renderLibraries(libraries('unlocked'), SHARED_ID), '知识库列表')
     expect(selected).toMatch(/<li[^>]*aria-current="true"[^>]*>[\s\S]*?网点服务规范[\s\S]*?使用中/)
     expect(selected).not.toContain('aria-label="使用：网点服务规范"')
@@ -151,25 +157,31 @@ describe('知识库列表', () => {
     expect(unavailable).toContain('bg-warning/10')
   })
 
-  it('已解锁的私人库可选，选中后标为使用中；共享库显示授权的权限与说明', () => {
-    const idle = renderLibraries(libraries('unlocked'))
-    expect(buttonTag(idle, '使用')).toContain('data-variant="ghost"')
-    expect(count(idle, 'aria-label="使用：')).toBe(2)
-    expect(idle).toContain('只读')
-    expect(idle).toContain('团队共用')
-    expect(idle.match(/<button/g)).toHaveLength(2)
+  it('已解锁的私人库可选，选中后标为使用中；两种宽度的入口数量与授权说明一致', () => {
+    // 静态标记里两套布局同时存在：各自数一遍，数量必须相同，不用合计数掩盖某一侧多出或少掉入口。
+    const layouts = (html: string) => [['宽屏表格', tableMarkup(html)], ['窄屏列表', listMarkup(html, '知识库列表')]] as const
+    for (const [label, view] of layouts(renderLibraries(libraries('unlocked')))) {
+      expect(buttonTag(view, '使用'), label).toContain('data-variant="ghost"')
+      expect(count(view, 'aria-label="使用：'), label).toBe(2)
+      expect(view.match(/<button/g), label).toHaveLength(2)
+      expect(view, label).toContain('只读')
+      expect(view, label).toContain('团队共用')
+    }
 
     const selected = renderLibraries(libraries('unlocked'), PRIVATE_ID)
-    expect(selected).toContain('>使用中</span>')
-    expect(selected).toContain('bg-primary/10')
-    expect(selected).toContain('aria-current="true"')
-    expect(selected).toContain('data-state="selected"')
-    expect(count(selected, 'aria-label="使用：')).toBe(1)
+    expect(tableMarkup(selected)).toContain('data-state="selected"')
+    for (const [label, view] of layouts(selected)) {
+      expect(count(view, '>使用中</span>'), label).toBe(1)
+      expect(view, label).toContain('bg-primary/10')
+      expect(view, label).toContain('aria-current="true"')
+      expect(count(view, 'aria-label="使用：'), label).toBe(1)
+    }
   })
 
   it('进行其它操作时禁用切换；刷新失败保留旧列表并给出重试，首载失败只剩提示与重试', () => {
     const busy = renderLibraries(libraries('unlocked'), null, { busy: true })
-    expect(count(busy, 'disabled=""')).toBe(2)
+    expect(count(tableMarkup(busy), 'disabled=""')).toBe(2)
+    expect(count(listMarkup(busy, '知识库列表'), 'disabled=""')).toBe(2)
 
     const refresh = renderLibraries(libraries('unlocked'), null, { refreshError: '刷新失败：网络连接失败，请检查网络后重试' })
     expect(refresh).toContain('知识库列表刷新失败')
@@ -197,10 +209,12 @@ describe('选中的知识库', () => {
     expect(html).toMatch(/将于 \d{1,2}:35 自动锁定/)
     expect(buttonTag(html, '修改口令')).toContain('data-variant="outline"')
     expect(buttonTag(html, '锁定')).toContain('data-variant="outline"')
+    expect(count(html, 'data-knowledge-entry="library-change"')).toBe(1)
     const upload = buttonTag(html, '上传资料')
     expect(upload).toContain('data-variant="default"')
     expect(html.match(/<button[^>]*data-variant="default"[^>]*>/g)).toHaveLength(1)
-    expect(count(html, '删除：')).toBe(5)
+    expect(count(tableMarkup(html), '删除：')).toBe(documents.length)
+    expect(count(listMarkup(html, '资料列表'), '删除：')).toBe(documents.length)
   })
 
   it('锁定进行中：按钮显示进度并禁用', () => {
@@ -226,7 +240,8 @@ describe('选中的知识库', () => {
     expect(html).toContain('上传和删除由维护者负责')
     expect(html).toContain('下载')
     expect(html).toContain('只读')
-    expect(count(html, 'aria-label="下载：')).toBe(5)
+    expect(count(tableMarkup(html), 'aria-label="下载：')).toBe(documents.length)
+    expect(count(listMarkup(html, '资料列表'), 'aria-label="下载：')).toBe(documents.length)
   })
 
   it('资料达到上限时禁用上传并说明原因；操作失败就地提示', () => {
@@ -316,9 +331,12 @@ describe('资料列表', () => {
     const deleting = narrow.match(/<li[^>]*data-document-id="d4"[^>]*>[\s\S]*?<\/li>/)?.[0] ?? ''
     expect(buttonTag(deleting, '下载')).toContain('disabled=""')
     expect(buttonTag(deleting, '删除')).toContain('disabled=""')
+    expect(count(tableMarkup(html), 'data-knowledge-entry="document-remove:d1"')).toBe(1)
+    expect(count(narrow, 'data-knowledge-entry="document-remove:d1"')).toBe(1)
     const readOnly = listMarkup(renderDocuments(ready(), false), '资料列表')
     expect(count(readOnly, 'aria-label="下载：')).toBe(documents.length)
     expect(readOnly).not.toContain('aria-label="删除：')
+    expect(readOnly).not.toContain('data-knowledge-entry')
   })
 
   it('加载、失败、空态各自成立；空态的上传入口只给可维护者', () => {
@@ -354,7 +372,9 @@ describe('资料列表', () => {
 
   it('只读成员的列表只有下载；进度刷新失败保留表格并提示', () => {
     const readOnly = renderDocuments(ready(), false)
-    expect(count(readOnly, 'aria-label="下载：')).toBe(5)
+    expect(count(tableMarkup(readOnly), 'aria-label="下载：')).toBe(documents.length)
+    expect(count(listMarkup(readOnly, '资料列表'), 'aria-label="下载：')).toBe(documents.length)
+    // 对整份标记断言：读者在任一宽度都没有删除入口。
     expect(readOnly).not.toContain('删除：')
 
     const stale = renderDocuments({ ...ready(), error: '网络连接失败，请检查网络后重试' }, false)
@@ -476,6 +496,15 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain('resolveLibrariesApply(rt.selection, result, rt.selectPrivateAfterLoad)')
     expect(pageSource).toContain("if (plan.type === 'pick')")
     expect(pageSource).toContain("rt.selectPrivateAfterLoad = true")
+  })
+
+  it('两个弹窗关闭时都按入口找当前看得见的去处；打开时记入口，不记可能已被隐藏的按钮', () => {
+    expect(count(pageSource, 'dialogFocusTarget(document,')).toBe(2)
+    expect(pageSource).toContain("rt.dialogEntry = libraryEntry(mode === 'setup' ? 'open' : mode)")
+    expect(pageSource).toContain('rt.removeEntry = item.id')
+    expect(pageSource).toContain('onCloseAutoFocus={dialogCloseFocus}')
+    expect(pageSource).toContain('onCloseAutoFocus={removeCloseFocus}')
+    for (const source of [pageSource, viewsSource]) expect(source).not.toContain('currentTarget')
   })
 
   it('切库、锁定、撤权都走同一条清空路径：作废在途请求并清掉资料、检索词与弹窗', () => {
