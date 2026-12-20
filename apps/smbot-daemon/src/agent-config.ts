@@ -12,6 +12,7 @@ import { lstat, readFile, readdir } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
+  posixDirectory,
   DAEMON_AGENT_CONFIG_MAX_DESCRIPTION,
   DAEMON_AGENT_CONFIG_MAX_FILE_BYTES,
   DAEMON_AGENT_CONFIG_MAX_MCP,
@@ -41,6 +42,7 @@ export interface FileStatLike {
 
 /** 文件系统与环境访问；默认用真实实现，测试注入假实现（无权限、超大文件、链接、奇怪的用户目录）。 */
 export interface AgentConfigOptions {
+  platform?: NodeJS.Platform
   readdir?: (dir: string) => Promise<readonly DirEntryLike[]>
   lstat?: (file: string) => Promise<FileStatLike>
   readFile?: (file: string) => Promise<string>
@@ -84,8 +86,8 @@ const PRESETS: Readonly<Record<string, PresetSpec>> = {
     homeEnv: "ZCODE_HOME",
     homeSegments: [".zcode"],
     mcpKeyPath: ["mcp", "servers"],
-    mcpFile: (root) => path.join(root, "cli", "config.json"),
-    skillDir: (root) => path.join(root, "skills"),
+    mcpFile: (root) => joinConfig(root, "cli", "config.json"),
+    skillDir: (root) => joinConfig(root, "skills"),
     mcpSource: "用户目录下的 .zcode\\cli\\config.json",
     skillSource: "用户目录下的 .zcode\\skills",
   },
@@ -96,7 +98,7 @@ const PRESETS: Readonly<Record<string, PresetSpec>> = {
     mcpKeyPath: ["mcpServers"],
     // CodeAgent 的 MCP 配置是配置根的兄弟文件：配置根 `~/.cac` 对应 `~/.cac.json`。
     mcpFile: (root) => `${root}.json`,
-    skillDir: (root) => path.join(root, "skills"),
+    skillDir: (root) => joinConfig(root, "skills"),
     mcpSource: "用户目录下的 .cac.json",
     skillSource: "用户目录下的 .cac\\skills",
   },
@@ -106,7 +108,7 @@ const PRESETS: Readonly<Record<string, PresetSpec>> = {
     homeSegments: [".dsh"],
     mcpKeyPath: [],
     mcpFile: () => null,
-    skillDir: (root) => path.join(root, "skills"),
+    skillDir: (root) => joinConfig(root, "skills"),
     mcpSource: null,
     skillSource: "用户目录下的 .dsh\\skills",
   },
@@ -152,14 +154,22 @@ function mapError(error: unknown, what: string): RpcError {
   }
 }
 
+function joinConfig(root: string, ...parts: string[]): string {
+  return (root.startsWith("/") ? path.posix : path.win32).join(root, ...parts)
+}
+
+function configPath(value: string) {
+  return value.startsWith("/") ? posixDirectory(value) : normalizeDirPath(value)
+}
+
 /** 配置根：优先用 Agent 自己认的环境变量，否则用用户目录下的默认目录；不是合法绝对路径就拒绝。 */
 function resolveRoot(spec: PresetSpec, options: AgentConfigOptions): string | null {
   const env = options.env ?? process.env
   const fromEnv = env[spec.homeEnv]
   const raw = typeof fromEnv === "string" && fromEnv.trim().length > 0
     ? fromEnv.trim()
-    : path.join((options.homedir ?? os.homedir)(), ...spec.homeSegments)
-  return normalizeDirPath(raw)
+    : joinConfig((options.homedir ?? os.homedir)(), ...spec.homeSegments)
+  return (options.platform ?? process.platform) === "win32" ? normalizeDirPath(raw) : posixDirectory(raw)
 }
 
 /**
@@ -215,7 +225,7 @@ function safeTarget(raw: Record<string, unknown>): string | null {
   }
   const command = Array.isArray(raw.command) ? raw.command[0] : raw.command
   if (typeof command !== "string" || command.trim().length === 0) return null
-  const name = path.basename(command.trim().replaceAll("/", "\\"))
+  const name = path.win32.basename(command.trim().replaceAll("/", "\\"))
   return name.length > 0 ? clampText(name, DAEMON_AGENT_CONFIG_MAX_NAME) : null
 }
 
@@ -286,7 +296,7 @@ function parseFrontmatter(text: string): Record<string, string> {
 }
 
 async function readSkill(dir: string, entryName: string, options: AgentConfigOptions, maxFileBytes: number): Promise<DaemonAgentSkill | null> {
-  const file = path.join(dir, entryName, "SKILL.md")
+  const file = joinConfig(dir, entryName, "SKILL.md")
   let stat: FileStatLike
   try {
     stat = await (options.lstat ?? lstat)(file)
@@ -326,7 +336,7 @@ async function toSkills(dir: string, options: AgentConfigOptions, maxFileBytes: 
     // 符号链接与目录联接在 Dirent 里是链接而不是目录：自然被排除，不跟出当前目录。
     .filter((entry) => entry.isDirectory() && entry.name.length > 0 && !entry.name.startsWith("$"))
     .map((entry) => entry.name)
-    .filter((name) => normalizeDirPath(path.join(dir, name)) !== null)
+    .filter((name) => configPath(joinConfig(dir, name)) !== null)
     .sort((a, b) => {
       const left = a.toLowerCase()
       const right = b.toLowerCase()
@@ -365,19 +375,20 @@ export async function agentConfig(params: unknown, options: AgentConfigOptions =
   const maxFileBytes = options.maxFileBytes ?? DAEMON_AGENT_CONFIG_MAX_FILE_BYTES
   const root = resolveRoot(spec, options)
   // 根目录不可用（环境变量指向了非法路径）时如实回报「找不到」，不猜一个默认位置去读。
+  const source = (label: string) => (options.platform ?? process.platform) === "win32" ? label : label.replaceAll("\\", "/")
   const result: DaemonAgentConfigResult = {
     preset,
     mcpSupported: spec.mcpSupported,
     mcpFound: false,
-    mcpSource: spec.mcpSource,
+    mcpSource: spec.mcpSource && source(spec.mcpSource),
     mcp: [],
     skillFound: false,
-    skillSource: spec.skillSource,
+    skillSource: source(spec.skillSource),
     skills: [],
   }
   if (root !== null) {
     const mcpFile = spec.mcpFile(root)
-    if (spec.mcpSupported && mcpFile !== null && normalizeDirPath(mcpFile) !== null) {
+    if (spec.mcpSupported && mcpFile !== null && configPath(mcpFile) !== null) {
       try {
         const config = await readJsonFile(mcpFile, options, maxFileBytes)
         if (config !== null) {
@@ -389,7 +400,7 @@ export async function agentConfig(params: unknown, options: AgentConfigOptions =
       }
     }
     const skillDir = spec.skillDir(root)
-    if (normalizeDirPath(skillDir) !== null) {
+    if (configPath(skillDir) !== null) {
       const skills = await toSkills(skillDir, options, maxFileBytes)
       result.skillFound = skills.found
       result.skills = skills.skills

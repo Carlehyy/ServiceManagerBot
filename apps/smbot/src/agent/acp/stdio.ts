@@ -1105,7 +1105,7 @@ export class AcpConnection {
         return
       }
       const data = error.data
-      if (isRecord(data) && data.reason === AUTH_REQUIRED_REASON) {
+      if (isRecord(data) && (data.reason === AUTH_REQUIRED_REASON || (error.code === -32000 && Array.isArray(data.authMethods)))) {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
         return
       }

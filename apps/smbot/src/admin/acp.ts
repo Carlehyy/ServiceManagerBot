@@ -46,7 +46,7 @@ function testError(error: unknown): string {
   if (error instanceof AcpError) {
     switch (error.code) {
       case ACP_ERROR.MODEL_UNAVAILABLE: return "助手未提供指定模型，请清空模型 ID 后测试可选模型"
-      case ACP_ERROR.AUTH_REQUIRED: return "请在助手所在的远程主机上先登录 Agent"
+      case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
       case ACP_ERROR.TIMEOUT: return "等待 ACP 应答超时，请检查连接和适配器状态"
       case ACP_ERROR.PROTOCOL_ERROR: return "收到无效的 ACP 应答，请检查适配器版本和启动输出"
       case ACP_ERROR.AGENT_ERROR: return "Agent 拒绝了请求，请检查工作目录、模型与登录状态"
@@ -171,6 +171,7 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
   const hosts = rows(body.hosts, "主机", foreignHosts, hostsBefore).map((entry) => {
     const before = hostsBefore.get(entry.id as string)
     if (before === undefined) throw new AcpScopeError(400, NEW_HOST)
+    if (entry.os !== before.os) throw new AcpScopeError(400, "电脑系统只能在配对时登记")
     const kept: Record<string, unknown> = { ...entry }
     delete kept.default
     return before.default === true ? { ...kept, default: true } : kept

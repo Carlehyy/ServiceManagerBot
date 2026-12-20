@@ -64,6 +64,7 @@ export function useEmployeeWorkspace(username: string) {
   const [workspaceReload, setWorkspaceReload] = useState(0)
   const selectionInitializedRef = useRef(false)
   // 地址栏里的会话只在挂载时读一次：之后的地址栏由本页维护，还没选出会话时会先去掉参数，等列表回来再读就晚了。
+  const [initialAgent] = useState(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('agent'))
   const [initialConversationId] = useState(() => (typeof window === 'undefined' ? '' : employeeConversationFromSearch(window.location.search)))
   const [selectionReady, setSelectionReady] = useState(false)
 
@@ -158,6 +159,11 @@ export function useEmployeeWorkspace(username: string) {
       let fromAddressBar = false
       // 首次进入按地址栏里的会话恢复（刷新、从别的页面返回）；地址栏没有指定时落在最近的一段会话上。
       updateSelection(current => {
+        if (!hadSelection && initialAgent && !initialConversationId) {
+          if (!nextAgents.some(item => item.id === initialAgent)) return { agentId: '', conversationId: '' }
+          fromAddressBar = true
+          return { agentId: initialAgent, conversationId: nextConversations.find(item => item.agentId === initialAgent)?.id ?? '' }
+        }
         const preferredId = current.conversationId || (hadSelection ? '' : initialConversationId)
         const preferred = nextConversations.find(item => item.id === preferredId)
         if (preferred) {
@@ -169,7 +175,7 @@ export function useEmployeeWorkspace(username: string) {
         // 手动刷新不能把正在输入首条消息的“助手草稿”自动替换成已有会话。
         if (hadSelection && current.agentId && !current.conversationId && nextAgents.some(item => item.id === current.agentId)) return current
         const agentId = nextAgents.find(item => item.id === current.agentId)?.id
-          ?? nextConversations[0]?.agentId ?? nextAgents.find(item => employeeAgentBlock(item) === null)?.id ?? nextAgents[0]?.id ?? ''
+          ?? nextConversations.find(c => nextAgents.some(a => a.id === c.agentId && employeeAgentBlock(a) === null))?.agentId ?? nextAgents.find(item => employeeAgentBlock(item) === null)?.id ?? nextAgents[0]?.id ?? ''
         return { agentId, conversationId: nextConversations.find(item => item.agentId === agentId)?.id ?? '' }
       })
       selectionInitializedRef.current = true
@@ -190,11 +196,14 @@ export function useEmployeeWorkspace(username: string) {
   // 首次加载完成前不动地址栏：那时还没有选中会话，提前同步会把带进来的 ?c= 抹掉。
   useEffect(() => {
     if (!selectionReady) return
-    const next = withEmployeeConversationParam(window.location, selectedConversationId ?? '')
+    const url = new URL(window.location.href)
+    if (selectedConversationId || !selection.agentId) url.searchParams.delete('agent')
+    else url.searchParams.set('agent', selection.agentId)
+    const next = withEmployeeConversationParam(url, selectedConversationId ?? '')
     if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== next) {
       window.history.replaceState(window.history.state, '', next)
     }
-  }, [selectedConversationId, selectionReady])
+  }, [selectedConversationId, selectionReady, selection.agentId])
 
   // 已在本次时再次点侧栏入口（或从全局搜索回到本页）等于回到名册首页：壳层已去掉地址里的会话参数，这里清掉当前选择。
   useEffect(() => {

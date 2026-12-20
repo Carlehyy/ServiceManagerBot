@@ -38,6 +38,14 @@ export const DAEMON_PAIRING_CODE_RE = /^[A-Z2-9]{6}-[A-Z2-9]{6}$/
  */
 export const DAEMON_MAX_STREAMS = 32
 
+/** Keep the same POSIX directory grammar on both ends of listDirs. */
+export function posixDirectory(value: unknown): string | null {
+  if (typeof value !== "string" || !value.startsWith("/") || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) return null
+  if (value === "/") return value
+  const dir = value.endsWith("/") ? value.slice(0, -1) : value
+  return dir.slice(1).split("/").every(part => part && part !== "." && part !== ".." && part.length <= 255) ? dir : null
+}
+
 export type DaemonOsName = "windows" | "linux" | "macos"
 
 /** 平台主动关闭连接时使用的关闭码；Daemon 据此决定是否重连。 */

@@ -12,8 +12,10 @@
  * 单行上限与 ACP 一致（1 MiB）：超限说明对端没有按行分帧，继续转发只会把 WebSocket 撑断，
  * 所以直接回 `stream.failed frame_too_large` 并结束整棵进程树。
  */
+import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import type { WindowsRuntimeId } from "./agent-scripts.js"
 import { isWindowsRuntimeId } from "./agent-scripts.js"
@@ -79,6 +81,9 @@ export function killProcessTree(pid: number, child: ChildProcess, platform: Node
       // 同上。
     }
   }
+  if (platform !== "win32" && pid > 1) {
+    try { process.kill(-pid, "SIGKILL"); return } catch { /* already exited */ }
+  }
   try {
     child.kill("SIGKILL")
   } catch {
@@ -130,6 +135,7 @@ class AcpStream {
         env: { ...process.env, ...launch.env },
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
+        detached: process.platform !== "win32",
         windowsHide: true,
       })
     } catch (error) {
@@ -477,8 +483,17 @@ export interface RuntimeLauncherOptions {
 /** 默认启动器：PowerShell 定位运行时 → 按原 `CMD_WRITER` 语义生成参数与环境变量。 */
 export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLauncher {
   return async (preset) => {
-    if ((options.platform ?? process.platform) !== "win32") {
-      throw new RpcError("daemon_not_supported", "当前平台暂不支持启动 ACP 运行时（第一版只支持 Windows 10/11）")
+    const platform = options.platform ?? process.platform
+    if (platform === "linux") return posixLaunch(preset)
+    if (platform === "darwin") return posixLaunch(preset, process.env, {
+      applications: ["/Applications", path.join(os.homedir(), "Applications")],
+      shim: () => {
+        ensureElectronShim(options.home)
+        return electronShimPath(options.home)
+      },
+    })
+    if (platform !== "win32") {
+      throw new RpcError("daemon_not_supported", "当前平台不支持启动 ACP 运行时")
     }
     const facts: RuntimeFacts = await locateRuntime(options.runner, preset)
     if (facts.electron === true) ensureElectronShim(options.home)

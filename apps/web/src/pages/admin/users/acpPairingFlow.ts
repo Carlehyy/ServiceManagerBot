@@ -17,6 +17,7 @@ export interface PairingState {
   /** 配对码到期时间（毫秒时间戳）；0 表示还没生成。 */
   expiresAt: number
   installCommand: string
+  posixCommand?: string
   /** 失败原因或过期说明。 */
   message: string
 }
@@ -50,6 +51,7 @@ export function pairingReducer(state: PairingState, event: PairingEvent): Pairin
         pairingCode: event.pairing.pairingCode,
         expiresAt: event.pairing.expiresAt,
         installCommand: event.pairing.installCommand,
+        posixCommand: event.pairing.posixCommand,
         message: '',
       }
     case 'generateFailed':

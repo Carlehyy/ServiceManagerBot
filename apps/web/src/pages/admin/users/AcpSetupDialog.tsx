@@ -198,7 +198,7 @@ export function AcpHostRow({ host, node, daemon, disabled, pending, usage, upgra
           <DropdownMenuItem disabled={disabled || pending === 'default'} onSelect={onSetDefault}>
             {host.default ? <StarOff /> : <Star />}{host.default ? '取消默认' : '设为默认'}
           </DropdownMenuItem>
-          {upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
+          {host.os === 'windows' && upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
             <ArrowUpCircle />{upgradeBusy ? '升级中…' : upgrade.label}
           </DropdownMenuItem>}
           <DropdownMenuItem disabled={disabled} onSelect={onRepair}><RotateCcw />重新配对</DropdownMenuItem>
@@ -333,7 +333,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
   /** 环境检测 / 安装正在占用这台电脑：目录浏览要等它结束，避免与检测争同一个 Daemon 请求通道。 */
   const daemonBusy = Boolean(host) && (!current || Boolean(installing))
   const selected = environments.find(item => item.id === preset && item.installed)
-  const cwdError = host ? hostCwdError(cwd) : null
+  const cwdError = host ? hostCwdError(cwd, host.os) : null
   const draft = host ? newAssistantForm(workspace, name, host.id, preset, cwd, inspection) : null
   const installingLock = useRef(false)
 
@@ -547,12 +547,12 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
             onChange={event => { setName(event.target.value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
         </Field>
         <Field data-invalid={Boolean(cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="acp-create-cwd">远程工作目录</FieldLabel>
-          <AcpCwdInput id="acp-create-cwd" value={cwd} hostId={host?.id ?? ''} online={acpNodeOnline(node)}
+          <AcpCwdInput posix={Boolean(host && host.os !== 'windows')} id="acp-create-cwd" value={cwd} hostId={host?.id ?? ''} online={acpNodeOnline(node)}
             busy={daemonBusy} disabled={disabled || !host}
             className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
             aria-invalid={Boolean(cwd.trim() && cwdError) || undefined} aria-describedby={cwd.trim() && cwdError ? 'acp-create-cwd-description acp-create-cwd-error' : 'acp-create-cwd-description'}
             onChange={value => { setCwd(value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
-          <FieldDescription id="acp-create-cwd-description">从这台电脑的目录里逐级选择，或直接输入绝对路径。</FieldDescription>
+          <FieldDescription id="acp-create-cwd-description">{host && host.os !== 'windows' ? '浏览目录或输入以 / 开头的绝对路径。' : '从这台电脑的目录里逐级选择，或直接输入绝对路径。'}</FieldDescription>
           {cwd.trim() && cwdError && <FieldError id="acp-create-cwd-error">{cwdError}</FieldError>}
         </Field>
       </FieldGroup>}

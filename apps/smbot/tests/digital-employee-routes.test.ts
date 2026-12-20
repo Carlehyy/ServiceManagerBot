@@ -468,6 +468,21 @@ describe("数字员工路由：发送与事件", () => {
     } finally { await f.close() }
   })
 
+  it("ZCode 将额度错误包装为正常结束时仍显示失败并隐藏请求标识", async () => {
+    const f = await start({ agent: makeAgent(OWNER.id, { profile: { preset: "zcode" } as never }) })
+    const text = "[Turn failed: 1310 使用上限 FAKE-ID (Turn execution failed). This reply was not completed — resolve the cause above, then resend.]"
+    try {
+      f.connection.script = async ({ emitText }) => { emitText(text); return { text, stopReason: "end_turn" } }
+      const id = await f.createConversation()
+      await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "stopreason-01", text: "测试" })
+      await f.waitForRun(id)
+      expect(f.store.messages(id).at(-1)?.status).toBe("failed")
+      expect(f.store.messages(id).at(-1)?.content).toContain("额度")
+      expect(JSON.stringify(f.store.messages(id))).not.toContain("FAKE-ID")
+      expect(f.runtime.leases.size).toBe(0)
+    } finally { await f.close() }
+  })
+
   it.each([["cancelled", "中途输出", "interrupted"], ["refusal", "部分内容", "failed"], ["end_turn", "", "failed"]])("%s 无有效最终回复时不会被当作成功", async (stopReason, text, status) => {
     const f = await start()
     try {

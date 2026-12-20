@@ -511,7 +511,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           }
         },
         onText: (partial: string) => {
-          latestText = partial
+          // ZCode 的失败通知也会以正常文本流送达，其中可能带有请求标识。
+          latestText = agent.profile.preset === "zcode" ? partial.split(/\[(?:Turn failed:|回合失败：)/, 1)[0] ?? "" : partial
           const wait = PARTIAL_FLUSH_MS - (Date.now() - lastFlush)
           if (wait <= 0) flushPartial()
           else if (flushTimer === null) flushTimer = setTimeout(flushPartial, wait).unref()
@@ -525,6 +526,16 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       })
       if (signal.aborted || result.stopReason === "cancelled") {
         settleRun(conversation.id, message.id, "interrupted", controller.signal.aborted ? "助手响应超时，本轮已结束" : "本轮已停止")
+        connection.close()
+        return
+      }
+      const reply = result.text.trimEnd()
+      if (agent.profile.preset === "zcode" && (
+        (reply.endsWith("This reply was not completed — resolve the cause above, then resend.]") && reply.includes("[Turn failed:")) ||
+        (reply.endsWith("本次回复未完成——请先处理上述问题，再重新发送。]") && reply.includes("[回合失败："))
+      )) {
+        const quota = /1310|使用上限/.test(reply.slice(reply.search(/\[(?:Turn failed:|回合失败：)/)))
+        settleRun(conversation.id, message.id, "failed", quota ? "当前模型额度已用完，请等待额度恢复或联系助手所有者切换模型" : "ZCode 本轮执行失败，请检查模型配置后重试")
         connection.close()
         return
       }
@@ -574,7 +585,7 @@ function runFailureText(error: unknown, timedOut: boolean): string {
 function publicRunError(error: unknown): string {
   if (!(error instanceof AcpError)) return "助手运行失败，请检查 Agent 状态与目标电脑连接后重试"
   switch (error.code) {
-    case ACP_ERROR.AUTH_REQUIRED: return "Agent 尚未完成登录，请在目标电脑上登录后重试"
+    case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"
     case ACP_ERROR.HOST_OFFLINE:
     case ACP_ERROR.TRANSPORT_OFFLINE:

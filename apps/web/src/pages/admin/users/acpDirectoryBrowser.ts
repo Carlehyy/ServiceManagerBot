@@ -46,6 +46,7 @@ export function directoryKey(hostId: string, path: string | null): string {
 /** 两个目录是否是同一个：忽略大小写与尾随分隔符。 */
 export function sameDirectory(a: string | null, b: string | null): boolean {
   if (a === null || b === null) return a === b
+  if (a.startsWith('/') || b.startsWith('/')) return a === b
   const left = normalizeDirectoryPath(a)
   const right = normalizeDirectoryPath(b)
   return left !== null && right !== null && left.toLowerCase() === right.toLowerCase()
@@ -214,10 +215,10 @@ export function createDirectoryBrowserState(hostId: string, options: { open?: bo
 
 /** 续页只追加新条目：后端翻页期间目录可能变化，同一路径重复出现只保留第一次。 */
 function appendEntries(current: DirectoryEntry[], incoming: DirectoryEntry[]): DirectoryEntry[] {
-  const seen = new Set(current.map(entry => entry.path.toLowerCase()))
+  const seen = new Set(current.map(entry => (entry.path.startsWith('/') ? entry.path : entry.path.toLowerCase())))
   const merged = [...current]
   for (const entry of incoming) {
-    const key = entry.path.toLowerCase()
+    const key = (entry.path.startsWith('/') ? entry.path : entry.path.toLowerCase())
     if (seen.has(key)) continue
     seen.add(key)
     merged.push(entry)

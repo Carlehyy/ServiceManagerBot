@@ -92,7 +92,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     const entry = row(item, ["id", "ownerId", "name", "kind", "os", "default"])
     const { kind, os, default: isDefault } = entry
     if (kind !== "daemon") throw new Error("主机只能通过 Daemon 连接，不再支持 SSH")
-    if (os !== "windows") throw new Error("第一版只支持 Windows 电脑")
+    if (os !== "windows" && os !== "linux" && os !== "macos") throw new Error("电脑系统无效")
     if (isDefault !== undefined && isDefault !== true) throw new Error("默认主机标记无效")
     const owner = ownerId(entry.ownerId, "主机")
     if (isDefault === true) {
@@ -120,11 +120,11 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     if (owner !== host.ownerId) throw new Error(`助手 ${id} 与其主机的归属账号不一致`)
     if (!isAcpPresetId(entry.preset) || acpPreset(entry.preset) === null) throw new Error("请选择 ZCode、CodeAgent 或 DeepSeek 预设")
     const os = host.os
-    if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在 Windows 主机上")
+    if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在这台电脑上")
     if (entry.model !== undefined && (typeof entry.model !== "string" || !ACP_MODEL_ID.test(entry.model))) throw new Error("请填写有效的模型 ID，或留空使用默认模型")
     if (entry.shared !== undefined && typeof entry.shared !== "boolean") throw new Error("共享状态格式错误")
     const cwd = text(entry.cwd, "工作目录", 4096)
-    if (!isHostAbsolute(cwd, os)) throw new Error("请填写带盘符或 UNC 共享的绝对工作目录")
+    if (!isHostAbsolute(cwd, os)) throw new Error(os !== "windows" ? "请填写以 / 开头的绝对工作目录" : "请填写带盘符或 UNC 共享的绝对工作目录")
     return {
       id, ownerId: owner, name: text(entry.name, "助手名称"), preset: entry.preset, hostId, cwd,
       ...(entry.model === undefined ? {} : { model: text(entry.model, "模型 ID", 256) }),

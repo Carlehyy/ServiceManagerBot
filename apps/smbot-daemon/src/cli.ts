@@ -5,6 +5,7 @@
  * 所有面向用户的提示都是中文；失败时给出可执行的下一步，而不是栈。
  */
 import { spawn } from "node:child_process"
+import { inspectPosix } from "./posix.js"
 import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -256,7 +257,7 @@ function spawnDetached(exePath: string): boolean {
 }
 
 function ensureHome(home: string): void {
-  mkdirSync(home, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
   mkdirSync(path.dirname(logPath(home)), { recursive: true })
 }
 
@@ -365,6 +366,11 @@ async function runInstall(command: InstallCommand, context: Resolved, options: C
   }
   context.out(`配对成功：电脑「${computerName}」已加入平台`)
 
+  if (context.platform === "darwin" || context.platform === "linux") {
+    context.out("运行 node smbot-daemon.cjs run 可保持连接，按 Ctrl+C 停止。")
+    return EXIT.OK
+  }
+
   // GUI 副本：让后台启动与自启动不弹控制台窗口。
   if (isPackaged(context.platform)) {
     try {
@@ -407,8 +413,8 @@ async function runDaemon(context: Resolved): Promise<number> {
     context.err("尚未配对，请先执行 install")
     return EXIT.NOT_PAIRED
   }
-  if (context.platform !== "win32") {
-    context.err("当前平台暂不支持（第一版只支持 Windows 10/11）")
+  if (!["win32", "darwin", "linux"].includes(context.platform)) {
+    context.err("不支持的操作系统")
     return EXIT.FAILED
   }
   ensureHome(context.home)
@@ -455,6 +461,8 @@ async function runDaemon(context: Resolved): Promise<number> {
     },
   })
   stopClient = () => client.stop("stopped")
+  const signals: NodeJS.Signals[] = context.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"]
+  for (const signal of signals) process.once(signal, stopClient)
   return runDaemonCore({
     control,
     connect: () => client.run(),
@@ -464,6 +472,8 @@ async function runDaemon(context: Resolved): Promise<number> {
     log: context.log,
     out: context.out,
     err: context.err,
+  }).finally(() => {
+    for (const signal of signals) process.off(signal, stopClient!)
   })
 }
 
@@ -542,7 +552,7 @@ function runStart(context: Resolved, options: CliOptions): number {
     return EXIT.NOT_PAIRED
   }
   if (!isPackaged(context.platform)) {
-    context.err("当前不是打包后的 EXE，请直接执行 smbot-daemon.exe run")
+    context.err("请使用前台命令 run 启动 Daemon")
     return EXIT.FAILED
   }
   const runExe = guiExePath(context.home)
@@ -715,11 +725,7 @@ async function runDoctor(context: Resolved): Promise<number> {
   context.out(`Daemon 版本：${DAEMON_VERSION}`)
   context.out(`Node.js：${process.version}（${process.execPath}）`)
   context.out(`数据目录：${context.home}`)
-  if (context.platform !== "win32") {
-    context.err("当前平台暂不支持环境检测（第一版只支持 Windows 10/11）")
-    return EXIT.FAILED
-  }
-  const result = await inspectEnvironment(context.runner)
+  const result = context.platform === "win32" ? await inspectEnvironment(context.runner) : inspectPosix()
   context.out(`用户目录：${result.home ?? "-"}`)
   const installed = new Set(result.installed)
   for (const id of ["zcode", "codeagent", "deepseek"] as const) {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bot, ChevronDown, MessageSquarePlus, RefreshCw, Search, X } from 'lucide-react'
+import { Bot, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -24,7 +24,7 @@ const AVATAR_SIZES = {
 }
 /** 名册里的两类行：助手行（头像、名称、状态、最近一句）和它下面的会话行（标题、状态、时间）。高度都由内容决定。 */
 const AGENT_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2.5 whitespace-normal text-left'
-const CONVERSATION_ROW_BUTTON = 'h-auto min-h-9 w-full items-center justify-start gap-2 whitespace-normal text-left'
+const CONVERSATION_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2 whitespace-normal text-left'
 const CHEVRON_MOTION = 'transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
 
 /** 身份色只由稳定的助手 ID 决定，姓名修改或列表重排不会换色。 */
@@ -109,34 +109,26 @@ function RosterSkeleton() {
 }
 
 /** 名册行里最多一个彩色徽章：待答用 warning，停用与离线用 destructive，运行中按列表约定用中性徽章。 */
-function RosterStatus({ item, block, open }: { item: EmployeeRosterItem; block: EmployeeAgentBlock | null; open: boolean }) {
+function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: EmployeeAgentBlock | null }) {
   if (block) return <Badge variant="destructive-light">{block === 'disabled' ? '已停用' : '离线'}</Badge>
   return <>
     {item.waiting && <Badge variant="warning-light">待答</Badge>}
-    {/* 展开后名下哪一段在运行一目了然，助手行不再重复标一次。 */}
-    {item.running && !open && <Badge variant="outline">运行中</Badge>}
+    {item.running && <Badge variant="outline">运行中</Badge>}
   </>
 }
 
-/** 一位助手：主行打开它最该处理的一段会话，右侧箭头展开名下的全部会话。 */
-function RosterAgentRow({ item, target, open, selectedAgent, selectedConversationId, readOnly, positions, onToggle, onSelectAgent, onSelectConversation, onCreate }: {
+/** 一位助手：主行打开它最该处理的一段会话。 */
+function RosterAgentRow({ item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
   item: EmployeeRosterItem
   target?: DigitalEmployeeConversation
-  open: boolean
   selectedAgent: boolean
-  selectedConversationId: string
-  readOnly: boolean
-  positions: ReadPositions
-  onToggle: () => void
   onSelectAgent: (id: string) => void
   onSelectConversation: (id: string) => void
-  onCreate?: (agentId: string) => void
 }) {
   const { agent, unread } = item
   const block = employeeAgentBlock(agent)
   const summary = target ? contactPreviewText(target.preview) || '暂无消息摘要' : '尚未开始会话'
-  return <Collapsible open={open} onOpenChange={onToggle} asChild>
-    <li>
+  return <li>
       <div className="flex items-start gap-1">
         <Button
           type="button"
@@ -167,24 +159,29 @@ function RosterAgentRow({ item, target, open, selectedAgent, selectedConversatio
             </span>
             <span className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground">{summary}</span>
-              <RosterStatus item={item} block={block} open={open} />
+              <RosterStatus item={item} block={block} />
             </span>
           </span>
         </Button>
-        <CollapsibleTrigger asChild>
-          <Button type="button" variant="ghost" size="icon-sm" className="mt-1" aria-label={`${open ? '收起' : '展开'} ${agent.name} 的会话`} title={`${open ? '收起' : '展开'}会话`}>
-            <ChevronDown aria-hidden className={cn(CHEVRON_MOTION, open && 'rotate-180')} />
-          </Button>
-        </CollapsibleTrigger>
       </div>
-      <CollapsibleContent>
-        <ul className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-border pl-2" aria-label={`${agent.name} 的会话`}>
-          {!readOnly && onCreate && <li>
-            <Button type="button" variant="ghost" size="sm" className="w-full justify-start" disabled={block !== null} onClick={() => onCreate(agent.id)}>
-              <MessageSquarePlus data-icon="inline-start" aria-hidden />新会话
-            </Button>
-          </li>}
-          {item.conversations.map(conversation => {
+    </li>
+}
+
+export function EmployeeHistory({ agent, conversations, selectedConversationId, positions, onSelectConversation }: {
+  agent: DigitalEmployeeAgent | null
+  conversations: DigitalEmployeeConversation[]
+  selectedConversationId: string
+  positions: ReadPositions
+  onSelectConversation: (id: string) => void
+}) {
+  const history = conversations.filter(item => item.agentId === agent?.id).sort((a, b) => b.updatedAt - a.updatedAt)
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
+    <div className="flex items-center gap-2">
+      <h2 className="text-sm font-semibold">会话记录</h2>
+      <Badge variant="outline">{history.length}</Badge>
+    </div>
+    {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
+          {history.map(conversation => {
             const current = conversation.id === selectedConversationId
             return <li key={conversation.id}>
               <Button
@@ -196,54 +193,46 @@ function RosterAgentRow({ item, target, open, selectedAgent, selectedConversatio
                 onClick={() => onSelectConversation(conversation.id)}
               >
                 <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', hasUnread(conversation, positions) ? 'bg-primary' : 'bg-transparent')} />
-                <span className="min-w-0 flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="truncate text-sm">{conversation.title || '新会话'}</span>
+                  <span className="truncate text-xs font-normal text-muted-foreground">{contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
+                </span>
                 {conversation.status === 'waiting_input'
                   ? <Badge variant="warning-light">待答</Badge>
                   : conversation.status === 'running' ? <Badge variant="outline">运行中</Badge> : <TimeText seconds={conversation.updatedAt} />}
               </Button>
             </li>
           })}
-          {item.conversations.length === 0 && <li className="px-2 py-1.5 text-xs text-muted-foreground">{readOnly ? '没有可查看的会话' : '点「新会话」开始第一段对话'}</li>}
-        </ul>
-      </CollapsibleContent>
-    </li>
-  </Collapsible>
+    </ul> : <p className="text-sm text-muted-foreground">{!agent ? '选择助手后查看会话' : employeeAgentBlock(agent) ? '没有可查看的会话' : '发送第一条消息后，会话将显示在这里'}</p>}
+  </div>
 }
 
-/**
- * 名册：已启用的助手按「待我回答 → 有未读 → 最近活动」排列，停用的收在底部只读。
- * 点助手行打开它最该处理的一段会话，箭头展开名下的会话列表；当前助手默认展开。
- */
+/** 名册按待答、未读、最近活动排序。 */
 export function DigitalEmployeeSidebar({
   agents,
   conversations,
   selectedAgentId,
-  selectedConversationId,
   loading,
   error,
   onRetry,
   onSelectAgent,
   onSelectConversation,
-  onCreateConversation,
   positions = {},
   refreshError,
 }: {
   agents: DigitalEmployeeAgent[]
   conversations: DigitalEmployeeConversation[]
   selectedAgentId: string
-  selectedConversationId: string
   loading: boolean
   error: string | null
   onRetry: () => void
   onSelectAgent: (id: string) => void
   onSelectConversation: (id: string) => void
-  onCreateConversation?: (agentId: string) => void
   positions?: ReadPositions
   refreshError?: string | null
 }) {
   const [query, setQuery] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [disabledOpen, setDisabledOpen] = useState(false)
   const [setupGuide, setSetupGuide] = useState<EmployeeSetupGuide | null>(null)
   const [setupLoading, setSetupLoading] = useState(false)
@@ -252,16 +241,10 @@ export function DigitalEmployeeSidebar({
   const searching = Boolean(query.trim())
   const visible = roster.active.flatMap(item => {
     const match = matchEmployeeRosterItem(item, query, unreadOnly)
-    return match ? [{ ...match, open: expanded.has(item.agent.id) || item.agent.id === selectedAgentId }] : []
+    return match ? [match] : []
   })
-  const disabledVisible = searching || unreadOnly ? [] : roster.disabled.map(item => ({ item, open: expanded.has(item.agent.id) }))
+  const disabledVisible = searching || unreadOnly ? [] : roster.disabled
   const initialLoading = loading && agents.length === 0
-
-  // 新选中的助手自动展开它的会话；之后仍可手动收起。
-  useEffect(() => {
-    if (!selectedAgentId) return
-    setExpanded(current => current.has(selectedAgentId) ? current : new Set([...current, selectedAgentId]))
-  }, [selectedAgentId])
 
   useEffect(() => {
     if (loading || error || agents.length > 0) return
@@ -284,21 +267,16 @@ export function DigitalEmployeeSidebar({
     return () => controller.abort()
   }, [agents.length, error, loading])
 
-  const toggle = (agentId: string) => {
-    setExpanded(current => {
-      const next = new Set(current)
-      if (next.has(agentId)) next.delete(agentId)
-      else next.add(agentId)
-      return next
-    })
-  }
-
   const clearFilters = () => {
     setQuery('')
     setUnreadOnly(false)
   }
 
-  return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 lg:min-w-[248px] lg:max-w-[340px]" aria-label="数字员工名册">
+  return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3" aria-label="数字员工名册">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="text-sm font-semibold">助手</h2>
+      <Button asChild variant="ghost" size="sm"><a href="/assistants">助手管理</a></Button>
+    </div>
     <div className="flex shrink-0 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <InputGroup className="min-w-0 flex-1">
@@ -348,19 +326,13 @@ export function DigitalEmployeeSidebar({
             : <Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button>}
         />
       ) : <ul className="flex flex-col gap-1" aria-label="助手名册">
-        {visible.map(({ item, target, open }) => <RosterAgentRow
+        {visible.map(({ item, target }) => <RosterAgentRow
           key={item.agent.id}
           item={item}
           target={target}
-          open={open}
           selectedAgent={item.agent.id === selectedAgentId}
-          selectedConversationId={selectedConversationId}
-          readOnly={false}
-          positions={positions}
-          onToggle={() => toggle(item.agent.id)}
           onSelectAgent={onSelectAgent}
           onSelectConversation={onSelectConversation}
-          onCreate={onCreateConversation}
         />)}
       </ul>}
 
@@ -376,16 +348,11 @@ export function DigitalEmployeeSidebar({
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ul className="mt-1 flex flex-col gap-1" aria-label="已停用的助手">
-            {disabledVisible.map(({ item, open }) => <RosterAgentRow
+            {disabledVisible.map(item => <RosterAgentRow
               key={item.agent.id}
               item={item}
               target={item.recent}
-              open={open}
               selectedAgent={item.agent.id === selectedAgentId}
-              selectedConversationId={selectedConversationId}
-              readOnly
-              positions={positions}
-              onToggle={() => toggle(item.agent.id)}
               onSelectAgent={onSelectAgent}
               onSelectConversation={onSelectConversation}
             />)}

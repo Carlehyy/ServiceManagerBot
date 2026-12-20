@@ -2,7 +2,7 @@
  * 远端 ACP 环境检测与固定包安装：检测与安装都经 Daemon 的 RPC 在目标机上执行，平台不直接连主机。
  * Daemon 只返回原始事实（装了哪些预设、各自缺什么）；文案在这里映射，失败只暴露固定错误码。
  */
-import { acpPreset, acpPresetIds, isWindowsAbsolute, type AcpPresetSpec } from "./launch.js"
+import { acpPreset, acpPresetIds, isHostAbsolute, isWindowsAbsolute, type AcpPresetSpec } from "./launch.js"
 import { DAEMON_RPC_ERROR, type DaemonInspectResult } from "./daemon-protocol.js"
 
 export type AcpEnvironment = { id: string; name: string; installed: boolean; command: string; installPackages: readonly string[]; instructions: string; missing?: string }
@@ -106,7 +106,7 @@ export function parseInspectResult(value: unknown): DaemonInspectResult {
     const code = typeof item.code === "string" && MISSING_CODES.has(item.code) ? item.code : null
     return [{ id: item.id, code }]
   })
-  const home = typeof value.home === "string" && isWindowsAbsolute(value.home) ? value.home : null
+  const home = typeof value.home === "string" && (isWindowsAbsolute(value.home) || isHostAbsolute(value.home, "linux")) ? value.home : null
   return { home, installed, missing }
 }
 
@@ -149,6 +149,13 @@ export function createAcpEnvironments(channel: AcpEnvironmentChannel): AcpEnviro
       }
       const environments = acpPresetIds().map((id) => {
         const preset = acpPreset(id)
+        if (preset && result.home?.startsWith("/")) {
+          const command = id === "zcode" ? "zcode-acp-server" : id === "codeagent" ? "codeagent" : "dsh-acp"
+          const pkg = id === "deepseek" ? "DeepSeek Harness 和 @openma/deepseek-harness-acp"
+            : id === "zcode" ? "Node.js 24+、ZCode 和 zcode-acp-server" : command
+          return { ...toEnvironment(preset, result.installed.includes(id)), command, installPackages: [],
+            instructions: "在目标电脑安装 " + pkg + "，将 " + command + " 加入 PATH，或设置 SMBOT_ACP_" + id.toUpperCase() + " 为可执行文件绝对路径，然后重启 Daemon。" }
+        }
         return preset === null ? null : toEnvironment(preset, result.installed.includes(id), result.missing.find((item) => item.id === id)?.code)
       })
       return {

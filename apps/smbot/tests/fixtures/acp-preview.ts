@@ -90,7 +90,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { AcpRegistry } from "../../src/agent/acp/registry.js"
-import { acpPresetIds } from "../../src/agent/acp/launch.js"
+import { acpPresetIds, planSession } from "../../src/agent/acp/launch.js"
 import { publicKeyFingerprint, type DaemonTlsMaterial } from "../../src/agent/acp/daemon-tls.js"
 import { ACP_WORKSPACE_FILE, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace } from "../../src/agent/acp/workspace.js"
 import { createAcpEnvironments, type AcpEnvironments } from "../../src/agent/acp/environments.js"
@@ -493,7 +493,11 @@ async function main(): Promise<void> {
     if (!member) throw new Error("数字员工预览缺少成员账号")
     seedDigitalEmployeeWorkspace(configDir, member.id)
   }
-  const registry = new AcpRegistry(configDir, agent => {
+  const registry: AcpRegistry = new AcpRegistry(configDir, agent => {
+    if (REAL_ENVIRONMENTS && agent.host.id !== HOST_ID && agent.host.id !== MEMBER_HOST_ID) {
+      const options = planSession(agent.profile, agent.host)
+      return options ? registry.daemon?.open(agent, options) ?? null : null
+    }
     // 数字员工预览的两个成员助手走 digital_employee 场景；其余（管理员名下的共享助手）保持原来的 preview_models。
     const digital = DIGITAL_MODE && DIGITAL_AGENT_IDS.has(agent.id)
     return new LocalAcpConnection({
@@ -551,6 +555,8 @@ async function main(): Promise<void> {
       secure: true,
       tls: previewTlsMaterial(),
     })
+    const bundle = path.join(REPO_ROOT, "apps/smbot-daemon/release/smbot-daemon.cjs")
+    if (REAL_ENVIRONMENTS && existsSync(bundle)) writeFileSync(path.join(daemon.releaseDir, "smbot-daemon.cjs"), readFileSync(bundle))
     log("预览", `Daemon 接入监听 ${daemon.url}（TLS，安装包版本 ${DAEMON_RELEASE_VERSION}）`)
   }
 
@@ -682,7 +688,11 @@ async function main(): Promise<void> {
       // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。
       ...(daemon ? { acpDaemon: daemon.service } : {}),
       // 数字员工预览没有 Daemon 连接：合成电脑一律按在线显示，会话上下文 15 秒空闲即回收（见 DIGITAL_LEASE_IDLE_MS）。
-      ...(DIGITAL_MODE ? { digitalEmployeeOptions: { presence: hosts => Object.fromEntries(hosts.map(host => [host.id, { state: "online" as const }])), leaseIdleMs: DIGITAL_LEASE_IDLE_MS } } : {}),
+      ...(DIGITAL_MODE ? { digitalEmployeeOptions: { presence: hosts => ({
+        ...(REAL_ENVIRONMENTS ? daemon?.service.nodeViews(hosts) : {}),
+        ...Object.fromEntries(hosts.filter(host => !REAL_ENVIRONMENTS || host.id === HOST_ID || host.id === MEMBER_HOST_ID)
+          .map(host => [host.id, { state: "online" as const }])),
+      }), leaseIdleMs: DIGITAL_LEASE_IDLE_MS } } : {}),
       dataMode: bot.mode,
       // 与 index.ts 的正式装配一致：意见反馈存储只构造一次，3111 与 4182 两个管理路由实例共用（含限频与并发名额）。
       feedback: createFeedbackStore(baseDir, bot.mode),

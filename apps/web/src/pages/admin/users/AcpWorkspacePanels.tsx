@@ -116,7 +116,8 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
   const [error, setError] = useState('')
   const availableHosts = hostsForAssistant(workspace.hosts, profile)
   const selectedNode = acpNodeState(workspace.nodes, form.hostId)
-  const cwdError = hostCwdError(form.cwd)
+  const os = availableHosts.find(item => item.id === form.hostId)?.os ?? 'windows'
+  const cwdError = hostCwdError(form.cwd, os)
   const credentialsUnavailable = workspace.secretsStatus === 'unavailable' || profile.welinkConfigured === null
   const credentialsError = credentialsUnavailable ? null : welinkCredentialsError(ak, sk)
   const options = presetsForHost(workspace.presets, form.hostId)
@@ -198,11 +199,11 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
                 </Field>
               </div>
               <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
-                <AcpCwdInput id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
+                <AcpCwdInput posix={os !== 'windows'} id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
                   className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
                   aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
                   onChange={value => setForm({ ...form, cwd: value })} />
-                <FieldDescription id="assistant-cwd-description">从这台电脑的目录里逐级选择，或直接输入绝对路径；更换电脑后需重新填写。</FieldDescription>
+                <FieldDescription id="assistant-cwd-description">{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
                 {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
               </Field>
               <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-model">模型 ID（可选）</FieldLabel>

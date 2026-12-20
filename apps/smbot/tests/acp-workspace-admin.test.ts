@@ -26,7 +26,7 @@ import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
 import { resolvePorts } from "../src/config/ports.js"
 import { CONFIG_DIR_NAME } from "../src/paths.js"
 import { startDaemonHarness, type DaemonHarness } from "./fixtures/daemon-harness.js"
-import { FakeDaemon, type FakeDaemonOptions } from "./fixtures/fake-daemon.js"
+import { FakeDaemon, windowsFixturePath, type FakeDaemonOptions } from "./fixtures/fake-daemon.js"
 
 const URL_WORKSPACE = "/api/admin/acp/workspace"
 const URL_TEST = "/api/admin/acp/test"
@@ -132,10 +132,10 @@ async function setup(options: { daemon?: boolean } = {}): Promise<World> {
     { id: "pc-a", ownerId: member.id, name: "成员电脑", kind: "daemon", os: "windows" },
     { id: "pc-b", ownerId: other.id, name: "他人电脑", kind: "daemon", os: "windows" },
   ]
-  // 工作目录取临时目录本身：Windows 绝对路径且确实存在，经 Daemon 启动的假 agent 以此为 cwd。
+  // 合成 Windows 电脑将工作目录映射到测试临时目录。
   const profiles: WorkspaceData["profiles"] = [
-    { id: "helper", ownerId: member.id, name: "成员助手", preset: "zcode", hostId: "pc-a", cwd: baseDir },
-    { id: "other-helper", ownerId: other.id, name: "他人助手", preset: "deepseek", hostId: "pc-b", cwd: baseDir },
+    { id: "helper", ownerId: member.id, name: "成员助手", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(baseDir) },
+    { id: "other-helper", ownerId: other.id, name: "他人助手", preset: "deepseek", hostId: "pc-b", cwd: windowsFixturePath(baseDir) },
   ]
   let clock = 0
   const workspaceFile = path.join(configDir, ACP_WORKSPACE_FILE)
@@ -300,7 +300,7 @@ describe("身份与可见范围", () => {
       payload: {
         revision: both.json().revision,
         hosts: [strip(w.hosts[0]!), strip(w.hosts[1]!)],
-        profiles: [{ ...strip(w.profiles[0]!), shared: true }, { id: "second", name: "第二个", preset: "codeagent", hostId: "pc-a", cwd: w.configDir }],
+        profiles: [{ ...strip(w.profiles[0]!), shared: true }, { id: "second", name: "第二个", preset: "codeagent", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }],
       },
     })
     expect(created.statusCode).toBe(200)
@@ -380,7 +380,7 @@ describe("保存工作区", () => {
     const response = await w.put(w.member, URL_WORKSPACE, {
       revision,
       hosts: [strip(w.hosts[0]!)],
-      profiles: [{ id: "helper", name: "改名助手", preset: "codeagent", hostId: "pc-a", cwd: w.configDir }, { id: "second", name: "第二个", preset: "zcode", hostId: "pc-a", cwd: w.configDir }],
+      profiles: [{ id: "helper", name: "改名助手", preset: "codeagent", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }, { id: "second", name: "第二个", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }],
       offlineAgentIds: ["second"],
     })
     expect(response.statusCode).toBe(200)
@@ -424,7 +424,7 @@ describe("保存工作区", () => {
     const ok = await w.put(admin, URL_WORKSPACE, {
       revision,
       hosts: [strip(w.hosts[0]!), strip(w.hosts[1]!), strip(adminHost)],
-      profiles: [strip(w.profiles[0]!), strip(w.profiles[1]!), { id: "admin-helper", name: "管理员助手", preset: "deepseek", hostId: "pc-admin", cwd: w.configDir }],
+      profiles: [strip(w.profiles[0]!), strip(w.profiles[1]!), { id: "admin-helper", name: "管理员助手", preset: "deepseek", hostId: "pc-admin", cwd: windowsFixturePath(w.configDir) }],
     })
     expect(ok.statusCode).toBe(200)
     const disk = JSON.parse(w.bytes(w.workspaceFile))
@@ -449,7 +449,7 @@ describe("保存工作区", () => {
       payload: {
         revision,
         hosts: [strip(w.hosts[0]!), strip(w.hosts[1]!), strip(adminHost)],
-        profiles: [strip(w.profiles[0]!), strip(w.profiles[1]!), { id: "admin-helper", name: "管理员助手", preset: "zcode", hostId: "pc-admin", cwd: w.configDir }],
+        profiles: [strip(w.profiles[0]!), strip(w.profiles[1]!), { id: "admin-helper", name: "管理员助手", preset: "zcode", hostId: "pc-admin", cwd: windowsFixturePath(w.configDir) }],
       },
     })
     expect(created.statusCode).toBe(200)
@@ -516,7 +516,7 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
   it("新建并更新：路径补 ID 与归属，配置与密文一起落盘，响应和审计里没有 AK/SK", async () => {
     const w = await setup()
     w.seed()
-    const body = { ...patch(), cwd: w.configDir }
+    const body = { ...patch(), cwd: windowsFixturePath(w.configDir) }
     const initial = (await w.get(w.member)).json()
     const shared = await w.put(w.member, URL_SHARE("helper"), { revision: initial.revision, shared: true })
     expect(shared.statusCode).toBe(200)
@@ -525,7 +525,7 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
     expect(created.statusCode).toBe(200)
     expect(created.json()).toMatchObject({ ok: true, revision: expect.any(String), profile: { id: "helper", ownerId: w.memberId, welinkConfigured: true } })
     const disk = JSON.parse(w.bytes(w.workspaceFile))
-    expect(disk.profiles.find((p: { id: string }) => p.id === "helper")).toEqual({ id: "helper", ownerId: w.memberId, name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: w.configDir, shared: true })
+    expect(disk.profiles.find((p: { id: string }) => p.id === "helper")).toEqual({ id: "helper", ownerId: w.memberId, name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir), shared: true })
     expect(JSON.parse(w.bytes(w.secretsFile)).records.helper.ownerId).toBe(w.memberId)
     const view = await w.get(w.member)
     expect(view.json().profiles[0].welinkConfigured).toBe(true)
@@ -546,7 +546,7 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
     const w = await setup()
     w.seed()
     const before = w.bytes(w.workspaceFile)
-    const body = { ...patch(), cwd: w.configDir }
+    const body = { ...patch(), cwd: windowsFixturePath(w.configDir) }
     const revision = (await w.get(w.member)).json().revision
     expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: body, ak: AK, sk: "" })).statusCode).toBe(400)
     expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: { ...body, preset: "claude" }, ak: AK, sk: SK })).statusCode).toBe(400)
@@ -568,7 +568,7 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
     writeFileSync(w.secretsFile, "{ broken", "utf8")
     const secretsBefore = w.bytes(w.secretsFile)
     const revision = (await w.get(w.member)).json().revision
-    const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { ...patch(), cwd: w.configDir }, ak: AK, sk: SK })
+    const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
     expect(response.statusCode).toBe(409)
     expect(response.json()).toMatchObject({ ok: false })
     expect(w.bytes(w.workspaceFile)).toBe(before)
@@ -579,14 +579,14 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
     const w = await setup()
     w.seed()
     const view = await w.get(w.member)
-    await w.put(w.member, identityUrl("helper"), { revision: view.json().revision, profile: { ...patch(), cwd: w.configDir }, ak: AK, sk: SK })
+    await w.put(w.member, identityUrl("helper"), { revision: view.json().revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
     expect(Object.keys(JSON.parse(w.bytes(w.secretsFile)).records)).toEqual(["helper"])
     const removed = await w.put(w.member, URL_WORKSPACE, { revision: (await w.get(w.member)).json().revision, hosts: [strip(w.hosts[0]!)], profiles: [] })
     expect(removed.statusCode).toBe(200)
     expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.map((p: { id: string }) => p.id)).toEqual(["other-helper"])
     expect(existsSync(w.secretsFile)).toBe(false)
 
-    await w.put(w.member, identityUrl("helper"), { revision: (await w.get(w.member)).json().revision, profile: { ...patch(), cwd: w.configDir }, ak: AK, sk: SK })
+    await w.put(w.member, identityUrl("helper"), { revision: (await w.get(w.member)).json().revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
     const before = w.bytes(w.workspaceFile)
     rmSync(w.secretsFile)
     mkdirSync(w.secretsFile)
@@ -620,7 +620,7 @@ describe("凭据密文不可用与大小上限", () => {
     expect(member.json()).toMatchObject({ ok: true, secretsStatus: "unavailable", profiles: [{ welinkConfigured: null }] })
     expect((await w.get(w.other)).json()).toMatchObject({ secretsStatus: "unavailable", profiles: [{ welinkConfigured: null }] })
     const before = w.bytes(w.workspaceFile)
-    const denied = await w.put(w.member, identityUrl("helper"), { revision: member.json().revision, profile: { ...{ name: "带凭据的助手", preset: "zcode", hostId: "pc-a" }, cwd: w.configDir }, ak: AK, sk: SK })
+    const denied = await w.put(w.member, identityUrl("helper"), { revision: member.json().revision, profile: { ...{ name: "带凭据的助手", preset: "zcode", hostId: "pc-a" }, cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
     expect(denied.statusCode).toBe(409)
     expect(denied.json()).toMatchObject({ ok: false, code: "acp_secrets_invalid" })
     expect(denied.json().error).toContain("不要删除或移走")
@@ -632,7 +632,7 @@ describe("凭据密文不可用与大小上限", () => {
     expect(w.bytes(w.secretsFile)).toBe("{ broken")
     // 不触碰密文的普通保存照常可用，并把 unavailable 如实带回。
     const renamed = await w.put(w.member, URL_WORKSPACE, {
-      revision: member.json().revision, hosts: [strip(w.hosts[0]!)], profiles: [{ id: "helper", name: "改名", preset: "zcode", hostId: "pc-a", cwd: w.configDir }],
+      revision: member.json().revision, hosts: [strip(w.hosts[0]!)], profiles: [{ id: "helper", name: "改名", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }],
     })
     expect(renamed.statusCode).toBe(200)
     expect(renamed.json()).toMatchObject({ ok: true, secretsStatus: "unavailable" })
@@ -648,7 +648,7 @@ describe("凭据密文不可用与大小上限", () => {
     // 配置目录里的密钥文件位置被目录占住：读取失败但不是“不存在”。
     mkdirSync(path.join(w.configDir, ACP_SECRETS_KEY_FILE))
     try {
-      const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: w.configDir }, ak: AK, sk: SK })
+      const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
       expect(response.statusCode).toBe(503)
       expect(response.json()).toMatchObject({ ok: false, code: "acp_master_key_unreadable" })
       expect(response.json().error).toContain("服务账号")

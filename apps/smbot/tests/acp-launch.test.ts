@@ -70,6 +70,7 @@ describe("文本与 Windows 路径校验", () => {
 describe("模型 ID 规则保持兼容", () => {
   it("允许 provider/model、llama3:8b 与 CodeAgent 模型名中的括号", () => {
     expect(ACP_MODEL_ID.test("w3/GLM-5.3-Auto(Volcano-MaaS)")).toBe(true)
+    expect(ACP_MODEL_ID.test("account:demo\\GLM-5.3-Flash")).toBe(true)
     expect(ACP_MODEL_ID.test("deepseek-chat")).toBe(true)
     expect(ACP_MODEL_ID.test("llama3:8b")).toBe(true)
     expect(ACP_MODEL_ID.test("bad model")).toBe(false)
@@ -81,13 +82,13 @@ describe("模型 ID 规则保持兼容", () => {
 })
 
 describe("主机字段校验", () => {
-  it("只接受 Windows Daemon 主机：kind 只能是 daemon，os 只能是 windows", () => {
+  it("只接受支持的 Daemon 主机与协议系统名", () => {
     expect(validateHost(HOST)).toBe(true)
     expect(validateHost({ ...HOST, default: true })).toBe(true)
     for (const host of [
       { ...HOST, kind: "ssh" },
       { ...HOST, kind: "wsl" },
-      { ...HOST, os: "linux" },
+      { ...HOST, os: "unix" },
       { ...HOST, os: "darwin" },
       { ...HOST, default: false },
       { ...HOST, default: "yes" },

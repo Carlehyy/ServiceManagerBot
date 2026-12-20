@@ -3,7 +3,7 @@ import { botApi } from '@/lib/botApi'
 import { errorText } from './policyView'
 
 /**
- * 助手工作区只管理通过用户级 Daemon 接入的 Windows 电脑；资源归属与成员可见性完全由后端判定。
+ * 助手工作区只管理通过用户级 Daemon 接入的电脑；资源归属与成员可见性完全由后端判定。
  * 目标机不需要 OpenSSH：电脑上的 Daemon 主动连接平台，在线状态、计算机名与升级进度都由 `nodes` 下发。
  */
 export const ACP_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/
@@ -22,17 +22,17 @@ const AGENT_PRESET_BY_ID = new Map<string, (typeof ACP_AGENT_PRESETS)[number]>(
   ACP_AGENT_PRESETS.map(preset => [preset.id, preset]),
 )
 
-/** 主机只剩 Daemon 一种接入方式，系统固定为 Windows。 */
+/** 主机只剩 Daemon 一种接入方式，系统由配对时上报。 */
 export type AcpHost = {
   id: string
   ownerId: number
   name: string
   kind: 'daemon'
-  os: 'windows'
+  os: 'windows' | 'macos' | 'linux'
   /** 每位用户最多一台默认电脑；只是新建助手时的预选项。 */
   default?: true
 }
-export type AcpHostInput = { id: string; name: string; kind: 'daemon'; os: 'windows' }
+export type AcpHostInput = { id: string; name: string; kind: 'daemon'; os: 'windows' | 'macos' | 'linux' }
 
 export type AcpNodeStateValue = 'online' | 'offline' | 'revoked'
 export type AcpDaemonUpdateState = 'offering' | 'transferring' | 'applying' | 'succeeded' | 'failed'
@@ -128,6 +128,7 @@ export type AcpPairing = {
   hostId: string
   /** 一条完整、可直接粘贴到 PowerShell 执行的命令；前端原样展示，不自己拼。 */
   installCommand: string
+  posixCommand?: string
   serverUrl: string
   pin: string
   releaseVersion: string | null
@@ -183,7 +184,7 @@ export function profileFormFrom(profile: AcpProfile | null): ProfileFormState {
 
 /** ownerId 与 default 是只读服务端字段：default 只由「设为默认」接口改，绝不通过全量工作区写回。 */
 export function hostInput(host: AcpHostInput): AcpHostInput {
-  return { id: host.id, name: host.name, kind: 'daemon', os: 'windows' }
+  return { id: host.id, name: host.name, kind: 'daemon', os: host.os }
 }
 
 export function profileInput(profile: AcpProfileInput): AcpProfileInput {
@@ -239,7 +240,7 @@ export function profileFormError(form: ProfileFormState, workspace: AcpWorkspace
   if (!isFixedAgentPreset(form.preset)) return 'Agent 仅支持 ZCode、CodeAgent3.x 和 DeepSeek。'
   if (!workspace.presets.some(preset => preset.id === form.preset)) return '所选 Agent 已不可用，请重新选择。'
   if (!presetsForHost(workspace.presets, hostId).some(preset => preset.id === form.preset)) return '所选 Agent 不支持远程运行，请重新选择。'
-  const cwdError = hostCwdError(form.cwd)
+  const cwdError = hostCwdError(form.cwd, host.os)
   if (cwdError) return cwdError
   if (form.model.trim().length > ACP_MODEL_MAX) return `模型 ID 最多 ${ACP_MODEL_MAX} 个字符。`
   return null
@@ -266,7 +267,7 @@ export function assistantRows(workspace: AcpWorkspaceView, query: string, status
     const preset = presetId
       ? AGENT_PRESET_BY_ID.get(presetId)?.name ?? workspace.presets.find(item => item.id === presetId)?.name ?? presetId
       : '未绑定 Agent'
-    const location = sharedProfile ? `Windows · ${sharedProfile.hostName}` : host ? `Windows · ${host.name}` : '未绑定电脑'
+    const location = sharedProfile ? `共享 · ${sharedProfile.hostName}` : host ? `${host.os === 'macos' ? 'macOS' : host.os === 'linux' ? 'Linux' : 'Windows'} · ${host.name}` : '未绑定电脑'
     const isShared = sharedProfile !== undefined
     return {
       ...agent,
@@ -393,11 +394,13 @@ export async function listHostDirectories(hostId: string, path: string | null, o
   }
 }
 
-/** 工作目录固定按 Windows 校验：Daemon 只接入 Windows 电脑。 */
-export function hostCwdError(cwd: string): string | null {
+/** 按目标电脑的系统校验绝对路径。 */
+export function hostCwdError(cwd: string, os: AcpHost['os'] = 'windows'): string | null {
   const value = cwd.trim()
   if (!value) return '请填写工作目录。'
   if (value.length > 4096) return '工作目录最多 4096 个字符。'
+  if (/[\u0000-\u001f\u007f]/.test(value)) return '工作目录不能包含控制字符。'
+  if (os !== 'windows') return value.startsWith('/') ? null : '请填写以 / 开头的绝对路径。'
   if (!/^[a-zA-Z]:[\\/]/.test(value) && !value.startsWith('\\\\')) {
     return '工作目录必须是带盘符的绝对路径或 UNC 共享路径。'
   }
@@ -415,7 +418,7 @@ export function newAssistantForm(
   const host = workspace.hosts.find(item => item.id === hostId)
   if (!host || !isFixedAgentPreset(preset)) return null
   if (!inspection?.environments.some(item => item.id === preset && item.installed)) return null
-  if (hostCwdError(cwd)) return null
+  if (hostCwdError(cwd, host.os)) return null
   const id = suggestAcpId(name, [...workspace.agents.map(item => item.id), ...workspace.offlineAgentIds])
   return { id, name, hostId, preset, cwd: cwd.trim(), model: '' }
 }
@@ -676,7 +679,7 @@ export async function createAcpPairing(input: { name: string } | { hostId: strin
   const result = await botApi<AcpPairing>('POST', '/acp/hosts/pairing', input)
   if (result?.ok !== true || typeof result.pairingCode !== 'string' || !result.pairingCode
     || typeof result.hostId !== 'string' || !result.hostId
-    || typeof result.installCommand !== 'string' || !result.installCommand
+    || typeof result.installCommand !== 'string' || (!result.installCommand && !result.posixCommand)
     || typeof result.expiresAt !== 'number' || !Number.isFinite(result.expiresAt)) {
     throw new Error('未取得完整的安装命令，请重试。')
   }

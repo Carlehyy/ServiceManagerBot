@@ -41,6 +41,7 @@ export interface AcpCwdInputProps {
   /** 所选电脑；空串表示还没选，此时输入与浏览都不可用（与新增弹窗原有的行为一致）。 */
   hostId: string
   /** 电脑是否在线：离线时禁用浏览，输入框仍可手输。 */
+  posix?: boolean
   online: boolean
   /** 这台电脑正在做环境检测 / 安装等其它占用 Daemon 的操作：浏览按钮禁用，仍可手输。 */
   busy?: boolean
@@ -222,7 +223,7 @@ function CwdBrowser({ id, value, canRetry, onChange, browser }: {
  * 网络共享路径只能手输；电脑离线或正被环境检测 / 安装占用时只有浏览按钮禁用、仍可手输，未选电脑时整项禁用。
  */
 export function AcpCwdInput({
-  id, value, onChange, hostId, online, busy = false, disabled = false, className, placeholder, spellCheck,
+  id, value, onChange, hostId, online, posix = false, busy = false, disabled = false, className, placeholder, spellCheck,
   'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, onKeyDown,
   initialState, defaultOpen = false, fetchPage,
 }: AcpCwdInputProps) {
@@ -244,7 +245,7 @@ export function AcpCwdInput({
   return <div className="flex min-w-0 flex-col gap-2">
     <InputGroup>
       <InputGroupInput id={id} value={value} disabled={locked} className={className} spellCheck={spellCheck}
-        placeholder={placeholder} aria-invalid={ariaInvalid} aria-describedby={describedBy} onKeyDown={onKeyDown}
+        placeholder={posix ? '/path/to/project' : placeholder} aria-invalid={ariaInvalid} aria-describedby={describedBy} onKeyDown={onKeyDown}
         autoComplete="off" onChange={event => onChange(event.target.value)} />
       <InputGroupAddon align="inline-end">
         <InputGroupButton type="button" disabled={locked || !online || busy} aria-expanded={open} aria-controls={panelId}

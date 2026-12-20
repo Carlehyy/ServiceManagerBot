@@ -6,7 +6,7 @@
  * 只映射成平台自己的固定文案与机器码。
  */
 import {
-  DAEMON_LIST_DIRS_PAGE, DAEMON_RPC_ERROR,
+  DAEMON_LIST_DIRS_PAGE, DAEMON_RPC_ERROR, posixDirectory,
   type DaemonDirEntry, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import type { AcpDaemonService } from "./daemon-service.js"
@@ -17,7 +17,7 @@ export type DirectoryPage = DaemonListDirsResult
 
 export interface AcpDirectories {
   /** 列出这台电脑上一个目录的下一级文件夹；path 为 null 时列盘符。 */
-  list(hostId: string, params: { path: string | null; offset: number }): Promise<DirectoryPage>
+  list(hostId: string, params: { path: string | null; offset: number; posix?: boolean }): Promise<DirectoryPage>
 }
 
 export const ACP_DIRECTORY_ERROR = {
@@ -157,15 +157,16 @@ function childEntry(item: unknown, parent: string): DaemonDirEntry {
  * 严格校验 Daemon 的目录页。任何一项不符合协议都按读取失败处理：
  * 页面拿不到未经校验的路径、条数或分页信息。
  */
-export function parseDirectoryPage(value: unknown, request: { path: string | null; offset: number }): DirectoryPage {
+export function parseDirectoryPage(value: unknown, request: { path: string | null; offset: number; posix?: boolean }): DirectoryPage {
   if (!isRecord(value)) malformed()
   if (!Number.isSafeInteger(request.offset) || request.offset < 0) malformed()
 
+  const normalize = request.posix ? posixDirectory : normalizeDirectoryPath
   let path: string | null = null
   if (request.path === null) {
     if (value.path !== null) malformed()
   } else {
-    if (typeof value.path !== "string" || normalizeDirectoryPath(value.path) !== request.path) malformed()
+    if (typeof value.path !== "string" || normalize(value.path) !== request.path) malformed()
     path = request.path
   }
 
@@ -173,7 +174,7 @@ export function parseDirectoryPage(value: unknown, request: { path: string | nul
   if (value.home === null) {
     home = null
   } else if (typeof value.home === "string" && request.path === null) {
-    home = normalizeDirectoryPath(value.home)
+    home = normalize(value.home)
     if (home === null) malformed()
   } else {
     malformed()
@@ -181,7 +182,17 @@ export function parseDirectoryPage(value: unknown, request: { path: string | nul
 
   const rawEntries = value.entries
   if (!Array.isArray(rawEntries) || rawEntries.length > DAEMON_LIST_DIRS_PAGE) malformed()
-  const entries = rawEntries.map((item) => request.path === null ? rootEntry(item) : childEntry(item, request.path))
+  const entries = rawEntries.map((item) => {
+    if (!request.posix) return request.path === null ? rootEntry(item) : childEntry(item, request.path)
+    if (!isRecord(item) || typeof item.name !== "string" || typeof item.path !== "string") malformed()
+    if (request.path === null) {
+      if (item.name !== "/" || item.path !== "/") malformed()
+    } else {
+      const parent = request.path === "/" ? "" : request.path
+      if (!item.name || item.name.includes("/") || item.path !== parent + "/" + item.name || posixDirectory(item.path) !== item.path) malformed()
+    }
+    return { name: item.name, path: item.path }
+  })
 
   const total = value.total
   if (typeof total !== "number" || !Number.isSafeInteger(total) || total < entries.length) malformed()

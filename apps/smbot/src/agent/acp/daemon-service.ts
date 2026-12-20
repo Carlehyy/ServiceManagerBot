@@ -2,6 +2,8 @@
  * Daemon 通道的业务编排：配对码、节点登记与工作区主机记录三者保持一致，
  * 并向注册表提供「打开 agent 连接」的唯一入口。管理接口只跟这里打交道，不直接碰接入层。
  */
+import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
@@ -87,6 +89,7 @@ export interface AcpPairingView {
   expiresAt: number
   hostId: string
   installCommand: string
+  posixCommand?: string
   serverUrl: string
   pin: string | null
   releaseVersion: string | null
@@ -137,7 +140,7 @@ function windowsProductName(release: string): "Windows 10" | "Windows 11" | null
 export function osText(os: { name: string; release: string }): string {
   const product = os.name === "windows" ? windowsProductName(os.release) : null
   if (product !== null) return `${product}（${os.release}）`
-  return `${os.name === "windows" ? "Windows" : os.name} ${os.release}`.trim()
+  return `${os.name === "windows" ? "Windows" : os.name === "macos" ? "macOS" : "Linux"} ${os.release}`.trim()
 }
 
 export class AcpDaemonService implements AcpDaemonChannel {
@@ -161,7 +164,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
     this.nodes = new AcpNodeStore(path.join(options.registry.configDir, ACP_NODES_FILE), { protector: options.protector, now: this.now })
     this.pairings = new AcpPairings({ now: () => this.now().getTime() })
     this.hub = options.listen === null ? null : new DaemonHub({
-      pair: code => this.completePairing(code),
+      matchesOs: (hostId, os) => options.registry.workspace.read().hosts.some(host => host.id === hostId && host.os === os),
+      pair: (code, os) => this.completePairing(code, os),
       nodes: {
         byId: nodeId => this.nodes.list().find(node => node.nodeId === nodeId) ?? null,
         byToken: token => this.nodes.byToken(token),
@@ -184,18 +188,27 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.listen === null ? null : readDaemonRelease(this.listen.releaseDir)
   }
 
+  private posixBytes(): Buffer | null {
+    if (!this.listen) return null
+    try {
+      const bytes = readFileSync(path.join(this.listen.releaseDir, "smbot-daemon.cjs"))
+      return bytes.length ? bytes : null
+    } catch { return null }
+  }
+
   info(): AcpDaemonInfo {
     const release = this.release()
     const corrupt = this.nodes.corruptReason
+    const available = release !== null || this.posixBytes() !== null
     const enabled = this.hub !== null && corrupt === null
     return {
       enabled,
-      pairingEnabled: enabled && release !== null,
+      pairingEnabled: enabled && available,
       serverUrl: this.listen?.publicUrl ?? null,
       release: release === null ? null : { version: release.version, sha256: release.sha256, size: release.size },
       disabledReason: this.hub === null ? this.options.disabledReason ?? DISABLED
         : corrupt !== null ? NODES_CORRUPT
-        : release === null ? NO_RELEASE : null,
+        : !available ? NO_RELEASE : null,
     }
   }
 
@@ -218,8 +231,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
    * 公开下载的准入：同时下载数与来源频率都设上限，慢速客户端不会各占一份完整 Buffer。
    * 放行时调用方必须在响应结束后调用 release()。
    */
-  beginDownload(remote: string): DaemonDownloadAdmission {
-    const bytes = this.releaseBytes()
+  beginDownload(remote: string, posix = false): DaemonDownloadAdmission {
+    const bytes = posix ? this.posixBytes() : this.releaseBytes()
     if (bytes === null) return { ok: false, status: 503, error: DAEMON_DOWNLOAD_UNAVAILABLE }
     if (this.activeDownloads >= DOWNLOAD_MAX_ACTIVE) return { ok: false, status: 429, error: DOWNLOAD_BUSY }
     if (!this.takeDownload(remote)) return { ok: false, status: 429, error: DOWNLOAD_TOO_FREQUENT }
@@ -266,7 +279,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
     // 节点登记文件损坏时无法登记新节点：明确不可用，不生成一条注定配对失败的命令。
     if (this.nodes.corruptReason !== null) throw new AcpDaemonError(503, "daemon_disabled", NODES_CORRUPT)
     const release = this.release()
-    if (release === null) throw new AcpDaemonError(503, "daemon_release_unavailable", NO_RELEASE)
+    const posix = this.posixBytes()
+    if (release === null && !posix) throw new AcpDaemonError(503, "daemon_release_unavailable", NO_RELEASE)
     if (this.listen.secure && this.tls === null) throw new AcpDaemonError(503, "daemon_tls_unavailable", "接入证书不可用，需由平台部署负责人检查平台配置目录")
     let pairing: AcpPairing
     try {
@@ -282,10 +296,25 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const serverUrl = this.listen.publicUrl
     return {
       pairingCode: pairing.code, expiresAt: pairing.expiresAt, hostId: pairing.hostId,
-      installCommand: this.installCommand(pairing.code, release),
+      installCommand: release ? this.installCommand(pairing.code, release) : "",
+      ...(posix ? { posixCommand: this.posixCommand(pairing.code, posix) } : {}),
       serverUrl, pin: this.listen.secure ? this.tls?.fingerprint ?? null : null,
-      releaseVersion: release.version,
+      releaseVersion: release?.version ?? null,
     }
+  }
+
+  private posixCommand(code: string, bytes: Buffer): string {
+    const digest = createHash("sha256").update(bytes).digest("hex")
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+    const url = quote(this.options.downloadOrigin + "/api/daemon/download?platform=posix")
+    const pin = this.listen?.secure ? " --pin " + quote(this.tls?.fingerprint ?? "") : ""
+    const verify = 'const fs=require("node:fs");if(Number(process.versions.node.split(".")[0])<22 || require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")!==process.argv[2])process.exit(1)'
+    return [
+      '(umask 077', 'd="$HOME/ServiceManagerBot/daemon"', 'mkdir -p "$d"', 'f=$(mktemp "$d/download.XXXXXX")',
+      'curl -fsS ' + url + ' -o "$f"', 'node -e ' + quote(verify) + ' "$f" ' + digest,
+      'mv "$f" "$d/smbot-daemon.cjs"', 'node "$d/smbot-daemon.cjs" install --no-autostart --server ' + quote(this.listen?.publicUrl ?? "") + " --pair " + quote(code) + pin,
+      'exec node "$d/smbot-daemon.cjs" run)',
+    ].join(" && ")
   }
 
   /** 给目标机 PowerShell 粘贴执行的一条命令：下载安装包、核对哈希、配对并启动。 */
@@ -309,7 +338,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
   }
 
   /** 接入层回调：Daemon 拿配对码来配对。占用配对码后一次完成工作区提交与节点登记，任何一步失败都返回 null。 */
-  private completePairing(code: string): { nodeId: string; token: string; generation: number } | null {
+  private completePairing(code: string, os: AcpHost["os"]): { nodeId: string; token: string; generation: number } | null {
     const pairing = this.pairings.claim(code)
     if (pairing === null) return null
     try {
@@ -320,7 +349,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
       if (pairing.name === null) {
         // 重新配对：主机必须仍在工作区且归属未变。
         const host = current.hosts.find(item => item.id === pairing.hostId)
-        if (current.status !== "ready" || host === undefined || host.ownerId !== pairing.ownerId) throw new Error("主机不存在或归属已变更")
+        if (current.status !== "ready" || host === undefined || host.os !== os || host.ownerId !== pairing.ownerId) throw new Error("主机不存在或归属已变更")
         const existing = this.nodes.byHost(host.id)
         ;({ node: record, token } = existing === undefined ? this.nodes.create({ ownerId: host.ownerId, hostId: host.id }) : this.nodes.repair(existing))
       } else {
@@ -329,7 +358,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
           ? { version: WORKSPACE_VERSION, hosts: current.hosts, profiles: current.profiles, ...(current.offlineAgentIds.length ? { offlineAgentIds: current.offlineAgentIds } : {}) }
           : { version: WORKSPACE_VERSION, hosts: [], profiles: [] }
         const next = parseWorkspace({
-          ...base, hosts: [...base.hosts, { id: pairing.hostId, ownerId: pairing.ownerId, name: pairing.name, kind: "daemon", os: "windows" }],
+          ...base, hosts: [...base.hosts, { id: pairing.hostId, ownerId: pairing.ownerId, name: pairing.name, kind: "daemon", os }],
         })
         const result = commitWorkspace(this.options.registry.configDir, next, undefined, this.options.secrets)
         if (!result.ok) throw new Error(`工作区提交失败 ${result.error}`)

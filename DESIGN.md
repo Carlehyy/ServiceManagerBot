@@ -141,7 +141,7 @@
 - 通讯令牌都定义在 `index.css` 的主题层，深浅色取值相同，上面的文字一律是白色：`outgoing` 取 blue-600，白字 5.25:1；`identity-ocean`、`identity-iris`、`identity-leaf`、`identity-rose`、`identity-amber` 依次取 sky-700、violet-600、emerald-700、rose-600、amber-700，按联系人固定分配，白字最低 4.53:1（`identity-rose`）。调整这些取值前先复核白字对比度（≥ 4.5:1）。
 - 安装版 `Bubble` 的 `default` 变体是品牌红，配色写在父级上，页面上给 `BubbleContent` 加类压不过它。所以发送者的气泡写 `variant="default" align="end"`，颜色由 `index.css` 末尾一条不分层的全局规则（`[data-slot="bubble"]` 选择器）换成 `outgoing`，不改安装产物。这条规则不区分页面：任何页面里这样写的气泡都会是 `outgoing` 蓝，需要品牌红气泡时不要用这个组合。
 
-- **名册按助手组织**（`pages/admin/digital-employee/EmployeeContacts.tsx`）：每位助手一行——`identity-*` 头像、名称、最近一句摘要与时间；点行打开它最该处理的一段会话，行尾箭头展开名下的会话列表（`Collapsible`，当前助手默认展开），会话行是「标题 + 时间」，未读用圆点，待答用 `warning-light`、运行中用中性 `outline`。名册行高由内容决定（`h-auto` 加一个 `min-h-*`），不写固定高度、内边距与字号类。「已停用」的助手收在名册底部的折叠区，只读。
+- **名册按助手组织**（`pages/admin/digital-employee/EmployeeContacts.tsx`）：每位助手一行——`identity-*` 头像、名称、最近一句摘要与时间；点行打开它最该处理的一段会话，中栏聊天，右栏显示当前助手全部会话，宽度不足 1280px 时由会话头打开 `Sheet`，会话行显示标题、摘要和时间，未读用圆点，待答用 `warning-light`、运行中用中性 `outline`。名册行高由内容决定（`h-auto` 加一个 `min-h-*`），不写固定高度、内边距与字号类。「已停用」的助手收在名册底部的折叠区，只读。
 - **在线是常态，不逐行标**：名册行只在电脑离线或助手停用时放一个 `destructive-light` 徽章；「在线」只在会话头出现一次，用中性 `outline`。他人共享的助手在名册行与会话头加中性「共享」徽章。
 - **会话头**：头像、助手名、一个状态徽章、会话标题（弱化的第二行），不把标题再作为大标题重复。标题行右侧依次是上下文说明（`Popover`）、「会话操作」菜单（`DropdownMenu`：复制对话、重命名、删除会话，删除项用 `destructive`）与「新建会话」。重命名用 `Dialog` 加单行输入，删除走「危险确认」的 `AlertDialog`（`pages/admin/digital-employee/ConversationDialogs.tsx`）。
 - **失败与停止后的重试**：只在会话最后一条助手回复是失败或被停止时，在该消息下给 `Button variant="ghost" size="xs"`（`RotateCcw` 图标）「重试」；点击把这一轮的用户原文按正常发送重发一轮（新的 `clientMessageId`），服务端的停用、离线、限额与幂等校验照旧生效。发送中、运行中、助手不可用时禁用；更早的失败回复留在记录里，不再提供重试。

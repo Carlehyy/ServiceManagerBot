@@ -94,7 +94,7 @@ describe('独立助手清单', () => {
     for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '配置', '测试连接', '删除']) expect(rows[2]).toContain(text)
     expect(rows[2]).not.toContain('C:\\work')
     expect(rows[2]).not.toMatch(/连接成功|连接失败/)
-    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', 'Windows · 同事电脑', '已启用', '共享只读']) expect(rows[3]).toContain(text)
+    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', '共享 · 同事电脑', '已启用', '共享只读']) expect(rows[3]).toContain(text)
     expect(rows[3]).not.toMatch(/配置|测试连接|删除|role="switch"/)
   })
 

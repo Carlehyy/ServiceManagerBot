@@ -205,7 +205,7 @@ function MessageSkeleton() {
 
 function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion }: { agent: DigitalEmployeeAgent | null; block: EmployeeAgentBlock | null; showStarters: boolean; disabled: boolean; onSuggestion: (text: string) => void }) {
   const description = !agent
-    ? '从左侧名册选择助手；点助手旁的箭头可以查看它名下的历史会话'
+    ? '选择助手后可以开始聊天或查看会话记录'
     : block === 'host_offline'
       ? '当前电脑离线，恢复连接后即可对话'
       : block === 'disabled'
@@ -378,6 +378,7 @@ interface ConversationViewProps {
   positions?: ReadPositions
   onCreate?: () => void
   creating?: boolean
+  onHistory?: () => void
   onBack?: () => void
   unreadMessageId?: string
   onRead?: (messageId: string) => void
@@ -401,7 +402,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queuedText = '', onQueue, onEditQueued, onRemoveQueued, continuations }: ConversationViewProps) {
+export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queuedText = '', onQueue, onEditQueued, onRemoveQueued, continuations }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -435,7 +436,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
       : conversation && conversation.status !== 'idle'
         ? { label: CONVERSATION_STATUS_LABELS[conversation.status], variant: conversationStatusVariant(conversation.status) }
         : agent ? { label: '在线', variant: 'outline' as const } : null
-  // 只有需要被看见的状态（停用、离线、运行中、待答）才让窄屏顶栏分成两行；「在线」留在同一行，顶栏保持一行高。
+  // 窄屏拆分标题和操作，停用、离线、运行中、待答时提前换行。
   const stacked = Boolean(agent) && (agentBlock !== null || Boolean(conversation && conversation.status !== 'idle'))
 
   // 输入框随内容增高；清空后回到一行的高度。
@@ -520,9 +521,10 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     <div className="@container shrink-0">
     <header className={cn(
       'flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4',
+      !stacked && '@max-[480px]:h-auto @max-[480px]:flex-col @max-[480px]:items-stretch @max-[480px]:gap-1 @max-[480px]:py-1',
       stacked && '@max-[640px]:h-auto @max-[640px]:flex-col @max-[640px]:items-stretch @max-[640px]:gap-1 @max-[640px]:py-1',
     )}>
-      <div className={cn('flex min-w-0 flex-1 items-center gap-2', stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
+      <div className={cn('flex min-w-0 flex-1 items-center gap-2', !stacked && '@max-[480px]:flex-none', stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
         {onBack && <Button type="button" variant="ghost" size="icon-lg" className="lg:hidden" aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>}
         {agent && <EmployeeAvatar agent={agent} size="default" />}
         <div className="flex min-w-0 flex-col gap-0.5">
@@ -534,7 +536,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           <p className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>
         </div>
       </div>
-      <div className={cn('flex shrink-0 items-center gap-1 sm:gap-2', stacked && '@max-[640px]:self-end')}>
+      <div className={cn('flex shrink-0 items-center gap-1 sm:gap-2', !stacked && '@max-[480px]:self-end', stacked && '@max-[640px]:self-end')}>
         {agent && <Popover>
           <PopoverTrigger asChild><Button type="button" variant="ghost" size="icon-lg" aria-label="对话上下文说明" title="对话上下文说明"><Info aria-hidden /></Button></PopoverTrigger>
           <PopoverContent align="end">
@@ -552,6 +554,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
             {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>}
+        {onHistory && <Button type="button" variant="ghost" size="icon-sm" className="xl:hidden" title="会话记录" aria-label="会话记录" onClick={onHistory}><History aria-hidden /></Button>}
         {onCreate && <Button type="button" variant="ghost" size="lg" aria-label="新建会话" title="新建会话" disabled={!agent || agentBlock !== null || creating} onClick={onCreate}>
           {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
           <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>

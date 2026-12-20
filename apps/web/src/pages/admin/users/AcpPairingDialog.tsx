@@ -70,7 +70,9 @@ export function AcpPairingPanel({ state, daemon, repairName, copied, copyHint, o
         </Button>
         {pairingCode && <p className="text-xs text-muted-foreground">配对码 <code className="font-mono text-foreground">{pairingCode}</code></p>}
       </div>
-      <p className="text-sm leading-6 text-muted-foreground">在要添加的电脑上打开 PowerShell，粘贴上面的命令并回车。安装完成后会自动连接，本页面可以关闭。</p>
+      <p className="text-sm leading-6 text-muted-foreground">{installCommand && installCommand === state.posixCommand
+        ? '在 macOS 或 Linux 终端执行，需要 Node.js 22 以上和 curl。保持终端打开，按 Ctrl+C 断开。'
+        : '在要添加的电脑上打开 PowerShell，粘贴上面的命令并回车。安装完成后会自动连接，本页面可以关闭。'}</p>
       {copyHint && <p role="status" className="text-xs text-destructive">{copyHint}</p>}
       {phase === 'generating' && <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner />{pairingStatusText(phase, name)}
@@ -132,6 +134,7 @@ export function AcpPairingDialog({ host, daemon, onClose, onPaired }: {
   const [state, dispatch] = useReducer(pairingReducer, host, repair => repair
     ? { ...initialPairingState(repair.name), phase: 'generating' as const }
     : initialPairingState())
+  const [unix, setUnix] = useState(Boolean(host && host.os !== 'windows'))
   const [copied, setCopied] = useState(false)
   const [copyHint, setCopyHint] = useState('')
   const sequence = useRef(0)
@@ -179,16 +182,22 @@ export function AcpPairingDialog({ host, daemon, onClose, onPaired }: {
     void onPaired()
   }, [phase, onPaired])
 
+  const posix = Boolean(state.posixCommand && (unix || !state.installCommand))
+  const installCommand = posix ? state.posixCommand! : state.installCommand
   const copy = async () => {
-    if (!state.installCommand) return
-    const ok = await copyText(state.installCommand)
+    if (!installCommand) return
+    const ok = await copyText(installCommand)
     setCopied(ok)
     setCopyHint(ok ? '' : COPY_FAILED)
   }
 
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className="sm:max-w-[min(44rem,calc(100%-2rem))]">
-      <AcpPairingPanel state={state} daemon={daemon} repairName={host?.name ?? null} copied={copied} copyHint={copyHint}
+      {state.posixCommand && state.installCommand && !host && <div className="flex gap-2">
+        {[false, true].map(value => <Button key={String(value)} size="sm" variant={posix === value ? 'secondary' : 'ghost'} aria-pressed={posix === value}
+          onClick={() => { setUnix(value); setCopied(false); setCopyHint('') }}>{value ? 'macOS / Linux' : 'Windows'}</Button>)}
+      </div>}
+      <AcpPairingPanel state={{ ...state, installCommand }} daemon={daemon} repairName={host?.name ?? null} copied={copied} copyHint={copyHint}
         onNameChange={value => dispatch({ type: 'nameChanged', name: value })} onGenerate={() => void generate()}
         onCopy={() => void copy()} onClose={onClose} />
     </DialogContent>

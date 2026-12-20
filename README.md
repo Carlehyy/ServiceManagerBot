@@ -7,7 +7,7 @@
 
 - **运行形态**：TypeScript 单进程，一个 Node 进程负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
 - **答疑后端**：ACP 是唯一的 Agent 后端。助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台；平台不登录任何主机，目标机不需要开放入站端口。
-- **目标机**：第一版只支持 Windows 10 / 11。
+- **目标机**：支持 Windows 10 / 11、macOS 和 Linux。后两者使用 Node.js 22+ 运行 Daemon，见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - **回退**：Python 版（`earobot.py` / `eabot/`）完整保留，只作回退，不要删除。
 
 ## 它能做什么
@@ -46,7 +46,7 @@ Node  dist/smbot/index.js   TypeScript 单进程
 
 | | 开发机 | 现网主机 | 目标机 |
 |---|---|---|---|
-| 系统 | macOS 或 Windows | Windows 10 / 11（内网） | Windows 10 / 11 |
+| 系统 | macOS 或 Windows | Windows 10 / 11（内网） | Windows 10 / 11、macOS、Linux |
 | 用途 | 改代码、离线自测 | 正式实例，连 WeLink 网关 | Daemon 与 Agent |
 | 端口 | `4181` / `4182` / `3111` | `4081` / `4082` / `3111`，网关 `4080` | 只出站 |
 | 数据 | `data/smbot-dev/` | `data/`、`eabot_config/` | `%LOCALAPPDATA%\ServiceManagerBot\daemon\` |
@@ -103,7 +103,7 @@ ServiceManagerBot/
 │   ├── smbot/                  # TypeScript 服务端（正式运行形态）
 │   │   ├── src/                # gateway/ acl/ session/ chat/ agent/ features/ admin/ knowledge/ bot/
 │   │   └── tests/              # 离线用例；fixtures/ 下是合成预览（acp-preview、knowledge-preview）
-│   ├── smbot-daemon/           # 目标机 Daemon（Node SEA 单文件 EXE），仅 Windows
+│   ├── smbot-daemon/           # 目标机 Daemon（Windows EXE、macOS / Linux Node.js 包）
 │   └── web/                    # 管理后台（React + Vite + ReUI）
 ├── eabot_config/               # 配置与密钥（活配置、令牌不入库）
 ├── prompts/  templates/        # 与 Python 版共用的提示词和回复模板

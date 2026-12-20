@@ -147,7 +147,8 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
   app.get("/api/daemon/download", async (req, reply) => {
     if (!service) return reply.code(503).send({ ok: false, error: DAEMON_DOWNLOAD_UNAVAILABLE })
     // 并发与来源频率只在公开下载上限制，不影响管理接口。
-    const admission = service.beginDownload(req.ip)
+    const posix = (req.query as { platform?: string }).platform === "posix"
+    const admission = service.beginDownload(req.ip, posix)
     if (!admission.ok) return reply.code(admission.status).send({ ok: false, error: admission.error })
     // 响应结束后才释放并发名额：慢速客户端期间同样占一个，避免各自攒下一份完整 Buffer。
     reply.raw.once("close", admission.release)
@@ -155,7 +156,7 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
       return reply
         .header("cache-control", "no-store")
         .header("content-type", "application/octet-stream")
-        .header("content-disposition", `attachment; filename="${DAEMON_EXE_NAME}"`)
+        .header("content-disposition", `attachment; filename="${posix ? "smbot-daemon.cjs" : DAEMON_EXE_NAME}"`)
         .send(admission.bytes)
     } catch (error) {
       admission.release()

@@ -43,6 +43,8 @@ export { INSTALLABLE_PRESETS } from "./methods.js"
 export type StopReason = "stopped" | "replaced" | "unauthorized" | "protocol_mismatch" | "fatal"
 
 export interface DaemonClientOptions {
+  /** Tests may emulate the Windows runtime on a POSIX host. */
+  platform?: NodeJS.Platform
   endpoint: ServerEndpoint
   /** 升级请求头的值：`Pair <code>` 或 `Bearer <token>`。 */
   authorization: string
@@ -78,9 +80,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function platformOsName(): "windows" | "linux" | "macos" {
-  if (process.platform === "win32") return "windows"
-  if (process.platform === "darwin") return "macos"
+function platformOsName(platform: NodeJS.Platform = process.platform): "windows" | "linux" | "macos" {
+  if (platform === "win32") return "windows"
+  if (platform === "darwin") return "macos"
   return "linux"
 }
 
@@ -105,7 +107,7 @@ export class DaemonClient {
   private readonly pendingRpc = new Set<string>()
 
   constructor(private readonly options: DaemonClientOptions) {
-    this.rpc = createRpcDispatch({ runner: options.runner, log: options.log })
+    this.rpc = createRpcDispatch({ posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
     this.streams = new StreamManager({
       launch: options.launch,
       sink: {
@@ -205,7 +207,7 @@ export class DaemonClient {
       let socket: WebSocket
       try {
         socket = openSocket(this.options.endpoint, {
-          headers: { Authorization: this.options.authorization },
+          headers: { Authorization: this.options.authorization, "X-Smbot-OS": platformOsName(this.options.platform) },
           pinnedCertPem,
         })
       } catch (error) {
@@ -222,7 +224,7 @@ export class DaemonClient {
           t: "hello",
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
-          os: { name: platformOsName(), release: os.release(), arch: process.arch },
+          os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
           computerName: this.options.computerName,
           // 上一次升级的新版本连上后又退出、已经回滚：告诉平台把记成的成功改为失败。
           ...(rolledBack === null ? {} : { rolledBack }),
@@ -371,6 +373,7 @@ export class DaemonClient {
         this.streams.kill(String(frame.streamId ?? ""), frame.force === true)
         return
       case "update.offer":
+        if ((this.options.platform ?? process.platform) !== "win32") return this.send({ t: "update.decline", version: String(frame.version), reason: "unsupported" })
         this.onUpdateOffer(frame)
         return
       case "update.chunk":

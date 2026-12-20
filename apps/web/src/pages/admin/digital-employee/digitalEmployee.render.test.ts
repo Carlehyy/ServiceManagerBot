@@ -6,7 +6,7 @@ import pageSource from './DigitalEmployeePage.tsx?raw'
 import viewSource from './DigitalEmployeeView.tsx?raw'
 import workspaceSource from './useEmployeeWorkspace.ts?raw'
 import { AskForm, resolveAskInvalidFocusTarget } from './AskForm'
-import { DigitalEmployeeSidebar, EmployeeSetupEmptyState } from './EmployeeContacts'
+import { DigitalEmployeeSidebar, EmployeeHistory, EmployeeSetupEmptyState } from './EmployeeContacts'
 import { employeeSetupGuide } from './employeeSetup'
 import { ConversationView, canReportVisibleMessages, hasVisibleMessageRect, observeInitialScrollArea, resolveOpenFocusTarget, selectVisibleReadCandidate, shouldQueueComposerKey, shouldSubmitComposerKey } from './DigitalEmployeeView'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
@@ -35,30 +35,24 @@ describe('数字员工页面静态结构', () => {
     expect(appSource).toContain("'/digital-employee': DigitalEmployeePage")
   })
 
-  it('名册保留各助手：当前助手展开它名下的会话，其余助手收起并提供展开入口', () => {
+  it('名册保留各助手：右栏只列当前助手的会话', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents, conversations, selectedAgentId: 'writer', selectedConversationId: 'c1', loading: false, error: null,
-      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
+      agents, conversations, selectedAgentId: 'writer', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html).toContain('aria-label="数字员工名册"')
     expect(html).toContain('aria-label="助手名册"')
     expect(html).toContain('写作助手')
     expect(html).toContain('复核助手')
-    // 当前助手「写作助手」的会话列表默认展开；「复核助手」收起，只给一个展开按钮。
-    expect(html).toContain('aria-label="写作助手 的会话"')
-    expect(html).toContain('本周总结')
-    expect(html).toContain('aria-label="收起 写作助手 的会话"')
-    // 收起的那一位：会话列表不在页面里，只在悬停提示里带着最近一段的标题。
-    expect(html).not.toContain('aria-label="复核助手 的会话"')
-    expect(html).toContain('title="复核助手：其它助手会话"')
-    expect(html).toContain('aria-label="展开 复核助手 的会话"')
-    expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('aria-expanded="true"')
-    // 当前会话与当前助手对读屏可见，并带有选中态。
-    expect(html.match(/aria-current="true"/g)).toHaveLength(2)
-    expect(html).toContain('bg-primary')
-    // 已启用的助手才有「新会话」入口。
-    expect(html.match(/>新会话<\/button>/g)).toHaveLength(1)
+    expect(html).toContain('href="/assistants"')
+    expect(html).not.toContain('aria-label="写作助手 的会话"')
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1)
+    const history = renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], conversations, selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
+    }))
+    expect(history).toContain('本周总结')
+    expect(history).not.toContain('其它助手会话')
+    expect(history).toContain('aria-current="true"')
     expect(html).toContain('仅看未读')
     expect(html).toContain('role="status">无未读会话</span>')
     expect(html).toContain('aria-label="搜索助手或会话"')
@@ -79,7 +73,7 @@ describe('数字员工页面静态结构', () => {
         { id: 'reviewer', name: '复核助手' },
         { id: 'shared', name: '共享助手', shared: true, enabled: true, online: true },
       ],
-      conversations: mixed, selectedAgentId: 'shared', selectedConversationId: 'c4', loading: false, error: null,
+      conversations: mixed, selectedAgentId: 'shared', loading: false, error: null,
       positions: { c1: 'a1', c3: '', c4: '' }, onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     // 顺序：待我回答（复核助手）→ 有未读（写作助手）→ 最近活动（共享助手）→ 电脑离线的仍按时间留在这里。
@@ -89,7 +83,7 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('>离线</span>')
     expect(html).toContain('>共享</span>')
     expect(html).toContain('>待答</span>')
-    // 助手已展开：运行状态标在那段会话上，助手行不再重复。
+    // 运行状态在名册保留一处。
     expect(html.match(/>运行中<\/span>/g)).toHaveLength(1)
     expect(html).toContain('title="共享助手：正在生成"')
     // 离线助手不能新建会话，但本身仍在名册里。
@@ -100,8 +94,8 @@ describe('数字员工页面静态结构', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'off', name: '停用助手', enabled: false }, { id: 'mine', name: '我的助手', enabled: true }],
       conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
-      selectedAgentId: 'mine', selectedConversationId: '', loading: false, error: null,
-      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
+      selectedAgentId: 'mine', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html).toContain('aria-label="展开已停用的助手"')
     expect(html).toContain('>已停用</span>')
@@ -110,8 +104,8 @@ describe('数字员工页面静态结构', () => {
     const all = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'off', name: '停用助手', enabled: false }],
       conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
-      selectedAgentId: '', selectedConversationId: '', loading: false, error: null,
-      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
+      selectedAgentId: '', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(all).toContain('没有已启用的助手')
     expect(all).toContain('去助手管理')
@@ -121,7 +115,7 @@ describe('数字员工页面静态结构', () => {
   it('搜索命中会话标题时只显示命中的会话；没有匹配时给出清除筛选', () => {
     // 静态渲染读不到输入框里的字，这里用搜索结果为空的形态覆盖空态。
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents, conversations, selectedAgentId: '', selectedConversationId: '', loading: false, error: null,
+      agents, conversations, selectedAgentId: '', loading: false, error: null,
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html).not.toContain('没有匹配的助手或会话')
@@ -131,7 +125,7 @@ describe('数字员工页面静态结构', () => {
   it('无历史联系人显示真实空状态，不把技术 preset 当作助手简介', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'a1', name: '同名助手', description: 'zcode' }, { id: 'a2', name: '同名助手', description: 'zcode' }],
-      conversations: [], selectedAgentId: 'a1', selectedConversationId: '', loading: false, error: null,
+      conversations: [], selectedAgentId: 'a1', loading: false, error: null,
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html.match(/尚未开始会话/g)).toHaveLength(2)
@@ -161,7 +155,7 @@ describe('数字员工页面静态结构', () => {
       { id: 'c3', agentId: 'writer', title: '周报润色', status: 'idle', createdAt: 300, updatedAt: 300, lastReplyId: 'a4' },
     ]
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents, conversations: unreadConversations, selectedAgentId: 'writer', selectedConversationId: 'c1', loading: false, error: null,
+      agents, conversations: unreadConversations, selectedAgentId: 'writer', loading: false, error: null,
       positions: { c1: 'a1', c2: 'b1', c3: 'a3' }, onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html).toContain('role="status">3 个会话未读</span>')
@@ -292,7 +286,7 @@ describe('数字员工页面静态结构', () => {
 
   it('数据区分别有空态、加载骨架和带重试的错误态', () => {
     const empty = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents: [], conversations: [], selectedAgentId: '', selectedConversationId: '', loading: false, error: null,
+      agents: [], conversations: [], selectedAgentId: '', loading: false, error: null,
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(empty).toContain('暂无可用助手')

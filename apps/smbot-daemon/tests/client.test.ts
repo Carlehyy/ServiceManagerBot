@@ -84,6 +84,7 @@ function createClient(
     authorization?: string
     pin?: string
     singleShot?: boolean
+    platform?: NodeJS.Platform
     runner?: CommandRunner
     launch?: StreamLauncher
     onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
@@ -94,6 +95,7 @@ function createClient(
   let settled: StopReason | undefined
   const client = new DaemonClient({
     endpoint: parseServerAddress(platform.url),
+    platform: options.platform ?? "win32",
     authorization: options.authorization ?? "Bearer test-token",
     pin: options.pin ?? "0".repeat(64),
     version: DAEMON_VERSION,
@@ -340,7 +342,7 @@ describe("DaemonClient", () => {
     const root = makeDir()
     mkdirSync(path.join(root, "docs", "nested"), { recursive: true })
     mkdirSync(path.join(root, "src"))
-    const context = await setup()
+    const context = await setup({ platform: process.platform })
     const running = context.run()
     const peer = await handshake(context)
     peer.send({ t: "rpc", id: "r6", method: "listDirs", params: { path: root } })
@@ -353,8 +355,8 @@ describe("DaemonClient", () => {
     })
     const result = reply.result as { entries: { name: string; path: string }[] }
     expect(result.entries).toEqual([
-      { name: "docs", path: path.win32.join(root, "docs") },
-      { name: "src", path: path.win32.join(root, "src") },
+      { name: "docs", path: path.join(root, "docs") },
+      { name: "src", path: path.join(root, "src") },
     ])
     context.client.stop("stopped")
     await running

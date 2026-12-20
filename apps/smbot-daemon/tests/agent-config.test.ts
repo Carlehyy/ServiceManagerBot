@@ -51,7 +51,7 @@ function createFs(tree: Record<string, Entry>): Pick<AgentConfigOptions, "readdi
 }
 
 function options(tree: Record<string, Entry>, patch: Partial<AgentConfigOptions> = {}): AgentConfigOptions {
-  return { ...createFs(tree), homedir: () => HOME, env: {}, ...patch }
+  return { ...createFs(tree), platform: "win32", homedir: () => HOME, env: {}, ...patch }
 }
 
 const ZCODE_CONFIG = `${HOME}\\.zcode\\cli\\config.json`

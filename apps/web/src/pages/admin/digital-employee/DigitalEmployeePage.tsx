@@ -4,7 +4,8 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { cn } from '@/lib/utils'
 import { DeleteConversationDialog, RenameConversationDialog } from './ConversationDialogs'
 import { ConversationView } from './DigitalEmployeeView'
-import { DigitalEmployeeSidebar } from './EmployeeContacts'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { DigitalEmployeeSidebar, EmployeeHistory } from './EmployeeContacts'
 import { employeeNoticeText, isConversationActive } from './digitalEmployeeFlow'
 import { useEmployeeDrafts } from './useEmployeeDrafts'
 import { useEmployeeStream } from './useEmployeeStream'
@@ -13,7 +14,7 @@ import { useEmployeeWorkspace } from './useEmployeeWorkspace'
 type DialogTarget = { id: string; title: string } | null
 
 /**
- * 数字员工：通栏双栏工作区——左侧名册（助手 → 会话），右侧当前会话。
+ * 数字员工：左侧助手、中间聊天、右侧会话记录。
  * 列表与选择在 useEmployeeWorkspace，消息流与各项操作在 useEmployeeStream；这里只负责把两边接到界面上。
  */
 export function DigitalEmployeePage({ username }: { username: string }) {
@@ -25,6 +26,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     focusOnOpen, setFocusOnOpen, workspaceLoading, workspaceError, refreshError, reloadWorkspace, positions,
   } = workspace
   const { selectedConversationStatus } = stream
+
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const history = <EmployeeHistory agent={selectedAgent} conversations={conversations}
+    selectedConversationId={selectedConversationId ?? ''} positions={positions}
+    onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
 
   const [renameTarget, setRenameTarget] = useState<DialogTarget>(null)
   const [renameBusy, setRenameBusy] = useState(false)
@@ -85,12 +91,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(248px,25%,340px)] lg:shrink-0 lg:border-r lg:border-border')}>
+      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(240px,23%,304px)] lg:shrink-0 lg:border-r lg:border-border')}>
         <DigitalEmployeeSidebar
           agents={agents}
           conversations={conversations}
           selectedAgentId={selection.agentId}
-          selectedConversationId={selectedConversationId ?? ''}
           loading={workspaceLoading}
           error={workspaceError}
           refreshError={refreshError}
@@ -98,7 +103,6 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onRetry={reloadWorkspace}
           onSelectAgent={stream.selectAgent}
           onSelectConversation={stream.selectConversation}
-          onCreateConversation={agentId => { void stream.createConversation(agentId) }}
         />
       </div>
       <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
@@ -129,6 +133,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           mobileChatOpen={mobileChatOpen}
           managing={dialogBusy}
           onBack={() => { setMobileChatOpen(false); setFocusOnOpen(false) }}
+          onHistory={() => setHistoryOpen(true)}
           onCreate={() => { void stream.createConversation() }}
           onRetryReply={(text: string) => { void stream.sendMessage(text) }}
           onCopyConversation={() => { void stream.copyConversation().then(result => toast(result === 'empty' ? '还没有可复制的对话' : result === 'failed' ? '复制失败，请手动选择文字' : '已复制整段对话')) }}
@@ -147,6 +152,15 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>
+      <aside aria-label="当前助手会话" className="hidden min-h-0 min-w-0 shrink-0 flex-col border-l bg-card xl:flex xl:w-[clamp(224px,21%,288px)]">
+        {history}
+      </aside>
+      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+        <SheetContent aria-describedby={undefined}>
+          <SheetTitle className="sr-only">会话记录</SheetTitle>
+          {history}
+        </SheetContent>
+      </Sheet>
     </div>
     <RenameConversationDialog target={renameTarget} busy={renameBusy} error={renameError} onOpenChange={open => { if (!open) setRenameTarget(null) }} onSubmit={submitRename} />
     <DeleteConversationDialog target={deleteTarget} busy={deleteBusy} error={deleteError} onOpenChange={open => { if (!open) setDeleteTarget(null) }} onConfirm={confirmDelete} />

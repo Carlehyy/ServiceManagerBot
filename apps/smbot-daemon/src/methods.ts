@@ -10,6 +10,7 @@
  */
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
+import { inspectPosix } from "./posix.js"
 import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
 import type { Logger } from "./log.js"
 import { INSPECT_TIMEOUT_MS, INSTALL_TIMEOUT_MS, RpcError, inspectEnvironment, installPackages, type CommandRunner } from "./rpc.js"
@@ -35,6 +36,7 @@ export interface DaemonRpcEntry<M extends DaemonRpcMethod> {
 export type DaemonRpcMethodTable = { readonly [M in DaemonRpcMethod]: DaemonRpcEntry<M> }
 
 export interface RpcDispatchOptions {
+  posix?: boolean
   runner: CommandRunner
   log: Logger
   /** 列目录的文件系统访问；测试注入假实现。 */
@@ -88,11 +90,12 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
     inspect: {
       timeoutMs: INSPECT_TIMEOUT_MS + SELF_TIMEOUT_GRACE_MS,
       // 只回报原始事实，解析不出固定 marker 就是检测失败。
-      handle: () => inspectEnvironment(options.runner),
+      handle: async () => options.posix ? inspectPosix() : inspectEnvironment(options.runner),
     },
     install: {
       timeoutMs: INSTALL_TIMEOUT_MS + SELF_TIMEOUT_GRACE_MS,
       handle: async (params) => {
+        if (options.posix) throw new RpcError(DAEMON_RPC_ERROR.NOT_SUPPORTED, "请在本机安装 ACP 程序")
         const preset = isRecord(params) && typeof params.preset === "string" ? params.preset : ""
         // 只认登记表自己的键：`constructor` 这类原型链上的名字不能被当成预设。
         const packages = Object.prototype.hasOwnProperty.call(INSTALLABLE_PRESETS, preset) ? INSTALLABLE_PRESETS[preset] : undefined
@@ -103,7 +106,7 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
     listDirs: {
       timeoutMs: LIST_DIRS_TIMEOUT_MS,
       // 成功时记一条条数与耗时（不含目录名）：日志走分发器的 logger，测试可以经 dirs.log 换成自己的。
-      handle: (params) => listDirs(params, { log: options.log, ...options.dirs }),
+      handle: (params) => listDirs(params, { posix: options.posix, log: options.log, ...options.dirs }),
     },
     agentConfig: {
       timeoutMs: AGENT_CONFIG_TIMEOUT_MS,

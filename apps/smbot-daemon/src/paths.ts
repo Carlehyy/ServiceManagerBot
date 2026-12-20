@@ -53,11 +53,11 @@ export function electronShimPath(home: string): string {
 }
 
 /**
- * 单实例锁与控制管道的名字。命名空间按用户名散列，避免同机多账号互相干扰；
+ * 单实例锁与控制管道的名字。Windows 按用户名散列，POSIX 使用私有数据目录，避免同机多账号互相干扰；
  * 用户名本身不上线、不落日志。
  */
 export function controlPipeName(env: NodeJS.Dict<string> = process.env, platform: NodeJS.Platform = process.platform): string {
   const userName = env.USERNAME ?? env.USER ?? "user"
   const digest = createHash("sha256").update(userName.toLowerCase()).digest("hex").slice(0, 16)
-  return platform === "win32" ? `\\\\.\\pipe\\smbot-daemon-${digest}` : path.join(os.tmpdir(), `smbot-daemon-${digest}.sock`)
+  return platform === "win32" ? `\\\\.\\pipe\\smbot-daemon-${digest}` : path.join(daemonHome(env), "control.sock")
 }

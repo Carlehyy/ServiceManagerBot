@@ -40,6 +40,7 @@ const log: Logger = {
 process.stdout.write(`pid:${process.pid}\n`)
 let connections = 0
 const client = new DaemonClient({
+  platform: "win32",
   endpoint: parseServerAddress(url),
   authorization: "Bearer test-token",
   pin: "0".repeat(64),

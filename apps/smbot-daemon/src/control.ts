@@ -8,7 +8,7 @@
  * 管道本身也是单实例锁：同一个名字第二次 listen 会失败，`run` 据此提示「已在运行」。
  */
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { unlinkSync } from "node:fs"
+import { lstatSync, unlinkSync } from "node:fs"
 import net from "node:net"
 import type { Logger } from "./log.js"
 
@@ -56,13 +56,19 @@ export class ControlServer {
    * 开始监听。名字已被占用（另一个实例在跑）时抛错，错误码 `eaddrinuse`。
    */
   async listen(): Promise<void> {
-    const platform = this.options.platform ?? process.platform
-    if (platform !== "win32") {
-      // Unix 域套接字不会自动清理，上一个进程被强杀时会留下文件。
-      try {
-        unlinkSync(this.options.pipeName)
-      } catch {
-        // 不存在是正常情况。
+    if ((this.options.platform ?? process.platform) !== "win32") {
+      const file = this.options.pipeName
+      if (Buffer.byteLength(file) > 103) throw new Error("控制套接字路径过长，请缩短 SMBOT_DAEMON_HOME")
+      const existing = lstatSync(file, { throwIfNoEntry: false })
+      if (existing?.isSocket() && existing.uid === process.getuid?.()) {
+        // A live listener owns its socket. Only reclaim a refused, unchanged socket.
+        const stale = await new Promise<boolean>(resolve => {
+          const probe = net.connect(file)
+          probe.once("connect", () => { probe.destroy(); resolve(false) })
+          probe.once("error", error => resolve((error as NodeJS.ErrnoException).code === "ECONNREFUSED"))
+          probe.setTimeout(1000, () => { probe.destroy(); resolve(false) })
+        })
+        if (stale && lstatSync(file, { throwIfNoEntry: false })?.ino === existing.ino) unlinkSync(file)
       }
     }
     const server = net.createServer((socket) => this.onConnection(socket))

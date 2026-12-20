@@ -54,7 +54,7 @@ export function AssistantsPage() {
         || !Array.isArray(next.agents) || !Array.isArray(next.offlineAgentIds) || !next.agentRegistryStatus
         || (next.secretsStatus !== 'ready' && next.secretsStatus !== 'unavailable')
         || typeof next.daemon !== 'object' || next.daemon === null || typeof next.nodes !== 'object' || next.nodes === null
-        || !next.hosts.every(host => host.kind === 'daemon' && host.os === 'windows' && typeof host.ownerId === 'number')
+        || !next.hosts.every(host => host.kind === 'daemon' && ['windows', 'linux', 'macos'].includes(host.os) && typeof host.ownerId === 'number')
         || !next.profiles.every(profile => typeof profile.hostId === 'string' && profile.hostId
           && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null)
           && typeof profile.canShare === 'boolean')
@@ -128,7 +128,9 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       meta: { headerClassName: 'text-left', cellClassName: 'min-w-44 whitespace-normal wrap-anywhere' },
       cell: ({ row }) => <div className="flex items-center gap-3">
         <IconTile size="sm" aria-hidden><Bot /></IconTile>
-        <div className="flex min-w-0 max-w-52 flex-col gap-0.5"><p className="font-medium">{row.original.name}</p><p className="font-mono text-xs text-muted-foreground">{row.original.id}</p></div>
+        <div className="flex min-w-0 max-w-52 flex-col gap-0.5">{workspace.sharingEnabled && !row.original.offline
+          ? <a className="font-medium text-primary hover:underline" title="在数字员工中对话" href={'/digital-employee?agent=' + encodeURIComponent(row.original.id)}>{row.original.name}</a>
+          : <p className="font-medium">{row.original.name}</p>}<p className="font-mono text-xs text-muted-foreground">{row.original.id}</p></div>
       </div>,
     },
     {
@@ -161,7 +163,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-56 text-center whitespace-normal' },
       cell: ({ row }) => <AcpRowActions key={workspace.revision} agentId={row.original.id} />,
     },
-  ], [workspace.revision])
+  ], [workspace.revision, workspace.sharingEnabled])
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
@@ -182,7 +184,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
     <FrameHeader className="gap-3">
       <div className="flex min-w-0 flex-col gap-0.5">
         <FrameTitle role="heading" aria-level={2}>助手列表</FrameTitle>
-        <FrameDescription>管理电脑、Agent 与启用状态</FrameDescription>
+        <FrameDescription>管理电脑、Agent 与启用状态{workspace.sharingEnabled && '，点击已启用的助手名称开始对话'}</FrameDescription>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">

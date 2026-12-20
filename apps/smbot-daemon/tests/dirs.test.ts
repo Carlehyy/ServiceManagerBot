@@ -13,8 +13,14 @@ import {
   DAEMON_LIST_DIRS_PAGE,
   DAEMON_RPC_ERROR,
 } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { listDirs, normalizeDirPath, type DirEntryLike } from "../src/dirs.js"
+import { listDirs as list, normalizeDirPath, type ListDirsOptions, type DirEntryLike } from "../src/dirs.js"
 import { createMemoryLogger } from "../src/log.js"
+
+// Drive probes and C: paths use Windows fixtures. Real temp paths use the native OS.
+function listDirs(params: unknown, options: ListDirsOptions = {}) {
+  const dir = (params as { path?: unknown } | null)?.path
+  return list(params, { posix: typeof dir === "string" && dir.startsWith("/"), ...options })
+}
 
 const roots: string[] = []
 
@@ -182,20 +188,20 @@ describe("listDirs 列目录", () => {
     expect(result.path).toBe(root)
     expect(result.home).toBeNull()
     expect(result.entries).toEqual([
-      { name: "alpha", path: path.win32.join(root, "alpha") },
-      { name: "beta", path: path.win32.join(root, "beta") },
+      { name: "alpha", path: path.join(root, "alpha") },
+      { name: "beta", path: path.join(root, "beta") },
     ])
     expect(result.total).toBe(2)
     expect(result.nextOffset).toBeNull()
   })
 
-  it("请求路径带尾随反斜杠时正常列出，回显不带尾随反斜杠", async () => {
+  it("请求路径带尾随分隔符时正常列出，回显不带尾随分隔符", async () => {
     const root = makeRoot()
     makeDirs(root, ["alpha"])
-    const result = await listDirs({ path: `${root}\\` })
+    const result = await listDirs({ path: root + path.sep })
     expect(result.path).toBe(root)
     expect(namesOf(result)).toEqual(["alpha"])
-    expect(result.entries[0]?.path).toBe(path.win32.join(root, "alpha"))
+    expect(result.entries[0]?.path).toBe(path.join(root, "alpha"))
   })
 
   it("空目录与「只有文件没有子目录」都返回空列表", async () => {
@@ -346,7 +352,7 @@ describe("listDirs 错误映射", () => {
         return []
       },
     }
-    const invalid = ["relative", "C:\\a\\..\\b", "C:\\a\\.\\b", "C:\\\\a", "\\\\server\\share", "\\\\.\\C:\\x", "C:\\a:b", "/home/x"]
+    const invalid = ["relative", "C:\\a\\..\\b", "C:\\a\\.\\b", "C:\\\\a", "\\\\server\\share", "\\\\.\\C:\\x", "C:\\a:b", "/home/../x"]
     for (const value of invalid) {
       await expect(listDirs({ path: value }, options), value).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.INVALID_PATH })
     }

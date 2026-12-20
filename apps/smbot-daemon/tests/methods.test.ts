@@ -71,7 +71,7 @@ describe("createRpcDispatch", () => {
     const dispatch = createRpcDispatch({
       runner,
       log,
-      dirs: { driveExists: async (root) => root === "C:\\", homedir: () => "C:\\Users\\secret-user" },
+      dirs: { posix: false, driveExists: async (root) => root === "C:\\", homedir: () => "C:\\Users\\secret-user" },
     })
     await dispatch.run("listDirs", { path: null })
     expect(log.lines).toHaveLength(1)
@@ -84,7 +84,7 @@ describe("createRpcDispatch", () => {
     const dispatch = createRpcDispatch({
       runner,
       log: silentLogger,
-      dirs: { readdir: gate.readdir },
+      dirs: { posix: false, readdir: gate.readdir },
       timeouts: { listDirs: 20 },
     })
     await expect(dispatch.run("listDirs", { path: "C:\\work" })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.TIMEOUT })
@@ -98,7 +98,7 @@ describe("createRpcDispatch", () => {
     const dispatch = createRpcDispatch({
       runner,
       log: silentLogger,
-      dirs: { readdir: gate.readdir },
+      dirs: { posix: false, readdir: gate.readdir },
       timeouts: { listDirs: 20 },
     })
     await expect(dispatch.run("listDirs", { path: "C:\\work" })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.TIMEOUT })

@@ -367,6 +367,8 @@ async function onPrompt(message) {
   if (SCENARIO === "digital_employee") return onDigitalPrompt(message, sessionId, text)
 
   switch (SCENARIO) {
+    case "login_required":
+      return replyError(message.id, { code: -32000, message: "Authentication required", data: { authMethods: [] } })
     case "agent_error":
       return replyError(message.id, { code: -32603, message: "agent internal failure FAKE-AGENT-ERROR-XYZ" })
     case "bad_result":

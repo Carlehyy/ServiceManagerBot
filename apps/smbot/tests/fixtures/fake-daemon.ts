@@ -57,6 +57,11 @@ export interface FakeStream {
   done: boolean
 }
 
+/** Windows fixtures can run their synthetic child in the corresponding POSIX temp directory. */
+export function windowsFixturePath(dir: string): string {
+  return process.platform === "win32" ? dir : "C:/smbot-test" + dir
+}
+
 export function fakeHello(options: Pick<FakeDaemonOptions, "computerName" | "daemonVersion" | "os"> = {}): DaemonHelloFrame {
   return {
     t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: options.daemonVersion ?? "0.1.0",
@@ -96,7 +101,7 @@ export class FakeDaemon {
       ...(options.tls?.servername === undefined ? {} : { servername: options.tls.servername }),
     }
     const ws = new WebSocket(options.url, {
-      headers: { Authorization: auth }, handshakeTimeout: 5_000, perMessageDeflate: false, ...tlsOptions,
+      headers: { Authorization: auth, ...(options.os ? { "X-Smbot-OS": options.os.name } : {}) }, handshakeTimeout: 5_000, perMessageDeflate: false, ...tlsOptions,
     })
     return new Promise((resolve, reject) => {
       ws.once("error", reject)
@@ -239,7 +244,7 @@ export class FakeDaemon {
     let child: ChildProcess
     try {
       child = spawn(agent.command, [...agent.args], {
-        cwd: frame.cwd,
+        cwd: process.platform !== "win32" && frame.cwd.startsWith("C:/smbot-test/") ? frame.cwd.slice("C:/smbot-test".length) : frame.cwd,
         env: { ...(process.env as Record<string, string>), ...(agent.env ?? {}) },
         stdio: ["pipe", "pipe", "pipe"], shell: false, windowsHide: true,
       })

@@ -82,10 +82,11 @@ describe("parseInspectResult", () => {
     })
   })
 
-  it("home 只接受 Windows 绝对路径（含 UNC），其余为 null", () => {
+  it("home 接受 POSIX 和 Windows 绝对路径（含 UNC），其余为 null", () => {
     expect(parseInspectResult({ home: "\\\\server\\share\\dir", installed: [], missing: [] }).home).toBe("\\\\server\\share\\dir")
     expect(parseInspectResult({ home: "D:/work", installed: [], missing: [] }).home).toBe("D:/work")
-    for (const home of ["/home/user", "relative", "C:relative", "", 42, null, "C:\\bad\npath"]) {
+    expect(parseInspectResult({ home: "/home/user", installed: [], missing: [] }).home).toBe("/home/user")
+    for (const home of [ "relative", "C:relative", "", 42, null, "C:\\bad\npath"]) {
       expect(parseInspectResult({ home, installed: [], missing: [] }).home, String(home)).toBeNull()
     }
     expect(parseInspectResult({ installed: [], missing: [] }).home).toBeNull()

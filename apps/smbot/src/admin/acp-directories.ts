@@ -1,3 +1,4 @@
+import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 /**
  * 远端目录浏览：经 Daemon 列出目标电脑下一级文件夹，供界面逐级选择助手的工作目录。
  * 只列文件夹名与路径，不涉及文件、不读取内容；目标电脑必须是操作人自己名下的（管理员可全部）。
@@ -79,9 +80,10 @@ export function registerAcpDirectoryRoutes(app: FastifyInstance, deps: AdminDeps
     const body = directoryBody.safeParse(req.body)
     if (!body.success) return reject(400, BAD_REQUEST)
     const { hostId } = body.data
+    const posixPath = body.data.path?.startsWith("/")
     let path: string | null = null
     if (body.data.path !== null) {
-      path = normalizeDirectoryPath(body.data.path)
+      path = posixPath ? posixDirectory(body.data.path) : normalizeDirectoryPath(body.data.path)
       if (path === null) return reject(400, BAD_REQUEST)
     }
     const offset = body.data.offset ?? 0
@@ -92,13 +94,15 @@ export function registerAcpDirectoryRoutes(app: FastifyInstance, deps: AdminDeps
     if (current.status === "invalid") return reject(400, WORKSPACE_INVALID)
     const host = current.hosts.find((item) => item.id === hostId)
     if (!host || !canAccess(operator, host.ownerId)) return reject(400, NO_HOST)
+    const posix = host.os !== "windows"
+    if (path !== null && posixPath !== posix) return reject(400, BAD_REQUEST)
     if (tooFrequent(host.id, Date.now())) return reject(429, TOO_FREQUENT)
     if (busy.has(host.id)) return reject(429, BUSY_HOST)
     if (busy.size >= MAX_INFLIGHT) return reject(429, BUSY_GLOBAL)
 
     busy.add(host.id)
     try {
-      const page = await service.list(host.id, { path, offset })
+      const page = await service.list(host.id, { path, offset, ...(posix ? { posix } : {}) })
       audit(200)
       return { ok: true, ...page }
     } catch (error) {

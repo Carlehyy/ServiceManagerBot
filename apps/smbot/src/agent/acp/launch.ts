@@ -4,8 +4,8 @@
  */
 import type { AcpSessionOptions } from "./stdio.js"
 
-/** 第一版只支持 Windows；类型保留扩展位，Linux 等 Daemon 支持后再开放。 */
-export type AcpHostOs = "windows"
+/** 使用 Daemon 协议中的操作系统名称。 */
+export type AcpHostOs = "windows" | "linux" | "macos"
 
 export interface AcpHost {
   id: string
@@ -41,7 +41,7 @@ export interface AcpPresetSpec {
 export interface AcpPresetInfo { id: string; name: string; remote: true; installed: boolean }
 
 /** 常见模型名允许 provider/model、llama3:8b 与 CodeAgent 模型名中的括号。 */
-export const ACP_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/()+-]{0,199}$/
+export const ACP_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/()\\+-]{0,199}$/
 
 const PRESETS: readonly AcpPresetSpec[] = [
   { id: "zcode", name: "ZCode", remote: true },
@@ -74,14 +74,14 @@ export function isWindowsAbsolute(value: string): boolean {
 }
 
 export function isHostAbsolute(value: string, hostOs: AcpHostOs): boolean {
-  return hostOs === "windows" ? isWindowsAbsolute(value) : isText(value, 4096) && value.startsWith("/")
+  return hostOs === "windows" ? isWindowsAbsolute(value) : (hostOs === "macos" || hostOs === "linux") && isText(value, 4096) && value.startsWith("/")
 }
 
 /** Daemon 主机的字段校验；ownerId 出现时必须是正整数 Auth ID（缺省由迁移层处理）。 */
 export function validateHost(host: AcpHost): boolean {
   if (typeof host !== "object" || host === null) return false
   if (!isText(host.id, 64) || !isText(host.name, 120) || host.kind !== "daemon") return false
-  if (host.os !== "windows") return false
+  if (!["windows", "macos", "linux"].includes(host.os)) return false
   if (host.default !== undefined && host.default !== true) return false
   if (host.ownerId !== undefined && (!Number.isSafeInteger(host.ownerId) || host.ownerId < 1)) return false
   return true

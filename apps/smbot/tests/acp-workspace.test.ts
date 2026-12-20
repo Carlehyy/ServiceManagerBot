@@ -1,5 +1,5 @@
 /**
- * 助手工作区 v3 持久化口径与磁盘读取：归属必填、主机只能是 Windows Daemon、助手必须绑定主机、
+ * 助手工作区 v3 持久化口径与磁盘读取：归属必填、主机只能是 Daemon、助手必须绑定主机、
  * 预设限三种、每人至多一台默认主机；旧版本（v1 本机/WSL、v2 SSH）一律按无效处理。
  * 全部用临时目录里的合成配置。
  */
@@ -29,6 +29,13 @@ function fixture() {
 }
 
 describe("parseWorkspace（v3）", () => {
+  it.each(["macos", "linux"])("%s 保留系统与 POSIX 目录，拒绝相对路径和盘符", os => {
+    const data = (cwd: string) => doc({ hosts: [{ ...HOST, os }], profiles: [{ ...PROFILE, cwd }] })
+    const valid = data("/home/成员/项目 A")
+    expect(parseWorkspace(JSON.parse(serializeWorkspace(valid)))).toEqual(valid)
+    for (const cwd of [WIN_CWD, "relative", "~/work"]) expect(() => parseWorkspace(data(cwd))).toThrow("绝对工作目录")
+  })
+
   it("合法文档原样解析，序列化可往返", () => {
     expect(parseWorkspace(doc())).toEqual(doc())
     expect(parseWorkspace(JSON.parse(serializeWorkspace(doc())))).toEqual(doc())
@@ -41,7 +48,7 @@ describe("parseWorkspace（v3）", () => {
     expect(() => parseWorkspace({ version: "3", hosts: [], profiles: [] })).toThrow("请先运行助手工作区迁移")
   })
 
-  it("主机：归属账号必填，kind 只能是 daemon，os 只能是 windows", () => {
+  it("主机：归属账号必填，kind 只能是 daemon，os 只能是支持的系统", () => {
     const bad = (host: unknown) => () => parseWorkspace({ version: 3, hosts: [host], profiles: [] })
     expect(bad({ ...HOST, ownerId: undefined })).toThrow("缺少有效的归属账号")
     expect(bad({ ...HOST, ownerId: 0 })).toThrow("缺少有效的归属账号")
@@ -49,8 +56,8 @@ describe("parseWorkspace（v3）", () => {
     expect(bad({ ...HOST, kind: "ssh" })).toThrow("Daemon")
     expect(bad({ ...HOST, kind: "wsl" })).toThrow("Daemon")
     expect(bad({ ...HOST, kind: undefined })).toThrow("Daemon")
-    expect(bad({ ...HOST, os: undefined })).toThrow("只支持 Windows")
-    expect(bad({ ...HOST, os: "linux" })).toThrow("只支持 Windows")
+    expect(bad({ ...HOST, os: undefined })).toThrow("电脑系统无效")
+    expect(bad({ ...HOST, os: "unix" })).toThrow("电脑系统无效")
     expect(bad({ ...HOST, target: "dev@example" })).toThrow("无效字段")
     expect(bad({ ...HOST, command: "sh" })).toThrow("无效字段")
     expect(bad({ ...HOST, name: "" })).toThrow("不能为空")

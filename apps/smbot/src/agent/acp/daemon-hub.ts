@@ -76,7 +76,8 @@ export class DaemonHubError extends Error {
 
 export interface DaemonHubOptions {
   /** 把配对码换成节点：占用配对码、提交工作区与节点登记都在这里完成。失败返回 null，配对码作废。 */
-  pair: (code: string) => { nodeId: string; token: string; generation: number } | null
+  matchesOs?: (hostId: string, os: DaemonOsName) => boolean
+  pair: (code: string, os: DaemonOsName) => { nodeId: string; token: string; generation: number } | null
   nodes: {
     byId(nodeId: string): AcpNodeRecord | null
     byToken(token: string): AcpNodeRecord | null
@@ -427,7 +428,7 @@ export class DaemonHub {
     if (current && (current.state === "offering" || current.state === "transferring" || current.state === "applying")) {
       throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
     }
-    const release = this.options.release()
+    const release = session.hello?.os.name === "windows" ? this.options.release() : null
     if (!release) throw new DaemonHubError("daemon_release_unavailable")
     if (session.hello?.daemonVersion === release.version) throw new DaemonHubError("daemon_up_to_date")
     // 新的升级开始：上一次升级的结果不再展示。
@@ -584,7 +585,11 @@ export class DaemonHub {
       ws.on("error", () => this.retire(session))
       ws.on("close", () => this.onClose(session))
       if (auth === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
-      if (auth.kind === "pair") return this.startPairing(session, auth.code)
+      if (auth.kind === "pair") {
+        const os = req.headers["x-smbot-os"] ?? "windows"
+        if (os !== "windows" && os !== "macos" && os !== "linux") return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+        return this.startPairing(session, auth.code, os)
+      }
       return this.startToken(session, auth.token)
     })
   }
@@ -594,9 +599,9 @@ export class DaemonHub {
     this.closeSession(session, code, "unauthorized")
   }
 
-  private startPairing(session: Session, code: string): void {
+  private startPairing(session: Session, code: string, os: DaemonOsName): void {
     if (!DAEMON_PAIRING_CODE_RE.test(code)) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
-    const paired = this.options.pair(code)
+    const paired = this.options.pair(code, os)
     if (paired === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
     session.nodeId = paired.nodeId
     if (!sendFrame(session, { t: "paired", nodeId: paired.nodeId, token: paired.token, generation: paired.generation, protocol: DAEMON_PROTOCOL_VERSION })) {
@@ -626,6 +631,7 @@ export class DaemonHub {
     // 握手期间节点可能已被撤销或删除：以当前登记为准。
     const node = this.options.nodes.byId(nodeId)
     if (node === null || node.revoked) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "node revoked")
+    if (this.options.matchesOs?.(node.hostId, parsed.hello.os.name) === false) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "host mismatch")
     let updateKey: string
     try {
       updateKey = this.options.nodes.signing().publicKey
@@ -638,7 +644,7 @@ export class DaemonHub {
     session.hello = parsed.hello
     session.online = true
     this.pending.delete(session)
-    const release = this.options.release()
+    const release = session.hello?.os.name === "windows" ? this.options.release() : null
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {

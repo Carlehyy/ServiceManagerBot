@@ -586,6 +586,12 @@ describe("ACP stdio：错误映射", () => {
     expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.FRAME_TOO_LARGE, accepted: false })
   })
 
+  it("识别 DeepSeek 在首轮提示中返回的认证错误", async () => {
+    const { conn } = open("login_required")
+    await handshake(conn)
+    expect(await failure(conn.prompt("s-fake", "x", NEVER))).toMatchObject({ code: ACP_ERROR.AUTH_REQUIRED, accepted: true })
+  })
+
   it("agent 对 prompt 返回错误时返回 acp_agent_error，且 accepted=true", async () => {
     const { conn } = open("agent_error")
     await handshake(conn)

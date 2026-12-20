@@ -220,7 +220,7 @@ describe('展示与筛选', () => {
     expect(assistantRows(WORKSPACE, '', 'online').map(row => row.id)).toEqual(['writer'])
     expect(assistantRows(WORKSPACE, '待绑定', 'all')[0]).toMatchObject({ preset: '未绑定 Agent', location: '未绑定电脑' })
     const withShared = { ...WORKSPACE, agents: [...WORKSPACE.agents, { id: 'shared-one', name: '共享助手' }], sharedProfiles: [{ id: 'shared-one', name: '共享助手', preset: 'deepseek', hostName: '同事电脑', model: 'demo/shared', offline: false }] }
-    expect(assistantRows(withShared, '同事电脑', 'online')[0]).toMatchObject({ canManage: false, shared: true, preset: 'DeepSeek', location: 'Windows · 同事电脑', model: 'demo/shared' })
+    expect(assistantRows(withShared, '同事电脑', 'online')[0]).toMatchObject({ canManage: false, shared: true, preset: 'DeepSeek', location: '共享 · 同事电脑', model: 'demo/shared' })
   })
 
   it('状态徽标只给离线和已撤销上色，在线保持中性', () => {

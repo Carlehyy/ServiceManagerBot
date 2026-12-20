@@ -18,7 +18,7 @@ import { AcpError, ACP_ERROR } from "../src/agent/acp/stdio.js"
 import { AcpRegistry } from "../src/agent/acp/registry.js"
 import { AcpSecretStore } from "../src/agent/acp/secrets.js"
 import type { AcpHost } from "../src/agent/acp/workspace.js"
-import { FakeDaemon, type FakeDaemonOptions } from "./fixtures/fake-daemon.js"
+import { FakeDaemon, windowsFixturePath, type FakeDaemonOptions } from "./fixtures/fake-daemon.js"
 import { startDaemonHarness, writeWorkspace, plainProtector, TEST_MASTER_KEY, type DaemonHarness } from "./fixtures/daemon-harness.js"
 
 const DOWNLOAD_ORIGIN = "http://127.0.0.1:3111"
@@ -78,7 +78,7 @@ function hostRow(h: DaemonHarness, hostId: string): AcpHost {
   return host
 }
 
-function addProfile(h: DaemonHarness, hostId: string, id: string, cwd = h.registry.configDir): void {
+function addProfile(h: DaemonHarness, hostId: string, id: string, cwd = windowsFixturePath(h.registry.configDir)): void {
   const current = h.registry.workspace.read()
   const host = current.hosts.find((item) => item.id === hostId)
   if (host === undefined) throw new Error(`工作区里没有主机 ${hostId}`)
@@ -479,8 +479,8 @@ describe("系统显示名", () => {
 
   it("认不出的 Windows 版本号与其它系统原样拼接", () => {
     expect(osText({ name: "windows", release: "10.0.9841" })).toBe("Windows 10.0.9841")
-    expect(osText({ name: "linux", release: "5.15.0-91-generic" })).toBe("linux 5.15.0-91-generic")
-    expect(osText({ name: "macos", release: "23.1.0" })).toBe("macos 23.1.0")
+    expect(osText({ name: "linux", release: "5.15.0-91-generic" })).toBe("Linux 5.15.0-91-generic")
+    expect(osText({ name: "macos", release: "23.1.0" })).toBe("macOS 23.1.0")
   })
 })
 
@@ -603,7 +603,7 @@ describe("打开连接", () => {
     writeWorkspace(h.registry.configDir, {
       version: 3,
       hosts: [{ id: "hunregistered", ownerId: 1, name: "未登记", kind: "daemon", os: "windows" }],
-      profiles: [{ id: "no-node", ownerId: 1, name: "无节点助手", preset: "zcode", hostId: "hunregistered", cwd: h.registry.configDir }],
+      profiles: [{ id: "no-node", ownerId: 1, name: "无节点助手", preset: "zcode", hostId: "hunregistered", cwd: windowsFixturePath(h.registry.configDir) }],
     })
     const noNodeError = thrown(() => h.registry.open(h.registry.catalog().agents.get("no-node")!))
     expect((noNodeError as AcpError).code).toBe(ACP_ERROR.HOST_REVOKED)
@@ -847,7 +847,7 @@ describe("节点登记文件损坏", () => {
       writeWorkspace(configDir, {
         version: 3,
         hosts: [{ id: "hunpaired", ownerId: 1, name: "未登记电脑", kind: "daemon", os: "windows" }],
-        profiles: [{ id: "corrupt-helper", ownerId: 1, name: "助手", preset: "zcode", hostId: "hunpaired", cwd: configDir }],
+        profiles: [{ id: "corrupt-helper", ownerId: 1, name: "助手", preset: "zcode", hostId: "hunpaired", cwd: windowsFixturePath(configDir) }],
       })
       const agent = h.registry.catalog().agents.get("corrupt-helper")!
       const error = thrown(() => h.registry.open(agent))
