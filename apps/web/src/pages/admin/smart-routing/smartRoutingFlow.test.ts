@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SmartRoutingRule } from './smartRoutingApi'
 import {
-  MAX_RULES, agentNameOf, attentionLabel, describeConditions, emptyRuleDraft, formatRoutingTime,
+  MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
   ingestExample, ingestUrl, moveRule, ruleDraftError, runStatusView, sameRules,
 } from './smartRoutingFlow'
 
@@ -35,6 +35,12 @@ describe('给用户看的说明', () => {
   it('条件摘要把空条件略过，全部为空时返回空串', () => {
     expect(describeConditions({ source: 'tickets', eventType: 'created', keyword: '无法登录' })).toBe('来源是 tickets，且 类型是 created，且 内容包含「无法登录」')
     expect(describeConditions({ source: '', eventType: '', keyword: '  ' })).toBe('')
+  })
+
+  it('条件拆成标签：空条件不出现，顺序固定为来源、类型、关键词', () => {
+    expect(conditionParts({ source: 'tickets', eventType: 'created', keyword: '无法登录' })).toEqual(['来源 · tickets', '类型 · created', '关键词 · 无法登录'])
+    expect(conditionParts({ source: ' ', eventType: '', keyword: '审核' })).toEqual(['关键词 · 审核'])
+    expect(conditionParts({ source: '', eventType: '', keyword: '' })).toEqual([])
   })
 
   it('助手不在名册里时如实说明，不显示成空', () => {

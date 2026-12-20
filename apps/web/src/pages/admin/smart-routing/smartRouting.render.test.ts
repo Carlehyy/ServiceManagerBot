@@ -9,9 +9,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttentionPanel } from './AttentionPanel'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
+import { RoutingOverview } from './RoutingOverview'
 import { SmartRoutingPage } from './SmartRoutingPage'
 import { WebhookPanel } from './WebhookPanel'
-import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule } from './smartRoutingApi'
+import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule, SmartRoutingView } from './smartRoutingApi'
 import appSource from '@/App.tsx?raw'
 import navSource from '@/lib/nav.ts?raw'
 
@@ -46,12 +47,44 @@ describe('智能路由页面', () => {
     expect(html).toContain('role="status"')
   })
 
-  it('源码接线：导航在消息路由与助手管理之间，壳层按待办数量显示徽标', () => {
-    expect(navSource).toContain("['/users', '/smart-routing', '/assistants'")
+  it('源码接线：导航在数字员工与待办事项之间，壳层按待办数量显示徽标', () => {
+    expect(navSource).toContain("['/map', '/digital-employee', '/smart-routing', '/todo']")
     expect(appSource).toContain("'/smart-routing': SmartRoutingPage")
     expect(appSource).toContain("'/smart-routing': pendingRouting")
     expect(appSource).toContain('SMART_ROUTING_CHANGED_EVENT')
     expect(appSource).toContain('getSmartRoutingAttentionCount')
+  })
+})
+
+describe('页面概览', () => {
+  it('四项指标展示规则、助手、密钥与待办数量，并带上在线与启用说明', () => {
+    const view: SmartRoutingView = {
+      enabled: true, revision: 'a'.repeat(64), endpoint: '/api/smart-routing/ingest', pendingCount: 2,
+      rules: [rule, { ...rule, id: '22222222-2222-4222-8222-222222222222', enabled: false }],
+      agents: [agent, { ...agent, id: 'other', name: '备用助手', online: false }],
+      keys: [],
+    }
+    const html = renderToStaticMarkup(createElement(RoutingOverview, { view }))
+    expect(html).toContain('规则')
+    expect(html).toContain('已启用 1 条')
+    expect(html).toContain('可用助手')
+    expect(html).toContain('1 个在线')
+    expect(html).toContain('Webhook 密钥')
+    expect(html).toContain('还没有签发密钥')
+    expect(html).toContain('需要你处理')
+    expect(html).toContain('等待你决定或查看')
+    expect(html).toContain('>2</dd>')
+  })
+
+  it('没有助手与待办时给出对应说明，不出现空白数字', () => {
+    const view: SmartRoutingView = {
+      enabled: false, revision: 'a'.repeat(64), endpoint: '/api/smart-routing/ingest', pendingCount: 0,
+      rules: [], agents: [], keys: [],
+    }
+    const html = renderToStaticMarkup(createElement(RoutingOverview, { view }))
+    expect(html).toContain('还没有已启用的助手')
+    expect(html).toContain('暂时没有待办')
+    expect(html).toContain('还没有签发密钥')
   })
 })
 
@@ -78,6 +111,7 @@ describe('规则列表', () => {
     const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules: [rule] })))
     expect(html).toContain('检查新工单')
     expect(html).toContain('来源是 tickets')
+    expect(html).toContain('来源 · tickets')
     expect(html).toContain('值班助手')
     expect(html).toContain('需要时才提醒我')
     expect(html).toContain('aria-label="编辑规则：检查新工单"')

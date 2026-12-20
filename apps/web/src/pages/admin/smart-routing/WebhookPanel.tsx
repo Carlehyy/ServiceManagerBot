@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, KeyRound, Trash2 } from 'lucide-react'
+import { Check, Copy, KeyRound, Link2, Trash2, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { CodeWindow } from '@/components/layout'
 import { RequiredMark } from '@/components/required-mark'
 import { Spinner } from '@/components/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { IconTile } from '@/components/reui/icon-tile'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { copyText } from '@/lib/clipboard'
 import { createSmartRoutingKey, revokeSmartRoutingKey, smartRoutingErrorMessage, type SmartRoutingKey } from './smartRoutingApi'
 import { formatRoutingTime, ingestExample, ingestUrl } from './smartRoutingFlow'
@@ -88,35 +91,50 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <FrameTitle role="heading" aria-level={2}>Webhook 接入</FrameTitle>
-          <FrameDescription>外部系统把事件发到这个地址，平台按你的规则交给助手处理。</FrameDescription>
+        <div className="flex min-w-0 items-center gap-3">
+          <IconTile variant="soft" size="sm" className="text-success-foreground dark:text-success" aria-hidden><Webhook /></IconTile>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <FrameTitle role="heading" aria-level={2}>Webhook 接入</FrameTitle>
+            <FrameDescription>外部系统把事件发到这个地址，平台按你的规则交给助手处理。</FrameDescription>
+          </div>
         </div>
       </FrameHeader>
       <FramePanel>
-        <div className="flex flex-col gap-6">
-          <section aria-labelledby="webhook-url-title" className="flex flex-col gap-2">
-            <h3 id="webhook-url-title" className="text-sm font-medium">事件地址</h3>
-            <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-              <Input readOnly value={url} aria-labelledby="webhook-url-title" className="min-w-0 flex-1 font-mono"
-                autoComplete="off" spellCheck={false} onFocus={event => event.currentTarget.select()} />
-              <Button type="button" variant="outline" className="shrink-0" onClick={() => void copy(url, 'url')}>
-                {copied === 'url' ? <Check data-icon="inline-start" aria-hidden /> : <Copy data-icon="inline-start" aria-hidden />}
-                {copied === 'url' ? '已复制' : '复制地址'}
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">密钥随请求一起发送；跨网络使用时请通过 HTTPS 访问，密钥在明文连接上会被看到。</p>
-          </section>
-          <section aria-labelledby="webhook-example-title" className="flex flex-col gap-2">
-            <h3 id="webhook-example-title" className="text-sm font-medium">请求示例</h3>
-            <CodeWindow>{ingestExample(url)}</CodeWindow>
-            <p className="text-xs text-muted-foreground">event_id 用来去重：同一个事件重复发送只会处理一次，内容变了请换新的 event_id。</p>
-          </section>
-          <section aria-labelledby="webhook-keys-title" className="flex flex-col gap-3">
-            <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:gap-8">
+          <div className="flex min-w-0 flex-col gap-6">
+            <section aria-labelledby="webhook-url-title" className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="webhook-url-title" className="text-sm font-medium">事件地址</h3>
+                <Badge variant="outline">POST</Badge>
+              </div>
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <InputGroup className="min-w-0 flex-1">
+                  <InputGroupAddon><Link2 aria-hidden /></InputGroupAddon>
+                  <InputGroupInput readOnly value={url} aria-labelledby="webhook-url-title" className="font-mono"
+                    autoComplete="off" spellCheck={false} onFocus={event => event.currentTarget.select()} />
+                </InputGroup>
+                <Button type="button" variant="outline" className="shrink-0" onClick={() => void copy(url, 'url')}>
+                  {copied === 'url' ? <Check data-icon="inline-start" aria-hidden /> : <Copy data-icon="inline-start" aria-hidden />}
+                  {copied === 'url' ? '已复制' : '复制地址'}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">密钥随请求一起发送；跨网络使用时请通过 HTTPS 访问，密钥在明文连接上会被看到。</p>
+            </section>
+            <section aria-labelledby="webhook-example-title" className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="webhook-example-title" className="text-sm font-medium">请求示例</h3>
+                <Badge variant="outline">JSON</Badge>
+              </div>
+              <CodeWindow>{ingestExample(url)}</CodeWindow>
+              <p className="text-xs text-muted-foreground">event_id 用来去重：同一个事件重复发送只会处理一次，内容变了请换新的 event_id。</p>
+            </section>
+          </div>
+          <section aria-labelledby="webhook-keys-title" className="flex min-w-0 flex-col gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <IconTile variant="outline" size="xs" aria-hidden><KeyRound /></IconTile>
               <h3 id="webhook-keys-title" className="text-sm font-medium">访问密钥</h3>
-              <p className="text-xs text-muted-foreground">密钥只属于你自己；明文只显示一次，丢失请撤销后重新签发。</p>
             </div>
+            <p className="text-xs text-muted-foreground">密钥只属于你自己；明文只显示一次，丢失请撤销后重新签发。</p>
             <form noValidate className="flex flex-col gap-3" onSubmit={event => {
               event.preventDefault()
               // 一次性弹窗关闭后焦点回到「签发密钥」按钮。
@@ -140,9 +158,10 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
             </form>
             {error && <Alert variant="destructive"><AlertTitle>密钥操作失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
             {keys.length === 0
-              ? <p className="text-xs text-muted-foreground">还没有密钥。</p>
+              ? <EmptyKeys />
               : <ul aria-label="Webhook 密钥列表" className="divide-y">
                 {keys.map(key => <li key={key.id} className="flex min-w-0 items-center gap-3 py-2">
+                  <IconTile variant="outline" size="xs" aria-hidden><KeyRound /></IconTile>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-sm font-medium">{key.name}</span>
                     <span className="text-xs text-muted-foreground tabular-nums">
@@ -194,4 +213,15 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
       </AlertDialogContent>
     </AlertDialog>
   </>
+}
+
+/** 还没有密钥时的占位：比一行灰字更明确地告诉用户下一步做什么。 */
+function EmptyKeys() {
+  return <div className="flex items-center gap-3 py-2">
+    <IconTile variant="soft" size="sm" className="text-muted-foreground" aria-hidden><KeyRound /></IconTile>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <p className="text-sm font-medium">还没有密钥</p>
+      <p className="text-xs text-muted-foreground">签发一把密钥，外部系统就能把事件送到这里。</p>
+    </div>
+  </div>
 }

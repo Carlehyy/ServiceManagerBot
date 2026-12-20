@@ -41,6 +41,15 @@ export function describeConditions(rule: Pick<SmartRoutingRule, 'source' | 'even
   return parts.join('，且 ')
 }
 
+/** 把命中条件拆成可单独展示的标签，界面里逐项展示更易扫读。 */
+export function conditionParts(rule: Pick<SmartRoutingRule, 'source' | 'eventType' | 'keyword'>): string[] {
+  const parts: string[] = []
+  if (rule.source.trim()) parts.push(`来源 · ${rule.source.trim()}`)
+  if (rule.eventType.trim()) parts.push(`类型 · ${rule.eventType.trim()}`)
+  if (rule.keyword.trim()) parts.push(`关键词 · ${rule.keyword.trim()}`)
+  return parts
+}
+
 export function agentNameOf(agents: readonly SmartRoutingAgent[], agentId: string): string {
   return agents.find(agent => agent.id === agentId)?.name ?? '（助手已不可用）'
 }

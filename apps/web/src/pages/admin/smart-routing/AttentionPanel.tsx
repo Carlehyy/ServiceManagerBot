@@ -3,7 +3,9 @@ import { BellRing, Check, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { listSmartRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention, type SmartRoutingPage } from './smartRoutingApi'
@@ -57,9 +59,12 @@ export function AttentionPanel({ onChanged }: { onChanged: () => void }) {
 
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle>
-        <FrameDescription>助手顺利完成的处理不会出现在这里，它们只在执行记录里。</FrameDescription>
+      <div className="flex min-w-0 items-center gap-3">
+        <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle>
+          <FrameDescription>助手顺利完成的处理不会出现在这里，它们只在执行记录里。</FrameDescription>
+        </div>
       </div>
     </FrameHeader>
     <FramePanel className="p-0">
@@ -78,16 +83,22 @@ export function AttentionPanel({ onChanged }: { onChanged: () => void }) {
             ? <EmptyState icon={<BellRing />} title="没有需要你处理的事项" desc="助手处理完成的结果只留在执行记录里，不会打扰你。" />
             : <ul aria-label="需要你处理的事项" className="divide-y">
               {data.items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 p-4">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="font-medium break-words">{item.title}</span>
-                  <span className="text-xs text-muted-foreground tabular-nums">{formatRoutingTime(item.createdAt)}</span>
+                <div className="flex min-w-0 items-start gap-3">
+                  <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="font-medium break-words">{item.title}</span>
+                    <span className="text-xs text-muted-foreground tabular-nums">{formatRoutingTime(item.createdAt)}</span>
+                  </div>
                 </div>
                 <p className="text-sm whitespace-pre-wrap break-words">{item.summary}</p>
-                {item.options.length > 0 && <ul aria-label="可选方案" className="flex flex-col gap-1">
-                  {item.options.map(option => <li key={option} className="text-sm break-words">· {option}</li>)}
+                {item.options.length > 0 && <ul aria-label="可选方案" className="flex flex-col gap-1.5">
+                  {item.options.map((option, index) => <li key={option} className="flex items-start gap-2">
+                    <Badge variant="warning-light" radius="full" className="tabular-nums" aria-hidden>{index + 1}</Badge>
+                    <span className="text-sm break-words">{option}</span>
+                  </li>)}
                 </ul>}
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" disabled={acting === item.id} onClick={() => void act(item.id, 'handled')}>
+                  <Button type="button" variant="outline" size="sm" disabled={acting === item.id} onClick={() => void act(item.id, 'handled')}>
                     {acting === item.id ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" aria-hidden />}已处理
                   </Button>
                   <Button type="button" variant="ghost" size="sm" disabled={acting === item.id} onClick={() => void act(item.id, 'ignored')}>
