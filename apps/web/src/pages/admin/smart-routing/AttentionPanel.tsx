@@ -59,10 +59,10 @@ export function AttentionPanel({ onChanged }: { onChanged: () => void }) {
 
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-start gap-2">
         <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle>
+          <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle></div>
           <FrameDescription>助手顺利完成的处理不会出现在这里，它们只在执行记录里。</FrameDescription>
         </div>
       </div>
@@ -83,7 +83,7 @@ export function AttentionPanel({ onChanged }: { onChanged: () => void }) {
             ? <EmptyState icon={<BellRing />} title="没有需要你处理的事项" desc="助手处理完成的结果只留在执行记录里，不会打扰你。" />
             : <ul aria-label="需要你处理的事项" className="divide-y">
               {data.items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 p-4">
-                <div className="flex min-w-0 items-start gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="font-medium break-words">{item.title}</span>

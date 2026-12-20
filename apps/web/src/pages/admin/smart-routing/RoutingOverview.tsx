@@ -13,6 +13,10 @@ const TONE_CLASS: Record<Tone, string> = {
   neutral: 'text-muted-foreground',
 }
 
+/**
+ * 单格指标：标题单独一行，图标与数值在同一行垂直居中，说明放最下面。
+ * 这样图标与文字中心一致，且某格说明换行时不会把上面几行挤得高低不齐。
+ */
 function Metric({ icon, tone, label, value, hint }: {
   icon: React.ReactNode
   tone: Tone
@@ -20,13 +24,13 @@ function Metric({ icon, tone, label, value, hint }: {
   value: number
   hint: string
 }) {
-  return <div className="flex min-w-0 items-start gap-3">
-    <IconTile variant={tone === 'neutral' ? 'outline' : 'soft'} size="default" className={TONE_CLASS[tone]} aria-hidden>{icon}</IconTile>
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="text-2xl font-semibold tracking-tight tabular-nums">{value}</dd>
-      <dd className="text-xs text-muted-foreground">{hint}</dd>
-    </div>
+  return <div className="flex min-w-0 flex-col gap-1">
+    <dt className="text-xs text-muted-foreground">{label}</dt>
+    <dd className="flex min-w-0 items-center gap-3">
+      <IconTile variant={tone === 'neutral' ? 'outline' : 'soft'} size="default" className={TONE_CLASS[tone]} aria-hidden>{icon}</IconTile>
+      <span className="text-2xl font-semibold tracking-tight tabular-nums">{value}</span>
+    </dd>
+    <dd className="text-xs text-muted-foreground">{hint}</dd>
   </div>
 }
 
