@@ -42,6 +42,21 @@
 - 接入监听启动失败（端口被占用、证书生成失败、绑定地址非法）只让 Daemon 功能不可用，页面显示 `disabledReason`，平台其余部分照常服务。
 - 目标机侧相关的 `SMBOT_DAEMON_HOME` 只用于把 Daemon 数据目录重定向到临时目录，**仅供测试**，不要在生产目标机上设置。
 
+### 优秀实践帖子与媒体（环境变量）
+
+以下都是进程环境变量，改完必须重启；不设时用缺省。取值单位为 MB，必须是 1 到 1,000,000 之间的整数；写错时忽略该项、沿用缺省，并在启动日志里记下被忽略的变量名。
+
+| 环境变量 | 缺省 | 说明 |
+|---|---|---|
+| `SMBOT_COMMUNITY_MAX_IMAGE_MB` | `10` | 单张图片上限 |
+| `SMBOT_COMMUNITY_MAX_AUDIO_MB` | `50` | 单个音频上限 |
+| `SMBOT_COMMUNITY_MAX_VIDEO_MB` | `200` | 单个视频上限 |
+| `SMBOT_COMMUNITY_USER_QUOTA_MB` | `2048` | 每个账号的媒体总量上限 |
+| `SMBOT_COMMUNITY_TOTAL_QUOTA_MB` | `20480` | 全部帖子的媒体总量上限 |
+
+- 帖子与媒体记录存放在运行数据目录的 `smbot_community.db`，媒体文件在 `community-media/` 下按编号前两位分目录；都不进配置文件，随运行数据一起备份。
+- 帖子删除一小时后回收只有它引用的媒体；上传后一直没有被任何帖子引用的媒体保留 7 天后清理。
+
 ### WeLink 主密钥投产限制
 
 - 来源优先级：`SMBOT_ACP_MASTER_KEY`（64 位 hex，或 base64 编码的 32 字节）> `eabot_config/acp-secrets.key`。来源和密钥在投产时确定后不能更换；换钥会使已登记 AK/SK 无法解密，需要成员重新填写。

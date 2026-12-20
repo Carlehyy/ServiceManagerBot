@@ -171,6 +171,7 @@
 | 辅助信息 | `text-xs text-muted-foreground` | 时间戳、计数、字段说明 |
 | 关键数值 | `text-2xl font-semibold tracking-tight tabular-nums` | 概览卡片里唯一的焦点数字 |
 | 等宽 | `font-mono` | ID、密钥、日志、代码；不用于普通正文 |
+| 长文阅读区 | 正文 `text-base leading-7`，节标题 `text-xl` / `text-lg font-semibold tracking-tight`，文章标题 `text-2xl font-semibold tracking-tight` | 只用于开放社区「优秀实践」的帖子正文与标题：阅读页与编辑器共用一份排版（`postContentStyle.ts`），不用于其它页面 |
 
 字重只用 `font-medium`（控件、标签）与 `font-semibold`（标题、关键数值）；不用 `font-bold`、不用全大写、不给标题加字距。数字一律 `tabular-nums`，页面里统计数字用 `.font-numeric` 保持等宽对齐。
 

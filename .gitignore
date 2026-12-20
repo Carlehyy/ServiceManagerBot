@@ -109,6 +109,7 @@ logs/smbot-err.log
 data/smbot-dev/
 data/smbot_feedback.json
 data/feedback-images/
+data/community-media/
 
 backups/
 eabot_config/smbot_admin_users.json
@@ -129,6 +130,7 @@ data/smbot_state.json
 data/smbot_sessions.db
 data/smbot_sessions.db-*
 data/smbot_digital_employee.db*
+data/smbot_community.db*
 
 # Isolated Pi agent dir (never share with live data/ or eabot_config/)
 .smbot-pi-agent/

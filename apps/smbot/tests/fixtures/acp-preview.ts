@@ -30,7 +30,8 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
- *   成员账号（ACP_PREVIEW_DAEMON=1 或 ACP_PREVIEW_DIGITAL_EMPLOYEE=1）：h00920100 / acp-preview-member
+ *   成员账号（ACP_PREVIEW_DAEMON=1 或 ACP_PREVIEW_DIGITAL_EMPLOYEE=1 或 ACP_PREVIEW_COMMUNITY=1）：h00920100 / acp-preview-member
+ *   第二个成员账号（仅 ACP_PREVIEW_COMMUNITY=1）：h00920101 / acp-preview-reader
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -64,6 +65,12 @@
  * 成员账号的工号/密码固定并打印在预览日志里：管理员角色访问平台页面会回 /admin/users（既有设计），
  * 所以「我的电脑」等页面必须用成员账号打开。未开启 ACP_PREVIEW_DAEMON 时行为与之前完全一致
  * （Daemon 功能落到 disabledDaemon：enabled=false、pairingEnabled=false、release=null）。
+ *
+ * 优秀实践预览（ACP_PREVIEW_COMMUNITY=1）：用于浏览器验收 /community 的「优秀实践」。
+ *   - 在成员账号之外再种一个普通成员（h00920101），走「一个人写帖子并发布，另一个人读到」的旅程；
+ *     管理员访问平台页面会回 /admin/users，所以必须用这两个成员账号打开。
+ *   - 帖子与上传的媒体写在本次临时目录的 isolated 运行目录里，退出时随目录清理；不连接任何真实电脑。
+ *   - 没有预置帖子：从「写帖子」开始走一遍即可。
  *
  * 员工目录（消息路由页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
  * 默认不写目录 Cookie：首屏演示「目录不可用 → 只显示工号」的回落；在基目录执行以下任一操作后点「重试」或走登录即恢复：
@@ -141,6 +148,10 @@ const DIRECTORIES_MODE = process.env.ACP_PREVIEW_DIRECTORIES?.trim() || (DAEMON_
 const REAL_ENVIRONMENTS = process.env.ACP_PREVIEW_REAL_ENVIRONMENTS === "1"
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
+/** 优秀实践预览：第二个普通成员，用来验收「一个人写、另一个人读」。 */
+const COMMUNITY_MODE = process.env.ACP_PREVIEW_COMMUNITY === "1"
+const READER_USER = "h00920101"
+const READER_PASSWORD = "acp-preview-reader"
 
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
 const DIGITAL_MODE = process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
@@ -375,14 +386,19 @@ function previewDirectories(): AcpDirectories {
  * 所以「我的电脑 / 添加电脑」这些页面只能用成员账号打开。先建账号再改成固定口令，
  * 避免 mustChangePassword 把页面挡在首次改密门禁前。
  */
-function seedMemberAccount(auth: AuthService): { id: number; username: string; password: string } {
+function seedMemberAccount(
+  auth: AuthService,
+  username: string = MEMBER_USER,
+  name: string = "预览成员",
+  password: string = MEMBER_PASSWORD,
+): { id: number; username: string; password: string } {
   const created = auth.createPlatformUser({
-    username: MEMBER_USER, name: "预览成员", email: `${MEMBER_USER}@example.com`, role: "user",
+    username, name, email: `${username}@example.com`, role: "user",
   })
   if (!created.ok) throw new Error(`无法种入成员账号（${created.code}）`)
-  const changed = auth.changePassword(created.user.id, created.initialPassword, MEMBER_PASSWORD)
+  const changed = auth.changePassword(created.user.id, created.initialPassword, password)
   if (changed !== "ok") throw new Error(`无法设置成员账号口令（${changed}）`)
-  return { id: created.user.id, username: created.user.username, password: MEMBER_PASSWORD }
+  return { id: created.user.id, username: created.user.username, password }
 }
 
 /**
@@ -450,8 +466,10 @@ async function main(): Promise<void> {
   }
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
-  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon 预览与数字员工预览都需要它。
-  const member = DAEMON_MODE || DIGITAL_MODE ? seedMemberAccount(auth) : null
+  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon 预览、数字员工预览与优秀实践预览都需要它。
+  const member = DAEMON_MODE || DIGITAL_MODE || COMMUNITY_MODE ? seedMemberAccount(auth) : null
+  // 优秀实践预览：第二个普通成员，作为帖子的读者。
+  const reader = COMMUNITY_MODE ? seedMemberAccount(auth, READER_USER, "预览读者", READER_PASSWORD) : null
   // 数字员工预览：把两个助手追加到普通成员名下（归属校验要求助手与主机同属一个账号）。
   if (DIGITAL_MODE) {
     if (!member) throw new Error("数字员工预览缺少成员账号")
@@ -679,6 +697,13 @@ async function main(): Promise<void> {
     console.log("  预览不主动启动任何 Daemon 连接，合成电脑缺省离线：要在界面里点「浏览」，需让一个隔离的真实 Daemon 配对连上来")
   } else {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
+  }
+  if (COMMUNITY_MODE && member && reader) {
+    console.log("  ── 优秀实践预览：两个普通成员账号 ──")
+    console.log(`  优秀实践：http://localhost:${ui}/community#best-practices`)
+    console.log(`  作者账号：${member.username} / ${member.password}（写帖子、发布、编辑、下线）`)
+    console.log(`  读者账号：${reader.username} / ${reader.password}（只能读到已发布的帖子，看不到作者的草稿）`)
+    console.log("  帖子与媒体写在本次临时目录（isolated），没有预置帖子")
   }
   if (DIGITAL_MODE) {
     console.log("  ── 数字员工预览：普通成员名下的两个助手 ──")
