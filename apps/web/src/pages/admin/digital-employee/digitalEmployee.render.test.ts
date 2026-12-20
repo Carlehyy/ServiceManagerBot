@@ -6,7 +6,8 @@ import pageSource from './DigitalEmployeePage.tsx?raw'
 import viewSource from './DigitalEmployeeView.tsx?raw'
 import workspaceSource from './useEmployeeWorkspace.ts?raw'
 import { AskForm, resolveAskInvalidFocusTarget } from './AskForm'
-import { DigitalEmployeeSidebar } from './EmployeeContacts'
+import { DigitalEmployeeSidebar, EmployeeSetupEmptyState } from './EmployeeContacts'
+import { employeeSetupGuide } from './employeeSetup'
 import { ConversationView, canReportVisibleMessages, hasVisibleMessageRect, observeInitialScrollArea, resolveOpenFocusTarget, selectVisibleReadCandidate, shouldQueueComposerKey, shouldSubmitComposerKey } from './DigitalEmployeeView'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
@@ -136,6 +137,21 @@ describe('数字员工页面静态结构', () => {
     expect(html.match(/尚未开始会话/g)).toHaveLength(2)
     expect(html).not.toContain('>zcode<')
     expect(html).toContain('truncate text-sm font-normal text-muted-foreground')
+  })
+
+  it('上手清单在电脑接入未开通时指向平台部署负责人，不把人支去「联系管理员」；已有可用共享助手时不再提开通', () => {
+    const empty = { hosts: [], profiles: [], agents: [], offlineAgentIds: [], nodes: {} }
+    const blocked = renderToStaticMarkup(createElement(EmployeeSetupEmptyState, {
+      guide: employeeSetupGuide({ ...empty, sharedProfiles: [], daemon: { enabled: false, disabledReason: null } }), loading: false,
+    }))
+    expect(blocked).toContain('电脑接入尚未开通，请联系平台部署负责人。也可以请同事把助手共享给你。')
+    expect(blocked).not.toContain('联系管理员')
+
+    const shared = renderToStaticMarkup(createElement(EmployeeSetupEmptyState, {
+      guide: employeeSetupGuide({ ...empty, sharedProfiles: [{ id: 'shared', offline: false }], daemon: { enabled: false, disabledReason: null } }), loading: false,
+    }))
+    expect(shared).toContain('<p class="text-xs text-muted-foreground">也可以请同事把助手共享给你。</p>')
+    expect(shared).not.toContain('请联系平台部署负责人')
   })
 
   it('未读汇总与头像辅助文本按会话计数，同一联系人的多个会话不会合并', () => {

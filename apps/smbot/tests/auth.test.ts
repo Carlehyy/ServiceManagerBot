@@ -7,6 +7,7 @@ import { AccountStoreError, AuthService, LoginLimiter, SESSION_COOKIE, hashPassw
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { DEV_DEFAULT_PORTS } from "../src/config/ports.js"
+import { appendLegacyAdmin } from "./fixtures/legacy-admin.js"
 
 const TEST_PASS = "test-pass-ok1"
 const NEW_PASS = "new-pass-123"
@@ -390,32 +391,34 @@ describe("停用账号", () => {
     expect(auth.setPlatformUserEnabled(created.user.id, true, 1)).toMatchObject({ ok: true, changed: false })
   })
 
-  it("创建时可指定角色，缺省为普通成员；非法角色拒绝而不是降级", async () => {
+  it("创建一律是普通成员：显式要求 admin 被拒不照办，其它角色值拒绝而不是降级", async () => {
     await mk()
     const member = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "z@example.com" })
-    const admin = auth.createPlatformUser({ username: "wx100002", name: "李四", email: "l@example.com", role: "admin" })
+    const explicitUser = auth.createPlatformUser({ username: "wx100004", name: "赵六", email: "z@example.com", role: "user" })
     expect(member).toMatchObject({ ok: true, user: { role: "user", mustChangePassword: true, enabled: true } })
-    expect(admin).toMatchObject({ ok: true, user: { role: "admin", mustChangePassword: true, enabled: true } })
+    expect(explicitUser).toMatchObject({ ok: true, user: { role: "user", mustChangePassword: true } })
+    // 管理员只有系统保留的 admin 一个：显式要求 admin 不落账号。
+    expect(auth.createPlatformUser({ username: "wx100002", name: "李四", email: "l@example.com", role: "admin" })).toEqual({ ok: false, code: "reserved_role" })
     for (const role of ["superadmin", null, "Admin", 1, ""]) {
       expect(auth.createPlatformUser({ username: "wx100003", name: "王五", email: "w@example.com", role })).toEqual({ ok: false, code: "invalid_role" })
     }
-    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx100001", "wx100002"])
-    // 角色随账号落盘，重启后仍是授权依据。
+    expect(auth.listPlatformAccounts().map((u) => u.username)).toEqual(["admin", "wx100001", "wx100004"])
+    // 角色随账号落盘，重启后仍是授权依据：管理员仍然只有内置的 admin。
     const again = new AuthService({ dir: path.join(dir, "eabot_config"), env: { [ADMIN_PASSWORD_ENV]: TEST_PASS } })
-    expect(again.listPlatformAccounts().map((u) => u.role)).toEqual(["admin", "user", "admin"])
+    expect(again.listPlatformAccounts().map((u) => [u.username, u.role])).toEqual([["admin", "admin"], ["wx100001", "user"], ["wx100004", "user"]])
   })
 })
 
 describe("资源归属谓词 isAdminOwner", () => {
   it("只认启用且角色为 admin 的账号，账号文件变化后立即刷新", async () => {
     await mk()
-    const created = auth.createPlatformUser({ username: "wx100001", name: "张三", email: "z@example.com", role: "admin" })
-    if (!created.ok) throw new Error(created.code)
+    // 创建接口不再出管理员：角色为 admin 的另一个账号只能来自旧数据。
+    const legacyId = appendLegacyAdmin(auth, path.join(dir, "eabot_config"), "wx100001", { password: NEW_PASS })
     expect(auth.isAdminOwner(1)).toBe(true)
-    expect(auth.isAdminOwner(created.user.id)).toBe(true)
+    expect(auth.isAdminOwner(legacyId)).toBe(true)
     expect(auth.isAdminOwner(999)).toBe(false)
-    auth.setPlatformUserEnabled(created.user.id, false, 1)
-    expect(auth.isAdminOwner(created.user.id)).toBe(false)
+    expect(auth.setPlatformUserEnabled(legacyId, false, 1)).toMatchObject({ ok: true })
+    expect(auth.isAdminOwner(legacyId)).toBe(false)
     expect(auth.isAdminOwner(1)).toBe(true)
   })
 

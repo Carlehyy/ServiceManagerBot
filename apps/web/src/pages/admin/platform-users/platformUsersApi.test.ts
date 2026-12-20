@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  accountLabel, createPlatformUser, isReservedAccount, listPlatformUsers, platformUserErrorMessage,
+  accountLabel, createPlatformUser, isReservedAccount, listPlatformUsers, managedAccounts, platformUserErrorMessage,
   resetPlatformUserPassword, setPlatformUserEnabled,
   type PlatformAccount,
 } from './platformUsersApi'
@@ -12,6 +12,10 @@ vi.mock('@/lib/api', async importOriginal => {
 })
 
 const mockedApi = vi.mocked(api)
+/** 内置 admin：服务端的保留账号，不是用户管理页要列出的成员。 */
+const admin: PlatformAccount = {
+  id: 1, username: 'admin', name: null, email: null, role: 'admin', mustChangePassword: false, enabled: true,
+}
 const account: PlatformAccount = {
   id: 7, username: 'wx100001', name: '张三', email: 'zhangsan@example.com', role: 'user', mustChangePassword: true, enabled: true,
 }
@@ -58,6 +62,14 @@ describe('平台账号 API', () => {
     expect(accountLabel({ username: 'wx100001', name: ' 张三 ' })).toBe('张三（wx100001）')
     expect(accountLabel({ username: 'wx100001', name: null })).toBe('wx100001')
     expect(accountLabel({ username: 'wx100001', name: '  ' })).toBe('wx100001')
+  })
+
+  it('用户管理页只列管理员添加的成员：保留账号 admin 即使被服务端返回也筛掉，旧数据里的管理员账号照常保留', () => {
+    expect(managedAccounts([admin, account])).toEqual([account])
+    expect(managedAccounts([admin])).toEqual([])
+    expect(managedAccounts([])).toEqual([])
+    const legacy = { ...account, id: 8, username: 'wx100009', role: 'admin' as const }
+    expect(managedAccounts([admin, legacy, account])).toEqual([legacy, account])
   })
 
   it('断网与 5xx 使用当前操作的中文兜底，不透传英文原文', () => {

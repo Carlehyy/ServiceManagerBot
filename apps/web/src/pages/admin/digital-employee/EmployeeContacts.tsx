@@ -65,7 +65,8 @@ function RetryAlert({ error, busy, onRetry }: { error: string; busy: boolean; on
   </Alert>
 }
 
-function EmployeeSetupEmptyState({ guide, loading }: {
+/** 上手清单按已推导的 guide 渲染；导出仅为让清单文案可以脱离工作区加载单独核对。 */
+export function EmployeeSetupEmptyState({ guide, loading }: {
   guide: EmployeeSetupGuide | null
   loading: boolean
 }) {
@@ -89,8 +90,8 @@ function EmployeeSetupEmptyState({ guide, loading }: {
         </div>
       </li>)}
     </ol>
-    {guide.contactAdmin && <p className="text-xs text-muted-foreground">电脑接入尚未开通，请联系管理员。也可以请同事把助手共享给你。</p>}
-    {!guide.contactAdmin && <p className="text-xs text-muted-foreground">也可以请同事把助手共享给你。</p>}
+    {guide.contactDeployer && <p className="text-xs text-muted-foreground">电脑接入尚未开通，请联系平台部署负责人。也可以请同事把助手共享给你。</p>}
+    {!guide.contactDeployer && <p className="text-xs text-muted-foreground">也可以请同事把助手共享给你。</p>}
     <Button asChild variant="outline" size="sm" className="self-start"><a href="/assistants">去助手管理</a></Button>
   </div>
 }

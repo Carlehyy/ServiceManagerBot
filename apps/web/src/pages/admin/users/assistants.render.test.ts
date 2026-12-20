@@ -42,16 +42,17 @@ describe('独立助手清单', () => {
     expect(note).not.toMatch(/token|secret|password|[A-Z]:\\/i)
   })
 
-  it('管理员只允许开关自己名下助手的共享；纯 Bearer 和他人助手显示不可开关', () => {
+  it('共享开关跟着服务端给的 sharingEnabled / canShare 走；两者都不成立时（管理员、纯 Bearer、他人助手）只显示不可开关', () => {
+    // 组件不做角色判断：开关出不出只看服务端按当前账号派生的两个字段。
     const own = { ...workspace.profiles[0]!, canShare: true }
     const foreign = { ...own, id: 'foreign', name: '他人助手', ownerId: 2, canShare: false }
-    const adminView = { ...workspace, sharingEnabled: false, agents: [{ id: own.id, name: own.name }, { id: foreign.id, name: foreign.name }], profiles: [own, foreign] }
-    const html = render(adminView)
+    const ownerOnlyView = { ...workspace, sharingEnabled: false, agents: [{ id: own.id, name: own.name }, { id: foreign.id, name: foreign.name }], profiles: [own, foreign] }
+    const html = render(ownerOnlyView)
     expect(html).toContain('aria-label="开启共享 写作助手"')
     expect(html).toContain('仅所有者可共享')
     expect(html.match(/aria-label="开启共享 /g) ?? []).toHaveLength(1)
     expect(panelsSource).toContain('workspace.sharingEnabled !== true && profile.canShare !== true')
-    // 普通成员没有共享开关；即使可见共享助手也只有只读标签。
+    // 管理员与纯 Bearer 的视图两个字段都不成立：名下有助手、看得到共享助手，也只有只读标签。
     const bearerView = render({ ...workspace, sharingEnabled: false, profiles: [{ ...own, canShare: false }] })
     expect(bearerView).toContain('仅所有者可共享')
     expect(bearerView.match(/aria-label="开启共享 /g) ?? []).toHaveLength(0)

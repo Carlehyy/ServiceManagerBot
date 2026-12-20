@@ -1,4 +1,4 @@
-import type { CreatePlatformUserInput, PlatformRole } from './platformUsersApi'
+import type { CreatePlatformUserInput } from './platformUsersApi'
 
 /**
  * 与现有人员工号规则一致：去首尾空白并归一小写。
@@ -6,17 +6,11 @@ import type { CreatePlatformUserInput, PlatformRole } from './platformUsersApi'
  */
 export const PLATFORM_USERNAME = /^(?:[a-z]00\d{6}|ew3\d{7}|6\d{7}|wx\d{6})$/
 
-export const DEFAULT_PLATFORM_ROLE: PlatformRole = 'user'
-
 export type PlatformUserFormErrors = Partial<Record<keyof CreatePlatformUserInput, string>>
 
 export function normalizePlatformUsername(value: string): string {
   const username = value.trim().toLowerCase()
   return PLATFORM_USERNAME.test(username) ? username : ''
-}
-
-export function isPlatformRole(value: unknown): value is PlatformRole {
-  return value === 'admin' || value === 'user'
 }
 
 export function validatePlatformUser(input: CreatePlatformUserInput): PlatformUserFormErrors {
@@ -26,16 +20,18 @@ export function validatePlatformUser(input: CreatePlatformUserInput): PlatformUs
   if (!input.name.trim()) errors.name = '请输入姓名'
   if (!input.email.trim()) errors.email = '请输入邮箱'
   else if (!/^[^\s@]+@[^\s@]+$/.test(input.email.trim())) errors.email = '请输入有效的邮箱地址'
-  // 角色缺省或被篡改成未知值时按普通成员提交不安全：显式报错，由管理员重新选择。
-  if (!isPlatformRole(input.role)) errors.role = '请选择账号角色'
   return errors
 }
 
+/**
+ * 提交给服务端的账号一律是普通成员：管理员只有系统保留的 admin 一个，表单里没有可选的角色，
+ * 这里也不看传入的角色值（服务端对显式的 admin 另有拒绝）。
+ */
 export function normalizePlatformUserInput(input: CreatePlatformUserInput): CreatePlatformUserInput {
   return {
     username: input.username.trim().toLowerCase(),
     name: input.name.trim(),
     email: input.email.trim(),
-    role: input.role,
+    role: 'user',
   }
 }
