@@ -27,6 +27,16 @@ describe('页内标签与地址栏锚点同步', () => {
     expect(tabFromHash('#nonsense', TABS, 'hot-topics')).toBeNull()
   })
 
+  it('标签下的页内子地址（#标签/…）仍选中这个标签：刷新、分享、前进后退都停在同一个标签里', () => {
+    expect(tabFromHash('#best-practices/', TABS, 'hot-topics')).toBe('best-practices')
+    expect(tabFromHash('#best-practices/mine', TABS, 'hot-topics')).toBe('best-practices')
+    expect(tabFromHash('#best-practices/post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e/edit', TABS, 'hot-topics')).toBe('best-practices')
+    // 只认整段：标签 id 后面直接跟别的字、或者只是前缀相同的另一个词，都不算。
+    expect(tabFromHash('#best-practicesx', TABS, 'hot-topics')).toBeNull()
+    expect(tabFromHash('#best-practices-2/mine', TABS, 'hot-topics')).toBeNull()
+    expect(tabFromHash('#hot/feedback', TABS, 'hot-topics')).toBeNull()
+  })
+
   it('初次渲染按地址栏锚点选中标签', () => {
     vi.stubGlobal('window', { location: { hash: '#best-practices' } })
     const Probe = () => {

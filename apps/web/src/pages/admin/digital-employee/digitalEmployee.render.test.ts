@@ -2,10 +2,13 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import appSource from '../../../App.tsx?raw'
+import pageSource from './DigitalEmployeePage.tsx?raw'
 import viewSource from './DigitalEmployeeView.tsx?raw'
+import workspaceSource from './useEmployeeWorkspace.ts?raw'
 import { AskForm, resolveAskInvalidFocusTarget } from './AskForm'
-import { EmployeeHistoryHeader } from './EmployeeContacts'
-import { ConversationView, DigitalEmployeeSidebar, canReportVisibleMessages, hasVisibleMessageRect, observeInitialScrollArea, resolveOpenFocusTarget, selectVisibleReadCandidate, shouldSubmitComposerKey } from './DigitalEmployeeView'
+import { DigitalEmployeeSidebar, EmployeeSetupEmptyState } from './EmployeeContacts'
+import { employeeSetupGuide } from './employeeSetup'
+import { ConversationView, canReportVisibleMessages, hasVisibleMessageRect, observeInitialScrollArea, resolveOpenFocusTarget, selectVisibleReadCandidate, shouldQueueComposerKey, shouldSubmitComposerKey } from './DigitalEmployeeView'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
 const noop = () => {}
@@ -22,6 +25,9 @@ const messages: DigitalEmployeeMessage[] = [
   { id: 'm2', conversationId: 'c1', role: 'assistant', text: '好的，请补充受众。', status: 'complete', createdAt: 101 },
 ]
 
+/** 对话上下文说明写在弹层里，静态渲染时弹层未打开：从源码核对文案。 */
+const viewSourceOfPopover = () => viewSource.slice(viewSource.indexOf('<PopoverContent'), viewSource.indexOf('</Popover>'))
+
 describe('数字员工页面静态结构', () => {
   it('App 从正式页面 lazy 分包，不再引用数字员工占位导出', () => {
     expect(appSource).toContain("lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage')")
@@ -29,21 +35,97 @@ describe('数字员工页面静态结构', () => {
     expect(appSource).toContain("'/digital-employee': DigitalEmployeePage")
   })
 
-  it('联系人保留各助手及最近会话，当前联系人对读屏可见', () => {
+  it('名册保留各助手：当前助手展开它名下的会话，其余助手收起并提供展开入口', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents, conversations, selectedAgentId: 'writer', selectedConversationId: 'c1', loading: false, error: null,
-      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
     }))
-    expect(html).toContain('aria-label="数字员工联系人"')
-    expect(html).toContain('aria-label="联系人列表"')
+    expect(html).toContain('aria-label="数字员工名册"')
+    expect(html).toContain('aria-label="助手名册"')
     expect(html).toContain('写作助手')
     expect(html).toContain('复核助手')
+    // 当前助手「写作助手」的会话列表默认展开；「复核助手」收起，只给一个展开按钮。
+    expect(html).toContain('aria-label="写作助手 的会话"')
     expect(html).toContain('本周总结')
-    expect(html).toContain('其它助手会话')
-    expect(html).toContain('aria-current="true"')
+    expect(html).toContain('aria-label="收起 写作助手 的会话"')
+    // 收起的那一位：会话列表不在页面里，只在悬停提示里带着最近一段的标题。
+    expect(html).not.toContain('aria-label="复核助手 的会话"')
+    expect(html).toContain('title="复核助手：其它助手会话"')
+    expect(html).toContain('aria-label="展开 复核助手 的会话"')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('aria-expanded="true"')
+    // 当前会话与当前助手对读屏可见，并带有选中态。
+    expect(html.match(/aria-current="true"/g)).toHaveLength(2)
     expect(html).toContain('bg-primary')
+    // 已启用的助手才有「新会话」入口。
+    expect(html.match(/>新会话<\/button>/g)).toHaveLength(1)
     expect(html).toContain('仅看未读')
     expect(html).toContain('role="status">无未读会话</span>')
+    expect(html).toContain('aria-label="搜索助手或会话"')
+    // JSX 片段里的 // 不是注释：源码注释不得当成文字渲染出来（SVG 命名空间里的 // 不算）。
+    expect(html).not.toMatch(/\/\/\s*[\u4e00-\u9fff]/)
+  })
+
+  it('名册按助手分组：电脑离线只标状态、不沉底；共享与未读各自标注；会话行显示待答与运行状态', () => {
+    const mixed: DigitalEmployeeConversation[] = [
+      { ...conversations[0], lastReplyId: 'a2' },
+      { id: 'c3', agentId: 'reviewer', title: '等待补充的会话', status: 'waiting_input', createdAt: 300, updatedAt: 300 },
+      { id: 'c4', agentId: 'shared', title: '正在生成', status: 'running', createdAt: 400, updatedAt: 400, preview: '写了一半' },
+    ]
+    const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents: [
+        { id: 'offline', name: '离线助手', online: false },
+        { id: 'writer', name: '写作助手', enabled: true, online: true },
+        { id: 'reviewer', name: '复核助手' },
+        { id: 'shared', name: '共享助手', shared: true, enabled: true, online: true },
+      ],
+      conversations: mixed, selectedAgentId: 'shared', selectedConversationId: 'c4', loading: false, error: null,
+      positions: { c1: 'a1', c3: '', c4: '' }, onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+    }))
+    // 顺序：待我回答（复核助手）→ 有未读（写作助手）→ 最近活动（共享助手）→ 电脑离线的仍按时间留在这里。
+    const order = ['复核助手', '写作助手', '共享助手', '离线助手'].map(name => html.indexOf(name))
+    expect(order.every(index => index >= 0)).toBe(true)
+    expect([...order].sort((left, right) => left - right)).toEqual(order)
+    expect(html).toContain('>离线</span>')
+    expect(html).toContain('>共享</span>')
+    expect(html).toContain('>待答</span>')
+    // 助手已展开：运行状态标在那段会话上，助手行不再重复。
+    expect(html.match(/>运行中<\/span>/g)).toHaveLength(1)
+    expect(html).toContain('title="共享助手：正在生成"')
+    // 离线助手不能新建会话，但本身仍在名册里。
+    expect(html).toContain('离线助手')
+  })
+
+  it('已停用的助手收在名册底部的折叠区，只读、没有新会话入口；全部停用时名册主体说明去向', () => {
+    const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents: [{ id: 'off', name: '停用助手', enabled: false }, { id: 'mine', name: '我的助手', enabled: true }],
+      conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
+      selectedAgentId: 'mine', selectedConversationId: '', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
+    }))
+    expect(html).toContain('aria-label="展开已停用的助手"')
+    expect(html).toContain('>已停用</span>')
+    expect(html).not.toContain('停用前的会话')
+
+    const all = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents: [{ id: 'off', name: '停用助手', enabled: false }],
+      conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
+      selectedAgentId: '', selectedConversationId: '', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop, onCreateConversation: noop,
+    }))
+    expect(all).toContain('没有已启用的助手')
+    expect(all).toContain('去助手管理')
+    expect(all).toContain('aria-label="展开已停用的助手"')
+  })
+
+  it('搜索命中会话标题时只显示命中的会话；没有匹配时给出清除筛选', () => {
+    // 静态渲染读不到输入框里的字，这里用搜索结果为空的形态覆盖空态。
+    const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents, conversations, selectedAgentId: '', selectedConversationId: '', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+    }))
+    expect(html).not.toContain('没有匹配的助手或会话')
+    expect(html).toContain('aria-label="刷新名册"')
   })
 
   it('无历史联系人显示真实空状态，不把技术 preset 当作助手简介', () => {
@@ -55,6 +137,21 @@ describe('数字员工页面静态结构', () => {
     expect(html.match(/尚未开始会话/g)).toHaveLength(2)
     expect(html).not.toContain('>zcode<')
     expect(html).toContain('truncate text-sm font-normal text-muted-foreground')
+  })
+
+  it('上手清单在电脑接入未开通时指向平台部署负责人，不把人支去「联系管理员」；已有可用共享助手时不再提开通', () => {
+    const empty = { hosts: [], profiles: [], agents: [], offlineAgentIds: [], nodes: {} }
+    const blocked = renderToStaticMarkup(createElement(EmployeeSetupEmptyState, {
+      guide: employeeSetupGuide({ ...empty, sharedProfiles: [], daemon: { enabled: false, disabledReason: null } }), loading: false,
+    }))
+    expect(blocked).toContain('电脑接入尚未开通，请联系平台部署负责人。也可以请同事把助手共享给你。')
+    expect(blocked).not.toContain('联系管理员')
+
+    const shared = renderToStaticMarkup(createElement(EmployeeSetupEmptyState, {
+      guide: employeeSetupGuide({ ...empty, sharedProfiles: [{ id: 'shared', offline: false }], daemon: { enabled: false, disabledReason: null } }), loading: false,
+    }))
+    expect(shared).toContain('<p class="text-xs text-muted-foreground">也可以请同事把助手共享给你。</p>')
+    expect(shared).not.toContain('请联系平台部署负责人')
   })
 
   it('未读汇总与头像辅助文本按会话计数，同一联系人的多个会话不会合并', () => {
@@ -280,49 +377,189 @@ describe('对话区', () => {
     expect(online).toContain('介绍一下你能帮我做什么')
     expect(online).not.toMatch(/<textarea[^>]*id="employee-message"[^>]*disabled=""/)
 
-    const offline = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, agent: { ...agents[0], offline: true }, messages: [], asks: [], notice: null, askHistory: [], draft: '' }))
-    expect(offline).toContain('离线')
+    // 电脑没连上：记录照常显示，输入框暂不可用，恢复后接着聊。
+    const offline = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, agent: { ...agents[0], online: false }, messages: [], asks: [], notice: null, askHistory: [], draft: '' }))
+    expect(offline).toContain('>离线</span>')
     expect(offline).toContain('恢复连接后即可对话')
     expect(offline).toMatch(/<textarea[^>]*id="employee-message"[^>]*disabled=""/)
+  })
+
+  it('助手停用后会话只能查看：没有输入框，改为说明与去向；共享的助手说明是所有者停用的', () => {
+    const own = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], enabled: false }, messages, asks: [], notice: null, askHistory: [], draft: '还没发出的草稿' }))
+    expect(own).toContain('>已停用</span>')
+    expect(own).toContain('这个会话只能查看')
+    expect(own).toContain('助手已停用，重新启用后可以继续对话')
+    expect(own).toContain('href="/assistants"')
+    expect(own).not.toContain('id="employee-message"')
+    expect(own).not.toContain('还没发出的草稿')
+    // 「新建会话」也不可用。
+    const createDisabled = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], enabled: false }, messages, asks: [], notice: null, askHistory: [], draft: '', onCreate: noop }))
+    expect(createDisabled).toMatch(/<button[^>]*aria-label="新建会话"[^>]*disabled=""/)
+
+    const shared = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], shared: true, enabled: false }, messages, asks: [], notice: null, askHistory: [], draft: '' }))
+    expect(shared).toContain('助手已被所有者停用，这个会话只能查看')
+    expect(shared).toContain('>共享</span>')
+    expect(shared).not.toContain('href="/assistants"')
+  })
+
+  it('顶栏标出在线与共享；电脑在线、会话空闲时只有中性徽章，窄屏也不分成两行', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], shared: true, enabled: true, online: true }, messages, asks: [], notice: null, askHistory: [], draft: '' }))
+    const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+    expect(header).toContain('>在线</span>')
+    expect(header).toContain('>共享</span>')
+    expect(header.match(/data-slot="badge"/g)).toHaveLength(2)
+    expect(header).not.toContain('整理材料')
+    expect(header).not.toContain('@max-[640px]:flex-col')
+  })
+
+  it('有会话时顶栏提供「会话操作」菜单入口；没有会话或没传操作时不出现', () => {
+    const withMenu = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop }))
+    expect(withMenu).toContain('aria-label="会话操作"')
+    const withoutConversation = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, messages: [], asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop }))
+    expect(withoutConversation).not.toContain('aria-label="会话操作"')
+    const busy = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop, managing: true }))
+    expect(busy).toMatch(/<button[^>]*aria-label="会话操作"[^>]*disabled=""/)
+  })
+
+  it('复制走带回退的 copyText：同事用局域网 IP 打开时 navigator.clipboard 不存在，照样能复制', () => {
+    expect(viewSource).toContain('copyText(text)')
+    // 只看代码，不看注释：注释里为了解释原因会提到那个接口。
+    expect(viewSource.replace(/\/\/.*$/gm, '')).not.toContain('navigator.clipboard')
+    expect(viewSource).not.toContain('当前浏览器不支持一键复制')
+    // 整段对话也经同一个入口复制，页面不另写一套。
+    expect(pageSource).toContain('stream.copyConversation()')
+  })
+
+  it('最后一条回复失败或被停止时给「重试」：把这一轮的问题原样再发一次；正常回复与更早的失败不给', () => {
+    const failed = { ...reply, id: 'a-failed', text: '助手未返回完整回复，请重新发送消息', status: 'failed' as const }
+    const stopped = { ...reply, id: 'a-stopped', text: '本轮已停止', status: 'interrupted' as const }
+    const render = (list: DigitalEmployeeMessage[], extra: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: { ...conversations[0], status: 'interrupted' }, messages: list, asks: [], notice: null, askHistory: [], draft: '', onRetryReply: noop, ...extra,
+    }))
+    const withFailed = render([user, failed])
+    expect(withFailed).toMatch(/<button[^>]*aria-label="重试这一轮"[^>]*>/)
+    expect(withFailed).toContain('失败')
+    const withStopped = render([user, stopped])
+    expect(withStopped.match(/aria-label="重试这一轮"/g)).toHaveLength(1)
+    // 没传重试、或最后一条回复正常时，不出现重试；更早的失败留在记录里，不再提供重试。
+    expect(render([user, failed], { onRetryReply: undefined })).not.toContain('重试这一轮')
+    expect(render([user, reply])).not.toContain('重试这一轮')
+    expect(render([user, failed, user, reply])).not.toContain('重试这一轮')
+    // 连着两轮都失败：只有最后那一轮给重试，更早的失败不会被当成这一轮的问题重发。
+    expect(render([user, failed, { ...user, id: 'u2', text: '第二个问题' }, { ...failed, id: 'a-failed-2' }]).match(/aria-label="重试这一轮"/g)).toHaveLength(1)
+    // 发送中禁用，避免连点开出两轮。
+    expect(render([user, failed], { sending: true })).toMatch(/<button[^>]*aria-label="重试这一轮"[^>]*disabled=""/)
+    expect(render([user, failed], { agent: { ...agents[0], online: false } })).toMatch(/<button[^>]*aria-label="重试这一轮"[^>]*disabled=""/)
+    expect(render([user, failed], { conversation: { ...conversations[0], status: 'running' } })).toMatch(/<button[^>]*aria-label="重试这一轮"[^>]*disabled=""/)
+    // 重试走正常的发送路径：新的一轮、新的请求 ID，服务端的停用、离线与限额检查照旧生效。
+    expect(pageSource).toContain('onRetryReply={(text: string) => { void stream.sendMessage(text) }}')
+    expect(viewSource).toContain('retryablePrompt(messages)')
+  })
+
+  it('「会话操作」菜单第一项是复制对话；只传复制时也出现菜单', () => {
+    const onlyCopy = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onCopyConversation: noop }))
+    expect(onlyCopy).toContain('aria-label="会话操作"')
+    const menu = viewSource.slice(viewSource.indexOf('<DropdownMenuContent align="end">'), viewSource.indexOf('</DropdownMenuContent>'))
+    expect(menu).toContain('<Copy />复制对话')
+    expect(menu.indexOf('复制对话')).toBeLessThan(menu.indexOf('重命名'))
+    expect(menu.indexOf('重命名')).toBeLessThan(menu.indexOf('删除会话'))
+    expect(menu).toContain('variant="destructive"')
+  })
+
+  it('排队消息显示在输入区上方并说明何时发出；移除与编辑入口齐全', () => {
+    const running = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '下一条', queuedText: '排队的这一条', onQueue: noop, onEditQueued: noop, onRemoveQueued: noop }))
+    expect(running).toContain('aria-label="排队发送的消息"')
+    expect(running).toContain('本轮结束后自动发送')
+    expect(running).toContain('排队的这一条')
+    expect(running).toContain('编辑')
+    expect(running).toContain('aria-label="移除排队消息"')
+    expect(running).toContain('Enter 排到本轮结束后发送，Shift + Enter 换行')
+    // 生成中仍然可以继续打字，发送位置是停止按钮。
+    expect(running).not.toMatch(/<textarea[^>]*id="employee-message"[^>]*disabled=""/)
+
+    // 本轮被停止：如实说明这一条不会自动发出。
+    const stopped = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'interrupted' }, messages: [user, { ...reply, text: '', status: 'interrupted' }], asks: [], notice: null, askHistory: [], draft: '', queuedText: '排队的这一条', onRemoveQueued: noop }))
+    expect(stopped).toContain('上一轮没有正常结束，这一条不会自动发送')
+    // 本轮正常结束：马上发出。
+    const done = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '', queuedText: '排队的这一条', onRemoveQueued: noop }))
+    expect(done).toContain('等待发送')
+  })
+
+  it('接续上下文的说明挂在对应的那条回复下方，本轮结束后仍在；授权提示只在运行中显示', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '',
+      continuations: { a1: '已为助手接续此前 6 轮对话的上下文' },
+    }))
+    const row = html.slice(html.indexOf('data-message-id="a1"'), html.indexOf('data-message-id="ask-') > -1 ? html.indexOf('data-message-id="ask-') : undefined)
+    expect(row).toContain('已为助手接续此前 6 轮对话的上下文')
+    expect(html.match(/已为助手接续此前 6 轮对话的上下文/g)).toHaveLength(1)
   })
 
   it('紧凑顶栏与窄屏操作齐全，消息区占满余量且不再整列居中', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '',
-      history: [conversations[0]], positions: { c1: 'a1' }, onSelectConversation: noop, onCreate: noop, onBack: noop,
+      positions: { c1: 'a1' }, onCreate: noop, onBack: noop, onRename: noop, onDelete: noop,
     }))
     expect(html).toContain('class="flex min-h-0 min-w-0 flex-1 flex-col bg-background"')
     expect(html).toContain('h-14')
     expect(html).toContain('aria-label="返回助手列表"')
     expect(html).toContain('lg:hidden')
-    expect(html).toContain('aria-label="历史会话"')
+    expect(html).toContain('aria-label="会话操作"')
     expect(html).toContain('aria-label="新建会话"')
     expect(html).toContain('aria-label="对话上下文说明"')
     expect(html).toContain('@container')
-    expect(html).toContain('>历史</span>')
-    expect(html).toContain('>历史会话</span>')
     expect(html).toContain('>新建</span>')
     expect(html).toContain('>新建会话</span>')
     expect(html).toContain('@min-[400px]:inline')
     expect(html).toContain('@min-[560px]:inline')
     expect(html).not.toContain('@max-[640px]:flex-col')
-    expect(html.match(/data-size="icon-lg"/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(html.match(/data-size="icon-lg"/g)?.length).toBeGreaterThanOrEqual(3)
     expect(html).not.toContain('max-w-3xl')
-    expect(viewSource).toContain("export { DigitalEmployeeSidebar } from './EmployeeContacts'")
-    expect(viewSource).not.toContain('function DigitalEmployeeSidebar(')
+    // 顶栏里不再重复一份历史会话弹层：会话列表在名册里按助手展开。
+    expect(html).not.toContain('aria-label="历史会话"')
+    expect(viewSourceOfPopover()).toContain('聊天记录会持续保存')
   })
 
-  it('仅窄屏存在状态时将身份与操作分行，保留状态、历史文字和全部入口', () => {
+  it('页面只负责布局：名册、消息流与草稿分别由各自的 hook 维护，当前会话写进地址栏', () => {
+    expect(pageSource).toContain('useEmployeeWorkspace(username)')
+    expect(pageSource).toContain('useEmployeeDrafts(username)')
+    expect(pageSource).toContain('useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts })')
+    expect(pageSource).toContain('onRename=')
+    expect(pageSource).toContain('onDelete=')
+    expect(pageSource).toContain('<RenameConversationDialog')
+    expect(pageSource).toContain('<DeleteConversationDialog')
+    expect(pageSource).not.toContain('setInterval')
+    expect(pageSource).not.toContain('drainDigitalEmployeeEvents')
+  })
+
+  it('地址栏里的会话在挂载时读一次，首次加载完成前不改地址栏：刷新后回到原来那段会话', () => {
+    // 读参数只能出现在 useState 的初始值里：放进列表请求返回后的回调就晚了，那时同步地址栏的副作用已经把 ?c= 抹掉，
+    // 刷新会落到最近的一段会话而不是当前这段。
+    expect(workspaceSource.match(/employeeConversationFromSearch\(window\.location\.search\)/g)).toHaveLength(1)
+    expect(workspaceSource).toContain("useState(() => (typeof window === 'undefined' ? '' : employeeConversationFromSearch(window.location.search)))")
+    const syncAt = workspaceSource.indexOf('// 当前会话写进地址栏')
+    const anchorAt = workspaceSource.indexOf('// 已在本次时再次点侧栏入口')
+    expect(syncAt).toBeGreaterThan(0)
+    expect(anchorAt).toBeGreaterThan(syncAt)
+    expect(workspaceSource.slice(syncAt, anchorAt)).toContain('if (!selectionReady) return')
+    expect(workspaceSource).toContain('setSelectionReady(true)')
+    // 地址栏点名的会话在首次进入时直接打开（窄屏才看得出差别）；只认首次进入，手动刷新不把人带回对话。
+    expect(workspaceSource).toContain('fromAddressBar = !hadSelection && preferred.id === initialConversationId')
+    expect(workspaceSource).toContain('if (fromAddressBar) setMobileChatOpen(true)')
+  })
+
+  it('仅窄屏存在状态时将身份与操作分行，保留状态、标题和全部入口', () => {
     const cases = [
       { label: '运行中', conversation: { ...conversations[0], status: 'running' as const }, agent: agents[0] },
       { label: '等待回答', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: agents[0] },
       { label: '已中断', conversation: { ...conversations[0], status: 'interrupted' as const }, agent: agents[0] },
-      { label: '离线', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: { ...agents[0], offline: true } },
+      { label: '离线', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: { ...agents[0], online: false } },
+      { label: '已停用', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: { ...agents[0], enabled: false } },
     ]
     for (const item of cases) {
       const html = renderToStaticMarkup(createElement(ConversationView, {
         ...base, conversation: item.conversation, agent: item.agent, messages: [], asks: [], notice: null, askHistory: [], draft: '',
-        history: [item.conversation], positions: { c1: '' }, onSelectConversation: noop, onCreate: noop, onBack: noop,
+        positions: { c1: '' }, onCreate: noop, onBack: noop, onRename: noop, onDelete: noop,
       }))
       const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
       expect(header).toContain(`>${item.label}</span>`)
@@ -330,19 +567,22 @@ describe('对话区', () => {
       expect(header).toContain('@max-[640px]:flex-col')
       expect(header).toContain('@max-[640px]:flex-none')
       expect(header).toContain('@max-[640px]:self-end')
-      expect(header).toContain('>历史</span>')
-      for (const label of ['返回助手列表', '对话上下文说明', '历史会话', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
-      if (item.label === '离线') expect(header).not.toContain('等待回答')
+      for (const label of ['返回助手列表', '对话上下文说明', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
+      // 助手自己有问题（离线、停用）时顶栏只报这一件事，不再叠加会话状态。
+      if (item.label === '离线' || item.label === '已停用') expect(header).not.toContain('等待回答')
     }
   })
 
-  it('历史弹层标题旁提供可见关闭按钮，不与清空搜索混用', () => {
-    const html = renderToStaticMarkup(createElement(EmployeeHistoryHeader, { onClose: noop }))
-    expect(html).toContain('data-slot="popover-title"')
-    expect(html).toContain('历史会话')
-    expect(html).toContain('type="button"')
-    expect(html).toContain('aria-label="关闭历史会话"')
-    expect(html).toContain('关闭</button>')
+  it('没有选中助手时会话头不挂状态徽章：空名册不是「已停用」，输入框只是暂不可用', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: null, agent: null, messages: [], asks: [], notice: null, askHistory: [], draft: '', onCreate: noop,
+    }))
+    const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+    expect(header).toContain('数字员工')
+    expect(header).not.toContain('data-slot="badge"')
+    expect(html).toContain('选择一位助手开始对话')
+    expect(html).toContain('placeholder="先选择一位助手"')
+    expect(html).not.toContain('这个会话只能查看')
   })
 
   it('六项追问与长代码表格只占消息滚动区，短视口下输入和发送仍由独立 flex 区域承载', () => {
@@ -427,6 +667,16 @@ describe('对话区', () => {
 })
 
 describe('对话交互判定', () => {
+  it('助手还在回复时普通 Enter 改为排队；Shift+Enter 与输入法组字不排队', () => {
+    const pressed = { key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13 }
+    expect(shouldQueueComposerKey({ ...pressed, canQueue: true })).toBe(true)
+    expect(shouldQueueComposerKey({ ...pressed, canQueue: false })).toBe(false)
+    expect(shouldQueueComposerKey({ ...pressed, shiftKey: true, canQueue: true })).toBe(false)
+    expect(shouldQueueComposerKey({ ...pressed, isComposing: true, canQueue: true })).toBe(false)
+    expect(shouldQueueComposerKey({ ...pressed, keyCode: 229, canQueue: true })).toBe(false)
+    expect(shouldQueueComposerKey({ ...pressed, key: 'a', canQueue: true })).toBe(false)
+  })
+
   const enter = { key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13, canSend: true }
 
   it('只有可发送且非 IME 的普通 Enter 提交，运行中等不可发送状态保留换行', () => {

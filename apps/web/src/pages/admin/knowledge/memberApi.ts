@@ -1,0 +1,316 @@
+/**
+ * 成员知识库接口（`/api/knowledge`）。只认当前登录会话（同源 Cookie），请求里不带任何管理凭据。
+ *
+ * 错误统一成 KnowledgeApiError：只保留服务端的 code 与 HTTP 状态。服务端随错误返回的说明文字
+ * 一律不进入界面（界面只显示本地文案），所以这里也不把它挂到 Error 上。
+ * 检索词与口令只走请求体，不进地址栏；请求一律 `no-store`，私人库的响应不落浏览器缓存。
+ */
+export const KNOWLEDGE_PATH = '/api/knowledge'
+
+const PRIVATE_STATES = ['unopened', 'locked', 'unlocked', 'unavailable'] as const
+
+export type KnowledgeLibraryKind = 'private' | 'shared'
+
+export interface KnowledgeLibrary {
+  id: string
+  name: string
+  description?: string
+  kind: KnowledgeLibraryKind
+  /** true：本人可以上传、删除（私人库，或被授予维护权限的共享库）；false：只读。 */
+  canManage: boolean
+}
+
+export type PrivateLibraryState = 'unopened' | 'locked' | 'unlocked' | 'unavailable'
+
+export interface PrivateLibraryView {
+  state: PrivateLibraryState
+  /** 未开通或暂不可用时没有库。 */
+  library?: KnowledgeLibrary
+  /** 已解锁时的到期时刻（epoch 毫秒）；服务端未给出时缺省。 */
+  expiresAt?: number
+}
+
+export interface KnowledgeLibrariesResult {
+  private: PrivateLibraryView
+  shared: KnowledgeLibrary[]
+}
+
+/** `unknown` 是上游返回了后端不认识的状态；界面上按「状态未知」处理。 */
+export type KnowledgeDocumentStatus =
+  | 'pending' | 'processing' | 'finalizing' | 'completed' | 'failed' | 'cancelled' | 'deleting' | 'unknown'
+
+export interface KnowledgeDocument {
+  id: string
+  name: string
+  size?: number
+  status: KnowledgeDocumentStatus
+}
+
+export interface KnowledgeSearchResult {
+  documentId: string
+  documentName: string
+  excerpt: string
+}
+
+export interface KnowledgeDownload {
+  blob: Blob
+  filename: string
+}
+
+export class KnowledgeApiError extends Error {
+  constructor(
+    /** 服务端的机器可读错误码；没有或不是字符串时为空串。`bad_response` 表示响应无法识别。 */
+    public readonly code: string,
+    public readonly status: number,
+  ) {
+    super(code ? `knowledge:${code}` : `knowledge:http:${status}`)
+    this.name = 'KnowledgeApiError'
+  }
+}
+
+type SendOptions = {
+  method: 'GET' | 'POST' | 'DELETE'
+  /** JSON 请求体；与 body 二选一。 */
+  json?: unknown
+  /** 原始请求体（上传文件的二进制）。 */
+  body?: BodyInit
+  headers?: Record<string, string>
+  signal?: AbortSignal
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 与 lib/api 一致：任何 401 都交给壳层回到登录页。 */
+function notifyUnauthorized(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('smbot:unauthorized'))
+  }
+}
+
+/**
+ * 发请求并归一结果：HTTP 失败与 `{ok:false}` 两种错误形态都抛 KnowledgeApiError。
+ * 断网时 fetch 的 TypeError 原样抛出，由调用方按「网络异常」处理；中止请求的异常也交给调用方按代次丢弃。
+ */
+async function send(path: string, options: SendOptions): Promise<unknown> {
+  const headers: Record<string, string> = { accept: 'application/json', ...options.headers }
+  let body = options.body
+  if (options.json !== undefined) {
+    headers['content-type'] = 'application/json'
+    body = JSON.stringify(options.json)
+  }
+  const response = await fetch(path, {
+    method: options.method,
+    headers,
+    body,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: options.signal,
+  })
+  if (response.status === 401) notifyUnauthorized()
+  const text = await response.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!response.ok || (isRecord(data) && data.ok === false)) {
+    const code = isRecord(data) && typeof data.code === 'string' ? data.code : ''
+    throw new KnowledgeApiError(code, response.status)
+  }
+  return data
+}
+
+/** 写接口只返回 `{ok:true}`：没有它就不算成功，不凭 HTTP 200 放行。 */
+function expectOk(data: unknown): Record<string, unknown> {
+  if (!isRecord(data) || data.ok !== true) throw new KnowledgeApiError('bad_response', 200)
+  return data
+}
+
+function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeLibrary | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string') return undefined
+  // 可见范围取两者里更宽的那个：只要有一处说是共享，上传前就按共享库提示，宁可多提示。
+  const kind: KnowledgeLibraryKind = position === 'shared' || value.kind === 'shared' ? 'shared' : 'private'
+  return {
+    id: value.id,
+    name: value.name,
+    description: typeof value.description === 'string' ? value.description : undefined,
+    kind,
+    // 缺省按只读处理：没有明确写 true 就不给上传、删除入口。
+    canManage: value.canManage === true,
+  }
+}
+
+/**
+ * 归一知识库列表。畸形或无法识别的内容一律往「不可用」收：
+ * 缺少私人库分区、状态不认识、已解锁却没有库，都按 unavailable 处理，不给出开通或使用入口。
+ */
+export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
+  const source = isRecord(raw) ? raw : {}
+  const section = isRecord(source.private) ? source.private : {}
+  const rawState = PRIVATE_STATES.find(state => state === section.state)
+  const library = readLibrary(section.library, 'private')
+  const state: PrivateLibraryState = rawState === undefined || (rawState === 'unlocked' && !library) ? 'unavailable' : rawState
+  const shared = Array.isArray(source.shared)
+    ? source.shared.map(item => readLibrary(item, 'shared')).filter((item): item is KnowledgeLibrary => item !== undefined)
+    : []
+  const expiresAt = typeof section.expiresAt === 'number' && Number.isFinite(section.expiresAt) ? section.expiresAt : undefined
+  return {
+    private: { state, ...(library ? { library } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}) },
+    shared,
+  }
+}
+
+/** 资料列表：整体不是数组才算坏响应；单条缺 id 或名称的跳过，状态不认识的按 unknown。 */
+export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
+  const list = isRecord(raw) ? raw.documents : undefined
+  if (!Array.isArray(list)) throw new KnowledgeApiError('bad_response', 200)
+  return list.flatMap(item => {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string') return []
+    return [{
+      id: item.id,
+      name: item.name,
+      size: typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? item.size : undefined,
+      status: typeof item.status === 'string' ? item.status as KnowledgeDocumentStatus : 'unknown',
+    }]
+  })
+}
+
+export function readKnowledgeSearchResults(raw: unknown): KnowledgeSearchResult[] {
+  const list = isRecord(raw) ? raw.results : undefined
+  if (!Array.isArray(list)) throw new KnowledgeApiError('bad_response', 200)
+  return list.flatMap(item => {
+    if (!isRecord(item) || typeof item.documentId !== 'string' || !item.documentId) return []
+    return [{
+      documentId: item.documentId,
+      documentName: typeof item.documentName === 'string' ? item.documentName : '',
+      excerpt: typeof item.excerpt === 'string' ? item.excerpt : '',
+    }]
+  })
+}
+
+const libraryPath = (libraryId: string) => `${KNOWLEDGE_PATH}/libraries/${encodeURIComponent(libraryId)}`
+/** 资料本身（删除的目标）。 */
+const documentPath = (libraryId: string, documentId: string) => `${libraryPath(libraryId)}/documents/${encodeURIComponent(documentId)}`
+/** 原文下载是另一个路由：比资料路径多一段 /download。 */
+const downloadPath = (libraryId: string, documentId: string) => `${documentPath(libraryId, documentId)}/download`
+
+/** 原文下载地址：平台接口，带当前会话鉴权；不提供也不接受上游直链。 */
+export const knowledgeDocumentDownloadUrl = downloadPath
+
+export async function listKnowledgeLibraries(signal?: AbortSignal): Promise<KnowledgeLibrariesResult> {
+  return readKnowledgeLibraries(await send(`${KNOWLEDGE_PATH}/libraries`, { method: 'GET', signal }))
+}
+
+export async function listKnowledgeDocuments(libraryId: string, signal?: AbortSignal): Promise<KnowledgeDocument[]> {
+  return readKnowledgeDocuments(await send(`${libraryPath(libraryId)}/documents`, { method: 'GET', signal }))
+}
+
+export async function openPrivateLibrary(passphrase: string): Promise<{ ok: true }> {
+  return expectOk(await send(`${KNOWLEDGE_PATH}/private/open`, { method: 'POST', json: { passphrase } })) as { ok: true }
+}
+
+export async function unlockPrivateLibrary(passphrase: string): Promise<{ ok: true }> {
+  return expectOk(await send(`${KNOWLEDGE_PATH}/private/unlock`, { method: 'POST', json: { passphrase } })) as { ok: true }
+}
+
+export async function lockPrivateLibrary(): Promise<{ ok: true }> {
+  return expectOk(await send(`${KNOWLEDGE_PATH}/private/lock`, { method: 'POST', json: {} })) as { ok: true }
+}
+
+export async function changePrivatePassphrase(currentPassphrase: string, newPassphrase: string): Promise<{ ok: true }> {
+  return expectOk(await send(`${KNOWLEDGE_PATH}/private/change-passphrase`, {
+    method: 'POST',
+    json: { currentPassphrase, newPassphrase },
+  })) as { ok: true }
+}
+
+/** 单个文件的原始二进制上传：文件名放在请求头，正文就是文件本身。 */
+export async function uploadKnowledgeDocument(libraryId: string, file: File, signal?: AbortSignal): Promise<{ ok: true }> {
+  return expectOk(await send(`${libraryPath(libraryId)}/documents`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'X-Knowledge-Filename': encodeURIComponent(file.name),
+    },
+    body: file,
+    signal,
+  })) as { ok: true }
+}
+
+export async function removeKnowledgeDocument(libraryId: string, documentId: string): Promise<{ ok: true }> {
+  return expectOk(await send(documentPath(libraryId, documentId), { method: 'DELETE' })) as { ok: true }
+}
+
+export async function searchKnowledgeLibrary(libraryId: string, query: string, signal?: AbortSignal): Promise<KnowledgeSearchResult[]> {
+  const data = expectOk(await send(`${libraryPath(libraryId)}/search`, { method: 'POST', json: { query }, signal }))
+  return readKnowledgeSearchResults(data)
+}
+
+/**
+ * 经平台接口取回原文。路由错误是 JSON：即使状态码不对或正文是 JSON，也不能当成文件存到本机。
+ * 文件名优先取响应的 Content-Disposition，取不到时用列表里的资料名。
+ */
+export async function downloadKnowledgeDocument(
+  libraryId: string,
+  documentId: string,
+  fallbackName: string,
+  signal?: AbortSignal,
+): Promise<KnowledgeDownload> {
+  const response = await fetch(downloadPath(libraryId, documentId), {
+    method: 'GET',
+    headers: { accept: 'application/octet-stream, */*' },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal,
+  })
+  if (response.status === 401) notifyUnauthorized()
+  const contentType = response.headers.get('content-type') ?? ''
+  const isJson = /\bjson\b/i.test(contentType)
+  if (!response.ok || isJson) {
+    let code = ''
+    if (isJson) {
+      try {
+        const data: unknown = await response.json()
+        code = isRecord(data) && typeof data.code === 'string' ? data.code : ''
+      } catch {
+        code = ''
+      }
+    }
+    throw new KnowledgeApiError(code, response.status)
+  }
+  return {
+    blob: await response.blob(),
+    filename: downloadFilename(response.headers.get('content-disposition'), fallbackName),
+  }
+}
+
+/**
+ * 从 Content-Disposition 取文件名：先认 RFC 5987 的 `filename*`，再认普通 `filename`。
+ * 只保留最后一段路径并去掉控制字符，响应头里的内容不能决定文件落在哪个目录。
+ */
+export function downloadFilename(disposition: string | null | undefined, fallback: string): string {
+  if (!disposition) return fallback
+  const clean = (value: string) => {
+    const base = value.split(/[\\/]/).pop() ?? ''
+    return base.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  }
+  const encoded = /filename\*\s*=\s*(?:[^'"]*)'[^']*'([^;]+)/i.exec(disposition)
+  if (encoded?.[1]) {
+    try {
+      const decoded = clean(decodeURIComponent(encoded[1].trim()))
+      if (decoded) return decoded
+    } catch {
+      // 编码损坏：退到普通 filename。
+    }
+  }
+  const plain = /(?:^|;)\s*filename\s*=\s*"([^"]*)"/i.exec(disposition)
+    ?? /(?:^|;)\s*filename\s*=\s*([^;]+)/i.exec(disposition)
+  if (plain?.[1]) {
+    const decoded = clean(plain[1].trim())
+    if (decoded) return decoded
+  }
+  return fallback
+}

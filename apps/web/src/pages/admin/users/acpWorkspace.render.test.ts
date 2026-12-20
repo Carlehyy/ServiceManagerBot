@@ -43,7 +43,7 @@ const workspace: AcpWorkspaceView = {
   revision: 'r1', secretsStatus: 'ready', status: 'ready', agentRegistryStatus: 'ready', offlineAgentIds: ['writer'],
   agents: [{ id: 'owner', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }],
   hosts: HOSTS,
-  profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\writer', ownerId: 1, welinkConfigured: true }],
+  profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\writer', ownerId: 1, welinkConfigured: true, canShare: true }],
   presets: [
     { id: 'zcode', name: 'ZCode', installed: true, remote: true },
     { id: 'codeagent', name: 'CodeAgent 3.x', installed: true, remote: true },

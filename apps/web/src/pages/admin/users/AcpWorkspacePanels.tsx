@@ -78,9 +78,18 @@ export function AcpWorkspaceProvider({ workspace, disabled, onChange, children }
   return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, saveSharing, reload: onChange }}>{children}</Context.Provider>
 }
 
-export function AcpWorkspaceActions({ onCreated }: { onCreated?: () => void }) {
+export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandled }: {
+  onCreated?: () => void
+  initialMode?: 'hosts' | 'create' | null
+  onInitialModeHandled?: () => void
+}) {
   const ctx = useContext(Context)
   const [mode, setMode] = useState<'hosts' | 'create' | null>(null)
+  useEffect(() => {
+    if (!initialMode) return
+    setMode(initialMode)
+    onInitialModeHandled?.()
+  }, [initialMode, onInitialModeHandled])
   if (!ctx) return null
   return <div className="flex flex-wrap items-center gap-2">
     <Button type="button" variant="outline" disabled={ctx.locked} onClick={() => setMode('hosts')}>
@@ -292,7 +301,7 @@ export function AcpShareControl({ agentId }: { agentId: string }) {
   const { workspace, locked, saving, saveSharing } = ctx
   const profile = workspace.profiles.find(item => item.id === agentId)
   if (!profile) return <Badge variant="outline">未共享</Badge>
-  if (workspace.sharingEnabled !== true) return <Badge variant="outline">仅普通用户</Badge>
+  if (workspace.sharingEnabled !== true && profile.canShare !== true) return <Badge variant="outline">仅所有者可共享</Badge>
   const confirm = async () => {
     if (pending === null || locked) return
     const shared = pending
@@ -312,6 +321,10 @@ export function AcpShareControl({ agentId }: { agentId: string }) {
       <Button type="button" size="sm" disabled={locked} onClick={() => void confirm()}>{saving ? '保存中…' : '确认'}</Button>
       <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setPending(null)}>取消</Button>
     </div>}
+    {/* 开启共享等于允许别人驱动这台电脑上的助手：确认前把后果说清楚。 */}
+    {pending === true && <span className="max-w-72 text-center text-xs text-muted-foreground">
+      开启后，全体成员可以在「数字员工」里和这个助手对话。助手仍运行在你的电脑上、使用你的 Agent 登录；需要授权的操作照旧一律自动拒绝。
+    </span>}
     {notice && <span className="text-xs text-muted-foreground">{notice}</span>}
   </div>
 }

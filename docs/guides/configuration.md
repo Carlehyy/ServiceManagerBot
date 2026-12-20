@@ -42,11 +42,37 @@
 - 接入监听启动失败（端口被占用、证书生成失败、绑定地址非法）只让 Daemon 功能不可用，页面显示 `disabledReason`，平台其余部分照常服务。
 - 目标机侧相关的 `SMBOT_DAEMON_HOME` 只用于把 Daemon 数据目录重定向到临时目录，**仅供测试**，不要在生产目标机上设置。
 
+### 优秀实践帖子与媒体（环境变量）
+
+以下都是进程环境变量，改完必须重启；不设时用缺省。取值单位为 MB，必须是 1 到 1,000,000 之间的整数；写错时忽略该项、沿用缺省，并在启动日志里记下被忽略的变量名。
+
+| 环境变量 | 缺省 | 说明 |
+|---|---|---|
+| `SMBOT_COMMUNITY_MAX_IMAGE_MB` | `10` | 单张图片上限 |
+| `SMBOT_COMMUNITY_MAX_AUDIO_MB` | `50` | 单个音频上限 |
+| `SMBOT_COMMUNITY_MAX_VIDEO_MB` | `200` | 单个视频上限 |
+| `SMBOT_COMMUNITY_USER_QUOTA_MB` | `2048` | 每个账号的媒体总量上限 |
+| `SMBOT_COMMUNITY_TOTAL_QUOTA_MB` | `20480` | 全部帖子的媒体总量上限 |
+
+- 帖子与媒体记录存放在运行数据目录的 `smbot_community.db`，媒体文件在 `community-media/` 下按编号前两位分目录；都不进配置文件，随运行数据一起备份。
+- 帖子删除一小时后回收只有它引用的媒体；上传后一直没有被任何帖子引用的媒体保留 7 天后清理。
+
 ### WeLink 主密钥投产限制
 
 - 来源优先级：`SMBOT_ACP_MASTER_KEY`（64 位 hex，或 base64 编码的 32 字节）> `eabot_config/acp-secrets.key`。来源和密钥在投产时确定后不能更换；换钥会使已登记 AK/SK 无法解密，需要成员重新填写。
 - Windows 默认密钥文件由 DPAPI CurrentUser 保护，只能由**同一 Windows 账号在同一台机器**解密。更换服务运行账号或迁移机器后，需要成员重新填写 AK/SK；仅复制密文和密钥文件不能绕过这一边界。
 - DPAPI 依赖系统自带 PowerShell。服务运行账号无法调用时，必须在**首次登记 AK/SK 之前**配置 `SMBOT_ACP_MASTER_KEY`，不能等已有密文后再换来源。主密钥不得写入页面、命令历史、工单或截图；本期 WeLink 仍仅登记，不接新的收发。
+
+### 数字员工会话上下文（环境变量）
+
+数字员工每段会话的 Agent 连接以「租约」留在服务进程内：成员隔一会儿回来接着聊，命中租约时助手自己还记得上下文；租约丢掉（空闲回收、超出上限或服务重启）后，平台会把这个会话此前的记录随下一条消息一起带给新开的 Agent 会话（见 `docs/architecture/local-acp.md` 7.9 节）。
+
+| 环境变量 | 缺省 | 说明 |
+|---|---|---|
+| `SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC` | `1800` | 租约空闲保留秒数，取值 1 到 86400；不是合法秒数时按 1800 处理并在日志里提示（不回显原值）。改完必须重启 |
+
+- 全平台同时保留的租约上限固定为 16 个，不提供环境变量；超出时回收最久没用的一段。
+- 现网建议保持默认 30 分钟：调大只是多占 Agent 进程，调小会让每次回来都走「接续上下文」，回复更慢、token 消耗更高。
 
 ### Windows Agent 检测与启动
 
@@ -55,6 +81,59 @@
 - **缺失原因与复检**：电脑列表和安装说明弹窗优先显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时返回具体原因，没有原因才给通用建议。
 - **实际 ACP 启动**：Daemon 先以 `powershell.exe -EncodedCommand` 定位运行时（脚本与平台原格式一致，过长时走 gzip 载荷 + 短引导脚本），随后 `shell:false` 直接拉起原生可执行文件——不写临时 `.cmd`，PowerShell 也不驻留 stdio。DeepSeek 使用常驻的 `run\electron-console-shim.cjs` 只把 `console.*` 重定向到 stderr，不是每次启动都生成临时文件。
 - **部署形态**：Daemon 是目标机上的**用户级**进程，后台启动与「登录后自启动」都指向 GUI 子系统副本 `smbot-daemon-run.exe`，不弹控制台窗口；`smbot-daemon.exe run` 在前台常驻时会占用一个控制台窗口，属正常。目标机不需要 OpenSSH Server，也不需要开放入站端口。
+
+### 知识治理（WeKnora 接入，环境变量）
+
+平台后端用 HTTP REST 二次封装 WeKnora。以下参数全部是服务进程的环境变量，改完必须重启。通用配置接口不回显 `config.json` 或 `local.json` 中误填的顶层 `SMBOT_WEKNORA_*` 项，也不接受写入。若曾误填真实密钥，应从配置文件移除并撤销、轮换该密钥；隐藏不等于清除。产品口径、权限与隐私边界见 [知识治理指南](knowledge.md)，启用、回退与待核对处置见[运行手册](runbook.md)。
+
+| 环境变量 | 缺省 | 说明 |
+|---|---|---|
+| `SMBOT_WEKNORA_BASE_URL` | 不设 | 上游 origin（协议、主机、可选端口），不带路径、查询串、片段或用户信息。`SMBOT_DATA_MODE=shared`（现网）只接受 `https`，校验证书与主机名；`isolated` 另外接受回环地址（`127.0.0.0/8`、`[::1]`）上的 `http`，只用于本机自测 |
+| `SMBOT_WEKNORA_PRIVATE_API_KEY` | 不设 | 私人库工作区的工作区密钥。可见 ASCII，最长 512 字符，不含空白与控制字符 |
+| `SMBOT_WEKNORA_SHARED_API_KEY` | 不设 | 共享库工作区的工作区密钥，要求同上。两把必须不同，而且要分属两个不同的上游工作区，运行时会探测核对 |
+| `SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID` | 不设 | 私人库工作区的向量模型 ID，可见 ASCII，最长 128 字符。只在建库时使用，修改后只影响之后新建的库 |
+| `SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID` | 不设 | 共享库工作区的向量模型 ID，要求同上 |
+| `SMBOT_WEKNORA_UI_ORIGIN` | 不设 | 浏览器访问平台后台用的 HTTPS origin（`https://<主机名>[:端口]`），不带路径。现网数据模式下知识接口只认可这个主机；缺失或不合规时，除隔离自测的回环明文外一律拒绝 |
+
+- 前五项缺任何一项或不合规（包括两把密钥相同），就没有上游通道：通过入口与会话校验后的知识请求返回 `knowledge_unavailable`，其余功能不受影响。不合规时不抛错、不记日志，接口也不透露是哪一项。
+- 两把密钥和上游地址只进服务进程。不写进 `config.json`、`local.json`、`secrets.json` 或入库的启动配置文件，不进网页、日志和 Daemon；放在不入库的受保护位置注入进程环境。
+- 关闭知识治理：从启动环境中移除 `SMBOT_WEKNORA_BASE_URL` 并重启，确认进程不再继承旧值；本地登记和上游数据原样保留，重新配置后可以接着用。
+- 平台到上游：只连配置的那一个 origin，不跟随跳转，不重试，不读取代理环境变量；`https` 显式校验证书与主机名，不受 `NODE_TLS_REJECT_UNAUTHORIZED=0` 影响，最低 TLS 1.2。单次请求 20 秒、下载 60 秒；正文上限 JSON 4 MiB、上传与下载 10 MiB，超限整次失败，不返回半截数据。
+- 密钥应当是非完全访问的工作区密钥，能力只有 `retrieve`、`ingest`、`manage_kbs`，不限定知识库；上游侧的其余核对项见 `docs/guides/knowledge.md` 6.2 节。
+
+本地登记由服务端维护，不手工编辑：
+
+| 文件 | 作用 | 位置 | gitignore | 变更方式 |
+|---|---|---|---|---|
+| `smbot_knowledge.json` | 知识治理登记（`version: 1`）：工作区绑定摘要，以及库列表（私人库的归属账号与口令哈希、共享库的名称、描述、授权与版本号，各自对应的上游库编号）。不含原文、检索词和片段 | `data/`（shared）或 `data/smbot-dev/`（isolated） | ✅ 是 | 只由服务端原子写入。损坏、被手工改坏或版本不认识时，知识治理整体不可用，其余功能照常，平台启动不受影响；处置见运行手册 |
+
+登记里的工作区绑定在第一次成功探测时写入。之后换上游地址，或两把密钥指向的工作区变了，即使工作区编号碰巧相同，平台也拒绝沿用旧映射，知识治理整体不可用。它属于运行态：随 `data/` 整体备份，不外发，不进工单。
+
+知识接口的错误码（界面只显示固定文案，这里是给维护人员对照的）：
+
+| 错误码 | HTTP | 含义 |
+|---|---|---|
+| `login_required` | 401 | 未登录，或登录已失效 |
+| `session_required` | 403 | 请求带了 `Authorization` 头。知识接口只认登录会话，全局管理 Bearer 一律拒绝 |
+| `password_change_required` | 403 | 账号还没有完成首次改密 |
+| `role_required` | 403 | 当前账号的角色不能访问这个入口（成员接口要普通成员，管理接口要管理员） |
+| `secure_transport_required` | 403 | 不是安全传输，或入口主机与 `SMBOT_WEKNORA_UI_ORIGIN` 不一致 |
+| `origin_rejected` | 403 | 跨站请求 |
+| `invalid_passphrase` | 403 | 口令不正确 |
+| `invalid_request` | 400 | 请求参数有误 |
+| `invalid_file` | 400 | 文件内容或名称不符合要求 |
+| `passphrase_reused` | 400 | 口令与登录密码相同 |
+| `not_found` | 404 | 库或资料不存在，或当前无权访问（包括私人库未解锁、授权已撤销） |
+| `file_too_large` | 413 | 单个文件超过 10 MiB |
+| `rate_limited` | 429 | 操作过于频繁 |
+| `busy` | 429 | 达到并发上限 |
+| `library_exists` | 409 | 库已存在 |
+| `library_pending` | 409 | 建库结果待核对，不要重复创建 |
+| `library_limit` | 409 | 库数量达到上限 |
+| `document_limit` | 409 | 这个库已有 50 份资料 |
+| `duplicate_file` | 409 | 内容字节与扩展名都相同的文件已在该库中 |
+| `revision_conflict` | 409 | 授权在编辑期间被改过，请刷新 |
+| `knowledge_unavailable` | 503 | 上游不可用、没有配置、登记损坏或工作区不一致 |
 
 > ⚠️ **为什么叫 `eabot_config/` 而不是 `config/`**（十三章）：WeLinkBot.exe 以
 > 自身所在目录为工作目录创建 `config/config.json`（含 robot_api_key/ws_port）。
@@ -274,9 +353,14 @@ python earobot.py
 | 群里被问到 MR 想放行 | 把群号加进 `internal_group_ids` → 红线豁免即时生效 |
 | 公共账号 bot 对刷 | 调低/调高 `public_sender_max_rounds` |
 | 换机器 | 改 L0 路径字段 → **重启**（热加载对 L0 无效，日志会提示） |
+| 暂时关闭知识治理 | 去掉 `SMBOT_WEKNORA_BASE_URL` 后重启：知识接口全部回 `knowledge_unavailable`，其余功能照常。不要删除 `data/smbot_knowledge.json` 和上游工作区，重新配置后可以接着用；回退与核对步骤见 `docs/guides/runbook.md` |
+| 知识治理全部提示暂不可用 | 依次核对：`SMBOT_WEKNORA_*` 五项是否齐全合规、上游是否可达、两把密钥是否分属两个工作区、`data/smbot_knowledge.json` 是否损坏或被手工改过、是否更换过上游地址或工作区（登记里的工作区绑定不一致会整体拒绝）。接口与日志不会说明是哪一项 |
+| 共享库显示「待核对」或成员的私人库「暂不可用」 | 开通或新建时建库结果不明，平台保留记录且不重试。由受信的运维人员按 `docs/guides/runbook.md` 的「待核对」处置，不要删登记文件 |
+| 更换上游密钥 | 同一工作区内换密钥：在上游撤销旧密钥、签发新密钥，更新对应的环境变量后重启，已有映射不受影响 |
+| 更换上游地址或工作区 | 登记里的工作区绑定会不一致，知识治理整体不可用，旧映射不能沿用。平台没有迁移工具：只能把旧登记移出 `data/` 留作回滚材料，再以空的登记重建库、授权和资料。步骤见 `docs/guides/runbook.md`「更换上游地址或工作区」 |
 | 修改红线/回复文案 | 编辑 `prompts/`、`templates/` 下对应文件 → 5 秒生效 |
 | 看当前生效值 | 管理员私聊 `/config show` |
-| 让某个共享角色使用 ACP 助手 | 确认处于启用状态的管理员账号名下已有已配对的电脑和三种白名单助手；如需新登记，由管理员通过服务端工作区接口完成，界面入口不在本次范围 → 由机主经 `PUT /api/admin/access-policy` 或修改配置绑定该管理员助手并保存权限策略（一助手一角色，游客不可）。普通成员个人助手只能由本人管理、连接测试和使用，不能进入共享角色。见 `docs/architecture/local-acp.md` |
+| 让某个共享角色使用 ACP 助手 | 确认处于启用状态的管理员账号名下已有已配对的电脑和三种白名单助手；如需新登记，由管理员通过服务端工作区接口完成，界面入口不在本次范围；再由机主经 `PUT /api/admin/access-policy` 或修改配置绑定该管理员助手并保存权限策略（一助手一角色，游客不可）。普通成员个人助手只能由本人管理、连接测试和使用，不能进入共享角色。见 `docs/architecture/local-acp.md` |
 | 用目标机上的助手答疑 | 后台「助手管理」→「我的电脑」→「添加电脑」填名称，平台给出配对码与整条安装命令 → 在目标电脑上粘贴执行（下载安装包、核对 SHA-256、配对并注册登录后自启动），Daemon 主动连上平台后电脑变为在线 → 环境检测并选择 ZCode、CodeAgent 3.x 或 DeepSeek，填写这台电脑上的绝对工作目录（也可点输入框旁的「浏览」逐级选择；网络共享路径仍需手输）。共享角色另须选择启用管理员账号名下的助手。平台不传文件、不采集 Cookie；CLI 安装和登录由使用者在目标电脑准备 |
 | Daemon 凭据与证书 | 节点令牌用 DPAPI CurrentUser 保护后存在目标机 `%LOCALAPPDATA%\ServiceManagerBot\daemon\config.json`，平台只存 SHA-256；平台长期密钥、自签证书与公钥指纹存在 `eabot_config/acp-daemon-tls.json`。撤销或重新配对会轮换令牌并使助手指纹变化；证书到期前会用同一把密钥自动续期，公钥指纹不变，不需要重新配对 |
 | 关闭热加载 | `enable_config_hot_reload: false` → 改任何配置都需重启 |

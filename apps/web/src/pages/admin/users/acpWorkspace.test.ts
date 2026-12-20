@@ -73,8 +73,8 @@ const DAEMON: AcpDaemonInfo = {
   release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1024 }, disabledReason: null,
 }
 const PROFILES: AcpProfile[] = [
-  { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', ownerId: 7, welinkConfigured: true },
-  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: 'C:\\acp\\review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false },
+  { id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', ownerId: 7, welinkConfigured: true, canShare: true },
+  { id: 'remote-review', name: '远程复核', preset: 'codeagent', hostId: 'lab', cwd: 'C:\\acp\\review', model: 'glm-4.7', ownerId: 8, welinkConfigured: false, canShare: false },
 ]
 const WORKSPACE: AcpWorkspaceView = {
   revision: 'r1',
@@ -262,7 +262,7 @@ describe('展示与筛选', () => {
 
   it('后端给出中文句子时原样显示，不用状态码的通用说明盖掉具体原因', () => {
     expect(daemonErrorText(new ApiError('平台还没有可用的 Daemon 升级包', 503, 'daemon_release_unavailable'), '兜底')).toBe('平台还没有可用的 Daemon 升级包')
-    expect(daemonErrorText(new ApiError('接入证书不可用，请联系管理员检查配置目录', 503, 'daemon_tls_unavailable'), '兜底')).toBe('接入证书不可用，请联系管理员检查配置目录')
+    expect(daemonErrorText(new ApiError('接入证书不可用，需由平台部署负责人检查平台配置目录', 503, 'daemon_tls_unavailable'), '兜底')).toBe('接入证书不可用，需由平台部署负责人检查平台配置目录')
     expect(daemonErrorText(new ApiError('这台电脑未连接，请确认 Daemon 正在运行', 409, 'daemon_host_offline'), '兜底')).toBe('这台电脑未连接，请确认 Daemon 正在运行')
   })
 
@@ -274,9 +274,23 @@ describe('展示与筛选', () => {
     expect(daemonErrorText(new ApiError('daemon_up_to_date', 409), '兜底')).toContain('最新版本')
     expect(daemonErrorText(new ApiError('daemon_busy', 409), '兜底')).toContain('稍后再试')
     expect(daemonErrorText(new ApiError('too_many', 429), '兜底')).toContain('待配对请求太多')
-    expect(daemonErrorText(new ApiError('disabled', 503), '兜底')).toContain('未启用 Daemon')
+    expect(daemonErrorText(new ApiError('disabled', 503), '兜底')).toBe('平台尚未开通电脑接入，请联系平台部署负责人。')
     expect(daemonErrorText(new Error('网络中断'), '兜底')).toBe('网络中断')
     expect(daemonErrorText('unknown', '兜底')).toBe('兜底')
+  })
+
+  it('电脑接入没开通、证书不可用时把人指向平台部署负责人：管理员账号只管账号和反馈，改不了部署配置', () => {
+    const operatorOnly = ['daemon_disabled', 'daemon_tls_unavailable'].map(code => daemonErrorText(new ApiError(code, 503), '兜底'))
+    expect(operatorOnly).toEqual([
+      '平台尚未开通电脑接入，请联系平台部署负责人。',
+      '接入证书不可用，请联系平台部署负责人检查配置目录。',
+    ])
+    // 连状态码兜底（后端只回 503、没有可识别的原因码）也不能把普通成员支去「管理员」那里。
+    expect(daemonErrorText(new ApiError('unrecognised', 503), '兜底')).toBe('平台尚未开通电脑接入，请联系平台部署负责人。')
+    for (const text of [...operatorOnly, daemonErrorText(new ApiError('unrecognised', 503), '兜底')]) {
+      expect(text).toContain('平台部署负责人')
+      expect(text).not.toContain('管理员')
+    }
   })
 })
 

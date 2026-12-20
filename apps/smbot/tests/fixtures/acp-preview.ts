@@ -30,7 +30,10 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   用户名 admin / 密码 acp-preview-pass
- *   成员账号（ACP_PREVIEW_DAEMON=1 / ACP_PREVIEW_DIGITAL_EMPLOYEE=1 / ACP_PREVIEW_SHARED_APPS=1）：h00920100 / acp-preview-member
+ *   成员账号（ACP_PREVIEW_DAEMON=1 / ACP_PREVIEW_DIGITAL_EMPLOYEE=1 / ACP_PREVIEW_COMMUNITY=1 / ACP_PREVIEW_SHARED_APPS=1）：h00920100 / acp-preview-member
+ *   第二个成员账号 h00920101：数字员工预览（ACP_PREVIEW_DIGITAL_EMPLOYEE=1）与共享应用预览（ACP_PREVIEW_SHARED_APPS=1）为 acp-preview-member2；
+ *   优秀实践预览（ACP_PREVIEW_COMMUNITY=1）单独开启时为 acp-preview-reader（只能读到已发布的帖子）。多种预览同时开启时是
+ *   同一个账号，口令按数字员工/共享应用预览的种，启动提示里照实打印。
  * Bearer 管理令牌仅在临时目录随机生成，不读真实环境，也不打印。
  *
  * 启动时准备历史 Pi 合成记录，并经真实入站链路发送一条合成 ACP 私聊，由本机假 Agent 回答。
@@ -42,8 +45,10 @@
  * ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 可指定固定回环端口。
  *
  * 数字员工预览（ACP_PREVIEW_DIGITAL_EMPLOYEE=1）：用于浏览器验收 /digital-employee 的全链路。
- *   - 普通成员账号名下种入两个助手（预览成员助手一/二，合成主机 preview_member_host，都归属该成员），
- *     它们的 Agent 进程改用 fake-acp.mjs 的 digital_employee 场景（其余助手仍是 preview_models）。
+ *   - 普通成员账号名下种入三个助手（合成主机 preview_member_host，都归属该成员）：预览成员助手一（启用）、
+ *     预览成员助手二（启用且共享给全队）、预览成员助手三（已停用，只读）。它们的 Agent 进程改用
+ *     fake-acp.mjs 的 digital_employee 场景（其余助手仍是 preview_models）。合成电脑按在线显示；
+ *     会话上下文 15 秒空闲即回收，用「记住 <内容>」→ 等待 →「考记忆」可以验收断档续聊。
  *   - 普通回复带「助手 / 会话 / 输入」，据此核对某个会话收到的回答对应哪次输入、哪个会话；输入含
  *     「长回复」得到约两万字正文（验证长消息渲染），含「慢回复」得到约 16 秒的流式正文（验证「停止」），
  *     含「提问」（或「多问题 / 表单」）得到一个 6 字段的表单：建议文字与负整数必填、其余可选，
@@ -64,6 +69,12 @@
  * 成员账号的工号/密码固定并打印在预览日志里：管理员角色访问平台页面会回 /admin/users（既有设计），
  * 所以「我的电脑」等页面必须用成员账号打开。未开启 ACP_PREVIEW_DAEMON 时行为与之前完全一致
  * （Daemon 功能落到 disabledDaemon：enabled=false、pairingEnabled=false、release=null）。
+ *
+ * 优秀实践预览（ACP_PREVIEW_COMMUNITY=1）：用于浏览器验收 /community 的「优秀实践」。
+ *   - 在成员账号之外再种一个普通成员（h00920101），走「一个人写帖子并发布，另一个人读到」的旅程；
+ *     管理员访问平台页面会回 /admin/users，所以必须用这两个成员账号打开。
+ *   - 帖子与上传的媒体写在本次临时目录的 isolated 运行目录里，退出时随目录清理；不连接任何真实电脑。
+ *   - 没有预置帖子：从「写帖子」开始走一遍即可。
  *
  * 员工目录（消息路由页的姓名 / 部门）：消息推送服务接到本地桩 tests/w3-directory-stub.ts（合成人员，绝不触网）。
  * 默认不写目录 Cookie：首屏演示「目录不可用 → 只显示工号」的回落；在基目录执行以下任一操作后点「重试」或走登录即恢复：
@@ -141,9 +152,19 @@ const DIRECTORIES_MODE = process.env.ACP_PREVIEW_DIRECTORIES?.trim() || (DAEMON_
 const REAL_ENVIRONMENTS = process.env.ACP_PREVIEW_REAL_ENVIRONMENTS === "1"
 const MEMBER_USER = "h00920100"
 const MEMBER_PASSWORD = "acp-preview-member"
+/**
+ * 第二个普通成员（多种预览共用同一个账号名）：数字员工预览里是「同事共享的助手」的非所有者视角，
+ * 优秀实践预览里是帖子的读者，共享应用预览里是跨成员创建、提交与归属验收的第二名成员。
+ * 各预览的显示名与口令不同，所以按开启的模式决定怎么种；同时开启时只种一次。
+ */
+const MEMBER2_USER = "h00920101"
+const MEMBER2_PASSWORD = "acp-preview-member2"
+/** 优秀实践预览：第二个普通成员，用来验收「一个人写、另一个人读」。 */
+const COMMUNITY_MODE = process.env.ACP_PREVIEW_COMMUNITY === "1"
+/** 共享应用预览：两名普通成员用于跨成员创建、发布、提交与归属验收。 */
 const SHARED_APPS_MODE = process.env.ACP_PREVIEW_SHARED_APPS === "1"
-const SHARED_MEMBER_USER = "h00920101"
-const SHARED_MEMBER_PASSWORD = "acp-preview-member-b"
+const READER_NAME = "预览读者"
+const READER_PASSWORD = "acp-preview-reader"
 
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
 const DIGITAL_MODE = process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
@@ -152,11 +173,17 @@ const KEEP_PREVIEW_DATA = process.env.ACP_PREVIEW_KEEP_DATA === "1"
 const MEMBER_HOST_ID = "preview_member_host"
 const MEMBER_AGENT_A = "preview_member_agent_a"
 const MEMBER_AGENT_B = "preview_member_agent_b"
-const DIGITAL_AGENT_IDS: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B])
+const MEMBER_AGENT_C = "preview_member_agent_c"
+const DIGITAL_AGENT_IDS: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B, MEMBER_AGENT_C])
+/** 名册里应当可用（已启用）的成员助手；助手三默认停用，用来验收只读的「已停用」折叠区。 */
+const DIGITAL_AGENT_IDS_ENABLED: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B])
 const DIGITAL_AGENT_NAMES: Readonly<Record<string, string>> = {
   [MEMBER_AGENT_A]: "预览成员助手一",
-  [MEMBER_AGENT_B]: "预览成员助手二",
+  [MEMBER_AGENT_B]: "预览成员助手二（已共享）",
+  [MEMBER_AGENT_C]: "预览成员助手三（已停用）",
 }
+/** 数字员工预览里会话上下文的空闲保留时长：15 秒，便于验收「隔一会儿回来接着聊」的断档续聊。 */
+const DIGITAL_LEASE_IDLE_MS = 15_000
 /** 数字员工预览的假助手最长存活 4 小时：浏览器验收可能持续较久，但仍要有上限。 */
 const DIGITAL_FAKE_LIFE_MS = 4 * 60 * 60_000
 
@@ -231,6 +258,7 @@ function seed(baseDir: string): void {
     }],
     profiles: [[AGENT_ID, "预览问答助手"], ["preview_admin", "预览管理员助手"]].map(([id, name]) => ({
       id, ownerId: ADMIN_OWNER_ID, name, preset: "zcode", hostId: HOST_ID, cwd: "C:\\preview",
+      ...(id === AGENT_ID ? { shared: true } : {}),
     })),
   })
   mkdirSync(path.join(baseDir, "logs"), { recursive: true })
@@ -265,11 +293,13 @@ function seedDigitalEmployeeWorkspace(configDir: string, memberId: number): void
     ],
     profiles: [
       ...(current.profiles ?? []),
-      ...[MEMBER_AGENT_A, MEMBER_AGENT_B].map(id => ({
+      ...[MEMBER_AGENT_A, MEMBER_AGENT_B, MEMBER_AGENT_C].map(id => ({
         id, ownerId: memberId, name: DIGITAL_AGENT_NAMES[id], preset: "zcode", hostId: MEMBER_HOST_ID, cwd: `C:\\preview\\${id}`,
+        // 助手二开启共享：另一个成员账号能在名册里看到并对话；助手三停用，只读。
+        ...(id === MEMBER_AGENT_B ? { shared: true } : {}),
       })),
     ],
-    ...(current.offlineAgentIds === undefined ? {} : { offlineAgentIds: current.offlineAgentIds }),
+    offlineAgentIds: [...(current.offlineAgentIds ?? []), MEMBER_AGENT_C],
   })
   writeFileSync(file, serializeWorkspace(workspace), "utf8")
 }
@@ -378,15 +408,13 @@ function previewDirectories(): AcpDirectories {
  * 所以「我的电脑 / 添加电脑」这些页面只能用成员账号打开。先建账号再改成固定口令，
  * 避免 mustChangePassword 把页面挡在首次改密门禁前。
  */
-function seedMemberAccount(auth: AuthService, options: { username?: string; password?: string; name?: string } = {}): { id: number; username: string; password: string } {
-  const username = options.username ?? MEMBER_USER
-  const password = options.password ?? MEMBER_PASSWORD
+function seedMemberAccount(auth: AuthService, username = MEMBER_USER, password = MEMBER_PASSWORD, name = "预览成员"): { id: number; username: string; password: string } {
   const created = auth.createPlatformUser({
-    username, name: options.name ?? "预览成员", email: `${username}@example.com`, role: "user",
+    username, name, email: `${username}@example.com`, role: "user",
   })
-  if (!created.ok) throw new Error(`无法种入成员账号（${created.code}）`)
+  if (!created.ok) throw new Error(`无法种入成员账号 ${username}（${created.code}）`)
   const changed = auth.changePassword(created.user.id, created.initialPassword, password)
-  if (changed !== "ok") throw new Error(`无法设置成员账号口令（${changed}）`)
+  if (changed !== "ok") throw new Error(`无法设置成员账号口令（${username}：${changed}）`)
   return { id: created.user.id, username: created.user.username, password }
 }
 
@@ -455,12 +483,16 @@ async function main(): Promise<void> {
   }
   // 账号库要先于自检就绪：共享角色只能绑定管理员名下的助手，归属判定读的就是这里的合成管理员。
   const auth = new PreviewAuth({ dir: configDir, env: { SMBOT_ADMIN_PASSWORD: LOGIN_PASSWORD } })
-  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon 预览与数字员工预览都需要它。
-  const member = DAEMON_MODE || DIGITAL_MODE || SHARED_APPS_MODE ? seedMemberAccount(auth) : null
-  const sharedMember = SHARED_APPS_MODE ? seedMemberAccount(auth, {
-    username: SHARED_MEMBER_USER, password: SHARED_MEMBER_PASSWORD, name: "预览成员二",
-  }) : null
-  // 数字员工预览：把两个助手追加到普通成员名下（归属校验要求助手与主机同属一个账号）。
+  // 成员账号必须在管理员种入之后创建，管理员账号 id 仍是 1；Daemon、数字员工、优秀实践与共享应用预览都需要它。
+  const member = DAEMON_MODE || DIGITAL_MODE || COMMUNITY_MODE || SHARED_APPS_MODE ? seedMemberAccount(auth) : null
+  // 第二个普通成员只种一次：数字员工预览里是共享助手的非所有者视角，优秀实践预览里是读者，共享应用预览里是第二成员。
+  // 多个预览同时开启时同一个账号多种用途都承担，口令按数字员工/共享应用预览的种。
+  const secondMemberNamedMember = DIGITAL_MODE || SHARED_APPS_MODE
+  const member2 = DIGITAL_MODE || COMMUNITY_MODE || SHARED_APPS_MODE
+    ? seedMemberAccount(auth, MEMBER2_USER, secondMemberNamedMember ? MEMBER2_PASSWORD : READER_PASSWORD, secondMemberNamedMember ? "预览成员二" : READER_NAME)
+    : null
+  const reader = COMMUNITY_MODE ? member2 : null
+  // 数字员工预览：把三个助手追加到普通成员名下（归属校验要求助手与主机同属一个账号）。
   if (DIGITAL_MODE) {
     if (!member) throw new Error("数字员工预览缺少成员账号")
     seedDigitalEmployeeWorkspace(configDir, member.id)
@@ -476,7 +508,10 @@ async function main(): Promise<void> {
       model: agent.profile.model,
       env: {
         FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl"),
-        ...(digital ? { FAKE_ACP_LABEL: DIGITAL_AGENT_NAMES[agent.id] ?? agent.name } : {}),
+        ...(digital ? {
+          FAKE_ACP_LABEL: DIGITAL_AGENT_NAMES[agent.id] ?? agent.name,
+          FAKE_ACP_RETRY_ONCE_MARKER: path.join(baseDir, "logs", "digital-retry-once.marker"),
+        } : {}),
       },
     })
   })
@@ -489,7 +524,7 @@ async function main(): Promise<void> {
       const agent = seeded.agents.get(id)
       if (!agent) throw new Error(`数字员工预览缺少合成助手 ${id}`)
       if (!member || agent.ownerId !== member.id) throw new Error(`合成助手 ${id} 未归属预览成员账号`)
-      if (agent.offline) throw new Error(`合成助手 ${id} 处于离线状态，数字员工聊天将无法使用`)
+      if (agent.offline !== !DIGITAL_AGENT_IDS_ENABLED.has(id)) throw new Error(`合成助手 ${id} 的启用状态不符合预期`)
     }
   }
   const loader = new ConfigLoader(baseDir, undefined, registry)
@@ -561,7 +596,7 @@ async function main(): Promise<void> {
 
   // 数字员工预览的独立停止文件：外部脚本或另一个终端创建该文件即可优雅退出，不必给本进程发信号。
   // 轮询本身不维持进程存活（HTTP 监听已经在维持）。stopping 标志保证只走一次关闭链。
-  if (DIGITAL_MODE) {
+  if (DIGITAL_MODE || SHARED_APPS_MODE) {
     const stopWatcher = setInterval(() => {
       if (stopping || !existsSync(stopFile)) return
       log("预览", `检测到停止文件 ${stopFile}，开始优雅退出`)
@@ -650,6 +685,8 @@ async function main(): Promise<void> {
       ...(DIRECTORIES_MODE === "rpc" ? {} : { acpDirectories: previewDirectories() }),
       // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。
       ...(daemon ? { acpDaemon: daemon.service } : {}),
+      // 数字员工预览没有 Daemon 连接：合成电脑一律按在线显示，会话上下文 15 秒空闲即回收（见 DIGITAL_LEASE_IDLE_MS）。
+      ...(DIGITAL_MODE ? { digitalEmployeeOptions: { presence: hosts => Object.fromEntries(hosts.map(host => [host.id, { state: "online" as const }])), leaseIdleMs: DIGITAL_LEASE_IDLE_MS } } : {}),
       dataMode: bot.mode,
       // 与 index.ts 的正式装配一致：意见反馈存储只构造一次，3111 与 4182 两个管理路由实例共用（含限频与并发名额）。
       feedback: createFeedbackStore(baseDir, bot.mode),
@@ -674,7 +711,7 @@ async function main(): Promise<void> {
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
-  if (sharedMember) console.log(`  共享应用第二成员：${sharedMember.username} / ${sharedMember.password}（用于跨成员创建、提交与归属验收）`)
+  if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
   console.log("  目录浏览：", DIRECTORIES_MODE === "tree"
     ? `内存合成目录树（home=${PREVIEW_HOME}，C:\\work\\many 共 ${PREVIEW_MANY} 项分两页）`
     : DIRECTORIES_MODE === "upgrade"
@@ -688,17 +725,28 @@ async function main(): Promise<void> {
   } else {
     console.log("  Daemon 接入：未启用（ACP_PREVIEW_DAEMON=1 可开启配对/升级相关的界面验收）")
   }
-  if (SHARED_APPS_MODE) {
+  if (SHARED_APPS_MODE && member && member2) {
     console.log("  ── 共享应用预览：两名普通成员，应用数据由浏览器操作产生 ──")
     console.log(`  共享应用页面：http://localhost:${ui}/apps`)
+    console.log(`  共享应用第二成员：${member2.username} / ${member2.password}（用于跨成员创建、提交与归属验收）`)
+  }
+  if (COMMUNITY_MODE && member && reader) {
+    console.log("  ── 优秀实践预览：两个普通成员账号 ──")
+    console.log(`  优秀实践：http://localhost:${ui}/community#best-practices`)
+    console.log(`  作者账号：${member.username} / ${member.password}（写帖子、发布、编辑、下线）`)
+    console.log(`  读者账号：${reader.username} / ${reader.password}（只能读到已发布的帖子，看不到作者的草稿）`)
+    if (DIGITAL_MODE) console.log("  读者与数字员工预览的「成员二」是同一个账号，口令按数字员工预览的种")
+    console.log("  帖子与媒体写在本次临时目录（isolated），没有预置帖子")
   }
   if (DIGITAL_MODE) {
-    console.log("  ── 数字员工预览：普通成员名下的两个助手 ──")
+    console.log("  ── 数字员工预览：普通成员名下的三个助手 ──")
     console.log(`  数字员工页面：http://localhost:${ui}/digital-employee`)
-    console.log(`  成员登录：${MEMBER_USER} / ${MEMBER_PASSWORD}（角色 user；管理员登录后会回 /admin/users）`)
-    console.log(`  助手：${DIGITAL_AGENT_NAMES[MEMBER_AGENT_A]}（id ${MEMBER_AGENT_A}）/ ${DIGITAL_AGENT_NAMES[MEMBER_AGENT_B]}（id ${MEMBER_AGENT_B}），合成主机 ${MEMBER_HOST_ID}`)
-    console.log("  普通消息：回复回显「助手 / 会话 / 输入」，用来核对答复对应的会话与输入")
+    console.log(`  成员一：${MEMBER_USER} / ${MEMBER_PASSWORD}（角色 user；三个助手的主人；管理员登录后会回 /admin/users）`)
+    console.log(`  成员二：${MEMBER2_USER} / ${MEMBER2_PASSWORD}（角色 user；名册里只看得到共享给他的「${DIGITAL_AGENT_NAMES[MEMBER_AGENT_B]}」）`)
+    console.log(`  助手：${DIGITAL_AGENT_NAMES[MEMBER_AGENT_A]} / ${DIGITAL_AGENT_NAMES[MEMBER_AGENT_B]} / ${DIGITAL_AGENT_NAMES[MEMBER_AGENT_C]}，合成主机 ${MEMBER_HOST_ID}（按在线显示）`)
+    console.log(`  记忆演示：「记住 <内容>」→ 等 ${DIGITAL_LEASE_IDLE_MS / 1000} 秒不操作（会话上下文被回收）→「考记忆」：助手从平台接续的此前对话里答得出来`)
     console.log("  触发词：长回复→约两万字正文；慢回复→约 16 秒流式正文（可点「停止」）；提问→6 字段表单（建议文字与负整数必填，其余可选），提交后回显答案")
+    console.log("  普通消息：回复回显「助手 / 会话 / 输入」，用来核对答复对应的会话与输入")
     console.log(`  停止文件：${stopFile}（创建后 0.5 秒内优雅退出，随后${KEEP_PREVIEW_DATA ? "保留" : "清理"}本次临时目录）`)
     console.log("  保留目录排查：ACP_PREVIEW_KEEP_DATA=1；端口默认动态分配，可用 ACP_PREVIEW_UI_PORT / ACP_PREVIEW_ADMIN_PORT / ACP_PREVIEW_CALLBACK_PORT 指定")
   }

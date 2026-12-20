@@ -14,7 +14,7 @@ import { registerMessagePushRoutes } from "./message-push.js"
 import { governedDispatch } from "./dispatch.js"
 import { registerAccessPolicyRoutes } from "./access-policy.js"
 import { registerAcpRoutes } from "./acp.js"
-import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime } from "./digital-employee.js"
+import { registerDigitalEmployeeRoutes, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "./digital-employee.js"
 import { registerSharedAppRoutes, registerSharedAppUnavailableRoutes } from "./shared-apps.js"
 import type { SharedAppsStore } from "./shared-apps-store.js"
 import { registerAcpEnvironmentRoutes } from "./acp-environments.js"
@@ -35,7 +35,7 @@ import { registerSessionsRoutes } from "./sessions.js"
 import { registerHotTopicRoutes, type HotTopicsService } from "./hot-topics.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
-import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
+import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey, isReservedEnvConfigKey } from "./config-fields.js"
 import {
   AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN,
   checkDisplayName, isSameOriginRequest, parseCookies, SAFE_HTTP_METHODS,
@@ -48,6 +48,8 @@ import { registerAcpDaemonRoutes } from "./acp-daemon.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { FeedbackStore } from "./feedback-store.js"
 import { registerFeedbackRoutes } from "./feedback.js"
+import { registerCommunityRoutes } from "./community.js"
+import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
 import type { XiaolubanService } from "../integrations/service.js"
 
@@ -110,10 +112,17 @@ export interface AdminDeps {
   acpDaemon?: AcpDaemonService
   /** 意见反馈存储；多端口实例应共享同一个存储（读-改-写与限频窗口都在进程内）。缺省按数据模式落 data/ 下的文件。 */
   feedback?: FeedbackStore
+  /**
+   * 优秀实践帖子与媒体存储；多端口实例应共享同一个存储（上传名额、限频窗口都在进程内）。
+   * 缺省按数据模式落 data/ 下；null 表示存储起不来，优秀实践接口一律 503，平台其余功能照常。
+   */
+  community?: CommunityStore | null
   /** 两个管理应用共用同一个外部集成服务实例。 */
   xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
   /** 数字员工独立聊天运行时；两个管理监听共用同一实例。 */
   digitalEmployee?: DigitalEmployeeRuntime
+  /** 隔离预览为数字员工运行时显式指定电脑在线状态与租约参数（不读真实环境、不等真实空闲时长）。 */
+  digitalEmployeeOptions?: DigitalEmployeeRuntimeOptions
   /** 团队共享应用存储；两个管理监听共用同一数据库实例。 */
   sharedApps?: SharedAppsStore
 }
@@ -406,6 +415,16 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     auditDenied,
   })
 
+  // 优秀实践：帖子与媒体只对平台用户的登录会话开放、按归属隔离；上传在读取请求体之前先过路由门禁，审计沿用 auditDenied。
+  registerCommunityRoutes(app, {
+    baseDir: deps.baseDir,
+    dataMode: deps.dataMode ?? dataMode(deps.env ?? process.env),
+    auth,
+    token: deps.token,
+    community: deps.community,
+    auditDenied,
+  })
+
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
 
   registerHotTopicRoutes(app, deps.hotTopics)
@@ -464,6 +483,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
     keys.delete("_comment")
     keys.delete(ACCESS_POLICY_KEY)
+    // 只限环境变量的保留命名空间（SMBOT_WEKNORA_*）：误写进 config.json / local.json 的也不回显，不依赖权限策略是否接线
+    for (const key of keys) if (isReservedEnvConfigKey(key)) keys.delete(key)
     if (deps.accessPolicy) {
       for (const key of GOVERNED_CONFIG_KEYS) keys.delete(key)
       // 严格轨：MR 专属账号名单与新版权限策略并行会造成两个放行口径，治理模式下不展示不可改
@@ -504,14 +525,16 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const unknown: string[] = []
     const fileCfg = canonicalConfigRecord(deps.loader.readFileConfig())
     for (const key of Object.keys(patch)) {
+      // 只限环境变量的保留命名空间排在「磁盘上有没有这个键」之前：config.json 里误写了旧值也不因此变得可改
       if (SECRET_KEYS.has(key)
         || key === "_comment"
         || key === ACCESS_POLICY_KEY
+        || isReservedEnvConfigKey(key)
         || (deps.accessPolicy && (GOVERNED_CONFIG_KEYS.has(key) || STRICT_MR_ACCOUNT_KEYS.has(key)))) rejected.push(key)
       else if (RETIRED_CONFIG_KEYS.has(key)) retired.push(key)
       else if (!(key in props) && !(key in fileCfg) && !isAdminConfigKey(key)) unknown.push(key)
     }
-    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释或新版人员权限", rejected })
+    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释、新版人员权限或仅限环境变量的配置项（如 SMBOT_WEKNORA_*）", rejected })
     if (retired.length) return reply.code(400).send({ ok: false, error: "已退役的配置键（人员权限请用新版消息路由；其余键磁盘旧值仅兼容读取）", retired })
     if (unknown.length) return reply.code(400).send({ ok: false, error: "未知配置项", unknown })
     const l0: string[] = []
@@ -595,11 +618,11 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
   registerAcpDaemonRoutes(app, deps)
   if (deps.digitalEmployee) registerDigitalEmployeeRoutes(app, deps, deps.digitalEmployee)
-  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
-  else registerSharedAppUnavailableRoutes(app)
-  if (!deps.digitalEmployee) {
+  else {
     app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
   }
+  if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps })
+  else registerSharedAppUnavailableRoutes(app)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

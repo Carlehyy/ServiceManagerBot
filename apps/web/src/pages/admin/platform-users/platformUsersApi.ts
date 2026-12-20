@@ -33,6 +33,14 @@ export function isReservedAccount(account: Pick<PlatformAccount, 'username'>): b
   return account.username === RESERVED_ACCOUNT_USERNAME
 }
 
+/**
+ * 用户管理页列出的账号：管理员添加的普通成员。保留账号 admin 不是被管理的对象，不占一行；
+ * 服务端的列表接口同样不返回它，这里再过滤一次，旧版服务端没重启时页面也不会把它列出来。
+ */
+export function managedAccounts(users: readonly PlatformAccount[]): PlatformAccount[] {
+  return users.filter(account => !isReservedAccount(account))
+}
+
 /** 界面上指代一个账号的名称：有姓名时「姓名（工号）」，否则只用工号。 */
 export function accountLabel(account: Pick<PlatformAccount, 'username' | 'name'>): string {
   return account.name?.trim() ? `${account.name.trim()}（${account.username}）` : account.username

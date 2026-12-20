@@ -46,9 +46,9 @@ function writeAtomically(filePath: string, writeTmp: (tmp: string) => void): voi
   }
 }
 
-export function atomicWriteText(filePath: string, text: string, maxBytes = 2 * 1024 * 1024): void {
+export function atomicWriteText(filePath: string, text: string, maxBytes = 2 * 1024 * 1024, mode?: number): void {
   if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`内容超过 ${maxBytes} 字节`)
-  writeAtomically(filePath, (tmp) => fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" }))
+  writeAtomically(filePath, (tmp) => fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx", mode }))
 }
 
 /** 二进制原子写：与文本写入共用同一套临时文件、替换与重试策略。 */

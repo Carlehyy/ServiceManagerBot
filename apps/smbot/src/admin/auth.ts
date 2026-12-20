@@ -5,6 +5,8 @@
  * 身份模型：
  * - 每个账号持久化 role（admin / user）。角色只认文件里显式落盘的值；存量没有角色的行只做一次迁移：
  *   唯一且精确为 admin 的行迁为 admin，其余一律是 user。无角色不等于管理者。
+ * - 管理员只有系统保留的 admin 一个：创建接口一律出普通成员，显式要求 admin 被拒绝（createPlatformUser）。
+ *   旧数据里已是 admin 的行照旧有效，不自动降级。
  * - 会话绑定账号 ID 与凭据版本（credentialsVersion）。改密、重置、停用、启用都会推进版本，
  *   旧会话即使没能从会话文件里清掉，也会因版本不符被拒绝。
  * - 停用的账号不能登录、不能建会话；对外的账号管理接口只返回不含哈希与版本的投影。
@@ -162,7 +164,7 @@ export interface AuthServiceOptions {
 
 export type PlatformUserCreateResult =
   | { ok: true; user: PlatformAccount; initialPassword: string }
-  | { ok: false; code: "invalid_username" | "reserved_username" | "invalid_name" | "invalid_email" | "invalid_role" | "employee_id_conflict" }
+  | { ok: false; code: "invalid_username" | "reserved_username" | "invalid_name" | "invalid_email" | "invalid_role" | "reserved_role" | "employee_id_conflict" }
 
 /**
  * sessionsCleared=false 表示新凭据版本已落盘、但旧会话的物理清理没有写进会话文件。
@@ -397,6 +399,12 @@ export class AuthService {
     return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
   }
 
+  /** 个人知识库口令不得与当前登录口令相同。只返回比较结果，不传出哈希。 */
+  matchesLoginPassword(userId: number, candidate: string): boolean {
+    const row = this.users().find((user) => user.id === userId)
+    return Boolean(row?.enabled && verifyPassword(candidate, row.passwordHash))
+  }
+
   /** 专用凭据签发与调用时实时重查；不返回密码哈希或任何会话信息。 */
   activeCredentialStamp(userId: number): { id: number; credentialsVersion: number } | null {
     const row = this.users().find((user) => user.id === userId)
@@ -549,8 +557,9 @@ export class AuthService {
   }
 
   /**
-   * 成员账号的工号即登录名。role 可显式指定 admin / user（缺省为 user），其它取值一律拒绝而不是静默降级；
-   * 角色随账号落盘，是此后授权的唯一依据（不从用户名推断）。
+   * 成员账号的工号即登录名。创建一律是普通成员（role 缺省或显式为 user）：管理员只有系统保留的 admin 一个，
+   * 显式要求 admin 拒绝（reserved_role），其它取值也拒绝而不是静默降级。角色随账号落盘，是此后授权的唯一依据
+   * （不从用户名推断）；存量数据里已是 admin 的行照旧有效，不在这里改写。
    */
   createPlatformUser(input: { username?: unknown; name?: unknown; email?: unknown; role?: unknown }): PlatformUserCreateResult {
     const rawUsername = typeof input.username === "string" ? input.username.trim() : ""
@@ -561,6 +570,7 @@ export class AuthService {
     if (!validEmail(input.email)) return { ok: false, code: "invalid_email" }
     const role = input.role === undefined ? "user" : input.role
     if (role !== "admin" && role !== "user") return { ok: false, code: "invalid_role" }
+    if (role === "admin") return { ok: false, code: "reserved_role" }
 
     const users = this.users()
     if (users.some((row) => normalizePersonId(row.username) === username)) return { ok: false, code: "employee_id_conflict" }
@@ -628,6 +638,7 @@ export class AuthService {
   /**
    * 停用 / 启用。两次都推进凭据版本：停用让现有会话立即失效，启用让停用前的旧会话不能复活。
    * 最后管理员保护（最小实现）：内置 admin 不可停用；不能停用当前登录的账号；停用后必须仍有启用的管理员。
+   * 创建接口已不再出管理员，后两条只对旧数据里已是 admin 的账号有意义。
    */
   setPlatformUserEnabled(userId: number, enabled: boolean, actorId: number): PlatformUserEnableResult {
     const users = this.users()

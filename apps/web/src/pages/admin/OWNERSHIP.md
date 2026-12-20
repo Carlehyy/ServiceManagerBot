@@ -1,19 +1,20 @@
 # 管理后台页面与字段归属
 
-平台分为平台工作区和管理员工作区，共用工号登录。平台侧沿用现有业务导航；管理员侧单独维护平台登录账号与用户反馈。
+平台分为平台工作区和管理员工作区，共用工号登录。平台侧沿用现有业务导航；管理员侧单独维护平台登录账号、用户反馈与共享知识库。
 
 | 工作区 / 分组 | 页面 | 路径 | 当前形态 | 目录 |
 |---|---|---|---|---|
-| 管理员 | 用户管理 | `/admin/users` | `admin` 专用：查看平台账号、添加员工、重置员工密码 | `platform-users/` |
+| 管理员 | 用户管理 | `/admin/users` | `admin` 专用：查看平台账号、添加员工（一律普通成员，没有角色选项）、重置员工密码；列表不含保留账号 `admin` 本身，也不承载助手共享 | `platform-users/` |
 | 管理员 | 用户反馈 | `/admin/feedback` | `admin` 专用：全量用户反馈收件箱，按处理状态与分类筛选、服务端分页（每页 20 条），详情弹窗查看提交人、完整描述与截图并标记已处理 / 待处理；侧栏入口显示待处理计数（>99 显示 99+） | `feedback/` |
+| 管理员 | 共享知识库 | `/admin/knowledge` | `admin` 专用：新建共享库，维护成员授权（「可读」或「可管理」，保存带版本号，他人改过即提示刷新）；只列共享库，状态分已就绪、待核对、数据异常，后两种不给授权入口。私人库不进入管理员界面，也没有接管或重置的入口 | `knowledge/` |
 | 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
-| 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏为当前成员可用助手与按助手过滤的多会话，右栏为持久消息、发送框与多问题 ASK 表单；支持新建会话、增量事件轮询、回答 ASK 与停止任务 | `digital-employee/` |
+| 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；右栏为持久消息、发送框与多问题 ASK 表单；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），建设中，本轮仅占位 | `coming-soon/` |
-| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践建设中，本轮仅占位；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
-| 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
+| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
+| 共享 | 知识治理 | `/knowledge` | 平台用户页，URL 不变：知识库列表首行固定「我的知识库」，其后是获授权的共享库（宽屏为表格，窄屏为逐条列表，开通 / 解锁 / 使用都在条目内）；私人库按需开通，凭独立口令解锁，30 分钟到期或退出登录即锁定；选中一个库后可检索片段、下载原文，资料列表同样宽屏为表格、窄屏为逐条列表（下载、删除在条目内），「可维护」的库另可上传与删除；共享库只列管理员明确授权给本人的库。服务端二次封装 WeKnora，候选实现，见 `docs/guides/knowledge.md` | `knowledge/` |
 | 共享 | 共享应用 | `/apps` | 普通成员创建团队表单/清单，配置字段、发布给团队，成员提交并查看共享记录；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；停止共享后，曾提交记录的成员仍可查看和管理自己的历史记录，但不能新增记录 | `shared-apps/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
-| 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机 | `users/` |
+| 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 直接打开对应弹窗 | `users/` |
 | 配置 | 外部集成 | `/integrations` | 管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理独立 MCP 密钥；仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
@@ -24,13 +25,22 @@
 
 | 文件 | 职责 |
 |---|---|
-| `DigitalEmployeePage.tsx` | 工作区取数与选择、会话创建、消息发送、ASK 回答、停止任务；切换会话丢弃过期请求；只在 `running` / `waiting_input` 时串行轮询事件 |
-| `DigitalEmployeeView.tsx` | ReUI Frame 双栏视图：可用助手、按助手过滤的历史会话、持久消息、发送框及各数据区三态 |
+| `DigitalEmployeePage.tsx` | 页面壳：组合下面三个 hook，双栏布局与窄屏单栏切换，重命名 / 删除对话框的开关与提交 |
+| `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
+| `useEmployeeStream.ts` | 消息快照、增量事件轮询（只在 `running` / `waiting_input` 时）、发送、排队发送、ASK 回答、停止、重命名与删除、复制整段对话；切换会话丢弃过期请求；其它活动会话存在时前台每 5 秒刷新列表并产出跨会话提醒。只依赖 `useEmployeeWorkspace`，不反向依赖 |
+| `useEmployeeDrafts.ts` | 输入草稿与排队消息，按用户名存 `sessionStorage` |
+| `employeeRoster.ts` | 名册纯函数：可用 / 已停用分组、排序（待我回答 → 有未读 → 最近活动）、搜索、能不能对话的判定与只读文案 |
+| `employeeInbox.ts` | 已读位置、未读判定、摘要文本与时间分组的纯函数 |
+| `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |
+| `EmployeeContacts.tsx` | 名册：搜索、助手行（可展开名下会话）、「新会话」、会话行、「已停用」折叠区；空名册显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
+| `DigitalEmployeeView.tsx` | 对话区：会话头（状态、上下文说明、「会话操作」菜单含复制对话、新建会话）、消息流、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
+| `ConversationDialogs.tsx` | 重命名会话的 `Dialog` 与删除会话的 `AlertDialog` |
 | `AskForm.tsx` | 多问题 ASK：文本、单行字符串、数字、布尔、单选与多选；必填和有限数值校验，统一提交 `answers: string[][]` |
 | `digitalEmployeeApi.ts` | 全部接口路径、请求体与响应类型；路径 ID 编码和中文错误归一 |
-| `digitalEmployeeFlow.ts` | 消息幂等去重、会话排序、状态映射、ASK 答案与多选顺序、时间格式化纯函数 |
+| `digitalEmployeeFlow.ts` | 消息幂等去重、会话排序与合并、状态映射、ASK 答案与多选顺序、时间格式化、接续提示识别、标题校验、重试原文推导、跨会话提醒去重、对话 Markdown 生成等纯函数 |
+| `digitalEmployeeController.ts` | 不依赖 React 的页面逻辑：已读位置与草稿的读写、地址栏参数、消息快照的对账与合并；hook 只做状态与副作用 |
 
-接口统一位于 `/api/admin/digital-employee`：`GET /agents` 返回当前成员可用助手；`GET/POST /conversations` 读取与创建会话；`GET/POST /conversations/:id/messages` 读取持久消息与发送文本；`GET /conversations/:id/events?after=<id>` 返回增量消息、ASK、状态和错误；`POST /conversations/:id/asks/:askId/answer` 提交结构化答案；`POST /conversations/:id/cancel` 停止当前任务。消息发送携带 `clientMessageId` 做幂等去重。ASK 问题含 `type`、`options`、`multiSelect`，单选/文本/数字/布尔每题最多一个字符串答案，多选按选项定义顺序返回多个值，未回答的选答题为空数组。
+接口统一位于 `/api/admin/digital-employee`：`GET /agents` 返回当前成员可见的助手（自己的与他人共享的，带启用状态与电脑在 / 不在）；`GET/POST /conversations` 读取与创建会话，`PATCH` / `DELETE /conversations/:id` 重命名与删除；`GET/POST /conversations/:id/messages` 读取持久消息与发送文本；`GET /conversations/:id/events?after=<id>` 返回增量消息、ASK、状态和错误；`POST /conversations/:id/asks/:askId/answer` 提交结构化答案；`POST /conversations/:id/cancel` 停止当前任务。消息发送携带 `clientMessageId` 做幂等去重。ASK 问题含 `type`、`options`、`multiSelect`，单选/文本/数字/布尔每题最多一个字符串答案，多选按选项定义顺序返回多个值，未回答的选答题为空数组。重试和复制不需要新接口：重试复用消息发送接口，复制前端用带回退的 `copyText` 和现有消息 / 提问数据完成。
 
 热点话题的数据区域自己负责三态：首次加载按真实版式铺 5 张时间轴骨架卡（左侧日期轴、右侧卡片）；出错时就地提示并可重试（固定短标题加原因说明，首载失败时数据区只有这一条提示；重试期间提示保持挂载、按钮禁用带加载指示，焦点不丢）；翻页时保留旧时间轴与分页，旧内容变淡，分页高亮跟随请求中的页（失败后也停在该页，重试即重发该页），翻页成功后回到时间轴顶部并把焦点交给第一个日期标题（失败时回到顶部并聚焦错误提示），改每页条数回到第 1 页。空页保留分页与返回路径，文案区分整站无内容与本页无内容。数据到达时整块淡入一次（200ms，只动透明度；系统减少动效时 150ms），首次到达不重复淡入（交给标签面板的揭示动效），不逐项飞入。数据区常驻一条读屏状态文案，按状态播报「正在加载」「已加载第 N 页，本页 M 条」「暂无热点话题 / 第 N 页暂无内容」，显示的是缓存数据时一并说明；错误由 Alert 自己播报，状态文案不重复。页脚在总数已确认时显示「第 N / M 页，共 T 条」，未确认时只显示「第 N 页，更早的内容翻页时加载」，且分页只开放到「当前页 + 1」这一前沿（末页按钮即再翻一页），不暴露估算出来的深页；显示的是上次取到的数据时另起一行说明。
 
@@ -40,13 +50,32 @@
 
 | 文件 | 职责 |
 |---|---|
-| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，另一个标签是建设中空态 |
+| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签下挂 `BestPracticesPanel` |
 | `community/hot-topics/HotTopicsPanel.tsx` | 热点话题数据区域的容器：请求、翻页与每页条数状态、三态切换、过期请求丢弃、翻页后回到顶部并移交焦点、读屏状态文案 |
 | `community/hot-topics/HotTopicsList.tsx` | 列表与分页的展示组件（无状态）：按日期分组后的整体版式、单条动态卡片与整卡外链、空页与分页 |
 | `community/hot-topics/HotTopicsTimeline.tsx` | 时间轴布局：左侧日期轴、右侧按浏览器本地日期分组的卡片流 |
 | `community/hot-topics/HotTopicsStates.tsx` | 首载的 5 张时间轴骨架卡、错误提示与重试、空态 |
 | `community/hot-topics/hotTopicsApi.ts`、`hotTopicsFormat.ts` | 接口类型与请求函数；时间、评分、徽章、页脚说明与读屏播报文案的纯函数 |
 | `community/hot-topics/hotTopicsMotion.ts` | 数据到达时的淡入类串 |
+
+优秀实践（`community/best-practices/`）是普通用户写帖子、发帖子、读帖子的完整链路。地址在标签下再分子路径（`bestPracticesRoute.ts` 解析）：`#best-practices` 全部帖子、`/mine` 我的帖子、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑；新建的帖子保存后用 `history.replaceState` 换成编辑地址，不新增浏览历史。作者编辑的始终是工作副本（草稿），读者只读到上一次发布的版本；草稿与已发布版本不一致时，作者在阅读页看到的是发布版本并有一条说明。保存的时序统一在 `postSaveFlow.ts`：1.5 秒防抖、单飞、同一篇帖子在别处被改过（409）时停下自动保存并由作者决定是否重新加载。
+
+| 文件 | 职责 |
+|---|---|
+| `best-practices/BestPracticesPanel.tsx` | 按地址切换列表、我的、写帖子、阅读、编辑五个子视图，切换时回到顶部 |
+| `best-practices/bestPracticesRoute.ts` | 地址解析与生成（纯函数） |
+| `best-practices/PostListPanel.tsx` | 列表（全部 / 我的）：搜索防抖与过期请求丢弃、分页、每页条数、行内操作菜单（编辑、发布或下线、删除） |
+| `best-practices/PostDetail.tsx` | 阅读页：首载骨架、不存在或无权查看的空态、作者可见的状态说明与操作入口、复制链接 |
+| `best-practices/PostBody.tsx` | 正文的只读渲染（纯函数）：按结构逐节点渲染，站外图片与可执行地址不渲染，正文文字不当 HTML |
+| `best-practices/PostEditorPage.tsx` | 写帖子与编辑页：加载、自动保存、发布、下线与删除的确认、版本冲突处理、离开页面前的提醒 |
+| `best-practices/PostEditor.tsx` | 富文本编辑器（Tiptap）：工具栏、链接弹层、文件的粘贴与拖放入口、上传任务的启停与失败处理 |
+| `best-practices/postEditorNodes.ts` | 编辑器扩展与节点视图：图片、音频、视频、上传占位块、标题（默认二级） |
+| `best-practices/postEditorUpload.ts` | 占位块的位置计算、上传任务的登记与对账、点击后的重试或移除（只依赖编辑器结构，不碰 DOM） |
+| `best-practices/postDoc.ts`、`postSaveFlow.ts`、`postUpload.ts`、`postsApi.ts`、`postFormat.ts` | 正文的紧凑格式与发布前检查、保存时序、媒体种类判定与上传、接口请求、状态文案（均为纯逻辑） |
+| `best-practices/postContentStyle.ts` | 正文排版：阅读页与编辑器共用一份（`DESIGN.md`「排版」里的长文阅读区例外），以及媒体块与上传占位的样式 |
+| `best-practices/PostConfirmDialog.tsx` | 下线与删除的确认弹窗：说明后果，失败时弹窗留着并显示原因 |
+
+服务端实现在 `apps/smbot/src/admin/community.ts`（接口：`/api/community/posts` 与 `/api/community/media`，只有作者能读写自己的草稿，读者只能读已发布的版本）、`community-store.ts`（SQLite 存储、媒体文件、配额与清理）和 `post-doc.ts`（正文的结构校验，与前端 `postDoc.ts` 同一口径，由 `postDocContract.test.ts` 用真实编辑器结构做契约测试）。
 
 | 旧地址 | 当前去向 |
 |---|---|
@@ -57,6 +86,34 @@
 | `/roles` | `/users`（`admin` 回到 `/admin/users`） |
 | `/models` | `/assistants`（`admin` 回到 `/admin/users`） |
 | `/community#feedback` | `/community` 默认标签（热点话题）；意见反馈已移至账户菜单弹窗 |
+
+## 知识治理（成员 `/knowledge` 与管理员 `/admin/knowledge`）
+
+两个页面共用 `knowledge/` 目录，接口与状态互不相通。产品口径、权限与隐私边界、部署与回退见 `docs/guides/knowledge.md`，环境变量见 `docs/guides/configuration.md`。知识治理目前是候选实现：没有在真实 WeKnora、Windows 真机和正式入口上验证过。
+
+### 知识治理页文件（`knowledge/`）
+
+| 文件 | 职责 |
+|---|---|
+| `knowledge/KnowledgePage.tsx` | 成员页：知识库表、选中库的检索与资料区、私人库的开通 / 解锁 / 锁定 / 修改口令、上传与删除。每条数据道带代次，切库、锁定、退出登录后在途请求一律作废；口令、检索词和内容只在内存里，不写浏览器存储、不进地址栏 |
+| `knowledge/MemberViews.tsx` | 成员页的展示部件（无状态）：知识库表、选中库的框架、检索面板、资料面板；各数据区自带骨架、可重试的错误与空态 |
+| `knowledge/MemberDialogs.tsx` | 成员页的弹窗：口令（开通 / 解锁 / 修改）、上传到共享库前的可见范围确认、删除的危险确认 |
+| `knowledge/memberApi.ts` | `/api/knowledge` 的接口封装与响应归一；只认同源登录会话，请求一律 `no-store`，服务端随错误返回的说明不进界面 |
+| `knowledge/memberFlow.ts` | 成员页纯逻辑：口令、文件与检索词校验，状态与文案映射，错误文案，请求代次 |
+| `knowledge/memberFiles.ts` | 调起系统文件选择框、把取回的原文交给浏览器保存 |
+| `knowledge/AdminKnowledgePage.tsx` | 管理员页：共享库列表与状态徽章、新建与授权的入口、三态 |
+| `knowledge/AdminKnowledgeDialogs.tsx` | 管理员页的弹窗：新建共享库、成员授权（含可搜索的添加成员选择器） |
+| `knowledge/adminKnowledgeApi.ts` | `/api/admin/knowledge/libraries` 的接口封装、列表归一与错误分类；返回不合契约时整份列表不显示 |
+| `knowledge/adminKnowledgeFlow.ts` | 管理员页的 reducer 与纯函数：授权草稿、版本号、冲突与待核对的锁定 |
+
+数据链路只有一条：前端 → `/api/knowledge/*`（成员）或 `/api/admin/knowledge/libraries*`（管理员）→ `apps/smbot/src/knowledge/` → WeKnora。服务端的 `upstream.ts` 是上游客户端，`store.ts` 是本地登记，`service.ts` 负责授权与状态，`routes.ts` 是路由；经 `http/server.ts` 装配，只挂在提供后台页面的那个监听上，不挂在管理 API 与回调监听上，浏览器不直连上游。
+
+成员接口：`GET /api/knowledge/libraries`；`POST /api/knowledge/private/open`、`/unlock`、`/lock`、`/change-passphrase`；`GET` 与 `POST /api/knowledge/libraries/:libraryId/documents`（上传是 `application/octet-stream` 原始请求体，文件名在 `X-Knowledge-Filename` 请求头）；`POST /api/knowledge/libraries/:libraryId/search`；`GET /api/knowledge/libraries/:libraryId/documents/:documentId/download`；`DELETE /api/knowledge/libraries/:libraryId/documents/:documentId`。管理接口：`GET` 与 `POST /api/admin/knowledge/libraries`，`PUT /api/admin/knowledge/libraries/:libraryId/grants`。
+
+- **授权是逐接口的**：所有知识接口只认浏览器登录会话，带 `Authorization` 头一律 `session_required`；成员接口要角色 `user`，管理接口要 `admin`。这是账号管理之外另一套按角色与资源归属逐次校验的接口，其余后台业务 API 的口径不变。
+- **安全入口**：现网数据模式下只认可 `SMBOT_WEKNORA_UI_ORIGIN` 对应的 HTTPS 入口，明文访问回 `secure_transport_required`；隔离自测放宽到回环明文。知识治理不新增监听或端口。
+- **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，只存库映射、授权与口令哈希；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
+- **界面口径**：两页都用 ReUI 的 Frame 与既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」就是成员界面上的「只读 / 可维护」。
 
 ## 工作区壳层与账户
 
@@ -84,7 +141,8 @@
 
 - `/admin/users` 和 `/users` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者按工号管控机器人消息入站。开户注册不会改变消息路由名单或创建 `adminBindings`。
 - 管理员手填工号、姓名和邮箱；平台生成初始或重置密码，只在本次操作结果中显示，由管理员私下交付员工。新建或重置后的账号须先改密。重置撤销该账号已有的 Web 登录会话；管理员自身仍从账户菜单改密。
-- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有两个页面：「账号管理 / 用户管理」与「反馈管理 / 用户反馈」（`/admin/feedback`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。
+- 管理员只有系统保留的 `admin` 一个：「添加用户」没有角色选项，一律创建普通成员，创建接口对显式的 `admin` 角色返回 400 `reserved_role`。用户管理的列表不列出 `admin` 本身（它不可重置、不可停用，密码经账户菜单自助修改），表格没有「角色」列；旧数据里已是 `admin` 角色的其他账号照常列出并标「管理员」，不自动降级。助手共享是所有者本人在「助手管理」的开关，管理员不参与，用户管理页不放共享入口。
+- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有三个页面：「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）与「知识管理 / 共享知识库」（`/admin/knowledge`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
 
 ## 权限配置与旧书签
 
@@ -93,6 +151,8 @@
 角色策略仍在运行时生效，但角色成员、助手绑定、行为提示与主动推送配置的界面已下线。在角色功能被正式删除前，角色分配与助手绑定由机主直接调 `PUT /api/admin/access-policy` 或修改配置完成，不再与人员名单共用界面草稿。
 
 助手管理负责登记有账号归属的电脑与助手：普通成员只管理、连接测试和使用自己的资源，管理员可管理全量。电脑只通过用户级 Daemon 接入，目标机不需要 OpenSSH Server：用户在「我的电脑」里输入名称，平台生成一条 PowerShell 安装命令，用户在自己的 Windows 电脑上执行后 Daemon 主动连接平台并出现在列表中。每台电脑显示在线 / 离线 / 已撤销三种状态，离线时保留默认标记与助手绑定；撤销后需重新配对，升级入口只在平台有更新包且电脑在线时出现。每位成员最多一台默认电脑，仅作为新建助手时的预选项。助手只支持 ZCode、CodeAgent 3.x、DeepSeek 三种预设，保存后默认停用；工作目录必填、不预填默认值，输入框旁的「浏览」可展开这台电脑的目录树逐级选择并回填，手输同样可用（网络共享路径只能手输）。Switch 启用和停用都需确认，启用只表示允许接收请求，不代表在线。独立「测试连接」Dialog 只执行 ACP `initialize` / `session/new`，不发 prompt，也不修改启用状态。每个助手可加密登记一组 WeLink AK/SK，但本期不接新的 WeLink 收发。共享角色只能绑定启用管理员账号名下的助手；旧机主私有登记示例、本机 / WSL 入口与 SSH 密钥、指纹流程已退役。
+
+助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（普通成员）为真，管理员一律为 false。纯 Bearer、管理员（包括其名下的助手）与非所有者都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；授权请求仍一律自动拒绝但不是系统级沙箱，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗，打开后清掉地址栏锚点，不自动提交。
 
 消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与角色派发 MCP 令牌（`smbmcp_`，经管理接口签发）互不通用，详见 `docs/guides/message-push.md`。
 
@@ -121,6 +181,7 @@
 | `users/AcpCwdInput.tsx` | 远程工作目录字段：手输输入框 + 「浏览」按钮 + 内嵌懒加载目录树，新增助手与「配置」两处共用；电脑离线时只有按钮禁用、手输不受影响，未选电脑时整项禁用 |
 | `users/acpDirectoryBrowser.ts` | 目录浏览纯逻辑：路径工具、状态机、按电脑串行的请求调度（429 退避）与 React hook；接口封装在 `users/acpWorkspace.ts` 的 `listHostDirectories` |
 | `users/AcpAgentConfigDialog.tsx` | 「查看配置」只读弹窗：展示某个 Agent 运行时在这台电脑上的用户级 MCP 与 Skill；只展示用户级（项目级随助手工作目录而定），未启用的 MCP 折叠，凭据只标记有无不展示内容；接口封装在 `users/acpWorkspace.ts` 的 `hostAgentConfig` |
+| `users/assistantDeepLink.ts` | 助手管理深链映射纯函数：`#computers` → 打开「我的电脑」，`#new` → 打开「新增助手」；未知锚点不触发动作，弹窗打开后由 `AssistantsPage` 清掉地址栏锚点 |
 
 ## 本轮下线的前端页面
 

@@ -440,6 +440,7 @@ describe('应用外壳', () => {
     expect(platformHtml).toContain('>外部集成</span>')
     expect(sidebar({ route: '/admin/users' })).not.toContain('返回平台工作区')
     expect(sidebar({ route: '/admin/feedback' })).not.toContain('返回平台工作区')
+    expect(sidebar({ route: '/admin/knowledge' })).not.toContain('返回平台工作区')
   })
 
   it('侧栏左上角是工作区名：两个工作区都显示「服务经理智能团队」，不带副标题', () => {
@@ -453,12 +454,12 @@ describe('应用外壳', () => {
     }
   })
 
-  it('管理员工作区只有账号与反馈两组入口：不提供平台页面入口；侧栏左下角留给账户入口', () => {
+  it('管理员工作区只有账号、反馈与知识管理三组入口：不提供平台页面入口；侧栏左下角留给账户入口', () => {
     const html = sidebar({ route: '/admin/users' })
     expect(html).toContain('aria-label="管理员工作区导航"')
-    for (const group of ['账号管理', '反馈管理']) expect(html).toContain(`aria-label="${group}"`)
-    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(2)
-    for (const entry of ['用户管理', '用户反馈']) expect(html).toContain(`>${entry}</span>`)
+    for (const group of ['账号管理', '反馈管理', '知识管理']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
+    for (const entry of ['用户管理', '用户反馈', '共享知识库']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('返回平台工作区')
     for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息路由', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
@@ -484,6 +485,13 @@ describe('应用外壳', () => {
     expect(sidebar({ route: '/admin/feedback', badges: { '/admin/feedback': 0 } })).not.toContain('待处理')
     // 平台工作区不显示管理员计数。
     expect(sidebar({ route: '/map', badges: { '/admin/feedback': 3 } })).not.toContain('条待处理')
+
+    // 共享知识库是管理员工作区的普通一级入口：当前页只有它标 aria-current，没有二级菜单。
+    const atKnowledge = sidebar({ route: '/admin/knowledge' })
+    expect(atKnowledge).toMatch(/aria-current="page"[^>]*>[\s\S]*?共享知识库/)
+    expect(atKnowledge.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(atKnowledge).not.toContain('nav-sub-admin-knowledge')
+    expect(atKnowledge).not.toContain('>知识治理</span>')
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
@@ -553,7 +561,7 @@ describe('应用外壳', () => {
   })
 
   it('顶栏：当前页面导航在最左，右侧从左到右是搜索与主题切换', () => {
-    const header = (route: '/map' | '/integrations' | '/admin/users' | '/admin/feedback', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
+    const header = (route: '/map' | '/integrations' | '/admin/users' | '/admin/feedback' | '/admin/knowledge', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(WorkspaceHeader, { route }, tools)
     ))
     const html = header('/map', [
@@ -585,6 +593,12 @@ describe('应用外壳', () => {
     expect(feedback).toContain('管理员工作区')
     expect(feedback).toContain('用户反馈')
     expect(feedback).not.toContain('平台工作区')
+    // 共享知识库同样归管理员工作区：面包屑是页名，不带搜索。
+    const knowledge = header('/admin/knowledge', createElement(ThemeToggle))
+    expect(knowledge).toContain('管理员工作区')
+    expect(knowledge).toContain('共享知识库')
+    expect(knowledge).not.toContain('平台工作区')
+    expect(knowledge).not.toContain('搜索页面或功能')
 
     // 外部集成属于平台工作区：面包屑仍是「平台工作区」，搜索照常挂载。
     const integrations = header('/integrations', [

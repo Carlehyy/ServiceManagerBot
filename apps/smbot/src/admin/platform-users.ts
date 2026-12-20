@@ -16,6 +16,7 @@ import { normalizePersonId } from "../validators.js"
 import { recordAdminAudit } from "./audit.js"
 import {
   AccountStoreError,
+  DEFAULT_USER,
   PLATFORM_EMAIL_MAX_LENGTH,
   PLATFORM_NAME_MAX_LENGTH,
   isSameOriginRequest,
@@ -57,6 +58,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/assistants/:id/welink-identity",
   "/api/admin/digital-employee/agents",
   "/api/admin/digital-employee/conversations",
+  "/api/admin/digital-employee/conversations/:id",
   "/api/admin/digital-employee/conversations/:id/messages",
   "/api/admin/digital-employee/conversations/:id/events",
   "/api/admin/digital-employee/conversations/:id/asks/:askId/answer",
@@ -177,6 +179,7 @@ const CREATE_REJECTIONS: Record<CreateRejectionCode, string> = {
   invalid_name: "姓名格式无效，拒绝创建",
   invalid_email: "邮箱格式无效，拒绝创建",
   invalid_role: "角色取值无效（只允许 admin / user），拒绝创建",
+  reserved_role: "管理员只有保留账号 admin 一个，拒绝新增管理员",
   employee_id_conflict: "工号已存在平台账号，拒绝创建",
 }
 
@@ -185,6 +188,7 @@ const CREATE_REJECTION_MESSAGES: Record<Exclude<CreateRejectionCode, "reserved_u
   invalid_name: `姓名必填，且不能超过 ${PLATFORM_NAME_MAX_LENGTH} 个字符`,
   invalid_email: `请输入有效且长度不超过 ${PLATFORM_EMAIL_MAX_LENGTH} 的邮箱`,
   invalid_role: "角色只允许 admin 或 user",
+  reserved_role: "管理员只有系统保留的 admin 一个账号，这里只能添加普通成员",
 }
 
 /**
@@ -227,7 +231,9 @@ export function registerPlatformUserRoutes(app: FastifyInstance, deps: PlatformU
 
   app.get(PLATFORM_USERS_PATH, { onRequest: platformUserGuard(deps, "platform-user-list") }, async (_req, reply) => {
     try {
-      return { users: deps.auth.listPlatformAccounts() }
+      // 这一页列的是管理员添加的普通成员。保留账号 admin 不是被管理的对象：它不可重置、不可停用，
+      // 密码只经账户菜单自助修改，所以不占一行；旧数据里已是 admin 角色的其它账号照常列出。
+      return { users: deps.auth.listPlatformAccounts().filter((account) => account.username !== DEFAULT_USER) }
     } catch (cause) {
       return storeError(reply, cause)
     }

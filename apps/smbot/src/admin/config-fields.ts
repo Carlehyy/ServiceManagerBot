@@ -76,3 +76,16 @@ export const RETIRED_CONFIG_KEYS: ReadonlySet<string> = new Set([
 export function isAdminConfigKey(key: string): boolean {
   return ADMIN_CONFIG_KEYS.has(key)
 }
+
+/**
+ * 只限进程环境变量的保留命名空间：WeKnora 知识治理的设置（上游地址、两把上游密钥、两个向量模型 ID、
+ * 后台入口 origin）只从环境变量读取，不属于 config.json / local.json。操作员误写进旧配置文件时，
+ * 通用配置接口既不回显也不接受——按整个命名空间判定，不逐项枚举，其中两项是上游密钥。
+ * Windows 的环境变量名不区分大小写，判定同样不区分。
+ */
+const RESERVED_ENV_CONFIG_PREFIX = "SMBOT_WEKNORA_"
+
+/** 该键是否落在只限环境变量的保留命名空间（大小写不敏感）。 */
+export function isReservedEnvConfigKey(key: string): boolean {
+  return key.toUpperCase().startsWith(RESERVED_ENV_CONFIG_PREFIX)
+}

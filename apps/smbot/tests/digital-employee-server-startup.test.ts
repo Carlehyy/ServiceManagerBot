@@ -21,7 +21,7 @@ import { createDigitalEmployeeRuntime } from "../src/admin/digital-employee.js"
 import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
 import type { DaemonListen } from "../src/config/daemon.js"
 import { ConfigLoader } from "../src/config/loader.js"
-import { startServers } from "../src/http/server.js"
+import { resolveDigitalEmployeeRuntimeOptions, startServers } from "../src/http/server.js"
 import type { XiaolubanUpstream } from "../src/integrations/upstream.js"
 import { CONFIG_DIR_NAME, runtimeDataPath } from "../src/paths.js"
 
@@ -220,5 +220,39 @@ describe("服务装配：同一个数字员工库的独占锁", () => {
 
     expect(conversationStatus(bare, "leftover-conversation")).toBe("interrupted")
     bare.close()
+  })
+})
+
+describe("服务装配：数字员工运行时的在线状态与空闲时长", () => {
+  const host = { id: "host-1", name: "合成电脑", kind: "daemon" as const, os: "windows" as const, ownerId: 1 }
+  const views = { "host-1": { state: "online" as const, lastSeenAt: null, daemonVersion: null, computerName: null, os: null, update: null, upgrade: null } }
+
+  it("没有接入服务时所有电脑按离线处理；有接入服务时名册读它的节点视图", () => {
+    const offline = resolveDigitalEmployeeRuntimeOptions({}, {}, undefined)
+    expect(offline.leaseIdleMs).toBeUndefined()
+    expect(offline.presence?.([host])).toEqual({})
+
+    const nodeViews = vi.fn(() => views)
+    const wired = resolveDigitalEmployeeRuntimeOptions({}, {}, { nodeViews })
+    expect(wired.presence?.([host])).toEqual(views)
+    expect(nodeViews).toHaveBeenCalledWith([host])
+  })
+
+  it("空闲时长取环境变量（秒），缺省或非法时用运行时默认值", () => {
+    expect(resolveDigitalEmployeeRuntimeOptions({}, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "90" }, undefined).leaseIdleMs).toBe(90_000)
+    expect(resolveDigitalEmployeeRuntimeOptions({}, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "  " }, undefined).leaseIdleMs).toBeUndefined()
+    expect(resolveDigitalEmployeeRuntimeOptions({}, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "0" }, undefined).leaseIdleMs).toBeUndefined()
+    expect(resolveDigitalEmployeeRuntimeOptions({}, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "90000" }, undefined).leaseIdleMs).toBeUndefined()
+    expect(resolveDigitalEmployeeRuntimeOptions({}, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "soon" }, undefined).leaseIdleMs).toBeUndefined()
+  })
+
+  it("隔离预览传入的选项覆盖生产的在线状态与空闲时长", () => {
+    const nodeViews = vi.fn(() => views)
+    const presence = vi.fn(() => ({ "host-1": { state: "offline" as const } }))
+    const options = resolveDigitalEmployeeRuntimeOptions({ digitalEmployeeOptions: { presence, leaseIdleMs: 15_000 } }, { SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC: "90" }, { nodeViews })
+    expect(options.leaseIdleMs).toBe(15_000)
+    expect(options.presence).toBe(presence)
+    expect(options.presence?.([host])).toEqual({ "host-1": { state: "offline" } })
+    expect(nodeViews).not.toHaveBeenCalled()
   })
 })

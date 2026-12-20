@@ -61,7 +61,7 @@ function testError(error: unknown): string {
 export type SecretsStatus = "ready" | "unavailable"
 
 /** welinkConfigured 为 null 表示凭据密文不可用、无法判断是否已配置，不能当成“未配置”。 */
-type ProfileView = AcpProfile & { welinkConfigured: boolean | null }
+type ProfileView = AcpProfile & { welinkConfigured: boolean | null; canShare: boolean }
 type SharedProfileView = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 interface View {
   status: string
@@ -84,6 +84,14 @@ function loadSecrets(store: AcpSecretStore): SecretDocument | null {
   } catch {
     return null
   }
+}
+
+/**
+ * 共享开关只认助手所有者本人的登录账号，而且管理员不参与助手共享：管理员既不能开关自己名下的，
+ * 也不能代管他人名下的；纯 Bearer 没有账号身份，同样不能开关。
+ */
+function canShareProfile(operator: AcpOperator, profile: { ownerId: number }): boolean {
+  return operator.userId !== null && !operator.isAdmin && profile.ownerId === operator.userId
 }
 
 /** 按操作人裁剪可见分区，并标出已配置 WeLink 凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
@@ -111,7 +119,11 @@ function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStor
     hosts,
     sharedProfiles,
     secretsStatus: secrets === null ? "unavailable" : "ready",
-    profiles: profiles.map((profile) => ({ ...profile, welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id) })),
+    profiles: profiles.map((profile) => ({
+      ...profile,
+      welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id),
+      canShare: canShareProfile(operator, profile),
+    })),
     offlineAgentIds: current.offlineAgentIds.filter((id) => ids.has(id)),
     daemon: daemon?.info() ?? DAEMON_UNAVAILABLE_INFO,
     nodes: daemon?.nodeViews(hosts) ?? {},
@@ -168,11 +180,13 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
     if (!existing) {
       const created = { ...profile }
       delete created.shared
+      delete created.canShare
       return created
     }
-    // 共享只能通过所有者专用开关修改；整份保存不接受请求中的共享状态。
+    // 共享只能通过所有者专用开关修改；canShare 是视图派生字段；整份保存不接受请求中的共享状态。
     const kept = { ...profile }
     delete kept.shared
+    delete kept.canShare
     return existing.shared === true ? { ...kept, shared: true } : kept
   })
   const mine = new Set(profiles.map((profile) => profile.id as string))
@@ -245,7 +259,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     if (current.status !== "ready") return reject(409, STALE)
     if (current.revision !== body.revision) return reject(409, CHANGED)
     const profile = current.profiles.find((item) => item.id === id)
-    if (access.operator.isAdmin || !profile || access.operator.userId === null || profile.ownerId !== access.operator.userId) return reject(404, NO_AGENT)
+    if (!profile || !canShareProfile(access.operator, profile)) return reject(404, NO_AGENT)
     const next = parseWorkspace({
       version: WORKSPACE_VERSION, hosts: current.hosts,
       profiles: current.profiles.map((item) => item.id === id ? { ...item, ...(body.shared ? { shared: true } : { shared: undefined }) } : item),

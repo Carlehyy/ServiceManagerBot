@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AssistantsBody, AssistantsPage } from './AssistantsPage'
 import { AcpWorkspaceProvider } from './AcpWorkspacePanels'
 import type { AcpWorkspaceView } from './acpWorkspace'
+import panelsSource from './AcpWorkspacePanels.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: {} }))
 vi.mock('./policyDraftContext', () => ({ usePolicyDraft: () => { throw new Error('助手页不得读取策略草稿') } }))
@@ -15,7 +16,7 @@ const workspace: AcpWorkspaceView = {
   nodes: { dev: { state: 'online', lastSeenAt: 1_700_000_000_000, daemonVersion: '1.2.0', computerName: 'DEV-PC', os: 'Windows 10.0.22631', update: null } },
   daemon: { enabled: true, pairingEnabled: true, serverUrl: 'wss://platform:8443', release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1024 }, disabledReason: null },
   presets: [{ id: 'zcode', name: 'ZCode', remote: true, installed: false }],
-  profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\work', model: 'demo/model', ownerId: 1, welinkConfigured: true }],
+  profiles: [{ id: 'writer', name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\work', model: 'demo/model', ownerId: 1, welinkConfigured: true, canShare: true }],
   sharedProfiles: [{ id: 'shared-review', name: '共享复核助手', preset: 'deepseek', hostName: '同事电脑', model: 'demo/shared', offline: false }],
   sharingEnabled: true,
 }
@@ -27,6 +28,36 @@ function render(data: AcpWorkspaceView) {
 }
 
 describe('独立助手清单', () => {
+  it('同事共享的助手标注「已共享」，并说明可以在数字员工里与它对话', () => {
+    const html = render(workspace)
+    expect(html).toMatch(/title="同事共享的助手：可以在「数字员工」里与它对话"[^>]*>已共享<\//)
+  })
+
+  it('开启共享前把后果说清楚：别人能和这台电脑上的助手对话（确认区只在待确认开启时出现）', () => {
+    const guard = panelsSource.indexOf('{pending === true &&')
+    const note = panelsSource.slice(guard, panelsSource.indexOf('{notice &&', guard))
+    expect(guard).toBeGreaterThan(0)
+    for (const text of ['全体成员可以在「数字员工」里和这个助手对话', '仍运行在你的电脑上', '使用你的 Agent 登录', '一律自动拒绝']) expect(note).toContain(text)
+    // 说明里不写内部路径、令牌一类的字样。
+    expect(note).not.toMatch(/token|secret|password|[A-Z]:\\/i)
+  })
+
+  it('共享开关跟着服务端给的 sharingEnabled / canShare 走；两者都不成立时（管理员、纯 Bearer、他人助手）只显示不可开关', () => {
+    // 组件不做角色判断：开关出不出只看服务端按当前账号派生的两个字段。
+    const own = { ...workspace.profiles[0]!, canShare: true }
+    const foreign = { ...own, id: 'foreign', name: '他人助手', ownerId: 2, canShare: false }
+    const ownerOnlyView = { ...workspace, sharingEnabled: false, agents: [{ id: own.id, name: own.name }, { id: foreign.id, name: foreign.name }], profiles: [own, foreign] }
+    const html = render(ownerOnlyView)
+    expect(html).toContain('aria-label="开启共享 写作助手"')
+    expect(html).toContain('仅所有者可共享')
+    expect(html.match(/aria-label="开启共享 /g) ?? []).toHaveLength(1)
+    expect(panelsSource).toContain('workspace.sharingEnabled !== true && profile.canShare !== true')
+    // 管理员与纯 Bearer 的视图两个字段都不成立：名下有助手、看得到共享助手，也只有只读标签。
+    const bearerView = render({ ...workspace, sharingEnabled: false, profiles: [{ ...own, canShare: false }] })
+    expect(bearerView).toContain('仅所有者可共享')
+    expect(bearerView.match(/aria-label="开启共享 /g) ?? []).toHaveLength(0)
+  })
+
   it('检索和电脑入口、新增入口位于表格上方，不出现本机、WSL、SSH 或策略内容', () => {
     const html = render(workspace)
     for (const text of ['搜索助手', '启用状态', '我的电脑', '新增助手']) {

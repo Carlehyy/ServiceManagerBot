@@ -29,7 +29,7 @@ const TOKEN = "synthetic-daemon-token"
 const NO_HOST = "电脑不存在或无权访问"
 const CHANGED = "主机或助手登记已变化，请刷新后重试"
 const OFFLINE_HOST = "这台电脑未连接，请确认 Daemon 正在运行"
-const DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系管理员"
+const DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系平台部署负责人"
 const PAIRING_BUSY = "待配对请求过多，请稍后再试"
 
 interface World {
@@ -255,12 +255,12 @@ describe("配对", () => {
     const missing = await noRelease.post(noRelease.admin, pairingUrl, { name: "新电脑" })
     expect(missing.statusCode).toBe(503)
     expect(missing.json()).toEqual({
-      ok: false, error: "平台缺少 Daemon 安装包（apps/smbot-daemon/release），请联系管理员先构建安装包", code: "daemon_release_unavailable",
+      ok: false, error: "平台缺少 Daemon 安装包，需由平台部署负责人先构建安装包", code: "daemon_release_unavailable",
     })
     const disabled = await setup({ daemon: false })
     const off = await disabled.post(disabled.admin, pairingUrl, { name: "新电脑" })
     expect(off.statusCode).toBe(503)
-    expect(off.json()).toEqual({ ok: false, error: "当前实例未启用 Daemon 接入，请联系管理员" })
+    expect(off.json()).toEqual({ ok: false, error: "平台尚未开通电脑接入，请联系平台部署负责人" })
     expectFailure(off.json())
   })
 })
@@ -436,7 +436,7 @@ describe("发起升级", () => {
       const response = await w.post(w.member, upgradeUrl("pc-a"), { revision: w.revision() })
       expect(response.statusCode).toBe(409)
       expect(response.json()).toEqual({
-        ok: false, error: "平台缺少 Daemon 安装包（apps/smbot-daemon/release），请联系管理员先构建安装包", code: "daemon_release_unavailable",
+        ok: false, error: "平台缺少 Daemon 安装包，需由平台部署负责人先构建安装包", code: "daemon_release_unavailable",
       })
     } finally {
       fake.close()

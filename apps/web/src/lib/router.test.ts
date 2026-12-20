@@ -23,8 +23,8 @@ describe('管理后台最小路由', () => {
     ])
   })
 
-  it('管理员工作区有两个独立入口：用户管理与用户反馈', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈']])
+  it('管理员工作区有三个独立入口：用户管理、用户反馈与共享知识库', () => {
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '共享知识库']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
   })
@@ -43,18 +43,23 @@ describe('管理后台最小路由', () => {
     }
   })
 
-  it('管理地址在身份未知时保留；确定角色后分流：admin 两个工作区都可达，普通用户的管理深链归平台', () => {
+  it('管理地址在身份未知时保留；确定角色后分流：admin 三个页面都可达，普通用户的管理深链归平台', () => {
     expect(normalizeRoute('/admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users')).toBe('/admin/users')
     expect(normalizeRoute('/admin/feedback')).toBe('/admin/feedback')
+    expect(normalizeRoute('/admin/knowledge')).toBe('/admin/knowledge')
     expect(normalizeRoute('/admin', 'admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users/', 'admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/feedback/', 'admin')).toBe('/admin/feedback')
+    expect(normalizeRoute('/admin/knowledge', 'admin')).toBe('/admin/knowledge')
+    expect(normalizeRoute('/admin/knowledge/', 'admin')).toBe('/admin/knowledge')
     expect(normalizeRoute('/admin', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/users', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/users/', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/feedback', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/feedback/', 'user')).toBe('/map')
+    expect(normalizeRoute('/admin/knowledge', 'user')).toBe('/map')
+    expect(normalizeRoute('/admin/knowledge/', 'user')).toBe('/map')
   })
 
   it('admin 只在管理员工作区内活动：平台深链、旧地址与未知路径都回用户管理并丢弃旧锚点', () => {
@@ -72,6 +77,11 @@ describe('管理后台最小路由', () => {
     // 管理员工作区的另一个页面原样可达，锚点保留。
     expect(resolveAuthorizedLocation(at('/admin/feedback?status=pending'), 'admin')).toEqual({
       route: '/admin/feedback', url: '/admin/feedback?status=pending', section: '',
+    })
+    // 共享知识库同属管理员工作区；管理员的深链停在原页，不会因为像平台页面而被送回用户管理。
+    expect(normalizeRoute('/knowledge', 'admin')).toBe('/admin/users')
+    expect(resolveAuthorizedLocation(at('/admin/knowledge?from=sidebar#grants'), 'admin')).toEqual({
+      route: '/admin/knowledge', url: '/admin/knowledge?from=sidebar#grants', section: 'grants',
     })
   })
 
@@ -113,6 +123,7 @@ describe('管理后台最小路由', () => {
     expect(isManagedPath('/admin')).toBe(true)
     expect(isManagedPath('/admin/users')).toBe(true)
     expect(isManagedPath('/admin/feedback')).toBe(true)
+    expect(isManagedPath('/admin/knowledge')).toBe(true)
     expect(isManagedPath('/docs')).toBe(false)
     expect(isManagedPath('/api/admin/whatever')).toBe(false)
   })
@@ -122,6 +133,8 @@ describe('管理后台最小路由', () => {
     expect(routeLabel('/users')).toBe('消息路由')
     expect(routeLabel('/admin/users')).toBe('用户管理')
     expect(routeLabel('/admin/feedback')).toBe('用户反馈')
+    expect(routeLabel('/admin/knowledge')).toBe('共享知识库')
+    expect(routeLabel('/knowledge')).toBe('知识治理')
   })
 })
 
@@ -166,8 +179,10 @@ describe('站内导航落点', () => {
   it('非 admin 点击或回退到管理深链时归平台，不保留管理锚点', () => {
     expect(resolveAuthorizedLocation(at('/admin/users#accounts'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
     expect(resolveAuthorizedLocation(at('/admin/feedback'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
+    expect(resolveAuthorizedLocation(at('/admin/knowledge'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
     expect(resolveNav(at('/admin/users#accounts'), at('/users'), 'user')).toEqual({ type: 'push', url: '/map', route: '/map', section: '' })
     expect(resolveNav(at('/admin/feedback'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
+    expect(resolveNav(at('/admin/knowledge'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
     expect(resolveNav(at('/admin/users'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
   })
 
@@ -176,6 +191,11 @@ describe('站内导航落点', () => {
     expect(resolveNav(at('/map'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
     expect(resolveNav(at('/admin/feedback'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
     expect(resolveNav(at('/admin/users'), at('/admin/feedback'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
+    // 共享知识库是管理员工作区的第三个页面；成员侧的知识治理不是管理员页面，点它回到用户管理。
+    expect(resolveNav(at('/admin/knowledge'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/knowledge', route: '/admin/knowledge', section: '' })
+    expect(resolveNav(at('/admin/feedback'), at('/admin/knowledge'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
+    expect(resolveNav(at('/knowledge'), at('/admin/knowledge'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
+    expect(resolveNav(at('/knowledge'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
     // 外部集成也是平台页面：管理员点它仍停在用户管理。
     expect(resolveNav(at('/integrations'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
   })

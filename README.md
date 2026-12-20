@@ -19,6 +19,7 @@
 | 即时推送 | `/推送 <工号> <内容>` 预览后 `/确认推送`，按角色 `push` 授权裁定 |
 | 管理后台 | 团队账号、电脑与助手配对、消息路由、数字员工对话、意见反馈、消息推送、会话记录、外部集成 |
 | Agent 通道 | 角色派发 MCP `send_message`；推送专用 MCP `/mcp/message-push` |
+| 知识治理 | 服务端二次封装 WeKnora：成员在 `/knowledge` 开通只属于自己的私人库，检索片段、下载原文，并使用获授权的共享库；管理员在 `/admin/knowledge` 建共享库、给成员授权。候选实现，尚未在真实 WeKnora、Windows 真机与现网验证，见 `docs/guides/knowledge.md` |
 
 定时任务、消息监听、旧 FAQ 工作台、自动修复、Pi / http / codeagent 后端、SSH 远程主机均已下线：命令只回固定文案，存量数据保留供回退。
 
@@ -32,6 +33,7 @@ Node  dist/smbot/index.js   TypeScript 单进程
    ├─ Agent                  ACP 助手路由；角色显式绑定，未绑定不回落
    ├─ Daemon 接入            独立监听（443 / TLS）、配对码与节点令牌、安装包下载与在线升级
    ├─ 业务                   CodeHub / OneBox / WIKI 查询、日志分析、协作、即时推送
+   ├─ 知识治理               候选：服务端经 HTTPS 调用 WeKnora，浏览器不直连
    ├─ 管理 API               与后台页面同进程；另有角色派发与消息推送两个 MCP 入口
    └─ 后台 UI                apps/web 的构建产物
         ↕                    Daemon 主动出站（wss）
@@ -64,6 +66,7 @@ npm run typecheck
 npm test
 npm run build
 npx tsx apps/smbot/tests/fixtures/acp-preview.ts   # 合成数据的隔离预览实例
+npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts   # 知识治理的隔离预览（先 build，合成上游）
 ```
 
 预览夹具用临时目录和空闲回环端口启动后台，不连接真实电脑。按终端提示用合成账号登录，自测后按 Ctrl+C 关闭。完整步骤与各开关见 `docs/guides/runbook.md`。
@@ -98,8 +101,8 @@ ServiceManagerBot/
 ├── README.md  DESIGN.md  CHANGELOG.md
 ├── apps/
 │   ├── smbot/                  # TypeScript 服务端（正式运行形态）
-│   │   ├── src/                # gateway/ acl/ session/ chat/ agent/ features/ admin/ bot/
-│   │   └── tests/              # 离线用例；fixtures/acp-preview.ts 是合成预览
+│   │   ├── src/                # gateway/ acl/ session/ chat/ agent/ features/ admin/ knowledge/ bot/
+│   │   └── tests/              # 离线用例；fixtures/ 下是合成预览（acp-preview、knowledge-preview）
 │   ├── smbot-daemon/           # 目标机 Daemon（Node SEA 单文件 EXE），仅 Windows
 │   └── web/                    # 管理后台（React + Vite + ReUI）
 ├── eabot_config/               # 配置与密钥（活配置、令牌不入库）
@@ -115,9 +118,9 @@ ServiceManagerBot/
 ## 配置与后台
 
 - 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
-- 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈。**平台用户**有作战地图、数字员工、待办事项、开放社区、知识治理、共享应用、消息路由、助手管理、外部集成 9 个页面。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
+- 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈、在 `/admin/knowledge` 管理共享知识库。**平台用户**有作战地图、数字员工、待办事项、开放社区、知识治理、共享应用、消息路由、助手管理、外部集成 9 个页面。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
 - 「共享应用」面向普通成员提供团队表单/清单：成员配置字段后发布，其他成员直接提交和查看记录；平台只托管结构化数据，不运行用户上传的代码或自带服务。
-- 后台业务 API 不按 `admin` / `user` 逐接口授权，平台用户共享大部分管理能力。只向获准承担这些能力的人发放平台账号。
+- 后台业务 API 不按 `admin` / `user` 逐接口授权，平台用户共享大部分管理能力。只向获准承担这些能力的人发放平台账号。知识治理是例外：它的接口按角色和资源归属逐次授权，拒绝全局 Bearer，私人库对管理员不可见，见 `docs/guides/knowledge.md`。
 - 前端组件只来自 ReUI（`apps/web/src/components/ui/` 与 `components/reui/`），缺组件用 `npm run reui -- add <名称>` 安装。设计规范是根目录 `DESIGN.md`，`apps/web/src/ui-conventions.test.ts` 是约定守卫。
 
 ## 文档
@@ -130,6 +133,7 @@ ServiceManagerBot/
 | `docs/guides/runbook.md` | 运行手册：自测、Daemon 接入、迁移、现网切换、回滚 |
 | `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
 | `docs/guides/configuration.md` | 配置项与环境变量 |
+| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库的独立口令与权限边界、WeKnora 工作区密钥、HTTPS 入口、投产门槛（候选实现） |
 | `docs/guides/服务经理智能团队使用指南.md` | 面向成员的使用指南与聊天命令 |
 | `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
 

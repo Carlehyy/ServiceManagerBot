@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { BookCheck, Flame } from 'lucide-react'
-import { EmptyState } from '@/components/layout'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
-import { ROUTE_ICONS } from '@/lib/nav'
 import { cn } from '@/lib/utils'
+import { BestPracticesPanel } from './best-practices/BestPracticesPanel'
 import { HotTopicsPanel } from './hot-topics/HotTopicsPanel'
 
 /**
  * 开放社区（/community）：页内标签切换热点话题与优秀实践。
  * 不配侧栏二级菜单，也不设页头：页面名已在顶栏面包屑里，页内只给读屏软件留一个一级标题。
- * 标签 id 同时是地址栏锚点（如 /community#best-practices）。
- * 热点话题展示动态列表，优秀实践仍保留建设中的空态。
+ * 标签 id 同时是地址栏锚点（如 /community#best-practices）；优秀实践里还有页内子地址（如 #best-practices/mine），
+ * 同样选中这个标签，由 BestPracticesPanel 自己解析。
+ * 热点话题展示动态列表，优秀实践是大家写帖子、看帖子的地方。
  * 意见反馈已改为账户菜单里的弹窗（见 components/FeedbackDialog.tsx），旧 #feedback 深链落到默认标签。
  */
 /**
@@ -56,8 +56,6 @@ export function CommunityPage() {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }, [tab])
 
-  const PageIcon = ROUTE_ICONS['/community']
-
   return <>
     <h1 className="sr-only">开放社区</h1>
     <Tabs
@@ -71,13 +69,12 @@ export function CommunityPage() {
           <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
         </TabsTrigger>)}
       </TabsList>
-      {COMMUNITY_TABS.map(({ id, label }) => <TabsContent key={id} value={id} className={cn(switched && TAB_PANEL_REVEAL)}>
-        {id === 'hot-topics' ? <HotTopicsPanel /> : <EmptyState
-          icon={<PageIcon />}
-          title="新功能尚未开放"
-          desc={`${label}正在建设中，上线后将在此提供。`}
-        />}
-      </TabsContent>)}
+      <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
+        <HotTopicsPanel />
+      </TabsContent>
+      <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
+        <BestPracticesPanel />
+      </TabsContent>
     </Tabs>
   </>
 }

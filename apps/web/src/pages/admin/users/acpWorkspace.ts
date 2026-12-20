@@ -89,7 +89,7 @@ export type AcpProfileInput = {
   model?: string
   shared?: boolean
 }
-export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null }
+export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null; canShare: boolean }
 export type AcpSharedProfile = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 export type AcpPresetView = { id: string; name: string; remote: boolean; installed: boolean }
 export type AcpEnvironment = {
@@ -576,12 +576,15 @@ export function acpUpgradeNotice(node?: AcpNodeState | null, wait?: AcpUpgradeWa
   return null
 }
 
-/** 后端只给机器码时（error 字段是代码而不是句子）换成的中文说明；后端给了中文句子时直接用后端的。 */
+/**
+ * 后端只给机器码时（error 字段是代码而不是句子）换成的中文说明；后端给了中文句子时直接用后端的。
+ * 开通接入、检查证书是平台所在主机的部署事项，要找的是平台部署负责人；后台的管理员账号改不了这些。
+ */
 const DAEMON_ERROR_TEXT: Record<string, string> = {
-  daemon_disabled: '平台未启用 Daemon 接入，请联系管理员。',
+  daemon_disabled: '平台尚未开通电脑接入，请联系平台部署负责人。',
   daemon_host_offline: '这台电脑未连接，请确认 Daemon 正在运行。',
   daemon_release_unavailable: '平台还没有可用的 Daemon 升级包。',
-  daemon_tls_unavailable: '接入证书不可用，请联系管理员检查配置目录。',
+  daemon_tls_unavailable: '接入证书不可用，请联系平台部署负责人检查配置目录。',
   daemon_up_to_date: '这台电脑的 Daemon 已是最新版本。',
   daemon_busy: '这台电脑正在执行其他任务，请稍后再试。',
 }
@@ -600,7 +603,7 @@ export function daemonErrorText(error: unknown, fallback: string): string {
   const code = error.code ?? message
   if (code && DAEMON_ERROR_TEXT[code]) return DAEMON_ERROR_TEXT[code]
   if (error.status === 429) return '待配对请求太多，请稍后再试。'
-  if (error.status === 503) return '平台未启用 Daemon 接入，请联系管理员。'
+  if (error.status === 503) return '平台尚未开通电脑接入，请联系平台部署负责人。'
   return errorText(error, fallback)
 }
 

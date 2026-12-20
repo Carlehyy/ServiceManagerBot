@@ -1,4 +1,4 @@
-import type { DigitalEmployeeAgent, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
+import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
 export type ReadPositions = Record<string, string>
 
@@ -38,37 +38,6 @@ export function matchesEmployeeConversation(item: DigitalEmployeeConversation, q
 export function firstUnread(messages: DigitalEmployeeMessage[], readId: string) {
   const after = messages.findIndex(message => message.id === readId)
   return messages.find((message, index) => index > after && message.role === 'assistant' && message.status !== 'running')?.id
-}
-
-/** 会话列表已按最近活动降序。同一联系人下优先定位待答、未读，最后才是最近会话。 */
-export function employeeContacts(agents: DigitalEmployeeAgent[], conversations: DigitalEmployeeConversation[], positions: ReadPositions) {
-  const byAgent = new Map<string, DigitalEmployeeConversation[]>()
-  for (const item of conversations) {
-    const list = byAgent.get(item.agentId)
-    if (list) list.push(item)
-    else byAgent.set(item.agentId, [item])
-  }
-  return agents.map(agent => {
-    const history = byAgent.get(agent.id) ?? []
-    const waiting = history.find(item => item.status === 'waiting_input')
-    const unread = history.filter(item => hasUnread(item, positions))
-    const running = history.some(item => item.status === 'running')
-    return { agent, history, unread, waiting, running, recent: history[0] }
-  }).sort((a, b) => (b.recent?.updatedAt ?? 0) - (a.recent?.updatedAt ?? 0))
-}
-
-export type EmployeeContact = ReturnType<typeof employeeContacts>[number]
-
-/** 先匹配姓名；命中历史标题或摘要时，直接打开命中的那一段会话。 */
-export function matchEmployeeContact(contact: EmployeeContact, query: string, unreadOnly: boolean) {
-  const { agent, history, unread, waiting, recent } = contact
-  if (unreadOnly && !unread.length) return null
-  const term = query.trim().toLowerCase()
-  if (!term || agent.name.toLowerCase().includes(term)) {
-    return { target: unreadOnly ? unread[0] : waiting ?? unread[0] ?? recent, matched: false }
-  }
-  const target = (unreadOnly ? unread : history).find(item => matchesEmployeeConversation(item, term))
-  return target ? { target, matched: true } : null
 }
 
 function day(date: Date) {

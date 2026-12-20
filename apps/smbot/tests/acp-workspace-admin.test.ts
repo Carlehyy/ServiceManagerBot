@@ -329,7 +329,8 @@ describe("工作区视图里的 Daemon 状态", () => {
     const view = await w.get(w.member)
     expect(view.statusCode).toBe(200)
     expect(view.json().daemon).toEqual(DAEMON_UNAVAILABLE_INFO)
-    expect(view.json().daemon).toEqual({ enabled: false, pairingEnabled: false, serverUrl: null, release: null, disabledReason: expect.stringContaining("未启用") })
+    // 说明把人指向平台部署负责人：开通接入是部署事项，后台的管理员账号改不了。
+    expect(view.json().daemon).toEqual({ enabled: false, pairingEnabled: false, serverUrl: null, release: null, disabledReason: expect.stringContaining("平台部署负责人") })
     expect(view.json().nodes).toEqual({})
   })
 

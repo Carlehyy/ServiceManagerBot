@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { AddPlatformUserDialog } from './AddPlatformUserDialog'
 import { OneTimePasswordDialog, type OneTimeCredential } from './OneTimePasswordDialog'
 import {
-  createPlatformUser, listPlatformUsers, platformUserErrorMessage, resetPlatformUserPassword, setPlatformUserEnabled,
+  createPlatformUser, listPlatformUsers, managedAccounts, platformUserErrorMessage, resetPlatformUserPassword, setPlatformUserEnabled,
   type CreatePlatformUserInput, type PlatformAccount,
 } from './platformUsersApi'
 import { PlatformUsersTable, type AccountActionPending } from './PlatformUsersTable'
@@ -230,9 +230,11 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
       ? { kind: enabledTarget.enabled ? 'disable' : 'enable', id: enabledTarget.id }
       : null
   const actionsLocked = createBusy || resetBusy || enabledBusy
+  // 这一页只列管理员添加的成员：保留账号 admin 不占一行（服务端同样不返回它）。
+  const users = managedAccounts(list.users)
 
   return <div className="flex flex-col gap-4">
-    <PageHead title="用户管理" desc="管理平台登录账号：开通、角色、启用状态与密码重置。" right={
+    <PageHead title="用户管理" desc="管理平台登录账号：开通、启用状态与密码重置。" right={
       <Button type="button" variant="outline" disabled={listBusy} onClick={() => void loadUsers()}>
         {listBusy ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新
       </Button>
@@ -244,7 +246,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <FrameTitle role="heading" aria-level={2}>平台账号</FrameTitle>
-              {list.loaded && <Badge variant="outline">{list.users.length} 个账号</Badge>}
+              {list.loaded && <Badge variant="outline">{users.length} 个账号</Badge>}
             </div>
             <FrameDescription>这里仅管理平台登录资格，不改变消息路由名单或权限策略。</FrameDescription>
           </div>
@@ -279,14 +281,14 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
           </Button></AlertAction>
         </Alert>
       </FramePanel>}
-      {list.loaded && list.users.length === 0 && <FramePanel>
+      {list.loaded && users.length === 0 && <FramePanel>
         <EmptyState title="暂无平台用户" desc="创建第一个平台登录账号，初始密码由服务端生成。"
           action={<Button type="button" size="sm" disabled={actionsLocked} onClick={openCreate}>
             <UserPlus data-icon="inline-start" />添加用户
           </Button>} />
       </FramePanel>}
-      {list.users.length > 0 && <FramePanel className="p-0">
-        <PlatformUsersTable users={list.users} currentUsername={currentUsername} pending={pending}
+      {users.length > 0 && <FramePanel className="p-0">
+        <PlatformUsersTable users={users} currentUsername={currentUsername} pending={pending}
           onReset={requestReset} onToggleEnabled={requestToggleEnabled} />
       </FramePanel>}
     </Frame>

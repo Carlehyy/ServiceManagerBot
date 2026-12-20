@@ -4,16 +4,32 @@ import type { ManagedAgent } from "../agent/acp/registry.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
 import { DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
+import { recordAdminAudit } from "./audit.js"
 import { log } from "../logger.js"
 
 const MAX_TEXT = 12_000
+const MAX_TITLE = 120
 const POLL_MAX = 200
 const RUN_TIMEOUT_MS = 10 * 60_000
 const MAX_ACTIVE_RUNS = 4
+/** 单个成员同时进行的运行上限：共享助手对全队开放后，避免一个人占满全部运行名额。 */
+const MAX_ACTIVE_RUNS_PER_USER = 2
 /** 回复正文边生成边展示的节流间隔：页面约 1.2 秒轮询一次，更频繁的保存没有收益。 */
 const PARTIAL_FLUSH_MS = 600
+/**
+ * 冷会话接续上下文：新开 agent 会话时，把本会话此前的对话记录随本次消息一并带给助手。
+ * 只带回有正文的完整消息（失败、中断的回复正文是提示语，不能当作助手说过的话）。
+ */
+const REPLAY_SCAN = 40
+const REPLAY_MAX_MESSAGES = 20
+const REPLAY_MAX_CHARS = 16_000
+const REPLAY_MESSAGE_CHARS = 4_000
+/** 会话上下文租约的空闲保留时长与上限：与消息侧的会话空闲时长同一量级，丢掉的租约由上面的接续兜底。 */
+const DEFAULT_LEASE_IDLE_MS = 30 * 60_000
+const DEFAULT_MAX_LEASES = 16
 const NO_CONVERSATION = "会话不存在或无权访问"
 const NO_AGENT = "助手不存在或无权访问"
+const HOST_OFFLINE = "助手所在电脑当前未连接"
 /** 数值答案的严格十进制写法：不带首尾空白、正号、指数或十六进制前缀；小数写法的小数点两侧都必须有数字。 */
 const DECIMAL_TEXT = /^-?\d+(?:\.\d+)?$/
 const INTEGER_TEXT = /^-?\d+$/
@@ -21,32 +37,65 @@ const MESSAGE_ROLES: ReadonlySet<string> = new Set(["user", "assistant", "system
 const MESSAGE_STATUSES: ReadonlySet<string> = new Set(["complete", "running", "failed", "interrupted"])
 const CONVERSATION_STATUSES: ReadonlySet<string> = new Set(["idle", "running", "waiting_input", "interrupted"])
 
-type ActiveRun = { controller: AbortController; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string }>; done: Promise<void> | null }
+/**
+ * 平台自己拒绝继续这一轮：开跑前后发现助手已停用、被取消共享或配置发生变化。
+ * 文案是平台写的、不含内部细节，可以直接作为失败原因给用户看。
+ */
+class RunRefusedError extends Error {}
+
+type ActiveRun = { controller: AbortController; ownerId: number; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string }>; done: Promise<void> | null }
 type ConversationLease = { connection: AcpConnection; sessionId: string; fingerprint: string; lastUsed: number }
+
+/** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），这里只读 state 供名册显示与发送前拦截。 */
+export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
+
+export interface DigitalEmployeeRuntimeOptions {
+  /**
+   * 电脑在线状态来源。没有接线（独立测试）时为 undefined：名册不带在线状态、发送前不做拦截，
+   * 连不连得上仍由真实连接的结果决定。
+   */
+  presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence
+  /** 会话上下文租约的空闲保留时长（毫秒），默认 30 分钟。 */
+  leaseIdleMs?: number
+  /** 同时保留的租约上限（全平台），默认 16。 */
+  maxLeases?: number
+}
 
 export interface DigitalEmployeeRuntime {
   store: DigitalEmployeeStore
   runs: Map<string, ActiveRun>
   leases: Map<string, ConversationLease>
+  readonly leaseIdleMs: number
+  readonly maxLeases: number
+  readonly presence: ((hosts: readonly ManagedAgent["host"][]) => HostPresence) | undefined
   close(): Promise<void>
 }
 
-export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore): DigitalEmployeeRuntime {
+function positiveNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, options: DigitalEmployeeRuntimeOptions = {}): DigitalEmployeeRuntime {
   const runs = new Map<string, ActiveRun>()
   const leases = new Map<string, ConversationLease>()
+  const leaseIdleMs = positiveNumber(options.leaseIdleMs, DEFAULT_LEASE_IDLE_MS)
+  // 配置的空闲时长很短时（隔离预览用它验收「断档续聊」）巡检跟着加密，否则过期租约要等到下一分钟才回收。
   const reclaimTimer = setInterval(() => {
     const now = Date.now()
     for (const [id, lease] of leases) {
       if (runs.has(id)) continue
-      if (!lease.connection.alive || now - lease.lastUsed > 5 * 60_000) {
+      if (!lease.connection.alive || now - lease.lastUsed > leaseIdleMs) {
         lease.connection.close()
         leases.delete(id)
       }
     }
-  }, 60_000)
+  }, Math.min(60_000, Math.max(1_000, Math.floor(leaseIdleMs / 2))))
   reclaimTimer.unref()
   return {
     store, runs, leases,
+    leaseIdleMs,
+    maxLeases: Math.floor(positiveNumber(options.maxLeases, DEFAULT_MAX_LEASES)),
+    presence: options.presence,
     async close() {
       clearInterval(reclaimTimer)
       for (const run of runs.values()) { run.controller.abort(); run.connection?.close() }
@@ -55,6 +104,59 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore): Digit
       runs.clear()
       leases.clear()
     },
+  }
+}
+
+/** 该成员能否与这个助手对话：助手已启用，且是自己的或所有者显式共享的。登记表不可用时表为空，自然为否。 */
+function usableBy(agent: ManagedAgent | undefined, userId: number): agent is ManagedAgent {
+  return agent !== undefined && !agent.offline && (agent.ownerId === userId || agent.profile.shared === true)
+}
+
+/** 该成员能否看到这个助手（含已停用的）：自己的或共享的。名册、会话列表与新建会话共用这一条。 */
+function visibleTo(agent: ManagedAgent | undefined, userId: number): agent is ManagedAgent {
+  return agent !== undefined && (agent.ownerId === userId || agent.profile.shared === true)
+}
+
+/** 助手还有自己的会话、但不能再对话时的说明：自己的助手指向助手管理，共享的助手区分停用与取消共享。 */
+function unavailableText(agent: ManagedAgent, userId: number): string {
+  if (agent.ownerId === userId) return "助手已停用，可在助手管理中重新启用后继续对话"
+  // 共享助手先看还共不共享：取消共享会让它从名册里消失，这时再说「已停用」会让人去等所有者重新启用。
+  return agent.profile.shared === true ? "助手已被所有者停用，这个会话只能查看" : "助手已被所有者取消共享，这个会话只能查看"
+}
+
+/**
+ * 冷会话接续上下文：把锚点之前的对话记录折成一段前缀，随本次消息一起发给助手。
+ * 由新到旧取有正文的完整消息，单条超长截断，合计不超预算；没有可用记录时返回 null（会话首条消息）。
+ */
+export function continuationPrefix(messages: readonly EmployeeMessage[]): { prompt: string; turns: number } | null {
+  const picked: Array<{ role: "user" | "assistant"; text: string }> = []
+  let chars = 0
+  for (const message of messages) {
+    if (picked.length >= REPLAY_MAX_MESSAGES) break
+    if ((message.role !== "user" && message.role !== "assistant") || message.status !== "complete") continue
+    const text = message.content.trim()
+    if (!text) continue
+    const points = Array.from(text)
+    const clipped = points.length > REPLAY_MESSAGE_CHARS ? points.slice(0, REPLAY_MESSAGE_CHARS).join("") + "…" : text
+    // 最新的一条总是带上（哪怕它自己就到预算）；之后的条目放不下就停，更早的不再回看。
+    if (picked.length && chars + clipped.length > REPLAY_MAX_CHARS) break
+    picked.push({ role: message.role, text: clipped })
+    chars += clipped.length
+  }
+  if (!picked.length) return null
+  const turns = picked.filter(item => item.role === "user").length
+  const lines = picked.reverse().map(item => `${item.role === "user" ? "用户" : "助手"}：${item.text}`)
+  return {
+    turns,
+    prompt: [
+      "以下是你在本次会话中更早的对话记录，仅用于接续上下文。不要复述或总结这段记录，直接回应「记录结束」之后用户的最新消息。",
+      "【此前对话记录】",
+      ...lines,
+      "【记录结束】",
+      // 记录与最新消息之间空一行：调用方直接把本次消息接在后面。
+      "",
+      "",
+    ].join("\n"),
   }
 }
 
@@ -76,27 +178,53 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { userId: req.authUser.id }
   }
 
-  function ownConversation(req: FastifyRequest, reply: FastifyReply, id: string) {
+  /**
+   * 会话访问范围：会话必须是本人的，助手必须仍在登记表里。助手已删除或登记表不可读时按「不存在」处理，
+   * 不区分是哪一种。usable 表示现在还能不能跟这个助手对话：不能时（已停用、已被取消共享）历史仍可读、
+   * 可重命名、可删除，只有发送与回答被拒绝。
+   */
+  function conversationScope(req: FastifyRequest, reply: FastifyReply, id: string) {
     const who = operator(req, reply)
     if (!who) return null
     const conversation = store.get(id, who.userId)
-    if (!conversation || conversation.ownerId !== who.userId) {
+    const agent = conversation ? registry.catalog().agents.get(conversation.agentId) : undefined
+    if (!conversation || !agent) {
       reply.code(404).send({ ok: false, error: NO_CONVERSATION }); return null
     }
-    const agent = registry.catalog().agents.get(conversation.agentId)
-    if (!agent || agent.ownerId !== who.userId) {
-      reply.code(404).send({ ok: false, error: NO_CONVERSATION }); return null
-    }
-    return { who, conversation, agent }
+    return { who, conversation, agent, usable: usableBy(agent, who.userId) }
+  }
+
+  /** 这台助手所在电脑是否明确连不上；没有在线状态来源（独立测试）或状态未知时不拦，交给真实连接的结果。 */
+  function hostOffline(agent: ManagedAgent): boolean {
+    const state = runtime.presence?.([agent.host])?.[agent.host.id]?.state
+    return state === "offline" || state === "revoked"
+  }
+
+  /** 中止会话的活动运行并丢弃它的租约，等本轮收尾写库完成。 */
+  async function stopRun(conversationId: string): Promise<void> {
+    const active = activeRuns.get(conversationId)
+    if (!active) return
+    active.controller.abort()
+    active.connection?.close()
+    const lease = leases.get(conversationId)
+    lease?.connection.close()
+    leases.delete(conversationId)
+    await active.done
   }
 
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
     const who = operator(req, reply)
     if (!who) return
-    const agents = [...registry.catalog().agents.values()]
-      .filter(agent => agent.ownerId === who.userId)
-      .map(agent => ({ id: agent.id, name: agent.name, description: agent.profile.preset, offline: agent.offline }))
-    return { agents }
+    const visible = [...registry.catalog().agents.values()].filter(agent => visibleTo(agent, who.userId))
+    const presence = visible.length ? runtime.presence?.(visible.map(agent => agent.host)) : undefined
+    return {
+      agents: visible.map(agent => ({
+        id: agent.id, name: agent.name, description: agent.profile.preset,
+        shared: agent.ownerId !== who.userId, enabled: !agent.offline,
+        // 电脑是否在线只给「在 / 不在」这一个事实，不带电脑名、目录或凭据状态。
+        online: presence?.[agent.host.id]?.state === "online",
+      })),
+    }
   })
 
   app.get("/api/admin/digital-employee/conversations", async (req, reply) => {
@@ -105,8 +233,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const query = req.query as { agentId?: unknown }
     const agentId = typeof query.agentId === "string" ? query.agentId : undefined
     const { agents } = registry.catalog()
+    // 已停用的助手仍有只读历史；被取消共享或已删除的助手从列表里消失，会话数据保留，重新共享后回来。
     const conversations = store.list(who.userId).filter(item => !agentId || item.agentId === agentId)
-      .filter(item => agents.get(item.agentId)?.ownerId === who.userId)
+      .filter(item => visibleTo(agents.get(item.agentId), who.userId))
     return { conversations }
   })
 
@@ -116,15 +245,41 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const body = (req.body ?? {}) as { agentId?: unknown; title?: unknown }
     const agentId = typeof body.agentId === "string" ? body.agentId : ""
     const agent = registry.catalog().agents.get(agentId)
-    if (!agent || agent.ownerId !== who.userId) return reply.code(404).send({ ok: false, error: NO_AGENT })
-    if (agent.offline) return reply.code(409).send({ ok: false, error: "助手所在电脑当前未连接" })
-    const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 120) : "新会话"
+    if (!visibleTo(agent, who.userId)) return reply.code(404).send({ ok: false, error: NO_AGENT })
+    if (agent.offline) {
+      return reply.code(409).send({ ok: false, code: "assistant_disabled", error: agent.ownerId === who.userId ? "助手已停用，可在助手管理中重新启用" : "助手已被所有者停用" })
+    }
+    if (hostOffline(agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
+    const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, MAX_TITLE) : "新会话"
     // 没有指定标题时，如果这个助手下已经有一个还没发过消息的会话，直接回到它，不再新建一个空的「新会话」。
     return { conversation: title === "新会话" ? (store.findEmpty(who.userId, agentId) ?? store.create(who.userId, agentId, title)) : store.create(who.userId, agentId, title) }
   })
 
+  app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
+    const scope = conversationScope(req, reply, req.params.id)
+    if (!scope) return
+    const body = (req.body ?? {}) as { title?: unknown }
+    const title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : ""
+    if (!title || Array.from(title).length > MAX_TITLE || /\u0000/.test(title)) {
+      return reply.code(400).send({ ok: false, error: `会话标题须为 1 至 ${MAX_TITLE} 个字符` })
+    }
+    // 标题是本人会话的私人命名：后写覆盖，不带版本号，也不动更新时间与列表排序。
+    const conversation = store.rename(scope.conversation.id, scope.who.userId, title)
+    if (!conversation) return reply.code(404).send({ ok: false, error: NO_CONVERSATION })
+    return { conversation }
+  })
+
+  app.delete<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
+    const scope = conversationScope(req, reply, req.params.id)
+    if (!scope) return
+    // 先停掉可能在跑的这一轮并等它收尾，再删记录：中途不会有写库把已删除的会话又写回来。
+    await stopRun(scope.conversation.id)
+    if (!store.delete(scope.conversation.id, scope.who.userId)) return reply.code(404).send({ ok: false, error: NO_CONVERSATION })
+    return { ok: true }
+  })
+
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
-    const scope = ownConversation(req, reply, req.params.id)
+    const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const { id, status } = scope.conversation
     return {
@@ -136,7 +291,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
 
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/api/admin/digital-employee/conversations/:id/events", async (req, reply) => {
-    const scope = ownConversation(req, reply, req.params.id)
+    const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const afterValue = req.query.after ?? "0"
     // after=latest 只定位游标：取本会话当前最大事件 id，下面按该游标取事件（此刻为空），调用方据此从现在开始轮询而不重放历史。
@@ -150,7 +305,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
 
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
-    const scope = ownConversation(req, reply, req.params.id)
+    const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const body = (req.body ?? {}) as { clientMessageId?: unknown; text?: unknown }
     const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : ""
@@ -160,22 +315,29 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     const prior = store.findClientMessage(scope.conversation.id, clientMessageId)
     if (prior) return { message: publicMessage(prior), conversation: scope.conversation }
+    // 助手停用后不再开新的运行（在途的那一轮照常收尾或由本人停止）；历史仍可读。
+    if (!scope.usable) return reply.code(409).send({ ok: false, code: "assistant_unavailable", error: unavailableText(scope.agent, scope.who.userId) })
     if (scope.conversation.status === "running" || scope.conversation.status === "waiting_input") {
       return reply.code(409).send({ ok: false, error: "该会话已有未完成的助手运行" })
     }
     if (activeRuns.size >= MAX_ACTIVE_RUNS) return reply.code(429).send({ ok: false, error: "当前数字员工运行数量已达上限，请稍后重试" })
-    if (scope.agent.offline) return reply.code(409).send({ ok: false, error: "助手所在电脑当前未连接" })
+    if ([...activeRuns.values()].filter(run => run.ownerId === scope.who.userId).length >= MAX_ACTIVE_RUNS_PER_USER) {
+      return reply.code(429).send({ ok: false, error: `你同时进行的对话已达 ${MAX_ACTIVE_RUNS_PER_USER} 个，请等待其中一轮结束后再发` })
+    }
+    // 电脑明确离线时不开跑：否则这条消息会以一条「目标电脑连接中断」的失败回复落库。
+    if (hostOffline(scope.agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
     // 用户消息、两条消息事件与「运行中」的助手回复由 store 在一个事务里写入，中途失败时整轮回滚。
     // 幂等重放与会话是否仍在运行的判断也在事务内，这里只处理它的结果。
     const turn = store.startTurn(scope.conversation.id, text, clientMessageId)
     if (turn.kind === "replayed") return { message: publicMessage(turn.userMessage) }
     if (turn.kind === "busy") return reply.code(409).send({ ok: false, error: "该会话已有未完成的助手运行" })
-    const active: ActiveRun = { controller: new AbortController(), connection: null, sessionId: null, asks: new Map(), done: null }
+    const active: ActiveRun = { controller: new AbortController(), ownerId: scope.who.userId, connection: null, sessionId: null, asks: new Map(), done: null }
     const runKey = scope.conversation.id
     activeRuns.set(runKey, active)
+    auditSharedRun(req, scope.agent, scope.who.userId)
     // runPrompt 自己保证不 reject；这里仍接住任何漏网的收尾异常并记日志，
     // 避免形成没有人消费的 rejection（默认会让整个进程退出）。
-    active.done = runPrompt(scope.agent, scope.conversation, text, turn.replyMessage, active).then(
+    active.done = runPrompt(scope.agent, scope.conversation, text, turn.userMessage, turn.replyMessage, active).then(
       () => undefined,
       (error: unknown) => { log("数字员工", `会话 ${scope.conversation.id} 本轮收尾异常: ${errorText(error)}`) },
     ).finally(() => {
@@ -185,8 +347,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
 
   app.post<{ Params: { id: string; askId: string } }>("/api/admin/digital-employee/conversations/:id/asks/:askId/answer", async (req, reply) => {
-    const scope = ownConversation(req, reply, req.params.id)
+    const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
+    if (!scope.usable) return reply.code(409).send({ ok: false, code: "assistant_unavailable", error: unavailableText(scope.agent, scope.who.userId) })
     const active = activeRuns.get(scope.conversation.id)
     const ask = store.getAsk(req.params.askId, scope.conversation.id)
     if (!active || !ask || ask.status !== "pending") return reply.code(409).send({ ok: false, error: "问题已结束或不存在，请刷新会话" })
@@ -235,23 +398,21 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
 
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/cancel", async (req, reply) => {
-    const scope = ownConversation(req, reply, req.params.id)
+    const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
-    const active = activeRuns.get(scope.conversation.id)
-    if (active) {
-      active.controller.abort()
-      active.connection?.close()
-      const lease = leases.get(scope.conversation.id)
-      lease?.connection.close()
-      leases.delete(scope.conversation.id)
-      await active.done
-    }
+    await stopRun(scope.conversation.id)
     // 收敛遗留的运行态：运行中的助手回复（连同对应的消息事件）、待答 ASK 与会话状态一次事务改为「已中断」。
     // 活动运行由上面的中止完成收尾，这里只补它没写成的那部分；没有活动运行时（上次运行不在本进程里结束、
     // 或收尾写库失败）全靠这一步，否则运行中的回复会一直挂着。没有遗留时不写入任何内容。
     store.interrupt(scope.conversation.id)
     return { ok: true }
   })
+
+  /** 非所有者使用共享助手时留痕：记谁、何时、用了哪个助手，不记对话内容。没有基目录（独立测试）时不写。 */
+  function auditSharedRun(req: FastifyRequest, agent: ManagedAgent, userId: number): void {
+    if (agent.ownerId === userId || typeof deps.baseDir !== "string" || !deps.baseDir) return
+    recordAdminAudit({ baseDir: deps.baseDir, operator: req.authUser?.username ?? "unknown", category: "本机执行", action: "digital-employee-shared-run", target: "数字员工", scope: agent.id, allowed: true })
+  }
 
   /** 本轮收尾写库：失败时只记日志。runPrompt 必须正常结束，否则会留下没有人消费的 rejection。 */
   function settleRun(conversationId: string, messageId: string, status: "complete" | "failed" | "interrupted", content: string): void {
@@ -262,7 +423,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
   }
 
-  async function runPrompt(agent: ManagedAgent, conversation: EmployeeConversation, text: string, message: EmployeeMessage, active: ActiveRun): Promise<void> {
+  /**
+   * 本轮运行。userMessage 是本轮的用户消息（接续上下文时以它为界，只取它之前的记录），
+   * replyMessage 是「运行中」的助手回复。
+   */
+  async function runPrompt(agent: ManagedAgent, conversation: EmployeeConversation, text: string, userMessage: EmployeeMessage, message: EmployeeMessage, active: ActiveRun): Promise<void> {
     const controller = new AbortController()
     const timer = setTimeout(() => {
       controller.abort(new DOMException("运行超时", "TimeoutError"))
@@ -271,6 +436,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const signal = AbortSignal.any([active.controller.signal, controller.signal])
     let connection: AcpConnection | null = null
     let sessionId: string | null = null
+    // 本轮是否沿用了租约里的 agent 会话：没有沿用（新开的会话）时要为它接续此前的对话。
+    let resumed = false
     // 回复进度的节流状态：本轮结束后在 finally 里清掉未触发的保存。
     let latestText: string | null = null
     let lastFlush = 0
@@ -278,24 +445,25 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     let permissionDenials = 0
     try {
       const currentAgent = registry.catalog().agents.get(agent.id)
-      if (!currentAgent || currentAgent.ownerId !== conversation.ownerId || currentAgent.fingerprint !== agent.fingerprint || currentAgent.offline) throw new Error("助手配置或连接状态已变化，请刷新后重试")
+      if (!usableBy(currentAgent, conversation.ownerId) || currentAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手配置或启用状态已变化，请刷新后重试")
       const cached = leases.get(conversation.id)
       if (cached && cached.fingerprint === agent.fingerprint && cached.connection.alive) {
         cached.lastUsed = Date.now()
         connection = cached.connection
         sessionId = cached.sessionId
+        resumed = true
       } else {
         cached?.connection.close()
         leases.delete(conversation.id)
         const now = Date.now()
         for (const [id, lease] of leases) {
           if (activeRuns.has(id)) continue
-          if (!lease.connection.alive || now - lease.lastUsed > 5 * 60_000) {
+          if (!lease.connection.alive || now - lease.lastUsed > runtime.leaseIdleMs) {
             lease.connection.close()
             leases.delete(id)
           }
         }
-        if (leases.size >= 8) {
+        if (leases.size >= runtime.maxLeases) {
           const oldest = [...leases.entries()].filter(([id]) => !activeRuns.has(id)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
           if (oldest) { oldest[1].connection.close(); leases.delete(oldest[0]) }
         }
@@ -309,7 +477,18 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       active.connection = connection
       active.sessionId = sessionId
       const latestAgent = registry.catalog().agents.get(agent.id)
-      if (!latestAgent || latestAgent.ownerId !== conversation.ownerId || latestAgent.fingerprint !== agent.fingerprint || latestAgent.offline) throw new Error("助手配置或连接状态已变化，本次回复未发送")
+      if (!usableBy(latestAgent, conversation.ownerId) || latestAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手的配置或启用状态已变化，本次消息未发送")
+      // 沿用租约里的会话时助手自己记得上下文；新开的会话不记得，把本会话此前的记录随本次消息一并带给它，
+      // 并在聊天里如实标注（提示写在运行中，随事件流回到页面）。
+      let promptText = text
+      if (!resumed) {
+        const continuation = continuationPrefix(store.recentMessages(conversation.id, userMessage.id, REPLAY_SCAN))
+        if (continuation) {
+          promptText = continuation.prompt + text
+          try { store.appendEvent(conversation.id, "status", { status: "running", notice: `已为助手接续此前 ${continuation.turns} 轮对话的上下文` }) }
+          catch (error) { log("数字员工", `会话 ${conversation.id} 接续提示写入失败: ${errorText(error)}`) }
+        }
+      }
       // 节流保存进度：每段正文到达时记下最新全文，最多每 PARTIAL_FLUSH_MS 落库一次；
       // 本轮结束后由 settleRun 写入终态，这里不再补写。
       const flushPartial = () => {
@@ -320,7 +499,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         lastFlush = Date.now()
         try { store.appendPartial(conversation.id, message.id, partial) } catch (error) { log("数字员工", `会话 ${conversation.id} 进度保存失败: ${errorText(error)}`) }
       }
-      const result = await connection.prompt(sessionId, text, signal, {
+      const result = await connection.prompt(sessionId, promptText, signal, {
         onPermissionDenied: () => {
           // 助手请求读写文件、运行命令等授权时平台一律拒绝；把这件事告诉用户，前 3 次每次提示，之后每 10 次提示一次。
           permissionDenials += 1
@@ -366,7 +545,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
     } catch (error) {
       const interrupted = signal.aborted || (error instanceof AcpError && [ACP_ERROR.ABORTED, ACP_ERROR.CLOSED, ACP_ERROR.TIMEOUT, ACP_ERROR.ELICITATION_TIMEOUT, ACP_ERROR.TRANSPORT_OFFLINE, ACP_ERROR.RESPONSE_EOF].includes(error.code as never))
-      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", controller.signal.aborted ? "助手响应超时，本轮已结束，请重新发送消息" : publicRunError(error))
+      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", runFailureText(error, controller.signal.aborted))
       connection?.close()
     } finally {
       clearTimeout(timer)
@@ -384,6 +563,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   }
 
   const activeRuns = runtime.runs
+}
+
+/** 本轮失败或中断时写给用户的原因：超时与平台拒绝各有固定文案，其余按 ACP 错误码映射。 */
+function runFailureText(error: unknown, timedOut: boolean): string {
+  if (timedOut) return "助手响应超时，本轮已结束，请重新发送消息"
+  return error instanceof RunRefusedError ? error.message : publicRunError(error)
 }
 
 function publicRunError(error: unknown): string {

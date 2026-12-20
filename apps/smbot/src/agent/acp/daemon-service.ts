@@ -18,8 +18,12 @@ import type { AcpDaemonChannel, AcpRegistry, ManagedAgent } from "./registry.js"
 import { commitWorkspace } from "./workspace-commit.js"
 import { isAcpPresetId, parseWorkspace, WORKSPACE_VERSION, type AcpHost, type WorkspaceData } from "./workspace.js"
 
-const DISABLED = "本实例未启用 Daemon 接入，请联系管理员配置后重启服务"
-const NO_RELEASE = "平台缺少 Daemon 安装包（apps/smbot-daemon/release），请联系管理员先构建安装包"
+/**
+ * 下面几句是给普通成员看的。开通接入、构建安装包、检查证书都是平台所在主机的部署事项，
+ * 要找的是平台部署负责人；后台的「管理员」账号只管平台账号和用户反馈，改不了这些。
+ */
+const DISABLED = "平台尚未开通电脑接入，需由平台部署负责人配置 Daemon 接入并重启服务"
+const NO_RELEASE = "平台缺少 Daemon 安装包，需由平台部署负责人先构建安装包"
 const NO_HOST = "电脑不存在或无权访问"
 const HOST_NAME_MAX = 40
 /** 节点登记文件损坏时的固定说明：给出可执行的处置办法，不把解析异常原文交给页面。 */
@@ -31,7 +35,7 @@ const DOWNLOAD_RATE_WINDOW_MS = 60_000
 const DOWNLOAD_RATE_MAX_SOURCES = 512
 const DOWNLOAD_BUSY = "正在下载 Daemon 安装包的请求过多，请稍后再试"
 const DOWNLOAD_TOO_FREQUENT = "下载 Daemon 安装包过于频繁，请稍后再试"
-export const DAEMON_DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系管理员"
+export const DAEMON_DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系平台部署负责人"
 /** 消息侧专用错误码：这台电脑上的 Agent 流已达上限。 */
 export const ACP_HOST_BUSY = "acp_host_busy"
 /** 环境检测与安装的超时：安装要下载 npm 包，给足时间。 */
@@ -263,7 +267,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
     if (this.nodes.corruptReason !== null) throw new AcpDaemonError(503, "daemon_disabled", NODES_CORRUPT)
     const release = this.release()
     if (release === null) throw new AcpDaemonError(503, "daemon_release_unavailable", NO_RELEASE)
-    if (this.listen.secure && this.tls === null) throw new AcpDaemonError(503, "daemon_tls_unavailable", "接入证书不可用，请联系管理员检查配置目录")
+    if (this.listen.secure && this.tls === null) throw new AcpDaemonError(503, "daemon_tls_unavailable", "接入证书不可用，需由平台部署负责人检查平台配置目录")
     let pairing: AcpPairing
     try {
       if (typeof input.hostId === "string") {

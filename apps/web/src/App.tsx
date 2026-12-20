@@ -36,6 +36,8 @@ const SharedAppsPage = lazy(() => import('@/pages/admin/shared-apps/SharedAppsPa
 const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
 const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
 const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
+// 管理员的共享知识库与成员侧的知识库页同在一个目录，但各自独立：这里只装载管理员专用页面。
+const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage })))
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
@@ -53,6 +55,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/push': PushPage,
   '/admin/users': PlatformUsersPage,
   '/admin/feedback': FeedbackAdminPage,
+  '/admin/knowledge': AdminKnowledgePage,
 }
 
 /** 消息路由页读写策略草稿；助手页只读写独立工作区。 */
@@ -290,7 +293,7 @@ export function App() {
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；右侧从左到右是搜索与主题切换，主题切换落在页面右上角。 */}
             <WorkspaceHeader route={route}>
-              {/* 管理员工作区只管平台账号与反馈：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
+              {/* 管理员工作区只管平台账号、反馈与共享知识库：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
               {!adminWorkspace && <GlobalSearch navigate={navigate} role={user.role} />}
               <ThemeToggle />
             </WorkspaceHeader>

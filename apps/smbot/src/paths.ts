@@ -96,6 +96,9 @@ export const RUNTIME_FILES = {
   records_dir: "records",
   /** 意见反馈记录；图片不落在这个文件里，而在 feedbackImagesDir 下按反馈 ID 分目录存放。 */
   feedback: "smbot_feedback.json",
+  /** 优秀实践帖子与媒体元数据（SQLite）；媒体文件另存在 communityMediaDir 下。 */
+  community: "smbot_community.db",
+  knowledge: "smbot_knowledge.json",
 } as const
 
 export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {
@@ -114,6 +117,11 @@ export function runtimeDataPath(baseDir: string, key: keyof typeof RUNTIME_FILES
 /** 意见反馈图片目录：data/feedback-images/（shared）或 data/smbot-dev/feedback-images/（isolated）；每条反馈一个子目录。 */
 export function feedbackImagesDir(baseDir: string, mode: DataMode): string {
   return path.join(runtimeDataDir(baseDir, mode), "feedback-images")
+}
+
+/** 优秀实践媒体目录：data/community-media/（shared）或 data/smbot-dev/community-media/（isolated）；文件按媒体 ID 前两位分子目录。 */
+export function communityMediaDir(baseDir: string, mode: DataMode): string {
+  return path.join(runtimeDataDir(baseDir, mode), "community-media")
 }
 
 /** 问答/消息流水：开发期隔离到 data/smbot-dev/records/，切换后用配置的 records_dir（默认 records/）。 */

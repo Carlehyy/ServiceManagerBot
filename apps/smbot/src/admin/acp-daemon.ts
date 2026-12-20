@@ -14,7 +14,8 @@ import type { AdminDeps } from "./routes.js"
 
 const NO_HOST = "电脑不存在或无权访问"
 const CHANGED = "主机或助手登记已变化，请刷新后重试"
-const DISABLED = "当前实例未启用 Daemon 接入，请联系管理员"
+/** 开通接入是平台所在主机的部署事项，要找的是平台部署负责人，不是后台的管理员账号。 */
+const DISABLED = "平台尚未开通电脑接入，请联系平台部署负责人"
 const OWNER_UNRESOLVED = "无法确定电脑的归属账号，请用管理员账号登录后再试"
 
 function bodyOf(req: FastifyRequest, keys: readonly string[]): Record<string, unknown> | null {

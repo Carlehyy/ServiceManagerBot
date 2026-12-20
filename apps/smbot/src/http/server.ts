@@ -20,9 +20,14 @@ import { registerXiaolubanMcpRoutes } from "../integrations/mcp-routes.js"
 import { createXiaolubanHttpsApp, readXiaolubanHttpsSettings } from "../integrations/https-listener.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
-import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime } from "../admin/digital-employee.js"
+import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../admin/digital-employee.js"
 import { SharedAppsStore } from "../admin/shared-apps-store.js"
-import { runtimeDataPath } from "../paths.js"
+import { communityMediaDir, runtimeDataPath } from "../paths.js"
+import { CommunityStore, communityLimitsFromEnv } from "../admin/community-store.js"
+import { createWeKnoraUpstream } from "../knowledge/upstream.js"
+import { KnowledgeStore } from "../knowledge/store.js"
+import { KnowledgeService } from "../knowledge/service.js"
+import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
 
 export interface HttpOptions {
   ports: ListenPorts
@@ -39,8 +44,39 @@ export interface HttpOptions {
 
 function isApiPath(url: string): boolean {
   const path = url.split("?")[0]!
-  return path.startsWith("/api/") || path === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
-    || path === XIAOLUBAN_MCP_PATH || path.startsWith(`${XIAOLUBAN_MCP_PATH}/`)
+  return path.startsWith("/api/") || url === PUSH_MCP_ENDPOINT || path.startsWith(`${PUSH_MCP_ENDPOINT}/`)
+    || url === XIAOLUBAN_MCP_PATH || path.startsWith(`${XIAOLUBAN_MCP_PATH}/`)
+}
+
+/**
+ * 数字员工运行时的装配参数。名册里的「电脑是否在线」与发送前的离线拦截都取自接入服务的节点视图
+ * （没有接入监听时所有电脑按离线显示）；空闲时长取环境变量。隔离预览通过 digitalEmployeeOptions 覆盖这两项，生产装配不传。
+ */
+export function resolveDigitalEmployeeRuntimeOptions(
+  admin: Pick<AdminDeps, "digitalEmployeeOptions">,
+  env: NodeJS.Dict<string>,
+  daemon: Pick<AcpDaemonService, "nodeViews"> | undefined,
+): DigitalEmployeeRuntimeOptions {
+  return {
+    presence: hosts => daemon?.nodeViews(hosts) ?? {},
+    leaseIdleMs: digitalEmployeeLeaseIdleMs(env),
+    ...admin.digitalEmployeeOptions,
+  }
+}
+
+/**
+ * 数字员工会话上下文的空闲保留时长（毫秒）：SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC，单位秒，1 到 86400。
+ * 缺省或不是合法秒数时不传，由运行时用默认值（30 分钟）；不回显填写的值。
+ */
+function digitalEmployeeLeaseIdleMs(env: NodeJS.Dict<string>): number | undefined {
+  const raw = env.SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC
+  if (raw === undefined || raw.trim() === "") return undefined
+  const seconds = Number(raw)
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 86_400) {
+    log("数字员工", "SMBOT_DIGITAL_EMPLOYEE_LEASE_IDLE_SEC 应为 1 到 86400 之间的秒数，已按默认的 1800 秒处理")
+    return undefined
+  }
+  return seconds * 1000
 }
 
 export async function startServers(opts: HttpOptions) {
@@ -79,6 +115,7 @@ export async function startServers(opts: HttpOptions) {
   try {
     digitalEmployee = opts.admin.digitalEmployee ?? createDigitalEmployeeRuntime(
       new DigitalEmployeeStore(runtimeDataPath(opts.admin.baseDir, "digital_employee", opts.admin.dataMode ?? "isolated")),
+      resolveDigitalEmployeeRuntimeOptions(opts.admin, process.env, acpDaemon),
     )
   } catch (error) {
     // 数字员工存储起不来（目录不可写、库文件损坏、版本高于当前服务）时本次启动已经失败：
@@ -101,16 +138,32 @@ export async function startServers(opts: HttpOptions) {
     digitalEmployee.store.close()
     throw error
   }
+  // 优秀实践存储起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
+  let community: CommunityStore | null = null
+  try {
+    const { limits, ignored } = communityLimitsFromEnv(process.env)
+    for (const name of ignored) log("优秀实践", `环境变量 ${name} 的取值无效，沿用默认上限`)
+    const communityDataMode = opts.admin.dataMode ?? "isolated"
+    community = new CommunityStore(
+      runtimeDataPath(opts.admin.baseDir, "community", communityDataMode),
+      communityMediaDir(opts.admin.baseDir, communityDataMode),
+      { limits },
+    )
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    log("优秀实践", `存储初始化失败，优秀实践暂不可用: ${reason.slice(0, 200)}`)
+  }
   // 存储建立之后启动中途失败时的统一收拾：先关接入监听（Daemon 收到 SERVER_SHUTDOWN 后知道可以重连），
-  // 再关运行态与数据库句柄——Windows 上文件句柄不关会阻止目录清理与服务重启。
+  // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
   const closeStartup = async (): Promise<void> => {
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
     sharedApps.close()
+    community?.close()
   }
-  // 两个管理监听共享同一数据库句柄、ACP 运行态和共享应用库。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps }
+  // 两个管理监听共享同一个数据库句柄、ACP 运行态、共享应用库与优秀实践库。
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -158,6 +211,20 @@ export async function startServers(opts: HttpOptions) {
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+  })
+  // Knowledge routes deliberately do not share the generic management/Bearer listener or its parser.
+  const knowledgeMode = admin.dataMode ?? "isolated"
+  const knowledgeEnv = admin.env ?? process.env
+  const knowledge = new KnowledgeService({
+    auth,
+    store: new KnowledgeStore(runtimeDataPath(admin.baseDir, "knowledge", knowledgeMode)),
+    upstream: createWeKnoraUpstream(knowledgeEnv, knowledgeMode),
+  })
+  await uiApp.register(async (instance) => {
+    await registerKnowledgeRoutes(instance, {
+      auth, service: knowledge, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
+      uiOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_UI_ORIGIN),
+    })
   })
   if (push && messagePushMcpEnabled) {
     await uiApp.register(async (instance) => {
@@ -218,6 +285,7 @@ export async function startServers(opts: HttpOptions) {
       await digitalEmployee.close()
       digitalEmployee.store.close()
       sharedApps.close()
+      community?.close()
       await Promise.all([callbackApp.close(), adminApp.close(), uiApp.close(), xiaolubanHttpsApp?.close()])
     },
   }

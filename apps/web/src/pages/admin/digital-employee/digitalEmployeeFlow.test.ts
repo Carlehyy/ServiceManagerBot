@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
+import type { DigitalEmployeeAsk, DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import {
   CONVERSATION_STATUS_LABELS,
   conversationStatusVariant,
@@ -19,6 +19,12 @@ import {
   employeeAnswerText,
   employeeQuestionLabel,
   employeeCompanionOf,
+  buildConversationTranscript,
+  employeeAnsweredEntries,
+  retryablePrompt,
+  employeeConversationNotices,
+  employeeNoticeText,
+  hasOtherActiveEmployeeConversation,
 } from './digitalEmployeeFlow'
 
 const message = (overrides: Partial<DigitalEmployeeMessage> = {}): DigitalEmployeeMessage => ({
@@ -228,5 +234,172 @@ describe('追问表单的标题与自定义回答', () => {
       { id: 'count', label: '数量', type: 'integer' },
     ]
     expect(questions.map((_, index) => employeeCompanionOf(questions, index))).toEqual([null, 0, null, 2, null, null])
+  })
+})
+
+describe('复制整段对话', () => {
+  const agent = { name: '值班助手' }
+  const at = (minute: number) => Date.UTC(2026, 11, 20, 1, minute) / 1000
+  const reply = (overrides: Partial<DigitalEmployeeMessage> = {}) => message({ id: 'a1', role: 'assistant', text: '回复', status: 'complete', createdAt: at(2), ...overrides })
+
+  it('标题行之后按时间列出我说的话与助手的回复，多行正文原样保留', () => {
+    const text = buildConversationTranscript(conversation({ title: '值班交接流程' }), agent, [
+      message({ id: 'u1', text: '介绍一下\n交接流程', createdAt: at(1) }),
+      message({ id: 'a1', role: 'assistant', text: '第一行\n第二行', createdAt: at(2) }),
+    ])
+    const lines = text.split('\n')
+    expect(lines[0]).toBe('# 值班助手 · 值班交接流程')
+    expect(lines.some(line => /^\[\d{2}-\d{2} \d{2}:\d{2}\] 我：$/.test(line))).toBe(true)
+    expect(lines.some(line => /^\[\d{2}-\d{2} \d{2}:\d{2}\] 值班助手：$/.test(line))).toBe(true)
+    expect(lines).toContain('介绍一下')
+    expect(lines).toContain('交接流程')
+    expect(lines).toContain('第一行')
+    expect(lines).toContain('第二行')
+    // 先问后答的次序不乱：我的那一条排在助手回复之前。
+    expect(text.indexOf('介绍一下')).toBeLessThan(text.indexOf('第一行'))
+    // 每条消息带本地时间，格式为 月-日 时:分。
+    expect(text).toMatch(/\[\d{2}-\d{2} \d{2}:\d{2}\] 我：/)
+  })
+
+  it('运行中、失败的回复和中断占位文案不带；停止前已生成的正文带上并注明', () => {
+    const text = buildConversationTranscript(conversation(), agent, [
+      message({ id: 'u1', text: '问题', createdAt: at(1) }),
+      reply({ id: 'a-failed', text: '助手未返回完整回复，请重新发送消息', status: 'failed', createdAt: at(2) }),
+      reply({ id: 'a-running', text: '正在生成', status: 'running', createdAt: at(3) }),
+      reply({ id: 'a-stopped', text: '本轮已停止', status: 'interrupted', createdAt: at(4) }),
+      reply({ id: 'a-partial', text: '写了一半的内容', status: 'interrupted', createdAt: at(5) }),
+      message({ id: 'sys', role: 'system', text: '系统消息', createdAt: at(6) }),
+    ])
+    expect(text).toContain('问题')
+    expect(text).toContain('写了一半的内容')
+    expect(text).toContain('（以上为停止前已生成的内容）')
+    for (const dropped of ['助手未返回完整回复', '正在生成', '本轮已停止', '系统消息']) expect(text).not.toContain(dropped)
+  })
+
+  it('助手回答前被问过的问题连答案一起带上，自定义回答并入所属的选择题', () => {
+    const asked: DigitalEmployeeAsk = {
+      id: 'ask-1', messageId: 'a1', status: 'answered', createdAt: at(2),
+      questions: [
+        { id: 'kind', label: '类型', type: 'string', options: [{ value: 'print', label: '打印机' }] },
+        { id: 'kind_other', label: '其他', type: 'text' },
+        { id: 'urgent', label: '是否加急', type: 'boolean' },
+      ],
+      answers: [['print'], ['口令是 42'], ['true']],
+    }
+    const text = buildConversationTranscript(conversation(), agent, [message({ id: 'u1', text: '问题', createdAt: at(1) }), reply()], [asked])
+    expect(text).toContain('回答助手的提问')
+    expect(text).toContain('类型：口令是 42')
+    expect(text).toContain('是否加急：是')
+    // 提问排在它所属的那条回复之前。
+    expect(text.indexOf('类型：口令是 42')).toBeLessThan(text.indexOf('回复\n') >= 0 ? text.indexOf('回复\n') : text.lastIndexOf('回复'))
+    expect(text).not.toContain('其他：')
+  })
+
+  it('没有可带的正文时返回空串，调用方据此不写剪贴板', () => {
+    expect(buildConversationTranscript(conversation(), agent, [])).toBe('')
+    expect(buildConversationTranscript(conversation(), agent, [reply({ status: 'failed', text: '失败' })])).toBe('')
+  })
+
+  it('已回答的提问整理成一题一行，供页面与复制共用同一份口径', () => {
+    const asked: DigitalEmployeeAsk = {
+      id: 'ask-1', messageId: 'a1', status: 'answered', createdAt: 1,
+      questions: [
+        { id: 'q1', label: '优先级', type: 'string', options: [{ value: 'high', label: '高' }, { value: 'low', label: '低' }] },
+        { id: 'q1_other', label: '自定义', type: 'text' },
+        { id: 'q2', label: '备注', type: 'text' },
+      ],
+      answers: [['low'], [''], []],
+    }
+    expect(employeeAnsweredEntries([asked])).toEqual([
+      { askId: 'ask-1', index: 0, label: '优先级', answer: '低' },
+      { askId: 'ask-1', index: 2, label: '备注', answer: '未填写' },
+    ])
+  })
+})
+
+describe('失败后一键重试', () => {
+  const ask = (text: string, index: number) => message({ id: `u${index}`, text, createdAt: index })
+  const answer = (overrides: Partial<DigitalEmployeeMessage> = {}) => message({ id: 'a-last', role: 'assistant', text: '', status: 'failed', createdAt: 99, ...overrides })
+
+  it('最后一条助手回复失败或被停止时，返回这一轮的用户原文', () => {
+    expect(retryablePrompt([ask('帮我整理本周进展', 1), answer({ text: '助手未返回完整回复，请重新发送消息' })])).toBe('帮我整理本周进展')
+    expect(retryablePrompt([ask('写一段说明', 1), answer({ status: 'interrupted', text: '本轮已停止' })])).toBe('写一段说明')
+  })
+
+  it('只认会话末尾的那一轮：最后一条回复正常或还在生成时没有重试，更早的失败也不再提供', () => {
+    expect(retryablePrompt([ask('问题', 1), answer({ status: 'complete', text: '回答' })])).toBe('')
+    expect(retryablePrompt([ask('问题', 1), answer({ status: 'running' })])).toBe('')
+    expect(retryablePrompt([
+      ask('第一个问题', 1),
+      answer({ id: 'a1', text: '失败' }),
+      ask('第二个问题', 3),
+      message({ id: 'a2', role: 'assistant', text: '第二个回答', status: 'complete', createdAt: 4 }),
+    ])).toBe('')
+    expect(retryablePrompt([])).toBe('')
+  })
+
+  it('找不到对应的用户消息时不提供重试，不把别的轮次当成这一轮的问题', () => {
+    expect(retryablePrompt([answer()])).toBe('')
+    expect(retryablePrompt([ask('  ', 1), answer()])).toBe('')
+  })
+})
+
+describe('其它会话的进展提醒', () => {
+  it('只有其它会话运行或等待用户回答时才缩短列表刷新间隔', () => {
+    expect(hasOtherActiveEmployeeConversation([], null)).toBe(false)
+    expect(hasOtherActiveEmployeeConversation([conversation({ id: 'c1', status: 'running' })], 'c1')).toBe(false)
+    expect(hasOtherActiveEmployeeConversation([conversation({ id: 'c2', status: 'running' })], 'c1')).toBe(true)
+    expect(hasOtherActiveEmployeeConversation([conversation({ id: 'c2', status: 'waiting_input' })], 'c1')).toBe(true)
+    expect(hasOtherActiveEmployeeConversation([conversation({ id: 'c2', status: 'idle' })], 'c1')).toBe(false)
+  })
+
+  const before = [
+    conversation({ id: 'c1', agentId: 'writer', title: '写周报', status: 'running' }),
+    conversation({ id: 'c2', agentId: 'writer', title: '改文案', status: 'running', updatedAt: 300 }),
+    conversation({ id: 'c3', agentId: 'reviewer', title: '闲着的', status: 'idle' }),
+  ]
+  const after = [
+    conversation({ id: 'c1', agentId: 'writer', title: '写周报', status: 'idle', lastReplyId: 'a9', updatedAt: 400 }),
+    conversation({ id: 'c2', agentId: 'writer', title: '改文案', status: 'waiting_input', updatedAt: 300 }),
+    conversation({ id: 'c3', agentId: 'reviewer', title: '闲着的', status: 'idle', lastReplyId: 'a3', updatedAt: 350 }),
+    conversation({ id: 'c4', agentId: 'reviewer', title: '别处新建的', status: 'idle' }),
+  ]
+
+  it('别的会话从运行中变为已回复、等待回答或中断时各提醒一次；当前会话与新出现的会话不提醒', () => {
+    const outcome = employeeConversationNotices(before, after, 'c1', new Set())
+    expect(outcome.notices).toEqual([
+      { key: 'c2:waiting_input:', id: 'c2', agentId: 'writer', title: '改文案', kind: 'waiting' },
+    ])
+    const all = employeeConversationNotices(before, after, 'c9', new Set())
+    expect(all.notices.map(notice => [notice.id, notice.kind])).toEqual([['c1', 'replied'], ['c2', 'waiting']])
+    // 每个提醒的键由会话、新状态与最后一条回复组成，交给调用方去重。
+    expect(all.keys).toEqual(['c1:idle:a9', 'c2:waiting_input:'])
+  })
+
+  it('已经提醒过的同一状态不再提醒；同一会话之后再变化仍会提醒', () => {
+    const first = employeeConversationNotices(before, after, 'c1', new Set())
+    expect(first.notices.map(notice => [notice.id, notice.kind])).toEqual([['c2', 'waiting']])
+    // 同一份列表再刷新一次：没有新的变化，不重复提醒。
+    expect(employeeConversationNotices(after, after, 'c1', new Set(first.keys)).notices).toEqual([])
+    // 等待回答的会话超时结束，记为没有完成。
+    const timeout = employeeConversationNotices(after, [{ ...after[1]!, status: 'interrupted' as const }], 'c1', new Set(first.keys))
+    expect(timeout.notices.map(notice => [notice.id, notice.kind])).toEqual([['c2', 'stopped']])
+    // 之后这段会话又完整回复了一次：再提醒一次，键跟着最后一条回复变。
+    const rerun = employeeConversationNotices([{ ...after[1]!, status: 'running' as const }], [{ ...after[1]!, status: 'idle' as const, lastReplyId: 'a7' }], 'c1', new Set([...first.keys, ...timeout.keys]))
+    expect(rerun.notices.map(notice => [notice.id, notice.kind, notice.key])).toEqual([['c2', 'replied', 'c2:idle:a7']])
+  })
+
+  it('没有从运行中出发的变化不提醒：空闲的会话有了新回复、仍在运行、被停用前后状态相同都不算', () => {
+    expect(employeeConversationNotices(before, after, 'c1', new Set()).notices.some(notice => notice.id === 'c3')).toBe(false)
+    expect(employeeConversationNotices(before, [conversation({ id: 'c1', status: 'running', lastReplyId: 'a2' })], 'c9', new Set()).notices).toEqual([])
+    expect(employeeConversationNotices([], after, 'c9', new Set()).notices).toEqual([])
+  })
+
+  it('提醒文案说清是哪一段会话、发生了什么', () => {
+    const item = { key: 'k', id: 'c1', agentId: 'writer', title: '写周报', kind: 'replied' as const }
+    expect(employeeNoticeText({ ...item, kind: 'replied' })).toBe('「写周报」已回复')
+    expect(employeeNoticeText({ ...item, kind: 'waiting' })).toBe('「写周报」在等你补充信息')
+    expect(employeeNoticeText({ ...item, kind: 'stopped' })).toBe('「写周报」这一轮没有完成')
+    expect(employeeNoticeText({ ...item, title: '', kind: 'replied' })).toBe('「新会话」已回复')
   })
 })
