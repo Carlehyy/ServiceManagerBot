@@ -110,6 +110,8 @@ data/smbot-dev/
 data/smbot_feedback.json
 data/feedback-images/
 data/community-media/
+data/smbot_knowledge.json
+data/smbot_knowledge.json.*.tmp
 
 backups/
 eabot_config/smbot_admin_users.json

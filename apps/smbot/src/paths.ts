@@ -97,6 +97,7 @@ export const RUNTIME_FILES = {
   feedback: "smbot_feedback.json",
   /** 优秀实践帖子与媒体元数据（SQLite）；媒体文件另存在 communityMediaDir 下。 */
   community: "smbot_community.db",
+  knowledge: "smbot_knowledge.json",
 } as const
 
 export function dataMode(env: NodeJS.ProcessEnv = process.env): DataMode {

@@ -33,7 +33,7 @@ import { registerSessionsRoutes } from "./sessions.js"
 import { registerHotTopicRoutes, type HotTopicsService } from "./hot-topics.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
-import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey } from "./config-fields.js"
+import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, canonicalConfigKey, canonicalConfigRecord, isAdminConfigKey, isReservedEnvConfigKey } from "./config-fields.js"
 import {
   AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN,
   checkDisplayName, isSameOriginRequest, parseCookies, SAFE_HTTP_METHODS,
@@ -479,6 +479,8 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     }
     keys.delete("_comment")
     keys.delete(ACCESS_POLICY_KEY)
+    // 只限环境变量的保留命名空间（SMBOT_WEKNORA_*）：误写进 config.json / local.json 的也不回显，不依赖权限策略是否接线
+    for (const key of keys) if (isReservedEnvConfigKey(key)) keys.delete(key)
     if (deps.accessPolicy) {
       for (const key of GOVERNED_CONFIG_KEYS) keys.delete(key)
       // 严格轨：MR 专属账号名单与新版权限策略并行会造成两个放行口径，治理模式下不展示不可改
@@ -519,14 +521,16 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const unknown: string[] = []
     const fileCfg = canonicalConfigRecord(deps.loader.readFileConfig())
     for (const key of Object.keys(patch)) {
+      // 只限环境变量的保留命名空间排在「磁盘上有没有这个键」之前：config.json 里误写了旧值也不因此变得可改
       if (SECRET_KEYS.has(key)
         || key === "_comment"
         || key === ACCESS_POLICY_KEY
+        || isReservedEnvConfigKey(key)
         || (deps.accessPolicy && (GOVERNED_CONFIG_KEYS.has(key) || STRICT_MR_ACCOUNT_KEYS.has(key)))) rejected.push(key)
       else if (RETIRED_CONFIG_KEYS.has(key)) retired.push(key)
       else if (!(key in props) && !(key in fileCfg) && !isAdminConfigKey(key)) unknown.push(key)
     }
-    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释或新版人员权限", rejected })
+    if (rejected.length) return reply.code(400).send({ ok: false, error: "不允许通过此接口修改凭据、注释、新版人员权限或仅限环境变量的配置项（如 SMBOT_WEKNORA_*）", rejected })
     if (retired.length) return reply.code(400).send({ ok: false, error: "已退役的配置键（人员权限请用新版消息路由；其余键磁盘旧值仅兼容读取）", retired })
     if (unknown.length) return reply.code(400).send({ ok: false, error: "未知配置项", unknown })
     const l0: string[] = []

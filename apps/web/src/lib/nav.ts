@@ -2,6 +2,7 @@ import {
   BookOpen,
   Bot,
   Cpu,
+  Library,
   ListTodo,
   Map as MapIcon,
   Megaphone,
@@ -49,6 +50,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/push': Send,
   '/admin/users': UsersRound,
   '/admin/feedback': MessageSquareText,
+  '/admin/knowledge': Library,
 }
 
 export interface NavGroup {
@@ -63,10 +65,11 @@ export const NAV_GROUPS: NavGroup[] = [
   { label: '配置', paths: ['/users', '/assistants', '/integrations'] },
 ]
 
-/** 管理员工作区只维护平台账号与用户反馈，与消息路由的人员名单互不混用。 */
+/** 管理员工作区维护平台账号、用户反馈与共享知识库，与消息路由的人员名单互不混用。 */
 export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
   { label: '反馈管理', paths: ['/admin/feedback'] },
+  { label: '知识管理', paths: ['/admin/knowledge'] },
 ]
 
 /**

@@ -1,0 +1,423 @@
+import { createHash } from "node:crypto"
+import { hashPassword, verifyPassword, type AuthService, type AuthUser } from "../admin/auth.js"
+import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type PrivateLibrary, type ReadyLibrary } from "./store.js"
+import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
+
+export const UNLOCK_TTL_MS = 30 * 60_000
+const WORKSPACE_TTL_MS = 60_000
+const DELETE_GUARD_MS = 5 * 60_000
+
+export const KNOWLEDGE_ERRORS = {
+  login_required: [401, "请先登录"],
+  session_required: [403, "知识治理仅支持网页登录会话"],
+  password_change_required: [403, "请先修改初始密码"],
+  role_required: [403, "当前账号不能访问此入口"],
+  secure_transport_required: [403, "请通过平台的 HTTPS 地址访问知识治理"],
+  origin_rejected: [403, "不允许跨站访问知识治理"],
+  knowledge_unavailable: [503, "知识治理暂不可用，请稍后重试或联系平台维护人员"],
+  not_found: [404, "资料或知识库不存在，或当前无权访问"],
+  invalid_request: [400, "请求参数有误，请检查后再试"],
+  invalid_file: [400, "文件内容或名称不符合要求，请选择有效的 PDF、DOCX、TXT 或 Markdown 文件"],
+  file_too_large: [413, "单个文件不能超过 10 MiB"],
+  invalid_passphrase: [403, "解锁口令不正确"],
+  passphrase_reused: [400, "请设置不同于平台登录密码的解锁口令"],
+  rate_limited: [429, "操作过于频繁，请稍后再试"],
+  busy: [429, "当前操作较多，请稍后重试"],
+  library_exists: [409, "知识库已存在，请刷新后查看"],
+  library_pending: [409, "建库结果待核对，请勿重复创建，请联系平台维护人员"],
+  library_limit: [409, "知识库数量已达上限，请联系平台维护人员"],
+  document_limit: [409, "此知识库最多保存 50 份资料，请先清理不再使用的资料"],
+  duplicate_file: [409, "此文件已在该库中，无需重复上传"],
+  revision_conflict: [409, "成员权限已更新，请刷新后再保存"],
+} as const
+
+export type KnowledgeErrorCode = keyof typeof KNOWLEDGE_ERRORS
+export class KnowledgeError extends Error {
+  constructor(readonly code: KnowledgeErrorCode) { super(code) }
+}
+
+export interface KnowledgeActor { user: AuthUser; session: string }
+interface Unlock { userId: number; credentialsVersion: number; passphraseHash: string; expiresAt: number }
+interface Access { row: ReadyLibrary; canManage: boolean; unlock?: Unlock }
+
+const sessionKey = (session: string) => createHash("sha256").update(session).digest("hex")
+// An upstream document is addressed only after re-listing this authorised library. No raw upstream ID is exposed.
+const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
+const privateName = "我的知识库"
+
+function libraryView(row: Library, canManage: boolean) {
+  return { id: row.id, kind: row.kind, name: row.kind === "private" ? privateName : row.name,
+    description: row.kind === "private" ? "" : row.description, canManage }
+}
+
+function notFound(): never { throw new KnowledgeError("not_found") }
+function unavailable(): never { throw new KnowledgeError("knowledge_unavailable") }
+
+interface ServiceOptions {
+  store: KnowledgeStore
+  upstream: KnowledgeUpstream | null
+  auth: AuthService
+  now?: () => number
+}
+
+export class KnowledgeService {
+  private readonly now: () => number
+  private readonly unlocked = new Map<string, Unlock>()
+  private readonly attempts = new Map<string, { count: number; until: number }>()
+  private readonly busyLibraries = new Set<string>()
+  private readonly deleting = new Map<string, number>()
+  private probing?: Promise<void>
+  private workspaceUntil = 0
+  private workspacePair?: string
+  private operations = 0
+  private buffered = 0
+
+  constructor(private readonly options: ServiceOptions) { this.now = options.now ?? Date.now }
+  get configured() { return this.options.upstream !== null }
+  private get store() { return this.options.store }
+  private get upstream() { return this.options.upstream ?? unavailable() }
+  private get auth() { return this.options.auth }
+
+  /** A separate shared budget covers buffering request bodies before the upload handler runs. */
+  admitBuffer(): () => void {
+    if (this.buffered >= 3) throw new KnowledgeError("busy")
+    this.buffered++
+    let released = false
+    return () => { if (!released) { released = true; this.buffered-- } }
+  }
+
+  private charge(key: string, limit: number, window: number) {
+    const now = this.now()
+    let bucket = this.attempts.get(key)
+    if (!bucket || bucket.until <= now) {
+      for (const [k, item] of this.attempts) if (item.until <= now) this.attempts.delete(k)
+      if (this.attempts.size >= 3000) throw new KnowledgeError("busy")
+      bucket = { count: 0, until: now + window }
+      this.attempts.set(key, bucket)
+    }
+    if (bucket.count >= limit) throw new KnowledgeError("rate_limited")
+    bucket.count++
+  }
+
+  private actor(actor: KnowledgeActor) {
+    const user = this.auth.userBySession(actor.session)
+    if (user?.id !== actor.user.id) throw new KnowledgeError("login_required")
+    if (user.mustChangePassword) throw new KnowledgeError("password_change_required")
+    if (user.role !== actor.user.role) throw new KnowledgeError("role_required")
+    return user
+  }
+
+  private member(actor: KnowledgeActor) {
+    if (this.actor(actor).role !== "user") throw new KnowledgeError("role_required")
+  }
+
+  private admin(actor: KnowledgeActor) {
+    if (this.actor(actor).role !== "admin") throw new KnowledgeError("role_required")
+  }
+
+  private checkLoginRecall(actor: KnowledgeActor, passphrase: string) {
+    if (this.auth.matchesLoginPassword(actor.user.id, passphrase)) throw new KnowledgeError("passphrase_reused")
+  }
+
+  private privateRow(actor: KnowledgeActor): PrivateLibrary | undefined {
+    return this.store.read().find((row): row is PrivateLibrary => row.kind === "private" && row.ownerId === actor.user.id)
+  }
+
+  private checkUnlock(actor: KnowledgeActor, row: PrivateLibrary): Unlock | undefined {
+    const key = sessionKey(actor.session)
+    const lease = this.unlocked.get(key)
+    if (!lease) return undefined
+    if (lease.expiresAt <= this.now() || lease.userId !== row.ownerId || lease.passphraseHash !== row.passphraseHash
+      || this.auth.activeCredentialStamp(row.ownerId)?.credentialsVersion !== lease.credentialsVersion) {
+      this.unlocked.delete(key)
+      return undefined
+    }
+    return lease
+  }
+
+  private grantUnlock(actor: KnowledgeActor, row: PrivateLibrary) {
+    this.member(actor)
+    const stamp = this.auth.activeCredentialStamp(row.ownerId)
+    if (!stamp) throw new KnowledgeError("login_required")
+    const now = this.now()
+    for (const [key, lease] of this.unlocked) if (lease.expiresAt <= now) this.unlocked.delete(key)
+    const key = sessionKey(actor.session)
+    if (!this.unlocked.has(key) && this.unlocked.size >= 2048) throw new KnowledgeError("busy")
+    this.unlocked.set(key, { userId: row.ownerId, passphraseHash: row.passphraseHash, credentialsVersion: stamp.credentialsVersion, expiresAt: now + UNLOCK_TTL_MS })
+  }
+
+  /** A read is rejected also on re-grant or downgrade while it was waiting on the upstream. */
+  private authorize(actor: KnowledgeActor, id: string, write = false): Access {
+    this.member(actor)
+    const row = this.store.read().find((item) => item.id === id)
+    if (!row?.upstreamId) return notFound()
+    const ready = { ...row, upstreamId: row.upstreamId }
+    if (row.kind === "private") {
+      if (row.ownerId !== actor.user.id) return notFound()
+      const unlock = this.checkUnlock(actor, row)
+      if (!unlock) return notFound()
+      return { row: ready, canManage: true, unlock }
+    }
+    const grant = row.grants.find((item) => item.userId === actor.user.id)
+    if (!grant || (write && grant.access !== "manage")) return notFound()
+    return { row: ready, canManage: grant.access === "manage" }
+  }
+
+  private recheck(actor: KnowledgeActor, access: Access, write = false) {
+    const now = this.authorize(actor, access.row.id, write)
+    const prior = access.row
+    if (now.row.kind !== prior.kind || now.row.upstreamId !== prior.upstreamId
+      || (prior.kind === "shared" && now.row.kind === "shared" && now.row.revision !== prior.revision)
+      || now.unlock !== access.unlock) notFound()
+  }
+
+  prepareUpload(actor: KnowledgeActor, id: string) {
+    const access = this.authorize(actor, id, true)
+    if (!this.configured) unavailable()
+    this.charge(`upload:${actor.user.id}`, 20, 60_000)
+    // Keep the proof from admission: a revocation and subsequent re-grant cannot revive a buffered upload.
+    return (filename: string, content: Buffer) => this.upload(actor, access, filename, content)
+  }
+
+  list(actor: KnowledgeActor) {
+    this.member(actor)
+    if (!this.configured) return unavailable()
+    const rows = this.store.read()
+    const row = rows.find((item): item is PrivateLibrary => item.kind === "private" && item.ownerId === actor.user.id)
+    const proof = row?.upstreamId && this.checkUnlock(actor, row)
+    const personal = !row ? { state: "unopened" } : !row.upstreamId ? { state: "unavailable" }
+      : proof ? { state: "unlocked", library: libraryView(row, true), expiresAt: proof.expiresAt }
+      : { state: "locked" }
+    const shared = rows.flatMap((item) => {
+      if (item.kind !== "shared" || !item.upstreamId) return []
+      const grant = item.grants.find((entry) => entry.userId === actor.user.id)
+      return grant ? [libraryView(item, grant.access === "manage")] : []
+    })
+    return { private: personal, shared }
+  }
+
+  listShared(actor: KnowledgeActor) {
+    this.admin(actor)
+    if (!this.configured) return unavailable()
+    const members = this.eligibleMembers()
+    const libraries = this.store.read().flatMap((row) => row.kind === "shared" ? [{
+      id: row.id, name: row.name, description: row.description, kind: row.kind, revision: row.revision,
+      state: row.upstreamId ? "ready" : "pending", grants: row.grants,
+    }] : [])
+    return { libraries, members }
+  }
+
+  private eligibleMembers() {
+    return this.auth.listPlatformAccounts().filter((user) => user.role === "user" && user.enabled)
+      .map(({ id, username, name }) => ({ id, username, name }))
+  }
+
+  private validateMembers(grants: Grant[]) {
+    const ids = new Set(this.eligibleMembers().map((row) => row.id))
+    if (grants.some((grant) => !ids.has(grant.userId))) throw new KnowledgeError("invalid_request")
+  }
+
+  private async ensureWorkspaces() {
+    if (this.workspaceUntil > this.now()) return
+    const upstream = this.upstream
+    if (!upstream.workspaceOrigin || !upstream.probeWorkspace) return unavailable()
+    if (!this.probing) {
+      const probe = upstream.probeWorkspace.bind(upstream)
+      this.probing = (async () => {
+        const [personal, shared] = await Promise.all([probe("private"), probe("shared")])
+        const pair = JSON.stringify([upstream.workspaceOrigin, personal, shared])
+        if (personal === shared || (this.workspacePair && pair !== this.workspacePair)) return unavailable()
+        this.store.bindWorkspace(createHash("sha256").update(pair).digest("hex"))
+        this.workspacePair = pair
+        this.workspaceUntil = this.now() + WORKSPACE_TTL_MS
+      })().finally(() => { this.probing = undefined })
+    }
+    await this.probing
+  }
+
+  private async operate<T>(run: () => Promise<T>): Promise<T> {
+    if (this.operations >= 6) throw new KnowledgeError("busy")
+    this.operations++
+    try {
+      await this.ensureWorkspaces()
+      return await run()
+    } finally { this.operations-- }
+  }
+
+  private async create(row: Library) {
+    let id: string
+    try {
+      // Opaque correlation marker; it contains no account ID, private title or shared library name.
+      id = await this.upstream.createLibrary(row.kind, `SMBot-${row.id}`)
+    } catch (error) {
+      if (error instanceof UpstreamError && error.code === "creation_rejected") {
+        this.store.cancelReservation(row.id)
+        unavailable()
+      }
+      throw new KnowledgeError("library_pending")
+    }
+    // If writing the mapping fails, keep the already-written reservation rather than create twice.
+    try { this.store.complete(row.id, id) }
+    catch { throw new KnowledgeError("library_pending") }
+  }
+
+  async openPrivate(actor: KnowledgeActor, passphrase: string) {
+    this.member(actor)
+    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
+    this.checkLoginRecall(actor, passphrase)
+    const credentials = this.auth.activeCredentialStamp(actor.user.id)?.credentialsVersion
+    const assertCurrent = () => {
+      this.member(actor)
+      if (credentials === undefined || this.auth.activeCredentialStamp(actor.user.id)?.credentialsVersion !== credentials) {
+        throw new KnowledgeError("login_required")
+      }
+    }
+    const hash = hashPassword(passphrase)
+    await this.operate(async () => {
+      assertCurrent()
+      const row = this.store.reservePrivate(actor.user.id, hash)
+      await this.create(row)
+      assertCurrent()
+      this.grantUnlock(actor, row)
+    })
+  }
+
+  unlockPrivate(actor: KnowledgeActor, passphrase: string) {
+    this.member(actor)
+    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
+    const row = this.privateRow(actor)
+    if (!row) return notFound()
+    if (!row.upstreamId) throw new KnowledgeError("library_pending")
+    if (!verifyPassword(passphrase, row.passphraseHash)) throw new KnowledgeError("invalid_passphrase")
+    this.grantUnlock(actor, row)
+  }
+
+  lockPrivate(actor: KnowledgeActor) {
+    this.member(actor)
+    this.unlocked.delete(sessionKey(actor.session))
+  }
+
+  changePassphrase(actor: KnowledgeActor, current: string, next: string) {
+    this.member(actor)
+    this.charge(`proof:${actor.user.id}`, 8, 5 * 60_000)
+    const row = this.privateRow(actor)
+    if (!row?.upstreamId) return notFound()
+    if (!verifyPassword(current, row.passphraseHash)) throw new KnowledgeError("invalid_passphrase")
+    this.checkLoginRecall(actor, next)
+    if (current === next) throw new KnowledgeError("invalid_request")
+    this.store.changePassphrase(row.id, row.passphraseHash, hashPassword(next))
+    for (const [key, lease] of this.unlocked) if (lease.userId === row.ownerId) this.unlocked.delete(key)
+  }
+
+  async createShared(actor: KnowledgeActor, name: string, description: string, grants: Grant[]) {
+    this.admin(actor)
+    this.charge(`create:${actor.user.id}`, 12, 60_000)
+    await this.operate(async () => {
+      this.admin(actor)
+      this.validateMembers(grants)
+      await this.create(this.store.reserveShared(name, description, grants))
+      this.admin(actor)
+    })
+  }
+
+  updateGrants(actor: KnowledgeActor, id: string, revision: number, grants: Grant[]) {
+    this.admin(actor)
+    this.validateMembers(grants)
+    this.store.updateGrants(id, revision, grants)
+  }
+
+  async documents(actor: KnowledgeActor, id: string) {
+    const access = this.authorize(actor, id)
+    return await this.operate(async () => {
+      const docs = await this.scopedDocuments(actor, access)
+      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size,
+        status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
+    })
+  }
+
+  private async scopedDocuments(actor: KnowledgeActor, access: Access, write = false) {
+    this.recheck(actor, access, write)
+    const docs = await this.upstream.listDocuments(access.row.kind, access.row.upstreamId)
+    this.recheck(actor, access, write)
+    return docs
+  }
+
+  private isDeleting(id: string, doc: UpstreamDocument) {
+    return doc.status === "deleting" || (this.deleting.get(localDocumentId(id, doc.id)) ?? 0) > this.now()
+  }
+
+  private findDocument(docs: UpstreamDocument[], id: string, documentId: string): UpstreamDocument {
+    const doc = docs.find((doc) => localDocumentId(id, doc.id) === documentId)
+    if (!doc || this.isDeleting(id, doc)) return notFound()
+    return doc
+  }
+
+  private async writeInLibrary<T>(access: Access, run: () => Promise<T>): Promise<T> {
+    if (this.busyLibraries.has(access.row.id)) throw new KnowledgeError("busy")
+    this.busyLibraries.add(access.row.id)
+    try { return await this.operate(run) }
+    finally { this.busyLibraries.delete(access.row.id) }
+  }
+
+  private async upload(actor: KnowledgeActor, access: Access, filename: string, content: Buffer) {
+    this.recheck(actor, access, true)
+    await this.writeInLibrary(access, async () => {
+      const docs = await this.scopedDocuments(actor, access, true)
+      if (docs.length >= WEKNORA_MAX_DOCUMENTS) throw new KnowledgeError("document_limit")
+      this.recheck(actor, access, true)
+      await this.upstream.uploadDocument(access.row.kind, access.row.upstreamId, filename, content)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  async search(actor: KnowledgeActor, id: string, query: string) {
+    const access = this.authorize(actor, id)
+    this.charge(`search:${actor.user.id}`, 30, 60_000)
+    return await this.operate(async () => {
+      this.recheck(actor, access)
+      const hits = await this.upstream.search(access.row.kind, access.row.upstreamId, query)
+      const docs = new Map((await this.scopedDocuments(actor, access)).map((doc) => [doc.id, doc]))
+      return hits.flatMap((hit) => {
+        const doc = docs.get(hit.documentId)
+        if (!doc) return unavailable()
+        return doc.status === "completed" && !this.isDeleting(id, doc) ? [{
+          documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt: hit.content,
+        }] : []
+      })
+    })
+  }
+
+  async download(actor: KnowledgeActor, id: string, documentId: string) {
+    const access = this.authorize(actor, id)
+    this.charge(`download:${actor.user.id}`, 30, 60_000)
+    return await this.operate(async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
+      const data = await this.upstream.downloadDocument(access.row.kind, doc.id)
+      this.recheck(actor, access)
+      if (this.isDeleting(id, doc)) return notFound()
+      return { name: doc.name, data }
+    })
+  }
+
+  async remove(actor: KnowledgeActor, id: string, documentId: string) {
+    const access = this.authorize(actor, id, true)
+    this.charge(`delete:${actor.user.id}`, 30, 60_000)
+    await this.writeInLibrary(access, async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
+      const now = this.now()
+      for (const [key, until] of this.deleting) if (until <= now) this.deleting.delete(key)
+      if (this.deleting.size >= 2000) throw new KnowledgeError("busy")
+      // Suppress it as soon as the deletion is submitted, even if the worker has not updated its status yet.
+      this.deleting.set(documentId, now + DELETE_GUARD_MS)
+      await this.upstream.deleteDocument(access.row.kind, doc.id)
+      this.recheck(actor, access, true)
+    })
+  }
+}
+
+export function knowledgeErrorCode(error: unknown): KnowledgeErrorCode {
+  if (error instanceof KnowledgeError) return error.code
+  if (error instanceof UpstreamError && error.code === "duplicate_file") return error.code
+  if (error instanceof KnowledgeStoreError) return error.code
+  return "knowledge_unavailable"
+}
