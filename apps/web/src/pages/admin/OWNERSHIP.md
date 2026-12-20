@@ -9,7 +9,7 @@
 | 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
 | 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏为当前成员可用助手与按助手过滤的多会话，右栏为持久消息、发送框与多问题 ASK 表单；支持新建会话、增量事件轮询、回答 ASK 与停止任务 | `digital-employee/` |
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），建设中，本轮仅占位 | `coming-soon/` |
-| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践建设中，本轮仅占位；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
+| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 沿用原知识库空态页，URL 不变，显示名由服务经理知识库改为知识治理 | `knowledge/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
 | 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机 | `users/` |
@@ -39,13 +39,32 @@
 
 | 文件 | 职责 |
 |---|---|
-| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，另一个标签是建设中空态 |
+| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签下挂 `BestPracticesPanel` |
 | `community/hot-topics/HotTopicsPanel.tsx` | 热点话题数据区域的容器：请求、翻页与每页条数状态、三态切换、过期请求丢弃、翻页后回到顶部并移交焦点、读屏状态文案 |
 | `community/hot-topics/HotTopicsList.tsx` | 列表与分页的展示组件（无状态）：按日期分组后的整体版式、单条动态卡片与整卡外链、空页与分页 |
 | `community/hot-topics/HotTopicsTimeline.tsx` | 时间轴布局：左侧日期轴、右侧按浏览器本地日期分组的卡片流 |
 | `community/hot-topics/HotTopicsStates.tsx` | 首载的 5 张时间轴骨架卡、错误提示与重试、空态 |
 | `community/hot-topics/hotTopicsApi.ts`、`hotTopicsFormat.ts` | 接口类型与请求函数；时间、评分、徽章、页脚说明与读屏播报文案的纯函数 |
 | `community/hot-topics/hotTopicsMotion.ts` | 数据到达时的淡入类串 |
+
+优秀实践（`community/best-practices/`）是普通用户写帖子、发帖子、读帖子的完整链路。地址在标签下再分子路径（`bestPracticesRoute.ts` 解析）：`#best-practices` 全部帖子、`/mine` 我的帖子、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑；新建的帖子保存后用 `history.replaceState` 换成编辑地址，不新增浏览历史。作者编辑的始终是工作副本（草稿），读者只读到上一次发布的版本；草稿与已发布版本不一致时，作者在阅读页看到的是发布版本并有一条说明。保存的时序统一在 `postSaveFlow.ts`：1.5 秒防抖、单飞、同一篇帖子在别处被改过（409）时停下自动保存并由作者决定是否重新加载。
+
+| 文件 | 职责 |
+|---|---|
+| `best-practices/BestPracticesPanel.tsx` | 按地址切换列表、我的、写帖子、阅读、编辑五个子视图，切换时回到顶部 |
+| `best-practices/bestPracticesRoute.ts` | 地址解析与生成（纯函数） |
+| `best-practices/PostListPanel.tsx` | 列表（全部 / 我的）：搜索防抖与过期请求丢弃、分页、每页条数、行内操作菜单（编辑、发布或下线、删除） |
+| `best-practices/PostDetail.tsx` | 阅读页：首载骨架、不存在或无权查看的空态、作者可见的状态说明与操作入口、复制链接 |
+| `best-practices/PostBody.tsx` | 正文的只读渲染（纯函数）：按结构逐节点渲染，站外图片与可执行地址不渲染，正文文字不当 HTML |
+| `best-practices/PostEditorPage.tsx` | 写帖子与编辑页：加载、自动保存、发布、下线与删除的确认、版本冲突处理、离开页面前的提醒 |
+| `best-practices/PostEditor.tsx` | 富文本编辑器（Tiptap）：工具栏、链接弹层、文件的粘贴与拖放入口、上传任务的启停与失败处理 |
+| `best-practices/postEditorNodes.ts` | 编辑器扩展与节点视图：图片、音频、视频、上传占位块、标题（默认二级） |
+| `best-practices/postEditorUpload.ts` | 占位块的位置计算、上传任务的登记与对账、点击后的重试或移除（只依赖编辑器结构，不碰 DOM） |
+| `best-practices/postDoc.ts`、`postSaveFlow.ts`、`postUpload.ts`、`postsApi.ts`、`postFormat.ts` | 正文的紧凑格式与发布前检查、保存时序、媒体种类判定与上传、接口请求、状态文案（均为纯逻辑） |
+| `best-practices/postContentStyle.ts` | 正文排版：阅读页与编辑器共用一份（`DESIGN.md`「排版」里的长文阅读区例外），以及媒体块与上传占位的样式 |
+| `best-practices/PostConfirmDialog.tsx` | 下线与删除的确认弹窗：说明后果，失败时弹窗留着并显示原因 |
+
+服务端实现在 `apps/smbot/src/admin/community.ts`（接口：`/api/community/posts` 与 `/api/community/media`，只有作者能读写自己的草稿，读者只能读已发布的版本）、`community-store.ts`（SQLite 存储、媒体文件、配额与清理）和 `post-doc.ts`（正文的结构校验，与前端 `postDoc.ts` 同一口径，由 `postDocContract.test.ts` 用真实编辑器结构做契约测试）。
 
 | 旧地址 | 当前去向 |
 |---|---|

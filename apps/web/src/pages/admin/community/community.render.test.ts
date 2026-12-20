@@ -3,6 +3,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CommunityPage, TAB_PANEL_REVEAL } from './CommunityPage'
 
+// 编辑器需要真实浏览器才建得起来，静态渲染里换成空壳；这里只核对地址与视图的对应关系。
+vi.mock('@tiptap/react', () => ({
+  useEditor: () => null,
+  useEditorState: ({ selector }: { selector: (props: { editor: null }) => unknown }) => selector({ editor: null }),
+  EditorContent: () => null,
+}))
+// sonner 与消息提示在静态渲染里用不到。
+vi.mock('sonner', () => ({ toast: Object.assign(() => {}, { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }))
+
 /** 开放社区标签页的静态渲染回归：标签顺序、默认标签、锚点深链与首载状态在 node 环境即可锁定。 */
 describe('开放社区标签页', () => {
   afterEach(() => {
@@ -76,8 +85,11 @@ describe('开放社区标签页', () => {
     expect(hotTopics).toMatch(/data-state="active" id="[^"]*-trigger-hot-topics" data-slot="tabs-trigger"/)
 
     const best = html('#best-practices')
-    expect(best).toContain('优秀实践正在建设中，上线后将在此提供。')
-    expect(best.match(/data-slot="empty"/g)).toHaveLength(1)
+    expect(best).toContain('正在加载帖子')
+    expect(best).toContain('写帖子')
+    expect(best).toContain('搜索标题或正文')
+    expect(best).not.toContain('正在建设中')
+    expect(best).not.toContain('data-slot="empty"')
     expect(best).toMatch(/data-state="active" id="[^"]*-trigger-best-practices" data-slot="tabs-trigger"/)
 
     // 意见反馈不再是页内标签：旧地址与未登记的锚点一样落到热点话题，页面不会渲染出第三个标签。
@@ -86,6 +98,27 @@ describe('开放社区标签页', () => {
     expect(legacy).not.toContain('意见反馈')
     expect(legacy).not.toContain('data-slot="empty"')
     expect(legacy.match(/role="tab"/g)).toHaveLength(2)
+  })
+
+  it('优秀实践的页内子地址仍然选中这个标签，并显示对应的视图：可以刷新、分享、前进后退', () => {
+    const POST = '3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e'
+    const selected = /data-state="active" id="[^"]*-trigger-best-practices" data-slot="tabs-trigger"/
+    const mine = html('#best-practices/mine')
+    expect(mine).toMatch(selected)
+    expect(mine).toContain('data-slot="frame-panel-title">我的帖子<')
+
+    const reader = html(`#best-practices/post/${POST}`)
+    expect(reader).toMatch(selected)
+    expect(reader).toContain('正在加载帖子')
+    expect(reader).toContain('返回列表')
+
+    const editor = html(`#best-practices/post/${POST}/edit`)
+    expect(editor).toMatch(selected)
+    expect(editor).toContain('正在加载帖子')
+
+    // 写错了的地址（不是帖子 ID、不认识的子路径）落到帖子列表，不是空白页。
+    expect(html('#best-practices/post/not-an-id')).toContain('写帖子')
+    expect(html('#best-practices/nonsense')).toContain('写帖子')
   })
 
   it('锚点为空或不是登记过的标签时回落到热点话题', () => {

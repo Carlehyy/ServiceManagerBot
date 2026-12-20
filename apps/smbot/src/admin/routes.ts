@@ -46,6 +46,8 @@ import { registerAcpDaemonRoutes } from "./acp-daemon.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { FeedbackStore } from "./feedback-store.js"
 import { registerFeedbackRoutes } from "./feedback.js"
+import { registerCommunityRoutes } from "./community.js"
+import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
 import type { XiaolubanService } from "../integrations/service.js"
 
@@ -108,6 +110,11 @@ export interface AdminDeps {
   acpDaemon?: AcpDaemonService
   /** 意见反馈存储；多端口实例应共享同一个存储（读-改-写与限频窗口都在进程内）。缺省按数据模式落 data/ 下的文件。 */
   feedback?: FeedbackStore
+  /**
+   * 优秀实践帖子与媒体存储；多端口实例应共享同一个存储（上传名额、限频窗口都在进程内）。
+   * 缺省按数据模式落 data/ 下；null 表示存储起不来，优秀实践接口一律 503，平台其余功能照常。
+   */
+  community?: CommunityStore | null
   /** 两个管理应用共用同一个外部集成服务实例。 */
   xiaoluban?: { service: XiaolubanService; mcpAddress: (req: FastifyRequest) => IntegrationMcpAddress }
   /** 数字员工独立聊天运行时；两个管理监听共用同一实例。 */
@@ -399,6 +406,16 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     auth,
     token: deps.token,
     feedback: deps.feedback,
+    auditDenied,
+  })
+
+  // 优秀实践：帖子与媒体只对平台用户的登录会话开放、按归属隔离；上传在读取请求体之前先过路由门禁，审计沿用 auditDenied。
+  registerCommunityRoutes(app, {
+    baseDir: deps.baseDir,
+    dataMode: deps.dataMode ?? dataMode(deps.env ?? process.env),
+    auth,
+    token: deps.token,
+    community: deps.community,
     auditDenied,
   })
 

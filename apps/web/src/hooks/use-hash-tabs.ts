@@ -7,13 +7,14 @@ import { PAGE_ANCHOR_EVENT } from '@/lib/router'
  */
 
 /**
- * 地址栏锚点对应的标签：锚点为空回默认标签；锚点是登记过的标签时选中它。
+ * 地址栏锚点对应的标签：锚点为空回默认标签；锚点是登记过的标签，或以「标签 id/」开头的页内子地址
+ * （如优秀实践里的 #best-practices/mine）时选中它。
  * 锚点有值但不是登记过的标签（如壳层「跳到主要内容」的 #admin-main）返回 null，表示不改变当前标签。
  */
 export function tabFromHash<T extends string>(hash: string, tabs: readonly T[], fallback: T): T | null {
-  const id = hash.replace(/^#/, '') as T
+  const id = hash.replace(/^#/, '')
   if (id === '') return fallback
-  return tabs.includes(id) ? id : null
+  return tabs.find(tab => id === tab || id.startsWith(`${tab}/`)) ?? null
 }
 
 /** 初次渲染按地址栏锚点选中标签；锚点为空或不是登记过的标签时回落到 fallback。 */
