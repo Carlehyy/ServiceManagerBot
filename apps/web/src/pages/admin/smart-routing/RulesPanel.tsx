@@ -1,16 +1,17 @@
 import { useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Pencil, Plus, Trash2, Waypoints } from 'lucide-react'
+import { BellOff, BellRing, Bot, ChevronDown, ChevronUp, ListChecks, Pencil, Plus, Trash2, Waypoints } from 'lucide-react'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { EmptyState } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { IconTile } from '@/components/reui/icon-tile'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { SmartRoutingAgent, SmartRoutingRule } from './smartRoutingApi'
-import { MAX_RULES, agentNameOf, attentionLabel, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
+import { MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
 import { RuleDialog } from './RuleDialog'
 
 /** 规则列表：顺序即优先级；改动先留在草稿里，点保存才写回服务端。 */
@@ -43,9 +44,12 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <FrameTitle role="heading" aria-level={2}>规则</FrameTitle>
-          <FrameDescription>按顺序匹配，第一条命中的规则把事件交给它的助手。</FrameDescription>
+        <div className="flex min-w-0 items-center gap-3">
+          <IconTile variant="soft" size="sm" className="text-info-foreground dark:text-info" aria-hidden><ListChecks /></IconTile>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <FrameTitle role="heading" aria-level={2}>规则</FrameTitle>
+            <FrameDescription>按顺序匹配，第一条命中的规则把事件交给它的助手。</FrameDescription>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant={dirty ? 'outline' : 'default'} disabled={!canCreate || pending}
@@ -72,7 +76,7 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
               <TableHeader>
                 <TableRow>
                   <TableHead>顺序</TableHead>
-                  <TableHead>规则</TableHead>
+                  <TableHead>规则与条件</TableHead>
                   <TableHead>助手</TableHead>
                   <TableHead>完成后</TableHead>
                   <TableHead>启用</TableHead>
@@ -83,21 +87,33 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
                 {rules.map((rule, index) => <TableRow key={rule.id ?? `draft-${index}`}>
                   <TableCell>
                     <div className="flex items-center gap-1">
-                      <span className="tabular-nums text-muted-foreground">{index + 1}</span>
+                      <Badge variant="outline" radius="full" className="tabular-nums" aria-label={`第 ${index + 1} 条`}>{index + 1}</Badge>
                       <Button type="button" variant="ghost" size="icon-xs" aria-label={`上移规则：${rule.name}`} disabled={pending || index === 0}
                         onClick={() => onChange(moveRule(rules, index, -1))}><ChevronUp aria-hidden /></Button>
                       <Button type="button" variant="ghost" size="icon-xs" aria-label={`下移规则：${rule.name}`} disabled={pending || index === rules.length - 1}
                         onClick={() => onChange(moveRule(rules, index, 1))}><ChevronDown aria-hidden /></Button>
                     </div>
                   </TableCell>
-                  <TableCell className="min-w-56 whitespace-normal">
-                    <div className="flex min-w-0 flex-col gap-0.5">
+                  <TableCell className="min-w-64 whitespace-normal">
+                    <div className="flex min-w-0 flex-col gap-1.5">
                       <span className="font-medium break-words">{rule.name}</span>
-                      <span className="text-xs text-muted-foreground break-words">{describeConditions(rule)}</span>
+                      <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
+                        {conditionParts(rule).map(part => <Badge key={part} variant="outline">{part}</Badge>)}
+                      </div>
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-normal">{agentNameOf(agents, rule.agentId)}</TableCell>
-                  <TableCell><Badge variant="outline">{attentionLabel(rule.attention)}</Badge></TableCell>
+                  <TableCell className="whitespace-normal">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <IconTile variant="outline" size="xs" aria-hidden><Bot /></IconTile>
+                      <span className="text-sm break-words">{agentNameOf(agents, rule.agentId)}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline">
+                      {rule.attention === 'needed' ? <BellRing aria-hidden /> : <BellOff aria-hidden />}
+                      {attentionLabel(rule.attention)}
+                    </Badge>
+                  </TableCell>
                   <TableCell>
                     <Switch checked={rule.enabled} disabled={pending} aria-label={`启用规则：${rule.name}`}
                       onCheckedChange={checked => onChange(rules.map((item, position) => position === index ? { ...item, enabled: checked } : item))} />

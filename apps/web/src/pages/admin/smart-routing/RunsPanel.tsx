@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { Bot, History, RefreshCw } from 'lucide-react'
 import { DialogContent } from '@/components/dialog-content'
 import { EmptyState } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -66,9 +67,12 @@ export function RunsPanel() {
   return <>
     <Frame spacing="sm">
       <FrameHeader className="gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle>
-          <FrameDescription>保留最近一周。成功的处理只留在这里，不会打扰你。</FrameDescription>
+        <div className="flex min-w-0 items-center gap-3">
+          <IconTile variant="outline" size="sm" aria-hidden><History /></IconTile>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle>
+            <FrameDescription>保留最近一周。成功的处理只留在这里，不会打扰你。</FrameDescription>
+          </div>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>
           <RefreshCw data-icon="inline-start" aria-hidden />刷新
@@ -87,7 +91,7 @@ export function RunsPanel() {
               {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-12 w-full" />)}
             </div>
             : data.items.length === 0
-              ? <EmptyState title="还没有执行记录" desc="外部系统发来事件并命中规则后，这里会出现它的处理结果。" />
+              ? <EmptyState icon={<History />} title="还没有执行记录" desc="外部系统发来事件并命中规则后，这里会出现它的处理结果。" />
               : <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -105,14 +109,24 @@ export function RunsPanel() {
                       const status = runStatusView(run.status)
                       return <TableRow key={run.id}>
                         <TableCell className="whitespace-normal tabular-nums">{formatRoutingTime(run.receivedAt)}</TableCell>
-                        <TableCell className="min-w-56 whitespace-normal">
-                          <div className="flex min-w-0 flex-col gap-0.5">
+                        <TableCell className="min-w-60 whitespace-normal">
+                          <div className="flex min-w-0 flex-col gap-1.5">
                             <span className="font-medium break-words">{run.title}</span>
-                            <span className="text-xs text-muted-foreground break-words">{run.source} · {run.eventType}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline">{run.source}</Badge>
+                              <Badge variant="outline">{run.eventType}</Badge>
+                            </div>
                           </div>
                         </TableCell>
                         <TableCell className="whitespace-normal">{run.rule?.name ?? '（没有规则命中）'}</TableCell>
-                        <TableCell className="whitespace-normal">{run.agentName ?? '—'}</TableCell>
+                        <TableCell className="whitespace-normal">
+                          {run.agentName
+                            ? <div className="flex min-w-0 items-center gap-2">
+                              <IconTile variant="outline" size="xs" aria-hidden><Bot /></IconTile>
+                              <span className="text-sm break-words">{run.agentName}</span>
+                            </div>
+                            : '—'}
+                        </TableCell>
                         <TableCell className="whitespace-normal">
                           <div className="flex min-w-0 flex-col items-start gap-0.5">
                             <Badge variant={status.variant}>{status.label}</Badge>
@@ -146,7 +160,7 @@ export function RunsPanel() {
           {detailState === 'loading' && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status"><Spinner />正在读取详情</p>}
           {detailState === 'error' && <Alert variant="destructive"><AlertTitle>执行详情加载失败</AlertTitle><AlertDescription>{detailError}</AlertDescription></Alert>}
           {detail && <>
-            <dl className="flex flex-col gap-2">
+            <dl className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">命中规则</dt>
                 <dd className="text-sm break-words">{detail.rule?.name ?? '（没有规则命中）'}{detail.ruleRevision ? ` · 规则版本 ${detail.ruleRevision.slice(0, 8)}` : ''}</dd></div>
               <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">助手</dt><dd className="text-sm break-words">{detail.agentName ?? '—'}</dd></div>

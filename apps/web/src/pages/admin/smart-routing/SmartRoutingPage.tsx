@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { BellRing, History, ListChecks, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { PageHead } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
@@ -10,21 +11,23 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { cn } from '@/lib/utils'
 import {
   SMART_ROUTING_CHANGED_EVENT, getSmartRouting, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
   type SmartRoutingRule, type SmartRoutingView,
 } from './smartRoutingApi'
 import { sameRules } from './smartRoutingFlow'
 import { AttentionPanel } from './AttentionPanel'
+import { RoutingOverview } from './RoutingOverview'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
 import { WebhookPanel } from './WebhookPanel'
 
 const TABS = [
-  { id: 'rules', label: '规则' },
-  { id: 'webhook', label: 'Webhook 接入' },
-  { id: 'runs', label: '执行记录' },
-  { id: 'attention', label: '需要你处理' },
+  { id: 'rules', label: '规则', icon: ListChecks, tone: 'text-info-foreground dark:text-info' },
+  { id: 'webhook', label: 'Webhook 接入', icon: Webhook, tone: 'text-success-foreground dark:text-success' },
+  { id: 'runs', label: '执行记录', icon: History, tone: 'text-muted-foreground' },
+  { id: 'attention', label: '需要你处理', icon: BellRing, tone: 'text-warning-foreground dark:text-warning' },
 ] as const
 type TabId = (typeof TABS)[number]['id']
 
@@ -116,6 +119,7 @@ export function SmartRoutingPage() {
   return <div className="flex flex-col gap-4">
     <PageHead title="智能路由" desc="把外部事件交给你的助手自动处理；只有需要你决定时才提醒。"
       right={view ? <div className="flex items-center gap-2">
+        <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
         <Label htmlFor="smart-routing-enabled" className="text-sm">自动处理</Label>
         <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
           aria-label="智能路由总开关" onCheckedChange={checked => void toggle(checked)} />
@@ -127,16 +131,20 @@ export function SmartRoutingPage() {
         <Button type="button" variant="outline" size="sm" onClick={() => { setConflict(false); reload(false) }}>重新读取</Button>
       </AlertAction>
     </Alert>}
-    {!view && state === 'loading' && <Frame spacing="sm" aria-busy="true">
-      <FrameHeader><FrameTitle role="heading" aria-level={2}>正在加载智能路由</FrameTitle></FrameHeader>
-      <FramePanel className="p-0">
-        <div className="flex flex-col gap-3 p-4" role="status" aria-live="polite">
-          <span className="sr-only">正在加载智能路由</span>
-          {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-12 w-full" />)}
-        </div>
-      </FramePanel>
-    </Frame>}
+    {!view && state === 'loading' && <>
+      <CardSkeleton />
+      <Frame spacing="sm" aria-busy="true">
+        <FrameHeader><FrameTitle role="heading" aria-level={2}>正在加载智能路由</FrameTitle></FrameHeader>
+        <FramePanel className="p-0">
+          <div className="flex flex-col gap-3 p-4" role="status" aria-live="polite">
+            <span className="sr-only">正在加载智能路由</span>
+            {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-12 w-full" />)}
+          </div>
+        </FramePanel>
+      </Frame>
+    </>}
     {view && <>
+      <RoutingOverview view={view} />
       {view.agents.length === 0 && <Alert variant="info">
         <AlertTitle>还没有可用的助手</AlertTitle>
         <AlertDescription>智能路由只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来建规则。</AlertDescription>
@@ -144,9 +152,10 @@ export function SmartRoutingPage() {
       </Alert>}
       <Tabs value={tab} onValueChange={value => setTab(value as TabId)} className="gap-4">
         <TabsList className="w-full sm:w-fit" aria-label="智能路由视图">
-          {TABS.map(item => <TabsTrigger key={item.id} value={item.id}>
-            {item.label}
-            {item.id === 'attention' && view.pendingCount > 0 && <Badge variant="outline" radius="full" className="tabular-nums">
+          {TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
+            <Icon data-icon="inline-start" aria-hidden className={cn('hidden opacity-70 group-data-[state=active]/trigger:opacity-100 sm:block', tone)} />
+            {label}
+            {id === 'attention' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full" className="tabular-nums">
               <span className="sr-only">待处理 {view.pendingCount} 条</span>
               <span aria-hidden>{view.pendingCount > 99 ? '99+' : view.pendingCount}</span>
             </Badge>}
@@ -165,5 +174,13 @@ export function SmartRoutingPage() {
         </TabsContent>
       </Tabs>
     </>}
+  </div>
+}
+
+/** 概览卡的占位骨架，和真实布局一致（4 列指标），避免加载时整页空白。 */
+function CardSkeleton() {
+  return <div className="grid grid-cols-2 gap-4 lg:grid-cols-4" role="status" aria-live="polite" aria-label="正在加载智能路由概览">
+    <span className="sr-only">正在加载智能路由概览</span>
+    {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-20 w-full" />)}
   </div>
 }
