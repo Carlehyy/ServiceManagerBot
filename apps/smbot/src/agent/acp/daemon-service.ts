@@ -499,8 +499,27 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.hub!.rpc(record.nodeId, "install", { preset }, DAEMON_INSTALL_TIMEOUT_MS)
   }
 
+  // Hub 每台电脑同时只接一个 RPC。展开多层目录后，各层刷新和分块传输按节点排队。
+  private readonly workspaceQueues = new Map<string, { tail: Promise<void>; size: number }>()
+
   async workspace(hostId: string, params: import("./daemon-protocol.js").WorkspaceRequest) {
-    return this.hub!.rpc(this.nodeFor(hostId).nodeId, "workspace", params, 20000)
+    const { nodeId } = this.nodeFor(hostId)
+    const queue = this.workspaceQueues.get(nodeId) ?? { tail: Promise.resolve(), size: 0 }
+    if (queue.size >= 64) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    const deadline = Date.now() + 20000
+    const task = queue.tail.then(() => {
+      if (this.nodeFor(hostId).nodeId !== nodeId) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT)
+      return this.hub!.rpc(nodeId, "workspace", params, remaining)
+    })
+    queue.size++
+    const release = () => {
+      if (--queue.size === 0) this.workspaceQueues.delete(nodeId)
+    }
+    queue.tail = task.then(release, release)
+    this.workspaceQueues.set(nodeId, queue)
+    return task
   }
 
   /** 列出这台电脑上一个目录的下一级文件夹；页大小由平台固定，请求不能改。 */

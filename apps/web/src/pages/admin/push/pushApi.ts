@@ -154,7 +154,7 @@ export async function searchPushRecipients(query: string, signal?: AbortSignal):
 export interface PushLookupResult { employees: PushEmployee[]; unresolved: string[] }
 
 /**
- * 批量按账号取姓名/部门（消息路由页展示用；服务端内存缓存约 5 分钟、不落盘）。
+ * 批量按账号取姓名/部门（消息网关页展示用；服务端内存缓存约 5 分钟、不落盘）。
  * 一次最多 500 个账号；目录不可用以 503 directory_unavailable 返回，由调用方回落为只显示工号。
  */
 export async function lookupPushAccounts(accounts: string[], signal?: AbortSignal): Promise<PushLookupResult> {

@@ -11,12 +11,12 @@ describe('管理后台最小路由', () => {
     expect(ADMIN_TABS.map(([p, n]) => `${p} ${n}`)).toEqual([
       '/map 作战地图',
       '/digital-employee 数字员工',
-      '/smart-routing 智能路由',
       '/todo 待办事项',
       '/community 开放社区',
       '/knowledge 知识治理',
       '/apps 轻量应用',
-      '/users 消息路由',
+      '/users 消息网关',
+      '/smart-routing 智能路由',
       '/assistants 助手管理',
       '/integrations 外部集成',
       '/sessions 会话记录',
@@ -100,7 +100,7 @@ describe('管理后台最小路由', () => {
     expect(normalizeRoute('/api/admin/whatever')).toBe('/map')
   })
 
-  it('已下线页面重定向：运行总览、系统配置回作战地图，角色配置到消息路由（尾斜杠同样处理）', () => {
+  it('已下线页面重定向：运行总览、系统配置回作战地图，角色配置到消息网关（尾斜杠同样处理）', () => {
     expect(normalizeRoute('/overview')).toBe('/map')
     expect(normalizeRoute('/system/')).toBe('/map')
     expect(normalizeRoute('/roles')).toBe('/users')
@@ -131,7 +131,7 @@ describe('管理后台最小路由', () => {
 
   it('routeLabel 给出路由的显示名称', () => {
     expect(routeLabel('/map')).toBe('作战地图')
-    expect(routeLabel('/users')).toBe('消息路由')
+    expect(routeLabel('/users')).toBe('消息网关')
     expect(routeLabel('/admin/users')).toBe('用户管理')
     expect(routeLabel('/admin/feedback')).toBe('用户反馈')
     expect(routeLabel('/admin/knowledge')).toBe('共享知识库')

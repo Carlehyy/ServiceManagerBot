@@ -885,3 +885,27 @@ describe("升级：有活动流时拒绝", () => {
     connection.close()
   })
 })
+
+it("同时刷新多级工作空间时按节点串行，单个目录失败不影响后续读取", async () => {
+  const dir = tempDir("workspace")
+  const h = await startDaemonHarness({ configDir: path.join(dir, "eabot_config") })
+  try {
+    const seen: string[] = []
+    const { pairing, daemon } = await pairNew(h, 1, "文件电脑", {
+      onRpc: (_, params) => {
+        const name = (params as { path: string }).path
+        seen.push(name)
+        return name === "bad" ? { ok: false, code: DAEMON_RPC_ERROR.FAILED } : { ok: true, result: { entries: [] } }
+      },
+    })
+    try {
+      const results = await Promise.allSettled(["", "bad", "docs", "docs/sub"].map(path =>
+        h.service.workspace(pairing.hostId, { root: "C:\\project", path, action: "list", offset: 0 })))
+      expect(seen).toEqual(["", "bad", "docs", "docs/sub"])
+      expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected", "fulfilled", "fulfilled"])
+    } finally { daemon.close() }
+  } finally {
+    await h.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

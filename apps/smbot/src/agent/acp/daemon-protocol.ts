@@ -205,14 +205,21 @@ export interface DaemonAgentConfigResult {
 }
 
 export interface WorkspaceRequest {
+  skipGit?: boolean
   root: string
-  action: "list" | "read" | "upload"
+  action: "list" | "read" | "upload" | "save"
+  expectedHash?: string
+  transferId?: string
+  total?: number
   path: string
   offset: number
   data?: string
 }
 export interface WorkspaceResult {
-  entries?: { name: string; directory: boolean }[]
+  canEdit?: boolean
+  savedName?: string
+  missing?: boolean
+  entries?: { name: string; directory: boolean; git?: string; deleted?: boolean }[]
   more?: boolean
   data?: string
   size?: number

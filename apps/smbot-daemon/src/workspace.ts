@@ -1,3 +1,5 @@
+import { saveOffice } from "./workspace-save.js"
+import { workspaceGit } from "./workspace-git.js"
 import { constants } from "node:fs"
 import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises"
 import path from "node:path"
@@ -16,7 +18,7 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
     const p = input as WorkspaceRequest
     if (!path.isAbsolute(p.root) || typeof p.path !== "string" || !Number.isSafeInteger(p.offset) || p.offset < 0) throw Error()
     const root = await realpath(p.root)
-    if ((p.action === "upload" && root === path.parse(root).root) || !(await lstat(root)).isDirectory()) throw Error()
+    if (((p.action === "upload" || p.action === "save") && root === path.parse(root).root) || !(await lstat(root)).isDirectory()) throw Error()
     const parts = p.path ? p.path.split("/") : []
     if (parts.length > 100 || !parts.every(validPart)) throw Error()
     const writing = p.action === "upload"
@@ -27,6 +29,7 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
     let file = root
     for (const [i, part] of parts.entries()) {
       file = path.join(file, part)
+      if (p.action === "save" && i === parts.length - 1) return await saveOffice(file, p)
       if (writing && i === 2 && !p.offset) break
       if (writing && !p.offset) {
         try { await mkdir(file, { mode: 0o700 }) }
@@ -36,9 +39,16 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
     }
     if (p.action === "list") {
       const names = (await readdir(file, { withFileTypes: true })).filter(d => validPart(d.name) && (d.isDirectory() || d.isFile()))
-        .sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-      const entries = names.slice(p.offset, p.offset + 100).map(d => ({ name: d.name, directory: d.isDirectory() }))
-      return { entries, more: p.offset + entries.length < names.length }
+      const changes = p.skipGit ? new Map<string, string>() : await workspaceGit(file)
+      const items: NonNullable<WorkspaceResult["entries"]> = names.map(d => ({
+        name: d.name, directory: d.isDirectory(), git: changes.get(d.name),
+      }))
+      const existing = new Set(names.map(d => d.name))
+      for (const [name, git] of changes) {
+        if (git === "D" && validPart(name) && !existing.has(name)) items.push({ name, directory: false, git, deleted: true })
+      }
+      items.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+      return { canEdit: root !== path.parse(root).root, entries: items.slice(p.offset, p.offset + 100), more: p.offset + 100 < items.length }
     }
     if (!parts.length || (!writing && p.action !== "read")) throw Error()
     if (!writing && !(await lstat(file)).isFile()) throw Error()
@@ -56,9 +66,10 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
       if (p.offset > stat.size) throw Error()
       const buffer = Buffer.alloc(Math.min(chunk, stat.size - p.offset))
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, p.offset)
-      return { size: stat.size, data: buffer.subarray(0, bytesRead).toString("base64") }
+      return { canEdit: root !== path.parse(root).root && /\.(docx|xlsx|pptx)$/i.test(file) || undefined, size: stat.size, data: buffer.subarray(0, bytesRead).toString("base64") }
     } finally { await handle.close() }
-  } catch {
+  } catch (err) {
+    if ((input as WorkspaceRequest | null)?.action === "list" && (err as NodeJS.ErrnoException).code === "ENOENT") return { missing: true }
     throw new RpcError(DAEMON_RPC_ERROR.FAILED, "无法访问工作空间中的文件或目录")
   }
 }

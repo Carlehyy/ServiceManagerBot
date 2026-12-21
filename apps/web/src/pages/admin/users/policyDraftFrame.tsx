@@ -69,7 +69,7 @@ export function usePolicyDraftControls() {
 }
 
 /**
- * 页面内的保存入口，给不显示顶部保存条的页面用（消息路由）：没有未保存改动时不渲染，
+ * 页面内的保存入口，给不显示顶部保存条的页面用（消息网关）：没有未保存改动时不渲染，
  * 有改动时给「保存权限策略」与「撤销改动」。加载或保存期间由外层框架整体 inert。
  */
 export function PolicySaveActions() {
@@ -151,7 +151,7 @@ export function PolicyDraftFrame({ children, showOverview = true, statusBar = tr
       <AlertTitle>{view.invalid ? '已存储的权限策略无效' : '首次保存前，机器人入口保持静默'}</AlertTitle>
       <AlertDescription>
         {view.invalid && '机器人入口保持静默。保存会覆盖无效策略。'}
-        保存前请在消息路由中核对白名单与黑名单。未列名的人只会收到开通提示，黑名单中的人不会收到回复。
+        保存前请在消息网关中核对白名单与黑名单。未列名的人只会收到开通提示，黑名单中的人不会收到回复。
       </AlertDescription>
     </Alert>}
     {stale && <Alert variant="destructive">

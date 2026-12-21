@@ -148,13 +148,13 @@ describe('PolicyDraftFrame statusBar', () => {
 describe('UsersPage', () => {
   it('人员名单上方没有保存条和判定说明；无改动时标题右侧只有「添加人员」', () => {
     const html = renderToStaticMarkup(createElement(UsersPage))
-    expect(html).toContain('消息路由')
+    expect(html).toContain('消息网关')
     expect(html).toContain('人员名单')
     expect(html).toContain('添加人员')
     for (const gone of ['保存将提交当前权限策略草稿', '重新加载策略', '收到消息后如何判定', '保存权限策略', '撤销改动']) {
       expect(html, gone).not.toContain(gone)
     }
-    expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('消息路由'))
+    expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('消息网关'))
     expect(html.indexOf('data-slot="empty"')).toBeGreaterThan(html.indexOf('人员名单'))
     expect(html).not.toContain('data-slot="table"')
   })

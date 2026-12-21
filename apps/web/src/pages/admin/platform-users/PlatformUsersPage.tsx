@@ -248,7 +248,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
               <FrameTitle role="heading" aria-level={2}>平台账号</FrameTitle>
               {list.loaded && <Badge variant="outline">{users.length} 个账号</Badge>}
             </div>
-            <FrameDescription>这里仅管理平台登录资格，不改变消息路由名单或权限策略。</FrameDescription>
+            <FrameDescription>这里仅管理平台登录资格，不改变消息网关名单或权限策略。</FrameDescription>
           </div>
           <Button type="button" size="sm" disabled={actionsLocked} onClick={openCreate}>
             <UserPlus data-icon="inline-start" />添加用户

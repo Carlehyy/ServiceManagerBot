@@ -223,7 +223,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     return agent
   }
-  registerEmployeeFiles(app, deps.acpDaemon, owned)
+  const preview = registerEmployeeFiles(app, deps.acpDaemon, owned, deps.env ?? process.env, (token, agent) => {
+    const user = deps.auth?.userBySession(token)
+    const current = registry.catalog().agents.get(agent.id)
+    return !!user && !user.mustChangePassword && user.id === agent.ownerId && !!current && !current.offline &&
+      current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
+      current.profile.cwd === agent.profile.cwd
+  })
   const modelLists = new Map<string, { fingerprint: string; ids: string[] }>()
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
@@ -251,6 +257,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const who = operator(req, reply)
     if (!who) return
     const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
+    if (visible.some(agent => !agent.openbot && agent.ownerId === who.userId && !agent.offline)) preview.warm()
     const presence = visible.length ? runtime.presence?.(visible.map(agent => agent.host)) : undefined
     return {
       agents: visible.map(agent => ({
