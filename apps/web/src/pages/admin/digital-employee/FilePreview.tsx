@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, Minus, Plus } from 'lucide-react'
+import { FileType, getFileType } from '@/components/reui/file-type'
+import { OfficeEditor } from './OfficeEditor'
 import { Button } from '@/components/ui/button'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -11,7 +13,8 @@ import { ChatMarkdown } from './chatMarkdown'
 
 type Content = { image: string; width: number; height: number } | { text: string } | { pdf: PDFDocumentProxy }
 
-export function FilePreview({ path, url, close }: { path: string; url: string; close: () => void }) {
+export function FilePreview({ path, url, close, edit }: { edit: boolean; path: string; url: string; close: () => void }) {
+  const [editing, setEditing] = useState(edit)
   const [full, setFull] = useState(false)
   const [retry, setRetry] = useState(0)
   const [content, setContent] = useState<Content>()
@@ -21,6 +24,7 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
   const [page, setPage] = useState(1)
   const name = path.split('/').at(-1)!
   useEffect(() => {
+    if (editing) return
     const controller = new AbortController()
     const { signal } = controller
     let image: string | undefined
@@ -68,16 +72,19 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
       if (image) URL.revokeObjectURL(image)
       void destroy?.()
     }
-  }, [url, name, retry])
+  }, [url, name, retry, editing])
 
+  if (editing) return <OfficeEditor path={path} url={url} close={close} fallback={() => setEditing(false)} />
   const pdf = content && 'pdf' in content ? content.pdf : undefined
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
-    <DialogContent className={full ? 'h-dvh max-h-dvh max-w-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] sm:max-w-full' : 'h-[85dvh] grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] sm:max-w-5xl'}>
-      <DialogHeader className="min-w-0 pe-8">
-        <DialogTitle className="truncate" title={name}>{name}</DialogTitle>
-        <DialogDescription className="truncate" title={path}>{path}</DialogDescription>
-      </DialogHeader>
-      <div className="flex flex-wrap items-center gap-1">
+    <DialogContent className={full ? 'h-dvh max-h-dvh max-w-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden sm:max-w-full' : 'h-[85dvh] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden sm:max-w-5xl'}>
+      <div className="flex flex-wrap items-center gap-1 pe-8">
+        <DialogHeader className="me-auto min-w-0">
+          <DialogTitle className="flex min-w-0 items-center gap-2" title={path}>
+            <FileType type={getFileType(name)} size="xs" /><span className="truncate">{name}</span>
+          </DialogTitle>
+          <DialogDescription className="sr-only">{path}</DialogDescription>
+        </DialogHeader>
         {pdf && <>
           <Button variant="ghost" size="icon-sm" aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
           <span className="text-xs tabular-nums">{page} / {pdf.numPages}</span>
@@ -89,9 +96,9 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
           <Button variant="ghost" size="icon-sm" aria-label="放大" disabled={zoom >= 3} onClick={() => setZoom(zoom + 0.25)}><Plus /></Button>
         </>}
         <Button variant="ghost" size="icon-sm" aria-label={full ? '退出全屏' : '全屏'} onClick={() => setFull(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
-        <Button variant="outline" size="sm" asChild><a href={url + '&download=1'} download={name}><Download />下载</a></Button>
+        <Button variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={url + '&download=1'} download={name}><Download /></a></Button>
       </div>
-      <div key={page} className="min-w-0 overflow-auto bg-muted/30">
+      <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
           : !content ? <div role="status" className="flex h-full flex-col gap-2">
               <span className="text-sm text-muted-foreground">{stage}</span>
@@ -102,8 +109,10 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
             </svg>
           : 'pdf' in content ? <PdfPage pdf={content.pdf} page={page} zoom={zoom} fail={setError} />
           : !content.text ? '文件为空'
-          : /\.md$|\.markdown$/i.test(name) ? <ChatMarkdown text={content.text} />
-          : <pre className="whitespace-pre-wrap break-all text-sm">{content.text}</pre>}
+          : <div className="mx-auto min-h-full max-w-3xl rounded-lg bg-background p-5 leading-relaxed">
+              {/\.md$|\.markdown$/i.test(name) ? <ChatMarkdown text={content.text} />
+                : <pre className="whitespace-pre-wrap break-all text-sm">{content.text}</pre>}
+            </div>}
       </div>
     </DialogContent>
   </Dialog>

@@ -61,7 +61,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/knowledge': AdminKnowledgePage,
 }
 
-/** 消息路由页读写策略草稿；助手页只读写独立工作区。 */
+/** 消息网关页读写策略草稿；助手页只读写独立工作区。 */
 const POLICY_ROUTES: readonly RoutePath[] = ['/users']
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */

@@ -1,5 +1,5 @@
-import { realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, linkSync } from "node:fs"
-import { randomUUID } from "node:crypto"
+import { readFileSync, realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, linkSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
 import { join, parse, relative, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { expect, it } from "vitest"
@@ -57,5 +57,30 @@ it("区分目录消失和非法路径，聚合仓库子目录变更", async () =
     expect((await workspaceRpc({ action: "list", root, path: "docs", offset: 0, skipGit: true })).entries).toEqual([])
     writeFileSync(join(root, "docs/new.txt"), "B")
     expect((await list("docs")).entries).toContainEqual({ name: "new.txt", directory: false, git: "?" })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it("Office 分块写回仅替换匹配版本，旧版本或原件已删除时另存，拒绝链接和越界", async () => {
+  const root = mkdtempSync(join(tmpdir(), "office-save-"))
+  const path = "周报.docx"
+  const file = join(root, path)
+  const request = { root, path, action: "save", offset: 0, transferId: randomUUID(), total: 6,
+    expectedHash: createHash("sha256").update("old").digest("hex"), data: "YWJj" }
+  try {
+    writeFileSync(file, "old")
+    expect(await workspaceRpc(request)).toEqual({ size: 3 })
+    expect(readFileSync(file, "utf8")).toBe("old")
+    await expect(workspaceRpc({ ...request, offset: 2 })).rejects.toThrow()
+    expect(await workspaceRpc({ ...request, offset: 3 })).toEqual({ size: 6, savedName: path })
+    expect(readFileSync(file, "utf8")).toBe("abcabc")
+    const save = (name: string) => workspaceRpc({ ...request, path: name, transferId: randomUUID(), total: 3 })
+    for (const name of [path, "删除.xlsx"]) {
+      const copy = await save(name)
+      expect(copy.savedName).toContain("-冲突副本-")
+      expect(readFileSync(join(root, copy.savedName!), "utf8")).toBe("abc")
+    }
+    expect(readFileSync(file, "utf8")).toBe("abcabc")
+    linkSync(file, join(root, "link.docx"))
+    for (const name of ["link.docx", "../bad.pptx", "bad.exe"]) await expect(save(name)).rejects.toThrow()
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

@@ -14,7 +14,7 @@ import {
 import { policyReadErrorText, readPolicySnapshot } from './policySnapshot'
 
 /**
- * 权限策略草稿的共享 store：消息路由页编辑同一份
+ * 权限策略草稿的共享 store：消息网关页编辑同一份
  * GET/PUT /api/admin/access-policy 快照。Provider 挂在后台壳子里，页面间切换不丢草稿；
  * 首个策略页被打开时才发起首次读取，退出登录（Provider 卸载）即丢弃。
  * 本文件只含状态机与上下文，不引 UI 组件，避免被主包拖进页面级代码。

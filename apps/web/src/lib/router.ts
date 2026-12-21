@@ -9,7 +9,7 @@
  *
  * 旧地址兼容（书签 / 历史记录里的旧链接仍可达）：
  * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（作战地图）；
- *   /roles（角色配置）→ /users（消息路由）；/models（模型配置）→ /assistants（助手管理）。
+ *   /roles（角色配置）→ /users（消息网关）；/models（模型配置）→ /assistants（助手管理）。
  * - /admin → /admin/users；只有 admin 可进入管理员工作区，其余已认证角色回 /map。
  * - admin 只有管理员工作区的三个页面（用户管理、用户反馈、共享知识库）：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
  * - / 的默认落点依赖角色：admin 到 /admin/users，平台用户到 /map。未认证时不得提前改写 /。
@@ -21,12 +21,12 @@ import type { AuthRole } from '@/lib/api'
 export const ADMIN_TABS = [
   ['/map', '作战地图'],
   ['/digital-employee', '数字员工'],
-  ['/smart-routing', '智能路由'],
   ['/todo', '待办事项'],
   ['/community', '开放社区'],
   ['/knowledge', '知识治理'],
   ['/apps', '轻量应用'],
-  ['/users', '消息路由'],
+  ['/users', '消息网关'],
+  ['/smart-routing', '智能路由'],
   ['/assistants', '助手管理'],
   ['/integrations', '外部集成'],
   ['/sessions', '会话记录'],

@@ -6,9 +6,9 @@ import { searchableTabs } from '@/components/global-search'
 describe('侧栏导航结构', () => {
   it('分组标签与各组页面顺序', () => {
     expect(NAV_GROUPS.map(group => [group.label, group.paths])).toEqual([
-      ['服务', ['/map', '/digital-employee', '/smart-routing', '/todo']],
+      ['服务', ['/map', '/digital-employee', '/todo']],
       ['共享', ['/community', '/knowledge', '/apps']],
-      ['配置', ['/users', '/assistants', '/integrations']],
+      ['配置', ['/users', '/smart-routing', '/assistants', '/integrations']],
     ])
   })
 

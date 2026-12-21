@@ -65,6 +65,20 @@
 
 ### 数字员工文件预览
 
+#### 按需启用在线编辑
+
+单独运行受信任的自托管 ONLYOFFICE Docs，保持 JWT 校验开启。平台和浏览器均需能访问文档服务，文档服务需能访问平台的 `/office-files/`。使用 HTTPS 和独立域名，代理转发 WebSocket、原始 Host、协议和 Authorization。不要把密钥写进仓库。部署前按使用场景确认 [ONLYOFFICE 版本和授权](https://helpcenter.onlyoffice.com/docs/installation/developer/faq)。
+
+| 平台环境变量 | 配置 |
+| --- | --- |
+| `SMBOT_ONLYOFFICE_URL` | 文档服务器的源地址，含协议和可选端口，不带路径。保存回调提供的下载地址必须同源 |
+| `SMBOT_ONLYOFFICE_CALLBACK_ORIGIN` | 文档服务器可访问的平台源地址，不带路径。使用内网地址时，在文档服务器上仅放行所需目标 |
+| `SMBOT_ONLYOFFICE_SECRET` | 至少 32 字节的独立随机密钥，与文档服务 JWT_SECRET 一致。回调使用 Authorization Bearer 和 HS256 |
+
+云端 Compose 将以上变量传给平台容器。更新配置后重建平台容器，目标电脑升级 Daemon 至 0.4.4。服务启动后，用助手所有者账号打开合成 DOCX，编辑、保存并重新打开，再模拟另一端改动，确认出现冲突副本。平台只在内存中持有会话，最长 8 小时，原文件读取链接最多有效 2 分钟。保存需要原登录会话和对应助手仍有效，退出账号或重启服务前先等待保存确认。清空上述变量并重启即可恢复只读模式，无需迁移数据库。
+
+#### 只读预览
+
 Office 和 OpenDocument 文件由平台主机上的 LibreOffice 转为 PDF，PDF.js 在浏览器本地显示。Windows 默认查找 `%ProgramFiles%\LibreOffice\program\soffice.com`，macOS 和 Linux 从服务进程的 PATH 查找 `soffice`。非默认安装可将 `SMBOT_SOFFICE` 设为可执行文件绝对路径，重启平台后生效。Docker 运行镜像包含 Writer、Calc、Impress 和中文字体。目标电脑无需为预览安装 Office。
 
 Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开数字员工名册或浏览目录时，平台可提前启动一个无文档的 LibreOffice 进程。待机超过两分钟自动清理，使用一次后销毁配置并准备下一次。预启动不读取目标文件，不监听网络端口。设为 `0` 可恢复按需启动。Windows 与 macOS 保持按需启动。
@@ -210,7 +224,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `group_whitelist` / `group_blacklist` / `group_member_whitelist` / `group_member_blacklist` | `[]` | **已退役**：严格轨不再按群名单门禁（群聊与私聊共用 `access_policy` 工号名单，黑名单静默、白名单可对话、名单外固定提示）。`PUT /api/admin/config` 写入返回 400，磁盘旧值只读兼容（旧轨道、Python 回退与迁移预览仍读；其中群内黑名单并入预览的黑名单建议，是否全局拉黑由管理员在消息路由确认） |
+| `group_whitelist` / `group_blacklist` / `group_member_whitelist` / `group_member_blacklist` | `[]` | **已退役**：严格轨不再按群名单门禁（群聊与私聊共用 `access_policy` 工号名单，黑名单静默、白名单可对话、名单外固定提示）。`PUT /api/admin/config` 写入返回 400，磁盘旧值只读兼容（旧轨道、Python 回退与迁移预览仍读；其中群内黑名单并入预览的黑名单建议，是否全局拉黑由管理员在消息网关确认） |
 | `group_ids` | `[]` | 原系统配置页已下线，不再有界面编辑入口：直接编辑 `eabot_config/config.json` 或经通用配置接口维护 MR 进度摘要的目标群（私聊聚合时按各群成员权限筛选），入站管控不消费；改完 5 秒生效 |
 | `internal_group_ids` | `[]` | WeITSM 内部群——信息红线（MR/CR 等）在这些群豁免 |
 | `schedule_allowed` / `watcher_allowed` | `[]` | 旧名单（兼容保留，仅供 Python 回退）：TS 主线定时/监听已整体下线（`/定时`、`/监听` 回固定下线文案），两键不再参与任何授权 |

@@ -8,7 +8,7 @@ import { FileType, getFileType } from '@/components/reui/file-type'
 import { Tree, TreeItem, TreeItemLabel } from '@/components/reui/tree'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
@@ -20,7 +20,7 @@ const states = {
   R: ['重命名', 'info-light'], U: ['冲突', 'destructive-light'], '?': ['未跟踪', 'secondary'],
 } as const
 type Entry = { name: string; directory: boolean; git?: keyof typeof states; deleted?: boolean }
-type Page = { current: string; parent: string | null; entries: Entry[]; more: boolean; missing?: boolean; error?: string }
+type Page = { editable?: boolean; current: string; parent: string | null; entries: Entry[]; more: boolean; missing?: boolean; error?: string }
 type Row = Entry & { action?: () => void }
 const root = '/'
 const child = (path: string, name: string) => path === root ? name : path + '/' + name
@@ -80,7 +80,7 @@ export function EmployeeFiles({ agent, revision, status, visible }: { visible: b
 function FileTree({ base, revision, onPage, visible }: { visible: boolean; base: string; revision: string; onPage: (page: Page) => void }) {
   const [pages, setPages] = useState(new Map<string, Page>())
   const [limits, setLimits] = useState(new Map<string, { limit: number; retry: number }>())
-  const [preview, setPreview] = useState<string>()
+  const [preview, setPreview] = useState<{ path: string; edit: boolean }>()
   const [packing, setPacking] = useState<string>()
   const update = useCallback((path: string, page: Page) => {
     if (path === root && !page.error) onPage(page)
@@ -113,6 +113,7 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
     }
     return { rows, children }
   }, [pages])
+  const editable = (path: string) => !!pages.get(root)?.editable && /\.(docx|xlsx|pptx)$/i.test(path)
   const tree = useTree<Row>({
     rootItemId: root,
     getItemName: item => item.getItemData().name,
@@ -121,7 +122,7 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
     onPrimaryAction: item => {
       const entry = item.getItemData()
       if (entry.action) entry.action()
-      else if (!entry.directory && !entry.deleted) setPreview(item.getId())
+      else if (!entry.directory && !entry.deleted) setPreview({ path: item.getId(), edit: editable(item.getId()) })
     },
     features: [syncDataLoaderFeature, hotkeysCoreFeature],
   })
@@ -129,7 +130,7 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
   const items = tree.getItems()
   const needsRenderer = visible && items.some(item => {
     const row = rows.get(item.getId())
-    return row && !row.directory && !row.deleted && usesPdf(row.name)
+    return row && !row.directory && !row.deleted && !editable(row.name) && usesPdf(row.name)
   })
   useEffect(() => {
     if (needsRenderer && !document.hidden) void loadRenderer().catch(() => { /* 打开文件时再试 */ })
@@ -158,27 +159,30 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
         const entry = rows.get(path)
         if (!entry) return null
         const { name, directory, git, action, deleted } = entry
-        const label = '下载 ' + name + (directory ? '（ZIP）' : '')
+        const row = (
+          <TreeItem item={item} aria-disabled={deleted} className="min-w-0 w-full text-left" title={action ? name : path}>
+            <TreeItemLabel className="gap-2 bg-transparent">
+              {directory ? item.isExpanded() ? <FolderOpen className="size-4" /> : <Folder className="size-4" />
+                : !action && <FileType type={getFileType(name)} size="xs" aria-hidden="true" />}
+              <span className={deleted ? 'min-w-0 flex-1 truncate line-through' : 'min-w-0 flex-1 truncate'}>{name}</span>
+              {git && <Badge variant={states[git][1]} title={states[git][0]} aria-label={states[git][0]}>{git}</Badge>}
+            </TreeItemLabel>
+          </TreeItem>
+        )
         return <div key={path}>
-          <div className="flex items-center gap-1">
-            <TreeItem item={item} aria-disabled={deleted} className="min-w-0 flex-1 text-left" title={action ? name : path}>
-              <TreeItemLabel>
-                {directory ? item.isExpanded() ? <FolderOpen className="size-4" /> : <Folder className="size-4" />
-                  : !action && <FileType type={getFileType(name)} size="xs" aria-hidden="true" />}
-                <span className={deleted ? 'min-w-0 flex-1 truncate line-through' : 'min-w-0 flex-1 truncate'}>{name}</span>
-                {git && <Badge variant={states[git][1]} title={states[git][0]} aria-label={states[git][0]}>{git}</Badge>}
-              </TreeItemLabel>
-            </TreeItem>
-            {!action && !deleted && (directory
-              ? <Button variant="ghost" size="icon-sm" title={label} aria-label={label} disabled={!!packing}
-                  onClick={() => void archive(path, name)}>{packing === path ? <Spinner /> : <Download />}</Button>
-              : <Button variant="ghost" size="icon-sm" asChild><a title={label} aria-label={label} href={url(path) + '&download=1'} download={name}><Download /></a></Button>)}
-          </div>
+          {directory ? <ContextMenu>
+            <ContextMenuTrigger asChild><div>{row}</div></ContextMenuTrigger>
+            <ContextMenuContent>
+              <ContextMenuItem disabled={!!packing} onSelect={() => void archive(path, name)}>
+                <Download />{packing === path ? '正在打包…' : '下载 ZIP'}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu> : row}
           {directory && item.isExpanded() && !pages.has(path) && <Skeleton className="h-8" />}
         </div>
       })}
     </Tree>
-    {preview && <FilePreview path={preview} url={url(preview)} close={() => setPreview(undefined)} />}
+    {preview && <FilePreview path={preview.path} edit={preview.edit} url={url(preview.path)} close={() => setPreview(undefined)} />}
   </div>
 }
 

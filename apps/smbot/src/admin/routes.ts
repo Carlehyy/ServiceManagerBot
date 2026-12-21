@@ -624,7 +624,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // Daemon 电脑管理与安装包下载：始终注册，由模块内部决定可用性（未接线时管理接口返回 503）。
   // 注册点位于全局 preHandler 之内，仍按路由模板 + 角色统一授权。
   registerAcpDaemonRoutes(app, deps)
-  if (deps.digitalEmployee) registerDigitalEmployeeRoutes(app, deps, deps.digitalEmployee)
+  if (deps.digitalEmployee) registerDigitalEmployeeRoutes(app, { ...deps, auth }, deps.digitalEmployee)
   else {
     app.get("/api/admin/digital-employee/agents", async (_req, reply) => reply.code(503).send({ ok: false, error: "数字员工聊天服务暂不可用" }))
   }

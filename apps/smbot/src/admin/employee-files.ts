@@ -1,3 +1,4 @@
+import { registerEditor } from "./employee-editor.js"
 import { buffer } from "node:stream/consumers"
 import { zipSync } from "fflate"
 import { OfficePreview, FileProblem, previewFormat } from "./employee-preview.js"
@@ -16,7 +17,9 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
   name.length <= 255 && !/[\\/:\x00-\x1f]/.test(name) && !/[. ]$/.test(name)
 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
-  owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null) {
+  owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null,
+  env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent) => boolean) {
+  const editor = registerEditor(app, daemon, env)
   let busy = 0
   const office = new OfficePreview()
   app.addHook("onClose", () => office.close())
@@ -26,7 +29,19 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
   app.post<{ Params: Params }>(base, { bodyLimit: Math.ceil(MAX * 4 / 3) + 4096 }, async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
-    const { name, data } = (req.body ?? {}) as Record<string, unknown>
+    const { name, data, edit, isDark } = (req.body ?? {}) as Record<string, unknown>
+    if (edit !== undefined) {
+      const token = req.sessionToken
+      if (!editor || !token || !authorized || typeof edit !== "string" || edit.length > 4096 ||
+        !edit.split("/").every(part => safeName(part) && part !== "." && part !== "..") ||
+        (req.query as { directory?: string }).directory !== undefined) return reply.code(400).send({ error: "无法编辑此文件" })
+      if (busy >= 3) return reply.code(429).send({ error: "工作空间繁忙" })
+      busy++
+      reply.header("cache-control", "private, no-store")
+      try { return await editor.start(agent, edit, () => authorized(token, agent), isDark === true) }
+      catch { return reply.code(409).send({ error: "无法打开编辑器" }) }
+      finally { busy-- }
+    }
     if (!safeName(name) || typeof data !== "string" || !data || data.length > Math.ceil(MAX * 4 / 3)) {
       return reply.code(400).send({ error: "请选择有效文件，单个不超过 32 MiB" })
     }
@@ -44,7 +59,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     } catch { return reply.code(409).send({ error: "上传失败，请检查目录写入权限及 Daemon 连接后重试" }) }
   })
 
-  app.get<{ Params: Params; Querystring: { directory?: string; path?: string; download?: string; preview?: string; offset?: string } }>(base, async (req, reply) => {
+  app.get<{ Params: Params; Querystring: { editStatus?: string; directory?: string; path?: string; download?: string; preview?: string; offset?: string } }>(base, async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const relative = req.query.path ?? ""
@@ -53,6 +68,10 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       return reply.code(400).send({ error: "文件路径无效" })
     }
     reply.header("cache-control", "private, no-store")
+    if (req.query.editStatus !== undefined) {
+      const status = editor?.status(req.query.editStatus, agent.id)
+      return status ?? reply.code(404).send({ error: "编辑会话已失效" })
+    }
     // 上传始终使用已登记的 cwd。仅所有者读取时允许切换至其他本地绝对目录。
     const windows = agent.host.os === "windows"
     const fs = windows ? win32 : posix
@@ -78,7 +97,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
         if (page.missing === true) return null
         if (!Array.isArray(page.entries) || page.entries.length > 100 ||
           page.entries.some(entry => !safeName(entry.name) || typeof entry.directory !== "boolean")) throw Error()
-        return { entries: page.entries.map(({ name, directory, git, deleted }) => ({ name, directory,
+        return { editable: !!editor && requested === undefined && page.canEdit === true, entries: page.entries.map(({ name, directory, git, deleted }) => ({ name, directory,
           deleted: deleted === true && git === "D" && !directory ? true : undefined,
           git: typeof git === "string" && /^[MADRU?]$/.test(git) ? git : undefined })), more: page.more === true }
       }
