@@ -6,10 +6,10 @@ import { atomicWriteText } from "../config/atomic-write.js"
 export const MAX_GRANTS = 200
 // Quotas are counted per kind, never as one pool: a full private quota must not turn an administrator's shared create into
 // `library_limit`, nor the reverse. parseState holds a loaded registry to the same two numbers. Both quotas filled with the
-// widest valid rows (4-byte UTF-8 name and description, 200 grants of 16-digit ids) take about 1.21 MiB, well under the cap.
+// widest valid rows (4-byte UTF-8 name and description, 200 grants of 16-digit ids) take about 6.3 MiB, well under the cap.
 export const MAX_PRIVATE_LIBRARIES = 500
 export const MAX_SHARED_LIBRARIES = 100
-export const KNOWLEDGE_STORE_MAX_BYTES = 2 * 1024 * 1024
+export const KNOWLEDGE_STORE_MAX_BYTES = 10 * 1024 * 1024
 const LOCAL_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const UPSTREAM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 export const CONTROL_TEXT = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u
@@ -23,6 +23,10 @@ interface BaseLibrary { id: string; upstreamId: string | null }
 export interface PrivateLibrary extends BaseLibrary {
   kind: "private"
   ownerId: number
+  name: string
+  description: string
+  revision: number
+  grants: Grant[]
 }
 export interface SharedLibrary extends BaseLibrary {
   kind: "shared"
@@ -92,7 +96,7 @@ function parseState(value: unknown): KnowledgeState {
     || (value.libraries.length > 0 && value.workspaceBinding === undefined)) invalid()
   const ids = new Set<string>()
   const upstreamIds = new Set<string>()
-  const owners = new Set<number>()
+  const owners = new Set<string>()
   const names = new Set<string>()
   const counts = { private: 0, shared: 0 }
   const result: Library[] = []
@@ -106,11 +110,18 @@ function parseState(value: unknown): KnowledgeState {
       // Counted before its fields are read: a row past its quota is refused without further parsing.
       if (++counts.private > MAX_PRIVATE_LIBRARIES) invalid()
       // 旧版登记里私人库还带着 passphraseHash（已不再使用）：读入时忽略，下次写入后就不再保留。
-      if (!onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "passphraseHash"])
-        || !positiveId(item.ownerId) || owners.has(item.ownerId)
+      const legacy = onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "passphraseHash"])
+      const { name, description, revision, grants } = legacy
+        ? { name: "我的知识库", description: "", revision: 1, grants: [] } : item
+      if ((!legacy && !onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "name", "description", "revision", "grants"]))
+        || !positiveId(item.ownerId) || !limitedText(name, 1, 80) || name.trim() !== name
+        || !limitedText(description, 0, 240) || !positiveId(revision) || !validGrants(grants)
+        || grants.some(g => g.userId === item.ownerId)
         || (item.passphraseHash !== undefined && typeof item.passphraseHash !== "string")) invalid()
-      owners.add(item.ownerId)
-      result.push({ ...base, kind: "private", ownerId: item.ownerId })
+      const key = item.ownerId + ":" + nameKey(name)
+      if (owners.has(key)) invalid()
+      owners.add(key)
+      result.push({ ...base, kind: "private", ownerId: item.ownerId, name, description, revision, grants })
     } else if (item.kind === "shared") {
       if (++counts.shared > MAX_SHARED_LIBRARIES) invalid()
       if (!onlyKeys(item, ["id", "kind", "upstreamId", "name", "description", "revision", "grants"])
@@ -160,12 +171,12 @@ export class KnowledgeStore {
     } catch { invalid() }
   }
 
-  reservePrivate(ownerId: number): PrivateLibrary {
+  reservePrivate(ownerId: number, name = "我的知识库", description = ""): PrivateLibrary {
     const rows = this.read()
-    const prior = rows.find((row) => row.kind === "private" && row.ownerId === ownerId)
+    const prior = rows.find((row) => row.kind === "private" && row.ownerId === ownerId && nameKey(row.name) === nameKey(name))
     if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
     if (rows.filter((row) => row.kind === "private").length >= MAX_PRIVATE_LIBRARIES) throw new KnowledgeStoreError("library_limit")
-    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, upstreamId: null }
+    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, name, description, revision: 1, grants: [], upstreamId: null }
     this.write([...rows, row])
     return row
   }
@@ -191,9 +202,9 @@ export class KnowledgeStore {
     this.write(this.read().filter((row) => row.id !== id || row.upstreamId !== null))
   }
 
-  updateGrants(id: string, revision: number, grants: Grant[]) {
+  updateGrants(id: string, revision: number, grants: Grant[], ownerId?: number) {
     const rows = this.read()
-    const row = rows.find((item): item is SharedLibrary => item.id === id && item.kind === "shared")
+    const row = rows.find(item => item.id === id && (item.kind === "shared" ? ownerId === undefined : item.ownerId === ownerId))
     if (!row) throw new KnowledgeStoreError("not_found")
     if (!row.upstreamId) throw new KnowledgeStoreError("library_pending")
     if (row.revision !== revision) throw new KnowledgeStoreError("revision_conflict")

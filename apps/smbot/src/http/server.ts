@@ -241,6 +241,7 @@ export async function startServers(opts: HttpOptions) {
   await uiApp.register(async (instance) => {
     await registerKnowledgeRoutes(instance, {
       auth, service: knowledge, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
+      consoleUrl: knowledgeEnv.SMBOT_WEKNORA_CONSOLE_URL,
       uiOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_UI_ORIGIN),
     })
   })

@@ -112,17 +112,24 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 
 平台后端用 HTTP REST 二次封装 WeKnora。以下参数全部是服务进程的环境变量，改完必须重启。通用配置接口不回显 `config.json` 或 `local.json` 中误填的顶层 `SMBOT_WEKNORA_*` 项，也不接受写入。若曾误填真实密钥，应从配置文件移除并撤销、轮换该密钥；隐藏不等于清除。产品口径、权限与隐私边界见 [知识治理指南](knowledge.md)，启用、回退与待核对处置见[运行手册](runbook.md)。
 
+新部署使用单个专属工作区。上游管理员在 WeKnora 登记向量模型和生成模型。可复用本地 bge-small-zh-v1.5，生成端候选为 MiniMax-M4，OpenAI 兼容地址为 `https://api.minimaxi.com/v1`。供应商密钥由上游管理，平台只需要下表的工作区凭据和模型 ID。实际兼容性待验证。
+
+
 | 环境变量 | 缺省 | 说明 |
 |---|---|---|
 | `SMBOT_WEKNORA_BASE_URL` | 不设 | 上游 origin（协议、主机、可选端口），不带路径、查询串、片段或用户信息。`SMBOT_DATA_MODE=shared`（现网）只接受 `https`，校验证书与主机名；`isolated` 另外接受回环地址（`127.0.0.0/8`、`[::1]`）上的 `http`，只用于本机自测 |
-| `SMBOT_WEKNORA_PRIVATE_API_KEY` | 不设 | 私人库工作区的工作区密钥。可见 ASCII，最长 512 字符，不含空白与控制字符 |
+| `SMBOT_WEKNORA_API_KEY` | 不设 | 专属工作区密钥。设置后启用统一模式，不回退到旧密钥 |
+| `SMBOT_WEKNORA_EMBEDDING_MODEL_ID` | 不设 | 统一工作区内的向量模型 ID |
+| `SMBOT_WEKNORA_SUMMARY_MODEL_ID` | 不设 | 新建个人库必需的生成模型 ID。旧部署填个人工作区内的 ID。缺失时可读取旧库 |
+| `SMBOT_WEKNORA_CONSOLE_URL` | 不设 | 管理员配置入口，填写无凭据、无片段的 HTTPS 地址，可使用 `/platform/settings?section=models` 直达模型设置。仅隔离模式允许 HTTP 回环地址 |
+| `SMBOT_WEKNORA_PRIVATE_API_KEY` | 不设 | 仅旧双工作区。个人库工作区密钥，最长 512 字符，不含空白与控制字符 |
 | `SMBOT_WEKNORA_SHARED_API_KEY` | 不设 | 共享库工作区的工作区密钥，要求同上。两把必须不同，而且要分属两个不同的上游工作区，运行时会探测核对 |
 | `SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID` | 不设 | 私人库工作区的向量模型 ID，可见 ASCII，最长 128 字符。只在建库时使用，修改后只影响之后新建的库 |
 | `SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID` | 不设 | 共享库工作区的向量模型 ID，要求同上 |
 | `SMBOT_WEKNORA_UI_ORIGIN` | 不设 | 可选的固定 HTTP 或 HTTPS 来源，含非默认端口、不带路径。未设置时按请求协议及 Host 校验同源；配置畸形时拒绝访问，隔离回环直连除外 |
 
-- 前五项缺任何一项或不合规（包括两把密钥相同），就没有上游通道：通过入口与会话校验后的知识请求返回 `knowledge_unavailable`，其余功能不受影响。不合规时不抛错、不记日志，接口也不透露是哪一项。
-- 两把密钥和上游地址只进服务进程。不写进 `config.json`、`local.json`、`secrets.json` 或入库的启动配置文件，不进网页、日志和 Daemon；放在不入库的受保护位置注入进程环境。
+- 统一模式需要地址、工作区密钥和向量模型 ID。未设置统一密钥时使用原双工作区配置。原有登记必须保留绑定，禁止直接切换模式复用原登记。回退旧程序时同时还原升级前备份的登记，先单独保存新数据。
+- 工作区密钥和上游地址只进服务进程。不写进 `config.json`、`local.json`、`secrets.json` 或入库的启动配置文件，不进网页、日志和 Daemon；放在不入库的受保护位置注入进程环境。
 - 关闭知识治理：从启动环境中移除 `SMBOT_WEKNORA_BASE_URL` 并重启，确认进程不再继承旧值；本地登记和上游数据原样保留，重新配置后可以接着用。
 - 平台到上游：只连配置的那一个 origin，不跟随跳转，不重试，不读取代理环境变量；`https` 显式校验证书与主机名，不受 `NODE_TLS_REJECT_UNAUTHORIZED=0` 影响，最低 TLS 1.2。单次请求 20 秒、下载 60 秒；正文上限 JSON 4 MiB、上传与下载 10 MiB，超限整次失败，不返回半截数据。
 - 密钥应当是非完全访问的工作区密钥，能力只有 `retrieve`、`ingest`、`manage_kbs`，不限定知识库；上游侧的其余核对项见 `docs/guides/knowledge.md` 6.2 节。
@@ -131,9 +138,9 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 
 | 文件 | 作用 | 位置 | gitignore | 变更方式 |
 |---|---|---|---|---|
-| `smbot_knowledge.json` | 知识治理登记（`version: 1`）：工作区绑定摘要，以及库列表（私人库的归属账号、共享库的名称、描述、授权与版本号，各自对应的上游库编号）。不含原文、检索词和片段 | `data/`（shared）或 `data/smbot-dev/`（isolated） | ✅ 是 | 只由服务端原子写入。损坏、被手工改坏或版本不认识时，知识治理整体不可用，其余功能照常，平台启动不受影响；处置见运行手册 |
+| `smbot_knowledge.json` | 知识治理登记（`version: 1`）：工作区绑定摘要，以及库列表（成员建库的归属账号、各库的名称、描述、授权与版本号，各自对应的上游库编号）。不含原文、检索词和片段 | `data/`（shared）或 `data/smbot-dev/`（isolated） | ✅ 是 | 只由服务端原子写入。损坏、被手工改坏或版本不认识时，知识治理整体不可用，其余功能照常，平台启动不受影响；处置见运行手册 |
 
-登记里的工作区绑定在第一次成功探测时写入。之后换上游地址，或两把密钥指向的工作区变了，即使工作区编号碰巧相同，平台也拒绝沿用旧映射，知识治理整体不可用。它属于运行态：随 `data/` 整体备份，不外发，不进工单。
+登记里的工作区绑定在第一次成功探测时写入。之后换上游地址，或密钥指向的工作区变了，即使工作区编号碰巧相同，平台也拒绝沿用旧映射，知识治理整体不可用。它属于运行态：随 `data/` 整体备份，不外发，不进工单。
 
 知识接口的错误码（界面只显示固定文案，这里是给维护人员对照的）：
 
@@ -377,8 +384,8 @@ python earobot.py
 | 群里被问到 MR 想放行 | 把群号加进 `internal_group_ids` → 红线豁免即时生效 |
 | 公共账号 bot 对刷 | 调低/调高 `public_sender_max_rounds` |
 | 换机器 | 改 L0 路径字段 → **重启**（热加载对 L0 无效，日志会提示） |
-| 暂时关闭知识治理 | 去掉 `SMBOT_WEKNORA_BASE_URL` 后重启：知识接口全部回 `knowledge_unavailable`，其余功能照常。不要删除 `data/smbot_knowledge.json` 和上游工作区，重新配置后可以接着用；回退与核对步骤见 `docs/guides/runbook.md` |
-| 知识治理全部提示暂不可用 | 依次核对：`SMBOT_WEKNORA_*` 五项是否齐全合规、上游是否可达、两把密钥是否分属两个工作区、`data/smbot_knowledge.json` 是否损坏或被手工改过、是否更换过上游地址或工作区（登记里的工作区绑定不一致会整体拒绝）。接口与日志不会说明是哪一项 |
+| 暂时关闭知识治理 | 去掉 `SMBOT_WEKNORA_BASE_URL` 后重启：管理员诊断显示未配置，其余知识接口回 `knowledge_unavailable`，其余功能照常。不要删除 `data/smbot_knowledge.json` 和上游工作区，重新配置后可以接着用；回退与核对步骤见 `docs/guides/runbook.md` |
+| 知识治理全部提示暂不可用 | 核对配置模式、工作区和模型 ID、网络、登记文件与工作区绑定。管理员在「知识治理」查看诊断 |
 | 共享库显示「待核对」或成员的私人库「暂不可用」 | 自动建库或新建共享库时建库结果不明，平台保留记录且不重试。由受信的运维人员按 `docs/guides/runbook.md` 的「待核对」处置，不要删登记文件 |
 | 更换上游密钥 | 同一工作区内换密钥：在上游撤销旧密钥、签发新密钥，更新对应的环境变量后重启，已有映射不受影响 |
 | 更换上游地址或工作区 | 登记里的工作区绑定会不一致，知识治理整体不可用，旧映射不能沿用。平台没有迁移工具：只能把旧登记移出 `data/` 留作回滚材料，再以空的登记重建库、授权和资料。步骤见 `docs/guides/runbook.md`「更换上游地址或工作区」 |

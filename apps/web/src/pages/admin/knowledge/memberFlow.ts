@@ -174,7 +174,7 @@ export function libraryAccessLabel(canManage: boolean): string {
 
 /** 选中库的一句可见范围说明：私人库说只有自己可见，共享库说谁能看到、本人能做什么。 */
 export function libraryScopeText(library: KnowledgeLibrary): string {
-  if (library.kind === 'private') return '只有你自己可见。'
+  if (library.kind === 'private') return library.sharedCount ? '已共享给 ' + library.sharedCount + ' 位成员。' : '只有你自己可见。'
   return library.canManage
     ? '共享知识库：所有获授权的成员都能检索并下载这里的资料。你可以上传和删除。'
     : '共享知识库：所有获授权的成员都能检索片段、下载原文。上传和删除由维护者负责。'
@@ -229,6 +229,7 @@ export function libraryRows(libraries: KnowledgeLibrariesResult, selectedId: str
 /** 当前可用的库：私人库在可用时按本人库，共享库按授权名单。找不到就是不可用。 */
 export function findKnowledgeLibrary(libraries: KnowledgeLibrariesResult, libraryId: string | null): KnowledgeLibrary | null {
   if (!libraryId) return null
+  if (libraries.owned) return [...libraries.owned, ...libraries.shared].find(item => item.id === libraryId) ?? null
   const priv = libraries.private
   if (priv.state === 'ready' && priv.library?.id === libraryId) return priv.library
   return libraries.shared.find(library => library.id === libraryId) ?? null

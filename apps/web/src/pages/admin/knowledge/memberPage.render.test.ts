@@ -90,12 +90,12 @@ const results: KnowledgeSearchResult[] = [
 describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
-  it('给出标题与一句话说明，两层 Frame：知识库骨架与未选择的内容区', () => {
+  it('给出标题与一句话说明，首次进入只展示目录', () => {
     expect(html).toContain('<h1 class="truncate text-lg font-semibold tracking-tight">知识治理</h1>')
-    expect(html).toContain('在自己的知识库里存资料，或检索获授权的团队知识库')
-    expect(count(html, 'data-slot="frame"')).toBe(2)
+    expect(html).toContain('整理个人资料，与同事共同维护知识库')
+    expect(html).toContain('全部知识库')
     expect(html).toContain('正在加载知识库')
-    expect(html).toContain('选择一个知识库')
+    expect(html).toContain('新建知识库')
     expect(buttonTag(html, '刷新')).toContain('data-variant="outline"')
   })
 
@@ -258,6 +258,25 @@ describe('选中的知识库', () => {
 })
 
 describe('检索', () => {
+  it('没有可用索引时不误报查无匹配', () => {
+    const html = renderToStaticMarkup(createElement(SearchPanel, {
+      query: 'ABC-7', outcome: { status: 'empty' }, scan: { checked: 0, total: 0 },
+      busy: false, downloadingId: null, onQueryChange: noop, onSearch: noop, onRetry: noop, onDownload: noop,
+    }))
+    expect(html).toContain('暂无可检索的资料')
+    expect(html).not.toContain('未找到匹配内容')
+  })
+  it('区分尚未查完与全库无结果', () => {
+    const partial = renderToStaticMarkup(createElement(SearchPanel, {
+      query: 'ABC-7', outcome: { status: 'empty' }, scan: { checked: 2, total: 5 },
+      onContinue: noop, onLiteral: noop, busy: false, downloadingId: null,
+      onQueryChange: noop, onSearch: noop, onRetry: noop, onDownload: noop,
+    }))
+    expect(partial).toContain('继续查找')
+    expect(partial).toContain('暂未匹配')
+    expect(partial).not.toContain('没有找到相关内容')
+  })
+
   it('未检索时给出提示，关键词为空时不能搜索', () => {
     const html = renderSearch({ status: 'idle' }, '  ')
     expect(html).toContain('输入关键词后回车')
@@ -280,7 +299,7 @@ describe('检索', () => {
 
     const empty = renderSearch({ status: 'empty' })
     expect(empty).toContain('没有找到相关内容')
-    expect(empty).toContain('资料要解析完成后才能被检索到')
+    expect(empty).toContain('试试「查原文」')
     expect(empty).not.toContain('data-slot="skeleton"')
     expect(empty).not.toContain('下载原文')
   })
@@ -419,7 +438,6 @@ describe('内容隔离接线', () => {
     const destroy = pageSource.slice(destroyStart, pageSource.indexOf('setLibraries(LIBRARIES_INITIAL)', destroyStart))
     expect(destroyStart).toBeGreaterThanOrEqual(0)
     expect(destroy).toContain('clearContent()')
-    expect(destroy).toContain('rt.autoPickedPrivate = false')
     expect(destroy).toContain('setSelection(null)')
     for (const forbidden of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'history.pushState', 'history.replaceState', 'location.hash', 'URLSearchParams']) {
       expect(pageSource).not.toContain(forbidden)
@@ -430,9 +448,8 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain("if (plan.type === 'drop')")
   })
 
-  it('去掉口令：首次加载自动选中私人库直接可用，页面与代码里不再有口令弹窗或口令接口', () => {
-    expect(pageSource).toContain("if (rt.selection === null && !rt.autoPickedPrivate && result.private.state === 'ready' && result.private.library)")
-    expect(pageSource).toContain('selectLibrary(result.private.library.id)')
+  it('去掉口令：首次加载由成员选库，页面与代码里不再有口令弹窗或口令接口', () => {
+    expect(pageSource).not.toContain('selectLibrary(result.private.library.id)')
     expect(pageSource).not.toContain('PrivatePassphraseDialog')
     expect(pageSource).not.toContain('openPrivateLibrary')
     expect(pageSource).not.toContain('unlockPrivateLibrary')
@@ -471,8 +488,8 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain('file = await pickKnowledgeFile()')
     expect(pageSource).toContain('rt.selection !== libraryId')
     expect(pageSource).toContain('knowledgeFileProblem(file, rt.documentCount)')
-    expect(pageSource).toContain("if (library.kind === 'shared')")
-    expect(pageSource.indexOf("if (library.kind === 'shared')")).toBeLessThan(pageSource.indexOf('await uploadFile(libraryId, file, false)'))
+    expect(pageSource).toContain("if (library.kind === 'shared' || library.sharedCount)")
+    expect(pageSource.indexOf("if (library.kind === 'shared' || library.sharedCount)")).toBeLessThan(pageSource.indexOf('await uploadFile(libraryId, file, false)'))
     expect(pageSource).toContain('uploadKnowledgeDocument(libraryId, file, controller.signal)')
     // 上传与删除成功后不在本地伪造结果，刷新列表看服务端状态。
     expect(pageSource).toContain('void loadDocuments()')

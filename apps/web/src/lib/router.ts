@@ -37,7 +37,7 @@ export const ADMIN_TABS = [
 export const USER_MANAGEMENT_TABS = [
   ['/admin/users', '用户管理'],
   ['/admin/feedback', '用户反馈'],
-  ['/admin/knowledge', '共享知识库'],
+  ['/admin/knowledge', '知识治理'],
 ] as const
 
 export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]

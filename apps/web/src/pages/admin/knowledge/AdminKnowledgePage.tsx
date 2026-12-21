@@ -1,3 +1,4 @@
+import { Overview } from './Overview'
 import { useCallback, useEffect, useReducer, useRef, type Dispatch } from 'react'
 import { Library, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
@@ -157,7 +158,8 @@ export function AdminKnowledgeView({ state, dispatch, submitCreate, saveGrants }
   </Button>
 
   return <div className="flex min-w-0 flex-col gap-4">
-    <PageHead title="共享知识库" desc="新建共享库，并管理成员的使用权限" right={refreshButton} />
+    <PageHead title="知识治理" desc="检查知识服务与全平台使用情况" right={refreshButton} />
+    <Overview pending={pending} />
     <span role="status" aria-live="polite" className="sr-only">{listAnnouncement(state)}</span>
 
     <Frame spacing="default">
@@ -168,7 +170,7 @@ export function AdminKnowledgeView({ state, dispatch, submitCreate, saveGrants }
               <FrameTitle role="heading" aria-level={2}>共享库</FrameTitle>
               {list.loaded && <Badge variant="outline">{list.libraries.length} 个</Badge>}
             </div>
-            <FrameDescription>只有共享库显示在这里，个人知识库由成员自己管理</FrameDescription>
+            <FrameDescription>这里只管理平台创建的共享知识库，个人建库由创建者管理</FrameDescription>
           </div>
           {/* 列表为空时主操作放在空态里，同一区域只留一个主按钮。 */}
           {!listEmpty && <Button type="button" data-library-create disabled={!list.loaded || Boolean(grants)} onClick={openCreate}>

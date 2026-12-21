@@ -61,6 +61,6 @@ Linux 上使用安装器生成的单一 MiniMax 配置时，先用该账号逐�
 独立知识服务部署在同一主机的 knowledge 子目录，配置模板见 deploy/cloud/knowledge。先建立 smbot-cloud_default 网络，再在子目录运行以下步骤。
 
 1. 将 Xenova/bge-small-zh-v1.5 的 onnx/model_quantized.onnx 和 tokenizer.json 存为 model.onnx 与 tokenizer.json。用 compose 中的 docreader 镜像运行 pip install --no-deps --target /model/lib tokenizers==0.21.4，将当前目录挂到 /model。模型与分词器 SHA256 分别为 `15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc`、`48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26`。
-2. 在仅部署账号可读的 .env 中分别生成 DB_PASSWORD、REDIS_PASSWORD、JWT_SECRET、GRPC_AUTH_TOKEN 和 SYSTEM_SIGNING_KEY、SYSTEM_AES_KEY。运行 `docker compose up -d`，仅从内部网络创建个人与共享两个工作区，然后设置 DISABLE_REGISTRATION=true 并重建 knowledge 服务。每个工作区分别配置 OpenAI 兼容的 Embedding 模型 bge-small-zh-v1.5，地址为 `http://embed:8081/v1`，维度与截断长度均为 512。
-3. 将两个工作区各自具备 retrieve、ingest、manage_kbs 的 API 密钥与向量模型 ID 写入仅部署账号可读的 platform.env，变量名分别为 SMBOT_WEKNORA_{PRIVATE,SHARED}_API_KEY 和 SMBOT_WEKNORA_{PRIVATE,SHARED}_EMBEDDING_MODEL_ID。设置 SMBOT_WEKNORA_BASE_URL=http://127.0.0.1:18080。不要提交这些文件。
+2. 在仅部署账号可读的 .env 中分别生成 DB_PASSWORD、REDIS_PASSWORD、JWT_SECRET、GRPC_AUTH_TOKEN 和 SYSTEM_SIGNING_KEY、SYSTEM_AES_KEY。运行 `docker compose up -d`，首次部署仅从内部网络创建一个平台专属工作区，然后设置 DISABLE_REGISTRATION=true 并重建 knowledge 服务。配置 OpenAI 兼容的 Embedding 模型 bge-small-zh-v1.5，地址为 `http://embed:8081/v1`，维度与截断长度均为 512。
+3. 在上游配置生成模型。将具备 retrieve、ingest、manage_kbs 的工作区密钥、向量和生成模型 ID 写入受保护的 platform.env，分别设 SMBOT_WEKNORA_API_KEY、SMBOT_WEKNORA_EMBEDDING_MODEL_ID、SMBOT_WEKNORA_SUMMARY_MODEL_ID。旧双工作区实例保留原有变量和绑定，只补个人库的生成模型 ID。设置 SMBOT_WEKNORA_BASE_URL=http://127.0.0.1:18080。不要提交这些文件。
 4. 在公网入口的 Compose include 路径列表末尾追加 knowledge/platform.yaml，项目目录沿用部署根目录。代理只监听 edge 网络命名空间的回环地址。更新平台后用普通成员上传、刷新和检索文档。回退时移除该覆盖文件并重新创建平台，单独停止知识栈，保留其数据库、缓存和文件卷。

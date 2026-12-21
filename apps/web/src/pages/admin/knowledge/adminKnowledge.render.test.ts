@@ -115,7 +115,7 @@ describe('共享知识库页面', () => {
   it('首屏：标题、说明、刷新中与骨架；列表读出来之前不能新建，也没有弹窗', () => {
     const html = view(initialAdminKnowledgeState())
     expect(html).toContain('共享知识库')
-    expect(html).toContain('新建共享库，并管理成员的使用权限')
+    expect(html).toContain('检查知识服务与全平台使用情况')
     expect(html).toContain('data-slot="frame"')
     expect(count(html, 'data-slot="skeleton"')).toBe(5)
     expect(buttonTag(html, '>刷新中</button>')).toContain('disabled=""')

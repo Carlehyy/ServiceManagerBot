@@ -1,7 +1,7 @@
 /**
  * WeKnora 上游客户端：知识治理功能唯一的对外 HTTP 出口。
  *
- * 接口契约按 WeKnora v0.9.1 官方源码逐项核对（提交 71c32af），只用下面几个接口：
+ * 接口契约按 WeKnora v0.9.1 官方源码逐项核对（提交 71c32af），另支持文章、文件夹、分块、Wiki 和模型清单：
  * - POST   /api/v1/knowledge-bases                      建库（type=document，指定 embedding_model_id）
  * - GET    /api/v1/knowledge-bases/{kb}/knowledge        文档列表（page=1&page_size=51，上游单页上限 1000）
  * - POST   /api/v1/knowledge-bases/{kb}/knowledge/file   multipart 上传（字段 file；不传 fileName 时上游用 file 的文件名）
@@ -15,8 +15,7 @@
  *   处理），不重试，创建与写入最多发出一次。
  * - shared（现网）只接受 https；isolated（自测）另外接受回环地址的 http（127.0.0.0/8 与 [::1]）。
  *   https 显式要求校验证书与主机名（不继承进程环境里的 NODE_TLS_REJECT_UNAUTHORIZED=0），信任库用 Node 默认。
- * - 认证只用 X-API-Key 请求头，不带 Cookie、Authorization、X-Tenant-ID。个人库与共享库各用一把密钥，
- *   两把密钥必须不同。
+ * - 认证只用 X-API-Key 请求头，不带 Cookie、Authorization、X-Tenant-ID。新部署共用平台工作区，旧部署保留双工作区。
  * - 响应正文有字节上限（JSON 4 MiB，下载与上传 10 MiB），每次请求有总时限；超限即失败，不返回半截数据。
  * - 配置缺失或不合规时返回 null（没有通道），不抛错、不记日志，也不透露是哪一项不合规。
  *
@@ -36,7 +35,7 @@ import http, { type IncomingHttpHeaders, type IncomingMessage } from "node:http"
 import https from "node:https"
 import type { DataMode } from "../paths.js"
 
-/** 两类知识库：个人库只属于开启者，共享库由管理员授权成员使用。两类各用一把上游密钥。 */
+/** 两类知识库：按创建方式区分，个人库也能授权协作。 */
 export type KnowledgeKind = "private" | "shared"
 
 /**
@@ -47,9 +46,12 @@ export type DocumentStatus =
   | "pending" | "processing" | "finalizing" | "completed" | "failed" | "deleting" | "cancelled" | "unknown"
 
 export interface UpstreamDocument {
+  enabled: boolean
   id: string
   name: string
   size: number
+  folder?: string
+  manual?: boolean
   status: DocumentStatus
 }
 
@@ -58,7 +60,24 @@ export interface UpstreamHit {
   content: string
 }
 
+interface LibraryStats {
+  count: number
+  updated: string
+  embeddingBound: boolean
+  generationBound: boolean
+}
+
 export interface KnowledgeUpstream {
+  stats?(kind: KnowledgeKind): Promise<Map<string, LibraryStats>>
+  move?(kind: KnowledgeKind, kb: string, id: string, folder: string): Promise<void>
+  models?(): Promise<{ embedding: boolean; generation: boolean }>
+  chunks?(kind: KnowledgeKind, kb: string, id: string, page: number): Promise<{ content: string; more: boolean }>
+  readonly unified?: boolean
+  readonly missingModel?: boolean
+  article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
+  publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<void>
+  wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[] }[]; total: number }>
+
   /**
    * 上游的规范 origin（小写主机、省略默认端口、不带路径与末尾斜杠，如 `https://kb.example.internal`）。
    * 调用方把它与两把密钥探测出的工作区一起写入登记摘要：换了一台上游，即使工作区 ID 碰巧相同也不沿用旧映射。
@@ -164,7 +183,7 @@ interface Scope {
 }
 
 interface TransportRequest {
-  method: "GET" | "POST" | "DELETE"
+  method: "GET" | "POST" | "PUT" | "DELETE"
   path: string
   headers: Record<string, string>
   body: Buffer | null
@@ -306,10 +325,12 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const { id, file_name: fileName, title, file_size: size, parse_status: parseStatus, knowledge_base_id: owner } = value
   if (typeof id !== "string" || !ID_TOKEN.test(id) || owner !== kbId) return null
   if (typeof fileName !== "string" || typeof title !== "string") return null
-  const name = fileName !== "" ? fileName : title
+  const name = value.type === "manual" && title ? title : fileName || title
   if (name === "" || name.length > 1024 || CONTROL_CHAR.test(name)) return null
   if (!isCount(size) || typeof parseStatus !== "string") return null
-  return { id, name, size, status: documentStatus(parseStatus) }
+  const folder = value.folder_path
+  if (folder !== undefined && (typeof folder !== "string" || folder.length > 1024 || CONTROL_CHAR.test(folder))) return null
+  return { id, name, size, enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
 }
 
 function projectDocumentList(value: unknown, kbId: string): UpstreamDocument[] | null {
@@ -485,7 +506,7 @@ class WeKnoraClient implements KnowledgeUpstream {
   private readonly scopes: Record<KnowledgeKind, Scope>
   private readonly timeouts: { requestMs: number; downloadMs: number }
 
-  constructor(origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
+  constructor(readonly unified: boolean, private readonly summary: string, origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
     this.origin = origin
     this.workspaceOrigin = origin.canonical
     this.scopes = scopes
@@ -523,13 +544,105 @@ class WeKnoraClient implements KnowledgeUpstream {
     }
   }
 
+  get missingModel() { return !this.summary }
+
+  private async request(kind: KnowledgeKind, spec: CallSpec) {
+    const response = await this.transmit(this.scope(kind).apiKey, spec)
+    const result = parseJsonBody(response.body)
+    if (!isSuccess(response.status) || !isRecord(result)) throw new UpstreamError("knowledge_unavailable")
+    return result
+  }
+
+  async stats(kind: KnowledgeKind) {
+    const { success, data } = await this.request(kind, { method: "GET", path: "/api/v1/knowledge-bases" })
+    if (success !== true || !Array.isArray(data)) throw new UpstreamError("knowledge_unavailable")
+    const stats = new Map<string, LibraryStats>()
+    for (const item of data) {
+      if (!isRecord(item) || typeof item.id !== "string" || !isCount(item.knowledge_count)
+        || typeof item.updated_at !== "string" || !Number.isFinite(Date.parse(item.updated_at))) continue
+      stats.set(item.id, {
+        count: item.knowledge_count, updated: new Date(item.updated_at).toISOString(),
+        embeddingBound: item.embedding_model_id === this.scope(kind).embeddingModelId,
+        generationBound: !!this.summary && item.summary_model_id === this.summary,
+      })
+    }
+    return stats
+  }
+
+  async move(kind: KnowledgeKind, kb: string, id: string, folder: string) {
+    const { success, data } = await this.request(kind, { method: "POST", path: "/api/v1/knowledge/folder",
+      json: JSON.stringify({ kb_id: requireId(kb), knowledge_ids: [requireId(id)], folder_path: folder }) })
+    if (success !== true || !isRecord(data) || data.moved_count !== 1) throw new UpstreamError("knowledge_unavailable")
+  }
+
+  async models() {
+    const { success, data } = await this.request("private", { method: "GET", path: "/api/v1/models" })
+    if (success !== true || !Array.isArray(data)) throw new UpstreamError("knowledge_unavailable")
+    const has = (id: string, type: string) => !!id && data.some(m => isRecord(m) && m.id === id && m.type === type)
+    return { embedding: has(this.scopes.private.embeddingModelId, "Embedding"), generation: has(this.summary, "KnowledgeQA") }
+  }
+
+  async chunks(kind: KnowledgeKind, kb: string, id: string, page: number) {
+    const result = await this.request(kind, { method: "GET", path: "/api/v1/chunks/" + requireId(id) + "?page_size=20&page=" + page })
+    if (result.success !== true || !Array.isArray(result.data) || !isCount(result.total) || result.page !== page)
+      throw new UpstreamError("knowledge_unavailable")
+    const content = result.data.map(chunk => {
+      if (!isRecord(chunk) || chunk.knowledge_id !== id || chunk.knowledge_base_id !== kb || typeof chunk.content !== "string")
+        throw new UpstreamError("knowledge_unavailable")
+      return chunk.content
+    }).join("\n\n")
+    return { content, more: result.total > page * 20 }
+  }
+
+  async article(kind: KnowledgeKind, kb: string, id: string) {
+    const { success, data } = await this.request(kind, { method: "GET", path: "/api/v1/knowledge/" + requireId(id) })
+    if (success !== true || !isRecord(data) || data.id !== id || data.knowledge_base_id !== kb || data.type !== "manual"
+      || !isRecord(data.metadata) || typeof data.metadata.content !== "string" || !isCount(data.metadata.version)
+      || !data.metadata.version) throw new UpstreamError("knowledge_unavailable")
+    return { content: data.metadata.content, revision: data.metadata.version }
+  }
+
+  async publish(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string) {
+    const result = await this.request(kind, {
+      method: id ? "PUT" : "POST",
+      path: id ? "/api/v1/knowledge/manual/" + requireId(id) : "/api/v1/knowledge-bases/" + requireId(kb) + "/knowledge/manual",
+      json: JSON.stringify({ title, content, status: "publish" }),
+    })
+    if (!isAccepted(result)) throw new UpstreamError("knowledge_unavailable")
+  }
+
+  async wiki(kind: KnowledgeKind, kb: string, page: number, slug?: string) {
+    const path = "/api/v1/knowledgebase/" + requireId(kb) + "/wiki/pages"
+    const result = await this.request(kind, { method: "GET", path: path + (slug
+      ? "/" + slug.split("/").map(encodeURIComponent).join("/")
+      : "?status=published&page_size=30&page=" + page) })
+    const items = slug ? [result] : result.pages
+    const total = slug ? 1 : result.total
+    if (!Array.isArray(items) || !isCount(total) || items.length > 30) throw new UpstreamError("knowledge_unavailable")
+    const pages = items.map(item => {
+      if (!isRecord(item) || item.knowledge_base_id !== kb || item.status !== "published"
+        || typeof item.title !== "string" || typeof item.slug !== "string"
+        || (slug && (item.slug !== slug || typeof item.content !== "string"))) throw new UpstreamError("knowledge_unavailable")
+      const sources = slug && Array.isArray(item.source_refs)
+        ? item.source_refs.flatMap(ref => typeof ref === "string" ? [ref.split("|")[0]!.trim()] : []) : []
+      return { slug: item.slug, title: item.title, content: slug ? String(item.content) : "", sources }
+    })
+    return { pages, total }
+  }
+
   async createLibrary(kind: KnowledgeKind, name: string): Promise<string> {
     const scope = this.scope(kind)
     const title = requireTitle(name)
     const response = await this.transmit(scope.apiKey, {
       method: "POST",
       path: "/api/v1/knowledge-bases",
-      json: JSON.stringify({ name: title, type: "document", embedding_model_id: scope.embeddingModelId }),
+      json: JSON.stringify({ name: title, type: "document", embedding_model_id: scope.embeddingModelId,
+        ...(this.summary && (kind === "private" || this.unified) ? {
+          summary_model_id: this.summary,
+          indexing_strategy: { vector_enabled: true, keyword_enabled: true, wiki_enabled: true, graph_enabled: false },
+          wiki_config: { auto_generate: true, extraction_granularity: "exhaustive", synthesis_model_id: this.summary },
+        } : {}),
+      }),
     })
     // 401/403 出自鉴权中间件与密钥能力闸门，先于建库处理执行：远端一定没有写入，是明确的拒绝。
     if (response.status === 401 || response.status === 403) throw new UpstreamError("creation_rejected")
@@ -635,10 +748,12 @@ export function createWeKnoraUpstream(
   const settings: WeKnoraUpstreamOptions = typeof options === "object" && options !== null ? options : {}
   const origin = parseOrigin(source[WEKNORA_ENV_KEYS.baseUrl], dataMode)
   if (origin === null) return null
+  const unified = source.SMBOT_WEKNORA_API_KEY !== undefined
+  const summary = parseModelId(source.SMBOT_WEKNORA_SUMMARY_MODEL_ID)
   const scopes: Record<KnowledgeKind, Scope> = {
     private: {
-      apiKey: parseSecret(source[WEKNORA_ENV_KEYS.privateApiKey]),
-      embeddingModelId: parseModelId(source[WEKNORA_ENV_KEYS.privateEmbeddingModelId]),
+      apiKey: parseSecret(unified ? source.SMBOT_WEKNORA_API_KEY : source[WEKNORA_ENV_KEYS.privateApiKey]),
+      embeddingModelId: parseModelId(unified ? source.SMBOT_WEKNORA_EMBEDDING_MODEL_ID : source[WEKNORA_ENV_KEYS.privateEmbeddingModelId]),
     },
     shared: {
       apiKey: parseSecret(source[WEKNORA_ENV_KEYS.sharedApiKey]),
@@ -647,9 +762,10 @@ export function createWeKnoraUpstream(
   }
   // 两把密钥指向的必须是两个工作区；相同或任一缺失都视为没有通道。
   const { private: personal, shared } = scopes
-  if (personal.apiKey === "" || shared.apiKey === "" || personal.apiKey === shared.apiKey) return null
-  if (personal.embeddingModelId === "" || shared.embeddingModelId === "") return null
-  return new WeKnoraClient(origin, scopes, {
+  if (unified) scopes.shared = personal
+  if (!unified && (personal.apiKey === "" || shared.apiKey === "" || personal.apiKey === shared.apiKey)) return null
+  if (!personal.apiKey || !personal.embeddingModelId || !scopes.shared.embeddingModelId) return null
+  return new WeKnoraClient(unified, summary, origin, scopes, {
     requestMs: timeoutFrom(settings.requestTimeoutMs, REQUEST_TIMEOUT_MS),
     downloadMs: timeoutFrom(settings.downloadTimeoutMs, DOWNLOAD_TIMEOUT_MS),
   })

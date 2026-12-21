@@ -218,17 +218,21 @@ export interface SearchPanelProps {
   busy: boolean
   downloadingId: string | null
   onQueryChange: (value: string) => void
+  onLiteral?: () => void
+  onContinue?: () => void
+  onOpen?: (id: string, part?: number) => void
+  scan?: { checked: number; total: number }
   onSearch: () => void
   onRetry: () => void
   onDownload: (result: KnowledgeSearchResult) => void
 }
 
-export function SearchPanel({ query, outcome, busy, downloadingId, onQueryChange, onSearch, onRetry, onDownload }: SearchPanelProps) {
+export function SearchPanel({ onLiteral, onContinue, scan, onOpen, query, outcome, busy, downloadingId, onQueryChange, onSearch, onRetry, onDownload }: SearchPanelProps) {
   return <FramePanel>
     <section aria-labelledby="knowledge-search-title" className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
         <h3 id="knowledge-search-title" className="text-sm font-medium">检索</h3>
-        <p id="knowledge-search-help" className="text-xs text-muted-foreground">在已解析完成的资料里查找相关片段，结果按出处列出</p>
+        <p id="knowledge-search-help" className="text-xs text-muted-foreground">搜索相关内容，或用「查原文」逐字匹配编号和短语。无需等待 Wiki 生成。</p>
       </div>
       <form noValidate className="flex flex-col gap-2 sm:flex-row" onSubmit={event => { event.preventDefault(); onSearch() }}>
         <InputGroup className="min-w-0 sm:flex-1">
@@ -250,13 +254,23 @@ export function SearchPanel({ query, outcome, busy, downloadingId, onQueryChange
           {outcome.status === 'loading' && <Spinner data-icon="inline-start" />}
           {outcome.status === 'loading' ? '正在检索…' : '搜索'}
         </Button>
+        {onLiteral && <Button type="button" variant="outline" disabled={busy || outcome.status === 'loading' || !query.trim()} onClick={onLiteral}>查原文</Button>}
       </form>
-      <SearchResults outcome={outcome} busy={busy} downloadingId={downloadingId} onRetry={onRetry} onDownload={onDownload} />
+      {scan && <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="text-xs text-muted-foreground">
+          {!scan.total ? '暂无可检索的资料。请查看下方资料状态，索引就绪后再试。' : <>
+          原文查找 · 已查 {scan.checked} / {scan.total} 份可检索资料，每份显示首处匹配
+          {outcome.status === 'empty' && (onContinue ? '，暂未匹配' : '，未找到匹配内容')}
+          </>}
+        </p>
+        {onContinue && <Button size="sm" variant="outline" disabled={busy} onClick={onContinue}>继续查找</Button>}
+      </div>}
+      {!(scan && outcome.status === 'empty') && <SearchResults onOpen={onOpen} outcome={outcome} busy={busy} downloadingId={downloadingId} onRetry={onRetry} onDownload={onDownload} />}
     </section>
   </FramePanel>
 }
 
-function SearchResults({ outcome, busy, downloadingId, onRetry, onDownload }: Pick<SearchPanelProps, 'outcome' | 'busy' | 'downloadingId' | 'onRetry' | 'onDownload'>) {
+function SearchResults({ onOpen, outcome, busy, downloadingId, onRetry, onDownload }: Pick<SearchPanelProps, 'onOpen' | 'outcome' | 'busy' | 'downloadingId' | 'onRetry' | 'onDownload'>) {
   if (outcome.status === 'loading') {
     return <div role="status" aria-live="polite" className="flex flex-col gap-4">
       <span className="sr-only">正在检索</span>
@@ -278,7 +292,7 @@ function SearchResults({ outcome, busy, downloadingId, onRetry, onDownload }: Pi
     return <p role="status" aria-live="polite" className="text-xs text-muted-foreground">输入关键词后回车，或点「搜索」</p>
   }
   if (outcome.status === 'empty' || outcome.results.length === 0) {
-    return <EmptyState icon={<SearchX aria-hidden />} title="没有找到相关内容" desc="换个关键词试试；资料要解析完成后才能被检索到。" />
+    return <EmptyState icon={<SearchX aria-hidden />} title="没有找到相关内容" desc="试试「查原文」，或检查资料是否已建立索引。" />
   }
   return <div className="flex flex-col gap-3">
     <p role="status" aria-live="polite" className="text-xs text-muted-foreground tabular-nums">找到 {outcome.results.length} 条相关片段</p>
@@ -290,6 +304,7 @@ function SearchResults({ outcome, busy, downloadingId, onRetry, onDownload }: Pi
           <p className="max-w-3xl text-sm break-words whitespace-pre-wrap">{result.excerpt || '（无摘要）'}</p>
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 text-xs text-muted-foreground break-all">出处：{result.documentName || '（未命名资料）'}</span>
+            {onOpen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onOpen(result.documentId, result.part)}>查看原文</Button>}
             <Button type="button" variant="ghost" size="sm" disabled={busy || downloadingId !== null} aria-label={`下载原文：${result.documentName}`} onClick={() => onDownload(result)}>
               {downloading ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" aria-hidden />}下载原文
             </Button>
@@ -380,7 +395,7 @@ function DocumentsBody({ outcome, onUpload, onRetry, ...actions }: DocumentsPane
       icon={<FileUp aria-hidden />}
       title="还没有资料"
       desc={canManage
-        ? `上传 ${KNOWLEDGE_FILE_TYPE_LABEL} 文件，单个不超过 ${KNOWLEDGE_FILE_MAX_LABEL}；解析完成后才能被检索到。`
+        ? `上传 ${KNOWLEDGE_FILE_TYPE_LABEL} 文件，单个不超过 ${KNOWLEDGE_FILE_MAX_LABEL}；索引就绪后即可检索。`
         : '维护者上传资料后，会出现在这里。'}
       action={canManage
         ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onUpload}>
@@ -407,7 +422,7 @@ function DocumentsBody({ outcome, onUpload, onRetry, ...actions }: DocumentsPane
         <TableBody>
           {documents.map(item => <TableRow key={item.id} data-document-id={item.id}>
             <TableCell className="max-w-md whitespace-normal break-words font-medium">{item.name}</TableCell>
-            <TableCell className="text-muted-foreground tabular-nums">{formatBytes(item.size)}</TableCell>
+            <TableCell className="text-muted-foreground tabular-nums">{item.manual ? '在线文章' : formatBytes(item.size)}</TableCell>
             <TableCell><DocumentStatus item={item} /></TableCell>
             <TableCell className="text-right">
               <span className="flex justify-end gap-2"><DocumentActions item={item} {...actions} /></span>
@@ -422,7 +437,7 @@ function DocumentsBody({ outcome, onUpload, onRetry, ...actions }: DocumentsPane
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <DocumentStatus item={item} />
-            <span className="text-xs text-muted-foreground tabular-nums">{formatBytes(item.size)}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">{item.manual ? '在线文章' : formatBytes(item.size)}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2"><DocumentActions item={item} {...actions} /></div>
         </div>
@@ -433,7 +448,7 @@ function DocumentsBody({ outcome, onUpload, onRetry, ...actions }: DocumentsPane
 
 function DocumentStatus({ item }: { item: KnowledgeDocument }) {
   const view = documentStatusView(item.status)
-  return <Badge variant={view.variant}>{view.label}</Badge>
+  return <Badge variant={view.variant}>{item.searchable && item.status === 'finalizing' ? '可检索 · 收尾中' : view.label}</Badge>
 }
 
 /** 两种布局共用一套限制，窄屏不会多出读者无权使用的按钮。 */

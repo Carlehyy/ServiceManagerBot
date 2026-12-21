@@ -49,7 +49,7 @@ class FakeWeKnora implements KnowledgeUpstream {
     const docs = this.docs.get(kbId)!
     if (docs.some((d) => d.content.equals(content))) throw new UpstreamError("duplicate_file")
     const id = `upstream-doc-${this.calls.length}`
-    docs.push({ id, name, size: content.length, status: "completed", content })
+    docs.push({ id, name, size: content.length, status: "completed", enabled: true, content })
   }
   async search(kind: KnowledgeKind, kbId: string, query: string): Promise<UpstreamHit[]> {
     this.calls.push({ op: "search", kind, id: kbId })
@@ -69,8 +69,8 @@ class FakeWeKnora implements KnowledgeUpstream {
   private document(id: string) { return [...this.docs.values()].flat().find((d) => d.id === id)! }
 }
 
-async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin, listenHost = "127.0.0.1" }: {
-  upstream?: FakeWeKnora | null; mode?: "isolated" | "shared"; uiOrigin?: string; listenHost?: string
+async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin, consoleUrl, listenHost = "127.0.0.1" }: {
+  upstream?: FakeWeKnora | null; mode?: "isolated" | "shared"; uiOrigin?: string; consoleUrl?: string; listenHost?: string
 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "smbot-knowledge-test-"))
   let now = Date.now()
@@ -93,13 +93,14 @@ async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin
   const service = new KnowledgeService({ store: new KnowledgeStore(file), upstream, auth, now: () => now })
   const app = Fastify({ logger: false })
   contexts.push({ app, dir })
-  await registerKnowledgeRoutes(app, { service, auth, baseDir: dir, dataMode: mode, listenHost, uiOrigin })
+  await registerKnowledgeRoutes(app, { service, auth, baseDir: dir, dataMode: mode, listenHost, uiOrigin, consoleUrl })
   const req = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, cookie?: string, payload?: object | Buffer, headers: Record<string, string> = {}) =>
     app.inject({ method, url, remoteAddress: "127.0.0.1", headers: { host: "127.0.0.1:31415", ...(cookie ? { cookie } : {}), ...headers }, payload })
   const upload = (lib: string, cookie: string, content: string, filename = "排障.txt") => req("POST", `${K}/libraries/${lib}/documents`, cookie, Buffer.from(content), {
     "content-type": "application/octet-stream", "x-knowledge-filename": encodeURIComponent(filename),
   })
   const privateLibrary = async (cookie = alice.cookie) => {
+    await req("POST", `${K}/libraries`, cookie, { name: "我的知识库", description: "" })
     const result = (await req("GET", `${K}/libraries`, cookie)).json()
     expect(result.private.state).toBe("ready")
     return result.private.library.id as string
@@ -112,7 +113,7 @@ async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin
 }
 
 describe("knowledge governance on the platform session boundary", () => {
-  it("auto-creates each member's private library and keeps it outside peer and administrator views", async () => {
+  it("creates each member's private library and keeps it outside peer and administrator views", async () => {
     const { auth, alice, bob, admin, req, upload, privateLibrary, file, upstream } = await setup()
     const lib = await privateLibrary()
     expect((await upload(lib, alice.cookie, privateContent)).statusCode).toBe(200)
@@ -129,15 +130,13 @@ describe("knowledge governance on the platform session boundary", () => {
     const before = upstream.calls.length
     expect((await req("GET", A, admin)).json().libraries).toEqual([])
     const bobList = (await req("GET", `${K}/libraries`, bob.cookie)).json()
-    expect(bobList.private.state).toBe("ready")
-    expect(bobList.private.library.id).not.toBe(lib)
-    expect(bobList.private.library.name).toBe("我的知识库")
+    expect(bobList.owned).toEqual([])
     expect(bobList.shared).toEqual([])
     for (const [cookie, status] of [[bob.cookie, 404], [admin, 403]] as const) {
       expect((await req("GET", resource, cookie)).statusCode).toBe(status)
       expect((await req("POST", `${K}/libraries/${lib}/search`, cookie, { query: "synthetic member" })).statusCode).toBe(status)
     }
-    expect(upstream.calls).toHaveLength(before + 1)
+    expect(upstream.calls).toHaveLength(before)
     const reset = auth.resetPlatformPassword(alice.id)
     expect(reset.ok).toBe(true)
     if (!reset.ok) throw new Error(reset.code)
@@ -196,30 +195,126 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(upstream.calls.some((item) => item.op === "upload")).toBe(false)
   })
 
-  it("auto-creates exactly one private library on first listing, even under concurrent requests, with no passphrase step", async () => {
-    const { alice, bob, req, upload, upstream } = await setup()
-    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(0)
-    const [first, second] = await Promise.all([
-      req("GET", `${K}/libraries`, alice.cookie),
-      req("GET", `${K}/libraries`, alice.cookie),
-    ])
-    expect(first.statusCode).toBe(200)
-    expect(second.statusCode).toBe(200)
-    const personal = first.json().private
-    expect(personal).toMatchObject({ state: "ready", library: { kind: "private", name: "我的知识库", canManage: true } })
-    expect(second.json().private.library.id).toBe(personal.library.id)
-    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(1)
-    const again = (await req("GET", `${K}/libraries`, alice.cookie)).json().private
-    expect(again.library.id).toBe(personal.library.id)
-    expect(upstream.calls.filter((call) => call.op === "create")).toHaveLength(1)
-    // 另一个成员得到自己的私人库；只有本人能访问。
-    const other = (await req("GET", `${K}/libraries`, bob.cookie)).json().private
-    expect(other.library.id).not.toBe(personal.library.id)
-    expect((await req("GET", `${K}/libraries/${personal.library.id}/documents`, bob.cookie)).statusCode).toBe(404)
-    expect((await upload(personal.library.id, alice.cookie, privateContent)).statusCode).toBe(200)
-    expect((await req("GET", `${K}/libraries/${personal.library.id}/documents`, alice.cookie)).statusCode).toBe(200)
-    // 旧的口令接口已经移除。
-    expect((await req("POST", `${K}/private/open`, alice.cookie, { passphrase: "synthetic-passphrase" })).statusCode).toBe(404)
+  it("opens without writing, shares one of several libraries and rejects stale or delegated grants", async () => {
+    const { alice, bob, req, upload, upstream, admin } = await setup()
+    const url = K + "/libraries"
+    expect((await req("GET", url, alice.cookie)).json().owned).toEqual([])
+    expect(upstream.calls).toHaveLength(0)
+    const create = (name: string) => req("POST", url, alice.cookie, { name, description: "" })
+    const one = (await create("一")).json().id
+    const two = (await create("二")).json().id
+    expect((await create("一")).statusCode).toBe(409)
+    expect((await req("GET", url, alice.cookie)).json().owned).toHaveLength(2)
+    const acl = url + "/" + two + "/sharing"
+    const share = (revision: number, access?: string) => req("PUT", acl, alice.cookie,
+      { revision, grants: access ? [{ userId: bob.id, access }] : [] })
+    expect((await share(1, "read")).statusCode).toBe(200)
+    expect((await req("GET", url, bob.cookie)).json().shared).toMatchObject([{ id: two, canManage: false }])
+    expect((await upload(two, bob.cookie, privateContent)).statusCode).toBe(404)
+    expect((await share(1, "manage")).statusCode).toBe(409)
+    expect((await share(2, "manage")).statusCode).toBe(200)
+    expect((await upload(two, bob.cookie, privateContent)).statusCode).toBe(200)
+    expect((await upload(one, bob.cookie, privateContent)).statusCode).toBe(404)
+    expect((await req("PUT", acl, bob.cookie, { revision: 3, grants: [] })).statusCode).toBe(404)
+    expect((await req("GET", "/api/admin/knowledge/overview", admin)).json()).toMatchObject({ total: 2, shared: 1, personal: 1 })
+    expect((await share(3)).statusCode).toBe(200)
+    expect((await req("GET", url + "/" + two + "/documents", bob.cookie)).statusCode).toBe(404)
+    expect(upstream.calls.filter(call => call.op === "create")).toHaveLength(2)
+  })
+
+  it("reports actual bindings without model-list access and only accepts a safe configuration link", async () => {
+    const consoleUrl = "http://127.0.0.1:8081/platform/settings?section=models"
+    const { req, upstream, admin, privateLibrary, alice } = await setup({ consoleUrl })
+    await privateLibrary()
+    Object.assign(upstream, {
+      models: async () => { throw new Error("denied") },
+      stats: async () => new Map([[upstream.docs.keys().next().value!, { count: 3, updated: "2026-12-21", embeddingBound: true, generationBound: false }]]),
+    })
+    const overview = "/api/admin/knowledge/overview"
+    const status = (await req("GET", overview, admin)).json()
+    expect(status).toMatchObject({ connected: true, consoleUrl, documents: 3, bindings: { embedding: true, generation: false } })
+    expect(status.models).toBeUndefined()
+    expect((await req("GET", K + "/libraries", alice.cookie)).body).not.toContain("Bound")
+    for (const bad of [consoleUrl, "https://example.invalid/settings?token=example"]) {
+      const other = await setup({ consoleUrl: bad, mode: "shared", uiOrigin: "https://example.invalid" })
+      const r = await other.req("GET", overview, other.admin, undefined, { host: "example.invalid", "x-forwarded-proto": "https" })
+      expect(r.statusCode).toBe(200)
+      expect(r.json().consoleUrl).toBeUndefined()
+    }
+  })
+
+  it("returns enabled hits during Wiki enrichment and prioritizes literal matches within the authorized results", async () => {
+    const { alice, req, upstream, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const docs = upstream.docs.values().next().value!
+    const examples = [
+      { status: "completed", name: "语义相关", enabled: true },
+      { status: "finalizing", name: "青竹记录簿", enabled: true },
+      { status: "finalizing", name: "已禁用", enabled: false },
+      { status: "processing", name: "处理中", enabled: true },
+      { status: "completed", name: "停用", enabled: false },
+    ] as const
+    for (const [i, entry] of examples.entries()) docs.push({ ...entry, id: "doc-" + i, size: 4, content: Buffer.from(entry.name) })
+    upstream.search = async () => docs.map(d => ({ documentId: d.id, content: d.name }))
+    const results = (await req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query: "青竹" })).json().results
+    expect(results.map((hit: { excerpt: string }) => hit.excerpt)).toEqual(["青竹记录簿", "语义相关"])
+  })
+
+  it("finds literal text independently of retrieval, paginates and excludes unavailable sources", async () => {
+    const { alice, bob, req, upstream, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const url = K + "/libraries/" + id + "/literal"
+    const docs = upstream.docs.values().next().value!
+    for (const name of ["关闭", "资料", "手册"]) docs.push({
+      name, id: "doc-" + docs.length, size: 8, status: "finalizing", content: Buffer.from("demo"),
+      enabled: name !== "关闭", manual: name === "手册",
+    })
+    Object.assign(upstream, {
+      search: async () => { throw Error("unavailable") },
+      chunks: async (_: string, kb: string, doc: string, page: number) => {
+        expect(doc).toBe("doc-1")
+        return { content: page === 7 ? "编号 ABC-7" : "无", more: page < 7 }
+      },
+      article: async () => ({ content: "abc-7 手册", revision: 1 }),
+    })
+    const query = "abc-7"
+    expect((await req("POST", url, bob.cookie, { query })).statusCode).toBe(404)
+    expect((await req("POST", url, alice.cookie, { query, page: -1 })).statusCode).toBe(400)
+    const first = (await req("POST", url, alice.cookie, { query })).json()
+    expect(first).toMatchObject({ results: [], total: 2, checked: 0, next: { page: 7 } })
+    const last = (await req("POST", url, alice.cookie, { query, ...first.next })).json()
+    expect(last).toMatchObject({ checked: 2, next: null, results: [
+      { documentName: "资料", excerpt: "编号 ABC-7", part: 7 }, { documentName: "手册", excerpt: "abc-7 手册" },
+    ] })
+    expect(JSON.stringify(last)).not.toContain("doc-1")
+    docs.pop()
+    expect((await req("POST", url, alice.cookie, { query, ...first.next })).statusCode).toBe(409)
+  })
+
+  it("guards online edits and folder changes against concurrent changes, and restricts diagnostics", async () => {
+    const { alice, bob, req, upstream, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const root = K + "/libraries/" + id
+    const doc = { id: "doc", name: "手册", size: 4, content: Buffer.from("demo"), status: "completed" as const, manual: true, enabled: true }
+    upstream.docs.values().next().value!.push(doc)
+    let version = 1
+    Object.assign(upstream, {
+      article: async () => ({ content: "demo", revision: version }),
+      publish: async () => { version++ },
+      move: async () => { Object.assign(doc, { folder: "团队" }) },
+    })
+    const docId = (await req("GET", root + "/documents", alice.cookie)).json().documents[0].id
+    const article = { id: docId, revision: 1, title: "手册", content: "更新" }
+    expect((await req("POST", root + "/articles", bob.cookie, article)).statusCode).toBe(404)
+    expect((await req("POST", root + "/articles", alice.cookie, article)).statusCode).toBe(200)
+    expect((await req("POST", root + "/articles", alice.cookie, article)).statusCode).toBe(409)
+    expect(version).toBe(2)
+    const move = (folder: string) => req("PUT", root + "/documents/" + docId + "/folder", alice.cookie, { previous: "", folder })
+    expect((await move("../目录")).statusCode).toBe(400)
+    expect((await move("团队")).statusCode).toBe(200)
+    expect((await move("其他")).statusCode).toBe(409)
+    expect((await req("POST", root + "/wiki", alice.cookie, { page: 1, slug: "../demo" })).statusCode).toBe(400)
+    expect((await req("GET", "/api/admin/knowledge/overview", alice.cookie)).statusCode).toBe(403)
   })
 
   it("fails closed before sending an upstream request for foreign files, invalid uploads, wrong identity, or broken state", async () => {

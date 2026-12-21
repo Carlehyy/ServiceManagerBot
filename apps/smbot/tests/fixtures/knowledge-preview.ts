@@ -32,18 +32,17 @@
  *
  * 固定合成凭证（仅存在于临时目录的 AuthService 种子账号）：
  *   管理员：admin / knowledge-preview-admin（创建共享库、维护成员授权：/api/admin/knowledge/libraries）
- *   成员一：wx990081 / knowledge-preview-member（私人库自动创建 / 上传 / 检索 / 下载 / 删除）
+ *   成员一：wx990081 / knowledge-preview-member（主动创建个人库 / 上传 / 检索 / 下载 / 删除）
  *   成员二：wx990082 / knowledge-preview-member（验证共享库授权与库间隔离）
  * 成员用户名须符合 normalizePersonId 的 wx\d{6} 口径；两人在预置共享库里分别演示「可管理 / 可读」两档授权。
- * 私人库在成员第一次加载知识库列表时自动创建，登录即可使用，无需开通或口令。
+ * 成员按需创建个人知识库并共享。
  * WeKnora 合成 API Key 只出现在本进程内存与临时目录配置里，不读真实环境，也不打印。
  * 临时目录里另备三份合成 TXT/MD 样例（upload-samples/），供浏览器上传时直接选择。
  *
  * 预置共享演示库（缺省开启，KNOWLEDGE_PREVIEW_SEED_SHARED=0 关闭）：启动后经真实平台 HTTP 接口
  * （登录 → 管理员建共享库并授权 → 成员上传）预置一个名字明显区别于手工创建的共享库，内含一份已完成文档
  * 和一份持续「解析中」的演示文档（桩对文件名含「长解析」的上传永不置为 completed）。它只服务无法在
- * GUI 里挑文件的运行环境：浏览器上传、再建一个共享库、自动使用私人库的验收路径都不受影响，两个成员的
- * 私人库在首次加载列表时由平台自动创建。
+ * GUI 里挑文件的运行环境：浏览器上传、再建一个共享库、个人库协作的验收路径都不受影响。
  *
  * 端口默认动态分配；可用 KNOWLEDGE_PREVIEW_UI_PORT / _ADMIN_PORT / _CALLBACK_PORT / _WEKNORA_PORT
  * 固定回环端口。前端静态目录优先 KNOWLEDGE_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。
@@ -122,6 +121,8 @@ interface StubKnowledgeBase {
 }
 
 interface StubDocument {
+  folder?: string
+  revision?: number
   id: string
   kbId: string
   tenantId: number
@@ -194,7 +195,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     tenant_id: doc.tenantId,
     knowledge_base_id: doc.kbId,
     knowledge_base_name: kbName,
-    type: "file",
+    type: doc.revision ? "manual" : "file",
     title: doc.name,
     description: "",
     source: "",
@@ -202,8 +203,8 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     parse_status: doc.status,
     summary_status: "none",
     enable_status: "enabled",
-    file_name: doc.name,
-    folder_path: "",
+    file_name: doc.revision ? doc.name + ".md" : doc.name,
+    folder_path: doc.folder ?? "",
     file_type: extension,
     file_size: doc.content.length,
     file_hash: doc.hash,
@@ -212,7 +213,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     processed_at: doc.status === "completed" ? doc.createdAt : null,
     error_message: "",
     tags: [],
-    metadata: {},
+    metadata: doc.revision ? { content: doc.content.toString(), version: doc.revision } : {},
     custom_metadata: {},
   }
 }
@@ -328,6 +329,47 @@ class WeKnoraStub {
           preference_defaults: { browser_search_instructions: "" },
         },
       })
+      return 200
+    }
+
+    const parts = url.pathname.split("/")
+    if (method === "GET" && url.pathname === "/api/v1/knowledge-bases") {
+      sendJson(res, 200, { success: true, data: [...this.kbs.values()].filter(k => k.tenantId === tenantId).map(k => ({
+        id: k.id, updated_at: k.createdAt, knowledge_count: [...this.docs.values()].filter(d => d.kbId === k.id).length,
+      })) })
+      return 200
+    }
+    if (method === "POST" && url.pathname === "/api/v1/knowledge/folder") {
+      const input = JSON.parse((await readBody(req, 4096))!.toString())
+      const doc = this.docOf(input.knowledge_ids[0], tenantId)
+      if (!doc || doc.kbId !== input.kb_id) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      doc.folder = input.folder_path
+      sendJson(res, 200, { success: true, data: { moved_count: 1 } })
+      return 200
+    }
+    if (url.pathname === "/api/v1/models") {
+      sendJson(res, 200, { success: true, data: [{ id: PRIVATE_EMBEDDING_MODEL, type: "Embedding" }, { id: "preview-generation", type: "KnowledgeQA" }] })
+      return 200
+    }
+    if (parts[3] === "knowledgebase" && parts[5] === "wiki" && this.kbOf(parts[4]!, tenantId)) {
+      const pages = [...this.docs.values()].filter(d => d.kbId === parts[4] && d.status === "completed")
+        .map(d => ({ title: d.name, slug: "summary/" + d.id, source_refs: [d.id], knowledge_base_id: d.kbId, status: "published", content: "合成摘要 · " + d.name }))
+      sendJson(res, 200, parts[7] ? pages.find(p => p.slug === parts.slice(7).join("/")) : { pages, total: pages.length })
+      return 200
+    }
+    if (method === "GET" && parts[3] === "knowledge" && parts.length === 5) {
+      const doc = this.docOf(parts[4]!, tenantId)
+      if (doc) { sendJson(res, 200, { success: true, data: documentView(doc, "") }); return 200 }
+    }
+    if ((method === "POST" && parts[6] === "manual") || (method === "PUT" && parts[4] === "manual")) {
+      const old = method === "PUT" ? this.docOf(parts[5]!, tenantId) : undefined
+      const kb = this.kbOf(old?.kbId ?? parts[4]!, tenantId)
+      if (!kb) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      const input = JSON.parse((await readBody(req, 830000))!.toString())
+      const doc: StubDocument = { id: old?.id ?? randomUUID(), folder: old?.folder, kbId: kb.id, tenantId, name: input.title, content: Buffer.from(input.content),
+        hash: randomUUID(), status: "completed", createdAt: now(), revision: (old?.revision ?? 0) + 1 }
+      this.docs.set(doc.id, doc)
+      sendJson(res, 200, { success: true, data: documentView(doc, kb.name) })
       return 200
     }
 
@@ -469,7 +511,7 @@ class WeKnoraStub {
             score: 1,
             match_type: 1,
             sub_chunk_id: [],
-            metadata: {},
+            metadata: doc.revision ? { content: doc.content.toString(), version: doc.revision } : {},
             chunk_type: "text",
             parent_chunk_id: "",
             image_info: "",
@@ -721,7 +763,9 @@ async function main(): Promise<void> {
     // 这里只提供指向回环桩的合成环境（不继承真实进程的 SMBOT_*，杜绝误连真实上游）。
     const weknoraEnv: NodeJS.Dict<string> = {
       SMBOT_WEKNORA_BASE_URL: stubOrigin,
-      SMBOT_WEKNORA_PRIVATE_API_KEY: PRIVATE_API_KEY,
+      SMBOT_WEKNORA_API_KEY: PRIVATE_API_KEY,
+      SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_EMBEDDING_MODEL,
+      SMBOT_WEKNORA_SUMMARY_MODEL_ID: "preview-generation",
       SMBOT_WEKNORA_SHARED_API_KEY: SHARED_API_KEY,
       SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID: PRIVATE_EMBEDDING_MODEL,
       SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID: SHARED_EMBEDDING_MODEL,
@@ -778,10 +822,10 @@ async function main(): Promise<void> {
     if (seededShared) {
       console.log(`  预置共享库：${SEED_SHARED_NAME}（${SEED_SHARED_DONE_FILE} 已完成；${SEED_SHARED_PROCESSING_FILE} 持续解析中；关闭用 KNOWLEDGE_PREVIEW_SEED_SHARED=0）`)
     }
-    console.log("  私人库由平台在成员首次加载列表时自动创建，登录即可使用，无需开通或口令")
+    console.log("  成员可创建多库、共享并协作编辑文章")
     console.log(`  上传样例目录：${samplesDir}（${UPLOAD_SAMPLES.map((sample) => sample.file).join("、")}）`)
     console.log("  建议检索词：预览排障 / 预览交接 / 预览常见问题（上传样例后按内容命中）")
-    console.log(`  WeKnora 桩：${stubOrigin}（合成 Key × 2 → 私人/共享两个内存租户；上传约 ${PARSE_DONE_MS}ms 完成，删除约 ${DELETE_DONE_MS}ms 生效）`)
+    console.log(`  WeKnora 桩：${stubOrigin}（平台统一工作区；上传约 ${PARSE_DONE_MS}ms 完成，删除约 ${DELETE_DONE_MS}ms 生效）`)
     console.log(`  基目录：${baseDir}${KEEP_PREVIEW_DATA ? "（KNOWLEDGE_PREVIEW_KEEP_DATA=1，退出后保留）" : "（退出时删除）"}`)
     console.log(`  前端静态目录：${webDir}`)
     console.log("  停止：本终端 Ctrl+C（或向进程发 SIGTERM）")

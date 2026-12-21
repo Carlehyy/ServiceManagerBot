@@ -459,9 +459,9 @@ describe('应用外壳', () => {
     expect(html).toContain('aria-label="管理员工作区导航"')
     for (const group of ['账号管理', '反馈管理', '知识管理']) expect(html).toContain(`aria-label="${group}"`)
     expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
-    for (const entry of ['用户管理', '用户反馈', '共享知识库']) expect(html).toContain(`>${entry}</span>`)
+    for (const entry of ['用户管理', '用户反馈', '知识治理']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('返回平台工作区')
-    for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '消息网关', '助手管理', '外部集成']) {
+    for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '消息网关', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
@@ -488,10 +488,10 @@ describe('应用外壳', () => {
 
     // 共享知识库是管理员工作区的普通一级入口：当前页只有它标 aria-current，没有二级菜单。
     const atKnowledge = sidebar({ route: '/admin/knowledge' })
-    expect(atKnowledge).toMatch(/aria-current="page"[^>]*>[\s\S]*?共享知识库/)
+    expect(atKnowledge).toMatch(/aria-current="page"[^>]*>[\s\S]*?知识治理/)
     expect(atKnowledge.match(/aria-current="page"/g)).toHaveLength(1)
     expect(atKnowledge).not.toContain('nav-sub-admin-knowledge')
-    expect(atKnowledge).not.toContain('>知识治理</span>')
+    expect(atKnowledge).not.toContain('>共享知识库</span>')
   })
 
   it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
@@ -596,7 +596,7 @@ describe('应用外壳', () => {
     // 共享知识库同样归管理员工作区：面包屑是页名，不带搜索。
     const knowledge = header('/admin/knowledge', createElement(ThemeToggle))
     expect(knowledge).toContain('管理员工作区')
-    expect(knowledge).toContain('共享知识库')
+    expect(knowledge).toContain('知识治理')
     expect(knowledge).not.toContain('平台工作区')
     expect(knowledge).not.toContain('搜索页面或功能')
 

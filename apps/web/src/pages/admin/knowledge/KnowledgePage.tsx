@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
+import { Catalog, Share } from './Catalog'
+import { Reader } from './Reader'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import type { DialogContent } from '@/components/dialog-content'
@@ -7,21 +9,21 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/r
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import {
-  downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
+  knowledgeRequest, KNOWLEDGE_PATH, downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
   removeKnowledgeDocument, searchKnowledgeLibrary, uploadKnowledgeDocument,
   type KnowledgeDocument, type KnowledgeLibrariesResult, type KnowledgeLibrary, type KnowledgeSearchResult,
 } from './memberApi'
 import {
   createRequestLane, dialogFocusTarget, documentsSignature, documentRemoveEntry, findKnowledgeLibrary,
   hasSettlingDocuments, isAccessLostError, KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage,
-  knowledgeFileProblem, libraryRows, resolveLibrariesApply, searchQueryProblem, type MemberOperation, type RequestLane,
+  knowledgeFileProblem, resolveLibrariesApply, searchQueryProblem, type MemberOperation, type RequestLane,
 } from './memberFlow'
 import { pickKnowledgeFile, saveKnowledgeDownload } from './memberFiles'
-import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
+import { DocumentsPanel, LibraryFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
 import { RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
 
 /**
- * 知识治理（成员）：登录即用，私人库由平台在第一次加载列表时自动建好；共享库由平台管理员授权。
+ * 知识治理（成员）：登录即用，主动建库，按授权协作。
  * 选中一个库后可以上传资料、查看解析进度、检索片段并下载原文。
  *
  * 内容隔离靠三条规则：
@@ -61,11 +63,17 @@ type DocumentsState =
   }
 const DOCUMENTS_IDLE: DocumentsState = { status: 'idle' }
 
+type Scan = {
+  results: KnowledgeSearchResult[]
+  checked: number
+  total: number
+  next: { cursor: string; page: number } | null
+}
 type SearchState =
   | { status: 'idle' }
   | { status: 'loading'; libraryId: string; query: string }
   | { status: 'error'; libraryId: string; query: string; message: string }
-  | { status: 'ready'; libraryId: string; query: string; results: KnowledgeSearchResult[] }
+  | { status: 'ready'; libraryId: string; query: string; results: KnowledgeSearchResult[]; scan?: Scan }
 const SEARCH_IDLE: SearchState = { status: 'idle' }
 
 interface Notice {
@@ -99,11 +107,9 @@ interface Runtime {
   busy: MemberOperation
   selection: string | null
   librariesData: KnowledgeLibrariesResult | null
-  /** 首次加载后是否已经自动选中过私人库：只自动选一次，之后尊重成员自己的选择。 */
-  autoPickedPrivate: boolean
   pollSignature: string
   stalledPolls: number
-  lastSearch: { status: 'ready' | 'error'; query: string } | null
+  lastSearch: { status: 'ready' | 'error'; query: string; literal: boolean } | null
   uploadTarget: UploadTarget | null
   removeTarget: KnowledgeDocument | null
   /** 打开删除确认框的那份资料：关闭时按它在两种宽度下找删除入口。 */
@@ -129,7 +135,6 @@ function createRuntime(): Runtime {
     busy: null,
     selection: null,
     librariesData: null,
-    autoPickedPrivate: false,
     pollSignature: '',
     stalledPolls: 0,
     lastSearch: null,
@@ -142,6 +147,7 @@ function createRuntime(): Runtime {
 
 export function KnowledgePage() {
   const [libraries, setLibraries] = useState<LibrariesView>(LIBRARIES_INITIAL)
+  const [readerVersion, refreshReader] = useState(0)
   const [librariesReload, setLibrariesReload] = useState(0)
   const [selection, setSelection] = useState<string | null>(null)
   const [documents, setDocuments] = useState<DocumentsState>(DOCUMENTS_IDLE)
@@ -304,12 +310,7 @@ export function KnowledgePage() {
       dropSelection()
       return
     }
-    // 第一次加载：自动选中自己的私人库，登录进来就能直接使用。
-    if (rt.selection === null && !rt.autoPickedPrivate && result.private.state === 'ready' && result.private.library) {
-      rt.autoPickedPrivate = true
-      selectLibrary(result.private.library.id)
-    }
-  }, [dropSelection, rt, selectLibrary])
+  }, [dropSelection, rt])
 
   const loadLibraries = useCallback(async () => {
     if (!rt.mounted) return
@@ -336,7 +337,7 @@ export function KnowledgePage() {
     }
   }, [applyLibraries, rt])
 
-  const runSearch = useCallback(async (text: string) => {
+  const runSearch = useCallback(async (text: string, literal = false, previous?: Scan) => {
     const libraryId = rt.selection
     const trimmed = text.trim()
     if (!rt.mounted || !libraryId || searchQueryProblem(trimmed)) return
@@ -346,16 +347,20 @@ export function KnowledgePage() {
     rt.searchAbort = controller
     setSearch({ status: 'loading', libraryId, query: trimmed })
     try {
-      const results = await searchKnowledgeLibrary(libraryId, trimmed, controller.signal)
+      const scan = literal ? await knowledgeRequest<Scan>(KNOWLEDGE_PATH + '/libraries/' + libraryId + '/literal',
+        'POST', { query: trimmed, ...previous?.next }, controller.signal) : undefined
+      if (scan && previous) scan.results = [...previous.results, ...scan.results]
+      const results = scan?.results ?? await searchKnowledgeLibrary(libraryId, trimmed, controller.signal)
       if (!rt.mounted || !rt.search.isCurrent(ticket)) return
       rt.searchAbort = null
-      rt.lastSearch = { status: 'ready', query: trimmed }
-      setSearch({ status: 'ready', libraryId, query: trimmed, results })
+      rt.lastSearch = { status: 'ready', query: trimmed, literal }
+      setSearch({ status: 'ready', libraryId, query: trimmed, results, scan })
     } catch (error) {
       if (!rt.mounted || !rt.search.isCurrent(ticket) || controller.signal.aborted) return
       rt.searchAbort = null
-      rt.lastSearch = { status: 'error', query: trimmed }
-      setSearch({ status: 'error', libraryId, query: trimmed, message: knowledgeErrorMessage(error, '检索失败，请稍后重试') })
+      rt.lastSearch = { status: 'error', query: trimmed, literal }
+      setSearch({ status: 'error', libraryId, query: trimmed, message: literal && knowledgeErrorCode(error) === 'revision_conflict'
+        ? '资料列表已变化，请重新查找' : knowledgeErrorMessage(error, '检索失败，请稍后重试') })
       syncAfterFailure(libraryId, error)
     }
   }, [rt, syncAfterFailure])
@@ -371,7 +376,6 @@ export function KnowledgePage() {
     rt.busy = null
     rt.selection = null
     rt.librariesData = null
-    rt.autoPickedPrivate = false
     clearContent()
     setSelection(null)
     setPending(null)
@@ -450,7 +454,7 @@ export function KnowledgePage() {
       await uploadKnowledgeDocument(libraryId, file, controller.signal)
       if (!rt.mounted || !rt.content.isLive(token)) return
       setUploadTarget(null)
-      toast.success('已上传，解析完成后才能被检索到')
+      toast.success('已上传，索引就绪后即可检索')
       // 不在本地插入一行假装成功：刷新列表，看服务端给出的待解析状态。
       void loadDocuments()
     } catch (error) {
@@ -489,7 +493,7 @@ export function KnowledgePage() {
       return
     }
     // 上传到共享库之前先确认可见范围；私人库直接上传。
-    if (library.kind === 'shared') {
+    if (library.kind === 'shared' || library.sharedCount) {
       setUploadError('')
       setUploadTarget({ libraryId, libraryName: library.name, file })
       return
@@ -555,7 +559,7 @@ export function KnowledgePage() {
       // 删除是异步的：刷新列表看服务端给出的「删除中」或移除，不在本地假装它已经消失。
       void loadDocuments()
       // 检索结果里可能还有它的片段：有结果时重查一次。
-      if (rt.lastSearch?.status === 'ready') void runSearch(rt.lastSearch.query)
+      if (rt.lastSearch?.status === 'ready') void runSearch(rt.lastSearch.query, rt.lastSearch.literal)
     } catch (error) {
       if (!rt.mounted || !rt.content.isLive(token)) return
       const code = knowledgeErrorCode(error)
@@ -607,7 +611,6 @@ export function KnowledgePage() {
   // ---------- 渲染 ----------
 
   const data = libraries.data
-  const rows = data ? libraryRows(data, selection) : []
   const selected = data ? findKnowledgeLibrary(data, selection) : null
   const busy = pending !== null
   const documentCount = documents.status === 'ready' ? documents.documents.length : 0
@@ -621,14 +624,14 @@ export function KnowledgePage() {
     : search.status === 'error'
       ? { status: 'error', message: search.message }
       : { status: search.status }
-  const retrySearch = () => void runSearch(search.status === 'error' || search.status === 'ready' ? search.query : query)
+  const retrySearch = () => void runSearch(search.status === 'error' || search.status === 'ready' ? search.query : query, rt.lastSearch?.literal)
 
-  return <div className="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-4">
+  return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
     <PageHead
       title="知识治理"
-      desc="在自己的知识库里存资料，或检索获授权的团队知识库"
+      desc={selected?.name ?? "整理个人资料，与同事共同维护知识库"}
       right={
-        <Button type="button" variant="outline" disabled={libraries.refreshing || busy} onClick={() => void loadLibraries()}>
+        <Button type="button" variant="outline" disabled={libraries.refreshing || busy} onClick={() => { void loadLibraries(); if (selection) { refreshReader(v => v + 1); void loadDocuments() } }}>
           {libraries.refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新
         </Button>
       }
@@ -640,18 +643,23 @@ export function KnowledgePage() {
       <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setNotice(null)}>关闭</Button></AlertAction>
     </Alert>}
 
-    <LibrariesFrame
-      rows={rows}
-      loading={libraries.loading}
-      loadError={data ? '' : libraries.error}
-      refreshError={data ? libraries.error : ''}
-      refreshing={libraries.refreshing}
-      busy={busy}
-      onRetry={() => void loadLibraries()}
-      onUse={library => selectLibrary(library.id)}
-    />
+    {!selected ? <Catalog data={data} error={libraries.error} refresh={loadLibraries} open={selectLibrary} /> :
+      <div className="flex flex-wrap justify-between gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+          clearContent()
+          rt.selection = null
+          setSelection(null)
+          setNotice(null)
+          void loadLibraries()
+        }}>返回知识库</Button>
+        {selected.kind === 'private' && <Share library={selected} refresh={loadLibraries} />}
+      </div>}
 
-    <LibraryFrame
+    {selected && <Reader key={selected.id} library={selected} docs={documents.status === 'ready' ? documents.documents : undefined}
+      reloadVersion={readerVersion} upload={() => void startUpload()} blocked={busy || documentCount >= KNOWLEDGE_DOCUMENT_LIMIT}
+      problem={operationError || (documents.status === 'error' ? documents.message : '')}
+      reload={() => void loadDocuments()} lost={dropSelection}>
+    {open => <LibraryFrame
       library={selected}
       busy={busy}
       pending={pending}
@@ -664,8 +672,18 @@ export function KnowledgePage() {
         outcome={searchOutcome}
         busy={busy}
         downloadingId={downloadingId}
-        onQueryChange={setQuery}
+        onQueryChange={value => {
+          setQuery(value)
+          rt.search.invalidate()
+          rt.searchAbort?.abort()
+          rt.lastSearch = null
+          setSearch(SEARCH_IDLE)
+        }}
         onSearch={submitSearch}
+        onOpen={open}
+        onLiteral={() => void runSearch(query, true)}
+        scan={search.status === 'ready' ? search.scan : undefined}
+        onContinue={search.status === 'ready' && search.scan?.next ? () => void runSearch(search.query, true, search.scan) : undefined}
         onRetry={retrySearch}
         onDownload={result => void downloadDocument(result.documentId, result.documentName)}
       />
@@ -680,7 +698,8 @@ export function KnowledgePage() {
         onDownload={item => void downloadDocument(item.id, item.name)}
         onRemove={openRemove}
       />
-    </LibraryFrame>
+    </LibraryFrame>}
+    </Reader>}
 
     <SharedUploadDialog
       open={uploadTarget !== null}

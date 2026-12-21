@@ -444,6 +444,37 @@ describe("作用域与请求头", () => {
     }
   })
 
+  it("统一工作区显式开启向量、关键词和详尽 Wiki，新建与共享共用工作区", async () => {
+    const fake = await startFake()
+    const upstream = createWeKnoraUpstream({
+      SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
+      SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_MODEL, SMBOT_WEKNORA_SUMMARY_MODEL_ID: "synthetic-generation",
+    }, "isolated")!
+    expect(upstream.unified).toBe(true)
+    for (const kind of ["private", "shared"] as const) {
+      await upstream.createLibrary(kind, "SMBot-1")
+      const request = fake.seen.at(-1)!
+      expect(request.headers["x-api-key"]).toBe(PRIVATE_KEY)
+      expect(JSON.parse(request.body.toString())).toMatchObject({
+        type: "document", embedding_model_id: PRIVATE_MODEL, summary_model_id: "synthetic-generation",
+        indexing_strategy: { vector_enabled: true, keyword_enabled: true, wiki_enabled: true, graph_enabled: false },
+        wiki_config: { auto_generate: true, extraction_granularity: "exhaustive" },
+      })
+    }
+  })
+
+  it("拒绝其它库的 Wiki、文章和解析片段", async () => {
+    const fake = await startFake(undefined, (_req, res) => {
+      const foreign = { knowledge_base_id: uid(2), id: uid(3), knowledge_id: uid(3), title: "标题", status: "published",
+        slug: "summary/demo", content: "正文", type: "manual", metadata: { content: "正文", version: 1 } }
+      sendJson(res, 200, { ...foreign, success: true, data: _req.path.includes("chunks") ? [foreign] : foreign, page: 1, total: 1 })
+    })
+    const up = client(fake)
+    await expectCode(up.wiki!("private", uid(1), 1, "summary/demo"), "knowledge_unavailable")
+    await expectCode(up.article!("private", uid(1), uid(3)), "knowledge_unavailable")
+    await expectCode(up.chunks!("private", uid(1), uid(3), 1), "knowledge_unavailable")
+  })
+
   it("建库：POST /api/v1/knowledge-bases，请求体只有 name、type=document 与该作用域的向量模型", async () => {
     const fake = await startFake()
     const upstream = client(fake)
@@ -634,20 +665,20 @@ describe("不跟随跳转", () => {
 })
 
 describe("严格投影：文档列表", () => {
-  it("只取 id、file_name、file_size、parse_status；没见过的状态记为 unknown，其余字段丢弃", async () => {
+  it("投影文档标识、名称、大小、状态和启用标志；没见过的状态记为 unknown，其余字段丢弃", async () => {
     const kb = uid(100)
     const fake = await startFake()
     fake.state.docs.push(
       knowledge(1, kb),
       knowledge(2, kb, { parse_status: "finalizing", file_name: "流程.docx", title: "流程说明", file_size: 2048, description: "x".repeat(5000) }),
-      knowledge(3, kb, { parse_status: "some-future-state" }),
-      knowledge(4, kb, { parse_status: "pending", file_name: "", title: "只有标题", file_size: 0 }),
+      knowledge(3, kb, { parse_status: "some-future-state", enable_status: "disabled" }),
+      knowledge(4, kb, { parse_status: "pending", enable_status: undefined, file_name: "", title: "只有标题", file_size: 0 }),
     )
     expect(await client(fake).listDocuments("private", kb)).toEqual([
-      { id: uid(1), name: "手册-1.pdf", size: 1025, status: "completed" },
-      { id: uid(2), name: "流程.docx", size: 2048, status: "finalizing" },
-      { id: uid(3), name: "手册-3.pdf", size: 1027, status: "unknown" },
-      { id: uid(4), name: "只有标题", size: 0, status: "pending" },
+      { id: uid(1), name: "手册-1.pdf", size: 1025, status: "completed", enabled: true },
+      { id: uid(2), name: "流程.docx", size: 2048, status: "finalizing", enabled: true },
+      { id: uid(3), name: "手册-3.pdf", size: 1027, status: "unknown", enabled: false },
+      { id: uid(4), name: "只有标题", size: 0, status: "pending", enabled: false },
     ])
   })
 

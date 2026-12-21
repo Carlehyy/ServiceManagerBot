@@ -26,6 +26,7 @@ interface Deps {
   baseDir: string
   dataMode: DataMode
   listenHost: string
+  consoleUrl?: string
   uiOrigin?: string | null
 }
 interface LibParams { libraryId: string }
@@ -138,7 +139,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!value) throw new KnowledgeError("login_required")
     return value
   }
-  const guard = (role: "admin" | "user") => async (req: FastifyRequest, reply: FastifyReply) => {
+  const guard = (role: "admin" | "user", diagnostics = false) => async (req: FastifyRequest, reply: FastifyReply) => {
     reply.header("cache-control", "no-store, private").header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer")
     const origin = requestOrigin(req, deps)
     if (!origin) return reject(reply, "secure_transport_required")
@@ -151,7 +152,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!user || !session) return reject(reply, "login_required")
     if (user.mustChangePassword) return reject(reply, "password_change_required")
     if (user.role !== role) return reject(reply, "role_required")
-    if (!service.configured) return reject(reply, "knowledge_unavailable")
+    if (!diagnostics && !service.configured) return reject(reply, "knowledge_unavailable")
     actors.set(req, { user, session })
   }
   const user = guard("user")
@@ -165,6 +166,59 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
   })
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, content, done) => done(null, content))
 
+  app.get("/api/admin/knowledge/overview", { onRequest: guard("admin", true) }, async req => {
+    let consoleUrl: string | undefined
+    if (deps.consoleUrl && URL.canParse(deps.consoleUrl)) {
+      const url = new URL(deps.consoleUrl)
+      const devLoopback = deps.dataMode === "isolated" && url.protocol === "http:" && LOOPBACKS.has(url.hostname)
+      if ((url.protocol === "https:" || devLoopback) && !url.username && !url.password && !url.hash
+        && (!url.search || url.search === "?section=models")) consoleUrl = url.href
+    }
+    return { ok: true, consoleUrl, ...await service.overview(actor(req)) }
+  })
+  app.post(`${MEMBER_ROOT}/libraries`, secretRoute, async req => {
+    const { name, description } = body(req.body, ["name", "description"])
+    if (!limitedText(name, 1, 80) || !name.trim() || !limitedText(description, 0, 240)) return invalid()
+    return { ok: true, id: await service.createPersonal(actor(req), name.trim(), description.trim()) }
+  })
+  app.get<{ Params: LibParams }>(`${LIBRARY}/sharing`, memberRoute, req =>
+    ({ ok: true, ...service.sharing(actor(req), libraryId(req.params.libraryId)) }))
+  app.put<{ Params: LibParams }>(`${LIBRARY}/sharing`, { onRequest: user, bodyLimit: 16384 }, req => {
+    const { revision, grants } = body(req.body, ["revision", "grants"])
+    if (!positiveId(revision) || !validGrants(grants)) return invalid()
+    service.share(actor(req), libraryId(req.params.libraryId), revision, grants)
+    return { ok: true }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/wiki`, secretRoute, async req => {
+    const { page, slug } = body(req.body, ["page", "slug"])
+    if (!positiveId(page) || page > 10000 || (slug !== undefined && (!limitedText(slug, 1, 255)
+      || slug.split("/").some(part => !part || part === "." || part === ".." || part.includes("\\") || part.includes("%"))))) return invalid()
+    return { ok: true, ...await service.wiki(actor(req), libraryId(req.params.libraryId), page, slug) }
+  })
+  app.put<{ Params: DocParams }>(`${DOC}/folder`, secretRoute, async req => {
+    const { previous, folder } = body(req.body, ["previous", "folder"])
+    if (!limitedText(previous, 0, 1024) || !limitedText(folder, 0, 240) || /[\\:*?"<>|]/.test(folder)
+      || (folder && folder.split("/").some(p => !p || p.trim() !== p || p === "." || p === ".."))) return invalid()
+    await service.move(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), previous, folder)
+    return { ok: true }
+  })
+  app.get<{ Params: DocParams; Querystring: { page?: string } }>(`${DOC}/article`, memberRoute, async req => {
+    const page = Number(req.query.page ?? 1)
+    if (!positiveId(page) || page > 10000) return invalid()
+    return { ok: true, ...await service.article(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page) }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/articles`, { onRequest: user, bodyLimit: 830000 }, async req => {
+    const { title, content, id, revision } = body(req.body, ["title", "content", "id", "revision"])
+    if (!limitedText(title, 1, 120) || !title.trim() || typeof content !== "string" || !content.trim()
+      || content.length > 200000 || content.includes("\0")) return invalid()
+    let edit
+    if (id !== undefined || revision !== undefined) {
+      if (typeof id !== "string" || !positiveId(revision)) return invalid()
+      edit = { documentId: documentId(id), revision }
+    }
+    await service.publish(actor(req), libraryId(req.params.libraryId), title.trim(), content, edit)
+    return { ok: true }
+  })
   app.get(`${MEMBER_ROOT}/libraries`, memberRoute, async (req) => ({ ok: true, ...(await service.list(actor(req))) }))
   app.get<{ Params: LibParams }>(DOCS, memberRoute, async (req) => ({
     ok: true, documents: await service.documents(actor(req), libraryId(req.params.libraryId)),
@@ -194,6 +248,14 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     await upload.submit(upload.filename, validateUpload(upload.filename, req.body))
     return { ok: true }
   })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/literal`, secretRoute, async (req) => {
+    const { query, cursor, page = 1 } = body(req.body, ["query", "cursor", "page"])
+    if (typeof query !== "string" || !limitedText(query.trim(), 1, 200)
+      || !positiveId(page) || page > 10000 || (cursor === undefined && page !== 1)) return invalid()
+    return { ok: true, ...await service.literal(actor(req), libraryId(req.params.libraryId), query.trim(),
+      cursor === undefined ? undefined : documentId(cursor), page) }
+  })
+
   app.post<{ Params: LibParams }>(`${LIBRARY}/search`, secretRoute, async (req) => {
     const { query } = body(req.body, ["query"])
     if (typeof query !== "string" || !limitedText(query.trim(), 1, 200)) return invalid()

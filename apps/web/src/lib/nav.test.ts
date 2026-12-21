@@ -78,7 +78,7 @@ describe('侧栏导航结构', () => {
   })
 
   it('管理员的共享知识库与管理员工作区之外的「知识治理」是两个页面：入口名不混用', () => {
-    expect(routeLabelOf('/admin/knowledge')).toBe('共享知识库')
+    expect(routeLabelOf('/admin/knowledge')).toBe('知识治理')
     expect(ROUTE_ICONS['/admin/knowledge']).toBeTruthy()
     expect(ROUTE_ICONS['/admin/knowledge']).not.toBe(ROUTE_ICONS['/knowledge'])
     expect(isAdminWorkspaceRoute('/admin/knowledge')).toBe(true)

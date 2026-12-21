@@ -17,6 +17,9 @@ export interface KnowledgeLibrary {
   description?: string
   kind: KnowledgeLibraryKind
   /** true：本人可以上传、删除（私人库，或被授予维护权限的共享库）；false：只读。 */
+  count?: number
+  updated?: string
+  sharedCount?: number
   canManage: boolean
 }
 
@@ -30,6 +33,7 @@ export interface PrivateLibraryView {
 
 export interface KnowledgeLibrariesResult {
   private: PrivateLibraryView
+  owned?: KnowledgeLibrary[]
   shared: KnowledgeLibrary[]
 }
 
@@ -40,6 +44,9 @@ export type KnowledgeDocumentStatus =
 export interface KnowledgeDocument {
   id: string
   name: string
+  folder?: string
+  searchable?: boolean
+  manual?: boolean
   size?: number
   status: KnowledgeDocumentStatus
 }
@@ -47,6 +54,7 @@ export interface KnowledgeDocument {
 export interface KnowledgeSearchResult {
   documentId: string
   documentName: string
+  part?: number
   excerpt: string
 }
 
@@ -67,7 +75,7 @@ export class KnowledgeApiError extends Error {
 }
 
 type SendOptions = {
-  method: 'GET' | 'POST' | 'DELETE'
+  method: 'GET' | 'POST' | 'DELETE' | 'PUT'
   /** JSON 请求体；与 body 二选一。 */
   json?: unknown
   /** 原始请求体（上传文件的二进制）。 */
@@ -137,6 +145,8 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
     description: typeof value.description === 'string' ? value.description : undefined,
     kind,
     // 缺省按只读处理：没有明确写 true 就不给上传、删除入口。
+    ...(typeof value.count === "number" && typeof value.updated === "string" ? { count: value.count, updated: value.updated } : {}),
+    ...(typeof value.sharedCount === "number" ? { sharedCount: value.sharedCount } : {}),
     canManage: value.canManage === true,
   }
 }
@@ -156,6 +166,7 @@ export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
     : []
   return {
     private: { state, ...(library ? { library } : {}) },
+    ...(Array.isArray(source.owned) ? { owned: source.owned.map(item => readLibrary(item, "private")).filter((item): item is KnowledgeLibrary => !!item) } : {}),
     shared,
   }
 }
@@ -169,6 +180,9 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
     return [{
       id: item.id,
       name: item.name,
+      ...(typeof item.folder === "string" ? { folder: item.folder } : {}),
+      ...(item.searchable === true ? { searchable: true } : {}),
+      ...(item.manual === true ? { manual: true } : {}),
       size: typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? item.size : undefined,
       status: typeof item.status === 'string' ? item.status as KnowledgeDocumentStatus : 'unknown',
     }]
@@ -291,4 +305,8 @@ export function downloadFilename(disposition: string | null | undefined, fallbac
     if (decoded) return decoded
   }
   return fallback
+}
+
+export async function knowledgeRequest<T>(path: string, method: SendOptions['method'] = 'GET', json?: unknown, signal?: AbortSignal): Promise<T> {
+  return expectOk(await send(path, { method, json, signal })) as T
 }

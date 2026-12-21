@@ -25,7 +25,7 @@ describe('管理后台最小路由', () => {
   })
 
   it('管理员工作区有三个独立入口：用户管理、用户反馈与共享知识库', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '共享知识库']])
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
   })
@@ -134,7 +134,7 @@ describe('管理后台最小路由', () => {
     expect(routeLabel('/users')).toBe('消息网关')
     expect(routeLabel('/admin/users')).toBe('用户管理')
     expect(routeLabel('/admin/feedback')).toBe('用户反馈')
-    expect(routeLabel('/admin/knowledge')).toBe('共享知识库')
+    expect(routeLabel('/admin/knowledge')).toBe('知识治理')
     expect(routeLabel('/knowledge')).toBe('知识治理')
   })
 })

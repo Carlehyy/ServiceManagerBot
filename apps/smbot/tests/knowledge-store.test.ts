@@ -21,7 +21,7 @@ afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, for
 
 /** A valid row with small fields, or with `wide` every field at the widest value the parser accepts. */
 function privateRow(index: number, wide = false): PrivateLibrary {
-  return { id: randomUUID(), kind: "private", ownerId: wide ? TOP - index : index + 1,
+  return { id: randomUUID(), kind: "private", name: wide ? WIDE.repeat(80) : "我的知识库", description: wide ? WIDE.repeat(240) : "", revision: wide ? TOP : 1, grants: wide ? Array.from({ length: MAX_GRANTS }, (_, i) => ({ userId: TOP - 1000 - i, access: "manage" as const })) : [], ownerId: wide ? TOP - index : index + 1,
     upstreamId: wide ? `p${index}`.padEnd(128, "a") : `p${index}` }
 }
 
@@ -106,8 +106,8 @@ describe("knowledge registry quotas are partitioned by kind", () => {
     const libraries = [...privateRows(MAX_PRIVATE_LIBRARIES, true), ...sharedRows(MAX_SHARED_LIBRARIES, true)]
     const { store, file } = seeded(libraries)
     expect(store.read()).toHaveLength(libraries.length)
-    // 500 × 383 and 100 × 10,751 bytes of rows (200 grants with 16-digit ids, an 80-code-point name, a 240-code-point
-    // description) come to about 1.21 MiB. At least a third of the file cap has to stay unused.
+    // 600 × approximately 10,800 bytes of rows (200 grants with 16-digit ids, an 80-code-point name, a 240-code-point
+    // description) come to about 6.3 MiB. At least a third of the file cap has to stay unused.
     const size = statSync(file).size
     expect(size * 3).toBeLessThanOrEqual(KNOWLEDGE_STORE_MAX_BYTES * 2)
     // Those widths are the worst case only while one more character, code point or grant is still refused.
@@ -126,7 +126,7 @@ describe("knowledge registry quotas are partitioned by kind", () => {
 
   it("reads a legacy private row that still carries passphraseHash, ignores the hash, and drops it on the next write", () => {
     const legacyHash = "scrypt$16384$8$1$" + "A".repeat(22) + "==$" + "A".repeat(86) + "=="
-    const legacy = { ...privateRow(0), passphraseHash: legacyHash } as unknown as Library
+    const legacy = { id: randomUUID(), kind: "private", ownerId: 1, upstreamId: "p0", passphraseHash: legacyHash } as unknown as Library
     const { store, file } = seeded([legacy])
     const rows = store.read()
     expect(rows).toHaveLength(1)

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
-import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type PrivateLibrary, type ReadyLibrary } from "./store.js"
+import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
@@ -38,13 +38,6 @@ interface Access { row: ReadyLibrary; canManage: boolean }
 
 // An upstream document is addressed only after re-listing this authorised library. No raw upstream ID is exposed.
 const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
-const privateName = "我的知识库"
-
-function libraryView(row: Library, canManage: boolean) {
-  return { id: row.id, kind: row.kind, name: row.kind === "private" ? privateName : row.name,
-    description: row.kind === "private" ? "" : row.description, canManage }
-}
-
 function notFound(): never { throw new KnowledgeError("not_found") }
 function unavailable(): never { throw new KnowledgeError("knowledge_unavailable") }
 
@@ -57,7 +50,6 @@ interface ServiceOptions {
 
 export class KnowledgeService {
   private readonly now: () => number
-  private readonly privateCreations = new Map<number, Promise<void>>()
   private readonly attempts = new Map<string, { count: number; until: number }>()
   private readonly busyLibraries = new Set<string>()
   private readonly deleting = new Map<string, number>()
@@ -110,18 +102,13 @@ export class KnowledgeService {
     if (this.actor(actor).role !== "admin") throw new KnowledgeError("role_required")
   }
 
-  private privateRow(actor: KnowledgeActor): PrivateLibrary | undefined {
-    return this.store.read().find((row): row is PrivateLibrary => row.kind === "private" && row.ownerId === actor.user.id)
-  }
-
   /** A read is rejected also on re-grant or downgrade while it was waiting on the upstream. */
   private authorize(actor: KnowledgeActor, id: string, write = false): Access {
     this.member(actor)
     const row = this.store.read().find((item) => item.id === id)
     if (!row?.upstreamId) return notFound()
     const ready = { ...row, upstreamId: row.upstreamId }
-    if (row.kind === "private") {
-      if (row.ownerId !== actor.user.id) return notFound()
+    if (row.kind === "private" && row.ownerId === actor.user.id) {
       return { row: ready, canManage: true }
     }
     const grant = row.grants.find((item) => item.userId === actor.user.id)
@@ -133,7 +120,7 @@ export class KnowledgeService {
     const now = this.authorize(actor, access.row.id, write)
     const prior = access.row
     if (now.row.kind !== prior.kind || now.row.upstreamId !== prior.upstreamId
-      || (prior.kind === "shared" && now.row.kind === "shared" && now.row.revision !== prior.revision)) notFound()
+      || now.row.revision !== prior.revision) notFound()
   }
 
   prepareUpload(actor: KnowledgeActor, id: string) {
@@ -144,39 +131,86 @@ export class KnowledgeService {
     return (filename: string, content: Buffer) => this.upload(actor, access, filename, content)
   }
 
-  /**
-   * 私人库不再需要口令或开通操作：成员首次查看列表时，平台自动为其在 WeKnora 私人工作区建好一人一库。
-   * 同一成员的并发请求共用一次创建；失败留下的待核对预留不自动重试。
-   */
-  private async ensurePrivateLibrary(actor: KnowledgeActor) {
-    const ownerId = actor.user.id
-    const existing = this.privateRow(actor)
-    if (existing) return
-    let inflight = this.privateCreations.get(ownerId)
-    if (!inflight) {
-      inflight = this.operate(async () => {
-        this.member(actor)
-        if (this.privateRow(actor)) return
-        await this.create(this.store.reservePrivate(ownerId))
-      }).finally(() => { this.privateCreations.delete(ownerId) })
-      this.privateCreations.set(ownerId, inflight)
-    }
-    await inflight
+  private async stats() {
+    const up = this.upstream
+    const [personal, shared] = await Promise.all([
+      up.stats?.("private").catch(() => undefined),
+      up.unified ? undefined : up.stats?.("shared").catch(() => undefined),
+    ])
+    return (row: Library) => (row.kind === "private" || up.unified ? personal : shared)?.get(row.upstreamId ?? "")
   }
 
   async list(actor: KnowledgeActor) {
     this.member(actor)
-    if (!this.configured) return unavailable()
-    await this.ensurePrivateLibrary(actor)
-    const rows = this.store.read()
-    const row = rows.find((item): item is PrivateLibrary => item.kind === "private" && item.ownerId === actor.user.id)
-    const personal = row?.upstreamId ? { state: "ready", library: libraryView(row, true) } : { state: "unavailable" }
-    const shared = rows.flatMap((item) => {
-      if (item.kind !== "shared" || !item.upstreamId) return []
-      const grant = item.grants.find((entry) => entry.userId === actor.user.id)
-      return grant ? [libraryView(item, grant.access === "manage")] : []
+    const info = await this.operate(() => this.stats())
+    this.member(actor)
+    const rows = this.store.read().filter(row => row.upstreamId)
+    const displayStats = (row: Library) => {
+      const stats = info(row)
+      return stats && { count: stats.count, updated: stats.updated }
+    }
+    const owned = rows.flatMap(row => row.kind === "private" && row.ownerId === actor.user.id
+      ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "private", canManage: true, sharedCount: row.grants.length }] : [])
+    const shared = rows.flatMap(row => {
+      const grant = row.grants.find(g => g.userId === actor.user.id)
+      return grant ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
     })
-    return { private: personal, shared }
+    return { owned, shared, private: owned.length ? { state: "ready", library: owned[0] } : { state: "unavailable" } }
+  }
+
+  async createPersonal(actor: KnowledgeActor, name: string, description: string) {
+    this.member(actor)
+    this.charge("create:" + actor.user.id, 12, 60_000)
+    return this.operate(async () => {
+      this.member(actor)
+      if (this.upstream.missingModel) unavailable()
+      const row = this.store.reservePrivate(actor.user.id, name, description)
+      await this.create(row)
+      this.member(actor)
+      return row.id
+    })
+  }
+
+  sharing(actor: KnowledgeActor, id: string) {
+    const { row } = this.authorize(actor, id)
+    if (row.kind !== "private" || row.ownerId !== actor.user.id) return notFound()
+    return { revision: row.revision, grants: row.grants, members: this.eligibleMembers().filter(m => m.id !== actor.user.id) }
+  }
+
+  share(actor: KnowledgeActor, id: string, revision: number, grants: Grant[]) {
+    this.sharing(actor, id)
+    this.validateMembers(grants)
+    if (grants.some(g => g.userId === actor.user.id)) throw new KnowledgeError("invalid_request")
+    this.store.updateGrants(id, revision, grants, actor.user.id)
+  }
+
+  async overview(actor: KnowledgeActor) {
+    this.admin(actor)
+    let connected = false
+    let models
+    let info: Awaited<ReturnType<KnowledgeService["stats"]>> | undefined
+    try {
+      this.workspaceUntil = 0
+      await this.ensureWorkspaces()
+      connected = true
+      info = await this.stats()
+      models = await this.upstream.models?.()
+    } catch { /* Keep diagnostics available even with no upstream. */ }
+    this.admin(actor)
+    const rows = this.store.read()
+    const ready = rows.filter(row => row.upstreamId)
+    const shared = ready.filter(row => row.kind === "shared" || row.grants.length).length
+    const counts = ready.map(row => info?.(row)?.count)
+    const documents = counts.includes(undefined) ? undefined : counts.reduce<number>((sum, n) => sum + (n ?? 0), 0)
+    // Only the primary workspace is relevant for models used by member-created libraries.
+    const primary = ready.filter(row => row.kind === "private" || this.options.upstream?.unified)
+    const bindings = {
+      embedding: primary.some(row => info?.(row)?.embeddingBound),
+      generation: primary.some(row => info?.(row)?.generationBound),
+    }
+    return { configured: this.configured, connected, models, bindings, documents, missingModel: this.options.upstream?.missingModel ?? true,
+      total: ready.length, shared, personal: ready.length - shared, pending: rows.length - ready.length,
+      participants: new Set(ready.flatMap(row => [...(row.kind === "private" ? [row.ownerId] : []), ...row.grants.map(g => g.userId)])).size }
   }
 
   listShared(actor: KnowledgeActor) {
@@ -207,7 +241,7 @@ export class KnowledgeService {
     if (!this.probing) {
       const probe = upstream.probeWorkspace.bind(upstream)
       this.probing = (async () => {
-        const [personal, shared] = await Promise.all([probe("private"), probe("shared")])
+        const [personal, shared] = await Promise.all([probe("private"), upstream.unified ? null : probe("shared")])
         const pair = JSON.stringify([upstream.workspaceOrigin, personal, shared])
         if (personal === shared || (this.workspacePair && pair !== this.workspacePair)) return unavailable()
         this.store.bindWorkspace(createHash("sha256").update(pair).digest("hex"))
@@ -265,7 +299,7 @@ export class KnowledgeService {
     const access = this.authorize(actor, id)
     return await this.operate(async () => {
       const docs = await this.scopedDocuments(actor, access)
-      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size,
+      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
     })
   }
@@ -305,6 +339,101 @@ export class KnowledgeService {
     })
   }
 
+  async move(actor: KnowledgeActor, id: string, documentId: string, previous: string, folder: string) {
+    const access = this.authorize(actor, id, true)
+    this.charge("move:" + actor.user.id, 30, 60000)
+    await this.writeInLibrary(access, async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
+      if ((doc.folder ?? "") !== previous) throw new KnowledgeError("revision_conflict")
+      if (!this.upstream.move) return unavailable()
+      await this.upstream.move(access.row.kind, access.row.upstreamId, doc.id, folder)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  async wiki(actor: KnowledgeActor, id: string, page: number, slug?: string) {
+    const access = this.authorize(actor, id)
+    this.charge("wiki:" + actor.user.id, 90, 60000)
+    return this.operate(async () => {
+      this.recheck(actor, access)
+      const result = await this.upstream.wiki?.(access.row.kind, access.row.upstreamId, page, slug)
+      this.recheck(actor, access)
+      if (!result) return unavailable()
+      return { ...result, pages: result.pages.map(p => ({ ...p, sources: p.sources.map(source => localDocumentId(id, source)) })) }
+    })
+  }
+
+  async article(actor: KnowledgeActor, id: string, documentId: string, page: number) {
+    const access = this.authorize(actor, id)
+    return this.operate(async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
+      const article = doc.manual
+        ? await this.upstream.article?.(access.row.kind, access.row.upstreamId, doc.id)
+        : await this.upstream.chunks?.(access.row.kind, access.row.upstreamId, doc.id, page)
+      this.recheck(actor, access)
+      return article ?? unavailable()
+    })
+  }
+
+  async publish(actor: KnowledgeActor, id: string, title: string, content: string, edit?: { documentId: string; revision: number }) {
+    const access = this.authorize(actor, id, true)
+    this.charge("publish:" + actor.user.id, 30, 60000)
+    await this.writeInLibrary(access, async () => {
+      const docs = await this.scopedDocuments(actor, access, true)
+      const row = access.row
+      const doc = edit && this.findDocument(docs, id, edit.documentId)
+      if (edit && doc) {
+        if (!doc.manual) return notFound()
+        const old = await this.upstream.article?.(row.kind, row.upstreamId, doc.id)
+        if (old?.revision !== edit.revision) throw new KnowledgeError("revision_conflict")
+      } else if (docs.length >= WEKNORA_MAX_DOCUMENTS) throw new KnowledgeError("document_limit")
+      this.recheck(actor, access, true)
+      if (!this.upstream.publish) return unavailable()
+      await this.upstream.publish(row.kind, row.upstreamId, title, content, doc?.id)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  private searchable(id: string, doc: UpstreamDocument) {
+    return doc.enabled && (doc.status === "completed" || doc.status === "finalizing") && !this.isDeleting(id, doc)
+  }
+
+  // Explicit, bounded reads of authorized text only. No persistent copy or dependency on retrieval.
+  async literal(actor: KnowledgeActor, id: string, query: string, cursor: string | undefined, page: number) {
+    const access = this.authorize(actor, id)
+    this.charge(`search:${actor.user.id}`, 30, 60_000)
+    return this.operate(async () => {
+      const { kind, upstreamId } = access.row
+      const docs = (await this.scopedDocuments(actor, access)).filter(doc => this.searchable(id, doc))
+      // Bind continuation to the exact ordered set so a changed list cannot silently skip documents.
+      const snapshot = localDocumentId(id, JSON.stringify([query, docs.map(d => [d.id, d.size, d.name])]))
+      const position = (doc: UpstreamDocument) => localDocumentId(snapshot, doc.id)
+      let checked = cursor ? docs.findIndex(doc => position(doc) === cursor) : 0
+      if (checked < 0) throw new KnowledgeError("revision_conflict")
+      const results = []
+      const needle = query.toLowerCase()
+      for (let reads = 0; reads < 6 && checked < docs.length; reads++) {
+        const doc = docs[checked]!
+        this.recheck(actor, access)
+        const text = doc.manual
+          ? await this.upstream.article?.(kind, upstreamId, doc.id)
+          : await this.upstream.chunks?.(kind, upstreamId, doc.id, page)
+        this.recheck(actor, access)
+        if (!text) return unavailable()
+        if (this.isDeleting(id, doc)) return notFound()
+        const index = text.content.toLowerCase().indexOf(needle)
+        if (index >= 0) results.push({
+          documentId: localDocumentId(id, doc.id), documentName: doc.name, part: page,
+          excerpt: text.content.slice(Math.max(0, index - 90), index + query.length + 120),
+        })
+        if (index < 0 && "more" in text && text.more) page++
+        else { checked++; page = 1 }
+      }
+      const next = docs[checked]
+      return { results, checked, total: docs.length, next: next ? { cursor: position(next), page } : null }
+    })
+  }
+
   async search(actor: KnowledgeActor, id: string, query: string) {
     const access = this.authorize(actor, id)
     this.charge(`search:${actor.user.id}`, 30, 60_000)
@@ -312,13 +441,18 @@ export class KnowledgeService {
       this.recheck(actor, access)
       const hits = await this.upstream.search(access.row.kind, access.row.upstreamId, query)
       const docs = new Map((await this.scopedDocuments(actor, access)).map((doc) => [doc.id, doc]))
-      return hits.flatMap((hit) => {
+      const results = hits.flatMap((hit) => {
         const doc = docs.get(hit.documentId)
         if (!doc) return unavailable()
-        return doc.status === "completed" && !this.isDeleting(id, doc) ? [{
+        // WeKnora finalizing already has a searchable index while Wiki and summaries run.
+        return this.searchable(id, doc) ? [{
           documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt: hit.content,
         }] : []
       })
+      // Preserve upstream order inside each group, including semantic-only matches.
+      const needle = query.toLowerCase()
+      const literal = (text: string) => Number(text.toLowerCase().includes(needle))
+      return results.sort((a, b) => literal(b.excerpt) - literal(a.excerpt))
     })
   }
 
@@ -327,10 +461,12 @@ export class KnowledgeService {
     this.charge(`download:${actor.user.id}`, 30, 60_000)
     return await this.operate(async () => {
       const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
-      const data = await this.upstream.downloadDocument(access.row.kind, doc.id)
+      const data = doc.manual
+        ? Buffer.from((await this.upstream.article?.(access.row.kind, access.row.upstreamId, doc.id) ?? unavailable()).content)
+        : await this.upstream.downloadDocument(access.row.kind, doc.id)
       this.recheck(actor, access)
       if (this.isDeleting(id, doc)) return notFound()
-      return { name: doc.name, data }
+      return { name: doc.manual ? doc.name + ".md" : doc.name, data }
     })
   }
 
