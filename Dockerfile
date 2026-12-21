@@ -7,6 +7,17 @@ COPY tsconfig*.json vite.config.ts components.json ./
 COPY apps ./apps
 RUN npm run typecheck && npm run build
 
+# Low-space deployment for the verified 7d070dd runtime. The web dependencies
+# are bundled by Vite. The only new server dependency, jose, is already installed.
+FROM ghcr.io/carlehyy/servicemanagerbot@sha256:8bde5ee5d077ff5bdea384c07a987e3580004d68d4197ed9e5f2973d834d68cc AS cloud-patch
+USER root
+RUN rm -r /app/dist
+COPY --from=build /build/dist ./dist
+COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
+COPY package.json package-lock.json ./
+USER node
+RUN node -e 'require("node:assert/strict").equal(require("./node_modules/jose/package.json").version, "6.3.1"); import("./dist/smbot/admin/employee-editor.js")'
+
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
 # 工作空间在平台本地转换文档，云端 Daemon 使用同一镜像读取 Git 状态。
