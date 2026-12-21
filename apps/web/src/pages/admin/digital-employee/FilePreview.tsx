@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import { workspaceRead } from './workspaceRead'
+import { loadRenderer, usesPdf } from './pdfRenderer'
 import { ChatMarkdown } from './chatMarkdown'
 
 type Content = { image: string; width: number; height: number } | { text: string } | { pdf: PDFDocumentProxy }
@@ -14,6 +16,7 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
   const [retry, setRetry] = useState(0)
   const [content, setContent] = useState<Content>()
   const [error, setError] = useState('')
+  const [stage, setStage] = useState('正在读取文件…')
   const [zoom, setZoom] = useState(1)
   const [page, setPage] = useState(1)
   const name = path.split('/').at(-1)!
@@ -26,8 +29,10 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
     setContent(undefined)
     setPage(1)
     async function load(): Promise<Content> {
-      const response = await fetch(url + '&preview=1', { signal })
-      if (!response.ok) throw Error((await response.json()).error || '预览失败')
+      setStage(usesPdf(name) && !/\.pdf$/i.test(name) ? '正在读取并转换文档…' : '正在读取文件…')
+      if (usesPdf(name)) void loadRenderer().catch(() => {})
+      const response = await workspaceRead(url + '&preview=1', signal)
+      signal.throwIfAborted()
       const type = response.headers.get('content-type')
       if (type?.startsWith('text/plain')) return { text: await response.text() }
       if (type?.startsWith('image/')) {
@@ -40,11 +45,13 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
         return { image, width: bitmap.naturalWidth, height: bitmap.naturalHeight }
       }
       if (type !== 'application/pdf') throw Error('无法识别文件格式')
-      const [pdf, worker, data] = await Promise.all([
-        import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), response.arrayBuffer(),
+      setStage('正在加载预览组件…')
+      const [pdf, data] = await Promise.all([
+        loadRenderer().catch(() => { throw Error('预览组件加载失败，请刷新页面后重试') }),
+        response.arrayBuffer(),
       ])
       signal.throwIfAborted()
-      pdf.GlobalWorkerOptions.workerSrc = worker.default
+      setStage('正在打开文档…')
       const task = pdf.getDocument({ data, useSystemFonts: true })
       destroy = () => task.destroy()
       task.onPassword = () => {
@@ -61,7 +68,7 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
       if (image) URL.revokeObjectURL(image)
       void destroy?.()
     }
-  }, [url, retry])
+  }, [url, name, retry])
 
   const pdf = content && 'pdf' in content ? content.pdf : undefined
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
@@ -86,7 +93,10 @@ export function FilePreview({ path, url, close }: { path: string; url: string; c
       </div>
       <div key={page} className="min-w-0 overflow-auto bg-muted/30">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
-          : !content ? <Skeleton className="h-full" />
+          : !content ? <div role="status" className="flex h-full flex-col gap-2">
+              <span className="text-sm text-muted-foreground">{stage}</span>
+              <Skeleton className="flex-1" />
+            </div>
           : 'image' in content ? <svg role="img" aria-label={name} className="mx-auto" style={{ width: zoom * 100 + '%' }} viewBox={`0 0 ${content.width} ${content.height}`}>
               <image href={content.image} width={content.width} height={content.height} />
             </svg>

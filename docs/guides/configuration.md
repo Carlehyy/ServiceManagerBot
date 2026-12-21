@@ -67,6 +67,10 @@
 
 Office 和 OpenDocument 文件由平台主机上的 LibreOffice 转为 PDF，PDF.js 在浏览器本地显示。Windows 默认查找 `%ProgramFiles%\LibreOffice\program\soffice.com`，macOS 和 Linux 从服务进程的 PATH 查找 `soffice`。非默认安装可将 `SMBOT_SOFFICE` 设为可执行文件绝对路径，重启平台后生效。Docker 运行镜像包含 Writer、Calc、Impress 和中文字体。目标电脑无需为预览安装 Office。
 
+工作空间出现可预览的 Office 或 PDF 文件时，浏览器并行加载 PDF.js 和渲染脚本。构建产物中的 `.gz` 文件应随原文件一起部署。仅带内容哈希的静态资源长期缓存，文档点击后才读取，响应保持 `private, no-store`。在浏览器网络面板查看 Office 预览的 `Server-Timing`，其中 `read` 是分块读取耗时，`convert` 是本地转换耗时，单位均为毫秒。
+
+目录、预览和 ZIP 请求遇到 502、503、504 或建立连接失败时，等待 400 毫秒后自动重试一次。切换目录或关闭预览会取消对应的等待。上传与发送消息不会因此重发。
+
 平台账号需要可写临时目录。每次转换使用独立目录与用户配置，45 秒超时，结束后清理。单个服务进程允许同时处理三个预览或打包请求，其中 Office 转换一次一个。未安装转换器时，PDF、图片和文本仍可预览，原文件仍可下载。
 
 ### 数字员工会话上下文（环境变量）

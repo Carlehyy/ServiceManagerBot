@@ -111,6 +111,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
         busy++
         try {
           if (preview) {
+            const started = performance.now()
             const format = previewFormat(name)
             const file = await read(path)
             if (file.size > format.limit * 1024 * 1024) throw new FileProblem("预览上限为 " + format.limit + " MiB，请下载后查看")
@@ -118,7 +119,10 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
             if (converting) throw new FileProblem("平台正在转换其他文档，请稍后重试")
             converting = true
             try {
-              const body = await convertOffice(await buffer(file.stream), format.convert)
+              const source = await buffer(file.stream)
+              const loaded = performance.now()
+              const body = await convertOffice(source, format.convert)
+              reply.header("server-timing", `read;dur=${Math.round(loaded - started)}, convert;dur=${Math.round(performance.now() - loaded)}`)
               return reply.type(format.type).send(body)
             } finally { converting = false }
           }

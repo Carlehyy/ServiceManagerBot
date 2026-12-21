@@ -1,5 +1,5 @@
 import Fastify, { type FastifyRequest } from "fastify"
-import fastifyStatic from "@fastify/static"
+import { registerWebAssets } from "./web-assets.js"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { AuthService } from "../admin/auth.js"
@@ -211,7 +211,7 @@ export async function startServers(opts: HttpOptions) {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled: false })
   })
   if (opts.webDir && existsSync(opts.webDir)) {
-    await adminApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
+    await registerWebAssets(adminApp, opts.webDir)
     adminApp.setNotFoundHandler((req, reply) => {
       if (isApiPath(req.url) || req.url.startsWith("/assets/")) return reply.code(404).send({ ok: false, error: "not found" })
       return reply.header("Cache-Control", "no-cache").sendFile("index.html")
@@ -253,7 +253,7 @@ export async function startServers(opts: HttpOptions) {
   // 因此非回环绑定（如 0.0.0.0）下本机回环访问仍可用，局域网明文连接仍被拒。不扩展已有两个入口。
   registerXiaolubanMcpRoutes(uiApp, { service: xiaoluban, limiter: integrationLimiter })
   if (opts.webDir && existsSync(opts.webDir)) {
-    await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
+    await registerWebAssets(uiApp, opts.webDir)
     uiApp.setNotFoundHandler((req, reply) => {
       if (isApiPath(req.url) || req.url.startsWith("/assets/")) return reply.code(404).send({ ok: false, error: "not found" })
       return reply.header("Cache-Control", "no-cache").sendFile("index.html")

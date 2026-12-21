@@ -10,7 +10,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Skeleton } from '@/components/ui/skeleton'
-import { api } from '@/lib/api'
+import { workspaceRead } from './workspaceRead'
+import { loadRenderer, usesPdf } from './pdfRenderer'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 import { FilePreview } from './FilePreview'
 
@@ -126,13 +127,19 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
   })
   useEffect(() => { tree.rebuildTree() }, [tree, children])
   const items = tree.getItems()
+  const needsRenderer = visible && items.some(item => {
+    const row = rows.get(item.getId())
+    return row && !row.directory && !row.deleted && usesPdf(row.name)
+  })
+  useEffect(() => {
+    if (needsRenderer && !document.hidden) void loadRenderer().catch(() => { /* 打开文件时再试 */ })
+  }, [needsRenderer])
   const locations = [root, ...items.filter(item => item.isFolder() && item.isExpanded()).map(item => item.getId())]
   const url = (path: string) => base + new URLSearchParams({ path })
   const archive = async (path: string, name: string) => {
     setPacking(path)
     try {
-      const response = await fetch(url(path) + '&download=zip')
-      if (!response.ok) throw Error((await response.json()).error)
+      const response = await workspaceRead(url(path) + '&download=zip')
       const link = document.createElement('a')
       link.href = URL.createObjectURL(await response.blob())
       link.download = name + '.zip'
@@ -184,7 +191,7 @@ function DirectoryLoader({ base, path, limit, revision, update }: {
       const entries: Entry[] = []
       while (true) {
         const query = new URLSearchParams({ path: path === root ? '' : path, offset: String(entries.length) })
-        const page = await api<Page>('GET', base + query, undefined, { signal: controller.signal })
+        const page: Page = await (await workspaceRead(base + query, controller.signal)).json()
         if (controller.signal.aborted) return
         if (page.missing) {
           update(path, { ...page, entries: [], more: false, error: page.parent && path === root ? undefined : '目录已不存在' })
