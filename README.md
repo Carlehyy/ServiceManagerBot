@@ -56,6 +56,10 @@ Node  dist/smbot/index.js   TypeScript 单进程
 - 正式后台入口是 `http://127.0.0.1:3111`。现网绑定 `0.0.0.0`，内网其它设备用 `http://<本机内网 IP>:3111/` 访问。
 - macOS 没有 DPAPI，开发实例上的密钥是明文落盘：只做自测，不填真实凭据，不当现网。
 
+## 云端 Docker 部署
+
+私有 GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台经 SSH 隧道访问。见[云端部署手册](docs/guides/cloud-docker.md)。
+
 ## 快速开始（开发与自测）
 
 需要 Node 22+。在仓库根目录执行：

@@ -1,0 +1,82 @@
+x-container: &container
+  image: ${SMBOT_IMAGE:?Set the release image digest}
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=128m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  smbot:
+    <<: *container
+    hostname: smbot
+    mem_limit: 768m
+    cpus: 1.0
+    ports:
+      - "127.0.0.1:${SMBOT_CLOUD_PORT:-3111}:3111"
+    environment:
+      SMBOT_HOST: 0.0.0.0
+      SMBOT_DATA_MODE: isolated
+      SMBOT_DAEMON_LISTEN_HOST: smbot
+      SMBOT_DAEMON_PUBLIC_HOST: smbot
+      SMBOT_DAEMON_PORT: "4443"
+      SMBOT_DAEMON_DOWNLOAD_ORIGIN: http://smbot:3111
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export SMBOT_ADMIN_PASSWORD="$$(cat /run/secrets/admin-password)"
+        : "$${SMBOT_ADMIN_PASSWORD:?Initial administrator password is empty}"
+        exec node dist/smbot/index.js
+    volumes:
+      - ./state/config:/app/eabot_config
+      - ./state/data:/app/data
+      - ./state/logs:/app/logs
+      - ./secrets/admin-password:/run/secrets/admin-password:ro
+      - prompts:/app/prompts
+      - templates:/app/templates
+    healthcheck:
+      test: [CMD, node, /app/bin/app-health.mjs]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  daemon:
+    <<: *container
+    mem_limit: 1024m
+    cpus: 1.0
+    working_dir: /work
+    depends_on:
+      smbot:
+        condition: service_healthy
+    environment:
+      SMBOT_DAEMON_HOME: /home/node/daemon
+      DSH_HOME: /home/node/.dsh
+    env_file: ./model.env
+    entrypoint: [/bin/sh, /app/bin/daemon-entrypoint.sh]
+    volumes:
+      - ./state/agent:/home/node
+      - ./state/work:/work
+      - ./secrets/minimax-api-key:/run/secrets/minimax-api-key:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          test -s /run/secrets/minimax-api-key && command -v dsh-acp >/dev/null &&
+          node /app/apps/smbot-daemon/release/smbot-daemon.cjs status --json |
+          node -e 'const s = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exitCode = s.paired && !s.running ? 1 : 0'
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+volumes:
+  prompts:
+  templates:

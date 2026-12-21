@@ -6,6 +6,10 @@
 
 > 本期在 ACP-only 基础上改为「目标机用户级 Daemon 主动连接平台」：助手由目标电脑上的 `smbot-daemon` 在本地拉起，经平台独立接入监听上的双向 WebSocket 通道执行；平台不再登录任何主机，SSH 远程主机方式整体下线。第一版只支持 Windows 10/11 目标机，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。电脑只能经配对添加，本机、WSL、其他预设与旧私有启动器须通过专用迁移退役。旧 TS Pi/模型配置、定时任务、消息监听、旧 FAQ 工作台与自动修复保持下线；即时 `/推送`、角色派发 MCP 与独立消息推送面保留。每助手 WeLink AK/SK 只做加密登记，本期不接新的 WeLink 收发。上一稳定候选是 1.0.0-rc.3。
 
+## 云端 Docker 实例
+
+Linux 云端实例的 GitHub Actions、Docker Compose、模型配置和数字员工验收见[云端部署手册](cloud-docker.md)。
+
 ## 隔离自测
 
 在独立工作树根目录运行（macOS 与 Windows 上命令相同；`npm run build:daemon` 只能在 Windows 上运行，见 `docs/releases/1.0.0-rc.4.md`）：
