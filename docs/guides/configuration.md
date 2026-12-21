@@ -63,6 +63,12 @@
 - Windows 默认密钥文件由 DPAPI CurrentUser 保护，只能由**同一 Windows 账号在同一台机器**解密。更换服务运行账号或迁移机器后，需要成员重新填写 AK/SK；仅复制密文和密钥文件不能绕过这一边界。
 - DPAPI 依赖系统自带 PowerShell。服务运行账号无法调用时，必须在**首次登记 AK/SK 之前**配置 `SMBOT_ACP_MASTER_KEY`，不能等已有密文后再换来源。主密钥不得写入页面、命令历史、工单或截图；本期 WeLink 仍仅登记，不接新的收发。
 
+### 数字员工文件预览
+
+Office 和 OpenDocument 文件由平台主机上的 LibreOffice 转为 PDF，PDF.js 在浏览器本地显示。Windows 默认查找 `%ProgramFiles%\LibreOffice\program\soffice.com`，macOS 和 Linux 从服务进程的 PATH 查找 `soffice`。非默认安装可将 `SMBOT_SOFFICE` 设为可执行文件绝对路径，重启平台后生效。Docker 运行镜像包含 Writer、Calc、Impress 和中文字体。目标电脑无需为预览安装 Office。
+
+平台账号需要可写临时目录。每次转换使用独立目录与用户配置，45 秒超时，结束后清理。单个服务进程允许同时处理三个预览或打包请求，其中 Office 转换一次一个。未安装转换器时，PDF、图片和文本仍可预览，原文件仍可下载。
+
 ### 数字员工会话上下文（环境变量）
 
 数字员工每段会话的 Agent 连接以「租约」留在服务进程内：成员隔一会儿回来接着聊，命中租约时助手自己还记得上下文；租约丢掉（空闲回收、超出上限或服务重启）后，平台会把这个会话此前的记录随下一条消息一起带给新开的 Agent 会话（见 `docs/architecture/local-acp.md` 7.9 节）。

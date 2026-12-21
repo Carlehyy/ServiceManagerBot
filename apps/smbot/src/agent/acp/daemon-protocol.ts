@@ -205,6 +205,7 @@ export interface DaemonAgentConfigResult {
 }
 
 export interface WorkspaceRequest {
+  skipGit?: boolean
   root: string
   action: "list" | "read" | "upload"
   path: string
@@ -212,7 +213,8 @@ export interface WorkspaceRequest {
   data?: string
 }
 export interface WorkspaceResult {
-  entries?: { name: string; directory: boolean }[]
+  missing?: boolean
+  entries?: { name: string; directory: boolean; git?: string; deleted?: boolean }[]
   more?: boolean
   data?: string
   size?: number

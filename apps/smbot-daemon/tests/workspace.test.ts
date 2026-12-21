@@ -38,3 +38,24 @@ it("允许从卷根逐级读取，不能在卷根写入附件", async () => {
     await expect(workspaceRpc({ ...args, action: "upload", path: "附件/" + randomUUID() + "/a.txt", data: "YWJj" })).rejects.toThrow()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+it("区分目录消失和非法路径，聚合仓库子目录变更", async () => {
+  const { execFileSync } = await import("node:child_process")
+  const { mkdirSync } = await import("node:fs")
+  const root = mkdtempSync(join(tmpdir(), "workspace-git-"))
+  const list = (path: string) => workspaceRpc({ action: "list", root, path, offset: 0 })
+  try {
+    await expect(list("gone")).resolves.toMatchObject({ missing: true })
+    await expect(list("..")).rejects.toThrow()
+    try { execFileSync("git", ["init", "-q", root]) } catch { return }
+    mkdirSync(join(root, "docs"))
+    writeFileSync(join(root, "docs/a b.txt"), "A")
+    execFileSync("git", ["add", "docs"], { cwd: root })
+    expect((await list("")).entries).toContainEqual({ name: "docs", directory: true, git: "A" })
+    rmSync(join(root, "docs/a b.txt"))
+    expect((await list("docs")).entries).toContainEqual({ name: "a b.txt", directory: false, git: "D", deleted: true })
+    expect((await workspaceRpc({ action: "list", root, path: "docs", offset: 0, skipGit: true })).entries).toEqual([])
+    writeFileSync(join(root, "docs/new.txt"), "B")
+    expect((await list("docs")).entries).toContainEqual({ name: "new.txt", directory: false, git: "?" })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

@@ -1,3 +1,6 @@
+import { buffer } from "node:stream/consumers"
+import { zipSync } from "fflate"
+import { convertOffice, FileProblem, previewFormat } from "./employee-preview.js"
 import { posix, win32 } from "node:path"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
@@ -14,6 +17,9 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null) {
+  let busy = 0
+  let converting = false
+  const attachment = (name: string) => "attachment; filename*=UTF-8''" + encodeURIComponent(name).replaceAll("'", "%27")
   const base = "/api/admin/digital-employee/agents/:id/files"
   type Params = { id: string }
   app.post<{ Params: Params }>(base, { bodyLimit: Math.ceil(MAX * 4 / 3) + 4096 }, async (req, reply) => {
@@ -37,7 +43,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     } catch { return reply.code(409).send({ error: "上传失败，请检查目录写入权限及 Daemon 连接后重试" }) }
   })
 
-  app.get<{ Params: Params; Querystring: { directory?: string; path?: string; download?: string; offset?: string } }>(base, async (req, reply) => {
+  app.get<{ Params: Params; Querystring: { directory?: string; path?: string; download?: string; preview?: string; offset?: string } }>(base, async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const relative = req.query.path ?? ""
@@ -61,30 +67,108 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     const parent = fs.dirname(current)
     try {
       if (!daemon) throw Error()
-      if (req.query.download !== "1") {
-        const page = await daemon.workspace(agent.host.id, { root, path, action: "list", offset })
+      const archive = req.query.download === "zip"
+      const call = (target: string, action: "list" | "read", offset: number) => {
+        if (reply.raw.destroyed) throw Error()
+        return daemon.workspace(agent.host.id, { root, path: target, action, offset, ...(archive && action === "list" ? { skipGit: true } : {}) })
+      }
+      const list = async (target: string, start: number) => {
+        const page = await call(target, "list", start)
+        if (page.missing === true) return null
         if (!Array.isArray(page.entries) || page.entries.length > 100 ||
           page.entries.some(entry => !safeName(entry.name) || typeof entry.directory !== "boolean")) throw Error()
-        return { current, parent: parent === current ? null : parent, entries: page.entries.map(({ name, directory }) => ({ name, directory })), more: page.more === true }
+        return { entries: page.entries.map(({ name, directory, git, deleted }) => ({ name, directory,
+          deleted: deleted === true && git === "D" && !directory ? true : undefined,
+          git: typeof git === "string" && /^[MADRU?]$/.test(git) ? git : undefined })), more: page.more === true }
       }
-      const read = (offset: number) => daemon.workspace(agent.host.id, { root, path, action: "read", offset })
-      const first = await read(0)
-      const size = first.size
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || typeof first.data !== "string") throw Error()
-      async function* contents(length: number) {
-        let pos = 0
-        while (pos < length) {
-          const part = pos ? await read(pos) : first
-          if (part.size !== length || typeof part.data !== "string") throw Error("文件已变化")
-          const data = Buffer.from(part.data, "base64")
-          if (!data.length || data.length > CHUNK || pos + data.length > length) throw Error("文件读取失败")
-          pos += data.length
-          yield data
+      const preview = req.query.preview === "1"
+      if (!preview && !archive && req.query.download !== "1") {
+        const page = await list(path, offset)
+        return { current, parent: parent === current ? null : parent, ...(page ?? { missing: true }) }
+      }
+      if (!relative || (preview && archive)) return reply.code(400).send({ error: "请选择文件或子目录" })
+      const read = async (target: string) => {
+        const first = await call(target, "read", 0)
+        const size = first.size
+        if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || typeof first.data !== "string") throw Error()
+        async function* contents(length: number) {
+          let pos = 0
+          while (pos < length) {
+            const part = pos ? await call(target, "read", pos) : first
+            if (part.size !== length || typeof part.data !== "string") throw Error("文件已变化")
+            const data = Buffer.from(part.data, "base64")
+            if (!data.length || data.length > CHUNK || pos + data.length > length) throw Error("文件读取失败")
+            pos += data.length
+            yield data
+          }
+        }
+        return { size, stream: Readable.from(contents(size)) }
+      }
+      const name = path.split("/").at(-1)!
+      reply.header("x-content-type-options", "nosniff")
+      if (preview || archive) {
+        if (busy >= 3) throw new FileProblem("预览和打包繁忙，请稍后重试")
+        busy++
+        try {
+          if (preview) {
+            const format = previewFormat(name)
+            const file = await read(path)
+            if (file.size > format.limit * 1024 * 1024) throw new FileProblem("预览上限为 " + format.limit + " MiB，请下载后查看")
+            if (!format.convert) return reply.type(format.type).send(await buffer(file.stream))
+            if (converting) throw new FileProblem("平台正在转换其他文档，请稍后重试")
+            converting = true
+            try {
+              const body = await convertOffice(await buffer(file.stream), format.convert)
+              return reply.type(format.type).send(body)
+            } finally { converting = false }
+          }
+          const zip = await archiveDirectory(path, name, list, read)
+          return reply.type("application/zip").header("content-disposition", attachment(name + ".zip")).send(Buffer.from(zip))
+        } finally { busy-- }
+      }
+      const file = await read(path)
+      return reply.type("application/octet-stream").header("content-length", file.size)
+        .header("content-disposition", attachment(name)).send(file.stream)
+    } catch (error) {
+      if (error instanceof FileProblem) return reply.code(422).send({ error: error.message })
+      return reply.code(409).send({ error: "工作空间不可用，请检查文件权限、电脑连接和 Daemon 版本后重试" })
+    }
+  })
+}
+
+
+async function archiveDirectory(
+  path: string,
+  name: string,
+  list: (target: string, offset: number) => Promise<{ entries: { name: string; directory: boolean; deleted?: boolean }[]; more: boolean } | null>,
+  read: (target: string) => Promise<{ size: number; stream: Readable }>,
+) {
+  const files: Record<string, Uint8Array> = Object.create(null)
+  let remaining = MAX
+  let count = 0
+  const visit = async (target: string, key: string, depth: number) => {
+    if (depth > 16) throw new FileProblem("文件夹层级超过 16 层")
+    files[key + "/"] = new Uint8Array()
+    let start = 0
+    while (true) {
+      const page = await list(target, start)
+      if (!page || (page.more && !page.entries.length)) throw Error()
+      for (const entry of page.entries) {
+        if (++count > 200) throw new FileProblem("文件夹超过 200 项，请选择更小的子目录")
+        if (entry.deleted) continue
+        const child = target + "/" + entry.name
+        const dest = key + "/" + entry.name
+        if (entry.directory) await visit(child, dest, depth + 1)
+        else {
+          const file = await read(child)
+          if ((remaining -= file.size) < 0) throw new FileProblem("文件夹超过 32 MiB，请选择更小的子目录")
+          files[dest] = await buffer(file.stream)
         }
       }
-      return reply.type("application/octet-stream").header("content-length", size)
-        .header("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(path.split("/").at(-1)!).replaceAll("'", "%27"))
-        .header("x-content-type-options", "nosniff").send(Readable.from(contents(size)))
-    } catch { return reply.code(409).send({ error: "工作空间不可用，请检查文件权限、电脑连接和 Daemon 版本后重试" }) }
-  })
+      if (!page.more) break
+      start += page.entries.length
+    }
+  }
+  await visit(path, name, 1)
+  return zipSync(files, { level: 0 })
 }

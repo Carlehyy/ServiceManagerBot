@@ -1,3 +1,4 @@
+import { workspaceGit } from "./workspace-git.js"
 import { constants } from "node:fs"
 import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises"
 import path from "node:path"
@@ -36,9 +37,16 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
     }
     if (p.action === "list") {
       const names = (await readdir(file, { withFileTypes: true })).filter(d => validPart(d.name) && (d.isDirectory() || d.isFile()))
-        .sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-      const entries = names.slice(p.offset, p.offset + 100).map(d => ({ name: d.name, directory: d.isDirectory() }))
-      return { entries, more: p.offset + entries.length < names.length }
+      const changes = p.skipGit ? new Map<string, string>() : await workspaceGit(file)
+      const items: NonNullable<WorkspaceResult["entries"]> = names.map(d => ({
+        name: d.name, directory: d.isDirectory(), git: changes.get(d.name),
+      }))
+      const existing = new Set(names.map(d => d.name))
+      for (const [name, git] of changes) {
+        if (git === "D" && validPart(name) && !existing.has(name)) items.push({ name, directory: false, git, deleted: true })
+      }
+      items.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+      return { entries: items.slice(p.offset, p.offset + 100), more: p.offset + 100 < items.length }
     }
     if (!parts.length || (!writing && p.action !== "read")) throw Error()
     if (!writing && !(await lstat(file)).isFile()) throw Error()
@@ -58,7 +66,8 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, p.offset)
       return { size: stat.size, data: buffer.subarray(0, bytesRead).toString("base64") }
     } finally { await handle.close() }
-  } catch {
+  } catch (err) {
+    if ((input as WorkspaceRequest | null)?.action === "list" && (err as NodeJS.ErrnoException).code === "ENOENT") return { missing: true }
     throw new RpcError(DAEMON_RPC_ERROR.FAILED, "无法访问工作空间中的文件或目录")
   }
 }

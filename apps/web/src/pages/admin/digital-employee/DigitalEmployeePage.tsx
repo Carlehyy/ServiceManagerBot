@@ -7,7 +7,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeConversation } from './digitalEmployeeApi'
 import { splitAttachments, withAttachments } from './employeeAttachments'
-import { EmployeeFiles } from './EmployeeTools'
+import { EmployeeFiles } from './EmployeeFiles'
 import { cn } from '@/lib/utils'
 import { DeleteConversationDialog, RenameConversationDialog } from './ConversationDialogs'
 import { ConversationView } from './DigitalEmployeeView'
@@ -65,7 +65,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
     </TabsContent>
     <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-      {selectedAgent && <EmployeeFiles revision={fileRevision} agent={selectedAgent} />}
+      {selectedAgent && <EmployeeFiles visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
     </TabsContent>
   </Tabs>
 
