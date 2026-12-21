@@ -12,6 +12,8 @@
           var preference = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system'
           var dark = preference === 'dark' || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           document.documentElement.classList.toggle('dark', dark)
+          var skin = localStorage.getItem('smbot-skin')
+          if (skin === 'blue' || skin === 'teal' || skin === 'violet') document.documentElement.dataset.skin = skin
         } catch (error) {}
       })()
     </script>

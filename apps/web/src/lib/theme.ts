@@ -18,3 +18,17 @@ export function resolveTheme(stored: string | null, systemPrefersDark: boolean):
   const preference: ThemePreference = isThemePreference(stored) ? stored : 'system'
   return preference === 'dark' || (preference === 'system' && systemPrefersDark) ? 'dark' : 'light'
 }
+
+export const SKIN_STORAGE_KEY = 'smbot-skin'
+export const SKIN_OPTIONS = [
+  { value: 'red', label: '品牌红' },
+  { value: 'blue', label: '海蓝' },
+  { value: 'teal', label: '青绿' },
+  { value: 'violet', label: '紫罗兰' },
+] as const
+
+export type Skin = (typeof SKIN_OPTIONS)[number]['value']
+
+export function resolveSkin(value: string | null | undefined): Skin {
+  return SKIN_OPTIONS.find(option => option.value === value)?.value ?? 'red'
+}

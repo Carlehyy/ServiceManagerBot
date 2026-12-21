@@ -1,9 +1,10 @@
 'use client'
 
-import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react'
+import { CircleIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
 
-import { THEME_OPTIONS, type ThemePreference } from '@/lib/theme'
+import { useSkin } from '@/components/theme-provider'
+import { SKIN_OPTIONS, THEME_OPTIONS, type ThemePreference } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +14,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
@@ -20,6 +22,7 @@ const THEME_ICONS = { light: SunIcon, dark: MoonIcon, system: MonitorIcon } as c
 
 /** 图标按钮，放在所在容器的右上角：登录页、首次改密门禁与工作区顶栏共用同一个入口。 */
 export function ThemeToggle({ className }: { className?: string }) {
+  const { skin, setSkin } = useSkin()
   const { theme, setTheme } = useTheme()
 
   return (
@@ -40,6 +43,7 @@ export function ThemeToggle({ className }: { className?: string }) {
       <DropdownMenuContent align="end" side="bottom" className="min-w-36">
         <DropdownMenuLabel>外观主题</DropdownMenuLabel>
         <DropdownMenuRadioGroup
+          aria-label="外观主题"
           value={theme}
           onValueChange={(value) => setTheme(value as ThemePreference)}
         >
@@ -54,6 +58,16 @@ export function ThemeToggle({ className }: { className?: string }) {
               )
             })}
           </DropdownMenuGroup>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>配色皮肤</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="配色皮肤" value={skin} onValueChange={setSkin}>
+          {SKIN_OPTIONS.map(option => (
+            <DropdownMenuRadioItem key={option.value} value={option.value}>
+              <CircleIcon aria-hidden data-swatch={option.value} className="fill-current" />
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

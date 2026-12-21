@@ -2,6 +2,13 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+@import "@radix-ui/colors/blue.css";
+@import "@radix-ui/colors/blue-dark.css";
+@import "@radix-ui/colors/teal.css";
+@import "@radix-ui/colors/teal-dark.css";
+@import "@radix-ui/colors/violet.css";
+@import "@radix-ui/colors/violet-dark.css";
+
 @custom-variant dark (&:is(.dark *));
 
 /*
@@ -63,7 +70,7 @@
     /* 代码块与侧栏 */
     --color-code: var(--code);
     --color-code-foreground: var(--code-foreground);
-    /* 登录页品牌横幅：两种主题下都保持品牌红渐变 */
+    /* 登录页品牌横幅：随皮肤切换渐变 */
     --color-banner-from: var(--banner-from);
     --color-banner-to: var(--banner-to);
     --color-banner-foreground: var(--banner-foreground);
@@ -218,6 +225,56 @@
     --invert: var(--color-zinc-700);
     --invert-foreground: var(--color-zinc-50);
 }
+
+/* Radix 9 级实色加深以承载白字，色样与按钮共用同一配方。 */
+[data-swatch="red"] { color: #d83434; }
+:root[data-skin="blue"], [data-swatch="blue"] {
+    --skin-solid: color-mix(in srgb, var(--blue-9) 81%, black);
+}
+:root[data-skin="blue"] {
+    --background: var(--blue-2);
+    --accent: var(--blue-3);
+    --accent-foreground: var(--blue-12);
+    --ring: var(--blue-11);
+}
+:root[data-skin="teal"], [data-swatch="teal"] {
+    --skin-solid: color-mix(in srgb, var(--teal-9) 73%, black);
+}
+:root[data-skin="teal"] {
+    --background: var(--teal-2);
+    --accent: var(--teal-3);
+    --accent-foreground: var(--teal-12);
+    --ring: var(--teal-11);
+}
+:root[data-skin="violet"], [data-swatch="violet"] {
+    --skin-solid: color-mix(in srgb, var(--violet-9) 96%, black);
+}
+:root[data-skin="violet"] {
+    --background: var(--violet-2);
+    --accent: var(--violet-3);
+    --accent-foreground: var(--violet-12);
+    --ring: var(--violet-11);
+}
+
+[data-swatch]:not([data-swatch="red"]) { color: var(--skin-solid); }
+
+:root[data-skin] {
+    --primary: var(--skin-solid);
+    --primary-hover: color-mix(in srgb, var(--primary) 88%, black);
+    --sidebar: color-mix(in srgb, var(--primary) 23%, #14151c);
+    --sidebar-foreground: #ced2de;
+    --sidebar-border: color-mix(in srgb, var(--sidebar) 85%, white);
+    --sidebar-primary: var(--primary);
+    --sidebar-accent: var(--primary);
+    --sidebar-ring: color-mix(in srgb, var(--primary) 45%, white);
+    --banner-from: var(--primary);
+    --banner-to: color-mix(in srgb, var(--primary) 65%, black);
+    --banner-chip: var(--primary-hover);
+}
+
+/* 实心底色保留白字对比度，深色页面里的主色文字另用亮阶。 */
+:root.dark[data-skin] .text-primary,
+:root.dark[data-skin] .hover\:text-primary:hover { color: var(--ring); }
 
 @layer base {
   * { @apply border-border outline-ring/50; }

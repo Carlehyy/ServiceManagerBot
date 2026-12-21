@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { THEME_OPTIONS, THEME_STORAGE_KEY, isThemePreference, resolveTheme } from './theme'
+import { SKIN_OPTIONS, SKIN_STORAGE_KEY, resolveSkin, THEME_OPTIONS, THEME_STORAGE_KEY, isThemePreference, resolveTheme } from './theme'
 // Vite 的 raw 导入：与生产构建读同一份 index.html，无需 node 运行时类型。
 import indexHtml from '../../index.html?raw'
 
 /** 首屏防闪烁脚本：index.html 里的内联脚本必须在 React 挂载前给出与 next-themes 一致的结论。 */
 const inlineScript = /<script>([\s\S]*?)<\/script>/.exec(indexHtml)?.[1] ?? ''
 
-function runInlineScript(stored: string | null, prefersDark: boolean): boolean | null {
+function runInlineScript(stored: string | null, prefersDark: boolean, skin: string | null = null) {
   let dark: boolean | null = null
   const localStorageStub = {
     getItem: (key: string) => {
+      if (key === SKIN_STORAGE_KEY) return skin
       expect(key).toBe(THEME_STORAGE_KEY)
       return stored
     },
@@ -17,12 +18,13 @@ function runInlineScript(stored: string | null, prefersDark: boolean): boolean |
   const windowStub = { matchMedia: (query: string) => ({ matches: query.includes('dark') && prefersDark }) }
   const documentStub = {
     documentElement: {
+      dataset: {} as { skin?: string },
       classList: { toggle: (name: string, force: boolean) => { if (name === 'dark') dark = force } },
     },
   }
   // 内联脚本是立即执行函数，只依赖这三个宿主对象。
   new Function('localStorage', 'window', 'document', inlineScript)(localStorageStub, windowStub, documentStub)
-  return dark
+  return { dark, skin: documentStub.documentElement.dataset.skin }
 }
 
 describe('主题偏好', () => {
@@ -39,7 +41,7 @@ describe('主题偏好', () => {
   ])('存储值 %s 在两种系统配色下的解析与首屏脚本一致', (stored) => {
     for (const prefersDark of [true, false]) {
       const expected = resolveTheme(stored, prefersDark)
-      expect(runInlineScript(stored, prefersDark)).toBe(expected === 'dark')
+      expect(runInlineScript(stored, prefersDark).dark).toBe(expected === 'dark')
     }
   })
 
@@ -54,5 +56,21 @@ describe('主题偏好', () => {
     expect(inlineScript).toContain('prefers-color-scheme: dark')
     expect(inlineScript).toContain("classList.toggle('dark'")
     expect(indexHtml.indexOf('<script>')).toBeLessThan(indexHtml.indexOf('<script type="module"'))
+  })
+})
+
+describe('皮肤首屏与后续切换', () => {
+  it.each([...SKIN_OPTIONS.map(option => option.value), null, 'invalid'])('明暗偏好独立于皮肤 %s', value => {
+    for (const dark of [true, false]) {
+      const result = runInlineScript('system', dark, value)
+      expect(result.dark).toBe(dark)
+      expect(result.skin ?? 'red').toBe(resolveSkin(value))
+    }
+  })
+
+  it('存储损坏、被清除或无法读取时使用品牌红', () => {
+    expect(resolveSkin('invalid')).toBe('red')
+    expect(resolveSkin(null)).toBe('red')
+    expect(resolveSkin(undefined)).toBe('red')
   })
 })
