@@ -12,6 +12,7 @@
 
 - 增加私有 GitHub 仓库 `main` 的云端发布流程，以固定镜像摘要部署 Docker 后台和 DeepSeek Harness Daemon，并在启动检查失败时恢复上一版镜像。
 - 云端构建使用公开 npm 工件地址，DeepSeek Harness 通过 OpenAI Chat Completions 接入 MiniMax 模型。
+- 云端 Docker 支持独立的公网 HTTP 端口，数字员工可在 HTTP 页面生成消息幂等键并正常发送。
 - 数字员工支持会话置顶、归档、模型切换、导出、快捷管理、文件传输与跨目录浏览。聊天区增加目录定位、回复耗时和可调侧栏，平台导航可折叠。
 - 修复切页后会话列表先更新而末条回复未显示的问题。
 

@@ -20,7 +20,7 @@
 
 ## 登录、配对与验收
 
-通过带转发的 SSH 连接访问平台。在本地 3111 已占用时，将下面的 `13111` 换成其他空闲端口。
+已启用公网入口的实例可通过 `http://<公网 IPv4>:8311` 访问。也可以通过带转发的 SSH 连接访问服务器上的 `127.0.0.1:3111`。
 
 ```sh
 ssh -N -L 127.0.0.1:13111:127.0.0.1:3111 <authorized-user>@<server>
@@ -39,6 +39,14 @@ ssh -N -L 127.0.0.1:13111:127.0.0.1:3111 <authorized-user>@<server>
 
 3. 回到后台，确认电脑在线且环境检测列出 DeepSeek。添加助手并将工作目录设为 `/work`、模型留空以采用 Harness 的默认模型，执行「测试连接」后启用。
 4. 打开「数字员工」，选择助手，发送一条合成消息并确认收到模型回复。刷新页面确认会话和回复可重新打开。每次更换模型后重复这条旅程。
+
+## 可选的公网 HTTP 入口
+
+Caddy 与后台共用网络命名空间，代理到 `127.0.0.1:3111`。后台可以识别代理转发的访客 IP，继续按访客做登录限流。公网只发布配置的 IPv4 和端口，默认 `8311`。HTTP 会明文传输登录和会话信息。
+
+1. 确认公网 IP 已分配给服务器且目标端口空闲。将仓库的 `deploy/cloud/public/` 复制到服务器 `/opt/servicemanagerbot/public/`，并在该目录创建 `public.env`。设置 `SMBOT_PUBLIC_IP`，如需定制端口则设置 `SMBOT_PUBLIC_PORT`。代理容器需要能读取 `Caddyfile`。
+2. 在服务器部署目录保留当前的 `compose.yaml` 为 `compose.backend.yaml`，然后把 `public/entry.yaml` 安装为新的 `compose.yaml`。使用 `deployed-image` 设置 `SMBOT_IMAGE`，核对 Compose 展开配置后执行 `docker compose -p smbot-cloud up -d --wait`。此后 Actions 继续使用同一个入口配置发布。
+3. 从另一台机器打开公网地址，验证登录、数字员工回复和刷新后的会话。要撤下公网入口，先用当前配置停止本项目的 `smbot` 和 `edge`，再把 `compose.backend.yaml` 安装回 `compose.yaml`，执行 `docker compose -p smbot-cloud up -d --remove-orphans --wait`。
 
 ## 更新与恢复
 

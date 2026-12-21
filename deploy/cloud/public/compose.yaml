@@ -1,0 +1,38 @@
+services:
+  edge:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    env_file: ./public/public.env
+    ports:
+      - "${SMBOT_PUBLIC_IP:?Set SMBOT_PUBLIC_IP}:${SMBOT_PUBLIC_PORT:-8311}:${SMBOT_PUBLIC_PORT:-8311}"
+      - "127.0.0.1:${SMBOT_CLOUD_PORT:-3111}:3111"
+    networks:
+      default:
+        aliases: [smbot]
+    volumes:
+      - ./public/Caddyfile:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: [CMD-SHELL, 'nc -z -w 2 127.0.0.1 "$${SMBOT_PUBLIC_PORT:-8311}"']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  smbot:
+    hostname: !reset null
+    ports: !reset []
+    # The application sees Caddy on loopback and trusts the forwarded visitor IP.
+    network_mode: service:edge
+    depends_on:
+      edge:
+        condition: service_healthy

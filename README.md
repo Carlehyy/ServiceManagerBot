@@ -58,7 +58,7 @@ Node  dist/smbot/index.js   TypeScript 单进程
 
 ## 云端 Docker 部署
 
-私有 GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台经 SSH 隧道访问。见[云端部署手册](docs/guides/cloud-docker.md)。
+私有 GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台支持 SSH 隧道访问和可选的独立公网端口。见[云端部署手册](docs/guides/cloud-docker.md)。
 
 ## 快速开始（开发与自测）
 

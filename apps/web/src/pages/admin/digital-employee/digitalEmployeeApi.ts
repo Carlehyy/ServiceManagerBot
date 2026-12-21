@@ -135,12 +135,17 @@ export function sendDigitalEmployeeMessage(id: string, input: { clientMessageId:
   return api('POST', `${conversationPath(id)}/messages`, input)
 }
 
+function newClientMessageId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 /** 同一草稿发送失败后可安全重试；内容或会话变化才创建新的幂等键。 */
 export function resolveDigitalEmployeeMessageRequest(
   previous: DigitalEmployeeMessageRequest | null,
   conversationId: string,
   text: string,
-  createClientMessageId: () => string = () => crypto.randomUUID(),
+  createClientMessageId: () => string = newClientMessageId,
 ): DigitalEmployeeMessageRequest {
   if (previous?.conversationId === conversationId && previous.text === text) return previous
   return { conversationId, clientMessageId: createClientMessageId(), text }

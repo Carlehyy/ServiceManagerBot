@@ -125,6 +125,20 @@ describe('数字员工 API', () => {
     expect(createId).toHaveBeenCalledTimes(3)
   })
 
+  it('通过 HTTP 访问时仍生成可发送的消息键，重试保留原键', () => {
+    const webCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: webCrypto.getRandomValues.bind(webCrypto) })
+    try {
+      const first = resolveDigitalEmployeeMessageRequest(null, 'c1', '第一条消息')
+      expect(first.clientMessageId).toMatch(/^[\w-]{8,100}$/)
+      expect(resolveDigitalEmployeeMessageRequest(first, 'c1', '第一条消息')).toBe(first)
+      const second = resolveDigitalEmployeeMessageRequest(first, 'c1', '第二条消息')
+      expect(second.clientMessageId).not.toBe(first.clientMessageId)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('网络与 5xx 使用中文兜底，4xx 保留可操作原因', () => {
     expect(digitalEmployeeErrorMessage(new TypeError('Failed to fetch'), '加载失败')).toBe('加载失败')
     expect(digitalEmployeeErrorMessage(new ApiError('Internal Server Error', 500), '发送失败')).toBe('发送失败')
