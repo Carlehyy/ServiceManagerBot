@@ -1,6 +1,6 @@
 import { buffer } from "node:stream/consumers"
 import { zipSync } from "fflate"
-import { convertOffice, FileProblem, previewFormat } from "./employee-preview.js"
+import { OfficePreview, FileProblem, previewFormat } from "./employee-preview.js"
 import { posix, win32 } from "node:path"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
@@ -18,7 +18,8 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null) {
   let busy = 0
-  let converting = false
+  const office = new OfficePreview()
+  app.addHook("onClose", () => office.close())
   const attachment = (name: string) => "attachment; filename*=UTF-8''" + encodeURIComponent(name).replaceAll("'", "%27")
   const base = "/api/admin/digital-employee/agents/:id/files"
   type Params = { id: string }
@@ -84,6 +85,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       const preview = req.query.preview === "1"
       if (!preview && !archive && req.query.download !== "1") {
         const page = await list(path, offset)
+        if (page && !offset) office.warm()
         return { current, parent: parent === current ? null : parent, ...(page ?? { missing: true }) }
       }
       if (!relative || (preview && archive)) return reply.code(400).send({ error: "请选择文件或子目录" })
@@ -116,15 +118,11 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
             const file = await read(path)
             if (file.size > format.limit * 1024 * 1024) throw new FileProblem("预览上限为 " + format.limit + " MiB，请下载后查看")
             if (!format.convert) return reply.type(format.type).send(await buffer(file.stream))
-            if (converting) throw new FileProblem("平台正在转换其他文档，请稍后重试")
-            converting = true
-            try {
-              const source = await buffer(file.stream)
-              const loaded = performance.now()
-              const body = await convertOffice(source, format.convert)
-              reply.header("server-timing", `read;dur=${Math.round(loaded - started)}, convert;dur=${Math.round(performance.now() - loaded)}`)
-              return reply.type(format.type).send(body)
-            } finally { converting = false }
+            const source = await buffer(file.stream)
+            const loaded = performance.now()
+            const body = await office.convert(source, format.convert)
+            reply.header("server-timing", `read;dur=${Math.round(loaded - started)}, convert;dur=${Math.round(performance.now() - loaded)}`)
+            return reply.type(format.type).send(body)
           }
           const zip = await archiveDirectory(path, name, list, read)
           return reply.type("application/zip").header("content-disposition", attachment(name + ".zip")).send(Buffer.from(zip))
@@ -138,8 +136,8 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       return reply.code(409).send({ error: "工作空间不可用，请检查文件权限、电脑连接和 Daemon 版本后重试" })
     }
   })
+  return office
 }
-
 
 async function archiveDirectory(
   path: string,

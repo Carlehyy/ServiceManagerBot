@@ -14,6 +14,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git libreoffice-writer libreoffice-calc libreoffice-impress fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
+    SMBOT_OFFICE_WARMUP=1 \
     DSH_ACP_CACHE_DIR=/opt/dsh-cache
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev \
