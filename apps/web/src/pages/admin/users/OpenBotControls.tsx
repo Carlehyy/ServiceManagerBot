@@ -127,19 +127,26 @@ export function OpenBotFailure() {
   </Alert>
 }
 
-export function OpenBotHost({ host, online }: { host: AcpHost; online: boolean }) {
+export function OpenBotHost({ host, online, locked }: { host: AcpHost; online: boolean; locked: boolean }) {
   const state = useContext(OpenBotContext)
   const [open, setOpen] = useState(false)
   const connection = state?.catalog?.connections.find(item => item.hostId === host.id)
-  if (state && !state.catalog && !state.failure) return <Skeleton role="status" aria-label="正在读取 OpenBot 连接" className="h-7 w-full" />
+  if (state?.failure) return <OpenBotFailure />
+  if (state && !state.catalog) return <Skeleton role="status" aria-label="正在读取 OpenBot 连接" className="h-7 w-full" />
   if (!state?.catalog || !connection) return null
   const { connected, detected, port, organization } = connection
   const count = state.catalog.bots.filter(bot => bot.hostId === host.id && !bot.missing).length
   const error = state.errors[host.id] || connection.error
   const busy = state.pending === host.id
-  const disabled = !online || !!state.pending
-  return <div className="flex flex-col items-center gap-1">
-    <div className="flex flex-wrap items-center justify-center gap-1">
+  const disabled = locked || !online || !!state.pending
+  const status = !online ? '电脑离线' : busy ? '同步中…' : connected ? `已连接 · ${count} 个 Bot` : detected ? '已发现，待授权' : '未发现，可指定端口'
+  return <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="text-sm font-medium">OpenBot</span>
+      {online && !busy && error ? <Badge variant="warning-light" title={error}>连接异常</Badge>
+        : <span className="text-xs text-muted-foreground">{status}</span>}
+    </div>
+    <div className="flex flex-wrap items-center gap-1">
       <Button size="sm" type="button" variant="ghost" disabled={disabled} onClick={() => setOpen(true)}>
         {busy && <Spinner data-icon="inline-start" />}
         {connected ? '管理连接' : '连接 OpenBot'}
@@ -147,8 +154,6 @@ export function OpenBotHost({ host, online }: { host: AcpHost; online: boolean }
       {connected && <Button size="sm" type="button" variant="ghost" disabled={disabled}
         onClick={() => void state.run({ op: 'sync', hostId: host.id })}>同步</Button>}
     </div>
-    {online && !busy && (error ? <Badge variant="warning-light" title={error}>连接异常</Badge>
-      : <span className="text-xs text-muted-foreground">{connected ? `已连接 · ${count} 个 Bot` : detected ? '已发现，待授权' : '未发现，可指定端口'}</span>)}
     <Dialog open={open} onOpenChange={value => { if (!busy) setOpen(value) }}>
       <DialogContent showCloseButton={!busy}>
         <DialogHeader>

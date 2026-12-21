@@ -190,7 +190,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
   const emptyMessage = assistants.length || (includeHidden && bots?.length)
     ? <EmptyState icon={<Search />} title="没有匹配的助手" desc="调整搜索词或启用状态后再试。"
       action={<Button type="button" size="sm" variant="outline" onClick={clear}><X data-icon="inline-start" />清除筛选</Button>} />
-    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。也可以在「我的电脑」连接 OpenBot，自动同步已有助手。"
+    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。也可以在「我的电脑」的「环境检测」中连接 OpenBot，自动同步已有助手。"
       action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
 
   return <OpenBotContext.Provider value={openbot}><Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">

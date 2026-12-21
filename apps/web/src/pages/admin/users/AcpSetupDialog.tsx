@@ -201,7 +201,6 @@ function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, 
       {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
       {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
     </div>,
-    openbot: <OpenBotHost host={host} online={node?.state === 'online' && !disabled} />,
     usage: hostUsageText(usage),
     actions: <div className="flex flex-wrap items-center justify-center gap-1">
       <Button type="button" size="sm" variant="ghost" aria-haspopup="dialog" disabled={disabled} onClick={onInspect}>环境检测</Button>
@@ -234,7 +233,6 @@ const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-28 max-w-44 whitespace-normal' } },
   { id: 'seen', header: '最近通信', cell: ({ row }) => row.original.seen, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
   { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
-  { id: 'openbot', header: 'OpenBot', cell: ({ row }) => row.original.openbot, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-36 whitespace-normal' } },
   { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
   { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-44' } },
 ]
@@ -616,6 +614,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
             </DialogDescription>
           </DialogHeader>
           {environment}
+          {host && <OpenBotHost key={host.id} host={host} online={acpNodeOnline(node)} locked={disabled} />}
           {message && <FieldError>{message}</FieldError>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={closeInspection}>完成</Button>
