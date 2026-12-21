@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CheckCircle2, Plus, Server, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -79,13 +79,18 @@ export function AcpWorkspaceProvider({ workspace, disabled, onChange, children }
   return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, saveSharing, reload: onChange }}>{children}</Context.Provider>
 }
 
+export function ComputersTab({ onCreated }: { onCreated: () => void }) {
+  const ctx = useContext(Context)
+  return ctx && <AcpSetupDialog {...ctx} initialMode="hosts" inline onClose={onCreated} />
+}
+
 export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandled }: {
   onCreated?: () => void
-  initialMode?: 'hosts' | 'create' | null
+  initialMode?: 'create' | null
   onInitialModeHandled?: () => void
 }) {
   const ctx = useContext(Context)
-  const [mode, setMode] = useState<'hosts' | 'create' | null>(null)
+  const [mode, setMode] = useState<'create' | null>(null)
   useEffect(() => {
     if (!initialMode) return
     setMode(initialMode)
@@ -93,9 +98,6 @@ export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandl
   }, [initialMode, onInitialModeHandled])
   if (!ctx) return null
   return <div className="flex flex-wrap items-center gap-2">
-    <Button type="button" variant="outline" disabled={ctx.locked} onClick={() => setMode('hosts')}>
-      <Server data-icon="inline-start" />我的电脑 · {ctx.workspace.hosts.length}
-    </Button>
     <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
   </div>

@@ -270,7 +270,7 @@ const STATUS_CODES: Record<number, string> = {
 const CODE_MESSAGES = new Map<string, string>([
   ['not_found', '资料或知识库不存在，或你已无权访问。请刷新知识库列表后重试'],
   ['knowledge_unavailable', '知识服务暂时不可用，请稍后重试；持续出现时请联系平台维护人员'],
-  ['secure_transport_required', '当前连接不是安全传输，知识治理无法使用。请通过平台的 HTTPS 地址（或本机地址）打开后再试'],
+  ['secure_transport_required', '当前入口与知识治理配置不符，请核对平台访问地址'],
   ['origin_rejected', '请求被判定为跨站访问，已拒绝。请从平台页面内操作，或刷新后重试'],
   ['login_required', '登录状态已失效，请重新登录'],
   ['session_required', '知识治理只支持网页登录会话，请从平台页面内操作'],

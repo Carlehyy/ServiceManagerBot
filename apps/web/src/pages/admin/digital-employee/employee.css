@@ -1,5 +1,4 @@
 .employee-desk {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   --primary: var(--color-outgoing);
   --ring: var(--color-outgoing);
   --secondary: color-mix(in oklab, var(--color-outgoing) 12%, var(--card));

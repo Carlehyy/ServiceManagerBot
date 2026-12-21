@@ -11,7 +11,7 @@ export const KNOWLEDGE_ERRORS = {
   session_required: [403, "知识治理仅支持网页登录会话"],
   password_change_required: [403, "请先修改初始密码"],
   role_required: [403, "当前账号不能访问此入口"],
-  secure_transport_required: [403, "请通过平台的 HTTPS 地址访问知识治理"],
+  secure_transport_required: [403, "当前入口与知识治理配置不符，请核对平台访问地址"],
   origin_rejected: [403, "不允许跨站访问知识治理"],
   knowledge_unavailable: [503, "知识治理暂不可用，请稍后重试或联系平台维护人员"],
   not_found: [404, "资料或知识库不存在，或当前无权访问"],

@@ -93,7 +93,7 @@
 | `SMBOT_WEKNORA_SHARED_API_KEY` | 不设 | 共享库工作区的工作区密钥，要求同上。两把必须不同，而且要分属两个不同的上游工作区，运行时会探测核对 |
 | `SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID` | 不设 | 私人库工作区的向量模型 ID，可见 ASCII，最长 128 字符。只在建库时使用，修改后只影响之后新建的库 |
 | `SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID` | 不设 | 共享库工作区的向量模型 ID，要求同上 |
-| `SMBOT_WEKNORA_UI_ORIGIN` | 不设 | 浏览器访问平台后台用的 HTTPS origin（`https://<主机名>[:端口]`），不带路径。现网数据模式下知识接口只认可这个主机；缺失或不合规时，除隔离自测的回环明文外一律拒绝 |
+| `SMBOT_WEKNORA_UI_ORIGIN` | 不设 | 可选的固定 HTTP 或 HTTPS 来源，含非默认端口、不带路径。未设置时按请求协议及 Host 校验同源；配置畸形时拒绝访问，隔离回环直连除外 |
 
 - 前五项缺任何一项或不合规（包括两把密钥相同），就没有上游通道：通过入口与会话校验后的知识请求返回 `knowledge_unavailable`，其余功能不受影响。不合规时不抛错、不记日志，接口也不透露是哪一项。
 - 两把密钥和上游地址只进服务进程。不写进 `config.json`、`local.json`、`secrets.json` 或入库的启动配置文件，不进网页、日志和 Daemon；放在不入库的受保护位置注入进程环境。
@@ -117,7 +117,7 @@
 | `session_required` | 403 | 请求带了 `Authorization` 头。知识接口只认登录会话，全局管理 Bearer 一律拒绝 |
 | `password_change_required` | 403 | 账号还没有完成首次改密 |
 | `role_required` | 403 | 当前账号的角色不能访问这个入口（成员接口要普通成员，管理接口要管理员） |
-| `secure_transport_required` | 403 | 不是安全传输，或入口主机与 `SMBOT_WEKNORA_UI_ORIGIN` 不一致 |
+| `secure_transport_required` | 403 | 入口地址与配置不一致，或代理转发信息无效 |
 | `origin_rejected` | 403 | 跨站请求 |
 | `invalid_request` | 400 | 请求参数有误 |
 | `invalid_file` | 400 | 文件内容或名称不符合要求 |

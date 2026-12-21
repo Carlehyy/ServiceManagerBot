@@ -26,18 +26,18 @@ interface Deps {
   baseDir: string
   dataMode: DataMode
   listenHost: string
-  uiOrigin?: string
+  uiOrigin?: string | null
 }
 interface LibParams { libraryId: string }
 interface DocParams extends LibParams { documentId: string }
 
-export function readKnowledgeUiOrigin(raw: string | undefined): string | undefined {
+export function readKnowledgeUiOrigin(raw: string | undefined): string | undefined | null {
   if (!raw) return undefined
   try {
     const url = new URL(raw)
-    if (url.protocol === "https:" && !url.username && !url.password && url.href === `${url.origin}/`) return url.origin
-  } catch { /* Missing or malformed origin leaves non-test transport disabled. */ }
-  return undefined
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password && url.href === `${url.origin}/`) return url.origin
+  } catch { /* Malformed configuration must not enable host discovery. */ }
+  return null
 }
 
 function requestOrigin(req: FastifyRequest, deps: Deps): string | undefined {
@@ -45,15 +45,16 @@ function requestOrigin(req: FastifyRequest, deps: Deps): string | undefined {
   const peer = req.socket.remoteAddress?.toLowerCase() ?? ""
   if (!host) return undefined
   try {
-    const url = new URL(`https://${host}`)
+    const forwarded = req.headers["x-forwarded-proto"]
+    const localProxy = LOOPBACKS.has(peer)
+    if (forwarded !== undefined && (!localProxy || (forwarded !== "http" && forwarded !== "https"))) return undefined
+    const protocol = forwarded ?? req.protocol
+    if (protocol === "https" && forwarded && !LOOPBACKS.has(deps.listenHost.toLowerCase())) return undefined
+    const url = new URL(`${protocol}://${host}`)
     if (url.href !== `${url.origin}/` || url.username || url.password || /[\s\\/?#@]/.test(host)) return undefined
-    // Only the configured HTTPS host is recognised. Forwarding headers are trusted only on a loopback-only listener.
-    if (url.origin === deps.uiOrigin && (req.protocol === "https" || (LOOPBACKS.has(peer)
-      && LOOPBACKS.has(deps.listenHost.toLowerCase()) && req.headers["x-forwarded-proto"] === "https"))) return url.origin
+    if (deps.uiOrigin === undefined || deps.uiOrigin === url.origin) return url.origin
     if (deps.dataMode === "isolated" && LOOPBACKS.has(deps.listenHost.toLowerCase())
-      && LOOPBACKS.has(peer) && LOOPBACKS.has(url.hostname.toLowerCase()) && req.headers["x-forwarded-proto"] === undefined) {
-      return new URL(`http://${host}`).origin
-    }
+      && localProxy && LOOPBACKS.has(url.hostname.toLowerCase()) && forwarded === undefined) return url.origin
   } catch { /* Invalid host. */ }
   return undefined
 }

@@ -122,6 +122,7 @@ ServiceManagerBot/
 ## 配置与后台
 
 - 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
+- 助手管理默认打开「我的助手」。切到「我的电脑」可搜索电脑、筛选连接状态、查看最近通信与 Daemon 版本，页面可见且空闲时每 15 秒刷新。
 - 数字员工的未读会话带流光边框，打开并看到回复后恢复普通边框。右键点击助手或会话行（键盘使用 Shift+F10）可打开操作菜单。助手管理的「配置」可选择助手报告的模型，或使用「助手默认」。
 - 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈、在 `/admin/knowledge` 管理共享知识库。**平台用户**有作战地图、数字员工、待办事项、开放社区、知识治理、轻量应用、消息路由、助手管理、外部集成 9 个页面。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
 - 「轻量应用」面向普通成员提供表单/清单和内置网页应用：表单/清单配置字段后可私人使用，开启共享后其他成员直接提交和查看记录；「AI Hot 热点资讯」在应用内展示 AI Hot 最近 7 天的热点（复用官方开放接口），同样支持私人使用与开启共享。平台不运行用户上传的代码或自带服务，也不允许填写任意网站地址。
@@ -138,7 +139,7 @@ ServiceManagerBot/
 | `docs/guides/runbook.md` | 运行手册：自测、Daemon 接入、迁移、现网切换、回滚 |
 | `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
 | `docs/guides/configuration.md` | 配置项与环境变量 |
-| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库与权限边界、WeKnora 工作区密钥、HTTPS 入口、投产门槛（候选实现） |
+| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库与权限边界、WeKnora 工作区密钥、HTTP 与 HTTPS 入口、投产门槛（候选实现） |
 | `docs/guides/服务经理智能团队使用指南.md` | 面向成员的使用指南与聊天命令 |
 | `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
 

@@ -500,6 +500,22 @@ export function acpHostOsText(node?: AcpNodeState | null): string {
   return node?.os ?? 'Windows'
 }
 
+export function matchesComputer(host: AcpHost, node: AcpNodeState | undefined, query: string, status: string) {
+  if (status !== 'all' && (node?.state ?? 'offline') !== status) return false
+  const needle = query.trim().toLowerCase()
+  return [host.name, host.os, node?.computerName, node?.os, node?.daemonVersion]
+    .some(value => value?.toLowerCase().includes(needle))
+}
+
+export function recentContact(value: number | null | undefined, now: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value > now) return formatLastSeenAt(value)
+  const seconds = Math.floor((now - value) / 1000)
+  if (seconds < 60) return seconds < 5 ? '刚刚' : `${seconds} 秒前`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
+  return formatLastSeenAt(value)
+}
+
 /** 最近在线时间沿用后台已有的本地化写法；从未上线时给一句说明。 */
 export function formatLastSeenAt(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '从未上线'

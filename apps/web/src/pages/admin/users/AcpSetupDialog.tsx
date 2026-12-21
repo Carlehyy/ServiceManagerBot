@@ -1,6 +1,11 @@
+import { useTable, type ColumnDef } from '@tanstack/react-table'
+import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
+import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll-area'
+import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowUpCircle, CircleCheck, CircleDashed, Download, MoreHorizontal, Plus, RefreshCw, RotateCcw, Server, ShieldOff, Star, StarOff, Trash2,
+  ArrowUpCircle, CircleCheck, CircleDashed, Download, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Server, ShieldOff, Star, StarOff, Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -28,7 +33,7 @@ import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import { AcpAgentConfigDialog } from './AcpAgentConfigDialog'
 import {
-  ACP_NAME_MAX, acpHostComputerText, acpHostOsText, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
+  ACP_NAME_MAX, acpHostComputerText, matchesComputer, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, acpUpgradeState, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
   hostCwdError, hostEnvironments, hostUsageText, newAssistantForm, profileFormError, profilesUsingHost, revokeAcpHost,
   sanitizeProfile, setAcpDefaultHost, upgradeAcpHost, UPGRADE_POLL_INTERVAL_MS, UPGRADE_POLL_TIMEOUT_MS,
@@ -45,6 +50,7 @@ const UPGRADE_NOTICE_CLASS: Record<AcpUpgradeNotice['tone'], string> = {
 }
 
 interface SetupProps {
+  inline?: boolean
   initialMode: 'hosts' | 'create'
   workspace: AcpWorkspaceView
   locked: boolean
@@ -150,7 +156,7 @@ function EnvironmentLoading() {
 export type AcpHostPendingAction = 'default' | 'upgrade' | 'revoke'
 
 /** 「我的电脑」里的一行：名称、默认标记、状态徽标、计算机名、系统与最近在线时间，以及行内操作。 */
-export function AcpHostRow({ host, node, daemon, disabled, pending, usage, upgradeWait, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
+function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, now, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
   host: AcpHost
   node?: AcpNodeState
   daemon: AcpDaemonInfo
@@ -158,6 +164,7 @@ export function AcpHostRow({ host, node, daemon, disabled, pending, usage, upgra
   /** 正在执行的默认 / 升级 / 撤销动作；同一台电脑上的其他动作临时不可用。 */
   pending: AcpHostPendingAction | null
   usage: number
+  now: number
   /** 这台电脑点击升级后的本地等待状态；其他电脑的等待状态不传进来。 */
   upgradeWait?: AcpUpgradeWait | null
   onInspect: () => void
@@ -172,21 +179,29 @@ export function AcpHostRow({ host, node, daemon, disabled, pending, usage, upgra
   const notice = acpUpgradeNotice(node, upgradeWait)
   const upgradePending = Boolean(upgradeWait && upgradeWait.phase !== 'timeout' && !acpUpgradeSettled(node, upgradeWait))
   const upgradeBusy = upgrade.busy || node?.upgrade?.state === 'applying' || upgradePending
-  return <li className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-    <div className="flex min-w-0 flex-1 flex-col gap-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <p className="truncate font-medium">{host.name}</p>
+  const os = node?.os || { windows: 'Windows', linux: 'Linux', macos: 'macOS' }[host.os]
+  return {
+    id: host.id,
+    name: <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{host.name}</span>
         {host.default && <Badge variant="outline">默认</Badge>}
-        <Badge variant={status.variant}>{status.label}</Badge>
       </div>
-      <p className="text-xs text-muted-foreground wrap-anywhere">{acpHostComputerText(node)} · {acpHostOsText(node)} · 最近在线 {formatLastSeenAt(node?.lastSeenAt)}</p>
-      <p className="text-xs text-muted-foreground">{node?.daemonVersion ? `Daemon ${node.daemonVersion}` : '尚未上报 Daemon 版本'} · {hostUsageText(usage)}</p>
-      {node?.state === 'offline' && <p className="text-xs text-muted-foreground">未连接，请确认这台电脑上的 Daemon 正在运行</p>}
-      {node?.state === 'revoked' && <p className="text-xs text-muted-foreground">已撤销连接，需重新配对后才能运行助手。</p>}
+      <span className="text-xs text-muted-foreground">{acpHostComputerText(node)} · {os}</span>
+    </div>,
+    status: <div className="flex flex-col items-start gap-1">
+      <Badge variant={node?.state === 'online' ? 'success-light' : status.variant}>{status.label}</Badge>
+      {node?.state === 'offline' && <span className="text-xs text-muted-foreground">未连接，请确认这台电脑上的 Daemon 正在运行</span>}
+      {node?.state === 'revoked' && <span className="text-xs text-muted-foreground">已撤销连接，需重新配对后才能运行助手。</span>}
+    </div>,
+    seen: <span title={formatLastSeenAt(node?.lastSeenAt)}>{recentContact(node?.lastSeenAt, now)}</span>,
+    version: <div className="flex flex-col items-start gap-1">
+      <span>{node?.daemonVersion ? `Daemon ${node.daemonVersion}` : '尚未上报 Daemon 版本'}</span>
+      {host.os === 'windows' && upgrade.visible && !upgradeBusy && <Badge variant="info-light">可更新至 {daemon.release?.version}</Badge>}
       {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
       {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
-    </div>
-    <div className="flex flex-wrap items-center justify-end gap-1">
+    </div>,
+    usage: hostUsageText(usage),
+    actions: <div className="flex flex-wrap items-center justify-end gap-1">
       <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onInspect}>环境检测</Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -208,13 +223,19 @@ export function AcpHostRow({ host, node, daemon, disabled, pending, usage, upgra
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
-  </li>
+  }
 }
 
-/**
- * 「我的电脑」面板：列表与空态。状态由外面传进来，因此可以直接用静态渲染测试覆盖。
- * 每行显示名称、默认标记、状态徽标、计算机名、系统与最近在线时间，以及行内操作。
- */
+type ComputerRow = ReturnType<typeof hostCells>
+const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
+  { id: 'name', header: '电脑名称 / 系统', cell: ({ row }) => row.original.name, meta: { cellClassName: 'min-w-44 max-w-60 whitespace-normal wrap-anywhere' } },
+  { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { cellClassName: 'min-w-28 max-w-44 whitespace-normal' } },
+  { id: 'seen', header: '最近通信', cell: ({ row }) => row.original.seen },
+  { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { cellClassName: 'min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
+  { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage },
+  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-right', cellClassName: 'min-w-44' } },
+]
+
 export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending, upgradeWait, onAdd, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
   hosts: AcpHost[]
   nodes: Record<string, AcpNodeState>
@@ -232,27 +253,48 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending
   onRevoke: (host: AcpHost) => void
   onDelete: (host: AcpHost) => void
 }) {
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('all')
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => setNow(Date.now()), [nodes])
+  const rows = hosts.filter(host => matchesComputer(host, acpNodeState(nodes, host.id), query, status))
+    .map(host => hostCells({
+      host, node: acpNodeState(nodes, host.id), daemon, disabled, now,
+      pending: pending?.hostId === host.id ? pending.kind : null,
+      upgradeWait: upgradeWait?.hostId === host.id ? upgradeWait : null,
+      usage: profilesUsingHost(profiles, host.id).length,
+      onInspect: () => onInspect(host), onSetDefault: () => onSetDefault(host), onUpgrade: () => onUpgrade(host),
+      onRepair: () => onRepair(host), onRevoke: () => onRevoke(host), onDelete: () => onDelete(host),
+    }))
+  const table = useTable({ features: dataGridFeatures, data: rows, columns: hostColumns, getRowId: row => row.id,
+    enableSorting: false, manualPagination: true, autoResetPageIndex: false, rowCount: rows.length })
   return <Frame spacing="sm">
     <FrameHeader className="gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <FrameTitle role="heading" aria-level={2}>电脑列表</FrameTitle>
-          <FrameDescription>每位成员最多一台默认电脑；离线时仍保留默认标记与助手绑定。</FrameDescription>
-        </div>
-        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
+        <FrameTitle role="heading" aria-level={2}>电脑列表 · {hosts.length}</FrameTitle>
+        <Button type="button" size="sm" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
       </div>
+      {hosts.length > 0 && <div className="flex flex-wrap items-center gap-2">
+        <InputGroup className="min-w-0 max-w-sm flex-1 basis-48">
+          <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+          <InputGroupInput type="search" aria-label="搜索电脑" placeholder="搜索电脑名称、系统或版本" value={query} onChange={e => setQuery(e.target.value)} />
+        </InputGroup>
+        <Select value={status} onValueChange={setStatus}>
+          <SelectTrigger aria-label="连接状态"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper"><SelectGroup>
+            <SelectItem value="all">全部状态</SelectItem><SelectItem value="online">在线</SelectItem>
+            <SelectItem value="offline">离线</SelectItem><SelectItem value="revoked">已撤销</SelectItem>
+          </SelectGroup></SelectContent>
+        </Select>
+      </div>}
     </FrameHeader>
-    <FramePanel className="flex min-w-0 flex-col gap-3">
-      {hosts.length ? <ul className="flex min-w-0 flex-col gap-4">
-        {hosts.map(host => <AcpHostRow key={host.id} host={host} node={acpNodeState(nodes, host.id)} daemon={daemon}
-          disabled={disabled} pending={pending?.hostId === host.id ? pending.kind : null}
-          upgradeWait={upgradeWait?.hostId === host.id ? upgradeWait : null}
-          usage={profilesUsingHost(profiles, host.id).length}
-          onInspect={() => onInspect(host)} onSetDefault={() => onSetDefault(host)}
-          onUpgrade={() => onUpgrade(host)} onRepair={() => onRepair(host)}
-          onRevoke={() => onRevoke(host)} onDelete={() => onDelete(host)} />)}
-      </ul> : <EmptyState icon={<Server />} title="还没有电脑" desc="添加电脑后，助手就可以在这台电脑上运行。"
-        action={<Button type="button" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>} />}
+    <FramePanel className="p-0">
+      <DataGrid table={table} recordCount={rows.length} tableLayout={{ width: 'auto' }}
+        emptyMessage={hosts.length ? <EmptyState icon={<Search />} title="没有匹配的电脑" desc="调整搜索词或连接状态后再试。"
+          action={<Button size="sm" variant="outline" onClick={() => { setQuery(''); setStatus('all') }}>清除筛选</Button>} />
+          : <EmptyState icon={<Server />} title="还没有电脑" desc="添加电脑后，助手就可以在这台电脑上运行。" />}>
+        <DataGridScrollArea orientation="horizontal" role="region" aria-label="电脑列表"><DataGridTable /></DataGridScrollArea>
+      </DataGrid>
     </FramePanel>
   </Frame>
 }
@@ -300,7 +342,7 @@ export function AcpRevokeDialog({ name, pending, onCancel, onConfirm }: {
   </AlertDialog>
 }
 
-export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
+export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
   const [mode, setMode] = useState(initialMode)
   const managing = mode === 'hosts'
   const [hostId, setHostId] = useState<string | null>(() => initialMode === 'create' ? assistantHostId(workspace.hosts) || null : null)
@@ -338,10 +380,10 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
   const installingLock = useRef(false)
 
   useEffect(() => {
-    if (!host) return
+    if (!hostId || !valid) return
     let cancelled = false
     const timer = window.setTimeout(() => {
-      hostEnvironments(revision, host.id).then(result => {
+      hostEnvironments(revision, hostId).then(result => {
         if (!cancelled) setState({ key, result })
       }).catch(error => {
         if (cancelled) return
@@ -350,7 +392,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
       })
     }, 80)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [key, host, revision, reload])
+  }, [key, hostId, valid, revision, reload])
 
   // 新版本装好后还没连回平台：复用工作区刷新轮询该电脑的视图，3 秒一次、最多 60 秒；对话框关闭时随卸载停止。
   const upgradeWaitNode = upgradeWait ? acpNodeState(nodes, upgradeWait.hostId) : undefined
@@ -388,6 +430,7 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
   const inspect = (target: AcpHost) => {
     setMessage('')
     selectHost(target.id)
+    setRefresh(value => value + 1)
   }
   const toggleDefault = async (target: AcpHost) => {
     if (disabled || pending) return
@@ -490,12 +533,21 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
     setMessage('')
   }
 
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}>
-    <DialogContent showCloseButton={!busy} className={cn('grid-cols-[minmax(0,1fr)] gap-5', managing ? 'sm:max-w-[min(52rem,calc(100%-2rem))]' : 'sm:max-w-[min(44rem,calc(100%-2rem))]')}>
-      <DialogHeader>
-        <DialogTitle>{managing ? '我的电脑' : '新增远程助手'}</DialogTitle>
-        <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备三种 Agent 的运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
-      </DialogHeader>
+  const embedded = inline && managing
+  const closeDialog = () => {
+    if (busy) return
+    if (inline) setMode('hosts')
+    else onClose()
+  }
+  useEffect(() => {
+    if (!embedded || pending || pairing || deleting || revoking || viewing || install || busy || upgradeWait?.phase === 'waiting') return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void reload()
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [embedded, pending, pairing, deleting, revoking, viewing, install, busy, upgradeWait, reload])
+
+  const content = <>
       {managing ? <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending}
         upgradeWait={upgradeWait}
         onAdd={addComputer} onInspect={inspect} onSetDefault={host => void toggleDefault(host)}
@@ -557,14 +609,14 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
         </Field>
       </FieldGroup>}
       {message && <FieldError>{message}</FieldError>}
-      <DialogFooter>
+      {!embedded && <DialogFooter>
         {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回新增助手' : '完成'}</Button> : <>
-          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={closeDialog}>取消</Button>
           <Button type="button" disabled={disabled || !valid || !selected || !name.trim()} onClick={() => void create()}>
             {saving && <Spinner data-icon="inline-start" />}{saving ? '创建中…' : '创建助手'}
           </Button>
         </>}
-      </DialogFooter>
+      </DialogFooter>}
       {pairing && <AcpPairingDialog host={pairing === 'new' ? null : pairing} daemon={daemon}
         onClose={() => setPairing(null)} onPaired={async () => { await reload() }} />}
       {revoking && <AcpRevokeDialog name={revoking.name} pending={pending?.kind === 'revoke'}
@@ -602,6 +654,15 @@ export function AcpSetupDialog({ initialMode, workspace, locked, saving, save, r
           {install.installPackages.length > 0 && <Button type="button" disabled={disabled} onClick={() => void installEnvironment()}>确认安装</Button>}
         </DialogFooter></DialogContent>
       </Dialog>}
+  </>
+  if (embedded) return <div className="flex min-w-0 flex-col gap-4">{content}</div>
+  return <Dialog open onOpenChange={open => { if (!open) closeDialog() }}>
+    <DialogContent showCloseButton={!busy} className={cn('grid-cols-[minmax(0,1fr)] gap-5', managing ? 'sm:max-w-[min(52rem,calc(100%-2rem))]' : 'sm:max-w-[min(44rem,calc(100%-2rem))]')}>
+      <DialogHeader>
+        <DialogTitle>{managing ? '我的电脑' : '新增远程助手'}</DialogTitle>
+        <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备三种 Agent 的运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
+      </DialogHeader>
+      {content}
     </DialogContent>
   </Dialog>
 }

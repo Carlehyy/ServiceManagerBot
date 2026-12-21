@@ -1,4 +1,4 @@
-import { selectableModels } from './acpWorkspace'
+import { matchesComputer, recentContact, selectableModels } from './acpWorkspace'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
@@ -541,4 +541,15 @@ it('配置只列出可保存的模型，并保留报告顺序', () => {
   expect(selectableModels(['demo/fast', '', 'bad id', '__default__', 'demo/fast', 'a'.repeat(201), 'basic:v2']))
     .toEqual(['demo/fast', 'basic:v2'])
   expect(selectableModels([])).toEqual([])
+})
+
+it('电脑检索结合通信状态，最近通信按实际时间显示', () => {
+  const host = WORKSPACE.hosts[0]!
+  const node = { state: 'online' as const, daemonVersion: '2.1', os: 'Linux', computerName: 'DEV-PC', lastSeenAt: 1000, update: null }
+  expect(matchesComputer(host, node, ' dev-pc ', 'online')).toBe(true)
+  expect(matchesComputer(host, node, '2.1', 'offline')).toBe(false)
+  expect(matchesComputer(host, undefined, '', 'online')).toBe(false)
+  expect(recentContact(null, 6000)).toBe('从未上线')
+  expect(recentContact(1000, 6000)).toBe('5 秒前')
+  expect(recentContact(1000, 61000)).toBe('1 分钟前')
 })

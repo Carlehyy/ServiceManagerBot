@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
-import { registerKnowledgeRoutes } from "../src/knowledge/routes.js"
+import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../src/knowledge/routes.js"
 import { KnowledgeService } from "../src/knowledge/service.js"
 import { KnowledgeStore } from "../src/knowledge/store.js"
 import { UpstreamError, type KnowledgeKind, type KnowledgeUpstream, type UpstreamDocument, type UpstreamHit } from "../src/knowledge/upstream.js"
@@ -295,7 +295,24 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(readFileSync(file, "utf8")).toBe(JSON.stringify(state))
   })
 
-  it("defaults to disabled and requires trusted HTTPS ingress outside isolated loopback", async () => {
+  it("accepts the cloud HTTP proxy and direct HTTP while enforcing session, role and origin", async () => {
+    const { req, alice, admin } = await setup({ listenHost: "0.0.0.0" })
+    const headers = { host: "portal.example.invalid:8311", "x-forwarded-proto": "http", origin: "http://portal.example.invalid:8311" }
+    const url = `${K}/libraries`
+    expect((await req("GET", url, alice.cookie, undefined, headers)).statusCode).toBe(200)
+    expect((await req("GET", url, alice.cookie, undefined, { host: headers.host })).statusCode).toBe(200)
+    for (const [cookie, code] of [[undefined, "login_required"], [admin, "role_required"]] as const)
+      expect((await req("GET", url, cookie, undefined, headers)).json().code).toBe(code)
+    expect((await req("GET", url, alice.cookie, undefined, { ...headers, origin: "http://other.invalid" })).json().code).toBe("origin_rejected")
+    expect((await req("GET", url, alice.cookie, undefined, { ...headers, host: "invalid/path" })).json().code).toBe("secure_transport_required")
+    expect(readKnowledgeUiOrigin("https://portal.invalid/path")).toBeNull()
+    expect(readKnowledgeUiOrigin(headers.origin)).toBe(headers.origin)
+    const pinned = await setup({ mode: "shared", uiOrigin: readKnowledgeUiOrigin(headers.origin)! })
+    expect((await pinned.req("GET", url, pinned.alice.cookie, undefined, headers)).statusCode).toBe(200)
+    expect((await pinned.req("GET", url, pinned.alice.cookie)).statusCode).toBe(403)
+  })
+
+  it("keeps an explicitly configured HTTPS origin pinned to trusted ingress", async () => {
     const disabled = await setup({ upstream: null })
     expect((await disabled.req("GET", `${K}/libraries`, disabled.alice.cookie)).json().code).toBe("knowledge_unavailable")
     const { app, alice, req } = await setup({ mode: "shared", uiOrigin: "https://knowledge.example.invalid" })

@@ -15,8 +15,9 @@ import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
-import { AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
+import { ComputersTab, AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
 import { assistantDeepLinkAction } from './assistantDeepLink'
 
@@ -89,7 +90,7 @@ export function AssistantsPage() {
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   const permissionDenied = errorStatus === 401 || errorStatus === 403
   return <div className="flex flex-col gap-4">
-    <PageHead title="助手管理" right={workspace && !invalid ? <Badge variant="outline" className="tabular-nums">共 {workspace.agents.length} 个助手{workspace.sharedProfiles?.length ? '（含共享）' : ''}</Badge> : null} />
+    <PageHead title="助手管理" />
     {(error || invalid) && <Alert variant="destructive">
       <AlertTitle>{permissionDenied ? '无权访问助手资源' : error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{permissionDenied
@@ -117,6 +118,12 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
   onInitialActionHandled?: () => void
   onRequestAction?: (mode: 'hosts' | 'create') => void
 }) {
+  const [tab, setTab] = useState(initialAction === 'hosts' ? 'hosts' : 'assistants')
+  useEffect(() => {
+    if (!initialAction) return
+    setTab(initialAction === 'hosts' ? 'hosts' : 'assistants')
+    if (initialAction === 'hosts') onInitialActionHandled?.()
+  }, [initialAction, onInitialActionHandled])
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
   const rows = useMemo(() => assistantRows(workspace, query, status), [workspace, query, status])
@@ -180,40 +187,51 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
     : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。"
       action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
 
-  return <Frame spacing="sm">
-    <FrameHeader className="gap-3">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <FrameTitle role="heading" aria-level={2}>助手列表</FrameTitle>
-        <FrameDescription>管理电脑、Agent 与启用状态{workspace.sharingEnabled && '，点击已启用的助手名称开始对话'}</FrameDescription>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">
-          <InputGroup className="min-w-0 max-w-sm flex-1 basis-56">
-            <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-            <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索名称、ID、Agent 或电脑" value={query} onChange={event => setQuery(event.target.value)} />
-          </InputGroup>
-          <Select value={status} onValueChange={value => setStatus(value as AssistantStatus)}>
-            <SelectTrigger className="shrink-0" aria-label="启用状态"><SelectValue /></SelectTrigger>
-            <SelectContent position="popper"><SelectGroup>
-              <SelectItem value="all">全部状态</SelectItem><SelectItem value="online">已启用</SelectItem><SelectItem value="offline">已停用</SelectItem>
-            </SelectGroup></SelectContent>
-          </Select>
-        </div>
-        <AcpWorkspaceActions onCreated={clear} initialMode={initialAction} onInitialModeHandled={onInitialActionHandled} />
-      </div>
-    </FrameHeader>
-    <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>
-    <FramePanel className="p-0">
-      <DataGrid
-        table={table}
-        recordCount={rows.length}
-        i18n={ASSISTANT_GRID_I18N}
-        emptyMessage={emptyMessage}
-        tableLayout={{ width: 'auto' }}
-        tableClassNames={{ base: 'min-w-[56rem]' }}
-      >
-        <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表"><DataGridTable /></DataGridScrollArea>
-      </DataGrid>
-    </FramePanel>
-  </Frame>
+  return <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
+    <TabsList aria-label="助手管理">
+      <TabsTrigger value="assistants">我的助手</TabsTrigger>
+      <TabsTrigger value="hosts">我的电脑</TabsTrigger>
+    </TabsList>
+    <TabsContent value="hosts" className="min-w-0">
+      <ComputersTab onCreated={() => { clear(); setTab('assistants') }} />
+    </TabsContent>
+    <TabsContent value="assistants" className="min-w-0">
+      <Frame spacing="sm">
+        <FrameHeader className="gap-3">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <FrameTitle role="heading" aria-level={2}>助手列表 · {workspace.agents.length}</FrameTitle>
+            <FrameDescription>管理电脑、Agent 与启用状态{workspace.sharingEnabled && '，点击已启用的助手名称开始对话'}</FrameDescription>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">
+              <InputGroup className="min-w-0 max-w-sm flex-1 basis-56">
+                <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+                <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索名称、ID、Agent 或电脑" value={query} onChange={event => setQuery(event.target.value)} />
+              </InputGroup>
+              <Select value={status} onValueChange={value => setStatus(value as AssistantStatus)}>
+                <SelectTrigger className="shrink-0" aria-label="启用状态"><SelectValue /></SelectTrigger>
+                <SelectContent position="popper"><SelectGroup>
+                  <SelectItem value="all">全部状态</SelectItem><SelectItem value="online">已启用</SelectItem><SelectItem value="offline">已停用</SelectItem>
+                </SelectGroup></SelectContent>
+              </Select>
+            </div>
+            <AcpWorkspaceActions onCreated={clear} initialMode={initialAction === 'create' ? 'create' : null} onInitialModeHandled={onInitialActionHandled} />
+          </div>
+        </FrameHeader>
+        <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>
+        <FramePanel className="p-0">
+          <DataGrid
+            table={table}
+            recordCount={rows.length}
+            i18n={ASSISTANT_GRID_I18N}
+            emptyMessage={emptyMessage}
+            tableLayout={{ width: 'auto' }}
+            tableClassNames={{ base: 'min-w-[56rem]' }}
+          >
+            <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表"><DataGridTable /></DataGridScrollArea>
+          </DataGrid>
+        </FramePanel>
+      </Frame>
+    </TabsContent>
+  </Tabs>
 }

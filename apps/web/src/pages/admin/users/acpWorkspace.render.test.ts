@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpEnableControl, AcpRowActions, AcpWorkspaceActions, AcpWorkspaceProvider, ConfigureDialog, TestConnectionActions } from './AcpWorkspacePanels'
-import { AcpHostPanel, AcpHostRow, AcpRevokeConfirm, EnvironmentChoices, EnvironmentList, HostConnectionHint } from './AcpSetupDialog'
+import { AcpHostPanel, AcpRevokeConfirm, EnvironmentChoices, EnvironmentList, HostConnectionHint } from './AcpSetupDialog'
 import type { AcpDaemonInfo, AcpHost, AcpNodeState, AcpUpgradeWait, AcpWorkspaceView } from './acpWorkspace'
 
 // Radix 的 Dialog / AlertDialog 依赖 Portal 与上下文，服务端渲染时根本不输出内容；
@@ -65,10 +65,11 @@ function renderEnable(agentId: string, patch: Partial<AcpWorkspaceView> = {}, di
 }
 
 function renderHostRow(host: AcpHost = HOSTS[0]!, node: AcpNodeState | undefined = NODES.dev, pending: 'default' | 'upgrade' | 'revoke' | null = null, upgradeWait: AcpUpgradeWait | null = null) {
-  return renderToStaticMarkup(createElement('ul', null, createElement(AcpHostRow, {
-    host, node, daemon: DAEMON, disabled: false, pending, usage: 1, upgradeWait,
-    onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
-  })))
+  return renderToStaticMarkup(createElement(AcpHostPanel, {
+    hosts: [host], nodes: node ? { [host.id]: node } : {}, daemon: DAEMON, disabled: false,
+    pending: pending ? { kind: pending, hostId: host.id } : null, profiles: workspace.profiles, upgradeWait,
+    onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+  }))
 }
 
 describe('新增助手的固定 Agent 选择', () => {
@@ -118,8 +119,8 @@ describe('新增助手的固定 Agent 选择', () => {
 
 describe('助手与电脑操作', () => {
   it('电脑数不再包含内置本机，空清单也可直接新增', () => {
-    expect(render()).toContain('我的电脑 · 2')
-    expect(render(undefined, { hosts: [] })).toContain('我的电脑 · 0')
+    expect(render()).not.toContain('我的电脑')
+    expect(render(undefined, { hosts: [] })).toContain('新增助手')
     expect(render()).toContain('新增助手')
     expect(render()).not.toMatch(/本机|WSL|SSH/)
   })
@@ -245,7 +246,7 @@ describe('我的电脑面板', () => {
 
   it('列出电脑并提供添加入口，默认标记与状态徽标同时可见', () => {
     const html = panel()
-    for (const text of ['电脑列表', '添加电脑', '每位成员最多一台默认电脑', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
+    for (const text of ['电脑列表', '添加电脑', '最近通信', 'Daemon 版本', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
       expect(html).toContain(text)
     }
     expect(html).not.toMatch(/SSH|公钥|指纹|用户名@/)

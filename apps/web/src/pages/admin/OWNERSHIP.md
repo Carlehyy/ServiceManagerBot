@@ -15,7 +15,7 @@
 | 共享 | 知识治理 | `/knowledge` | 平台用户页，URL 不变：知识库列表首行固定「我的知识库」，其后是获授权的共享库（宽屏为表格，窄屏为逐条列表，使用入口在条目内）；私人库在首次加载列表时由平台自动创建，登录即用、无需口令，首次加载自动选中；选中一个库后可检索片段、下载原文，资料列表同样宽屏为表格、窄屏为逐条列表（下载、删除在条目内），「可维护」的库另可上传与删除；共享库只列管理员明确授权给本人的库。服务端二次封装 WeKnora，候选实现，见 `docs/guides/knowledge.md` | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 普通成员创建表单/清单或内置的「AI Hot 热点资讯」网页型应用，默认私人可用，也可开启共享给团队；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，应用类型创建后不可更改；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
 | 配置 | 消息路由 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
-| 配置 | 助手管理 | `/assistants` | 原助手页改名，路径与功能不变：登记助手与主机；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 直接打开对应弹窗 | `users/` |
+| 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗 | `users/` |
 | 配置 | 外部集成 | `/integrations` | 管理本人连接的页面：每个集成一张卡片，点卡片上的按钮在弹窗里录入 Token、测试发送并管理独立 MCP 密钥；仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
@@ -112,7 +112,7 @@
 成员接口：`GET /api/knowledge/libraries`；`POST /api/knowledge/private/open`、`/unlock`、`/lock`、`/change-passphrase`；`GET` 与 `POST /api/knowledge/libraries/:libraryId/documents`（上传是 `application/octet-stream` 原始请求体，文件名在 `X-Knowledge-Filename` 请求头）；`POST /api/knowledge/libraries/:libraryId/search`；`GET /api/knowledge/libraries/:libraryId/documents/:documentId/download`；`DELETE /api/knowledge/libraries/:libraryId/documents/:documentId`。管理接口：`GET` 与 `POST /api/admin/knowledge/libraries`，`PUT /api/admin/knowledge/libraries/:libraryId/grants`。
 
 - **授权是逐接口的**：所有知识接口只认浏览器登录会话，带 `Authorization` 头一律 `session_required`；成员接口要角色 `user`，管理接口要 `admin`。这是账号管理之外另一套按角色与资源归属逐次校验的接口，其余后台业务 API 的口径不变。
-- **安全入口**：现网数据模式下只认可 `SMBOT_WEKNORA_UI_ORIGIN` 对应的 HTTPS 入口，明文访问回 `secure_transport_required`；隔离自测放宽到回环明文。知识治理不新增监听或端口。
+- **安全入口**：支持 HTTP 与 HTTPS，可用 `SMBOT_WEKNORA_UI_ORIGIN` 固定入口，校验同源、登录和角色。知识治理不新增监听或端口。
 - **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，只存库映射与授权；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
 - **界面口径**：两页都用 ReUI 的 Frame 与既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」就是成员界面上的「只读 / 可维护」。
 

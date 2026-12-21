@@ -121,7 +121,7 @@ describe('成员知识库错误归一', () => {
     expect(error.code).toBe('secure_transport_required')
     expect(error.status).toBe(403)
     expect(error.message).not.toContain('服务端内部说明')
-    expect(knowledgeErrorMessage(error, '兜底')).toContain('安全传输')
+    expect(knowledgeErrorMessage(error, '兜底')).toContain('平台访问地址')
 
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: false, code: 'rate_limited', error: 'slow down' }, 200)))
     await expect(listKnowledgeLibraries()).rejects.toMatchObject({ code: 'rate_limited', status: 200 })

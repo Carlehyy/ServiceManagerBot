@@ -39,7 +39,7 @@
 | --- | --- |
 | 风格 | ReUI `radix-nova`（底座 Radix UI；`components.json`） |
 | 图标 | Lucide（`components.json` 的 `iconLibrary`），同一屏只用这一个图标库 |
-| 字体 | 正文与标题 Inter，中文回退 HarmonyOS Sans SC、PingFang SC、Microsoft YaHei；等宽用于 ID、密钥、时间戳、代码 |
+| 字体 | 全站使用数字员工聊天区的系统字体栈，标题、数字和技术字段沿用同一字体 |
 | 基准字号 | `body` 14px；控件、正文 `text-sm`，辅助信息 `text-xs` |
 | 网格 | 4px；间距阶梯见下文 |
 | 深色模式 | `.dark` 类策略，`<html class="dark">` 开启；令牌自动切换 |
@@ -184,7 +184,7 @@
 | 正文 | `text-sm` | 表格内容、表单、说明 |
 | 辅助信息 | `text-xs text-muted-foreground` | 时间戳、计数、字段说明 |
 | 关键数值 | `text-2xl font-semibold tracking-tight tabular-nums` | 概览卡片里唯一的焦点数字 |
-| 等宽 | `font-mono` | ID、密钥、日志、代码；不用于普通正文 |
+| 技术字段 | `font-mono` | ID、密钥、日志、代码；不用于普通正文 |
 | 长文阅读区 | 正文 `text-base leading-7`，节标题 `text-xl` / `text-lg font-semibold tracking-tight`，文章标题 `text-2xl font-semibold tracking-tight` | 只用于开放社区「优秀实践」的帖子正文与标题：阅读页与编辑器共用一份排版（`postContentStyle.ts`），不用于其它页面 |
 
 字重只用 `font-medium`（控件、标签）与 `font-semibold`（标题、关键数值）；不用 `font-bold`、不用全大写、不给标题加字距。数字一律 `tabular-nums`，页面里统计数字用 `.font-numeric` 保持等宽对齐。

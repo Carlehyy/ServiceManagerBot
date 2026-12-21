@@ -58,6 +58,16 @@ describe('独立助手清单', () => {
     expect(bearerView.match(/aria-label="开启共享 /g) ?? []).toHaveLength(0)
   })
 
+  it('默认显示助手，电脑深链直接显示表格', () => {
+    expect(render(workspace)).toContain('我的助手')
+    const html = renderToStaticMarkup(createElement(AcpWorkspaceProvider, {
+      workspace, disabled: false, onChange: async () => {}, children: createElement(AssistantsBody, { workspace, initialAction: 'hosts' }),
+    }))
+    expect(html).toContain('DEV-PC')
+    expect(html).toContain('最近通信')
+    expect(html).not.toContain('搜索助手')
+  })
+
   it('检索和电脑入口、新增入口位于表格上方，不出现本机、WSL、SSH 或策略内容', () => {
     const html = render(workspace)
     for (const text of ['搜索助手', '启用状态', '我的电脑', '新增助手']) {
