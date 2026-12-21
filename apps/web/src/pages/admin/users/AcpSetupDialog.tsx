@@ -188,24 +188,24 @@ function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, 
       </div>
       <span className="text-xs text-muted-foreground">{acpHostComputerText(node)} · {os}</span>
     </div>,
-    status: <div className="flex flex-col items-start gap-1">
+    status: <div className="flex flex-col items-center gap-1">
       <Badge variant={node?.state === 'online' ? 'success-light' : status.variant}>{status.label}</Badge>
       {node?.state === 'offline' && <span className="text-xs text-muted-foreground">未连接，请确认这台电脑上的 Daemon 正在运行</span>}
       {node?.state === 'revoked' && <span className="text-xs text-muted-foreground">已撤销连接，需重新配对后才能运行助手。</span>}
     </div>,
     seen: <span title={formatLastSeenAt(node?.lastSeenAt)}>{recentContact(node?.lastSeenAt, now)}</span>,
-    version: <div className="flex flex-col items-start gap-1">
+    version: <div className="flex flex-col items-center gap-1">
       <span>{node?.daemonVersion ? `Daemon ${node.daemonVersion}` : '尚未上报 Daemon 版本'}</span>
       {host.os === 'windows' && upgrade.visible && !upgradeBusy && <Badge variant="info-light">可更新至 {daemon.release?.version}</Badge>}
       {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
       {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
     </div>,
     usage: hostUsageText(usage),
-    actions: <div className="flex flex-wrap items-center justify-end gap-1">
+    actions: <div className="flex flex-wrap items-center justify-center gap-1">
       <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onInspect}>环境检测</Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="ghost" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
+          <Button type="button" size="sm" variant="outline" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
             <MoreHorizontal data-icon="inline-start" />更多
           </Button>
         </DropdownMenuTrigger>
@@ -229,11 +229,11 @@ function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, 
 type ComputerRow = ReturnType<typeof hostCells>
 const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'name', header: '电脑名称 / 系统', cell: ({ row }) => row.original.name, meta: { cellClassName: 'min-w-44 max-w-60 whitespace-normal wrap-anywhere' } },
-  { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { cellClassName: 'min-w-28 max-w-44 whitespace-normal' } },
-  { id: 'seen', header: '最近通信', cell: ({ row }) => row.original.seen },
-  { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { cellClassName: 'min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
-  { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage },
-  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-right', cellClassName: 'min-w-44' } },
+  { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-28 max-w-44 whitespace-normal' } },
+  { id: 'seen', header: '最近通信', cell: ({ row }) => row.original.seen, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
+  { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
+  { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
+  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-44' } },
 ]
 
 export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending, upgradeWait, onAdd, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
@@ -269,12 +269,9 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending
   const table = useTable({ features: dataGridFeatures, data: rows, columns: hostColumns, getRowId: row => row.id,
     enableSorting: false, manualPagination: true, autoResetPageIndex: false, rowCount: rows.length })
   return <Frame spacing="sm">
-    <FrameHeader className="gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <FrameTitle role="heading" aria-level={2}>电脑列表 · {hosts.length}</FrameTitle>
-        <Button type="button" size="sm" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
-      </div>
-      {hosts.length > 0 && <div className="flex flex-wrap items-center gap-2">
+    <div className="py-2">
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">
         <InputGroup className="min-w-0 max-w-sm flex-1 basis-48">
           <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
           <InputGroupInput type="search" aria-label="搜索电脑" placeholder="搜索电脑名称、系统或版本" value={query} onChange={e => setQuery(e.target.value)} />
@@ -286,8 +283,10 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending
             <SelectItem value="offline">离线</SelectItem><SelectItem value="revoked">已撤销</SelectItem>
           </SelectGroup></SelectContent>
         </Select>
-      </div>}
-    </FrameHeader>
+        </div>
+        <Button type="button" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
+      </div>
+    </div>
     <FramePanel className="p-0">
       <DataGrid table={table} recordCount={rows.length} tableLayout={{ width: 'auto' }}
         emptyMessage={hosts.length ? <EmptyState icon={<Search />} title="没有匹配的电脑" desc="调整搜索词或连接状态后再试。"

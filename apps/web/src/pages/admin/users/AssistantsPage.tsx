@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { Bot, Search, X } from 'lucide-react'
+import { Bot, Search, X, Monitor, CircleCheck, Share2, Wifi, WifiOff, ArrowUpCircle } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
-import { EmptyState, PageHead } from '@/components/layout'
+import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
-import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header'
+import { Card, CardContent } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
 import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll-area'
 import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
-import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameHeader, FramePanel } from '@/components/reui/frame'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -18,7 +19,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ComputersTab, AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
-import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
+import { acpUpgradeState, assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
 import { assistantDeepLinkAction } from './assistantDeepLink'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
@@ -90,7 +91,7 @@ export function AssistantsPage() {
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   const permissionDenied = errorStatus === 401 || errorStatus === 403
   return <div className="flex flex-col gap-4">
-    <PageHead title="助手管理" />
+    <h1 className="sr-only">助手管理</h1>
     {(error || invalid) && <Alert variant="destructive">
       <AlertTitle>{permissionDenied ? '无权访问助手资源' : error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{permissionDenied
@@ -131,42 +132,42 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
   const columns = useMemo<ColumnDef<DataGridFeatures, AssistantRow>[]>(() => [
     {
       id: 'assistant',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="助手名称 / ID" className="w-full justify-start" />,
+      header: '助手名称 / ID',
       meta: { headerClassName: 'text-left', cellClassName: 'min-w-44 whitespace-normal wrap-anywhere' },
       cell: ({ row }) => <div className="flex items-center gap-3">
         <IconTile size="sm" aria-hidden><Bot /></IconTile>
         <div className="flex min-w-0 max-w-52 flex-col gap-0.5">{workspace.sharingEnabled && !row.original.offline
           ? <a className="font-medium text-primary hover:underline" title="在数字员工中对话" href={'/digital-employee?agent=' + encodeURIComponent(row.original.id)}>{row.original.name}</a>
-          : <p className="font-medium">{row.original.name}</p>}<p className="font-mono text-xs text-muted-foreground">{row.original.id}</p></div>
+          : <p className="font-medium">{row.original.name}</p>}<p className="text-xs text-muted-foreground">{row.original.id}</p></div>
       </div>,
     },
     {
       id: 'preset',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="Agent" className="w-full justify-center" />,
+      header: 'Agent',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-28 max-w-44 text-center whitespace-normal wrap-anywhere' },
       cell: ({ row }) => <div className="flex flex-col gap-0.5">{row.original.preset}{row.original.model && <p className="text-xs text-muted-foreground">{row.original.model}</p>}</div>,
     },
     {
       id: 'location',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="所属电脑" className="w-full justify-center" />,
+      header: '所属电脑',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-32 max-w-48 text-center whitespace-normal wrap-anywhere' },
       cell: ({ row }) => row.original.location,
     },
     {
       id: 'enabled',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="启用" className="w-full justify-center" />,
+      header: '启用',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
       cell: ({ row }) => <AcpEnableControl agentId={row.original.id} readOnly={!row.original.canManage} />,
     },
     {
       id: 'sharing',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="共享" className="w-full justify-center" />,
+      header: '共享',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
       cell: ({ row }) => row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light" title="同事共享的助手：可以在「数字员工」里与它对话">已共享</Badge>,
     },
     {
       id: 'actions',
-      header: ({ column }) => <DataGridColumnHeader column={column} title="操作" className="w-full justify-center" />,
+      header: '操作',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-56 text-center whitespace-normal' },
       cell: ({ row }) => <AcpRowActions key={workspace.revision} agentId={row.original.id} />,
     },
@@ -192,17 +193,14 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       <TabsTrigger value="assistants">我的助手</TabsTrigger>
       <TabsTrigger value="hosts">我的电脑</TabsTrigger>
     </TabsList>
+    <ResourceSummary workspace={workspace} computers={tab === 'hosts'} />
     <TabsContent value="hosts" className="min-w-0">
       <ComputersTab onCreated={() => { clear(); setTab('assistants') }} />
     </TabsContent>
     <TabsContent value="assistants" className="min-w-0">
       <Frame spacing="sm">
-        <FrameHeader className="gap-3">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <FrameTitle role="heading" aria-level={2}>助手列表 · {workspace.agents.length}</FrameTitle>
-            <FrameDescription>管理电脑、Agent 与启用状态{workspace.sharingEnabled && '，点击已启用的助手名称开始对话'}</FrameDescription>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="py-2">
+          <div className="flex flex-wrap items-center justify-end gap-3">
             <div className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-2 sm:flex-nowrap">
               <InputGroup className="min-w-0 max-w-sm flex-1 basis-56">
                 <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
@@ -217,7 +215,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
             </div>
             <AcpWorkspaceActions onCreated={clear} initialMode={initialAction === 'create' ? 'create' : null} onInitialModeHandled={onInitialActionHandled} />
           </div>
-        </FrameHeader>
+        </div>
         <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>
         <FramePanel className="p-0">
           <DataGrid
@@ -234,4 +232,45 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       </Frame>
     </TabsContent>
   </Tabs>
+}
+
+function ResourceSummary({ workspace, computers }: { workspace: AcpWorkspaceView; computers: boolean }) {
+  const { hosts, nodes, daemon } = workspace
+  const total = hosts.length
+  const online = hosts.filter(host => nodes[host.id]?.state === 'online').length
+  const offline = hosts.filter(host => nodes[host.id]?.state === 'offline').length
+  const upgrades = hosts.filter(host => {
+    const status = acpUpgradeState(daemon, nodes[host.id])
+    return host.os === 'windows' && status.visible && !status.busy
+  }).length
+  const assistants = assistantRows(workspace, '', 'all')
+  const count = assistants.length
+  const metrics = computers ? [
+    { icon: Monitor, label: '电脑总数', value: total, hint: '已登记的电脑' },
+    { icon: Wifi, label: '当前在线', value: online, total },
+    { icon: WifiOff, label: '离线电脑', value: offline, total },
+    { icon: ArrowUpCircle, label: '可升级', value: upgrades, total },
+  ] : [
+    { icon: Bot, label: '助手总数', value: count, hint: '含同事共享的助手' },
+    { icon: CircleCheck, label: '已启用', value: assistants.filter(row => !row.offline).length, total: count },
+    { icon: Share2, label: '已共享', value: assistants.filter(row => row.shared).length, total: count },
+    { icon: Monitor, label: '在线电脑', value: online, total },
+  ]
+  return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={computers ? '电脑概览' : '助手概览'}>
+    {metrics.map(({ icon: Icon, label, value, total, hint }) => {
+      const percent = total ? Math.round(value * 100 / total) : 0
+      return <Card key={label} size="sm">
+        <CardContent className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center justify-between gap-1 text-sm text-muted-foreground">
+            {label}<Icon className="size-4" aria-hidden />
+          </div>
+          <div className="flex items-baseline justify-between gap-1 tabular-nums">
+            <span className="text-2xl font-semibold">{value}</span>
+            {total !== undefined && <span className="text-xs text-muted-foreground">{total ? percent + '%' : '—'}</span>}
+          </div>
+          {hint ? <span className="text-xs text-muted-foreground">{hint}</span> : <Progress aria-label={label + '占比'} value={percent} />}
+        </CardContent>
+      </Card>
+    })}
+  </div>
 }

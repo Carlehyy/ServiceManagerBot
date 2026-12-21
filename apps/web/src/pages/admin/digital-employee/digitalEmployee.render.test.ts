@@ -469,7 +469,7 @@ describe('对话区', () => {
   })
 
   it('排队消息显示在输入区上方并说明何时发出；移除与编辑入口齐全', () => {
-    const running = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '下一条', queuedText: '排队的这一条', onQueue: noop, onEditQueued: noop, onRemoveQueued: noop }))
+    const running = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '下一条', queue: [{ clientMessageId: 'queue-id', text: '排队的这一条' }], onQueue: noop, onEditQueued: noop, onRemoveQueued: noop }))
     expect(running).toContain('aria-label="排队发送的消息"')
     expect(running).toContain('本轮结束后自动发送')
     expect(running).toContain('排队的这一条')
@@ -480,21 +480,20 @@ describe('对话区', () => {
     expect(running).not.toMatch(/<textarea[^>]*id="employee-message"[^>]*disabled=""/)
 
     // 本轮被停止：如实说明这一条不会自动发出。
-    const stopped = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'interrupted' }, messages: [user, { ...reply, text: '', status: 'interrupted' }], asks: [], notice: null, askHistory: [], draft: '', queuedText: '排队的这一条', onRemoveQueued: noop }))
-    expect(stopped).toContain('上一轮没有正常结束，这一条不会自动发送')
+    const stopped = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'interrupted' }, messages: [user, { ...reply, text: '', status: 'interrupted' }], asks: [], notice: null, askHistory: [], draft: '', queue: [{ clientMessageId: 'queue-id', text: '排队的这一条' }], onRemoveQueued: noop }))
+    expect(stopped).toContain('继续发送')
     // 本轮正常结束：马上发出。
-    const done = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '', queuedText: '排队的这一条', onRemoveQueued: noop }))
+    const done = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '', queue: [{ clientMessageId: 'queue-id', text: '排队的这一条' }], onRemoveQueued: noop }))
     expect(done).toContain('等待发送')
   })
 
-  it('接续上下文的说明挂在对应的那条回复下方，本轮结束后仍在；授权提示只在运行中显示', () => {
+  it('已完成的回复不显示接续说明和耗时', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '',
       continuations: { a1: '已为助手接续此前 6 轮对话的上下文' },
     }))
-    const row = html.slice(html.indexOf('data-message-id="a1"'), html.indexOf('data-message-id="ask-') > -1 ? html.indexOf('data-message-id="ask-') : undefined)
-    expect(row).toContain('已为助手接续此前 6 轮对话的上下文')
-    expect(html.match(/已为助手接续此前 6 轮对话的上下文/g)).toHaveLength(1)
+    expect(html).not.toContain('已为助手接续')
+    expect(html).not.toContain('已完成，用时')
   })
 
   it('紧凑顶栏与窄屏操作齐全，消息区占满余量且不再整列居中', () => {

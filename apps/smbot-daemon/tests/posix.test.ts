@@ -8,6 +8,14 @@ import { listDirs } from "../src/dirs.js"
 import { parseDirectoryPage } from "../../smbot/src/agent/acp/directories.js"
 
 describe("POSIX 目标机", () => {
+  it.skipIf(process.platform === "win32")("传递本地模型列表并拒绝空项与命令行选项", () => {
+    const env = { SMBOT_ACP_DEEPSEEK: process.execPath, DSH_ACP_MODELS: "model-a, model-b,model-a" }
+    expect(posixLaunch("deepseek", env).args).toEqual(["--models", "model-a,model-b"])
+    for (const value of ["--host", "a,,b"]) {
+      expect(() => posixLaunch("deepseek", { ...env, DSH_ACP_MODELS: value })).toThrow()
+    }
+  })
+
   it.skipIf(process.platform === "win32")("检测和启动使用同一个可执行文件，拒绝相对路径", () => {
     const env = { PATH: ".", SMBOT_ACP_ZCODE: process.execPath, SMBOT_ACP_CODEAGENT: "./codeagent" }
     expect(inspectPosix(env).installed).toEqual(["zcode"])

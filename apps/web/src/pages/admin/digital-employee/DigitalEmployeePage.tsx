@@ -160,7 +160,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           runtimeError={stream.runtimeError}
           sendError={stream.sendError}
           draft={stream.draft}
-          queuedText={stream.queuedText}
+          queue={stream.queue} onResumeQueue={stream.resumeQueue}
           sending={stream.sending}
           cancelling={stream.cancelling}
           creating={stream.creating}
@@ -197,8 +197,8 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onDraftChange={(value: string) => updateDraft(stream.currentDraftKey, value)}
           onSend={() => { void stream.sendMessage() }}
           onQueue={stream.queueMessage}
-          onEditQueued={() => { if (!stream.editQueued()) toast('输入框里还有没发出的内容，先发送或清空它再编辑') }}
-          onRemoveQueued={() => stream.removeQueued()}
+          onEditQueued={item => void stream.removeQueued(item, true)}
+          onRemoveQueued={item => void stream.removeQueued(item)}
           onCancel={() => { void stream.cancelConversation() }}
           onAnswerAsk={(ask, answers) => { void stream.answerAsk(ask, answers) }}
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}

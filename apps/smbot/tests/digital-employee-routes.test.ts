@@ -294,7 +294,7 @@ const list = async (f: Awaited<ReturnType<typeof start>>, agentId?: string): Pro
 }
 
 describe("数字员工路由：会话列表的最近文本与已结束回复", () => {
-  it("生成中的回复不算已结束：列表带着正在生成的文本，lastReplyId 仍是上一条已结束的回复；完成、失败、停止后换成它", async () => {
+  it("生成中的回复不算已结束：列表不泄露生成中的文本，lastReplyId 仍是上一条已结束的回复；完成、失败、停止后换成它", async () => {
     const connection = new FakeConnection()
     let prompts = 0
     let release!: () => void
@@ -330,9 +330,9 @@ describe("数字员工路由：会话列表的最近文本与已结束回复", (
       expect(f.store.messages(conversationId).at(-1)?.status).toBe("running")
       expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "继续整理第二周", lastReplyId: firstReply.id })])
 
-      // 正文开始生成后，最近文本跟着变成正在生成的文本；lastReplyId 仍是第一条回复。
+      // 正文开始生成后，仍显示用户提问；lastReplyId 仍是第一条回复。
       emit("正在整理第二周……")
-      expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "正在整理第二周……", lastReplyId: firstReply.id })])
+      expect(await list(f)).toEqual([expect.objectContaining({ status: "running", preview: "继续整理第二周", lastReplyId: firstReply.id })])
 
       // 第二轮完成：两个字段都换成第二条回复。
       release()
@@ -407,7 +407,7 @@ describe("数字员工路由：会话列表的最近文本与已结束回复", (
 })
 
 describe("数字员工路由：发送与事件", () => {
-  it("回复正文边生成边显示：正文分批到达时写入进度事件，结束后写入完整回复", async () => {
+  it("分段内容只在结束后写入一次完整回复", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText }) => {
       emitText("第一段")
@@ -426,14 +426,12 @@ describe("数字员工路由：发送与事件", () => {
         .map(event => (event.payload as { content?: string; status?: string }))
         .filter(payload => payload.status === "running" && payload.content)
         .map(payload => payload.content)
-      // 节流间隔内的第二次进度会合并；至少能看到一次运行中的进度，且不是空正文。
-      expect(contents.length).toBeGreaterThanOrEqual(1)
-      expect(contents.every(content => content === "第一段" || content === "第一段第二段")).toBe(true)
+      expect(contents).toEqual([])
       expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "第一段第二段", status: "complete" })
     } finally { await f.close() }
   })
 
-  it("回复生成过程中被停止：保留停止前已经生成的内容，原因记在提示事件里", async () => {
+  it("回复生成过程中被停止：不展示未完成的内容，原因记在提示事件里", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText, signal }) => {
       emitText("已经写好的内容")
@@ -448,7 +446,7 @@ describe("数字员工路由：发送与事件", () => {
       await new Promise(resolve => setTimeout(resolve, 900))
       expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, {})).statusCode).toBe(200)
       await f.waitForRun(conversationId)
-      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "已经写好的内容", status: "interrupted" })
+      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "本轮已停止", status: "interrupted" })
       expect(f.store.get(conversationId, OWNER.id)?.status).toBe("interrupted")
       expect(f.store.events(conversationId, 0).some(event => event.type === "error" && (event.payload as { error?: string }).error === "本轮已停止")).toBe(true)
     } finally { await f.close() }
@@ -546,7 +544,7 @@ describe("数字员工路由：发送与事件", () => {
     }
   })
 
-  it("同一 clientMessageId 重放返回原消息，不会重复开跑；本轮未结束时发送新消息返回 409", async () => {
+  it("同一 clientMessageId 重放返回原消息，不会重复开跑；本轮未结束时按优先级排队并可移除", async () => {
     const connection = new FakeConnection()
     let release!: () => void
     let prompts = 0
@@ -568,20 +566,65 @@ describe("数字员工路由：发送与事件", () => {
       expect((replay.json() as { message: { id: string } }).message.id).toBe((first.json() as { message: { id: string } }).message.id)
       expect(connection.prompts).toHaveLength(1)
 
-      // 本轮还在运行：换了幂等键的新消息被拒，且没有落库。
-      const busy = await send("cmid-replay-02", "第二条")
-      expect(busy.statusCode).toBe(409)
-      expect(busy.json()).toMatchObject({ ok: false })
+      await send("cmid-replay-02", "第二条")
+      await send("cmid-replay-02", "第二条")
+      await send("cmid-replay-03", "第三条")
+      await send("cmid-replay-04", "撤回")
+      await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-replay-05", text: "优先", mode: "first" })
+      expect((await f.patch(`${CONVERSATIONS}/${conversationId}`, { removeQueued: "cmid-replay-04" })).statusCode).toBe(200)
+      expect(f.store.queue(conversationId).map(q => q.text)).toEqual(["优先", "第二条", "第三条"])
       expect(f.store.messages(conversationId)).toHaveLength(2)
-
       release()
       await f.waitForRun(conversationId)
+      expect(connection.prompts).toEqual(["你好", "优先", "第二条", "第三条"])
+      expect(f.store.queue(conversationId)).toEqual([])
       expect((await send("cmid-replay-02", "第二条")).statusCode).toBe(200)
-      expect(f.store.messages(conversationId)).toHaveLength(4)
-      await f.waitForRun(conversationId)
+      expect(f.store.messages(conversationId)).toHaveLength(8)
     } finally {
       await f.close()
     }
+  })
+
+  it("停止后保留队列，重放不改变顺序，只有当前队首可以恢复", async () => {
+    const first = new FakeConnection()
+    first.script = ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(new AcpError(ACP_ERROR.ABORTED)), { once: true })
+    })
+    const f = await start({ connections: [first] })
+    try {
+      const id = await f.createConversation()
+      const url = `${CONVERSATIONS}/${id}/messages`
+      const send = (text: string, mode = "tail") => f.post(url, { text, clientMessageId: "queued-id-" + text, mode })
+      await send("A")
+      await send("B")
+      await send("C")
+      await f.post(`${CONVERSATIONS}/${id}/cancel`, {})
+      await f.waitForRun(id)
+      await send("C", "first")
+      expect((await f.get(url)).json().queue.map((q: { text: string }) => q.text)).toEqual(["B", "C"])
+      expect((await f.post(url, { resume: "queued-id-C" })).statusCode).toBe(409)
+      expect((await f.post(url, { resume: "queued-id-B" })).statusCode).toBe(200)
+      await f.waitForRun(id)
+      expect(f.store.messages(id).filter(m => m.role === "user").map(m => m.content)).toEqual(["A", "B", "C"])
+    } finally { await f.close() }
+  })
+
+  it("立即插入先停止当前运行，处理插入消息后按原序接着执行", async () => {
+    const first = new FakeConnection()
+    first.script = ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(new AcpError(ACP_ERROR.ABORTED)), { once: true })
+    })
+    const f = await start({ connections: [first] })
+    try {
+      const id = await f.createConversation()
+      const send = (text: string, mode = "tail") => f.post(`${CONVERSATIONS}/${id}/messages`, { text, clientMessageId: "queue-id-" + text, mode })
+      await send("A")
+      await send("B")
+      await send("C", "now")
+      await f.waitForRun(id)
+      expect(f.store.messages(id).filter(m => m.role === "user").map(m => m.content)).toEqual(["A", "C", "B"])
+      expect(f.store.messages(id)[1]?.status).toBe("interrupted")
+    } finally { await f.close() }
   })
 
   it("事件分页：每页最多 200 条，hasMore 表示还有下一页；after=latest 只定位游标", async () => {

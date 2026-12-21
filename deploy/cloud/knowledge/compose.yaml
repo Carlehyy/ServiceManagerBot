@@ -1,0 +1,96 @@
+name: smbot-knowledge
+x-common: &common
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+    options: {max-size: "5m", max-file: "2"}
+services:
+  postgres:
+    <<: *common
+    image: paradedb/paradedb:v0.25.11-pg17@sha256:78d65750f0f88a56548526201bcab9910f83b90fe929cdbf979890f3f80b0f95
+    mem_limit: 384m
+    cpus: 1
+    environment:
+      POSTGRES_DB: knowledge
+      POSTGRES_USER: knowledge
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "knowledge"]
+      interval: 5s
+      retries: 20
+  redis:
+    <<: *common
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?}"]
+    mem_limit: 96m
+    volumes: [cache:/data]
+  docreader:
+    <<: *common
+    image: &reader wechatopenai/weknora-docreader:v0.9.0@sha256:8c71ec3cc2e291829c3938d2c7dc5f921c1d10551c8774bf844c83bc4aa3cb84
+    mem_limit: 640m
+    cpus: 1
+    environment:
+      GRPC_AUTH_TOKEN: ${GRPC_AUTH_TOKEN:?}
+      DOCREADER_GRPC_MAX_WORKERS: 1
+      DOCREADER_GRPC_MAX_FILE_SIZE_MB: 10
+      OMP_NUM_THREADS: 1
+  embed:
+    <<: *common
+    image: *reader
+    mem_limit: 384m
+    cpus: 1
+    entrypoint: [python, /model/embed.py]
+    environment:
+      PYTHONPATH: /model/lib
+      OPENBLAS_NUM_THREADS: 1
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - ./model.onnx:/model/model.onnx:ro
+      - ./tokenizer.json:/model/tokenizer.json:ro
+      - ./lib:/model/lib:ro
+      - ./embed.py:/model/embed.py:ro
+  knowledge:
+    <<: *common
+    image: wechatopenai/weknora-app:v0.9.0@sha256:25b20959b7456f7842ef55ed4feff3694dbd0c6f8af4117c1fb3c5dec6bdf14d
+    mem_limit: 448m
+    cpus: 1
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+      embed: {condition: service_started}
+      docreader: {condition: service_started}
+    env_file: .env
+    environment:
+      DB_DRIVER: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: knowledge
+      DB_NAME: knowledge
+      AUTO_MIGRATE: "true"
+      REDIS_ADDR: redis:6379
+      REDIS_DB: 0
+      RETRIEVE_DRIVER: postgres
+      DOCREADER_ADDR: docreader:50051
+      DOCREADER_TRANSPORT: grpc
+      STORAGE_TYPE: local
+      LOCAL_STORAGE_BASE_DIR: /data/files
+      SSRF_WHITELIST_EXTRA: embed
+      GOMAXPROCS: 2
+      GOMEMLIMIT: 300MiB
+      WEKNORA_ASYNQ_CORE_CONCURRENCY: 2
+      WEKNORA_ASYNQ_POSTPROCESS_CONCURRENCY: 1
+      WEKNORA_ASYNQ_ENRICHMENT_CONCURRENCY: 1
+      WEKNORA_SANDBOX_DOCKER_ENABLED: "false"
+    volumes: [files:/data/files]
+    networks: [default, bot]
+networks:
+  default: {internal: true}
+  bot:
+    external: true
+    name: smbot-cloud_default
+volumes:
+  db:
+  files:
+  cache:

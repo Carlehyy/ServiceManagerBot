@@ -11,7 +11,7 @@ import {
   loadDigitalEmployeeConversationSnapshot,
   renameDigitalEmployeeConversation,
   resolveDigitalEmployeeMessageRequest,
-  sendDigitalEmployeeMessage,
+  sendDigitalEmployeeMessage, takeQueuedMessage, type QueueItem, type QueueMode,
   type DigitalEmployeeAsk,
   type DigitalEmployeeConversation,
   type DigitalEmployeeEvent,
@@ -32,7 +32,6 @@ import {
   loadFreshEmployeeSnapshot,
   moveEmployeeDraft,
   normalizeEmployeeReadPosition,
-  setEmployeeQueue,
 } from './digitalEmployeeController'
 import { buildConversationTranscript, employeeConversationNotices, hasOtherActiveEmployeeConversation, isConversationActive, isContinuationNotice, mergeEmployeeMessage, upsertEmployeeAsk, type EmployeeConversationNotice } from './digitalEmployeeFlow'
 import { firstUnread } from './employeeInbox'
@@ -48,14 +47,6 @@ const OTHER_ACTIVE_REFRESH_MS = 5_000
 /** 只有桌面主动操作默认恢复输入焦点；移动端如果已在输入，则由发送流程单独保留焦点。 */
 export function shouldFocusComposerOnOpen(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches
-}
-
-/** 发送目标：缺省是当前选中的会话；排队消息与名册上的「新会话」会指定别的目标。 */
-export interface EmployeeSendTarget {
-  agentId: string
-  conversationId: string
-  /** 这一条是从排队条里发出来的：文字取自排队键，发送失败时放回输入框而不是继续自动重试。 */
-  fromQueue?: boolean
 }
 
 /**
@@ -137,7 +128,11 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const selectedConversationStatus = selectedConversation?.status ?? null
   const currentDraftKey = employeeDraftKey(selectionRef.current.agentId, selectionRef.current.conversationId)
   const draft = drafts[currentDraftKey] ?? ''
-  const queuedText = selectedConversationId ? employeeQueueText(drafts, selectedConversationId) : ''
+  const [pending, setPending] = useState<{ id: string; items: QueueItem[] }>()
+  const queued = pending?.id === selectedConversationId ? pending?.items ?? [] : []
+  // 旧版未发出的单条消息只供手动取回，避免刷新后重复执行。
+  const legacy = selectedConversationId ? employeeQueueText(drafts, selectedConversationId) : ''
+  const queue = legacy ? [...queued, { clientMessageId: '', text: legacy }] : queued
   const storedReadId = selectedConversationId ? positionsRef.current[selectedConversationId] ?? '' : ''
   const viewReadId = normalizeEmployeeReadPosition(messages, storedReadId, messagesCompleteRef.current)
   const conversationPositions = selectedConversationId && viewReadId !== storedReadId
@@ -288,6 +283,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
             if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
             messagesRef.current = accepted.messages
             messagesCompleteRef.current = true
+            setPending({ id: snapshotId, items: accepted.queue ?? [] })
             setMessagesState(accepted.messages)
             setAsks(accepted.asks)
             setAskHistory(accepted.askHistory)
@@ -383,6 +379,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         failed = false
         shouldPoll = isConversationActive(result.status)
         eventCursorRef.current = result.lastEventId
+        setPending({ id, items: result.queue ?? [] })
         consumeEvents(id, result.events)
         if (selectionRef.current.conversationId === id && result.status !== 'waiting_input') setAsks([])
         updateConversationStatus(id, result.status)
@@ -475,13 +472,11 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   }, [acceptCreatedConversation])
 
   /** 没有会话时先创建并迁移草稿；每份失败草稿独立保留幂等键，切换或改写不影响重试。 */
-  const sendMessage = useCallback(async (suggestion?: string, target?: EmployeeSendTarget) => {
-    const origin = target ? { agentId: target.agentId, conversationId: target.conversationId } : selectionRef.current
-    const restoreComposerFocus = !target && (shouldFocusComposerOnOpen() || document.activeElement?.id === 'employee-message')
-    const sourceKey = target?.fromQueue && target.conversationId
-      ? employeeQueueKey(target.conversationId)
-      : employeeDraftKey(origin.agentId, origin.conversationId)
-    const text = (suggestion ?? draftsRef.current[sourceKey] ?? '').trim()
+  const sendMessage = useCallback(async (suggestion?: string, mode: QueueMode = 'tail', resume?: QueueItem) => {
+    const origin = selectionRef.current
+    const restoreComposerFocus = shouldFocusComposerOnOpen() || document.activeElement?.id === 'employee-message'
+    const sourceKey = employeeDraftKey(origin.agentId, origin.conversationId)
+    const text = (resume?.text ?? suggestion ?? draftsRef.current[sourceKey] ?? '').trim()
     let conversation = conversationsRef.current.find(item => item.id === origin.conversationId) ?? null
     const agent = agentsRef.current.find(item => item.id === origin.agentId)
     if (!origin.agentId || !text || sendingRef.current || creatingRef.current || employeeAgentBlock(agent) !== null) return
@@ -489,7 +484,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       setSendError('当前会话不可用，请刷新列表后重试')
       return
     }
-    if (conversation && isConversationActive(conversation.status)) return
+
 
     sendingRef.current = true
     setSending(true)
@@ -515,26 +510,21 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       if (!conversation) return
       const { id } = conversation
       const requestKey = JSON.stringify([id, text])
-      const request = resolveDigitalEmployeeMessageRequest(messageRequestsRef.current[requestKey] ?? null, id, text)
+      const request = resume ? { ...resume, conversationId: id } : resolveDigitalEmployeeMessageRequest(messageRequestsRef.current[requestKey] ?? null, id, text)
       messageRequestsRef.current[requestKey] = request
       try {
-        const result = await sendDigitalEmployeeMessage(id, { clientMessageId: request.clientMessageId, text: request.text })
+        const result = await sendDigitalEmployeeMessage(id, { clientMessageId: request.clientMessageId, text: request.text, mode, resume: resume?.clientMessageId })
         if (messageRequestsRef.current[requestKey] === request) delete messageRequestsRef.current[requestKey]
-        if (selectionRef.current.conversationId === id) applyMessages(current => mergeEmployeeMessage(current, result.message))
+        if (selectionRef.current.conversationId === id) {
+          setPending({ id, items: result.queue ?? [] })
+          const message = result.message
+          if (message) applyMessages(current => mergeEmployeeMessage(current, message))
+        }
         const targetKey = employeeDraftKey(conversation.agentId, id)
-        updateDrafts(current => clearSentEmployeeDraft(current, [sourceKey, targetKey], text))
-        const started = result.conversation ?? conversation
-        saveConversation({ ...started, status: 'running' })
+        if (!resume) updateDrafts(current => clearSentEmployeeDraft(current, [sourceKey, targetKey], text))
+        if (result.conversation) saveConversation(result.conversation)
       } catch (reason: unknown) {
         if (selectionRef.current.conversationId === id) setSendError(digitalEmployeeErrorMessage(reason, '消息发送失败，请检查网络后重试'))
-        if (target?.fromQueue) {
-          // 排队的那一条没有发出去：放回输入框（输入框里已有别的内容时仍留在排队条里），不再自动重试。
-          const composerKey = employeeDraftKey(origin.agentId, id)
-          updateDrafts(current => {
-            if (current[composerKey]?.trim()) return current
-            return { ...clearEmployeeDrafts(current, [sourceKey]), [composerKey]: text }
-          })
-        }
       }
     } finally {
       sendingRef.current = false
@@ -542,28 +532,8 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [acceptCreatedConversation, applyMessages, saveConversation, updateDrafts])
 
-  /**
-   * 排队消息在本轮正常结束后自动发出。只在当前显示的会话里判断：看得到最后一条回复是不是完整的；
-   * 失败或被停止的一轮不自动接着发，留给用户决定。发送期间不重入，发送失败时文字已回到输入框。
-   */
-  useEffect(() => {
-    const id = selectedConversationId
-    const agentId = selectedAgent?.id
-    if (!id || !agentId || sending || creating || displayedConversationId !== id || readyConversationId !== id) return
-    if (snapshotInFlightRef.current || snapshotRefreshError || !messagesCompleteRef.current) return
-    if (!queuedText || !selectedConversation || isConversationActive(selectedConversation.status)) return
-    const lastReply = [...messages].reverse().find(message => message.role === 'assistant')
-    if (!lastReply || lastReply.status !== 'complete') return
-    void sendMessage(queuedText, { agentId, conversationId: id, fromQueue: true })
-  }, [creating, displayedConversationId, messages, queuedText, readyConversationId, selectedAgent?.id, selectedConversation, selectedConversationId, sendMessage, sending, snapshotRefreshError])
-
-  const queueMessage = useCallback(() => {
-    const id = selectionRef.current.conversationId
-    const text = (draftsRef.current[employeeDraftKey('', id)] ?? '').trim()
-    if (!id || !text) return
-    const composerKey = employeeDraftKey('', id)
-    updateDrafts(current => ({ ...setEmployeeQueue(current, id, text), [composerKey]: '' }))
-  }, [updateDrafts])
+  const queueMessage = (mode: QueueMode = 'tail') => { void sendMessage(undefined, mode) }
+  const resumeQueue = () => { if (queued[0]) void sendMessage(undefined, 'tail', queued[0]) }
 
   /** 把当前会话整段复制成可粘贴的文本。没有可带的正文时不写剪贴板；结果交给页面提示。 */
   const copyConversation = useCallback(async (): Promise<'copied' | 'empty' | 'failed'> => {
@@ -575,21 +545,33 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     return (await copyText(text)) ? 'copied' : 'failed'
   }, [])
 
-  /** 把排队的一条放回输入框继续编辑；输入框里已经有内容时不动，由调用方提示。 */
-  const editQueued = useCallback((): boolean => {
+  const removeQueued = async (item: QueueItem, edit = false) => {
     const id = selectionRef.current.conversationId
-    if (!id) return false
-    const composerKey = employeeDraftKey('', id)
-    if (draftsRef.current[composerKey]?.trim()) return false
-    const text = employeeQueueText(draftsRef.current, id)
-    if (!text) return false
-    updateDrafts(current => ({ ...clearEmployeeDrafts(current, [employeeQueueKey(id)]), [composerKey]: text }))
-    return true
-  }, [updateDrafts])
-
-  const removeQueued = useCallback((conversationId: string = selectionRef.current.conversationId) => {
-    updateDrafts(current => clearEmployeeDrafts(current, [employeeQueueKey(conversationId)]))
-  }, [updateDrafts])
+    if (!id || sendingRef.current) return
+    const key = employeeDraftKey('', id)
+    if (edit && draftsRef.current[key]?.trim()) {
+      setSendError('请先发送或清空输入框，再编辑排队消息')
+      return
+    }
+    sendingRef.current = true
+    setSending(true)
+    try {
+      if (item.clientMessageId) {
+        const result = await takeQueuedMessage(id, item.clientMessageId)
+        if (selectionRef.current.conversationId === id) setPending({ id, items: result.queue })
+      } else updateDrafts(current => clearEmployeeDrafts(current, [employeeQueueKey(id)]))
+      if (edit) updateDrafts(current => ({ ...current, [key]: [current[key], item.text].filter(Boolean).join('\n') }))
+      setSendError(null)
+    } catch (reason) {
+      if (selectionRef.current.conversationId === id) {
+        setSendError(digitalEmployeeErrorMessage(reason, '操作失败，请重试'))
+        requestSnapshot('preserve')
+      }
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
 
   const answerAsk = useCallback(async (ask: DigitalEmployeeAsk, answers: string[][]) => {
     const id = selectedConversationId
@@ -695,7 +677,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     selectedConversationStatus,
     currentDraftKey,
     draft,
-    queuedText,
+    queue,
     conversationPositions,
     creating,
     sending,
@@ -712,7 +694,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     createConversation,
     sendMessage,
     queueMessage,
-    editQueued,
+    resumeQueue,
     removeQueued,
     copyConversation,
     notices,

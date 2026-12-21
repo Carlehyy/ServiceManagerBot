@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS digital_employee_conversations (
   status TEXT NOT NULL DEFAULT 'idle', created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_de_conversation_owner_updated ON digital_employee_conversations(owner_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS digital_employee_queue (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL, content TEXT NOT NULL, priority INTEGER NOT NULL,
+  UNIQUE(conversation_id, client_id)
+);
 CREATE TABLE IF NOT EXISTS digital_employee_messages (
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   client_message_id TEXT, role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,
@@ -267,7 +273,7 @@ export class DigitalEmployeeStore {
   delete(id: string, ownerId: number): boolean {
     return this.transaction(() => {
       if (Number(this.db.prepare("DELETE FROM digital_employee_conversations WHERE id=? AND owner_id=?").run(id, ownerId).changes) === 0) return false
-      for (const table of ["digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
+      for (const table of ["digital_employee_queue", "digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE conversation_id=?`).run(id)
       }
       return true
@@ -285,6 +291,30 @@ export class DigitalEmployeeStore {
     return row?.id ?? 0
   }
 
+  queue(id: string): { clientMessageId: string; text: string }[] {
+    return this.db.prepare(`SELECT client_id AS clientMessageId, content AS text FROM digital_employee_queue
+      WHERE conversation_id=? ORDER BY priority DESC, CASE WHEN priority>0 THEN -seq ELSE seq END`)
+      .all(id) as { clientMessageId: string; text: string }[]
+  }
+
+  enqueue(id: string, key: string, text: string, mode: "tail" | "first" | "now") {
+    return this.transaction(() => {
+      if (this.findClientMessage(id, key) || this.queue(id).some(item => item.clientMessageId === key)) return "duplicate"
+      if (this.queue(id).length >= 20) return "full"
+      this.db.prepare("INSERT INTO digital_employee_queue(conversation_id,client_id,content,priority) VALUES(?,?,?,?)")
+        .run(id, key, text, mode === "tail" ? 0 : mode === "first" ? 1 : 2)
+      return "added"
+    })
+  }
+
+  removeQueued(id: string, key: string) {
+    return this.db.prepare("DELETE FROM digital_employee_queue WHERE conversation_id=? AND client_id=?").run(id, key).changes === 1
+  }
+
+  completed(id: string) {
+    return this.messageById(id)?.status === "complete"
+  }
+
   /**
    * 发送消息的开跑写入：用户消息、两条消息事件、「运行中」的助手回复与会话状态在同一事务里落库。
    * 幂等重放与「会话是否仍在运行」的判断都在事务内：同一 clientMessageId 只开跑一次，
@@ -296,6 +326,8 @@ export class DigitalEmployeeStore {
       const prior = this.findClientMessage(conversationId, clientMessageId)
       if (prior) return { kind: "replayed", userMessage: prior }
       if (this.isConversationActive(conversationId)) return { kind: "busy" }
+      // 出队与消息写入共用事务，失败时原队列仍可恢复。
+      this.removeQueued(conversationId, clientMessageId)
       // 只在首条消息到达时替换默认标题，保留显式命名和后续轮次的标题。
       const title = Array.from(singleLine(attachmentSummary(text))).slice(0, 36).join("")
       this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'

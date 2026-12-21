@@ -53,3 +53,14 @@ Caddy 与后台共用网络命名空间，代理到 `127.0.0.1:3111`。后台可
 - DeepSeek Harness 从 `state/agent/.dsh/cordis.patch.yml` 加载 MiniMax 的 OpenAI Chat Completions 接入地址和模型目录。`model.env` 指定默认模型，`secrets/minimax-api-key` 保存模型密钥。更新时同步修改目录与默认模型，用当前 `deployed-image` 对 `daemon` 执行 `docker compose -p smbot-cloud up -d --force-recreate daemon`。
 - 配对身份、SQLite、日志和工作区分别保存在 `state/` 的子目录下。提示词和模板位于 Compose 的同名卷。升级前保护配置、密钥和运行数据的备份，数据库格式变更时按对应发布说明检查回退兼容性。
 - 若候选容器启动检查失败，脚本会重新用上一版健康镜像启动同一个 Compose 项目。若首次部署失败，脚本会停止候选容器，便于检查日志后重试。`deployed-image` 记录最近通过检查的镜像。发布脚本和 Compose 定义由服务器管理员管理，仓库里的这两个文件有变更时，先在服务器上同步相应文件，再运行 Actions。
+
+## 多模型与知识治理
+
+Linux 上使用安装器生成的单一 MiniMax 配置时，先用该账号逐个验证文本请求。备份部署目录中的 model.env 和 state/agent/.dsh/cordis.patch.yml，再运行 `bash deploy/cloud/models.sh 默认模型 其他模型…`，第一个参数须与当前默认值一致。脚本同步生成提供商配置与 DSH_ACP_MODELS，重建 Daemon 后生效。多台电脑各自维护独立的主目录和工作目录。回退时恢复两份文件并重建对应容器。
+
+独立知识服务部署在同一主机的 knowledge 子目录，配置模板见 deploy/cloud/knowledge。先建立 smbot-cloud_default 网络，再在子目录运行以下步骤。
+
+1. 将 Xenova/bge-small-zh-v1.5 的 onnx/model_quantized.onnx 和 tokenizer.json 存为 model.onnx 与 tokenizer.json。用 compose 中的 docreader 镜像运行 pip install --no-deps --target /model/lib tokenizers==0.21.4，将当前目录挂到 /model。模型与分词器 SHA256 分别为 `15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc`、`48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26`。
+2. 在仅部署账号可读的 .env 中分别生成 DB_PASSWORD、REDIS_PASSWORD、JWT_SECRET、GRPC_AUTH_TOKEN 和 SYSTEM_SIGNING_KEY、SYSTEM_AES_KEY。运行 `docker compose up -d`，仅从内部网络创建个人与共享两个工作区，然后设置 DISABLE_REGISTRATION=true 并重建 knowledge 服务。每个工作区分别配置 OpenAI 兼容的 Embedding 模型 bge-small-zh-v1.5，地址为 `http://embed:8081/v1`，维度与截断长度均为 512。
+3. 将两个工作区各自具备 retrieve、ingest、manage_kbs 的 API 密钥与向量模型 ID 写入仅部署账号可读的 platform.env，变量名分别为 SMBOT_WEKNORA_{PRIVATE,SHARED}_API_KEY 和 SMBOT_WEKNORA_{PRIVATE,SHARED}_EMBEDDING_MODEL_ID。设置 SMBOT_WEKNORA_BASE_URL=http://127.0.0.1:18080。不要提交这些文件。
+4. 在公网入口的 Compose include 路径列表末尾追加 knowledge/platform.yaml，项目目录沿用部署根目录。代理只监听 edge 网络命名空间的回环地址。更新平台后用普通成员上传、刷新和检索文档。回退时移除该覆盖文件并重新创建平台，单独停止知识栈，保留其数据库、缓存和文件卷。

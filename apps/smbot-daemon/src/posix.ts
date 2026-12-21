@@ -37,6 +37,14 @@ export function posixLaunch(id: WindowsRuntimeId, env = process.env, desktop?: {
       }
     }
   }
+  if (id === "deepseek" && !desktop && env.DSH_ACP_MODELS) {
+    // 来源仅限目标机本地配置，网页不可传入启动参数。
+    const models = [...new Set(env.DSH_ACP_MODELS.split(",").map(value => value.trim()))]
+    if (models.length > 64 || models.some(value => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value))) {
+      throw new RpcError("daemon_spawn_failed", "目标电脑模型列表配置无效")
+    }
+    return { file, args: ["--models", models.join(",")], env: {} }
+  }
   const args = id === "codeagent" ? ["--acp"] : id === "zcode" && path.basename(file) === "zcode-acp" ? ["server"] : []
   return { file, args, env: {} }
 }

@@ -1,7 +1,7 @@
-import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation } from './employeeExport'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowDown, ArrowLeft, Clock, Copy, History, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -27,7 +27,6 @@ import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } f
 import { deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
 import { AttachFiles, ModelPicker } from './EmployeeTools'
 import { type ReadPositions } from './employeeInbox'
-import { usePacedText } from './usePacedText'
 
 /** 输入框随内容自动增高，超过这个高度后在框内滚动。 */
 const COMPOSER_MAX_HEIGHT = 200
@@ -119,10 +118,9 @@ function ThinkingStatus({ waiting }: { waiting: boolean }) {
   </span>
 }
 
-/** 助手的一条回复：生成中的正文逐步出现，失败显示原因，被停止时保留停止前已生成的内容。 */
+/** 助手的一条回复：生成中只显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
 function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; waiting: boolean }) {
-  const streaming = message.status === 'running'
-  const shown = usePacedText(message.text, streaming)
+  const shown = message.status === 'running' ? '' : message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
   }
@@ -131,7 +129,7 @@ function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; 
   if (!shown) return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
-      <ChatMarkdown text={streaming ? `${shown} ▍` : shown} />
+      <ChatMarkdown text={shown} />
     </BubbleContent>
   </Bubble>
 }
@@ -162,7 +160,7 @@ function RetryButton({ onRetry, disabled }: { onRetry: () => void; disabled?: bo
   </Button>
 }
 
-function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice, runtimeError, continuation, onRetry, retryDisabled }: { ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; notice: string | null; runtimeError?: string | null; continuation?: string; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice, runtimeError, onRetry, retryDisabled }: { ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; notice: string | null; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
   const parts = splitAttachments(message.text)
   const stopped = message.status === 'interrupted'
@@ -177,8 +175,6 @@ function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice
           )}{parts.text}</BubbleContent></Bubble>
           : <>
             {answered.length > 0 && <AnsweredAsks asks={answered} />}
-            {message.status === 'complete' && message.elapsedMs !== undefined &&
-              <p className="text-xs text-muted-foreground">已完成，用时 {Math.max(0.1, Math.round(message.elapsedMs / 100) / 10)} 秒</p>}
             <AssistantBody message={message} waiting={waiting} />
             {ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
               <Button key={path} variant="outline" size="sm" className="max-w-full self-start" asChild>
@@ -195,10 +191,6 @@ function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice
         </MessageFooter>}
       </MessageContent>
     </Message>
-    {!mine && continuation && <Marker variant="default" className="text-xs">
-      <MarkerIcon><History aria-hidden /></MarkerIcon>
-      <MarkerContent>{continuation}</MarkerContent>
-    </Marker>}
     {!mine && message.status === 'running' && notice && latest && <Marker variant="default" className="text-xs">
       <MarkerIcon><ShieldAlert aria-hidden /></MarkerIcon>
       <MarkerContent>{notice}</MarkerContent>
@@ -416,15 +408,16 @@ interface ConversationViewProps {
   /** 最后一条回复失败或被停止时，把它这一轮的问题原样再发一次（走正常发送）。 */
   onRetryReply?: (text: string) => void
   /** 排到本轮结束后发送的那一条；没有时为空串。 */
-  queuedText?: string
-  onQueue?: () => void
-  onEditQueued?: () => void
-  onRemoveQueued?: () => void
+  queue?: QueueItem[]
+  onQueue?: (mode?: QueueMode) => void
+  onResumeQueue?: () => void
+  onEditQueued?: (item: QueueItem) => void
+  onRemoveQueued?: (item: QueueItem) => void
   /** 冷会话接续上下文的说明，按所属的助手回复 id 归位。 */
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queuedText = '', onQueue, onEditQueued, onRemoveQueued, continuations }: ConversationViewProps) {
+export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -525,11 +518,6 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   // 重试只给会话末尾那一轮的失败或停止；发送中禁用，免得连点开出两轮。
   const retryPrompt = onRetryReply ? retryablePrompt(messages) : ''
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
-  const queuedLabel = active
-    ? '本轮结束后自动发送'
-    : [...messages].reverse().find(message => message.role === 'assistant')?.status === 'complete'
-      ? '等待发送'
-      : '上一轮没有正常结束，这一条不会自动发送'
   const showStarters = !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const composerHint = canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行'
   const placeholder = !agent
@@ -620,7 +608,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
                   return <Fragment key={message.id}>
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
                     <MessageScrollerItem messageId={message.id} scrollAnchor={message.role === 'user'} className={positioningVisibility}>
-                      <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} continuation={message.role === 'assistant' ? continuations?.[message.id] : undefined} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
+                      <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -662,15 +650,19 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>
       </Alert>}
-      {queuedText && <Card size="sm" role="status" aria-label="排队发送的消息">
-        <CardContent className="flex flex-wrap items-center gap-2">
-          <Clock aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-sm font-medium">{queuedLabel}</span>
-            <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm text-muted-foreground">{queuedText}</span>
-          </span>
-          {onEditQueued && <Button type="button" variant="outline" size="sm" disabled={sending} onClick={onEditQueued}>编辑</Button>}
-          {onRemoveQueued && <Button type="button" variant="ghost" size="sm" aria-label="移除排队消息" onClick={onRemoveQueued}>移除</Button>}
+      {queue.length > 0 && <Card size="sm" role="status" aria-label="排队发送的消息">
+        <CardContent className="flex max-h-40 flex-col gap-2 overflow-y-auto">
+          <div className="flex items-center gap-2">
+            <Clock aria-hidden className="size-4 text-muted-foreground" />
+            <span>{active ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
+            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
+          </div>
+          {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">{index + 1}</span>
+            <span className="min-w-0 flex-1 truncate" title={item.text}>{item.clientMessageId ? item.text : '旧版草稿 · ' + item.text}</span>
+            <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => onEditQueued?.(item)}>编辑</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={sending} aria-label="移除排队消息" onClick={() => onRemoveQueued?.(item)}>移除</Button>
+          </div>)}
         </CardContent>
       </Card>}
       {uploading && <span role="status" className="text-xs text-muted-foreground">正在上传…</span>}
@@ -682,7 +674,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </Button>)}
       </div>}
       <InputGroup>
-        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start" className="pl-4">
+        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start" className="mb-1 self-end pl-4">
           <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
         </InputGroupAddon>}
         <InputGroupTextarea
@@ -700,7 +692,18 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           onKeyDown={onComposerKeyDown}
         />
         <span id="employee-message-hint" className="sr-only">{composerHint}</span>
-        <InputGroupAddon align="inline-end" className="pr-4 self-center">
+        <InputGroupAddon align="inline-end" className="mb-1 self-end pr-4">
+          {active && draft.trim() && <>
+            <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="ghost" disabled={!canQueue} aria-label="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => onQueue?.('tail')}>排队发送</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onQueue?.('first')}>插到队首</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onQueue?.('now')}>立即插入（停止当前回复）</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>}
           {active ? <Button type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button type="submit" size="icon" aria-label="发送" title="发送" disabled={!canSend}>

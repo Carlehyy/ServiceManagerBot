@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
-import { DIGITAL_EMPLOYEE_PATH, employeeModels, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, employeeModels, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
@@ -94,7 +94,7 @@ export function ModelPicker({ agent, model, disabled, onChange }: {
     try { setIds(await employeeModels(agent.id)) }
     catch (e) { setError(errorText(e)) }
   }
-  const current = model || agent.defaultModel || '助手默认'
+  const current = modelLabel(model || agent.defaultModel || '助手默认')
   return <DropdownMenu onOpenChange={open => { if (open) void load() }}>
     <DropdownMenuTrigger asChild>
       <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} title={current}>
@@ -103,13 +103,13 @@ export function ModelPicker({ agent, model, disabled, onChange }: {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" className="max-h-72 max-w-[85vw] overflow-y-auto">
       <DropdownMenuItem onSelect={() => { setSaving(true); void onChange('').finally(() => setSaving(false)) }}>
-        {!model && <Check />}助手默认{agent.defaultModel && ' · ' + agent.defaultModel}
+        {!model && <Check />}助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}
       </DropdownMenuItem>
       {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); void load() }}>{error} · 重试</DropdownMenuItem>
         : !ids ? <DropdownMenuItem disabled>读取模型中…</DropdownMenuItem>
-          : ids.length === 0 ? <DropdownMenuItem disabled>助手未提供可切换模型</DropdownMenuItem>
+          : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
             : ids.map(id => <DropdownMenuItem key={id} onSelect={() => { setSaving(true); void onChange(id).finally(() => setSaving(false)) }}>
-              {model === id && <Check />}<span className="truncate">{id}</span>
+              {model === id && <Check />}<span className="truncate">{modelLabel(id)}</span>
             </DropdownMenuItem>)}
     </DropdownMenuContent>
   </DropdownMenu>

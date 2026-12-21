@@ -17,7 +17,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegen
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { employeeModels } from '../digital-employee/digitalEmployeeApi'
+import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
 import { errorText } from './policyView'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
@@ -137,7 +137,7 @@ function AssistantModelSelect({ profile, workspace, changed, saving, value, onCh
       <SelectContent position="popper"><SelectGroup>
         <SelectItem value="__default__">助手默认</SelectItem>
         {value && !options.includes(value) && <SelectItem value={value}>{value}（已配置）</SelectItem>}
-        {options.map(id => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+        {options.map(id => <SelectItem key={id} value={id}>{modelLabel(id)}</SelectItem>)}
       </SelectGroup></SelectContent>
     </Select>
     {changed ? <FieldDescription>保存电脑或 Agent 的更改后，重新打开配置选择模型。</FieldDescription>

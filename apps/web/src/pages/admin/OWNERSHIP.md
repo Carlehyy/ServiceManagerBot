@@ -29,7 +29,7 @@
 | `DigitalEmployeePage.tsx` | 页面壳：组合下面三个 hook，双栏布局与窄屏单栏切换，重命名 / 删除对话框的开关与提交 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
 | `useEmployeeStream.ts` | 消息快照、增量事件轮询（只在 `running` / `waiting_input` 时）、发送、排队发送、ASK 回答、停止、重命名与删除、复制整段对话；切换会话丢弃过期请求；其它活动会话存在时前台每 5 秒刷新列表并产出跨会话提醒。只依赖 `useEmployeeWorkspace`，不反向依赖 |
-| `useEmployeeDrafts.ts` | 输入草稿与排队消息，按用户名存 `sessionStorage` |
+| `useEmployeeDrafts.ts` | 输入草稿与旧版待发内容按用户名存 `sessionStorage`，新队列通过消息快照与事件接口从服务端恢复 |
 | `employeeRoster.ts` | 名册纯函数：可用 / 已停用分组、排序（待我回答 → 有未读 → 最近活动）、搜索、能不能对话的判定与只读文案 |
 | `employeeInbox.ts` | 已读位置、未读判定、摘要文本与时间分组的纯函数 |
 | `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |

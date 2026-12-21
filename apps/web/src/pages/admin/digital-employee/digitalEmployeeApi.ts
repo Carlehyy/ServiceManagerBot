@@ -91,7 +91,10 @@ export type DigitalEmployeeEvent =
   | { id: EmployeeEventId; type: 'status'; status: EmployeeConversationStatus; notice?: string }
   | { id: EmployeeEventId; type: 'error'; error: string }
 
+export type QueueItem = { clientMessageId: string; text: string }
+export type QueueMode = 'tail' | 'first' | 'now'
 export interface DigitalEmployeeEventsResult {
+  queue?: QueueItem[]
   events: DigitalEmployeeEvent[]
   lastEventId: EmployeeEventId
   hasMore: boolean
@@ -99,6 +102,7 @@ export interface DigitalEmployeeEventsResult {
 }
 
 export interface DigitalEmployeeConversationSnapshot {
+  queue?: QueueItem[]
   messages: DigitalEmployeeMessage[]
   asks: DigitalEmployeeAsk[]
   askHistory: DigitalEmployeeAsk[]
@@ -127,11 +131,11 @@ export function createDigitalEmployeeConversation(input: { agentId: string; titl
   return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
 }
 
-export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
   return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
 }
 
-export function sendDigitalEmployeeMessage(id: string, input: { clientMessageId: string; text: string }): Promise<{ message: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
+export function sendDigitalEmployeeMessage(id: string, input: QueueItem & { mode?: QueueMode; resume?: string }): Promise<{ queue?: QueueItem[]; message?: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
   return api('POST', `${conversationPath(id)}/messages`, input)
 }
 
@@ -160,7 +164,7 @@ export function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, s
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
   const cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
   const history = await listDigitalEmployeeMessages(id, signal)
-  return { messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
+  return { queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
 }
 
 /** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */
@@ -207,4 +211,13 @@ export function digitalEmployeeErrorMessage(error: unknown, fallback: string): s
 export async function employeeModels(id: string, signal?: AbortSignal): Promise<string[]> {
   const { ids } = await api<{ ids: string[] }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
   return ids
+}
+
+export function takeQueuedMessage(id: string, removeQueued: string) {
+  return api<{ queue: QueueItem[] }>('PATCH', conversationPath(id), { removeQueued })
+}
+
+/** 仅精简本平台 MiniMax 提供商的显示名称，传给 ACP 的仍是完整 ID。 */
+export function modelLabel(id: string) {
+  return id.replace(/^minimax::/, '')
 }

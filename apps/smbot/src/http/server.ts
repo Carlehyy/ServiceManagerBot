@@ -213,8 +213,8 @@ export async function startServers(opts: HttpOptions) {
   if (opts.webDir && existsSync(opts.webDir)) {
     await adminApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
     adminApp.setNotFoundHandler((req, reply) => {
-      if (isApiPath(req.url)) return reply.code(404).send({ ok: false, error: "not found" })
-      return reply.sendFile("index.html")
+      if (isApiPath(req.url) || req.url.startsWith("/assets/")) return reply.code(404).send({ ok: false, error: "not found" })
+      return reply.header("Cache-Control", "no-cache").sendFile("index.html")
     })
   }
 
@@ -255,8 +255,8 @@ export async function startServers(opts: HttpOptions) {
   if (opts.webDir && existsSync(opts.webDir)) {
     await uiApp.register(fastifyStatic, { root: opts.webDir, prefix: "/" })
     uiApp.setNotFoundHandler((req, reply) => {
-      if (isApiPath(req.url)) return reply.code(404).send({ ok: false, error: "not found" })
-      return reply.sendFile("index.html")
+      if (isApiPath(req.url) || req.url.startsWith("/assets/")) return reply.code(404).send({ ok: false, error: "not found" })
+      return reply.header("Cache-Control", "no-cache").sendFile("index.html")
     })
   }
 
