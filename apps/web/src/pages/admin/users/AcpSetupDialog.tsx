@@ -6,7 +6,7 @@ import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { useContext, useEffect, useRef, useState } from 'react'
 import {
-  ArrowUpCircle, CircleCheck, CircleDashed, Download, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Server, ShieldOff, Star, StarOff, Trash2,
+  ArrowUpCircle, CircleCheck, CircleDashed, Download, Plus, RefreshCw, RotateCcw, Search, Server, ShieldOff, Star, StarOff, Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -204,11 +204,11 @@ function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, 
     openbot: <OpenBotHost host={host} online={node?.state === 'online' && !disabled} />,
     usage: hostUsageText(usage),
     actions: <div className="flex flex-wrap items-center justify-center gap-1">
-      <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onInspect}>环境检测</Button>
+      <Button type="button" size="sm" variant="ghost" aria-haspopup="dialog" disabled={disabled} onClick={onInspect}>环境检测</Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="outline" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
-            <MoreHorizontal data-icon="inline-start" />更多
+          <Button type="button" size="sm" variant="ghost" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
+            更多
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -346,8 +346,10 @@ export function AcpRevokeDialog({ name, pending, onCancel, onConfirm }: {
 }
 
 export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
-  const [mode, setMode] = useState(initialMode)
-  const managing = mode === 'hosts'
+  const [mode, setMode] = useState<SetupProps['initialMode'] | 'inspect'>(initialMode)
+  const managing = mode !== 'create'
+  const inspecting = mode === 'inspect'
+  const needsEnvironment = mode !== 'hosts'
   const [hostId, setHostId] = useState<string | null>(() => initialMode === 'create' ? assistantHostId(workspace.hosts) || null : null)
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState('')
@@ -383,7 +385,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   const installingLock = useRef(false)
 
   useEffect(() => {
-    if (!hostId || !valid) return
+    if (!needsEnvironment || !hostId || !valid) return
     let cancelled = false
     const timer = window.setTimeout(() => {
       hostEnvironments(revision, hostId).then(result => {
@@ -395,7 +397,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
       })
     }, 80)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [key, hostId, valid, revision, reload])
+  }, [key, hostId, valid, revision, reload, needsEnvironment])
 
   // 新版本装好后还没连回平台：复用工作区刷新轮询该电脑的视图，3 秒一次、最多 60 秒；对话框关闭时随卸载停止。
   const upgradeWaitNode = upgradeWait ? acpNodeState(nodes, upgradeWait.hostId) : undefined
@@ -431,7 +433,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
     setPairing('new')
   }
   const inspect = (target: AcpHost) => {
-    setMessage('')
+    setMode('inspect')
     selectHost(target.id)
     setRefresh(value => value + 1)
   }
@@ -539,16 +541,58 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   const embedded = inline && managing
   const closeDialog = () => {
     if (busy) return
-    if (inline) setMode('hosts')
+    if (inline) {
+      selectHost(null)
+      setMode('hosts')
+    }
     else onClose()
   }
   useEffect(() => {
-    if (!embedded || pending || pairing || deleting || revoking || viewing || install || busy || upgradeWait?.phase === 'waiting') return
+    if (!embedded || inspecting || pending || pairing || deleting || revoking || viewing || install || busy || upgradeWait?.phase === 'waiting') return
     const timer = window.setInterval(() => {
       if (!document.hidden) void reload()
     }, 15000)
     return () => window.clearInterval(timer)
-  }, [embedded, pending, pairing, deleting, revoking, viewing, install, busy, upgradeWait, reload])
+  }, [embedded, inspecting, pending, pairing, deleting, revoking, viewing, install, busy, upgradeWait, reload])
+
+  const closeInspection = () => {
+    if (busy) return
+    selectHost(null)
+    setMode('hosts')
+  }
+  const environment = host && (
+    <Frame spacing="sm">
+      <FrameHeader className="gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <FrameTitle role="heading" aria-level={2}>{managing ? 'Agent 运行环境' : '选择 Agent'}</FrameTitle>
+            {inspection && <Badge variant="outline" className="tabular-nums">已检测到 {environments.filter(item => item.installed).length} 项</Badge>}
+          </div>
+          <div className="flex items-center gap-1">
+            {!managing && <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setMode('hosts')}>我的电脑</Button>}
+            <Button type="button" size="sm" variant="ghost" disabled={disabled || !current} onClick={retryInspection}><RefreshCw data-icon="inline-start" />重新检测</Button>
+          </div>
+        </div>
+        {!managing && <FrameDescription>{host.name} · 选择一个已检测到的 Agent 作为助手预设。{!acpNodeOnline(node) && ' 这台电脑当前未连接。'}</FrameDescription>}
+      </FrameHeader>
+      <FramePanel className="flex min-w-0 flex-col gap-3">
+        {!current && <EnvironmentLoading />}
+        {current?.error && <Alert variant="destructive">
+          <AlertTitle>电脑检测失败</AlertTitle>
+          <AlertDescription>{current.error}</AlertDescription>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryInspection}>重试</Button></AlertAction>
+        </Alert>}
+        {inspection && (managing
+          ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onViewConfig={setViewing} onInstall={setInstall} />
+          : <EnvironmentChoices entries={environments} selected={preset} onSelect={useEnvironment} />)}
+        {installing && <Alert variant="info" role="status">
+          <Spinner />
+          <AlertTitle>正在安装</AlertTitle>
+          <AlertDescription>完成后将自动重新检测，请保持此页面打开。</AlertDescription>
+        </Alert>}
+      </FramePanel>
+    </Frame>
+  )
 
   const content = <>
       {managing ? <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending}
@@ -562,38 +606,22 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
         {host && <HostConnectionHint node={node} />}
       </Field> : <EmptyState icon={<Server />} title="先添加一台电脑" desc="在要运行的电脑上安装 Daemon，配对后即可创建助手。"
         action={<Button type="button" disabled={disabled} onClick={addComputer}><Plus data-icon="inline-start" />添加电脑</Button>} />}
-      {/* Agent 环境区两种模式共用：新增模式靠它选预设。并进上面的模式分支会让新增模式选不了 Agent，创建按钮永远不可用。 */}
-      {host && <Frame spacing="sm">
-        <FrameHeader className="gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <FrameTitle role="heading" aria-level={2}>{managing ? 'Agent 运行环境' : '选择 Agent'}</FrameTitle>
-              {inspection && <Badge variant="outline" className="tabular-nums">已检测到 {environments.filter(item => item.installed).length} 项</Badge>}
-            </div>
-            <div className="flex items-center gap-1">
-              {!managing && <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setMode('hosts')}>我的电脑</Button>}
-              <Button type="button" size="sm" variant="ghost" disabled={disabled || !current} onClick={retryInspection}><RefreshCw data-icon="inline-start" />重新检测</Button>
-            </div>
-          </div>
-          <FrameDescription>{host.name} · {managing ? '安装或选择环境后，可继续新增助手。' : '选择一个已检测到的 Agent 作为助手预设。'}{!acpNodeOnline(node) && ' 这台电脑当前未连接。'}</FrameDescription>
-        </FrameHeader>
-        <FramePanel className="flex min-w-0 flex-col gap-3">
-          {!current && <EnvironmentLoading />}
-          {current?.error && <Alert variant="destructive">
-            <AlertTitle>电脑检测失败</AlertTitle>
-            <AlertDescription>{current.error}</AlertDescription>
-            <AlertAction><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={retryInspection}>重试</Button></AlertAction>
-          </Alert>}
-          {inspection && (managing
-            ? <EnvironmentList entries={environments} locked={disabled} installing={installing} onUse={useEnvironment} onViewConfig={setViewing} onInstall={setInstall} />
-            : <EnvironmentChoices entries={environments} selected={preset} onSelect={useEnvironment} />)}
-          {installing && <Alert variant="info" role="status">
-            <Spinner />
-            <AlertTitle>正在安装</AlertTitle>
-            <AlertDescription>完成后将自动重新检测，请保持此页面打开。</AlertDescription>
-          </Alert>}
-        </FramePanel>
-      </Frame>}
+      {mode === 'create' && environment}
+      {inspecting && <Dialog open onOpenChange={open => { if (!open) closeInspection() }}>
+        <DialogContent showCloseButton={!busy} className="grid-cols-[minmax(0,1fr)] gap-5 sm:max-w-[min(44rem,calc(100%-2rem))]">
+          <DialogHeader>
+            <DialogTitle>环境检测</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              {host ? `${host.name} · ${acpNodeOnline(node) ? '在线' : '当前未连接'}` : '这台电脑已不在列表中，请关闭后重新选择。'}
+            </DialogDescription>
+          </DialogHeader>
+          {environment}
+          {message && <FieldError>{message}</FieldError>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={closeInspection}>完成</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       {/* 配对或安装对话框打开期间不提示，避免流程中途出现“列表可能已更新”的误导。 */}
       {!managing && !valid && hosts.length > 0 && !pairing && <Alert variant="warning"><AlertTitle>请选择电脑</AlertTitle><AlertDescription>电脑列表可能已更新，请重新选择后再检测。</AlertDescription></Alert>}
       {!managing && <FieldGroup>
@@ -611,7 +639,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
           {cwd.trim() && cwdError && <FieldError id="acp-create-cwd-error">{cwdError}</FieldError>}
         </Field>
       </FieldGroup>}
-      {message && <FieldError>{message}</FieldError>}
+      {!inspecting && message && <FieldError>{message}</FieldError>}
       {!embedded && <DialogFooter>
         {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回新增助手' : '完成'}</Button> : <>
           <Button type="button" variant="ghost" disabled={busy} onClick={closeDialog}>取消</Button>

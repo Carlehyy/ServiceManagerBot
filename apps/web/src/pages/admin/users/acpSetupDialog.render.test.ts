@@ -104,6 +104,13 @@ describe('新增助手对话框', () => {
     expect(html).not.toContain('正在检测运行环境')
   })
 
+  it('电脑页的环境检测打开对话框，未选电脑时表格下方没有检测内容', () => {
+    const html = render({ initialMode: 'hosts', inline: true })
+    expect(button(html, '环境检测')).toContain('aria-haspopup="dialog"')
+    expect(html).not.toContain('Agent 运行环境')
+    expect(html).not.toContain('正在检测运行环境')
+  })
+
   it('我的电脑模式渲染电脑列表，不渲染新增表单', () => {
     const html = render({ initialMode: 'hosts' })
     expect(html).toContain('电脑列表')

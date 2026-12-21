@@ -433,10 +433,10 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
   return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>配置</Button>}
     {!readOnlyShared && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
-      {testing && <Spinner data-icon="inline-start" />}{testing ? '测试中…' : '测试连接'}
+      {testing ? '测试中…' : '测试连接'}
     </Button>}
     {readOnlyShared && <Badge variant="info-light">共享只读</Badge>}
-    {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}><Trash2 data-icon="inline-start" />删除</Button>}
+    {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}>删除</Button>}
     {profile && dialog === 'config' && <ConfigureDialog agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
       <DialogContent className="sm:max-w-[min(34rem,calc(100%-2rem))]">
