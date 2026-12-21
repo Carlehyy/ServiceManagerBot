@@ -682,7 +682,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </Button>)}
       </div>}
       <InputGroup>
-        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start">
+        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start" className="pl-4">
           <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
         </InputGroupAddon>}
         <InputGroupTextarea
@@ -700,7 +700,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           onKeyDown={onComposerKeyDown}
         />
         <span id="employee-message-hint" className="sr-only">{composerHint}</span>
-        <InputGroupAddon align="inline-end" className="self-end">
+        <InputGroupAddon align="inline-end" className="pr-4 self-center">
           {active ? <Button type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button type="submit" size="icon" aria-label="发送" title="发送" disabled={!canSend}>

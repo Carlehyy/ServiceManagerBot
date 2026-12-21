@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
-import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, employeeModels, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
@@ -91,7 +91,7 @@ export function ModelPicker({ agent, model, disabled, onChange }: {
   const load = async () => {
     setError('')
     setIds(undefined)
-    try { setIds((await api<{ ids: string[] }>('GET', agentPath(agent.id) + '/models')).ids) }
+    try { setIds(await employeeModels(agent.id)) }
     catch (e) { setError(errorText(e)) }
   }
   const current = model || agent.defaultModel || '助手默认'

@@ -17,11 +17,12 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegen
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { employeeModels } from '../digital-employee/digitalEmployeeApi'
 import { errorText } from './policyView'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
-  ACP_MODEL_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
+  selectableModels, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
   presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
   testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
   type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
@@ -98,6 +99,51 @@ export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandl
     <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
   </div>
+}
+
+function AssistantModelSelect({ profile, workspace, changed, saving, value, onChange }: {
+  profile: AcpProfile; workspace: AcpWorkspaceView; changed: boolean; saving: boolean
+  value: string; onChange: (model: string) => void
+}) {
+  const [models, setModels] = useState<string[]>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const load = async () => {
+      // 停用的助手不开放聊天接口，使用配置页已有的连接测试读取清单。
+      if (workspace.offlineAgentIds.includes(profile.id)) {
+        const result = await testAcpAgent(workspace, profile.id)
+        if (!result.ok) throw Error()
+        return result.models
+      }
+      return employeeModels(profile.id, controller.signal)
+    }
+    setFailed(false)
+    setModels(undefined)
+    void load().then(ids => {
+      if (!controller.signal.aborted) setModels(selectableModels(ids))
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [workspace, profile.id, attempt])
+  const options = changed ? [] : models ?? []
+  return <Field data-disabled={saving || undefined}>
+    <FieldLabel htmlFor="assistant-model">模型（可选）</FieldLabel>
+    <Select value={value || '__default__'} disabled={saving || changed}
+      onValueChange={id => onChange(id === '__default__' ? '' : id)}>
+      <SelectTrigger id="assistant-model" className="w-full"><SelectValue /></SelectTrigger>
+      <SelectContent position="popper"><SelectGroup>
+        <SelectItem value="__default__">助手默认</SelectItem>
+        {value && !options.includes(value) && <SelectItem value={value}>{value}（已配置）</SelectItem>}
+        {options.map(id => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+      </SelectGroup></SelectContent>
+    </Select>
+    {changed ? <FieldDescription>保存电脑或 Agent 的更改后，重新打开配置选择模型。</FieldDescription>
+      : failed ? <div className="flex items-center gap-2"><FieldError>无法读取模型列表</FieldError>
+        <Button type="button" variant="outline" size="sm" onClick={() => retry(n => n + 1)}>重试</Button></div>
+      : !models ? <FieldDescription role="status">正在读取模型…</FieldDescription>
+      : !models.length && <FieldDescription>助手未报告可选模型。</FieldDescription>}
+  </Field>
 }
 
 /** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
@@ -206,9 +252,9 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
                 <FieldDescription id="assistant-cwd-description">{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
                 {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
               </Field>
-              <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-model">模型 ID（可选）</FieldLabel>
-                <Input id="assistant-model" maxLength={ACP_MODEL_MAX} disabled={saving} value={form.model} placeholder="留空使用默认模型" onChange={event => setForm({ ...form, model: event.target.value })} />
-              </Field>
+              <AssistantModelSelect profile={profile} workspace={workspace} saving={saving}
+                changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
+                value={form.model} onChange={model => setForm({ ...form, model })} />
             </FieldGroup>
           </FieldSet>
           <FieldSet>

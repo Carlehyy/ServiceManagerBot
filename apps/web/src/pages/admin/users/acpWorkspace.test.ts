@@ -1,3 +1,4 @@
+import { selectableModels } from './acpWorkspace'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
@@ -534,4 +535,10 @@ describe('测试连接', () => {
     vi.mocked(botApi).mockRejectedValueOnce(new ApiError('远程主机未连接，请确认目标电脑上的 Daemon 正在运行', 409))
     await expect(testAcpAgent(WORKSPACE, 'writer')).resolves.toEqual({ ok: false, error: '远程主机未连接，请确认目标电脑上的 Daemon 正在运行' })
   })
+})
+
+it('配置只列出可保存的模型，并保留报告顺序', () => {
+  expect(selectableModels(['demo/fast', '', 'bad id', '__default__', 'demo/fast', 'a'.repeat(201), 'basic:v2']))
+    .toEqual(['demo/fast', 'basic:v2'])
+  expect(selectableModels([])).toEqual([])
 })

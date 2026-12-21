@@ -1,7 +1,5 @@
-import { useState, type ReactNode, type MouseEvent } from 'react'
-import { MoreHorizontal } from 'lucide-react'
+import { useRef, useState, type ReactNode, type MouseEvent } from 'react'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { botApi } from '@/lib/botApi'
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
@@ -9,16 +7,17 @@ import { AcpWorkspaceProvider, AssistantShortcut } from '../users/AcpWorkspacePa
 import type { DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 export function RowMenu({ label, children, items }: { label: string; children: ReactNode; items: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const show = (event: MouseEvent) => { event.preventDefault(); setOpen(true) }
-  return <div className="flex min-w-0 flex-1 items-center gap-1" onContextMenu={show}
+  return <div ref={row} className="relative flex min-w-0 flex-1 items-center" onContextMenu={show}
     onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); setOpen(true) } }}>
     {children}
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-xs" aria-label={label}><MoreHorizontal /></Button>
+        <span aria-hidden className="pointer-events-none absolute inset-0" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">{items}</DropdownMenuContent>
+      <DropdownMenuContent aria-label={label} align="end" onCloseAutoFocus={event => { event.preventDefault(); row.current?.querySelector('button')?.focus() }}>{items}</DropdownMenuContent>
     </DropdownMenu>
   </div>
 }

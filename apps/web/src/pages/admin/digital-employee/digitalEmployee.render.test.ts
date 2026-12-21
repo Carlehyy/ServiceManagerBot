@@ -42,7 +42,7 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('aria-label="助手名册"')
     expect(html).toContain('写作助手')
     expect(html).toContain('复核助手')
-    expect(html).toContain('href="/assistants"')
+    expect(html).not.toContain('href="/assistants"')
     expect(html).not.toContain('aria-label="写作助手 的会话"')
     expect(html.match(/aria-current="true"/g)).toHaveLength(1)
     const history = renderToStaticMarkup(createElement(EmployeeHistory, {
@@ -52,7 +52,15 @@ describe('数字员工页面静态结构', () => {
     expect(history).not.toContain('其它助手会话')
     expect(history).toContain('aria-current="true"')
     expect(html).not.toContain('仅看未读')
-    expect(html).toContain('可用助手')
+    expect(html).not.toContain('可用助手')
+    expect(html + history).not.toContain('lucide-ellipsis')
+    const renderHistory = (position: string) => renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], conversations: [{ ...conversations[0], lastReplyId: 'reply' }],
+      selectedConversationId: '', positions: { c1: position }, onSelectConversation: noop,
+    }))
+    expect(renderHistory('older')).toContain('employee-unread')
+    expect(renderHistory('reply')).not.toContain('employee-unread')
+    expect(renderHistory('older') + renderHistory('reply')).not.toMatch(/>未读<|✓ 已读/)
     expect(html).toContain('aria-label="搜索助手或会话"')
     // JSX 片段里的 // 不是注释：源码注释不得当成文字渲染出来（SVG 命名空间里的 // 不算）。
     expect(html).not.toMatch(/\/\/\s*[\u4e00-\u9fff]/)

@@ -288,3 +288,36 @@ html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !im
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
 }
 [data-slot="sidebar-menu-button"] { font-size: .9375rem; }
+
+/* 数字员工的未读提示仅绘制在边缘，正文与点击区域保持不变。 */
+@property --employee-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+.employee-unread { position: relative; }
+.employee-unread::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  pointer-events: none;
+  background: conic-gradient(from var(--employee-angle), var(--primary), color-mix(in srgb, var(--primary) 35%, transparent) 25% 70%, var(--primary));
+  mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  mask-composite: exclude;
+  animation: employee-glow 3s linear infinite;
+}
+@keyframes employee-glow { to { --employee-angle: 360deg; } }
+.employee-history { --employee-slide: -10%; }
+.employee-files { --employee-slide: 10%; }
+.employee-history[data-state="active"], .employee-files[data-state="active"] {
+  animation: employee-slide 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes employee-slide {
+  from { transform: translateX(var(--employee-slide)); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .employee-unread::after { animation: none; background: var(--primary); }
+  .employee-history, .employee-files { --employee-slide: 0%; }
+}

@@ -208,7 +208,8 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                 <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}>导出会话 (JSON)</DropdownMenuItem>
               </>}>
                 <Button type="button" variant={current ? 'secondary' : 'ghost'}
-                  className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1')}
+                  className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1', unread && 'employee-unread')}
+                  aria-description={unread ? '未读' : undefined}
                   aria-current={current ? 'true' : undefined} title={conversation.title || '新会话'}
                   onClick={() => onSelectConversation(conversation.id)}>
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -218,13 +219,11 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                       <TimeText seconds={conversation.updatedAt} />
                     </span>
                     <span className="truncate text-xs font-normal text-muted-foreground">{contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
-                    <span className="flex items-center gap-1">
+                    <span className="flex items-center gap-1 empty:hidden">
                       {conversation.status === 'waiting_input' ? <Badge variant="warning-light">待答</Badge>
                         : conversation.status === 'running' ? <Badge variant="info-light"><Spinner />响应中</Badge>
                         : conversation.status === 'interrupted' ? <Badge variant="warning-light">已中断</Badge>
                         : conversation.lastFailed ? <Badge variant="destructive-light">异常</Badge> : null}
-                      {unread ? <Badge variant="default">未读</Badge> : !busy && !conversation.lastFailed && conversation.status === 'idle' &&
-                        <span className="text-xs font-normal text-muted-foreground">{conversation.lastReplyId ? '✓ 已读' : '新会话'}</span>}
                     </span>
                   </span>
                 </Button>
@@ -300,10 +299,6 @@ export function DigitalEmployeeSidebar({
   }
 
   return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3" aria-label="数字员工名册">
-    <div className="flex items-center justify-between gap-2">
-      <h2 className="text-sm font-semibold">助手</h2>
-      <Button asChild variant="ghost" size="sm"><a href="/assistants">助手管理</a></Button>
-    </div>
     <div className="flex shrink-0 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <InputGroup className="min-w-0 flex-1">
@@ -325,7 +320,6 @@ export function DigitalEmployeeSidebar({
         </Button>
       </div>
     </div>
-    {agents.length > 0 && <h2 className="px-3 pt-2 text-xs font-semibold text-muted-foreground">可用助手 · {roster.active.length}</h2>}
     {error && agents.length > 0 && <RetryAlert error={error} busy={loading} onRetry={onRetry} />}
     {refreshError && <Alert variant="destructive">
       <AlertTitle>刷新失败</AlertTitle>

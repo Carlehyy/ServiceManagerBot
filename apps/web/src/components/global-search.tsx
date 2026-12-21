@@ -98,7 +98,7 @@ export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: Rou
       variant="outline"
       aria-label="搜索页面或功能"
       onClick={() => setOpen(true)}
-      className="min-w-0 justify-start gap-2 sm:w-64 sm:justify-between"
+      className="absolute left-1/2 -translate-x-1/2 min-w-0 justify-start gap-2 sm:w-64 sm:justify-between"
     >
       <span className="flex min-w-0 items-center gap-2">
         <Search data-icon="inline-start" />

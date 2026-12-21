@@ -317,7 +317,7 @@ export function App() {
           />
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
-            {/* 顶栏：当前页面导航在最左；右侧从左到右是搜索与主题切换，主题切换落在页面右上角。 */}
+            {/* 顶栏：当前页面导航在最左；平台搜索居中，主题切换落在页面右上角。 */}
             <WorkspaceHeader route={route}>
               {/* 管理员工作区只管平台账号、反馈与共享知识库：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
               {!adminWorkspace && <GlobalSearch navigate={navigate} role={user.role} />}

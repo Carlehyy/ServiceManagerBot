@@ -442,6 +442,11 @@ export function hostUsageText(usageCount: number): string {
   return usageCount > 0 ? `已被 ${usageCount} 个助手使用` : '未被使用'
 }
 
+/** 与服务端 ACP_MODEL_ID 一致，连接测试可能返回未过滤的模型。 */
+export function selectableModels(ids: readonly string[]): string[] {
+  return [...new Set(ids.filter(id => /^[A-Za-z0-9][A-Za-z0-9._:/()\\+-]{0,199}$/.test(id)))]
+}
+
 export function testOutcomeText(models: readonly string[]): string {
   return models.length > 0 ? `连接成功 · 可用模型 ${models.length} 个` : '连接成功 · 未报告模型列表，使用默认模型'
 }
