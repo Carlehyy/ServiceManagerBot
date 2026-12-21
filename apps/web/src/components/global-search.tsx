@@ -98,13 +98,13 @@ export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: Rou
       variant="outline"
       aria-label="搜索页面或功能"
       onClick={() => setOpen(true)}
-      className="absolute left-1/2 -translate-x-1/2 min-w-0 justify-start gap-2 sm:w-64 sm:justify-between"
+      className="absolute left-1/2 -translate-x-1/2 min-w-0 justify-start gap-2 sm:w-72 sm:justify-between"
     >
       <span className="flex min-w-0 items-center gap-2">
         <Search data-icon="inline-start" />
         <span className="hidden truncate sm:inline">搜索页面或功能</span>
       </span>
-      <KbdGroup className="hidden shrink-0 sm:flex"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></KbdGroup>
+      <KbdGroup className="hidden shrink-0 sm:flex"><Kbd>{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></KbdGroup>
     </Button>
     <CommandDialog open={open} onOpenChange={setOpen} showCloseButton={false} title="搜索页面或功能" description="搜索并跳转到工作台页面">
       <Command>

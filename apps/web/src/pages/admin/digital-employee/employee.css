@@ -1,10 +1,4 @@
-.employee-desk {
-  --primary: var(--color-outgoing);
-  --ring: var(--color-outgoing);
-  --secondary: color-mix(in oklab, var(--color-outgoing) 12%, var(--card));
-  --accent: color-mix(in oklab, var(--color-outgoing) 7%, var(--card));
-  --background: color-mix(in oklab, var(--color-identity-ocean) 4%, var(--card));
-}
+.employee-desk { --background: var(--card); }
 .employee-desk header { background: var(--card); }
 .employee-desk [data-slot="bubble-content"], .employee-desk #employee-message {
   font-size: 0.96875rem;
@@ -14,7 +8,7 @@
   background: var(--card);
   border: 1px solid var(--border);
 }
-.employee-desk [aria-current="true"] { background: var(--secondary); }
+.employee-desk [aria-current="true"] { background: var(--accent); }
 .employee-rail {
   max-width: 40%;
   transition: width 200ms cubic-bezier(.22,1,.36,1), opacity 150ms ease;
@@ -40,10 +34,6 @@
   max-width: 54rem;
   margin-inline: auto;
   padding-inline: clamp(2.25rem, 6%, 4rem);
-}
-.employee-desk [data-slot="bubble"][data-align="end"] > [data-slot="bubble-content"] {
-  background: var(--secondary);
-  color: var(--foreground);
 }
 .employee-desk form[aria-label="发送消息"] {
   width: min(100%, 54rem);

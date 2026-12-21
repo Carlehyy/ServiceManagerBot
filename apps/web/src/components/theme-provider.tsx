@@ -6,7 +6,7 @@ import { ThemeProvider as NextThemesProvider, type ThemeProviderProps } from 'ne
 import { resolveSkin, SKIN_STORAGE_KEY, THEME_STORAGE_KEY, type Skin } from '@/lib/theme'
 
 const SkinContext = createContext<{ skin: Skin; setSkin: (value: string) => void }>({
-  skin: 'red', setSkin: () => {},
+  skin: 'orange', setSkin: () => {},
 })
 
 export function useSkin() {
@@ -17,7 +17,7 @@ export function ThemeProvider({ children, ...props }: ThemeProviderProps) {
   const [skin, applySkin] = useState(() => resolveSkin(document.documentElement.dataset.skin))
 
   useLayoutEffect(() => {
-    if (skin === 'red') delete document.documentElement.dataset.skin
+    if (skin === 'orange') delete document.documentElement.dataset.skin
     else document.documentElement.dataset.skin = skin
   }, [skin])
 
@@ -42,7 +42,7 @@ export function ThemeProvider({ children, ...props }: ThemeProviderProps) {
   return (
     <NextThemesProvider
       attribute="class"
-      defaultTheme="system"
+      defaultTheme="light"
       enableSystem
       storageKey={THEME_STORAGE_KEY}
       {...props}

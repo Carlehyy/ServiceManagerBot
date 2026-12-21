@@ -40,10 +40,10 @@ export function ThemeToggle({ className }: { className?: string }) {
           <MoonIcon className="absolute scale-75 rotate-90 opacity-0 transition-[transform,opacity] duration-200 dark:scale-100 dark:rotate-0 dark:opacity-100" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="bottom" className="min-w-36">
-        <DropdownMenuLabel>外观主题</DropdownMenuLabel>
+      <DropdownMenuContent align="end" side="bottom" className="min-w-44">
+        <DropdownMenuLabel>明暗模式</DropdownMenuLabel>
         <DropdownMenuRadioGroup
-          aria-label="外观主题"
+          aria-label="明暗模式"
           value={theme}
           onValueChange={(value) => setTheme(value as ThemePreference)}
         >

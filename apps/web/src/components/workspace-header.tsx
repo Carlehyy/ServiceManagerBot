@@ -16,14 +16,14 @@ import { SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
  */
 export function WorkspaceHeader({ route, children }: { route: RoutePath; children?: ReactNode }) {
   const { open } = useSidebar()
-  return <header aria-label="工作区工具栏" className="relative flex h-16 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
+  return <header aria-label="工作区工具栏" className="relative flex h-14 shrink-0 items-center gap-2 border-b bg-card px-3 sm:px-6">
     <SidebarTrigger type="button" size="icon" className={open ? 'md:hidden' : ''} aria-label="打开导航" />
     {/* 窄屏只留页名；页名过长时截断，不把右侧按钮挤出顶栏。 */}
     <Breadcrumb aria-label="面包屑" className="min-w-0 max-w-[calc(50%-4rem)] sm:max-w-[calc(50%-10rem)]">
       <BreadcrumbList className="flex-nowrap gap-2">
         <BreadcrumbItem className="hidden sm:inline-flex">{isAdminWorkspaceRoute(route) ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
         <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
-        <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-medium">{routeLabel(route)}</BreadcrumbPage></BreadcrumbItem>
+        <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-semibold">{routeLabel(route)}</BreadcrumbPage></BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
     {children && <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>}

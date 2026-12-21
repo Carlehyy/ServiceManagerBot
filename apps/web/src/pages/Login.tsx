@@ -42,23 +42,27 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
     { icon: MessageSquareText, label: '服务可追溯' },
   ]
 
-  return <main className="relative grid min-h-dvh bg-background lg:grid-cols-[55%_45%]">
+  return <main className="admin-page-enter relative grid min-h-dvh bg-background lg:grid-cols-[55%_45%]">
     <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6"><ThemeToggle /></div>
     <section className="relative hidden overflow-hidden bg-linear-to-br from-banner-from to-banner-to p-12 text-banner-foreground lg:flex lg:flex-col lg:gap-8 xl:p-16" aria-label="服务经理智能团队 产品介绍">
-      <div className="pointer-events-none absolute -right-28 -bottom-40 size-[420px] rounded-full border border-banner-foreground/15" />
-      <div className="pointer-events-none absolute -right-12 -bottom-24 size-[340px] rounded-full border border-banner-foreground/15" />
-      <div className="pointer-events-none absolute right-20 bottom-4 size-[240px] rounded-full border border-banner-foreground/15" />
-      <Brand inverse onBrand iconSize={40} subtitle="SERVICE MANAGER" className="relative z-10" />
+      <svg aria-hidden="true" viewBox="0 0 800 320" className="login-landscape pointer-events-none absolute inset-x-0 bottom-0 w-full text-primary">
+        <circle cx="626" cy="145" r="76" className="login-sun" />
+        {Array.from({ length: 24 }, (_, i) => (
+          <path key={i} d={`M-60 ${92 + i * 10} C230 ${-54 + i * 19} 330 ${410 - i * 6} 850 ${66 + i * 11}`}
+            stroke="currentColor" strokeWidth="1.2" strokeOpacity=".26" fill="none" />
+        ))}
+      </svg>
+      <Brand iconSize={40} subtitle="SERVICE MANAGER" className="relative z-10" />
       <div className="relative z-10 flex max-w-[560px] flex-1 flex-col justify-center gap-7">
-        <h1 className="text-[42px] font-semibold leading-[1.3] tracking-tight text-banner-foreground xl:text-[46px]">让每一次服务，<br />都更聪明。</h1>
-        <p className="text-lg leading-8 text-banner-foreground">按角色分配助手，<br />在同一个工作台管理权限和查看会话记录。</p>
+        <h1 className="text-[42px] font-semibold leading-[1.3] tracking-tight text-banner-foreground xl:text-[46px]">服务经理的<br /><span className="text-primary">智能工作台</span></h1>
+        <p className="text-lg leading-8 text-banner-foreground">与数字员工协作，检索团队知识，<br />跟进每一次服务。</p>
         <div className="flex flex-wrap gap-3">
           {features.map(({ icon: Icon, label }) => <span key={label} className="inline-flex items-center gap-2 rounded-full border border-banner-foreground/10 bg-banner-chip px-4 py-2.5 text-sm font-medium text-banner-foreground">
             <Icon className="size-4" />{label}
           </span>)}
         </div>
       </div>
-      <p className="relative z-10 text-xs text-banner-foreground">© 2026 Service Manager · 企业数字员工</p>
+      <p className="relative z-10 self-start bg-banner-chip px-2 py-1 text-xs text-muted-foreground">© 2026 Service Manager · 企业数字员工</p>
     </section>
 
     <section className="flex items-center justify-center px-6 py-12 sm:px-12">
@@ -67,7 +71,7 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
         <Card className="w-full">
           <CardHeader>
             <CardTitle><h2>欢迎回来</h2></CardTitle>
-            <CardDescription>使用工号登录服务工作台，继续你的服务工作</CardDescription>
+            <CardDescription>使用工号和密码登录</CardDescription>
           </CardHeader>
           <CardContent>
             <form id="login-form" onSubmit={submit}>

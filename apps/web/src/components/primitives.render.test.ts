@@ -610,13 +610,17 @@ describe('应用外壳', () => {
     expect(integrations).toContain('搜索页面或功能')
   })
 
-  it('全局搜索：顶栏搜索按钮 + Ctrl K 提示，命令面板默认关闭', () => {
-    const html = renderToStaticMarkup(createElement(GlobalSearch, { navigate: () => {} }))
-    expect(html).toContain('aria-label="搜索页面或功能"')
-    expect(html).toContain('搜索页面或功能')
-    expect(html).toContain('Ctrl')
-    expect(html).toContain('data-slot="kbd"')
-    // 命令输入框在 CommandDialog 内，未打开时不渲染
-    expect(html).not.toContain('data-slot="command-input"')
+  it.each([['Win32', 'Ctrl'], ['MacIntel', '⌘']])('全局搜索：%s 提示对应快捷键且命令面板默认关闭', (platform, key) => {
+    vi.stubGlobal('navigator', { platform })
+    try {
+      const html = renderToStaticMarkup(createElement(GlobalSearch, { navigate: () => {} }))
+      expect(html).toContain('aria-label="搜索页面或功能"')
+      expect(html).toContain('搜索页面或功能')
+      expect(html).toContain(key)
+      expect(html).toContain('data-slot="kbd"')
+      expect(html).not.toContain('data-slot="command-input"')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

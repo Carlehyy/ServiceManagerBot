@@ -341,7 +341,7 @@ describe('对话区', () => {
   const user = { id: 'u1', conversationId: 'c1', role: 'user' as const, text: '帮我写个脚本', status: 'complete' as const, createdAt: 100 }
   const reply = { id: 'a1', conversationId: 'c1', role: 'assistant' as const, text: '好的，**这是一个脚本**：\n\n```bash\necho hi\n```', status: 'complete' as const, createdAt: 101 }
 
-  it('用户右侧使用 outgoing 蓝色气泡，助手左侧灰底气泡保留 Markdown 与复制按钮', () => {
+  it('用户右侧使用 outgoing 主题气泡，助手左侧灰底气泡保留 Markdown 与复制按钮', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('data-slot="bubble" data-variant="default" data-align="end"')
     expect(html).toContain('data-slot="bubble" data-variant="muted" data-align="start"')

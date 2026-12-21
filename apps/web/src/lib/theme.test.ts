@@ -45,8 +45,10 @@ describe('主题偏好', () => {
     }
   })
 
-  it('未知存储值按跟随系统处理', () => {
-    expect(resolveTheme('invalid-value', true)).toBe('dark')
+  it('首次访问和未知值默认浅色，显式跟随系统时尊重深色', () => {
+    expect(resolveTheme('invalid-value', true)).toBe('light')
+    expect(resolveTheme(null, true)).toBe('light')
+    expect(resolveTheme('system', true)).toBe('dark')
     expect(resolveTheme('invalid-value', false)).toBe('light')
     expect(resolveTheme(null, false)).toBe('light')
   })
@@ -64,13 +66,17 @@ describe('皮肤首屏与后续切换', () => {
     for (const dark of [true, false]) {
       const result = runInlineScript('system', dark, value)
       expect(result.dark).toBe(dark)
-      expect(result.skin ?? 'red').toBe(resolveSkin(value))
+      expect(result.skin ?? 'orange').toBe(resolveSkin(value))
     }
   })
 
-  it('存储损坏、被清除或无法读取时使用品牌红', () => {
-    expect(resolveSkin('invalid')).toBe('red')
-    expect(resolveSkin(null)).toBe('red')
-    expect(resolveSkin(undefined)).toBe('red')
+  it('升级后保留旧版显式选择的品牌红与深色', () => {
+    expect(runInlineScript('dark', false, 'red')).toEqual({ dark: true, skin: 'red' })
+  })
+
+  it('存储损坏、被清除或无法读取时使用活力橙', () => {
+    expect(resolveSkin('invalid')).toBe('orange')
+    expect(resolveSkin(null)).toBe('orange')
+    expect(resolveSkin(undefined)).toBe('orange')
   })
 })

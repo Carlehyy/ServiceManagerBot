@@ -83,7 +83,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
                     aria-label={`${open ? '收起' : '展开'}${label}`}
                     onClick={() => setExpanded(path, !open)}
                   >
-                    <ChevronRight className={cn('transition-transform', open && 'rotate-90')} />
+                    <ChevronRight className={cn('transition-transform duration-150', open && 'rotate-90')} />
                   </SidebarMenuAction>
                   {open && <SidebarMenuSub id={subId}>
                     {sections.map(item => {
@@ -127,7 +127,7 @@ export function AppSidebar({ route, section = '', navigate, account, badges }: {
   const adminWorkspace = isAdminWorkspaceRoute(route)
   return <Sidebar role="complementary" variant="inset">
     <SidebarHeader className="h-16 shrink-0 flex-row items-center justify-between">
-      <Brand inverse title={WORKSPACE_TITLE} compact />
+      <Brand title={WORKSPACE_TITLE} compact />
       <SidebarTrigger className="hidden md:inline-flex" aria-label="收起平台导航" title="收起平台导航" />
     </SidebarHeader>
     <SidebarContent>
