@@ -38,10 +38,27 @@ IFS= read -r provider_key
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 install -d -m 0700 "$root" "$root/state" "$root/secrets"
 install -d -m 0700 -o 1000 -g 1000 "$root/state/"{config,data,logs,agent,work}
+install -d -m 0700 -o 1000 -g 1000 "$root/state/agent/.dsh"
 install -m 0600 "$here/compose.yaml" "$root/compose.yaml"
 install -m 0600 -o 1000 -g 1000 "$here/../../eabot_config/smbot.config.example.json" "$root/state/config/config.json"
 printf '%s\n' "$repository" > "$root/image-repository"
-printf 'DSH_PROVIDER=deepseek\nDEEPSEEK_BASE_URL=%s\nDSH_MODEL=%s\n' "$model_url" "$model_id" > "$root/model.env"
+printf 'DSH_PROVIDER=minimax\nDSH_MODEL=%s\n' "$model_id" > "$root/model.env"
+cat > "$root/state/agent/.dsh/cordis.patch.yml" <<YAML
+- insert:
+    - id: llm-pi-ai-minimax
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: minimax
+        displayName: MiniMax
+        apiKeyEnv: MINIMAX_API_KEY
+        api: openai-completions
+        baseURL: '$model_url'
+        compat:
+          maxTokensField: max_tokens
+        models:
+          - id: '$model_id'
+YAML
+chown 1000:1000 "$root/state/agent/.dsh/cordis.patch.yml"
 openssl rand -hex 24 > "$root/secrets/admin-password"
 printf '%s\n' "$provider_key" > "$root/secrets/minimax-api-key"
 unset provider_key

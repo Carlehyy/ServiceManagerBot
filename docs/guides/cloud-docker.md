@@ -37,11 +37,11 @@ ssh -N -L 127.0.0.1:13111:127.0.0.1:3111 <authorized-user>@<server>
      --server wss://smbot:4443 --pair "$PAIR_CODE" --pin "$PLATFORM_PIN" --no-autostart --yes
    ```
 
-3. 回到后台，确认电脑在线且环境检测列出 DeepSeek。添加助手并将工作目录设为 `/work`，执行「测试连接」后启用。
+3. 回到后台，确认电脑在线且环境检测列出 DeepSeek。添加助手并将工作目录设为 `/work`、模型留空以采用 Harness 的默认模型，执行「测试连接」后启用。
 4. 打开「数字员工」，选择助手，发送一条合成消息并确认收到模型回复。刷新页面确认会话和回复可重新打开。每次更换模型后重复这条旅程。
 
 ## 更新与恢复
 
-- 模型地址和 ID 保存在服务器的 `model.env`，模型密钥保存在 `secrets/minimax-api-key`。改动模型后，用当前 `deployed-image` 对 `daemon` 执行 `docker compose -p smbot-cloud up -d --force-recreate daemon`。
+- DeepSeek Harness 从 `state/agent/.dsh/cordis.patch.yml` 加载 MiniMax 的 OpenAI Chat Completions 接入地址和模型目录。`model.env` 指定默认模型，`secrets/minimax-api-key` 保存模型密钥。更新时同步修改目录与默认模型，用当前 `deployed-image` 对 `daemon` 执行 `docker compose -p smbot-cloud up -d --force-recreate daemon`。
 - 配对身份、SQLite、日志和工作区分别保存在 `state/` 的子目录下。提示词和模板位于 Compose 的同名卷。升级前保护配置、密钥和运行数据的备份，数据库格式变更时按对应发布说明检查回退兼容性。
 - 若候选容器启动检查失败，脚本会重新用上一版健康镜像启动同一个 Compose 项目。若首次部署失败，脚本会停止候选容器，便于检查日志后重试。`deployed-image` 记录最近通过检查的镜像。发布脚本和 Compose 定义由服务器管理员管理，仓库里的这两个文件有变更时，先在服务器上同步相应文件，再运行 Actions。
