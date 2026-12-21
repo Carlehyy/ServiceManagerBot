@@ -93,6 +93,7 @@ function makeAgent(ownerId: number, patch: Partial<ManagedAgent> = {}): ManagedA
  * 多个账号共用同一个运行时与库时传 runtime 与 store（运行名额、租约与审计才在同一份上计数）。
  */
 async function start(options: {
+  acpDaemon?: Pick<NonNullable<AdminDeps["acpDaemon"]>, "generation" | "openbot">
   user?: AuthUser; agent?: ManagedAgent; agents?: ManagedAgent[]; agentMap?: Map<string, ManagedAgent>
   connection?: FakeConnection; connections?: FakeConnection[]
   store?: DigitalEmployeeStore; runtime?: DigitalEmployeeRuntime; runtimeOptions?: DigitalEmployeeRuntimeOptions; baseDir?: string
@@ -104,13 +105,14 @@ async function start(options: {
   const agents = options.agentMap ?? new Map<string, ManagedAgent>((options.agents ?? [agent]).map(item => [item.id, item]))
   const connections = options.connections ?? []
   const registry = {
+    workspace: { read: () => ({ hosts: [{ id: "host1", ownerId: OWNER.id }] }) },
     catalog: () => ({ status: "ready" as const, agents }),
     open: () => (connections.length ? connections.shift()! : connection) as unknown as AcpConnection,
   }
   const app = Fastify({ logger: false })
   const user = options.user ?? OWNER
   app.addHook("onRequest", async req => { req.authUser = user })
-  registerDigitalEmployeeRoutes(app, { loader: { acpRegistry: registry }, baseDir: options.baseDir } as unknown as AdminDeps, runtime)
+  registerDigitalEmployeeRoutes(app, { loader: { acpRegistry: registry }, acpDaemon: options.acpDaemon, baseDir: options.baseDir } as unknown as AdminDeps, runtime)
 
   const post = (url: string, payload?: object) => app.inject({ method: "POST", url, payload })
   const get = (url: string) => app.inject({ method: "GET", url })
@@ -1503,6 +1505,124 @@ describe("个人会话归档、模型与工作空间", () => {
       expect((await f.post(url + "/files", { name: "a.png", data: "YWJj" })).statusCode).toBe(404)
       expect((await f.get(url + "/models")).statusCode).toBe(404)
       expect((await f.patch(CONVERSATIONS + "/" + await f.createConversation(), { model: "demo/test" })).statusCode).toBe(400)
+    } finally { await f.close() }
+  })
+})
+
+describe("OpenBot 个人目录和会话", () => {
+  const endpoint = "/api/admin/acp/openbot"
+  const connectionId = "a4d6c7c6-bad8-44fc-b85b-fdd09ff7da37"
+  const connect = { op: "connect", hostId: "host1", key: "", port: 3001, organization: "default" }
+
+  it("按归属、版本和配对代次隔离，远端断线保留启用，删除后保留历史且禁止发送", async () => {
+    let generation = 1
+    let bots = [{ name: "初始", id: "demo" }]
+    let fail = false
+    const daemon = { generation: () => generation, openbot: vi.fn(async () => fail ? { error: "内部信息" } : { connectionId, bots }) }
+    const baseDir = mkdtempSync(path.join(tmpdir(), "ob-test-"))
+    dirs.push(baseDir)
+    const f = await start({ acpDaemon: daemon, baseDir })
+    const other = await start({ user: OTHER, acpDaemon: daemon, baseDir })
+    try {
+      const directory = async () => (await f.get(endpoint)).json()
+      const revision = (await directory()).revision
+      expect((await other.post(endpoint, { ...connect, revision })).statusCode).toBe(404)
+      expect(daemon.openbot).not.toHaveBeenCalled()
+      const created = await f.post(endpoint, { ...connect, revision })
+      expect(created.statusCode).toBe(200)
+      expect(created.body).not.toContain(connectionId)
+      const id = created.json().bots[0].id
+      const toggle = { op: "toggle", hostId: "host1", id, value: true }
+      expect((await f.post(endpoint, { ...toggle, revision })).statusCode).toBe(409)
+      expect((await f.post(CONVERSATIONS, { agentId: id })).statusCode).toBe(409)
+      const mutate = async (params: object) => f.post(endpoint, { hostId: "host1", revision: (await directory()).revision, ...params })
+      await mutate(toggle)
+      const cid = await f.createConversation(id)
+      expect((await f.get(AGENTS + "/" + id + "/models")).statusCode).toBe(404)
+      fail = true
+      const failed = await mutate({ op: "sync" })
+      expect(failed.statusCode).toBe(502)
+      expect(failed.body).not.toContain("内部信息")
+      expect((await directory()).bots[0].enabled).toBe(true)
+      fail = false
+      bots[0]!.name = "新名称"
+      expect((await mutate({ op: "sync" })).json().bots[0]).toMatchObject({ id, name: "新名称", enabled: true })
+      bots = []
+      expect((await mutate({ op: "sync" })).json().bots[0]).toMatchObject({ id, missing: true, enabled: false })
+      expect((await f.get(CONVERSATIONS + "/" + cid + "/messages")).statusCode).toBe(200)
+      expect((await f.post(CONVERSATIONS + "/" + cid + "/messages", { clientMessageId: "client-001", text: "失败" })).statusCode).toBe(409)
+      generation++
+      expect((await directory()).bots).toEqual([])
+    } finally { await f.close(); await other.close() }
+  })
+
+  it("同一个 Bot 正忙时可在发送前取消等待中的另一会话，不会中断前一会话", async () => {
+    const baseDir = mkdtempSync(path.join(tmpdir(), "ob-test-"))
+    dirs.push(baseDir)
+    const sent: string[] = []
+    let created = 0
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    const f = await start({ baseDir, acpDaemon: {
+      generation: () => 1,
+      openbot: async (_, params) => {
+        if (params.op === "connect") return { connectionId, bots: [{ id: "bot", name: "助手" }] }
+        if (params.op === "create") { created++; return { conversationId: "remote-" + params.requestId } }
+        if (params.op === "send") { sent.push(params.conversationId); return {} }
+        if (params.op === "poll") { await gate; return { done: true, text: params.conversationId } }
+        throw Error()
+      },
+    } })
+    try {
+      const data = (await f.post(endpoint, { ...connect, revision: (await f.get(endpoint)).json().revision })).json()
+      const id = data.bots[0].id
+      await f.post(endpoint, { op: "toggle", hostId: "host1", revision: data.revision, id, value: true })
+      const a = await f.createConversation(id, "甲")
+      const b = await f.createConversation(id, "乙")
+      const send = (cid: string, n: number) => f.post(CONVERSATIONS + "/" + cid + "/messages", { clientMessageId: "client-test-" + n, text: "测试" })
+      await send(a, 1)
+      await send(b, 2)
+      expect((await f.get(CONVERSATIONS + "/" + b + "/messages")).json().notice).toContain("排队")
+      expect((await f.post(CONVERSATIONS + "/" + b + "/cancel")).statusCode).toBe(200)
+      expect(created).toBe(1)
+      expect(sent).toEqual(["remote-" + a])
+      finish()
+      await f.waitForRun(a)
+      expect(f.store.messages(a).at(-1)?.status).toBe("complete")
+      expect(f.store.messages(b).at(-1)?.status).toBe("interrupted")
+    } finally { finish(); await f.close() }
+  })
+
+  it("两个会话独立执行，再次发言只复用自己的远端会话，重复发送不重跑", async () => {
+    const baseDir = mkdtempSync(path.join(tmpdir(), "ob-test-"))
+    dirs.push(baseDir)
+    const sent: string[] = []
+    let created = 0
+    const f = await start({ baseDir, acpDaemon: {
+      generation: () => 1,
+      openbot: async (_, params) => {
+        if (params.op === "connect") return { connectionId, bots: [{ id: "bot", name: "助手" }] }
+        if (params.op === "create") { created++; return { conversationId: "remote-" + params.requestId } }
+        if (params.op === "send") { sent.push(params.conversationId); return {} }
+        if (params.op === "poll") return { done: true, text: params.conversationId }
+        throw Error()
+      },
+    } })
+    try {
+      const data = (await f.post(endpoint, { ...connect, revision: (await f.get(endpoint)).json().revision })).json()
+      const id = data.bots[0].id
+      await f.post(endpoint, { op: "toggle", hostId: "host1", revision: data.revision, id, value: true })
+      const a = await f.createConversation(id, "甲")
+      const b = await f.createConversation(id, "乙")
+      const send = (cid: string, n: number) => f.post(CONVERSATIONS + "/" + cid + "/messages", { clientMessageId: "client-test-" + n, text: "测试" })
+      await Promise.all([send(a, 1), send(b, 2)])
+      await Promise.all([f.waitForRun(a), f.waitForRun(b)])
+      await send(a, 3)
+      await f.waitForRun(a)
+      await send(a, 3)
+      expect(created).toBe(2)
+      expect(sent.sort()).toEqual(["remote-" + a, "remote-" + a, "remote-" + b].sort())
+      expect(f.store.messages(b).at(-1)?.content).toBe("remote-" + b)
     } finally { await f.close() }
   })
 })

@@ -326,6 +326,18 @@ describe('对话区', () => {
     answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
     onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
   }
+  it('OpenBot 可直接新建会话，不显示 ACP 模型和工作目录附件控件', () => {
+    const renderAgent = (description: string) => renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: conversations[0], messages: [], asks: [], notice: null, askHistory: [], draft: '',
+      agent: { ...agents[0], description }, onModel: async () => {}, onAttach: noop, onCreate: noop,
+    }))
+    const openbot = renderAgent('OpenBot')
+    expect(openbot).toContain('新建会话')
+    for (const control of ['切换模型', '添加附件']) {
+      expect(renderAgent('zcode')).toContain(control)
+      expect(openbot).not.toContain(control)
+    }
+  })
   const user = { id: 'u1', conversationId: 'c1', role: 'user' as const, text: '帮我写个脚本', status: 'complete' as const, createdAt: 100 }
   const reply = { id: 'a1', conversationId: 'c1', role: 'assistant' as const, text: '好的，**这是一个脚本**：\n\n```bash\necho hi\n```', status: 'complete' as const, createdAt: 101 }
 

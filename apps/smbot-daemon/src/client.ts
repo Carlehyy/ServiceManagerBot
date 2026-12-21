@@ -107,7 +107,7 @@ export class DaemonClient {
   private readonly pendingRpc = new Set<string>()
 
   constructor(private readonly options: DaemonClientOptions) {
-    this.rpc = createRpcDispatch({ posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
+    this.rpc = createRpcDispatch({ pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
     this.streams = new StreamManager({
       launch: options.launch,
       sink: {

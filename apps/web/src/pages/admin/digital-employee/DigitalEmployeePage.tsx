@@ -54,7 +54,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const history = <Tabs key={selectedAgent?.id} defaultValue="history" className="min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
     <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
       <TabsTrigger value="history">会话记录</TabsTrigger>
-      <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>
+      {selectedAgent?.description !== 'OpenBot' && <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>}
     </TabsList>
     <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
       <EmployeeHistory agent={selectedAgent} conversations={conversations}
@@ -65,7 +65,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
     </TabsContent>
     <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-      {selectedAgent && <EmployeeFiles revision={fileRevision} agent={selectedAgent} />}
+      {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles revision={fileRevision} agent={selectedAgent} />}
     </TabsContent>
   </Tabs>
 

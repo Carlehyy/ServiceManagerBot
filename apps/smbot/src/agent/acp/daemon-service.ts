@@ -8,7 +8,7 @@ import path from "node:path"
 import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
 import {
-  DAEMON_CLOSE, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
+  DAEMON_CLOSE, DAEMON_RPC_ERROR, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
   type DaemonAgentConfigResult, type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import { DaemonHub, DaemonHubError, type DaemonUpgradeOutcome } from "./daemon-hub.js"
@@ -471,6 +471,21 @@ export class AcpDaemonService implements AcpDaemonChannel {
       throw new AcpDaemonError(409, "daemon_host_offline", "这台电脑未连接，请确认 Daemon 正在运行")
     }
     return record
+  }
+
+  async openbot(hostId: string, params: OpenBotRequest): Promise<OpenBotResult> {
+    const { nodeId, generation } = this.nodeFor(hostId)
+    // 每台电脑仅允许一条在途 RPC。多会话只在通道忙且尚未发帧时等待，绝不重发写请求。
+    for (let attempt = 0; ; attempt++) {
+      const current = this.nodeFor(hostId)
+      if (current.nodeId !== nodeId || current.generation !== generation) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+      try {
+        return await this.hub!.rpc(nodeId, "openbot", params, 20_000)
+      } catch (error) {
+        if (!(error instanceof DaemonHubError) || error.code !== DAEMON_RPC_ERROR.BUSY || attempt >= 50) throw error
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+    }
   }
 
   async inspect(hostId: string): Promise<DaemonInspectResult> {

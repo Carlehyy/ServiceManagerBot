@@ -6,7 +6,7 @@
 面向服务经理团队的 WeLink 机器人与管理后台。成员在 WeLink 里提问，问题交给**成员自己电脑上的 AI 助手**（ZCode、CodeAgent 3.x、DeepSeek）处理；平台负责账号、权限、电脑配对和会话记录。
 
 - **运行形态**：TypeScript 单进程，一个 Node 进程负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
-- **答疑后端**：ACP 是唯一的 Agent 后端。助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台；平台不登录任何主机，目标机不需要开放入站端口。
+- **答疑后端**：WeLink 角色答疑使用 ACP。后台「数字员工」另支持通过 Daemon 0.5.0 连接目标电脑上的 OpenBot v2，同步已有 Bot 并按需启用，详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台；平台不登录任何主机，目标机不需要开放入站端口。
 - **目标机**：支持 Windows 10 / 11、macOS 和 Linux。后两者使用 Node.js 22+ 运行 Daemon，见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - **回退**：Python 版（`earobot.py` / `eabot/`）完整保留，只作回退，不要删除。
 

@@ -217,8 +217,30 @@ export interface WorkspaceResult {
   data?: string
   size?: number
 }
-export type DaemonRpcMethod = "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export type OpenBotRequest =
+  | { op: "probe" | "list" }
+  | { op: "connect"; port: number; key: string; organization: string }
+  | { op: "create"; connectionId: string; botId: string; requestId: string }
+  | { op: "send"; connectionId: string; botId: string; conversationId: string; requestId: string; text: string }
+  | { op: "poll"; connectionId: string; conversationId: string; requestId: string; botId?: string }
+  | { op: "stop"; connectionId: string; conversationId: string }
+  | { op: "answer"; connectionId: string; conversationId: string; questionId: string; text: string }
+
+export interface OpenBotResult {
+  detected?: boolean
+  port?: number
+  connectionId?: string
+  bots?: { id: string; name: string }[]
+  conversationId?: string
+  text?: string
+  done?: boolean
+  question?: { id: string; text: string }
+  error?: string
+}
+
+export type DaemonRpcMethod = "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
+  openbot: OpenBotRequest
   inspect: Record<string, never>
   install: { preset: string }
   workspace: WorkspaceRequest
@@ -226,6 +248,7 @@ export type DaemonRpcParams = {
   agentConfig: DaemonAgentConfigParams
 }
 export type DaemonRpcResults = {
+  openbot: OpenBotResult
   inspect: DaemonInspectResult
   install: DaemonInstallResult
   workspace: WorkspaceResult

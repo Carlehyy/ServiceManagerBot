@@ -102,6 +102,7 @@ export interface DigitalEmployeeEventsResult {
 }
 
 export interface DigitalEmployeeConversationSnapshot {
+  notice?: string
   queue?: QueueItem[]
   messages: DigitalEmployeeMessage[]
   asks: DigitalEmployeeAsk[]
@@ -131,7 +132,7 @@ export function createDigitalEmployeeConversation(input: { agentId: string; titl
   return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
 }
 
-export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ notice?: string; queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
   return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
 }
 
@@ -164,7 +165,7 @@ export function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, s
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
   const cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
   const history = await listDigitalEmployeeMessages(id, signal)
-  return { queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
+  return { notice: history.notice, queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
 }
 
 /** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */

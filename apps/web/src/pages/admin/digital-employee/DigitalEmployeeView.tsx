@@ -561,7 +561,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
             {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>}
-        {agent && !agent.shared && onModel && <div className="min-w-0 overflow-hidden">
+        {agent && !agent.shared && agent.description !== 'OpenBot' && onModel && <div className="min-w-0 overflow-hidden">
           <ModelPicker agent={agent} model={conversation?.model} disabled={composerLocked || sending || active || creating || !!conversation?.archived} onChange={onModel} />
         </div>}
         {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={!agent || agentBlock !== null || creating || uploading} onClick={onCreate}>
@@ -674,7 +674,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </Button>)}
       </div>}
       <InputGroup>
-        {agent && !agent.shared && onAttach && <InputGroupAddon align="inline-start" className="mb-1 self-end pl-4">
+        {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <InputGroupAddon align="inline-start" className="mb-1 self-end pl-4">
           <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
         </InputGroupAddon>}
         <InputGroupTextarea

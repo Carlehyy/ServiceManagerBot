@@ -285,6 +285,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
             messagesCompleteRef.current = true
             setPending({ id: snapshotId, items: accepted.queue ?? [] })
             setMessagesState(accepted.messages)
+            setNotice(accepted.notice ?? null)
             setAsks(accepted.asks)
             setAskHistory(accepted.askHistory)
             if (positionOnLoad && (readVersionsRef.current.get(snapshotId) ?? 0) === readVersion) {

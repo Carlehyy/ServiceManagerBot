@@ -254,7 +254,16 @@ export function presetsForHost(presets: readonly AcpPresetView[], hostId: string
 
 export type AssistantStatus = 'all' | 'online' | 'offline'
 
-export function assistantRows(workspace: AcpWorkspaceView, query: string, status: AssistantStatus) {
+export interface OpenBotAssistant {
+  id: string
+  hostId: string
+  name: string
+  enabled: boolean
+  hidden: boolean
+  missing: boolean
+}
+
+export function assistantRows(workspace: AcpWorkspaceView, query: string, status: AssistantStatus, bots: OpenBotAssistant[] = [], includeHidden = false) {
   const offline = new Set(workspace.offlineAgentIds)
   const profiles = new Map(workspace.profiles.map(profile => [profile.id, profile]))
   const shared = new Map((workspace.sharedProfiles ?? []).map(profile => [profile.id, profile]))
@@ -271,6 +280,7 @@ export function assistantRows(workspace: AcpWorkspaceView, query: string, status
     const isShared = sharedProfile !== undefined
     return {
       ...agent,
+      bot: undefined as OpenBotAssistant | undefined,
       profile,
       sharedProfile,
       shared: isShared || profile?.shared === true,
@@ -281,6 +291,14 @@ export function assistantRows(workspace: AcpWorkspaceView, query: string, status
       model: profile?.model ?? sharedProfile?.model,
     }
   })
+  for (const bot of bots) {
+    const host = workspace.hosts.find(item => item.id === bot.hostId)
+    if (!host || (bot.hidden && !includeHidden)) continue
+    rows.push({
+      id: bot.id, name: bot.name, bot, profile: undefined, sharedProfile: undefined, shared: false, canManage: true,
+      preset: 'OpenBot', location: host.name, offline: bot.missing || bot.hidden || !bot.enabled, model: undefined,
+    })
+  }
   return rows.filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
     [row.id, row.name, row.preset, row.location, row.model].some(text => text?.toLowerCase().includes(needle)))
 }

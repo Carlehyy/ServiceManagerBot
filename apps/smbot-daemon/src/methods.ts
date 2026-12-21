@@ -10,6 +10,7 @@
  */
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
+import { createOpenBotRpc } from "./openbot.js"
 import { workspaceRpc } from "./workspace.js"
 import { inspectPosix } from "./posix.js"
 import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
@@ -37,6 +38,7 @@ export interface DaemonRpcEntry<M extends DaemonRpcMethod> {
 export type DaemonRpcMethodTable = { readonly [M in DaemonRpcMethod]: DaemonRpcEntry<M> }
 
 export interface RpcDispatchOptions {
+  pairingIdentity?: string
   posix?: boolean
   runner: CommandRunner
   log: Logger
@@ -88,6 +90,7 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 
 export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatch {
   const table: DaemonRpcMethodTable = {
+    openbot: { timeoutMs: 18_000, handle: createOpenBotRpc(options.pairingIdentity) },
     inspect: {
       timeoutMs: INSPECT_TIMEOUT_MS + SELF_TIMEOUT_GRACE_MS,
       // 只回报原始事实，解析不出固定 marker 就是检测失败。

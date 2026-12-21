@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AssistantsBody, AssistantsPage } from './AssistantsPage'
 import { AcpWorkspaceProvider } from './AcpWorkspacePanels'
 import type { AcpWorkspaceView } from './acpWorkspace'
+import * as openbot from './OpenBotControls'
 import panelsSource from './AcpWorkspacePanels.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: {} }))
@@ -28,6 +29,26 @@ function render(data: AcpWorkspaceView) {
 }
 
 describe('独立助手清单', () => {
+  it('同步的 OpenBot 沿用名册链接，只允许本人测试、停用，不提供 ACP 配置和共享开关', () => {
+    const id = 'ob:' + 'a'.repeat(32)
+    const hook = vi.spyOn(openbot, 'useOpenBot').mockReturnValue({
+      catalog: {
+        connections: [], revision: 'r2',
+        bots: [{ id, hostId: 'dev', name: '技术支持', enabled: true, hidden: false, missing: false }],
+      },
+      failure: '', errors: {}, pending: '', run: async () => false, reload: async () => {},
+    })
+    try {
+      const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
+      const bot = rows.find(row => row.includes('技术支持'))
+      expect(bot).toContain('/digital-employee?agent=' + encodeURIComponent(id))
+      expect(bot).toContain('测试连接')
+      expect(bot).toContain('停用助手 技术支持')
+      expect(bot).toContain('仅自己')
+      expect(bot).not.toMatch(/配置|共享|删除/)
+    } finally { hook.mockRestore() }
+  })
+
   it('同事共享的助手标注「已共享」，并说明可以在数字员工里与它对话', () => {
     const html = render(workspace)
     expect(html).toMatch(/title="同事共享的助手：可以在「数字员工」里与它对话"[^>]*>已共享<\//)

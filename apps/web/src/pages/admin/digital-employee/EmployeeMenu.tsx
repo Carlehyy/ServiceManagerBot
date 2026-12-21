@@ -38,7 +38,7 @@ export function AgentMenu({ agent, children, create, reload }: {
   return <>
     <RowMenu label={agent.name + ' 的助手操作'} items={<>
       <DropdownMenuItem disabled={!create || agent.enabled === false || agent.online === false} onSelect={() => create?.(agent.id)}>新建会话</DropdownMenuItem>
-      {!agent.shared && <>
+      {!agent.shared && agent.description !== 'OpenBot' && <>
         <DropdownMenuItem onSelect={() => void manage('edit')}>编辑助手</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void manage(agent.enabled === false ? 'enable' : 'disable')}>{agent.enabled === false ? '启用助手' : '停用助手'}</DropdownMenuItem>
       </>}

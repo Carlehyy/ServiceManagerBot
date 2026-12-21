@@ -553,3 +553,19 @@ it('电脑检索结合通信状态，最近通信按实际时间显示', () => {
   expect(recentContact(1000, 6000)).toBe('5 秒前')
   expect(recentContact(1000, 61000)).toBe('1 分钟前')
 })
+
+describe('OpenBot 同步清单', () => {
+  const bot = { id: 'ob-demo', name: '技术支持', hostId: 'dev', enabled: true, hidden: false, missing: false }
+  it('与 ACP 合并搜索，保留来源和归属，失效时不能进入已启用列表', () => {
+    const assistants = [bot, { ...bot, id: 'old', missing: true }, { ...bot, id: 'other', hostId: 'unavailable' }]
+    expect(assistantRows(WORKSPACE, 'OpenBot', 'online', assistants)).toMatchObject([{ id: bot.id, shared: false, bot }])
+    expect(assistantRows(WORKSPACE, '技术支持', 'offline', assistants)).toMatchObject([{ id: 'old', offline: true }])
+    expect(assistantRows(WORKSPACE, 'OpenBot', 'all')).toHaveLength(0)
+  })
+  it('隐藏的 Bot 仅在查看已隐藏时出现，不能通过启用筛选', () => {
+    const hidden = [{ ...bot, hidden: true }]
+    expect(assistantRows(WORKSPACE, 'OpenBot', 'all', hidden)).toHaveLength(0)
+    expect(assistantRows(WORKSPACE, 'OpenBot', 'online', hidden, true)).toHaveLength(0)
+    expect(assistantRows(WORKSPACE, 'OpenBot', 'all', hidden, true)).toMatchObject([{ id: bot.id, offline: true }])
+  })
+})

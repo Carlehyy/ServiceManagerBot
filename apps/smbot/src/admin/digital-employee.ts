@@ -2,7 +2,7 @@ import { ACP_MODEL_ID } from "../agent/acp/launch.js"
 import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AcpConnection, AcpElicitationRequest } from "../agent/acp/stdio.js"
-import type { ManagedAgent } from "../agent/acp/registry.js"
+import { registerOpenBot, StopUnconfirmed, type EmployeeAgent } from "./openbot.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
 import { DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
@@ -43,7 +43,7 @@ const CONVERSATION_STATUSES: ReadonlySet<string> = new Set(["idle", "running", "
  */
 class RunRefusedError extends Error {}
 
-type ActiveRun = { insertNow?: boolean; controller: AbortController; ownerId: number; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string }>; done: Promise<void> | null }
+type ActiveRun = { botId?: string; notice?: string; insertNow?: boolean; controller: AbortController; ownerId: number; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string; answer?: (value: string) => Promise<void> }>; done: Promise<void> | null }
 type ConversationLease = { connection: AcpConnection; sessionId: string; fingerprint: string; lastUsed: number }
 
 /** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），这里只读 state 供名册显示与发送前拦截。 */
@@ -54,7 +54,7 @@ export interface DigitalEmployeeRuntimeOptions {
    * 电脑在线状态来源。没有接线（独立测试）时为 undefined：名册不带在线状态、发送前不做拦截，
    * 连不连得上仍由真实连接的结果决定。
    */
-  presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence
+  presence?: (hosts: readonly EmployeeAgent["host"][]) => HostPresence
   /** 会话上下文租约的空闲保留时长（毫秒），默认 30 分钟。 */
   leaseIdleMs?: number
   /** 同时保留的租约上限（全平台），默认 16。 */
@@ -67,7 +67,7 @@ export interface DigitalEmployeeRuntime {
   leases: Map<string, ConversationLease>
   readonly leaseIdleMs: number
   readonly maxLeases: number
-  readonly presence: ((hosts: readonly ManagedAgent["host"][]) => HostPresence) | undefined
+  readonly presence: ((hosts: readonly EmployeeAgent["host"][]) => HostPresence) | undefined
   close(): Promise<void>
 }
 
@@ -108,20 +108,20 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, option
 }
 
 /** 该成员能否与这个助手对话：助手已启用，且是自己的或所有者显式共享的。登记表不可用时表为空，自然为否。 */
-function usableBy(agent: ManagedAgent | undefined, userId: number): agent is ManagedAgent {
-  return agent !== undefined && !agent.offline && (agent.ownerId === userId || agent.profile.shared === true)
+function usableBy(agent: EmployeeAgent | undefined, userId: number): agent is EmployeeAgent {
+  return agent !== undefined && !agent.offline && (agent.ownerId === userId || agent.profile?.shared === true)
 }
 
 /** 该成员能否看到这个助手（含已停用的）：自己的或共享的。名册、会话列表与新建会话共用这一条。 */
-function visibleTo(agent: ManagedAgent | undefined, userId: number): agent is ManagedAgent {
-  return agent !== undefined && (agent.ownerId === userId || agent.profile.shared === true)
+function visibleTo(agent: EmployeeAgent | undefined, userId: number): agent is EmployeeAgent {
+  return agent !== undefined && (agent.ownerId === userId || agent.profile?.shared === true)
 }
 
 /** 助手还有自己的会话、但不能再对话时的说明：自己的助手指向助手管理，共享的助手区分停用与取消共享。 */
-function unavailableText(agent: ManagedAgent, userId: number): string {
+function unavailableText(agent: EmployeeAgent, userId: number): string {
   if (agent.ownerId === userId) return "助手已停用，可在助手管理中重新启用后继续对话"
   // 共享助手先看还共不共享：取消共享会让它从名册里消失，这时再说「已停用」会让人去等所有者重新启用。
-  return agent.profile.shared === true ? "助手已被所有者停用，这个会话只能查看" : "助手已被所有者取消共享，这个会话只能查看"
+  return agent.profile?.shared === true ? "助手已被所有者停用，这个会话只能查看" : "助手已被所有者取消共享，这个会话只能查看"
 }
 
 /**
@@ -164,6 +164,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   const registry = deps.loader.acpRegistry
   const store = runtime.store
   const leases = runtime.leases
+  const openbot = registerOpenBot(app, deps, store)
 
   function operator(req: FastifyRequest, reply: FastifyReply) {
     // 对话必须绑定真实 Cookie 账号；即使请求同时带全局 Bearer，也不借用其管理员身份代跑他人助手。
@@ -187,7 +188,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const who = operator(req, reply)
     if (!who) return null
     const conversation = store.get(id, who.userId)
-    const agent = conversation ? registry.catalog().agents.get(conversation.agentId) : undefined
+    const agent = conversation ? openbot.find(who.userId, conversation.agentId) : undefined
     if (!conversation || !agent) {
       reply.code(404).send({ ok: false, error: NO_CONVERSATION }); return null
     }
@@ -195,7 +196,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   }
 
   /** 这台助手所在电脑是否明确连不上；没有在线状态来源（独立测试）或状态未知时不拦，交给真实连接的结果。 */
-  function hostOffline(agent: ManagedAgent): boolean {
+  function hostOffline(agent: EmployeeAgent): boolean {
     const state = runtime.presence?.([agent.host])?.[agent.host.id]?.state
     return state === "offline" || state === "revoked"
   }
@@ -249,12 +250,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
     const who = operator(req, reply)
     if (!who) return
-    const visible = [...registry.catalog().agents.values()].filter(agent => visibleTo(agent, who.userId))
+    const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
     const presence = visible.length ? runtime.presence?.(visible.map(agent => agent.host)) : undefined
     return {
       agents: visible.map(agent => ({
-        id: agent.id, name: agent.name, description: agent.profile.preset,
-        ...(agent.ownerId === who.userId && agent.profile.model ? { defaultModel: agent.profile.model } : {}),
+        id: agent.id, name: agent.name, description: agent.profile?.preset ?? "OpenBot",
+        ...(agent.ownerId === who.userId && agent.profile?.model ? { defaultModel: agent.profile.model } : {}),
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
         // 电脑是否在线只给「在 / 不在」这一个事实，不带电脑名、目录或凭据状态。
         online: presence?.[agent.host.id]?.state === "online",
@@ -267,7 +268,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!who) return
     const query = req.query as { agentId?: unknown }
     const agentId = typeof query.agentId === "string" ? query.agentId : undefined
-    const { agents } = registry.catalog()
+    const { agents } = openbot.catalog(who.userId)
     // 已停用的助手仍有只读历史；被取消共享或已删除的助手从列表里消失，会话数据保留，重新共享后回来。
     const conversations = store.list(who.userId).filter(item => !agentId || item.agentId === agentId)
       .filter(item => visibleTo(agents.get(item.agentId), who.userId))
@@ -279,7 +280,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!who) return
     const body = (req.body ?? {}) as { agentId?: unknown; title?: unknown }
     const agentId = typeof body.agentId === "string" ? body.agentId : ""
-    const agent = registry.catalog().agents.get(agentId)
+    const agent = openbot.find(who.userId, agentId)
     if (!visibleTo(agent, who.userId)) return reply.code(404).send({ ok: false, error: NO_AGENT })
     if (agent.offline) {
       return reply.code(409).send({ ok: false, code: "assistant_disabled", error: agent.ownerId === who.userId ? "助手已停用，可在助手管理中重新启用" : "助手已被所有者停用" })
@@ -311,7 +312,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
       }
       const list = modelLists.get(agent.id)
-      if (agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
+      if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
         (body.model && (list?.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
       }
@@ -355,7 +356,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!scope) return
     const { id, status } = scope.conversation
     return {
-      queue: store.queue(id), messages: store.messages(id).map(publicMessage), asks: store.pendingAsks(id).map(publicAsk),
+      notice: activeRuns.get(id)?.notice, queue: store.queue(id), messages: store.messages(id).map(publicMessage), asks: store.pendingAsks(id).map(publicAsk),
       // 已回答的提问随聊天记录返回，页面据此在对应回复前显示当时的问答。
       askHistory: store.asks(id).filter(ask => ask.status === "answered").map(publicAsk),
       status, lastEventId: store.latestEventId(id),
@@ -426,7 +427,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { message: publicMessage(turn.userMessage), conversation: store.get(id, scope.who.userId), queue: store.queue(id) }
   })
 
-  function launch(agent: ManagedAgent, conversation: EmployeeConversation, text: string, clientMessageId: string, username: string) {
+  function launch(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, clientMessageId: string, username: string) {
     // 用户消息、两条消息事件与「运行中」的助手回复由 store 在一个事务里写入，中途失败时整轮回滚。
     // 幂等重放与会话是否仍在运行的判断也在事务内，这里只处理它的结果。
     const turn = store.startTurn(conversation.id, text, clientMessageId)
@@ -448,7 +449,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (!next) return
       // 同一运行槽内串行交接。每轮重新校验成员、共享、电脑状态与配置归属。
       const current = store.get(runKey, conversation.ownerId)
-      const target = registry.catalog().agents.get(agent.id)
+      const target = openbot.find(conversation.ownerId, agent.id)
       if (!current || current.archived || !usableBy(target, conversation.ownerId) ||
           target.fingerprint !== agent.fingerprint || hostOffline(target) ||
           (deps.auth && !deps.auth.isAccountEnabled(conversation.ownerId))) return
@@ -500,8 +501,20 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (value) content[field.name] = value
       }
     }
-    const outcome = active.connection?.answerElicitation(pending.requestId, { action: "accept", content }, pending.sessionId)
-    if (outcome !== "ok") return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
+    if (pending.answer) {
+      active.asks.delete(ask.id)
+      try {
+        await pending.answer(String(content.answer))
+      } catch {
+        if (!active.controller.signal.aborted) active.asks.set(ask.id, pending)
+        return reply.code(409).send({ error: "OpenBot 问题已结束或回答未能提交" })
+      }
+      if (active.controller.signal.aborted || activeRuns.get(scope.conversation.id) !== active)
+        return reply.code(409).send({ error: "问题已结束" })
+    } else {
+      const outcome = active.connection?.answerElicitation(pending.requestId, { action: "accept", content }, pending.sessionId)
+      if (outcome !== "ok") return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
+    }
     // ASK 置为已回答、会话回到运行中与状态事件由 store 在一个事务里写入。
     store.answerAsk(scope.conversation.id, ask.id, body.answers as string[][])
     active.asks.delete(ask.id)
@@ -520,7 +533,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
 
   /** 非所有者使用共享助手时留痕：记谁、何时、用了哪个助手，不记对话内容。没有基目录（独立测试）时不写。 */
-  function auditSharedRun(username: string, agent: ManagedAgent, userId: number): void {
+  function auditSharedRun(username: string, agent: EmployeeAgent, userId: number): void {
     if (agent.ownerId === userId || typeof deps.baseDir !== "string" || !deps.baseDir) return
     recordAdminAudit({ baseDir: deps.baseDir, operator: username, category: "本机执行", action: "digital-employee-shared-run", target: "数字员工", scope: agent.id, allowed: true })
   }
@@ -538,7 +551,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
    * 本轮运行。userMessage 是本轮的用户消息（接续上下文时以它为界，只取它之前的记录），
    * replyMessage 是「运行中」的助手回复。
    */
-  async function runPrompt(agent: ManagedAgent, conversation: EmployeeConversation, text: string, userMessage: EmployeeMessage, message: EmployeeMessage, active: ActiveRun): Promise<void> {
+  async function runPrompt(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, userMessage: EmployeeMessage, message: EmployeeMessage, active: ActiveRun): Promise<void> {
     const controller = new AbortController()
     const timer = setTimeout(() => {
       controller.abort(new DOMException("运行超时", "TimeoutError"))
@@ -551,8 +564,40 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     let resumed = false
     let permissionDenials = 0
     try {
-      const currentAgent = registry.catalog().agents.get(agent.id)
+      const currentAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(currentAgent, conversation.ownerId) || currentAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手配置或启用状态已变化，请刷新后重试")
+      if (agent.openbot) {
+        // 同一 Bot 的第二条消息在 v2 收件箱排队时没有可取消的 run。
+        // 在本地等上一轮结束，用户取消排队时就不会在远端留下稍后执行的消息。
+        const previous = [...activeRuns.values()].find(run => run.botId === agent.id)?.done
+        active.botId = agent.id
+        if (previous) {
+          active.notice = "该 Bot 正在处理另一个会话，本条消息排队中，可中断取消"
+          store.appendEvent(conversation.id, "status", { status: "running", notice: active.notice })
+          await new Promise<void>((resolve, reject) => {
+            const cancel = () => reject(signal.reason)
+            signal.addEventListener("abort", cancel, { once: true })
+            void previous.then(() => {
+              signal.removeEventListener("abort", cancel)
+              resolve()
+            }, reject)
+          })
+          signal.throwIfAborted()
+          delete active.notice
+          store.appendEvent(conversation.id, "status", { status: "running" })
+          if (deps.auth && !deps.auth.isAccountEnabled(conversation.ownerId)) throw new RunRefusedError("账号已停用")
+        }
+        const answer = await openbot.run(agent, conversation.id, userMessage.id, text, signal,
+          value => store.appendPartial(conversation.id, message.id, value),
+          (id, question, submit) => {
+            const ask = store.recordAsk(conversation.id, message.id, id, {
+              message: question, fields: [{ name: "answer", title: "回答", type: "string", required: true }],
+            })
+            active.asks.set(ask.id, { requestId: id, sessionId: conversation.id, answer: submit })
+          })
+        settleRun(conversation.id, message.id, "complete", answer)
+        return
+      }
       const cached = leases.get(conversation.id)
       if (cached && cached.fingerprint === agent.fingerprint && cached.connection.alive) {
         cached.lastUsed = Date.now()
@@ -584,7 +629,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       active.connection = connection
       active.sessionId = sessionId
-      const latestAgent = registry.catalog().agents.get(agent.id)
+      const latestAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(latestAgent, conversation.ownerId) || latestAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手的配置或启用状态已变化，本次消息未发送")
       // 沿用租约里的会话时助手自己记得上下文；新开的会话不记得，把本会话此前的记录随本次消息一并带给它，
       // 并在聊天里如实标注（提示写在运行中，随事件流回到页面）。
@@ -650,7 +695,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
     } catch (error) {
       const interrupted = signal.aborted || (error instanceof AcpError && [ACP_ERROR.ABORTED, ACP_ERROR.CLOSED, ACP_ERROR.TIMEOUT, ACP_ERROR.ELICITATION_TIMEOUT, ACP_ERROR.TRANSPORT_OFFLINE, ACP_ERROR.RESPONSE_EOF].includes(error.code as never))
-      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", runFailureText(error, controller.signal.aborted))
+      let reason = runFailureText(error, controller.signal.aborted)
+      if (agent.openbot) {
+        reason = "OpenBot 未完成回复，请检查连接、授权和待处理事项"
+        if (signal.aborted) reason = controller.signal.aborted ? "OpenBot 响应超时" : "本轮已停止"
+        if (error instanceof StopUnconfirmed) reason = "已停止接收，未能确认远端任务已停止，请在 OpenBot 中检查"
+      }
+      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", reason)
       connection?.close()
     } finally {
       clearTimeout(timer)

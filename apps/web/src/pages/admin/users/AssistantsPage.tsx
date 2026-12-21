@@ -1,3 +1,4 @@
+import { OpenBotActions, OpenBotContext, OpenBotFailure, OpenBotToggle, useOpenBot } from './OpenBotControls'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
 import { Bot, Search, X, Monitor, CircleCheck, Share2, Wifi, WifiOff, ArrowUpCircle } from 'lucide-react'
@@ -127,7 +128,11 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
   }, [initialAction, onInitialActionHandled])
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
-  const rows = useMemo(() => assistantRows(workspace, query, status), [workspace, query, status])
+  const openbot = useOpenBot(workspace)
+  const bots = openbot.catalog?.bots
+  const [includeHidden, setIncludeHidden] = useState(false)
+  const rows = useMemo(() => assistantRows(workspace, query, status, bots, includeHidden), [workspace, query, status, bots, includeHidden])
+  const assistants = useMemo(() => assistantRows(workspace, '', 'all', bots), [workspace, bots])
   const clear = useCallback(() => { setQuery(''); setStatus('all') }, [])
   const columns = useMemo<ColumnDef<DataGridFeatures, AssistantRow>[]>(() => [
     {
@@ -136,7 +141,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       meta: { headerClassName: 'text-left', cellClassName: 'min-w-44 whitespace-normal wrap-anywhere' },
       cell: ({ row }) => <div className="flex items-center gap-3">
         <IconTile size="sm" aria-hidden><Bot /></IconTile>
-        <div className="flex min-w-0 max-w-52 flex-col gap-0.5">{workspace.sharingEnabled && !row.original.offline
+        <div className="flex min-w-0 max-w-52 flex-col gap-0.5">{(workspace.sharingEnabled || row.original.bot) && !row.original.offline
           ? <a className="font-medium text-primary hover:underline" title="在数字员工中对话" href={'/digital-employee?agent=' + encodeURIComponent(row.original.id)}>{row.original.name}</a>
           : <p className="font-medium">{row.original.name}</p>}<p className="text-xs text-muted-foreground">{row.original.id}</p></div>
       </div>,
@@ -157,21 +162,21 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
       id: 'enabled',
       header: '启用',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
-      cell: ({ row }) => <AcpEnableControl agentId={row.original.id} readOnly={!row.original.canManage} />,
+      cell: ({ row }) => row.original.bot ? <OpenBotToggle bot={row.original.bot} /> : <AcpEnableControl agentId={row.original.id} readOnly={!row.original.canManage} />,
     },
     {
       id: 'sharing',
       header: '共享',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-36 text-center' },
-      cell: ({ row }) => row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light" title="同事共享的助手：可以在「数字员工」里与它对话">已共享</Badge>,
+      cell: ({ row }) => row.original.bot ? <span className="text-muted-foreground">仅自己</span> : row.original.canManage ? <AcpShareControl agentId={row.original.id} /> : <Badge variant="info-light" title="同事共享的助手：可以在「数字员工」里与它对话">已共享</Badge>,
     },
     {
       id: 'actions',
       header: '操作',
       meta: { headerClassName: 'text-center', cellClassName: 'min-w-56 text-center whitespace-normal' },
-      cell: ({ row }) => <AcpRowActions key={workspace.revision} agentId={row.original.id} />,
+      cell: ({ row }) => row.original.bot ? <OpenBotActions bot={row.original.bot} online={workspace.nodes[row.original.bot.hostId]?.state === 'online'} /> : <AcpRowActions key={workspace.revision} agentId={row.original.id} />,
     },
-  ], [workspace.revision, workspace.sharingEnabled])
+  ], [workspace.revision, workspace.sharingEnabled, workspace.nodes])
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
@@ -182,18 +187,19 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
     autoResetPageIndex: false,
     rowCount: rows.length,
   })
-  const emptyMessage = workspace.agents.length
+  const emptyMessage = assistants.length || (includeHidden && bots?.length)
     ? <EmptyState icon={<Search />} title="没有匹配的助手" desc="调整搜索词或启用状态后再试。"
       action={<Button type="button" size="sm" variant="outline" onClick={clear}><X data-icon="inline-start" />清除筛选</Button>} />
-    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。"
+    : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。也可以在「我的电脑」连接 OpenBot，自动同步已有助手。"
       action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
 
-  return <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
+  return <OpenBotContext.Provider value={openbot}><Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
     <TabsList aria-label="助手管理">
       <TabsTrigger value="assistants">我的助手</TabsTrigger>
       <TabsTrigger value="hosts">我的电脑</TabsTrigger>
     </TabsList>
-    <ResourceSummary workspace={workspace} computers={tab === 'hosts'} />
+    <OpenBotFailure />
+    <ResourceSummary assistants={assistants} workspace={workspace} computers={tab === 'hosts'} />
     <TabsContent value="hosts" className="min-w-0">
       <ComputersTab onCreated={() => { clear(); setTab('assistants') }} />
     </TabsContent>
@@ -213,6 +219,8 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
                 </SelectGroup></SelectContent>
               </Select>
             </div>
+            {bots?.some(bot => bot.hidden) && <Button type="button" variant="outline" aria-pressed={includeHidden}
+              onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
             <AcpWorkspaceActions onCreated={clear} initialMode={initialAction === 'create' ? 'create' : null} onInitialModeHandled={onInitialActionHandled} />
           </div>
         </div>
@@ -231,10 +239,10 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
         </FramePanel>
       </Frame>
     </TabsContent>
-  </Tabs>
+  </Tabs></OpenBotContext.Provider>
 }
 
-function ResourceSummary({ workspace, computers }: { workspace: AcpWorkspaceView; computers: boolean }) {
+function ResourceSummary({ workspace, computers, assistants }: { assistants: AssistantRow[]; workspace: AcpWorkspaceView; computers: boolean }) {
   const { hosts, nodes, daemon } = workspace
   const total = hosts.length
   const online = hosts.filter(host => nodes[host.id]?.state === 'online').length
@@ -243,7 +251,6 @@ function ResourceSummary({ workspace, computers }: { workspace: AcpWorkspaceView
     const status = acpUpgradeState(daemon, nodes[host.id])
     return host.os === 'windows' && status.visible && !status.busy
   }).length
-  const assistants = assistantRows(workspace, '', 'all')
   const count = assistants.length
   const metrics = computers ? [
     { icon: Monitor, label: '电脑总数', value: total, hint: '已登记的电脑' },

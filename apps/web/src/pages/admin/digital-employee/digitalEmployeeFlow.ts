@@ -185,6 +185,8 @@ export function employeeMessageRole(role: DigitalEmployeeMessage['role']): strin
 /** 回复被中断且没有任何正文时，消息里存的是这些说明之一；页面只显示一行提示，不再排成一段正文。 */
 export const EMPLOYEE_INTERRUPT_NOTICES: readonly string[] = [
   '本轮已停止',
+  'OpenBot 响应超时',
+  '已停止接收，未能确认远端任务已停止，请在 OpenBot 中检查',
   '助手等待超时，本轮已结束',
   '助手等待超时，本轮已结束，请重新发送消息',
   '助手响应超时，本轮已结束',

@@ -1,9 +1,10 @@
+import { OpenBotContext, OpenBotHost } from './OpenBotControls'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
 import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
 import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll-area'
 import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import {
   ArrowUpCircle, CircleCheck, CircleDashed, Download, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Server, ShieldOff, Star, StarOff, Trash2,
 } from 'lucide-react'
@@ -200,6 +201,7 @@ function hostCells({ host, node, daemon, disabled, pending, usage, upgradeWait, 
       {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
       {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
     </div>,
+    openbot: <OpenBotHost host={host} online={node?.state === 'online' && !disabled} />,
     usage: hostUsageText(usage),
     actions: <div className="flex flex-wrap items-center justify-center gap-1">
       <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onInspect}>环境检测</Button>
@@ -232,6 +234,7 @@ const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-28 max-w-44 whitespace-normal' } },
   { id: 'seen', header: '最近通信', cell: ({ row }) => row.original.seen, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
   { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
+  { id: 'openbot', header: 'OpenBot', cell: ({ row }) => row.original.openbot, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-36 whitespace-normal' } },
   { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
   { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-44' } },
 ]
@@ -257,12 +260,13 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending
   const [status, setStatus] = useState('all')
   const [now, setNow] = useState(Date.now)
   useEffect(() => setNow(Date.now()), [nodes])
+  const bots = useContext(OpenBotContext)?.catalog?.bots
   const rows = hosts.filter(host => matchesComputer(host, acpNodeState(nodes, host.id), query, status))
     .map(host => hostCells({
       host, node: acpNodeState(nodes, host.id), daemon, disabled, now,
       pending: pending?.hostId === host.id ? pending.kind : null,
       upgradeWait: upgradeWait?.hostId === host.id ? upgradeWait : null,
-      usage: profilesUsingHost(profiles, host.id).length,
+      usage: profilesUsingHost(profiles, host.id).length + (bots?.filter(bot => bot.hostId === host.id && !bot.missing).length ?? 0),
       onInspect: () => onInspect(host), onSetDefault: () => onSetDefault(host), onUpgrade: () => onUpgrade(host),
       onRepair: () => onRepair(host), onRevoke: () => onRevoke(host), onDelete: () => onDelete(host),
     }))
