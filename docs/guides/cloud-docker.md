@@ -19,6 +19,12 @@
 4. 在 Actions Secrets 添加独立的 `SMBOT_ISLAND_SIGNING_KEY`，内容为[灵动岛发布私钥](runbook.md#灵动岛桌面客户端)的完整 PEM。Actions 使用 BuildKit 临时挂载它，构建四个平台的签名包。构建号取 main 历史中涉及 `apps/island/` 的提交数，保留完整历史。只有后台变化时客户端无需下载运行时。不要使用 SSH 部署密钥签发客户端。
 5. 推送远程 `main`，或在 GitHub 的 Actions 页面对 `main` 手动运行 `Deploy cloud`。`smbot-deploy` 账号的 SSH 密钥只可触发固定的发布命令。服务器用当次 Actions 的 GitHub 令牌拉取镜像，部署结束会清除临时的 Docker 登录配置。
 
+## 独立 HTTPS 入口
+
+宿主机 Caddy 可以独立运行，使用自己的 Compose 项目和持久证书卷，按域名转发到宿主机回环端口。应用镜像更新沿用原入口，无须重新签发证书。只在该入口实际由宿主机管理且后台端口仅发布到回环时启用下述配置。
+
+在 knowledge/platform.env 设置 SMBOT_WEKNORA_HTTPS_PROXY_IP 为应用实际看到的宿主机网桥网关地址，SMBOT_WEKNORA_HTTPS_PROXY_ORIGIN 为完整的公网 HTTPS 来源。若设置了 SMBOT_WEKNORA_UI_ORIGIN，还需保证固定来源与新入口一致。网络重建后重新核对网关地址。验证登录、知识库读取和检索，确认跨站请求被拒绝。回退时移除两项代理配置并重建应用，确认旧入口可用后停止独立代理。
+
 ## 登录、配对与验收
 
 已启用公网入口的实例可通过 `http://<公网 IPv4>:8311` 访问。也可以通过带转发的 SSH 连接访问服务器上的 `127.0.0.1:3111`。

@@ -28,6 +28,8 @@ interface Deps {
   listenHost: string
   consoleUrl?: string
   uiOrigin?: string | null
+  httpsProxyIp?: string
+  httpsProxyOrigin?: string | null
 }
 interface LibParams { libraryId: string }
 interface DocParams extends LibParams { documentId: string }
@@ -48,11 +50,18 @@ function requestOrigin(req: FastifyRequest, deps: Deps): string | undefined {
   try {
     const forwarded = req.headers["x-forwarded-proto"]
     const localProxy = LOOPBACKS.has(peer)
-    if (forwarded !== undefined && (!localProxy || (forwarded !== "http" && forwarded !== "https"))) return undefined
+    if (forwarded !== undefined && forwarded !== "http" && forwarded !== "https") return undefined
     const protocol = forwarded ?? req.protocol
-    if (protocol === "https" && forwarded && !LOOPBACKS.has(deps.listenHost.toLowerCase())) return undefined
     const url = new URL(`${protocol}://${host}`)
     if (url.href !== `${url.origin}/` || url.username || url.password || /[\s\\/?#@]/.test(host)) return undefined
+    // A host TLS proxy reaches a published Docker loopback port from the bridge gateway.
+    // Match the socket peer, never the client-supplied forwarded address chain.
+    if (forwarded !== undefined) {
+      const pinnedProxy = forwarded === "https" && !!peer && peer === deps.httpsProxyIp
+        && url.origin === deps.httpsProxyOrigin
+      const trustedLocal = localProxy && (forwarded === "http" || LOOPBACKS.has(deps.listenHost.toLowerCase()))
+      if (!trustedLocal && !pinnedProxy) return undefined
+    }
     if (deps.uiOrigin === undefined || deps.uiOrigin === url.origin) return url.origin
     if (deps.dataMode === "isolated" && LOOPBACKS.has(deps.listenHost.toLowerCase())
       && localProxy && LOOPBACKS.has(url.hostname.toLowerCase()) && forwarded === undefined) return url.origin

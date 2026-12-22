@@ -126,6 +126,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | `SMBOT_WEKNORA_SHARED_API_KEY` | 不设 | 共享库工作区的工作区密钥，要求同上。两把必须不同，而且要分属两个不同的上游工作区，运行时会探测核对 |
 | `SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID` | 不设 | 私人库工作区的向量模型 ID，可见 ASCII，最长 128 字符。只在建库时使用，修改后只影响之后新建的库 |
 | `SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID` | 不设 | 共享库工作区的向量模型 ID，要求同上 |
+| `SMBOT_WEKNORA_HTTPS_PROXY_IP`、`SMBOT_WEKNORA_HTTPS_PROXY_ORIGIN` | 不设 | Docker 宿主机独立 TLS 代理的直连 IP 和完整 HTTPS 来源。两项同时匹配才信任该代理发来的 HTTPS 转发头，仍校验浏览器来源和会话。 |
 | `SMBOT_WEKNORA_UI_ORIGIN` | 不设 | 可选的固定 HTTP 或 HTTPS 来源，含非默认端口、不带路径。未设置时按请求协议及 Host 校验同源；配置畸形时拒绝访问，隔离回环直连除外 |
 
 - 统一模式需要地址、工作区密钥和向量模型 ID。未设置统一密钥时使用原双工作区配置。原有登记必须保留绑定，禁止直接切换模式复用原登记。回退旧程序时同时还原升级前备份的登记，先单独保存新数据。

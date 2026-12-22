@@ -249,6 +249,8 @@ export async function startServers(opts: HttpOptions) {
     await registerKnowledgeRoutes(instance, {
       auth, service: knowledge, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
       consoleUrl: knowledgeEnv.SMBOT_WEKNORA_CONSOLE_URL,
+      httpsProxyIp: knowledgeEnv.SMBOT_WEKNORA_HTTPS_PROXY_IP?.trim().toLowerCase(),
+      httpsProxyOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_HTTPS_PROXY_ORIGIN),
       uiOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_UI_ORIGIN),
     })
   })

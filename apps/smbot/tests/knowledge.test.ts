@@ -69,8 +69,8 @@ class FakeWeKnora implements KnowledgeUpstream {
   private document(id: string) { return [...this.docs.values()].flat().find((d) => d.id === id)! }
 }
 
-async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin, consoleUrl, listenHost = "127.0.0.1" }: {
-  upstream?: FakeWeKnora | null; mode?: "isolated" | "shared"; uiOrigin?: string; consoleUrl?: string; listenHost?: string
+async function setup({ httpsProxyIp, httpsProxyOrigin, upstream = new FakeWeKnora(), mode = "isolated", uiOrigin, consoleUrl, listenHost = "127.0.0.1" }: {
+  httpsProxyIp?: string; httpsProxyOrigin?: string; upstream?: FakeWeKnora | null; mode?: "isolated" | "shared"; uiOrigin?: string; consoleUrl?: string; listenHost?: string
 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "smbot-knowledge-test-"))
   let now = Date.now()
@@ -93,7 +93,7 @@ async function setup({ upstream = new FakeWeKnora(), mode = "isolated", uiOrigin
   const service = new KnowledgeService({ store: new KnowledgeStore(file), upstream, auth, now: () => now })
   const app = Fastify({ logger: false })
   contexts.push({ app, dir })
-  await registerKnowledgeRoutes(app, { service, auth, baseDir: dir, dataMode: mode, listenHost, uiOrigin, consoleUrl })
+  await registerKnowledgeRoutes(app, { service, auth, baseDir: dir, dataMode: mode, listenHost, uiOrigin, consoleUrl, httpsProxyIp, httpsProxyOrigin })
   const req = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, cookie?: string, payload?: object | Buffer, headers: Record<string, string> = {}) =>
     app.inject({ method, url, remoteAddress: "127.0.0.1", headers: { host: "127.0.0.1:31415", ...(cookie ? { cookie } : {}), ...headers }, payload })
   const upload = (lib: string, cookie: string, content: string, filename = "排障.txt") => req("POST", `${K}/libraries/${lib}/documents`, cookie, Buffer.from(content), {
@@ -423,6 +423,24 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(wrongWorkspace.calls).toEqual([])
     expect(upstream.calls).toHaveLength(before)
     expect(readFileSync(file, "utf8")).toBe(JSON.stringify(state))
+  })
+
+  it("requires the configured HTTPS proxy peer and exact public origin on the Docker listener", async () => {
+    const origin = "https://desk.example.invalid"
+    const ip = "192.0.2.1"
+    const { app, alice, req } = await setup({ listenHost: "0.0.0.0", httpsProxyIp: ip, httpsProxyOrigin: origin })
+    const url = K + "/libraries"
+    const get = (remoteAddress: string, extra: Record<string, string> = {}) => app.inject({
+      url, remoteAddress, headers: { cookie: alice.cookie, host: "desk.example.invalid", origin,
+        "x-forwarded-proto": "https", ...extra },
+    })
+    expect((await get(ip)).statusCode).toBe(200)
+    expect((await get("192.0.2.2", { "x-forwarded-for": ip })).statusCode).toBe(403)
+    expect((await get(ip, { origin: "https://other.invalid" })).statusCode).toBe(403)
+    expect((await get(ip, { host: "other.invalid", origin: "https://other.invalid" })).statusCode).toBe(403)
+    expect((await get(ip, { "x-forwarded-proto": "http" })).statusCode).toBe(403)
+    expect((await get(ip, { "sec-fetch-site": "cross-site" })).statusCode).toBe(403)
+    expect((await req("GET", url, alice.cookie, undefined, { "x-forwarded-proto": "http" })).statusCode).toBe(200)
   })
 
   it("accepts the cloud HTTP proxy and direct HTTP while enforcing session, role and origin", async () => {
