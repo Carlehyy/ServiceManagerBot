@@ -615,3 +615,6 @@ body[data-dock*="b"] { --island-bl: 0px; --island-br: 0px; }
 @keyframes cat-breathe { to { transform: scale(1.04,.84); } }
 @keyframes cat-flick { 0%, 55%, 100% { transform: rotate(0); } 68% { transform: rotate(-16deg); } 83% { transform: rotate(5deg); } }
 @keyframes cat-dream { from { opacity: 0; transform: translate(-4px,4px); } 55% { opacity: .9; } to { opacity: 0; transform: translate(3px,-4px); } }
+
+.island-update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--destructive); margin-inline-start: auto; }
+.island-toolbar .island-update-dot { position: absolute; top: 2px; right: 2px; }

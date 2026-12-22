@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import { ChevronDown, Circle, GripVertical, LogOut, Palette, Sparkles, Waves, X } from 'lucide-react'
+import { ChevronDown, Circle, Info, RefreshCw, GripVertical, LogOut, Palette, Sparkles, Waves, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { island, type IslandActivity } from '@/lib/island'
+import { IslandUpdateDialog, type UpdateView } from './IslandUpdateDialog'
+import { island, type IslandActivity, type IslandUpdate } from '@/lib/island'
 
 const materials = [
   { id: 'black', label: '纯黑', Icon: Circle },
@@ -37,6 +38,14 @@ function SleepingCat() {
 export function IslandDesk({ children, logout }: { children: ReactNode; logout?: () => void }) {
   const [expanded, setExpanded] = useState(true)
   const [skin, setSkin] = useState(savedMaterial)
+  const [update, setUpdate] = useState<IslandUpdate>()
+  const [view, setView] = useState<UpdateView>()
+  const attention = !!update?.latest || update?.phase === 'error'
+  const check = () => { setView('check'); island?.update?.('check') }
+  useEffect(() => island?.onUpdate?.((next, open) => {
+    setUpdate(next)
+    if (open) { setExpanded(true); setView(open) }
+  }), [])
   const [activity, setActivity] = useState<IslandActivity>([])
   const [index, setIndex] = useState(0)
   const current = activity.length ? index % activity.length : 0
@@ -119,6 +128,7 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     start.current = null
   }
   const replying = activity.some(a => a.thinking)
+  useEffect(() => { island?.update?.(replying ? 'busy' : 'idle') }, [replying])
   const light = replying ? 'replying' : unread ? 'notice' : expanded ? 'open' : 'idle'
   const status = active?.thinking ? '正在思考' : '等待回答'
   const fold = () => {
@@ -154,14 +164,23 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
       {expanded && <>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label="外观与账户" title="外观与账户"><Palette /></Button>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="外观与账户" title="外观、更新与账户" className="relative">
+              <Palette />{attention && <span className="island-update-dot" aria-label="更新提醒" />}
+            </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="end" className="w-52">
             {!island?.hide && island?.quit && <DropdownMenuItem onSelect={island.quit}><X />退出旧版，从快捷方式重开</DropdownMenuItem>}
             <DropdownMenuLabel>灵动岛外观</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={skin} onValueChange={setSkin}>
               {materials.map(({ id, label: name, Icon }) => <DropdownMenuRadioItem key={id} value={id}><Icon />{name}</DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+            {island?.update && <DropdownMenuItem onSelect={check}><RefreshCw />检查更新
+              {attention && <span className="island-update-dot" />}
+            </DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => setView('about')}><Info />关于 SMBot
+              {update && <span className="ml-auto text-xs text-muted-foreground">v1.0.{update.current}</span>}
+            </DropdownMenuItem>
             {logout && <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={logout}><LogOut />退出登录</DropdownMenuItem>
@@ -173,6 +192,7 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
           onClick={island?.hide ?? fold}><X /></Button>
       </>}
     </div>
+    <IslandUpdateDialog view={view} state={update} busy={replying} close={() => setView(undefined)} check={check} />
     <div inert={!expanded} className="island-content min-h-0 flex-1 overflow-auto">{children}</div>
     {expanded && island?.resizeStart && ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'].map(edge =>
       <span key={edge} aria-hidden="true" className="island-edge" data-edge={edge} title="拖动调整窗口大小"

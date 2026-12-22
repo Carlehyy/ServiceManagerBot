@@ -4,17 +4,18 @@ const { EventEmitter } = require('node:events')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
+const createUpdater = require('./updater.cjs')
 const placement = require('./placement.cjs')
 
 // Run the desktop entry against synthetic Windows events, without touching the real startup folder.
-async function desktop(noTray = false) {
+async function desktop(noTray = false, installed) {
   const app = new EventEmitter()
   const files = new Map()
   const win = new EventEmitter()
   const tray = new EventEmitter()
   const empty = () => {}
   const page = Object.assign(new EventEmitter(), {
-    getURL: () => 'https://test.example/digital-employee', session: { setPermissionRequestHandler: empty }, setWindowOpenHandler: empty, send: empty,
+    getURL: () => 'https://test.example/digital-employee', session: { setPermissionRequestHandler: empty }, setWindowOpenHandler: empty, send: (channel, _state, view) => { if (channel === 'island-update') win.view = view },
   })
   Object.assign(win, {
     isVisible: () => win.visible, getBounds: () => win.bounds, setBounds: b => { win.bounds = b },
@@ -54,8 +55,12 @@ async function desktop(noTray = false) {
     require: name => name === 'electron' ? electron : name === 'node:fs' ? fs : require(name),
     process: { platform: 'win32', argv: ['--background'], execPath: 'electron.exe' },
     __dirname: '/app/build', __filename: '/app/build/main.cjs', URL, Buffer, placement,
+    createUpdater: options => ({
+      ...createUpdater({ ...options, request: () => new Promise(empty) }),
+      pending: () => installed,
+    }),
     performance: { now: () => now }, setTimeout: fn => { timers.add(fn); return fn }, clearTimeout: fn => timers.delete(fn),
-    setInterval: empty, fetch: () => new Promise(empty), release: { target: 'win32-x64' }, AbortSignal,
+    setInterval: empty, fetch: () => new Promise(empty), release: { target: 'win32-x64', version: 6 }, AbortSignal,
   })
   await Promise.resolve()
   return { win, app, tray, files, tick, assistants: electron.ipcMain['island-assistants'], send: (...args) => electron.ipcMain.emit('island', {}, ...args) }
@@ -152,4 +157,21 @@ test('托盘打开和回到屏幕顶部从已吸附的胶囊恢复原尺寸', as
   menu('回到屏幕顶部')
   assert.equal(win.visible, true)
   assert.deepEqual(win.bounds, card)
+})
+
+test('Windows 托盘检查更新和关于入口打开对应面板', async () => {
+  const { win, tray } = await desktop()
+  tray.menu.find(i => i.label === '检查更新').click()
+  assert.equal(win.visible, true)
+  assert.equal(win.view, 'check')
+  tray.menu.find(i => i.label === '关于 SMBot  ·  v1.0.6').click()
+  assert.equal(win.view, 'about')
+})
+
+test('重启前再次启用开机启动时指向已安装的新版', async () => {
+  const { tray, files } = await desktop(false, { execPath: '/new/SMBot.exe', args: ['/new/main.cjs'] })
+  tray.menu.find(i => i.type === 'checkbox').click({ checked: true })
+  const shortcut = [...files.values()].find(value => value?.target)
+  assert.equal(shortcut.target, '/new/SMBot.exe')
+  assert.equal(shortcut.args, '"/new/main.cjs" --background')
 })

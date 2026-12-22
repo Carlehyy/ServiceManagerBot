@@ -1,47 +1,12 @@
 // release is embedded by build.mjs. Never expose Node or a general IPC channel to the platform.
-const { app, BrowserWindow, screen, ipcMain, Menu, Tray, nativeImage, shell } = require('electron')
+const { app, BrowserWindow, screen, ipcMain, Menu, Tray, nativeImage, shell, dialog } = require('electron')
 const { readFileSync, writeFileSync, existsSync, unlinkSync } = require('node:fs')
-const { createHash, verify } = require('node:crypto')
-const { execFile } = require('node:child_process')
-const { promisify } = require('node:util')
 const path = require('node:path')
 const origin = new URL(readFileSync(path.join(__dirname, 'origin'), 'utf8').trim()).origin
 if (!/^https?:\/\//.test(origin)) throw Error('Invalid platform')
 app.setName('SMBot')
 if (process.platform === 'win32') app.setAppUserModelId?.('SMBot')
 app.setPath('userData', path.join(path.dirname(__dirname), 'profile'))
-const installed = path.join(app.getPath('userData'), 'updated')
-let updating = false
-async function upgrade() {
-  if (updating) return
-  updating = true
-  try {
-    const base = origin + '/api/island/' + release.target + '/'
-    async function download(file) {
-      const response = await fetch(base + file, { redirect: 'error', signal: AbortSignal.timeout(15000) })
-      if (!response.ok) throw Error('Download failed')
-      return Buffer.from(await response.arrayBuffer())
-    }
-    const { target, version, sha256, signature } = JSON.parse(await download('release.json'))
-    if (target !== release.target || !Number.isSafeInteger(version) || version <= release.version ||
-      (existsSync(installed) && version <= Number(readFileSync(installed, 'utf8')))) return
-    if (!verify(null, Buffer.from(JSON.stringify({ target, version, sha256 })), release.pub, Buffer.from(signature, 'base64'))) return
-    const windows = process.platform === 'win32'
-    const name = windows ? 'install.ps1' : 'install.sh'
-    const script = await download(name)
-    if (createHash('sha256').update(script).digest('hex') !== sha256) return
-    const file = path.join(app.getPath('userData'), name)
-    writeFileSync(file, script, { mode: 0o600 })
-    try {
-      await promisify(execFile)(windows ? 'powershell.exe' : '/bin/sh',
-        [...(windows ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File'] : []), file, origin, 'update'],
-        { windowsHide: true, timeout: 900000 })
-      writeFileSync(installed, String(version))
-    } finally { unlinkSync(file) }
-  } catch { console.warn('Island update unavailable. Retrying later.') }
-  finally { updating = false }
-}
-
 if (!app.requestSingleInstanceLock()) app.quit()
 else app.whenReady().then(() => {
   const preload = path.join(__dirname, 'preload.cjs')
@@ -50,6 +15,13 @@ else app.whenReady().then(() => {
     contextBridge.exposeInMainWorld('smbotIsland', {
       resize: (open, animate) => ipcRenderer.send('island', open === true ? 'expand' : 'fold', animate === true),
       assistants: section => ipcRenderer.invoke('island-assistants', section),
+      update: action => ipcRenderer.send('island-update', action),
+      onUpdate: callback => {
+        const listener = (_, state, view) => callback(state, view)
+        ipcRenderer.on('island-update', listener)
+        ipcRenderer.send('island-update', 'state')
+        return () => ipcRenderer.removeListener('island-update', listener)
+      },
       onExport: callback => {
         const listener = (_, state) => callback(state)
         ipcRenderer.on('island-export', listener)
@@ -179,8 +151,10 @@ else app.whenReady().then(() => {
   }
   function startup(enable) {
     if (enable) {
+      const installed = updater.pending()
+      const entry = installed?.args[0] ?? __filename
       if (!shell.writeShortcutLink(startupLink, 'create', {
-        target: process.execPath, args: '"' + __filename + '" --background', cwd: __dirname,
+        target: installed?.execPath ?? process.execPath, args: '"' + entry + '" --background', cwd: path.dirname(entry),
       })) throw Error('Startup shortcut unavailable')
       if (existsSync(startupOff)) unlinkSync(startupOff)
     } else {
@@ -200,6 +174,31 @@ else app.whenReady().then(() => {
     const icon = nativeImage.createFromBitmap(pixels, { width: 32, height: 32 })
     return process.platform === 'darwin' ? icon.resize({ width: 18 }) : icon
   }
+  let busy = false
+  const updater = createUpdater({ release, profile, origin, publish: state => {
+    if (!quitting) page.send('island-update', state)
+    if (tray && state.phase === 'ready' && windows) {
+      try { tray.displayBalloon({ title: 'SMBot 更新已就绪', content: '打开“检查更新”，选择何时重启。' }) } catch { /* menu still shows readiness */ }
+    }
+  } })
+  const trusted = event => event.senderFrame === page.mainFrame && page.getURL().startsWith(origin + '/')
+  function showUpdate(view) {
+    if (view === 'check') void updater.check()
+    if (!page.getURL().startsWith(origin + '/')) {
+      void dialog.showMessageBox({ title: 'SMBot', message: 'SMBot v1.0.' + release.version,
+        detail: view === 'about' ? release.notes : '平台页面暂时不可用，请检查网络后重试。' })
+      return
+    }
+    restore()
+    page.send('island-update', updater.state(), view)
+  }
+  ipcMain.on('island-update', (event, action) => {
+    if (!trusted(event)) return
+    if (action === 'busy' || action === 'idle') busy = action === 'busy'
+    if (action === 'state') page.send('island-update', updater.state())
+    if (action === 'check') void updater.check()
+    if (action === 'restart' && !busy) updater.restart(app)
+  })
   try {
     tray = new Tray(trayImage())
     tray.setToolTip('SMBot · 灵动岛')
@@ -214,6 +213,9 @@ else app.whenReady().then(() => {
           catch { item.checked = !item.checked; tray.displayBalloon({ title: '灵动岛', content: '无法修改启动项，请检查启动文件夹权限。' }) }
         },
       }] : []),
+      { type: 'separator' },
+      { label: '检查更新', click: () => showUpdate('check') },
+      { label: '关于 SMBot  ·  v1.0.' + release.version, click: () => showUpdate('about') },
       { type: 'separator' },
       { label: windows ? '退出灵动岛（可从开始菜单重开）' : '退出灵动岛', click: () => app.quit() },
     ]))
@@ -237,7 +239,7 @@ else app.whenReady().then(() => {
     screen.on(name, () => { regionKey = undefined; drag = undefined; position(expanded) })
   }
   ipcMain.handle('island-assistants', async (event, section) => {
-    if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return false
+    if (!trusted(event)) return false
     if (!['', '#new', '#computers'].includes(section)) return false
     try {
       await shell.openExternal(origin + '/assistants' + section)
@@ -245,7 +247,7 @@ else app.whenReady().then(() => {
     } catch { return false }
   })
   ipcMain.on('island', (event, action, x, y) => {
-    if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return
+    if (!trusted(event)) return
     if (action === 'dock') return page.send('island-dock', dock)
     if (action === 'hide' || action === 'quit') return hide()
     if (action === 'expand' || action === 'fold') return position(action === 'expand', x === true)
@@ -298,7 +300,7 @@ else app.whenReady().then(() => {
     catch { if (!win.isDestroyed()) setTimeout(load, 10000) }
   }
   load()
-  upgrade()
-  setInterval(upgrade, 3600000)
+  void updater.check()
+  setInterval(() => void updater.check(), 3600000)
 })
 app.on('window-all-closed', () => app.quit())

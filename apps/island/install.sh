@@ -1,5 +1,7 @@
 #!/bin/sh
+# SMBOT-UPDATE @UPDATE@
 set -eu
+archive=${3:-}
 umask 077
 origin=$1
 base="$origin/api/island/@TARGET@"
@@ -9,7 +11,11 @@ tmp=$(mktemp -d "$root/build-@VERSION@-XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 get() {
-  curl -fsS --max-time 600 "$base/$1" -o "$1"
+  if [ "$1" = runtime.zip ] && [ -n "$archive" ]; then
+    mv "$archive" "$1"
+  else
+    curl -fsS --max-time 600 "$base/$1" -o "$1"
+  fi
   test "$(shasum -a 256 "$1" | cut -d' ' -f1)" = "$2"
 }
 get main.cjs @MAIN@
@@ -44,3 +50,4 @@ fi
 if [ "${2:-}" != update ]; then
   nohup "$tmp/start" >/dev/null 2>&1 &
 fi
+printf 'SMBOT_BUILD=%s\n' "${tmp##*/}"

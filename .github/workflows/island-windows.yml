@@ -1,0 +1,19 @@
+name: SMBot Windows upgrade
+on:
+  push:
+    branches: [main]
+    paths: ['apps/island/**', 'scripts/island-windows-upgrade.mjs', '.github/workflows/island-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: npm --prefix apps/island ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/island-windows-upgrade.mjs

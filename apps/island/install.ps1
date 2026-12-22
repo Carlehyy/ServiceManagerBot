@@ -1,4 +1,5 @@
-param([string]$origin,[string]$mode)
+param([string]$origin,[string]$mode,[string]$archive)
+# SMBOT-UPDATE @UPDATE@
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $base="$origin/api/island/@TARGET@"
@@ -7,9 +8,14 @@ $dir=Join-Path $root ('build-@VERSION@-'+[guid]::NewGuid())
 New-Item -ItemType Directory -Force $dir | Out-Null
 function Get-IslandFile($name,$expected) {
   $out=Join-Path $dir $name
-  Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile $out
+  if ($name -eq 'runtime.zip' -and $archive) {
+    Move-Item -LiteralPath $archive -Destination $out
+  } else {
+    Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile $out
+  }
   if ((Get-FileHash -Algorithm SHA256 $out).Hash -ne $expected) { throw 'Invalid download' }
 }
+try {
 Get-IslandFile main.cjs '@MAIN@'
 Get-IslandFile runtime.zip '@RUNTIME@'
 $zip=Join-Path $dir 'runtime.zip'
@@ -18,6 +24,10 @@ Remove-Item $zip
 Set-Content -Encoding Ascii -Path (Join-Path $dir 'origin') -Value $origin
 Rename-Item -LiteralPath (Join-Path $dir 'electron.exe') -NewName 'SMBot.exe'
 $exe=Join-Path $dir 'SMBot.exe'
+} catch {
+  Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+  throw
+}
 $arguments='"'+(Join-Path $dir 'main.cjs')+'"'
 $shortcuts=New-Object -ComObject WScript.Shell
 function Remove-LegacyShortcut($folder,$legacy) {
@@ -65,3 +75,4 @@ if (!(Test-Path (Join-Path $root 'startup-off'))) {
   } catch { Write-Warning 'Startup shortcut unavailable. Please use the desktop shortcut.' }
 }
 if ($mode -ne 'update') { Start-Process -FilePath $exe -ArgumentList $arguments }
+Write-Output ('SMBOT_BUILD='+(Split-Path $dir -Leaf))

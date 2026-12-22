@@ -426,6 +426,8 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 
 ## 灵动岛桌面客户端
 
+保留旧版签名字段和安装脚本的双参数调用。第 6 版起，更新说明、运行时大小和摘要写在受签名保护的安装脚本内，第三个参数可传预下载的运行时路径。发布时同步维护 apps/island/build.mjs 的更新说明。Windows 升级工作流只在一次性运行器内用临时密钥测试旧版升级、快捷方式和重启，不使用发布密钥。
+
 后台构建与桌面包分开。发布机使用 Node.js 22 和 npm，首次构建需能下载 Electron。将环境变量 `ISLAND_SIGNING_KEY` 指向仓库外受保护的 Ed25519 PKCS#8 PEM 私钥，`ISLAND_BUILD` 设为本次发布的递增正整数。首次建钥可以在受保护目录运行 `openssl genpkey -algorithm ED25519 -out island.pem`。后续发布沿用同一密钥，换钥需重新安装。
 
 按需分别运行 `npm run build:island -- win32-x64`、`npm run build:island -- darwin-arm64`、`npm run build:island -- darwin-x64`、`npm run build:island -- linux-x64`。只把构建出的 `dist/island/<系统>` 整目录随候选产物发布，与 `dist/web` 同级。安装命令使用浏览器当前来源。代理需保留 Host 和 Cookie，放行 `/api/island/` 下载及 `/api/island/events` 的 WebSocket 升级。

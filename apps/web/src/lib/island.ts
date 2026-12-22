@@ -1,7 +1,18 @@
+export interface IslandUpdate {
+  current: number
+  latest?: number
+  notes: string
+  progress?: number
+  message?: string
+  phase: 'idle' | 'checking' | 'current' | 'downloading' | 'installing' | 'ready' | 'error'
+}
+
 export const island = typeof window === 'undefined' ? undefined : (window as Window & {
   smbotIsland?: {
     resize: (open: boolean, animate?: boolean) => void
     assistants?: (section: string) => Promise<boolean>
+    update?: (action: 'check' | 'restart' | 'busy' | 'idle') => void
+    onUpdate?: (callback: (state: IslandUpdate, view?: 'check' | 'about') => void) => () => void
     onExport?: (callback: (state: string) => void) => () => void
     onDock?: (callback: (edges: string) => void) => () => void
     hide?: () => void

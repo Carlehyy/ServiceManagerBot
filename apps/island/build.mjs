@@ -1,3 +1,4 @@
+import createUpdater from './updater.cjs'
 import placement from './placement.cjs'
 import { downloadArtifact } from '@electron/get'
 import { createHash, createPublicKey, sign } from 'node:crypto'
@@ -25,16 +26,20 @@ mkdirSync(dir, { recursive: true })
 copyFileSync(runtime, dir + 'runtime.zip')
 const hash = data => createHash('sha256').update(data).digest('hex')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
+const notes = '托盘和调色板新增检查更新与关于 SMBot。下载进度实时显示，安装后可选择重启时间。'
 const main = [
-  'const release = ' + JSON.stringify({ version, pub, target }),
+  'const release = ' + JSON.stringify({ version, pub, target, notes }),
+  'const createUpdater = ' + createUpdater.toString(),
   'const placement = ' + placement.toString(),
   ...Object.entries(placement).map(([key, fn]) => 'placement.' + key + ' = ' + fn.toString()),
   read('main.cjs'),
 ].join('\n')
 writeFileSync(dir + 'main.cjs', main)
 const file = platform === 'win32' ? 'install.ps1' : 'install.sh'
-const script = read(file).replaceAll('@TARGET@', target).replaceAll('@VERSION@', String(version))
-  .replaceAll('@RUNTIME@', hash(readFileSync(runtime))).replaceAll('@MAIN@', hash(main))
+const runtimeBytes = readFileSync(runtime)
+const info = { notes, size: runtimeBytes.length, runtime: hash(runtimeBytes), main: hash(main) }
+const script = read(file).replace('@UPDATE@', Buffer.from(JSON.stringify(info)).toString('base64')).replaceAll('@TARGET@', target).replaceAll('@VERSION@', String(version))
+  .replaceAll('@RUNTIME@', info.runtime).replaceAll('@MAIN@', info.main)
 writeFileSync(dir + file, script)
 const sha256 = hash(script)
 const signature = sign(null, Buffer.from(JSON.stringify({ target, version, sha256 })), key).toString('base64')
