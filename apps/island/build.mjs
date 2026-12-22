@@ -26,7 +26,7 @@ mkdirSync(dir, { recursive: true })
 copyFileSync(runtime, dir + 'runtime.zip')
 const hash = data => createHash('sha256').update(data).digest('hex')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
-const notes = '手动安装显示下载进度和安装步骤。Mac 可从菜单栏恢复灵动岛，退出后按 ⌘ 空格搜索 SMBot 重新打开。'
+const notes = '流光沿轮廓持续顺时针环绕。拖动胶囊或展开的卡片靠近桌面四边时自动贴合，拉开即可恢复圆角。'
 const main = [
   'const release = ' + JSON.stringify({ version, pub, target, notes }),
   'const createUpdater = ' + createUpdater.toString(),

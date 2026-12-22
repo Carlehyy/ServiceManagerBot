@@ -452,68 +452,52 @@ body.island-folded [data-sonner-toaster] { display: none; }
   from { transform: translate(-7%, -5%) rotate(-12deg); }
   to { transform: translate(9%, 6%) rotate(22deg); }
 }
-/* The moving layer is visible only through the rim. It never covers resize handles or text. */
+/* One continuous clockwise path. The three soft stops share a clock across
+   resizing, docking and activity changes. The mask keeps the glow off text. */
 .island-light {
   position: absolute;
-  inset: -1px;
+  inset: 0;
+  z-index: 1;
   border-radius: inherit;
-  overflow: hidden;
   pointer-events: none;
   container-type: size;
   padding: 2px;
   mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
   mask-composite: exclude;
   --beam: var(--island-highlight);
-  --trail: color-mix(in srgb, var(--beam) 44%, transparent);
+  --trail: color-mix(in srgb, var(--beam) 68%, transparent);
+  opacity: .82;
 }
-[data-island="aurora"] .island-light { --trail: color-mix(in srgb, var(--island-violet) 85%, var(--foreground)); }
+[data-island="aurora"] .island-light { --trail: color-mix(in srgb, var(--island-violet) 68%, var(--foreground)); }
+.island-light:is([data-light="replying"], [data-light="notice"]) {
+  --beam: color-mix(in srgb, var(--island-highlight) 55%, var(--foreground));
+  opacity: 1;
+}
 @media (prefers-reduced-motion: no-preference) {
-  .island-light::before {
+  .island-light::before, .island-light > i, .island-light::after {
     content: "";
     position: absolute;
-    inset: 0;
-    background: linear-gradient(108deg, transparent 27%, var(--trail) 44%, var(--beam) 53%, transparent 65%);
-    animation: island-sweep 9s ease-in-out infinite;
-  }
-  [data-expanded="true"] .island-light::before {
-    inset: 50% auto auto 50%;
-    width: 150cqmax;
+    top: 0;
+    left: 0;
+    width: min(12cqw + 12cqh, 150cqmin);
     aspect-ratio: 1;
-    background: conic-gradient(transparent 290deg, var(--trail) 332deg, var(--beam) 350deg, transparent);
-    animation: island-orbit 3s linear both;
+    offset-path: inset(1px round var(--island-corners));
+    background: radial-gradient(closest-side, var(--trail), transparent);
+    animation: island-orbit 6s linear infinite;
+    animation-delay: -1s;
   }
-  [data-expanded="true"] .island-light[data-light="replying"]::before {
-    animation: island-spin 4s linear infinite;
+  .island-light > i {
+    animation-delay: -1.11s;
+    background: radial-gradient(closest-side, var(--beam), transparent);
   }
-  [data-expanded="false"] .island-light[data-light="replying"]::before {
-    animation: island-pass 2.1s ease-in-out infinite;
+  .island-light::after {
+    animation-delay: -1.2s;
+    background: radial-gradient(closest-side, var(--foreground), var(--beam) 22%, transparent 68%);
   }
-  .island-light[data-light="notice"]::before {
-    background: linear-gradient(110deg, var(--trail), var(--beam), var(--trail));
-    animation: island-notice 1.2s ease-in-out 2 both;
-  }
-}
-@keyframes island-spin {
-  from { transform: translate(-50%, -50%) rotate(0turn); }
-  to { transform: translate(-50%, -50%) rotate(1turn); }
 }
 @keyframes island-orbit {
-  from { transform: translate(-50%, -50%) rotate(0turn); opacity: 0; }
-  12%, 80% { opacity: .78; }
-  to { transform: translate(-50%, -50%) rotate(1turn); opacity: 0; }
-}
-@keyframes island-pass {
-  from { transform: translateX(-80%); }
-  to { transform: translateX(80%); }
-}
-@keyframes island-sweep {
-  0%, 45% { transform: translateX(-80%); opacity: 0; }
-  72% { opacity: .65; }
-  100% { transform: translateX(80%); opacity: 0; }
-}
-@keyframes island-notice {
-  0%, 100% { opacity: 0; }
-  45% { opacity: .95; }
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
 }
 .island-toolbar { padding: 8px 12px; border-bottom: 1px solid var(--border); }
 [data-expanded="false"] .island-toolbar { padding: 7px 8px; border: 0; }
@@ -595,6 +579,11 @@ body[data-dock*="l"] { --island-tl: 0px; --island-bl: 0px; }
 body[data-dock*="r"] { --island-tr: 0px; --island-br: 0px; }
 body[data-dock*="t"] { --island-tl: 0px; --island-tr: 0px; }
 body[data-dock*="b"] { --island-bl: 0px; --island-br: 0px; }
+/* Remove the static seam against the desktop, keeping the moving rim intact. */
+body[data-dock*="l"] .island-shell { border-left-color: transparent; }
+body[data-dock*="r"] .island-shell { border-right-color: transparent; }
+body[data-dock*="t"] .island-shell { border-top-color: transparent; box-shadow: none; }
+body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .island-shell[data-expanded="false"] .island-handle { gap: 7px; padding-inline: 5px; }
 .island-handle > * { pointer-events: none; }
 .island-count, .island-cat { color: var(--island-highlight); }

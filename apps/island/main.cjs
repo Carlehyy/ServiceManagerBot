@@ -279,14 +279,14 @@ else app.whenReady().then(() => {
       const width = Math.min(b.width, area.width)
       const height = Math.min(b.height, area.height)
       drag.moved = true
+      const sameDisplay = area.x === drag.area.x && area.y === drag.area.y
+      const next = placement.snap(area, { x: left, y: top, width, height }, 20, sameDisplay ? dock : '')
       drag.area = area
-      applyBounds({ x: left, y: top, width, height }, area)
-      anchor = { x: Math.round(left + (width - Math.min(232, width)) / 2), y: top }
+      applyBounds(next.bounds, area)
+      anchor = next.anchor
     }
     if (action === 'end' && drag.moved) {
-      const snap = placement.snap(drag.area, win.getBounds(), drag.edge ? 0 : 14)
-      applyBounds(snap.bounds, drag.area)
-      anchor = snap.anchor
+      if (drag.edge) anchor = placement.snap(drag.area, win.getBounds(), 0).anchor
       savePosition()
     }
     if (action === 'end') drag = undefined

@@ -175,3 +175,34 @@ test('重启前再次启用开机启动时指向已安装的新版', async () =>
   assert.equal(shortcut.target, '/new/SMBot.exe')
   assert.equal(shortcut.args, '"/new/main.cjs" --background')
 })
+
+test('卡片和胶囊在拖动中吸附四边，临界抖动不脱离，拖远后自由移动', async () => {
+  for (const open of [true, false]) {
+    for (const side of ['l', 'r', 't', 'b', 'rb', 'lt']) {
+      const { win, send } = await desktop()
+      if (!open) send('fold', false)
+      const { x, y, width, height } = win.bounds
+      const right = 1280 - width, bottom = 800 - height
+      const point = d => ({
+        x: side.includes('l') ? d : side.includes('r') ? right - d : right / 2,
+        y: side.includes('t') ? d : side.includes('b') ? bottom - d : bottom / 2,
+      })
+      const move = d => send('move', point(d).x - x, point(d).y - y)
+      send('start', 0, 0)
+      move(18)
+      assert.deepEqual({ ...win.bounds }, { ...point(0), width, height })
+      move(25)
+      assert.deepEqual({ ...win.bounds }, { ...point(0), width, height })
+      move(34)
+      assert.deepEqual({ ...win.bounds }, { ...point(34), width, height })
+      move(18)
+      send('end', 0, 0)
+      send(open ? 'fold' : 'expand', false)
+      const b = win.bounds
+      if (side.includes('l')) assert.equal(b.x, 0)
+      if (side.includes('r')) assert.equal(b.x + b.width, 1280)
+      if (side.includes('t')) assert.equal(b.y, 0)
+      if (side.includes('b')) assert.equal(b.y + b.height, 800)
+    }
+  }
+})

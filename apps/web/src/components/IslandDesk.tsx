@@ -132,7 +132,7 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     setExpanded(!expanded)
   }
   return <div ref={shell} className="island-shell flex h-dvh flex-col overflow-hidden" data-expanded={expanded}>
-    <span key={light} aria-hidden="true" className="island-light" data-light={light} />
+    <span aria-hidden="true" className="island-light" data-light={light}><i /></span>
     <div className="island-toolbar flex shrink-0 items-center gap-1">
       <Button type="button" variant="ghost" className="island-handle min-w-0 flex-1 justify-start"
         title={expanded ? '拖动调整位置，双击收起' : (active ? active.name + status + ' · ' : '') + '双击展开'}

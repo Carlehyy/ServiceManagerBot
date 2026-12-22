@@ -54,13 +54,18 @@ module.exports.spring = function spring(area, from, to, t) {
 }
 
 // Work in screen DIP, including negative monitor origins. A docked pill anchors at the same edge.
-module.exports.snap = function snap(area, bounds, threshold = 14) {
+module.exports.snap = function snap(area, bounds, threshold = 20, held = '') {
   const { width, height } = bounds
   const right = area.x + area.width - width
   const bottom = area.y + area.height - height
-  const align = (v, a, b) => Math.min(v-a, b-v) > threshold ? v : v-a <= b-v ? a : b
-  const x = align(bounds.x, area.x, right)
-  const y = align(bounds.y, area.y, bottom)
+  // A slightly wider release zone keeps the dock stable when the pointer jitters.
+  const align = (v, a, b, start, end) => {
+    const first = v - a <= b - v
+    const radius = threshold + (held.includes(first ? start : end) ? 10 : 0)
+    return Math.min(v - a, b - v) > radius ? v : first ? a : b
+  }
+  const x = align(bounds.x, area.x, right, 'l', 'r')
+  const y = align(bounds.y, area.y, bottom, 't', 'b')
   const edges = (x === area.x ? 'l' : '') + (x === right ? 'r' : '') + (y === area.y ? 't' : '') + (y === bottom ? 'b' : '')
   const dx = Math.max(0, width - 232)
   const dy = Math.max(0, height - 48)
