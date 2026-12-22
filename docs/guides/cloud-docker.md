@@ -7,7 +7,7 @@
 ## 首次配置
 
 1. 在部署操作机生成一把仅用于该项目的 Ed25519 SSH 密钥。通过已验证的连接取得云服务器的 SSH 主机公钥，保存为标准 `known_hosts` 行。
-2. 在 Linux AMD64 主机安装 Docker 与 Compose，并确认 3111 空闲。将 `deploy/cloud/` 和 `eabot_config/smbot.config.example.json` 按仓库路径复制到一个临时目录。以 root 在该目录运行安装器，通过标准输入传模型密钥，例如在交互终端先用 `read -rs MODEL_KEY` 读取。
+2. 在 Linux AMD64 主机安装 Docker、Compose、Buildx、systemd 和 flock，并确认 3111 空闲。将 `deploy/cloud/` 和 `eabot_config/smbot.config.example.json` 按仓库路径复制到一个临时目录。以 root 在该目录运行安装器，通过标准输入传模型密钥，例如在交互终端先用 `read -rs MODEL_KEY` 读取。
 
    ```sh
    printf '%s\n' "$MODEL_KEY" | bash deploy/cloud/install.sh \
@@ -80,3 +80,20 @@ Linux 上使用安装器生成的单一 MiniMax 配置时，先用该账号逐�
 2. 在仅部署账号可读的 .env 中分别生成 DB_PASSWORD、REDIS_PASSWORD、JWT_SECRET、GRPC_AUTH_TOKEN 和 SYSTEM_SIGNING_KEY、SYSTEM_AES_KEY。运行 `docker compose up -d`，首次部署仅从内部网络创建一个平台专属工作区，然后设置 DISABLE_REGISTRATION=true 并重建 knowledge 服务。配置 OpenAI 兼容的 Embedding 模型 bge-small-zh-v1.5，地址为 `http://embed:8081/v1`，维度与截断长度均为 512。
 3. 在上游配置生成模型。将具备 retrieve、ingest、manage_kbs 的工作区密钥、向量和生成模型 ID 写入受保护的 platform.env，分别设 SMBOT_WEKNORA_API_KEY、SMBOT_WEKNORA_EMBEDDING_MODEL_ID、SMBOT_WEKNORA_SUMMARY_MODEL_ID。旧双工作区实例保留原有变量和绑定，只补个人库的生成模型 ID。设置 SMBOT_WEKNORA_BASE_URL=http://127.0.0.1:18080。不要提交这些文件。
 4. 在公网入口的 Compose include 路径列表末尾追加 knowledge/platform.yaml，项目目录沿用部署根目录。代理只监听 edge 网络命名空间的回环地址。更新平台后用普通成员上传、刷新和检索文档。回退时移除该覆盖文件并重新创建平台，单独停止知识栈，保留其数据库、缓存和文件卷。
+
+## 主机空间维护
+
+部署脚本在 Compose 健康检查通过后，用 `healthy-image-pair` 记录当前和上一次不同的健康镜像摘要。重复部署沿用原记录。缺少可验证的回滚版本时跳过清理。只删除本机指定 SMBot 仓库中无标签、无容器引用的旧摘要，保留停止的容器引用的镜像。清理失败会在 Actions 日志告警，不触发回滚。可运行 `bash scripts/test-cloud-retention.sh` 验证这些规则。
+
+每周日北京时间 04:15，systemd 定时器在部署锁下清理主机共享的 default 构建器中至少 168 小时未使用的可回收缓存。关机错过时开机补跑。其他项目可能需要重新构建缓存。任务不清理容器、数据卷、业务目录或远端镜像。
+
+首次安装自动启用定时器。已有主机需单独更新宿主机文件，推送 main 不会替换这些文件。在主机上以 root 从仓库根目录执行以下命令。
+
+```sh
+flock -w 120 /opt/servicemanagerbot/deploy.lock install -m 0755 deploy/cloud/deploy.sh /usr/local/sbin/smbot-cloud-deploy
+install -m 0644 deploy/cloud/smbot-build-cache.service deploy/cloud/smbot-build-cache.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now smbot-build-cache.timer
+systemctl list-timers smbot-build-cache.timer
+journalctl -u smbot-build-cache.service -n 20
+```

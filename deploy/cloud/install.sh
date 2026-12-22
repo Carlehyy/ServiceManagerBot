@@ -28,6 +28,9 @@ if getent passwd smbot-deploy >/dev/null; then
   exit 2
 fi
 docker compose version >/dev/null
+docker buildx version >/dev/null
+systemctl list-timers >/dev/null
+[[ -x /usr/bin/flock && -x /usr/bin/docker ]]
 if ss -H -ltn 'sport = :3111' | grep -q .; then
   echo 'Port 3111 is already in use.' >&2
   exit 2
@@ -75,4 +78,7 @@ trap 'rm -f -- "$rule"' EXIT
 printf 'smbot-deploy ALL=(root) NOPASSWD: %s ""\n' "$wrapper" > "$rule"
 visudo -cf "$rule"
 install -m 0440 "$rule" "$sudoers"
+install -m 0644 "$here"/smbot-build-cache.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now smbot-build-cache.timer
 echo 'Cloud deployment target is ready.'

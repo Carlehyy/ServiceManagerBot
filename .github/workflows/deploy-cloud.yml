@@ -33,9 +33,9 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           # Reuse the last healthy image layers only for this exact runtime input set.
-          inputs=$(git ls-files -s -- Dockerfile package.json package-lock.json deploy/cloud templates prompts eabot_config/smbot.config.example.json | sha256sum | cut -d' ' -f1)
+          inputs=$(git ls-files -s -- Dockerfile package.json package-lock.json deploy/cloud/daemon-entrypoint.sh deploy/cloud/app-health.mjs templates prompts eabot_config/smbot.config.example.json | sha256sum | cut -d' ' -f1)
           target=runtime
-          if [[ "$inputs" == "49bb2f0344cfdd7a4b98b83470b307090817dade0780934d45fb2aa312e9e57f" ]]; then
+          if [[ "$inputs" == "86abba98978f6bdac91f03bb3edb7e5c0350e3b09c5311b4c58a8f4841782b8b" ]]; then
             target=cloud-patch
           fi
           : "${ISLAND_KEY:?Missing desktop signing key}"

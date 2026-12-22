@@ -64,3 +64,33 @@ compose "$candidate" up --detach --pull never --wait --wait-timeout 90
 mv -f -- "$release_file" deployed-image
 updating=false
 echo "Healthy deployment: $candidate"
+
+# Keep the last *distinct* healthy release even on retries of the same digest.
+retain_releases() {
+  local recorded fallback refs ref tag users hash
+  if [[ -z $previous ]]; then
+    rm -f -- healthy-image-pair || return 1
+    return 0
+  elif [[ $previous != "$candidate" ]]; then
+    fallback=$previous
+    printf '%s %s\n' "$candidate" "$fallback" > "$release_file" || return 1
+    mv -f -- "$release_file" healthy-image-pair || return 1
+  else
+    [[ -f healthy-image-pair ]] || return 0
+    read -r recorded fallback < healthy-image-pair || return 1
+    [[ $recorded == "$candidate" ]] || return 1
+  fi
+  hash=${fallback#"$repository@"}
+  [[ $fallback == "$repository@"* && $hash =~ ^sha256:[a-f0-9]{64}$ && $fallback != "$candidate" ]] || return 1
+  docker image inspect "$candidate" "$fallback" >/dev/null || return 1
+  refs=$(docker image ls --digests --no-trunc --format '{{.Repository}}@{{.Digest}} {{.Tag}}' "$repository") || return 1
+  while read -r ref tag; do
+    hash=${ref#"$repository@"}
+    [[ $tag == '<none>' && $ref == "$repository@"* && $hash =~ ^sha256:[a-f0-9]{64}$ ]] || continue
+    [[ $ref != "$candidate" && $ref != "$fallback" ]] || continue
+    users=$(docker ps -aq --filter "ancestor=$ref") || return 1
+    [[ -z $users ]] || continue
+    docker image rm "$ref" || return 1
+  done <<< "$refs"
+}
+retain_releases || echo 'Warning: SMBot image cleanup incomplete. Check the rollback image and Docker status.' >&2
