@@ -118,7 +118,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const [managingId, setManagingId] = useState<string | null>(null)
 
   const refreshWorkspace = useRef<(() => void) | null>(null)
-  const wakePoll = useRef<(() => void) | null>(null)
+  const wakePoll = useRef<((stream: boolean) => void) | null>(null)
   const eventCursorRef = useRef<EmployeeEventId>(0)
   const messageRequestsRef = useRef<Record<string, DigitalEmployeeMessageRequest | undefined>>({})
   const [notices, setNotices] = useState<EmployeeConversationNotice[]>([])
@@ -232,7 +232,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     if (workspaceLoading || workspaceError) return
     return watchIsland(hint => {
       if (hint !== 'stream') refreshWorkspace.current?.()
-      if (hint !== 'offline') wakePoll.current?.()
+      if (hint !== 'offline') wakePoll.current?.(hint === 'stream')
     })
   }, [workspaceLoading, workspaceError])
 
@@ -395,27 +395,27 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [applyMessages, updateConversationReply, updateConversationStatus])
 
-  /** 当前活动会话串行轮询；终态停止计时器，切走或快照重启会 abort 旧请求。 */
+  /** 当前会话串行消费同一个游标。空闲时只响应变更，收到提示即读取增量，不等待名册和历史快照。 */
   useEffect(() => {
     const id = selectedConversationId
     const status = selectedConversationStatus
-    if (!id || snapshotInFlightRef.current || readyConversationId !== id || !status || !isConversationActive(status)) return
+    if (!id || snapshotInFlightRef.current || readyConversationId !== id || !status || (!island && !isConversationActive(status))) return
     const controller = new AbortController()
     let cancelled = false
     let failed = false
-    let shouldPoll = true
+    let shouldPoll = isConversationActive(status)
     let timer: number | undefined
     let inFlight = false
     let dirty = false
     const poll = async () => {
-      if (cancelled || !shouldPoll) return
+      if (cancelled) return
       if (inFlight) { dirty = true; return }
       clearTimeout(timer)
       inFlight = true
       dirty = false
       try {
         const result = await drainDigitalEmployeeEvents(id, eventCursorRef.current, controller.signal)
-        if (cancelled) return
+        if (cancelled || selectionRef.current.conversationId !== id || snapshotInFlightRef.current) return
         failed = false
         shouldPoll = isConversationActive(result.status)
         eventCursorRef.current = result.lastEventId
@@ -429,11 +429,13 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         if (!cancelled && !controller.signal.aborted) setPollingError(digitalEmployeeErrorMessage(reason, '实时更新暂时不可用，正在自动重试'))
       } finally {
         inFlight = false
-        if (!cancelled && shouldPoll) timer = window.setTimeout(poll, failed ? 2500 : dirty ? 0 : 1200)
+        if (!cancelled && (shouldPoll || dirty || failed)) timer = window.setTimeout(poll, failed ? 2500 : dirty ? 0 : 1200)
       }
     }
-    wakePoll.current = poll
-    void poll()
+    wakePoll.current = stream => {
+      if (document.visibilityState !== 'hidden' && (!stream || shouldPoll)) void poll()
+    }
+    if (shouldPoll) void poll()
     return () => {
       wakePoll.current = null
       cancelled = true
