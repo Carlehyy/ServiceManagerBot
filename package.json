@@ -19,7 +19,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "reui": "node scripts/reui-add.mjs",
-    "build:daemon": "node apps/smbot-daemon/scripts/build-exe.mjs"
+    "build:daemon": "node apps/smbot-daemon/scripts/build-exe.mjs",
+    "build:island": "npm --prefix apps/island ci && node apps/island/build.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

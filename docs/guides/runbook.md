@@ -424,6 +424,16 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 
 不要删除 `earobot.py`、`eabot/`、`requirements.txt` 或 Python 测试。
 
+## 灵动岛桌面客户端
+
+后台构建与桌面包分开。发布机使用 Node.js 22 和 npm，首次构建需能下载 Electron。将环境变量 `ISLAND_SIGNING_KEY` 指向仓库外受保护的 Ed25519 PKCS#8 PEM 私钥，`ISLAND_BUILD` 设为本次发布的递增正整数。首次建钥可以在受保护目录运行 `openssl genpkey -algorithm ED25519 -out island.pem`。后续发布沿用同一密钥，换钥需重新安装。
+
+按需分别运行 `npm run build:island -- win32-x64`、`npm run build:island -- darwin-arm64`、`npm run build:island -- darwin-x64`、`npm run build:island -- linux-x64`。只把构建出的 `dist/island/<系统>` 整目录随候选产物发布，与 `dist/web` 同级。安装命令使用浏览器当前来源。代理需保留 Host 和 Cookie，放行 `/api/island/` 下载及 `/api/island/events` 的 WebSocket 升级。
+
+安装命令核对脚本 SHA-256，脚本校验桌面程序和运行时。升级前客户端核对发布签名、目标系统、版本和脚本摘要。新目录安装成功后更新快捷方式。回退时用原桌面源码和更高构建号重新签发，客户端不会自动接受低版本。旧目录保留在 Windows 的 `%LOCALAPPDATA%\SMBot-Island` 或其他系统的 `~/.local/share/smbot-island`，回退期后可清理不再使用的旧 build 目录，保留当前版本及 profile。
+
+真机验收时在干净的 Windows 10/11 x64、两种 Mac 和 Linux x64 上分别从弹窗复制命令，确认无需本机 Daemon 即可登录、切换助手、停止和续聊。核对网页端历史、撤销共享后的访问、退出登录、代理拒绝升级时的 HTTP 回退，再发布更高签名版本并重开快捷方式确认升级。只用合成账号和隔离实例。
+
 ## 发布
 
 - 代码托管：GitHub 私有仓 `Carlehyy/ServiceManagerBot`，默认分支 `main`。2026-12 之前内网 CodeHub 的 `origin` / `develop` / `old-origin` 约定已停用。

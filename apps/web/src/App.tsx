@@ -1,3 +1,6 @@
+import { IslandDialog } from '@/components/IslandDialog'
+import { IslandDesk } from '@/components/IslandDesk'
+import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
@@ -97,6 +100,7 @@ export function App() {
   const [user, setUser] = useState<AuthUserView | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [islandOpen, setIslandOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 反馈弹窗带分页控件，第一次打开后才挂载并按需加载（见 FeedbackDialog 的懒加载）。
   const [feedbackMounted, setFeedbackMounted] = useState(false)
@@ -135,6 +139,8 @@ export function App() {
     setAuthChecking(false)
     setPwdOpen(false)
     setProfileOpen(false)
+    closeIslandStream()
+    setIslandOpen(false)
     setFeedbackOpen(false)
     setPendingFeedback(0)
     setDialogTrigger(null)
@@ -294,7 +300,13 @@ export function App() {
       {authChecking ? <div className="flex min-h-screen flex-col items-center justify-center gap-5">
         <Brand />
         <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />正在检查登录状态</div>
-      </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : <>
+      </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : island ? (
+        <IslandDesk logout={logout}>
+          {user.role === 'user' ? <Suspense fallback={<Spinner />}><DigitalEmployeePage key={user.username} username={user.username} /></Suspense>
+            : <p>请退出登录并使用平台成员账号。</p>}
+        </IslandDesk>
+      ) : <>
+        {islandOpen && <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         <SidebarProvider defaultOpen className="h-dvh overflow-hidden">
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
@@ -307,6 +319,7 @@ export function App() {
               user={user}
               onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
               onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+              onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
               onFeedback={trigger => {
                 setDialogTrigger(trigger)
                 setFeedbackMounted(true)

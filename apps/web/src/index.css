@@ -381,3 +381,6 @@ html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !im
   .employee-unread::after { animation: none; background: var(--primary); }
   .employee-history, .employee-files { --employee-slide: 0%; }
 }
+
+body.island-folded { background: transparent; }
+body.island-folded [data-sonner-toaster] { display: none; }

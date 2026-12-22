@@ -21,10 +21,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Build and publish the private image
         id: image
         env:
+          ISLAND_KEY: ${{ secrets.SMBOT_ISLAND_SIGNING_KEY }}
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -36,7 +38,11 @@ jobs:
           if [[ "$inputs" == "731d49a8504ab4b9c8588117aaac9fe51f0c870f4534d8a2ed9c9fb98965fa2e" ]]; then
             target=cloud-patch
           fi
+          : "${ISLAND_KEY:?Missing desktop signing key}"
+          island_build=$(git rev-list --count HEAD -- apps/island)
+          test "$island_build" -gt 0
           docker buildx build --target "$target" --platform linux/amd64 --push \
+            --secret id=island_key,env=ISLAND_KEY --build-arg "ISLAND_BUILD=$island_build" \
             --tag "$image:$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \

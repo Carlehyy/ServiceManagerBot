@@ -1,3 +1,4 @@
+import { readIslandEvents } from '@/lib/island'
 import { api, ApiError } from '@/lib/api'
 
 /** 数字员工接口只认当前登录会话；可用助手、会话与消息均由服务端按成员归属过滤。 */
@@ -156,7 +157,9 @@ export function resolveDigitalEmployeeMessageRequest(
   return { conversationId, clientMessageId: createClientMessageId(), text }
 }
 
-export function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, signal?: AbortSignal): Promise<DigitalEmployeeEventsResult> {
+export async function pollDigitalEmployeeEvents(id: string, after?: EmployeeEventId, signal?: AbortSignal): Promise<DigitalEmployeeEventsResult> {
+  const result = await readIslandEvents<DigitalEmployeeEventsResult>(id, String(after ?? 0), signal).catch(() => undefined)
+  if (result) return result
   const query = after === undefined ? '' : `?${new URLSearchParams({ after: String(after) })}`
   return api('GET', `${conversationPath(id)}/events${query}`, undefined, { signal })
 }

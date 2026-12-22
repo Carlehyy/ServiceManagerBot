@@ -1,0 +1,1 @@
+{"name":"smbot-island","private":true,"version":"1.0.0","main":"main.cjs","devDependencies":{"@electron/get":"^4.0.3"}}

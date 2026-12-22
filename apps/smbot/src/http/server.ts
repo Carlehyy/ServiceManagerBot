@@ -1,3 +1,4 @@
+import { registerIsland } from "./island.js"
 import Fastify, { type FastifyRequest } from "fastify"
 import { registerWebAssets } from "./web-assets.js"
 import { existsSync } from "node:fs"
@@ -223,6 +224,12 @@ export async function startServers(opts: HttpOptions) {
 
   // UI 与管理 API 共用同一套路由：3111 提供页面 + /api，4182 提供 API
   const uiApp = Fastify({ logger: false })
+  for (const app of [adminApp, uiApp]) {
+    registerIsland(app, path.resolve(opts.webDir ?? "dist/web", "../island"), token => {
+      const user = auth.userBySession(token)
+      return user?.role === "user" && !user.mustChangePassword
+    })
+  }
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {

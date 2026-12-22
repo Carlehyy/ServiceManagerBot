@@ -1,3 +1,4 @@
+import { island } from '@/lib/island'
 import './employee.css'
 import { EmployeeRail } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
@@ -33,6 +34,12 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     focusOnOpen, setFocusOnOpen, workspaceLoading, workspaceError, refreshError, reloadWorkspace, positions,
   } = workspace
   const { selectedConversationStatus } = stream
+
+  useEffect(() => {
+    if (!island) return
+    const status = selectedConversationStatus === 'running' ? ' · 回复中' : selectedConversationStatus === 'waiting_input' ? ' · 待回答' : ''
+    window.dispatchEvent(new CustomEvent('island:status', { detail: (selectedAgent?.name || '数字员工') + status }))
+  }, [selectedAgent?.name, selectedConversationStatus])
 
   const [fileRevision, refreshFiles] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -82,6 +89,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     for (const notice of stream.notices) {
       if (shownNoticeKeysRef.current.has(notice.key)) continue
       shownNoticeKeysRef.current.add(notice.key)
+      if (island) window.dispatchEvent(new Event('island:notice'))
       toast(employeeNoticeText(notice), {
         action: {
           label: '查看',

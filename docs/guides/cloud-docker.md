@@ -16,7 +16,8 @@
    ```
 
 3. 在仓库 Actions 设置添加变量 `SMBOT_DEPLOY_HOST`，以及两个 Secrets `SMBOT_DEPLOY_SSH_KEY` 和 `SMBOT_DEPLOY_KNOWN_HOSTS`。前者是专用私钥，后者是已验证的 SSH 主机公钥记录。保留 GHCR 包的私有可见性，并授予本仓库的 Actions 包访问权限。
-4. 推送远程 `main`，或在 GitHub 的 Actions 页面对 `main` 手动运行 `Deploy cloud`。`smbot-deploy` 账号的 SSH 密钥只可触发固定的发布命令。服务器用当次 Actions 的 GitHub 令牌拉取镜像，部署结束会清除临时的 Docker 登录配置。
+4. 在 Actions Secrets 添加独立的 `SMBOT_ISLAND_SIGNING_KEY`，内容为[灵动岛发布私钥](runbook.md#灵动岛桌面客户端)的完整 PEM。Actions 使用 BuildKit 临时挂载它，构建四个平台的签名包。构建号取 main 历史中涉及 `apps/island/` 的提交数，保留完整历史。只有后台变化时客户端无需下载运行时。不要使用 SSH 部署密钥签发客户端。
+5. 推送远程 `main`，或在 GitHub 的 Actions 页面对 `main` 手动运行 `Deploy cloud`。`smbot-deploy` 账号的 SSH 密钥只可触发固定的发布命令。服务器用当次 Actions 的 GitHub 令牌拉取镜像，部署结束会清除临时的 Docker 登录配置。
 
 ## 登录、配对与验收
 

@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { ChevronDown, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
+import { AudioLines, ChevronDown, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
@@ -17,10 +17,11 @@ import {
  * 页面左下角的账户入口：头像、显示名与角色，点开是账户菜单。
  * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；菜单从按钮上方展开。
  */
-export function AccountMenu({ user, onProfile, onPassword, onFeedback, onLogout }: {
+export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland, onLogout }: {
   user: AuthUserView
   onProfile: (trigger: HTMLButtonElement | null) => void
   onPassword: (trigger: HTMLButtonElement | null) => void
+  onIsland: (trigger: HTMLButtonElement | null) => void
   onFeedback: (trigger: HTMLButtonElement | null) => void
   onLogout: () => void
 }) {
@@ -75,6 +76,10 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onLogout 
           suppressNextMenuFocusRef.current = true
           onFeedback(triggerRef.current)
         }}><MessageSquareText />意见反馈</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => {
+          suppressNextMenuFocusRef.current = true
+          onIsland(triggerRef.current)
+        }}><AudioLines />灵动岛</DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>

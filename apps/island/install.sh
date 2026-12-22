@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+umask 077
+origin=$1
+base="$origin/api/island/@TARGET@"
+root="$HOME/.local/share/smbot-island"
+mkdir -p "$root"
+tmp=$(mktemp -d "$root/build-@VERSION@-XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+get() {
+  curl -fsS --max-time 600 "$base/$1" -o "$1"
+  test "$(shasum -a 256 "$1" | cut -d' ' -f1)" = "$2"
+}
+get main.cjs @MAIN@
+get runtime.zip @RUNTIME@
+if [ "$(uname)" = Darwin ]; then
+  ditto -xk runtime.zip .
+  bin=Electron.app/Contents/MacOS/Electron
+else
+  unzip -q runtime.zip
+  bin=electron
+fi
+rm runtime.zip
+printf '%s\n' "$origin" > origin
+cat > start <<EOF2
+#!/bin/sh
+cd "\$(dirname "\$(readlink "\$0" || echo "\$0")")"
+exec "./$bin" "\$PWD/main.cjs"
+EOF2
+chmod 700 start
+trap - EXIT
+ln -sfn "$tmp/start" "$root/start"
+if [ "$(uname)" = Darwin ]; then
+mkdir -p "$HOME/Desktop"
+printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/share/smbot-island/start"' > "$HOME/Desktop/SMBot-Island.command"
+chmod 700 "$HOME/Desktop/SMBot-Island.command"
+else
+  mkdir -p "$HOME/.local/share/applications"
+  printf '[Desktop Entry]\nName=SMBot Island\nType=Application\nExec="%s/start"\n' "$root" > "$HOME/.local/share/applications/smbot-island.desktop"
+fi
+if [ "${2:-}" != update ]; then
+  nohup "$tmp/start" >/dev/null 2>&1 &
+fi

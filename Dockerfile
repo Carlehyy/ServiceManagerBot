@@ -1,4 +1,22 @@
 # syntax=docker/dockerfile:1
+FROM node:22-bookworm-slim AS island
+WORKDIR /build
+COPY apps/island/package*.json apps/island/
+RUN npm --prefix apps/island ci --ignore-scripts --no-audit --no-fund
+COPY apps/island/ apps/island/
+ARG ISLAND_BUILD
+# Local images without a release number omit the desktop packages.
+RUN --mount=type=secret,id=island_key \
+    set -eu; mkdir -p dist/island runtimes; \
+    if [ -n "$ISLAND_BUILD" ]; then \
+      export ISLAND_SIGNING_KEY=/run/secrets/island_key; \
+      for platform in win32-x64 darwin-arm64 darwin-x64 linux-x64; do \
+        node apps/island/build.mjs "$platform"; \
+        mkdir "runtimes/$platform"; \
+        mv "dist/island/$platform/runtime.zip" "runtimes/$platform/"; \
+      done; \
+    fi
+
 FROM node:22-bookworm-slim AS build
 WORKDIR /build
 COPY package.json package-lock.json ./
@@ -13,6 +31,8 @@ FROM ghcr.io/carlehyy/servicemanagerbot@sha256:8bde5ee5d077ff5bdea384c07a987e358
 USER root
 RUN rm -r /app/dist
 COPY --from=build /build/dist ./dist
+COPY --link --from=island /build/runtimes/ /app/dist/island/
+COPY --link --from=island /build/dist/island/ /app/dist/island/
 COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
 COPY package.json package-lock.json ./
 USER node
@@ -33,6 +53,8 @@ RUN npm ci --omit=dev \
     && npm cache clean --force \
     && install -d -o node -g node /opt/dsh-cache /app/data /app/logs /app/eabot_config /work
 COPY --from=build /build/dist ./dist
+COPY --link --from=island /build/runtimes/ /app/dist/island/
+COPY --link --from=island /build/dist/island/ /app/dist/island/
 COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
 COPY --chown=node:node prompts ./prompts
 COPY --chown=node:node templates ./templates
