@@ -15,6 +15,13 @@ export function employeeAgentBlock(agent: DigitalEmployeeAgent | null | undefine
   return null
 }
 
+/** 灵动岛仅投影已启用的助手和会话，不修改网页端名册或历史。 */
+export function islandRoster(all: DigitalEmployeeAgent[]) {
+  const agents = all.filter(agent => employeeAgentBlock(agent) !== 'disabled')
+  const ids = new Set(agents.map(agent => agent.id))
+  return { agents, includesConversation: (item: DigitalEmployeeConversation) => ids.has(item.agentId) }
+}
+
 /** 只读横幅里的一句话：自己的助手指向助手管理，共享的助手说明是所有者停用的。 */
 export function employeeAgentBlockText(agent: DigitalEmployeeAgent, block: EmployeeAgentBlock): string {
   if (block === 'host_offline') return '助手所在电脑当前未连接，恢复后可以继续对话'

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { island } from '@/lib/island'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { acknowledgeReply, digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
 import {
@@ -12,7 +13,7 @@ import {
   withEmployeeConversationParam,
 } from './digitalEmployeeController'
 import { upsertEmployeeConversation } from './digitalEmployeeFlow'
-import { employeeAgentBlock } from './employeeRoster'
+import { employeeAgentBlock, islandRoster } from './employeeRoster'
 import { initialPositions, type ReadPositions } from './employeeInbox'
 
 export interface EmployeeSelection {
@@ -35,15 +36,14 @@ export function useEmployeeWorkspace(username: string) {
   const [agents, setAgentsState] = useState<DigitalEmployeeAgent[]>([])
   const agentsRef = useRef(agents)
   agentsRef.current = agents
-  const setAgents = useCallback((next: DigitalEmployeeAgent[]) => {
-    agentsRef.current = next
-    setAgentsState(next)
-  }, [])
+  const visibleRoster = useRef<ReturnType<typeof islandRoster> | null>(null)
 
   const [conversations, setConversationsState] = useState<DigitalEmployeeConversation[]>([])
   const conversationsRef = useRef(conversations)
   const updateConversations = useCallback((update: (current: DigitalEmployeeConversation[]) => DigitalEmployeeConversation[]) => {
-    const next = update(conversationsRef.current)
+    // Also guard late message snapshots arriving after an assistant was disabled.
+    const items = update(conversationsRef.current)
+    const next = visibleRoster.current ? items.filter(visibleRoster.current.includesConversation) : items
     conversationsRef.current = next
     setConversationsState(next)
     return next
@@ -58,6 +58,20 @@ export function useEmployeeWorkspace(username: string) {
   }, [])
   const [mobileChatOpen, setMobileChatOpen] = useState(false)
   const [focusOnOpen, setFocusOnOpen] = useState(false)
+
+  const setAgents = useCallback((all: DigitalEmployeeAgent[]) => {
+    const roster = island ? islandRoster(all) : null
+    visibleRoster.current = roster
+    const next = roster?.agents ?? all
+    agentsRef.current = next
+    setAgentsState(next)
+    if (roster && selectionRef.current.agentId && !next.some(agent => agent.id === selectionRef.current.agentId)) {
+      updateSelection(EMPTY_EMPLOYEE_SELECTION)
+      setMobileChatOpen(false)
+      setFocusOnOpen(false)
+    }
+    return next
+  }, [updateSelection])
 
   const [workspaceLoading, setWorkspaceLoading] = useState(true)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
@@ -195,9 +209,8 @@ export function useEmployeeWorkspace(username: string) {
       listDigitalEmployeeConversations(undefined, controller.signal),
     ]).then(([agentResult, conversationResult]) => {
       if (cancelled) return
-      const nextAgents = agentResult.agents
+      const nextAgents = setAgents(agentResult.agents)
       const nextConversations = applyConversationRefresh(conversationResult.conversations, baseline)
-      setAgents(nextAgents)
       if (!positionsInitializedRef.current) {
         let stored: string | null = null
         try { stored = window.localStorage.getItem(readStorageKey) } catch { /* 无法读取时从当前历史位置开始 */ }
@@ -286,7 +299,7 @@ export function useEmployeeWorkspace(username: string) {
     selectedConversation,
     selectedAgent,
     selectedConversationId,
-    mobileChatOpen,
+    mobileChatOpen: mobileChatOpen && (!island || !!selectedAgent),
     setMobileChatOpen,
     focusOnOpen,
     setFocusOnOpen,

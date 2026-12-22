@@ -275,7 +275,7 @@ export function DigitalEmployeeSidebar({
   const initialLoading = loading && agents.length === 0
 
   useEffect(() => {
-    if (loading || error || agents.length > 0) return
+    if (island || loading || error || agents.length > 0) return
     const controller = new AbortController()
     setSetupLoading(true)
     botApi<AcpWorkspaceView>('GET', '/acp/workspace', undefined)

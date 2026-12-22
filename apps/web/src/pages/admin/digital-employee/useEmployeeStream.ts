@@ -217,12 +217,15 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     schedule(runningElsewhere || island ? 0 : BACKGROUND_REFRESH_MS)
     refreshWorkspace.current = refresh
     window.addEventListener('online', refresh)
+    // The always-on-top island stays visible while the user edits assistants in the browser.
+    if (island) window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       disposed = true
       if (timer !== undefined) window.clearTimeout(timer)
       refreshWorkspace.current = null
       window.removeEventListener('online', refresh)
+      if (island) window.removeEventListener('focus', refresh)
       requestController?.abort()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DigitalEmployeeAgent, DigitalEmployeeConversation } from './digitalEmployeeApi'
 import { isContinuationNotice, normalizeConversationTitle } from './digitalEmployeeFlow'
-import { employeeAgentBlock, employeeAgentBlockText, employeeRoster, matchEmployeeRosterItem, rosterTarget } from './employeeRoster'
+import { islandRoster, employeeAgentBlock, employeeAgentBlockText, employeeRoster, matchEmployeeRosterItem, rosterTarget } from './employeeRoster'
 
 function agent(id: string, name = id, overrides: Partial<DigitalEmployeeAgent> = {}): DigitalEmployeeAgent {
   return { id, name, ...overrides }
@@ -169,4 +169,20 @@ describe('会话标题与接续说明', () => {
     expect(isContinuationNotice(null)).toBe(false)
     expect(isContinuationNotice(undefined)).toBe(false)
   })
+})
+
+it('灵动岛隐藏停用助手及其会话，保留离线电脑和共享助手，重新启用后恢复', () => {
+  const agents = [
+    agent('disabled', '已停用', { enabled: false, online: true }),
+    agent('legacy', '旧版停用', { offline: true }),
+    agent('offline', '暂时离线', { enabled: true, online: false }),
+    agent('shared', '共享', { shared: true }),
+  ]
+  const items = agents.map(a => conversation(a.id, a.id, 1))
+  const visible = islandRoster(agents)
+  expect(visible.agents.map(a => a.id)).toEqual(['offline', 'shared'])
+  expect(items.filter(visible.includesConversation).map(c => c.id)).toEqual(['offline', 'shared'])
+  expect(islandRoster([]).agents).toEqual([])
+  expect(islandRoster([{ ...agents[0], enabled: true }]).includesConversation(items[0])).toBe(true)
+  expect(employeeRoster(agents, items, {}).disabled).toHaveLength(2)
 })
