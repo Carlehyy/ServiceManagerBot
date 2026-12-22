@@ -98,6 +98,9 @@ try {
   serving = '7'
   const current = await shortcuts(6)
   await waitFor(() => ['progress', 'ready', 'restarted'].every(name => events.has(name)) && current.exitCode === 0)
+  const { stdout } = await ps('-ExecutionPolicy', 'Bypass', '-File', path.join(tmp, '7/install.ps1'), origin)
+  if (!/1\/5[\s\S]*2\/5[\s\S]*3\/5[\s\S]*4\/5[\s\S]*5\/5/.test(stdout)) throw Error('Missing install progress')
+  console.log('Verified manual install progress')
   console.log('Verified legacy auto-update, progress and restart into test build 7')
 } finally {
   server.close()

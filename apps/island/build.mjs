@@ -26,7 +26,7 @@ mkdirSync(dir, { recursive: true })
 copyFileSync(runtime, dir + 'runtime.zip')
 const hash = data => createHash('sha256').update(data).digest('hex')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
-const notes = '托盘和调色板新增检查更新与关于 SMBot。下载进度实时显示，安装后可选择重启时间。'
+const notes = '手动安装显示下载进度和安装步骤。Mac 可从菜单栏恢复灵动岛，退出后按 ⌘ 空格搜索 SMBot 重新打开。'
 const main = [
   'const release = ' + JSON.stringify({ version, pub, target, notes }),
   'const createUpdater = ' + createUpdater.toString(),
@@ -38,7 +38,8 @@ writeFileSync(dir + 'main.cjs', main)
 const file = platform === 'win32' ? 'install.ps1' : 'install.sh'
 const runtimeBytes = readFileSync(runtime)
 const info = { notes, size: runtimeBytes.length, runtime: hash(runtimeBytes), main: hash(main) }
-const script = read(file).replace('@UPDATE@', Buffer.from(JSON.stringify(info)).toString('base64')).replaceAll('@TARGET@', target).replaceAll('@VERSION@', String(version))
+// Windows PowerShell 5.1 needs a BOM to decode Chinese messages on non-UTF8 systems.
+const script = (platform === 'win32' ? '\uFEFF' : '') + read(file).replace('@UPDATE@', Buffer.from(JSON.stringify(info)).toString('base64')).replaceAll('@TARGET@', target).replaceAll('@VERSION@', String(version))
   .replaceAll('@RUNTIME@', info.runtime).replaceAll('@MAIN@', info.main)
 writeFileSync(dir + file, script)
 const sha256 = hash(script)

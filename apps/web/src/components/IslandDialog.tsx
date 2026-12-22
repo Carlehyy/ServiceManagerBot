@@ -52,10 +52,10 @@ export function IslandDialog({ close, trigger }: { close: () => void; trigger: H
       <p className="text-sm text-muted-foreground">
         {target === 'win32-x64' ? '彻底退出后，按 Win 键搜索“SMBot”，或双击桌面上的 SMBot。Windows 默认登录后后台启动，可在托盘菜单中关闭。'
           : target === 'linux-x64' ? '彻底退出后，在应用程序菜单搜索 SMBot。'
-            : '彻底退出后，双击桌面上的 SMBot.command。'}
+            : '彻底退出后，按 ⌘ 空格搜索 SMBot，或在访达按 ⇧⌘G，输入 ~/Applications/SMBot.app 打开。'}
       </p>
       {command === null ? <Skeleton className="h-24" /> : command ? <>
-        <p className="text-sm">在能访问此平台的电脑上打开{target === 'win32-x64' ? ' PowerShell' : '终端'}，粘贴命令并运行，然后用平台成员账号登录。</p>
+        <p className="text-sm">在能访问此平台的电脑上打开{target === 'win32-x64' ? ' PowerShell' : '终端'}，粘贴命令并运行。请等待安装进度完成，再用平台成员账号登录。</p>
         <Textarea aria-label="安装命令" className="max-h-40" readOnly rows={5} value={command} onFocus={event => event.target.select()} />
         <DialogFooter><Button type="button" onClick={async () => {
           if (await copyText(command)) toast.success('安装命令已复制')

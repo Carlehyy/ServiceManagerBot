@@ -1,0 +1,42 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { execFileSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
+
+test('Mac installer reports progress, preserves shortcuts on failure and switches launcher on silent update', { skip: process.platform !== 'darwin' }, t => {
+  const home = fs.mkdtempSync('/tmp/SMBot installer ')
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const base = path.join(home, 'api/island/darwin-arm64')
+  const bin = 'Electron.app/Contents/MacOS'
+  fs.mkdirSync(path.join(base, bin), { recursive: true })
+  fs.writeFileSync(path.join(base, bin, 'Electron'), '#!/bin/sh\ncat "$1"\n', { mode: 0o700 })
+  execFileSync('zip', ['-qr', 'runtime.zip', 'Electron.app'], { cwd: base })
+  const hash = file => createHash('sha256').update(fs.readFileSync(path.join(base, file))).digest('hex')
+  // Keep Launch Services out of the synthetic home.
+  fs.writeFileSync(path.join(home, 'open'), '#!/bin/sh\ntest "$1" = "$HOME/Applications/SMBot.app" && test -x "$1/Contents/MacOS/SMBot"\n', { mode: 0o700 })
+  const env = { ...process.env, HOME: home, PATH: home + ':' + process.env.PATH }
+  const run = (version, mode = '', corrupt = false) => {
+    fs.writeFileSync(path.join(base, 'main.cjs'), version)
+    const script = fs.readFileSync(path.join(__dirname, 'install.sh'), 'utf8')
+      .replaceAll('@VERSION@', version).replace('@TARGET@', 'darwin-arm64')
+      .replace('@MAIN@', hash('main.cjs')).replace('@RUNTIME@', hash('runtime.zip'))
+    if (corrupt) fs.writeFileSync(path.join(base, 'main.cjs'), 'invalid')
+    const file = path.join(home, 'install.sh')
+    fs.writeFileSync(file, script)
+    return execFileSync('/bin/sh', [file, 'file://' + encodeURI(home), mode], { env, encoding: 'utf8', stdio: 'pipe' })
+  }
+  const launch = () => execFileSync(path.join(home, 'Applications/SMBot.app/Contents/MacOS/SMBot'), { env, encoding: 'utf8' })
+  assert.match(run('1'), /1\/5[\s\S]*5\/5[\s\S]*SMBot.app/)
+  assert.equal(launch(), '1')
+  assert.throws(() => run('2', 'update', true))
+  assert.equal(launch(), '1')
+  assert.match(run('2', 'update'), /^SMBOT_BUILD=build-2-\w+\n$/)
+  assert.equal(launch(), '2')
+  const plist = path.join(home, 'Applications/SMBot.app/Contents/Info.plist')
+  fs.writeFileSync(plist, 'other app')
+  assert.throws(() => run('3'), /未覆盖/)
+  assert.equal(fs.readFileSync(plist, 'utf8'), 'other app')
+  assert.equal(launch(), '2')
+})

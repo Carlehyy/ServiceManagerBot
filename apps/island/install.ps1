@@ -2,6 +2,9 @@ param([string]$origin,[string]$mode,[string]$archive)
 # SMBOT-UPDATE @UPDATE@
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+function Show-Stage($message) {
+  if ($mode -ne 'update') { Write-Host $message }
+}
 $base="$origin/api/island/@TARGET@"
 $root=Join-Path $env:LOCALAPPDATA 'SMBot-Island'
 $dir=Join-Path $root ('build-@VERSION@-'+[guid]::NewGuid())
@@ -10,15 +13,23 @@ function Get-IslandFile($name,$expected) {
   $out=Join-Path $dir $name
   if ($name -eq 'runtime.zip' -and $archive) {
     Move-Item -LiteralPath $archive -Destination $out
+  } elseif ($name -eq 'runtime.zip' -and $mode -ne 'update' -and (Test-Path "$env:SystemRoot\System32\curl.exe")) {
+    & "$env:SystemRoot\System32\curl.exe" -fS --progress-bar --max-time 600 "$base/$name" -o $out
+    if ($LASTEXITCODE -ne 0) { throw 'SMBot download failed' }
   } else {
+    if ($mode -ne 'update') { $ProgressPreference='Continue' }
     Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile $out
   }
+  if ($name -eq 'runtime.zip') { Show-Stage '[3/5] 正在校验安装包…' }
   if ((Get-FileHash -Algorithm SHA256 $out).Hash -ne $expected) { throw 'Invalid download' }
 }
 try {
+Show-Stage '[1/5] 正在下载并校验 SMBot…'
 Get-IslandFile main.cjs '@MAIN@'
+Show-Stage '[2/5] 正在下载运行环境…'
 Get-IslandFile runtime.zip '@RUNTIME@'
 $zip=Join-Path $dir 'runtime.zip'
+Show-Stage '[4/5] 正在解压安装包…'
 Expand-Archive -Path $zip -DestinationPath $dir
 Remove-Item $zip
 Set-Content -Encoding Ascii -Path (Join-Path $dir 'origin') -Value $origin
@@ -28,6 +39,7 @@ $exe=Join-Path $dir 'SMBot.exe'
   Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
   throw
 }
+Show-Stage '[5/5] 正在创建启动入口…'
 $arguments='"'+(Join-Path $dir 'main.cjs')+'"'
 $shortcuts=New-Object -ComObject WScript.Shell
 function Remove-LegacyShortcut($folder,$legacy) {
@@ -74,5 +86,10 @@ if (!(Test-Path (Join-Path $root 'startup-off'))) {
     Remove-LegacyShortcut $startup 'SMBot-Island.lnk'
   } catch { Write-Warning 'Startup shortcut unavailable. Please use the desktop shortcut.' }
 }
-if ($mode -ne 'update') { Start-Process -FilePath $exe -ArgumentList $arguments }
-Write-Output ('SMBOT_BUILD='+(Split-Path $dir -Leaf))
+if ($mode -ne 'update') {
+  Start-Process -FilePath $exe -ArgumentList $arguments
+  Write-Host 'SMBot 安装完成，正在启动。关闭窗口后，可从任务栏右侧托盘恢复。'
+  if ($menuReady) { Write-Host '彻底退出后，按 Win 键搜索 SMBot。' }
+} else {
+  Write-Output ('SMBOT_BUILD='+(Split-Path $dir -Leaf))
+}

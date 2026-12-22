@@ -217,7 +217,7 @@ else app.whenReady().then(() => {
       { label: '检查更新', click: () => showUpdate('check') },
       { label: '关于 SMBot  ·  v1.0.' + release.version, click: () => showUpdate('about') },
       { type: 'separator' },
-      { label: windows ? '退出灵动岛（可从开始菜单重开）' : '退出灵动岛', click: () => app.quit() },
+      { label: windows ? '退出灵动岛（可从开始菜单重开）' : process.platform === 'darwin' ? '退出灵动岛（⌘ 空格搜索 SMBot 重开）' : '退出灵动岛', click: () => app.quit() },
     ]))
     if (windows) {
       win.setSkipTaskbar(true)
