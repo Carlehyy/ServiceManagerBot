@@ -35,7 +35,7 @@ jobs:
           # Reuse the last healthy image layers only for this exact runtime input set.
           inputs=$(git ls-files -s -- Dockerfile package.json package-lock.json deploy/cloud templates prompts eabot_config/smbot.config.example.json | sha256sum | cut -d' ' -f1)
           target=runtime
-          if [[ "$inputs" == "731d49a8504ab4b9c8588117aaac9fe51f0c870f4534d8a2ed9c9fb98965fa2e" ]]; then
+          if [[ "$inputs" == "c53f15a9baaa0f321e77c6dd0587002bdcef337183cf89474d7ad952959f7bc4" ]]; then
             target=cloud-patch
           fi
           : "${ISLAND_KEY:?Missing desktop signing key}"

@@ -25,9 +25,9 @@ COPY tsconfig*.json vite.config.ts components.json ./
 COPY apps ./apps
 RUN npm run typecheck && npm run build
 
-# Low-space deployment for the verified 7d070dd runtime. The web dependencies
-# are bundled by Vite. The only new server dependency, jose, is already installed.
-FROM ghcr.io/carlehyy/servicemanagerbot@sha256:8bde5ee5d077ff5bdea384c07a987e3580004d68d4197ed9e5f2973d834d68cc AS cloud-patch
+# Low-space deployment for the verified 4203eef runtime. The web dependencies
+# are bundled by Vite. Server dependencies match the pinned image.
+FROM ghcr.io/carlehyy/servicemanagerbot@sha256:e3fb27c9ff414ae418d312419c305564ca02cabf1b0d6a17f8c52256a7e28065 AS cloud-patch
 USER root
 RUN rm -r /app/dist
 COPY --from=build /build/dist ./dist
