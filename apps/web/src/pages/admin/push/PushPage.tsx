@@ -7,20 +7,21 @@
  */
 import { KeyRound, Send } from 'lucide-react'
 import { PageHead } from '@/components/layout'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WorkspaceTabs } from '@/components/workspace-tabs'
+import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PushComposeTab } from './ComposeTab'
 import { PushKeysTab } from './KeysTab'
 
 export function PushPage() {
   return <div className="flex flex-col gap-4">
     <PageHead title="消息推送" desc="从在线员工目录检索在职收件人，富文本编写并确认发送" />
-    <Tabs defaultValue="compose" className="gap-4">
-      <TabsList className="w-full sm:w-fit">
+    <WorkspaceTabs defaultValue="compose" className="gap-4">
+      <TabsList aria-label="消息推送" className="w-full sm:w-fit">
         <TabsTrigger value="compose"><Send data-icon="inline-start" />发送</TabsTrigger>
         <TabsTrigger value="keys"><KeyRound data-icon="inline-start" />推送密钥</TabsTrigger>
       </TabsList>
       <TabsContent value="compose"><PushComposeTab /></TabsContent>
       <TabsContent value="keys"><PushKeysTab /></TabsContent>
-    </Tabs>
+    </WorkspaceTabs>
   </div>
 }

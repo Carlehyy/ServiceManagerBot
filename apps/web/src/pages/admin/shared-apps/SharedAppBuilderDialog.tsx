@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { SharedApp, SharedAppField, SharedAppFieldType, SharedAppKind } from './sharedAppsApi'
-import { FIELD_TYPE_LABELS, SHARED_APP_KIND_LABELS, sharedAppKindLabel } from './sharedAppsFlow'
+import { FIELD_TYPE_LABELS, parseOptions, SHARED_APP_KIND_LABELS, sharedAppKindLabel } from './sharedAppsFlow'
 
 interface FieldDraft { id: string; label: string; type: SharedAppFieldType; required: boolean; optionsText: string }
 interface BuilderDraft { kind: SharedAppKind; name: string; description: string; fields: FieldDraft[] }
@@ -38,23 +38,8 @@ function toFields(fields: FieldDraft[]): SharedAppField[] {
     label: field.label.trim(),
     type: field.type,
     required: field.required,
-    ...(field.type === 'select' ? { options: field.optionsText.split(/[、,，]/).map(value => value.trim()).filter(Boolean) } : {}),
+    ...(field.type === 'select' ? { options: parseOptions(field.optionsText).options } : {}),
   }))
-}
-
-function validDraft(draft: BuilderDraft): boolean {
-  if (!draft.name.trim() || draft.name.trim().length > 60 || draft.description.length > 300) return false
-  if (draft.kind === 'aihot') return true
-  if (!draft.fields.length || draft.fields.length > 12) return false
-  const ids = new Set<string>()
-  return draft.fields.every((field, index) => {
-    const id = `field_${index + 1}`
-    if (!field.label.trim() || field.label.trim().length > 60 || ids.has(id)) return false
-    ids.add(id)
-    if (field.type !== 'select') return true
-    const options = field.optionsText.split(/[、,，]/).map(value => value.trim()).filter(Boolean)
-    return options.length >= 2 && options.length <= 20 && new Set(options).size === options.length
-  })
 }
 
 export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, onSave, returnFocusTo }: {
@@ -79,10 +64,23 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
     setDraft(current => ({ ...current, fields: current.fields.map((field, at) => at === index ? { ...field, ...update } : field) }))
   }
 
+  const optionErrors = draft.fields.map(field => field.type === 'select' ? parseOptions(field.optionsText).error : '')
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setSubmitted(true)
-    if (busy || !validDraft(draft)) return
+    if (busy) return
+    const form = event.currentTarget
+    const invalid = !draft.name.trim() || draft.name.trim().length > 60 || draft.description.length > 300 ||
+      (draft.kind === 'form' && (!draft.fields.length || draft.fields.length > 12 ||
+        draft.fields.some((field, i) => !field.label.trim() || field.label.trim().length > 60 || optionErrors[i])))
+    if (invalid) {
+      requestAnimationFrame(() => {
+        const input = form.querySelector<HTMLElement>('[aria-invalid="true"]')
+        input?.focus({ preventScroll: true })
+        input?.closest('[data-slot="field"]')?.scrollIntoView({ block: 'center' })
+      })
+      return
+    }
     await onSave({
       kind: draft.kind,
       name: draft.name.trim(),
@@ -92,7 +90,7 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
   }
 
   return <Dialog open={open} onOpenChange={nextOpen => { if (!nextOpen && busy) return; onOpenChange(nextOpen) }}>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl" showCloseButton={!busy} aria-busy={busy} returnFocusTo={returnFocusTo}>
+    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-clip sm:max-w-2xl" showCloseButton={!busy} aria-busy={busy} returnFocusTo={returnFocusTo}>
 
       <DialogHeader>
         <DialogTitle>{app ? '编辑应用' : '创建轻量应用'}</DialogTitle>
@@ -100,8 +98,8 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
           ? app.kind === 'aihot' ? '修改应用名称和用途说明；共享状态保持不变。' : '修改应用名称、用途和要收集的信息；已经提交的记录保持不变。'
           : '创建自己使用的小工具或资讯页；默认是私人应用，开启共享后平台成员都能使用。'}</DialogDescription>
       </DialogHeader>
-      <form onSubmit={event => void submit(event)} noValidate className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <FieldGroup>
+      <form onSubmit={event => void submit(event)} noValidate className="flex min-h-0 flex-col gap-4">
+        <FieldGroup className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1 py-1">
           <Field>
             <FieldLabel>应用类型</FieldLabel>
             {app
@@ -122,10 +120,11 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
           </Field>
           <Field data-invalid={submitted && !draft.name.trim()}>
             <FieldLabel htmlFor="shared-app-name">应用名称<RequiredMark /></FieldLabel>
-            <Input id="shared-app-name" autoFocus value={draft.name} maxLength={60} disabled={busy}
+            <Input id="shared-app-name" autoFocus value={draft.name} aria-invalid={submitted && !draft.name.trim()}
+              aria-describedby={submitted && !draft.name.trim() ? 'app-name-error' : undefined} maxLength={60} disabled={busy}
               placeholder={draft.kind === 'aihot' ? '例如：AI 热点资讯' : '例如：交接事项收集'}
               onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
-            {submitted && !draft.name.trim() && <FieldError>请输入应用名称</FieldError>}
+            {submitted && !draft.name.trim() && <FieldError id="app-name-error">请输入应用名称</FieldError>}
           </Field>
           <Field>
             <FieldLabel htmlFor="shared-app-description">用途说明</FieldLabel>
@@ -146,7 +145,9 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
                 <Field className="min-w-0 flex-1" data-invalid={submitted && !field.label.trim()}>
                   <FieldLabel htmlFor={`shared-app-field-${index}`}>字段名称<RequiredMark /></FieldLabel>
                   <Input id={`shared-app-field-${index}`} value={field.label} maxLength={60} disabled={busy}
+                    aria-invalid={submitted && !field.label.trim()} aria-describedby={submitted && !field.label.trim() ? `field-error-${index}` : undefined}
                     placeholder="例如：事项内容" onChange={event => updateField(index, { label: event.target.value })} />
+                  {submitted && !field.label.trim() && <FieldError id={`field-error-${index}`}>请输入字段名称</FieldError>}
                 </Field>
                 <Field className="sm:w-40">
                   <FieldLabel htmlFor={`shared-app-type-${index}`}>回答类型</FieldLabel>
@@ -161,11 +162,14 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
                     ...current, fields: current.fields.filter((_, at) => at !== index).map((item, at) => ({ ...item, id: `field_${at + 1}` })),
                   }))}><Trash2 aria-hidden /></Button>
               </div>
-              {field.type === 'select' && <Field data-invalid={submitted && field.optionsText.split(/[、,，]/).filter(value => value.trim()).length < 2}>
+              {field.type === 'select' && <Field data-invalid={submitted && Boolean(optionErrors[index])}>
                 <FieldLabel htmlFor={`shared-app-options-${index}`}>可选内容<RequiredMark /></FieldLabel>
                 <Input id={`shared-app-options-${index}`} value={field.optionsText} maxLength={1200} disabled={busy}
+                  aria-invalid={submitted && Boolean(optionErrors[index])}
+                  aria-describedby={submitted && optionErrors[index] ? `options-error-${index}` : undefined}
                   placeholder="例如：进行中、已完成" onChange={event => updateField(index, { optionsText: event.target.value })} />
-                <FieldDescription>用顿号或逗号分隔，至少填写 2 项</FieldDescription>
+                {submitted && optionErrors[index] && <FieldError id={`options-error-${index}`}>{optionErrors[index]}</FieldError>}
+                <FieldDescription>用顿号或逗号分隔，填写 2 至 20 个不同选项</FieldDescription>
               </Field>}
               <Field orientation="horizontal" className="items-center">
                 <Checkbox id={`shared-app-required-${index}`} checked={field.required} disabled={busy}
@@ -173,14 +177,13 @@ export function SharedAppBuilderDialog({ open, busy, error, app, onOpenChange, o
                 <FieldLabel htmlFor={`shared-app-required-${index}`}>必填</FieldLabel>
               </Field>
             </div>)}
-            {submitted && !validDraft(draft) && <FieldError>请检查名称、字段和单选选项，单选至少需要 2 个不同选项</FieldError>}
           </div>}
-          {error && <Alert variant="destructive"><AlertTitle>保存失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-          <DialogFooter>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>
-            <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在保存…' : app ? '保存修改' : '创建应用'}</Button>
-          </DialogFooter>
         </FieldGroup>
+        {error && <Alert variant="destructive"><AlertTitle>保存失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>
+          <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在保存…' : app ? '保存修改' : '创建应用'}</Button>
+        </DialogFooter>
       </form>
     </DialogContent>
   </Dialog>

@@ -52,7 +52,7 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant={dirty ? 'outline' : 'default'} disabled={!canCreate || pending}
+          <Button type="button" variant={dirty || !rules.length ? 'outline' : 'default'} disabled={!canCreate || pending}
             onClick={event => openEditor(null, event.currentTarget)}>
             <Plus data-icon="inline-start" aria-hidden />新建规则
           </Button>

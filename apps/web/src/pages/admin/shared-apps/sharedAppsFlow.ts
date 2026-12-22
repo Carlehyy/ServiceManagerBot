@@ -94,3 +94,12 @@ export function isValidRecordInput(fields: readonly SharedAppField[], values: Re
 export function showsRecordForm(published: boolean, ownedByMe: boolean, editingRecord: boolean): boolean {
   return published || ownedByMe || editingRecord
 }
+
+export function parseOptions(text: string) {
+  const options = text.split(/[、,，]/).map(value => value.trim()).filter(Boolean)
+  let error = ''
+  if (options.length < 2 || options.length > 20) error = '请填写 2 至 20 个选项'
+  else if (new Set(options).size !== options.length) error = '选项不能重复'
+  else if (options.some(value => Array.from(value).length > 60)) error = '每个选项最多 60 个字符'
+  return { options, error }
+}

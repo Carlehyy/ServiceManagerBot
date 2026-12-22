@@ -267,7 +267,7 @@ export function PostListPanel({ scope }: { scope: PostListScope }) {
               onChange={event => setKeywordInput(event.target.value)}
             />
           </InputGroup>
-          <Button asChild><a href={NEW_POST_HASH}><PenLine data-icon="inline-start" aria-hidden="true" />写帖子</a></Button>
+          <Button asChild variant={result?.items.length === 0 && empty.action && !error ? 'outline' : 'default'}><a href={NEW_POST_HASH}><PenLine data-icon="inline-start" aria-hidden="true" />写帖子</a></Button>
         </div>
       </div>
     </FrameHeader>

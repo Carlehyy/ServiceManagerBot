@@ -174,7 +174,7 @@ export function SharedAppsPage() {
         <Button type="button" variant="outline" disabled={refreshing} onClick={() => void load(true)}>
           {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}刷新
         </Button>
-        <Button type="button" data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建应用</Button>
+        <Button type="button" variant={apps.length ? 'default' : 'outline'} data-shared-app-create onClick={openCreate}><Plus data-icon="inline-start" />创建应用</Button>
       </div>
     } />
     {loading && <div className="flex flex-col gap-3" role="status" aria-live="polite"><span className="sr-only">正在加载应用目录</span>

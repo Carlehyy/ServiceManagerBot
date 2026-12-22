@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { PlatformUsersPage } from './PlatformUsersPage'
-import { PlatformUsersTable, accountActions } from './PlatformUsersTable'
+import { PlatformUsersTable, accountActions, filterAccounts } from './PlatformUsersTable'
 import { confirmAccent, enableConfirmation } from './SetPlatformUserEnabledDialog'
 import { normalizePlatformUserInput } from './platformUsersValidation'
 import { type PlatformAccount } from './platformUsersApi'
@@ -29,6 +29,15 @@ const legacyAdmin: PlatformAccount = {
 const count = (html: string, text: string) => html.split(text).length - 1
 
 describe('平台用户静态渲染', () => {
+  it('搜索工号、姓名、邮箱忽略大小写与外侧空白，空值和保留账号不误命中', () => {
+    const users = [admin, user, disabled]
+    expect(filterAccounts(users, ' WX100002 ')).toEqual([disabled])
+    expect(filterAccounts(users, '张')).toEqual([user])
+    expect(filterAccounts(users, '@EXAMPLE')).toEqual([user])
+    expect(filterAccounts(users, 'admin')).toEqual([])
+    expect(filterAccounts(users, ' ')).toEqual([user, disabled])
+  })
+
   it('首屏提供明确的添加用户入口与加载状态，不渲染凭据', () => {
     const html = renderToStaticMarkup(createElement(PlatformUsersPage))
     expect(html).toContain('用户管理')

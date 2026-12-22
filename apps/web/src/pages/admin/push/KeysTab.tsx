@@ -253,7 +253,7 @@ export function PushKeysTab() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => void load()}><RefreshCw data-icon="inline-start" />刷新</Button>
-            <Button type="button" size="sm" onClick={openIssue} disabled={!canChangeScope}><Plus data-icon="inline-start" />签发新密钥</Button>
+            <Button type="button" size="sm" variant={keys?.length === 0 ? 'outline' : 'default'} onClick={openIssue} disabled={!canChangeScope}><Plus data-icon="inline-start" />签发新密钥</Button>
           </div>
         </div>
         <FrameDescription>范围收紧到白名单可控制泄露影响面；明文令牌仅在签发后显示一次。</FrameDescription>

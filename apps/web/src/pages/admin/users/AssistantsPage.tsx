@@ -17,7 +17,8 @@ import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WorkspaceTabs } from '@/components/workspace-tabs'
+import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ComputersTab, AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { acpUpgradeState, assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
@@ -193,7 +194,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
     : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。也可以在「我的电脑」的「环境检测」中连接 OpenBot，自动同步已有助手。"
       action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
 
-  return <OpenBotContext.Provider value={openbot}><Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
+  return <OpenBotContext.Provider value={openbot}><WorkspaceTabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
     <TabsList aria-label="助手管理">
       <TabsTrigger value="assistants">我的助手</TabsTrigger>
       <TabsTrigger value="hosts">我的电脑</TabsTrigger>
@@ -224,7 +225,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
             <AcpWorkspaceActions onCreated={clear} initialMode={initialAction === 'create' ? 'create' : null} onInitialModeHandled={onInitialActionHandled} />
           </div>
         </div>
-        <p className="border-t px-4 py-2 text-xs text-muted-foreground sm:hidden">左右滑动查看电脑与操作</p>
+        {rows.length > 0 && <p className="border-t px-4 py-2 text-xs text-muted-foreground lg:hidden">左右滑动查看电脑与操作</p>}
         <FramePanel className="p-0">
           <DataGrid
             table={table}
@@ -232,14 +233,14 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
             i18n={ASSISTANT_GRID_I18N}
             emptyMessage={emptyMessage}
             tableLayout={{ width: 'auto' }}
-            tableClassNames={{ base: 'min-w-[56rem]' }}
+            tableClassNames={rows.length ? { base: 'min-w-[56rem]' } : { header: 'hidden' }}
           >
             <DataGridScrollArea orientation="horizontal" role="region" aria-label="助手资源列表"><DataGridTable /></DataGridScrollArea>
           </DataGrid>
         </FramePanel>
       </Frame>
     </TabsContent>
-  </Tabs></OpenBotContext.Provider>
+  </WorkspaceTabs></OpenBotContext.Provider>
 }
 
 function ResourceSummary({ workspace, computers, assistants }: { assistants: AssistantRow[]; workspace: AcpWorkspaceView; computers: boolean }) {

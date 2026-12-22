@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { RequiredMark } from '@/components/required-mark'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card'
@@ -33,6 +37,7 @@ export function Catalog({
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   async function create() {
+    if (busy || !name.trim()) return
     setBusy(true)
     setProblem('')
     try {
@@ -66,7 +71,7 @@ export function Catalog({
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
+          <TabsList aria-label="知识库范围">
             {Object.keys(groups).map((t) => (
               <TabsTrigger key={t} value={t}>
                 {t}
@@ -94,15 +99,17 @@ export function Catalog({
         </div>
       </div>
       {error && (
-        <div role="alert">
-          {error}{' '}
-          <Button variant="outline" size="sm" onClick={() => void refresh()}>
-            重试
-          </Button>
-        </div>
+        <Alert variant="destructive">
+          <AlertTitle>知识库列表加载失败</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+          <AlertAction><Button variant="outline" size="sm" onClick={() => void refresh()}>重试</Button></AlertAction>
+        </Alert>
       )}
       {!data && !error ? (
-        <p role="status">正在加载知识库…</p>
+        <div role="status" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <span className="sr-only">正在加载知识库…</span>
+          {[0, 1, 2].map(i => <Skeleton key={i} className="h-36 w-full" />)}
+        </div>
       ) : (
         data &&
         (!visible.length ? (
@@ -119,6 +126,9 @@ export function Catalog({
                     : '新建后可以上传资料或写文章，只有你主动共享后，同事才能看到。'}
               </CardDescription>
             </CardHeader>
+            {query && <CardFooter>
+              <Button variant="outline" size="sm" onClick={() => setQuery('')}>清除搜索</Button>
+            </CardFooter>}
           </Card>
         ) : (
           <div className="grid min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -179,30 +189,23 @@ export function Catalog({
             <DialogTitle>新建知识库</DialogTitle>
             <DialogDescription>默认仅自己可见。上传资料后，系统会建立检索索引并自动整理 Wiki。</DialogDescription>
           </DialogHeader>
-          <Input
-            autoFocus
-            aria-label="知识库名称"
-            placeholder="知识库名称"
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <Input
-            aria-label="简介"
-            placeholder="简介（选填）"
-            maxLength={240}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-          {problem && <p role="alert">{problem}</p>}
-          <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => setCreating(false)}>
-              取消
-            </Button>
-            <Button disabled={!name.trim() || busy} onClick={() => void create()}>
-              {busy ? '创建中…' : '创建'}
-            </Button>
-          </DialogFooter>
+          <form className="flex min-w-0 flex-col gap-4" onSubmit={event => { event.preventDefault(); void create() }}>
+            <Field>
+              <FieldLabel htmlFor="library-name">知识库名称<RequiredMark /></FieldLabel>
+              <Input id="library-name" autoFocus required disabled={busy} maxLength={80} value={name}
+                placeholder="例如：服务交接手册" onChange={event => { setName(event.target.value); setProblem('') }} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="library-description">简介（选填）</FieldLabel>
+              <Input id="library-description" maxLength={240} disabled={busy} value={description}
+                placeholder="简要说明收录范围" onChange={event => setDescription(event.target.value)} />
+            </Field>
+            {problem && <FieldError>{problem}</FieldError>}
+            <DialogFooter>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setCreating(false)}>取消</Button>
+              <Button type="submit" disabled={!name.trim() || busy}>{busy ? '创建中…' : '创建'}</Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

@@ -278,6 +278,42 @@
   color: var(--sidebar-hover-foreground);
 }
 
+/* 页签、表格与表单在所有业务页共享同一套强调和焦点反馈。 */
+[data-slot="tabs"][data-switched] > [data-slot="tabs-content"][data-state="active"] {
+  animation: admin-page-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="tabs-trigger"][data-state="active"] { color: var(--accent-foreground); }
+[data-slot="tabs-trigger"][data-state="active"]::after { background: var(--primary); }
+[data-slot="data-grid-table"] thead { background-color: var(--muted); }
+[data-slot="data-grid-table-body"] > tr { transition: background-color 150ms ease; }
+:is([data-slot="data-grid-table-body"], [data-slot="table-body"]) > tr:focus-within {
+  background-color: var(--accent);
+}
+[data-slot="field"]:focus-within:not([data-invalid="true"]) > [data-slot="field-label"] {
+  color: var(--accent-foreground);
+}
+[data-slot="dialog-content"] { overscroll-behavior: contain; }
+[data-slot="dialog-content"] [data-slot="dialog-title"] { padding-inline-end: 1.75rem; overflow-wrap: anywhere; }
+[data-slot="dialog-content"] :is(input,textarea,[role="combobox"]) { scroll-margin-block: 1rem; }
+
+/* 同一行保留唯一的一组账号操作，窄屏把状态与操作排到身份信息下方。 */
+@media (width < 64rem) {
+  .account-list, .account-list tbody { display: block; }
+  .account-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .account-list tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .375rem .75rem;
+    padding: 1rem;
+    align-items: center;
+  }
+  .account-list tbody td { min-width: 0; max-width: none; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+  .account-list tbody td:nth-child(2) { grid-column: 1; grid-row: 1; font-weight: 600; }
+  .account-list tbody td:nth-child(4) { grid-column: 2; grid-row: 1; justify-self: end; }
+  .account-list tbody td:nth-child(5) { grid-column: 2; grid-row: 2; justify-self: end; }
+  .account-list tbody td:is(:nth-child(3), :last-child) { grid-column: 1 / -1; }
+}
+
 /* 滚动条 gutter 移到内容滚动区（App.tsx），文档级不再滚动，避免右侧空白槽顶满全屏。 */
 html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }
 

@@ -19,6 +19,12 @@ export function accountActions(account: Pick<PlatformAccount, 'username'>, curre
   return 'open'
 }
 
+export function filterAccounts(users: readonly PlatformAccount[], query: string) {
+  const term = query.trim().toLowerCase()
+  return managedAccounts(users).filter(user => !term ||
+    [user.username, user.name, user.email].some(value => value?.toLowerCase().includes(term)))
+}
+
 /**
  * 用户管理的账号列表：管理员添加的普通成员。保留账号 admin 不占一行；
  * 「管理员」标记只在旧数据里已有 admin 角色的账号上出现（创建接口已不再出管理员）。
@@ -31,7 +37,7 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
   onToggleEnabled: (account: PlatformAccount) => void
 }) {
   const locked = pending !== null
-  return <Table className="min-w-[800px]">
+  return <Table className="account-list">
     <TableCaption className="sr-only">平台登录账号列表</TableCaption>
     <TableHeader><TableRow>
       <TableHead>工号</TableHead>
@@ -57,7 +63,7 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
           <TableCell className="max-w-64 whitespace-normal break-all text-muted-foreground">{account.email || '—'}</TableCell>
           {/* 已启用与密码正常都是逐行重复的事实状态；颜色只留给停用和待修改密码。 */}
           <TableCell><Badge variant={account.enabled ? 'outline' : 'destructive-light'}>{account.enabled ? '已启用' : '已停用'}</Badge></TableCell>
-          <TableCell><Badge variant={account.mustChangePassword ? 'warning-light' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
+          <TableCell><span className="text-xs text-muted-foreground lg:hidden">密码 </span><Badge variant={account.mustChangePassword ? 'warning-light' : 'outline'}>{account.mustChangePassword ? '待修改密码' : '正常'}</Badge></TableCell>
           <TableCell className="text-right">
             {actions !== 'open'
               ? <span className="text-xs text-muted-foreground"

@@ -1,6 +1,7 @@
 import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Catalog } from './Catalog'
 import { KnowledgePage } from './KnowledgePage'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
 import { RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
@@ -493,5 +494,23 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain('uploadKnowledgeDocument(libraryId, file, controller.signal)')
     // 上传与删除成功后不在本地伪造结果，刷新列表看服务端状态。
     expect(pageSource).toContain('void loadDocuments()')
+  })
+})
+
+describe('知识库目录反馈', () => {
+  const catalog = (error: string) => renderToStaticMarkup(createElement(Catalog, {
+    data: null, error, refresh: async () => {}, open: () => {},
+  }))
+
+  it('等待数据时不显示空库，失败后提供重试并保留禁用的新建入口', () => {
+    const loading = catalog('')
+    expect(loading).toContain('正在加载知识库')
+    expect(loading).not.toContain('创建你的第一个知识库')
+    const failed = catalog('服务暂不可用')
+    expect(failed).toContain('role="alert"')
+    expect(failed).toContain('服务暂不可用')
+    expect(failed).toContain('重试')
+    expect(failed).not.toContain('正在加载知识库')
+    expect(failed).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>)[\s\S])*新建知识库/)
   })
 })

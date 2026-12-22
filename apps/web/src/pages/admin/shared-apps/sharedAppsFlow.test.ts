@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
 import {
-  displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
+  parseOptions, displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
   sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppSearch, sharedAppStatusLabel,
   sharedAppStatusVariant, showsRecordForm, sortSharedApps, visibleSharedApps,
 } from './sharedAppsFlow'
@@ -109,5 +109,19 @@ describe('轻量应用记录表单与目录', () => {
     expect(visibleSharedApps(apps, false).map(item => item.id)).toEqual(['published'])
     expect(visibleSharedApps(apps, true).map(item => item.id)).toEqual(['draft'])
     expect(sortSharedApps(apps).map(item => item.id)).toEqual(['draft', 'archived', 'published'])
+  })
+})
+
+describe('单选字段', () => {
+  it('统一处理分隔符、空白和末尾分隔符', () => {
+    expect(parseOptions(' 甲、乙, 丙，')).toEqual({ options: ['甲', '乙', '丙'], error: '' })
+  })
+  it('指出重复、数量和单项长度问题', () => {
+    expect(parseOptions('甲、 甲').error).toContain('重复')
+    expect(parseOptions('甲，').error).toContain('20')
+    const choices = Array.from({ length: 20 }, (_, i) => String(i)).join(',')
+    expect(parseOptions(choices).error).toBe('')
+    expect(parseOptions(choices + ',21').error).toContain('20')
+    expect(parseOptions('甲,' + '乙'.repeat(61)).error).toContain('60')
   })
 })

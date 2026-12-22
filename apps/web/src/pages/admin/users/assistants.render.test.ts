@@ -139,13 +139,14 @@ describe('独立助手清单', () => {
     // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
     expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
     const hint = html.match(/<p[^>]*>左右滑动查看电脑与操作<\/p>/)?.[0]
-    expect(hint).toContain('sm:hidden')
+    expect(hint).toContain('lg:hidden')
     expect(hint).toContain('border-t')
   })
 
   it('空登记和筛选空态均保留可用的新增与电脑入口', () => {
     const html = render({ ...workspace, agents: [], profiles: [], offlineAgentIds: [], status: 'missing', agentRegistryStatus: 'missing' })
     expect(html).toContain('还没有助手')
+    expect(html).not.toContain('左右滑动查看电脑与操作')
     expect(html).toContain('新增助手')
     expect(html).toContain('我的电脑')
     expect(html).toContain('先添加电脑')

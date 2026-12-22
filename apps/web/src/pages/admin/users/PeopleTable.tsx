@@ -261,7 +261,7 @@ export function PolicyPeopleTable({ draft, saved, operators, update, actions }: 
           tableLayout={{ width: 'auto' }}
           tableClassNames={{ base: 'min-w-[640px]' }}
         >
-          <DataGridScrollArea orientation="horizontal"><DataGridTable /></DataGridScrollArea>
+          <DataGridScrollArea orientation="horizontal" role="region" aria-label="人员名单"><DataGridTable /></DataGridScrollArea>
         </DataGrid>
       </FramePanel>}
     </Frame>

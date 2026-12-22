@@ -414,7 +414,7 @@ export function FeedbackAdminPage() {
         {items && rows.length > 0 ? <>
           <FramePanel className="p-0" aria-busy={loading}>
             <DataGrid table={table} recordCount={total} isLoading={loading} i18n={GRID_I18N} tableClassNames={{ base: 'min-w-[880px]' }}>
-              <DataGridScrollArea orientation="horizontal"><DataGridTable /></DataGridScrollArea>
+              <DataGridScrollArea orientation="horizontal" role="region" aria-label="用户反馈列表"><DataGridTable /></DataGridScrollArea>
             </DataGrid>
           </FramePanel>
           <FrameFooter>

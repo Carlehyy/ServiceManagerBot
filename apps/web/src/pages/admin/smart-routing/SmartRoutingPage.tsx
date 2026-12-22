@@ -10,7 +10,8 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WorkspaceTabs } from '@/components/workspace-tabs'
+import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import {
   SMART_ROUTING_CHANGED_EVENT, getSmartRouting, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
@@ -150,11 +151,11 @@ export function SmartRoutingPage() {
         <AlertDescription>智能路由只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来建规则。</AlertDescription>
         <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
       </Alert>}
-      <Tabs value={tab} onValueChange={value => setTab(value as TabId)} className="gap-4">
+      <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="gap-4">
         <TabsList className="w-full sm:w-fit" aria-label="智能路由视图">
           {TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
             <Icon data-icon="inline-start" aria-hidden className={cn('hidden opacity-70 group-data-[state=active]/trigger:opacity-100 sm:block', tone)} />
-            {label}
+            {id === 'attention' ? <><span className="sm:hidden">待处理</span><span className="hidden sm:inline">{label}</span></> : label}
             {id === 'attention' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full" className="tabular-nums">
               <span className="sr-only">待处理 {view.pendingCount} 条</span>
               <span aria-hidden>{view.pendingCount > 99 ? '99+' : view.pendingCount}</span>
@@ -172,7 +173,7 @@ export function SmartRoutingPage() {
         <TabsContent value="attention">
           <AttentionPanel onChanged={() => { reload(true); notifyChanged() }} />
         </TabsContent>
-      </Tabs>
+      </WorkspaceTabs>
     </>}
   </div>
 }

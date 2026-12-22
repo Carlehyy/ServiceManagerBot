@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { RefreshCw, UserPlus } from 'lucide-react'
+import { RefreshCw, Search, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import { EmptyState, PageHead } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -7,6 +7,7 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AddPlatformUserDialog } from './AddPlatformUserDialog'
 import { OneTimePasswordDialog, type OneTimeCredential } from './OneTimePasswordDialog'
@@ -14,7 +15,7 @@ import {
   createPlatformUser, listPlatformUsers, managedAccounts, platformUserErrorMessage, resetPlatformUserPassword, setPlatformUserEnabled,
   type CreatePlatformUserInput, type PlatformAccount,
 } from './platformUsersApi'
-import { PlatformUsersTable, type AccountActionPending } from './PlatformUsersTable'
+import { filterAccounts, PlatformUsersTable, type AccountActionPending } from './PlatformUsersTable'
 import { ResetPlatformUserPasswordDialog } from './ResetPlatformUserPasswordDialog'
 import { SetPlatformUserEnabledDialog } from './SetPlatformUserEnabledDialog'
 
@@ -31,6 +32,7 @@ const INITIAL_LIST: ListState = { users: [], loaded: false, status: 'loading', e
 
 export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: string }) {
   const [list, setList] = useState<ListState>(INITIAL_LIST)
+  const [query, setQuery] = useState('')
   const [listBusy, setListBusy] = useState(true)
   const [credential, setCredential] = useState<OneTimeCredential | null>(null)
   const [addOpen, setAddOpen] = useState(false)
@@ -79,6 +81,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
     // 页面进入往返缓存或登录失效时也立即销毁明文；未完成的签发响应不得重新显示。
     const destroySensitiveState = () => {
       operationEpoch.current += 1
+      setQuery('')
       setCredential(null)
       setAddOpen(false)
       setResetTarget(null)
@@ -127,6 +130,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
       const result = await createPlatformUser(input)
       if (!mounted.current || epoch !== operationEpoch.current) return
       // 先保留当次明文，再刷新列表；刷新结果永不清空或覆盖这份凭据。
+      setQuery('')
       setCredential({ action: 'create', user: result.user, initialPassword: result.initialPassword })
       setAddOpen(false)
       toast.success('用户创建成功，请复制一次性初始密码')
@@ -232,6 +236,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
   const actionsLocked = createBusy || resetBusy || enabledBusy
   // 这一页只列管理员添加的成员：保留账号 admin 不占一行（服务端同样不返回它）。
   const users = managedAccounts(list.users)
+  const visible = filterAccounts(users, query)
 
   return <div className="flex flex-col gap-4">
     <PageHead title="用户管理" desc="管理平台登录账号：开通、启用状态与密码重置。" right={
@@ -246,7 +251,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <FrameTitle role="heading" aria-level={2}>平台账号</FrameTitle>
-              {list.loaded && <Badge variant="outline">{users.length} 个账号</Badge>}
+              {list.loaded && <Badge variant="outline">{query.trim() ? `${visible.length} / ` : null}{users.length} 个账号</Badge>}
             </div>
             <FrameDescription>这里仅管理平台登录资格，不改变消息网关名单或权限策略。</FrameDescription>
           </div>
@@ -254,6 +259,11 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
             <UserPlus data-icon="inline-start" />添加用户
           </Button>
         </div>
+        {users.length > 0 && <InputGroup className="sm:max-w-sm">
+          <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+          <InputGroupInput type="search" aria-label="搜索平台账号" placeholder="搜索工号、姓名或邮箱"
+            value={query} onChange={event => setQuery(event.target.value)} />
+        </InputGroup>}
       </FrameHeader>
 
       {list.loaded && list.error && <FramePanel>
@@ -287,8 +297,12 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
             <UserPlus data-icon="inline-start" />添加用户
           </Button>} />
       </FramePanel>}
-      {users.length > 0 && <FramePanel className="p-0">
-        <PlatformUsersTable users={users} currentUsername={currentUsername} pending={pending}
+      {users.length > 0 && !visible.length && <FramePanel>
+        <EmptyState icon={<Search />} title="没有匹配的账号" desc="请检查工号、姓名或邮箱。"
+          action={<Button variant="outline" size="sm" onClick={() => setQuery('')}>清除搜索</Button>} />
+      </FramePanel>}
+      {visible.length > 0 && <FramePanel className="p-0">
+        <PlatformUsersTable users={visible} currentUsername={currentUsername} pending={pending}
           onReset={requestReset} onToggleEnabled={requestToggleEnabled} />
       </FramePanel>}
     </Frame>

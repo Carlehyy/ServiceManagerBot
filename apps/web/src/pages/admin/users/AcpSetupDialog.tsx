@@ -290,7 +290,9 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, disabled, pending
       </div>
     </div>
     <FramePanel className="p-0">
-      <DataGrid table={table} recordCount={rows.length} tableLayout={{ width: 'auto' }}
+      {rows.length > 0 && <p className="px-4 py-2 text-xs text-muted-foreground lg:hidden">左右滑动查看版本、关联助手和操作</p>}
+      <DataGrid table={table} recordCount={rows.length}
+        tableClassNames={rows.length ? { base: 'min-w-[54rem]' } : { header: 'hidden' }} tableLayout={{ width: 'auto' }}
         emptyMessage={hosts.length ? <EmptyState icon={<Search />} title="没有匹配的电脑" desc="调整搜索词或连接状态后再试。"
           action={<Button size="sm" variant="outline" onClick={() => { setQuery(''); setStatus('all') }}>清除筛选</Button>} />
           : <EmptyState icon={<Server />} title="还没有电脑" desc="添加电脑后，助手就可以在这台电脑上运行。" />}>
@@ -639,14 +641,6 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
         </Field>
       </FieldGroup>}
       {!inspecting && message && <FieldError>{message}</FieldError>}
-      {!embedded && <DialogFooter>
-        {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回新增助手' : '完成'}</Button> : <>
-          <Button type="button" variant="ghost" disabled={busy} onClick={closeDialog}>取消</Button>
-          <Button type="button" disabled={disabled || !valid || !selected || !name.trim()} onClick={() => void create()}>
-            {saving && <Spinner data-icon="inline-start" />}{saving ? '创建中…' : '创建助手'}
-          </Button>
-        </>}
-      </DialogFooter>}
       {pairing && <AcpPairingDialog host={pairing === 'new' ? null : pairing} daemon={daemon}
         onClose={() => setPairing(null)} onPaired={async () => { await reload() }} />}
       {revoking && <AcpRevokeDialog name={revoking.name} pending={pending?.kind === 'revoke'}
@@ -687,12 +681,20 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   </>
   if (embedded) return <div className="flex min-w-0 flex-col gap-4">{content}</div>
   return <Dialog open onOpenChange={open => { if (!open) closeDialog() }}>
-    <DialogContent showCloseButton={!busy} className={cn('grid-cols-[minmax(0,1fr)] gap-5', managing ? 'sm:max-w-[min(52rem,calc(100%-2rem))]' : 'sm:max-w-[min(44rem,calc(100%-2rem))]')}>
+    <DialogContent showCloseButton={!busy} className={cn('flex flex-col gap-4 overflow-clip', managing ? 'sm:max-w-[min(52rem,calc(100%-2rem))]' : 'sm:max-w-[min(44rem,calc(100%-2rem))]')}>
       <DialogHeader>
         <DialogTitle>{managing ? '我的电脑' : '新增远程助手'}</DialogTitle>
         <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备三种 Agent 的运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
       </DialogHeader>
-      {content}
+      <div className="flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain -mx-1 px-1 py-1">{content}</div>
+      <DialogFooter>
+        {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回新增助手' : '完成'}</Button> : <>
+          <Button type="button" variant="ghost" disabled={busy} onClick={closeDialog}>取消</Button>
+          <Button type="button" disabled={disabled || !valid || !selected || !name.trim()} onClick={() => void create()}>
+            {saving && <Spinner data-icon="inline-start" />}{saving ? '创建中…' : '创建助手'}
+          </Button>
+        </>}
+      </DialogFooter>
     </DialogContent>
   </Dialog>
 }
