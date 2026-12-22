@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
 import { once } from "node:events"
 import Fastify from "fastify"
@@ -67,4 +70,28 @@ it("多端仅收到本账号已提交的变更提示，撤销一端不影响另�
     expect((await result)[0]).toEqual({ changed: "workspace" })
     expect(foreign).toEqual([])
   } finally { await app.close(); store.close() }
+})
+
+it("安装包在下载前提供准确的字节总数，终端可以显示百分比", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smbot-download-"))
+  const app = Fastify()
+  const store = new DigitalEmployeeStore()
+  try {
+    const target = "darwin-arm64"
+    const bytes = Buffer.from([0, 128, 255, 32])
+    mkdirSync(join(dir, target))
+    writeFileSync(join(dir, target, "runtime.zip"), bytes)
+    registerIsland(app, dir, () => undefined, store)
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 })
+    const url = origin + "/api/island/" + target + "/runtime.zip"
+    const response = await fetch(url)
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+    expect(response.headers.get("content-length")).toBe(String(bytes.length))
+    expect((await fetch(url, { method: "HEAD" })).headers.get("content-length")).toBe(String(bytes.length))
+    expect((await fetch(origin + "/api/island/linux-x64/runtime.zip")).status).toBe(404)
+  } finally {
+    await app.close()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

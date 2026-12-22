@@ -2,7 +2,7 @@ import type { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { parseCookies, SESSION_COOKIE } from "../admin/auth.js"
 import type { FastifyInstance } from "fastify"
 import { WebSocketServer, WebSocket } from "ws"
-import { createReadStream, existsSync } from "node:fs"
+import { createReadStream, statSync } from "node:fs"
 import { join } from "node:path"
 
 export function registerIsland(app: FastifyInstance, dir: string, owner: (token: string) => number | undefined, store: DigitalEmployeeStore) {
@@ -13,8 +13,12 @@ export function registerIsland(app: FastifyInstance, dir: string, owner: (token:
       return reply.code(404).send()
     }
     const path = join(dir, target, file)
-    if (!existsSync(path)) return reply.code(404).send()
-    return reply.header("cache-control", "no-store").type(file === "release.json" ? "application/json" : "application/octet-stream").send(createReadStream(path))
+    const fileInfo = statSync(path, { throwIfNoEntry: false })
+    if (!fileInfo?.isFile()) return reply.code(404).send()
+    return reply.header("cache-control", "no-store")
+      .header("content-length", fileInfo.size)
+      .type(file === "release.json" ? "application/json" : "application/octet-stream")
+      .send(createReadStream(path))
   })
 
   const server = new WebSocketServer({ noServer: true, maxPayload: 512 })
