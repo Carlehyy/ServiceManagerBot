@@ -16,6 +16,15 @@
  * 这里只定义语义令牌：活力橙、雾灰导航与白色工作区，以及 ReUI 的扩展状态令牌。
  * 规则见 DESIGN.md：页面只使用这些令牌，不新增页面私有的颜色变量。
  */
+@theme static {
+    --color-identity-ocean: var(--color-sky-700);
+    --color-identity-iris: var(--color-violet-600);
+    --color-identity-leaf: var(--color-emerald-700);
+    --color-identity-rose: var(--color-rose-600);
+    --color-identity-amber: var(--color-amber-700);
+    --color-identity-foreground: var(--color-white);
+}
+
 @theme inline {
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
     --font-heading: var(--font-sans);
@@ -60,12 +69,6 @@
     /* 通讯：发出消息与头像只区分身份，不表达业务状态。 */
     --color-outgoing: var(--accent);
     --color-outgoing-foreground: var(--foreground);
-    --color-identity-ocean: var(--color-sky-700);
-    --color-identity-iris: var(--color-violet-600);
-    --color-identity-leaf: var(--color-emerald-700);
-    --color-identity-rose: var(--color-rose-600);
-    --color-identity-amber: var(--color-amber-700);
-    --color-identity-foreground: var(--color-white);
 
     /* 代码块与侧栏 */
     --color-code: var(--code);
@@ -93,7 +96,7 @@
     --color-map-soft: var(--map-soft);
     --color-map-title: var(--map-title);
 
-    /* 圆角阶梯随 --radius 推导：控件 rounded-lg 10px，Card / Frame rounded-xl 14px */
+    /* 圆角阶梯随 --radius 推导，后台使用 12px，灵动岛沿用 10px */
     --radius-sm: calc(var(--radius) - 4px);
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
@@ -193,10 +196,6 @@
 :root[data-skin="violet"], [data-swatch="violet"] {
     --skin-solid: color-mix(in srgb, var(--violet-9) 96%, black);
     --skin-mark: var(--violet-9);
-}
-.login-sun { fill: var(--skin-mark); }
-@media (max-height: 780px) {
-  .login-landscape { max-height: 25vh; width: auto; left: auto; }
 }
 [data-swatch] { color: var(--skin-mark); }
 
@@ -347,7 +346,6 @@ html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !im
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-[data-slot="sidebar-menu-button"] { font-size: .9375rem; }
 
 /* 数字员工的未读提示仅绘制在边缘，正文与点击区域保持不变。 */
 @property --employee-angle {
@@ -607,3 +605,91 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 
 .island-update-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--destructive); margin-inline-start: auto; }
 .island-toolbar .island-update-dot { position: absolute; top: 2px; right: 2px; }
+
+
+/* 统一平台的导航、面包屑与内容层级。配色取自当前皮肤。 */
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/inter/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root:not([data-island]) {
+  --radius: .75rem;
+  font-family:var(--font-sans);
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --desk-tint: color-mix(in srgb,var(--foreground) 2%,var(--card));
+}
+.service-shell {
+  --sidebar: color-mix(in srgb, var(--card) 78%, var(--muted));
+  --sidebar-border: var(--border);
+  --sidebar-hover: var(--muted);
+  --sidebar-accent: var(--accent);
+  background: var(--sidebar);
+}
+.service-shell [data-slot="sidebar-inset"] { background: var(--card); }
+.service-shell :is([data-sidebar="menu-button"],[data-slot="breadcrumb-list"]) {
+  font-size: var(--text-sm);
+  line-height: 1.25rem;
+}
+.service-shell [data-sidebar="menu-button"][data-active="true"] { font-weight: 500; }
+.service-shell [data-collapsible="icon"] .service-brand > span,
+.service-shell [data-collapsible="icon"] [data-sidebar="group-label"],
+.service-shell [data-collapsible="icon"] [data-sidebar="menu-button"] > :not(:first-child) {
+  display: none;
+}
+.service-shell [data-collapsible="icon"] [data-slot="sidebar-content"] {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.service-shell [data-collapsible="icon"] [data-slot="sidebar-header"] { justify-content:center; }
+.service-shell [data-collapsible="icon"] nav { gap:0; }
+.service-shell [data-collapsible="icon"] [data-sidebar="group"] { padding-block: .25rem; }
+@media(min-width:48rem) {
+  .service-shell [data-slot="sidebar-inset"] {
+    border-radius:var(--radius-2xl);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+}
+
+/* 登录插画独立于业务状态色，日落的光晕随皮肤变化。 */
+.signin {
+  position: relative;
+  display:grid;
+  min-height:100dvh;
+  background:var(--background);
+  --sky-top:#879ec4;
+  --sky-middle:color-mix(in srgb, var(--skin-mark) 18%, #f6dbd2);
+  --horizon:#ffe1bd;
+  --sun:#fff7df;
+  --forest:#172e44;
+  --near-forest:#0d202f;
+}
+.dark .signin {
+  --sky-top:#071129;
+  --sky-middle:#435480;
+  --horizon:#aa90a1;
+  --sun:#fff3d7;
+  --forest:#101c34;
+  --near-forest:#080f1e;
+}
+.signin-scene {position:relative;overflow:hidden;}
+.signin-art {position:absolute;inset:0;width:100%;height:100%;}
+.signin-panel {display:grid;place-items:center;padding:4rem 1rem;}
+.signin-panel [data-slot="card"] {background:transparent;box-shadow:none;gap:1.75rem;}
+.signin-panel h1 {font-size:1.875rem;letter-spacing:-.025em;margin-top:2.25rem;font-weight:600;}
+.signin-panel [data-slot="input-group"],.signin-panel [type="submit"] {min-height:2.875rem;}
+.signin-panel [data-slot="field-group"] {gap:1.25rem;}
+@media(min-width: 56rem) {
+  .signin {grid-template-columns: 55fr 45fr;padding:1rem;}
+  .signin-scene {border-radius:var(--radius-4xl);}
+}
+@media(max-width:55.999rem) {
+  .signin {grid-template-rows:clamp(9rem,30dvh,20rem) 1fr;}
+  .signin-art {height:110%;}
+  .signin-panel {padding-block:1.5rem 3rem;align-items:start;}
+  .signin-panel h1 {font-size:1.5rem;margin-top:1.25rem;}
+  .signin [aria-label="切换主题"] {background:var(--card);}
+}
+.island-content .signin {display:flex;justify-content:center;}
+.island-content .signin-scene {display:none;}

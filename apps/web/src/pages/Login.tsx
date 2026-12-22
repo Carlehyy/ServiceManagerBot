@@ -1,19 +1,15 @@
 import { useState } from 'react'
-import { Eye, EyeOff, LockKeyhole, MessageSquareText, ShieldCheck, UserRound, Zap } from 'lucide-react'
+import { Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react'
 import { api, type AuthUserView } from '@/lib/api'
+import { LoginLandscape } from './LoginLandscape'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 
 /** 账号密码登录：服务端校验后下发 HttpOnly 会话 Cookie，前端不保存任何凭证。 */
 export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
@@ -33,45 +29,26 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
       onDone(r.user)
     } catch (e: any) {
       setErr(e?.message || '登录失败，请稍后再试')
-    } finally { setBusy(false) }
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const features = [
-    { icon: ShieldCheck, label: '权限可控' },
-    { icon: Zap, label: '响应高效' },
-    { icon: MessageSquareText, label: '服务可追溯' },
-  ]
-
-  return <main className="admin-page-enter relative grid min-h-dvh bg-background lg:grid-cols-[55%_45%]">
-    <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6"><ThemeToggle /></div>
-    <section className="relative hidden overflow-hidden bg-linear-to-br from-banner-from to-banner-to p-12 text-banner-foreground lg:flex lg:flex-col lg:gap-8 xl:p-16" aria-label="服务经理智能团队 产品介绍">
-      <svg aria-hidden="true" viewBox="0 0 800 320" className="login-landscape pointer-events-none absolute inset-x-0 bottom-0 w-full text-primary">
-        <circle cx="626" cy="145" r="76" className="login-sun" />
-        {Array.from({ length: 24 }, (_, i) => (
-          <path key={i} d={`M-60 ${92 + i * 10} C230 ${-54 + i * 19} 330 ${410 - i * 6} 850 ${66 + i * 11}`}
-            stroke="currentColor" strokeWidth="1.2" strokeOpacity=".26" fill="none" />
-        ))}
-      </svg>
-      <Brand iconSize={40} subtitle="SERVICE MANAGER" className="relative z-10" />
-      <div className="relative z-10 flex max-w-[560px] flex-1 flex-col justify-center gap-7">
-        <h1 className="text-[42px] font-semibold leading-[1.3] tracking-tight text-banner-foreground xl:text-[46px]">服务经理的<br /><span className="text-primary">智能工作台</span></h1>
-        <p className="text-lg leading-8 text-banner-foreground">与数字员工协作，检索团队知识，<br />跟进每一次服务。</p>
-        <div className="flex flex-wrap gap-3">
-          {features.map(({ icon: Icon, label }) => <span key={label} className="inline-flex items-center gap-2 rounded-full border border-banner-foreground/10 bg-banner-chip px-4 py-2.5 text-sm font-medium text-banner-foreground">
-            <Icon className="size-4" />{label}
-          </span>)}
-        </div>
+  return (
+    <main className="signin admin-page-enter">
+      <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
+        <ThemeToggle />
       </div>
-      <p className="relative z-10 self-start bg-banner-chip px-2 py-1 text-xs text-muted-foreground">© 2026 Service Manager · 企业数字员工</p>
-    </section>
-
-    <section className="flex items-center justify-center px-6 py-12 sm:px-12">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Brand className="lg:hidden" />
-        <Card className="w-full">
+      <div className="signin-scene">
+        <LoginLandscape />
+      </div>
+      <section className="signin-panel">
+        <Card className="w-full max-w-sm">
           <CardHeader>
-            <CardTitle><h2>欢迎回来</h2></CardTitle>
-            <CardDescription>使用工号和密码登录</CardDescription>
+            <Brand compact iconSize={34} />
+            <CardTitle>
+              <h1>欢迎回来</h1>
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <form id="login-form" onSubmit={submit}>
@@ -79,34 +56,60 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
                 <Field>
                   <FieldLabel htmlFor="username">工号</FieldLabel>
                   <InputGroup>
-                    <InputGroupAddon><UserRound /></InputGroupAddon>
-                    <InputGroupInput id="username" name="username" autoComplete="username" autoFocus placeholder="请输入工号" value={username} onChange={e => setUsername(e.target.value)} />
+                    <InputGroupAddon>
+                      <UserRound />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      id="username"
+                      name="username"
+                      autoComplete="username"
+                      autoFocus
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                    />
                   </InputGroup>
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="password">登录密码</FieldLabel>
+                  <FieldLabel htmlFor="password">密码</FieldLabel>
                   <InputGroup>
-                    <InputGroupAddon><LockKeyhole /></InputGroupAddon>
-                    <InputGroupInput id="password" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="请输入登录密码" value={password} onChange={e => setPassword(e.target.value)} />
+                    <InputGroupAddon>
+                      <LockKeyhole />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      id="password"
+                      name="password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
                     <InputGroupAddon align="inline-end">
-                      <InputGroupButton size="icon-xs" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? '隐藏密码' : '显示密码'}>
+                      <InputGroupButton
+                        type="button"
+                        size="icon-xs"
+                        onClick={() => setShowPassword((value) => !value)}
+                        aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                      >
                         {showPassword ? <EyeOff /> : <Eye />}
                       </InputGroupButton>
                     </InputGroupAddon>
                   </InputGroup>
                 </Field>
-                {err && <Alert variant="destructive"><AlertTitle>登录失败</AlertTitle><AlertDescription>{err}</AlertDescription></Alert>}
+                {err && (
+                  <Alert variant="destructive">
+                    <AlertTitle>登录失败</AlertTitle>
+                    <AlertDescription>{err}</AlertDescription>
+                  </Alert>
+                )}
+                <Button type="submit" form="login-form" size="lg" className="w-full" disabled={!can}>
+                  {busy && <Spinner data-icon="inline-start" />}
+                  {busy ? '正在登录…' : '登录'}
+                </Button>
               </FieldGroup>
             </form>
           </CardContent>
-          <CardFooter>
-            <Button type="submit" form="login-form" size="lg" className="w-full" disabled={!can}>{busy && <Spinner data-icon="inline-start" />}{busy ? '正在登录…' : '登录'}</Button>
-          </CardFooter>
         </Card>
-        <p className="flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
-          <ShieldCheck aria-hidden className="size-3.5" />安全登录 · 会话有效期 7 天
-        </p>
-      </div>
-    </section>
-  </main>
+      </section>
+    </main>
+  )
 }

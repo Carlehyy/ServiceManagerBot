@@ -405,13 +405,13 @@ describe('应用外壳', () => {
     }),
   ))
 
-  it('侧栏：三个分组、九个页面入口与当前页 aria-current；隐藏与已下线页面不出现', () => {
+  it('侧栏：三个业务分组与独立的演示分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
     for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
-    for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
-    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
+    for (const group of ['服务', '共享', '配置', '演示页面']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(4)
     expect(html).toContain('data-variant="inset"')
     // 会话记录、消息推送只经全局搜索进入；用户配置、角色配置、系统配置、运行总览已改名或下线。
     for (const gone of ['会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
@@ -422,7 +422,7 @@ describe('应用外壳', () => {
     // 安装版菜单项之间没有间距，悬停与选中的底色块会贴在一起：导航里的每个菜单都留 4px。
     const navigation = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'))
     const menus = [...navigation.matchAll(/<ul data-slot="sidebar-menu"[^>]*class="([^"]*)"/g)]
-    expect(menus).toHaveLength(3)
+    expect(menus).toHaveLength(4)
     for (const menu of menus) expect(menu[1]).toContain('gap-1')
     // 主题切换在顶栏右侧，账户操作在账户菜单里：都不直接出现在侧栏的静态结构中。
     for (const elsewhere of ['外观主题', 'aria-label="切换主题"', '修改密码', '退出登录']) expect(html).not.toContain(elsewhere)
@@ -431,6 +431,9 @@ describe('应用外壳', () => {
   it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口', () => {
     // admin 访问平台地址会被路由送回管理员工作区（见 router.ts），平台侧栏只属于平台用户。
     const platformHtml = sidebar({ route: '/map' })
+    expect(platformHtml).toContain('>工作台</span>')
+    expect(sidebar({ route: '/admin/users' })).not.toContain('演示页面')
+    expect(sidebar({ route: '/todo', section: 'goals' }).match(/aria-current="page"/g)).toHaveLength(1)
     expect(platformHtml).not.toContain('账号管理')
     expect(platformHtml).not.toContain('返回平台工作区')
     expect(platformHtml).not.toContain('用户管理')

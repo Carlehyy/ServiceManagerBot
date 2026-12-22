@@ -4,6 +4,7 @@ import './employee.css'
 import { EmployeeRail } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Badge } from '@/components/reui/badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
@@ -46,9 +47,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const [fileRevision, refreshFiles] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
-  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 80rem)').matches)
+  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 72rem)').matches)
   useEffect(() => {
-    const query = window.matchMedia('(min-width: 80rem)')
+    const query = window.matchMedia('(min-width: 72rem)')
     const resize = () => { setWide(query.matches); setHistoryOpen(false) }
     query.addEventListener('change', resize)
     return () => query.removeEventListener('change', resize)
@@ -60,9 +61,10 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '当前会话模型已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
-  const history = <Tabs key={selectedAgent?.id} defaultValue="history" className="min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
+  const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
+  const history = <Tabs key={selectedAgent?.id} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
     <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
-      <TabsTrigger value="history">会话记录</TabsTrigger>
+      <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
       {selectedAgent?.description !== 'OpenBot' && <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>}
     </TabsList>
     <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
@@ -137,7 +139,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(240px,23%,304px)] lg:shrink-0 lg:border-r lg:border-border')}>
+      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(226px,18%,264px)] lg:shrink-0 lg:border-r lg:border-border')}>
         <DigitalEmployeeSidebar
           onCreateConversation={stream.createConversation}
           agents={agents}

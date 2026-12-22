@@ -47,7 +47,7 @@ function avatarText(name: string) {
 export function EmployeeAvatar({ agent, size = 'default' }: { agent: DigitalEmployeeAgent; size?: 'sm' | 'default' | 'lg' }) {
   return <span
     aria-hidden="true"
-    className={cn('flex shrink-0 items-center justify-center rounded-full font-medium text-identity-foreground', AVATAR_SIZES[size], avatarTone(agent))}
+    className={cn('employee-avatar flex shrink-0 items-center justify-center rounded-full font-medium text-identity-foreground', AVATAR_SIZES[size], avatarTone(agent))}
   >
     {avatarText(agent.name)}
   </span>
@@ -139,7 +139,7 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
         <Button
           type="button"
           variant={selectedAgent ? 'secondary' : 'ghost'}
-          className={cn(AGENT_ROW_BUTTON, 'relative min-w-0 flex-1')}
+          className={cn(AGENT_ROW_BUTTON, !island && 'employee-person', 'relative min-w-0 flex-1')}
           aria-current={selectedAgent ? 'true' : undefined}
           title={target ? `${agent.name}：${target.title || '新会话'}` : agent.name}
           onClick={() => {
@@ -147,9 +147,9 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
             else onSelectAgent(agent.id)
           }}
         >
-          {selectedAgent && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
+          {island && selectedAgent && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
           <span className="relative shrink-0">
-            <EmployeeAvatar agent={agent} />
+            <EmployeeAvatar agent={agent} size={island ? 'default' : 'sm'} />
             {unread.length > 0 && <Badge
               variant="invert"
               radius="full"
@@ -161,10 +161,11 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
             <span className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-sm">{agent.name}</span>
               {agent.shared && <Badge variant="outline">共享</Badge>}
-              <TimeText seconds={target?.updatedAt} />
+              {island && <TimeText seconds={target?.updatedAt} />}
             </span>
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground">{summary}</span>
+            {!island && <span className="sr-only">{summary}</span>}
+            <span className="flex min-w-0 items-center gap-2 empty:hidden">
+              {island && <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground">{summary}</span>}
               <RosterStatus item={item} block={block} />
             </span>
           </span>
@@ -184,18 +185,18 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
   onSelectConversation: (id: string) => void
 }) {
   const all = conversations.filter(item => item.agentId === agent?.id)
+  const archiveCount = all.filter(item => item.archived).length
   const selectedArchived = Boolean(all.find(c => c.id === selectedConversationId)?.archived)
   const [archived, setArchived] = useState(selectedArchived)
   useEffect(() => { setArchived(selectedArchived) }, [selectedConversationId, selectedArchived])
   const history = all.filter(item => Boolean(item.archived) === archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
-    <div className="flex items-center gap-2">
-      <h2 className="text-sm font-semibold">{archived ? '已归档' : '会话记录'}</h2>
-      <Badge variant="outline">{history.length}</Badge>
+    {(archived || archiveCount > 0) && <div className="flex items-center gap-2">
+      {archived && <h2 className="text-sm font-medium">已归档</h2>}
       <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setArchived(!archived)}>
-        {archived ? '返回列表' : '已归档 (' + all.filter(item => item.archived).length + ')'}
+        {archived ? '返回列表' : '已归档 (' + archiveCount + ')'}
       </Button>
-    </div>
+    </div>}
     {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
           {history.map(conversation => {
             const current = conversation.id === selectedConversationId

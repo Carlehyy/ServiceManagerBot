@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
+import { demoPages } from '@/pages/admin/coming-soon/navigation'
 import { Brand } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import {
@@ -34,12 +35,13 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
   /** 需要显示的计数徽章：只给 > 0 的入口，超过 99 显示 99+。 */
   badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
-  const { isMobile, setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile, open: navOpen } = useSidebar()
   // 手动展开/收起只对所在页面有效，切换页面后只展开当前页所在父级。
   const [manual, setManual] = useState<{ route: RoutePath; expanded: Partial<Record<RoutePath, boolean>> }>({ route, expanded: {} })
   const expanded = manual.route === route ? manual.expanded : {}
   const setExpanded = (path: RoutePath, value: boolean) => setManual({ route, expanded: { ...expanded, [path]: value } })
 
+  const preview = route === '/todo' && demoPages.some(page => page.key === section)
   return <nav aria-label={ariaLabel} className="flex flex-col gap-2">
     {groups.map(group => (
       <SidebarGroup key={group.label} role="region" aria-label={group.label}>
@@ -51,13 +53,14 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
               const label = routeLabel(path)
               const Icon = ROUTE_ICONS[path]
               const sections = sectionsOf(path)
-              const active = route === path
+              const active = route === path && !preview
               const open = (expanded[path] ?? active) && sections.length > 0
               const subId = `nav-sub-${path.slice(1).replaceAll('/', '-')}`
               const badge = badges?.[path] ?? 0
               return <SidebarMenuItem key={path}>
                 <SidebarMenuButton
                   type="button"
+                  aria-label={navOpen || isMobile ? undefined : label} tooltip={navOpen || isMobile ? undefined : label}
                   isActive={active}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => {
@@ -108,6 +111,20 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
         </SidebarGroupContent>
       </SidebarGroup>
     ))}
+    {groups === NAV_GROUPS && <SidebarGroup aria-label="演示页面">
+      <SidebarGroupLabel>演示页面</SidebarGroupLabel>
+      <SidebarGroupContent><SidebarMenu className="gap-1">
+        {demoPages.map(({ key, label, icon: Icon }) => {
+          const current = preview && section === key
+          return <SidebarMenuItem key={key}>
+            <SidebarMenuButton aria-label={label + ' · 演示'} tooltip={navOpen || isMobile ? undefined : label + ' · 演示'} aria-current={current ? 'page' : undefined} isActive={current}
+              onClick={() => { navigate('/todo', key); if (isMobile) setOpenMobile(false) }}>
+              <Icon /><span>{label}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        })}
+      </SidebarMenu></SidebarGroupContent>
+    </SidebarGroup>}
   </nav>
 }
 
@@ -125,10 +142,10 @@ export function AppSidebar({ route, section = '', navigate, account, badges }: {
   badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
-  return <Sidebar role="complementary" variant="inset">
+  return <Sidebar role="complementary" variant="inset" collapsible="icon">
     <SidebarHeader className="h-16 shrink-0 flex-row items-center justify-between">
-      <Brand title={WORKSPACE_TITLE} compact />
-      <SidebarTrigger className="hidden md:inline-flex" aria-label="收起平台导航" title="收起平台导航" />
+      <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
+      <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
     </SidebarHeader>
     <SidebarContent>
       <Navigation

@@ -67,3 +67,72 @@
 .employee-outline [data-slot="button"] { width: 100%; justify-content: start; gap: .75rem; }
 .employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) [data-slot="button"] { height: 1rem; padding-inline: .4rem; }
 .employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) .employee-outline-label { visibility: hidden; }
+
+/* 列表、聊天和文件浏览共用当前皮肤，灵动岛沿用原布局。 */
+.service-shell .employee-desk :is([aria-label="数字员工名册"],.employee-rail) { background: var(--desk-tint); }
+.service-shell .employee-desk :is([data-slot="bubble-content"],#employee-message) {
+  font-size: var(--text-sm);
+  line-height: 1.5rem;
+}
+.service-shell .employee-person { min-height: 3rem; }
+.employee-person > span:last-child { gap: 0; }
+.employee-person > span:last-child > span:not(:first-child):not(:empty):not(.sr-only) { margin-top:.25rem; }
+.employee-tools [data-slot="tabs-list"] {
+  background:color-mix(in srgb,var(--foreground) 5%,var(--card));
+}
+.employee-tools [data-slot="tabs-trigger"][data-state="active"] {
+  background:var(--card);
+  color:var(--accent-foreground);
+  box-shadow:0 1px 4px color-mix(in srgb,var(--foreground) 14%,transparent);
+}
+.employee-tools [data-slot="tabs-trigger"] [data-slot="badge"] { color:inherit; }
+.employee-tools [aria-current="true"] { background:var(--accent); }
+.employee-history ul,.employee-files { scrollbar-width: thin; }
+.service-shell .employee-desk header { border-bottom-color:transparent; }
+.service-shell .employee-desk form[aria-label="发送消息"] [data-slot="input-group"]:not(:focus-within) {
+  box-shadow: 0 3px 14px color-mix(in srgb,var(--foreground) 5%,transparent);
+}
+/* 保持消息区可测量，第一条消息到达时继续使用原滚动定位。 */
+[data-welcome="true"] { overflow-y:auto; }
+[data-welcome="true"] .employee-stream { flex:0 0 1px; overflow:hidden; }
+.employee-desk [data-welcome="true"] form[aria-label="发送消息"] {
+  margin-block:auto;
+  width:min(100%,46rem);
+  padding-block:1.5rem clamp(2rem,9vh,6rem);
+  gap: .875rem;
+}
+[data-welcome="true"] [data-slot="empty"] { padding:0 0 .5rem; min-height:0; }
+[data-welcome="true"] [data-slot="empty-header"] { max-width:100%; }
+[data-welcome="true"] [data-slot="empty-title"] { font-size:var(--text-2xl);line-height:2rem;font-weight:600;overflow-wrap:anywhere; }
+[data-welcome="true"] [data-slot="empty-icon"] {
+  width:11rem;
+  padding-block:1rem;
+  background:radial-gradient(var(--border) 1px, transparent 1px) center / 9px 9px;
+  mask-image:linear-gradient(to right,transparent,black 34%,black 66%,transparent);
+}
+[data-welcome="true"] [data-slot="empty-icon"] > span { border-radius:var(--radius-xl); }
+[data-welcome="true"] [data-slot="input-group"] { flex-wrap:wrap; }
+[data-welcome="true"] #employee-message {
+  order:-1; flex: 0 0 100%; min-height:4.75rem; padding: .5rem 1rem;
+}
+[data-welcome="true"] [data-slot="input-group-addon"] { order:0; }
+[data-welcome="true"] [data-align="inline-end"] { margin-left:auto; }
+@media(max-width: 40rem) {
+  .service-shell .employee-desk #employee-message {font-size:1rem}
+  [data-welcome="true"] [aria-label="可以这样开始"] > * {width:100%}
+}
+
+.service-shell .employee-desk .employee-avatar {
+  border-radius: var(--radius-md);
+  background:color-mix(in srgb,var(--identity) 12%,var(--card));
+  color:color-mix(in srgb,var(--identity) 42%,var(--foreground));
+}
+.service-shell .employee-desk [data-welcome="true"] .employee-avatar {border-radius:var(--radius-xl)}
+.service-shell .employee-desk .employee-avatar.bg-identity-ocean { --identity:var(--color-identity-ocean); }
+.service-shell .employee-desk .employee-avatar.bg-identity-iris { --identity:var(--color-identity-iris); }
+.service-shell .employee-desk .employee-avatar.bg-identity-leaf { --identity:var(--color-identity-leaf); }
+.service-shell .employee-desk .employee-avatar.bg-identity-rose { --identity:var(--color-identity-rose); }
+.service-shell .employee-desk .employee-avatar.bg-identity-amber { --identity:var(--color-identity-amber); }
+.service-shell .employee-desk [aria-label="可以这样开始"] [data-slot="button"] {font-size:var(--text-sm)}
+/* 抽屉右上角是独立的关闭按钮，不能盖住工作空间标签。 */
+[data-slot="sheet-content"] .employee-tools [data-slot="tabs-list"] { margin-inline-end: 3rem; }

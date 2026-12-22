@@ -130,7 +130,7 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('aria-label="刷新名册"')
   })
 
-  it('无历史联系人显示真实空状态，不把技术 preset 当作助手简介', () => {
+  it('精简名册为读屏保留无历史说明，不把技术 preset 当作助手简介', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'a1', name: '同名助手', description: 'zcode' }, { id: 'a2', name: '同名助手', description: 'zcode' }],
       conversations: [], selectedAgentId: 'a1', loading: false, error: null,
@@ -138,7 +138,7 @@ describe('数字员工页面静态结构', () => {
     }))
     expect(html.match(/尚未开始会话/g)).toHaveLength(2)
     expect(html).not.toContain('>zcode<')
-    expect(html).toContain('truncate text-sm font-normal text-muted-foreground')
+    expect(html.match(/class="sr-only">尚未开始会话<\/span>/g)).toHaveLength(2)
   })
 
   it('上手清单在电脑接入未开通时指向平台部署负责人，不把人支去「联系管理员」；已有可用共享助手时不再提开通', () => {

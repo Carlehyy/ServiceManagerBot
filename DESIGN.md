@@ -39,7 +39,7 @@
 | --- | --- |
 | 风格 | ReUI `radix-nova`（底座 Radix UI；`components.json`） |
 | 图标 | Lucide（`components.json` 的 `iconLibrary`），同一屏只用这一个图标库 |
-| 字体 | 全站使用数字员工聊天区的系统字体栈，标题、数字和技术字段沿用同一字体 |
+| 字体 | 管理后台本地加载 Inter，中文优先苹方、微软雅黑，灵动岛沿用系统字体 |
 | 基准字号 | `body` 14px；控件、正文 `text-sm`，辅助信息 `text-xs` |
 | 网格 | 4px；间距阶梯见下文 |
 | 深色模式 | `.dark` 类策略，`<html class="dark">` 开启；令牌自动切换 |
@@ -62,14 +62,14 @@
 | `Kbd` | 默认 | 20px | 快捷键提示 |
 | `Spinner` | 默认 | 16px | 加载指示；行首用 `data-icon="inline-start"` |
 
-### 圆角阶梯（随 `--radius: 0.625rem` 推导）
+### 圆角阶梯（后台随 `--radius: 0.75rem` 推导，灵动岛仍用 0.625rem）
 
 | 层级 | 令牌 | 值 | 用在 |
 | --- | --- | --- | --- |
-| 控件 | `rounded-lg` | 10px | `Button`、`Input`、`Select`、`Alert`、`FramePanel` |
-| 容器 | `rounded-xl` | 14px | `Card`、`Frame`、`Dialog`、弹层 |
-| 小号控件 | `rounded-md` | 8px | `size="xs"` / `sm"` 的 `Button`、菜单项 |
-| 徽章 | `rounded-sm` | 6px | `Badge` 默认；`radius="full"` 胶囊只用于计数与“新”标记 |
+| 控件 | `rounded-lg` | 12px | `Button`、`Input`、`Select`、`Alert`、`FramePanel` |
+| 容器 | `rounded-xl` | 16px | `Card`、`Frame`、`Dialog`、弹层 |
+| 小号控件 | `rounded-md` | 10px | `size="xs"` / `sm"` 的 `Button`、菜单项 |
+| 徽章 | `rounded-sm` | 8px | `Badge` 默认；`radius="full"` 胶囊只用于计数与“新”标记 |
 
 ## 色板
 
@@ -144,7 +144,7 @@
 
 - **名册按助手组织**（`pages/admin/digital-employee/EmployeeContacts.tsx`）：每位助手一行——`identity-*` 头像、名称、最近一句摘要与时间；点行打开它最该处理的一段会话，中栏聊天，右栏显示当前助手全部会话，宽度不足 1280px 时由会话头打开 `Sheet`，会话行显示标题、摘要和时间，未读用流光边框，待答用 `warning-light`、响应中用 `info-light`，异常用 `destructive-light`。名册行高由内容决定（`h-auto` 加一个 `min-h-*`），不写固定高度、内边距与字号类。「已停用」的助手收在名册底部的折叠区，只读。
 - **在线是常态，不逐行标**：名册行只在电脑离线或助手停用时放一个 `destructive-light` 徽章；「在线」只在会话头出现一次，用中性 `outline`。他人共享的助手在名册行与会话头加中性「共享」徽章。
-- **会话头**：头像、助手名、一个状态徽章、会话标题（弱化的第二行），不把标题再作为大标题重复。标题行右侧依次放会话操作、模型、新建会话、会话侧栏开关。数字员工工作区使用当前皮肤强调色、浅色发送气泡和系统字体，消息列表居中，桌面侧栏可拖动。重命名用 `Dialog` 加单行输入，删除走「危险确认」的 `AlertDialog`（`pages/admin/digital-employee/ConversationDialogs.tsx`）。
+- **会话头**：头像、助手名、一个状态徽章、会话标题（弱化的第二行），不把标题再作为大标题重复。标题行右侧依次放会话操作、模型、新建会话、会话侧栏开关。数字员工工作区使用当前皮肤强调色、浅色发送气泡和后台统一字体，消息列表居中，桌面侧栏可拖动。重命名用 `Dialog` 加单行输入，删除走「危险确认」的 `AlertDialog`（`pages/admin/digital-employee/ConversationDialogs.tsx`）。
 - **失败与停止后的重试**：只在会话最后一条助手回复是失败或被停止时，在该消息下给 `Button variant="ghost" size="xs"`（`RotateCcw` 图标）「重试」；点击把这一轮的用户原文按正常发送重发一轮（新的 `clientMessageId`），服务端的停用、离线、限额与幂等校验照旧生效。发送中、运行中、助手不可用时禁用；更早的失败回复留在记录里，不再提供重试。
 - **复制可用且可导出对话**：单条回复的复制按钮与「会话操作 → 复制对话」都走 `copyText`（`apps/web/src/lib/clipboard.ts`），不直接使用 `navigator.clipboard`，内网 IP 的 http 页面也能复制，失败时提示手动选择文字；「复制对话」把当前会话导出为 Markdown（标题行，按时间的我 / 助手正文与已回答的提问），跳过运行中、失败占位与中断提示，没有可带的正文时不写剪贴板并提示。
 - **跨会话进展提醒**：其它会话处于运行中或等待回答时，前台列表刷新从 30 秒缩到 5 秒（后台标签页不加速）；别的会话离开运行态时用 `sonner` 弹一条提示（「已回复」「在等你补充信息」「这一轮没有完成」）并带「查看」直达。按会话、状态与最后回复组成的键去重，当前正在看的会话不提醒。
@@ -205,7 +205,7 @@
 | 标题到描述 | `gap-0.5` |
 | 页面外边距 | 工作区内边距由壳层统一提供，页面自己不再加外边距 |
 
-自定义并排元素（标签、触发器、装饰块）的高度与圆角取自同行的控件：与默认 `Button` 同行用 32px / 10px，与 `size="sm"` 同行用 28px / 8px。弹层与抽屉里的 `Frame` 用 `spacing="sm"`，密集数据面板也可用 `sm`；`xs` 与 `lg` 需要说明理由。
+自定义并排元素（标签、触发器、装饰块）的高度与圆角取自同行的控件：与默认 `Button` 同行用 32px / 12px，与 `size="sm"` 同行用 28px / 10px。弹层与抽屉里的 `Frame` 用 `spacing="sm"`，密集数据面板也可用 `sm`；`xs` 与 `lg` 需要说明理由。
 
 ## 容器层级
 

@@ -214,6 +214,11 @@ function MessageSkeleton() {
   </div>
 }
 
+function StarterButtons({ disabled, onSuggestion }: { disabled: boolean; onSuggestion: (text: string) => void }) {
+  return STARTER_SUGGESTIONS.map(text => <Button key={text} type="button" variant="outline" size="sm"
+    disabled={disabled} onClick={() => onSuggestion(text)}>{text}</Button>)
+}
+
 function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion }: { agent: DigitalEmployeeAgent | null; block: EmployeeAgentBlock | null; showStarters: boolean; disabled: boolean; onSuggestion: (text: string) => void }) {
   const description = !agent
     ? '选择助手后可以开始聊天或查看会话记录'
@@ -231,7 +236,7 @@ function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion 
       <EmptyDescription>{description}</EmptyDescription>
     </EmptyHeader>
     {showStarters && <EmptyContent className="max-w-none flex-row flex-wrap justify-center" aria-label="可以这样开始">
-      {STARTER_SUGGESTIONS.map(text => <Button key={text} type="button" variant="outline" size="sm" disabled={disabled} onClick={() => onSuggestion(text)}>{text}</Button>)}
+      <StarterButtons disabled={disabled} onSuggestion={onSuggestion} />
     </EmptyContent>}
   </Empty>
 }
@@ -547,9 +552,10 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     <Button type="button" variant="ghost" size={island ? 'icon-sm' : 'icon-lg'} className="lg:hidden"
       aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>
   )
+  const welcome = !island && showStarters && !conversation?.archived && !pollingError && !sendError && !queue.length
   const modelName = modelLabel(conversation?.model || agent?.defaultModel || '助手默认')
 
-  return <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
+  return <section data-welcome={welcome} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
     <div className="@container shrink-0">
     <header className={cn(
       'flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4',
@@ -558,14 +564,14 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     )}>
       <div className={cn('flex min-w-0 flex-1 items-center gap-2', !island && !stacked && '@max-[480px]:flex-none', !island && stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
         {!island && backButton}
-        {agent && <EmployeeAvatar agent={agent} size="default" />}
+        {agent && !welcome && <EmployeeAvatar agent={agent} size="default" />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{agent?.name ?? '数字员工'}</h2>
+            <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{welcome ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
             {status && <Badge variant={status.variant}>{status.label}</Badge>}
             {agent?.shared && <Badge variant="outline">共享</Badge>}
           </div>
-          <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>
+          {!welcome && <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>}
         </div>
       </div>
       <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[640px]:self-end')}>
@@ -625,7 +631,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     </header>
     </div>
 
-    <div ref={messageAreaRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
       {!island && !loading && messages.some(m => m.role === 'user') && <nav className="employee-outline" aria-label="本次会话目录" data-dismissed={outlineClosed}
         onPointerLeave={() => setOutlineClosed(false)} onFocus={() => setOutlineClosed(false)}>
         {messages.filter(m => m.role === 'user').map((m, i, questions) => {
@@ -648,7 +654,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
             <MessageScrollerViewport ref={viewportRef} aria-label="聊天消息">
               <MessageScrollerContent className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
-                {messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
+                {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
                   <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
@@ -694,6 +700,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </Alert>
       </div>
       : <form className="flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:px-4" onSubmit={submit} aria-label="发送消息">
+      {welcome && <ConversationIntro agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />}
       {sendError && <Alert variant="destructive">
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>
@@ -759,6 +766,9 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           </Button>}
         </InputGroupAddon>
       </InputGroup>
+      {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
+        <StarterButtons disabled={composerLocked || sending} onSuggestion={onSuggestion} />
+      </div>}
     </form>}
   </section>
 }
