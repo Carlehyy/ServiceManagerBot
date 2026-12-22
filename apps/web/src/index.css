@@ -452,6 +452,69 @@ body.island-folded [data-sonner-toaster] { display: none; }
   from { transform: translate(-7%, -5%) rotate(-12deg); }
   to { transform: translate(9%, 6%) rotate(22deg); }
 }
+/* The moving layer is visible only through the rim. It never covers resize handles or text. */
+.island-light {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  container-type: size;
+  padding: 2px;
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  --beam: var(--island-highlight);
+  --trail: color-mix(in srgb, var(--beam) 44%, transparent);
+}
+[data-island="aurora"] .island-light { --trail: color-mix(in srgb, var(--island-violet) 85%, var(--foreground)); }
+@media (prefers-reduced-motion: no-preference) {
+  .island-light::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(108deg, transparent 27%, var(--trail) 44%, var(--beam) 53%, transparent 65%);
+    animation: island-sweep 9s ease-in-out infinite;
+  }
+  [data-expanded="true"] .island-light::before {
+    inset: 50% auto auto 50%;
+    width: 150cqmax;
+    aspect-ratio: 1;
+    background: conic-gradient(transparent 290deg, var(--trail) 332deg, var(--beam) 350deg, transparent);
+    animation: island-orbit 3s linear both;
+  }
+  [data-expanded="true"] .island-light[data-light="replying"]::before {
+    animation: island-spin 4s linear infinite;
+  }
+  [data-expanded="false"] .island-light[data-light="replying"]::before {
+    animation: island-pass 2.1s ease-in-out infinite;
+  }
+  .island-light[data-light="notice"]::before {
+    background: linear-gradient(110deg, var(--trail), var(--beam), var(--trail));
+    animation: island-notice 1.2s ease-in-out 2 both;
+  }
+}
+@keyframes island-spin {
+  from { transform: translate(-50%, -50%) rotate(0turn); }
+  to { transform: translate(-50%, -50%) rotate(1turn); }
+}
+@keyframes island-orbit {
+  from { transform: translate(-50%, -50%) rotate(0turn); opacity: 0; }
+  12%, 80% { opacity: .78; }
+  to { transform: translate(-50%, -50%) rotate(1turn); opacity: 0; }
+}
+@keyframes island-pass {
+  from { transform: translateX(-80%); }
+  to { transform: translateX(80%); }
+}
+@keyframes island-sweep {
+  0%, 45% { transform: translateX(-80%); opacity: 0; }
+  72% { opacity: .65; }
+  100% { transform: translateX(80%); opacity: 0; }
+}
+@keyframes island-notice {
+  0%, 100% { opacity: 0; }
+  45% { opacity: .95; }
+}
 .island-toolbar { padding: 8px 12px; border-bottom: 1px solid var(--border); }
 [data-expanded="false"] .island-toolbar { padding: 7px 8px; border: 0; }
 .island-toolbar .island-handle { touch-action: none; cursor: grab; background: transparent; gap: 10px; }

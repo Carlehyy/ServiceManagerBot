@@ -80,15 +80,18 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     if (start.current) island?.drag?.('end', 0, 0)
     start.current = null
   }
+  const replying = label.endsWith(' · 回复中')
+  const light = replying ? 'replying' : unread ? 'notice' : expanded ? 'open' : 'idle'
   const title = expanded ? '灵动岛' : label
   const fold = () => { setUnread(false); setExpanded(!expanded) }
   return <div className="island-shell flex h-dvh flex-col overflow-hidden" data-expanded={expanded}>
+    <span key={light} aria-hidden="true" className="island-light" data-light={light} />
     <div className="island-toolbar flex shrink-0 items-center gap-1">
       <Button type="button" variant="ghost" className="island-handle min-w-0 flex-1 justify-start"
         title={expanded ? '拖动调整位置，点击收起' : '拖动调整位置，点击展开'}
         aria-expanded={expanded} onPointerDown={begin} onPointerMove={move} onLostPointerCapture={finish}
         onClick={event => { if (!event.detail || !moved.current) fold() }}>
-        <span aria-hidden="true" className="island-wave" data-active={label.endsWith(' · 回复中')}>
+        <span aria-hidden="true" className="island-wave" data-active={replying}>
           <i /><i /><i /><i /><i />
         </span>
         <span className="truncate">{title}</span>
