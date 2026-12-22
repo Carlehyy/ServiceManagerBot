@@ -1,5 +1,12 @@
 export const island = typeof window === 'undefined' ? undefined : (window as Window & {
-  smbotIsland?: { resize: (open: boolean) => void; quit: () => void }
+  smbotIsland?: {
+    resize: (open: boolean) => void
+    hide?: () => void
+    quit?: () => void
+    drag?: (phase: 'start' | 'move' | 'end', x: number, y: number) => void
+    material?: (skin: string) => void
+    onExpand?: (callback: () => void) => () => void
+  }
 }).smbotIsland
 
 // No writes are replayed. HTTP retries only read the same event cursor.

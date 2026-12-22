@@ -1,3 +1,4 @@
+import { island } from '@/lib/island'
 import { Component, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/reui/alert'
@@ -31,7 +32,7 @@ class PageRecovery extends Component<{ children: ReactNode }> {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <ThemeProvider>
+  <ThemeProvider forcedTheme={island ? 'dark' : undefined}>
     <PageRecovery><App /></PageRecovery>
   </ThemeProvider>,
 )

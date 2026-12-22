@@ -1,5 +1,5 @@
 // release is embedded by build.mjs. Never expose Node or a general IPC channel to the platform.
-const { app, BrowserWindow, screen, ipcMain, Menu } = require('electron')
+const { app, BrowserWindow, screen, ipcMain, Menu, Tray, nativeImage, shell } = require('electron')
 const { readFileSync, writeFileSync, existsSync, unlinkSync } = require('node:fs')
 const { createHash, verify } = require('node:crypto')
 const { execFile } = require('node:child_process')
@@ -48,7 +48,15 @@ else app.whenReady().then(() => {
     const { contextBridge, ipcRenderer } = require('electron')
     contextBridge.exposeInMainWorld('smbotIsland', {
       resize: open => ipcRenderer.send('island', open === true ? 'expand' : 'fold'),
-      quit: () => ipcRenderer.send('island', 'quit')
+      hide: () => ipcRenderer.send('island', 'hide'),
+      quit: () => ipcRenderer.send('island', 'hide'),
+      drag: (phase, x, y) => ipcRenderer.send('island', phase, x, y),
+      material: value => ipcRenderer.send('island', 'material', value),
+      onExpand: callback => {
+        const listener = () => callback()
+        ipcRenderer.on('expand', listener)
+        return () => ipcRenderer.removeListener('expand', listener)
+      }
     })
   `)
   const win = new BrowserWindow({
@@ -61,27 +69,150 @@ else app.whenReady().then(() => {
   ]) : null)
   const page = win.webContents
   page.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape' && !page.getURL().startsWith(origin + '/')) app.quit()
+    if (input.type !== 'keyDown') return
+    if (!tray && input.control && input.key.toLowerCase() === 'q') app.quit()
+    if (input.key === 'Escape' && !page.getURL().startsWith(origin + '/')) hide()
   })
   page.setWindowOpenHandler(() => ({ action: 'deny' }))
   page.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   for (const event of ['will-navigate', 'will-redirect']) {
     page.on(event, (e, url) => { if (new URL(url).origin !== origin) e.preventDefault() })
   }
+  const windows = process.platform === 'win32'
+  const profile = app.getPath('userData')
+  const positionFile = path.join(profile, 'position.json')
+  const startupOff = path.join(path.dirname(__dirname), 'startup-off')
+  const startupLink = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'SMBot-Island.lnk')
+  let anchor, drag, tray
+  let expanded = true
+  let quitting = false
+  try {
+    const saved = JSON.parse(readFileSync(positionFile, 'utf8'))
+    if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) anchor = saved
+  } catch { /* first launch */ }
+
   function position(open) {
-    const area = screen.getPrimaryDisplay().workArea
-    const width = Math.min(area.width, open ? 450 : 220)
-    const height = Math.min(area.height - 8, open ? 720 : 40)
-    win.setBounds({ x: area.x + Math.floor((area.width - width) / 2), y: area.y + 6, width, height })
+    expanded = open
+    const display = anchor ? screen.getDisplayNearestPoint(anchor) : screen.getPrimaryDisplay()
+    const next = placement(display.workArea, anchor, open)
+    anchor = next.anchor
+    win.setBounds(next.bounds)
   }
-  ipcMain.on('island', (event, action) => {
-    if (event.senderFrame !== page.mainFrame || new URL(page.getURL()).origin !== origin) return
-    if (action === 'quit') app.quit()
-    else position(action === 'expand')
+  function savePosition() {
+    try { writeFileSync(positionFile, JSON.stringify(anchor)) } catch { /* keep the in-memory position */ }
+  }
+  function restore() {
+    if (win.isMinimized()) win.restore()
+    position(true)
+    page.send('expand')
+    win.show()
+    win.focus()
+  }
+  function hide() {
+    if (!tray) return win.minimize()
+    win.hide()
+    const hint = path.join(profile, 'tray-hint')
+    if (windows && !existsSync(hint)) {
+      tray.displayBalloon({ title: '灵动岛仍在运行', content: '点击任务栏右侧的灵动岛图标即可重新打开。' })
+      try { writeFileSync(hint, '') } catch { /* optional hint */ }
+    }
+  }
+  function startup(enable) {
+    if (enable) {
+      if (!shell.writeShortcutLink(startupLink, 'create', {
+        target: process.execPath, args: '"' + __filename + '" --background', cwd: __dirname,
+      })) throw Error('Startup shortcut unavailable')
+      if (existsSync(startupOff)) unlinkSync(startupOff)
+    } else {
+      writeFileSync(startupOff, '')
+      if (existsSync(startupLink)) unlinkSync(startupLink)
+    }
+  }
+  // A high-contrast capsule with a five-bar waveform, drawn in BGRA.
+  function trayImage() {
+    const pixels = Buffer.alloc(32 * 32 * 4)
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const distance = Math.hypot(Math.max(0, Math.abs(x - 15.5) - 5), y - 15.5)
+      const bar = [3, 6, 8, 5, 3].some((h, i) => Math.abs(x - 7.5 - 4 * i) < 1 && Math.abs(y - 15.5) < h)
+      const value = bar || distance > 9 ? 255 : 12
+      pixels.set([value, value, value, distance > 10.5 ? 0 : 255], (32 * y + x) * 4)
+    }
+    const icon = nativeImage.createFromBitmap(pixels, { width: 32, height: 32 })
+    return process.platform === 'darwin' ? icon.resize({ width: 18 }) : icon
+  }
+  try {
+    tray = new Tray(trayImage())
+    tray.setToolTip('灵动岛 · 数字员工')
+    tray.on('click', restore)
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开灵动岛', click: restore },
+      { label: '回到屏幕顶部', click: () => { anchor = undefined; restore(); savePosition() } },
+      ...(windows ? [{
+        label: '登录 Windows 后后台启动', type: 'checkbox', checked: existsSync(startupLink),
+        click: item => {
+          try { startup(item.checked) }
+          catch { item.checked = !item.checked; tray.displayBalloon({ title: '灵动岛', content: '无法修改启动项，请检查启动文件夹权限。' }) }
+        },
+      }] : []),
+      { type: 'separator' },
+      { label: '退出灵动岛', click: () => app.quit() },
+    ]))
+    if (windows) {
+      win.setSkipTaskbar(true)
+      win.on('minimize', () => win.hide())
+    }
+  } catch {
+    tray?.destroy()
+    tray = undefined
+    win.setSkipTaskbar(false)
+  }
+  app.on('before-quit', () => { quitting = true })
+  win.on('close', event => {
+    if (!quitting) { event.preventDefault(); hide() }
+  })
+  app.on('activate', restore)
+  app.on('second-instance', restore)
+  for (const name of ['display-removed', 'display-metrics-changed']) {
+    screen.on(name, () => { drag = undefined; position(expanded) })
+  }
+  ipcMain.on('island', (event, action, x, y) => {
+    if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return
+    if (action === 'hide' || action === 'quit') return hide()
+    if (action === 'expand' || action === 'fold') return position(action === 'expand')
+    if (action === 'material') {
+      const glass = x === 'glass'
+      if (process.platform === 'darwin') win.setVibrancy(glass ? 'under-window' : null)
+      if (windows && Number(require('node:os').release().split('.')[2]) >= 22621) {
+        try { win.setBackgroundMaterial(glass ? 'acrylic' : 'none') } catch { /* web material fallback */ }
+      }
+      return
+    }
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return
+    if (action === 'start') {
+      drag = { x, y, bounds: win.getBounds() }
+      return
+    }
+    if (!drag) return
+    if (action === 'move') {
+      if (Math.abs(x) > 1_000_000 || Math.abs(y) > 1_000_000) return
+      const area = screen.getDisplayNearestPoint({ x, y }).workArea
+      const b = drag.bounds
+      const left = Math.max(area.x, Math.min(area.x + area.width - b.width, b.x + x - drag.x))
+      const top = Math.max(area.y, Math.min(area.y + area.height - b.height, b.y + y - drag.y))
+      const width = Math.min(b.width, area.width)
+      const height = Math.min(b.height, area.height)
+      win.setBounds({ x: left, y: top, width, height })
+      anchor = { x: Math.round(left + (width - Math.min(232, width)) / 2), y: top }
+    }
+    if (action === 'end') {
+      drag = undefined
+      savePosition()
+    }
   })
   position(true)
-  win.once('ready-to-show', () => win.show())
-  app.on('second-instance', () => { win.show(); win.focus() })
+  win.once('ready-to-show', () => {
+    if (!tray || !process.argv.includes('--background')) win.show()
+  })
   async function load() {
     try { await win.loadURL(origin + '/digital-employee') }
     catch { if (!win.isDestroyed()) setTimeout(load, 10000) }

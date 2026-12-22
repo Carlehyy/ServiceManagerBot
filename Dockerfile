@@ -25,13 +25,22 @@ COPY tsconfig*.json vite.config.ts components.json ./
 COPY apps ./apps
 RUN npm run typecheck && npm run build
 
-# Low-space deployment for the verified 4203eef runtime. The web dependencies
+# Low-space deployment for the verified 71f91d3 runtime. The web dependencies
 # are bundled by Vite. Server dependencies match the pinned image.
-FROM ghcr.io/carlehyy/servicemanagerbot@sha256:e3fb27c9ff414ae418d312419c305564ca02cabf1b0d6a17f8c52256a7e28065 AS cloud-patch
+FROM ghcr.io/carlehyy/servicemanagerbot@sha256:f4f83ce2c95f272e51589f7241aa2711102947e18ad07eb9e7e83c6bce7f1ba4 AS cloud-patch
 USER root
-RUN rm -r /app/dist
+RUN rm -r /app/dist/smbot /app/dist/web
 COPY --from=build /build/dist ./dist
-COPY --link --from=island /build/runtimes/ /app/dist/island/
+# Preserve byte-identical Electron archives in the base layer.
+RUN --mount=type=bind,from=island,source=/build/runtimes,target=/runtimes \
+    set -eu; cd /runtimes; \
+    for archive in */runtime.zip; do \
+      test -s "$archive"; \
+      dest="/app/dist/island/$archive"; \
+      if [ ! -f "$dest" ] || [ "$(sha256sum < "$archive")" != "$(sha256sum < "$dest")" ]; then \
+        install -D -m 644 "$archive" "$dest"; \
+      fi; \
+    done
 COPY --link --from=island /build/dist/island/ /app/dist/island/
 COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
 COPY package.json package-lock.json ./

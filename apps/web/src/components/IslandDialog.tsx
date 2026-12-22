@@ -41,7 +41,7 @@ export function IslandDialog({ close, trigger }: { close: () => void; trigger: H
     <DialogContent className="max-h-[90dvh] overflow-y-auto" onCloseAutoFocus={e => { e.preventDefault(); trigger?.focus() }}>
       <DialogHeader>
         <DialogTitle>安装灵动岛</DialogTitle>
-        <DialogDescription>从桌面顶部展开数字员工，选择助手，继续已有对话。无需添加电脑，安装后自动检查更新。</DialogDescription>
+        <DialogDescription>拖动灵动岛可调整位置，点击展开数字员工。关闭后从系统托盘重新打开。Windows 默认登录后启动，可在托盘菜单中关闭。</DialogDescription>
       </DialogHeader>
       <Select value={target} onValueChange={value => { setCommand(null); select(value) }}>
         <SelectTrigger aria-label="安装系统" className="w-full"><SelectValue /></SelectTrigger>

@@ -300,7 +300,7 @@ export function App() {
       {authChecking ? <div className="flex min-h-screen flex-col items-center justify-center gap-5">
         <Brand />
         <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />正在检查登录状态</div>
-      </div> : needLogin ? <Login onDone={enter} /> : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : island ? (
+      </div> : needLogin ? (island ? <IslandDesk><Login onDone={enter} /></IslandDesk> : <Login onDone={enter} />) : user === null ? null : user.mustChangePassword ? <ForcedPasswordGate /> : island ? (
         <IslandDesk logout={logout}>
           {user.role === 'user' ? <Suspense fallback={<Spinner />}><DigitalEmployeePage key={user.username} username={user.username} /></Suspense>
             : <p>请退出登录并使用平台成员账号。</p>}

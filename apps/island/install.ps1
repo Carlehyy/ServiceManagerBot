@@ -23,4 +23,14 @@ $link.TargetPath=$exe
 $link.Arguments='"'+(Join-Path $dir 'main.cjs')+'"'
 $link.WorkingDirectory=$dir
 $link.Save()
+if (!(Test-Path (Join-Path $root 'startup-off'))) {
+  try {
+    $startup=[Environment]::GetFolderPath('Startup')
+    $auto=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startup 'SMBot-Island.lnk'))
+    $auto.TargetPath=$exe
+    $auto.Arguments=$link.Arguments+' --background'
+    $auto.WorkingDirectory=$dir
+    $auto.Save()
+  } catch { Write-Warning 'Startup shortcut unavailable. Please use the desktop shortcut.' }
+}
 if ($mode -ne 'update') { Start-Process -FilePath $exe -ArgumentList $link.Arguments }

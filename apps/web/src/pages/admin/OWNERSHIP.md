@@ -128,7 +128,7 @@
 
 ### 灵动岛
 
-账户菜单的「意见反馈」与「退出登录」之间是「灵动岛」，两种角色都能打开 `components/IslandDialog.tsx` 复制安装命令。桌面程序在 `apps/island/`，只有平台成员可使用数字员工。桌面壳 `IslandDesk.tsx` 复用 `DigitalEmployeePage`，不另存助手或对话。事件读取由 `lib/island.ts` 优先使用 WebSocket，服务端 `http/island.ts` 每帧复用数字员工事件路由授权。
+账户菜单的「意见反馈」与「退出登录」之间是「灵动岛」，两种角色都能打开 `components/IslandDialog.tsx` 复制安装命令。桌面程序在 `apps/island/`，只有平台成员可使用数字员工。桌面壳 `IslandDesk.tsx` 管理拖动手势、收起、托盘隐藏入口和独立皮肤，复用 `DigitalEmployeePage`，不另存助手或对话。事件读取由 `lib/island.ts` 优先使用 WebSocket，服务端 `http/island.ts` 每帧复用数字员工事件路由授权。
 
 ### 意见反馈
 
