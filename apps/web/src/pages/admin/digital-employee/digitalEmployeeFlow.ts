@@ -29,8 +29,13 @@ export function hasOtherActiveEmployeeConversation(
 /** 服务端重发事件或幂等重试时按消息 ID 合并；客户端 ID 用于跨刷新识别同一条用户消息。 */
 export function mergeEmployeeMessage(items: DigitalEmployeeMessage[], incoming: DigitalEmployeeMessage): DigitalEmployeeMessage[] {
   const index = items.findIndex(item => item.id === incoming.id || (incoming.clientMessageId && item.clientMessageId === incoming.clientMessageId))
-  if (index < 0) return [...items, incoming]
+  if (index < 0) {
+    // A local send response may arrive before older remote events from the same conversation.
+    const at = items.findIndex(item => item.createdAt > incoming.createdAt)
+    return at < 0 ? [...items, incoming] : [...items.slice(0, at), incoming, ...items.slice(at)]
+  }
   const current = items[index]
+  if (current.status !== 'running' && incoming.status === 'running') return items
   const merged = { ...current, ...incoming, clientMessageId: incoming.clientMessageId ?? current.clientMessageId }
   return items.map((item, itemIndex) => itemIndex === index ? merged : item)
 }

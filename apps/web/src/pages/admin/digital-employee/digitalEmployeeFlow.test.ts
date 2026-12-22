@@ -43,6 +43,12 @@ describe('数字员工会话归并', () => {
     expect(next[1]).toMatchObject({ id: 'a1', text: '完整回答', status: 'complete' })
   })
 
+  it('本地发送先到，旧事件补齐原顺序，迟到的流式消息不能覆盖终态', () => {
+    const later = message({ id: 'next', createdAt: 101 })
+    const done = message({ role: 'assistant', text: '完成' })
+    expect(mergeEmployeeMessages([later], [done, { ...done, text: '完', status: 'running' }])).toEqual([done, later])
+  })
+
   it('clientMessageId 识别幂等重试，同 ID 更新保留已有客户端 ID', () => {
     const first = message({ clientMessageId: 'client-1' })
     const retry = { ...first, id: 'server-id-2', text: '服务端原文' }

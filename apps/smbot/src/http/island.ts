@@ -1,10 +1,11 @@
+import type { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { parseCookies, SESSION_COOKIE } from "../admin/auth.js"
 import type { FastifyInstance } from "fastify"
 import { WebSocketServer, WebSocket } from "ws"
 import { createReadStream, existsSync } from "node:fs"
 import { join } from "node:path"
 
-export function registerIsland(app: FastifyInstance, dir: string, canConnect: (token: string) => boolean) {
+export function registerIsland(app: FastifyInstance, dir: string, owner: (token: string) => number | undefined, store: DigitalEmployeeStore) {
   app.get<{ Params: { target: string; file: string } }>("/api/island/:target/:file", (req, reply) => {
     const { target, file } = req.params
     if (!/^(win32-x64|darwin-arm64|darwin-x64|linux-x64)$/.test(target)
@@ -17,25 +18,56 @@ export function registerIsland(app: FastifyInstance, dir: string, canConnect: (t
   })
 
   const server = new WebSocketServer({ noServer: true, maxPayload: 512 })
+  // Coalesce bursts per account. Only invalidate caches, never broadcast message bodies or IDs.
+  const watchers = new Map<WebSocket, { user: number; token: string }>()
+  const changes = new Map<number, boolean>()
+  let timer: NodeJS.Timeout | undefined
+  const unsubscribe = store.subscribe((user, stream) => {
+    if (!watchers.size) return
+    changes.set(user, stream && (changes.get(user) ?? true))
+    timer ??= setTimeout(() => {
+      timer = undefined
+      for (const [ws, session] of watchers) {
+        const partial = changes.get(session.user)
+        if (partial === undefined || ws.readyState !== WebSocket.OPEN) continue
+        try {
+          if (owner(session.token) !== session.user || ws.bufferedAmount > 1024 * 1024) ws.terminate()
+          else ws.send(JSON.stringify({ changed: partial ? "stream" : "workspace" }))
+        } catch { ws.terminate() }
+      }
+      changes.clear()
+    }, 80)
+  })
   app.server.on("upgrade", (req, socket, head) => {
     const { origin, host, cookie } = req.headers
     if (req.url !== "/api/island/events" || !cookie || !host ||
       (origin !== "http://" + host && origin !== "https://" + host)) return socket.destroy()
+    let token: string
+    let user: number
     try {
-      const token = parseCookies(cookie)[SESSION_COOKIE]
-      if (!token || !canConnect(token)) return socket.destroy()
+      token = parseCookies(cookie)[SESSION_COOKIE] ?? ""
+      const id = token && owner(token)
+      if (!id) return socket.destroy()
+      user = id
     } catch { return socket.destroy() }
     server.handleUpgrade(req, socket, head, ws => {
       ws.on("error", () => ws.terminate())
       const idle = setTimeout(() => ws.terminate(), 120_000)
-      ws.once("close", () => clearTimeout(idle))
+      ws.once("close", () => { clearTimeout(idle); watchers.delete(ws) })
       let pending = 0
       // 只允许读取事件。每帧走原路由，重新校验会话、角色及共享权限。
       ws.on("message", async data => {
+        if (pending >= 4 || ws.bufferedAmount > 1024 * 1024) return ws.close(1008)
+        pending++
         try {
           idle.refresh()
-          const { seq, id, after } = JSON.parse(data.toString())
-          if (++pending > 4 || !Number.isSafeInteger(seq) || typeof id !== "string" ||
+          const { seq, id, after, watch } = JSON.parse(data.toString())
+          if (watch === true) {
+            if (owner(token) !== user) return ws.close(1008)
+            watchers.set(ws, { user, token })
+            return ws.send('{"watch":true}')
+          }
+          if (!Number.isSafeInteger(seq) || typeof id !== "string" ||
             !/^[a-f0-9-]{36}$/.test(id) || typeof after !== "string" || !/^(latest|\d{1,16})$/.test(after)) {
             return ws.close(1008)
           }
@@ -53,6 +85,8 @@ export function registerIsland(app: FastifyInstance, dir: string, canConnect: (t
     })
   })
   app.addHook("preClose", async () => {
+    unsubscribe()
+    clearTimeout(timer)
     for (const client of server.clients) client.terminate()
     server.close()
   })

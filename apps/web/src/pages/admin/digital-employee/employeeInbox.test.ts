@@ -16,6 +16,11 @@ function conversation(id: string, agentId: string, updatedAt: number, overrides:
 }
 
 describe('未读位置', () => {
+  it('同一账号在另一端推进已读，重新登录以服务端回执为准', () => {
+    const items = [conversation('a', 'agent', 1, { lastReplyId: 'two', readReplyId: 'two' })]
+    expect(initialPositions(items, JSON.stringify({ a: 'one' }))).toEqual({ a: 'two' })
+    expect(initialPositions([{ ...items[0]!, lastReplyId: 'three' }], null)).toEqual({ a: 'two' })
+  })
   const conversations = [
     conversation('a', 'agent', 100, { lastReplyId: 'a-2' }),
     conversation('b', 'agent', 90, { lastReplyId: 'b-1' }),

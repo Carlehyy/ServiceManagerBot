@@ -57,3 +57,45 @@ it('胶囊按助手汇总工作中的会话，忽略无权查看的助手，不�
   ])
   expect(islandActivity(agents, [{agentId:'a',status:'idle'}])).toEqual([])
 })
+
+it('空闲订阅断开后重连补读，丢弃旧连接的迟到提示，退出后不重连', async () => {
+  vi.useFakeTimers()
+  const sockets: Socket[] = []
+  class Socket extends EventTarget {
+    static OPEN = 1
+    readyState = 1
+    onmessage?: (event: { data: string }) => void
+    onclose?: () => void
+    send = vi.fn()
+    close = vi.fn()
+    constructor() { super(); sockets.push(this) }
+  }
+  vi.stubGlobal('WebSocket', Socket)
+  vi.stubGlobal('location', new URL('https://test.example/'))
+  vi.stubGlobal('window', { smbotIsland: {} })
+  vi.resetModules()
+  try {
+    const { watchIsland } = await import('./island')
+    const events: string[] = []
+    const stop = watchIsland(hint => events.push(hint))
+    const old = sockets[0]!
+    expect(old.send).toHaveBeenCalledWith('{"watch":true}')
+    old.onmessage?.({ data: '{"watch":true}' })
+    old.onmessage?.({ data: '{"changed":"stream"}' })
+    old.onclose?.()
+    await vi.advanceTimersByTimeAsync(3000)
+    const next = sockets[1]!
+    old.onmessage?.({ data: '{"changed":"stream"}' })
+    next.onmessage?.({ data: '{"watch":true}' })
+    next.onmessage?.({ data: '{"watch":true}' })
+    expect(events).toEqual(['workspace', 'stream', 'offline', 'workspace'])
+    stop?.()
+    next.onclose?.()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(sockets).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
+})

@@ -79,21 +79,17 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     try { localStorage.setItem(storageKey, skin) } catch { /* session only */ }
     return () => { delete document.documentElement.dataset.island }
   }, [skin])
-  useEffect(() => island?.onExpand?.(() => { setExpanded(true); setUnread(false) }), [])
+  useEffect(() => island?.onExpand?.(() => setExpanded(true)), [])
   useLayoutEffect(() => {
-    const change = (event: Event) => {
-      const next = (event as CustomEvent<IslandActivity>).detail
-      if (!expanded && activity.some(a => a.thinking && !next.some(b => b.id === a.id && b.thinking))) setUnread(true)
-      setActivity(next)
-    }
-    const notice = () => { if (!expanded) setUnread(true) }
-    window.addEventListener('island:notice', notice)
+    const change = (event: Event) => setActivity((event as CustomEvent<IslandActivity>).detail)
+    const notice = (event: Event) => setUnread((event as CustomEvent<boolean>).detail)
+    window.addEventListener('island:unread', notice)
     window.addEventListener('island:status', change)
     return () => {
       window.removeEventListener('island:status', change)
-      window.removeEventListener('island:notice', notice)
+      window.removeEventListener('island:unread', notice)
     }
-  }, [expanded, activity])
+  }, [])
   useLayoutEffect(() => {
     document.body.classList.toggle('island-folded', !expanded)
     shell.current?.classList.toggle('island-opening', expanded && animate.current)
@@ -133,7 +129,6 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
   const status = active?.thinking ? '正在思考' : '等待回答'
   const fold = () => {
     animate.current = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    setUnread(false)
     setExpanded(!expanded)
   }
   return <div ref={shell} className="island-shell flex h-dvh flex-col overflow-hidden" data-expanded={expanded}>

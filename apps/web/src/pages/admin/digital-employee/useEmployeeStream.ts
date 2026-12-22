@@ -19,6 +19,7 @@ import {
   type DigitalEmployeeMessageRequest,
   type EmployeeEventId,
 } from './digitalEmployeeApi'
+import { island, islandConnected, watchIsland } from '@/lib/island'
 import { copyText } from '@/lib/clipboard'
 import {
   advanceEmployeeReadPosition,
@@ -62,7 +63,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const {
     agentsRef, conversationsRef, updateConversations, selectionRef, updateSelection, selectedConversation, selectedAgent, selectedConversationId,
     setMobileChatOpen, setFocusOnOpen, workspaceLoading, workspaceError, setRefreshError, setAgents, positionsRef, commitPositions, ensurePositions,
-    readVersionsRef, conversationVersionsRef, saveConversation, updateConversationStatus, updateConversationReply, applyConversationRefresh,
+    readVersionsRef, reportRead, conversationVersionsRef, saveConversation, updateConversationStatus, updateConversationReply, applyConversationRefresh,
   } = workspace
 
   const [messages, setMessagesState] = useState<DigitalEmployeeMessage[]>([])
@@ -116,6 +117,8 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   /** 重命名、删除进行中的会话：对话框据此显示进行中并禁止关闭。 */
   const [managingId, setManagingId] = useState<string | null>(null)
 
+  const refreshWorkspace = useRef<(() => void) | null>(null)
+  const wakePoll = useRef<(() => void) | null>(null)
   const eventCursorRef = useRef<EmployeeEventId>(0)
   const messageRequestsRef = useRef<Record<string, DigitalEmployeeMessageRequest | undefined>>({})
   const [notices, setNotices] = useState<EmployeeConversationNotice[]>([])
@@ -149,16 +152,24 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     let timer: number | undefined
     let requestController: AbortController | null = null
 
+    let dirty = false
     function nextDelay() {
+      if (island && !islandConnected()) return 2000
       return runningElsewhere ? OTHER_ACTIVE_REFRESH_MS : BACKGROUND_REFRESH_MS
     }
 
     function schedule(waitMs: number) {
+      clearTimeout(timer)
       if (!disposed) timer = window.setTimeout(() => { void run() }, waitMs)
+    }
+    function refresh() {
+      if (requestController) dirty = true
+      else schedule(0)
     }
     async function run(): Promise<void> {
       if (disposed || requestController) return
       if (document.visibilityState === 'hidden') { schedule(BACKGROUND_REFRESH_MS); return }
+      dirty = false
       const controller = new AbortController()
       requestController = controller
       const baseline = new Map(conversationVersionsRef.current)
@@ -191,7 +202,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         }
       } finally {
         if (requestController === controller) requestController = null
-        if (!disposed) schedule(failed ? BACKGROUND_RETRY_MS : nextDelay())
+        if (!disposed) schedule(dirty ? 0 : failed ? (island ? 3000 : BACKGROUND_RETRY_MS) : nextDelay())
       }
     }
     function onVisibilityChange() {
@@ -202,14 +213,26 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
 
     // 切离一个运行中的会话时立即取一次列表；有其它活动会话时后续每 5 秒刷新。
     timer = window.setTimeout(() => { void run() }, runningElsewhere ? 0 : BACKGROUND_REFRESH_MS)
+    refreshWorkspace.current = refresh
+    window.addEventListener('online', refresh)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       disposed = true
       if (timer !== undefined) window.clearTimeout(timer)
+      refreshWorkspace.current = null
+      window.removeEventListener('online', refresh)
       requestController?.abort()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [applyConversationRefresh, ensurePositions, runningElsewhere, workspace.selection.conversationId, setAgents, setFocusOnOpen, setRefreshError, updateSelection, workspaceError, workspaceLoading])
+
+  useEffect(() => {
+    if (workspaceLoading || workspaceError) return
+    return watchIsland(hint => {
+      if (hint !== 'stream') refreshWorkspace.current?.()
+      if (hint !== 'offline') wakePoll.current?.()
+    })
+  }, [workspaceLoading, workspaceError])
 
   /**
    * 显式换会话才清空内容；同会话前台恢复、停止和重试都在原消息树上后台更新。
@@ -323,6 +346,13 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [messagesReload, selectedConversationId, updateConversationStatus, workspace.snapshotRevision])
 
+  // A change notification may have been consumed just before the snapshot request failed.
+  useEffect(() => {
+    if (!island || (!snapshotRefreshError && !messagesError) || !selectedConversationId) return
+    const timer = window.setTimeout(() => requestSnapshot('retry'), 3000)
+    return () => window.clearTimeout(timer)
+  }, [messagesError, snapshotRefreshError, selectedConversationId, requestSnapshot])
+
   /** 空闲会话回到前台时补一次快照；活动会话继续用原游标，避免两个请求竞争游标。 */
   useEffect(() => {
     function onVisibilityChange() {
@@ -373,7 +403,14 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     let failed = false
     let shouldPoll = true
     let timer: number | undefined
+    let inFlight = false
+    let dirty = false
     const poll = async () => {
+      if (cancelled || !shouldPoll) return
+      if (inFlight) { dirty = true; return }
+      clearTimeout(timer)
+      inFlight = true
+      dirty = false
       try {
         const result = await drainDigitalEmployeeEvents(id, eventCursorRef.current, controller.signal)
         if (cancelled) return
@@ -389,11 +426,14 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         failed = true
         if (!cancelled && !controller.signal.aborted) setPollingError(digitalEmployeeErrorMessage(reason, '实时更新暂时不可用，正在自动重试'))
       } finally {
-        if (!cancelled && shouldPoll) timer = window.setTimeout(poll, failed ? 2500 : 1200)
+        inFlight = false
+        if (!cancelled && shouldPoll) timer = window.setTimeout(poll, failed ? 2500 : dirty ? 0 : 1200)
       }
     }
+    wakePoll.current = poll
     void poll()
     return () => {
+      wakePoll.current = null
       cancelled = true
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
@@ -401,7 +441,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   }, [consumeEvents, pollingReload, readyConversationId, selectedConversationId, selectedConversationStatus, updateConversationStatus])
 
   const markRead = useCallback((messageId: string) => {
-    if (document.visibilityState !== 'visible') return
+    if (document.visibilityState !== 'visible' || document.body.classList.contains('island-folded')) return
     const conversationId = selectionRef.current.conversationId
     if (!conversationId) return
     const candidate = messagesRef.current.find(message => message.id === messageId)
@@ -409,13 +449,12 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     const currentId = positionsRef.current[conversationId] ?? ''
     const nextId = advanceEmployeeReadPosition(messagesRef.current, currentId, messageId, messagesCompleteRef.current)
     if (nextId === currentId) return
-    readVersionsRef.current.set(conversationId, (readVersionsRef.current.get(conversationId) ?? 0) + 1)
-    commitPositions({ ...positionsRef.current, [conversationId]: nextId }, true)
-  }, [commitPositions])
+    reportRead(conversationId, nextId)
+  }, [reportRead])
 
   const selectAgent = useCallback((agentId: string) => {
     const current = selectionRef.current
-    const conversationId = current.agentId === agentId
+    const conversationId = current.agentId === agentId && (current.conversationId || draftsRef.current[employeeDraftKey(agentId, '')])
       ? current.conversationId
       : conversationsRef.current.find(item => !item.archived && item.agentId === agentId)?.id ?? ''
     updateSelection({ agentId, conversationId })
@@ -472,7 +511,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [acceptCreatedConversation])
 
-  /** 没有会话时先创建并迁移草稿；每份失败草稿独立保留幂等键，切换或改写不影响重试。 */
+  const runningReply = (id: string) => messagesRef.current.find(message =>
+    message.conversationId === id && message.role === 'assistant' && message.status === 'running')?.id
+
+  /** 没有会话时先创建并迁移草稿；每份失败草稿独立保留幂等键。 */
   const sendMessage = useCallback(async (suggestion?: string, mode: QueueMode = 'tail', resume?: QueueItem) => {
     const origin = selectionRef.current
     const restoreComposerFocus = shouldFocusComposerOnOpen() || document.activeElement?.id === 'employee-message'
@@ -485,7 +527,6 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       setSendError('当前会话不可用，请刷新列表后重试')
       return
     }
-
 
     sendingRef.current = true
     setSending(true)
@@ -511,19 +552,42 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       if (!conversation) return
       const { id } = conversation
       const requestKey = JSON.stringify([id, text])
+      // Reuse the same id if the server committed the write but its HTTP response was lost.
+      // Only a manual retry can submit it, even after reloading the window.
+      const storageKey = 'digital-employee:pending:' + JSON.stringify([workspace.username, id])
+      if (!resume && !messageRequestsRef.current[requestKey]) {
+        try {
+          const previous = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null')
+          if (previous?.conversationId === id && previous.text === text && /^[a-f0-9]{32}$/.test(previous.clientMessageId)) {
+            messageRequestsRef.current[requestKey] = previous
+          }
+        } catch { /* in-memory retry still works */ }
+      }
       const request = resume ? { ...resume, conversationId: id } : resolveDigitalEmployeeMessageRequest(messageRequestsRef.current[requestKey] ?? null, id, text)
       messageRequestsRef.current[requestKey] = request
+      if (!resume) {
+        try { sessionStorage.setItem(storageKey, JSON.stringify(request)) } catch { /* session storage unavailable */ }
+      }
+      const version = conversationVersionsRef.current.get(id)
       try {
-        const result = await sendDigitalEmployeeMessage(id, { clientMessageId: request.clientMessageId, text: request.text, mode, resume: resume?.clientMessageId })
+        const result = await sendDigitalEmployeeMessage(id, {
+          clientMessageId: request.clientMessageId, text: request.text, mode, resume: resume?.clientMessageId,
+          replyId: mode === 'now' ? runningReply(id) ?? '' : undefined,
+        })
+        if (!resume) {
+          try { sessionStorage.removeItem(storageKey) } catch { /* session storage unavailable */ }
+        }
         if (messageRequestsRef.current[requestKey] === request) delete messageRequestsRef.current[requestKey]
-        if (selectionRef.current.conversationId === id) {
+        const stale = conversationVersionsRef.current.get(id) !== version || !conversationsRef.current.some(c => c.id === id)
+        if (!stale && selectionRef.current.conversationId === id) {
           setPending({ id, items: result.queue ?? [] })
           const message = result.message
           if (message) applyMessages(current => mergeEmployeeMessage(current, message))
         }
         const targetKey = employeeDraftKey(conversation.agentId, id)
         if (!resume) updateDrafts(current => clearSentEmployeeDraft(current, [sourceKey, targetKey], text))
-        if (result.conversation) saveConversation(result.conversation)
+        if (!stale && result.conversation) saveConversation(result.conversation)
+        if (stale) refreshWorkspace.current?.()
       } catch (reason: unknown) {
         if (selectionRef.current.conversationId === id) setSendError(digitalEmployeeErrorMessage(reason, '消息发送失败，请检查网络后重试'))
       }
@@ -600,11 +664,13 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const cancelConversation = useCallback(async () => {
     const id = selectedConversationId
     if (!id || cancellingRef.current) return
+    const replyId = runningReply(id)
+    if (!replyId) { requestSnapshot('silent'); setOperationError('正在同步最新回复，请稍后重试'); return }
     cancellingRef.current = true
     setCancelling(true)
     setOperationError(null)
     try {
-      await cancelDigitalEmployeeConversation(id)
+      await cancelDigitalEmployeeConversation(id, replyId)
       updateConversationStatus(id, 'idle')
       if (selectionRef.current.conversationId === id) {
         setAsks([])

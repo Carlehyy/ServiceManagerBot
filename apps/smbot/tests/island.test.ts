@@ -1,3 +1,4 @@
+import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
 import { once } from "node:events"
 import Fastify from "fastify"
 import { WebSocket } from "ws"
@@ -6,7 +7,8 @@ import { registerIsland } from "../src/http/island.js"
 
 it("灵动岛逐帧检查原路由权限，撤权后不再返回事件，拒绝非法游标和跨站连接", async () => {
   const app = Fastify()
-  registerIsland(app, "missing", token => token === "preview")
+  const store = new DigitalEmployeeStore()
+  registerIsland(app, "missing", token => token === "preview" ? 1 : undefined, store)
   let allowed = true
   app.get("/api/admin/digital-employee/conversations/:id/events", (req, reply) => {
     if (req.headers.cookie !== "smbot_session=preview" || !allowed) return reply.code(404).send({ error: "denied" })
@@ -32,5 +34,37 @@ it("灵动岛逐帧检查原路由权限，撤权后不再返回事件，拒绝�
     ws.send(JSON.stringify({ ...request, after: "1&after=0" }))
     expect((await once(ws, "close"))[0]).toBe(1008)
     expect((await app.inject("/api/island/darwin-arm64/private.key")).statusCode).toBe(404)
-  } finally { await app.close() }
+  } finally { await app.close(); store.close() }
+})
+
+it("多端仅收到本账号已提交的变更提示，撤销一端不影响另一端", async () => {
+  const app = Fastify()
+  const store = new DigitalEmployeeStore()
+  const sessions = new Map([["a", 1], ["b", 1], ["c", 2]])
+  registerIsland(app, "missing", token => sessions.get(token), store)
+  const origin = await app.listen({ host: "127.0.0.1", port: 0 })
+  const watch = async (token: string) => {
+    const ws = new WebSocket(origin.replace("http", "ws") + "/api/island/events", {
+      origin, headers: { cookie: "smbot_session=" + token },
+    })
+    await once(ws, "open")
+    ws.send('{"watch":true}')
+    await once(ws, "message")
+    return ws
+  }
+  try {
+    const [a, b, c] = await Promise.all([watch("a"), watch("b"), watch("c")])
+    const foreign: unknown[] = []
+    c.on("message", data => foreign.push(data))
+    const receive = async (ws: WebSocket) => JSON.parse(String((await once(ws, "message"))[0]))
+    const both = Promise.all([receive(a), receive(b)])
+    const { id } = store.create(1, "agent")
+    store.rename(id, 1, "不应进入推送")
+    expect(await both).toEqual([{ changed: "workspace" }, { changed: "workspace" }])
+    sessions.delete("b")
+    const result = Promise.all([receive(a), once(b, "close")])
+    store.startTurn(id, "输入", "test-1234")
+    expect((await result)[0]).toEqual({ changed: "workspace" })
+    expect(foreign).toEqual([])
+  } finally { await app.close(); store.close() }
 })

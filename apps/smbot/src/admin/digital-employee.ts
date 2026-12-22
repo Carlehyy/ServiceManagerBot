@@ -13,9 +13,6 @@ const MAX_TEXT = 12_000
 const MAX_TITLE = 120
 const POLL_MAX = 200
 const RUN_TIMEOUT_MS = 10 * 60_000
-const MAX_ACTIVE_RUNS = 4
-/** 单个成员同时进行的运行上限：共享助手对全队开放后，避免一个人占满全部运行名额。 */
-const MAX_ACTIVE_RUNS_PER_USER = 2
 /**
  * 冷会话接续上下文：新开 agent 会话时，把本会话此前的对话记录随本次消息一并带给助手。
  * 只带回有正文的完整消息（失败、中断的回复正文是提示语，不能当作助手说过的话）。
@@ -43,7 +40,7 @@ const CONVERSATION_STATUSES: ReadonlySet<string> = new Set(["idle", "running", "
  */
 class RunRefusedError extends Error {}
 
-type ActiveRun = { botId?: string; notice?: string; insertNow?: boolean; controller: AbortController; ownerId: number; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string; answer?: (value: string) => Promise<void> }>; done: Promise<void> | null }
+type ActiveRun = { botId?: string; notice?: string; insertNow?: boolean; controller: AbortController; replyId: string; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string; answer?: (value: string) => Promise<void> }>; done: Promise<void> | null }
 type ConversationLease = { connection: AcpConnection; sessionId: string; fingerprint: string; lastUsed: number }
 
 /** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），这里只读 state 供名册显示与发送前拦截。 */
@@ -301,6 +298,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
+    const receipt = (req.body as { readReplyId?: unknown } | null)?.readReplyId
+    if (receipt !== undefined) {
+      const readReplyId = typeof receipt === "string" && receipt.length === 36 &&
+        store.markRead(scope.conversation.id, scope.who.userId, receipt)
+      if (!readReplyId) return reply.code(400).send({ error: "无效的回复位置" })
+      return { readReplyId }
+    }
     const removal = (req.body as { removeQueued?: unknown } | null)?.removeQueued
     if (removal !== undefined) {
       if (typeof removal !== "string" || !store.removeQueued(scope.conversation.id, removal))
@@ -387,7 +391,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
-    const body = (req.body ?? {}) as { clientMessageId?: unknown; text?: unknown; mode?: unknown; resume?: unknown }
+    const body = (req.body ?? {}) as { clientMessageId?: unknown; text?: unknown; mode?: unknown; resume?: unknown; replyId?: unknown }
     const id = scope.conversation.id
     const mode = body.mode ?? "tail"
     if (mode !== "tail" && mode !== "first" && mode !== "now") return reply.code(400).send({ error: "发送方式无效" })
@@ -411,6 +415,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (scope.conversation.archived) return reply.code(409).send({ error: "请先恢复已归档会话" })
     if (hostOffline(scope.agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
     const active = activeRuns.get(id)
+    if (mode === "now" && body.replyId !== undefined && body.replyId !== active?.replyId)
+      return reply.code(409).send({ error: "该轮回复已结束，请确认当前会话后重试" })
     if (active) {
       const result = store.enqueue(id, clientMessageId, text, mode)
       if (result === "full") return reply.code(429).send({ error: "排队消息已达 20 条，请稍后再发" })
@@ -425,10 +431,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (store.enqueue(id, clientMessageId, text, mode) === "full") return reply.code(429).send({ error: "排队消息已达 20 条" })
       return { queue: store.queue(id), conversation: scope.conversation }
     }
-    if (activeRuns.size >= MAX_ACTIVE_RUNS) return reply.code(429).send({ ok: false, error: "当前数字员工运行数量已达上限，请稍后重试" })
-    if ([...activeRuns.values()].filter(run => run.ownerId === scope.who.userId).length >= MAX_ACTIVE_RUNS_PER_USER) {
-      return reply.code(429).send({ ok: false, error: `你同时进行的对话已达 ${MAX_ACTIVE_RUNS_PER_USER} 个，请等待其中一轮结束后再发` })
-    }
     const turn = launch(scope.agent, scope.conversation, text, clientMessageId, req.authUser!.username)
     if (turn.kind === "busy") return reply.code(409).send({ error: "会话正在恢复，请刷新重试" })
     return { message: publicMessage(turn.userMessage), conversation: store.get(id, scope.who.userId), queue: store.queue(id) }
@@ -439,7 +441,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     // 幂等重放与会话是否仍在运行的判断也在事务内，这里只处理它的结果。
     const turn = store.startTurn(conversation.id, text, clientMessageId)
     if (turn.kind !== "started") return turn
-    const active: ActiveRun = { controller: new AbortController(), ownerId: conversation.ownerId, connection: null, sessionId: null, asks: new Map(), done: null }
+    const active: ActiveRun = { controller: new AbortController(), replyId: turn.replyMessage.id, connection: null, sessionId: null, asks: new Map(), done: null }
     const runKey = conversation.id
     activeRuns.set(runKey, active)
     auditSharedRun(username, agent, conversation.ownerId)
@@ -531,6 +533,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/cancel", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
+    // A slow stop from another device must never abort the subsequent turn.
+    const replyId = (req.body as { replyId?: unknown } | null)?.replyId
+    if (replyId !== undefined && activeRuns.get(scope.conversation.id)?.replyId !== replyId)
+      return reply.code(409).send({ error: "该轮回复已结束，当前任务未被中断" })
     await stopRun(scope.conversation.id)
     // 收敛遗留的运行态：运行中的助手回复（连同对应的消息事件）、待答 ASK 与会话状态一次事务改为「已中断」。
     // 活动运行由上面的中止完成收尾，这里只补它没写成的那部分；没有活动运行时（上次运行不在本进程里结束、
@@ -576,15 +582,15 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (agent.openbot) {
         // 同一 Bot 的第二条消息在 v2 收件箱排队时没有可取消的 run。
         // 在本地等上一轮结束，用户取消排队时就不会在远端留下稍后执行的消息。
-        const previous = [...activeRuns.values()].find(run => run.botId === agent.id)?.done
+        const previous = [...activeRuns.values()].filter(run => run.botId === agent.id && run.done).map(run => run.done!)
         active.botId = agent.id
-        if (previous) {
+        if (previous.length) {
           active.notice = "该 Bot 正在处理另一个会话，本条消息排队中，可中断取消"
           store.appendEvent(conversation.id, "status", { status: "running", notice: active.notice })
           await new Promise<void>((resolve, reject) => {
             const cancel = () => reject(signal.reason)
             signal.addEventListener("abort", cancel, { once: true })
-            void previous.then(() => {
+            void Promise.all(previous).then(() => {
               signal.removeEventListener("abort", cancel)
               resolve()
             }, reject)

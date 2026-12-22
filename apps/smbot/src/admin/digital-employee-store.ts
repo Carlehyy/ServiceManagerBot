@@ -20,6 +20,8 @@ export interface EmployeeConversation {
   preview?: string
   /** 最近一条已结束（完成、失败或中断）的助手回复的 id，仍在生成的不算。只有 list() 返回；还没有已结束的回复时不带。 */
   lastReplyId?: string
+  readReplyId?: string
+  queueStamp?: string
 }
 export interface EmployeeMessage {
   id: string
@@ -107,7 +109,9 @@ const SQL_BLANK = `char(${BLANK_CODE_POINTS.join(",")})`
  * 索引只保证按时间有序，所以同一时刻写入的那几条要在内存里再分先后。
  */
 const LIST_CONVERSATIONS = `
-SELECT c.pinned, c.archived, c.model, c.id, c.owner_id, c.agent_id, c.title, c.status, c.created_at, c.updated_at,
+SELECT c.read_reply_id,
+  (SELECT group_concat(q.seq) FROM digital_employee_queue q WHERE q.conversation_id=c.id) AS queue_stamp,
+  c.pinned, c.archived, c.model, c.id, c.owner_id, c.agent_id, c.title, c.status, c.created_at, c.updated_at,
   (SELECT m.status FROM digital_employee_messages m
     WHERE m.conversation_id=c.id AND m.role='assistant'
     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_status,
@@ -172,6 +176,9 @@ export class DigitalEmployeeStore {
         }
         if (!columns.some(c => c.name === "archived")) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         if (!columns.some(c => c.name === "model")) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN model TEXT")
+        if (!columns.some(c => c.name === "read_reply_id")) {
+          this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN read_reply_id TEXT")
+        }
         this.db.exec("PRAGMA user_version=1")
         if (recover) {
           this.db.prepare("UPDATE digital_employee_conversations SET status='interrupted' WHERE status IN ('running','waiting_input')").run()
@@ -194,15 +201,44 @@ export class DigitalEmployeeStore {
    * 多步写入共用一个写事务：work 里的写入要么全部提交，要么全部回滚，
    * 失败时不会留下「用户消息已落库、助手回复没有」这类半截状态。构造初始化有自己的事务，不经过这里。
    */
+  // Hints contain no conversation data. Publish only after commit, never on rollback.
+  private readonly listeners = new Set<(ownerId: number, stream: boolean) => void>()
+  private change: { ownerId: number; stream: boolean } | undefined
+  subscribe(listener: (ownerId: number, stream: boolean) => void) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private publish(ownerId: number, stream = false) {
+    for (const listener of this.listeners) {
+      try { listener(ownerId, stream) } catch { /* readers reconcile on reconnect */ }
+    }
+  }
+
+  private changed(id: string, stream = false) {
+    if (!this.listeners.size) return
+    const row = this.db.prepare("SELECT owner_id FROM digital_employee_conversations WHERE id=?").get(id)
+    if (!row) return
+    const ownerId = Number(row.owner_id)
+    if (this.inTransaction) this.change = { ownerId, stream: stream && (this.change?.stream ?? true) }
+    else this.publish(ownerId, stream)
+  }
+
+  private inTransaction = false
   private transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
+    this.inTransaction = true
     try {
       const result = work()
       this.db.exec("COMMIT")
+      if (this.change) this.publish(this.change.ownerId, this.change.stream)
       return result
     } catch (error) {
       try { this.db.exec("ROLLBACK") } catch { /* 连接已失效时回滚也会失败：仍抛出最初的写入错误 */ }
       throw error
+    } finally {
+      this.change = undefined
+      this.inTransaction = false
     }
   }
 
@@ -211,6 +247,7 @@ export class DigitalEmployeeStore {
     const now = this.now()
     this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
       .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now)
+    this.publish(ownerId)
     return this.get(id, ownerId)!
   }
 
@@ -258,11 +295,13 @@ export class DigitalEmployeeStore {
     const sql = field === "model" ? "model=?" : field === "pinned" ? "pinned=?" : "archived=?"
     this.db.prepare("UPDATE digital_employee_conversations SET " + sql + " WHERE id=? AND owner_id=?")
       .run(typeof value === "boolean" ? Number(value) : value, id, ownerId)
+    this.publish(ownerId)
     return this.get(id, ownerId)
   }
 
   rename(id: string, ownerId: number, title: string): EmployeeConversation | null {
     const result = this.db.prepare("UPDATE digital_employee_conversations SET title=? WHERE id=? AND owner_id=?").run(title, id, ownerId)
+    if (result.changes) this.publish(ownerId)
     return Number(result.changes) > 0 ? this.get(id, ownerId) : null
   }
 
@@ -271,12 +310,31 @@ export class DigitalEmployeeStore {
    * 子表更不会被牵连。子表虽有级联删除，这里仍逐表显式清理，不依赖连接上的外键开关。返回是否删掉了记录。
    */
   delete(id: string, ownerId: number): boolean {
-    return this.transaction(() => {
+    const deleted = this.transaction(() => {
       if (Number(this.db.prepare("DELETE FROM digital_employee_conversations WHERE id=? AND owner_id=?").run(id, ownerId).changes) === 0) return false
       for (const table of ["digital_employee_queue", "digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE conversation_id=?`).run(id)
       }
       return true
+    })
+    if (deleted) this.publish(ownerId)
+    return deleted
+  }
+
+  // Same order as messages(): a delayed receipt from another computer cannot move backwards.
+  markRead(id: string, ownerId: number, replyId: string): string | null {
+    return this.transaction(() => {
+      const row = this.db.prepare(`SELECT c.read_reply_id,
+        (old.id IS NULL OR (m.created_at, m.rowid) > (old.created_at, old.rowid)) AS advance
+        FROM digital_employee_conversations c
+        JOIN digital_employee_messages m ON m.conversation_id=c.id AND m.id=? AND m.role='assistant' AND m.status<>'running'
+        LEFT JOIN digital_employee_messages old ON old.id=c.read_reply_id AND old.conversation_id=c.id
+        WHERE c.id=? AND c.owner_id=?`).get(replyId, id, ownerId)
+      if (!row) return null
+      if (!row.advance) return String(row.read_reply_id)
+      this.db.prepare("UPDATE digital_employee_conversations SET read_reply_id=? WHERE id=? AND owner_id=?").run(replyId, id, ownerId)
+      this.changed(id)
+      return replyId
     })
   }
 
@@ -303,12 +361,15 @@ export class DigitalEmployeeStore {
       if (this.queue(id).length >= 20) return "full"
       this.db.prepare("INSERT INTO digital_employee_queue(conversation_id,client_id,content,priority) VALUES(?,?,?,?)")
         .run(id, key, text, mode === "tail" ? 0 : mode === "first" ? 1 : 2)
+      this.changed(id)
       return "added"
     })
   }
 
   removeQueued(id: string, key: string) {
-    return this.db.prepare("DELETE FROM digital_employee_queue WHERE conversation_id=? AND client_id=?").run(id, key).changes === 1
+    const removed = this.db.prepare("DELETE FROM digital_employee_queue WHERE conversation_id=? AND client_id=?").run(id, key).changes === 1
+    if (removed) this.changed(id)
+    return removed
   }
 
   completed(id: string) {
@@ -377,6 +438,7 @@ export class DigitalEmployeeStore {
       if (!message || message.status !== "running") return
       this.db.prepare("UPDATE digital_employee_messages SET content=? WHERE id=? AND status='running'").run(content, messageId)
       this.insertEvent(conversationId, "message", { ...message, content }, createdAt)
+      this.changed(conversationId, true)
     })
   }
 
@@ -404,6 +466,7 @@ export class DigitalEmployeeStore {
 
   setConversationStatus(id: string, status: EmployeeConversationStatus): void {
     this.db.prepare("UPDATE digital_employee_conversations SET status=?, updated_at=? WHERE id=?").run(status, this.now(), id)
+    this.changed(id)
   }
 
   touchConversation(id: string, status?: EmployeeConversationStatus): void {
@@ -543,6 +606,8 @@ function conversationListRow(row: Record<string, unknown>): EmployeeConversation
   const preview = typeof row.preview === "string" ? singleLine(attachmentSummary(row.preview)) : ""
   return {
     ...conversationRow(row),
+    ...(typeof row.read_reply_id === "string" ? { readReplyId: row.read_reply_id } : {}),
+    ...(typeof row.queue_stamp === "string" ? { queueStamp: row.queue_stamp } : {}),
     ...(row.last_status === "failed" ? { lastFailed: true } : {}),
     ...(preview ? { preview } : {}),
     ...(typeof row.last_reply_id === "string" ? { lastReplyId: row.last_reply_id } : {}),

@@ -227,8 +227,8 @@ export async function startServers(opts: HttpOptions) {
   for (const app of [adminApp, uiApp]) {
     registerIsland(app, path.resolve(opts.webDir ?? "dist/web", "../island"), token => {
       const user = auth.userBySession(token)
-      return user?.role === "user" && !user.mustChangePassword
-    })
+      return user?.role === "user" && !user.mustChangePassword ? user.id : undefined
+    }, digitalEmployee.store)
   }
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())

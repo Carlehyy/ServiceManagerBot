@@ -22,7 +22,6 @@ import { CONFIG_DIR_NAME } from "../src/paths.js"
 const TOKEN = "synthetic-shared-admin-bearer"
 const OWNER: AuthUser = { id: 11, username: "deowner11", role: "user", mustChangePassword: false, displayName: "会话所有者" }
 const OTHER: AuthUser = { id: 22, username: "deadmin22", role: "admin", mustChangePassword: false, displayName: "另一个账号" }
-const THIRD: AuthUser = { id: 33, username: "dethird33", role: "user", mustChangePassword: false, displayName: "第三个账号" }
 const CONVERSATIONS = "/api/admin/digital-employee/conversations"
 const AGENTS = "/api/admin/digital-employee/agents"
 
@@ -568,6 +567,12 @@ describe("数字员工路由：发送与事件", () => {
       expect((replay.json() as { message: { id: string } }).message.id).toBe((first.json() as { message: { id: string } }).message.id)
       expect(connection.prompts).toHaveLength(1)
 
+      const stale = { replyId: "previous-reply" }
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, stale)).statusCode).toBe(409)
+      expect((await f.post(`${CONVERSATIONS}/${conversationId}/messages`, {
+        ...stale, clientMessageId: "cmid-stale-now", text: "过期插队", mode: "now",
+      })).statusCode).toBe(409)
+      expect(f.runtime.runs.get(conversationId)?.controller.signal.aborted).toBe(false)
       await send("cmid-replay-02", "第二条")
       await send("cmid-replay-02", "第二条")
       await send("cmid-replay-03", "第三条")
@@ -1192,59 +1197,51 @@ describe("数字员工路由：名册与共享助手", () => {
     } finally { await f.close() }
   })
 
-  it("单个成员同时运行超过两个会被拒；全局运行上限仍是四个", async () => {
-    const store = new DigitalEmployeeStore(null)
-    const runtime = createDigitalEmployeeRuntime(store)
-    // 三个账号共用一个共享助手：运行名额才能跨账号计数。
-    const agents = [makeAgent(OWNER.id, { profile: { preset: "通用", shared: true } as never })]
-    const hang = () => {
+  it("同一成员跨越原个人和全局上限，并发运行六个会话，重放请求不会启动第二轮", async () => {
+    const tasks = Array.from({ length: 6 }, () => {
       const state = hangingScript()
       const connection = new FakeConnection()
       connection.script = state.script
       return { state, connection }
-    }
-    const a = hang(), b = hang(), c = hang(), d = hang()
-    const mine = await start({ store, runtime, agents, connections: [a.connection, b.connection] })
-    const theirs = await start({ user: OTHER, store, runtime, agents, agent: agents[0], connections: [c.connection, d.connection] })
-    const third = await start({ user: THIRD, store, runtime, agents, agent: agents[0] })
+    })
+    const f = await start({ connections: tasks.map(item => item.connection) })
     try {
-      // 指定标题才会各建一个新会话：不带标题时会复用同一个还没发过消息的空会话。
-      const mineFirst = await mine.createConversation(agents[0]!.id, "并发一")
-      const mineSecond = await mine.createConversation(agents[0]!.id, "并发二")
-      const mineThird = await mine.createConversation(agents[0]!.id, "并发三")
-      expect((await mine.post(`${CONVERSATIONS}/${mineFirst}/messages`, { clientMessageId: "cmid-cap-0001", text: "同时发" })).statusCode).toBe(200)
-      await a.state.started
-      expect((await mine.post(`${CONVERSATIONS}/${mineSecond}/messages`, { clientMessageId: "cmid-cap-0002", text: "同时发" })).statusCode).toBe(200)
-      await b.state.started
-
-      // 同一个成员的第三个会话：被个人上限挡下，不落库。
-      const personal = await mine.post(`${CONVERSATIONS}/${mineThird}/messages`, { clientMessageId: "cmid-cap-0003", text: "同时发" })
-      expect(personal.statusCode).toBe(429)
-      expect(personal.json()).toMatchObject({ ok: false, error: "你同时进行的对话已达 2 个，请等待其中一轮结束后再发" })
-      expect(mine.store.messages(mineThird)).toHaveLength(0)
-
-      // 另一个成员的两个会话占满全局名额后，第三个成员的第一个会话被全局上限挡下。
-      const theirsFirst = await theirs.createConversation(agents[0]!.id, "并发四")
-      const theirsSecond = await theirs.createConversation(agents[0]!.id, "并发五")
-      expect((await theirs.post(`${CONVERSATIONS}/${theirsFirst}/messages`, { clientMessageId: "cmid-cap-0004", text: "同时发" })).statusCode).toBe(200)
-      await c.state.started
-      expect((await theirs.post(`${CONVERSATIONS}/${theirsSecond}/messages`, { clientMessageId: "cmid-cap-0005", text: "同时发" })).statusCode).toBe(200)
-      await d.state.started
-      const thirdFirst = await third.createConversation(agents[0]!.id, "并发六")
-      const global = await third.post(`${CONVERSATIONS}/${thirdFirst}/messages`, { clientMessageId: "cmid-cap-0006", text: "同时发" })
-      expect(global.statusCode).toBe(429)
-      expect(global.json()).toMatchObject({ ok: false, error: "当前数字员工运行数量已达上限，请稍后重试" })
-
-      // 有一轮结束就腾出名额。
-      a.state.release()
-      await mine.waitForRun(mineFirst)
-      expect((await third.post(`${CONVERSATIONS}/${thirdFirst}/messages`, { clientMessageId: "cmid-cap-0007", text: "同时发" })).statusCode).toBe(200)
-      await third.waitForRun(thirdFirst)
+      const ids = await Promise.all(tasks.map((_, i) => f.createConversation(f.agent.id, "并发" + i)))
+      await Promise.all(ids.map(async (id, i) => {
+        const url = CONVERSATIONS + "/" + id + "/messages"
+        const data = { clientMessageId: "parallel-" + i, text: "同时发" }
+        const results = await Promise.all([f.post(url, data), f.post(url, data)])
+        expect(results.map(r => r.statusCode)).toEqual([200, 200])
+        expect(f.store.messages(id)).toHaveLength(2)
+        expect(f.store.queue(id)).toEqual([])
+      }))
+      await Promise.all(tasks.map(t => t.state.started))
+      expect(f.runtime.runs.size).toBe(6)
     } finally {
-      for (const item of [a, b, c, d]) item.state.release()
-      await third.close()
-      await theirs.close()
-      await mine.close()
+      for (const task of tasks) task.state.release()
+      await f.close()
+    }
+  })
+
+  it("已读回执只接受本人该会话的终态回复，重复或乱序回执不能回退", async () => {
+    const f = await start()
+    const other = await start({ user: OTHER, store: f.store })
+    try {
+      const id = await f.createConversation()
+      const route = CONVERSATIONS + "/" + id
+      const first = f.store.addMessage(id, "assistant", "a", "complete")
+      const second = f.store.addMessage(id, "assistant", "b", "complete")
+      const active = f.store.addMessage(id, "assistant", "c", "running")
+      const foreign = f.store.addMessage(await f.createConversation(f.agent.id, "另一会话"), "assistant", "d", "complete")
+      for (const msg of [active, foreign]) expect((await f.patch(route, { readReplyId: msg.id })).statusCode).toBe(400)
+      expect((await other.patch(route, { readReplyId: first.id })).statusCode).toBe(404)
+      for (const msg of [second, first, second]) {
+        expect((await f.patch(route, { readReplyId: msg.id })).json()).toEqual({ readReplyId: second.id })
+      }
+      expect(f.store.list(OWNER.id).find(c => c.id === id)?.readReplyId).toBe(second.id)
+    } finally {
+      await other.close()
+      await f.close()
     }
   })
 })

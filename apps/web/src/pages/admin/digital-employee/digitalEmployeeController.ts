@@ -149,7 +149,7 @@ export function employeeConversationNeedsSnapshot(
   if (!current || !incoming || current.id !== incoming.id) return false
   // 仅当轮询会继续运行时才交给事件流；列表先返回终态会取消在途轮询，必须补拉最后一条回复。
   if (isConversationActive(current.status) && isConversationActive(incoming.status)) return false
-  return current.status !== incoming.status || current.lastReplyId !== incoming.lastReplyId || current.preview !== incoming.preview
+  return current.queueStamp !== incoming.queueStamp || current.status !== incoming.status || current.lastReplyId !== incoming.lastReplyId || current.preview !== incoming.preview
 }
 
 /**
@@ -224,7 +224,9 @@ export function reconcileEmployeeConversations(
     currentById.delete(item.id)
     if (!existing) return item
     if (changedDuringRequest.has(item.id) || item.updatedAt < existing.updatedAt) return existing
-    return mergeEmployeeConversation(existing, item)
+    const mergedItem = mergeEmployeeConversation(existing, item)
+    if (!item.queueStamp) delete mergedItem.queueStamp
+    return mergedItem
   })
   for (const item of currentById.values()) {
     if (changedDuringRequest.has(item.id)) merged.push(item)

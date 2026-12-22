@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
-import { digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
+import { acknowledgeReply, digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
 import {
   employeeConversationFromSearch,
   employeeConversationNeedsSnapshot,
@@ -86,11 +86,47 @@ export function useEmployeeWorkspace(username: string) {
     if (!persist) return
     try { window.localStorage.setItem(readStorageKey, JSON.stringify(next)) } catch { /* 隐私模式或配额不足不影响本次阅读 */ }
   }, [readStorageKey])
+  // Keep the newest visible receipt pending across network failures. A delayed list response
+  // cannot roll the local marker back while a newer receipt is in flight.
+  const pendingReads = useRef(new Map<string, string>())
+  const writingReads = useRef(new Set<string>())
+  const flushRead = useCallback(async (id: string) => {
+    if (writingReads.current.has(id)) return
+    writingReads.current.add(id)
+    try {
+      while (pendingReads.current.has(id)) {
+        const messageId = pendingReads.current.get(id)!
+        const result = await acknowledgeReply(id, messageId)
+        if (pendingReads.current.get(id) !== messageId) continue
+        pendingReads.current.delete(id)
+        if (result.readReplyId !== messageId && positionsRef.current[id] === messageId) {
+          commitPositions({ ...positionsRef.current, [id]: result.readReplyId }, true)
+        }
+      }
+    } catch { /* retry with the next successful workspace refresh */ }
+    finally { writingReads.current.delete(id) }
+  }, [commitPositions])
+  const reportRead = useCallback((id: string, messageId: string) => {
+    readVersionsRef.current.set(id, (readVersionsRef.current.get(id) ?? 0) + 1)
+    commitPositions({ ...positionsRef.current, [id]: messageId }, true)
+    pendingReads.current.set(id, messageId)
+    void flushRead(id)
+  }, [commitPositions, flushRead])
   const ensurePositions = useCallback((items: DigitalEmployeeConversation[]) => {
     if (!positionsInitializedRef.current) return
-    const next = ensureEmployeeReadPositions(positionsRef.current, items)
-    if (next !== positionsRef.current) commitPositions(next)
-  }, [commitPositions])
+    const current = positionsRef.current
+    let next = ensureEmployeeReadPositions(current, items)
+    for (const item of items) {
+      const { id, readReplyId } = item
+      if (pendingReads.current.has(id)) { void flushRead(id); continue }
+      if (!readReplyId || current[id] === readReplyId) continue
+      if (current[id] && current[id] === item.lastReplyId) continue
+      if (next === current) next = { ...current }
+      next[id] = readReplyId
+      readVersionsRef.current.set(id, (readVersionsRef.current.get(id) ?? 0) + 1)
+    }
+    if (next !== current) commitPositions(next, true)
+  }, [commitPositions, flushRead])
 
   const conversationVersionsRef = useRef(new Map<string, number>())
   const touchConversation = useCallback((id: string) => {
@@ -165,7 +201,7 @@ export function useEmployeeWorkspace(username: string) {
       if (!positionsInitializedRef.current) {
         let stored: string | null = null
         try { stored = window.localStorage.getItem(readStorageKey) } catch { /* 无法读取时从当前历史位置开始 */ }
-        commitPositions(initialPositions(nextConversations, stored))
+        commitPositions(initialPositions(nextConversations, stored), true)
         positionsInitializedRef.current = true
       } else ensurePositions(nextConversations)
 
@@ -265,6 +301,7 @@ export function useEmployeeWorkspace(username: string) {
     commitPositions,
     ensurePositions,
     readVersionsRef,
+    reportRead,
     conversationVersionsRef,
     touchConversation,
     saveConversation,

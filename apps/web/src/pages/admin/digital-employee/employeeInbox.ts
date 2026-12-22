@@ -8,7 +8,7 @@ export function initialPositions(conversations: DigitalEmployeeConversation[], s
   try { previous = stored && JSON.parse(stored) } catch { /* 损坏的记录从当前列表重新开始 */ }
   const known = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous as ReadPositions : null
   return Object.fromEntries(conversations.map(item => [item.id,
-    known ? (typeof known[item.id] === 'string' ? known[item.id] : '') : item.lastReplyId ?? '',
+    item.readReplyId ?? (known ? (typeof known[item.id] === 'string' ? known[item.id] : '') : item.lastReplyId ?? ''),
   ]))
 }
 

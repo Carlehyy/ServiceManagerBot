@@ -128,6 +128,8 @@
 
 ### 灵动岛
 
+`lib/island.ts` 维护同账号 WebSocket 订阅和重连。变更提示只唤醒 `useEmployeeStream` 串行读取会话列表和事件。已读位置由 `useEmployeeWorkspace` 按实际可见回复上报，服务端只向前推进。窗口、选中会话和输入草稿保留在本端。
+
 桌面托盘和调色板共用 IslandUpdateDialog。桌面主进程负责检查、校验、安装与重启，网页仅展示状态和发送操作。助手思考时禁用立即重启。
 
 账户菜单的「意见反馈」与「退出登录」之间是「灵动岛」，两种角色都能打开 `components/IslandDialog.tsx` 复制安装命令。桌面程序在 `apps/island/`，只有平台成员可使用数字员工。桌面壳 `IslandDesk.tsx` 管理拖动定位、贴边样式、缩放手势、双击收放、助手状态轮播、托盘隐藏入口和独立皮肤，复用 `DigitalEmployeePage`，不另存助手或对话。事件读取由 `lib/island.ts` 优先使用 WebSocket，服务端 `http/island.ts` 每帧复用数字员工事件路由授权。

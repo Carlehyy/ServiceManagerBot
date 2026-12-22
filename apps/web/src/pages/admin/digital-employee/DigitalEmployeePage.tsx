@@ -1,3 +1,4 @@
+import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
 import { EmployeeRail } from './EmployeeRail'
@@ -38,7 +39,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   useEffect(() => {
     if (!island) return
     window.dispatchEvent(new CustomEvent('island:status', { detail: islandActivity(agents, conversations) }))
-  }, [agents, conversations])
+    const unread = conversations.some(item => !item.archived && hasUnread(item, positions))
+    window.dispatchEvent(new CustomEvent('island:unread', { detail: unread }))
+  }, [agents, conversations, positions])
 
   const [fileRevision, refreshFiles] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -88,7 +91,6 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     for (const notice of stream.notices) {
       if (shownNoticeKeysRef.current.has(notice.key)) continue
       shownNoticeKeysRef.current.add(notice.key)
-      if (island) window.dispatchEvent(new Event('island:notice'))
       toast(employeeNoticeText(notice), {
         action: {
           label: '查看',

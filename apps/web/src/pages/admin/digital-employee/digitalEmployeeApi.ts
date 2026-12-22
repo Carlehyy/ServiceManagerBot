@@ -37,6 +37,8 @@ export interface DigitalEmployeeConversation {
   /** 列表附带的短摘要和最近一条已结束的助手回复；创建、发送接口不一定附带。 */
   preview?: string
   lastReplyId?: string
+  readReplyId?: string
+  queueStamp?: string
 }
 
 export interface DigitalEmployeeMessage {
@@ -137,7 +139,11 @@ export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): P
   return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
 }
 
-export function sendDigitalEmployeeMessage(id: string, input: QueueItem & { mode?: QueueMode; resume?: string }): Promise<{ queue?: QueueItem[]; message?: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
+export function acknowledgeReply(id: string, readReplyId: string): Promise<{ readReplyId: string }> {
+  return api('PATCH', conversationPath(id), { readReplyId })
+}
+
+export function sendDigitalEmployeeMessage(id: string, input: QueueItem & { mode?: QueueMode; resume?: string; replyId?: string }): Promise<{ queue?: QueueItem[]; message?: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
   return api('POST', `${conversationPath(id)}/messages`, input)
 }
 
@@ -188,8 +194,9 @@ export function answerDigitalEmployeeAsk(id: string, askId: string, answers: str
   return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers })
 }
 
-export function cancelDigitalEmployeeConversation(id: string): Promise<{ ok: true }> {
-  return api('POST', `${conversationPath(id)}/cancel`)
+export function cancelDigitalEmployeeConversation(id: string, replyId?: string): Promise<{ ok: true }> {
+  const url = `${conversationPath(id)}/cancel`
+  return replyId ? api('POST', url, { replyId }) : api('POST', url)
 }
 
 /** 重命名：只改标题，不动更新时间与列表排序。空白或超过 120 个字符由服务端拒绝。 */
