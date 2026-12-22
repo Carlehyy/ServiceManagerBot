@@ -477,9 +477,11 @@ describe('对话区', () => {
       const { ConversationView: DesktopChat } = await vi.importActual<typeof import('./DigitalEmployeeView')>('./DigitalEmployeeView')
       const html = renderToStaticMarkup(createElement(DesktopChat, {
         ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [],
-        draft: '', onCreate: noop, onModel: async () => {}, onHistory: noop,
+        draft: '', onCreate: noop, onModel: async () => {}, onHistory: noop, onBack: noop,
       }))
-      expect(html).toContain('aria-label="会话操作"')
+      const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+      expect(header.match(/aria-label="返回助手列表"/g)).toHaveLength(1)
+      expect(header).toMatch(/<h2[\s\S]*aria-label="返回助手列表"[\s\S]*aria-label="会话操作"/)
       expect(html).not.toMatch(/本次会话目录|切换模型|新建会话|展开会话记录|收起会话记录/)
     } finally { vi.doUnmock('@/lib/island') }
   })

@@ -543,6 +543,10 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived || savingModel
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onRename || onDelete)
+  const backButton = onBack && (
+    <Button type="button" variant="ghost" size={island ? 'icon-sm' : 'icon-lg'} className="lg:hidden"
+      aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>
+  )
   const modelName = modelLabel(conversation?.model || agent?.defaultModel || '助手默认')
 
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
@@ -553,7 +557,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
       !island && stacked && '@max-[640px]:h-auto @max-[640px]:flex-col @max-[640px]:items-stretch @max-[640px]:gap-1 @max-[640px]:py-1',
     )}>
       <div className={cn('flex min-w-0 flex-1 items-center gap-2', !island && !stacked && '@max-[480px]:flex-none', !island && stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
-        {onBack && <Button type="button" variant="ghost" size="icon-lg" className="lg:hidden" aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>}
+        {!island && backButton}
         {agent && <EmployeeAvatar agent={agent} size="default" />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -565,6 +569,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </div>
       </div>
       <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[640px]:self-end')}>
+        {island && backButton}
         {(island || actions) && <DropdownMenu onOpenChange={open => { if (!open) setModelsOpen(false) }}>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
