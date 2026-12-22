@@ -16,4 +16,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: npm --prefix apps/island ci --ignore-scripts --no-audit --no-fund
-      - run: node scripts/island-windows-upgrade.mjs
+      # Start Windows PowerShell 5.1 with its own system modules, independent of the pwsh runner.
+      - shell: cmd
+        run: |
+          set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
+          powershell.exe -NoProfile -Command "Get-Command Get-FileHash,Expand-Archive -ErrorAction Stop" || exit /b 1
+          node scripts/island-windows-upgrade.mjs
