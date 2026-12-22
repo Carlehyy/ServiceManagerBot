@@ -33,3 +33,21 @@ module.exports.resize = function resize(area, b, edge, dx, dy) {
   const height = Math.min(maxHeight, Math.max(440, b.height + (north ? -dy : edge.includes('s') ? dy : 0)))
   return { x: west ? right - width : b.x, y: north ? bottom - height : b.y, width, height }
 }
+
+// Damped step response. Compress overshoot in DIP so tall windows only bounce a few pixels.
+module.exports.spring = function spring(area, from, to, t) {
+  if (t <= 0) return from
+  if (t >= 1) return to
+  const progress = 1 - (1 - t) ** 2 * (1 + 2 * t) * Math.cos(2.12 * t)
+  function axis(origin, available, start, length, end, target, limit) {
+    const delta = target - length
+    const travel = progress <= 1 ? delta * progress : delta + limit * Math.tanh(delta * (progress - 1) / limit)
+    const size = Math.min(available, Math.round(length + travel))
+    // Use the same fraction for the origin and extent to keep a shared edge stationary.
+    const offset = Math.round(start + (end - start) * (delta ? (size - length) / delta : Math.min(1, progress)))
+    return [Math.max(origin, Math.min(origin + available - size, offset)), size]
+  }
+  const [x, width] = axis(area.x, area.width, from.x, from.width, to.x, to.width, 6)
+  const [y, height] = axis(area.y, area.height, from.y, from.height, to.y, to.height, to.height <= 48 ? 4 : 10)
+  return { x, y, width, height }
+}

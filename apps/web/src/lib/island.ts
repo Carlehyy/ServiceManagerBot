@@ -1,6 +1,6 @@
 export const island = typeof window === 'undefined' ? undefined : (window as Window & {
   smbotIsland?: {
-    resize: (open: boolean) => void
+    resize: (open: boolean, animate?: boolean) => void
     hide?: () => void
     quit?: () => void
     drag?: (phase: 'start' | 'move' | 'end', x: number, y: number) => void

@@ -14,10 +14,11 @@ async function desktop(noTray = false) {
   const tray = new EventEmitter()
   const empty = () => {}
   const page = Object.assign(new EventEmitter(), {
-    session: { setPermissionRequestHandler: empty }, setWindowOpenHandler: empty, send: empty,
+    getURL: () => 'https://test.example/digital-employee', session: { setPermissionRequestHandler: empty }, setWindowOpenHandler: empty, send: empty,
   })
   Object.assign(win, {
-    webContents: page, setBounds: empty, setSkipTaskbar: value => { win.skipTaskbar = value },
+    isVisible: () => win.visible, getBounds: () => win.bounds, setBounds: b => { win.bounds = b },
+    webContents: page, setSkipTaskbar: value => { win.skipTaskbar = value },
     show: () => { win.visible = true }, hide: () => { win.visible = false },
     isMinimized: () => false, focus: empty, minimize: () => { win.minimized = true },
     loadURL: async () => { win.emit('ready-to-show') },
@@ -43,14 +44,21 @@ async function desktop(noTray = false) {
     readFileSync: () => 'https://test.example', writeFileSync: (file, value) => files.set(file, value),
     existsSync: file => files.has(file), unlinkSync: file => files.delete(file),
   }
+  let now = 0
+  const timers = new Set()
+  const tick = ms => {
+    now += ms
+    for (const fn of [...timers]) { timers.delete(fn); fn() }
+  }
   vm.runInNewContext(readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), {
     require: name => name === 'electron' ? electron : name === 'node:fs' ? fs : require(name),
     process: { platform: 'win32', argv: ['--background'], execPath: 'electron.exe' },
     __dirname: '/app/build', __filename: '/app/build/main.cjs', URL, Buffer, placement,
+    performance: { now: () => now }, setTimeout: fn => { timers.add(fn); return fn }, clearTimeout: fn => timers.delete(fn),
     setInterval: empty, fetch: () => new Promise(empty), release: { target: 'win32-x64' }, AbortSignal,
   })
   await Promise.resolve()
-  return { win, app, tray, files }
+  return { win, app, tray, files, tick, send: (...args) => electron.ipcMain.emit('island', {}, ...args) }
 }
 
 test('后台启动、托盘唤起、关闭隐藏和显式退出', async () => {
@@ -64,7 +72,7 @@ test('后台启动、托盘唤起、关闭隐藏和显式退出', async () => {
   assert.equal(win.visible, false)
   app.emit('second-instance')
   assert.equal(win.visible, true)
-  tray.menu.find(i => i.label === '退出灵动岛').click()
+  tray.menu.find(i => i.label?.startsWith('退出灵动岛')).click()
   close()
   assert.equal(prevented, 1)
 })
@@ -86,4 +94,27 @@ test('没有托盘时仍可从任务栏恢复', async () => {
   assert.equal(win.visible, true)
   win.emit('close', { preventDefault() {} })
   assert.equal(win.minimized, true)
+})
+
+test('慢帧不跳过收起，反向展开、托盘恢复及关闭动态效果均取消旧动画', async () => {
+  const { win, tray, send, tick } = await desktop()
+  tray.emit('click')
+  const card = win.getBounds()
+  send('fold', true)
+  tick(500)
+  assert.ok(win.bounds.height < card.height && win.bounds.height > 600)
+  for (let i = 0; i < 6; i++) tick(16)
+  const mid = win.bounds.height
+  send('expand', true)
+  tick(16)
+  assert.ok(win.bounds.height > mid && win.bounds.height < card.height)
+  for (let i = 0; i < 30; i++) tick(16)
+  assert.deepEqual(win.bounds, card)
+  send('fold', true)
+  tick(16)
+  tray.emit('click')
+  tick(500)
+  assert.deepEqual(win.bounds, card)
+  send('fold', false)
+  assert.equal(win.bounds.height, 48)
 })

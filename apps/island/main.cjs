@@ -47,7 +47,7 @@ else app.whenReady().then(() => {
   writeFileSync(preload, `
     const { contextBridge, ipcRenderer } = require('electron')
     contextBridge.exposeInMainWorld('smbotIsland', {
-      resize: open => ipcRenderer.send('island', open === true ? 'expand' : 'fold'),
+      resize: (open, animate) => ipcRenderer.send('island', open === true ? 'expand' : 'fold', animate === true),
       hide: () => ipcRenderer.send('island', 'hide'),
       quit: () => ipcRenderer.send('island', 'hide'),
       drag: (phase, x, y) => ipcRenderer.send('island', phase, x, y),
@@ -94,13 +94,32 @@ else app.whenReady().then(() => {
     }
   } catch { /* first launch */ }
 
-  function position(open) {
+  let frame
+  function stopMotion() {
+    if (frame !== undefined) clearTimeout(frame)
+    frame = undefined
+  }
+  function position(open, animate = false) {
+    stopMotion()
     drag = undefined
     expanded = open
     const display = anchor ? screen.getDisplayNearestPoint(anchor) : screen.getPrimaryDisplay()
     const next = placement(display.workArea, anchor, open, size)
     anchor = next.anchor
-    win.setBounds(next.bounds)
+    if (!animate || !win.isVisible()) return win.setBounds(next.bounds)
+    const from = win.getBounds()
+    const duration = open ? 390 : 330
+    let last = performance.now()
+    let elapsed = 0
+    function tick() {
+      // Native window resizing can block during the first paint. Never skip the whole transition.
+      const now = performance.now()
+      elapsed += Math.min(now - last, 24)
+      last = now
+      win.setBounds(placement.spring(display.workArea, from, next.bounds, elapsed / duration))
+      frame = elapsed < duration ? setTimeout(tick, Math.max(1, 16 - (performance.now() - now))) : undefined
+    }
+    frame = setTimeout(tick, 16)
   }
   function savePosition() {
     try { writeFileSync(positionFile, JSON.stringify({ ...anchor, size })) } catch { /* keep the in-memory position */ }
@@ -117,7 +136,7 @@ else app.whenReady().then(() => {
     win.hide()
     const hint = path.join(profile, 'tray-hint')
     if (windows && !existsSync(hint)) {
-      tray.displayBalloon({ title: '灵动岛仍在运行', content: '点击任务栏右侧的灵动岛图标即可重新打开。' })
+      tray.displayBalloon({ title: '灵动岛仍在运行', content: '点击任务栏右侧托盘图标即可恢复。彻底退出后，在开始菜单搜索“灵动岛”。' })
       try { writeFileSync(hint, '') } catch { /* optional hint */ }
     }
   }
@@ -159,7 +178,7 @@ else app.whenReady().then(() => {
         },
       }] : []),
       { type: 'separator' },
-      { label: '退出灵动岛', click: () => app.quit() },
+      { label: windows ? '退出灵动岛（可从开始菜单重开）' : '退出灵动岛', click: () => app.quit() },
     ]))
     if (windows) {
       win.setSkipTaskbar(true)
@@ -171,6 +190,7 @@ else app.whenReady().then(() => {
     win.setSkipTaskbar(false)
   }
   app.on('before-quit', () => { quitting = true })
+  win.on('closed', stopMotion)
   win.on('close', event => {
     if (!quitting) { event.preventDefault(); hide() }
   })
@@ -182,14 +202,19 @@ else app.whenReady().then(() => {
   ipcMain.on('island', (event, action, x, y) => {
     if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return
     if (action === 'hide' || action === 'quit') return hide()
-    if (action === 'expand' || action === 'fold') return position(action === 'expand')
+    if (action === 'expand' || action === 'fold') return position(action === 'expand', x === true)
     if (![x, y].every(v => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000)) return
     const edge = expanded && typeof action === 'string' && /^resize-(n|s|e|w|ne|nw|se|sw)$/.test(action) && action.slice(7)
     if (action === 'start' || edge) {
-      drag = { x, y, edge, bounds: win.getBounds(), area: screen.getDisplayNearestPoint(anchor).workArea }
+      drag = { x, y, edge, bounds: frame === undefined ? win.getBounds() : null, area: screen.getDisplayNearestPoint(anchor).workArea }
       return
     }
     if (!drag) return
+    if (action === 'move' && !drag.bounds) {
+      const gesture = drag
+      position(expanded)
+      drag = { ...gesture, bounds: win.getBounds() }
+    }
     if (action === 'move' && drag.edge) {
       const next = placement.resize(drag.area, drag.bounds, drag.edge, x - drag.x, y - drag.y)
       win.setBounds(next)

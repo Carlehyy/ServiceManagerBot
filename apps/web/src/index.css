@@ -528,6 +528,15 @@ body.island-folded [data-sonner-toaster] { display: none; }
 @keyframes island-pulse { to { transform: scaleY(.36); } }
 .island-unread { color: var(--island-highlight); }
 .island-content { animation: island-reveal 200ms cubic-bezier(.22,1,.36,1); }
+[data-expanded="false"] > .island-content { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .island-opening .island-content { animation-delay: 125ms; animation-fill-mode: backwards; }
+  .island-closing > .island-content { display: block; animation: island-dismiss 105ms ease-out forwards; }
+}
+@keyframes island-dismiss {
+  from { opacity: 1; }
+  to { opacity: 0; display: none; transform: translateY(-6px); }
+}
 @keyframes island-reveal { from { opacity: 0; transform: translateY(-4px); } }
 .island-content > main { min-height: 100%; background: transparent; }
 .island-content > main > div:has([aria-label="切换主题"]) { display: none; }
@@ -553,7 +562,7 @@ body.island-folded [data-sonner-toaster] { display: none; }
 /* Clip portals and composited animation layers to the same silhouette as the frame. */
 :root[data-island] { background: transparent; }
 :root[data-island] body { --island-radius: 1.65rem; clip-path: inset(0 round var(--island-radius)); }
-:root[data-island] body.island-folded { --island-radius: 100vmax; }
+:root[data-island] body.island-folded { --island-radius: 24px; }
 .island-edge { position: absolute; touch-action: none; user-select: none; z-index: 2; }
 .island-edge[data-edge^="n"] { top: 0; }
 .island-edge[data-edge^="s"] { bottom: 0; }

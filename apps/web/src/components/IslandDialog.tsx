@@ -41,7 +41,7 @@ export function IslandDialog({ close, trigger }: { close: () => void; trigger: H
     <DialogContent className="max-h-[90dvh] overflow-y-auto" onCloseAutoFocus={e => { e.preventDefault(); trigger?.focus() }}>
       <DialogHeader>
         <DialogTitle>安装灵动岛</DialogTitle>
-        <DialogDescription>拖动灵动岛可调整位置，点击展开数字员工。关闭后从系统托盘重新打开。Windows 默认登录后启动，可在托盘菜单中关闭。</DialogDescription>
+        <DialogDescription>点击胶囊展开数字员工，拖动标题调整位置。点击 × 只是隐藏，可从系统托盘或菜单栏恢复。</DialogDescription>
       </DialogHeader>
       <Select value={target} onValueChange={value => { setCommand(null); select(value) }}>
         <SelectTrigger aria-label="安装系统" className="w-full"><SelectValue /></SelectTrigger>
@@ -49,6 +49,11 @@ export function IslandDialog({ close, trigger }: { close: () => void; trigger: H
           {Object.entries(targets).map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
         </SelectContent>
       </Select>
+      <p className="text-sm text-muted-foreground">
+        {target === 'win32-x64' ? '彻底退出后，按 Win 键搜索“灵动岛”，或双击桌面上的 SMBot-Island。Windows 默认登录后后台启动，可在托盘菜单中关闭。'
+          : target === 'linux-x64' ? '彻底退出后，在应用程序菜单搜索 SMBot Island。'
+            : '彻底退出后，双击桌面上的 SMBot-Island.command。'}
+      </p>
       {command === null ? <Skeleton className="h-24" /> : command ? <>
         <p className="text-sm">在能访问此平台的电脑上打开{target === 'win32-x64' ? ' PowerShell' : '终端'}，粘贴命令并运行，然后用平台成员账号登录。</p>
         <Textarea aria-label="安装命令" className="max-h-40" readOnly rows={5} value={command} onFocus={event => event.target.select()} />

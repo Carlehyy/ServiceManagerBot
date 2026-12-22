@@ -27,6 +27,8 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
   const [unread, setUnread] = useState(false)
   const start = useRef<{ x: number; y: number } | null>(null)
   const moved = useRef(false)
+  const animate = useRef(false)
+  const shell = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
     document.documentElement.dataset.island = skin
@@ -52,7 +54,10 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
   }, [expanded, label])
   useLayoutEffect(() => {
     document.body.classList.toggle('island-folded', !expanded)
-    island?.resize(expanded)
+    shell.current?.classList.toggle('island-opening', expanded && animate.current)
+    shell.current?.classList.toggle('island-closing', !expanded && animate.current)
+    island?.resize(expanded, animate.current)
+    animate.current = false
   }, [expanded])
   useLayoutEffect(() => () => {
     document.body.classList.remove('island-folded')
@@ -83,8 +88,12 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
   const replying = label.endsWith(' · 回复中')
   const light = replying ? 'replying' : unread ? 'notice' : expanded ? 'open' : 'idle'
   const title = expanded ? '灵动岛' : label
-  const fold = () => { setUnread(false); setExpanded(!expanded) }
-  return <div className="island-shell flex h-dvh flex-col overflow-hidden" data-expanded={expanded}>
+  const fold = () => {
+    animate.current = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    setUnread(false)
+    setExpanded(!expanded)
+  }
+  return <div ref={shell} className="island-shell flex h-dvh flex-col overflow-hidden" data-expanded={expanded}>
     <span key={light} aria-hidden="true" className="island-light" data-light={light} />
     <div className="island-toolbar flex shrink-0 items-center gap-1">
       <Button type="button" variant="ghost" className="island-handle min-w-0 flex-1 justify-start"
@@ -120,7 +129,7 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
           onClick={island?.hide ?? fold}><X /></Button>
       </>}
     </div>
-    <div hidden={!expanded} className="island-content min-h-0 flex-1 overflow-auto">{children}</div>
+    <div inert={!expanded} className="island-content min-h-0 flex-1 overflow-auto">{children}</div>
     {expanded && island?.resizeStart && ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'].map(edge =>
       <span key={edge} aria-hidden="true" className="island-edge" data-edge={edge} title="拖动调整窗口大小"
         onPointerDown={begin} onPointerMove={move} onLostPointerCapture={finish} />)}
