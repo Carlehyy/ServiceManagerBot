@@ -33,11 +33,13 @@ trap - EXIT
 ln -sfn "$tmp/start" "$root/start"
 if [ "$(uname)" = Darwin ]; then
 mkdir -p "$HOME/Desktop"
-printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/share/smbot-island/start"' > "$HOME/Desktop/SMBot-Island.command"
-chmod 700 "$HOME/Desktop/SMBot-Island.command"
+printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/share/smbot-island/start"' > "$HOME/Desktop/SMBot.command"
+chmod 700 "$HOME/Desktop/SMBot.command"
+old="$HOME/Desktop/SMBot-Island.command"
+if [ -f "$old" ] && cmp -s "$old" "$HOME/Desktop/SMBot.command"; then rm "$old"; fi
 else
   mkdir -p "$HOME/.local/share/applications"
-  printf '[Desktop Entry]\nName=SMBot Island\nType=Application\nExec="%s/start"\n' "$root" > "$HOME/.local/share/applications/smbot-island.desktop"
+  printf '[Desktop Entry]\nName=SMBot\nType=Application\nExec="%s/start"\n' "$root" > "$HOME/.local/share/applications/smbot-island.desktop"
 fi
 if [ "${2:-}" != update ]; then
   nohup "$tmp/start" >/dev/null 2>&1 &

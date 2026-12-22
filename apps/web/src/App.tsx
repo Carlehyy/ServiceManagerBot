@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { IslandDialog } from '@/components/IslandDialog'
 import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
@@ -183,6 +184,18 @@ export function App() {
       if (!href) return
       const url = new URL(href, window.location.href)
       if (url.origin !== window.location.origin) return
+      if (island && url.pathname === '/assistants') {
+        event.preventDefault()
+        const fallback = () => toast.error('无法打开浏览器，请在平台进入助手管理', {
+          action: { label: '复制地址', onClick: () => { void navigator.clipboard.writeText(url.href).catch(() => toast.error('复制失败')) } },
+        })
+        if (!island.assistants) return fallback()
+        void island.assistants(url.hash).then(ok => {
+          if (ok) toast.success('已在浏览器打开助手管理')
+          else fallback()
+        }, fallback)
+        return
+      }
       // 只接管现行路由与已退役的旧路由，其余路径交给浏览器整页跳转。
       if (!isManagedPath(url.pathname)) return
       // 同页锚点交给浏览器原生滚动；其余站内链接一律接管（落点与当前一致时不新增历史记录，也不整页刷新）。

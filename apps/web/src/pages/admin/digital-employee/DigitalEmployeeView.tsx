@@ -531,6 +531,12 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           ? '助手正在回复，你可以先写好下一条'
           : `给 ${agent.name} 发送消息`
 
+  // Let the dropdown release its focus trap before a modal takes keyboard focus.
+  const afterMenu = useRef<(() => void) | null>(null)
+  const openDialog = (action: () => void) => {
+    if (island) afterMenu.current = action
+    else action()
+  }
   const [modelsOpen, setModelsOpen] = useState(false)
   const [savingModel, setSavingModel] = useState(false)
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
@@ -563,7 +569,14 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className={island ? 'w-60 max-w-[85vw]' : undefined} collisionPadding={12}>
+          <DropdownMenuContent align="end" className={island ? 'w-60 max-w-[85vw]' : undefined} collisionPadding={12}
+            onCloseAutoFocus={event => {
+              const action = afterMenu.current
+              if (!action) return
+              event.preventDefault()
+              afterMenu.current = null
+              action()
+            }}>
             {modelsOpen && canPick ? <>
               <DropdownMenuItem onSelect={event => { event.preventDefault(); setModelsOpen(false) }}><ArrowLeft />返回会话操作</DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -574,7 +587,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
             </> : <>
               {island && <>
                 {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
-                {onHistory && <DropdownMenuItem onSelect={onHistory}><Clock />会话记录</DropdownMenuItem>}
+                {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
                 {canPick && <DropdownMenuItem disabled={modelDisabled} title={modelName} onSelect={event => { event.preventDefault(); setModelsOpen(true) }}>
                   <Cpu />切换模型<span className="ml-auto min-w-0 max-w-[55%] truncate text-xs text-muted-foreground">{modelName}</span>
                 </DropdownMenuItem>}
@@ -582,9 +595,9 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
               </>}
               {actions && <>
                 {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
-                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />导出完整会话 (JSON)</DropdownMenuItem>
-                {onRename && <DropdownMenuItem disabled={managing} onSelect={onRename}><Pencil />重命名</DropdownMenuItem>}
-                {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />{island ? '导出会话' : '导出完整会话 (JSON)'}</DropdownMenuItem>
+                {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名</DropdownMenuItem>}
+                {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</DropdownMenuItem>}
               </>}
             </>}
           </DropdownMenuContent>

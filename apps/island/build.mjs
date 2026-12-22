@@ -28,8 +28,7 @@ const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const main = [
   'const release = ' + JSON.stringify({ version, pub, target }),
   'const placement = ' + placement.toString(),
-  'placement.resize = ' + placement.resize.toString(),
-  'placement.spring = ' + placement.spring.toString(),
+  ...Object.entries(placement).map(([key, fn]) => 'placement.' + key + ' = ' + fn.toString()),
   read('main.cjs'),
 ].join('\n')
 writeFileSync(dir + 'main.cjs', main)

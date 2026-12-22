@@ -1,3 +1,4 @@
+import { island } from '@/lib/island'
 import { AgentMenu, RowMenu } from './EmployeeMenu'
 import { exportConversation } from './employeeExport'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
@@ -116,7 +117,7 @@ function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: Employ
   if (block) return <Badge variant="destructive-light">{block === 'disabled' ? '已停用' : '离线'}</Badge>
   return <>
     {item.waiting && <Badge variant="warning-light">待答</Badge>}
-    {item.running && <Badge variant="outline">运行中</Badge>}
+    {item.running && (island ? <Badge variant="info-light"><Spinner />思考中</Badge> : <Badge variant="outline">运行中</Badge>)}
   </>
 }
 
@@ -205,7 +206,7 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                 <DropdownMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onRename?.(conversation)}>重命名会话</DropdownMenuItem>
                 <DropdownMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? '恢复会话' : '归档会话'}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}>导出会话 (JSON)</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}>{island ? '导出会话' : '导出会话 (JSON)'}</DropdownMenuItem>
               </>}>
                 <Button type="button" variant={current ? 'secondary' : 'ghost'}
                   className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1', unread && 'employee-unread')}

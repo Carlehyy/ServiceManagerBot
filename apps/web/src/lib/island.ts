@@ -1,6 +1,9 @@
 export const island = typeof window === 'undefined' ? undefined : (window as Window & {
   smbotIsland?: {
     resize: (open: boolean, animate?: boolean) => void
+    assistants?: (section: string) => Promise<boolean>
+    onExport?: (callback: (state: string) => void) => () => void
+    onDock?: (callback: (edges: string) => void) => () => void
     hide?: () => void
     quit?: () => void
     drag?: (phase: 'start' | 'move' | 'end', x: number, y: number) => void
@@ -62,4 +65,17 @@ export async function readIslandEvents<T>(id: string, after: string, signal?: Ab
     if (connection.readyState === WebSocket.OPEN) send()
     else connection.addEventListener('open', send, { once: true })
   })
+}
+
+export type IslandActivity = { id: string; name: string; thinking: boolean }[]
+
+export function islandActivity(agents: { id: string; name: string }[], conversations: { agentId: string; status: string }[]): IslandActivity {
+  const running = new Set<string>()
+  const waiting = new Set<string>()
+  for (const entry of conversations) {
+    if (entry.status === 'running') running.add(entry.agentId)
+    if (entry.status === 'waiting_input') waiting.add(entry.agentId)
+  }
+  return agents.filter(a => running.has(a.id) || waiting.has(a.id))
+    .map(({ id, name }) => ({ id, name, thinking: running.has(id) }))
 }

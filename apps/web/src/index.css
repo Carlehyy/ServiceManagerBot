@@ -430,7 +430,7 @@ body.island-folded [data-sonner-toaster] { display: none; }
 .island-shell {
   isolation: isolate;
   position: relative;
-  border-radius: var(--island-radius);
+  border-radius: var(--island-corners);
   background: var(--island-surface);
   border: 1px solid var(--island-rim);
   box-shadow: inset 0 1px var(--island-glow);
@@ -561,7 +561,7 @@ body.island-folded [data-sonner-toaster] { display: none; }
 
 /* Clip portals and composited animation layers to the same silhouette as the frame. */
 :root[data-island] { background: transparent; }
-:root[data-island] body { --island-radius: 1.65rem; clip-path: inset(0 round var(--island-radius)); }
+:root[data-island] body { --island-radius: 26px; }
 :root[data-island] body.island-folded { --island-radius: 24px; }
 .island-edge { position: absolute; touch-action: none; user-select: none; z-index: 2; }
 .island-edge[data-edge^="n"] { top: 0; }
@@ -584,3 +584,34 @@ body.island-folded [data-sonner-toaster] { display: none; }
   opacity: .55;
 }
 .island-edge[data-edge="se"]:hover::after { opacity: 1; }
+
+/* SMBot uses the same corner geometry as the Windows hit region. */
+:root[data-island] body {
+  --island-curve: var(--island-radius);
+  --island-corners: var(--island-tl,var(--island-curve)) var(--island-tr,var(--island-curve)) var(--island-br,var(--island-curve)) var(--island-bl,var(--island-curve));
+  clip-path: inset(0 round var(--island-corners));
+}
+body[data-dock*="l"] { --island-tl: 0px; --island-bl: 0px; }
+body[data-dock*="r"] { --island-tr: 0px; --island-br: 0px; }
+body[data-dock*="t"] { --island-tl: 0px; --island-tr: 0px; }
+body[data-dock*="b"] { --island-bl: 0px; --island-br: 0px; }
+.island-shell[data-expanded="false"] .island-handle { gap: 7px; padding-inline: 5px; }
+.island-handle > * { pointer-events: none; }
+.island-count, .island-cat { color: var(--island-highlight); }
+.island-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.island-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.island-handle .island-cat { width: 60px; height: 32px; overflow: visible; }
+.cat-face { stroke: var(--background); }
+.cat-patch { fill: var(--background); opacity: .32; }
+.cat-tail { transform-origin: 45px 27px; }
+.cat-breath { transform-origin: 36px 30px; }
+@media (prefers-reduced-motion: no-preference) {
+  .island-ticker { animation: island-rise 380ms cubic-bezier(.22,1,.36,1); }
+  .cat-breath { animation: cat-breathe 3.2s ease-in-out infinite alternate; }
+  .cat-tail { animation: cat-flick 4.8s ease-in-out infinite; }
+  .cat-dream { animation: cat-dream 3.2s ease-in-out infinite; }
+}
+@keyframes island-rise { from { transform: translateY(85%); opacity: 0; } }
+@keyframes cat-breathe { to { transform: scale(1.04,.84); } }
+@keyframes cat-flick { 0%, 55%, 100% { transform: rotate(0); } 68% { transform: rotate(-16deg); } 83% { transform: rotate(5deg); } }
+@keyframes cat-dream { from { opacity: 0; transform: translate(-4px,4px); } 55% { opacity: .9; } to { opacity: 0; transform: translate(3px,-4px); } }

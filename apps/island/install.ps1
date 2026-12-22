@@ -16,15 +16,27 @@ $zip=Join-Path $dir 'runtime.zip'
 Expand-Archive -Path $zip -DestinationPath $dir
 Remove-Item $zip
 Set-Content -Encoding Ascii -Path (Join-Path $dir 'origin') -Value $origin
-$exe=Join-Path $dir 'electron.exe'
+Rename-Item -LiteralPath (Join-Path $dir 'electron.exe') -NewName 'SMBot.exe'
+$exe=Join-Path $dir 'SMBot.exe'
 $arguments='"'+(Join-Path $dir 'main.cjs')+'"'
 $shortcuts=New-Object -ComObject WScript.Shell
-function Set-IslandShortcut($folder,$name) {
-  $link=$shortcuts.CreateShortcut((Join-Path $folder $name))
+function Remove-LegacyShortcut($folder,$legacy) {
+  $old=Join-Path $folder $legacy
+  if (Test-Path -LiteralPath $old) {
+    $target=$shortcuts.CreateShortcut($old).TargetPath
+    if ($target.StartsWith(($root+'\build-'),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($target) -eq 'electron.exe') { Remove-Item -LiteralPath $old }
+  }
+}
+function Set-IslandShortcut($folder,$legacy) {
+  $link=$shortcuts.CreateShortcut((Join-Path $folder 'SMBot.lnk'))
+  if ($link.TargetPath -and !$link.TargetPath.StartsWith(($root+'\build-'),[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The SMBot shortcut already belongs to another application.'
+  }
   $link.TargetPath=$exe
   $link.Arguments=$arguments
   $link.WorkingDirectory=$dir
   $link.Save()
+  Remove-LegacyShortcut $folder $legacy
 }
 # Spell the Chinese app name with code points for Windows PowerShell 5.1 on non-UTF8 systems.
 $name=-join [char[]](0x7075,0x52A8,0x5C9B)
@@ -44,11 +56,12 @@ try {
 if (!(Test-Path (Join-Path $root 'startup-off'))) {
   try {
     $startup=[Environment]::GetFolderPath('Startup')
-    $auto=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startup 'SMBot-Island.lnk'))
+    $auto=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startup 'SMBot.lnk'))
     $auto.TargetPath=$exe
     $auto.Arguments=$arguments+' --background'
     $auto.WorkingDirectory=$dir
     $auto.Save()
+    Remove-LegacyShortcut $startup 'SMBot-Island.lnk'
   } catch { Write-Warning 'Startup shortcut unavailable. Please use the desktop shortcut.' }
 }
 if ($mode -ne 'update') { Start-Process -FilePath $exe -ArgumentList $arguments }

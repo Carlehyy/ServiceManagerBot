@@ -72,3 +72,33 @@ test('小屏边缘或中途反向收放不越界', () => {
     assert.ok(b.x >= -390 && b.x + b.width <= 0 && b.y >= 0 && b.y + b.height <= 580)
   }
 })
+
+test('拖到四边后贴合，在胶囊和卡片之间切换不会脱离边缘', () => {
+  for (const [x,y,edge] of [[-1594,200,'l'],[-460,200,'r'],[-800,31,'t'],[-800,310,'b'],[-455,316,'rb']]) {
+    const snap = place.snap(area, {x,y,width:450,height:704})
+    assert.equal(snap.edges, edge)
+    const folded = place(area,snap.anchor,false)
+    assert.equal(place.snap(area,folded.bounds,0).edges,edge)
+    assert.deepEqual(place(area,folded.anchor,true).bounds,snap.bounds)
+  }
+  assert.equal(place.snap(area,{x:-1500,y:50,width:232,height:48}).edges,'')
+})
+test('Windows 原生区域裁掉四角，右侧贴边时保留右侧两角', () => {
+  for (const edges of ['', 'r']) {
+    const mask = place.shape(232,48,edges)
+    const hit = (x,y) => mask.some(b => x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height)
+    for(const y of [0,47]) {
+      assert.equal(hit(0,y),false)
+      assert.equal(hit(231,y),edges==='r')
+      assert.ok(hit(116,y))
+    }
+    assert.ok(hit(0,24))
+  }
+})
+
+test('侧边中部的胶囊围绕中心展开，不跳到屏幕角落', () => {
+  const a = { x: 0, y: 30, width: 1920, height: 965 }
+  const b = place(a, {x:0, y:489}, true).bounds
+  assert.equal(b.y,161)
+  assert.equal(place.snap(a,b).anchor.y,489)
+})

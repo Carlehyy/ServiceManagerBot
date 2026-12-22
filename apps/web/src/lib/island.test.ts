@@ -47,3 +47,13 @@ it('WebSocket 超时以原游标回退 HTTP，冷却后重连', async () => {
     vi.resetModules()
   }
 })
+
+it('胶囊按助手汇总工作中的会话，忽略无权查看的助手，不把待回答显示为思考中', async () => {
+  const { islandActivity } = await import('./island')
+  const agents = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id }))
+  const work = ['b', 'a', 'a', 'unknown'].map(agentId => ({agentId, status: 'running'}))
+  expect(islandActivity(agents, [...work, {agentId:'c',status:'waiting_input'}])).toEqual([
+    { id:'a', name:'a', thinking:true }, { id:'b', name:'b', thinking:true }, { id:'c', name:'c', thinking:false },
+  ])
+  expect(islandActivity(agents, [{agentId:'a',status:'idle'}])).toEqual([])
+})

@@ -7,7 +7,8 @@ const { promisify } = require('node:util')
 const path = require('node:path')
 const origin = new URL(readFileSync(path.join(__dirname, 'origin'), 'utf8').trim()).origin
 if (!/^https?:\/\//.test(origin)) throw Error('Invalid platform')
-app.setName('SMBot Island')
+app.setName('SMBot')
+if (process.platform === 'win32') app.setAppUserModelId?.('SMBot')
 app.setPath('userData', path.join(path.dirname(__dirname), 'profile'))
 const installed = path.join(app.getPath('userData'), 'updated')
 let updating = false
@@ -48,6 +49,18 @@ else app.whenReady().then(() => {
     const { contextBridge, ipcRenderer } = require('electron')
     contextBridge.exposeInMainWorld('smbotIsland', {
       resize: (open, animate) => ipcRenderer.send('island', open === true ? 'expand' : 'fold', animate === true),
+      assistants: section => ipcRenderer.invoke('island-assistants', section),
+      onExport: callback => {
+        const listener = (_, state) => callback(state)
+        ipcRenderer.on('island-export', listener)
+        return () => ipcRenderer.removeListener('island-export', listener)
+      },
+      onDock: callback => {
+        const listener = (_, edges) => callback(edges)
+        ipcRenderer.on('island-dock', listener)
+        ipcRenderer.send('island', 'dock')
+        return () => ipcRenderer.removeListener('island-dock', listener)
+      },
       hide: () => ipcRenderer.send('island', 'hide'),
       quit: () => ipcRenderer.send('island', 'hide'),
       drag: (phase, x, y) => ipcRenderer.send('island', phase, x, y),
@@ -60,18 +73,25 @@ else app.whenReady().then(() => {
     })
   `)
   const win = new BrowserWindow({
-    show: false, frame: false, thickFrame: false, transparent: true, hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, resizable: false,
+    title: 'SMBot', show: false, frame: false, thickFrame: false, transparent: true, hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, resizable: false,
     webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
     { label: '灵动岛', submenu: [{ role: 'quit' }] },
     { role: 'editMenu' },
   ]) : null)
+  win.on('page-title-updated', event => event.preventDefault())
   const page = win.webContents
   page.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return
     if (!tray && input.control && input.key.toLowerCase() === 'q') app.quit()
     if (input.key === 'Escape' && !page.getURL().startsWith(origin + '/')) hide()
+  })
+  page.session.on?.('will-download', (_event, item, source) => {
+    if (source !== page || !item.getURL().startsWith('blob:' + origin + '/') || !item.getFilename().endsWith('.json')) return
+    item.once('done', (_e, state) => {
+      if (!win.isDestroyed()) page.send('island-export', state)
+    })
   })
   page.setWindowOpenHandler(() => ({ action: 'deny' }))
   page.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
@@ -82,7 +102,7 @@ else app.whenReady().then(() => {
   const profile = app.getPath('userData')
   const positionFile = path.join(profile, 'position.json')
   const startupOff = path.join(path.dirname(__dirname), 'startup-off')
-  const startupLink = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'SMBot-Island.lnk')
+  const startupLink = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'SMBot.lnk')
   let anchor, size, drag, tray
   let expanded = true
   let quitting = false
@@ -94,6 +114,23 @@ else app.whenReady().then(() => {
     }
   } catch { /* first launch */ }
 
+  let dock = ''
+  let regionKey
+  function applyBounds(bounds, area) {
+    const { edges } = placement.snap(area, bounds, 0)
+    win.setBounds(bounds)
+    if (edges !== dock) {
+      dock = edges
+      page.send('island-dock', edges)
+    }
+    const key = [bounds.width, bounds.height, edges].join(':')
+    if (windows && key !== regionKey && win.setShape) {
+      try {
+        win.setShape(placement.shape(bounds.width, bounds.height, edges))
+        regionKey = key
+      } catch { /* CSS clipping remains available on older Windows builds. */ }
+    }
+  }
   let frame
   function stopMotion() {
     if (frame !== undefined) clearTimeout(frame)
@@ -106,7 +143,7 @@ else app.whenReady().then(() => {
     const display = anchor ? screen.getDisplayNearestPoint(anchor) : screen.getPrimaryDisplay()
     const next = placement(display.workArea, anchor, open, size)
     anchor = next.anchor
-    if (!animate || !win.isVisible()) return win.setBounds(next.bounds)
+    if (!animate || !win.isVisible()) return applyBounds(next.bounds, display.workArea)
     const from = win.getBounds()
     const duration = open ? 390 : 330
     let last = performance.now()
@@ -116,7 +153,7 @@ else app.whenReady().then(() => {
       const now = performance.now()
       elapsed += Math.min(now - last, 24)
       last = now
-      win.setBounds(placement.spring(display.workArea, from, next.bounds, elapsed / duration))
+      applyBounds(placement.spring(display.workArea, from, next.bounds, elapsed / duration), display.workArea)
       frame = elapsed < duration ? setTimeout(tick, Math.max(1, 16 - (performance.now() - now))) : undefined
     }
     frame = setTimeout(tick, 16)
@@ -136,7 +173,7 @@ else app.whenReady().then(() => {
     win.hide()
     const hint = path.join(profile, 'tray-hint')
     if (windows && !existsSync(hint)) {
-      tray.displayBalloon({ title: '灵动岛仍在运行', content: '点击任务栏右侧托盘图标即可恢复。彻底退出后，在开始菜单搜索“灵动岛”。' })
+      tray.displayBalloon({ title: '灵动岛仍在运行', content: '点击任务栏右侧托盘图标即可恢复。彻底退出后，在开始菜单搜索“SMBot”。' })
       try { writeFileSync(hint, '') } catch { /* optional hint */ }
     }
   }
@@ -165,7 +202,7 @@ else app.whenReady().then(() => {
   }
   try {
     tray = new Tray(trayImage())
-    tray.setToolTip('灵动岛 · 数字员工')
+    tray.setToolTip('SMBot · 灵动岛')
     tray.on('click', restore)
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开灵动岛', click: restore },
@@ -197,10 +234,19 @@ else app.whenReady().then(() => {
   app.on('activate', restore)
   app.on('second-instance', restore)
   for (const name of ['display-removed', 'display-metrics-changed']) {
-    screen.on(name, () => { drag = undefined; position(expanded) })
+    screen.on(name, () => { regionKey = undefined; drag = undefined; position(expanded) })
   }
+  ipcMain.handle('island-assistants', async (event, section) => {
+    if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return false
+    if (!['', '#new', '#computers'].includes(section)) return false
+    try {
+      await shell.openExternal(origin + '/assistants' + section)
+      return true
+    } catch { return false }
+  })
   ipcMain.on('island', (event, action, x, y) => {
     if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return
+    if (action === 'dock') return page.send('island-dock', dock)
     if (action === 'hide' || action === 'quit') return hide()
     if (action === 'expand' || action === 'fold') return position(action === 'expand', x === true)
     if (![x, y].every(v => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000)) return
@@ -217,7 +263,8 @@ else app.whenReady().then(() => {
     }
     if (action === 'move' && drag.edge) {
       const next = placement.resize(drag.area, drag.bounds, drag.edge, x - drag.x, y - drag.y)
-      win.setBounds(next)
+      drag.moved = true
+      applyBounds(next, drag.area)
       size = { width: next.width, height: next.height }
       anchor = { x: next.x + Math.round((next.width - Math.min(232, next.width)) / 2), y: next.y }
       return
@@ -229,13 +276,18 @@ else app.whenReady().then(() => {
       const top = Math.max(area.y, Math.min(area.y + area.height - b.height, b.y + y - drag.y))
       const width = Math.min(b.width, area.width)
       const height = Math.min(b.height, area.height)
-      win.setBounds({ x: left, y: top, width, height })
+      drag.moved = true
+      drag.area = area
+      applyBounds({ x: left, y: top, width, height }, area)
       anchor = { x: Math.round(left + (width - Math.min(232, width)) / 2), y: top }
     }
-    if (action === 'end') {
-      drag = undefined
+    if (action === 'end' && drag.moved) {
+      const snap = placement.snap(drag.area, win.getBounds(), drag.edge ? 0 : 14)
+      applyBounds(snap.bounds, drag.area)
+      anchor = snap.anchor
       savePosition()
     }
+    if (action === 'end') drag = undefined
   })
   position(true)
   win.once('ready-to-show', () => {

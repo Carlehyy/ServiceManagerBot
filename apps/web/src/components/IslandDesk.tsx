@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { ChevronDown, Circle, GripVertical, LogOut, Palette, Sparkles, Waves, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { island } from '@/lib/island'
+import { island, type IslandActivity } from '@/lib/island'
 
 const materials = [
   { id: 'black', label: '纯黑', Icon: Circle },
@@ -20,10 +21,42 @@ function savedMaterial() {
   } catch { return 'black' }
 }
 
+function SleepingCat() {
+  return <svg aria-hidden="true" className="island-cat" viewBox="0 0 72 36" fill="currentColor">
+    <g className="cat-breath">
+      <path d="M19 28C13 14 22 7 35 7s22 8 22 17c0 6-6 7-12 7H24Z" />
+      <path className="cat-patch" d="M29 8q4 8 7 0m3 0q3 10 7 1" />
+    </g>
+    <path className="cat-tail" d="M44 27q18 2 17-8t6-8" fill="none" stroke="currentColor" strokeWidth="7" strokeLinecap="round"/>
+    <path d="M6 20 5 9q0-2 2-1l8 5q4-1 8 0l7-6q2-1 2 1l1 13q0 10-13 10H16Q4 31 6 20" />
+    <path className="cat-face" d="M10 22q3 3 6 0m6 0q3 3 6 0m-10 3h2" strokeWidth="1.7" strokeLinecap="round" fill="none" />
+    <path className="cat-dream" d="M38 4h5l-5 5h5" stroke="currentColor" strokeWidth="1.5" fill="none" />
+  </svg>
+}
+
 export function IslandDesk({ children, logout }: { children: ReactNode; logout?: () => void }) {
   const [expanded, setExpanded] = useState(true)
   const [skin, setSkin] = useState(savedMaterial)
-  const [label, setLabel] = useState('灵动岛')
+  const [activity, setActivity] = useState<IslandActivity>([])
+  const [index, setIndex] = useState(0)
+  const current = activity.length ? index % activity.length : 0
+  const active = activity[current]
+  // The sharing marker is redundant in the pill. Keep both ends of longer names distinguishable.
+  const displayName = Array.from(active?.name.replace(/(.+)（已共享）$/, '$1') ?? '')
+  useEffect(() => island?.onExport?.(state => {
+    if (state === 'completed') toast.success('会话已导出')
+    else if (state === 'cancelled') toast('已取消导出')
+    else toast.error('导出中断，请重试')
+  }), [])
+  useEffect(() => {
+    if (expanded || activity.length < 2) return
+    const timer = window.setInterval(() => setIndex(i => (i + 1) % activity.length), 3000)
+    return () => window.clearInterval(timer)
+  }, [expanded, activity.length])
+  useLayoutEffect(() => {
+    const off = island?.onDock?.(edges => { document.body.dataset.dock = edges })
+    return () => { off?.(); delete document.body.dataset.dock }
+  }, [])
   const [unread, setUnread] = useState(false)
   const start = useRef<{ x: number; y: number } | null>(null)
   const moved = useRef(false)
@@ -38,11 +71,11 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     return () => { delete document.documentElement.dataset.island }
   }, [skin])
   useEffect(() => island?.onExpand?.(() => { setExpanded(true); setUnread(false) }), [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const change = (event: Event) => {
-      const next = (event as CustomEvent<string>).detail
-      if (!expanded && label.endsWith(' · 回复中') && !next.endsWith(' · 回复中')) setUnread(true)
-      setLabel(next)
+      const next = (event as CustomEvent<IslandActivity>).detail
+      if (!expanded && activity.some(a => a.thinking && !next.some(b => b.id === a.id && b.thinking))) setUnread(true)
+      setActivity(next)
     }
     const notice = () => { if (!expanded) setUnread(true) }
     window.addEventListener('island:notice', notice)
@@ -51,7 +84,7 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
       window.removeEventListener('island:status', change)
       window.removeEventListener('island:notice', notice)
     }
-  }, [expanded, label])
+  }, [expanded, activity])
   useLayoutEffect(() => {
     document.body.classList.toggle('island-folded', !expanded)
     shell.current?.classList.toggle('island-opening', expanded && animate.current)
@@ -85,9 +118,9 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     if (start.current) island?.drag?.('end', 0, 0)
     start.current = null
   }
-  const replying = label.endsWith(' · 回复中')
+  const replying = activity.some(a => a.thinking)
   const light = replying ? 'replying' : unread ? 'notice' : expanded ? 'open' : 'idle'
-  const title = expanded ? '灵动岛' : label
+  const status = active?.thinking ? '正在思考' : '等待回答'
   const fold = () => {
     animate.current = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     setUnread(false)
@@ -97,15 +130,26 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     <span key={light} aria-hidden="true" className="island-light" data-light={light} />
     <div className="island-toolbar flex shrink-0 items-center gap-1">
       <Button type="button" variant="ghost" className="island-handle min-w-0 flex-1 justify-start"
-        title={expanded ? '拖动调整位置，点击收起' : '拖动调整位置，点击展开'}
+        title={expanded ? '拖动调整位置，双击收起' : (active ? active.name + status + ' · ' : '') + '双击展开'}
+        aria-label={expanded ? '双击收起灵动岛' : '双击展开灵动岛'}
         aria-expanded={expanded} onPointerDown={begin} onPointerMove={move} onLostPointerCapture={finish}
-        onClick={event => { if (!event.detail || !moved.current) fold() }}>
-        <span aria-hidden="true" className="island-wave" data-active={replying}>
+        onClick={event => { if (event.detail === 0) fold() }}
+        onDoubleClick={() => { if (!moved.current) fold() }}>
+        {expanded || active ? <span aria-hidden="true" className="island-wave" data-active={replying}>
           <i /><i /><i /><i /><i />
-        </span>
-        <span className="truncate">{title}</span>
-        {unread && <span className="island-unread" role="status">有更新</span>}
-        <GripVertical className="ml-auto text-muted-foreground" />
+        </span> : <SleepingCat />}
+        {expanded ? <span>SMBot</span> : active ? <>
+          <span key={active.id} className="island-ticker flex min-w-0 items-center gap-1 text-xs">
+            <span className="flex min-w-0">
+              <span className="truncate">{displayName.slice(0, -2).join('')}</span>
+              <span className="shrink-0">{displayName.slice(-2).join('')}</span>
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">{status}</span>
+          </span>
+          {activity.length > 1 && <span className="island-count text-xs">{current + 1}/{activity.length}</span>}
+        </> : <span className="text-muted-foreground">{unread ? '有更新' : '休息中'}</span>}
+        {unread && <span className="island-unread" role="status" aria-label="有更新" />}
+        {(expanded || !active) && <GripVertical className="ml-auto text-muted-foreground" />}
       </Button>
       {expanded && <>
         <DropdownMenu>

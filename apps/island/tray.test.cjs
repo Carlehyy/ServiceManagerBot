@@ -18,7 +18,7 @@ async function desktop(noTray = false) {
   })
   Object.assign(win, {
     isVisible: () => win.visible, getBounds: () => win.bounds, setBounds: b => { win.bounds = b },
-    webContents: page, setSkipTaskbar: value => { win.skipTaskbar = value },
+    setShape: rects => { win.shape = rects }, webContents: page, setSkipTaskbar: value => { win.skipTaskbar = value },
     show: () => { win.visible = true }, hide: () => { win.visible = false },
     isMinimized: () => false, focus: empty, minimize: () => { win.minimized = true },
     loadURL: async () => { win.emit('ready-to-show') },
@@ -34,9 +34,9 @@ async function desktop(noTray = false) {
     }
   }
   const electron = {
-    app, Tray, ipcMain: new EventEmitter(), BrowserWindow: class { constructor() { return win } },
+    app, Tray, ipcMain: Object.assign(new EventEmitter(), { handle(name, fn) { this[name] = fn } }), BrowserWindow: class { constructor() { return win } },
     screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) }),
-    shell: { writeShortcutLink: (file, _action, options) => { files.set(file, options); return true } },
+    shell: { openExternal: async url => { win.external = url }, writeShortcutLink: (file, _action, options) => { files.set(file, options); return true } },
     nativeImage: { createFromBitmap: empty }, Menu: { setApplicationMenu: empty, buildFromTemplate: items => items },
   }
   electron.screen.getDisplayNearestPoint = electron.screen.getPrimaryDisplay
@@ -58,7 +58,7 @@ async function desktop(noTray = false) {
     setInterval: empty, fetch: () => new Promise(empty), release: { target: 'win32-x64' }, AbortSignal,
   })
   await Promise.resolve()
-  return { win, app, tray, files, tick, send: (...args) => electron.ipcMain.emit('island', {}, ...args) }
+  return { win, app, tray, files, tick, assistants: electron.ipcMain['island-assistants'], send: (...args) => electron.ipcMain.emit('island', {}, ...args) }
 }
 
 test('后台启动、托盘唤起、关闭隐藏和显式退出', async () => {
@@ -117,4 +117,39 @@ test('慢帧不跳过收起，反向展开、托盘恢复及关闭动态效果�
   assert.deepEqual(win.bounds, card)
   send('fold', false)
   assert.equal(win.bounds.height, 48)
+})
+
+test('只允许平台主帧打开固定的助手管理地址', async () => {
+  const { win, assistants } = await desktop()
+  assert.equal(await assistants({}, ''), true)
+  assert.equal(win.external, 'https://test.example/assistants')
+  assert.equal(await assistants({}, 'https://other.test'), false)
+  assert.equal(await assistants({senderFrame:{}}, '#new'), false)
+})
+test('拖动卡片到右边再收起，保留右侧吸附与原生裁切', async () => {
+  const { win, send } = await desktop()
+  send('start', 500, 0)
+  send('move', 906, 80)
+  send('end', 0, 0)
+  assert.equal(win.bounds.x + win.bounds.width, 1280)
+  send('fold', false)
+  assert.equal(win.bounds.x, 1048)
+  assert.equal(win.shape[0].width + win.shape[0].x, 232)
+})
+
+test('托盘打开和回到屏幕顶部从已吸附的胶囊恢复原尺寸', async () => {
+  const { win, tray, send } = await desktop()
+  const menu = label => tray.menu.find(item => item.label === label).click()
+  menu('打开灵动岛')
+  const card = win.getBounds()
+  send('fold', false)
+  send('start', 600, 20)
+  send('move', 25, 700)
+  send('end', 0, 0)
+  assert.equal(win.bounds.x, 0)
+  send('hide')
+  assert.equal(win.visible, false)
+  menu('回到屏幕顶部')
+  assert.equal(win.visible, true)
+  assert.deepEqual(win.bounds, card)
 })

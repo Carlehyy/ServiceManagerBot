@@ -17,7 +17,10 @@ export function RowMenu({ label, children, items }: { label: string; children: R
       <DropdownMenuTrigger asChild>
         <span aria-hidden className="pointer-events-none absolute inset-0" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent aria-label={label} align="end" onCloseAutoFocus={event => { event.preventDefault(); row.current?.querySelector('button')?.focus() }}>{items}</DropdownMenuContent>
+      <DropdownMenuContent aria-label={label} align="end" onCloseAutoFocus={event => {
+        event.preventDefault()
+        if (!document.activeElement?.closest('[role=dialog] input, [role=alertdialog]')) row.current?.querySelector('button')?.focus()
+      }}>{items}</DropdownMenuContent>
     </DropdownMenu>
   </div>
 }
@@ -28,12 +31,14 @@ export function AgentMenu({ agent, children, create, reload }: {
 }) {
   const [dialog, setDialog] = useState<{ workspace: AcpWorkspaceView; action: Action }>()
   const manage = async (action: Action) => {
+    const progress = toast.loading('正在读取助手配置…')
     try {
       const workspace = await botApi<AcpWorkspaceView>('GET', '/acp/workspace', undefined)
-      if (!workspace.profiles.some(p => p.id === agent.id) || workspace.sharedProfiles?.some(p => p.id === agent.id))
+      if (!workspace.agents.some(a => a.id === agent.id) || !workspace.profiles.some(p => p.id === agent.id) || workspace.sharedProfiles?.some(p => p.id === agent.id))
         throw Error()
       setDialog({ workspace, action })
     } catch { toast.error('无法编辑该助手，请刷新名册后重试') }
+    finally { toast.dismiss(progress) }
   }
   return <>
     <RowMenu label={agent.name + ' 的助手操作'} items={<>
