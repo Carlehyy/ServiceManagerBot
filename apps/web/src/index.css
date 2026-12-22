@@ -430,12 +430,11 @@ body.island-folded [data-sonner-toaster] { display: none; }
 .island-shell {
   isolation: isolate;
   position: relative;
-  border-radius: 1.65rem;
+  border-radius: var(--island-radius);
   background: var(--island-surface);
   border: 1px solid var(--island-rim);
   box-shadow: inset 0 1px var(--island-glow);
 }
-.island-shell[data-expanded="false"] { border-radius: 100vmax; }
 [data-island="glass"] .island-shell { backdrop-filter: blur(30px) saturate(135%); }
 [data-island="aurora"] .island-shell::before {
   position: absolute;
@@ -487,3 +486,29 @@ body.island-folded [data-sonner-toaster] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   [data-island="aurora"] .island-shell::before, .island-wave[data-active="true"] i, .island-content { animation: none; }
 }
+
+/* Clip portals and composited animation layers to the same silhouette as the frame. */
+:root[data-island] { background: transparent; }
+:root[data-island] body { --island-radius: 1.65rem; clip-path: inset(0 round var(--island-radius)); }
+:root[data-island] body.island-folded { --island-radius: 100vmax; }
+.island-edge { position: absolute; touch-action: none; user-select: none; z-index: 2; }
+.island-edge[data-edge^="n"] { top: 0; }
+.island-edge[data-edge^="s"] { bottom: 0; }
+.island-edge[data-edge$="w"] { left: 0; }
+.island-edge[data-edge$="e"] { right: 0; }
+.island-edge:is([data-edge="n"], [data-edge="s"]) { inset-inline: 20px; height: 5px; cursor: ns-resize; }
+.island-edge:is([data-edge="w"], [data-edge="e"]) { inset-block: 20px; width: 5px; cursor: ew-resize; }
+.island-edge:is([data-edge="nw"], [data-edge="se"]) { width: 20px; height: 20px; cursor: nwse-resize; }
+.island-edge:is([data-edge="ne"], [data-edge="sw"]) { width: 20px; height: 20px; cursor: nesw-resize; }
+.island-edge[data-edge="se"]::after {
+  content: "";
+  position: absolute;
+  inset: 4px 0 auto auto;
+  width: 12px;
+  height: 4px;
+  margin-right: 6px;
+  transform: rotate(-45deg);
+  border-block: 1px solid var(--muted-foreground);
+  opacity: .55;
+}
+.island-edge[data-edge="se"]:hover::after { opacity: 1; }

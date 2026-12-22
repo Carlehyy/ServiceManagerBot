@@ -470,10 +470,24 @@ describe('对话区', () => {
     expect(viewSource).toContain('retryablePrompt(messages)')
   })
 
+  it('灵动岛保留单个操作入口，不显示会话定位点和外置模型按钮', async () => {
+    vi.resetModules()
+    vi.doMock('@/lib/island', () => ({ island: {} }))
+    try {
+      const { ConversationView: DesktopChat } = await vi.importActual<typeof import('./DigitalEmployeeView')>('./DigitalEmployeeView')
+      const html = renderToStaticMarkup(createElement(DesktopChat, {
+        ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [],
+        draft: '', onCreate: noop, onModel: async () => {}, onHistory: noop,
+      }))
+      expect(html).toContain('aria-label="会话操作"')
+      expect(html).not.toMatch(/本次会话目录|切换模型|新建会话|展开会话记录|收起会话记录/)
+    } finally { vi.doUnmock('@/lib/island') }
+  })
+
   it('「会话操作」菜单第一项是复制对话；只传复制时也出现菜单', () => {
     const onlyCopy = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onCopyConversation: noop }))
     expect(onlyCopy).toContain('aria-label="会话操作"')
-    const menu = viewSource.slice(viewSource.indexOf('<DropdownMenuContent align="end">'), viewSource.indexOf('</DropdownMenuContent>'))
+    const menu = viewSource.slice(viewSource.indexOf('<DropdownMenuContent align="end"'), viewSource.indexOf('</DropdownMenuContent>'))
     expect(menu).toContain('<Copy />复制对话')
     expect(menu.indexOf('复制对话')).toBeLessThan(menu.indexOf('重命名'))
     expect(menu.indexOf('重命名')).toBeLessThan(menu.indexOf('删除会话'))

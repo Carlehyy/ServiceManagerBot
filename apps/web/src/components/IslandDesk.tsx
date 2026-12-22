@@ -30,7 +30,8 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
 
   useLayoutEffect(() => {
     document.documentElement.dataset.island = skin
-    island?.material?.(skin)
+    // Older clients draw a rectangular OS backdrop outside the clipped web surface.
+    island?.material?.('black')
     try { localStorage.setItem(storageKey, skin) } catch { /* session only */ }
     return () => { delete document.documentElement.dataset.island }
   }, [skin])
@@ -58,15 +59,17 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
     island?.resize(true)
   }, [])
 
-  function begin(e: PointerEvent<HTMLButtonElement>) {
+  function begin(e: PointerEvent<HTMLElement>) {
     if (!e.isPrimary || e.button !== 0) return
     moved.current = false
     if (!island?.drag) return
     start.current = { x: e.screenX, y: e.screenY }
     e.currentTarget.setPointerCapture(e.pointerId)
-    island.drag('start', Math.round(e.screenX), Math.round(e.screenY))
+    const edge = e.currentTarget.dataset.edge
+    if (edge) island.resizeStart?.(edge, Math.round(e.screenX), Math.round(e.screenY))
+    else island.drag('start', Math.round(e.screenX), Math.round(e.screenY))
   }
-  function move(e: PointerEvent<HTMLButtonElement>) {
+  function move(e: PointerEvent<HTMLElement>) {
     const from = start.current
     if (!from || !e.isPrimary) return
     if (!moved.current && Math.hypot(e.screenX - from.x, e.screenY - from.y) < 4) return
@@ -115,5 +118,8 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
       </>}
     </div>
     <div hidden={!expanded} className="island-content min-h-0 flex-1 overflow-auto">{children}</div>
+    {expanded && island?.resizeStart && ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'].map(edge =>
+      <span key={edge} aria-hidden="true" className="island-edge" data-edge={edge} title="拖动调整窗口大小"
+        onPointerDown={begin} onPointerMove={move} onLostPointerCapture={finish} />)}
   </div>
 }

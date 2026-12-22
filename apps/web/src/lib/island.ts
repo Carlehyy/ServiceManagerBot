@@ -4,6 +4,7 @@ export const island = typeof window === 'undefined' ? undefined : (window as Win
     hide?: () => void
     quit?: () => void
     drag?: (phase: 'start' | 'move' | 'end', x: number, y: number) => void
+    resizeStart?: (edge: string, x: number, y: number) => void
     material?: (skin: string) => void
     onExpand?: (callback: () => void) => () => void
   }

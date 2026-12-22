@@ -1,7 +1,8 @@
-import { DIGITAL_EMPLOYEE_PATH, type QueueItem, type QueueMode } from './digitalEmployeeApi'
+import { island } from '@/lib/island'
+import { DIGITAL_EMPLOYEE_PATH, modelLabel, type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation } from './employeeExport'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Cpu, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -9,7 +10,7 @@ import { Spinner } from '@/components/spinner'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
@@ -25,7 +26,7 @@ import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversat
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
 import { deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
-import { AttachFiles, ModelPicker } from './EmployeeTools'
+import { AttachFiles, ModelItems, ModelPicker } from './EmployeeTools'
 import { type ReadPositions } from './employeeInbox'
 
 /** 输入框随内容自动增高，超过这个高度后在框内滚动。 */
@@ -530,55 +531,84 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           ? '助手正在回复，你可以先写好下一条'
           : `给 ${agent.name} 发送消息`
 
+  const [modelsOpen, setModelsOpen] = useState(false)
+  const [savingModel, setSavingModel] = useState(false)
+  const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
+  const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived || savingModel
+  const createDisabled = !agent || agentBlock !== null || creating || uploading
+  const actions = conversation && (onCopyConversation || onRename || onDelete)
+  const modelName = modelLabel(conversation?.model || agent?.defaultModel || '助手默认')
+
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
     <div className="@container shrink-0">
     <header className={cn(
       'flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4',
-      !stacked && '@max-[480px]:h-auto @max-[480px]:flex-col @max-[480px]:items-stretch @max-[480px]:gap-1 @max-[480px]:py-1',
-      stacked && '@max-[640px]:h-auto @max-[640px]:flex-col @max-[640px]:items-stretch @max-[640px]:gap-1 @max-[640px]:py-1',
+      !island && !stacked && '@max-[480px]:h-auto @max-[480px]:flex-col @max-[480px]:items-stretch @max-[480px]:gap-1 @max-[480px]:py-1',
+      !island && stacked && '@max-[640px]:h-auto @max-[640px]:flex-col @max-[640px]:items-stretch @max-[640px]:gap-1 @max-[640px]:py-1',
     )}>
-      <div className={cn('flex min-w-0 flex-1 items-center gap-2', !stacked && '@max-[480px]:flex-none', stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
+      <div className={cn('flex min-w-0 flex-1 items-center gap-2', !island && !stacked && '@max-[480px]:flex-none', !island && stacked && '@max-[640px]:w-full @max-[640px]:flex-none')}>
         {onBack && <Button type="button" variant="ghost" size="icon-lg" className="lg:hidden" aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>}
         {agent && <EmployeeAvatar agent={agent} size="default" />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 ref={headingRef} tabIndex={-1} className="truncate text-sm font-semibold">{agent?.name ?? '数字员工'}</h2>
+            <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{agent?.name ?? '数字员工'}</h2>
             {status && <Badge variant={status.variant}>{status.label}</Badge>}
             {agent?.shared && <Badge variant="outline">共享</Badge>}
           </div>
-          <p className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>
+          <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>
         </div>
       </div>
-      <div className={cn('flex max-w-full shrink-0 items-center gap-1', !stacked && '@max-[480px]:self-end', stacked && '@max-[640px]:self-end')}>
-        {conversation && (onCopyConversation || onRename || onDelete) && <DropdownMenu>
+      <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[640px]:self-end')}>
+        {(island || actions) && <DropdownMenu onOpenChange={open => { if (!open) setModelsOpen(false) }}>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
-            <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />导出完整会话 (JSON)</DropdownMenuItem>
-            {onRename && <DropdownMenuItem disabled={managing} onSelect={onRename}><Pencil />重命名</DropdownMenuItem>}
-            {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
+          <DropdownMenuContent align="end" className={island ? 'w-60 max-w-[85vw]' : undefined} collisionPadding={12}>
+            {modelsOpen && canPick ? <>
+              <DropdownMenuItem onSelect={event => { event.preventDefault(); setModelsOpen(false) }}><ArrowLeft />返回会话操作</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <ModelItems key={agent.id} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={id => {
+                setSavingModel(true)
+                return onModel(id).finally(() => setSavingModel(false))
+              }} />
+            </> : <>
+              {island && <>
+                {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
+                {onHistory && <DropdownMenuItem onSelect={onHistory}><Clock />会话记录</DropdownMenuItem>}
+                {canPick && <DropdownMenuItem disabled={modelDisabled} title={modelName} onSelect={event => { event.preventDefault(); setModelsOpen(true) }}>
+                  <Cpu />切换模型<span className="ml-auto min-w-0 max-w-[55%] truncate text-xs text-muted-foreground">{modelName}</span>
+                </DropdownMenuItem>}
+                {actions && <DropdownMenuSeparator />}
+              </>}
+              {actions && <>
+                {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />导出完整会话 (JSON)</DropdownMenuItem>
+                {onRename && <DropdownMenuItem disabled={managing} onSelect={onRename}><Pencil />重命名</DropdownMenuItem>}
+                {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={onDelete}><Trash2 />删除会话</DropdownMenuItem>}
+              </>}
+            </>}
           </DropdownMenuContent>
         </DropdownMenu>}
-        {agent && !agent.shared && agent.description !== 'OpenBot' && onModel && <div className="min-w-0 overflow-hidden">
-          <ModelPicker agent={agent} model={conversation?.model} disabled={composerLocked || sending || active || creating || !!conversation?.archived} onChange={onModel} />
-        </div>}
-        {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={!agent || agentBlock !== null || creating || uploading} onClick={onCreate}>
-          {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
-          <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
-          <span className="hidden @min-[560px]:inline">新建会话</span>
-        </Button>}
-        {onHistory && <Button type="button" variant="ghost" size="icon-sm" aria-label={collapsed ? '展开会话记录' : '收起会话记录'}
-          title={collapsed ? '展开会话记录' : '收起会话记录'} onClick={onHistory}>
-          {collapsed ? <PanelRightOpen aria-hidden /> : <PanelRightClose aria-hidden />}
-        </Button>}
+        {!island && <>
+          {canPick && <div className="min-w-0 overflow-hidden">
+            <ModelPicker agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+          </div>}
+          {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
+            {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
+            <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
+            <span className="hidden @min-[560px]:inline">新建会话</span>
+          </Button>}
+          {onHistory && <Button type="button" variant="ghost" size="icon-sm" aria-label={collapsed ? '展开会话记录' : '收起会话记录'}
+            title={collapsed ? '展开会话记录' : '收起会话记录'} onClick={onHistory}>
+            {collapsed ? <PanelRightOpen aria-hidden /> : <PanelRightClose aria-hidden />}
+          </Button>}
+        </>}
       </div>
     </header>
     </div>
 
     <div ref={messageAreaRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-      {!loading && messages.some(m => m.role === 'user') && <nav className="employee-outline" aria-label="本次会话目录" data-dismissed={outlineClosed}
+      {!island && !loading && messages.some(m => m.role === 'user') && <nav className="employee-outline" aria-label="本次会话目录" data-dismissed={outlineClosed}
         onPointerLeave={() => setOutlineClosed(false)} onFocus={() => setOutlineClosed(false)}>
         {messages.filter(m => m.role === 'user').map((m, i, questions) => {
           const title = splitAttachments(m.text).text || '附件'

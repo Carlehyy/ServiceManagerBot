@@ -25,7 +25,7 @@ mkdirSync(dir, { recursive: true })
 copyFileSync(runtime, dir + 'runtime.zip')
 const hash = data => createHash('sha256').update(data).digest('hex')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
-const main = 'const release = ' + JSON.stringify({ version, pub, target }) + '\n' + 'const placement = ' + placement.toString() + '\n' + read('main.cjs')
+const main = 'const release = ' + JSON.stringify({ version, pub, target }) + '\n' + 'const placement = ' + placement.toString() + '\nplacement.resize = ' + placement.resize.toString() + '\n' + read('main.cjs')
 writeFileSync(dir + 'main.cjs', main)
 const file = platform === 'win32' ? 'install.ps1' : 'install.sh'
 const script = read(file).replaceAll('@TARGET@', target).replaceAll('@VERSION@', String(version))

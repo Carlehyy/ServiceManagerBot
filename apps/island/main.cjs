@@ -51,7 +51,7 @@ else app.whenReady().then(() => {
       hide: () => ipcRenderer.send('island', 'hide'),
       quit: () => ipcRenderer.send('island', 'hide'),
       drag: (phase, x, y) => ipcRenderer.send('island', phase, x, y),
-      material: value => ipcRenderer.send('island', 'material', value),
+      resizeStart: (edge, x, y) => ipcRenderer.send('island', 'resize-' + edge, x, y),
       onExpand: callback => {
         const listener = () => callback()
         ipcRenderer.on('expand', listener)
@@ -60,7 +60,7 @@ else app.whenReady().then(() => {
     })
   `)
   const win = new BrowserWindow({
-    show: false, frame: false, transparent: true, alwaysOnTop: true, resizable: false,
+    show: false, frame: false, thickFrame: false, transparent: true, hasShadow: false, backgroundColor: '#00000000', alwaysOnTop: true, resizable: false,
     webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
@@ -83,23 +83,27 @@ else app.whenReady().then(() => {
   const positionFile = path.join(profile, 'position.json')
   const startupOff = path.join(path.dirname(__dirname), 'startup-off')
   const startupLink = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'SMBot-Island.lnk')
-  let anchor, drag, tray
+  let anchor, size, drag, tray
   let expanded = true
   let quitting = false
   try {
     const saved = JSON.parse(readFileSync(positionFile, 'utf8'))
-    if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) anchor = saved
+    if (Number.isSafeInteger(saved.x) && Number.isSafeInteger(saved.y) && Math.abs(saved.x) <= 1_000_000 && Math.abs(saved.y) <= 1_000_000) {
+      anchor = { x: saved.x, y: saved.y }
+      size = saved.size
+    }
   } catch { /* first launch */ }
 
   function position(open) {
+    drag = undefined
     expanded = open
     const display = anchor ? screen.getDisplayNearestPoint(anchor) : screen.getPrimaryDisplay()
-    const next = placement(display.workArea, anchor, open)
+    const next = placement(display.workArea, anchor, open, size)
     anchor = next.anchor
     win.setBounds(next.bounds)
   }
   function savePosition() {
-    try { writeFileSync(positionFile, JSON.stringify(anchor)) } catch { /* keep the in-memory position */ }
+    try { writeFileSync(positionFile, JSON.stringify({ ...anchor, size })) } catch { /* keep the in-memory position */ }
   }
   function restore() {
     if (win.isMinimized()) win.restore()
@@ -179,22 +183,21 @@ else app.whenReady().then(() => {
     if (event.senderFrame !== page.mainFrame || !page.getURL().startsWith(origin + '/')) return
     if (action === 'hide' || action === 'quit') return hide()
     if (action === 'expand' || action === 'fold') return position(action === 'expand')
-    if (action === 'material') {
-      const glass = x === 'glass'
-      if (process.platform === 'darwin') win.setVibrancy(glass ? 'under-window' : null)
-      if (windows && Number(require('node:os').release().split('.')[2]) >= 22621) {
-        try { win.setBackgroundMaterial(glass ? 'acrylic' : 'none') } catch { /* web material fallback */ }
-      }
-      return
-    }
-    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return
-    if (action === 'start') {
-      drag = { x, y, bounds: win.getBounds() }
+    if (![x, y].every(v => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000)) return
+    const edge = expanded && typeof action === 'string' && /^resize-(n|s|e|w|ne|nw|se|sw)$/.test(action) && action.slice(7)
+    if (action === 'start' || edge) {
+      drag = { x, y, edge, bounds: win.getBounds(), area: screen.getDisplayNearestPoint(anchor).workArea }
       return
     }
     if (!drag) return
+    if (action === 'move' && drag.edge) {
+      const next = placement.resize(drag.area, drag.bounds, drag.edge, x - drag.x, y - drag.y)
+      win.setBounds(next)
+      size = { width: next.width, height: next.height }
+      anchor = { x: next.x + Math.round((next.width - Math.min(232, next.width)) / 2), y: next.y }
+      return
+    }
     if (action === 'move') {
-      if (Math.abs(x) > 1_000_000 || Math.abs(y) > 1_000_000) return
       const area = screen.getDisplayNearestPoint({ x, y }).workArea
       const b = drag.bounds
       const left = Math.max(area.x, Math.min(area.x + area.width - b.width, b.x + x - drag.x))

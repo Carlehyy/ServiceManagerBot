@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Paperclip } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -10,35 +10,51 @@ import { DIGITAL_EMPLOYEE_PATH, employeeModels, modelLabel, type DigitalEmployee
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
 
-export function ModelPicker({ agent, model, disabled, onChange }: {
+type ModelProps = {
   agent: DigitalEmployeeAgent; model?: string; disabled: boolean; onChange: (model: string) => Promise<void>
-}) {
+}
+
+export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
   const [ids, setIds] = useState<string[]>()
   const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
-  const load = async () => {
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    let current = true
     setError('')
     setIds(undefined)
-    try { setIds(await employeeModels(agent.id)) }
-    catch (e) { setError(errorText(e)) }
-  }
+    void employeeModels(agent.id).then(
+      models => { if (current) setIds(models) },
+      e => { if (current) setError(errorText(e)) },
+    )
+    return () => { current = false }
+  }, [agent.id, retry])
+  return <>
+    <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
+      {!model && <Check />}<span className="truncate" title={agent.defaultModel}>助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}</span>
+    </DropdownMenuItem>
+    {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); setRetry(value => value + 1) }}>{error} · 重试</DropdownMenuItem>
+      : !ids ? <DropdownMenuItem disabled>读取模型中…</DropdownMenuItem>
+        : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
+          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id)}>
+            {model === id && <Check />}<span className="truncate">{modelLabel(id)}</span>
+          </DropdownMenuItem>)}
+  </>
+}
+
+export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
+  const [saving, setSaving] = useState(false)
   const current = modelLabel(model || agent.defaultModel || '助手默认')
-  return <DropdownMenu onOpenChange={open => { if (open) void load() }}>
+  return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} title={current}>
         <span className="max-w-[min(8rem,29vw)] truncate">{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" className="max-h-72 max-w-[85vw] overflow-y-auto">
-      <DropdownMenuItem onSelect={() => { setSaving(true); void onChange('').finally(() => setSaving(false)) }}>
-        {!model && <Check />}助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}
-      </DropdownMenuItem>
-      {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); void load() }}>{error} · 重试</DropdownMenuItem>
-        : !ids ? <DropdownMenuItem disabled>读取模型中…</DropdownMenuItem>
-          : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
-            : ids.map(id => <DropdownMenuItem key={id} onSelect={() => { setSaving(true); void onChange(id).finally(() => setSaving(false)) }}>
-              {model === id && <Check />}<span className="truncate">{modelLabel(id)}</span>
-            </DropdownMenuItem>)}
+      <ModelItems agent={agent} model={model} disabled={disabled || saving} onChange={id => {
+        setSaving(true)
+        return onChange(id).finally(() => setSaving(false))
+      }} />
     </DropdownMenuContent>
   </DropdownMenu>
 }

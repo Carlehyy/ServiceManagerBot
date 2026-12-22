@@ -23,3 +23,20 @@ test('屏幕边缘、小屏、移除外接显示器后，窗口不越过工作�
     }
   }
 })
+
+test('调整左上角保持右下角不动，收起后恢复尺寸', () => {
+  const b = { x: -800, y: 120, width: 450, height: 704 }
+  const resized = place.resize(area, b, 'nw', -90, 80)
+  assert.deepEqual(resized, { x: -890, y: 200, width: 540, height: 624 })
+  const anchor = { x: -736, y: 200 }
+  const folded = place(area, anchor, false, resized)
+  assert.equal(folded.bounds.width, 232)
+  assert.deepEqual(place(area, folded.anchor, true, resized).bounds, resized)
+})
+
+test('边缘仅改变单轴，受工作区和最小尺寸限制，忽略损坏的偏好', () => {
+  const b = { x: -800, y: 120, width: 450, height: 704 }
+  assert.deepEqual(place.resize(area, b, 'e', 2000, 80), { ...b, width: 800 })
+  assert.deepEqual(place.resize(area, b, 'se', -2000, -2000), { ...b, width: 360, height: 440 })
+  assert.deepEqual(place(area, null, true, {width: 'bad', height: -1}), place(area, null, true))
+})
