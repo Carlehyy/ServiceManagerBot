@@ -1,4 +1,4 @@
-import { readIslandEvents } from '@/lib/island'
+import { islandConnected, readIslandEvents } from '@/lib/island'
 import { api, ApiError } from '@/lib/api'
 
 /** 数字员工接口只认当前登录会话；可用助手、会话与消息均由服务端按成员归属过滤。 */
@@ -172,9 +172,13 @@ export async function pollDigitalEmployeeEvents(id: string, after?: EmployeeEven
 
 /** 历史消息与 pending asks 已包含当前快照；只定位最新游标，不把历史事件作为增量重放。 */
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
-  const cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
+  // 支持变更订阅的服务端在同一次读取中返回历史及其游标。旧端仍需先取游标，避免漏掉读取期间的事件。
+  const cursor = islandConnected() ? undefined : await pollDigitalEmployeeEvents(id, 'latest', signal)
   const history = await listDigitalEmployeeMessages(id, signal)
-  return { notice: history.notice, queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId: history.lastEventId ?? cursor.lastEventId, status: history.status ?? cursor.status }
+  const lastEventId = history.lastEventId ?? cursor?.lastEventId
+  const status = history.status ?? cursor?.status
+  if (lastEventId == null || !status) throw new Error('会话快照不完整，请重试')
+  return { notice: history.notice, queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId, status }
 }
 
 /** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */
@@ -230,5 +234,8 @@ export function takeQueuedMessage(id: string, removeQueued: string) {
 
 /** 仅精简本平台 MiniMax 提供商的显示名称，传给 ACP 的仍是完整 ID。 */
 export function modelLabel(id: string) {
-  return id.replace(/^minimax::/, '')
+  const name = id.replace(/^(?:minimax|deepseek-official)::/, '')
+  if (name === 'deepseek-flash') return 'DeepSeek Flash'
+  if (name === 'deepseek-v4-pro') return 'DeepSeek V4 Pro'
+  return name
 }

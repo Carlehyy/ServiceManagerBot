@@ -55,6 +55,21 @@ Caddy 与后台共用网络命名空间，代理到 `127.0.0.1:3111`。后台可
 - 配对身份、SQLite、日志和工作区分别保存在 `state/` 的子目录下。提示词和模板位于 Compose 的同名卷。升级前保护配置、密钥和运行数据的备份，数据库格式变更时按对应发布说明检查回退兼容性。
 - 若候选容器启动检查失败，脚本会重新用上一版健康镜像启动同一个 Compose 项目。若首次部署失败，脚本会停止候选容器，便于检查日志后重试。`deployed-image` 记录最近通过检查的镜像。发布脚本和 Compose 定义由服务器管理员管理，仓库里的这两个文件有变更时，先在服务器上同步相应文件，再运行 Actions。
 
+## 使用 DeepSeek 官方模型
+
+从安装器默认的 MiniMax 配置切换时，在部署目录备份 `model.env`、`state/agent/.dsh/cordis.patch.yml`、`state/agent/.dsh/acp-standalone-model.json` 和已有的凭据存储。先确认没有执行中或等待输入的任务。通过容器内 `dsh-acp login --provider deepseek-official` 交互录入密钥，凭据文件保存在挂载的 DSH_HOME 下，属主为运行用户，权限为 600。不要把密钥写入模型列表或 Docker 构建参数。
+
+将旧的单提供商补丁和缓存选择移到受保护的备份目录。Harness 0.4.44 官方路由使用 Anthropic 协议，`model.env` 采用以下非敏感配置。
+
+```dotenv
+DSH_PROVIDER=deepseek-official
+DSH_MODEL=deepseek-flash
+DSH_ACP_MODELS=deepseek-flash,deepseek-v4-pro
+DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic
+```
+
+保持原 Compose 项目名和当前镜像，仅重建 daemon 服务并等待健康检查。原安装器入口仍依赖旧 MiniMax 密钥挂载，保留它以便回滚。使用成员账号在新会话验证默认模型与手动切换。指定过旧模型的会话需改选「助手默认」。如需回退，恢复备份的提供商补丁、缓存选择和环境文件，再用同一个镜像重建 daemon。
+
 ## 多模型与知识治理
 
 Linux 上使用安装器生成的单一 MiniMax 配置时，先用该账号逐个验证文本请求。备份部署目录中的 model.env 和 state/agent/.dsh/cordis.patch.yml，再运行 `bash deploy/cloud/models.sh 默认模型 其他模型…`，第一个参数须与当前默认值一致。脚本同步生成提供商配置与 DSH_ACP_MODELS，重建 Daemon 后生效。多台电脑各自维护独立的主目录和工作目录。回退时恢复两份文件并重建对应容器。

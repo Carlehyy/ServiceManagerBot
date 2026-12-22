@@ -197,10 +197,6 @@ export class DigitalEmployeeStore {
     }
   }
 
-  /**
-   * 多步写入共用一个写事务：work 里的写入要么全部提交，要么全部回滚，
-   * 失败时不会留下「用户消息已落库、助手回复没有」这类半截状态。构造初始化有自己的事务，不经过这里。
-   */
   // Hints contain no conversation data. Publish only after commit, never on rollback.
   private readonly listeners = new Set<(ownerId: number, stream: boolean) => void>()
   private change: { ownerId: number; stream: boolean } | undefined
@@ -225,6 +221,10 @@ export class DigitalEmployeeStore {
   }
 
   private inTransaction = false
+  /**
+   * 多步写入共用一个写事务：work 里的写入要么全部提交，要么全部回滚，
+   * 失败时不会留下「用户消息已落库、助手回复没有」这类半截状态。构造初始化有自己的事务，不经过这里。
+   */
   private transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
     this.inTransaction = true

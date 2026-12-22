@@ -143,7 +143,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     : workspace.positions
 
   /**
-   * 其它会话只低频读取列表，不读取事件流。递归 timeout 和 in-flight 标记保证串行；
+   * 其它会话收到变更时刷新列表，不读取事件流。定时刷新与推送共用一个在途批次；
    * 回到前台立即刷新，后台标签页不积累请求。当前会话仍由下方独立事件轮询负责。
    */
   useEffect(() => {
@@ -176,12 +176,13 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       const beforeRefresh = [...conversationsRef.current]
       let failed = false
       try {
-        // 两个请求也依次执行，任一失败都不会留下另一个仍在飞的请求或半批状态。
-        const agentResult = await listDigitalEmployeeAgents(controller.signal)
+        // 两项并行读取，仍整批提交，避免在跨网同步路径上多等一次往返。
+        const [agentResult, conversationResult] = await Promise.all([
+          listDigitalEmployeeAgents(controller.signal),
+          listDigitalEmployeeConversations(undefined, controller.signal),
+        ])
         if (disposed) return
-        const conversationResult = await listDigitalEmployeeConversations(undefined, controller.signal)
-        if (disposed) return
-        // 在线状态与列表在同一串行批次提交；失败时两者都保留上一批可用数据。
+        // 任一失败时保留上一批可用数据。
         setAgents(agentResult.agents)
         const next = applyConversationRefresh(conversationResult.conversations, baseline)
         const outcome = employeeConversationNotices(beforeRefresh, next, selectionRef.current.conversationId || null, notifiedNoticeKeysRef.current)
@@ -198,6 +199,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       } catch (reason: unknown) {
         failed = true
         if (!disposed && !controller.signal.aborted) {
+          controller.abort()
           setRefreshError(digitalEmployeeErrorMessage(reason, '助手与会话列表暂时未刷新，将在稍后自动重试'))
         }
       } finally {
@@ -212,7 +214,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
 
     // 切离一个运行中的会话时立即取一次列表；有其它活动会话时后续每 5 秒刷新。
-    timer = window.setTimeout(() => { void run() }, runningElsewhere ? 0 : BACKGROUND_REFRESH_MS)
+    schedule(runningElsewhere || island ? 0 : BACKGROUND_REFRESH_MS)
     refreshWorkspace.current = refresh
     window.addEventListener('online', refresh)
     document.addEventListener('visibilitychange', onVisibilityChange)

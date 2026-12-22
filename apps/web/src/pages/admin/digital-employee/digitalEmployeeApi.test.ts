@@ -8,6 +8,7 @@ import {
   digitalEmployeeErrorMessage,
   drainDigitalEmployeeEvents,
   listDigitalEmployeeAgents,
+  modelLabel,
   listDigitalEmployeeConversations,
   listDigitalEmployeeMessages,
   loadDigitalEmployeeConversationSnapshot,
@@ -25,6 +26,11 @@ const mockedApi = vi.mocked(api)
 beforeEach(() => mockedApi.mockReset())
 
 describe('数字员工 API', () => {
+  it('内置模型显示短名称，保留其他提供商的完整模型标识', () => {
+    expect(modelLabel('deepseek-official::deepseek-flash')).toBe('DeepSeek Flash')
+    expect(modelLabel('deepseek-official::deepseek-v4-pro')).toBe('DeepSeek V4 Pro')
+    expect(modelLabel('other::deepseek-flash')).toBe('other::deepseek-flash')
+  })
   it('可用助手与全量会话只使用当前登录会话，AbortSignal 不进入请求体', async () => {
     const controller = new AbortController()
     mockedApi.mockResolvedValue({ agents: [] })

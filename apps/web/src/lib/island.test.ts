@@ -81,6 +81,11 @@ it('空闲订阅断开后重连补读，丢弃旧连接的迟到提示，退出�
     const old = sockets[0]!
     expect(old.send).toHaveBeenCalledWith('{"watch":true}')
     old.onmessage?.({ data: '{"watch":true}' })
+    const { loadDigitalEmployeeConversationSnapshot } = await import('@/pages/admin/digital-employee/digitalEmployeeApi')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"messages":[],"lastEventId":17,"status":"idle"}')))
+    expect((await loadDigitalEmployeeConversationSnapshot('c1')).lastEventId).toBe(17)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(old.send).toHaveBeenCalledTimes(1)
     old.onmessage?.({ data: '{"changed":"stream"}' })
     old.onclose?.()
     await vi.advanceTimersByTimeAsync(3000)
