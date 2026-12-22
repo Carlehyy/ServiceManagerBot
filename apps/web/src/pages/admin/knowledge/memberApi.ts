@@ -47,6 +47,9 @@ export interface KnowledgeDocument {
   folder?: string
   searchable?: boolean
   manual?: boolean
+  web?: boolean
+  summary?: string
+  updated?: string
   size?: number
   status: KnowledgeDocumentStatus
 }
@@ -182,6 +185,9 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
       name: item.name,
       ...(typeof item.folder === "string" ? { folder: item.folder } : {}),
       ...(item.searchable === true ? { searchable: true } : {}),
+      ...(typeof item.summary === "string" && item.summary ? { summary: item.summary } : {}),
+      ...(item.web === true ? { web: true } : {}),
+      ...(typeof item.updated === 'string' && Number.isFinite(Date.parse(item.updated)) ? { updated: item.updated } : {}),
       ...(item.manual === true ? { manual: true } : {}),
       size: typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? item.size : undefined,
       status: typeof item.status === 'string' ? item.status as KnowledgeDocumentStatus : 'unknown',
@@ -220,12 +226,13 @@ export async function listKnowledgeDocuments(libraryId: string, signal?: AbortSi
 }
 
 /** 单个文件的原始二进制上传：文件名放在请求头，正文就是文件本身。 */
-export async function uploadKnowledgeDocument(libraryId: string, file: File, signal?: AbortSignal): Promise<{ ok: true }> {
+export async function uploadKnowledgeDocument(libraryId: string, file: File, signal?: AbortSignal, folder = ''): Promise<{ ok: true }> {
   return expectOk(await send(`${libraryPath(libraryId)}/documents`, {
     method: 'POST',
     headers: {
       'content-type': 'application/octet-stream',
       'X-Knowledge-Filename': encodeURIComponent(file.name),
+      ...(folder ? { 'X-Knowledge-Folder': encodeURIComponent(folder) } : {}),
     },
     body: file,
     signal,

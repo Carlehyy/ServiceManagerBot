@@ -291,6 +291,41 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("POST", url, alice.cookie, { query, ...first.next })).statusCode).toBe(409)
   })
 
+  it("only editors can reparse a failed document and the current state is checked on every request", async () => {
+    const { alice, bob, req, upstream, shared, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "sample content")
+    const root = K + "/libraries/" + lib.id + "/documents"
+    const endpoint = root + "/" + (await req("GET", root, alice.cookie)).json().documents[0].id + "/reparse"
+    const doc = upstream.docs.values().next().value![0]!
+    doc.status = "failed"
+    Object.assign(upstream, { reparse: async () => { doc.status = "processing" } })
+    expect((await req("POST", endpoint, bob.cookie, {})).statusCode).toBe(404)
+    expect((await req("POST", endpoint, alice.cookie, {})).statusCode).toBe(200)
+    expect((await req("POST", endpoint, alice.cookie, {})).statusCode).toBe(409)
+  })
+
+  it("checks web and folder import permissions, invalid inputs and partial success", async () => {
+    const { alice, bob, req, upstream, privateLibrary } = await setup()
+    const base = K + "/libraries/" + await privateLibrary()
+    const url = "https://example.org/page"
+    const imported: string[] = []
+    Object.assign(upstream, {
+      importWeb: async (_k: string, _id: string, value: string) => { imported.push(value); return "created" },
+      move: async () => { throw Error("temporary outage") },
+    })
+    expect((await req("POST", base + "/web", bob.cookie, { url })).statusCode).toBe(404)
+    for (const address of ["file:///demo", "http://localhost/", "http://127.0.0.1/", "https://a@example.org", "http://[::1]/"]) {
+      expect((await req("POST", base + "/web", alice.cookie, { url: address })).statusCode).toBe(400)
+    }
+    for (const folder of ["../team", "a//b", "a\\b", "a/./b", "a\r\nb"]) {
+      const headers = { "content-type": "application/octet-stream", "x-knowledge-filename": "test.txt", "x-knowledge-folder": encodeURIComponent(folder) }
+      expect((await req("POST", base + "/documents", alice.cookie, Buffer.from("body"), headers)).statusCode).toBe(400)
+    }
+    expect((await req("POST", base + "/web", alice.cookie, { url, folder: "运营/交接" })).json()).toEqual({ ok: true, unfiled: true })
+    expect(imported).toEqual([url])
+  })
+
   it("guards online edits and folder changes against concurrent changes, and restricts diagnostics", async () => {
     const { alice, bob, req, upstream, privateLibrary } = await setup()
     const id = await privateLibrary()

@@ -463,6 +463,17 @@ describe("作用域与请求头", () => {
     }
   })
 
+  it("网页导入拒绝越库回执，文件目录通过单独的表单字段传输", async () => {
+    const fake = await startFake(undefined, (req, res) => {
+      sendJson(res, 200, { success: true, data: knowledge(3, req.path.endsWith("/url") ? uid(2) : uid(1)) })
+    })
+    const up = client(fake)
+    await expectCode(up.importWeb!("private", uid(1), "https://example.org/"), "knowledge_unavailable")
+    await up.uploadDocument("private", uid(1), "交接.txt", Buffer.from("正文"), "运营/班组")
+    expect(fake.seen.at(-1)!.body.toString()).toContain('name="fileName"\r\n\r\n运营/班组/交接.txt\r\n')
+    await expect(up.uploadDocument("private", uid(1), "交接.txt", Buffer.from("正文"), "运营/../旧")).rejects.toBeInstanceOf(TypeError)
+  })
+
   it("拒绝其它库的 Wiki、文章和解析片段", async () => {
     const fake = await startFake(undefined, (_req, res) => {
       const foreign = { knowledge_base_id: uid(2), id: uid(3), knowledge_id: uid(3), title: "标题", status: "published",
@@ -675,11 +686,20 @@ describe("严格投影：文档列表", () => {
       knowledge(4, kb, { parse_status: "pending", enable_status: undefined, file_name: "", title: "只有标题", file_size: 0 }),
     )
     expect(await client(fake).listDocuments("private", kb)).toEqual([
-      { id: uid(1), name: "手册-1.pdf", size: 1025, status: "completed", enabled: true },
-      { id: uid(2), name: "流程.docx", size: 2048, status: "finalizing", enabled: true },
-      { id: uid(3), name: "手册-3.pdf", size: 1027, status: "unknown", enabled: false },
-      { id: uid(4), name: "只有标题", size: 0, status: "pending", enabled: false },
+      { id: uid(1), name: "手册-1.pdf", size: 1025, updated: new Date(NOW).toISOString(), status: "completed", enabled: true },
+      { id: uid(2), name: "流程.docx", size: 2048, updated: new Date(NOW).toISOString(), status: "finalizing", enabled: true },
+      { id: uid(3), name: "手册-3.pdf", size: 1027, updated: new Date(NOW).toISOString(), status: "unknown", enabled: false },
+      { id: uid(4), name: "只有标题", size: 0, updated: new Date(NOW).toISOString(), status: "pending", enabled: false },
     ])
+  })
+
+  it("网页尚无标题时只用站点名，不暴露 URL 参数", async () => {
+    const kb = uid(100)
+    const fake = await startFake()
+    fake.state.docs.push(knowledge(1, kb, { type: "url", title: "", file_name: "", source: "https://www.example.org/guide?q=private" }))
+    const docs = await client(fake).listDocuments("private", kb)
+    expect(docs[0]).toMatchObject({ web: true, name: "www.example.org" })
+    expect(JSON.stringify(docs)).not.toContain("private")
   })
 
   it("空库返回空数组；恰好 50 份是完整列表", async () => {

@@ -10,17 +10,17 @@ import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import {
   knowledgeRequest, KNOWLEDGE_PATH, downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
-  removeKnowledgeDocument, searchKnowledgeLibrary, uploadKnowledgeDocument,
+  removeKnowledgeDocument, searchKnowledgeLibrary,
   type KnowledgeDocument, type KnowledgeLibrariesResult, type KnowledgeLibrary, type KnowledgeSearchResult,
 } from './memberApi'
 import {
   createRequestLane, dialogFocusTarget, documentsSignature, documentRemoveEntry, findKnowledgeLibrary,
-  hasSettlingDocuments, isAccessLostError, KNOWLEDGE_DOCUMENT_LIMIT, knowledgeErrorCode, knowledgeErrorMessage,
-  knowledgeFileProblem, resolveLibrariesApply, searchQueryProblem, type MemberOperation, type RequestLane,
+  hasSettlingDocuments, isAccessLostError, knowledgeErrorCode, knowledgeErrorMessage,
+  resolveLibrariesApply, searchQueryProblem, type MemberOperation, type RequestLane,
 } from './memberFlow'
-import { pickKnowledgeFile, saveKnowledgeDownload } from './memberFiles'
-import { DocumentsPanel, LibraryFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
-import { RemoveDocumentDialog, SharedUploadDialog } from './MemberDialogs'
+import { saveKnowledgeDownload } from './memberFiles'
+import { SearchPanel, type SearchOutcome } from './MemberViews'
+import { RemoveDocumentDialog } from './MemberDialogs'
 
 /**
  * 知识治理（成员）：登录即用，主动建库，按授权协作。
@@ -82,12 +82,6 @@ interface Notice {
   message: string
 }
 
-interface UploadTarget {
-  libraryId: string
-  libraryName: string
-  file: File
-}
-
 /** 不参与渲染的运行态：代次、在途请求、当前选择，以及异步回调里要读的最新值。 */
 interface Runtime {
   mounted: boolean
@@ -99,18 +93,14 @@ interface Runtime {
   librariesAbort: AbortController | null
   documentsAbort: AbortController | null
   searchAbort: AbortController | null
-  uploadAbort: AbortController | null
   downloadAbort: AbortController | null
   downloading: string | null
-  /** 当前选中库的资料数量；选择文件之后仍要按最新数量核对上限。 */
-  documentCount: number
   busy: MemberOperation
   selection: string | null
   librariesData: KnowledgeLibrariesResult | null
   pollSignature: string
   stalledPolls: number
   lastSearch: { status: 'ready' | 'error'; query: string; literal: boolean } | null
-  uploadTarget: UploadTarget | null
   removeTarget: KnowledgeDocument | null
   /** 打开删除确认框的那份资料：关闭时按它在两种宽度下找删除入口。 */
   removeEntry: string | null
@@ -128,17 +118,14 @@ function createRuntime(): Runtime {
     librariesAbort: null,
     documentsAbort: null,
     searchAbort: null,
-    uploadAbort: null,
     downloadAbort: null,
     downloading: null,
-    documentCount: 0,
     busy: null,
     selection: null,
     librariesData: null,
     pollSignature: '',
     stalledPolls: 0,
     lastSearch: null,
-    uploadTarget: null,
     removeTarget: null,
     removeEntry: null,
     removeFocusTitle: false,
@@ -157,8 +144,6 @@ export function KnowledgePage() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [operationError, setOperationError] = useState('')
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [uploadTarget, setUploadTargetState] = useState<UploadTarget | null>(null)
-  const [uploadError, setUploadError] = useState('')
   const [removeTarget, setRemoveTargetState] = useState<KnowledgeDocument | null>(null)
   const [removeError, setRemoveError] = useState('')
   const [rt] = useState(createRuntime)
@@ -176,11 +161,6 @@ export function KnowledgePage() {
     })
   }, [])
 
-  const setUploadTarget = (value: UploadTarget | null) => {
-    rt.uploadTarget = value
-    setUploadTargetState(value)
-  }
-
   const setRemoveTarget = (value: KnowledgeDocument | null) => {
     rt.removeTarget = value
     setRemoveTargetState(value)
@@ -193,18 +173,14 @@ export function KnowledgePage() {
     rt.search.invalidate()
     rt.documentsAbort?.abort()
     rt.searchAbort?.abort()
-    rt.uploadAbort?.abort()
     rt.downloadAbort?.abort()
     rt.documentsAbort = null
     rt.searchAbort = null
-    rt.uploadAbort = null
     rt.downloadAbort = null
     rt.downloading = null
-    rt.documentCount = 0
     rt.pollSignature = ''
     rt.stalledPolls = 0
     rt.lastSearch = null
-    rt.uploadTarget = null
     rt.removeTarget = null
     rt.removeEntry = null
     rt.removeFocusTitle = false
@@ -213,8 +189,6 @@ export function KnowledgePage() {
     setQuery('')
     setDownloadingId(null)
     setOperationError('')
-    setUploadTargetState(null)
-    setUploadError('')
     setRemoveTargetState(null)
     setRemoveError('')
   }, [rt])
@@ -271,7 +245,6 @@ export function KnowledgePage() {
       const result = await listKnowledgeDocuments(libraryId, controller.signal)
       if (!rt.mounted || !rt.documents.isCurrent(ticket)) return
       rt.documentsAbort = null
-      rt.documentCount = result.length
       const signature = documentsSignature(result)
       if (silent && signature === rt.pollSignature) rt.stalledPolls += 1
       else {
@@ -443,77 +416,6 @@ export function KnowledgePage() {
     if (rt.mounted) setPending(null)
   }
 
-  const uploadFile = async (libraryId: string, file: File, fromDialog: boolean) => {
-    if (!rt.mounted || rt.selection !== libraryId || !begin('upload')) return
-    const token = rt.content.token()
-    const controller = new AbortController()
-    rt.uploadAbort = controller
-    setOperationError('')
-    setUploadError('')
-    try {
-      await uploadKnowledgeDocument(libraryId, file, controller.signal)
-      if (!rt.mounted || !rt.content.isLive(token)) return
-      setUploadTarget(null)
-      toast.success('已上传，索引就绪后即可检索')
-      // 不在本地插入一行假装成功：刷新列表，看服务端给出的待解析状态。
-      void loadDocuments()
-    } catch (error) {
-      if (!rt.mounted || !rt.content.isLive(token) || controller.signal.aborted) return
-      // 服务端给上传限时：连接慢或文件大时请求会中途断开，表现为网络错误，按上传说明原因。
-      const message = knowledgeErrorMessage(error, '上传失败，请稍后重试', '上传没有完成，请检查网络后重试；文件较大时请在网络稳定的地方再试')
-      // 共享库的确认弹窗还开着：错误显示在弹窗里，可以直接重试。
-      if (fromDialog) setUploadError(message)
-      else setOperationError(message)
-      syncAfterFailure(libraryId, error)
-    } finally {
-      rt.uploadAbort = null
-      end()
-    }
-  }
-
-  const startUpload = async () => {
-    const libraryId = rt.selection
-    const library = rt.librariesData ? findKnowledgeLibrary(rt.librariesData, libraryId) : null
-    if (!rt.mounted || !libraryId || !library?.canManage || rt.busy !== null) return
-    setOperationError('')
-    const token = rt.content.token()
-    let file: File | null
-    try {
-      file = await pickKnowledgeFile()
-    } catch {
-      if (rt.mounted && rt.content.isLive(token)) setOperationError('无法打开文件选择框，请更换浏览器后重试')
-      return
-    }
-    // 选择文件期间可能已经切库或退出登录：这次选择作废，不把文件传到别的库。
-    if (!rt.mounted || !rt.content.isLive(token) || rt.selection !== libraryId || rt.busy !== null) return
-    if (!file) return
-    const problem = knowledgeFileProblem(file, rt.documentCount)
-    if (problem) {
-      setOperationError(problem)
-      return
-    }
-    // 上传到共享库之前先确认可见范围；私人库直接上传。
-    if (library.kind === 'shared' || library.sharedCount) {
-      setUploadError('')
-      setUploadTarget({ libraryId, libraryName: library.name, file })
-      return
-    }
-    await uploadFile(libraryId, file, false)
-  }
-
-  const closeUploadDialog = (open: boolean) => {
-    if (open) return
-    if (rt.busy === 'upload') return
-    setUploadTarget(null)
-    setUploadError('')
-  }
-
-  const confirmSharedUpload = () => {
-    const target = rt.uploadTarget
-    if (!target) return
-    void uploadFile(target.libraryId, target.file, true)
-  }
-
   const openRemove = (item: KnowledgeDocument) => {
     if (!rt.mounted || rt.busy !== null) return
     rt.removeEntry = item.id
@@ -613,12 +515,7 @@ export function KnowledgePage() {
   const data = libraries.data
   const selected = data ? findKnowledgeLibrary(data, selection) : null
   const busy = pending !== null
-  const documentCount = documents.status === 'ready' ? documents.documents.length : 0
-  const documentsOutcome: DocumentsOutcome = documents.status === 'idle'
-    ? { status: 'loading' }
-    : documents.status === 'error'
-      ? { status: 'error', message: documents.message }
-      : documents
+  const webIds = new Set(documents.status==='ready'?documents.documents.filter(d=>d.web).map(d=>d.id):[])
   const searchOutcome: SearchOutcome = search.status === 'ready'
     ? search.results.length === 0 ? { status: 'empty' } : { status: 'ready', results: search.results }
     : search.status === 'error'
@@ -628,12 +525,21 @@ export function KnowledgePage() {
 
   return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
     <PageHead
-      title="知识治理"
-      desc={selected?.name ?? "整理个人资料，与同事共同维护知识库"}
-      right={
+      title={selected?.name??"知识治理"}
+      desc={selected ? selected.description || (selected.kind==="shared"?"共享知识库":"个人知识库") : "整理个人资料，与同事共同维护知识库"}
+      right={<div className="flex flex-wrap items-center gap-2">{selected&&<>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+          clearContent()
+          rt.selection = null
+          setSelection(null)
+          setNotice(null)
+          void loadLibraries()
+        }}>返回知识库</Button>
+        {selected.kind === 'private' && <Share library={selected} refresh={loadLibraries} />}
+      </>}
         <Button type="button" variant="outline" disabled={libraries.refreshing || busy} onClick={() => { void loadLibraries(); if (selection) { refreshReader(v => v + 1); void loadDocuments() } }}>
           {libraries.refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新
-        </Button>
+        </Button></div>
       }
     />
 
@@ -644,30 +550,14 @@ export function KnowledgePage() {
     </Alert>}
 
     {!selected ? <Catalog data={data} error={libraries.error} refresh={loadLibraries} open={selectLibrary} /> :
-      <div className="flex flex-wrap justify-between gap-2">
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
-          clearContent()
-          rt.selection = null
-          setSelection(null)
-          setNotice(null)
-          void loadLibraries()
-        }}>返回知识库</Button>
-        {selected.kind === 'private' && <Share library={selected} refresh={loadLibraries} />}
-      </div>}
+      null}
 
     {selected && <Reader key={selected.id} library={selected} docs={documents.status === 'ready' ? documents.documents : undefined}
-      reloadVersion={readerVersion} upload={() => void startUpload()} blocked={busy || documentCount >= KNOWLEDGE_DOCUMENT_LIMIT}
-      problem={operationError || (documents.status === 'error' ? documents.message : '')}
-      reload={() => void loadDocuments()} lost={dropSelection}>
-    {open => <LibraryFrame
-      library={selected}
-      busy={busy}
-      pending={pending}
-      uploadBlocked={documentCount >= KNOWLEDGE_DOCUMENT_LIMIT}
-      operationError={operationError}
-      onUpload={() => void startUpload()}
-    >
-      <SearchPanel
+      reloadVersion={readerVersion} busy={busy||downloadingId!==null} stalled={documents.status==='ready'&&documents.stalled}
+      problem={operationError || (documents.status === 'error' ? documents.message : documents.status==='ready'?documents.error:'')}
+      reload={() => {setOperationError('');void loadDocuments(); if(rt.lastSearch?.status==='ready')void runSearch(rt.lastSearch.query,rt.lastSearch.literal)}} lost={dropSelection}
+      remove={openRemove} download={item=>void downloadDocument(item.id,item.name)}>
+      {open=><SearchPanel
         query={query}
         outcome={searchOutcome}
         busy={busy}
@@ -680,6 +570,7 @@ export function KnowledgePage() {
           setSearch(SEARCH_IDLE)
         }}
         onSearch={submitSearch}
+        webIds={webIds}
         onOpen={open}
         onLiteral={() => void runSearch(query, true)}
         scan={search.status === 'ready' ? search.scan : undefined}
@@ -687,30 +578,8 @@ export function KnowledgePage() {
         onRetry={retrySearch}
         onDownload={result => void downloadDocument(result.documentId, result.documentName)}
       />
-      <DocumentsPanel
-        outcome={documentsOutcome}
-        canManage={Boolean(selected?.canManage)}
-        busy={busy}
-        downloadingId={downloadingId}
-        removingId={pending === 'remove' ? removeTarget?.id ?? null : null}
-        onUpload={() => void startUpload()}
-        onRetry={() => void loadDocuments()}
-        onDownload={item => void downloadDocument(item.id, item.name)}
-        onRemove={openRemove}
-      />
-    </LibraryFrame>}
-    </Reader>}
+    }</Reader>}
 
-    <SharedUploadDialog
-      open={uploadTarget !== null}
-      libraryName={uploadTarget?.libraryName ?? ''}
-      file={uploadTarget?.file ?? null}
-      busy={pending === 'upload'}
-      error={uploadError}
-      returnFocusTo={() => document.getElementById('knowledge-library-heading')}
-      onOpenChange={closeUploadDialog}
-      onConfirm={confirmSharedUpload}
-    />
     <RemoveDocumentDialog
       target={removeTarget}
       shared={selected?.kind === 'shared'}

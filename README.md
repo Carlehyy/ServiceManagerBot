@@ -21,7 +21,7 @@
 | 即时推送 | `/推送 <工号> <内容>` 预览后 `/确认推送`，按角色 `push` 授权裁定 |
 | 管理后台 | 团队账号、电脑与助手配对、消息网关、智能路由、数字员工对话、意见反馈、消息推送、会话记录、外部集成 |
 | Agent 通道 | 角色派发 MCP `send_message`；推送专用 MCP `/mcp/message-push` |
-| 知识治理 | 成员自主建库、共享与协作编辑，支持文档检索和 Wiki。管理员检查上游与模型登记、查看统计和管理平台共享库。[真实 WeKnora 联调部分通过](docs/releases/knowledge-weknora-2026-12-21.md)，Windows 真机与现网待验证，见 [知识治理指南](docs/guides/knowledge.md) |
+| 知识治理 | 成员自主建库、共享与协作编辑，支持文件夹上传、网页导入、在线文章、批量管理、全文检索和 Wiki 来源回查。管理员检查上游与模型登记、查看统计和管理平台共享库。[真实 WeKnora 联调部分通过](docs/releases/knowledge-weknora-2026-12-21.md)，Windows 真机与现网待验证，见 [知识治理指南](docs/guides/knowledge.md) |
 
 定时任务、消息监听、旧 FAQ 工作台、自动修复、Pi / http / codeagent 后端、SSH 远程主机均已下线：命令只回固定文案，存量数据保留供回退。
 

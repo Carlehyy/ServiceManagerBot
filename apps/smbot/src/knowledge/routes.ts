@@ -79,6 +79,33 @@ function documentId(value: unknown): string {
   if (typeof value !== "string" || !DOC_ID.test(value)) throw new KnowledgeError("not_found")
   return value
 }
+function folderPath(value: unknown) {
+  if (!limitedText(value, 0, 240) || /[\\:*?"<>|\p{Cf}]/u.test(value)
+    || (value && value.split("/").some(part => !part || part.trim() !== part || part === "." || part === ".."))) return invalid()
+  return value
+}
+
+function uploadFolder(req: FastifyRequest) {
+  const raw = req.headers["x-knowledge-folder"]
+  if (raw === undefined) return ""
+  if (typeof raw !== "string" || raw.length > 3000) return invalid()
+  try { return folderPath(decodeURIComponent(raw).normalize("NFC")) }
+  catch { return invalid() }
+}
+
+// Only pass public web URLs to the upstream importer. It owns DNS, redirect and address checks.
+function webAddress(value: unknown) {
+  if (!limitedText(value, 1, 2048) || !/^https?:\/\//i.test(value) || /[\s\\]/.test(value)) return invalid()
+  try {
+    const url = new URL(value)
+    const host = url.hostname.replace(/\.$/, "")
+    if (url.username || url.password || url.port || !host.includes(".") || /^[\d.]+$/.test(host)
+      || /\.(localhost|internal|local|lan|home|arpa)$/i.test(host)) return invalid()
+    url.hash = ""
+    return url.href
+  } catch { return invalid() }
+}
+
 function fileName(req: FastifyRequest) {
   const header = req.headers["x-knowledge-filename"]
   if (typeof header !== "string" || header.length > 2000) return badFile()
@@ -197,9 +224,8 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
   })
   app.put<{ Params: DocParams }>(`${DOC}/folder`, secretRoute, async req => {
     const { previous, folder } = body(req.body, ["previous", "folder"])
-    if (!limitedText(previous, 0, 1024) || !limitedText(folder, 0, 240) || /[\\:*?"<>|]/.test(folder)
-      || (folder && folder.split("/").some(p => !p || p.trim() !== p || p === "." || p === ".."))) return invalid()
-    await service.move(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), previous, folder)
+    if (!limitedText(previous, 0, 1024)) return invalid()
+    await service.move(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), previous, folderPath(folder))
     return { ok: true }
   })
   app.get<{ Params: DocParams; Querystring: { page?: string } }>(`${DOC}/article`, memberRoute, async req => {
@@ -207,8 +233,16 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!positiveId(page) || page > 10000) return invalid()
     return { ok: true, ...await service.article(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page) }
   })
+  app.post<{ Params: DocParams }>(`${DOC}/reparse`, secretRoute, async req => {
+    await service.reparse(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId))
+    return { ok: true }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/web`, secretRoute, async req => {
+    const { url, folder = "" } = body(req.body, ["url", "folder"])
+    return { ok: true, ...await service.importWeb(actor(req), libraryId(req.params.libraryId), webAddress(url), folderPath(folder)) }
+  })
   app.post<{ Params: LibParams }>(`${LIBRARY}/articles`, { onRequest: user, bodyLimit: 830000 }, async req => {
-    const { title, content, id, revision } = body(req.body, ["title", "content", "id", "revision"])
+    const { title, content, id, revision, folder = "" } = body(req.body, ["title", "content", "id", "revision", "folder"])
     if (!limitedText(title, 1, 120) || !title.trim() || typeof content !== "string" || !content.trim()
       || content.length > 200000 || content.includes("\0")) return invalid()
     let edit
@@ -216,8 +250,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
       if (typeof id !== "string" || !positiveId(revision)) return invalid()
       edit = { documentId: documentId(id), revision }
     }
-    await service.publish(actor(req), libraryId(req.params.libraryId), title.trim(), content, edit)
-    return { ok: true }
+    return { ok: true, ...await service.publish(actor(req), libraryId(req.params.libraryId), title.trim(), content, edit, folderPath(folder)) }
   })
   app.get(`${MEMBER_ROOT}/libraries`, memberRoute, async (req) => ({ ok: true, ...(await service.list(actor(req))) }))
   app.get<{ Params: LibParams }>(DOCS, memberRoute, async (req) => ({
@@ -231,7 +264,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
       if (req.headers["content-type"] !== "application/octet-stream" || req.headers["content-encoding"] !== undefined) return badFile()
       const length = req.headers["content-length"]
       if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > UPLOAD_BYTES)) throw new KnowledgeError("file_too_large")
-      const submit = service.prepareUpload(actor(req), libraryId(req.params.libraryId))
+      const submit = service.prepareUpload(actor(req), libraryId(req.params.libraryId), uploadFolder(req))
       const release = service.admitBuffer()
       const timer = setTimeout(() => req.raw.destroy(), 30_000)
       timer.unref()

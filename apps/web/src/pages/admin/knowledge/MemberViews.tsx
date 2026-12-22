@@ -218,6 +218,7 @@ export interface SearchPanelProps {
   busy: boolean
   downloadingId: string | null
   onQueryChange: (value: string) => void
+  webIds?: Set<string>
   onLiteral?: () => void
   onContinue?: () => void
   onOpen?: (id: string, part?: number) => void
@@ -227,7 +228,7 @@ export interface SearchPanelProps {
   onDownload: (result: KnowledgeSearchResult) => void
 }
 
-export function SearchPanel({ onLiteral, onContinue, scan, onOpen, query, outcome, busy, downloadingId, onQueryChange, onSearch, onRetry, onDownload }: SearchPanelProps) {
+export function SearchPanel({ webIds, onLiteral, onContinue, scan, onOpen, query, outcome, busy, downloadingId, onQueryChange, onSearch, onRetry, onDownload }: SearchPanelProps) {
   return <FramePanel>
     <section aria-labelledby="knowledge-search-title" className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
@@ -265,12 +266,12 @@ export function SearchPanel({ onLiteral, onContinue, scan, onOpen, query, outcom
         </p>
         {onContinue && <Button size="sm" variant="outline" disabled={busy} onClick={onContinue}>继续查找</Button>}
       </div>}
-      {!(scan && outcome.status === 'empty') && <SearchResults onOpen={onOpen} outcome={outcome} busy={busy} downloadingId={downloadingId} onRetry={onRetry} onDownload={onDownload} />}
+      {!(scan && outcome.status === 'empty') && <SearchResults webIds={webIds} onOpen={onOpen} outcome={outcome} busy={busy} downloadingId={downloadingId} onRetry={onRetry} onDownload={onDownload} />}
     </section>
   </FramePanel>
 }
 
-function SearchResults({ onOpen, outcome, busy, downloadingId, onRetry, onDownload }: Pick<SearchPanelProps, 'onOpen' | 'outcome' | 'busy' | 'downloadingId' | 'onRetry' | 'onDownload'>) {
+function SearchResults({ webIds, onOpen, outcome, busy, downloadingId, onRetry, onDownload }: Pick<SearchPanelProps, 'webIds' | 'onOpen' | 'outcome' | 'busy' | 'downloadingId' | 'onRetry' | 'onDownload'>) {
   if (outcome.status === 'loading') {
     return <div role="status" aria-live="polite" className="flex flex-col gap-4">
       <span className="sr-only">正在检索</span>
@@ -305,9 +306,9 @@ function SearchResults({ onOpen, outcome, busy, downloadingId, onRetry, onDownlo
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 text-xs text-muted-foreground break-all">出处：{result.documentName || '（未命名资料）'}</span>
             {onOpen && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onOpen(result.documentId, result.part)}>查看原文</Button>}
-            <Button type="button" variant="ghost" size="sm" disabled={busy || downloadingId !== null} aria-label={`下载原文：${result.documentName}`} onClick={() => onDownload(result)}>
+            {!webIds?.has(result.documentId)&&<Button type="button" variant="ghost" size="sm" disabled={busy || downloadingId !== null} aria-label={`下载原文：${result.documentName}`} onClick={() => onDownload(result)}>
               {downloading ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" aria-hidden />}下载原文
-            </Button>
+            </Button>}
           </div>
         </li>
       })}

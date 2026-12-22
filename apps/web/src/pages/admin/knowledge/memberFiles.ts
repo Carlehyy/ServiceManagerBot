@@ -4,24 +4,28 @@
  */
 import { KNOWLEDGE_FILE_ACCEPT } from './memberFlow'
 
-/** 打开系统文件选择框，只选一个文件；取消时返回 null。 */
-export function pickKnowledgeFile(): Promise<File | null> {
+/** 文件夹模式保留浏览器提供的相对路径，取消时返回空列表。 */
+export function pickKnowledgeFiles(directory: boolean): Promise<File[]> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = KNOWLEDGE_FILE_ACCEPT
-    input.multiple = false
+    input.multiple = true
+    if (directory) {
+      if (!('webkitdirectory' in input)) return reject(new Error('directory_picker_unavailable'))
+      input.webkitdirectory = true
+    }
     input.setAttribute('aria-hidden', 'true')
     input.style.display = 'none'
     let settled = false
-    const finish = (file: File | null) => {
+    const finish = (files: File[]) => {
       if (settled) return
       settled = true
       input.remove()
-      resolve(file)
+      resolve(files)
     }
-    input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true })
-    input.addEventListener('cancel', () => finish(null), { once: true })
+    input.addEventListener('change', () => finish(Array.from(input.files ?? [])), { once: true })
+    input.addEventListener('cancel', () => finish([]), { once: true })
     document.body.appendChild(input)
     try {
       input.click()

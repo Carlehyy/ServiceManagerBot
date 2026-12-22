@@ -473,7 +473,6 @@ describe('内容隔离接线', () => {
     expect(clear).toContain('rt.content.invalidate()')
     expect(clear).toContain('rt.documents.invalidate()')
     expect(clear).toContain('rt.search.invalidate()')
-    expect(clear).toContain('rt.uploadAbort?.abort()')
     expect(clear).toContain("setDocuments(DOCUMENTS_IDLE)")
     expect(clear).toContain("setQuery('')")
     expect(pageSource).toContain('dropSelection()')
@@ -482,19 +481,9 @@ describe('内容隔离接线', () => {
     expect(pageSource).toContain('rt.search.isCurrent(ticket)')
     expect(pageSource).toContain('rt.libraries.isCurrent(ticket)')
     expect(pageSource).toContain('rt.content.isLive(token)')
-    expect(count(pageSource, 'controller.signal.aborted) return')).toBeGreaterThanOrEqual(4)
+    expect(count(pageSource, 'controller.signal.aborted) return')).toBeGreaterThanOrEqual(3)
   })
 
-  it('选择文件之后先核对仍然选中同一个库，再决定直接上传或进入共享库确认', () => {
-    expect(pageSource).toContain('file = await pickKnowledgeFile()')
-    expect(pageSource).toContain('rt.selection !== libraryId')
-    expect(pageSource).toContain('knowledgeFileProblem(file, rt.documentCount)')
-    expect(pageSource).toContain("if (library.kind === 'shared' || library.sharedCount)")
-    expect(pageSource.indexOf("if (library.kind === 'shared' || library.sharedCount)")).toBeLessThan(pageSource.indexOf('await uploadFile(libraryId, file, false)'))
-    expect(pageSource).toContain('uploadKnowledgeDocument(libraryId, file, controller.signal)')
-    // 上传与删除成功后不在本地伪造结果，刷新列表看服务端状态。
-    expect(pageSource).toContain('void loadDocuments()')
-  })
 })
 
 describe('知识库目录反馈', () => {
@@ -512,5 +501,19 @@ describe('知识库目录反馈', () => {
     expect(failed).toContain('重试')
     expect(failed).not.toContain('正在加载知识库')
     expect(failed).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>)[\s\S])*新建知识库/)
+  })
+})
+
+describe('文档导入确认', () => {
+  it('共享导入明确告知可见范围，展示有效文件和跳过原因，不自动提交', async () => {
+    const { ImportDialog } = await import('./ImportDialog')
+    const source = {directory:true,files:[new File(['ok'],'交班.txt'),new File(['bad'],'脚本.exe')]}
+    const html = renderToStaticMarkup(createElement(ImportDialog,{
+      source, folder:'资料',library:sharedManage,count:0,close:noop,reload:noop,lost:noop,
+    }))
+    expect(html).toContain('所有获授权成员')
+    expect(html).toContain('资料/交班.txt')
+    expect(html).toContain('仅支持')
+    expect(html).toContain('确认上传')
   })
 })

@@ -97,7 +97,9 @@
 | 文件 | 职责 |
 |---|---|
 | `knowledge/KnowledgePage.tsx` | 成员页状态、切库隔离、上传与检索 |
-| `knowledge/Catalog.tsx`、`Reader.tsx` | 卡片、建库、共享、目录、阅读、编辑与移动 |
+| `knowledge/Catalog.tsx`、`Reader.tsx` | 卡片、建库、共享、详情双标签、阅读与编辑 |
+| `knowledge/Documents.tsx`、`ImportDialog.tsx`、`BatchActions.tsx`、`detailFlow.ts` | 文件树、筛选、导入队列、批量管理 |
+| `knowledge/WikiReader.tsx` | Wiki 目录、正文与来源回查 |
 | `knowledge/Overview.tsx` | 管理员工作区与模型诊断、数据统计 |
 | `knowledge/MemberViews.tsx` | 成员页的展示部件（无状态）：知识库表、选中库的框架、检索面板、资料面板；各数据区自带骨架、可重试的错误与空态 |
 | `knowledge/MemberDialogs.tsx` | 成员页的弹窗：上传到共享库前的可见范围确认、删除的危险确认 |

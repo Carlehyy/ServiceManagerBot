@@ -123,12 +123,12 @@ export class KnowledgeService {
       || now.row.revision !== prior.revision) notFound()
   }
 
-  prepareUpload(actor: KnowledgeActor, id: string) {
+  prepareUpload(actor: KnowledgeActor, id: string, folder = "") {
     const access = this.authorize(actor, id, true)
     if (!this.configured) unavailable()
     this.charge(`upload:${actor.user.id}`, 20, 60_000)
     // Keep the proof from admission: a revocation and subsequent re-grant cannot revive a buffered upload.
-    return (filename: string, content: Buffer) => this.upload(actor, access, filename, content)
+    return (filename: string, content: Buffer) => this.upload(actor, access, filename, content, folder)
   }
 
   private async stats() {
@@ -299,7 +299,7 @@ export class KnowledgeService {
     const access = this.authorize(actor, id)
     return await this.operate(async () => {
       const docs = await this.scopedDocuments(actor, access)
-      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
+      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
     })
   }
@@ -328,13 +328,13 @@ export class KnowledgeService {
     finally { this.busyLibraries.delete(access.row.id) }
   }
 
-  private async upload(actor: KnowledgeActor, access: Access, filename: string, content: Buffer) {
+  private async upload(actor: KnowledgeActor, access: Access, filename: string, content: Buffer, folder: string) {
     this.recheck(actor, access, true)
     await this.writeInLibrary(access, async () => {
       const docs = await this.scopedDocuments(actor, access, true)
       if (docs.length >= WEKNORA_MAX_DOCUMENTS) throw new KnowledgeError("document_limit")
       this.recheck(actor, access, true)
-      await this.upstream.uploadDocument(access.row.kind, access.row.upstreamId, filename, content)
+      await this.upstream.uploadDocument(access.row.kind, access.row.upstreamId, filename, content, folder)
       this.recheck(actor, access, true)
     })
   }
@@ -375,10 +375,49 @@ export class KnowledgeService {
     })
   }
 
-  async publish(actor: KnowledgeActor, id: string, title: string, content: string, edit?: { documentId: string; revision: number }) {
+  // A creation may succeed even when its subsequent move fails. Do not ask for a duplicate upload.
+  private async place(actor: KnowledgeActor, access: Access, docId: string | void, folder: string) {
+    this.recheck(actor, access, true)
+    if (!folder) return {}
+    if (!docId || !this.upstream.move) return { unfiled: true }
+    try {
+      await this.upstream.move(access.row.kind, access.row.upstreamId, docId, folder)
+    } catch {
+      this.recheck(actor, access, true)
+      return { unfiled: true }
+    }
+    this.recheck(actor, access, true)
+    return {}
+  }
+
+  async reparse(actor: KnowledgeActor, id: string, documentId: string) {
+    const access = this.authorize(actor, id, true)
+    this.charge(`upload:${actor.user.id}`, 20, 60000)
+    await this.writeInLibrary(access, async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
+      if (doc.status !== "failed" && doc.status !== "cancelled") throw new KnowledgeError("revision_conflict")
+      if (!this.upstream.reparse) return unavailable()
+      await this.upstream.reparse(access.row.kind, access.row.upstreamId, doc.id)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  async importWeb(actor: KnowledgeActor, id: string, url: string, folder: string) {
+    const access = this.authorize(actor, id, true)
+    this.charge(`upload:${actor.user.id}`, 20, 60000)
+    return this.writeInLibrary(access, async () => {
+      const docs = await this.scopedDocuments(actor, access, true)
+      if (docs.length >= WEKNORA_MAX_DOCUMENTS) throw new KnowledgeError("document_limit")
+      if (!this.upstream.importWeb) return unavailable()
+      const docId = await this.upstream.importWeb(access.row.kind, access.row.upstreamId, url)
+      return this.place(actor, access, docId, folder)
+    })
+  }
+
+  async publish(actor: KnowledgeActor, id: string, title: string, content: string, edit?: { documentId: string; revision: number }, folder = "") {
     const access = this.authorize(actor, id, true)
     this.charge("publish:" + actor.user.id, 30, 60000)
-    await this.writeInLibrary(access, async () => {
+    return this.writeInLibrary(access, async () => {
       const docs = await this.scopedDocuments(actor, access, true)
       const row = access.row
       const doc = edit && this.findDocument(docs, id, edit.documentId)
@@ -389,8 +428,8 @@ export class KnowledgeService {
       } else if (docs.length >= WEKNORA_MAX_DOCUMENTS) throw new KnowledgeError("document_limit")
       this.recheck(actor, access, true)
       if (!this.upstream.publish) return unavailable()
-      await this.upstream.publish(row.kind, row.upstreamId, title, content, doc?.id)
-      this.recheck(actor, access, true)
+      const created = await this.upstream.publish(row.kind, row.upstreamId, title, content, doc?.id)
+      return this.place(actor, access, created, edit ? "" : folder)
     })
   }
 

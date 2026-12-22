@@ -50,6 +50,9 @@ export interface UpstreamDocument {
   id: string
   name: string
   size: number
+  web?: boolean
+  updated?: string
+  summary?: string
   folder?: string
   manual?: boolean
   status: DocumentStatus
@@ -75,8 +78,10 @@ export interface KnowledgeUpstream {
   readonly unified?: boolean
   readonly missingModel?: boolean
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
-  publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<void>
-  wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[] }[]; total: number }>
+  publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<string | void>
+  reparse?(kind: KnowledgeKind, kb: string, id: string): Promise<void>
+  importWeb?(kind: KnowledgeKind, kb: string, url: string): Promise<string>
+  wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[]; type?: string; links?: string[] }[]; total: number }>
 
   /**
    * 上游的规范 origin（小写主机、省略默认端口、不带路径与末尾斜杠，如 `https://kb.example.internal`）。
@@ -88,7 +93,7 @@ export interface KnowledgeUpstream {
   /** 整个知识库的文档列表；超过 WEKNORA_MAX_DOCUMENTS 时失败而不是截断。 */
   listDocuments(kind: KnowledgeKind, kbId: string): Promise<UpstreamDocument[]>
   /** 上传一个文件。不重试。 */
-  uploadDocument(kind: KnowledgeKind, kbId: string, filename: string, content: Buffer): Promise<void>
+  uploadDocument(kind: KnowledgeKind, kbId: string, filename: string, content: Buffer, folder?: string): Promise<void>
   /** 在一个知识库里检索，最多 WEKNORA_MAX_SEARCH_HITS 条；同一文档的多段可以重复出现。 */
   search(kind: KnowledgeKind, kbId: string, query: string): Promise<UpstreamHit[]>
   /** 下载原文件，最多 WEKNORA_MAX_DOWNLOAD_BYTES。接口按文档 ID 取文件，归属校验由调用方先经列表完成。 */
@@ -325,12 +330,17 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const { id, file_name: fileName, title, file_size: size, parse_status: parseStatus, knowledge_base_id: owner } = value
   if (typeof id !== "string" || !ID_TOKEN.test(id) || owner !== kbId) return null
   if (typeof fileName !== "string" || typeof title !== "string") return null
-  const name = value.type === "manual" && title ? title : fileName || title
+  const web = value.type === "url" || value.type === "file_url"
+  const site = web && typeof value.source === "string" && URL.canParse(value.source) ? new URL(value.source).hostname : ""
+  const summary = value.summary_status === "completed" && typeof value.description === "string" ? value.description.trim().slice(0, 2000) : ""
+  const name = web ? title || fileName || site || "网页" : value.type === "manual" && title ? title : fileName || title
   if (name === "" || name.length > 1024 || CONTROL_CHAR.test(name)) return null
   if (!isCount(size) || typeof parseStatus !== "string") return null
   const folder = value.folder_path
   if (folder !== undefined && (typeof folder !== "string" || folder.length > 1024 || CONTROL_CHAR.test(folder))) return null
-  return { id, name, size, enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
+  const updated = typeof value.updated_at === "string" ? Date.parse(value.updated_at) : NaN
+  return { id, name, size, ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
+    ...(web ? { web } : {}), ...(summary ? { summary } : {}), enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
 }
 
 function projectDocumentList(value: unknown, kbId: string): UpstreamDocument[] | null {
@@ -410,12 +420,17 @@ function projectWorkspace(value: unknown): string | null {
 }
 
 /** multipart 请求体：file 字段带文件名与原始字节；enable_multimodel=false 让上传固定不走多模态（不依赖知识库默认）。 */
-function buildMultipart(filename: string, content: Buffer): { body: Buffer; contentType: string } {
+function buildMultipart(filename: string, content: Buffer, folder = ""): { body: Buffer; contentType: string } {
+  if (folder && (Array.from(folder).length > 240 || /[\\:*?"<>|\p{Cc}\p{Cf}]/u.test(folder)
+    || folder.split("/").some(part => !part || part.trim() !== part || part === "." || part === ".."))) {
+    throw new TypeError("invalid upload folder")
+  }
   const boundary = `smbot-weknora-${randomBytes(16).toString("hex")}`
   const head = `--${boundary}\r\n`
     + `content-disposition: form-data; name="file"; filename="${filename}"\r\n`
     + `content-type: application/octet-stream\r\n\r\n`
-  const tail = `\r\n--${boundary}\r\n`
+  const relative = folder ? `\r\n--${boundary}\r\ncontent-disposition: form-data; name="fileName"\r\n\r\n${folder}/${filename}` : ""
+  const tail = relative + `\r\n--${boundary}\r\n`
     + `content-disposition: form-data; name="enable_multimodel"\r\n\r\nfalse\r\n`
     + `--${boundary}--\r\n`
   return {
@@ -609,6 +624,23 @@ class WeKnoraClient implements KnowledgeUpstream {
       json: JSON.stringify({ title, content, status: "publish" }),
     })
     if (!isAccepted(result)) throw new UpstreamError("knowledge_unavailable")
+    if (!id && projectCreatedDocument(result, kb)) return (result.data as { id: string }).id
+  }
+
+  async reparse(kind: KnowledgeKind, kb: string, id: string) {
+    const result = await this.request(kind, { method: "POST", path: "/api/v1/knowledge/" + requireId(id) + "/reparse", json: "{}" })
+    if (!projectCreatedDocument(result, kb) || (result.data as { id: string }).id !== id) throw new UpstreamError("knowledge_unavailable")
+  }
+
+  async importWeb(kind: KnowledgeKind, kb: string, url: string) {
+    const response = await this.transmit(this.scope(kind).apiKey, {
+      method: "POST", path: "/api/v1/knowledge-bases/" + requireId(kb) + "/knowledge/url",
+      json: JSON.stringify({ url, enable_multimodel: false }),
+    })
+    if (response.status === 409) throw new UpstreamError("duplicate_file")
+    const result = parseJsonBody(response.body)
+    if (!isSuccess(response.status) || !projectCreatedDocument(result, kb)) throw new UpstreamError("knowledge_unavailable")
+    return (result as { data: { id: string } }).data.id
   }
 
   async wiki(kind: KnowledgeKind, kb: string, page: number, slug?: string) {
@@ -625,7 +657,10 @@ class WeKnoraClient implements KnowledgeUpstream {
         || (slug && (item.slug !== slug || typeof item.content !== "string"))) throw new UpstreamError("knowledge_unavailable")
       const sources = slug && Array.isArray(item.source_refs)
         ? item.source_refs.flatMap(ref => typeof ref === "string" ? [ref.split("|")[0]!.trim()] : []) : []
-      return { slug: item.slug, title: item.title, content: slug ? String(item.content) : "", sources }
+      const links = slug && Array.isArray(item.in_links)
+        ? item.in_links.filter((s): s is string => typeof s === "string" && s.length <= 255) : []
+      const type = typeof item.page_type === "string" ? item.page_type : "page"
+      return { slug: item.slug, title: item.title, type, links, content: slug ? String(item.content) : "", sources }
     })
     return { pages, total }
   }
@@ -664,7 +699,7 @@ class WeKnoraClient implements KnowledgeUpstream {
     return docs
   }
 
-  async uploadDocument(kind: KnowledgeKind, kbId: string, filename: string, content: Buffer): Promise<void> {
+  async uploadDocument(kind: KnowledgeKind, kbId: string, filename: string, content: Buffer, folder = ""): Promise<void> {
     const scope = this.scope(kind)
     const kb = requireId(kbId)
     const name = requireFilename(filename)
@@ -673,7 +708,7 @@ class WeKnoraClient implements KnowledgeUpstream {
     const response = await this.transmit(scope.apiKey, {
       method: "POST",
       path: `/api/v1/knowledge-bases/${kb}/knowledge/file`,
-      multipart: buildMultipart(name, content),
+      multipart: buildMultipart(name, content, folder),
     })
     if (response.status === 409) {
       if (isDuplicateRejection(parseJsonBody(response.body))) throw new UpstreamError("duplicate_file")

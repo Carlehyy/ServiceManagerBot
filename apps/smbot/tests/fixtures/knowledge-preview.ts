@@ -121,6 +121,7 @@ interface StubKnowledgeBase {
 }
 
 interface StubDocument {
+  web?: boolean
   folder?: string
   revision?: number
   id: string
@@ -195,7 +196,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     tenant_id: doc.tenantId,
     knowledge_base_id: doc.kbId,
     knowledge_base_name: kbName,
-    type: doc.revision ? "manual" : "file",
+    type: doc.web ? "url" : doc.revision ? "manual" : "file",
     title: doc.name,
     description: "",
     source: "",
@@ -353,13 +354,23 @@ class WeKnoraStub {
     }
     if (parts[3] === "knowledgebase" && parts[5] === "wiki" && this.kbOf(parts[4]!, tenantId)) {
       const pages = [...this.docs.values()].filter(d => d.kbId === parts[4] && d.status === "completed")
-        .map(d => ({ title: d.name, slug: "summary/" + d.id, source_refs: [d.id], knowledge_base_id: d.kbId, status: "published", content: "合成摘要 · " + d.name }))
+        .map(d => ({ title: d.name, page_type: "summary", slug: "summary/" + d.id, source_refs: [d.id], knowledge_base_id: d.kbId, status: "published", content: "合成摘要 · " + d.name }))
       sendJson(res, 200, parts[7] ? pages.find(p => p.slug === parts.slice(7).join("/")) : { pages, total: pages.length })
       return 200
     }
     if (method === "GET" && parts[3] === "knowledge" && parts.length === 5) {
       const doc = this.docOf(parts[4]!, tenantId)
       if (doc) { sendJson(res, 200, { success: true, data: documentView(doc, "") }); return 200 }
+    }
+    if (method === "POST" && parts[6] === "url") {
+      const kb = this.kbOf(parts[4]!, tenantId)
+      if (!kb) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      const input = JSON.parse((await readBody(req, 4096))!.toString())
+      const doc: StubDocument = { id: randomUUID(), web: true, kbId: kb.id, tenantId, name: new URL(input.url).hostname,
+        content: Buffer.from("合成网页 · 离线预览"), hash: randomUUID(), status: "completed", createdAt: now() }
+      this.docs.set(doc.id, doc)
+      sendJson(res, 201, { success: true, data: documentView(doc, kb.name) })
+      return 201
     }
     if ((method === "POST" && parts[6] === "manual") || (method === "PUT" && parts[4] === "manual")) {
       const old = method === "PUT" ? this.docOf(parts[5]!, tenantId) : undefined
@@ -444,7 +455,7 @@ class WeKnoraStub {
       }
       // 线上 handler 优先取 fileName 表单字段作为展示名，否则用部件自带文件名。
       const custom = parts.get("fileName")?.data.toString("utf8").trim()
-      const name = custom && custom.length > 0 ? custom : (file.filename && file.filename.trim().length > 0 ? file.filename : "untitled")
+      const name = custom && custom.length > 0 ? custom.split("/").pop()! : (file.filename && file.filename.trim().length > 0 ? file.filename : "untitled")
       const hash = createHash("sha256").update(file.data).digest("hex")
       const duplicate = this.listDocs(kb.id).find((doc) => doc.hash === hash && doc.status !== "deleting")
       if (duplicate) {
@@ -456,7 +467,7 @@ class WeKnoraStub {
         })
         return 409
       }
-      const doc: StubDocument = { id: randomUUID(), kbId: kb.id, tenantId, name, content: file.data, hash, status: "processing", createdAt: now() }
+      const doc: StubDocument = { id: randomUUID(), folder: custom?.split("/").slice(0, -1).join("/"), kbId: kb.id, tenantId, name, content: file.data, hash, status: "processing", createdAt: now() }
       this.docs.set(doc.id, doc)
       // 异步解析口径：先 processing，稍后 completed；期间检索与下载按未完成处理。
       // 文件名含「长解析」的演示文档永不完成，用于在界面上稳定观察「解析中」状态。
