@@ -16,23 +16,32 @@ export function IslandUpdateDialog({ state, view, busy, close, check }: {
   state?: IslandUpdate; view?: UpdateView; busy: boolean; close: () => void; check: () => void
 }) {
   const phase = state?.phase ?? 'idle'
-  const about = view === 'about'
+  if (view === 'about') return <Dialog open onOpenChange={open => { if (!open) close() }}>
+    <DialogContent className="sm:max-w-sm">
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2"><Info aria-hidden />关于 SMBot</DialogTitle>
+        <DialogDescription>灵动岛桌面客户端{state && <> · v1.0.{state.current}</>}</DialogDescription>
+      </DialogHeader>
+      <p className="text-muted-foreground">拖动标题栏移动窗口，双击标题栏或胶囊切换收放。点击右上角的调色板切换外观。</p>
+      <DialogFooter><Button type="button" onClick={close}>关闭</Button></DialogFooter>
+    </DialogContent>
+  </Dialog>
   const ready = phase === 'ready'
   const working = ['checking', 'downloading', 'installing'].includes(phase)
-  const Icon = about ? Info : working ? Spinner : phase === 'error' ? CircleAlert : ready || phase === 'current' ? CircleCheck : Download
+  const Icon = working ? Spinner : phase === 'error' ? CircleAlert : ready || phase === 'current' ? CircleCheck : Download
   return <Dialog open={!!view} onOpenChange={open => { if (!open) close() }}>
     <DialogContent className="sm:max-w-sm">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2" aria-live="polite">
           <Icon aria-hidden className={phase === 'error' ? 'text-destructive' : 'text-muted-foreground'} />
-          {about ? '关于 SMBot' : labels[phase]}
+          {labels[phase]}
         </DialogTitle>
         <DialogDescription>
           {state ? <>当前版本 v1.0.{state.current}{state.latest && <> · 新版本 v1.0.{state.latest}</>}</> : 'SMBot 桌面客户端'}
         </DialogDescription>
       </DialogHeader>
       {!state ? <p>此客户端仅支持后台更新。请从托盘退出，再通过最新的 SMBot 快捷方式启动。</p> : <>
-        {!about && phase === 'downloading' && <div className="flex items-center gap-3">
+        {phase === 'downloading' && <div className="flex items-center gap-3">
           <Progress aria-label="下载进度" value={state.progress} /><span className="tabular-nums">{state.progress}%</span>
         </div>}
         {phase !== 'checking' && <div className="grid gap-1">
@@ -46,7 +55,7 @@ export function IslandUpdateDialog({ state, view, busy, close, check }: {
       <DialogFooter>
         <Button type="button" variant="ghost" onClick={close}>{ready ? '稍后重启' : working ? '后台继续' : '关闭'}</Button>
         {ready ? <Button type="button" disabled={busy} onClick={() => island?.update?.('restart')}><RotateCw />立即重启</Button>
-          : state && !working && <Button type="button" onClick={check}>{phase === 'error' ? '重试' : phase === 'current' && !about ? '重新检查' : '检查更新'}</Button>}
+          : state && !working && <Button type="button" onClick={check}>{phase === 'error' ? '重试' : phase === 'current' ? '重新检查' : '检查更新'}</Button>}
       </DialogFooter>
     </DialogContent>
   </Dialog>

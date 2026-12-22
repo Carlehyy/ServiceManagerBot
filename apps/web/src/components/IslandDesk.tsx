@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import { ChevronDown, Circle, Info, RefreshCw, GripVertical, LogOut, Palette, Sparkles, Waves, X } from 'lucide-react'
+import { ChevronDown, Circle, Info, RefreshCw, GripVertical, LogOut, Palette, Settings, Sparkles, Waves, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -154,22 +154,31 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
           {activity.length > 1 && <span className="island-count text-xs">{current + 1}/{activity.length}</span>}
         </> : <span className="text-muted-foreground">{unread ? '有更新' : '休息中'}</span>}
         {unread && <span className="island-unread" role="status" aria-label="有更新" />}
-        {(expanded || !active) && <GripVertical className="ml-auto text-muted-foreground" />}
+        {!expanded && !active && <GripVertical aria-hidden className="ml-auto text-muted-foreground" />}
       </Button>
       {expanded && <>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label="外观与账户" title="外观、更新与账户" className="relative">
-              <Palette />{attention && <span className="island-update-dot" aria-label="更新提醒" />}
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="切换外观" title="切换外观">
+              <Palette aria-hidden />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
-            {!island?.hide && island?.quit && <DropdownMenuItem onSelect={island.quit}><X />退出旧版，从快捷方式重开</DropdownMenuItem>}
             <DropdownMenuLabel>灵动岛外观</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={skin} onValueChange={setSkin}>
               {materials.map(({ id, label: name, Icon }) => <DropdownMenuRadioItem key={id} value={id}><Icon />{name}</DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="设置" title="设置与更新" className="relative">
+              <Settings aria-hidden />{attention && <span className="island-update-dot" aria-label="更新提醒" />}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuLabel>设置</DropdownMenuLabel>
+            {!island?.hide && island?.quit && <DropdownMenuItem onSelect={island.quit}><X />退出旧版，从快捷方式重开</DropdownMenuItem>}
             {island?.update && <DropdownMenuItem onSelect={check}><RefreshCw />检查更新
               {attention && <span className="island-update-dot" />}
             </DropdownMenuItem>}
@@ -182,9 +191,9 @@ export function IslandDesk({ children, logout }: { children: ReactNode; logout?:
             </>}
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="收起灵动岛" title="收起" onClick={fold}><ChevronDown /></Button>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label={island?.hide ? '隐藏到托盘' : '收起旧版窗口'} title={island?.hide ? '隐藏到托盘，点击托盘图标恢复' : '旧版客户端仅支持收起，请更新客户端'}
-          onClick={island?.hide ?? fold}><X /></Button>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label="收起灵动岛" title="收起为胶囊" onClick={fold}><ChevronDown aria-hidden /></Button>
+        {island?.hide && <Button type="button" size="icon-sm" variant="ghost" aria-label="隐藏到托盘" title="隐藏窗口，从托盘或菜单栏恢复"
+          onClick={island.hide}><X aria-hidden /></Button>}
       </>}
     </div>
     <IslandUpdateDialog view={view} state={update} busy={replying} close={() => setView(undefined)} check={check} />
