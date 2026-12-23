@@ -2,6 +2,7 @@
  * Daemon 通道的业务编排：配对码、节点登记与工作区主机记录三者保持一致，
  * 并向注册表提供「打开 agent 连接」的唯一入口。管理接口只跟这里打交道，不直接碰接入层。
  */
+import { needsSessionGuards, sessionPolicy } from "./presets.js"
 import type { IncomingMessage } from "node:http"
 import type { Duplex } from "node:stream"
 import { daemonProxyClient, type DaemonProxy } from "./daemon-proxy.js"
@@ -588,8 +589,11 @@ export class AcpDaemonService implements AcpDaemonChannel {
     if (hub === null || !hub.isOnline(record.nodeId)) throw new AcpError(ACP_ERROR.HOST_OFFLINE)
     // 流数已满与离线区分开：路由层会回收同一台电脑上最旧的空闲会话后重试。
     if (hub.isFull(record.nodeId)) throw new AcpError(ACP_HOST_BUSY)
+    const probe = options.probe && needsSessionGuards(agent.profile.preset)
+    if (probe && sessionPolicy(agent.profile.preset)?.probe === "temporary-storage" && !hub.nodeStatus(record.nodeId).hello?.sessionGuards)
+      throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
     return new AcpConnection((sink) => {
-      const transport = hub.openStream(record.nodeId, { preset: agent.profile.preset, cwd: options.sessionCwd }, sink)
+      const transport = hub.openStream(record.nodeId, { preset: agent.profile.preset, cwd: options.sessionCwd, ...(probe ? { probe: true } : {}) }, sink)
       if (transport === null) throw new Error("stream unavailable")
       return transport
     }, options)

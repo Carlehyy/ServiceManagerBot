@@ -240,7 +240,7 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
-          t: "hello", ...(this.turns ? { turns: true } : {}),
+          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
           os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
@@ -394,7 +394,7 @@ export class DaemonClient {
           this.send({t:"stream.failed",streamId:String(frame.streamId),error:{code:"too_many_streams"}})
           return
         }
-        this.streams.open({ streamId: String(frame.streamId ?? ""), preset: String(frame.preset ?? ""), cwd: String(frame.cwd ?? "") })
+        this.streams.open({ streamId: String(frame.streamId ?? ""), preset: String(frame.preset ?? ""), cwd: String(frame.cwd ?? ""), probe: frame.probe === true })
         return
       case "stream.stdin":
         this.streams.write(String(frame.streamId ?? ""), typeof frame.data === "string" ? frame.data : "")

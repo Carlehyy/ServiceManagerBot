@@ -278,6 +278,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  sessionGuards?: true
   turns?: true
   t: "hello"
   protocol: number
@@ -349,7 +350,7 @@ export type PlatformFrame =
   | DaemonPairedFrame
   | DaemonWelcomeFrame
   | { t: "rpc"; id: string; method: DaemonRpcMethod; params: unknown }
-  | { t: "stream.open"; streamId: string; preset: string; cwd: string }
+  | { t: "stream.open"; streamId: string; preset: string; cwd: string; probe?: true }
   /**
    * 写入 agent stdin 的原文（含行尾）。平台在发出 stream.open 后紧接着就会送出首批请求，
    * 所以 stream.spawned 之前到达的 stdin 帧必须由 Daemon 缓存，等进程启动后再写入。

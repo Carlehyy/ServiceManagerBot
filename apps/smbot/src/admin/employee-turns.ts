@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { AcpError } from "../agent/acp/stdio.js"
+import { needsSessionGuards } from "../agent/acp/presets.js"
 import { planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import type { DaemonHub } from "../agent/acp/daemon-hub.js"
@@ -131,7 +132,9 @@ export class EmployeeTurns {
           active.asks.set(ask.id, { requestId: ask.requestId, sessionId: "" })
       }
     if (start) {
-      if (!this.current(ticket) || !this.hub.sendTurn(row.nodeId, start))
+      if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
+        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
+      else if (!this.current(ticket) || !this.hub.sendTurn(row.nodeId, start))
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
       else ticket.last = Date.now()
     } else {
@@ -221,6 +224,8 @@ export class EmployeeTurns {
 
   private reason(code?: string) {
     switch (code) {
+      case "zcode_binding_invalid":
+        return "无法确认 ZCode 会话归属，请检查目标电脑上的会话映射与工作目录，本轮未发送提问"
       case "session_restore_failed":
         return "原生会话恢复失败，请检查目标电脑上的会话和助手版本。未新建会话"
       case "process_lost":

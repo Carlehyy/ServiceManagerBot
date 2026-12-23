@@ -68,6 +68,8 @@ const AGENT_MESSAGE_CHUNK = "agent_message_chunk"
 export const ACP_ERROR = {
   /** agent 要求登录授权（initialize 的 authentication_required）。 */
   AUTH_REQUIRED: "acp_auth_required",
+  SESSION_BUSY: "acp_session_busy",
+  PROBE_UNSUPPORTED: "acp_probe_unsupported",
   MODEL_UNAVAILABLE: "acp_model_unavailable",
   /** agent 无法启动（找不到运行时、无权限等）。 */
   SPAWN_FAILED: "acp_spawn_failed",
@@ -107,6 +109,8 @@ export const ACP_ERROR = {
 
 const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.AUTH_REQUIRED]: "ACP agent 要求登录授权",
+  [ACP_ERROR.SESSION_BUSY]: "原生会话正被占用",
+  [ACP_ERROR.PROBE_UNSUPPORTED]: "请先升级目标电脑上的 Daemon",
   [ACP_ERROR.MODEL_UNAVAILABLE]: "ACP agent 未提供指定模型",
   [ACP_ERROR.SPAWN_FAILED]: "ACP agent 进程启动失败",
   [ACP_ERROR.HOST_OFFLINE]: "远程主机未连接",
@@ -179,6 +183,7 @@ export interface AcpTransportSink {
 export type AcpTransportFactory = (sink: AcpTransportSink) => AcpTransport
 
 export interface AcpSessionOptions {
+  probe?: true
   /** session/new 使用的目录：按 agent 实际运行的主机解析，必须是该主机上的绝对路径。 */
   sessionCwd: string
   model?: string
@@ -1155,6 +1160,11 @@ export class AcpConnection {
       // Codex ACP 的 session/new 可只返回标准认证错误码，省略 data。
       if (error.code === -32000 || (isRecord(data) && data.reason === AUTH_REQUIRED_REASON)) {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
+        return
+      }
+      if (entry.method === "session/load" && typeof error.message === "string" &&
+          /already owned by an active write handle|This Codex session is in use by another Codex client/i.test(error.message)) {
+        this.fail(ACP_ERROR.SESSION_BUSY)
         return
       }
       this.fail(ACP_ERROR.AGENT_ERROR)

@@ -1,3 +1,4 @@
+import { sessionPolicy } from "../agent/acp/presets.js"
 import { EmployeeTurns } from "./employee-turns.js"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
@@ -283,11 +284,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (!cached) {
         const profile = { ...agent.profile }
         delete profile.model
-        probe = registry.open({ ...agent, profile })
+        probe = registry.open({ ...agent, profile }, { probe: true })
         if (!probe) throw Error()
         const signal = AbortSignal.timeout(25000)
         await probe.initialize(signal)
-        await probe.newSession(signal, agent.profile.preset === "codex")
+        await probe.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
       }
       const connection = (cached?.connection ?? probe)!
       const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
@@ -888,6 +889,8 @@ function publicRunError(error: unknown): string {
   switch (error.code) {
     case ACP_HOST_BUSY: return ACP_HOST_BUSY_MESSAGE
     case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
+    case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再读取模型"
+    case ACP_ERROR.SESSION_BUSY: return "原生会话正被占用，请等待其他客户端结束操作后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"
     case ACP_ERROR.HOST_OFFLINE:
     case ACP_ERROR.TRANSPORT_OFFLINE:

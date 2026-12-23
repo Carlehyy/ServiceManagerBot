@@ -160,6 +160,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   }
   return {
     hello: {
+      ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),
       t: "hello", protocol, daemonVersion: frame.daemonVersion, computerName: frame.computerName,
       os: { name: os.name as DaemonOsName, release: os.release, arch: os.arch },
@@ -379,14 +380,14 @@ export class DaemonHub {
    * 在线节点上开一条 agent 流；节点不在线返回 null。
    * 流数已满时抛 daemon_host_busy：与离线区分开，服务层会换成 acp_host_busy 并回收空闲会话。
    */
-  openStream(nodeId: string, params: { preset: string; cwd: string }, sink: AcpTransportSink): AcpTransport | null {
+  openStream(nodeId: string, params: { preset: string; cwd: string; probe?: true }, sink: AcpTransportSink): AcpTransport | null {
     const session = this.sessions.get(nodeId)
     if (!session) return null
     if (session.streams.size >= DAEMON_MAX_STREAMS) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
     const streamId = randomUUID()
     const transport = new DaemonStreamTransport(session, streamId, sink)
     session.streams.set(streamId, transport)
-    if (!sendFrame(session, { t: "stream.open", streamId, preset: params.preset, cwd: params.cwd })) {
+    if (!sendFrame(session, { t: "stream.open", streamId, preset: params.preset, cwd: params.cwd, ...(params.probe ? { probe: true } : {}) })) {
       session.streams.delete(streamId)
       return null
     }

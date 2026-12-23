@@ -80,11 +80,11 @@ export class AcpRegistry {
   }
 
   /** 会话与连接测试共用同一入口：参数校验通过后经 Daemon 通道在主机上启动 agent。 */
-  open(agent: ManagedAgent): AcpConnection | null {
+  open(agent: ManagedAgent, purpose?: { probe: true }): AcpConnection | null {
     if (this.opener) return this.opener(agent)
     const options = planSession(agent.profile, agent.host)
     if (options === null || this.daemon === null) return null
-    return this.daemon.open(agent, options)
+    return this.daemon.open(agent, { ...options, ...purpose })
   }
 
   catalog(): AcpRegistrySnapshot<ManagedAgent> {

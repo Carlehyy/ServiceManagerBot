@@ -12,6 +12,7 @@
  * 单行上限与 ACP 一致（1 MiB）：超限说明对端没有按行分帧，继续转发只会把 WebSocket 撑断，
  * 所以直接回 `stream.failed frame_too_large` 并结束整棵进程树。
  */
+import { prepareProbe } from "./session-guards.js"
 import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
@@ -118,9 +119,23 @@ class AcpStream {
   ) {}
 
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
-  start(): void {
+  private pendingProbe?: AbortController
+
+  start(probe = false): void {
     void this.options.launch(this.preset).then(
-      (launch) => this.spawn(launch),
+      async (launch) => {
+        if (!probe) return this.spawn(launch)
+        if (this.finished) return
+        try {
+          this.pendingProbe = new AbortController()
+          const prepared = await prepareProbe(this.preset, launch, this.pendingProbe.signal)
+          this.spawn(prepared.launch)
+          if (this.child) this.child.once("close", prepared.release)
+          else prepared.release()
+        } catch {
+          this.fail("spawn_failed", "无法安全初始化助手探测")
+        }
+      },
       // 定位失败一律是 `spawn_failed`（协议里流错误的固定取值），具体原因放 message。
       (error: unknown) => this.fail("spawn_failed", error instanceof Error ? error.message : "运行时定位失败"),
     )
@@ -200,7 +215,7 @@ class AcpStream {
   private finishExit(code: number | null, signal: string | null): void {
     if (this.finished) return
     this.finished = true
-    this.clearTimers()
+    this.stopPendingWork()
     const finalCode = code ?? this.exitCode
     const finalSignal = signal ?? this.exitSignal
     // 协议只允许送完整行：流结束时没有换行的残行直接丢弃（与 agent 直接接管道时的行为一致）。
@@ -246,7 +261,8 @@ class AcpStream {
     this.options.sink.stderr(this.streamId, this.stderrBytes)
   }
 
-  private clearTimers(): void {
+  private stopPendingWork(): void {
+    this.pendingProbe?.abort()
     if (this.stderrTimer !== null) clearInterval(this.stderrTimer)
     if (this.drainTimer !== null) clearTimeout(this.drainTimer)
     this.stderrTimer = null
@@ -330,7 +346,7 @@ class AcpStream {
     }
     this.killTree()
     this.finished = true
-    this.clearTimers()
+    this.stopPendingWork()
     this.onDone(this.streamId)
   }
 
@@ -359,7 +375,7 @@ class AcpStream {
     if (this.finished) return
     this.finished = true
     this.exitSignal = "SIGKILL"
-    this.clearTimers()
+    this.stopPendingWork()
     this.buffered.length = 0
     this.bufferedBytes = 0
     this.pending = EMPTY
@@ -371,7 +387,7 @@ class AcpStream {
   private fail(code: string, message?: string): void {
     if (this.finished) return
     this.finished = true
-    this.clearTimers()
+    this.stopPendingWork()
     this.buffered.length = 0
     this.bufferedBytes = 0
     this.pending = EMPTY
@@ -409,7 +425,7 @@ export class StreamManager {
    * 校验并登记流。**不等待进程启动**：平台紧接着就会送 `stream.stdin`，
    * 这里一 await，那些帧就会在进程起来之前被丢掉。
    */
-  open(frame: { streamId: string; preset: string; cwd: string }): void {
+  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }): void {
     const { streamId, preset, cwd } = frame
     if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 200) {
       this.options.sink.failed(String(streamId), "invalid_params", "streamId 无效")
@@ -435,7 +451,7 @@ export class StreamManager {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)
-    stream.start()
+    stream.start(frame.probe)
   }
 
   write(streamId: string, data: string): void {

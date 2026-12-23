@@ -6,6 +6,8 @@ import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../..
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
+import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
+import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
@@ -51,6 +53,7 @@ export class TurnRunner {
     this.db.exec(`
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS bindings(scope TEXT PRIMARY KEY, native TEXT UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS zcode_backends(scope TEXT PRIMARY KEY REFERENCES bindings(scope), backend TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, snapshot TEXT, bytes INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
@@ -247,19 +250,25 @@ export class TurnRunner {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
         await connection.initialize(signal)
-        if (native) {
+        if (!isAcpPresetId(frame.preset)) throw new AcpError("session_restore_failed")
+        const policy = SESSION_POLICY[frame.preset].resume
+        if ((frame.required && !native) || (policy !== "optional" && !connection.supportsLoad))
+          throw new AcpError("session_restore_failed")
+        const bind = (session: string) => {
+          if (!connection.supportsLoad || signal.aborted || this.closed) return
+          this.db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, session)
+          state.bound = true
+        }
+        if (policy === "verified-alias") {
+          job.session = await openZcodeSession(this.db, connection, signal, scope, frame.cwd, native ? String(native) : undefined, bind)
+          state.bound = true
+        } else if (native) {
           job.session = await connection.loadSession(String(native), signal)
           state.bound = true
         } else {
-          if (frame.required || (frame.preset === "codex" && !connection.supportsLoad))
-            throw new AcpError("session_restore_failed")
-          job.session = await connection.newSession(signal, false, (session) => {
-            if (!connection.supportsLoad || signal.aborted || this.closed) return
-            this.db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, session)
-            state.bound = true
-          })
-          history = frame.history
+          job.session = await connection.newSession(signal, false, bind)
         }
+        if (!native) history = frame.history
         restoring = false
       }
       signal.throwIfAborted()
@@ -299,7 +308,7 @@ export class TurnRunner {
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
       state.error = signal.aborted
         ? ACP_ERROR.TIMEOUT
-        : restoring && code !== ACP_ERROR.MODEL_UNAVAILABLE
+        : restoring && code !== ACP_ERROR.MODEL_UNAVAILABLE && code !== ACP_ERROR.SESSION_BUSY && code !== "zcode_binding_invalid"
           ? "session_restore_failed"
           : code
     } finally {
