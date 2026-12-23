@@ -41,6 +41,7 @@ const provider = z.strictObject({
   id: z.uuid(),
   kind,
   name: text(64),
+  presetName: text(64).optional(),
   protocol,
   endpoint,
   enabled: z.boolean(),

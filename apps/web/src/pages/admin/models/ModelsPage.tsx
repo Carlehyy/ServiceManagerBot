@@ -36,6 +36,8 @@ import {
   type Snapshot,
   type PublicProvider,
 } from './catalog'
+import { ProviderLogo, ProviderStatus } from './ProviderIdentity'
+import { presetOf } from './providerStatus'
 import { ProviderEditor } from './ProviderEditor'
 
 function initialTab() {
@@ -96,6 +98,11 @@ export default function ModelsPage() {
   }
   const active = categories[kind]
   const providers = data?.providers.filter((p) => p.kind === kind) ?? []
+  const byPreset = new Map<string, PublicProvider>()
+  for (const provider of providers) {
+    const preset = presetOf(provider)
+    if (preset && (!byPreset.has(preset.name) || provider.presetName)) byPreset.set(preset.name, provider)
+  }
   const pool = kind === 'chat' || kind === 'embedding'
   const add = (
     <Button type="button" disabled={pending} onClick={() => setDraft(blank(kind))}>
@@ -182,10 +189,10 @@ export default function ModelsPage() {
                     <FramePanel key={p.id} className="flex min-w-0 flex-col gap-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <ProviderLogo provider={p} />
                           <span className="break-all font-medium">{p.name}</span>
+                          <ProviderStatus provider={p} />
                           <Badge variant="outline">{protocols[p.protocol]}</Badge>
-                          {!p.enabled && <Badge variant="warning-light">已停用</Badge>}
-                          <span className="text-xs text-muted-foreground">{p.hasKey ? '已保存密钥' : '无密钥'}</span>
                         </div>
                         <div className="flex gap-1">
                           <Button
@@ -267,11 +274,15 @@ export default function ModelsPage() {
                   {presets[kind]
                     .filter((p) => !pool || p.endpoint.startsWith('http:') === local)
                     .map((p) => {
-                      const saved = providers.find((other) => other.name === p.name)
+                      const saved = byPreset.get(p.name)
                       return (
                         <FramePanel key={p.name} className="flex min-w-0 items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <span className="truncate font-medium">{p.name}</span>
+                          <ProviderLogo provider={p} large />
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-medium">{p.name}</span>
+                              <ProviderStatus provider={saved} />
+                            </div>
                             <span className="truncate text-xs text-muted-foreground">
                               {new URL(saved?.endpoint ?? p.endpoint).host}
                             </span>
@@ -284,7 +295,7 @@ export default function ModelsPage() {
                             aria-label={(saved ? '编辑' : '配置') + p.name}
                             onClick={() => setDraft(saved ? editable(saved) : p)}
                           >
-                            {saved ? '已配置' : '配置'}
+                            {saved ? '编辑' : '配置'}
                           </Button>
                         </FramePanel>
                       )

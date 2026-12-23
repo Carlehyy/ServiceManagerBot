@@ -57,7 +57,7 @@ function preset(
   slot?: Model['slot'],
 ): Draft {
   const base = blank(kind)
-  return { ...base, name, endpoint, protocol, models: ids.map((id) => model(slot ?? base.models[0].slot, id)) }
+  return { ...base, name, presetName: name, endpoint, protocol, models: ids.map((id) => model(slot ?? base.models[0].slot, id)) }
 }
 function engine(name: string, id: string, endpoint: string) {
   return preset('search', name, endpoint, [id], 'native')

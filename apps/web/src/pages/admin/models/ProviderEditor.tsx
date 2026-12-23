@@ -1,6 +1,8 @@
 import { useState, useId, type ComponentProps } from 'react'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Plus, X, ChevronDown } from 'lucide-react'
+import { ProviderLogo } from './ProviderIdentity'
+import { presetOf } from './providerStatus'
 import { api, ApiError } from '@/lib/api'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogTitle, DialogDescription, DialogHeader, DialogFooter } from '@/components/ui/dialog'
@@ -175,7 +177,7 @@ export function ProviderEditor({
       return setError('最大输出不能超过上下文窗口')
     setBusy('save')
     try {
-      await save({ action: 'save', revision, provider: p, apiKey, engineId })
+      await save({ action: 'save', revision, provider: { ...p, presetName: presetOf(initial)?.name }, apiKey, engineId })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -196,9 +198,12 @@ export function ProviderEditor({
         returnFocusTo={() => document.querySelector('[role=tab][aria-selected=true]')}
       >
         <DialogHeader>
-          <DialogTitle className="truncate">
-            {initial.id ? '编辑' : initial.name ? '配置' : '添加'}
-            {initial.name || categories[kind].label}
+          <DialogTitle className="flex min-w-0 items-center gap-2">
+            <ProviderLogo provider={initial} />
+            <span className="truncate">
+              {initial.id ? '编辑' : initial.name ? '配置' : '添加'}
+              {initial.name || categories[kind].label}
+            </span>
           </DialogTitle>
           <DialogDescription>仅保存到当前账号。密钥加密存储，保存后不再显示。</DialogDescription>
         </DialogHeader>
