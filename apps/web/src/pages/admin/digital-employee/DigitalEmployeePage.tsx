@@ -173,6 +173,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           agent={selectedAgent}
           positions={stream.conversationPositions}
           messages={stream.messages}
+          hasOlder={stream.hasOlder}
           asks={stream.asks}
           askHistory={stream.askHistory}
           notice={stream.notice}

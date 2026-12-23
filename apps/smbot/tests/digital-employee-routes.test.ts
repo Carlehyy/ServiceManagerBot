@@ -1478,6 +1478,37 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("分页按会话和写入顺序双向读取，同刻并发追加不丢不重，导出仍完整", async () => {
+    const f = await start({ store: new DigitalEmployeeStore(null, () => 1234) })
+    try {
+      const id = await f.createConversation()
+      const other = f.store.create(OWNER.id, f.agent.id).id
+      const add = (n: number) => {
+        const turn = f.store.startTurn(id, "问题" + n, "page-" + n)
+        if (turn.kind !== "started") throw Error()
+        f.store.finishRun(id, turn.replyMessage.id, "回复" + n, "complete")
+      }
+      for (let i = 1; i <= 51; i++) add(i)
+      const url = CONVERSATIONS + "/" + id
+      const page = url + "/messages?limit=100"
+      const latest = (await f.get(page)).json()
+      expect(latest.messages).toHaveLength(100)
+      expect(latest.hasOlder).toBe(true)
+      expect(latest.messages[0].text).toBe("问题2")
+      add(52)
+      const older = (await f.get(page + "&before=" + latest.messages[0].id)).json()
+      expect(older.messages.map((m: { text: string }) => m.text)).toEqual(["问题1", "回复1"])
+      expect(older.hasOlder).toBe(false)
+      const newer = (await f.get(page + "&after=" + latest.messages.at(-1).id)).json()
+      expect(newer.messages.map((m: { text: string }) => m.text)).toEqual(["问题52", "回复52"])
+      expect(newer.hasNewer).toBe(false)
+      expect((await f.get(CONVERSATIONS + "/" + other + "/messages?limit=100&before=" + latest.messages[0].id)).statusCode).toBe(404)
+      for (const query of ["limit=0", "limit=101", "limit=abc", "before=x&after=y", "before="])
+        expect((await f.get(url + "/messages?" + query)).statusCode).toBe(400)
+      expect((await f.get(url + "/export")).json().messages).toHaveLength(104)
+    } finally { await f.close() }
+  })
+
   it("本人预取模型时一并返回 DeepSeek 报告的技能，缓存命中保留技能", async () => {
     const agent = makeAgent(OWNER.id, { profile: { preset: "deepseek" } as never })
     const connection = Object.assign(new FakeConnection(), { skillNames: ["dsh-doc"], initialModel: "demo/fast" })

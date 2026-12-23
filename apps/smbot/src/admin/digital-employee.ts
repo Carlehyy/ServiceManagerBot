@@ -391,10 +391,21 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const { id, status } = scope.conversation
+    const { limit, before, after } = req.query as Record<string, unknown>
+    if ((limit !== undefined && (typeof limit !== "string" || !/^(?:[1-9]\d?|100)$/.test(limit))) ||
+        (before !== undefined && after !== undefined) ||
+        [before, after].some(value => value !== undefined && (typeof value !== "string" || !value || value.length > 128)))
+      return reply.code(400).send({ error: "聊天记录分页参数无效" })
+    // 兼容旧客户端的完整快照。新页面按游标读取，导出仍取全量。
+    const paged = limit !== undefined || before !== undefined || after !== undefined
+    const page = paged ? store.messagePage(id, Number(limit ?? 100), before as string | undefined, after as string | undefined) : undefined
+    if (page === null) return reply.code(404).send({ error: "未找到对应的聊天记录" })
+    const asks = store.asks(id, page?.messages.map(message => message.id))
     return {
-      notice: activeRuns.get(id)?.notice, queue: store.queue(id), messages: store.messages(id).map(publicMessage), asks: store.pendingAsks(id).map(publicAsk),
-      // 已回答的提问随聊天记录返回，页面据此在对应回复前显示当时的问答。
-      askHistory: store.asks(id).filter(ask => ask.status === "answered").map(publicAsk),
+      ...(page && { hasOlder: page.hasOlder, hasNewer: page.hasNewer }),
+      notice: activeRuns.get(id)?.notice, queue: store.queue(id), messages: (page?.messages ?? store.messages(id)).map(publicMessage),
+      asks: asks.filter(ask => ask.status === "pending").map(publicAsk),
+      askHistory: asks.filter(ask => ask.status === "answered").map(publicAsk),
       status, lastEventId: store.latestEventId(id),
     }
   })

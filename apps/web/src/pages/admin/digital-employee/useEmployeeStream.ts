@@ -8,6 +8,7 @@ import {
   drainDigitalEmployeeEvents,
   listDigitalEmployeeAgents,
   listDigitalEmployeeConversations,
+  listDigitalEmployeeMessages, MESSAGE_PAGE_SIZE,
   loadDigitalEmployeeConversationSnapshot,
   renameDigitalEmployeeConversation,
   resolveDigitalEmployeeMessageRequest,
@@ -66,12 +67,19 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     readVersionsRef, reportRead, conversationVersionsRef, saveConversation, updateConversationStatus, updateConversationReply, applyConversationRefresh,
   } = workspace
 
+  const [hasOlder, setHasOlder] = useState(false)
   const [messages, setMessagesState] = useState<DigitalEmployeeMessage[]>([])
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   // 消息树的每次改动都同步推进 ref：事件处理与排队判定在同一个 tick 里读到的是最新消息，不是上一次渲染的。
   const applyMessages = useCallback((update: (current: DigitalEmployeeMessage[]) => DigitalEmployeeMessage[]) => {
-    const next = update(messagesRef.current)
+    const merged = update(messagesRef.current)
+    const next = merged.length > MESSAGE_PAGE_SIZE ? merged.slice(-MESSAGE_PAGE_SIZE) : merged
+    if (next !== merged) {
+      setHasOlder(true)
+      const ids = new Set(next.map(message => message.id))
+      setAskHistory(history => history.filter(ask => ask.messageId && ids.has(ask.messageId)))
+    }
     messagesRef.current = next
     setMessagesState(next)
   }, [])
@@ -265,6 +273,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       eventCursorRef.current = 0
       setContinuations({})
       setRuntimeError(null)
+      setHasOlder(false)
       messagesRef.current = []
       setMessagesState([])
       setAsks([])
@@ -285,6 +294,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     if (!id) {
       snapshotInFlightRef.current = null
       messagesCompleteRef.current = false
+      setHasOlder(false)
       messagesRef.current = []
       setMessagesState([])
       setAsks([])
@@ -309,6 +319,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
           commit: accepted => {
             // 检查与提交同步执行，消息、ASK、状态和游标属于同一份新鲜快照。
             if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
+            setHasOlder(!!accepted.hasOlder)
             messagesRef.current = accepted.messages
             messagesCompleteRef.current = true
             setPending({ id: snapshotId, items: accepted.queue ?? [] })
@@ -612,10 +623,16 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     const current = selectionRef.current
     const conversation = conversationsRef.current.find(item => item.id === current.conversationId)
     const agent = agentsRef.current.find(item => item.id === current.agentId) ?? null
-    const text = conversation ? buildConversationTranscript(conversation, agent, messagesRef.current, askHistoryRef.current) : ''
+    if (!conversation) return 'empty'
+    let full
+    try {
+      if (hasOlder) full = await listDigitalEmployeeMessages(conversation.id)
+    } catch { return 'failed' }
+    if (selectionRef.current.conversationId !== conversation.id) return 'failed'
+    const text = buildConversationTranscript(conversation, agent, full?.messages ?? messagesRef.current, full?.askHistory ?? askHistoryRef.current)
     if (!text) return 'empty'
     return (await copyText(text)) ? 'copied' : 'failed'
-  }, [])
+  }, [hasOlder])
 
   const removeQueued = async (item: QueueItem, edit = false) => {
     const id = selectionRef.current.conversationId
@@ -736,6 +753,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   }, [commitPositions, setFocusOnOpen, setMobileChatOpen, updateConversations, updateDrafts, updateSelection])
 
   return {
+    hasOlder,
     messages,
     asks,
     askHistory,

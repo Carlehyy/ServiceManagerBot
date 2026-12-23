@@ -104,7 +104,9 @@ export interface DigitalEmployeeEventsResult {
   status: EmployeeConversationStatus
 }
 
+export const MESSAGE_PAGE_SIZE = 100
 export interface DigitalEmployeeConversationSnapshot {
+  hasOlder?: boolean
   notice?: string
   queue?: QueueItem[]
   messages: DigitalEmployeeMessage[]
@@ -135,8 +137,9 @@ export function createDigitalEmployeeConversation(input: { agentId: string; titl
   return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
 }
 
-export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal): Promise<{ notice?: string; queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
-  return api('GET', `${conversationPath(id)}/messages`, undefined, { signal })
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal, page?: { before?: string; after?: string }): Promise<{ hasOlder?: boolean; hasNewer?: boolean; notice?: string; queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+  const query = page ? '?' + new URLSearchParams({ limit: String(MESSAGE_PAGE_SIZE), ...page }) : ''
+  return api('GET', `${conversationPath(id)}/messages${query}`, undefined, { signal })
 }
 
 export function acknowledgeReply(id: string, readReplyId: string): Promise<{ readReplyId: string }> {
@@ -174,11 +177,11 @@ export async function pollDigitalEmployeeEvents(id: string, after?: EmployeeEven
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
   // 支持变更订阅的服务端在同一次读取中返回历史及其游标。旧端仍需先取游标，避免漏掉读取期间的事件。
   const cursor = islandConnected() ? undefined : await pollDigitalEmployeeEvents(id, 'latest', signal)
-  const history = await listDigitalEmployeeMessages(id, signal)
+  const history = await listDigitalEmployeeMessages(id, signal, {})
   const lastEventId = history.lastEventId ?? cursor?.lastEventId
   const status = history.status ?? cursor?.status
   if (lastEventId == null || !status) throw new Error('会话快照不完整，请重试')
-  return { notice: history.notice, queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId, status }
+  return { hasOlder: history.hasOlder, notice: history.notice, queue: history.queue, messages: history.messages, asks: history.asks ?? [], askHistory: history.askHistory ?? [], lastEventId, status }
 }
 
 /** 单轮串行读尽增量事件；分页只看 hasMore，不能被中间页的终态提前截断。 */

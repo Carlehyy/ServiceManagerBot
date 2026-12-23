@@ -279,6 +279,23 @@ export class DigitalEmployeeStore {
       .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
   }
 
+  /** 按稳定的写入顺序翻页。多读一条判断是否还有内容，不扫描整段历史。 */
+  messagePage(conversationId: string, limit: number, before?: string, after?: string) {
+    const cursor = before ?? after
+    const anchor = cursor && this.db.prepare("SELECT created_at, rowid FROM digital_employee_messages WHERE conversation_id=? AND id=?")
+      .get(conversationId, cursor)
+    if (cursor && !anchor) return null
+    const order = after ? "ASC" : "DESC"
+    const condition = anchor ? "AND (created_at, rowid) " + (after ? ">" : "<") + " (?, ?)" : ""
+    const rows = this.db.prepare(`SELECT id,conversation_id,client_message_id,role,content,status,elapsed_ms,created_at
+      FROM digital_employee_messages WHERE conversation_id=? ${condition}
+      ORDER BY created_at ${order}, rowid ${order} LIMIT ?`)
+      .all(conversationId, ...(anchor ? [Number(anchor.created_at), Number(anchor.rowid)] : []), limit + 1)
+    const messages = rows.slice(0, limit).map(messageRow)
+    if (!after) messages.reverse()
+    return { messages, hasOlder: !!after || rows.length > limit, hasNewer: !!before || (!!after && rows.length > limit) }
+  }
+
   /**
    * 某条消息之前的最近几条消息，由新到旧，供冷会话接续上下文。位置按「写入时间、同刻按写入先后」判定，
    * 与 messages() 的顺序一致；锚点消息不存在（会话或消息已被删除）时返回空数组。
@@ -540,9 +557,10 @@ export class DigitalEmployeeStore {
     return this.asks(conversationId).filter(ask => ask.status === "pending")
   }
 
-  asks(conversationId: string): EmployeeAsk[] {
-    return (this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE conversation_id=? ORDER BY created_at, id")
-      .all(conversationId) as Array<Record<string, unknown>>).map(askRow)
+  asks(conversationId: string, messageIds?: string[]): EmployeeAsk[] {
+    const filter = messageIds ? " AND (status='pending' OR message_id IN (" + messageIds.map(() => "?").join(",") + "))" : ""
+    return (this.db.prepare("SELECT id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at FROM digital_employee_asks WHERE conversation_id=?" + filter + " ORDER BY created_at, id")
+      .all(conversationId, ...(messageIds ?? [])) as Array<Record<string, unknown>>).map(askRow)
   }
 
   finishAsk(id: string, status: "answered" | "cancelled"): void {

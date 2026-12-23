@@ -112,7 +112,7 @@ describe('数字员工 API', () => {
     })
     expect(mockedApi.mock.calls.map(call => call[1])).toEqual([
       `${root}/events?after=latest`,
-      `${root}/messages`,
+      `${root}/messages?limit=100`,
     ])
   })
 

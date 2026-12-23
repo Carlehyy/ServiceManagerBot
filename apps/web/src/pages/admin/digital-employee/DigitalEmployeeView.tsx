@@ -1,3 +1,4 @@
+import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
 import { DIGITAL_EMPLOYEE_PATH, type QueueItem, type QueueMode } from './digitalEmployeeApi'
@@ -368,6 +369,7 @@ function UnreadObserver({ conversationId, messages, readPositionId, unreadMessag
 }
 
 interface ConversationViewProps {
+  hasOlder?: boolean
   conversation: DigitalEmployeeConversation | null
   agent: DigitalEmployeeAgent | null
   messages: DigitalEmployeeMessage[]
@@ -422,10 +424,14 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ conversation, agent, messages, asks, askHistory, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const windowed = useMessageWindow(conversation?.id, {
+    messages: liveMessages, askHistory: liveAnswers, hasOlder, hasNewer: false,
+  }, viewportRef)
+  const { messages, askHistory } = windowed
   const messageAreaRef = useRef<HTMLDivElement>(null)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
   const focusHandledRef = useRef(false)
@@ -504,7 +510,8 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!canSend) return
-    composerRef.current?.focus()
+    composerRef.current?.focus({ preventScroll: true })
+    if (windowed.browsing) windowed.latest()
     onSend()
   }
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -520,7 +527,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
 
   // 排队条的说明：本轮还在进行；或本轮正常结束、马上发出；失败与被停止的一轮不自动接着发，如实说明。
   // 重试只给会话末尾那一轮的失败或停止；发送中禁用，免得连点开出两轮。
-  const retryPrompt = onRetryReply ? retryablePrompt(messages) : ''
+  const retryPrompt = onRetryReply && !windowed.hasNewer ? retryablePrompt(messages) : ''
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
   const showStarters = !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const composerHint = canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行'
@@ -617,28 +624,31 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
       {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
-        : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
+        : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll={!windowed.hasNewer} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           {!island && messages.some(m => m.role === 'user') &&
             <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
-          <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
+          <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={windowed.hasNewer ? undefined : onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
           <MessageScroller>
-            <MessageScrollerViewport ref={viewportRef} aria-label="聊天消息">
+            {windowed.loading && <div className={cn('absolute inset-x-0 z-10 flex justify-center pointer-events-none', windowed.loading === 'before' ? 'top-2' : 'bottom-2')} role="status">
+              <Spinner /><span className="sr-only">正在加载聊天记录</span>
+            </div>}
+            <MessageScrollerViewport ref={viewportRef} {...windowed.events} preserveScrollOnPrepend={false} aria-label="聊天消息" data-browsing={windowed.browsing}>
               <MessageScrollerContent className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
                 {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
                   <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
-                  const last = index === messages.length - 1
+                  const last = !windowed.hasNewer && index === messages.length - 1
                   return <Fragment key={message.id}>
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
-                    <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} scrollAnchor={message.role === 'user'} className={positioningVisibility}>
+                    <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} data-history-id={message.id} className={positioningVisibility}>
                       <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
                 {/* 待回答的提问作为助手发出的一张卡片，显示在消息流末尾。 */}
-                {asks.map(ask => <MessageScrollerItem key={ask.id} messageId={`ask-${ask.id}`} className={positioningVisibility}>
+                {!windowed.hasNewer && asks.map(ask => <MessageScrollerItem key={ask.id} messageId={`ask-${ask.id}`} className={positioningVisibility}>
                   <Message align="start">
                     <MessageContent>
                       <Bubble variant="outline" className="w-full max-w-[96%] sm:max-w-[82%]">
@@ -651,10 +661,12 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
                 </MessageScrollerItem>)}
               </MessageScrollerContent>
             </MessageScrollerViewport>
-            <MessageScrollerButton>
+            {windowed.hasNewer ? <Button variant="secondary" size="icon-sm" aria-label="回到最新消息" title="回到最新消息" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={windowed.latest}>
+              <ArrowDown />
+            </Button> : <MessageScrollerButton>
               <ArrowDown aria-hidden />
               <span className="sr-only">回到最新消息</span>
-            </MessageScrollerButton>
+            </MessageScrollerButton>}
           </MessageScroller>
         </MessageScrollerProvider>}
     </div>
