@@ -9,7 +9,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { AUTH_ROLE_LABELS } from '@/lib/api'
 import { AppSidebar, WORKSPACE_TITLE } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
-import { GlobalSearch } from '@/components/global-search'
 import { AccountMenu } from '@/components/account-menu'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Spinner } from '@/components/spinner'
@@ -405,13 +404,13 @@ describe('应用外壳', () => {
     }),
   ))
 
-  it('侧栏：三个业务分组与独立的演示分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
+  it('侧栏：三个业务分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
     for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
-    for (const group of ['服务', '共享', '配置', '演示页面']) expect(html).toContain(`aria-label="${group}"`)
-    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(4)
+    for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
     expect(html).toContain('data-variant="inset"')
     // 会话记录、消息推送只经全局搜索进入；用户配置、角色配置、系统配置、运行总览已改名或下线。
     for (const gone of ['会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
@@ -422,7 +421,7 @@ describe('应用外壳', () => {
     // 安装版菜单项之间没有间距，悬停与选中的底色块会贴在一起：导航里的每个菜单都留 4px。
     const navigation = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'))
     const menus = [...navigation.matchAll(/<ul data-slot="sidebar-menu"[^>]*class="([^"]*)"/g)]
-    expect(menus).toHaveLength(4)
+    expect(menus).toHaveLength(3)
     for (const menu of menus) expect(menu[1]).toContain('gap-1')
     // 主题切换在顶栏右侧，账户操作在账户菜单里：都不直接出现在侧栏的静态结构中。
     for (const elsewhere of ['外观主题', 'aria-label="切换主题"', '修改密码', '退出登录']) expect(html).not.toContain(elsewhere)
@@ -431,7 +430,13 @@ describe('应用外壳', () => {
   it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口', () => {
     // admin 访问平台地址会被路由送回管理员工作区（见 router.ts），平台侧栏只属于平台用户。
     const platformHtml = sidebar({ route: '/map' })
-    expect(platformHtml).toContain('>工作台</span>')
+    for (const label of ['演示页面', '工作台', '目标看板', '运营分析', '保障计划', '客户台账']) {
+      expect(platformHtml).not.toContain('>' + label + '<')
+    }
+    const search = platformHtml.indexOf('aria-label="搜索页面或功能"')
+    expect(search).toBeGreaterThan(platformHtml.indexOf(WORKSPACE_TITLE))
+    expect(search).toBeLessThan(platformHtml.indexOf('<nav'))
+    expect(sidebar({ route: '/admin/users' })).not.toContain('搜索页面或功能')
     expect(sidebar({ route: '/admin/users' })).not.toContain('演示页面')
     expect(sidebar({ route: '/todo', section: 'goals' }).match(/aria-current="page"/g)).toHaveLength(1)
     expect(platformHtml).not.toContain('账号管理')
@@ -563,22 +568,18 @@ describe('应用外壳', () => {
     expect(entry('user')).toContain('>平台用户</span>')
   })
 
-  it('顶栏：当前页面导航在最左，右侧从左到右是搜索与主题切换', () => {
+  it('顶栏：当前页面导航在最左，右侧只保留主题切换', () => {
     const header = (route: '/map' | '/integrations' | '/admin/users' | '/admin/feedback' | '/admin/knowledge', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(WorkspaceHeader, { route }, tools)
     ))
-    const html = header('/map', [
-      createElement(GlobalSearch, { key: 'search', navigate: () => {} }),
-      createElement(ThemeToggle, { key: 'theme' }),
-    ])
+    const html = header('/map', createElement(ThemeToggle))
     const at = (marker: string) => html.indexOf(marker)
     expect(at('aria-label="打开导航"')).toBeLessThan(at('aria-label="面包屑"'))
     expect(html).toContain('平台工作区')
     expect(html).toContain('作战地图')
     // 面包屑不再被推到右边：窄屏导航按钮之后直接就是它，中间没有撑开的间距。
     expect(html.slice(at('aria-label="打开导航"'), at('aria-label="面包屑"'))).not.toContain('ml-auto')
-    expect(at('aria-label="面包屑"')).toBeLessThan(at('aria-label="搜索页面或功能"'))
-    expect(at('aria-label="搜索页面或功能"')).toBeLessThan(at('aria-label="切换主题"'))
+    expect(html).not.toContain('搜索页面或功能')
     // 主题切换是顶栏的最后一个控件：它的右边没有任何按钮。
     const buttons = html.match(/<button[^>]*>/g) ?? []
     expect(buttons.length).toBeGreaterThan(1)
@@ -603,20 +604,17 @@ describe('应用外壳', () => {
     expect(knowledge).not.toContain('平台工作区')
     expect(knowledge).not.toContain('搜索页面或功能')
 
-    // 外部集成属于平台工作区：面包屑仍是「平台工作区」，搜索照常挂载。
-    const integrations = header('/integrations', [
-      createElement(GlobalSearch, { key: 'search', navigate: () => {} }),
-      createElement(ThemeToggle, { key: 'theme' }),
-    ])
+    // 外部集成属于平台工作区：面包屑仍是「平台工作区」，搜索位于侧栏。
+    const integrations = header('/integrations', createElement(ThemeToggle))
     expect(integrations).toContain('平台工作区')
     expect(integrations).not.toContain('管理员工作区')
-    expect(integrations).toContain('搜索页面或功能')
+    expect(integrations).not.toContain('搜索页面或功能')
   })
 
   it.each([['Win32', 'Ctrl'], ['MacIntel', '⌘']])('全局搜索：%s 提示对应快捷键且命令面板默认关闭', (platform, key) => {
     vi.stubGlobal('navigator', { platform })
     try {
-      const html = renderToStaticMarkup(createElement(GlobalSearch, { navigate: () => {} }))
+      const html = sidebar({ route: '/map' })
       expect(html).toContain('aria-label="搜索页面或功能"')
       expect(html).toContain('搜索页面或功能')
       expect(html).toContain(key)

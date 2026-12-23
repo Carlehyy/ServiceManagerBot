@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { useCommandState } from 'cmdk'
 import { ClipboardList, GraduationCap, Map as MapIcon, Network, Search, type LucideIcon } from 'lucide-react'
 import type { AuthRole } from '@/lib/api'
@@ -49,9 +49,33 @@ export function searchableTabs(role: AuthRole = 'user'): readonly RouteTab[] {
   return role === 'admin' ? [...ADMIN_TABS, ...USER_MANAGEMENT_TABS] : ADMIN_TABS
 }
 
-/** 顶栏页面搜索：shadcn 标准的命令面板——搜索按钮 + Ctrl/Cmd+K 打开 CommandDialog，方向键选择、回车跳转。 */
-export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: RoutePath, hash?: string) => void; role?: AuthRole }) {
-  const [open, setOpen] = useState(false)
+export function SearchTrigger({ compact, onOpen }: { compact: boolean; onOpen: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size={compact ? 'icon' : 'default'}
+      aria-label="搜索页面或功能"
+      title="搜索页面或功能"
+      onClick={onOpen}
+      className={compact ? undefined : 'min-w-0 w-full justify-between gap-2'}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <Search data-icon="inline-start" />
+        {!compact && <span className="truncate">搜索页面或功能</span>}
+      </span>
+      {!compact && <KbdGroup className="shrink-0"><Kbd>{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></KbdGroup>}
+    </Button>
+  )
+}
+
+/** 命令面板独立于移动端抽屉，关闭侧栏后快捷键仍有效。 */
+export function GlobalSearch({ navigate, role = 'user', open, setOpen }: {
+  navigate: (path: RoutePath, hash?: string) => void
+  role?: AuthRole
+  open: boolean
+  setOpen: Dispatch<SetStateAction<boolean>>
+}) {
   // 作战地图的条目随地图页按需加载，不把地图数据打进首屏包。
   const [mapEntries, setMapEntries] = useState<MapSearchEntry[]>([])
 
@@ -64,7 +88,7 @@ export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: Rou
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [setOpen])
 
   useEffect(() => {
     if (!open || mapEntries.length > 0) return
@@ -92,30 +116,15 @@ export function GlobalSearch({ navigate, role = 'user' }: { navigate: (path: Rou
     </CommandItem>
   }
 
-  return <>
-    <Button
-      type="button"
-      variant="outline"
-      aria-label="搜索页面或功能"
-      onClick={() => setOpen(true)}
-      className="absolute left-1/2 -translate-x-1/2 min-w-0 justify-start gap-2 sm:w-72 sm:justify-between"
-    >
-      <span className="flex min-w-0 items-center gap-2">
-        <Search data-icon="inline-start" />
-        <span className="hidden truncate sm:inline">搜索页面或功能</span>
-      </span>
-      <KbdGroup className="hidden shrink-0 sm:flex"><Kbd>{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></KbdGroup>
-    </Button>
-    <CommandDialog open={open} onOpenChange={setOpen} showCloseButton={false} title="搜索页面或功能" description="搜索并跳转到工作台页面">
-      <Command>
-        <CommandInput placeholder="搜索页面或功能" aria-label="搜索页面或功能" />
-        <CommandList>
-          <CommandEmpty>没有匹配的页面或功能</CommandEmpty>
-          <CommandGroup heading="页面导航">{visible.map(item)}</CommandGroup>
-          {mapEntries.length > 0 && <MapSearchGroup entries={mapEntries} onPick={hash => go('/map', hash)} />}
-          <CommandGroup heading={MORE_GROUP_LABEL}>{hidden.map(item)}</CommandGroup>
-        </CommandList>
-      </Command>
-    </CommandDialog>
-  </>
+  return <CommandDialog open={open} onOpenChange={setOpen} showCloseButton={false} title="搜索页面或功能" description="搜索并跳转到平台页面">
+    <Command>
+      <CommandInput placeholder="搜索页面或功能" aria-label="搜索页面或功能" />
+      <CommandList>
+        <CommandEmpty>没有匹配的页面或功能</CommandEmpty>
+        <CommandGroup heading="页面导航">{visible.map(item)}</CommandGroup>
+        {mapEntries.length > 0 && <MapSearchGroup entries={mapEntries} onPick={hash => go('/map', hash)} />}
+        <CommandGroup heading={MORE_GROUP_LABEL}>{hidden.map(item)}</CommandGroup>
+      </CommandList>
+    </Command>
+  </CommandDialog>
 }

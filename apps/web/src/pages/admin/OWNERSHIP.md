@@ -22,10 +22,6 @@
 
 导航结构定义在 `lib/nav.ts`（分组、页内分区与图标），路由表与重定向在 `lib/router.ts`，侧栏渲染在 `components/app-sidebar.tsx`。侧栏里带子项的父级可折叠，当前页在其中时自动展开；点击子项进入父页并定位到对应分区。数字员工与开放社区均不配侧栏二级菜单，点击后直接进入页面；数字员工旧 `#schedule` / `#materials` 锚点不再对应任何导航或占位分区。开放社区页内标签由 `community/CommunityPage.tsx` 渲染，标签与地址栏锚点的同步在 `hooks/use-hash-tabs.ts`：切换标签改写锚点并新增一条浏览历史，可后退，刷新与深链保持当前标签；同页再点侧栏入口时由壳层派发锚点事件（`lib/router.ts` 的 `needsAnchorNotify`）通知页面回到默认标签，运行期出现未登记的锚点（如「跳到主要内容」）不改变当前标签。页内不设页头（页面名在顶栏面包屑，只留读屏用的隐藏标题），标签图标按模块用主题里的语义色区分（热点话题 `warning`、优秀实践 `success`，按界面约定写成深浅色成对，页面里不写调色板色号）；切换标签时新面板淡入上浮（ReUI 动效表「揭示」行，200ms），首次进入不播；系统减少动效时去掉位移，只留 150ms 淡入（这块面板特意不被全局的减少动效规则压成即时）。深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。
 
-### 成员演示页面
-
-成员侧栏的「演示页面」使用已有的待办路由和独立锚点。工作台 `#overview`、目标看板 `#goals`、运营分析 `#analytics`、保障计划 `#plans`、客户台账 `#accounts` 由 `coming-soon/navigation.ts` 注册。页面使用 `sample.ts` 的合成数据与组件内状态，未接入业务接口。默认落点和管理员导航保持原样。
-
 ### 数字员工页文件（`digital-employee/`）
 
 | 文件 | 职责 |
@@ -126,7 +122,7 @@
 
 ## 工作区壳层与账户
 
-壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索与主题切换在工作区顶栏右侧（搜索只在平台工作区出现，主题切换因此落在页面右上角）。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
+壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，主题切换在工作区顶栏右侧（搜索只在平台工作区出现，主题切换因此落在页面右上角）。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
 
 账户菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。用户信息支持编辑显示名，保存后由后台持久化（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录名保留且继续作为登录标识；显示名默认取管理员录入的姓名，没有姓名时取登录账号。不提供头像上传。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 

@@ -30,13 +30,17 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
   }, [agent.id, retry])
   return <>
     <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
-      {!model && <Check />}<span className="truncate" title={agent.defaultModel}>助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}</span>
+      <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere" title={agent.defaultModel}>
+        助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}
+      </span>
+      {!model && <Check aria-label="当前选择" />}
     </DropdownMenuItem>
     {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); setRetry(value => value + 1) }}>{error} · 重试</DropdownMenuItem>
       : !ids ? <DropdownMenuItem disabled>读取模型中…</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
           : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id)}>
-            {model === id && <Check />}<span className="truncate">{modelLabel(id)}</span>
+            <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
+            {model === id && <Check aria-label="当前选择" />}
           </DropdownMenuItem>)}
   </>
 }
@@ -47,10 +51,11 @@ export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} title={current}>
-        <span className="max-w-[min(8rem,29vw)] truncate">{current}</span><ChevronDown />
+        <span className="max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56">{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className="max-h-72 max-w-[85vw] overflow-y-auto">
+    <DropdownMenuContent align="start" collisionPadding={12}
+      className="w-max min-w-[min(14rem,85vw)] max-w-[min(26rem,calc(100vw-24px))] max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
       <ModelItems agent={agent} model={model} disabled={disabled || saving} onChange={id => {
         setSaving(true)
         return onChange(id).finally(() => setSaving(false))

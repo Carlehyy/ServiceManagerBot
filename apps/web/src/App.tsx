@@ -5,7 +5,6 @@ import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
-import { isAdminWorkspaceRoute } from '@/lib/nav'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
@@ -14,7 +13,6 @@ import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { AppSidebar } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
-import { GlobalSearch } from '@/components/global-search'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -303,7 +301,6 @@ export function App() {
     }
   }, [user, route])
 
-  const adminWorkspace = isAdminWorkspaceRoute(route)
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
   const policyActive = POLICY_ROUTES.includes(route)
   const isChat = route === '/digital-employee'
@@ -330,6 +327,7 @@ export function App() {
             route={route}
             section={section}
             navigate={navigate}
+            role={user.role}
             badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting }}
             account={<AccountMenu
               user={user}
@@ -346,10 +344,8 @@ export function App() {
           />
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
-            {/* 顶栏：当前页面导航在最左；平台搜索居中，主题切换落在页面右上角。 */}
-            <WorkspaceHeader route={route} section={section}>
-              {/* 管理员工作区只管平台账号、反馈与共享知识库：不提供面向平台页面的全局搜索。admin 访问平台地址一律回用户管理（规则见 router.ts）。 */}
-              {!adminWorkspace && <GlobalSearch navigate={navigate} role={user.role} />}
+            {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
+            <WorkspaceHeader route={route}>
               <ThemeToggle />
             </WorkspaceHeader>
             {/* 聊天占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}

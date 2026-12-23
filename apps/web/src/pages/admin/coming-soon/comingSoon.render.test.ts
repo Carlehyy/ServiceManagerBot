@@ -2,7 +2,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { TodoPage } from './pages'
-import { demoPages } from './navigation'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { sectionsOf } from '@/lib/nav'
 
@@ -14,10 +13,10 @@ describe('待办演示', () => {
     expect(html).toContain('aria-label="复核支付网关限流参数"')
     expect(html).not.toContain('新功能尚未开放')
   })
-  it('演示分区与原有待办深链不冲突', () => {
-    const ids = [...sectionsOf('/todo').map((s) => s.id), ...demoPages.map((p) => p.key)]
+  it('保留原有分区，旧演示深链回到项目清单', () => {
+    const ids = sectionsOf('/todo').map((s) => s.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const id of ids) expect(parseHashTab('#' + id, ids, 'projects')).toBe(id)
-    expect(parseHashTab('#unknown', ids, 'projects')).toBe('projects')
+    for (const id of ['overview', 'goals', 'analytics', 'plans', 'accounts']) expect(parseHashTab('#'+id, ids, 'projects')).toBe('projects')
   })
 })

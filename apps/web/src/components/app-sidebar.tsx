@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
-import { demoPages } from '@/pages/admin/coming-soon/navigation'
+import { GlobalSearch, SearchTrigger } from '@/components/global-search'
+import type { AuthRole } from '@/lib/api'
 import { Brand } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import {
@@ -41,7 +42,6 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
   const expanded = manual.route === route ? manual.expanded : {}
   const setExpanded = (path: RoutePath, value: boolean) => setManual({ route, expanded: { ...expanded, [path]: value } })
 
-  const preview = route === '/todo' && demoPages.some(page => page.key === section)
   return <nav aria-label={ariaLabel} className="flex flex-col gap-2">
     {groups.map(group => (
       <SidebarGroup key={group.label} role="region" aria-label={group.label}>
@@ -53,7 +53,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
               const label = routeLabel(path)
               const Icon = ROUTE_ICONS[path]
               const sections = sectionsOf(path)
-              const active = route === path && !preview
+              const active = route === path
               const open = (expanded[path] ?? active) && sections.length > 0
               const subId = `nav-sub-${path.slice(1).replaceAll('/', '-')}`
               const badge = badges?.[path] ?? 0
@@ -111,27 +111,14 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
         </SidebarGroupContent>
       </SidebarGroup>
     ))}
-    {groups === NAV_GROUPS && <SidebarGroup aria-label="演示页面">
-      <SidebarGroupLabel>演示页面</SidebarGroupLabel>
-      <SidebarGroupContent><SidebarMenu className="gap-1">
-        {demoPages.map(({ key, label, icon: Icon }) => {
-          const current = preview && section === key
-          return <SidebarMenuItem key={key}>
-            <SidebarMenuButton aria-label={label + ' · 演示'} tooltip={navOpen || isMobile ? undefined : label + ' · 演示'} aria-current={current ? 'page' : undefined} isActive={current}
-              onClick={() => { navigate('/todo', key); if (isMobile) setOpenMobile(false) }}>
-              <Icon /><span>{label}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        })}
-      </SidebarMenu></SidebarGroupContent>
-    </SidebarGroup>}
   </nav>
 }
 
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
 export const WORKSPACE_TITLE = '服务经理智能团队'
 
-export function AppSidebar({ route, section = '', navigate, account, badges }: {
+export function AppSidebar({ route, section = '', navigate, account, badges, role }: {
+  role?: AuthRole
   route: RoutePath
   /** 当前页内分区，用于高亮二级菜单。 */
   section?: string
@@ -142,28 +129,40 @@ export function AppSidebar({ route, section = '', navigate, account, badges }: {
   badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
-  return <Sidebar role="complementary" variant="inset" collapsible="icon">
-    <SidebarHeader className="h-16 shrink-0 flex-row items-center justify-between">
-      <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
-      <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
-    </SidebarHeader>
-    <SidebarContent>
-      <Navigation
-        route={route}
-        section={section}
-        navigate={navigate}
-        groups={adminWorkspace ? USER_MANAGEMENT_NAV_GROUPS : NAV_GROUPS}
-        ariaLabel={adminWorkspace ? '管理员工作区导航' : '平台工作区主导航'}
-        badges={badges}
-      />
-    </SidebarContent>
-    {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。
-        页面左下角放账户入口；主题切换在顶栏右侧（App.tsx）。 */}
-    <SidebarFooter>
-      <SidebarSeparator />
-      <SidebarMenu>
-        <SidebarMenuItem>{account}</SidebarMenuItem>
-      </SidebarMenu>
-    </SidebarFooter>
-  </Sidebar>
+  const [searchOpen, setSearchOpen] = useState(false)
+  const { isMobile, setOpenMobile, open } = useSidebar()
+  return <>
+    <Sidebar role="complementary" variant="inset" collapsible="icon">
+      <SidebarHeader className="shrink-0">
+        <div className="flex h-12 items-center justify-between group-data-[collapsible=icon]:justify-center">
+          <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
+          <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
+        </div>
+        {!adminWorkspace && <SearchTrigger compact={!isMobile && !open} onOpen={() => setSearchOpen(true)} />}
+      </SidebarHeader>
+      <SidebarContent>
+        <Navigation
+          route={route}
+          section={section}
+          navigate={navigate}
+          groups={adminWorkspace ? USER_MANAGEMENT_NAV_GROUPS : NAV_GROUPS}
+          ariaLabel={adminWorkspace ? '管理员工作区导航' : '平台工作区主导航'}
+          badges={badges}
+        />
+      </SidebarContent>
+      {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。
+          页面左下角放账户入口；主题切换在顶栏右侧（App.tsx）。 */}
+      <SidebarFooter>
+        <SidebarSeparator />
+        <SidebarMenu>
+          <SidebarMenuItem>{account}</SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
+    </Sidebar>
+    {!adminWorkspace && <GlobalSearch role={role} open={searchOpen} setOpen={setSearchOpen}
+      navigate={(path, hash) => {
+        navigate(path, hash)
+        if (isMobile) setOpenMobile(false)
+      }} />}
+  </>
 }
