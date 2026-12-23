@@ -8,7 +8,7 @@ describe('侧栏导航结构', () => {
     expect(NAV_GROUPS.map(group => [group.label, group.paths])).toEqual([
       ['服务', ['/map', '/digital-employee', '/todo']],
       ['共享', ['/community', '/knowledge', '/apps']],
-      ['配置', ['/users', '/smart-routing', '/assistants', '/integrations']],
+      ['配置', ['/users', '/smart-routing', '/assistants', '/models', '/integrations']],
     ])
   })
 

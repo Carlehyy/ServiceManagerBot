@@ -107,6 +107,7 @@ logs/smbot-out.log
 logs/smbot-err.log
 
 data/smbot-dev/
+data/model-config/
 data/smbot_feedback.json
 data/feedback-images/
 data/community-media/

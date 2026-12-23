@@ -3,6 +3,7 @@ import {
   Blocks,
   Bot,
   Cpu,
+  Boxes,
   Library,
   ListTodo,
   Map as MapIcon,
@@ -49,6 +50,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/users': RouteIcon,
   '/smart-routing': Waypoints,
   '/assistants': Bot,
+  '/models': Boxes,
   '/integrations': Plug,
   '/sessions': MessagesSquare,
   '/push': Send,
@@ -66,7 +68,7 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
   { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
-  { label: '配置', paths: ['/users', '/smart-routing', '/assistants', '/integrations'] },
+  { label: '配置', paths: ['/users', '/smart-routing', '/assistants', '/models', '/integrations'] },
 ]
 
 /** 管理员工作区维护平台账号、用户反馈与共享知识库，与消息网关的人员名单互不混用。 */

@@ -28,7 +28,7 @@ import { atomicWriteText, type ConfigLoader, SECRET_KEYS } from "../config/loade
 import type { ListenPorts } from "../config/ports.js"
 import { PRODUCTION_PORTS } from "../config/ports.js"
 import { nowText, log } from "../logger.js"
-import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataMode } from "../paths.js"
+import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataMode, runtimeDataPath } from "../paths.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
 import { registerSessionsRoutes } from "./sessions.js"
@@ -47,6 +47,7 @@ import {
 import { registerAcpDaemonRoutes } from "./acp-daemon.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { FeedbackStore } from "./feedback-store.js"
+import { registerModelRoutes } from "../model-config/routes.js"
 import { registerFeedbackRoutes } from "./feedback.js"
 import { registerCommunityRoutes } from "./community.js"
 import type { CommunityStore } from "./community-store.js"
@@ -410,6 +411,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   // 账号管理：授权、同源与 no-store 绑定在账号路由自身的守卫上，只接受管理员 Cookie 会话。
   registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
   if (deps.xiaoluban) registerXiaolubanAdminRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token, ...deps.xiaoluban })
+
+  await app.register(async instance => {
+    registerModelRoutes(instance, runtimeDataPath(deps.baseDir, "modelConfig", deps.dataMode ?? dataMode(deps.env ?? process.env)))
+  })
 
   // 意见反馈：用户侧按 Cookie 会话归属隔离，管理侧由处理器强制管理员；no-store、同源与首次改密门禁沿用全局钩子。
   // 提交接口在读取请求体之前先过路由门禁（身份 / 长度 / 并发 / 限频），被全局钩子拒绝的写请求的审计沿用 auditDenied。

@@ -18,6 +18,7 @@ describe('管理后台最小路由', () => {
       '/users 消息网关',
       '/smart-routing 智能路由',
       '/assistants 助手管理',
+      '/models 模型配置',
       '/integrations 外部集成',
       '/sessions 会话记录',
       '/push 消息推送',
@@ -69,7 +70,7 @@ describe('管理后台最小路由', () => {
     expect(resolveAuthorizedLocation(at('/integrations?from=sidebar'), 'admin')).toEqual({
       route: '/admin/users', url: '/admin/users?from=sidebar', section: '',
     })
-    for (const p of ['/map', '/users', '/integrations', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
+    for (const p of ['/map', '/users', '/models', '/integrations', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
       expect(normalizeRoute(p, 'admin')).toBe('/admin/users')
     }
     expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'admin')).toEqual({
@@ -90,7 +91,7 @@ describe('管理后台最小路由', () => {
     for (const [p] of ADMIN_TABS) expect(normalizeRoute(p, 'user')).toBe(p)
     expect(normalizeRoute('/overview', 'user')).toBe('/map')
     expect(normalizeRoute('/roles', 'user')).toBe('/users')
-    expect(normalizeRoute('/models', 'user')).toBe('/assistants')
+    expect(normalizeRoute('/models', 'user')).toBe('/models')
   })
 
   it('根路径、尾斜杠与未知路径统一归一到作战地图', () => {
@@ -107,11 +108,11 @@ describe('管理后台最小路由', () => {
     expect(normalizeRoute('/roles/')).toBe('/users')
   })
 
-  it('更早退役的路由：/schedule 回作战地图，/models 到助手管理', () => {
+  it('更早退役的路由：/schedule 回作战地图，/models 恢复独立页面', () => {
     expect(normalizeRoute('/schedule')).toBe('/map')
     expect(normalizeRoute('/schedule/')).toBe('/map')
-    expect(normalizeRoute('/models')).toBe('/assistants')
-    expect(normalizeRoute('/models/')).toBe('/assistants')
+    expect(normalizeRoute('/models')).toBe('/models')
+    expect(normalizeRoute('/models/')).toBe('/models')
   })
 
   it('现行与旧路由都由壳子接管，其余路径交给浏览器', () => {

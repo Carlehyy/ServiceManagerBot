@@ -30,6 +30,7 @@ const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
 const TodoPage = lazy(() => import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.TodoPage })))
 const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
+const ModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage'))
 const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))
 const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
 const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
@@ -55,6 +56,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/users': UsersPage,
   '/smart-routing': SmartRoutingPage,
   '/assistants': AssistantsPage,
+  '/models': ModelsPage,
   '/integrations': IntegrationsPage,
   '/sessions': SessionsPage,
   '/push': PushPage,
