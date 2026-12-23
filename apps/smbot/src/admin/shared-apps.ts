@@ -102,6 +102,8 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
   const paths = [
     "/api/admin/shared-apps",
     "/api/admin/shared-apps/:id",
+    "/api/admin/shared-apps/trash",
+    "/api/admin/shared-apps/:id/trash",
     "/api/admin/shared-apps/:id/publish",
     "/api/admin/shared-apps/web",
     "/api/admin/shared-apps/:id/versions",
@@ -136,6 +138,30 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     }
     return unavailable(reply)
   }
+
+  app.get(`${root}/trash`, { onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    try { return { items: store.listTrash(member.id) } }
+    catch { return unavailable(reply) }
+  })
+
+  app.post<{ Params: { id: string } }>(`${root}/:id/trash`, { bodyLimit: PUBLISH_BODY_LIMIT, onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    const body = req.body
+    if (!UUID_RE.test(req.params.id) || !isObject(body) || !exactKeys(body, ["revision", "action"])
+      || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 1
+      || (body.action !== "trash" && body.action !== "restore" && body.action !== "purge")) {
+      return reply.code(400).send({ ok: false, error: "回收站操作无效", code: "invalid_shared_app" })
+    }
+    try {
+      const result = store.changeTrash(member.id, req.params.id, body.revision, body.action)
+      if (result === "missing") return missing(reply)
+      if (result === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
+      return { ok: true }
+    } catch { return unavailable(reply) }
+  })
 
   app.post(`${root}/web`, uploadOptions, async (req, reply) => {
     const member = requireMember(req, reply)
@@ -265,7 +291,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     if (!member) return
     if (!UUID_RE.test(req.params.id)) return missing(reply)
     try {
-      const item = store.get(req.params.id)
+      const item = store.get(req.params.id, member.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
       return { app: view(item, member.id, store.hasRecordOwner(item.id, member.id)) }
     } catch { return unavailable(reply) }
@@ -332,7 +358,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       return reply.code(400).send({ ok: false, error: "记录分页参数无效", code: "invalid_pagination" })
     }
     try {
-      const item = store.get(req.params.id)
+      const item = store.get(req.params.id, member.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
       if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       const ownOnly = !item.published && item.ownerId !== member.id
@@ -385,7 +411,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       return reply.code(400).send({ ok: false, error: "记录修改请求无效", code: "invalid_record" })
     }
     try {
-      const item = store.get(req.params.id)
+      const item = store.get(req.params.id, member.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
       if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       const values = normalizeSharedAppRecordValues(item, body.values, true)
@@ -404,7 +430,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     if (!member) return
     if (!UUID_RE.test(req.params.id) || !UUID_RE.test(req.params.recordId)) return missing(reply)
     try {
-      const item = store.get(req.params.id)
+      const item = store.get(req.params.id, member.id)
       if (!item || !canView(store, item, member.id)) return missing(reply)
       if (item.kind !== "form") return reply.code(400).send({ ok: false, error: "该轻量应用不支持记录", code: "shared_app_records_unsupported" })
       if (!store.deleteRecord(member.id, item.id, req.params.recordId)) return reply.code(404).send({ ok: false, error: "记录不存在或无权删除", code: "shared_app_record_not_found" })

@@ -56,8 +56,8 @@ CREATE INDEX IF NOT EXISTS idx_shared_app_records_app ON shared_app_records(app_
 CREATE INDEX IF NOT EXISTS idx_shared_app_records_owner ON shared_app_records(app_id, owner_id, created_at DESC);
 `
 
-// v3 requires at least one version and ties the catalog title to the active file.
-const DB_VERSION = 4
+const DB_VERSION = 5
+const RETENTION_SECONDS = 30 * 86400
 const MAX_APP_COUNT = 1000
 const MAX_RECORD_COUNT = 20_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -108,6 +108,7 @@ function recordRow(value: unknown): SharedAppRecord | null {
 export class SharedAppsStore {
   readonly db: DatabaseSync
   readonly web: WebVersions
+  private readonly cleanup: NodeJS.Timeout
   private closed = false
   private lock: DatabaseSync | null = null
 
@@ -165,12 +166,22 @@ export class SharedAppsStore {
         if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='category'").get()) {
           this.db.exec("ALTER TABLE shared_apps ADD COLUMN category TEXT")
         }
+        if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='trash_until'").get()) {
+          this.db.exec("ALTER TABLE shared_apps ADD COLUMN trash_until REAL CHECK(trash_until IS NULL OR (published=0 AND typeof(trash_until)='real' AND trash_until>0))")
+          this.db.exec("ALTER TABLE shared_apps ADD COLUMN archive_of TEXT CHECK(archive_of IS NULL OR (published=0 AND kind='form' AND trash_until IS NULL))")
+        }
+        this.db.exec("CREATE INDEX IF NOT EXISTS idx_shared_trash ON shared_apps(trash_until) WHERE trash_until IS NOT NULL")
+        this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_archive ON shared_apps(archive_of) WHERE archive_of IS NOT NULL")
+        this.purgeExpired()
         this.db.exec(`PRAGMA user_version=${DB_VERSION}`)
         this.db.exec("COMMIT")
       } catch (error) {
         try { this.db.exec("ROLLBACK") } catch { /* 保留原始初始化错误 */ }
         throw error
       }
+      this.cleanup = setInterval(() => {
+        try { this.purgeExpired() } catch { /* Retry on next tick or trash request. */ }
+      }, 60_000).unref()
     } catch (error) {
       try { this.lock?.close() } catch { /* 初始化收尾不覆盖原始错误 */ }
       this.lock = null
@@ -191,8 +202,65 @@ export class SharedAppsStore {
     }
   }
 
+  private purgeExpired(): void {
+    const now = this.now()
+    if (this.db.prepare("SELECT 1 FROM shared_apps WHERE trash_until<=? LIMIT 1").get(now)) {
+      this.db.prepare("DELETE FROM shared_apps WHERE trash_until<=?").run(now)
+    }
+  }
+
+  listTrash(ownerId: number) {
+    this.purgeExpired()
+    return this.db.prepare(`SELECT * FROM shared_apps WHERE owner_id=? AND trash_until IS NOT NULL
+      ORDER BY trash_until DESC,id`).all(ownerId).map(row => {
+      const app = appRow(row)
+      if (!app || typeof row.trash_until !== "number" || !Number.isFinite(row.trash_until)) throw new Error("回收站记录损坏")
+      return { id: app.id, name: app.name, kind: app.kind, revision: app.revision, expiresAt: row.trash_until }
+    })
+  }
+
+  // Keep each contributor's records accessible through history, never through the deleted link.
+  // This private form is a record container only. It cannot be opened or published by the creator.
+  private detachRecords(app: SharedApp) {
+    if (!this.db.prepare("SELECT 1 FROM shared_app_records WHERE app_id=? AND owner_id<>? LIMIT 1").get(app.id, app.ownerId)) return
+    if (app.kind !== "form") throw new Error("轻量应用记录损坏")
+    const historyId = randomUUID()
+    this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at,archive_of)
+      SELECT ?,owner_id,kind,name,'',fields_json,created_at,updated_at,id FROM shared_apps WHERE id=?`).run(historyId, app.id)
+    this.db.prepare("UPDATE shared_app_records SET app_id=? WHERE app_id=? AND owner_id<>?").run(historyId, app.id, app.ownerId)
+  }
+
+  changeTrash(ownerId: number, id: string, revision: number, action: "trash" | "restore" | "purge") {
+    return this.transaction(() => {
+      const now = this.now()
+      const row = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=? AND archive_of IS NULL").get(id, ownerId)
+      if (!row) return "missing"
+      const inTrash = row.trash_until !== null
+      if (action === "trash" ? inTrash : !inTrash) return "missing"
+      const app = appRow(row)
+      if (!app) throw new Error("轻量应用记录损坏")
+      if (inTrash && (typeof row.trash_until !== "number" || row.trash_until <= now)) return "missing"
+      if (app.revision !== revision) return "conflict"
+      if (action === "trash") {
+        this.detachRecords(app)
+        this.db.prepare("UPDATE shared_apps SET published=0,trash_until=?,revision=revision+1 WHERE id=?").run(now + RETENTION_SECONDS, id)
+      } else if (action === "restore") {
+        const history = this.db.prepare("SELECT id FROM shared_apps WHERE archive_of=? AND owner_id=?").get(id, ownerId)
+        if (history) {
+          this.db.prepare("UPDATE shared_app_records SET app_id=? WHERE app_id=?").run(id, history.id!)
+          this.db.prepare("DELETE FROM shared_apps WHERE id=?").run(history.id!)
+        }
+        this.db.prepare("UPDATE shared_apps SET published=0,trash_until=NULL,revision=revision+1,updated_at=? WHERE id=?").run(now, id)
+      } else if (action === "purge") {
+        this.db.prepare("DELETE FROM shared_apps WHERE id=?").run(id)
+      } else return "missing"
+      return "ok"
+    })
+  }
+
   private ensureAppCapacity(): void {
-    const total = Number((this.db.prepare("SELECT COUNT(*) AS total FROM shared_apps").get() as { total: number }).total)
+    this.purgeExpired()
+    const total = Number((this.db.prepare("SELECT COUNT(*) AS total FROM shared_apps WHERE archive_of IS NULL").get() as { total: number }).total)
     if (total >= MAX_APP_COUNT) throw new Error("轻量应用数量已达上限")
   }
 
@@ -221,16 +289,18 @@ export class SharedAppsStore {
   list(userId: number): SharedApp[] {
     const rows = this.db.prepare(`
       SELECT a.* FROM shared_apps a
-      WHERE a.published=1 OR a.owner_id=? OR (a.kind='form' AND EXISTS (
+      WHERE a.trash_until IS NULL AND ((a.archive_of IS NULL AND (a.published=1 OR a.owner_id=?)) OR (a.kind='form' AND EXISTS (
         SELECT 1 FROM shared_app_records r WHERE r.app_id=a.id AND r.owner_id=?
-      )) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
+      ))) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
     const apps = rows.map(appRow)
     if (apps.some(app => !app)) throw new Error("轻量应用记录损坏")
     return apps as SharedApp[]
   }
 
-  get(id: string): SharedApp | null {
-    const row = this.db.prepare("SELECT * FROM shared_apps WHERE id=?").get(id)
+  get(id: string, contributorId?: number): SharedApp | null {
+    const row = this.db.prepare(`SELECT * FROM shared_apps WHERE id=? AND trash_until IS NULL
+      AND (archive_of IS NULL OR EXISTS (SELECT 1 FROM shared_app_records WHERE app_id=shared_apps.id AND owner_id=?))`)
+      .get(id, contributorId ?? null)
     if (!row) return null
     const app = appRow(row)
     if (!app) throw new Error("轻量应用记录损坏")
@@ -244,10 +314,8 @@ export class SharedAppsStore {
 
   update(ownerId: number, id: string, revision: number, name: string, description: string, fields: SharedAppField[]): SaveAppResult {
     return this.transaction(() => {
-      const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
-      if (!current) return { kind: "missing" }
-      const app = appRow(current)
-      if (!app) throw new Error("轻量应用记录损坏")
+      const app = this.get(id)
+      if (!app || app.ownerId !== ownerId) return { kind: "missing" }
       if (app.kind === "web") return { kind: "missing" }
       const normalizedFields = normalizeSharedAppFields(fields, app.kind)
       if (!normalizedFields) throw new Error("轻量应用字段无效")
@@ -329,10 +397,8 @@ export class SharedAppsStore {
 
   publish(ownerId: number, id: string, revision: number, published: boolean): SaveAppResult | { kind: "empty" } {
     return this.transaction(() => {
-      const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
-      if (!current) return { kind: "missing" }
-      const app = appRow(current)
-      if (!app) throw new Error("轻量应用记录损坏")
+      const app = this.get(id)
+      if (!app || app.ownerId !== ownerId) return { kind: "missing" }
       if (app.revision !== revision) return { kind: "conflict" }
       if (published && app.kind === "web") {
         const version = this.web.summary(app, ownerId)
@@ -355,9 +421,8 @@ export class SharedAppsStore {
     if (!normalized) throw new Error("轻量应用记录内容无效")
     return this.transaction(() => {
       this.ensureRecordCapacity(app.id)
-      const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND (published=1 OR owner_id=?)").get(app.id, ownerId)
-      const actual = current ? appRow(current) : null
-      if (!actual || actual.revision !== app.revision) throw new Error("轻量应用已更新，请刷新后重试")
+      const actual = this.get(app.id)
+      if (!actual || (!actual.published && actual.ownerId !== ownerId) || actual.revision !== app.revision) throw new Error("轻量应用已更新，请刷新后重试")
       if (actual.kind !== "form") throw new Error("轻量应用不支持记录")
       const record: SharedAppRecord = {
         id: randomUUID(), appId: app.id, ownerId, values: normalized, fields: actual.fields, createdAt: this.now(),
@@ -384,7 +449,7 @@ export class SharedAppsStore {
       if (!row) return null
       const current = recordRow(row)
       if (!current) throw new Error("轻量应用记录损坏")
-      const app = this.get(appId)
+      const app = this.get(appId, ownerId)
       if (!app) return null
       if (app.kind !== "form") throw new Error("轻量应用不支持记录")
       const normalized = normalizeSharedAppRecordValues(app, values, true)
@@ -396,13 +461,20 @@ export class SharedAppsStore {
   }
 
   deleteRecord(ownerId: number, appId: string, id: string): boolean {
-    const result = this.db.prepare("DELETE FROM shared_app_records WHERE id=? AND app_id=? AND owner_id=?").run(id, appId, ownerId)
-    return Number(result.changes) === 1
+    return this.transaction(() => {
+      if (!this.get(appId, ownerId)) return false
+      const result = this.db.prepare("DELETE FROM shared_app_records WHERE id=? AND app_id=? AND owner_id=?").run(id, appId, ownerId)
+      if (!result.changes) return false
+      this.db.prepare(`DELETE FROM shared_apps WHERE id=? AND archive_of IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM shared_app_records WHERE app_id=?)`).run(appId, appId)
+      return true
+    })
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
+    clearInterval(this.cleanup)
     try { this.db.close() } finally {
       try { this.lock?.exec("ROLLBACK") } catch { /* 已提交或连接关闭 */ }
       try { this.lock?.close() } catch { /* 关闭幂等 */ }

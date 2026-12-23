@@ -26,7 +26,7 @@
 ### 轻量应用（成员 `/apps`）
 
 - `shared-apps/SharedAppsPage.tsx` 与 `SharedAppCard.tsx` 负责「我的应用」和「应用市场」两个页签、搜索、分类筛选、卡片、历史记录入口和稳定链接。用途分类共用服务端纯模块 `shared-app-categories.ts`，`AppCategorySelect.tsx` 提供新建和基本信息中的分类选择。仅上传网页的运行态让 `App.tsx` 和 `workspace-header.tsx` 切换到通栏工作区。私人草稿预览用额外的 `draft` 参数，复制链接只保留 `app`。
-- `AppBasicsForm.tsx` 负责新建网页，以及网页、旧表单和 AI Hot 共用的基本信息编辑。目录卡片只对作者提供「编辑信息」，表单字段仍在详情页编辑。`WebAppDialogs.tsx` 负责开发弹窗、模板下载、上传与版本管理。`webAppZip.ts` 生成可再次上传的发布包。开发模板在 `templates/`，两种源码包都带 `AI.md`。`WebAppRunner.tsx` 负责加载、撤权和更新提示，`WebAppFrame.tsx` 是唯一网页隔离容器。内置应用沿用原表单和 AI Hot 详情。
+- `AppBasicsForm.tsx` 负责新建网页，以及网页、旧表单和 AI Hot 共用的基本信息编辑。「我的应用」卡片右上角菜单仅向作者提供编辑、共享和删除操作。`AppTrashDialog.tsx` 负责移入回收站、查看清理时间、恢复和彻底删除。表单字段仍在详情页编辑。`WebAppDialogs.tsx` 负责开发弹窗、模板下载、上传与版本管理。`webAppZip.ts` 生成可再次上传的发布包。开发模板在 `templates/`，两种源码包都带 `AI.md`。`WebAppRunner.tsx` 负责加载、撤权和更新提示，`WebAppFrame.tsx` 是唯一网页隔离容器。内置应用沿用原表单和 AI Hot 详情。
 - `sharedAppsApi.ts` 对接 `/api/admin/shared-apps`。服务端 `admin/shared-apps.ts` 校验成员和归属，`shared-web-package.ts` 校验 HTML 与 ZIP，`shared-web-versions.ts` 在 `shared-apps-store.ts` 的事务中保存和切换版本。目录不返回网页正文，草稿与历史仅作者可管理。
 
 ### 数字员工页文件（`digital-employee/`）

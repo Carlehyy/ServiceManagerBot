@@ -49,9 +49,78 @@ describe("shared-app route contracts", () => {
   let current: Awaited<ReturnType<typeof start>> | null = null
   afterEach(async () => { await current?.close(); current = null })
 
+  it("回收站仅作者可操作，撤销所有版本访问，恢复为私人并防止过期操作", async () => {
+    current = await start()
+    const { request } = current
+    const pkg = { format: "html", name: "工具", description: "", version: "1", releaseNotes: "",
+      data: Buffer.from("<p>demo</p>").toString("base64") }
+    const app = (await request("POST", ROOT + "/web", pkg)).json().app
+    const url = ROOT + "/" + app.id
+    await request("POST", url + "/publish", { revision: 1, published: true })
+    const draft = (await request("POST", url + "/versions", { revision: 2, type: "upload", pkg: { ...pkg, version: "2" } })).json().app
+    const change = (action: string, revision: number, user = OWNER.id) =>
+      request("POST", url + "/trash", { action, revision }, user)
+    expect((await change("purge", 3)).statusCode).toBe(404)
+    expect((await change("trash", 3, OTHER.id)).statusCode).toBe(404)
+    expect((await change("trash", 3, ADMIN.id)).statusCode).toBe(403)
+    expect((await change("trash", 2)).statusCode).toBe(409)
+    expect((await change("trash", 3.5)).statusCode).toBe(400)
+    expect((await change("bad", 3)).statusCode).toBe(400)
+    expect((await change("trash", 3)).statusCode).toBe(200)
+    expect((await change("trash", 3)).statusCode).toBe(404)
+    for (const user of [OWNER.id, OTHER.id]) {
+      expect((await request("GET", ROOT, undefined, user)).json().apps).toEqual([])
+      for (const path of ["", "/page", "/versions", "/page?draft=" + draft.web.draftId, "/download?versionId=" + draft.web.id]) {
+        expect((await request("GET", url + path, undefined, user)).statusCode).toBe(404)
+      }
+    }
+    expect((await request("POST", url + "/publish", { revision: 4, published: true })).statusCode).toBe(404)
+    expect((await request("GET", ROOT + "/trash", undefined, OTHER.id)).json().items).toEqual([])
+    const trash = (await request("GET", ROOT + "/trash")).json().items
+    expect(trash).toEqual([{ id: app.id, name: app.name, kind: "web", revision: 4, expiresAt: expect.any(Number) }])
+    expect((await change("restore", 4, OTHER.id)).statusCode).toBe(404)
+    expect((await change("purge", 4, OTHER.id)).statusCode).toBe(404)
+    expect((await change("restore", 3)).statusCode).toBe(409)
+    expect((await change("restore", 4)).statusCode).toBe(200)
+    expect((await request("GET", url)).json().app).toMatchObject({ revision: 5, published: false, web: draft.web })
+    expect((await request("GET", url + "/page", undefined, OTHER.id)).statusCode).toBe(404)
+    expect((await change("trash", 5)).statusCode).toBe(200)
+    expect((await change("purge", 4)).statusCode).toBe(409)
+    expect((await change("purge", 6)).statusCode).toBe(200)
+    expect((await change("restore", 6)).statusCode).toBe(404)
+    expect((await request("GET", ROOT + "/trash")).json().items).toEqual([])
+  })
+
+  it("已删除表单的旧链接失效，历史仅给提交人，作者无法用历史链接管理表单", async () => {
+    current = await start()
+    const { request } = current
+    const app = (await request("POST", ROOT, { name: "记录", description: "", fields: FIELDS })).json().app
+    const url = ROOT + "/" + app.id
+    await request("POST", url + "/publish", { revision: 1, published: true })
+    for (const id of [OWNER.id, OTHER.id]) {
+      await request("POST", url + "/records", { revision: 2, values: { field_1: String(id), field_2: "高" } }, id)
+    }
+    await request("POST", url + "/trash", { revision: 2, action: "trash" })
+    for (const id of [OWNER.id, OTHER.id]) {
+      expect((await request("GET", url + "/records", undefined, id)).statusCode).toBe(404)
+      expect((await request("GET", url, undefined, id)).statusCode).toBe(404)
+    }
+    const history = (await request("GET", ROOT, undefined, OTHER.id)).json().apps[0]
+    expect(history).toMatchObject({ hasMyRecord: true, published: false, ownedByMe: false })
+    const link = ROOT + "/" + history.id
+    expect((await request("GET", link)).statusCode).toBe(404)
+    expect((await request("POST", link + "/publish", { revision: history.revision, published: true })).statusCode).toBe(404)
+    expect((await request("POST", link + "/records", { revision: 1, values: {} }, OTHER.id)).statusCode).toBe(404)
+    await request("POST", url + "/trash", { revision: 3, action: "purge" })
+    const records = (await request("GET", link + "/records", undefined, OTHER.id)).json()
+    expect(records).toMatchObject({ total: 1, records: [{ mine: true, values: { field_1: "22" } }] })
+    expect((await request("DELETE", link + "/records/" + records.records[0].id, undefined, OTHER.id)).statusCode).toBe(200)
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps).toEqual([])
+  })
+
   it("只把精确的共享应用接口列为普通成员路由", () => {
     const templates = [
-      ROOT, `${ROOT}/web`, `${ROOT}/:id/versions`, `${ROOT}/:id/download`, `${ROOT}/:id/icon`, `${ROOT}/:id/page`, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
+      ROOT, `${ROOT}/trash`, `${ROOT}/:id/trash`, `${ROOT}/web`, `${ROOT}/:id/versions`, `${ROOT}/:id/download`, `${ROOT}/:id/icon`, `${ROOT}/:id/page`, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
     ]
     for (const template of templates) {
       expect(MEMBER_ROUTE_TEMPLATES).toContain(template)

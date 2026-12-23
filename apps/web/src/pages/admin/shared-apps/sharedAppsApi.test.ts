@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
+  changeAppTrash, listTrashedApps, createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
   setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
   updateSharedAppRecord, type SharedApp,
 } from './sharedAppsApi'
@@ -21,6 +21,22 @@ const app: SharedApp = {
 beforeEach(() => mockedApi.mockReset())
 
 describe('轻量应用 API 契约', () => {
+  it('回收站按服务端最新修订号恢复，彻底删除与移入回收站不可混用', async () => {
+    const deleted = { ...app, revision: 4, expiresAt: 2592000 }
+    mockedApi.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ items: [deleted] })
+    await changeAppTrash(app, 'trash')
+    const [item] = await listTrashedApps()
+    await changeAppTrash(item!, 'restore')
+    await changeAppTrash(item!, 'purge')
+    const url = '/api/admin/shared-apps/app%2F1/trash'
+    expect(mockedApi.mock.calls).toEqual([
+      ['POST', url, { action: 'trash', revision: 3 }],
+      ['GET', '/api/admin/shared-apps/trash'],
+      ['POST', url, { action: 'restore', revision: 4 }],
+      ['POST', url, { action: 'purge', revision: 4 }],
+    ])
+  })
+
   it('新建网页无需文件，修改信息需修订号，下载必须指定应用和版本', async () => {
     const basics = { name: '工单', category: 'ops' as const, description: '提醒' }
     const empty = { ...app, ...basics, kind: 'web' as const, fields: [], published: false, web: null }

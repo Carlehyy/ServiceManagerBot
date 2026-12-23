@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { SharedAppsStore, type SharedAppField } from "../src/admin/shared-apps-store.js"
 
 const fields: SharedAppField[] = [
@@ -14,6 +14,116 @@ const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 describe("SharedAppsStore", () => {
+  it("无人访问时也自动清理，关闭实例时停止清理任务", () => {
+    vi.useFakeTimers()
+    const store = new SharedAppsStore()
+    try {
+      const app = store.createWeb(11, { name: "空应用", description: "" })
+      store.changeTrash(11, app.id, 1, "trash")
+      vi.setSystemTime(Date.now() + 30 * 86400_000)
+      vi.advanceTimersByTime(60_000)
+      expect(store.db.prepare("SELECT id FROM shared_apps").all()).toEqual([])
+      store.close()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { store.close(); vi.useRealTimers() }
+  })
+
+  it("从 v4 升级保留空应用，删除再恢复跨重启仍生效", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-trash-upgrade-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    const old = new SharedAppsStore(file)
+    const app = old.createWeb(11, { name: "空应用", description: "" }, "ops")
+    old.db.exec(`DROP INDEX idx_shared_archive; DROP INDEX idx_shared_trash;
+      ALTER TABLE shared_apps DROP COLUMN archive_of;
+      ALTER TABLE shared_apps DROP COLUMN trash_until; PRAGMA user_version=4`)
+    old.close()
+    const store = new SharedAppsStore(file)
+    try {
+      expect(store.list(11)).toEqual([app])
+      expect(store.changeTrash(11, app.id, 1, "trash")).toBe("ok")
+    } finally { store.close() }
+    const reopened = new SharedAppsStore(file)
+    try {
+      expect(reopened.list(11)).toEqual([])
+      expect(reopened.changeTrash(11, app.id, 2, "restore")).toBe("ok")
+      expect(reopened.get(app.id)).toMatchObject({ name: app.name, revision: 3, category: "ops" })
+      expect(readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v5-"))).toHaveLength(1)
+    } finally { reopened.close() }
+  })
+
+  it("保留满 30 天，重启补清到期版本，过期后不能恢复", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-trash-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    let now = 100
+    const store = new SharedAppsStore(file, () => now)
+    const app = store.createWeb(11, { name: "工具", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" })
+    try {
+      store.changeTrash(11, app.id, 1, "trash")
+      now += 30 * 86400 - 1
+      expect(store.listTrash(11)[0]?.expiresAt).toBe(now + 1)
+      expect(store.web.list(app.id)).toHaveLength(1)
+      const other = store.create(11, "资讯", "", [], "aihot")
+      store.changeTrash(11, other.id, 1, "trash")
+      now++
+      expect(store.changeTrash(11, app.id, 2, "restore")).toBe("missing")
+    } finally { store.close() }
+    const next = new SharedAppsStore(file, () => now)
+    try {
+      expect(next.web.list(app.id)).toEqual([])
+      expect(next.listTrash(11).map(x => x.name)).toEqual(["资讯"])
+      now += 30 * 86400
+      expect(next.listTrash(11)).toEqual([])
+      expect(next.db.prepare("SELECT * FROM shared_apps").all()).toEqual([])
+    } finally { next.close() }
+  })
+
+  it("归档提交记录后写入失败会回滚，应用仍共享且不丢记录", () => {
+    const store = new SharedAppsStore()
+    try {
+      const app = store.create(11, "事项", "", fields)
+      store.publish(11, app.id, 1, true)
+      const shared = store.get(app.id)!
+      const record = store.createRecord(shared, 22, { field_1: "交接", field_2: "高" })
+      store.db.exec(`CREATE TRIGGER fail_trash BEFORE UPDATE OF trash_until ON shared_apps
+        BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+      expect(() => store.changeTrash(11, app.id, 2, "trash")).toThrow("synthetic failure")
+      expect(store.list(22)).toEqual([shared])
+      expect(store.listRecords(app.id, 0, 10).records).toEqual([record])
+      expect(store.listTrash(11)).toEqual([])
+    } finally { store.close() }
+  })
+
+  it("回收、还原、彻底删除都保护其他提交人，最后一条记录删掉后释放历史", () => {
+    const store = new SharedAppsStore(null)
+    try {
+      const app = store.create(11, "事项", "", fields)
+      store.publish(11, app.id, 1, true)
+      const shared = store.get(app.id)!
+      const [own, member] = [11,22,33].map(id => store.createRecord(shared, id, { field_1: String(id), field_2: "高" }))
+      expect(store.changeTrash(11, app.id, 2, "trash")).toBe("ok")
+      expect(store.list(11)).toEqual([])
+      const archive = store.list(22)[0]!
+      expect(archive.id).not.toBe(app.id)
+      expect(store.publish(11, archive.id, 1, true)).toEqual({ kind: "missing" })
+      expect(store.changeTrash(11, archive.id, 1, "trash")).toBe("missing")
+      expect(store.changeTrash(11, app.id, 3, "restore")).toBe("ok")
+      expect(store.listRecords(app.id, 0, 10).total).toBe(3)
+      expect(store.list(22).map(x => x.id)).toEqual([app.id])
+      expect(store.changeTrash(11, app.id, 4, "trash")).toBe("ok")
+      expect(store.changeTrash(11, app.id, 5, "purge")).toBe("ok")
+      expect(store.db.prepare("SELECT id FROM shared_app_records WHERE id=?").get(own!.id)).toBeUndefined()
+      const id = store.list(22)[0]!.id
+      expect(store.listRecords(id, 0, 20, 22).records).toEqual([{ ...member, appId: id }])
+      expect(store.deleteRecord(22, id, member!.id)).toBe(true)
+      expect(store.list(22)).toEqual([])
+      const last = store.listRecords(id, 0, 20, 33).records[0]!
+      expect(store.deleteRecord(33, id, last.id)).toBe(true)
+      expect(store.db.prepare("SELECT id FROM shared_apps").all()).toEqual([])
+    } finally { store.close() }
+  })
+
   it("保留创建者、发布状态、记录归属与字段快照", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "smbot-shared-apps-"))
     dirs.push(dir)
@@ -111,7 +221,7 @@ describe("SharedAppsStore", () => {
 
     const store = new SharedAppsStore(file, () => 200)
     expect(store.get(id)).toMatchObject({ id, kind: "form", name: "旧应用", published: true })
-    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(4)
+    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(5)
     store.close()
   })
 
@@ -128,7 +238,7 @@ describe("SharedAppsStore", () => {
     writer.exec("DROP TABLE shared_web_versions; PRAGMA user_version=2; UPDATE shared_apps SET name='交接班'")
     try { new SharedAppsStore(file).close() } finally { writer.close() }
     new SharedAppsStore(file).close()
-    const backups = readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v4-"))
+    const backups = readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v5-"))
     expect(backups).toHaveLength(1)
     const copy = new DatabaseSync(path.join(dir, backups[0]!, "backup.db"), { readOnly: true })
     try {
@@ -160,7 +270,7 @@ describe("SharedAppsStore", () => {
     } finally { upgraded.close() }
     const reopened = new SharedAppsStore(file)
     try {
-      expect(readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v4-"))).toHaveLength(1)
+      expect(readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v5-"))).toHaveLength(1)
       expect(reopened.list(22)).toMatchObject([{ id: app.id, category: "ops", revision: 4, updatedAt: 100 }])
       expect(reopened.web.list(app.id)).toEqual(versions)
       expect(reopened.listRecords(form.id, 0, 20).records).toEqual([record])
