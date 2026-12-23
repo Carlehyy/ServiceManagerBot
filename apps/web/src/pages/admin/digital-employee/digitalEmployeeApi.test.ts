@@ -10,6 +10,7 @@ import {
   listDigitalEmployeeAgents,
   modelLabel,
   employeeModels,
+  employeeCatalog,
   listDigitalEmployeeConversations,
   listDigitalEmployeeMessages,
   loadDigitalEmployeeConversationSnapshot,
@@ -27,6 +28,13 @@ const mockedApi = vi.mocked(api)
 beforeEach(() => mockedApi.mockReset())
 
 describe('数字员工 API', () => {
+  it('一次读取模型和运行时 Skill，兼容只返回模型的服务端', async () => {
+    mockedApi.mockResolvedValueOnce({ ids: ['demo'], skills: ['dsh-doc'] })
+    await expect(employeeCatalog('a')).resolves.toEqual({ ids: ['demo'], skills: ['dsh-doc'] })
+    mockedApi.mockResolvedValueOnce({ ids: ['demo'] })
+    await expect(employeeCatalog('a')).resolves.toEqual({ ids: ['demo'], skills: [] })
+  })
+
   it('模型列表缺失或格式错误会结束等待并报错，空列表仍可用默认模型', async () => {
     for (const result of [{}, { ids: 'model' }, { ids: [null] }]) {
       mockedApi.mockResolvedValueOnce(result)

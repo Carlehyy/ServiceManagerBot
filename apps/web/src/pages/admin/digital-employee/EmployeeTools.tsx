@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { EmployeeCatalogContext } from './useEmployeeCatalog'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Paperclip } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { api } from '@/lib/api'
-import { DIGITAL_EMPLOYEE_PATH, employeeModels, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
@@ -15,25 +16,21 @@ type ModelProps = {
 }
 
 export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
-  const [ids, setIds] = useState<string[]>()
-  const [error, setError] = useState('')
+  const catalog = useContext(EmployeeCatalogContext)
+  const { ids, error, started } = catalog?.state ?? {}
+  const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
-  const [retry, setRetry] = useState(0)
   useEffect(() => {
-    let current = true
-    setError('')
-    setIds(undefined)
-    setElapsed(0)
-    const controller = new AbortController()
-    const timer = window.setInterval(() => setElapsed(seconds => seconds + 1), 1000)
-    const timeout = window.setTimeout(() => controller.abort(), 30000)
-    const stop = () => { clearInterval(timer); clearTimeout(timeout) }
-    void employeeModels(agent.id, controller.signal).then(
-      models => { if (current) setIds(models) },
-      e => { if (current) setError(controller.signal.aborted ? '读取超时' : errorText(e)) },
-    ).finally(stop)
-    return () => { current = false; stop(); controller.abort() }
-  }, [agent.id, retry])
+    if (!started || error) return
+    if (ids) {
+      if (Date.now() - started >= 60_000) refresh?.()
+      return
+    }
+    const update = () => setElapsed(Math.floor((Date.now() - started) / 1000))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [started, ids, error, refresh])
   return <>
     <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
       <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere" title={agent.defaultModel}>
@@ -41,7 +38,8 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
       </span>
       {!model && <Check aria-label="当前选择" />}
     </DropdownMenuItem>
-    {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); setRetry(value => value + 1) }}>{error} · 重试</DropdownMenuItem>
+    {!catalog?.state ? <DropdownMenuItem disabled>正在准备模型列表…</DropdownMenuItem>
+      : error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
       : !ids ? <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
           : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id)}>

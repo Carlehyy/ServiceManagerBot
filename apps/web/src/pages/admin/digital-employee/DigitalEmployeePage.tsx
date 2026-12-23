@@ -1,3 +1,4 @@
+import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
 import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
@@ -64,8 +65,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
+  const catalog = useEmployeeCatalog(selectedAgent)
   const configAgent = canViewConfig(selectedAgent) ? selectedAgent : undefined
-  const history = <Frame dense variant="inverse" className="m-2 min-w-0 flex-1 overflow-hidden">
+  const history = <Frame dense variant="inverse" className="employee-tools-frame min-w-0 flex-1 overflow-hidden">
     <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description])} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
       <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
         <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
@@ -144,7 +146,8 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     }
   }
 
-  return <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
+  return <EmployeeCatalogContext.Provider value={catalog}>
+  <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <div className="flex min-h-0 min-w-0 flex-1">
@@ -235,4 +238,5 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     <RenameConversationDialog target={renameTarget} busy={renameBusy} error={renameError} onOpenChange={open => { if (!open) setRenameTarget(null) }} onSubmit={submitRename} />
     <DeleteConversationDialog target={deleteTarget} busy={deleteBusy} error={deleteError} onOpenChange={open => { if (!open) setDeleteTarget(null) }} onConfirm={confirmDelete} />
   </div>
+  </EmployeeCatalogContext.Provider>
 }

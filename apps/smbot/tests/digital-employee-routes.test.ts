@@ -1478,6 +1478,17 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("本人预取模型时一并返回 DeepSeek 报告的技能，缓存命中保留技能", async () => {
+    const agent = makeAgent(OWNER.id, { profile: { preset: "deepseek" } as never })
+    const connection = Object.assign(new FakeConnection(), { skillNames: ["dsh-doc"] })
+    const f = await start({ agent, connection })
+    try {
+      const url = AGENTS + "/" + agent.id + "/models"
+      for (let i = 0; i < 2; i++)
+        expect((await f.get(url)).json()).toEqual({ ids: connection.models, skills: ["dsh-doc"] })
+    } finally { await f.close() }
+  })
+
   it("并发打开与短期重开模型菜单只探测一次，失败可重试", async () => {
     const first = new FakeConnection()
     first.initialize = async () => { throw Error("failed") }

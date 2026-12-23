@@ -8,7 +8,11 @@ export function QuestionRail({ messages, viewportRef }: {
   messages: DigitalEmployeeMessage[]
   viewportRef: RefObject<HTMLDivElement | null>
 }) {
-  const questions = messages.filter(message => message.role === 'user')
+  const questions: { message: DigitalEmployeeMessage; answer?: string }[] = []
+  for (const message of messages) {
+    if (message.role === 'user') questions.push({ message })
+    else if (message.role === 'assistant' && questions.length) questions[questions.length - 1].answer = message.text
+  }
   const rail = useRef<HTMLElement>(null)
   const [active, setActive] = useState(0)
   useEffect(() => {
@@ -41,7 +45,7 @@ export function QuestionRail({ messages, viewportRef }: {
       viewport.removeEventListener('scroll', update)
       observer.disconnect()
     }
-  }, [viewportRef, questions.length, questions[0]?.id])
+  }, [viewportRef, questions.length, questions[0]?.message.id])
   useEffect(() => {
     const nav = rail.current
     const tick = nav?.querySelector<HTMLElement>('[aria-current="location"]')
@@ -50,8 +54,8 @@ export function QuestionRail({ messages, viewportRef }: {
   }, [active])
 
   return <nav ref={rail} className="employee-outline" aria-label="本次会话目录">
-    <TooltipProvider delayDuration={120}>
-      {questions.map((question, index) => {
+    <TooltipProvider delayDuration={100} skipDelayDuration={200}>
+      {questions.map(({ message: question, answer }, index) => {
         const title = splitAttachments(question.text).text || '附件'
         return <Tooltip key={question.id}>
           <TooltipTrigger asChild>
@@ -65,8 +69,11 @@ export function QuestionRail({ messages, viewportRef }: {
               <span className="employee-tick" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="right" sideOffset={6} collisionPadding={12}>
-            <span className="line-clamp-3 wrap-anywhere">{index + 1}. {title.slice(0, 120)}</span>
+          <TooltipContent side="right" sideOffset={8} collisionPadding={12} className="employee-question-preview">
+            <span className="grid min-w-0 gap-1.5 wrap-anywhere">
+              <span className="line-clamp-2 font-medium">{title.slice(0, 120)}</span>
+              {answer && <span className="line-clamp-3 text-muted-foreground">{answer.slice(0, 180)}</span>}
+            </span>
           </TooltipContent>
         </Tooltip>
       })}

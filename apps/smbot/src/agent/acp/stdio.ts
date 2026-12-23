@@ -573,6 +573,19 @@ export class AcpConnection {
   private readonly model?: string
   private readonly elicitationTimeoutMs: number
   private availableModels: string[] = []
+  private commandSession?: string
+  private earlySkills?: { sessionId: string; names: string[] }
+  private notifySkills?: () => void
+  async waitForSkills(ms: number): Promise<void> {
+    if (this.reportedSkills) return
+    await new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); this.notifySkills = undefined; resolve() }
+      const timer = setTimeout(done, ms)
+      this.notifySkills = done
+    })
+  }
+  private reportedSkills?: string[]
+  get skillNames(): readonly string[] | undefined { return this.reportedSkills }
 
   get models(): readonly string[] { return this.availableModels }
   private transport: AcpTransport | null = null
@@ -664,7 +677,18 @@ export class AcpConnection {
 
   /** 会话目录按运行位置解析。指定模型时只选 Agent 声明的选项，不静默回落到其他模型。 */
   async newSession(signal: AbortSignal): Promise<string> {
-    const { value } = await this.request(METHOD_NEW_SESSION, { cwd: this.sessionCwd, mcpServers: [] }, signal, validateSession)
+    this.commandSession = undefined
+    this.earlySkills = undefined
+    this.reportedSkills = undefined
+    const { value } = await this.request(METHOD_NEW_SESSION, { cwd: this.sessionCwd, mcpServers: [] }, signal, result => {
+      const session = validateSession(result)
+      // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
+      this.commandSession = session?.sessionId
+      if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId)
+        this.reportedSkills = this.earlySkills.names
+      this.earlySkills = undefined
+      return session
+    })
     const { sessionId, configId, current, ids } = value
     this.availableModels = ids
     if (this.model && this.model !== current) {
@@ -1127,12 +1151,30 @@ export class AcpConnection {
     entry.resolve({ value, text })
   }
 
-  /** 只收集在途 prompt 所属 session 的文本块；思考、工具调用、其他 session 的更新全部忽略。 */
+  /** 命令目录独立于 prompt，只有在途 prompt 的文本块参与回复。 */
   private onUpdate(params: unknown): void {
+    if (!isRecord(params) || !isRecord(params.update)) return
+    const { update } = params
+    if (update.sessionUpdate === "available_commands_update") {
+      if (typeof params.sessionId !== "string" || params.sessionId.length > MAX_SESSION_ID_CHARS ||
+          (this.commandSession && params.sessionId !== this.commandSession) || !Array.isArray(update.availableCommands)) return
+      // DeepSeek Harness ACP 0.4.44 用固定 input.hint 区分可调用 Skill 与普通命令。
+      const names = new Set<string>()
+      for (const command of update.availableCommands.slice(0, 512)) {
+        if (isRecord(command) && isRecord(command.input) && command.input.hint === "instructions for the skill" &&
+            typeof command.name === "string" && /^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,99}$/u.test(command.name))
+          names.add(command.name)
+      }
+      // Harness 可能先发布命令再答复 session/new。只暂存一份，待会话 ID 匹配后才可见。
+      if (!this.commandSession) this.earlySkills = { sessionId: params.sessionId, names: [...names] }
+      else {
+        this.reportedSkills = [...names]
+        this.notifySkills?.()
+      }
+      return
+    }
     const active = this.active
-    if (!active || !isRecord(params) || params.sessionId !== active.sessionId) return
-    const update = params.update
-    if (!isRecord(update) || update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
+    if (!active || params.sessionId !== active.sessionId || update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
     const content = update.content
     if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") return
     if (active.text.length + content.text.length > ACP_MAX_REPLY_CHARS) {

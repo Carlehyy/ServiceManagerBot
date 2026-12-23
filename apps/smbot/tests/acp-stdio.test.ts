@@ -278,6 +278,27 @@ describe("ACP stdio：elicitation 表单往返", () => {
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
 
+  it("只保留当前会话明确标识的 Skill 名称，过滤普通命令、路径与重复值", async () => {
+    const { conn, deliver } = memoryAgent()
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const skill = { name: "dsh-doc", input: { hint: "instructions for the skill" } }
+    const publish = (id: string) => deliver({
+      jsonrpc: "2.0", method: "session/update", params: { sessionId: id, update: {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [null, { name: "help" }, skill, skill, { ...skill, name: "/home/private" }],
+      } },
+    })
+    publish("other")
+    expect(conn.skillNames).toBeUndefined()
+    publish(sessionId)
+    expect(conn.skillNames).toEqual(["dsh-doc"])
+    const pending = conn.newSession(NEVER)
+    publish(sessionId)
+    await pending
+    expect(conn.skillNames).toEqual(["dsh-doc"])
+  })
+
   it("integer 的 minimum / maximum 允许负数，越界答复仍被拒绝", async () => {
     const { conn, written, deliver } = memoryAgent()
     conn.enableFormElicitation()

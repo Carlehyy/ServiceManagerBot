@@ -624,7 +624,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   --sidebar: color-mix(in srgb, var(--primary) 5%, var(--muted));
   --sidebar-border: var(--border);
   --sidebar-hover: var(--muted);
-  --sidebar-accent: var(--accent);
+  --sidebar-accent: color-mix(in srgb, var(--primary) 18%, var(--card));
+  --sidebar-accent-foreground: var(--foreground);
   background: var(--sidebar);
 }
 .service-shell [data-slot="sidebar-inset"] { background: var(--card); }
@@ -632,7 +633,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   font-size: var(--text-sm);
   line-height: 1.25rem;
 }
-.service-shell [data-sidebar="menu-button"][data-active="true"] { font-weight: 500; }
+.service-shell [data-sidebar="menu-button"][data-active="true"] { font-weight: 600; }
 .service-shell [data-collapsible="icon"] .service-brand > span,
 .service-shell [data-collapsible="icon"] [data-sidebar="group-label"],
 .service-shell [data-collapsible="icon"] [data-sidebar="menu-button"] > :not(:first-child) {

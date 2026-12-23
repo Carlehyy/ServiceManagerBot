@@ -1,4 +1,7 @@
-import { useEffect, useState } from 'react'
+import { Blocks, Plug } from 'lucide-react'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { EmployeeCatalogContext, catalogKey } from './useEmployeeCatalog'
+import { useContext, useEffect, useState } from 'react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -19,7 +22,17 @@ export async function readEmployeeConfig(agent: DigitalEmployeeAgent) {
   return hostAgentConfig(workspace.revision, profile.hostId, profile.preset)
 }
 
+function ConfigEmpty({ kind }: { kind: 'Skill' | 'MCP' }) {
+  return <Empty>
+    <EmptyHeader>
+      <EmptyMedia variant="icon">{kind === 'Skill' ? <Blocks /> : <Plug />}</EmptyMedia>
+      <EmptyTitle>暂无 {kind}</EmptyTitle>
+    </EmptyHeader>
+  </Empty>
+}
+
 export function EmployeeConfig({ agent }: { agent: DigitalEmployeeAgent }) {
+  const catalog = useContext(EmployeeCatalogContext)
   const [retry, refresh] = useState(0)
   const [config, setConfig] = useState<AcpAgentConfig>()
   const [error, setError] = useState('')
@@ -35,27 +48,32 @@ export function EmployeeConfig({ agent }: { agent: DigitalEmployeeAgent }) {
     return () => { current = false }
   }, [id, name, description, shared, retry])
 
+  const extra = (description === 'deepseek' ? catalog?.state?.skills ?? [] : []).filter(name => !config?.skills.some(skill => skill.name === name))
+  const count = (config?.skills.length ?? 0) + extra.length
+  const runtime = description === 'deepseek' && catalogKey(agent) ? catalog : null
+  const loadingSkills = runtime && !runtime.state?.ids && !runtime.state?.error
   return <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-3 text-sm wrap-anywhere">
     <div className="flex items-center justify-between gap-2">
-      <span className="font-medium">{description} · 用户级配置</span>
-      <Button size="sm" variant="ghost" disabled={!error && !config} onClick={() => refresh(n => n + 1)}>{error ? '重试' : '刷新'}</Button>
+      <span className="font-medium">{description}</span>
+      <Button size="sm" variant="ghost" disabled={!error && !config} onClick={() => { refresh(n => n + 1); runtime?.refresh() }}>{error ? '重试' : '刷新'}</Button>
     </div>
-    <p className="text-xs text-muted-foreground">来自助手所在电脑，不含项目配置。当前会话实际加载的能力可能不同。</p>
     {error ? <p role="alert">{error}</p> : !config ? <div role="status" className="grid gap-2">
       正在读取运行环境…<Skeleton className="h-12" /><Skeleton className="h-12" />
     </div> : <>
       <section className="grid gap-2">
-        <h3 className="font-semibold">Skill · {config.skills.length}</h3>
-        {!config.skills.length && <p className="text-muted-foreground">未发现用户级 Skill</p>}
+        {(count > 0 || loadingSkills || runtime?.state?.error) && <h3 className="font-semibold">Skill{count > 0 && ' · ' + count}</h3>}
+        {loadingSkills ? <Skeleton className="h-12" /> : runtime?.state?.error
+          ? <Button variant="outline" size="sm" onClick={runtime.refresh}>重新读取运行时 Skill</Button>
+          : !count && <ConfigEmpty kind="Skill" />}
         <ul className="grid gap-3">{config.skills.map(skill => <li key={skill.name}>
           <p className="font-medium">{skill.name}</p>
           {skill.description && <p className="text-xs text-muted-foreground">{skill.description}</p>}
-        </li>)}</ul>
+        </li>)}{extra.map(name => <li key={name} className="font-medium">{name}</li>)}</ul>
       </section>
       <section className="grid gap-2 border-t pt-3">
-        <h3 className="font-semibold">MCP{config.mcpSupported && ' · ' + config.mcp.length}</h3>
-        {!config.mcpSupported ? <p>此运行环境不加载本机 MCP</p> : !config.mcp.length
-          ? <p className="text-muted-foreground">未发现用户级 MCP</p>
+        {config.mcp.length > 0 && <h3 className="font-semibold">MCP · {config.mcp.length}</h3>}
+        {!config.mcp.length
+          ? <ConfigEmpty kind="MCP" />
           : <ul className="grid gap-2">{config.mcp.map(server => <li key={server.name} className="flex items-center justify-between gap-2">
             {server.name}<Badge variant={server.enabled ? 'success-light' : 'outline'}>{server.enabled ? '已启用' : '已停用'}</Badge>
           </li>)}</ul>}

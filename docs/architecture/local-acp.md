@@ -400,7 +400,7 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 - **三种预设的布局**（依据各 ACP 服务端实现核对）：
   - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers`；Skill 扫 `~/.zcode/skills/*/SKILL.md`。
   - CodeAgent 3.x：`~/.cac.json` 的 `mcpServers`；Skill 扫 `~/.cac/skills/*/SKILL.md`。`~/.config/opencode` 是旧分支，与 3.x 无关，一律不读。
-  - DeepSeek Harness：实现不读任何本机 MCP 配置（只有平台注入的才生效），因此 `mcpSupported` 为 `false`，界面说明「这个运行时不加载本机 MCP」而不是「未配置」；Skill 扫 `~/.dsh/skills/*/SKILL.md`。
+  - DeepSeek Harness：Daemon 不解析该预设的本机 MCP 配置，`mcpSupported` 为 `false`。平台创建 ACP 会话传入空 `mcpServers`，不能据此判断插件或其他来源是否提供 MCP。用户级 Skill 扫 `~/.dsh/skills/*/SKILL.md`。
   - 配置根优先取 Agent 自己认的环境变量（`ZCODE_HOME` / `CODEAGENT3_CONFIG_DIR` / `DSH_HOME`），未设置时用用户目录下的默认目录；环境变量指向非法路径时如实回报「没找到」，不猜默认位置去读。
 - **只展示用户级**：运行环境行是「电脑 × 预设」，没有工作目录；项目级配置随助手的 `cwd` 而定，不在这里显示，弹窗里写明这一点。
 - **凭据不外传**：MCP 条目只回名字、传输类型、命令名或 URL 的主机部分，以及「是否带凭据字段」（`env` / `headers` / `token` 等键是否存在、URL 是否带查询串或用户信息）；凭据值、命令参数与完整路径一律不返回。审计只记主机、预设与结果，不记配置内容。
@@ -411,6 +411,8 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 - **旧 Daemon 的降级**：`agentConfig` 是新增方法，协议版本仍是 `1`。旧 Daemon 收到它回 `daemon_not_supported`，平台映射为 409 `daemon_upgrade_required` 并提示先升级 Daemon；不会误报成「没有配置」。
 
 ### 7.9 数字员工：按助手组织的对话
+
+进入页面或选择助手后，仅为本人已启用且未标记离线的 ACP 助手预取模型。菜单和助手配置共享本页结果。服务端按归属和运行指纹合并在途请求，非空列表复用一分钟。DeepSeek Harness ACP 0.4.44 在 `available_commands_update` 中以 `input.hint = "instructions for the skill"` 标识可调用 Skill。只接收对应会话的名称，临时探测最多额外等待 350 毫秒。数字员工配置页把这些名称与用户目录去重；未上报、未开放给用户调用的技能可能不在列表中。空状态只代表没有可展示的条目。
 
 后台「数字员工」（`/digital-employee`）是成员与助手对话的地方：左栏名册按助手组织（自己的与他人共享的），每位助手名下可以有若干会话，可新建、重命名、删除；中栏是一段会话的消息流，右栏仅列当前助手下本人的会话。助手管理使用 `?agent=<id>` 打开对应助手，`?c=<id>` 优先恢复指定会话。对话记录存在平台（`data` 目录下的 `digital_employee` SQLite 库），是唯一的事实来源，不依赖 Agent 进程活多久。
 
