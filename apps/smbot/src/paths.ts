@@ -79,6 +79,7 @@ export function assertInside(root: string, target: string): void {
 export type DataMode = "isolated" | "shared"
 
 export const RUNTIME_FILES = {
+  channels: "channels",
   modelConfig: "model-config",
   watchers: "watchers.json",
   tasks_user: "tasks_user.json",

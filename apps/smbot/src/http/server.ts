@@ -30,6 +30,8 @@ import { createWeKnoraUpstream } from "../knowledge/upstream.js"
 import { KnowledgeStore } from "../knowledge/store.js"
 import { KnowledgeService } from "../knowledge/service.js"
 import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
+import { Channels } from "../channels/runtime.js"
+import { registerWebhook } from "../channels/routes.js"
 import { SmartRoutingStore } from "../smart-routing/store.js"
 import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
@@ -170,9 +172,18 @@ export async function startServers(opts: HttpOptions) {
     const reason = error instanceof Error ? error.message : String(error)
     log("优秀实践", `存储初始化失败，优秀实践暂不可用: ${reason.slice(0, 200)}`)
   }
+  let channels: Channels | null = null
+  try {
+    channels = new Channels(runtimeDataPath(opts.admin.baseDir, "channels", opts.admin.dataMode ?? "isolated"), {
+      registry,
+      presence: digitalEmployee.presence ?? (hosts => acpDaemon?.nodeViews(hosts) ?? {}),
+      stamp: owner => auth.channelOwnerVersion(owner),
+    })
+  } catch { log("消息通道", "通道存储不可用，接入已关闭") }
   // 存储建立之后启动中途失败时的统一收拾：先关接入监听（Daemon 收到 SERVER_SHUTDOWN 后知道可以重连），
   // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
   const closeStartup = async (): Promise<void> => {
+    channels?.close()
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
@@ -182,7 +193,7 @@ export async function startServers(opts: HttpOptions) {
     smartRouting?.store.close()
   }
   // 两个管理监听共享同一个数据库句柄、ACP 运行态、轻量应用库、优秀实践库与智能路由运行态。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting }
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting, channels }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -237,7 +248,8 @@ export async function startServers(opts: HttpOptions) {
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
   })
-  // 智能路由的外部入站只挂在 UI 入口：它认 Webhook 密钥、不经管理面的会话守卫，管理 API 端口不暴露这个入口。
+  // 消息通道与智能路由的 Webhook 分别鉴权，只挂在 UI 入口。
+  registerWebhook(uiApp, channels)
   registerSmartRoutingIngest(uiApp, { auth }, smartRouting)
   // Knowledge routes deliberately do not share the generic management/Bearer listener or its parser.
   const knowledgeMode = admin.dataMode ?? "isolated"
@@ -308,8 +320,10 @@ export async function startServers(opts: HttpOptions) {
     }
   }
 
+  channels?.start()
   return {
     async close() {
+      channels?.close()
       // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
       await daemonClose?.()
       await digitalEmployee.close()

@@ -53,6 +53,8 @@ import { registerCommunityRoutes } from "./community.js"
 import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
 import type { XiaolubanService } from "../integrations/service.js"
+import { registerChannels } from "../channels/routes.js"
+import type { Channels } from "../channels/runtime.js"
 import { registerSmartRoutingRoutes } from "../smart-routing/routes.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 
@@ -132,6 +134,7 @@ export interface AdminDeps {
    * 智能路由运行时；两个管理监听共用同一实例。null 表示运行库起不来，接口一律 503，平台其余功能照常。
    * 未传（undefined）表示本次装配不提供智能路由，路由不注册。
    */
+  channels?: Channels | null
   smartRouting?: SmartRoutingRuntime | null
 }
 
@@ -635,6 +638,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   }
   if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps, auth })
   else registerSharedAppUnavailableRoutes(app)
+  if (deps.channels !== undefined) registerChannels(app, deps.baseDir, deps.channels)
   if (deps.smartRouting !== undefined) registerSmartRoutingRoutes(app, { baseDir: deps.baseDir, auth }, deps.smartRouting)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))

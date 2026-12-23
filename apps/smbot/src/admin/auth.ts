@@ -262,7 +262,7 @@ export class AuthService {
   private readonly sessionsPath: string
   private usersError: unknown = null
   private roleUnpersisted = false
-  private adminCache: { stamp: string; ids: Set<number> } | null = null
+  private ownerCache: { stamp: string; ids: Set<number>; members: Map<number, number> } | null = null
 
   constructor(private readonly opts: AuthServiceOptions) {
     this.usersPath = path.join(opts.dir, USERS_FILE)
@@ -306,7 +306,7 @@ export class AuthService {
 
   private saveUsers(users: UserRow[]): void {
     atomicWriteJson(this.usersPath, { users })
-    this.adminCache = null
+    this.ownerCache = null
   }
 
   private loadSessions(): SessionRow[] {
@@ -436,29 +436,39 @@ export class AuthService {
    * 否则一次瞬时读失败会让共享助手被永久拒绝，直到账号文件再次变化。
    */
   isAdminOwner(ownerId: number): boolean {
-    return this.adminOwnerIds().has(ownerId)
+    return this.owners()?.ids.has(ownerId) ?? false
   }
 
-  private adminOwnerIds(): Set<number> {
+  /** 持续接入的通道仅接受已完成改密的普通成员。与管理员归属共用文件版本，热路径不重复解析账号文件。 */
+  channelOwnerVersion(ownerId: number): number | undefined {
+    return this.owners()?.members.get(ownerId)
+  }
+
+  private owners() {
     let stamp: string
     try {
       const st = statSync(this.usersPath)
       stamp = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
     } catch {
-      this.adminCache = null
-      return new Set()
+      this.ownerCache = null
+      return null
     }
-    if (this.adminCache?.stamp === stamp) return this.adminCache.ids
+    if (this.ownerCache?.stamp === stamp) return this.ownerCache
     const ids = new Set<number>()
+    const members = new Map<number, number>()
     try {
-      for (const row of this.users()) if (row.role === "admin" && row.enabled) ids.add(row.id)
+      for (const row of this.users()) {
+        if (!row.enabled) continue
+        if (row.role === "admin") ids.add(row.id)
+        if (row.role === "user" && !row.mustChangePassword) members.set(row.id, row.credentialsVersion)
+      }
     } catch {
       // 存储不可用：本次按空集处理，并丢弃旧缓存；不写入本次结果，下一次调用重读。
-      this.adminCache = null
-      return ids
+      this.ownerCache = null
+      return null
     }
-    this.adminCache = { stamp, ids }
-    return ids
+    this.ownerCache = { stamp, ids, members }
+    return this.ownerCache
   }
 
   sessionCount(): number {

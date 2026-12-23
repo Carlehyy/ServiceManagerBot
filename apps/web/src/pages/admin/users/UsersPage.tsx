@@ -1,18 +1,30 @@
 import { useEffect } from 'react'
-import { PageHead } from '@/components/layout'
+import { Cable, UsersRound } from 'lucide-react'
+import { WorkspaceTabs } from '@/components/workspace-tabs'
+import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useHashTabs } from '@/hooks/use-hash-tabs'
+import { ChannelsPanel } from '../channels/ChannelsPanel'
 import { usePolicyDraft } from './policyDraftContext'
 import { PolicyDraftFrame, PolicySaveActions } from './policyDraftFrame'
 import { PolicyPeopleTable } from './PeopleTable'
 
-/**
- * 消息网关：一张人员名单管全部消息入站——群聊与私聊共用同一份工号黑白名单，不再按群设门禁。
- * 本页不显示顶部保存条，保存入口在人员名单标题右侧，有未保存改动时才出现。
- */
+const tabs = ['channels', 'users-people'] as const
+
 export function UsersPage() {
-  return <div className="flex flex-col gap-4">
-    <PageHead title="消息网关" desc="群聊与私聊共用一份工号名单。白名单可对话，黑名单静默拒收，名单外只收到开通提示。" />
-    <PolicyDraftFrame showOverview={false} statusBar={false}><PeopleSections /></PolicyDraftFrame>
-  </div>
+  const [tab, select] = useHashTabs(tabs, 'channels')
+  return <WorkspaceTabs value={tab} onValueChange={value => select(value as typeof tab)} className="min-w-0 gap-4">
+    <h1 className="sr-only">消息网关</h1>
+    <TabsList>
+      <TabsTrigger value="channels"><Cable aria-hidden />消息通道</TabsTrigger>
+      <TabsTrigger value="users-people"><UsersRound aria-hidden />WeLink 名单</TabsTrigger>
+    </TabsList>
+    <TabsContent value="channels"><ChannelsPanel /></TabsContent>
+    <TabsContent value="users-people"><WeLinkPeople /></TabsContent>
+  </WorkspaceTabs>
+}
+
+export function WeLinkPeople() {
+  return <PolicyDraftFrame showOverview={false} statusBar={false}><PeopleSections /></PolicyDraftFrame>
 }
 
 function PeopleSections() {

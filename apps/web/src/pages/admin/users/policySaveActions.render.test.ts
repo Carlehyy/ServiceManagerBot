@@ -6,7 +6,7 @@ import {
   ADMIN_ROLE_ID, DEFAULT_ADMIN_ROLE, DEFAULT_GUEST_ROLE, GUEST_ROLE_ID, normalizeAccessPolicyResp,
   type AccessPolicy, type AccessPolicyResp,
 } from './policyFlow'
-import { UsersPage } from './UsersPage'
+import { UsersPage, WeLinkPeople } from './UsersPage'
 
 // sonner 在模块加载时就会访问 document；这里只做静态渲染，用不到 Toast。
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), message: vi.fn(), info: vi.fn() } }))
@@ -147,21 +147,24 @@ describe('PolicyDraftFrame statusBar', () => {
 
 describe('UsersPage', () => {
   it('人员名单上方没有保存条和判定说明；无改动时标题右侧只有「添加人员」', () => {
-    const html = renderToStaticMarkup(createElement(UsersPage))
-    expect(html).toContain('消息网关')
+    const html = renderToStaticMarkup(createElement(WeLinkPeople))
+    const gateway = renderToStaticMarkup(createElement(UsersPage))
+    expect(gateway).toContain('消息网关')
+    expect(gateway).toContain('消息通道')
+    expect(gateway).toContain('WeLink 名单')
+    expect(gateway).not.toContain('添加人员')
     expect(html).toContain('人员名单')
     expect(html).toContain('添加人员')
     for (const gone of ['保存将提交当前权限策略草稿', '重新加载策略', '收到消息后如何判定', '保存权限策略', '撤销改动']) {
       expect(html, gone).not.toContain(gone)
     }
-    expect(html.indexOf('人员名单')).toBeGreaterThan(html.indexOf('消息网关'))
     expect(html.indexOf('data-slot="empty"')).toBeGreaterThan(html.indexOf('人员名单'))
     expect(html).not.toContain('data-slot="table"')
   })
 
   it('有未保存改动时，保存入口出现在人员名单标题右侧、「添加人员」之前', () => {
     set(policy({ people: { [NEW]: GUEST_ROLE_ID } }), policy())
-    const html = renderToStaticMarkup(createElement(UsersPage))
+    const html = renderToStaticMarkup(createElement(WeLinkPeople))
     const title = html.indexOf('人员名单')
     const save = html.indexOf('>保存权限策略</button>')
     const undo = html.indexOf('>撤销改动</button>')

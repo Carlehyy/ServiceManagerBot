@@ -108,6 +108,8 @@ logs/smbot-err.log
 
 data/smbot-dev/
 data/model-config/
+data/channels/
+data/smbot_channel_receipts.db*
 data/smbot_feedback.json
 data/feedback-images/
 data/community-media/
