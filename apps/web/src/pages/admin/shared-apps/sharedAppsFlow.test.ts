@@ -3,7 +3,7 @@ import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi
 import {
   parseOptions, displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
   sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppSearch, sharedAppStatusLabel,
-  sharedAppStatusVariant, showsRecordForm, sortSharedApps, visibleSharedApps,
+  sharedAppStatusVariant, showsRecordForm, sortSharedApps, visibleSharedApps, filterCatalog,
 } from './sharedAppsFlow'
 
 const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
@@ -124,4 +124,21 @@ describe('单选字段', () => {
     expect(parseOptions(choices + ',21').error).toContain('20')
     expect(parseOptions('甲,' + '乙'.repeat(61)).error).toContain('60')
   })
+})
+
+it('应用归属、用途分类和关键字独立筛选，旧网页和 AI Hot 有默认分类', () => {
+  const list = [
+    app({ id: 'mine', ownedByMe: true, kind: 'web', name: '2FA' }),
+    app({ id: 'draft', ownedByMe: true, published: false, category: 'ops' }),
+    app({ id: 'hot', kind: 'aihot' }),
+    app({ id: 'archived', published: false, hasMyRecord: true }),
+  ]
+  const mine = visibleSharedApps(list, true)
+  const market = visibleSharedApps(list, false)
+  expect(mine.map(item => item.id)).toEqual(['mine', 'draft'])
+  expect(market.map(item => item.id)).toEqual(['mine', 'hot'])
+  expect(filterCatalog(mine, '运维', 'ops')).toEqual([list[1]])
+  expect(filterCatalog(market, ' 2fa ', 'tools')).toEqual([list[0]])
+  expect(filterCatalog(market, 'AI Hot', 'news')).toEqual([list[2]])
+  expect(filterCatalog(market, '', 'ops')).toEqual([])
 })

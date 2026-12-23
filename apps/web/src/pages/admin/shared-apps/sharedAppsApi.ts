@@ -1,3 +1,4 @@
+import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
 
 export type SharedAppFieldType = 'text' | 'number' | 'date' | 'select'
@@ -12,6 +13,7 @@ export interface SharedAppField {
 export interface SharedApp {
   id: string
   kind: SharedAppKind
+  category?: AppCategory
   name: string
   description: string
   fields: SharedAppField[]
@@ -50,6 +52,11 @@ export async function updateSharedApp(app: SharedApp): Promise<SharedApp> {
   const result = await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, {
     revision: app.revision, name: app.name, description: app.description, fields: app.fields,
   })
+  return result.app
+}
+
+export async function setSharedAppCategory(app: SharedApp, category: AppCategory): Promise<SharedApp> {
+  const result = await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, { revision: app.revision, category })
   return result.app
 }
 
@@ -106,10 +113,10 @@ export function webAppVersions(id: string) {
   return api<{ app: SharedApp; versions: WebVersion[] }>('GET', `${ROOT}/${encode(id)}/versions`)
 }
 
-export async function uploadWebApp(app: SharedApp | null, pkg: WebUpload) {
+export async function uploadWebApp(app: SharedApp | null, pkg: WebUpload, category?: AppCategory) {
   const result = app
     ? await api<{ app: SharedApp }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type: 'upload', revision: app.revision, pkg })
-    : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, pkg)
+    : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, { ...pkg, category })
   return result.app
 }
 

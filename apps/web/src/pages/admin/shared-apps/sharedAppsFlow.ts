@@ -1,3 +1,4 @@
+import { APP_CATEGORIES, defaultAppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import type { SharedApp, SharedAppField, SharedAppKind, SharedAppRecord } from './sharedAppsApi'
 
 export const FIELD_TYPE_LABELS = {
@@ -61,6 +62,20 @@ export function displayedRecordValue(record: SharedAppRecord, fieldId: string): 
 
 export function visibleSharedApps(apps: readonly SharedApp[], mine: boolean): SharedApp[] {
   return apps.filter(app => mine ? app.ownedByMe : app.published)
+}
+
+export function appCategory(app: SharedApp) {
+  return app.category ?? defaultAppCategory(app.kind)
+}
+
+export function filterCatalog(apps: readonly SharedApp[], query: string, category: string) {
+  const term = query.trim().toLowerCase()
+  return apps.filter(app => {
+    const group = appCategory(app)
+    return (category === 'all' || group === category)
+      && [app.name, app.description, app.owner.displayName, APP_CATEGORIES[group], sharedAppKindLabel(app.kind)]
+        .some(value => value.toLowerCase().includes(term))
+  })
 }
 
 export function sortSharedApps(apps: readonly SharedApp[]): SharedApp[] {

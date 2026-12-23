@@ -12,7 +12,7 @@
 | 服务 | 待办事项 | `/todo` | 一页；页内分区为项目清单（`#projects`）与日历展示（`#calendar`），使用合成待办，可勾选、筛选和按日查看，刷新后恢复 | `coming-soon/` |
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档和 Wiki 阅读、检索管理 | `knowledge/` |
-| 共享 | 轻量应用 | `/apps` | 普通成员上传网页、创建表单/清单或内置的「AI Hot 热点资讯」网页型应用，默认私人可用，也可开启共享给团队；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，应用类型创建后不可更改；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
+| 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员上传网页、创建表单/清单或内置的「AI Hot 热点资讯」网页型应用，默认私人可用，也可开启共享给团队；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
 | 配置 | 消息网关 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
 | 配置 | 智能路由 | `/smart-routing` | 普通成员把自己的 Webhook 事件交给自己已启用的助手自动处理：四个视图为规则（结构化条件、顺序即优先级、首条命中，整组保存带 revision）、Webhook 接入（事件地址、请求示例、一次性明文密钥的签发与撤销）、执行记录（含未命中/暂停/失败原因与详情）、需要你处理（只有助手明确需要决定、失败或排队超时才出现的待办）；侧栏入口显示待办数量徽标；不改变 WeLink 入站，不自动对外发言，见 `docs/guides/smart-routing.md` | `smart-routing/` |
 | 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗 | `users/` |
@@ -25,7 +25,7 @@
 
 ### 轻量应用（成员 `/apps`）
 
-- `shared-apps/SharedAppsPage.tsx` 与 `SharedAppCard.tsx` 负责搜索、类型筛选、卡片、稳定链接和视图切换。仅上传网页的运行态让 `App.tsx` 和 `workspace-header.tsx` 切换到通栏工作区。私人草稿预览用额外的 `draft` 参数，复制链接只保留 `app`。
+- `shared-apps/SharedAppsPage.tsx` 与 `SharedAppCard.tsx` 负责「我的应用」和「应用市场」两个页签、搜索、分类筛选、卡片、历史记录入口和稳定链接。用途分类共用服务端纯模块 `shared-app-categories.ts`，`AppCategorySelect.tsx` 提供上传和卡片分类选择。仅上传网页的运行态让 `App.tsx` 和 `workspace-header.tsx` 切换到通栏工作区。私人草稿预览用额外的 `draft` 参数，复制链接只保留 `app`。
 - `WebAppDialogs.tsx` 负责模板下载、上传与版本管理。开发模板在 `templates/`，两种源码包都带 `AI.md`。`WebAppRunner.tsx` 负责加载、撤权和更新提示，`WebAppFrame.tsx` 是唯一网页隔离容器。内置应用沿用原表单和 AI Hot 详情。
 - `sharedAppsApi.ts` 对接 `/api/admin/shared-apps`。服务端 `admin/shared-apps.ts` 校验成员和归属，`shared-web-package.ts` 校验 HTML 与 ZIP，`shared-web-versions.ts` 在 `shared-apps-store.ts` 的事务中保存和切换版本。目录不返回网页正文，草稿与历史仅作者可管理。
 

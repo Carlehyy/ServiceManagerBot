@@ -1,3 +1,4 @@
+import { isAppCategory, type AppCategory } from "./shared-app-categories.js"
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import { WebVersions, WEB_VERSION_SCHEMA } from "./shared-web-versions.js"
@@ -20,6 +21,7 @@ export interface SharedApp {
   id: string
   ownerId: number
   kind: SharedAppKind
+  category?: AppCategory
   name: string
   description: string
   fields: SharedAppField[]
@@ -72,7 +74,9 @@ function appRow(value: unknown): SharedApp | null {
       || (row.published !== 0 && row.published !== 1) || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1
       || typeof row.created_at !== "number" || !Number.isFinite(row.created_at)
       || typeof row.updated_at !== "number" || !Number.isFinite(row.updated_at)) return null
+    if (row.category != null && !isAppCategory(row.category)) return null
     const app: SharedApp = {
+      ...(row.category != null ? { category: row.category } : {}),
       id: row.id, ownerId: row.owner_id as number, kind, name: row.name, description: row.description,
       fields, published: row.published === 1, revision: row.revision as number,
       createdAt: row.created_at, updatedAt: row.updated_at,
@@ -154,6 +158,10 @@ export class SharedAppsStore {
             // 多个进程同时启动时可能有一个已经补上列；确认列存在后继续，否则按初始化失败处理。
             if (!hasKind()) throw error
           }
+        }
+        // Nullable, additive metadata. Earlier v3 builds use named columns and ignore it.
+        if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='category'").get()) {
+          this.db.exec("ALTER TABLE shared_apps ADD COLUMN category TEXT")
         }
         this.db.exec(`PRAGMA user_version=${DB_VERSION}`)
         this.db.exec("COMMIT")
@@ -250,13 +258,26 @@ export class SharedAppsStore {
     })
   }
 
-  createWeb(ownerId: number, pkg: WebPackage): SharedApp {
+  categorize(ownerId: number, id: string, revision: number, category: AppCategory): SaveAppResult {
+    if (!isAppCategory(category)) throw new Error("应用分类无效")
+    return this.transaction(() => {
+      const app = this.get(id)
+      if (!app || app.ownerId !== ownerId) return { kind: "missing" }
+      if (app.revision !== revision) return { kind: "conflict" }
+      this.db.prepare("UPDATE shared_apps SET category=?, revision=revision+1 WHERE id=? AND owner_id=? AND revision=?")
+        .run(category, id, ownerId, revision)
+      return { kind: "saved", app: this.get(id)! }
+    })
+  }
+
+  createWeb(ownerId: number, pkg: WebPackage, category?: AppCategory): SharedApp {
+    if (category !== undefined && !isAppCategory(category)) throw new Error("应用分类无效")
     return this.transaction(() => {
       this.ensureAppCapacity()
       const id = randomUUID()
       const now = this.now()
-      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at)
-        VALUES (?,?,'web',?,?,'[]',?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now)
+      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at,category)
+        VALUES (?,?,'web',?,?,'[]',?,?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now, category ?? null)
       const app = this.get(id)!
       this.web.stage(app, pkg, now)
       return app

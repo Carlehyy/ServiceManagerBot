@@ -1,3 +1,5 @@
+import { AppCategorySelect } from './AppCategorySelect'
+import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { useEffect, useState } from 'react'
 import { Download, FileCode2, Package, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
@@ -68,6 +70,7 @@ function fileData(file: File) {
 export function WebUploadDialog({ app, close, preview }: {
   app: SharedApp | null; close: () => void; preview: (app: SharedApp) => void
 }) {
+  const [category, setCategory] = useState<AppCategory>('tools')
   const [file, setFile] = useState<File | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -84,9 +87,9 @@ export function WebUploadDialog({ app, close, preview }: {
     setError('')
     try {
       const data = await fileData(file)
-      const next = await uploadWebApp(app, zip ? { format: 'zip', data } : { format: 'html', data, name, description, version, releaseNotes })
+      const next = await uploadWebApp(app, zip ? { format: 'zip', data } : { format: 'html', data, name, description, version, releaseNotes }, app ? undefined : category)
       preview(next)
-      toast.success('已保存私人草稿，返回目录后可在「管理」中发布')
+      toast.success('已保存私人草稿，返回「我的应用」后可在「版本管理」中发布')
     } catch (cause) { setError(sharedAppsErrorMessage(cause, '上传失败，请重试')) }
     finally { setBusy(false) }
   }
@@ -106,6 +109,10 @@ export function WebUploadDialog({ app, close, preview }: {
             }} />
             <FieldDescription>上传不超过 4 MiB 的自包含 HTML 或标准 ZIP 发布包。网页不能联网，刷新后输入会清空。</FieldDescription>
           </Field>
+          {!app && <Field>
+            <FieldLabel htmlFor="web-category">应用分类</FieldLabel>
+            <AppCategorySelect id="web-category" label="应用分类" value={category} onChange={setCategory} disabled={busy} />
+          </Field>}
           {file && !zip && <>
             <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
               <Field><FieldLabel htmlFor="web-name">应用名称<RequiredMark /></FieldLabel>
@@ -161,7 +168,7 @@ export function VersionDialog({ id, close, upload, preview, saved }: {
   const first = app?.web?.draftId === app?.web?.id
   return <Dialog open onOpenChange={() => { if (!busy) close() }}>
     <DialogContent showCloseButton={!busy} className="flex flex-col overflow-hidden sm:max-w-xl">
-      <DialogHeader><DialogTitle>管理应用</DialogTitle>
+      <DialogHeader><DialogTitle className="wrap-anywhere">{app?.name ?? '版本管理'}</DialogTitle>
         <DialogDescription>草稿仅自己可见。发布和回退都保留原链接与共享设置，最多保留十个历史版本。</DialogDescription></DialogHeader>
       <ErrorNotice error={error} retry={() => setReload(v => v + 1)} />
       {!details && !error && <Skeleton className="h-28 w-full" role="status" aria-label="正在加载版本" />}

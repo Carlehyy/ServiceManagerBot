@@ -110,6 +110,32 @@ describe("shared-app route contracts", () => {
     expect((await request("POST", history, { revision: 6, type: "remove", versionId: app.web.id })).statusCode).toBe(404)
   })
 
+  it("目录分类独立于运行方式和版本，只有作者可改且校验修订号", async () => {
+    current = await start()
+    const { request } = current
+    const pkg = { format: "html", name: "巡检", description: "", version: "1", releaseNotes: "",
+      data: Buffer.from("<p>ok</p>").toString("base64") }
+    expect((await request("POST", ROOT + "/web", { ...pkg, category: "invalid" })).statusCode).toBe(400)
+    const original = (await request("POST", ROOT + "/web", { ...pkg, category: "ops" })).json().app
+    expect(original).toMatchObject({ kind: "web", category: "ops", revision: 1 })
+    const url = ROOT + "/" + original.id
+    const shared = (await request("POST", url + "/publish", { revision: 1, published: true })).json().app
+    const edit = { revision: 2, category: "tools" }
+    expect((await request("PUT", url, edit, OTHER.id)).statusCode).toBe(404)
+    for (const invalid of [{ ...edit, category: "__proto__" }, { ...edit, name: "不能混改" }, { ...edit, revision: 0 }]) {
+      expect((await request("PUT", url, invalid)).statusCode).toBe(400)
+    }
+    expect((await request("PUT", url, edit)).json().app).toMatchObject({
+      revision: 3, category: "tools", updatedAt: shared.updatedAt, published: true, web: shared.web,
+    })
+    expect((await request("PUT", url, edit)).statusCode).toBe(409)
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps[0]).toMatchObject({ category: "tools" })
+    const hot = (await request("POST", ROOT, { kind: "aihot", name: "热点", description: "", fields: [] })).json().app
+    expect(hot.category).toBe("news")
+    const changed = await request("PUT", ROOT + "/" + hot.id, { revision: 1, category: "media" })
+    expect(changed.json().app).toMatchObject({ category: "media", kind: "aihot" })
+  })
+
   it("创建者发布后其他成员可提交并查看；不能编辑他人应用或删除他人记录", async () => {
     current = await start()
     const { request } = current

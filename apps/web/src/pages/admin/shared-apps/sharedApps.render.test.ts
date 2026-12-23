@@ -22,7 +22,9 @@ describe('轻量应用页面静态渲染', () => {
   it('目录首屏安全输出标题与加载态，不依赖浏览器上下文就能开始渲染', () => {
     const html = renderToStaticMarkup(createElement(SharedAppsPage))
     expect(html).toContain('轻量应用')
-    expect(html).toContain('应用目录')
+    expect(html).toContain('我的应用')
+    expect(html).toContain('应用市场')
+    expect(html.match(/role="tab"/g)).toHaveLength(2)
     expect(html).toContain('正在加载应用目录')
     expect(html).toContain('data-slot="card"')
     expect(html).not.toContain('data-slot="frame"')
@@ -42,7 +44,7 @@ describe('轻量应用页面静态渲染', () => {
     expect(owner).toContain('关闭共享')
     expect(owner).toContain('更新于')
     expect(owner).toContain('已提交')
-    expect(owner).toContain('共享人：创建成员')
+    expect(owner).toContain('表单 / 清单')
 
     const member = card()
     expect(member).toContain('进入应用')
@@ -52,7 +54,7 @@ describe('轻量应用页面静态渲染', () => {
     const privateApp = card({ published: false, ownedByMe: true })
     expect(privateApp).toContain('私人')
     expect(privateApp).toContain('开启共享')
-    expect(privateApp).toContain('创建者：创建成员')
+    expect(privateApp).not.toContain('复制应用链接')
 
     const archived = card({ published: false, ownedByMe: false, hasMyRecord: true })
     expect(archived).toContain('已关闭共享')
@@ -129,6 +131,23 @@ describe('上传的网页应用', () => {
     expect(card(false)).toContain('1.0.2')
     expect(card(false)).toContain('复制应用链接')
     expect(card(false)).not.toContain('已提交')
+  })
+
+  it('本人共享的应用在市场不出现草稿、分类编辑和版本管理入口', () => {
+    const item = app({ kind: 'web', category: 'ops', fields: [], ownedByMe: true,
+      web: { id: 'public', version: '2.1', hasIcon: false, draftId: 'private' } })
+    const card = (market: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
+      app: item, market, pending: false, onOpen() {}, onPublish() {}, onCategory() {},
+    }))
+    const mine = card(false)
+    expect(mine).toContain('版本管理')
+    expect(mine).toContain('有草稿')
+    expect(mine).toContain('团队交接事项的分类')
+    const market = card(true)
+    expect(market).toContain('运维')
+    expect(market).toContain('2.1')
+    expect(market).toContain('共享人：创建成员')
+    expect(market).not.toMatch(/有草稿|版本管理|团队交接事项的分类|关闭共享/)
   })
 
   it('嵌入页只授予脚本权限，原文不会提前闭合外层脚本', async () => {

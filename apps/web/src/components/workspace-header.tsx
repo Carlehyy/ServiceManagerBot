@@ -24,7 +24,7 @@ export function WorkspaceHeader({ route, children, webTitle }: { webTitle?: stri
         <BreadcrumbItem className="hidden sm:inline-flex">{isAdminWorkspaceRoute(route) ? '管理员工作区' : '平台工作区'}</BreadcrumbItem>
         <BreadcrumbSeparator className="hidden sm:inline-flex">/</BreadcrumbSeparator>
         {webTitle && <>
-          <BreadcrumbItem className="shrink-0"><BreadcrumbLink href="/apps">轻量应用</BreadcrumbLink></BreadcrumbItem>
+          <BreadcrumbItem className="shrink-0"><BreadcrumbLink href={typeof window !== 'undefined' && window.location.hash === '#market' ? '/apps#market' : '/apps'}>轻量应用</BreadcrumbLink></BreadcrumbItem>
           <BreadcrumbSeparator>/</BreadcrumbSeparator>
         </>}
         <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-semibold">{webTitle || routeLabel(route)}</BreadcrumbPage></BreadcrumbItem>

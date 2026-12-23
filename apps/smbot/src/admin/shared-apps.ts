@@ -1,3 +1,4 @@
+import { defaultAppCategory, isAppCategory } from "./shared-app-categories.js"
 import { parseWebPackage, WebPackageError } from "./shared-web-package.js"
 import { WebLimitError } from "./shared-web-versions.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
@@ -8,7 +9,7 @@ import {
   normalizeSharedAppRecordValues,
   SHARED_APP_RECORD_PAGE_MAX,
 } from "./shared-apps-validation.js"
-import { SharedAppsStore, type SharedApp } from "./shared-apps-store.js"
+import { SharedAppsStore, type SharedApp, type SaveAppResult } from "./shared-apps-store.js"
 
 const APP_BODY_LIMIT = 96 * 1024
 const RECORD_BODY_LIMIT = 12 * 1024
@@ -29,6 +30,7 @@ function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisp
   return {
     id: app.id,
     kind: app.kind,
+    category: app.category ?? defaultAppCategory(app.kind),
     name: app.name,
     description: app.description,
     fields: app.fields,
@@ -137,7 +139,10 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     const member = requireMember(req, reply)
     if (!member) return
     try {
-      const item = store.createWeb(member.id, parseWebPackage(req.body))
+      if (!isObject(req.body)) return invalid(reply)
+      const { category, ...pkg } = req.body
+      if (category !== undefined && !isAppCategory(category)) return invalid(reply, "应用分类无效")
+      const item = store.createWeb(member.id, parseWebPackage(pkg), category)
       return { app: view(item, member.id, false) }
     } catch (error) { return webFailure(reply, error) }
   })
@@ -247,16 +252,22 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     const member = requireMember(req, reply)
     if (!member) return
     const body = req.body
-    if (!UUID_RE.test(req.params.id) || !isObject(body) || !exactKeys(body, ["revision", "name", "description", "fields"])
-      || !Number.isSafeInteger(body.revision) || (body.revision as number) < 1) {
+    if (!UUID_RE.test(req.params.id) || !isObject(body)
+      || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 1) {
       return reply.code(400).send({ ok: false, error: "应用修改请求无效", code: "invalid_shared_app" })
     }
     try {
       const item = store.get(req.params.id)
       if (!item || item.ownerId !== member.id) return missing(reply)
-      const update = normalizeSharedAppInput({ name: body.name, description: body.description, fields: body.fields }, item.kind)
-      if (!update) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
-      const result = store.update(member.id, req.params.id, body.revision as number, update.name, update.description, update.fields)
+      const { revision, ...changes } = body
+      let result: SaveAppResult
+      if (exactKeys(changes, ["category"]) && isAppCategory(changes.category)) {
+        result = store.categorize(member.id, item.id, revision, changes.category)
+      } else {
+        const update = normalizeSharedAppInput(changes, item.kind)
+        if (!update) return reply.code(400).send({ ok: false, error: "应用信息或字段设置无效", code: "invalid_shared_app" })
+        result = store.update(member.id, item.id, revision, update.name, update.description, update.fields)
+      }
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
       return { app: view(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }

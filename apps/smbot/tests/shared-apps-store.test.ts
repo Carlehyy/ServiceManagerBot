@@ -139,6 +139,33 @@ describe("SharedAppsStore", () => {
     } finally { copy.close() }
   })
 
+  it("已有 v3 库补充分类后保留发布版、私人草稿和成员记录", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-category-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    const original = new SharedAppsStore(file, () => 100)
+    const form = original.create(11, "交接", "", fields)
+    const record = original.createRecord(form, 11, { field_1: "检查发布", field_2: "高" })
+    const pkg = { name: "工具", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" }
+    const app = original.createWeb(11, pkg)
+    original.publish(11, app.id, 1, true)
+    original.changeWeb(11, app.id, 2, { type: "upload", pkg: { ...pkg, version: "2" } })
+    const versions = original.web.list(app.id)
+    original.db.exec("ALTER TABLE shared_apps DROP COLUMN category")
+    original.close()
+
+    const upgraded = new SharedAppsStore(file, () => 200)
+    try {
+      expect(upgraded.categorize(11, app.id, 3, "ops").kind).toBe("saved")
+    } finally { upgraded.close() }
+    const reopened = new SharedAppsStore(file)
+    try {
+      expect(reopened.list(22)).toMatchObject([{ id: app.id, category: "ops", revision: 4, updatedAt: 100 }])
+      expect(reopened.web.list(app.id)).toEqual(versions)
+      expect(reopened.listRecords(form.id, 0, 20).records).toEqual([record])
+    } finally { reopened.close() }
+  })
+
   it("持久化当前网页和草稿，损坏或超限的更新保留原版本", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "web-versions-"))
     dirs.push(dir)
