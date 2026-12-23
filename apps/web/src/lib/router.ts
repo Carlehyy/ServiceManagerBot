@@ -117,7 +117,7 @@ export interface AuthorizedLocation {
 export function resolveAuthorizedLocation(target: LocationLike, role: AuthRole): AuthorizedLocation {
   const route = normalizeRoute(target.pathname, role)
   // 仅规范尾斜杠时保留锚点；根路径分流、旧地址映射与未授权回退都丢弃旧锚点。
-  const keepsHash = cleanPath(target.pathname) === route
+  const keepsHash = route !== '/users' && cleanPath(target.pathname) === route
   return {
     route,
     url: `${route}${target.search}${keepsHash ? target.hash : ''}`,
@@ -145,10 +145,11 @@ export type NavOutcome =
 /** 解析一次站内导航：侧栏入口与页面内链接共用，保证地址栏、路由与分区高亮始终一致。 */
 export function resolveNav(target: LocationLike, current: LocationLike, role?: AuthRole): NavOutcome {
   const route = normalizeRoute(target.pathname, role)
+  // 消息网关只保留通道，不再识别旧名单或页签锚点。
+  const keepsHash = route !== '/users' && route === target.pathname
   // 同页锚点保留浏览器原生滚动（分区高亮由 hashchange 同步）；跨页面链接不再整页刷新。
-  if (route === current.pathname && target.hash && target.pathname === current.pathname) return { type: 'native' }
+  if (keepsHash && route === current.pathname && target.hash) return { type: 'native' }
   // 路由被旧地址映射或角色守卫改写时丢弃旧锚点，直接落到现行页面。
-  const keepsHash = route === target.pathname
   const url = `${route}${target.search}${keepsHash ? target.hash : ''}`
   if (url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }
   return { type: 'push', url, route, section: keepsHash ? target.hash.slice(1) : '' }

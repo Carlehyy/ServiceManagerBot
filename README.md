@@ -129,7 +129,7 @@ ServiceManagerBot/
 - 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
 - 数字员工右栏「工作空间」支持文件树、Git 标记、文件预览与文件夹 ZIP 下载。配置自托管 ONLYOFFICE Docs 并升级至 Daemon 0.4.4 后，可在助手工作目录内编辑 DOCX、XLSX、PPTX，版本冲突时另存副本。只读 Office 预览依赖平台本地 LibreOffice，安装位置见[配置指南](docs/guides/configuration.md#数字员工文件预览)。Git 标记和目录消失后自动回退需要 Daemon 0.4.3 或更新版本。
 - 数字员工按会话保存待发消息，支持排队、插到队首和立即插入，助手完成后一次显示回复。自己的会话可从顶部切换模型。
-- 「配置 → 消息网关」为微信、飞书、钉钉、MQTT 和 Webhook 分别绑定本人助手，支持通道级模型选择。原工号名单移至「WeLink 名单」。详见[消息通道指南](docs/guides/message-channels.md)。
+- 「配置 → 消息网关」为微信、飞书、钉钉、MQTT 和 Webhook 分别绑定本人助手，支持通道级模型选择。详见[消息通道指南](docs/guides/message-channels.md)。
 - 「配置 → 模型配置」管理本人的对话、向量、生成、语音、决策模型与搜索引擎。仅保存配置和首选项，不会改变助手、智能路由或知识库的模型。详见[个人模型配置](docs/guides/configuration.md#个人模型配置)。
 - 助手管理提供启用、共享、在线与升级概览，默认打开「我的助手」。切到「我的电脑」可在独立弹窗中检测 Agent 环境，也可搜索电脑、筛选连接状态、查看最近通信与 Daemon 版本，页面可见且空闲时每 15 秒刷新。
 - 数字员工的未读会话带流光边框，打开并看到回复后恢复普通边框。右键点击助手或会话行（键盘使用 Shift+F10）可打开操作菜单。助手管理的「配置」可选择助手报告的模型，或使用「助手默认」。

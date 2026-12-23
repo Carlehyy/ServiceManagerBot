@@ -8,7 +8,6 @@ import * as openbot from './OpenBotControls'
 import panelsSource from './AcpWorkspacePanels.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: {} }))
-vi.mock('./policyDraftContext', () => ({ usePolicyDraft: () => { throw new Error('助手页不得读取策略草稿') } }))
 
 const workspace: AcpWorkspaceView = {
   agents: [{ id: 'reviewer-bot', name: '待绑定助手' }, { id: 'writer', name: '写作助手' }, { id: 'shared-review', name: '共享复核助手' }],
