@@ -1,6 +1,8 @@
 import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
+import { Frame } from '@/components/reui/frame'
+import { canViewConfig, EmployeeConfig } from './EmployeeConfig'
 import { EmployeeRail } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -62,23 +64,30 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
-  const history = <Tabs key={selectedAgent?.id} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
-    <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
-      <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
-      {selectedAgent?.description !== 'OpenBot' && <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>}
-    </TabsList>
-    <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
-      <EmployeeHistory agent={selectedAgent} conversations={conversations}
-        selectedConversationId={selectedConversationId ?? ''} positions={positions}
-        onPin={(id, pinned) => void preference(id, { pinned })}
-        onRename={c => { setRenameError(null); setRenameTarget({ id: c.id, title: c.title }) }}
-        onArchive={(id, archived) => void preference(id, { archived })}
-        onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
-    </TabsContent>
-    <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-      {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
-    </TabsContent>
-  </Tabs>
+  const configAgent = canViewConfig(selectedAgent) ? selectedAgent : undefined
+  const history = <Frame dense variant="inverse" className="m-2 min-w-0 flex-1 overflow-hidden">
+    <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description])} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
+      <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
+        <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
+        {selectedAgent?.description !== 'OpenBot' && <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>}
+        {configAgent && <TabsTrigger value="config">助手配置</TabsTrigger>}
+      </TabsList>
+      <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
+        <EmployeeHistory agent={selectedAgent} conversations={conversations}
+          selectedConversationId={selectedConversationId ?? ''} positions={positions}
+          onPin={(id, pinned) => void preference(id, { pinned })}
+          onRename={c => { setRenameError(null); setRenameTarget({ id: c.id, title: c.title }) }}
+          onArchive={(id, archived) => void preference(id, { archived })}
+          onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
+      </TabsContent>
+      <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
+        {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
+      </TabsContent>
+      {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
+        <EmployeeConfig agent={configAgent} />
+      </TabsContent>}
+    </Tabs>
+  </Frame>
 
   const [renameTarget, setRenameTarget] = useState<DialogTarget>(null)
   const [renameBusy, setRenameBusy] = useState(false)

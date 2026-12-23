@@ -705,6 +705,14 @@ async function main(): Promise<void> {
       ...(DIRECTORIES_MODE === "rpc" ? {} : { acpDirectories: previewDirectories() }),
       // 注入已启动的接入服务：与 vitest 用例同一接线方式，接入监听由本夹具自己关闭。
       ...(daemon ? { acpDaemon: daemon.service } : {}),
+      ...(DIGITAL_MODE && !daemon ? { acpAgentConfig: {
+        read: async (_hostId: string, preset: string) => ({
+          preset, mcpSupported: true, mcpFound: true, mcpSource: "preview",
+          mcp: [{ name: "资料检索", transport: "stdio", enabled: true, target: null, hasSecrets: false }],
+          skillFound: true, skillSource: "preview",
+          skills: [{ name: "周报整理", description: "汇总本周的工作进展", modelInvocable: true, userInvocable: true }],
+        }),
+      } } : {}),
       // 数字员工预览没有 Daemon 连接：合成电脑一律按在线显示，会话上下文 15 秒空闲即回收（见 DIGITAL_LEASE_IDLE_MS）。
       ...(DIGITAL_MODE ? { digitalEmployeeOptions: { presence: hosts => ({
         ...(REAL_ENVIRONMENTS ? daemon?.service.nodeViews(hosts) : {}),

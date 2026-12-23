@@ -17,16 +17,22 @@ type ModelProps = {
 export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
   const [ids, setIds] = useState<string[]>()
   const [error, setError] = useState('')
+  const [elapsed, setElapsed] = useState(0)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     let current = true
     setError('')
     setIds(undefined)
-    void employeeModels(agent.id).then(
+    setElapsed(0)
+    const controller = new AbortController()
+    const timer = window.setInterval(() => setElapsed(seconds => seconds + 1), 1000)
+    const timeout = window.setTimeout(() => controller.abort(), 30000)
+    const stop = () => { clearInterval(timer); clearTimeout(timeout) }
+    void employeeModels(agent.id, controller.signal).then(
       models => { if (current) setIds(models) },
-      e => { if (current) setError(errorText(e)) },
-    )
-    return () => { current = false }
+      e => { if (current) setError(controller.signal.aborted ? '读取超时' : errorText(e)) },
+    ).finally(stop)
+    return () => { current = false; stop(); controller.abort() }
   }, [agent.id, retry])
   return <>
     <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
@@ -36,7 +42,7 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
       {!model && <Check aria-label="当前选择" />}
     </DropdownMenuItem>
     {error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); setRetry(value => value + 1) }}>{error} · 重试</DropdownMenuItem>
-      : !ids ? <DropdownMenuItem disabled>读取模型中…</DropdownMenuItem>
+      : !ids ? <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
           : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id)}>
             <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
@@ -56,7 +62,7 @@ export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}
       className="w-max min-w-[min(14rem,85vw)] max-w-[min(26rem,calc(100vw-24px))] max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-      <ModelItems agent={agent} model={model} disabled={disabled || saving} onChange={id => {
+      <ModelItems key={agent.id} agent={agent} model={model} disabled={disabled || saving} onChange={id => {
         setSaving(true)
         return onChange(id).finally(() => setSaving(false))
       }} />

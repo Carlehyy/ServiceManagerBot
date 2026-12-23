@@ -1,3 +1,4 @@
+import { TooltipProvider } from '@/components/ui/tooltip'
 /**
  * ReUI 安装产物 + 项目封装的静态渲染回归。
  * 只锁定源码中确定存在的 data-slot、可访问属性与关键类，不比较整串 className。
@@ -395,14 +396,21 @@ describe('基础组件', () => {
 
 describe('应用外壳', () => {
   // 账户入口由 App 传入；只渲染侧栏时留空。
-  const sidebar = (props: Partial<Parameters<typeof AppSidebar>[0]>) => renderToStaticMarkup(createElement(SidebarProvider, null,
+  const sidebar = (props: Partial<Parameters<typeof AppSidebar>[0]>, defaultOpen = true) => renderToStaticMarkup(createElement(TooltipProvider, null, createElement(SidebarProvider, { defaultOpen },
     createElement(AppSidebar, {
       route: '/map',
       account: null,
       navigate: () => {},
       ...props,
     }),
-  ))
+  )))
+
+  it('数字员工收起导航后只有品牌按钮可以展开', () => {
+    const html = sidebar({ route: '/digital-employee' }, false)
+    expect(html).toContain('aria-label="展开平台导航"')
+    expect(html).not.toContain('aria-label="收起平台导航"')
+    expect(sidebar({ route: '/digital-employee' })).toContain('aria-label="收起平台导航"')
+  })
 
   it('侧栏：三个业务分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })

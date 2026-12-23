@@ -9,6 +9,7 @@ import {
   drainDigitalEmployeeEvents,
   listDigitalEmployeeAgents,
   modelLabel,
+  employeeModels,
   listDigitalEmployeeConversations,
   listDigitalEmployeeMessages,
   loadDigitalEmployeeConversationSnapshot,
@@ -26,6 +27,15 @@ const mockedApi = vi.mocked(api)
 beforeEach(() => mockedApi.mockReset())
 
 describe('数字员工 API', () => {
+  it('模型列表缺失或格式错误会结束等待并报错，空列表仍可用默认模型', async () => {
+    for (const result of [{}, { ids: 'model' }, { ids: [null] }]) {
+      mockedApi.mockResolvedValueOnce(result)
+      await expect(employeeModels('a')).rejects.toThrow('模型列表格式错误')
+    }
+    mockedApi.mockResolvedValueOnce({ ids: [] })
+    await expect(employeeModels('a')).resolves.toEqual([])
+  })
+
   it('内置模型显示短名称，保留其他提供商的完整模型标识', () => {
     expect(modelLabel('deepseek-official::deepseek-flash')).toBe('DeepSeek Flash')
     expect(modelLabel('deepseek-official::deepseek-v4-pro')).toBe('DeepSeek V4 Pro')

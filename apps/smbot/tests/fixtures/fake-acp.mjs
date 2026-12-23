@@ -496,13 +496,12 @@ lines.on("line", (line) => {
   if (SCENARIO === "hang") return
   if (typeof message.method === "string") {
     if (message.method === "initialize") void onInitialize(message)
-    else if (message.method === "session/new" && SCENARIO === "preview_models") {
+    else if (message.method === "session/new" && ["preview_models", "digital_employee"].includes(SCENARIO)) {
       void reply(message.id, {
-        sessionId: SESSION_ID,
+        sessionId: SCENARIO === "digital_employee" ? `${DIGITAL_SESSION_ID}#${++digitalSessions}` : SESSION_ID,
         models: { currentModelId: "demo/default", availableModels: [{ modelId: "demo/default" }, { modelId: "demo/fast" }] },
       })
-    } else if (message.method === "session/set_model" && SCENARIO === "preview_models") void reply(message.id, {})
-    else if (message.method === "session/new" && SCENARIO === "digital_employee") void reply(message.id, { sessionId: `${DIGITAL_SESSION_ID}#${++digitalSessions}` })
+    } else if (message.method === "session/set_model" && ["preview_models", "digital_employee"].includes(SCENARIO)) void reply(message.id, {})
     else if (message.method === "session/new") void reply(message.id, { sessionId: SESSION_ID })
     else if (message.method === "session/prompt") void onPrompt(message)
     return

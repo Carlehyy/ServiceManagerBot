@@ -1478,6 +1478,22 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("并发打开与短期重开模型菜单只探测一次，失败可重试", async () => {
+    const first = new FakeConnection()
+    first.initialize = async () => { throw Error("failed") }
+    const second = new FakeConnection()
+    const extra = new FakeConnection()
+    const f = await start({ connections: [first, second, extra] })
+    try {
+      const url = AGENTS + "/" + f.agent.id + "/models"
+      expect((await f.get(url)).statusCode).toBe(409)
+      await Promise.all([f.get(url), f.get(url)])
+      expect((await f.get(url)).json().ids).toEqual(second.models)
+      expect(second.closed).toBe(true)
+      expect(extra.closed).toBe(false)
+    } finally { await f.close() }
+  })
+
   it("只允许选择助手公布的模型，切换后关掉旧连接，另一个会话保持默认", async () => {
     const f = await start()
     try {

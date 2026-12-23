@@ -181,7 +181,8 @@ describe('数字员工页面静态结构', () => {
     }))
     for (const text of ['本周总结', '整理本周进展', '好的，请补充受众。', '发送消息', 'Enter 发送', '继续整理']) expect(html).toContain(text)
     expect(html).toContain('aria-label="聊天消息"')
-    expect(html).toContain('id="employee-message"')
+    expect(html).toContain('data-align="block-end"')
+    expect(html.indexOf('data-align="block-end"')).toBeGreaterThan(html.indexOf('id="employee-message"'))
     expect(html).not.toContain('id="employee-message" disabled=""')
   })
 

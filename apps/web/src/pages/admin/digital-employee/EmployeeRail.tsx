@@ -7,7 +7,7 @@ const maximum = 560
 export function EmployeeRail({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   const rail = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(() => {
-    try { return Number(localStorage.getItem(preference)) || 292 } catch { return 292 }
+    try { return Number(localStorage.getItem(preference)) || 328 } catch { return 328 }
   })
   const [dragging, setDragging] = useState(false)
   const resize = (value: number) => {
@@ -36,7 +36,7 @@ export function EmployeeRail({ collapsed, children }: { collapsed: boolean; chil
           resize(rail.current.getBoundingClientRect().right - event.clientX)
       }}
       onLostPointerCapture={() => { setDragging(false); save(width) }}
-      onDoubleClick={() => save(resize(292))}
+      onDoubleClick={() => save(resize(328))}
       onKeyDown={event => {
         const delta = event.key === 'ArrowLeft' ? 16 : event.key === 'ArrowRight' ? -16 : 0
         if (!delta) return

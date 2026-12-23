@@ -4,7 +4,8 @@ import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
 import { GlobalSearch, SearchTrigger } from '@/components/global-search'
 import type { AuthRole } from '@/lib/api'
-import { Brand } from '@/components/layout'
+import { Button } from '@/components/ui/button'
+import { Brand, Spike } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import {
   Sidebar,
@@ -130,13 +131,16 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
   const [searchOpen, setSearchOpen] = useState(false)
-  const { isMobile, setOpenMobile, open } = useSidebar()
+  const { isMobile, setOpenMobile, open, setOpen } = useSidebar()
   return <>
     <Sidebar role="complementary" variant="inset" collapsible="icon">
       <SidebarHeader className="shrink-0">
         <div className="flex h-12 items-center justify-between group-data-[collapsible=icon]:justify-center">
-          <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
-          <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
+          {!isMobile && !open ? <Button type="button" variant="ghost" size="icon" aria-label="展开平台导航"
+            title="展开平台导航" onClick={() => setOpen(true)}><Spike className="size-7" /></Button> : <>
+            <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
+            <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
+          </>}
         </div>
         {!adminWorkspace && <SearchTrigger compact={!isMobile && !open} onOpen={() => setSearchOpen(true)} />}
       </SidebarHeader>

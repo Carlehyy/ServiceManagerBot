@@ -1,3 +1,4 @@
+import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
 import { DIGITAL_EMPLOYEE_PATH, modelLabel, type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation } from './employeeExport'
@@ -29,8 +30,6 @@ import { deliveredFiles, splitAttachments, withAttachments } from './employeeAtt
 import { AttachFiles, ModelItems, ModelPicker } from './EmployeeTools'
 import { type ReadPositions } from './employeeInbox'
 
-/** 输入框随内容自动增高，超过这个高度后在框内滚动。 */
-const COMPOSER_MAX_HEIGHT = 200
 /** 新对话里放在空态中的起始建议，点一下直接发送。 */
 const STARTER_SUGGESTIONS = ['介绍一下你能帮我做什么', '帮我把一份材料总结成三条要点', '帮我起草一封工作邮件']
 const MESSAGE_WIDTH = 'max-w-[92%] sm:max-w-[80%]'
@@ -428,7 +427,6 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const messageAreaRef = useRef<HTMLDivElement>(null)
-  const [outlineClosed, setOutlineClosed] = useState(false)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
   const focusHandledRef = useRef(false)
   const focusMovedWhileLoadingRef = useRef(false)
@@ -464,12 +462,12 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
   const stacked = Boolean(agent) && (Boolean(onModel) || agentBlock !== null || Boolean(conversation && conversation.status !== 'idle'))
 
   // 输入框随内容增高；清空后回到一行的高度。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const field = composerRef.current
     if (!field) return
     field.style.height = 'auto'
-    field.style.height = `${Math.min(field.scrollHeight, COMPOSER_MAX_HEIGHT)}px`
-    field.style.overflowY = field.scrollHeight > COMPOSER_MAX_HEIGHT ? 'auto' : 'hidden'
+    field.style.height = `${field.scrollHeight}px`
+    field.style.overflowY = 'auto'
   }, [agent?.id, draft, conversation?.id])
 
   useEffect(() => {
@@ -632,21 +630,8 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     </div>
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
-      {!island && !loading && messages.some(m => m.role === 'user') && <nav className="employee-outline" aria-label="本次会话目录" data-dismissed={outlineClosed}
-        onPointerLeave={() => setOutlineClosed(false)} onFocus={() => setOutlineClosed(false)}>
-        {messages.filter(m => m.role === 'user').map((m, i, questions) => {
-          const title = splitAttachments(m.text).text || '附件'
-          return <Button type="button" key={m.id} variant="ghost" size="sm" aria-label={'定位第 ' + (i + 1) + ' 轮 ' + title.slice(0, 60)}
-            onClick={event => {
-              viewportRef.current?.querySelector('[data-message-id="' + CSS.escape(m.id) + '"]')?.scrollIntoView({ block: 'start' })
-              event.currentTarget.blur()
-              setOutlineClosed(true)
-            }}>
-            <span className={cn('h-0.5 shrink-0 rounded-full', i === questions.length - 1 ? 'w-4 bg-foreground' : 'w-3 bg-muted-foreground')} />
-            <span className="employee-outline-label truncate">{i + 1}. {title.slice(0, 80)}</span>
-          </Button>
-        })}
-      </nav>}
+      {!island && !loading && !error && initialScrollAreaMeasurable && messages.some(m => m.role === 'user') &&
+        <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
       {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
@@ -661,7 +646,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
                   const last = index === messages.length - 1
                   return <Fragment key={message.id}>
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
-                    <MessageScrollerItem messageId={message.id} scrollAnchor={message.role === 'user'} className={positioningVisibility}>
+                    <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} scrollAnchor={message.role === 'user'} className={positioningVisibility}>
                       <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
@@ -729,9 +714,6 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         </Button>)}
       </div>}
       <InputGroup>
-        {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <InputGroupAddon align="inline-start" className="mb-1 self-end pl-4">
-          <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
-        </InputGroupAddon>}
         <InputGroupTextarea
           ref={composerRef}
           id="employee-message"
@@ -747,7 +729,9 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
           onKeyDown={onComposerKeyDown}
         />
         <span id="employee-message-hint" className="sr-only">{composerHint}</span>
-        <InputGroupAddon align="inline-end" className="mb-1 self-end pr-4">
+        <InputGroupAddon align="block-end">
+          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
+          <span className="flex-1" />
           {active && draft.trim() && <>
             <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
             <DropdownMenu>

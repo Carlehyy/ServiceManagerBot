@@ -47,27 +47,51 @@
   border-radius: 1.125rem;
   padding-block: .5rem;
 }
+.service-shell .employee-desk [aria-label="当前聊天"] {
+  background: color-mix(in srgb, var(--foreground) 4%, var(--card));
+}
+.employee-desk #employee-message { max-height: min(13rem, 28dvh); }
+.employee-stream { container-type: inline-size; }
+.employee-stream [data-question] { scroll-margin-block-start: 1rem; }
 .employee-outline {
   position: absolute;
-  inset-inline-start: .25rem;
+  left: .25rem;
   top: 50%;
   transform: translateY(-50%);
   z-index: 5;
+  display: flex;
+  flex-direction: column;
   max-height: 66%;
-  width: 1.75rem;
   overflow: hidden auto;
   scrollbar-width: none;
+  overscroll-behavior: contain;
 }
-.employee-outline:not([data-dismissed="true"]):is(:hover,:focus-within) {
-  width: min(18rem,80%);
-  background: var(--card);
+.employee-tick {
+  width: .875rem;
+  height: 2px;
   border-radius: var(--radius);
-  box-shadow: 0 0 0 1px var(--border);
+  background: var(--muted-foreground);
+  transform: scaleX(.65);
+  opacity: .45;
+  transition: transform 200ms cubic-bezier(.22,1,.36,1), opacity 200ms ease;
 }
-.employee-outline [data-slot="button"] { width: 100%; justify-content: start; gap: .75rem; }
-.employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) [data-slot="button"] { height: 1rem; padding-inline: .4rem; }
-.employee-outline:is([data-dismissed="true"],:not(:hover,:focus-within)) .employee-outline-label { visibility: hidden; }
-
+.employee-outline :is([aria-current="location"],:hover,:focus-visible) > .employee-tick {
+  transform: scaleX(1);
+  opacity: 1;
+  background: var(--primary);
+}
+@container (width < 25rem) {
+  .employee-outline { display: none; }
+  .employee-desk [data-slot="message-scroller-content"] { padding-inline: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .employee-tick { transition-property: opacity; }
+}
+.employee-tools { container-type: inline-size; }
+@container (width < 18rem) {
+  .employee-tools [data-slot="tabs-list"] { margin-inline: .25rem; }
+  .employee-tools [data-slot="tabs-trigger"] [data-slot="badge"] { display: none; }
+}
 /* 列表、聊天和文件浏览共用当前皮肤，灵动岛沿用原布局。 */
 .service-shell .employee-desk :is([aria-label="数字员工名册"],.employee-rail) { background: var(--desk-tint); }
 .service-shell .employee-desk :is([data-slot="bubble-content"],#employee-message) {
@@ -111,12 +135,7 @@
   mask-image:linear-gradient(to right,transparent,black 34%,black 66%,transparent);
 }
 [data-welcome="true"] [data-slot="empty-icon"] > span { border-radius:var(--radius-xl); }
-[data-welcome="true"] [data-slot="input-group"] { flex-wrap:wrap; }
-[data-welcome="true"] #employee-message {
-  order:-1; flex: 0 0 100%; min-height:4.75rem; padding: .5rem 1rem;
-}
-[data-welcome="true"] [data-slot="input-group-addon"] { order:0; }
-[data-welcome="true"] [data-align="inline-end"] { margin-left:auto; }
+[data-welcome="true"] #employee-message { min-height:4.75rem; }
 @media(max-width: 40rem) {
   .service-shell .employee-desk #employee-message {font-size:1rem}
   [data-welcome="true"] [aria-label="可以这样开始"] > * {width:100%}
@@ -135,4 +154,4 @@
 .service-shell .employee-desk .employee-avatar.bg-identity-amber { --identity:var(--color-identity-amber); }
 .service-shell .employee-desk [aria-label="可以这样开始"] [data-slot="button"] {font-size:var(--text-sm)}
 /* 抽屉右上角是独立的关闭按钮，不能盖住工作空间标签。 */
-[data-slot="sheet-content"] .employee-tools [data-slot="tabs-list"] { margin-inline-end: 3rem; }
+[data-slot="sheet-content"] .employee-tools [data-slot="tabs-list"] { margin-top: 3rem; }

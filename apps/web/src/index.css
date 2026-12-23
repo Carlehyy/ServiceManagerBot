@@ -621,7 +621,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   --desk-tint: color-mix(in srgb,var(--foreground) 2%,var(--card));
 }
 .service-shell {
-  --sidebar: color-mix(in srgb, var(--card) 78%, var(--muted));
+  --sidebar: color-mix(in srgb, var(--primary) 5%, var(--muted));
   --sidebar-border: var(--border);
   --sidebar-hover: var(--muted);
   --sidebar-accent: var(--accent);

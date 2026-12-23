@@ -227,10 +227,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
       current.profile.cwd === agent.profile.cwd
   })
-  const modelLists = new Map<string, { fingerprint: string; ids: string[] }>()
-  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
-    const agent = owned(req, reply, req.params.id)
-    if (!agent) return
+  const modelLists = new Map<string, { ownerId: number; fingerprint: string; ids: string[]; expires: number }>()
+  const pendingModels = new Map<string, Promise<string[]>>()
+  async function readModels(agent: NonNullable<ReturnType<typeof owned>>) {
     let probe: AcpConnection | null = null
     try {
       const cached = [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
@@ -244,10 +243,30 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         await probe.newSession(signal)
       }
       const ids = [...new Set((cached?.connection ?? probe)!.models.filter(id => ACP_MODEL_ID.test(id)))]
-      modelLists.set(agent.id, { fingerprint: agent.fingerprint, ids })
+      return ids
+    } finally { probe?.close() }
+  }
+
+  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
+    const agent = owned(req, reply, req.params.id)
+    if (!agent) return
+    const previous = modelLists.get(agent.id)
+    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids }
+
+    const key = JSON.stringify([agent.ownerId, agent.id, agent.fingerprint])
+    let pending = pendingModels.get(key)
+    if (!pending) {
+      pending = readModels(agent).finally(() => pendingModels.delete(key))
+      pendingModels.set(key, pending)
+    }
+    try {
+      const ids = await pending
+      const current = registry.catalog().agents.get(agent.id)
+      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint)
+        return reply.code(404).send({ error: NO_AGENT })
+      modelLists.set(agent.id, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ids, expires: ids.length ? Date.now() + 60_000 : 0 })
       return { ids }
     } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
-    finally { probe?.close() }
   })
 
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
@@ -324,7 +343,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       const list = modelLists.get(agent.id)
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
-        (body.model && (list?.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
+        (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
       }
       leases.get(conversation.id)?.connection.close()

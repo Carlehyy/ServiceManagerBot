@@ -304,8 +304,6 @@ export function App() {
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
   const policyActive = POLICY_ROUTES.includes(route)
   const isChat = route === '/digital-employee'
-  // 分开记录两种布局，避免退出聊天时把整个工作区也收起来。
-  const [chatNav, setChatNav] = useState(false)
   const [workspaceNav, setWorkspaceNav] = useState(true)
 
   return <TooltipProvider delayDuration={200}>
@@ -321,7 +319,7 @@ export function App() {
       ) : <>
         {islandOpen && <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
-        <SidebarProvider open={isChat ? chatNav : workspaceNav} onOpenChange={isChat ? setChatNav : setWorkspaceNav} className="service-shell h-dvh overflow-hidden">
+        <SidebarProvider open={workspaceNav} onOpenChange={setWorkspaceNav} className="service-shell h-dvh overflow-hidden">
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <AppSidebar
             route={route}

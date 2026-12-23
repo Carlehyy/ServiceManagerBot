@@ -224,7 +224,9 @@ export function digitalEmployeeErrorMessage(error: unknown, fallback: string): s
 }
 
 export async function employeeModels(id: string, signal?: AbortSignal): Promise<string[]> {
-  const { ids } = await api<{ ids: string[] }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
+  const result = await api<{ ids: unknown }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
+  const ids = result?.ids
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('模型列表格式错误')
   return ids
 }
 
