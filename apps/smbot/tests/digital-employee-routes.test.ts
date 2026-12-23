@@ -1480,12 +1480,22 @@ describe("个人会话归档、模型与工作空间", () => {
 
   it("本人预取模型时一并返回 DeepSeek 报告的技能，缓存命中保留技能", async () => {
     const agent = makeAgent(OWNER.id, { profile: { preset: "deepseek" } as never })
-    const connection = Object.assign(new FakeConnection(), { skillNames: ["dsh-doc"] })
+    const connection = Object.assign(new FakeConnection(), { skillNames: ["dsh-doc"], initialModel: "demo/fast" })
     const f = await start({ agent, connection })
     try {
       const url = AGENTS + "/" + agent.id + "/models"
       for (let i = 0; i < 2; i++)
-        expect((await f.get(url)).json()).toEqual({ ids: connection.models, skills: ["dsh-doc"] })
+        expect((await f.get(url)).json()).toEqual({ ids: connection.models, defaultModel: "demo/fast", skills: ["dsh-doc"] })
+    } finally { await f.close() }
+  })
+
+  it("不公开列表外的启动值，也不把第一项当作默认模型", async () => {
+    const connection = Object.assign(new FakeConnection(), { initialModel: "unlisted" })
+    const f = await start({ connection })
+    try {
+      const result = (await f.get(AGENTS + "/" + f.agent.id + "/models")).json()
+      expect(result.ids).toEqual(connection.models)
+      expect(result).not.toHaveProperty("defaultModel")
     } finally { await f.close() }
   })
 

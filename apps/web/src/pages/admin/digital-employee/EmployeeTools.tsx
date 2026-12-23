@@ -1,3 +1,4 @@
+import { island } from '@/lib/island'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Paperclip } from 'lucide-react'
@@ -18,6 +19,7 @@ type ModelProps = {
 export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
   const catalog = useContext(EmployeeCatalogContext)
   const { ids, error, started } = catalog?.state ?? {}
+  const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -33,8 +35,8 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
   }, [started, ids, error, refresh])
   return <>
     <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
-      <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere" title={agent.defaultModel}>
-        助手默认{agent.defaultModel && ' · ' + modelLabel(agent.defaultModel)}
+      <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere" title={defaultModel}>
+        助手默认{defaultModel && ' · ' + modelLabel(defaultModel)}
       </span>
       {!model && <Check aria-label="当前选择" />}
     </DropdownMenuItem>
@@ -51,11 +53,13 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
 
 export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
   const [saving, setSaving] = useState(false)
-  const current = modelLabel(model || agent.defaultModel || '助手默认')
+  const catalog = useContext(EmployeeCatalogContext)?.state
+  const selected = model || agent.defaultModel || catalog?.defaultModel
+  const current = selected ? modelLabel(selected) : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '助手默认'
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} title={current}>
-        <span className="max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56">{current}</span><ChevronDown />
+      <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={model ? current : selected ? '助手默认 · ' + current : current}>
+        <span className={island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}

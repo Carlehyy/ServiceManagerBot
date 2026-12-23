@@ -227,7 +227,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
       current.profile.cwd === agent.profile.cwd
   })
-  type ModelCatalog = { ids: string[]; skills: readonly string[] }
+  type ModelCatalog = { ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
   const pendingModels = new Map<string, Promise<ModelCatalog>>()
   async function readModels(agent: NonNullable<ReturnType<typeof owned>>) {
@@ -248,7 +248,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       // 临时探测结束即关闭连接，给异步命令通知留一个短窗口，不阻塞实际对话。
       if (probe && agent.profile.preset === "deepseek" && !connection.skillNames)
         await connection.waitForSkills(350)
-      return { ids, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
+      const defaultModel = connection.initialModel && ids.includes(connection.initialModel) ? connection.initialModel : undefined
+      return { ids, defaultModel, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
   }
 
@@ -256,7 +257,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const previous = modelLists.get(agent.id)
-    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids, skills: previous.skills }
+    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids, defaultModel: previous.defaultModel, skills: previous.skills }
 
     const key = JSON.stringify([agent.ownerId, agent.id, agent.fingerprint])
     let pending = pendingModels.get(key)
@@ -265,12 +266,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       pendingModels.set(key, pending)
     }
     try {
-      const { ids, skills } = await pending
+      const catalog = await pending
       const current = registry.catalog().agents.get(agent.id)
       if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint)
         return reply.code(404).send({ error: NO_AGENT })
-      modelLists.set(agent.id, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ids, skills, expires: ids.length ? Date.now() + 60_000 : 0 })
-      return { ids, skills }
+      modelLists.set(agent.id, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: catalog.ids.length ? Date.now() + 60_000 : 0 })
+      return catalog
     } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
   })
 

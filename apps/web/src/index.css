@@ -692,5 +692,13 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   .signin-panel h1 {font-size:1.5rem;margin-top:1.25rem;}
   .signin [aria-label="切换主题"] {background:var(--card);}
 }
-.island-content .signin {display:flex;justify-content:center;}
-.island-content .signin-scene {display:none;}
+.island-content .signin {
+  grid-template: auto / minmax(0, 1fr);
+  padding: 0;
+}
+.island-content .signin-panel {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  padding-block: 1rem;
+}
+.island-content .signin-panel h1 { margin-top: 0; }

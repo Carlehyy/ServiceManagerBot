@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react'
 import { api, type AuthUserView } from '@/lib/api'
+import { island } from '@/lib/island'
 import { LoginLandscape } from './LoginLandscape'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -36,16 +37,18 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
 
   return (
     <main className="signin admin-page-enter">
-      <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
-        <ThemeToggle />
-      </div>
-      <div className="signin-scene">
-        <LoginLandscape />
-      </div>
+      {!island && <>
+        <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
+          <ThemeToggle />
+        </div>
+        <div className="signin-scene">
+          <LoginLandscape />
+        </div>
+      </>}
       <section className="signin-panel">
         <Card className="w-full max-w-sm">
           <CardHeader>
-            <Brand compact iconSize={34} />
+            {!island && <Brand compact iconSize={34} />}
             <CardTitle>
               <h1>欢迎回来</h1>
             </CardTitle>

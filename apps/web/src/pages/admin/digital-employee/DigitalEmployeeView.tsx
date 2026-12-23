@@ -1,9 +1,9 @@
 import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
-import { DIGITAL_EMPLOYEE_PATH, modelLabel, type QueueItem, type QueueMode } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation } from './employeeExport'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowDown, ArrowLeft, Cpu, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -27,7 +27,7 @@ import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversat
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
 import { deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
-import { AttachFiles, ModelItems, ModelPicker } from './EmployeeTools'
+import { AttachFiles, ModelPicker } from './EmployeeTools'
 import { type ReadPositions } from './employeeInbox'
 
 /** 新对话里放在空态中的起始建议，点一下直接发送。 */
@@ -540,10 +540,8 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     if (island) afterMenu.current = action
     else action()
   }
-  const [modelsOpen, setModelsOpen] = useState(false)
-  const [savingModel, setSavingModel] = useState(false)
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
-  const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived || savingModel
+  const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onRename || onDelete)
   const backButton = onBack && (
@@ -551,7 +549,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
       aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>
   )
   const welcome = !island && showStarters && !conversation?.archived && !pollingError && !sendError && !queue.length
-  const modelName = modelLabel(conversation?.model || agent?.defaultModel || '助手默认')
+
 
   return <section data-welcome={welcome} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
     <div className="@container shrink-0">
@@ -574,7 +572,7 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
       </div>
       <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[640px]:self-end')}>
         {island && backButton}
-        {(island || actions) && <DropdownMenu onOpenChange={open => { if (!open) setModelsOpen(false) }}>
+        {(island || actions) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
           </DropdownMenuTrigger>
@@ -586,28 +584,16 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
               afterMenu.current = null
               action()
             }}>
-            {modelsOpen && canPick ? <>
-              <DropdownMenuItem onSelect={event => { event.preventDefault(); setModelsOpen(false) }}><ArrowLeft />返回会话操作</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <ModelItems key={agent.id} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={id => {
-                setSavingModel(true)
-                return onModel(id).finally(() => setSavingModel(false))
-              }} />
-            </> : <>
-              {island && <>
-                {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
-                {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
-                {canPick && <DropdownMenuItem disabled={modelDisabled} title={modelName} onSelect={event => { event.preventDefault(); setModelsOpen(true) }}>
-                  <Cpu />切换模型<span className="ml-auto min-w-0 max-w-[55%] truncate text-xs text-muted-foreground">{modelName}</span>
-                </DropdownMenuItem>}
-                {actions && <DropdownMenuSeparator />}
-              </>}
-              {actions && <>
-                {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
-                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />{island ? '导出会话' : '导出完整会话 (JSON)'}</DropdownMenuItem>
-                {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名</DropdownMenuItem>}
-                {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</DropdownMenuItem>}
-              </>}
+            {island && <>
+              {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
+              {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
+              {actions && <DropdownMenuSeparator />}
+            </>}
+            {actions && <>
+              {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
+              <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}><Download />{island ? '导出会话' : '导出完整会话 (JSON)'}</DropdownMenuItem>
+              {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名</DropdownMenuItem>}
+              {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</DropdownMenuItem>}
             </>}
           </DropdownMenuContent>
         </DropdownMenu>}
@@ -731,6 +717,9 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
         <span id="employee-message-hint" className="sr-only">{composerHint}</span>
         <InputGroupAddon align="block-end">
           {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
+          {island && canPick && <div className="min-w-0">
+            <ModelPicker agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+          </div>}
           <span className="flex-1" />
           {active && draft.trim() && <>
             <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>

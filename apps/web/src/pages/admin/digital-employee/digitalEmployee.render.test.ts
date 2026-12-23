@@ -471,19 +471,21 @@ describe('对话区', () => {
     expect(viewSource).toContain('retryablePrompt(messages)')
   })
 
-  it('灵动岛保留单个操作入口，不显示会话定位点和外置模型按钮', async () => {
+  it('灵动岛模型入口在输入区，标题栏只保留导航与会话操作', async () => {
     vi.resetModules()
     vi.doMock('@/lib/island', () => ({ island: {} }))
     try {
       const { ConversationView: DesktopChat } = await vi.importActual<typeof import('./DigitalEmployeeView')>('./DigitalEmployeeView')
       const html = renderToStaticMarkup(createElement(DesktopChat, {
-        ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [],
+        ...base, agent: { ...agents[0], defaultModel: 'minimax::MiniMax-M4' }, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [],
         draft: '', onCreate: noop, onModel: async () => {}, onHistory: noop, onBack: noop,
       }))
       const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
       expect(header.match(/aria-label="返回助手列表"/g)).toHaveLength(1)
       expect(header).toMatch(/<h2[\s\S]*aria-label="返回助手列表"[\s\S]*aria-label="会话操作"/)
-      expect(html).not.toMatch(/本次会话目录|切换模型|新建会话|展开会话记录|收起会话记录/)
+      expect(header).not.toContain('切换模型')
+      expect(html.slice(html.indexOf('<form'), html.indexOf('</form>'))).toContain('切换模型，当前 MiniMax-M4')
+      expect(html).not.toMatch(/本次会话目录|新建会话|展开会话记录|收起会话记录/)
     } finally { vi.doUnmock('@/lib/island') }
   })
 

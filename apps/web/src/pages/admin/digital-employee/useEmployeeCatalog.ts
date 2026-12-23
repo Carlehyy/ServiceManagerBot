@@ -5,6 +5,7 @@ type CatalogState = {
   key: string
   started: number
   ids?: string[]
+  defaultModel?: string
   skills?: string[]
   error?: string
 }

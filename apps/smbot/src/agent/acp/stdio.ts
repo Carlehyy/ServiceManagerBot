@@ -572,6 +572,9 @@ export class AcpConnection {
   private readonly sessionCwd: string
   private readonly model?: string
   private readonly elicitationTimeoutMs: number
+  private startupModel?: string
+  // Capture before applying a conversation override, including on reused connections.
+  get initialModel(): string | undefined { return this.startupModel }
   private availableModels: string[] = []
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[] }
@@ -691,6 +694,7 @@ export class AcpConnection {
     })
     const { sessionId, configId, current, ids } = value
     this.availableModels = ids
+    this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
     if (this.model && this.model !== current) {
       if (!ids.includes(this.model)) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
       const method = configId ? "session/set_config_option" : "session/set_model"
