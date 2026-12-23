@@ -11,6 +11,7 @@
   },
   "scripts": {
     "dev": "tsx watch apps/smbot/src/index.ts",
+    "preview:assistant": "tsx apps/smbot/tests/fixtures/acp-preview.ts --assistant",
     "dev:web": "vite",
     "start": "node dist/smbot/index.js",
     "build": "tsc -p tsconfig.json && vite build && npm run build:daemon:posix",
@@ -28,6 +29,8 @@
     "@dnd-kit/modifiers": "^9.0.0",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@fastify/static": "^11.0.0",
     "@headless-tree/core": "^1.8.1",
     "@headless-tree/react": "^1.8.1",

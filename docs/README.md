@@ -1,6 +1,6 @@
 # 文档索引
 
-> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；ACP 是唯一 Agent 后端，助手运行在目标机的用户级 Daemon 上；第一版目标机仅 Windows 10 / 11，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
+> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；WeLink 答疑使用 ACP，助手运行在目标机的用户级 Daemon 上；第一版目标机仅 Windows 10 / 11，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
 >
 > **怎么用这份索引**：标「现行」的文档与代码同步维护；标「参考」的文档部分内容仍有效，按备注取用；标「历史」「归档」的文档描述的是已下线的能力或旧架构，只作回滚与设计背景参考。文档与现行代码冲突时，以代码、`architecture/local-acp.md` 和 `guides/runbook.md` 为准。
 
@@ -45,6 +45,8 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
+| [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |
 | `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |
 | `scheduled-tasks-v2.md` | 历史 | 定时任务 v1 设计；功能已下线 |

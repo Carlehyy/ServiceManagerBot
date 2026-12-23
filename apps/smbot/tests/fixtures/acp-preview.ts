@@ -109,6 +109,7 @@ import { OutboxTransport } from "../../src/chat/sender.js"
 import { ConfigLoader } from "../../src/config/loader.js"
 import { PRODUCTION_PORTS, type ListenPorts } from "../../src/config/ports.js"
 import { startServers } from "../../src/http/server.js"
+import { assistantPreviewFetch, seedAssistantModel } from "./assistant-model.js"
 import { log } from "../../src/logger.js"
 import { MessagePushService } from "../../src/message-push/service.js"
 import { W3_COOKIE_FILE, W3EmployeeDirectory } from "../../src/message-push/w3-directory.js"
@@ -169,7 +170,8 @@ const READER_NAME = "预览读者"
 const READER_PASSWORD = "acp-preview-reader"
 
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
-const DIGITAL_MODE = process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
+const ASSISTANT_MODE = process.argv.includes("--assistant")
+const DIGITAL_MODE = ASSISTANT_MODE || process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
 /** 优雅退出后保留临时目录（默认删除本次预览的合成数据）。 */
 const KEEP_PREVIEW_DATA = process.env.ACP_PREVIEW_KEEP_DATA === "1"
 const MEMBER_HOST_ID = "preview_member_host"
@@ -687,7 +689,12 @@ async function main(): Promise<void> {
     { registry, presence: previewOnlinePresence as never },
   ) : undefined
 
+  if (ASSISTANT_MODE && member && member2) {
+    seedAssistantModel(baseDir, member.id)
+    seedAssistantModel(baseDir, member2.id)
+  }
   const servers = await startServers({
+    assistantPreviewFetch: ASSISTANT_MODE ? assistantPreviewFetch : undefined,
     ports,
     webDir,
     admin: {
@@ -745,6 +752,7 @@ async function main(): Promise<void> {
   console.log(`  后台 UI：http://localhost:${ui}/`)
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
+  if (ASSISTANT_MODE) console.log("  超级助理离线预览：成员登录后打开右上角超级助理，输入“委派助手整理会议记录”或上传数字 CSV 求和。")
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
   console.log("  目录浏览：", DIRECTORIES_MODE === "tree"

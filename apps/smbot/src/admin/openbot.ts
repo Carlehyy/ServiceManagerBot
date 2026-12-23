@@ -167,11 +167,12 @@ export function registerOpenBot(app: FastifyInstance, deps: AdminDeps, store: Di
   })
 
   async function run(agent: OpenBotAgent, local: string, requestId: string, text: string, signal: AbortSignal,
-    partial: (value: string) => void, ask: (id: string, question: string, answer: (value: string) => Promise<void>) => void) {
+    partial: (value: string) => void, ask: (id: string, question: string, answer: (value: string) => Promise<void>) => void, guard?: () => void) {
     const { connectionId, botId } = agent.openbot
     async function rpc(params: OpenBotRequest) {
       if (params.op !== "stop") {
         signal.throwIfAborted()
+        guard?.()
         const current = find(agent.ownerId, agent.id)
         if (!current || current.offline || current.fingerprint !== agent.fingerprint) throw Error()
       }
@@ -179,10 +180,10 @@ export function registerOpenBot(app: FastifyInstance, deps: AdminDeps, store: Di
       if (result.error) throw Error()
       return result
     }
-    const row = db.prepare("SELECT remote FROM openbot_sessions WHERE local=? AND connection=?").get(local, connectionId)
+    const row = guard ? undefined : db.prepare("SELECT remote FROM openbot_sessions WHERE local=? AND connection=?").get(local, connectionId)
     const conversationId = row ? String(row.remote) : externalId.parse(
       (await rpc({ op: "create", connectionId, botId, requestId: local })).conversationId)
-    if (!row) db.prepare("INSERT INTO openbot_sessions(local,connection,remote) VALUES(?,?,?)").run(local, connectionId, conversationId)
+    if (!row && !guard) db.prepare("INSERT INTO openbot_sessions(local,connection,remote) VALUES(?,?,?)").run(local, connectionId, conversationId)
     const target = { connectionId, conversationId }
     let previous = ""
     let questionId = ""
@@ -208,7 +209,7 @@ export function registerOpenBot(app: FastifyInstance, deps: AdminDeps, store: Di
         await delay(600, undefined, { signal })
       }
     } catch (error) {
-      if (signal.aborted) {
+      if (signal.aborted || guard) {
         const stopped = await rpc({ op: "stop", ...target }).catch(() => null)
         if (!stopped?.done) throw new StopUnconfirmed()
       }

@@ -49,7 +49,7 @@ const publicLookup: LookupFunction = (hostname, _options, callback) => {
   })
 }
 
-function request(input: ProbeInput, suffix: string, payload?: object): Promise<unknown> {
+function request(input: ProbeInput, suffix: string, payload?: object, streamSignal?: AbortSignal): Promise<unknown> {
   const { endpoint, protocol, kind, apiKey } = input
   const anthropic = protocol === "anthropic"
   if (
@@ -70,7 +70,7 @@ function request(input: ProbeInput, suffix: string, payload?: object): Promise<u
   )
     throw addressError()
   url.pathname = url.pathname.replace(/\/+$/, "") + suffix
-  const headers: Record<string, string> = { accept: "application/json" }
+  const headers: Record<string, string> = { accept: streamSignal ? "text/event-stream" : "application/json" }
   if (anthropic) {
     headers["anthropic-version"] = "2023-06-01"
     headers["x-api-key"] = apiKey
@@ -92,7 +92,7 @@ function request(input: ProbeInput, suffix: string, payload?: object): Promise<u
         family: 4,
         rejectUnauthorized: true,
         minVersion: "TLSv1.2",
-        signal: AbortSignal.timeout(15_000),
+        signal: streamSignal ?? AbortSignal.timeout(15_000),
       },
       async (response) => {
         try {
@@ -107,7 +107,8 @@ function request(input: ProbeInput, suffix: string, payload?: object): Promise<u
             if (bytes > MAX_BYTES) throw new ProbeError("服务响应过大")
             chunks.push(chunk)
           }
-          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+          const data = Buffer.concat(chunks).toString("utf8")
+          resolve(streamSignal ? new Response(data, { headers: { "content-type": "text/event-stream" } }) : JSON.parse(data))
         } catch (error) {
           reject(error)
         } finally {
@@ -181,4 +182,11 @@ export async function listModels(input: ProbeInput): Promise<string[]> {
   } catch (error) {
     throw new Error(safeMessage(error))
   }
+}
+
+// Pi supplies only the request body. Rebuild the target, headers and TLS connection
+// from the saved provider using the same pinned address policy as model probes.
+export async function requestModelStream(input: ProbeInput, body: object, signal: AbortSignal): Promise<Response> {
+  const path = input.protocol === "anthropic" ? "/messages" : input.apiMode === "responses" ? "/responses" : "/chat/completions"
+  return await request(input, path, body, signal) as Response
 }

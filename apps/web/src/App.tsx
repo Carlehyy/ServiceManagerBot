@@ -11,6 +11,7 @@ import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pa
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
+import { PersonalAssistant } from '@/components/personal-assistant'
 import { AppSidebar } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
@@ -349,6 +350,7 @@ export function App() {
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
             <WorkspaceHeader route={route} webTitle={activeWebTitle}>
+              {user.role === 'user' && <PersonalAssistant key={user.username} username={user.username} displayName={user.displayName} />}
               <ThemeToggle />
             </WorkspaceHeader>
             {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}

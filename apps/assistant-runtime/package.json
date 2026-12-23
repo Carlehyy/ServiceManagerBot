@@ -1,0 +1,13 @@
+{
+  "name": "smbot-assistant-runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@microsoft/mxc-sdk": "1.2.0",
+    "koffi": "3.2.1",
+    "quickjs-emscripten": "0.32.0"
+  }
+}

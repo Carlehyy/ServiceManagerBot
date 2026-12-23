@@ -1662,6 +1662,43 @@ describe("个人会话归档、模型与工作空间", () => {
   })
 })
 
+describe("超级助理委派", () => {
+  it("只选取在线、启用且本人可用的助手，独立运行，撤销共享后旧名册不能再派发", async () => {
+    const shared = makeAgent(22, { name: "共享", profile: { shared: true, preset: "demo" } as never })
+    const f = await start({ agents: [makeAgent(OWNER.id), shared, makeAgent(33), makeAgent(OWNER.id, { id: "disabled", offline: true }),
+      makeAgent(OWNER.id, { id: "offline", host: { id: "unavailable" } as never })],
+      runtimeOptions: { presence: () => ({ "host-11": { state: "online" }, "host-22": { state: "online" }, "host-33": { state: "online" } }) } })
+    try {
+      const targets = f.runtime.delegates!(OWNER.id, OWNER.username)
+      expect(targets.map(t => [t.name, t.shared])).toEqual([["测试助手", false], ["共享", true]])
+      const run = () => targets[1]!.execute("只发这句", new AbortController().signal, () => {})
+      expect(await run()).toBe("默认回答")
+      expect(f.connection.closed).toBe(true)
+      expect(f.store.list(OWNER.id)).toEqual([])
+      expect(f.runtime.leases.size + f.runtime.runs.size).toBe(0)
+      shared.profile.shared = false
+      await expect(run()).rejects.toThrow()
+      expect(f.connection.prompts).toEqual(["只发这句"])
+    } finally { await f.close() }
+  })
+  it("握手期间撤权不发送消息，表单请求不自动代答", async () => {
+    const f = await start()
+    try {
+      const target = f.runtime.delegates!(OWNER.id, OWNER.username)[0]!
+      f.connection.initialize = async () => { f.agent.offline = true }
+      await expect(target.execute("任务", new AbortController().signal, () => {})).rejects.toThrow()
+      expect(f.connection.prompts).toEqual([])
+    } finally { await f.close() }
+    const second = await start()
+    try {
+      second.connection.script = async ({ ask }) => { ask({ id: 1, message: "确认", fields: [] }); return { text: "不应返回", stopReason: "end_turn" } }
+      await expect(second.runtime.delegates!(OWNER.id, OWNER.username)[0]!.execute("任务", new AbortController().signal, () => {})).rejects.toThrow()
+      expect(second.connection.answers).toEqual([])
+      expect(second.runtime.runs.size).toBe(0)
+    } finally { await second.close() }
+  })
+})
+
 describe("OpenBot 个人目录和会话", () => {
   const endpoint = "/api/admin/acp/openbot"
   const connectionId = "a4d6c7c6-bad8-44fc-b85b-fdd09ff7da37"
@@ -1743,6 +1780,12 @@ describe("OpenBot 个人目录和会话", () => {
       await f.waitForRun(a)
       expect(f.store.messages(a).at(-1)?.status).toBe("complete")
       expect(f.store.messages(b).at(-1)?.status).toBe("interrupted")
+      const delegate = f.runtime.delegates!(OWNER.id, OWNER.username).find(d => d.kind === "OpenBot")!
+      const reply = await delegate.execute("独立任务", new AbortController().signal, () => {})
+      expect(reply).toBe(sent[1])
+      expect(reply).not.toBe(sent[0])
+      expect(f.store.list(OWNER.id)).toHaveLength(2)
+      expect(f.store.db.prepare("SELECT * FROM openbot_sessions").all()).toHaveLength(1)
     } finally { finish(); await f.close() }
   })
 

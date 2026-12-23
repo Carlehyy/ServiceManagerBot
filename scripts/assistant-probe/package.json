@@ -1,0 +1,14 @@
+{
+  "name": "smbot-assistant-probe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node probe.mjs" },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@microsoft/mxc-sdk": "1.2.0",
+    "koffi": "3.2.1"
+  }
+}

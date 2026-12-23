@@ -1,0 +1,446 @@
+import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
+import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Sparkles, Square, SquarePen, Trash2, X, type LucideIcon } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Badge } from '@/components/reui/badge'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Message } from '@/components/ui/message'
+import { Bubble, BubbleContent } from '@/components/ui/bubble'
+import { Alert, AlertDescription } from '@/components/reui/alert'
+import { Spinner } from '@/components/spinner'
+
+const url = '/api/personal-assistant'
+type Status = { username: string; executor?: AssistantMessage['executor'] }
+type Space = {
+  revision: number
+  memory: string
+  model: string
+  modelRevision: number
+  delegateCount?: number
+  context?: ContextBase
+  fileContext?: ContextBase
+  models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
+  rooms: { id: string; title: string; messages: AssistantMessage[] }[]
+  files: { name: string; text: string }[]
+}
+
+function Remove({ title, remove, busy }: { title: string; remove: () => void; busy: boolean }) {
+  return <AlertDialog>
+    <AlertDialogTrigger asChild>
+      <Button type="button" disabled={busy} size="icon-sm" variant="ghost" aria-label={'删除' + title}><Trash2 /></Button>
+    </AlertDialogTrigger>
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>删除{title}？</AlertDialogTitle>
+        <AlertDialogDescription>删除后无法恢复。</AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel type="button">取消</AlertDialogCancel>
+        <AlertDialogAction type="button" variant="destructive" onClick={remove}>删除</AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
+}
+
+function download(file: Space['files'][number]) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([file.text], { type: 'text/plain;charset=utf-8' }))
+  a.download = file.name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+type WindowMode = 'floating' | 'full' | 'minimized'
+type Member = { username: string; displayName?: string }
+
+function WindowAction({ label, icon: Icon, onClick, disabled }: {
+  label: string; icon: LucideIcon; onClick: () => void; disabled?: boolean
+}) {
+  return <Tooltip>
+    <TooltipTrigger asChild>
+      <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={label} disabled={disabled} onClick={onClick}>
+        <Icon aria-hidden="true" />
+      </Button>
+    </TooltipTrigger>
+    <TooltipContent>{label}</TooltipContent>
+  </Tooltip>
+}
+
+const suggestions = [
+  '帮我整理这段会议记录，列出待办事项',
+  '根据以下工作内容写一份周报',
+  '帮我起草一封客户回访邮件',
+  '分析这份 CSV，找出需要关注的数据',
+]
+
+export function PersonalAssistant({ username, displayName }: Member) {
+  const [enabled, setEnabled] = useState(false)
+  const [mode, setMode] = useState<WindowMode | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const title = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    api<Status>('GET', url, undefined, { signal: controller.signal })
+      .then(r => setEnabled(r.username === username))
+      .catch(e => { if (e instanceof ApiError && e.status === 503) setEnabled(true) })
+    return () => controller.abort()
+  }, [username])
+  if (!enabled) return null
+  const size = mode === 'full' ? 'h-dvh sm:max-w-[calc(100%-2rem)]'
+    : (mode === 'minimized' ? '' : 'h-[40rem] ') + 'w-[26rem] sm:max-w-[calc(100%-2rem)]'
+  return <Dialog modal={false} open={mode !== null} onOpenChange={open => setMode(open ? 'floating' : null)}>
+    <DialogTrigger asChild>
+      <Button ref={trigger} type="button" variant="ghost" size="sm" aria-label="超级助理" onClick={e => {
+        if (mode) {
+          e.preventDefault()
+          setMode(mode === 'minimized' ? 'floating' : 'minimized')
+        }
+      }}>
+        <Sparkles data-icon="inline-start" /><span className="hidden sm:inline">超级助理</span>
+      </Button>
+    </DialogTrigger>
+    <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current}
+      className={'top-auto right-4 bottom-4 left-auto flex translate-x-0 translate-y-0 flex-col overflow-hidden ' + size}
+      onOpenAutoFocus={e => { e.preventDefault(); title.current?.focus() }}
+      onInteractOutside={e => e.preventDefault()}
+      onEscapeKeyDown={e => {
+        if (!title.current?.closest('[role="dialog"]')?.contains(document.activeElement)) e.preventDefault()
+      }}>
+      <DialogDescription className="sr-only">个人对话、记忆和文件</DialogDescription>
+      <Workspace username={username} displayName={displayName} mode={mode ?? 'floating'} setMode={setMode} title={title} close={() => setMode(null)} />
+    </DialogContent>
+  </Dialog>
+}
+
+function Processing({ username }: { username: string }) {
+  const [executor, setExecutor] = useState<Status['executor']>()
+  useEffect(() => {
+    const controller = new AbortController()
+    async function poll() {
+      const status = await api<Status>('GET', url, undefined, { signal: controller.signal }).catch(() => undefined)
+      if (controller.signal.aborted || status?.username !== username) return
+      if (status.executor) setExecutor(status.executor)
+      else timer = setTimeout(poll, 1500)
+    }
+    let timer = setTimeout(poll, 800)
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [username])
+  return <div role="status" className="flex items-center gap-2">
+    <Spinner />
+    <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : '正在处理…'}</span>
+    {executor?.shared && <Badge variant="outline">共享</Badge>}
+  </div>
+}
+
+function Workspace({ username, displayName, mode, setMode, title, close }: Member & {
+  mode: WindowMode; setMode: (mode: WindowMode) => void; title: React.RefObject<HTMLHeadingElement | null>; close: () => void
+}) {
+  const full = mode === 'full'
+  const minimized = mode === 'minimized'
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const [retry, setRetry] = useState(0)
+  const [legacy, setLegacy] = useState(false)
+  const [phrase, setPhrase] = useState('')
+  const [space, setSpace] = useState<Space>()
+  const [room, setRoom] = useState<string>()
+  const [settings, setSettings] = useState<Pick<Space, 'model' | 'memory'> | null>(null)
+  const [file, setFile] = useState('')
+  const [draft, setDraft] = useState('')
+  const [pane, setPane] = useState('对话')
+  const [error, setError] = useState('')
+  const [task, setTask] = useState('')
+  const active = useRef<AbortController | null>(null)
+  const end = useRef<HTMLDivElement>(null)
+  const busy = !!task
+  const current = space?.rooms.find(r => r.id === room)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username }, { signal })
+      .then(next => {
+        if (signal.aborted) return
+        if ('requiresPhrase' in next) return setLegacy(true)
+        setSpace(next)
+        setRoom(next.rooms[0]?.id)
+      })
+      .catch(e => {
+        if (!signal.aborted) setError(e instanceof ApiError ? e.message : '无法读取空间，请关闭后重试')
+      })
+    return () => {
+      controller.abort()
+      active.current?.abort()
+    }
+  }, [username, retry])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const checkAccount = () => {
+      if (document.hidden) return
+      void api<Status>('GET', url, undefined, { signal })
+        .then(status => { if (!signal.aborted && status.username !== username) close() })
+        .catch(() => { if (!signal.aborted) close() })
+    }
+    document.addEventListener('visibilitychange', checkAccount)
+    return () => {
+      controller.abort()
+      document.removeEventListener('visibilitychange', checkAccount)
+    }
+  }, [username, close])
+  useEffect(() => {
+    if (!minimized && current) end.current?.scrollIntoView({ block: 'nearest' })
+  }, [current, pane, task, mode])
+  useEffect(() => {
+    // Do not move focus back from the page when a background request finishes.
+    if (space && document.activeElement === title.current && window.matchMedia('(pointer: fine)').matches) {
+      composer.current?.focus({ preventScroll: true })
+    }
+  }, [space, title])
+
+  async function submit(action: string, args: object) {
+    if (active.current) return
+    setError('')
+    const controller = new AbortController()
+    active.current = controller
+    setTask(action)
+    try {
+      const next = await api<Space>('POST', url, { action, username, revision: space?.revision, ...args }, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      setSpace(next)
+      if (action === 'open') setPhrase('')
+      if (action === 'choose' || action === 'memory') setSettings(null)
+      if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
+      if (action === 'send') { setDraft(''); setFile('') }
+      if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
+      if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
+    } catch (e) {
+      if (controller.signal.aborted) setError('已停止等待，重新打开可核对保存结果')
+      else if (space && e instanceof ApiError && e.status === 403) close()
+      else setError(e instanceof ApiError ? e.message : '连接失败，请重试')
+    } finally { active.current = null; setTask('') }
+  }
+
+  async function upload(input: HTMLInputElement) {
+    const selected = input.files?.[0]
+    input.value = ''
+    if (!selected) return
+    if (selected.size > 65536) return setError('文件不能超过 64 KiB')
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer())
+      await submit('upload', { file: { name: selected.name, text } })
+    } catch { setError('请选择 UTF-8 文本文件') }
+  }
+  function select(id?: string) {
+    setRoom(id)
+    setDraft('')
+    setFile('')
+    setPane('对话')
+    setError('')
+  }
+  function changePane(next: string) {
+    setPane(next)
+    title.current?.focus()
+  }
+  function send() {
+    if (!space?.model || busy || !draft.trim()) return
+    void submit('send', { text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+  }
+
+  const header = <div className="flex shrink-0 items-center gap-1">
+    <DialogTitle tabIndex={-1} ref={title} className="mr-auto flex min-w-0 items-center gap-2 outline-none">
+      <span className="truncate">超级助理</span>
+      <Badge variant="outline" className="hidden min-[420px]:inline-flex">预览</Badge>
+    </DialogTitle>
+    {minimized && busy && <span role="status" aria-label="正在处理"><Spinner /></span>}
+    {!minimized && space && <>
+      <WindowAction label="新对话" icon={SquarePen} disabled={busy || (!current && !draft && !file && pane === '对话')} onClick={() => select()} />
+      <div className={full ? 'lg:hidden' : undefined}>
+        <WindowAction label="历史对话" icon={History} onClick={() => changePane(pane === '历史' ? '对话' : '历史')} />
+      </div>
+      <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
+        setError('')
+        setSettings({ model: space.model, memory: space.memory })
+      }} />
+      <Separator orientation="vertical" className="my-1" />
+    </>}
+    <WindowAction label={full ? '退出全屏' : '全屏'} icon={full ? Minimize2 : Maximize2}
+      onClick={() => setMode(full ? 'floating' : 'full')} />
+    <WindowAction label={minimized ? '还原超级助理' : '最小化超级助理'} icon={minimized ? ChevronUp : Minus}
+      onClick={() => setMode(minimized ? 'floating' : 'minimized')} />
+    <WindowAction label="关闭超级助理" icon={X} onClick={close} />
+  </div>
+  const alert = error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>
+  if (!space) return <>{header}{!minimized && <div className="flex flex-1 flex-col gap-4 overflow-auto">
+    {alert}
+    {!legacy ? error ? <Button type="button" variant="outline" onClick={() => { setError(''); setRetry(n => n + 1) }}>重试</Button>
+      : <div role="status" aria-label="加载超级助理" className="flex flex-1 flex-col gap-3">
+        <Skeleton className="h-5 w-1/3" /><Skeleton className="h-4 w-2/3" /><Skeleton className="mt-auto h-24" />
+      </div> : <form className="flex flex-col gap-4" onSubmit={e => {
+      e.preventDefault()
+      void submit('open', { phrase })
+    }}>
+      <Label htmlFor="space-pass">原空间口令</Label>
+      <p className="text-muted-foreground">此空间以前设置过口令。验证后将保留原有内容，以后登录平台即可直接使用。</p>
+      <Input id="space-pass" type="password" autoComplete="off" minLength={10} maxLength={128} required value={phrase} onChange={e => setPhrase(e.target.value)} />
+      <Button type="submit" disabled={busy}>{busy && <Spinner />}验证并移除空间口令</Button>
+    </form>}
+  </div>}</>
+
+  const layout = (name: string) => 'min-h-0 min-w-0 flex-col gap-3 ' + (pane === name ? 'flex' : full ? 'hidden lg:flex' : 'hidden')
+  const back = <div className={full ? 'lg:hidden' : undefined}>
+    <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
+  </div>
+  function saveSettings() {
+    if (!settings || !space || busy) return
+    if (settings.model !== space.model) {
+      void submit('choose', {
+        model: settings.model, modelRevision: space.modelRevision,
+        ...(settings.memory !== space.memory ? { memory: settings.memory } : {}),
+      })
+    } else if (settings.memory !== space.memory) {
+      void submit('memory', { memory: settings.memory })
+    }
+  }
+  function dismissSettings() {
+    if (busy) return
+    setError('')
+    setSettings(null)
+  }
+  return <>{header}
+    <Dialog open={!!settings} onOpenChange={open => { if (!open) dismissSettings() }}>
+      <DialogContent className="sm:max-w-md" showCloseButton={!busy}>
+        <DialogHeader>
+          <DialogTitle>超级助理设置</DialogTitle>
+          <DialogDescription>仅对你的超级助理生效。</DialogDescription>
+        </DialogHeader>
+        {settings && <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="assistant-model">对话模型</FieldLabel>
+            {space.models.length ? <>
+              <Select value={settings.model} onValueChange={model => { if (model) setSettings({ ...settings, model }) }} disabled={busy}>
+                <SelectTrigger id="assistant-model" className="w-full min-w-0">
+                  <SelectValue placeholder="请选择对话模型" />
+                </SelectTrigger>
+                <SelectContent>{space.models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
+              </Select>
+              <FieldDescription>近期对话、长期记忆和所选附件会发送给此模型。</FieldDescription>
+            </> : <FieldDescription>暂无可用模型，请先在<a href="/models">模型配置</a>中启用对话模型。</FieldDescription>}
+          </Field>
+          <Field>
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="private-memory">长期记忆</FieldLabel>
+              <span className="text-xs text-muted-foreground tabular-nums">{settings.memory.length} / 4096</span>
+            </div>
+            <Textarea id="private-memory" placeholder="例如，周报先写结论，再列待办事项。" className="min-h-28 max-h-48 overflow-auto"
+              maxLength={4096} disabled={busy} value={settings.memory} onChange={e => setSettings({ ...settings, memory: e.target.value })} />
+            <FieldDescription>新对话也会沿用这些偏好。清空并保存即可删除。</FieldDescription>
+          </Field>
+          {alert}
+        </FieldGroup>}
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
+          <Button type="button" disabled={busy || !settings || (settings.model === space.model && settings.memory === space.memory)}
+            onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
+    <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
+      {!settings && alert}
+      <div className={'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)_minmax(0,1.2fr)]' : '')}>
+        <section aria-label="历史对话" className={layout('历史')}>
+          {back}
+          <h3 className="font-medium">历史对话</h3>
+          <div className="flex min-h-0 flex-col gap-1 overflow-auto">
+            {!space.rooms.length && <Empty><EmptyHeader><EmptyTitle>还没有对话</EmptyTitle></EmptyHeader></Empty>}
+            {space.rooms.map(r => <div key={r.id} className="flex items-center gap-1">
+              <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" variant={room === r.id ? 'secondary' : 'ghost'} disabled={busy} onClick={() => select(r.id)}><span className="truncate">{r.title}</span></Button>
+              <Remove title="对话" busy={busy} remove={() => void submit('forget', { room: r.id })} />
+            </div>)}
+          </div>
+        </section>
+        <section aria-label="当前对话" className={layout('对话')}>
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
+            {!current && task !== 'send' && <div className="flex flex-col gap-5 pt-4">
+              <div className="flex flex-col gap-1">
+                <h3 className="font-medium wrap-anywhere">{displayName && displayName !== username ? '你好，' + displayName : '你好，今天想处理什么？'}</h3>
+                <p className="text-muted-foreground">{space.delegateCount && !file ? '我可以处理文件，也可以把本条消息委派给已启用的助手。' : '我可以帮你整理文字、分析数据和处理附件。'}</p>
+              </div>
+              <div role="group" aria-label="试试这样问" className="flex flex-col items-start">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">试试这样问</p>
+                {(space.delegateCount && !file ? ['委派合适的助手整理会议待办', ...suggestions.slice(1)] : suggestions).map(text => <Button type="button" variant="ghost" size="sm" key={text} disabled={busy}
+                  className="max-w-full justify-start text-muted-foreground" onClick={() => {
+                    setDraft(text + '：')
+                    composer.current?.focus()
+                  }}>
+                  <ChevronRight data-icon="inline-start" /><span className="truncate">{text}</span>
+                </Button>)}
+              </div>
+            </div>}
+            {current?.messages.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
+              <Bubble variant={m.role === 'user' ? 'secondary' : 'ghost'}>
+                {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
+                  {m.executor.shared && <Badge variant="outline">共享</Badge>}
+                </div>}
+                <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+              </Bubble>
+            </Message>)}
+            {task === 'send' && <Message align="end">
+              <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{draft}</BubbleContent></Bubble>
+            </Message>}
+            {task === 'send' && <Processing username={username} />}
+            <div ref={end} />
+          </div>
+          <div className="flex shrink-0 flex-col gap-2">
+            {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
+            <InputGroup>
+              <InputGroupTextarea ref={composer} aria-label="消息" placeholder="向超级助理提问…" value={task === 'send' ? '' : draft}
+                maxLength={4096} readOnly={busy} className="max-h-32 overflow-auto" onChange={e => setDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !busy && draft.trim() && space.model) {
+                    e.preventDefault()
+                    send()
+                  }
+                }} />
+              <InputGroupAddon align="block-end">
+                <div className={full ? 'lg:hidden' : undefined}>
+                  <WindowAction label="工作文件" icon={Plus} onClick={() => changePane('文件')} />
+                </div>
+                <AssistantContext base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
+                  draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
+                {task === 'send' ? <Button type="button" size="icon-sm" variant="outline" aria-label="停止" onClick={() => active.current?.abort()}><Square /></Button>
+                  : <InputGroupButton type="button" variant="default" size="icon-sm" aria-label="发送"
+                    aria-disabled={busy || !draft.trim() || !space.model} onClick={send}><ArrowUp /></InputGroupButton>}
+              </InputGroupAddon>
+            </InputGroup>
+            {!space.model && <p role="status" className="text-center text-xs text-muted-foreground">请先在顶部的超级助理设置中选择对话模型</p>}
+          </div>
+        </section>
+        <section aria-label="工作文件" className={layout('文件') + ' overflow-auto'}>
+          {back}
+          <Label htmlFor="private-file">工作文件</Label>
+          <Input id="private-file" type="file" accept=".txt,.csv,.json,.md" disabled={busy} onChange={e => void upload(e.target)} />
+          <p className="text-xs text-muted-foreground">UTF-8 的 TXT、CSV、JSON 或 MD，单个不超过 64 KiB。点击文件名附到本轮对话。</p>
+          {space.files.map(f => <div key={f.name} className="flex items-center gap-1">
+            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={'下载' + f.name} onClick={() => download(f)}><Download /></Button>
+            <Remove title={f.name} busy={busy} remove={() => void submit('remove', { name: f.name })} />
+          </div>)}
+        </section>
+      </div>
+    </div>
+  </>
+}

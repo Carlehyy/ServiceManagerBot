@@ -1,3 +1,4 @@
+import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
 import Fastify, { type FastifyRequest } from "fastify"
 import { registerWebAssets } from "./web-assets.js"
@@ -35,6 +36,7 @@ import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-ro
 import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
 
 export interface HttpOptions {
+  assistantPreviewFetch?: typeof fetch
   ports: ListenPorts
   admin: AdminDeps
   callback: CallbackDeps
@@ -236,6 +238,9 @@ export async function startServers(opts: HttpOptions) {
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+    if (admin.dataMode === "isolated") await instance.register(async child => {
+      registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates)
+    })
   })
   // 智能路由的外部入站只挂在 UI 入口：它认 Webhook 密钥、不经管理面的会话守卫，管理 API 端口不暴露这个入口。
   registerSmartRoutingIngest(uiApp, { auth }, smartRouting)

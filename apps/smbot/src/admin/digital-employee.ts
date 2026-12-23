@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
 import { registerEmployeeFiles } from "./employee-files.js"
@@ -59,7 +60,15 @@ export interface DigitalEmployeeRuntimeOptions {
   maxLeases?: number
 }
 
+export interface Delegate {
+  name: string
+  kind: string
+  shared: boolean
+  execute(text: string, signal: AbortSignal, check: () => void): Promise<string>
+}
+
 export interface DigitalEmployeeRuntime {
+  delegates?: (userId: number, username: string) => Delegate[]
   store: DigitalEmployeeStore
   runs: Map<string, ActiveRun>
   leases: Map<string, ConversationLease>
@@ -603,7 +612,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   }
 
   /** 本轮收尾写库：失败时只记日志。runPrompt 必须正常结束，否则会留下没有人消费的 rejection。 */
-  function settleRun(conversationId: string, messageId: string, status: "complete" | "failed" | "interrupted", content: string): void {
+  function settleRun(store: DigitalEmployeeStore, conversationId: string, messageId: string, status: "complete" | "failed" | "interrupted", content: string): void {
     try {
       store.finishRun(conversationId, messageId, content, status)
     } catch (error) {
@@ -615,7 +624,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
    * 本轮运行。userMessage 是本轮的用户消息（接续上下文时以它为界，只取它之前的记录），
    * replyMessage 是「运行中」的助手回复。
    */
-  async function runPrompt(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, userMessage: EmployeeMessage, message: EmployeeMessage, active: ActiveRun): Promise<void> {
+  async function runPrompt(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, userMessage: EmployeeMessage, message: EmployeeMessage, active: ActiveRun,
+    store = runtime.store, guard?: () => void): Promise<void> {
     const controller = new AbortController()
     const timer = setTimeout(() => {
       controller.abort(new DOMException("运行超时", "TimeoutError"))
@@ -630,6 +640,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     let partialTimer: ReturnType<typeof setTimeout> | undefined
     let partial = ""
     try {
+      guard?.()
       const currentAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(currentAgent, conversation.ownerId) || currentAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手配置或启用状态已变化，请刷新后重试")
       if (agent.openbot) {
@@ -656,12 +667,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         const answer = await openbot.run(agent, conversation.id, userMessage.id, text, signal,
           value => store.appendPartial(conversation.id, message.id, value),
           (id, question, submit) => {
+            if (guard) { active.controller.abort(); return }
             const ask = store.recordAsk(conversation.id, message.id, id, {
               message: question, fields: [{ name: "answer", title: "回答", type: "string", required: true }],
             })
             active.asks.set(ask.id, { requestId: id, sessionId: conversation.id, answer: submit })
-          })
-        settleRun(conversation.id, message.id, "complete", answer)
+          }, guard)
+        settleRun(store, conversation.id, message.id, "complete", answer)
         return
       }
       const cached = leases.get(conversation.id)
@@ -692,6 +704,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       active.connection = connection
       active.sessionId = sessionId
+      guard?.()
       const latestAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(latestAgent, conversation.ownerId) || latestAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手的配置或启用状态已变化，本次消息未发送")
       // 沿用租约里的会话时助手自己记得上下文；新开的会话不记得，把本会话此前的记录随本次消息一并带给它，
@@ -705,7 +718,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           catch (error) { log("数字员工", `会话 ${conversation.id} 接续提示写入失败: ${errorText(error)}`) }
         }
       }
-      if (agent.ownerId === conversation.ownerId && /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)) {
+      if (!guard && agent.ownerId === conversation.ownerId && /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)) {
         promptText = "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" + promptText
       }
       const result = await connection.prompt(sessionId, promptText, signal, {
@@ -733,6 +746,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           }
         },
         onElicitation: (request: AcpElicitationRequest) => {
+          if (guard) { active.controller.abort(); return }
           // 问题记录、ask 事件与「等待输入」的会话状态由 store 在一个事务里写入。
           // 写入失败时这里抛出，连接层会把这次提问按取消处理，本轮照常继续或收尾。
           const ask = store.recordAsk(conversation.id, message.id, request.id, { message: request.message, fields: request.fields })
@@ -740,7 +754,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         },
       })
       if (signal.aborted || result.stopReason === "cancelled") {
-        settleRun(conversation.id, message.id, "interrupted", controller.signal.aborted ? "助手响应超时，本轮已结束" : "本轮已停止")
+        settleRun(store, conversation.id, message.id, "interrupted", controller.signal.aborted ? "助手响应超时，本轮已结束" : "本轮已停止")
         connection.close()
         return
       }
@@ -750,19 +764,19 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         (reply.endsWith("本次回复未完成——请先处理上述问题，再重新发送。]") && reply.includes("[回合失败："))
       )) {
         const quota = /1310|使用上限/.test(reply.slice(reply.search(/\[(?:Turn failed:|回合失败：)/)))
-        settleRun(conversation.id, message.id, "failed", quota ? "当前模型额度已用完，请等待额度恢复或联系助手所有者切换模型" : "ZCode 本轮执行失败，请检查模型配置后重试")
+        settleRun(store, conversation.id, message.id, "failed", quota ? "当前模型额度已用完，请等待额度恢复或联系助手所有者切换模型" : "ZCode 本轮执行失败，请检查模型配置后重试")
         connection.close()
         return
       }
       if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) {
-        settleRun(conversation.id, message.id, "failed", "助手未返回完整回复，请重新发送消息")
+        settleRun(store, conversation.id, message.id, "failed", "助手未返回完整回复，请重新发送消息")
         connection.close()
         return
       }
       const content = result.stopReason === "max_tokens" ? result.text + "\n\n（已达到回复长度上限，可发送“继续”）" : result.text
-      settleRun(conversation.id, message.id, "complete", content)
+      settleRun(store, conversation.id, message.id, "complete", content)
       // 多个冷启动可在同一轮事件循环内完成。归还时再核对上限，超额连接由 finally 关闭。
-      if (connection.alive && sessionId && cached?.connection !== connection && makeLeaseRoom()) {
+      if (!guard && connection.alive && sessionId && cached?.connection !== connection && makeLeaseRoom()) {
         leases.set(conversation.id, { connection, sessionId, fingerprint: agent.fingerprint, lastUsed: Date.now() })
         const leaseConnection = connection
         leaseConnection.onClose(() => {
@@ -778,7 +792,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (signal.aborted) reason = controller.signal.aborted ? "OpenBot 响应超时" : "本轮已停止"
         if (error instanceof StopUnconfirmed) reason = "已停止接收，未能确认远端任务已停止，请在 OpenBot 中检查"
       }
-      settleRun(conversation.id, message.id, interrupted ? "interrupted" : "failed", reason)
+      settleRun(store, conversation.id, message.id, interrupted ? "interrupted" : "failed", reason)
       connection?.close()
     } finally {
       clearTimeout(timer)
@@ -793,6 +807,55 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   }
 
   const activeRuns = runtime.runs
+
+  // Each handle closes over the authorised snapshot. Neither the model nor the browser supplies a registry ID.
+  runtime.delegates = (userId, username) => {
+    const agents = [...openbot.catalog(userId).agents.values()].filter(agent => usableBy(agent, userId))
+    const presence = runtime.presence?.(agents.map(agent => agent.host))
+    return agents.filter(agent => !runtime.presence || presence?.[agent.host.id]?.state === "online").map(agent => ({
+      name: agent.name, shared: agent.ownerId !== userId, kind: agent.profile?.preset ?? "OpenBot",
+      async execute(text, signal, check) {
+        const guard = () => {
+          signal.throwIfAborted()
+          check()
+          const latest = openbot.find(userId, agent.id)
+          if (!usableBy(latest, userId) || latest.fingerprint !== agent.fingerprint ||
+              latest.ownerId !== agent.ownerId || latest.name !== agent.name ||
+              (runtime.presence && runtime.presence([latest.host])[latest.host.id]?.state !== "online")) {
+            throw Error("delegate_unavailable")
+          }
+        }
+        guard()
+        if (!text.trim() || text.length > MAX_TEXT || text.includes("\0")) throw Error("invalid_task")
+        // Reuse the normal runner and its cancellation/queue policy, without adding private turns
+        // to digital employee history, persisting a remote mapping or reusing a session lease.
+        const scratch = new DigitalEmployeeStore()
+        const controller = new AbortController()
+        const conversation = scratch.create(userId, agent.id)
+        const key = conversation.id
+        const abort = () => { controller.abort(); activeRuns.get(key)?.connection?.close() }
+        signal.addEventListener("abort", abort, { once: true })
+        try {
+          const turn = scratch.startTurn(key, text, randomUUID())
+          if (turn.kind !== "started") throw Error("delegate_busy")
+          const active: ActiveRun = { controller, replyId: turn.replyMessage.id, connection: null, sessionId: null, asks: new Map(), done: null }
+          activeRuns.set(key, active)
+          auditSharedRun(username, agent, userId)
+          active.done = runPrompt(agent, conversation, text, turn.userMessage, turn.replyMessage, active, scratch, guard)
+          await active.done
+          guard()
+          const reply = scratch.messages(key).at(-1)
+          if (controller.signal.aborted || reply?.id !== active.replyId || reply.status !== "complete" || !reply.content.trim())
+            throw Error("delegate_failed")
+          return reply.content
+        } finally {
+          signal.removeEventListener("abort", abort)
+          activeRuns.delete(key)
+          scratch.close()
+        }
+      },
+    }))
+  }
 }
 
 /** 本轮失败或中断时写给用户的原因：超时与平台拒绝各有固定文案，其余按 ACP 错误码映射。 */

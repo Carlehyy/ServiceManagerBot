@@ -1,0 +1,273 @@
+import { randomBytes, randomUUID, scryptSync } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import Fastify from "fastify"
+import { afterAll, beforeAll, expect, it, vi } from "vitest"
+import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
+import { registerAdminRoutes } from "../src/admin/routes.js"
+import { ConfigLoader } from "../src/config/loader.js"
+import { ModelStorage } from "../src/model-config/storage.js"
+import { registerAssistant } from "../src/personal-assistant/routes.js"
+import { breakdown } from "../src/personal-assistant/context.js"
+import { runScript } from "../src/personal-assistant/agent.js"
+import { seedAssistantModel, assistantPreviewFetch } from "./fixtures/assistant-model.js"
+import { runtimeDataPath } from "../src/paths.js"
+
+const baseDir = mkdtempSync(path.join(tmpdir(), "assistant-test-"))
+const app = Fastify()
+const url = "/api/personal-assistant"
+const token = randomUUID()
+const phrase = randomUUID()
+let owner = "", other = "", admin = "", pending = "", ownerId = 0
+let auth: AuthService
+const execute = vi.fn(async (_text: string) => "受托助手的原始回复")
+const transport = vi.fn(assistantPreviewFetch)
+const post = (payload: object, cookie = owner) => app.inject({ url, method: "POST", headers: { cookie },
+  payload: { username: cookie === other ? "t00900012" : "t00900011", ...payload } })
+const openSpace = (cookie = owner) => post({ action: "open" }, cookie)
+
+beforeAll(async () => {
+  const dir = path.join(baseDir, "eabot_config")
+  mkdirSync(dir)
+  writeFileSync(path.join(dir, "config.json"), JSON.stringify({ bot_display_name: "测试", admin_acct: "t00900001" }))
+  const loader = new ConfigLoader(baseDir)
+  loader.load()
+  const pass = randomUUID()
+  const env = { [ADMIN_PASSWORD_ENV]: pass }
+  auth = new AuthService({ dir, env })
+  await registerAdminRoutes(app, {
+    auth,
+    loader,
+    env,
+    token,
+    baseDir,
+    dataMode: "isolated",
+    hostDiagnostics: false,
+    ports: {
+      host: "127.0.0.1",
+      callback: 4181,
+      admin: 4182,
+      ui: 3111,
+      connectGateway: false,
+      wsUrl: "ws://127.0.0.1:4180",
+    },
+  })
+  await app.register(async child => { registerAssistant(child, baseDir, auth, transport, id => id === ownerId
+    ? [{ name: "共享测试助手", kind: "通用", shared: true, execute }] : []) })
+  async function login(username: string) {
+    let password: string = pass
+    if (username !== "admin") {
+      const c = auth.createPlatformUser({ username, name: "合成账号", email: username + "@example.com" })
+      if (!c.ok) throw Error(c.code)
+      seedAssistantModel(baseDir, c.user.id)
+      if (username === "t00900011") ownerId = c.user.id
+      if (username === "t00900013") password = c.initialPassword
+      else expect(auth.changePassword(c.user.id, c.initialPassword, pass)).toBe("ok")
+    }
+    const result = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username, password } })
+    expect(result.statusCode).toBe(200)
+    return SESSION_COOKIE + "=" + result.cookies.find((c) => c.name === SESSION_COOKIE)!.value
+  }
+  owner = await login("t00900011")
+  other = await login("t00900012")
+  pending = await login("t00900013")
+  admin = await login("admin")
+})
+afterAll(async () => {
+  await app.close()
+  rmSync(baseDir, { recursive: true, force: true })
+})
+
+it("denies non-member sessions, mixed bearer and cross-origin requests", async () => {
+  for (const headers of [{ cookie: admin }, { cookie: pending }, { cookie: owner, authorization: "Bearer " + token },
+    { cookie: owner, origin: "https://other.invalid" }]) {
+    expect((await app.inject({ url, headers })).statusCode).toBe(403)
+  }
+  expect((await app.inject({ url })).statusCode).toBe(401)
+})
+
+it("opens with the platform session, scopes files and revisions to the member and rejects paths and overrides", async () => {
+  const [first, second] = await Promise.all([openSpace(), openSpace(other)])
+  expect([first.statusCode, second.statusCode]).toEqual([200, 200])
+  expect(first.body).not.toMatch(/verifier|salt|apiKey|engineId/)
+  const { revision } = first.json()
+  const payload = { revision, username: "t00900011", action: "upload", file: { name: "数据.csv", text: "1,2,3" } }
+  expect((await post(payload, other)).statusCode).toBe(403)
+  expect((await post({ ...payload, ownerId })).statusCode).toBe(400)
+  for (const name of ["../x.txt", "C:\\x.txt", "foo:bar.txt", "a.js"]) {
+    expect((await post({ ...payload, file: { name, text: "" } })).statusCode).toBe(400)
+  }
+  expect((await post({ ...payload, file: { name: "a.txt", text: "界".repeat(22000) } })).statusCode).toBe(400)
+  expect((await post(payload)).statusCode).toBe(200)
+  expect((await post(payload)).statusCode).toBe(409)
+  expect((await post({ ...payload, revision: 1 })).statusCode).toBe(422)
+  const b = await post({ ...payload, username: "t00900012", file: { ...payload.file, text: "8" } }, other)
+  expect(b.json().files).toEqual([{ name: "数据.csv", text: "8" }])
+  expect((await openSpace()).json().files).toEqual([payload.file])
+  expect((await post({ action: "open", username: "t00900011" }, other)).statusCode).toBe(403)
+})
+
+type View = { revision: number; models: { id: string }[]; modelRevision: number }
+function send(s: View, file?: string) {
+  return { action: "send", revision: s.revision, modelRevision: s.modelRevision,
+    model: s.models[0]!.id, text: "算合计", file }
+}
+
+it("serializes one member while allowing another and discards a cancelled reply", async () => {
+  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  let resume!: () => void
+  const block = new Promise<void>(resolve => { resume = resolve })
+  transport.mockImplementationOnce(async (...args) => { await block; return assistantPreviewFetch(...args) })
+  const running = post(send(a)).then(result => result.statusCode)
+  await vi.waitFor(() => expect(transport).toHaveBeenCalled())
+  expect((await post(send(a))).statusCode).toBe(429)
+  expect((await post(send(b), other)).statusCode).toBe(200)
+  expect(String(transport.mock.calls[0]?.[1]?.body)).not.toContain("1,2,3")
+  auth.destroySession(owner.slice(SESSION_COOKIE.length + 1))
+  resume()
+  expect(await running).toBe(403)
+  owner = SESSION_COOKIE + "=" + auth.createSession(ownerId).token
+  expect((await openSpace()).json().rooms).toEqual([])
+})
+
+it("rejects an outdated model without calling it and masks transport failures", async () => {
+  const a = (await openSpace()).json()
+  transport.mockClear()
+  expect((await post({ ...send(a), modelRevision: 0 })).statusCode).toBe(409)
+  expect(transport).not.toHaveBeenCalled()
+  transport.mockRejectedValueOnce(Error(phrase))
+  const error = await post(send(a))
+  expect(error.statusCode).toBe(502)
+  expect(error.body).not.toContain(phrase)
+  expect((await openSpace()).json().rooms).toEqual([])
+})
+
+const native = process.env.SMBOT_TEST_ASSISTANT_RUNTIME === "1"
+it.runIf(native)("executes Pi tools for two members in parallel and never overwrites output", async () => {
+  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  const [x, y] = await Promise.all([post(send(a, "数据.csv")), post(send(b, "数据.csv"), other)])
+  expect(x.json().files.at(-1)).toEqual({ name: "合计.txt", text: "6" })
+  expect(y.json().files.at(-1)).toEqual({ name: "合计.txt", text: "8" })
+  expect((await post(send(x.json(), "数据.csv"))).statusCode).toBe(422)
+  expect((await openSpace()).json().rooms).toHaveLength(1)
+})
+it.runIf(native)("limits guest bindings, time, memory and output names", async () => {
+  expect(await runScript('return {text:[typeof process,typeof require,typeof fetch].join()}')).toEqual({ text: "undefined,undefined,undefined" })
+  for (const code of ['while(true){}', 'return {text:"a".repeat(80000000)}', 'return {text:"",file:{name:"../x.txt",text:""}}']) {
+    await expect(runScript(code)).rejects.toThrow("sandbox_failed")
+  }
+}, 20000)
+
+it("requires renewed member selection when the model target changes, even after reopening", async () => {
+  const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  const config = storage.read(ownerId) as { revision: number; providers: { endpoint: string }[] }
+  config.revision++
+  config.providers[0]!.endpoint = "https://changed.invalid/v1"
+  storage.write(ownerId, config)
+  const space = (await openSpace()).json()
+  expect(space.model).toBe("")
+  expect(space.models[0].label).toContain("changed.invalid")
+  transport.mockClear()
+  expect((await post(send(space))).statusCode).toBe(409)
+  expect(transport).not.toHaveBeenCalled()
+  const change = { action: "choose", revision: space.revision, modelRevision: space.modelRevision,
+    model: space.models[0].id, memory: "按日期排序" }
+  expect((await post({ ...change, modelRevision: 0 })).statusCode).toBe(409)
+  expect((await post({ ...change, memory: "x".repeat(4097) })).statusCode).toBe(400)
+  expect((await openSpace()).json()).toEqual(space)
+  const chosen = await post(change)
+  expect(chosen.json()).toMatchObject({ model: change.model, memory: change.memory, revision: space.revision + 1 })
+  expect((await post({ ...change, memory: "" })).statusCode).toBe(409)
+  expect((await openSpace()).json()).toEqual(chosen.json())
+  expect((await openSpace(other)).json().memory).not.toBe(change.memory)
+  expect((await post(send(chosen.json()))).statusCode).toBe(200)
+})
+
+it("lets Pi select a peer but sends only the original message once, with attribution and usage retained", async () => {
+  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  expect(a.delegateCount).toBe(1)
+  expect(b.delegateCount).toBe(0)
+  const request = { ...send(a), room: a.rooms[0].id, text: "委派助手整理会议纪要" }
+  transport.mockClear()
+  transport.mockImplementationOnce(async (...args) => {
+    const response = await assistantPreviewFetch(...args)
+    return new Response((await response.text()).replace('"choices":', '"usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":90}},"choices":'), { headers: response.headers })
+  })
+  const result = await post(request)
+  expect(result.statusCode).toBe(200)
+  expect(transport).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute.mock.calls[0]?.[0]).toBe(request.text)
+  const answer = (await openSpace()).json().rooms[0].messages.at(-1)
+  expect(answer).toMatchObject({ text: "受托助手的原始回复", executor: { name: "共享测试助手", shared: true }, usage: { input: 120, cached: 90 } })
+  expect((await post(request)).statusCode).toBe(409)
+  expect((await post({ ...send(b), text: request.text }, other)).body).not.toContain("共享测试助手")
+  expect(execute).toHaveBeenCalledTimes(1)
+  const context = breakdown(a.context, a.memory, a.rooms[0].messages, request.text, a.files[0])
+  expect(context.其他).toBeGreaterThan(0)
+  expect(context.系统工具).toBeGreaterThan(a.fileContext.tools)
+  const old = { role: "user", text: "旧消息".repeat(300) }
+  const recent = Array(12).fill(answer)
+  expect(breakdown(a.context, "", [old, ...recent], "")).toEqual(breakdown(a.context, "", recent, ""))
+})
+
+it("exposes running attribution only to the caller and clears it at completion", async () => {
+  const a = (await openSpace()).json()
+  let resume!: (text: string) => void
+  const gate = new Promise<string>(resolve => { resume = resolve })
+  execute.mockImplementationOnce(() => gate)
+  const get = async (cookie: string) => (await app.inject({ url, headers: { cookie } })).json()
+  const request = { ...send(a), text: "委派共享助手慢回复" }
+  const running = post(request).then(r => r.statusCode)
+  try {
+    await vi.waitFor(async () => expect((await get(owner)).executor).toMatchObject({ name: "共享测试助手", shared: true }))
+    expect((await get(other)).executor).toBeUndefined()
+    expect((await post(request)).statusCode).toBe(429)
+  } finally { resume("完成") }
+  expect(await running).toBe(200)
+  expect((await get(owner)).executor).toBeUndefined()
+})
+
+it("does not retry a failed delegate or expose its exception", async () => {
+  const a = (await openSpace()).json()
+  execute.mockRejectedValueOnce(Error(phrase))
+  const request = { ...send(a), text: "委派助手处理" }
+  const result = await post(request)
+  expect(result.json().rooms[0].messages.at(-1).text).toContain("委派未完成")
+  expect(result.body).not.toContain(phrase)
+  expect((await post(request)).statusCode).toBe(409)
+})
+
+it("migrates protected preview data only after a single successful verification", async () => {
+  const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  const salt = randomBytes(16).toString("hex")
+  const previous = store.read(ownerId) as { revision: number }
+  const legacy = { ...previous, version: 1, salt, verifier: scryptSync(phrase, salt, 32).toString("hex"), memory: "旧记忆" }
+  store.write(ownerId, legacy)
+  expect((await openSpace()).json()).toEqual({ requiresPhrase: true })
+  expect((await post({ action: "memory", memory: "覆盖", revision: previous.revision })).statusCode).toBe(409)
+  expect((await post({ action: "open", phrase: randomUUID() })).statusCode).toBe(403)
+  expect(store.read(ownerId)).toEqual(legacy)
+  const migrated = await post({ action: "open", phrase })
+  expect(migrated.json().memory).toBe("旧记忆")
+  expect(migrated.body).not.toMatch(/verifier|salt/)
+  expect(store.read(ownerId)).not.toHaveProperty("verifier")
+  expect((await openSpace()).json()).toEqual(migrated.json())
+})
+
+it("a login reset revokes old sessions but preserves account data, damaged data stays closed", async () => {
+  const old = owner
+  const reset = auth.resetPlatformPassword(ownerId)
+  if (!reset.ok) throw Error()
+  const password = randomUUID()
+  expect(auth.changePassword(ownerId, reset.initialPassword, password)).toBe("ok")
+  const next = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "t00900011", password } })
+  owner = SESSION_COOKIE + "=" + next.cookies.find(c => c.name === SESSION_COOKIE)!.value
+  expect((await openSpace(old)).statusCode).toBe(401)
+  expect((await openSpace()).json().files[0].text).toBe("1,2,3")
+  const file = path.join(runtimeDataPath(baseDir, "personalAssistant", "isolated"), ownerId + ".enc")
+  expect(existsSync(file)).toBe(true)
+  writeFileSync(file, "bad")
+  expect((await openSpace()).statusCode).toBe(503)
+})

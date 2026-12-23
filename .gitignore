@@ -163,3 +163,6 @@ Thumbs.db
 Desktop.ini
 .v2c/
 .video_agent/
+
+apps/assistant-runtime/.runtime/
+data/personal-assistant/

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events"
 import type { RequestOptions } from "node:https"
 import { Readable } from "node:stream"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { listModels, probeModel } from "../src/model-config/probe.js"
+import { listModels, probeModel, requestModelStream } from "../src/model-config/probe.js"
 
 const network = vi.hoisted(() => ({
   lookup: vi.fn(),
@@ -109,4 +109,18 @@ describe("个人模型主动探测", () => {
     await expect(listModels(input)).rejects.toThrow("连接失败")
     expect((await probeModel(input)).message).not.toContain(input.apiKey)
   })
+})
+
+it("模型推理沿用公网地址校验、固定请求头与不跟随跳转的策略", async () => {
+  const signal = AbortSignal.timeout(5000)
+  const body = { model: input.model, stream: true }
+  const result = await requestModelStream(input, body, signal)
+  expect(result.headers.get("content-type")).toBe("text/event-stream")
+  expect(network.send).toHaveBeenCalledWith("8.8.8.8", "https://service.example/v1/chat/completions",
+    expect.objectContaining({ accept: "text/event-stream", authorization: "Bearer " + input.apiKey }), body)
+  upstream({}, 302)
+  await expect(requestModelStream(input, body, signal)).rejects.toThrow()
+  network.lookup.mockImplementation((_host, _opts, callback) => callback(null, [{ address: "127.0.0.1" }]))
+  await expect(requestModelStream(input, body, signal)).rejects.toThrow()
+  expect(network.send).toHaveBeenCalledTimes(2)
 })
