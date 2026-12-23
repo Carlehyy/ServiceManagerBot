@@ -280,6 +280,7 @@ describe("DaemonClient", () => {
             "zcode:ok",
             "codeagent:missing:app",
             "deepseek:ok",
+            "codex:ok",
             INSPECT_MARK,
           ].join("\r\n"),
         }
@@ -295,7 +296,7 @@ describe("DaemonClient", () => {
       ok: true,
       result: {
         home: "C:\\Users\\tester",
-        installed: ["zcode", "deepseek"],
+        installed: ["zcode", "deepseek", "codex"],
         missing: [{ id: "codeagent", code: "app" }],
       },
     })

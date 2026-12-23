@@ -8,6 +8,7 @@
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
 import { ACP_AGENT_CONFIG_ERROR, AcpAgentConfigError, agentConfigError, createAcpAgentConfig } from "../agent/acp/agent-config.js"
+import { supportsLocalConfig } from "../agent/acp/presets.js"
 import { acpPreset } from "../agent/acp/launch.js"
 import { ACP_AGENT_ID } from "../agent/acp/workspace.js"
 import { recordAdminAudit } from "./audit.js"
@@ -84,6 +85,7 @@ export function registerAcpAgentConfigRoutes(app: FastifyInstance, deps: AdminDe
     if (current.revision !== revision) return reject(409, CHANGED)
     const host = current.hosts.find((item) => item.id === hostId)
     if (!host || !canAccess(operator, host.ownerId)) return reject(400, NO_HOST)
+    if (!supportsLocalConfig(preset.id)) return reject(400, "该助手暂不支持查看本机配置")
     scope = `daemon/${host.id} ${preset.id}`
     if (tooFrequent(host.id, Date.now())) return reject(429, TOO_FREQUENT)
     if (busy.has(host.id)) return reject(429, BUSY_HOST)

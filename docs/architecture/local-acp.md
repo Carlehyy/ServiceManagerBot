@@ -1,6 +1,6 @@
 # ACP Agent（目标机 Daemon）：账号归属、配对、角色绑定与边界
 
-- 2026-12-10 初版；2026-12-11 将 ACP 设为唯一 Agent 后端；2026-12-17 改为「目标机用户级 Daemon 主动连接平台」：SSH 远程主机方式整体下线，目标机运行 `apps/smbot-daemon` 的 Windows 单文件 EXE，经平台独立接入监听上的双向 WebSocket 通道完成环境检测与 Agent 执行。只保留 ZCode、CodeAgent 3.x、DeepSeek 三种预设。本机、WSL、其他预设和旧机主私有启动器继续退出现行入口。2026-12-18 新增工作目录的逐级浏览（Daemon 升到 `0.2.0`，待发布）：Daemon 增加只读 RPC `listDirs`，平台接口 `POST /api/admin/acp/directories`，新增助手与「配置」两处可点「浏览」逐级选择并回填，手输继续可用；协议版本仍为 `1`，旧 Daemon 回 `daemon_not_supported` 时提示先升级。
+- 2026-12-10 初版；2026-12-11 将 ACP 设为唯一 Agent 后端；2026-12-17 改为「目标机用户级 Daemon 主动连接平台」：SSH 远程主机方式整体下线，目标机运行 `apps/smbot-daemon` 的 Windows 单文件 EXE，经平台独立接入监听上的双向 WebSocket 通道完成环境检测与 Agent 执行。当时仅保留 ZCode、CodeAgent 3.x、DeepSeek 三种预设。本机、WSL、其他预设和旧机主私有启动器继续退出现行入口。2026-12-18 新增工作目录的逐级浏览（Daemon 升到 `0.2.0`，待发布）：Daemon 增加只读 RPC `listDirs`，平台接口 `POST /api/admin/acp/directories`，新增助手与「配置」两处可点「浏览」逐级选择并回填，手输继续可用；协议版本仍为 `1`，旧 Daemon 回 `daemon_not_supported` 时提示先升级。
 - 范围：团队账号、电脑和助手的归属，Daemon 配对与接入鉴权，ACP 登记与角色绑定，WeLink AK/SK 加密登记，以及迁移和验收边界。协议、接入层与 Daemon 实现在 `apps/smbot/src/agent/acp/` 与 `apps/smbot-daemon/src/`，管理接口在 `apps/smbot/src/admin/`。
 - 本文区分支持设计、离线验证入口和真实环境结果。本次 Daemon 改造已完成**同一台 Windows 11 电脑上的真机验收**（真实 Daemon 安装包 + TLS，平台与目标机同机），已执行的范围与结果见第 13 节 13.1 第 6 条；现网 `3111` 已于 2026-12-19 完成两轮发布与验收（13.1 第 8 条），跨电脑、经 WeLink 网关的真实对话与登录后自启动仍待使用者确认。上一版 SSH 方式的专项实测记录随该方式下线一并作废，不再作为现行口径。
 
@@ -11,7 +11,7 @@ ACP 助手只有一个登记来源：后台「助手管理」维护的 `eabot_co
 - **团队账号**：由管理员创建。添加的一律是普通成员（`role=user`）：管理员只有系统保留的 `admin` 一个，不能新增。首次登录必须修改一次性初始密码。普通成员只能管理、配对、连接测试自己名下的电脑与助手。他人显式共享的助手会出现在他的助手管理列表（只读摘要，不含工作目录或凭据状态）和「数字员工」名册里，可以在数字员工里与它对话；电脑是否在线只在数字员工名册里给「在 / 不在」这一个事实（7.9 节）。管理员服务端可查看和管理全量资源，但完整的全量资源管理界面不在本次范围，也不参与助手共享：用户管理页不放共享入口，管理员不能开关任何助手（包括自己名下的）。共享不授予连接测试、配置、启停或删除权限。
 - **电脑**：只能经 Daemon 配对加入，不接受手工登记地址。配对请求头 `X-Smbot-OS` 声明 `windows`、`macos` 或 `linux`，旧客户端缺省 Windows。重配、后续握手与工作区保存必须与登记系统一致。Windows 继续使用 EXE。macOS 和 Linux 使用 Node.js 22+ 前台运行，见[使用指南](../guides/服务经理智能团队使用指南.md)。
 - **Daemon**：目标机上的用户级常驻进程，主动出站连接平台的独立接入监听。平台不在自己本机启动任何 Agent 进程，也不反向连接目标机；目标机不需要 OpenSSH Server，也不需要开放入站端口。
-- **助手**：一台助手绑定同账号的一台电脑和一个白名单预设。白名单只有 ZCode、CodeAgent 3.x、DeepSeek；启动命令和参数由 Daemon 按预设固定解析，后台不接受自定义命令、参数或环境变量。
+- **助手**：一台助手绑定同账号的一台电脑和一个白名单预设。白名单包括 ZCode、CodeAgent 3.x、DeepSeek、Codex；启动命令和参数由 Daemon 按预设固定解析，后台不接受自定义命令、参数或环境变量。
 - **消息侧角色**：`access_policy` 仍决定哪位 WeLink 人员属于哪个角色、角色是否开启 Agent，以及角色绑定哪个助手 ID。legacy / 共享角色只能绑定**处于启用状态的管理员账号名下**的助手；普通成员的个人助手不能进入共享角色。这里的消息侧“共享角色”与 profile 的列表发现 `shared` 是两套互不关联的机制；团队账号的 `admin` / `user` 是后台资源权限，不与消息侧的 `admin` / `guest` / 自定义角色混为一谈。
 - **启用状态**：助手「启用」只表示配置允许接收请求，不代表电脑在线、ACP 进程已启动或模型在线。启用和停用是独立的配置动作；连接测试不会改写这个状态。
 
@@ -96,7 +96,7 @@ Daemon 0.5.0 增加 `openbot` RPC，目标电脑通过回环 HTTP 调用 OpenBot
 | `kind` / `os` | `kind` 只能为 `daemon`；第一版 `os` 只能为 `windows` |
 | `name` | 电脑名称用于列表区分，最长 40 个字符、不含控制字符；助手名称最长 80 个字符 |
 | `default` | 可选。每位用户至多一台默认电脑；整份保存不写回该标记，只能经 `/default` 接口修改 |
-| `preset` / `hostId` | 只能是三种白名单预设之一，且该预设必须支持电脑的操作系统；`hostId` 必填并指向同账号电脑 |
+| `preset` / `hostId` | 只能是白名单预设之一，且该预设必须支持电脑的操作系统；`hostId` 必填并指向同账号电脑 |
 | `cwd` | macOS 和 Linux 使用以 / 开头的绝对路径，Windows 使用带盘符（`C:\...`）或明确的 `\\服务器\共享` UNC；不接受相对路径与引号等非法字符。输入框旁的「浏览」可经 Daemon 逐级列出这台电脑的文件夹后选择，手输照常可用；浏览支持 POSIX 根目录、用户目录和 Windows 盘符路径，UNC 共享仍需手输 |
 | `model` | 可选模型 ID；留空使用助手默认值，不在模型不可用时静默换模型 |
 | `shared` | 可选布尔值；`false` 与缺省均为私有，序列化时省略 `false`。只有助手所有者本人的登录账号能通过专用共享接口开关（管理员不参与：自己名下的和他人名下的都不能开关；纯 Bearer 也不能）；`canShare` 是接口按当前账号派生的只读视图字段，不落盘；其他配置保存路径保留既有状态并忽略请求中的该字段。开启后其他普通用户能在助手管理列表发现名称、Agent、电脑名称、模型 ID 与启停状态，并能在「数字员工」里与这个助手对话（7.9 节）；不授予连接测试、配置、启停或删除权限 |
@@ -127,21 +127,25 @@ Daemon 0.5.0 增加 `openbot` RPC，目标电脑通过回环 HTTP 调用 OpenBot
 
 因此「已启用」「已检测到」「电脑在线」「ACP 连接测试成功」是不同层面的结果，不能相互替代。环境检测与连接测试按实际操作返回结果，列表的启用状态本身不做在线推断。
 
-### 3.4 预设：三种固定白名单
+### 3.4 ACP 预设白名单
 
 | 预设 ID | 显示名 | 固定 ACP 入口 | Windows |
 |---|---|---|---|
 | `zcode` | ZCode | daemon 解析后运行 `node zcode-acp-server\dist\cli.js server` | 支持；ZCode 桌面端只用于补 `ZCODE_BIN` |
 | `codeagent` | CodeAgent 3.x | `codeagent --acp` | 支持；直接运行安装目录 `bin` 下的 `codeagentcli.exe`（或 `codeagent-launcher.exe`）`--acp`，不运行提权包装脚本 |
 | `deepseek` | DeepSeek | `dsh-acp` | 支持；桌面端 exe 以 `ELECTRON_RUN_AS_NODE=1` 运行适配包并传入 `--dsh-path` |
+| `codex` | Codex | `codex-acp` | 支持，用 Node.js 执行 npm 全局根下的 `@agentclientprotocol/codex-acp/dist/index.js` |
 
-Claude、Codex、OpenCode、CodeAgent 2.x、Pi、oh-my-pi、Hermes 以及其他自定义启动器均不在本期白名单。不能通过手工改 JSON、角色策略或通用配置接口绕开。
+从 Daemon 0.6.0 起支持 Codex。平台、后台和 Daemon 共用 `apps/smbot/src/agent/acp/presets.ts`，由预设 ID 派生类型、界面选项、POSIX 入口、安装包白名单和本机配置能力。新增预设时还需补齐 `environments.ts` 的安装指引与缺失原因、`agent-scripts.ts` 的 Windows 定位器，缺项由 TypeScript 的 `Record` 检查。OpenBot 沿用独立接入流程。旧 Daemon 未上报某个预设时，环境检测提示升级并隐藏自动安装。
+
+Claude、OpenCode、CodeAgent 2.x、Pi、oh-my-pi、Hermes 以及其他自定义启动器均不在本期白名单。不能通过手工改 JSON、角色策略或通用配置接口绕开。
 
 环境检测按每台电脑进行，不再用平台本机 PATH 冒充目标机安装状态。检测由 Daemon 在这台电脑上执行，只返回已安装的预设、具体缺失原因和当前用户目录：
 
 - ZCode 需要 Node.js 22+ 和 `npm install -g zcode-acp-server`；桌面端只补充 `ZCODE_BIN`，不是 npm 适配包的替代。
 - CodeAgent 3.x 必须经安装程序安装；直接运行时自动补 `CLI_INSTALL_DIR` 及存在的 `custom\cert.pem` 证书变量，不运行 `codeagent.bat`。
 - DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`；适配包可单独 `npm install -g @openma/deepseek-harness-acp`，也可由 `zcode-acp-server` 的嵌套依赖提供。
+- Codex 需要 Node.js 22+。Windows 可一键安装 [Codex ACP](https://github.com/agentclientprotocol/codex-acp)，macOS 和 Linux 执行 `npm install -g @agentclientprotocol/codex-acp`，通过 PATH 或 `SMBOT_ACP_CODEX` 指定适配器。用运行 Daemon 的系统账号执行 `codex-acp cli login`。平台不读取 Codex 认证文件。
 
 Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认安装目录和 npm 全局根；未命中再依次查 HKCU / HKLM / WOW6432Node 卸载登记、开始菜单快捷方式目标和运行中进程路径。每个候选仍需通过运行时文件校验：ZCode 看 `resources\glm\zcode.cjs`，CodeAgent 看 `bin\codeagentcli.exe`（或 `codeagent-launcher.exe`），DeepSeek 同时看桌面端 exe 与旁边的 `resources\app.asar`。因此自选目录且未加入 PATH 的安装也可以被识别；快路径已命中时不执行第二层。HKCU 卸载登记、用户开始菜单和进程可见性以**运行 Daemon 的那个 Windows 账号**为准，装在另一个账号下可能不可见。解压即用、没有卸载登记和快捷方式且未运行的版本无法可靠定位，界面会建议改用安装程序。
 
@@ -361,7 +365,7 @@ $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $d=Join-P
 - 检测与安装分别是 `inspect` / `install` 两个 RPC，都在目标机上执行；平台不连目标机、不传输远端文件、不执行调用方提供的脚本。
 - 超时：检测 60 秒、安装 570 秒（平台侧上限 600 秒，Daemon 提前 30 秒超时，以便把确定的原因回报平台；安装要下载 npm 包）。超时或输出超限时先 `taskkill /PID <pid> /T /F` 结束 PowerShell 及其派生的 npm 进程树，再结束 PowerShell 本身，避免超时后 npm 仍在后台、用户重试造成两个 npm 并发安装；`taskkill /T` 对已脱离父进程树的孙进程无效，属残余风险。
 - 同时最多 3 个环境操作，同一台电脑不可并发；电脑离线返回 409 并提示确认 Daemon 正在运行。目录浏览（7.7 节）与检测、安装共用 Daemon 的同一个在途请求通道：目录浏览在途时发起检测或安装返回 429 `acp_env_busy`（「这台电脑正在处理其它请求（例如浏览目录），请稍后重试。」），反过来目录浏览同样回 429，都不是对方的操作失败。
-- 只有 DeepSeek 适配包（`@openma/deepseek-harness-acp`）可自动安装；ZCode 与 CodeAgent 3.x 按说明手动安装，接口返回「此环境需要手动安装，请在这台电脑上按「安装说明」手动安装」。
+- Windows 可自动安装 DeepSeek 和 Codex 适配包。macOS 与 Linux 手动安装。ZCode 与 CodeAgent 3.x 按说明手动安装，接口返回「此环境需要手动安装，请在这台电脑上按「安装说明」手动安装」。
 - 检测结果是目标机返回的原始事实（装了哪些预设、各自缺什么、用户目录）；文案由平台映射，失败只暴露固定错误码与下一步建议，不透出 Daemon 异常细节。
 - 环境检测与安装的请求不能指定包名、启动命令或任意 Shell；工作目录和模型只作为助手配置保存，并在 ACP `session/new` 阶段传递。目录浏览是另一条只读接口（见 7.7 节）：它可以指定要列出的路径，但只列文件夹名与路径，不执行任何命令。
 
@@ -397,7 +401,7 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 - **形态**：「我的电脑」的「Agent 运行环境」列表里，每个已检测到的 Agent 行在「新增助手」右侧多一个「查看配置」，点开只读弹窗展示该运行时在这台电脑上的用户级 MCP 与 Skill（`apps/web/src/pages/admin/users/AcpAgentConfigDialog.tsx`）。
 - **接口**：`POST /api/admin/acp/environments/config`，请求体 `{ revision, hostId, preset }`，严格校验、不接受路径等其它字段。成功返回 `{ ok: true, config }`。
 - **只读，且不能指定路径**：请求只能指定预设，候选文件由 Daemon 按预设自己决定，平台因此无法借这个方法读取目标机上的任意文件。Daemon 只提取固定的键（MCP server 集合、Skill 的 frontmatter），整份文件内容不外传。
-- **三种预设的布局**（依据各 ACP 服务端实现核对）：
+- **支持本机配置读取的三种预设**（Codex 不开放该接口）：
   - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers`；Skill 扫 `~/.zcode/skills/*/SKILL.md`。
   - CodeAgent 3.x：`~/.cac.json` 的 `mcpServers`；Skill 扫 `~/.cac/skills/*/SKILL.md`。`~/.config/opencode` 是旧分支，与 3.x 无关，一律不读。
   - DeepSeek Harness：Daemon 不解析该预设的本机 MCP 配置，`mcpSupported` 为 `false`。平台创建 ACP 会话传入空 `mcpServers`，不能据此判断插件或其他来源是否提供 MCP。用户级 Skill 扫 `~/.dsh/skills/*/SKILL.md`。
@@ -445,7 +449,7 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 
 ### 8.2 管理后台不接受自定义启动方式，也不提供远程 Shell
 
-后台只能选择三种预设、同账号电脑、工作目录和可选模型。角色策略、通用配置和工作区都不能夹带启动参数或环境变量。旧 `acp-agents.json` 私有启动器不再是绕过白名单的入口。平台不提供任意远程命令通道：Daemon 只接受协议内封闭登记表里的 `rpc`（`inspect` / `install` / `listDirs` / `agentConfig`）、`stream.open` 与流控制帧，平台下发的只有方法名与参数，不是命令或脚本，未登记的方法一律回 `daemon_not_supported`；`stream.open` 的预设与工作目录由平台按登记填写，不接受任意命令行。`listDirs` 是固定语义的只读能力：只列这台电脑上的文件夹名与完整路径，不涉及文件、不读取内容。`agentConfig` 同样是固定语义的只读能力：只能按预设读取那几种运行时自己的配置文件里固定的键，不能指定路径，也不返回整份文件内容与凭据值（见 7.8 节）。
+后台只能选择白名单预设、同账号电脑、工作目录和可选模型。角色策略、通用配置和工作区都不能夹带启动参数或环境变量。旧 `acp-agents.json` 私有启动器不再是绕过白名单的入口。平台不提供任意远程命令通道：Daemon 只接受协议内封闭登记表里的 `rpc`（`inspect` / `install` / `listDirs` / `agentConfig`）、`stream.open` 与流控制帧，平台下发的只有方法名与参数，不是命令或脚本，未登记的方法一律回 `daemon_not_supported`；`stream.open` 的预设与工作目录由平台按登记填写，不接受任意命令行。`listDirs` 是固定语义的只读能力：只列这台电脑上的文件夹名与完整路径，不涉及文件、不读取内容。`agentConfig` 同样是固定语义的只读能力：只能按预设读取那几种运行时自己的配置文件里固定的键，不能指定路径，也不返回整份文件内容与凭据值（见 7.8 节）。
 
 ### 8.3 Agent 在目标机上运行，平台不启动本机进程
 
@@ -475,7 +479,7 @@ Daemon 只把协议帧交给平台，不上报浏览器 Cookie、WeLink 凭据�
 - 不采集、不上传任何 Cookie；Daemon 节点凭据与浏览器 Cookie、全局管理 Bearer 互不复用。
 - 不提供任意远程 Shell，不传输远端文件（7.8 节只按预设读取运行时自己的配置文件里固定的键，不能指定路径，也不返回整份文件与凭据值），不删除用户项目内容，不在迁移时清空聊天业务历史或卸载 CLI。
 - 不提供远程写入或修改目标机上的 MCP / Skill 配置：7.8 节只有只读查看，写入能力本期不做。
-- 不提供任意 npm 包的自动安装入口，只保留 DeepSeek 适配包这一条固定安装路径。
+- 不提供任意 npm 包的自动安装入口，只允许清单内的固定适配包。
 - Windows 10/11 使用未签名的 EXE。macOS 和 Linux 使用 Node.js 包，需保持终端运行，手动安装 Agent 和更新 Daemon。
 - 不把第 13 节写成「全部已验收」：单机真机上已执行的范围与仍待确认的边界分开记录（13.1 第 5、6 条）。
 
@@ -526,7 +530,9 @@ Daemon 只把协议帧交给平台，不上报浏览器 Cookie、WeLink 凭据�
 以下为实现口径，以最终落地代码为准：
 
 - 一个会话槽位对应目标机上的一个 ACP 子进程；同角色不同用户、同一用户不同话题和不同来源保持隔离。默认空闲回收和全局并发限制不因 Daemon 改造取消。
-- 每条 Daemon 连接最多并行 32 条 Agent 流（高于路由层保留的 24 条空闲连接，空闲会话不会把节点占满）。流数已满时服务层返回专用错误码 `acp_host_busy`，路由层回收本进程名下同一台电脑上最旧的空闲会话后重试一次，仍失败则给出「这台电脑上的会话太多，请稍后再试」的提示。单个 WebSocket 帧上限 4 MiB（ACP 单帧上限 1 MiB，留出封装与转义余量）。agent 输出只送完整行，流结束时没有换行的残行直接丢弃。
+- Windows 同一 Daemon 同时启动同一预设时共享一次 PowerShell 定位，成功和失败后都立即清除。每条流的启动参数、进程与会话仍然独立。
+- 数字员工同一会话串行处理，不同会话可并行。全局默认保留最多 16 条可复用连接，归还时复核上限，优先淘汰最久未用的空闲连接。没有空闲名额时关闭本次超额连接。此限制不代表并发上限。电脑满载时，连接测试返回 429，数字员工保留失败记录并提示重试。
+- 每条 Daemon 连接最多并行 32 条 Agent 流，含空闲流。流数已满时服务层返回专用错误码 `acp_host_busy`，路由层回收本进程名下同一台电脑上最旧的空闲会话后重试一次，仍失败则给出「这台电脑上的会话太多，请稍后再试」的提示。单个 WebSocket 帧上限 4 MiB（ACP 单帧上限 1 MiB，留出封装与转义余量）。agent 输出只送完整行，流结束时没有换行的残行直接丢弃。
 - 平台生产代码不启动 Agent 进程：`AcpConnection` 只把请求写给 Daemon 流，运行位置完全由节点决定。本机唯一的子进程调用是 Windows 上用 PowerShell 调 DPAPI 保护密钥（WeLink 主密钥与接入证书私钥）；签发接入证书本身全由 Node 完成，不调外部进程。
 - SQLite 中的 ACP 会话映射用于会话列表和运行态管理，机器人重启后不跨进程续用 ACP 会话。聊天消息、问答记录等业务历史是另一类数据，迁移不能混删。
 - 模型选择不静默回落；登记模型不在助手清单内时直接失败。连接测试只核对握手、建会话和模型清单，真实问答仍走独立业务请求。
@@ -554,9 +560,17 @@ npx vitest run apps/smbot-daemon/tests
 npx vitest run apps/web/src/pages/admin/users/acpDirectoryBrowser.test.ts apps/web/src/pages/admin/users/acpCwdInput.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.test.ts apps/web/src/pages/admin/users/acpSetupDialog.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.render.test.ts
 ```
 
+Codex 并发回归可单独执行以下命令，覆盖重复提交、连接回收、模拟 Windows 并发定位、单机满载与多机隔离。
+
+```sh
+npx vitest run apps/smbot/tests/acp-daemon-hub.test.ts apps/smbot/tests/acp-workspace-admin.test.ts apps/smbot/tests/digital-employee-routes.test.ts apps/smbot-daemon/tests/rpc.test.ts -t 'Codex|满载'
+```
+
+2026-12-23 的 macOS 离线验证使用独立工作区、普通预览成员、Daemon 0.6.0 和 Codex ACP 2.17.0，模型响应由回环服务模拟。先在浏览器配对、检测、登记、测试、启用并刷新，再开四个会话，中断一个并重发，其余三个正常完成。保留已有连接，切换到 16 个新会话跑 10 轮，再换 16 个新会话跑 100 轮。每轮每个会话以相同消息 ID 同时提交两次，核对消息条数、原文与回复。最后一批 3,200 次提交完成 1,600 轮，新增 16 个进程。另用四个模拟节点经 WebSocket 验证 128 条流及超限恢复。以上记录只验证平台调度与会话隔离，Windows 安装及在线模型吞吐量需另测。
+
 验收记录至少覆盖：
 
-- 三种白名单与 `kind=daemon` / `os=windows` 校验，v1 / v2 工作区被判无效，手工提交未配对电脑被 400 拒绝；
+- 四种预设白名单与 `kind=daemon` / `os=windows` 校验，v1 / v2 工作区被判无效，手工提交未配对电脑被 400 拒绝；
 - 配对码格式、有效期、单次使用与配额；令牌只存 SHA-256，帧里只在 `paired` 中出现一次；
 - 单连接替代（4002）、撤销后旧令牌失效、配对代次递增使助手指纹变化、断线不重连的关闭码；
 - 安装命令的下载地址、SHA-256 与 `--pin` 与后端拼装一致，明文回环形态没有 `--pin`；
@@ -579,7 +593,7 @@ npx vitest run apps/web/src/pages/admin/users/acpDirectoryBrowser.test.ts apps/w
 ### 13.1 隔离准备
 
 1. 使用独立工作树、运行目录、空闲回环端口和合成账号，不连接真实 WeLink 网关；构建产物放在独立目录。
-2. 准备一台专用 Windows 10/11 测试电脑与专用低权限账号；三种 CLI 的安装与登录由测试人事先完成。目标机不需要 OpenSSH Server，也不需要开放入站端口。
+2. 准备一台专用 Windows 10/11 测试电脑与专用低权限账号；各预设的安装与登录由测试人事先完成。目标机不需要 OpenSSH Server，也不需要开放入站端口。
 3. 平台侧准备一个**目标机能够访问的地址**（平台 IP，或目标机能解析的计算机名；内网里计算机名常常解析不到，直接用 IP 即可），并先构建安装包：
 
 ```powershell
@@ -619,7 +633,7 @@ Daemon 在线升级、坏包回滚与「新版本连上后崩溃」的真实验�
 | 证书与公钥指纹 | 非回环 TLS 形态下用错误 `--pin` 执行安装：Daemon 在握手阶段中止、不发送配对码，报「平台公钥与安装命令里的 --pin 不一致，已中止连接」；回环明文形态接受 `ws://`，非回环 `ws://` 被拒绝 |
 | 证书续期 | 把 `SMBOT_DAEMON_PUBLIC_HOST` 改成证书还没覆盖的名字后重启平台：平台用同一把密钥重签，公钥指纹不变，启动日志里的「接入证书有效期至 …」向后顺延；已配对电脑照常连上，不出现任何重新配对提示 |
 | 升级 | 换一版安装包后点「升级 Daemon」：页面显示升级中→完成，`welcome` / `status` 里的版本变为新版本，旧进程被替代退出；升级中途断开连接后电脑重新上线仍可用 |
-| 环境检测 | 未安装的 Agent 显示具体缺失原因；DeepSeek 可自动安装并复检；ZCode / CodeAgent 3.x 返回「需要手动安装」 |
+| 环境检测 | 未安装的 Agent 显示具体缺失原因；Windows 可自动安装并复检 DeepSeek 和 Codex 适配包；ZCode / CodeAgent 3.x 返回「需要手动安装」 |
 | 测试连接 | 只执行 `initialize` 与 `session/new`，返回模型清单；不发送 prompt，不改变启用状态，不把结果写成长期在线 |
 | 工作目录浏览 | 新增助手与「配置」里点「浏览」在内嵌区域展开目录树，点文件夹回填并展开下一级，滚到底自动续页；电脑离线、正忙或 Daemon 版本过旧时给出对应提示，手输始终可用；旧 Daemon 经「升级 Daemon」升到 `0.2.0` 后可浏览 |
 
@@ -689,7 +703,7 @@ Daemon 在线升级、坏包回滚与「新版本连上后崩溃」的真实验�
 
 部署或回滚严格按 `AGENTS.md` 和运行手册执行：核对 `3111` 的监听进程、运行目录、前后端实际版本及其与 4080 / 4081 / 4082 的关系，在约定维护窗口原地更新兼容的前后端。切换前须在平台环境里配置接入监听相关变量并构建安装包，否则页面会如实显示「Daemon 接入未启用」。
 
-候选版本部署后，在原地址 `http://127.0.0.1:3111` 分别实际登录管理员和平台用户：管理员在 `/admin/users` 验收账号查看、创建（一律普通成员，列表不含保留账号 `admin`）、重置密码和停用 / 启用；平台用户在「助手管理」验收「我的电脑」的添加 / 重新配对 / 撤销 / 默认电脑 / 升级入口、三种预设环境检测、Switch 双向确认、独立 ACP 测试 Dialog、WeLink 无回显边界和工作目录浏览（含滚到底自动续页，以及本机 Daemon 升级到 `0.2.0` 前后的差别）。管理员全量资源能力通过服务端接口核对；完整的全量资源管理界面未提供；用户管理页不出现助手共享入口。测试仍只执行 `initialize` / `session/new`，不以登录成功或健康接口 200 替代功能验收。
+候选版本部署后，在原地址 `http://127.0.0.1:3111` 分别实际登录管理员和平台用户：管理员在 `/admin/users` 验收账号查看、创建（一律普通成员，列表不含保留账号 `admin`）、重置密码和停用 / 启用；平台用户在「助手管理」验收「我的电脑」的添加 / 重新配对 / 撤销 / 默认电脑 / 升级入口、四种预设环境检测、Switch 双向确认、独立 ACP 测试 Dialog、WeLink 无回显边界和工作目录浏览（含滚到底自动续页，以及本机 Daemon 升级到 `0.2.0` 前后的差别）。管理员全量资源能力通过服务端接口核对；完整的全量资源管理界面未提供；用户管理页不出现助手共享入口。测试仍只执行 `initialize` / `session/new`，不以登录成功或健康接口 200 替代功能验收。
 
 正式后台验收结果由发布负责人另行记录，本小节不预写通过结论。验收结束后关闭所有临时服务，确认只保留约定的正式实例；临时账号、合成数据与临时产物按运行手册清理，回滚材料继续受保护留档。
 

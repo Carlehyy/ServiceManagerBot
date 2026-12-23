@@ -3,7 +3,7 @@
 作者：胡溢洋 / h00914276  
 基线版本：**1.0.0-rc.4**（2026-12-19）· GitHub 私有仓 `Carlehyy/ServiceManagerBot` · UNLICENSED（内部项目，不公开）
 
-面向服务经理团队的 WeLink 机器人与管理后台。成员在 WeLink 里提问，问题交给**成员自己电脑上的 AI 助手**（ZCode、CodeAgent 3.x、DeepSeek）处理；平台负责账号、权限、电脑配对和会话记录。
+面向服务经理团队的 WeLink 机器人与管理后台。成员在 WeLink 里提问，问题交给**成员自己电脑上的 AI 助手**（ZCode、CodeAgent 3.x、DeepSeek、Codex）处理；平台负责账号、权限、电脑配对和会话记录。
 
 - **用户管理**：管理员可以按工号、姓名或邮箱筛选平台账号，窄屏下每个账号的状态和操作集中显示。
 - **后台外观**：首次访问默认浅色活力橙。右上角「切换主题」可分别选择明暗模式和配色皮肤，偏好保存在当前浏览器。
@@ -40,7 +40,7 @@ Node  dist/smbot/index.js   TypeScript 单进程
    ├─ 管理 API               与后台页面同进程；另有角色派发与消息推送两个 MCP 入口
    └─ 后台 UI                apps/web 的构建产物
         ↕                    Daemon 主动出站（wss）
-目标机  smbot-daemon.exe  →  ZCode / CodeAgent 3.x / DeepSeek
+目标机  smbot-daemon.exe  →  ZCode / CodeAgent 3.x / DeepSeek / Codex
 ```
 
 未保存 `access_policy` 时全员静默；已准入但角色未绑定助手，只回固定提示。群聊在协议验证器落地前整体静默是预期。

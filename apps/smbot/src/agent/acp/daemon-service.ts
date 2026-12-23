@@ -38,8 +38,9 @@ const DOWNLOAD_RATE_MAX_SOURCES = 512
 const DOWNLOAD_BUSY = "正在下载 Daemon 安装包的请求过多，请稍后再试"
 const DOWNLOAD_TOO_FREQUENT = "下载 Daemon 安装包过于频繁，请稍后再试"
 export const DAEMON_DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系平台部署负责人"
-/** 消息侧专用错误码：这台电脑上的 Agent 流已达上限。 */
+/** 这台电脑上的 Agent 流已达上限。 */
 export const ACP_HOST_BUSY = "acp_host_busy"
+export const ACP_HOST_BUSY_MESSAGE = "这台电脑上的会话已满，请稍后重试"
 /** 环境检测与安装的超时：安装要下载 npm 包，给足时间。 */
 export const DAEMON_INSPECT_TIMEOUT_MS = 60_000
 export const DAEMON_INSTALL_TIMEOUT_MS = 600_000
@@ -494,7 +495,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
   }
 
   async install(hostId: string, preset: string): Promise<DaemonInstallResult> {
-    if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择 ZCode、CodeAgent 或 DeepSeek")
+    if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择受支持的 ACP 预设")
     const record = this.nodeFor(hostId)
     return this.hub!.rpc(record.nodeId, "install", { preset }, DAEMON_INSTALL_TIMEOUT_MS)
   }
@@ -537,7 +538,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
    * 只传预设名：候选文件由 Daemon 按预设自己决定，平台无法指定要读哪个文件。
    */
   async agentConfig(hostId: string, preset: string): Promise<DaemonAgentConfigResult> {
-    if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择 ZCode、CodeAgent 或 DeepSeek")
+    if (!isAcpPresetId(preset)) throw new AcpDaemonError(400, "invalid_preset", "请选择受支持的 ACP 预设")
     const record = this.nodeFor(hostId)
     return this.hub!.rpc(record.nodeId, "agentConfig", { preset }, DAEMON_AGENT_CONFIG_TIMEOUT_MS)
   }

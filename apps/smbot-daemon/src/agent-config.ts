@@ -8,6 +8,7 @@
  * 与 `listDirs` 同一套防护：符号链接与目录联接一律不跟、路径必须能通过 `normalizeDirPath`、
  * 文件体积有上限、文件系统访问全部异步（Daemon 的心跳与 RPC 在同一个事件循环里，同步读盘会堵住心跳）。
  */
+import { supportsLocalConfig, type LocalConfigPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { lstat, readFile, readdir } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -74,13 +75,13 @@ interface PresetSpec {
 }
 
 /**
- * 三种预设的布局。路径语义来自对各 ACP 服务端实现的核对：
+ * 支持本机配置的预设布局。路径语义来自对各 ACP 服务端实现的核对：
  * - ZCode：`session/new` 不带 mcpServers 时，后端自己加载 `~/.zcode/cli/config.json` 的 `mcp.servers`；Skill 扫 `~/.zcode/skills`。
  * - CodeAgent 3.x：MCP 来自 `~/.cac.json` 的 `mcpServers`（尊重 enabled）；Skill 扫 `~/.cac/skills`。
  *   注意 `~/.config/opencode` 是旧分支，与 3.x 无关，这里一律不读。
  * - DeepSeek Harness：实现不读任何本机 MCP 配置（只有平台注入的才生效），因此 mcpSupported 为 false；Skill 扫 `~/.dsh/skills`。
  */
-const PRESETS: Readonly<Record<string, PresetSpec>> = {
+const PRESETS: Readonly<Record<LocalConfigPresetId, PresetSpec>> = {
   zcode: {
     mcpSupported: true,
     homeEnv: "ZCODE_HOME",
@@ -368,8 +369,8 @@ export async function agentConfig(params: unknown, options: AgentConfigOptions =
     throw new RpcError(DAEMON_RPC_ERROR.FAILED, "agentConfig 参数无效")
   }
   const preset = params.preset
-  const spec = Object.prototype.hasOwnProperty.call(PRESETS, preset) ? PRESETS[preset] : undefined
-  if (spec === undefined) throw new RpcError(DAEMON_RPC_ERROR.NOT_ALLOWED, "该预设没有可读取的本机配置")
+  if (!supportsLocalConfig(preset)) throw new RpcError(DAEMON_RPC_ERROR.NOT_ALLOWED, "该预设没有可读取的本机配置")
+  const spec = PRESETS[preset]
 
   const startedAt = Date.now()
   const maxFileBytes = options.maxFileBytes ?? DAEMON_AGENT_CONFIG_MAX_FILE_BYTES

@@ -100,9 +100,11 @@ describe('新增助手的固定 Agent 选择', () => {
 
   it('已检测到的环境同时给出「新增助手」与「查看配置」，未检测到的环境不给查看配置', () => {
     const html = renderToStaticMarkup(createElement(EnvironmentList, {
-      entries: [available, missing],
+      entries: [available, missing, { ...available, id: 'codex', name: 'Codex' }],
       locked: false, installing: '', onUse: vi.fn(), onViewConfig: vi.fn(), onInstall: vi.fn(),
     }))
+    expect(html).toContain('aria-label="用 Codex 新增助手"')
+    expect(html).not.toContain('aria-label="查看 Codex 的配置"')
     expect(html).toContain('aria-label="用 ZCode 新增助手"')
     expect(html).toContain('aria-label="查看 ZCode 的配置"')
     // 未检测到的环境只有安装入口：没有可读的配置，不给「查看配置」。

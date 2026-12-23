@@ -368,7 +368,7 @@ export function tailOf(text: string, max = INSTALL_TAIL_MAX): string {
 }
 
 /**
- * `install` RPC：只执行固定清单里的 npm 包。调用方已经按 `INSTALL_SPECS` 过滤，
+ * `install` RPC：只执行固定清单里的 npm 包。调用方已经按预设白名单过滤，
  * 这里再确认包名非空，避免空参数被当成「安装全部」。
  */
 export async function installPackages(runner: CommandRunner, packages: readonly string[]): Promise<DaemonInstallResult> {

@@ -3,12 +3,14 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { ACP_MODEL_ID, acpPreset, isHostAbsolute, validateHost } from "./launch.js"
 import type { AcpHost, AcpHostOs, AcpProfile } from "./launch.js"
+import { isAcpPresetId, type AcpPresetId } from "./presets.js"
 import { journalPath, recoverWorkspaceCommit } from "./workspace-journal.js"
 
 /**
  * 主机与助手的结构只有 launch.ts 一个出处，这里原样转出；本模块只负责持久化口径：
- * 归属账号必填、主机只经 Daemon 连接、主机系统必填、助手必须绑定主机、预设限三种、每人至多一台默认主机。
+ * 归属账号必填、主机只经 Daemon 连接、主机系统必填、助手必须绑定主机、预设限白名单、每人至多一台默认主机。
  */
+export { ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "./presets.js"
 export type { AcpHost, AcpHostOs, AcpProfile } from "./launch.js"
 
 export const ACP_WORKSPACE_FILE = "acp-workspace.json"
@@ -19,10 +21,6 @@ export const WORKSPACE_MAX_BYTES = 256 * 1024
  * version 1 是本机与 WSL 位置、十种预设、没有归属账号；version 2 是 SSH 主机，已整体下线。
  */
 export const WORKSPACE_VERSION = 3 as const
-
-/** 助手只能选这三种预设；每种预设的命令与参数固定在 launch.ts，这里只收 ID。 */
-export const ACP_PRESET_IDS = ["zcode", "codeagent", "deepseek"] as const
-export type AcpPresetId = (typeof ACP_PRESET_IDS)[number]
 
 export interface WorkspaceData {
   version: typeof WORKSPACE_VERSION
@@ -61,10 +59,6 @@ function uniqueId(value: unknown, ids: Set<string>): string {
 function ownerId(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) throw new Error(`${label}缺少有效的归属账号`)
   return value
-}
-
-export function isAcpPresetId(value: unknown): value is AcpPresetId {
-  return typeof value === "string" && (ACP_PRESET_IDS as readonly string[]).includes(value)
 }
 
 /**
@@ -118,7 +112,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     const owner = ownerId(entry.ownerId, "助手")
     // 归属一致：助手与它运行的主机必须属于同一个账号，节点令牌与 WeLink 凭据因此始终同属一人。
     if (owner !== host.ownerId) throw new Error(`助手 ${id} 与其主机的归属账号不一致`)
-    if (!isAcpPresetId(entry.preset) || acpPreset(entry.preset) === null) throw new Error("请选择 ZCode、CodeAgent 或 DeepSeek 预设")
+    if (!isAcpPresetId(entry.preset)) throw new Error("请选择受支持的 ACP 预设")
     const os = host.os
     if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在这台电脑上")
     if (entry.model !== undefined && (typeof entry.model !== "string" || !ACP_MODEL_ID.test(entry.model))) throw new Error("请填写有效的模型 ID，或留空使用默认模型")

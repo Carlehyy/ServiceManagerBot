@@ -2,7 +2,8 @@
  * 远端 ACP 环境检测与固定包安装：检测与安装都经 Daemon 的 RPC 在目标机上执行，平台不直接连主机。
  * Daemon 只返回原始事实（装了哪些预设、各自缺什么）；文案在这里映射，失败只暴露固定错误码。
  */
-import { acpPreset, acpPresetIds, isHostAbsolute, isWindowsAbsolute, type AcpPresetSpec } from "./launch.js"
+import { ACP_PRESETS, ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "./presets.js"
+import { acpPreset, type AcpHostOs, isHostAbsolute, isWindowsAbsolute, type AcpPresetSpec } from "./launch.js"
 import { DAEMON_RPC_ERROR, type DaemonInspectResult } from "./daemon-protocol.js"
 
 export type AcpEnvironment = { id: string; name: string; installed: boolean; command: string; installPackages: readonly string[]; instructions: string; missing?: string }
@@ -15,8 +16,8 @@ export interface AcpEnvironmentChannel {
 
 export interface AcpEnvironments {
   /** 返回全部预设在这台电脑上的安装状态；取不到用户目录时省略 defaultCwd。 */
-  inspect(hostId: string): Promise<{ environments: AcpEnvironment[]; defaultCwd?: string }>
-  /** 仅 INSTALL_SPECS 里有 npm 包的预设可安装；其余预设按说明在电脑上手动安装。 */
+  inspect(hostId: string, os?: AcpHostOs): Promise<{ environments: AcpEnvironment[]; defaultCwd?: string }>
+  /** 仅共享清单里有 npm 包的预设可安装；其余预设按说明在电脑上手动安装。 */
   install(hostId: string, preset: string): Promise<void>
 }
 
@@ -54,26 +55,35 @@ export class AcpEnvironmentError extends Error {
 }
 
 /** 每种预设的可自动安装包与手动安装说明；启动命令由目标机上的 Daemon 按预设解析，平台不保存。 */
-const INSTALL_SPECS: Readonly<Record<string, { packages: readonly string[]; instructions: string; command: string }>> = {
+const INSTALL_SPECS: Record<AcpPresetId, { instructions: string; command: string; posixSetup: string }> = {
   zcode: {
-    packages: [],
+    posixSetup: "Node.js 24+、ZCode 和 zcode-acp-server",
     command: "zcode-acp",
     instructions: "在这台电脑安装 Node.js 22+、ZCode 与 zcode-acp-server。Daemon 会从 PATH、默认目录和 npm 全局根定位；自选安装目录还可通过安装程序的卸载登记、开始菜单快捷方式和运行中进程识别。无头 ACP 使用 zcode-acp server，由适配器启动 zcode app-server --stdio。",
   },
   codeagent: {
-    packages: [],
+    posixSetup: "CodeAgent 3.x",
     command: "codeagent",
     instructions: "在这台电脑用安装程序安装 CodeAgent 3.x。Daemon 会检查 PATH 上的 codeagent.bat、CLI_INSTALL_DIR、默认目录，以及卸载登记、开始菜单快捷方式和运行中进程，再校验 bin\\codeagentcli.exe（或 codeagent-launcher.exe）；直接运行该 exe --acp，证书与 CLI_INSTALL_DIR 自动补齐。",
   },
   deepseek: {
-    packages: ["@openma/deepseek-harness-acp"],
+    posixSetup: "DeepSeek Harness 和 @openma/deepseek-harness-acp",
     command: "dsh-acp",
     instructions: "安装 @openma/deepseek-harness-acp 与 DeepSeek Harness 桌面端。适配包从 npm 全局根定位（含 zcode-acp-server 的嵌套依赖）；桌面端可安装到任意目录，通过默认目录、卸载登记、开始菜单快捷方式或运行中进程定位，并校验 resources\\app.asar。适配器以 ELECTRON_RUN_AS_NODE=1 运行。",
+  },
+  codex: {
+    command: "codex-acp",
+    posixSetup: "Node.js 22+，执行 npm install -g @agentclientprotocol/codex-acp，再用 codex-acp cli login 登录",
+    instructions: "请先安装 Node.js 22+。安装适配器后，用运行 Daemon 的账号在目标电脑执行 codex-acp cli login 完成登录。",
   },
 }
 
 const MISSING_CODES = new Set(["node", "package", "app", "desktop"])
-const MISSING_TEXT: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+const MISSING_TEXT: Record<AcpPresetId, Readonly<Record<string, string>>> = {
+  codex: {
+    node: "请先在目标电脑安装 Node.js 22 或更高版本，再重新检测。",
+    package: "未找到 @agentclientprotocol/codex-acp 适配器。",
+  },
   zcode: {
     node: "未找到 Node.js。请安装 Node.js 22 或更高版本，并确认安装目录在 PATH 中。",
     package: "未找到 ACP 适配包 zcode-acp-server。请在这台电脑执行 npm install -g zcode-acp-server。",
@@ -99,10 +109,9 @@ export function parseInspectResult(value: unknown): DaemonInspectResult {
   if (!isRecord(value) || !Array.isArray(value.installed) || !Array.isArray(value.missing) || value.missing.length > 32) {
     throw new AcpEnvironmentError(ACP_ENV_ERROR.INSPECT_FAILED)
   }
-  const known = new Set<string>(acpPresetIds())
-  const installed = value.installed.filter((id): id is string => typeof id === "string" && known.has(id))
+  const installed = value.installed.filter(isAcpPresetId)
   const missing = value.missing.flatMap((item) => {
-    if (!isRecord(item) || typeof item.id !== "string" || !known.has(item.id)) return []
+    if (!isRecord(item) || !isAcpPresetId(item.id)) return []
     const code = typeof item.code === "string" && MISSING_CODES.has(item.code) ? item.code : null
     return [{ id: item.id, code }]
   })
@@ -111,14 +120,15 @@ export function parseInspectResult(value: unknown): DaemonInspectResult {
 }
 
 export function toEnvironment(preset: AcpPresetSpec, installed: boolean, missingCode?: string | null): AcpEnvironment {
-  const spec = INSTALL_SPECS[preset.id]
-  const missing = installed || missingCode == null ? undefined : MISSING_TEXT[preset.id]?.[missingCode]
+  const id = isAcpPresetId(preset.id) ? preset.id : null
+  const spec = id && INSTALL_SPECS[id]
+  const missing = installed || missingCode == null || !id ? undefined : MISSING_TEXT[id][missingCode]
   return {
     id: preset.id,
     name: preset.name,
     installed,
     command: spec?.command ?? preset.id,
-    installPackages: spec?.packages ?? [],
+    installPackages: id && missingCode !== "node" ? ACP_PRESETS[id].packages : [],
     instructions: spec?.instructions ?? "",
     ...(missing === undefined ? {} : { missing }),
   }
@@ -140,33 +150,37 @@ function envError(error: unknown, operation: "inspect" | "install"): AcpEnvironm
 
 export function createAcpEnvironments(channel: AcpEnvironmentChannel): AcpEnvironments {
   return {
-    async inspect(hostId) {
+    async inspect(hostId, os) {
       let result: DaemonInspectResult
       try {
         result = parseInspectResult(await channel.inspect(hostId))
       } catch (error) {
         throw error instanceof AcpEnvironmentError ? error : envError(error, "inspect")
       }
-      const environments = acpPresetIds().map((id) => {
-        const preset = acpPreset(id)
-        if (preset && result.home?.startsWith("/")) {
-          const command = id === "zcode" ? "zcode-acp-server" : id === "codeagent" ? "codeagent" : "dsh-acp"
-          const pkg = id === "deepseek" ? "DeepSeek Harness 和 @openma/deepseek-harness-acp"
-            : id === "zcode" ? "Node.js 24+、ZCode 和 zcode-acp-server" : command
-          return { ...toEnvironment(preset, result.installed.includes(id)), command, installPackages: [],
-            instructions: "在目标电脑安装 " + pkg + "，将 " + command + " 加入 PATH，或设置 SMBOT_ACP_" + id.toUpperCase() + " 为可执行文件绝对路径，然后重启 Daemon。" }
+      const posix = os ? os !== "windows" : result.home?.startsWith("/")
+      const environments = ACP_PRESET_IDS.map(id => {
+        const installed = result.installed.includes(id)
+        const missing = result.missing.find(item => item.id === id)
+        const entry = toEnvironment(acpPreset(id)!, installed, missing?.code)
+        const command = posix ? ACP_PRESETS[id].posix : entry.command
+        // 旧 Daemon 对新增预设既不报已安装也不报缺失，不可据此发起安装。
+        if (!installed && !missing) {
+          const upgrade = `这台电脑的 Daemon 未上报 ${entry.name}，请升级 Daemon 后重新检测。`
+          return { ...entry, command, installPackages: [], missing: upgrade, instructions: "" }
         }
-        return preset === null ? null : toEnvironment(preset, result.installed.includes(id), result.missing.find((item) => item.id === id)?.code)
+        if (!posix) return entry
+        return { ...entry, command, installPackages: [],
+          instructions: "在目标电脑安装 " + INSTALL_SPECS[id].posixSetup + "，将 " + command + " 加入 PATH，或设置 SMBOT_ACP_" + id.toUpperCase() + " 为可执行文件绝对路径，然后重启 Daemon。" }
       })
       return {
-        environments: environments.filter((item): item is AcpEnvironment => item !== null),
+        environments,
         ...(result.home === null ? {} : { defaultCwd: result.home }),
       }
     },
 
     async install(hostId, preset) {
-      if (acpPreset(preset) === null) throw new AcpEnvironmentError(ACP_ENV_ERROR.UNKNOWN)
-      if (!INSTALL_SPECS[preset]?.packages.length) throw new AcpEnvironmentError(ACP_ENV_ERROR.NOT_INSTALLABLE)
+      if (!isAcpPresetId(preset)) throw new AcpEnvironmentError(ACP_ENV_ERROR.UNKNOWN)
+      if (!ACP_PRESETS[preset].packages.length) throw new AcpEnvironmentError(ACP_ENV_ERROR.NOT_INSTALLABLE)
       try {
         await channel.install(hostId, preset)
       } catch (error) {

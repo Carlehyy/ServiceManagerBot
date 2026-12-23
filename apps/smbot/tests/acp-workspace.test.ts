@@ -1,6 +1,6 @@
 /**
  * 助手工作区 v3 持久化口径与磁盘读取：归属必填、主机只能是 Daemon、助手必须绑定主机、
- * 预设限三种、每人至多一台默认主机；旧版本（v1 本机/WSL、v2 SSH）一律按无效处理。
+ * 仅接受白名单预设、每人至多一台默认主机；旧版本（v1 本机/WSL、v2 SSH）一律按无效处理。
  * 全部用临时目录里的合成配置。
  */
 import { createHash } from "node:crypto"
@@ -77,15 +77,18 @@ describe("parseWorkspace（v3）", () => {
     }).hosts).toHaveLength(2)
   })
 
-  it("助手：必须绑定已登记的主机，归属与主机一致，预设限三种，工作目录是 Windows 绝对路径", () => {
+  it("助手：必须绑定已登记的主机，归属与主机一致，仅接受白名单预设，工作目录是 Windows 绝对路径", () => {
     const bad = (profile: unknown) => () => parseWorkspace({ version: 3, hosts: [HOST], profiles: [profile] })
     expect(bad({ ...PROFILE, hostId: undefined })).toThrow("必须选择运行主机")
     expect(bad({ ...PROFILE, hostId: "" })).toThrow("必须选择运行主机")
     expect(bad({ ...PROFILE, hostId: "nope" })).toThrow("引用的主机不存在")
     expect(bad({ ...PROFILE, ownerId: 2 })).toThrow("归属账号不一致")
     expect(bad({ ...PROFILE, ownerId: undefined })).toThrow("缺少有效的归属账号")
-    expect(bad({ ...PROFILE, preset: "claude" })).toThrow("ZCode、CodeAgent 或 DeepSeek")
-    expect(bad({ ...PROFILE, preset: undefined })).toThrow("ZCode、CodeAgent 或 DeepSeek")
+    const codex = doc({ profiles: [{ ...PROFILE, preset: "codex" }] })
+    expect(parseWorkspace(JSON.parse(serializeWorkspace(codex)))).toEqual(codex)
+    expect(bad({ ...PROFILE, preset: "codex", command: "other" })).toThrow("无效字段")
+    expect(bad({ ...PROFILE, preset: "claude" })).toThrow("受支持的 ACP 预设")
+    expect(bad({ ...PROFILE, preset: undefined })).toThrow("受支持的 ACP 预设")
     expect(bad({ ...PROFILE, cwd: "relative" })).toThrow("盘符或 UNC")
     expect(bad({ ...PROFILE, cwd: "/srv/work" })).toThrow("盘符或 UNC")
     expect(bad({ ...PROFILE, cwd: "" })).toThrow("不能为空")

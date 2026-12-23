@@ -496,6 +496,9 @@ lines.on("line", (line) => {
   if (SCENARIO === "hang") return
   if (typeof message.method === "string") {
     if (message.method === "initialize") void onInitialize(message)
+    else if (message.method === "session/new" && SCENARIO === "codex_login") {
+      void replyError(message.id, { code: -32000, message: "Authentication required" })
+    }
     else if (message.method === "session/new" && ["preview_models", "digital_employee"].includes(SCENARIO)) {
       void reply(message.id, {
         sessionId: SCENARIO === "digital_employee" ? `${DIGITAL_SESSION_ID}#${++digitalSessions}` : SESSION_ID,

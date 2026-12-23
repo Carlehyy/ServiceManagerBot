@@ -1,3 +1,4 @@
+import { supportsLocalConfig } from '../../../../../smbot/src/agent/acp/presets'
 import { Blocks, Plug } from 'lucide-react'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { EmployeeCatalogContext, catalogKey } from './useEmployeeCatalog'
@@ -10,7 +11,7 @@ import { daemonErrorText, hostAgentConfig, type AcpAgentConfig, type AcpWorkspac
 import type { DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 export function canViewConfig(agent?: DigitalEmployeeAgent | null) {
-  return agent?.shared === false && !!agent.description && agent.description !== 'OpenBot'
+  return agent?.shared === false && supportsLocalConfig(agent.description)
 }
 
 export async function readEmployeeConfig(agent: DigitalEmployeeAgent) {

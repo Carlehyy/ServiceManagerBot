@@ -1,20 +1,14 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { WINDOWS_RUNTIME_IDS, type WindowsRuntimeId } from "./agent-scripts.js"
+import { ACP_PRESETS, ACP_PRESET_IDS, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { buildLaunch, RpcError } from "./rpc.js"
 
-// Only the local account can choose the executable. Never search the project's cwd.
-const commands = {
-  zcode: "zcode-acp-server",
-  codeagent: "codeagent",
-  deepseek: "dsh-acp",
-}
-
-function executable(id: WindowsRuntimeId, env: NodeJS.ProcessEnv) {
+function executable(id: AcpPresetId, env: NodeJS.ProcessEnv) {
+  // 只使用目标账号设置的绝对路径，绝不搜索项目工作目录。
   const override = env["SMBOT_ACP_" + id.toUpperCase()]
   const candidates = override ? [override] : (env.PATH ?? "").split(":")
-    .filter(dir => path.posix.isAbsolute(dir)).map(dir => path.join(dir, commands[id]))
+    .filter(dir => path.posix.isAbsolute(dir)).map(dir => path.join(dir, ACP_PRESETS[id].posix))
   return candidates.find(file => {
     if (!path.posix.isAbsolute(file)) return false
     try {
@@ -24,7 +18,7 @@ function executable(id: WindowsRuntimeId, env: NodeJS.ProcessEnv) {
   })
 }
 
-export function posixLaunch(id: WindowsRuntimeId, env = process.env, desktop?: { shim: () => string; applications: string[] }) {
+export function posixLaunch(id: AcpPresetId, env = process.env, desktop?: { shim: () => string; applications: string[] }) {
   const file = executable(id, env)
   if (!file) throw new RpcError("daemon_spawn_failed", "未找到可执行的 ACP 程序")
   if (desktop && id === "deepseek" && path.basename(file) === "dsh-acp" && !env.DSH_PATH && !env.DSH_ACP_HOST) {
@@ -50,10 +44,10 @@ export function posixLaunch(id: WindowsRuntimeId, env = process.env, desktop?: {
 }
 
 export function inspectPosix(env = process.env) {
-  const installed = WINDOWS_RUNTIME_IDS.filter(id => executable(id, env))
+  const installed = ACP_PRESET_IDS.filter(id => executable(id, env))
   return {
     home: os.homedir(),
     installed,
-    missing: WINDOWS_RUNTIME_IDS.filter(id => !installed.includes(id)).map(id => ({ id, code: null })),
+    missing: ACP_PRESET_IDS.filter(id => !installed.includes(id)).map(id => ({ id, code: null })),
   }
 }

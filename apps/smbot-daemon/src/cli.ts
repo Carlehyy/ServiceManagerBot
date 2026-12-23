@@ -5,6 +5,7 @@
  * 所有面向用户的提示都是中文；失败时给出可执行的下一步，而不是栈。
  */
 import { spawn } from "node:child_process"
+import { ACP_PRESET_IDS } from "../../smbot/src/agent/acp/presets.js"
 import { inspectPosix } from "./posix.js"
 import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs"
 import os from "node:os"
@@ -78,7 +79,7 @@ export const USAGE = `ServiceManagerBot Daemon ${DAEMON_VERSION}
   smbot-daemon.exe uninstall [--yes]
       停止运行并删除本机配置与程序文件
   smbot-daemon.exe doctor
-      检查本机 Node.js、npm 与三种 ACP 运行时的定位结果
+      检查本机 Node.js、npm 与各 ACP 运行时的定位结果
   smbot-daemon.exe version
       打印版本号
 `
@@ -728,7 +729,7 @@ async function runDoctor(context: Resolved): Promise<number> {
   const result = context.platform === "win32" ? await inspectEnvironment(context.runner) : inspectPosix()
   context.out(`用户目录：${result.home ?? "-"}`)
   const installed = new Set(result.installed)
-  for (const id of ["zcode", "codeagent", "deepseek"] as const) {
+  for (const id of ACP_PRESET_IDS) {
     if (installed.has(id)) {
       context.out(`  ${id}: 已安装`)
       continue

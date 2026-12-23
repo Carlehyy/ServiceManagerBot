@@ -2,6 +2,9 @@
  * RPC 解析与启动参数：全部用固定样例断言，不真的启动 PowerShell。
  * 样例的格式与 `apps/smbot/src/agent/acp/windows.ts` 的输出完全一致。
  */
+import { gunzipSync } from "node:zlib"
+import { createRuntimeLauncher } from "../src/streams.js"
+import { silentLogger } from "../src/log.js"
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { describe, expect, it } from "vitest"
@@ -20,22 +23,23 @@ function runtimeOutput(body: string): string {
 
 describe("parseWindowsInspect", () => {
   it("解析 home、已安装与缺失原因码", () => {
-    const stdout = inspectOutput(["C:\\Users\\tester", "zcode:ok", "codeagent:missing:app", "deepseek:missing:desktop"].join("\r\n"))
+    const stdout = inspectOutput(["C:\\Users\\tester", "zcode:ok", "codeagent:missing:app", "deepseek:missing:desktop", "codex:missing:package"].join("\r\n"))
     expect(parseWindowsInspect(stdout)).toEqual({
       home: "C:\\Users\\tester",
       installed: ["zcode"],
       missing: [
         { id: "codeagent", code: "app" },
         { id: "deepseek", code: "desktop" },
+        { id: "codex", code: "package" },
       ],
     })
   })
 
   it("未知缺失原因码向前兼容为 null", () => {
-    const stdout = inspectOutput(["C:\\Users\\tester", "zcode:missing:whatever", "codeagent:ok", "deepseek:ok"].join("\r\n"))
+    const stdout = inspectOutput(["C:\\Users\\tester", "zcode:missing:whatever", "codeagent:ok", "deepseek:ok", "codex:ok"].join("\r\n"))
     expect(parseWindowsInspect(stdout)).toEqual({
       home: "C:\\Users\\tester",
-      installed: ["codeagent", "deepseek"],
+      installed: ["codeagent", "deepseek", "codex"],
       missing: [{ id: "zcode", code: null }],
     })
   })
@@ -43,11 +47,11 @@ describe("parseWindowsInspect", () => {
   it("marker 缺失、行数不符或非法行都判为解析失败", () => {
     expect(parseWindowsInspect("no marker")).toBeNull()
     expect(parseWindowsInspect(inspectOutput(["C:\\Users\\tester", "zcode:ok"].join("\r\n")))).toBeNull()
-    expect(parseWindowsInspect(inspectOutput(["C:\\Users\\tester", "zcode:OK", "codeagent:ok", "deepseek:ok"].join("\r\n")))).toBeNull()
+    expect(parseWindowsInspect(inspectOutput(["C:\\Users\\tester", "zcode:OK", "codeagent:ok", "deepseek:ok", "codex:ok"].join("\r\n")))).toBeNull()
   })
 
   it("home 不是 Windows 绝对路径时为 null，但已安装列表仍可读", () => {
-    const stdout = inspectOutput(["/home/tester", "zcode:ok", "codeagent:ok", "deepseek:ok"].join("\r\n"))
+    const stdout = inspectOutput(["/home/tester", "zcode:ok", "codeagent:ok", "deepseek:ok", "codex:ok"].join("\r\n"))
     expect(parseWindowsInspect(stdout)?.home).toBeNull()
   })
 })
@@ -261,5 +265,33 @@ describe("createSpawnRunner", () => {
     expect(calls.map((call) => call.file)).toEqual(["powershell.exe", "taskkill"])
     children[1]?.emit("close", 0)
     expect(children[0]?.signals).toEqual(["SIGKILL"])
+  })
+})
+
+describe("Windows Codex", () => {
+  it("32 个并发冷启动合并定位，失败不缓存，成功后每个会话独立", async () => {
+    const node = String.raw`C:\Program Files\nodejs\node.exe`
+    const entry = String.raw`C:\npm\node_modules\@agentclientprotocol\codex-acp\dist\index.js`
+    let calls = 0
+    const launch = createRuntimeLauncher({
+      platform: "win32", log: silentLogger, home: "unused",
+      runner: async request => {
+        const source = request.env.SMBOT_ACP_GZIP
+          ? gunzipSync(Buffer.from(request.env.SMBOT_ACP_GZIP, "base64")).toString()
+          : Buffer.from(request.args.at(-1)!, "base64").toString("utf16le")
+        expect(source).toContain(String.raw`@agentclientprotocol\codex-acp\dist\index.js`)
+        const stdout = runtimeOutput(++calls === 1 ? "missing=package" : "file=" + node + "\narg=" + entry)
+        return { code: 0, stdout, stderrBytes: 0, timedOut: false, overflowed: false }
+      },
+    })
+    const burst = () => Array.from({ length: 32 }, () => launch("codex"))
+    expect((await Promise.allSettled(burst())).every(item => item.status === "rejected")).toBe(true)
+    expect(calls).toBe(1)
+    const launches = await Promise.all(burst())
+    expect(calls).toBe(2)
+    expect(launches[0]).toEqual({ file: node, args: [entry], env: {} })
+    expect(launches[1]?.args).not.toBe(launches[0]?.args)
+    await launch("codex")
+    expect(calls).toBe(3)
   })
 })

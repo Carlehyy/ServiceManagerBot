@@ -16,8 +16,8 @@ it('只使用本人工作区里的电脑、预设和当前版本', async () => {
   expect(hostAgentConfig).toHaveBeenCalledWith('r1', 'pc', 'zcode')
 })
 
-it('共享、未知归属或 OpenBot 不展示入口也不发起读取', async () => {
-  for (const patch of [{ shared: true }, { shared: undefined }, { description: 'OpenBot' }]) {
+it('共享、未知归属或无本机配置能力的助手 不展示入口也不发起读取', async () => {
+  for (const patch of [{ shared: true }, { shared: undefined }, { description: 'OpenBot' }, { description: 'codex' }]) {
     const other = { ...agent, ...patch }
     expect(canViewConfig(other)).toBe(false)
     await expect(readEmployeeConfig(other)).rejects.toThrow()

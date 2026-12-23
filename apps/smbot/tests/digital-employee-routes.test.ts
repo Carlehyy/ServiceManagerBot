@@ -1203,6 +1203,88 @@ describe("数字员工路由：名册与共享助手", () => {
     } finally { await f.close() }
   })
 
+  it("Codex 满载时保留本轮并提示稍后重试，不泄漏内部错误", async () => {
+    const f = await start({ agent: makeAgent(OWNER.id, { profile: { preset: "codex" } as never }) })
+    try {
+      f.connection.initialize = async () => { throw new AcpError("acp_host_busy") }
+      const id = await f.createConversation()
+      await f.post(CONVERSATIONS + "/" + id + "/messages", { clientMessageId: "codex-busy", text: "测试" })
+      await f.waitForRun(id)
+      expect(f.store.messages(id).at(-1)).toMatchObject({ status: "failed", content: "这台电脑上的会话已满，请稍后重试" })
+      expect(f.connection.prompts).toHaveLength(0)
+      expect(f.runtime.leases.size).toBe(0)
+    } finally { await f.close() }
+  })
+
+  it("Codex 并发归还优先淘汰最久未用的空闲连接，下一轮不必反复冷启动", async () => {
+    const idle = new FakeConnection()
+    const batch = [new FakeConnection(), new FakeConnection()]
+    const gates = batch.map(conn => {
+      const gate = hangingScript()
+      conn.script = gate.script
+      return gate
+    })
+    const f = await start({
+      agent: makeAgent(OWNER.id, { profile: { preset: "codex" } as never }),
+      connections: [idle, ...batch], runtimeOptions: { maxLeases: 2 },
+    })
+    const send = async (id: string, text: string) => {
+      const res = await f.post(CONVERSATIONS + "/" + id + "/messages", { clientMessageId: "batch-" + text, text })
+      expect(res.statusCode).toBe(200)
+    }
+    try {
+      const old = await f.createConversation()
+      await send(old, "previous")
+      await f.waitForRun(old)
+      const ids = await Promise.all(batch.map((_, i) => f.createConversation(f.agent.id, "batch " + i)))
+      await Promise.all(ids.map(id => send(id, "first")))
+      await Promise.all(gates.map(g => g.started))
+      for (const g of gates) g.release()
+      await Promise.all(ids.map(f.waitForRun))
+      expect(idle.closed).toBe(true)
+      for (const conn of batch) conn.script = async () => ({ text: "完成", stopReason: "end_turn" })
+      await Promise.all(ids.map(id => send(id, "second")))
+      await Promise.all(ids.map(f.waitForRun))
+      for (const conn of batch) expect(conn.prompts).toEqual(["first", "second"])
+    } finally {
+      for (const g of gates) g.release()
+      await f.close()
+    }
+  })
+
+  it("Codex 32 个会话同时完成后只保留限额内的连接，重放不重复执行", async () => {
+    const tasks = Array.from({ length: 32 }, () => {
+      const state = hangingScript()
+      const connection = new FakeConnection()
+      connection.script = state.script
+      return { state, connection }
+    })
+    const f = await start({
+      agent: makeAgent(OWNER.id, { profile: { preset: "codex" } as never }),
+      connections: tasks.map(item => item.connection), runtimeOptions: { maxLeases: 8 },
+    })
+    try {
+      const ids = await Promise.all(tasks.map((_, i) => f.createConversation(f.agent.id, "Codex " + i)))
+      await Promise.all(ids.map(async (id, i) => {
+        const url = CONVERSATIONS + "/" + id + "/messages"
+        const body = { clientMessageId: "codex-load-" + i, text: "问题" + i }
+        expect((await f.post(url, body)).statusCode).toBe(200)
+        expect((await f.post(url, body)).statusCode).toBe(200)
+      }))
+      await Promise.all(tasks.map(t => t.state.started))
+      expect(f.runtime.runs.size).toBe(ids.length)
+      for (const t of tasks) t.state.release()
+      await Promise.all(ids.map(f.waitForRun))
+      expect(f.runtime.leases.size).toBe(8)
+      expect(tasks.filter(t => t.connection.alive)).toHaveLength(8)
+      expect(tasks.every(t => t.connection.prompts.length === 1)).toBe(true)
+      for (const id of ids) expect(f.store.messages(id).at(-1)?.status).toBe("complete")
+    } finally {
+      for (const t of tasks) t.state.release()
+      await f.close()
+    }
+  })
+
   it("同一成员跨越原个人和全局上限，并发运行六个会话，重放请求不会启动第二轮", async () => {
     const tasks = Array.from({ length: 6 }, () => {
       const state = hangingScript()

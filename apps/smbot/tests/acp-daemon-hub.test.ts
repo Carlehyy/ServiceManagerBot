@@ -622,6 +622,32 @@ describe("流", () => {
     daemon.close()
   })
 
+  it("四台电脑并行承载 128 条 Codex 流，单机满载后取消并补位，其他节点不受影响", { timeout: 30_000 }, async () => {
+    const nodes: PairedDaemon[] = []
+    try {
+      for (let i = 0; i < 4; i++) nodes.push(await pairDaemon(h, { streamMode: "hold" }))
+      const exited = recordingSink()
+      const open = (id: string) => h.hub.openStream(id, { preset: "codex", cwd: h.dir }, exited.sink)!
+      const streams = nodes.map(({ nodeId }) => Array.from({ length: DAEMON_MAX_STREAMS }, () => open(nodeId)))
+      await Promise.all(nodes.map(({ daemon }) => waitUntil(() => streamOpenFrames(daemon).length === DAEMON_MAX_STREAMS)))
+      for (const { nodeId, daemon } of nodes) {
+        expect(streamOpenFrames(daemon).every(f => f.preset === "codex")).toBe(true)
+        expect(() => open(nodeId)).toThrow(DAEMON_RPC_ERROR.HOST_BUSY)
+      }
+      streams[0]![0]!.kill()
+      const first = nodes[0]!
+      await waitUntil(() => !h.hub.isFull(first.nodeId))
+      expect(nodes.slice(1).every(n => h.hub.isFull(n.nodeId))).toBe(true)
+      streams[0]![0] = open(first.nodeId)
+      expect(h.hub.isFull(first.nodeId)).toBe(true)
+      for (const stream of streams.flat()) stream.kill()
+      await waitUntil(() => exited.exits.length === nodes.length * DAEMON_MAX_STREAMS + 1)
+      for (const { nodeId } of nodes) {
+        for (let i = 0; i < DAEMON_MAX_STREAMS; i++) expect(open(nodeId)).toBeTruthy()
+      }
+    } finally { for (const { daemon } of nodes) daemon.close() }
+  })
+
   it("单节点最多 32 条流，第 33 条给出可区分的 daemon_host_busy", { timeout: 60_000 }, async () => {
     const { daemon, nodeId } = await pairDaemon(h, { streamMode: "hold" })
     const transports: AcpTransport[] = []

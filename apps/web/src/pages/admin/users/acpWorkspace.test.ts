@@ -90,6 +90,7 @@ const WORKSPACE: AcpWorkspaceView = {
     { id: 'zcode', name: 'ZCode', remote: true, installed: true },
     { id: 'codeagent', name: 'CodeAgent 3.x', remote: true, installed: true },
     { id: 'deepseek', name: 'DeepSeek', remote: true, installed: true },
+    { id: 'codex', name: 'Codex', remote: true, installed: true },
     { id: 'claude', name: 'Claude Code', remote: true, installed: true },
   ],
   daemon: DAEMON,
@@ -158,11 +159,11 @@ describe('助手表单', () => {
 })
 
 describe('固定 Agent 与电脑环境', () => {
-  it('只提供 ZCode、CodeAgent3.x、DeepSeek，其他预设和空电脑均不可选', () => {
-    expect(ACP_AGENT_PRESETS.map(item => item.id)).toEqual(['zcode', 'codeagent', 'deepseek'])
+  it('提供四种 ACP 助手，其他预设和空电脑均不可选', () => {
+    expect(ACP_AGENT_PRESETS.map(item => item.id)).toEqual(['zcode', 'codeagent', 'deepseek', 'codex'])
     expect(presetsForHost(WORKSPACE.presets, '').map(item => item.id)).toEqual([])
     expect(presetsForHost(WORKSPACE.presets, 'dev').map(item => [item.id, item.name])).toEqual([
-      ['zcode', 'ZCode'], ['codeagent', 'CodeAgent3.x'], ['deepseek', 'DeepSeek'],
+      ['zcode', 'ZCode'], ['codeagent', 'CodeAgent3.x'], ['deepseek', 'DeepSeek'], ['codex', 'Codex'],
     ])
     expect(presetsForHost([{ id: 'zcode', name: 'ZCode', remote: false, installed: true }], 'dev')).toEqual([])
   })

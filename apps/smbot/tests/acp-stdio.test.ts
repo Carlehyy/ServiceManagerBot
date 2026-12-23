@@ -536,6 +536,12 @@ describe("ACP stdio：elicitation 表单往返", () => {
 })
 
 describe("ACP stdio：错误映射", () => {
+  it("Codex 建会话时没有附加 data 的认证失败仍引导登录", async () => {
+    const { conn } = open("codex_login")
+    await conn.initialize(NEVER)
+    expect(await failure(conn.newSession(NEVER))).toMatchObject({ code: ACP_ERROR.AUTH_REQUIRED, accepted: false })
+  })
+
   it("agent 要求登录时返回 acp_auth_required，错误信息不含 agent 原文", async () => {
     const { conn } = open("auth_required")
     const error = await failure(conn.initialize(NEVER))

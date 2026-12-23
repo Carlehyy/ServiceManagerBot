@@ -13,7 +13,7 @@ import { AcpSecretStore, hasWelinkIdentity, validateWelinkIdentity, withoutWelin
 import { AcpError, ACP_ERROR, type AcpConnection } from "../agent/acp/stdio.js"
 import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, type AcpHost, type AcpProfile, type WorkspaceData, type WorkspaceSnapshot } from "../agent/acp/workspace.js"
 import { commitWorkspace } from "../agent/acp/workspace-commit.js"
-import { DAEMON_UNAVAILABLE_INFO, type AcpDaemonInfo, type AcpDaemonService, type AcpNodeView } from "../agent/acp/daemon-service.js"
+import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE, DAEMON_UNAVAILABLE_INFO, type AcpDaemonInfo, type AcpDaemonService, type AcpNodeView } from "../agent/acp/daemon-service.js"
 import { recordAdminAudit } from "./audit.js"
 import { ACP_LOGIN_REQUIRED, ACP_PASSWORD_CHANGE_REQUIRED, AcpScopeError, acpAccess, canAccess, creationOwner, type AcpOperator } from "./acp-access.js"
 import type { AdminDeps } from "./routes.js"
@@ -408,6 +408,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
       audit(req, operator.label, "acp-test", true, `助手 ${id} 连接成功`)
       return { ok: true, models: connection.models.slice(0, 100) }
     } catch (error) {
+      if (error instanceof AcpError && error.code === ACP_HOST_BUSY) return reject(429, ACP_HOST_BUSY_MESSAGE)
       return reject(502, testError(error))
     } finally {
       connection?.close()

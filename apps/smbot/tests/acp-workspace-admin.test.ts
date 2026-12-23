@@ -17,7 +17,7 @@ import { readAdminAudit } from "../src/admin/audit.js"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { DAEMON_UNAVAILABLE_INFO } from "../src/agent/acp/daemon-service.js"
-import { DAEMON_CLOSE } from "../src/agent/acp/daemon-protocol.js"
+import { DAEMON_CLOSE, DAEMON_MAX_STREAMS } from "../src/agent/acp/daemon-protocol.js"
 import { AcpRegistry } from "../src/agent/acp/registry.js"
 import { ACP_SECRETS_FILE, ACP_SECRETS_KEY_FILE } from "../src/agent/acp/secrets.js"
 import { ACP_ERROR } from "../src/agent/acp/stdio.js"
@@ -200,7 +200,7 @@ describe("身份与可见范围", () => {
     expect(admin.statusCode).toBe(200)
     expect(admin.json()).toMatchObject({ status: "ready", agentRegistryStatus: "ready" })
     expect(admin.json().profiles.map((p: { id: string; welinkConfigured: boolean }) => [p.id, p.welinkConfigured])).toEqual([["helper", false], ["other-helper", false]])
-    expect(admin.json().presets.map((p: { id: string }) => p.id)).toEqual(["zcode", "codeagent", "deepseek"])
+    expect(admin.json().presets.map((p: { id: string }) => p.id)).toEqual(["zcode", "codeagent", "deepseek", "codex"])
     expect(admin.json().agents).toEqual([{ id: "helper", name: "成员助手" }, { id: "other-helper", name: "他人助手" }])
     expect(admin.json()).not.toHaveProperty("defaultCwd")
     const member = await w.get(w.member)
@@ -725,6 +725,25 @@ describe("连接测试", () => {
     const response = await w.post(w.member, URL_TEST, { revision: await currentRevision(w), agentId: "helper" })
     expect(response.statusCode).toBe(502)
     expect(response.json()).toEqual({ ok: false, error: HOST_OFFLINE })
+  })
+
+  it("目标电脑满载时连接测试返回 429，释放后可以重试", async () => {
+    const w = await setup({ daemon: true })
+    w.seed()
+    const { fake } = await w.pair("pc-a", w.memberId, { streamMode: "hold" })
+    const agent = w.registry.catalog().agents.get("helper")!
+    const connections = Array.from({ length: DAEMON_MAX_STREAMS }, () => w.registry.open(agent)!)
+    try {
+      const body = { revision: await currentRevision(w), agentId: "helper" }
+      const busy = await w.post(w.member, URL_TEST, body)
+      expect(busy.statusCode).toBe(429)
+      expect(busy.json().error).toContain("会话已满")
+      connections[0]!.close()
+      await waitUntil(() => !w.daemon!.service.hub!.isFull(fake.welcome!.nodeId))
+      const next = w.registry.open(agent)!
+      expect(next.alive).toBe(true)
+      next.close()
+    } finally { for (const connection of connections) connection.close() }
   })
 
   it("电脑在线时经 Daemon 启动 agent 并完成 ACP 握手", { timeout: 30_000 }, async () => {

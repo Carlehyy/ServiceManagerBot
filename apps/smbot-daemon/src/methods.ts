@@ -8,6 +8,7 @@
  * 每个方法带自己的处理超时：超时回 daemon_timeout，迟到的结果与异常都丢弃——
  * 客户端已经回过一帧，不能再补第二帧。
  */
+import { ACP_PRESETS, ACP_PRESET_IDS } from "../../smbot/src/agent/acp/presets.js"
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
 import { createOpenBotRpc } from "./openbot.js"
@@ -17,10 +18,10 @@ import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
 import type { Logger } from "./log.js"
 import { INSPECT_TIMEOUT_MS, INSTALL_TIMEOUT_MS, RpcError, inspectEnvironment, installPackages, type CommandRunner } from "./rpc.js"
 
-/** 可自动安装的预设 → npm 包清单；与平台 `INSTALL_SPECS` 里非空的条目保持一致。 */
-export const INSTALLABLE_PRESETS: Readonly<Record<string, readonly string[]>> = {
-  deepseek: ["@openma/deepseek-harness-acp"],
-}
+/** 兼容 client.ts 的导出，安装包只从三端共享的预设白名单取得。 */
+export const INSTALLABLE_PRESETS: Readonly<Record<string, readonly string[]>> = Object.freeze(Object.fromEntries(
+  ACP_PRESET_IDS.filter(id => ACP_PRESETS[id].packages.length).map(id => [id, ACP_PRESETS[id].packages]),
+))
 
 /**
  * inspect / install 自己按 PowerShell 请求的超时收尾（超时还要结束整棵进程树）。
@@ -101,9 +102,8 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
       handle: async (params) => {
         if (options.posix) throw new RpcError(DAEMON_RPC_ERROR.NOT_SUPPORTED, "请在本机安装 ACP 程序")
         const preset = isRecord(params) && typeof params.preset === "string" ? params.preset : ""
-        // 只认登记表自己的键：`constructor` 这类原型链上的名字不能被当成预设。
-        const packages = Object.prototype.hasOwnProperty.call(INSTALLABLE_PRESETS, preset) ? INSTALLABLE_PRESETS[preset] : undefined
-        if (packages === undefined) throw new RpcError(DAEMON_RPC_ERROR.NOT_ALLOWED, "该预设没有可自动安装的 npm 包")
+        const packages = Object.hasOwn(INSTALLABLE_PRESETS, preset) ? INSTALLABLE_PRESETS[preset] : undefined
+        if (!packages?.length) throw new RpcError(DAEMON_RPC_ERROR.NOT_ALLOWED, "该预设没有可自动安装的 npm 包")
         return installPackages(options.runner, packages)
       },
     },

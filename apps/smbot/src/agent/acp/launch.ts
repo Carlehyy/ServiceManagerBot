@@ -1,7 +1,8 @@
 /**
- * ACP 预设与会话参数校验：只允许 zcode、CodeAgent 3.x、DeepSeek 三种预设，且只经目标机上的 Daemon 运行。
+ * ACP 预设与会话参数校验：只允许已登记的预设，且只经目标机上的 Daemon 运行。
  * 本模块只校验、不执行：agent 进程由目标机上的 Daemon 启动（见 daemon-hub.ts 与 daemon-service.ts），cwd/model 只经 ACP session/new 传递。
  */
+import { ACP_PRESETS, ACP_PRESET_IDS } from "./presets.js"
 import type { AcpSessionOptions } from "./stdio.js"
 
 /** 使用 Daemon 协议中的操作系统名称。 */
@@ -43,16 +44,12 @@ export interface AcpPresetInfo { id: string; name: string; remote: true; install
 /** 常见模型名允许 provider/model、llama3:8b 与 CodeAgent 模型名中的括号。 */
 export const ACP_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/()\\+-]{0,199}$/
 
-const PRESETS: readonly AcpPresetSpec[] = [
-  { id: "zcode", name: "ZCode", remote: true },
-  { id: "codeagent", name: "CodeAgent 3.x", remote: true },
-  { id: "deepseek", name: "DeepSeek", remote: true },
-]
+const PRESETS: readonly AcpPresetSpec[] = ACP_PRESET_IDS.map(id => ({ id, name: ACP_PRESETS[id].name, remote: true }))
 const PRESET_BY_ID = new Map(PRESETS.map(preset => [preset.id, preset] as const))
 
 export function acpPreset(id: string): AcpPresetSpec | null { return PRESET_BY_ID.get(id) ?? null }
 
-export function acpPresetIds(): readonly string[] { return PRESETS.map(preset => preset.id) }
+export function acpPresetIds(): readonly string[] { return ACP_PRESET_IDS }
 
 /** 安装状态必须按主机的环境检测给出，服务本机是否安装无关。 */
 export function acpPresets(): AcpPresetInfo[] {

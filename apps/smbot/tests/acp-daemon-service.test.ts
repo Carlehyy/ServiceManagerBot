@@ -513,14 +513,14 @@ describe("环境检测与安装", () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it("inspect 透传 Daemon 的原始事实，环境层映射成三种预设的安装状态", { timeout: 30_000 }, async () => {
+  it("inspect 透传 Daemon 的原始事实，环境层映射成四种预设的安装状态", { timeout: 30_000 }, async () => {
     expect(await h.service.inspect(hostId)).toEqual({
       home: "C:\\Users\\Test", installed: ["zcode"], missing: [{ id: "deepseek", code: "desktop" }],
     })
     const environments = await createAcpEnvironments(h.service).inspect(hostId)
     expect(environments.defaultCwd).toBe("C:\\Users\\Test")
     expect(environments.environments.map((item) => [item.id, item.installed])).toEqual([
-      ["zcode", true], ["codeagent", false], ["deepseek", false],
+      ["zcode", true], ["codeagent", false], ["deepseek", false], ["codex", false],
     ])
     expect(environments.environments.find((item) => item.id === "deepseek")?.missing).toContain("DeepSeek Harness 桌面端")
     expect(rpcCalls.at(-1)).toEqual({ method: "inspect", params: {} })

@@ -8,6 +8,20 @@ import { listDirs } from "../src/dirs.js"
 import { parseDirectoryPage } from "../../smbot/src/agent/acp/directories.js"
 
 describe("POSIX 目标机", () => {
+  it.skipIf(process.platform === "win32")("Codex 只检测适配器，普通 codex CLI 和相对路径不可用", () => {
+    const root = mkdtempSync(join(tmpdir(), "codex-test-"))
+    try {
+      const env = { PATH: root }
+      symlinkSync(process.execPath, join(root, "codex"))
+      expect(inspectPosix(env).installed).toEqual([])
+      const file = join(root, "codex-acp")
+      symlinkSync(process.execPath, file)
+      expect(inspectPosix(env).installed).toEqual(["codex"])
+      expect(posixLaunch("codex", env)).toEqual({ file, args: [], env: {} })
+      expect(() => posixLaunch("codex", { ...env, SMBOT_ACP_CODEX: "./codex" })).toThrow()
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it.skipIf(process.platform === "win32")("传递本地模型列表并拒绝空项与命令行选项", () => {
     const env = { SMBOT_ACP_DEEPSEEK: process.execPath, DSH_ACP_MODELS: "model-a, model-b,model-a" }
     expect(posixLaunch("deepseek", env).args).toEqual(["--models", "model-a,model-b"])

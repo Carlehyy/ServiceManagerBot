@@ -1,3 +1,8 @@
+import { ACP_PRESETS, ACP_PRESET_IDS } from '../../../../../smbot/src/agent/acp/presets'
+
+const names = ACP_PRESET_IDS.map(id => ACP_PRESETS[id].name).join('、')
+const installers = ACP_PRESET_IDS.filter(id => ACP_PRESETS[id].packages.length).map(id => ACP_PRESETS[id].name).join('、')
+
 export interface EmployeeSetupWorkspace {
   hosts: { id: string }[]
   profiles: { id: string; shared?: boolean }[]
@@ -47,7 +52,7 @@ export function employeeSetupGuide(workspace: EmployeeSetupWorkspace): EmployeeS
         ? { id: 'computer', title: '接入你的电脑', description: '电脑已登记，但目前都未连接；确认电脑已开机且 Daemon 正在运行', status: 'pending', action: 'computers', actionLabel: '查看电脑' }
       : { id: 'computer', title: '接入你的电脑', description: '电脑已连接，可以继续准备 Agent', status: 'complete', action: 'computers', actionLabel: '查看电脑' }
   const agent: EmployeeSetupStep = !agentPrepared
-    ? { id: 'agent', title: '准备 Agent', description: '检测 ZCode、CodeAgent 3.x 或 DeepSeek；Windows 上的 DeepSeek 支持一键安装。也可在「我的电脑」连接 OpenBot，自动同步 Bot', status: 'not_started', action: ownedHosts.length ? 'computers' : null, actionLabel: ownedHosts.length ? '去环境检测' : undefined }
+    ? { id: 'agent', title: '准备 Agent', description: `检测 ${names}。Windows 支持一键安装 ${installers} 的适配器。也可在「我的电脑」连接 OpenBot，自动同步 Bot`, status: 'not_started', action: ownedHosts.length ? 'computers' : null, actionLabel: ownedHosts.length ? '去环境检测' : undefined }
     : { id: 'agent', title: '准备 Agent', description: '已登记 Agent，可以创建助手', status: 'complete', action: 'new', actionLabel: '新增助手' }
   const assistant: EmployeeSetupStep = !assistantReady
     ? { id: 'assistant', title: '新建并启用助手', description: validAgents.length ? '启用一个已登记助手后，就能开始对话' : '选择电脑和 Agent，填写工作目录并测试连接。已同步的 Bot 可直接在「我的助手」启用', status: 'not_started', action: validAgents.length ? 'assistants' : 'new', actionLabel: validAgents.length ? '去启用' : '新增助手' }

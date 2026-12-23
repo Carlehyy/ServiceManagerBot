@@ -4,7 +4,7 @@
 
 本手册覆盖开发自测、迁移、现网切换准备和 Python 回退。这里记录的是操作约定，不代表候选版本已发布；现网版本和连接状态以实际核对为准。未经批准的维护窗口，不改动 `3111` 或其网关连接。上一版 SSH 方式的隔离实测记录随该方式下线一并作废；本次 Daemon 改造已完成同一台电脑上的真机验收，已执行的范围与结果记在 `docs/architecture/local-acp.md` 第 13 节；本手册只写操作步骤与判据，现网切换与跨电脑验收的实际命令、时间和结果由执行人另记入发布记录。
 
-> 本期在 ACP-only 基础上改为「目标机用户级 Daemon 主动连接平台」：助手由目标电脑上的 `smbot-daemon` 在本地拉起，经平台独立接入监听上的双向 WebSocket 通道执行；平台不再登录任何主机，SSH 远程主机方式整体下线。第一版只支持 Windows 10/11 目标机，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。电脑只能经配对添加，本机、WSL、其他预设与旧私有启动器须通过专用迁移退役。旧 TS Pi/模型配置、定时任务、消息监听、旧 FAQ 工作台与自动修复保持下线；即时 `/推送`、角色派发 MCP 与独立消息推送面保留。每助手 WeLink AK/SK 只做加密登记，本期不接新的 WeLink 收发。上一稳定候选是 1.0.0-rc.3。
+> 本期在 ACP-only 基础上改为「目标机用户级 Daemon 主动连接平台」：助手由目标电脑上的 `smbot-daemon` 在本地拉起，经平台独立接入监听上的双向 WebSocket 通道执行；平台不再登录任何主机，SSH 远程主机方式整体下线。现行 ACP 白名单包括 ZCode、CodeAgent 3.x、DeepSeek、Codex。电脑只能经配对添加，本机、WSL、其他预设与旧私有启动器须通过专用迁移退役。旧 TS Pi/模型配置、定时任务、消息监听、旧 FAQ 工作台与自动修复保持下线；即时 `/推送`、角色派发 MCP 与独立消息推送面保留。每助手 WeLink AK/SK 只做加密登记，本期不接新的 WeLink 收发。上一稳定候选是 1.0.0-rc.3。
 
 ## 云端 Docker 实例
 
@@ -258,7 +258,7 @@ node dist/smbot/agent/acp/migrate-cli.js --base-dir "<运行目录>" --apply
 
 迁移范围必须逐项核对：
 
-- **退役并删除登记**：v2 的 SSH 主机与绑定其上的助手、没有主机的助手、三种白名单之外的预设，以及旧 `acp-agents.json` 私有启动器。删除指向这些助手 ID 的消息侧角色 `agentId` 引用，不自动改绑其他助手。
+- **退役并删除登记**：v2 的 SSH 主机与绑定其上的助手、没有主机的助手、白名单之外的预设，以及旧 `acp-agents.json` 私有启动器。删除指向这些助手 ID 的消息侧角色 `agentId` 引用，不自动改绑其他助手。
 - **SSH 材料移出配置目录**：`acp-ssh/` 整体改名移入本次备份目录，不直接删除（回滚旧版时还能用）；留在配置目录里对新版没有任何作用。
 - **精确清理 ACP 会话**：删除上述退役或失效助手的可恢复 ACP 会话映射 / 运行态记录，防止同名 ID 重建后续用旧会话。
 - **明确保留**：聊天消息、问答和会话业务历史、知识库、用户项目目录及其内容不因本次迁移删除；目标机 CLI 不卸载，目标机工作目录不清空。不得用删除整份业务 SQLite、清空聊天记录或删除项目目录代替精确迁移。
@@ -286,7 +286,7 @@ npm run build
 - `/推送` 预览→确认流：未授权收件人拒绝文案不含内部细节；确认时已撤权则不发送。
 - 已准入但未开通/未绑定 ACP：固定提示一次（见 `docs/architecture/local-acp.md` 4.3 节），无表情、无业务问答记录；`/定时`、`/监听`、`/autofix` 回固定下线文案，不触发任何执行。
 - 保存策略：缺 revision 400、旧 revision 409、畸形 400 整体不落盘；`access_policy` 不能经 `PUT /api/admin/config` 写入；旧字段（`scheduled`/`schedule`/`tools`/`workspace`）读取兼容、保存后落盘为清理后的 canonical 形态。
-- Daemon ACP、账号归属与绑定：`npx vitest run apps/smbot/tests/acp-daemon-smoke.test.ts apps/smbot/tests/acp-daemon-config.test.ts apps/smbot/tests/acp-environment-admin.test.ts apps/smbot/tests/acp-workspace-admin.test.ts apps/smbot/tests/acp-migration.test.ts apps/smbot/tests/acp-access-policy.test.ts apps/smbot/tests/acp-secrets.test.ts apps/smbot/tests/acp-workspace-journal.test.ts apps/smbot/tests/acp-directories.test.ts apps/smbot/tests/acp-directories-admin.test.ts apps/smbot/tests/acp-daemon-admin.test.ts`，另跑 `npx vitest run apps/smbot-daemon/tests`；前端目录浏览用 `npx vitest run apps/web/src/pages/admin/users/acpDirectoryBrowser.test.ts apps/web/src/pages/admin/users/acpCwdInput.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.test.ts apps/web/src/pages/admin/users/acpSetupDialog.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.render.test.ts`。只用临时目录与合成数据，不连接真实电脑；覆盖三预设白名单、`kind=daemon` / `os=windows` 校验、配对码格式与配额、令牌只存哈希、单连接替代与撤销后令牌失效、安装命令拼装、环境检测 / 安装与目录浏览的 RPC 错误映射、成员 / 管理员资源边界、共享角色仅管理员资源。全量 `npm test` 另覆盖团队账号管理和消息路由回归。
+- Daemon ACP、账号归属与绑定：`npx vitest run apps/smbot/tests/acp-daemon-smoke.test.ts apps/smbot/tests/acp-daemon-config.test.ts apps/smbot/tests/acp-environment-admin.test.ts apps/smbot/tests/acp-workspace-admin.test.ts apps/smbot/tests/acp-migration.test.ts apps/smbot/tests/acp-access-policy.test.ts apps/smbot/tests/acp-secrets.test.ts apps/smbot/tests/acp-workspace-journal.test.ts apps/smbot/tests/acp-directories.test.ts apps/smbot/tests/acp-directories-admin.test.ts apps/smbot/tests/acp-daemon-admin.test.ts`，另跑 `npx vitest run apps/smbot-daemon/tests`；前端目录浏览用 `npx vitest run apps/web/src/pages/admin/users/acpDirectoryBrowser.test.ts apps/web/src/pages/admin/users/acpCwdInput.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.test.ts apps/web/src/pages/admin/users/acpSetupDialog.render.test.ts apps/web/src/pages/admin/users/acpWorkspace.render.test.ts`。只用临时目录与合成数据，不连接真实电脑；覆盖四预设白名单、`kind=daemon` / `os=windows` 校验、配对码格式与配额、令牌只存哈希、单连接替代与撤销后令牌失效、安装命令拼装、环境检测 / 安装与目录浏览的 RPC 错误映射、成员 / 管理员资源边界、共享角色仅管理员资源。全量 `npm test` 另覆盖团队账号管理和消息路由回归。
 - WeLink 密文与交互边界：核对每助手一组 AK/SK、成对改绑、AES-256-GCM、Windows DPAPI CurrentUser 主密钥保护、接口无回显、工作区 / 密文两文件事务；本期没有新 WeLink 收发。界面验收分别点击 Switch 启用与停用，确认两个方向都有确认对话框；「测试连接」是独立 Dialog，协议轨迹只含 ACP `initialize` / `session/new`，不得出现 `session/prompt`，也不改变启用状态。
 - ACP v2 → v3 迁移：使用合成 v2 工作区（SSH 主机与助手）、旧私有登记、`acp-ssh/` 材料目录、角色引用、ACP 映射、聊天业务历史与项目文件，核对 SSH 主机与助手精确退役、`acp-ssh/` 整体移入备份、角色引用清除，以及业务历史和项目内容未删除。实际预览和写入使用前文 `migrate-cli.js` 命令，未加 `--apply` 时确认运行态未改动。
 - MCP 消息通道：`npx vitest run apps/smbot/tests/mcp.test.ts`（令牌、限流、授权链与审计，不连网关）。
@@ -328,7 +328,9 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 - **令牌与撤销**：配对成功时下发 32 字节节点令牌，平台只存 SHA-256；之后每次连接走 `Authorization: Bearer`。撤销或重新配对会让「配对代次」+1 并轮换令牌，旧令牌立即失效、助手指纹随之变化，旧会话不复活。同一台电脑只保留一条连接，新连接以 4002 替代旧连接。
 - **Windows 实际启动**：Agent 由目标机上的 Daemon 按预设定位原生入口后拉起；平台本机不启动 Agent 进程，接入证书也全由 Node 签发（本机唯一的子进程调用是用 PowerShell 调 DPAPI 保护密钥）。DeepSeek 的 preflight `.cjs` 只把 `console.*` 重定向到 stderr，`run\electron-console-shim.cjs` 由 Daemon 维护。
 - **安装位置检测**：Daemon 在这台电脑上先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根，未命中再查卸载登记、开始菜单快捷方式和运行中进程，并逐项校验程序文件。自选目录且未加入 PATH 的安装也可识别；HKCU、用户开始菜单和进程可见性以运行 Daemon 的 Windows 账号为准。ZCode 需要 Node.js 22+ 与 `zcode-acp-server`，CodeAgent 3.x 需安装程序，DeepSeek 需桌面端与 `@openma/deepseek-harness-acp`。无法可靠定位的解压即用版本应按提示改用安装程序。
-- **检测与复检原因**：电脑列表和安装说明弹窗会显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时优先返回具体原因，没有原因时才给通用建议。只有 DeepSeek 适配包可自动安装；ZCode 与 CodeAgent 3.x 需手动安装。
+- **检测与复检原因**：电脑列表和安装说明弹窗会显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时优先返回具体原因，没有原因时才给通用建议。Windows 可自动安装 DeepSeek 或 Codex 适配包。ZCode 与 CodeAgent 3.x 需手动安装。
+- **Codex 升级与验收**。先备份工作区、角色策略和对应版本产物。在 Windows 隔离环境执行 `npm run build:daemon`，更新服务端和后台后，升级测试电脑的 Daemon 至 0.6.0 或更高版本。用普通成员配对，准备 Node.js 22+，从环境检测安装并复检 `@agentclientprotocol/codex-acp`。用同一 Windows 账号执行 `codex-acp cli login`，登记并测试连接，启用后刷新核对。到数字员工并发发起不同会话，取消其中一轮再发送，核对其余会话独立完成，再回测旧助手。连接测试本身不验证实际推理。
+- **回滚**。工作区仍为 v3，但旧服务端会拒绝含 `codex` 的整个工作区。降级前先解除相关角色绑定并删除 Codex 登记，或恢复配套的升级前备份。
 - **启用不是在线**：新助手默认停用，Switch 启用 / 停用都需确认。独立「测试连接」Dialog 只执行 ACP `initialize` 和 `session/new`，不发 prompt、不改启用状态；电脑离线时返回固定错误码并提示先启动 Daemon。
 - **WeLink 身份**：每助手可登记一组 AK/SK，成对改绑且不回显；AES-256-GCM 加密，Windows 默认以 DPAPI CurrentUser 保护 `acp-secrets.key`。本期只保存、不使用，不进入 Agent 环境或 Daemon 帧，不接新的 WeLink 收发。
 - **主密钥来源固定**：优先级为环境变量 `SMBOT_ACP_MASTER_KEY`（64 位 hex，或 base64 编码的 32 字节）> 配置目录 `acp-secrets.key`。投产后来源和密钥都不能更换；换钥后已登记 AK/SK 无法解密，需要成员重新填写。环境变量值不得写入页面、命令历史或工单。
@@ -399,7 +401,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
    - Agent 只走 ACP：切换前完成工作区 v2 → v3 迁移和团队账号归属核对，并在平台侧配好 Daemon 接入监听、构建安装包；由平台用户在后台「助手管理」→「我的电脑」逐台添加电脑并完成配对、环境检测与助手登记，再由机主经 `PUT /api/admin/access-policy` 或修改配置为需答疑的角色分配并绑定助手（见上文「团队账号与 Daemon 电脑 / 助手登记」）。迁移后电脑与助手列表为空属预期；本机 / WSL / 其他预设不能继续登记。旧 `agent_backend` 取值（auto/pi/sdk/print/http/codeagent）不再启用任何后端，仅 `none` 与 `SMBOT_AGENT_ENABLED=0` 可整体停用；Pi 后端和旧模型管理接口仍下线。`/models` 现为[个人模型配置](configuration.md#个人模型配置)，与 ACP 助手独立。备份时连同整个 `data/model-config/` 一起保存，Windows 下恢复须使用原机器和服务账号。
 
 4. PM2 沿用现网应用名与启动方式（见 `ecosystem.smbot.config.cjs` 的思路，**生产端口不要写进开发默认配置**）。不要用开发默认值 4181 去接现网网关。
-5. **窗口内验收**（结果记入发布记录，由发布负责人填写，本文不代填）：4080 仍是 WeLinkBot；4081/4082/3111 是新进程、实际资源版本为候选版本；日志出现网关认证成功；既有消息侧授权接口按发布要求可用，但本期不把私聊真实问答作为助手验收手段。必须在原地址 `http://127.0.0.1:3111` 分别实际登录管理员和平台用户：确认管理员从根入口进入 `/admin/users`，平台页面地址均回该处；平台用户完成改密后默认进入 `/map`，三组八个侧栏页面与 Ctrl+K「更多页面」的 `/sessions`、`/push` 可达，旧链接和 `/users#users-people` 的人员名单深链仍可达。平台用户在「助手管理」只能查看、管理、配对、连接测试和使用自己的电脑 / 助手；核对「添加电脑」生成的安装命令、目标机配对后上线、三预设环境检测、Switch 双向确认、独立 ACP 测试 Dialog，以及 WeLink AK/SK 改绑无回显。工作目录浏览另按这四步验收：新增助手时选中在线的电脑 → 点「工作目录」旁的「浏览」 → 逐级展开并点选文件夹 → 确认输入框被回填、下一级随之展开，「配置」里的同一字段同样可用。这一步要求后端已重启（新接口 `POST /api/admin/acp/directories` 才存在）、`apps/smbot-daemon/release/` 已换成 `0.2.0` 安装包，且本机 Daemon 已通过「我的电脑」的「升级 Daemon」在线升级；升级前点「浏览」只会提示先升级 Daemon，手输仍然可用。停掉目标机的 Daemon 后再提问，应得到「所在的电脑未连接」固定提示而不是长时间挂起。管理员的全量资源能力经服务端接口核对；完整的全量资源管理界面未提供，用户管理页不出现助手共享入口。连接测试只发 `initialize` / `session/new`，不得发 prompt，也不据此声称新 WeLink 收发或真实问答已验证。**群里 @ 机器人没有反应是预期**——协议验证器落地前群聊整体静默（见上文「上线顺序警告」），不要当作切换失败，也不要声称真机群聊已验证。
+5. **窗口内验收**（结果记入发布记录，由发布负责人填写，本文不代填）：4080 仍是 WeLinkBot；4081/4082/3111 是新进程、实际资源版本为候选版本；日志出现网关认证成功；既有消息侧授权接口按发布要求可用，但本期不把私聊真实问答作为助手验收手段。必须在原地址 `http://127.0.0.1:3111` 分别实际登录管理员和平台用户：确认管理员从根入口进入 `/admin/users`，平台页面地址均回该处；平台用户完成改密后默认进入 `/map`，三组八个侧栏页面与 Ctrl+K「更多页面」的 `/sessions`、`/push` 可达，旧链接和 `/users#users-people` 的人员名单深链仍可达。平台用户在「助手管理」只能查看、管理、配对、连接测试和使用自己的电脑 / 助手；核对「添加电脑」生成的安装命令、目标机配对后上线、四预设环境检测、Switch 双向确认、独立 ACP 测试 Dialog，以及 WeLink AK/SK 改绑无回显。工作目录浏览另按这四步验收：新增助手时选中在线的电脑 → 点「工作目录」旁的「浏览」 → 逐级展开并点选文件夹 → 确认输入框被回填、下一级随之展开，「配置」里的同一字段同样可用。这一步要求后端已重启（新接口 `POST /api/admin/acp/directories` 才存在）、`apps/smbot-daemon/release/` 已换成 `0.2.0` 安装包，且本机 Daemon 已通过「我的电脑」的「升级 Daemon」在线升级；升级前点「浏览」只会提示先升级 Daemon，手输仍然可用。停掉目标机的 Daemon 后再提问，应得到「所在的电脑未连接」固定提示而不是长时间挂起。管理员的全量资源能力经服务端接口核对；完整的全量资源管理界面未提供，用户管理页不出现助手共享入口。连接测试只发 `initialize` / `session/new`，不得发 prompt，也不据此声称新 WeLink 收发或真实问答已验证。**群里 @ 机器人没有反应是预期**——协议验证器落地前群聊整体静默（见上文「上线顺序警告」），不要当作切换失败，也不要声称真机群聊已验证。
 6. 数据：
 
    - 切换前备份 `data/` 与 `eabot_config/`。除工作区和策略外，必须包含团队账号 / 会话文件、`acp-nodes.json` 节点登记、`acp-daemon-tls.json` 接入证书记录、`acp-secrets.json` 密文和配套主密钥来源；这些文件不入库、不出现在过程截图。`tasks.json`、`tasks_user.json`、`watchers.json` 与调度状态/执行记录（`smbot_scheduler_state.json`、`scheduler_runs.jsonl`）TS 升级后不再读写，留在原地供回退。聊天业务历史与用户项目目录不属于旧 ACP 会话清理范围。

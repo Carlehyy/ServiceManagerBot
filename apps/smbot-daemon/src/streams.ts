@@ -482,6 +482,9 @@ export interface RuntimeLauncherOptions {
 
 /** 默认启动器：PowerShell 定位运行时 → 按原 `CMD_WRITER` 语义生成参数与环境变量。 */
 export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLauncher {
+  // 同一 Daemon 同时冷启动同一预设时只启动一份 PowerShell。仅共享定位结果，
+  // 不共享会话或子进程，成功与失败都即时清理，安装或升级后下一次重新定位。
+  const locating = new Map<WindowsRuntimeId, Promise<RuntimeFacts>>()
   return async (preset) => {
     const platform = options.platform ?? process.platform
     if (platform === "linux") return posixLaunch(preset)
@@ -495,7 +498,12 @@ export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLa
     if (platform !== "win32") {
       throw new RpcError("daemon_not_supported", "当前平台不支持启动 ACP 运行时")
     }
-    const facts: RuntimeFacts = await locateRuntime(options.runner, preset)
+    let lookup = locating.get(preset)
+    if (!lookup) {
+      lookup = locateRuntime(options.runner, preset).finally(() => locating.delete(preset))
+      locating.set(preset, lookup)
+    }
+    const facts = await lookup
     if (facts.electron === true) ensureElectronShim(options.home)
     return buildLaunch(facts, electronShimPath(options.home))
   }

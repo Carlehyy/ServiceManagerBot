@@ -1,9 +1,8 @@
 /**
- * Windows 三种 ACP 运行时的定位脚本（从 `apps/smbot/src/agent/acp/windows.ts` 迁入）。
+ * Windows ACP 运行时的定位脚本（从 `apps/smbot/src/agent/acp/windows.ts` 迁入）。
  *
  * 平台侧以前通过 SSH 在目标机上跑这些脚本；现在 Daemon 就在目标机上，直接以
- * `powershell.exe -EncodedCommand` 执行。脚本正文逐行保持原样（`RUNTIME_COMMON` 与三个
- * RESOLVER），只把「输出什么」换成 Daemon 需要的形态：
+ * `powershell.exe -EncodedCommand` 执行。每个预设提供固定定位分支，输出以下内容：
  *   - inspect：固定 marker + `home` + 每个预设的 `id:ok` / `id:missing[:原因]`（与平台原格式一致）；
  *   - resolve：单个预设的运行时事实（可执行文件、参数、需要设置/清空的环境变量）；
  *   - install：用定位到的 node 执行 `npm install -g <包>`。
@@ -11,21 +10,19 @@
  * 为什么不复用 `windowsLaunchCommand`：那条路径写 .cmd 再用 cmd.exe 启动，而 Daemon 要求
  * `shell:false` 直接拉起原生可执行文件。环境变量语义仍按原 `CMD_WRITER` 逐条对应。
  */
+import { ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { gzipSync } from "node:zlib"
 
 export const WINDOWS_INSPECT_MARKER = "__SMBOT_ACP_ENV__"
 export const WINDOWS_RESOLVE_MARKER = "__SMBOT_ACP_RUNTIME__"
 export const WINDOWS_NPM_MISSING_MARKER = "__SMBOT_NPM_MISSING__"
-export const WINDOWS_RUNTIME_IDS = ["zcode", "codeagent", "deepseek"] as const
-export type WindowsRuntimeId = (typeof WINDOWS_RUNTIME_IDS)[number]
+export const WINDOWS_RUNTIME_IDS = ACP_PRESET_IDS
+export type WindowsRuntimeId = AcpPresetId
+export const isWindowsRuntimeId = isAcpPresetId
 
 /** PowerShell 5.1 的 -EncodedCommand 固定是 UTF-16LE，不是 UTF-8。 */
 export function encodePowerShell(script: string): string {
   return Buffer.from(script, "utf16le").toString("base64")
-}
-
-export function isWindowsRuntimeId(value: string): value is WindowsRuntimeId {
-  return (WINDOWS_RUNTIME_IDS as readonly string[]).includes(value)
 }
 
 /**
@@ -305,10 +302,25 @@ const RESOLVER_DEEPSEEK = String.raw`
   }
 `
 
+const RESOLVER_CODEX = String.raw`
+  if ($Id -eq 'codex') {
+    $Node = Get-SmbotNode $NpmRoots
+    if ($null -eq $Node) { $script:SmbotMissingCode = 'node'; return $null }
+    $Entry = Get-SmbotPackageEntry $NpmRoots '@agentclientprotocol\codex-acp\dist\index.js'
+    if ($null -eq $Entry) { $script:SmbotMissingCode = 'package'; return $null }
+    return @{ File = $Node; Arguments = @($Entry) }
+  }
+`
+
+const RESOLVERS: Record<WindowsRuntimeId, string> = {
+  zcode: RESOLVER_ZCODE,
+  codeagent: RESOLVER_CODEAGENT,
+  deepseek: RESOLVER_DEEPSEEK,
+  codex: RESOLVER_CODEX,
+}
+
 function runtimeResolver(id?: WindowsRuntimeId): string {
-  const branches = id === undefined
-    ? [RESOLVER_ZCODE, RESOLVER_CODEAGENT, RESOLVER_DEEPSEEK]
-    : [id === "zcode" ? RESOLVER_ZCODE : id === "codeagent" ? RESOLVER_CODEAGENT : RESOLVER_DEEPSEEK]
+  const branches = id === undefined ? WINDOWS_RUNTIME_IDS.map(key => RESOLVERS[key]) : [RESOLVERS[id]]
   return `${RUNTIME_COMMON}
 function Resolve-SmbotRuntime([string]$Id) {
   $script:SmbotMissingCode = ''
@@ -319,7 +331,7 @@ ${branches.join("\n")}
 `
 }
 
-/** 固定 marker、home、三个 id:ok/id:missing[:原因]；路径允许空格和中文。 */
+/** 固定 marker、home、各预设 id:ok/id:missing[:原因]；路径允许空格和中文。 */
 export function windowsInspectCommand(): string {
   const source = `${runtimeResolver()}
 $HomeDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)

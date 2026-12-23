@@ -1,3 +1,4 @@
+import { ACP_PRESETS, ACP_PRESET_IDS } from '../../../../../smbot/src/agent/acp/presets'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import { errorText } from './policyView'
@@ -12,11 +13,11 @@ export const ACP_NAME_MAX = 80
 export const ACP_HOST_NAME_MAX = 40
 export const ACP_MODEL_MAX = 200
 
-export const ACP_AGENT_PRESETS = [
-  { id: 'zcode', name: 'ZCode' },
-  { id: 'codeagent', name: 'CodeAgent3.x' },
-  { id: 'deepseek', name: 'DeepSeek' },
-] as const
+export const ACP_AGENT_PRESETS = ACP_PRESET_IDS.map(id => {
+  const preset = ACP_PRESETS[id]
+  return { id, name: 'compactName' in preset ? preset.compactName : preset.name }
+})
+export const agentNames = ACP_AGENT_PRESETS.map(item => item.name).join('、')
 
 const AGENT_PRESET_BY_ID = new Map<string, (typeof ACP_AGENT_PRESETS)[number]>(
   ACP_AGENT_PRESETS.map(preset => [preset.id, preset]),
@@ -237,7 +238,7 @@ export function profileFormError(form: ProfileFormState, workspace: AcpWorkspace
   const existing = ignoreId ? workspace.profiles.find(profile => profile.id === ignoreId) : undefined
   if (existing && host.ownerId !== existing.ownerId) return '改绑不能变更助手归属，请选择同一归属账号的电脑。'
   if (!form.preset) return '请选择 Agent。'
-  if (!isFixedAgentPreset(form.preset)) return 'Agent 仅支持 ZCode、CodeAgent3.x 和 DeepSeek。'
+  if (!isFixedAgentPreset(form.preset)) return `Agent 仅支持 ${agentNames}。`
   if (!workspace.presets.some(preset => preset.id === form.preset)) return '所选 Agent 已不可用，请重新选择。'
   if (!presetsForHost(workspace.presets, hostId).some(preset => preset.id === form.preset)) return '所选 Agent 不支持远程运行，请重新选择。'
   const cwdError = hostCwdError(form.cwd, host.os)

@@ -10,14 +10,14 @@ function workspace(overrides: Partial<EmployeeSetupWorkspace> = {}): EmployeeSet
 }
 
 describe('数字员工开始使用清单', () => {
-  it('没有电脑时提示先添加电脑，并明确 DeepSeek 可一键安装', () => {
+  it('没有电脑时提示先添加电脑，并明确 Windows 可安装的适配器', () => {
     const guide = employeeSetupGuide(workspace())
     expect(guide.steps).toMatchObject([
       { id: 'computer', status: 'not_started', action: 'computers', actionLabel: '添加电脑' },
       { id: 'agent', status: 'not_started', action: null },
       { id: 'assistant', status: 'not_started', action: 'new', actionLabel: '新增助手' },
     ])
-    expect(guide.steps[1]?.description).toContain('DeepSeek 支持一键安装')
+    expect(guide.steps[1]?.description).toContain('支持一键安装 DeepSeek、Codex 的适配器')
   })
 
   it('电脑接入未开通时原样显示平台给出的原因，并保留共享路径；兜底说明指向平台部署负责人', () => {

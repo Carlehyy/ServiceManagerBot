@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest"
 import { DAEMON_RPC_ERROR } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import type { DirEntryLike } from "../src/dirs.js"
 import { createMemoryLogger, silentLogger } from "../src/log.js"
-import { createRpcDispatch } from "../src/methods.js"
+import { createRpcDispatch, INSTALLABLE_PRESETS } from "../src/methods.js"
 import type { CommandRunner } from "../src/rpc.js"
 
 /** 登记表用例不该真的执行 PowerShell。 */
@@ -53,13 +53,21 @@ describe("createRpcDispatch", () => {
     await expect(dispatch.run("install", { preset: "deepseek" })).rejects.toThrow("测试不该执行 PowerShell")
   })
 
+  it("Codex 安装只能使用固定适配包，POSIX 禁止自动安装", async () => {
+    const dispatch = createRpcDispatch({ runner, log: silentLogger })
+    expect(INSTALLABLE_PRESETS.codex).toEqual(["@agentclientprotocol/codex-acp"])
+    await expect(dispatch.run("install", { preset: "codex" })).rejects.toThrow("测试不该执行 PowerShell")
+    const posix = createRpcDispatch({ runner, log: silentLogger, posix: true })
+    await expect(posix.run("install", { preset: "codex" })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.NOT_SUPPORTED })
+  })
+
   it("读 Agent 配置的预设名同样只认登记表自己的键，且不执行任何命令", async () => {
     const dispatch = createRpcDispatch({
       runner,
       log: silentLogger,
       agentConfig: { homedir: () => "C:\\Users\\test", env: {} },
     })
-    for (const preset of ["constructor", "__proto__", "toString", "claude"]) {
+    for (const preset of ["constructor", "__proto__", "toString", "claude", "codex"]) {
       await expect(dispatch.run("agentConfig", { preset })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.NOT_ALLOWED })
     }
     // 登记过的预设只读文件，不会走到 PowerShell 执行器。

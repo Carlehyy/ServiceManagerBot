@@ -183,9 +183,12 @@ describe("查看 Agent 配置（经 Daemon）", () => {
     }
   })
 
-  it("未知预设 400，且不调用服务", async () => {
+  it("未知或不提供本机配置的预设返回 400，且不调用服务", async () => {
     const calls: string[] = []
     const w = await setup({ daemon: false, agentConfig: { async read() { calls.push("read"); return configResult() } } })
+    const unsupported = await w.post(w.member.cookie, body(w.revision(), { preset: "codex" }))
+    expect(unsupported.statusCode).toBe(400)
+    expect(unsupported.json().error).toContain("暂不支持查看本机配置")
     for (const preset of ["claude", "not-a-preset"]) {
       const response = await w.post(w.member.cookie, body(w.revision(), { preset }))
       expect([preset, response.statusCode, response.json()]).toEqual([preset, 400, { ok: false, error: UNKNOWN_PRESET }])

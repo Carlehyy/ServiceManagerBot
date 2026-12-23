@@ -1133,7 +1133,8 @@ export class AcpConnection {
         return
       }
       const data = error.data
-      if (isRecord(data) && (data.reason === AUTH_REQUIRED_REASON || (error.code === -32000 && Array.isArray(data.authMethods)))) {
+      // Codex ACP 的 session/new 可只返回标准认证错误码，省略 data。
+      if (error.code === -32000 || (isRecord(data) && data.reason === AUTH_REQUIRED_REASON)) {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
         return
       }

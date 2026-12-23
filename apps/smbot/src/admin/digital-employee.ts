@@ -1,3 +1,4 @@
+import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
 import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
@@ -161,6 +162,20 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   const registry = deps.loader.acpRegistry
   const store = runtime.store
   const leases = runtime.leases
+
+  /** 启动前尽量释放流，归还时再次检查。只替换最久未用的空闲连接，不能中断其他会话。 */
+  function makeLeaseRoom(): boolean {
+    if (leases.size < runtime.maxLeases) return true
+    let oldest: [string, ConversationLease] | undefined
+    for (const entry of leases) {
+      if (activeRuns.has(entry[0])) continue
+      if (!oldest || entry[1].lastUsed < oldest[1].lastUsed) oldest = entry
+    }
+    if (!oldest) return false
+    leases.delete(oldest[0])
+    oldest[1].connection.close()
+    return true
+  }
   const openbot = registerOpenBot(app, deps, store)
 
   function operator(req: FastifyRequest, reply: FastifyReply) {
@@ -666,10 +681,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
             leases.delete(id)
           }
         }
-        if (leases.size >= runtime.maxLeases) {
-          const oldest = [...leases.entries()].filter(([id]) => !activeRuns.has(id)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0]
-          if (oldest) { oldest[1].connection.close(); leases.delete(oldest[0]) }
-        }
+        makeLeaseRoom()
         connection = registry.open(conversation.model && conversation.ownerId === agent.ownerId
           ? { ...agent, profile: { ...agent.profile, model: conversation.model } } : agent)
         if (!connection) throw new Error("ACP 助手启动失败，请检查电脑连接与预设配置")
@@ -749,7 +761,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       const content = result.stopReason === "max_tokens" ? result.text + "\n\n（已达到回复长度上限，可发送“继续”）" : result.text
       settleRun(conversation.id, message.id, "complete", content)
-      if (connection.alive && sessionId && cached?.connection !== connection) {
+      // 多个冷启动可在同一轮事件循环内完成。归还时再核对上限，超额连接由 finally 关闭。
+      if (connection.alive && sessionId && cached?.connection !== connection && makeLeaseRoom()) {
         leases.set(conversation.id, { connection, sessionId, fingerprint: agent.fingerprint, lastUsed: Date.now() })
         const leaseConnection = connection
         leaseConnection.onClose(() => {
@@ -791,6 +804,7 @@ function runFailureText(error: unknown, timedOut: boolean): string {
 function publicRunError(error: unknown): string {
   if (!(error instanceof AcpError)) return "助手运行失败，请检查 Agent 状态与目标电脑连接后重试"
   switch (error.code) {
+    case ACP_HOST_BUSY: return ACP_HOST_BUSY_MESSAGE
     case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"
     case ACP_ERROR.HOST_OFFLINE:

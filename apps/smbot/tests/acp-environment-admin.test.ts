@@ -165,6 +165,7 @@ describe("环境检测与安装（经 Daemon）", () => {
         { id: "zcode", name: "ZCode", installed: true, command: "zcode-acp", installPackages: [], instructions: expect.any(String) },
         { id: "codeagent", name: "CodeAgent 3.x", installed: false, command: "codeagent", missing: expect.stringContaining("codeagentcli.exe") },
         { id: "deepseek", name: "DeepSeek", installed: false, command: "dsh-acp", installPackages: ["@openma/deepseek-harness-acp"], missing: expect.stringContaining("@openma/deepseek-harness-acp") },
+        { id: "codex", installed: false, installPackages: [], missing: expect.stringContaining("升级 Daemon") },
       ],
     })
     expect(response.json().environments[0]).not.toHaveProperty("missing")
@@ -173,6 +174,33 @@ describe("环境检测与安装（经 Daemon）", () => {
     expect(calls).toEqual([{ method: "inspect", params: {} }])
     const audit = readAdminAudit(path.dirname(w.configDir)).filter((record) => record.action === "acp-environment-inspect")
     expect(audit.at(-1)).toMatchObject({ allowed: true, scope: "daemon/pc-a 200" })
+  })
+
+  it("Codex 安装只发送白名单 ID，旧节点不可安装，升级后复检", async () => {
+    const w = await setup()
+    let supported = false
+    let installed = false
+    const calls: Rpc[] = []
+    await w.pair({
+      onRpc: (method, params) => {
+        calls.push({ method, params })
+        if (method === "install") {
+          installed = true
+          return { ok: true, result: { tail: "" } }
+        }
+        return { ok: true, result: inspectResult(installed ? ["codex"] : [], supported && !installed ? [{ id: "codex", code: "package" }] : []) }
+      },
+    })
+    const body = { revision: w.revision(), hostId: "pc-a", preset: "codex" }
+    expect((await w.post(w.member.cookie, URL_INSTALL, body)).statusCode).toBe(400)
+    expect(installed).toBe(false)
+    supported = true
+    expect((await w.post(w.member.cookie, URL_INSTALL, { ...body, command: "other" })).statusCode).toBe(400)
+    const result = await w.post(w.member.cookie, URL_INSTALL, body)
+    expect(result.statusCode).toBe(200)
+    expect(result.json().environments).toContainEqual(expect.objectContaining({ id: "codex", installed: true }))
+    expect(calls.filter(c => c.method === "install")).toEqual([{ method: "install", params: { preset: "codex" } }])
+    expect(calls.at(-1)?.method).toBe("inspect")
   })
 
   it("安装走 rpc(install, { preset })：先安装再复检，只有复检到运行入口才算成功", async () => {

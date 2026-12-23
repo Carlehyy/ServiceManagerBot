@@ -65,7 +65,7 @@ export function registerAcpEnvironmentRoutes(app: FastifyInstance, deps: AdminDe
       busy.add(key)
       let installingNow = false
       try {
-        let result = await service.inspect(host.id)
+        let result = await service.inspect(host.id, host.os)
         if (workspace.read().revision !== revision) return reject(409, CHANGED)
         if (preset) {
           const entry = result.environments.find((item) => item.id === preset.id)
@@ -76,7 +76,7 @@ export function registerAcpEnvironmentRoutes(app: FastifyInstance, deps: AdminDe
             installingNow = true
             await service.install(host.id, preset.id)
             if (workspace.read().revision !== revision) return reject(409, "安装期间主机登记已变化，请核对原主机并重新检测")
-            result = await service.inspect(host.id)
+            result = await service.inspect(host.id, host.os)
             if (workspace.read().revision !== revision) return reject(409, CHANGED)
             const after = result.environments.find((item) => item.id === preset.id)
             if (!after?.installed) {

@@ -1,3 +1,4 @@
+import { supportsLocalConfig } from '../../../../../smbot/src/agent/acp/presets'
 import { OpenBotContext, OpenBotHost } from './OpenBotControls'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
 import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
@@ -34,7 +35,7 @@ import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import { AcpAgentConfigDialog } from './AcpAgentConfigDialog'
 import {
-  ACP_NAME_MAX, acpHostComputerText, matchesComputer, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
+  ACP_AGENT_PRESETS, agentNames, ACP_NAME_MAX, acpHostComputerText, matchesComputer, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, acpUpgradeState, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
   hostCwdError, hostEnvironments, hostUsageText, newAssistantForm, profileFormError, profilesUsingHost, revokeAcpHost,
   sanitizeProfile, setAcpDefaultHost, upgradeAcpHost, UPGRADE_POLL_INTERVAL_MS, UPGRADE_POLL_TIMEOUT_MS,
@@ -87,7 +88,7 @@ export function AssistantHostSelect({ hosts, nodes, hostId, onSelect, disabled }
 }
 
 function NoSupportedAgents() {
-  return <EmptyState icon={<CircleDashed />} title="未发现受支持的 Agent" desc="请安装 ZCode、CodeAgent3.x 或 DeepSeek，然后重新检测。" />
+  return <EmptyState icon={<CircleDashed />} title="未发现受支持的 Agent" desc={`请从 ${agentNames} 中任选一个安装，然后重新检测。`} />
 }
 
 export function EnvironmentChoices({ entries, selected, onSelect }: {
@@ -100,7 +101,7 @@ export function EnvironmentChoices({ entries, selected, onSelect }: {
   if (!entries.length) return <NoSupportedAgents />
   return <div className="flex min-w-0 flex-col gap-3">
     {available.length > 0 ? <ToggleGroup type="single" variant="outline" value={selected} onValueChange={value => { if (value) onSelect(value) }}
-      className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3" aria-label="已检测到的 Agent">
+      className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2" aria-label="已检测到的 Agent">
       {available.map(entry => <ToggleGroupItem key={entry.id} value={entry.id}>
         <span className="flex min-w-0 items-center gap-2"><span className="truncate">{entry.name}</span><Badge variant="outline">已检测到</Badge></span>
       </ToggleGroupItem>)}
@@ -135,7 +136,7 @@ export function EnvironmentList({ entries, locked, installing, onUse, onViewConf
       <div className="col-start-2 row-start-1 flex flex-wrap items-center justify-end gap-1 sm:col-start-auto sm:row-start-auto">
         {item.installed ? <>
           <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => onUse(item.id)} aria-label={`用 ${item.name} 新增助手`}>新增助手</Button>
-          <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onViewConfig(item)} aria-label={`查看 ${item.name} 的配置`}>查看配置</Button>
+          {supportsLocalConfig(item.id) && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onViewConfig(item)} aria-label={`查看 ${item.name} 的配置`}>查看配置</Button>}
         </> : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onInstall(item)} aria-label={`${item.installPackages.length ? '安装' : '查看安装说明'} ${item.name}`}>
             {item.installPackages.length ? <>
               {installing === item.id ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}
@@ -150,7 +151,7 @@ export function EnvironmentList({ entries, locked, installing, onUse, onViewConf
 function EnvironmentLoading() {
   return <div role="status" className="flex flex-col gap-3" aria-live="polite">
     <span className="sr-only">正在检测运行环境…</span>
-    {[0, 1, 2].map(item => <Skeleton key={item} className="h-14 w-full" />)}
+    {ACP_AGENT_PRESETS.map(item => <Skeleton key={item.id} className="h-14 w-full" />)}
   </div>
 }
 
@@ -684,7 +685,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
     <DialogContent showCloseButton={!busy} className={cn('flex flex-col gap-4 overflow-clip', managing ? 'sm:max-w-[min(52rem,calc(100%-2rem))]' : 'sm:max-w-[min(44rem,calc(100%-2rem))]')}>
       <DialogHeader>
         <DialogTitle>{managing ? '我的电脑' : '新增远程助手'}</DialogTitle>
-        <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备三种 Agent 的运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
+        <DialogDescription>{managing ? '管理通过 Daemon 接入的电脑，并准备 Agent 运行环境。' : '一个助手绑定一台电脑和一个 Agent。新助手默认停用。'}</DialogDescription>
       </DialogHeader>
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain -mx-1 px-1 py-1">{content}</div>
       <DialogFooter>

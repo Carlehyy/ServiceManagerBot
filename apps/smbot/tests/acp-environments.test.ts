@@ -123,7 +123,7 @@ describe("parseInspectResult", () => {
 })
 
 describe("toEnvironment", () => {
-  it("三种预设的启动命令、安装包与说明固定", () => {
+  it("四种预设的启动命令、安装包与说明固定", () => {
     const zcode = toEnvironment(ZCODE, true)
     expect(zcode).toMatchObject({
       id: "zcode", name: "ZCode", installed: true, command: "zcode-acp", installPackages: [],
@@ -164,28 +164,45 @@ describe("toEnvironment", () => {
 })
 
 describe("createAcpEnvironments.inspect", () => {
-  it("把 Daemon 事实展开为三种预设的安装状态，home 作为 defaultCwd", async () => {
+  it("把 Daemon 事实展开为四种预设的安装状态，home 作为 defaultCwd", async () => {
     const fake = fakeChannel({
       inspect: {
         home: "C:\\Users\\Builder",
         installed: ["zcode"],
-        missing: [{ id: "deepseek", code: "desktop" }],
+        missing: [{ id: "deepseek", code: "desktop" }, { id: "codeagent", code: null }],
       },
     })
     const result = await createAcpEnvironments(fake.channel).inspect("h1")
     expect(fake.calls).toEqual([{ op: "inspect", hostId: "h1" }])
     expect(result.defaultCwd).toBe("C:\\Users\\Builder")
     expect(result.environments.map((item) => [item.id, item.installed])).toEqual([
-      ["zcode", true], ["codeagent", false], ["deepseek", false],
+      ["zcode", true], ["codeagent", false], ["deepseek", false], ["codex", false],
     ])
     expect(result.environments.find((item) => item.id === "deepseek")?.missing).toContain("DeepSeek Harness 桌面端")
     expect(result.environments.find((item) => item.id === "codeagent")).not.toHaveProperty("missing")
   })
 
+  it("Codex 按目标系统提供安装方式，未报告新预设时引导升级", async () => {
+    const service = createAcpEnvironments(fakeChannel({ inspect: {
+      home: null, installed: [], missing: [{ id: "codex", code: "package" }],
+    } }).channel)
+    for (const os of ["windows", "macos", "linux"] as const) {
+      const entry = (await service.inspect("h1", os)).environments.find(e => e.id === "codex")!
+      expect(entry.command).toBe("codex-acp")
+      expect(entry.instructions).toContain("codex-acp cli login")
+      expect(entry.installPackages).toEqual(os === "windows" ? ["@agentclientprotocol/codex-acp"] : [])
+    }
+    expect(toEnvironment(acpPreset("codex")!, false, "node").installPackages).toEqual([])
+    const legacy = createAcpEnvironments(fakeChannel({ inspect: { home: null, installed: ["zcode"], missing: [] } }).channel)
+    expect((await legacy.inspect("h1")).environments.find(e => e.id === "codex")).toMatchObject({
+      installed: false, installPackages: [], missing: expect.stringContaining("升级 Daemon"),
+    })
+  })
+
   it("取不到用户目录时省略 defaultCwd", async () => {
     const fake = fakeChannel({ inspect: { home: null, installed: [], missing: [] } })
     const result = await createAcpEnvironments(fake.channel).inspect("h2")
-    expect(result.environments).toHaveLength(3)
+    expect(result.environments).toHaveLength(4)
     expect(result).not.toHaveProperty("defaultCwd")
   })
 

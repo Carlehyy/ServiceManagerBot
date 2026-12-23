@@ -1,5 +1,5 @@
 /**
- * ACP 预设与会话参数校验：只允许 zcode / codeagent / deepseek，且只经目标机上的 Windows Daemon 运行。
+ * ACP 预设与会话参数校验：只允许 登记的 ACP 预设，且只经目标机上的 Daemon 运行。
  * 本模块只校验、不执行：agent 进程由目标机上的 Daemon 启动，cwd/model 只经 ACP session/new 传递。
  * 全部使用合成主机与路径，不启动任何进程、不连接任何主机。
  */
@@ -18,7 +18,7 @@ import {
   type AcpProfile,
 } from "../src/agent/acp/launch.js"
 
-const ORDER = ["zcode", "codeagent", "deepseek"]
+const ORDER = ["zcode", "codeagent", "deepseek", "codex"]
 const WINDOWS_CWD = "D:\\工作 目录\\项目 ' `$HOME $(not-executed)"
 const HOST: AcpHost = { id: "hwin", name: "Windows 构建机", kind: "daemon", os: "windows", ownerId: 7 }
 
@@ -27,16 +27,17 @@ function profile(overrides: Partial<AcpProfile> = {}): AcpProfile {
 }
 
 describe("预设清单", () => {
-  it("只保留 zcode/codeagent/deepseek，全部标记远端且不做本机 installed 误判", () => {
+  it("只保留白名单预设，全部标记远端且不做本机 installed 误判", () => {
     expect(acpPresetIds()).toEqual(ORDER)
     expect(acpPresets().map(item => item.id)).toEqual(ORDER)
     expect(acpPresets().every(item => item.remote && !item.installed)).toBe(true)
     expect(acpPreset("zcode")).toEqual({ id: "zcode", name: "ZCode", remote: true })
     expect(acpPreset("codeagent")).toMatchObject({ name: "CodeAgent 3.x", remote: true })
+    expect(acpPreset("codex")).toMatchObject({ name: "Codex", remote: true })
     expect(acpPreset("deepseek")).toMatchObject({ name: "DeepSeek", remote: true })
     // 预设只描述“选哪个 Agent”；启动命令与参数由目标机上的 Daemon 解析，平台不再保存。
     for (const id of ORDER) expect(acpPreset(id)).not.toHaveProperty("command")
-    for (const removed of ["claude", "codex", "opencode", "nga", "pi", "omp", "hermes"]) expect(acpPreset(removed)).toBeNull()
+    for (const removed of ["claude", "codex-cli", "opencode", "nga", "pi", "omp", "hermes"]) expect(acpPreset(removed)).toBeNull()
     expect(acpPreset("")).toBeNull()
     expect(acpPreset("ZCode")).toBeNull()
   })
