@@ -1834,7 +1834,10 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     expect(server.runtime.runs.size).toBe(100)
     expect(server.store.get(ids[1]!, OWNER.id)?.status).toBe("waiting_input")
     const ask = server.store.pendingAsks(ids[1]!)[0]!
+    push(2, { status: "running", desktop: true, seq: 2, text: "" })
+    expect(server.runtime.runs.get(ids[2]!)?.notice).toContain("桌面端")
     await server.post(CONVERSATIONS + "/" + ids[2] + "/cancel", {})
+    expect(server.store.messages(ids[2]!).at(-1)?.content).toContain("停止接收")
     agents[3]!.offline = true
     online = true
     expect((await server.post(CONVERSATIONS + "/" + ids[1] + "/asks/" + ask.id + "/answer", { answers: [["OK"]] })).statusCode).toBe(

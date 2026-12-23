@@ -26,6 +26,7 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
   )
 }
 
+const DESKTOP = "本轮交给 Codex 桌面端处理，可在原会话查看进度。已开始的任务需在桌面端停止。"
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
 const RECOVERY_MS = 23 * 3600_000
 
@@ -107,7 +108,7 @@ export class EmployeeTurns {
       () => {
         if (!this.pending.has(row.id)) return
         try {
-          this.cancel(ticket, "本轮已停止")
+          this.cancel(ticket, active.notice === DESKTOP ? "已停止接收回复。若任务仍在运行，请在 Codex 桌面端停止。" : "本轮已停止")
         } catch {
           log("数字员工", "停止状态保存失败，稍后重试")
         }
@@ -203,7 +204,10 @@ export class EmployeeTurns {
       const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields })
       active.asks.set(record.id, { requestId: ask.id, sessionId: "" })
     }
-    if ((state.denials ?? 0) > ticket.denials || active.notice === WAITING) {
+    if (state.desktop && active.notice !== DESKTOP) {
+      active.notice = DESKTOP
+      this.store.appendEvent(conversationId, "status", { status: "running", notice: DESKTOP })
+    } else if ((state.denials ?? 0) > ticket.denials || active.notice === WAITING) {
       ticket.denials = state.denials ?? 0
       active.notice = ticket.denials
         ? "已按安全设置拒绝助手的授权请求（共 " + ticket.denials + " 次）"
@@ -218,6 +222,10 @@ export class EmployeeTurns {
     switch (code) {
       case "codex_session_busy":
         return "Codex 桌面端、CLI 或编辑器可能仍打开着这条会话。请在那里关闭该会话后点「重试」。本次提问尚未发送，也未新建会话。"
+      case "codex_desktop_settings":
+        return "桌面端会话的模型或思考深度与助手配置不一致。请核对设置后重试，本次提问尚未发送。"
+      case "codex_desktop_pending":
+        return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "codex_mode_unavailable":
         return "无法确认此会话的 Codex 权限，请检查目标电脑上的授权和适配器版本。本次提问尚未发送。"
       case "zcode_binding_invalid":

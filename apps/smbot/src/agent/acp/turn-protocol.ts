@@ -68,6 +68,7 @@ export const turnState = z.object({
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),
   bound: z.boolean().optional(),
+  desktop: z.literal(true).optional(),
   denials: seq.optional(),
   ask: z
     .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })

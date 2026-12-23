@@ -32,7 +32,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup() {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"]) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -47,6 +47,7 @@ function setup() {
   writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
   const out: TurnState[] = []
   const runner = new TurnRunner({
+    desktop,
     home,
     nodeId: policy.nodeId,
     pairingGeneration: () => policy.generation,
@@ -164,3 +165,44 @@ it("retries only the same Codex session/load, never a prompt or a cancelled requ
     t.done()
   }
 }, 12000)
+
+it("lets the desktop execute a busy pinned owner's turn once, even during replay, without routing guests", async () => {
+  const added: Record<string, unknown>[] = []
+  const close = vi.fn()
+  const desktop = vi.fn(async (threadId: string) => ({
+    close,
+    async call(method: string, p: Record<string, unknown>) {
+      expect(p.threadId).toBe(threadId)
+      if (method === "thread/read") return { thread: { id: threadId, cwd: t.home, model: "m", reasoningEffort: "max" } }
+      if (method === "thread/queue/list") return { data: [], nextCursor: null }
+      if (method === "thread/queue/add") {
+        added.push(p)
+        return { queuedSubmission: { ...p, id: randomUUID() } }
+      }
+      if (method === "thread/turns/list") return { data: added.length ? [
+        { id: "other", status: "completed", items: [{ type: "agentMessage", text: "foreign" }] },
+        { id: "mine", status: "completed", items: [
+          { type: "userMessage", clientId: added[0]!.clientUserMessageId, content: added[0]!.input },
+          { type: "agentMessage", phase: "final_answer", text: "matched" },
+        ] },
+      ] : [] }
+      throw Error(method)
+    },
+  }))
+  const t = setup(desktop)
+  try {
+    const mine = t.start(), guest = t.start(42)
+    await Promise.all([t.run(mine), t.run(guest)])
+    const session = t.calls().find(c => c.method === "session/set_config_option").s
+    writeFileSync(join(t.home, "busy"), "")
+    const [result, other] = await Promise.all([t.run({ ...mine, required: true, model: "m" }), t.run(guest)])
+    expect(result).toMatchObject({ status: "complete", bound: true, text: "matched" })
+    expect(other.error).toBe("codex_session_busy")
+    t.runner.handle({ ...mine, id: result.id })
+    expect(desktop).toHaveBeenCalledTimes(1)
+    expect(desktop).toHaveBeenCalledWith(session)
+    expect(close).toHaveBeenCalledOnce()
+    expect(added).toEqual([{ threadId: session, clientUserMessageId: result.id, input: [{ type: "text", text: mine.text }] }])
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
+  } finally { t.done() }
+}, 12500)

@@ -7,11 +7,13 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
+import { desktopTurn, openMacDesktop } from "./codex-desktop.js"
 import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
+  desktop?: typeof openMacDesktop
   home: string
   nodeId: string
   pairingGeneration?: () => number
@@ -102,7 +104,7 @@ export class TurnRunner {
     return this.jobs.size
   }
   get size() {
-    return this.streams.size
+    return Math.max(this.streams.size, this.jobs.size + this.idle.size)
   }
 
   private cleanup() {
@@ -266,9 +268,31 @@ export class TurnRunner {
           job.session = await openZcodeSession(this.db, connection, signal, scope, frame.cwd, native ? String(native) : undefined, bind)
           state.bound = true
         } else if (native) {
-          job.session = frame.preset === "codex"
-            ? await loadCodexSession(connection, String(native), signal)
-            : await connection.loadSession(String(native), signal)
+          const thread = String(native)
+          try {
+            job.session = frame.preset === "codex"
+              ? await loadCodexSession(connection, thread, signal)
+              : await connection.loadSession(thread, signal)
+          } catch (err) {
+            if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
+            // A busy session cannot be upgraded. Require an existing owner pin and revalidate before enqueueing.
+            if (!this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)) throw err
+            restoring = false
+            const authorize = () => {
+              if (!checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
+            }
+            authorize()
+            connection.close()
+            state.bound = true
+            state.text = await desktopTurn(this.options.desktop ?? openMacDesktop, thread, frame, signal, () => {
+              authorize()
+              state.desktop = true
+              this.save(state)
+            })
+            signal.throwIfAborted()
+            state.status = "complete"
+            return
+          }
           state.bound = true
         } else {
           job.session = await connection.newSession(signal, false, bind)
