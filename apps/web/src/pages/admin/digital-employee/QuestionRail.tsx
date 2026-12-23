@@ -5,6 +5,19 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import type { DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { splitAttachments } from './employeeAttachments'
 
+export function questionAtViewport(count: number, top: (index: number) => number, atBottom: boolean, spacer: number) {
+  // 靠近末尾的定位会补齐视口。只有自然滚到底部才强制选中最后一轮。
+  if (atBottom && spacer === 0) return count - 1
+  let start = 0
+  let end = count
+  while (start + 1 < end) {
+    const mid = Math.floor((start + end) / 2)
+    if (top(mid) <= 80) start = mid
+    else end = mid
+  }
+  return start
+}
+
 export function QuestionRail({ messages, viewportRef }: {
   messages: DigitalEmployeeMessage[]
   viewportRef: RefObject<HTMLDivElement | null>
@@ -24,18 +37,13 @@ export function QuestionRail({ messages, viewportRef }: {
     if (!items.length) return
     let current = -1
     const update = () => {
-      const edge = viewport.getBoundingClientRect().top + 80
-      let start = 0
-      let end = items.length
-      if (viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2) start = end - 1
-      while (start + 1 < end) {
-        const mid = Math.floor((start + end) / 2)
-        if (items[mid].getBoundingClientRect().top <= edge) start = mid
-        else end = mid
-      }
-      if (current !== start) {
-        current = start
-        setActive(start)
+      const origin = viewport.getBoundingClientRect().top
+      const atBottom = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2
+      const spacer = atBottom ? viewport.querySelector('[data-message-scroller-spacer]')?.clientHeight ?? 0 : 0
+      const next = questionAtViewport(items.length, index => items[index].getBoundingClientRect().top - origin, atBottom, spacer)
+      if (current !== next) {
+        current = next
+        setActive(next)
       }
     }
     const observer = new ResizeObserver(update)
