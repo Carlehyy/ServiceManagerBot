@@ -94,9 +94,10 @@ const threadInfo = z.object({ thread: z.object({
 const queue = z.object({ data: z.array(z.unknown()).max(0), nextCursor: z.null() })
 const added = z.object({ queuedSubmission: z.object({ id: z.uuid(), clientUserMessageId: z.string() }) })
 const page = z.object({ data: z.array(z.object({
-  id: z.string(), status: z.string(), completedAt: z.number().nullish(),
+  id: z.string(), status: z.string(), error: z.unknown().optional(), completedAt: z.number().nullish(),
   items: z.array(z.object({
     type: z.string(), clientId: z.string().nullish(), phase: z.string().nullish(),
+    completedAtMs: z.number().nullish(), delivery: z.string().nullish(),
     content: z.unknown().optional(), text: z.string().optional(),
   })),
 })) })
@@ -131,7 +132,8 @@ export async function desktopTurn(
     }))
     if (queuedSubmission.clientUserMessageId !== frame.id) throw uncertain()
     queuedId = queuedSubmission.id
-    const queuedUntil = Date.now() + 45_000
+    let checkQueueAt = Date.now() + 45_000
+    let missingSince: number | undefined
     let turnId: string | undefined
     for (;;) {
       signal.throwIfAborted()
@@ -145,16 +147,34 @@ export async function desktopTurn(
         if ((turnId && turn.id !== turnId) || users.length !== 1 || input.parse(users[0]!.content)[0].text !== frame.text)
           throw uncertain()
         turnId = turn.id
-        // A second server reports an active external turn as interrupted until its completion is persisted.
-        if (turn.status === "completed") {
-          const messages = turn.items.filter(i => i.type === "agentMessage" && (!i.phase || i.phase === "final_answer"))
-          const text = messages.at(-1)?.text
+        if (turn.error != null || turn.status === "failed" || (turn.status === "interrupted" && turn.completedAt != null))
+          throw new AcpError("incomplete", true)
+        // Another reader can see "interrupted" while the desktop is still finalizing.
+        // Only a persisted terminal item can precede the turn-level completion event.
+        const last = turn.items.at(-1)
+        const final = (turn.status === "interrupted" || turn.status === "inProgress") &&
+          last?.type === "agentMessage" && last.phase === "final_answer" && last.delivery == null && last.completedAtMs != null
+        if (turn.status === "completed" || final) {
+          const text = turn.items.filter(i =>
+            i.type === "agentMessage" && i.delivery == null && (!i.phase || i.phase === "final_answer"),
+          ).at(-1)?.text
           if (!text?.trim() || text.length > ACP_MAX_REPLY_CHARS) throw uncertain()
           return text
         }
-        if (turn.status === "failed" || (turn.status === "interrupted" && turn.completedAt != null))
-          throw new AcpError("incomplete", true)
-      } else if (turnId || Date.now() >= queuedUntil) throw uncertain()
+      } else if (turnId) throw uncertain()
+      else if (Date.now() >= checkQueueAt) {
+        // The previous answer may already be visible while its turn still holds the queue.
+        const { data } = z.object({ data: z.array(added.shape.queuedSubmission) })
+          .parse(await client.call("thread/queue/list", { threadId, limit: 8 }))
+        // Removal from the queue and visibility in history are not atomic across readers.
+        if (data.some(item => item.id === queuedId && item.clientUserMessageId === frame.id)) {
+          missingSince = undefined
+          checkQueueAt = Date.now() + 15_000
+        } else {
+          missingSince ??= Date.now()
+          if (Date.now() - missingSince >= 5000) throw uncertain()
+        }
+      }
       await delay(800 + Math.random() * 400, undefined, { signal })
     }
   } catch (err) {

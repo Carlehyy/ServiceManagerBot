@@ -92,3 +92,44 @@ it("withdraws only its own unstarted submission on cancellation", async () => {
   expect(s.call).toHaveBeenLastCalledWith("thread/queue/delete", { threadId: s.threadId, queuedSubmissionId: s.queuedId })
   expect(s.close).toHaveBeenCalledOnce()
 })
+
+it("delivers a durable terminal answer while desktop housekeeping delays turn completion", async () => {
+  const s = fixture()
+  let reads = 0
+  s.options.turn = () => {
+    const item = { type: "agentMessage", text: "finished", phase: "final_answer", completedAtMs: 100 }
+    if (++reads === 1) return [{ ...s.turn, status: "interrupted", items: [s.user, item] }]
+    return [s.turn]
+  }
+  expect(await s.run()).toBe("finished")
+  expect(reads).toBe(1)
+})
+
+it("never promotes a partial answer or an explicitly interrupted turn to a successful reply", async () => {
+  const s = fixture()
+  let reads = 0
+  s.options.turn = () => {
+    const item = { type: "agentMessage", text: "unfinished", phase: reads ? "final_answer" : "partial_answer", completedAtMs: 100 }
+    return [{ ...s.turn, status: "interrupted", completedAt: reads++ ? 101 : null, items: [s.user, item] }]
+  }
+  await expect(s.run()).rejects.toMatchObject({ code: "incomplete" })
+  expect(reads).toBe(2)
+})
+
+it("keeps a confirmed follow-up queued while the prior desktop turn takes over 45 seconds to finish", async () => {
+  const s = fixture()
+  let reads = 0
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  try {
+    s.options.turn = () => {
+      if (++reads > 1) return [s.turn]
+      s.options.queue.push({ id: s.queuedId, clientUserMessageId: s.frame.id })
+      clock.mockReturnValue(now + 46000)
+      return []
+    }
+    expect(await s.run()).toBe(s.frame.id)
+    expect(s.call.mock.calls.filter(([method]) => method === "thread/queue/list")).toHaveLength(2)
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/delete")
+  } finally { clock.mockRestore() }
+})
