@@ -62,12 +62,32 @@ export type StartTurnResult =
   | { kind: "busy" }
   | { kind: "started"; userMessage: EmployeeMessage; replyMessage: EmployeeMessage }
 
+export interface PendingTurn {
+  id: string
+  conversationId: string
+  ownerId: number
+  scope: string
+  nodeId: string
+  deadline: number
+  username: string
+  answer?: string
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS digital_employee_conversations (
   id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, title TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'idle', created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_de_conversation_owner_updated ON digital_employee_conversations(owner_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS digital_employee_turns (
+  conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, scope TEXT NOT NULL, deadline INTEGER NOT NULL,
+  username TEXT NOT NULL, answer TEXT
+);
+CREATE TABLE IF NOT EXISTS digital_employee_bindings (
+  conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS digital_employee_queue (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
@@ -181,9 +201,9 @@ export class DigitalEmployeeStore {
         }
         this.db.exec("PRAGMA user_version=1")
         if (recover) {
-          this.db.prepare("UPDATE digital_employee_conversations SET status='interrupted' WHERE status IN ('running','waiting_input')").run()
-          this.db.prepare("UPDATE digital_employee_messages SET status='interrupted' WHERE status='running'").run()
-          this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE status='pending'").run()
+          this.db.prepare("UPDATE digital_employee_conversations SET status='interrupted' WHERE status IN ('running','waiting_input') AND id NOT IN (SELECT conversation_id FROM digital_employee_turns)").run()
+          this.db.prepare("UPDATE digital_employee_messages SET status='interrupted' WHERE status='running' AND id NOT IN (SELECT message_id FROM digital_employee_turns)").run()
+          this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE status='pending' AND message_id NOT IN (SELECT message_id FROM digital_employee_turns)").run()
         }
         this.db.exec("COMMIT")
       } catch (error) {
@@ -401,12 +421,31 @@ export class DigitalEmployeeStore {
     return this.messageById(id)?.status === "complete"
   }
 
+  pendingTurns(): PendingTurn[] {
+    return this.db
+      .prepare(
+        `SELECT t.conversation_id conversationId,t.message_id id,t.scope,t.node_id nodeId,
+      t.deadline,t.username,t.answer,c.owner_id ownerId FROM digital_employee_turns t
+      JOIN digital_employee_conversations c ON c.id=t.conversation_id`,
+      )
+      .all() as unknown as PendingTurn[]
+  }
+
+  binding(id: string): string | undefined {
+    return this.db.prepare("SELECT scope FROM digital_employee_bindings WHERE conversation_id=?").get(id)?.scope as string | undefined
+  }
+
+  bind(id: string, scope: string) {
+    this.db.prepare("INSERT OR IGNORE INTO digital_employee_bindings VALUES(?,?)").run(id, scope)
+  }
+
+
   /**
    * 发送消息的开跑写入：用户消息、两条消息事件、「运行中」的助手回复与会话状态在同一事务里落库。
    * 幂等重放与「会话是否仍在运行」的判断都在事务内：同一 clientMessageId 只开跑一次，
    * 运行中或等待输入的会话不会被写入新的一轮。写入中途失败时整轮回滚，会话保持发送前的样子。
    */
-  startTurn(conversationId: string, text: string, clientMessageId: string): StartTurnResult {
+  startTurn(conversationId: string, text: string, clientMessageId: string, pending?: Pick<PendingTurn,"nodeId"|"scope"|"deadline"|"username">): StartTurnResult {
     const createdAt = this.now()
     return this.transaction<StartTurnResult>(() => {
       const prior = this.findClientMessage(conversationId, clientMessageId)
@@ -422,6 +461,8 @@ export class DigitalEmployeeStore {
       const userMessage = this.insertMessage(conversationId, "user", text, "complete", clientMessageId, createdAt)
       this.insertEvent(conversationId, "message", userMessage, createdAt)
       const replyMessage = this.insertMessage(conversationId, "assistant", "", "running", undefined, createdAt)
+      if (pending) this.db.prepare("INSERT INTO digital_employee_turns(conversation_id,message_id,node_id,scope,deadline,username) VALUES(?,?,?,?,?,?)")
+        .run(conversationId,replyMessage.id,pending.nodeId,pending.scope,pending.deadline,pending.username)
       this.insertEvent(conversationId, "message", replyMessage, createdAt)
       this.setConversationStatus(conversationId, "running")
       return { kind: "started", userMessage, replyMessage }
@@ -436,6 +477,7 @@ export class DigitalEmployeeStore {
     const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
     const createdAt = this.now()
     this.transaction(() => {
+      this.db.prepare("DELETE FROM digital_employee_turns WHERE conversation_id=? AND message_id=?").run(conversationId,messageId)
       const message = this.messageById(messageId)
       if (message) {
         // 中断时保留停止前已经生成的内容；还没有任何正文时才写入停止原因。
@@ -520,9 +562,10 @@ export class DigitalEmployeeStore {
   }
 
   /** 回答落库：回答与「已回答」状态、会话回到运行中、状态事件和带回答的 ask 事件在同一事务里写入。 */
-  answerAsk(conversationId: string, askId: string, answers: string[][]): void {
+  answerAsk(conversationId: string, askId: string, answers: string[][], command?: string): void {
     const createdAt = this.now()
     this.transaction(() => {
+      if (command) this.db.prepare("UPDATE digital_employee_turns SET answer=? WHERE conversation_id=?").run(command,conversationId)
       this.finishAsk(askId, "answered")
       this.db.prepare("UPDATE digital_employee_asks SET answers_json=? WHERE id=?").run(JSON.stringify(answers), askId)
       const answered = this.getAsk(askId, conversationId)
@@ -540,6 +583,7 @@ export class DigitalEmployeeStore {
   interrupt(conversationId: string): EmployeeMessage[] {
     const createdAt = this.now()
     return this.transaction(() => {
+      this.db.prepare("DELETE FROM digital_employee_turns WHERE conversation_id=?").run(conversationId)
       const running = (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? AND status='running' ORDER BY created_at, rowid")
         .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
       const pending = (this.db.prepare("SELECT id FROM digital_employee_asks WHERE conversation_id=? AND status='pending'").all(conversationId) as unknown[]).length

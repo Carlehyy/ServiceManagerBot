@@ -1,3 +1,4 @@
+import { turnState, type TurnCommand, type TurnState } from "./turn-protocol.js"
 /**
  * Daemon 接入层：平台一侧的 WebSocket 监听与帧处理。
  *
@@ -159,6 +160,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   }
   return {
     hello: {
+      ...(frame.turns === true ? { turns: true } : {}),
       t: "hello", protocol, daemonVersion: frame.daemonVersion, computerName: frame.computerName,
       os: { name: os.name as DaemonOsName, release: os.release, arch: os.arch },
       ...(rolledBack === undefined ? {} : { rolledBack }),
@@ -343,6 +345,13 @@ export class DaemonHub {
       grace.unref()
       this.wss.close(() => { clearTimeout(grace); resolve() })
     })
+  }
+
+  onTurn?: (nodeId: string, frame: TurnState) => void
+
+  sendTurn(nodeId: string, frame: TurnCommand): boolean {
+    const s = this.sessions.get(nodeId)
+    return !!s?.hello?.turns && s.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES && sendFrame(s, frame)
   }
 
   nodeStatus(nodeId: string): DaemonNodeStatus {
@@ -652,6 +661,7 @@ export class DaemonHub {
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
+      ...(parsed.hello.turns ? { turns: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
       updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
     })) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
@@ -762,6 +772,14 @@ export class DaemonHub {
     if (session.hello === null) {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
+    }
+    if (frame.t === "turn.state") {
+      if (!session.nodeId || this.sessions.get(session.nodeId) !== session || !session.hello.turns) return
+      const result = turnState.safeParse(frame)
+      if (!result.success) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "invalid turn")
+      try { this.onTurn?.(session.nodeId, result.data) }
+      catch { log("daemon", "回复暂未落库，等待重传") }
+      return
     }
     if (frame.t.startsWith("stream.")) return this.onStreamFrame(session, frame)
     switch (frame.t) {

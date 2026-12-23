@@ -1,0 +1,257 @@
+import { createHash } from "node:crypto"
+import { AcpError } from "../agent/acp/stdio.js"
+import { planSession } from "../agent/acp/launch.js"
+import type { ManagedAgent } from "../agent/acp/registry.js"
+import type { DaemonHub } from "../agent/acp/daemon-hub.js"
+import { turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
+import { log } from "../logger.js"
+import type { ActiveRun } from "./digital-employee.js"
+import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
+import type { AdminDeps } from "./routes.js"
+
+type Answer = Extract<TurnCommand, { t: "turn.answer" }>
+type Ticket = PendingTurn & {
+  active: ActiveRun
+  resolve: () => void
+  seq: number
+  last: number
+  denials: number
+}
+
+// The registry fingerprint includes a process-local epoch and the selected model.
+// Neither identifies a conversation. The native session id never leaves the computer.
+export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        c.id,
+        c.ownerId,
+        agent.ownerId,
+        agent.id,
+        agent.host.id,
+        agent.nodeGeneration,
+        agent.profile.preset,
+        agent.profile.cwd,
+      ]),
+    )
+    .digest("hex")
+}
+
+const WAITING = "连接中断，正在等待电脑补发本轮回复"
+const RECOVERY_MS = 23 * 3600_000
+
+export class EmployeeTurns {
+  private readonly pending = new Map<string, Ticket>()
+  private readonly timer: NodeJS.Timeout
+
+  constructor(
+    private readonly store: DigitalEmployeeStore,
+    private readonly deps: AdminDeps,
+    private readonly hub: DaemonHub,
+    private readonly publicError: (e: unknown) => string,
+  ) {
+    hub.onTurn = (node, state) => this.receive(node, state)
+    this.timer = setInterval(() => {
+      for (const ticket of this.pending.values()) {
+        try {
+          this.sync(ticket)
+        } catch {
+          log("数字员工", "恢复检查失败，稍后重试")
+        }
+      }
+    }, 3000)
+    this.timer.unref()
+  }
+
+  target(c: EmployeeConversation, agent: ManagedAgent) {
+    const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
+    if (!node || !this.hub.nodeStatus(node.nodeId).hello?.turns) return
+    const plan = planSession(
+      c.model && c.ownerId === agent.ownerId ? { ...agent.profile, model: c.model } : agent.profile,
+      agent.host,
+    )
+    if (!plan) return
+    return {
+      nodeId: node.nodeId,
+      scope: turnScope(c, agent),
+      cwd: plan.sessionCwd,
+      model: plan.model,
+      preset: agent.profile.preset,
+    }
+  }
+
+  current(row: PendingTurn) {
+    const c = this.store.get(row.conversationId, row.ownerId)
+    if (!c) return
+    const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
+    if (
+      !agent ||
+      agent.offline ||
+      (agent.ownerId !== c.ownerId && !agent.profile.shared) ||
+      agent.host.ownerId !== agent.ownerId ||
+      turnScope(c, agent) !== row.scope
+    )
+      return
+    const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
+    if (
+      !node ||
+      node.revoked ||
+      node.ownerId !== agent.ownerId ||
+      node.nodeId !== row.nodeId ||
+      node.generation !== agent.nodeGeneration
+    )
+      return
+    const auth = this.deps.auth
+    if (auth && (!auth.isAccountEnabled(c.ownerId) || !auth.isAccountEnabled(agent.ownerId))) return
+    return { c, agent }
+  }
+
+  track(row: PendingTurn, active: ActiveRun, start?: Extract<TurnCommand, { t: "turn.start" }>) {
+    let resolve!: () => void
+    const done = new Promise<void>((finish) => {
+      resolve = finish
+    })
+    const ticket = { ...row, active, resolve, seq: 0, last: 0, denials: 0 }
+    this.pending.set(row.id, ticket)
+    active.controller.signal.addEventListener(
+      "abort",
+      () => {
+        if (!this.pending.has(row.id)) return
+        try {
+          this.cancel(ticket, "本轮已停止")
+        } catch {
+          log("数字员工", "停止状态保存失败，稍后重试")
+        }
+      },
+      { once: true },
+    )
+    if (!start)
+      for (const ask of this.store.pendingAsks(row.conversationId)) {
+        if (ask.messageId === row.id && ask.requestId !== null)
+          active.asks.set(ask.id, { requestId: ask.requestId, sessionId: "" })
+      }
+    if (start) {
+      if (!this.current(ticket) || !this.hub.sendTurn(row.nodeId, start))
+        this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
+      else ticket.last = Date.now()
+    } else {
+      active.notice = WAITING
+      this.sync(ticket)
+    }
+    return done
+  }
+
+  private sync(ticket: Ticket) {
+    const { id, nodeId, scope, deadline, seq, active, conversationId } = ticket
+    if (active.controller.signal.aborted || !this.current(ticket)) return this.cancel(ticket, "本轮已停止或助手权限已变化")
+    if (Date.now() > deadline + RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
+    if (Date.now() - ticket.last < 2500) return
+    if (!this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq }) && active.notice !== WAITING) {
+      active.notice = WAITING
+      this.store.appendEvent(conversationId, "status", {
+        status: active.asks.size ? "waiting_input" : "running",
+        notice: WAITING,
+      })
+    }
+  }
+
+  answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][]) {
+    const ticket = this.pending.get(id)
+    if (!ticket || !this.current(ticket)) return false
+    const command: Answer = { t: "turn.answer", id, scope: ticket.scope, requestId, content }
+    const data = JSON.stringify(command)
+    if (Buffer.byteLength(data) > 65536) return false
+    this.store.answerAsk(ticket.conversationId, askId, answers, data)
+    ticket.answer = data
+    this.hub.sendTurn(ticket.nodeId, command)
+    return true
+  }
+
+  private receive(nodeId: string, state: TurnState) {
+    const { id, scope, seq, status, ask, text } = state
+    const ticket = this.pending.get(id)
+    if (!ticket) {
+      // Late output or an ACK lost after commit. Never start or reopen a run here.
+      this.hub.sendTurn(nodeId, status === "running" ? { t: "turn.cancel", id, scope } : { t: "turn.ack", id, scope, seq })
+      return
+    }
+    if (ticket.nodeId !== nodeId || scope !== ticket.scope) return
+    if (ticket.active.controller.signal.aborted || !this.current(ticket))
+      return this.cancel(ticket, "账号、助手或电脑的授权已变化")
+    const { conversationId, active } = ticket
+    if (Date.now() > ticket.deadline + RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
+    if (status === "missing") return this.cancel(ticket, "电脑未保留该任务，本轮已中断，未自动重试")
+    if (ask && ticket.answer) {
+      const command = turnCommand.parse(JSON.parse(ticket.answer))
+      if (command.t === "turn.answer" && command.requestId === ask.id && command.scope === scope && command.id === id) {
+        this.hub.sendTurn(nodeId, command)
+        return
+      }
+    }
+    if (seq <= ticket.seq) return
+    if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
+    if (status !== "running") {
+      const complete = status === "complete" && !!text.trim()
+      if (status === "interrupted" && text) this.store.appendPartial(conversationId, id, text)
+      this.store.finishRun(
+        conversationId,
+        id,
+        complete ? text : this.reason(state.error),
+        complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
+      )
+      this.finish(ticket)
+      this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq })
+      return
+    }
+    if (text) this.store.appendPartial(conversationId, id, text)
+    if (ask && ![...active.asks.values()].some((a) => a.requestId === ask.id)) {
+      const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields })
+      active.asks.set(record.id, { requestId: ask.id, sessionId: "" })
+    }
+    if ((state.denials ?? 0) > ticket.denials || active.notice === WAITING) {
+      ticket.denials = state.denials ?? 0
+      active.notice = ticket.denials
+        ? "已按安全设置拒绝助手的授权请求（共 " + ticket.denials + " 次）"
+        : "已重新连接电脑，继续接收回复"
+      this.store.appendEvent(conversationId, "status", { status: ask ? "waiting_input" : "running", notice: active.notice })
+    }
+    ticket.seq = seq
+    ticket.last = Date.now()
+  }
+
+  private reason(code?: string) {
+    switch (code) {
+      case "session_restore_failed":
+        return "原生会话恢复失败，请检查目标电脑上的会话和助手版本。未新建会话"
+      case "process_lost":
+        return "电脑上的执行进程已停止，已保留收到的内容"
+      case "quota":
+        return "当前模型额度已用完，请稍后重试或切换模型"
+      case "zcode":
+        return "ZCode 本轮执行失败，请检查模型配置后重试"
+      case "incomplete":
+        return "助手未返回完整回复，请重新发送消息"
+      default:
+        return this.publicError(new AcpError(code ?? "failed"))
+    }
+  }
+
+  private cancel(ticket: Ticket, reason: string) {
+    const { conversationId, nodeId, id, scope } = ticket
+    this.store.finishRun(conversationId, id, reason, "interrupted")
+    this.finish(ticket)
+    this.hub.sendTurn(nodeId, { t: "turn.cancel", id, scope })
+  }
+
+  private finish(ticket: Ticket) {
+    this.pending.delete(ticket.id)
+    ticket.active.asks.clear()
+    ticket.resolve()
+  }
+
+  close() {
+    clearInterval(this.timer)
+    this.hub.onTurn = undefined
+    for (const ticket of this.pending.values()) this.finish(ticket)
+  }
+}

@@ -278,6 +278,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  turns?: true
   t: "hello"
   protocol: number
   daemonVersion: string
@@ -299,6 +300,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | import("./turn-protocol.js").TurnState
   | DaemonHelloFrame
   | DaemonRpcResultFrame
   | { t: "stream.spawned"; streamId: string; pid: number }
@@ -330,6 +332,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  turns?: true
   t: "welcome"
   protocol: number
   nodeId: string
@@ -342,6 +345,7 @@ export interface DaemonWelcomeFrame {
 }
 
 export type PlatformFrame =
+  | import("./turn-protocol.js").TurnCommand
   | DaemonPairedFrame
   | DaemonWelcomeFrame
   | { t: "rpc"; id: string; method: DaemonRpcMethod; params: unknown }

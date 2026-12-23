@@ -403,7 +403,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
       connection = opened
       const signal = AbortSignal.timeout(30_000)
       await connection.initialize(signal)
-      await connection.newSession(signal)
+      await connection.newSession(signal, agent.profile.preset === "codex")
       if (registry.catalog().agents.get(id)?.fingerprint !== agent.fingerprint) return reject(409, CHANGED)
       audit(req, operator.label, "acp-test", true, `助手 ${id} 连接成功`)
       return { ok: true, models: connection.models.slice(0, 100) }

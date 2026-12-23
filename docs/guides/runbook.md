@@ -329,6 +329,7 @@ ACP 是唯一 Agent 后端，需答疑的消息侧角色都要显式绑定一个
 - **Windows 实际启动**：Agent 由目标机上的 Daemon 按预设定位原生入口后拉起；平台本机不启动 Agent 进程，接入证书也全由 Node 签发（本机唯一的子进程调用是用 PowerShell 调 DPAPI 保护密钥）。DeepSeek 的 preflight `.cjs` 只把 `console.*` 重定向到 stderr，`run\electron-console-shim.cjs` 由 Daemon 维护。
 - **安装位置检测**：Daemon 在这台电脑上先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根，未命中再查卸载登记、开始菜单快捷方式和运行中进程，并逐项校验程序文件。自选目录且未加入 PATH 的安装也可识别；HKCU、用户开始菜单和进程可见性以运行 Daemon 的 Windows 账号为准。ZCode 需要 Node.js 22+ 与 `zcode-acp-server`，CodeAgent 3.x 需安装程序，DeepSeek 需桌面端与 `@openma/deepseek-harness-acp`。无法可靠定位的解压即用版本应按提示改用安装程序。
 - **检测与复检原因**：电脑列表和安装说明弹窗会显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时优先返回具体原因，没有原因时才给通用建议。Windows 可自动安装 DeepSeek 或 Codex 适配包。ZCode 与 CodeAgent 3.x 需手动安装。
+- **数字员工断线恢复验收**。先备份平台数字员工库和目标机 Daemon 数据目录。平台与 Daemon 同时支持新协议时启用，目标机升级至 0.8.0，macOS 和 Linux 使用带内置 SQLite 的 Node.js 22.13+。保留配对配置与同目录的 `turns-*.sqlite` 及其日志文件。备份 SQLite 时先停写或使用 SQLite 备份接口。两台电脑并发发送，第一台执行中重启隔离平台。核对恢复后消息 ID 不变、原会话能追问、第二台内容独立。断开平台后关闭 Daemon 验证部分回复标记为中断。回滚前等待运行和待确认任务结束，保留新增表和绑定文件，旧版只能走原有流模式。
 - **Codex 升级与验收**。先备份工作区、角色策略和对应版本产物。在 Windows 隔离环境执行 `npm run build:daemon`，更新服务端和后台后，升级测试电脑的 Daemon 至 0.6.0 或更高版本。用普通成员配对，准备 Node.js 22+，从环境检测安装并复检 `@agentclientprotocol/codex-acp`。用同一 Windows 账号执行 `codex-acp cli login`，登记并测试连接，启用后刷新核对。到数字员工并发发起不同会话，取消其中一轮再发送，核对其余会话独立完成，再回测旧助手。连接测试本身不验证实际推理。
 - **回滚**。工作区仍为 v3，但旧服务端会拒绝含 `codex` 的整个工作区。降级前先解除相关角色绑定并删除 Codex 登记，或恢复配套的升级前备份。
 - **启用不是在线**：新助手默认停用，Switch 启用 / 停用都需确认。独立「测试连接」Dialog 只执行 ACP `initialize` 和 `session/new`，不发 prompt、不改启用状态；电脑离线时返回固定错误码并提示先启动 Daemon。

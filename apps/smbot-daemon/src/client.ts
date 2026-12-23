@@ -1,3 +1,5 @@
+import { TurnRunner } from "./turns.js"
+import { turnCommand } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
  * Daemon 的连接生命周期：连上去、握手、分发帧、心跳、断线与重连。
  *
@@ -13,6 +15,7 @@ import path from "node:path"
 import WebSocket from "ws"
 import {
   DAEMON_CLOSE,
+  DAEMON_MAX_FRAME_BYTES,
   DAEMON_MAX_STREAMS,
   DAEMON_PROTOCOL_VERSION,
   DAEMON_RPC_ERROR,
@@ -43,6 +46,7 @@ export { INSTALLABLE_PRESETS } from "./methods.js"
 export type StopReason = "stopped" | "replaced" | "unauthorized" | "protocol_mismatch" | "fatal"
 
 export interface DaemonClientOptions {
+  turns?: { home:string; nodeId:string }
   /** Tests may emulate the Windows runtime on a POSIX host. */
   platform?: NodeJS.Platform
   endpoint: ServerEndpoint
@@ -88,6 +92,9 @@ function platformOsName(platform: NodeJS.Platform = process.platform): "windows"
 
 export class DaemonClient {
   private socket: WebSocket | null = null
+  private turns?: TurnRunner
+  private negotiated = false
+  private clockOffset = 0
   private streams: StreamManager
   /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
   private readonly rpc: DaemonRpcDispatch
@@ -130,9 +137,19 @@ export class DaemonClient {
 
   /** 常驻循环：一直重连，直到 stop() 或遇到不可重连的关闭码。 */
   async run(): Promise<StopReason> {
+    // Only inspect abandoned tasks once runDaemonCore has acquired the single-instance lock.
+    const options = this.options
+    if (options.turns) this.turns = new TurnRunner({
+      ...options.turns, log:options.log, launch:options.launch,
+      capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) - this.streams.size,
+      send: state => {
+        if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
+      },
+    })
     while (!this.stopped) {
       const result = await this.attempt()
       if (result !== "retry") {
+        this.turns?.close()
         this.stopped = true
         return result
       }
@@ -152,6 +169,7 @@ export class DaemonClient {
     this.online = false
     this.clearTimers()
     this.update?.dispose()
+    this.turns?.close()
     this.streams.closeAll(`本地停止 reason=${reason}`)
     this.settle?.(reason)
     this.settle = null
@@ -222,7 +240,7 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
-          t: "hello",
+          t: "hello", ...(this.turns ? { turns: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
           os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
@@ -351,6 +369,16 @@ export class DaemonClient {
   }
 
   private dispatch(frame: Record<string, unknown>, type: string): void {
+    if (type.startsWith("turn.")) {
+      if (this.online && this.negotiated) {
+        const parsed = turnCommand.safeParse(frame)
+        if (parsed.success) {
+          if (parsed.data.t === "turn.start") parsed.data.deadline += this.clockOffset
+          this.turns?.handle(parsed.data)
+        }
+      }
+      return
+    }
     switch (type) {
       case "paired":
         void this.onPaired(frame)
@@ -362,6 +390,10 @@ export class DaemonClient {
         void this.onRpc(frame)
         return
       case "stream.open":
+        if (this.turns && this.streams.size + this.turns.size >= (this.options.maxStreams ?? DAEMON_MAX_STREAMS)) {
+          this.send({t:"stream.failed",streamId:String(frame.streamId),error:{code:"too_many_streams"}})
+          return
+        }
         this.streams.open({ streamId: String(frame.streamId ?? ""), preset: String(frame.preset ?? ""), cwd: String(frame.cwd ?? "") })
         return
       case "stream.stdin":
@@ -430,7 +462,11 @@ export class DaemonClient {
       this.stop("protocol_mismatch")
       return
     }
+    if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
+    this.clockOffset = Date.now() - serverTime
+    this.negotiated = frame.turns === true
     this.online = true
+    if (this.negotiated) this.turns?.replay()
     this.attempts = 0
     if (this.update === null) {
       const update = this.options.createUpdateManager === undefined
@@ -439,7 +475,7 @@ export class DaemonClient {
           currentVersion: this.options.version,
           log: this.options.log,
           send: (out) => this.send(out),
-          hasActiveStreams: () => this.streams.size > 0,
+          hasActiveStreams: () => this.streams.size > 0 || !!this.turns?.running,
           spawnReplacement: (version, exeDir) => defaultSpawnReplacement(exeDir, version),
           ...(this.options.beforeSpawn === undefined ? {} : { beforeSpawn: this.options.beforeSpawn }),
           ...(this.options.afterRollback === undefined ? {} : { afterRollback: this.options.afterRollback }),
@@ -447,7 +483,7 @@ export class DaemonClient {
         })
         : this.options.createUpdateManager(
           (out) => this.send(out),
-          () => this.streams.size > 0,
+          () => this.streams.size > 0 || !!this.turns?.running,
           () => this.stop("replaced"),
         )
       this.update = update

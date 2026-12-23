@@ -665,6 +665,8 @@ export class AcpConnection {
   }
 
   /** ACP v1 握手：默认不声明能力；显式启用后才声明表单 elicitation，始终不声明 fs / terminal。 */
+  supportsLoad = false
+
   async initialize(signal: AbortSignal): Promise<void> {
     await this.request(
       METHOD_INITIALIZE,
@@ -674,17 +676,33 @@ export class AcpConnection {
         clientInfo: CLIENT_INFO,
       },
       signal,
-      validateInitialize,
+      result => {
+        this.supportsLoad = isRecord(result) && isRecord(result.agentCapabilities) && result.agentCapabilities.loadSession === true
+        return validateInitialize(result)
+      },
     )
   }
 
   /** 会话目录按运行位置解析。指定模型时只选 Agent 声明的选项，不静默回落到其他模型。 */
-  async newSession(signal: AbortSignal): Promise<string> {
+  async newSession(signal: AbortSignal, ephemeral = false, bind?: (id: string) => void): Promise<string> {
+    return this.openSession(signal, undefined, ephemeral, bind)
+  }
+
+  async loadSession(id: string, signal: AbortSignal): Promise<string> {
+    if (!this.supportsLoad || !id) throw new AcpError("session_restore_failed")
+    return this.openSession(signal, id, false)
+  }
+
+  private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void): Promise<string> {
     this.commandSession = undefined
     this.earlySkills = undefined
     this.reportedSkills = undefined
-    const { value } = await this.request(METHOD_NEW_SESSION, { cwd: this.sessionCwd, mcpServers: [] }, signal, result => {
-      const session = validateSession(result)
+    const { value } = await this.request(resume ? "session/load" : METHOD_NEW_SESSION, {
+      cwd: this.sessionCwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}),
+      ...(ephemeral ? { _meta: { codex: { ephemeral: true } } } : {}),
+    }, signal, result => {
+      if (resume && (!isRecord(result) || (result.sessionId !== undefined && result.sessionId !== resume))) return null
+      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId)
@@ -693,6 +711,7 @@ export class AcpConnection {
       return session
     })
     const { sessionId, configId, current, ids } = value
+    bind?.(sessionId)
     this.availableModels = ids
     this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
     if (this.model && this.model !== current) {
@@ -1036,7 +1055,7 @@ export class AcpConnection {
       const params_ = isRecord(params) ? params : null
       const toolCall = params_ && isRecord(params_.toolCall) ? params_.toolCall : null
       const title = toolCall && typeof toolCall.title === "string" ? toolCall.title.replace(/\s+/g, " ").slice(0, 80) : ""
-      log("ACP", "已按安全设置拒绝助手的授权请求" + (title ? "：" + title : ""))
+      log("ACP", "已按安全设置拒绝助手的授权请求")
       try { this.active?.onPermissionDenied?.(title) } catch { /* 提示回调不影响协议处理 */ }
     } else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
   }

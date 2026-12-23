@@ -260,3 +260,10 @@ describe("登记表目录", () => {
     expect(registry.workspace.read()).toMatchObject({ status: "missing", profiles: [] })
   })
 })
+
+it("启动预热后接入版本仍为零的 Daemon 时重读已有配对代次", () => {
+  const registry = new AcpRegistry(fixture().configDir)
+  expect(registry.catalog().agents.get("helper")?.nodeGeneration).toBe(0)
+  registry.daemon = { open: () => null, generation: () => 3, version: () => 0 }
+  expect(registry.catalog().agents.get("helper")?.nodeGeneration).toBe(3)
+})
