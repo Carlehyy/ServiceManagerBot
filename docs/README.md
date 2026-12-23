@@ -24,6 +24,7 @@
 | `mcp-messaging.md` | 现行 | 角色派发 MCP `send_message`：范围、令牌与排查 |
 | `message-push.md` | 现行 | 独立「消息推送」页 `/push` 与推送专用 MCP `/mcp/message-push` |
 | `external-integrations.md` | 现行 | 个人小鲁班发送 Token、独立 MCP 密钥、可选 HTTPS 入口；上游契约待核实 |
+| `message-channels.md` | 现行 | 消息网关的五种来源、助手绑定、模型选择、收发协议和运行限制 |
 | `smart-routing.md` | 现行 | 智能路由（Personal Agent）：普通成员用自己的 Webhook 与结构化规则把事件交给本人已启用的助手，结果与待办的注意力策略，安全约束与常见问题 |
 | `feedback-sheet-access.md` | 历史 | 反馈表读写方法，配合 Python 回退版的 `/autofix`（TS 侧已下线） |
 

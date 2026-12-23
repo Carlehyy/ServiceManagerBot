@@ -68,6 +68,8 @@ const AGENT_MESSAGE_CHUNK = "agent_message_chunk"
 export const ACP_ERROR = {
   /** agent 要求登录授权（initialize 的 authentication_required）。 */
   AUTH_REQUIRED: "acp_auth_required",
+  SESSION_BUSY: "acp_session_busy",
+  PROBE_UNSUPPORTED: "acp_probe_unsupported",
   MODEL_UNAVAILABLE: "acp_model_unavailable",
   /** agent 无法启动（找不到运行时、无权限等）。 */
   SPAWN_FAILED: "acp_spawn_failed",
@@ -107,6 +109,8 @@ export const ACP_ERROR = {
 
 const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.AUTH_REQUIRED]: "ACP agent 要求登录授权",
+  [ACP_ERROR.SESSION_BUSY]: "原生会话正被占用",
+  [ACP_ERROR.PROBE_UNSUPPORTED]: "请先升级目标电脑上的 Daemon",
   [ACP_ERROR.MODEL_UNAVAILABLE]: "ACP agent 未提供指定模型",
   [ACP_ERROR.SPAWN_FAILED]: "ACP agent 进程启动失败",
   [ACP_ERROR.HOST_OFFLINE]: "远程主机未连接",
@@ -179,6 +183,7 @@ export interface AcpTransportSink {
 export type AcpTransportFactory = (sink: AcpTransportSink) => AcpTransport
 
 export interface AcpSessionOptions {
+  probe?: true
   /** session/new 使用的目录：按 agent 实际运行的主机解析，必须是该主机上的绝对路径。 */
   sessionCwd: string
   model?: string
@@ -289,6 +294,15 @@ function validateInitialize(result: unknown): true | null {
   if (!isRecord(result)) return null
   const version = result.protocolVersion
   return version === undefined || version === ACP_PROTOCOL_VERSION ? true : null
+}
+
+function codexFullAccessOption(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.configOptions)) return
+  const modes = result.configOptions.filter(o => isRecord(o) && o.id === "mode")
+  const mode: unknown = modes[0]
+  if (modes.length !== 1 || !isRecord(mode) || mode.type !== "select" || mode.category !== "mode" || !Array.isArray(mode.options)) return
+  const options: unknown[] = mode.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
+  return options.some(o => isRecord(o) && o.value === "agent-full-access") ? mode : undefined
 }
 
 function validateSession(result: unknown) {
@@ -576,6 +590,7 @@ export class AcpConnection {
   // Capture before applying a conversation override, including on reused connections.
   get initialModel(): string | undefined { return this.startupModel }
   private availableModels: string[] = []
+  private fullAccessOption = false
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[] }
   private notifySkills?: () => void
@@ -665,6 +680,8 @@ export class AcpConnection {
   }
 
   /** ACP v1 握手：默认不声明能力；显式启用后才声明表单 elicitation，始终不声明 fs / terminal。 */
+  supportsLoad = false
+
   async initialize(signal: AbortSignal): Promise<void> {
     await this.request(
       METHOD_INITIALIZE,
@@ -674,25 +691,44 @@ export class AcpConnection {
         clientInfo: CLIENT_INFO,
       },
       signal,
-      validateInitialize,
+      result => {
+        this.supportsLoad = isRecord(result) && isRecord(result.agentCapabilities) && result.agentCapabilities.loadSession === true
+        return validateInitialize(result)
+      },
     )
   }
 
   /** 会话目录按运行位置解析。指定模型时只选 Agent 声明的选项，不静默回落到其他模型。 */
-  async newSession(signal: AbortSignal): Promise<string> {
+  async newSession(signal: AbortSignal, ephemeral = false, bind?: (id: string) => void): Promise<string> {
+    return this.openSession(signal, undefined, ephemeral, bind)
+  }
+
+  async loadSession(id: string, signal: AbortSignal): Promise<string> {
+    if (!this.supportsLoad || !id) throw new AcpError("session_restore_failed")
+    return this.openSession(signal, id, false)
+  }
+
+  private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void): Promise<string> {
+    this.fullAccessOption = false
     this.commandSession = undefined
     this.earlySkills = undefined
     this.reportedSkills = undefined
-    const { value } = await this.request(METHOD_NEW_SESSION, { cwd: this.sessionCwd, mcpServers: [] }, signal, result => {
-      const session = validateSession(result)
+    const { value } = await this.request(resume ? "session/load" : METHOD_NEW_SESSION, {
+      cwd: this.sessionCwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}),
+      ...(ephemeral ? { _meta: { codex: { ephemeral: true } } } : {}),
+    }, signal, result => {
+      if (resume && (!isRecord(result) || (result.sessionId !== undefined && result.sessionId !== resume))) return null
+      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
+      this.fullAccessOption = codexFullAccessOption(result) !== undefined
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId)
         this.reportedSkills = this.earlySkills.names
       this.earlySkills = undefined
       return session
     })
     const { sessionId, configId, current, ids } = value
+    bind?.(sessionId)
     this.availableModels = ids
     this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
     if (this.model && this.model !== current) {
@@ -707,6 +743,18 @@ export class AcpConnection {
       })
     }
     return sessionId
+  }
+
+  /** Only the local Daemon may request this, after checking the owner grant for this scope. */
+  async setCodexFullAccess(sessionId: string, signal: AbortSignal): Promise<void> {
+    if (!this.fullAccessOption || this.commandSession !== sessionId) throw new AcpError("codex_mode_unavailable")
+    try {
+      await this.request("session/set_config_option", {
+        sessionId, configId: "mode", value: "agent-full-access",
+      }, signal, result => codexFullAccessOption(result)?.currentValue === "agent-full-access" ? true : null)
+    } catch {
+      throw new AcpError("codex_mode_unavailable")
+    }
   }
 
   /**
@@ -1036,7 +1084,7 @@ export class AcpConnection {
       const params_ = isRecord(params) ? params : null
       const toolCall = params_ && isRecord(params_.toolCall) ? params_.toolCall : null
       const title = toolCall && typeof toolCall.title === "string" ? toolCall.title.replace(/\s+/g, " ").slice(0, 80) : ""
-      log("ACP", "已按安全设置拒绝助手的授权请求" + (title ? "：" + title : ""))
+      log("ACP", "已按安全设置拒绝助手的授权请求")
       try { this.active?.onPermissionDenied?.(title) } catch { /* 提示回调不影响协议处理 */ }
     } else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
   }
@@ -1136,6 +1184,15 @@ export class AcpConnection {
       // Codex ACP 的 session/new 可只返回标准认证错误码，省略 data。
       if (error.code === -32000 || (isRecord(data) && data.reason === AUTH_REQUIRED_REASON)) {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
+        return
+      }
+      if (entry.method === "session/load" && (
+        (isRecord(data) && data.reason === "thread_active_writer") ||
+        (typeof error.message === "string" && /already owned by an active write handle|This Codex session is in use by another Codex client/i.test(error.message))
+      )) {
+        // A rejected load has not started a turn. Leave the transport usable for a bounded retry.
+        this.detach(entry)
+        entry.reject(new AcpError(ACP_ERROR.SESSION_BUSY))
         return
       }
       this.fail(ACP_ERROR.AGENT_ERROR)

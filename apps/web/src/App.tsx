@@ -17,7 +17,6 @@ import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
-import { PolicyDraftProvider } from '@/pages/admin/users/policyDraftContext'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -65,9 +64,6 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/feedback': FeedbackAdminPage,
   '/admin/knowledge': AdminKnowledgePage,
 }
-
-/** 消息网关页读写策略草稿；助手页只读写独立工作区。 */
-const POLICY_ROUTES: readonly RoutePath[] = ['/users']
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */
 function scrollMainToTop() {
@@ -306,7 +302,6 @@ export function App() {
   }, [user, route])
 
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
-  const policyActive = POLICY_ROUTES.includes(route)
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
   const fillsWorkspace = isChat || Boolean(activeWebTitle)
@@ -356,14 +351,11 @@ export function App() {
             {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
               <div className={fillsWorkspace ? 'h-full min-w-0' : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'}>
-                {/* Provider 跨两个工作区保持挂载：平台草稿在同次登录会话内保留，退出登录才丢弃。 */}
-                <PolicyDraftProvider active={policyActive}>
-                  {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
-                  <div key={route} className={fillsWorkspace ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
-                    {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                      : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
-                  </Suspense></div>
-                </PolicyDraftProvider>
+                {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
+                <div key={route} className={fillsWorkspace ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
+                  {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
+                    : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
+                </Suspense></div>
               </div>
             </div>
           </SidebarInset>

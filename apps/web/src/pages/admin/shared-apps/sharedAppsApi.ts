@@ -1,4 +1,4 @@
-import type { WebPackage, WebAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
+import type { WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
 
@@ -56,9 +56,9 @@ export async function updateSharedApp(app: SharedApp): Promise<SharedApp> {
   return result.app
 }
 
-export type { WebAppBasics }
+export type { SharedAppBasics }
 
-export async function saveWebBasics(app: SharedApp | null, input: WebAppBasics) {
+export async function saveAppBasics(app: SharedApp | null, input: SharedAppBasics) {
   const result = app
     ? await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, { ...input, revision: app.revision })
     : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, input)
@@ -140,4 +140,15 @@ export function webAppPage(id: string, draft: string | null, signal: AbortSignal
 export async function checkSharedApp(id: string, signal: AbortSignal) {
   const result = await api<{ app: SharedApp }>('GET', `${ROOT}/${encode(id)}`, undefined, { signal })
   return result.app
+}
+
+export type TrashedApp = Pick<SharedApp, 'id' | 'name' | 'kind' | 'revision'> & { expiresAt: number }
+
+export async function listTrashedApps() {
+  const result = await api<{ items: TrashedApp[] }>('GET', `${ROOT}/trash`)
+  return result.items
+}
+
+export async function changeAppTrash(app: Pick<SharedApp, 'id' | 'revision'>, action: 'trash' | 'restore' | 'purge') {
+  await api('POST', `${ROOT}/${encode(app.id)}/trash`, { action, revision: app.revision })
 }

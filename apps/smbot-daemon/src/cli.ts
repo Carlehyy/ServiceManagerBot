@@ -446,6 +446,7 @@ async function runDaemon(context: Resolved): Promise<number> {
   const client = new DaemonClient({
     endpoint,
     authorization: `Bearer ${config.token}`,
+    turns: { home: context.home, nodeId: config.nodeId },
     pin: config.pin,
     version: DAEMON_VERSION,
     computerName: config.computerName,

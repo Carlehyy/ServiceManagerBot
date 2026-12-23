@@ -21,3 +21,26 @@ export type LocalConfigPresetId = {
 export function supportsLocalConfig(id: unknown): id is LocalConfigPresetId {
   return isAcpPresetId(id) && ACP_PRESETS[id].localConfig
 }
+
+/** 新接入的预设必须声明探测和续聊策略。实际的文件和进程操作只在目标机执行。 */
+export const SESSION_POLICY = {
+  deepseek: { resume: "native", probe: "temporary-storage" },
+  zcode: { resume: "verified-alias", probe: "serialized" },
+  codex: { resume: "native", probe: "ephemeral" },
+  codeagent: { resume: "optional", probe: "default" },
+} as const satisfies Record<
+  AcpPresetId,
+  {
+    resume: "native" | "verified-alias" | "optional"
+    probe: "temporary-storage" | "serialized" | "ephemeral" | "default"
+  }
+>
+
+export function sessionPolicy(id: string) {
+  return isAcpPresetId(id) ? SESSION_POLICY[id] : undefined
+}
+
+export function needsSessionGuards(id: string) {
+  const probe = sessionPolicy(id)?.probe
+  return probe === "temporary-storage" || probe === "serialized"
+}

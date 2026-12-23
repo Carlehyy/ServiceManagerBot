@@ -1,0 +1,355 @@
+import { createHash, randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { expect, it, vi } from "vitest"
+import { silentLogger } from "../src/log.js"
+import { TurnRunner } from "../src/turns.js"
+import type { TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+
+const fixture = `
+const fs = require('fs')
+require('readline').createInterface({input:process.stdin}).on('line', line => {
+ const {method,id,params} = JSON.parse(line)
+ if(!method) return
+ const send = data => console.log(JSON.stringify({jsonrpc:"2.0",...data}))
+ const result = value => send({id,result:value})
+ if(method==="initialize") return result({protocolVersion:1,agentCapabilities:{loadSession:true}})
+ fs.appendFileSync("calls", JSON.stringify({method,params})+"\\n")
+ if(method==="session/new") return result({sessionId:require("crypto").randomUUID()})
+ if(method==="session/load") {
+   if(fs.existsSync('reject')) return send({id,error:{code:-32602,message:"unknown"}})
+   return result({models:{currentModelId:"first",availableModels:[{modelId:"first"},{modelId:"second"}]}})
+ }
+ if(method==="session/set_model") return result({})
+ if(method==="session/prompt") {
+   send({method:"session/update",params:{sessionId:params.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"answer"}}}})
+   setTimeout(()=>result({stopReason:"end_turn"}),100)
+ }
+})`
+
+it("resends until acknowledged, never reexecutes, loads the original thread after restart and isolates scopes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "turns-"))
+  const output: TurnState[] = []
+  let online = false
+  const open = () =>
+    new TurnRunner({
+      home,
+      nodeId: "peer",
+      log: silentLogger,
+      launch: async () => ({
+        file: process.execPath,
+        args: ["-e", fixture],
+        env: { ...process.env } as Record<string, string>,
+      }),
+      send: (state) => {
+        if (online) output.push(state)
+      },
+      capacity: () => 4,
+    })
+  let runner = open()
+  const key = { id: randomUUID(), scope: "a".repeat(64) }
+  const start = {
+    t: "turn.start",
+    ...key,
+    cwd: home,
+    preset: "codex",
+    text: "hello",
+    history: "old",
+    required: false,
+    deadline: Date.now() + 60000,
+  } as const
+  const wait = async (id: string) =>
+    vi.waitFor(() => expect(output.some((s) => s.id === id && s.status === "complete")).toBe(true), { timeout: 5000 })
+  try {
+    runner.handle(start)
+    runner.handle(start)
+    await vi.waitFor(() => expect(runner.running).toBe(0), { timeout: 5000 })
+    runner.close()
+    runner = open()
+    online = true
+    runner.replay()
+    await wait(key.id)
+    const seq = output.at(-1)!.seq
+    runner.handle({ t: "turn.ack", ...key, seq: seq - 1 })
+    runner.replay()
+    expect(output.filter((s) => s.status === "complete")).toHaveLength(2)
+    runner.handle({ t: "turn.ack", ...key, seq })
+    output.length = 0
+    runner.handle(start)
+    runner.replay()
+    expect(output).toHaveLength(0)
+    const second = { ...start, id: randomUUID(), required: true, model: "second" }
+    const other = { ...start, id: randomUUID(), scope: "b".repeat(64) }
+    runner.handle(second)
+    runner.handle(other)
+    await Promise.all([wait(second.id), wait(other.id)])
+    writeFileSync(join(home, "reject"), "")
+    const rejected = { ...second, id: randomUUID() }
+    runner.handle(rejected)
+    await vi.waitFor(() =>
+      expect(output.some((s) => s.id === rejected.id && s.error === "session_restore_failed")).toBe(true),
+    )
+    const missing = { ...second, scope: "c".repeat(64), id: randomUUID() }
+    runner.handle(missing)
+    await vi.waitFor(() =>
+      expect(output.some((s) => s.id === missing.id && s.error === "session_restore_failed")).toBe(true),
+    )
+    const calls = readFileSync(join(home, "calls"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    const prompts = calls.filter((c) => c.method === "session/prompt").map((c) => c.params)
+    expect(prompts).toHaveLength(3)
+    expect(calls.filter((c) => c.method === "session/new")).toHaveLength(2)
+    expect(calls.filter((c) => c.method === "session/load").map((c) => c.params.sessionId)).toEqual([
+      prompts[0].sessionId,
+      prompts[0].sessionId,
+    ])
+    expect(calls.find((c) => c.method === "session/set_model").params).toEqual({
+      sessionId: prompts[0].sessionId,
+      modelId: "second",
+    })
+    expect(prompts.filter((p) => p.sessionId === prompts[0].sessionId).map((p) => p.prompt[0].text)).toEqual([
+      "oldhello",
+      "hello",
+    ])
+  } finally {
+    runner.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 15000)
+
+it("limits concurrent work, rejects forged cancels and keeps the partial reply if the daemon itself stops", async () => {
+  const home = mkdtempSync(join(tmpdir(), "turns-"))
+  const states: TurnState[] = []
+  const open = () =>
+    new TurnRunner({
+      home,
+      nodeId: "local",
+      log: silentLogger,
+      capacity: () => 1,
+      send: (state) => states.push(state),
+      launch: async () => ({
+        file: process.execPath,
+        args: ["-e", fixture.replace(",100)", ",20000)")],
+        env: { ...process.env } as Record<string, string>,
+      }),
+    })
+  let runner = open()
+  const first = {
+    t: "turn.start",
+    id: randomUUID(),
+    scope: "a".repeat(64),
+    preset: "codex",
+    cwd: home,
+    deadline: Date.now() + 60000,
+    text: "hello",
+    history: "",
+    required: false,
+  } as const
+  try {
+    runner.handle(first)
+    runner.handle({ ...first, id: randomUUID(), scope: "d".repeat(64) })
+    expect(states.at(-1)?.error).toBe("acp_host_busy")
+    runner.handle({ t: "turn.cancel", id: first.id, scope: "d".repeat(64) })
+    await vi.waitFor(() => expect(states.at(-1)?.text).toBe("answer"), { timeout: 4000 })
+    runner.close()
+    runner = open()
+    runner.replay()
+    expect(states.at(-1)).toMatchObject({ status: "interrupted", error: "process_lost", text: "answer" })
+    runner.handle(first)
+    expect(runner.running).toBe(0)
+  } finally {
+    runner.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it("pins ZCode backends across restarts, serializes competing alias writers and refuses a changed or empty alias", async () => {
+  const home = mkdtempSync(join(tmpdir(), "turn-alias-"))
+  vi.stubEnv("ZCODE_HOME", home)
+  mkdirSync(join(home, "v2"))
+  const path = join(home, "v2", "acp-lazy-sessions.json")
+  const zcode = fixture.replace(
+    'if(method==="session/new")',
+    `
+    const path="v2/acp-lazy-sessions.json"
+    const table=fs.existsSync(path)?JSON.parse(fs.readFileSync(path)):{}
+    if(method==="session/new"){
+      const sessionId=require("crypto").randomUUID()
+      table[sessionId]={cwd:params.cwd}
+      return setTimeout(()=>{fs.writeFileSync(path,JSON.stringify(table));result({sessionId})},50)
+    }
+    if(method==="session/load" && table[params.sessionId]){
+      table[params.sessionId].zcodeSid ??= require("crypto").randomUUID()
+      fs.writeFileSync(path,JSON.stringify(table))
+    }
+    if(false)`,
+  )
+  const states: TurnState[] = []
+  const open = () =>
+    new TurnRunner({
+      home,
+      nodeId: "peer",
+      log: silentLogger,
+      capacity: () => 8,
+      send: (s) => states.push(s),
+      launch: async () => ({ file: process.execPath, args: ["-e", zcode], env: {} }),
+    })
+  let runner = open()
+  const start = (scope: string, required = false) =>
+    runner.handle({
+      t: "turn.start",
+      id: randomUUID(),
+      scope,
+      cwd: home,
+      preset: "zcode",
+      required,
+      deadline: Date.now() + 30000,
+      text: "ask",
+      history: "",
+    })
+  const drain = () => vi.waitFor(() => expect(runner.running).toBe(0), { timeout: 8000 })
+  const calls = () =>
+    readFileSync(join(home, "calls"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+  try {
+    const scopes = ["a", "b", "c", "d"].map((c) => c.repeat(64))
+    scopes.forEach((s) => start(s))
+    await drain()
+    expect(states.filter((s) => s.status === "complete")).toHaveLength(4)
+    const table = JSON.parse(readFileSync(path, "utf8"))
+    expect(Object.keys(table)).toHaveLength(4)
+    const backends = Object.keys(table).map((id) => table[id].zcodeSid)
+    expect(new Set(backends).size).toBe(4)
+    runner.close()
+    // Recreate an 0.8.0 database without backend pins. Preserve the original aliases.
+    const file = join(home, "turns-" + createHash("sha256").update("peer").digest("hex") + ".sqlite")
+    const db = new (process.getBuiltinModule("node:sqlite")!.DatabaseSync)(file)
+    db.exec("DROP TABLE zcode_backends")
+    db.close()
+    runner = open()
+    scopes.forEach((s) => start(s, true))
+    await drain()
+    const prompts = calls().filter((c) => c.method === "session/prompt")
+    expect(
+      prompts
+        .slice(4)
+        .map((c) => c.params.sessionId)
+        .sort(),
+    ).toEqual(backends.sort())
+    const n = calls().length
+    const wrongDir = Object.fromEntries(Object.keys(table).map((k) => [k, { ...table[k], cwd: tmpdir() }]))
+    for (const key of Object.keys(table)) table[key].zcodeSid = randomUUID()
+    for (const input of [wrongDir, table, Object.fromEntries(Object.keys(table).map((k) => [k, { cwd: home }])), {}]) {
+      writeFileSync(path, JSON.stringify(input))
+      start(scopes[0]!, true)
+      await drain()
+      expect(states.at(-1)?.error).toBe("zcode_binding_invalid")
+    }
+    writeFileSync(path, "broken")
+    start("e".repeat(64))
+    await drain()
+    expect(states.at(-1)?.error).toBe("zcode_binding_invalid")
+    expect(readFileSync(path, "utf8")).toBe("broken")
+    expect(calls()).toHaveLength(n)
+  } finally {
+    runner.close()
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 15000)
+
+it.each([
+  ["deepseek", "session private-id is already owned by an active write handle"],
+  ["codex", "This Codex session is in use by another Codex client"],
+])("reports a locked %s session without switching threads or exposing the owner", async (preset, message) => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-lock-"))
+  const states: TurnState[] = []
+  const runner = new TurnRunner({
+    home,
+    nodeId: "test",
+    log: silentLogger,
+    capacity: () => 2,
+    send: (s) => states.push(s),
+    launch: async () => ({ file: process.execPath, args: ["-e", fixture.replace("unknown", message)], env: {} }),
+  })
+  const run = async () => {
+    runner.handle({
+      t: "turn.start",
+      id: randomUUID(),
+      scope: "c".repeat(64),
+      cwd: home,
+      preset,
+      required: false,
+      deadline: Date.now() + 20000,
+      text: "ask",
+      history: "",
+    })
+    await vi.waitFor(() => expect(runner.running).toBe(0), { timeout: 4000 })
+  }
+  try {
+    await run()
+    writeFileSync(join(home, "reject"), "")
+    await run()
+    expect(states.at(-1)?.error).toBe(preset === "codex" ? "codex_session_busy" : "acp_session_busy")
+    const loads = readFileSync(join(home, "calls"), "utf8").match(/session\/load/g)
+    expect(loads).toHaveLength(preset === "codex" ? 4 : 1)
+    expect(JSON.stringify(states)).not.toContain("private-id")
+    expect(readFileSync(join(home, "calls"), "utf8").match(/session\/new/g)).toHaveLength(1)
+  } finally {
+    runner.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it("isolates and cleans DeepSeek probe storage without changing the regular launch", async () => {
+  const { StreamManager } = await import("../src/streams.js")
+  const dir = mkdtempSync(join(tmpdir(), "dsh-probe-"))
+  vi.stubEnv("DSH_HOME", dir)
+  const launch = {
+    file: process.execPath,
+    args: [
+      "-e",
+      `
+    const fs=require("fs")
+    const i=process.argv.indexOf("--bundle")
+    if(i<0)process.exit(1)
+    const dir=process.argv[i+1]
+    const patch=JSON.parse(fs.readFileSync(dir+"/package.json")).dsh.bundle.patch
+    if(!fs.readFileSync(dir+"/"+patch,"utf8").includes(JSON.stringify(process.env.DSH_SESSION_ROOT)))process.exit(2)
+    console.log(dir)`,
+      "--",
+    ],
+    env: {},
+  }
+  let result: string | undefined
+  const manager = new StreamManager({
+    log: silentLogger,
+    launch: async () => launch,
+    sink: {
+      spawned() {},
+      stderr() {},
+      exit() {},
+      failed() {},
+      stdout(_, data) {
+        result = data.trim()
+      },
+    },
+  })
+  try {
+    manager.open({ preset: "deepseek", streamId: "p", cwd: dir, probe: true })
+    await vi.waitFor(() => expect(manager.size).toBe(0), { timeout: 5000 })
+    expect(result).toBeTruthy()
+    await vi.waitFor(() => expect(existsSync(result!)).toBe(false))
+    expect(launch.args.at(-1)).toBe("--")
+    expect(launch.env).toEqual({})
+  } finally {
+    vi.unstubAllEnvs()
+    manager.closeAll("stop")
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

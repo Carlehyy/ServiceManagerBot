@@ -1822,3 +1822,119 @@ describe("OpenBot 个人目录和会话", () => {
     } finally { await f.close() }
   })
 })
+
+it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投递、取消及撤销均不覆盖终态", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "turn-recovery-"))
+  dirs.push(dir)
+  const agents = Array.from({ length: 100 }, (_, i) => {
+    const id = "agent-" + i
+    const hostId = "host-" + i
+    const ownerId = OWNER.id
+    return makeAgent(ownerId, {
+      id,
+      nodeGeneration: 1,
+      host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
+      profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset: "codex" },
+    })
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const sent = new Map<string, Command>()
+  let online = true
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online, hello: online ? { turns: true } : null }),
+    sendTurn: (node: string, cmd: Command) => {
+      if (online) sent.set(node, cmd)
+      return online
+    },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: (nodeId: string) => ({ nodeId, generation: 1, ownerId: OWNER.id }) } }
+  const boot = () => start({ agents, acpDaemon: daemon as never, store: new DigitalEmployeeStore(path.join(dir, "db")) })
+  let server = await boot()
+  try {
+    const ids = await Promise.all(agents.map((a) => server.createConversation(a.id)))
+    await Promise.all(
+      ids.map((id) => server.post(CONVERSATIONS + "/" + id + "/messages", { clientMessageId: "one-turn", text: "hello" })),
+    )
+    expect(sent.size).toBe(100)
+    const states = agents.map(({ host }, i): State => {
+      const start = sent.get(host.id)!
+      expect(start.t).toBe("turn.start")
+      expect(start).toMatchObject({codexOwner:{conversationId:ids[i],agentName:agents[i]!.name}})
+      return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
+    })
+    const push = (i: number, patch: Partial<State> = {}) => hub.onTurn!("host-" + i, { ...states[i]!, ...patch })
+    push(1, {
+      status: "running",
+      seq: 2,
+      text: "partial",
+      ask: { id: 1, message: "question", fields: [{ name: "name", type: "string", required: true }] },
+    })
+    online = false
+    await server.close()
+    server = await boot()
+    expect(server.runtime.runs.size).toBe(100)
+    expect(server.store.get(ids[1]!, OWNER.id)?.status).toBe("waiting_input")
+    const ask = server.store.pendingAsks(ids[1]!)[0]!
+    push(2, { status: "running", desktop: true, seq: 2, text: "" })
+    expect(server.runtime.runs.get(ids[2]!)?.notice).toContain("桌面端")
+    await server.post(CONVERSATIONS + "/" + ids[2] + "/cancel", {})
+    expect(server.store.messages(ids[2]!).at(-1)?.content).toContain("停止接收")
+    agents[3]!.offline = true
+    online = true
+    expect((await server.post(CONVERSATIONS + "/" + ids[1] + "/asks/" + ask.id + "/answer", { answers: [["OK"]] })).statusCode).toBe(
+      200,
+    )
+    expect(sent.get("host-1")?.t).toBe("turn.answer")
+    push(0, states[1])
+    push(0, { scope: states[2]!.scope, text: "wrong scope" })
+    for (let i = 99; i >= 0; i--) {
+      push(i)
+      push(i, { text: "duplicate" })
+    }
+    await Promise.all(ids.map((id) => server.waitForRun(id)))
+    ids.forEach((id, i) => {
+      const messages = server.store.messages(id)
+      expect(messages).toHaveLength(2)
+      if (i === 2 || i === 3) expect(messages[1]!.status).not.toBe("complete")
+      else expect(messages[1]).toMatchObject({ status: "complete", content: "answer-" + i, id: states[i]!.id })
+    })
+  } finally {
+    await server.close()
+  }
+}, 20000)
+
+it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提示不丢历史", async () => {
+  const host = { id: "mac", name: "Mac", ownerId: OWNER.id, kind: "daemon", os: "macos" } as const
+  const agent = makeAgent(OWNER.id, {
+    id: "pm", host,
+    profile: { id: "pm", name: "测试助手", ownerId: OWNER.id, hostId: host.id, cwd: "/tmp", preset: "codex", shared: true },
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const sent: Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true } }),
+    sendTurn: (_: string, cmd: Command) => { sent.push(cmd); return true },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
+  const f = await start({ user: OTHER, agent, acpDaemon: daemon as never })
+  try {
+    const id = await f.createConversation(agent.id)
+    const body = { clientMessageId: "busy-case", text: "test" }
+    const url = CONVERSATIONS + "/" + id + "/messages"
+    const response = await f.post(url, { ...body, codexOwner: { conversationId:id, agentName:agent.name } })
+    if (response.statusCode === 400) {
+      expect(sent).toHaveLength(0)
+      await f.post(url, body)
+    }
+    const turn = sent[0]!
+    expect(turn.t).toBe("turn.start")
+    expect(turn).not.toHaveProperty("codexOwner")
+    hub.onTurn!("mac", {t:"turn.state", id:turn.id, scope:turn.scope, seq:2, status:"failed", text:"", error:"codex_session_busy"})
+    await f.waitForRun(id)
+    expect(f.store.messages(id).at(-1)?.content).toContain("关闭该会话")
+  } finally { await f.close() }
+})

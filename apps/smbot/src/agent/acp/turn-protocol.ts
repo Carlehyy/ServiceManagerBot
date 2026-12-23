@@ -1,0 +1,79 @@
+import { createHash } from "node:crypto"
+import { z } from "zod"
+import { ACP_ELICITATION_MAX_FIELDS, ACP_ELICITATION_MAX_OPTIONS, ACP_MAX_REPLY_CHARS } from "./stdio.js"
+
+// Keep the 0.8 binding format, including both owners. A local grant must match this exact scope.
+export function nativeTurnScope(
+  conversationId: string, ownerId: number, agentOwnerId: number, agentId: string,
+  hostId: string, generation: number, preset: string, cwd: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([conversationId, ownerId, agentOwnerId, agentId, hostId, generation, preset, cwd]))
+    .digest("hex")
+}
+
+// Only cumulative snapshots cross this channel. A gap in seq needs no delta replay.
+const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
+const seq = z.int().nonnegative()
+const requestId = z.union([z.string().max(1024), z.int()])
+const scalar = z.union([z.string(), z.boolean(), z.number(), z.array(z.string())])
+const field = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(200)
+    .refine((n) => !["__proto__", "constructor", "prototype"].includes(n)),
+  type: z.enum(["string", "boolean", "number", "integer", "array"]),
+  required: z.boolean(),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  options: z
+    .array(z.object({ value: z.string(), title: z.string(), description: z.string().optional() }))
+    .max(ACP_ELICITATION_MAX_OPTIONS)
+    .optional(),
+  format: z.enum(["email", "uri", "date", "date-time"]).optional(),
+  pattern: z.string().optional(),
+  minLength: seq.optional(),
+  maxLength: seq.optional(),
+  minItems: seq.optional(),
+  maxItems: seq.optional(),
+  minimum: z.number().optional(),
+  maximum: z.number().optional(),
+  default: scalar.optional(),
+})
+export const turnCommand = z.discriminatedUnion("t", [
+  z.object({
+    ...key,
+    t: z.literal("turn.start"),
+    deadline: seq,
+    cwd: z.string().max(4096),
+    preset: z.string().max(64),
+    model: z.string().max(200).optional(),
+    text: z.string().max(13000),
+    history: z.string().max(24000),
+    required: z.boolean(),
+    // Server-derived identity only. No permission setting is accepted from the network.
+    codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
+  }),
+  z.object({ ...key, t: z.literal("turn.ack"), seq }),
+  z.object({ ...key, t: z.literal("turn.sync"), seq }),
+  z.object({ ...key, t: z.literal("turn.cancel") }),
+  z.object({ ...key, t: z.literal("turn.answer"), requestId, content: z.record(z.string(), scalar) }),
+])
+export const turnState = z.object({
+  ...key,
+  t: z.literal("turn.state"),
+  seq,
+  status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
+  text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
+  error: z.string().max(100).optional(),
+  bound: z.boolean().optional(),
+  desktop: z.literal(true).optional(),
+  denials: seq.optional(),
+  ask: z
+    .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
+    .optional(),
+})
+export type TurnCommand = z.infer<typeof turnCommand>
+export type TurnStart = Extract<TurnCommand, { t: "turn.start" }>
+export type TurnState = z.infer<typeof turnState>

@@ -13,7 +13,7 @@
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档和 Wiki 阅读、检索管理 | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员先创建私人空应用，再上传网页、预览和发布。已有表单、清单和 AI Hot 保留访问和维护入口；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
-| 配置 | 消息网关 | `/users` | 原用户页改名，路径与功能不变：人员名单管群聊与私聊的消息入站 | `users/` |
+| 配置 | 消息网关 | `/users` | 管理成员个人消息通道与助手绑定 | `channels/`、`users/` |
 | 配置 | 智能路由 | `/smart-routing` | 普通成员把自己的 Webhook 事件交给自己已启用的助手自动处理：四个视图为规则（结构化条件、顺序即优先级、首条命中，整组保存带 revision）、Webhook 接入（事件地址、请求示例、一次性明文密钥的签发与撤销）、执行记录（含未命中/暂停/失败原因与详情）、需要你处理（只有助手明确需要决定、失败或排队超时才出现的待办）；侧栏入口显示待办数量徽标；不改变 WeLink 入站，不自动对外发言，见 `docs/guides/smart-routing.md` | `smart-routing/` |
 | 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗 | `users/` |
 | 配置 | 模型配置 | `/models` | 成员个人配置，`?tab=` 支持 chat、embedding、generation、voice、decision、search。预设与自定义服务、模型池和首选项由 `/api/models` 保存，`/api/models/probe` 仅供手动连接测试与获取模型列表。与助手上报的模型列表相互独立。 | `models/` |
@@ -26,7 +26,7 @@
 ### 轻量应用（成员 `/apps`）
 
 - `shared-apps/SharedAppsPage.tsx` 与 `SharedAppCard.tsx` 负责「我的应用」和「应用市场」两个页签、搜索、分类筛选、卡片、历史记录入口和稳定链接。用途分类共用服务端纯模块 `shared-app-categories.ts`，`AppCategorySelect.tsx` 提供新建和基本信息中的分类选择。仅上传网页的运行态让 `App.tsx` 和 `workspace-header.tsx` 切换到通栏工作区。私人草稿预览用额外的 `draft` 参数，复制链接只保留 `app`。
-- `WebAppBasicsForm.tsx` 负责新建与编辑基本信息。`WebAppDialogs.tsx` 负责开发弹窗、模板下载、上传与版本管理。`webAppZip.ts` 生成可再次上传的发布包。开发模板在 `templates/`，两种源码包都带 `AI.md`。`WebAppRunner.tsx` 负责加载、撤权和更新提示，`WebAppFrame.tsx` 是唯一网页隔离容器。内置应用沿用原表单和 AI Hot 详情。
+- `AppBasicsForm.tsx` 负责新建网页，以及网页、旧表单和 AI Hot 共用的基本信息编辑。「我的应用」卡片右上角菜单仅向作者提供编辑、共享和删除操作。`AppTrashDialog.tsx` 负责移入回收站、查看清理时间、恢复和彻底删除。表单字段仍在详情页编辑。`WebAppDialogs.tsx` 负责开发弹窗、模板下载、上传与版本管理。`webAppZip.ts` 生成可再次上传的发布包。开发模板在 `templates/`，两种源码包都带 `AI.md`。`WebAppRunner.tsx` 负责加载、撤权和更新提示，`WebAppFrame.tsx` 是唯一网页隔离容器。内置应用沿用原表单和 AI Hot 详情。
 - `sharedAppsApi.ts` 对接 `/api/admin/shared-apps`。服务端 `admin/shared-apps.ts` 校验成员和归属，`shared-web-package.ts` 校验 HTML 与 ZIP，`shared-web-versions.ts` 在 `shared-apps-store.ts` 的事务中保存和切换版本。目录不返回网页正文，草稿与历史仅作者可管理。
 
 ### 数字员工页文件（`digital-employee/`）
@@ -164,14 +164,16 @@
 
 ## 平台登录账号
 
-- `/admin/users` 和 `/users` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者按工号管控机器人消息入站。开户注册不会改变消息网关名单或创建 `adminBindings`。
+- `/admin/users` 和 `/users` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者管理成员个人消息通道。开户注册不会改变 WeLink 入站权限或创建 `adminBindings`。
 - 管理员手填工号、姓名和邮箱；平台生成初始或重置密码，只在本次操作结果中显示，由管理员私下交付员工。新建或重置后的账号须先改密。重置撤销该账号已有的 Web 登录会话；管理员自身仍从账户菜单改密。
 - 管理员只有系统保留的 `admin` 一个：「添加用户」没有角色选项，一律创建普通成员，创建接口对显式的 `admin` 角色返回 400 `reserved_role`。用户管理的列表不列出 `admin` 本身（它不可重置、不可停用，密码经账户菜单自助修改），表格没有「角色」列；旧数据里已是 `admin` 角色的其他账号照常列出并标「管理员」，不自动降级。助手共享是所有者本人在「助手管理」的开关，管理员不参与，用户管理页不放共享入口。
 - 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有三个页面：「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）与「知识管理 / 知识治理」（`/admin/knowledge`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
 
 ## 权限配置与旧书签
 
-消息网关只负责一张人员名单：白名单 / 黑名单同表，按工号在线解析姓名与部门，支持添加、拉黑、解除拉黑、移除与移回白名单，管控群聊与私聊的消息入站。保存入口在人员名单标题右侧，有未保存改动时才出现（「保存权限策略」与「撤销改动」）。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
+消息网关直接显示五种通道，不加载权限策略或员工目录。`channels/ChannelsPanel.tsx` 展示五张来源卡片、连接状态、启停与最近处理结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除，`WechatLogin.tsx` 负责扫码和验证码。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
+
+WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
 
 角色策略仍在运行时生效，但角色成员、助手绑定、行为提示与主动推送配置的界面已下线。在角色功能被正式删除前，角色分配与助手绑定由机主直接调 `PUT /api/admin/access-policy` 或修改配置完成，不再与人员名单共用界面草稿。
 
@@ -183,23 +185,7 @@ OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemo
 
 消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与角色派发 MCP 令牌（`smbmcp_`，经管理接口签发）互不通用，详见 `docs/guides/message-push.md`。
 
-旧 `/users#…` 七个分区锚点一律落在 `/users`（`admin` 则回 `/admin/users`）；其中 `#users-people` 锚点保留，平台用户的人员名单深链验收口径不变：
-
-| 旧地址 | 当前去向 |
-|---|---|
-| `/users#users-people` | `/users#users-people`（消息网关的人员名单） |
-| `/users#users-command-permits`、`/users#users-access-lists`、`/users#users-bindings` | `/users`（原对应分区或卡片已下线） |
-| `/users#users-roles`、`/users#users-role-capabilities`、`/users#users-push` | `/users`（角色界面已下线，角色策略由机主经接口或配置维护） |
-
-### 消息网关页文件（`users/` 与共用件）
-
-| 文件 | 职责 |
-|---|---|
-| `users/PeopleTable.tsx` | 人员名单表：白名单 / 黑名单同表，搜索、按状态筛选、拉黑、解除拉黑、移除、移回白名单 |
-| `users/AddPeopleDialog.tsx` | 「添加人员」弹窗：员工目录检索选人（与消息推送同一检索接口，只返回在职人员），搜不到时手输 WeLink 工号 |
-| `users/peopleDirectory.ts` | 人员名单纯逻辑（工号语法、名单行、筛选、加人 / 拉黑联动提示；不依赖 React） |
-| `users/usePeopleDirectory.ts`、`users/peopleDirectoryResolver.ts` | 按工号分批解析姓名和部门，缓存仅在当前组件中使用，未查到时只显示工号 |
-| `push/DirectoryLogin.tsx` | 员工目录登录 hook 与面板（发送页与消息网关页共用） |
+旧名单和通道页签书签（包括 `/users#users-people`、`/users#channels`）统一回到 `/users`，保留查询参数。`admin` 仍回到 `/admin/users`。
 
 ### 助手管理页文件（`users/`）
 

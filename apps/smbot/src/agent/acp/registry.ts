@@ -70,7 +70,7 @@ export class AcpRegistry {
   /** Daemon 通道：真实会话与连接测试的唯一启动途径。 */
   daemon: AcpDaemonChannel | null = null
 
-  private merged?: { workspace: WorkspaceSnapshot; daemonVersion: number; result: AcpRegistrySnapshot<ManagedAgent> }
+  private merged?: { channel: AcpDaemonChannel | null; workspace: WorkspaceSnapshot; daemonVersion: number; result: AcpRegistrySnapshot<ManagedAgent> }
   private epoch = 0
 
   /** 兼容旧接线的文件路径：只取其所在目录作为配置目录，不再读取该文件本身。第二个参数仅供测试注入连接来源。 */
@@ -80,17 +80,17 @@ export class AcpRegistry {
   }
 
   /** 会话与连接测试共用同一入口：参数校验通过后经 Daemon 通道在主机上启动 agent。 */
-  open(agent: ManagedAgent): AcpConnection | null {
+  open(agent: ManagedAgent, purpose?: { probe: true }): AcpConnection | null {
     if (this.opener) return this.opener(agent)
     const options = planSession(agent.profile, agent.host)
     if (options === null || this.daemon === null) return null
-    return this.daemon.open(agent, options)
+    return this.daemon.open(agent, { ...options, ...purpose })
   }
 
   catalog(): AcpRegistrySnapshot<ManagedAgent> {
     const workspace = this.workspace.read()
     const daemonVersion = this.daemon?.version() ?? 0
-    if (this.merged?.workspace === workspace && this.merged.daemonVersion === daemonVersion) return this.merged.result
+    if (this.merged?.workspace === workspace && this.merged.channel === this.daemon && this.merged.daemonVersion === daemonVersion) return this.merged.result
     const agents = new Map<string, ManagedAgent>()
     if (workspace.status === "ready") {
       const hosts = new Map(workspace.hosts.map((host) => [host.id, host] as const))
@@ -113,7 +113,7 @@ export class AcpRegistry {
       }
     }
     const result: AcpRegistrySnapshot<ManagedAgent> = { status: workspace.status, agents }
-    this.merged = { workspace, daemonVersion, result }
+    this.merged = { channel: this.daemon, workspace, daemonVersion, result }
     return result
   }
 

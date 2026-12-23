@@ -80,6 +80,7 @@ export type DataMode = "isolated" | "shared"
 
 export const RUNTIME_FILES = {
   personalAssistant: "personal-assistant",
+  channels: "channels",
   modelConfig: "model-config",
   watchers: "watchers.json",
   tasks_user: "tasks_user.json",

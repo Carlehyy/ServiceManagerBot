@@ -5,6 +5,7 @@
  * 保存顺序：完整校验 → 一次性提交（助手配置与凭据密文同成同败）。校验不通过时磁盘上什么都不变。
  * 电脑只能经 Daemon 配对添加（见 acp-daemon.ts）；这里保存的是电脑之上的助手配置。
  */
+import { sessionPolicy } from "../agent/acp/presets.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../acl/access-policy.js"
 import { acpPresets } from "../agent/acp/launch.js"
@@ -45,6 +46,7 @@ const COMMIT_ERRORS: Record<string, string> = {
 function testError(error: unknown): string {
   if (error instanceof AcpError) {
     switch (error.code) {
+      case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再测试"
       case ACP_ERROR.MODEL_UNAVAILABLE: return "助手未提供指定模型，请清空模型 ID 后测试可选模型"
       case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
       case ACP_ERROR.TIMEOUT: return "等待 ACP 应答超时，请检查连接和适配器状态"
@@ -398,12 +400,12 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     let connection: AcpConnection | undefined
     try {
       // 与真实会话同一入口：经 Daemon 在电脑上启动 agent。电脑未连接或已撤销时抛出对应错误码。
-      const opened = registry.open(agent)
+      const opened = registry.open(agent, { probe: true })
       if (!opened) return reject(400, "无法启动 Agent：请确认这台电脑上已安装对应 Agent，且工作目录存在")
       connection = opened
       const signal = AbortSignal.timeout(30_000)
       await connection.initialize(signal)
-      await connection.newSession(signal)
+      await connection.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
       if (registry.catalog().agents.get(id)?.fingerprint !== agent.fingerprint) return reject(409, CHANGED)
       audit(req, operator.label, "acp-test", true, `助手 ${id} 连接成功`)
       return { ok: true, models: connection.models.slice(0, 100) }

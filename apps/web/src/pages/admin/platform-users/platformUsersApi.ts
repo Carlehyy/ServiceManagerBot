@@ -3,7 +3,7 @@ import { api, ApiError } from '@/lib/api'
 /** 平台账号角色，与服务端 AuthUser.role 一致。 */
 export type PlatformRole = 'admin' | 'user'
 
-/** 平台登录账号。与消息网关人员名单无关，不在这里读取或修改权限策略。 */
+/** 平台登录账号。与WeLink 入站策略无关，不在这里读取或修改权限策略。 */
 export interface PlatformAccount {
   id: number
   username: string

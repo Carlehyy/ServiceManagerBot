@@ -1,0 +1,135 @@
+import { randomUUID } from "node:crypto"
+import { expect, it, vi } from "vitest"
+import { desktopTurn, type DesktopClient } from "../src/codex-desktop.js"
+import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
+
+function fixture() {
+  const threadId = randomUUID(), id = randomUUID(), queuedId = randomUUID()
+  const frame: TurnStart = {
+    t: "turn.start", id, preset: "codex", model: "m", scope: "d".repeat(64), required: true,
+    cwd: "/fixture", text: "question " + id, history: "", deadline: Date.now() + 90000,
+  }
+  const thread = { id: threadId, cwd: frame.cwd, model: "m", reasoningEffort: "max" }
+  const controller = new AbortController()
+  const authorize = vi.fn()
+  const user = { type: "userMessage", clientId: id, content: [{ type: "text", text: frame.text }] }
+  const turn = { id: randomUUID(), status: "completed", items: [
+    user, { type: "agentMessage", phase: "commentary", text: "working" },
+    { type: "agentMessage", phase: "final_answer", text: id },
+  ] }
+  let enqueued = false
+  const options = { queue: [] as unknown[], turn: () => [turn], lost: false }
+  const call = vi.fn<DesktopClient["call"]>(async (method, p) => {
+    if (p.threadId !== threadId) throw Error("wrong thread")
+    if (method === "thread/read") return { thread }
+    if (method === "thread/queue/list") return { data: options.queue, nextCursor: null }
+    if (method === "thread/queue/add") {
+      enqueued = true
+      if (options.lost) throw Error("reply lost")
+      return { queuedSubmission: { id: queuedId, clientUserMessageId: p.clientUserMessageId } }
+    }
+    if (method === "thread/turns/list") return { data: enqueued ? options.turn() : [] }
+    if (method === "thread/queue/delete") return { deleted: true }
+    throw Error("unexpected RPC")
+  })
+  const close = vi.fn()
+  const run = () => desktopTurn(async () => ({ call, close }), threadId, frame, controller.signal, authorize)
+  return { run, thread, frame, turn, options, authorize, user, call, close, queuedId, threadId, controller }
+}
+
+it("isolates 32 concurrent sessions over 50 batches with identical-looking unrelated replies", async () => {
+  for (let batch = 0; batch < 50; batch++) {
+    const sessions = Array.from({ length: 32 }, fixture)
+    for (const [i, s] of sessions.entries()) s.options.turn = () => [sessions[(i + 1) % 32]!.turn, s.turn]
+    expect(await Promise.all(sessions.map(s => s.run()))).toEqual(sessions.map(s => s.frame.id))
+    for (const s of sessions) {
+      expect(s.close).toHaveBeenCalledOnce()
+      expect(s.call.mock.calls.filter(([method]) => method === "thread/queue/add")).toHaveLength(1)
+    }
+  }
+}, 15000)
+
+it("waits for a persisted completion even when another reader reports interrupted", async () => {
+  const s = fixture()
+  let reads = 0
+  s.options.turn = () => [++reads === 1 ? { ...s.turn, status: "interrupted", items: [s.user], completedAt: null } : s.turn]
+  expect(await s.run()).toBe(s.frame.id)
+  expect(reads).toBe(2)
+})
+
+it("stops before enqueue on wrong identity, directory, model, revocation or a preexisting queue", async () => {
+  for (const mutate of [
+    (s: ReturnType<typeof fixture>) => s.thread.id = randomUUID(),
+    (s: ReturnType<typeof fixture>) => s.thread.cwd = "/another",
+    (s: ReturnType<typeof fixture>) => s.thread.model = "other",
+    (s: ReturnType<typeof fixture>) => s.authorize.mockImplementation(() => { throw Error("revoked") }),
+    (s: ReturnType<typeof fixture>) => s.options.queue.push({ id: randomUUID() }),
+  ]) {
+    const s = fixture()
+    mutate(s)
+    await expect(s.run()).rejects.toThrow()
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/add")
+    expect(s.close).toHaveBeenCalledOnce()
+  }
+})
+
+it("does not resend uncertain submissions or accept edited or mixed turns", async () => {
+  for (const mode of ["lost", "edited", "mixed"]) {
+    const s = fixture()
+    if (mode === "lost") s.options.lost = true
+    if (mode === "edited") s.user.content[0]!.text = "edited"
+    if (mode === "mixed") s.turn.items.push(fixture().user)
+    await expect(s.run()).rejects.toMatchObject({ code: "codex_desktop_pending", accepted: true })
+    expect(s.call.mock.calls.filter(([m]) => m === "thread/queue/add")).toHaveLength(1)
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/delete")
+  }
+})
+
+it("withdraws only its own unstarted submission on cancellation", async () => {
+  const s = fixture()
+  s.options.turn = () => { s.controller.abort(); return [] }
+  await expect(s.run()).rejects.toThrow()
+  expect(s.call).toHaveBeenLastCalledWith("thread/queue/delete", { threadId: s.threadId, queuedSubmissionId: s.queuedId })
+  expect(s.close).toHaveBeenCalledOnce()
+})
+
+it("delivers a durable terminal answer while desktop housekeeping delays turn completion", async () => {
+  const s = fixture()
+  let reads = 0
+  s.options.turn = () => {
+    const item = { type: "agentMessage", text: "finished", phase: "final_answer", completedAtMs: 100 }
+    if (++reads === 1) return [{ ...s.turn, status: "interrupted", items: [s.user, item] }]
+    return [s.turn]
+  }
+  expect(await s.run()).toBe("finished")
+  expect(reads).toBe(1)
+})
+
+it("never promotes a partial answer or an explicitly interrupted turn to a successful reply", async () => {
+  const s = fixture()
+  let reads = 0
+  s.options.turn = () => {
+    const item = { type: "agentMessage", text: "unfinished", phase: reads ? "final_answer" : "partial_answer", completedAtMs: 100 }
+    return [{ ...s.turn, status: "interrupted", completedAt: reads++ ? 101 : null, items: [s.user, item] }]
+  }
+  await expect(s.run()).rejects.toMatchObject({ code: "incomplete" })
+  expect(reads).toBe(2)
+})
+
+it("keeps a confirmed follow-up queued while the prior desktop turn takes over 45 seconds to finish", async () => {
+  const s = fixture()
+  let reads = 0
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  try {
+    s.options.turn = () => {
+      if (++reads > 1) return [s.turn]
+      s.options.queue.push({ id: s.queuedId, clientUserMessageId: s.frame.id })
+      clock.mockReturnValue(now + 46000)
+      return []
+    }
+    expect(await s.run()).toBe(s.frame.id)
+    expect(s.call.mock.calls.filter(([method]) => method === "thread/queue/list")).toHaveLength(2)
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/delete")
+  } finally { clock.mockRestore() }
+})

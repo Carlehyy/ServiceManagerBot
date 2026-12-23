@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Blocks, Download, History, Plus, RefreshCw, Store, Upload } from 'lucide-react'
+import { Blocks, Download, History, Plus, RefreshCw, Store, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -18,17 +18,18 @@ import { SharedAppCard, SharedAppCardSkeleton } from './SharedAppCard'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TemplateDialog, DeveloperDialog, WebUploadDialog } from './WebAppDialogs'
-import { CreateWebAppDialog } from './WebAppBasicsForm'
+import { AppTrashDialog, DeleteAppDialog } from './AppTrashDialog'
+import { AppBasicsDialog } from './AppBasicsForm'
 import { WebAppRunner } from './WebAppRunner'
 import { SharedAppDetail } from './SharedAppDetail'
 import { sharedAppHistoryState, sharedAppIdFromSearch, sharedAppSearch, sortSharedApps, filterCatalog, visibleSharedApps } from './sharedAppsFlow'
 
-const APP_GRID_CLASS = 'grid gap-4 sm:grid-cols-2 xl:grid-cols-3'
-const PAGE_CLASS = 'mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-4'
+const APP_GRID_CLASS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-4'
+const PAGE_CLASS = 'flex w-full min-w-0 flex-col gap-4'
 
 const APP_TABS = ['mine', 'market'] as const
 
-type WebDialog = { type: 'create' | 'history' } | { type: 'manage'; id: string }
+type AppDialog = { type: 'create' | 'history' | 'trash' } | { type: 'edit' | 'delete'; app: SharedApp } | { type: 'manage'; id: string }
 
 export function EmptyWebApp({ app, preview, back }: {
   app: SharedApp; preview: (app: SharedApp) => void; back: () => void
@@ -48,7 +49,7 @@ export function EmptyWebApp({ app, preview, back }: {
 }
 
 export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) => void } = {}) {
-  const [dialog, setDialog] = useState<WebDialog | null>(null)
+  const [dialog, setDialog] = useState<AppDialog | null>(null)
   const [tab, setTab] = useHashTabs(APP_TABS, 'mine')
   const mine = tab === 'mine'
   const [filters, setFilters] = useState({
@@ -200,13 +201,13 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
     } catch { return null }
   }
 
-  const saveWeb = (next: SharedApp) => {
+  const saveCatalogApp = (next: SharedApp) => {
     cancelCatalogLoad()
     close()
     setApps(current => sortSharedApps([next, ...current.filter(item => item.id !== next.id)]))
   }
   const preview = (app: SharedApp) => {
-    saveWeb(app)
+    saveCatalogApp(app)
     setSelectedFromUrl(app.id, selectedId ? 'replace' : 'push', app.web?.draftId)
   }
 
@@ -246,7 +247,8 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
           action={<Button type="button" variant="outline" onClick={resetFilters}>清空筛选</Button>} />
         : <div className={APP_GRID_CLASS}>
           {matches.map(app => <SharedAppCard key={app.id} app={app} market={!mine} pending={pendingAppId === app.id}
-            onOpen={() => openApp(app)} onManage={() => manage(app.id)} onPublish={() => void changeCard(app)} />)}
+            onOpen={() => openApp(app)} onEdit={() => setDialog({ type: 'edit', app })}
+            onTrash={() => setDialog({ type: 'delete', app })} onManage={() => manage(app.id)} onPublish={() => void changeCard(app)} />)}
         </div>)}
   </>
   return <div className={PAGE_CLASS}>
@@ -270,16 +272,29 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
           <Button type="button" variant="outline" size="icon" aria-label="刷新目录" disabled={refreshing || !!pendingAppId} onClick={() => void load(true)}>
             {refreshing ? <Spinner /> : <RefreshCw />}
           </Button>
+          {archived.length > 0 && <Button type="button" variant="ghost" title="历史记录" onClick={() => setDialog({ type: 'history' })}>
+            <History data-icon="inline-start" /><span className="max-sm:sr-only">历史记录</span>
+          </Button>}
+          {mine && <Button id="open-app-trash" type="button" variant="ghost" title="回收站" onClick={() => setDialog({ type: 'trash' })}>
+            <Trash2 data-icon="inline-start" /><span className="max-sm:sr-only">回收站</span>
+          </Button>}
         </div>
-        {archived.length > 0 && <Button type="button" variant="ghost" onClick={() => setDialog({ type: 'history' })}>
-          <History data-icon="inline-start" />历史记录
-        </Button>}
         {mine && <Button type="button" onClick={openCreate}><Plus data-icon="inline-start" />新建应用</Button>}
       </div>
       {APP_TABS.map(value => <TabsContent key={value} value={value} className="flex min-w-0 flex-col gap-4">
         {tab === value && content}
       </TabsContent>)}
     </WorkspaceTabs>
+    {dialog?.type === 'delete' && <DeleteAppDialog app={dialog.app} close={close} done={() => {
+      cancelCatalogLoad()
+      setApps(current => current.filter(item => item.id !== dialog.app.id))
+      close()
+    }} />}
+    {dialog?.type === 'trash' && <AppTrashDialog close={close} restored={() => {
+      close()
+      resetFilters()
+      void load(true)
+    }} />}
     {dialog?.type === 'history' && <Dialog open onOpenChange={open => { if (!open) close() }}>
       <DialogContent>
         <DialogHeader><DialogTitle>我的历史记录</DialogTitle>
@@ -291,11 +306,14 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
         </div>
       </DialogContent>
     </Dialog>}
-    {dialog?.type === 'create' && <CreateWebAppDialog close={close} created={app => {
-      saveWeb(app)
-      resetFilters()
-      openApp(app)
-    }} />}
-    {dialog?.type === 'manage' && <DeveloperDialog id={dialog.id} close={close} preview={preview} saved={saveWeb} />}
+    {(dialog?.type === 'create' || dialog?.type === 'edit') && <AppBasicsDialog
+      app={dialog.type === 'edit' ? dialog.app : null} close={close} saved={app => {
+        saveCatalogApp(app)
+        if (dialog.type === 'create') {
+          resetFilters()
+          openApp(app)
+        } else if (!filterCatalog([app], query, category).length) resetFilters()
+      }} />}
+    {dialog?.type === 'manage' && <DeveloperDialog id={dialog.id} close={close} preview={preview} saved={saveCatalogApp} />}
   </div>
 }

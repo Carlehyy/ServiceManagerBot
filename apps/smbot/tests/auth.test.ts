@@ -410,6 +410,26 @@ describe("停用账号", () => {
 })
 
 describe("资源归属谓词 isAdminOwner", () => {
+  it("通道只认已改密的普通成员，停用、重置或账号文件损坏后拒绝原授权", async () => {
+    await mk()
+    const created = auth.createPlatformUser({ username: "wx100001", name: "成员", email: "member@example.com" })
+    if (!created.ok) throw new Error(created.code)
+    const id = created.user.id
+    expect(auth.channelOwnerVersion(1)).toBeUndefined()
+    expect(auth.channelOwnerVersion(id)).toBeUndefined()
+    auth.changePassword(id, created.initialPassword, NEW_PASS)
+    const version = auth.channelOwnerVersion(id)
+    expect(version).toBeDefined()
+    auth.setPlatformUserEnabled(id, false, 1)
+    expect(auth.channelOwnerVersion(id)).toBeUndefined()
+    auth.setPlatformUserEnabled(id, true, 1)
+    expect(auth.channelOwnerVersion(id)).toBeGreaterThan(version!)
+    auth.resetPlatformPassword(id)
+    expect(auth.channelOwnerVersion(id)).toBeUndefined()
+    writeFileSync(path.join(dir, "eabot_config", "smbot_admin_users.json"), "{")
+    expect(auth.channelOwnerVersion(id)).toBeUndefined()
+  })
+
   it("只认启用且角色为 admin 的账号，账号文件变化后立即刷新", async () => {
     await mk()
     // 创建接口不再出管理员：角色为 admin 的另一个账号只能来自旧数据。

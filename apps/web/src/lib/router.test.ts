@@ -148,7 +148,11 @@ describe('站内导航落点', () => {
 
   it('跨页带锚点：保留锚点并记下落点分区', () => {
     expect(resolveNav(at('/todo#calendar'), at('/map'))).toEqual({ type: 'push', url: '/todo#calendar', route: '/todo', section: 'calendar' })
-    expect(resolveNav(at('/users#users-people'), at('/map'))).toEqual({ type: 'push', url: '/users#users-people', route: '/users', section: 'users-people' })
+    expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'user')).toEqual({
+      route: '/users', url: '/users?from=bookmark', section: '',
+    })
+    expect(resolveNav(at('/users#users-people'), at('/users'))).toEqual({ type: 'unchanged' })
+    expect(resolveNav(at('/users#users-people'), at('/map'))).toEqual({ type: 'push', url: '/users', route: '/users', section: '' })
   })
 
   it('同页再点入口：清掉分区锚点；地址不变时不新增历史记录', () => {

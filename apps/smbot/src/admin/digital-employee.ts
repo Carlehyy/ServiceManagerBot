@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { sessionPolicy } from "../agent/acp/presets.js"
+import { EmployeeTurns } from "./employee-turns.js"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
 import { registerEmployeeFiles } from "./employee-files.js"
@@ -42,7 +44,18 @@ const CONVERSATION_STATUSES: ReadonlySet<string> = new Set(["idle", "running", "
  */
 class RunRefusedError extends Error {}
 
-type ActiveRun = { botId?: string; notice?: string; insertNow?: boolean; controller: AbortController; replyId: string; connection: AcpConnection | null; sessionId: string | null; asks: Map<string, { requestId: number | string; sessionId: string; answer?: (value: string) => Promise<void> }>; done: Promise<void> | null }
+export type ActiveRun = {
+  managed?: boolean
+  botId?: string
+  notice?: string
+  insertNow?: boolean
+  controller: AbortController
+  replyId: string
+  connection: AcpConnection | null
+  sessionId: string | null
+  asks: Map<string, { requestId: number | string; sessionId: string; answer?: (value: string) => Promise<void> }>
+  done: Promise<void> | null
+}
 type ConversationLease = { connection: AcpConnection; sessionId: string; fingerprint: string; lastUsed: number }
 
 /** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），这里只读 state 供名册显示与发送前拦截。 */
@@ -69,6 +82,7 @@ export interface Delegate {
 
 export interface DigitalEmployeeRuntime {
   delegates?: (userId: number, username: string) => Delegate[]
+  turns?: EmployeeTurns
   store: DigitalEmployeeStore
   runs: Map<string, ActiveRun>
   leases: Map<string, ConversationLease>
@@ -105,6 +119,7 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, option
     presence: options.presence,
     async close() {
       clearInterval(reclaimTimer)
+      this.turns?.close()
       for (const run of runs.values()) { run.insertNow = false; run.controller.abort(); run.connection?.close() }
       await Promise.allSettled([...runs.values()].flatMap(run => run.done ? [run.done] : []))
       for (const lease of leases.values()) lease.connection.close()
@@ -165,6 +180,23 @@ export function continuationPrefix(messages: readonly EmployeeMessage[]): { prom
       "",
     ].join("\n"),
   }
+}
+
+function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
+  if (
+    agent.ownerId === conversation.ownerId &&
+    /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)
+  ) {
+    return (
+      "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" +
+      promptText
+    )
+  }
+  return promptText
+}
+
+function newRun(replyId: string, managed: boolean): ActiveRun {
+  return { managed, controller: new AbortController(), replyId, connection: null, sessionId: null, asks: new Map(), done: null }
 }
 
 export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminDeps, runtime: DigitalEmployeeRuntime): void {
@@ -261,11 +293,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (!cached) {
         const profile = { ...agent.profile }
         delete profile.model
-        probe = registry.open({ ...agent, profile })
+        probe = registry.open({ ...agent, profile }, { probe: true })
         if (!probe) throw Error()
         const signal = AbortSignal.timeout(25000)
         await probe.initialize(signal)
-        await probe.newSession(signal)
+        await probe.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
       }
       const connection = (cached?.connection ?? probe)!
       const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
@@ -499,21 +531,56 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   function launch(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, clientMessageId: string, username: string) {
     // 用户消息、两条消息事件与「运行中」的助手回复由 store 在一个事务里写入，中途失败时整轮回滚。
     // 幂等重放与会话是否仍在运行的判断也在事务内，这里只处理它的结果。
-    const turn = store.startTurn(conversation.id, text, clientMessageId)
+    const target = !agent.openbot ? runtime.turns?.target(conversation, agent) : undefined
+    const binding = store.binding(conversation.id)
+    const deadline = Date.now() + RUN_TIMEOUT_MS
+    const turn = store.startTurn(conversation.id, text, clientMessageId, target && { ...target, username, deadline })
     if (turn.kind !== "started") return turn
-    const active: ActiveRun = { controller: new AbortController(), replyId: turn.replyMessage.id, connection: null, sessionId: null, asks: new Map(), done: null }
-    const runKey = conversation.id
-    activeRuns.set(runKey, active)
+    const active = newRun(turn.replyMessage.id, !!target)
+    activeRuns.set(conversation.id, active)
     auditSharedRun(username, agent, conversation.ownerId)
-    // runPrompt 自己保证不 reject；这里仍接住任何漏网的收尾异常并记日志，
-    // 避免形成没有人消费的 rejection（默认会让整个进程退出）。
-    active.done = runPrompt(agent, conversation, text, turn.userMessage, turn.replyMessage, active).then(
+    let done: Promise<void>
+    if (
+      (binding && binding !== target?.scope) ||
+      (!agent.openbot && deps.acpDaemon?.hub && agent.nodeGeneration !== deps.acpDaemon.generation(agent.host.id))
+    ) {
+      store.finishRun(conversation.id, active.replyId, "原生会话归属已变化或电脑版本不支持恢复，未新建会话", "failed")
+      done = Promise.resolve()
+    } else if (target) {
+      const id = active.replyId
+      const history = binding
+        ? ""
+        : (continuationPrefix(store.recentMessages(conversation.id, turn.userMessage.id, REPLAY_SCAN))?.prompt ?? "")
+      done = runtime.turns!.track(
+        { ...target, id, conversationId: conversation.id, ownerId: conversation.ownerId, username, deadline },
+        active,
+        {
+          t: "turn.start",
+          id,
+          scope: target.scope,
+          deadline,
+          cwd: target.cwd,
+          model: target.model,
+          preset: target.preset,
+          text: withFiles(agent, conversation, text, text),
+          history,
+          required: !!binding,
+        },
+      )
+    } else done = runPrompt(agent, conversation, text, turn.userMessage, turn.replyMessage, active)
+    followUp(done, active, conversation, agent, username)
+    return turn
+  }
+
+  function followUp(done:Promise<void>,active:ActiveRun,conversation:EmployeeConversation,agent:EmployeeAgent,username:string) {
+    const runKey = conversation.id
+    active.done = done.then(
       () => undefined,
       (error: unknown) => { log("数字员工", `会话 ${conversation.id} 本轮收尾异常: ${errorText(error)}`) },
     ).finally(() => {
       if (activeRuns.get(runKey) !== active) return
       activeRuns.delete(runKey)
-      if (!active.insertNow && (active.controller.signal.aborted || !store.completed(turn.replyMessage.id))) return
+      if (!active.insertNow && (active.controller.signal.aborted || !store.completed(active.replyId))) return
       const next = store.queue(runKey)[0]
       if (!next) return
       // 同一运行槽内串行交接。每轮重新校验成员、共享、电脑状态与配置归属。
@@ -524,7 +591,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           (deps.auth && !deps.auth.isAccountEnabled(conversation.ownerId))) return
       launch(target, current, next.text, next.clientMessageId, username)
     }).catch(() => log("数字员工", "队列已暂停，请重新打开会话后继续"))
-    return turn
   }
 
   app.post<{ Params: { id: string; askId: string } }>("/api/admin/digital-employee/conversations/:id/asks/:askId/answer", async (req, reply) => {
@@ -569,6 +635,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (field.required && !value.trim() || value.length > (field.maxLength ?? 4000) || value.length < (field.minLength ?? 0) || (field.options?.length && value && !field.options.some(option => option.value === value))) return reply.code(400).send({ ok: false, error: "答案不符合问题要求" })
         if (value) content[field.name] = value
       }
+    }
+    if (active.managed) {
+      if (!runtime.turns?.answer(active.replyId, ask.id, pending.requestId, content, body.answers as string[][]))
+        return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
+      active.asks.delete(ask.id)
+      return { ok: true }
     }
     if (pending.answer) {
       active.asks.delete(ask.id)
@@ -718,9 +790,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           catch (error) { log("数字员工", `会话 ${conversation.id} 接续提示写入失败: ${errorText(error)}`) }
         }
       }
-      if (!guard && agent.ownerId === conversation.ownerId && /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)) {
-        promptText = "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" + promptText
-      }
+      if (!guard) promptText = withFiles(agent, conversation, text, promptText)
       const result = await connection.prompt(sessionId, promptText, signal, {
         // ACP 只向 onText 传累计的 agent_message_chunk，不接收思考或工具事件。
         onText: value => {
@@ -810,7 +880,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
 
   // Each handle closes over the authorised snapshot. Neither the model nor the browser supplies a registry ID.
   runtime.delegates = (userId, username) => {
-    const agents = [...openbot.catalog(userId).agents.values()].filter(agent => usableBy(agent, userId))
+    const available = (agent: EmployeeAgent | undefined): agent is EmployeeAgent =>
+      usableBy(agent, userId) && (!deps.auth || deps.auth.isAccountEnabled(agent.ownerId)) &&
+      (!deps.acpDaemon?.hub || (agent.host.ownerId === agent.ownerId && agent.nodeGeneration === deps.acpDaemon.generation(agent.host.id)))
+    const agents = [...openbot.catalog(userId).agents.values()].filter(available)
     const presence = runtime.presence?.(agents.map(agent => agent.host))
     return agents.filter(agent => !runtime.presence || presence?.[agent.host.id]?.state === "online").map(agent => ({
       name: agent.name, shared: agent.ownerId !== userId, kind: agent.profile?.preset ?? "OpenBot",
@@ -819,7 +892,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           signal.throwIfAborted()
           check()
           const latest = openbot.find(userId, agent.id)
-          if (!usableBy(latest, userId) || latest.fingerprint !== agent.fingerprint ||
+          if (!available(latest) || latest.fingerprint !== agent.fingerprint ||
               latest.ownerId !== agent.ownerId || latest.name !== agent.name ||
               (runtime.presence && runtime.presence([latest.host])[latest.host.id]?.state !== "online")) {
             throw Error("delegate_unavailable")
@@ -856,6 +929,19 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       },
     }))
   }
+  if (!runtime.turns && deps.acpDaemon?.hub) {
+    const turns = (runtime.turns = new EmployeeTurns(store, deps, deps.acpDaemon.hub, publicRunError))
+    for (const row of store.pendingTurns()) {
+      const current = turns.current(row)
+      if (!current) {
+        store.finishRun(row.conversationId, row.id, "账号、助手或电脑的授权已变化", "interrupted")
+        continue
+      }
+      const active = newRun(row.id, true)
+      activeRuns.set(row.conversationId, active)
+      followUp(turns.track(row, active), active, current.c, current.agent, row.username)
+    }
+  }
 }
 
 /** 本轮失败或中断时写给用户的原因：超时与平台拒绝各有固定文案，其余按 ACP 错误码映射。 */
@@ -869,6 +955,8 @@ function publicRunError(error: unknown): string {
   switch (error.code) {
     case ACP_HOST_BUSY: return ACP_HOST_BUSY_MESSAGE
     case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
+    case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再读取模型"
+    case ACP_ERROR.SESSION_BUSY: return "原生会话正被占用，请等待其他客户端结束操作后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"
     case ACP_ERROR.HOST_OFFLINE:
     case ACP_ERROR.TRANSPORT_OFFLINE:

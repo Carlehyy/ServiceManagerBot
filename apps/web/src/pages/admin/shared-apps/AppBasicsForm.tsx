@@ -9,13 +9,13 @@ import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/spinner'
 import { AppCategorySelect } from './AppCategorySelect'
-import { saveWebBasics, sharedAppsErrorMessage, type SharedApp, type WebAppBasics } from './sharedAppsApi'
+import { saveAppBasics, sharedAppsErrorMessage, type SharedApp, type SharedAppBasics } from './sharedAppsApi'
 
-export function WebAppBasicsForm({ app, saved, close, busy, setBusy }: {
+export function AppBasicsForm({ app, saved, close, busy, setBusy }: {
   app: SharedApp | null; saved: (app: SharedApp) => void; close: () => void
   busy: boolean; setBusy: (busy: boolean) => void
 }) {
-  const [values, setValues] = useState<WebAppBasics>({
+  const [values, setValues] = useState<SharedAppBasics>({
     name: app?.name ?? '', description: app?.description ?? '', category: app?.category ?? 'tools',
   })
   const [error, setError] = useState('')
@@ -24,7 +24,7 @@ export function WebAppBasicsForm({ app, saved, close, busy, setBusy }: {
     setBusy(true)
     setError('')
     try {
-      const next = await saveWebBasics(app, values)
+      const next = await saveAppBasics(app, values)
       saved(next)
       if (app) toast.success('基本信息已保存')
     } catch (cause) { setError(sharedAppsErrorMessage(cause, '保存失败，请重试')) }
@@ -56,13 +56,19 @@ export function WebAppBasicsForm({ app, saved, close, busy, setBusy }: {
   </form>
 }
 
-export function CreateWebAppDialog({ close, created }: { close: () => void; created: (app: SharedApp) => void }) {
+export function AppBasicsDialog({ app, close, saved }: {
+  app: SharedApp | null; close: () => void; saved: (app: SharedApp) => void
+}) {
   const [busy, setBusy] = useState(false)
   return <Dialog open onOpenChange={open => { if (!open && !busy) close() }}>
     <DialogContent showCloseButton={!busy}>
-      <DialogHeader><DialogTitle>新建应用</DialogTitle>
-        <DialogDescription>创建后仅自己可见。你可以下载模板，也可以直接上传已有网页。</DialogDescription></DialogHeader>
-      <WebAppBasicsForm app={null} saved={created} close={close} busy={busy} setBusy={setBusy} />
+      <DialogHeader>
+        <DialogTitle>{app ? '编辑基本信息' : '新建应用'}</DialogTitle>
+        <DialogDescription>{app
+          ? app.published ? '保存后，应用市场将同步显示修改后的信息。' : '修改应用名称、分类和用途说明。'
+          : '创建后仅自己可见。你可以下载模板，也可以直接上传已有网页。'}</DialogDescription>
+      </DialogHeader>
+      <AppBasicsForm app={app} saved={saved} close={close} busy={busy} setBusy={setBusy} />
     </DialogContent>
   </Dialog>
 }

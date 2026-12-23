@@ -147,6 +147,7 @@ function SharedAppFormDetail({ app, onBack, onEdit, onPublishChange, onRefreshAp
     setMutationError('')
   }
 
+  const archivedForContributor = !app.published && !app.ownedByMe
   const confirmDelete = async () => {
     const target = deleteTarget
     if (!target || deleteBusy) return
@@ -154,6 +155,8 @@ function SharedAppFormDetail({ app, onBack, onEdit, onPublishChange, onRefreshAp
     try {
       await deleteSharedAppRecord(app.id, target.id)
       setDeleteTarget(null)
+      // Removing the last personal record also removes access to this history.
+      if (archivedForContributor && total === 1) { onBack(); return }
       if (records.length === 1 && offset > 0) await load(Math.max(0, offset - RECORD_PAGE_SIZE), true)
       else await load(offset, true)
     } catch (error) {
@@ -163,13 +166,12 @@ function SharedAppFormDetail({ app, onBack, onEdit, onPublishChange, onRefreshAp
     }
   }
 
-  const archivedForContributor = !app.published && !app.ownedByMe
   const recordsTitle = archivedForContributor ? '我的历史记录' : app.published ? '团队记录' : '我的记录'
   const pageNumber = Math.floor(offset / RECORD_PAGE_SIZE) + 1
   const pageCount = Math.max(1, Math.ceil(total / RECORD_PAGE_SIZE))
 
   return <div className="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-4">
-    <PageHead eyebrow={sharedAppOwnerLabel(app)} title={app.name} desc={app.description || (app.published ? '团队成员可以在这里共同提交和查看记录' : '自己使用的小工具；开启共享后团队成员可以查看和提交记录')} right={
+    <PageHead eyebrow={sharedAppOwnerLabel(app)} title={app.name} desc={archivedForContributor ? undefined : app.description || (app.published ? '团队成员可以在这里共同提交和查看记录' : '自己使用的小工具；开启共享后团队成员可以查看和提交记录')} right={
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" onClick={onBack}><ArrowLeft data-icon="inline-start" />返回应用</Button>
         {app.ownedByMe && onEdit && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑应用</Button>}
