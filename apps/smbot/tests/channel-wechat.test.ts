@@ -146,7 +146,7 @@ describe('WeChat long polling', () => {
     const status = vi.fn()
     startWechat({ signal: controller.signal, config, status, receive: vi.fn() })
     await vi.waitFor(() => expect(status.mock.calls.flat()).toEqual(
-      ['connecting', 'connected', 'error', 'connected', 'error'],
+      ['connecting', 'connected', 'error', 'connected', 'expired'],
     ), { timeout: 4000 })
     const cursors = fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)).get_updates_buf)
     expect(cursors).toEqual(['', 'cursor', 'cursor', 'cursor'])

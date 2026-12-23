@@ -8,10 +8,10 @@ import { Spinner } from '@/components/ui/spinner'
 import { api } from '@/lib/api'
 import { path } from './channelApi'
 
-const labels = { waiting: '请用微信扫码', scanned: '已扫码，请在手机上确认', pin: '请输入手机上的验证码', expired: '二维码已过期，请重新获取', confirmed: '扫码成功' }
+const labels = { waiting: '请用微信扫码', scanned: '已扫码，请在手机上确认', pin: '请输入手机上的验证码', expired: '授权已过期，请重新扫码', confirmed: '扫码成功，请在 5 分钟内保存' }
 type Result = { status: keyof typeof labels; appId?: string }
 
-export function WechatLogin({ bot, onLogin }: { bot?: string; onLogin: (id?: string) => void }) {
+export function WechatLogin({ bot, disabled, onLogin }: { bot?: string; disabled: boolean; onLogin: (id?: string) => void }) {
   const [qr, setQr] = useState<{ loginId: string; url: string }>()
   const [result, setResult] = useState<Result>()
   const [busy, setBusy] = useState(false)
@@ -27,7 +27,13 @@ export function WechatLogin({ bot, onLogin }: { bot?: string; onLogin: (id?: str
       const response = await api<Result>('POST', path + '/wechat/poll', { loginId, pin: code }, { signal })
       if (signal.aborted) return
       setResult(response)
-      if (response.status === 'confirmed') onLogin(loginId)
+      if (response.status === 'confirmed') {
+        onLogin(loginId)
+        timer.current = window.setTimeout(() => {
+          setResult({ status: 'expired' })
+          onLogin(undefined)
+        }, 5 * 60_000)
+      }
       if (response.status === 'waiting' || response.status === 'scanned') {
         timer.current = window.setTimeout(() => void poll(loginId, signal), 1600)
       }
@@ -56,7 +62,7 @@ export function WechatLogin({ bot, onLogin }: { bot?: string; onLogin: (id?: str
   return <Field>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="break-all">{result?.appId ?? bot ?? '个人微信'}</span>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => void begin()}>
+      <Button type="button" variant="outline" disabled={disabled || busy} onClick={() => void begin()}>
         {busy ? <Spinner data-icon="inline-start" /> : <QrCode data-icon="inline-start" aria-hidden />}
         {bot || qr ? '重新扫码' : '获取二维码'}
       </Button>

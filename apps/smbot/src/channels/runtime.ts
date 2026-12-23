@@ -8,6 +8,7 @@ import { AccountStorage } from "../config/account-storage.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { ChannelError, configure, digest, documentSchema, invalid, messageSchema, publicConfig, transport, type Channel, type Draft, type Kind } from "./catalog.js"
 import { Dispatch } from "./dispatch.js"
+import { WechatTokenExpired } from "./wechat.js"
 import type { AdapterContext, IncomingMessage } from "./types.js"
 
 type Active = {
@@ -30,6 +31,7 @@ interface Options {
 const unavailable = () => new ChannelError(409, "unavailable", "助手已停用、电脑离线或配置已变化，请刷新后重试")
 const conflict = () => new ChannelError(409, "conflict", "通道已在其他页面修改，请关闭面板并刷新")
 const unauthorized = () => new ChannelError(401, "unauthorized", "通道或密钥无效")
+const wechatExpired = () => new ChannelError(409, "wechat_expired", "微信授权已过期，请重新扫码并保存")
 
 export class Channels {
   private readonly storage: AccountStorage
@@ -183,9 +185,23 @@ export class Channels {
     const stamp = this.options.stamp(owner)
     if (stamp === undefined) throw unavailable()
     const signal = AbortSignal.timeout(30_000)
-    if (kind !== "webhook") {
+    // getconfig supplies typing tickets, not a prerequisite for receiving texts.
+    // A server-confirmed scan or the current reader already proves authentication.
+    const reader = kind === "wechat" && before ? this.active.get(before.id) : undefined
+    const scanned = kind === "wechat" && !!draft.loginId && !!login
+    if (kind === "wechat" && !scanned && before) {
+      if (before.stamp !== stamp || reader?.state === "expired") throw wechatExpired()
+      if (reader) this.check(reader)
+    }
+    if (kind !== "webhook" && !scanned && reader?.state !== "connected") {
       try { await (await (this.options.adapter ?? transport)(kind)).probe(config, signal) }
-      catch { throw new ChannelError(502, "probe_failed", "连接失败，请检查网络、接入参数和应用权限") }
+      catch (error) {
+        if (kind === "wechat") {
+          if (error instanceof WechatTokenExpired) throw wechatExpired()
+          throw new ChannelError(502, "wechat_probe_failed", "微信未能确认当前授权，尚未测试助手。请稍后重试或重新扫码")
+        }
+        throw new ChannelError(502, "probe_failed", "连接失败，请检查网络、接入参数和应用权限")
+      }
     }
     try {
       if (stamp !== this.options.stamp(owner) || this.agent(owner, draft.agentId).fingerprint !== agent.fingerprint) throw unavailable()

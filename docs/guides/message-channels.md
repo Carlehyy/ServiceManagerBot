@@ -12,7 +12,7 @@
 
 | 来源 | 接入与验证 |
 | --- | --- |
-| 微信 | 点击「获取二维码」，个人微信扫码并按手机提示确认。若需要，在页面填写手机上的验证码。二维码过期后重新获取。扫码成功后保存。使用 [iLink](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md) 长轮询，处理启用后的私聊文本。服务返回扫码用户 ID 时只接收该用户的消息。登录过期时重新扫码。 |
+| 微信 | 点击「获取二维码」，个人微信扫码并按手机提示确认。若需要，在页面填写手机上的验证码。二维码过期后重新获取。扫码确认后 5 分钟内保存。首次测试检查本次扫码授权和助手握手，已连接时复用当前轮询状态，均不拉取消息。保存并启用后等卡片显示「已连接」，再给机器人发一条新文本。使用 [iLink](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md) 长轮询，处理启用后的私聊文本。服务返回扫码用户 ID 时只接收该用户的消息。提示「需重新授权」时重新扫码并保存。 |
 | 飞书 | 自建应用开启机器人，填写 App ID、App Secret。配置长连接，订阅 [im.message.receive_v1](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive)，授予接收单聊、群内 @ 消息及以应用身份发消息的权限并发布。如果开发平台要求先建立连接，可先保存并启用，再完成订阅。检测验证应用和机器人身份。 |
 | 钉钉 | 在开放平台配置机器人，使用 [Stream](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/protocol/) 模式并发布。填 Client ID 与 Client Secret。检测申请连接票据，实际回复使用该次会话的临时地址。 |
 | MQTT | 填 Broker、可选用户名和密码、订阅主题与回复主题。检测会临时连接并验证订阅。支持 MQTT 3.1.1、IPv4、TCP 或 TLS。 |

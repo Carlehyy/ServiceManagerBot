@@ -8,6 +8,7 @@ import { beginWechat, pollWechat } from "./wechat.js"
 import type { Channels } from "./runtime.js"
 
 const route = "/api/admin/channels"
+const wechatLoginTtl = 5 * 60_000
 const options = { bodyLimit: 16 * 1024 }
 const change = z.strictObject({ revision: z.uuid(), enabled: z.boolean() })
 const poll = z.strictObject({ loginId: z.uuid(), pin: z.string().regex(/^\d{4,10}$/).optional() })
@@ -91,7 +92,7 @@ export function registerChannels(app: FastifyInstance, baseDir: string, runtime:
     limit(owner)
     const { ticket, url } = await beginWechat()
     const id = randomUUID()
-    logins.set(owner, { id, ticket, pending: false, expires: Date.now() + 300_000 })
+    logins.set(owner, { id, ticket, pending: false, expires: Date.now() + wechatLoginTtl })
     return { loginId: id, url }
   }))
   app.post(route + "/wechat/poll", options, (req, reply) => handle(req, reply, async (_, owner) => {
@@ -108,6 +109,8 @@ export function registerChannels(app: FastifyInstance, baseDir: string, runtime:
       if (response.status === "confirmed") {
         const { status, ...config } = response
         login.config = config
+        login.expires = Date.now() + wechatLoginTtl
+        login.ticket = ""
         return { status, appId: config.appId }
       }
       if (response.ticket) login.ticket = response.ticket

@@ -9,6 +9,6 @@ export interface IncomingMessage {
 export interface AdapterContext {
   config: Record<string, string>
   signal: AbortSignal
-  status(state: 'connecting' | 'connected' | 'error'): void
+  status(state: 'connecting' | 'connected' | 'error' | 'expired'): void
   receive(message: IncomingMessage): Promise<void>
 }

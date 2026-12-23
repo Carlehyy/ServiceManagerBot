@@ -22,7 +22,7 @@ type LoginResult =
   | { status: 'waiting' | 'scanned' | 'expired' | 'pin'; ticket?: string }
   | { status: 'confirmed'; appId: string; secret: string; baseUrl: string; userId?: string }
 
-class ExpiredToken extends Error {}
+export class WechatTokenExpired extends Error {}
 class PollTimeout extends Error {}
 function failed(): never { throw new Error('wechat_unavailable') }
 
@@ -72,11 +72,11 @@ async function request(
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     })
     const data = await readResponse(response)
-    if (data.ret === -14 || data.errcode === -14) throw new ExpiredToken()
+    if (data.ret === -14 || data.errcode === -14) throw new WechatTokenExpired()
     if ((data.ret !== undefined && data.ret !== 0) || (data.errcode !== undefined && data.errcode !== 0)) failed()
     return data
   } catch (error) {
-    if (error instanceof ExpiredToken) throw error
+    if (error instanceof WechatTokenExpired) throw error
     if (deadline.aborted) throw new PollTimeout()
     // Neither the response nor the URL (possibly containing a QR ticket and PIN) is diagnostic output.
     failed()
@@ -217,8 +217,8 @@ async function monitor(ctx: AdapterContext): Promise<void> {
       if (Date.now() - start < 200) await delay(200, undefined, { signal })
     } catch (error) {
       if (signal.aborted) return
+      if (error instanceof WechatTokenExpired) return ctx.status('expired')
       ctx.status('error')
-      if (error instanceof ExpiredToken) return
       await delay(backoff, undefined, { signal })
       backoff = Math.min(backoff * 2, 60_000)
     }

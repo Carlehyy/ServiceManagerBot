@@ -30,12 +30,13 @@ async function fixture() {
     initialize: async () => {}, newSession: async () => "session", prompt, close,
   }) as unknown as AcpConnection)
   const contexts: AdapterContext[] = []
+  const probe = vi.fn(async () => {})
   const state = { version: 1, online: true }
   const create = () => new Channels(directory, {
     stamp: () => state.version,
     presence: hosts => Object.fromEntries(hosts.map(h => [h.id, { state: state.online ? "online" : "offline" }])),
     registry: { open, catalog: () => ({ status: "ready", agents }) },
-    adapter: async () => ({ start(ctx) { contexts.push(ctx); ctx.status("connected") }, probe: async () => {} }),
+    adapter: async () => ({ start(ctx) { contexts.push(ctx); ctx.status("connected") }, probe }),
   })
   const service = create()
   service.start()
@@ -48,7 +49,7 @@ async function fixture() {
   registerChannels(app, baseDir, service)
   registerWebhook(app, service)
   await app.ready()
-  return { service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory }
+  return { service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory, probe }
 }
 let f: Awaited<ReturnType<typeof fixture>>
 beforeEach(async () => { f = await fixture() })
@@ -134,6 +135,61 @@ describe("channel ownership and transport", () => {
     expect(stopped.json().channels[0].state).toBe("disabled")
     const removed = await f.app.inject({ method: "DELETE", url: root + "/wechat", payload: { revision: stopped.json().channels[0].revision } })
     expect(removed.json().channels).toEqual([])
+  })
+
+  it("uses the confirmed scan or the live WeChat reader for the handshake, without a typing ticket", async () => {
+    const secret = randomUUID()
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ qrcode: randomUUID(), qrcode_img_content: "scan" }))
+      .mockResolvedValueOnce(Response.json({ status: "confirmed", ilink_bot_id: "bot@im.bot", ilink_user_id: "owner@im.wechat", bot_token: secret })))
+    f.probe.mockRejectedValue(new Error("no typing ticket " + secret))
+    const post = (route: string, payload: object) => f.app.inject({ method: "POST", url: root + "/wechat/" + route, payload })
+    const { loginId } = (await post("login", {})).json()
+    const scanned = { ...draft, loginId }
+    expect((await post("probe", scanned)).statusCode).toBe(400)
+    expect(f.open).not.toHaveBeenCalled()
+    expect((await post("poll", { loginId })).json().status).toBe("confirmed")
+    expect((await post("probe", scanned)).statusCode).toBe(200)
+    expect(f.open.mock.calls[0]?.[0].profile.model).toBe(draft.model)
+    expect(f.contexts).toHaveLength(0)
+    expect(f.prompt).not.toHaveBeenCalled()
+    f.open.mockImplementationOnce(() => { throw new Error(secret) })
+    expect((await post("probe", scanned)).json().code).toBe("agent_failed")
+    const saved = await f.app.inject({ method: "PUT", url: root + "/wechat", payload: scanned })
+    const current = { ...draft, revision: saved.json().channels[0].revision }
+    expect((await post("probe", scanned)).statusCode).toBe(409)
+    expect((await post("probe", current)).statusCode).toBe(200)
+    expect(f.probe).not.toHaveBeenCalled()
+    expect(f.contexts).toHaveLength(1)
+    f.contexts[0]!.status("error")
+    const failed = await post("probe", current)
+    expect(failed.json().code).toBe("wechat_probe_failed")
+    expect(failed.body).not.toContain(secret)
+    expect(f.probe).toHaveBeenCalledOnce()
+    f.contexts[0]!.status("expired")
+    expect((await post("probe", current)).json().code).toBe("wechat_expired")
+    expect(f.open).toHaveBeenCalledTimes(3)
+  })
+
+  it("starts the five-minute save window at confirmation and never extends it through probes", async () => {
+    const clock = vi.spyOn(Date, "now")
+    try {
+      const start = Date.now()
+      clock.mockReturnValue(start)
+      vi.stubGlobal("fetch", vi.fn()
+        .mockResolvedValueOnce(Response.json({ qrcode: randomUUID(), qrcode_img_content: "scan" }))
+        .mockResolvedValueOnce(Response.json({ status: "confirmed", ilink_bot_id: "bot@im.bot", bot_token: randomUUID() })))
+      const post = (route: string, payload: object) => f.app.inject({ method: "POST", url: root + "/wechat/" + route, payload })
+      const { loginId } = (await post("login", {})).json()
+      clock.mockReturnValue(start + 90_000)
+      expect((await post("poll", { loginId })).json().status).toBe("confirmed")
+      clock.mockReturnValue(start + 389_000)
+      expect((await post("probe", { ...draft, loginId })).statusCode).toBe(200)
+      clock.mockReturnValue(start + 390_000)
+      const save = await f.app.inject({ method: "PUT", url: root + "/wechat", payload: { ...draft, loginId } })
+      expect(save.json().code).toBe("expired")
+      expect(f.service.view(1).channels).toEqual([])
+    } finally { clock.mockRestore() }
   })
 
   it("never forwards a retained broker password when the destination changes, probes without prompt", async () => {

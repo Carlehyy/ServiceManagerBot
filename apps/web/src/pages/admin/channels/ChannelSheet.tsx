@@ -81,6 +81,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
   const [enabled, setEnabled] = useState(row?.enabled ?? false)
   const [config, setConfig] = useState<Record<string, string>>(row?.config ?? {})
   const [loginId, setLoginId] = useState<string>()
+  const [scanning, setScanning] = useState(false)
   const [rotate, setRotate] = useState(kind === 'webhook' && row?.state === 'expired')
   const [token, setToken] = useState<string>()
   const [pending, setPending] = useState<'save' | 'delete' | 'probe'>()
@@ -91,6 +92,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
   const form = useRef<HTMLFormElement>(null)
   const agent = view.agents.find(a => a.id === agentId)
   const isHook = kind === 'webhook'
+  const needsScan = kind === 'wechat' && !loginId && (!row || scanning || row.state === 'expired')
   const name = sources[kind].name
 
   useEffect(() => {
@@ -105,7 +107,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
   }, [agent?.id, agent?.online, attempt])
 
   async function submit(action: 'probe' | 'save' | 'delete', confirmed = false) {
-    if (pending) return
+    if (pending || (needsScan && action !== 'delete')) return
     if (action !== 'delete') {
       if (!form.current?.reportValidity()) return
       if (!agent) {
@@ -124,7 +126,8 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
     try {
       if (action === 'probe') {
         await api('POST', url + '/probe', draft)
-        toast.success(isHook ? '助手握手成功，未发送消息' : '通道检测和助手握手通过')
+        if (kind === 'wechat' && loginId) toast.success('扫码授权和助手握手通过，请保存通道')
+        else toast.success(isHook ? '助手握手成功，未发送消息' : '通道检测和助手握手通过')
         return
       }
       const { token: issued, ...next } = await api<View & { token?: string }>(action === 'delete' ? 'DELETE' : 'PUT', url,
@@ -150,7 +153,11 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
       </> : <>
         <form ref={form} className="min-h-0 flex-1 overflow-y-auto px-4 py-1" onSubmit={e => { e.preventDefault(); void submit('save') }}>
           <FieldGroup className="gap-4">
-            {kind === 'wechat' && <WechatLogin bot={row?.config.appId} onLogin={setLoginId} />}
+            {kind === 'wechat' && <WechatLogin bot={row?.config.appId} disabled={!!pending} onLogin={id => {
+              setLoginId(id)
+              setScanning(!id)
+              setError('')
+            }} />}
             {fields[kind].map(([key, label, placeholder, optional]) => {
               const password = key === 'secret'
               const keep = password && row?.hasSecret
@@ -210,10 +217,10 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
           <div className="flex flex-wrap items-center justify-end gap-2">
             {row && <Button type="button" variant="ghost" size="icon" aria-label="移除通道" disabled={!!pending} onClick={() => setConfirm('delete')}><Trash2 aria-hidden /></Button>}
             <Button type="button" variant="ghost" disabled={!!pending} onClick={close}>取消</Button>
-            <Button type="button" variant="outline" disabled={!!pending || !agent || kind === 'wechat' && !loginId && !row} onClick={() => void submit('probe')}>
+            <Button type="button" variant="outline" disabled={!!pending || !agent || needsScan} onClick={() => void submit('probe')}>
               {pending === 'probe' ? <Spinner data-icon="inline-start" /> : <Plug data-icon="inline-start" aria-hidden />}{isHook ? '测试助手' : '测试连接'}
             </Button>
-            <Button type="button" disabled={!!pending || !view.agents.length || kind === 'wechat' && !loginId && !row} onClick={() => void submit('save')}>
+            <Button type="button" disabled={!!pending || !view.agents.length || needsScan} onClick={() => void submit('save')}>
               {pending === 'save' && <Spinner data-icon="inline-start" />}保存
             </Button>
           </div>
