@@ -295,7 +295,9 @@ it.each([
     await run()
     writeFileSync(join(home, "reject"), "")
     await run()
-    expect(states.at(-1)?.error).toBe("acp_session_busy")
+    expect(states.at(-1)?.error).toBe(preset === "codex" ? "codex_session_busy" : "acp_session_busy")
+    const loads = readFileSync(join(home, "calls"), "utf8").match(/session\/load/g)
+    expect(loads).toHaveLength(preset === "codex" ? 4 : 1)
     expect(JSON.stringify(states)).not.toContain("private-id")
     expect(readFileSync(join(home, "calls"), "utf8").match(/session\/new/g)).toHaveLength(1)
   } finally {

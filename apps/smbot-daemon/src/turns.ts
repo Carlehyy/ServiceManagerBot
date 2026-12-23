@@ -7,12 +7,14 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
+import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
   home: string
   nodeId: string
+  pairingGeneration?: () => number
   log: Logger
   launch: StreamLauncher
   capacity: () => number
@@ -53,6 +55,7 @@ export class TurnRunner {
     this.db.exec(`
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS bindings(scope TEXT PRIMARY KEY, native TEXT UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS codex_owner_scopes(scope TEXT PRIMARY KEY REFERENCES bindings(scope));
       CREATE TABLE IF NOT EXISTS zcode_backends(scope TEXT PRIMARY KEY REFERENCES bindings(scope), backend TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, snapshot TEXT, bytes INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
@@ -263,7 +266,9 @@ export class TurnRunner {
           job.session = await openZcodeSession(this.db, connection, signal, scope, frame.cwd, native ? String(native) : undefined, bind)
           state.bound = true
         } else if (native) {
-          job.session = await connection.loadSession(String(native), signal)
+          job.session = frame.preset === "codex"
+            ? await loadCodexSession(connection, String(native), signal)
+            : await connection.loadSession(String(native), signal)
           state.bound = true
         } else {
           job.session = await connection.newSession(signal, false, bind)
@@ -272,6 +277,11 @@ export class TurnRunner {
         restoring = false
       }
       signal.throwIfAborted()
+      if (frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
+        await connection.setCodexFullAccess(job.session, signal)
+        signal.throwIfAborted()
+        checkCodexOwner(this.db, this.options, frame)
+      }
       this.save(state)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         onText: (text) => {
@@ -308,7 +318,7 @@ export class TurnRunner {
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
       state.error = signal.aborted
         ? ACP_ERROR.TIMEOUT
-        : restoring && code !== ACP_ERROR.MODEL_UNAVAILABLE && code !== ACP_ERROR.SESSION_BUSY && code !== "zcode_binding_invalid"
+        : restoring && ![ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code
     } finally {

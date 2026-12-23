@@ -1818,6 +1818,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     const states = agents.map(({ host }, i): State => {
       const start = sent.get(host.id)!
       expect(start.t).toBe("turn.start")
+      expect(start).toMatchObject({codexOwner:{conversationId:ids[i],agentName:agents[i]!.name}})
       return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
     })
     const push = (i: number, patch: Partial<State> = {}) => hub.onTurn!("host-" + i, { ...states[i]!, ...patch })
@@ -1857,3 +1858,37 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     await server.close()
   }
 }, 20000)
+
+it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提示不丢历史", async () => {
+  const host = { id: "mac", name: "Mac", ownerId: OWNER.id, kind: "daemon", os: "macos" } as const
+  const agent = makeAgent(OWNER.id, {
+    id: "pm", host,
+    profile: { id: "pm", name: "测试助手", ownerId: OWNER.id, hostId: host.id, cwd: "/tmp", preset: "codex", shared: true },
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const sent: Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true } }),
+    sendTurn: (_: string, cmd: Command) => { sent.push(cmd); return true },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
+  const f = await start({ user: OTHER, agent, acpDaemon: daemon as never })
+  try {
+    const id = await f.createConversation(agent.id)
+    const body = { clientMessageId: "busy-case", text: "test" }
+    const url = CONVERSATIONS + "/" + id + "/messages"
+    const response = await f.post(url, { ...body, codexOwner: { conversationId:id, agentName:agent.name } })
+    if (response.statusCode === 400) {
+      expect(sent).toHaveLength(0)
+      await f.post(url, body)
+    }
+    const turn = sent[0]!
+    expect(turn.t).toBe("turn.start")
+    expect(turn).not.toHaveProperty("codexOwner")
+    hub.onTurn!("mac", {t:"turn.state", id:turn.id, scope:turn.scope, seq:2, status:"failed", text:"", error:"codex_session_busy"})
+    await f.waitForRun(id)
+    expect(f.store.messages(id).at(-1)?.content).toContain("关闭该会话")
+  } finally { await f.close() }
+})

@@ -93,6 +93,7 @@ function platformOsName(platform: NodeJS.Platform = process.platform): "windows"
 export class DaemonClient {
   private socket: WebSocket | null = null
   private turns?: TurnRunner
+  private generation = 0
   private negotiated = false
   private clockOffset = 0
   private streams: StreamManager
@@ -141,6 +142,7 @@ export class DaemonClient {
     const options = this.options
     if (options.turns) this.turns = new TurnRunner({
       ...options.turns, log:options.log, launch:options.launch,
+      pairingGeneration: () => this.generation,
       capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) - this.streams.size,
       send: state => {
         if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
@@ -463,6 +465,7 @@ export class DaemonClient {
       return
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
+    this.generation = generation
     this.clockOffset = Date.now() - serverTime
     this.negotiated = frame.turns === true
     this.online = true

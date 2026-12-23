@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto"
 import { AcpError } from "../agent/acp/stdio.js"
 import { needsSessionGuards } from "../agent/acp/presets.js"
 import { planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import type { DaemonHub } from "../agent/acp/daemon-hub.js"
-import { turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
+import { nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
 import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
 import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
@@ -22,20 +21,9 @@ type Ticket = PendingTurn & {
 // The registry fingerprint includes a process-local epoch and the selected model.
 // Neither identifies a conversation. The native session id never leaves the computer.
 export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        c.id,
-        c.ownerId,
-        agent.ownerId,
-        agent.id,
-        agent.host.id,
-        agent.nodeGeneration,
-        agent.profile.preset,
-        agent.profile.cwd,
-      ]),
-    )
-    .digest("hex")
+  return nativeTurnScope(
+    c.id, c.ownerId, agent.ownerId, agent.id, agent.host.id, agent.nodeGeneration, agent.profile.preset, agent.profile.cwd,
+  )
 }
 
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
@@ -132,9 +120,13 @@ export class EmployeeTurns {
           active.asks.set(ask.id, { requestId: ask.requestId, sessionId: "" })
       }
     if (start) {
+      const current = this.current(ticket)
+      if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
+        start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
+      }
       if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
-      else if (!this.current(ticket) || !this.hub.sendTurn(row.nodeId, start))
+      else if (!current || !this.hub.sendTurn(row.nodeId, start))
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
       else ticket.last = Date.now()
     } else {
@@ -224,6 +216,10 @@ export class EmployeeTurns {
 
   private reason(code?: string) {
     switch (code) {
+      case "codex_session_busy":
+        return "Codex 桌面端、CLI 或编辑器可能仍打开着这条会话。请在那里关闭该会话后点「重试」。本次提问尚未发送，也未新建会话。"
+      case "codex_mode_unavailable":
+        return "无法确认此会话的 Codex 权限，请检查目标电脑上的授权和适配器版本。本次提问尚未发送。"
       case "zcode_binding_invalid":
         return "无法确认 ZCode 会话归属，请检查目标电脑上的会话映射与工作目录，本轮未发送提问"
       case "session_restore_failed":

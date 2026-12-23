@@ -1,5 +1,16 @@
+import { createHash } from "node:crypto"
 import { z } from "zod"
 import { ACP_ELICITATION_MAX_FIELDS, ACP_ELICITATION_MAX_OPTIONS, ACP_MAX_REPLY_CHARS } from "./stdio.js"
+
+// Keep the 0.8 binding format, including both owners. A local grant must match this exact scope.
+export function nativeTurnScope(
+  conversationId: string, ownerId: number, agentOwnerId: number, agentId: string,
+  hostId: string, generation: number, preset: string, cwd: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([conversationId, ownerId, agentOwnerId, agentId, hostId, generation, preset, cwd]))
+    .digest("hex")
+}
 
 // Only cumulative snapshots cross this channel. A gap in seq needs no delta replay.
 const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
@@ -41,6 +52,8 @@ export const turnCommand = z.discriminatedUnion("t", [
     text: z.string().max(13000),
     history: z.string().max(24000),
     required: z.boolean(),
+    // Server-derived identity only. No permission setting is accepted from the network.
+    codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
   }),
   z.object({ ...key, t: z.literal("turn.ack"), seq }),
   z.object({ ...key, t: z.literal("turn.sync"), seq }),

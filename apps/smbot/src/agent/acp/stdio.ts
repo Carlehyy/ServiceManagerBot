@@ -296,6 +296,15 @@ function validateInitialize(result: unknown): true | null {
   return version === undefined || version === ACP_PROTOCOL_VERSION ? true : null
 }
 
+function codexFullAccessOption(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.configOptions)) return
+  const modes = result.configOptions.filter(o => isRecord(o) && o.id === "mode")
+  const mode: unknown = modes[0]
+  if (modes.length !== 1 || !isRecord(mode) || mode.type !== "select" || mode.category !== "mode" || !Array.isArray(mode.options)) return
+  const options: unknown[] = mode.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
+  return options.some(o => isRecord(o) && o.value === "agent-full-access") ? mode : undefined
+}
+
 function validateSession(result: unknown) {
   if (!isRecord(result)) return null
   const { sessionId, configOptions, models } = result
@@ -581,6 +590,7 @@ export class AcpConnection {
   // Capture before applying a conversation override, including on reused connections.
   get initialModel(): string | undefined { return this.startupModel }
   private availableModels: string[] = []
+  private fullAccessOption = false
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[] }
   private notifySkills?: () => void
@@ -699,6 +709,7 @@ export class AcpConnection {
   }
 
   private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void): Promise<string> {
+    this.fullAccessOption = false
     this.commandSession = undefined
     this.earlySkills = undefined
     this.reportedSkills = undefined
@@ -710,6 +721,7 @@ export class AcpConnection {
       const session = validateSession(resume ? { ...result as object, sessionId: resume } : result)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
+      this.fullAccessOption = codexFullAccessOption(result) !== undefined
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId)
         this.reportedSkills = this.earlySkills.names
       this.earlySkills = undefined
@@ -731,6 +743,18 @@ export class AcpConnection {
       })
     }
     return sessionId
+  }
+
+  /** Only the local Daemon may request this, after checking the owner grant for this scope. */
+  async setCodexFullAccess(sessionId: string, signal: AbortSignal): Promise<void> {
+    if (!this.fullAccessOption || this.commandSession !== sessionId) throw new AcpError("codex_mode_unavailable")
+    try {
+      await this.request("session/set_config_option", {
+        sessionId, configId: "mode", value: "agent-full-access",
+      }, signal, result => codexFullAccessOption(result)?.currentValue === "agent-full-access" ? true : null)
+    } catch {
+      throw new AcpError("codex_mode_unavailable")
+    }
   }
 
   /**
@@ -1162,9 +1186,13 @@ export class AcpConnection {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
         return
       }
-      if (entry.method === "session/load" && typeof error.message === "string" &&
-          /already owned by an active write handle|This Codex session is in use by another Codex client/i.test(error.message)) {
-        this.fail(ACP_ERROR.SESSION_BUSY)
+      if (entry.method === "session/load" && (
+        (isRecord(data) && data.reason === "thread_active_writer") ||
+        (typeof error.message === "string" && /already owned by an active write handle|This Codex session is in use by another Codex client/i.test(error.message))
+      )) {
+        // A rejected load has not started a turn. Leave the transport usable for a bounded retry.
+        this.detach(entry)
+        entry.reject(new AcpError(ACP_ERROR.SESSION_BUSY))
         return
       }
       this.fail(ACP_ERROR.AGENT_ERROR)
