@@ -1,3 +1,4 @@
+import type { WebPackage, WebAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
 
@@ -21,7 +22,7 @@ export interface SharedApp {
   revision: number
   ownedByMe: boolean
   owner: { displayName: string }
-  web?: { id: string; version: string; draftId?: string; hasIcon: boolean }
+  web?: null | { id: string; version: string; draftId?: string; hasIcon: boolean }
   hasMyRecord: boolean
   createdAt: number
   updatedAt: number
@@ -55,8 +56,12 @@ export async function updateSharedApp(app: SharedApp): Promise<SharedApp> {
   return result.app
 }
 
-export async function setSharedAppCategory(app: SharedApp, category: AppCategory): Promise<SharedApp> {
-  const result = await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, { revision: app.revision, category })
+export type { WebAppBasics }
+
+export async function saveWebBasics(app: SharedApp | null, input: WebAppBasics) {
+  const result = app
+    ? await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, { ...input, revision: app.revision })
+    : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, input)
   return result.app
 }
 
@@ -113,15 +118,18 @@ export function webAppVersions(id: string) {
   return api<{ app: SharedApp; versions: WebVersion[] }>('GET', `${ROOT}/${encode(id)}/versions`)
 }
 
-export async function uploadWebApp(app: SharedApp | null, pkg: WebUpload, category?: AppCategory) {
-  const result = app
-    ? await api<{ app: SharedApp }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type: 'upload', revision: app.revision, pkg })
-    : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, { ...pkg, category })
+export async function uploadWebApp(app: SharedApp, pkg: WebUpload) {
+  const result = await api<{ app: SharedApp }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type: 'upload', revision: app.revision, pkg })
   return result.app
 }
 
+export function downloadWebPackage(id: string, versionId: string) {
+  return api<WebPackage>(
+    'GET', `${ROOT}/${encode(id)}/download?versionId=${encode(versionId)}`)
+}
+
 export async function changeWebVersion(app: SharedApp, versionId: string, type: 'activate' | 'remove') {
-  const result = await api<{ app: SharedApp | null }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type, revision: app.revision, versionId })
+  const result = await api<{ app: SharedApp }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type, revision: app.revision, versionId })
   return result.app
 }
 

@@ -111,7 +111,7 @@ describe("SharedAppsStore", () => {
 
     const store = new SharedAppsStore(file, () => 200)
     expect(store.get(id)).toMatchObject({ id, kind: "form", name: "旧应用", published: true })
-    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(3)
+    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(4)
     store.close()
   })
 
@@ -128,7 +128,7 @@ describe("SharedAppsStore", () => {
     writer.exec("DROP TABLE shared_web_versions; PRAGMA user_version=2; UPDATE shared_apps SET name='交接班'")
     try { new SharedAppsStore(file).close() } finally { writer.close() }
     new SharedAppsStore(file).close()
-    const backups = readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v3-"))
+    const backups = readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v4-"))
     expect(backups).toHaveLength(1)
     const copy = new DatabaseSync(path.join(dir, backups[0]!, "backup.db"), { readOnly: true })
     try {
@@ -151,7 +151,7 @@ describe("SharedAppsStore", () => {
     original.publish(11, app.id, 1, true)
     original.changeWeb(11, app.id, 2, { type: "upload", pkg: { ...pkg, version: "2" } })
     const versions = original.web.list(app.id)
-    original.db.exec("ALTER TABLE shared_apps DROP COLUMN category")
+    original.db.exec("ALTER TABLE shared_apps DROP COLUMN category; PRAGMA user_version=3")
     original.close()
 
     const upgraded = new SharedAppsStore(file, () => 200)
@@ -160,6 +160,7 @@ describe("SharedAppsStore", () => {
     } finally { upgraded.close() }
     const reopened = new SharedAppsStore(file)
     try {
+      expect(readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v4-"))).toHaveLength(1)
       expect(reopened.list(22)).toMatchObject([{ id: app.id, category: "ops", revision: 4, updatedAt: 100 }])
       expect(reopened.web.list(app.id)).toEqual(versions)
       expect(reopened.listRecords(form.id, 0, 20).records).toEqual([record])
@@ -193,16 +194,16 @@ describe("SharedAppsStore", () => {
     } finally { store.close() }
   })
 
-  it("同名应用版本不得混用，删除唯一草稿移除私人应用，旧版轮替不误删当前版本", () => {
+  it("同名应用版本不得混用，删除唯一草稿保留空应用，旧版轮替不误删当前版本", () => {
     const store = new SharedAppsStore()
     const pkg = { name: "同名", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" }
     try {
       const first = store.createWeb(11, pkg)
       const second = store.createWeb(11, pkg)
-      const versionId = store.web.summary(first, 11).id
+      const versionId = store.web.summary(first, 11)!.id
       expect(store.changeWeb(11, second.id, 1, { type: "activate", versionId }).kind).toBe("missing")
-      expect(store.changeWeb(11, first.id, 1, { type: "remove", versionId }).kind).toBe("deleted")
-      expect(store.get(first.id)).toBeNull()
+      expect(store.changeWeb(11, first.id, 1, { type: "remove", versionId }).kind).toBe("saved")
+      expect(store.get(first.id)).toMatchObject({ name: "同名", published: false, revision: 2 })
       expect(store.web.list(first.id)).toHaveLength(0)
       store.publish(11, second.id, 1, true)
       for (let i = 1; i <= 12; i++) {
@@ -211,7 +212,7 @@ describe("SharedAppsStore", () => {
         store.changeWeb(11, second.id, 2 * i + 1, { type: "activate", versionId: draft.id })
       }
       expect(store.web.list(second.id)).toHaveLength(11)
-      expect(store.web.summary(second, 22).version).toBe("13")
+      expect(store.web.summary(second, 22)?.version).toBe("13")
     } finally { store.close() }
   })
 

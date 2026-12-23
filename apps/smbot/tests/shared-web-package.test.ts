@@ -1,3 +1,4 @@
+import { releaseZip } from "../../web/src/pages/admin/shared-apps/webAppZip.js"
 import { crc32 } from "node:zlib"
 import { zipSync } from "fflate"
 import { describe, expect, it } from "vitest"
@@ -22,6 +23,13 @@ function readZip(data: Buffer) {
 }
 
 describe("轻量网页上传", () => {
+  it("下载的应用包可原样再次上传，保留图标、版本和用户填写的基本信息", () => {
+    for (const icon of [undefined, "data:image/png;base64," + png.toString("base64")]) {
+      const pkg = { ...metadata, html, description: "团队使用", releaseNotes: "首版", ...(icon && { icon }) }
+      expect(readZip(Buffer.from(releaseZip(pkg)))).toEqual(pkg)
+    }
+  })
+
   it("HTML 与压缩和未压缩的 ZIP 生成相同的版本内容，支持中文与 UTF-8 BOM", () => {
     const expected = { ...metadata, html }
     expect(parseWebPackage({ ...upload, name: " 离线工具 ", data: Buffer.from("\ufeff" + html).toString("base64") })).toEqual(expected)

@@ -1,11 +1,12 @@
-import { isAppCategory, type AppCategory } from "./shared-app-categories.js"
+import { defaultAppCategory, isAppCategory, type AppCategory } from "./shared-app-categories.js"
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import { WebVersions, WEB_VERSION_SCHEMA } from "./shared-web-versions.js"
-import type { WebPackage } from "./shared-web-package.js"
+import type { WebPackage, WebAppBasics } from "./shared-web-contract.js"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
+  webAppBasics,
   normalizeSharedAppFields,
   normalizeSharedAppKind,
   normalizeSharedAppRecordValues,
@@ -55,7 +56,8 @@ CREATE INDEX IF NOT EXISTS idx_shared_app_records_app ON shared_app_records(app_
 CREATE INDEX IF NOT EXISTS idx_shared_app_records_owner ON shared_app_records(app_id, owner_id, created_at DESC);
 `
 
-const DB_VERSION = 3
+// v3 requires at least one version and ties the catalog title to the active file.
+const DB_VERSION = 4
 const MAX_APP_COUNT = 1000
 const MAX_RECORD_COUNT = 20_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -139,9 +141,9 @@ export class SharedAppsStore {
       this.db.exec("PRAGMA journal_mode=WAL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
       if (version > DB_VERSION) throw new Error("轻量应用数据库版本高于当前服务支持版本")
-      if (file && file !== ":memory:" && (version === 1 || version === 2)) {
-        // The previous image rejects schema 3. Capture committed WAL data before migrating.
-        const directory = mkdtempSync(`${file}.pre-v3-`)
+      if (file && file !== ":memory:" && version > 0 && version < DB_VERSION) {
+        // Capture committed WAL data before migrating.
+        const directory = mkdtempSync(`${file}.pre-v${DB_VERSION}-`)
         const pending = path.join(directory, "backup.tmp")
         this.db.prepare("VACUUM INTO ?").run(pending)
         renameSync(pending, path.join(directory, "backup.db"))
@@ -270,8 +272,23 @@ export class SharedAppsStore {
     })
   }
 
-  createWeb(ownerId: number, pkg: WebPackage, category?: AppCategory): SharedApp {
-    if (category !== undefined && !isAppCategory(category)) throw new Error("应用分类无效")
+  updateWebBasics(ownerId: number, id: string, revision: number, input: WebAppBasics): SaveAppResult {
+    const basics = webAppBasics(input)
+    if (!basics) throw new Error("应用信息无效")
+    return this.transaction(() => {
+      const app = this.get(id)
+      if (!app || app.kind !== "web" || app.ownerId !== ownerId) return { kind: "missing" }
+      if (app.revision !== revision) return { kind: "conflict" }
+      this.db.prepare("UPDATE shared_apps SET name=?,description=?,category=?,revision=revision+1,updated_at=? WHERE id=?")
+        .run(basics.name, basics.description, basics.category, this.now(), id)
+      return { kind: "saved", app: this.get(id)! }
+    })
+  }
+
+  createWeb(ownerId: number, pkg: WebPackage | Pick<SharedApp, "name" | "description">, category?: AppCategory): SharedApp {
+    if (!webAppBasics({ name: pkg.name, description: pkg.description, category: category ?? defaultAppCategory("web") })) {
+      throw new Error("应用信息无效")
+    }
     return this.transaction(() => {
       this.ensureAppCapacity()
       const id = randomUUID()
@@ -279,14 +296,14 @@ export class SharedAppsStore {
       this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at,category)
         VALUES (?,?,'web',?,?,'[]',?,?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now, category ?? null)
       const app = this.get(id)!
-      this.web.stage(app, pkg, now)
+      if ("html" in pkg) this.web.stage(app, pkg, now)
       return app
     })
   }
 
   changeWeb(ownerId: number, id: string, revision: number, action:
     { type: "upload"; pkg: WebPackage } | { type: "activate" | "remove"; versionId: string }
-  ): SaveAppResult | { kind: "deleted" } {
+  ): SaveAppResult {
     return this.transaction(() => {
       const app = this.get(id)
       if (!app || app.kind !== "web" || app.ownerId !== ownerId) return { kind: "missing" }
@@ -301,10 +318,6 @@ export class SharedAppsStore {
           if (!this.web.activate(id, target.id)) return { kind: "missing" }
         } else {
           this.db.prepare("DELETE FROM shared_web_versions WHERE app_id=? AND id=?").run(id, target.id)
-          if (versions.length === 1 && !app.published && target.state === "draft") {
-            this.db.prepare("DELETE FROM shared_apps WHERE id=?").run(id)
-            return { kind: "deleted" }
-          }
         }
       }
       // A private draft must not move a published card to the top of everybody's directory.
@@ -314,7 +327,7 @@ export class SharedAppsStore {
     })
   }
 
-  publish(ownerId: number, id: string, revision: number, published: boolean): SaveAppResult {
+  publish(ownerId: number, id: string, revision: number, published: boolean): SaveAppResult | { kind: "empty" } {
     return this.transaction(() => {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
       if (!current) return { kind: "missing" }
@@ -323,6 +336,7 @@ export class SharedAppsStore {
       if (app.revision !== revision) return { kind: "conflict" }
       if (published && app.kind === "web") {
         const version = this.web.summary(app, ownerId)
+        if (!version) return { kind: "empty" }
         if (version.id === version.draftId) {
           if (!this.web.activate(id, version.id)) return { kind: "missing" }
         } else if (!this.web.read(id, version.id)) return { kind: "missing" }

@@ -51,13 +51,53 @@ describe("shared-app route contracts", () => {
 
   it("只把精确的共享应用接口列为普通成员路由", () => {
     const templates = [
-      ROOT, `${ROOT}/web`, `${ROOT}/:id/versions`, `${ROOT}/:id/icon`, `${ROOT}/:id/page`, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
+      ROOT, `${ROOT}/web`, `${ROOT}/:id/versions`, `${ROOT}/:id/download`, `${ROOT}/:id/icon`, `${ROOT}/:id/page`, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
     ]
     for (const template of templates) {
       expect(MEMBER_ROUTE_TEMPLATES).toContain(template)
       expect(routeAccessKind(template)).toBe("member")
     }
     expect(routeAccessKind(`${ROOT}/:id/arbitrary`)).toBe("platform")
+  })
+
+  it("先建空应用，基本信息与版本独立，只有本人能导出当前包或草稿", async () => {
+    current = await start()
+    const { request } = current
+    const basics = { name: "交接", description: "说明", category: "ops" }
+    for (const bad of [{ name: " " }, { category: "unknown" }, { description: "x".repeat(301) }, { published: true }]) {
+      expect((await request("POST", ROOT + "/web", { ...basics, ...bad })).statusCode).toBe(400)
+    }
+    const app = (await request("POST", ROOT + "/web", basics)).json().app
+    expect(app).toMatchObject({ ...basics, web: null, published: false })
+    const url = ROOT + "/" + app.id
+    expect((await request("GET", url + "/versions")).json().versions).toEqual([])
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps).toEqual([])
+    for (const path of ["/page", "/icon"]) expect((await request("GET", url + path)).statusCode).toBe(404)
+    expect((await request("POST", url + "/publish", { revision: 1, published: true })).statusCode).toBe(400)
+    const upload = (revision: number) => request("POST", url + "/versions", { revision, type: "upload",
+      pkg: { format: "html", name: "模板", description: "", version: String(revision), releaseNotes: "",
+        data: Buffer.from("<p>" + revision + "</p>").toString("base64") } })
+    const first = (await upload(1)).json().app
+    expect(first).toMatchObject(basics)
+    await request("POST", url + "/publish", { revision: 2, published: true })
+    const edit = { ...basics, name: "值班", category: "tools", revision: 3 }
+    expect((await request("PUT", url, edit, OTHER.id)).statusCode).toBe(404)
+    expect((await request("PUT", url, edit)).json().app.name).toBe("值班")
+    expect((await request("PUT", url, edit)).statusCode).toBe(409)
+    const next = (await upload(4)).json().app
+    for (const [id, version] of [[first.web.id, "1"], [next.web.draftId, "4"]]) {
+      const link = url + "/download?versionId=" + id
+      expect((await request("GET", link, undefined, OTHER.id)).statusCode).toBe(404)
+      const file = await request("GET", link)
+      expect(file.json()).toMatchObject({ version, name: "值班", html: "<p>" + version + "</p>" })
+      expect(file.headers["cache-control"]).toBe("no-store")
+      expect(file.headers["x-content-type-options"]).toBe("nosniff")
+    }
+    expect((await request("GET", url + "/page", undefined, OTHER.id)).json()).toMatchObject({ name: "值班", html: "<p>1</p>" })
+    await request("POST", url + "/versions", { revision: 5, type: "activate", versionId: next.web.draftId })
+    expect((await request("GET", url + "/download?versionId=" + first.web.id)).statusCode).toBe(404)
+    const rolled = await request("POST", url + "/versions", { revision: 6, type: "activate", versionId: first.web.id })
+    expect(rolled.json().app).toMatchObject({ name: "值班", category: "tools", web: { version: "1" } })
   })
 
   it("网页仅按成员权限加载，草稿、发布、回退和撤权共用同一链接", async () => {
@@ -101,7 +141,7 @@ describe("shared-app route contracts", () => {
     for (const [revision, versionId, version] of [[3, staged.web.draftId, "2"], [4, app.web.id, "1"]]) {
       const body = { revision, versionId, type: "activate" }
       expect((await request("POST", history, body, OTHER.id)).statusCode).toBe(404)
-      expect((await request("POST", history, body)).json().app.name).toBe("计算器 " + version)
+      expect((await request("POST", history, body)).json().app.name).toBe("计算器 1")
       expect((await request("GET", content, undefined, OTHER.id)).json().html).toContain("private " + version)
     }
     expect((await request("POST", url + "/publish", { revision: 5, published: false })).statusCode).toBe(200)

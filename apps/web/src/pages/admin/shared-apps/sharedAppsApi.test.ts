@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  createSharedApp, deleteSharedAppRecord, listSharedAppRecords, listSharedApps,
+  createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveWebBasics, listSharedAppRecords, listSharedApps,
   setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
   updateSharedAppRecord, type SharedApp,
 } from './sharedAppsApi'
@@ -21,6 +21,18 @@ const app: SharedApp = {
 beforeEach(() => mockedApi.mockReset())
 
 describe('轻量应用 API 契约', () => {
+  it('新建网页无需文件，修改信息需修订号，下载必须指定应用和版本', async () => {
+    const basics = { name: '工单', category: 'ops' as const, description: '提醒' }
+    const empty = { ...app, ...basics, kind: 'web' as const, fields: [], published: false, web: null }
+    mockedApi.mockResolvedValue({ app: empty })
+    await expect(saveWebBasics(null, basics)).resolves.toEqual(empty)
+    expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps/web', basics)
+    await saveWebBasics(empty, basics)
+    expect(mockedApi).toHaveBeenLastCalledWith('PUT', '/api/admin/shared-apps/app%2F1', { ...basics, revision: 3 })
+    await downloadWebPackage(app.id, 'v&1')
+    expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps/app%2F1/download?versionId=v%261')
+  })
+
   it('目录与创建使用固定根路径，创建只提交表单字段', async () => {
     mockedApi.mockResolvedValue({ apps: [app] })
     await expect(listSharedApps()).resolves.toEqual([app])

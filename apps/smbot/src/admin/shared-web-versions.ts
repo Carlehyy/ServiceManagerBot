@@ -43,10 +43,11 @@ export class WebVersions {
 
   summary(app: SharedApp, member: number) {
     const versions = this.list(app.id)
+    if (!versions.length && !app.published && member === app.ownerId) return null
     const current = versions.find(item => item.state === "current")
     const draft = member === app.ownerId ? versions.find(item => item.state === "draft") : undefined
     const shown = current ?? draft
-    if (!shown || (app.published && !current) || shown.name !== app.name || shown.description !== app.description) {
+    if (!shown || (app.published && !current)) {
       throw new Error("轻量应用版本异常")
     }
     return { id: shown.id, version: shown.version, hasIcon: Boolean(shown.hasIcon), draftId: draft?.id }
@@ -81,9 +82,6 @@ export class WebVersions {
       (id,app_id,state,created_at,version,name,description,notes,icon,html,bytes,digest)
       VALUES (?,?,'draft',?,?,?,?,?,?,?,?,?)`).run(randomUUID(), app.id, now, pkg.version, pkg.name,
       pkg.description, pkg.releaseNotes, pkg.icon ?? null, pkg.html, bytes, digest(pkg))
-    if (!this.list(app.id).some(item => item.state === "current")) {
-      this.db.prepare("UPDATE shared_apps SET name=?,description=? WHERE id=?").run(pkg.name, pkg.description, app.id)
-    }
   }
 
   activate(appId: string, id: string) {
@@ -91,7 +89,6 @@ export class WebVersions {
     if (!pkg) return false
     this.db.prepare("UPDATE shared_web_versions SET state='history' WHERE app_id=? AND state='current'").run(appId)
     this.db.prepare("UPDATE shared_web_versions SET state='current' WHERE app_id=? AND id=?").run(appId, id)
-    this.db.prepare("UPDATE shared_apps SET name=?,description=? WHERE id=?").run(pkg.name, pkg.description, appId)
     // Retain the ten most recent previous builds. Never evict the current release or the draft.
     this.db.prepare(`DELETE FROM shared_web_versions WHERE id IN (
       SELECT id FROM shared_web_versions WHERE app_id=? AND state='history'

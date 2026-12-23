@@ -20,4 +20,4 @@ npm run preview
 1. 用 npm run dev 开发，修改 index.html 的结构、main.ts 的交互和 style.css 的配色。开发服务器提供热更新，最终使用 npm run preview 在受限环境再试一次。
 2. 修改 app.json 的 name（1 至 60 字）、description（最多 300 字）、version（1 至 32 字）、releaseNotes（最多 300 字）。其余字段保持原样。应用图标可选，如需图标，在项目根目录放一张静态 icon.png，宽高各不超过 512 像素，最大 64 KiB，并给 app.json 加上 `"icon": "icon.png"`。清单最多 8 KiB。
 3. 执行 npm run build。它会检查类型、内联样式和脚本、生成 dist/app.zip。发布包根目录仅有 app.json、index.html 以及可选的 icon.png。不要把 preview.html、源码 ZIP 或整个 dist 文件夹上传。
-4. 在「轻量应用 → 我的应用」上传 dist/app.zip，选择应用分类，先私人预览，再开启共享。升级请从原卡片的「版本管理」上传新版本。保管好源码、配置和本地生成的 package-lock.json。
+4. 在「我的应用」中找到原卡片，点击「开发应用 → 上传应用」，选择 dist/app.zip。没有应用时先点「新建应用」。预览后回到「开发应用」发布并共享。平台上的名称、用途和分类独立管理，升级请继续使用原卡片。保管好源码、配置和本地生成的 package-lock.json。

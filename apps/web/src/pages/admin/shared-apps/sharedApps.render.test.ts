@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { SharedAppCard } from './SharedAppCard'
 import { SharedAppDetail } from './SharedAppDetail'
-import { SharedAppsPage } from './SharedAppsPage'
+import { EmptyWebApp, SharedAppsPage } from './SharedAppsPage'
 import type { SharedApp } from './sharedAppsApi'
 import pageSource from './SharedAppsPage.tsx?raw'
 import detailSource from './SharedAppDetail.tsx?raw'
@@ -21,7 +21,8 @@ const detail = (patch: Partial<SharedApp> = {}) => renderToStaticMarkup(createEl
 describe('轻量应用页面静态渲染', () => {
   it('目录首屏安全输出标题与加载态，不依赖浏览器上下文就能开始渲染', () => {
     const html = renderToStaticMarkup(createElement(SharedAppsPage))
-    expect(html).toContain('轻量应用')
+    expect(html).not.toMatch(/>轻量应用<|内置应用|上传网页|开发模板/)
+    expect(html).toContain('新建应用')
     expect(html).toContain('我的应用')
     expect(html).toContain('应用市场')
     expect(html.match(/role="tab"/g)).toHaveLength(2)
@@ -126,28 +127,39 @@ describe('上传的网页应用', () => {
     const card = (ownedByMe: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
       app: app({ kind: 'web', fields: [], web, ownedByMe }), pending: false, onOpen() {}, onPublish() {},
     }))
-    expect(card(true)).toContain('管理')
-    expect(card(false)).not.toContain('管理')
+    expect(card(true)).toContain('开发应用')
+    expect(card(false)).not.toContain('开发应用')
     expect(card(false)).toContain('1.0.2')
     expect(card(false)).toContain('复制应用链接')
     expect(card(false)).not.toContain('已提交')
+  })
+
+  it('尚无文件时提供模板和上传入口，不打开网页或显示共享按钮', () => {
+    const html = renderToStaticMarkup(createElement(EmptyWebApp, {
+      app: app({ kind: 'web', web: null, ownedByMe: true, published: false }), back() {}, preview() {},
+    }))
+    expect(html).toContain('还没有上传应用')
+    expect(html).toContain('下载模板')
+    expect(html).toContain('上传应用')
+    expect(html).not.toMatch(/iframe|开启共享|发布并共享/)
   })
 
   it('本人共享的应用在市场不出现草稿、分类编辑和版本管理入口', () => {
     const item = app({ kind: 'web', category: 'ops', fields: [], ownedByMe: true,
       web: { id: 'public', version: '2.1', hasIcon: false, draftId: 'private' } })
     const card = (market: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
-      app: item, market, pending: false, onOpen() {}, onPublish() {}, onCategory() {},
+      app: item, market, pending: false, onOpen() {}, onPublish() {}, onManage() {},
     }))
     const mine = card(false)
-    expect(mine).toContain('版本管理')
+    expect(mine).toContain('开发应用')
     expect(mine).toContain('有草稿')
-    expect(mine).toContain('团队交接事项的分类')
+    expect(mine).toContain('运维')
+    expect(mine).not.toContain('combobox')
     const market = card(true)
     expect(market).toContain('运维')
     expect(market).toContain('2.1')
     expect(market).toContain('共享人：创建成员')
-    expect(market).not.toMatch(/有草稿|版本管理|团队交接事项的分类|关闭共享/)
+    expect(market).not.toMatch(/有草稿|开发应用|团队交接事项的分类|关闭共享/)
   })
 
   it('嵌入页只授予脚本权限，原文不会提前闭合外层脚本', async () => {

@@ -1,13 +1,6 @@
 import { crc32, inflateRawSync, inflateSync } from "node:zlib"
-
-export interface WebPackage {
-  name: string
-  description: string
-  version: string
-  releaseNotes: string
-  html: string
-  icon?: string
-}
+import type { WebPackage } from "./shared-web-contract.js"
+export type { WebPackage } from "./shared-web-contract.js"
 
 export class WebPackageError extends Error {}
 

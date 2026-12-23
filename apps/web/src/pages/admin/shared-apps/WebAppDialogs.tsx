@@ -1,5 +1,3 @@
-import { AppCategorySelect } from './AppCategorySelect'
-import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { useEffect, useState } from 'react'
 import { Download, FileCode2, Package, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
@@ -15,7 +13,9 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import { changeWebVersion, setSharedAppPublished, sharedAppsErrorMessage, uploadWebApp, webAppVersions, type SharedApp, type WebVersion } from './sharedAppsApi'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WebAppBasicsForm } from './WebAppBasicsForm'
+import { downloadWebPackage, changeWebVersion, setSharedAppPublished, sharedAppsErrorMessage, uploadWebApp, webAppVersions, type SharedApp, type WebVersion } from './sharedAppsApi'
 import { formatSharedAppTime } from './sharedAppsFlow'
 
 function ErrorNotice({ error, retry }: { error: string; retry?: () => void }) {
@@ -30,13 +30,8 @@ export function TemplateDialog({ close }: { close: () => void }) {
     setPending(kind)
     try {
       const { templateZip } = await import('./templates')
-      const bytes = Uint8Array.from(templateZip(kind))
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `smbot-${kind}-starter.zip`
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+      const { saveZip } = await import('./webAppDownload')
+      saveZip(templateZip(kind), `smbot-${kind}-starter.zip`)
     } catch { toast.error('模板下载失败，请重试') }
     finally { setPending('') }
   }
@@ -68,16 +63,13 @@ function fileData(file: File) {
 }
 
 export function WebUploadDialog({ app, close, preview }: {
-  app: SharedApp | null; close: () => void; preview: (app: SharedApp) => void
+  app: SharedApp; close: () => void; preview: (app: SharedApp) => void
 }) {
-  const [category, setCategory] = useState<AppCategory>('tools')
   const [file, setFile] = useState<File | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const zip = file?.name.toLowerCase().endsWith('.zip')
-  const [name, setName] = useState(app?.name ?? '')
-  const [description, setDescription] = useState(app?.description ?? '')
-  const [version, setVersion] = useState(app ? '' : '1.0.0')
+  const [version, setVersion] = useState(app.web ? '' : '1.0.0')
   const [releaseNotes, setNotes] = useState('')
   async function submit() {
     if (!file || busy) return
@@ -87,16 +79,16 @@ export function WebUploadDialog({ app, close, preview }: {
     setError('')
     try {
       const data = await fileData(file)
-      const next = await uploadWebApp(app, zip ? { format: 'zip', data } : { format: 'html', data, name, description, version, releaseNotes }, app ? undefined : category)
+      const next = await uploadWebApp(app, zip ? { format: 'zip', data } : { format: 'html', data, name: app.name, description: app.description, version, releaseNotes })
       preview(next)
-      toast.success('已保存私人草稿，返回「我的应用」后可在「版本管理」中发布')
+      toast.success('已保存私人草稿，返回「我的应用」后可在「开发应用」中发布')
     } catch (cause) { setError(sharedAppsErrorMessage(cause, '上传失败，请重试')) }
     finally { setBusy(false) }
   }
   return <Dialog open onOpenChange={() => { if (!busy) close() }}>
     <DialogContent showCloseButton={!busy} className="flex flex-col overflow-hidden">
-      <DialogHeader><DialogTitle>{app ? '上传新版本' : '上传网页'}</DialogTitle>
-        <DialogDescription>{app?.web?.draftId ? '上传成功后替换已有的私人草稿，当前发布版保持不变。' : '上传后仅自己可预览，确认可用后再发布。'}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle className="wrap-anywhere">上传应用 · {app.name}</DialogTitle>
+        <DialogDescription>{app.web?.draftId ? '上传成功后替换已有的私人草稿，当前发布版保持不变。' : '上传后仅自己可预览，确认可用后再发布。'}</DialogDescription></DialogHeader>
       <form className="flex min-h-0 flex-col gap-4" onSubmit={event => { event.preventDefault(); void submit() }}>
         <FieldGroup className="-mx-1 min-h-0 overflow-y-auto px-1 py-1">
           <Field>
@@ -105,27 +97,16 @@ export function WebUploadDialog({ app, close, preview }: {
               const next = event.target.files?.[0] ?? null
               setError('')
               setFile(next)
-              if (!app && next) setName(next.name.replace(/\.html$/i, '').slice(0, 60))
             }} />
             <FieldDescription>上传不超过 4 MiB 的自包含 HTML 或标准 ZIP 发布包。网页不能联网，刷新后输入会清空。</FieldDescription>
           </Field>
-          {!app && <Field>
-            <FieldLabel htmlFor="web-category">应用分类</FieldLabel>
-            <AppCategorySelect id="web-category" label="应用分类" value={category} onChange={setCategory} disabled={busy} />
-          </Field>}
           {file && !zip && <>
-            <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
-              <Field><FieldLabel htmlFor="web-name">应用名称<RequiredMark /></FieldLabel>
-                <Input id="web-name" required maxLength={60} value={name} onChange={e => setName(e.target.value)} /></Field>
-              <Field><FieldLabel htmlFor="web-version">版本号<RequiredMark /></FieldLabel>
-                <Input id="web-version" required maxLength={32} placeholder="如 1.1.0" value={version} onChange={e => setVersion(e.target.value)} /></Field>
-            </div>
-            <Field><FieldLabel htmlFor="web-desc">用途说明</FieldLabel>
-              <Textarea id="web-desc" rows={2} maxLength={300} value={description} onChange={e => setDescription(e.target.value)} /></Field>
-            {app && <Field><FieldLabel htmlFor="web-notes">更新说明</FieldLabel>
-              <Textarea id="web-notes" rows={2} maxLength={300} value={releaseNotes} onChange={e => setNotes(e.target.value)} /></Field>}
+            <Field><FieldLabel htmlFor="web-version">版本号<RequiredMark /></FieldLabel>
+              <Input id="web-version" required maxLength={32} placeholder="如 1.1.0" value={version} onChange={e => setVersion(e.target.value)} /></Field>
+            <Field><FieldLabel htmlFor="web-notes">更新说明</FieldLabel>
+              <Textarea id="web-notes" rows={2} maxLength={300} value={releaseNotes} onChange={e => setNotes(e.target.value)} /></Field>
           </>}
-          {zip && <FieldDescription>从 app.json 读取应用信息。ZIP 根目录还需包含 index.html，可选 icon.png。</FieldDescription>}
+          {zip && <FieldDescription>读取 app.json 中的版本号和更新说明，保留应用基本信息。ZIP 根目录需包含 index.html，可选 icon.png。</FieldDescription>}
         </FieldGroup>
         <ErrorNotice error={error} />
         <DialogFooter><Button type="button" variant="ghost" disabled={busy} onClick={close}>取消</Button>
@@ -135,13 +116,14 @@ export function WebUploadDialog({ app, close, preview }: {
   </Dialog>
 }
 
-export function VersionDialog({ id, close, upload, preview, saved }: {
-  id: string; close: () => void; upload: (app: SharedApp) => void; preview: (app: SharedApp) => void; saved: (app: SharedApp | null) => void
+export function DeveloperDialog({ id, close, preview, saved }: {
+  id: string; close: () => void; preview: (app: SharedApp) => void; saved: (app: SharedApp) => void
 }) {
   const [details, setDetails] = useState<Awaited<ReturnType<typeof webAppVersions>> | null>(null)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState<'upload' | 'templates' | null>(null)
   const [remove, setRemove] = useState<WebVersion | null>(null)
   useEffect(() => {
     let active = true
@@ -165,44 +147,83 @@ export function VersionDialog({ id, close, upload, preview, saved }: {
     } catch (cause) { setError(sharedAppsErrorMessage(cause, '更新失败，请重试')) }
     finally { setBusy(false); setRemove(null) }
   }
-  const first = app?.web?.draftId === app?.web?.id
-  return <Dialog open onOpenChange={() => { if (!busy) close() }}>
+  async function download(versionId: string) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const { releaseZip, saveZip } = await import('./webAppDownload')
+      const pkg = await downloadWebPackage(id, versionId)
+      saveZip(releaseZip(pkg), `${pkg.name}-${pkg.version}.zip`)
+    } catch (cause) { setError(sharedAppsErrorMessage(cause, '下载失败，请重试')) }
+    finally { setBusy(false) }
+  }
+  if (step === 'templates') return <TemplateDialog close={() => setStep(null)} />
+  if (step === 'upload' && app) return <WebUploadDialog app={app} close={() => setStep(null)} preview={preview} />
+  const first = !!app?.web && app.web.draftId === app.web.id
+  const current = app?.web && !first ? app.web : null
+  return <Dialog open onOpenChange={open => { if (!open && !busy) close() }}>
     <DialogContent showCloseButton={!busy} className="flex flex-col overflow-hidden sm:max-w-xl">
-      <DialogHeader><DialogTitle className="wrap-anywhere">{app?.name ?? '版本管理'}</DialogTitle>
-        <DialogDescription>草稿仅自己可见。发布和回退都保留原链接与共享设置，最多保留十个历史版本。</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle className="wrap-anywhere">开发应用{app && ' · ' + app.name}</DialogTitle>
+        <DialogDescription>草稿仅自己可见。发布和回退保留原链接、基本信息和共享设置。</DialogDescription></DialogHeader>
       <ErrorNotice error={error} retry={() => setReload(v => v + 1)} />
       {!details && !error && <Skeleton className="h-28 w-full" role="status" aria-label="正在加载版本" />}
-      {details && app && <>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">{app.published ? '已共享' : '私人'}</Badge>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => void change('share')}>
-            {app.published ? '关闭共享' : first ? '发布并共享' : '开启共享'}</Button>
-          <Button type="button" disabled={busy} onClick={() => upload(app)}><Upload data-icon="inline-start" />上传新版本</Button>
-          {busy && <Spinner />}
-        </div>
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-          {details.versions.map(v => <section key={v.id} className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={v.state === 'draft' ? 'info-light' : 'outline'}>
-                  {{ draft: '草稿', current: '当前', history: '历史' }[v.state]}</Badge>
-                <h3 className="min-w-0 text-sm font-medium wrap-anywhere">{v.name} · {v.version}</h3>
-              </div>
-              <p className="text-xs text-muted-foreground wrap-anywhere">{formatSharedAppTime(v.createdAt)} {v.releaseNotes}</p>
+      {details && app && <Tabs defaultValue="files" className="min-h-0 gap-4">
+        <TabsList aria-label="开发应用设置">
+          <TabsTrigger value="files" disabled={busy}>版本与文件</TabsTrigger>
+          <TabsTrigger value="basics" disabled={busy}>基本信息</TabsTrigger>
+        </TabsList>
+        <TabsContent value="basics" className="min-h-0 overflow-y-auto">
+          <div className="p-1"><WebAppBasicsForm app={app} saved={saved} close={close} busy={busy} setBusy={setBusy} /></div>
+        </TabsContent>
+        <TabsContent value="files" className="min-h-0 overflow-y-auto">
+          <div className="flex flex-col gap-4 p-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 text-sm font-medium wrap-anywhere">
+                {current ? '当前版本 · ' + current.version : first ? '尚未发布' : '还没有上传应用'}
+              </span>
+              <Badge variant={app.published ? 'success-light' : 'outline'}>{app.published ? '已共享' : '私人'}</Badge>
+              {app.web && <Button type="button" variant="outline" disabled={busy} onClick={() => void change('share')}>
+                {app.published ? '关闭共享' : first ? '发布并共享' : '开启共享'}</Button>}
             </div>
-            {v.state !== 'current' && <div className="flex items-center gap-1">
-              {v.state === 'draft' && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => preview(app)}>预览</Button>}
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void change('activate', v)}>
-                {v.state === 'draft' ? first ? '私人发布' : '发布新版' : '回退'}</Button>
-              <Button type="button" variant="ghost" size="icon-sm" disabled={busy} aria-label={`删除版本 ${v.version}`} onClick={() => setRemove(v)}><Trash2 /></Button>
-            </div>}
-          </section>)}
-        </div>
-      </>}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" disabled={busy} onClick={() => setStep('upload')}><Upload data-icon="inline-start" />上传应用</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setStep('templates')}><Download data-icon="inline-start" />下载模板</Button>
+              {current && <Button type="button" variant="outline" disabled={busy} onClick={() => void download(current.id)}>
+                <Download data-icon="inline-start" />下载当前应用</Button>}
+              {first && app.web && <Button type="button" variant="outline" disabled={busy} onClick={() => void download(app.web!.id)}>
+                <Download data-icon="inline-start" />下载草稿</Button>}
+              {busy && <Spinner />}
+            </div>
+            <p className="text-xs text-muted-foreground">{app.web
+              ? '下载的是 ZIP 发布包，请另存工程源码。'
+              : '下载模板交给 AI 开发，或直接上传自包含 HTML 或 ZIP 发布包。'}</p>
+            {app.web && <h3 className="text-sm font-medium">版本记录</h3>}
+            {details.versions.map(v => <section key={v.id} className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={v.state === 'draft' ? 'info-light' : 'outline'}>
+                    {{ draft: '草稿', current: '当前', history: '历史' }[v.state]}</Badge>
+                  <span className="min-w-0 text-sm font-medium wrap-anywhere">{v.version}</span>
+                </div>
+                <p className="text-xs text-muted-foreground wrap-anywhere">{formatSharedAppTime(v.createdAt)} {v.releaseNotes}</p>
+              </div>
+              {v.state !== 'current' && <div className="flex items-center gap-1">
+                {!first && v.state === 'draft' && <Button type="button" variant="ghost" size="icon-sm" aria-label="下载草稿" title="下载草稿"
+                  disabled={busy} onClick={() => void download(v.id)}><Download /></Button>}
+                {v.state === 'draft' && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => preview(app)}>预览</Button>}
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void change('activate', v)}>
+                  {v.state === 'draft' ? first ? '私人发布' : '发布新版' : '回退'}</Button>
+                <Button type="button" variant="ghost" size="icon-sm" disabled={busy} aria-label={`删除版本 ${v.version}`} onClick={() => setRemove(v)}><Trash2 /></Button>
+              </div>}
+            </section>)}
+          </div>
+        </TabsContent>
+      </Tabs>}
       <AlertDialog open={!!remove} onOpenChange={open => { if (!open && !busy) setRemove(null) }}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader><AlertDialogTitle>删除版本 {remove?.version}？</AlertDialogTitle>
-            <AlertDialogDescription>{first ? '这是唯一的草稿，删除后应用也将移除。' : '删除后将无法恢复此版本。'}</AlertDialogDescription></AlertDialogHeader>
+            <AlertDialogDescription>{first ? '删除后保留应用的基本信息，你可以重新上传。' : '删除后将无法恢复此版本。'}</AlertDialogDescription></AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel variant="ghost" disabled={busy}>取消</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={busy} onClick={event => {
               event.preventDefault()

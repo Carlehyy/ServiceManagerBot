@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AdminDeps } from "./routes.js"
 import type { AuthService } from "./auth.js"
 import {
+  webAppBasics,
   normalizeSharedAppInput,
   normalizeSharedAppRecordValues,
   SHARED_APP_RECORD_PAGE_MAX,
@@ -104,6 +105,7 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
     "/api/admin/shared-apps/:id/publish",
     "/api/admin/shared-apps/web",
     "/api/admin/shared-apps/:id/versions",
+    "/api/admin/shared-apps/:id/download",
     "/api/admin/shared-apps/:id/page",
     "/api/admin/shared-apps/:id/icon",
     "/api/admin/shared-apps/:id/records",
@@ -142,7 +144,8 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       if (!isObject(req.body)) return invalid(reply)
       const { category, ...pkg } = req.body
       if (category !== undefined && !isAppCategory(category)) return invalid(reply, "应用分类无效")
-      const item = store.createWeb(member.id, parseWebPackage(pkg), category)
+      const basics = webAppBasics(req.body)
+      const item = store.createWeb(member.id, basics ?? parseWebPackage(pkg), category)
       return { app: view(item, member.id, false) }
     } catch (error) { return webFailure(reply, error) }
   })
@@ -177,8 +180,26 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       const result = store.changeWeb(member.id, item.id, body.revision, action)
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
-      return { app: result.kind === "deleted" ? null : view(result.app, member.id, false) }
+      return { app: view(result.app, member.id, false) }
     } catch (error) { return webFailure(reply, error) }
+  })
+
+  // Send only verified data to the author. The client creates the ZIP locally.
+  app.get<WebParams & { Querystring: { versionId?: string } }>(`${root}/:id/download`, { onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    reply.header("x-content-type-options", "nosniff")
+    const { versionId } = req.query
+    if (!UUID_RE.test(req.params.id) || typeof versionId !== "string" || !UUID_RE.test(versionId)) return missing(reply)
+    try {
+      const item = store.get(req.params.id)
+      if (!item || item.kind !== "web" || item.ownerId !== member.id) return missing(reply)
+      const info = store.web.summary(item, member.id)
+      if (!info || (versionId !== info.id && versionId !== info.draftId)) return missing(reply)
+      const pkg = store.web.read(item.id, versionId)
+      if (!pkg) return missing(reply)
+      return { ...pkg, name: item.name, description: item.description }
+    } catch { return unavailable(reply) }
   })
 
   // Never expose executable documents under the dashboard origin, even via a direct link.
@@ -190,12 +211,13 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       const item = store.get(req.params.id)
       if (!item || item.kind !== "web" || (item.ownerId !== member.id && !item.published)) return missing(reply)
       const info = store.web.summary(item, member.id)
+      if (!info) return missing(reply)
       const draft = req.query.draft
       if (draft !== undefined && (!draft || draft !== info.draftId)) return missing(reply)
       const id = draft ?? info.id
       const pkg = store.web.read(item.id, id)
       if (!pkg) return missing(reply)
-      return { id, name: pkg.name, html: pkg.html }
+      return { id, name: item.name, html: pkg.html }
     } catch { return unavailable(reply) }
   })
 
@@ -206,6 +228,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       const item = store.get(req.params.id)
       if (!item || item.kind !== "web" || (item.ownerId !== member.id && !item.published)) return missing(reply)
       const info = store.web.summary(item, member.id)
+      if (!info) return missing(reply)
       const icon = store.web.icon(item.id, info.id)
       if (!icon) return missing(reply)
       return reply.header("x-content-type-options", "nosniff").type("image/png").send(icon)
@@ -261,7 +284,10 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       if (!item || item.ownerId !== member.id) return missing(reply)
       const { revision, ...changes } = body
       let result: SaveAppResult
-      if (exactKeys(changes, ["category"]) && isAppCategory(changes.category)) {
+      const basics = item.kind === "web" ? webAppBasics(changes) : null
+      if (basics) {
+        result = store.updateWebBasics(member.id, item.id, revision, basics)
+      } else if (exactKeys(changes, ["category"]) && isAppCategory(changes.category)) {
         result = store.categorize(member.id, item.id, revision, changes.category)
       } else {
         const update = normalizeSharedAppInput(changes, item.kind)
@@ -284,6 +310,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     }
     try {
       const result = store.publish(member.id, req.params.id, body.revision as number, body.published)
+      if (result.kind === "empty") return invalid(reply, "请先上传应用，再开启共享")
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
       return { app: view(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }

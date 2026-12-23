@@ -1,6 +1,5 @@
-import { APP_CATEGORIES, type AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
-import { AppCategorySelect } from './AppCategorySelect'
-import { Blocks, Flame, Link2, PanelsTopLeft, Settings2 } from 'lucide-react'
+import { APP_CATEGORIES } from '../../../../../smbot/src/admin/shared-app-categories'
+import { Blocks, Flame, Link2, PanelsTopLeft, CodeXml } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/reui/badge'
@@ -13,10 +12,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { webAppIcon, type SharedApp } from './sharedAppsApi'
 import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
 
-export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, market = false, onCategory }: {
+export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, market = false }: {
   app: SharedApp
   market?: boolean
-  onCategory?: (value: AppCategory) => void
   pending: boolean
   onOpen: () => void
   onPublish: () => void
@@ -33,7 +31,7 @@ export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, marke
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
           <p className="text-xs text-muted-foreground wrap-anywhere">{manage
-            ? [sharedAppKindLabel(app.kind), app.web?.version].filter(Boolean).join(' · ')
+            ? [sharedAppKindLabel(app.kind), app.kind === 'web' && (app.web?.version ?? '未上传')].filter(Boolean).join(' · ')
             : sharedAppOwnerLabel(app)}</p>
         </div>
         {market ? <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>
@@ -42,31 +40,31 @@ export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, marke
     </CardHeader>
     <CardContent className="flex flex-1 flex-col justify-between gap-3">
       <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description || '暂无用途说明'}</p>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {manage && onCategory && <AppCategorySelect compact label={`${app.name}的分类`} value={appCategory(app)} disabled={pending} onChange={onCategory} />}
-        {!manage && <span>{sharedAppKindLabel(app.kind)}</span>}
-        {!manage && app.web && <span className="min-w-0 truncate tabular-nums">{app.web.version}</span>}
-        {manage && app.web?.draftId && <Badge variant="outline">有草稿</Badge>}
-        {app.kind === 'form' && <span>{app.fields.length} 个字段 · {app.hasMyRecord ? '已提交' : '未提交'}</span>}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2">
+          {manage && <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>}
+          {!manage && <span>{sharedAppKindLabel(app.kind)}</span>}
+          {!manage && app.web && <span className="min-w-0 truncate tabular-nums">{app.web.version}</span>}
+          {manage && app.web?.draftId && <Badge variant="outline">有草稿</Badge>}
+          {app.kind === 'form' && <span>{app.fields.length} 个字段 · {app.hasMyRecord ? '已提交' : '未提交'}</span>}
+        </div>
+        <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
+          dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>
       </div>
     </CardContent>
-    <CardFooter className="flex-wrap justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-1">
-        <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={onOpen}>{sharedAppOpenLabel()}</Button>
-        {app.published && app.web && <Button type="button" size="icon-sm" variant="ghost" aria-label="复制应用链接" title="复制应用链接"
-          onClick={async () => {
-            const ok = await copyText(new URL('/apps?app=' + encodeURIComponent(app.id), window.location.origin).href)
-            if (ok) toast.success('已复制应用链接')
-            else toast.error('复制失败，请进入应用后复制地址栏链接')
-          }}><Link2 /></Button>}
-        {manage && (app.kind === 'web'
-          ? <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onManage}><Settings2 data-icon="inline-start" />版本管理</Button>
-          : <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onPublish}>
-            {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
-          </Button>)}
-      </div>
-      <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
-        dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>
+    <CardFooter className="flex-wrap gap-1">
+      <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={onOpen}>{sharedAppOpenLabel()}</Button>
+      {manage && (app.kind === 'web'
+        ? <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onManage}><CodeXml data-icon="inline-start" />开发应用</Button>
+        : <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onPublish}>
+          {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
+        </Button>)}
+      {app.published && app.web && <Button type="button" size="icon-sm" variant="ghost" aria-label="复制应用链接" title="复制应用链接"
+        onClick={async () => {
+          const ok = await copyText(new URL('/apps?app=' + encodeURIComponent(app.id), window.location.origin).href)
+          if (ok) toast.success('已复制应用链接')
+          else toast.error('复制失败，请进入应用后复制地址栏链接')
+        }}><Link2 /></Button>}
     </CardFooter>
   </Card>
 }
