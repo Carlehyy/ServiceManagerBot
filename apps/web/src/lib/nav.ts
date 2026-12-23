@@ -26,12 +26,7 @@ export interface PageSection {
 }
 
 /** 带分区的页面及其分区（顺序即侧栏二级菜单顺序）。未列出的页面没有二级菜单。 */
-export const PAGE_SECTIONS: Partial<Record<RoutePath, readonly PageSection[]>> = {
-  '/todo': [
-    { id: 'projects', label: '项目清单' },
-    { id: 'calendar', label: '日历展示' },
-  ],
-}
+export const PAGE_SECTIONS: Partial<Record<RoutePath, readonly PageSection[]>> = {}
 
 const NO_SECTIONS: readonly PageSection[] = []
 

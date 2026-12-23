@@ -233,9 +233,9 @@
 | `Empty` | 空状态 | 标题、一句话、一个主操作 |
 
 - 一屏尽量只用一种容器家族。既有指标又有表格时：指标用 `Card`、表格用 `Frame`。`Card` 与 `Frame` 不互相嵌套。
-- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
+- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。项目总览按指定的 Tempo 模板分区，单独展示指标卡、两张并排的分析图表与任务队列。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
 - 面板永远是 `Frame` 或 `Card`，不是带 `rounded-* border bg-card` 的 `div`。
-- 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。唯一例外：`Frame` 里的 `data-grid` 外层写 `<FramePanel className="p-0">`。
+- 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。通栏网格例外：`Frame` 里的 `data-grid`、甘特图和项目日历外层写 `<FramePanel className="p-0">`。
 - 密度：操作面默认用默认密度；筛选行里的控件一律默认尺寸（与输入框同高），只有表格行内的操作用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
 
 ### 工具栏与筛选行

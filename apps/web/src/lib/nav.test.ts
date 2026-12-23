@@ -41,14 +41,8 @@ describe('侧栏导航结构', () => {
     for (const path of [...inSidebar, ...HIDDEN_ROUTES]) expect(all).toContain(path)
   })
 
-  it('页内分区：只有待办事项保留子项，id 在页面内唯一', () => {
-    expect(Object.keys(PAGE_SECTIONS)).toEqual(['/todo'])
-    for (const sections of Object.values(PAGE_SECTIONS)) {
-      const ids = sections!.map(item => item.id)
-      expect(new Set(ids).size).toBe(ids.length)
-      for (const item of sections!) expect(item.label.length).toBeGreaterThan(0)
-    }
-    expect(sectionsOf('/todo').map(item => [item.id, item.label])).toEqual([['projects', '项目清单'], ['calendar', '日历展示']])
+  it('项目管理与数字员工都是一级入口', () => {
+    expect(sectionsOf('/todo')).toEqual([])
     expect(sectionsOf('/digital-employee')).toEqual([])
   })
 

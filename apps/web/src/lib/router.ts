@@ -21,7 +21,7 @@ import type { AuthRole } from '@/lib/api'
 export const ADMIN_TABS = [
   ['/map', '作战地图'],
   ['/digital-employee', '数字员工'],
-  ['/todo', '待办事项'],
+  ['/todo', '项目管理'],
   ['/community', '开放社区'],
   ['/knowledge', '知识治理'],
   ['/apps', '轻量应用'],

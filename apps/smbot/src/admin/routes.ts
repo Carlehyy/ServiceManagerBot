@@ -48,6 +48,7 @@ import { registerAcpDaemonRoutes } from "./acp-daemon.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { FeedbackStore } from "./feedback-store.js"
 import { registerModelRoutes } from "../model-config/routes.js"
+import { registerProjectRoutes } from "./projects.js"
 import { registerFeedbackRoutes } from "./feedback.js"
 import { registerCommunityRoutes } from "./community.js"
 import type { CommunityStore } from "./community-store.js"
@@ -417,6 +418,10 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   await app.register(async instance => {
     registerModelRoutes(instance, runtimeDataPath(deps.baseDir, "modelConfig", deps.dataMode ?? dataMode(deps.env ?? process.env)))
+  })
+
+  await app.register(async instance => {
+    registerProjectRoutes(instance, auth, runtimeDataPath(deps.baseDir, "projects", deps.dataMode ?? dataMode(deps.env ?? process.env)))
   })
 
   // 意见反馈：用户侧按 Cookie 会话归属隔离，管理侧由处理器强制管理员；no-store、同源与首次改密门禁沿用全局钩子。

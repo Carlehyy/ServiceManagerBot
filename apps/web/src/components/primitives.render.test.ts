@@ -414,7 +414,7 @@ describe('应用外壳', () => {
 
   it('侧栏：三个业务分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
-    for (const label of ['作战地图', '数字员工', '待办事项', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
+    for (const label of ['作战地图', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
     for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
@@ -477,7 +477,7 @@ describe('应用外壳', () => {
     expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
     for (const entry of ['用户管理', '用户反馈', '知识治理']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('返回平台工作区')
-    for (const platformEntry of ['作战地图', '数字员工', '待办事项', '开放社区', '消息网关', '助手管理', '外部集成']) {
+    for (const platformEntry of ['作战地图', '数字员工', '项目管理', '开放社区', '消息网关', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
@@ -510,24 +510,13 @@ describe('应用外壳', () => {
     expect(atKnowledge).not.toContain('>共享知识库</span>')
   })
 
-  it('侧栏：只展开当前页所在父级的二级菜单，并高亮所在分区', () => {
+  it('项目管理侧栏只有一级入口，日历深链不产生子菜单', () => {
     const html = sidebar({ route: '/todo', section: 'calendar' })
-    expect(html).toContain('href="/todo#projects"')
-    expect(html).toContain('href="/todo#calendar"')
-    expect(html).not.toContain('定时任务')
-    expect(html).not.toContain('热点话题')
+    expect(html).toContain('项目管理')
+    expect(html).not.toContain('href="/todo#')
+    expect(html).not.toContain('nav-sub-todo')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
-    expect(html.match(/aria-current="location"/g)).toHaveLength(1)
-    expect(html).toContain('<a href="/todo#calendar" aria-current="location"')
-    expect(html).toContain('aria-controls="nav-sub-todo"')
-    expect(html).toContain('id="nav-sub-todo"')
-    expect(html).toContain('aria-expanded="true"')
-    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toBeNull()
-    expect(html).toContain('aria-label="收起待办事项"')
-    expect(html).not.toContain('aria-label="展开数字员工"')
-    expect(html).not.toContain('nav-sub-digital-employee')
-    // 地址栏没有分区时不高亮任何二级菜单
-    expect(sidebar({ route: '/todo' }).match(/aria-current="location"/g)).toBeNull()
+    expect(html).not.toContain('aria-current="location"')
   })
 
   it('开放社区不配侧栏二级菜单：三个模块在页内用标签切换', () => {
@@ -535,10 +524,7 @@ describe('应用外壳', () => {
     // 开放社区是普通一级入口：没有展开 / 收起按钮，也不出现三个模块名。
     expect(html).not.toContain('nav-sub-community')
     for (const label of ['热点话题', '优秀实践', '意见反馈']) expect(html).not.toContain(label)
-    // 仍带二级菜单的只有待办事项；数字员工与开放社区都是直接入口。
-    expect(html.match(/<button(?=[^>]*aria-controls="nav-sub-)[^>]*aria-expanded="false"[^>]*>/g)).toHaveLength(1)
-    expect(html).not.toContain('aria-label="展开数字员工"')
-    expect(html).toContain('aria-label="展开待办事项"')
+    expect(html).not.toContain('aria-controls="nav-sub-')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
     expect(html).not.toContain('aria-current="location"')
   })
