@@ -115,7 +115,7 @@ function ThinkingStatus({ waiting }: { waiting: boolean }) {
   const waited = seconds >= 45
     ? `已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒。较长的问题可能需要几分钟，可以随时点击停止`
     : seconds >= 8 ? `已等待 ${seconds} 秒` : ''
-  return <span role="status" className="inline-flex flex-wrap items-center gap-2 text-muted-foreground">
+  return <span role="status" className="flex flex-wrap items-center gap-2 leading-6 text-muted-foreground">
     <Spinner />{waiting ? '需要你补充信息' : '正在思考…'}
     {waited && !waiting && <span className="text-xs">{waited}</span>}
   </span>
