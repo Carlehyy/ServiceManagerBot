@@ -51,13 +51,63 @@ describe("shared-app route contracts", () => {
 
   it("只把精确的共享应用接口列为普通成员路由", () => {
     const templates = [
-      ROOT, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
+      ROOT, `${ROOT}/web`, `${ROOT}/:id/versions`, `${ROOT}/:id/icon`, `${ROOT}/:id/page`, `${ROOT}/:id`, `${ROOT}/:id/publish`, `${ROOT}/:id/records`, `${ROOT}/:id/records/:recordId`,
     ]
     for (const template of templates) {
       expect(MEMBER_ROUTE_TEMPLATES).toContain(template)
       expect(routeAccessKind(template)).toBe("member")
     }
     expect(routeAccessKind(`${ROOT}/:id/arbitrary`)).toBe("platform")
+  })
+
+  it("网页仅按成员权限加载，草稿、发布、回退和撤权共用同一链接", async () => {
+    current = await start()
+    const { request } = current
+    const html = (version: string) => ({
+      format: "html", name: "计算器 " + version, description: "", version, releaseNotes: "",
+      data: Buffer.from("<h1>private " + version + "</h1>").toString("base64"),
+    })
+    expect((await request("POST", ROOT, { kind: "web", name: "伪造", description: "", fields: [] })).statusCode).toBe(400)
+    expect((await request("POST", ROOT + "/web", html("1"), ADMIN.id)).statusCode).toBe(403)
+    const created = await request("POST", ROOT + "/web", html("1"))
+    expect(created.statusCode, created.body).toBe(200)
+    const { app } = created.json()
+    const url = ROOT + "/" + app.id
+    const content = url + "/page"
+    const history = url + "/versions"
+    expect(created.body).not.toContain("private")
+    expect((await request("GET", content, undefined, OTHER.id)).statusCode).toBe(404)
+    expect((await request("GET", content)).json().html).toContain("private 1")
+    expect((await request("PUT", url, { revision: 1, name: "changed", description: "", fields: [] })).statusCode).toBe(400)
+    const initialRelease = await request("POST", url + "/publish", { revision: 1, published: true })
+    expect(initialRelease.statusCode).toBe(200)
+    const upload = { revision: 2, type: "upload", pkg: html("2") }
+    expect((await request("POST", history, upload, OTHER.id)).statusCode).toBe(404)
+    expect((await request("POST", history, { ...upload, pkg: { format: "zip", data: "bad" } })).statusCode).toBe(400)
+    const staged = (await request("POST", history, upload)).json().app
+    expect((await request("POST", history, upload)).statusCode).toBe(409)
+    const preview = content + "?draft=" + staged.web.draftId
+    expect((await request("GET", preview)).json().html).toContain("private 2")
+    for (const path of [preview, history]) expect((await request("GET", path, undefined, OTHER.id)).statusCode).toBe(404)
+    const seen = await request("GET", ROOT, undefined, OTHER.id)
+    expect(seen.body).not.toContain(staged.web.draftId)
+    expect(seen.json().apps[0].name).toBe("计算器 1")
+    expect(seen.json().apps[0].updatedAt).toBe(initialRelease.json().app.updatedAt)
+    const original = await request("GET", content, undefined, OTHER.id)
+    expect(original.headers["content-type"]).toContain("application/json")
+    expect(original.headers["cache-control"]).toBe("no-store")
+    expect(original.headers["x-content-type-options"]).toBe("nosniff")
+    expect(original.json().html).toContain("private 1")
+    for (const [revision, versionId, version] of [[3, staged.web.draftId, "2"], [4, app.web.id, "1"]]) {
+      const body = { revision, versionId, type: "activate" }
+      expect((await request("POST", history, body, OTHER.id)).statusCode).toBe(404)
+      expect((await request("POST", history, body)).json().app.name).toBe("计算器 " + version)
+      expect((await request("GET", content, undefined, OTHER.id)).json().html).toContain("private " + version)
+    }
+    expect((await request("POST", url + "/publish", { revision: 5, published: false })).statusCode).toBe(200)
+    expect((await request("GET", content, undefined, OTHER.id)).statusCode).toBe(404)
+    expect((await request("GET", content)).statusCode).toBe(200)
+    expect((await request("POST", history, { revision: 6, type: "remove", versionId: app.web.id })).statusCode).toBe(404)
   })
 
   it("创建者发布后其他成员可提交并查看；不能编辑他人应用或删除他人记录", async () => {

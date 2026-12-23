@@ -96,6 +96,7 @@ export function App() {
   // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
   const [section, setSection] = useState(() => window.location.hash.slice(1))
+  const [webTitle, setWebTitle] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
   const [user, setUser] = useState<AuthUserView | null>(null)
@@ -306,6 +307,8 @@ export function App() {
   const RoutePage = ROUTE_PAGES[route] ?? MapPage
   const policyActive = POLICY_ROUTES.includes(route)
   const isChat = route === '/digital-employee'
+  const activeWebTitle = route === '/apps' ? webTitle : ''
+  const fillsWorkspace = isChat || Boolean(activeWebTitle)
   const [workspaceNav, setWorkspaceNav] = useState(true)
 
   return <TooltipProvider delayDuration={200}>
@@ -345,18 +348,18 @@ export function App() {
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
-            <WorkspaceHeader route={route}>
+            <WorkspaceHeader route={route} webTitle={activeWebTitle}>
               <ThemeToggle />
             </WorkspaceHeader>
-            {/* 聊天占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
-            <div id="admin-main" tabIndex={-1} className={isChat ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
-              <div className={isChat ? 'h-full min-w-0' : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'}>
+            {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
+            <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
+              <div className={fillsWorkspace ? 'h-full min-w-0' : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'}>
                 {/* Provider 跨两个工作区保持挂载：平台草稿在同次登录会话内保留，退出登录才丢弃。 */}
                 <PolicyDraftProvider active={policyActive}>
                   {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
-                  <div key={route} className={isChat ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
+                  <div key={route} className={fillsWorkspace ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                     {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                      : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : <RoutePage />}
+                      : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
                   </Suspense></div>
                 </PolicyDraftProvider>
               </div>

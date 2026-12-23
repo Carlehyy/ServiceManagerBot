@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -111,8 +111,81 @@ describe("SharedAppsStore", () => {
 
     const store = new SharedAppsStore(file, () => 200)
     expect(store.get(id)).toMatchObject({ id, kind: "form", name: "旧应用", published: true })
-    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(2)
+    expect((store.db.prepare("PRAGMA user_version").get() as { user_version?: number }).user_version).toBe(3)
     store.close()
+  })
+
+  it("升级前备份 v2 库的已提交记录，重启不重复备份", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-before-upgrade-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    const old = new SharedAppsStore(file)
+    const app = old.create(11, "交接", "", fields)
+    old.createRecord(app, 11, { field_1: "检查发布", field_2: "高" })
+    // Keep the connection open so the snapshot must include the WAL.
+    old.close()
+    const writer = new DatabaseSync(file)
+    writer.exec("DROP TABLE shared_web_versions; PRAGMA user_version=2; UPDATE shared_apps SET name='交接班'")
+    try { new SharedAppsStore(file).close() } finally { writer.close() }
+    new SharedAppsStore(file).close()
+    const backups = readdirSync(dir).filter(name => name.startsWith("shared.db.pre-v3-"))
+    expect(backups).toHaveLength(1)
+    const copy = new DatabaseSync(path.join(dir, backups[0]!, "backup.db"), { readOnly: true })
+    try {
+      expect(copy.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 2 })
+      expect(copy.prepare("SELECT name FROM shared_apps WHERE id=?").get(app.id)).toMatchObject({ name: "交接班" })
+      expect(copy.prepare("SELECT owner_id FROM shared_app_records WHERE app_id=?").get(app.id)).toMatchObject({ owner_id: 11 })
+      expect(copy.prepare("PRAGMA integrity_check").get()).toMatchObject({ integrity_check: "ok" })
+    } finally { copy.close() }
+  })
+
+  it("持久化当前网页和草稿，损坏或超限的更新保留原版本", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "web-versions-"))
+    dirs.push(dir)
+    const file = path.join(dir, "apps.db")
+    const original = new SharedAppsStore(file)
+    const pkg = { name: "原版", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" }
+    const app = original.createWeb(11, pkg)
+    original.publish(11, app.id, 1, true)
+    original.changeWeb(11, app.id, 2, { type: "upload", pkg: { ...pkg, name: "新版", html: "<p>2</p>" } })
+    original.close()
+    const store = new SharedAppsStore(file)
+    try {
+      const versions = store.web.list(app.id)
+      const draft = versions.find(v => v.state === "draft")!
+      const active = versions.find(v => v.state === "current")!
+      expect(store.web.read(app.id, draft.id)?.name).toBe("新版")
+      expect(store.list(22)[0]?.name).toBe("原版")
+      store.db.prepare("UPDATE shared_web_versions SET html=? WHERE id=?").run("<p>corrupt</p>", draft.id)
+      expect(() => store.changeWeb(11, app.id, 3, { type: "activate", versionId: draft.id })).toThrow()
+      expect(store.get(app.id)?.revision).toBe(3)
+      expect(store.web.read(app.id, active.id)).toEqual(pkg)
+      store.db.prepare("UPDATE shared_web_versions SET bytes=? WHERE id=?").run(64 * 1024 * 1024, active.id)
+      expect(() => store.changeWeb(11, app.id, 3, { type: "upload", pkg })).toThrow("存储空间")
+      expect(store.web.list(app.id)).toEqual(versions)
+    } finally { store.close() }
+  })
+
+  it("同名应用版本不得混用，删除唯一草稿移除私人应用，旧版轮替不误删当前版本", () => {
+    const store = new SharedAppsStore()
+    const pkg = { name: "同名", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" }
+    try {
+      const first = store.createWeb(11, pkg)
+      const second = store.createWeb(11, pkg)
+      const versionId = store.web.summary(first, 11).id
+      expect(store.changeWeb(11, second.id, 1, { type: "activate", versionId }).kind).toBe("missing")
+      expect(store.changeWeb(11, first.id, 1, { type: "remove", versionId }).kind).toBe("deleted")
+      expect(store.get(first.id)).toBeNull()
+      expect(store.web.list(first.id)).toHaveLength(0)
+      store.publish(11, second.id, 1, true)
+      for (let i = 1; i <= 12; i++) {
+        store.changeWeb(11, second.id, 2 * i, { type: "upload", pkg: { ...pkg, version: String(i + 1) } })
+        const draft = store.web.list(second.id).find(v => v.state === "draft")!
+        store.changeWeb(11, second.id, 2 * i + 1, { type: "activate", versionId: draft.id })
+      }
+      expect(store.web.list(second.id)).toHaveLength(11)
+      expect(store.web.summary(second, 22).version).toBe("13")
+    } finally { store.close() }
   })
 
   it("删除记录同时校验记录提交者和应用", () => {

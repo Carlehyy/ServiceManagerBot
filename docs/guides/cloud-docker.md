@@ -57,6 +57,8 @@ Caddy 与后台共用网络命名空间，代理到 `127.0.0.1:3111`。后台可
 
 ## 更新与恢复
 
+- 轻量应用 v1、v2 首次升级到 v3 前自动生成 `smbot_shared_apps.db.pre-v3-*/backup.db`。仅回退镜像无法恢复旧库。若要回退到不支持 v3 的版本，先停止应用，另存当前数据库及其 WAL、SHM 文件，移开原文件，再将本次升级前的完整快照复制为 `smbot_shared_apps.db`，保留原属主和权限，最后启动旧镜像。升级后的写入需另行处理。
+
 - DeepSeek Harness 从 `state/agent/.dsh/cordis.patch.yml` 加载 MiniMax 的 OpenAI Chat Completions 接入地址和模型目录。`model.env` 指定默认模型，`secrets/minimax-api-key` 保存模型密钥。更新时同步修改目录与默认模型，用当前 `deployed-image` 对 `daemon` 执行 `docker compose -p smbot-cloud up -d --force-recreate daemon`。
 - 配对身份、SQLite、日志和工作区分别保存在 `state/` 的子目录下。提示词和模板位于 Compose 的同名卷。升级前保护配置、密钥和运行数据的备份，数据库格式变更时按对应发布说明检查回退兼容性。
 - 若候选容器启动检查失败，脚本会重新用上一版健康镜像启动同一个 Compose 项目。若首次部署失败，脚本会停止候选容器，便于检查日志后重试。`deployed-image` 记录最近通过检查的镜像。发布脚本和 Compose 定义由服务器管理员管理，仓库里的这两个文件有变更时，先在服务器上同步相应文件，再运行 Actions。

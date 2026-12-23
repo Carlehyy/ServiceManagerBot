@@ -117,3 +117,30 @@ describe('轻量应用页面静态渲染', () => {
     expect(pageSource).toContain('key={visible.id}')
   })
 })
+
+describe('上传的网页应用', () => {
+  it('同一张卡片只有作者能管理版本，成员可以复制稳定链接', () => {
+    const web = { id: 'current', version: '1.0.2', hasIcon: false }
+    const card = (ownedByMe: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
+      app: app({ kind: 'web', fields: [], web, ownedByMe }), pending: false, onOpen() {}, onPublish() {},
+    }))
+    expect(card(true)).toContain('管理')
+    expect(card(false)).not.toContain('管理')
+    expect(card(false)).toContain('1.0.2')
+    expect(card(false)).toContain('复制应用链接')
+    expect(card(false)).not.toContain('已提交')
+  })
+
+  it('嵌入页只授予脚本权限，原文不会提前闭合外层脚本', async () => {
+    const { isolatedDocument, WebAppFrame } = await import('./WebAppFrame')
+    const payload = '<script>document.title="active"</script><p>你好</p>'
+    const html = renderToStaticMarkup(createElement(WebAppFrame, { html: payload, name: '预览' }))
+    expect(html).toContain('sandbox="allow-scripts"')
+    expect(html).not.toContain('allow-same-origin')
+    const outer = isolatedDocument(payload)
+    expect(outer.match(/<\/script>/g)).toHaveLength(1)
+    expect(outer).toContain("frame-src 'none'")
+    expect(outer).toContain("default-src 'none'")
+    expect(JSON.parse(/frame.srcdoc=(.*);/.exec(outer)![1])).toBe(payload)
+  })
+})

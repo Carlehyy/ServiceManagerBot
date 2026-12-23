@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "name": "工单分析看板",
+  "description": "按服务等级与处理状态筛选示例工单，比较不同渠道的工单量。",
+  "version": "1.0.0",
+  "releaseNotes": "提供渠道分布和工单明细。",
+  "entry": "index.html",
+  "capabilities": []
+}

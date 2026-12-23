@@ -1,3 +1,5 @@
+import { parseWebPackage, WebPackageError } from "./shared-web-package.js"
+import { WebLimitError } from "./shared-web-versions.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AdminDeps } from "./routes.js"
 import type { AuthService } from "./auth.js"
@@ -76,7 +78,7 @@ function missing(reply: FastifyReply) {
 }
 
 function canView(store: SharedAppsStore, app: SharedApp, userId: number): boolean {
-  return app.published || app.ownerId === userId || store.hasRecordOwner(app.id, userId)
+  return app.published || app.ownerId === userId || (app.kind === "form" && store.hasRecordOwner(app.id, userId))
 }
 
 function isCapacityError(error: unknown): boolean {
@@ -98,6 +100,10 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
     "/api/admin/shared-apps",
     "/api/admin/shared-apps/:id",
     "/api/admin/shared-apps/:id/publish",
+    "/api/admin/shared-apps/web",
+    "/api/admin/shared-apps/:id/versions",
+    "/api/admin/shared-apps/:id/page",
+    "/api/admin/shared-apps/:id/icon",
     "/api/admin/shared-apps/:id/records",
     "/api/admin/shared-apps/:id/records/:recordId",
   ] as const
@@ -110,7 +116,96 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
 
 export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, { store, auth }: SharedAppsDeps): void {
   const view = (item: SharedApp, userId: number, hasMyRecord: boolean, names?: Map<number, string>) =>
-    appView(item, userId, hasMyRecord, ownerNameOf(names ?? ownerNames(auth, [item.ownerId]), item.ownerId))
+    ({
+      ...appView(item, userId, hasMyRecord, ownerNameOf(names ?? ownerNames(auth, [item.ownerId]), item.ownerId)),
+      ...(item.kind === "web" ? { web: store.web.summary(item, userId) } : {}),
+    })
+
+  const root = "/api/admin/shared-apps"
+  const uploadOptions = { bodyLimit: 6 * 1024 * 1024, onRequest: noStore }
+  const invalid = (reply: FastifyReply, error = "应用版本请求无效") =>
+    reply.code(400).send({ ok: false, code: "invalid_web_app", error })
+  const webFailure = (reply: FastifyReply, error: unknown) => {
+    if (error instanceof WebPackageError) return invalid(reply, error.message)
+    if (error instanceof WebLimitError || isCapacityError(error)) {
+      return reply.code(409).send({ ok: false, code: "shared_app_limit", error: error instanceof WebLimitError ? error.message : "应用数量已达上限" })
+    }
+    return unavailable(reply)
+  }
+
+  app.post(`${root}/web`, uploadOptions, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    try {
+      const item = store.createWeb(member.id, parseWebPackage(req.body))
+      return { app: view(item, member.id, false) }
+    } catch (error) { return webFailure(reply, error) }
+  })
+
+  type WebParams = { Params: { id: string } }
+  app.get<WebParams>(`${root}/:id/versions`, { onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    try {
+      const item = store.get(req.params.id)
+      if (!item || item.kind !== "web" || item.ownerId !== member.id) return missing(reply)
+      return { app: view(item, member.id, false), versions: store.web.list(item.id) }
+    } catch { return unavailable(reply) }
+  })
+
+  app.post<WebParams>(`${root}/:id/versions`, uploadOptions, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    const body = req.body
+    if (!isObject(body) || !UUID_RE.test(req.params.id) || typeof body.revision !== "number"
+      || !Number.isSafeInteger(body.revision) || body.revision < 1) return invalid(reply)
+    try {
+      const item = store.get(req.params.id)
+      if (!item || item.kind !== "web" || item.ownerId !== member.id) return missing(reply)
+      let action: Parameters<SharedAppsStore["changeWeb"]>[3]
+      if (body.type === "upload" && exactKeys(body, ["type", "revision", "pkg"])) {
+        action = { type: "upload", pkg: parseWebPackage(body.pkg) }
+      } else if ((body.type === "activate" || body.type === "remove") && exactKeys(body, ["type", "revision", "versionId"])
+        && typeof body.versionId === "string" && UUID_RE.test(body.versionId)) {
+        action = { type: body.type, versionId: body.versionId }
+      } else return invalid(reply)
+      const result = store.changeWeb(member.id, item.id, body.revision, action)
+      if (result.kind === "missing") return missing(reply)
+      if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
+      return { app: result.kind === "deleted" ? null : view(result.app, member.id, false) }
+    } catch (error) { return webFailure(reply, error) }
+  })
+
+  // Never expose executable documents under the dashboard origin, even via a direct link.
+  app.get<WebParams & { Querystring: { draft?: string } }>(`${root}/:id/page`, { onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    reply.header("x-content-type-options", "nosniff")
+    try {
+      const item = store.get(req.params.id)
+      if (!item || item.kind !== "web" || (item.ownerId !== member.id && !item.published)) return missing(reply)
+      const info = store.web.summary(item, member.id)
+      const draft = req.query.draft
+      if (draft !== undefined && (!draft || draft !== info.draftId)) return missing(reply)
+      const id = draft ?? info.id
+      const pkg = store.web.read(item.id, id)
+      if (!pkg) return missing(reply)
+      return { id, name: pkg.name, html: pkg.html }
+    } catch { return unavailable(reply) }
+  })
+
+  app.get<WebParams>(`${root}/:id/icon`, { onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    try {
+      const item = store.get(req.params.id)
+      if (!item || item.kind !== "web" || (item.ownerId !== member.id && !item.published)) return missing(reply)
+      const info = store.web.summary(item, member.id)
+      const icon = store.web.icon(item.id, info.id)
+      if (!icon) return missing(reply)
+      return reply.header("x-content-type-options", "nosniff").type("image/png").send(icon)
+    } catch { return unavailable(reply) }
+  })
 
   app.get("/api/admin/shared-apps", { onRequest: noStore }, async (req, reply) => {
     const member = requireMember(req, reply)

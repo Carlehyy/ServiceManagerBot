@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
+import { WebVersions, WEB_VERSION_SCHEMA } from "./shared-web-versions.js"
+import type { WebPackage } from "./shared-web-package.js"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
@@ -51,8 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_shared_app_records_app ON shared_app_records(app_
 CREATE INDEX IF NOT EXISTS idx_shared_app_records_owner ON shared_app_records(app_id, owner_id, created_at DESC);
 `
 
-const DB_VERSION = 2
-const MAX_BYTES = 128 * 1024 * 1024
+const DB_VERSION = 3
 const MAX_APP_COUNT = 1000
 const MAX_RECORD_COUNT = 20_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -100,6 +101,7 @@ function recordRow(value: unknown): SharedAppRecord | null {
 
 export class SharedAppsStore {
   readonly db: DatabaseSync
+  readonly web: WebVersions
   private closed = false
   private lock: DatabaseSync | null = null
 
@@ -127,14 +129,23 @@ export class SharedAppsStore {
         }
       } else db = new DatabaseSync(":memory:")
       this.db = db
+      this.web = new WebVersions(db)
       this.db.exec("PRAGMA foreign_keys=ON")
       this.db.exec("PRAGMA busy_timeout=5000")
       this.db.exec("PRAGMA journal_mode=WAL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
       if (version > DB_VERSION) throw new Error("轻量应用数据库版本高于当前服务支持版本")
+      if (file && file !== ":memory:" && (version === 1 || version === 2)) {
+        // The previous image rejects schema 3. Capture committed WAL data before migrating.
+        const directory = mkdtempSync(`${file}.pre-v3-`)
+        const pending = path.join(directory, "backup.tmp")
+        this.db.prepare("VACUUM INTO ?").run(pending)
+        renameSync(pending, path.join(directory, "backup.db"))
+      }
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
+        this.db.exec(WEB_VERSION_SCHEMA)
         const hasKind = () => (this.db.prepare("PRAGMA table_info(shared_apps)").all() as Array<{ name?: unknown }>)
           .some(column => column.name === "kind")
         if (!hasKind()) {
@@ -183,7 +194,7 @@ export class SharedAppsStore {
   create(ownerId: number, name: string, description: string, fields: SharedAppField[], kind: SharedAppKind = "form"): SharedApp {
     const normalizedKind = normalizeSharedAppKind(kind)
     const normalizedFields = normalizedKind ? normalizeSharedAppFields(fields, normalizedKind) : null
-    if (!normalizedKind || !normalizedFields) throw new Error("轻量应用字段无效")
+    if (!normalizedKind || normalizedKind === "web" || !normalizedFields) throw new Error("轻量应用字段无效")
     return this.transaction(() => {
       this.ensureAppCapacity()
       const now = this.now()
@@ -200,9 +211,9 @@ export class SharedAppsStore {
   list(userId: number): SharedApp[] {
     const rows = this.db.prepare(`
       SELECT a.* FROM shared_apps a
-      WHERE a.published=1 OR a.owner_id=? OR EXISTS (
+      WHERE a.published=1 OR a.owner_id=? OR (a.kind='form' AND EXISTS (
         SELECT 1 FROM shared_app_records r WHERE r.app_id=a.id AND r.owner_id=?
-      ) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
+      )) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
     const apps = rows.map(appRow)
     if (apps.some(app => !app)) throw new Error("轻量应用记录损坏")
     return apps as SharedApp[]
@@ -227,6 +238,7 @@ export class SharedAppsStore {
       if (!current) return { kind: "missing" }
       const app = appRow(current)
       if (!app) throw new Error("轻量应用记录损坏")
+      if (app.kind === "web") return { kind: "missing" }
       const normalizedFields = normalizeSharedAppFields(fields, app.kind)
       if (!normalizedFields) throw new Error("轻量应用字段无效")
       if (app.revision !== revision) return { kind: "conflict" }
@@ -238,6 +250,49 @@ export class SharedAppsStore {
     })
   }
 
+  createWeb(ownerId: number, pkg: WebPackage): SharedApp {
+    return this.transaction(() => {
+      this.ensureAppCapacity()
+      const id = randomUUID()
+      const now = this.now()
+      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at)
+        VALUES (?,?,'web',?,?,'[]',?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now)
+      const app = this.get(id)!
+      this.web.stage(app, pkg, now)
+      return app
+    })
+  }
+
+  changeWeb(ownerId: number, id: string, revision: number, action:
+    { type: "upload"; pkg: WebPackage } | { type: "activate" | "remove"; versionId: string }
+  ): SaveAppResult | { kind: "deleted" } {
+    return this.transaction(() => {
+      const app = this.get(id)
+      if (!app || app.kind !== "web" || app.ownerId !== ownerId) return { kind: "missing" }
+      if (app.revision !== revision) return { kind: "conflict" }
+      const now = this.now()
+      if (action.type === "upload") this.web.stage(app, action.pkg, now)
+      else {
+        const versions = this.web.list(id)
+        const target = versions.find(item => item.id === action.versionId)
+        if (!target || target.state === "current") return { kind: "missing" }
+        if (action.type === "activate") {
+          if (!this.web.activate(id, target.id)) return { kind: "missing" }
+        } else {
+          this.db.prepare("DELETE FROM shared_web_versions WHERE app_id=? AND id=?").run(id, target.id)
+          if (versions.length === 1 && !app.published && target.state === "draft") {
+            this.db.prepare("DELETE FROM shared_apps WHERE id=?").run(id)
+            return { kind: "deleted" }
+          }
+        }
+      }
+      // A private draft must not move a published card to the top of everybody's directory.
+      const updatedAt = action.type === "activate" || !app.published ? now : app.updatedAt
+      this.db.prepare("UPDATE shared_apps SET revision=revision+1,updated_at=? WHERE id=?").run(updatedAt, id)
+      return { kind: "saved", app: this.get(id)! }
+    })
+  }
+
   publish(ownerId: number, id: string, revision: number, published: boolean): SaveAppResult {
     return this.transaction(() => {
       const current = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=?").get(id, ownerId)
@@ -245,6 +300,12 @@ export class SharedAppsStore {
       const app = appRow(current)
       if (!app) throw new Error("轻量应用记录损坏")
       if (app.revision !== revision) return { kind: "conflict" }
+      if (published && app.kind === "web") {
+        const version = this.web.summary(app, ownerId)
+        if (version.id === version.draftId) {
+          if (!this.web.activate(id, version.id)) return { kind: "missing" }
+        } else if (!this.web.read(id, version.id)) return { kind: "missing" }
+      }
       const nextRevision = revision + 1
       const now = this.now()
       this.db.prepare("UPDATE shared_apps SET published=?,revision=?,updated_at=? WHERE id=? AND owner_id=? AND revision=?")

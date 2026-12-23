@@ -1,90 +1,74 @@
-import { Blocks, Flame } from 'lucide-react'
+import { Blocks, Flame, Link2, PanelsTopLeft, Settings2 } from 'lucide-react'
+import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/reui/badge'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Spinner } from '@/components/spinner'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { SharedApp } from './sharedAppsApi'
-import { formatSharedAppTime, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
+import { webAppIcon, type SharedApp } from './sharedAppsApi'
+import { formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
 
-function AppStat({ label, value }: { label: string; value: string | number }) {
-  return <div className="flex min-w-0 flex-col gap-0.5 rounded-lg bg-muted/60 px-2.5 py-2">
-    <dt className="truncate text-xs text-muted-foreground">{label}</dt>
-    <dd className="truncate text-base font-semibold tabular-nums">{value}</dd>
-  </div>
-}
-
-export function SharedAppCard({ app, pending, onOpen, onPublish }: {
+export function SharedAppCard({ app, pending, onOpen, onPublish, onManage }: {
   app: SharedApp
   pending: boolean
-  onOpen: (trigger: HTMLButtonElement) => void
+  onOpen: () => void
   onPublish: () => void
+  onManage?: () => void
 }) {
   const updatedAt = new Date(app.updatedAt * 1000)
-  const updatedLabel = formatSharedAppTime(app.updatedAt)
-  const shareValue = app.published ? '已开启' : app.ownedByMe ? '未开启' : '已关闭'
-  const hotTopics = app.kind === 'aihot'
-  return <Card size="default" className="min-w-0" data-shared-app-card={app.id}>
-    <CardHeader className="gap-3">
-      <div className="flex min-w-0 items-center gap-3">
-        <IconTile variant="soft" size="default" className={hotTopics ? 'text-warning-foreground dark:text-warning' : undefined}>
-          {hotTopics ? <Flame aria-hidden /> : <Blocks aria-hidden />}
-        </IconTile>
+  const Icon = app.kind === 'web' ? PanelsTopLeft : app.kind === 'aihot' ? Flame : Blocks
+  return <Card className="min-w-0" data-shared-app-card={app.id}>
+    <CardHeader>
+      <div className="flex min-w-0 items-start gap-3">
+        {app.web?.hasIcon ? <Avatar size="lg"><AvatarImage src={webAppIcon(app)} alt="" />
+          <AvatarFallback><Icon aria-hidden /></AvatarFallback></Avatar> : <IconTile variant="soft"><Icon aria-hidden /></IconTile>}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <CardTitle role="heading" aria-level={3} className="min-w-0 flex-1 break-words">{app.name}</CardTitle>
-            <Badge variant={sharedAppStatusVariant(app)} className="shrink-0">{sharedAppStatusLabel(app)}</Badge>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            {app.ownedByMe && <Badge variant="outline">我创建的</Badge>}
-            <p className="min-w-0 break-words text-xs text-muted-foreground">{sharedAppOwnerLabel(app)}</p>
-          </div>
+          <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
+          <p className="text-xs text-muted-foreground wrap-anywhere">{sharedAppOwnerLabel(app)}</p>
         </div>
+        <Badge variant={sharedAppStatusVariant(app)}>{sharedAppStatusLabel(app)}</Badge>
       </div>
     </CardHeader>
-    <CardContent className="flex min-w-0 flex-1 flex-col gap-3">
-      <p className="line-clamp-2 min-h-10 text-sm leading-6 text-muted-foreground">{app.description || '暂无用途说明'}</p>
-      <dl className="grid grid-cols-3 gap-2">
-        {hotTopics ? <>
-          <AppStat label="类型" value="热点资讯" />
-          <AppStat label="共享" value={shareValue} />
-          <AppStat label="来源" value="AI Hot" />
-        </> : <>
-          <AppStat label="字段" value={app.fields.length} />
-          <AppStat label="共享" value={shareValue} />
-          <AppStat label="我的记录" value={app.hasMyRecord ? '已提交' : '未提交'} />
-        </>}
-      </dl>
+    <CardContent className="flex flex-1 flex-col justify-between gap-3">
+      <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description || '暂无用途说明'}</p>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>{sharedAppKindLabel(app.kind)}</span>
+        {app.web && <span className="min-w-0 truncate tabular-nums">{app.web.version}</span>}
+        {app.web?.draftId && <Badge variant="outline">有草稿</Badge>}
+        {app.kind === 'form' && <span>{app.fields.length} 个字段 · {app.hasMyRecord ? '已提交' : '未提交'}</span>}
+        {app.ownedByMe && <Badge variant="outline">我创建的</Badge>}
+      </div>
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={event => onOpen(event.currentTarget)}>{sharedAppOpenLabel()}</Button>
-        {app.ownedByMe && <Button type="button" variant={app.published ? 'ghost' : 'outline'} size="sm" disabled={pending} onClick={onPublish}>
-          {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
-        </Button>}
+      <div className="flex flex-wrap items-center gap-1">
+        <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={onOpen}>{sharedAppOpenLabel()}</Button>
+        {app.published && app.web && <Button type="button" size="icon-sm" variant="ghost" aria-label="复制应用链接" title="复制应用链接"
+          onClick={async () => {
+            const ok = await copyText(new URL('/apps?app=' + encodeURIComponent(app.id), window.location.origin).href)
+            if (ok) toast.success('已复制应用链接')
+            else toast.error('复制失败，请进入应用后复制地址栏链接')
+          }}><Link2 /></Button>}
+        {app.ownedByMe && (app.kind === 'web'
+          ? <Button type="button" variant="ghost" size="sm" onClick={onManage}><Settings2 data-icon="inline-start" />管理</Button>
+          : <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onPublish}>
+            {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
+          </Button>)}
       </div>
-      <time className="text-xs text-muted-foreground tabular-nums" dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>
-        更新于 {updatedLabel}
-      </time>
+      <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
+        dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>
     </CardFooter>
   </Card>
 }
 
 export function SharedAppCardSkeleton() {
-  return <Card size="default" aria-hidden="true">
-    <CardHeader className="gap-3">
-      <div className="flex min-w-0 items-center gap-3">
-        <Skeleton className="size-10" />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <Skeleton className="h-4 w-2/3" />
-          <Skeleton className="h-3 w-1/3" />
-        </div>
-      </div>
-    </CardHeader>
+  return <Card aria-hidden="true">
+    <CardHeader><Skeleton className="h-10 w-2/3" /></CardHeader>
     <CardContent className="flex flex-col gap-3">
       <Skeleton className="h-4 w-full" />
-      <Skeleton className="h-12 w-full" />
+      <Skeleton className="h-4 w-1/2" />
     </CardContent>
     <CardFooter><Skeleton className="h-7 w-24" /></CardFooter>
   </Card>

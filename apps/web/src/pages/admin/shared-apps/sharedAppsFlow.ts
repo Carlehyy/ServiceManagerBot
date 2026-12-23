@@ -5,7 +5,7 @@ export const FIELD_TYPE_LABELS = {
 } as const
 
 export const SHARED_APP_KIND_LABELS = {
-  form: '表单 / 清单', aihot: 'AI Hot 热点资讯',
+  web: '网页应用', form: '表单 / 清单', aihot: 'AI Hot 热点资讯',
 } as const satisfies Record<SharedAppKind, string>
 
 export function sharedAppKindLabel(kind: SharedAppKind): string {

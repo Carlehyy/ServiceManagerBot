@@ -85,8 +85,14 @@ const LINE_RULES: LineRule[] = [
     prepare: line => line.replace(DARK_STATUS_TEXT_PAIR, ''),
   },
   {
+    id: 'web-app-frame',
+    pattern: /<iframe\b/,
+    allowlist: new Set(['./pages/admin/shared-apps/WebAppFrame.tsx']),
+    hint: '只有轻量应用的隔离容器可嵌入网页',
+  },
+  {
     id: 'raw-structure-elements',
-    pattern: /<(?:table|thead|tbody|tr|th|td|hr|dialog|img|progress|iframe)\b/,
+    pattern: /<(?:table|thead|tbody|tr|th|td|hr|dialog|img|progress)\b/,
     hint: '分别使用 Table / Separator / Dialog / Avatar / Progress 等组件，不要直接写原生结构元素',
   },
   {

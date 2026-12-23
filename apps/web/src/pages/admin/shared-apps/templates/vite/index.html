@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工单分析看板</title>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>工单分析看板</h1>
+      <span>示例数据</span>
+    </header>
+    <div class="filters">
+      <label>服务等级
+        <select id="level">
+          <option value="">全部等级</option>
+          <option>P1</option>
+          <option>P2</option>
+          <option>P3</option>
+        </select>
+      </label>
+      <label>处理状态
+        <select id="status">
+          <option value="">全部状态</option>
+          <option>待受理</option>
+          <option>处理中</option>
+          <option>已解决</option>
+        </select>
+      </label>
+      <button type="button" id="reset">重置筛选</button>
+    </div>
+    <div class="overview" aria-live="polite">
+      <section>
+        <h2>匹配工单</h2>
+        <strong id="total"></strong>
+        <p id="resolved"></p>
+      </section>
+      <section>
+        <h2>渠道分布</h2>
+        <div id="chart"></div>
+      </section>
+    </div>
+    <section>
+      <h2>工单明细</h2>
+      <div id="tickets"></div>
+    </section>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

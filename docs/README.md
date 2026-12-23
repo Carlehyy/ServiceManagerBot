@@ -45,6 +45,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |
 | `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |
 | `scheduled-tasks-v2.md` | 历史 | 定时任务 v1 设计；功能已下线 |
 | `design_mr-review-*.md`、`design_mr-progress-intent-llm.md`（15 份） | 历史 | MR 自动检视系列设计（排队、重检、续跑、回复判定等）；自动检视在治理轨下整体关闭 |

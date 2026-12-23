@@ -1,7 +1,7 @@
 import { api, ApiError } from '@/lib/api'
 
 export type SharedAppFieldType = 'text' | 'number' | 'date' | 'select'
-export type SharedAppKind = 'form' | 'aihot'
+export type SharedAppKind = 'form' | 'aihot' | 'web'
 export interface SharedAppField {
   id: string
   label: string
@@ -19,6 +19,7 @@ export interface SharedApp {
   revision: number
   ownedByMe: boolean
   owner: { displayName: string }
+  web?: { id: string; version: string; draftId?: string; hasIcon: boolean }
   hasMyRecord: boolean
   createdAt: number
   updatedAt: number
@@ -80,4 +81,48 @@ export function sharedAppsErrorMessage(error: unknown, fallback: string): string
   if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return fallback
   if (error instanceof Error && error.message.trim()) return error.message
   return fallback
+}
+
+export interface WebVersion {
+  id: string
+  name: string
+  version: string
+  state: 'draft' | 'current' | 'history'
+  releaseNotes: string
+  createdAt: number
+}
+export interface WebUpload {
+  format: 'html' | 'zip'
+  data: string
+  name?: string
+  description?: string
+  version?: string
+  releaseNotes?: string
+}
+
+export const webAppIcon = (app: SharedApp) => `${ROOT}/${encode(app.id)}/icon?v=${encode(app.web!.id)}`
+
+export function webAppVersions(id: string) {
+  return api<{ app: SharedApp; versions: WebVersion[] }>('GET', `${ROOT}/${encode(id)}/versions`)
+}
+
+export async function uploadWebApp(app: SharedApp | null, pkg: WebUpload) {
+  const result = app
+    ? await api<{ app: SharedApp }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type: 'upload', revision: app.revision, pkg })
+    : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, pkg)
+  return result.app
+}
+
+export async function changeWebVersion(app: SharedApp, versionId: string, type: 'activate' | 'remove') {
+  const result = await api<{ app: SharedApp | null }>('POST', `${ROOT}/${encode(app.id)}/versions`, { type, revision: app.revision, versionId })
+  return result.app
+}
+
+export function webAppPage(id: string, draft: string | null, signal: AbortSignal) {
+  return api<{ id: string; html: string; name: string }>('GET', `${ROOT}/${encode(id)}/page${draft ? '?draft=' + encode(draft) : ''}`, undefined, { signal })
+}
+
+export async function checkSharedApp(id: string, signal: AbortSignal) {
+  const result = await api<{ app: SharedApp }>('GET', `${ROOT}/${encode(id)}`, undefined, { signal })
+  return result.app
 }

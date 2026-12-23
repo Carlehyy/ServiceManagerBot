@@ -1,7 +1,7 @@
 import type { SharedApp } from "./shared-apps-store.js"
 
 export type SharedAppFieldType = "text" | "number" | "date" | "select"
-export type SharedAppKind = "form" | "aihot"
+export type SharedAppKind = "form" | "aihot" | "web"
 export interface SharedAppField {
   id: string
   label: string
@@ -25,7 +25,7 @@ export const SHARED_APP_RECORD_MAX_COUNT = 20_000
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const FIELD_TYPES: readonly SharedAppFieldType[] = ["text", "number", "date", "select"]
-const APP_KINDS: readonly SharedAppKind[] = ["form", "aihot"]
+const APP_KINDS: readonly SharedAppKind[] = ["form", "aihot", "web"]
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
 const DECIMAL_RE = /^-?\d+(?:\.\d+)?$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -67,7 +67,7 @@ export function normalizeSharedAppKind(value: unknown): SharedAppKind | null {
 export function normalizeSharedAppFields(value: unknown, kind: SharedAppKind = "form"): SharedAppField[] | null {
   const normalizedKind = normalizeSharedAppKind(kind)
   if (!normalizedKind) return null
-  if (normalizedKind === "aihot") return Array.isArray(value) && value.length === 0 ? [] : null
+  if (normalizedKind !== "form") return Array.isArray(value) && value.length === 0 ? [] : null
   if (!Array.isArray(value) || value.length < 1 || value.length > SHARED_APP_FIELD_MAX) return null
   const ids = new Set<string>()
   const fields: SharedAppField[] = []
@@ -112,7 +112,7 @@ export function normalizeSharedAppInput(
   const kind = existingKind === undefined
     ? (Object.hasOwn(value, "kind") ? normalizeSharedAppKind(value.kind) : "form")
     : normalizeSharedAppKind(existingKind)
-  if (!kind) return null
+  if (!kind || kind === "web") return null
   if (!validText(value.name, SHARED_APP_NAME_MAX) || !validText(value.description, SHARED_APP_DESCRIPTION_MAX, true)) return null
   const fields = normalizeSharedAppFields(value.fields, kind)
   if (!fields) return null
