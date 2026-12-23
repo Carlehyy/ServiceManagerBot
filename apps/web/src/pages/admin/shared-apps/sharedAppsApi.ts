@@ -1,4 +1,4 @@
-import type { WebPackage, WebAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
+import type { WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
 
@@ -56,9 +56,9 @@ export async function updateSharedApp(app: SharedApp): Promise<SharedApp> {
   return result.app
 }
 
-export type { WebAppBasics }
+export type { SharedAppBasics }
 
-export async function saveWebBasics(app: SharedApp | null, input: WebAppBasics) {
+export async function saveAppBasics(app: SharedApp | null, input: SharedAppBasics) {
   const result = app
     ? await api<{ app: SharedApp }>('PUT', `${ROOT}/${encode(app.id)}`, { ...input, revision: app.revision })
     : await api<{ app: SharedApp }>('POST', `${ROOT}/web`, input)

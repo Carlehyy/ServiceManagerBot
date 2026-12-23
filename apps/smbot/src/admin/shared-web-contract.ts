@@ -1,6 +1,6 @@
 import type { AppCategory } from "./shared-app-categories.js"
 
-export interface WebAppBasics {
+export interface SharedAppBasics {
   name: string
   description: string
   category: AppCategory

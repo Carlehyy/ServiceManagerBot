@@ -2,11 +2,11 @@ import { defaultAppCategory, isAppCategory, type AppCategory } from "./shared-ap
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import { WebVersions, WEB_VERSION_SCHEMA } from "./shared-web-versions.js"
-import type { WebPackage, WebAppBasics } from "./shared-web-contract.js"
+import type { WebPackage, SharedAppBasics } from "./shared-web-contract.js"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
-  webAppBasics,
+  normalizeAppBasics,
   normalizeSharedAppFields,
   normalizeSharedAppKind,
   normalizeSharedAppRecordValues,
@@ -272,12 +272,12 @@ export class SharedAppsStore {
     })
   }
 
-  updateWebBasics(ownerId: number, id: string, revision: number, input: WebAppBasics): SaveAppResult {
-    const basics = webAppBasics(input)
+  updateAppBasics(ownerId: number, id: string, revision: number, input: SharedAppBasics): SaveAppResult {
+    const basics = normalizeAppBasics(input)
     if (!basics) throw new Error("应用信息无效")
     return this.transaction(() => {
       const app = this.get(id)
-      if (!app || app.kind !== "web" || app.ownerId !== ownerId) return { kind: "missing" }
+      if (!app || app.ownerId !== ownerId) return { kind: "missing" }
       if (app.revision !== revision) return { kind: "conflict" }
       this.db.prepare("UPDATE shared_apps SET name=?,description=?,category=?,revision=revision+1,updated_at=? WHERE id=?")
         .run(basics.name, basics.description, basics.category, this.now(), id)
@@ -286,7 +286,7 @@ export class SharedAppsStore {
   }
 
   createWeb(ownerId: number, pkg: WebPackage | Pick<SharedApp, "name" | "description">, category?: AppCategory): SharedApp {
-    if (!webAppBasics({ name: pkg.name, description: pkg.description, category: category ?? defaultAppCategory("web") })) {
+    if (!normalizeAppBasics({ name: pkg.name, description: pkg.description, category: category ?? defaultAppCategory("web") })) {
       throw new Error("应用信息无效")
     }
     return this.transaction(() => {

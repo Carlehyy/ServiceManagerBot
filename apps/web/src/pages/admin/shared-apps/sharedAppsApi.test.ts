@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveWebBasics, listSharedAppRecords, listSharedApps,
+  createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
   setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
   updateSharedAppRecord, type SharedApp,
 } from './sharedAppsApi'
@@ -25,9 +25,9 @@ describe('轻量应用 API 契约', () => {
     const basics = { name: '工单', category: 'ops' as const, description: '提醒' }
     const empty = { ...app, ...basics, kind: 'web' as const, fields: [], published: false, web: null }
     mockedApi.mockResolvedValue({ app: empty })
-    await expect(saveWebBasics(null, basics)).resolves.toEqual(empty)
+    await expect(saveAppBasics(null, basics)).resolves.toEqual(empty)
     expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/shared-apps/web', basics)
-    await saveWebBasics(empty, basics)
+    await saveAppBasics(empty, basics)
     expect(mockedApi).toHaveBeenLastCalledWith('PUT', '/api/admin/shared-apps/app%2F1', { ...basics, revision: 3 })
     await downloadWebPackage(app.id, 'v&1')
     expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps/app%2F1/download?versionId=v%261')

@@ -176,6 +176,34 @@ describe("shared-app route contracts", () => {
     expect(changed.json().app).toMatchObject({ category: "media", kind: "aihot" })
   })
 
+  it("作者从目录修改旧表单和资讯的基本信息，保留字段、提交记录和共享状态", async () => {
+    current = await start()
+    const { request } = current
+    for (const kind of ["form", "aihot"]) {
+      const fields = kind === "form" ? FIELDS : []
+      const { app } = (await request("POST", ROOT, { kind, name: "旧应用", description: "", fields })).json()
+      const url = ROOT + "/" + app.id
+      await request("POST", url + "/publish", { revision: 1, published: true })
+      if (kind === "form") {
+        const record = await request("POST", url + "/records", {
+          revision: 2, values: { field_1: "原有记录", field_2: "高" },
+        }, OTHER.id)
+        expect(record.statusCode).toBe(200)
+      }
+      const edit = { revision: 2, name: "新名称", description: "新用途", category: "ops" }
+      expect((await request("PUT", url, edit, OTHER.id)).statusCode).toBe(404)
+      expect((await request("PUT", url, { ...edit, fields: [] })).statusCode).toBe(400)
+      const response = await request("PUT", url, edit)
+      expect(response.statusCode).toBe(200)
+      expect(response.json().app).toMatchObject({ ...edit, kind, revision: 3, published: true, fields })
+      expect((await request("PUT", url, edit)).statusCode).toBe(409)
+      if (kind === "form") {
+        const records = await request("GET", url + "/records", undefined, OTHER.id)
+        expect(records.json().records).toMatchObject([{ mine: true, values: { field_1: "原有记录" } }])
+      }
+    }
+  })
+
   it("创建者发布后其他成员可提交并查看；不能编辑他人应用或删除他人记录", async () => {
     current = await start()
     const { request } = current

@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { WebAppBasicsForm } from './WebAppBasicsForm'
+import { AppBasicsForm } from './AppBasicsForm'
 import { downloadWebPackage, changeWebVersion, setSharedAppPublished, sharedAppsErrorMessage, uploadWebApp, webAppVersions, type SharedApp, type WebVersion } from './sharedAppsApi'
 import { formatSharedAppTime } from './sharedAppsFlow'
 
@@ -174,7 +174,7 @@ export function DeveloperDialog({ id, close, preview, saved }: {
           <TabsTrigger value="basics" disabled={busy}>基本信息</TabsTrigger>
         </TabsList>
         <TabsContent value="basics" className="min-h-0 overflow-y-auto">
-          <div className="p-1"><WebAppBasicsForm app={app} saved={saved} close={close} busy={busy} setBusy={setBusy} /></div>
+          <div className="p-1"><AppBasicsForm app={app} saved={saved} close={close} busy={busy} setBusy={setBusy} /></div>
         </TabsContent>
         <TabsContent value="files" className="min-h-0 overflow-y-auto">
           <div className="flex flex-col gap-4 p-1">

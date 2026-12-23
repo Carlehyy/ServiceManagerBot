@@ -1,5 +1,5 @@
 import { APP_CATEGORIES } from '../../../../../smbot/src/admin/shared-app-categories'
-import { Blocks, Flame, Link2, PanelsTopLeft, CodeXml } from 'lucide-react'
+import { Blocks, Flame, Link2, Pencil, PanelsTopLeft, CodeXml } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/reui/badge'
@@ -12,18 +12,19 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { webAppIcon, type SharedApp } from './sharedAppsApi'
 import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
 
-export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, market = false }: {
+export function SharedAppCard({ app, pending, onOpen, onEdit, onPublish, onManage, market = false }: {
   app: SharedApp
   market?: boolean
   pending: boolean
   onOpen: () => void
+  onEdit: () => void
   onPublish: () => void
   onManage?: () => void
 }) {
   const manage = app.ownedByMe && !market
   const updatedAt = new Date(app.updatedAt * 1000)
   const Icon = app.kind === 'web' ? PanelsTopLeft : app.kind === 'aihot' ? Flame : Blocks
-  return <Card className="min-w-0" data-shared-app-card={app.id}>
+  return <Card size="sm" className="min-w-0" data-shared-app-card={app.id}>
     <CardHeader>
       <div className="flex min-w-0 items-start gap-3">
         {app.web?.hasIcon ? <Avatar size="lg"><AvatarImage src={webAppIcon(app)} alt="" />
@@ -46,7 +47,6 @@ export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, marke
           {!manage && <span>{sharedAppKindLabel(app.kind)}</span>}
           {!manage && app.web && <span className="min-w-0 truncate tabular-nums">{app.web.version}</span>}
           {manage && app.web?.draftId && <Badge variant="outline">有草稿</Badge>}
-          {app.kind === 'form' && <span>{app.fields.length} 个字段 · {app.hasMyRecord ? '已提交' : '未提交'}</span>}
         </div>
         <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
           dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>
@@ -54,11 +54,13 @@ export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, marke
     </CardContent>
     <CardFooter className="flex-wrap gap-1">
       <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={onOpen}>{sharedAppOpenLabel()}</Button>
-      {manage && (app.kind === 'web'
-        ? <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onManage}><CodeXml data-icon="inline-start" />开发应用</Button>
-        : <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onPublish}>
-          {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
-        </Button>)}
+      {manage && app.kind === 'web' && <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onManage}><CodeXml data-icon="inline-start" />开发应用</Button>}
+      {manage && <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onEdit}>
+        <Pencil data-icon="inline-start" />编辑信息
+      </Button>}
+      {manage && app.kind !== 'web' && <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onPublish}>
+        {pending && <Spinner data-icon="inline-start" />}{app.published ? '关闭共享' : '开启共享'}
+      </Button>}
       {app.published && app.web && <Button type="button" size="icon-sm" variant="ghost" aria-label="复制应用链接" title="复制应用链接"
         onClick={async () => {
           const ok = await copyText(new URL('/apps?app=' + encodeURIComponent(app.id), window.location.origin).href)
@@ -70,7 +72,7 @@ export function SharedAppCard({ app, pending, onOpen, onPublish, onManage, marke
 }
 
 export function SharedAppCardSkeleton() {
-  return <Card aria-hidden="true">
+  return <Card size="sm" aria-hidden="true">
     <CardHeader><Skeleton className="h-10 w-2/3" /></CardHeader>
     <CardContent className="flex flex-col gap-3">
       <Skeleton className="h-4 w-full" />

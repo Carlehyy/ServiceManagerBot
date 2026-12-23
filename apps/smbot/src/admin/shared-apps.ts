@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AdminDeps } from "./routes.js"
 import type { AuthService } from "./auth.js"
 import {
-  webAppBasics,
+  normalizeAppBasics,
   normalizeSharedAppInput,
   normalizeSharedAppRecordValues,
   SHARED_APP_RECORD_PAGE_MAX,
@@ -144,7 +144,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       if (!isObject(req.body)) return invalid(reply)
       const { category, ...pkg } = req.body
       if (category !== undefined && !isAppCategory(category)) return invalid(reply, "应用分类无效")
-      const basics = webAppBasics(req.body)
+      const basics = normalizeAppBasics(req.body)
       const item = store.createWeb(member.id, basics ?? parseWebPackage(pkg), category)
       return { app: view(item, member.id, false) }
     } catch (error) { return webFailure(reply, error) }
@@ -284,9 +284,9 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       if (!item || item.ownerId !== member.id) return missing(reply)
       const { revision, ...changes } = body
       let result: SaveAppResult
-      const basics = item.kind === "web" ? webAppBasics(changes) : null
+      const basics = normalizeAppBasics(changes)
       if (basics) {
-        result = store.updateWebBasics(member.id, item.id, revision, basics)
+        result = store.updateAppBasics(member.id, item.id, revision, basics)
       } else if (exactKeys(changes, ["category"]) && isAppCategory(changes.category)) {
         result = store.categorize(member.id, item.id, revision, changes.category)
       } else {

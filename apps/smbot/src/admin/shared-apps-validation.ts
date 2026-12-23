@@ -101,7 +101,7 @@ export function validateSharedAppFields(value: unknown): value is SharedAppField
 }
 
 /** 创建时允许 kind（缺省为表单，兼容旧客户端）；编辑时传入 existingKind，应用类型创建后不可更改。 */
-export function webAppBasics(value: unknown) {
+export function normalizeAppBasics(value: unknown) {
   if (!isObject(value) || !exactKeys(value, ["name", "description", "category"])
     || !isAppCategory(value.category) || !validText(value.name, SHARED_APP_NAME_MAX)
     || !validText(value.description, SHARED_APP_DESCRIPTION_MAX, true)
