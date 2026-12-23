@@ -1,3 +1,4 @@
+import { useReplyText } from './useReplyText'
 import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
@@ -162,12 +163,13 @@ function RetryButton({ onRetry, disabled }: { onRetry: () => void; disabled?: bo
   </Button>
 }
 
-function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice, runtimeError, onRetry, retryDisabled }: { ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; notice: string | null; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ ownerAgent, message, waiting, answered, fresh, latest, notice, runtimeError, onRetry, retryDisabled }: { ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; fresh: boolean; latest: boolean; notice: string | null; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
   const parts = splitAttachments(message.text)
   const stopped = message.status === 'interrupted'
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
-  const showFooter = message.status !== 'running'
+  const shown = useReplyText(message, latest && !waiting, fresh)
+  const showFooter = message.status !== 'running' && shown === message.text
   return <>
     <Message align={mine ? 'end' : 'start'}>
       <MessageContent>
@@ -177,8 +179,8 @@ function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice
           )}{parts.text}</BubbleContent></Bubble>
           : <>
             {answered.length > 0 && <AnsweredAsks asks={answered} />}
-            <AssistantBody message={message} waiting={waiting} />
-            {ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
+            <AssistantBody message={{ ...message, text: shown }} waiting={waiting} />
+            {showFooter && ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
               <Button key={path} variant="outline" size="sm" className="max-w-full self-start" asChild>
                 <a href={DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(ownerAgent) + '/files?' + new URLSearchParams({ path, download: '1' })} download={path.split('/').at(-1)}>
                   <Download /><span className="truncate">下载 {path}</span>
@@ -434,6 +436,13 @@ export function ConversationView({ conversation, agent, messages: liveMessages, 
     messages: liveMessages, askHistory: liveAnswers, hasOlder, hasNewer: false,
   }, viewportRef)
   const { messages, askHistory } = windowed
+  // 同一轮的用户消息和完整回复可能在一次轮询内同时到达。
+  const previousTail = useRef<string | undefined>(undefined)
+  const tail = liveMessages.at(-1)?.id
+  const freshReply = previousTail.current !== undefined && previousTail.current !== tail
+  useLayoutEffect(() => {
+    if (!loading && !error) previousTail.current = tail ?? ''
+  }, [tail, loading, error])
   const messageAreaRef = useRef<HTMLDivElement>(null)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
   const replyScroll = useReplyScroll(viewportRef, initialScrollAreaMeasurable && !loading && !error && !windowed.hasNewer, messages[0]?.id, messages.at(-1)?.id)
@@ -646,7 +655,7 @@ export function ConversationView({ conversation, agent, messages: liveMessages, 
                   return <Fragment key={message.id}>
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
                     <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} data-history-id={message.id} className={positioningVisibility}>
-                      <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
+                      <ChatMessageRow ownerAgent={agent && !agent.shared && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} fresh={freshReply} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
