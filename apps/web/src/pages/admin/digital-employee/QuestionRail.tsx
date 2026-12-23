@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useMessageScroller } from '@/components/ui/message-scroller'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { DigitalEmployeeMessage } from './digitalEmployeeApi'
@@ -8,6 +9,7 @@ export function QuestionRail({ messages, viewportRef }: {
   messages: DigitalEmployeeMessage[]
   viewportRef: RefObject<HTMLDivElement | null>
 }) {
+  const { scrollToMessage } = useMessageScroller()
   const questions: { message: DigitalEmployeeMessage; answer?: string }[] = []
   for (const message of messages) {
     if (message.role === 'user') questions.push({ message })
@@ -62,9 +64,12 @@ export function QuestionRail({ messages, viewportRef }: {
             <Button type="button" variant="ghost" size="icon-xs" aria-label={'定位第 ' + (index + 1) + ' 轮 ' + title.slice(0, 60)}
               aria-current={active === index ? 'location' : undefined}
               onClick={() => {
-                const target = viewportRef.current?.querySelectorAll<HTMLElement>('[data-question]')[index]
+                const viewport = viewportRef.current
+                if (!viewport) return
+                // 首次跨屏跳转先测量真实高度，交给滚动组件退出自动跟底并按消息 ID 定位。
+                viewport.dataset.positioning = 'true'
                 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                target?.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' })
+                scrollToMessage(question.id, { align: 'start', behavior: reduced ? 'auto' : 'smooth', scrollMargin: 0 })
               }}>
               <span className="employee-tick" />
             </Button>

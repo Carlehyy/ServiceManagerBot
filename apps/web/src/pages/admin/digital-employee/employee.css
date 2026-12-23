@@ -53,7 +53,8 @@
 }
 .employee-desk #employee-message { max-height: min(13rem, 28dvh); }
 .employee-stream { container-type: inline-size; }
-.employee-stream [data-question] { scroll-margin-block-start: 1rem; }
+/* 跳转后保留实测高度，避免视口外的占位高度把目标推离顶部。 */
+.employee-stream [data-positioning="true"] [data-slot="message-scroller-item"] { content-visibility: visible; }
 .employee-outline {
   position: absolute;
   left: .25rem;

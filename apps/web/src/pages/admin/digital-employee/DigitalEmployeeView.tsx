@@ -630,10 +630,10 @@ export function ConversationView({ conversation, agent, messages, asks, askHisto
     </div>
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
-      {!island && !loading && !error && initialScrollAreaMeasurable && messages.some(m => m.role === 'user') &&
-        <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
       {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
+          {!island && messages.some(m => m.role === 'user') &&
+            <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
           <MessageScroller>
             <MessageScrollerViewport ref={viewportRef} aria-label="聊天消息">
