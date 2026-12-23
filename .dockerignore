@@ -10,7 +10,9 @@
 !apps/**
 apps/**/node_modules/
 apps/**/dist/
-apps/smbot-daemon/release/
+apps/smbot-daemon/release/*
+!apps/smbot-daemon/release/smbot-daemon.exe
+!apps/smbot-daemon/release/release.json
 apps/**/.env*
 !prompts/
 !prompts/**

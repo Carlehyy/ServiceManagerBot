@@ -119,3 +119,11 @@ describe("parseConfig", () => {
     expect(parseConfig({ ...sample(), server: "ws://127.0.0.1:3111", certPem: "" }).server).toBe("ws://127.0.0.1:3111")
   })
 })
+
+it("重启后保留公网证书模式，拒绝在明文地址上使用", () => {
+  const store = new ConfigStore({ file: tempFile(), platform: "linux" })
+  const config = sample({ pin: "web-pki" })
+  store.save(config)
+  expect(store.load()).toEqual(config)
+  expect(() => parseConfig({ ...config, server: "ws://localhost" })).toThrow()
+})

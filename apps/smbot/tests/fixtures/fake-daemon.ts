@@ -21,6 +21,7 @@ export type FakeRpcAnswer = { ok: true; result: unknown } | { ok: false; code: s
 export interface FakeDaemonOptions {
   /** 接入地址，形如 ws://127.0.0.1:端口/api/daemon/ws。 */
   url: string
+  proxyHeaders?: Record<string, string>
   /** 节点令牌（与 pairCode 二选一）：走 Bearer 握手。 */
   token?: string
   /** 配对码：走 Pair 握手，收到 paired 后保存令牌并继续 hello。 */
@@ -101,7 +102,7 @@ export class FakeDaemon {
       ...(options.tls?.servername === undefined ? {} : { servername: options.tls.servername }),
     }
     const ws = new WebSocket(options.url, {
-      headers: { Authorization: auth, ...(options.os ? { "X-Smbot-OS": options.os.name } : {}) }, handshakeTimeout: 5_000, perMessageDeflate: false, ...tlsOptions,
+      headers: { ...options.proxyHeaders, Authorization: auth, ...(options.os ? { "X-Smbot-OS": options.os.name } : {}) }, handshakeTimeout: 5_000, perMessageDeflate: false, ...tlsOptions,
     })
     return new Promise((resolve, reject) => {
       ws.once("error", reject)

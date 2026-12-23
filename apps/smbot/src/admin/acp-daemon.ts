@@ -148,7 +148,7 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     if (!service) return reply.code(503).send({ ok: false, error: DAEMON_DOWNLOAD_UNAVAILABLE })
     // 并发与来源频率只在公开下载上限制，不影响管理接口。
     const posix = (req.query as { platform?: string }).platform === "posix"
-    const admission = service.beginDownload(req.ip, posix)
+    const admission = service.beginDownload(service.downloadClient(req.raw), posix)
     if (!admission.ok) return reply.code(admission.status).send({ ok: false, error: admission.error })
     // 响应结束后才释放并发名额：慢速客户端期间同样占一个，避免各自攒下一份完整 Buffer。
     reply.raw.once("close", admission.release)

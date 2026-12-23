@@ -25,6 +25,14 @@
 
 在 knowledge/platform.env 设置 SMBOT_WEKNORA_HTTPS_PROXY_IP 为应用实际看到的宿主机网桥网关地址，SMBOT_WEKNORA_HTTPS_PROXY_ORIGIN 为完整的公网 HTTPS 来源。若设置了 SMBOT_WEKNORA_UI_ORIGIN，还需保证固定来源与新入口一致。网络重建后重新核对网关地址。验证登录、知识库读取和检索，确认跨站请求被拒绝。回退时移除两项代理配置并重建应用，确认旧入口可用后停止独立代理。
 
+### 通过网站 443 接入成员电脑
+
+从 Daemon 0.7.0 起，后台可让所有成员通过现有域名下载并接入。云端工作流在 Windows runner 上构建并运行 EXE 校验版本，把 EXE 和发布说明与同一提交生成的 macOS/Linux 包一起放进应用镜像。原有容器节点继续直连 `wss://smbot:4443`，无需公开该端口。
+
+- 代理应将 `/api/daemon/ws` 的 WebSocket 升级转发到与后台相同的 UI 端口，保留 Host、Authorization 和 X-Smbot-OS，设置 X-Forwarded-Proto 为 https，在 X-Forwarded-For 末尾写入实际来源。不要记录握手凭据。网站域名需有受信任的 TLS 证书。
+- 默认复用上文的 HTTPS 代理 IP 和来源配置。也可成对设置 `SMBOT_DAEMON_HTTPS_PROXY_IP` 与 `SMBOT_DAEMON_HTTPS_PROXY_ORIGIN`。任一专用变量存在就只认专用配置，无效时关闭代理接入。两者均显式留空可单独关闭公网 Daemon。网络重建后核对代理直连地址。
+- 用普通成员生成安装命令，检查 HTTPS 下载和 WSS 地址同域、带 `--public-tls`，在新电脑执行，再验证上线、重连、环境检测和对话。若代理返回 502，检查转发头与 UI 入口。已有配对状态不迁移。回滚到旧镜像会中止公网接入，恢复支持该模式的版本后节点可用原令牌重连。
+
 ## 登录、配对与验收
 
 已启用公网入口的实例可通过 `http://<公网 IPv4>:8311` 访问。也可以通过带转发的 SSH 连接访问服务器上的 `127.0.0.1:3111`。
@@ -35,7 +43,7 @@ ssh -N -L 127.0.0.1:13111:127.0.0.1:3111 <authorized-user>@<server>
 
 打开 `http://127.0.0.1:13111`。初始化时的 `admin` 随机密码保存于服务器 `/opt/servicemanagerbot/secrets/admin-password`，修改密码后以平台账号中的密码为准。
 
-1. 用管理员创建普通成员账号，用成员完成首次改密，打开「助手管理」，在「我的电脑」添加一台 Linux 电脑。记下配对码和安装命令里的平台公钥指纹。
+1. 用管理员创建普通成员账号，用成员完成首次改密，打开「助手管理」，在「我的电脑」添加一台 Linux 电脑。以下容器内直连步骤仅在未启用网站代理接入时使用，记下配对码和直连安装命令里的平台公钥指纹。
 2. 在服务器的 `/opt/servicemanagerbot` 下，用当前发布镜像在 Daemon 容器内完成配对。配对码和指纹通过受控终端提供，验收日志仅记录结果。
 
    ```sh

@@ -29,7 +29,7 @@ import {
 } from "./paths.js"
 import { inspectEnvironment, spawnRunner, type CommandRunner } from "./rpc.js"
 import { createRuntimeLauncher } from "./streams.js"
-import { normalizePin, parseServerAddress, probePinnedCertificate, TransportError, type ServerEndpoint } from "./transport.js"
+import { PUBLIC_TLS, normalizePin, parseServerAddress, probePinnedCertificate, TransportError, type ServerEndpoint } from "./transport.js"
 import { DAEMON_TAKEOVER_ENV } from "./update.js"
 import { DAEMON_VERSION } from "./version.js"
 
@@ -64,7 +64,7 @@ export type CliCommand =
 export const USAGE = `ServiceManagerBot Daemon ${DAEMON_VERSION}
 
 用法：
-  smbot-daemon.exe install --server <wss://主机:端口> --pair <配对码> [--pin <平台公钥指纹>] [--no-autostart] [--yes]
+  smbot-daemon.exe install --server <wss://主机:端口> --pair <配对码> [--pin <平台公钥指纹> | --public-tls] [--no-autostart] [--yes]
       在本机完成配对并注册为登录后自启动（wss:// 必须带平台公钥指纹；回环 ws:// 仅用于自测）
   smbot-daemon.exe run
       前台常驻（后台启动与自启动用的就是它）
@@ -149,6 +149,7 @@ function parseInstall(args: readonly string[]): InstallCommand {
   let server: string | null = null
   let pair: string | null = null
   let pin: string | null = null
+  let publicTls = false
   let noAutostart = false
   let yes = false
   for (let index = 0; index < args.length; index += 1) {
@@ -161,6 +162,9 @@ function parseInstall(args: readonly string[]): InstallCommand {
       case "--pair":
         pair = takeValue(args, index, arg)
         index += 1
+        break
+      case "--public-tls":
+        publicTls = true
         break
       case "--pin":
         pin = takeValue(args, index, arg)
@@ -185,14 +189,14 @@ function parseInstall(args: readonly string[]): InstallCommand {
   } catch (error) {
     throw new UsageError(error instanceof TransportError ? error.message : "服务器地址无效")
   }
-  // 加密连接必须固定平台公钥；回环 ws:// 没有证书，平台生成的安装命令也不带 --pin。
-  if (pin === null && endpoint.secure) throw new UsageError("缺少 --pin（平台公钥指纹）")
+  if (publicTls && (!endpoint.secure || pin !== null)) throw new UsageError("--public-tls 只适用于 wss://，且不能同时指定 --pin")
+  if (pin === null && endpoint.secure && !publicTls) throw new UsageError("缺少 --pin（平台公钥指纹）")
   if (pin === null) pin = NO_TLS_PIN
   const code = pair.trim().toUpperCase()
   if (!DAEMON_PAIRING_CODE_RE.test(code)) throw new UsageError("配对码格式无效，应形如 ABCDEF-GHJKLM")
   let normalizedPin: string
   try {
-    normalizedPin = normalizePin(pin)
+    normalizedPin = publicTls ? PUBLIC_TLS : normalizePin(pin)
   } catch (error) {
     throw new UsageError(error instanceof TransportError ? error.message : "平台公钥指纹无效")
   }
@@ -317,7 +321,9 @@ async function runInstall(command: InstallCommand, context: Resolved, options: C
   const endpoint = parseServerAddress(command.server)
   context.out(`正在配对：${endpoint.url}`)
   // 先探测并比对公钥指纹：这一步还没有发送任何应用数据，配对码不会泄露。
-  if (endpoint.secure) {
+  if (command.pin === PUBLIC_TLS) {
+    context.out("使用公网 TLS 证书链和主机名校验")
+  } else if (endpoint.secure) {
     try {
       await probePinnedCertificate(endpoint, command.pin)
     } catch (error) {

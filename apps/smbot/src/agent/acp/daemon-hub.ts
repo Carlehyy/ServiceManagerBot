@@ -1,7 +1,7 @@
 /**
  * Daemon 接入层：平台一侧的 WebSocket 监听与帧处理。
  *
- * - 独立监听，只接受 DAEMON_WS_PATH；鉴权只看升级请求头（配对码或节点令牌），之后不再有任何帧携带凭据。
+ * - 独立监听与 HTTPS 代理共用接入层，只接受 DAEMON_WS_PATH；鉴权只看升级请求头（配对码或节点令牌），之后不再有任何帧携带凭据。
  * - 一个节点同一时刻只保留一条连接：新连接完成握手后旧连接以 REPLACED 关闭，旧连接上的流全部结束。
  * - 每个流对应一个 agent 进程：ACP 帧按行原样交给 AcpTransportSink，这里不解析、不改写。
  * - 入站帧逐字段校验，不信任对端；无法解析的帧直接断开。
@@ -556,7 +556,11 @@ export class DaemonHub {
   }
 
   private onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    const remote = req.socket.remoteAddress ?? "-"
+    this.acceptUpgrade(req, socket, head, req.socket.remoteAddress ?? "-")
+  }
+
+  /** 公网与内网共享同一份配对码、节点、限流和心跳，来源由入口校验后传入。 */
+  acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, remote: string): void {
     let pathname = ""
     try {
       pathname = new URL(req.url ?? "/", "http://daemon.local").pathname

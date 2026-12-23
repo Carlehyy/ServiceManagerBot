@@ -5,6 +5,7 @@
  * 在 Windows 上再由 DPAPI 加密。之所以整份加密而不是逐字段加密：配置里除了服务器地址都不该被
  * 第三方读取，整份处理最不容易漏字段。
  */
+import { PUBLIC_TLS } from "./transport.js"
 import { createProtector, readFileIfExists, writeFileAtomic, type Protector } from "./protect.js"
 
 export interface DaemonConfig {
@@ -13,7 +14,7 @@ export interface DaemonConfig {
   nodeId: string
   /** 节点令牌：只出现在升级请求头 `Authorization: Bearer`。 */
   token: string
-  /** 平台公钥指纹（SubjectPublicKeyInfo 的 SHA-256，小写 hex）。每次连接都重新比对，证书续期后不变。 */
+  /** 直连时为平台公钥指纹，公网 HTTPS 代理模式显式存 PUBLIC_TLS。 */
   pin: string
   /** 本机控制管道的令牌：`stop`/`status` 首个行必须带它，防止同机其它账号操作本进程。 */
   controlToken: string
@@ -56,7 +57,7 @@ export function parseConfig(value: unknown): DaemonConfig {
   const server = requireString(record.server, "server", 2048)
   if (!SERVER_RE.test(server)) throw new ConfigError("config_invalid", "配置里的服务器地址无效，请重新配对")
   const pin = requireString(record.pin, "pin", 64).toLowerCase()
-  if (!PIN_RE.test(pin)) throw new ConfigError("config_invalid", "配置里的平台公钥指纹无效，请重新配对")
+  if (pin === PUBLIC_TLS ? !server.startsWith("wss://") : !PIN_RE.test(pin)) throw new ConfigError("config_invalid", "配置里的平台公钥指纹无效，请重新配对")
   return {
     server,
     nodeId: requireString(record.nodeId, "nodeId", 200),

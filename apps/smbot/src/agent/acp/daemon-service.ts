@@ -2,13 +2,16 @@
  * Daemon 通道的业务编排：配对码、节点登记与工作区主机记录三者保持一致，
  * 并向注册表提供「打开 agent 连接」的唯一入口。管理接口只跟这里打交道，不直接碰接入层。
  */
+import type { IncomingMessage } from "node:http"
+import type { Duplex } from "node:stream"
+import { daemonProxyClient, type DaemonProxy } from "./daemon-proxy.js"
 import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
 import {
-  DAEMON_CLOSE, DAEMON_RPC_ERROR, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
+  DAEMON_CLOSE, DAEMON_RPC_ERROR, DAEMON_WS_PATH, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
   type DaemonAgentConfigResult, type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import { DaemonHub, DaemonHubError, type DaemonUpgradeOutcome } from "./daemon-hub.js"
@@ -106,6 +109,7 @@ export interface AcpDaemonServiceOptions {
   listen: DaemonListen | null
   /** 后台页面对外访问地址（协议 + 主机 + 端口），安装命令从这里下载安装包。 */
   downloadOrigin: string
+  proxy?: DaemonProxy | null
   /** 接入监听的证书指纹与到期时间；明文回环监听没有证书。 */
   tls?: { fingerprint: string; notAfter: string } | null
   /** 接入监听启动失败等原因的说明：服务照常运行，只是 Daemon 功能不可用，页面如实显示。 */
@@ -185,6 +189,35 @@ export class AcpDaemonService implements AcpDaemonChannel {
     options.registry.daemon = this
   }
 
+  /** 只在 UI 端口注册。浏览器和不经过指定 TLS 代理的请求不能进入节点协议。 */
+  readonly proxyUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    const client = daemonProxyClient(this.options.proxy, req)
+    if (!this.hub || !client || req.url !== DAEMON_WS_PATH || req.headers.origin !== undefined ||
+        req.headers.cookie !== undefined || !req.headers.authorization) {
+      socket.destroy()
+      return
+    }
+    this.hub.acceptUpgrade(req, socket, head, client)
+  }
+
+  downloadClient(req: IncomingMessage): string {
+    return daemonProxyClient(this.options.proxy, req) ?? req.socket.remoteAddress ?? "-"
+  }
+
+  private get serverUrl(): string | null {
+    if (!this.listen) return null
+    return this.options.proxy ? "wss://" + this.options.proxy.host : this.listen.publicUrl
+  }
+
+  private get downloadOrigin(): string {
+    return this.options.proxy?.origin ?? this.options.downloadOrigin
+  }
+
+  private get trustArgs(): string {
+    if (this.options.proxy) return " --public-tls"
+    return this.listen?.secure ? " --pin '" + this.tls!.fingerprint + "'" : ""
+  }
+
   private release(): DaemonRelease | null {
     return this.listen === null ? null : readDaemonRelease(this.listen.releaseDir)
   }
@@ -205,7 +238,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return {
       enabled,
       pairingEnabled: enabled && available,
-      serverUrl: this.listen?.publicUrl ?? null,
+      serverUrl: this.serverUrl,
       release: release === null ? null : { version: release.version, sha256: release.sha256, size: release.size },
       disabledReason: this.hub === null ? this.options.disabledReason ?? DISABLED
         : corrupt !== null ? NODES_CORRUPT
@@ -294,12 +327,12 @@ export class AcpDaemonService implements AcpDaemonChannel {
       if (error instanceof AcpDaemonError) throw error
       throw new AcpDaemonError(429, "daemon_pairing_busy", error instanceof Error ? error.message : "待配对请求过多，请稍后再试")
     }
-    const serverUrl = this.listen.publicUrl
+    const serverUrl = this.serverUrl!
     return {
       pairingCode: pairing.code, expiresAt: pairing.expiresAt, hostId: pairing.hostId,
       installCommand: release ? this.installCommand(pairing.code, release) : "",
       ...(posix ? { posixCommand: this.posixCommand(pairing.code, posix) } : {}),
-      serverUrl, pin: this.listen.secure ? this.tls?.fingerprint ?? null : null,
+      serverUrl, pin: !this.options.proxy && this.listen.secure ? this.tls?.fingerprint ?? null : null,
       releaseVersion: release?.version ?? null,
     }
   }
@@ -307,13 +340,12 @@ export class AcpDaemonService implements AcpDaemonChannel {
   private posixCommand(code: string, bytes: Buffer): string {
     const digest = createHash("sha256").update(bytes).digest("hex")
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-    const url = quote(this.options.downloadOrigin + "/api/daemon/download?platform=posix")
-    const pin = this.listen?.secure ? " --pin " + quote(this.tls?.fingerprint ?? "") : ""
+    const url = quote(this.downloadOrigin + "/api/daemon/download?platform=posix")
     const verify = 'const fs=require("node:fs");if(Number(process.versions.node.split(".")[0])<22 || require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")!==process.argv[2])process.exit(1)'
     return [
       '(umask 077', 'd="$HOME/ServiceManagerBot/daemon"', 'mkdir -p "$d"', 'f=$(mktemp "$d/download.XXXXXX")',
       'curl -fsS ' + url + ' -o "$f"', 'node -e ' + quote(verify) + ' "$f" ' + digest,
-      'mv "$f" "$d/smbot-daemon.cjs"', 'node "$d/smbot-daemon.cjs" install --no-autostart --server ' + quote(this.listen?.publicUrl ?? "") + " --pair " + quote(code) + pin,
+      'mv "$f" "$d/smbot-daemon.cjs"', 'node "$d/smbot-daemon.cjs" install --no-autostart --server ' + quote(this.serverUrl!) + " --pair " + quote(code) + this.trustArgs,
       'exec node "$d/smbot-daemon.cjs" run)',
     ].join(" && ")
   }
@@ -323,9 +355,9 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const steps = [
       "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'",
       "$d=Join-Path $env:LOCALAPPDATA 'ServiceManagerBot\\daemon'; New-Item -ItemType Directory -Force $d | Out-Null",
-      `$f=Join-Path $d 'smbot-daemon.exe'; Invoke-WebRequest -UseBasicParsing '${this.options.downloadOrigin}/api/daemon/download' -OutFile $f`,
+      `$f=Join-Path $d 'smbot-daemon.exe'; Invoke-WebRequest -UseBasicParsing '${this.downloadOrigin}/api/daemon/download' -OutFile $f`,
       `if ((Get-FileHash $f -Algorithm SHA256).Hash -ne '${release.sha256.toUpperCase()}') { Remove-Item $f -Force; throw '安装包校验失败，请在平台重新生成安装命令' }`,
-      `& $f install --server '${this.listen?.publicUrl ?? ""}' --pair '${code}'${this.listen?.secure ? ` --pin '${this.tls?.fingerprint ?? ""}'` : ""}`,
+      `& $f install --server '${this.serverUrl}' --pair '${code}'${this.trustArgs}`,
     ]
     return steps.join("; ")
   }

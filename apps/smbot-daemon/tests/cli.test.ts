@@ -266,3 +266,12 @@ describe("parseArgs", () => {
     }
   })
 })
+
+it("公网模式必须显式选择 WSS，缺失指纹与混合参数均不允许降级", () => {
+  const args = ["install", "--server", "wss://site.example", "--pair", "ABCDEF-GHJKLM"]
+  expect(parseArgs([...args, "--public-tls"])).toMatchObject({ server: "wss://site.example", pin: "web-pki" })
+  expect(() => parseArgs(args)).toThrow(/--pin/)
+  expect(() => parseArgs([...args, "--pin", PIN, "--public-tls"])).toThrow(/--public-tls/)
+  expect(() => parseArgs([...args, "--pin", "web-pki"])).toThrow()
+  expect(() => parseArgs(["install", "--server", "ws://localhost", "--pair", "ABCDEF-GHJKLM", "--public-tls"])).toThrow()
+})

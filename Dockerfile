@@ -42,7 +42,7 @@ RUN --mount=type=bind,from=island,source=/build/runtimes,target=/runtimes \
       fi; \
     done
 COPY --link --from=island /build/dist/island/ /app/dist/island/
-COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
+COPY --from=build /build/apps/smbot-daemon/release/ ./apps/smbot-daemon/release/
 COPY package.json package-lock.json ./
 USER node
 RUN node -e 'require("node:assert/strict").equal(require("./node_modules/jose/package.json").version, "6.3.1"); import("./dist/smbot/admin/employee-editor.js")'
@@ -64,7 +64,7 @@ RUN npm ci --omit=dev \
 COPY --from=build /build/dist ./dist
 COPY --link --from=island /build/runtimes/ /app/dist/island/
 COPY --link --from=island /build/dist/island/ /app/dist/island/
-COPY --from=build /build/apps/smbot-daemon/release/smbot-daemon.cjs ./apps/smbot-daemon/release/
+COPY --from=build /build/apps/smbot-daemon/release/ ./apps/smbot-daemon/release/
 COPY --chown=node:node prompts ./prompts
 COPY --chown=node:node templates ./templates
 COPY --chown=node:node eabot_config/smbot.config.example.json ./eabot_config/config.json

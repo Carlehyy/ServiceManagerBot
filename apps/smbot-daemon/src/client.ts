@@ -25,7 +25,7 @@ import { StreamManager, type StreamLauncher } from "./streams.js"
 import {
   nextReconnectDelay,
   openSocket,
-  probePinnedCertificate,
+  PUBLIC_TLS, probePinnedCertificate,
   TransportError,
   type BackoffOptions,
   type ServerEndpoint,
@@ -176,9 +176,10 @@ export class DaemonClient {
 
   /** 一次完整连接（探测 → 握手 → 收发）直到连接结束。 */
   private async attempt(): Promise<"retry" | StopReason> {
-    // 信任锚永远是本次连接前刚探测到的证书：平台用同一把密钥续期后，之前抓到的 PEM 已经过期。
+    // 指纹直连模式的信任锚是本次连接前刚探测到的证书：平台用同一把密钥续期后，之前抓到的 PEM 已经过期。
     let pinnedCertPem = ""
-    if (this.options.endpoint.secure) {
+    const publicTls = this.options.pin === PUBLIC_TLS
+    if (this.options.endpoint.secure && !publicTls) {
       try {
         pinnedCertPem = await probePinnedCertificate(this.options.endpoint, this.options.pin, this.options.probeTimeoutMs)
       } catch (error) {
@@ -208,7 +209,7 @@ export class DaemonClient {
       try {
         socket = openSocket(this.options.endpoint, {
           headers: { Authorization: this.options.authorization, "X-Smbot-OS": platformOsName(this.options.platform) },
-          pinnedCertPem,
+          publicTls, pinnedCertPem,
         })
       } catch (error) {
         this.options.log.warn("client", `无法建立连接：${error instanceof Error ? error.message : String(error)}`)

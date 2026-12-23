@@ -1,7 +1,8 @@
 /**
  * 与平台的连接：地址校验、公钥固定、WebSocket 建立、重连退避。
  *
- * 固定的是平台证书的公钥（SubjectPublicKeyInfo 的 SHA-256），不是整张证书：平台在证书到期前会用
+ * 经 HTTPS 代理时，只在显式指定公网模式下按标准 CA 链和主机名验证，禁止降级。
+ * 直连固定的是平台证书的公钥（SubjectPublicKeyInfo 的 SHA-256），不是整张证书：平台在证书到期前会用
  * 同一把密钥续期，证书本身会变而公钥不变，只有固定公钥才不会被续期打断。
  * 连接分两步，任何一步都不把配对码/令牌发出去：
  *   1. 探测 socket（`rejectUnauthorized:false`）只完成握手并读取对端证书，比对公钥指纹与 pin；
@@ -17,6 +18,8 @@ import tls from "node:tls"
 import WebSocket from "ws"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_WS_PATH } from "../../smbot/src/agent/acp/daemon-protocol.js"
 
+/** 配置中的显式信任模式。缺失或无效的指纹不能自动切换为公网模式。 */
+export const PUBLIC_TLS = "web-pki"
 export const DEFAULT_TLS_PROBE_TIMEOUT_MS = 10_000
 
 export type TransportErrorCode =
@@ -180,6 +183,7 @@ export interface OpenSocketOptions {
   /** 升级请求头；配对码与令牌只出现在这里。 */
   headers: Record<string, string>
   /** 本次连接前刚探测到、且公钥与 pin 相符的证书 PEM；`ws://` 回环测试时传空串。 */
+  publicTls?: boolean
   pinnedCertPem: string
   handshakeTimeoutMs?: number
   maxPayload?: number
@@ -198,6 +202,12 @@ export function openSocket(endpoint: ServerEndpoint, options: OpenSocketOptions)
     handshakeTimeout: options.handshakeTimeoutMs ?? 15_000,
     maxPayload: options.maxPayload ?? DAEMON_MAX_FRAME_BYTES,
     perMessageDeflate: false,
+  }
+  if (options.publicTls) {
+    if (!endpoint.secure || options.pinnedCertPem) throw new TransportError("pin_invalid", "公网模式只支持使用域名证书的 WSS")
+    return new WebSocket(endpoint.wsUrl, {
+      ...base, rejectUnauthorized: true, minVersion: "TLSv1.2", followRedirects: false,
+    })
   }
   if (endpoint.secure) {
     if (options.pinnedCertPem === "") throw new TransportError("tls_probe_failed", "缺少本次探测到的平台证书，无法建立加密连接")

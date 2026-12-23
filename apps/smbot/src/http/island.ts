@@ -1,3 +1,5 @@
+import type { IncomingMessage } from "node:http"
+import type { Duplex } from "node:stream"
 import type { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { parseCookies, SESSION_COOKIE } from "../admin/auth.js"
 import type { FastifyInstance } from "fastify"
@@ -5,7 +7,7 @@ import { WebSocketServer, WebSocket } from "ws"
 import { createReadStream, statSync } from "node:fs"
 import { join } from "node:path"
 
-export function registerIsland(app: FastifyInstance, dir: string, owner: (token: string) => number | undefined, store: DigitalEmployeeStore) {
+export function registerIsland(app: FastifyInstance, dir: string, owner: (token: string) => number | undefined, store: DigitalEmployeeStore, otherUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void) {
   app.get<{ Params: { target: string; file: string } }>("/api/island/:target/:file", (req, reply) => {
     const { target, file } = req.params
     if (!/^(win32-x64|darwin-arm64|darwin-x64|linux-x64)$/.test(target)
@@ -43,6 +45,7 @@ export function registerIsland(app: FastifyInstance, dir: string, owner: (token:
     }, 80)
   })
   app.server.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/api/island/events" && otherUpgrade) return otherUpgrade(req, socket, head)
     const { origin, host, cookie } = req.headers
     if (req.url !== "/api/island/events" || !cookie || !host ||
       (origin !== "http://" + host && origin !== "https://" + host)) return socket.destroy()

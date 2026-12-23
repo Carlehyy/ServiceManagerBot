@@ -308,3 +308,18 @@ describe("nextReconnectDelay", () => {
     expect(nextReconnectDelay(9, { initialDelayMs: 5, maxDelayMs: 20, jitter: 0 })).toBe(20)
   })
 })
+
+it("公网模式拒绝不受信任的自签证书，握手失败前没有发送配对凭据", async () => {
+  const platform = await startFakePlatform({ tls: true })
+  try {
+    const ws = openSocket(parseServerAddress(platform.url), {
+      publicTls: true, pinnedCertPem: "", headers: { Authorization: "Pair ABCDEF-GHJKLM" },
+    })
+    const result = await new Promise<string>(resolve => {
+      ws.once("error", () => resolve("rejected"))
+      ws.once("open", () => { ws.close(); resolve("opened") })
+    })
+    expect(result).toBe("rejected")
+    expect(platform.upgradeHeaders).toHaveLength(0)
+  } finally { await platform.close() }
+})

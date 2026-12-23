@@ -35,6 +35,7 @@
 | `SMBOT_DAEMON_PUBLIC_HOST` | 等于监听地址 | 写进安装命令的服务器地址：平台 IP 或目标机能解析的计算机名均可（Daemon 认平台靠安装命令里的公钥指纹，不看名字解析） |
 | `SMBOT_DAEMON_TLS` | 回环为明文 | 设 `1` / `true` 在回环地址上开 TLS；非回环地址恒为 `wss://` |
 | `SMBOT_DAEMON_RELEASE_DIR` | `<运行目录>/apps/smbot-daemon/release` | 安装包目录，须含 `smbot-daemon.exe` 与 `release.json`；运行目录取 `SMBOT_BASE_DIR`，未设时为仓库根 |
+| `SMBOT_DAEMON_HTTPS_PROXY_IP`、`SMBOT_DAEMON_HTTPS_PROXY_ORIGIN` | 复用同名后缀的 `SMBOT_WEKNORA_*` 代理配置 | 可信直连代理 IP 与固定 HTTPS 来源。启用后同域下载并用 WSS 连接 UI 入口。任一专用项存在时不混用两组变量，两项均留空关闭公网接入。详见 [云端部署](cloud-docker.md) |
 | `SMBOT_DAEMON_DOWNLOAD_ORIGIN` | `http://<后台主机>:<后台端口>` | 安装命令里下载安装包的来源，不含路径 |
 
 - 安装包用 `npm run build:daemon` 构建；平台每次读取都复核 `release.json` 里的 SHA-256 与大小，不一致视为没有安装包。

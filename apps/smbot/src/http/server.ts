@@ -6,6 +6,7 @@ import path from "node:path"
 import { AuthService } from "../admin/auth.js"
 import { registerAdminRoutes, type AdminDeps } from "../admin/routes.js"
 import { AcpDaemonService } from "../agent/acp/daemon-service.js"
+import { resolveDaemonProxy } from "../agent/acp/daemon-proxy.js"
 import { startDaemonListener } from "../agent/acp/daemon-listener.js"
 import { AcpSecretStore } from "../agent/acp/secrets.js"
 import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
@@ -102,6 +103,7 @@ export async function startServers(opts: HttpOptions) {
     try {
       const listener = await startDaemonListener({
         listen: opts.daemon, registry, secrets, downloadOrigin: opts.daemonDownloadOrigin ?? "",
+        proxy: resolveDaemonProxy(opts.admin.env ?? process.env),
       })
       acpDaemon = listener.service
       daemonClose = listener.close
@@ -228,7 +230,7 @@ export async function startServers(opts: HttpOptions) {
     registerIsland(app, path.resolve(opts.webDir ?? "dist/web", "../island"), token => {
       const user = auth.userBySession(token)
       return user?.role === "user" && !user.mustChangePassword ? user.id : undefined
-    }, digitalEmployee.store)
+    }, digitalEmployee.store, app === uiApp ? acpDaemon.proxyUpgrade : undefined)
   }
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())

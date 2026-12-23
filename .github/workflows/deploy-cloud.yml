@@ -10,7 +10,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  windows-daemon:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:daemon
+      - name: Check Windows executable
+        shell: pwsh
+        run: |
+          $release = Get-Content apps/smbot-daemon/release/release.json -Raw | ConvertFrom-Json
+          $version = & ./apps/smbot-daemon/release/smbot-daemon.exe version
+          if ($LASTEXITCODE -ne 0 -or $version -ne $release.version) { throw 'Invalid Daemon version' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-daemon
+          path: |
+            apps/smbot-daemon/release/smbot-daemon.exe
+            apps/smbot-daemon/release/release.json
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
+    needs: windows-daemon
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -22,6 +52,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-daemon
+          path: apps/smbot-daemon/release
 
       - name: Build and publish the private image
         id: image
@@ -35,7 +70,7 @@ jobs:
           # Reuse the last healthy image layers only for this exact runtime input set.
           inputs=$(git ls-files -s -- Dockerfile package.json package-lock.json deploy/cloud/daemon-entrypoint.sh deploy/cloud/app-health.mjs templates prompts eabot_config/smbot.config.example.json | sha256sum | cut -d' ' -f1)
           target=runtime
-          if [[ "$inputs" == "86abba98978f6bdac91f03bb3edb7e5c0350e3b09c5311b4c58a8f4841782b8b" ]]; then
+          if [[ "$inputs" == "6ceb1f472d0ac1c517629149342f53169ef70fcc8bf37d25ed737298ed340469" ]]; then
             target=cloud-patch
           fi
           : "${ISLAND_KEY:?Missing desktop signing key}"

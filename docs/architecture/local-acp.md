@@ -217,6 +217,12 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
 
 ## 5. 证书、TLS 与接入监听
 
+### 网站同域接入
+
+Daemon 0.7.0 起，UI 服务在可信 HTTPS 代理后接收 `/api/daemon/ws` 升级，仅接收指定代理 IP、固定 Host、HTTPS 转发协议和有效来源 IP 的请求，拒绝浏览器 Origin 和 Cookie。下载和握手失败按代理写入的最后一跳客户端 IP 限流。安装地址从部署配置生成。显式 `--public-tls` 模式校验证书链与主机名，拒绝证书错误和跳转，重连沿用原模式。下文的公钥固定适用于原有独立端口。
+
+两个入口共用一个 DaemonHub 和同一份节点状态，一次配对码只能消费一次，节点替换、撤销、心跳、流上限均跨入口生效。UI 的桌面事件和独立管理 API 沿用原鉴权。配置见 [云端部署](../guides/cloud-docker.md)。
+
 ### 5.1 平台身份、接入证书与公钥指纹
 
 - 平台身份是**一对长期密钥**（RSA 2048），平台首次启动接入监听时生成；证书只是这把公钥的自签证明。证书完全由 Node 原生代码签发（仓库内自写的最小 DER 编码器 + `crypto.sign`）：X.509 v3、RSA 2048、`sha256WithRSAEncryption`、CA:TRUE，带 keyUsage 与 EKU serverAuth，SAN 同时含公开主机名与本机计算机名。**不调用 PowerShell / .NET 签发、不写入任何 Windows 证书存储、不需要管理员权限**，因此签发环节不再有 .NET 版本要求。

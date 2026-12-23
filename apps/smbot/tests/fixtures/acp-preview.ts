@@ -556,6 +556,9 @@ async function main(): Promise<void> {
   if (DAEMON_MODE) {
     daemon = await startDaemonHarness({
       configDir, registry,
+      ...(process.env.ACP_PREVIEW_HTTPS_PORT && /^[1-9][0-9]{3,4}$/.test(process.env.ACP_PREVIEW_HTTPS_PORT) ? {
+        proxy: { peer: "127.0.0.1", host: "127.0.0.1:" + process.env.ACP_PREVIEW_HTTPS_PORT, origin: "https://127.0.0.1:" + process.env.ACP_PREVIEW_HTTPS_PORT },
+      } : {}),
       release: { version: DAEMON_RELEASE_VERSION, bytes: randomBytes(600 * 1024) },
       downloadOrigin: `http://127.0.0.1:${admin}`,
       secure: true,

@@ -31,6 +31,7 @@ export interface DaemonHarnessOptions {
   /** 安装包；缺省造一个 600 KiB 的假 EXE（跨两个以上分块），传 null 表示没有安装包。 */
   release?: { version: string; bytes: Buffer } | null
   /** 安装命令里下载安装包的来源；缺省 http://127.0.0.1:3111。 */
+  proxy?: import("../../src/agent/acp/daemon-proxy.js").DaemonProxy
   downloadOrigin?: string
   now?: () => Date
   /**
@@ -96,6 +97,7 @@ export async function startDaemonHarness(options: DaemonHarnessOptions): Promise
   const publicUrl = `${secure ? "wss" : "ws"}://127.0.0.1:${port}`
   const listener = await startDaemonListener({
     listen: { host: "127.0.0.1", port, publicUrl, secure, releaseDir },
+    ...(options.proxy ? { proxy: options.proxy } : {}),
     registry, secrets, downloadOrigin: options.downloadOrigin ?? "http://127.0.0.1:3111",
     protector: plainProtector, ...(options.now ? { now: options.now } : {}),
     ...(options.tls === undefined ? {} : { tls: options.tls }),
