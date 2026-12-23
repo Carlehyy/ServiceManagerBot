@@ -60,8 +60,8 @@
   overflow-anchor: none;
 }
 .employee-stream [data-slot="message-scroller-viewport"]::-webkit-scrollbar { display: none; }
-/* 跳转后保留实测高度，避免视口外的占位高度把目标推离顶部。 */
-.employee-stream :is([data-positioning="true"], [data-browsing="true"]) [data-slot="message-scroller-item"] { content-visibility: visible; }
+/* 消息数已由分页限制。保留实测高度，避免移除首条时用占位高度计算滚动位置。 */
+.employee-stream [data-slot="message-scroller-item"] { content-visibility: visible; }
 .employee-outline {
   position: absolute;
   left: .25rem;

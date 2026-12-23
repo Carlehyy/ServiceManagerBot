@@ -612,6 +612,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     // 本轮是否沿用了租约里的 agent 会话：没有沿用（新开的会话）时要为它接续此前的对话。
     let resumed = false
     let permissionDenials = 0
+    let partialTimer: ReturnType<typeof setTimeout> | undefined
+    let partial = ""
     try {
       const currentAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(currentAgent, conversation.ownerId) || currentAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手配置或启用状态已变化，请刷新后重试")
@@ -695,6 +697,19 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         promptText = "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" + promptText
       }
       const result = await connection.prompt(sessionId, promptText, signal, {
+        // ACP 只向 onText 传累计的 agent_message_chunk，不接收思考或工具事件。
+        onText: value => {
+          if (signal.aborted || activeRuns.get(conversation.id) !== active) return
+          if (agent.profile.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(value)) return
+          partial = value
+          if (partialTimer) return
+          partialTimer = setTimeout(() => {
+            partialTimer = undefined
+            if (signal.aborted || activeRuns.get(conversation.id) !== active) return
+            try { store.appendPartial(conversation.id, message.id, partial) }
+            catch { log("数字员工", "回复进度保存失败，将在结束时写入完整回复") }
+          }, 200)
+        },
         onPermissionDenied: () => {
           // 助手请求读写文件、运行命令等授权时平台一律拒绝；把这件事告诉用户，前 3 次每次提示，之后每 10 次提示一次。
           permissionDenials += 1
@@ -754,6 +769,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       connection?.close()
     } finally {
       clearTimeout(timer)
+      clearTimeout(partialTimer)
       // 连接与 ASK 登记的清理不经过数据库：即使上面的收尾写库失败，连接也要关掉、登记也要清空。
       const lease = leases.get(conversation.id)
       if (connection && lease?.connection === connection) lease.lastUsed = Date.now()

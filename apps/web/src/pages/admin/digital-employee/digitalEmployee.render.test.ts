@@ -359,6 +359,13 @@ describe('对话区', () => {
     expect(html).toContain('回到最新消息')
   })
 
+  it('生成中正文进入原气泡，完成前不提供回复复制按钮', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '第一段正文', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
+    expect(html).toContain('第一段正文')
+    expect(html).not.toContain('正在思考…')
+    expect(html).not.toContain('aria-label="复制这条回复"')
+  })
+
   it('助手还没有输出时显示思考状态；运行中输入框可以继续打字，发送位置是停止按钮', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('role="status"')

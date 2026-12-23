@@ -1,3 +1,4 @@
+import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
@@ -119,9 +120,9 @@ function ThinkingStatus({ waiting }: { waiting: boolean }) {
   </span>
 }
 
-/** 助手的一条回复：生成中只显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
+/** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
 function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; waiting: boolean }) {
-  const shown = message.status === 'running' ? '' : message.text
+  const shown = message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
   }
@@ -184,12 +185,13 @@ function ChatMessageRow({ ownerAgent, message, waiting, answered, latest, notice
                 </a>
               </Button>)}
           </>}
-        {showFooter && <MessageFooter className="gap-1">
+        <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', !showFooter && 'invisible')}>
           <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
-          {message.text && <CopyButton text={message.text} mine={mine} />}
+          {!showFooter && <Button type="button" variant="ghost" size="icon-xs" disabled><Spinner /></Button>}
+          {showFooter && message.text && <CopyButton text={message.text} mine={mine} />}
           {!mine && message.status === 'failed' && <Badge variant="destructive-light">失败</Badge>}
           {!mine && message.status === 'failed' && onRetry && <RetryButton onRetry={onRetry} disabled={retryDisabled} />}
-        </MessageFooter>}
+        </MessageFooter>
       </MessageContent>
     </Message>
     {!mine && message.status === 'running' && notice && latest && <Marker variant="default" className="text-xs">
@@ -434,6 +436,7 @@ export function ConversationView({ conversation, agent, messages: liveMessages, 
   const { messages, askHistory } = windowed
   const messageAreaRef = useRef<HTMLDivElement>(null)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
+  const replyScroll = useReplyScroll(viewportRef, initialScrollAreaMeasurable && !loading && !error && !windowed.hasNewer, messages[0]?.id, messages.at(-1)?.id)
   const focusHandledRef = useRef(false)
   const focusMovedWhileLoadingRef = useRef(false)
   const initialScrollPositionRef = useRef<'start' | 'end' | undefined>(undefined)
@@ -624,7 +627,7 @@ export function ConversationView({ conversation, agent, messages: liveMessages, 
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
       {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
-        : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll={!windowed.hasNewer} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
+        : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           {!island && messages.some(m => m.role === 'user') &&
             <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={unreadMessageId} onRead={windowed.hasNewer ? undefined : onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
@@ -663,7 +666,7 @@ export function ConversationView({ conversation, agent, messages: liveMessages, 
             </MessageScrollerViewport>
             {windowed.hasNewer ? <Button variant="secondary" size="icon-sm" aria-label="回到最新消息" title="回到最新消息" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={windowed.latest}>
               <ArrowDown />
-            </Button> : <MessageScrollerButton>
+            </Button> : <MessageScrollerButton hidden={!replyScroll.showJump} onClick={replyScroll.resume}>
               <ArrowDown aria-hidden />
               <span className="sr-only">回到最新消息</span>
             </MessageScrollerButton>}

@@ -408,7 +408,7 @@ describe("数字员工路由：会话列表的最近文本与已结束回复", (
 })
 
 describe("数字员工路由：发送与事件", () => {
-  it("分段内容只在结束后写入一次完整回复", async () => {
+  it("分段正文在生成中可见，完成后只回放一次完整回复", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText }) => {
       emitText("第一段")
@@ -421,6 +421,12 @@ describe("数字员工路由：发送与事件", () => {
     try {
       const conversationId = await f.createConversation()
       await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-partial-001", text: "写一段" })
+      await vi.waitFor(async () => {
+        const result = (await f.get(`${CONVERSATIONS}/${conversationId}/events`)).json()
+        expect(result.events).toContainEqual(expect.objectContaining({
+          type: "message", message: expect.objectContaining({ text: "第一段", status: "running" }),
+        }))
+      }, { timeout: 700 })
       await f.waitForRun(conversationId)
       const contents = f.store.events(conversationId, 0)
         .filter(event => event.type === "message")
@@ -432,7 +438,7 @@ describe("数字员工路由：发送与事件", () => {
     } finally { await f.close() }
   })
 
-  it("回复生成过程中被停止：不展示未完成的内容，原因记在提示事件里", async () => {
+  it("回复生成过程中被停止：保留已显示的正文，原因记在提示事件里", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText, signal }) => {
       emitText("已经写好的内容")
@@ -447,7 +453,7 @@ describe("数字员工路由：发送与事件", () => {
       await new Promise(resolve => setTimeout(resolve, 900))
       expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, {})).statusCode).toBe(200)
       await f.waitForRun(conversationId)
-      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "本轮已停止", status: "interrupted" })
+      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "已经写好的内容", status: "interrupted" })
       expect(f.store.get(conversationId, OWNER.id)?.status).toBe("interrupted")
       expect(f.store.events(conversationId, 0).some(event => event.type === "error" && (event.payload as { error?: string }).error === "本轮已停止")).toBe(true)
     } finally { await f.close() }

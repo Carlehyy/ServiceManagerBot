@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -193,7 +193,7 @@ function renderBlock(block: Block, key: string): ReactNode {
 }
 
 /** 助手回复正文。text 是到目前为止收到的全文，可以是不完整的 Markdown。 */
-export function ChatMarkdown({ text }: { text: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
   const blocks = parseChatBlocks(text)
   return <div className="flex min-w-0 max-w-full flex-col gap-3">{blocks.map((block, index) => renderBlock(block, `block-${index}`))}</div>
-}
+})

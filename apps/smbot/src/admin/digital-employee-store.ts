@@ -356,8 +356,16 @@ export class DigitalEmployeeStore {
   }
 
   events(conversationId: string, after: number, limit = 200): EmployeeEvent[] {
-    return (this.db.prepare("SELECT id,type,payload_json,created_at FROM digital_employee_events WHERE conversation_id=? AND id>? ORDER BY id LIMIT ?")
+    const events = (this.db.prepare("SELECT id,type,payload_json,created_at FROM digital_employee_events WHERE conversation_id=? AND id>? ORDER BY id LIMIT ?")
       .all(conversationId, Math.max(0, after), Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>).map(eventRow)
+    // 增量事件只保存消息引用，避免长回复累计保存每一份完整前缀。
+    // 同一会话同时只运行一轮。仅展开本页最后一次进度，保留其余事件的游标。
+    const progress = [...events].reverse().find(event => event.type === "message" && typeof (event.payload as { partialId?: unknown } | null)?.partialId === "string")
+    if (progress) {
+      const message = this.messageById((progress.payload as { partialId: string }).partialId)
+      if (message?.conversationId === conversationId && message.status === "running") progress.payload = message
+    }
+    return events
   }
 
   /** 会话当前最大事件 id，没有事件时为 0：用作「从现在开始」的轮询游标。 */
@@ -452,9 +460,9 @@ export class DigitalEmployeeStore {
     const createdAt = this.now()
     this.transaction(() => {
       const message = this.messageById(messageId)
-      if (!message || message.status !== "running") return
+      if (!message || message.conversationId !== conversationId || message.status !== "running") return
       this.db.prepare("UPDATE digital_employee_messages SET content=? WHERE id=? AND status='running'").run(content, messageId)
-      this.insertEvent(conversationId, "message", { ...message, content }, createdAt)
+      this.insertEvent(conversationId, "message", { partialId: messageId }, createdAt)
       this.changed(conversationId, true)
     })
   }

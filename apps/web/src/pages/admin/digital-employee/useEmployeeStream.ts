@@ -443,7 +443,9 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         if (!cancelled && !controller.signal.aborted) setPollingError(digitalEmployeeErrorMessage(reason, '实时更新暂时不可用，正在自动重试'))
       } finally {
         inFlight = false
-        if (!cancelled && (shouldPoll || dirty || failed)) timer = window.setTimeout(poll, failed ? 2500 : dirty ? 0 : 1200)
+        // 无推送的前台网页在生成时缩短读取间隔，等待用户输入和后台页沿用原频率。
+        const streaming = status === 'running' && !islandConnected() && document.visibilityState === 'visible'
+        if (!cancelled && (shouldPoll || dirty || failed)) timer = window.setTimeout(poll, failed ? 2500 : dirty ? 0 : streaming ? 350 : 1200)
       }
     }
     wakePoll.current = stream => {
