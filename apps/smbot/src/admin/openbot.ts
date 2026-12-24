@@ -167,7 +167,7 @@ export function registerOpenBot(app: FastifyInstance, deps: AdminDeps, store: Di
   })
 
   async function run(agent: OpenBotAgent, local: string, requestId: string, text: string, signal: AbortSignal,
-    partial: (value: string) => void, ask: (id: string, question: string, answer: (value: string) => Promise<void>) => void, guard?: () => void) {
+    partial: (value: string) => void, ask: (id: string, question: string, answer: (value: string) => Promise<void>) => void, guard?: () => void, history?: () => string) {
     const { connectionId, botId } = agent.openbot
     async function rpc(params: OpenBotRequest) {
       if (params.op !== "stop") {
@@ -189,7 +189,8 @@ export function registerOpenBot(app: FastifyInstance, deps: AdminDeps, store: Di
     let questionId = ""
     signal.throwIfAborted()
     try {
-      await rpc({ op: "send", ...target, botId, requestId, text })
+      const prefix = !row && !guard ? history?.() ?? "" : ""
+      await rpc({ op: "send", ...target, botId, requestId, text: prefix + text })
       for (;;) {
         const result = progress.parse(await rpc({ op: "poll", ...target, botId, requestId }))
         signal.throwIfAborted()

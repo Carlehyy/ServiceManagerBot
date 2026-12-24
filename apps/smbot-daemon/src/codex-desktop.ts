@@ -176,11 +176,12 @@ export async function desktopTurn(
     client = await open(threadId)
     const config = JSON.parse(process.env.CODEX_CONFIG || "{}")
     const model = frame.model || config.model
+    const effort = frame.thought || config.model_reasoning_effort
     const verify = async () => {
       const { thread } = threadInfo.parse(await client!.call("thread/read", { threadId }))
       if (thread.id !== threadId || thread.cwd !== frame.cwd || thread.path?.includes("/archived_sessions/")) throw busy()
       if ((model && thread.model !== model) ||
-          (config.model_reasoning_effort && thread.reasoningEffort !== config.model_reasoning_effort))
+          (effort && thread.reasoningEffort !== effort))
         throw new AcpError("codex_desktop_settings")
     }
     await verify()

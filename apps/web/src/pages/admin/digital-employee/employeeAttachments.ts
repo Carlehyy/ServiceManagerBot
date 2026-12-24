@@ -20,12 +20,28 @@ export function splitAttachments(value: string) {
 /** Only turn workspace-relative Markdown links into download actions. */
 export function deliveredFiles(text: string) {
   const paths = new Set<string>()
-  for (const match of text.matchAll(/\[[^\]\n]+\]\(([^)\n]+)\)/g)) {
+  let fence = ''
+  const prose = text.split('\n').filter(line => {
+    const marker = line.trimStart().match(/^(`{3,}|~{3,})/)?.[1]
+    if (!marker) return !fence
+    if (!fence) fence = marker
+    else if (marker.startsWith(fence) && line.trim() === marker) fence = ''
+    return false
+  }).join('\n').replace(/`+[^\n`]*`+/g, '')
+  for (const match of prose.matchAll(/\[[^\]\n]+\]\(([^)\n]+)\)/g)) {
     let path: string
     try { path = decodeURIComponent(match[1]!.trim()).replace(/^\.\//, '') } catch { continue }
-    if (path.length > 4096 || /[\\:\x00-\x1f?#]/.test(path) ||
+    if (path === '相对路径' || path.length > 4096 || /[\\:\x00-\x1f?#]/.test(path) ||
       path.split('/').some(part => !part || part === '.' || part === '..')) continue
     paths.add(path)
   }
   return [...paths]
+}
+
+// Preserve the excerpt in the plain-text draft, queue and exported transcript.
+export function splitQuote(text: string) {
+  const match = /^> 引用 · ([^\n]+?)(?: ⟦([a-f0-9-]{36})⟧)?\n((?:> [^\n]*\n)+)\n/.exec(text)
+  return match
+    ? { prefix: match[0], author: match[1], id: match[2], excerpt: match[3]!.replace(/^> /gm, '').trim(), body: text.slice(match[0].length) }
+    : { prefix: '', body: text }
 }

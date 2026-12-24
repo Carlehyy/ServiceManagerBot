@@ -2,9 +2,18 @@ import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync } from "node:fs"
 import path from "node:path"
+import { employeeSteps, type EmployeeStep } from "../agent/acp/employee-steps.js"
 
 export type EmployeeConversationStatus = "idle" | "running" | "waiting_input" | "interrupted"
 export interface EmployeeConversation {
+  parentId?: string
+  forkId?: string
+  cwd?: string
+  thought?: string
+  usage?: { used: number; size: number }
+  manualUnread?: string
+  replyAt?: number
+  replyPreview?: string
   pinned?: boolean
   lastFailed?: boolean
   archived?: boolean
@@ -29,6 +38,8 @@ export interface EmployeeMessage {
   clientMessageId?: string
   role: "user" | "assistant" | "system"
   content: string
+  quoteId?: string
+  steps?: EmployeeStep[]
   elapsedMs?: number
   status: "complete" | "running" | "failed" | "interrupted"
   createdAt: number
@@ -74,6 +85,10 @@ export interface PendingTurn {
 }
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS employee_roster (
+  owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, pinned INTEGER DEFAULT 0,
+  shape TEXT, tone TEXT, revision TEXT, image TEXT, PRIMARY KEY(owner_id, agent_id)
+);
 CREATE TABLE IF NOT EXISTS digital_employee_conversations (
   id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, title TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'idle', created_at REAL NOT NULL, updated_at REAL NOT NULL
@@ -129,7 +144,13 @@ const SQL_BLANK = `char(${BLANK_CODE_POINTS.join(",")})`
  * 索引只保证按时间有序，所以同一时刻写入的那几条要在内存里再分先后。
  */
 const LIST_CONVERSATIONS = `
-SELECT c.read_reply_id,
+SELECT c.parent_id, c.fork_id, c.read_reply_id, c.cwd, c.thought, c.context_used, c.context_size, c.manual_unread,
+  (SELECT m.created_at + COALESCE(m.elapsed_ms,0)/1000.0 FROM digital_employee_messages m
+    WHERE m.conversation_id=c.id AND m.role='assistant' AND m.status='complete'
+    ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS reply_at,
+  (SELECT substr(ltrim(m.content, ${SQL_BLANK}),1,${PREVIEW_CHARS}) FROM digital_employee_messages m
+    WHERE m.conversation_id=c.id AND m.role='assistant' AND m.status='complete'
+    ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS reply_preview,
   (SELECT group_concat(q.seq) FROM digital_employee_queue q WHERE q.conversation_id=c.id) AS queue_stamp,
   c.pinned, c.archived, c.model, c.id, c.owner_id, c.agent_id, c.title, c.status, c.created_at, c.updated_at,
   (SELECT m.status FROM digital_employee_messages m
@@ -138,7 +159,10 @@ SELECT c.read_reply_id,
   (SELECT m.id FROM digital_employee_messages m
     WHERE m.conversation_id=c.id AND m.role='assistant' AND m.status<>'running'
     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_reply_id,
-  (SELECT substr(ltrim(m.content, ${SQL_BLANK}), 1, ${PREVIEW_CHARS}) FROM digital_employee_messages m
+  (SELECT substr(ltrim(CASE
+      WHEN m.role='user' AND m.content LIKE '> 引用 · %' AND instr(m.content,char(10)||char(10))>0
+      THEN substr(m.content,instr(m.content,char(10)||char(10))+2) ELSE m.content END, ${SQL_BLANK}), 1, ${PREVIEW_CHARS})
+    FROM digital_employee_messages m
     WHERE m.conversation_id=c.id AND ltrim(m.content, ${SQL_BLANK})<>''
     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS preview
 FROM digital_employee_conversations c WHERE c.owner_id=? ORDER BY c.updated_at DESC, c.id DESC
@@ -189,7 +213,18 @@ export class DigitalEmployeeStore {
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
+        if (!this.db.prepare("PRAGMA table_info(employee_roster)").all().some(c => c.name === "group_name"))
+          this.db.exec("ALTER TABLE employee_roster ADD COLUMN group_name TEXT")
+        if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "steps"))
+          this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN steps TEXT")
+        if (!this.db.prepare("PRAGMA table_info(employee_roster)").all().some(c => c.name === "smart_title"))
+          this.db.exec("ALTER TABLE employee_roster ADD COLUMN smart_title INTEGER")
+        if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "quote_id"))
+          this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN quote_id TEXT")
         const columns = this.db.prepare("PRAGMA table_info(digital_employee_conversations)").all()
+        for (const name of ["parent_id", "fork_id", "auto_title_id"]) {
+          if (!columns.some(c => c.name === name)) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN " + name + " TEXT")
+        }
         if (!columns.some(c => c.name === "pinned")) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "elapsed_ms")) {
           this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN elapsed_ms INTEGER")
@@ -198,6 +233,9 @@ export class DigitalEmployeeStore {
         if (!columns.some(c => c.name === "model")) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN model TEXT")
         if (!columns.some(c => c.name === "read_reply_id")) {
           this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN read_reply_id TEXT")
+        }
+        for (const field of ["cwd TEXT", "cwd_host TEXT", "thought TEXT", "context_used INTEGER", "context_size INTEGER", "manual_unread TEXT"]) {
+          if (!columns.some(c => c.name === field.split(" ")[0])) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN " + field)
         }
         this.db.exec("PRAGMA user_version=1")
         if (recover) {
@@ -262,20 +300,80 @@ export class DigitalEmployeeStore {
     }
   }
 
-  create(ownerId: number, agentId: string, title = "新会话"): EmployeeConversation {
+  freezeDirectory(owner: number, agent: string, cwd: string, host: string) {
+    this.db.prepare("UPDATE digital_employee_conversations SET cwd=?,cwd_host=? WHERE owner_id=? AND agent_id=? AND cwd IS NULL")
+      .run(cwd, host, owner, agent)
+  }
+
+  sameHost(id: string, host: string) {
+    return !!this.db.prepare("SELECT 1 FROM digital_employee_conversations WHERE id=? AND (cwd IS NULL OR cwd_host=?)").get(id, host)
+  }
+
+  roster(owner: number, agent: string) {
+    const row = this.db.prepare("SELECT smart_title,group_name,pinned,shape,tone,revision,image IS NOT NULL AS photo FROM employee_roster WHERE owner_id=? AND agent_id=?").get(owner,agent)
+    return { ...(row?.smart_title ? { smartTitle: true } : {}), ...(row?.group_name ? { group: String(row.group_name) } : {}), ...(row?.pinned ? { pinned: true } : {}),
+      ...(row?.revision ? { avatar: { shape: row.shape, tone: row.tone, revision: row.revision, image: !!row.photo } } : {}) }
+  }
+
+  smartTitles(owner: number, agent: string, enabled: boolean) {
+    this.db.prepare("INSERT INTO employee_roster(owner_id,agent_id,smart_title) VALUES(?,?,?) ON CONFLICT(owner_id,agent_id) DO UPDATE SET smart_title=excluded.smart_title")
+      .run(owner, agent, Number(enabled))
+    this.publish(owner)
+  }
+
+  titleInput(id: string, owner: number, messageId: string) {
+    const row = this.db.prepare(`SELECT substr(m.content,1,1200) AS reply,
+      (SELECT substr(content,1,800) FROM digital_employee_messages WHERE conversation_id=c.id AND role='user' ORDER BY created_at,rowid LIMIT 1) AS question
+      FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id AND m.id=c.auto_title_id
+      JOIN employee_roster r ON r.owner_id=c.owner_id AND r.agent_id=c.agent_id
+      WHERE c.id=? AND c.owner_id=? AND m.id=? AND m.status='complete' AND r.smart_title=1`).get(id, owner, messageId)
+    if (row?.question && row.reply) return { question: attachmentSummary(String(row.question)), reply: String(row.reply) }
+  }
+
+  applyTitle(id: string, owner: number, messageId: string, title: string) {
+    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=?, auto_title_id=NULL WHERE id=? AND owner_id=? AND auto_title_id=?")
+      .run(title, id, owner, messageId)
+    if (result.changes) this.publish(owner)
+  }
+
+  groupAgent(owner: number, agent: string, group: string) {
+    this.db.prepare("INSERT INTO employee_roster(owner_id,agent_id,group_name) VALUES(?,?,?) ON CONFLICT(owner_id,agent_id) DO UPDATE SET group_name=excluded.group_name")
+      .run(owner, agent, group || null)
+    this.publish(owner)
+  }
+
+  pinAgent(owner: number, agent: string, pinned: boolean) {
+    this.db.prepare("INSERT INTO employee_roster(owner_id,agent_id,pinned) VALUES(?,?,?) ON CONFLICT(owner_id,agent_id) DO UPDATE SET pinned=excluded.pinned")
+      .run(owner,agent,Number(pinned))
+    this.publish(owner)
+  }
+
+  markUnread(id: string, owner: number, token: string | null) {
+    const result = token !== null
+      ? this.db.prepare("UPDATE digital_employee_conversations SET manual_unread=NULL WHERE id=? AND owner_id=? AND manual_unread=?").run(id,owner,token)
+      : this.db.prepare("UPDATE digital_employee_conversations SET manual_unread=? WHERE id=? AND owner_id=?").run(randomUUID(),id,owner)
+    if (result.changes) this.publish(owner)
+  }
+
+  usage(id: string, usage?: { used: number; size: number }) {
+    this.db.prepare("UPDATE digital_employee_conversations SET context_used=?,context_size=? WHERE id=?")
+      .run(usage?.used ?? null,usage?.size ?? null,id)
+  }
+
+  create(ownerId: number, agentId: string, title = "新会话", cwd?: string, host?: string): EmployeeConversation {
     const id = randomUUID()
     const now = this.now()
-    this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
-      .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now)
+    this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at,cwd,cwd_host) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now, cwd ?? null, host ?? null)
     this.publish(ownerId)
     return this.get(id, ownerId)!
   }
 
   /** 这个成员在该助手下还没有任何消息的空闲会话：再次点「新建会话」时回到它，历史列表里不会堆出一串空的「新会话」。 */
-  findEmpty(ownerId: number, agentId: string): EmployeeConversation | null {
+  findEmpty(ownerId: number, agentId: string, cwd?: string, host?: string): EmployeeConversation | null {
     const row = this.db.prepare(
-      "SELECT pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.status='idle' AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
-    ).get(ownerId, agentId) as Record<string, unknown> | undefined
+      "SELECT parent_id, fork_id, cwd, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.cwd IS ? AND c.cwd_host IS ? AND c.status='idle' AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
+    ).get(ownerId, agentId, cwd ?? null, host ?? null) as Record<string, unknown> | undefined
     return row ? conversationRow(row) : null
   }
 
@@ -289,14 +387,79 @@ export class DigitalEmployeeStore {
   }
 
   get(id: string, ownerId: number): EmployeeConversation | null {
-    const row = this.db.prepare("SELECT pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
+    const row = this.db.prepare("SELECT parent_id, fork_id, cwd, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
       .get(id, ownerId) as Record<string, unknown> | undefined
     return row ? conversationRow(row) : null
   }
 
   messages(conversationId: string): EmployeeMessage[] {
-    return (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? ORDER BY created_at, rowid")
+    return (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, quote_id, steps, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? ORDER BY created_at, rowid")
       .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
+  }
+
+  search(owner: number, agents: string[], query: string, conversation: string | undefined, offset: number) {
+    // Apply visibility and ownership before pagination. Only a short excerpt crosses the API.
+    const rows = this.db.prepare(`SELECT m.id, m.conversation_id, m.role, m.created_at, c.agent_id, c.title, c.archived,
+        substr(m.content, max(1, instr(lower(m.content),lower(?)) - 30), 180) AS snippet
+      FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
+      WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR c.id=?) AND m.role IN ('user','assistant') AND m.status!='running'
+        AND instr(lower(m.content), lower(?)) > 0
+      ORDER BY m.created_at DESC,m.rowid DESC LIMIT 31 OFFSET ?`)
+      .all(query, owner, JSON.stringify(agents), conversation ?? null, conversation ?? null, query, offset)
+    return {
+      more: rows.length > 30,
+      hits: rows.slice(0, 30).map(row => ({
+        id: row.id, conversationId: row.conversation_id, agentId: row.agent_id, title: row.title,
+        archived: !!row.archived, role: row.role, createdAt: row.created_at, snippet: row.snippet,
+      })),
+    }
+  }
+
+  around(conversationId: string, messageId: string) {
+    const anchor = this.messageById(messageId)
+    if (!anchor || anchor.conversationId !== conversationId) return null
+    const before = this.messagePage(conversationId, 49, messageId)!
+    const after = this.messagePage(conversationId, 50, undefined, messageId)!
+    return { messages: [...before.messages, anchor, ...after.messages], hasOlder: before.hasOlder, hasNewer: after.hasNewer }
+  }
+
+  // The branch owns its new IDs. Do not copy execution leases, remote bindings, pending asks or queued commands.
+  branch(source: EmployeeConversation, messageId: string) {
+    return this.transaction(() => {
+      const anchor = this.db.prepare("SELECT created_at,rowid FROM digital_employee_messages WHERE id=? AND conversation_id=? AND status='complete' AND role IN ('user','assistant')")
+        .get(messageId, source.id)
+      if (!anchor) return null
+      const id = randomUUID()
+      const now = this.now()
+      const title = Array.from("分支 · " + source.title.replace(/^(?:分支 · )+/, "")).slice(0, 120).join("")
+      this.db.prepare(`INSERT INTO digital_employee_conversations
+        (id,owner_id,agent_id,title,status,created_at,updated_at,cwd,cwd_host,model,thought,parent_id,fork_id)
+        SELECT ?,owner_id,agent_id,?,'idle',?,?,cwd,cwd_host,model,thought,id,? FROM digital_employee_conversations WHERE id=? AND owner_id=?`)
+        .run(id, title, now, now, messageId, source.id, source.ownerId)
+      const rows = this.db.prepare(`SELECT id,role,quote_id FROM digital_employee_messages WHERE conversation_id=?
+        AND (created_at,rowid) <= (?,?) ORDER BY created_at,rowid`).all(source.id, anchor.created_at!, anchor.rowid!)
+      const copy = this.db.prepare(`INSERT INTO digital_employee_messages(id,conversation_id,role,content,status,steps,elapsed_ms,created_at,quote_id)
+        SELECT ?,?,role,content,status,steps,elapsed_ms,created_at,? FROM digital_employee_messages WHERE id=? AND conversation_id=?`)
+      const copyAnswers = this.db.prepare(`INSERT INTO digital_employee_asks
+        (id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at)
+        SELECT lower(hex(randomblob(16))),?,?,request_id_json,payload_json,status,answers_json,created_at
+        FROM digital_employee_asks WHERE conversation_id=? AND message_id=? AND status='answered'`)
+      const copied = new Map<string, string>()
+      let read: string | null = null
+      for (const row of rows) {
+        const next = randomUUID()
+        copy.run(next, id, copied.get(String(row.quote_id)) ?? null, row.id!, source.id)
+        copied.set(String(row.id), next)
+        if (row.role === "assistant") {
+          read = next
+          copyAnswers.run(id, next, source.id, row.id!)
+        }
+      }
+      this.db.prepare("UPDATE digital_employee_conversations SET read_reply_id=? WHERE id=?").run(read, id)
+      this.changed(id)
+      return this.get(id, source.ownerId)
+    })
   }
 
   /** 按稳定的写入顺序翻页。多读一条判断是否还有内容，不扫描整段历史。 */
@@ -307,7 +470,7 @@ export class DigitalEmployeeStore {
     if (cursor && !anchor) return null
     const order = after ? "ASC" : "DESC"
     const condition = anchor ? "AND (created_at, rowid) " + (after ? ">" : "<") + " (?, ?)" : ""
-    const rows = this.db.prepare(`SELECT id,conversation_id,client_message_id,role,content,status,elapsed_ms,created_at
+    const rows = this.db.prepare(`SELECT id,conversation_id,client_message_id,role,content,status,quote_id,steps,elapsed_ms,created_at
       FROM digital_employee_messages WHERE conversation_id=? ${condition}
       ORDER BY created_at ${order}, rowid ${order} LIMIT ?`)
       .all(conversationId, ...(anchor ? [Number(anchor.created_at), Number(anchor.rowid)] : []), limit + 1)
@@ -321,15 +484,15 @@ export class DigitalEmployeeStore {
    * 与 messages() 的顺序一致；锚点消息不存在（会话或消息已被删除）时返回空数组。
    */
   recentMessages(conversationId: string, beforeMessageId: string, limit: number): EmployeeMessage[] {
-    return (this.db.prepare(`SELECT id, conversation_id, client_message_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages
+    return (this.db.prepare(`SELECT id, conversation_id, client_message_id, role, content, status, quote_id, steps, elapsed_ms, created_at FROM digital_employee_messages
       WHERE conversation_id=? AND (created_at, rowid) < (SELECT created_at, rowid FROM digital_employee_messages WHERE id=?)
       ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(conversationId, beforeMessageId, Math.max(1, Math.min(200, Math.floor(limit)))) as Array<Record<string, unknown>>).map(messageRow)
   }
 
   /** 重命名会话：只改标题，不动更新时间与排序；会话不属于该成员时返回 null。 */
-  preference(id: string, ownerId: number, field: "model" | "archived" | "pinned", value: string | boolean) {
-    const sql = field === "model" ? "model=?" : field === "pinned" ? "pinned=?" : "archived=?"
+  preference(id: string, ownerId: number, field: "thought" | "model" | "archived" | "pinned", value: string | boolean) {
+    const sql = field === "thought" ? "thought=?,context_used=NULL,context_size=NULL" : field === "model" ? "model=?,thought=NULL,context_used=NULL,context_size=NULL" : field === "pinned" ? "pinned=?" : "archived=?"
     this.db.prepare("UPDATE digital_employee_conversations SET " + sql + " WHERE id=? AND owner_id=?")
       .run(typeof value === "boolean" ? Number(value) : value, id, ownerId)
     this.publish(ownerId)
@@ -337,7 +500,7 @@ export class DigitalEmployeeStore {
   }
 
   rename(id: string, ownerId: number, title: string): EmployeeConversation | null {
-    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=? WHERE id=? AND owner_id=?").run(title, id, ownerId)
+    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=?,auto_title_id=NULL WHERE id=? AND owner_id=?").run(title, id, ownerId)
     if (result.changes) this.publish(ownerId)
     return Number(result.changes) > 0 ? this.get(id, ownerId) : null
   }
@@ -349,6 +512,7 @@ export class DigitalEmployeeStore {
   delete(id: string, ownerId: number): boolean {
     const deleted = this.transaction(() => {
       if (Number(this.db.prepare("DELETE FROM digital_employee_conversations WHERE id=? AND owner_id=?").run(id, ownerId).changes) === 0) return false
+      this.db.prepare("UPDATE digital_employee_conversations SET parent_id=NULL,fork_id=NULL WHERE parent_id=? AND owner_id=?").run(id, ownerId)
       for (const table of ["digital_employee_queue", "digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE conversation_id=?`).run(id)
       }
@@ -454,13 +618,23 @@ export class DigitalEmployeeStore {
       // 出队与消息写入共用事务，失败时原队列仍可恢复。
       this.removeQueued(conversationId, clientMessageId)
       // 只在首条消息到达时替换默认标题，保留显式命名和后续轮次的标题。
-      const title = Array.from(singleLine(attachmentSummary(text))).slice(0, 36).join("")
-      this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'
+      // The draft and queue carry the anchor. Neither the model nor the transcript needs the ID.
+      const marker = /^(?:附件（工作目录相对路径）：[^\n]+\n)*> 引用 · [^\n]+ (⟦([a-f0-9-]{36})⟧)\n> /.exec(text)
+      const quoteId = marker?.[2] && this.db.prepare("SELECT id FROM digital_employee_messages WHERE id=? AND conversation_id=? AND status='complete'")
+        .get(marker[2], conversationId) ? marker[2] : undefined
+      if (marker) text = text.replace(" " + marker[1], "")
+      const title = suggestTitle(text)
+      const named = this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'
         AND NOT EXISTS (SELECT 1 FROM digital_employee_messages WHERE conversation_id=? AND role='user')`)
         .run(title, conversationId, conversationId)
       const userMessage = this.insertMessage(conversationId, "user", text, "complete", clientMessageId, createdAt)
+      if (quoteId) {
+        this.db.prepare("UPDATE digital_employee_messages SET quote_id=? WHERE id=?").run(quoteId, userMessage.id)
+        userMessage.quoteId = quoteId
+      }
       this.insertEvent(conversationId, "message", userMessage, createdAt)
       const replyMessage = this.insertMessage(conversationId, "assistant", "", "running", undefined, createdAt)
+      if (named.changes) this.db.prepare("UPDATE digital_employee_conversations SET auto_title_id=? WHERE id=?").run(replyMessage.id, conversationId)
       if (pending) this.db.prepare("INSERT INTO digital_employee_turns(conversation_id,message_id,node_id,scope,deadline,username) VALUES(?,?,?,?,?,?)")
         .run(conversationId,replyMessage.id,pending.nodeId,pending.scope,pending.deadline,pending.username)
       this.insertEvent(conversationId, "message", replyMessage, createdAt)
@@ -494,6 +668,18 @@ export class DigitalEmployeeStore {
     })
   }
 
+  appendSteps(conversationId: string, messageId: string, steps: EmployeeStep[]) {
+    this.transaction(() => {
+      const data = JSON.stringify(steps)
+      const result = this.db.prepare("UPDATE digital_employee_messages SET steps=? WHERE id=? AND conversation_id=? AND status='running' AND steps IS NOT ?")
+        .run(data, messageId, conversationId, data)
+      if (result.changes) {
+        this.insertEvent(conversationId, "message", { partialId: messageId }, this.now())
+        this.changed(conversationId, true)
+      }
+    })
+  }
+
   /**
    * 回复生成过程中的一次进度保存：只更新仍在运行中的那条助手消息的正文，并写入对应的消息事件，
    * 页面据此边生成边显示。消息已结束（完成、失败、中断）时不做任何事，避免覆盖终态。
@@ -522,7 +708,7 @@ export class DigitalEmployeeStore {
   }
 
   findClientMessage(conversationId: string, clientMessageId: string): EmployeeMessage | null {
-    const row = this.db.prepare("SELECT id, conversation_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? AND client_message_id=?")
+    const row = this.db.prepare("SELECT id, conversation_id, role, content, status, quote_id, steps, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? AND client_message_id=?")
       .get(conversationId, clientMessageId) as Record<string, unknown> | undefined
     return row ? messageRow(row) : null
   }
@@ -584,7 +770,7 @@ export class DigitalEmployeeStore {
     const createdAt = this.now()
     return this.transaction(() => {
       this.db.prepare("DELETE FROM digital_employee_turns WHERE conversation_id=?").run(conversationId)
-      const running = (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? AND status='running' ORDER BY created_at, rowid")
+      const running = (this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, quote_id, steps, elapsed_ms, created_at FROM digital_employee_messages WHERE conversation_id=? AND status='running' ORDER BY created_at, rowid")
         .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
       const pending = (this.db.prepare("SELECT id FROM digital_employee_asks WHERE conversation_id=? AND status='pending'").all(conversationId) as unknown[]).length
       if (running.length === 0 && pending === 0 && !this.isConversationActive(conversationId)) return []
@@ -640,7 +826,7 @@ export class DigitalEmployeeStore {
   }
 
   private messageById(id: string): EmployeeMessage | null {
-    const row = this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, elapsed_ms, created_at FROM digital_employee_messages WHERE id=?")
+    const row = this.db.prepare("SELECT id, conversation_id, client_message_id, role, content, status, quote_id, steps, elapsed_ms, created_at FROM digital_employee_messages WHERE id=?")
       .get(id) as Record<string, unknown> | undefined
     return row ? messageRow(row) : null
   }
@@ -669,7 +855,14 @@ export class DigitalEmployeeStore {
 }
 
 function conversationRow(row: Record<string, unknown>): EmployeeConversation {
-  return { ...(row.pinned ? { pinned: true } : {}), ...(row.archived ? { archived: true } : {}), ...(row.model ? { model: String(row.model) } : {}), id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), title: String(row.title), status: row.status as EmployeeConversationStatus, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }
+  return {
+    ...(row.parent_id && row.fork_id ? { parentId: String(row.parent_id), forkId: String(row.fork_id) } : {}),
+    ...(row.cwd ? { cwd: String(row.cwd) } : {}),
+    ...(row.thought ? { thought: String(row.thought) } : {}),
+    ...(row.manual_unread ? { manualUnread: String(row.manual_unread) } : {}),
+    ...(row.context_size ? { usage: { used: Number(row.context_used), size: Number(row.context_size) } } : {}),
+    ...(row.reply_at ? { replyAt: Number(row.reply_at), replyPreview: singleLine(attachmentSummary(String(row.reply_preview ?? ""))) } : {}),
+    ...(row.pinned ? { pinned: true } : {}), ...(row.archived ? { archived: true } : {}), ...(row.model ? { model: String(row.model) } : {}), id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), title: String(row.title), status: row.status as EmployeeConversationStatus, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) }
 }
 /** 会话列表的行：在会话字段之外带上最近文本与已结束回复，库里没有取到对应消息的字段不带。 */
 function conversationListRow(row: Record<string, unknown>): EmployeeConversation {
@@ -694,11 +887,25 @@ function attachmentSummary(text: string) {
   return body || names.map(name => "[附件] " + name).join(" · ")
 }
 
+// Extract the request locally. Quoted passages, upload IDs and greetings rarely identify the task.
+function suggestTitle(text: string) {
+  const plain = attachmentSummary(text).replace(/^\s*>.*$/gm, "").trim()
+  const line = singleLine(plain || attachmentSummary(text))
+  const topic = line.replace(/^#{1,6}\s+/, "").replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/^(?:你好[，,！! ]*|麻烦你?|能不能|可以帮我|请你帮我|请帮我|帮我|我想请你)+\s*/, "")
+    .split(/[。！？!?；;]/, 1)[0]!.trim()
+  const chars = Array.from(topic || line || "新会话")
+  return chars.length > 28 ? chars.slice(0, 27).join("") + "…" : chars.join("")
+}
+
 function singleLine(text: string): string {
   return text.replace(/\s+/g, " ").trim()
 }
 function messageRow(row: Record<string, unknown>): EmployeeMessage {
+  const steps = row.steps ? employeeSteps.safeParse(decodeJson(row.steps)) : undefined
   return {
+    ...(row.quote_id ? { quoteId: String(row.quote_id) } : {}),
+    ...(steps && steps.success ? { steps: steps.data } : {}),
     id: String(row.id), conversationId: String(row.conversation_id),
     ...(typeof row.client_message_id === "string" ? { clientMessageId: row.client_message_id } : {}),
     ...(typeof row.elapsed_ms === "number" ? { elapsedMs: row.elapsed_ms } : {}),

@@ -221,7 +221,14 @@ const digitalLatestInput = (text) => {
  * 「长回复」「慢回复」用于长消息与停止验收；「提问 / 多问题 / 表单」发多问题表单并回显答案；
  * 「记住 / 考记忆」用于验收断档续聊（见文件头的场景说明）。
  */
+const previewDepth = currentValue => ({ id: "effort", type: "select", category: "thought_level", currentValue,
+  options: ["low","medium","high"].map(value => ({ value, name: value })) })
 async function onDigitalPrompt(message, sessionId, text) {
+  await update(sessionId, { sessionUpdate: "usage_update", size: 10000, used: text === "/compact" ? 500 : 2400 })
+  if (text === "/compact") {
+    await chunk(sessionId, "上下文已压缩")
+    return reply(message.id, { stopReason: "end_turn" })
+  }
   // 智能路由的提示要求结构化结果；事件标题/正文里带「需要我决定」时模拟需要本人做决定。
   if (text.includes("触发规则：") && text.includes("外部系统自动送达的事件")) {
     const title = /^标题：(.+)$/m.exec(text)?.[1] ?? "外部事件"
@@ -232,6 +239,12 @@ async function onDigitalPrompt(message, sessionId, text) {
     return reply(message.id, { stopReason: "end_turn" })
   }
   const latest = digitalLatestInput(text).trim()
+  if (latest.includes("演示步骤")) {
+    await update(sessionId, { sessionUpdate: "tool_call", toolCallId: "r1", kind: "read", status: "in_progress", locations: [{ path: "报告.md" }] })
+    await update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" })
+    await update(sessionId, { sessionUpdate: "tool_call", toolCallId: "e1", kind: "edit", status: "completed", locations: [{ path: "总结.md" }],
+      content: [{ type: "diff", path: "总结.md", oldText: "# 周报\n待核对\n", newText: "# 周报\n核对完成\n" }] })
+  }
   const remember = /^记住\s*(.+)$/s.exec(latest)
   if (remember) {
     DIGITAL_MEMORY.set(sessionId, remember[1].trim())
@@ -500,11 +513,15 @@ lines.on("line", (line) => {
       void replyError(message.id, { code: -32000, message: "Authentication required" })
     }
     else if (message.method === "session/new" && ["preview_models", "digital_employee"].includes(SCENARIO)) {
+      const sessionId = SCENARIO === "digital_employee" ? `${DIGITAL_SESSION_ID}#${++digitalSessions}` : SESSION_ID
+      if (SCENARIO === "digital_employee") void update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] })
       void reply(message.id, {
-        sessionId: SCENARIO === "digital_employee" ? `${DIGITAL_SESSION_ID}#${++digitalSessions}` : SESSION_ID,
+        sessionId, ...(SCENARIO === "digital_employee" ? { configOptions: [previewDepth("medium")] } : {}),
         models: { currentModelId: "demo/default", availableModels: [{ modelId: "demo/default" }, { modelId: "demo/fast" }] },
       })
-    } else if (message.method === "session/set_model" && ["preview_models", "digital_employee"].includes(SCENARIO)) void reply(message.id, {})
+    } else if (message.method === "session/set_config_option" && SCENARIO === "digital_employee" && message.params.configId === "effort")
+      void reply(message.id, { configOptions: [previewDepth(message.params.value)] })
+    else if (message.method === "session/set_model" && ["preview_models", "digital_employee"].includes(SCENARIO)) void reply(message.id, {})
     else if (message.method === "session/new") void reply(message.id, { sessionId: SESSION_ID })
     else if (message.method === "session/prompt") void onPrompt(message)
     return

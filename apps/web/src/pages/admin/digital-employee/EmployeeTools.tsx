@@ -1,25 +1,27 @@
 import { island } from '@/lib/island'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Paperclip } from 'lucide-react'
+import { Check, ChevronDown, Paperclip, Plus, Shrink, Brain } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { api } from '@/lib/api'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '@/components/ui/dropdown-menu'
 import { DIGITAL_EMPLOYEE_PATH, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
 
 type ModelProps = {
+  thought?: string; onThought?: (value: string) => Promise<void>
   agent: DigitalEmployeeAgent; model?: string; disabled: boolean; onChange: (model: string) => Promise<void>
 }
 
-export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
+export function ModelItems({ agent, model, disabled, onChange, thought, onThought }: ModelProps) {
   const catalog = useContext(EmployeeCatalogContext)
   const { ids, error, started } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
+  const levels = catalog?.state?.thought
+  const labels: Record<string,string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', max: '最高' }
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -34,37 +36,44 @@ export function ModelItems({ agent, model, disabled, onChange }: ModelProps) {
     return () => clearInterval(timer)
   }, [started, ids, error, refresh])
   return <>
-    <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('')}>
-      <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere" title={defaultModel}>
-        助手默认{defaultModel && ' · ' + modelLabel(defaultModel)}
-      </span>
-      {!model && <Check aria-label="当前选择" />}
-    </DropdownMenuItem>
     {!catalog?.state ? <DropdownMenuItem disabled>正在准备模型列表…</DropdownMenuItem>
       : error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
       : !ids ? <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
-          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id)}>
+          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id === defaultModel ? '' : id)}>
             <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
-            {model === id && <Check aria-label="当前选择" />}
+            {(model ?? defaultModel) === id && <Check aria-label="当前选择" />}
           </DropdownMenuItem>)}
+    {thought && !levels && ids && onThought &&
+      <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
+    {levels && onThought && <>
+      <DropdownMenuSeparator />
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger><Brain />思考深度 · {labels[thought ?? levels.current] ?? thought ?? levels.current}</DropdownMenuSubTrigger>
+        <DropdownMenuSubContent>
+          {levels.values.map(value => <DropdownMenuItem key={value} disabled={disabled} onSelect={() => void onThought(value)}>
+            {labels[value] ?? value}{value === (thought ?? levels.current) && <Check aria-label="当前思考深度" />}
+          </DropdownMenuItem>)}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    </>}
   </>
 }
 
-export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
+export function ModelPicker({ agent, model, disabled, onChange, thought, onThought }: ModelProps) {
   const [saving, setSaving] = useState(false)
   const catalog = useContext(EmployeeCatalogContext)?.state
   const selected = model || agent.defaultModel || catalog?.defaultModel
-  const current = selected ? modelLabel(selected) : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '助手默认'
+  const current = selected ? modelLabel(selected) : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={model ? current : selected ? '助手默认 · ' + current : current}>
+      <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={current}>
         <span className={island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}
       className="w-max min-w-[min(14rem,85vw)] max-w-[min(26rem,calc(100vw-24px))] max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-      <ModelItems key={agent.id} agent={agent} model={model} disabled={disabled || saving} onChange={id => {
+      <ModelItems thought={thought} onThought={onThought} key={agent.id} agent={agent} model={model} disabled={disabled || saving} onChange={id => {
         setSaving(true)
         return onChange(id).finally(() => setSaving(false))
       }} />
@@ -72,33 +81,103 @@ export function ModelPicker({ agent, model, disabled, onChange }: ModelProps) {
   </DropdownMenu>
 }
 
-export function AttachFiles({ agent, disabled, onBusy, onAttach }: {
-  agent: DigitalEmployeeAgent; disabled: boolean; onBusy: (busy: boolean) => void; onAttach: (path: string) => void
+export function fileUrl(agent: string, conversation?: string, path?: string) {
+  const query = new URLSearchParams()
+  if (conversation) query.set('conversationId', conversation)
+  if (path) query.set('path', path)
+  return agentPath(agent) + '/files?' + query
+}
+
+function postFile(url: string, file: File, progress: (percent: number) => void, signal: AbortSignal) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    const xhr = new XMLHttpRequest()
+    const fail = () => reject(Error('上传失败，请检查网络后重试'))
+    reader.onerror = xhr.onerror = xhr.ontimeout = fail
+    reader.onabort = xhr.onabort = fail
+    signal.addEventListener('abort', () => { reader.abort(); xhr.abort() }, { once: true })
+    reader.onload = () => {
+      if (signal.aborted) return fail()
+      xhr.open('POST', url)
+      xhr.timeout = 120000
+      xhr.responseType = 'json'
+      xhr.setRequestHeader('Content-Type','application/json')
+      xhr.upload.onprogress = e => { if (e.lengthComputable) progress(Math.min(99, Math.round(100 * e.loaded / e.total))) }
+      xhr.onload = () => {
+        if (xhr.status === 401) window.dispatchEvent(new Event('smbot:unauthorized'))
+        if (xhr.status === 200 && xhr.response?.path) resolve(xhr.response.path)
+        else reject(Error(xhr.response?.error ?? '上传失败'))
+      }
+      xhr.send(JSON.stringify({ name: file.name, data: String(reader.result).split(',')[1] }))
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, receive, onCompact, compactDisabled }: {
+  agent: DigitalEmployeeAgent; conversation?: string; disabled: boolean; onBusy: (busy: boolean) => void; onAttach: (path: string) => void
+  receive: React.RefObject<((files: FileList) => void) | null>; onCompact: () => void; compactDisabled: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return
+  const catalog = useContext(EmployeeCatalogContext)?.state
+  const [progress, setProgress] = useState('')
+  const [failures,setFailures] = useState<File[]>([])
+  const active = useRef<AbortController | null>(null)
+  useEffect(() => () => active.current?.abort(), [])
+  const upload = async (files: FileList | File[] | null) => {
+    if (disabled || active.current || !files?.length) return
     const selection = Array.from(files)
     if (input.current) input.current.value = ''
+    const controller = active.current = new AbortController()
     onBusy(true)
-    try {
-      for (const file of selection) {
-        if (!file.size || file.size > 32 * 1024 * 1024) throw Error('文件不能为空或超过 32 MiB')
-        const data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onerror = () => reject(Error('读取文件失败'))
-          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
-          reader.readAsDataURL(file)
-        })
-        const result = await api<{ path: string }>('POST', agentPath(agent.id) + '/files', { name: file.name, data })
-        onAttach(result.path)
+    for (const file of selection) {
+      if (controller.signal.aborted) return
+      if (!file.size || file.size > 32 * 1024 * 1024) { toast.error('文件不能为空或超过 32 MiB'); continue }
+      const report = (n: number) => setProgress(file.name + ' · ' + n + '%')
+      report(0)
+      try {
+        const path = await postFile(fileUrl(agent.id, conversation), file, report, controller.signal)
+        if (!controller.signal.aborted) onAttach(path)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        toast.error(errorText(err))
+        setFailures(prev => [...prev, file])
       }
-    } catch (e) { toast.error(errorText(e)) }
-    finally { onBusy(false) }
+    }
+    active.current = null
+    setProgress('')
+    onBusy(false)
   }
+  useEffect(() => {
+    receive.current = upload
+    return () => { receive.current = null }
+  })
   return <>
     <Input ref={input} type="file" multiple className="hidden" aria-label="选择附件" onChange={event => void upload(event.target.files)} />
-    <Button type="button" variant="ghost" size="icon-sm" disabled={disabled} aria-label="添加附件"
-      title="上传到助手工作目录，单个文件不超过 32 MiB" onClick={() => input.current?.click()}><Paperclip /></Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" disabled={disabled} aria-label="添加附件和更多操作" title="更多操作"><Plus /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top">
+        <DropdownMenuItem onSelect={() => input.current?.click()}><Paperclip />添加文件</DropdownMenuItem>
+        <DropdownMenuItem disabled={!catalog?.compact || compactDisabled} onSelect={onCompact}><Shrink />压缩上下文</DropdownMenuItem>
+        {!catalog?.compact && <p className="text-xs text-muted-foreground">当前助手未提供压缩命令</p>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {progress && <span role="status" title={progress} className="max-w-36 truncate text-xs">{progress}</span>}
+    {!!failures.length && <>
+      <Button type="button" size="xs" variant="outline" disabled={disabled} title={failures.map(file => file.name).join('、')}
+        onClick={() => { setFailures([]); void upload(failures) }}>重试 {failures.length} 项</Button>
+      <Button type="button" size="xs" variant="ghost" disabled={disabled} onClick={() => setFailures([])}>移除</Button>
+    </>}
   </>
+}
+
+export function ContextRing({ usage }: { usage: { used: number; size: number } }) {
+  const pct = Math.round(usage.used / usage.size * 100)
+  const label = '上下文已用 ' + pct + '% · ' + usage.used.toLocaleString() + ' / ' + usage.size.toLocaleString() + ' tokens'
+  return <span role="img" aria-label={label} title={label} className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5 -rotate-90" fill="none" strokeWidth="3">
+      <circle cx="12" cy="12" r="9" stroke="var(--border)" />
+      <circle cx="12" cy="12" r="9" pathLength="100" strokeDasharray={Math.min(100,pct) + ' 100'} stroke="currentColor" />
+    </svg>{pct}%
+  </span>
 }

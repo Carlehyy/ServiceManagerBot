@@ -31,7 +31,7 @@ export function joinMessagePages(left: Page, right: Page, direction: 'before' | 
 }
 
 /** ConversationView 按会话 ID 挂载。实时页继续处理增量事件，历史页只负责阅读。 */
-export function useMessageWindow(id: string | undefined, live: Page, viewportRef: RefObject<HTMLDivElement | null>) {
+export function useMessageWindow(id: string | undefined, live: Page, viewportRef: RefObject<HTMLDivElement | null>, jump?: { id: string }) {
   const [history, setHistory] = useState<Page>()
   const [loading, setLoading] = useState<'before' | 'after'>()
   const pending = useRef<AbortController | null>(null)
@@ -52,7 +52,45 @@ export function useMessageWindow(id: string | undefined, live: Page, viewportRef
     anchor.current = null
   }, [history, viewportRef])
 
+  const [hit, setHit] = useState<{ id: string }>()
+  useEffect(() => {
+    if (!jump || !id) return
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    intent.current = 0
+    setLoading('before')
+    void listDigitalEmployeeMessages(id, controller.signal, { around: jump.id }).then(result => {
+      if (controller.signal.aborted) return
+      setHistory({ messages: result.messages, askHistory: result.askHistory ?? [],
+        hasOlder: !!result.hasOlder, hasNewer: !!result.hasNewer })
+      setHit(jump)
+    }).catch(() => {
+      if (!controller.signal.aborted) toast.error('原消息不可用，请刷新会话后重试')
+    }).finally(() => {
+      if (pending.current === controller) {
+        pending.current = null
+        setLoading(undefined)
+      }
+    })
+    return () => controller.abort()
+  }, [jump, id])
+
+  useLayoutEffect(() => {
+    if (!hit) return
+    const frame = requestAnimationFrame(() => {
+      const viewport = viewportRef.current
+      if (!viewport) return
+      const item = Array.from(viewport.querySelectorAll<HTMLElement>('[data-history-id]')).find(node => node.dataset.historyId === hit.id)
+      if (!item) return
+      viewport.scrollTop += item.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 16
+    })
+    const timer = window.setTimeout(() => setHit(undefined), 4000)
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer) }
+  }, [hit, viewportRef])
+
   const latest = () => {
+    setHit(undefined)
     pending.current?.abort()
     pending.current = null
     setLoading(undefined)
@@ -104,7 +142,9 @@ export function useMessageWindow(id: string | undefined, live: Page, viewportRef
     // 刻度跳转或内容重排也会触发 scroll，只响应近期的主动翻阅。
     if (!viewport || performance.now() - lastInput.current > 700) return
     if (intent.current < 0 && viewport.scrollTop < 160) void load('before')
-    if (intent.current > 0 && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 160) void load('after')
+    const remaining = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+    if (intent.current > 0 && history && !page.hasNewer && remaining <= 2 && !pending.current) latest()
+    else if (intent.current > 0 && remaining < 160) void load('after')
   }
   const move = (delta: number) => {
     lastInput.current = performance.now()
@@ -112,7 +152,7 @@ export function useMessageWindow(id: string | undefined, live: Page, viewportRef
     checkEdge()
   }
   return {
-    ...page, loading, latest, browsing: !!history,
+    ...page, hit: hit?.id, loading, latest, browsing: !!history,
     events: {
       onWheel: (event: React.WheelEvent) => move(event.deltaY),
       onTouchStart: (event: React.TouchEvent) => { touchY.current = event.touches[0].clientY },

@@ -1,7 +1,7 @@
 import { saveOffice } from "./workspace-save.js"
 import { workspaceGit } from "./workspace-git.js"
 import { constants } from "node:fs"
-import { lstat, mkdir, open, readdir, realpath } from "node:fs/promises"
+import { lstat, mkdir, open, opendir, readdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { DAEMON_RPC_ERROR, type WorkspaceRequest, type WorkspaceResult } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { RpcError } from "./rpc.js"
@@ -48,7 +48,27 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
         if (git === "D" && validPart(name) && !existing.has(name)) items.push({ name, directory: false, git, deleted: true })
       }
       items.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
-      return { canEdit: root !== path.parse(root).root, entries: items.slice(p.offset, p.offset + 100), more: p.offset + 100 < items.length }
+      // Keep archive traversal strict. For the browser, paginate accessible entries
+      // rather than leaking denied names or skipping the next page after filtering.
+      if (p.skipGit) return { entries: items.slice(p.offset,p.offset + 100), more: p.offset + 100 < items.length }
+      const visible: typeof items = []
+      for (let i = 0; i < items.length && visible.length <= p.offset + 100; i += 16) {
+        const batch = items.slice(i,i+16)
+        const readable = await Promise.all(batch.map(async entry => {
+          if (entry.deleted) return true
+          const child = path.join(file,entry.name)
+          try {
+            const stat = await lstat(child)
+            if (stat.isSymbolicLink() || await realpath(child) !== child) return false
+            if (entry.directory && stat.isDirectory()) await (await opendir(child)).close()
+            else if (stat.isFile() && stat.nlink === 1) await (await open(child,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))).close()
+            else return false
+            return true
+          } catch { return false }
+        }))
+        visible.push(...batch.filter((_,index) => readable[index]))
+      }
+      return { canEdit: root !== path.parse(root).root, entries: visible.slice(p.offset,p.offset+100), more: visible.length > p.offset + 100 }
     }
     if (!parts.length || (!writing && p.action !== "read")) throw Error()
     if (!writing && !(await lstat(file)).isFile()) throw Error()

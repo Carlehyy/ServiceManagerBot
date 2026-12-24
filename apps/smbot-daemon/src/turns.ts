@@ -257,6 +257,7 @@ export class TurnRunner {
         signal.throwIfAborted()
         if (!checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
       }
+      if (frame.text === "/compact") throw new AcpError("compact_unavailable")
       restoring = false
       authorize()
       state.bound = true
@@ -340,8 +341,18 @@ export class TurnRunner {
           return
         }
       }
+      if (frame.thought) await connection.applyThought(job.session, frame.thought, signal)
+      if (frame.text === "/compact") {
+        if (!native && history) throw new AcpError("compact_unavailable")
+        await connection.requireCompact()
+        history = ""
+      }
       this.save(state)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
+        onSteps: frame.reportSteps ? steps => {
+          state.steps = steps
+          progress()
+        } : undefined,
         onText: (text) => {
           if (frame.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(text)) return
           state.text = text
@@ -357,6 +368,7 @@ export class TurnRunner {
         },
       })
       signal.throwIfAborted()
+      state.usage = connection.usage
       if (result.stopReason === "cancelled") throw new AcpError(ACP_ERROR.ABORTED)
       if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) throw new AcpError("incomplete")
       if (

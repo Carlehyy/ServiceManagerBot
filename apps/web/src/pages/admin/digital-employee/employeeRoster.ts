@@ -35,6 +35,7 @@ export interface EmployeeRosterItem {
   unread: DigitalEmployeeConversation[]
   waiting?: DigitalEmployeeConversation
   running: boolean
+  latestReply?: DigitalEmployeeConversation
   recent?: DigitalEmployeeConversation
 }
 
@@ -49,12 +50,15 @@ function buildItem(agent: DigitalEmployeeAgent, conversations: DigitalEmployeeCo
   // 服务端已按最近活动排好；这里再排一次，不依赖调用方传入的顺序。
   const history = [...conversations].sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
   const unread = history.filter(item => hasUnread(item, positions))
+    .sort((a, b) => (b.replyAt ?? 0) - (a.replyAt ?? 0))
   return {
     agent,
     conversations: history,
     unread,
     waiting: history.find(item => item.status === 'waiting_input'),
     running: history.some(item => item.status === 'running'),
+    latestReply: history.reduce<DigitalEmployeeConversation | undefined>((best, c) =>
+      (c.replyAt ?? 0) > (best?.replyAt ?? 0) ? c : best, undefined),
     recent: history[0],
   }
 }
@@ -74,7 +78,7 @@ export function employeeRoster(agents: DigitalEmployeeAgent[], conversations: Di
     else byAgent.set(item.agentId, [item])
   }
   const compare = (left: EmployeeRosterItem, right: EmployeeRosterItem) =>
-    rosterRank(left) - rosterRank(right)
+    Number(!!right.agent.pinned) - Number(!!left.agent.pinned) || rosterRank(left) - rosterRank(right)
     || (right.recent?.updatedAt ?? 0) - (left.recent?.updatedAt ?? 0)
     || left.agent.name.localeCompare(right.agent.name, 'zh-CN')
     || left.agent.id.localeCompare(right.agent.id)
@@ -105,14 +109,9 @@ export interface EmployeeRosterMatch {
  */
 export function matchEmployeeRosterItem(item: EmployeeRosterItem, query: string, unreadOnly: boolean): EmployeeRosterMatch | null {
   const term = query.trim().toLowerCase()
-  if (!term) {
+  if (!term || item.agent.name.toLowerCase().includes(term)) {
     if (unreadOnly && !item.unread.length) return null
-    return { item, target: rosterTarget(item, unreadOnly), matched: false }
-  }
-  // 助手名命中就保留这一行（哪怕它还没有会话，也能从这里开始第一段对话），名下的会话全部留着。
-  if (item.agent.name.toLowerCase().includes(term)) {
-    if (unreadOnly && !item.unread.length) return null
-    return { item, target: rosterTarget(item, unreadOnly), matched: false }
+    return { item, target: item.unread[0] ?? item.latestReply ?? rosterTarget(item, unreadOnly), matched: false }
   }
   const matched = (unreadOnly ? item.unread : item.conversations).filter(conversation => matchesEmployeeConversation(conversation, term))
   if (!matched.length) return null

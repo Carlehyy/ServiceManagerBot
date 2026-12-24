@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { hotkeysCoreFeature, syncDataLoaderFeature } from '@headless-tree/core'
 import { useTree } from '@headless-tree/react'
-import { ArrowRight, ArrowUp, Download, Folder, FolderOpen, FolderRoot, RefreshCw } from 'lucide-react'
+import { ArrowRight, ArrowUp, Download, Folder, FolderOpen, FolderRoot, Copy, FolderCheck } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
 import { toast } from 'sonner'
 import { Badge } from '@/components/reui/badge'
 import { FileType, getFileType } from '@/components/reui/file-type'
@@ -10,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Skeleton } from '@/components/ui/skeleton'
-import { workspaceRead } from './workspaceRead'
+import { pollDirectory, workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 import { FilePreview } from './FilePreview'
@@ -25,7 +26,7 @@ type Row = Entry & { action?: () => void }
 const root = '/'
 const child = (path: string, name: string) => path === root ? name : path + '/' + name
 
-export function EmployeeFiles({ agent, revision, status, visible }: { visible: boolean; agent: DigitalEmployeeAgent; revision: number; status?: string | null }) {
+export function EmployeeFiles({ agent, revision, status, visible, conversationId, choose }: { conversationId?: string; choose?: (path: string) => void; visible: boolean; agent: DigitalEmployeeAgent; revision: number; status?: string | null }) {
   const [directory, setDirectory] = useState('')
   const [address, setAddress] = useState<string>()
   const [tick, setTick] = useState(0)
@@ -40,18 +41,15 @@ export function EmployeeFiles({ agent, revision, status, visible }: { visible: b
   useEffect(() => {
     if (!visible) return
     const onFocus = () => { if (!document.hidden) refresh() }
-    const timer = window.setInterval(onFocus, 15000)
     window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onFocus)
     return () => {
-      window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onFocus)
     }
   }, [refresh, visible])
   const onPage = useCallback((page: Page) => {
-    if (page.missing && page.parent) {
-      setAddress(undefined)
+    if (page.missing && page.parent && page.parent !== page.current) {
       setDirectory(page.parent)
       setLocation(undefined)
       toast.info('目录已不存在，已返回上级目录', { id: 'workspace-parent' })
@@ -60,24 +58,21 @@ export function EmployeeFiles({ agent, revision, status, visible }: { visible: b
   if (agent.shared || agent.enabled === false) return <p className="p-3 text-sm text-muted-foreground">仅助手所有者可在启用后浏览文件。</p>
   const value = address ?? location?.current ?? directory
   const base = DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(agent.id) + '/files?' +
+    (conversationId ? new URLSearchParams({ conversationId }) + '&' : '') +
     (directory ? new URLSearchParams({ directory }) + '&' : '')
   return <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
-    <div className="flex items-center gap-1">
-      <Button variant="ghost" size="icon-sm" disabled={!location?.parent} aria-label="上一级" title="上一级"
-        onClick={() => navigate(location!.parent!)}><ArrowUp /></Button>
-      <Button variant="ghost" size="sm" onClick={() => navigate('')}><FolderRoot />回到工作目录</Button>
-      <Button variant="ghost" className="ml-auto" size="icon-sm" aria-label="刷新文件" title="刷新文件" onClick={refresh}><RefreshCw /></Button>
-    </div>
     <form className="flex items-center gap-1" onSubmit={event => { event.preventDefault(); navigate(value) }}>
       <Input className="min-w-0 flex-1" aria-label="目标电脑目录" placeholder="输入绝对路径" title={value}
         value={value} onChange={event => setAddress(event.target.value)} onFocus={event => event.target.select()} />
-      <Button variant="outline" type="submit" size="icon-sm" aria-label="前往目录" title="前往目录"><ArrowRight /></Button>
+      <Button variant="outline" type="submit" size="icon" aria-label="访问此路径" title="访问此路径"><ArrowRight /></Button>
+      <Button type="button" variant="ghost" size="icon" title="回到工作目录" aria-label="回到工作目录" onClick={() => navigate('')}><FolderRoot /></Button>
+      <Button type="button" variant="ghost" size="icon" disabled={!location?.parent} aria-label="上一级" title="上一级" onClick={() => navigate(location!.parent!)}><ArrowUp /></Button>
     </form>
-    <FileTree visible={visible} key={base} base={base} revision={[tick, revision, status].join(':')} onPage={onPage} />
+    <FileTree choose={choose} visible={visible} key={base} base={base} revision={[tick, revision, status].join(':')} onPage={onPage} />
   </div>
 }
 
-function FileTree({ base, revision, onPage, visible }: { visible: boolean; base: string; revision: string; onPage: (page: Page) => void }) {
+function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:string) => void; visible: boolean; base: string; revision: string; onPage: (page: Page) => void }) {
   const [pages, setPages] = useState(new Map<string, Page>())
   const [limits, setLimits] = useState(new Map<string, { limit: number; retry: number }>())
   const [preview, setPreview] = useState<{ path: string; edit: boolean }>()
@@ -86,8 +81,19 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
     if (path === root && !page.error) onPage(page)
     setPages(prev => {
       const next = new Map(prev)
-      const old = prev.get(path)
-      next.set(path, page.error && old && !page.missing ? { ...old, error: page.error } : page)
+      // Drop vanished subtrees before a name can be reused.
+      const existing = new Set(page.entries.filter(e => e.directory && !e.deleted).map(e => e.name))
+      const prefix = path === root ? '' : path + '/'
+      for (const key of next.keys()) {
+        if (key !== root && key !== path && key.startsWith(prefix) && !existing.has(key.slice(prefix.length).split('/')[0]))
+          next.delete(key)
+      }
+      // Deleted children can reappear with the same name on a later parent refresh.
+      for (const entry of page.entries) {
+        const id = child(path, entry.name)
+        if (next.get(id)?.missing) next.delete(id)
+      }
+      next.set(path, page)
       return next
     })
   }, [onPage])
@@ -95,15 +101,15 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
     const rows = new Map<string, Row>()
     const children = new Map<string, string[]>()
     for (const [path, page] of pages) {
-      const ids = page.entries.map(entry => {
+      const ids = page.entries.filter(entry => !entry.deleted && !pages.get(child(path, entry.name))?.missing).map(entry => {
         const id = child(path, entry.name)
         rows.set(id, entry)
         return id
       })
-      if (page.error || page.more || !ids.length) {
+      if (page.error || page.more) {
         const id = path + '//action'
         ids.push(id)
-        rows.set(id, { name: page.error ? page.error + ' · 重试' : page.more ? '加载更多' : '目录为空 · 刷新',
+        rows.set(id, { name: page.error ? '重试读取' : '加载更多',
           directory: false, action: () => setLimits(prev => new Map(prev).set(path, {
             limit: page.more && !page.error ? page.entries.length + 100 : prev.get(path)?.limit ?? 100,
             retry: (prev.get(path)?.retry ?? 0) + 1,
@@ -159,6 +165,9 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
         const entry = rows.get(path)
         if (!entry) return null
         const { name, directory, git, action, deleted } = entry
+        const current = pages.get(root)?.current ?? ''
+        const separator = current.startsWith('/') ? '/' : '\\'
+        const absolute = current.replace(/[\\/]$/, '') + separator + path.split('/').join(separator)
         const row = (
           <TreeItem item={item} aria-disabled={deleted} className="min-w-0 w-full text-left" title={action ? name : path}>
             <TreeItemLabel className="gap-2 bg-transparent">
@@ -173,6 +182,8 @@ function FileTree({ base, revision, onPage, visible }: { visible: boolean; base:
           {directory ? <ContextMenu>
             <ContextMenuTrigger asChild><div>{row}</div></ContextMenuTrigger>
             <ContextMenuContent>
+              <ContextMenuItem disabled={!choose} onSelect={() => choose?.(absolute)}><FolderCheck />设为工作目录</ContextMenuItem>
+              <ContextMenuItem onSelect={() => void copyText(absolute).then(ok => toast(ok ? '路径已复制' : '复制失败'))}><Copy />复制路径</ContextMenuItem>
               <ContextMenuItem disabled={!!packing} onSelect={() => void archive(path, name)}>
                 <Download />{packing === path ? '正在打包…' : '下载 ZIP'}
               </ContextMenuItem>
@@ -190,13 +201,12 @@ function DirectoryLoader({ base, path, limit, revision, update }: {
   base: string; path: string; limit: number; revision: string; update: (path: string, page: Page) => void
 }) {
   useEffect(() => {
-    const controller = new AbortController()
-    const load = async () => {
+    return pollDirectory(async signal => {
       const entries: Entry[] = []
       while (true) {
         const query = new URLSearchParams({ path: path === root ? '' : path, offset: String(entries.length) })
-        const page: Page = await (await workspaceRead(base + query, controller.signal)).json()
-        if (controller.signal.aborted) return
+        const page: Page = await (await workspaceRead(base + query, signal)).json()
+        if (signal.aborted) return
         if (page.missing) {
           update(path, { ...page, entries: [], more: false, error: page.parent && path === root ? undefined : '目录已不存在' })
           return
@@ -207,11 +217,10 @@ function DirectoryLoader({ base, path, limit, revision, update }: {
           return
         }
       }
-    }
-    void load().catch(error => {
-      if (!controller.signal.aborted) update(path, { current: '', parent: null, entries: [], more: false, error: error.message || '加载失败' })
+    }, error => {
+      update(path, { current: '', parent: null, entries: [], more: false,
+        error: error instanceof Error ? error.message : '加载失败' })
     })
-    return () => controller.abort()
   }, [base, path, limit, revision, update])
   return null
 }

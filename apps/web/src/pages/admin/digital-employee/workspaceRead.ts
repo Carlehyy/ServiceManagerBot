@@ -35,3 +35,21 @@ export async function workspaceRead(url: string, signal?: AbortSignal): Promise<
   }
   throw Error('工作空间连接暂时不可用，请稍后重试')
 }
+
+/** One outstanding read per expanded directory. The caller handles failures in its own row. */
+export function pollDirectory(read: (signal: AbortSignal) => Promise<void>, failed: (error: unknown) => void) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const poll = async () => {
+    if (document.hidden || signal.aborted) return
+    try { await read(signal) }
+    catch (error) { if (!signal.aborted) failed(error) }
+    if (!signal.aborted) timer = setTimeout(poll, 15000)
+  }
+  void poll()
+  return () => {
+    controller.abort()
+    clearTimeout(timer)
+  }
+}

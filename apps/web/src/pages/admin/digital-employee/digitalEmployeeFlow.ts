@@ -332,12 +332,12 @@ function transcriptStamp(seconds: number): string {
  * 助手回答前被问过的问题连答案一起带上。运行中的回复、失败的占位文案和中断提示不是助手说过的话，不带；
  * 没有任何可带的正文时返回空串。
  */
-export function buildConversationTranscript(
+export function conversationBlocks(
   conversation: { title: string },
   agent: { name: string } | null,
   messages: readonly DigitalEmployeeMessage[],
   askHistory: readonly DigitalEmployeeAsk[] = [],
-): string {
+): string[] {
   const stamp = (seconds: number) => (transcriptStamp(seconds) ? `[${transcriptStamp(seconds)}] ` : '')
   const blocks: string[] = []
   for (const message of messages) {
@@ -361,6 +361,10 @@ export function buildConversationTranscript(
     ]
     blocks.push(lines.join('\n'))
   }
-  if (!blocks.length) return ''
-  return [`# ${agent?.name ?? '助手'} · ${conversation.title.trim() || '新会话'}`, ...blocks].join('\n\n')
+  if (!blocks.length) return []
+  return [`# ${agent?.name ?? '助手'} · ${conversation.title.trim() || '新会话'}`, ...blocks]
+}
+
+export function buildConversationTranscript(...args: Parameters<typeof conversationBlocks>): string {
+  return conversationBlocks(...args).join('\n\n')
 }

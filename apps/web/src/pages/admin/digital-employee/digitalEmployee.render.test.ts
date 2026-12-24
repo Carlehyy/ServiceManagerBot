@@ -1,3 +1,6 @@
+import { branchRows } from './EmployeeBranches'
+import { printBlocks } from './employeePdfBlocks'
+import { EmployeeMarkdown } from './EmployeeMarkdown'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -127,10 +130,10 @@ describe('数字员工页面静态结构', () => {
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(html).not.toContain('没有匹配的助手或会话')
-    expect(html).toContain('aria-label="刷新名册"')
+    expect(html).toContain('aria-label="新增助手"')
   })
 
-  it('精简名册为读屏保留无历史说明，不把技术 preset 当作助手简介', () => {
+  it('名册显示无历史说明，不把技术 preset 当作助手简介', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'a1', name: '同名助手', description: 'zcode' }, { id: 'a2', name: '同名助手', description: 'zcode' }],
       conversations: [], selectedAgentId: 'a1', loading: false, error: null,
@@ -138,7 +141,7 @@ describe('数字员工页面静态结构', () => {
     }))
     expect(html.match(/尚未开始会话/g)).toHaveLength(2)
     expect(html).not.toContain('>zcode<')
-    expect(html.match(/class="sr-only">尚未开始会话<\/span>/g)).toHaveLength(2)
+    expect(html).not.toContain('class="sr-only">尚未开始会话')
   })
 
   it('上手清单在电脑接入未开通时指向平台部署负责人，不把人支去「联系管理员」；已有可用共享助手时不再提开通', () => {
@@ -327,6 +330,19 @@ describe('对话区', () => {
     answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
     onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
   }
+  it('引用与提问分开呈现，普通 Markdown 引用仍可编辑', () => {
+    const render = (draft: string) => renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: conversations[0], messages: [user, reply], asks: [], askHistory: [], notice: null, draft,
+    }))
+    const html = render('> 引用 · 小助手\n> 第一段\n> 第二段\n\n继续提问')
+    expect(html).toContain('取消引用')
+    expect(html).toContain('第二段')
+    expect(html).toContain('>继续提问</textarea>')
+    const ordinary = render('> 普通文本\n\n继续提问')
+    expect(ordinary).not.toContain('取消引用')
+    expect(ordinary).toContain('&gt; 普通文本')
+  })
+
   it('OpenBot 可直接新建会话，不显示 ACP 模型和工作目录附件控件', () => {
     const renderAgent = (description: string) => renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [], asks: [], notice: null, askHistory: [], draft: '',
@@ -347,13 +363,14 @@ describe('对话区', () => {
     expect(html).toContain('data-slot="bubble" data-variant="default" data-align="end"')
     expect(html).toContain('data-slot="bubble" data-variant="muted" data-align="start"')
     expect(html).toContain('max-w-[92%] sm:max-w-[80%]')
-    expect(html).not.toContain('data-slot="message-avatar"')
+    expect(html).toContain('employee-avatar')
     expect(themeSource).toContain('--color-outgoing:')
     expect(themeSource).toContain('@apply bg-outgoing text-outgoing-foreground')
     expect(html).toContain('帮我写个脚本')
     expect(html).toContain('<strong')
     expect(html).toContain('<pre')
-    expect(html).toContain('echo hi')
+    expect(html).toContain('hljs')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('echo hi')
     expect(html).toContain('aria-label="复制这条回复"')
     expect(html).toContain('data-slot="message-scroller-button"')
     expect(html).toContain('回到最新消息')
@@ -431,7 +448,7 @@ describe('对话区', () => {
     expect(header).toContain('>共享</span>')
     expect(header.match(/data-slot="badge"/g)).toHaveLength(2)
     expect(header).not.toContain('整理材料')
-    expect(header).not.toContain('@max-[640px]:flex-col')
+    expect(header).not.toContain('@max-[560px]:flex-col')
   })
 
   it('有会话时顶栏提供「会话操作」菜单入口；没有会话或没传操作时不出现', () => {
@@ -525,7 +542,29 @@ describe('对话区', () => {
     expect(done).toContain('等待发送')
   })
 
-  it('已完成的回复不显示接续说明和耗时', () => {
+  it('富文本保留排版，移除脚本和事件，远程图片不自动加载', () => {
+    const text = '<p><strong onclick="bad()">重要</strong><br><em>提示</em></p>' +
+      '<script>bad()</script><img src="https://example.org/p.png" onerror="bad()">'
+    const html = renderToStaticMarkup(createElement(EmployeeMarkdown, { text }))
+    expect(html).toContain('<strong>重要</strong>')
+    expect(html).toContain('<em>提示</em>')
+    expect(html).not.toMatch(/bad\(\)|<img|<script/)
+  })
+
+  it('回复显示服务端耗时，只有真实用量显示圆环', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: { ...conversations[0], usage: { used: 250, size: 1000 } },
+      messages: [user, { ...reply, elapsedMs: 83000, text: '- 一级\n  - 二级\n\n[下载](结果.md)' }],
+      asks: [], notice: null, askHistory: [], draft: '',
+    }))
+    expect(html).toContain('用时 1 分 23 秒')
+    expect(html).toContain('上下文已用 25%')
+    expect(html.match(/<ul/g)).toHaveLength(2)
+    expect(html).toContain('预览 结果.md')
+    expect(html).toContain('conversationId=c1')
+  })
+
+  it('旧记录没有计时数据时不显示耗时', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '',
       continuations: { a1: '已为助手接续此前 6 轮对话的上下文' },
@@ -551,7 +590,7 @@ describe('对话区', () => {
     expect(html).toContain('>新建会话</span>')
     expect(html).toContain('@min-[400px]:inline')
     expect(html).toContain('@min-[560px]:inline')
-    expect(html).not.toContain('@max-[640px]:flex-col')
+    expect(html).not.toContain('@max-[560px]:flex-col')
     expect(html.match(/data-size="icon-lg"/g)?.length).toBeGreaterThanOrEqual(1)
     expect(html).not.toContain('max-w-3xl')
     // 顶栏里不再重复一份历史会话弹层：会话列表在名册里按助手展开。
@@ -601,10 +640,10 @@ describe('对话区', () => {
       }))
       const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
       expect(header).toContain(`>${item.label}</span>`)
-      expect(header).toContain('@max-[640px]:h-auto')
-      expect(header).toContain('@max-[640px]:flex-col')
-      expect(header).toContain('@max-[640px]:flex-none')
-      expect(header).toContain('@max-[640px]:self-end')
+      expect(header).toContain('@max-[560px]:h-auto')
+      expect(header).toContain('@max-[560px]:flex-col')
+      expect(header).toContain('@max-[560px]:flex-none')
+      expect(header).toContain('@max-[560px]:self-end')
       for (const label of ['返回助手列表', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
       // 助手自己有问题（离线、停用）时顶栏只报这一件事，不再叠加会话状态。
       if (item.label === '离线' || item.label === '已停用') expect(header).not.toContain('等待回答')
@@ -864,4 +903,23 @@ describe('授权提示', () => {
     expect(html).toContain('正在思考…')
     expect(html).toContain('已按安全设置自动拒绝（共 2 次）')
   })
+})
+
+it('分支按父子关系展开，隔离不相关会话和循环数据', () => {
+  const root = conversations[0]
+  const child = { ...root, id: 'b', parentId: root.id }
+  const leaf = { ...root, id: 'c', parentId: child.id }
+  expect(branchRows([...conversations, leaf, child], child).map(r => [r.item.id, r.depth])).toEqual([
+    ['c1', 0], ['b', 1], ['c', 2],
+  ])
+  expect(branchRows([child, { ...root, parentId: 'b' }], child)).toHaveLength(2)
+})
+
+it('PDF 保留行内内容、嵌套编号、表格单元格和代码，忽略主动内容', () => {
+  const items = printBlocks('## 进展\n\n1. 完成 **项目一** 的核对\n   - 已通过\n\n| 项目 | 数量 |\n|---|---|\n|A|10|\n\n~~~ts\nlet x = 1\n~~~\n\n<script>private</script>')
+  expect(items).toMatchObject([
+    { kind: 'heading', text: '进展' }, { kind: 'text', text: '1. 完成 项目一 的核对' },
+    { kind: 'text', text: '• 已通过', depth: 2 }, { kind: 'table', rows: [['项目','数量'],['A','10']] },
+    { kind: 'code', text: 'let x = 1' },
+  ])
 })

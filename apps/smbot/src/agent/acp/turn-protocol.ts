@@ -1,3 +1,4 @@
+import { employeeSteps } from "./employee-steps.js"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { ACP_ELICITATION_MAX_FIELDS, ACP_ELICITATION_MAX_OPTIONS, ACP_MAX_REPLY_CHARS } from "./stdio.js"
@@ -48,6 +49,8 @@ export const turnCommand = z.discriminatedUnion("t", [
     deadline: seq,
     cwd: z.string().max(4096),
     preset: z.string().max(64),
+    reportSteps: z.literal(true).optional(),
+    thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
     model: z.string().max(200).optional(),
     text: z.string().max(13000),
     history: z.string().max(24000),
@@ -67,6 +70,8 @@ export const turnState = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),
+  steps: employeeSteps.optional(),
+  usage: z.object({ used: seq, size: z.int().positive() }).optional(),
   bound: z.boolean().optional(),
   desktop: z.literal(true).optional(),
   denials: seq.optional(),

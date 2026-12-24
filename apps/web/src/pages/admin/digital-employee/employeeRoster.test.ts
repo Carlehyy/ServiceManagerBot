@@ -97,10 +97,10 @@ describe('名册检索', () => {
   const positions = { recent: 'r3', waiting: 'r2', unread: '' }
   const item = () => employeeRoster([agent('writer', '写作助手')], conversations, positions).active[0]!
 
-  it('助手名命中时保留它的全部会话，并依次打开待答、未读和最近会话', () => {
+  it('助手名命中时保留它的全部会话，并优先打开未读会话', () => {
     const byName = matchEmployeeRosterItem(item(), ' 写作 ', false)
     expect(byName?.matched).toBe(false)
-    expect(byName?.target?.id).toBe('waiting')
+    expect(byName?.target?.id).toBe('unread')
     expect(byName?.item.conversations).toHaveLength(3)
     expect(matchEmployeeRosterItem(item(), '', true)?.target?.id).toBe('unread')
 
@@ -185,4 +185,15 @@ it('灵动岛隐藏停用助手及其会话，保留离线电脑和共享助手�
   expect(islandRoster([]).agents).toEqual([])
   expect(islandRoster([{ ...agents[0], enabled: true }]).includesConversation(items[0])).toBe(true)
   expect(employeeRoster(agents, items, {}).disabled).toHaveLength(2)
+})
+
+it('已读回复更晚时仍优先进入最新未读，助手固定优先于活动状态', () => {
+  const items = employeeRoster([agent('a'),agent('p','固定',{pinned:true})], [
+    conversation('most-recent','a',99,{replyAt:90,lastReplyId:'known'}),
+    conversation('unread','a',70,{replyAt:70,manualUnread:'explicit'}),
+    conversation('older','a',80,{replyAt:50,lastReplyId:'unknown'}),
+  ], {'most-recent':'known'}).active
+  expect(items[0]?.agent.id).toBe('p')
+  expect(items[1]?.latestReply?.replyAt).toBe(90)
+  expect(matchEmployeeRosterItem(items[1]!, '', false)?.target?.id).toBe('unread')
 })

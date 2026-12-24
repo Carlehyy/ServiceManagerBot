@@ -22,7 +22,7 @@ type Ticket = PendingTurn & {
 // Neither identifies a conversation. The native session id never leaves the computer.
 export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string {
   return nativeTurnScope(
-    c.id, c.ownerId, agent.ownerId, agent.id, agent.host.id, agent.nodeGeneration, agent.profile.preset, agent.profile.cwd,
+    c.id, c.ownerId, agent.ownerId, agent.id, agent.host.id, agent.nodeGeneration, agent.profile.preset, c.ownerId === agent.ownerId && c.cwd || agent.profile.cwd,
   )
 }
 
@@ -53,11 +53,17 @@ export class EmployeeTurns {
     this.timer.unref()
   }
 
+  controls(agent: ManagedAgent) {
+    const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
+    const hello = node && this.hub.nodeStatus(node.nodeId).hello
+    return !hello?.turns || !!hello.sessionControls
+  }
+
   target(c: EmployeeConversation, agent: ManagedAgent) {
     const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
     if (!node || !this.hub.nodeStatus(node.nodeId).hello?.turns) return
     const plan = planSession(
-      c.model && c.ownerId === agent.ownerId ? { ...agent.profile, model: c.model } : agent.profile,
+      c.ownerId === agent.ownerId ? { ...agent.profile, cwd: c.cwd ?? agent.profile.cwd, model: c.model ?? agent.profile.model } : agent.profile,
       agent.host,
     )
     if (!plan) return
@@ -79,6 +85,7 @@ export class EmployeeTurns {
       agent.offline ||
       (agent.ownerId !== c.ownerId && !agent.profile.shared) ||
       agent.host.ownerId !== agent.ownerId ||
+      (c.cwd && !this.store.sameHost(c.id,agent.host.id)) ||
       turnScope(c, agent) !== row.scope
     )
       return
@@ -122,10 +129,13 @@ export class EmployeeTurns {
       }
     if (start) {
       const current = this.current(ticket)
+      if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }
-      if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
+      if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
+        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
+      else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
       else if (!current || !this.hub.sendTurn(row.nodeId, start))
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
@@ -172,7 +182,8 @@ export class EmployeeTurns {
       return
     }
     if (ticket.nodeId !== nodeId || scope !== ticket.scope) return
-    if (ticket.active.controller.signal.aborted || !this.current(ticket))
+    const current = this.current(ticket)
+    if (ticket.active.controller.signal.aborted || !current)
       return this.cancel(ticket, "账号、助手或电脑的授权已变化")
     const { conversationId, active } = ticket
     if (Date.now() > ticket.deadline + RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
@@ -185,8 +196,11 @@ export class EmployeeTurns {
       }
     }
     if (seq <= ticket.seq) return
+    if (state.steps?.length && current.agent.ownerId === current.c.ownerId)
+      this.store.appendSteps(conversationId, id, state.steps)
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
     if (status !== "running") {
+      if (status === "complete") this.store.usage(conversationId,state.usage)
       const complete = status === "complete" && !!text.trim()
       if (status === "interrupted" && text) this.store.appendPartial(conversationId, id, text)
       this.store.finishRun(

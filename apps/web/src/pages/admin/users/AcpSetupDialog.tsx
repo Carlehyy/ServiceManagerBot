@@ -1,3 +1,4 @@
+import { AvatarField, saveAvatar, type AvatarDraft } from '../digital-employee/EmployeeAvatar'
 import { supportsLocalConfig } from '../../../../../smbot/src/agent/acp/presets'
 import { OpenBotContext, OpenBotHost } from './OpenBotControls'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
@@ -348,6 +349,7 @@ export function AcpRevokeDialog({ name, pending, onCancel, onConfirm }: {
 
 export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
   const [mode, setMode] = useState<SetupProps['initialMode'] | 'inspect'>(initialMode)
+  const [avatar,setAvatar] = useState<AvatarDraft>()
   const managing = mode !== 'create'
   const inspecting = mode === 'inspect'
   const needsEnvironment = mode !== 'hosts'
@@ -525,6 +527,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
     const result = await save(hosts, [...profiles, next])
     if (result === 'success') {
       toast.success(`已新增「${next.name}」，默认停用，测试连接后可启用`)
+      await saveAvatar(next.id,avatar)
       onCreated?.()
       onClose()
     }
@@ -627,6 +630,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
       {/* 配对或安装对话框打开期间不提示，避免流程中途出现“列表可能已更新”的误导。 */}
       {!managing && !valid && hosts.length > 0 && !pairing && <Alert variant="warning"><AlertTitle>请选择电脑</AlertTitle><AlertDescription>电脑列表可能已更新，请重新选择后再检测。</AlertDescription></Alert>}
       {!managing && <FieldGroup>
+        <AvatarField value={avatar} change={setAvatar} disabled={disabled} />
         <Field><FieldLabel htmlFor="acp-create-name">助手名称</FieldLabel>
           <Input id="acp-create-name" maxLength={ACP_NAME_MAX} disabled={disabled || !host} placeholder={selected ? `例如：${selected.name} 开发助手` : '例如：代码复核助手'} value={name}
             onChange={event => { setName(event.target.value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />

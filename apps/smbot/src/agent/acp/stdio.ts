@@ -14,6 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
+import { stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
 
@@ -244,6 +245,7 @@ export type AcpElicitationReply = "ok" | "unknown" | "invalid"
 
 /** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
 export interface AcpPromptOptions {
+  onSteps?: (steps: EmployeeStep[]) => void
   onElicitation?: (request: AcpElicitationRequest) => void
   /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
   onText?: (text: string) => void
@@ -255,6 +257,7 @@ export interface AcpPromptOptions {
 }
 
 interface ActivePrompt {
+  onTool?: (update: Record<string, unknown>) => void
   sessionId: string
   text: string
   onElicitation?: (request: AcpElicitationRequest) => void
@@ -303,6 +306,16 @@ function codexFullAccessOption(result: unknown) {
   if (modes.length !== 1 || !isRecord(mode) || mode.type !== "select" || mode.category !== "mode" || !Array.isArray(mode.options)) return
   const options: unknown[] = mode.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
   return options.some(o => isRecord(o) && o.value === "agent-full-access") ? mode : undefined
+}
+
+export function thoughtOption(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.configOptions)) return
+  const item = result.configOptions.find(o => isRecord(o) && o.type === "select" && o.category === "thought_level")
+  const valid = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9_.:-]{1,100}$/.test(v)
+  if (!item || !valid(item.id) || /^(mode|permission|approval_policy|model)$/i.test(item.id) || !valid(item.currentValue) || !Array.isArray(item.options)) return
+  const options: unknown[] = item.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
+  const values = [...new Set(options.filter(isRecord).map(o => o.value).filter(valid))].slice(0,32)
+  if (values.includes(item.currentValue)) return { id: String(item.id), current: String(item.currentValue), values }
 }
 
 function validateSession(result: unknown) {
@@ -592,7 +605,28 @@ export class AcpConnection {
   private availableModels: string[] = []
   private fullAccessOption = false
   private commandSession?: string
-  private earlySkills?: { sessionId: string; names: string[] }
+  private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
+  initialThought?: ReturnType<typeof thoughtOption>
+  thought?: ReturnType<typeof thoughtOption>
+  compact = false
+  usage?: { used: number; size: number }
+
+  async applyThought(sessionId: string, value: string, signal: AbortSignal) {
+    const option = this.thought
+    if (this.commandSession !== sessionId || !option?.values.includes(value)) throw new AcpError("thought_unavailable")
+    if (option.current === value) return
+    await this.request("session/set_config_option", { sessionId, configId: option.id, value }, signal, result => {
+      const readback = thoughtOption(result)
+      if (readback?.id !== option.id || readback.current !== value) return null
+      this.thought = readback
+      return true
+    })
+  }
+
+  async requireCompact() {
+    await this.waitForSkills(500)
+    if (!this.compact) throw new AcpError("compact_unavailable")
+  }
   private notifySkills?: () => void
   async waitForSkills(ms: number): Promise<void> {
     if (this.reportedSkills) return
@@ -710,6 +744,8 @@ export class AcpConnection {
 
   private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void): Promise<string> {
     this.fullAccessOption = false
+    this.compact = false
+    this.usage = undefined
     this.commandSession = undefined
     this.earlySkills = undefined
     this.reportedSkills = undefined
@@ -722,14 +758,18 @@ export class AcpConnection {
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
-      if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId)
+      this.thought = thoughtOption(result)
+      if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId) {
         this.reportedSkills = this.earlySkills.names
+        this.compact = this.earlySkills.compact
+      }
       this.earlySkills = undefined
       return session
     })
     const { sessionId, configId, current, ids } = value
     bind?.(sessionId)
     this.availableModels = ids
+    this.initialThought = this.thought
     this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
     if (this.model && this.model !== current) {
       if (!ids.includes(this.model)) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
@@ -738,6 +778,7 @@ export class AcpConnection {
       await this.request(method, params, signal, result => {
         if (!isRecord(result)) return null
         if (!configId) return true // 旧版 set_model 只返回空对象，没有模型回读字段。
+        this.thought = thoughtOption(result)
         const selected = Array.isArray(result.configOptions) && result.configOptions.find(o => isRecord(o) && o.id === configId)
         return selected && selected.currentValue === this.model ? true : null
       })
@@ -779,20 +820,23 @@ export class AcpConnection {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const onElicitation = options?.onElicitation
+    const onSteps = options?.onSteps
     const onText = options?.onText
     const onPermissionDenied = options?.onPermissionDenied
     if (options !== undefined && (!isRecord(options)
       || (onElicitation !== undefined && typeof onElicitation !== "function")
+      || (onSteps !== undefined && typeof onSteps !== "function")
       || (onText !== undefined && typeof onText !== "function")
       || (onPermissionDenied !== undefined && typeof onPermissionDenied !== "function"))) {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
+    this.usage = undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
-      { sessionId, onElicitation, onText, onPermissionDenied },
+      { sessionId, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps) },
     )
     return { text: collected, stopReason: value }
   }
@@ -828,7 +872,7 @@ export class AcpConnection {
     params: Record<string, unknown>,
     signal: AbortSignal,
     validate: (result: unknown) => T | null,
-    promptTurn?: { sessionId: string; onElicitation?: (request: AcpElicitationRequest) => void; onText?: (text: string) => void; onPermissionDenied?: (title: string) => void },
+    promptTurn?: Omit<ActivePrompt, "text">,
   ): Promise<{ value: T; text: string }> {
     return new Promise((resolve, reject) => {
       const down = this.down
@@ -1224,6 +1268,15 @@ export class AcpConnection {
   private onUpdate(params: unknown): void {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
+    if (this.commandSession && params.sessionId === this.commandSession) {
+      if (update.sessionUpdate === "config_option_update") this.thought = thoughtOption(update)
+      if (update.sessionUpdate === "usage_update") {
+        const { used, size } = update
+        if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&
+            typeof size === "number" && Number.isSafeInteger(size) && size > 0)
+          this.usage = { used, size }
+      }
+    }
     if (update.sessionUpdate === "available_commands_update") {
       if (typeof params.sessionId !== "string" || params.sessionId.length > MAX_SESSION_ID_CHARS ||
           (this.commandSession && params.sessionId !== this.commandSession) || !Array.isArray(update.availableCommands)) return
@@ -1235,15 +1288,23 @@ export class AcpConnection {
           names.add(command.name)
       }
       // Harness 可能先发布命令再答复 session/new。只暂存一份，待会话 ID 匹配后才可见。
-      if (!this.commandSession) this.earlySkills = { sessionId: params.sessionId, names: [...names] }
+      const compact = update.availableCommands.some(c => isRecord(c) && c.name === "compact" &&
+        !(isRecord(c.input) && c.input.hint === "instructions for the skill"))
+      if (!this.commandSession) this.earlySkills = { sessionId: params.sessionId, names: [...names], compact }
       else {
+        this.compact = compact
         this.reportedSkills = [...names]
         this.notifySkills?.()
       }
       return
     }
     const active = this.active
-    if (!active || params.sessionId !== active.sessionId || update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
+    if (!active || params.sessionId !== active.sessionId) return
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      try { active.onTool?.(update) } catch { /* Optional progress cannot interrupt the prompt. */ }
+      return
+    }
+    if (update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
     const content = update.content
     if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") return
     if (active.text.length + content.text.length > ACP_MAX_REPLY_CHARS) {

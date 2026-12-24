@@ -160,6 +160,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   }
   return {
     hello: {
+      ...(frame.sessionControls === true ? { sessionControls: true } : {}),
       ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),
       t: "hello", protocol, daemonVersion: frame.daemonVersion, computerName: frame.computerName,

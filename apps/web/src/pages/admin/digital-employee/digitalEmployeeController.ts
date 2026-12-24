@@ -1,5 +1,5 @@
 import { isConversationActive } from './digitalEmployeeFlow'
-import { splitAttachments } from './employeeAttachments'
+import { splitAttachments, splitQuote } from './employeeAttachments'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import type { ReadPositions } from './employeeInbox'
 
@@ -97,7 +97,7 @@ export function clearSentEmployeeDraft(drafts: Record<string, string>, keys: rea
 /** 与服务端列表一致：先左裁剪并截取 100 个 Unicode 码点，再折叠空白；全空白不清掉已知摘要。 */
 export function employeeMessagePreview(text: string, previous?: string): string | undefined {
   const parts = splitAttachments(text)
-  const summary = parts.text.trimStart() || parts.paths.map(path => '[附件] ' + path.split('/').at(-1)).join(' · ')
+  const summary = splitQuote(parts.text).body.trimStart() || parts.paths.map(path => '[附件] ' + path.split('/').at(-1)).join(' · ')
   const truncated = Array.from(summary).slice(0, 100).join('')
   return truncated.replace(/\s+/g, ' ').trim() || previous
 }
@@ -202,6 +202,9 @@ export function mergeEmployeeConversation(current: DigitalEmployeeConversation, 
   if (incoming.lastReplyId && !incoming.lastFailed) delete next.lastFailed
   if (!incoming.archived) delete next.archived
   if (!incoming.model) delete next.model
+  if (!incoming.manualUnread) delete next.manualUnread
+  if (!incoming.thought) delete next.thought
+  if (!incoming.usage) delete next.usage
   // 创建、发送等响应允许省略列表专用摘要；显式 undefined 也不能清掉已知值。
   if (incoming.preview === undefined) next.preview = current.preview
   if (incoming.lastReplyId === undefined) next.lastReplyId = current.lastReplyId
@@ -226,6 +229,7 @@ export function reconcileEmployeeConversations(
     if (changedDuringRequest.has(item.id) || item.updatedAt < existing.updatedAt) return existing
     const mergedItem = mergeEmployeeConversation(existing, item)
     if (!item.queueStamp) delete mergedItem.queueStamp
+    if (!item.parentId) { delete mergedItem.parentId; delete mergedItem.forkId }
     return mergedItem
   })
   for (const item of currentById.values()) {

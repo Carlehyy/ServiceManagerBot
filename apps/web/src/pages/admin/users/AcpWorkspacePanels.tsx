@@ -1,3 +1,4 @@
+import { AvatarField, saveAvatar, type AvatarDraft } from '../digital-employee/EmployeeAvatar'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
@@ -149,13 +150,15 @@ function AssistantModelSelect({ profile, workspace, changed, saving, value, onCh
 }
 
 /** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
-export function ConfigureDialog({ agent, profile, ctx, close }: {
+export function ConfigureDialog({ agent, profile, ctx, close, contact }: {
+  contact?: import('../digital-employee/digitalEmployeeApi').DigitalEmployeeAgent
   agent: { id: string; name: string }
   profile: AcpProfile
   ctx: WorkspaceContext
   close: () => void
 }) {
   const { workspace, locked, saving, save, saveIdentity } = ctx
+  const [avatar,setAvatar] = useState<AvatarDraft>()
   const [form, setForm] = useState(() => profileFormFrom(profile))
   const [ak, setAk] = useState('')
   const [sk, setSk] = useState('')
@@ -194,6 +197,7 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
       ? await saveIdentity(agent.id, next, credentials.ak, credentials.sk)
       : await save(workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
     if (result === 'success') {
+      await saveAvatar(agent.id,avatar)
       toast.success(`「${next.name}」配置已保存`)
       close()
     } else if (result === 'conflict') {
@@ -212,6 +216,7 @@ export function ConfigureDialog({ agent, profile, ctx, close }: {
         <FieldGroup className="-my-1 min-h-0 flex-1 gap-5 overflow-y-auto py-1 overscroll-contain">
           <FieldSet>
             <FieldLegend>基本信息</FieldLegend>
+            {contact && <AvatarField value={avatar} change={setAvatar} agent={contact} disabled={saving} />}
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
               <Input id="assistant-name" maxLength={ACP_NAME_MAX} disabled={saving} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
             </Field>
@@ -391,9 +396,9 @@ export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   </>
 }
 
-export function AcpRowActions({ agentId }: { agentId: string }) {
+export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismiss?: () => void }) {
   const ctx = useContext(Context)
-  const [dialog, setDialog] = useState<'config' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'config' | 'delete' | null>(onDismiss ? 'delete' : null)
   const [testOpen, setTestOpen] = useState(false)
   const [testing, setTesting] = useState(false)
   const [outcome, setOutcome] = useState<AcpTestOutcome>()
@@ -428,15 +433,18 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
     if (result === 'success') {
       toast.success(`已删除「${name}」`)
       setDialog(null)
+      onDismiss?.()
     } else if (result === 'conflict') setMessage('工作区已刷新，请核对后重新确认删除。')
   }
   return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+    {!onDismiss && <>
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>配置</Button>}
     {!readOnlyShared && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
       {testing ? '测试中…' : '测试连接'}
     </Button>}
     {readOnlyShared && <Badge variant="info-light">共享只读</Badge>}
     {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}>删除</Button>}
+    </>}
     {profile && dialog === 'config' && <ConfigureDialog agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
       <DialogContent className="sm:max-w-[min(34rem,calc(100%-2rem))]">
@@ -451,7 +459,7 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
         <DialogFooter><TestConnectionActions testing={testing} outcome={outcome} onClose={closeTest} onRetry={() => void connect()} /></DialogFooter>
       </DialogContent>
     </Dialog>
-    <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) setDialog(null) }}>
+    <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) { setDialog(null); onDismiss?.() } }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
@@ -471,13 +479,16 @@ export function AcpRowActions({ agentId }: { agentId: string }) {
 }
 
 /** 数字员工复用管理页的配置表单和启停确认。 */
-export function AssistantShortcut({ agentId, action, close }: {
-  agentId: string; action: 'edit' | 'enable' | 'disable'; close: () => void
+export function AssistantShortcut({ agentId, action, close, contact }: {
+  contact?: import('../digital-employee/digitalEmployeeApi').DigitalEmployeeAgent
+  agentId: string; action: 'edit' | 'enable' | 'disable' | 'delete' | 'create'; close: () => void
 }) {
   const ctx = useContext(Context)
   const profile = ctx?.workspace.profiles.find(p => p.id === agentId)
   const agent = ctx?.workspace.agents.find(a => a.id === agentId)
+  if (ctx && action === 'create') return <AcpSetupDialog {...ctx} initialMode="create" onClose={close} />
   if (!ctx || !profile || !agent) return null
-  if (action === 'edit') return <ConfigureDialog ctx={ctx} profile={profile} agent={agent} close={close} />
+  if (action === 'delete') return <AcpRowActions agentId={agentId} onDismiss={close} />
+  if (action === 'edit') return <ConfigureDialog contact={contact} ctx={ctx} profile={profile} agent={agent} close={close} />
   return <AcpEnableControl agentId={agentId} initialEnabled={action === 'enable'} onDismiss={close} />
 }

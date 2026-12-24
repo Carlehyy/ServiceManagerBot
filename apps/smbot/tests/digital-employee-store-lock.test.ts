@@ -78,6 +78,9 @@ function startHolder(file: string, conversationId: string, replyId: string): Chi
     store.addMessage(conversationId, "assistant", "", "running")
     store.addAsk(conversationId, replyId, 7, { fields: [] })
     process.stdout.write("ready" + String.fromCharCode(10))
+    // Keep a strong reference for the lifetime of the child. Otherwise GC can
+    // close SQLite while the empty timer still keeps the process alive.
+    globalThis.holder = store
     setInterval(() => {}, 1000)
   `
   const child = spawn(process.execPath, ["--import", TSX_LOADER, "--input-type=module", "--eval", script, STORE_URL, file, conversationId, replyId], { stdio: ["ignore", "pipe", "pipe"] })

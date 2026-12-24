@@ -809,3 +809,27 @@ describe.skipIf(IS_WINDOWS)("ACP stdio：进程仍在运行时的链路故障", 
     expect(conn.alive).toBe(false)
   })
 })
+
+it("数字员工仅应用已公布的思考深度并读取压缩后的实际用量", async () => {
+  const { conn, logFile } = open("digital_employee")
+  await conn.initialize(NEVER)
+  const sid = await conn.newSession(NEVER)
+  expect(conn.thought?.current).toBe("medium")
+  await expect(conn.applyThought(sid, "invalid", NEVER)).rejects.toBeInstanceOf(AcpError)
+  await conn.applyThought(sid, "high", NEVER)
+  expect(conn.thought?.current).toBe("high")
+  expect(inbound(logFile).filter(row => row.method === "session/set_config_option")).toMatchObject([
+    { params: { sessionId: sid, configId: "effort", value: "high" } },
+  ])
+  await conn.requireCompact()
+  await conn.prompt(sid, "/compact", NEVER)
+  expect(conn.usage).toEqual({ used: 500, size: 10000 })
+  const steps = vi.fn()
+  await conn.prompt(sid, "演示步骤", NEVER, { onSteps: steps })
+  expect(steps).toHaveBeenLastCalledWith([
+    { kind: "read", status: "completed", files: ["报告.md"] },
+    { kind: "edit", status: "completed", files: ["总结.md"], changes: [
+      { name: "总结.md", patch: expect.stringContaining("+核对完成"), truncated: false },
+    ] },
+  ])
+})

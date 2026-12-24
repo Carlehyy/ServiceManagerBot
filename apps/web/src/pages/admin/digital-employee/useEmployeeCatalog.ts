@@ -7,6 +7,8 @@ type CatalogState = {
   ids?: string[]
   defaultModel?: string
   skills?: string[]
+  thought?: { values: string[]; current: string }
+  compact?: boolean
   error?: string
 }
 

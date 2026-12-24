@@ -1,0 +1,17 @@
+.employee-avatar[data-mood="asleep"] { opacity: .55; filter: grayscale(1); }
+.employee-avatar .employee-eyes { transform-origin: center; transform-box: fill-box; }
+.employee-avatar[data-mood="asleep"] .employee-eyes { transform: scaleY(.2); }
+.employee-ink { color: color-mix(in srgb, currentColor 48%, var(--foreground)); }
+@media (prefers-reduced-motion: no-preference) {
+  .employee-avatar[data-mood="idle"] > svg { animation: employee-breathe 5s cubic-bezier(.45,0,.55,1) infinite; }
+  .employee-avatar:not([data-mood="asleep"]) .employee-eyes { animation: employee-blink 5s infinite; }
+  .employee-avatar[data-mood="working"] .employee-face { animation: employee-scan 2s cubic-bezier(.45,0,.55,1) infinite; }
+  .employee-avatar[data-mood="waiting"] > svg { transform: rotate(-9deg); }
+  .employee-avatar[data-mood="happy"] > svg { animation: employee-nod 300ms cubic-bezier(.22,1,.36,1) 2; }
+  .employee-avatar:not([data-mood="asleep"]):hover .employee-eyes { animation: employee-wink 300ms cubic-bezier(.22,1,.36,1); }
+}
+@keyframes employee-breathe { 50% { transform: translateY(-2%); } }
+@keyframes employee-blink { 0%, 45%, 51%, 100% { transform: scaleY(1); } 48% { transform: scaleY(.12); } }
+@keyframes employee-wink { 50% { transform: scaleY(.15); } }
+@keyframes employee-scan { 0%,100% { transform: translate(-3px,-2px); } 50% { transform: translate(3px,0); } }
+@keyframes employee-nod { 50% { transform: translateY(-5%) rotate(7deg); } }

@@ -167,7 +167,11 @@ export function useEmployeeWorkspace(username: string) {
     const lastFailed = message.role === 'assistant' ? message.status === 'failed' : current.lastFailed
     if (preview === current.preview && lastReplyId === current.lastReplyId && lastFailed === current.lastFailed) return
     touchConversation(id)
-    updateConversations(items => items.map(item => item.id === id ? { ...item, preview, lastReplyId, lastFailed } : item))
+    updateConversations(items => items.map(item => item.id === id ? {
+      ...item, preview, lastReplyId, lastFailed,
+      ...(message.role === 'assistant' && message.status === 'complete'
+        ? { replyAt: message.createdAt + (message.elapsedMs ?? 0) / 1000, replyPreview: preview } : {}),
+    } : item))
   }, [touchConversation, updateConversations])
   const [snapshotRevision, setSnapshotRevision] = useState(0)
   const applyConversationRefresh = useCallback((incoming: DigitalEmployeeConversation[], baseline: ReadonlyMap<string, number>) => {

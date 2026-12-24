@@ -142,7 +142,6 @@
   font-size: var(--text-sm);
   line-height: 1.5rem;
 }
-.service-shell .employee-person { min-height: 3rem; }
 .employee-person > span:last-child { gap: 0; }
 .employee-person > span:last-child > span:not(:first-child):not(:empty):not(.sr-only) { margin-top:.25rem; }
 .employee-tools [data-slot="tabs-list"] {
@@ -185,17 +184,17 @@
   [data-welcome="true"] [aria-label="可以这样开始"] > * {width:100%}
 }
 
-.service-shell .employee-desk .employee-avatar {
-  border-radius: var(--radius-md);
-  background:color-mix(in srgb,var(--identity) 12%,var(--card));
-  color:color-mix(in srgb,var(--identity) 42%,var(--foreground));
-}
-.service-shell .employee-desk [data-welcome="true"] .employee-avatar {border-radius:var(--radius-xl)}
-.service-shell .employee-desk .employee-avatar.bg-identity-ocean { --identity:var(--color-identity-ocean); }
-.service-shell .employee-desk .employee-avatar.bg-identity-iris { --identity:var(--color-identity-iris); }
-.service-shell .employee-desk .employee-avatar.bg-identity-leaf { --identity:var(--color-identity-leaf); }
-.service-shell .employee-desk .employee-avatar.bg-identity-rose { --identity:var(--color-identity-rose); }
-.service-shell .employee-desk .employee-avatar.bg-identity-amber { --identity:var(--color-identity-amber); }
 .service-shell .employee-desk [aria-label="可以这样开始"] [data-slot="button"] {font-size:var(--text-sm)}
 /* 抽屉右上角是独立的关闭按钮，不能盖住工作空间标签。 */
 [data-slot="sheet-content"] .employee-tools [data-slot="tabs-list"] { margin-top: 3rem; }
+.employee-markdown :is(h1,h2,h3,h4,h5,h6) { font-weight: 600; }
+.employee-markdown :is(h1,h2) { font-size: var(--text-base); }
+.employee-markdown :is(ul,ol) { padding-inline-start: 1.5rem; }
+.employee-markdown ul { list-style: disc; }
+.employee-markdown ol { list-style: decimal; }
+.employee-markdown blockquote { border-inline-start: 3px solid var(--border); padding-inline-start: 1rem; color: var(--muted-foreground); }
+.employee-markdown :not(pre) > code { background: var(--muted); padding-inline: .25rem; font-size: var(--text-xs); }
+.employee-markdown :is(.hljs-keyword,.hljs-selector-tag,.hljs-built_in) { color: var(--accent-foreground); font-weight: 600; }
+.employee-markdown :is(.hljs-string,.hljs-number) { color: color-mix(in srgb, var(--color-identity-leaf) 55%, var(--foreground)); }
+.employee-markdown :is(.hljs-title,.hljs-attr) { color: color-mix(in srgb, var(--color-identity-iris) 55%, var(--foreground)); }
+.employee-markdown .hljs-comment { color: var(--muted-foreground); font-style: italic; }

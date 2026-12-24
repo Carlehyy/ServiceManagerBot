@@ -1,9 +1,9 @@
 import { island } from '@/lib/island'
 import { AgentMenu, RowMenu } from './EmployeeMenu'
-import { exportConversation } from './employeeExport'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { exportConversation, formats } from './employeeExport'
+import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { useEffect, useMemo, useState } from 'react'
-import { Pin, Bot, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
+import { Pin, Bot, ChevronDown, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -20,38 +20,12 @@ import { employeeSetupGuide, employeeSetupStatusText, type EmployeeSetupGuide, t
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { botApi } from '@/lib/botApi'
 
-const AVATAR_TONES = ['bg-identity-ocean', 'bg-identity-iris', 'bg-identity-leaf', 'bg-identity-rose', 'bg-identity-amber']
-const AVATAR_SIZES = {
-  sm: 'size-8 text-xs',
-  default: 'size-10 text-sm',
-  lg: 'size-12 text-base',
-}
+import { EmployeeAvatar } from './EmployeeAvatar'
+export { EmployeeAvatar } from './EmployeeAvatar'
 /** 名册里的两类行：助手行（头像、名称、状态、最近一句）和它下面的会话行（标题、状态、时间）。高度都由内容决定。 */
 const AGENT_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2.5 whitespace-normal text-left'
 const CONVERSATION_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2 whitespace-normal text-left'
 const CHEVRON_MOTION = 'transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
-
-/** 身份色只由稳定的助手 ID 决定，姓名修改或列表重排不会换色。 */
-function avatarTone(agent: DigitalEmployeeAgent) {
-  const identity = agent.id || agent.name
-  let hash = 0
-  for (const character of identity) hash = (hash * 31 + (character.codePointAt(0) ?? 0)) >>> 0
-  return AVATAR_TONES[hash % AVATAR_TONES.length]
-}
-
-function avatarText(name: string) {
-  const characters = Array.from(name.trim())
-  return characters.slice(0, 2).join('') || '?'
-}
-
-export function EmployeeAvatar({ agent, size = 'default' }: { agent: DigitalEmployeeAgent; size?: 'sm' | 'default' | 'lg' }) {
-  return <span
-    aria-hidden="true"
-    className={cn('employee-avatar flex shrink-0 items-center justify-center rounded-full font-medium text-identity-foreground', AVATAR_SIZES[size], avatarTone(agent))}
-  >
-    {avatarText(agent.name)}
-  </span>
-}
 
 function TimeText({ seconds, withClock = false }: { seconds?: number; withClock?: boolean }) {
   const label = seconds === undefined ? '' : contactTime(seconds, undefined, withClock)
@@ -122,7 +96,8 @@ function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: Employ
 }
 
 /** 一位助手：主行打开它最该处理的一段会话。 */
-function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+function RosterAgentRow({ groups, reload, create, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+  groups: string[]
   reload: () => void
   create?: (id: string) => void
   item: EmployeeRosterItem
@@ -133,9 +108,10 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
 }) {
   const { agent, unread } = item
   const block = employeeAgentBlock(agent)
-  const summary = target ? contactPreviewText(target.preview) || '暂无消息摘要' : '尚未开始会话'
+  const preview = target?.lastFailed || target?.status === 'interrupted' ? '' : target?.preview
+  const summary = target ? contactPreviewText(target.replyPreview ?? preview ?? '') || '暂无消息摘要' : '尚未开始会话'
   return <li>
-      <AgentMenu agent={agent} create={create} reload={reload}>
+      <AgentMenu groups={groups} target={target?.id} agent={agent} create={create} reload={reload}>
         <Button
           type="button"
           variant={selectedAgent ? 'secondary' : 'ghost'}
@@ -149,7 +125,7 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
         >
           {island && selectedAgent && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
           <span className="relative shrink-0">
-            <EmployeeAvatar agent={agent} size={island ? 'default' : 'sm'} />
+            <EmployeeAvatar agent={agent} mood={item.waiting ? 'waiting' : item.running ? 'working' : target?.lastFailed ? 'failed' : unread.length ? 'happy' : 'idle'} />
             {unread.length > 0 && <Badge
               variant="invert"
               radius="full"
@@ -160,12 +136,12 @@ function RosterAgentRow({ reload, create, item, target, selectedAgent, onSelectA
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-sm">{agent.name}</span>
+              {agent.pinned && <Pin aria-label="已固定" />}
               {agent.shared && <Badge variant="outline">共享</Badge>}
-              {island && <TimeText seconds={target?.updatedAt} />}
+              <TimeText seconds={item.latestReply?.replyAt ?? (target?.lastReplyId && !target.lastFailed && target.status !== 'interrupted' ? target.updatedAt : undefined)} />
             </span>
-            {!island && <span className="sr-only">{summary}</span>}
             <span className="flex min-w-0 items-center gap-2 empty:hidden">
-              {island && <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground">{summary}</span>}
+              <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">{summary}</span>
               <RosterStatus item={item} block={block} />
             </span>
           </span>
@@ -204,10 +180,15 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
             const busy = conversation.status === 'running' || conversation.status === 'waiting_input'
             return <li key={conversation.id} className="flex min-w-0">
               <RowMenu label={'操作会话 ' + conversation.title} items={<>
-                <DropdownMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onRename?.(conversation)}>重命名会话</DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? '恢复会话' : '归档会话'}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void exportConversation(conversation.id)}>{island ? '导出会话' : '导出会话 (JSON)'}</DropdownMenuItem>
+                <ContextMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => onRename?.(conversation)}>重命名会话</ContextMenuItem>
+                <ContextMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? '恢复会话' : '归档会话'}</ContextMenuItem>
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger>导出会话</ContextMenuSubTrigger>
+                  <ContextMenuSubContent>
+                    {formats.map(([key, title]) => <ContextMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</ContextMenuItem>)}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
               </>}>
                 <Button type="button" variant={current ? 'secondary' : 'ghost'}
                   className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1', unread && 'employee-unread')}
@@ -220,12 +201,11 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                       <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
                       <TimeText seconds={conversation.updatedAt} />
                     </span>
-                    <span className="truncate text-xs font-normal text-muted-foreground">{contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
+                    <span className="truncate text-xs font-normal text-muted-foreground">{conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
                     <span className="flex items-center gap-1 empty:hidden">
                       {conversation.status === 'waiting_input' ? <Badge variant="warning-light">待答</Badge>
                         : conversation.status === 'running' ? <Badge variant="info-light"><Spinner />响应中</Badge>
-                        : conversation.status === 'interrupted' ? <Badge variant="warning-light">已中断</Badge>
-                        : conversation.lastFailed ? <Badge variant="destructive-light">异常</Badge> : null}
+                        : null}
                     </span>
                   </span>
                 </Button>
@@ -238,6 +218,7 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
 
 /** 名册按待答、未读、最近活动排序。 */
 export function DigitalEmployeeSidebar({
+  onSearch,
   agents,
   conversations,
   selectedAgentId,
@@ -250,6 +231,7 @@ export function DigitalEmployeeSidebar({
   positions = {},
   refreshError,
 }: {
+  onSearch?: (query: string) => void
   agents: DigitalEmployeeAgent[]
   conversations: DigitalEmployeeConversation[]
   onCreateConversation?: (id: string) => void
@@ -296,6 +278,11 @@ export function DigitalEmployeeSidebar({
     return () => controller.abort()
   }, [agents.length, error, loading])
 
+  const groups = [...new Set(agents.flatMap(a => a.group ? [a.group] : []))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  const grouped = !searching && visible.some(({ item }) => item.agent.group && !item.agent.pinned)
+  const row = ({ item, target }: typeof visible[number]) => <RosterAgentRow key={item.agent.id}
+    groups={groups} reload={onRetry} create={onCreateConversation} item={item} target={target}
+    selectedAgent={item.agent.id === selectedAgentId} onSelectAgent={onSelectAgent} onSelectConversation={onSelectConversation} />
   const clearFilters = () => {
     setQuery('')
   }
@@ -304,10 +291,14 @@ export function DigitalEmployeeSidebar({
     <div className="flex shrink-0 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <InputGroup className="min-w-0 flex-1">
-          <InputGroupAddon align="inline-start"><Search aria-hidden="true" /></InputGroupAddon>
+          <InputGroupAddon align="inline-start">
+            <Button type="button" size="icon-xs" variant="ghost" aria-label="搜索全部聊天记录" title="搜索全部聊天记录"
+              onClick={() => onSearch?.(query)}><Search /></Button>
+          </InputGroupAddon>
           <InputGroupInput
             type="search"
-            value={query}
+            value={query} maxLength={100}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSearch?.(query) }}
             autoComplete="off"
             aria-label="搜索助手或会话"
             placeholder="搜索助手或会话"
@@ -317,10 +308,11 @@ export function DigitalEmployeeSidebar({
             <Button type="button" variant="ghost" size="icon-xs" aria-label="清除搜索" title="清除搜索" onClick={() => setQuery('')}><X aria-hidden /></Button>
           </InputGroupAddon>}
         </InputGroup>
-        <Button type="button" variant="outline" size="icon" aria-label="刷新名册" title="刷新名册" disabled={loading} onClick={onRetry}>
-          {loading ? <Spinner /> : <RefreshCw aria-hidden="true" />}
-        </Button>
+        <AgentMenu reload={onRetry} />
       </div>
+      {searching && onSearch && <Button size="sm" variant="ghost" className="justify-start" onClick={() => onSearch(query)}>
+        <Search />搜索全部聊天记录
+      </Button>}
     </div>
     {error && agents.length > 0 && <RetryAlert error={error} busy={loading} onRetry={onRetry} />}
     {refreshError && <Alert variant="destructive">
@@ -341,14 +333,25 @@ export function DigitalEmployeeSidebar({
             : <Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button>}
         />
       ) : <ul className="flex flex-col gap-1" aria-label="助手名册">
-        {visible.map(({ item, target }) => <RosterAgentRow reload={onRetry} create={onCreateConversation}
-          key={item.agent.id}
-          item={item}
-          target={target}
-          selectedAgent={item.agent.id === selectedAgentId}
-          onSelectAgent={onSelectAgent}
-          onSelectConversation={onSelectConversation}
-        />)}
+        {!grouped ? visible.map(row) : <>
+          {visible.filter(({ item }) => item.agent.pinned).map(row)}
+          {[...groups, ''].map(group => {
+            const members = visible.filter(({ item }) => !item.agent.pinned && (item.agent.group ?? '') === group)
+            if (!members.length) return null
+            return <li key={'section:' + group}>
+              <Collapsible defaultOpen>
+                <CollapsibleTrigger asChild>
+                  <Button type="button" variant="ghost" size="sm" className="group w-full justify-start">
+                    <ChevronDown className="group-data-[state=closed]:-rotate-90" />
+                    <span className="min-w-0 flex-1 truncate text-left">{group || '未分组'}</span>
+                    <span className="text-xs text-muted-foreground">{members.length}</span>
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent><ul className="flex flex-col gap-1">{members.map(row)}</ul></CollapsibleContent>
+              </Collapsible>
+            </li>
+          })}
+        </>}
       </ul>}
 
       {disabledVisible.length > 0 && <Collapsible open={disabledOpen} onOpenChange={setDisabledOpen} className="mt-2 border-t border-border pt-2">
@@ -363,10 +366,10 @@ export function DigitalEmployeeSidebar({
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ul className="mt-1 flex flex-col gap-1" aria-label="已停用的助手">
-            {disabledVisible.map(item => <RosterAgentRow reload={onRetry} create={onCreateConversation}
+            {disabledVisible.map(item => <RosterAgentRow groups={groups} reload={onRetry} create={onCreateConversation}
               key={item.agent.id}
               item={item}
-              target={item.recent}
+              target={item.unread[0] ?? item.latestReply ?? item.recent}
               selectedAgent={item.agent.id === selectedAgentId}
               onSelectAgent={onSelectAgent}
               onSelectConversation={onSelectConversation}
@@ -376,4 +379,17 @@ export function DigitalEmployeeSidebar({
       </Collapsible>}
     </div>
   </aside>
+}
+
+export function SearchHitRow({ title, time, snippet, onClick }: {
+  title: string; time: number; snippet: React.ReactNode; onClick: () => void
+}) {
+  return <Button variant="ghost" className={cn(CONVERSATION_ROW_BUTTON, 'shrink-0')} onClick={onClick}>
+    <span className="flex min-w-0 flex-1 flex-col gap-1">
+      <span className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate">{title}</span><TimeText seconds={time} withClock />
+      </span>
+      <span className="line-clamp-2 text-xs font-normal wrap-anywhere text-muted-foreground">{snippet}</span>
+    </span>
+  </Button>
 }

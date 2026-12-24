@@ -1938,3 +1938,168 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     expect(f.store.messages(id).at(-1)?.content).toContain("关闭该会话")
   } finally { await f.close() }
 })
+
+describe("数字员工个人偏好与工作目录", () => {
+  it("新会话按目录复用，旧会话保留原目录，拒绝相对目录和越权访问", async () => {
+    const agent = makeAgent(OWNER.id)
+    Object.assign(agent.host, { os: "macos", ownerId: OWNER.id })
+    Object.assign(agent.profile, { cwd: "/original" })
+    const workspace = async (_host: string, params: { root: string; path: string }) =>
+      params.root === "/" && params.path === "other" ? { entries: [], more: false } : { missing: true }
+    const s = await start({ agent, acpDaemon: { workspace } as never })
+    try {
+      const id = await s.createConversation()
+      const body = { agentId: agent.id, cwd: "/other" }
+      const second = (await s.post(CONVERSATIONS, body)).json().conversation
+      expect((await s.post(CONVERSATIONS, { ...body, cwd: "/missing" })).statusCode).toBe(409)
+      expect(second.id).not.toBe(id)
+      expect(second.cwd).toBe("/other")
+      expect((await s.post(CONVERSATIONS, body)).json().conversation.id).toBe(second.id)
+      agent.profile.cwd = "/new"
+      expect(s.store.get(id, OWNER.id)?.cwd).toBe("/original")
+      expect((await s.post(CONVERSATIONS, { ...body, cwd: "../oops" })).statusCode).toBe(400)
+      expect((await s.get(AGENTS + "/" + agent.id + "/files?conversationId=other")).statusCode).toBe(404)
+    } finally { await s.close() }
+  })
+
+  it("共享者可置顶，不能改目录、头像或思考深度", async () => {
+    const agent = makeAgent(OTHER.id)
+    Object.assign(agent.profile, { shared: true, cwd: "/private" })
+    const s = await start({ agent })
+    try {
+      const id = await s.createConversation()
+      expect((await s.get(CONVERSATIONS)).body).not.toContain("/private")
+      expect((await s.post(CONVERSATIONS, { agentId: agent.id, cwd: "/other" })).statusCode).toBe(400)
+      expect((await s.patch(AGENTS + "/" + agent.id, { pinned: true })).statusCode).toBe(200)
+      expect((await s.get(AGENTS)).json().agents[0].pinned).toBe(true)
+      expect((await s.patch(AGENTS + "/" + agent.id, { avatar: { tone: "iris", shape: "cat" } })).statusCode).toBe(403)
+      expect((await s.patch(CONVERSATIONS + "/" + id, { thought: "high" })).statusCode).toBe(400)
+    } finally { await s.close() }
+  })
+})
+
+it("头像只接受支持的图片并拒绝陈旧更新，手动未读由显式打开清除", async () => {
+  const s = await start()
+  try {
+    const url = AGENTS + "/" + s.agent.id
+    const avatar = { shape: "cat", tone: "iris" }
+    expect((await s.patch(url, { avatar: { ...avatar, image: "data:image/gif;base64,AAAA" } })).statusCode).toBe(400)
+    const revision = (await s.patch(url, { avatar })).json().revision
+    expect(revision).toBeTruthy()
+    expect((await s.patch(url, { avatar })).statusCode).toBe(409)
+    expect((await s.patch(url, { avatar: { ...avatar, revision, tone: "leaf" } })).statusCode).toBe(200)
+    expect((await s.get(AGENTS)).json().agents[0].avatar.tone).toBe("leaf")
+    const id = await s.createConversation()
+    const route = CONVERSATIONS + "/" + id
+    const mark = async () => (await s.patch(route, { manualUnread:true })).json().conversation.manualUnread
+    const first = await mark()
+    const current = await mark()
+    expect(current).not.toBe(first)
+    await s.patch(route, { manualUnread:first })
+    expect(s.store.list(OWNER.id)[0]?.manualUnread).toBe(current)
+    await s.patch(route, { manualUnread:current })
+    expect(s.store.list(OWNER.id)[0]?.manualUnread).toBeUndefined()
+  } finally { await s.close() }
+})
+
+it("原生任务使用会话指定的目录和思考深度，用量只从匹配的终态写回", async () => {
+  const ownerId = OWNER.id
+  const id = "native-agent"
+  const hostId = "native-host"
+  const agent = makeAgent(ownerId, {
+    id, nodeGeneration: 1,
+    host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/original", preset: "codex" },
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const sent: Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true } }),
+    sendTurn: (_node: string, cmd: Command) => { sent.push(cmd); return true },
+  }
+  const daemon = {
+    hub, generation: () => 1, nodes: { byHost: (nodeId: string) => ({ nodeId, generation: 1, ownerId }) },
+    workspace: async () => ({ entries: [], more: false }),
+  }
+  const connection = Object.assign(new FakeConnection(), { thought: { id: "effort", current: "low", values: ["low","high"] } })
+  const server = await start({ agent, connection, acpDaemon: daemon as never })
+  try {
+    const cid = (await server.post(CONVERSATIONS, { agentId: id, cwd: "/project" })).json().conversation.id
+    const url = CONVERSATIONS + "/" + cid
+    expect((await server.get(AGENTS + "/" + id + "/models")).json().thought.current).toBe("low")
+    expect((await server.patch(url, { thought: "high" })).statusCode).toBe(200)
+    await server.post(url + "/messages", { clientMessageId: "native-turn", text: "hello" })
+    const command = sent[0]!
+    expect(command).toMatchObject({ t: "turn.start", cwd: "/project", thought: "high" })
+    const usage = { used: 64, size: 3000 }
+    const state: State = { t: "turn.state", id: command.id, scope: command.scope, seq: 2, text: "done", status: "complete", usage }
+    hub.onTurn!("other", state)
+    expect(server.store.get(cid, ownerId)?.usage).toBeUndefined()
+    hub.onTurn!(hostId, state)
+    await server.waitForRun(cid)
+    expect(server.store.get(cid, ownerId)?.usage).toEqual(usage)
+  } finally { await server.close() }
+})
+
+it("历史检索涵盖归档、过滤其他成员与已取消共享，定位早期消息并独立分支", async () => {
+  const f = await start()
+  try {
+    const id = await f.createConversation()
+    const url = CONVERSATIONS + "/" + id
+    const search = (fields = {}) => f.post("/api/admin/digital-employee/search", { query: "a_B%", ...fields })
+    const first = f.store.startTurn(id, "请帮我整理 A_b% 报告。不要发邮件", "one")
+    if (first.kind !== "started") throw Error()
+    const messageId = first.replyMessage.id
+    const ask = f.store.recordAsk(id, messageId, 1, { fields: [] })
+    f.store.answerAsk(id, ask.id, [["仅汇总"]])
+    f.store.appendSteps(id, messageId, [{ kind: "read", files: ["note.md"], status: "completed" }])
+    f.store.finishRun(id, messageId, "汇总结果", "complete")
+    for (let i = 0; i < 110; i++) f.store.addMessage(id, "user", "axb", "complete")
+    f.store.preference(id, OWNER.id, "archived", true)
+    for (const other of [f.store.create(OTHER.id, f.agent.id), f.store.create(OWNER.id, "no-longer-visible")]) {
+      f.store.addMessage(other.id, "user", "A_b% 其他", "complete")
+      expect((await search({ conversationId: other.id })).json().hits).toEqual([])
+      expect((await f.post(CONVERSATIONS + "/" + other.id + "/branch", { messageId })).statusCode).toBe(404)
+    }
+    expect((await search()).json().hits).toMatchObject([{ title: "整理 A_b% 报告", archived: true, id: first.userMessage.id }])
+    expect((await search({ query: "" })).statusCode).toBe(400)
+    const page = (await f.get(url + "/messages?around=" + messageId)).json()
+    expect(page.messages[1].steps[0].files).toEqual(["note.md"])
+    expect(page.hasNewer).toBe(true)
+    const branch = (await f.post(url + "/branch", { messageId })).json().conversation
+    const copy = f.store.messages(branch.id)
+    expect(copy.map(m => m.content)).toEqual([first.userMessage.content, "汇总结果"])
+    expect(copy[1]!.id).not.toBe(messageId)
+    expect(f.store.asks(branch.id)[0]).toMatchObject({ messageId: copy[1]!.id, answers: [["仅汇总"]] })
+    expect((await f.post(url + "/branch", { messageId: copy[0]!.id })).statusCode).toBe(400)
+    expect((await f.get(url + "/messages?around=" + copy[0]!.id)).statusCode).toBe(404)
+    await f.del(url)
+    expect(f.store.messages(branch.id)).toHaveLength(2)
+    expect(f.connection.prompts).toEqual([])
+    const question = "> 引用 · 我\n> 摘录\n\n继续统计"
+    await f.post(CONVERSATIONS + "/" + branch.id + "/messages", { clientMessageId: "follow-up", text: question })
+    await f.waitForRun(branch.id)
+    expect(f.connection.prompts).toHaveLength(1)
+    expect(f.connection.prompts[0]).toContain("汇总结果")
+    expect(f.connection.prompts[0]).toContain(question)
+    expect(f.connection.prompts[0]).not.toContain("axb")
+    f.store.addMessage(branch.id, "user", question, "complete")
+    expect(f.store.list(OWNER.id).find(c => c.id === branch.id)?.preview).toBe("继续统计")
+  } finally { await f.close() }
+})
+
+it("助手分组只影响本人，可移出且保留固定状态", async () => {
+  const f = await start()
+  try {
+    const path = AGENTS + "/" + f.agent.id
+    await f.patch(path, { pinned: true })
+    expect((await f.patch(path, { group: "日常工作" })).statusCode).toBe(200)
+    expect((await f.get(AGENTS)).json().agents[0]).toMatchObject({ group: "日常工作", pinned: true })
+    expect(f.store.roster(OTHER.id, f.agent.id).group).toBeUndefined()
+    expect((await f.patch(path, { group: "a\nb" })).statusCode).toBe(400)
+    await f.patch(path, { group: "" })
+    expect(f.store.roster(OWNER.id, f.agent.id)).toEqual({ pinned: true })
+  } finally { await f.close() }
+})

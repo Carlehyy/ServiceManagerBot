@@ -1,3 +1,10 @@
+import { posix, win32 } from "node:path"
+import { dataMode, runtimeDataPath } from "../paths.js"
+import { ModelStorage } from "../model-config/storage.js"
+import { employeeTitles } from "./employee-titles.js"
+import { registerRoster } from "./employee-roster.js"
+import { normalizeDirectoryPath } from "../agent/acp/directories.js"
+import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
 import { sessionPolicy } from "../agent/acp/presets.js"
 import { EmployeeTurns } from "./employee-turns.js"
@@ -62,6 +69,7 @@ type ConversationLease = { connection: AcpConnection; sessionId: string; fingerp
 export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
 
 export interface DigitalEmployeeRuntimeOptions {
+  requestTitle?: typeof import("../model-config/probe.js").requestConversationTitle
   /**
    * 电脑在线状态来源。没有接线（独立测试）时为 undefined：名册不带在线状态、发送前不做拦截，
    * 连不连得上仍由真实连接的结果决定。
@@ -81,6 +89,7 @@ export interface Delegate {
 }
 
 export interface DigitalEmployeeRuntime {
+  requestTitle?: DigitalEmployeeRuntimeOptions["requestTitle"]
   delegates?: (userId: number, username: string) => Delegate[]
   turns?: EmployeeTurns
   store: DigitalEmployeeStore
@@ -113,7 +122,7 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, option
   }, Math.min(60_000, Math.max(1_000, Math.floor(leaseIdleMs / 2))))
   reclaimTimer.unref()
   return {
-    store, runs, leases,
+    store, runs, leases, requestTitle: options.requestTitle,
     leaseIdleMs,
     maxLeases: Math.floor(positiveNumber(options.maxLeases, DEFAULT_MAX_LEASES)),
     presence: options.presence,
@@ -150,7 +159,8 @@ function unavailableText(agent: EmployeeAgent, userId: number): string {
  * 冷会话接续上下文：把锚点之前的对话记录折成一段前缀，随本次消息一起发给助手。
  * 由新到旧取有正文的完整消息，单条超长截断，合计不超预算；没有可用记录时返回 null（会话首条消息）。
  */
-export function continuationPrefix(messages: readonly EmployeeMessage[]): { prompt: string; turns: number } | null {
+export function continuationPrefix(messages: readonly EmployeeMessage[], budget = REPLAY_MAX_CHARS): { prompt: string; turns: number } | null {
+  if (budget <= 0) return null
   const picked: Array<{ role: "user" | "assistant"; text: string }> = []
   let chars = 0
   for (const message of messages) {
@@ -159,9 +169,14 @@ export function continuationPrefix(messages: readonly EmployeeMessage[]): { prom
     const text = message.content.trim()
     if (!text) continue
     const points = Array.from(text)
-    const clipped = points.length > REPLAY_MESSAGE_CHARS ? points.slice(0, REPLAY_MESSAGE_CHARS).join("") + "…" : text
+    const max = Math.min(REPLAY_MESSAGE_CHARS, budget)
+    const clipped = points.length > max ? points.slice(0, max).join("") + "…" : text
     // 最新的一条总是带上（哪怕它自己就到预算）；之后的条目放不下就停，更早的不再回看。
-    if (picked.length && chars + clipped.length > REPLAY_MAX_CHARS) break
+    if (picked.length && chars + clipped.length > budget) break
+    if (clipped.length > budget) {
+      picked.push({ role: message.role, text: clipped.slice(0, budget - 1).replace(/[\uD800-\uDBFF]$/, "") + "…" })
+      break
+    }
     picked.push({ role: message.role, text: clipped })
     chars += clipped.length
   }
@@ -218,6 +233,18 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return true
   }
   const openbot = registerOpenBot(app, deps, store)
+  const titles = employeeTitles(store, owner => new ModelStorage(
+    runtimeDataPath(deps.baseDir, "modelConfig", deps.dataMode ?? dataMode(deps.env ?? process.env)),
+  ).read(owner), runtime.requestTitle)
+  registerRoster(app, store, operator, titles.available, (owner,id) => {
+    const agent = openbot.find(owner,id)
+    return visibleTo(agent,owner) ? agent : undefined
+  })
+  // Preserve existing owners' directories before a profile is edited. Shared users
+  // always follow the owner's registered path and never receive it in a response.
+  for (const agent of registry.catalog().agents.values()) {
+    if (agent.profile?.cwd) store.freezeDirectory(agent.ownerId,agent.id,agent.profile.cwd,agent.host.id)
+  }
 
   function operator(req: FastifyRequest, reply: FastifyReply) {
     // 对话必须绑定真实 Cookie 账号；即使请求同时带全局 Bearer，也不借用其管理员身份代跑他人助手。
@@ -276,14 +303,25 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     return agent
   }
-  const preview = registerEmployeeFiles(app, deps.acpDaemon, owned, deps.env ?? process.env, (token, agent) => {
+  const preview = registerEmployeeFiles(app, deps.acpDaemon, (req,reply,id) => {
+    const agent = owned(req,reply,id)
+    const cid = (req.query as { conversationId?: unknown }).conversationId
+    if (!agent || cid === undefined) return agent
+    const c = typeof cid === "string" && store.get(cid, agent.ownerId)
+    if (!c || c.agentId !== id || !store.sameHost(c.id,agent.host.id)) {
+      reply.code(404).send({ error: NO_CONVERSATION })
+      return null
+    }
+    return { ...agent, profile: { ...agent.profile, cwd: c.cwd ?? agent.profile.cwd } }
+  }, deps.env ?? process.env, (token, agent, cid) => {
     const user = deps.auth?.userBySession(token)
     const current = registry.catalog().agents.get(agent.id)
     return !!user && !user.mustChangePassword && user.id === agent.ownerId && !!current && !current.offline &&
       current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
-      current.profile.cwd === agent.profile.cwd
+      (cid ? store.get(cid,user.id)?.cwd === agent.profile.cwd && store.sameHost(cid,current.host.id)
+        : current.profile.cwd === agent.profile.cwd)
   })
-  type ModelCatalog = { ids: string[]; defaultModel?: string; skills: readonly string[] }
+  type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
   const pendingModels = new Map<string, Promise<ModelCatalog>>()
   async function readModels(agent: NonNullable<ReturnType<typeof owned>>) {
@@ -302,10 +340,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const connection = (cached?.connection ?? probe)!
       const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
       // 临时探测结束即关闭连接，给异步命令通知留一个短窗口，不阻塞实际对话。
-      if (probe && agent.profile.preset === "deepseek" && !connection.skillNames)
+      if (probe && !connection.skillNames && connection.waitForSkills)
         await connection.waitForSkills(350)
       const defaultModel = connection.initialModel && ids.includes(connection.initialModel) ? connection.initialModel : undefined
-      return { ids, defaultModel, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
+      const controls = runtime.turns?.controls(agent) !== false
+      return { ids, defaultModel, thought: controls ? connection.initialThought ?? connection.thought : undefined, compact: controls && connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
   }
 
@@ -313,7 +352,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const previous = modelLists.get(agent.id)
-    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids, defaultModel: previous.defaultModel, skills: previous.skills }
+    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids, defaultModel: previous.defaultModel, thought: previous.thought, compact: previous.compact, skills: previous.skills }
 
     const key = JSON.stringify([agent.ownerId, agent.id, agent.fingerprint])
     let pending = pendingModels.get(key)
@@ -339,6 +378,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const presence = visible.length ? runtime.presence?.(visible.map(agent => agent.host)) : undefined
     return {
       agents: visible.map(agent => ({
+        ...store.roster(who.userId, agent.id),
+        ...(agent.ownerId === who.userId ? { cwd: agent.profile?.cwd } : { avatar: store.roster(agent.ownerId, agent.id).avatar }),
         id: agent.id, name: agent.name, description: agent.profile?.preset ?? "OpenBot",
         ...(agent.ownerId === who.userId && agent.profile?.model ? { defaultModel: agent.profile.model } : {}),
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
@@ -360,10 +401,35 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { conversations }
   })
 
+  app.post("/api/admin/digital-employee/search", async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return
+    const { query, conversationId, offset = 0 } = (req.body ?? {}) as Record<string, unknown>
+    if (typeof query !== "string" || !query.trim() || query.length > 100 || query.includes("\0") ||
+        typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
+        (conversationId !== undefined && (typeof conversationId !== "string" || !conversationId || conversationId.length > 128)))
+      return reply.code(400).send({ error: "请输入 1 至 100 个字符的关键词" })
+    const agents = [...openbot.catalog(who.userId).agents.values()].filter(a => visibleTo(a, who.userId))
+    reply.header("Cache-Control", "private, no-store")
+    return store.search(who.userId, agents.map(a => a.id), query.trim(), conversationId, offset)
+  })
+
+  app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/branch", async (req, reply) => {
+    const scope = conversationScope(req, reply, req.params.id)
+    if (!scope) return
+    const { agent, conversation } = scope
+    if (!scope.usable || (conversation.cwd && (agent.ownerId !== scope.who.userId || !store.sameHost(conversation.id, agent.host.id))))
+      return reply.code(409).send({ error: "当前助手不可用或已更换电脑" })
+    const anchor = (req.body as { messageId?: unknown } | null)?.messageId
+    const branch = typeof anchor === "string" && anchor.length <= 128 && store.branch(conversation, anchor)
+    if (!branch) return reply.code(400).send({ error: "请选择本会话中已完成的消息" })
+    return { conversation: branch }
+  })
+
   app.post("/api/admin/digital-employee/conversations", async (req, reply) => {
     const who = operator(req, reply)
     if (!who) return
-    const body = (req.body ?? {}) as { agentId?: unknown; title?: unknown }
+    const body = (req.body ?? {}) as { agentId?: unknown; title?: unknown; cwd?: unknown }
     const agentId = typeof body.agentId === "string" ? body.agentId : ""
     const agent = openbot.find(who.userId, agentId)
     if (!visibleTo(agent, who.userId)) return reply.code(404).send({ ok: false, error: NO_AGENT })
@@ -373,12 +439,41 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (hostOffline(agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
     const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, MAX_TITLE) : "新会话"
     // 没有指定标题时，如果这个助手下已经有一个还没发过消息的会话，直接回到它，不再新建一个空的「新会话」。
-    return { conversation: title === "新会话" ? (store.findEmpty(who.userId, agentId) ?? store.create(who.userId, agentId, title)) : store.create(who.userId, agentId, title) }
+    const personal = agent.ownerId === who.userId && !agent.openbot
+    let cwd = personal ? agent.profile.cwd : undefined
+    if (body.cwd !== undefined) {
+      const path = personal && typeof body.cwd === "string" && agent.host.ownerId === who.userId &&
+        (agent.host.os === "windows" ? normalizeDirectoryPath(body.cwd) : posixDirectory(body.cwd))
+      if (!path) return reply.code(400).send({ error: "请选择本人助手的有效绝对目录" })
+      if (path !== agent.profile.cwd) {
+        // Check each segment under the volume root before trusting a typed path.
+        const fs = agent.host.os === "windows" ? win32 : posix
+        const root = fs.parse(path).root
+        try {
+          const page = await deps.acpDaemon?.workspace(agent.host.id, {
+            root, path: path.slice(root.length).split(fs.sep).join("/"), action: "list", offset: 0, skipGit: true,
+          })
+          if (!page || page.missing || !Array.isArray(page.entries)) throw Error()
+        } catch { return reply.code(409).send({ error: "无法访问这个目录，请重新选择" }) }
+        const current = openbot.find(who.userId, agentId)
+        if (!usableBy(current, who.userId) || current.ownerId !== who.userId || current.fingerprint !== agent.fingerprint)
+          return reply.code(409).send({ error: "助手配置已变更，请重新选择目录" })
+      }
+      cwd = path
+    }
+    const host = cwd ? agent.host.id : undefined
+    const empty = title === "新会话" && store.findEmpty(who.userId, agentId, cwd, host)
+    return { conversation: empty || store.create(who.userId, agentId, title, cwd, host) }
   })
 
   app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
+    const manual = (req.body as { manualUnread?: unknown } | null)?.manualUnread
+    if (manual === true || typeof manual === "string") {
+      store.markUnread(scope.conversation.id,scope.who.userId,manual === true ? null : manual)
+      return { conversation: store.get(scope.conversation.id,scope.who.userId) }
+    }
     const receipt = (req.body as { readReplyId?: unknown } | null)?.readReplyId
     if (receipt !== undefined) {
       const readReplyId = typeof receipt === "string" && receipt.length === 36 &&
@@ -392,9 +487,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         return reply.code(409).send({ error: "消息已发送或已移除，请刷新查看" })
       return { queue: store.queue(scope.conversation.id) }
     }
-    const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; archived?: unknown; model?: unknown }
+    const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; archived?: unknown; model?: unknown; thought?: unknown }
     if (typeof body.pinned === "boolean") return { conversation: store.preference(scope.conversation.id, scope.who.userId, "pinned", body.pinned) }
-    if (body.archived !== undefined || body.model !== undefined) {
+    if (body.archived !== undefined || body.model !== undefined || body.thought !== undefined) {
       const { agent, conversation, who } = scope
       if (activeRuns.has(conversation.id) || conversation.status === "running" || conversation.status === "waiting_input") {
         return reply.code(409).send({ error: "请等本轮回复完成后再操作" })
@@ -404,6 +499,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
       }
       const list = modelLists.get(agent.id)
+      if (body.thought !== undefined) {
+        if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
+          (body.thought && (!list || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
+          return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
+        return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }
+      }
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
         (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
@@ -439,7 +540,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return {
       version: 1, exportedAt: new Date().toISOString(),
       conversation: { id, title, agentId, agentName: scope.agent.name, createdAt, updatedAt, model, status, archived, pinned },
-      messages: store.messages(id).map(publicMessage), asks: store.asks(id).map(publicAsk),
+      messages: store.messages(id).map(message => publicMessage({
+        ...message, steps: message.steps?.map(({ changes: _, ...step }) => step),
+      })), asks: store.asks(id).map(publicAsk),
     }
   })
 
@@ -447,14 +550,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const { id, status } = scope.conversation
-    const { limit, before, after } = req.query as Record<string, unknown>
+    const { limit, before, after, around } = req.query as Record<string, unknown>
     if ((limit !== undefined && (typeof limit !== "string" || !/^(?:[1-9]\d?|100)$/.test(limit))) ||
-        (before !== undefined && after !== undefined) ||
-        [before, after].some(value => value !== undefined && (typeof value !== "string" || !value || value.length > 128)))
+        [before, after, around].filter(value => value !== undefined).length > 1 ||
+        [before, after, around].some(value => value !== undefined && (typeof value !== "string" || !value || value.length > 128)))
       return reply.code(400).send({ error: "聊天记录分页参数无效" })
     // 兼容旧客户端的完整快照。新页面按游标读取，导出仍取全量。
     const paged = limit !== undefined || before !== undefined || after !== undefined
-    const page = paged ? store.messagePage(id, Number(limit ?? 100), before as string | undefined, after as string | undefined) : undefined
+    const page = typeof around === "string" ? store.around(id, around) : paged ? store.messagePage(id, Number(limit ?? 100), before as string | undefined, after as string | undefined) : undefined
     if (page === null) return reply.code(404).send({ error: "未找到对应的聊天记录" })
     const asks = store.asks(id, page?.messages.map(message => message.id))
     return {
@@ -506,6 +609,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!scope.usable) return reply.code(409).send({ ok: false, code: "assistant_unavailable", error: unavailableText(scope.agent, scope.who.userId) })
     if (scope.conversation.archived) return reply.code(409).send({ error: "请先恢复已归档会话" })
     if (hostOffline(scope.agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
+    if (scope.conversation.cwd && (scope.agent.ownerId !== scope.who.userId || !store.sameHost(id, scope.agent.host.id)))
+      return reply.code(409).send({ error: "助手电脑已更换，请新建会话" })
     const active = activeRuns.get(id)
     if (mode === "now" && body.replyId !== undefined && body.replyId !== active?.replyId)
       return reply.code(409).send({ error: "该轮回复已结束，请确认当前会话后重试" })
@@ -536,6 +641,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const deadline = Date.now() + RUN_TIMEOUT_MS
     const turn = store.startTurn(conversation.id, text, clientMessageId, target && { ...target, username, deadline })
     if (turn.kind !== "started") return turn
+    text = turn.userMessage.content
     const active = newRun(turn.replyMessage.id, !!target)
     activeRuns.set(conversation.id, active)
     auditSharedRun(username, agent, conversation.ownerId)
@@ -561,6 +667,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           deadline,
           cwd: target.cwd,
           model: target.model,
+          thought: conversation.ownerId === agent.ownerId ? conversation.thought : undefined,
           preset: target.preset,
           text: withFiles(agent, conversation, text, text),
           history,
@@ -581,6 +688,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (activeRuns.get(runKey) !== active) return
       activeRuns.delete(runKey)
       if (!active.insertNow && (active.controller.signal.aborted || !store.completed(active.replyId))) return
+      if (!active.controller.signal.aborted) void titles.generate(conversation, active.replyId, () => {
+        const current = openbot.find(conversation.ownerId, agent.id)
+        return usableBy(current, conversation.ownerId) && current.fingerprint === agent.fingerprint &&
+          (!deps.auth || deps.auth.isAccountEnabled(conversation.ownerId))
+      })
       const next = store.queue(runKey)[0]
       if (!next) return
       // 同一运行槽内串行交接。每轮重新校验成员、共享、电脑状态与配置归属。
@@ -744,7 +856,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
               message: question, fields: [{ name: "answer", title: "回答", type: "string", required: true }],
             })
             active.asks.set(ask.id, { requestId: id, sessionId: conversation.id, answer: submit })
-          }, guard)
+          }, guard, () => continuationPrefix(store.recentMessages(conversation.id, userMessage.id, REPLAY_SCAN), 15700 - text.length)?.prompt ?? "")
         settleRun(store, conversation.id, message.id, "complete", answer)
         return
       }
@@ -766,8 +878,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           }
         }
         makeLeaseRoom()
-        connection = registry.open(conversation.model && conversation.ownerId === agent.ownerId
-          ? { ...agent, profile: { ...agent.profile, model: conversation.model } } : agent)
+        connection = registry.open(conversation.ownerId === agent.ownerId && (conversation.model || conversation.cwd)
+          ? { ...agent, profile: { ...agent.profile, cwd: conversation.cwd ?? agent.profile.cwd,
+            model: conversation.model ?? agent.profile.model } } : agent)
         if (!connection) throw new Error("ACP 助手启动失败，请检查电脑连接与预设配置")
         active.connection = connection
         connection.enableFormElicitation()
@@ -776,6 +889,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       active.connection = connection
       active.sessionId = sessionId
+      if (conversation.thought && conversation.ownerId === agent.ownerId)
+        await connection.applyThought(sessionId, conversation.thought, signal)
+      if (text === "/compact" && !guard) {
+        if (!resumed) throw new AcpError("compact_unavailable")
+        await connection.requireCompact()
+      }
       guard?.()
       const latestAgent = openbot.find(conversation.ownerId, agent.id)
       if (!usableBy(latestAgent, conversation.ownerId) || latestAgent.fingerprint !== agent.fingerprint) throw new RunRefusedError("助手的配置或启用状态已变化，本次消息未发送")
@@ -792,7 +911,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       if (!guard) promptText = withFiles(agent, conversation, text, promptText)
       const result = await connection.prompt(sessionId, promptText, signal, {
-        // ACP 只向 onText 传累计的 agent_message_chunk，不接收思考或工具事件。
+        onSteps: agent.ownerId !== conversation.ownerId || guard ? undefined : steps => {
+          if (!signal.aborted && activeRuns.get(conversation.id) === active) store.appendSteps(conversation.id, message.id, steps)
+        },
         onText: value => {
           if (signal.aborted || activeRuns.get(conversation.id) !== active) return
           if (agent.profile.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(value)) return
@@ -828,6 +949,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         connection.close()
         return
       }
+      store.usage(conversation.id, connection.usage)
       const reply = result.text.trimEnd()
       if (agent.profile.preset === "zcode" && (
         (reply.endsWith("This reply was not completed — resolve the cause above, then resend.]") && reply.includes("[Turn failed:")) ||
@@ -953,6 +1075,8 @@ function runFailureText(error: unknown, timedOut: boolean): string {
 function publicRunError(error: unknown): string {
   if (!(error instanceof AcpError)) return "助手运行失败，请检查 Agent 状态与目标电脑连接后重试"
   switch (error.code) {
+    case "compact_unavailable": return "当前会话不支持原生压缩或连接已失效，历史消息已保留"
+    case "thought_unavailable": return "当前模型不支持所选思考深度，请重新选择"
     case ACP_HOST_BUSY: return ACP_HOST_BUSY_MESSAGE
     case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
     case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再读取模型"
@@ -973,7 +1097,7 @@ function publicRunError(error: unknown): string {
 }
 
 function publicMessage(message: EmployeeMessage) {
-  return { id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.content, status: message.status, createdAt: message.createdAt }
+  return { ...(message.quoteId ? { quoteId: message.quoteId } : {}), ...(message.steps?.length ? { steps: message.steps } : {}), id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.content, status: message.status, createdAt: message.createdAt }
 }
 function publicAsk(ask: EmployeeAsk) {
   const payload = asRecord(ask.payload)

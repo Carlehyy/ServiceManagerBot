@@ -9,6 +9,11 @@ export type EmployeeMessageStatus = 'complete' | 'running' | 'failed' | 'interru
 export type EmployeeEventId = string | number
 
 export interface DigitalEmployeeAgent {
+  smartTitle?: boolean
+  group?: string
+  pinned?: boolean
+  cwd?: string
+  avatar?: { shape: string; tone: string; revision: string; image?: boolean }
   defaultModel?: string
   id: string
   name: string
@@ -24,6 +29,14 @@ export interface DigitalEmployeeAgent {
 }
 
 export interface DigitalEmployeeConversation {
+  parentId?: string
+  forkId?: string
+  cwd?: string
+  thought?: string
+  usage?: { used: number; size: number }
+  manualUnread?: string
+  replyAt?: number
+  replyPreview?: string
   model?: string
   lastFailed?: boolean
   pinned?: boolean
@@ -42,6 +55,8 @@ export interface DigitalEmployeeConversation {
 }
 
 export interface DigitalEmployeeMessage {
+  quoteId?: string
+  steps?: { kind: string; status?: string; files: string[]; changes?: { name: string; patch: string; truncated: boolean }[] }[]
   id: string
   conversationId: string
   clientMessageId?: string
@@ -133,11 +148,11 @@ export function listDigitalEmployeeConversations(agentId?: string, signal?: Abor
   return api('GET', `${DIGITAL_EMPLOYEE_PATH}/conversations${query}`, undefined, { signal })
 }
 
-export function createDigitalEmployeeConversation(input: { agentId: string; title?: string }): Promise<{ conversation: DigitalEmployeeConversation }> {
+export function createDigitalEmployeeConversation(input: { agentId: string; title?: string; cwd?: string }): Promise<{ conversation: DigitalEmployeeConversation }> {
   return api('POST', `${DIGITAL_EMPLOYEE_PATH}/conversations`, input)
 }
 
-export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal, page?: { before?: string; after?: string }): Promise<{ hasOlder?: boolean; hasNewer?: boolean; notice?: string; queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
+export function listDigitalEmployeeMessages(id: string, signal?: AbortSignal, page?: { before?: string; after?: string; around?: string }): Promise<{ hasOlder?: boolean; hasNewer?: boolean; notice?: string; queue?: QueueItem[]; messages: DigitalEmployeeMessage[]; asks?: DigitalEmployeeAsk[]; askHistory?: DigitalEmployeeAsk[]; status?: EmployeeConversationStatus; lastEventId?: number }> {
   const query = page ? '?' + new URLSearchParams({ limit: String(MESSAGE_PAGE_SIZE), ...page }) : ''
   return api('GET', `${conversationPath(id)}/messages${query}`, undefined, { signal })
 }
@@ -231,12 +246,12 @@ export async function employeeModels(id: string, signal?: AbortSignal): Promise<
 }
 
 export async function employeeCatalog(id: string, signal?: AbortSignal) {
-  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
+  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
   const ids = result?.ids
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('模型列表格式错误')
   const skills: string[] = Array.isArray(result.skills) ? result.skills.filter(name => typeof name === 'string') : []
   const defaultModel = typeof result.defaultModel === 'string' && ids.includes(result.defaultModel) ? result.defaultModel : undefined
-  return { ids: ids as string[], skills, defaultModel }
+  return { ids: ids as string[], skills, defaultModel, thought: result.thought, compact: result.compact }
 }
 
 export function takeQueuedMessage(id: string, removeQueued: string) {

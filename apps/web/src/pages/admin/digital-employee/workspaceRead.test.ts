@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { workspaceRead } from './workspaceRead'
+import { pollDirectory, workspaceRead } from './workspaceRead'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
@@ -29,4 +29,24 @@ it('拒绝访问和切换目录引发的取消都不重复请求', async () => {
   controller.abort()
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(get).toHaveBeenCalledTimes(2)
+})
+
+it('慢目录不会被下一次刷新抢占，切换路径后取消请求并停止刷新', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('document', { hidden: false })
+  const failed = vi.fn()
+  let end!: () => void
+  const read = vi.fn((_signal: AbortSignal) => new Promise<void>(resolve => { end = resolve }))
+  const cancel = pollDirectory(read, failed)
+  await vi.advanceTimersByTimeAsync(32000)
+  expect(read).toHaveBeenCalledTimes(1)
+  end()
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(read).toHaveBeenCalledTimes(2)
+  cancel()
+  expect(read.mock.calls[1][0].aborted).toBe(true)
+  end()
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(failed).not.toHaveBeenCalled()
 })

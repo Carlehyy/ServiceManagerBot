@@ -8,7 +8,7 @@
 | 管理员 | 用户反馈 | `/admin/feedback` | `admin` 专用：全量用户反馈收件箱，按处理状态与分类筛选、服务端分页（每页 20 条），详情弹窗查看提交人、完整描述与截图并标记已处理 / 待处理；侧栏入口显示待处理计数（>99 显示 99+） | `feedback/` |
 | 管理员 | 知识治理 | `/admin/knowledge` | 服务、模型登记与汇总，平台共享库授权 | `knowledge/` |
 | 服务 | 作战地图 | `/map` | 单页面，平台用户的默认首页；整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；内容开发时预置、随代码维护，不配侧栏二级菜单 | `map/` |
-| 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；中栏为持久消息、发送框与多问题 ASK 表单，右栏展示带未归档数量的会话记录、工作空间文件树和仅本人可见的助手配置（窄屏使用抽屉，目录访问沿用助手权限）；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
+| 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；中栏为持久消息、发送框与多问题 ASK 表单，右栏展示带未归档数量的会话记录、会话工作空间文件树和仅本人可见的助手配置占位页（窄屏使用抽屉，目录访问沿用助手权限）；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 项目管理 | `/todo` | 顶部标签切换项目总览（`#overview`）、我的任务（`#mine`）、项目管理甘特图（`#projects`）、项目日历（`#calendar`）。项目创建人管理任务与委派，负责人可看全项目、仅更新自己负责的任务进度。服务端接口见 `admin/projects.ts`，数据存入 `smbot_projects.db` | `projects/` |
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档和 Wiki 阅读、检索管理 | `knowledge/` |
@@ -34,25 +34,33 @@
 | 文件 | 职责 |
 |---|---|
 | `DigitalEmployeePage.tsx` | 页面壳：组合下面三个 hook，桌面三栏与窄屏单栏切换，右侧标签按当前助手统计未归档会话，工作空间复用 EmployeeFiles 目录树，重命名 / 删除对话框的开关与提交 |
-| `useEmployeeCatalog.ts` | 当前助手的模型预取、超时和重试，向菜单和配置页提供同一份结果 |
+| `useEmployeeCatalog.ts` | 当前助手的模型预取、超时和重试，提供模型、思考深度、压缩能力 |
+| `EmployeeAvatar.tsx`、`EmployeeMenu.tsx` | 动态头像与上传、助手增改、个人偏好、移动到分组和行菜单 |
+| `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
+| `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
+| `EmployeeSteps.tsx` | 展开 ACP 上报的执行步骤、文件名、状态与行差异 |
+| `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
+| `EmployeeMarkdown.tsx`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
-| `EmployeeConfig.tsx` | 仅本人 ACP 助手可用，从个人工作区解析电脑和预设，复用运行环境的只读配置接口 |
+| `EmployeeConfig.tsx` | 暂未挂载，右栏助手配置显示待开发 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
 | `useReplyText.ts` | 新回复按帧显示，按积压量调速，切到后台或减少动态效果时直接显示已收正文 |
 | `useReplyScroll.ts` | 正文增长时跟随底部、用户上翻时暂停、实时窗口裁剪时保持位置 |
 | `useMessageWindow.ts` | 聊天区双向分页、可见消息定位、窗口裁剪与返回实时页 |
 | `useEmployeeStream.ts` | 消息快照、增量事件轮询（只在 `running` / `waiting_input` 时）、发送、排队发送、ASK 回答、停止、重命名与删除、复制整段对话；切换会话丢弃过期请求；其它活动会话存在时前台每 5 秒刷新列表并产出跨会话提醒。只依赖 `useEmployeeWorkspace`，不反向依赖 |
 | `useEmployeeDrafts.ts` | 输入草稿与旧版待发内容按用户名存 `sessionStorage`，新队列通过消息快照与事件接口从服务端恢复 |
-| `employeeRoster.ts` | 名册纯函数：可用 / 已停用分组、排序（待我回答 → 有未读 → 最近活动）、搜索、能不能对话的判定与只读文案 |
+| `employeeRoster.ts` | 名册纯函数：可用 / 已停用分组、排序（固定顶部 → 待我回答 → 有未读 → 最近活动）、搜索、能不能对话的判定与只读文案 |
 | `employeeInbox.ts` | 已读位置、未读判定、摘要文本与时间分组的纯函数 |
 | `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |
 | `EmployeeContacts.tsx` | 名册和历史分栏：搜索、助手行、右侧当前助手的独立会话列表、「已停用」折叠区；空名册显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
-| `DigitalEmployeeView.tsx` | 对话区：会话头（状态、上下文说明、「会话操作」菜单含复制对话、新建会话）、消息流、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
+| `DigitalEmployeeView.tsx` | 对话区：会话头（状态、上下文说明、「会话操作」菜单含复制对话、新建会话）、消息流、引用、从消息创建分支、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
 | `ConversationDialogs.tsx` | 重命名会话的 `Dialog` 与删除会话的 `AlertDialog` |
 | `AskForm.tsx` | 多问题 ASK：文本、单行字符串、数字、布尔、单选与多选；必填和有限数值校验，统一提交 `answers: string[][]` |
 | `digitalEmployeeApi.ts` | 全部接口路径、请求体与响应类型；路径 ID 编码和中文错误归一 |
 | `digitalEmployeeFlow.ts` | 消息幂等去重、会话排序与合并、状态映射、ASK 答案与多选顺序、时间格式化、接续提示识别、标题校验、重试原文推导、跨会话提醒去重、对话 Markdown 生成等纯函数 |
 | `digitalEmployeeController.ts` | 不依赖 React 的页面逻辑：已读位置与草稿的读写、地址栏参数、消息快照的对账与合并；hook 只做状态与副作用 |
+
+搜索用 `POST /search`，历史定位用 `GET /conversations/:id/messages?around=<消息 id>`，分支用 `POST /conversations/:id/branch`。
 
 接口统一位于 `/api/admin/digital-employee`：`GET /agents` 返回当前成员可见的助手（自己的与他人共享的，带启用状态与电脑在 / 不在）；`GET/POST /conversations` 读取与创建会话，`PATCH` / `DELETE /conversations/:id` 重命名与删除；`GET/POST /conversations/:id/messages` 读取持久消息与发送文本；`GET /conversations/:id/events?after=<id>` 返回增量消息、ASK、状态和错误；`POST /conversations/:id/asks/:askId/answer` 提交结构化答案；`POST /conversations/:id/cancel` 停止当前任务。消息发送携带 `clientMessageId` 做幂等去重。ASK 问题含 `type`、`options`、`multiSelect`，单选/文本/数字/布尔每题最多一个字符串答案，多选按选项定义顺序返回多个值，未回答的选答题为空数组。重试和复制不需要新接口：重试复用消息发送接口，复制前端用带回退的 `copyText` 和现有消息 / 提问数据完成。
 

@@ -1,9 +1,17 @@
+import { EmployeeBranches } from './EmployeeBranches'
+import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
 import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
 import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
 import { Frame } from '@/components/reui/frame'
-import { canViewConfig, EmployeeConfig } from './EmployeeConfig'
+import { Empty, EmptyHeader, EmptyTitle, EmptyMedia } from '@/components/ui/empty'
+import { Settings2 } from 'lucide-react'
+import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import { EmployeeRail } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -47,6 +55,28 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     window.dispatchEvent(new CustomEvent('island:unread', { detail: unread }))
   }, [agents, conversations, positions])
 
+  const [search, setSearch] = useState<{ initial: string; conversationId?: string }>()
+  const [branches, setBranches] = useState(false)
+  const [jump, setJump] = useState<SearchTarget>()
+  const branching = useRef(false)
+  const branch = async (messageId: string) => {
+    if (!selectedConversationId || branching.current) return
+    branching.current = true
+    try {
+      const { conversation } = await api<{ conversation: DigitalEmployeeConversation }>('POST',
+        DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(selectedConversationId) + '/branch', { messageId })
+      workspace.saveConversation(conversation)
+      workspace.ensurePositions([conversation])
+      if (workspace.selectionRef.current.conversationId === selectedConversationId) {
+        stream.selectConversation(conversation.id)
+        setJump(undefined)
+      }
+      reloadWorkspace()
+      toast.success('已创建分支，原会话保持不变')
+    } catch (err) { toast.error(err instanceof Error ? err.message : '创建分支失败') }
+    finally { branching.current = false }
+  }
+  useEffect(() => { setJump(old => old?.conversationId === selectedConversationId ? old : undefined) }, [selectedConversationId])
   const [fileRevision, refreshFiles] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -57,16 +87,27 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     query.addEventListener('change', resize)
     return () => query.removeEventListener('change', resize)
   }, [])
-  const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string }) => {
+  const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string } | { thought: string }) => {
     try {
       const result = await api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
       workspace.saveConversation(result.conversation)
-      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '当前会话模型已更新' : patch.archived ? '会话已归档' : '会话已恢复')
+      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'thought' in patch ? '思考深度已更新' : 'model' in patch ? '当前会话模型已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
   const catalog = useEmployeeCatalog(selectedAgent)
-  const configAgent = canViewConfig(selectedAgent) ? selectedAgent : undefined
+  const configAgent = selectedAgent?.shared === false && selectedAgent.description !== 'OpenBot' ? selectedAgent : undefined
+  const [directory, setDirectory] = useState<{ id: string; path: string; error?: string }>()
+  const chooseDirectory = (path: string) => {
+    if (!configAgent) return
+    setDirectory({ id: configAgent.id, path })
+  }
+  const openConversation = (id: string) => {
+    const c = conversations.find(item => item.id === id)
+    if (c?.manualUnread) void api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id),
+      { manualUnread: c.manualUnread }).then(result => workspace.saveConversation(result.conversation), reloadWorkspace)
+    stream.selectConversation(id)
+  }
   const history = <Frame dense variant="inverse" className="employee-tools-frame min-w-0 flex-1 overflow-hidden">
     <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description])} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
       <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
@@ -80,13 +121,13 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onPin={(id, pinned) => void preference(id, { pinned })}
           onRename={c => { setRenameError(null); setRenameTarget({ id: c.id, title: c.title }) }}
           onArchive={(id, archived) => void preference(id, { archived })}
-          onSelectConversation={id => { setHistoryOpen(false); stream.selectConversation(id) }} />
+          onSelectConversation={id => { setHistoryOpen(false); openConversation(id) }} />
       </TabsContent>
       <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-        {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
+        {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles key={selectedConversationId ?? selectedAgent.id} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
       </TabsContent>
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
-        <EmployeeConfig agent={configAgent} />
+        <Empty><EmptyHeader><EmptyMedia variant="icon"><Settings2 /></EmptyMedia><EmptyTitle>待开发</EmptyTitle></EmptyHeader></Empty>
       </TabsContent>}
     </Tabs>
   </Frame>
@@ -151,8 +192,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(226px,18%,264px)] lg:shrink-0 lg:border-r lg:border-border')}>
+      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(248px,21%,288px)] lg:shrink-0 lg:border-r lg:border-border')}>
         <DigitalEmployeeSidebar
+          onSearch={initial => setSearch({ initial })}
           onCreateConversation={stream.createConversation}
           agents={agents}
           conversations={conversations}
@@ -163,11 +205,16 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           positions={positions}
           onRetry={reloadWorkspace}
           onSelectAgent={stream.selectAgent}
-          onSelectConversation={stream.selectConversation}
+          onSelectConversation={openConversation}
         />
       </div>
       <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
         <ConversationView
+          jump={jump?.conversationId === selectedConversationId ? jump : undefined}
+          onBranch={branch}
+          onLocate={id => { if (selectedConversationId) setJump({ id, conversationId: selectedConversationId }) }}
+          onBranches={() => setBranches(true)}
+          onSearch={selectedConversationId ? () => setSearch({ initial: '', conversationId: selectedConversationId }) : undefined}
           key={selectedConversationId ?? `agent:${selection.agentId}`}
           conversation={selectedConversation}
           agent={selectedAgent}
@@ -206,6 +253,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
               return { ...current, [key]: withAttachments(draft.text, [...draft.paths, path]) }
             })
           }}
+          onDirectory={configAgent ? () => chooseDirectory(selectedConversation?.cwd ?? selectedAgent?.cwd ?? '') : undefined}
+          onThought={async thought => {
+            const id = selectedConversationId || (await stream.createConversation())?.id
+            if (id) await preference(id, { thought })
+          }}
           onModel={async model => {
             const id = selectedConversationId ?? (await stream.createConversation())?.id
             if (id) await preference(id, { model })
@@ -236,6 +288,51 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         </SheetContent>
       </Sheet>}
     </div>
+    {branches && selectedConversation && <EmployeeBranches all={conversations} current={selectedConversation} close={() => setBranches(false)}
+      select={(conversationId, id) => {
+        setBranches(false)
+        openConversation(conversationId)
+        setFocusOnOpen(false)
+        setJump(id ? { id, conversationId } : undefined)
+      }} />}
+    {search && <EmployeeSearch {...search} agents={agents} close={() => setSearch(undefined)} jump={hit => {
+      if (!conversations.some(c => c.id === hit.conversationId)) {
+        reloadWorkspace()
+        toast.info('会话列表正在同步，请再点一次')
+        return
+      }
+      setSearch(undefined)
+      setHistoryOpen(false)
+      openConversation(hit.conversationId)
+      setFocusOnOpen(false)
+      setJump({ id: hit.id, conversationId: hit.conversationId })
+    }} />}
+    {directory && directory.id === selectedAgent?.id && <Dialog open onOpenChange={open => { if (!open) setDirectory(undefined) }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>设置会话工作目录</DialogTitle>
+          <DialogDescription>在此目录新建会话，已有会话及其附件保留在原目录。</DialogDescription></DialogHeader>
+        <form className="flex flex-col gap-4" onSubmit={async e => {
+          e.preventDefault()
+          const cwd = directory.path.trim()
+          if (!selectedConversationId && cwd !== selectedAgent.cwd && splitAttachments(stream.draft).paths.length) {
+            setDirectory({ ...directory, error: '草稿附件已上传到助手默认目录，请先发送或移除附件，再切换目录' })
+            return
+          }
+          const result = await stream.createConversation(directory.id, cwd, error => setDirectory(current => current && { ...current, error }))
+          if (result) { setDirectory(undefined); setHistoryOpen(false) }
+        }}>
+          <Field><FieldLabel htmlFor="session-directory">工作目录</FieldLabel>
+            <Input id="session-directory" disabled={stream.creating} value={directory.path} maxLength={4096}
+              onChange={e => setDirectory({ id: directory.id, path: e.target.value })} />
+            {directory.error && <Alert variant="destructive"><AlertDescription>{directory.error}</AlertDescription></Alert>}
+          </Field>
+          <DialogFooter>
+            <Button variant="ghost" type="button" onClick={() => setDirectory(undefined)}>取消</Button>
+            <Button disabled={stream.creating || !directory.path.trim()}>新建会话</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>}
     <RenameConversationDialog target={renameTarget} busy={renameBusy} error={renameError} onOpenChange={open => { if (!open) setRenameTarget(null) }} onSubmit={submitRename} />
     <DeleteConversationDialog target={deleteTarget} busy={deleteBusy} error={deleteError} onOpenChange={open => { if (!open) setDeleteTarget(null) }} onConfirm={confirmDelete} />
   </div>

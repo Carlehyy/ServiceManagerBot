@@ -437,6 +437,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         consumeEvents(id, result.events)
         if (selectionRef.current.conversationId === id && result.status !== 'waiting_input') setAsks([])
         updateConversationStatus(id, result.status)
+        if (!shouldPoll) refreshWorkspace.current?.()
         setPollingError(null)
       } catch (reason: unknown) {
         failed = true
@@ -510,7 +511,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   }, [ensurePositions, saveConversation, setFocusOnOpen, setMobileChatOpen, updateDrafts, updateSelection])
 
   /** 在某个助手下新建会话并切过去；缺省是当前选中的助手。 */
-  const createConversation = useCallback(async (agentId: string = selectionRef.current.agentId) => {
+  const createConversation = useCallback(async (agentId: string = selectionRef.current.agentId, cwd?: string, onError?: (reason: string) => void) => {
     const origin = selectionRef.current
     const focusComposer = shouldFocusComposerOnOpen()
     if (!agentId || creatingRef.current || sendingRef.current || employeeAgentBlock(agentsRef.current.find(item => item.id === agentId)) !== null) return
@@ -518,13 +519,14 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     setCreating(true)
     setOperationError(null)
     try {
-      const result = await createDigitalEmployeeConversation({ agentId })
+      const result = await createDigitalEmployeeConversation({ agentId, cwd })
       // 正停在这个助手的「新对话」上时，输入到一半的首条消息跟着迁到新会话里。
       const migrateFrom = !origin.conversationId && origin.agentId === result.conversation.agentId ? origin : null
       acceptCreatedConversation(result.conversation, { migrateFrom, select: true, focusComposer })
       return result.conversation
     } catch (reason: unknown) {
-      setOperationError(digitalEmployeeErrorMessage(reason, '新建会话失败，请稍后重试'))
+      const report = onError ?? setOperationError
+      report(digitalEmployeeErrorMessage(reason, '新建会话失败，请稍后重试'))
     } finally {
       creatingRef.current = false
       setCreating(false)

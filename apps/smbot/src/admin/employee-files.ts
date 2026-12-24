@@ -18,7 +18,7 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null,
-  env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent) => boolean) {
+  env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent, cid?: string) => boolean) {
   const editor = registerEditor(app, daemon, env)
   let busy = 0
   const office = new OfficePreview()
@@ -38,7 +38,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       if (busy >= 3) return reply.code(429).send({ error: "工作空间繁忙" })
       busy++
       reply.header("cache-control", "private, no-store")
-      try { return await editor.start(agent, edit, () => authorized(token, agent), isDark === true) }
+      try { return await editor.start(agent, edit, () => authorized(token, agent, (req.query as { conversationId?: string }).conversationId), isDark === true) }
       catch { return reply.code(409).send({ error: "无法打开编辑器" }) }
       finally { busy-- }
     }

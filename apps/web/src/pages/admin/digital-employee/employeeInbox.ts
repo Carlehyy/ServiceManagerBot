@@ -13,7 +13,7 @@ export function initialPositions(conversations: DigitalEmployeeConversation[], s
 }
 
 export function hasUnread(item: DigitalEmployeeConversation, positions: ReadPositions) {
-  return Boolean(item.lastReplyId && item.lastReplyId !== positions[item.id])
+  return Boolean(item.manualUnread || (item.lastReplyId && item.lastReplyId !== positions[item.id]))
 }
 
 /** 列表摘要只去掉明确的短 Markdown 标记；原文、普通星号、井号和裸网址保持不变。 */
@@ -29,7 +29,7 @@ export function contactPreviewText(text?: string) {
 export function matchesEmployeeConversation(item: DigitalEmployeeConversation, query: string) {
   const term = query.trim().toLowerCase()
   if (!term) return true
-  return [item.title, item.preview].some(text => {
+  return [item.title, item.preview, item.replyPreview].some(text => {
     const original = text?.toLowerCase() ?? ''
     return original.includes(term) || contactPreviewText(text).toLowerCase().includes(term)
   })

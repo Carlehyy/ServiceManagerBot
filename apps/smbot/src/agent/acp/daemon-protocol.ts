@@ -279,6 +279,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 
 export interface DaemonHelloFrame {
   sessionGuards?: true
+  sessionControls?: true
   turns?: true
   t: "hello"
   protocol: number

@@ -242,7 +242,7 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
-          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true } : {}),
+          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
           os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
