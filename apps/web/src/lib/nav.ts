@@ -6,7 +6,7 @@ import {
   Boxes,
   Library,
   ListTodo,
-  Map as MapIcon,
+  LayoutDashboard,
   Megaphone,
   MessageSquareText,
   MessagesSquare,
@@ -36,7 +36,7 @@ export function sectionsOf(path: RoutePath): readonly PageSection[] {
 }
 
 export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
-  '/map': MapIcon,
+  '/map': LayoutDashboard,
   '/digital-employee': Cpu,
   '/todo': ListTodo,
   '/community': Megaphone,

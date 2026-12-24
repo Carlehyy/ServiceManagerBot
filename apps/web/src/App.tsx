@@ -10,6 +10,7 @@ import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
+import { MapLauncher } from '@/components/map-launcher'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { PersonalAssistant } from '@/components/personal-assistant'
 import { AppSidebar } from '@/components/app-sidebar'
@@ -18,6 +19,7 @@ import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
 import { Spinner } from '@/components/spinner'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -26,7 +28,13 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
-const MapPage = lazy(() => import('@/pages/admin/map/MapPage'))
+const DashboardPage = lazy(() => import('@/pages/admin/dashboard/DashboardPage').catch(() => ({
+  default: () => <Alert variant="destructive">
+    <AlertTitle>运营看板加载失败</AlertTitle>
+    <AlertDescription>请检查网络连接后重试。</AlertDescription>
+    <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>刷新重试</Button></AlertAction>
+  </Alert>,
+})))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
 const ProjectsPage = lazy(() => import('@/pages/admin/projects/ProjectsPage'))
 const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
@@ -47,7 +55,7 @@ const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowl
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
 const ROUTE_PAGES: Record<RoutePath, ElementType> = {
-  '/map': MapPage,
+  '/map': DashboardPage,
   '/digital-employee': DigitalEmployeePage,
   '/todo': ProjectsPage,
   '/community': CommunityPage,
@@ -301,10 +309,13 @@ export function App() {
     }
   }, [user, route])
 
-  const RoutePage = ROUTE_PAGES[route] ?? MapPage
+  const RoutePage = ROUTE_PAGES[route] ?? DashboardPage
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
   const fillsWorkspace = isChat || Boolean(activeWebTitle)
+  const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
+    ? 'min-h-full w-full min-w-0 bg-background'
+    : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'
   const [workspaceNav, setWorkspaceNav] = useState(true)
 
   return <TooltipProvider delayDuration={200}>
@@ -346,11 +357,12 @@ export function App() {
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
             <WorkspaceHeader route={route} webTitle={activeWebTitle}>
               {user.role === 'user' && <PersonalAssistant key={user.username} username={user.username} displayName={user.displayName} />}
-              <ThemeToggle />
+              {user.role === 'user' && <MapLauncher key={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
+              <ThemeToggle labeled />
             </WorkspaceHeader>
             {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
-              <div className={fillsWorkspace ? 'h-full min-w-0' : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'}>
+              <div className={pageLayout}>
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />

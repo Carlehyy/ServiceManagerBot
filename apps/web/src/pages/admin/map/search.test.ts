@@ -27,6 +27,10 @@ describe('全局搜索的地图条目', () => {
     for (const entry of entries) expect(entry.value.startsWith(entry.hash)).toBe(true)
   })
 
+  it('输入原页面名称可以找到全部地图分区', () => {
+    expect(entries.filter(entry => entry.kind === 'section' && entry.value.includes('作战地图'))).toHaveLength(4)
+  })
+
   it('按工作项标题、学习要点也能搜到对应条目', () => {
     const work = entries.filter(entry => entry.kind === 'work')
     for (const { sub } of allSubcategories()) {
