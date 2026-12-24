@@ -1,6 +1,8 @@
 import { AssistantCat } from '@/components/assistant-cat'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
+import { AssistantMessageBody, ConversationList, type Conversation } from './assistant-conversation'
+import { Switch } from '@/components/ui/switch'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
@@ -20,7 +22,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Message } from '@/components/ui/message'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Alert, AlertDescription } from '@/components/reui/alert'
@@ -50,7 +51,7 @@ type Space = {
   context?: ContextBase
   fileContext?: ContextBase
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
-  rooms: { id: string; title: string; pending?: boolean; pages?: number; summary?: string; messages: AssistantMessage[] }[]
+  rooms: Conversation[]
   files: { name: string; text: string }[]
 }
 
@@ -202,15 +203,15 @@ function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode
   return <Dialog modal={false} open={mode !== null} onOpenChange={open => { if (!open) props.close() }}>
     <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current ?? document.querySelector('[data-slot="sidebar-trigger"]')}
       className="assistant-window flex transition-colors translate-x-0 translate-y-0 flex-col overflow-hidden sm:max-w-[calc(100%-2rem)]"
-      style={layout.style}
+      data-full={mode === 'full'} style={layout.style}
       onOpenAutoFocus={e => { e.preventDefault(); title.current?.focus() }}
       onInteractOutside={e => e.preventDefault()}
       onEscapeKeyDown={e => {
         if (!title.current?.closest('[role="dialog"]')?.contains(document.activeElement)) e.preventDefault()
       }}>
-      <DialogDescription className="sr-only">个人对话、记忆和文件。拖动标题移动窗口，拖动对角调整大小，也可以使用方向键。</DialogDescription>
+      <DialogDescription className="sr-only">个人对话、记忆和文件。拖动标题移动窗口，拖动四边或四角调整大小，也可以使用方向键。双击标题栏切换全屏。</DialogDescription>
       <Workspace {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
-      {layout.corners}
+      {layout.handles}
     </DialogContent>
   </Dialog>
 }
@@ -238,7 +239,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memory' | 'skill'> | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memory' | 'skill'> & { readOnly: boolean } | null>(null)
   const [file, setFile] = useState('')
   const [draft, setDraft] = useState('')
   const [pane, setPane] = useState('对话')
@@ -358,6 +359,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
       if (action === 'open') setPhrase('')
       if (action === 'choose' || action === 'memory') {
+        if (settings) setReadOnly(settings.readOnly)
         setAssistantName(next.assistantName)
         setSettings(null)
       }
@@ -406,9 +408,15 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     void submit('send', { installationId:!file&&plugin||undefined,requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
-  const header = <div className="assistant-window-heading flex shrink-0 items-center gap-1" data-minimized={minimized}>
+  function toggleFull() {
+    setMode(full ? 'floating' : 'full')
+  }
+  const header = <div className="assistant-window-heading flex shrink-0 select-none items-center gap-1" data-minimized={minimized}
+    onDoubleClick={e => {
+      if (!minimized && !(e.target as Element).closest('button, [role="menu"]')) toggleFull()
+    }}>
     <DialogTitle tabIndex={full ? -1 : 0} ref={title} {...layoutControls.move}
-      title={full ? undefined : '拖动或用方向键移动窗口'}
+      title={full ? '双击还原窗口' : minimized ? '拖动或用方向键移动窗口' : '双击全屏，拖动或用方向键移动窗口'}
       className={'flex min-w-0 flex-1 items-center gap-2 @container ' + (full ? '' : 'cursor-grab touch-none self-stretch select-none active:cursor-grabbing')}>
       <span className="hidden @min-[7rem]:inline-flex"><AssistantCat portrait working={running} resting={!status} /></span>
       <span className="truncate" title={assistantName || undefined}>
@@ -424,13 +432,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       </div>
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ assistantName: space.assistantName, model: space.model, fallback: space.fallback, memory: space.memory, skill: space.skill })
+        setSettings({ readOnly, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memory: space.memory, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
     {layoutControls.menu}
     <WindowAction label={full ? '退出全屏' : '全屏'} icon={full ? Minimize2 : Maximize2}
-      onClick={() => setMode(full ? 'floating' : 'full')} />
+      onClick={toggleFull} />
     <WindowAction label={minimized ? '还原超级助理' : '最小化超级助理'} icon={minimized ? ChevronUp : Minus}
       onClick={() => setMode(minimized ? 'floating' : 'minimized')} />
     <WindowAction label="关闭超级助理" icon={X} onClick={close} />
@@ -457,10 +465,16 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
   const name = settings?.assistantName.trim() ?? ''
-  const changed = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
+  const profileChanged = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
     settings.memory !== space.memory || settings.skill !== space.skill)
+  const changed = settings && (profileChanged || settings.readOnly !== readOnly)
   function saveSettings() {
     if (!settings || !space || busy || !changed) return
+    if (!profileChanged) {
+      setReadOnly(settings.readOnly)
+      dismissSettings()
+      return
+    }
     if (settings.model !== space.model || settings.fallback !== space.fallback) {
       void submit('choose', {
         fallback: settings.fallback,
@@ -518,6 +532,14 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
           </Field>}
           <Field>
             <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="assistant-read-only">临时只读</FieldLabel>
+              <Switch id="assistant-read-only" checked={settings.readOnly} disabled={busy}
+                onCheckedChange={value => setSettings({ ...settings, readOnly: value })} />
+            </div>
+            <FieldDescription>开启后只允许查询，停用写入、委派和脚本工具。关闭助理窗口后重置。</FieldDescription>
+          </Field>
+          <Field>
+            <div className="flex items-center justify-between gap-2">
               <FieldLabel htmlFor="private-memory">长期记忆</FieldLabel>
               <span className="text-xs text-muted-foreground tabular-nums">{settings.memory.length} / 4096</span>
             </div>
@@ -544,17 +566,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
       {!settings && alert}
-      <div className={'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)_minmax(0,1.2fr)]' : '')}>
-        <section aria-label="历史对话" className={layout('历史')}>
+      <div className={'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
+        <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
-          <h3 className="font-medium">历史对话</h3>
-          <div className="flex min-h-0 flex-col gap-1 overflow-auto">
-            {!space.rooms.length && <Empty><EmptyHeader><EmptyTitle>还没有对话</EmptyTitle></EmptyHeader></Empty>}
-            {space.rooms.map(r => <div key={r.id} className="flex items-center gap-1">
-              <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" variant={room === r.id ? 'secondary' : 'ghost'} disabled={busy} onClick={() => select(r.id)}><span className="truncate">{r.id === space.main && '主会话 · '}{r.title}</span></Button>
-              <Remove title="对话" busy={busy} remove={() => void submit('forget', { room: r.id })} />
-            </div>)}
-          </div>
+          <ConversationList rooms={space.rooms} main={space.main} room={room} busy={busy}
+            select={select} removeAction={id => <Remove title="对话" busy={busy} remove={() => void submit('forget', { room: id })} />} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
@@ -582,13 +598,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
               {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setEarlier(undefined)}>回到最新</Button>}
             </div>}
             {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
-              <Bubble variant={m.role === 'user' ? 'default' : 'outline'} align={m.role === 'user' ? 'end' : 'start'}>
+              <Bubble className={m.role === 'assistant' ? 'max-w-full' : undefined} variant={m.role === 'user' ? 'default' : 'outline'} align={m.role === 'user' ? 'end' : 'start'}>
                 {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
                   {m.executor.shared && <Badge variant="outline">共享</Badge>}
                 </div>}
                 {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
-                <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+                <AssistantMessageBody message={m} />
                 {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
                 {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                 {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
@@ -632,8 +648,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 <div className={full ? 'lg:hidden' : undefined}>
                   <WindowAction label="工作文件" icon={Plus} onClick={() => changePane('文件')} />
                 </div>
-                <InputGroupButton type="button" size="sm" variant={readOnly ? 'secondary' : 'ghost'} aria-pressed={readOnly}
-                  disabled={busy} onClick={() => setReadOnly(value => !value)}>只读</InputGroupButton>
+                {readOnly && <Badge variant="outline">临时只读</Badge>}
                 <AssistantContext summary={current?.summary} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
                 {running ? <Button type="button" size="icon-sm" variant="outline" aria-label="停止" onClick={() => void stop()}><Square /></Button>
@@ -644,7 +659,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
             {!space.model && <p role="status" className="text-center text-xs text-muted-foreground">请先在顶部的超级助理设置中选择对话模型</p>}
           </div>
         </section>
-        <section aria-label="工作文件" className={layout('文件') + ' overflow-auto'}>
+        <section aria-label="工作文件" className={layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
           {back}
           <Label htmlFor="private-file">工作文件</Label>
           <Input id="private-file" type="file" accept=".txt,.csv,.json,.md" disabled={busy} onChange={e => void upload(e.target)} />

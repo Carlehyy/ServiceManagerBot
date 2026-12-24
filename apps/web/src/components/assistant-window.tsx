@@ -29,6 +29,8 @@ export function useAssistantEntrance(title: RefObject<HTMLElement | null>, origi
     node.animate(frames, { duration: reduced ? 150 : 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
   }, [mode, origin, title])
 }
+const sides = { n: '上', s: '下', w: '左', e: '右' } as const
+const corners = { nw: '左上', ne: '右上', sw: '左下', se: '右下' } as const
 const preference = 'smbot.assistant.window'
 const viewport = () => ({ width: window.innerWidth, height: window.innerHeight })
 const labels: Record<Ratio, string> = { free: '自由调整', '3:4': '竖向 3∶4', '1:1': '方形 1∶1', '4:3': '横向 4∶3' }
@@ -57,6 +59,14 @@ export function useAssistantWindow(mode: WindowMode | null) {
   const drag = useRef<{ id: number; x: number; y: number; start: WindowBox; node: HTMLElement; next: WindowBox } | null>(null)
   const minimized = mode === 'minimized'
   useEffect(() => { drag.current = null }, [mode])
+  // Radix portals the window outside the app. Block tabbing into the covered page.
+  useLayoutEffect(() => {
+    const app = document.getElementById('root')
+    if (!app || mode !== 'full') return
+    const previous = app.inert
+    app.inert = true
+    return () => { app.inert = previous }
+  }, [mode])
   useEffect(() => {
     function resize() {
       drag.current = null
@@ -84,6 +94,11 @@ export function useAssistantWindow(mode: WindowMode | null) {
     function update(e: PointerEvent, finish: boolean) {
       const active = drag.current
       if (!active || active.id !== e.pointerId) return
+      // A title double-click must not persist a viewport-clamped temporary box.
+      if (active.next === active.start && active.x === e.clientX && active.y === e.clientY) {
+        if (finish) drag.current = null
+        return
+      }
       const next = change(active.start, e.clientX - active.x, e.clientY - active.y)
       // Update only the dialog rectangle during capture. Commit once on release.
       active.next = next
@@ -110,7 +125,7 @@ export function useAssistantWindow(mode: WindowMode | null) {
         const active = drag.current
         if (active?.id === e.pointerId) {
           drag.current = null
-          commit(active.next)
+          if (active.next !== active.start) commit(active.next)
         }
       },
       onKeyDown(e: KeyboardEvent) {
@@ -141,14 +156,24 @@ export function useAssistantWindow(mode: WindowMode | null) {
     </DropdownMenuContent>
   </DropdownMenu>
 
-  const corners = mode === 'floating' && (['nw', 'se'] as const).map(corner =>
-    <Button key={corner} type="button" variant="ghost" size="icon-xs" aria-label={corner === 'nw' ? '从左上角调整大小' : '从右下角调整大小'}
-      title="拖动或用方向键调整大小" {...handle(corner)}
-      className={'absolute touch-none cursor-nwse-resize text-muted-foreground ' + (corner === 'nw' ? 'top-0 left-0 rotate-180' : 'right-0 bottom-0')}>
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true"><path d="m5 13 8-8m-3 8 3-3" /></svg>
-    </Button>)
+  const handles = mode === 'floating' && <>
+    {(['n', 's', 'w', 'e'] as const).map(edge => {
+      const horizontal = edge === 'n' || edge === 's'
+      return <span key={edge} role="separator" tabIndex={0} data-edge={edge}
+        aria-label={'从' + sides[edge] + '边调整大小'} aria-orientation={horizontal ? 'horizontal' : 'vertical'}
+        aria-valuenow={Math.round(horizontal ? box.height : box.width)}
+        aria-valuemax={horizontal ? view.height : view.width}
+        className="assistant-edge absolute touch-none focus-visible:bg-ring" {...handle(edge)} />
+    })}
+    {(['nw', 'ne', 'sw', 'se'] as const).map(corner =>
+      <Button key={corner} type="button" variant="ghost" size="icon-xs" aria-label={'从' + corners[corner] + '角调整大小'}
+        title="拖动或用方向键调整大小" {...handle(corner)} data-corner={corner}
+        className="assistant-corner absolute touch-none text-muted-foreground">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true"><path d="m5 13 8-8m-3 8 3-3" /></svg>
+      </Button>)}
+  </>
   return {
-    style: mode === 'full' ? { left: 16, top: 16, width: 'calc(100% - 2rem)', height: 'calc(100dvh - 2rem)' } : position(minimized ? miniBox : box, minimized),
-    move: mode === 'full' ? undefined : handle('move'), menu, corners,
+    style: mode === 'full' ? { left: 0, top: 0, width: '100%', height: '100dvh' } : position(minimized ? miniBox : box, minimized),
+    move: mode === 'full' ? undefined : handle('move'), menu, handles,
   }
 }

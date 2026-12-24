@@ -40,3 +40,25 @@ describe('超级助理悬浮窗', () => {
     expect(readWindowBox(JSON.stringify({ ...start, display: 'none' }))).toEqual(start)
   })
 })
+
+describe('调整边缘时的锚点', () => {
+  const box = { ...start, left: 360, top: 120, width: 480, height: 460 }
+  it.each([
+    ['n', 360, 140, 480, 440], ['s', 360, 120, 480, 480],
+    ['w', 390, 120, 450, 460], ['e', 360, 120, 510, 460],
+    ['nw', 390, 140, 450, 440], ['ne', 360, 140, 510, 440],
+    ['sw', 390, 120, 450, 480], ['se', 360, 120, 510, 480],
+  ] as const)('%s 只移动拖拽的边', (edge, left, top, width, height) => {
+    expect(dragWindow(box, desktop, edge, 30, 20)).toEqual({ ...box, left, top, width, height })
+  })
+  it('到达边界或最小尺寸后保持对边不动', () => {
+    expect(dragWindow(box, desktop, 'ne', 4000, -4000)).toMatchObject({ left: 360, top: 16, width: 1064, height: 564 })
+    expect(dragWindow(box, desktop, 'sw', 4000, -4000)).toMatchObject({ left: 488, top: 120, width: 352, height: 340 })
+  })
+  it('单边锁定比例时忽略垂直于缩放方向的位移，保持对边位置', () => {
+    const square = fitWindow({ ...box, ratio: '1:1' }, desktop)
+    expect(dragWindow(square, desktop, 'w', -20, 500)).toMatchObject({ left: 340, width: 500, height: 500 })
+    expect(dragWindow(square, desktop, 's', -500, 20)).toMatchObject({ top: 120, height: 500, width: 500 })
+    expect(dragWindow(square, desktop, 'ne', 5000, -5000)).toMatchObject({ left: 360, top: 16, width: 584, height: 584 })
+  })
+})

@@ -1,0 +1,11 @@
+.employee-markdown :is(h1,h2,h3,h4,h5,h6) { font-weight: 600; }
+.employee-markdown :is(h1,h2) { font-size: var(--text-base); }
+.employee-markdown :is(ul,ol) { padding-inline-start: 1.5rem; }
+.employee-markdown ul { list-style: disc; }
+.employee-markdown ol { list-style: decimal; }
+.employee-markdown blockquote { border-inline-start: 3px solid var(--border); padding-inline-start: 1rem; color: var(--muted-foreground); }
+.employee-markdown :not(pre) > code { background: var(--muted); padding-inline: .25rem; font-size: var(--text-xs); }
+.employee-markdown :is(.hljs-keyword,.hljs-selector-tag,.hljs-built_in) { color: var(--accent-foreground); font-weight: 600; }
+.employee-markdown :is(.hljs-string,.hljs-number) { color: color-mix(in srgb, var(--color-identity-leaf) 55%, var(--foreground)); }
+.employee-markdown :is(.hljs-title,.hljs-attr) { color: color-mix(in srgb, var(--color-identity-iris) 55%, var(--foreground)); }
+.employee-markdown .hljs-comment { color: var(--muted-foreground); font-style: italic; }

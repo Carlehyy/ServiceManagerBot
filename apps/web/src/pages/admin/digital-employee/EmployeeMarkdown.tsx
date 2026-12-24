@@ -1,3 +1,4 @@
+import './employee-markdown.css'
 import { memo, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import gfm from 'remark-gfm'

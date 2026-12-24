@@ -182,7 +182,12 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     if(!tool)return "本轮未提供此插件工具"
     return {name:tool.function.name,args:kind==="小鲁班发送"?{text:title}:{title,text:body}}
   }
-  const step = plugin() ?? (
+  const step = text === "展示 Markdown 示例" ? [
+    "## 本周进展", "", "**已完成** 2 个事项。", "",
+    "- 复核交付", "- 归档记录", "",
+    "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",
+    "```js", 'const summary = "This deliberately long example should scroll inside the code block on a narrow screen."', "```",
+  ].join("\n") : plugin() ?? (
     text === "创建联动验收项目，添加任务、更新进度并复核"
       ? followProject(messages.filter((m: { role: string }) => m.role === "tool"))
       : batch && !result

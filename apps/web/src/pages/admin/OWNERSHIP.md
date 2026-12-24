@@ -43,7 +43,7 @@
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
 | `EmployeeSteps.tsx` | 展开 ACP 上报的执行步骤、文件名、状态与行差异 |
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
-| `EmployeeMarkdown.tsx`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
+| `EmployeeMarkdown.tsx`、`employee-markdown.css`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
 | `EmployeeConfig.tsx` | 暂未挂载，右栏助手配置显示待开发 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
@@ -156,7 +156,7 @@
 
 ### 超级助理
 
-`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。限流演练只对带演练记录的回复标明模拟状态和下一轮实际路由。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
+`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。标题栏双击切换全屏，浮窗四边和四角都能调整大小。`assistant-conversation.tsx` 负责会话搜索、主会话置顶和正文展示，助理 Markdown 直接复用数字员工的渲染组件和样式。临时只读在本次窗口设置中控制。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。限流演练只对带演练记录的回复标明模拟状态和下一轮实际路由。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
 
 ### 灵动岛
 

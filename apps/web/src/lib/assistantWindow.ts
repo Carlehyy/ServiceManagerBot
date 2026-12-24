@@ -2,7 +2,7 @@ export const ratios = { free: 0, '3:4': 3 / 4, '1:1': 1, '4:3': 4 / 3 }
 export type Ratio = keyof typeof ratios
 export type Bounds = { width: number; height: number }
 export type WindowBox = Bounds & { left: number; top: number; ratio: Ratio }
-export type Gesture = 'move' | 'nw' | 'se'
+export type Gesture = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e'
 
 const margin = 16
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
@@ -43,11 +43,23 @@ export function fitWindow(box: WindowBox | null, view: Bounds): WindowBox {
 
 export function dragWindow(box: WindowBox, view: Bounds, gesture: Gesture, dx: number, dy: number): WindowBox {
   if (gesture === 'move') return fitWindow({ ...box, left: box.left + dx, top: box.top + dy }, view)
-  const reverse = gesture === 'nw'
-  const sign = reverse ? -1 : 1
+  const x = gesture.includes('w') ? -1 : gesture.includes('e') ? 1 : 0
+  const y = gesture.includes('n') ? -1 : gesture.includes('s') ? 1 : 0
+  const right = box.left + box.width
+  const bottom = box.top + box.height
+  // Clamp against the fixed opposite edge before applying the aspect ratio.
+  const maxW = (x < 0 ? right : view.width - (x ? box.left : margin)) - margin
+  const maxH = (y < 0 ? bottom : view.height - (y ? box.top : margin)) - margin
   const r = ratios[box.ratio]
-  const width = box.width + sign * (r && Math.abs(dy) > Math.abs(dx) ? dy * r : dx)
-  const next = fitWindow({ ...box, width, height: box.height + sign * dy }, view)
-  // Keep the opposite corner still until the dragged edge reaches the viewport.
-  return reverse ? fitWindow({ ...next, left: box.left + box.width - next.width, top: box.top + box.height - next.height }, view) : next
+  let width = clamp(box.width + x * dx, 352, maxW)
+  let height = clamp(box.height + y * dy, 340, maxH)
+  if (r) {
+    const delta = Math.abs(y * dy) > Math.abs(x * dx) ? y * dy * r : x * dx
+    width = clamp(box.width + delta, Math.max(352, 340 * r), Math.min(maxW, maxH * r))
+    height = width / r
+  }
+  // A locked single edge grows around the perpendicular midpoint until it hits a boundary.
+  const left = x < 0 ? right - width : x ? box.left : box.left + (box.width - width) / 2
+  const top = y < 0 ? bottom - height : y ? box.top : box.top + (box.height - height) / 2
+  return fitWindow({ ...box, left, top, width, height }, view)
 }

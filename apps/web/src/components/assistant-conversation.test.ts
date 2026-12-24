@@ -1,0 +1,40 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { AssistantMessageBody, ConversationList, type Conversation } from './assistant-conversation'
+
+describe('超级助理对话', () => {
+  it('只渲染助理的 Markdown，过滤脚本、危险链接和远程图片', () => {
+    const text = [
+      '## 周报', '', '- **已交付**', '', '| 日期 | 项目 |', '|---|---|', '| 周一 | 归档 |', '',
+      '```js', 'const count = 1', '```', '', '<script>alert(1)</script>',
+      '<a href="javascript:alert(2)">查看</a>', '![截图](https://example.invalid/image)',
+    ].join('\n')
+    const body = (role: 'assistant' | 'user') => renderToStaticMarkup(createElement(AssistantMessageBody, { message: { role, text } }))
+    const reply = body('assistant')
+    expect(reply).toContain('<h2>周报</h2>')
+    expect(reply).toContain('<li><strong>已交付</strong></li>')
+    expect(reply).toContain('<table')
+    expect(reply).toContain('复制')
+    expect(reply).toContain('hljs-keyword')
+    expect(reply).not.toMatch(/<script|<img|javascript:/)
+    expect(body('user')).toContain('## 周报')
+    expect(body('user')).not.toMatch(/<h2|<table|<script/)
+  })
+
+  it('主会话只展示一次，最近对话高亮当前项并展示最后回复的简短摘要', () => {
+    const rooms: Conversation[] = [
+      { id: 'current', title: '交付清单', messages: [{ role: 'user', text: '旧消息' }, { role: 'assistant', text: '## 结论\n**已交付**' }] },
+      { id: 'main', title: '固定对话', messages: [] },
+    ]
+    const html = renderToStaticMarkup(createElement(SidebarProvider, null, createElement(ConversationList, {
+      rooms, room: 'current', main: 'main', busy: false, select: () => {}, removeAction: () => null,
+    })))
+    expect(html.indexOf('固定对话')).toBeLessThan(html.indexOf('交付清单'))
+    expect(html.match(/aria-label="固定对话"/g)).toHaveLength(1)
+    expect(html).toMatch(/aria-current="true"[^>]+aria-label="交付清单"/)
+    expect(html).toContain('结论 已交付')
+    expect(html).not.toContain('旧消息')
+  })
+})
