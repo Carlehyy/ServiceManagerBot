@@ -134,6 +134,11 @@ export function App() {
   }, [])
 
   const enter = useCallback((nextUser: AuthUserView) => {
+    // 在路由页开始并行下载之前发出地图脚本请求，避免排在整页图表依赖之后。
+    // 这里只预热静态模块，成员数据仍由工作区管理，加载失败由弹窗处理。
+    if (!island && nextUser.role === 'user' && !nextUser.mustChangePassword) {
+      void import('@/pages/admin/map/MapPage').catch(() => {})
+    }
     userRef.current = nextUser
     // 在开启首次改密门禁之前也先拒绝未授权管理深链，改密完成后不会闪出该页面。
     applyAuthorizedLocation(nextUser.role)
@@ -253,12 +258,7 @@ export function App() {
 
   const passwordChanged = () => {
     if (!user) return
-    const nextUser = { ...user, mustChangePassword: false }
-    userRef.current = nextUser
-    // 同步重算授权落点，与清除首次改密标记在同一批更新中提交。
-    applyAuthorizedLocation(nextUser.role)
-    setUser(nextUser)
-    setPwdOpen(false)
+    enter({ ...user, mustChangePassword: false })
     setProfileOpen(false)
   }
 
