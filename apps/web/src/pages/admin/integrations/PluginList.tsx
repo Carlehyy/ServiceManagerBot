@@ -1,5 +1,25 @@
-import { useEffect, useRef, useState } from 'react'
-import { BookOpen, Hammer, Plug, Trash2, Upload, Plus } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  BookOpen,
+  Hammer,
+  Plug,
+  Trash2,
+  Upload,
+  Plus,
+  Flame,
+  Link2,
+  QrCode,
+  GitFork,
+  GraduationCap,
+  RefreshCw,
+  History,
+  Wrench,
+} from 'lucide-react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import { PluginDetails, category, type Summary } from './PluginDetails'
+import { XiaolubanSettings } from './XiaolubanSettings'
+import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
@@ -38,7 +58,7 @@ export type List = {
   page: string
   revision: number
   items: (Pick<Item, 'id' | 'status' | 'enabled' | 'canEnable'> & {
-    manifest: Pick<Item['manifest'], 'id' | 'name' | 'version' | 'description' | 'kind'>
+    manifest: Summary
   })[]
   item?: Item
   installed?: string
@@ -56,14 +76,57 @@ const typeLabels = {
   octop: 'Octop 适配工具',
 }
 
+const icons = {
+  'hot-topics': Flame,
+  'short-link': Link2,
+  qrcode: QrCode,
+  'github-trending': GitFork,
+  'arxiv-search': GraduationCap,
+}
+function PluginIcon({ m, enabled = false }: { m: Summary; enabled?: boolean }) {
+  const Icon =
+    m.kind === 'octop' && Object.hasOwn(icons, m.id)
+      ? icons[m.id as keyof typeof icons]
+      : m.kind === 'skill'
+        ? BookOpen
+        : m.kind === 'builtin'
+          ? Hammer
+          : Plug
+  return (
+    <IconTile variant={enabled ? 'soft' : 'outline'} size="sm">
+      <Icon aria-hidden />
+    </IconTile>
+  )
+}
+function PluginStatus({ item }: { item: List['items'][number] }) {
+  return (
+    <Badge
+      variant={
+        item.enabled
+          ? 'success-light'
+          : item.status === '连接异常'
+            ? 'destructive-light'
+            : item.canEnable
+              ? 'outline'
+              : 'warning-light'
+      }
+    >
+      {item.status}
+    </Badge>
+  )
+}
 function Info({ entry }: { entry: Item | Preview }) {
   const m = entry.manifest
   return (
     <div className="flex min-w-0 flex-col gap-2 text-sm wrap-anywhere">
-      <p>
-        {m.name} · {m.version} · {typeLabels[m.kind]} {!('target' in m) && entry.service && ' · ' + entry.service}
-      </p>
-      <p className="text-muted-foreground">{m.description}</p>
+      {'digest' in entry && (
+        <>
+          <p>
+            {m.name} · {m.version} · {category(m)} · {typeLabels[m.kind]}
+          </p>
+          <p className="text-muted-foreground">{m.description}</p>
+        </>
+      )}
       {'target' in m && (
         <>
           <p>{entry.host ? entry.label + ' · ' + entry.host : '目标不可用 · ' + m.target}</p>
@@ -91,10 +154,10 @@ function Info({ entry }: { entry: Item | Preview }) {
             ))}
         </>
       )}
-      {(!('target' in m) || 'digest' in entry) &&
+      {'digest' in entry &&
         entry.capabilities.map((t) => (
           <p key={t.name}>
-            {t.description} · {t.effect === 'read' ? '查询' : '写入需确认'}
+            {t.description !== m.description && t.description + ' · '} {t.effect === 'read' ? '查询' : '写入需确认'}
           </p>
         ))}
       {entry.instructions && (!('target' in m) || 'digest' in entry) && (
@@ -108,13 +171,16 @@ function Info({ entry }: { entry: Item | Preview }) {
   )
 }
 
-export function PluginList({
-  username,
-  onConnect,
-}: {
-  username: string
-  onConnect: (trigger: HTMLButtonElement) => void
-}) {
+export function PluginList({ username }: { username: string }) {
+  const [refreshing, setRefreshing] = useState(false)
+  const [group, setGroup] = useState('all')
+  const [settings, setSettings] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [refresh, setRefresh] = useState(0)
+  const closeSettings = useCallback(() => {
+    setSettings(false)
+    setRefresh((v) => v + 1)
+  }, [])
   const [list, setList] = useState<List>()
   const [modal, setModal] = useState('')
   const [busy, setBusy] = useState(false)
@@ -135,11 +201,12 @@ export function PluginList({
     setValues(next && 'target' in next.manifest ? initialFields(next.manifest.fields, next.values) : {})
     setSelected(next?.selected ?? [])
   }
-  type Entry = Pick<Item['manifest'], 'name' | 'description' | 'id' | 'version'> & { digest: string }
+  type Entry = MarketManifest & { digest: string }
   const [entries, setEntries] = useState<Entry[]>([])
   async function browse() {
     if (!list || busy) return
     const n = ++epoch.current
+    setRefreshing(false)
     setBusy(true)
     try {
       const result = await api<Pick<List, 'page' | 'revision'> & { entries: Entry[] }>('GET', root + '/market')
@@ -157,6 +224,7 @@ export function PluginList({
   async function manage(id: string) {
     if (!list || busy) return
     const n = ++epoch.current
+    setRefreshing(false)
     setBusy(true)
     try {
       const result = await api<Pick<List, 'item' | 'page' | 'revision'>>('GET', root + '/' + id)
@@ -180,6 +248,9 @@ export function PluginList({
     setModal(id)
   }
   function reset() {
+    setSettings(false)
+    setRefreshing(false)
+    setGroup('all')
     ++epoch.current
     open()
     setList(undefined)
@@ -192,6 +263,7 @@ export function PluginList({
     } else setError(e instanceof ApiError ? e.message : '操作未完成，请刷新重试')
   }
   async function load() {
+    setRefreshing(true)
     const n = ++epoch.current
     setError('')
     try {
@@ -201,8 +273,11 @@ export function PluginList({
         throw new ApiError('', 403)
       binding.current = snapshot.page
       setList(snapshot)
+      setGroup((current) => (snapshot.items.some((i) => category(i.manifest) === current) ? current : 'all'))
     } catch (e) {
       if (n === epoch.current) failure(e)
+    } finally {
+      if (n === epoch.current) setRefreshing(false)
     }
   }
   useEffect(() => {
@@ -218,10 +293,11 @@ export function PluginList({
       document.removeEventListener('visibilitychange', show)
       window.removeEventListener('smbot:unauthorized', reset)
     }
-  }, [])
+  }, [refresh])
   async function submit(path: string, data?: unknown, file?: File) {
     if (!list || busy) return
     const n = ++epoch.current
+    setRefreshing(false)
     setBusy(true)
     setError('')
     const { page, revision } = list
@@ -246,8 +322,15 @@ export function PluginList({
       setSecret('')
       setDeleting(undefined)
       if (item) populate(result.item)
-      if (result.installed) open(result.installed, result)
-      if (method === 'DELETE') open()
+      if (result.installed) {
+        trigger.current = null
+        setGroup('all')
+        open(result.installed, result)
+      }
+      if (method === 'DELETE') {
+        if (!result.items.some((i) => category(i.manifest) === group)) setGroup('all')
+        open()
+      }
       if (result.notice) setError(result.notice)
       else if (http && path.endsWith('/check')) setError('')
       else
@@ -287,6 +370,9 @@ export function PluginList({
     </Alert>
   )
   if (!list) return problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />
+  const groups = [...new Set(list.items.map((i) => category(i.manifest)))]
+  const filter = groups.some((g) => g === group) ? group : 'all'
+  const shown = list.items.filter((i) => filter === 'all' || category(i.manifest) === filter)
   const addButton = (
     <Button ref={fallback} disabled={busy} onClick={() => void browse()}>
       <Plus data-icon="inline-start" />
@@ -316,6 +402,7 @@ export function PluginList({
         }
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      {settings && <XiaolubanSettings returnFocusTo={() => trigger.current} onClose={closeSettings} />}
       {!modal && problem}
       {!list.items.length ? (
         <Empty>
@@ -330,10 +417,34 @@ export function PluginList({
         </Empty>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-muted-foreground">已安装 {list.items.length} 个插件，启用后下一条消息生效</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex items-center gap-3">
+            {groups.length > 1 && (
+              <Select value={filter} onValueChange={setGroup}>
+                <SelectTrigger aria-label="筛选插件分类">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部分类</SelectItem>
+                  {groups.map((g) => (
+                    <SelectItem key={g} value={g}>
+                      {g}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <p className="text-sm text-muted-foreground" role="status">
+              {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
+              {shown.filter((i) => i.enabled).length} 个
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
+              {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}
+              刷新
+            </Button>
             {list.visible.history && (
-              <Button size="sm" variant="outline" onClick={() => setActivity('history')}>
+              <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
                 调用记录
               </Button>
             )}
@@ -341,31 +452,25 @@ export function PluginList({
           </div>
         </div>
       )}
-      <ul className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-        {list.items.map((i) => {
+      <ul aria-label="我的插件" className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+        {shown.map((i) => {
           const m = i.manifest
-          const Icon = m.kind === 'skill' ? BookOpen : m.kind === 'builtin' ? Hammer : Plug
           return (
             <li key={i.id} className="flex min-w-0">
               <Card className="min-w-0 flex-1">
-                <CardHeader>
-                  <div className="flex min-w-0 items-center gap-3">
-                    <IconTile variant={i.enabled ? 'soft' : 'outline'} size="sm">
-                      <Icon />
-                    </IconTile>
+                <CardHeader className="flex-1">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <PluginIcon m={m} enabled={i.enabled} />
                     <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-                      <CardTitle>{m.name}</CardTitle>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CardTitle>{m.name}</CardTitle>
+                        <Badge variant="secondary">{category(m)}</Badge>
+                      </div>
                       <CardDescription>{m.description}</CardDescription>
                     </div>
                   </div>
                   <CardAction>
-                    <Badge
-                      variant={
-                        i.status === '连接异常' ? 'destructive-light' : i.canEnable ? 'outline' : 'warning-light'
-                      }
-                    >
-                      {i.status}
-                    </Badge>
+                    <PluginStatus item={i} />
                   </CardAction>
                 </CardHeader>
                 <CardFooter className="flex flex-wrap justify-between gap-2">
@@ -382,7 +487,10 @@ export function PluginList({
                     variant="outline"
                     disabled={busy}
                     aria-label={'管理' + m.name}
-                    onClick={() => void manage(i.id)}
+                    onClick={(event) => {
+                      trigger.current = event.currentTarget
+                      void manage(i.id)
+                    }}
                   >
                     {i.canEnable ? '管理' : '配置'}
                   </Button>
@@ -398,7 +506,7 @@ export function PluginList({
           if (!busy && !v) open()
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>添加插件</DialogTitle>
             <DialogDescription>
@@ -411,9 +519,10 @@ export function PluginList({
               const installed = list.items.some((i) => i.manifest.id === entry.id)
               return (
                 <li key={entry.id} className="flex items-center justify-between gap-4">
-                  <div className="flex flex-col gap-1">
-                    <span className="font-medium">
-                      {entry.name} <span className="text-muted-foreground text-xs">{entry.version}</span>
+                  <PluginIcon m={entry} />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="flex flex-wrap items-center gap-2 font-medium">
+                      {entry.name} <Badge variant="secondary">{category(entry)}</Badge>
                     </span>
                     <p className="text-muted-foreground text-sm">{entry.description}</p>
                   </div>
@@ -486,154 +595,178 @@ export function PluginList({
         }}
       >
         {item && (
-          <DialogContent returnFocusTo={() => fallback.current}>
-            <DialogHeader>
-              <DialogTitle>管理插件</DialogTitle>
-              <DialogDescription>
-                {item.status}
-                {http && item.canEnable ? ' · 已核对本人身份' : ''}
-              </DialogDescription>
+          <DialogContent
+            returnFocusTo={() => trigger.current ?? fallback.current}
+            className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
+          >
+            <DialogHeader className="shrink-0">
+              <div className="flex min-w-0 items-start gap-3 pr-8">
+                <PluginIcon m={item.manifest} enabled={item.enabled} />
+                <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DialogTitle>{item.manifest.name}</DialogTitle>
+                    <PluginStatus item={item} />
+                  </div>
+                  <DialogDescription>{item.manifest.description}</DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
-            <div className="flex flex-wrap gap-2">
-              {http && list.visible.debug && (
-                <Button
-                  size="sm"
-                  disabled={busy || !!dirty || !item.canEnable}
-                  variant="outline"
-                  onClick={() => setActivity('debug')}
-                >
-                  调试
-                </Button>
+            <Separator />
+            <div className="flex min-h-0 flex-col gap-4 overflow-y-auto wrap-anywhere">
+              <PluginDetails manifest={item.manifest} writes={item.capabilities.some((c) => c.effect === 'write')} />
+              {item.manifest.kind !== 'octop' && (
+                <p className="text-muted-foreground">
+                  {typeLabels[item.manifest.kind]}
+                  {item.service && ' · ' + item.service}
+                  {http && item.canEnable && ' · 已核对本人身份'}
+                </p>
               )}
-              {list.visible.history && (
-                <Button size="sm" disabled={busy} variant="outline" onClick={() => setActivity('history')}>
-                  调用记录
-                </Button>
-              )}
-            </div>
-            <Info entry={item} />
-            {item.repositories && (
-              <p className="text-sm text-muted-foreground">
-                {item.repositories.some((r) => r.name === values.repository && r.write)
-                  ? '写入权限在提交时由 GitHub 校验'
-                  : '当前仓库仅允许查询'}
-              </p>
-            )}
-            {http && !item.host && (
-              <p className="text-sm text-muted-foreground">请联系部署方核对目标和接口权限，暂不能填写凭据。</p>
-            )}
-            {item.manifest.kind === 'builtin' && (
-              <Button
-                variant="outline"
-                onClick={(event) => {
-                  open()
-                  onConnect(event.currentTarget)
-                }}
-              >
-                管理小鲁班连接
-              </Button>
-            )}
-            {item.status === '服务未配置' && (
-              <p className="text-sm text-muted-foreground">部署方尚未设置服务地址，配置完成后即可连接。</p>
-            )}
-            {item.status === '上游未配置' && (
-              <p className="text-sm text-muted-foreground">小鲁班发送服务尚未配置，暂时无法启用。</p>
-            )}
-            {item.service && item.status !== '服务未配置' && (
-              <>
-                <Field>
-                  <FieldLabel htmlFor="plugin-secret">
-                    {item.credentialLabel}
-                    {http && (item.secretSet ? ' · 已设置' : ' · 未设置')}
-                  </FieldLabel>
-                  <Input
-                    id="plugin-secret"
-                    type="password"
-                    autoComplete="new-password"
-                    disabled={busy}
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    maxLength={4096}
-                    placeholder={item.secretSet ? '已保存，留空保留' : '请输入本人的凭据'}
-                  />
-                  <FieldDescription>修改配置后需重新检查连接并启用</FieldDescription>
-                </Field>
-                {http && (
-                  <PluginFields
-                    fields={http.fields.map((f) =>
-                      f.key === 'repository' && item.repositories
-                        ? { ...f, type: 'select', options: item.repositories.map((r) => r.name) }
-                        : f,
-                    )}
-                    values={values}
-                    change={(v) => {
-                      setValues(v)
-                      if (item.repositories && !item.repositories.some((r) => r.name === v.repository && r.write))
-                        setSelected(
-                          selected.filter((n) => item.capabilities.some((c) => c.name === n && c.effect === 'read')),
-                        )
-                    }}
-                    busy={busy}
-                  />
-                )}
-                <Field>
-                  <FieldLabel>允许使用的工具</FieldLabel>
-                  {item.capabilities.map((tool) => (
-                    <div className="flex items-center gap-2" key={tool.name}>
-                      <Checkbox
-                        id={'plugin-tool-' + tool.name}
-                        checked={selected.includes(tool.name)}
-                        disabled={
-                          busy ||
-                          (!!item.repositories &&
-                            tool.effect === 'write' &&
-                            !item.repositories.some((r) => r.name === values.repository && r.write))
-                        }
-                        onCheckedChange={(v) =>
-                          setSelected((current) =>
-                            v ? [...current, tool.name] : current.filter((t) => t !== tool.name),
-                          )
-                        }
-                      />
-                      <FieldLabel htmlFor={'plugin-tool-' + tool.name}>
-                        {http ? tool.description : tool.name} · {tool.effect === 'read' ? '查询' : '写入需确认'}
-                      </FieldLabel>
-                    </div>
-                  ))}
-                  {!selected.length && <FieldError>请至少选择一个工具</FieldError>}
-                  {'skill' in item.manifest && item.manifest.skill.requires.some((t) => !selected.includes(t)) && (
-                    <FieldDescription>缺少依赖工具，本次只启用所选工具，技能不加载</FieldDescription>
-                  )}
-                </Field>
+              {((http && list.visible.debug) || list.visible.history) && (
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    disabled={busy || !canSave}
-                    onClick={() => void submit('/' + item.id + '/config', config())}
-                  >
-                    保存配置
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={busy || !item.secretSet || dirty}
-                    onClick={() => void submit('/' + item.id + '/check')}
-                  >
-                    检查连接
-                  </Button>
-                  {item.secretSet && (
-                    <Button variant="ghost" disabled={busy} onClick={() => setDeleting('clear')}>
-                      清除令牌
+                  {http && list.visible.debug && (
+                    <Button
+                      size="sm"
+                      disabled={busy || !!dirty || !item.canEnable}
+                      variant="outline"
+                      onClick={() => setActivity('debug')}
+                    >
+                      <Wrench data-icon="inline-start" />
+                      调试
+                    </Button>
+                  )}
+                  {list.visible.history && (
+                    <Button size="sm" disabled={busy} variant="outline" onClick={() => setActivity('history')}>
+                      <History data-icon="inline-start" />
+                      调用记录
                     </Button>
                   )}
                 </div>
-              </>
-            )}
-            {problem}
-            <DialogFooter>
-              <Button variant="ghost" disabled={busy} onClick={() => setDeleting('remove')}>
+              )}
+              {(http || item.instructions) && <Info entry={item} />}
+              {item.repositories && (
+                <p className="text-sm text-muted-foreground">
+                  {item.repositories.some((r) => r.name === values.repository && r.write)
+                    ? '写入权限在提交时由 GitHub 校验'
+                    : '当前仓库仅允许查询'}
+                </p>
+              )}
+              {http && !item.host && (
+                <p className="text-sm text-muted-foreground">请联系部署方核对目标和接口权限，暂不能填写凭据。</p>
+              )}
+              {item.manifest.kind === 'builtin' && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    open()
+                    setSettings(true)
+                  }}
+                >
+                  管理小鲁班连接
+                </Button>
+              )}
+              {item.status === '服务未配置' && (
+                <p className="text-sm text-muted-foreground">部署方尚未设置服务地址，配置完成后即可连接。</p>
+              )}
+              {item.status === '上游未配置' && (
+                <p className="text-sm text-muted-foreground">小鲁班发送服务尚未配置，暂时无法启用。</p>
+              )}
+              {item.service && item.status !== '服务未配置' && (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="plugin-secret">
+                      {item.credentialLabel}
+                      {http && (item.secretSet ? ' · 已设置' : ' · 未设置')}
+                    </FieldLabel>
+                    <Input
+                      id="plugin-secret"
+                      type="password"
+                      autoComplete="new-password"
+                      disabled={busy}
+                      value={secret}
+                      onChange={(e) => setSecret(e.target.value)}
+                      maxLength={4096}
+                      placeholder={item.secretSet ? '已保存，留空保留' : '请输入本人的凭据'}
+                    />
+                    <FieldDescription>修改配置后需重新检查连接并启用</FieldDescription>
+                  </Field>
+                  {http && (
+                    <PluginFields
+                      fields={http.fields.map((f) =>
+                        f.key === 'repository' && item.repositories
+                          ? { ...f, type: 'select', options: item.repositories.map((r) => r.name) }
+                          : f,
+                      )}
+                      values={values}
+                      change={(v) => {
+                        setValues(v)
+                        if (item.repositories && !item.repositories.some((r) => r.name === v.repository && r.write))
+                          setSelected(
+                            selected.filter((n) => item.capabilities.some((c) => c.name === n && c.effect === 'read')),
+                          )
+                      }}
+                      busy={busy}
+                    />
+                  )}
+                  <Field>
+                    <FieldLabel>允许使用的工具</FieldLabel>
+                    {item.capabilities.map((tool) => (
+                      <div className="flex items-center gap-2" key={tool.name}>
+                        <Checkbox
+                          id={'plugin-tool-' + tool.name}
+                          checked={selected.includes(tool.name)}
+                          disabled={
+                            busy ||
+                            (!!item.repositories &&
+                              tool.effect === 'write' &&
+                              !item.repositories.some((r) => r.name === values.repository && r.write))
+                          }
+                          onCheckedChange={(v) =>
+                            setSelected((current) =>
+                              v ? [...current, tool.name] : current.filter((t) => t !== tool.name),
+                            )
+                          }
+                        />
+                        <FieldLabel htmlFor={'plugin-tool-' + tool.name}>
+                          {http ? tool.description : tool.name} · {tool.effect === 'read' ? '查询' : '写入需确认'}
+                        </FieldLabel>
+                      </div>
+                    ))}
+                    {!selected.length && <FieldError>请至少选择一个工具</FieldError>}
+                    {'skill' in item.manifest && item.manifest.skill.requires.some((t) => !selected.includes(t)) && (
+                      <FieldDescription>缺少依赖工具，本次只启用所选工具，技能不加载</FieldDescription>
+                    )}
+                  </Field>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={busy || !canSave}
+                      onClick={() => void submit('/' + item.id + '/config', config())}
+                    >
+                      保存配置
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={busy || !item.secretSet || dirty}
+                      onClick={() => void submit('/' + item.id + '/check')}
+                    >
+                      检查连接
+                    </Button>
+                    {item.secretSet && (
+                      <Button variant="ghost" disabled={busy} onClick={() => setDeleting('clear')}>
+                        清除令牌
+                      </Button>
+                    )}
+                  </div>
+                </>
+              )}
+              {problem}
+            </div>
+            <DialogFooter className="shrink-0 flex-row items-center">
+              <Button className="mr-auto" variant="ghost" disabled={busy} onClick={() => setDeleting('remove')}>
+                <Trash2 data-icon="inline-start" />
                 卸载
               </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => open()}>
+              <Button variant="outline" disabled={busy} onClick={() => open()}>
                 关闭
               </Button>
               <Button

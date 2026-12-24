@@ -1,8 +1,9 @@
 import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { PluginDetails, category } from './PluginDetails'
+import { releases } from '../../../../../smbot/src/integrations/plugins/octop'
 import { IntegrationsPage } from './IntegrationsPage'
-import { IntegrationList, IntegrationsLoading } from './IntegrationList'
 import { IntegrationPanel, McpSection, TestSection, TokenSection } from './IntegrationPanel'
 import {
   ConnectionConfirmDialog, OneTimeMcpKeyDialog, RevokeMcpKeyDialog, TestConfirmDialog,
@@ -10,7 +11,7 @@ import {
 import { describeXiaolubanTestResult, type IntegrationResultView, type TestRequestCycle } from './integrationsFlow'
 import type { XiaolubanIntegrationState } from './integrationsApi'
 // 只读页面源码，锁定一次性凭据在事件路径上的清理接线与焦点交还；不执行 App 或真实请求。
-import pageSource from './IntegrationsPage.tsx?raw'
+import pageSource from './XiaolubanSettings.tsx?raw'
 import panelSource from './IntegrationPanel.tsx?raw'
 import dialogSource from './IntegrationDialogs.tsx?raw'
 
@@ -98,9 +99,6 @@ const mcpProps = (data: XiaolubanIntegrationState): Parameters<typeof McpSection
 
 const renderMcp = (data: XiaolubanIntegrationState) => renderToStaticMarkup(createElement(McpSection, mcpProps(data)))
 
-const renderList = (configured: boolean) =>
-  renderToStaticMarkup(createElement(IntegrationList, { configured, onManage: () => {} }))
-
 const renderPanel = (data: XiaolubanIntegrationState) => renderToStaticMarkup(createElement(IntegrationPanel, {
   open: true,
   configured: data.connection.configured,
@@ -116,72 +114,28 @@ createElement(TestSection, testProps({
 createElement(McpSection, mcpProps(data))))
 
 describe('外部集成列表', () => {
-  it('确定插件可用性前首屏不闪现个人连接或小鲁班', () => {
-    const html = renderToStaticMarkup(createElement(IntegrationsPage))
-    expect(html).toContain('外部集成')
-    expect(html).toContain('正在加载外部集成')
-    expect(html).not.toContain('小鲁班')
-    expect(html).not.toContain('data-slot="card"')
-    expect(html).not.toContain('data-slot="frame"')
-    expect(html).not.toContain('data-slot="table"')
-    expect(html).not.toContain('type="password"')
-    expect(html).not.toContain('data-slot="dialog-content"')
-  })
-
-  it('加载态是真实布局的骨架：两张卡片各占一列，不用整页转圈', () => {
-    const html = renderToStaticMarkup(createElement(IntegrationsLoading))
-    expect(html).toContain('role="status"')
-    expect(html).toContain('正在读取外部集成配置…')
-    expect(html).toContain('<ul aria-label="外部集成"')
-    expect(html).toContain('sm:grid-cols-2')
-    expect(html.match(/data-slot="skeleton"/g)).toHaveLength(8)
-    expect(html).not.toContain('animate-spin')
-    expect(html).not.toContain('<button')
-    expect(html).not.toContain('data-slot="card-footer"')
-  })
-
-  it('每个集成一张卡片：两列并排，小鲁班带状态徽章与底栏按钮，Outlook 待开放且不放按钮', () => {
-    const connected = renderList(true)
-    expect(connected).toContain('<ul aria-label="外部集成"')
-    expect(connected).toContain('sm:grid-cols-2')
-    expect(connected.match(/<li/g)).toHaveLength(2)
-    // 一屏只有这两张加框的卡片；卡片里不再嵌套别的容器，也没有表格。
-    expect(connected.match(/data-slot="card"/g)).toHaveLength(2)
-    expect(connected.match(/data-slot="card-footer"/g)).toHaveLength(2)
-    expect(connected).toContain('小鲁班')
-    // 收件人改为请求级（默认本人、可改他人）：卡片描述不再点名固定账号。
-    expect(connected).toContain('发送 WeLink 消息，可接入 MCP')
-    expect(connected).not.toContain('给 固定测试收件人')
-    expect(renderList(true)).toContain('发送 WeLink 消息，可接入 MCP')
-    // 已连接是唯一一处彩色徽章；Outlook 只有中性待开放徽章。
-    expect(connected).toContain('bg-success/10')
-    expect(connected).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>待开放/)
-    expect(connected).toContain('已连接')
-    expect(connected).toContain('aria-label="管理小鲁班"')
-    // 按钮是底栏里的通栏描边按钮；卡片本身不是点击目标，配置只从这个按钮进弹窗。
-    const manage = buttonTag(connected, '管理')
-    expect(manage).toContain('w-full')
-    expect(manage).toContain('data-variant="outline"')
-    expect(manage).toContain('data-size="default"')
-    expect(connected).toContain('Outlook')
-    expect(connected).toContain('邮件读取与检索')
-    expect(connected).toContain('开放后在这里配置')
-    // 整个列表只有小鲁班这一个按钮，也没有别的容器或表格。
-    expect(connected.match(/<button/g)).toHaveLength(1)
-    for (const gone of ['data-slot="frame"', 'data-slot="table"']) {
-      expect(connected).not.toContain(gone)
+  it('市场用途与技术类型分开，上传同名包不能冒用市场来源', () => {
+    const news = releases.filter(r => category(r.manifest) === '资讯')
+    expect(news.map(r => r.manifest.id).sort()).toEqual(['github-trending', 'hot-topics'])
+    expect(releases.filter(r => category(r.manifest) === '实用工具')).toHaveLength(3)
+    const imported = { ...news[0]!.manifest, kind: 'mcp' as const }
+    expect(category(imported)).toBe('业务集成')
+    for (const { manifest } of releases) {
+      const writes = manifest.id === 'short-link'
+      const html = renderToStaticMarkup(createElement(PluginDetails, { manifest, writes }))
+      expect(html).toContain('Octop 市场适配')
+      expect(html).toContain('仅本人')
+      expect(html).toContain(manifest.example)
+      expect(html.includes('确认完整网址')).toBe(writes)
     }
+  })
 
-    const idle = renderList(false)
-    // 未连接是中性徽章，没有彩色徽章；底栏按钮改叫「连接」。
-    expect(idle).not.toContain('已连接')
-    expect(idle).not.toContain('bg-success/10')
-    expect(idle).toMatch(/data-slot="badge"[^>]*bg-transparent[^>]*>未连接/)
-    expect(idle.match(/data-slot="badge"/g)).toHaveLength(2)
-    expect(idle).toContain('待开放')
-    expect(idle).toContain('aria-label="连接小鲁班"')
-    expect(idle).not.toContain('aria-label="管理小鲁班"')
-    expect(idle.match(/<button/g)).toHaveLength(1)
+  it('直接加载当前账号的插件清单，不展示连接页签或预置服务', () => {
+    const html = renderToStaticMarkup(createElement(IntegrationsPage, { username: 'preview' }))
+    expect(html).toContain('我的插件')
+    expect(html).toContain('正在加载插件')
+    expect(html).not.toContain('role="tablist"')
+    expect(html).not.toMatch(/我的连接|小鲁班|Outlook|type="password"/)
   })
 })
 
@@ -415,8 +369,7 @@ describe('一次性凭据状态清理接线', () => {
   })
 
   it('卡片上的按钮记录为焦点去处；卸载使操作代次失效并中止读取，迟到签发响应不能重新显示明文', () => {
-    expect(pageSource).toContain('panelTrigger.current = trigger')
-    expect(pageSource).toContain('returnFocusTo={() => panelTrigger.current}')
+    expect(pageSource).toContain('returnFocusTo={returnFocusTo}')
     expect(pageSource).toContain('mounted.current = false')
     expect(pageSource).toContain('operationEpoch.current += 1')
     expect(pageSource).toContain('epoch !== operationEpoch.current')

@@ -10,6 +10,8 @@ export const marketId = z.enum(["hot-topics", "short-link", "qrcode", "github-tr
 const catalog = {
   "hot-topics": {
     name: "热榜",
+    group: "news" as const,
+    example: "帮我看看今天的知乎热榜前五条",
     version: "0.2.2",
     tool: "get_hot_topics",
     description: "查看微博、知乎或 Hacker News 的热门话题。",
@@ -17,6 +19,8 @@ const catalog = {
   },
   "short-link": {
     name: "短链接",
+    group: "tools" as const,
+    example: "把 https://example.org/ 生成短链接",
     version: "0.1.0",
     tool: "make_short_link",
     description: "核对后将给出的公开网址提交给 is.gd，生成短链接。",
@@ -24,6 +28,8 @@ const catalog = {
   },
   qrcode: {
     name: "二维码",
+    group: "tools" as const,
+    example: "把「你好，世界」生成二维码",
     version: "0.2.2",
     tool: "make_qrcode",
     description: "把本条消息中的原文或链接生成二维码，不访问该链接。",
@@ -31,6 +37,8 @@ const catalog = {
   },
   "github-trending": {
     name: "GitHub 趋势",
+    group: "news" as const,
+    example: "看看本周 Python 的 GitHub 趋势，列出前五个项目",
     version: "0.1.0",
     tool: "github_trending",
     description: "按星标数列出近期创建的公开仓库，可指定语言和时间范围。",
@@ -38,6 +46,8 @@ const catalog = {
   },
   "arxiv-search": {
     name: "arXiv 论文查询",
+    group: "tools" as const,
+    example: "在 arXiv 查询论文 1706.03762，概括主要结论",
     version: "0.1.0",
     tool: "search_arxiv",
     description: "用本条消息给出的关键词或论文编号查询 arXiv。",
