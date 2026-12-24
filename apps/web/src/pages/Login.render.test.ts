@@ -21,7 +21,7 @@ describe('团队登录入口', () => {
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
   })
 
-  it('读取名称期间不显示其他团队，仍可填写工号和密码', () => {
+  it('读取名称期间不显示其他团队，仍可填写账号和密码', () => {
     const html = render('')
     expect(html).not.toContain('服务经理智能团队')
     expect(html).toMatch(/autocomplete="username"/i)

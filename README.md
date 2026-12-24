@@ -90,7 +90,7 @@ npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts   # 知识治理的隔离
 | 后台 UI | http://127.0.0.1:3111/ | 3111 | `SMBOT_UI_PORT` |
 | Daemon 接入 | 不启动 | 443 / TLS | `SMBOT_DAEMON_LISTEN_HOST` 等 |
 
-开发期默认**不**连接 WeLink 网关，发送只进 `data/smbot-dev/smbot-outbox.jsonl`。`4080` 永远不能监听；`4081` / `4082` 只有设置 `SMBOT_ALLOW_PROD_PORTS=1` 才允许占用。浏览器用工号和密码登录，`admin` 是保留的管理员工号。
+开发期默认**不**连接 WeLink 网关，发送只进 `data/smbot-dev/smbot-outbox.jsonl`。`4080` 永远不能监听；`4081` / `4082` 只有设置 `SMBOT_ALLOW_PROD_PORTS=1` 才允许占用。浏览器用账号和密码登录，`admin` 是保留的管理员账号。
 
 Web 登录页展示企业智能协作平台的通用能力，表单上方显示当前团队名称。管理员可在「团队配置 → 登录页面」预览并修改名称。
 

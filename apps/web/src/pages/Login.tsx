@@ -51,8 +51,8 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
           <form id="login-form" onSubmit={submit}>
             <FieldGroup className="gap-4">
               <Field>
-                <FieldLabel htmlFor="username">工号</FieldLabel>
-                <Input id="username" name="username" autoComplete="username" placeholder="请输入工号"
+                <FieldLabel htmlFor="username">账号</FieldLabel>
+                <Input id="username" name="username" autoComplete="username" placeholder="请输入账号"
                   autoFocus value={username} onChange={e => setUsername(e.target.value)} />
               </Field>
               <Field>
