@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bot, LayoutDashboard, History, ListChecks, Webhook } from 'lucide-react'
+import { Bot, Ellipsis, LayoutDashboard, History, ListChecks, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { Spinner } from '@/components/spinner'
@@ -7,6 +7,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/r
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -48,11 +49,6 @@ export function SmartRoutingPage() {
   const [conflict, setConflict] = useState(false)
   const [pending, setPending] = useState<'save' | 'toggle' | 'assistant' | null>(null)
   const [tab, setTab] = useState<TabId>('workbench')
-  const tabList = useRef<HTMLDivElement>(null)
-  // 从工作台快捷入口切换时，让窄屏上选中的标签也能进入视野。
-  useEffect(() => {
-    tabList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-  }, [tab])
   const [reloadToken, setReloadToken] = useState(0)
   const reloadScope = useRef<'all' | 'keys' | 'rules' | 'assistant'>('all')
   const [retryScope, setRetryScope] = useState<'all' | 'keys' | 'rules' | 'assistant'>('all')
@@ -194,52 +190,63 @@ export function SmartRoutingPage() {
         </FramePanel>
       </Frame>
     </>}
-    {view && <>
-      <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
-        <div className="flex min-w-0 items-center justify-between gap-3 border-b">
-          <div className="min-w-0 overflow-x-auto pb-1">
-            <TabsList ref={tabList} variant="line" aria-label="智能路由视图">
-              {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id} className="group/trigger">
-                <Icon data-icon="inline-start" aria-hidden className="hidden sm:block" />
-                {id === 'webhook' ? <span><span className="max-sm:sr-only">Webhook </span>接入</span> : label}
-                {id === 'workbench' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full" className="tabular-nums">
-                  <span className="sr-only">待处理 {view.pendingCount} 条</span>
-                  <span aria-hidden>{view.pendingCount > 99 ? '99+' : view.pendingCount}</span>
-                </Badge>}
-              </TabsTrigger>)}
-            </TabsList>
-          </div>
-          <div className="flex shrink-0 items-center gap-2 pb-1">
-            <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
-            <Label htmlFor="smart-routing-enabled">自动处理</Label>
-            <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
-              aria-label="智能路由总开关" onCheckedChange={checked => void toggle(checked)} />
-          </div>
+    {view && <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
+      <div className="@container flex min-w-0 items-center justify-between gap-2 border-b">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1">
+          <TabsList variant="line" aria-label="智能路由视图">
+            {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}
+              className={id === 'workbench' || id === tab ? undefined : 'hidden @min-[42rem]:inline-flex'}>
+              <Icon data-icon="inline-start" aria-hidden className="hidden @min-[42rem]:block" />
+              {id === 'webhook' ? <span><span className="@max-[42rem]:sr-only">Webhook </span>接入</span> : label}
+              {id === 'workbench' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full"
+                className={tab === 'workbench' ? 'tabular-nums' : 'hidden tabular-nums @min-[42rem]:inline-flex'}>
+                <span className="sr-only">待处理 {view.pendingCount} 条</span>
+                <span aria-hidden>{view.pendingCount > 99 ? '99+' : view.pendingCount}</span>
+              </Badge>}
+            </TabsTrigger>)}
+          </TabsList>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="icon-sm" variant="ghost" aria-label="更多视图" className="@min-[42rem]:hidden">
+                <Ellipsis aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              {TABS.filter(({ id }) => id !== 'workbench' && id !== tab).map(({ id, label, icon: Icon }) =>
+                <DropdownMenuItem key={id} onSelect={() => setTab(id)}><Icon aria-hidden />{label}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-        {view.agents.length === 0 && tab !== 'workbench' && <Alert variant="info">
-          <AlertTitle>还没有可用的助手</AlertTitle>
-          <AlertDescription>智能路由只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
-          <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
-        </Alert>}
-        <TabsContent value="workbench" className="min-w-0">
-          <Workbench view={view} onCount={onCount} go={setTab} />
-        </TabsContent>
-        <TabsContent value="assistant" className="min-w-0">
-          {assistant && <AssistantPanel view={view} rules={draft} draft={assistant} pending={pending !== null}
-            saving={pending === 'assistant'} onChange={setAssistant} onSave={() => void saveSettings()} onAppend={appendPrinciple} />}
-        </TabsContent>
-        <TabsContent value="rules" className="min-w-0">
-          <div className="flex min-w-0 flex-col gap-4">
-            <RulesPanel rules={draft} assistantId={view.assistant.enabled ? view.assistant.agentId : undefined}
-              onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
-              onChange={setDraft} onSave={() => void save()} onReset={() => setDraft(view.rules)} />
-          </div>
-        </TabsContent>
-        <TabsContent value="webhook">
-          <WebhookPanel endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
-        </TabsContent>
-        <TabsContent value="runs"><RunsPanel /></TabsContent>
-      </WorkspaceTabs>
-    </>}
+        <div className="flex shrink-0 items-center gap-2 pb-1">
+          <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
+          <Label htmlFor="smart-routing-enabled">自动处理</Label>
+          <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
+            aria-label="智能路由总开关" onCheckedChange={checked => void toggle(checked)} />
+        </div>
+      </div>
+      {view.agents.length === 0 && tab !== 'workbench' && <Alert variant="info">
+        <AlertTitle>还没有可用的助手</AlertTitle>
+        <AlertDescription>智能路由只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
+        <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
+      </Alert>}
+      <TabsContent value="workbench" className="min-w-0">
+        <Workbench view={view} onCount={onCount} go={setTab} />
+      </TabsContent>
+      <TabsContent value="assistant" className="min-w-0">
+        {assistant && <AssistantPanel view={view} rules={draft} draft={assistant} pending={pending !== null}
+          saving={pending === 'assistant'} onChange={setAssistant} onSave={() => void saveSettings()} onAppend={appendPrinciple} />}
+      </TabsContent>
+      <TabsContent value="rules" className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-4">
+          <RulesPanel rules={draft} assistantId={view.assistant.enabled ? view.assistant.agentId : undefined}
+            onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
+            onChange={setDraft} onSave={() => void save()} onReset={() => setDraft(view.rules)} />
+        </div>
+      </TabsContent>
+      <TabsContent value="webhook">
+        <WebhookPanel endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
+      </TabsContent>
+      <TabsContent value="runs"><RunsPanel /></TabsContent>
+    </WorkspaceTabs>}
   </div>
 }
