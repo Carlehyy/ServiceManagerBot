@@ -2,7 +2,8 @@
  * Daemon 通道端到端冒烟：真实接入监听 + 假 Daemon（回环 WebSocket）+ 本机假 ACP agent，
  * 验证配对、工作区落盘、经流启动 agent 并完成一次 ACP 会话。
  */
-import { rmSync, mkdtempSync, readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -24,7 +25,7 @@ describe("Daemon 通道冒烟", () => {
   afterAll(async () => {
     daemon?.close()
     await h?.close()
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   it("配对后主机进入工作区，并能经流完成 ACP 会话", { timeout: 30_000 }, async () => {
