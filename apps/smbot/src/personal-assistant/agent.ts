@@ -220,11 +220,25 @@ export async function respond(turn: Turn) {
       a.toLowerCase() === "pr" ? /\bPRs?\b/iu.test(intent) : intent.toLowerCase().includes(a.toLowerCase()),
     ),
   )
-  const topic = intent.replace(/https?:\/\/\S+/giu, "")
+  const topic = intent.replace(/《[^》]*》/gu, "").replace(/https?:\/\/\S+/giu, "")
   const wanted = turn.explicit
     ? [turn.providers[0]?.market].filter(Boolean)
     : [
         /(?:短链接?|缩短网址|短网址|shorten|short[ -]?link)/iu.test(topic) && "short-link",
+        /天气|气温|降水概率|天气预报|会下雨|weather\b/iu.test(topic) && "weather",
+        /汇率|行情|股价|股票报价|比特币|以太坊|(?:BTC|ETH|加密货币).{0,8}(?:价格|报价|多少钱)|[A-Z]{3}\s*兑\s*[A-Z]{3}/iu.test(
+          topic,
+        ) && "market-quotes",
+        /影视搜索|(?:查|搜|找|检索|推荐).{0,14}(?:影视|电影|剧集|动画|番剧)|(?:影视|电影|剧集|动画|番剧).{0,14}(?:搜索|查询|查找)|bangumi/iu.test(
+          topic,
+        ) && "movie-search",
+        /单位换算|(?:英里|摄氏|华氏|米|公里|千克|公斤|英尺|磅|英寸|盎司|°[CF]|\d\s*(?:kg|km|lb|mi|ft|cm|oz)).{0,10}(?:换算|转成|转为|等于|多少|转换|\bto\b)|换算.{0,15}(?:长度|质量|温度|米|公里|磅|公斤)/iu.test(
+          topic,
+        ) && "unit-convert",
+        /(?:查|归属|定位).{0,12}\bip(?:v[46])?\b|\bip(?:v[46])?\b.{0,45}(?:查询|归属|运营商|哪里|位置|查一下)|(?:\d{1,3}\.){3}\d{1,3}.{0,10}(?:归属|运营商|哪里)/iu.test(
+          topic,
+        ) && "ip-lookup",
+        /每日英语|每日一词|每天一词|今日英语|今日单词|英语单词|daily english/iu.test(topic) && "daily-english",
         /(?:二维码|QR\s*code)/iu.test(topic) && "qrcode",
         /(?:arxiv|论文查询|搜(?:索)?论文)/iu.test(topic) && "arxiv-search",
         /(?:github|开源).{0,18}(?:趋势|热门|热榜|trending|新星)|(?:趋势|热门|热榜).{0,12}github/iu.test(topic) &&

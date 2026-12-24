@@ -219,7 +219,7 @@ export function PluginMarket({
                     <Card className="min-w-0 flex-1">
                       <CardHeader className="flex-1">
                         <div className="flex min-w-0 items-start gap-3">
-                          <PluginIcon m={entry} enabled={installed && owned.enabled} />
+                          <PluginIcon m={entry} />
                           <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
                             <CardTitle>{entry.name}</CardTitle>
                             <CardDescription>{entry.description}</CardDescription>

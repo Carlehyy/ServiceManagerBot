@@ -407,8 +407,9 @@ it("aborts an in-flight read when revoked and drops late results", async () => {
 async function chat(
   turn: Awaited<ReturnType<ReturnType<typeof setup>["turn"]>>,
   text: string,
-  attempt?: { title: string; text: string },
+  attempt?: Record<string, unknown>,
   readOnly = false,
+  toolName = "save",
 ) {
   const exposed = new Set<string>()
   const projects: Provider = {
@@ -428,6 +429,7 @@ async function chat(
     ],
   }
   let count = 0
+  let observed = ""
   const result = await respond({
     text,
     readOnly,
@@ -458,14 +460,15 @@ async function chat(
     },
     previewFetch: async (_, init) => {
       const request = JSON.parse(String(init?.body))
+      if (request.messages.at(-1)?.role === "tool") observed = request.messages.at(-1).content
       for (const tool of request.tools ?? []) exposed.add(tool.function.name)
-      const save = [...exposed].find((name) => name.endsWith("__save"))
-      const call = attempt && count++ === 0 && save
+      const invoked = [...exposed].find((name) => name.endsWith("__" + toolName))
+      const call = attempt && count++ === 0 && invoked
       const delta = call
         ? {
             role: "assistant",
             tool_calls: [
-              { index: 0, type: "function", id: "t1", function: { name: save, arguments: JSON.stringify(attempt) } },
+              { index: 0, type: "function", id: "t1", function: { name: invoked, arguments: JSON.stringify(attempt) } },
             ],
           }
         : { role: "assistant", content: "请回复确认，我再保存。" }
@@ -478,7 +481,7 @@ async function chat(
       return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n")
     },
   })
-  return { ...result, exposed }
+  return { ...result, exposed, observed }
 }
 
 it("turns a literal save request into a confirmation even when the model only drafts text", async () => {
@@ -621,11 +624,11 @@ it("installs reviewed Octop adapters privately, binds requests to the current me
     }
     expect((await connect("热榜")).providers).toHaveLength(0)
     for (const item of doc.items) f.store.toggle(a, doc, item, true)
-    expect(f.create().read(a).items).toHaveLength(5)
+    expect(f.create().read(a).items).toHaveLength(11)
     expect(f.store.read(b).items).toEqual([])
     const other = await connect("热榜", 2)
     const one = await connect("生成二维码：private-qr")
-    expect(one.providers).toHaveLength(5)
+    expect(one.providers).toHaveLength(11)
     const key = one.key("make_qrcode")
     await expect(other.registry.invoke(key, { content: "private-qr" })).rejects.toThrow()
     await one.registry.invoke(key, { content: "private-qr" })
@@ -716,6 +719,90 @@ it("installs reviewed Octop adapters privately, binds requests to the current me
   } finally {
     request.mockRestore()
     for (const t of sessions) await t.close()
+    f.close()
+  }
+})
+
+it("routes each public example through the worker to one member tool, never another member's grants or history", async () => {
+  const f = setup()
+  const web = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    throw Error("unplanned request")
+  })
+  const a = f.identity(1),
+    b = f.identity(2)
+  const doc = f.store.read(a)
+  try {
+    for (const { manifest, digest } of releases) {
+      const id = f.store.install(a, doc, { market: manifest.id, digest })
+      f.store.toggle(a, doc, instance(doc, id), true)
+    }
+    const examples: [string, Record<string, unknown>, string, unknown[]][] = [
+      [
+        "weather",
+        { city: "北京", days: 1 },
+        "forecast",
+        [
+          { results: [{ name: "北京", latitude: 39, longitude: 116 }] },
+          {
+            timezone: "Asia/Shanghai",
+            current: { time: "2026-12-25T12:00", temperature_2m: 4, weather_code: 1 },
+            daily: {
+              time: ["2026-12-25"],
+              weather_code: [1],
+              temperature_2m_max: [6],
+              temperature_2m_min: [0],
+              precipitation_probability_max: [10],
+            },
+          },
+        ],
+      ],
+      [
+        "market-quotes",
+        { kind: "forex", base: "USD", quote: "CNY" },
+        "Frankfurter",
+        [{ base: "USD", date: "2026-12-25", rates: { CNY: 7 } }],
+      ],
+      ["movie-search", { query: "千与千寻" }, "bgm.tv/subject/42", [{ list: [{ type: 2, id: 42, name: "千与千寻" }] }]],
+      [
+        "ip-lookup",
+        { ip: "8.8.8.8" },
+        "isp-demo",
+        [{ success: true, ip: "8.8.8.8", country: "测试", connection: { isp: "isp-demo" } }],
+      ],
+      ["unit-convert", { value: 10, from_unit: "mi", to_unit: "km" }, "16.09344", []],
+      ["daily-english", {}, "phonetic", []],
+    ]
+    for (const [market, args, expected, responses] of examples) {
+      const { manifest } = releases.find((r) => r.manifest.id === market)!
+      const message = manifest.example
+      const [alice, bob] = await Promise.all([f.turn(1, true, f.store, message), f.turn(2, true, f.store, message)])
+      try {
+        for (const response of responses) web.mockResolvedValueOnce(Response.json(response))
+        const name = manifest.tools[0]
+        const result = await chat(alice, message, args, true, name)
+        expect([...result.exposed], market).toEqual([alice.key(name)])
+        expect(result.calls).toEqual([alice.key(name)])
+        expect(result.observed).toContain(expected)
+        expect(result.plan).toBeUndefined()
+        await expect(bob.registry.invoke(alice.key(name), args)).rejects.toThrow()
+      } finally {
+        await alice.close()
+        await bob.close()
+      }
+    }
+    expect(web).toHaveBeenCalledTimes(5)
+    expect(f.store.calls.read(a).rows).toHaveLength(6)
+    expect(f.store.calls.read(b).rows).toHaveLength(0)
+    const title = "搜索电影《天气之子》"
+    const turn = await f.turn(1, true, f.store, title)
+    try {
+      const result = await chat(turn, title)
+      expect([...result.exposed]).toEqual([turn.key("search_movie")])
+    } finally {
+      await turn.close()
+    }
+  } finally {
+    web.mockRestore()
     f.close()
   }
 })

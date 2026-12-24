@@ -16,7 +16,8 @@ const sources = {
 const active = new Map<number, number>()
 let total = 0,
   arxivReady = 0
-async function bounded<T>(scope: Scope, work: (read: (url: string, asXml?: boolean) => Promise<string>) => Promise<T>) {
+export type PublicRead = (url: string, format?: "xml" | "sina") => Promise<string>
+export async function bounded<T>(scope: Scope, work: (read: PublicRead) => Promise<T>) {
   scope.check()
   const id = scope.memberId,
     n = active.get(id) ?? 0
@@ -26,7 +27,7 @@ async function bounded<T>(scope: Scope, work: (read: (url: string, asXml?: boole
   total++
   active.set(id, n + 1)
   try {
-    return await work(async (url, asXml = false) => {
+    return await work(async (url, format) => {
       scope.check()
       const response = await fetch(url, {
         redirect: "error",
@@ -34,7 +35,8 @@ async function bounded<T>(scope: Scope, work: (read: (url: string, asXml?: boole
         cache: "no-store",
         signal,
         headers: {
-          Accept: asXml ? "application/atom+xml,application/xml" : "application/json",
+          ...(format === "sina" ? { Referer: "https://finance.sina.com.cn" } : {}),
+          Accept: format === "xml" ? "application/atom+xml,application/xml" : "application/json",
           "User-Agent": "ServiceManagerBot/1.0",
         },
       })
@@ -57,7 +59,7 @@ async function bounded<T>(scope: Scope, work: (read: (url: string, asXml?: boole
         chunks.push(Buffer.from(value))
       }
       scope.check()
-      return Buffer.concat(chunks).toString("utf8")
+      return new TextDecoder(format === "sina" ? "gb18030" : "utf-8").decode(Buffer.concat(chunks))
     })
   } finally {
     stop.abort()
@@ -67,7 +69,7 @@ async function bounded<T>(scope: Scope, work: (read: (url: string, asXml?: boole
     else active.delete(id)
   }
 }
-const clean = (value: string, n = 160) =>
+export const clean = (value: string, n = 160) =>
   value
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
     .replace(/\s+/gu, " ")
@@ -119,7 +121,7 @@ function papers(xml: string, limit: number) {
   if (!feed) throw Error()
   return { items: rows.slice(0, limit) }
 }
-type ReadId = Exclude<keyof QueryById, "short-link" | "qrcode">
+type ReadId = "hot-topics" | "arxiv-search" | "github-trending"
 export function lookupPublic(kind: ReadId, input: QueryById[ReadId], scope: Scope) {
   return bounded(scope, async (read) => {
     const limit = input.limit ?? 5
@@ -136,7 +138,7 @@ export function lookupPublic(kind: ReadId, input: QueryById[ReadId], scope: Scop
       })
       if (/^(?:\d{4}\.\d{4,5}|[\w.-]+\/\d{7})(v\d+)?$/.test(q)) params.set("id_list", q)
       else params.set("search_query", /^(all|ti|au|abs|cat|id):/.test(q) ? q : "all:" + q)
-      return papers(await read(sources.arxiv + "?" + params, true), limit)
+      return papers(await read(sources.arxiv + "?" + params, "xml"), limit)
     }
     if (kind === "github-trending") {
       const args = input as QueryById["github-trending"]
@@ -208,12 +210,10 @@ export function lookupPublic(kind: ReadId, input: QueryById[ReadId], scope: Scop
         .parse(await json(sources.zhihu + "?limit=" + limit))
       return {
         source,
-        items: data
-          .slice(0, limit)
-          .map(({ target: t }) => ({
-            title: clean(t.title),
-            url: "https://www.zhihu.com/question/" + t.url.split("/").at(-1),
-          })),
+        items: data.slice(0, limit).map(({ target: t }) => ({
+          title: clean(t.title),
+          url: "https://www.zhihu.com/question/" + t.url.split("/").at(-1),
+        })),
       }
     }
     const { data } = z

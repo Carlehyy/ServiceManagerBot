@@ -49,7 +49,7 @@
 | [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
 | [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
 | [超级助理扩展接口](guides/assistant-extensions.md) | 开发预览 | 接入 Skill 和 MCP，验证授权、确认、重连与回退 |
-| [个人插件使用与开发](guides/personal-plugins.md) | 开发预览 | 添加五款 Octop 工具、上传个人插件、使用三个示例包、登记 MCP 服务和隔离验证 |
+| [个人插件使用与开发](guides/personal-plugins.md) | 开发预览 | 添加十一款 Octop 工具、上传个人插件、使用三个示例包、登记 MCP 服务和隔离验证 |
 | [超级助理个人插件与 Octop 调研](design/personal-assistant-plugins.md) | 方案建议 | 插件安装与配置、成员隔离、MCP 工具和 Skill 的接入分工 |
 | [个人插件一期与二期开发方案](design/personal-assistant-plugins-plan.md) | 已确认方案 | 上传、配置、启停、小鲁班发送、个人 MCP 与 Skill 组合、隔离验收 |
 | [HTTP 个人插件与示例](guides/personal-http-plugins.md) | 隔离开发 | 制作 v2 包、部署目标、身份核验与双成员自测 |

@@ -1,4 +1,22 @@
-import { Copy, BookOpen, Hammer, Plug, Flame, Link2, QrCode, GitFork, GraduationCap } from 'lucide-react'
+import {
+  BookOpen,
+  BookOpenText,
+  ChartCandlestick,
+  Clapperboard,
+  CloudSun,
+  Copy,
+  FileSearch,
+  Flame,
+  GitGraph,
+  Globe2,
+  Link2,
+  MessageCircle,
+  Plug,
+  Ruler,
+  ScanQrCode,
+  type LucideIcon,
+} from 'lucide-react'
+import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -31,28 +49,37 @@ export function category(m: Summary) {
   return groupLabels[m.group ?? (m.kind === 'skill' ? 'skill' : m.kind === 'builtin' ? 'messaging' : 'business')]
 }
 
+type IconStyle = [LucideIcon, 'orange' | 'teal' | 'slate' | 'violet' | 'rose' | 'blue' | 'green' | 'red' | 'amber']
 const icons = {
-  'hot-topics': Flame,
-  'short-link': Link2,
-  qrcode: QrCode,
-  'github-trending': GitFork,
-  'arxiv-search': GraduationCap,
+  'hot-topics': [Flame, 'orange'],
+  'short-link': [Link2, 'teal'],
+  qrcode: [ScanQrCode, 'slate'],
+  'github-trending': [GitGraph, 'violet'],
+  'arxiv-search': [FileSearch, 'rose'],
+  weather: [CloudSun, 'blue'],
+  'market-quotes': [ChartCandlestick, 'green'],
+  'movie-search': [Clapperboard, 'red'],
+  'unit-convert': [Ruler, 'amber'],
+  'ip-lookup': [Globe2, 'teal'],
+  'daily-english': [BookOpenText, 'violet'],
+} satisfies Record<MarketManifest['id'], IconStyle>
+
+function iconStyle(m: Summary): IconStyle {
+  if (m.kind === 'octop' && Object.hasOwn(icons, m.id)) return icons[m.id as keyof typeof icons]
+  if (m.kind === 'skill') return [BookOpen, 'violet']
+  if (m.kind === 'builtin') return [MessageCircle, 'blue']
+  return [Plug, 'slate']
 }
-export function PluginIcon({ m, enabled = false }: { m: Summary; enabled?: boolean }) {
-  const Icon =
-    m.kind === 'octop' && Object.hasOwn(icons, m.id)
-      ? icons[m.id as keyof typeof icons]
-      : m.kind === 'skill'
-        ? BookOpen
-        : m.kind === 'builtin'
-          ? Hammer
-          : Plug
+
+export function PluginIcon({ m }: { m: Summary }) {
+  const [Icon, color] = iconStyle(m)
   return (
-    <IconTile variant={enabled ? 'soft' : 'outline'} size="sm">
+    <IconTile variant="soft" data-swatch={color}>
       <Icon aria-hidden />
     </IconTile>
   )
 }
+
 async function copyExample(value: string) {
   try {
     if (await copyText(value)) {

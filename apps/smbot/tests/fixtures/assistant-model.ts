@@ -157,6 +157,16 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const plugin = () => {
     const context = messages.find((m: {role:string})=>m.role==="user").content
     if (text==="查看插件技能") return String(context).split("技能说明：")[1] ?? "未加载插件技能"
+    const marketExamples: Record<string, [string, Record<string, unknown>]> = {
+      '把 10 英里换算成公里': ['convert_unit', { value: 10, from_unit: 'mi', to_unit: 'km' }],
+      '给我今天的每日英语': ['daily_english', {}],
+    }
+    if (Object.hasOwn(marketExamples, text)) {
+      if (result) return last.content
+      const [name,args] = marketExamples[text]!
+      const tool = tools?.find((t: {function:{name:string}}) => t.function.name.endsWith('__'+name))
+      return tool ? { name:tool.function.name, args } : '本轮未提供此插件工具'
+    }
     const qr = text.match(/^生成二维码：(.+)$/)
     if (qr) {
       if (result) return last.content

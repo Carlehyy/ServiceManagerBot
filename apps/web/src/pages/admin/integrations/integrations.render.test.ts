@@ -2,7 +2,7 @@ import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { matchesEntry, PluginMarket } from './PluginMarket'
-import { PluginDetails, category } from './PluginDetails'
+import { PluginDetails, PluginIcon, category } from './PluginDetails'
 import { releases } from '../../../../../smbot/src/integrations/plugins/octop'
 import { IntegrationsPage } from './IntegrationsPage'
 import { IntegrationPanel, McpSection, TestSection, TokenSection } from './IntegrationPanel'
@@ -118,7 +118,15 @@ describe('外部集成列表', () => {
   it('市场用途与技术类型分开，上传同名包不能冒用市场来源', () => {
     const news = releases.filter(r => category(r.manifest) === '资讯')
     expect(news.map(r => r.manifest.id).sort()).toEqual(['github-trending', 'hot-topics'])
-    expect(releases.filter(r => category(r.manifest) === '工具')).toHaveLength(3)
+    expect(releases.filter(r => category(r.manifest) === '工具')).toHaveLength(6)
+    const glyphs = new Set<string>()
+    for (const { manifest } of releases) {
+      const tile = renderToStaticMarkup(createElement(PluginIcon,{m:manifest}))
+      expect(tile).toContain('data-swatch=')
+      glyphs.add(tile.match(/<svg.*?<\/svg>/)?.[0]??'')
+    }
+    expect(glyphs.size).toBe(11)
+    expect([...glyphs]).not.toContain('')
     const imported = { ...news[0]!.manifest, kind: 'mcp' as const }
     expect(category(imported)).toBe('资讯')
     expect(category({...imported,group:undefined})).toBe('业务集成')

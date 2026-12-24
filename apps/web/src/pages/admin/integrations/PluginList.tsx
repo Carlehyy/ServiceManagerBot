@@ -468,7 +468,7 @@ export function PluginList({ username }: { username: string }) {
                   <Card className="min-w-0 flex-1">
                     <CardHeader className="flex-1">
                       <div className="flex min-w-0 items-start gap-3">
-                        <PluginIcon m={m} enabled={i.enabled} />
+                        <PluginIcon m={m} />
                         <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
                           <div className="flex flex-wrap items-center gap-2">
                             <CardTitle>{m.name}</CardTitle>
@@ -570,7 +570,7 @@ export function PluginList({ username }: { username: string }) {
           >
             <DialogHeader className="shrink-0">
               <div className="flex min-w-0 items-start gap-3 pr-8">
-                <PluginIcon m={item.manifest} enabled={item.enabled} />
+                <PluginIcon m={item.manifest} />
                 <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
                   <div className="flex flex-wrap items-center gap-2">
                     <DialogTitle>{item.manifest.name}</DialogTitle>
