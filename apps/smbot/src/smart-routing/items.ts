@@ -1,0 +1,234 @@
+import type { Assignment, Supervisor } from "./assistant.js"
+import type { DatabaseSync } from "node:sqlite"
+import { randomUUID } from "node:crypto"
+import { PAGE_SIZE, RoutingError, type RoutingOutcome, type RoutingEvent, type RoutingRule } from "./models.js"
+
+// 事项独立于执行轮次。写方法均由 SmartRoutingStore 在同一 SQLite 事务内调用。
+export const ITEM_SCHEMA = `
+CREATE TABLE IF NOT EXISTS sr_items (
+  id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, source TEXT NOT NULL, thread_id TEXT,
+  key_id TEXT, rule_id TEXT, revision TEXT NOT NULL, fingerprint TEXT,
+  title TEXT NOT NULL, agent_name TEXT, rule_name TEXT NOT NULL,
+  status TEXT NOT NULL, updated_at REAL NOT NULL, wake_at REAL, summary TEXT,
+  event_count INTEGER NOT NULL DEFAULT 1, checks INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 0, current_run TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sr_threads ON sr_items(owner_id, source, thread_id, key_id, rule_id, revision);
+CREATE INDEX IF NOT EXISTS sr_due ON sr_items(wake_at);
+CREATE INDEX IF NOT EXISTS sr_current ON sr_items(current_run);
+CREATE INDEX IF NOT EXISTS sr_recent ON sr_items(owner_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS sr_history (
+  seq INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES sr_items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, text TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sr_history_item ON sr_history(item_id,seq);
+`
+
+export interface Receipt {
+  ownerId: number
+  event: RoutingEvent
+  digest: string
+  enabled: boolean
+  rule: RoutingRule | null
+  revision: string
+  agentName: string | null
+  keyId?: string
+  fingerprint?: string | null
+  supervisor?: Supervisor
+}
+const VIEW = `SELECT id,title,source,thread_id AS threadId,agent_name AS agentName,rule_name AS ruleName,
+  status,updated_at AS updatedAt,wake_at AS wakeAt,summary,event_count AS eventCount FROM sr_items`
+
+export const ITEM_FILTERS = ["all", "following", "decision", "blocked", "completed", "closed"] as const
+type ItemFilter = typeof ITEM_FILTERS[number]
+
+export class WorkItems {
+  constructor(private db: DatabaseSync, private now: () => number) {}
+
+  list(owner: number, page: number, filter: ItemFilter = "all") {
+    // 汇总始终覆盖本人保留的全部事项。筛选只影响列表和分页，避免翻页时指标跳变。
+    const counts = { queued: 0, running: 0, waiting: 0, decision: 0, blocked: 0, completed: 0, closed: 0 }
+    let nextWakeAt: number | null = null
+    const groups = this.db.prepare(`SELECT status,count(*) n,min(wake_at) wake
+      FROM sr_items WHERE owner_id=? GROUP BY status`).all(owner)
+    for (const row of groups) {
+      const status = String(row.status)
+      if (Object.hasOwn(counts, status)) counts[status as keyof typeof counts] = Number(row.n)
+      if (status === "waiting" && row.wake != null) nextWakeAt = Number(row.wake)
+    }
+    const sources = this.db.prepare(`SELECT source,count(*) AS count FROM sr_items WHERE owner_id=?
+      GROUP BY source ORDER BY count DESC, source LIMIT 4`).all(owner)
+    const all = Object.values(counts).reduce((sum, n) => sum + n, 0)
+    const following = counts.queued + counts.running + counts.waiting
+    const total = filter === "all" ? all : filter === "following" ? following : counts[filter]
+    const statuses = filter === "all" ? [] : filter === "following" ? ["queued", "running", "waiting"] : [filter]
+    const where = statuses.length ? ` AND status IN (${statuses.map(() => "?").join(",")})` : ""
+    const items = this.db.prepare(`${VIEW} WHERE owner_id=?${where} ORDER BY
+      CASE WHEN status IN ('completed','closed') THEN 1 ELSE 0 END, updated_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+      .all(owner, ...statuses, PAGE_SIZE, (page - 1) * PAGE_SIZE)
+    return { items, page, total, pageSize: PAGE_SIZE, overview: { counts, all, following, nextWakeAt, sources } }
+  }
+
+  detail(owner: number, id: string) {
+    const item = this.db.prepare(`${VIEW} WHERE owner_id=? AND id=?`).get(owner, id)
+    if (!item) throw new RoutingError(404, "item_not_found", "事项不存在")
+    const history = this.db.prepare("SELECT kind,text,at FROM sr_history WHERE item_id=? ORDER BY seq DESC LIMIT 100").all(id).reverse()
+    return { item, history }
+  }
+
+  context(id: string): string {
+    // 保留首条消息、最新问题及决定，即使期间有大量外部更新也不能挤出决定依据。
+    const rows = this.db.prepare(`SELECT kind,text,at FROM sr_history WHERE item_id=? AND
+      (seq IN (SELECT seq FROM sr_history WHERE item_id=? ORDER BY seq DESC LIMIT 12)
+       OR seq=(SELECT min(seq) FROM sr_history WHERE item_id=?)
+       OR seq=(SELECT max(seq) FROM sr_history WHERE item_id=? AND kind='result')
+       OR seq=(SELECT max(seq) FROM sr_history WHERE item_id=? AND kind='answer')
+       OR seq=(SELECT max(seq) FROM sr_history WHERE item_id=? AND kind='result'
+         AND seq<(SELECT max(seq) FROM sr_history WHERE item_id=? AND kind='answer')))
+      ORDER BY seq`).all(id, id, id, id, id, id, id)
+    if (rows.length < 2) return ""
+    return JSON.stringify(rows.map(row => ({ ...row, text: String(row.text).length > 1500 ? String(row.text).slice(0, 1500) + "…（已截断）" : row.text })))
+  }
+
+  log(id: string, kind: "event" | "answer" | "result" | "system", text: string) {
+    this.db.prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)").run(id, kind, text, this.now())
+  }
+
+  attach(input: Receipt, runId: string) {
+    const { event, rule, ownerId, revision, keyId = null, fingerprint = null } = input
+    const { supervisor } = input
+    if (!rule && !supervisor) return false
+    // 真正规则只使用 UUID。保留固定的内部来源，让未匹配的同一工单沿用其原始事项。
+    const ruleId = rule?.id ?? "assistant"
+    const existing = event.thread_id ? this.db.prepare(`SELECT i.id,i.status,i.current_run FROM sr_items i
+      LEFT JOIN sr_coordination c ON c.item_id=i.id
+      WHERE i.owner_id=? AND i.source=? AND i.thread_id=? AND i.key_id IS ? AND i.rule_id=? AND i.revision=?
+      AND i.fingerprint IS ? AND c.revision IS ? AND i.status!='closed' ORDER BY i.updated_at DESC LIMIT 1`)
+      .get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, supervisor?.revision ?? null) : undefined
+    const id = existing ? String(existing.id) : randomUUID()
+    this.db.prepare("UPDATE smart_routing_runs SET item_id=? WHERE id=?").run(id, runId)
+    let merged = false
+    if (!existing) {
+      this.db.prepare(`INSERT INTO sr_items(id,owner_id,source,thread_id,key_id,rule_id,revision,fingerprint,title,
+        agent_name,rule_name,status,updated_at,current_run) VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)`)
+        .run(id, ownerId, event.source, event.thread_id ?? null, keyId, ruleId, revision, fingerprint,
+          event.title, input.agentName, rule?.name ?? "超级助理", this.now(), runId)
+    } else {
+      const dispatch = existing.status === "waiting" || existing.status === "completed"
+      // 等待期间收到新消息，唤醒正在跟进的执行者，不改回最初的接收者。
+      if (existing.status === "waiting") {
+        this.db.prepare(`UPDATE smart_routing_runs SET (agent_id,agent_name)=
+          (SELECT agent_id,agent_name FROM smart_routing_runs WHERE id=?) WHERE id=?`).run(String(existing.current_run), runId)
+      }
+      this.db.prepare(`UPDATE sr_items SET event_count=event_count+1,updated_at=?,wake_at=NULL,
+        dirty=(status='running'),status=CASE WHEN ? THEN 'queued' ELSE status END,
+        current_run=CASE WHEN ? THEN ? ELSE current_run END WHERE id=?`)
+        .run(this.now(), Number(dispatch), Number(dispatch), runId, id)
+      if (!dispatch) {
+        merged = true
+        this.db.prepare("UPDATE smart_routing_runs SET status='ignored', reason='merged', finished_at=? WHERE id=?")
+          .run(this.now(), runId)
+      }
+    }
+    if (supervisor && (!existing || existing.status === "completed")) {
+      this.db.prepare(`INSERT OR REPLACE INTO sr_coordination(item_id,revision,supervisor_id,supervisor_name,
+        supervisor_fingerprint,phase,worker_fingerprint) VALUES(?,?,?,?,?,?,?)`)
+        .run(id, supervisor.revision, supervisor.agentId, supervisor.name, supervisor.fingerprint,
+          rule ? "execute" : "plan", fingerprint)
+      this.db.prepare("UPDATE sr_items SET agent_name=? WHERE id=?").run(input.agentName, id)
+    }
+    this.log(id, "event", [event.title, event.summary, event.body, event.url, event.data && JSON.stringify(event.data)].filter(Boolean).join("\n"))
+    return merged
+  }
+
+  // 取当前负责人的快照，事件则取最新一条。合并进来的消息不能改变下一轮的执行者。
+  resume(id: string, target?: { agentId: string; name: string }) {
+    const runId = randomUUID()
+    const inserted = this.db.prepare(`INSERT INTO smart_routing_runs(id,owner_id,item_id,event_ref,rule_id,rule_name,
+      rule_revision,rule_json,agent_id,agent_name,attention,status,received_at)
+      SELECT ?,r.owner_id,r.item_id,(SELECT event_ref FROM smart_routing_runs WHERE item_id=? ORDER BY rowid DESC LIMIT 1),
+        r.rule_id,r.rule_name,r.rule_revision,r.rule_json,coalesce(?,r.agent_id),coalesce(?,r.agent_name),r.attention,'accepted',?
+      FROM smart_routing_runs r JOIN sr_items i ON i.current_run=r.id WHERE i.id=?`)
+      .run(runId, id, target?.agentId ?? null, target?.name ?? null, this.now(), id)
+    if (!inserted.changes) throw new RoutingError(409, "item_expired", "事项上下文已过期")
+    this.db.prepare(`UPDATE sr_items SET current_run=?,agent_name=coalesce(?,agent_name),status='queued',
+      dirty=0,wake_at=NULL,updated_at=? WHERE id=?`).run(runId, target?.name ?? null, this.now(), id)
+  }
+
+  // 判断期间有新消息时，旧方案失效。在同一事项内重新判断，避免忽略掉迟到的更新。
+  planResult(runId: string, summary: string, target?: Assignment, options?: string[]) {
+    const row = this.db.prepare("SELECT id,dirty FROM sr_items WHERE current_run=? AND status='running'").get(runId)
+    if (!row) return
+    const id = String(row.id)
+    const ignored = !target && !options && !row.dirty
+    this.db.prepare("UPDATE smart_routing_runs SET status=?,result=?,finished_at=? WHERE id=?")
+      .run(ignored ? "ignored" : "completed", summary, this.now(), runId)
+    if (row.dirty) {
+      this.log(id, "system", "判断期间收到更新，按最新消息重新判断")
+      this.resume(id)
+    } else if (target) {
+      this.log(id, "system", summary)
+      this.db.prepare("UPDATE sr_coordination SET phase='execute',worker_fingerprint=?,instruction=? WHERE item_id=?")
+        .run(target.fingerprint, target.instruction, id)
+      this.resume(id, target)
+    } else if (options) {
+      this.finish(runId, { status: "decision", summary, options })
+    } else if (this.db.prepare("SELECT 1 FROM sr_history WHERE item_id=? AND kind IN ('answer','result') LIMIT 1").get(id)) {
+      // 本人选择不处理，或已完成的工单又来了一条无须跟进的消息。保留既有处理历史。
+      this.finish(runId, { status: "completed", summary, options: [] })
+    } else {
+      // 首次判断无需处理的消息只留投递记录。
+      this.db.prepare("DELETE FROM sr_items WHERE id=?").run(id)
+    }
+  }
+
+  recover(runId: string, summary: string): boolean {
+    const row = this.db.prepare(`SELECT i.id,i.agent_name,c.supervisor_id,c.supervisor_name FROM sr_items i
+      JOIN sr_coordination c ON c.item_id=i.id WHERE i.current_run=? AND c.phase='execute' AND c.recoveries<2`).get(runId)
+    if (!row) return false
+    const id = String(row.id)
+    this.log(id, "result", String(row.agent_name ?? "助手") + " 受阻：" + summary)
+    this.log(id, "system", "交回超级助理重新安排")
+    this.db.prepare("UPDATE sr_coordination SET phase='recover',recoveries=recoveries+1 WHERE item_id=?").run(id)
+    this.resume(id, {agentId: String(row.supervisor_id), name: String(row.supervisor_name)})
+    return true
+  }
+
+  finish(runId: string, outcome: RoutingOutcome) {
+    const row = this.db.prepare(`SELECT i.*,r.attention FROM sr_items i JOIN smart_routing_runs r ON r.id=i.current_run
+      WHERE i.current_run=?`).get(runId)
+    if (!row) return
+    const id = String(row.id)
+    let { status, summary } = outcome
+    const delay = outcome.checkAfterMinutes ?? 0
+    if (status === "waiting" && (Number(row.checks) >= 12 || !Number.isInteger(delay) || delay < 1 || delay > 1440)) {
+      status = "blocked"
+      summary = "复查已达上限或时间无效，请确认后续安排。\n" + summary
+    }
+    if (outcome.recoverable && status === "blocked" && this.recover(runId, summary)) return
+    const choices = status === "decision" && outcome.options.length ? "\n可选方案：" + outcome.options.join(" / ") : ""
+    this.log(id, "result", summary + choices)
+    if (row.dirty && (status === "completed" || status === "waiting")) {
+      this.log(id, "system", "处理期间收到更新，合并后继续")
+      this.resume(id)
+      return
+    }
+    const waiting = status === "waiting"
+    this.db.prepare(`UPDATE sr_items SET status=?,summary=?,updated_at=?,wake_at=?,checks=checks+?,dirty=0 WHERE id=?`)
+      .run(status, summary, this.now(), waiting ? this.now() + delay * 60_000 : null, Number(waiting), id)
+    if (waiting) this.log(id, "system", `${delay} 分钟后复查`)
+    if (row.attention === "needed" && (status === "decision" || status === "blocked")) {
+      this.db.prepare(`INSERT OR IGNORE INTO smart_routing_attention(id,owner_id,run_id,title,summary,options_json,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,'pending',?,?)`).run(randomUUID(), Number(row.owner_id), runId,
+          `${row.rule_name}：${row.title}`.slice(0,160), summary, JSON.stringify(outcome.options), this.now(), this.now())
+    }
+  }
+
+  wake() {
+    const rows = this.db.prepare("SELECT id FROM sr_items WHERE status='waiting' AND wake_at<=? LIMIT 50").all(this.now())
+    for (const row of rows) {
+      this.log(String(row.id), "system", "到期复查")
+      this.resume(String(row.id))
+    }
+  }
+}

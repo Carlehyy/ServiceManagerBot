@@ -1,20 +1,11 @@
-import type { SmartRoutingAgent, SmartRoutingAttentionPolicy, SmartRoutingRule, SmartRoutingRunStatus } from './smartRoutingApi'
+import type { AssistantSettings, SmartRoutingAgent, SmartRoutingAttentionPolicy, SmartRoutingRule, SmartRoutingRunStatus } from './smartRoutingApi'
 
 /** 纯逻辑：规则草稿校验、条件摘要、状态映射、时间与示例。不依赖 React，页面与测试共用。 */
 
 export const MAX_RULES = 30
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/
 
-export interface RuleDraft {
-  id?: string
-  name: string
-  enabled: boolean
-  source: string
-  eventType: string
-  keyword: string
-  agentId: string
-  attention: SmartRoutingAttentionPolicy
-}
+export type RuleDraft = SmartRoutingRule
 
 export function emptyRuleDraft(agentId: string): RuleDraft {
   return { name: '', enabled: true, source: '', eventType: '', keyword: '', agentId, attention: 'needed' }
@@ -80,7 +71,7 @@ export function formatRoutingTime(value: number | null | undefined): string {
   return date.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-/** 调整规则顺序：规则按顺序求值，第一条命中的胜出。 */
+/** 同类规则中，第一条命中的胜出。 */
 export function moveRule<T>(rules: readonly T[], index: number, delta: number): T[] {
   const target = index + delta
   if (index < 0 || index >= rules.length || target < 0 || target >= rules.length) return [...rules]
@@ -108,6 +99,35 @@ export function ingestExample(url: string): string {
     `curl -X POST '${url}'`,
     "  -H 'Authorization: Bearer <你的 Webhook 密钥>'",
     "  -H 'Content-Type: application/json'",
-    `  -d '{"event_id":"evt-1","source":"tickets","type":"created","title":"新工单待跟进","summary":"客户反馈无法登录"}'`,
+    `  -d '{"event_id":"evt-1","thread_id":"INC-1024","source":"tickets","type":"created","title":"新工单待跟进","summary":"客户反馈无法登录"}'`,
   ].join(' \\\n')
+}
+
+/** 与服务端 matcher 的首条命中逻辑一致。预览不投递、不保存。 */
+export function previewRule(rules: readonly SmartRoutingRule[], source: string, type: string, title: string, body = '') {
+  return rules.find(rule => rule.enabled && !rule.semantic && !rule.judgeId && (rule.source || rule.eventType || rule.keyword)
+    && (!rule.source || rule.source === source.trim())
+    && (!rule.eventType || rule.eventType === type.trim())
+    && (!rule.keyword || [title, body].some(text => text.toLowerCase().includes(rule.keyword.toLowerCase()))))
+}
+
+export function legacyPrinciple(rule: SmartRoutingRule, agents: readonly SmartRoutingAgent[]) {
+  const conditions = [describeConditions(rule), rule.semantic].filter(Boolean).join('，且')
+  return [
+    `当${conditions}，交给${agentNameOf(agents, rule.agentId)}处理。`,
+    rule.instruction,
+    rule.completion && `完成条件：${rule.completion}`,
+  ].filter(Boolean).join('\n')
+}
+
+export function assistantError(settings: AssistantSettings) {
+  if (settings.enabled && !settings.agentId) return '请选择超级助理'
+  if (settings.principles.length > 4000) return '处理原则最多 4000 个字符，请精简后保存'
+  const used = new Set([settings.agentId])
+  for (const delegate of settings.delegates) {
+    if (!delegate.agentId || used.has(delegate.agentId)) return '协作助手不能重复或与超级助理相同'
+    if (!delegate.capability.trim() || delegate.capability.length > 300) return '请为每位协作助手填写 1 至 300 个字符的擅长事项'
+    used.add(delegate.agentId)
+  }
+  return null
 }

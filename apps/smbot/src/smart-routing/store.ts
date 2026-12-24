@@ -10,13 +10,16 @@
  */
 import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import path from "node:path"
 import {
-  MAX_KEYS, PAGE_SIZE, QUEUE_TTL_MS, RETENTION_MS, RoutingError, eventSchema, hashText, reasonText,
+  MAX_KEYS, PAGE_SIZE, QUEUE_TTL_MS, RETENTION_MS, RoutingError, eventDigest, eventSchema, ruleSchema, storedRulesSchema, type RoutingOutcome, hashText, reasonText,
   type AttentionPolicy, type AttentionStatus, type RoutingEvent, type RoutingRule, type RoutingSettings, type RunStatus,
 } from "./models.js"
 import { createWebhookToken, hashToken } from "./keys.js"
+
+import { ASSISTANT_SCHEMA, readAssistant, writeAssistant, type AssistantSettings, type Assignment } from "./assistant.js"
+import { ITEM_SCHEMA, WorkItems, type Receipt } from "./items.js"
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS smart_routing_settings (
@@ -40,6 +43,10 @@ CREATE TABLE IF NOT EXISTS smart_routing_runs (
   attention TEXT NOT NULL DEFAULT 'needed', status TEXT NOT NULL, reason TEXT, result TEXT,
   received_at REAL NOT NULL, started_at REAL, finished_at REAL
 );
+CREATE TABLE IF NOT EXISTS sr_judgments (
+  run_id TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE,
+  key_id TEXT, fingerprint TEXT, explanation TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_sr_runs_owner ON smart_routing_runs(owner_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sr_runs_status ON smart_routing_runs(status, received_at);
 CREATE TABLE IF NOT EXISTS smart_routing_attention (
@@ -60,6 +67,7 @@ export interface RunView {
   body?: string
   url: string | null
   rule: RoutingRule | null
+  ruleName: string | null
   ruleRevision: string | null
   agentName: string | null
   status: RunStatus
@@ -70,8 +78,24 @@ export interface RunView {
   finishedAt: number | null
 }
 export interface KeyView { id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
-export interface AttentionView { id: string; runId: string; title: string; summary: string; options: string[]; createdAt: number }
-export interface PendingRun { id: string; ownerId: number; agentId: string; attention: AttentionPolicy; ruleName: string; ruleRevision: string | null; event: RoutingEvent }
+export interface AttentionView { itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; createdAt: number }
+export interface PendingRun {
+  phase: "plan" | "execute" | "recover"
+  assistantRevision: string | null
+  instruction: string | null
+  supervisorId: string | null
+  rule: RoutingRule | null
+  context: string
+  fingerprint: string | null
+  keyId: string | null
+  id: string
+  ownerId: number
+  agentId: string
+  attention: AttentionPolicy
+  ruleName: string
+  ruleRevision: string | null
+  event: RoutingEvent
+}
 export interface ExpiredRun { id: string; ownerId: number; attention: AttentionPolicy; ruleName: string | null; title: string }
 export interface Page<T> { items: T[]; total: number; page: number; pageSize: number }
 
@@ -88,8 +112,8 @@ function parseEvent(payload: string): RoutingEvent | null {
 function parseRule(ruleJson: string | null): RoutingRule | null {
   if (!ruleJson) return null
   try {
-    const value = JSON.parse(ruleJson) as RoutingRule
-    return typeof value?.id === "string" ? value : null
+    const value = ruleSchema.safeParse(JSON.parse(ruleJson))
+    return value.success && value.data.id ? value.data : null
   } catch { return null }
 }
 
@@ -99,6 +123,7 @@ function text(value: unknown): string | null {
 
 export class SmartRoutingStore {
   readonly db: DatabaseSync
+  readonly items: WorkItems
   private closed = false
   /** 磁盘库的独占锁：相邻锁库上的写事务，从构造保持到 close()，用来判断能否做启动收敛。 */
   private lock: DatabaseSync | null = null
@@ -110,12 +135,13 @@ export class SmartRoutingStore {
       this.db = new DatabaseSync(file)
       try { chmodSync(file, 0o600) } catch { /* Windows 由运行账号的 ACL 控制 */ }
     } else this.db = new DatabaseSync(":memory:")
+    this.items = new WorkItems(this.db, now)
     try {
       this.db.exec("PRAGMA foreign_keys=ON")
       this.db.exec("PRAGMA busy_timeout=5000")
       this.db.exec("PRAGMA journal_mode=WAL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
-      if (version > 1) throw new Error("智能路由数据库版本高于当前服务支持版本")
+      if (version > 4) throw new Error("智能路由数据库版本高于当前服务支持版本")
       let recover = true
       if (file && file !== ":memory:") {
         try {
@@ -131,12 +157,51 @@ export class SmartRoutingStore {
           else throw new Error("智能路由锁库不可用", { cause: error })
         }
       }
+      if (file && file !== ":memory:" && version > 0 && version < 4) {
+        // 与轻量应用升级一致。独占启动锁期间连同 WAL 中已提交的数据一起备份，再升级。
+        if (!recover) throw new Error("智能路由旧库仍有其他实例使用，暂时不能升级")
+        const directory = mkdtempSync(`${file}.pre-v4-`)
+        const pending = path.join(directory, "backup.tmp")
+        this.db.prepare("VACUUM INTO ?").run(pending)
+        chmodSync(pending, 0o600)
+        renameSync(pending, path.join(directory, "backup.db"))
+      }
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
-        this.db.exec("PRAGMA user_version=1")
+        this.db.exec(ITEM_SCHEMA)
+        this.db.exec(ASSISTANT_SCHEMA)
+        if (version < 2) {
+          this.db.exec("ALTER TABLE smart_routing_runs ADD COLUMN item_id TEXT")
+          this.db.exec("CREATE INDEX idx_sr_item ON smart_routing_runs(item_id)")
+          this.db.exec("CREATE INDEX idx_sr_event ON smart_routing_runs(event_ref)")
+          // 已完成的旧记录与旧待办保留原语义。只迁移仍在排队的工作。
+          for (const row of this.db.prepare("SELECT * FROM smart_routing_runs WHERE status='accepted'").all()) {
+            const run = this.getRun(Number(row.owner_id), String(row.id))
+            if (run?.rule && run.ruleRevision) {
+              const payload = this.db.prepare("SELECT payload_json FROM smart_routing_events WHERE id=?").get(row.event_ref!)
+              const event = parseEvent(String(payload?.payload_json))
+              if (event) this.items.attach({ ownerId: Number(row.owner_id), event, rule: run.rule, enabled: true,
+                revision: run.ruleRevision, agentName: run.agentName, digest: eventDigest(event) }, run.id)
+            }
+          }
+        }
+        if (version < 4) {
+          // 不把旧判断权限扩展到任意未命中消息。旧配置只作参考，已排队但尚未判断的消息停止派发。
+          for (const owner of this.db.prepare("SELECT owner_id FROM smart_routing_settings").all()) {
+            const id = Number(owner.owner_id)
+            const legacy = this.settings(id).rules.filter(rule => rule.semantic)
+            if (legacy.length) this.db.prepare("INSERT OR IGNORE INTO sr_legacy_rules VALUES(?,?)").run(id, JSON.stringify(legacy))
+          }
+          this.db.prepare(`UPDATE smart_routing_runs SET status='cancelled',reason='legacy_rule',finished_at=?
+            WHERE item_id IS NULL AND status='accepted' AND reason='judging'`).run(this.now())
+          this.db.exec("PRAGMA user_version=4")
+        }
         // 只有确认没有别的进程在用这个库时才收敛：上次进程留下的 running 确实没人接着跑。
         if (recover) {
+          for (const row of this.db.prepare("SELECT id FROM smart_routing_runs WHERE status='running'").all()) {
+            this.block(String(row.id), "service_restarted")
+          }
           this.db.prepare("UPDATE smart_routing_runs SET status='interrupted', reason='service_restarted', finished_at=? WHERE status='running'").run(this.now())
         }
         this.db.exec("COMMIT")
@@ -168,9 +233,24 @@ export class SmartRoutingStore {
     const row = this.db.prepare("SELECT enabled, rules_json, revision FROM smart_routing_settings WHERE owner_id=?").get(ownerId) as
       { enabled: number; rules_json: string; revision: string } | undefined
     if (!row) return { enabled: false, revision: EMPTY_REVISION, rules: [] }
-    let rules: RoutingRule[] = []
-    try { rules = JSON.parse(row.rules_json) as RoutingRule[] } catch { rules = [] }
-    return { enabled: row.enabled === 1, revision: row.revision, rules }
+    try {
+      const rules = storedRulesSchema.parse(JSON.parse(row.rules_json))
+      if (row.revision === hashText(row.rules_json)) return { enabled: row.enabled === 1, revision: row.revision, rules }
+    } catch { /* 配置损坏时不接受派发或覆盖 */ }
+    throw new RoutingError(503, "routing_settings_invalid", "智能路由设置无法读取")
+  }
+
+  assistant(owner: number) {
+    return readAssistant(this.db, owner)
+  }
+
+  saveAssistant(owner: number, profile: AssistantSettings) {
+    return this.transaction(() => writeAssistant(this.db, owner, profile))
+  }
+
+  legacyRules(owner: number): RoutingRule[] {
+    const row = this.db.prepare("SELECT rules_json FROM sr_legacy_rules WHERE owner_id=?").get(owner)
+    return row ? storedRulesSchema.parse(JSON.parse(String(row.rules_json))) : []
   }
 
   private requireRevision(ownerId: number, revision: string): RoutingSettings {
@@ -188,9 +268,11 @@ export class SmartRoutingStore {
   saveEnabled(ownerId: number, enabled: boolean, revision: string): RoutingSettings {
     return this.transaction(() => {
       const current = this.requireRevision(ownerId, revision)
-      const next = { ...current, enabled }
-      this.writeSettings(ownerId, next)
-      return next
+      // 仅切换开关。校验器可能调整字段顺序，重新序列化会破坏既有版本摘要。
+      this.db.prepare(`INSERT INTO smart_routing_settings(owner_id,enabled,revision,updated_at) VALUES(?,?,?,?)
+        ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`)
+        .run(ownerId, Number(enabled), current.revision, this.now())
+      return { ...current, enabled }
     })
   }
 
@@ -246,17 +328,23 @@ export class SmartRoutingStore {
 
   // ── 事件与投递 ──────────────────────────────────────────────────────────
 
-  accept(input: { ownerId: number; event: RoutingEvent; digest: string; enabled: boolean; rule: RoutingRule | null; revision: string; agentName: string | null }):
+  keyActive(owner: number, id: string, version?: number): boolean {
+    const key = this.db.prepare("SELECT credentials_version FROM smart_routing_keys WHERE owner_id=? AND id=?").get(owner,id)
+    return !!key && (version === undefined || version === key.credentials_version)
+  }
+
+  accept(input: Receipt):
     { id: string; status: RunStatus; replayed: boolean } {
     return this.transaction(() => {
       const now = this.now()
-      // 保留期外的事件连同它们的投递与待办一起清掉，库里只留最近一周。
-      this.db.prepare("DELETE FROM smart_routing_events WHERE received_at < ?").run(now - RETENTION_MS)
+      // 已结束事项整组清理，等待回答和复查的上下文不能被单条事件过期截断。
+      this.db.prepare("DELETE FROM sr_items WHERE updated_at < ? AND status IN ('completed','closed')").run(now - RETENTION_MS)
+      this.db.prepare("DELETE FROM smart_routing_events WHERE received_at < ? AND NOT EXISTS (SELECT 1 FROM smart_routing_runs r JOIN sr_items i ON i.id=r.item_id WHERE r.event_ref=smart_routing_events.id)").run(now - RETENTION_MS)
       const existing = this.db.prepare("SELECT id, digest FROM smart_routing_events WHERE owner_id=? AND source=? AND event_id=?")
         .get(input.ownerId, input.event.source, input.event.event_id) as { id: string; digest: string } | undefined
       if (existing) {
         if (existing.digest !== input.digest) throw new RoutingError(409, "event_conflict", "同一事件编号的内容已变化，请使用新的事件编号")
-        const run = this.db.prepare("SELECT id, status FROM smart_routing_runs WHERE event_ref=?").get(existing.id) as { id: string; status: RunStatus }
+        const run = this.db.prepare("SELECT id, status FROM smart_routing_runs WHERE event_ref=? ORDER BY rowid LIMIT 1").get(existing.id) as { id: string; status: RunStatus }
         return { id: run.id, status: run.status, replayed: true }
       }
       const eventId = randomUUID()
@@ -264,17 +352,24 @@ export class SmartRoutingStore {
         .run(eventId, input.ownerId, input.event.source, input.event.event_id, input.digest, JSON.stringify(input.event), now)
       const rule = input.rule
       const runId = randomUUID()
-      const status: RunStatus = rule ? "accepted" : "ignored"
-      const reason = rule ? null : input.enabled ? "no_rule_matched" : "routing_disabled"
+      const agentId = rule?.agentId ?? input.supervisor?.agentId
+      const status: RunStatus = agentId ? "accepted" : "ignored"
+      const reason = agentId ? null : input.enabled ? "no_rule_matched" : "routing_disabled"
       this.db.prepare(`INSERT INTO smart_routing_runs(id,owner_id,event_ref,rule_id,rule_name,rule_revision,rule_json,agent_id,agent_name,agent_fingerprint,attention,status,reason,result,received_at,started_at,finished_at)
         VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,NULL,?,NULL,?)`)
-        .run(runId, input.ownerId, eventId, rule?.id ?? null, rule?.name ?? null, rule ? input.revision : null, rule ? JSON.stringify(rule) : null,
-          rule?.agentId ?? null, input.agentName, rule?.attention ?? "needed", status, reason, now, rule ? null : now)
-      return { id: runId, status, replayed: false }
+        .run(runId, input.ownerId, eventId, rule?.id ?? null, rule?.name ?? (agentId ? "超级助理" : null),
+          agentId ? input.revision : null, rule ? JSON.stringify(rule) : null, agentId ?? null, input.agentName,
+          rule?.attention ?? "needed", status, reason, now, agentId ? null : now)
+      const merged = this.items.attach(input, runId)
+      return { id: runId, status: merged ? "ignored" : status, replayed: false }
     })
   }
 
-  /** 排队太久的受理记录不再执行；返回它们，让上层按注意力策略决定要不要提醒。 */
+  planResult(run: PendingRun, summary: string, target?: Assignment, options?: string[]) {
+    this.transaction(() => this.items.planResult(run.id, summary, target, options))
+  }
+
+  /** 排队太久的受理记录不再执行，在同一事务内更新事项并按策略提醒。 */
   expireStale(): ExpiredRun[] {
     const cutoff = this.now() - QUEUE_TTL_MS
     const rows = this.db.prepare(`SELECT r.id, r.owner_id, r.attention, r.rule_name, e.payload_json FROM smart_routing_runs r
@@ -282,7 +377,7 @@ export class SmartRoutingStore {
     if (!rows.length) return []
     return this.transaction(() => {
       const update = this.db.prepare("UPDATE smart_routing_runs SET status='failed', reason='queue_expired', finished_at=? WHERE id=? AND status='accepted'")
-      for (const row of rows) update.run(this.now(), String(row.id))
+      for (const row of rows) if (update.run(this.now(), String(row.id)).changes) this.block(String(row.id), "queue_expired")
       return rows.map(row => ({
         id: String(row.id), ownerId: Number(row.owner_id), attention: row.attention as AttentionPolicy,
         ruleName: text(row.rule_name), title: parseEvent(String(row.payload_json))?.title ?? "外部事件",
@@ -292,32 +387,106 @@ export class SmartRoutingStore {
 
   nextAccepted(excludedOwners: readonly number[]): PendingRun | null {
     const clause = excludedOwners.length ? ` AND r.owner_id NOT IN (${excludedOwners.map(() => "?").join(",")})` : ""
-    const row = this.db.prepare(`SELECT r.id, r.owner_id, r.agent_id, r.attention, r.rule_name, r.rule_revision, e.payload_json FROM smart_routing_runs r
-      JOIN smart_routing_events e ON e.id = r.event_ref WHERE r.status='accepted'${clause} ORDER BY r.received_at, r.id LIMIT 1`)
-      .all(...excludedOwners)[0] as Record<string, unknown> | undefined
+    const row = this.db.prepare(`SELECT r.item_id, r.rule_json, r.id, r.owner_id, r.agent_id, r.attention,
+      r.rule_name, r.rule_revision, e.payload_json, i.key_id, c.phase, c.revision AS assistant_revision,
+      c.instruction, c.supervisor_id,
+      CASE WHEN c.phase='execute' THEN c.worker_fingerprint
+        WHEN c.item_id IS NOT NULL THEN c.supervisor_fingerprint ELSE i.fingerprint END AS fingerprint
+      FROM smart_routing_runs r
+      JOIN sr_items i ON r.item_id=i.id AND i.current_run=r.id AND i.owner_id=r.owner_id
+      LEFT JOIN sr_coordination c ON c.item_id=i.id
+      JOIN smart_routing_events e ON e.owner_id=r.owner_id AND e.id=(
+        SELECT event_ref FROM smart_routing_runs WHERE item_id=i.id ORDER BY rowid DESC LIMIT 1)
+      WHERE r.status='accepted' ${clause} ORDER BY r.received_at, r.rowid LIMIT 1`)
+      .get(...excludedOwners) as Record<string, unknown> | undefined
     if (!row) return null
     const event = parseEvent(String(row.payload_json))
     if (!event) {
-      this.db.prepare("UPDATE smart_routing_runs SET status='failed', reason='event_unreadable', finished_at=? WHERE id=?").run(this.now(), String(row.id))
+      this.cancelRun(String(row.id), "event_unreadable")
       return null
     }
     return {
       id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), attention: row.attention as AttentionPolicy,
+      phase: (row.phase ?? "execute") as PendingRun["phase"],
+      assistantRevision: text(row.assistant_revision), instruction: text(row.instruction), supervisorId: text(row.supervisor_id),
+      context: this.items.context(String(row.item_id)), rule: parseRule(text(row.rule_json)),
+      fingerprint: text(row.fingerprint), keyId: text(row.key_id),
       ruleName: String(row.rule_name ?? ""), ruleRevision: text(row.rule_revision), event,
     }
   }
 
   startRun(id: string, fingerprint: string): boolean {
-    return Number(this.db.prepare("UPDATE smart_routing_runs SET status='running', agent_fingerprint=?, started_at=? WHERE id=? AND status='accepted'").run(fingerprint, this.now(), id).changes) > 0
+    return this.transaction(() => {
+      const changed = this.db.prepare("UPDATE smart_routing_runs SET status='running', agent_fingerprint=?, started_at=? WHERE id=? AND status='accepted'").run(fingerprint, this.now(), id)
+      if (!changed.changes) return false
+      this.db.prepare("UPDATE sr_items SET status='running', updated_at=? WHERE current_run=?").run(this.now(),id)
+      return true
+    })
+  }
+
+  private block(id: string, reason: string | null) {
+    // 已发送后失联、超时或格式错误均不能推断是否完成，不盲目重跑。
+    const recoverable = reason === "agent_host_offline" || reason === "agent_busy" || reason === "model_unavailable"
+    this.items.finish(id, { status: "blocked", summary: reasonText(reason) ?? "处理未完成", options: [], recoverable })
+  }
+
+  settle(id: string, outcome: RoutingOutcome) {
+    this.transaction(() => {
+      const changed = this.db.prepare("UPDATE smart_routing_runs SET status='completed',result=?,finished_at=? WHERE id=? AND status='running'")
+        .run(outcome.summary, this.now(), id)
+      if (changed.changes) this.items.finish(id, outcome)
+    })
   }
 
   finishRun(id: string, status: Exclude<RunStatus, "accepted" | "running">, reason: string | null, result: string | null): void {
-    this.db.prepare("UPDATE smart_routing_runs SET status=?, reason=?, result=?, finished_at=? WHERE id=? AND status='running'").run(status, reason, result, this.now(), id)
+    if (status === "completed") return this.settle(id, { status, summary: result ?? "", options: [] })
+    this.transaction(() => {
+      const changed = this.db.prepare("UPDATE smart_routing_runs SET status=?,reason=?,result=?,finished_at=? WHERE id=? AND status='running'")
+        .run(status, reason, result, this.now(), id)
+      if (changed.changes) this.block(id, reason)
+    })
   }
 
-  /** 登记到尚未开始的受理记录（例如执行前发现助手已停用），不经过 running。 */
   cancelRun(id: string, reason: string): void {
-    this.db.prepare("UPDATE smart_routing_runs SET status='cancelled', reason=?, finished_at=? WHERE id=? AND status='accepted'").run(reason, this.now(), id)
+    this.transaction(() => {
+      const changed = this.db.prepare("UPDATE smart_routing_runs SET status='cancelled', reason=?, finished_at=? WHERE id=? AND status='accepted'").run(reason, this.now(), id)
+      if (changed.changes) this.block(id, reason)
+    })
+  }
+
+  wakeDue() {
+    if (this.db.prepare("SELECT 1 FROM sr_items WHERE wake_at<=? LIMIT 1").get(this.now())) {
+      this.transaction(() => this.items.wake())
+    }
+  }
+
+  answer(owner: number, id: string, answer: string) {
+    this.transaction(() => {
+      const row = this.db.prepare(`SELECT i.id,i.revision,c.revision AS assistant_revision,c.phase FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
+        LEFT JOIN sr_coordination c ON c.item_id=i.id
+        WHERE a.owner_id=? AND i.owner_id=? AND a.id=? AND a.status='pending' AND i.status IN ('decision','blocked')`).get(owner,owner,id)
+      if (!row) throw new RoutingError(404, "attention_not_found", "待办不存在或已处理")
+      const settings = this.settings(owner)
+      if (!settings.enabled || settings.revision !== row.revision) throw new RoutingError(409, "rule_changed", "自动处理已暂停或规则已更新，无法续办")
+      if (row.assistant_revision && this.assistant(owner).revision !== row.assistant_revision) {
+        throw new RoutingError(409, "assistant_changed", "超级助理配置已变化，请核对后关闭旧事项")
+      }
+      this.db.prepare("UPDATE sr_coordination SET recoveries=0 WHERE item_id=?").run(String(row.id))
+      this.db.prepare("UPDATE smart_routing_attention SET status='answered',updated_at=? WHERE id=?").run(this.now(), id)
+      this.items.log(String(row.id), "answer", answer)
+      this.items.resume(String(row.id))
+    })
+  }
+
+  closeItem(owner: number, id: string, updatedAt: number) {
+    this.transaction(() => {
+      const changed = this.db.prepare(`UPDATE sr_items SET status='closed',wake_at=NULL,updated_at=?
+        WHERE id=? AND owner_id=? AND updated_at=? AND status IN ('decision','blocked','waiting')`).run(this.now(),id,owner,updatedAt)
+      if (!changed.changes) throw new RoutingError(409,"item_changed","事项已变化，请刷新后重试")
+      this.db.prepare(`UPDATE smart_routing_attention SET status='handled',updated_at=?
+        WHERE owner_id=? AND run_id=(SELECT current_run FROM sr_items WHERE id=?) AND status='pending'`).run(this.now(),owner,id)
+      this.items.log(id,"system","本人结束跟进")
+    })
   }
 
   private runView(row: Record<string, unknown>, withBody: boolean): RunView {
@@ -331,10 +500,11 @@ export class SmartRoutingStore {
       summary: event?.summary ?? null,
       url: event?.url ?? null,
       rule: parseRule(text(row.rule_json)),
+      ruleName: text(row.rule_name),
       ruleRevision: text(row.rule_revision),
       agentName: text(row.agent_name),
       status: row.status as RunStatus,
-      reason: reasonText(text(row.reason)),
+      reason: [reasonText(text(row.reason)), row.explanation ? "语义分流：" + row.explanation : null].filter(Boolean).join(" · ") || null,
       result: text(row.result),
       receivedAt: Number(row.received_at),
       startedAt: row.started_at === null ? null : Number(row.started_at),
@@ -346,7 +516,7 @@ export class SmartRoutingStore {
 
   private runRows(ownerId: number, id?: string): Array<Record<string, unknown>> {
     const where = id ? " AND r.id=?" : ""
-    return this.db.prepare(`SELECT r.*, e.source, e.event_id, e.payload_json FROM smart_routing_runs r
+    return this.db.prepare(`SELECT r.*, e.source, e.event_id, e.payload_json, j.explanation FROM smart_routing_runs r LEFT JOIN sr_judgments j ON j.run_id=r.id
       JOIN smart_routing_events e ON e.id = r.event_ref WHERE r.owner_id=?${where} ORDER BY r.received_at DESC, r.id DESC`).all(...(id ? [ownerId, id] : [ownerId])) as Array<Record<string, unknown>>
   }
 
@@ -357,7 +527,7 @@ export class SmartRoutingStore {
 
   listRuns(ownerId: number, page: number): Page<RunView> {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_runs WHERE owner_id=?").get(ownerId) as { n: number }).n)
-    const rows = this.db.prepare(`SELECT r.*, e.source, e.event_id, e.payload_json FROM smart_routing_runs r
+    const rows = this.db.prepare(`SELECT r.*, e.source, e.event_id, e.payload_json, j.explanation FROM smart_routing_runs r LEFT JOIN sr_judgments j ON j.run_id=r.id
       JOIN smart_routing_events e ON e.id = r.event_ref WHERE r.owner_id=? ORDER BY r.received_at DESC, r.id DESC LIMIT ? OFFSET ?`)
       .all(ownerId, PAGE_SIZE, (page - 1) * PAGE_SIZE) as Array<Record<string, unknown>>
     return { items: rows.map(row => this.runView(row, false)), total, page, pageSize: PAGE_SIZE }
@@ -373,18 +543,26 @@ export class SmartRoutingStore {
 
   listAttention(ownerId: number, page: number): Page<AttentionView> {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as { n: number }).n)
-    const rows = this.db.prepare("SELECT id, run_id, title, summary, options_json, created_at FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    const rows = this.db.prepare("SELECT id, run_id, title, summary, options_json, created_at, (SELECT item_id FROM smart_routing_runs WHERE id=run_id) AS item_id FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
       .all(ownerId, PAGE_SIZE, (page - 1) * PAGE_SIZE) as Array<Record<string, unknown>>
     const items = rows.map(row => {
       let options: string[] = []
       try { options = JSON.parse(String(row.options_json)) as string[] } catch { options = [] }
-      return { id: String(row.id), runId: String(row.run_id), title: String(row.title), summary: String(row.summary), options, createdAt: Number(row.created_at) }
+      return { itemId: text(row.item_id) ?? undefined, id: String(row.id), runId: String(row.run_id), title: String(row.title), summary: String(row.summary), options, createdAt: Number(row.created_at) }
     })
     return { items, total, page, pageSize: PAGE_SIZE }
   }
 
   updateAttention(ownerId: number, id: string, status: AttentionStatus): boolean {
-    return Number(this.db.prepare("UPDATE smart_routing_attention SET status=?, updated_at=? WHERE id=? AND owner_id=? AND status='pending'").run(status, this.now(), id, ownerId).changes) > 0
+    return this.transaction(() => {
+      const updated = this.db.prepare("UPDATE smart_routing_attention SET status=?,updated_at=? WHERE id=? AND owner_id=? AND status='pending' RETURNING run_id")
+        .get(status,this.now(),id,ownerId)
+      if (!updated) return false
+      const item = this.db.prepare("UPDATE sr_items SET status='closed',updated_at=? WHERE owner_id=? AND current_run=? AND status IN ('blocked','decision') RETURNING id")
+        .get(this.now(),ownerId,updated.run_id!)
+      if (item) this.items.log(String(item.id),"system",status === "handled" ? "本人已处理" : "本人已忽略")
+      return true
+    })
   }
 
   pendingCount(ownerId: number): number {

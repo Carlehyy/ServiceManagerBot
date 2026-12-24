@@ -268,3 +268,189 @@ describe("智能路由运行时", () => {
     expect(w.runtime.agents(OTHER)).toEqual([{ id: `agent-${OTHER}`, name: "测试助手", online: true }])
   })
 })
+
+describe("超级助理", () => {
+  const lead = makeAgent(OWNER, { id: "lead", name: "个人助理", fingerprint: "super-v1" })
+  const worker = makeAgent(OWNER)
+  const thread = (id = "msg-1") => ({ ...event(id), thread_id: "INC-1" })
+  const ask = { action: "ask", reason: "建议分析，是否继续？", options: ["继续", "暂不处理"] }
+  const delegate = { action: "delegate", agentId: worker.id, reason: "具备排查能力", instruction: "分析网络" }
+  const handle = { action: "handle", reason: "可以自行处理", instruction: "汇总资料" }
+  const ignore = { action: "ignore", reason: "无需处理" }
+  const blocked = { status: "blocked", summary: "缺少网络资料" }
+  const complete = { status: "completed", summary: "已分析", evidence: "已附分析草稿" }
+
+  function scenario(steps: unknown[], rules: RoutingRule[] = []) {
+    const w = world({
+      agents: [lead,worker,makeAgent(OTHER)],
+      behavior: async () => ({ text: JSON.stringify(await steps.shift()) }),
+    })
+    enable(w,rules)
+    const profile = w.store.saveAssistant(OWNER, {
+      ...w.store.assistant(OWNER), enabled: true, agentId: lead.id, principles: "关注客户投诉",
+      delegates: [{agentId:worker.id, capability:"网络排查"}],
+    })
+    return { ...w, profile, ids: () => w.executor.calls.map(call => call.agent.id) }
+  }
+
+  async function at(w: ReturnType<typeof scenario>, status: string) {
+    for (let n = 0; n < 100; n++) {
+      const item = w.store.items.list(OWNER,1).items[0]
+      if (item?.status === status) return w.store.items.detail(OWNER,String(item.id))
+      await new Promise(resolve => setTimeout(resolve,5))
+    }
+    throw new Error("未到达 " + status + "：" + JSON.stringify(w.store.items.list(OWNER,1)))
+  }
+
+  it("无需规则即可请本人决定，补充消息并入原事项，回答后委派，执行者提问后只续办一次", async () => {
+    const w = scenario([ask, delegate, {status:"needs_attention",summary:"请选择日期",options:["明天"]}, complete])
+    const initial = w.runtime.ingest(OWNER, thread())
+    expect(w.runtime.ingest(OWNER, thread())).toMatchObject({id:initial.id,replayed:true})
+    await at(w,"decision")
+    const card = w.store.listAttention(OWNER,1).items[0]!
+    w.runtime.ingest(OWNER,{...thread("msg-2"),body:"客户补充"})
+    expect(() => w.runtime.answer(OTHER,card.id,"继续")).toThrow()
+    w.runtime.answer(OWNER,card.id,"继续")
+    expect(() => w.runtime.answer(OWNER,card.id,"继续")).toThrow()
+    await at(w,"decision")
+    const next = w.store.listAttention(OWNER,1).items[0]!
+    expect(next.itemId).toBe(card.itemId)
+    expect(next.id).not.toBe(card.id)
+    w.runtime.answer(OWNER,next.id,"明天")
+    const result = await at(w,"completed")
+    expect(result.item.eventCount).toBe(2)
+    expect(w.ids()).toEqual(["lead","lead",worker.id,worker.id])
+    const prompts = w.executor.calls.map(call => call.prompt)
+    expect(prompts[0]).toContain("网络排查")
+    expect(prompts[0]).not.toContain("agent-22")
+    expect(prompts[1]).toContain("客户补充")
+    expect(prompts[1]).toContain('"kind":"answer","text":"继续"')
+    expect(prompts[3]).toContain("分析网络")
+    expect(prompts[3]).toContain('"kind":"answer","text":"明天"')
+    expect(result.history.filter(h => h.kind === "answer")).toHaveLength(2)
+    expect(w.store.pendingCount(OWNER)).toBe(0)
+  })
+
+  it("首次忽略只留投递记录，本人选择暂不处理时保留原决定", async () => {
+    const w = scenario([ignore,ask,ignore])
+    const first = w.runtime.ingest(OWNER,event("notice"))
+    expect(await settle(w.store,first.id)).toMatchObject({status:"ignored",result:"无需处理：无需处理"})
+    expect(w.store.items.list(OWNER,1).total).toBe(0)
+    w.runtime.ingest(OWNER,thread())
+    await at(w,"decision")
+    w.runtime.answer(OWNER,w.store.listAttention(OWNER,1).items[0]!.id,"暂不处理")
+    const result = await at(w,"completed")
+    expect(result.history.some(entry => entry.kind === "answer" && entry.text === "暂不处理")).toBe(true)
+    expect(w.store.pendingCount(OWNER)).toBe(0)
+  })
+
+  it("直接规则不经过助理，受阻时带原要求交回，助理可以自己接手", async () => {
+    const w = scenario([blocked,handle,complete],[rule({instruction:"整理工单",completion:"提供草稿"})])
+    w.runtime.ingest(OWNER,thread())
+    const result = await at(w,"completed")
+    expect(w.ids()).toEqual([worker.id,"lead","lead"])
+    expect(w.executor.calls[1]?.prompt).toContain("异常恢复：true")
+    expect(w.executor.calls[1]?.prompt).toContain("整理工单")
+    expect(w.executor.calls[1]?.prompt).toContain("缺少网络资料")
+    expect(w.executor.calls[2]?.prompt).toContain("汇总资料")
+    expect(result.item.agentName).toBe(lead.name)
+    expect(result.item.summary).toContain("已附分析草稿")
+  })
+
+  it("连续受阻最多两次自动协调，不能无限循环", async () => {
+    const w = scenario([delegate,blocked,handle,blocked,delegate,blocked])
+    w.runtime.ingest(OWNER,thread())
+    await at(w,"blocked")
+    expect(w.ids()).toEqual(["lead",worker.id,"lead","lead","lead",worker.id])
+    expect(w.store.pendingCount(OWNER)).toBe(1)
+  })
+
+  it("拒绝越权委派；撤回授权后不采纳迟到方案", async () => {
+    let release!: (value: unknown) => void
+    const waiting = new Promise(resolve => {release=resolve})
+    const w = scenario([{ ...delegate, agentId:"agent-22" }, waiting])
+    const first = w.runtime.ingest(OWNER,event("unknown"))
+    expect(await settle(w.store,first.id)).toMatchObject({status:"failed",reason:expect.stringContaining("有效方案")})
+    const second = w.runtime.ingest(OWNER,thread())
+    w.store.saveAssistant(OWNER,{...w.profile,delegates:[]})
+    release(delegate)
+    expect(await settle(w.store,second.id)).toMatchObject({status:"failed",reason:expect.stringContaining("授权")})
+    expect(w.ids()).toEqual(["lead","lead"])
+  })
+
+  it("等待时新消息唤醒原执行人，复查与后续决定不丢失委派任务",async()=>{
+    const w = scenario([delegate,{status:"waiting",summary:"等待更新",checkAfterMinutes:10},complete])
+    w.runtime.ingest(OWNER,thread())
+    const before = await at(w,"waiting")
+    w.runtime.ingest(OWNER,thread("update"))
+    const after = await at(w,"completed")
+    expect(after.item).toMatchObject({id:before.item.id,wakeAt:null,eventCount:2})
+    expect(w.executor.calls[2]?.prompt).toContain("分析网络")
+    expect(w.ids()).toEqual(["lead",worker.id,worker.id])
+  })
+
+  it("等待本人决定时重启，历史消息再多也保留提问、选择与原委派，回答后由原助手完成", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sr-supervisor-restart-"))
+    rmDirs.push(dir)
+    const file = path.join(dir,"test.db")
+    const agents = new Map([lead,worker].map(agent => [agent.id,agent]))
+    const registry = {catalog: () => ({status:"ready" as const,agents}), open: () => {throw new Error("不连接真实助手")}}
+    const store = new SmartRoutingStore(file)
+    const executor = new FakeExecutor(async input => ({ text: JSON.stringify(input.agent.id === lead.id
+      ? delegate : {status:"needs_attention",summary:"选择排查对象",options:["分支网络","总部网络"]}) }))
+    const initial = createSmartRoutingRuntime(store,{registry,executor})
+    runtimes.push(initial)
+    store.saveEnabled(OWNER,true,store.settings(OWNER).revision)
+    store.saveAssistant(OWNER,{...store.assistant(OWNER),enabled:true,agentId:lead.id,
+      delegates:[{agentId:worker.id,capability:"分析网络"}]})
+    initial.ingest(OWNER,thread())
+    for (let n=0; n<100 && !store.pendingCount(OWNER); n++) await new Promise(resolve=>setTimeout(resolve,5))
+    const card = store.listAttention(OWNER,1).items[0]!
+    for (let n=0; n<18; n++) initial.ingest(OWNER,thread("update-"+n))
+    await initial.close()
+    store.close()
+    const next = new SmartRoutingStore(file)
+    const after = new FakeExecutor(done())
+    const runtime = createSmartRoutingRuntime(next,{registry,executor:after})
+    runtimes.push(runtime)
+    runtime.answer(OWNER,card.id,"先查第二个")
+    expect(after.calls).toHaveLength(1)
+    expect(after.calls[0]!.agent.id).toBe(worker.id)
+    expect(after.calls[0]!.prompt).toContain("总部网络")
+    expect(after.calls[0]!.prompt).toContain("先查第二个")
+    expect(after.calls[0]!.prompt).toContain("update-17")
+    expect(after.calls[0]!.prompt).toContain("分析网络")
+    await settle(next, String(next.db.prepare("SELECT current_run FROM sr_items WHERE id=?").get(card.itemId!)!.current_run))
+    expect(next.items.detail(OWNER,card.itemId!).item.status).toBe("completed")
+  })
+
+  it("连接助手期间撤销委派权限，真实执行器在发送前停止", async () => {
+    const store = new SmartRoutingStore()
+    const agents = new Map([lead,worker].map(agent => [agent.id,agent]))
+    store.saveEnabled(OWNER,true,store.settings(OWNER).revision)
+    const profile = store.saveAssistant(OWNER,{...store.assistant(OWNER),enabled:true,agentId:lead.id,
+      delegates:[{agentId:worker.id,capability:"排查"}]})
+    const sent: string[] = []
+    const runtime = createSmartRoutingRuntime(store,{ registry:{
+      catalog: () => ({status:"ready" as const,agents}),
+      open: agent => ({
+        async initialize() {},
+        async newSession() {
+          if (agent.id === worker.id) store.saveAssistant(OWNER,{...profile,delegates:[]})
+          return "synthetic"
+        },
+        async prompt() {
+          sent.push(agent.id)
+          return {text:JSON.stringify(delegate),stopReason:"end_turn"}
+        },
+        close() {},
+      }) as never,
+    }})
+    runtimes.push(runtime)
+    runtime.ingest(OWNER,thread())
+    for (let n=0; n<100 && !store.pendingCount(OWNER); n++) await new Promise(resolve=>setTimeout(resolve,5))
+    expect(sent).toEqual(["lead"])
+    expect(store.listAttention(OWNER,1).items[0]?.summary).toContain("授权已变化")
+  })
+
+})

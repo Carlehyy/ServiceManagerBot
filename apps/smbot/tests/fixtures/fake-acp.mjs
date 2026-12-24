@@ -229,13 +229,62 @@ async function onDigitalPrompt(message, sessionId, text) {
     await chunk(sessionId, "上下文已压缩")
     return reply(message.id, { stopReason: "end_turn" })
   }
+  // 隔离预览：用固定的投诉场景验证起草、分流和不合法回执，避免调用真实模型。
+  if (text.startsWith("智能路由规则草稿")) {
+    const agents = JSON.parse(/^可选助手：(.+)$/m.exec(text)?.[1] ?? "[]")
+    const request = JSON.parse(/^用户需求：(.+)$/m.exec(text)?.[1] ?? '""')
+    const rule = {
+      name: "客户投诉分析", source: "tickets", eventType: "", keyword: "投诉",
+      agentId: request.includes("未知助手") ? "missing_agent" : agents[0]?.id,
+      instruction: "分析客户反馈并起草处理建议", completion: "形成有依据的处理建议", attention: "needed",
+    }
+    const draft = /原则|语义|不满意/.test(request)
+      ? { principle: "客户明确表示不满意时，委派投诉助手分析。普通咨询只留记录。", note: "需要结合上下文判断客户态度。" }
+      : { rule, note: "只匹配含有投诉字样的工单。" }
+    await chunk(sessionId, request.includes("格式异常") ? "无效结果" : JSON.stringify(draft))
+    return reply(message.id, { stopReason: "end_turn" })
+  }
+  if (text.startsWith("智能路由超级助手")) {
+    const event = JSON.parse(/^外部事件：(.+)$/m.exec(text)?.[1] ?? "{}")
+    const agents = JSON.parse(/^可委派助手：(.+)$/m.exec(text)?.[1] ?? "[]")
+    const history = JSON.parse(/^事项历史：(.+)$/m.exec(text)?.[1] ?? "[]")
+    const answer = history.findLast(entry => entry.kind === "answer")?.text
+    const content = [event.title, event.summary, event.body].join(" ")
+    let plan = { action: "ignore", reason: "普通咨询无需跟进。" }
+    if (/^异常恢复：true$/m.test(text)) {
+      plan = { action: "handle", reason: "协作助手受阻，改由本人整理。", instruction: "自行接管并梳理可用资料" }
+    } else if (content.includes("先询问") && !answer) {
+      plan = { action: "ask", reason: "是否委派给投诉助手？", options: ["委派分析", "暂不处理"] }
+    } else if (answer === "暂不处理") {
+      plan = { action: "ignore", reason: "本人决定暂不处理。" }
+    } else if (content.includes("自行处理")) {
+      plan = { action: "handle", reason: "无需专业协作。", instruction: "自行整理事件摘要" }
+    } else if (/投诉|不满意|委派|未知助手|先询问/.test(content)) {
+      plan = { action: "delegate", reason: "交给投诉助手分析。", instruction: "分析并起草建议",
+        agentId: content.includes("未知助手") ? "missing_agent" : agents[0]?.agentId }
+    }
+    await chunk(sessionId, content.includes("格式异常") ? "无效结果" : JSON.stringify(plan))
+    return reply(message.id, { stopReason: "end_turn" })
+  }
   // 智能路由的提示要求结构化结果；事件标题/正文里带「需要我决定」时模拟需要本人做决定。
   if (text.includes("触发规则：") && text.includes("外部系统自动送达的事件")) {
     const title = /^标题：(.+)$/m.exec(text)?.[1] ?? "外部事件"
-    const needsAttention = /需要我决定/.test(text)
-    await chunk(sessionId, JSON.stringify(needsAttention
-      ? { status: "needs_attention", summary: `需要你确认「${title}」的处理方式`, options: ["按建议处理", "暂时忽略"] }
-      : { status: "completed", summary: `已处理「${title}」` }))
+    const history = /^事项历史：(.+)$/m.exec(text)?.[1] ?? ""
+    const answer = history.includes('"kind":"answer"')
+    const checked = history.includes("到期复查")
+    let result = {
+      status: "completed",
+      summary: `${answer ? "已按本人决定续办" : checked ? "复查已完成" : "已处理"}「${title}」`,
+      evidence: "模拟工单处理记录已核对",
+    }
+    if (title.includes("协作受阻") && !/^本轮安排.*自行接管/m.test(text)) {
+      result = { status: "blocked", summary: "协作助手缺少查询资料。" }
+    } else if (text.includes("需要我决定") && !answer) {
+      result = { status: "needs_attention", summary: `需要你确认「${title}」的处理方式`, options: ["按建议处理", "暂时忽略"] }
+    } else if (title.includes("一分钟复查") && !checked) {
+      result = { status: "waiting", summary: "已预约一分钟后复查", checkAfterMinutes: 1 }
+    }
+    await chunk(sessionId, JSON.stringify(result))
     return reply(message.id, { stopReason: "end_turn" })
   }
   const latest = digitalLatestInput(text).trim()

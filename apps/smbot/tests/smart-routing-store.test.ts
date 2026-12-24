@@ -3,12 +3,13 @@
  * 覆盖：revision 乐观锁、密钥只存哈希、事件幂等与内容冲突、属主隔离、排队过期、启动收敛、待办去重。
  */
 import { randomUUID } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { DatabaseSync } from "node:sqlite"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { hashToken } from "../src/smart-routing/keys.js"
-import { QUEUE_TTL_MS, RoutingError, eventDigest, type RoutingEvent, type RoutingRule } from "../src/smart-routing/models.js"
+import { PAGE_SIZE, QUEUE_TTL_MS, RoutingError, eventDigest, type RoutingEvent, type RoutingRule } from "../src/smart-routing/models.js"
 import { SmartRoutingStore } from "../src/smart-routing/store.js"
 
 const OWNER = 11
@@ -99,6 +100,31 @@ describe("事件受理与投递", () => {
       rule: input.rule === undefined ? rule : input.rule, revision: "r1", agentName: "助手",
     })
   }
+
+  it("先按本人事项汇总，筛选后再分页，最近复查时间跨页有效", () => {
+    const store = open(null, () => 1_000_000)
+    const create = (key: string) => accept(store, { event: { ...event, event_id: key } }).id
+    for (const minutes of [2, 5]) {
+      const id = create(`later-${minutes}`)
+      store.startRun(id, "fp")
+      store.settle(id, { status: "waiting", summary: "复查", options: [], checkAfterMinutes: minutes })
+    }
+    store.startRun(create("started"), "fp")
+    for (let i = 0; i < PAGE_SIZE; i++) create(`queue-${i}`)
+    const done = create("done")
+    store.startRun(done, "fp")
+    store.settle(done, { status: "completed", summary: "已处理", options: [] })
+    accept(store, { ownerId: OTHER, event: { ...event, source: "other" } })
+    const page = store.items.list(OWNER, 2, "following")
+    expect(page.items.map(item => item.status)).toEqual(["running", "waiting", "waiting"])
+    expect(page.total).toBe(PAGE_SIZE + 3)
+    expect(page.overview).toMatchObject({
+      all: PAGE_SIZE + 4, nextWakeAt: 1_120_000, following: PAGE_SIZE + 3,
+      counts: { waiting: 2, running: 1, queued: PAGE_SIZE, completed: 1 },
+      sources: [{ source: "tickets", count: PAGE_SIZE + 4 }],
+    })
+    expect(store.items.list(OWNER, 1, "completed")).toMatchObject({ total: 1, overview: page.overview })
+  })
 
   it("命中规则才受理；暂停或未命中留下可解释的忽略记录，不进入排队", () => {
     let now = 1_000
@@ -201,4 +227,128 @@ describe("注意力事项", () => {
     expect(store.updateAttention(OWNER, item.id, "ignored")).toBe(false)
     expect(store.pendingCount(OWNER)).toBe(0)
   })
+})
+
+describe("持续跟进", () => {
+  function submit(store: SmartRoutingStore, n: number, keyId = "one") {
+    const target = { ...event, thread_id: "inc-42", event_id: String(n), title: "补充" + n }
+    return store.accept({ ownerId: OWNER, event:target, digest:eventDigest(target), rule, enabled:true, revision:"v1", agentName:"助手", keyId })
+  }
+
+  it("正在处理时的多次更新只补跑一轮，另一密钥同编号不共用上下文", () => {
+    const store = open()
+    const first = submit(store, 1)
+    store.startRun(first.id, "fp")
+    submit(store, 2)
+    submit(store, 3)
+    expect(store.nextAccepted([])).toBeNull()
+    store.settle(first.id, { status:"completed", summary:"首轮分析", options:[] })
+    const next = store.nextAccepted([])!
+    expect(next.context).toContain("补充2")
+    expect(next.context).toContain("补充3")
+    store.startRun(next.id, "fp")
+    expect(store.nextAccepted([])).toBeNull()
+    submit(store, 4, "two")
+    expect(store.items.list(OWNER, 1).total).toBe(2)
+    expect(store.nextAccepted([])?.context).toBe("")
+  })
+
+  it("服务重启后到期复查仅启动一次，手工结束则取消后续复查", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sr-wake-"))
+    dirs.push(dir)
+    const file = path.join(dir, "test.db")
+    let now = 10_000
+    const first = new SmartRoutingStore(file, () => now)
+    const run = submit(first, 1)
+    first.startRun(run.id, "fp")
+    const waiting = {status:"waiting" as const,summary:"等待",options:[],checkAfterMinutes:1}
+    first.settle(run.id, waiting)
+    first.close()
+    now += 60_000
+    const store = open(file, () => now)
+    store.wakeDue()
+    store.wakeDue()
+    const next = store.nextAccepted([])!
+    expect(next.context).toContain("到期复查")
+    store.startRun(next.id, "fp")
+    expect(store.nextAccepted([])).toBeNull()
+    store.settle(next.id, waiting)
+    const item = store.items.list(OWNER,1).items[0]!
+    store.closeItem(OWNER,String(item.id),now)
+    now += 60_000
+    store.wakeDue()
+    expect(store.nextAccepted([])).toBeNull()
+  })
+})
+
+describe("事项升级与输入边界", () => {
+  it("从旧库升级只接管排队工作，保留旧待办和规则", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sr-upgrade-"))
+    dirs.push(dir)
+    const file = path.join(dir, "test.db")
+    const old = new SmartRoutingStore(file)
+    const saved = old.saveRules(OWNER, [rule], old.settings(OWNER).revision)
+    const input = {ownerId: OWNER, event, digest:eventDigest(event), rule, enabled:true, revision:saved.revision, agentName:"助手"}
+    const prior = old.accept(input)
+    old.startRun(prior.id, "fp")
+    old.settle(prior.id, { status:"decision",summary:"请决定",options:[] })
+    const other = {...event,event_id:"second"}
+    const queued = old.accept({...input,event:other,digest:eventDigest(other)})
+    old.db.exec(`DROP TABLE sr_history; DROP TABLE sr_items; DROP INDEX idx_sr_item; DROP INDEX idx_sr_event;
+      ALTER TABLE smart_routing_runs DROP COLUMN item_id; PRAGMA user_version=1`)
+    old.close()
+    const store = open(file)
+    expect(store.settings(OWNER).rules).toEqual([rule])
+    expect(store.nextAccepted([])?.id).toBe(queued.id)
+    const backups = readdirSync(dir).filter(name => name.startsWith("test.db.pre-v4-"))
+    expect(backups).toHaveLength(1)
+    const snapshot = new DatabaseSync(path.join(dir, backups[0]!, "backup.db"), { readOnly: true })
+    try {
+      expect(snapshot.prepare("PRAGMA user_version").get()?.user_version).toBe(1)
+      expect(snapshot.prepare("SELECT status FROM smart_routing_runs WHERE id=?").get(queued.id)?.status).toBe("accepted")
+      expect(snapshot.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok")
+    } finally { snapshot.close() }
+    expect(store.items.list(OWNER,1).total).toBe(1)
+    const card = store.listAttention(OWNER,1).items[0]!
+    expect(card.itemId).toBeUndefined()
+    expect(store.updateAttention(OWNER,card.id,"handled")).toBe(true)
+  })
+
+  it("排队合并时保留最新消息完整正文，损坏的规则不执行", () => {
+    const store = open()
+    const saved = store.saveRules(OWNER, [rule], store.settings(OWNER).revision)
+    for (const n of [1,2]) {
+      const target = {...event,event_id:String(n),thread_id:"ticket",body:"x".repeat(5000)+n}
+      store.accept({ownerId: OWNER, event:target, digest:eventDigest(target), rule, enabled:true, revision:saved.revision, agentName:"助手"})
+    }
+    expect(store.nextAccepted([])?.event.body).toEqual("x".repeat(5000)+"2")
+    store.db.exec("UPDATE smart_routing_settings SET rules_json='[]'")
+    expect(() => store.settings(OWNER)).toThrow(RoutingError)
+  })
+})
+
+it("第二版库升级保留规则与开关，第三版语义规则只读归档，不自动授权", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "sr-judge-"))
+  dirs.push(dir)
+  const file = path.join(dir, "test.db")
+  const old = new SmartRoutingStore(file)
+  const initial = old.saveRules(OWNER, [rule], old.settings(OWNER).revision)
+  old.saveEnabled(OWNER, true, initial.revision)
+  old.db.exec("DROP TABLE sr_judgments; PRAGMA user_version=2")
+  old.close()
+  const upgraded = open(file)
+  expect(upgraded.settings(OWNER)).toMatchObject({ enabled:true, rules:[rule], revision:initial.revision })
+  const semantic = { ...rule, semantic:"客户不满", judgeId:"judge" }
+  const saved = upgraded.saveRules(OWNER,[semantic],initial.revision)
+  upgraded.saveEnabled(OWNER,false,saved.revision)
+  upgraded.saveEnabled(OWNER,true,saved.revision)
+  expect(upgraded.settings(OWNER).revision).toBe(saved.revision)
+  upgraded.db.exec("PRAGMA user_version=3")
+  upgraded.close()
+  const store = open(file)
+  expect(store.assistant(OWNER)).toMatchObject({ enabled:false,agentId:"",delegates:[] })
+  expect(store.legacyRules(OWNER)).toEqual([semantic])
+  expect(store.legacyRules(OTHER)).toEqual([])
+  store.saveRules(OWNER,[rule],saved.revision)
+  expect(store.legacyRules(OWNER)).toEqual([semantic])
 })

@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  SMART_ROUTING_PATH, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
+  SMART_ROUTING_PATH, saveAssistant, generateRoutingDraft, testRoutingSample, closeRoutingItem, answerRoutingAttention, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
   listSmartRoutingAttention, listSmartRoutingRuns, revokeSmartRoutingKey, saveSmartRoutingEnabled,
   saveSmartRoutingRules, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingView,
 } from './smartRoutingApi'
@@ -15,8 +15,9 @@ vi.mock('@/lib/api', async importOriginal => {
   return { ...actual, api: vi.fn() }
 })
 
+const assistant = { revision: 'v1', agentId: '', enabled: false, principles: '', delegates: [] }
 const mockedApi = vi.mocked(api)
-const view: SmartRoutingView = {
+const view: SmartRoutingView = { assistant, legacyRules: [],
   enabled: true, revision: 'a'.repeat(64), rules: [], agents: [], keys: [],
   endpoint: '/api/smart-routing/ingest', pendingCount: 0,
 }
@@ -80,4 +81,30 @@ describe('智能路由 API', () => {
     expect(smartRoutingErrorMessage(new TypeError('fetch failed'), '兜底')).toBe('兜底')
     expect(smartRoutingErrorMessage(null, '兜底')).toBe('兜底')
   })
+})
+
+it('续办只发当前决定，关闭带用户看到的版本', async () => {
+  await answerRoutingAttention('decision/3', '生成草稿')
+  expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/smart-routing/attention/decision%2F3/answer', { answer: '生成草稿' })
+  await closeRoutingItem('item/4', 123)
+  expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/smart-routing/items/item%2F4/close', { updatedAt: 123 })
+})
+
+it('生成和样例测试分别提交必要字段，不保存规则', async () => {
+  const signal = new AbortController().signal
+  await generateRoutingDraft('helper', '仅关注客户投诉', signal)
+  expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/smart-routing/draft', {
+    agentId: 'helper', description: '仅关注客户投诉',
+  }, { signal })
+  const sample = { source: 'tickets', type: 'created', title: 'VPN', body: '我要投诉' }
+  await testRoutingSample([], sample, signal)
+  expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/smart-routing/preview', {
+    rules: [], ...sample,
+  }, { signal })
+})
+
+it('助理独立携带其设置版本，保存时不附带规则或总开关', async () => {
+  const settings = { ...assistant, enabled: true, agentId: 'mine', principles: '先分析', delegates: [{ agentId: 'network', capability: '网络分析' }] }
+  await saveAssistant(settings)
+  expect(mockedApi).toHaveBeenCalledWith('PUT', '/api/admin/smart-routing/assistant', settings)
 })

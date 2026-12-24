@@ -4,7 +4,7 @@
  * 安全口径：
  * - 事件来自不可信的外部系统：字段白名单、长度上限、链接协议与附加数据规模都在这里定死；
  * - 请求体永远不能声明属主、目标助手或权限，那三样只来自 Webhook 密钥、用户规则与助手登记表；
- * - 助手输出只有通过这里的结构校验才能创建「需要你处理」事项，普通文本一律只当作结果保存。
+ * - 助手输出只有通过这里的结构校验才能创建「需要你处理」事项，无法核验的结果留作受阻事项。
  */
 import { createHash } from "node:crypto"
 import { z } from "zod"
@@ -21,7 +21,7 @@ export const PAGE_SIZE = 20
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/
 const singleLine = z.string().trim().refine(value => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value))
-const multiline = z.string().trim().refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(value))
+export const multiline = z.string().trim().refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(value))
 export const label = singleLine.refine(value => value.length > 0 && value.length <= 64)
 export const idSchema = z.uuid()
 export const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/)
@@ -50,6 +50,7 @@ function safeData(root: unknown): boolean {
 }
 
 export const eventSchema = z.strictObject({
+  thread_id: z.string().max(160).regex(identifier).optional(),
   event_id: z.string().max(160).regex(identifier),
   source: z.string().max(64).regex(identifier),
   type: z.string().max(100).regex(identifier),
@@ -69,10 +70,18 @@ export const ruleSchema = z.strictObject({
   source: z.string().trim().max(64).refine(value => !value || identifier.test(value)),
   eventType: z.string().trim().max(100).refine(value => !value || identifier.test(value)),
   keyword: singleLine.refine(value => value.length <= 100),
+  semantic: multiline.refine(value => value.length > 0 && value.length <= 500).optional(),
+  judgeId: z.string().regex(ACP_AGENT_ID).optional(),
+  instruction: multiline.refine(value => value.length <= 1000).optional(),
+  completion: multiline.refine(value => value.length <= 300).optional(),
   agentId: z.string().regex(ACP_AGENT_ID),
   attention: z.enum(["silent", "needed"]),
-}).refine(rule => Boolean(rule.source || rule.eventType || rule.keyword))
-export const rulesSchema = z.array(ruleSchema).max(MAX_RULES)
+}).refine(rule => Boolean(rule.source || rule.eventType || rule.keyword || rule.semantic))
+  .refine(rule => Boolean(rule.semantic) === Boolean(rule.judgeId))
+// 旧快照仍可读取，但新规则和预览不再接受独立语义条件。
+export const storedRulesSchema = z.array(ruleSchema).max(MAX_RULES)
+export const draftRulesSchema = storedRulesSchema.refine(rules => rules.every(rule => !rule.semantic && !rule.judgeId))
+export const rulesSchema = draftRulesSchema
   .refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length)
 export type RoutingRule = z.infer<typeof ruleSchema>
 export type AttentionPolicy = RoutingRule["attention"]
@@ -89,8 +98,15 @@ export class RoutingError extends Error {
 
 /** 执行记录里的原因：落库只存稳定代码，对外一律换成这里的中文，不把底层错误或路径露给用户。 */
 export const REASONS = {
+  merged: "已并入同一事项",
+  key_revoked: "接入密钥已失效",
   routing_disabled: "智能路由已暂停，未执行",
   rule_changed: "规则已修改，本次未执行",
+  invalid_plan: "超级助理未给出有效方案，已停止派发，请补充要求或关闭事项",
+  assistant_changed: "超级助理设置或授权已变化，已停止派发",
+  legacy_rule: "旧语义规则已停用，请核对个人工作原则",
+  judgment_invalid: "旧版分流助手没有返回有效的选择，未派发",
+  judging: "等待语义判断",
   no_rule_matched: "没有规则命中这条事件",
   agent_unavailable: "助手不存在或已不属于你",
   agent_disabled: "助手已停用",
@@ -132,22 +148,54 @@ function canonical(value: unknown): string {
 /** 同一事件的键顺序不同不改变摘要；正文或附加数据变了摘要就变，重复投递因此不会覆盖旧事件。 */
 export const eventDigest = (event: RoutingEvent) => hashText(canonical(event))
 
-/** 助手没有按要求返回 JSON 时仍保留它的文字结果，但不据此创建待办。 */
-export function parseAgentResult(text: string): AgentResult {
+const receiptSchema = z.strictObject({
+  status: z.enum(["completed", "needs_attention", "blocked", "waiting"]),
+  summary: multiline.refine(value => value.length > 0 && value.length <= 4000),
+  options: z.array(singleLine.refine(value => value.length > 0 && value.length <= 200)).max(5).optional(),
+  evidence: multiline.refine(value => value.length > 0 && value.length <= 1000).optional(),
+  checkAfterMinutes: z.number().int().min(1).max(1440).optional(),
+}).refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
+
+function readReceipt(text: string) {
   const output = text.trim()
+  if (output.length > 12_000) return null
   const candidate = output.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? output
-  if (candidate.length <= 12_000) {
-    const schema = z.strictObject({
-      status: z.enum(["completed", "needs_attention", "blocked"]),
-      summary: z.string().trim().min(1).max(4000),
-      options: z.array(z.string().trim().min(1).max(200)).max(5).optional(),
-    })
-    try {
-      const result = schema.safeParse(JSON.parse(candidate))
-      if (result.success) {
-        return { summary: result.data.summary, attention: result.data.status !== "completed", options: result.data.options ?? [] }
-      }
-    } catch { /* 不是 JSON：按普通文字结果处理。 */ }
+  try {
+    const result = receiptSchema.safeParse(JSON.parse(candidate))
+    return result.success ? result.data : null
+  } catch { return null }
+}
+
+/** 兼容旧版文字展示，仅结构化提问允许展示选择项。 */
+export function parseAgentResult(text: string): AgentResult {
+  const receipt = readReceipt(text)
+  return {
+    summary: receipt?.summary ?? text.trim().slice(0, 4000),
+    attention: receipt?.status === "needs_attention" || receipt?.status === "blocked",
+    options: receipt?.options ?? [],
   }
-  return { summary: output.slice(0, 4000), attention: false, options: [] }
+}
+
+export interface RoutingOutcome {
+  status: "completed" | "decision" | "blocked" | "waiting"
+  summary: string
+  options: string[]
+  checkAfterMinutes?: number
+  recoverable?: boolean
+}
+
+/** 助手提供的依据供用户核对。缺少回执或依据时停住，不重新执行可能已产生副作用的任务。 */
+export function parseRoutingOutcome(text: string, completion?: string): RoutingOutcome {
+  const receipt = readReceipt(text)
+  if (!receipt) return { status: "blocked", summary: "助手回执格式异常，请核实处理结果后再决定是否继续。", options: [] }
+  if (receipt.status === "completed" && completion?.trim() && !receipt.evidence) {
+    return { status: "blocked", summary: "缺少完成依据，请核实助手的处理结果。\n" + receipt.summary, options: [] }
+  }
+  return {
+    status: receipt.status === "needs_attention" ? "decision" : receipt.status,
+    summary: receipt.evidence ? receipt.summary + "\n依据：" + receipt.evidence : receipt.summary,
+    options: [...new Set(receipt.options ?? [])],
+    checkAfterMinutes: receipt.checkAfterMinutes,
+    ...(receipt.status === "blocked" ? { recoverable: true } : {}),
+  }
 }

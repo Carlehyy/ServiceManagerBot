@@ -66,12 +66,12 @@ export function RunsPanel() {
 
   return <>
     <Frame spacing="sm">
-      <FrameHeader className="gap-3">
+      <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2">
-          <IconTile variant="outline" size="sm" aria-hidden><History /></IconTile>
+          <IconTile variant="frame" size="sm" aria-hidden><History /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle></div>
-            <FrameDescription>保留最近一周。成功的处理只留在这里，不会打扰你。</FrameDescription>
+            <FrameDescription>查看最近一周每轮执行的结果与未匹配原因。</FrameDescription>
           </div>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>
@@ -118,7 +118,7 @@ export function RunsPanel() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="whitespace-normal">{run.rule?.name ?? '（没有规则命中）'}</TableCell>
+                        <TableCell className="whitespace-normal">{run.rule?.name ?? run.ruleName ?? '（没有规则命中）'}</TableCell>
                         <TableCell className="whitespace-normal">
                           {run.agentName
                             ? <div className="flex min-w-0 items-center gap-2">
@@ -162,11 +162,13 @@ export function RunsPanel() {
           {detail && <>
             <dl className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">命中规则</dt>
-                <dd className="text-sm break-words">{detail.rule?.name ?? '（没有规则命中）'}{detail.ruleRevision ? ` · 规则版本 ${detail.ruleRevision.slice(0, 8)}` : ''}</dd></div>
+                <dd className="text-sm break-words">{detail.rule?.name ?? detail.ruleName ?? '（没有规则命中）'}{detail.ruleRevision ? ` · 规则版本 ${detail.ruleRevision.slice(0, 8)}` : ''}</dd></div>
               <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">助手</dt><dd className="text-sm break-words">{detail.agentName ?? '—'}</dd></div>
               <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">状态</dt>
                 <dd className="flex flex-wrap items-center gap-2"><Badge variant={runStatusView(detail.status).variant}>{runStatusView(detail.status).label}</Badge>
-                  {detail.reason && <span className="text-sm break-words">{detail.reason}</span>}</dd></div>
+                  </dd></div>
+              {detail.reason && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理依据</dt>
+                <dd className="text-sm break-all">{detail.reason}</dd></div>}
               {detail.result && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理结果</dt>
                 <dd className="text-sm whitespace-pre-wrap break-words">{detail.result}</dd></div>}
               {detail.summary && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件摘要</dt>

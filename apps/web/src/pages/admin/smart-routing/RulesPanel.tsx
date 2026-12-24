@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { BellOff, BellRing, Bot, ChevronDown, ChevronUp, ListChecks, Pencil, Plus, Trash2, Waypoints } from 'lucide-react'
+import { BellOff, BellRing, Bot, ChevronDown, ChevronUp, ListChecks, Pencil, Plus, Trash2, WandSparkles, Waypoints } from 'lucide-react'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { EmptyState } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
@@ -12,19 +12,24 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { SmartRoutingAgent, SmartRoutingRule } from './smartRoutingApi'
 import { MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
+import { DescribeRule } from './DescribeRule'
+import { RulePreview } from './RulePreview'
 import { RuleDialog } from './RuleDialog'
 
 /** 规则列表：顺序即优先级；改动先留在草稿里，点保存才写回服务端。 */
-export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, onReset }: {
+export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
   rules: readonly SmartRoutingRule[]
   agents: readonly SmartRoutingAgent[]
+  assistantId?: string
+  onPrinciple?: (text: string) => void
   dirty: boolean
   pending: boolean
   onChange: (next: SmartRoutingRule[]) => void
   onSave: () => void
   onReset: () => void
 }) {
-  const [editing, setEditing] = useState<{ index: number; draft: RuleDraft } | null>(null)
+  const [describing, setDescribing] = useState(false)
+  const [editing, setEditing] = useState<{ index: number; draft: RuleDraft; note?: string } | null>(null)
   const [deleting, setDeleting] = useState<number | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const canCreate = agents.length > 0 && rules.length < MAX_RULES
@@ -36,22 +41,26 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
 
   const submit = (next: RuleDraft) => {
     if (!editing) return
-    const rule = next as SmartRoutingRule
-    onChange(editing.index < 0 ? [...rules, rule] : rules.map((item, index) => index === editing.index ? rule : item))
+    onChange(editing.index < 0 ? [...rules, next] : rules.map((item, index) => index === editing.index ? next : item))
     setEditing(null)
   }
 
   return <>
     <Frame spacing="sm">
-      <FrameHeader className="gap-3">
+      <FrameHeader className="gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-start gap-2">
-          <IconTile variant="soft" size="sm" className="text-info-foreground dark:text-info" aria-hidden><ListChecks /></IconTile>
+          <IconTile variant="frame" size="sm" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>规则</FrameTitle></div>
-            <FrameDescription>按顺序匹配，第一条命中的规则把事件交给它的助手。</FrameDescription>
+            <FrameDescription>按顺序匹配第一条启用的规则，未命中时由已启用的超级助理判断。</FrameDescription>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {(rules.length > 0 || assistantId) && <RulePreview rules={rules} agents={agents} assistantId={assistantId} />}
+          <Button type="button" variant="outline" disabled={!canCreate || pending}
+            onClick={event => { trigger.current = event.currentTarget; setDescribing(true) }}>
+            <WandSparkles data-icon="inline-start" aria-hidden />描述需求
+          </Button>
           <Button type="button" variant={dirty || !rules.length ? 'outline' : 'default'} disabled={!canCreate || pending}
             onClick={event => openEditor(null, event.currentTarget)}>
             <Plus data-icon="inline-start" aria-hidden />新建规则
@@ -78,7 +87,7 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
                   <TableHead>顺序</TableHead>
                   <TableHead>规则与条件</TableHead>
                   <TableHead>助手</TableHead>
-                  <TableHead>完成后</TableHead>
+                  <TableHead>提醒方式</TableHead>
                   <TableHead>启用</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>
@@ -97,6 +106,7 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
                   <TableCell className="min-w-64 whitespace-normal">
                     <div className="flex min-w-0 flex-col gap-1.5">
                       <span className="font-medium break-words">{rule.name}</span>
+                      {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
                         {conditionParts(rule).map(part => <Badge key={part} variant="outline">{part}</Badge>)}
                       </div>
@@ -135,7 +145,10 @@ export function RulesPanel({ rules, agents, dirty, pending, onChange, onSave, on
     <p className="text-xs text-muted-foreground">
       最多 {MAX_RULES} 条规则；改完点「保存规则」才会生效，停用的规则不会接手任何事件。
     </p>
-    <RuleDialog open={editing !== null} draft={editing && editing.index >= 0 ? editing.draft : null} agents={agents}
+    {describing && <DescribeRule agents={agents} onPrinciple={onPrinciple} onClose={() => setDescribing(false)}
+      onReview={({ rule, note }) => { setDescribing(false); setEditing({ index: -1, draft: rule, note }) }} />}
+    <RuleDialog open={editing !== null} draft={editing?.draft ?? null} agents={agents}
+      note={editing?.note}
       returnFocusTo={() => trigger.current} onOpenChange={open => { if (!open) setEditing(null) }} onSubmit={submit} />
     <AlertDialog open={deleting !== null} onOpenChange={open => { if (!open) setDeleting(null) }}>
       <AlertDialogContent size="sm">

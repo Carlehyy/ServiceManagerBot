@@ -90,9 +90,9 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
 
   return <>
     <Frame spacing="sm">
-      <FrameHeader className="gap-3">
+      <FrameHeader className="flex-row flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2">
-          <IconTile variant="soft" size="sm" className="text-success-foreground dark:text-success" aria-hidden><Webhook /></IconTile>
+          <IconTile variant="frame" size="sm" aria-hidden><Webhook /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>Webhook 接入</FrameTitle></div>
             <FrameDescription>外部系统把事件发到这个地址，平台按你的规则交给助手处理。</FrameDescription>
@@ -126,7 +126,8 @@ export function WebhookPanel({ endpoint, keys, onChanged }: {
                 <Badge variant="outline">JSON</Badge>
               </div>
               <CodeWindow>{ingestExample(url)}</CodeWindow>
-              <p className="text-xs text-muted-foreground">event_id 用来去重：同一个事件重复发送只会处理一次，内容变了请换新的 event_id。</p>
+              <p className="text-xs text-muted-foreground">同一个事件重复发送只会处理一次，内容变了请换新的 event_id。</p>
+              <p className="text-xs text-muted-foreground">可选字段 thread_id 用于关联同一事项。工单有新进展时，沿用原工单号并发送新的事件编号。</p>
             </section>
           </div>
           <section aria-labelledby="webhook-keys-title" className="flex min-w-0 flex-col gap-3">

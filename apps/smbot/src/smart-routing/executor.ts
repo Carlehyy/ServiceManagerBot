@@ -14,6 +14,7 @@ export interface RoutingExecutorInput {
   fingerprint: string
   prompt: string
   signal: AbortSignal
+  beforePrompt?: () => void
 }
 export interface RoutingExecutor {
   run(input: RoutingExecutorInput): Promise<{ text: string }>
@@ -24,7 +25,7 @@ type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
 export class AcpRoutingExecutor implements RoutingExecutor {
   constructor(private readonly registry: RegistryPort) {}
 
-  async run({ agent, fingerprint, prompt, signal }: RoutingExecutorInput): Promise<{ text: string }> {
+  async run({ agent, fingerprint, prompt, signal, beforePrompt }: RoutingExecutorInput): Promise<{ text: string }> {
     const connection = this.registry.open(agent)
     if (!connection) throw new RoutingError(503, "agent_unavailable", "助手启动失败")
     try {
@@ -32,7 +33,9 @@ export class AcpRoutingExecutor implements RoutingExecutor {
       const sessionId = await connection.newSession(signal)
       // 送 prompt 之前再复核一次：等待期间助手被停用、改配或换电脑，都不再发送。
       const current = this.registry.catalog().agents.get(agent.id)
-      if (!current || current.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
+      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
+      signal.throwIfAborted()
+      beforePrompt?.()
       const result = await connection.prompt(sessionId, prompt, signal)
       if (signal.aborted || result.stopReason === "cancelled") throw new RoutingError(499, "stopped", "本次执行已停止")
       if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) {

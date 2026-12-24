@@ -8,13 +8,16 @@
  * - 所有响应 no-store；错误只回固定文案与稳定 code，不回显密钥、请求体、底层异常或路径。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
+import { ITEM_FILTERS } from "./items.js"
+import { assistantRequest } from "./assistant.js"
+import { z } from "zod"
 import { randomUUID } from "node:crypto"
 import type { AuthService } from "../admin/auth.js"
 import { recordAdminAudit } from "../admin/audit.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { hashToken, tokenFromHeader } from "./keys.js"
 import {
-  ADMIN_PATH, BODY_LIMIT, INGEST_PATH, RoutingError, eventSchema, label, revisionSchema, rulesSchema,
+  ADMIN_PATH, BODY_LIMIT, INGEST_PATH, RoutingError, draftRulesSchema, eventSchema, label, revisionSchema, rulesSchema,
 } from "./models.js"
 import type { SmartRoutingRuntime } from "./runtime.js"
 
@@ -70,7 +73,9 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     return {
       enabled: settings.enabled,
       revision: settings.revision,
-      rules: settings.rules,
+      rules: settings.rules.filter(rule => !rule.semantic),
+      assistant: active.store.assistant(userId),
+      legacyRules: active.store.legacyRules(userId),
       agents: active.agents(userId),
       keys: active.store.listKeys(userId),
       endpoint: INGEST_PATH,
@@ -87,6 +92,53 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     const active = requireRuntime(reply)
     if (!active) return reply
     return guarded(reply, () => view(active, who.userId))
+  })
+
+  app.put(`${ADMIN_PATH}/assistant`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const parsed = assistantRequest.safeParse(req.body)
+    if (!parsed.success) return fail(reply, 400, "invalid_assistant", "请检查超级助理、工作原则与委派名单")
+    return guarded(reply, () => {
+      const own = new Set(active.agents(who.userId).map(agent => agent.id))
+      const profile = parsed.data
+      if ((profile.agentId && !own.has(profile.agentId)) || profile.delegates.some(entry => !own.has(entry.agentId))) {
+        throw new RoutingError(400, "agent_unavailable", "只能选择本人名下已启用的助手")
+      }
+      active.store.saveAssistant(who.userId, profile)
+      audit(who.username, "名单与策略", "smart-routing-assistant", "smart-routing", profile.enabled ? "已启用" : "已停用", true)
+      return view(active, who.userId)
+    })
+  })
+
+  const draftRequest = z.strictObject({
+    agentId: z.string().min(1).max(160),
+    description: z.string().trim().min(1).max(1500).refine(value => !value.includes("\0")),
+  })
+  const previewRequest = eventSchema.pick({ source: true, type: true, title: true, body: true })
+    .extend({ rules: draftRulesSchema })
+
+  app.post(`${ADMIN_PATH}/draft`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const parsed = draftRequest.safeParse(req.body)
+    if (!parsed.success) return fail(reply, 400, "invalid_request", "请选择助手并输入 1 至 1500 字的规则描述")
+    return guarded(reply, () => active.draft(who.userId, parsed.data.agentId, parsed.data.description))
+  })
+
+  app.post(`${ADMIN_PATH}/preview`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const parsed = previewRequest.safeParse(req.body)
+    if (!parsed.success) return fail(reply, 400, "invalid_request", "请检查规则和样例消息")
+    const { rules, ...sample } = parsed.data
+    return guarded(reply, () => active.preview(who.userId, rules, { ...sample, event_id: "preview" }))
   })
 
   app.put(`${ADMIN_PATH}/settings`, async (req, reply) => {
@@ -155,6 +207,54 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     return guarded(reply, () => {
       if (!active.store.deleteKey(who.userId, req.params.id)) return fail(reply, 404, "key_not_found", "密钥不存在或已被撤销")
       audit(who.username, "外部集成", "smart-routing-key-revoke", req.params.id, "webhook", true)
+      return { ok: true }
+    })
+  })
+
+  app.get(`${ADMIN_PATH}/items`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const page = pageOf(req)
+    if (page === null) return fail(reply, 400, "invalid_page", "页码无效")
+    const filter = z.enum(ITEM_FILTERS).default("all").safeParse((req.query as { filter?: unknown }).filter)
+    if (!filter.success) return fail(reply, 400, "invalid_filter", "事项筛选条件无效")
+    return guarded(reply, () => active.store.items.list(who.userId, page, filter.data))
+  })
+
+  app.get<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    return guarded(reply, () => active.store.items.detail(who.userId, req.params.id))
+  })
+
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id/close`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const updatedAt = exactBody(req.body, ["updatedAt"])?.updatedAt
+    if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt)) return fail(reply, 400, "invalid_request", "事项版本无效")
+    return guarded(reply, () => {
+      active.store.closeItem(who.userId, req.params.id, updatedAt)
+      return { ok: true }
+    })
+  })
+
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/attention/:id/answer`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const answer = exactBody(req.body, ["answer"])?.answer
+    if (typeof answer !== "string" || !answer.trim() || answer.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(answer)) {
+      return fail(reply, 400, "invalid_answer", "请输入 1 至 1000 字的处理意见")
+    }
+    return guarded(reply, () => {
+      active.answer(who.userId, req.params.id, answer.trim())
       return { ok: true }
     })
   })
@@ -245,7 +345,7 @@ export function registerSmartRoutingIngest(app: FastifyInstance, deps: Pick<Rout
     if (!event.success) return fail(reply, 400, "invalid_event", "事件格式不正确")
     return guarded(reply, () => {
       runtime.store.touchKey(key.id)
-      const accepted = runtime.ingest(key.ownerId, event.data)
+      const accepted = runtime.ingest(key.ownerId, event.data, key.id)
       return reply.code(202).send({ ok: true, run: { id: accepted.id, status: accepted.status, replayed: accepted.replayed } })
     })
   })

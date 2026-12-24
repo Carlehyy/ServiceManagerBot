@@ -17,6 +17,10 @@ export interface SmartRoutingRule {
   source: string
   eventType: string
   keyword: string
+  semantic?: string
+  judgeId?: string
+  instruction?: string
+  completion?: string
   agentId: string
   attention: SmartRoutingAttentionPolicy
 }
@@ -24,7 +28,17 @@ export interface SmartRoutingRule {
 export interface SmartRoutingAgent { id: string; name: string; online: boolean }
 export interface SmartRoutingKey { id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
 
+export interface AssistantSettings {
+  enabled: boolean
+  agentId: string
+  principles: string
+  delegates: { agentId: string; capability: string }[]
+  revision: string
+}
+
 export interface SmartRoutingView {
+  assistant: AssistantSettings
+  legacyRules: SmartRoutingRule[]
   enabled: boolean
   revision: string
   rules: SmartRoutingRule[]
@@ -45,6 +59,7 @@ export interface SmartRoutingRun {
   body?: string
   url: string | null
   rule: SmartRoutingRule | null
+  ruleName: string | null
   ruleRevision: string | null
   agentName: string | null
   status: SmartRoutingRunStatus
@@ -58,6 +73,7 @@ export interface SmartRoutingRun {
 export interface SmartRoutingAttention {
   id: string
   runId: string
+  itemId?: string
   title: string
   summary: string
   options: string[]
@@ -109,10 +125,78 @@ export function updateSmartRoutingAttention(id: string, status: SmartRoutingAtte
 /** 4xx 的可处理原因原样展示；网络与 5xx 不泄露实现细节。 */
 export function smartRoutingErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
-    if (error.status === 409) return '规则已被更新，请刷新后重新保存'
+    if (error.status === 409 && error.code?.includes('revision')) return '规则已被更新，请刷新后重新保存'
     if (error.status === 503) return '智能路由暂时不可用，请稍后重试'
     if (error.status >= 500) return fallback
     if (error.message.trim()) return error.message
   }
   return fallback
+}
+
+export interface RoutingItem {
+  id: string
+  title: string
+  source: string
+  threadId: string | null
+  agentName: string | null
+  ruleName: string
+  status: 'queued' | 'running' | 'decision' | 'waiting' | 'completed' | 'blocked' | 'closed'
+  updatedAt: number
+  wakeAt: number | null
+  summary: string | null
+  eventCount: number
+}
+
+export interface RoutingDetail {
+  item: RoutingItem
+  history: { kind: 'event' | 'answer' | 'result' | 'system'; text: string; at: number }[]
+}
+
+export type ItemFilter = 'all' | 'following' | 'decision' | 'blocked' | 'completed' | 'closed'
+export interface ItemOverview {
+  all: number
+  following: number
+  counts: Record<RoutingItem['status'], number>
+  nextWakeAt: number | null
+  sources: { source: string; count: number }[]
+}
+
+export function listRoutingItems({ page, filter }: { page: number; filter: ItemFilter }, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(page), filter })
+  return api<SmartRoutingPage<RoutingItem> & { overview: ItemOverview }>('GET', `${SMART_ROUTING_PATH}/items?${query}`, undefined, { signal })
+}
+
+export function getRoutingItem(id: string, signal?: AbortSignal) {
+  return api<RoutingDetail>('GET', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}`, undefined, { signal })
+}
+
+export function answerRoutingAttention(id: string, answer: string) {
+  return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`, { answer })
+}
+
+export function closeRoutingItem(id: string, updatedAt: number) {
+  return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}/close`, { updatedAt })
+}
+
+export function generateRoutingDraft(agentId: string, description: string, signal?: AbortSignal) {
+  return api<{ rule: SmartRoutingRule; note: string } | { principle: string; note: string }>('POST', `${SMART_ROUTING_PATH}/draft`, { agentId, description }, { signal })
+}
+
+export interface RoutingPreview {
+  index: number | null
+  reason: string
+  mode: 'direct' | 'assistant' | 'none'
+  action?: 'ignore' | 'handle' | 'delegate' | 'ask'
+  agentName?: string
+  options?: string[]
+}
+
+export function testRoutingSample(rules: readonly SmartRoutingRule[], sample: {
+  source: string; type: string; title: string; body?: string
+}, signal?: AbortSignal) {
+  return api<RoutingPreview>('POST', `${SMART_ROUTING_PATH}/preview`, { rules, ...sample }, { signal })
+}
+
+export function saveAssistant(settings: AssistantSettings) {
+  return api<SmartRoutingView>('PUT', `${SMART_ROUTING_PATH}/assistant`, settings)
 }

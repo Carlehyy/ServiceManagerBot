@@ -162,7 +162,7 @@ export async function startServers(opts: HttpOptions) {
   try {
     smartRouting = opts.admin.smartRouting !== undefined ? opts.admin.smartRouting : createSmartRoutingRuntime(
       new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
-      { registry, presence: hosts => acpDaemon?.nodeViews(hosts) ?? {} },
+      { registry, presence: hosts => acpDaemon?.nodeViews(hosts) ?? {}, credentialVersion: id => auth.activeCredentialStamp(id)?.credentialsVersion },
     )
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

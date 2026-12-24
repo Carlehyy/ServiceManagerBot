@@ -72,6 +72,11 @@ async function start() {
     executor: {
       async run(input) {
         calls.push(input)
+        if (input.prompt.startsWith("智能路由规则草稿")) {
+          const { id, enabled, ...fields } = rule({ keyword:"投诉" })
+          return {text:JSON.stringify({rule:{...fields,instruction:"分析",completion:"列出原因"},note:"明确条件"})}
+        }
+        if (input.prompt.startsWith("智能路由超级助手")) return { text:JSON.stringify({ action:"handle", reason:"投诉", instruction:"分析原因" }) }
         return { text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天"] }) }
       },
     },
@@ -309,4 +314,88 @@ describe("智能路由执行记录与待办", () => {
     expect(result.json()).toMatchObject({ ok: false, code: "routing_unavailable" })
     expect((await w.call("GET", ADMIN_PATH, owner)).statusCode).toBe(200)
   })
+})
+
+describe("事项续办", () => {
+  it("同一工单在待决期间只补上下文，答案仅本人可提交一次，新一轮收到最新消息和决定", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const token = await w.ready(owner, [rule({ instruction: "提出建议", completion: "列出依据" })])
+    const first = await w.send(token, event({ thread_id: "INC-17" }))
+    await w.settled(owner, first.json().run.id)
+    const update = event({ thread_id: "INC-17", event_id: "ticket-18", body: "网络已恢复" })
+    await w.send(token, update)
+    const card = (await w.call("GET", `${ADMIN_PATH}/attention`, owner)).json().items[0]
+    expect(card.itemId).toBeTruthy()
+    const path = `${ADMIN_PATH}/items/${card.itemId}`
+    const answer = `${ADMIN_PATH}/attention/${card.id}/answer`
+    expect((await w.call("GET", path, other)).statusCode).toBe(404)
+    expect((await w.call("GET", `${ADMIN_PATH}/items`, other)).json()).toMatchObject({
+      total: 0, overview: { all: 0, sources: [], nextWakeAt: null },
+    })
+    expect((await w.call("GET", `${ADMIN_PATH}/items?filter=decision`, owner)).json()).toMatchObject({
+      total: 1, overview: { all: 1, counts: { decision: 1 }, sources: [{ source: "tickets", count: 1 }] },
+    })
+    expect((await w.call("GET", `${ADMIN_PATH}/items?filter=completed`, owner)).json()).toMatchObject({
+      items: [], total: 0, overview: { all: 1 },
+    })
+    for (const filter of ["unknown", "blocked&filter=completed"]) {
+      expect((await w.call("GET", `${ADMIN_PATH}/items?filter=${filter}`, owner)).statusCode).toBe(400)
+    }
+    expect((await w.call("POST", answer, other, {answer:"今天"})).statusCode).toBe(404)
+    expect((await w.call("POST", answer, owner, {answer:"  "})).statusCode).toBe(400)
+    expect((await w.call("GET", path, owner)).json().item).toMatchObject({eventCount:2,status:"decision"})
+    expect(w.calls).toHaveLength(1)
+    const responses = await Promise.all(["今天","今天"].map(value => w.call("POST", answer, owner, {answer:value})))
+    expect(responses.map(r => r.statusCode).sort()).toEqual([200,404])
+    expect(w.calls).toHaveLength(2)
+    expect(w.calls[1]!.prompt).toContain('"kind":"answer","text":"今天"')
+    expect(w.calls[1]!.prompt).toContain("网络已恢复")
+    const detail = (await w.call("GET", path, owner)).json()
+    expect(detail.history.map((h:{kind:string}) => h.kind)).toEqual(["event","result","event","answer","result"])
+    expect((await w.call("POST", path+"/close", other, {updatedAt:detail.item.updatedAt})).statusCode).toBe(409)
+    expect((await w.call("POST", path+"/close", owner, {updatedAt:0})).statusCode).toBe(409)
+    expect((await w.call("POST", path+"/close", owner, {updatedAt:detail.item.updatedAt})).statusCode).toBe(200)
+    expect(w.store.pendingCount(OWNER.id)).toBe(0)
+    expect((await w.send(token, update)).json().run.replayed).toBe(true)
+    expect(w.calls).toHaveLength(2)
+  })
+})
+
+it("自然语言起草及超级助理预览只读，身份、助手和规则范围均受限", async () => {
+  const w = await start()
+  const owner = await w.login(OWNER)
+  const draft = ADMIN_PATH + "/draft"
+  const preview = ADMIN_PATH + "/preview"
+  const request = {agentId:"agent-11",description:"帮我识别投诉并分析原因"}
+  expect((await w.call("POST",draft,{},request)).statusCode).toBe(401)
+  expect((await w.call("POST",draft,owner,{...request,agentId:"agent-22"})).statusCode).toBe(400)
+  expect((await w.call("POST",draft,owner,{...request,description:"x".repeat(1501)})).statusCode).toBe(400)
+  expect(w.calls).toHaveLength(0)
+  const generated = (await w.call("POST",draft,owner,request)).json()
+  expect(generated.rule).toMatchObject({keyword:"投诉",agentId:"agent-11"})
+  const sample = {source:"tickets",type:"created",title:"已经催了三次"}
+  const foreign = {...generated.rule,judgeId:"agent-22"}
+  expect((await w.call("POST",preview,owner,{...sample,rules:[foreign]})).statusCode).toBe(400)
+  const revision = w.store.settings(OWNER.id).revision
+  expect((await w.call("PUT",ADMIN_PATH+"/rules",owner,{rules:[foreign],revision})).statusCode).toBe(400)
+  const assistant = ADMIN_PATH + "/assistant"
+  const settings = (await w.call("GET",ADMIN_PATH,owner)).json().assistant
+  const profile = {...settings, enabled:true,agentId:"agent-11",principles:"先分析客户反馈"}
+  expect((await w.call("PUT",assistant,{},profile)).statusCode).toBe(401)
+  for (const agentId of ["agent-off","agent-22","agent-11"]) {
+    expect((await w.call("PUT",assistant,owner,{...profile,delegates:[{agentId,capability:"分析"}]})).statusCode).toBe(400)
+  }
+  expect((await w.call("PUT",assistant,owner,{...profile,agentId:"agent-22"})).statusCode).toBe(400)
+  expect((await w.call("PUT",assistant,owner,profile)).statusCode).toBe(200)
+  expect((await w.call("PUT",assistant,owner,profile)).statusCode).toBe(409)
+  expect((await w.call("GET",ADMIN_PATH,await w.login(OTHER))).json().assistant).toEqual(settings)
+  const filtered = {...generated.rule,source:"alerts"}
+  const resp = await w.call("POST",preview,owner,{...sample,rules:[filtered,generated.rule]})
+  expect(resp.json()).toMatchObject({mode:"assistant",index:null,reason:"投诉",action:"handle"})
+  expect(w.calls).toHaveLength(2)
+  expect(w.store.settings(OWNER.id).rules).toEqual([])
+  expect(w.store.listRuns(OWNER.id,1).total).toBe(0)
+  expect(w.store.items.list(OWNER.id,1).total).toBe(0)
 })

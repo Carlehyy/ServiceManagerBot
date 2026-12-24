@@ -5,16 +5,17 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { SmartRoutingAgent, SmartRoutingAttentionPolicy } from './smartRoutingApi'
 import { emptyRuleDraft, ruleDraftError, type RuleDraft } from './smartRoutingFlow'
 
-/** 规则编辑弹窗：只收结构化条件，不让用户写自然语言规则，命中与否才能在执行记录里解释。 */
-export function RuleDialog({ open, draft, agents, returnFocusTo, onOpenChange, onSubmit }: {
+/** 规则编辑弹窗：结构化条件用于匹配，处理要求与完成条件交给命中的助手。 */
+export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenChange, onSubmit }: {
   open: boolean
-  /** null 表示新建；打开时用它初始化表单。 */
+  note?: string
   draft: RuleDraft | null
   agents: readonly SmartRoutingAgent[]
   returnFocusTo: () => HTMLElement | null
@@ -39,30 +40,32 @@ export function RuleDialog({ open, draft, agents, returnFocusTo, onOpenChange, o
   }
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent returnFocusTo={returnFocusTo} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg">
+    <DialogContent returnFocusTo={returnFocusTo} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
       <DialogHeader className="shrink-0">
-        <DialogTitle>{draft ? '编辑规则' : '新建规则'}</DialogTitle>
-        <DialogDescription>按顺序匹配，第一条命中的规则把事件交给它的助手。</DialogDescription>
+        <DialogTitle>{note !== undefined ? '核对草稿' : draft?.id ? '编辑规则' : '新建规则'}</DialogTitle>
+        <DialogDescription>来源、类型或关键词至少填一项，所有已填条件都满足时才匹配。</DialogDescription>
       </DialogHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+        {note && <p className="text-sm break-all text-muted-foreground">{note}</p>}
         <Field data-invalid={Boolean(error) && !form.name.trim()}>
           <FieldLabel htmlFor="rule-name">规则名称<RequiredMark /></FieldLabel>
           <Input id="rule-name" value={form.name} maxLength={64} autoComplete="off"
             placeholder="例如：新工单先让助手看一眼" onChange={event => setForm({ ...form, name: event.target.value })} />
-          <FieldDescription>只给你自己看，执行记录里会显示它。</FieldDescription>
         </Field>
-        <Field>
-          <FieldLabel htmlFor="rule-source">来源</FieldLabel>
-          <Input id="rule-source" value={form.source} maxLength={64} autoComplete="off" spellCheck={false}
-            placeholder="例如：tickets" onChange={event => setForm({ ...form, source: event.target.value })} />
-          <FieldDescription>事件的 source 字段；留空表示不限来源。</FieldDescription>
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="rule-type">类型</FieldLabel>
-          <Input id="rule-type" value={form.eventType} maxLength={100} autoComplete="off" spellCheck={false}
-            placeholder="例如：created" onChange={event => setForm({ ...form, eventType: event.target.value })} />
-          <FieldDescription>事件的 type 字段；留空表示不限类型。</FieldDescription>
-        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor="rule-source">来源</FieldLabel>
+            <Input id="rule-source" value={form.source} maxLength={64} autoComplete="off" spellCheck={false}
+              placeholder="例如：tickets" onChange={event => setForm({ ...form, source: event.target.value })} />
+            <FieldDescription>对应 source，留空不限。</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="rule-type">类型</FieldLabel>
+            <Input id="rule-type" value={form.eventType} maxLength={100} autoComplete="off" spellCheck={false}
+              placeholder="例如：created" onChange={event => setForm({ ...form, eventType: event.target.value })} />
+            <FieldDescription>对应 type，留空不限。</FieldDescription>
+          </Field>
+        </div>
         <Field>
           <FieldLabel htmlFor="rule-keyword">关键词</FieldLabel>
           <Input id="rule-keyword" value={form.keyword} maxLength={100} autoComplete="off"
@@ -79,18 +82,32 @@ export function RuleDialog({ open, draft, agents, returnFocusTo, onOpenChange, o
               </SelectGroup></SelectContent>
             </Select>
             : <p className="text-xs text-muted-foreground">还没有已启用的助手，请先到助手管理启用一个。</p>}
-          <FieldDescription>只能选你名下已启用的助手。</FieldDescription>
         </Field>
         <Field>
-          <FieldLabel htmlFor="rule-attention">完成后怎么办</FieldLabel>
+          <FieldLabel htmlFor="rule-instruction">处理要求</FieldLabel>
+          <Textarea id="rule-instruction" value={form.instruction ?? ''} maxLength={1000}
+            placeholder="分析工单并拟好回复。需要对客户作出承诺时，先给我几个方案。"
+            onChange={event => setForm({ ...form, instruction: event.target.value })} />
+          <FieldDescription>写清助手要做什么、何时复查，以及哪些情况需要你决定。</FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="rule-completion">完成条件</FieldLabel>
+          <Textarea id="rule-completion" value={form.completion ?? ''} maxLength={300}
+            placeholder="给出原因、处理建议和一份回复草稿"
+            onChange={event => setForm({ ...form, completion: event.target.value })} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="rule-attention">提醒方式</FieldLabel>
           <Select value={form.attention} onValueChange={value => setForm({ ...form, attention: value as SmartRoutingAttentionPolicy })}>
-            <SelectTrigger id="rule-attention" aria-label="完成后怎么办"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="rule-attention" aria-label="提醒方式"><SelectValue /></SelectTrigger>
             <SelectContent position="popper"><SelectGroup>
               <SelectItem value="needed">需要我处理时才提醒</SelectItem>
               <SelectItem value="silent">只留记录，不提醒</SelectItem>
             </SelectGroup></SelectContent>
           </Select>
-          <FieldDescription>助手顺利完成时两种都不打扰你；只有它需要你决定或运行失败时，第一种才会生成待办。</FieldDescription>
+          <FieldDescription>{form.attention === 'silent'
+            ? '即使助手受阻也不会生成待办，进展仍可在工作台查看。'
+            : '正常完成不提醒，需要你决定或处理受阻时生成待办。'}</FieldDescription>
         </Field>
         <div className="flex items-center gap-2">
           <Switch id="rule-enabled" checked={form.enabled} onCheckedChange={checked => setForm({ ...form, enabled: checked })} />
@@ -100,7 +117,7 @@ export function RuleDialog({ open, draft, agents, returnFocusTo, onOpenChange, o
       </div>
       <DialogFooter className="shrink-0">
         <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-        <Button type="button" onClick={submit}>确定</Button>
+        <Button type="button" onClick={submit}>加入草稿</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

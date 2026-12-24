@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { SmartRoutingRule } from './smartRoutingApi'
 import {
   MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
-  ingestExample, ingestUrl, moveRule, ruleDraftError, runStatusView, sameRules,
+  ingestExample, ingestUrl, previewRule, moveRule, assistantError, legacyPrinciple, ruleDraftError, runStatusView, sameRules,
 } from './smartRoutingFlow'
 
 const rule = (patch: Partial<SmartRoutingRule> = {}): SmartRoutingRule => ({
@@ -104,5 +104,42 @@ describe('Webhook 接入说明', () => {
     expect(example).toContain('<你的 Webhook 密钥>')
     expect(example).not.toContain('smrt_')
     expect(example).toContain('"event_id"')
+  })
+})
+
+describe('规则预览', () => {
+  it('按草稿顺序跳过停用规则，来源和类型精确匹配、关键词忽略大小写', () => {
+    const first = rule({ eventType: 'created', keyword: 'VPN', instruction: '准备回复草稿' })
+    const fallback = rule({ name: '其它工单' })
+    const rules = [rule({ enabled: false }), first, fallback]
+    expect(previewRule(rules, 'tickets', 'created', 'vpn 连接失败')).toBe(first)
+    expect(previewRule(rules, 'tickets', 'updated', 'VPN')).toBe(fallback)
+    expect(previewRule(rules, 'tickets', 'created', '其它问题')).toBe(fallback)
+    expect(previewRule(rules, 'Tickets', 'created', 'VPN')).toBeUndefined()
+    expect(previewRule(moveRule(rules, 1, 1), 'tickets', 'created', 'VPN')).toBe(fallback)
+  })
+})
+
+describe('超级助理与直接规则', () => {
+  const settings = { enabled: true, agentId: 'boss', principles: '只跟进投诉', revision: 'v1', delegates: [] }
+  it('启用要求本人指定助理，原则不能超长', () => {
+    expect(assistantError(settings)).toBeNull()
+    expect(assistantError({ ...settings, agentId: '' })).toContain('请选择')
+    expect(assistantError({ ...settings, principles: 'a'.repeat(4001) })).toContain('4000')
+  })
+  it('委派名单禁止重复、自我委派和空能力', () => {
+    const delegate = { agentId: 'vpn', capability: '网络分析' }
+    expect(assistantError({ ...settings, delegates: [delegate] })).toBeNull()
+    expect(assistantError({ ...settings, delegates: [delegate, delegate] })).toContain('重复')
+    expect(assistantError({ ...settings, delegates: [{ ...delegate, agentId: 'boss' }] })).toContain('相同')
+    expect(assistantError({ ...settings, delegates: [{ ...delegate, capability: ' ' }] })).toContain('擅长事项')
+  })
+  it('旧规则不会作为直接规则命中，本地预览仍按正文匹配，导入仅生成文字', () => {
+    const old = rule({ semantic: '客户投诉', judgeId: 'old', instruction: '拟回复', completion: '有依据' })
+    const direct = rule({ keyword: 'VPN' })
+    expect(previewRule([old], 'tickets', 'created', '客户投诉')).toBeUndefined()
+    expect(previewRule([old, direct], 'tickets', 'created', '客户投诉', 'vpn')).toBe(direct)
+    const text = legacyPrinciple(old, [{ id: 'helper', name: '客服助手', online: true }])
+    for (const part of ['tickets', '客户投诉', '客服助手', '拟回复', '有依据']) expect(text).toContain(part)
   })
 })

@@ -1,119 +1,131 @@
-import { useEffect, useRef, useState } from 'react'
-import { BellRing, Check, X } from 'lucide-react'
-import { EmptyState } from '@/components/layout'
+import { useEffect, useState } from 'react'
+import { BellRing, ChevronLeft, ChevronRight, CheckCheck } from 'lucide-react'
+import { toast } from 'sonner'
 import { Spinner } from '@/components/spinner'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
-import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
-import { IconTile } from '@/components/reui/icon-tile'
+import { FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
-import { listSmartRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention, type SmartRoutingPage } from './smartRoutingApi'
+import { Textarea } from '@/components/ui/textarea'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { answerRoutingAttention, listSmartRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
+import { QueryState, useLiveQuery } from './LiveList'
 
-const EMPTY: SmartRoutingPage<SmartRoutingAttention> = { items: [], total: 0, page: 1, pageSize: 20 }
-
-/** 需要你处理：只有助手明确需要决定、运行失败或排队超时时才出现；处理完就离开这里。 */
-export function AttentionPanel({ onChanged }: { onChanged: () => void }) {
-  const [page, setPage] = useState(1)
-  const [data, setData] = useState(EMPTY)
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [error, setError] = useState('')
-  const [reload, setReload] = useState(0)
-  const [acting, setActing] = useState<string | null>(null)
-  const sequence = useRef(0)
-
-  useEffect(() => {
-    const request = ++sequence.current
-    const controller = new AbortController()
-    setState('loading')
-    listSmartRoutingAttention(page, controller.signal)
-      .then(result => {
-        if (request !== sequence.current) return
-        setData(result)
-        setState('ready')
-      })
-      .catch(caught => {
-        if (request !== sequence.current || controller.signal.aborted) return
-        setError(smartRoutingErrorMessage(caught, '待办加载失败，请稍后重试'))
-        setState('error')
-      })
-    return () => { controller.abort() }
-  }, [page, reload])
-
-  const act = async (id: string, status: 'handled' | 'ignored') => {
-    setActing(id)
+function Decision({ item, onChanged, onOpen, reply, setReply }: {
+  item: SmartRoutingAttention; onChanged: () => void; onOpen?: (id: string) => void
+  reply: string | null; setReply: (text: string | null) => void
+}) {
+  const [pending, setPending] = useState(false)
+  const act = async (action: 'answer' | 'handled' | 'ignored', answer = '') => {
+    if (pending) return
+    setPending(true)
     try {
-      await updateSmartRoutingAttention(id, status)
-      setReload(value => value + 1)
+      if (action === 'answer') await answerRoutingAttention(item.id, answer.trim())
+      else await updateSmartRoutingAttention(item.id, action)
+      toast.success(action === 'answer' ? '已交给助手继续处理' : '已关闭待办')
+      setReply(null)
       onChanged()
     } catch (caught) {
-      setError(smartRoutingErrorMessage(caught, '操作未完成，请稍后重试'))
-      setState('error')
-    } finally {
-      setActing(null)
+      toast.error(smartRoutingErrorMessage(caught, '未能提交，请核对进展后重试'))
+      setPending(false)
     }
   }
+  return <FramePanel className="flex min-w-0 flex-col gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="font-medium break-all">{item.title}</span>
+      <span className="text-xs text-muted-foreground tabular-nums">{formatRoutingTime(item.createdAt)}</span>
+    </div>
+    <p className="break-all whitespace-pre-wrap">{item.summary}</p>
+    {item.options.length > 0 && <ol aria-label="可选方案" className="flex flex-col gap-2">
+      {item.options.map((option, index) => <li key={index} className="flex items-center gap-2">
+        <Badge variant="outline" radius="full" aria-hidden>{index + 1}</Badge>
+        <span className="min-w-0 flex-1 break-all">{option}</span>
+        {item.itemId && <Button type="button" variant="outline" size="sm" aria-label={`采用方案 ${index + 1}`} disabled={pending || !!reply}
+          onClick={() => void act('answer', option)}>采用</Button>}
+      </li>)}
+    </ol>}
+    {reply !== null && <Field>
+      <FieldLabel htmlFor={item.id}>回复助手</FieldLabel>
+      <Textarea id={item.id} value={reply} onChange={event => setReply(event.target.value)} maxLength={1000} disabled={pending}
+        placeholder="告诉助手你的决定，以及接下来要做什么" />
+    </Field>}
+    <div className="flex flex-wrap items-center gap-2">
+      {pending && <Spinner />}
+      {item.itemId && (reply === null ?
+        <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => setReply('')}>补充要求</Button> :
+        <>
+          <Button type="button" size="sm" disabled={pending || !reply.trim()} onClick={() => void act('answer', reply)}>继续处理</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => setReply(null)}>取消</Button>
+        </>)}
+      {item.itemId && <Button type="button" variant="ghost" size="sm" onClick={() => onOpen?.(item.itemId!)}>进展</Button>}
+      {!item.itemId && <>
+        <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void act('handled')}>已处理</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => void act('ignored')}>忽略</Button>
+      </>}
+    </div>
+  </FramePanel>
+}
 
-  const pages = Math.max(1, Math.ceil(data.total / Math.max(1, data.pageSize)))
-
-  return <Frame spacing="sm">
-    <FrameHeader className="gap-3">
-      <div className="flex min-w-0 items-start gap-2">
-        <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle></div>
-          <FrameDescription>助手顺利完成的处理不会出现在这里，它们只在执行记录里。</FrameDescription>
-        </div>
-      </div>
+export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount, idle }: {
+  onChanged: () => void; onOpen?: (id: string) => void; epoch?: number; onCount?: (n: number) => void
+  idle?: React.ReactNode
+}) {
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  function updateDraft(id: string, value: string | null) {
+    setDrafts(old => {
+      const next = { ...old }
+      if (value === null) delete next[id]
+      else next[id] = value
+      return next
+    })
+  }
+  const { data, error, retry } = useLiveQuery(listSmartRoutingAttention, page, epoch)
+  useEffect(() => { if (data) onCount?.(data.total) }, [data, onCount])
+  // 锁定正在查看的待办，轮询插入新消息时保留原来的回复与决定对象。
+  const index = selected === 'last' && data ? data.items.length - 1 :
+    Math.max(0, data?.items.findIndex(item => item.id === selected) ?? 0)
+  const current = data?.items[index]
+  const position = data ? (page - 1) * data.pageSize + index + 1 : 0
+  useEffect(() => {
+    if (current) setSelected(current.id)
+    else if (data && page > 1) setPage(Math.max(1, Math.ceil(data.total / data.pageSize)))
+  }, [current, data, page])
+  function step(delta: -1 | 1) {
+    const target = data?.items[index + delta]
+    if (target) setSelected(target.id)
+    else {
+      setSelected(delta === -1 ? 'last' : '')
+      setPage(page + delta)
+    }
+  }
+  if (data?.total === 0 && !error) return <section className="flex min-w-0 flex-col" aria-label="工作台概况">
+    <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+      <div className="flex min-h-7 items-center"><FrameTitle role="heading" aria-level={2}>事项来源</FrameTitle></div>
+      <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status">
+        <CheckCheck aria-hidden className="size-4" />暂时没有需要你处理的事项
+      </span>
     </FrameHeader>
-    <FramePanel className="p-0">
-      {state === 'error'
-        ? <div className="p-4"><Alert variant="destructive">
-          <AlertTitle>待办加载失败</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-          <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button></AlertAction>
-        </Alert></div>
-        : state === 'loading'
-          ? <div className="flex flex-col gap-3 p-4" role="status" aria-live="polite" aria-label="正在加载待办">
-            <span className="sr-only">正在加载待办</span>
-            {[0, 1, 2].map(item => <Skeleton key={item} className="h-16 w-full" />)}
-          </div>
-          : data.items.length === 0
-            ? <EmptyState icon={<BellRing />} title="没有需要你处理的事项" desc="助手处理完成的结果只留在执行记录里，不会打扰你。" />
-            : <ul aria-label="需要你处理的事项" className="divide-y">
-              {data.items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <IconTile variant="soft" size="sm" className="text-warning-foreground dark:text-warning" aria-hidden><BellRing /></IconTile>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium break-words">{item.title}</span>
-                    <span className="text-xs text-muted-foreground tabular-nums">{formatRoutingTime(item.createdAt)}</span>
-                  </div>
-                </div>
-                <p className="text-sm whitespace-pre-wrap break-words">{item.summary}</p>
-                {item.options.length > 0 && <ul aria-label="可选方案" className="flex flex-col gap-1.5">
-                  {item.options.map((option, index) => <li key={option} className="flex items-start gap-2">
-                    <Badge variant="warning-light" radius="full" className="tabular-nums" aria-hidden>{index + 1}</Badge>
-                    <span className="text-sm break-words">{option}</span>
-                  </li>)}
-                </ul>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled={acting === item.id} onClick={() => void act(item.id, 'handled')}>
-                    {acting === item.id ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" aria-hidden />}已处理
-                  </Button>
-                  <Button type="button" variant="ghost" size="sm" disabled={acting === item.id} onClick={() => void act(item.id, 'ignored')}>
-                    <X data-icon="inline-start" aria-hidden />忽略
-                  </Button>
-                </div>
-              </li>)}
-            </ul>}
-    </FramePanel>
-    {data.total > 0 && <FrameFooter className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-xs text-muted-foreground tabular-nums">第 {data.page} / {pages} 页，共 {data.total} 条</span>
-      <div className="flex items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(value => Math.max(1, value - 1))}>上一页</Button>
-        <Button type="button" variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage(value => value + 1)}>下一页</Button>
+    <FramePanel className="flex min-w-0 flex-col justify-center">{idle}</FramePanel>
+  </section>
+  return <section className="flex min-w-0 flex-col" aria-label="需要你处理">
+    <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+      <div className="flex min-h-7 items-center gap-2">
+        <BellRing aria-hidden className="size-4" />
+        <FrameTitle role="heading" aria-level={2}>需要你处理</FrameTitle>
+        {data && <Badge variant="warning-light" radius="full">{data.total}</Badge>}
       </div>
-    </FrameFooter>}
-  </Frame>
+      {data && current && data.total > 1 && <div className="flex items-center gap-1">
+        <span className="text-xs text-muted-foreground tabular-nums" aria-live="polite">{position} / {data.total}</span>
+        <Button type="button" size="icon-sm" variant="outline" aria-label="上一条待办" disabled={position <= 1}
+          onClick={() => step(-1)}><ChevronLeft aria-hidden /></Button>
+        <Button type="button" size="icon-sm" variant="outline" aria-label="下一条待办" disabled={position >= data.total}
+          onClick={() => step(1)}><ChevronRight aria-hidden /></Button>
+      </div>}
+    </FrameHeader>
+    {!current || error ? <FramePanel><QueryState label="待办" error={error} retry={retry} /></FramePanel> :
+      <Decision key={current.id} item={current} onChanged={onChanged} onOpen={onOpen}
+        reply={drafts[current.id] ?? null} setReply={value => updateDraft(current.id, value)} />}
+  </section>
 }

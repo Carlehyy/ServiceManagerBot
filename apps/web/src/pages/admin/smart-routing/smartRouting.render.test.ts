@@ -7,9 +7,11 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttentionPanel } from './AttentionPanel'
+import { AssistantPanel } from './AssistantPanel'
+import { Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
-import { RoutingOverview } from './RoutingOverview'
+import { RoutingOverview, RoutingSetup, SourceChart } from './RoutingOverview'
 import { SmartRoutingPage } from './SmartRoutingPage'
 import { WebhookPanel } from './WebhookPanel'
 import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule, SmartRoutingView } from './smartRoutingApi'
@@ -30,6 +32,7 @@ vi.mock('radix-ui', async importOriginal => {
   }
 })
 
+const assistant = { revision: 'v1', agentId: '', enabled: false, principles: '', delegates: [] }
 beforeAll(() => { vi.stubGlobal('HTMLElement', class HTMLElement {}) })
 afterAll(() => { vi.unstubAllGlobals() })
 
@@ -57,34 +60,34 @@ describe('智能路由页面', () => {
 })
 
 describe('页面概览', () => {
-  it('四项指标展示规则、助手、密钥与待办数量，并带上在线与启用说明', () => {
-    const view: SmartRoutingView = {
-      enabled: true, revision: 'a'.repeat(64), endpoint: '/api/smart-routing/ingest', pendingCount: 2,
-      rules: [rule, { ...rule, id: '22222222-2222-4222-8222-222222222222', enabled: false }],
-      agents: [agent, { ...agent, id: 'other', name: '备用助手', online: false }],
-      keys: [],
-    }
-    const html = renderToStaticMarkup(createElement(RoutingOverview, { view }))
-    expect(html).toContain('规则')
-    expect(html).toContain('已启用 1 条')
-    expect(html).toContain('可用助手')
-    expect(html).toContain('1 个在线')
-    expect(html).toContain('Webhook 密钥')
-    expect(html).toContain('还没有签发密钥')
-    expect(html).toContain('需要你处理')
-    expect(html).toContain('等待你决定或查看')
-    expect(html).toContain('>2</span>')
+  const overview = {
+    all: 30, following: 6, nextWakeAt: 1_700_000_000_000,
+    counts: { running: 3, waiting: 2, queued: 1, blocked: 0, decision: 3, completed: 20, closed: 1 },
+    sources: [{ source: 'tickets', count: 15 }, { source: 'email', count: 6 }, { source: 'crm', count: 4 }, { source: 'app', count: 3 }],
+  }
+  it('跟进合并三个活动状态，已关闭不计入已完成，来源长尾计入其他', () => {
+    const html = renderToStaticMarkup(createElement(RoutingOverview, { overview, select: vi.fn() }))
+    expect(html).toContain('查看跟进中事项')
+    expect(html).toContain('下次复查')
+    expect(html).toContain('占比 20%')
+    expect(html).toContain('另有 1 件已关闭')
+    expect(html).toContain('占比 67%')
+    const chart = renderToStaticMarkup(createElement(SourceChart, { overview }))
+    expect(chart).toContain('全部事项')
+    expect(chart).toContain('tickets')
+    expect(chart).toMatch(/其他来源<\/span><span[^>]*>2</)
   })
 
-  it('没有助手与待办时给出对应说明，不出现空白数字', () => {
-    const view: SmartRoutingView = {
-      enabled: false, revision: 'a'.repeat(64), endpoint: '/api/smart-routing/ingest', pendingCount: 0,
-      rules: [], agents: [], keys: [],
+  it('配置区区分已授权但离线的超级助理和未接入的 Webhook', () => {
+    const view: SmartRoutingView = { assistant: { ...assistant, enabled: true, agentId: agent.id }, legacyRules: [],
+      enabled: true, revision: 'a'.repeat(64), endpoint: '/api/smart-routing/ingest', pendingCount: 2,
+      rules: [rule, { ...rule, enabled: false }], agents: [{ ...agent, online: false }], keys: [],
     }
-    const html = renderToStaticMarkup(createElement(RoutingOverview, { view }))
-    expect(html).toContain('还没有已启用的助手')
-    expect(html).toContain('暂时没有待办')
-    expect(html).toContain('还没有签发密钥')
+    const html = renderToStaticMarkup(createElement(RoutingSetup, { view, go: vi.fn() }))
+    expect(html).toContain('电脑离线')
+    expect(html).toContain('值班助手')
+    expect(html).toContain('已启用 1 条')
+    expect(html).toContain('签发密钥，接收外部消息')
   })
 })
 
@@ -167,10 +170,34 @@ describe('执行记录与待办', () => {
     expect(html).toContain('正在加载执行记录')
   })
 
+  it('工作台先读取决策，再展示合并后的事项', () => {
+    const html = renderToStaticMarkup(createElement(Workbench, {
+      view: { assistant, legacyRules: [], rules: [rule], agents: [agent], revision: 'v1', enabled: true, keys: [], endpoint: '', pendingCount: 1 },
+      go: vi.fn(), onCount: vi.fn(),
+    }))
+    expect(html).toContain('正在加载事项')
+    expect(html.indexOf('需要你处理')).toBeLessThan(html.indexOf('跟进与结果'))
+  })
+
   it('待办首屏说明只显示需要本人处理的事项', () => {
     const html = renderToStaticMarkup(createElement(AttentionPanel, { onChanged: () => {} }))
     expect(html).toContain('需要你处理')
-    expect(html).toContain('助手顺利完成的处理不会出现在这里')
+    expect(html).not.toContain('暂时没有需要你处理的事项')
     expect(html).toContain('正在加载待办')
   })
+})
+
+it('没有直接规则时仍可预览超级助理，旧语义规则仅供人工导入', () => {
+  const settings = { ...assistant, enabled: true, agentId: agent.id }
+  const html = renderToStaticMarkup(createElement(AssistantPanel, {
+    view: { assistant: settings, legacyRules: [{ ...rule, semantic: '确属投诉' }], rules: [], agents: [agent],
+      revision: 'v2', enabled: true, keys: [], endpoint: '', pendingCount: 0 },
+    draft: settings, rules: [], pending: false, saving: false, onChange: vi.fn(), onSave: vi.fn(), onAppend: vi.fn(),
+  }))
+  expect(html).toContain('预览匹配')
+  expect(html).toContain('旧规则 · 已停用')
+  expect(html).toContain('确属投诉')
+  expect(html).toContain('加入原则')
+  expect(html).toContain('尚未授权协作助手')
+  expect(html).not.toContain('判断助手')
 })
