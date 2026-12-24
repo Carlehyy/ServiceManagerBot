@@ -5,7 +5,7 @@ import { Check, ChevronDown, Paperclip, Plus, Shrink, Brain } from 'lucide-react
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu'
 import { DIGITAL_EMPLOYEE_PATH, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
@@ -23,7 +23,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
   const levels = catalog?.state?.thought
   const selectedModel = model ?? defaultModel
   const selectedThought = thought ?? levels?.current
-  const labels: Record<string,string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高' }
+  const labels: Record<string,string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高', ultra: '超强' }
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -43,26 +43,30 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
       : error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
       : !ids ? <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
-          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => {
-            if (id !== selectedModel) void onChange(id === defaultModel ? '' : id)
-          }}>
-            <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
-            {selectedModel === id && <Check aria-label="当前选择" />}
-          </DropdownMenuItem>)}
-    {thought && !levels && ids && onThought &&
-      <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
-    {levels && onThought && <>
+          : <DropdownMenuGroup aria-label="模型" className="max-h-40 overflow-y-auto">
+            {ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => {
+              if (id !== selectedModel) void onChange(id === defaultModel ? '' : id)
+            }}>
+              <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
+              {selectedModel === id && <Check aria-label="当前选择" />}
+            </DropdownMenuItem>)}
+          </DropdownMenuGroup>}
+    {ids && onThought && <>
       <DropdownMenuSeparator />
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger><Brain />思考深度 · {labels[thought ?? levels.current] ?? thought ?? levels.current}</DropdownMenuSubTrigger>
-        <DropdownMenuSubContent>
-          {levels.values.map(value => <DropdownMenuItem key={value} disabled={disabled} onSelect={() => {
-            if (value !== selectedThought) void onThought(value)
-          }}>
-            {labels[value] ?? value}{value === selectedThought && <Check aria-label="当前思考深度" />}
-          </DropdownMenuItem>)}
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
+      {levels ? <>
+        <DropdownMenuLabel className="flex items-center gap-1.5"><Brain className="size-3.5" aria-hidden />思考深度</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="思考深度" value={selectedThought}
+          onValueChange={value => { if (value !== selectedThought) void onThought(value) }}>
+          {levels.values.map(value => <DropdownMenuRadioItem key={value} value={value} disabled={disabled}>
+            <span className="min-w-0 whitespace-normal wrap-anywhere">{labels[value] ?? value}</span>
+          </DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+      </> : <>
+        <DropdownMenuItem disabled className="whitespace-normal">
+          {catalog?.state?.requiresControlUpdate ? '设置思考深度需升级电脑上的 Daemon 至 0.13.0 或更高版本' : '助手未提供思考深度选项'}
+        </DropdownMenuItem>
+        {thought && <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
+      </>}
     </>}
   </>
 }
@@ -72,18 +76,20 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, onThoug
   const catalog = useContext(EmployeeCatalogContext)?.state
   const selected = model || agent.defaultModel || catalog?.defaultModel
   const current = selected ? modelLabel(selected) : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
+  const save = (change: (value: string) => Promise<void>) => async (value: string) => {
+    setSaving(true)
+    try { await change(value) } finally { setSaving(false) }
+  }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button type="button" variant="ghost" size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={current}>
+      <Button type="button" variant={island ? 'ghost' : 'secondary'} size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={current}>
         <span className={island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}
       className="w-max min-w-[min(14rem,85vw)] max-w-[min(26rem,calc(100vw-24px))] max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-      <ModelItems thought={thought} onThought={onThought} key={agent.id} agent={agent} model={model} disabled={disabled || saving} onChange={id => {
-        setSaving(true)
-        return onChange(id).finally(() => setSaving(false))
-      }} />
+      <ModelItems key={agent.id} agent={agent} model={model} thought={thought} disabled={disabled || saving}
+        onChange={save(onChange)} onThought={onThought && save(onThought)} />
     </DropdownMenuContent>
   </DropdownMenu>
 }

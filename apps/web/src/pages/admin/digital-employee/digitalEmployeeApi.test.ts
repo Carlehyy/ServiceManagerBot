@@ -35,6 +35,13 @@ describe('数字员工 API', () => {
     await expect(employeeCatalog('a')).resolves.toEqual({ ids: ['demo'], skills: [] })
   })
 
+  it('保留旧版电脑的升级提示，区分助手未提供思考深度', async () => {
+    mockedApi.mockResolvedValueOnce({ ids: ['demo'], requiresControlUpdate: true })
+    expect((await employeeCatalog('a')).requiresControlUpdate).toBe(true)
+    mockedApi.mockResolvedValueOnce({ ids: ['demo'] })
+    expect((await employeeCatalog('a')).requiresControlUpdate).toBeUndefined()
+  })
+
   it('模型列表缺失或格式错误会结束等待并报错，空列表仍可用默认模型', async () => {
     for (const result of [{}, { ids: 'model' }, { ids: [null] }]) {
       mockedApi.mockResolvedValueOnce(result)

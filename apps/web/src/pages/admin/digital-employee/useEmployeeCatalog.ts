@@ -8,6 +8,7 @@ type CatalogState = {
   defaultModel?: string
   skills?: string[]
   thought?: { values: string[]; current: string }
+  requiresControlUpdate?: boolean
   compact?: boolean
   error?: string
 }
@@ -29,6 +30,7 @@ export function useEmployeeCatalog(agent?: DigitalEmployeeAgent | null) {
     if (!id) { setState(undefined); return }
     let current = true
     const controller = new AbortController()
+    // 与菜单显示的等待时间和缓存过期时间使用同一个时钟。
     const started = Date.now()
     const timeout = window.setTimeout(() => controller.abort(), 30000)
     // 到期重开菜单时保留同一助手的已知选项，后台更新。切换助手立即清空。

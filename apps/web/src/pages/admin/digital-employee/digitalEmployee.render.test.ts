@@ -69,7 +69,7 @@ describe('数字员工页面静态结构', () => {
     expect(html).not.toMatch(/\/\/\s*[\u4e00-\u9fff]/)
   })
 
-  it('名册按助手分组：电脑离线只标状态、不沉底；共享与未读各自标注；会话行显示待答与运行状态', () => {
+  it('名册按助手分组：电脑离线只标状态、不沉底；共享与未读各自标注；待答与输入中按助手标注', () => {
     const mixed: DigitalEmployeeConversation[] = [
       { ...conversations[0], lastReplyId: 'a2' },
       { id: 'c3', agentId: 'reviewer', title: '等待补充的会话', status: 'waiting_input', createdAt: 300, updatedAt: 300 },
@@ -95,10 +95,32 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('>共享</span>')
     expect(html).toContain('>待答</span>')
     // 运行状态在名册保留一处。
-    expect(html.match(/>运行中<\/span>/g)).toHaveLength(1)
+    expect(html.match(/>输入中<\/span>/g)).toHaveLength(1)
+    expect(roster.slice(order[2], order[3])).toContain('>输入中</span>')
     expect(html).toContain('title="共享助手：正在生成"')
     // 离线助手不能新建会话，但本身仍在名册里。
     expect(html).toContain('离线助手')
+  })
+
+  it('同一助手多段会话同时生成时只在左栏显示一次输入中，右栏保留摘要和待答提示', () => {
+    const active: DigitalEmployeeConversation[] = [
+      { ...conversations[0], status: 'running', preview: '整理本周进展' },
+      { ...conversations[0], id: 'c3', status: 'running', title: '周报' },
+      { ...conversations[0], id: 'c4', status: 'waiting_input', title: '补充信息' },
+    ]
+    const sidebar = (items: DigitalEmployeeConversation[]) => renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents, conversations: items, selectedAgentId: 'reviewer', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+    }))
+    expect(sidebar(active).match(/>输入中</g)).toHaveLength(1)
+    expect(sidebar(active.slice(1))).toContain('>输入中<')
+    expect(sidebar(active.slice(2))).not.toContain('输入中')
+    const history = renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], conversations: active, selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
+    }))
+    expect(history).toContain('整理本周进展')
+    expect(history).toContain('>待答<')
+    expect(history).not.toMatch(/响应中|输入中|运行中|data-slot="spinner"/)
   })
 
   it('已停用的助手收在名册底部的折叠区，只读、没有新会话入口；全部停用时名册主体说明去向', () => {
@@ -551,13 +573,25 @@ describe('对话区', () => {
     expect(html).not.toMatch(/bad\(\)|<img|<script/)
   })
 
+  it.each([
+    [0, '不到 1 秒'], [999, '不到 1 秒'], [29_000, '29 秒'], [59_999, '59 秒'],
+    [60_000, '1 分'], [89_000, '1 分'], [3_599_999, '59 分'],
+    [3_600_000, '1 小时'], [3_659_999, '1 小时'], [7_529_000, '2 小时 5 分'],
+  ] as const)('回复用时 %i 毫秒显示为 %s', (elapsedMs, label) => {
+    const html = renderToStaticMarkup(createElement(ConversationView, {
+      ...base, conversation: conversations[0], messages: [user, { ...reply, elapsedMs }],
+      asks: [], notice: null, askHistory: [], draft: '',
+    }))
+    expect(html).toContain('用时 ' + label + '</span>')
+  })
+
   it('回复显示服务端耗时，只有真实用量显示圆环', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: { ...conversations[0], usage: { used: 250, size: 1000 } },
       messages: [user, { ...reply, elapsedMs: 83000, text: '- 一级\n  - 二级\n\n[下载](结果.md)' }],
       asks: [], notice: null, askHistory: [], draft: '',
     }))
-    expect(html).toContain('用时 1 分 23 秒')
+    expect(html).toContain('用时 1 分</span>')
     expect(html).toContain('上下文已用 25%')
     expect(html.match(/<ul/g)).toHaveLength(2)
     expect(html).toContain('预览 结果.md')
@@ -570,7 +604,7 @@ describe('对话区', () => {
       continuations: { a1: '已为助手接续此前 6 轮对话的上下文' },
     }))
     expect(html).not.toContain('已为助手接续')
-    expect(html).not.toContain('已完成，用时')
+    expect(html).not.toContain('用时 ')
   })
 
   it('紧凑顶栏与窄屏操作齐全，消息区占满余量且不再整列居中', () => {
@@ -671,6 +705,7 @@ describe('对话区', () => {
     expect(html).toContain('overflow-y-auto')
     expect(html).toContain('overflow-x-auto')
     expect(html).toContain('<pre')
+    // 核对 Markdown 渲染出的表格，页面没有自行实现表格控件。
     expect(html).toContain('<table')
     const composerIndex = html.indexOf('<form class="flex shrink-0')
     expect(composerIndex).toBeGreaterThan(html.indexOf('data-message-id="ask-5"'))

@@ -2044,9 +2044,10 @@ it("原生任务使用会话指定的目录和思考深度，用量只从匹配�
   type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
   type State = import("../src/agent/acp/turn-protocol.js").TurnState
   const sent: Command[] = []
+  let controls = false
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: controls || undefined } }),
     sendTurn: (_node: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = {
@@ -2058,7 +2059,17 @@ it("原生任务使用会话指定的目录和思考深度，用量只从匹配�
   try {
     const cid = (await server.post(CONVERSATIONS, { agentId: id, cwd: "/project" })).json().conversation.id
     const url = CONVERSATIONS + "/" + cid
-    expect((await server.get(AGENTS + "/" + id + "/models")).json().thought.current).toBe("low")
+    const models = () => server.get(AGENTS + "/" + id + "/models")
+    const legacy = (await models()).json()
+    expect(legacy).toMatchObject({ ids: connection.models, requiresControlUpdate: true })
+    expect(legacy).not.toHaveProperty("thought")
+    expect((await server.patch(url, { thought: "high" })).statusCode).toBe(400)
+    // 同一助手重连时模型列表仍在缓存期内，控制能力取当前连接。
+    controls = true
+    expect((await models()).json().thought.current).toBe("low")
+    controls = false
+    expect((await server.patch(url, { thought: "high" })).statusCode).toBe(400)
+    controls = true
     expect((await server.patch(url, { thought: "high" })).statusCode).toBe(200)
     await server.post(url + "/messages", { clientMessageId: "native-turn", text: "hello" })
     const command = sent[0]!

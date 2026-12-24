@@ -86,12 +86,14 @@ function RosterSkeleton() {
   </ul>
 }
 
-/** 名册行里最多一个彩色徽章：待答用 warning，停用与离线用 destructive，运行中按列表约定用中性徽章。 */
+/** 同一助手的多个会话共用一个输入提示。另有会话待答时优先突出待答。 */
 function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: EmployeeAgentBlock | null }) {
   if (block) return <Badge variant="destructive-light">{block === 'disabled' ? '已停用' : '离线'}</Badge>
   return <>
     {item.waiting && <Badge variant="warning-light">待答</Badge>}
-    {item.running && (island ? <Badge variant="info-light"><Spinner />思考中</Badge> : <Badge variant="outline">运行中</Badge>)}
+    {item.running && <Badge role="status" variant={item.waiting ? 'outline' : 'info-light'}>
+      <Spinner aria-hidden="true" />{island ? '思考中' : '输入中'}
+    </Badge>}
   </>
 }
 
@@ -202,11 +204,7 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                       <TimeText seconds={conversation.updatedAt} />
                     </span>
                     <span className="truncate text-xs font-normal text-muted-foreground">{conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
-                    <span className="flex items-center gap-1 empty:hidden">
-                      {conversation.status === 'waiting_input' ? <Badge variant="warning-light">待答</Badge>
-                        : conversation.status === 'running' ? <Badge variant="info-light"><Spinner />响应中</Badge>
-                        : null}
-                    </span>
+                    {conversation.status === 'waiting_input' && <Badge variant="warning-light">待答</Badge>}
                   </span>
                 </Button>
               </RowMenu>

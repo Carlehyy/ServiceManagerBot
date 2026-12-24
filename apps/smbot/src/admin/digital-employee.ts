@@ -343,16 +343,21 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (probe && !connection.skillNames && connection.waitForSkills)
         await connection.waitForSkills(350)
       const defaultModel = connection.initialModel && ids.includes(connection.initialModel) ? connection.initialModel : undefined
-      const controls = runtime.turns?.controls(agent) !== false
-      return { ids, defaultModel, thought: controls ? connection.initialThought ?? connection.thought : undefined, compact: controls && connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
+      return { ids, defaultModel, thought: connection.initialThought ?? connection.thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
+  }
+
+  // 模型目录可缓存，但同一台电脑升级或回退后必须按当前连接决定是否开放会话控制。
+  function visibleModels(agent: NonNullable<ReturnType<typeof owned>>, { ids, defaultModel, skills, thought, compact }: ModelCatalog) {
+    if (runtime.turns?.controls(agent) === false) return { ids, defaultModel, skills, requiresControlUpdate: true }
+    return { ids, defaultModel, skills, thought, compact }
   }
 
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const previous = modelLists.get(agent.id)
-    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return { ids: previous.ids, defaultModel: previous.defaultModel, thought: previous.thought, compact: previous.compact, skills: previous.skills }
+    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return visibleModels(agent, previous)
 
     const key = JSON.stringify([agent.ownerId, agent.id, agent.fingerprint])
     let pending = pendingModels.get(key)
@@ -366,7 +371,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint)
         return reply.code(404).send({ error: NO_AGENT })
       modelLists.set(agent.id, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: catalog.ids.length ? Date.now() + 60_000 : 0 })
-      return catalog
+      return visibleModels(current, catalog)
     } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
   })
 
@@ -501,7 +506,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const list = modelLists.get(agent.id)
       if (body.thought !== undefined) {
         if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
-          (body.thought && (!list || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
+          (body.thought && (runtime.turns?.controls(agent) === false || !list || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
           return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
         if (body.thought === (conversation.thought ?? "")) return { conversation }
         return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }

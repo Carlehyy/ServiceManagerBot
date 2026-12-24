@@ -246,12 +246,12 @@ export async function employeeModels(id: string, signal?: AbortSignal): Promise<
 }
 
 export async function employeeCatalog(id: string, signal?: AbortSignal) {
-  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
+  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
   const ids = result?.ids
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('模型列表格式错误')
   const skills: string[] = Array.isArray(result.skills) ? result.skills.filter(name => typeof name === 'string') : []
   const defaultModel = typeof result.defaultModel === 'string' && ids.includes(result.defaultModel) ? result.defaultModel : undefined
-  return { ids: ids as string[], skills, defaultModel, thought: result.thought, compact: result.compact }
+  return { ids: ids as string[], skills, defaultModel, thought: result.thought, compact: result.compact, requiresControlUpdate: result.requiresControlUpdate }
 }
 
 export function takeQueuedMessage(id: string, removeQueued: string) {

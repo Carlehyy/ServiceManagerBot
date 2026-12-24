@@ -139,6 +139,16 @@ function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; 
   </Bubble>
 }
 
+function replyDuration(ms?: number) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return
+  if (ms < 1000) return '不到 1 秒'
+  if (ms < 60_000) return Math.floor(ms / 1000) + ' 秒'
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 60) return minutes + ' 分'
+  const hours = Math.floor(minutes / 60) + ' 小时'
+  return minutes % 60 ? hours + ' ' + (minutes % 60) + ' 分' : hours
+}
+
 function messageTime(seconds: number) {
   const date = new Date(seconds * 1000)
   return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
@@ -185,7 +195,7 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
   const stopped = message.status === 'interrupted'
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
   const shown = useReplyText(message, latest && !waiting, fresh)
-  const elapsed = message.elapsedMs === undefined ? undefined : Math.round(message.elapsedMs / 1000)
+  const elapsed = replyDuration(message.elapsedMs)
   const showFooter = message.status !== 'running' && shown === message.text
   return <>
     <Message align={mine ? 'end' : 'start'}>
@@ -203,7 +213,7 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
         </> : <>
           {answered.length > 0 && <AnsweredAsks asks={answered} />}
           {message.status === 'complete' && elapsed !== undefined && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-            <Clock className="size-3" />用时 {Math.floor(elapsed / 60)} 分 {elapsed % 60} 秒
+            <Clock className="size-3" />用时 {elapsed}
           </span>}
           <EmployeeSteps message={message} />
           <AssistantBody message={{ ...message, text: shown }} waiting={waiting} />
