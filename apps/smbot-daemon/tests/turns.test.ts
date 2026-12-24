@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, it, vi } from "vitest"
@@ -116,7 +117,7 @@ it("resends until acknowledged, never reexecutes, loads the original thread afte
     ])
   } finally {
     runner.close()
-    rmSync(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }, 15000)
 
@@ -162,7 +163,7 @@ it("limits concurrent work, rejects forged cancels and keeps the partial reply i
     expect(runner.running).toBe(0)
   } finally {
     runner.close()
-    rmSync(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -259,7 +260,7 @@ it("pins ZCode backends across restarts, serializes competing alias writers and 
   } finally {
     runner.close()
     vi.unstubAllEnvs()
-    rmSync(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }, 15000)
 
@@ -302,7 +303,7 @@ it.each([
     expect(readFileSync(join(home, "calls"), "utf8").match(/session\/new/g)).toHaveLength(1)
   } finally {
     runner.close()
-    rmSync(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -350,6 +351,6 @@ it("isolates and cleans DeepSeek probe storage without changing the regular laun
   } finally {
     vi.unstubAllEnvs()
     manager.closeAll("stop")
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

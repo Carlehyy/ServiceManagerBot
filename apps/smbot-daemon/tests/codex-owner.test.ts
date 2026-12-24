@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it, expect, vi } from "vitest"
@@ -93,9 +94,9 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
     home,
     file,
     calls,
-    done() {
+    async done() {
       runner.close()
-      rmSync(home, { force: true, recursive: true })
+      await rm(home, { force: true, recursive: true, maxRetries: 10, retryDelay: 50 })
     },
   }
 }
@@ -126,7 +127,7 @@ it("grants only a locally pinned owner's Codex thread, even with forged owner me
     expect((await t.run(mine)).error).toBe("codex_mode_unavailable")
     expect(t.calls().filter((c) => c.method === "session/prompt")).toHaveLength(batch.length + 1)
   } finally {
-    t.done()
+    await t.done()
   }
 }, 12000)
 
@@ -137,7 +138,7 @@ it("blocks prompts when the adapter does not confirm full access", async () => {
     expect((await t.run(t.start())).error).toBe("codex_mode_unavailable")
     expect(t.calls().some((x) => x.method === "session/prompt")).toBe(false)
   } finally {
-    t.done()
+    await t.done()
   }
 })
 
@@ -163,7 +164,7 @@ it("retries only the same Codex session/load, never a prompt or a cancelled requ
     expect(t.calls().filter((c) => c.method === "session/new")).toHaveLength(1)
     expect(t.calls().filter((c) => c.method === "session/prompt")).toHaveLength(3)
   } finally {
-    t.done()
+    await t.done()
   }
 }, 12000)
 
@@ -205,7 +206,7 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
     expect(close).toHaveBeenCalledOnce()
     expect(added).toEqual([{ threadId: session, clientUserMessageId: result.id, input: [{ type: "text", text: mine.text }] }])
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
-  } finally { t.done() }
+  } finally { await t.done() }
 }, 12500)
 
 it("platform-first opens a durable thread before sending, then reuses it without an ACP writer", async () => {
@@ -250,5 +251,5 @@ it("platform-first opens a durable thread before sending, then reuses it without
     writeFileSync(t.file, "invalid")
     expect((await t.run(first)).error).toBe("codex_mode_unavailable")
     expect(open).toHaveBeenCalledTimes(2)
-  } finally { t.done() }
+  } finally { await t.done() }
 })

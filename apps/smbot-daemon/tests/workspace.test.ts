@@ -18,7 +18,7 @@ it("附件按偏移分块传输，可下载且不能覆盖、越级或跟随链�
     expect((await workspaceRpc({ ...args, action: "list", path: "" })).entries).toEqual([{ name: "附件", directory: true }])
     writeFileSync(join(root, "test"), "data")
     linkSync(join(root, "test"), join(root, "hard"))
-    if (process.platform !== "win32") symlinkSync(tmpdir(), join(root, "outside"))
+    symlinkSync(tmpdir(), join(root, "outside"), process.platform === "win32" ? "junction" : "dir")
     expect((await workspaceRpc({ ...args, action: "list", path: "" })).entries).toEqual([{ name: "附件", directory: true }])
     for (const invalid of ["../", "/etc", "hard", "outside", "a\\b"]) {
       await expect(workspaceRpc({ ...args, action: "read", path: invalid })).rejects.toThrow()

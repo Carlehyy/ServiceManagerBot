@@ -18,7 +18,8 @@
  * - 同一角色多会话话题：同角色不同人互不串；同用户话题切回（含切 main）保留上下文；
  *   /新话题 轮换满清掉被覆盖旧槽；session_topic_max 运行时与配置一致；/会话列表 只见本人话题。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -426,7 +427,7 @@ afterEach(async () => {
     })
     await until(allExited, "假 Agent 进程全部退出", 10_000).catch(() => undefined)
     // 进程写下退出记录后还要片刻才真正结束（期间工作目录仍被占用），删除失败时自动重试。
-    rmSync(w.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await rm(w.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 })
 
