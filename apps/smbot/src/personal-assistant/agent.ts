@@ -193,6 +193,7 @@ type Turn = {
   delegates: Delegate[]
   model: Choice
   fallback?: Choice
+  simulateRateLimit?: boolean
   switched?: (label: string) => void
   memory: string
   history: { role: string; text: string }[]
@@ -340,9 +341,13 @@ export async function respond(turn: Turn) {
       const { p, m } = active
       const body = JSON.parse(event.body)
       if (body.model !== m.name) throw Error("invalid_model")
-      const result = turn.previewFetch
-        ? await turn.previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
-        : await requestModelStream({ ...p, model: m.name, apiMode: m.apiMode }, body, signal)
+      // Exercise the normal failover branch. Only replace the first primary
+      // response in this request; never alter a provider, token or retry policy.
+      const result = turn.simulateRateLimit && rounds === 1 && active === turn.model
+        ? new Response(null, { status: 429 })
+        : turn.previewFetch
+          ? await turn.previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
+          : await requestModelStream({ ...p, model: m.name, apiMode: m.apiMode }, body, signal)
       check()
       if ([408, 429, 500, 502, 503, 504].includes(result.status)) {
         if (active !== turn.model) throw new TurnError("主用和备用模型暂时都不可用，请稍后重试。")
@@ -390,6 +395,7 @@ export async function respond(turn: Turn) {
   const text = plan ? "请核对以下 " + plan.steps.length + " 项变更，确认前不会写入。\n" + preview(plan) : response.text
   return {
     text,
+    primaryLabel: turn.model.label,
     fallbackLabel: active === turn.model ? undefined : active.label,
     calls,
     plan,

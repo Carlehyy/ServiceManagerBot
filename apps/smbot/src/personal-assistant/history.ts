@@ -11,6 +11,7 @@ const message = z.strictObject({
   text: z.string().max(16384),
   requestId: z.uuid().optional(),
   fallbackLabel: z.string().max(512).optional(),
+  drill: z.strictObject({ simulated: z.boolean(), primary: z.string().max(512) }).optional(),
   calls: z.array(z.string().max(64)).max(48).optional(),
   preference: z.boolean().optional(),
   executor: z.strictObject({ name: z.string().min(1).max(512), shared: z.boolean() }).optional(),

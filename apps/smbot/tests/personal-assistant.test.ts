@@ -609,6 +609,51 @@ it("resumes a rate-limited tool loop without rerunning the tool, changing the pr
   expect((await post({ ...choose, revision: latest.revision })).json().fallback).toBeUndefined()
 }, 20000)
 
+it("limits a 429 drill to the first request of a new read-only room and proves primary recovery", async () => {
+  const initial = (await openSpace()).json()
+  const choose = { action: "choose", model: initial.model, modelRevision: initial.modelRevision }
+  const options = { requestId: randomUUID(), readOnly: true, simulateRateLimit: true, text: "限流演练 · 15 加 8" }
+  transport.mockClear()
+  expect((await post({ ...send(initial), ...options })).statusCode).toBe(422)
+  const s = (await post({ ...choose, revision: initial.revision, fallback: initial.models[1].id })).json()
+  const payload = { ...send(s), ...options }
+  for (const invalid of [{ readOnly: false }, { requestId: undefined }, { room: s.main }, { file: "数据.csv" }])
+    expect((await post({ ...payload, ...invalid })).statusCode).toBe(422)
+  expect((await post({ ...payload, installationId: randomUUID() })).statusCode).toBe(404)
+  expect((await post({ ...payload, username: "t00900012" })).statusCode).toBe(403)
+  expect(transport).not.toHaveBeenCalled()
+  const before = (await activityOf(owner)).counts.at(-1)
+  const first = (await post(payload)).json()
+  const r = first.rooms[0]
+  expect(r.messages[1]).toMatchObject({
+    drill: { simulated: true, primary: s.models[0].label }, fallbackLabel: s.models[1].label, calls: [],
+  })
+  expect((await post(payload)).json().rooms[0]).toEqual(r)
+  expect(transport).toHaveBeenCalledTimes(1)
+  const sent = (i: number) => JSON.parse(String(transport.mock.calls[i]![1]!.body))
+  expect(sent(0).model).toBe("离线备用")
+  expect(sent(0).tools ?? []).toHaveLength(0)
+  expect((await activityOf(owner)).counts.at(-1)).toBe(before + 1)
+  const next = { ...send(first), room: r.id, readOnly: true, requestId: randomUUID(), text: "再减去 3" }
+  const second = (await post(next)).json()
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(sent(1).model).toBe("离线演示")
+  expect(JSON.stringify(sent(1).messages)).toContain(options.text)
+  expect(second.model).toBe(s.model)
+  expect(second.fallback).toBe(s.fallback)
+  const messages = (await openSpace()).json().rooms[0].messages
+  expect(messages[3].drill).toEqual({ simulated: false, primary: s.models[0].label })
+  expect(messages[3].fallbackLabel).toBeUndefined()
+  expect((await activityOf(owner)).counts.at(-1)).toBe(before + 2)
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  const failed = await post({ ...payload, revision: second.revision, requestId: randomUUID() })
+  expect(failed.statusCode).toBe(422)
+  const latest = (await openSpace()).json()
+  expect(latest.rooms[0].messages.at(-1).drill).toBeUndefined()
+  expect((await activityOf(owner)).counts.at(-1)).toBe(before + 2)
+  expect((await post({ ...choose, revision: latest.revision })).statusCode).toBe(200)
+}, 20000)
+
 it("rebuilds the inference request for another protocol and stops a switched run without retry", async () => {
   const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
   const config = documentSchema.parse(storage.read(ownerId))

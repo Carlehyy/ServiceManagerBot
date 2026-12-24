@@ -77,6 +77,7 @@ const command = z.discriminatedUnion("action", [
     ...mutation,
     action: z.literal("send"),
     requestId: z.uuid().optional(),
+    simulateRateLimit: z.literal(true).optional(),
     installationId: z.uuid().optional(),
     readOnly: z.boolean().optional(),
     room: z.uuid().optional(),
@@ -460,6 +461,12 @@ export function registerAssistant(
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
           if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
             return conflict()
+          const isolated = cmd.readOnly && !cmd.file && !selected
+          if (cmd.simulateRateLimit && (!isolated || !cmd.requestId || cmd.room || !fallback))
+            return deny(422, "请配置备用模型后，在无附件、无插件的新只读对话中发起限流演练。")
+          // The ordinary next turn gets a receipt only. Its routing and context
+          // are unaffected by the previous request's simulated status.
+          const followUp = isolated && existing?.messages.length === 2 && existing.messages[1]?.drill?.simulated
           const current: z.infer<typeof room> = existing ?? {
             id: randomUUID(),
             title: cmd.text.slice(0, 48),
@@ -492,7 +499,7 @@ export function registerAssistant(
                 if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
               }
               check()
-              if (!file) {
+              if (!file && !cmd.simulateRateLimit) {
                 await connect(state, signal, check, current.id, undefined, requestId)
                 if (!selected && current.messages.length) providers.push(history.search(current))
               }
@@ -500,14 +507,15 @@ export function registerAssistant(
                 explicit: !!selected,
                 httpAliases: snapshot?.extensions.httpAliases,
                 providers,
-                delegates: file || selected ? [] : roster(),
-                skills: file ? [] : skills(state),
+                delegates: file || selected || cmd.simulateRateLimit ? [] : roster(),
+                skills: file || cmd.simulateRateLimit ? [] : skills(state),
                 readOnly: !!cmd.readOnly,
                 summary: current.summary ?? "",
                 model,
                 fallback,
+                simulateRateLimit: cmd.simulateRateLimit,
                 switched: (label) => switched.set(id, label),
-                memory: state.memory,
+                memory: cmd.simulateRateLimit ? "" : state.memory,
                 history: current.messages,
                 text: cmd.text,
                 file,
@@ -516,6 +524,8 @@ export function registerAssistant(
                 previewFetch,
               })
               check()
+              if (cmd.simulateRateLimit && !result.fallbackLabel)
+                throw new TurnError("本轮未完成模型演练，请用简单的只读问题重试。")
               if (result.generated) {
                 if (occupied(result.generated.name)) throw new TurnError("生成的文件重名，请指定新文件名")
                 state.files.push(result.generated)
@@ -528,6 +538,8 @@ export function registerAssistant(
                 role: "assistant" as const,
                 requestId,
                 calls: result.calls,
+                drill: (cmd.simulateRateLimit || followUp) && result.primaryLabel
+                  ? { simulated: !!cmd.simulateRateLimit, primary: result.primaryLabel } : undefined,
                 fallbackLabel: result.fallbackLabel,
                 preference: result.plan?.provider === "memory" || undefined,
                 text: target ? "尚未确认委派结果，请先核实执行情况。" : result.text,

@@ -589,6 +589,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
                 {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
+                {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
+                  {m.drill.simulated ? '限流演练 · 模拟 ' + m.drill.primary + ' 返回 HTTP 429'
+                    : m.fallbackLabel ? '恢复验证 · 主模型暂不可用' : '恢复验证 · 主模型已回复 · ' + m.drill.primary}
+                </span>}
                 {m.fallbackLabel && <span className="text-xs wrap-anywhere text-muted-foreground">本轮已切换至 {m.fallbackLabel}</span>}
               </Bubble>
             </Message>)}

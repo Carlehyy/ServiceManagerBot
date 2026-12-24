@@ -9,6 +9,7 @@ export type AssistantMessage = {
   requestId?:string
   text: string
   fallbackLabel?: string
+  drill?: { simulated: boolean; primary: string }
   executor?: { name: string; shared: boolean }
   usage?: { input: number; cached: number }
 }
