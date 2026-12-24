@@ -570,7 +570,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
           <ConversationList rooms={space.rooms} main={space.main} room={room} busy={busy}
-            select={select} removeAction={id => <Remove title="对话" busy={busy} remove={() => void submit('forget', { room: id })} />} />
+            select={select} forget={id => void submit('forget', { room: id })} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
@@ -651,7 +651,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 {readOnly && <Badge variant="outline">临时只读</Badge>}
                 <AssistantContext summary={current?.summary} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
-                {running ? <Button type="button" size="icon-sm" variant="outline" aria-label="停止" onClick={() => void stop()}><Square /></Button>
+                {running ? <InputGroupButton type="button" size="icon-sm" variant="default" aria-label="停止" title="停止生成"
+                  className="relative" onClick={() => void stop()}>
+                  <Spinner aria-hidden="true" className="absolute size-6 motion-reduce:animate-none" />
+                  <Square aria-hidden="true" className="scale-50 fill-current" />
+                </InputGroupButton>
                   : <InputGroupButton type="button" variant="default" size="icon-sm" aria-label="发送"
                     aria-disabled={busy || !draft.trim() || !space.model} onClick={send}><ArrowUp /></InputGroupButton>}
               </InputGroupAddon>

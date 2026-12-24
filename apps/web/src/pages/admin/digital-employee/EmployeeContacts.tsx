@@ -1,5 +1,6 @@
 import { island } from '@/lib/island'
-import { AgentMenu, RowMenu } from './EmployeeMenu'
+import { RowMenu } from '@/components/row-menu'
+import { AgentMenu } from './EmployeeMenu'
 import { exportConversation, formats } from './employeeExport'
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { useEffect, useMemo, useState } from 'react'

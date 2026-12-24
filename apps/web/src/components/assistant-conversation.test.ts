@@ -23,14 +23,16 @@ describe('超级助理对话', () => {
     expect(body('user')).not.toMatch(/<h2|<table|<script/)
   })
 
-  it('主会话只展示一次，最近对话高亮当前项并展示最后回复的简短摘要', () => {
+  it('主会话置顶，当前项展示最新摘要，每个会话都提供菜单且不平铺删除按钮', () => {
     const rooms: Conversation[] = [
       { id: 'current', title: '交付清单', messages: [{ role: 'user', text: '旧消息' }, { role: 'assistant', text: '## 结论\n**已交付**' }] },
       { id: 'main', title: '固定对话', messages: [] },
     ]
     const html = renderToStaticMarkup(createElement(SidebarProvider, null, createElement(ConversationList, {
-      rooms, room: 'current', main: 'main', busy: false, select: () => {}, removeAction: () => null,
+      rooms, room: 'current', main: 'main', busy: false, select: () => {}, forget: () => {},
     })))
+    expect(html).not.toContain('删除对话')
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(2)
     expect(html.indexOf('固定对话')).toBeLessThan(html.indexOf('交付清单'))
     expect(html.match(/aria-label="固定对话"/g)).toHaveLength(1)
     expect(html).toMatch(/aria-current="true"[^>]+aria-label="交付清单"/)

@@ -1,10 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Input } from '@/components/ui/input'
 import { Check, FolderInput, Mail, MoreHorizontal, Pencil, Pin, PinOff, Plus, Power, Trash2 } from 'lucide-react'
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, ContextMenuSeparator, ContextMenuCheckboxItem,
+import { RowMenu } from '@/components/row-menu'
+import { ContextMenuItem, ContextMenuSeparator, ContextMenuCheckboxItem,
   ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { Button } from '@/components/ui/button'
 import { botApi } from '@/lib/botApi'
@@ -12,26 +13,6 @@ import { api } from '@/lib/api'
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { AcpWorkspaceProvider, AssistantShortcut } from '../users/AcpWorkspacePanels'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
-
-export function RowMenu({ label, children, items }: { label: string; children: ReactNode; items: ReactNode }) {
-  const row = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
-  return <ContextMenu onOpenChange={setOpen}>
-    <ContextMenuTrigger asChild>
-      <div ref={row} data-highlighted={open || undefined} className="relative flex min-w-0 flex-1 items-center rounded-md data-highlighted:bg-accent data-highlighted:ring-1 data-highlighted:ring-inset data-highlighted:ring-ring"
-        onKeyDown={event => {
-          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
-          event.preventDefault()
-          const box = event.currentTarget.getBoundingClientRect()
-          event.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.bottom }))
-        }}>{children}</div>
-    </ContextMenuTrigger>
-    <ContextMenuContent aria-label={label} onCloseAutoFocus={event => {
-      event.preventDefault()
-      if (!document.activeElement?.closest('[role=dialog] input, [role=alertdialog]')) row.current?.querySelector('button')?.focus()
-    }}>{items}</ContextMenuContent>
-  </ContextMenu>
-}
 
 type Action = 'enable' | 'disable' | 'edit' | 'delete' | 'create'
 export function AgentMenu({ agent, children, create, reload, target, groups = [] }: {
