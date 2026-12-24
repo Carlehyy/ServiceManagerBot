@@ -52,7 +52,7 @@ describe('账户菜单', () => {
   it('意见反馈排在修改密码之后、退出登录之前，管理员与普通用户都看得到', () => {
     for (const role of ['admin', 'user'] as const) {
       const out = html(role)
-      const items = ['用户信息', '修改密码', '意见反馈', '灵动岛', '退出登录'].map(label => out.indexOf(label))
+      const items = ['用户信息', '修改密码', '意见反馈', '灵动岛屿', '退出登录'].map(label => out.indexOf(label))
       for (const index of items) expect(index).toBeGreaterThan(-1)
       expect(items).toEqual([...items].sort((a, b) => a - b))
       expect(out.indexOf('意见反馈')).toBeLessThan(out.indexOf('退出登录'))

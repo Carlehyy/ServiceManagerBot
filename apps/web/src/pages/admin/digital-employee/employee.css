@@ -91,31 +91,31 @@
   background: var(--muted-foreground);
   transform-origin: left;
   opacity: .58;
-  transition: transform 150ms ease-out, opacity 150ms ease-out;
+  transition: transform 150ms cubic-bezier(.22,1,.36,1), opacity 150ms cubic-bezier(.22,1,.36,1);
 }
-.employee-outline [aria-current="location"] > .employee-tick {
-  opacity: .95;
-  background: var(--primary);
-}
-.employee-outline :is(button:hover + button + button, button:has(+ button + button:hover)) > .employee-tick {
+.employee-outline :where(button:hover + button + button, button:has(+ button + button:hover)) > .employee-tick {
   transform: scaleX(var(--tick-scale, 1.25));
   opacity: .72;
 }
-.employee-outline :is(button:hover + button, button:has(+ button:hover)) > .employee-tick {
+.employee-outline :where(button:hover + button, button:has(+ button:hover)) > .employee-tick {
   transform: scaleX(var(--tick-scale, 1.7));
   opacity: .86;
 }
+.employee-outline [aria-current="location"] > .employee-tick,
 .employee-outline button:is(:hover,:focus-visible) > .employee-tick {
-  transform: scaleX(var(--tick-scale, 2.6));
+  transform: scaleX(2.15);
   opacity: 1;
-  background: var(--foreground);
+  background: var(--ring);
+}
+.employee-outline button:is(:hover,:focus-visible) > .employee-tick {
+  transform: scaleX(2.55);
 }
 .employee-question-preview {
   width: min(18rem, 75vw);
   padding: .75rem;
-  background: var(--card);
-  color: var(--foreground);
-  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--accent-foreground);
+  border: 1px solid color-mix(in srgb, var(--ring) 36%, var(--border));
   box-shadow: var(--shadow-md);
 }
 .employee-question-preview > span:has(> svg) { visibility: hidden; }

@@ -433,7 +433,7 @@ describe('应用外壳', () => {
     expect(menus).toHaveLength(3)
     for (const menu of menus) expect(menu[1]).toContain('gap-1')
     // 主题切换在顶栏右侧，账户操作在账户菜单里：都不直接出现在侧栏的静态结构中。
-    for (const elsewhere of ['外观主题', 'aria-label="切换主题"', '修改密码', '退出登录']) expect(html).not.toContain(elsewhere)
+    for (const elsewhere of ['外观主题', 'aria-label="换主题"', '修改密码', '退出登录']) expect(html).not.toContain(elsewhere)
   })
 
   it('两个工作区之间不设切换入口：平台侧栏没有账号管理，管理员侧栏没有返回平台入口', () => {
@@ -569,7 +569,7 @@ describe('应用外壳', () => {
       createElement(WorkspaceHeader, { route }, tools)
     ))
     const html = header('/map', createElement(ThemeToggle, { labeled: true }))
-    expect(html).toContain('切换主题</button>')
+    expect(html).toContain('换主题</button>')
     const at = (marker: string) => html.indexOf(marker)
     expect(at('aria-label="打开导航"')).toBeLessThan(at('aria-label="面包屑"'))
     expect(html).toContain('平台工作区')
@@ -580,14 +580,14 @@ describe('应用外壳', () => {
     // 主题切换是顶栏的最后一个控件：它的右边没有任何按钮。
     const buttons = html.match(/<button[^>]*>/g) ?? []
     expect(buttons.length).toBeGreaterThan(1)
-    expect(buttons.at(-1)).toContain('aria-label="切换主题"')
+    expect(buttons.at(-1)).toContain('aria-label="换主题"')
 
     // 管理员工作区没有搜索，主题切换仍是最右；面包屑换成「管理员工作区」。
     const admin = header('/admin/users', createElement(ThemeToggle))
     expect(admin).toContain('管理员工作区')
     expect(admin).not.toContain('平台工作区')
     expect(admin).not.toContain('搜索页面或功能')
-    expect(admin.match(/<button[^>]*>/g)?.at(-1)).toContain('aria-label="切换主题"')
+    expect(admin.match(/<button[^>]*>/g)?.at(-1)).toContain('aria-label="换主题"')
 
     // 管理员工作区的另一个页面同样归「管理员工作区」，页名跟着路由走。
     const feedback = header('/admin/feedback', createElement(ThemeToggle))

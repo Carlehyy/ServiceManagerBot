@@ -40,7 +40,7 @@ export function IslandDialog({ close, trigger }: { close: () => void; trigger: H
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto" onCloseAutoFocus={e => { e.preventDefault(); trigger?.focus() }}>
       <DialogHeader>
-        <DialogTitle>安装灵动岛</DialogTitle>
+        <DialogTitle>安装灵动岛屿</DialogTitle>
         <DialogDescription>双击胶囊或标题栏收放，拖到屏幕边缘可吸附。点击 × 只是隐藏，可从系统托盘或菜单栏恢复。</DialogDescription>
       </DialogHeader>
       <Select value={target} onValueChange={value => { setCommand(null); select(value) }}>

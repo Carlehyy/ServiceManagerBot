@@ -184,29 +184,25 @@
     --invert-foreground: var(--color-zinc-50);
 }
 
-/* 活力橙用于标识与交互提示，承载白字的实色操作使用深一阶。 */
-:root, [data-swatch="orange"] { --skin-solid: #bf4900; --skin-mark: #f97316; }
-:root[data-skin="red"], [data-swatch="red"] { --skin-solid: #d83434; --skin-mark: #e44343; }
-:root[data-skin="blue"], [data-swatch="blue"] {
-    --skin-solid: color-mix(in srgb, var(--blue-9) 81%, black);
-    --skin-mark: var(--blue-9);
-}
-:root[data-skin="teal"], [data-swatch="teal"] {
-    --skin-solid: color-mix(in srgb, var(--teal-9) 73%, black);
-    --skin-mark: var(--teal-9);
-}
-:root[data-skin="violet"], [data-swatch="violet"] {
-    --skin-solid: color-mix(in srgb, var(--violet-9) 96%, black);
-    --skin-mark: var(--violet-9);
-}
+/* 实色用于白字按钮，标记色用于配色色点和浅色强调背景。 */
+:root, [data-swatch="orange"] { --skin-solid: #ae4008; --skin-mark: #de590c; }
+:root[data-skin="red"], [data-swatch="red"] { --skin-solid: #bf242b; --skin-mark: #d32e36; }
+:root[data-skin="blue"], [data-swatch="blue"] { --skin-solid: #1858b8; --skin-mark: #206ddb; }
+:root[data-skin="teal"], [data-swatch="teal"] { --skin-solid: #006b68; --skin-mark: #008985; }
+:root[data-skin="violet"], [data-swatch="violet"] { --skin-solid: #6639b8; --skin-mark: #7950ce; }
+:root[data-skin="green"], [data-swatch="green"] { --skin-solid: #216732; --skin-mark: #308641; }
+:root[data-skin="rose"], [data-swatch="rose"] { --skin-solid: #b01e61; --skin-mark: #d33279; }
+:root[data-skin="amber"], [data-swatch="amber"] { --skin-solid: #8b5a02; --skin-mark: #ba7b06; }
+:root[data-skin="slate"], [data-swatch="slate"] { --skin-solid: #404d60; --skin-mark: #566580; }
 [data-swatch] { color: var(--skin-mark); }
+:root.dark [data-swatch] { color: color-mix(in srgb, var(--skin-mark) 80%, white); }
 
 :root {
     --primary: var(--skin-solid);
     --primary-hover: color-mix(in srgb, var(--primary) 88%, black);
     --primary-foreground: #fff;
     --ring: var(--primary);
-    --accent: color-mix(in srgb, var(--skin-mark) 12%, var(--card));
+    --accent: color-mix(in srgb, var(--skin-mark) 15%, var(--card));
     --accent-foreground: color-mix(in srgb, var(--primary) 78%, black);
     --sidebar-primary: var(--primary);
     --sidebar-primary-foreground: var(--primary-foreground);
@@ -523,7 +519,7 @@ body.island-folded [data-sonner-toaster] { display: none; }
 }
 @keyframes island-reveal { from { opacity: 0; transform: translateY(-4px); } }
 .island-content > main { min-height: 100%; background: transparent; }
-.island-content > main > div:has([aria-label="切换主题"]) { display: none; }
+.island-content > main > div:has([aria-label="换主题"]) { display: none; }
 .island-content .employee-desk,
 .island-content .employee-desk > div > .bg-card,
 .island-content .employee-desk > div > .bg-background,
@@ -692,7 +688,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   .signin-art {height:110%;}
   .signin-panel {padding-block:1.5rem 3rem;align-items:start;}
   .signin-panel h1 {font-size:1.5rem;margin-top:1.25rem;}
-  .signin [aria-label="切换主题"] {background:var(--card);}
+  .signin [aria-label="换主题"] {background:var(--card);}
 }
 .island-content .signin {
   grid-template: auto / minmax(0, 1fr);

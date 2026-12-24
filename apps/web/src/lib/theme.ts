@@ -2,9 +2,9 @@
 export const THEME_STORAGE_KEY = 'smbot-theme'
 
 export const THEME_OPTIONS = [
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色系' },
+  { value: 'dark', label: '深色系' },
+  { value: 'system', label: '随系统' },
 ] as const
 
 export type ThemePreference = (typeof THEME_OPTIONS)[number]['value']
@@ -23,9 +23,13 @@ export const SKIN_STORAGE_KEY = 'smbot-skin'
 export const SKIN_OPTIONS = [
   { value: 'orange', label: '活力橙' },
   { value: 'red', label: '品牌红' },
-  { value: 'blue', label: '海蓝' },
-  { value: 'teal', label: '青绿' },
+  { value: 'blue', label: '海洋蓝' },
+  { value: 'teal', label: '孔雀青' },
   { value: 'violet', label: '紫罗兰' },
+  { value: 'green', label: '松林绿' },
+  { value: 'rose', label: '玫瑰粉' },
+  { value: 'amber', label: '琥珀金' },
+  { value: 'slate', label: '石墨灰' },
 ] as const
 
 export type Skin = (typeof SKIN_OPTIONS)[number]['value']

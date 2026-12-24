@@ -70,6 +70,12 @@ describe('皮肤首屏与后续切换', () => {
     }
   })
 
+  it('模式与配色名统一三字，所有皮肤均可独立选择', () => {
+    expect(new Set(SKIN_OPTIONS.map(item => item.value)).size).toBe(SKIN_OPTIONS.length)
+    for (const option of [...THEME_OPTIONS, ...SKIN_OPTIONS]) expect(Array.from(option.label)).toHaveLength(3)
+    for (const { value } of SKIN_OPTIONS) expect(resolveSkin(value)).toBe(value)
+  })
+
   it('升级后保留旧版显式选择的品牌红与深色', () => {
     expect(runInlineScript('dark', false, 'red')).toEqual({ dark: true, skin: 'red' })
   })

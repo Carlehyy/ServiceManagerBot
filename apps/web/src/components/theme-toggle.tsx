@@ -33,20 +33,20 @@ export function ThemeToggle({ className, labeled = false }: { className?: string
           variant="ghost"
           size={labeled ? 'sm' : 'icon'}
           className={cn('relative', className)}
-          aria-label="切换主题"
-          title="切换主题"
+          aria-label="换主题"
+          title="换主题"
         >
           <span className="relative inline-flex" data-icon={labeled ? 'inline-start' : undefined} aria-hidden>
             <SunIcon className="scale-100 rotate-0 opacity-100 transition-[transform,opacity] duration-200 dark:-rotate-90 dark:scale-75 dark:opacity-0" />
             <MoonIcon className="absolute scale-75 rotate-90 opacity-0 transition-[transform,opacity] duration-200 dark:scale-100 dark:rotate-0 dark:opacity-100" />
           </span>
-          {labeled && '切换主题'}
+          {labeled && '换主题'}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="bottom" className="min-w-44">
-        <DropdownMenuLabel>明暗模式</DropdownMenuLabel>
+        <DropdownMenuLabel>选模式</DropdownMenuLabel>
         <DropdownMenuRadioGroup
-          aria-label="明暗模式"
+          aria-label="选模式"
           value={theme}
           onValueChange={(value) => setTheme(value as ThemePreference)}
         >
@@ -63,11 +63,11 @@ export function ThemeToggle({ className, labeled = false }: { className?: string
           </DropdownMenuGroup>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>配色皮肤</DropdownMenuLabel>
-        <DropdownMenuRadioGroup aria-label="配色皮肤" value={skin} onValueChange={setSkin}>
+        <DropdownMenuLabel>选配色</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="选配色" value={skin} onValueChange={setSkin}>
           {SKIN_OPTIONS.map(option => (
             <DropdownMenuRadioItem key={option.value} value={option.value}>
-              <CircleIcon aria-hidden data-swatch={option.value} className="fill-current" />
+              <CircleIcon aria-hidden data-swatch={option.value} className="size-5 fill-current" />
               {option.label}
             </DropdownMenuRadioItem>
           ))}

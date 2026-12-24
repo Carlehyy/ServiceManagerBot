@@ -29,7 +29,7 @@ export function QuestionRail({ messages, viewportRef }: {
     else if (message.role === 'assistant' && questions.length) questions[questions.length - 1].answer = message.text
   }
   const rail = useRef<HTMLElement>(null)
-  const [active, setActive] = useState(0)
+  const [active, setActive] = useState(() => questions.length - 1)
   useEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
@@ -55,7 +55,7 @@ export function QuestionRail({ messages, viewportRef }: {
       viewport.removeEventListener('scroll', update)
       observer.disconnect()
     }
-  }, [viewportRef, questions.length, questions[0]?.message.id])
+  }, [viewportRef, questions.length, questions[0]?.message.id, questions.at(-1)?.message.id])
   useEffect(() => {
     const nav = rail.current
     const tick = nav?.querySelector<HTMLElement>('[aria-current="location"]')

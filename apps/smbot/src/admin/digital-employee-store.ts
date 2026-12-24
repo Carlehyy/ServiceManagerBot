@@ -490,7 +490,14 @@ export class DigitalEmployeeStore {
       .all(conversationId, beforeMessageId, Math.max(1, Math.min(200, Math.floor(limit)))) as Array<Record<string, unknown>>).map(messageRow)
   }
 
-  /** 重命名会话：只改标题，不动更新时间与排序；会话不属于该成员时返回 null。 */
+  /** 二级菜单确认后一次写入模型、深度和用量，订阅者不会看到中间状态。 */
+  modelPreference(id: string, ownerId: number, model: string, thought: string) {
+    this.db.prepare(`UPDATE digital_employee_conversations SET model=?,thought=?,context_used=NULL,context_size=NULL
+      WHERE id=? AND owner_id=?`).run(model || null, thought || null, id, ownerId)
+    this.publish(ownerId)
+    return this.get(id, ownerId)
+  }
+
   preference(id: string, ownerId: number, field: "thought" | "model" | "archived" | "pinned", value: string | boolean) {
     const sql = field === "thought" ? "thought=?,context_used=NULL,context_size=NULL" : field === "model" ? "model=?,thought=NULL,context_used=NULL,context_size=NULL" : field === "pinned" ? "pinned=?" : "archived=?"
     this.db.prepare("UPDATE digital_employee_conversations SET " + sql + " WHERE id=? AND owner_id=?")
@@ -499,6 +506,7 @@ export class DigitalEmployeeStore {
     return this.get(id, ownerId)
   }
 
+  /** 重命名会话只改标题，不动更新时间与排序。 */
   rename(id: string, ownerId: number, title: string): EmployeeConversation | null {
     const result = this.db.prepare("UPDATE digital_employee_conversations SET title=?,auto_title_id=NULL WHERE id=? AND owner_id=?").run(title, id, ownerId)
     if (result.changes) this.publish(ownerId)

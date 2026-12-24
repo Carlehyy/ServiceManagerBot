@@ -87,11 +87,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     query.addEventListener('change', resize)
     return () => query.removeEventListener('change', resize)
   }, [])
-  const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string } | { thought: string }) => {
+  const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string; thought: string }) => {
     try {
       const result = await api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
       workspace.saveConversation(result.conversation)
-      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'thought' in patch ? '思考深度已更新' : 'model' in patch ? '当前会话模型已更新' : patch.archived ? '会话已归档' : '会话已恢复')
+      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '会话模型设置已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
@@ -254,13 +254,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
             })
           }}
           onDirectory={configAgent ? () => chooseDirectory(selectedConversation?.cwd ?? selectedAgent?.cwd ?? '') : undefined}
-          onThought={async thought => {
-            const id = selectedConversationId || (await stream.createConversation())?.id
-            if (id) await preference(id, { thought })
-          }}
-          onModel={async model => {
+          onModel={async (model, thought) => {
             const id = selectedConversationId ?? (await stream.createConversation())?.id
-            if (id) await preference(id, { model })
+            if (id) await preference(id, { model, thought })
           }}
           onCreate={() => { void stream.createConversation() }}
           onRetryReply={(text: string) => { void stream.sendMessage(text) }}

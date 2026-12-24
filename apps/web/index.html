@@ -13,7 +13,7 @@
           var dark = preference === 'dark' || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           document.documentElement.classList.toggle('dark', dark)
           var skin = localStorage.getItem('smbot-skin')
-          if (skin === 'red' || skin === 'blue' || skin === 'teal' || skin === 'violet') document.documentElement.dataset.skin = skin
+          if (['red', 'blue', 'teal', 'violet', 'green', 'rose', 'amber', 'slate'].includes(skin)) document.documentElement.dataset.skin = skin
         } catch (error) {}
       })()
     </script>

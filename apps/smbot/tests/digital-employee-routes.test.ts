@@ -1627,6 +1627,49 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("二级菜单只预览，确认后一次保存目标模型和档位，校验失败不改变原会话", async () => {
+    const create = (current: string) => Object.assign(new FakeConnection(), {
+      thought: { id: "effort", current, values: [current] }, initialModel: "demo/test",
+    })
+    const f = await start({ connections: [create("high"), create("light")] })
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      const models = AGENTS + "/" + f.agent.id + "/models"
+      await f.get(models)
+      expect((await f.patch(url, { thought: "high" })).statusCode).toBe(200)
+      const usage = { used: 39, size: 1000 }
+      f.store.usage(id, usage)
+      const before = f.store.get(id, OWNER.id)
+      const model = "demo/fast"
+      expect((await f.get(models + "?model=demo%2Ffast")).json().thought.values).toEqual(["light"])
+      expect(f.store.get(id, OWNER.id)).toEqual(before)
+      for (const patch of [{ model, thought: "high" }, { model, thought: "" }, { model: 3, thought: "light" }]) {
+        expect((await f.patch(url, patch)).statusCode).toBe(400)
+        expect(f.store.get(id, OWNER.id)).toEqual(before)
+      }
+      const patch = { model, thought: "light" }
+      expect((await f.patch(url, patch)).json().conversation).toMatchObject(patch)
+      expect(f.store.get(id, OWNER.id)?.usage).toBeUndefined()
+      f.store.usage(id, usage)
+      expect((await f.patch(url, patch)).json().conversation).toMatchObject({ ...patch, usage })
+      expect((await f.patch(url, { model: "", thought: "high" })).json().conversation.thought).toBe("high")
+      expect(f.store.get(id, OWNER.id)?.model).toBeUndefined()
+    } finally { await f.close() }
+  })
+
+  it("目标模型没有档位时可确认仅使用模型，清除上个模型的档位", async () => {
+    const f = await start({ connections: [new FakeConnection()] })
+    try {
+      const id = await f.createConversation()
+      f.store.preference(id, OWNER.id, "thought", "high")
+      const result = await f.patch(CONVERSATIONS + "/" + id, { model: "demo/fast", thought: "" })
+      expect(result.statusCode).toBe(200)
+      expect(f.store.get(id, OWNER.id)?.model).toBe("demo/fast")
+      expect(f.store.get(id, OWNER.id)?.thought).toBeUndefined()
+    } finally { await f.close() }
+  })
+
   it("不同模型单独探测和校验档位，没有上报时不能借用默认模型的档位", async () => {
     const base = { id: "effort", current: "high", values: ["low", "high"] }
     const fast = { id: "effort", current: "light", values: ["light"] }

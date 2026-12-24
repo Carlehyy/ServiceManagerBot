@@ -37,7 +37,7 @@
 | 文件 | 职责 |
 |---|---|
 | `DigitalEmployeePage.tsx` | 页面壳：组合下面三个 hook，桌面三栏与窄屏单栏切换，右侧标签按当前助手统计未归档会话，工作空间复用 EmployeeFiles 目录树，重命名 / 删除对话框的开关与提交 |
-| `useEmployeeCatalog.ts` | 当前助手的模型预取、超时和重试，提供模型、思考深度、压缩能力 |
+| `useEmployeeCatalog.ts` | 当前助手的模型预取、候选模型的独立探测、超时和重试，提供模型、思考深度、压缩能力 |
 | `EmployeeAvatar.tsx`、`EmployeeMenu.tsx` | 动态头像与上传、助手增改、个人偏好、移动到分组和行菜单 |
 | `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
@@ -150,7 +150,7 @@
 
 ## 工作区壳层与账户
 
-壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和切换主题。管理员顶栏仅提供切换主题。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
+壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「换主题」。管理员顶栏仅提供「换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
 
 账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。用户信息支持编辑显示名，保存后由后台持久化（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录名保留且继续作为登录标识；显示名默认取管理员录入的姓名，没有姓名时取登录账号。不提供头像上传。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 
@@ -164,7 +164,7 @@
 
 灵动岛的调色板只切换外观，齿轮菜单提供检查更新、关于和退出登录。桌面托盘和齿轮菜单共用 IslandUpdateDialog，关于窗口与更新操作分开。桌面主进程负责检查、校验、安装与重启，网页仅展示状态和发送操作。助手思考时禁用立即重启。
 
-账户菜单的「意见反馈」与「退出登录」之间是「灵动岛」，两种角色都能打开 `components/IslandDialog.tsx` 复制安装命令。桌面程序在 `apps/island/`，只有平台成员可使用数字员工。桌面壳 `IslandDesk.tsx` 管理拖动定位、贴边样式、缩放手势、双击收放、助手状态轮播、托盘隐藏入口和独立皮肤，复用 `DigitalEmployeePage`，不另存助手或对话。事件读取由 `lib/island.ts` 优先使用 WebSocket，服务端 `http/island.ts` 每帧复用数字员工事件路由授权。
+账户菜单的「意见反馈」与「退出登录」之间是「灵动岛屿」，两种角色都能打开 `components/IslandDialog.tsx` 复制安装命令。桌面程序在 `apps/island/`，只有平台成员可使用数字员工。桌面壳 `IslandDesk.tsx` 管理拖动定位、贴边样式、缩放手势、双击收放、助手状态轮播、托盘隐藏入口和独立皮肤，复用 `DigitalEmployeePage`，不另存助手或对话。事件读取由 `lib/island.ts` 优先使用 WebSocket，服务端 `http/island.ts` 每帧复用数字员工事件路由授权。
 
 ### 意见反馈
 

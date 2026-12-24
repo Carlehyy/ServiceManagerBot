@@ -85,7 +85,7 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
         <DropdownMenuItem onSelect={() => {
           suppressNextMenuFocusRef.current = true
           onIsland(triggerRef.current)
-        }}><AudioLines />灵动岛</DropdownMenuItem>
+        }}><AudioLines />灵动岛屿</DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>

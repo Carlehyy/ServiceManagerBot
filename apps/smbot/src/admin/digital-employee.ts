@@ -526,25 +526,36 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       const model = conversation.model ?? agent.profile?.model
       if (body.thought !== undefined) {
-        if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string")
-          return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
-        if (body.thought) {
-          if (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(body.thought) || runtime.turns?.controls(agent) === false)
+        const choice = body.model ?? conversation.model ?? ""
+        if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
+            body.model === null || typeof choice !== "string" || (choice && !ACP_MODEL_ID.test(choice)))
+          return reply.code(400).send({ error: "请选择当前助手支持的模型和思考深度" })
+        const switching = choice !== (conversation.model ?? "")
+        if (body.thought || switching) {
+          if (body.thought && (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(body.thought) || runtime.turns?.controls(agent) === false))
             return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
-          // The menu can outlive the server cache. Refresh before saving and recheck after any probe.
-          const list = await modelCatalog(agent, model, reply)
+          // Only the target model can advertise its levels. Recheck the original selection after probing.
+          const target = choice || agent.profile.model
+          const list = await modelCatalog(agent, target, reply)
           if (!list) return
           const latest = conversationScope(req, reply, conversation.id)
           if (!latest) return
           if (!latest.usable || latest.agent.ownerId !== who.userId || latest.agent.fingerprint !== agent.fingerprint ||
               latest.conversation.model !== conversation.model || latest.conversation.thought !== conversation.thought ||
               activeRuns.has(conversation.id) || latest.conversation.status === "running" || latest.conversation.status === "waiting_input")
-            return reply.code(409).send({ error: "会话已变化，请重新选择思考深度" })
-          if (runtime.turns?.controls(agent) === false || !list.thought?.values.includes(body.thought))
+            return reply.code(409).send({ error: "会话已变化，请重新选择模型和思考深度" })
+          if (target && !list.ids.includes(target))
+            return reply.code(400).send({ error: "请选择当前助手提供的模型" })
+          const levels = runtime.turns?.controls(agent) === false ? undefined : list.thought
+          if (body.thought ? !levels?.values.includes(body.thought) : levels)
             return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
         }
-        if (body.thought === (conversation.thought ?? "")) return { conversation }
-        return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }
+        if (!switching && body.thought === (conversation.thought ?? "")) return { conversation }
+        if (switching) {
+          leases.get(conversation.id)?.connection.close()
+          leases.delete(conversation.id)
+        }
+        return { conversation: store.modelPreference(conversation.id, who.userId, choice, body.thought) }
       }
       const list = modelLists.get(modelKey(agent.id, model))
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||

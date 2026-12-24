@@ -444,8 +444,7 @@ interface ConversationViewProps {
   collapsed?: boolean
   onAttach?: (path: string) => void
   onDirectory?: () => void
-  onThought?: (value: string) => Promise<void>
-  onModel?: (model: string) => Promise<void>
+  onModel?: (model: string, thought: string) => Promise<void>
   onRestore?: () => void
   onBack?: () => void
   unreadMessageId?: string
@@ -471,7 +470,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onThought, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -700,7 +699,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         </DropdownMenu>}
         {!island && <>
           {canPick && <div className="min-w-0 overflow-hidden">
-            <ModelPicker onThought={onThought} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
             {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
@@ -836,7 +835,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
             <FolderOpen /><span className="truncate">{directory?.split(/[\\/]/).filter(Boolean).at(-1) || directory || '工作目录'}</span>
           </Button>}
           {island && canPick && <div className="min-w-0">
-            <ModelPicker onThought={onThought} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           <span className="flex-1" />
           {active && hasInput && <>
