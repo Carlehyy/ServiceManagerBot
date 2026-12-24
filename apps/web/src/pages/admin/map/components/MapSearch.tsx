@@ -2,7 +2,7 @@
  * 作战地图搜索浮层：输入关键词后按分区列出条目，点选结果交给页面滚动定位并高亮。
  * 输入框随浮层卸载而清空；输入法选词期间保留上一次结果，避免拼音字母造成结果跳动。
  */
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,10 +14,12 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { MapIdPrefix } from './bits'
 import { groupHits } from '../filter'
 import { MAP_ROWS, type MapRow } from '../tiles'
 
 export function MapSearch({ onPick, rows }: { onPick: (id: string) => void; rows: readonly MapRow[] }) {
+  const prefix = useContext(MapIdPrefix)
   const moduleTitles = new Map(rows.flatMap(row => row.lines.flat().flatMap(module =>
     module.tiles.map(tile => [tile.id, module.title] as const)
   )))
@@ -64,7 +66,7 @@ export function MapSearch({ onPick, rows }: { onPick: (id: string) => void; rows
         const id = picked.current
         if (id === null) return
         event.preventDefault()
-        document.getElementById(id)?.focus({ preventScroll: true })
+        document.getElementById(prefix + id)?.focus({ preventScroll: true })
         picked.current = null
       }}
     >

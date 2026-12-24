@@ -5,6 +5,7 @@ import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, ApiError } from '@/lib/api'
+import { cn } from '@/lib/utils'
 import type { TeamSettings } from '../../../../../smbot/src/admin/team-contract'
 
 const endpoint = '/api/admin/team'
@@ -19,7 +20,7 @@ export interface TeamFormProps {
 }
 
 /** 两个独立页面共享加载和并发保存逻辑，各自的表单和未发布文件只在当前页面保留。 */
-export default function TeamPage({ title, form: Form }: { title: string; form: ComponentType<TeamFormProps> }) {
+export default function TeamPage({ title, form: Form, wide }: { title: string; form: ComponentType<TeamFormProps>; wide?: boolean }) {
   const [saved, setSaved] = useState<TeamSettings>()
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
@@ -59,7 +60,7 @@ export default function TeamPage({ title, form: Form }: { title: string; form: C
     } finally { setBusy(false) }
   }
 
-  return <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
+  return <div className={cn('mx-auto flex w-full min-w-0 flex-col gap-4', wide ? 'max-w-[1180px]' : 'max-w-3xl')}>
     <h1 className="sr-only">{title}</h1>
     {failed ? <Alert variant="destructive"><AlertTitle>无法加载团队配置</AlertTitle>
       <AlertDescription><Button type="button" variant="outline" size="sm" onClick={reload}>重试</Button></AlertDescription>

@@ -1,9 +1,9 @@
-import type { CSSProperties } from 'react'
+import { useContext, type CSSProperties } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { moduleBasis, tileFlex } from '../tiles'
 import type { MapModule, MapRow, MapTile } from '../tiles'
-import { FLASH_CLASS } from './bits'
+import { FLASH_CLASS, MapIdPrefix } from './bits'
 
 /**
  * 地图的分区行：一行一个分区，左侧竖排的类别条，右侧淡底模块里平铺条目。
@@ -16,11 +16,12 @@ export function MapRows({ rows, active, flash, onOpen }: {
   flash: string | null
   onOpen: (id: string) => void
 }) {
+  const prefix = useContext(MapIdPrefix)
   return <div className="flex flex-col gap-3">
-    {rows.map(row => <section key={row.id} id={row.id} aria-labelledby={`${row.id}-title`}
+    {rows.map(row => <section key={row.id} id={prefix + row.id} aria-labelledby={`${prefix}${row.id}-title`}
       className={cn('flex scroll-mt-6 flex-col gap-2 rounded-md sm:flex-row sm:gap-2.5', flash === row.id && FLASH_CLASS)}
     >
-      <h2 id={`${row.id}-title`}
+      <h2 id={`${prefix}${row.id}-title`}
         className={cn('flex shrink-0 items-center justify-center rounded-md bg-accent px-3 py-2 text-base leading-6 font-semibold text-map-title [overflow-wrap:anywhere]',
           row.label.length <= 10 ? 'sm:w-12 sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]' : 'sm:w-36')}
       >{row.label}</h2>
@@ -40,8 +41,9 @@ function MapModuleItem({ module, active, flash, onOpen }: {
   flash: string | null
   onOpen: (id: string) => void
 }) {
+  const prefix = useContext(MapIdPrefix)
   const basis = moduleBasis(module)
-  return <div id={module.id}
+  return <div id={prefix + module.id}
     className={cn('flex min-w-0 flex-col gap-2 rounded-md bg-map-soft px-2.5 pt-2.5 pb-3 lg:[flex:var(--grow)_1_var(--basis)]', flash === module.id && FLASH_CLASS)}
     style={{ '--grow': basis, '--basis': `${basis}px` } as CSSProperties}
   >
@@ -72,9 +74,10 @@ function MapTileItem({ tile, active, flash, onOpen }: {
   flash: boolean
   onOpen: (id: string) => void
 }) {
+  const prefix = useContext(MapIdPrefix)
   const { grow, minWidth } = tileFlex(tile)
   const title = tile.hint ? `${tile.label}：${tile.hint}` : tile.label
-  return <Button id={tile.id} type="button" variant="link" title={title} aria-label={tile.label} aria-haspopup="dialog"
+  return <Button id={prefix + tile.id} type="button" variant="link" title={title} aria-label={tile.label} aria-haspopup="dialog"
     className={cn(TILE_SHAPE, TILE_LOOK, active && 'border-map-accent bg-map-accent text-map-accent-foreground hover:bg-map-accent hover:text-map-accent-foreground', flash && FLASH_CLASS)}
     style={{ flexGrow: grow, flexBasis: 'auto', minWidth: `min(100%, ${minWidth}px)` }} onClick={() => onOpen(tile.id)}
   >

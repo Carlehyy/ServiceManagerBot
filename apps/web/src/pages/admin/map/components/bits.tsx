@@ -1,9 +1,12 @@
-import { type ReactNode } from 'react'
+import { createContext, type ReactNode } from 'react'
 import { AppWindow, BookMarked, ExternalLink, FileText, FolderOpen, Info, Map as MapIcon, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { ResourceKind, SourceRef } from '../data/types'
 import { resourceHref, sourceLabel, type ResourceRef } from '../links'
+
+/** 管理页和预览可能同时展示相同条目。仅区分 DOM 标识，保留文件标识与成员书签。 */
+export const MapIdPrefix = createContext('')
 
 /** 深链落点的短暂高亮：地图主色描边，两秒左右消失。 */
 export const FLASH_CLASS = 'ring-2 ring-map-accent ring-offset-2 ring-offset-background'
