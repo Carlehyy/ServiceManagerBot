@@ -6,6 +6,7 @@ import { breakdown } from '../../../smbot/src/personal-assistant/context'
 
 export type AssistantMessage = {
   role: 'user' | 'assistant'
+  qrCode?:string
   requestId?:string
   text: string
   fallbackLabel?: string

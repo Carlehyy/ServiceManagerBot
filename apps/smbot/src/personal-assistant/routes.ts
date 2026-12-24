@@ -180,6 +180,7 @@ export function registerAssistant(
       if (!reading && !replay) busy.add(id)
       const history = new History(runtimeDataPath(baseDir, "personalAssistant", "isolated"), id)
       const providers: Provider[] = []
+      let qrCode: string | undefined
       let snapshot: ReturnType<NonNullable<Extensions["forMember"]>> | undefined
       try {
         let doc = read(id)
@@ -213,7 +214,7 @@ export function registerAssistant(
           const message = cmd.action === "send" ? cmd.text : undefined
           await connectExtensions(
             snapshot?.extensions ?? extensions,
-            { memberId: id, room: roomId, requestId, signal, check, binding, message },
+            { memberId: id, room: roomId, requestId, signal, check, binding, message, qrCode: (value) => { qrCode = value } },
             providers,
             only,
           )
@@ -540,6 +541,7 @@ export function registerAssistant(
                 calls: result.calls,
                 drill: (cmd.simulateRateLimit || followUp) && result.primaryLabel
                   ? { simulated: !!cmd.simulateRateLimit, primary: result.primaryLabel } : undefined,
+                qrCode,
                 fallbackLabel: result.fallbackLabel,
                 preference: result.plan?.provider === "memory" || undefined,
                 text: target ? "尚未确认委派结果，请先核实执行情况。" : result.text,

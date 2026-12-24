@@ -116,12 +116,12 @@ createElement(TestSection, testProps({
 createElement(McpSection, mcpProps(data))))
 
 describe('外部集成列表', () => {
-  it('首屏按真实布局铺两张卡片骨架，不渲染 Token 或面板', () => {
+  it('确定插件可用性前首屏不闪现个人连接或小鲁班', () => {
     const html = renderToStaticMarkup(createElement(IntegrationsPage))
     expect(html).toContain('外部集成')
-    expect(html).toContain('管理你自己的连接')
-    expect(html.match(/data-slot="skeleton"/g)).toHaveLength(8)
-    expect(html.match(/data-slot="card"/g)).toHaveLength(2)
+    expect(html).toContain('正在加载外部集成')
+    expect(html).not.toContain('小鲁班')
+    expect(html).not.toContain('data-slot="card"')
     expect(html).not.toContain('data-slot="frame"')
     expect(html).not.toContain('data-slot="table"')
     expect(html).not.toContain('type="password"')

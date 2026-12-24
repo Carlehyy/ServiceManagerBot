@@ -26,6 +26,7 @@ import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Alert, AlertDescription } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 
+import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
 import { PluginCall, Receipt, type Call } from './plugin-call'
 
@@ -588,6 +589,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 </div>}
                 {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+                {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
                 {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                 {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
                   {m.drill.simulated ? '限流演练 · 模拟 ' + m.drill.primary + ' 返回 HTTP 429'

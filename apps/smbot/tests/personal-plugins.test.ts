@@ -1,4 +1,5 @@
-import { expect, it } from "vitest"
+import { releases } from "../src/integrations/plugins/octop.js"
+import { expect, it, vi } from "vitest"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -85,11 +86,20 @@ function setup() {
     }
     return { item, me, doc, toggle, configure }
   }
-  async function turn(id: number, readOnly = false, source = store) {
+  async function turn(id: number, readOnly = false, source = store, message = "", qrCode?: (value: string) => void) {
     const snapshot = pluginExtensions(source).forMember!(id)
     const providers: Provider[] = []
     const signal = new AbortController().signal
-    await connectExtensions(snapshot.extensions, { memberId: id, signal, check: snapshot.check }, providers)
+    await connectExtensions(
+      snapshot.extensions,
+      {
+        memberId: id,
+        signal,
+        check: snapshot.check,
+        ...(message ? { message, qrCode, binding: "room" + id, room: randomUUID(), requestId: randomUUID() } : {}),
+      },
+      providers,
+    )
     const registry = new Registry(providers, snapshot.check, signal, readOnly)
     return {
       registry,
@@ -518,6 +528,141 @@ it("keeps an unquoted verbatim value and does not guess on conditional, ambiguou
       await two.close()
     }
   } finally {
+    f.close()
+  }
+})
+
+it("installs reviewed Octop adapters privately, binds requests to the current message and confirms one write", async () => {
+  const f = setup()
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    throw Error("unexpected request")
+  })
+  const a = f.identity(1),
+    b = f.identity(2)
+  const doc = f.store.read(a)
+  const sessions: Awaited<ReturnType<typeof f.turn>>[] = []
+  let qr = ""
+  async function connect(message: string, who = 1, readOnly = false) {
+    const t = await f.turn(who, readOnly, f.store, message, (s) => {
+      qr = s
+    })
+    sessions.push(t)
+    return t
+  }
+  try {
+    expect(doc.items).toEqual([])
+    for (const { manifest, digest } of releases) {
+      const market = manifest.id
+      expect(() => f.store.install(a, doc, { market, digest: "0".repeat(64) })).toThrow()
+      const id = f.store.install(a, doc, { market, digest })
+      const item = instance(doc, id)
+      expect(f.store.view(a, item)).toMatchObject({
+        enabled: false,
+        canEnable: true,
+        manifest: { kind: "octop", id: market },
+      })
+      expect(() => f.store.install(a, doc, { market, digest })).toThrow()
+      expect(() =>
+        f.store.config(a, doc, item, { selected: item.selected, credential: { replace: "unwanted" } }),
+      ).toThrow()
+    }
+    expect((await connect("热榜")).providers).toHaveLength(0)
+    for (const item of doc.items) f.store.toggle(a, doc, item, true)
+    expect(f.create().read(a).items).toHaveLength(5)
+    expect(f.store.read(b).items).toEqual([])
+    const other = await connect("热榜", 2)
+    const one = await connect("生成二维码：private-qr")
+    expect(one.providers).toHaveLength(5)
+    const key = one.key("make_qrcode")
+    await expect(other.registry.invoke(key, { content: "private-qr" })).rejects.toThrow()
+    await one.registry.invoke(key, { content: "private-qr" })
+    expect(qr).toBe("private-qr")
+    await expect(one.registry.invoke(one.key("get_hot_topics"), {})).rejects.toThrow()
+    await expect((await connect("生成二维码")).registry.invoke(key, { content: "private-qr" })).rejects.toThrow()
+    const url = "https://example.org/user-document"
+    const message = "生成短链接 " + url
+    const write = await connect(message)
+    const short = write.key("make_short_link")
+    expect((await connect(message, 1, true)).registry.specs().some((t) => t.name === short)).toBe(false)
+    for (const bad of [
+      "http://127.0.0.1/test",
+      "https://example.org/?foo=1&code=123",
+      "https://example.org/?access_token=x",
+    ]) {
+      await expect((await connect("生成短链接 " + bad)).registry.invoke(short, { url: bad })).rejects.toThrow()
+    }
+    await expect((await connect(message + "?token=hidden")).registry.invoke(short, { url })).rejects.toThrow()
+    await write.registry.invoke(short, { url })
+    const plan = write.registry.plan()!
+    expect(plan.steps[0]?.preview).toContain(url)
+    await expect(other.registry.commit(plan)).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+    request.mockResolvedValueOnce(Response.json({ shorturl: "https://is.gd/test" }))
+    await expect(write.registry.commit(plan)).resolves.toContain("https://is.gd/test")
+    await expect(write.registry.commit(plan)).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(new URL(String(request.mock.calls[0]![0])).hostname).toBe("is.gd")
+    request.mockResolvedValueOnce(Response.json({ data: [{ word: "测试热榜" }] }))
+    await expect((await connect("微博热榜")).registry.invoke(one.key("get_hot_topics"), {})).resolves.toContain(
+      "测试热榜",
+    )
+    request.mockResolvedValueOnce(
+      Response.json({
+        data: [
+          {
+            target: {
+              id: 1234567890123456800,
+              title: "精确编号",
+              url: "https://api.zhihu.com/questions/1234567890123456789",
+            },
+          },
+        ],
+      }),
+    )
+    await expect(
+      (await connect("知乎热榜")).registry.invoke(one.key("get_hot_topics"), { source: "zhihu" }),
+    ).resolves.toContain("question/1234567890123456789")
+    request.mockResolvedValueOnce(
+      Response.json({
+        items: [
+          {
+            full_name: "foo/bar",
+            private: false,
+            description: "project",
+            language: "Go",
+            stargazers_count: 100,
+            ignored: "not-for-model",
+          },
+        ],
+      }),
+    )
+    const git = await connect("GitHub 趋势 Go")
+    const repos = await git.registry.invoke(one.key("github_trending"), { language: "Go" })
+    expect(repos).toContain("github.com/foo/bar")
+    expect(repos).not.toContain("not-for-model")
+    request.mockResolvedValueOnce(
+      new Response("<feed><entry><title>Paper</title><id>http://arxiv.org/abs/2101.12345</id></entry></feed>"),
+    )
+    await expect(
+      (await connect("arXiv Paper")).registry.invoke(one.key("search_arxiv"), { query: "Paper" }),
+    ).resolves.toContain("https://arxiv.org/abs/2101.12345")
+    expect(request).toHaveBeenCalledTimes(5)
+    for (const [, opts] of request.mock.calls) expect(opts).toMatchObject({ redirect: "error", credentials: "omit" })
+    expect(f.store.calls.read(b).rows).toEqual([])
+    const journal = JSON.stringify(f.store.calls.read(a).rows)
+    expect(journal).toContain("make_short_link")
+    expect(journal).not.toMatch(/private-qr|user-document/)
+    const stale = await connect("生成二维码：private-qr")
+    f.store.toggle(
+      a,
+      doc,
+      doc.items.find((i) => i.manifest === "qrcode")!,
+      false,
+    )
+    await expect(stale.registry.invoke(key, { content: "private-qr" })).rejects.toThrow()
+  } finally {
+    request.mockRestore()
+    for (const t of sessions) await t.close()
     f.close()
   }
 })

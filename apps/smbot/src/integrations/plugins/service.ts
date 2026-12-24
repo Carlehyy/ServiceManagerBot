@@ -1,3 +1,4 @@
+import { knownRelease, marketId, releases, type MarketManifest } from "./octop.js"
 import { CallJournal } from "./calls.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -13,7 +14,7 @@ import { executeHttp } from "./http-client.js"
 import { safeKey, value, valuesFor } from "./http-contract.js"
 const installation = z.strictObject({
   id: z.uuid(),
-  manifest: z.union([manifest, z.literal("xiaoluban")]),
+  manifest: z.union([manifest, z.literal("xiaoluban"), marketId]),
   instructions: z.string().min(1).max(4096).optional(),
   selected: z.array(z.string()).max(16),
   values: z.record(safeKey, value).optional(),
@@ -60,7 +61,9 @@ const httpConfig = z.strictObject({
 export const configSchema = z.union([legacyConfig, httpConfig])
 const changed = () => new PluginError("插件或账号已更新，请刷新后重试", 409)
 export function details(item: Installation) {
-  return item.manifest === "xiaoluban" ? builtin : item.manifest
+  if (item.manifest === "xiaoluban") return builtin
+  if (typeof item.manifest === "string") return releases.find((r) => r.manifest.id === item.manifest)!.manifest
+  return item.manifest
 }
 export function instance(doc: Doc, id: string) {
   const item = doc.items.find((i) => i.id === id)
@@ -129,7 +132,8 @@ export class Plugins {
         if (ids.has(revoked)) controller.abort()
       }
   }
-  private available(m: Manifest) {
+  private available(m: Manifest | MarketManifest) {
+    if (m.kind === "octop") return
     if (m.kind === "skill" || "target" in m) return
     const service = this.catalog.get(m.service)
     if (!service || !m.tools.every((name) => Object.hasOwn(service.tools, name)))
@@ -137,6 +141,14 @@ export class Plugins {
     return service
   }
   private capabilities(m: ReturnType<typeof details>) {
+    if (m.kind === "octop")
+      return [
+        {
+          name: m.tools[0],
+          description: m.description,
+          effect: m.id === "short-link" ? ("write" as const) : ("read" as const),
+        },
+      ]
     if (m.kind === "builtin") return [{ name: m.tools[0], description: m.description, effect: "write" as const }]
     if (m.kind === "skill") return []
     if ("target" in m) return m.tools.map(({ name, description, effect }) => ({ name, description, effect }))
@@ -151,7 +163,7 @@ export class Plugins {
     return { targetVersion: t?.version, host: t && new URL(t.baseUrl).host, label: t?.label }
   }
   inspect(archive: string) {
-    const preview = inspectArchive(archive)
+    const preview = knownRelease(archive) ?? inspectArchive(archive)
     if ("target" in preview.manifest && !this.targets.enabled)
       throw new PluginError("尚未开放 HTTP 插件", 400, "schemaVersion", "http_disabled")
     if (
@@ -168,17 +180,30 @@ export class Plugins {
       capabilities: this.capabilities(preview.manifest),
     }
   }
-  install(member: Identity, doc: Doc, input: { archive: string; digest: string } | { builtin: "xiaoluban" }) {
+  install(
+    member: Identity,
+    doc: Doc,
+    input:
+      { archive: string; digest: string } | { builtin: "xiaoluban" } | { market: MarketManifest["id"]; digest: string },
+  ) {
     const item: Installation = { id: randomUUID(), manifest: "xiaoluban", selected: [...builtin.tools] }
-    if ("archive" in input) {
-      const preview = this.inspect(input.archive)
+    if ("market" in input || "archive" in input) {
+      const preview =
+        "market" in input ? releases.find((r) => r.manifest.id === input.market) : this.inspect(input.archive)
+      if (!preview) throw new PluginError("插件未在目录中登记", 404)
       if (preview.digest !== input.digest) throw changed()
-      item.manifest = preview.manifest
-      item.instructions = preview.instructions
-      if ("target" in item.manifest) {
+      if (preview.manifest.kind === "octop") {
+        item.manifest = preview.manifest.id
         item.digest = preview.digest
-        item.selected = item.manifest.tools.filter((t) => t.effect === "read").map((t) => t.name)
-      } else item.selected = item.manifest.kind === "skill" ? [] : [...item.manifest.tools]
+        item.selected = [...preview.manifest.tools]
+      } else {
+        item.manifest = preview.manifest
+        item.instructions = preview.instructions
+        if ("target" in item.manifest) {
+          item.digest = preview.digest
+          item.selected = item.manifest.tools.filter((t) => t.effect === "read").map((t) => t.name)
+        } else item.selected = item.manifest.kind === "skill" ? [] : [...item.manifest.tools]
+      }
     }
     if (doc.items.some((i) => details(i).id === details(item).id))
       throw new PluginError("已安装此插件，请在列表中管理", 409)
@@ -192,7 +217,12 @@ export class Plugins {
     let generation: string | undefined,
       status = "可启用"
     if (m.kind === "skill") generation = m.version
-    else if (m.kind === "builtin") {
+    else if (m.kind === "octop") {
+      const release = releases.find((r) => r.manifest.id === m.id)!
+      if (item.digest === release.digest && item.selected.length === 1 && item.selected[0] === m.tools[0])
+        generation = release.digest
+      else status = "需要重新安装"
+    } else if (m.kind === "builtin") {
       const connection = this.xiao.assistantConnection(member)
       if (!connection.generation) status = "待配置"
       else if (!connection.ready) status = "上游未配置"

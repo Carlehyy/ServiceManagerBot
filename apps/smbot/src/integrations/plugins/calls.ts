@@ -1,3 +1,4 @@
+import { releases } from "./octop.js"
 import { hash } from "./http-targets.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -158,7 +159,10 @@ export class CallJournal {
     const id = opts.pending ?? randomUUID()
     const d = this.read(m)
     if (d.rows.filter((r) => !terminal(r)).length >= 80) throw new TurnError("待处理的插件操作过多。")
-    const version = typeof item.manifest === "string" ? "builtin" : item.manifest.version
+    const version =
+      typeof item.manifest === "string"
+        ? (releases.find((r) => r.manifest.id === item.manifest)?.manifest.version ?? "builtin")
+        : item.manifest.version
     d.rows.unshift({
       id,
       tool,

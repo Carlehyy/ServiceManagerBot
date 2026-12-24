@@ -5,6 +5,7 @@ import { isSameOriginRequest, type AuthService } from "../../admin/auth.js"
 import { PluginError } from "./archive.js"
 import { configSchema, instance, type Plugins } from "./service.js"
 
+import { marketId, releases } from "./octop.js"
 import { PluginDebug } from "./debug.js"
 import { publicCall } from "./calls.js"
 const filters = z.strictObject({
@@ -19,6 +20,7 @@ const filters = z.strictObject({
 const root = "/api/admin/integrations/plugins"
 const archive = z.string().min(1).max(349528)
 const install = z.union([
+  z.strictObject({ market: marketId, digest: z.string().length(64) }),
   z.strictObject({ archive, digest: z.string().length(64) }),
   z.strictObject({ builtin: z.literal("xiaoluban") }),
 ])
@@ -141,6 +143,12 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
             next: offset + 20 < rows.length ? sign(offset + 20) : undefined,
           }
         }
+        if (action === "market")
+          return {
+            page,
+            revision: doc.revision,
+            entries: releases.map(({ manifest, digest }) => ({ ...manifest, digest })),
+          }
         if (action === "tools") {
           const item = plugins.view(member, instance(doc, id!))
           if (!("target" in item.manifest)) throw new PluginError("仅 HTTP 插件支持调试")
@@ -204,6 +212,7 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
       },
     })
   }
+  route("GET", "/market", "market")
   route("GET", "/calls", "calls")
   route("GET", "/calls/:callId", "call")
   route("DELETE", "/calls", "clear")

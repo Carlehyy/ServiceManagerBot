@@ -1,3 +1,4 @@
+import { marketProvider } from "./octop.js"
 import { publicCall } from "./calls.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -157,6 +158,11 @@ export function pluginExtensions(plugins: Plugins, base: Extensions = {}): Exten
             bound.check()
             const tracked = (provider: Provider) =>
               plugins.calls.wrap(member, item, bound, { ...provider, pluginName: m.name })
+            if (m.kind === "octop") {
+              if (!available(memberId)) throw new TurnError("插件授权已变化。")
+              used.add(item)
+              return tracked(marketProvider(m, bound, id, grant.version))
+            }
             if (m.kind === "builtin") return sender(plugins, member, bound, id, grant.version, grant.generation)
             if ("target" in m) {
               const target = plugins.targets.resolve(m, member.owner)

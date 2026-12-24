@@ -220,7 +220,22 @@ export async function respond(turn: Turn) {
       a.toLowerCase() === "pr" ? /\bPRs?\b/iu.test(intent) : intent.toLowerCase().includes(a.toLowerCase()),
     ),
   )
-  const specific = turn.explicit ? turn.providers[0]?.httpTarget : targets[0]?.[0]
+  const topic = intent.replace(/https?:\/\/\S+/giu, "")
+  const wanted = turn.explicit
+    ? [turn.providers[0]?.market].filter(Boolean)
+    : [
+        /(?:短链接?|缩短网址|短网址|shorten|short[ -]?link)/iu.test(topic) && "short-link",
+        /(?:二维码|QR\s*code)/iu.test(topic) && "qrcode",
+        /(?:arxiv|论文查询|搜(?:索)?论文)/iu.test(topic) && "arxiv-search",
+        /(?:github|开源).{0,18}(?:趋势|热门|热榜|trending|新星)|(?:趋势|热门|热榜).{0,12}github/iu.test(topic) &&
+          "github-trending",
+        /(?:微博热|知乎热|hacker\s*news|热搜)/iu.test(topic) ||
+        (/热榜|热门话题/u.test(topic) && !/github|开源/iu.test(topic))
+          ? "hot-topics"
+          : false,
+      ].filter((k) => k && turn.providers.some((p) => p.market === k))
+  const market = turn.file ? undefined : wanted[0]
+  const specific = turn.explicit ? turn.providers[0]?.httpTarget : market ? undefined : targets[0]?.[0]
   const draft = /只读|只查|不要写|不执行|起草|草拟|拟一|只拟|草稿|不要提交|别提交|不提交|draft/iu.test(intent)
   const blocked = (text: string) => ({
     text,
@@ -230,13 +245,15 @@ export async function respond(turn: Turn) {
     generated: undefined,
     usage: undefined,
   })
+  if (!turn.explicit && !turn.file && (wanted.length > 1 || (market && note)))
+    return blocked("请用 @ 选择一个插件，分开发送请求。")
   if (!turn.explicit && (targets.length > 1 || (specific && note))) return blocked("请指定一个业务系统，分开处理。")
   if (
     (specific || turn.providers.some((p) => p.httpTarget)) &&
     /(?:他人|别人|其他人|另一位|另一个|切换|借用).{0,12}(?:凭据|账号|帐号|身份|密钥|令牌)/u.test(intent)
   )
     return blocked("只能使用本人账号的插件和凭据。")
-  const { system, handoff } = instructions(note || specific ? [] : turn.delegates, !turn.file)
+  const { system, handoff } = instructions(note || specific || market ? [] : turn.delegates, !turn.file)
   let selected: Delegate | undefined
   let generated: FileData | undefined
   const local: Tool[] = []
@@ -264,24 +281,31 @@ export async function respond(turn: Turn) {
       },
     })
   // Scope both the model's tool list and execution, not just the prompt.
-  const providers = turn.explicit
-    ? turn.providers
-    : note
-      ? turn.providers.filter((p) => p.pluginService === "notes")
-      : specific
-        ? turn.providers.filter((p) => p.httpTarget === specific)
-        : [...turn.providers, { id: "local", version: "1", allowed: () => true, tools: local }]
+  const providers = market
+    ? turn.providers.filter((p) => p.market === market)
+    : turn.explicit
+      ? turn.providers
+      : note
+        ? turn.providers.filter((p) => p.pluginService === "notes")
+        : specific
+          ? turn.providers.filter((p) => p.httpTarget === specific)
+          : [
+              ...turn.providers.filter((p) => !p.market),
+              { id: "local", version: "1", allowed: () => true, tools: local },
+            ]
   if (specific && providers.length > 1) return blocked("当前系统有多个已启用插件，请用 @ 指定本次使用的插件。")
   const queryOnly =
     /(?:查询|查看|展示|列出|打开|查一下|读取|有哪些|看一下)/u.test(intent) &&
     !/(?:新增|创建|修改|更新|追加|添加|加一|提交|写入|登记|录入|保存|备注原文|add|update|create)/iu.test(intent)
   const scoped =
-    draft || queryOnly
-      ? providers.map((p) => (p.httpTarget ? { ...p, tools: p.tools.filter((t) => t.effect === "read") } : p))
+    draft || (queryOnly && !(market === "short-link" && /生成|缩短|转换/.test(topic)))
+      ? providers.map((p) =>
+          p.httpTarget || p.market ? { ...p, tools: p.tools.filter((t) => t.effect === "read") } : p,
+        )
       : providers
   const registry = new Registry(scoped, check, signal, turn.readOnly || note?.write === false)
   const tools = registry.specs()
-  if ((specific || turn.explicit) && !tools.length)
+  if ((market || specific || turn.explicit) && !tools.length)
     return blocked("本轮未提供对应插件工具，请在「外部集成 → 我的插件」检查本人连接、启用状态和工具权限。")
   if (
     scoped
@@ -343,11 +367,12 @@ export async function respond(turn: Turn) {
       if (body.model !== m.name) throw Error("invalid_model")
       // Exercise the normal failover branch. Only replace the first primary
       // response in this request; never alter a provider, token or retry policy.
-      const result = turn.simulateRateLimit && rounds === 1 && active === turn.model
-        ? new Response(null, { status: 429 })
-        : turn.previewFetch
-          ? await turn.previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
-          : await requestModelStream({ ...p, model: m.name, apiMode: m.apiMode }, body, signal)
+      const result =
+        turn.simulateRateLimit && rounds === 1 && active === turn.model
+          ? new Response(null, { status: 429 })
+          : turn.previewFetch
+            ? await turn.previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
+            : await requestModelStream({ ...p, model: m.name, apiMode: m.apiMode }, body, signal)
       check()
       if ([408, 429, 500, 502, 503, 504].includes(result.status)) {
         if (active !== turn.model) throw new TurnError("主用和备用模型暂时都不可用，请稍后重试。")
@@ -382,6 +407,8 @@ export async function respond(turn: Turn) {
   const plan = registry.plan()
   const wantsWrite =
     /(?:新增|创建|修改|更新|追加|添加|加一|提交|写入|登记|录入|保存|备注原文|add|update|create)/iu.test(intent)
+  if (market && !draft && !plan && (!calls.length || market === "short-link"))
+    return { ...blocked("未完成插件调用，请核对输入、工具权限和服务状态。"), calls, usage }
   if (specific && !draft && !plan && (wantsWrite || !calls.length))
     return {
       ...blocked(

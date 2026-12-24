@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookOpen, Hammer, Plug, Trash2, Upload } from 'lucide-react'
+import { BookOpen, Hammer, Plug, Trash2, Upload, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
@@ -9,6 +9,7 @@ import { IconTile } from '@/components/reui/icon-tile'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle, CardFooter, CardDescription, CardAction } from '@/components/ui/card'
+import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia } from '@/components/ui/empty'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
@@ -52,6 +53,7 @@ const typeLabels = {
   mcp: 'MCP 工具',
   'mcp-skill': 'MCP 工具与技能',
   builtin: '内置工具',
+  octop: 'Octop 适配工具',
 }
 
 function Info({ entry }: { entry: Item | Preview }) {
@@ -132,6 +134,25 @@ export function PluginList({
     setItem(next)
     setValues(next && 'target' in next.manifest ? initialFields(next.manifest.fields, next.values) : {})
     setSelected(next?.selected ?? [])
+  }
+  type Entry = Pick<Item['manifest'], 'name' | 'description' | 'id' | 'version'> & { digest: string }
+  const [entries, setEntries] = useState<Entry[]>([])
+  async function browse() {
+    if (!list || busy) return
+    const n = ++epoch.current
+    setBusy(true)
+    try {
+      const result = await api<Pick<List, 'page' | 'revision'> & { entries: Entry[] }>('GET', root + '/market')
+      if (n !== epoch.current) return
+      if (result.page !== list.page) throw new ApiError('', 403)
+      if (result.revision !== list.revision) throw new ApiError('插件已更新，请刷新', 409)
+      setEntries(result.entries)
+      open('market')
+    } catch (e) {
+      if (n === epoch.current) failure(e)
+    } finally {
+      if (n === epoch.current) setBusy(false)
+    }
   }
   async function manage(id: string) {
     if (!list || busy) return
@@ -266,7 +287,12 @@ export function PluginList({
     </Alert>
   )
   if (!list) return problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />
-  const builtin = list.items.some((i) => i.manifest.kind === 'builtin')
+  const addButton = (
+    <Button ref={fallback} disabled={busy} onClick={() => void browse()}>
+      <Plus data-icon="inline-start" />
+      添加插件
+    </Button>
+  )
   const dirty =
     item &&
     (!!secret ||
@@ -290,29 +316,31 @@ export function PluginList({
         }
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">
-          {list.items.length ? '仅本人可用，启用后下一条消息生效' : '上传个人插件，或直接添加小鲁班'}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {list.visible.history && (
-            <Button size="sm" variant="outline" onClick={() => setActivity('history')}>
-              调用记录
-            </Button>
-          )}
-          {!builtin && (
-            <Button variant="outline" disabled={busy} onClick={() => void submit('', { builtin: 'xiaoluban' })}>
-              <Hammer data-icon="inline-start" />
-              添加小鲁班
-            </Button>
-          )}
-          <Button ref={fallback} disabled={busy} onClick={() => open('upload')}>
-            <Upload data-icon="inline-start" />
-            上传插件
-          </Button>
-        </div>
-      </div>
       {!modal && problem}
+      {!list.items.length ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Plug aria-hidden />
+            </EmptyMedia>
+            <EmptyTitle>还没有安装插件</EmptyTitle>
+            <EmptyDescription>添加并启用插件后，超级助理就可以在对话中使用它。</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>{addButton}</EmptyContent>
+        </Empty>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">已安装 {list.items.length} 个插件，启用后下一条消息生效</p>
+          <div className="flex flex-wrap gap-2">
+            {list.visible.history && (
+              <Button size="sm" variant="outline" onClick={() => setActivity('history')}>
+                调用记录
+              </Button>
+            )}
+            {addButton}
+          </div>
+        </div>
+      )}
       <ul className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
         {list.items.map((i) => {
           const m = i.manifest
@@ -365,6 +393,52 @@ export function PluginList({
         })}
       </ul>
       <Dialog
+        open={modal === 'market'}
+        onOpenChange={(v) => {
+          if (!busy && !v) open()
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>添加插件</DialogTitle>
+            <DialogDescription>
+              这些 Octop 工具已适配超级助理。安装后仅本人可见，启用后可在对话中调用。
+            </DialogDescription>
+          </DialogHeader>
+          {problem}
+          <ul className="flex max-h-[55dvh] flex-col gap-4 overflow-y-auto">
+            {entries.map((entry) => {
+              const installed = list.items.some((i) => i.manifest.id === entry.id)
+              return (
+                <li key={entry.id} className="flex items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1">
+                    <span className="font-medium">
+                      {entry.name} <span className="text-muted-foreground text-xs">{entry.version}</span>
+                    </span>
+                    <p className="text-muted-foreground text-sm">{entry.description}</p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || installed}
+                    aria-label={entry.name + (installed ? '已安装' : '安装')}
+                    onClick={() => void submit('', { market: entry.id, digest: entry.digest })}
+                  >
+                    {installed ? '已安装' : '安装'}
+                  </Button>
+                </li>
+              )
+            })}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => open('upload')}>
+              <Upload data-icon="inline-start" />
+              上传插件
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
         open={modal === 'upload'}
         onOpenChange={(v) => {
           if (!busy && !v) open()
@@ -373,7 +447,7 @@ export function PluginList({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>上传插件</DialogTitle>
-            <DialogDescription>选择 v1 或 v2 插件 ZIP，安装后仅本人可用</DialogDescription>
+            <DialogDescription>选择 v1、v2 插件包或目录中对应版本的 Octop 官方 ZIP。</DialogDescription>
           </DialogHeader>
           <Field>
             <FieldLabel htmlFor="plugin-zip">插件包</FieldLabel>

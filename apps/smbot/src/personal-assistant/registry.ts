@@ -32,6 +32,7 @@ export type Provider = {
   version: string
   tools: Tool[]
   httpTarget?: string
+  market?: string
   pluginService?: string
   prepared?: (id: string, tool: string, args: Args) => void
   pluginName?: string
@@ -43,6 +44,7 @@ export type Provider = {
 }
 export type Skill = { name: string; version: string; instructions: string; tools: string[] }
 export type Scope = {
+  qrCode?: (text: string) => void
   onCall?: (id: string) => void
   room?: string
   requestId?: string
@@ -134,7 +136,7 @@ export class Registry {
     const { tool, provider } = this.resolve(key)
     if (++this.count > 48 || Buffer.byteLength(JSON.stringify(input)) > 32768)
       throw new TurnError("工具调用超出本轮限额，请缩小范围。")
-    if (this.exclusive || (tool.effect === "exclusive" && this.count !== 1))
+    if (this.exclusive || (provider.market && this.count !== 1) || (tool.effect === "exclusive" && this.count !== 1))
       throw new TurnError("这项操作需要单独执行。")
     // Do not feed external results into another provider, or vice versa.
     if (
@@ -165,10 +167,11 @@ export class Registry {
       if (next.steps.length > 20 || preview(next).length > 15000 || Buffer.byteLength(JSON.stringify(next)) > 131072)
         throw new TurnError("变更内容过多，请拆分任务。")
       if (!plan.steps.length) provider.prepared?.(plan.id, key, args)
+      if (provider.market) this.exclusive = true
       this.pending = next
       return feedback ?? "已加入预览，尚未执行。继续处理剩余目标，全部完成后停止调用并回复。"
     }
-    this.exclusive = tool.effect === "exclusive"
+    this.exclusive = !!provider.market || tool.effect === "exclusive"
     const result = await tool.execute(args, this.pending?.provider === provider.id ? this.pending.steps : [])
     this.resolve(key)
     this.bytes += Buffer.byteLength(result)

@@ -19,7 +19,7 @@
 | 配置 | 智能路由 | `/smart-routing` | 普通成员把自己的 Webhook 事件交给自己已启用的助手自动处理：四个视图为规则（结构化条件、顺序即优先级、首条命中，整组保存带 revision）、Webhook 接入（事件地址、请求示例、一次性明文密钥的签发与撤销）、执行记录（含未命中/暂停/失败原因与详情）、需要你处理（只有助手明确需要决定、失败或排队超时才出现的待办）；侧栏入口显示待办数量徽标；不改变 WeLink 入站，不自动对外发言，见 `docs/guides/smart-routing.md` | `smart-routing/` |
 | 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗 | `users/` |
 | 配置 | 模型配置 | `/models` | 成员个人配置，`?tab=` 支持 chat、embedding、generation、voice、decision、search。预设与自定义服务、模型池和首选项由 `/api/models` 保存，`/api/models/probe` 仅供手动连接测试与获取模型列表。与助手上报的模型列表相互独立。 | `models/` |
-| 配置 | 外部集成 | `/integrations` | 「我的连接」管理本人 Token、测试发送和独立 MCP 密钥。超级助理开放时，「我的插件」上传、配置、启停或卸载本人的 Skill、MCP、声明式 HTTP 工具与组合包，按清单生成个人配置及调试表单，查询和清空个人调用记录，可授权小鲁班发送，无分享入口。仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
+| 配置 | 外部集成 | `/integrations` | 「我的连接」管理本人 Token、测试发送和独立 MCP 密钥。超级助理开放时默认显示「我的插件」，新账号为空，从「添加插件」安装五款 Octop 工具或上传、配置、启停或卸载本人的 Skill、MCP、声明式 HTTP 工具与组合包，按清单生成个人配置及调试表单，查询和清空个人调用记录，保留已有小鲁班安装，无分享入口。仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
 

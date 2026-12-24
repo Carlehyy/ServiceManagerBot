@@ -157,6 +157,12 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const plugin = () => {
     const context = messages.find((m: {role:string})=>m.role==="user").content
     if (text==="查看插件技能") return String(context).split("技能说明：")[1] ?? "未加载插件技能"
+    const qr = text.match(/^生成二维码：(.+)$/)
+    if (qr) {
+      if (result) return last.content
+      const tool = tools?.find((t: {function:{name:string}}) => t.function.name.endsWith("__make_qrcode"))
+      return tool ? { name:tool.function.name, args:{content:qr[1]} } : "本轮未提供此插件工具"
+    }
     if(/GitHub|Issue|拉取请求|私库|PR/i.test(text)){
       if(result)return last.content.startsWith("已加入预览")?"请确认":"查询结果："+last.content
       const number=Number(text.match(/\d+/)?.[0]??1)

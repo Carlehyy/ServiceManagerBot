@@ -10,6 +10,7 @@ const message = z.strictObject({
   role: z.enum(["user", "assistant"]),
   text: z.string().max(16384),
   requestId: z.uuid().optional(),
+  qrCode: z.string().min(1).max(1024).optional(),
   fallbackLabel: z.string().max(512).optional(),
   drill: z.strictObject({ simulated: z.boolean(), primary: z.string().max(512) }).optional(),
   calls: z.array(z.string().max(64)).max(48).optional(),
@@ -86,7 +87,10 @@ export class History {
     }
   }
   compact(r: Room) {
-    while (r.messages.length > 64 || (r.messages.length > 2 && Buffer.byteLength(JSON.stringify(r.messages)) > 262144)) {
+    while (
+      r.messages.length > 64 ||
+      (r.messages.length > 2 && Buffer.byteLength(JSON.stringify(r.messages)) > 262144)
+    ) {
       const index = (r.pages ?? 0) + 1
       if (index > 1024) throw new TurnError("对话存储已满，请整理历史记录。")
       const count = Math.min(32, r.messages.length - 2)

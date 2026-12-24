@@ -7,6 +7,7 @@ import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PluginList } from './PluginList'
 import { PageHead } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import {
@@ -36,13 +37,14 @@ interface LoadState {
 const INITIAL_LOAD: LoadState = { data: null, loaded: false, status: 'loading', error: '' }
 
 export function IntegrationsPage() {
-  const [pluginOwner, setPluginOwner] = useState('')
+  const [pluginOwner, setPluginOwner] = useState<string>()
   const [pluginRefresh, setPluginRefresh] = useState(0)
-  const [tab, setTab] = useState('connections')
+  const [tab, setTab] = useState('plugins')
   useEffect(() => {
     const controller = new AbortController()
     api<{username:string}>('GET','/api/personal-assistant',undefined,{signal:controller.signal})
-      .then(info => { if (!controller.signal.aborted) setPluginOwner(info.username) }).catch(() => {})
+      .then(info => { if (!controller.signal.aborted) setPluginOwner(info.username) })
+      .catch(() => { if (!controller.signal.aborted) setPluginOwner('') })
     return () => controller.abort()
   }, [])
   const [loadState, setLoadState] = useState<LoadState>(INITIAL_LOAD)
@@ -393,16 +395,16 @@ export function IntegrationsPage() {
   </>
 
   return <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
-    <PageHead title="外部集成" desc="管理你自己的连接。每个账号各自配置，其他人看不到。" right={
+    <PageHead title="外部集成" desc="管理本人的插件和连接，仅当前账号可用。" right={
       <Button type="button" variant="outline" disabled={refreshing || pending !== null} onClick={() => { setPluginRefresh(v => v + 1); void load() }}>
         {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新
       </Button>
     } />
 
-    {pluginOwner ? <WorkspaceTabs value={tab} onValueChange={setTab} className="gap-4">
+    {pluginOwner === undefined ? <Skeleton className="min-h-32" role="status" aria-label="正在加载外部集成" /> : pluginOwner ? <WorkspaceTabs value={tab} onValueChange={setTab} className="gap-4">
       <TabsList aria-label="外部集成" className="w-full sm:w-fit">
-        <TabsTrigger value="connections">我的连接</TabsTrigger>
         <TabsTrigger value="plugins">我的插件</TabsTrigger>
+        <TabsTrigger value="connections">我的连接</TabsTrigger>
       </TabsList>
       <TabsContent value="connections">{connections}</TabsContent>
       <TabsContent value="plugins">
