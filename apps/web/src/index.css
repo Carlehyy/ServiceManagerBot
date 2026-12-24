@@ -197,6 +197,10 @@
 [data-swatch] { color: var(--skin-mark); }
 :root.dark [data-swatch] { color: color-mix(in srgb, var(--skin-mark) 80%, white); }
 
+/* 图标底座跟随当前色，用户选定的颜色独立于浏览者的皮肤。 */
+:root [data-slot="icon-tile"][data-swatch] { color: var(--skin-solid); }
+:root.dark [data-slot="icon-tile"][data-swatch] { color: color-mix(in srgb, var(--skin-mark) 60%, white); }
+
 :root {
     --primary: var(--skin-solid);
     --primary-hover: color-mix(in srgb, var(--primary) 88%, black);

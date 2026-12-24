@@ -2,7 +2,8 @@ import { defaultAppCategory, isAppCategory, type AppCategory } from "./shared-ap
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import { WebVersions, WEB_VERSION_SCHEMA } from "./shared-web-versions.js"
-import type { WebPackage, SharedAppBasics } from "./shared-web-contract.js"
+import { decodeWebIcon } from "./shared-web-package.js"
+import { isAppIconColor, isAppIconPreset, type AppIconColor, type AppIconPreset, type WebPackage, type SharedAppBasics } from "./shared-web-contract.js"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import {
@@ -22,6 +23,8 @@ export interface SharedApp {
   id: string
   ownerId: number
   kind: SharedAppKind
+  iconColor?: AppIconColor
+  appIcon?: AppIconPreset | "custom"
   category?: AppCategory
   name: string
   description: string
@@ -46,6 +49,11 @@ CREATE TABLE IF NOT EXISTS shared_apps (
   fields_json TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
   created_at REAL NOT NULL, updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shared_app_icons (
+  app_id TEXT PRIMARY KEY REFERENCES shared_apps(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, png BLOB,
+  CHECK ((kind='custom' AND png IS NOT NULL) OR (kind<>'custom' AND png IS NULL))
+);
 CREATE INDEX IF NOT EXISTS idx_shared_apps_published ON shared_apps(published, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shared_apps_owner ON shared_apps(owner_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS shared_app_records (
@@ -57,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_shared_app_records_owner ON shared_app_records(ap
 `
 
 const DB_VERSION = 5
-const RETENTION_SECONDS = 30 * 86400
+const ICON_KIND = "(SELECT kind FROM shared_app_icons WHERE app_id=a.id) AS app_icon"
 const MAX_APP_COUNT = 1000
 const MAX_RECORD_COUNT = 20_000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -77,7 +85,11 @@ function appRow(value: unknown): SharedApp | null {
       || typeof row.created_at !== "number" || !Number.isFinite(row.created_at)
       || typeof row.updated_at !== "number" || !Number.isFinite(row.updated_at)) return null
     if (row.category != null && !isAppCategory(row.category)) return null
+    if (row.icon_color != null && !isAppIconColor(row.icon_color)) return null
+    if (row.app_icon != null && row.app_icon !== "custom" && !isAppIconPreset(row.app_icon)) return null
     const app: SharedApp = {
+      ...(row.icon_color != null ? { iconColor: row.icon_color } : {}),
+      ...(row.app_icon != null ? { appIcon: row.app_icon } : {}),
       ...(row.category != null ? { category: row.category } : {}),
       id: row.id, ownerId: row.owner_id as number, kind, name: row.name, description: row.description,
       fields, published: row.published === 1, revision: row.revision as number,
@@ -166,6 +178,9 @@ export class SharedAppsStore {
         if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='category'").get()) {
           this.db.exec("ALTER TABLE shared_apps ADD COLUMN category TEXT")
         }
+        if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='icon_color'").get()) {
+          this.db.exec("ALTER TABLE shared_apps ADD COLUMN icon_color TEXT")
+        }
         if (!this.db.prepare("SELECT 1 FROM pragma_table_info('shared_apps') WHERE name='trash_until'").get()) {
           this.db.exec("ALTER TABLE shared_apps ADD COLUMN trash_until REAL CHECK(trash_until IS NULL OR (published=0 AND typeof(trash_until)='real' AND trash_until>0))")
           this.db.exec("ALTER TABLE shared_apps ADD COLUMN archive_of TEXT CHECK(archive_of IS NULL OR (published=0 AND kind='form' AND trash_until IS NULL))")
@@ -209,6 +224,10 @@ export class SharedAppsStore {
     }
   }
 
+  hasRecoverable(ownerId: number) {
+    return !!this.db.prepare("SELECT 1 FROM shared_apps WHERE owner_id=? AND trash_until>? LIMIT 1").get(ownerId, this.now())
+  }
+
   listTrash(ownerId: number) {
     this.purgeExpired()
     return this.db.prepare(`SELECT * FROM shared_apps WHERE owner_id=? AND trash_until IS NOT NULL
@@ -230,21 +249,27 @@ export class SharedAppsStore {
     this.db.prepare("UPDATE shared_app_records SET app_id=? WHERE app_id=? AND owner_id<>?").run(historyId, app.id, app.ownerId)
   }
 
-  changeTrash(ownerId: number, id: string, revision: number, action: "trash" | "restore" | "purge") {
+  deleteApp(ownerId: number, id: string, revision: number) {
+    return this.transaction(() => {
+      const app = this.get(id)
+      if (!app || app.ownerId !== ownerId) return "missing"
+      if (app.revision !== revision) return "conflict"
+      this.detachRecords(app)
+      this.db.prepare("DELETE FROM shared_apps WHERE id=?").run(id)
+      return "ok"
+    })
+  }
+
+  changeTrash(ownerId: number, id: string, revision: number, action: "restore" | "purge") {
     return this.transaction(() => {
       const now = this.now()
       const row = this.db.prepare("SELECT * FROM shared_apps WHERE id=? AND owner_id=? AND archive_of IS NULL").get(id, ownerId)
       if (!row) return "missing"
-      const inTrash = row.trash_until !== null
-      if (action === "trash" ? inTrash : !inTrash) return "missing"
+      if (typeof row.trash_until !== "number" || row.trash_until <= now) return "missing"
       const app = appRow(row)
       if (!app) throw new Error("轻量应用记录损坏")
-      if (inTrash && (typeof row.trash_until !== "number" || row.trash_until <= now)) return "missing"
       if (app.revision !== revision) return "conflict"
-      if (action === "trash") {
-        this.detachRecords(app)
-        this.db.prepare("UPDATE shared_apps SET published=0,trash_until=?,revision=revision+1 WHERE id=?").run(now + RETENTION_SECONDS, id)
-      } else if (action === "restore") {
+      if (action === "restore") {
         const history = this.db.prepare("SELECT id FROM shared_apps WHERE archive_of=? AND owner_id=?").get(id, ownerId)
         if (history) {
           this.db.prepare("UPDATE shared_app_records SET app_id=? WHERE app_id=?").run(id, history.id!)
@@ -288,7 +313,7 @@ export class SharedAppsStore {
 
   list(userId: number): SharedApp[] {
     const rows = this.db.prepare(`
-      SELECT a.* FROM shared_apps a
+      SELECT a.*, ${ICON_KIND} FROM shared_apps a
       WHERE a.trash_until IS NULL AND ((a.archive_of IS NULL AND (a.published=1 OR a.owner_id=?)) OR (a.kind='form' AND EXISTS (
         SELECT 1 FROM shared_app_records r WHERE r.app_id=a.id AND r.owner_id=?
       ))) ORDER BY a.updated_at DESC,a.id DESC`).all(userId, userId)
@@ -298,8 +323,8 @@ export class SharedAppsStore {
   }
 
   get(id: string, contributorId?: number): SharedApp | null {
-    const row = this.db.prepare(`SELECT * FROM shared_apps WHERE id=? AND trash_until IS NULL
-      AND (archive_of IS NULL OR EXISTS (SELECT 1 FROM shared_app_records WHERE app_id=shared_apps.id AND owner_id=?))`)
+    const row = this.db.prepare(`SELECT a.*, ${ICON_KIND} FROM shared_apps a WHERE id=? AND trash_until IS NULL
+      AND (archive_of IS NULL OR EXISTS (SELECT 1 FROM shared_app_records WHERE app_id=a.id AND owner_id=?))`)
       .get(id, contributorId ?? null)
     if (!row) return null
     const app = appRow(row)
@@ -340,6 +365,23 @@ export class SharedAppsStore {
     })
   }
 
+  private saveIcon(id: string, icon: SharedAppBasics["appIcon"]) {
+    if (icon === undefined) return
+    if (icon === null) {
+      this.db.prepare("DELETE FROM shared_app_icons WHERE app_id=?").run(id)
+      return
+    }
+    const preset = isAppIconPreset(icon)
+    this.db.prepare(`INSERT INTO shared_app_icons(app_id,kind,png) VALUES (?,?,?)
+      ON CONFLICT(app_id) DO UPDATE SET kind=excluded.kind,png=excluded.png`)
+      .run(id, preset ? icon : "custom", preset ? null : decodeWebIcon(icon))
+  }
+
+  customIcon(id: string) {
+    const row = this.db.prepare("SELECT png FROM shared_app_icons WHERE app_id=? AND kind='custom'").get(id)
+    return row?.png instanceof Uint8Array ? Buffer.from(row.png) : null
+  }
+
   updateAppBasics(ownerId: number, id: string, revision: number, input: SharedAppBasics): SaveAppResult {
     const basics = normalizeAppBasics(input)
     if (!basics) throw new Error("应用信息无效")
@@ -347,22 +389,25 @@ export class SharedAppsStore {
       const app = this.get(id)
       if (!app || app.ownerId !== ownerId) return { kind: "missing" }
       if (app.revision !== revision) return { kind: "conflict" }
-      this.db.prepare("UPDATE shared_apps SET name=?,description=?,category=?,revision=revision+1,updated_at=? WHERE id=?")
-        .run(basics.name, basics.description, basics.category, this.now(), id)
+      this.db.prepare("UPDATE shared_apps SET name=?,description=?,category=?,icon_color=?,revision=revision+1,updated_at=? WHERE id=?")
+        .run(basics.name, basics.description, basics.category, basics.iconColor === undefined ? app.iconColor ?? null : basics.iconColor, this.now(), id)
+      this.saveIcon(id, basics.appIcon)
       return { kind: "saved", app: this.get(id)! }
     })
   }
 
-  createWeb(ownerId: number, pkg: WebPackage | Pick<SharedApp, "name" | "description">, category?: AppCategory): SharedApp {
-    if (!normalizeAppBasics({ name: pkg.name, description: pkg.description, category: category ?? defaultAppCategory("web") })) {
+  createWeb(ownerId: number, pkg: WebPackage | Omit<SharedAppBasics, "category">, category?: AppCategory): SharedApp {
+    const iconColor = "html" in pkg ? null : pkg.iconColor ?? null
+    if (!normalizeAppBasics({ name: pkg.name, description: pkg.description, category: category ?? defaultAppCategory("web"), iconColor })) {
       throw new Error("应用信息无效")
     }
     return this.transaction(() => {
       this.ensureAppCapacity()
       const id = randomUUID()
       const now = this.now()
-      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at,category)
-        VALUES (?,?,'web',?,?,'[]',?,?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now, category ?? null)
+      this.db.prepare(`INSERT INTO shared_apps (id,owner_id,kind,name,description,fields_json,created_at,updated_at,category,icon_color)
+        VALUES (?,?,'web',?,?,'[]',?,?,?,?)`).run(id, ownerId, pkg.name, pkg.description, now, now, category ?? null, iconColor)
+      if (!("html" in pkg)) this.saveIcon(id, pkg.appIcon)
       const app = this.get(id)!
       if ("html" in pkg) this.web.stage(app, pkg, now)
       return app

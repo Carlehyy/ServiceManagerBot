@@ -42,14 +42,14 @@ async function start() {
   const request = (method: string, url: string, body?: unknown, id = OWNER.id) => app.inject({
     method, url, payload: body as object | undefined, headers: { "x-test-user": String(id) },
   })
-  return { request, close }
+  return { request, close, store }
 }
 
 describe("shared-app route contracts", () => {
   let current: Awaited<ReturnType<typeof start>> | null = null
   afterEach(async () => { await current?.close(); current = null })
 
-  it("回收站仅作者可操作，撤销所有版本访问，恢复为私人并防止过期操作", async () => {
+  it("旧版删除仅作者可恢复，新删除永久清除所有版本并防止过期操作", async () => {
     current = await start()
     const { request } = current
     const pkg = { format: "html", name: "工具", description: "", version: "1", releaseNotes: "",
@@ -61,13 +61,13 @@ describe("shared-app route contracts", () => {
     const change = (action: string, revision: number, user = OWNER.id) =>
       request("POST", url + "/trash", { action, revision }, user)
     expect((await change("purge", 3)).statusCode).toBe(404)
-    expect((await change("trash", 3, OTHER.id)).statusCode).toBe(404)
-    expect((await change("trash", 3, ADMIN.id)).statusCode).toBe(403)
-    expect((await change("trash", 2)).statusCode).toBe(409)
-    expect((await change("trash", 3.5)).statusCode).toBe(400)
+    // 旧客户端只确认过移入回收站，不能将此请求解释为永久删除。
+    expect((await change("trash", 3)).statusCode).toBe(400)
     expect((await change("bad", 3)).statusCode).toBe(400)
-    expect((await change("trash", 3)).statusCode).toBe(200)
-    expect((await change("trash", 3)).statusCode).toBe(404)
+    current.store.db.prepare("UPDATE shared_apps SET published=0,trash_until=?,revision=4 WHERE id=?")
+      .run(Date.now()/1000 + 3600, app.id)
+    expect((await request("GET", ROOT)).json().canRestore).toBe(true)
+    expect((await request("GET", ROOT, undefined, OTHER.id)).json().canRestore).toBe(false)
     for (const user of [OWNER.id, OTHER.id]) {
       expect((await request("GET", ROOT, undefined, user)).json().apps).toEqual([])
       for (const path of ["", "/page", "/versions", "/page?draft=" + draft.web.draftId, "/download?versionId=" + draft.web.id]) {
@@ -84,10 +84,17 @@ describe("shared-app route contracts", () => {
     expect((await change("restore", 4)).statusCode).toBe(200)
     expect((await request("GET", url)).json().app).toMatchObject({ revision: 5, published: false, web: draft.web })
     expect((await request("GET", url + "/page", undefined, OTHER.id)).statusCode).toBe(404)
-    expect((await change("trash", 5)).statusCode).toBe(200)
-    expect((await change("purge", 4)).statusCode).toBe(409)
-    expect((await change("purge", 6)).statusCode).toBe(200)
+    const remove = (revision: number, user = OWNER.id) => request("DELETE", url, { revision, permanent: true }, user)
+    expect((await request("DELETE", url, { revision: 5 })).statusCode).toBe(400)
+    expect((await remove(5, OTHER.id)).statusCode).toBe(404)
+    expect((await remove(5, ADMIN.id)).statusCode).toBe(403)
+    expect((await remove(4)).statusCode).toBe(409)
+    expect((await remove(5.5)).statusCode).toBe(400)
+    expect((await remove(5)).statusCode).toBe(200)
+    expect((await remove(5)).statusCode).toBe(404)
     expect((await change("restore", 6)).statusCode).toBe(404)
+    expect(current.store.web.list(app.id)).toEqual([])
+    expect((await request("GET", ROOT)).json().canRestore).toBe(false)
     expect((await request("GET", ROOT + "/trash")).json().items).toEqual([])
   })
 
@@ -100,7 +107,7 @@ describe("shared-app route contracts", () => {
     for (const id of [OWNER.id, OTHER.id]) {
       await request("POST", url + "/records", { revision: 2, values: { field_1: String(id), field_2: "高" } }, id)
     }
-    await request("POST", url + "/trash", { revision: 2, action: "trash" })
+    expect((await request("DELETE", url, { revision: 2, permanent: true })).statusCode).toBe(200)
     for (const id of [OWNER.id, OTHER.id]) {
       expect((await request("GET", url + "/records", undefined, id)).statusCode).toBe(404)
       expect((await request("GET", url, undefined, id)).statusCode).toBe(404)
@@ -111,11 +118,73 @@ describe("shared-app route contracts", () => {
     expect((await request("GET", link)).statusCode).toBe(404)
     expect((await request("POST", link + "/publish", { revision: history.revision, published: true })).statusCode).toBe(404)
     expect((await request("POST", link + "/records", { revision: 1, values: {} }, OTHER.id)).statusCode).toBe(404)
-    await request("POST", url + "/trash", { revision: 3, action: "purge" })
     const records = (await request("GET", link + "/records", undefined, OTHER.id)).json()
     expect(records).toMatchObject({ total: 1, records: [{ mine: true, values: { field_1: "22" } }] })
     expect((await request("DELETE", link + "/records/" + records.records[0].id, undefined, OTHER.id)).statusCode).toBe(200)
     expect((await request("GET", ROOT, undefined, OTHER.id)).json().apps).toEqual([])
+  })
+
+  it("颜色只接受预设，修改需要作者和当前修订号，升级保留颜色并在市场同步", async () => {
+    current = await start()
+    const { request } = current
+    const basics = { name: "日程", category: "tools", description: "" }
+    for (const iconColor of ["invalid", "#abcdef", "", 2, ["blue"]]) {
+      expect((await request("POST", ROOT + "/web", { ...basics, iconColor })).statusCode).toBe(400)
+    }
+    const item = (await request("POST", ROOT + "/web", { ...basics, iconColor: "blue" })).json().app
+    expect(item.iconColor).toBe("blue")
+    const url = ROOT + "/" + item.id
+    const patch = { ...basics, revision: 1, appIcon: "calendar", iconColor: "violet" }
+    expect((await request("PUT", url, patch, OTHER.id)).statusCode).toBe(404)
+    expect((await request("PUT", url, { ...patch, iconColor: "invalid" })).statusCode).toBe(400)
+    expect((await request("PUT", url, patch)).json().app).toMatchObject({ appIcon: "calendar", iconColor: "violet" })
+    expect((await request("PUT", url, patch)).statusCode).toBe(409)
+    const pkg = { format: "html", name: "日程", description: "", version: "1", releaseNotes: "",
+      data: Buffer.from("<p>demo</p>").toString("base64") }
+    await request("POST", url + "/versions", { revision: 2, type: "upload", pkg })
+    await request("POST", url + "/publish", { revision: 3, published: true })
+    const market = async () => (await request("GET", ROOT, undefined, OTHER.id)).json().apps[0]
+    expect(await market()).toMatchObject({ iconColor: "violet", appIcon: "calendar" })
+    expect((await request("PUT", url, { ...basics, revision: 4 })).json().app.iconColor).toBe("violet")
+    await request("PUT", url, { ...basics, revision: 5, iconColor: null })
+    expect((await market()).iconColor).toBeUndefined()
+    expect((await market()).appIcon).toBe("calendar")
+  })
+
+  it("图标随基本信息保存，按权限读取且独立于版本，拒绝非法图标和过期覆盖", async () => {
+    current = await start()
+    const { request, store } = current
+    const basics = { name: "工时", category: "ops", description: "" }
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    for (const appIcon of ["unknown", "custom", "https://example.org", "data:image/png;base64,Zm9v", 5]) {
+      expect((await request("POST", ROOT + "/web", { ...basics, appIcon })).statusCode).toBe(400)
+    }
+    expect(store.list(OWNER.id)).toEqual([])
+    const item = (await request("POST", ROOT + "/web", { ...basics, appIcon: "clock" })).json().app
+    expect(item.appIcon).toBe("clock")
+    const url = ROOT + "/" + item.id
+    const edit = (revision: number, appIcon: string | null, user = OWNER.id) =>
+      request("PUT", url, { ...basics, revision, appIcon }, user)
+    expect((await edit(1, png, OTHER.id)).statusCode).toBe(404)
+    expect((await edit(1, png)).json().app.appIcon).toBe("custom")
+    expect((await edit(1, null)).statusCode).toBe(409)
+    expect((await edit(2, "data:image/png;base64,Zm9v")).statusCode).toBe(400)
+    expect((await request("GET", url + "/icon", undefined, OTHER.id)).statusCode).toBe(404)
+    expect((await request("GET", url + "/icon?source=package")).statusCode).toBe(404)
+    expect((await request("GET", url + "/icon")).rawPayload).toEqual(Buffer.from(png.split(",")[1]!, "base64"))
+    const pkg = { format: "html", name: "工时", description: "", version: "1", releaseNotes: "", data: Buffer.from("<p>demo</p>").toString("base64") }
+    expect((await request("POST", url + "/versions", { revision: 2, type: "upload", pkg })).json().app.appIcon).toBe("custom")
+    await request("POST", url + "/publish", { revision: 3, published: true })
+    const market = await request("GET", ROOT, undefined, OTHER.id)
+    expect(market.json().apps[0].appIcon).toBe("custom")
+    expect(market.body).not.toContain("base64")
+    expect((await request("GET", url + "/icon", undefined, OTHER.id)).statusCode).toBe(200)
+    expect((await request("PUT", url, { ...basics, revision: 4 })).json().app.appIcon).toBe("custom")
+    expect((await edit(5, null)).json().app.appIcon).toBeUndefined()
+    expect((await request("GET", url + "/icon")).statusCode).toBe(404)
+    expect((await edit(6, png)).statusCode).toBe(200)
+    expect((await request("DELETE", url, { revision: 7, permanent: true })).statusCode).toBe(200)
+    expect(store.db.prepare("SELECT * FROM shared_app_icons").all()).toEqual([])
   })
 
   it("只把精确的共享应用接口列为普通成员路由", () => {

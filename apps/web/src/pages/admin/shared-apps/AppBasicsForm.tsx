@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/spinner'
+import { AppIconPicker } from './AppIconPicker'
 import { AppCategorySelect } from './AppCategorySelect'
 import { saveAppBasics, sharedAppsErrorMessage, type SharedApp, type SharedAppBasics } from './sharedAppsApi'
 
@@ -42,6 +43,8 @@ export function AppBasicsForm({ app, saved, close, busy, setBusy }: {
         <AppCategorySelect id="web-category" label="应用分类" value={values.category}
           onChange={category => setValues({ ...values, category })} disabled={busy} />
       </Field>
+      <AppIconPicker app={app} value={values.appIcon} color={values.iconColor} busy={busy} setBusy={setBusy}
+        onChange={patch => setValues(current => ({ ...current, ...patch }))} />
       <Field>
         <FieldLabel htmlFor="web-desc">用途说明</FieldLabel>
         <Textarea id="web-desc" rows={3} maxLength={300} disabled={busy} placeholder="这个应用能帮团队做什么？"
@@ -61,11 +64,11 @@ export function AppBasicsDialog({ app, close, saved }: {
 }) {
   const [busy, setBusy] = useState(false)
   return <Dialog open onOpenChange={open => { if (!open && !busy) close() }}>
-    <DialogContent showCloseButton={!busy}>
+    <DialogContent className="sm:max-w-lg" showCloseButton={!busy}>
       <DialogHeader>
         <DialogTitle>{app ? '编辑基本信息' : '新建应用'}</DialogTitle>
         <DialogDescription>{app
-          ? app.published ? '保存后，应用市场将同步显示修改后的信息。' : '修改应用名称、分类和用途说明。'
+          ? app.published ? '保存后，应用市场将同步显示修改后的信息。' : '修改应用名称、分类、图标和用途说明。'
           : '创建后仅自己可见。你可以下载模板，也可以直接上传已有网页。'}</DialogDescription>
       </DialogHeader>
       <AppBasicsForm app={app} saved={saved} close={close} busy={busy} setBusy={setBusy} />

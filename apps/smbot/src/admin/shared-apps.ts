@@ -31,6 +31,8 @@ function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisp
   return {
     id: app.id,
     kind: app.kind,
+    ...(app.iconColor ? { iconColor: app.iconColor } : {}),
+    ...(app.appIcon ? { appIcon: app.appIcon } : {}),
     category: app.category ?? defaultAppCategory(app.kind),
     name: app.name,
     description: app.description,
@@ -139,6 +141,22 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     return unavailable(reply)
   }
 
+  app.delete<{ Params: { id: string } }>(`${root}/:id`, { bodyLimit: PUBLISH_BODY_LIMIT, onRequest: noStore }, async (req, reply) => {
+    const member = requireMember(req, reply)
+    if (!member) return
+    const body = req.body
+    if (!UUID_RE.test(req.params.id) || !isObject(body) || !exactKeys(body, ["revision", "permanent"])
+      || body.permanent !== true || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 1) {
+      return reply.code(400).send({ ok: false, error: "请刷新页面并重新确认删除", code: "invalid_shared_app" })
+    }
+    try {
+      const result = store.deleteApp(member.id, req.params.id, body.revision)
+      if (result === "missing") return missing(reply)
+      if (result === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
+      return { ok: true }
+    } catch { return unavailable(reply) }
+  })
+
   app.get(`${root}/trash`, { onRequest: noStore }, async (req, reply) => {
     const member = requireMember(req, reply)
     if (!member) return
@@ -152,8 +170,8 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     const body = req.body
     if (!UUID_RE.test(req.params.id) || !isObject(body) || !exactKeys(body, ["revision", "action"])
       || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision) || body.revision < 1
-      || (body.action !== "trash" && body.action !== "restore" && body.action !== "purge")) {
-      return reply.code(400).send({ ok: false, error: "回收站操作无效", code: "invalid_shared_app" })
+      || (body.action !== "restore" && body.action !== "purge")) {
+      return reply.code(400).send({ ok: false, error: "操作已失效，请刷新后重试", code: "invalid_shared_app" })
     }
     try {
       const result = store.changeTrash(member.id, req.params.id, body.revision, body.action)
@@ -247,15 +265,20 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     } catch { return unavailable(reply) }
   })
 
-  app.get<WebParams>(`${root}/:id/icon`, { onRequest: noStore }, async (req, reply) => {
+  app.get<WebParams & { Querystring: { source?: string } }>(`${root}/:id/icon`, { onRequest: noStore }, async (req, reply) => {
     const member = requireMember(req, reply)
     if (!member) return
     try {
       const item = store.get(req.params.id)
-      if (!item || item.kind !== "web" || (item.ownerId !== member.id && !item.published)) return missing(reply)
-      const info = store.web.summary(item, member.id)
-      if (!info) return missing(reply)
-      const icon = store.web.icon(item.id, info.id)
+      if (!item || (item.ownerId !== member.id && !item.published)) return missing(reply)
+      let icon
+      if (item.appIcon === "custom" && req.query.source !== "package") icon = store.customIcon(item.id)
+      else {
+        if (item.kind !== "web") return missing(reply)
+        const info = store.web.summary(item, member.id)
+        if (!info) return missing(reply)
+        icon = store.web.icon(item.id, info.id)
+      }
       if (!icon) return missing(reply)
       return reply.header("x-content-type-options", "nosniff").type("image/png").send(icon)
     } catch { return unavailable(reply) }
@@ -267,7 +290,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const apps = store.list(member.id)
       const names = ownerNames(auth, apps.map(item => item.ownerId))
-      return { apps: apps.map(item => view(item, member.id, store.hasRecordOwner(item.id, member.id), names)) }
+      return { canRestore: store.hasRecoverable(member.id), apps: apps.map(item => view(item, member.id, store.hasRecordOwner(item.id, member.id), names)) }
     } catch { return unavailable(reply) }
   })
 
@@ -323,7 +346,7 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
       if (result.kind === "missing") return missing(reply)
       if (result.kind === "conflict") return reply.code(409).send({ ok: false, error: "应用已被修改，请刷新后重试", code: "revision_conflict" })
       return { app: view(result.app, member.id, store.hasRecordOwner(result.app.id, member.id)) }
-    } catch { return unavailable(reply) }
+    } catch (error) { return webFailure(reply, error) }
   })
 
   app.post<{ Params: { id: string } }>("/api/admin/shared-apps/:id/publish", { bodyLimit: PUBLISH_BODY_LIMIT, onRequest: noStore }, async (req, reply) => {

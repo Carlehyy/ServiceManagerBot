@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  changeAppTrash, listTrashedApps, createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
+  deleteSharedApp, changeAppTrash, listTrashedApps, createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
   setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
   updateSharedAppRecord, type SharedApp,
 } from './sharedAppsApi'
@@ -21,16 +21,16 @@ const app: SharedApp = {
 beforeEach(() => mockedApi.mockReset())
 
 describe('轻量应用 API 契约', () => {
-  it('回收站按服务端最新修订号恢复，彻底删除与移入回收站不可混用', async () => {
+  it('永久删除要求明确确认，旧应用沿用原修订号恢复', async () => {
     const deleted = { ...app, revision: 4, expiresAt: 2592000 }
     mockedApi.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ items: [deleted] })
-    await changeAppTrash(app, 'trash')
+    await deleteSharedApp(app)
     const [item] = await listTrashedApps()
     await changeAppTrash(item!, 'restore')
     await changeAppTrash(item!, 'purge')
     const url = '/api/admin/shared-apps/app%2F1/trash'
     expect(mockedApi.mock.calls).toEqual([
-      ['POST', url, { action: 'trash', revision: 3 }],
+      ['DELETE', '/api/admin/shared-apps/app%2F1', { revision: 3, permanent: true }],
       ['GET', '/api/admin/shared-apps/trash'],
       ['POST', url, { action: 'restore', revision: 4 }],
       ['POST', url, { action: 'purge', revision: 4 }],
@@ -50,8 +50,8 @@ describe('轻量应用 API 契约', () => {
   })
 
   it('目录与创建使用固定根路径，创建只提交表单字段', async () => {
-    mockedApi.mockResolvedValue({ apps: [app] })
-    await expect(listSharedApps()).resolves.toEqual([app])
+    mockedApi.mockResolvedValue({ apps: [app], canRestore: true })
+    await expect(listSharedApps()).resolves.toEqual({ apps: [app], canRestore: true })
     expect(mockedApi).toHaveBeenLastCalledWith('GET', '/api/admin/shared-apps')
 
     mockedApi.mockResolvedValue({ app })

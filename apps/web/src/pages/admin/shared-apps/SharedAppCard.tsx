@@ -1,17 +1,16 @@
 import { useRef } from 'react'
 import { APP_CATEGORIES } from '../../../../../smbot/src/admin/shared-app-categories'
-import { Blocks, ChevronDown, Flame, Link2, Pencil, Share2, Trash2, PanelsTopLeft, CodeXml } from 'lucide-react'
+import { ChevronDown, Link2, Pencil, Share2, Trash2, CodeXml } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/reui/badge'
-import { IconTile } from '@/components/reui/icon-tile'
+import { AppIcon } from './AppIcon'
 import { Spinner } from '@/components/spinner'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
-import { webAppIcon, type SharedApp } from './sharedAppsApi'
+import type { SharedApp } from './sharedAppsApi'
 import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel } from './sharedAppsFlow'
 
 export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish, onManage, market = false }: {
@@ -34,12 +33,10 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
     else toast.error('复制失败，请进入应用后复制地址栏链接')
   }
   const updatedAt = new Date(app.updatedAt * 1000)
-  const Icon = app.kind === 'web' ? PanelsTopLeft : app.kind === 'aihot' ? Flame : Blocks
   return <Card size="sm" className="min-w-0" data-shared-app-card={app.id}>
     <CardHeader>
       <div className="flex min-w-0 items-start gap-3">
-        {app.web?.hasIcon ? <Avatar size="lg"><AvatarImage src={webAppIcon(app)} alt="" />
-          <AvatarFallback><Icon aria-hidden /></AvatarFallback></Avatar> : <IconTile variant="soft"><Icon aria-hidden /></IconTile>}
+        <AppIcon app={app} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
           <p className="text-xs text-muted-foreground wrap-anywhere">

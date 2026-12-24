@@ -13,13 +13,19 @@ const dirs: string[] = []
 
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
+// 旧版本已经存下的截止时间，新服务不能再生成或延长它。
+function seedLegacyTrash(store: SharedAppsStore, id: string, now = Date.now() / 1000) {
+  store.db.prepare("UPDATE shared_apps SET published=0,trash_until=?,revision=revision+1 WHERE id=?")
+    .run(now + 30 * 86400, id)
+}
+
 describe("SharedAppsStore", () => {
   it("无人访问时也自动清理，关闭实例时停止清理任务", () => {
     vi.useFakeTimers()
     const store = new SharedAppsStore()
     try {
       const app = store.createWeb(11, { name: "空应用", description: "" })
-      store.changeTrash(11, app.id, 1, "trash")
+      seedLegacyTrash(store, app.id)
       vi.setSystemTime(Date.now() + 30 * 86400_000)
       vi.advanceTimersByTime(60_000)
       expect(store.db.prepare("SELECT id FROM shared_apps").all()).toEqual([])
@@ -41,7 +47,7 @@ describe("SharedAppsStore", () => {
     const store = new SharedAppsStore(file)
     try {
       expect(store.list(11)).toEqual([app])
-      expect(store.changeTrash(11, app.id, 1, "trash")).toBe("ok")
+      seedLegacyTrash(store, app.id)
     } finally { store.close() }
     const reopened = new SharedAppsStore(file)
     try {
@@ -52,6 +58,37 @@ describe("SharedAppsStore", () => {
     } finally { reopened.close() }
   })
 
+  it("旧库升级不重置恢复期限，图标独立于发布包并在重启后保留", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smbot-icons-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shared.db")
+    let now = 100
+    const old = new SharedAppsStore(file, () => now)
+    const pkg = { name: "工时", description: "", html: "<p>工时</p>", version: "1", releaseNotes: "",
+      icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }
+    const app = old.createWeb(11, pkg)
+    const version = old.web.list(app.id)[0]!.id
+    seedLegacyTrash(old, app.id, now)
+    old.db.exec("DROP TABLE shared_app_icons; ALTER TABLE shared_apps DROP COLUMN icon_color")
+    old.close()
+    now += 29 * 86400
+    const store = new SharedAppsStore(file, () => now)
+    const basics = { name: pkg.name, description: "", category: "tools" as const }
+    try {
+      expect(store.listTrash(11)[0]?.expiresAt).toBe(now + 86400)
+      expect(store.deleteApp(11, app.id, 2)).toBe("missing")
+      expect(store.changeTrash(11, app.id, 2, "restore")).toBe("ok")
+      expect(store.updateAppBasics(11, app.id, 3, { ...basics, appIcon: "calculator", iconColor: "teal" }).kind).toBe("saved")
+    } finally { store.close() }
+    const restarted = new SharedAppsStore(file, () => now)
+    try {
+      expect(restarted.get(app.id)).toMatchObject({ appIcon: "calculator", iconColor: "teal" })
+      expect(restarted.updateAppBasics(11, app.id, 4, { ...basics, appIcon: null }).kind).toBe("saved")
+      expect(restarted.get(app.id)?.appIcon).toBeUndefined()
+      expect(restarted.web.read(app.id, version)).toEqual(pkg)
+    } finally { restarted.close() }
+  })
+
   it("保留满 30 天，重启补清到期版本，过期后不能恢复", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "smbot-trash-"))
     dirs.push(dir)
@@ -60,12 +97,12 @@ describe("SharedAppsStore", () => {
     const store = new SharedAppsStore(file, () => now)
     const app = store.createWeb(11, { name: "工具", version: "1", html: "<p>1</p>", releaseNotes: "", description: "" })
     try {
-      store.changeTrash(11, app.id, 1, "trash")
+      seedLegacyTrash(store, app.id, now)
       now += 30 * 86400 - 1
       expect(store.listTrash(11)[0]?.expiresAt).toBe(now + 1)
       expect(store.web.list(app.id)).toHaveLength(1)
       const other = store.create(11, "资讯", "", [], "aihot")
-      store.changeTrash(11, other.id, 1, "trash")
+      seedLegacyTrash(store, other.id, now)
       now++
       expect(store.changeTrash(11, app.id, 2, "restore")).toBe("missing")
     } finally { store.close() }
@@ -86,33 +123,36 @@ describe("SharedAppsStore", () => {
       store.publish(11, app.id, 1, true)
       const shared = store.get(app.id)!
       const record = store.createRecord(shared, 22, { field_1: "交接", field_2: "高" })
-      store.db.exec(`CREATE TRIGGER fail_trash BEFORE UPDATE OF trash_until ON shared_apps
+      store.db.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON shared_apps
         BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
-      expect(() => store.changeTrash(11, app.id, 2, "trash")).toThrow("synthetic failure")
+      expect(() => store.deleteApp(11, app.id, 2)).toThrow("synthetic failure")
       expect(store.list(22)).toEqual([shared])
       expect(store.listRecords(app.id, 0, 10).records).toEqual([record])
       expect(store.listTrash(11)).toEqual([])
     } finally { store.close() }
   })
 
-  it("回收、还原、彻底删除都保护其他提交人，最后一条记录删掉后释放历史", () => {
+  it("还原旧数据后永久删除仍保护其他提交人，最后一条记录删掉后释放历史", () => {
     const store = new SharedAppsStore(null)
     try {
       const app = store.create(11, "事项", "", fields)
       store.publish(11, app.id, 1, true)
       const shared = store.get(app.id)!
       const [own, member] = [11,22,33].map(id => store.createRecord(shared, id, { field_1: String(id), field_2: "高" }))
-      expect(store.changeTrash(11, app.id, 2, "trash")).toBe("ok")
+      // 模拟旧版已归档的其他成员记录。
+      const history = store.create(11, "事项", "", fields)
+      store.db.prepare("UPDATE shared_apps SET archive_of=? WHERE id=?").run(app.id, history.id)
+      store.db.prepare("UPDATE shared_app_records SET app_id=? WHERE app_id=? AND owner_id<>11").run(history.id, app.id)
+      seedLegacyTrash(store, app.id)
       expect(store.list(11)).toEqual([])
       const archive = store.list(22)[0]!
       expect(archive.id).not.toBe(app.id)
       expect(store.publish(11, archive.id, 1, true)).toEqual({ kind: "missing" })
-      expect(store.changeTrash(11, archive.id, 1, "trash")).toBe("missing")
+      expect(store.deleteApp(11, archive.id, 1)).toBe("missing")
       expect(store.changeTrash(11, app.id, 3, "restore")).toBe("ok")
       expect(store.listRecords(app.id, 0, 10).total).toBe(3)
       expect(store.list(22).map(x => x.id)).toEqual([app.id])
-      expect(store.changeTrash(11, app.id, 4, "trash")).toBe("ok")
-      expect(store.changeTrash(11, app.id, 5, "purge")).toBe("ok")
+      expect(store.deleteApp(11, app.id, 4)).toBe("ok")
       expect(store.db.prepare("SELECT id FROM shared_app_records WHERE id=?").get(own!.id)).toBeUndefined()
       const id = store.list(22)[0]!.id
       expect(store.listRecords(id, 0, 20, 22).records).toEqual([{ ...member, appId: id }])

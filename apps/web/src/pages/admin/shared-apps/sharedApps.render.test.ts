@@ -1,6 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { APP_ICON_COLORS } from '../../../../../smbot/src/admin/shared-web-contract'
+import { AppIconPicker } from './AppIconPicker'
 import { SharedAppCard } from './SharedAppCard'
 import { SharedAppDetail } from './SharedAppDetail'
 import { EmptyWebApp, SharedAppsPage } from './SharedAppsPage'
@@ -23,7 +25,7 @@ describe('轻量应用页面静态渲染', () => {
     const html = renderToStaticMarkup(createElement(SharedAppsPage))
     expect(html).not.toMatch(/>轻量应用<|内置应用|上传网页|开发模板/)
     expect(html).toContain('新建应用')
-    expect(html).toContain('回收站')
+    expect(html).not.toMatch(/回收站|恢复旧应用/)
     expect(html).toContain('我的应用')
     expect(html).toContain('应用市场')
     expect(html.match(/role="tab"/g)).toHaveLength(2)
@@ -70,6 +72,27 @@ describe('轻量应用页面静态渲染', () => {
     expect(hotTopics).not.toContain('查看热点')
     expect(hotTopics).not.toContain('字段')
     expect(hotTopics).not.toContain('未提交')
+  })
+
+  it('图标配色选项与服务端可保存的颜色一致', () => {
+    const html = renderToStaticMarkup(createElement(AppIconPicker, {
+      app: null, value: undefined, color: undefined, busy: false, onChange() {}, setBusy() {},
+    }))
+    const colors = Array.from(html.matchAll(/data-swatch="([^"]+)"/g), match => match[1])
+    expect(colors.sort()).toEqual([...APP_ICON_COLORS].sort())
+  })
+
+  it('网页应用选择的图标优先于包内图标，市场和个人卡片一致', () => {
+    const item = app({ kind: 'web', ownedByMe: true, fields: [], appIcon: 'calculator', iconColor: 'teal',
+      web: { id: 'public', version: '1.0', hasIcon: true } })
+    for (const market of [true, false]) {
+      const html = renderToStaticMarkup(createElement(SharedAppCard, {
+        app: item, market, pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {},
+      }))
+      expect(html).toContain('lucide-calculator')
+      expect(html).toContain('data-swatch="teal"')
+      expect(html).not.toContain('data-slot="avatar"')
+    }
   })
 
   it('创建者和团队成员看到不同的操作入口', () => {

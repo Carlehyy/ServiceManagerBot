@@ -1,4 +1,4 @@
-import type { WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
+import type { AppIconColor, AppIconPreset, WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
 
@@ -14,6 +14,8 @@ export interface SharedAppField {
 export interface SharedApp {
   id: string
   kind: SharedAppKind
+  iconColor?: AppIconColor
+  appIcon?: AppIconPreset | 'custom'
   category?: AppCategory
   name: string
   description: string
@@ -39,9 +41,8 @@ export interface SharedAppRecord {
 const ROOT = '/api/admin/shared-apps'
 const encode = (value: string) => encodeURIComponent(value)
 
-export async function listSharedApps(): Promise<SharedApp[]> {
-  const result = await api<{ apps: SharedApp[] }>('GET', ROOT)
-  return result.apps
+export function listSharedApps() {
+  return api<{ apps: SharedApp[]; canRestore: boolean }>('GET', ROOT)
 }
 
 export async function createSharedApp(input: Pick<SharedApp, 'kind' | 'name' | 'description' | 'fields'>): Promise<SharedApp> {
@@ -112,7 +113,8 @@ export interface WebUpload {
   releaseNotes?: string
 }
 
-export const webAppIcon = (app: SharedApp) => `${ROOT}/${encode(app.id)}/icon?v=${encode(app.web!.id)}`
+export const appIconUrl = (app: SharedApp, fromPackage = false) =>
+  `${ROOT}/${encode(app.id)}/icon?v=${app.revision}${fromPackage ? '&source=package' : ''}`
 
 export function webAppVersions(id: string) {
   return api<{ app: SharedApp; versions: WebVersion[] }>('GET', `${ROOT}/${encode(id)}/versions`)
@@ -149,6 +151,10 @@ export async function listTrashedApps() {
   return result.items
 }
 
-export async function changeAppTrash(app: Pick<SharedApp, 'id' | 'revision'>, action: 'trash' | 'restore' | 'purge') {
+export async function deleteSharedApp(app: Pick<SharedApp, 'id' | 'revision'>) {
+  await api('DELETE', `${ROOT}/${encode(app.id)}`, { revision: app.revision, permanent: true })
+}
+
+export async function changeAppTrash(app: Pick<SharedApp, 'id' | 'revision'>, action: 'restore' | 'purge') {
   await api('POST', `${ROOT}/${encode(app.id)}/trash`, { action, revision: app.revision })
 }

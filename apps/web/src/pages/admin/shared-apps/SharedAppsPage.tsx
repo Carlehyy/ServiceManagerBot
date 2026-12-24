@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Blocks, Download, History, Plus, RefreshCw, Store, Trash2, Upload } from 'lucide-react'
+import { Blocks, Download, History, Plus, RefreshCw, Store, RotateCcw, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -63,6 +63,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
   const manage = (id: string) => setDialog({ type: 'manage', id })
   const close = () => setDialog(null)
   const [apps, setApps] = useState<SharedApp[]>([])
+  const [canRestore, setCanRestore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -110,7 +111,10 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
     setLoadError('')
     try {
       const result = await listSharedApps()
-      if (number === loadNumber.current) setApps(sortSharedApps(result))
+      if (number === loadNumber.current) {
+        setApps(sortSharedApps(result.apps))
+        setCanRestore(result.canRestore)
+      }
     } catch (error) {
       if (number === loadNumber.current) setLoadError(sharedAppsErrorMessage(error, '应用目录加载失败，请重试'))
     } finally {
@@ -195,7 +199,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
 
   const refreshSelectedApp = async (id: string): Promise<SharedApp | null> => {
     try {
-      const next = (await listSharedApps()).find(item => item.id === id) ?? null
+      const next = (await listSharedApps()).apps.find(item => item.id === id) ?? null
       if (next) setApps(current => sortSharedApps(current.map(item => item.id === next.id ? next : item)))
       return next
     } catch { return null }
@@ -251,7 +255,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
             onTrash={() => setDialog({ type: 'delete', app })} onManage={() => manage(app.id)} onPublish={() => void changeCard(app)} />)}
         </div>)}
   </>
-  return <div className={PAGE_CLASS}>
+  return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
     <WorkspaceTabs value={tab} onValueChange={value => setTab(value === 'market' ? 'market' : 'mine')} className="gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TabsList aria-label="轻量应用视图">
@@ -261,7 +265,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
         <div className="flex-1" />
         <div className="order-last flex w-full min-w-0 items-center gap-2 lg:order-none lg:w-auto">
           <Input type="search" aria-label="搜索应用" placeholder={mine ? '搜索我的应用' : '搜索应用、用途或共享人'}
-            className="min-w-0 flex-1 lg:w-60 lg:flex-none" value={query} onChange={e => filter({ query: e.target.value })} />
+            className="min-w-0 flex-1 lg:w-48 lg:flex-none" value={query} onChange={e => filter({ query: e.target.value })} />
           <Select value={category} onValueChange={value => filter({ category: value })}>
             <SelectTrigger aria-label="筛选应用分类"><SelectValue /></SelectTrigger>
             <SelectContent><SelectGroup>
@@ -275,14 +279,16 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
           {archived.length > 0 && <Button type="button" variant="ghost" title="历史记录" onClick={() => setDialog({ type: 'history' })}>
             <History data-icon="inline-start" /><span className="max-sm:sr-only">历史记录</span>
           </Button>}
-          {mine && <Button id="open-app-trash" type="button" variant="ghost" title="回收站" onClick={() => setDialog({ type: 'trash' })}>
-            <Trash2 data-icon="inline-start" /><span className="max-sm:sr-only">回收站</span>
-          </Button>}
         </div>
-        {mine && <Button type="button" onClick={openCreate}><Plus data-icon="inline-start" />新建应用</Button>}
+        {mine && <Button id="create-shared-app" type="button" onClick={openCreate}><Plus data-icon="inline-start" />新建应用</Button>}
       </div>
       {APP_TABS.map(value => <TabsContent key={value} value={value} className="flex min-w-0 flex-col gap-4">
         {tab === value && content}
+        {value === 'mine' && canRestore && <div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: 'trash' })}>
+            <RotateCcw data-icon="inline-start" />恢复旧应用
+          </Button>
+        </div>}
       </TabsContent>)}
     </WorkspaceTabs>
     {dialog?.type === 'delete' && <DeleteAppDialog app={dialog.app} close={close} done={() => {
@@ -290,7 +296,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
       setApps(current => current.filter(item => item.id !== dialog.app.id))
       close()
     }} />}
-    {dialog?.type === 'trash' && <AppTrashDialog close={close} restored={() => {
+    {dialog?.type === 'trash' && <AppTrashDialog close={() => { close(); void load(true) }} restored={() => {
       close()
       resetFilters()
       void load(true)

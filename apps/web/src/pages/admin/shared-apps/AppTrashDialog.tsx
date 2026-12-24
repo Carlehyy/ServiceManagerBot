@@ -9,7 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescripti
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { changeAppTrash, listTrashedApps, sharedAppsErrorMessage, type SharedApp, type TrashedApp } from './sharedAppsApi'
+import { deleteSharedApp, changeAppTrash, listTrashedApps, sharedAppsErrorMessage, type SharedApp, type TrashedApp } from './sharedAppsApi'
 import { formatSharedAppTime, sharedAppKindLabel } from './sharedAppsFlow'
 
 export function DeleteAppDialog({ app, close, done, purge = false }: {
@@ -25,24 +25,23 @@ export function DeleteAppDialog({ app, close, done, purge = false }: {
     setError('')
     setBusy(true)
     try {
-      await changeAppTrash(app, purge ? 'purge' : 'trash')
-      toast.success(purge ? '应用已彻底删除' : '已移入回收站，30 天内可恢复')
+      if (purge) await changeAppTrash(app, 'purge')
+      else await deleteSharedApp(app)
+      toast.success('应用已永久删除')
       done()
     } catch (cause) {
       setError(sharedAppsErrorMessage(cause, '删除失败，请重试'))
     } finally { setBusy(false) }
   }
   return <AlertDialog open onOpenChange={open => { if (!open && !busy) close() }}>
-    <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById(purge ? 'trash-heading' : 'open-app-trash')}>
+    <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById(purge ? 'trash-heading' : 'create-shared-app')}>
       <AlertDialogHeader>
         <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
         <AlertDialogTitle className="wrap-anywhere">{purge ? '彻底删除' : '删除应用'}「{app.name}」？</AlertDialogTitle>
         <AlertDialogDescription>
-          {purge
-            ? (app.kind === 'web' ? '应用、草稿和所有版本将永久删除，无法恢复。'
-              : app.kind === 'form' ? '应用和你提交的记录将永久删除，无法恢复。' : '应用将永久删除，无法恢复。')
-            : ('published' in app && app.published ? '将立即停止共享，原链接失效。' : '移入回收站后，应用将无法打开。')}
-          {!purge && '30 天内可恢复为私人应用，到期自动清理。'}
+          {'published' in app && app.published && '将立即停止共享，原链接失效。'}
+          {app.kind === 'web' ? '应用、草稿和所有版本将永久删除，无法恢复。'
+            : app.kind === 'form' ? '应用和你提交的记录将永久删除，无法恢复。' : '应用将永久删除，无法恢复。'}
           {app.kind === 'form' && '其他成员仍可查看自己的历史记录。'}
         </AlertDialogDescription>
       </AlertDialogHeader>
@@ -51,7 +50,7 @@ export function DeleteAppDialog({ app, close, done, purge = false }: {
         <AlertDialogCancel variant="ghost" disabled={busy}>取消</AlertDialogCancel>
         <AlertDialogAction variant="destructive" disabled={busy} onClick={event => { event.preventDefault(); void confirm() }}>
           {busy ? <Spinner data-icon="inline-start" /> : <Trash2 data-icon="inline-start" />}
-          {purge ? '彻底删除' : '移入回收站'}
+          确认删除
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
@@ -69,7 +68,7 @@ export function AppTrashDialog({ close, restored }: { close: () => void; restore
     setError('')
     setItems(null)
     void listTrashedApps().then(result => { if (current) setItems(result) })
-      .catch(cause => { if (current) setError(sharedAppsErrorMessage(cause, '回收站加载失败，请重试')) })
+      .catch(cause => { if (current) setError(sharedAppsErrorMessage(cause, '旧应用加载失败，请重试')) })
     return () => { current = false }
   }, [attempt])
 
@@ -87,16 +86,16 @@ export function AppTrashDialog({ close, restored }: { close: () => void; restore
   return <Dialog open onOpenChange={open => { if (!open && !busy && !target) close() }}>
     <DialogContent showCloseButton={!busy} className="flex min-w-0 flex-col overflow-hidden sm:max-w-xl">
       <DialogHeader>
-        <DialogTitle><span id="trash-heading" tabIndex={-1}>回收站</span></DialogTitle>
-        <DialogDescription>应用保留 30 天，恢复后仅自己可见。</DialogDescription>
+        <DialogTitle><span id="trash-heading" tabIndex={-1}>恢复旧应用</span></DialogTitle>
+        <DialogDescription>仅列出升级前删除且未满 30 天的应用。恢复后仅自己可见。</DialogDescription>
       </DialogHeader>
       <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain">
         {error ? <Alert variant="destructive">
           <AlertTitle>操作未完成</AlertTitle><AlertDescription>{error}</AlertDescription>
           <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setAttempt(n => n + 1)}>重新加载</Button></AlertAction>
-        </Alert> : !items ? <div role="status" aria-label="正在加载回收站" className="flex flex-col gap-3">
+        </Alert> : !items ? <div role="status" aria-label="正在加载旧应用" className="flex flex-col gap-3">
           {[1, 2, 3].map(key => <Skeleton key={key} className="h-12 w-full" />)}
-        </div> : items.length === 0 ? <EmptyState icon={<Trash2 />} title="回收站为空" desc="删除的应用会出现在这里。" />
+        </div> : items.length === 0 ? <EmptyState icon={<Trash2 />} title="没有可恢复的旧应用" />
           : items.map(app => <section key={app.id} aria-label={app.name} className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-col gap-0.5">
               <h3 className="text-sm font-medium wrap-anywhere">{app.name}</h3>

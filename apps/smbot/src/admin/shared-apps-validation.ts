@@ -1,4 +1,5 @@
 import { isAppCategory } from "./shared-app-categories.js"
+import { isAppIconColor, isAppIconPreset, type SharedAppBasics } from "./shared-web-contract.js"
 import type { SharedApp } from "./shared-apps-store.js"
 
 export type SharedAppFieldType = "text" | "number" | "date" | "select"
@@ -101,12 +102,29 @@ export function validateSharedAppFields(value: unknown): value is SharedAppField
 }
 
 /** 创建时允许 kind（缺省为表单，兼容旧客户端）；编辑时传入 existingKind，应用类型创建后不可更改。 */
-export function normalizeAppBasics(value: unknown) {
-  if (!isObject(value) || !exactKeys(value, ["name", "description", "category"])
+export function normalizeAppBasics(value: unknown): SharedAppBasics | null {
+  if (!isObject(value)) return null
+  const keys = ["name", "description", "category"]
+  if (Object.hasOwn(value, "appIcon")) keys.push("appIcon")
+  if (Object.hasOwn(value, "iconColor")) keys.push("iconColor")
+  if (!exactKeys(value, keys)
     || !isAppCategory(value.category) || !validText(value.name, SHARED_APP_NAME_MAX)
     || !validText(value.description, SHARED_APP_DESCRIPTION_MAX, true)
     || /[\ud800-\udfff]/u.test(value.name + "\n" + value.description)) return null
-  return { name: value.name.trim(), description: value.description.trim(), category: value.category }
+  const basics: SharedAppBasics = { name: value.name.trim(), description: value.description.trim(), category: value.category }
+  if (Object.hasOwn(value, "iconColor")) {
+    if (value.iconColor !== null && !isAppIconColor(value.iconColor)) return null
+    basics.iconColor = value.iconColor
+  }
+  if (Object.hasOwn(value, "appIcon")) {
+    const icon = value.appIcon
+    if (icon === null || isAppIconPreset(icon)) basics.appIcon = icon
+    else if (typeof icon === "string" && icon.startsWith("data:image/png;base64,")) {
+      // 保存时由 decodeWebIcon 校验完整文件。
+      basics.appIcon = icon as `data:image/png;base64,${string}`
+    } else return null
+  }
+  return basics
 }
 
 export function normalizeSharedAppInput(
