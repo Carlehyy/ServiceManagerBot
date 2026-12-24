@@ -1,14 +1,15 @@
 import { useState } from 'react'
-import { Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react'
-import { api, type AuthUserView } from '@/lib/api'
+import { Eye, EyeOff } from 'lucide-react'
+import { api, ApiError, type AuthUserView } from '@/lib/api'
 import { island } from '@/lib/island'
-import { LoginLandscape } from './LoginLandscape'
-import { Brand } from '@/components/layout'
+import { LoginShowcase } from './LoginShowcase'
+import { LoginMesh } from './LoginMesh'
+import { LoginHeading } from '@/components/login-heading'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 
@@ -28,90 +29,67 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
     try {
       const r = await api<{ user: AuthUserView }>('POST', '/api/auth/login', { username: username.trim(), password })
       onDone(r.user)
-    } catch (e: any) {
-      setErr(e?.message || '登录失败，请稍后再试')
+    } catch (e) {
+      setErr(e instanceof ApiError && (e.status === 401 || e.status === 429) ? e.message : '暂时无法登录，请稍后重试')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <main className="signin admin-page-enter">
+    <main className="signin">
       {!island && <>
         <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
           <ThemeToggle />
         </div>
-        <div className="signin-scene">
-          <LoginLandscape />
-        </div>
+        <LoginShowcase />
       </>}
-      <section className="signin-panel">
-        <Card className="w-full max-w-sm">
-          <CardHeader>
-            {!island && <Brand compact iconSize={34} />}
-            <CardTitle>
-              <h1>欢迎回来</h1>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form id="login-form" onSubmit={submit}>
-              <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="username">工号</FieldLabel>
-                  <InputGroup>
-                    <InputGroupAddon>
-                      <UserRound />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      id="username"
-                      name="username"
-                      autoComplete="username"
-                      autoFocus
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                    />
-                  </InputGroup>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="password">密码</FieldLabel>
-                  <InputGroup>
-                    <InputGroupAddon>
-                      <LockKeyhole />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      id="password"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    <InputGroupAddon align="inline-end">
-                      <InputGroupButton
-                        type="button"
-                        size="icon-xs"
-                        onClick={() => setShowPassword((value) => !value)}
-                        aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                      >
-                        {showPassword ? <EyeOff /> : <Eye />}
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  </InputGroup>
-                </Field>
-                {err && (
-                  <Alert variant="destructive">
-                    <AlertTitle>登录失败</AlertTitle>
-                    <AlertDescription>{err}</AlertDescription>
-                  </Alert>
-                )}
-                <Button type="submit" form="login-form" size="lg" className="w-full" disabled={!can}>
-                  {busy && <Spinner data-icon="inline-start" />}
-                  {busy ? '正在登录…' : '登录'}
-                </Button>
-              </FieldGroup>
-            </form>
-          </CardContent>
-        </Card>
+      <section className="signin-panel" aria-label="登录">
+        {!island && <LoginMesh />}
+        <div className="flex w-full min-w-0 max-w-md flex-col gap-6 sm:px-4">
+          {island ? <h1 className="text-xl font-semibold">欢迎回来</h1> : <LoginHeading />}
+          <form id="login-form" onSubmit={submit}>
+            <FieldGroup className="gap-4">
+              <Field>
+                <FieldLabel htmlFor="username">工号</FieldLabel>
+                <Input id="username" name="username" autoComplete="username" placeholder="请输入工号"
+                  autoFocus value={username} onChange={e => setUsername(e.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="password">密码</FieldLabel>
+                <InputGroup>
+                  <InputGroupInput
+                    id="password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="请输入密码"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton type="button" size="icon-xs"
+                      onClick={() => setShowPassword(value => !value)}
+                      aria-label={showPassword ? '隐藏密码' : '显示密码'}>
+                      {showPassword ? <EyeOff /> : <Eye />}
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                </InputGroup>
+              </Field>
+              {err && (
+                <Alert variant="destructive">
+                  <AlertTitle>登录失败</AlertTitle>
+                  <AlertDescription>{err}</AlertDescription>
+                </Alert>
+              )}
+              <Button type="submit" form="login-form" size="lg" className="w-full" disabled={!can}>
+                {busy && <Spinner data-icon="inline-start" />}
+                {busy ? '正在登录…' : '登录'}
+              </Button>
+            </FieldGroup>
+          </form>
+          {!island && <p className="text-center text-sm text-muted-foreground">忘记密码？请联系管理员重置</p>}
+        </div>
       </section>
     </main>
   )
