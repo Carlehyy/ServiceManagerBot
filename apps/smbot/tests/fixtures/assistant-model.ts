@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { ModelStorage } from "../../src/model-config/storage.js"
 import { runtimeDataPath } from "../../src/paths.js"
 
@@ -148,6 +149,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     'const sum = file.text.trim().split(/[,\\s]+/).reduce((s,n)=>s+Number(n),0); return {text:String(sum),file:{name:"合计.txt",text:String(sum)}}'
   const content = messages.findLast((m: { role: string }) => m.role === "user").content
   const text = typeof content === "string" ? content : content[0].text
+  if (text === "模拟慢回复") await delay(5000, undefined, { signal: init?.signal ?? undefined })
   if (text === "模拟限流" && model === "离线演示") return new Response(null, { status: 429 })
   const batch = text.match(/^把我负责的逾期任务进度更新为(\d+)%$/)
   const rows =

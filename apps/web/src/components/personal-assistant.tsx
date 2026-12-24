@@ -29,6 +29,7 @@ import { Spinner } from '@/components/spinner'
 
 import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
+import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 import { PluginCall, Receipt, type Call } from './plugin-call'
 
 const url = '/api/personal-assistant'
@@ -248,7 +249,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const active = useRef<AbortController | null>(null)
   const start = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
-  const sending = useRef<string | undefined>(undefined)
+  const sending = useRef<SendingTurn | undefined>(undefined)
   const [plugin,setPlugin]=useState('')
   const [readOnly, setReadOnly] = useState(false)
   const [earlier, setEarlier] = useState<{ index: number; messages: AssistantMessage[] }>()
@@ -321,8 +322,15 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   }, [runId, space?.run?.room, username, close, finished])
 
   async function stop() {
-    const id = sending.current ?? space?.run?.id
-    if (id) await api('POST', url, { action: 'stop', username, id }).catch(() => setError('未能停止任务，请重试'))
+    const turn = sending.current
+    if (turn) turn.stopping = true
+    if (window.matchMedia('(pointer: fine)').matches) composer.current?.focus({ preventScroll: true })
+    const id = turn?.id ?? space?.run?.id
+    if (id) await api('POST', url, { action: 'stop', username, id }).catch(() => {
+      if (turn && turn !== sending.current) return
+      if (turn) turn.stopping = false
+      setError('未能停止任务，请重试')
+    })
   }
 
   async function loadPage(index: number) {
@@ -346,6 +354,34 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     }
   }, [space, title])
 
+  function clearComposer() {
+    setPlugin('')
+    setDraft('')
+    setFile('')
+  }
+
+  // Keep sending locked until the saved room and its revision are both available.
+  // Initial open selects the main room, so do not reuse that path here.
+  async function refreshTurn(turn: SendingTurn, signal: AbortSignal, error: unknown) {
+    try {
+      const next = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username }, { signal })
+      if (signal.aborted || 'requiresPhrase' in next) return
+      const recovered = recoverAssistantTurn(next, turn)
+      setSpace(next)
+      setRoom(recovered.room)
+      if (recovered.clearComposer) {
+        clearComposer()
+        // The saved reply already reports the stop. Keep the warning for delegated work.
+        const saved = next.rooms.find(r => r.id === recovered.room)?.messages.find(m => m.requestId === turn.id)
+        if (error instanceof ApiError && error.status === 422 && !saved?.executor) setError('')
+      }
+    } catch (e) {
+      if (signal.aborted) return
+      if (e instanceof ApiError && e.status === 403) close()
+      else setError('暂时无法同步对话，请重新打开助理核对记录')
+    }
+  }
+
   async function submit(action: string, args: object) {
     if (active.current) return
     setError('')
@@ -365,7 +401,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       }
       if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
       if (action === 'send' || action === 'forget') setEarlier(undefined)
-      if (action === 'send') { setPlugin(''); setDraft(''); setFile('') }
+      if (action === 'send') clearComposer()
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
       if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
     } catch (e) {
@@ -373,7 +409,9 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       else if (space && e instanceof ApiError && e.status === 403) close()
       else {
         setError(e instanceof ApiError ? e.message : '连接失败，请重试')
-        if (action === 'send' || action === 'decision') setRetry(n => n + 1)
+        const turn = sending.current
+        if (action === 'send' && turn) await refreshTurn(turn, controller.signal, e)
+        else if (action === 'decision') setRetry(n => n + 1)
       }
     } finally { sending.current = undefined; active.current = null; setTask('') }
   }
@@ -402,10 +440,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     title.current?.focus()
   }
   function send() {
-    if (!space?.model || busy || !draft.trim()) return
+    if (!space?.model || busy || active.current || !draft.trim()) return
     setEarlier(undefined)
-    sending.current = requestId()
-    void submit('send', { installationId:!file&&plugin||undefined,requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    const turn = { id: requestId(), room: current?.id, stopping: false }
+    sending.current = turn
+    void submit('send', { installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: draft, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   function toggleFull() {
