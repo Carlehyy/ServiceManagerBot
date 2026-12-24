@@ -66,11 +66,26 @@ describe('智能路由 API', () => {
     await listSmartRoutingAttention(3)
     expect(mockedApi).toHaveBeenLastCalledWith('GET', `${SMART_ROUTING_PATH}/attention?page=3`, undefined, { signal: undefined })
     mockedApi.mockResolvedValue({ run: {} })
-    await getSmartRoutingRun('run/1')
+    await expect(getSmartRoutingRun('run/1')).resolves.toEqual({ run: {} })
     expect(mockedApi).toHaveBeenLastCalledWith('GET', `${SMART_ROUTING_PATH}/runs/run%2F1`, undefined, { signal: undefined })
     mockedApi.mockResolvedValue({ pendingCount: 2 })
     await expect(getSmartRoutingAttentionCount()).resolves.toEqual({ pendingCount: 2 })
     expect(mockedApi).toHaveBeenLastCalledWith('GET', `${SMART_ROUTING_PATH}/attention/count`, undefined, { signal: undefined })
+  })
+
+  it('详情关闭后，迟到的成功响应和错误均不再返回给弹窗', async () => {
+    const controller = new AbortController()
+    mockedApi.mockResolvedValueOnce({ run: { id: 'old' } }).mockRejectedValueOnce(new Error('offline'))
+    const success = getSmartRoutingRun('old', controller.signal)
+    const failure = getSmartRoutingRun('other', controller.signal)
+    controller.abort()
+    await expect(Promise.all([success, failure])).resolves.toEqual([null, null])
+    expect(mockedApi).toHaveBeenCalledWith('GET', `${SMART_ROUTING_PATH}/runs/old`, undefined, { signal: controller.signal })
+  })
+
+  it('详情仍打开时保留读取失败提示', async () => {
+    mockedApi.mockRejectedValueOnce(new Error('offline'))
+    await expect(getSmartRoutingRun('current', new AbortController().signal)).rejects.toThrow('offline')
   })
 
   it('错误归一：冲突提示刷新，503 提示暂不可用，5xx 不露实现细节，4xx 用服务端中文原因', () => {

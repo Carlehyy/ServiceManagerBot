@@ -28,6 +28,9 @@ export function RunsPanel() {
   const [detailError, setDetailError] = useState('')
   const trigger = useRef<HTMLElement | null>(null)
   const sequence = useRef(0)
+  const detailRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => () => detailRequest.current?.abort(), [])
 
   useEffect(() => {
     const request = ++sequence.current
@@ -47,13 +50,22 @@ export function RunsPanel() {
     return () => { controller.abort() }
   }, [page, reload])
 
+  const closeDetail = () => {
+    detailRequest.current?.abort()
+    setDetail(null)
+  }
+
   const openDetail = async (run: SmartRoutingRun, element: HTMLElement) => {
+    detailRequest.current?.abort()
+    const controller = new AbortController()
+    detailRequest.current = controller
     trigger.current = element
     setDetail(run)
     setDetailState('loading')
     setDetailError('')
     try {
-      const result = await getSmartRoutingRun(run.id)
+      const result = await getSmartRoutingRun(run.id, controller.signal)
+      if (!result) return
       setDetail(result.run)
       setDetailState('idle')
     } catch (caught) {
@@ -150,7 +162,7 @@ export function RunsPanel() {
         </div>
       </FrameFooter>}
     </Frame>
-    <Dialog open={detail !== null} onOpenChange={open => { if (!open) setDetail(null) }}>
+    <Dialog open={detail !== null} onOpenChange={open => { if (!open) closeDetail() }}>
       <DialogContent returnFocusTo={() => trigger.current} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
         <DialogHeader className="shrink-0">
           <DialogTitle>{detail?.title ?? '执行详情'}</DialogTitle>
@@ -182,7 +194,7 @@ export function RunsPanel() {
           </>}
         </div>
         <DialogFooter className="shrink-0">
-          <Button type="button" onClick={() => setDetail(null)}>关闭</Button>
+          <Button type="button" onClick={closeDetail}>关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

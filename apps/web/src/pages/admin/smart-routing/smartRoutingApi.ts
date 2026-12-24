@@ -106,8 +106,14 @@ export function listSmartRoutingRuns(page: number, signal?: AbortSignal): Promis
   return api<SmartRoutingPage<SmartRoutingRun>>('GET', `${SMART_ROUTING_PATH}/runs?${new URLSearchParams({ page: String(page) })}`, undefined, { signal })
 }
 
-export function getSmartRoutingRun(id: string, signal?: AbortSignal): Promise<{ run: SmartRoutingRun }> {
-  return api<{ run: SmartRoutingRun }>('GET', `${SMART_ROUTING_PATH}/runs/${encodeURIComponent(id)}`, undefined, { signal })
+export async function getSmartRoutingRun(id: string, signal?: AbortSignal): Promise<{ run: SmartRoutingRun } | null> {
+  try {
+    const result = await api<{ run: SmartRoutingRun }>('GET', `${SMART_ROUTING_PATH}/runs/${encodeURIComponent(id)}`, undefined, { signal })
+    return signal?.aborted ? null : result
+  } catch (error) {
+    if (signal?.aborted) return null
+    throw error
+  }
 }
 
 export function listSmartRoutingAttention(page: number, signal?: AbortSignal): Promise<SmartRoutingPage<SmartRoutingAttention>> {
