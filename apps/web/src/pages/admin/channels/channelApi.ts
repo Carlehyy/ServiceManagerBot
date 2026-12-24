@@ -3,11 +3,11 @@ import { ApiError } from '@/lib/api'
 
 export const path = '/api/admin/channels'
 export const sources = {
-  wechat: { name: '微信', icon: MessagesSquare, description: '用个人微信扫码，在微信里直接与助手对话。' },
-  feishu: { name: '飞书', icon: Send, description: '用飞书机器人接收私聊和群内 @ 消息。' },
-  dingtalk: { name: '钉钉', icon: Zap, description: '用 Stream 接收单聊和群内 @ 消息。' },
-  mqtt: { name: 'MQTT', icon: RadioTower, description: '订阅设备消息，将回复发到指定主题。' },
-  webhook: { name: 'Webhook', icon: Webhook, description: '通过 HTTP POST 发送消息并获取回复。' },
+  wechat: { logo: '/channel-logos/weixin.svg', name: '微信', icon: MessagesSquare, description: '用个人微信扫码，在微信里直接与助手对话。' },
+  feishu: { logo: '/channel-logos/feishu.svg', name: '飞书', icon: Send, description: '用飞书机器人接收私聊和群内 @ 消息。' },
+  dingtalk: { logo: '/channel-logos/dingtalk.svg', name: '钉钉', icon: Zap, description: '用 Stream 接收单聊和群内 @ 消息。' },
+  mqtt: { logo: '/channel-logos/mqtt.png', name: 'MQTT', icon: RadioTower, description: '订阅设备消息，将回复发到指定主题。' },
+  webhook: { logo: '/channel-logos/webhook.svg', name: 'Webhook', icon: Webhook, description: '通过 HTTP POST 发送消息并获取回复。' },
 }
 export type Kind = keyof typeof sources
 export type Agent = { id: string; name: string; online: boolean; cwd: string; model?: string }

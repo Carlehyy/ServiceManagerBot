@@ -19,6 +19,7 @@ import { api } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
 import { endpoint, errorText, path, sources, type Channel, type Kind, type View } from './channelApi'
+import { ChannelLogo } from './ChannelLogo'
 import { WechatLogin } from './WechatLogin'
 
 const instructions = {
@@ -144,7 +145,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
       showCloseButton={!pending} onOpenAutoFocus={() => { trigger.current = document.activeElement as HTMLElement }}
       onCloseAutoFocus={e => { e.preventDefault(); trigger.current?.focus() }}>
       <SheetHeader>
-        <SheetTitle>{name} 通道</SheetTitle>
+        <SheetTitle className="flex items-center gap-2"><ChannelLogo kind={kind} />{name} 通道</SheetTitle>
         <SheetDescription>{instructions[kind]}</SheetDescription>
       </SheetHeader>
       {token && row ? <>

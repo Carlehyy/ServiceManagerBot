@@ -190,7 +190,7 @@
 
 ## 权限配置与旧书签
 
-消息网关直接显示五种通道，不加载权限策略或员工目录。`channels/ChannelsPanel.tsx` 展示五张来源卡片、连接状态、启停与最近处理结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除，`WechatLogin.tsx` 负责扫码和验证码。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
+消息网关直接显示五种通道，不加载权限策略或员工目录。卡片与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 展示五张来源卡片、连接状态、启停与最近处理结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除，`WechatLogin.tsx` 负责扫码和验证码。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
 
 WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
 

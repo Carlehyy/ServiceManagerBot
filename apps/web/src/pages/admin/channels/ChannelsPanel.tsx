@@ -10,6 +10,7 @@ import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { api } from '@/lib/api'
 import { errorText, path, sources, status, type Channel, type Kind, type View } from './channelApi'
+import { ChannelLogo } from './ChannelLogo'
 import { ChannelSheet } from './ChannelSheet'
 
 const kinds = Object.keys(sources) as Kind[]
@@ -56,7 +57,7 @@ export function ChannelsPanel() {
   return <>
     <div className={grid}>
       {kinds.map(kind => {
-        const { name, description, icon: Icon } = sources[kind]
+        const { name, description } = sources[kind]
         const row = view.channels.find(c => c.kind === kind)
         const agent = view.agents.find(a => a.id === row?.agentId)
         const label = status(row, agent)
@@ -64,7 +65,7 @@ export function ChannelsPanel() {
         return <Card key={kind} className="relative min-w-0 gap-3">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Icon aria-hidden className="size-5" />{name}
+              <ChannelLogo kind={kind} />{name}
               <Badge variant={problem ? 'destructive-light' : 'outline'}>{label}</Badge>
             </CardTitle>
             <CardAction className="relative z-10 flex items-center gap-2">
