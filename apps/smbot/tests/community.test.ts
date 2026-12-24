@@ -107,6 +107,16 @@ async function startApp(overrides: Partial<AdminDeps> = {}): Promise<FastifyInst
 
 beforeEach(mk)
 
+it("关闭管理路由只释放本实例创建的数据库，不关闭其他端口共用的连接", async () => {
+  const close = vi.spyOn(CommunityStore.prototype, "close")
+  const local = await startApp({ community: undefined })
+  await app.close()
+  expect(close).not.toHaveBeenCalled()
+  await local.close()
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(close.mock.contexts[0]).not.toBe(store)
+})
+
 afterEach(async () => {
   vi.useRealTimers()
   vi.restoreAllMocks()

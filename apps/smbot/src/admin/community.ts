@@ -367,6 +367,8 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
   const store = deps.community === undefined
     ? new CommunityStore(runtimeDataPath(deps.baseDir, "community", deps.dataMode), communityMediaDir(deps.baseDir, deps.dataMode))
     : deps.community
+  // 由调用方注入的连接可能仍在服务另一个端口，由创建方统一关闭。
+  if (deps.community === undefined && store) app.addHook("onClose", async () => store.close())
   // 请求体解析阶段的错误（超限 413、JSON 语法错误）早于全局钩子，这里保证这些响应同样 no-store。
   const noStore = async (_req: FastifyRequest, reply: FastifyReply) => {
     reply.header("cache-control", "no-store")
