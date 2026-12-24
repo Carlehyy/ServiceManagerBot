@@ -43,18 +43,18 @@ describe('轻量应用页面静态渲染', () => {
     expect(owner).toContain('进入应用')
     expect(owner).toContain('已共享')
     expect(owner).toContain('更新于')
-    expect(owner).toContain('团队交接事项的更多操作')
+    expect(owner).toContain('编辑应用')
     expect(owner).not.toMatch(/个字段|已提交|未提交/)
     expect(owner).toContain('表单 / 清单')
 
     const member = card()
     expect(member).toContain('进入应用')
     expect(member).not.toContain('关闭共享')
-    expect(member).not.toMatch(/更多操作|编辑信息|个字段|已提交|未提交/)
+    expect(member).not.toMatch(/更多操作|编辑应用|编辑信息|个字段|已提交|未提交/)
 
     const privateApp = card({ published: false, ownedByMe: true })
     expect(privateApp).toContain('私人')
-    expect(privateApp).toContain('团队交接事项的更多操作')
+    expect(privateApp).toContain('编辑应用')
     expect(privateApp).not.toMatch(/个字段|已提交|未提交/)
     expect(privateApp).not.toContain('复制应用链接')
 
@@ -151,8 +151,9 @@ describe('上传的网页应用', () => {
       app: item, market, pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {}, onManage() {},
     }))
     const mine = card(false)
-    expect(mine).toContain('开发应用')
-    expect(mine).toContain('团队交接事项的更多操作')
+    const [beforeFooter, footer] = mine.split('data-slot="card-footer"')
+    expect(beforeFooter).not.toMatch(/更多操作|编辑应用/)
+    expect(footer).toMatch(/进入应用.*编辑应用.*开发应用/)
     expect(mine).toContain('有草稿')
     expect(mine).toContain('运维')
     expect(mine).not.toContain('combobox')
@@ -171,7 +172,7 @@ describe('上传的网页应用', () => {
     expect(market).toContain('运维')
     expect(market).toContain('2.1')
     expect(market).toContain('共享人：创建成员')
-    expect(market).not.toMatch(/有草稿|更多操作|编辑信息|开发应用|团队交接事项的分类|关闭共享/)
+    expect(market).not.toMatch(/有草稿|更多操作|编辑应用|编辑信息|开发应用|团队交接事项的分类|关闭共享/)
   })
 
   it('空网页的私人状态和分类在标题区，未上传提示在版本位置', () => {
