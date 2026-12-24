@@ -3,6 +3,8 @@ import { promisify } from "node:util"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
 import { isSameOriginRequest, type AuthService } from "../admin/auth.js"
+import { projectAccess } from "../admin/projects.js"
+import { assignment, connectProjects, saveAssignment, projectFailure } from "./project-mcp.js"
 import { ModelStorage } from "../model-config/storage.js"
 import { documentSchema } from "../model-config/contract.js"
 import { runtimeDataPath } from "../paths.js"
@@ -13,7 +15,7 @@ const derive = promisify(scrypt)
 const revision = z.int().nonnegative()
 const memory = z.string().max(4096)
 const room = z.strictObject({
-  id: z.uuid(), title: z.string().max(48),
+  id: z.uuid(), title: z.string().max(48), pending: assignment.optional(),
   messages: z.array(z.strictObject({ role: z.enum(["user", "assistant"]), text: z.string().max(16384),
     executor: z.strictObject({ name: z.string().min(1).max(512), shared: z.boolean() }).optional(),
     usage: z.strictObject({ input: z.int().positive(), cached: revision }).optional(),
@@ -35,6 +37,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ ...mutation, action: z.literal("memory"), memory }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
+  z.strictObject({ ...mutation, action: z.literal("assignment"), room: z.uuid(), accept: z.boolean() }),
   z.strictObject({ ...mutation, action: z.literal("forget"), room: z.uuid() }),
   z.strictObject({
     ...mutation, action: z.literal("send"), room: z.uuid().optional(), text: z.string().trim().min(1).max(4096),
@@ -43,6 +46,7 @@ const command = z.discriminatedUnion("action", [
 ])
 
 export function registerAssistant(app: FastifyInstance, baseDir: string, auth: AuthService, previewFetch?: typeof fetch, directory?: DigitalEmployeeRuntime["delegates"]) {
+  const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"))
   const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
   const attempts = new Map<number, number[]>()
@@ -92,8 +96,9 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
         const view = (d: z.infer<typeof space>) => {
           const config = catalog(id)
           const delegates = roster()
-          return { context: contextBase(delegates), fileContext: contextBase([]), delegateCount: delegates.length,
-            model: d.modelRevision === config.revision ? d.model : "", revision: d.revision, memory: d.memory, rooms: d.rooms, files: d.files,
+          return { context: contextBase(delegates), fileContext: contextBase([], false), delegateCount: delegates.length,
+            model: d.modelRevision === config.revision ? d.model : "", revision: d.revision, memory: d.memory,
+            rooms: d.rooms.map(({ pending, ...room }) => ({ ...room, ...(pending && { pending: true }) })), files: d.files,
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => ({
               id, label, preferred, contextWindow: m.contextWindow ?? DEFAULT_CONTEXT, defaultWindow: !m.contextWindow,
@@ -129,6 +134,33 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
         }
         if (doc?.version !== 2 || doc.revision !== cmd.revision) return conflict()
         let expectedRevision = cmd.revision
+        let projectChanged = false
+        // Reserve a turn before writing outside the private document. Even a crash or
+        // disconnected browser must not allow the same revision to create a second task.
+        const reserveProject = (current: z.infer<typeof room>, text?: string) => {
+          if (!valid() || read(id)?.revision !== expectedRevision || expectedRevision !== cmd.revision) throw Error("cancelled")
+          const messages = text ? [...current.messages, { role: "user" as const, text }] : current.messages.slice(0, -1)
+          messages.push({ role: "assistant", text: "项目操作结果待核实，请先到项目管理查看。" })
+          const reserved = { ...doc, revision: expectedRevision + 1, rooms: [
+            { ...current, pending: undefined, messages }, ...doc.rooms.filter(r => r.id !== current.id),
+          ] }
+          if (!space.safeParse(reserved).success || Buffer.byteLength(JSON.stringify(reserved)) > 1472 * 1024) throw Error("full")
+          spaces.write(id, reserved)
+          expectedRevision = doc.revision = reserved.revision
+        }
+        if (cmd.action === "assignment") {
+          const current = doc.rooms.find(r => r.id === cmd.room)
+          const answer = current?.messages.at(-1)
+          if (!current?.pending || answer?.role !== "assistant") return conflict()
+          if (cmd.accept) {
+            reserveProject(current)
+            try {
+              answer.text = saveAssignment(projects(id), current.pending, true).text
+              projectChanged = true
+            } catch (error) { answer.text = projectFailure(error) }
+          } else answer.text = "已取消分派，项目未修改。"
+          delete current.pending
+        }
         const occupied = (name: string) => doc.files.some(f => f.name.toLowerCase() === name.toLowerCase())
         if (cmd.action === "choose") {
           const config = catalog(id)
@@ -159,12 +191,15 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
             if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
           }
           try {
-            const result = await respond({ delegates: file ? [] : roster(), model, memory: doc.memory, history: current.messages, text: cmd.text, file, signal, check, previewFetch })
+            const mcp = file ? undefined : await connectProjects(projects(id), check, () => reserveProject(current, cmd.text), signal)
+            const result = await respond({ projects: mcp, delegates: file ? [] : roster(), model, memory: doc.memory, history: current.messages, text: cmd.text, file, signal, check, previewFetch }).finally(mcp?.close)
             check()
             if (result.generated) {
               if (occupied(result.generated.name)) return deny(422, "生成的文件重名，请指定新文件名")
               doc.files.push(result.generated)
             }
+            current.pending = result.project?.pending
+            projectChanged = result.project?.changed === true
             const target = result.delegate
             const executor = target ? { name: target.name, shared: target.shared } : undefined
             const answer = { role: "assistant" as const, text: result.text ?? "尚未确认委派结果，请先核实执行情况。", executor, usage: result.usage }
@@ -191,6 +226,7 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
           } catch {
             if (!valid()) return expired()
             if (catalog(id).revision !== cmd.modelRevision) return conflict()
+            if (expectedRevision !== cmd.revision && !executing.has(id)) return deny(504, "请先到项目管理核实结果，然后重新打开超级助理")
             if (executing.has(id)) return deny(504, "无法确认委派结果，请重新打开超级助理核实执行情况")
             return deny(502, "任务未完成，请检查模型或沙箱运行环境后重试")
           }
@@ -202,7 +238,7 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
           return deny(422, "空间已满，请先删除不用的文件或对话")
         const result = view(doc)
         spaces.write(id, doc)
-        return result
+        return projectChanged ? { ...result, projectChanged } : result
       } finally {
         reply.raw.off("close", abort)
         executing.delete(id)

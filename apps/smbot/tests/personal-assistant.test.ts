@@ -239,6 +239,49 @@ it("does not retry a failed delegate or expose its exception", async () => {
   expect((await post(request)).statusCode).toBe(409)
 })
 
+it("reads and writes the real project workspace through Pi and MCP, confirms first access and guards replay", async () => {
+  const root = "/api/admin/projects"
+  const list = async (cookie = owner) => (await app.inject({ url: root, headers: { cookie } })).json().projects
+  async function run(text: string, cookie = owner) {
+    const a = (await openSpace(cookie)).json()
+    const payload = { ...send(a), text }
+    const response = await post(payload, cookie)
+    expect(response.statusCode, response.body).toBe(200)
+    expect((await post(payload, cookie)).statusCode).toBe(409)
+    return response.json()
+  }
+  const first = await run("创建项目：例会")
+  expect(first.context.mcp).toBeGreaterThan(0)
+  expect(first.fileContext.mcp).toBe(0)
+  expect(await list()).toMatchObject([{ name: "例会", tasks: [] }])
+  expect(await list(other)).toEqual([])
+  await run("在「例会」新建任务「整理纪要」，截止2020-01-01")
+  const found = await run("列出我负责的逾期任务，按截止日期排序")
+  expect(found.rooms[0].messages.at(-1).text).toContain("整理纪要")
+  await run("把「整理纪要」进度更新为100%")
+  expect((await list())[0].tasks[0].progress).toBe(100)
+  const text = "在「例会」新建任务「回访」，截止2028-01-01，分派给t00900012"
+  const pending = await run(text)
+  expect(pending.rooms[0].pending).toBe(true)
+  expect(pending.rooms[0].messages.at(-1).text).toContain("查看项目中的全部任务")
+  expect((await list())[0].tasks).toHaveLength(1)
+  const confirm = { action: "assignment", room: pending.rooms[0].id, revision: pending.revision, accept: true }
+  expect((await post({ ...confirm, assignee: "t00900011" })).statusCode).toBe(400)
+  expect((await post({ ...confirm, revision: (await openSpace(other)).json().revision }, other)).statusCode).toBe(409)
+  expect((await post({ ...confirm, accept: false })).statusCode).toBe(200)
+  expect(await list(other)).toEqual([])
+  const next = await run(text)
+  const approve = { ...confirm, room: next.rooms[0].id, revision: next.revision }
+  expect((await post(approve)).json().projectChanged).toBe(true)
+  expect((await post(approve)).statusCode).toBe(409)
+  expect((await list(other))[0].tasks).toHaveLength(2)
+  const again = await run("在「例会」新建任务「交付」，截止2028-02-01，分派给t00900012")
+  expect(again.projectChanged).toBe(true)
+  expect((await list())[0].tasks).toHaveLength(3)
+  await run("把「回访」进度更新为60%", other)
+  expect((await list())[0].tasks.find((t: { title: string }) => t.title === "回访").progress).toBe(60)
+})
+
 it("migrates protected preview data only after a single successful verification", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const salt = randomBytes(16).toString("hex")

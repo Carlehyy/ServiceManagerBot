@@ -10,7 +10,7 @@ export type AssistantMessage = {
   executor?: { name: string; shared: boolean }
   usage?: { input: number; cached: number }
 }
-export type ContextBase = { system: number; tools: number }
+export type ContextBase = { system: number; tools: number; mcp?: number }
 
 const amount = (n: number) => n >= 10000 ? Number((n / 10000).toFixed(2)) + '万' : n.toLocaleString('zh-CN')
 const percent = (n: number) => n > 0 && n < 0.05 ? '<0.1%' : Number(n.toFixed(1)) + '%'

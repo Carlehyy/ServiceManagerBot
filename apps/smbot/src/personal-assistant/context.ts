@@ -14,9 +14,9 @@ export function estimate(value: string) {
   return Math.ceil((value.length + 3 * (value.match(/[^\x00-\x7f]/g)?.length ?? 0)) / 4)
 }
 
-export function breakdown(base: { system: number; tools: number }, memory: string, history: Message[], draft: string, file?: FileData) {
+export function breakdown(base: { system: number; tools: number; mcp?: number }, memory: string, history: Message[], draft: string, file?: FileData) {
   const system = base.system + estimate(promptData(memory, []))
   const messages = estimate(promptData(memory, history)) - estimate(promptData(memory, [])) + estimate(draft.trim())
   const other = estimate(promptData(memory, history, file)) - estimate(promptData(memory, history))
-  return { 消息: messages, 系统工具: base.tools, 'MCP 工具': 0, 技能: 0, 系统提示词: system, 其他: other }
+  return { 消息: messages, 系统工具: base.tools, 'MCP 工具': base.mcp ?? 0, 技能: 0, 系统提示词: system, 其他: other }
 }

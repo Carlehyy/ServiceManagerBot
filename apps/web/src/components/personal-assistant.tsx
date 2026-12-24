@@ -29,11 +29,12 @@ type Space = {
   memory: string
   model: string
   modelRevision: number
+  projectChanged?: boolean
   delegateCount?: number
   context?: ContextBase
   fileContext?: ContextBase
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
-  rooms: { id: string; title: string; messages: AssistantMessage[] }[]
+  rooms: { id: string; title: string; pending?: boolean; messages: AssistantMessage[] }[]
   files: { name: string; text: string }[]
 }
 
@@ -79,9 +80,8 @@ function WindowAction({ label, icon: Icon, onClick, disabled }: {
   </Tooltip>
 }
 
+const projectSuggestion = '列出我负责的逾期任务，按截止日期排序'
 const suggestions = [
-  '帮我整理这段会议记录，列出待办事项',
-  '根据以下工作内容写一份周报',
   '帮我起草一封客户回访邮件',
   '分析这份 CSV，找出需要关注的数据',
 ]
@@ -165,6 +165,11 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   const active = useRef<AbortController | null>(null)
   const end = useRef<HTMLDivElement>(null)
   const busy = !!task
+  const examples = [
+    space?.delegateCount && !file ? '委派合适的助手整理会议待办' : '帮我整理这段会议记录，列出待办事项',
+    file ? '根据以下工作内容写一份周报' : projectSuggestion,
+    ...suggestions,
+  ]
   const current = space?.rooms.find(r => r.id === room)
   useEffect(() => {
     const controller = new AbortController()
@@ -219,6 +224,7 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       const next = await api<Space>('POST', url, { action, username, revision: space?.revision, ...args }, { signal: controller.signal })
       if (controller.signal.aborted) return
       setSpace(next)
+      if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
       if (action === 'open') setPhrase('')
       if (action === 'choose' || action === 'memory') setSettings(null)
       if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
@@ -380,9 +386,9 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
               </div>
               <div role="group" aria-label="试试这样问" className="flex flex-col items-start">
                 <p className="mb-1 text-xs font-medium text-muted-foreground">试试这样问</p>
-                {(space.delegateCount && !file ? ['委派合适的助手整理会议待办', ...suggestions.slice(1)] : suggestions).map(text => <Button type="button" variant="ghost" size="sm" key={text} disabled={busy}
+                {examples.map(text => <Button type="button" variant="ghost" size="sm" key={text} disabled={busy}
                   className="max-w-full justify-start text-muted-foreground" onClick={() => {
-                    setDraft(text + '：')
+                    setDraft(text === projectSuggestion ? text : text + '：')
                     composer.current?.focus()
                   }}>
                   <ChevronRight data-icon="inline-start" /><span className="truncate">{text}</span>
@@ -398,6 +404,10 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
               </Bubble>
             </Message>)}
+            {current?.pending && <div role="group" aria-label="确认任务分派" className="flex flex-wrap gap-2">
+              <Button size="sm" type="button" disabled={busy} onClick={() => void submit('assignment', { room: current.id, accept: true })}>确认分派</Button>
+              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('assignment', { room: current.id, accept: false })}>取消分派</Button>
+            </div>}
             {task === 'send' && <Message align="end">
               <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{draft}</BubbleContent></Bubble>
             </Message>}

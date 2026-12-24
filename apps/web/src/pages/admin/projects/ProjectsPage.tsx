@@ -63,7 +63,13 @@ export default function ProjectsPage() {
     const active = () => { if (!document.hidden) void refresh() }
     const timer = setInterval(active, 30000)
     window.addEventListener('focus', active)
-    return () => { clearInterval(timer); window.removeEventListener('focus', active); request.current?.abort() }
+    window.addEventListener('smbot:projects-changed', active)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', active)
+      window.removeEventListener('smbot:projects-changed', active)
+      request.current?.abort()
+    }
   }, [refresh])
   const complete = useCallback(async (task: Row) => {
     setPending(true)
