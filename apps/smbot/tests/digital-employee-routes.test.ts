@@ -1597,6 +1597,36 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("菜单停留超过缓存时间后一次点选就重新探测，仅保存仍可用的档位", async () => {
+    const create = (current: string) => Object.assign(new FakeConnection(), {
+      thought: { id: "effort", current, values: [current, "low"] },
+    })
+    const f = await start({ connections: [create("high"), create("high"), create("medium")] })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      await f.get(AGENTS + "/" + f.agent.id + "/models")
+      clock.mockReturnValue(now + 61_000)
+      expect((await f.patch(url, { thought: "low" })).statusCode).toBe(200)
+      clock.mockReturnValue(now + 122_000)
+      expect((await f.patch(url, { thought: "high" })).statusCode).toBe(400)
+      expect(f.store.get(id, OWNER.id)?.thought).toBe("low")
+    } finally { clock.mockRestore(); await f.close() }
+  })
+
+  it("探测期间其他窗口已切换模型时不保存原模型的档位", async () => {
+    const connection = Object.assign(new FakeConnection(), { thought: { id: "effort", current: "low", values: ["low"] } })
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      connection.initialize = async () => { f.store.preference(id, OWNER.id, "model", "demo/fast") }
+      expect((await f.patch(CONVERSATIONS + "/" + id, { thought: "low" })).statusCode).toBe(409)
+      expect(f.store.get(id, OWNER.id)?.thought).toBeUndefined()
+    } finally { await f.close() }
+  })
+
   it("不同模型单独探测和校验档位，没有上报时不能借用默认模型的档位", async () => {
     const base = { id: "effort", current: "high", values: ["low", "high"] }
     const fast = { id: "effort", current: "light", values: ["light"] }

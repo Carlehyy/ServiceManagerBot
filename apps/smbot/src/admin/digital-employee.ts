@@ -367,9 +367,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const model = req.query.model ?? agent.profile.model
     if (model !== undefined && (typeof model !== "string" || !ACP_MODEL_ID.test(model)))
       return reply.code(400).send({ error: "请选择当前助手提供的模型" })
+    const catalog = await modelCatalog(agent, model, reply)
+    if (catalog) return visibleModels(agent, catalog)
+  })
+
+  async function modelCatalog(agent: NonNullable<ReturnType<typeof owned>>, model: string | undefined, reply: FastifyReply) {
     const cacheKey = modelKey(agent.id, model)
     const previous = modelLists.get(cacheKey)
-    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return visibleModels(agent, previous)
+    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return previous
 
     const key = JSON.stringify([agent.ownerId, cacheKey, agent.fingerprint])
     let pending = pendingModels.get(key)
@@ -380,14 +385,16 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     try {
       const catalog = await pending
       const current = registry.catalog().agents.get(agent.id)
-      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint)
-        return reply.code(404).send({ error: NO_AGENT })
+      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint) {
+        reply.code(404).send({ error: NO_AGENT })
+        return
+      }
       for (const [id, entry] of modelLists) if (entry.expires <= Date.now()) modelLists.delete(id)
-      if (catalog.ids.length)
-        modelLists.set(cacheKey, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: Date.now() + 60_000 })
-      return visibleModels(current, catalog)
-    } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
-  })
+      const entry = { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: Date.now() + 60_000 }
+      if (catalog.ids.length) modelLists.set(cacheKey, entry)
+      return entry
+    } catch (error) { reply.code(409).send({ error: publicRunError(error) }) }
+  }
 
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
     const who = operator(req, reply)
@@ -517,14 +524,29 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (body.archived) { leases.get(conversation.id)?.connection.close(); leases.delete(conversation.id) }
         return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
       }
-      const list = modelLists.get(modelKey(agent.id, conversation.model ?? agent.profile?.model))
+      const model = conversation.model ?? agent.profile?.model
       if (body.thought !== undefined) {
-        if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
-          (body.thought && (runtime.turns?.controls(agent) === false || !list || list.expires <= Date.now() || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
+        if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string")
           return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
+        if (body.thought) {
+          if (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(body.thought) || runtime.turns?.controls(agent) === false)
+            return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
+          // The menu can outlive the server cache. Refresh before saving and recheck after any probe.
+          const list = await modelCatalog(agent, model, reply)
+          if (!list) return
+          const latest = conversationScope(req, reply, conversation.id)
+          if (!latest) return
+          if (!latest.usable || latest.agent.ownerId !== who.userId || latest.agent.fingerprint !== agent.fingerprint ||
+              latest.conversation.model !== conversation.model || latest.conversation.thought !== conversation.thought ||
+              activeRuns.has(conversation.id) || latest.conversation.status === "running" || latest.conversation.status === "waiting_input")
+            return reply.code(409).send({ error: "会话已变化，请重新选择思考深度" })
+          if (runtime.turns?.controls(agent) === false || !list.thought?.values.includes(body.thought))
+            return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
+        }
         if (body.thought === (conversation.thought ?? "")) return { conversation }
         return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }
       }
+      const list = modelLists.get(modelKey(agent.id, model))
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
         (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
