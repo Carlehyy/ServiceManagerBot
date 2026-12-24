@@ -43,6 +43,12 @@ describe('账户菜单', () => {
     }),
   ))
 
+  it('菜单头部把角色放在姓名旁，登录账号单独一行', () => {
+    const profile = html().split('data-slot="dropdown-menu-label"')[1].split('data-slot="dropdown-menu-separator"')[0]
+    expect(profile).toContain('data-slot="avatar"')
+    expect(profile).toMatch(/张三<.*data-slot="badge".*>平台用户<.*登录账号 wx100001/)
+  })
+
   it('意见反馈排在修改密码之后、退出登录之前，管理员与普通用户都看得到', () => {
     for (const role of ['admin', 'user'] as const) {
       const out = html(role)

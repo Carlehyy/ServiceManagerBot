@@ -48,6 +48,8 @@
 |---|---|---|
 | [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
 | [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
+| [超级助理扩展接口](guides/assistant-extensions.md) | 开发预览 | 接入 Skill 和 MCP，验证授权、确认、重连与回退 |
+| [超级助理架构评审](design/personal-assistant-review.md) | 重构前评审 | 跨项目操作复现、主会话和个人记忆、共享主机进程隔离、Skill 与 MCP 扩展 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |
 | `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |
 | `scheduled-tasks-v2.md` | 历史 | 定时任务 v1 设计；功能已下线 |

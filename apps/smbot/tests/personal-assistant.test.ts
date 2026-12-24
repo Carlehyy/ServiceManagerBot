@@ -19,12 +19,21 @@ const app = Fastify()
 const url = "/api/personal-assistant"
 const token = randomUUID()
 const phrase = randomUUID()
-let owner = "", other = "", admin = "", pending = "", ownerId = 0
+let owner = "",
+  other = "",
+  admin = "",
+  pending = "",
+  ownerId = 0
 let auth: AuthService
 const execute = vi.fn(async (_text: string) => "受托助手的原始回复")
 const transport = vi.fn(assistantPreviewFetch)
-const post = (payload: object, cookie = owner) => app.inject({ url, method: "POST", headers: { cookie },
-  payload: { username: cookie === other ? "t00900012" : "t00900011", ...payload } })
+const post = (payload: object, cookie = owner) =>
+  app.inject({
+    url,
+    method: "POST",
+    headers: { cookie },
+    payload: { username: cookie === other ? "t00900012" : "t00900011", ...payload },
+  })
 const openSpace = (cookie = owner) => post({ action: "open" }, cookie)
 
 beforeAll(async () => {
@@ -53,8 +62,11 @@ beforeAll(async () => {
       wsUrl: "ws://127.0.0.1:4180",
     },
   })
-  await app.register(async child => { registerAssistant(child, baseDir, auth, transport, id => id === ownerId
-    ? [{ name: "共享测试助手", kind: "通用", shared: true, execute }] : []) })
+  await app.register(async (child) => {
+    registerAssistant(child, baseDir, auth, transport, (id) =>
+      id === ownerId ? [{ name: "共享测试助手", kind: "通用", shared: true, execute }] : [],
+    )
+  })
   async function login(username: string) {
     let password: string = pass
     if (username !== "admin") {
@@ -80,8 +92,12 @@ afterAll(async () => {
 })
 
 it("denies non-member sessions, mixed bearer and cross-origin requests", async () => {
-  for (const headers of [{ cookie: admin }, { cookie: pending }, { cookie: owner, authorization: "Bearer " + token },
-    { cookie: owner, origin: "https://other.invalid" }]) {
+  for (const headers of [
+    { cookie: admin },
+    { cookie: pending },
+    { cookie: owner, authorization: "Bearer " + token },
+    { cookie: owner, origin: "https://other.invalid" },
+  ]) {
     expect((await app.inject({ url, headers })).statusCode).toBe(403)
   }
   expect((await app.inject({ url })).statusCode).toBe(401)
@@ -110,16 +126,28 @@ it("opens with the platform session, scopes files and revisions to the member an
 
 type View = { revision: number; models: { id: string }[]; modelRevision: number }
 function send(s: View, file?: string) {
-  return { action: "send", revision: s.revision, modelRevision: s.modelRevision,
-    model: s.models[0]!.id, text: "算合计", file }
+  return {
+    action: "send",
+    revision: s.revision,
+    modelRevision: s.modelRevision,
+    model: s.models[0]!.id,
+    text: "算合计",
+    file,
+  }
 }
 
 it("serializes one member while allowing another and discards a cancelled reply", async () => {
-  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  const a = (await openSpace()).json(),
+    b = (await openSpace(other)).json()
   let resume!: () => void
-  const block = new Promise<void>(resolve => { resume = resolve })
-  transport.mockImplementationOnce(async (...args) => { await block; return assistantPreviewFetch(...args) })
-  const running = post(send(a)).then(result => result.statusCode)
+  const block = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  transport.mockImplementationOnce(async (...args) => {
+    await block
+    return assistantPreviewFetch(...args)
+  })
+  const running = post(send(a)).then((result) => result.statusCode)
   await vi.waitFor(() => expect(transport).toHaveBeenCalled())
   expect((await post(send(a))).statusCode).toBe(429)
   expect((await post(send(b), other)).statusCode).toBe(200)
@@ -145,19 +173,30 @@ it("rejects an outdated model without calling it and masks transport failures", 
 
 const native = process.env.SMBOT_TEST_ASSISTANT_RUNTIME === "1"
 it.runIf(native)("executes Pi tools for two members in parallel and never overwrites output", async () => {
-  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  const a = (await openSpace()).json(),
+    b = (await openSpace(other)).json()
   const [x, y] = await Promise.all([post(send(a, "数据.csv")), post(send(b, "数据.csv"), other)])
   expect(x.json().files.at(-1)).toEqual({ name: "合计.txt", text: "6" })
   expect(y.json().files.at(-1)).toEqual({ name: "合计.txt", text: "8" })
   expect((await post(send(x.json(), "数据.csv"))).statusCode).toBe(422)
   expect((await openSpace()).json().rooms).toHaveLength(1)
 })
-it.runIf(native)("limits guest bindings, time, memory and output names", async () => {
-  expect(await runScript('return {text:[typeof process,typeof require,typeof fetch].join()}')).toEqual({ text: "undefined,undefined,undefined" })
-  for (const code of ['while(true){}', 'return {text:"a".repeat(80000000)}', 'return {text:"",file:{name:"../x.txt",text:""}}']) {
-    await expect(runScript(code)).rejects.toThrow("sandbox_failed")
-  }
-}, 20000)
+it.runIf(native)(
+  "limits guest bindings, time, memory and output names",
+  async () => {
+    expect(await runScript("return {text:[typeof process,typeof require,typeof fetch].join()}")).toEqual({
+      text: "undefined,undefined,undefined",
+    })
+    for (const code of [
+      "while(true){}",
+      'return {text:"a".repeat(80000000)}',
+      'return {text:"",file:{name:"../x.txt",text:""}}',
+    ]) {
+      await expect(runScript(code)).rejects.toThrow("sandbox_failed")
+    }
+  },
+  20000,
+)
 
 it("requires renewed member selection when the model target changes, even after reopening", async () => {
   const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
@@ -171,8 +210,13 @@ it("requires renewed member selection when the model target changes, even after 
   transport.mockClear()
   expect((await post(send(space))).statusCode).toBe(409)
   expect(transport).not.toHaveBeenCalled()
-  const change = { action: "choose", revision: space.revision, modelRevision: space.modelRevision,
-    model: space.models[0].id, memory: "按日期排序" }
+  const change = {
+    action: "choose",
+    revision: space.revision,
+    modelRevision: space.modelRevision,
+    model: space.models[0].id,
+    memory: "按日期排序",
+  }
   expect((await post({ ...change, modelRevision: 0 })).statusCode).toBe(409)
   expect((await post({ ...change, memory: "x".repeat(4097) })).statusCode).toBe(400)
   expect((await openSpace()).json()).toEqual(space)
@@ -185,14 +229,21 @@ it("requires renewed member selection when the model target changes, even after 
 })
 
 it("lets Pi select a peer but sends only the original message once, with attribution and usage retained", async () => {
-  const a = (await openSpace()).json(), b = (await openSpace(other)).json()
+  const a = (await openSpace()).json(),
+    b = (await openSpace(other)).json()
   expect(a.delegateCount).toBe(1)
   expect(b.delegateCount).toBe(0)
   const request = { ...send(a), room: a.rooms[0].id, text: "委派助手整理会议纪要" }
   transport.mockClear()
   transport.mockImplementationOnce(async (...args) => {
     const response = await assistantPreviewFetch(...args)
-    return new Response((await response.text()).replace('"choices":', '"usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":90}},"choices":'), { headers: response.headers })
+    return new Response(
+      (await response.text()).replace(
+        '"choices":',
+        '"usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":90}},"choices":',
+      ),
+      { headers: response.headers },
+    )
   })
   const result = await post(request)
   expect(result.statusCode).toBe(200)
@@ -200,7 +251,11 @@ it("lets Pi select a peer but sends only the original message once, with attribu
   expect(execute).toHaveBeenCalledTimes(1)
   expect(execute.mock.calls[0]?.[0]).toBe(request.text)
   const answer = (await openSpace()).json().rooms[0].messages.at(-1)
-  expect(answer).toMatchObject({ text: "受托助手的原始回复", executor: { name: "共享测试助手", shared: true }, usage: { input: 120, cached: 90 } })
+  expect(answer).toMatchObject({
+    text: "受托助手的原始回复",
+    executor: { name: "共享测试助手", shared: true },
+    usage: { input: 120, cached: 90 },
+  })
   expect((await post(request)).statusCode).toBe(409)
   expect((await post({ ...send(b), text: request.text }, other)).body).not.toContain("共享测试助手")
   expect(execute).toHaveBeenCalledTimes(1)
@@ -209,22 +264,30 @@ it("lets Pi select a peer but sends only the original message once, with attribu
   expect(context.系统工具).toBeGreaterThan(a.fileContext.tools)
   const old = { role: "user", text: "旧消息".repeat(300) }
   const recent = Array(12).fill(answer)
-  expect(breakdown(a.context, "", [old, ...recent], "")).toEqual(breakdown(a.context, "", recent, ""))
+  expect(breakdown(a.context, "", [old, answer, ...recent], "").消息).toBeGreaterThan(
+    breakdown(a.context, "", recent, "").消息,
+  )
 })
 
 it("exposes running attribution only to the caller and clears it at completion", async () => {
   const a = (await openSpace()).json()
   let resume!: (text: string) => void
-  const gate = new Promise<string>(resolve => { resume = resolve })
+  const gate = new Promise<string>((resolve) => {
+    resume = resolve
+  })
   execute.mockImplementationOnce(() => gate)
   const get = async (cookie: string) => (await app.inject({ url, headers: { cookie } })).json()
   const request = { ...send(a), text: "委派共享助手慢回复" }
-  const running = post(request).then(r => r.statusCode)
+  const running = post(request).then((r) => r.statusCode)
   try {
-    await vi.waitFor(async () => expect((await get(owner)).executor).toMatchObject({ name: "共享测试助手", shared: true }))
+    await vi.waitFor(async () =>
+      expect((await get(owner)).executor).toMatchObject({ name: "共享测试助手", shared: true }),
+    )
     expect((await get(other)).executor).toBeUndefined()
     expect((await post(request)).statusCode).toBe(429)
-  } finally { resume("完成") }
+  } finally {
+    resume("完成")
+  }
   expect(await running).toBe(200)
   expect((await get(owner)).executor).toBeUndefined()
 })
@@ -242,15 +305,24 @@ it("does not retry a failed delegate or expose its exception", async () => {
 it("reads and writes the real project workspace through Pi and MCP, confirms first access and guards replay", async () => {
   const root = "/api/admin/projects"
   const list = async (cookie = owner) => (await app.inject({ url: root, headers: { cookie } })).json().projects
-  async function run(text: string, cookie = owner) {
+  async function run(text: string, cookie = owner, confirm = true) {
     const a = (await openSpace(cookie)).json()
     const payload = { ...send(a), text }
     const response = await post(payload, cookie)
     expect(response.statusCode, response.body).toBe(200)
     expect((await post(payload, cookie)).statusCode).toBe(409)
-    return response.json()
+    const next = response.json()
+    if (confirm && next.rooms[0].pending) {
+      const saved = await post(
+        { action: "assignment", room: next.rooms[0].id, revision: next.revision, accept: true },
+        cookie,
+      )
+      expect(saved.statusCode).toBe(200)
+      return saved.json()
+    }
+    return next
   }
-  const first = await run("创建项目：例会")
+  const first = await run("创建空项目：例会")
   expect(first.context.mcp).toBeGreaterThan(0)
   expect(first.fileContext.mcp).toBe(0)
   expect(await list()).toMatchObject([{ name: "例会", tasks: [] }])
@@ -261,7 +333,7 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
   await run("把「整理纪要」进度更新为100%")
   expect((await list())[0].tasks[0].progress).toBe(100)
   const text = "在「例会」新建任务「回访」，截止2028-01-01，分派给t00900012"
-  const pending = await run(text)
+  const pending = await run(text, owner, false)
   expect(pending.rooms[0].pending).toBe(true)
   expect(pending.rooms[0].messages.at(-1).text).toContain("查看项目中的全部任务")
   expect((await list())[0].tasks).toHaveLength(1)
@@ -270,7 +342,7 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
   expect((await post({ ...confirm, revision: (await openSpace(other)).json().revision }, other)).statusCode).toBe(409)
   expect((await post({ ...confirm, accept: false })).statusCode).toBe(200)
   expect(await list(other)).toEqual([])
-  const next = await run(text)
+  const next = await run(text, owner, false)
   const approve = { ...confirm, room: next.rooms[0].id, revision: next.revision }
   expect((await post(approve)).json().projectChanged).toBe(true)
   expect((await post(approve)).statusCode).toBe(409)
@@ -282,11 +354,179 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
   expect((await list())[0].tasks.find((t: { title: string }) => t.title === "回访").progress).toBe(60)
 })
 
+async function approvePreview(view: { revision: number; rooms: { id: string; pending: boolean }[] }) {
+  expect(view.rooms[0]!.pending).toBe(true)
+  return (await post({ action: "decision", room: view.rooms[0]!.id, revision: view.revision, accept: true })).json()
+}
+
+it("creates a project and its tasks together, then resolves a follow-up in the same room after reopening", async () => {
+  const list = async () =>
+    (await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } }))
+      .json()
+      .projects.filter((p: { name: string }) => p.name === "客户回访")
+  const initial = { ...send((await openSpace()).json()), text: "创建项目：客户回访" }
+  const created = await post(initial)
+  expect(created.statusCode).toBe(200)
+  expect(await list()).toEqual([])
+  expect((await approvePreview(created.json())).projectChanged).toBe(true)
+  expect((await list())[0].tasks).toHaveLength(3)
+  expect((await post(initial)).statusCode).toBe(409)
+  const latest = (await openSpace()).json()
+  const text = "给刚才的项目补充任务：复核、归档"
+  const extra = { ...send(latest), room: latest.rooms[0].id, text }
+  expect((await approvePreview((await post(extra)).json())).projectChanged).toBe(true)
+  expect((await post(extra)).statusCode).toBe(409)
+  const projects = await list()
+  expect(projects).toHaveLength(1)
+  expect(projects[0].tasks.map((t: { title: string }) => t.title).sort()).toEqual(
+    ["整理名单", "逐一回访", "汇总反馈", "复核", "归档"].sort(),
+  )
+  const fresh = await post({ ...send((await openSpace()).json()), text })
+  expect(fresh.json().rooms[0].messages.at(-1).text).toBe("请提供项目名称")
+})
+
+it("lets Pi chain draft writes and reads beyond six model requests", async () => {
+  const latest = (await openSpace()).json()
+  const payload = { ...send(latest), text: "创建联动验收项目，添加任务、更新进度并复核" }
+  transport.mockClear()
+  const response = await post(payload)
+  expect(response.statusCode, response.body).toBe(200)
+  const result = response.json()
+  expect(result.rooms[0].messages.at(-1).text).toContain("60%")
+  expect(transport.mock.calls.length).toBeGreaterThan(6)
+  expect((await approvePreview(result)).projectChanged).toBe(true)
+  expect((await post(payload)).statusCode).toBe(409)
+  const projects = (await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).json().projects
+  expect(projects[0].tasks).toHaveLength(3)
+  expect(projects[0].tasks.find((t: { title: string }) => t.title === "收集需求").progress).toBe(60)
+})
+
+it("discards unconfirmed project drafts when the provider disconnects", async () => {
+  const payload = { ...send((await openSpace()).json()), requestId: randomUUID(), text: "创建空项目：中途断开" }
+  transport.mockImplementationOnce(assistantPreviewFetch).mockRejectedValueOnce(Error(phrase))
+  transport.mockClear()
+  const response = await post(payload)
+  expect(response.statusCode).toBe(502)
+  expect(response.body).not.toContain(phrase)
+  const reopened = (await post(payload)).json()
+  expect(reopened.rooms[0].pending).toBeFalsy()
+  expect(reopened.rooms[0].messages.at(-1).text).toContain("任务未完成")
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect((await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).body).not.toContain("中途断开")
+})
+
+it("previews a batch returned in one model message, applies it once, and keeps memory personal", async () => {
+  const root = "/api/admin/projects"
+  for (const name of ["A", "B"]) {
+    const result = await app.inject({ method: "POST", url: root, headers: { cookie: owner }, payload: { name } })
+    const task = await app.inject({
+      method: "POST",
+      url: root + "/" + result.json().id + "/tasks",
+      headers: { cookie: owner },
+      payload: {
+        title: "回访",
+        description: "",
+        assignee: "t00900011",
+        start: "2020-01-01",
+        due: "2020-01-01",
+        priority: "normal",
+      },
+    })
+    expect(task.statusCode).toBe(200)
+  }
+  const view = async () =>
+    (await app.inject({ url: root, headers: { cookie: owner } }))
+      .json()
+      .projects.slice(0, 2)
+      .map((p: any) => p.tasks[0].progress)
+  const s = (await openSpace()).json()
+  const request = { ...send(s), room: s.main, requestId: randomUUID(), text: "把我负责的逾期任务进度更新为90%" }
+  const response = await post(request)
+  expect(response.statusCode, response.body).toBe(200)
+  const next = response.json()
+  expect(next.rooms[0].pending).toBe(true)
+  expect(next.rooms[0].messages.at(-1).text).toContain("2 项变更")
+  expect(await view()).toEqual([0, 0])
+  expect((await post(request)).json().revision).toBe(next.revision)
+  const approve = { action: "assignment", room: s.main, revision: next.revision, accept: true }
+  const saved = (await post(approve)).json()
+  expect(saved.projectChanged).toBe(true)
+  expect(await view()).toEqual([90, 90])
+  expect((await post(approve)).statusCode).toBe(409)
+  const mem = (await post({ ...send(saved), room: s.main, text: "记住：每周五汇总" })).json()
+  expect(mem.memory).not.toContain("每周五汇总")
+  const confirmed = (await post({ ...approve, revision: mem.revision })).json()
+  expect(confirmed.memory).toContain("每周五汇总")
+  expect((await openSpace(other)).json().memory).not.toContain("每周五汇总")
+})
+it("reconnects by member, rejects cross-account stops, and never invokes a cancelled task twice", async () => {
+  const s = (await openSpace()).json()
+  const request = { ...send(s), room: s.main, requestId: randomUUID(), text: "排队查询" }
+  let resume!: () => void
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  transport.mockClear()
+  transport.mockImplementationOnce(async (...args) => {
+    await gate
+    return assistantPreviewFetch(...args)
+  })
+  const running = post(request).then((response) => response.statusCode)
+  try {
+    await vi.waitFor(() => expect(transport).toHaveBeenCalled(), { timeout: 5000 })
+    expect((await openSpace()).json().run).toMatchObject({ id: request.requestId, state: "running" })
+    expect((await openSpace(other)).json().run).toBeUndefined()
+    await post({ action: "stop", id: request.requestId }, other)
+    expect((await post(request)).json().run.id).toBe(request.requestId)
+    await post({ action: "stop", id: request.requestId })
+    expect(await running).toBe(422)
+    const after = await post(request)
+    expect(after.json().run).toBeUndefined()
+    expect(after.json().rooms[0].messages.at(-1).text).toContain("已停止")
+    expect(transport).toHaveBeenCalledTimes(1)
+  } finally {
+    resume()
+  }
+})
+
+it("recovers a committed operation after a missing reply without replaying it", async () => {
+  const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  const s = (await openSpace()).json()
+  const pending = (await post({ ...send(s), room: s.main, text: "创建项目：断线测试" })).json()
+  const snapshot = store.read(ownerId) as { rooms: { committing?: boolean }[]; revision: number }
+  const answer = await post({ action: "decision", room: s.main, accept: true, revision: pending.revision })
+  expect(answer.json().projectChanged).toBe(true)
+  snapshot.rooms[0]!.committing = true
+  snapshot.revision++
+  store.write(ownerId, snapshot)
+  const recovered = (await openSpace()).json()
+  expect(recovered.rooms[0].messages.at(-1).text).toContain("已提交")
+  expect(recovered.rooms[0].pending).toBeUndefined()
+  const list = await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })
+  expect(list.json().projects.filter((p: { name: string }) => p.name === "断线测试")).toHaveLength(1)
+})
+
+it("does not grant writes when the model attempts one in read-only mode", async () => {
+  const s = (await openSpace()).json()
+  transport.mockClear()
+  const response = await post({ ...send(s), room: s.main, readOnly: true, text: "创建项目：只读测试" })
+  expect(transport.mock.calls[0]![1]!.body).not.toContain('"name":"create_project"')
+  expect(response.json().rooms?.[0]?.pending).toBeFalsy()
+  const list = await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })
+  expect(list.body).not.toContain("只读测试")
+})
+
 it("migrates protected preview data only after a single successful verification", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const salt = randomBytes(16).toString("hex")
   const previous = store.read(ownerId) as { revision: number }
-  const legacy = { ...previous, version: 1, salt, verifier: scryptSync(phrase, salt, 32).toString("hex"), memory: "旧记忆" }
+  const legacy = {
+    ...previous,
+    version: 1,
+    salt,
+    verifier: scryptSync(phrase, salt, 32).toString("hex"),
+    memory: "旧记忆",
+  }
   store.write(ownerId, legacy)
   expect((await openSpace()).json()).toEqual({ requiresPhrase: true })
   expect((await post({ action: "memory", memory: "覆盖", revision: previous.revision })).statusCode).toBe(409)
@@ -305,8 +545,12 @@ it("a login reset revokes old sessions but preserves account data, damaged data 
   if (!reset.ok) throw Error()
   const password = randomUUID()
   expect(auth.changePassword(ownerId, reset.initialPassword, password)).toBe("ok")
-  const next = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "t00900011", password } })
-  owner = SESSION_COOKIE + "=" + next.cookies.find(c => c.name === SESSION_COOKIE)!.value
+  const next = await app.inject({
+    method: "POST",
+    url: "/api/auth/login",
+    payload: { username: "t00900011", password },
+  })
+  owner = SESSION_COOKIE + "=" + next.cookies.find((c) => c.name === SESSION_COOKIE)!.value
   expect((await openSpace(old)).statusCode).toBe(401)
   expect((await openSpace()).json().files[0].text).toBe("1,2,3")
   const file = path.join(runtimeDataPath(baseDir, "personalAssistant", "isolated"), ownerId + ".enc")

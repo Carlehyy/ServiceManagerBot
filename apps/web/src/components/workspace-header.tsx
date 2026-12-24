@@ -30,6 +30,6 @@ export function WorkspaceHeader({ route, children, webTitle }: { webTitle?: stri
         <BreadcrumbItem className="min-w-0"><BreadcrumbPage className="truncate font-semibold">{webTitle || routeLabel(route)}</BreadcrumbPage></BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
-    {children && <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>}
+    {children && <div className="ml-auto flex shrink-0 items-center gap-0 sm:gap-2">{children}</div>}
   </header>
 }

@@ -143,7 +143,7 @@
 - 作战地图用 `map-soft` 分组，`map-title` 标识模块，条目悬停用淡底，选中用 `map-accent` 实色底。
 - 安装版部件里写死的透明度带来三处对比度缺口，在 `index.css` 末尾按实测补齐，不改安装产物：浅色主按钮悬停改用实色的 `--primary-hover`，未激活标签页的前景提到 68%，深色 `--destructive` 提亮到 `#ff9f98`（静止 5.2:1，悬停态 4.1:1 仍记为遗留）。页面不要再覆盖这两类部件的颜色。
 - 侧栏当前页使用加粗文字、强调色图标和独立底色。悬停使用 `sidebar-hover`，展开和切页遵循减少动效偏好。
-- **壳层的四样东西各在其位，不新增第二处入口。** 侧栏左上角是工作区名「服务经理智能团队」（`Brand` 的 `compact` 形态：单行标题与图标等高居中，不带副标题）；页面左下角是账户入口（`AccountMenu`，`SidebarMenuButton size="lg"`，显示头像、显示名与角色，菜单向上展开）；平台搜索独占工作区名称下方一行，侧栏收起时只显示搜索图标，管理员不显示平台搜索。顶栏左侧是面包屑，右侧是主题切换。登录页、检查登录态与首次改密门禁上的品牌仍是产品名「服务经理智能团队」。
+- **壳层的四样东西各在其位，不新增第二处入口。** 侧栏左上角是工作区名「服务经理智能团队」（`Brand` 的 `compact` 形态：单行标题与图标等高居中，不带副标题）；页面左下角是账户入口（`AccountMenu`，`SidebarMenuButton size="lg"`，显示头像、显示名与角色，菜单向上展开）；平台搜索独占工作区名称下方一行，侧栏收起时只显示搜索图标，管理员不显示平台搜索。顶栏左侧是面包屑，右侧依次为超级助理（启用时）、作战地图和图文按钮「切换主题」。管理员仅显示主题切换。账户菜单顶部用头像、显示名和角色徽章标识身份，登录账号单独一行。登录页、检查登录态与首次改密门禁上的品牌仍是产品名「服务经理智能团队」。
 - **深色模式逐项检查。** 令牌会自动切换；任何手写颜色都要同时看两种主题的对比度（正文 ≥ 4.5:1）。
 - **彩色底上的文字不用透明度。** 实色按钮、侧栏选中态、品牌横幅上的字一律不透明；需要弱化层级时换更小的字号或换成中性色文字，不要降低透明度。
 
@@ -236,7 +236,7 @@
 | `Empty` | 空状态 | 标题、一句话、一个主操作 |
 
 - 一屏尽量只用一种容器家族。既有指标又有表格时：指标用 `Card`、表格用 `Frame`。`Card` 与 `Frame` 不互相嵌套。
-- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。项目总览按指定的 Tempo 模板分区，单独展示指标卡、两张并排的分析图表与任务队列。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
+- 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。运营看板使用 Signal 首页源码及其布局、图表、交互和示例数据，文案汉化，圆角采用 Tempo 的 0.625rem 基准。项目总览按指定的 Tempo 模板分区，单独展示指标卡、两张并排的分析图表与任务队列。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
 - 面板永远是 `Frame` 或 `Card`，不是带 `rounded-* border bg-card` 的 `div`。
 - 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。通栏网格例外：`Frame` 里的 `data-grid`、甘特图和项目日历外层写 `<FramePanel className="p-0">`。
 - 密度：操作面默认用默认密度；筛选行里的控件一律默认尺寸（与输入框同高），只有表格行内的操作用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
@@ -365,7 +365,7 @@ npm run typecheck && npm test && npm run build
 - **安装只用项目命令。** 该命令绕开公司代理并保持证书校验，使用锁定的 CLI 版本，并把文件归位到 `apps/web/src/`；同名文件一律以注册表为准覆盖。不要直接运行 `npx shadcn add`，也不要 `npm install @reui/...`（那是他人的同名包）。根 `tsconfig.json` 的 `paths` 是 CLI 解析 `@/` 别名的依据，不能删除。
 - **装之前先读真实 API。** 参数、变体和尺寸只认三处：已安装的组件源码、`.agents/skills/reui/` 的规则、官方文档的 Markdown 版。没有在源码或文档里读到的 prop、变体或 `@reui/` 名称一律不得凭印象编写。
 - **该由谁承载就由谁承载。** 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`，纯展示的短列表用 `table`；条件很多的筛选栏用 `@reui/filters`（两三个条件不用，见「工具栏与筛选行」）；弹窗用 `dialog`，不可逆操作必须用 `alert-dialog` 确认；消息提示用 `sonner`；面板用 `frame`（数据与操作面）或 `card`（有界区块）。不用 `div` 加圆角和边框手写面板，不手写表格、弹窗或 Tabs。
-- **只用免费内容，底层不重复造。** 原语与 `c-*` 示例免费可用；需要 License 的 Pro Blocks、Icons、Templates 不引入。图标沿用 Lucide（`components.json` 的 `iconLibrary`），底层原语沿用 Radix，消息提示沿用 Sonner。
+- **只用免费内容，底层不重复造。** 原语与 `c-*` 示例免费可用。唯一例外是用户指定的本地 Signal 首页，依赖随模板隔离在 `apps/web/signal/`，保留原许可，样式仅作用于看板和对应浮层。环境选择和连接数据源放在看板内，侧栏与顶栏继续使用平台组件。其余页面不引入需要 License 的 Pro Blocks、Icons、Templates。图标沿用 Lucide（`components.json` 的 `iconLibrary`），底层原语沿用 Radix，消息提示沿用 Sonner。
 - 写界面前的顺序：读 `.agents/skills/reui/SKILL.md` → 按其要求先写出七行计划（表面、原型、容器家族、密度、区域、三态、动效）→ 读已安装组件源码确认 API → 实现 → 跑检查。
 - 官方文档的 Markdown 版：在组件页地址后加 `.md`（`https://reui.io/components/<name>.md`），每页都列出适用场景与全部示例。
 - ReUI MCP（`https://mcp.reui.io`，免费但需 ReUI 账号登录授权）提供 `search`、`get_component`、`validate_usage`、`get_examples` 等工具；是否启用由维护者在 `.zcode/config.json` 的 `mcp.servers` 中配置，仓库不默认开启。

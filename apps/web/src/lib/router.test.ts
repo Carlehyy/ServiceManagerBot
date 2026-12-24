@@ -9,7 +9,7 @@ const at = (url: string) => {
 describe('管理后台最小路由', () => {
   it('一级路由 path 与顺序与导航约定一致', () => {
     expect(ADMIN_TABS.map(([p, n]) => `${p} ${n}`)).toEqual([
-      '/map 作战地图',
+      '/map 运营看板',
       '/digital-employee 数字员工',
       '/todo 项目管理',
       '/community 开放社区',
@@ -31,7 +31,7 @@ describe('管理后台最小路由', () => {
     expect(defaultRouteForRole('user')).toBe('/map')
   })
 
-  it('默认落在作战地图；已认证 admin 从根路径进入用户管理', () => {
+  it('默认落在运营看板；已认证 admin 从根路径进入用户管理', () => {
     expect(DEFAULT_ROUTE).toBe('/map')
     expect(normalizeRoute('/')).toBe('/map')
     expect(normalizeRoute('/', 'user')).toBe('/map')
@@ -94,21 +94,21 @@ describe('管理后台最小路由', () => {
     expect(normalizeRoute('/models', 'user')).toBe('/models')
   })
 
-  it('根路径、尾斜杠与未知路径统一归一到作战地图', () => {
+  it('根路径、尾斜杠与未知路径统一归一到运营看板', () => {
     expect(normalizeRoute('/')).toBe('/map')
     expect(normalizeRoute('/users/')).toBe('/users')
     expect(normalizeRoute('/config')).toBe('/map')
     expect(normalizeRoute('/api/admin/whatever')).toBe('/map')
   })
 
-  it('已下线页面重定向：运行总览、系统配置回作战地图，角色配置到消息网关（尾斜杠同样处理）', () => {
+  it('已下线页面重定向：运行总览、系统配置回运营看板，角色配置到消息网关（尾斜杠同样处理）', () => {
     expect(normalizeRoute('/overview')).toBe('/map')
     expect(normalizeRoute('/system/')).toBe('/map')
     expect(normalizeRoute('/roles')).toBe('/users')
     expect(normalizeRoute('/roles/')).toBe('/users')
   })
 
-  it('更早退役的路由：/schedule 回作战地图，/models 恢复独立页面', () => {
+  it('更早退役的路由：/schedule 回运营看板，/models 恢复独立页面', () => {
     expect(normalizeRoute('/schedule')).toBe('/map')
     expect(normalizeRoute('/schedule/')).toBe('/map')
     expect(normalizeRoute('/models')).toBe('/models')
@@ -131,7 +131,7 @@ describe('管理后台最小路由', () => {
   })
 
   it('routeLabel 给出路由的显示名称', () => {
-    expect(routeLabel('/map')).toBe('作战地图')
+    expect(routeLabel('/map')).toBe('运营看板')
     expect(routeLabel('/users')).toBe('消息网关')
     expect(routeLabel('/admin/users')).toBe('用户管理')
     expect(routeLabel('/admin/feedback')).toBe('用户反馈')

@@ -38,6 +38,7 @@ import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-ro
 import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
 
 export interface HttpOptions {
+  assistantExtensions?: import("../personal-assistant/registry.js").Extensions
   assistantPreviewFetch?: typeof fetch
   ports: ListenPorts
   admin: AdminDeps
@@ -250,7 +251,7 @@ export async function startServers(opts: HttpOptions) {
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
     if (admin.dataMode === "isolated") await instance.register(async child => {
-      registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates)
+      registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates, opts.assistantExtensions)
     })
   })
   // 消息通道与智能路由的 Webhook 分别鉴权，只挂在 UI 入口。

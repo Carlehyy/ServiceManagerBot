@@ -6,6 +6,7 @@ import { parseMapAnchor } from './anchors'
 import { DetailBody } from './components/DetailDialog'
 import { MapRows } from './components/MapRows'
 import { allSubcategories, resourceHref } from './links'
+import { Dialog } from '@/components/ui/dialog'
 import MapPage from './MapPage'
 import { allTiles, MAP_ROWS, moduleBasis, tileById, tileFlex, tileTextWidth } from './tiles'
 
@@ -26,12 +27,12 @@ const anchorsOf = (html: string) =>
 
 const ROWS = { overview: '岗位使命', work: '工作地图', domain: '领域地图', growth: '成长路径' }
 
-/** 作战地图单页的静态渲染回归：分区顺序、落点、链接去向与详情内容在 node 环境即可锁定。 */
-describe('作战地图单页（静态渲染）', () => {
-  const out = renderToStaticMarkup(createElement(MapPage))
+/** 作战地图弹窗的静态渲染回归：分区顺序、落点、链接去向与详情内容在 node 环境即可锁定。 */
+describe('作战地图弹窗（静态渲染）', () => {
+  const out = renderToStaticMarkup(createElement(Dialog, null, createElement(MapPage, { anchor: null, onTarget: () => {} })))
 
   it('页面标题是作战地图，默认不打开详情', () => {
-    expect(out).toContain('>作战地图</h1>')
+    expect(out).toContain('>作战地图</h2>')
     expect(out).not.toContain('data-slot="dialog-content"')
   })
 

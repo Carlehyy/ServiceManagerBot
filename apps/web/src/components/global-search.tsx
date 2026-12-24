@@ -26,7 +26,7 @@ const MAP_KIND_ICONS: Record<MapSearchKind, LucideIcon> = {
 }
 
 /**
- * 作战地图分组：没输入关键词时只列五个分区，输入后才列出小类、学习主题与领域条目，
+ * 作战地图分组：没输入关键词时只列四个分区，输入后才列出小类、学习主题与领域条目，
  * 免得几十条地图条目把下面的「更多页面」挤出视野。
  */
 function MapSearchGroup({ entries, onPick }: { entries: MapSearchEntry[]; onPick: (hash: string) => void }) {
@@ -76,7 +76,7 @@ export function GlobalSearch({ navigate, role = 'user', open, setOpen }: {
   open: boolean
   setOpen: Dispatch<SetStateAction<boolean>>
 }) {
-  // 作战地图的条目随地图页按需加载，不把地图数据打进首屏包。
+  // 作战地图的条目按需加载，不把地图数据打进首屏包。
   const [mapEntries, setMapEntries] = useState<MapSearchEntry[]>([])
 
   useEffect(() => {

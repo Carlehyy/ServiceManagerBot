@@ -9,6 +9,8 @@
 @import "@radix-ui/colors/violet.css";
 @import "@radix-ui/colors/violet-dark.css";
 
+@source "../signal";
+
 @custom-variant dark (&:is(.dark *));
 
 /*

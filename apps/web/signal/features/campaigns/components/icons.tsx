@@ -1,0 +1,43 @@
+import {
+  XIcon,
+  MoreHorizontalIcon,
+  EyeIcon,
+  PencilIcon,
+  PlayIcon,
+  PauseIcon,
+  CopyIcon,
+  CopyPlusIcon,
+  Trash2Icon,
+  PlusIcon,
+  DownloadIcon,
+  SearchIcon,
+  ListFilterIcon,
+  FunnelXIcon,
+  Columns3Icon,
+  Settings2Icon,
+  RotateCcwIcon,
+  InfoIcon,
+} from "lucide-react"
+
+// One place for the block's control glyphs; owners (Button, menu items) size them.
+// prettier-ignore
+export const UI_ICONS = {
+  close:     <XIcon aria-hidden="true" />,
+  more:      <MoreHorizontalIcon aria-hidden="true" />,
+  view:      <EyeIcon aria-hidden="true" />,
+  edit:      <PencilIcon aria-hidden="true" />,
+  play:      <PlayIcon aria-hidden="true" />,
+  pause:     <PauseIcon aria-hidden="true" />,
+  copy:      <CopyIcon aria-hidden="true" />,
+  duplicate: <CopyPlusIcon aria-hidden="true" />,
+  trash:     <Trash2Icon aria-hidden="true" />,
+  plus:      <PlusIcon aria-hidden="true" />,
+  download:  <DownloadIcon aria-hidden="true" />,
+  search:    <SearchIcon aria-hidden="true" />,
+  filter:    <ListFilterIcon aria-hidden="true" />,
+  clearFilter: <FunnelXIcon aria-hidden="true" />,
+  columns:   <Columns3Icon aria-hidden="true" />,
+  settings:  <Settings2Icon aria-hidden="true" />,
+  reset:     <RotateCcwIcon aria-hidden="true" />,
+  info:      <InfoIcon aria-hidden="true" />,
+}

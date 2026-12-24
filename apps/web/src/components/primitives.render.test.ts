@@ -117,7 +117,7 @@ describe('基础组件', () => {
       createElement(BreadcrumbList, null,
         createElement(BreadcrumbItem, null, '管理工作区'),
         createElement(BreadcrumbSeparator),
-        createElement(BreadcrumbItem, null, createElement(BreadcrumbPage, null, '作战地图')),
+        createElement(BreadcrumbItem, null, createElement(BreadcrumbPage, null, '运营看板')),
       ),
     ))
     expect(html).toMatch(/<nav\b[^>]*aria-label="面包屑"/)
@@ -414,7 +414,8 @@ describe('应用外壳', () => {
 
   it('侧栏：三个业务分组与当前页 aria-current；隐藏与已下线页面不出现', () => {
     const html = sidebar({ route: '/map' })
-    for (const label of ['作战地图', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
+    expect(html).not.toContain('作战地图')
+    for (const label of ['运营看板', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
     for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
@@ -477,7 +478,7 @@ describe('应用外壳', () => {
     expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
     for (const entry of ['用户管理', '用户反馈', '知识治理']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('返回平台工作区')
-    for (const platformEntry of ['作战地图', '数字员工', '项目管理', '开放社区', '消息网关', '助手管理', '外部集成']) {
+    for (const platformEntry of ['运营看板', '数字员工', '项目管理', '开放社区', '消息网关', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
@@ -562,15 +563,16 @@ describe('应用外壳', () => {
     expect(entry('user')).toContain('>平台用户</span>')
   })
 
-  it('顶栏：当前页面导航在最左，右侧只保留主题切换', () => {
+  it('顶栏：当前页面导航在最左，主题切换是最右侧的图文按钮', () => {
     const header = (route: '/map' | '/integrations' | '/admin/users' | '/admin/feedback' | '/admin/knowledge', tools?: ReactNode) => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(WorkspaceHeader, { route }, tools)
     ))
-    const html = header('/map', createElement(ThemeToggle))
+    const html = header('/map', createElement(ThemeToggle, { labeled: true }))
+    expect(html).toContain('切换主题</button>')
     const at = (marker: string) => html.indexOf(marker)
     expect(at('aria-label="打开导航"')).toBeLessThan(at('aria-label="面包屑"'))
     expect(html).toContain('平台工作区')
-    expect(html).toContain('作战地图')
+    expect(html).toContain('运营看板')
     // 面包屑不再被推到右边：窄屏导航按钮之后直接就是它，中间没有撑开的间距。
     expect(html.slice(at('aria-label="打开导航"'), at('aria-label="面包屑"'))).not.toContain('ml-auto')
     expect(html).not.toContain('搜索页面或功能')

@@ -20,8 +20,8 @@ import {
 
 const THEME_ICONS = { light: SunIcon, dark: MoonIcon, system: MonitorIcon } as const
 
-/** 图标按钮，放在所在容器的右上角：登录页、首次改密门禁与工作区顶栏共用同一个入口。 */
-export function ThemeToggle({ className }: { className?: string }) {
+/** 工作区顶栏显示图标与文字：登录页、首次改密门禁与工作区顶栏共用同一个入口。 */
+export function ThemeToggle({ className, labeled = false }: { className?: string; labeled?: boolean }) {
   const { skin, setSkin } = useSkin()
   const { theme, setTheme } = useTheme()
 
@@ -31,13 +31,16 @@ export function ThemeToggle({ className }: { className?: string }) {
         <Button
           type="button"
           variant="ghost"
-          size="icon"
+          size={labeled ? 'sm' : 'icon'}
           className={cn('relative', className)}
           aria-label="切换主题"
           title="切换主题"
         >
-          <SunIcon className="scale-100 rotate-0 opacity-100 transition-[transform,opacity] duration-200 dark:-rotate-90 dark:scale-75 dark:opacity-0" />
-          <MoonIcon className="absolute scale-75 rotate-90 opacity-0 transition-[transform,opacity] duration-200 dark:scale-100 dark:rotate-0 dark:opacity-100" />
+          <span className="relative inline-flex" data-icon={labeled ? 'inline-start' : undefined} aria-hidden>
+            <SunIcon className="scale-100 rotate-0 opacity-100 transition-[transform,opacity] duration-200 dark:-rotate-90 dark:scale-75 dark:opacity-0" />
+            <MoonIcon className="absolute scale-75 rotate-90 opacity-0 transition-[transform,opacity] duration-200 dark:scale-100 dark:rotate-0 dark:opacity-100" />
+          </span>
+          {labeled && '切换主题'}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="bottom" className="min-w-44">

@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { AudioLines, ChevronDown, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
+import { Badge } from '@/components/reui/badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
 import {
@@ -48,7 +49,7 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
       align="start"
       side="top"
       sideOffset={4}
-      className="w-60"
+      className="w-64"
       onCloseAutoFocus={event => {
         if (!suppressNextMenuFocusRef.current) return
         event.preventDefault()
@@ -56,10 +57,15 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
       }}
     >
       <DropdownMenuLabel>
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="truncate">{name}</span>
-          <span className="truncate font-normal text-muted-foreground">登录账号 {user.username}</span>
-          <span className="truncate font-normal text-muted-foreground">{AUTH_ROLE_LABELS[user.role]}</span>
+        <div className="flex items-center gap-3 py-1.5">
+          <Avatar size="lg" aria-hidden><AvatarFallback>{initial}</AvatarFallback></Avatar>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-center gap-2 text-foreground">
+              <span className="truncate text-sm font-semibold" title={name}>{name}</span>
+              <Badge variant="outline">{AUTH_ROLE_LABELS[user.role]}</Badge>
+            </div>
+            <span className="truncate font-normal" title={user.username}>登录账号 {user.username}</span>
+          </div>
         </div>
       </DropdownMenuLabel>
       <DropdownMenuSeparator />

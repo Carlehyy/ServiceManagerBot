@@ -17,7 +17,7 @@ export interface MapSearchEntry {
 export function buildMapSearchEntries(): MapSearchEntry[] {
   const sections = MAP_SECTIONS.map(({ id, label }) => ({
     kind: 'section' as const,
-    value: `${id} ${label}`,
+    value: `${id} ${label} 作战地图`,
     label,
     hint: '作战地图 · 分区',
     hash: id,

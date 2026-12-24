@@ -8,7 +8,7 @@
  * 侧栏分组、页内分区（锚点）与图标见 nav.ts。
  *
  * 旧地址兼容（书签 / 历史记录里的旧链接仍可达）：
- * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（作战地图）；
+ * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（运营看板）；
  *   /roles（角色配置）→ /users（消息网关）。
  * - /admin → /admin/users；只有 admin 可进入管理员工作区，其余已认证角色回 /map。
  * - admin 只有管理员工作区的三个页面（用户管理、用户反馈、共享知识库）：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
@@ -19,7 +19,7 @@ import type { AuthRole } from '@/lib/api'
 
 /** 平台工作区一级路由与显示名称，顺序与平台侧栏、全局搜索一致。 */
 export const ADMIN_TABS = [
-  ['/map', '作战地图'],
+  ['/map', '运营看板'],
   ['/digital-employee', '数字员工'],
   ['/todo', '项目管理'],
   ['/community', '开放社区'],

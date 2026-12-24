@@ -23,9 +23,19 @@ import { Alert, AlertDescription } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 
 const url = '/api/personal-assistant'
-type Status = { username: string; executor?: AssistantMessage['executor'] }
+function requestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 15) | 64
+  bytes[8] = (bytes[8]! & 63) | 128
+  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
+}
+type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
+type Status = { username: string; run?: Run; executor?: AssistantMessage['executor'] }
 type Space = {
   revision: number
+  main?: string
+  run?: Run
+  skill: string
   memory: string
   model: string
   modelRevision: number
@@ -34,7 +44,7 @@ type Space = {
   context?: ContextBase
   fileContext?: ContextBase
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
-  rooms: { id: string; title: string; pending?: boolean; messages: AssistantMessage[] }[]
+  rooms: { id: string; title: string; pending?: boolean; pages?: number; summary?: string; messages: AssistantMessage[] }[]
   files: { name: string; text: string }[]
 }
 
@@ -126,12 +136,14 @@ export function PersonalAssistant({ username, displayName }: Member) {
 }
 
 function Processing({ username }: { username: string }) {
+  const [queued, setQueued] = useState(false)
   const [executor, setExecutor] = useState<Status['executor']>()
   useEffect(() => {
     const controller = new AbortController()
     async function poll() {
       const status = await api<Status>('GET', url, undefined, { signal: controller.signal }).catch(() => undefined)
       if (controller.signal.aborted || status?.username !== username) return
+      setQueued(status.run?.state === 'queued')
       if (status.executor) setExecutor(status.executor)
       else timer = setTimeout(poll, 1500)
     }
@@ -140,7 +152,7 @@ function Processing({ username }: { username: string }) {
   }, [username])
   return <div role="status" className="flex items-center gap-2">
     <Spinner />
-    <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : '正在处理…'}</span>
+    <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : queued ? '正在排队…' : '正在处理…'}</span>
     {executor?.shared && <Badge variant="outline">共享</Badge>}
   </div>
 }
@@ -156,15 +168,20 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'model' | 'memory'> | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'model' | 'memory' | 'skill'> | null>(null)
   const [file, setFile] = useState('')
   const [draft, setDraft] = useState('')
   const [pane, setPane] = useState('对话')
   const [error, setError] = useState('')
   const [task, setTask] = useState('')
   const active = useRef<AbortController | null>(null)
+  const start = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
-  const busy = !!task
+  const sending = useRef<string | undefined>(undefined)
+  const [readOnly, setReadOnly] = useState(false)
+  const [earlier, setEarlier] = useState<{ index: number; messages: AssistantMessage[] }>()
+  const running = task === 'send' || !!space?.run
+  const busy = !!task || running
   const examples = [
     space?.delegateCount && !file ? '委派合适的助手整理会议待办' : '帮我整理这段会议记录，列出待办事项',
     file ? '根据以下工作内容写一份周报' : projectSuggestion,
@@ -178,8 +195,9 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       .then(next => {
         if (signal.aborted) return
         if ('requiresPhrase' in next) return setLegacy(true)
+        setEarlier(undefined)
         setSpace(next)
-        setRoom(next.rooms[0]?.id)
+        setRoom(next.run ? next.run.room : next.main)
       })
       .catch(e => {
         if (!signal.aborted) setError(e instanceof ApiError ? e.message : '无法读取空间，请关闭后重试')
@@ -205,8 +223,52 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
     }
   }, [username, close])
   useEffect(() => {
-    if (!minimized && current) end.current?.scrollIntoView({ block: 'nearest' })
-  }, [current, pane, task, mode])
+    if (!space?.run) return
+    const id = space.run.id
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout>
+    async function follow() {
+      try {
+        const status = await api<Status>('GET', url, undefined, { signal })
+        if (signal.aborted || status.username !== username) return
+        if (status.run?.id !== id) {
+          const updated = await api<Space>('POST', url, { action: 'open', username }, { signal })
+          if (!signal.aborted) {
+            setSpace(updated)
+            setRoom(updated.run?.room ?? space?.run?.room ?? updated.rooms[0]?.id)
+            window.dispatchEvent(new Event('smbot:projects-changed'))
+          }
+          return
+        }
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 403) { close(); return }
+      }
+      if (!signal.aborted) timer = setTimeout(follow, 1000)
+    }
+    void follow()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [space?.run?.id, space?.run?.room, username, close])
+
+  async function stop() {
+    const id = sending.current ?? space?.run?.id
+    if (id) await api('POST', url, { action: 'stop', username, id }).catch(() => setError('未能停止任务，请重试'))
+  }
+
+  async function loadPage(index: number) {
+    if (busy || !space || !current) return
+    setTask('page')
+    try {
+      const result = await api<{ messages: AssistantMessage[] }>('POST', url, { action: 'page', username, revision: space.revision, room: current.id, index })
+      setEarlier({ ...result, index })
+    } catch { setError('无法读取历史消息，请重试') }
+    finally { setTask('') }
+  }
+
+  useEffect(() => {
+    if (earlier && !minimized) start.current?.scrollIntoView({ block: 'start' })
+    else if (!minimized && current && task !== 'page') end.current?.scrollIntoView({ block: 'nearest' })
+  }, [current, earlier, pane, task, mode])
   useEffect(() => {
     // Do not move focus back from the page when a background request finishes.
     if (space && document.activeElement === title.current && window.matchMedia('(pointer: fine)').matches) {
@@ -228,14 +290,18 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       if (action === 'open') setPhrase('')
       if (action === 'choose' || action === 'memory') setSettings(null)
       if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
+      if (action === 'send' || action === 'forget') setEarlier(undefined)
       if (action === 'send') { setDraft(''); setFile('') }
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
       if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
     } catch (e) {
       if (controller.signal.aborted) setError('已停止等待，重新打开可核对保存结果')
       else if (space && e instanceof ApiError && e.status === 403) close()
-      else setError(e instanceof ApiError ? e.message : '连接失败，请重试')
-    } finally { active.current = null; setTask('') }
+      else {
+        setError(e instanceof ApiError ? e.message : '连接失败，请重试')
+        if (action === 'send' || action === 'decision') setRetry(n => n + 1)
+      }
+    } finally { sending.current = undefined; active.current = null; setTask('') }
   }
 
   async function upload(input: HTMLInputElement) {
@@ -249,6 +315,7 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
     } catch { setError('请选择 UTF-8 文本文件') }
   }
   function select(id?: string) {
+    setEarlier(undefined)
     setRoom(id)
     setDraft('')
     setFile('')
@@ -261,7 +328,9 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   }
   function send() {
     if (!space?.model || busy || !draft.trim()) return
-    void submit('send', { text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    setEarlier(undefined)
+    sending.current = requestId()
+    void submit('send', { requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   const header = <div className="flex shrink-0 items-center gap-1">
@@ -277,7 +346,7 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       </div>
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ model: space.model, memory: space.memory })
+        setSettings({ model: space.model, memory: space.memory, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -312,11 +381,11 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
     if (!settings || !space || busy) return
     if (settings.model !== space.model) {
       void submit('choose', {
-        model: settings.model, modelRevision: space.modelRevision,
+        model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
         ...(settings.memory !== space.memory ? { memory: settings.memory } : {}),
       })
-    } else if (settings.memory !== space.memory) {
-      void submit('memory', { memory: settings.memory })
+    } else if (settings.memory !== space.memory || settings.skill !== space.skill) {
+      void submit('memory', { memory: settings.memory, skill: settings.skill })
     }
   }
   function dismissSettings() {
@@ -353,11 +422,18 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
               maxLength={4096} disabled={busy} value={settings.memory} onChange={e => setSettings({ ...settings, memory: e.target.value })} />
             <FieldDescription>新对话也会沿用这些偏好。清空并保存即可删除。</FieldDescription>
           </Field>
+          <Field>
+            <FieldLabel htmlFor="private-skill">个人技能</FieldLabel>
+            <Textarea id="private-skill" maxLength={4096} value={settings.skill} disabled={busy}
+              placeholder="例如，写周报时按成果、风险和下周计划分组。"
+              onChange={e => setSettings({ ...settings, skill: e.target.value })} />
+            <FieldDescription>不带附件时提供给模型。技能说明不会新增工具权限。</FieldDescription>
+          </Field>
           {alert}
         </FieldGroup>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
-          <Button type="button" disabled={busy || !settings || (settings.model === space.model && settings.memory === space.memory)}
+          <Button type="button" disabled={busy || !settings || (settings.model === space.model && settings.memory === space.memory && settings.skill === space.skill)}
             onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
         </DialogFooter>
       </DialogContent>
@@ -372,14 +448,14 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
           <div className="flex min-h-0 flex-col gap-1 overflow-auto">
             {!space.rooms.length && <Empty><EmptyHeader><EmptyTitle>还没有对话</EmptyTitle></EmptyHeader></Empty>}
             {space.rooms.map(r => <div key={r.id} className="flex items-center gap-1">
-              <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" variant={room === r.id ? 'secondary' : 'ghost'} disabled={busy} onClick={() => select(r.id)}><span className="truncate">{r.title}</span></Button>
+              <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" variant={room === r.id ? 'secondary' : 'ghost'} disabled={busy} onClick={() => select(r.id)}><span className="truncate">{r.id === space.main && '主会话 · '}{r.title}</span></Button>
               <Remove title="对话" busy={busy} remove={() => void submit('forget', { room: r.id })} />
             </div>)}
           </div>
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
-            {!current && task !== 'send' && <div className="flex flex-col gap-5 pt-4">
+            {!current && !running && <div className="flex flex-col gap-5 pt-4">
               <div className="flex flex-col gap-1">
                 <h3 className="font-medium wrap-anywhere">{displayName && displayName !== username ? '你好，' + displayName : '你好，今天想处理什么？'}</h3>
                 <p className="text-muted-foreground">{space.delegateCount && !file ? '我可以处理文件，也可以把本条消息委派给已启用的助手。' : '我可以帮你整理文字、分析数据和处理附件。'}</p>
@@ -395,7 +471,14 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
                 </Button>)}
               </div>
             </div>}
-            {current?.messages.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
+            {!!current?.pages && <div ref={start} className="flex flex-wrap items-center gap-2">
+              {(earlier ? earlier.index > 1 : true) && <Button type="button" size="sm" variant="ghost" disabled={busy}
+                onClick={() => void loadPage(earlier ? earlier.index - 1 : current.pages!)}>更早消息</Button>}
+              {earlier && earlier.index < current.pages && <Button type="button" size="sm" variant="ghost" disabled={busy}
+                onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
+              {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setEarlier(undefined)}>回到最新</Button>}
+            </div>}
+            {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
               <Bubble variant={m.role === 'user' ? 'secondary' : 'ghost'}>
                 {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
@@ -404,20 +487,20 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
               </Bubble>
             </Message>)}
-            {current?.pending && <div role="group" aria-label="确认任务分派" className="flex flex-wrap gap-2">
-              <Button size="sm" type="button" disabled={busy} onClick={() => void submit('assignment', { room: current.id, accept: true })}>确认分派</Button>
-              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('assignment', { room: current.id, accept: false })}>取消分派</Button>
+            {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
+              <Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>
+              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
             </div>}
-            {task === 'send' && <Message align="end">
-              <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{draft}</BubbleContent></Bubble>
-            </Message>}
-            {task === 'send' && <Processing username={username} />}
+            {running && (space.run?.text || draft) ? <Message align="end">
+              <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
+            </Message> : null}
+            {running && <Processing username={username} />}
             <div ref={end} />
           </div>
           <div className="flex shrink-0 flex-col gap-2">
             {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
             <InputGroup>
-              <InputGroupTextarea ref={composer} aria-label="消息" placeholder="向超级助理提问…" value={task === 'send' ? '' : draft}
+              <InputGroupTextarea ref={composer} aria-label="消息" placeholder="向超级助理提问…" value={running ? '' : draft}
                 maxLength={4096} readOnly={busy} className="max-h-32 overflow-auto" onChange={e => setDraft(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !busy && draft.trim() && space.model) {
@@ -429,9 +512,11 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
                 <div className={full ? 'lg:hidden' : undefined}>
                   <WindowAction label="工作文件" icon={Plus} onClick={() => changePane('文件')} />
                 </div>
-                <AssistantContext base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
+                <InputGroupButton type="button" size="sm" variant={readOnly ? 'secondary' : 'ghost'} aria-pressed={readOnly}
+                  disabled={busy} onClick={() => setReadOnly(value => !value)}>只读</InputGroupButton>
+                <AssistantContext summary={current?.summary} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
-                {task === 'send' ? <Button type="button" size="icon-sm" variant="outline" aria-label="停止" onClick={() => active.current?.abort()}><Square /></Button>
+                {running ? <Button type="button" size="icon-sm" variant="outline" aria-label="停止" onClick={() => void stop()}><Square /></Button>
                   : <InputGroupButton type="button" variant="default" size="icon-sm" aria-label="发送"
                     aria-disabled={busy || !draft.trim() || !space.model} onClick={send}><ArrowUp /></InputGroupButton>}
               </InputGroupAddon>
