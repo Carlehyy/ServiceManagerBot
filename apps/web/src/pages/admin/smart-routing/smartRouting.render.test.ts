@@ -11,7 +11,8 @@ import { AssistantPanel } from './AssistantPanel'
 import { Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
-import { RoutingOverview, RoutingSetup, SourceChart } from './RoutingOverview'
+import { RoutingOverview, RoutingSetup } from './RoutingOverview'
+import { SourceChart } from './RoutingActivity'
 import { SmartRoutingPage } from './SmartRoutingPage'
 import { WebhookPanel } from './WebhookPanel'
 import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule, SmartRoutingView } from './smartRoutingApi'
@@ -61,7 +62,7 @@ describe('智能路由页面', () => {
 
 describe('页面概览', () => {
   const overview = {
-    all: 30, following: 6, nextWakeAt: 1_700_000_000_000,
+    asOf: 1_700_000_000_000, hours: [], recent: [], messages: 35, all: 30, following: 6, nextWakeAt: 1_700_000_000_000,
     counts: { running: 3, waiting: 2, queued: 1, blocked: 0, decision: 3, completed: 20, closed: 1 },
     sources: [{ source: 'tickets', count: 15 }, { source: 'email', count: 6 }, { source: 'crm', count: 4 }, { source: 'app', count: 3 }],
   }
@@ -71,11 +72,12 @@ describe('页面概览', () => {
     expect(html).toContain('下次复查')
     expect(html).toContain('占比 20%')
     expect(html).toContain('另有 1 件已关闭')
-    expect(html).toContain('占比 67%')
+    expect(html).toContain('67%')
     const chart = renderToStaticMarkup(createElement(SourceChart, { overview }))
     expect(chart).toContain('全部事项')
     expect(chart).toContain('tickets')
-    expect(chart).toMatch(/其他来源<\/span><span[^>]*>2</)
+    expect(chart).toContain('其他来源')
+    expect(chart).toContain('2 件事项')
   })
 
   it('配置区区分已授权但离线的超级助理和未接入的 Webhook', () => {

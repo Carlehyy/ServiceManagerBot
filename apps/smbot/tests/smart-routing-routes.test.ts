@@ -332,11 +332,13 @@ describe("事项续办", () => {
     const answer = `${ADMIN_PATH}/attention/${card.id}/answer`
     expect((await w.call("GET", path, other)).statusCode).toBe(404)
     expect((await w.call("GET", `${ADMIN_PATH}/items`, other)).json()).toMatchObject({
-      total: 0, overview: { all: 0, sources: [], nextWakeAt: null },
+      total: 0, overview: { all: 0, sources: [], nextWakeAt: null, recent: [], hours: [], messages: 0 },
     })
     expect((await w.call("GET", `${ADMIN_PATH}/items?filter=decision`, owner)).json()).toMatchObject({
-      total: 1, overview: { all: 1, counts: { decision: 1 }, sources: [{ source: "tickets", count: 1 }] },
+      total: 1, overview: { all: 1, messages: 2, hours: [{ decision: 1 }], counts: { decision: 1 }, sources: [{ source: "tickets", count: 1 }] },
     })
+    expect((await w.call("GET", `${ADMIN_PATH}/items?search=unmatched`, owner)).json()).toMatchObject({ total: 0, overview: { all: 1 } })
+    expect((await w.call("GET", `${ADMIN_PATH}/items?search=${"a".repeat(101)}`, owner)).statusCode).toBe(400)
     expect((await w.call("GET", `${ADMIN_PATH}/items?filter=completed`, owner)).json()).toMatchObject({
       items: [], total: 0, overview: { all: 1 },
     })

@@ -220,7 +220,9 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (page === null) return fail(reply, 400, "invalid_page", "页码无效")
     const filter = z.enum(ITEM_FILTERS).default("all").safeParse((req.query as { filter?: unknown }).filter)
     if (!filter.success) return fail(reply, 400, "invalid_filter", "事项筛选条件无效")
-    return guarded(reply, () => active.store.items.list(who.userId, page, filter.data))
+    const search = z.string().max(100).trim().default("").safeParse((req.query as { search?: unknown }).search)
+    if (!search.success) return fail(reply, 400, "invalid_search", "搜索内容不能超过 100 个字符")
+    return guarded(reply, () => active.store.items.list(who.userId, page, filter.data, search.data))
   })
 
   app.get<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id`, async (req, reply) => {

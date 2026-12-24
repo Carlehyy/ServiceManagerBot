@@ -1,76 +1,145 @@
-import { useId } from 'react'
-import { ArrowDownRight, Bot, CircleCheck, CirclePause, Clock3, ListChecks, MessageCircleQuestion, Webhook, ChevronRight, type LucideIcon } from 'lucide-react'
+import { useId, type ReactNode } from 'react'
+import { Activity, Bot, CalendarClock, CircleAlert, Layers, ListChecks, Webhook, ChevronRight, type LucideIcon } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
-import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameHeader, FrameFooter, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ItemFilter, ItemOverview, SmartRoutingView } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
+import { activity, percentage } from './activitySeries'
 
 export const filters = {
   all: '全部', decision: '待决策', following: '跟进中', blocked: '受阻', completed: '已完成', closed: '已关闭',
 }
+export type RoutingDestination = 'assistant' | 'rules' | 'webhook' | 'runs'
 
-const metrics = [
-  { key: 'decision', icon: MessageCircleQuestion, tone: 'stroke-warning' },
-  { key: 'following', icon: Clock3, tone: 'stroke-info' },
-  { key: 'blocked', icon: CirclePause, tone: 'stroke-destructive' },
-  { key: 'completed', icon: CircleCheck, tone: 'stroke-success' },
-] as const
+function Key({ tone, children }: { tone: string; children: ReactNode }) {
+  return <span className="inline-flex items-center gap-1"><span data-swatch={tone} className="h-2 w-0.5 rounded-full bg-current" />{children}</span>
+}
 
-export function RoutingOverview({ overview, select }: { overview?: ItemOverview; select: (filter: ItemFilter) => void }) {
+function Metric({ icon: Icon, label, hint, action, open, children, footer }: {
+  icon: LucideIcon; label: string; hint: string; action: string
+  open: () => void; children: ReactNode; footer: ReactNode
+}) {
   const id = useId()
-  const counts = overview && { ...overview.counts, following: overview.following }
-  const next = overview?.nextWakeAt
-  const hints = {
-    decision: '等待本人决定',
-    following: next ? `下次复查 ${formatRoutingTime(next).slice(5)}` :
-      counts?.following ? `执行 ${counts.running}，排队 ${counts.queued}` : '暂无执行或复查',
-    blocked: '助手无法继续处理',
-    completed: counts?.closed ? `另有 ${counts.closed} 件已关闭` : '助手已完成处理',
-  }
-  return <Frame variant="ghost" spacing="sm" aria-label="事项概览" role="region">
-    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
-      {metrics.map(({ key, icon: Icon, tone }) => {
-        const value = counts?.[key]
-        const share = overview?.all && value ? 100 * value / overview.all : 0
-        const ticks = share === 0 ? 0 : share === 100 ? 40 : Math.min(39, Math.max(1, Math.round(share * 0.4)))
-        const percent = share > 0 && share < 1 ? '<1' : share > 99 && share < 100 ? '>99' : Math.round(share)
-        return <FramePanel key={key} className="flex min-w-0 flex-col gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <IconTile variant="frame" size="sm" aria-hidden><Icon /></IconTile>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Label htmlFor={`${id}-${key}`} className="cursor-pointer after:absolute after:inset-0">{filters[key]}</Label>
-              {overview ? <span className="text-xs text-muted-foreground tabular-nums">{hints[key]}</span> : <Skeleton className="h-4 w-24" />}
-            </div>
-            {value !== undefined && <span className="text-2xl font-semibold tracking-tight tabular-nums sm:hidden">{value}</span>}
-            <Button variant="ghost" size="icon-sm" type="button" id={`${id}-${key}`} className="relative" aria-label={`查看${filters[key]}事项`} disabled={value === undefined}
-              onClick={() => select(key)}><ArrowDownRight aria-hidden /></Button>
-          </div>
-          {value === undefined ? <Skeleton className="h-8 w-1/2" /> : <div className="hidden items-center justify-between gap-2 sm:flex">
-            <span className="text-2xl font-semibold tracking-tight tabular-nums">{value}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">占比 {percent}%</span>
-          </div>}
-          <svg className="pointer-events-none hidden h-3 w-full sm:block" viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden>
-            {Array.from({ length: 40 }, (_, i) => <path key={i} d={`M${i * 5 + 2.5} 1.5v9`} strokeWidth="2.5" strokeLinecap="round"
-              className={i < ticks ? tone : 'stroke-border'} />)}
-          </svg>
-        </FramePanel>
-      })}
-    </div>
+  return <Frame dense className="min-w-0">
+    <FramePanel className="flex min-w-0 flex-col gap-3.5 transition-colors hover:bg-muted/30 focus-within:ring-2 focus-within:ring-ring">
+      <div className="flex items-start gap-3">
+        <IconTile variant="elevated" size="sm" className="text-foreground" aria-hidden><Icon /></IconTile>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label htmlFor={id} className="cursor-pointer after:absolute after:inset-0 after:z-10">{label}</Label>
+          <span className="truncate text-xs text-muted-foreground" title={hint}>{hint}</span>
+        </div>
+        <Button type="button" className="sr-only" id={id} aria-label={action} onClick={open}>{action}</Button>
+      </div>
+      {children}
+    </FramePanel>
+    <FrameFooter className="flex-row flex-wrap items-center gap-x-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">{footer}</div>
+    </FrameFooter>
   </Frame>
 }
 
-export type RoutingDestination = 'assistant' | 'rules' | 'webhook' | 'runs'
+function Value({ children, note }: { children: ReactNode; note?: ReactNode }) {
+  return <div className="flex items-baseline gap-1.5 tabular-nums">
+    <span className="text-2xl font-semibold tracking-tight">{children}</span>
+    {note && <span className="truncate text-muted-foreground">{note}</span>}
+  </div>
+}
+
+function Sparkline({ overview }: { overview: ItemOverview }) {
+  const id = useId()
+  const { buckets } = activity(overview, 'week')
+  const daily = Array.from({ length: 7 }, (_, i) => buckets.slice(i * 4, i * 4 + 4).reduce((n, b) => n + b.completed, 0))
+  const max = Math.max(...daily, 1)
+  const y = daily.map(n => 34 - 30 * n / max)
+  const average = y.reduce((total, value) => total + value, 0) / y.length
+  const d = y.reduce((path, v, i) => i ? path + ` C${40*i-20} ${y[i-1]} ${40*i-20} ${v} ${40*i} ${v}` : 'M0 ' + v, '')
+  return <div className="flex flex-1 items-end" role="img" aria-label={'近 7 天每日完成量（从早到晚）' + daily.join('、')}>
+    <svg viewBox="0 0 240 40" className="h-10 w-full" data-swatch="teal" preserveAspectRatio="none" aria-hidden>
+      <defs><linearGradient id={id} x2="0" y2="1">
+        <stop stopColor="currentColor" stopOpacity=".22" /><stop offset="1" stopColor="currentColor" stopOpacity="0" />
+      </linearGradient></defs>
+      <path d={d + ' V40 H0 Z'} fill={`url(#${id})`} />
+      <path d={`M0 ${average}H240`} strokeDasharray="3 3" className="stroke-muted-foreground/40" />
+      <path d={d} stroke="currentColor" strokeWidth="1.5" fill="none" />
+      <circle cx="237" cy={y[6]} r="2.5" className="fill-success stroke-card" />
+    </svg>
+  </div>
+}
+
+function Track({ value, total, tone, rest }: { value: number; total: number; tone: string; rest: string }) {
+  return <div className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+    {total > 0 && <>
+      {value > 0 && <span data-swatch={tone} className="rounded-full bg-current" style={{ flex: value }} />}
+      {total > value && <span data-swatch={rest} className="rounded-full bg-current" style={{ flex: total - value }} />}
+    </>}
+  </div>
+}
+
+export function RoutingOverview({ overview, select }: { overview?: ItemOverview; select: (filter: ItemFilter) => void }) {
+  const blockedId = useId()
+  const grid = 'grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4'
+  if (!overview) return <div className={grid} role="status" aria-label="正在加载事项概览">
+    {['all', 'completed', 'decision', 'following'].map(key => <Skeleton key={key} className="h-52" />)}
+  </div>
+  const { counts: c, all, following, nextWakeAt, messages } = overview
+  const finished = c.completed + c.closed
+  const attention = c.decision + c.blocked
+  const rate = percentage(c.completed, all)
+  return <div className={grid} aria-label="事项概览" role="region">
+    <Metric icon={Layers} label="全部事项" hint={`来自 ${messages} 条消息`} action="查看全部事项" open={() => select('all')}
+      footer={<><Key tone="teal">{finished} 已结束</Key><Key tone="violet">{following} 跟进中</Key><Key tone="amber">{attention} 待介入</Key></>}>
+      <Value note="件">{all}</Value>
+      <div className="flex flex-1 items-end">
+        <svg className="h-4 w-full" viewBox="0 0 240 16" preserveAspectRatio="none" aria-hidden>
+          {Array.from({length: 29}, (_, i) => {
+            const pos = (i + 0.5) * all / 29
+            return <path key={i} d={`M${2 + i * 236/28} 2v12`} strokeWidth="3" strokeLinecap="round"
+              className={!all ? 'stroke-border' : pos < finished ? 'stroke-success' : pos < finished + following ? 'stroke-info' : 'stroke-warning'} />
+          })}
+        </svg>
+      </div>
+    </Metric>
+    <Metric icon={Activity} label="完成率" hint="按当前保留的事项统计" action="查看已完成事项" open={() => select('completed')}
+      footer={<><Key tone="teal">近 7 天完成量</Key><span>{c.closed ? `另有 ${c.closed} 件已关闭` : `共 ${all} 件事项`}</span></>}>
+      <div className="flex items-center gap-2"><Value>{rate}</Value>
+        {c.completed > 0 && <Badge variant="success-light">{c.completed} 已完成</Badge>}
+      </div>
+      <Sparkline overview={overview} />
+    </Metric>
+    <Metric icon={CircleAlert} label="待决策" hint="等待本人决定" action="查看待决策事项" open={() => select('decision')}
+      footer={<><Key tone="amber">{c.decision} 待决策</Key>
+        <Label htmlFor={blockedId} className="cursor-pointer hover:underline [&:has(+button:focus-visible)]:ring-2"><span className="text-xs"><Key tone="rose">{c.blocked} 受阻</Key></span></Label>
+        <Button type="button" className="sr-only" id={blockedId} aria-label="查看受阻事项" onClick={() => select('blocked')}>查看受阻事项</Button>
+      </>}>
+      <Value>{c.decision}</Value>
+      <div className="flex flex-1 flex-col justify-end gap-4">
+        <div className="flex items-center justify-between gap-1"><span className="text-muted-foreground">需介入</span><span>{attention} 件</span></div>
+        <Track value={c.decision} total={attention} tone="amber" rest="rose" />
+      </div>
+    </Metric>
+    <Metric icon={CalendarClock} label="跟进中" hint={`${c.running} 件处理中，${c.queued} 件排队`} action="查看跟进中事项" open={() => select('following')}
+      footer={<><Key tone="slate">{c.waiting} 等待复查</Key><span>占比 {percentage(following, all)}</span></>}>
+      <Value>{following}</Value>
+      <div className="flex flex-1 flex-col justify-end gap-4">
+        <div className="flex items-center justify-between gap-1"><span className="text-muted-foreground">下次复查</span>
+          <span className="tabular-nums">{nextWakeAt ? formatRoutingTime(nextWakeAt).slice(5) : '暂无安排'}</span>
+        </div>
+        <Track value={c.waiting} total={following} tone="slate" rest="violet" />
+      </div>
+    </Metric>
+  </div>
+}
 
 function Shortcut({ icon: Icon, title, description, open, warning }: {
   icon: LucideIcon; title: string; description: string; open: () => void; warning?: string
 }) {
   const id = useId()
-  return <li className="relative flex min-w-0 flex-1 items-center gap-3 py-3">
-    <IconTile variant="outline" size="sm" aria-hidden><Icon /></IconTile>
+  return <li className="relative flex min-w-0 items-center gap-3 py-3">
+    <IconTile variant="frame" size="sm" aria-hidden><Icon /></IconTile>
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <div className="flex flex-wrap items-center gap-2">
         <Label htmlFor={id} className="cursor-pointer after:absolute after:inset-0">{title}</Label>
@@ -87,13 +156,13 @@ export function RoutingSetup({ view, go }: { view: SmartRoutingView; go: (tab: R
   const lead = agents.find(agent => agent.id === assistant.agentId)
   const enabled = rules.filter(rule => rule.enabled).length
   const active = keys.filter(key => key.active).length
-  return <section className="flex min-w-0 flex-col" aria-label="路由配置">
+  return <Frame dense aria-label="路由配置">
     <FrameHeader className="flex-row items-center justify-between gap-2">
       <FrameTitle role="heading" aria-level={2}>路由配置</FrameTitle>
-      <Button type="button" size="sm" variant="ghost" onClick={() => go('runs')}>执行记录<ChevronRight data-icon="inline-end" aria-hidden /></Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => go('runs')}>执行记录<ChevronRight data-icon="inline-end" aria-hidden /></Button>
     </FrameHeader>
-    <FramePanel className="flex">
-      <ul className="flex min-w-0 flex-1 flex-col divide-y">
+    <FramePanel>
+      <ul className="flex min-w-0 flex-col divide-y">
         <Shortcut icon={Bot} title="超级助理" open={() => go('assistant')}
           warning={assistant.enabled ? !lead ? '不可用' : !lead.online ? '电脑离线' : undefined : '未启用'}
           description={lead ? `${lead.name}，可委派 ${assistant.delegates.length} 位助手` : '选择助手接手未匹配的消息'} />
@@ -103,37 +172,5 @@ export function RoutingSetup({ view, go }: { view: SmartRoutingView; go: (tab: R
           description={active ? `${active} 把有效密钥` : '签发密钥，接收外部消息'} />
       </ul>
     </FramePanel>
-  </section>
-}
-
-// 来源仅列前四，其余合并。数字与图例始终可读，图形只辅助比较。
-const strokes = ['stroke-info', 'stroke-success', 'stroke-warning', 'stroke-muted-foreground', 'stroke-foreground']
-export function SourceChart({ overview }: { overview: ItemOverview }) {
-  const { sources, all } = overview
-  const rest = all - sources.reduce((sum, item) => sum + item.count, 0)
-  const groups = rest > 0 ? [...sources, { source: '其他来源', count: rest }] : sources
-  return <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 sm:flex-row sm:gap-8">
-    <div className="relative grid size-40 shrink-0 place-items-center">
-      <svg className="absolute inset-0 size-full" viewBox="0 0 120 120" aria-hidden>
-        {groups.map(({ count, source }, i) => {
-          const offset = groups.slice(0, i).reduce((sum, item) => sum + item.count, 0)
-          const length = count / all * 100
-          return <circle key={source} cx="60" cy="60" r="50" fill="none" pathLength="100" strokeWidth="11"
-            transform="rotate(-90 60 60)" strokeDasharray={`${groups.length === 1 ? 100 : Math.max(length * 0.8, length - 0.8)} 100`}
-            strokeDashoffset={-offset / all * 100} className={strokes[i]} />
-        })}
-      </svg>
-      <div className="flex flex-col items-center gap-0.5">
-        <span className="text-xs text-muted-foreground">全部事项</span>
-        <span className="text-2xl font-semibold tracking-tight tabular-nums">{all}</span>
-      </div>
-    </div>
-    <ul className="flex w-full min-w-0 max-w-xs flex-col gap-3" aria-label="各来源事项数">
-      {groups.map(({ source, count }, index) => <li className="flex items-center gap-2" key={source}>
-        <svg className="size-3 shrink-0" viewBox="0 0 12 12" aria-hidden><circle cx="6" cy="6" r="3" fill="none" strokeWidth="3" className={strokes[index]} /></svg>
-        <span className="min-w-0 flex-1 truncate" title={source}>{source}</span>
-        <span className="font-medium tabular-nums">{count}</span>
-      </li>)}
-    </ul>
-  </div>
+  </Frame>
 }

@@ -126,6 +126,33 @@ describe("事件受理与投递", () => {
     expect(store.items.list(OWNER, 1, "completed")).toMatchObject({ total: 1, overview: page.overview })
   })
 
+  it("处理动态以本人的最后更新时间分桶，近期事项不随搜索变化，搜索按字面量匹配", () => {
+    const hour = 3_600_000
+    let now = 1_700_000_000_000
+    const store = open(null, () => now)
+    const old = accept(store, { event: { ...event, event_id: "old", title: "旧事项" } })
+    store.startRun(old.id, "fp")
+    store.settle(old.id, { status: "waiting", summary: "复核", options: [], checkAfterMinutes: 60 })
+    now += 167 * hour
+    const done = accept(store, { event: { ...event, event_id: "done", title: "确认 VPN 100%" } })
+    store.startRun(done.id, "fp")
+    store.settle(done.id, { status: "completed", summary: "完成", options: [] })
+    now += hour
+    accept(store, { event: { ...event, event_id: "last", title: "网络巡检" } })
+    accept(store, { ownerId: OTHER, event: { ...event, event_id: "other", title: "其他人的 VPN" } })
+    const page = store.items.list(OWNER, 1, "all", "vpn")
+    expect(page.total).toBe(1)
+    expect(page.items[0]?.title).toBe("确认 VPN 100%")
+    expect(page.overview).toMatchObject({ all: 3, messages: 3, asOf: now, hours: [
+      { age: 0, following: 1, completed: 0 }, { age: 1, following: 0, completed: 1 },
+    ] })
+    expect(page.overview.recent.map(item => item.title)).toEqual(["网络巡检", "确认 VPN 100%", "旧事项"])
+    expect(store.items.list(OWNER, 1, "all", "%").total).toBe(1)
+    expect(store.items.list(OWNER, 1, "following", "vpn")).toMatchObject({ total: 0, items: [], overview: page.overview })
+    expect(store.items.list(OWNER, 1, "all", "TICKETS").total).toBe(3)
+    expect(store.items.list(OWNER, 1, "all", "助手").total).toBe(3)
+  })
+
   it("命中规则才受理；暂停或未命中留下可解释的忽略记录，不进入排队", () => {
     let now = 1_000
     const store = open(null, () => (now += 1))

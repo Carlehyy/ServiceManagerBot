@@ -1,7 +1,7 @@
 import type { Assignment, Supervisor } from "./assistant.js"
 import type { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
-import { PAGE_SIZE, RoutingError, type RoutingOutcome, type RoutingEvent, type RoutingRule } from "./models.js"
+import { PAGE_SIZE, RETENTION_MS, RoutingError, type RoutingOutcome, type RoutingEvent, type RoutingRule } from "./models.js"
 
 // 事项独立于执行轮次。写方法均由 SmartRoutingStore 在同一 SQLite 事务内调用。
 export const ITEM_SCHEMA = `
@@ -45,13 +45,15 @@ type ItemFilter = typeof ITEM_FILTERS[number]
 export class WorkItems {
   constructor(private db: DatabaseSync, private now: () => number) {}
 
-  list(owner: number, page: number, filter: ItemFilter = "all") {
+  list(owner: number, page: number, filter: ItemFilter = "all", search = "") {
     // 汇总始终覆盖本人保留的全部事项。筛选只影响列表和分页，避免翻页时指标跳变。
     const counts = { queued: 0, running: 0, waiting: 0, decision: 0, blocked: 0, completed: 0, closed: 0 }
     let nextWakeAt: number | null = null
-    const groups = this.db.prepare(`SELECT status,count(*) n,min(wake_at) wake
+    let messages = 0
+    const groups = this.db.prepare(`SELECT status,count(*) n,min(wake_at) wake,sum(event_count) messages
       FROM sr_items WHERE owner_id=? GROUP BY status`).all(owner)
     for (const row of groups) {
+      messages += Number(row.messages)
       const status = String(row.status)
       if (Object.hasOwn(counts, status)) counts[status as keyof typeof counts] = Number(row.n)
       if (status === "waiting" && row.wake != null) nextWakeAt = Number(row.wake)
@@ -60,13 +62,29 @@ export class WorkItems {
       GROUP BY source ORDER BY count DESC, source LIMIT 4`).all(owner)
     const all = Object.values(counts).reduce((sum, n) => sum + n, 0)
     const following = counts.queued + counts.running + counts.waiting
-    const total = filter === "all" ? all : filter === "following" ? following : counts[filter]
+    // 每件事项只按最后更新时间计一次。用同一个时间锚点，避免时区和客户端时钟影响分桶。
+    const asOf = this.now()
+    const hours = this.db.prepare(`SELECT CAST((? - updated_at) / 3600000 AS INTEGER) AS age,
+      sum(status='completed') AS completed, sum(status='closed') AS closed,
+      sum(status IN ('running','queued','waiting')) AS following,
+      sum(status='blocked') AS blocked, sum(status='decision') AS decision
+      FROM sr_items WHERE owner_id=? AND updated_at>? AND updated_at<=? GROUP BY age ORDER BY age`)
+      .all(asOf, owner, asOf - RETENTION_MS, asOf)
+    const recent = this.db.prepare(`SELECT id,title,source,status,updated_at AS updatedAt FROM sr_items
+      WHERE owner_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 8`).all(owner)
+    let total = filter === "all" ? all : filter === "following" ? following : counts[filter]
     const statuses = filter === "all" ? [] : filter === "following" ? ["queued", "running", "waiting"] : [filter]
-    const where = statuses.length ? ` AND status IN (${statuses.map(() => "?").join(",")})` : ""
+    let where = statuses.length ? ` AND status IN (${statuses.map(() => "?").join(",")})` : ""
+    const args = [owner, ...statuses]
+    if (search) {
+      where += " AND (instr(lower(title),lower(?)) OR instr(lower(source),lower(?)) OR instr(lower(agent_name),lower(?)))"
+      args.push(search, search, search)
+      total = Number(this.db.prepare(`SELECT count(*) n FROM sr_items WHERE owner_id=?${where}`).get(...args)?.n)
+    }
     const items = this.db.prepare(`${VIEW} WHERE owner_id=?${where} ORDER BY
       CASE WHEN status IN ('completed','closed') THEN 1 ELSE 0 END, updated_at DESC, rowid DESC LIMIT ? OFFSET ?`)
-      .all(owner, ...statuses, PAGE_SIZE, (page - 1) * PAGE_SIZE)
-    return { items, page, total, pageSize: PAGE_SIZE, overview: { counts, all, following, nextWakeAt, sources } }
+      .all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
+    return { items, page, total, pageSize: PAGE_SIZE, overview: { counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent } }
   }
 
   detail(owner: number, id: string) {

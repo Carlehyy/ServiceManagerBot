@@ -320,6 +320,7 @@ export function App() {
   const fillsWorkspace = isChat || Boolean(activeWebTitle)
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
+    : route === '/smart-routing' ? 'mx-auto w-full min-w-0 max-w-[1560px] px-4 pb-6 pt-3 sm:px-5'
     : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'
   const [workspaceNav, setWorkspaceNav] = useState(true)
 

@@ -159,7 +159,12 @@ export interface RoutingDetail {
 }
 
 export type ItemFilter = 'all' | 'following' | 'decision' | 'blocked' | 'completed' | 'closed'
+export type ActivityCounts = Record<Exclude<ItemFilter, 'all'>, number>
 export interface ItemOverview {
+  asOf: number
+  messages: number
+  hours: (ActivityCounts & { age: number })[]
+  recent: Pick<RoutingItem, 'id' | 'title' | 'source' | 'status' | 'updatedAt'>[]
   all: number
   following: number
   counts: Record<RoutingItem['status'], number>
@@ -167,8 +172,9 @@ export interface ItemOverview {
   sources: { source: string; count: number }[]
 }
 
-export function listRoutingItems({ page, filter }: { page: number; filter: ItemFilter }, signal: AbortSignal) {
+export function listRoutingItems({ page, filter, search }: { page: number; filter: ItemFilter; search: string }, signal: AbortSignal) {
   const query = new URLSearchParams({ page: String(page), filter })
+  if (search) query.set('search', search)
   return api<SmartRoutingPage<RoutingItem> & { overview: ItemOverview }>('GET', `${SMART_ROUTING_PATH}/items?${query}`, undefined, { signal })
 }
 

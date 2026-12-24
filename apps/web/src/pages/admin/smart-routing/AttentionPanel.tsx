@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { BellRing, ChevronLeft, ChevronRight, CheckCheck } from 'lucide-react'
+import { BellRing, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@/components/spinner'
 import { Badge } from '@/components/reui/badge'
-import { FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Field, FieldLabel } from '@/components/ui/field'
@@ -66,9 +66,8 @@ function Decision({ item, onChanged, onOpen, reply, setReply }: {
   </FramePanel>
 }
 
-export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount, idle }: {
+export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount }: {
   onChanged: () => void; onOpen?: (id: string) => void; epoch?: number; onCount?: (n: number) => void
-  idle?: React.ReactNode
 }) {
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState('')
@@ -100,16 +99,8 @@ export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount, idle }: 
       setPage(page + delta)
     }
   }
-  if (data?.total === 0 && !error) return <section className="flex min-w-0 flex-col" aria-label="工作台概况">
-    <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
-      <div className="flex min-h-7 items-center"><FrameTitle role="heading" aria-level={2}>事项来源</FrameTitle></div>
-      <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status">
-        <CheckCheck aria-hidden className="size-4" />暂时没有需要你处理的事项
-      </span>
-    </FrameHeader>
-    <FramePanel className="flex min-w-0 flex-col justify-center">{idle}</FramePanel>
-  </section>
-  return <section className="flex min-w-0 flex-col" aria-label="需要你处理">
+  if (data?.total === 0 && !error) return null
+  return <Frame dense className="min-w-0" aria-label="需要你处理">
     <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
       <div className="flex min-h-7 items-center gap-2">
         <BellRing aria-hidden className="size-4" />
@@ -127,5 +118,5 @@ export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount, idle }: 
     {!current || error ? <FramePanel><QueryState label="待办" error={error} retry={retry} /></FramePanel> :
       <Decision key={current.id} item={current} onChanged={onChanged} onOpen={onOpen}
         reply={drafts[current.id] ?? null} setReply={value => updateDraft(current.id, value)} />}
-  </section>
+  </Frame>
 }
