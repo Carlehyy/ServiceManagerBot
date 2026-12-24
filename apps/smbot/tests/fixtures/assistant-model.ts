@@ -16,7 +16,10 @@ export function seedAssistantModel(baseDir: string, id: number) {
         kind: "chat",
         apiKey: "",
         engineId: "",
-        models: [{ slot: "chat", name: "离线演示", preferred: true }],
+        models: [
+          { slot: "chat", name: "离线演示", preferred: true },
+          { slot: "chat", name: "离线备用", preferred: false },
+        ],
       },
     ],
   })
@@ -126,7 +129,7 @@ function followProject(receipts: { content: string }[]) {
 
 // Exercise Pi's actual OpenAI adapter, tool call loop and sandbox without a network.
 export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
-  const { messages, tools } = JSON.parse(String(init?.body))
+  const { model, messages, tools } = JSON.parse(String(init?.body))
   const last = messages.at(-1)
   const result = last.role === "tool"
   const useTool = !result && JSON.stringify(messages.slice(0, -1)).replaceAll('\\"', '"').includes('"file":{')
@@ -145,6 +148,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     'const sum = file.text.trim().split(/[,\\s]+/).reduce((s,n)=>s+Number(n),0); return {text:String(sum),file:{name:"合计.txt",text:String(sum)}}'
   const content = messages.findLast((m: { role: string }) => m.role === "user").content
   const text = typeof content === "string" ? content : content[0].text
+  if (text === "模拟限流" && model === "离线演示") return new Response(null, { status: 429 })
   const batch = text.match(/^把我负责的逾期任务进度更新为(\d+)%$/)
   const rows =
     batch && result && last.content.startsWith("{") && !JSON.parse(last.content).preview

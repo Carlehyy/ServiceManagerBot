@@ -26,6 +26,7 @@ const space = z.strictObject({
   version: z.literal(2),
   revision,
   model: z.string().max(80),
+  fallback: z.string().min(1).max(80).optional(),
   modelRevision: revision,
   assistantName: assistantName.optional(),
   skill: skill.optional(),
@@ -49,6 +50,7 @@ const command = z.discriminatedUnion("action", [
     ...mutation,
     action: z.literal("choose"),
     model: z.string().max(80),
+    fallback: z.string().min(1).max(80).optional(),
     modelRevision: revision,
     assistantName: assistantName.optional(),
     memory: memory.optional(),
@@ -93,6 +95,7 @@ export function registerAssistant(
   app.addHook("preClose", async () => scheduler.shutdown())
   const busy = new Set<number>()
   const executing = new Map<number, { name: string; shared: boolean }>()
+  const switched = new Map<number, string>()
   const path = "/api/personal-assistant"
   const read = (id: number) => storedSpace.optional().parse(spaces.read(id))
   const catalog = (id: number) => documentSchema.parse(models.read(id) ?? { version: 1, revision: 0, providers: [] })
@@ -132,7 +135,8 @@ export function registerAssistant(
           const doc = read(id)
           names.set(id, doc?.version === 2 ? doc.assistantName ?? "" : "")
         }
-        return { username: user.username, assistantName: names.get(id), activity: activity.read(id), executor: executing.get(id), run: scheduler.status(id) }
+        return { username: user.username, assistantName: names.get(id), activity: activity.read(id),
+          executor: executing.get(id), fallbackLabel: switched.get(id), run: scheduler.status(id) }
       }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
@@ -193,6 +197,7 @@ export function registerAssistant(
             fileContext: contextBase([], false),
             delegateCount: delegates.length,
             model: d.modelRevision === config.revision ? d.model : "",
+            fallback: d.modelRevision === config.revision ? d.fallback : undefined,
             revision: d.revision,
             memory: d.memory,
             rooms: d.rooms.map(({ pending, plan, committing, ...room }) => ({
@@ -339,9 +344,13 @@ export function registerAssistant(
         const occupied = (name: string) => doc.files.some((f) => f.name.toLowerCase() === name.toLowerCase())
         if (cmd.action === "choose") {
           const config = catalog(id)
-          if (config.revision !== cmd.modelRevision || !choices(config).some((m) => m.id === cmd.model)) return conflict()
+          const available = choices(config)
+          if (config.revision !== cmd.modelRevision || !available.some((m) => m.id === cmd.model)) return conflict()
+          if (cmd.fallback && (cmd.fallback === cmd.model || !available.some((m) => m.id === cmd.fallback)))
+            return deny(422, "请选择另一个已启用的对话模型作为备用。")
           doc.modelRevision = cmd.modelRevision
           doc.model = cmd.model
+          doc.fallback = cmd.fallback
           if (cmd.memory !== undefined) doc.memory = cmd.memory
         }
         if (cmd.action === "choose" || cmd.action === "memory") {
@@ -367,7 +376,10 @@ export function registerAssistant(
         }
         if (cmd.action === "send") {
           const config = catalog(id)
-          const model = choices(config).find((m) => m.id === cmd.model)
+          const available = choices(config)
+          const model = available.find((m) => m.id === cmd.model)
+          const fallback = available.find((m) => m.id === state.fallback)
+          if (state.fallback && (!fallback || fallback === model)) return conflict()
           const file = doc.files.find((f) => f.name === cmd.file)
           const existing = doc.rooms.find((r) => r.id === cmd.room)
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
@@ -409,6 +421,8 @@ export function registerAssistant(
                 readOnly: !!cmd.readOnly,
                 summary: current.summary ?? "",
                 model,
+                fallback,
+                switched: (label) => switched.set(id, label),
                 memory: state.memory,
                 history: current.messages,
                 text: cmd.text,
@@ -430,6 +444,7 @@ export function registerAssistant(
                 role: "assistant" as const,
                 requestId,
                 calls: result.calls,
+                fallbackLabel: result.fallbackLabel,
                 preference: result.plan?.provider === "memory" || undefined,
                 text: target ? "尚未确认委派结果，请先核实执行情况。" : result.text,
                 executor,
@@ -494,6 +509,7 @@ export function registerAssistant(
       } finally {
         if (!reading && !replay) {
           executing.delete(id)
+          switched.delete(id)
           busy.delete(id)
         }
         await Promise.allSettled(providers.map((p) => p.close?.()))

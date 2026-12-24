@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
 import { Proportions, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -8,6 +8,27 @@ import {
 import { dragWindow, fitsRatio, fitWindow, readWindowBox, type WindowBox, type Gesture, type Ratio } from '@/lib/assistantWindow'
 
 export type WindowMode = 'floating' | 'full' | 'minimized'
+export type LaunchOrigin = RefObject<DOMRect | undefined>
+
+// Capture the source before the mobile sheet unmounts. The dialog's layout
+// coordinates already include the saved ratio and current viewport bounds.
+export function useAssistantEntrance(title: RefObject<HTMLElement | null>, origin: LaunchOrigin, mode: WindowMode) {
+  useLayoutEffect(() => {
+    const from = origin.current
+    const node = title.current?.closest<HTMLElement>('[role="dialog"]')
+    if (!from || !node || mode !== 'floating') return
+    origin.current = undefined
+    const x = from.left + from.width / 2 - node.offsetLeft - node.offsetWidth / 2
+    const y = from.top + from.height / 2 - node.offsetTop - node.offsetHeight / 2
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const frames = reduced ? [{ opacity: 0 }, { opacity: 1 }] : [
+      { transform: `translate(${x}px, ${y}px) scale(.12)`, opacity: .35 },
+      { transform: `translate(${x * .32}px, ${y * .32 - 28}px) scale(.72)`, opacity: 1, offset: .66 },
+      { transform: 'translate(0, 0) scale(1)', opacity: 1 },
+    ]
+    node.animate(frames, { duration: reduced ? 150 : 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+  }, [mode, origin, title])
+}
 const preference = 'smbot.assistant.window'
 const viewport = () => ({ width: window.innerWidth, height: window.innerHeight })
 const labels: Record<Ratio, string> = { free: '自由调整', '3:4': '竖向 3∶4', '1:1': '方形 1∶1', '4:3': '横向 4∶3' }
@@ -29,9 +50,9 @@ export function useAssistantWindow(mode: WindowMode | null) {
   const [bar, setBar] = useState<{ left: number; top: number }>()
   const miniBox = fitBar(bar?.left ?? box.left, bar?.top ?? view.height)
   function fitBar(left: number, top: number) {
-    // The minimized header has a 28px action row and the dialog's two 16px insets.
+    // The minimized header has a 28px action row, two 12px insets and a divider.
     return { ...box, left: Math.max(16, Math.min(view.width - box.width - 16, left)),
-      top: Math.max(16, Math.min(view.height - 60 - 16, top)) }
+      top: Math.max(16, Math.min(view.height - 53 - 16, top)) }
   }
   const drag = useRef<{ id: number; x: number; y: number; start: WindowBox; node: HTMLElement; next: WindowBox } | null>(null)
   const minimized = mode === 'minimized'
@@ -123,7 +144,7 @@ export function useAssistantWindow(mode: WindowMode | null) {
   const corners = mode === 'floating' && (['nw', 'se'] as const).map(corner =>
     <Button key={corner} type="button" variant="ghost" size="icon-xs" aria-label={corner === 'nw' ? '从左上角调整大小' : '从右下角调整大小'}
       title="拖动或用方向键调整大小" {...handle(corner)}
-      className={'absolute touch-none cursor-nwse-resize text-muted-foreground ' + (corner === 'nw' ? '-top-1 -left-1 rotate-180' : '-right-1 -bottom-1')}>
+      className={'absolute touch-none cursor-nwse-resize text-muted-foreground ' + (corner === 'nw' ? 'top-0 left-0 rotate-180' : 'right-0 bottom-0')}>
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true"><path d="m5 13 8-8m-3 8 3-3" /></svg>
     </Button>)
   return {

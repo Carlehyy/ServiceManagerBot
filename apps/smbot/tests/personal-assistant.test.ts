@@ -8,6 +8,7 @@ import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE } from "../src/admin/au
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { ModelStorage } from "../src/model-config/storage.js"
+import { documentSchema } from "../src/model-config/contract.js"
 import { AssistantActivity, calendar } from "../src/personal-assistant/activity.js"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { breakdown } from "../src/personal-assistant/context.js"
@@ -562,6 +563,95 @@ it("does not grant writes when the model attempts one in read-only mode", async 
   const list = await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })
   expect(list.body).not.toContain("只读测试")
 })
+
+it("resumes a rate-limited tool loop without rerunning the tool, changing the primary or double counting", async () => {
+  const s = (await openSpace()).json()
+  const choose = { action: "choose", model: s.model, modelRevision: s.modelRevision, revision: s.revision }
+  const fallback = s.models[1].id
+  for (const invalid of [s.model, randomUUID() + "/0", (await openSpace(other)).json().models[0].id]) {
+    expect((await post({ ...choose, fallback: invalid })).statusCode).toBe(422)
+  }
+  transport.mockClear()
+  const off = await post({ ...send(s), text: "模拟限流" })
+  expect(off.json().error).toContain("限流")
+  expect(transport).toHaveBeenCalledTimes(1)
+  const saved = (await post({ ...choose, fallback })).json()
+  expect((await openSpace()).json().fallback).toBe(fallback)
+  expect((await openSpace(other)).json().fallback).toBeUndefined()
+  const before = (await activityOf(owner)).counts.at(-1)
+  transport.mockClear()
+  transport.mockImplementationOnce(assistantPreviewFetch).mockResolvedValueOnce(new Response(phrase, { status: 429 }))
+  const payload = { ...send(saved), requestId: randomUUID(), text: "创建空项目：备用模型接续" }
+  const result = await post(payload)
+  expect(result.statusCode, result.body).toBe(200)
+  expect(result.body).not.toContain(phrase)
+  const requests = transport.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
+  expect(requests.map(r => r.model)).toEqual(["离线演示", "离线演示", "离线备用"])
+  expect(requests[2].messages.at(-1).role).toBe("tool")
+  expect(requests[2].messages).toEqual(requests[1].messages)
+  const room = result.json().rooms[0]
+  expect(room.pending).toBe(true)
+  expect(room.messages.at(-1)).toMatchObject({ calls: ["create_project"], fallbackLabel: "changed.invalid · 离线备用" })
+  expect((await post(payload)).json().rooms[0]).toEqual(room)
+  expect((await activityOf(owner)).counts.at(-1)).toBe(before + 1)
+  expect(transport).toHaveBeenCalledTimes(3)
+  const latest = (await openSpace()).json()
+  expect(latest.model).toBe(s.model)
+  transport.mockClear()
+  transport.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  expect((await post(send(latest))).statusCode).toBe(502)
+  expect(transport).toHaveBeenCalledTimes(1)
+  transport.mockClear()
+  transport.mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(new Response(null, { status: 429 }))
+  expect((await post(send(latest))).json().error).toContain("主用和备用")
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect((await activityOf(owner)).counts.at(-1)).toBe(before + 1)
+  expect((await post({ ...choose, revision: latest.revision })).json().fallback).toBeUndefined()
+}, 20000)
+
+it("rebuilds the inference request for another protocol and stops a switched run without retry", async () => {
+  const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  const config = documentSchema.parse(storage.read(ownerId))
+  const p = config.providers[0]!
+  const target = { ...p, id: randomUUID(), protocol: "anthropic" as const, endpoint: "https://alternate.invalid/v1",
+    name: "离线跨协议", models: [{ ...p.models[0]!, name: "alternate", preferred: false }] }
+  storage.write(ownerId, { ...config, revision: config.revision + 1, providers: [p, target] })
+  const s = (await openSpace()).json()
+  expect(s.model).toBe("")
+  expect(s.fallback).toBeUndefined()
+  const choose = { action: "choose", model: s.models[0].id, modelRevision: s.modelRevision, revision: s.revision }
+  const a = (await post({ ...choose, model: target.id + "/0", fallback: choose.model })).json()
+  transport.mockClear()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  const result = await post({ ...send(a), model: a.model, readOnly: true })
+  expect(result.statusCode, result.body).toBe(200)
+  const [first, second] = transport.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
+  expect(first.model).toBe("alternate")
+  expect(first.system).toBeTruthy()
+  expect(second.model).toBe("离线演示")
+  expect(second.messages[0].role).toBe("system")
+  expect(JSON.stringify(second)).not.toContain('"name":"create_project"')
+  expect(second.messages.at(-1).content).toContain("算合计")
+
+  transport.mockClear()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockImplementationOnce(async (_, init) => new Promise((_, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(Error("stopped")), { once: true })
+    }))
+  const requestId = randomUUID()
+  const before = await activityOf(owner)
+  const running = post({ ...send(result.json()), model: a.model, requestId }).then(r => r.statusCode)
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2), { timeout: 5000 })
+  const status = async () => (await app.inject({ url, headers: { cookie: owner } })).json()
+  expect((await status()).fallbackLabel).toContain("离线演示")
+  expect((await post({ action: "stop", id: requestId })).statusCode).toBe(200)
+  expect(await running).toBe(422)
+  expect((await status()).fallbackLabel).toBeUndefined()
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(await activityOf(owner)).toEqual(before)
+  const latest = (await openSpace()).json()
+  expect((await post({ ...choose, revision: latest.revision })).statusCode).toBe(200)
+}, 15000)
 
 it("migrates protected preview data only after a single successful verification", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))

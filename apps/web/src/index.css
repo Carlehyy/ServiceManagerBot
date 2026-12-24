@@ -756,6 +756,34 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   outline: 2px solid var(--ring);
   border-radius: var(--radius-md);
 }
+.assistant-bubbles { overflow: visible; }
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-bubbles circle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: assistant-bubble 3.6s ease-in-out infinite;
+  }
+  .assistant-bubbles circle:nth-child(2) { animation-delay: -1.2s; }
+  .assistant-bubbles circle:nth-child(3) { animation-delay: -2.4s; }
+}
+@keyframes assistant-bubble {
+  0%, 100% { opacity: 0; transform: translateY(4px) scale(.55); }
+  22%, 52% { opacity: .9; transform: translateY(0) scale(1); }
+  85% { opacity: 0; transform: translate(1px, -7px) scale(.8); }
+}
+/* The window is non-modal and has no backdrop. Keep its edge visible over the workspace. */
+.assistant-window[data-slot="dialog-content"] {
+  background: color-mix(in srgb, var(--accent) 30%, var(--muted));
+  outline: 1px solid color-mix(in srgb, var(--ring) 45%, var(--border));
+}
+.assistant-window [data-slot="dialog-title"] { padding-inline-end: 0; }
+.assistant-window-heading {
+  background: color-mix(in srgb, var(--skin-mark) 18%, var(--card));
+  border-bottom: 1px solid color-mix(in srgb, var(--ring) 22%, var(--border));
+  margin: -1rem -1rem 0;
+  padding: .75rem 1rem;
+}
+.assistant-window-heading[data-minimized="true"] { margin-bottom: -1rem; }
 .assistant-day { fill: var(--border); }
 .assistant-day[data-level="1"] { fill: color-mix(in srgb, var(--skin-mark) 38%, var(--card)); }
 .assistant-day[data-level="2"] { fill: color-mix(in srgb, var(--skin-mark) 68%, var(--card)); }

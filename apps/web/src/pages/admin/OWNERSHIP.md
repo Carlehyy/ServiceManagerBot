@@ -155,7 +155,7 @@
 
 ### 超级助理
 
-`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
+`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
 
 ### 灵动岛
 

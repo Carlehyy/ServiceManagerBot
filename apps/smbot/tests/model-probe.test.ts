@@ -111,6 +111,14 @@ describe("个人模型主动探测", () => {
   })
 })
 
+it.each([401, 429, 503])("推理失败仅向调度端返回状态 %i，不转发响应内容", async status => {
+  upstream({ error: input.apiKey }, status)
+  const response = await requestModelStream(input, { model: input.model }, AbortSignal.timeout(5000))
+  expect(response.status).toBe(status)
+  expect(await response.text()).toBe("")
+  expect(network.send).toHaveBeenCalledTimes(1)
+})
+
 it("模型推理沿用公网地址校验、固定请求头与不跟随跳转的策略", async () => {
   const signal = AbortSignal.timeout(5000)
   const body = { model: input.model, stream: true }

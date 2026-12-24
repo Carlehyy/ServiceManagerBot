@@ -7,6 +7,7 @@ import { breakdown } from '../../../smbot/src/personal-assistant/context'
 export type AssistantMessage = {
   role: 'user' | 'assistant'
   text: string
+  fallbackLabel?: string
   executor?: { name: string; shared: boolean }
   usage?: { input: number; cached: number }
 }

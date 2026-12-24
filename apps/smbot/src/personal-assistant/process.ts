@@ -1,11 +1,11 @@
 import { resolve } from "node:path"
 import { fork } from "node:child_process"
-import type { Event, Job, Reply, Rpc } from "./worker.js"
+import type { Event, Job, Reply, Rpc, RpcResult } from "./worker.js"
 
 export function runWorker(
   job: Job,
   signal: AbortSignal,
-  handle: (message: Rpc) => Promise<{ text: string; terminate?: boolean }>,
+  handle: (message: Rpc) => Promise<RpcResult>,
 ) {
   signal.throwIfAborted()
   const source = import.meta.url.endsWith(".ts")

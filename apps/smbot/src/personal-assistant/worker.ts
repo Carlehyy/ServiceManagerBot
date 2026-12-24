@@ -1,29 +1,32 @@
 import { Agent } from "@earendil-works/pi-agent-core"
 import type { Spec } from "./registry.js"
 
-export interface Job {
+export interface ModelSpec {
   api: "openai-completions" | "openai-responses" | "anthropic-messages"
   model: string
   window: number
   output: number
+}
+export interface Job extends ModelSpec {
   system: string
   data: string
   text: string
   tools: Spec[]
 }
 export type Rpc = { kind: "model"; body: string } | { kind: "tool"; name: string; args: unknown }
+export type RpcResult = { text: string; terminate?: boolean; retryWith?: ModelSpec }
 export type Reply = { text: string; input: number; cached: number }
 export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed" }
 
 // Exactly one in-flight operation. Only the parent owns credentials and effects.
 function request(event: Rpc) {
-  return new Promise<{ text: string; terminate?: boolean }>((resolve) => {
+  return new Promise<RpcResult>((resolve) => {
     process.once("message", resolve)
     process.send!(event)
   })
 }
 async function run(job: Job) {
-  const api = job.api
+  let active: ModelSpec = job
   const [{ streamSimple: completion }, { streamSimple: responses }, { streamSimple: anthropic }] = await Promise.all([
     import("@earendil-works/pi-ai/api/openai-completions"),
     import("@earendil-works/pi-ai/api/openai-responses"),
@@ -34,7 +37,7 @@ async function run(job: Job) {
   const agent = new Agent({
     initialState: {
       model: {
-        api,
+        api: job.api,
         id: job.model,
         name: job.model,
         provider: "member",
@@ -61,18 +64,38 @@ async function run(job: Job) {
       if (isError) failed = true
       return undefined
     },
-    streamFn(model, context, options) {
+    async streamFn(model, context, options) {
       if (failed || terminated) throw Error("invalid_tool")
+      // Restart only the current inference, with the same Pi transcript.
+      // Rebuilding through the adapter also handles a change of protocol.
+      let ready!: () => void
+      const accepted = new Promise<void>((resolve) => { ready = resolve })
+      let retry: ModelSpec | undefined
       const transport: typeof fetch = async (_url, init) => {
         if (init?.method !== "POST" || typeof init.body !== "string" || init.body.length > 524288)
           throw Error("invalid_request")
         const result = await request({ kind: "model", body: init.body })
+        if (result.retryWith) {
+          retry = result.retryWith
+          throw Error("switch_model")
+        }
+        ready()
         return new Response(result.text, { headers: { "content-type": "text/event-stream" } })
       }
-      const opts = { ...options, apiKey: "member-proxy", fetch: transport, maxRetries: 0, maxTokens: model.maxTokens }
-      if (api === "anthropic-messages") return anthropic({ ...model, api, compat: undefined }, context, opts)
-      if (api === "openai-responses") return responses({ ...model, api, compat: undefined }, context, opts)
-      return completion({ ...model, api, compat: undefined }, context, opts)
+      for (;;) {
+        retry = undefined
+        const { api, model: id, output, window } = active
+        const target = { ...model, id, name: id, contextWindow: window, maxTokens: output, compat: undefined }
+        const opts = { ...options, apiKey: "member-proxy", fetch: transport, maxRetries: 0, maxTokens: output }
+        const stream = api === "anthropic-messages" ? anthropic({ ...target, api }, context, opts)
+          : api === "openai-responses" ? responses({ ...target, api }, context, opts)
+          : completion({ ...target, api }, context, opts)
+        // Let Pi consume a successful stream immediately. A rejected request
+        // must finish in the adapter before we can start another one.
+        await Promise.race([accepted, stream.result()])
+        if (!retry) return stream
+        active = retry
+      }
     },
   })
   await agent.prompt([

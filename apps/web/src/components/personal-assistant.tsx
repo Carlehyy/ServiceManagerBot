@@ -1,6 +1,6 @@
 import { AssistantCat } from '@/components/assistant-cat'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
-import { useAssistantWindow, type WindowMode } from '@/components/assistant-window'
+import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
@@ -34,7 +34,7 @@ function requestId() {
   return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
 }
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor'] }
+type Status = { activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 type Space = {
   assistantName: string
   revision: number
@@ -43,6 +43,7 @@ type Space = {
   skill: string
   memory: string
   model: string
+  fallback?: string
   modelRevision: number
   projectChanged?: boolean
   delegateCount?: number
@@ -112,6 +113,7 @@ export function usePersonalAssistant(member?: Member) {
   const [tracking, setTracking] = useState<string>()
   const [mode, setMode] = useState<WindowMode | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const origin = useRef<DOMRect | undefined>(undefined)
   const close = useCallback(() => setMode(null), [])
   const opened = mode !== null
   useEffect(() => {
@@ -160,18 +162,23 @@ export function usePersonalAssistant(member?: Member) {
 
   if (!member || status === undefined) return null
   function toggle() {
+    if (!mode || mode === 'minimized') {
+      const cat = trigger.current?.closest('.assistant-launcher')?.querySelector('.assistant-cat')
+      origin.current = (cat ?? trigger.current)?.getBoundingClientRect()
+    }
     if (isMobile) setOpenMobile(false)
     setMode(mode && mode !== 'minimized' ? 'minimized' : 'floating')
   }
   return {
     launcher: <AssistantLauncher name={assistantName} activity={status?.activity ?? null} retry={() => setRetry(n => n + 1)}
       compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
-    dialog: <AssistantDialog {...member} mode={mode} setMode={setMode} trigger={trigger}
+    dialog: <AssistantDialog {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
       assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
   }
 }
 
 type WorkspaceProps = Member & {
+  origin: LaunchOrigin
   assistantName: string; setAssistantName: (value: string) => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
   status: Observation | null; track: (id?: string) => void
@@ -184,7 +191,7 @@ function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode
   const layout = useAssistantWindow(mode)
   return <Dialog modal={false} open={mode !== null} onOpenChange={open => { if (!open) props.close() }}>
     <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current ?? document.querySelector('[data-slot="sidebar-trigger"]')}
-      className="flex translate-x-0 translate-y-0 flex-col overflow-hidden sm:max-w-[calc(100%-2rem)]"
+      className="assistant-window flex transition-colors translate-x-0 translate-y-0 flex-col overflow-hidden sm:max-w-[calc(100%-2rem)]"
       style={layout.style}
       onOpenAutoFocus={e => { e.preventDefault(); title.current?.focus() }}
       onInteractOutside={e => e.preventDefault()}
@@ -203,15 +210,17 @@ function Processing({ status }: { status: Observation | null }) {
   const queued = status?.run?.state === 'queued'
   return <div role="status" className="flex items-center gap-2">
     <Spinner />
-    <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : queued ? '正在排队…' : '正在处理…'}</span>
+    <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : queued ? '正在排队…'
+      : status?.fallbackLabel ? '已切换至 ' + status.fallbackLabel + '，继续处理…' : '正在处理…'}</span>
     {executor?.shared && <Badge variant="outline">共享</Badge>}
   </div>
 }
 
-function Workspace({ username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls }: WorkspaceProps & {
+function Workspace({ username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
+  useAssistantEntrance(title, origin, mode)
   const minimized = mode === 'minimized'
   const composer = useRef<HTMLTextAreaElement>(null)
   const [retry, setRetry] = useState(0)
@@ -219,7 +228,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'memory' | 'skill'> | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memory' | 'skill'> | null>(null)
   const [file, setFile] = useState('')
   const [draft, setDraft] = useState('')
   const [pane, setPane] = useState('对话')
@@ -374,7 +383,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
     void submit('send', { requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
-  const header = <div className="flex shrink-0 items-center gap-1">
+  const header = <div className="assistant-window-heading flex shrink-0 items-center gap-1" data-minimized={minimized}>
     <DialogTitle tabIndex={full ? -1 : 0} ref={title} {...layoutControls.move}
       title={full ? undefined : '拖动或用方向键移动窗口'}
       className={'flex min-w-0 flex-1 items-center gap-2 @container ' + (full ? '' : 'cursor-grab touch-none self-stretch select-none active:cursor-grabbing')}>
@@ -392,7 +401,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
       </div>
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ assistantName: space.assistantName, model: space.model, memory: space.memory, skill: space.skill })
+        setSettings({ assistantName: space.assistantName, model: space.model, fallback: space.fallback, memory: space.memory, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -425,12 +434,13 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
   const name = settings?.assistantName.trim() ?? ''
-  const changed = settings && (name !== space.assistantName || settings.model !== space.model ||
+  const changed = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
     settings.memory !== space.memory || settings.skill !== space.skill)
   function saveSettings() {
     if (!settings || !space || busy || !changed) return
-    if (settings.model !== space.model) {
+    if (settings.model !== space.model || settings.fallback !== space.fallback) {
       void submit('choose', {
+        fallback: settings.fallback,
         assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
         ...(settings.memory !== space.memory ? { memory: settings.memory } : {}),
       })
@@ -445,12 +455,12 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
   }
   return <>{header}
     <Dialog open={!!settings} onOpenChange={open => { if (!open) dismissSettings() }}>
-      <DialogContent className="sm:max-w-md" showCloseButton={!busy}>
-        <DialogHeader>
+      <DialogContent className="flex flex-col overflow-hidden sm:max-w-md" showCloseButton={!busy}>
+        <DialogHeader className="shrink-0">
           <DialogTitle>超级助理设置</DialogTitle>
           <DialogDescription>仅对你的超级助理生效。</DialogDescription>
         </DialogHeader>
-        {settings && <FieldGroup>
+        {settings && <div className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1"><FieldGroup>
           <Field>
             <FieldLabel htmlFor="assistant-name">助理名称</FieldLabel>
             <Input id="assistant-name" maxLength={16} autoComplete="off" value={settings.assistantName}
@@ -460,7 +470,9 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
           <Field>
             <FieldLabel htmlFor="assistant-model">对话模型</FieldLabel>
             {space.models.length ? <>
-              <Select value={settings.model} onValueChange={model => { if (model) setSettings({ ...settings, model }) }} disabled={busy}>
+              <Select value={settings.model} onValueChange={model => {
+                if (model) setSettings({ ...settings, model, fallback: model === settings.fallback ? undefined : settings.fallback })
+              }} disabled={busy}>
                 <SelectTrigger id="assistant-model" className="w-full min-w-0">
                   <SelectValue placeholder="请选择对话模型" />
                 </SelectTrigger>
@@ -469,6 +481,18 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
               <FieldDescription>近期对话、长期记忆和所选附件会发送给此模型。</FieldDescription>
             </> : <FieldDescription>暂无可用模型，请先在<a href="/models">模型配置</a>中启用对话模型。</FieldDescription>}
           </Field>
+          {space.models.length > 1 && <Field>
+            <FieldLabel htmlFor="assistant-fallback">备用模型</FieldLabel>
+            <Select value={settings.fallback ?? 'off'} disabled={busy || !settings.model}
+              onValueChange={value => { if (value) setSettings({ ...settings, fallback: value === 'off' ? undefined : value }) }}>
+              <SelectTrigger id="assistant-fallback" className="w-full min-w-0"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">不自动切换</SelectItem>
+                {space.models.filter(m => m.id !== settings.model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <FieldDescription>主模型限流或服务暂不可用时，备用模型会收到相同的对话、记忆、附件和工具结果。下一轮优先使用主模型。</FieldDescription>
+          </Field>}
           <Field>
             <div className="flex items-center justify-between gap-2">
               <FieldLabel htmlFor="private-memory">长期记忆</FieldLabel>
@@ -485,9 +509,9 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
               onChange={e => setSettings({ ...settings, skill: e.target.value })} />
             <FieldDescription>不带附件时提供给模型。技能说明不会新增工具权限。</FieldDescription>
           </Field>
-          {alert}
-        </FieldGroup>}
-        <DialogFooter>
+        </FieldGroup></div>}
+        {alert}
+        <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
           <Button type="button" disabled={busy || !changed}
             onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
@@ -535,12 +559,13 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
               {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setEarlier(undefined)}>回到最新</Button>}
             </div>}
             {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
-              <Bubble variant={m.role === 'user' ? 'secondary' : 'ghost'}>
+              <Bubble variant={m.role === 'user' ? 'default' : 'outline'} align={m.role === 'user' ? 'end' : 'start'}>
                 {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
                   {m.executor.shared && <Badge variant="outline">共享</Badge>}
                 </div>}
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+                {m.fallbackLabel && <span className="text-xs wrap-anywhere text-muted-foreground">本轮已切换至 {m.fallbackLabel}</span>}
               </Bubble>
             </Message>)}
             {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
@@ -548,14 +573,14 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
               <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
             </div>}
             {running && (space.run?.text || draft) ? <Message align="end">
-              <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
+              <Bubble variant="default" align="end"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
             </Message> : null}
             {running && <Processing status={status} />}
             <div ref={end} />
           </div>
           <div className="flex shrink-0 flex-col gap-2">
             {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
-            <InputGroup>
+            <InputGroup className="bg-card">
               <InputGroupTextarea ref={composer} aria-label="消息" placeholder={`向${assistantName || '超级助理'}提问…`} value={running ? '' : draft}
                 maxLength={4096} readOnly={busy} className="max-h-32 overflow-auto" onChange={e => setDraft(e.target.value)}
                 onKeyDown={e => {

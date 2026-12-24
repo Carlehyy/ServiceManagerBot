@@ -136,7 +136,14 @@ export function AssistantLauncher({ name, state, compact, mode, trigger, toggle,
         <TooltipContent>{display} · {message} · {action}</TooltipContent>
       </Tooltip>
       <span className="pointer-events-none flex flex-1 justify-end" role="status" aria-label={message}>
-        <Badge variant={variant}>{idle && playful ? playful : mood}</Badge>
+        <Badge variant={variant}>
+          <svg className="assistant-bubbles text-foreground" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+            <circle cx="5" cy="10" r="3.6" />
+            <circle cx="11.5" cy="4.5" r="2.6" />
+            <circle cx="12" cy="13" r="1.4" fill="currentColor" stroke="none" />
+          </svg>
+          <span className="text-foreground">{idle && playful ? playful : mood}</span>
+        </Badge>
       </span>
     </FrameHeader>
     <FramePanel className="flex items-center justify-between gap-3">

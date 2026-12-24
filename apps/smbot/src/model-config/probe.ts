@@ -97,6 +97,9 @@ function request(input: ProbeInput, suffix: string, payload?: object, streamSign
       async (response) => {
         try {
           const status = response.statusCode ?? 0
+          // The assistant uses only the HTTP status for failover. Never forward
+          // the upstream error body, headers or credentials to its worker.
+          if (streamSignal && status >= 400 && status <= 599) return resolve(new Response(null, { status }))
           if (status === 401 || status === 403) throw new ProbeError("认证失败，请检查密钥和权限")
           if (status === 429) throw new ProbeError("请求受限，请检查配额或稍后重试")
           if (status !== 200) throw new ProbeError("服务未接受请求，请检查地址、协议和模型")
