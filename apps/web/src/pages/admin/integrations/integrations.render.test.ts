@@ -150,6 +150,10 @@ describe('外部集成列表', () => {
       entries, items, busy:false, onBack:vi.fn(), onUpload:vi.fn(), onManage:vi.fn(), onInstall:vi.fn(),
     }))
     const html=render([installed])
+    const nav = html.match(/<nav\b.*?<\/nav>/)?.[0] ?? ''
+    const colors = Array.from(nav.matchAll(/<svg[^>]*data-swatch="([^"]+)"/g), match => match[1])
+    expect(colors).toHaveLength(12)
+    expect(new Set(colors).size).toBeGreaterThan(1)
     for(const label of ['生活','资讯','财经','影音','趣味','游戏','工具','运维','业务集成','技能','消息通知']){
       expect(html).toContain('aria-label="'+label+'"')
     }

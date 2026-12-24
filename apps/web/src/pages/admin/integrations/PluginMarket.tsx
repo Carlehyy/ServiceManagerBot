@@ -17,7 +17,9 @@ import {
   Upload,
   Wrench,
   X,
+  type LucideIcon,
 } from 'lucide-react'
+import type { Skin } from '@/lib/theme'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -32,20 +34,21 @@ export type Entry = MarketManifest & { digest: string }
 type Installed = { id: string; manifest: Summary; enabled: boolean }
 const groups = ['all', ...pluginGroups] as const
 type Group = (typeof groups)[number]
+const cardGrid = 'grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2'
 const icons = {
-  all: LayoutGrid,
-  lifestyle: Heart,
-  news: Newspaper,
-  finance: ChartNoAxesCombined,
-  media: Clapperboard,
-  fun: Smile,
-  games: Gamepad2,
-  tools: Wrench,
-  ops: Server,
-  business: BriefcaseBusiness,
-  skill: Sparkles,
-  messaging: MessageCircle,
-}
+  all: [LayoutGrid, 'orange'],
+  lifestyle: [Heart, 'rose'],
+  news: [Newspaper, 'blue'],
+  finance: [ChartNoAxesCombined, 'green'],
+  media: [Clapperboard, 'red'],
+  fun: [Smile, 'amber'],
+  games: [Gamepad2, 'violet'],
+  tools: [Wrench, 'teal'],
+  ops: [Server, 'slate'],
+  business: [BriefcaseBusiness, 'blue'],
+  skill: [Sparkles, 'violet'],
+  messaging: [MessageCircle, 'teal'],
+} satisfies Record<Group, [LucideIcon, Skin]>
 const label = (g: Group) => (g === 'all' ? '全部分类' : groupLabels[g])
 
 function installation(entry: Entry, items: Installed[]) {
@@ -109,7 +112,7 @@ export function PluginMarket({
       <div className="grid min-w-0 gap-5 @3xl:grid-cols-[12rem_minmax(0,1fr)]">
         <nav aria-label="市场分类" className="hidden flex-col gap-1 @3xl:flex">
           {groups.map((g) => {
-            const Icon = icons[g]
+            const [Icon, color] = icons[g]
             return (
               <Button
                 key={g}
@@ -120,7 +123,7 @@ export function PluginMarket({
                 disabled={busy}
                 onClick={() => setGroup(g)}
               >
-                <Icon data-icon="inline-start" />
+                <Icon aria-hidden data-icon="inline-start" data-swatch={color} />
                 {label(g)}
                 <span className="ml-auto text-muted-foreground tabular-nums">{count(g)}</span>
               </Button>
@@ -128,8 +131,8 @@ export function PluginMarket({
           })}
         </nav>
         <div className="flex min-w-0 flex-col gap-4">
-          <div role="group" aria-label="插件市场" className="flex flex-wrap items-center gap-2">
-            <div className="w-full min-w-0 @2xl:max-w-sm @2xl:flex-1">
+          <div role="group" aria-label="插件市场" className={cardGrid}>
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
               <InputGroup>
                 <InputGroupInput
                   type="text"
@@ -151,38 +154,40 @@ export function PluginMarket({
                   </InputGroupAddon>
                 )}
               </InputGroup>
+              <Select value={filter} disabled={busy} onValueChange={(v) => setFilter(v as Filter)}>
+                <SelectTrigger aria-label="安装状态">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部状态</SelectItem>
+                  <SelectItem value="available">可安装</SelectItem>
+                  <SelectItem value="installed">已安装</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Select value={group} disabled={busy} onValueChange={(v) => setGroup(v as Group)}>
-              <SelectTrigger aria-label="市场分类" className="flex-1 @2xl:flex-none @3xl:hidden">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {groups.map((g) => (
-                  <SelectItem key={g} value={g}>
-                    {label(g)} · {count(g)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={filter} disabled={busy} onValueChange={(v) => setFilter(v as Filter)}>
-              <SelectTrigger aria-label="安装状态">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部状态</SelectItem>
-                <SelectItem value="available">可安装</SelectItem>
-                <SelectItem value="installed">已安装</SelectItem>
-              </SelectContent>
-            </Select>
-            <div className="ml-auto flex items-center gap-2">
-              <Button id="plugin-market-back" ref={back} variant="outline" disabled={busy} onClick={onBack}>
-                <ArrowLeft data-icon="inline-start" />
-                我的插件
-              </Button>
-              <Button disabled={busy} onClick={onUpload}>
-                <Upload data-icon="inline-start" />
-                上传插件
-              </Button>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Select value={group} disabled={busy} onValueChange={(v) => setGroup(v as Group)}>
+                <SelectTrigger aria-label="市场分类" className="@3xl:hidden">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {groups.map((g) => (
+                    <SelectItem key={g} value={g}>
+                      {label(g)} · {count(g)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <div className="ml-auto flex items-center gap-2">
+                <Button id="plugin-market-back" ref={back} variant="outline" disabled={busy} onClick={onBack}>
+                  <ArrowLeft data-icon="inline-start" />
+                  我的插件
+                </Button>
+                <Button disabled={busy} onClick={onUpload}>
+                  <Upload data-icon="inline-start" />
+                  上传插件
+                </Button>
+              </div>
             </div>
           </div>
           {!shown.length ? (
@@ -201,7 +206,7 @@ export function PluginMarket({
               </EmptyContent>
             </Empty>
           ) : (
-            <ul aria-label="市场插件" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+            <ul aria-label="市场插件" className={cardGrid}>
               {shown.map(({ entry, owned }) => {
                 const installed = owned?.manifest.kind === 'octop'
                 return (
