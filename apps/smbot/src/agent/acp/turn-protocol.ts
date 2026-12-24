@@ -50,6 +50,8 @@ export const turnCommand = z.discriminatedUnion("t", [
     cwd: z.string().max(4096),
     preset: z.string().max(64),
     reportSteps: z.literal(true).optional(),
+    // Preserve platform control across turns even before the owner selects a non-default effort.
+    platformControls: z.literal(true).optional(),
     thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
     model: z.string().max(200).optional(),
     text: z.string().max(13000),

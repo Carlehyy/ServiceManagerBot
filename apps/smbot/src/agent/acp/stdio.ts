@@ -777,8 +777,9 @@ export class AcpConnection {
       const params = configId ? { sessionId, configId, value: this.model } : { sessionId, modelId: this.model }
       await this.request(method, params, signal, result => {
         if (!isRecord(result)) return null
-        if (!configId) return true // 旧版 set_model 只返回空对象，没有模型回读字段。
+        // A legacy set_model can return {}. Never reuse the previous model's levels.
         this.thought = thoughtOption(result)
+        if (!configId) return true
         const selected = Array.isArray(result.configOptions) && result.configOptions.find(o => isRecord(o) && o.id === configId)
         return selected && selected.currentValue === this.model ? true : null
       })

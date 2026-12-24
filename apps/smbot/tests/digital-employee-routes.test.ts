@@ -1597,6 +1597,28 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("不同模型单独探测和校验档位，没有上报时不能借用默认模型的档位", async () => {
+    const base = { id: "effort", current: "high", values: ["low", "high"] }
+    const fast = { id: "effort", current: "light", values: ["light"] }
+    const profile = { preset: "codex", model: "demo/fast" } as never
+    const create = (thought?: typeof base) => Object.assign(new FakeConnection(), { initialModel: "demo/test", initialThought: base, thought })
+    const f = await start({ agent: makeAgent(OWNER.id, { profile }), connections: [create(fast), create(base), create()] })
+    try {
+      const url = CONVERSATIONS + "/" + await f.createConversation()
+      const models = AGENTS + "/" + f.agent.id + "/models"
+      expect((await f.get(models)).json().thought).toEqual(fast)
+      expect((await f.get(models + "?model=demo%2Ftest")).json().thought).toEqual(base)
+      expect((await f.get(models)).json().thought).toEqual(fast)
+      expect((await f.patch(url, { thought: "high" })).statusCode).toBe(400)
+      expect((await f.patch(url, { thought: "light" })).statusCode).toBe(200)
+      expect((await f.patch(url, { model: "demo/test" })).statusCode).toBe(200)
+      expect((await f.patch(url, { thought: "light" })).statusCode).toBe(400)
+      expect((await f.patch(url, { thought: "high" })).statusCode).toBe(200)
+      expect((await f.get(models + "?model=bad%0A")).statusCode).toBe(400)
+      expect((await f.get(models + "?model=demo%2Fother")).json()).not.toHaveProperty("thought")
+    } finally { await f.close() }
+  })
+
   it("本人预取模型时一并返回 DeepSeek 报告的技能，缓存命中保留技能", async () => {
     const agent = makeAgent(OWNER.id, { profile: { preset: "deepseek" } as never })
     const connection = Object.assign(new FakeConnection(), { skillNames: ["dsh-doc"], initialModel: "demo/fast" })
@@ -1637,6 +1659,7 @@ describe("个人会话归档、模型与工作空间", () => {
   it("重选当前模型或思考深度保留连接、深度和用量，切换到另一模型才清空", async () => {
     const connection = Object.assign(new FakeConnection(), {
       initialModel: "demo/test",
+      initialThought: { id: "effort", current: "high", values: ["off", "low", "high"] },
       thought: { id: "effort", current: "high", values: ["off", "low", "high"] },
     })
     const f = await start({ connection })
@@ -1648,7 +1671,10 @@ describe("个人会话归档、模型与工作空间", () => {
       await f.get(AGENTS + "/" + f.agent.id + "/models")
       const usage = { used: 27, size: 1000 }
       for (const model of ["", "demo/fast"]) {
-        if (model) expect((await f.patch(url, { model })).statusCode).toBe(200)
+        if (model) {
+          expect((await f.patch(url, { model })).statusCode).toBe(200)
+          await f.get(AGENTS + "/" + f.agent.id + "/models?model=" + encodeURIComponent(model))
+        }
         expect((await f.patch(url, { thought: "low" })).statusCode).toBe(200)
         f.store.usage(id, usage)
         for (const patch of [{ model }, { thought: "low" }]) {
@@ -1891,7 +1917,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     const states = agents.map(({ host }, i): State => {
       const start = sent.get(host.id)!
       expect(start.t).toBe("turn.start")
-      expect(start).toMatchObject({codexOwner:{conversationId:ids[i],agentName:agents[i]!.name}})
+      expect(start).toMatchObject({platformControls:true,codexOwner:{conversationId:ids[i],agentName:agents[i]!.name}})
       return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
     })
     const push = (i: number, patch: Partial<State> = {}) => hub.onTurn!("host-" + i, { ...states[i]!, ...patch })
@@ -1963,6 +1989,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     const turn = sent[0]!
     expect(turn.t).toBe("turn.start")
     expect(turn).not.toHaveProperty("codexOwner")
+    expect(turn).not.toHaveProperty("platformControls")
     hub.onTurn!("mac", {t:"turn.state", id:turn.id, scope:turn.scope, seq:2, status:"failed", text:"", error:"codex_session_busy"})
     await f.waitForRun(id)
     expect(f.store.messages(id).at(-1)?.content).toContain("关闭该会话")

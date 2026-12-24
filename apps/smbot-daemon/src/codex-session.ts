@@ -23,7 +23,7 @@ interface LocalNode {
   pairingGeneration?: () => number
 }
 
-export function matchesCodexOwner({ home, nodeId, pairingGeneration }: LocalNode, frame: TurnStart) {
+function matches({ home, nodeId, pairingGeneration }: LocalNode, frame: TurnStart) {
   const owner = frame.codexOwner
   if (frame.preset !== "codex" || !owner) return false
   try {
@@ -52,7 +52,7 @@ export function matchesCodexOwner({ home, nodeId, pairingGeneration }: LocalNode
 // Codex persists thread settings. Never reuse an elevated thread after its local grant goes away.
 export function checkCodexOwner(db: DatabaseSync, options: LocalNode, frame: TurnStart) {
   const pinned = db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(frame.scope)
-  if (!matchesCodexOwner(options, frame)) {
+  if (!matches(options, frame)) {
     if (pinned) throw new AcpError("codex_mode_unavailable")
     return false
   }

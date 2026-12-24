@@ -324,18 +324,24 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
   const pendingModels = new Map<string, Promise<ModelCatalog>>()
-  async function readModels(agent: NonNullable<ReturnType<typeof owned>>) {
+  const modelKey = (id: string, model?: string) => JSON.stringify([id, model])
+  async function readModels(agent: NonNullable<ReturnType<typeof owned>>, model?: string) {
     let probe: AcpConnection | null = null
     try {
-      const cached = [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
+      const cached = model ? undefined : [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
       if (!cached) {
         const profile = { ...agent.profile }
-        delete profile.model
+        profile.model = model
         probe = registry.open({ ...agent, profile }, { probe: true })
         if (!probe) throw Error()
         const signal = AbortSignal.timeout(25000)
         await probe.initialize(signal)
-        await probe.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
+        try {
+          await probe.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
+        } catch (error) {
+          // A removed model must not prevent switching back to an available one.
+          if (!(error instanceof AcpError && error.code === ACP_ERROR.MODEL_UNAVAILABLE && probe.models.length)) throw error
+        }
       }
       const connection = (cached?.connection ?? probe)!
       const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
@@ -343,7 +349,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (probe && !connection.skillNames && connection.waitForSkills)
         await connection.waitForSkills(350)
       const defaultModel = connection.initialModel && ids.includes(connection.initialModel) ? connection.initialModel : undefined
-      return { ids, defaultModel, thought: connection.initialThought ?? connection.thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
+      const thought = model ? (ids.includes(model) ? connection.thought : undefined)
+        : cached ? connection.initialThought : connection.thought
+      return { ids, defaultModel, thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
   }
 
@@ -353,16 +361,20 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { ids, defaultModel, skills, thought, compact }
   }
 
-  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { model?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
-    const previous = modelLists.get(agent.id)
+    const model = req.query.model ?? agent.profile.model
+    if (model !== undefined && (typeof model !== "string" || !ACP_MODEL_ID.test(model)))
+      return reply.code(400).send({ error: "请选择当前助手提供的模型" })
+    const cacheKey = modelKey(agent.id, model)
+    const previous = modelLists.get(cacheKey)
     if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return visibleModels(agent, previous)
 
-    const key = JSON.stringify([agent.ownerId, agent.id, agent.fingerprint])
+    const key = JSON.stringify([agent.ownerId, cacheKey, agent.fingerprint])
     let pending = pendingModels.get(key)
     if (!pending) {
-      pending = readModels(agent).finally(() => pendingModels.delete(key))
+      pending = readModels(agent, model).finally(() => pendingModels.delete(key))
       pendingModels.set(key, pending)
     }
     try {
@@ -370,7 +382,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const current = registry.catalog().agents.get(agent.id)
       if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint)
         return reply.code(404).send({ error: NO_AGENT })
-      modelLists.set(agent.id, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: catalog.ids.length ? Date.now() + 60_000 : 0 })
+      for (const [id, entry] of modelLists) if (entry.expires <= Date.now()) modelLists.delete(id)
+      if (catalog.ids.length)
+        modelLists.set(cacheKey, { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: Date.now() + 60_000 })
       return visibleModels(current, catalog)
     } catch (error) { return reply.code(409).send({ error: publicRunError(error) }) }
   })
@@ -503,10 +517,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (body.archived) { leases.get(conversation.id)?.connection.close(); leases.delete(conversation.id) }
         return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
       }
-      const list = modelLists.get(agent.id)
+      const list = modelLists.get(modelKey(agent.id, conversation.model ?? agent.profile?.model))
       if (body.thought !== undefined) {
         if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
-          (body.thought && (runtime.turns?.controls(agent) === false || !list || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
+          (body.thought && (runtime.turns?.controls(agent) === false || !list || list.expires <= Date.now() || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
           return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
         if (body.thought === (conversation.thought ?? "")) return { conversation }
         return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }

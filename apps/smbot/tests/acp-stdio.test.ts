@@ -20,7 +20,7 @@ let opened: AcpConnection[] = []
 let logged: string[] = []
 
 type Entry = Record<string, unknown>
-type Options = { args?: string[]; env?: Record<string, string>; command?: string; elicitationTimeoutMs?: number }
+type Options = { model?: string; args?: string[]; env?: Record<string, string>; command?: string; elicitationTimeoutMs?: number }
 
 /** 启动一个假 agent。子进程的 env 只有这里给出的键，便于断言「不合并宿主环境」。 */
 function open(scenario: string, options: Options = {}): { conn: AcpConnection; logFile: string } {
@@ -30,6 +30,7 @@ function open(scenario: string, options: Options = {}): { conn: AcpConnection; l
     args: [FIXTURE, scenario, ...(options.args ?? [])],
     cwd: dir,
     sessionCwd: dir,
+    model: options.model,
     env: { FAKE_ACP_LOG: logFile, SMBOT_TEST_MARKER: "1", ...(options.env ?? {}) },
     ...(options.elicitationTimeoutMs === undefined ? {} : { elicitationTimeoutMs: options.elicitationTimeoutMs }),
   })
@@ -808,6 +809,16 @@ describe.skipIf(IS_WINDOWS)("ACP stdio：进程仍在运行时的链路故障", 
     expect(await failure(conn.initialize(NEVER))).toMatchObject({ code: ACP_ERROR.WRITE_FAILED, accepted: false })
     expect(conn.alive).toBe(false)
   })
+})
+
+it("切换模型后旧协议未上报档位时清除上个模型的思考深度", async () => {
+  const { conn, logFile } = open("digital_employee", { model: "demo/fast" })
+  await conn.initialize(NEVER)
+  const sid = await conn.newSession(NEVER)
+  expect(conn.initialThought?.current).toBe("medium")
+  expect(conn.thought).toBeUndefined()
+  await expect(conn.applyThought(sid, "high", NEVER)).rejects.toMatchObject({ code: "thought_unavailable" })
+  expect(inbound(logFile).some(row => row.method === "session/set_config_option")).toBe(false)
 })
 
 it("数字员工仅应用已公布的思考深度并读取压缩后的实际用量", async () => {

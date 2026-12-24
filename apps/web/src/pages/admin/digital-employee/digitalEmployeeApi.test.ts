@@ -35,6 +35,12 @@ describe('数字员工 API', () => {
     await expect(employeeCatalog('a')).resolves.toEqual({ ids: ['demo'], skills: [] })
   })
 
+  it('按会话所选模型请求真实档位，未上报时保持为空', async () => {
+    mockedApi.mockResolvedValueOnce({ ids: ['demo/fast'] })
+    expect((await employeeCatalog('a', undefined, 'demo/fast')).thought).toBeUndefined()
+    expect(mockedApi.mock.calls[0]?.[1]).toBe(DIGITAL_EMPLOYEE_PATH + '/agents/a/models?model=demo%2Ffast')
+  })
+
   it('保留旧版电脑的升级提示，区分助手未提供思考深度', async () => {
     mockedApi.mockResolvedValueOnce({ ids: ['demo'], requiresControlUpdate: true })
     expect((await employeeCatalog('a')).requiresControlUpdate).toBe(true)

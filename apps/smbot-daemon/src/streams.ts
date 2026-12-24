@@ -425,7 +425,7 @@ export class StreamManager {
    * 校验并登记流。**不等待进程启动**：平台紧接着就会送 `stream.stdin`，
    * 这里一 await，那些帧就会在进程起来之前被丢掉。
    */
-  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, launch = this.options.launch): void {
+  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }): void {
     const { streamId, preset, cwd } = frame
     if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 200) {
       this.options.sink.failed(String(streamId), "invalid_params", "streamId 无效")
@@ -447,7 +447,7 @@ export class StreamManager {
       this.options.sink.failed(streamId, "too_many_streams", `同时最多 ${this.maxStreams} 个 ACP 流`)
       return
     }
-    const stream = new AcpStream(streamId, preset, cwd, { ...this.options, launch }, (id) => {
+    const stream = new AcpStream(streamId, preset, cwd, this.options, (id) => {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)

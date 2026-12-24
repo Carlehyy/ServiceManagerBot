@@ -95,7 +95,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
-  const catalog = useEmployeeCatalog(selectedAgent)
+  const catalog = useEmployeeCatalog(selectedAgent, selectedConversation?.model)
   const configAgent = selectedAgent?.shared === false && selectedAgent.description !== 'OpenBot' ? selectedAgent : undefined
   const [directory, setDirectory] = useState<{ id: string; path: string; error?: string }>()
   const chooseDirectory = (path: string) => {

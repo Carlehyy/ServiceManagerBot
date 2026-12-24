@@ -37,6 +37,7 @@ it('名册过期，归属或预设改变时停止读取', async () => {
 it('只预取本人可用的 ACP 助手，切换或更改默认模型后不能复用旧列表', () => {
   const key = catalogKey(agent)
   expect(key).toBeTruthy()
+  expect(catalogKey(agent, 'other')).not.toBe(key)
   for (const patch of [{ shared: true }, { shared: undefined }, { description: 'OpenBot' }, { online: false }, { enabled: false }, { offline: true }])
     expect(catalogKey({ ...agent, ...patch })).toBe('')
   expect(catalogKey({ ...agent, id: 'b' })).not.toBe(key)

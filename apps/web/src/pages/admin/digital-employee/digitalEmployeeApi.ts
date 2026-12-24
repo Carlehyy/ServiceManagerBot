@@ -245,8 +245,9 @@ export async function employeeModels(id: string, signal?: AbortSignal): Promise<
   return (await employeeCatalog(id, signal)).ids
 }
 
-export async function employeeCatalog(id: string, signal?: AbortSignal) {
-  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models`, undefined, { signal })
+export async function employeeCatalog(id: string, signal?: AbortSignal, model?: string) {
+  const query = model ? '?model=' + encodeURIComponent(model) : ''
+  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models${query}`, undefined, { signal })
   const ids = result?.ids
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('模型列表格式错误')
   const skills: string[] = Array.isArray(result.skills) ? result.skills.filter(name => typeof name === 'string') : []

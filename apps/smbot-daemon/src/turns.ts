@@ -8,7 +8,7 @@ import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/ac
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopTurn, openMacDesktop, prepareMacDesktop } from "./codex-desktop.js"
-import { checkCodexOwner, loadCodexSession, matchesCodexOwner } from "./codex-session.js"
+import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
@@ -211,21 +211,13 @@ export class TurnRunner {
     void this.run(task, frame, remaining).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
   }
 
-  private connect(frame: TurnStart, seedThought?: string) {
-    // The desktop queue carries only text. Set the seed child's default before it creates the thread.
-    const launch: StreamLauncher | undefined = seedThought ? async preset => {
-      const command = await this.options.launch(preset)
-      const config = JSON.parse(command.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG ?? "{}")
-      if (!config || typeof config !== "object" || Array.isArray(config)) throw Error("Invalid Codex config")
-      const CODEX_CONFIG = JSON.stringify({ ...config, model_reasoning_effort: seedThought })
-      return { ...command, env: { ...command.env, CODEX_CONFIG } }
-    } : undefined
+  private connect(frame: TurnStart) {
     return new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
         this.sinks.set(streamId, sink)
         const streams = this.streams
-        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, launch)
+        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd })
         return {
           write: (data) => {
             streams.write(streamId, data)
@@ -245,8 +237,11 @@ export class TurnRunner {
     const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
-    const preferred = this.options.preferredDesktop ??
+    // The desktop queue cannot set effort per turn. Keep platform chats on ACP
+    // from the first turn so opening the desktop does not lock out later changes.
+    const desktop = this.options.preferredDesktop ??
       (process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" ? prepareMacDesktop : undefined)
+    const preferred = frame.platformControls || frame.thought ? undefined : desktop
     let history = ""
     let restoring = false
     const progress = () => {
@@ -280,13 +275,12 @@ export class TurnRunner {
       const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
       const pinned = frame.preset === "codex" && native &&
         this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)
+      if (pinned && !checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
       if (preferred && pinned) {
         await runDesktop(preferred, String(native))
         return
       }
-      const seedThought = preferred && !native && !frame.required && frame.thought && matchesCodexOwner(this.options, frame)
-        ? frame.thought : undefined
-      const connection = job.connection ??= this.connect(frame, seedThought)
+      const connection = job.connection ??= this.connect(frame)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -296,7 +290,6 @@ export class TurnRunner {
         if ((frame.required && !native) || (policy !== "optional" && !connection.supportsLoad))
           throw new AcpError("session_restore_failed")
         const bind = (session: string) => {
-          if (seedThought && connection.thought?.current !== seedThought) throw new AcpError("thought_unavailable")
           if (!connection.supportsLoad || signal.aborted || this.closed) return
           this.db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, session)
           state.bound = true
@@ -313,7 +306,7 @@ export class TurnRunner {
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
             // A busy session cannot be upgraded. Require an existing owner pin and revalidate before enqueueing.
-            if (!pinned) throw err
+            if (!pinned || frame.thought) throw err
             connection.close()
             await runDesktop(this.options.desktop ?? openMacDesktop, thread)
             return
@@ -327,7 +320,7 @@ export class TurnRunner {
       }
       signal.throwIfAborted()
       if (frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
-        if (preferred && !native) {
+        if (desktop && !native) {
           const title = Array.from(frame.text.trim().split("\n").at(-1)!.trim()).slice(0, 64).join("")
           await connection.persistCodexSession(job.session, title || "Codex", signal)
           checkCodexOwner(this.db, this.options, frame)

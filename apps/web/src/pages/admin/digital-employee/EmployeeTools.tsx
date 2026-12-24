@@ -51,7 +51,8 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
               {selectedModel === id && <Check aria-label="当前选择" />}
             </DropdownMenuItem>)}
           </DropdownMenuGroup>}
-    {ids && onThought && <>
+    {ids && onThought && catalog?.state?.refreshing && <DropdownMenuItem disabled>读取思考深度…</DropdownMenuItem>}
+    {ids && onThought && !catalog?.state?.refreshing && <>
       <DropdownMenuSeparator />
       {levels ? <>
         <DropdownMenuLabel className="flex items-center gap-1.5"><Brain className="size-3.5" aria-hidden />思考深度</DropdownMenuLabel>
@@ -65,8 +66,9 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
         <DropdownMenuItem disabled className="whitespace-normal">
           {catalog?.state?.requiresControlUpdate ? '设置思考深度需升级电脑上的 Daemon 至 0.13.0 或更高版本' : '助手未提供思考深度选项'}
         </DropdownMenuItem>
-        {thought && <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
       </>}
+      {thought && !levels?.values.includes(thought) &&
+        <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
     </>}
   </>
 }

@@ -18,16 +18,18 @@ const send=data=>console.log(JSON.stringify({jsonrpc:"2.0",...data}))
 const result=v=>send({id,result:v})
 const error=()=>send({id,error:{code:-32600,message:"busy",data:{reason:"thread_active_writer"}}})
 const mode=value=>({id:"mode",category:"mode",type:"select",currentValue:value,options:[{group:"sandbox",options:[{value:"agent-full-access"}]}]})
-const effort=JSON.parse(process.env.CODEX_CONFIG || "{}").model_reasoning_effort || "max"
+const effort="max"
 const depth={id:"effort",category:"thought_level",type:"select",currentValue:effort,options:["max","high","low"].map(value=>({value}))}
 if(method==="initialize")return result({protocolVersion:1,agentCapabilities:{loadSession:true}})
-fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value,effort})+"\\n")
+fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value,option:p.configId})+"\\n")
 if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent"),depth]})
 if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
  if(exists("busy")||exists("once")&&loads++===0)return error()
  return result({configOptions:[mode("agent"),depth]})
 }
+if(method==="session/set_config_option"&&p.configId==="effort")
+ return result({configOptions:[{...depth,currentValue:exists("wrong-depth")?"max":p.value}]})
 if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value)]})
 if(method==="session/prompt"){
  if(exists("rejectPrompt"))return error()
@@ -260,28 +262,55 @@ it("platform-first opens a durable thread before sending, then reuses it without
   } finally { await t.done() }
 })
 
-it("桌面优先的新会话按本轮思考深度初始化，互不污染，也不向 ACP 重发提问", async () => {
-  const efforts = new Map<string, string>()
-  const open = desktopFixture(id => {
-    const effort = t.calls().find(c => c.method === "session/set_title" && c.s === id)?.effort
-    efforts.set(id, effort)
-    return { cwd: t.home, reasoningEffort: effort }
-  })
+it("平台指定深度时，新会话和后续切换都在同一 Codex 会话回读后仅提问一次", async () => {
+  const open = vi.fn(async () => { throw Error("unexpected desktop") })
   const t = setup(open, true)
-  vi.stubEnv("CODEX_CONFIG", JSON.stringify({ model_reasoning_effort: "max" }))
   try {
     const first = { ...t.start(), thought: "high" }
-    const results = await Promise.all([first, { ...t.start(), thought: "low" }, t.start()].map(t.run))
-    expect(results.map(r => r.text)).toEqual(["desktop", "desktop", "desktop"])
-    expect([...efforts.values()].sort()).toEqual(["high", "low", "max"])
-    expect((await t.run({ ...first, required: true })).text).toBe("desktop")
-    expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(3)
-    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(0)
-    expect(JSON.parse(process.env.CODEX_CONFIG!).model_reasoning_effort).toBe("max")
-    const invalid = { ...t.start(), thought: "unknown" }
-    expect((await t.run(invalid)).error).toBe("thought_unavailable")
-    expect(open).toHaveBeenCalledTimes(4)
-    expect((await t.run({ ...invalid, thought: "low" })).text).toBe("desktop")
-    expect((await t.run({ ...first, required: true, thought: "low" })).error).toBe("codex_desktop_settings")
-  } finally { vi.unstubAllEnvs(); await t.done() }
+    expect((await t.run(first)).text).toBe("ok")
+    const next = { ...first, required: true, thought: "low" }
+    expect((await t.run(next)).text).toBe("ok")
+    const calls = t.calls()
+    const prompts = calls.filter(c => c.method === "session/prompt")
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1].s).toEqual(prompts[0].s)
+    expect(calls.filter(c => c.option === "effort").map(c => c.v)).toEqual(["high", "low"])
+    expect((await t.run({ ...next, thought: "unknown" })).error).toBe("thought_unavailable")
+    writeFileSync(join(t.home, "wrong-depth"), "")
+    expect((await t.run(next)).status).toBe("failed")
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
+    expect(open).not.toHaveBeenCalled()
+  } finally { await t.done() }
 })
+
+it("已绑定的桌面会话切换深度时恢复原生会话，授权撤销后不再加载", async () => {
+  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }))
+  const t = setup(open, true)
+  try {
+    const first = t.start()
+    expect((await t.run(first)).text).toBe("desktop")
+    const next = { ...first, required: true, thought: "low" }
+    expect((await t.run(next)).text).toBe("ok")
+    expect(t.calls().find(c => c.method === "session/prompt").s).toBe(open.mock.calls[0]![0])
+    rmSync(t.file)
+    expect((await t.run(next)).error).toBe("codex_mode_unavailable")
+    expect(t.calls().filter(c => c.method === "session/load")).toHaveLength(1)
+    expect(open).toHaveBeenCalledOnce()
+  } finally { await t.done() }
+})
+
+it("平台先用默认档再换档，首轮不打开占用会话的桌面窗口，写锁冲突时不重复发送", async () => {
+  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }))
+  const t = setup(open, true)
+  try {
+    const cmd = { ...t.start(), platformControls: true as const }
+    expect((await t.run(cmd)).text).toBe("ok")
+    const next = { ...cmd, required: true, thought: "low" }
+    expect((await t.run(next)).text).toBe("ok")
+    writeFileSync(join(t.home, "busy"), "")
+    expect((await t.run(next)).error).toBe("codex_session_busy")
+    expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(1)
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
+    expect(open).not.toHaveBeenCalled()
+  } finally { await t.done() }
+}, 12000)

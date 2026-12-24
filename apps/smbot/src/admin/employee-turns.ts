@@ -131,6 +131,7 @@ export class EmployeeTurns {
       const current = this.current(ticket)
       if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
+        start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }
       if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
@@ -239,7 +240,7 @@ export class EmployeeTurns {
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":
-        return "本次提问尚未发送。请将 Codex 桌面端原会话的模型和思考深度调到与网页一致后重试，或新建会话并在首次提问前选好档位。"
+        return "本次提问尚未发送。请在平台重新选择模型和思考深度，并确认目标电脑的 Daemon 已升级至 0.14.2 或更高版本。"
       case "codex_desktop_pending":
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "codex_mode_unavailable":
