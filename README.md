@@ -8,7 +8,7 @@
 数字员工配合 Daemon 0.11.0 可在平台短时重启后接收已开始的 ACP 回复。DeepSeek、ZCode 和 Codex 按平台会话加载原生会话，Codex 短暂占用时自动重试加载，已在本机单独授权的助手所有者还可在 Mac 桌面端打开原会话时从平台继续提问。Daemon 0.12.0 起可选用[桌面端优先模式](docs/guides/configuration.md#codex-本人授权)，从平台先发起时也交给原生窗口执行。具体条件见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 
 - **用户管理**：管理员可以按工号、姓名或邮箱筛选平台账号，窄屏下每个账号的状态和操作集中显示。
-- **超级助理开发预览**见[本地预览指南](docs/guides/personal-assistant-preview.md)。隔离开发模式下，普通成员可从右上角打开超级助理悬浮窗，管理自己的对话、文件和记忆，查看上下文用量，并委派本人可用的自有或共享助手。内置[项目管理 MCP](docs/guides/personal-assistant-preview.md#项目管理) 支持查排期和逾期任务、创建项目、分派任务与更新进度。助理可在同一轮中自主组合工具，连续执行并核对结果。
+- **超级助理开发预览**见[本地预览指南](docs/guides/personal-assistant-preview.md)。隔离开发模式下，普通成员可从右上角打开超级助理悬浮窗，从主会话续聊，管理个人技能、文件和记忆，查看上下文用量，并委派本人可用的自有或共享助手。内置[项目管理 MCP](docs/guides/personal-assistant-preview.md#项目管理) 支持查排期和逾期任务、创建项目、分派任务与跨项目批量更新进度。新增工具可复用[超级助理扩展接口](docs/guides/assistant-extensions.md)。
 - **后台外观**：首次访问默认浅色活力橙。右上角「切换主题」可分别选择明暗模式和配色皮肤，偏好保存在当前浏览器。
 - **运行形态**：TypeScript 单进程，一个 Node 进程负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
 - **答疑后端**：WeLink 角色答疑使用 ACP。后台「数字员工」另支持通过 Daemon 0.5.0 连接目标电脑上的 OpenBot v2，同步已有 Bot 并按需启用，详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台；平台不登录任何主机，目标机不需要开放入站端口。

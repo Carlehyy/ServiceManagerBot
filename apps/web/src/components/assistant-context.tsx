@@ -10,18 +10,19 @@ export type AssistantMessage = {
   executor?: { name: string; shared: boolean }
   usage?: { input: number; cached: number }
 }
-export type ContextBase = { system: number; tools: number; mcp?: number }
+export type ContextBase = { system: number; tools: number; mcp?: number; skills?: number }
 
 const amount = (n: number) => n >= 10000 ? Number((n / 10000).toFixed(2)) + '万' : n.toLocaleString('zh-CN')
 const percent = (n: number) => n > 0 && n < 0.05 ? '<0.1%' : Number(n.toFixed(1)) + '%'
 
-export function AssistantContext({ base, memory, messages, draft, file, model }: {
+export function AssistantContext({ summary, base, memory, messages, draft, file, model }: {
+  summary?: string
   base?: ContextBase
   memory: string
   messages: AssistantMessage[]
   draft: string
   file?: { name: string; text: string }
-  model?: { contextWindow?: number; defaultWindow?: boolean }
+  model?: { contextWindow?: number; output?: number; defaultWindow?: boolean }
 }) {
   const [open, setOpen] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -31,7 +32,7 @@ export function AssistantContext({ base, memory, messages, draft, file, model }:
     timer.current = setTimeout(() => setOpen(false), 160)
   }
   useEffect(() => () => clearTimeout(timer.current), [])
-  const parts = base ? Object.entries(breakdown(base, memory, messages, draft, file)) : []
+  const parts = base ? Object.entries(breakdown(base, memory, messages, draft, file, model?.contextWindow, summary, model?.output)) : []
   const used = parts.reduce((sum, [, count]) => sum + count, 0)
   const capacity = model?.contextWindow
   const ratio = capacity && used ? used / capacity * 100 : 0

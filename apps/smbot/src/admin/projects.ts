@@ -31,14 +31,12 @@ export const taskPlan = z.strictObject({
   items: z.array(taskRecipient).min(1).max(20),
 })
 
-function insertProject(db: DatabaseSync, name: string, owner: number) {
-  const id = randomUUID()
+function insertProject(db: DatabaseSync, name: string, owner: number, id: string) {
   db.prepare("INSERT INTO projects(id,name,owner) VALUES (?,?,?)").run(id, name, owner)
   return id
 }
 
-function insertTask(db: DatabaseSync, projectId: string, task: z.infer<typeof taskInput>, recipient: number) {
-  const id = randomUUID()
+function insertTask(db: DatabaseSync, projectId: string, task: z.infer<typeof taskInput>, recipient: number, id: string) {
   db.prepare("INSERT INTO tasks(id,project,createdAt,title,description,assignee,start,due,priority) VALUES (?,?,?,?,?,?,?,?,?)")
     .run(id, projectId, Date.now(), task.title, task.description, recipient, task.start, task.due, task.priority)
   return id
@@ -57,6 +55,10 @@ function open(file: string) {
         description TEXT NOT NULL, start TEXT NOT NULL, assignee INTEGER NOT NULL, due TEXT NOT NULL, priority TEXT NOT NULL,
         progress INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, completedAt INTEGER,
         revision INTEGER NOT NULL DEFAULT 1
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS assistant_receipts (
+        owner INTEGER NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(owner, operation)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project);
       CREATE INDEX IF NOT EXISTS tasks_member ON tasks(assignee, project);
@@ -114,9 +116,17 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       return { me, members }
     }
     const store = () => database ??= open(file)
+    let grouped = false
+    let nextId: () => string = randomUUID
+    function receipt(operation: string, digest: string) {
+      const row = store().prepare("SELECT digest FROM assistant_receipts WHERE owner=? AND operation=?").get(account().me.id, operation)
+      if (row && row.digest !== digest) conflict()
+      return !!row
+    }
     function write<T>(action: (db: DatabaseSync, me: PlatformAccount, members: PlatformAccount[]) => T) {
       const { me, members } = account()
       const db = store()
+      if (grouped) return action(db, me, members)
       db.exec("BEGIN IMMEDIATE")
       try {
         const result = action(db, me, members)
@@ -128,6 +138,45 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       }
     }
     return {
+      receipt,
+      // Replay only inside a synchronous transaction. Never hold a lock across
+      // model requests or while waiting for the member to confirm.
+      preview<T>(apply: () => T): T {
+        if (grouped) throw Error("nested_preview")
+        const db = store()
+        db.exec("BEGIN IMMEDIATE")
+        grouped = true
+        try { return apply() }
+        finally { grouped = false; db.exec("ROLLBACK") }
+      },
+      withIds<T>(ids: string[], apply: () => T) {
+        if (!grouped) throw Error("missing_transaction")
+        let index = 0
+        nextId = () => {
+          const id = ids[index++]
+          if (!id) throw Error("missing_id")
+          return id
+        }
+        try {
+          const value = apply()
+          if (index !== ids.length) throw Error("unused_id")
+          return value
+        } finally { nextId = randomUUID }
+      },
+      // One synchronous, member-bound transaction. Nested domain methods still
+      // enforce ownership and optimistic revisions on each operation.
+      batch(operation: string, digest: string, apply: () => string) {
+        return write((db, me) => {
+          if (receipt(operation, digest)) return "变更已提交。"
+          grouped = true
+          try {
+            const text = apply()
+            if (typeof text !== "string") throw Error("invalid_batch")
+            db.prepare("INSERT INTO assistant_receipts VALUES (?,?,?)").run(me.id, operation, digest)
+            return text
+          } finally { grouped = false }
+        })
+      },
       workspace() {
         const { me, members } = account()
         return workspace(store(), me, members)
@@ -146,7 +195,7 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       create(body: unknown) {
         return write((db, me) => {
           const { name } = parse(z.strictObject({ name: projectName }), body)
-          return { id: insertProject(db, name, me.id) }
+          return { id: insertProject(db, name, me.id, nextId()) }
         })
       },
       // A project and its initial tasks are one unit. A late validation error must
@@ -158,7 +207,7 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
           if ("name" in target) {
             if (db.prepare("SELECT 1 FROM projects WHERE owner=? AND name=? COLLATE NOCASE").get(me.id, target.name))
               throw new ProjectError(409, "已有同名项目，请查找该项目后补充任务")
-            projectId = insertProject(db, target.name, me.id)
+            projectId = insertProject(db, target.name, me.id, nextId())
           } else {
             projectId = target.projectId
             const project = db.prepare("SELECT revision FROM projects WHERE id=? AND owner=?").get(projectId, me.id)
@@ -174,7 +223,7 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
             if (!who || who.username !== task.assignee || member(who).name !== recipientName) conflict()
             if (!confirmed && recipientId !== me.id && !assigned.get(projectId, recipientId)) conflict()
             if (exists.get(projectId, task.title)) throw new ProjectError(409, "任务「" + task.title + "」重名，本次未写入")
-            return { taskId: insertTask(db, projectId, task, recipientId), title: task.title, revision: 1 }
+            return { taskId: insertTask(db, projectId, task, recipientId, nextId()), title: task.title, revision: 1 }
           })
           return { projectId, revision: "name" in target ? 1 : target.projectRevision, tasks }
         })
@@ -222,7 +271,7 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
                 !db.prepare("SELECT 1 FROM tasks WHERE project=? AND assignee=?").get(expected.projectId, expected.recipientId)) conflict()
           }
           const values = [title, description, recipient[0]!.id, start, due, priority]
-          if (creating) return { id: insertTask(db, id, data, recipient[0]!.id) }
+          if (creating) return { id: insertTask(db, id, data, recipient[0]!.id, nextId()) }
           db.prepare("UPDATE tasks SET title=?,description=?,assignee=?,start=?,due=?,priority=?,revision=revision+1 WHERE id=?").run(...values, id)
           return { id }
         })

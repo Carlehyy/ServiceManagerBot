@@ -1,30 +1,37 @@
+import { History, room } from "./history.js"
+import { Registry, TurnError, type Extensions, type Provider } from "./registry.js"
+import { Scheduler } from "./scheduler.js"
+import { estimate } from "./context.js"
+import { memberSkills, connectExtensions } from "./extensions.js"
 import { randomUUID, scrypt, timingSafeEqual } from "node:crypto"
 import { promisify } from "node:util"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
 import { isSameOriginRequest, type AuthService } from "../admin/auth.js"
-import { projectAccess } from "../admin/projects.js"
-import { assignment, connectProjects, saveAssignment, projectFailure } from "./project-mcp.js"
+import { ProjectError, projectAccess } from "../admin/projects.js"
+import { projectProvider, projectReceipt, saveAssignment, projectToolTokens } from "./project-mcp.js"
 import { ModelStorage } from "../model-config/storage.js"
 import { documentSchema } from "../model-config/contract.js"
 import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
-import { choices, contextBase, DEFAULT_CONTEXT, fileName, respond, workspaceFile } from "./agent.js"
+import { memoryProvider, choices, contextBase, DEFAULT_CONTEXT, fileName, respond, workspaceFile } from "./agent.js"
 
 const derive = promisify(scrypt)
 const revision = z.int().nonnegative()
 const memory = z.string().max(4096)
-const room = z.strictObject({
-  id: z.uuid(), title: z.string().max(48), pending: assignment.optional(),
-  messages: z.array(z.strictObject({ role: z.enum(["user", "assistant"]), text: z.string().max(16384),
-    executor: z.strictObject({ name: z.string().min(1).max(512), shared: z.boolean() }).optional(),
-    usage: z.strictObject({ input: z.int().positive(), cached: revision }).optional(),
-  })).max(100),
-})
+const skill = z.string().max(4096)
 const space = z.strictObject({
-  version: z.literal(2), revision,
-  model: z.string().max(80), modelRevision: revision,
-  memory, rooms: z.array(room).max(40), files: z.array(workspaceFile).max(32),
+  version: z.literal(2),
+  revision,
+  model: z.string().max(80),
+  modelRevision: revision,
+  skill: skill.optional(),
+  main: z.uuid().optional(),
+  run: z.strictObject({ id: z.uuid(), room: z.uuid(), text: z.string().max(4096) }).optional(),
+  completed: z.array(z.uuid()).max(128).optional(),
+  memory,
+  rooms: z.array(room).max(40),
+  files: z.array(workspaceFile).max(32),
 })
 const storedSpace = z.discriminatedUnion("version", [
   space,
@@ -32,24 +39,50 @@ const storedSpace = z.discriminatedUnion("version", [
 ])
 const mutation = { username: z.string(), revision }
 const command = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("stop"), username: z.string(), id: z.uuid() }),
+  z.strictObject({ ...mutation, action: z.literal("page"), room: z.uuid(), index: z.int().positive() }),
   z.strictObject({ action: z.literal("open"), username: z.string(), phrase: z.string().min(10).max(128).optional() }),
-  z.strictObject({ ...mutation, action: z.literal("choose"), model: z.string().max(80), modelRevision: revision, memory: memory.optional() }),
-  z.strictObject({ ...mutation, action: z.literal("memory"), memory }),
+  z.strictObject({
+    ...mutation,
+    action: z.literal("choose"),
+    model: z.string().max(80),
+    modelRevision: revision,
+    memory: memory.optional(),
+    skill: skill.optional(),
+  }),
+  z.strictObject({ ...mutation, action: z.literal("memory"), memory, skill: skill.optional() }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
+  z.strictObject({ ...mutation, action: z.literal("decision"), room: z.uuid(), accept: z.boolean() }),
   z.strictObject({ ...mutation, action: z.literal("assignment"), room: z.uuid(), accept: z.boolean() }),
   z.strictObject({ ...mutation, action: z.literal("forget"), room: z.uuid() }),
   z.strictObject({
-    ...mutation, action: z.literal("send"), room: z.uuid().optional(), text: z.string().trim().min(1).max(4096),
-    file: fileName.optional(), model: z.string().max(80), modelRevision: revision,
+    ...mutation,
+    action: z.literal("send"),
+    requestId: z.uuid().optional(),
+    readOnly: z.boolean().optional(),
+    room: z.uuid().optional(),
+    text: z.string().trim().min(1).max(4096),
+    file: fileName.optional(),
+    model: z.string().max(80),
+    modelRevision: revision,
   }),
 ])
 
-export function registerAssistant(app: FastifyInstance, baseDir: string, auth: AuthService, previewFetch?: typeof fetch, directory?: DigitalEmployeeRuntime["delegates"]) {
+export function registerAssistant(
+  app: FastifyInstance,
+  baseDir: string,
+  auth: AuthService,
+  previewFetch?: typeof fetch,
+  directory?: DigitalEmployeeRuntime["delegates"],
+  extensions: Extensions = {},
+) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"))
   const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
   const attempts = new Map<number, number[]>()
+  const scheduler = new Scheduler()
+  app.addHook("preClose", async () => scheduler.shutdown())
   const busy = new Set<number>()
   const executing = new Map<number, { name: string; shared: boolean }>()
   const path = "/api/personal-assistant"
@@ -63,18 +96,30 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
     return reply.code(503).send({ error: "工作空间暂不可用，请稍后重试" })
   })
   app.route({
-    method: ["GET", "POST"], url: path, bodyLimit: 512 * 1024,
+    method: ["GET", "POST"],
+    url: path,
+    bodyLimit: 512 * 1024,
     async handler(req, reply) {
-      const token = req.sessionToken, user = req.authUser
+      const token = req.sessionToken,
+        user = req.authUser
       const deny = (status: number, error: string) => reply.code(status).send({ error })
-      if (!token || !user || user.role !== "user" || user.mustChangePassword || req.headers.authorization ||
-          req.adminBearer || !isSameOriginRequest(req)) return deny(403, "请使用成员账号登录")
+      if (
+        !token ||
+        !user ||
+        user.role !== "user" ||
+        user.mustChangePassword ||
+        req.headers.authorization ||
+        req.adminBearer ||
+        !isSameOriginRequest(req)
+      )
+        return deny(403, "请使用成员账号登录")
+      reply.header("cache-control", "no-store")
       const id = user.id
       const valid = () => {
         const current = auth.userBySession(token)
-        return current?.id === id && current.role === "user" && !current.mustChangePassword && !reply.raw.destroyed
+        return current?.id === id && current.role === "user" && !current.mustChangePassword
       }
-      if (req.method === "GET") return { username: user.username, executor: executing.get(id) }
+      if (req.method === "GET") return { username: user.username, executor: executing.get(id), run: scheduler.status(id) }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
       const cmd = parsed.data
@@ -82,38 +127,85 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
       const conflict = () => deny(409, "工作空间或模型已更新，请重新打开助手")
       // The cookie determines ownership. The client name only detects account switches between tabs.
       if (cmd.username !== user.username) return expired()
-      if (busy.has(id) || busy.size >= 4) return deny(429, "有任务正在执行，请稍后重试")
-      busy.add(id)
-      const cancel = new AbortController()
-      const abort = () => cancel.abort()
-      reply.raw.once("close", abort)
+      if (cmd.action === "stop") {
+        scheduler.stop(id, cmd.id)
+        return { ok: true }
+      }
+      const reading = (cmd.action === "open" && !cmd.phrase) || cmd.action === "page"
+      const replay = cmd.action === "send" && !!cmd.requestId && scheduler.status(id)?.id === cmd.requestId
+      if (!reading && !replay && busy.has(id)) {
+        return deny(429, "有任务正在执行，请稍后重试")
+      }
+      if (!reading && !replay) busy.add(id)
+      const history = new History(runtimeDataPath(baseDir, "personalAssistant", "isolated"), id)
+      const providers: Provider[] = []
       try {
         let doc = read(id)
+        const skills = (d: z.infer<typeof space>) => memberSkills(extensions, id, d.skill)
+        const connect = async (d: z.infer<typeof space>, signal: AbortSignal, check: () => void, only?: string) => {
+          check()
+          if (!only || only === "memory") providers.push(memoryProvider(d))
+          if (!only || only === "projects") providers.push(await projectProvider(projects(id), check, signal))
+          await connectExtensions(extensions, { memberId: id, signal, check }, providers, only)
+          check()
+        }
         const roster = () => {
           // Directory failures disable delegation only. Private history must still open.
-          try { return directory?.(id, user.username) ?? [] } catch { return [] }
+          try {
+            return directory?.(id, user.username) ?? []
+          } catch {
+            return []
+          }
         }
         const view = (d: z.infer<typeof space>) => {
           const config = catalog(id)
           const delegates = roster()
-          return { context: contextBase(delegates), fileContext: contextBase([], false), delegateCount: delegates.length,
-            model: d.modelRevision === config.revision ? d.model : "", revision: d.revision, memory: d.memory,
-            rooms: d.rooms.map(({ pending, ...room }) => ({ ...room, ...(pending && { pending: true }) })), files: d.files,
+          const active = scheduler.status(id)
+          const enabledSkills = skills(d)
+          return {
+            main: d.main ?? d.rooms[0]?.id,
+            skill: d.skill ?? "",
+            run: active && {
+              ...active,
+              text: d.run?.text,
+              room: d.run?.room ?? d.rooms.find((r) => r.committing)?.id ?? d.rooms[0]?.id,
+            },
+            context: {
+              ...contextBase(delegates),
+              mcp: projectToolTokens,
+              skills: enabledSkills.length ? estimate(JSON.stringify(enabledSkills)) : 0,
+            },
+            fileContext: contextBase([], false),
+            delegateCount: delegates.length,
+            model: d.modelRevision === config.revision ? d.model : "",
+            revision: d.revision,
+            memory: d.memory,
+            rooms: d.rooms.map(({ pending, plan, committing, ...room }) => ({
+              ...room,
+              ...((pending || plan) && !committing && { pending: true }),
+            })),
+            files: d.files,
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => ({
-              id, label, preferred, contextWindow: m.contextWindow ?? DEFAULT_CONTEXT, defaultWindow: !m.contextWindow,
-            })) }
+              id,
+              label,
+              preferred,
+              output: Math.min(4096, m.maxTokens ?? 4096),
+              contextWindow: m.contextWindow ?? DEFAULT_CONTEXT,
+              defaultWindow: !m.contextWindow,
+            })),
+          }
         }
         if (cmd.action === "open") {
           if (doc?.version === 1) {
             // Old preview spaces require the original phrase once before removing their verifier.
             if (!cmd.phrase) return { requiresPhrase: true }
             const now = Date.now()
-            const recent = (attempts.get(id) ?? []).filter(t => t > now - 60000)
+            const recent = (attempts.get(id) ?? []).filter((t) => t > now - 60000)
             if (recent.length >= 5) return deny(429, "尝试过多，请稍后重试")
             attempts.set(id, [...recent, now])
             const { salt, verifier, ...contents } = doc
-            const candidate = await derive(cmd.phrase, salt, 32) as Buffer
+            const candidate = (await derive(cmd.phrase, salt, 32)) as Buffer
             if (!valid()) return expired()
             if (!timingSafeEqual(candidate, Buffer.from(verifier, "hex"))) return deny(403, "原空间口令不正确")
             attempts.delete(id)
@@ -126,140 +218,258 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
           if (!doc) {
             const config = catalog(id)
             const list = choices(config)
-            const model = list.find(m => m.preferred)?.id ?? list[0]?.id ?? ""
+            const model = list.find((m) => m.preferred)?.id ?? list[0]?.id ?? ""
             doc = { version: 2, model, modelRevision: config.revision, revision: 0, files: [], rooms: [], memory: "" }
             spaces.write(id, doc)
           }
+          if (!busy.has(id) && (doc.run || doc.rooms.some((r) => r.committing))) {
+            if (doc.run) {
+              const run = doc.run
+              let current = doc.rooms.find((r) => r.id === run.room)
+              if (!current) {
+                current = { id: run.room, title: run.text.slice(0, 48), messages: [] }
+                doc.rooms.unshift(current)
+              }
+              current.messages.push(
+                { role: "user", text: run.text },
+                { role: "assistant", requestId: run.id, text: "任务已中断，未自动重试。" },
+              )
+              delete current.plan
+              delete current.pending
+              history.compact(current)
+              doc.completed = [...(doc.completed ?? []), run.id].slice(-128)
+              delete doc.run
+            }
+            for (const r of doc.rooms)
+              if (r.committing) {
+                const answer = r.messages.at(-1)!
+                if (r.plan?.provider === "projects")
+                  answer.text = projectReceipt(projects(id), r.plan)
+                    ? "已提交 " + r.plan.steps.length + " 项变更。"
+                    : "项目变更未提交。"
+                else
+                  answer.text = (r.applied ? "已完成前 " + r.applied + " 项。" : "") + "执行中断，请核实结果。未自动重试。"
+                delete r.applied
+                delete r.committing
+                delete r.plan
+                delete r.pending
+              }
+            doc.revision++
+            spaces.write(id, space.parse(doc))
+          }
           return view(doc)
         }
-        if (doc?.version !== 2 || doc.revision !== cmd.revision) return conflict()
-        let expectedRevision = cmd.revision
+        if (doc?.version !== 2) return conflict()
+        if (replay) return view(doc)
+        if (cmd.action === "send" && cmd.requestId && doc.completed?.includes(cmd.requestId)) return view(doc)
+        if (doc.revision !== cmd.revision || (!reading && (doc.run || doc.rooms.some((r) => r.committing))))
+          return conflict()
+        if (cmd.action === "page") {
+          const current = doc.rooms.find((r) => r.id === cmd.room)
+          if (!current || cmd.index > (current.pages ?? 0)) return deny(404, "历史记录不存在")
+          return { messages: history.page(current, cmd.index) }
+        }
+        const state = doc
         let projectChanged = false
-        // Reserve a turn before writing outside the private document. Even a crash or
-        // disconnected browser must not allow the same revision to create a second task.
-        let checkpoint: ((summary: string) => void) | undefined
-        const reserveProject = (current: z.infer<typeof room>, text?: string) => {
-          if (!valid() || read(id)?.revision !== expectedRevision || expectedRevision !== cmd.revision) throw Error("cancelled")
-          const messages = text ? [...current.messages, { role: "user" as const, text }] : current.messages.slice(0, -1)
-          messages.push({ role: "assistant", text: "项目操作结果待核实，请先到项目管理查看。" })
-          const reserved = { ...doc, revision: expectedRevision + 1, rooms: [
-            { ...current, pending: undefined, messages }, ...doc.rooms.filter(r => r.id !== current.id),
-          ] }
-          if (!space.safeParse(reserved).success || Buffer.byteLength(JSON.stringify(reserved)) > 1472 * 1024) throw Error("full")
-          spaces.write(id, reserved)
-          expectedRevision = doc.revision = reserved.revision
-          checkpoint = summary => {
-            if (read(id)?.revision !== expectedRevision) throw Error("conflict")
-            messages[messages.length - 1]!.text = "本轮可能尚未全部完成，已保存以下操作。\n" + summary
-            spaces.write(id, reserved)
-          }
+        const save = () => {
+          if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
+          if (!space.safeParse(state).success || Buffer.byteLength(JSON.stringify(state)) > 1536 * 1024)
+            throw new TurnError("空间已满，请先删除不用的文件或对话。")
+          state.revision++
+          spaces.write(id, state)
         }
-        if (cmd.action === "assignment") {
-          const current = doc.rooms.find(r => r.id === cmd.room)
+        if (cmd.action === "assignment" || cmd.action === "decision") {
+          const current = doc.rooms.find((r) => r.id === cmd.room)
           const answer = current?.messages.at(-1)
-          if (!current?.pending || answer?.role !== "assistant") return conflict()
+          if (!current || current.committing || (!current.pending && !current.plan) || answer?.role !== "assistant")
+            return conflict()
           if (cmd.accept) {
-            reserveProject(current)
+            const plan = current.plan
+            current.committing = true
+            save()
             try {
-              answer.text = saveAssignment(projects(id), current.pending, true).text
-              projectChanged = true
-            } catch (error) { answer.text = projectFailure(error) }
-          } else answer.text = "已取消待确认的分派。"
+              if (plan) {
+                answer.text = await scheduler.run(id, plan.id, async (signal) => {
+                  const check = () => {
+                    if (!valid() || signal.aborted) throw Error("cancelled")
+                  }
+                  await connect(state, signal, check, plan.provider)
+                  return new Registry(providers, check, signal).commit(plan, (done) => {
+                    current.applied = done
+                    save()
+                  })
+                })
+                projectChanged = plan.provider === "projects"
+              } else {
+                answer.text = saveAssignment(projects(id), current.pending!).text
+                projectChanged = true
+              }
+            } catch (e) {
+              answer.text =
+                e instanceof TurnError
+                  ? e.message
+                  : e instanceof ProjectError
+                    ? e.message
+                    : "未能确认执行结果，请核对后再操作。"
+            }
+            delete current.applied
+            delete current.committing
+          } else answer.text = "已取消，未执行变更。"
           delete current.pending
+          delete current.plan
         }
-        const occupied = (name: string) => doc.files.some(f => f.name.toLowerCase() === name.toLowerCase())
+        const occupied = (name: string) => doc.files.some((f) => f.name.toLowerCase() === name.toLowerCase())
         if (cmd.action === "choose") {
           const config = catalog(id)
-          if (config.revision !== cmd.modelRevision || !choices(config).some(m => m.id === cmd.model)) return conflict()
+          if (config.revision !== cmd.modelRevision || !choices(config).some((m) => m.id === cmd.model)) return conflict()
           doc.modelRevision = cmd.modelRevision
           doc.model = cmd.model
           if (cmd.memory !== undefined) doc.memory = cmd.memory
         }
         if (cmd.action === "memory") doc.memory = cmd.memory
+        if (cmd.action === "choose" || cmd.action === "memory") {
+          if (cmd.skill !== undefined) doc.skill = cmd.skill
+          for (const r of doc.rooms) if (r.plan?.provider === "memory") delete r.plan
+        }
         if (cmd.action === "upload") {
           if (occupied(cmd.file.name)) return deny(422, "文件名已存在，请换一个名称")
           doc.files.push(cmd.file)
         }
-        if (cmd.action === "remove") doc.files = doc.files.filter(f => f.name !== cmd.name)
-        if (cmd.action === "forget") doc.rooms = doc.rooms.filter(r => r.id !== cmd.room)
+        if (cmd.action === "remove") doc.files = doc.files.filter((f) => f.name !== cmd.name)
+        if (cmd.action === "forget") {
+          if (!doc.rooms.some((r) => r.id === cmd.room)) return conflict()
+          doc.rooms = doc.rooms.filter((r) => r.id !== cmd.room)
+          if (doc.main === cmd.room) doc.main = doc.rooms[0]?.id
+        }
         if (cmd.action === "send") {
           const config = catalog(id)
-          const model = choices(config).find(m => m.id === cmd.model)
-          const file = doc.files.find(f => f.name === cmd.file)
-          const existing = doc.rooms.find(r => r.id === cmd.room)
+          const model = choices(config).find((m) => m.id === cmd.model)
+          const file = doc.files.find((f) => f.name === cmd.file)
+          const existing = doc.rooms.find((r) => r.id === cmd.room)
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
-          if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing)) return conflict()
+          if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
+            return conflict()
           const current: z.infer<typeof room> = existing ?? { id: randomUUID(), title: cmd.text.slice(0, 48), messages: [] }
           if (!existing && doc.rooms.length >= 40) return deny(422, "最多保存 40 个对话，请先删除旧对话")
-          if (current.messages.length > 98) return deny(422, "会话已满，请新建对话")
-          const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(60000)])
-          const check = () => {
-            if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
+          if ((current.pages ?? 0) >= 1024) return deny(422, "对话存储已满，请整理历史记录。")
+          const requestId = cmd.requestId ?? randomUUID()
+          if (cmd.requestId) {
+            delete current.pending
+            delete current.plan
+            if (Buffer.byteLength(JSON.stringify(state)) > 1472 * 1024) throw new TurnError("空间已满，请先整理文件或对话。")
+            state.run = { id: requestId, room: current.id, text: cmd.text }
+            save()
           }
+          let stopped = false
           try {
-            const mcp = file ? undefined : await connectProjects(projects(id), check,
-              () => reserveProject(current, cmd.text), signal, summary => checkpoint?.(summary))
-            let fileConflict = false
-            const result = await respond({
-              projects: mcp, delegates: file ? [] : roster(), model, memory: doc.memory, history: current.messages,
-              text: cmd.text, file, signal, check, previewFetch,
-              canSave(output, generated) {
-                if (occupied(output.name) || generated.some(f => f.name.toLowerCase() === output.name.toLowerCase())) {
-                  fileConflict = true
-                  return false
-                }
-                const files = [...doc.files, ...generated, output]
-                return files.length <= 32 && Buffer.byteLength(JSON.stringify({ ...doc, files })) <= 1536 * 1024
-              },
-            }).finally(mcp?.close)
-            check()
-            if (fileConflict && !result.generated?.length && !result.project) return deny(422, "生成的文件重名，请指定新文件名")
-            if (result.generated) doc.files.push(...result.generated)
-            current.pending = result.project?.pending
-            projectChanged = result.project?.changed === true
-            const target = result.delegate
-            const executor = target ? { name: target.name, shared: target.shared } : undefined
-            const answer = { role: "assistant" as const, text: result.text ?? "尚未确认委派结果，请先核实执行情况。", executor, usage: result.usage }
-            current.messages.push({ role: "user", text: cmd.text }, answer)
-            doc.rooms = [current, ...doc.rooms.filter(r => r.id !== current.id)]
-            if (target && executor) {
-              // Reserve this revision before any external side effect. A disconnect or crash
-              // leaves an attributed, unconfirmed turn and stale retries cannot send twice.
-              if (read(id)?.revision !== expectedRevision) return conflict()
-              if (!space.safeParse(doc).success || Buffer.byteLength(JSON.stringify(doc)) > 1472 * 1024)
-                return deny(422, "空间已满，请先删除不用的文件或对话")
-              doc.revision++
-              spaces.write(id, doc)
-              expectedRevision = doc.revision
-              executing.set(id, executor)
-              try {
-                const text = await target.execute(cmd.text, signal, check)
-                answer.text = text.length > 16384 ? text.slice(0, 16360) + "\n（回复过长，已截断）" : text
-              } catch {
-                answer.text = "委派未完成。请检查助手是否在线、仍有权限或需要交互，重试前请先核实执行情况。"
+            await scheduler.run(id, requestId, async (signal) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  stopped = true
+                },
+                { once: true },
+              )
+              const check = () => {
+                if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
               }
               check()
-            }
-          } catch {
+              if (!file) {
+                await connect(state, signal, check)
+                if (current.messages.length) providers.push(history.search(current))
+              }
+              const result = await respond({
+                providers,
+                delegates: file ? [] : roster(),
+                skills: file ? [] : skills(state),
+                readOnly: !!cmd.readOnly,
+                summary: current.summary ?? "",
+                model,
+                memory: state.memory,
+                history: current.messages,
+                text: cmd.text,
+                file,
+                signal,
+                check,
+                previewFetch,
+              })
+              check()
+              if (result.generated) {
+                if (occupied(result.generated.name)) throw new TurnError("生成的文件重名，请指定新文件名")
+                state.files.push(result.generated)
+              }
+              current.pending = undefined
+              current.plan = result.plan
+              const target = result.delegate
+              const executor = target ? { name: target.name, shared: target.shared } : undefined
+              const answer = {
+                role: "assistant" as const,
+                requestId,
+                calls: result.calls,
+                preference: result.plan?.provider === "memory" || undefined,
+                text: target ? "尚未确认委派结果，请先核实执行情况。" : result.text,
+                executor,
+                usage: result.usage,
+              }
+              current.messages.push({ role: "user", text: cmd.text, preference: answer.preference }, answer)
+              history.compact(current)
+              state.main ??= state.rooms[0]?.id ?? current.id
+              state.rooms = [current, ...state.rooms.filter((r) => r.id !== current.id)]
+              delete state.run
+              state.completed = [...(state.completed ?? []), requestId].slice(-128)
+              if (target && executor) {
+                save()
+                executing.set(id, executor)
+                try {
+                  const text = await target.execute(cmd.text, signal, check)
+                  answer.text = text.length > 16384 ? text.slice(0, 16360) + "\n（回复过长，已截断）" : text
+                } catch {
+                  answer.text = "委派未完成。请检查助手是否在线、仍有权限或需要交互，重试前请先核实执行情况。"
+                }
+                check()
+              }
+            })
+          } catch (error) {
             if (!valid()) return expired()
+            if (state.run) {
+              // Discard any partial in-memory results, including generated files.
+              const persisted = read(id)
+              if (persisted?.version !== 2 || persisted.run?.id !== requestId) return conflict()
+              const previous = persisted.rooms.find((r) => r.id === current.id)
+              const failed: z.infer<typeof room> = previous ?? { id: current.id, title: current.title, messages: [] }
+              const reason = stopped
+                ? "任务已停止或超时。"
+                : error instanceof TurnError || error instanceof ProjectError
+                  ? error.message
+                  : "任务未完成，请检查模型或工具后重试。"
+              failed.messages.push({ role: "user", text: cmd.text }, { role: "assistant", text: reason, requestId })
+              if (!previous) persisted.rooms.unshift(failed)
+              history.compact(failed)
+              persisted.completed = [...(persisted.completed ?? []), requestId].slice(-128)
+              delete persisted.run
+              persisted.revision++
+              spaces.write(id, persisted)
+            }
             if (catalog(id).revision !== cmd.modelRevision) return conflict()
-            if (expectedRevision !== cmd.revision && !executing.has(id)) return deny(504, "请先到项目管理核实结果，然后重新打开超级助理")
-            if (executing.has(id)) return deny(504, "无法确认委派结果，请重新打开超级助理核实执行情况")
-            return deny(502, "任务未完成，请检查模型或沙箱运行环境后重试")
+            if (stopped) return deny(422, "任务已停止或超时。已转交的操作请先核实结果。")
+            if (error instanceof TurnError || error instanceof ProjectError) return deny(422, error.message)
+            return deny(502, "任务未完成，请检查模型或工具后重试")
           }
         }
         if (!valid()) return expired()
-        if (read(id)?.revision !== expectedRevision) return conflict()
-        doc.revision++
-        if (!space.safeParse(doc).success || Buffer.byteLength(JSON.stringify(doc)) > 1536 * 1024)
-          return deny(422, "空间已满，请先删除不用的文件或对话")
+        save()
+        if (cmd.action === "forget") history.remove(cmd.room)
         const result = view(doc)
-        spaces.write(id, doc)
         return projectChanged ? { ...result, projectChanged } : result
+      } catch (error) {
+        if (error instanceof TurnError) return deny(422, error.message)
+        throw error
       } finally {
-        reply.raw.off("close", abort)
-        executing.delete(id)
-        busy.delete(id)
+        if (!reading && !replay) {
+          executing.delete(id)
+          busy.delete(id)
+        }
+        await Promise.allSettled(providers.map((p) => p.close?.()))
       }
     },
   })

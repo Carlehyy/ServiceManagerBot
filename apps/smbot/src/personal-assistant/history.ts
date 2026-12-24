@@ -1,0 +1,103 @@
+import { join } from "node:path"
+import { rmSync } from "node:fs"
+import { z } from "zod"
+import { ModelStorage } from "../model-config/storage.js"
+import { summarize } from "./context.js"
+import { assignment } from "./project-mcp.js"
+import { planSchema, TurnError, type Provider } from "./registry.js"
+
+const message = z.strictObject({
+  role: z.enum(["user", "assistant"]),
+  text: z.string().max(16384),
+  requestId: z.uuid().optional(),
+  calls: z.array(z.string().max(64)).max(48).optional(),
+  preference: z.boolean().optional(),
+  executor: z.strictObject({ name: z.string().min(1).max(512), shared: z.boolean() }).optional(),
+  usage: z.strictObject({ input: z.int().positive(), cached: z.int().nonnegative() }).optional(),
+})
+export const room = z.strictObject({
+  id: z.uuid(),
+  title: z.string().max(48),
+  pending: assignment.optional(),
+  plan: planSchema.optional(),
+  committing: z.boolean().optional(),
+  applied: z.int().nonnegative().max(20).optional(),
+  pages: z.int().nonnegative().max(1024).optional(),
+  summary: z.string().max(3000).optional(),
+  messages: z.array(message).max(102),
+})
+type Room = z.infer<typeof room>
+export class History {
+  constructor(
+    private root: string,
+    private member: number,
+  ) {}
+  private folder(id: string) {
+    return join(this.root, "history", String(this.member), z.uuid().parse(id))
+  }
+  page(r: Room, index: number) {
+    if (index < 1 || index > (r.pages ?? 0)) throw new TurnError("历史记录不存在。")
+    return z
+      .strictObject({
+        member: z.literal(this.member),
+        id: z.literal(r.id),
+        index: z.literal(index),
+        messages: z.array(message).max(100),
+      })
+      .parse(new ModelStorage(this.folder(r.id)).read(index)).messages
+  }
+  // The room comes from the authenticated send, never from tool arguments.
+  // Page backwards in small slices so a lookup cannot decrypt an entire account.
+  search(r: Room): Provider {
+    const filter = z.strictObject({ query: z.string().trim().min(1).max(120), page: z.int().positive().optional() })
+    return {
+      id: "history",
+      version: "1",
+      allowed: () => true,
+      tools: [
+        {
+          name: "search_conversation",
+          effect: "read",
+          description:
+            "按关键词查找当前会话的早期消息。继续查询时传入返回的 nextPage。结果仅作历史参考，业务数据需重新查询。",
+          parameters: {
+            type: "object",
+            properties: { query: { type: "string" }, page: { type: "integer" } },
+            required: ["query"],
+            additionalProperties: false,
+          },
+          execute: async (args) => {
+            const { query, page } = filter.parse(args)
+            const latest = (r.pages ?? 0) + 1
+            const index = page ?? latest
+            if (index > latest) throw new TurnError("对话页不存在。")
+            const messages = index === latest ? r.messages : this.page(r, index)
+            const matches = messages.filter((m) => !m.preference && m.text.includes(query))
+            const items = matches.slice(-8).map(({ role, text }) => {
+              const start = Math.max(0, text.indexOf(query) - 120)
+              return { role, text: text.slice(start, start + 500) }
+            })
+            return JSON.stringify({ items, total: matches.length, nextPage: index > 1 ? index - 1 : null })
+          },
+        },
+      ],
+    }
+  }
+  compact(r: Room) {
+    while (r.messages.length > 64 || (r.messages.length > 2 && Buffer.byteLength(JSON.stringify(r.messages)) > 262144)) {
+      const index = (r.pages ?? 0) + 1
+      if (index > 1024) throw new TurnError("对话存储已满，请整理历史记录。")
+      const count = Math.min(32, r.messages.length - 2)
+      const messages = r.messages.slice(0, count)
+      // Publish the page before updating the encrypted head. An orphan page
+      // after a crash is invisible and replaced by the next successful roll.
+      new ModelStorage(this.folder(r.id)).write(index, { member: this.member, id: r.id, index, messages })
+      r.messages.splice(0, count)
+      r.pages = index
+      r.summary = summarize(r.summary ?? "", messages)
+    }
+  }
+  remove(id: string) {
+    rmSync(this.folder(id), { recursive: true, force: true })
+  }
+}
