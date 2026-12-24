@@ -8,11 +8,15 @@ import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/ac
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopTurn, openMacDesktop, prepareMacDesktop } from "./codex-desktop.js"
+import { CodexSettings } from "./codex-settings.js"
 import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
+  serverNow?: () => number
+  watching?: () => boolean
+  changed?: (scope: string) => void
   desktop?: typeof openMacDesktop
   preferredDesktop?: typeof openMacDesktop
   home: string
@@ -38,6 +42,8 @@ const RETENTION = 24 * 3600_000
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
+  private readonly settings: CodexSettings
+  syncSettings(params: unknown) { return this.settings.sync(params) }
   private readonly db: DatabaseSync
   private readonly jobs = new Map<string, Job>()
   private readonly streams: StreamManager
@@ -64,6 +70,7 @@ export class TurnRunner {
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
     `)
+    this.settings = new CodexSettings(this.db, options)
     this.cleanup()
     for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
       const state = this.read(String(row.id))
@@ -237,8 +244,7 @@ export class TurnRunner {
     const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
-    // The desktop queue cannot set effort per turn. Keep platform chats on ACP
-    // from the first turn so opening the desktop does not lock out later changes.
+    // Prefer ACP for platform chats. Use the existing writer only on a confirmed conflict.
     const desktop = this.options.preferredDesktop ??
       (process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" ? prepareMacDesktop : undefined)
     const preferred = frame.platformControls || frame.thought ? undefined : desktop
@@ -305,8 +311,8 @@ export class TurnRunner {
               : await connection.loadSession(thread, signal)
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
-            // A busy session cannot be upgraded. Require an existing owner pin and revalidate before enqueueing.
-            if (!pinned || frame.thought) throw err
+            // Only a previously authorized thread may use the existing writer.
+            if (!pinned) throw err
             connection.close()
             await runDesktop(this.options.desktop ?? openMacDesktop, thread)
             return
@@ -416,6 +422,7 @@ export class TurnRunner {
     }
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")
+    this.settings.close()
     this.db.close()
   }
 }

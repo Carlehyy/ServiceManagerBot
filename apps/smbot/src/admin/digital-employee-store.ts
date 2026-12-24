@@ -9,6 +9,7 @@ export interface EmployeeConversation {
   parentId?: string
   forkId?: string
   cwd?: string
+  settingsAt?: number
   thought?: string
   usage?: { used: number; size: number }
   manualUnread?: string
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS digital_employee_bindings (
   conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   scope TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_de_binding_scope ON digital_employee_bindings(scope);
 CREATE TABLE IF NOT EXISTS digital_employee_queue (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
@@ -144,7 +146,7 @@ const SQL_BLANK = `char(${BLANK_CODE_POINTS.join(",")})`
  * 索引只保证按时间有序，所以同一时刻写入的那几条要在内存里再分先后。
  */
 const LIST_CONVERSATIONS = `
-SELECT c.parent_id, c.fork_id, c.read_reply_id, c.cwd, c.thought, c.context_used, c.context_size, c.manual_unread,
+SELECT c.parent_id, c.fork_id, c.read_reply_id, c.cwd, c.settings_at, c.thought, c.context_used, c.context_size, c.manual_unread,
   (SELECT m.created_at + COALESCE(m.elapsed_ms,0)/1000.0 FROM digital_employee_messages m
     WHERE m.conversation_id=c.id AND m.role='assistant' AND m.status='complete'
     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS reply_at,
@@ -234,7 +236,7 @@ export class DigitalEmployeeStore {
         if (!columns.some(c => c.name === "read_reply_id")) {
           this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN read_reply_id TEXT")
         }
-        for (const field of ["cwd TEXT", "cwd_host TEXT", "thought TEXT", "context_used INTEGER", "context_size INTEGER", "manual_unread TEXT"]) {
+        for (const field of ["cwd TEXT", "cwd_host TEXT", "thought TEXT", "settings_at INTEGER NOT NULL DEFAULT 0", "context_used INTEGER", "context_size INTEGER", "manual_unread TEXT"]) {
           if (!columns.some(c => c.name === field.split(" ")[0])) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN " + field)
         }
         this.db.exec("PRAGMA user_version=1")
@@ -372,7 +374,7 @@ export class DigitalEmployeeStore {
   /** 这个成员在该助手下还没有任何消息的空闲会话：再次点「新建会话」时回到它，历史列表里不会堆出一串空的「新会话」。 */
   findEmpty(ownerId: number, agentId: string, cwd?: string, host?: string): EmployeeConversation | null {
     const row = this.db.prepare(
-      "SELECT parent_id, fork_id, cwd, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.cwd IS ? AND c.cwd_host IS ? AND c.status='idle' AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
+      "SELECT parent_id, fork_id, cwd, settings_at, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations c WHERE c.owner_id=? AND c.agent_id=? AND c.cwd IS ? AND c.cwd_host IS ? AND c.status='idle' AND c.archived=0 AND NOT EXISTS (SELECT 1 FROM digital_employee_messages m WHERE m.conversation_id=c.id) ORDER BY c.created_at DESC LIMIT 1",
     ).get(ownerId, agentId, cwd ?? null, host ?? null) as Record<string, unknown> | undefined
     return row ? conversationRow(row) : null
   }
@@ -387,7 +389,7 @@ export class DigitalEmployeeStore {
   }
 
   get(id: string, ownerId: number): EmployeeConversation | null {
-    const row = this.db.prepare("SELECT parent_id, fork_id, cwd, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
+    const row = this.db.prepare("SELECT parent_id, fork_id, cwd, settings_at, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
       .get(id, ownerId) as Record<string, unknown> | undefined
     return row ? conversationRow(row) : null
   }
@@ -491,10 +493,10 @@ export class DigitalEmployeeStore {
   }
 
   /** 二级菜单确认后一次写入模型、深度和用量，订阅者不会看到中间状态。 */
-  modelPreference(id: string, ownerId: number, model: string, thought: string) {
-    this.db.prepare(`UPDATE digital_employee_conversations SET model=?,thought=?,context_used=NULL,context_size=NULL
-      WHERE id=? AND owner_id=?`).run(model || null, thought || null, id, ownerId)
-    this.publish(ownerId)
+  modelPreference(id: string, ownerId: number, model: string, thought: string, at = Date.now()) {
+    const result = this.db.prepare(`UPDATE digital_employee_conversations SET model=?,thought=?,settings_at=?,context_used=NULL,context_size=NULL
+      WHERE id=? AND owner_id=? AND settings_at<?`).run(model || null, thought || null, at, id, ownerId, at)
+    if (result.changes) this.publish(ownerId)
     return this.get(id, ownerId)
   }
 
@@ -601,6 +603,12 @@ export class DigitalEmployeeStore {
       JOIN digital_employee_conversations c ON c.id=t.conversation_id`,
       )
       .all() as unknown as PendingTurn[]
+  }
+
+  boundConversation(scope: string) {
+    const row = this.db.prepare(`SELECT c.id,c.owner_id FROM digital_employee_bindings b
+      JOIN digital_employee_conversations c ON c.id=b.conversation_id WHERE b.scope=?`).get(scope)
+    if (row) return this.get(String(row.id), Number(row.owner_id))
   }
 
   binding(id: string): string | undefined {
@@ -866,6 +874,7 @@ function conversationRow(row: Record<string, unknown>): EmployeeConversation {
   return {
     ...(row.parent_id && row.fork_id ? { parentId: String(row.parent_id), forkId: String(row.fork_id) } : {}),
     ...(row.cwd ? { cwd: String(row.cwd) } : {}),
+    ...(row.settings_at ? { settingsAt: Number(row.settings_at) } : {}),
     ...(row.thought ? { thought: String(row.thought) } : {}),
     ...(row.manual_unread ? { manualUnread: String(row.manual_unread) } : {}),
     ...(row.context_size ? { usage: { used: Number(row.context_used), size: Number(row.context_size) } } : {}),

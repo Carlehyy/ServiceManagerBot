@@ -37,6 +37,73 @@ function fixture() {
   return { run, thread, frame, turn, options, authorize, user, call, close, queuedId, threadId, controller }
 }
 
+function sharedFixture() {
+  const s = fixture()
+  s.frame.thought = "high"
+  s.frame.platformControls = true
+  s.frame.codexOwner = { conversationId: randomUUID(), agentName: "demo" }
+  const thread = { ...s.thread, status: { type: "idle" } }
+  const sync = vi.fn(() => { thread.reasoningEffort = "high" })
+  const call = vi.fn<DesktopClient["call"]>(async (method, params) => {
+    if (method === "thread/read") return { thread: { ...thread } }
+    if (method === "model/list") return { data: [{ model: "m", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] }
+    if (method === "thread/settings/update") { sync(); return {} }
+    return s.call(method, params)
+  })
+  const run = () => desktopTurn(async () => ({ call, close: s.close, shared: true as const }),
+    s.threadId, s.frame, s.controller.signal, s.authorize)
+  return { ...s, thread, call, sync, run }
+}
+
+it("仅更新原会话的思考深度，回读通过后只提交一次", async () => {
+  const s = sharedFixture()
+  expect(await s.run()).toBe(s.frame.id)
+  const calls = s.call.mock.calls
+  expect(calls.filter(([m]) => m === "thread/settings/update")).toEqual([
+    ["thread/settings/update", { threadId: s.threadId, effort: "high" }],
+  ])
+  expect(calls.filter(([m]) => m === "thread/queue/add")).toHaveLength(1)
+  expect(s.authorize).toHaveBeenCalledTimes(2)
+  const unchanged = sharedFixture()
+  unchanged.thread.reasoningEffort = "high"
+  expect(await unchanged.run()).toBe(unchanged.frame.id)
+  expect(unchanged.sync).not.toHaveBeenCalled()
+})
+
+it("未授权、换模型、不支持档位、忙或已有排队时不改设置也不提交", async () => {
+  for (const mutate of [
+    (s: ReturnType<typeof sharedFixture>) => s.frame.syncedSettings = true,
+    (s: ReturnType<typeof sharedFixture>) => s.frame.codexOwner = undefined,
+    (s: ReturnType<typeof sharedFixture>) => s.thread.status.type = "active",
+    (s: ReturnType<typeof sharedFixture>) => s.thread.status.type = "notLoaded",
+    (s: ReturnType<typeof sharedFixture>) => s.thread.model = "other",
+    (s: ReturnType<typeof sharedFixture>) => s.frame.thought = "invalid",
+    (s: ReturnType<typeof sharedFixture>) => s.options.queue.push({ id: randomUUID() }),
+    (s: ReturnType<typeof sharedFixture>) => s.authorize.mockImplementation(() => { throw Error("revoked") }),
+  ]) {
+    const s = sharedFixture()
+    mutate(s)
+    await expect(s.run()).rejects.toThrow()
+    expect(s.sync).not.toHaveBeenCalled()
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/add")
+  }
+})
+
+it("改档后重新核对授权、设置与排队情况，失败时不重发", async () => {
+  for (const fail of ["readback", "queue", "revoke", "lost"]) {
+    const s = sharedFixture()
+    s.sync.mockImplementation(() => {
+      if (fail === "lost") throw Error("lost")
+      if (fail !== "readback") s.thread.reasoningEffort = "high"
+      if (fail === "queue") s.options.queue.push({})
+      if (fail === "revoke") s.authorize.mockImplementation(() => { throw Error("revoked") })
+    })
+    await expect(s.run()).rejects.toThrow()
+    expect(s.sync).toHaveBeenCalledOnce()
+    expect(s.call.mock.calls.map(([m]) => m)).not.toContain("thread/queue/add")
+  }
+})
+
 it("isolates 32 concurrent sessions over 50 batches with identical-looking unrelated replies", async () => {
   for (let batch = 0; batch < 50; batch++) {
     const sessions = Array.from({ length: 32 }, fixture)

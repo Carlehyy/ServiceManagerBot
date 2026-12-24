@@ -245,8 +245,22 @@ export interface OpenBotResult {
   error?: string
 }
 
-export type DaemonRpcMethod = "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export interface CodexSettingsRequest {
+  scope: string
+  preset: "codex"
+  cwd: string
+  codexOwner: { conversationId: string; agentName: string }
+  at: number
+  model?: string
+  thought?: string
+}
+export type CodexSettingsResult =
+  | { state: "ready"; at: number; model: string; thought: string }
+  | { state: "pending" | "unavailable" }
+
+export type DaemonRpcMethod = "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
+  codexSettings: CodexSettingsRequest
   openbot: OpenBotRequest
   inspect: Record<string, never>
   install: { preset: string }
@@ -255,6 +269,7 @@ export type DaemonRpcParams = {
   agentConfig: DaemonAgentConfigParams
 }
 export type DaemonRpcResults = {
+  codexSettings: CodexSettingsResult
   openbot: OpenBotResult
   inspect: DaemonInspectResult
   install: DaemonInstallResult
@@ -280,6 +295,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 export interface DaemonHelloFrame {
   sessionGuards?: true
   sessionControls?: true
+  codexSettings?: true
   turns?: true
   t: "hello"
   protocol: number
@@ -302,6 +318,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | { t: "codex.changed"; scope: string }
   | import("./turn-protocol.js").TurnState
   | DaemonHelloFrame
   | DaemonRpcResultFrame
@@ -334,6 +351,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  codexSettings?: true
   turns?: true
   t: "welcome"
   protocol: number

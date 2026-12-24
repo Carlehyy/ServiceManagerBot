@@ -205,6 +205,12 @@ export function mergeEmployeeConversation(current: DigitalEmployeeConversation, 
   if (!incoming.manualUnread) delete next.manualUnread
   if (!incoming.thought) delete next.thought
   if (!incoming.usage) delete next.usage
+  if ((incoming.settingsAt ?? 0) < (current.settingsAt ?? 0)) {
+    next.settingsAt = current.settingsAt
+    next.model = current.model
+    next.thought = current.thought
+    next.usage = current.usage
+  }
   // 创建、发送等响应允许省略列表专用摘要；显式 undefined 也不能清掉已知值。
   if (incoming.preview === undefined) next.preview = current.preview
   if (incoming.lastReplyId === undefined) next.lastReplyId = current.lastReplyId

@@ -314,3 +314,10 @@ describe('数字员工后台列表归并', () => {
     expect(reconcileEmployeeConversations(current, [], new Set())).toEqual([])
   })
 })
+
+it('迟到的会话列表可以更新摘要，但不能覆盖已同步的模型和思考深度', () => {
+  const latest = conversation({ settingsAt: 200, model: 'two', thought: 'low' })
+  const delayed = conversation({ settingsAt: 100, model: 'one', thought: 'high', preview: '新摘要' })
+  expect(reconcileEmployeeConversations([latest], [delayed], new Set())[0])
+    .toMatchObject({ settingsAt: 200, model: 'two', thought: 'low', preview: '新摘要' })
+})

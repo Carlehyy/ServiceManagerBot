@@ -323,6 +323,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   })
   type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
+  let lastSettingsRequest = 0
   const pendingModels = new Map<string, Promise<ModelCatalog>>()
   const modelKey = (id: string, model?: string) => JSON.stringify([id, model])
   async function readModels(agent: NonNullable<ReturnType<typeof owned>>, model?: string) {
@@ -524,6 +525,16 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (body.archived) { leases.get(conversation.id)?.connection.close(); leases.delete(conversation.id) }
         return { conversation: store.preference(conversation.id, who.userId, "archived", body.archived) }
       }
+      // Stamp before the asynchronous model probe so slow lookups cannot reorder edits.
+      const modifiedAt = lastSettingsRequest = Math.max(Date.now(), lastSettingsRequest + 1, (conversation.settingsAt ?? 0) + 1)
+      const saveSettings = async (model: string, thought: string) => {
+        const saved = store.modelPreference(conversation.id, who.userId, model, thought, modifiedAt)
+        if (!saved) return reply.code(404).send({ error: NO_CONVERSATION })
+        const sync = await runtime.turns?.syncSettings(saved)
+        const updated = conversationScope(req, reply, saved.id)
+        if (!updated) return
+        return { conversation: updated.conversation, sync: (updated.conversation.settingsAt ?? 0) > modifiedAt ? "newer" : sync }
+      }
       const model = conversation.model ?? agent.profile?.model
       if (body.thought !== undefined) {
         const choice = body.model ?? conversation.model ?? ""
@@ -541,7 +552,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           const latest = conversationScope(req, reply, conversation.id)
           if (!latest) return
           if (!latest.usable || latest.agent.ownerId !== who.userId || latest.agent.fingerprint !== agent.fingerprint ||
-              latest.conversation.model !== conversation.model || latest.conversation.thought !== conversation.thought ||
+              latest.conversation.archived !== conversation.archived ||
+              (agent.profile.preset !== "codex" && (latest.conversation.model !== conversation.model || latest.conversation.thought !== conversation.thought)) ||
               activeRuns.has(conversation.id) || latest.conversation.status === "running" || latest.conversation.status === "waiting_input")
             return reply.code(409).send({ error: "会话已变化，请重新选择模型和思考深度" })
           if (target && !list.ids.includes(target))
@@ -550,12 +562,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           if (body.thought ? !levels?.values.includes(body.thought) : levels)
             return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
         }
-        if (!switching && body.thought === (conversation.thought ?? "")) return { conversation }
+        if (!switching && body.thought === (conversation.thought ?? "") && agent.profile.preset !== "codex") return { conversation }
         if (switching) {
           leases.get(conversation.id)?.connection.close()
           leases.delete(conversation.id)
         }
-        return { conversation: store.modelPreference(conversation.id, who.userId, choice, body.thought) }
+        return saveSettings(choice, body.thought)
       }
       const list = modelLists.get(modelKey(agent.id, model))
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
@@ -565,6 +577,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (body.model === (conversation.model ?? "")) return { conversation }
       leases.get(conversation.id)?.connection.close()
       leases.delete(conversation.id)
+      if (agent.profile.preset === "codex") return saveSettings(body.model, "")
       return { conversation: store.preference(conversation.id, who.userId, "model", body.model) }
     }
     const title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : ""
@@ -637,6 +650,15 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { queue: store.queue(scope.conversation.id), events, lastEventId: fetched.at(-1)?.id ?? after, hasMore: fetched.length === POLL_MAX, status: store.get(scope.conversation.id, scope.conversation.ownerId)?.status ?? "idle" }
   })
 
+  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/settings", async (req, reply) => {
+    const scope = conversationScope(req, reply, req.params.id)
+    if (!scope) return
+    const { conversation: c, agent, who } = scope
+    if (!scope.usable || agent.ownerId !== who.userId || agent.profile?.preset !== "codex")
+      return reply.code(404).send({ error: NO_CONVERSATION })
+    return { model: c.model, thought: c.thought, settingsAt: c.settingsAt, watching: !!runtime.turns?.settingsTarget(c) }
+  })
+
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
@@ -681,6 +703,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (head && body.resume === undefined && mode === "tail") {
       if (store.enqueue(id, clientMessageId, text, mode) === "full") return reply.code(429).send({ error: "排队消息已达 20 条" })
       return { queue: store.queue(id), conversation: scope.conversation }
+    }
+    if (runtime.turns?.settingsTarget(scope.conversation)) {
+      const sync = await runtime.turns.syncSettings(scope.conversation)
+      const latest = conversationScope(req, reply, id)
+      if (!latest) return
+      if (sync === "pending" || !latest.usable || latest.conversation.archived || latest.agent.fingerprint !== scope.agent.fingerprint)
+        return reply.code(409).send({ error: "会话设置正在同步，请稍后重试。本次提问尚未发送。" })
+      scope.conversation = latest.conversation
     }
     const turn = launch(scope.agent, scope.conversation, text, clientMessageId, req.authUser!.username)
     if (turn.kind === "busy") return reply.code(409).send({ error: "会话正在恢复，请刷新重试" })

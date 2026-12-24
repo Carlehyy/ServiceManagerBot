@@ -2244,3 +2244,48 @@ it("助手分组只影响本人，可移出且保留固定状态", async () => {
     expect(f.store.roster(OWNER.id, f.agent.id)).toEqual({ pinned: true })
   } finally { await f.close() }
 })
+
+it("synchronizes a bound owner's Codex pair without a turn and ignores late or foreign observations", async () => {
+  const ownerId = OWNER.id, id = "settings-agent", hostId = "settings-host"
+  const agent = makeAgent(ownerId, {
+    id, nodeGeneration: 1, host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "macos" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/project", preset: "codex" },
+  })
+  type Params = import("../src/agent/acp/daemon-protocol.js").CodexSettingsRequest
+  const writes: Params[] = []
+  let local: { at: number; model: string; thought: string } | undefined
+  const hub = {
+    onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true, codexSettings: true } }),
+    rpc: async (_node: string, method: string, p: Params) => {
+      if (method !== "codexSettings") throw Error()
+      writes.push(p)
+      return { state: "ready", ...(local ?? p) }
+    },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: (nodeId: string) => ({ nodeId, generation: 1, ownerId }) } }
+  const connection = Object.assign(new FakeConnection(), { thought: { id: "effort", current: "low", values: ["low","high"] } })
+  const server = await start({ agent, connection, acpDaemon: daemon as never })
+  try {
+    const cid = await server.createConversation()
+    const url = CONVERSATIONS + "/" + cid
+    const { turnScope } = await import("../src/admin/employee-turns.js")
+    const scope = turnScope(server.store.get(cid, ownerId)!, agent)
+    server.store.bind(cid, scope)
+    const patch = { model: "demo/test", thought: "high" }
+    expect((await server.patch(url, patch)).json()).toMatchObject({ sync: "ready", conversation: patch })
+    expect(writes[0]).toMatchObject({ ...patch, scope, codexOwner: { conversationId: cid } })
+    hub.onCodexChange!("other", scope)
+    expect(writes).toHaveLength(1)
+    local = { at: writes[0]!.at + 1, model: "demo/fast", thought: "low" }
+    hub.onCodexChange!(hostId, scope)
+    await new Promise(resolve => setImmediate(resolve))
+    const settings = async () => (await server.get(url + "/settings")).json()
+    expect(await settings()).toMatchObject({ settingsAt: local.at, model: "demo/fast", thought: "low" })
+    local = { at: writes[0]!.at, ...patch }
+    hub.onCodexChange!(hostId, scope)
+    await new Promise(resolve => setImmediate(resolve))
+    expect((await settings()).model).toBe("demo/fast")
+    expect(server.store.messages(cid)).toEqual([])
+  } finally { await server.close() }
+})

@@ -96,7 +96,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
   }}>
     <ModelDepth agent={agent} candidate={candidate} current={candidate === selectedModel} thought={thought}
-      disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel ? '' : id, value)} />
+      disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel && agent.description !== 'codex' ? '' : id, value)} />
   </DropdownMenuGroup>
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
   if (!ids) return <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>

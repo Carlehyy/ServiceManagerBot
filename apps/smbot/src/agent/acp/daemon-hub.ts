@@ -160,6 +160,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   }
   return {
     hello: {
+      ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionControls === true ? { sessionControls: true } : {}),
       ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),
@@ -349,6 +350,7 @@ export class DaemonHub {
     })
   }
 
+  onCodexChange?: (nodeId: string, scope: string) => void
   onTurn?: (nodeId: string, frame: TurnState) => void
 
   sendTurn(nodeId: string, frame: TurnCommand): boolean {
@@ -663,6 +665,7 @@ export class DaemonHub {
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
+      ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
       updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
@@ -774,6 +777,12 @@ export class DaemonHub {
     if (session.hello === null) {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
+    }
+    if (frame.t === "codex.changed") {
+      if (session.nodeId && session.hello.codexSettings && this.sessions.get(session.nodeId) === session &&
+          typeof frame.scope === "string" && /^[a-f0-9]{64}$/.test(frame.scope))
+        this.onCodexChange?.(session.nodeId, frame.scope)
+      return
     }
     if (frame.t === "turn.state") {
       if (!session.nodeId || this.sessions.get(session.nodeId) !== session || !session.hello.turns) return

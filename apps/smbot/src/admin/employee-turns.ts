@@ -1,8 +1,10 @@
+import { setTimeout as delay } from "node:timers/promises"
+import { DAEMON_RPC_ERROR } from "../agent/acp/daemon-protocol.js"
 import { AcpError } from "../agent/acp/stdio.js"
 import { needsSessionGuards } from "../agent/acp/presets.js"
-import { planSession } from "../agent/acp/launch.js"
+import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
-import type { DaemonHub } from "../agent/acp/daemon-hub.js"
+import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
 import { nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
 import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
@@ -40,6 +42,10 @@ export class EmployeeTurns {
     private readonly hub: DaemonHub,
     private readonly publicError: (e: unknown) => string,
   ) {
+    hub.onCodexChange = (node, scope) => {
+      const c = this.store.boundConversation(scope)
+      if (c) void this.syncSettings(c, node).catch(() => {})
+    }
     hub.onTurn = (node, state) => this.receive(node, state)
     this.timer = setInterval(() => {
       for (const ticket of this.pending.values()) {
@@ -76,7 +82,66 @@ export class EmployeeTurns {
     }
   }
 
-  current(row: PendingTurn) {
+  private readonly syncing = new Map<string, Promise<"ready" | "pending" | "unavailable">>()
+  private closed = false
+
+  settingsTarget(c: EmployeeConversation, node?: string) {
+    if (this.closed || c.archived) return
+    const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
+    if (!agent || agent.profile.preset !== "codex" || agent.ownerId !== c.ownerId) return
+    const target = this.target(c, agent)
+    if (!target || (node && target.nodeId !== node) || !this.hub.nodeStatus(target.nodeId).hello?.codexSettings ||
+        this.store.binding(c.id) !== target.scope ||
+        !this.current({ ...target, conversationId: c.id, ownerId: c.ownerId })) return
+    return { ...target, agentName: agent.name }
+  }
+
+  async syncSettings(c: EmployeeConversation, node?: string): Promise<"ready" | "pending" | "unavailable" | undefined> {
+    const target = this.settingsTarget(c, node)
+    if (!target) return
+    while (this.syncing.has(target.scope)) await this.syncing.get(target.scope)
+    const latest = !this.closed && this.store.get(c.id, c.ownerId)
+    const fresh = latest && this.settingsTarget(latest, target.nodeId)
+    if (!latest || !fresh || fresh.scope !== target.scope) return
+    const work = this.reconcile(latest, fresh).catch(() => "pending" as const)
+    this.syncing.set(target.scope, work)
+    try { return await work }
+    finally { this.syncing.delete(target.scope) }
+  }
+
+  private async reconcile(c: EmployeeConversation, target: NonNullable<ReturnType<EmployeeTurns["settingsTarget"]>>) {
+    const { nodeId, scope, cwd, agentName } = target
+    const at = c.settingsAt ?? 0
+    const send = () => this.hub.rpc(nodeId, "codexSettings", {
+      scope, cwd, preset: "codex", at, model: c.model ?? (at ? target.model : undefined), thought: c.thought,
+      codexOwner: { conversationId: c.id, agentName },
+    }, 11000)
+    // One RPC slot per machine. Give a competing directory read or another scope time to finish.
+    let result
+    for (let attempt = 0; ; attempt++) {
+      try { result = await send(); break }
+      catch (error) {
+        if (!(error instanceof DaemonHubError) || error.code !== DAEMON_RPC_ERROR.BUSY || attempt >= 5) throw error
+        await delay(80 * (attempt + 1))
+        const latest = !this.closed && this.store.get(c.id, c.ownerId)
+        if (!latest || latest.settingsAt !== c.settingsAt || this.settingsTarget(latest, nodeId)?.scope !== scope)
+          return "pending" as const
+      }
+    }
+    if (result.state === "unavailable") return "unavailable" as const
+    if (result.state !== "ready" || !Number.isSafeInteger(result.at) || result.at < at || result.at > Date.now() + 5000 ||
+        typeof result.model !== "string" || !ACP_MODEL_ID.test(result.model) ||
+        typeof result.thought !== "string" || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(result.thought)) return "pending" as const
+    const latest = !this.closed && this.store.get(c.id, c.ownerId)
+    if (!latest || latest.settingsAt !== c.settingsAt || this.settingsTarget(latest, nodeId)?.scope !== scope)
+      return "pending" as const
+    if (result.at > at || !at) {
+      this.store.modelPreference(c.id, c.ownerId, result.model, result.thought, result.at || 1)
+    } else if ((c.model && c.model !== result.model) || (c.thought && c.thought !== result.thought)) return "pending" as const
+    return "ready" as const
+  }
+
+  current(row: Pick<PendingTurn, "conversationId" | "ownerId" | "scope" | "nodeId">) {
     const c = this.store.get(row.conversationId, row.ownerId)
     if (!c) return
     const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
@@ -131,6 +196,7 @@ export class EmployeeTurns {
       const current = this.current(ticket)
       if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
+        if (this.settingsTarget(current.c)) start.syncedSettings = true
         start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }
@@ -240,7 +306,7 @@ export class EmployeeTurns {
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":
-        return "本次提问尚未发送。请在平台重新选择模型和思考深度，并确认目标电脑的 Daemon 已升级至 0.14.2 或更高版本。"
+        return "无法确认 Codex 桌面端的模型和思考深度与本次选择一致，提问尚未发送。请在桌面端将原会话调到相同设置，或关闭该会话后回到这里点「重试」。"
       case "codex_desktop_pending":
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "codex_mode_unavailable":
@@ -277,6 +343,8 @@ export class EmployeeTurns {
 
   close() {
     clearInterval(this.timer)
+    this.closed = true
+    this.hub.onCodexChange = undefined
     this.hub.onTurn = undefined
     for (const ticket of this.pending.values()) this.finish(ticket)
   }

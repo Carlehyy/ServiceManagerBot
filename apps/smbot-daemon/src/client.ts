@@ -96,6 +96,7 @@ export class DaemonClient {
   private generation = 0
   private negotiated = false
   private clockOffset = 0
+  private settingsEnabled = false
   private streams: StreamManager
   /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
   private readonly rpc: DaemonRpcDispatch
@@ -115,7 +116,10 @@ export class DaemonClient {
   private readonly pendingRpc = new Set<string>()
 
   constructor(private readonly options: DaemonClientOptions) {
-    this.rpc = createRpcDispatch({ pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
+    this.rpc = createRpcDispatch({
+      codexSettings: async params => this.settingsEnabled && this.online && this.turns
+        ? this.turns.syncSettings(params) : { state: "unavailable" },
+      pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
     this.streams = new StreamManager({
       launch: options.launch,
       sink: {
@@ -143,6 +147,12 @@ export class DaemonClient {
     if (options.turns) this.turns = new TurnRunner({
       ...options.turns, log:options.log, launch:options.launch,
       pairingGeneration: () => this.generation,
+      serverNow: () => Date.now() - this.clockOffset,
+      watching: () => this.online && this.settingsEnabled,
+      changed: scope => {
+        if (this.online && this.settingsEnabled && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
+          this.send({ t: "codex.changed", scope })
+      },
       capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) - this.streams.size,
       send: state => {
         if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
@@ -242,6 +252,7 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
+          ...(this.turns && process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" ? { codexSettings: true } : {}),
           t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
@@ -465,6 +476,8 @@ export class DaemonClient {
       return
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
+    this.settingsEnabled = process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" &&
+      frame.turns === true && frame.codexSettings === true
     this.generation = generation
     this.clockOffset = Date.now() - serverTime
     this.negotiated = frame.turns === true

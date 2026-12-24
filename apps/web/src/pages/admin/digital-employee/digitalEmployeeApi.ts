@@ -32,6 +32,7 @@ export interface DigitalEmployeeConversation {
   parentId?: string
   forkId?: string
   cwd?: string
+  settingsAt?: number
   thought?: string
   usage?: { used: number; size: number }
   manualUnread?: string

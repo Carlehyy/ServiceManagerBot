@@ -299,18 +299,64 @@ it("已绑定的桌面会话切换深度时恢复原生会话，授权撤销后�
   } finally { await t.done() }
 })
 
-it("平台先用默认档再换档，首轮不打开占用会话的桌面窗口，写锁冲突时不重复发送", async () => {
-  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }))
+it("平台换档后打开原会话，深度一致时由桌面端接续一次，换成不同档位时不发送", async () => {
+  const events: string[] = []
+  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low" }), events)
   const t = setup(open, true)
   try {
     const cmd = { ...t.start(), platformControls: true as const }
     expect((await t.run(cmd)).text).toBe("ok")
     const next = { ...cmd, required: true, thought: "low" }
     expect((await t.run(next)).text).toBe("ok")
+    expect(open).not.toHaveBeenCalled()
+    const original = t.calls().find(c => c.method === "session/prompt").s
     writeFileSync(join(t.home, "busy"), "")
-    expect((await t.run(next)).error).toBe("codex_session_busy")
+    expect(await t.run(next)).toMatchObject({ status: "complete", text: "desktop", desktop: true, bound: true })
+    expect((await t.run({ ...next, thought: "high" })).error).toBe("codex_desktop_settings")
+    expect(open.mock.calls.map(([id]) => id)).toEqual([original, original])
+    expect(events.filter(event => event === "thread/queue/add")).toHaveLength(1)
     expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(1)
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
-    expect(open).not.toHaveBeenCalled()
   } finally { await t.done() }
 }, 12000)
+
+it("syncs only a pinned owner's idle thread, preserves later local edits and rejects stale Web replays", async () => {
+  let effort = "high", model = "one", writes = 0, active = false
+  const t = setup(async id => ({
+    shared: true, close() {},
+    async call(method, params) {
+      if (method === "thread/read") return { thread: { id, cwd: t.home, model, reasoningEffort: effort, status: { type: active ? "active" : "idle" } } }
+      if (method === "model/list") return { data: ["one","two"].map(model => ({ model, supportedReasoningEfforts: ["low","high"].map(reasoningEffort => ({ reasoningEffort })) })) }
+      if (method === "thread/queue/list") return { data: [], nextCursor: null }
+      if (method !== "thread/settings/update") throw Error("unexpected")
+      writes++
+      model = String(params.model)
+      effort = String(params.effort)
+      return {}
+    },
+  }))
+  try {
+    const mine = t.start()
+    const { scope, cwd, codexOwner } = mine
+    const sync = (at: number, m = "two", thought = "low") =>
+      t.runner.syncSettings({ scope, cwd, codexOwner, preset: "codex", at, model: m, thought })
+    const at = Date.now() - 500
+    expect(await sync(at)).toEqual({ state: "unavailable" })
+    await t.run(mine)
+    expect(await sync(at)).toMatchObject({ state: "ready", at, model: "two", thought: "low" })
+    expect(writes).toBe(1)
+    model = "one"
+    effort = "high"
+    const local = await sync(at)
+    expect(local).toMatchObject({ state: "ready", model: "one", thought: "high" })
+    expect(await sync(at - 1)).toEqual(local)
+    expect(writes).toBe(1)
+    active = true
+    expect(await sync(Date.now()+1)).toEqual({ state: "pending" })
+    active = false
+    expect(await sync(Date.now()+2, "bad")).toEqual({ state: "pending" })
+    rmSync(t.file)
+    expect(await sync(Date.now()+3)).toEqual({ state: "unavailable" })
+    expect(writes).toBe(1)
+  } finally { await t.done() }
+})

@@ -87,11 +87,56 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     query.addEventListener('change', resize)
     return () => query.removeEventListener('change', resize)
   }, [])
+  // Poll only the active owner's small platform snapshot. Native reads stay on the Mac.
+  const watchId = selectedAgent?.description === 'codex' && selectedAgent.shared === false &&
+    selectedAgent.enabled !== false && selectedAgent.online !== false && !selectedConversation?.archived
+    ? selectedConversationId : undefined
+  const { conversationsRef, saveConversation } = workspace
+  useEffect(() => {
+    if (!watchId) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    let running = false
+    async function refresh() {
+      if (running || document.hidden || controller.signal.aborted) return
+      clearTimeout(timer)
+      running = true
+      let delay = 5000
+      try {
+        const result = await api<Pick<DigitalEmployeeConversation, 'settingsAt' | 'model' | 'thought'> & { watching: boolean }>(
+          'GET', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(watchId!) + '/settings', undefined, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        const current = conversationsRef.current.find(item => item.id === watchId)
+        if (current && (result.settingsAt ?? 0) > (current.settingsAt ?? 0)) {
+          saveConversation({ ...current, settingsAt: result.settingsAt, model: result.model, thought: result.thought, usage: undefined })
+        }
+        delay = result.watching ? 850 : 8000
+      } catch { /* Recheck on reconnect without interrupting the draft. */ }
+      finally {
+        running = false
+        if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay)
+      }
+    }
+    void refresh()
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [watchId, conversationsRef, saveConversation, selectedConversationStatus])
+
   const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string; thought: string }) => {
     try {
-      const result = await api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
+      const result = await api<{ conversation: DigitalEmployeeConversation; sync?: string }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
       workspace.saveConversation(result.conversation)
-      toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '会话模型设置已更新' : patch.archived ? '会话已归档' : '会话已恢复')
+      if (result.sync === 'newer') toast.info('已采用较新的会话设置')
+      else if (result.sync === 'pending') toast.warning('网页设置已保存，正在等待 Codex 会话同步')
+      else if (result.sync === 'unavailable') toast.info('网页设置已保存，尚未连接原会话的共用 Codex 服务')
+      else if (result.sync === 'ready') toast.success('会话模型和思考深度已同步')
+      else toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '会话模型设置已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
