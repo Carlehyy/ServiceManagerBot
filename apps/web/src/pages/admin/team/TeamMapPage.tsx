@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { Download, Eye, Upload } from 'lucide-react'
 import { toast } from 'sonner'
-import { Frame, FrameDescription, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/spinner'
@@ -70,30 +70,32 @@ export function MapForm({ saved, save, busy: saving, conflict, setError }: TeamF
 
   function renderHeader(search: ReactNode) {
     return <>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(sample, '作战地图模板')}>
-            <Download data-icon="inline-start" />下载模板
-          </Button>
-          <Button type="button" size="sm" variant={pending ? 'outline' : 'default'} disabled={busy || conflict}
-            title="CSV UTF-8，每行一个条目，文件不超过 3 MB" onClick={() => input.current?.click()}>
-            <Upload data-icon="inline-start" />{pending ? '重新上传' : '上传文件'}
-          </Button>
-          <Input ref={input} type="file" className="hidden" aria-label="上传 CSV" accept=".csv,text/csv" disabled={busy || conflict}
-            onChange={e => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) void upload(file)
-            }} />
-          <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(current, '作战地图')}>
-            <Download data-icon="inline-start" />导出当前地图
-          </Button>
-          {saved.map && <Button type="button" size="sm" variant="ghost" onClick={() => downloadCsv(builtin, '内置作战地图')}>
-            下载内置地图
-          </Button>}
-        </div>
-        {search}
-      </div>
+      <Frame variant="inverse" spacing="sm">
+        <FrameHeader className="min-w-0 flex-row flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(sample, '作战地图模板')}>
+              <Download data-icon="inline-start" />下载模板
+            </Button>
+            <Button type="button" size="sm" variant={pending ? 'outline' : 'default'} disabled={busy || conflict}
+              title="CSV UTF-8，每行一个条目，文件不超过 3 MB" onClick={() => input.current?.click()}>
+              <Upload data-icon="inline-start" />{pending ? '重新上传' : '上传文件'}
+            </Button>
+            <Input ref={input} type="file" className="hidden" aria-label="上传 CSV" accept=".csv,text/csv" disabled={busy || conflict}
+              onChange={e => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void upload(file)
+              }} />
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(current, '作战地图')}>
+              <Download data-icon="inline-start" />导出当前地图
+            </Button>
+            {saved.map && <Button type="button" size="sm" variant="ghost" onClick={() => downloadCsv(builtin, '内置作战地图')}>
+              下载内置地图
+            </Button>}
+          </div>
+          {search}
+        </FrameHeader>
+      </Frame>
       {pending && <Frame spacing="sm">
         <FramePanel className="flex min-w-0 flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1" role="status">
