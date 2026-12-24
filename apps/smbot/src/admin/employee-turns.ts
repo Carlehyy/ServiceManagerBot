@@ -239,7 +239,7 @@ export class EmployeeTurns {
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":
-        return "桌面端会话的模型或思考深度与助手配置不一致。请核对设置后重试，本次提问尚未发送。"
+        return "本次提问尚未发送。请将 Codex 桌面端原会话的模型和思考深度调到与网页一致后重试，或新建会话并在首次提问前选好档位。"
       case "codex_desktop_pending":
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "codex_mode_unavailable":

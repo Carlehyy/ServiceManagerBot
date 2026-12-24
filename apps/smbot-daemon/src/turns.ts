@@ -8,7 +8,7 @@ import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/ac
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopTurn, openMacDesktop, prepareMacDesktop } from "./codex-desktop.js"
-import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
+import { checkCodexOwner, loadCodexSession, matchesCodexOwner } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
@@ -211,13 +211,21 @@ export class TurnRunner {
     void this.run(task, frame, remaining).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
   }
 
-  private connect(frame: TurnStart) {
+  private connect(frame: TurnStart, seedThought?: string) {
+    // The desktop queue carries only text. Set the seed child's default before it creates the thread.
+    const launch: StreamLauncher | undefined = seedThought ? async preset => {
+      const command = await this.options.launch(preset)
+      const config = JSON.parse(command.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG ?? "{}")
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw Error("Invalid Codex config")
+      const CODEX_CONFIG = JSON.stringify({ ...config, model_reasoning_effort: seedThought })
+      return { ...command, env: { ...command.env, CODEX_CONFIG } }
+    } : undefined
     return new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
         this.sinks.set(streamId, sink)
         const streams = this.streams
-        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd })
+        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, launch)
         return {
           write: (data) => {
             streams.write(streamId, data)
@@ -276,7 +284,9 @@ export class TurnRunner {
         await runDesktop(preferred, String(native))
         return
       }
-      const connection = job.connection ??= this.connect(frame)
+      const seedThought = preferred && !native && !frame.required && frame.thought && matchesCodexOwner(this.options, frame)
+        ? frame.thought : undefined
+      const connection = job.connection ??= this.connect(frame, seedThought)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -286,6 +296,7 @@ export class TurnRunner {
         if ((frame.required && !native) || (policy !== "optional" && !connection.supportsLoad))
           throw new AcpError("session_restore_failed")
         const bind = (session: string) => {
+          if (seedThought && connection.thought?.current !== seedThought) throw new AcpError("thought_unavailable")
           if (!connection.supportsLoad || signal.aborted || this.closed) return
           this.db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, session)
           state.bound = true

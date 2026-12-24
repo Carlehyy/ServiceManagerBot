@@ -18,13 +18,15 @@ const send=data=>console.log(JSON.stringify({jsonrpc:"2.0",...data}))
 const result=v=>send({id,result:v})
 const error=()=>send({id,error:{code:-32600,message:"busy",data:{reason:"thread_active_writer"}}})
 const mode=value=>({id:"mode",category:"mode",type:"select",currentValue:value,options:[{group:"sandbox",options:[{value:"agent-full-access"}]}]})
+const effort=JSON.parse(process.env.CODEX_CONFIG || "{}").model_reasoning_effort || "max"
+const depth={id:"effort",category:"thought_level",type:"select",currentValue:effort,options:["max","high","low"].map(value=>({value}))}
 if(method==="initialize")return result({protocolVersion:1,agentCapabilities:{loadSession:true}})
-fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value})+"\\n")
-if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent")]})
+fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value,effort})+"\\n")
+if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent"),depth]})
 if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
  if(exists("busy")||exists("once")&&loads++===0)return error()
- return result({configOptions:[mode("agent")]})
+ return result({configOptions:[mode("agent"),depth]})
 }
 if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value)]})
 if(method==="session/prompt"){
@@ -209,16 +211,15 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
   } finally { await t.done() }
 }, 12500)
 
-it("platform-first opens a durable thread before sending, then reuses it without an ACP writer", async () => {
-  const events: string[] = []
-  const open = vi.fn(async (id: string) => {
+function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffort: string }, events: string[] = []) {
+  return vi.fn(async (id: string) => {
     let message: Record<string, unknown> | undefined
     return {
       close() {},
       async attach() { events.push("attached") },
       async call(method: string, p: Record<string, unknown>) {
         events.push(method)
-        if (method === "thread/read") return { thread: { id, cwd: t.home, model: "m", reasoningEffort: "max" } }
+        if (method === "thread/read") return { thread: { id, model: "m", ...getThread(id) } }
         if (method === "thread/queue/list") return { data: [], nextCursor: null }
         if (method === "thread/queue/add") {
           message = p
@@ -234,6 +235,11 @@ it("platform-first opens a durable thread before sending, then reuses it without
       },
     }
   })
+}
+
+it("platform-first opens a durable thread before sending, then reuses it without an ACP writer", async () => {
+  const events: string[] = []
+  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }), events)
   const t = setup(open, true)
   try {
     const first = { ...t.start(), history: "old context " }
@@ -252,4 +258,30 @@ it("platform-first opens a durable thread before sending, then reuses it without
     expect((await t.run(first)).error).toBe("codex_mode_unavailable")
     expect(open).toHaveBeenCalledTimes(2)
   } finally { await t.done() }
+})
+
+it("桌面优先的新会话按本轮思考深度初始化，互不污染，也不向 ACP 重发提问", async () => {
+  const efforts = new Map<string, string>()
+  const open = desktopFixture(id => {
+    const effort = t.calls().find(c => c.method === "session/set_title" && c.s === id)?.effort
+    efforts.set(id, effort)
+    return { cwd: t.home, reasoningEffort: effort }
+  })
+  const t = setup(open, true)
+  vi.stubEnv("CODEX_CONFIG", JSON.stringify({ model_reasoning_effort: "max" }))
+  try {
+    const first = { ...t.start(), thought: "high" }
+    const results = await Promise.all([first, { ...t.start(), thought: "low" }, t.start()].map(t.run))
+    expect(results.map(r => r.text)).toEqual(["desktop", "desktop", "desktop"])
+    expect([...efforts.values()].sort()).toEqual(["high", "low", "max"])
+    expect((await t.run({ ...first, required: true })).text).toBe("desktop")
+    expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(3)
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(0)
+    expect(JSON.parse(process.env.CODEX_CONFIG!).model_reasoning_effort).toBe("max")
+    const invalid = { ...t.start(), thought: "unknown" }
+    expect((await t.run(invalid)).error).toBe("thought_unavailable")
+    expect(open).toHaveBeenCalledTimes(4)
+    expect((await t.run({ ...invalid, thought: "low" })).text).toBe("desktop")
+    expect((await t.run({ ...first, required: true, thought: "low" })).error).toBe("codex_desktop_settings")
+  } finally { vi.unstubAllEnvs(); await t.done() }
 })
