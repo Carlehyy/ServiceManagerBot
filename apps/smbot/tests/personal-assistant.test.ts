@@ -124,6 +124,26 @@ it("opens with the platform session, scopes files and revisions to the member an
   expect((await post({ action: "open", username: "t00900011" }, other)).statusCode).toBe(403)
 })
 
+it("keeps a nickname per member, including in the status card, and rejects stale or invalid edits", async () => {
+  const status = async (cookie: string) => (await app.inject({ url, headers: { cookie } })).json()
+  const { revision, memory } = (await openSpace()).json()
+  expect((await status(owner)).assistantName).toBe("")
+  const change = { action: "memory", revision, memory, assistantName: "  元宝  " }
+  for (const assistantName of ["猫".repeat(17), "跨\n行", "a\u202eb", 42]) {
+    expect((await post({ ...change, assistantName })).statusCode).toBe(400)
+  }
+  expect((await post({ ...change, username: "t00900011" }, other)).statusCode).toBe(403)
+  const renamed = (await post(change)).json()
+  expect(renamed.assistantName).toBe("元宝")
+  expect((await post({ ...change, assistantName: "旧版本" })).statusCode).toBe(409)
+  expect(await status(owner)).toEqual({ username: "t00900011", assistantName: "元宝" })
+  expect((await openSpace()).json().assistantName).toBe("元宝")
+  expect((await status(other)).assistantName).toBe("")
+  const reset = await post({ ...change, revision: renamed.revision, assistantName: "  " })
+  expect(reset.json().assistantName).toBe("")
+  expect((await status(owner)).assistantName).toBe("")
+})
+
 type View = { revision: number; models: { id: string }[]; modelRevision: number }
 function send(s: View, file?: string) {
   return {
@@ -216,12 +236,13 @@ it("requires renewed member selection when the model target changes, even after 
     modelRevision: space.modelRevision,
     model: space.models[0].id,
     memory: "按日期排序",
+    assistantName: "小桔",
   }
   expect((await post({ ...change, modelRevision: 0 })).statusCode).toBe(409)
   expect((await post({ ...change, memory: "x".repeat(4097) })).statusCode).toBe(400)
   expect((await openSpace()).json()).toEqual(space)
   const chosen = await post(change)
-  expect(chosen.json()).toMatchObject({ model: change.model, memory: change.memory, revision: space.revision + 1 })
+  expect(chosen.json()).toMatchObject({ assistantName: "小桔", model: change.model, memory: change.memory, revision: space.revision + 1 })
   expect((await post({ ...change, memory: "" })).statusCode).toBe(409)
   expect((await openSpace()).json()).toEqual(chosen.json())
   expect((await openSpace(other)).json().memory).not.toBe(change.memory)
@@ -455,7 +476,10 @@ it("previews a batch returned in one model message, applies it once, and keeps m
   expect((await post(approve)).statusCode).toBe(409)
   const mem = (await post({ ...send(saved), room: s.main, text: "记住：每周五汇总" })).json()
   expect(mem.memory).not.toContain("每周五汇总")
-  const confirmed = (await post({ ...approve, revision: mem.revision })).json()
+  const renamed = (await post({ action: "memory", revision: mem.revision, memory: mem.memory, assistantName: "小橘" })).json()
+  expect(renamed.rooms[0].pending).toBe(true)
+  const confirmed = (await post({ ...approve, revision: renamed.revision })).json()
+  expect(confirmed.assistantName).toBe("小橘")
   expect(confirmed.memory).toContain("每周五汇总")
   expect((await openSpace(other)).json().memory).not.toContain("每周五汇总")
 })

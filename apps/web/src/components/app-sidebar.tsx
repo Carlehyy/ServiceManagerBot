@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
+import { usePersonalAssistant } from '@/components/personal-assistant'
 import { GlobalSearch, SearchTrigger } from '@/components/global-search'
 import type { AuthRole } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -118,7 +119,8 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
 export const WORKSPACE_TITLE = '服务经理智能团队'
 
-export function AppSidebar({ route, section = '', navigate, account, badges, role }: {
+export function AppSidebar({ route, section = '', navigate, account, badges, role, member }: {
+  member?: { username: string; displayName?: string }
   role?: AuthRole
   route: RoutePath
   /** 当前页内分区，用于高亮二级菜单。 */
@@ -130,6 +132,7 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
   badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
+  const assistant = usePersonalAssistant(!adminWorkspace && role === 'user' ? member : undefined)
   const [searchOpen, setSearchOpen] = useState(false)
   const { isMobile, setOpenMobile, open, setOpen } = useSidebar()
   return <>
@@ -157,12 +160,14 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
       {/* 两个工作区之间不设切换入口：admin 的任何平台地址都回用户管理（规则见 router.ts）。
           页面左下角放账户入口；主题切换在顶栏右侧（App.tsx）。 */}
       <SidebarFooter>
+        {assistant?.launcher}
         <SidebarSeparator />
         <SidebarMenu>
           <SidebarMenuItem>{account}</SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+    {assistant?.dialog}
     {!adminWorkspace && <GlobalSearch role={role} open={searchOpen} setOpen={setSearchOpen}
       navigate={(path, hash) => {
         navigate(path, hash)

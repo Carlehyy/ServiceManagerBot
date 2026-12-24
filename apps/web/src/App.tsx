@@ -12,7 +12,6 @@ import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
 import { ThemeToggle } from '@/components/theme-toggle'
-import { PersonalAssistant } from '@/components/personal-assistant'
 import { AppSidebar } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
@@ -334,6 +333,8 @@ export function App() {
         <SidebarProvider open={workspaceNav} onOpenChange={setWorkspaceNav} className="service-shell h-dvh overflow-hidden">
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <AppSidebar
+            key={user.username}
+            member={user.role === 'user' ? user : undefined}
             route={route}
             section={section}
             navigate={navigate}
@@ -356,7 +357,6 @@ export function App() {
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
             <WorkspaceHeader route={route} webTitle={activeWebTitle}>
-              {user.role === 'user' && <PersonalAssistant key={user.username} username={user.username} displayName={user.displayName} />}
               {user.role === 'user' && <MapLauncher key={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
               <ThemeToggle labeled />
             </WorkspaceHeader>

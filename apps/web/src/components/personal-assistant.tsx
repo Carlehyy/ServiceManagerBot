@@ -1,10 +1,14 @@
+import { AssistantCat } from '@/components/assistant-cat'
+import { AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
+import { useAssistantWindow, type WindowMode } from '@/components/assistant-window'
+import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Sparkles, Square, SquarePen, Trash2, X, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, Trash2, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Separator } from '@/components/ui/separator'
@@ -30,8 +34,9 @@ function requestId() {
   return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
 }
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { username: string; run?: Run; executor?: AssistantMessage['executor'] }
+type Status = { username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor'] }
 type Space = {
+  assistantName: string
   revision: number
   main?: string
   run?: Run
@@ -74,7 +79,6 @@ function download(file: Space['files'][number]) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 
-type WindowMode = 'floating' | 'full' | 'minimized'
 type Member = { username: string; displayName?: string }
 
 function WindowAction({ label, icon: Icon, onClick, disabled }: {
@@ -96,60 +100,105 @@ const suggestions = [
   '分析这份 CSV，找出需要关注的数据',
 ]
 
-export function PersonalAssistant({ username, displayName }: Member) {
-  const [enabled, setEnabled] = useState(false)
+type Observation = Status & { observedFor?: string }
+
+// The sidebar sheet unmounts on mobile. Keep both the poller and the dialog outside it.
+export function usePersonalAssistant(member?: Member) {
+  const username = member?.username
+  const { open, isMobile, setOpenMobile } = useSidebar()
+  const [status, setStatus] = useState<Observation | null>()
+  const [assistantName, setAssistantName] = useState('')
+  const [tracking, setTracking] = useState<string>()
   const [mode, setMode] = useState<WindowMode | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const title = useRef<HTMLHeadingElement>(null)
+  const close = useCallback(() => setMode(null), [])
+  const opened = mode !== null
   useEffect(() => {
-    const controller = new AbortController()
-    api<Status>('GET', url, undefined, { signal: controller.signal })
-      .then(r => setEnabled(r.username === username))
-      .catch(e => { if (e instanceof ApiError && e.status === 503) setEnabled(true) })
-    return () => controller.abort()
-  }, [username])
-  if (!enabled) return null
-  const size = mode === 'full' ? 'h-dvh sm:max-w-[calc(100%-2rem)]'
-    : (mode === 'minimized' ? '' : 'h-[40rem] ') + 'w-[26rem] sm:max-w-[calc(100%-2rem)]'
-  return <Dialog modal={false} open={mode !== null} onOpenChange={open => setMode(open ? 'floating' : null)}>
-    <DialogTrigger asChild>
-      <Button ref={trigger} type="button" variant="ghost" size="sm" aria-label="超级助理" onClick={e => {
-        if (mode) {
-          e.preventDefault()
-          setMode(mode === 'minimized' ? 'floating' : 'minimized')
+    if (!username) return
+    let timer: ReturnType<typeof setTimeout>
+    let controller: AbortController | undefined
+    async function poll(event?: Event) {
+      clearTimeout(timer)
+      controller?.abort()
+      if (document.hidden) return
+      controller = new AbortController()
+      const { signal } = controller
+      let delay = 30_000
+      try {
+        const result = await api<Status>('GET', url, undefined, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })
+        if (signal.aborted) return
+        if (result?.username !== username) {
+          close()
+          setStatus(undefined)
+          return
         }
-      }}>
-        <Sparkles data-icon="inline-start" /><span className="hidden sm:inline">超级助理</span>
-      </Button>
-    </DialogTrigger>
-    <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current}
-      className={'top-auto right-4 bottom-4 left-auto flex translate-x-0 translate-y-0 flex-col overflow-hidden ' + size}
+        setAssistantName(result.assistantName ?? '')
+        setStatus({ ...result, observedFor: tracking })
+        if (tracking || result.run) delay = 1200
+      } catch (e) {
+        if (signal.aborted) return
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) {
+          close()
+          setStatus(undefined)
+          return
+        }
+        if (event?.type === 'visibilitychange') close()
+        setStatus(previous => previous !== undefined || (e instanceof ApiError && e.status === 503) ? null : undefined)
+        delay = 5000
+      }
+      timer = setTimeout(poll, delay)
+    }
+    void poll()
+    document.addEventListener('visibilitychange', poll)
+    return () => {
+      controller?.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', poll)
+    }
+  }, [username, tracking, opened, close, assistantName])
+
+  if (!member || status === undefined) return null
+  function toggle() {
+    if (isMobile) setOpenMobile(false)
+    setMode(mode && mode !== 'minimized' ? 'minimized' : 'floating')
+  }
+  return {
+    launcher: <AssistantLauncher name={assistantName || DEFAULT_ASSISTANT_NAME} compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
+    dialog: <AssistantDialog {...member} mode={mode} setMode={setMode} trigger={trigger}
+      assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
+  }
+}
+
+type WorkspaceProps = Member & {
+  assistantName: string; setAssistantName: (value: string) => void
+  mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
+  status: Observation | null; track: (id?: string) => void
+}
+
+function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode'> & {
+  mode: WindowMode | null; trigger: React.RefObject<HTMLButtonElement | null>
+}) {
+  const title = useRef<HTMLHeadingElement>(null)
+  const layout = useAssistantWindow(mode)
+  return <Dialog modal={false} open={mode !== null} onOpenChange={open => { if (!open) props.close() }}>
+    <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current ?? document.querySelector('[data-slot="sidebar-trigger"]')}
+      className="flex translate-x-0 translate-y-0 flex-col overflow-hidden sm:max-w-[calc(100%-2rem)]"
+      style={layout.style}
       onOpenAutoFocus={e => { e.preventDefault(); title.current?.focus() }}
       onInteractOutside={e => e.preventDefault()}
       onEscapeKeyDown={e => {
         if (!title.current?.closest('[role="dialog"]')?.contains(document.activeElement)) e.preventDefault()
       }}>
-      <DialogDescription className="sr-only">个人对话、记忆和文件</DialogDescription>
-      <Workspace username={username} displayName={displayName} mode={mode ?? 'floating'} setMode={setMode} title={title} close={() => setMode(null)} />
+      <DialogDescription className="sr-only">个人对话、记忆和文件。拖动标题移动窗口，拖动对角调整大小，也可以使用方向键。</DialogDescription>
+      <Workspace {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
+      {layout.corners}
     </DialogContent>
   </Dialog>
 }
 
-function Processing({ username }: { username: string }) {
-  const [queued, setQueued] = useState(false)
-  const [executor, setExecutor] = useState<Status['executor']>()
-  useEffect(() => {
-    const controller = new AbortController()
-    async function poll() {
-      const status = await api<Status>('GET', url, undefined, { signal: controller.signal }).catch(() => undefined)
-      if (controller.signal.aborted || status?.username !== username) return
-      setQueued(status.run?.state === 'queued')
-      if (status.executor) setExecutor(status.executor)
-      else timer = setTimeout(poll, 1500)
-    }
-    let timer = setTimeout(poll, 800)
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [username])
+function Processing({ status }: { status: Observation | null }) {
+  const executor = status?.executor
+  const queued = status?.run?.state === 'queued'
   return <div role="status" className="flex items-center gap-2">
     <Spinner />
     <span className="wrap-anywhere">{executor ? executor.name + ' 正在执行…' : queued ? '正在排队…' : '正在处理…'}</span>
@@ -157,8 +206,8 @@ function Processing({ username }: { username: string }) {
   </div>
 }
 
-function Workspace({ username, displayName, mode, setMode, title, close }: Member & {
-  mode: WindowMode; setMode: (mode: WindowMode) => void; title: React.RefObject<HTMLHeadingElement | null>; close: () => void
+function Workspace({ username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls }: WorkspaceProps & {
+  title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
   const minimized = mode === 'minimized'
@@ -168,7 +217,7 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'model' | 'memory' | 'skill'> | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'memory' | 'skill'> | null>(null)
   const [file, setFile] = useState('')
   const [draft, setDraft] = useState('')
   const [pane, setPane] = useState('对话')
@@ -207,48 +256,35 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       active.current?.abort()
     }
   }, [username, retry])
+  const runId = space?.run?.id
   useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    const checkAccount = () => {
-      if (document.hidden) return
-      void api<Status>('GET', url, undefined, { signal })
-        .then(status => { if (!signal.aborted && status.username !== username) close() })
-        .catch(() => { if (!signal.aborted) close() })
-    }
-    document.addEventListener('visibilitychange', checkAccount)
-    return () => {
-      controller.abort()
-      document.removeEventListener('visibilitychange', checkAccount)
-    }
-  }, [username, close])
+    track(runId ?? (running ? 'sending' : undefined))
+    return () => track(undefined)
+  }, [runId, running, track])
+
+  // A status read started before opening this run cannot confirm its completion.
+  const finished = !!runId && status?.observedFor === runId && status.run?.id !== runId
   useEffect(() => {
-    if (!space?.run) return
-    const id = space.run.id
+    if (!finished) return
     const controller = new AbortController()
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout>
-    async function follow() {
+    async function refresh() {
       try {
-        const status = await api<Status>('GET', url, undefined, { signal })
-        if (signal.aborted || status.username !== username) return
-        if (status.run?.id !== id) {
-          const updated = await api<Space>('POST', url, { action: 'open', username }, { signal })
-          if (!signal.aborted) {
-            setSpace(updated)
-            setRoom(updated.run?.room ?? space?.run?.room ?? updated.rooms[0]?.id)
-            window.dispatchEvent(new Event('smbot:projects-changed'))
-          }
-          return
-        }
+        const updated = await api<Space>('POST', url, { action: 'open', username }, { signal })
+        if (signal.aborted) return
+        setSpace(updated)
+        setRoom(updated.run?.room ?? space?.run?.room ?? updated.rooms[0]?.id)
+        window.dispatchEvent(new Event('smbot:projects-changed'))
       } catch (e) {
-        if (e instanceof ApiError && e.status === 403) { close(); return }
+        if (signal.aborted) return
+        if (e instanceof ApiError && e.status === 403) close()
+        else timer = setTimeout(refresh, 2000)
       }
-      if (!signal.aborted) timer = setTimeout(follow, 1000)
     }
-    void follow()
+    void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [space?.run?.id, space?.run?.room, username, close])
+  }, [runId, space?.run?.room, username, close, finished])
 
   async function stop() {
     const id = sending.current ?? space?.run?.id
@@ -288,7 +324,10 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       setSpace(next)
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
       if (action === 'open') setPhrase('')
-      if (action === 'choose' || action === 'memory') setSettings(null)
+      if (action === 'choose' || action === 'memory') {
+        setAssistantName(next.assistantName)
+        setSettings(null)
+      }
       if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
       if (action === 'send' || action === 'forget') setEarlier(undefined)
       if (action === 'send') { setDraft(''); setFile('') }
@@ -334,9 +373,14 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   }
 
   const header = <div className="flex shrink-0 items-center gap-1">
-    <DialogTitle tabIndex={-1} ref={title} className="mr-auto flex min-w-0 items-center gap-2 outline-none">
-      <span className="truncate">超级助理</span>
-      <Badge variant="outline" className="hidden min-[420px]:inline-flex">预览</Badge>
+    <DialogTitle tabIndex={full ? -1 : 0} ref={title} {...layoutControls.move}
+      title={full ? undefined : '拖动或用方向键移动窗口'}
+      className={'flex min-w-0 flex-1 items-center gap-2 @container ' + (full ? '' : 'cursor-grab touch-none self-stretch select-none active:cursor-grabbing')}>
+      <span className="hidden @min-[7rem]:inline-flex"><AssistantCat portrait working={running} resting={!status} /></span>
+      <span className="truncate" title={assistantName || undefined}>
+        {assistantName ? <><span className="sr-only">超级助理 </span>{assistantName}</> : '超级助理'}
+      </span>
+      <Badge variant="outline" className="hidden @min-[10rem]:inline-flex">预览</Badge>
     </DialogTitle>
     {minimized && busy && <span role="status" aria-label="正在处理"><Spinner /></span>}
     {!minimized && space && <>
@@ -346,10 +390,11 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
       </div>
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ model: space.model, memory: space.memory, skill: space.skill })
+        setSettings({ assistantName: space.assistantName, model: space.model, memory: space.memory, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
+    {layoutControls.menu}
     <WindowAction label={full ? '退出全屏' : '全屏'} icon={full ? Minimize2 : Maximize2}
       onClick={() => setMode(full ? 'floating' : 'full')} />
     <WindowAction label={minimized ? '还原超级助理' : '最小化超级助理'} icon={minimized ? ChevronUp : Minus}
@@ -377,15 +422,18 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
   const back = <div className={full ? 'lg:hidden' : undefined}>
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
+  const name = settings?.assistantName.trim() ?? ''
+  const changed = settings && (name !== space.assistantName || settings.model !== space.model ||
+    settings.memory !== space.memory || settings.skill !== space.skill)
   function saveSettings() {
-    if (!settings || !space || busy) return
+    if (!settings || !space || busy || !changed) return
     if (settings.model !== space.model) {
       void submit('choose', {
-        model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
+        assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
         ...(settings.memory !== space.memory ? { memory: settings.memory } : {}),
       })
-    } else if (settings.memory !== space.memory || settings.skill !== space.skill) {
-      void submit('memory', { memory: settings.memory, skill: settings.skill })
+    } else {
+      void submit('memory', { assistantName: name, memory: settings.memory, skill: settings.skill })
     }
   }
   function dismissSettings() {
@@ -401,6 +449,12 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
           <DialogDescription>仅对你的超级助理生效。</DialogDescription>
         </DialogHeader>
         {settings && <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="assistant-name">助理名称</FieldLabel>
+            <Input id="assistant-name" maxLength={16} autoComplete="off" value={settings.assistantName}
+              placeholder={DEFAULT_ASSISTANT_NAME} disabled={busy} onChange={e => setSettings({ ...settings, assistantName: e.target.value })} />
+            <FieldDescription>最多 16 个字符，留空使用「{DEFAULT_ASSISTANT_NAME}」</FieldDescription>
+          </Field>
           <Field>
             <FieldLabel htmlFor="assistant-model">对话模型</FieldLabel>
             {space.models.length ? <>
@@ -433,7 +487,7 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
         </FieldGroup>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
-          <Button type="button" disabled={busy || !settings || (settings.model === space.model && settings.memory === space.memory && settings.skill === space.skill)}
+          <Button type="button" disabled={busy || !changed}
             onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
         </DialogFooter>
       </DialogContent>
@@ -494,13 +548,13 @@ function Workspace({ username, displayName, mode, setMode, title, close }: Membe
             {running && (space.run?.text || draft) ? <Message align="end">
               <Bubble variant="secondary"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
             </Message> : null}
-            {running && <Processing username={username} />}
+            {running && <Processing status={status} />}
             <div ref={end} />
           </div>
           <div className="flex shrink-0 flex-col gap-2">
             {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
             <InputGroup>
-              <InputGroupTextarea ref={composer} aria-label="消息" placeholder="向超级助理提问…" value={running ? '' : draft}
+              <InputGroupTextarea ref={composer} aria-label="消息" placeholder={`向${assistantName || '超级助理'}提问…`} value={running ? '' : draft}
                 maxLength={4096} readOnly={busy} className="max-h-32 overflow-auto" onChange={e => setDraft(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !busy && draft.trim() && space.model) {

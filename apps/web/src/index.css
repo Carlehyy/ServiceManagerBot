@@ -704,3 +704,51 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   padding-block: 1rem;
 }
 .island-content .signin-panel h1 { margin-top: 0; }
+
+/* 小满的毛色和五官是固定的品牌插画，跨主题保留。 */
+:root {
+  --cat-ink: #472919;
+  --cat-shade: #cf752c;
+  --cat-gold: #ffbf59;
+  --cat-cream: #fffae9;
+  --cat-blush: #fa896f;
+  --cat-iris: #77b693;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-cat:not([data-mood="rest"]) .cat-eyes {
+    transform-origin: 40px 36px;
+    animation: cat-blink 6s linear infinite;
+  }
+  .assistant-cat:not([data-mood="rest"]) .assistant-tail {
+    transform-origin: 88px 72px;
+    animation: cat-swish 4s ease infinite;
+  }
+  .assistant-cat .cat-head {
+    transform-origin: 40px 56px;
+    transition: transform 200ms cubic-bezier(0.22,1,0.36,1);
+  }
+  .assistant-launcher:is(:hover, :focus-within) .cat-head { transform: translateY(-2px) rotate(6deg); }
+  .assistant-cat[data-mood="work"] .cat-head { animation: cat-nod 1s ease infinite; }
+  .assistant-cat[data-mood="work"] .assistant-tail { animation-duration: 2s; }
+}
+@keyframes cat-blink {
+  0%, 48%, 52%, 92%, 96%, 100% { transform: scaleY(1); }
+  50%, 94% { transform: scaleY(.08); }
+}
+@keyframes cat-swish {
+  0%, 60%, 100% { transform: rotate(0deg); }
+  28% { transform: rotate(-14deg); }
+  74% { transform: rotate(-7deg); }
+}
+@keyframes cat-nod {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px) rotate(-4deg); }
+}
+/* 将唯一对话按钮的点击区域延伸到整张常驻卡片。 */
+.assistant-launcher [aria-haspopup="dialog"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  border-radius: var(--frame-radius);
+}

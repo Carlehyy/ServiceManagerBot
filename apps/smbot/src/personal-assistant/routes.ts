@@ -20,11 +20,13 @@ const derive = promisify(scrypt)
 const revision = z.int().nonnegative()
 const memory = z.string().max(4096)
 const skill = z.string().max(4096)
+const assistantName = z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]*$/u)
 const space = z.strictObject({
   version: z.literal(2),
   revision,
   model: z.string().max(80),
   modelRevision: revision,
+  assistantName: assistantName.optional(),
   skill: skill.optional(),
   main: z.uuid().optional(),
   run: z.strictObject({ id: z.uuid(), room: z.uuid(), text: z.string().max(4096) }).optional(),
@@ -47,10 +49,11 @@ const command = z.discriminatedUnion("action", [
     action: z.literal("choose"),
     model: z.string().max(80),
     modelRevision: revision,
+    assistantName: assistantName.optional(),
     memory: memory.optional(),
     skill: skill.optional(),
   }),
-  z.strictObject({ ...mutation, action: z.literal("memory"), memory, skill: skill.optional() }),
+  z.strictObject({ ...mutation, action: z.literal("memory"), memory, skill: skill.optional(), assistantName: assistantName.optional() }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
   z.strictObject({ ...mutation, action: z.literal("decision"), room: z.uuid(), accept: z.boolean() }),
@@ -80,6 +83,8 @@ export function registerAssistant(
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"))
   const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  // Status polls only need the display name. Avoid decrypting the entire space on every poll.
+  const names = new Map<number, string>()
   const attempts = new Map<number, number[]>()
   const scheduler = new Scheduler()
   app.addHook("preClose", async () => scheduler.shutdown())
@@ -119,7 +124,13 @@ export function registerAssistant(
         const current = auth.userBySession(token)
         return current?.id === id && current.role === "user" && !current.mustChangePassword
       }
-      if (req.method === "GET") return { username: user.username, executor: executing.get(id), run: scheduler.status(id) }
+      if (req.method === "GET") {
+        if (!names.has(id)) {
+          const doc = read(id)
+          names.set(id, doc?.version === 2 ? doc.assistantName ?? "" : "")
+        }
+        return { username: user.username, assistantName: names.get(id), executor: executing.get(id), run: scheduler.status(id) }
+      }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
       const cmd = parsed.data
@@ -163,6 +174,7 @@ export function registerAssistant(
           const active = scheduler.status(id)
           const enabledSkills = skills(d)
           return {
+            assistantName: d.assistantName ?? "",
             main: d.main ?? d.rooms[0]?.id,
             skill: d.skill ?? "",
             run: active && {
@@ -212,6 +224,7 @@ export function registerAssistant(
             doc = { ...contents, version: 2, revision: doc.revision + 1 }
             const result = view(doc)
             spaces.write(id, doc)
+            names.delete(id)
             return result
           }
           if (cmd.phrase) return conflict()
@@ -277,6 +290,7 @@ export function registerAssistant(
             throw new TurnError("空间已满，请先删除不用的文件或对话。")
           state.revision++
           spaces.write(id, state)
+          names.set(id, state.assistantName ?? "")
         }
         if (cmd.action === "assignment" || cmd.action === "decision") {
           const current = doc.rooms.find((r) => r.id === cmd.room)
@@ -326,10 +340,16 @@ export function registerAssistant(
           doc.model = cmd.model
           if (cmd.memory !== undefined) doc.memory = cmd.memory
         }
-        if (cmd.action === "memory") doc.memory = cmd.memory
         if (cmd.action === "choose" || cmd.action === "memory") {
+          const nameOnly = cmd.action === "memory" && cmd.assistantName !== undefined &&
+            cmd.memory === doc.memory && (cmd.skill === undefined || cmd.skill === (doc.skill ?? ""))
+          if (cmd.assistantName !== undefined) {
+            if (cmd.assistantName) doc.assistantName = cmd.assistantName
+            else delete doc.assistantName
+          }
+          if (cmd.action === "memory") doc.memory = cmd.memory
           if (cmd.skill !== undefined) doc.skill = cmd.skill
-          for (const r of doc.rooms) if (r.plan?.provider === "memory") delete r.plan
+          if (!nameOnly) for (const r of doc.rooms) if (r.plan?.provider === "memory") delete r.plan
         }
         if (cmd.action === "upload") {
           if (occupied(cmd.file.name)) return deny(422, "文件名已存在，请换一个名称")
