@@ -1,6 +1,9 @@
 weixin.svg, feishu.svg, dingtalk.svg, mqtt.png
 https://github.com/TencentCloud/Octop/tree/5f4f620c9ea055bedce7d7681337fe4992e4fb82/dashboard/src/assets/channels
 
+discord.svg
+https://github.com/TencentCloud/Octop/blob/22b06513262197bed4bdfa76f5d201f3d4433527/dashboard/src/assets/channels/discord.svg
+
 MIT License
 
 Copyright (c) 2026 Octop

@@ -6,7 +6,7 @@ import { validMqtt } from "./mqtt.js"
 import { validWechat } from "./wechat.js"
 import type { AdapterContext } from "./types.js"
 
-export const kindSchema = z.enum(["wechat", "feishu", "dingtalk", "mqtt", "webhook"])
+export const kindSchema = z.enum(["wechat", "feishu", "dingtalk", "mqtt", "webhook", "discord"])
 export type Kind = z.infer<typeof kindSchema>
 export class ChannelError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message) }
@@ -18,7 +18,16 @@ export function digest(...parts: string[]) {
 
 const identifier = z.string().trim().min(1).max(512).regex(/^[^\x00-\x1f\x7f]+$/)
 const secret = z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/)
+// Keep snowflakes as decimal strings, including across browser round trips.
+const discordIds = z.string().max(4096).transform(raw => [...new Set(raw.split(/[,，\s]+/).filter(Boolean))])
+  .pipe(z.array(z.string().regex(/^[1-9]\d{14,19}$/).refine(id => id.length < 20 || id <= "18446744073709551615")).min(1))
+  .transform(ids => ids.join(","))
 const schemas = {
+  discord: z.strictObject({
+    secret: z.string().trim().regex(/^[A-Za-z0-9_.-]{20,256}$/),
+    allowAllChannels: z.enum(["true", "false"]),
+    channelIds: discordIds.optional(), userIds: discordIds.optional(),
+  }),
   wechat: z.strictObject({ appId: identifier, secret, baseUrl: identifier, userId: identifier.optional() }),
   feishu: z.strictObject({ appId: z.string().regex(/^cli_[a-fA-F0-9]{16}$/), secret }),
   dingtalk: z.strictObject({ appId: z.string().regex(/^[\w.-]{3,128}$/), secret }),
@@ -67,7 +76,11 @@ export function configure(kind: Kind, draft: Draft, before?: Channel, login?: Re
     }
     c.secret = old.secret
   }
+  if (kind === "discord" && c.allowAllChannels === undefined) c.allowAllChannels = old?.allowAllChannels ?? "true"
   const parsed = schemas[kind].safeParse(c)
+  if (!parsed.success && kind === "discord") {
+    throw new ChannelError(400, "invalid_discord", "请核对 Bot Token 和完整的 Discord 数字 ID，多个 ID 用逗号或换行分隔")
+  }
   if (!parsed.success) invalid()
   const config: Record<string, string> = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined))
   if (kind === "mqtt" && !validMqtt(config) || kind === "wechat" && !validWechat(config)) invalid()
@@ -86,6 +99,10 @@ export interface Transport {
 }
 export async function transport(kind: Exclude<Kind, "webhook">): Promise<Transport> {
   switch (kind) {
+    case "discord": {
+      const m = await import("./discord.js")
+      return { start: m.startDiscord, probe: m.probeDiscord }
+    }
     case "wechat": {
       const m = await import("./wechat.js")
       return { start: m.startWechat, probe: m.probeWechat }

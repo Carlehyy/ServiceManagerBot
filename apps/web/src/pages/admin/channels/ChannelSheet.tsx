@@ -19,10 +19,12 @@ import { api } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
 import { endpoint, errorText, path, sources, type Channel, type Kind, type View } from './channelApi'
+import { DiscordScope } from './DiscordScope'
 import { ChannelLogo } from './ChannelLogo'
 import { WechatLogin } from './WechatLogin'
 
 const instructions = {
+  discord: <>在 <a className="underline" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Discord 开发者门户</a> 获取 Bot Token。邀请机器人加入服务器，并授予查看频道、发送消息和读取消息历史的权限。</>,
   wechat: '扫码并在手机上确认，保存后接收微信私聊文本。',
   feishu: '开启自建应用的机器人能力，使用长连接订阅 im.message.receive_v1，授予收发消息权限并发布。',
   dingtalk: '在钉钉开放平台启用机器人，选择 Stream 模式并发布应用。',
@@ -39,6 +41,7 @@ const fields: Record<Kind, Entry[]> = {
     ['username', '用户名', '匿名访问可留空', true], ['secret', '密码', '匿名访问可留空', true],
     ['subscribeTopic', '订阅主题', 'devices/+/in'], ['publishTopic', '回复主题', 'devices/{client_id}/out'],
   ],
+  discord: [['secret', 'Bot Token', '粘贴机器人的令牌']],
   wechat: [], webhook: [],
 }
 
@@ -80,7 +83,14 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
   const [modelError, setModelError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [enabled, setEnabled] = useState(row?.enabled ?? false)
-  const [config, setConfig] = useState<Record<string, string>>(row?.config ?? {})
+  const [config, setConfig] = useState<Record<string, string>>(() => {
+    if (kind !== 'discord') return row?.config ?? {}
+    const scope: Record<string, string> = { allowAllChannels: 'true', ...row?.config }
+    for (const key of ['channelIds', 'userIds']) {
+      if (scope[key]) scope[key] = scope[key].replaceAll(',', '\n')
+    }
+    return scope
+  })
   const [loginId, setLoginId] = useState<string>()
   const [scanning, setScanning] = useState(false)
   const [rotate, setRotate] = useState(kind === 'webhook' && row?.state === 'expired')
@@ -171,6 +181,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
                   maxLength={password ? 4096 : 512} onChange={e => setConfig({ ...config, [key]: e.target.value })} />
               </Field>
             })}
+            {kind === 'discord' && <DiscordScope config={config} disabled={!!pending} onChange={setConfig} />}
             {kind === 'mqtt' && <p className="text-xs text-muted-foreground">订阅主题可用一个 + 匹配设备，回复主题用 {'{client_id}'} 代入设备名。两个主题不能重叠。</p>}
             {isHook && row && <>
               <HookInfo row={row} />

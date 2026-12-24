@@ -187,12 +187,14 @@ export class Channels {
     const signal = AbortSignal.timeout(30_000)
     // getconfig supplies typing tickets, not a prerequisite for receiving texts.
     // A server-confirmed scan or the current reader already proves authentication.
-    const reader = kind === "wechat" && before ? this.active.get(before.id) : undefined
+    // Reuse a live Gateway login when scope or assistant settings alone change.
+    const sameLogin = kind === "wechat" || (kind === "discord" && before?.config.secret === config.secret)
+    const reader = sameLogin && before ? this.active.get(before.id) : undefined
     const scanned = kind === "wechat" && !!draft.loginId && !!login
     if (kind === "wechat" && !scanned && before) {
       if (before.stamp !== stamp || reader?.state === "expired") throw wechatExpired()
-      if (reader) this.check(reader)
     }
+    if (reader && !scanned) this.check(reader)
     if (kind !== "webhook" && !scanned && reader?.state !== "connected") {
       try { await (await (this.options.adapter ?? transport)(kind)).probe(config, signal) }
       catch (error) {
@@ -200,6 +202,7 @@ export class Channels {
           if (error instanceof WechatTokenExpired) throw wechatExpired()
           throw new ChannelError(502, "wechat_probe_failed", "微信未能确认当前授权，尚未测试助手。请稍后重试或重新扫码")
         }
+        if (kind === "discord") throw new ChannelError(502, "discord_probe_failed", "Discord 登录失败，请核对 Bot Token 和服务器到 Discord 的网络连接")
         throw new ChannelError(502, "probe_failed", "连接失败，请检查网络、接入参数和应用权限")
       }
     }

@@ -95,6 +95,43 @@ describe("channel ownership and transport", () => {
     expect(f.prompt).toHaveBeenCalledTimes(1)
   })
 
+  it("retains Discord IDs and credentials across edits, probes changed credentials and keeps ownership isolated", async () => {
+    const secret = randomUUID()
+    const url = root + "/discord"
+    const put = (config: object, revision: string | null = null) =>
+      f.app.inject({ method: "PUT", url, payload: { ...draft, config, revision } })
+    for (const invalid of [{ secret: " " }, { secret, channelIds: "1e18" }, { secret, userIds: "18446744073709551616" },
+      { secret, allowAllChannels: "yes" }, { secret, url: "https://example.org" }]) {
+      expect((await put(invalid)).statusCode).toBe(400)
+    }
+    const a = "1111111111111111111", b = "1111111111111111112"
+    const saved = await put({ secret, channelIds: a + "，" + b + "\n" + a })
+    expect(saved.statusCode).toBe(200)
+    expect(saved.body).not.toContain(secret)
+    const row = saved.json().channels[0]
+    expect(row).toMatchObject({ kind: "discord", hasSecret: true, config: { channelIds: a + "," + b, allowAllChannels: "true" } })
+    expect(f.service.view(2).channels).toEqual([])
+    expect(f.contexts[0]?.config.secret).toBe(secret)
+    const changed = await put({ ...row.config, allowAllChannels: "false", userIds: b }, row.revision)
+    expect(f.contexts[0]?.signal.aborted).toBe(true)
+    const current = changed.json().channels[0]
+    expect(f.contexts[1]?.config).toMatchObject({ secret, userIds: b, allowAllChannels: "false" })
+    expect((await put(row.config, row.revision)).statusCode).toBe(409)
+    const probe = (config: object) => f.app.inject({ method: "POST", url: url + "/probe", payload: { ...draft, revision: current.revision, config } })
+    expect((await probe(current.config)).statusCode).toBe(200)
+    expect(f.probe).not.toHaveBeenCalled()
+    f.probe.mockRejectedValueOnce(new Error(secret))
+    const failed = await probe({ ...current.config, secret: randomUUID() })
+    expect(failed.json().code).toBe("discord_probe_failed")
+    expect(failed.body).not.toContain(secret)
+    expect(f.prompt).not.toHaveBeenCalled()
+    f.service.close()
+    f.service = f.create()
+    f.service.start()
+    expect(f.service.view(1).channels[0]?.config).toEqual(current.config)
+    expect(f.service.view(1).channels[0]?.config.secret).toBeUndefined()
+  })
+
   it("persists deduplication across restart, fails closed when encrypted configuration is damaged", async () => {
     const { channels, token } = f.service.save(1, "webhook", draft)
     const { id } = channels[0]!

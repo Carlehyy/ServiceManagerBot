@@ -14,7 +14,7 @@ import { ChannelLogo } from './ChannelLogo'
 import { ChannelSheet } from './ChannelSheet'
 
 const kinds = Object.keys(sources) as Kind[]
-const grid = 'grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'
+const grid = 'mx-auto grid w-full min-w-0 max-w-sm grid-cols-1 gap-4 @min-[40rem]:max-w-3xl @min-[40rem]:grid-cols-2 @min-[58rem]:max-w-[70rem] @min-[58rem]:grid-cols-3'
 const outcomes = { processing: '处理中', sent: '已回复', busy: '队列已满', failed: '处理失败' }
 
 export function ChannelsPanel() {
@@ -64,7 +64,7 @@ export function ChannelsPanel() {
         const problem = row?.enabled && (!agent?.online || row.state === 'error' || row.state === 'expired')
         return <Card key={kind} className="relative min-w-0 gap-3">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+            <CardTitle className="flex min-w-0 flex-wrap items-center gap-2">
               <ChannelLogo kind={kind} />{name}
               <Badge variant={problem ? 'destructive-light' : 'outline'}>{label}</Badge>
             </CardTitle>

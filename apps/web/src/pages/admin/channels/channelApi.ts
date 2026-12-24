@@ -1,4 +1,4 @@
-import { MessagesSquare, Send, RadioTower, Webhook, Zap } from 'lucide-react'
+import { MessageCircle, MessagesSquare, Send, RadioTower, Webhook, Zap } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 
 export const path = '/api/admin/channels'
@@ -8,6 +8,7 @@ export const sources = {
   dingtalk: { logo: '/channel-logos/dingtalk.svg', name: '钉钉', icon: Zap, description: '用 Stream 接收单聊和群内 @ 消息。' },
   mqtt: { logo: '/channel-logos/mqtt.png', name: 'MQTT', icon: RadioTower, description: '订阅设备消息，将回复发到指定主题。' },
   webhook: { logo: '/channel-logos/webhook.svg', name: 'Webhook', icon: Webhook, description: '通过 HTTP POST 发送消息并获取回复。' },
+  discord: { logo: '/channel-logos/discord.svg', name: 'Discord', icon: MessageCircle, description: '接收授权私聊和频道内 @ 机器人的消息。' },
 }
 export type Kind = keyof typeof sources
 export type Agent = { id: string; name: string; online: boolean; cwd: string; model?: string }
