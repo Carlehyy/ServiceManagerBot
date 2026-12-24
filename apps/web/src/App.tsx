@@ -54,7 +54,8 @@ const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowl
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
-const TeamPage = lazy(() => import('@/pages/admin/team/TeamPage'))
+const TeamLoginPage = lazy(() => import('@/pages/admin/team/TeamLoginPage'))
+const TeamMapPage = lazy(() => import('@/pages/admin/team/TeamMapPage'))
 
 const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/map': DashboardPage,
@@ -73,7 +74,8 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/users': PlatformUsersPage,
   '/admin/feedback': FeedbackAdminPage,
   '/admin/knowledge': AdminKnowledgePage,
-  '/admin/team': TeamPage,
+  '/admin/team/login': TeamLoginPage,
+  '/admin/team/map': TeamMapPage,
 }
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */

@@ -11,7 +11,7 @@
  * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（运营看板）；
  *   /roles（角色配置）→ /users（消息网关）。
  * - /admin → /admin/users；只有 admin 可进入管理员工作区，其余已认证角色回 /map。
- * - admin 只有管理员工作区的四个页面（用户管理、用户反馈、共享知识库、团队配置）：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
+ * - admin 只能访问管理员工作区：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
  * - / 的默认落点依赖角色：admin 到 /admin/users，平台用户到 /map。未认证时不得提前改写 /。
  * - 旧「权限配置」页的分区锚点（/users#users-roles 等）不再跨页映射，一律落在 /users。
  */
@@ -39,7 +39,8 @@ export const USER_MANAGEMENT_TABS = [
   ['/admin/users', '用户管理'],
   ['/admin/feedback', '用户反馈'],
   ['/admin/knowledge', '知识治理'],
-  ['/admin/team', '登录与地图'],
+  ['/admin/team/login', '登录页面'],
+  ['/admin/team/map', '作战地图'],
 ] as const
 
 export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]
@@ -60,6 +61,7 @@ const LEGACY_PATH_REDIRECTS: Record<string, RoutePath> = {
   '/system': '/map',
   '/roles': '/users',
   '/admin': USER_MANAGEMENT_ROUTE,
+  '/admin/team': '/admin/team/login',
 }
 
 function cleanPath(pathname: string): string {
@@ -105,6 +107,12 @@ export interface LocationLike {
   hash: string
 }
 
+/** 原团队配置页的地图书签改走独立路由，仍需通过与新链接相同的角色判断。 */
+function targetRoute(target: LocationLike, role?: AuthRole): RoutePath {
+  const oldMap = cleanPath(target.pathname) === '/admin/team' && target.hash === '#map'
+  return normalizeRoute(oldMap ? '/admin/team/map' : target.pathname, role)
+}
+
 export interface AuthorizedLocation {
   route: RoutePath
   url: string
@@ -116,7 +124,7 @@ export interface AuthorizedLocation {
  * 角色一旦确定便同步计算路由与地址，避免门禁结束后短暂渲染已拒绝的管理深链。
  */
 export function resolveAuthorizedLocation(target: LocationLike, role: AuthRole): AuthorizedLocation {
-  const route = normalizeRoute(target.pathname, role)
+  const route = targetRoute(target, role)
   // 仅规范尾斜杠时保留锚点；根路径分流、旧地址映射与未授权回退都丢弃旧锚点。
   const keepsHash = route !== '/users' && cleanPath(target.pathname) === route
   return {
@@ -145,7 +153,7 @@ export type NavOutcome =
 
 /** 解析一次站内导航：侧栏入口与页面内链接共用，保证地址栏、路由与分区高亮始终一致。 */
 export function resolveNav(target: LocationLike, current: LocationLike, role?: AuthRole): NavOutcome {
-  const route = normalizeRoute(target.pathname, role)
+  const route = targetRoute(target, role)
   // 消息网关只保留通道，不再识别旧名单或页签锚点。
   const keepsHash = route !== '/users' && route === target.pathname
   // 同页锚点保留浏览器原生滚动（分区高亮由 hashchange 同步）；跨页面链接不再整页刷新。

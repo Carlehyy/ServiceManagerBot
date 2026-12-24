@@ -25,10 +25,28 @@ describe('管理后台最小路由', () => {
     ])
   })
 
-  it('管理员工作区有四个独立入口', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理'], ['/admin/team', '登录与地图']])
+  it('管理员工作区有五个独立入口', () => {
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理'], ['/admin/team/login', '登录页面'], ['/admin/team/map', '作战地图']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
+  })
+
+  it('旧团队配置书签、站内链接和历史记录都落到相应独立页面，普通成员不可进入', () => {
+    for (const [old, route] of [
+      ['/admin/team', '/admin/team/login'],
+      ['/admin/team#login', '/admin/team/login'],
+      ['/admin/team#map', '/admin/team/map'],
+      ['/admin/team/#map', '/admin/team/map'],
+    ]) {
+      expect(isManagedPath(at(old).pathname)).toBe(true)
+      for (const url of [old, route]) {
+        expect(resolveAuthorizedLocation(at(url), 'admin')).toEqual({ route, url: route, section: '' })
+        expect(resolveNav(at(url), at('/admin/users'), 'admin')).toEqual({ type: 'push', route, url: route, section: '' })
+        expect(resolveAuthorizedLocation(at(url), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
+        expect(resolveNav(at(url), at('/todo'), 'user')).toEqual({ type: 'push', route: '/map', url: '/map', section: '' })
+      }
+    }
+    expect(resolveAuthorizedLocation(at('/admin/team?from=old#map'), 'admin').url).toBe('/admin/team/map?from=old')
   })
 
   it('默认落在运营看板；已认证 admin 从根路径进入用户管理', () => {
@@ -45,11 +63,11 @@ describe('管理后台最小路由', () => {
     }
   })
 
-  it('管理地址在身份未知时保留；确定角色后分流：admin 四个页面都可达，普通用户的管理深链归平台', () => {
+  it('管理地址在身份未知时保留；确定角色后分流：admin 五个页面都可达，普通用户的管理深链归平台', () => {
     expect(normalizeRoute('/admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users')).toBe('/admin/users')
     expect(normalizeRoute('/admin/feedback')).toBe('/admin/feedback')
-    expect(normalizeRoute('/admin/team', 'admin')).toBe('/admin/team')
+    expect(normalizeRoute('/admin/team', 'admin')).toBe('/admin/team/login')
     expect(normalizeRoute('/admin/team', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/knowledge')).toBe('/admin/knowledge')
     expect(normalizeRoute('/admin', 'admin')).toBe('/admin/users')

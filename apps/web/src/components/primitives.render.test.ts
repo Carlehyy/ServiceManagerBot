@@ -476,7 +476,8 @@ describe('应用外壳', () => {
     expect(html).toContain('aria-label="管理员工作区导航"')
     for (const group of ['账号管理', '反馈管理', '知识管理', '团队配置']) expect(html).toContain(`aria-label="${group}"`)
     expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(4)
-    for (const entry of ['用户管理', '用户反馈', '知识治理', '登录与地图']) expect(html).toContain(`>${entry}</span>`)
+    for (const entry of ['用户管理', '用户反馈', '知识治理', '登录页面', '作战地图']) expect(html).toContain(`>${entry}</span>`)
+    expect(html).not.toContain('登录与地图')
     expect(html).not.toContain('返回平台工作区')
     for (const platformEntry of ['运营看板', '数字员工', '项目管理', '开放社区', '消息网关', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)

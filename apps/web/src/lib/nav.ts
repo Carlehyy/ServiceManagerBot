@@ -14,7 +14,8 @@ import {
   Route as RouteIcon,
   Send,
   UsersRound,
-  Settings2,
+  LogIn,
+  Map as MapIcon,
   Waypoints,
   type LucideIcon,
 } from 'lucide-react'
@@ -53,7 +54,8 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/admin/users': UsersRound,
   '/admin/feedback': MessageSquareText,
   '/admin/knowledge': Library,
-  '/admin/team': Settings2,
+  '/admin/team/login': LogIn,
+  '/admin/team/map': MapIcon,
 }
 
 export interface NavGroup {
@@ -73,7 +75,7 @@ export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
   { label: '反馈管理', paths: ['/admin/feedback'] },
   { label: '知识管理', paths: ['/admin/knowledge'] },
-  { label: '团队配置', paths: ['/admin/team'] },
+  { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map'] },
 ]
 
 /**
