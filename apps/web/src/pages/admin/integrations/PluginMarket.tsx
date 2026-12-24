@@ -24,7 +24,6 @@ import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardTitle } 
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { PageHead } from '@/components/layout'
 import { pluginGroups } from '../../../../../smbot/src/integrations/plugins/groups'
 import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
 import { category, groupLabels, PluginIcon, type Summary } from './PluginDetails'
@@ -103,25 +102,12 @@ export function PluginMarket({
     setGroup('all')
   }
   return (
-    <>
-      <PageHead
-        title="插件市场"
-        desc="安装后仅本人可见，启用后超级助理才能调用。"
-        right={
-          <>
-            <Button id="plugin-market-back" ref={back} variant="outline" disabled={busy} onClick={onBack}>
-              <ArrowLeft data-icon="inline-start" />
-              我的插件
-            </Button>
-            <Button disabled={busy} onClick={onUpload}>
-              <Upload data-icon="inline-start" />
-              上传插件
-            </Button>
-          </>
-        }
-      />
-      <div className="grid min-w-0 gap-5 md:grid-cols-[12rem_minmax(0,1fr)]">
-        <nav aria-label="市场分类" className="hidden flex-col gap-1 md:flex">
+    <div className="@container">
+      <span role="status" className="sr-only">
+        {label(group)}，匹配 {shown.length} 个插件
+      </span>
+      <div className="grid min-w-0 gap-5 @3xl:grid-cols-[12rem_minmax(0,1fr)]">
+        <nav aria-label="市场分类" className="hidden flex-col gap-1 @3xl:flex">
           {groups.map((g) => {
             const Icon = icons[g]
             return (
@@ -142,8 +128,8 @@ export function PluginMarket({
           })}
         </nav>
         <div className="flex min-w-0 flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-full sm:min-w-0 sm:flex-1">
+          <div role="group" aria-label="插件市场" className="flex flex-wrap items-center gap-2">
+            <div className="w-full min-w-0 @2xl:max-w-sm @2xl:flex-1">
               <InputGroup>
                 <InputGroupInput
                   type="text"
@@ -167,7 +153,7 @@ export function PluginMarket({
               </InputGroup>
             </div>
             <Select value={group} disabled={busy} onValueChange={(v) => setGroup(v as Group)}>
-              <SelectTrigger aria-label="市场分类" className="flex-1 md:hidden">
+              <SelectTrigger aria-label="市场分类" className="flex-1 @2xl:flex-none @3xl:hidden">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -188,12 +174,16 @@ export function PluginMarket({
                 <SelectItem value="installed">已安装</SelectItem>
               </SelectContent>
             </Select>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="font-medium">{group === 'all' ? '全部插件' : label(group)}</h2>
-            <span className="text-sm text-muted-foreground" role="status">
-              共 {shown.length} 个插件
-            </span>
+            <div className="ml-auto flex items-center gap-2">
+              <Button id="plugin-market-back" ref={back} variant="outline" disabled={busy} onClick={onBack}>
+                <ArrowLeft data-icon="inline-start" />
+                我的插件
+              </Button>
+              <Button disabled={busy} onClick={onUpload}>
+                <Upload data-icon="inline-start" />
+                上传插件
+              </Button>
+            </div>
           </div>
           {!shown.length ? (
             <Empty>
@@ -268,6 +258,6 @@ export function PluginMarket({
           )}
         </div>
       </div>
-    </>
+    </div>
   )
 }

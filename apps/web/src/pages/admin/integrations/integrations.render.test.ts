@@ -153,6 +153,8 @@ describe('外部集成列表', () => {
     for(const label of ['生活','资讯','财经','影音','趣味','游戏','工具','运维','业务集成','技能','消息通知']){
       expect(html).toContain('aria-label="'+label+'"')
     }
+    expect(html).not.toMatch(/<h[12]\b|安装后仅本人可见|共 \d+ 个插件/)
+    expect(html).toMatch(/aria-label="搜索插件".*aria-label="安装状态".*我的插件.*上传插件.*aria-label="市场插件"/)
     expect(html).toContain('管理GitHub 趋势')
     expect(render([])).toContain('安装GitHub 趋势')
     expect(render([other])).toContain('个人插件已占用此标识')
@@ -167,7 +169,7 @@ describe('外部集成列表', () => {
 
   it('直接加载当前账号的插件清单，不展示连接页签或预置服务', () => {
     const html = renderToStaticMarkup(createElement(IntegrationsPage, { username: 'preview' }))
-    expect(html).toContain('我的插件')
+    expect(html).not.toContain('我的插件')
     expect(html).toContain('正在加载插件')
     expect(html).not.toContain('role="tablist"')
     expect(html).not.toMatch(/我的连接|小鲁班|Outlook|type="password"/)

@@ -9,7 +9,6 @@ import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
-import { PageHead } from '@/components/layout'
 import { PluginMarket, type Entry } from './PluginMarket'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
@@ -341,7 +340,6 @@ export function PluginList({ username }: { username: string }) {
   if (!list)
     return (
       <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
-        <PageHead title="我的插件" />
         {problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />}
       </div>
     )
@@ -407,7 +405,6 @@ export function PluginList({ username }: { username: string }) {
         />
       ) : (
         <>
-          <PageHead title="我的插件" />
           {!list.items.length ? (
             <Empty>
               <EmptyHeader>
