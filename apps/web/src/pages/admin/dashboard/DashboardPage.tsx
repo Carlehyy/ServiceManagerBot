@@ -6,7 +6,7 @@ export default function DashboardPage() {
   return (
     <div className="signal-home min-w-0">
       <h1 className="sr-only">运营看板</h1>
-      <Connections heading={false} fullWidth className="min-h-0">
+      <Connections heading={false} actions={false} fullWidth className="min-h-0">
         {(connections) => <LinkedCampaigns connections={connections} />}
       </Connections>
     </div>

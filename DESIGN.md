@@ -371,7 +371,7 @@ npm run typecheck && npm test && npm run build
 - **安装只用项目命令。** 该命令绕开公司代理并保持证书校验，使用锁定的 CLI 版本，并把文件归位到 `apps/web/src/`；同名文件一律以注册表为准覆盖。不要直接运行 `npx shadcn add`，也不要 `npm install @reui/...`（那是他人的同名包）。根 `tsconfig.json` 的 `paths` 是 CLI 解析 `@/` 别名的依据，不能删除。
 - **装之前先读真实 API。** 参数、变体和尺寸只认三处：已安装的组件源码、`.agents/skills/reui/` 的规则、官方文档的 Markdown 版。没有在源码或文档里读到的 prop、变体或 `@reui/` 名称一律不得凭印象编写。
 - **该由谁承载就由谁承载。** 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`，纯展示的短列表用 `table`；条件很多的筛选栏用 `@reui/filters`（两三个条件不用，见「工具栏与筛选行」）；弹窗用 `dialog`，不可逆操作必须用 `alert-dialog` 确认；消息提示用 `sonner`；面板用 `frame`（数据与操作面）或 `card`（有界区块）。不用 `div` 加圆角和边框手写面板，不手写表格、弹窗或 Tabs。
-- **只用免费内容，底层不重复造。** 原语与 `c-*` 示例免费可用。唯一例外是用户指定的本地 Signal 首页，依赖随模板隔离在 `apps/web/signal/`，保留原许可，样式仅作用于看板和对应浮层。环境选择和连接数据源放在看板内，侧栏与顶栏继续使用平台组件。其余页面不引入需要 License 的 Pro Blocks、Icons、Templates。图标沿用 Lucide（`components.json` 的 `iconLibrary`），底层原语沿用 Radix，消息提示沿用 Sonner。
+- **只用免费内容，底层不重复造。** 原语与 `c-*` 示例免费可用。唯一例外是用户指定的本地 Signal 首页，依赖随模板隔离在 `apps/web/signal/`，保留原许可，样式仅作用于看板和对应浮层。看板从指标卡开始，不显示环境选择和连接数据源按钮，侧栏与顶栏继续使用平台组件。其余页面不引入需要 License 的 Pro Blocks、Icons、Templates。图标沿用 Lucide（`components.json` 的 `iconLibrary`），底层原语沿用 Radix，消息提示沿用 Sonner。
 - 写界面前的顺序：读 `.agents/skills/reui/SKILL.md` → 按其要求先写出七行计划（表面、原型、容器家族、密度、区域、三态、动效）→ 读已安装组件源码确认 API → 实现 → 跑检查。
 - 官方文档的 Markdown 版：在组件页地址后加 `.md`（`https://reui.io/components/<name>.md`），每页都列出适用场景与全部示例。
 - ReUI MCP（`https://mcp.reui.io`，免费但需 ReUI 账号登录授权）提供 `search`、`get_component`、`validate_usage`、`get_examples` 等工具；是否启用由维护者在 `.zcode/config.json` 的 `mcp.servers` 中配置，仓库不默认开启。
