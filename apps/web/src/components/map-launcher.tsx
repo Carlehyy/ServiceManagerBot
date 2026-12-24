@@ -1,30 +1,37 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Map } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { DialogContent } from '@/components/dialog-content'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Spinner } from '@/components/spinner'
+import MapDialog from '@/pages/admin/map/MapDialog'
+import { createMapLoader, type MapState } from '@/pages/admin/map/published'
 
-const MapDialog = lazy(() => import('@/pages/admin/map/MapDialog').catch(() => ({
-  default: function Unavailable({ open, target, onClose }: { open: boolean; target: string; onClose: () => void }) {
-    return <Dialog open={open || !!target} onOpenChange={next => { if (!next) onClose() }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>作战地图加载失败</DialogTitle>
-          <DialogDescription>请保存当前页面的内容后刷新重试。</DialogDescription>
-        </DialogHeader>
-        <Button type="button" variant="outline" onClick={() => window.location.reload()}>刷新重试</Button>
-      </DialogContent>
-    </Dialog>
-  },
-})))
+interface LauncherProps {
+  section?: string
+  setSection: (id: string) => void
+}
+
+export function MapLauncher({ route, ...props }: LauncherProps & { route: string }) {
+  const [state, setState] = useState<MapState>()
+  const [loader] = useState(() => createMapLoader(setState))
+  useEffect(() => {
+    void loader.refresh()
+    return loader.cancel
+  }, [loader])
+
+  // 换页只重置弹窗与定位，保留本次登录已经准备好的地图。
+  return <Launcher key={route} {...props} state={state} refresh={loader.refresh} />
+}
 
 /** 只有看板使用原地图锚点。其他页面的页签、会话与草稿始终留在原处。 */
-export function MapLauncher({ section, setSection }: { section?: string; setSection: (id: string) => void }) {
+function Launcher({ section, setSection, state, refresh }: LauncherProps & { state: MapState; refresh: () => void }) {
   const trigger = useRef<HTMLButtonElement>(null)
-  // 首次打开才加载。关闭后保留 Dialog 根节点，让焦点恢复和退出动画正常完成。
-  const [open, setOpen] = useState<boolean | null>(null)
+  const [open, setOpen] = useState(false)
   const [localTarget, setLocalTarget] = useState('')
+  const target = section ?? localTarget
+  const requested = open || (!!target && target !== 'admin-main')
+  useEffect(() => {
+    if (requested) refresh()
+  }, [requested, refresh])
+
   const changeTarget = (id: string) => {
     if (section === undefined) {
       setLocalTarget(id)
@@ -34,14 +41,15 @@ export function MapLauncher({ section, setSection }: { section?: string; setSect
     window.history.replaceState(window.history.state, '', pathname + search + (id ? '#' + id : ''))
     setSection(id)
   }
+  const view = state === 'failed' ? undefined : state
+  const anchor = view?.parseMapAnchor(target, view.rows) ?? null
   return <>
     <Button ref={trigger} type="button" variant="ghost" size="sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <Map data-icon="inline-start" />作战地图
     </Button>
-    {(open !== null || section) && <Suspense fallback={<Spinner />}>
-      <MapDialog open={!!open} target={section ?? localTarget} trigger={trigger}
-        onTarget={id => { setOpen(true); changeTarget(id) }}
-        onClose={() => { setOpen(false); changeTarget('') }} />
-    </Suspense>}
+    <MapDialog open={open || !!anchor || (requested && state === 'failed')} trigger={trigger}
+      retry={state === 'failed' ? refresh : undefined} onClose={() => { setOpen(false); changeTarget('') }}>
+      {view && <view.Page rows={view.rows} anchor={anchor} onTarget={id => { setOpen(true); changeTarget(id) }} />}
+    </MapDialog>
   </>
 }

@@ -1,4 +1,3 @@
-import { api } from '@/lib/api'
 import type { TeamMap, TeamTile } from '../../../../../smbot/src/admin/team-contract'
 import { ROLE } from './data'
 import { MAP_ROWS, tileById, type MapRow, type MapTile } from './tiles'
@@ -49,9 +48,4 @@ export function configuredRows(map: TeamMap | null): readonly MapRow[] {
     }
     return { id: row.id, label: row.label, lines }
   })
-}
-
-export async function publishedRows() {
-  const { map } = await api<{ map: TeamMap | null }>('GET', '/api/team/map')
-  return configuredRows(map)
 }

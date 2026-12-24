@@ -1,5 +1,6 @@
 import { MAP_ROWS, type MapRow } from './tiles'
-import { publishedRows } from './configured'
+import { configuredRows } from './configured'
+import { publishedMap } from './published'
 import { allDomainEntries, allGrowthTopics, allSubcategories } from './links'
 import { DOMAIN_LANES, MAP_SECTIONS, categoryShortLabel } from './labels'
 
@@ -17,7 +18,7 @@ export interface MapSearchEntry {
 
 /** 顶栏全局搜索里的地图条目：分区、工作小类、学习主题、领域条目，按小类与主题的标题和内容匹配。 */
 export async function publishedSearchEntries() {
-  return buildMapSearchEntries(await publishedRows())
+  return buildMapSearchEntries(configuredRows(await publishedMap()))
 }
 
 export function buildMapSearchEntries(rows: readonly MapRow[] = MAP_ROWS): MapSearchEntry[] {

@@ -361,7 +361,7 @@ export function App() {
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}
             <WorkspaceHeader route={route} webTitle={activeWebTitle}>
-              {user.role === 'user' && <MapLauncher key={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
+              {user.role === 'user' && <MapLauncher key={user.username} route={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
               <ThemeToggle labeled />
             </WorkspaceHeader>
             {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}

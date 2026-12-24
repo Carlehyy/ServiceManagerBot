@@ -51,3 +51,7 @@ export default function MapPage({ anchor, onTarget, rows = MAP_ROWS }: {
     <DetailDialog tiles={tiles} tile={active ? tiles.get(active) ?? null : null} onJump={onTarget} onClose={() => onTarget('')} />
   </div>
 }
+
+// 成员工作区按需预载整个地图视图，避免将内置资料打入登录页首包。
+export { parseMapAnchor } from './anchors'
+export { configuredRows } from './configured'

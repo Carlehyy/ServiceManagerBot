@@ -19,6 +19,7 @@ import { api, ApiError } from '@/lib/api'
 import { NAME_CHANGED } from '@/lib/team-name'
 import { DEFAULT_TEAM_NAME, mapSchema, teamNameSchema, type TeamMap, type TeamSettings } from '../../../../../smbot/src/admin/team-contract'
 import MapDialog from '../map/MapDialog'
+import MapPage, { parseMapAnchor } from '../map/MapPage'
 import { configuredRows, defaultMap } from '../map/configured'
 import type { MapRow } from '../map/tiles'
 import { MapEditor, type Confirm, type Position } from './MapEditor'
@@ -194,7 +195,9 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
         <MapEditor map={map} setMap={next => { setMap(next); setError('') }} position={position} select={select} confirm={confirm} />
       </fieldset>
     </TabsContent>
-    {preview && <MapDialog open preview={preview} target={target} onTarget={setTarget} onClose={() => setPreview(undefined)} />}
+    {preview && <MapDialog open onClose={() => setPreview(undefined)}>
+      <MapPage rows={preview} anchor={parseMapAnchor(target, preview)} onTarget={setTarget} />
+    </MapDialog>}
     <AlertDialog open={!!dialog} onOpenChange={open => { if (!open) setDialog(undefined) }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
