@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { APP_CATEGORIES } from '../../../../../smbot/src/admin/shared-app-categories'
-import { ChevronDown, Link2, Pencil, Share2, Trash2, CodeXml } from 'lucide-react'
+import { Ellipsis, Link2, Pencil, Share2, Trash2, CodeXml } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/reui/badge'
@@ -21,7 +21,7 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
   onEdit: () => void
   onTrash: () => void
   onPublish: () => void
-  onManage?: () => void
+  onManage: () => void
 }) {
   const manage = app.ownedByMe && !market
   const trigger = useRef<HTMLButtonElement>(null)
@@ -62,8 +62,8 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
       <Button type="button" variant="outline" size="sm" data-shared-app-open={app.id} onClick={onOpen}>{sharedAppOpenLabel()}</Button>
       {manage && <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="sm" ref={trigger} disabled={pending}>
-            编辑应用{pending ? <Spinner data-icon="inline-end" /> : <ChevronDown data-icon="inline-end" aria-hidden />}
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={`更多操作 · ${app.name}`} ref={trigger} disabled={pending}>
+            {pending ? <Spinner /> : <Ellipsis aria-hidden />}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" onCloseAutoFocus={event => {
@@ -75,13 +75,13 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
           action()
         }}>
           <DropdownMenuItem onSelect={() => { afterMenu.current = onEdit }}><Pencil />编辑信息</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { afterMenu.current = onManage }}><CodeXml />开发应用</DropdownMenuItem>
           {canShare && <DropdownMenuItem onSelect={onPublish}><Share2 />{app.published ? '关闭共享' : '开启共享'}</DropdownMenuItem>}
           {app.published && <DropdownMenuItem onSelect={() => void copyLink()}><Link2 />复制链接</DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => { afterMenu.current = onTrash }}><Trash2 />删除应用</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>}
-      {manage && app.kind === 'web' && <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onManage}><CodeXml data-icon="inline-start" />开发应用</Button>}
       {!manage && app.published && app.web && <Button type="button" size="icon-sm" variant="ghost" aria-label="复制应用链接"
         onClick={() => void copyLink()}><Link2 /></Button>}
     </CardFooter>

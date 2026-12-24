@@ -1,6 +1,7 @@
 import type { AppIconColor, AppIconPreset, WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
+import { appCategory } from './sharedAppsFlow'
 
 export type SharedAppFieldType = 'text' | 'number' | 'date' | 'select'
 export type SharedAppKind = 'form' | 'aihot' | 'web'
@@ -118,6 +119,13 @@ export const appIconUrl = (app: SharedApp, fromPackage = false) =>
 
 export function webAppVersions(id: string) {
   return api<{ app: SharedApp; versions: WebVersion[] }>('GET', `${ROOT}/${encode(id)}/versions`)
+}
+
+// 创建和暂存由同一个请求完成。不能把原应用 ID 或提交记录带到网页版本接口。
+export async function createWebDraft(source: SharedApp, pkg: WebUpload) {
+  if (!source.ownedByMe || source.kind === 'web') throw new Error('请选择本人创建的表单或资讯应用')
+  const result = await api<{ app: SharedApp }>('POST', `${ROOT}/web`, { ...pkg, category: appCategory(source) })
+  return result.app
 }
 
 export async function uploadWebApp(app: SharedApp, pkg: WebUpload) {

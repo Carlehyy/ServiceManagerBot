@@ -15,7 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AppBasicsForm } from './AppBasicsForm'
-import { downloadWebPackage, changeWebVersion, setSharedAppPublished, sharedAppsErrorMessage, uploadWebApp, webAppVersions, type SharedApp, type WebVersion } from './sharedAppsApi'
+import { createWebDraft, downloadWebPackage, changeWebVersion, setSharedAppPublished, sharedAppsErrorMessage, uploadWebApp, webAppVersions, type SharedApp, type WebVersion } from './sharedAppsApi'
 import { formatSharedAppTime } from './sharedAppsFlow'
 
 function ErrorNotice({ error, retry }: { error: string; retry?: () => void }) {
@@ -37,7 +37,7 @@ export function TemplateDialog({ close }: { close: () => void }) {
   }
   return <Dialog open onOpenChange={close}><DialogContent>
     <DialogHeader><DialogTitle>开发模板</DialogTitle>
-      <DialogDescription>下载并解压，把整个文件夹和需求交给 AI。按模板说明生成文件后，在这里上传。</DialogDescription></DialogHeader>
+      <DialogDescription>下载并解压，把整个文件夹和需求交给 AI。按模板说明生成文件后，返回应用上传。</DialogDescription></DialogHeader>
     {([
       ['html', '基础 HTML', '从工单时限计算器开始，无需安装工具。修改后上传 index.html。', FileCode2],
       ['vite', 'Vite + TypeScript', '工单分析看板，含筛选和图表。构建后上传 dist/app.zip。', Package],
@@ -68,6 +68,8 @@ export function WebUploadDialog({ app, close, preview }: {
   const [file, setFile] = useState<File | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const separate = app.kind !== 'web'
+  const [templates, setTemplates] = useState(false)
   const zip = file?.name.toLowerCase().endsWith('.zip')
   const [version, setVersion] = useState(app.web ? '' : '1.0.0')
   const [releaseNotes, setNotes] = useState('')
@@ -79,16 +81,22 @@ export function WebUploadDialog({ app, close, preview }: {
     setError('')
     try {
       const data = await fileData(file)
-      const next = await uploadWebApp(app, zip ? { format: 'zip', data } : { format: 'html', data, name: app.name, description: app.description, version, releaseNotes })
+      const suffix = ' · 网页版'
+      const name = separate ? Array.from(app.name).slice(0, 60 - suffix.length).join('') + suffix : app.name
+      const pkg = zip ? { format: 'zip' as const, data }
+        : { format: 'html' as const, data, name, description: app.description, version, releaseNotes }
+      const next = separate ? await createWebDraft(app, pkg) : await uploadWebApp(app, pkg)
       preview(next)
-      toast.success('已保存私人草稿，返回「我的应用」后可在「开发应用」中发布')
+      toast.success('已保存私人草稿，返回「我的应用」，点「… → 开发应用」发布')
     } catch (cause) { setError(sharedAppsErrorMessage(cause, '上传失败，请重试')) }
     finally { setBusy(false) }
   }
+  if (templates) return <TemplateDialog close={() => setTemplates(false)} />
   return <Dialog open onOpenChange={() => { if (!busy) close() }}>
     <DialogContent showCloseButton={!busy} className="flex flex-col overflow-hidden">
-      <DialogHeader><DialogTitle className="wrap-anywhere">上传应用 · {app.name}</DialogTitle>
-        <DialogDescription>{app.web?.draftId ? '上传成功后替换已有的私人草稿，当前发布版保持不变。' : '上传后仅自己可预览，确认可用后再发布。'}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle className="wrap-anywhere">{separate ? '开发应用' : '上传应用'} · {app.name}</DialogTitle>
+        <DialogDescription>{separate ? '上传后新建独立的私人网页应用，原应用和共享链接保持不变，历史记录不会同步。'
+          : app.web?.draftId ? '上传成功后替换已有的私人草稿，当前发布版保持不变。' : '上传后仅自己可预览，确认可用后再发布。'}</DialogDescription></DialogHeader>
       <form className="flex min-h-0 flex-col gap-4" onSubmit={event => { event.preventDefault(); void submit() }}>
         <FieldGroup className="-mx-1 min-h-0 overflow-y-auto px-1 py-1">
           <Field>
@@ -100,13 +108,18 @@ export function WebUploadDialog({ app, close, preview }: {
             }} />
             <FieldDescription>上传不超过 4 MiB 的自包含 HTML 或标准 ZIP 发布包。网页不能联网，刷新后输入会清空。</FieldDescription>
           </Field>
+          {separate && !file && <div>
+            <Button type="button" variant="outline" size="sm" onClick={() => setTemplates(true)}>
+              <Download data-icon="inline-start" />下载模板
+            </Button>
+          </div>}
           {file && !zip && <>
             <Field><FieldLabel htmlFor="web-version">版本号<RequiredMark /></FieldLabel>
               <Input id="web-version" required maxLength={32} placeholder="如 1.1.0" value={version} onChange={e => setVersion(e.target.value)} /></Field>
             <Field><FieldLabel htmlFor="web-notes">更新说明</FieldLabel>
               <Textarea id="web-notes" rows={2} maxLength={300} value={releaseNotes} onChange={e => setNotes(e.target.value)} /></Field>
           </>}
-          {zip && <FieldDescription>读取 app.json 中的版本号和更新说明，保留应用基本信息。ZIP 根目录需包含 index.html，可选 icon.png。</FieldDescription>}
+          {zip && <FieldDescription>{separate ? '网页版使用 app.json 中的名称和说明。' : '读取 app.json 中的版本号和更新说明，保留应用基本信息。'}ZIP 根目录需包含 index.html，可选 icon.png。</FieldDescription>}
         </FieldGroup>
         <ErrorNotice error={error} />
         <DialogFooter><Button type="button" variant="ghost" disabled={busy} onClick={close}>取消</Button>
@@ -197,7 +210,7 @@ export function DeveloperDialog({ id, close, preview, saved }: {
             </div>
             <p className="text-xs text-muted-foreground">{app.web
               ? '下载的是 ZIP 发布包，请另存工程源码。'
-              : '下载模板交给 AI 开发，或直接上传自包含 HTML 或 ZIP 发布包。'}</p>
+              : '可直接上传自包含 HTML 或标准 ZIP 发布包，也可下载模板交给 AI 开发。'}</p>
             {app.web && <h3 className="text-sm font-medium">版本记录</h3>}
             {details.versions.map(v => <section key={v.id} className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">

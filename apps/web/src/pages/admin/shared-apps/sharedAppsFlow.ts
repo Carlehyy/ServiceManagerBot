@@ -103,6 +103,19 @@ export function showsRecordForm(published: boolean, ownedByMe: boolean, editingR
   return published || ownedByMe || editingRecord
 }
 
+export function newFormField(app: SharedApp, current: readonly SharedAppField[]): SharedAppField {
+  const taken = new Set([...app.fields, ...current].map(field => field.id))
+  const prefix = `field_${app.revision}_`
+  let i = 1
+  while (taken.has(prefix + i)) i++
+  return { id: prefix + i, label: '', type: 'text', required: true }
+}
+
+// Older options can contain delimiters. Only split the text when the author changed it.
+export function formFieldOptions(original: string[] | undefined, text: string) {
+  return original && original.join('、') === text ? { options: original, error: '' } : parseOptions(text)
+}
+
 export function parseOptions(text: string) {
   const options = text.split(/[、,，]/).map(value => value.trim()).filter(Boolean)
   let error = ''

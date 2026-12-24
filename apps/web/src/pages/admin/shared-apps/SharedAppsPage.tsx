@@ -12,7 +12,7 @@ import { CategoryOptions } from './AppCategorySelect'
 import { EmptyState, PageHead } from '@/components/layout'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { listSharedApps, sharedAppsErrorMessage, setSharedAppPublished, updateSharedApp, type SharedApp } from './sharedAppsApi'
+import { listSharedApps, sharedAppsErrorMessage, setSharedAppPublished, type SharedApp } from './sharedAppsApi'
 import { SharedAppBuilderDialog } from './SharedAppBuilderDialog'
 import { SharedAppCard, SharedAppCardSkeleton } from './SharedAppCard'
 import { Input } from '@/components/ui/input'
@@ -29,7 +29,7 @@ const PAGE_CLASS = 'flex w-full min-w-0 flex-col gap-4'
 
 const APP_TABS = ['mine', 'market'] as const
 
-type AppDialog = { type: 'create' | 'history' | 'trash' } | { type: 'edit' | 'delete'; app: SharedApp } | { type: 'manage'; id: string }
+type AppDialog = { type: 'create' | 'history' | 'trash' } | { type: 'edit' | 'delete' | 'manage' | 'fields'; app: SharedApp }
 
 export function EmptyWebApp({ app, preview, back }: {
   app: SharedApp; preview: (app: SharedApp) => void; back: () => void
@@ -38,7 +38,7 @@ export function EmptyWebApp({ app, preview, back }: {
   const close = () => setStep(null)
   return <div className={PAGE_CLASS}>
     <PageHead title={app.name} right={<Button variant="outline" onClick={back}>返回目录</Button>} />
-    <EmptyState icon={<Blocks />} title="还没有上传应用" desc="下载模板交给 AI 开发，或上传已有的 HTML 或 ZIP。"
+    <EmptyState icon={<Blocks />} title="还没有上传应用" desc="可直接上传自包含 HTML 或标准 ZIP 发布包，也可下载模板交给 AI 开发。"
       action={<div className="flex flex-wrap justify-center gap-2">
         <Button variant="outline" onClick={() => setStep('templates')}><Download data-icon="inline-start" />下载模板</Button>
         <Button onClick={() => setStep('upload')}><Upload data-icon="inline-start" />上传应用</Button>
@@ -60,7 +60,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
     setFilters(current => ({ ...current, [tab]: { ...current[tab], ...patch } }))
   const resetFilters = () => filter({ query: '', category: 'all' })
   const [draft, setDraft] = useState(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('draft'))
-  const manage = (id: string) => setDialog({ type: 'manage', id })
+  const manage = (app: SharedApp) => { if (mine && app.ownedByMe) setDialog({ type: 'manage', app }) }
   const close = () => setDialog(null)
   const [apps, setApps] = useState<SharedApp[]>([])
   const [canRestore, setCanRestore] = useState(false)
@@ -68,10 +68,6 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
   const [loadError, setLoadError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : sharedAppIdFromSearch(window.location.search))
-  const [builderOpen, setBuilderOpen] = useState(false)
-  const [editing, setEditing] = useState<SharedApp | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [builderError, setBuilderError] = useState('')
   const [pendingAppId, setPendingAppId] = useState<string | null>(null)
   const operationLock = useRef(false)
   const setSelectedFromUrl = useCallback((id: string | null, mode: 'push' | 'replace', preview: string | null = null) => {
@@ -139,13 +135,6 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
 
   const visible = selectedId ? apps.find(app => app.id === selectedId) ?? null : null
   const openCreate = () => setDialog({ type: 'create' })
-  const openEdit = () => {
-    if (!visible?.ownedByMe) return
-    setEditing(visible)
-    setBuilderError('')
-    setBuilderOpen(true)
-  }
-
   const openApp = useCallback((app: SharedApp) => {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
     setSelectedFromUrl(app.id, 'push')
@@ -166,22 +155,6 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
     setRefreshing(false)
     setLoading(false)
     setLoadError('')
-  }
-
-  const saveApp = async (input: Pick<SharedApp, 'kind' | 'name' | 'description' | 'fields'>) => {
-    if (!editing || operationLock.current) return
-    operationLock.current = true
-    setSaving(true)
-    setBuilderError('')
-    try {
-      const next = await updateSharedApp({ ...editing, ...input, kind: editing.kind })
-      cancelCatalogLoad()
-      setApps(current => sortSharedApps([next, ...current.filter(app => app.id !== next.id)]))
-      setBuilderOpen(false)
-      setEditing(null)
-      toast.success('应用修改已保存')
-    } catch (error) { setBuilderError(sharedAppsErrorMessage(error, '保存失败，请重试')) }
-    finally { operationLock.current = false; setSaving(false) }
   }
 
   const changeCard = async (app: SharedApp) => {
@@ -229,10 +202,19 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
   }
   if (visible?.kind === 'web') return <WebAppRunner key={visible.id + (draft ?? '')} id={visible.id} draft={draft} onBack={closeApp} onTitle={onWebTitle} />
 
+  const developing = mine && dialog?.type === 'manage' && dialog.app.ownedByMe ? dialog.app : null
+  const developer = developing && (developing.kind === 'web'
+    ? <DeveloperDialog id={developing.id} close={close} preview={preview} saved={saveCatalogApp} />
+    : <WebUploadDialog key={developing.id} app={developing} close={close}
+        preview={next => { resetFilters(); preview(next) }} />)
+
   if (visible) return <>
-    <SharedAppDetail key={visible.id} app={visible} onBack={closeApp} onEdit={mine ? openEdit : undefined} onPublishChange={app => changeCard(app)} onRefreshApp={refreshSelectedApp} />
-    <SharedAppBuilderDialog open={builderOpen} busy={saving} error={builderError} app={editing}
-      onOpenChange={setBuilderOpen} onSave={saveApp} returnFocusTo={() => document.querySelector('[data-shared-app-edit]')} />
+    <SharedAppDetail key={visible.id} app={visible} onBack={closeApp} onEdit={mine && visible.ownedByMe
+      ? () => setDialog({ type: visible.kind === 'form' ? 'fields' : 'manage', app: visible }) : undefined}
+      onPublishChange={app => changeCard(app)} onRefreshApp={refreshSelectedApp} />
+    {mine && visible.ownedByMe && visible.kind === 'form' && dialog?.type === 'fields' && dialog.app.id === visible.id &&
+      <SharedAppBuilderDialog key={visible.id} app={dialog.app} close={close} saved={saveCatalogApp} />}
+    {developer}
   </>
 
   const content = <>
@@ -252,7 +234,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
         : <div className={APP_GRID_CLASS}>
           {matches.map(app => <SharedAppCard key={app.id} app={app} market={!mine} pending={pendingAppId === app.id}
             onOpen={() => openApp(app)} onEdit={() => setDialog({ type: 'edit', app })}
-            onTrash={() => setDialog({ type: 'delete', app })} onManage={() => manage(app.id)} onPublish={() => void changeCard(app)} />)}
+            onTrash={() => setDialog({ type: 'delete', app })} onManage={() => manage(app)} onPublish={() => void changeCard(app)} />)}
         </div>)}
   </>
   return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
@@ -320,6 +302,6 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
           openApp(app)
         } else if (!filterCatalog([app], query, category).length) resetFilters()
       }} />}
-    {dialog?.type === 'manage' && <DeveloperDialog id={dialog.id} close={close} preview={preview} saved={saveCatalogApp} />}
+    {developer}
   </div>
 }

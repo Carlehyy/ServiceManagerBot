@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  deleteSharedApp, changeAppTrash, listTrashedApps, createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
+  createWebDraft, deleteSharedApp, changeAppTrash, listTrashedApps, createSharedApp, deleteSharedAppRecord, downloadWebPackage, saveAppBasics, listSharedAppRecords, listSharedApps,
   setSharedAppPublished, sharedAppsErrorMessage, submitSharedAppRecord, updateSharedApp,
   updateSharedAppRecord, type SharedApp,
 } from './sharedAppsApi'
@@ -35,6 +35,18 @@ describe('轻量应用 API 契约', () => {
       ['POST', url, { action: 'restore', revision: 4 }],
       ['POST', url, { action: 'purge', revision: 4 }],
     ])
+  })
+
+  it('历史应用上传独立网页草稿，只调用新建接口，失败时不改写原应用', async () => {
+    const pkg = { format: 'zip' as const, data: 'ZmlsZQ==' }
+    const source = { ...app, category: 'ops' as const }
+    const draft = { ...app, id: 'new-id', kind: 'web', published: false }
+    mockedApi.mockResolvedValueOnce({ app: draft }).mockRejectedValueOnce(new Error('文件无效'))
+    await expect(createWebDraft(source, pkg)).resolves.toEqual(draft)
+    await expect(createWebDraft(source, pkg)).rejects.toThrow('文件无效')
+    expect(mockedApi.mock.calls).toEqual(Array(2).fill(['POST', '/api/admin/shared-apps/web', { ...pkg, category: 'ops' }]))
+    await expect(createWebDraft({ ...source, ownedByMe: false }, pkg)).rejects.toThrow()
+    expect(mockedApi).toHaveBeenCalledTimes(2)
   })
 
   it('新建网页无需文件，修改信息需修订号，下载必须指定应用和版本', async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi'
 import {
-  parseOptions, displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
+  newFormField, formFieldOptions, parseOptions, displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
   sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppSearch, sharedAppStatusLabel,
   showsRecordForm, sortSharedApps, visibleSharedApps, filterCatalog,
 } from './sharedAppsFlow'
@@ -13,6 +13,25 @@ const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
 const app = (patch: Partial<SharedApp> = {}): SharedApp => ({
   id: 'app-1', kind: 'form', name: '交接事项', description: '', fields: [field()], published: true,
   revision: 1, ownedByMe: false, owner: { displayName: '创建成员' }, hasMyRecord: false, createdAt: 1, updatedAt: 1, ...patch,
+})
+
+describe('历史表单开发', () => {
+  it('删除中间字段再追加时，保留原字段标识且不复用已删除或刚添加的标识', () => {
+    const original = [field(), field({ id: 'field_1_1' }), field({ id: 'field_3' })]
+    const source = app({ fields: original })
+    const remaining = [original[0]!, original[2]!]
+    const first = newFormField(source, remaining)
+    const second = newFormField(source, [...remaining, first])
+    expect(remaining.map(item => item.id)).toEqual(['field_1', 'field_3'])
+    expect(new Set([...original, first, second].map(item => item.id)).size).toBe(5)
+  })
+
+  it('未修改的历史选项保留原分隔，修改后仍需验证选项', () => {
+    const options = ['北京、上海', '其他']
+    expect(formFieldOptions(options, '北京、上海、其他').options).toEqual(options)
+    expect(formFieldOptions(options, '北京、北京').error).toBeTruthy()
+    expect(formFieldOptions(undefined, '北京,上海').options).toEqual(['北京', '上海'])
+  })
 })
 
 describe('轻量应用地址状态', () => {

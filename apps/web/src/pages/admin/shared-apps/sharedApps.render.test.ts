@@ -38,14 +38,14 @@ describe('轻量应用页面静态渲染', () => {
 
   it('轻量应用以卡片展示状态、摘要和操作按钮', () => {
     const card = (patch: Partial<SharedApp> = {}) => renderToStaticMarkup(createElement(SharedAppCard, {
-      app: app(patch), pending: false, onTrash() {}, onOpen: () => {}, onPublish: () => {}, onEdit: () => {},
+      app: app(patch), pending: false, onManage() {}, onTrash() {}, onOpen: () => {}, onPublish: () => {}, onEdit: () => {},
     }))
     const owner = card({ ownedByMe: true, hasMyRecord: true })
     expect(owner).toContain('data-slot="card"')
     expect(owner).toContain('进入应用')
     expect(owner).toContain('已共享')
     expect(owner).toContain('更新于')
-    expect(owner).toContain('编辑应用')
+    expect(owner).toContain('更多操作')
     expect(owner).not.toMatch(/个字段|已提交|未提交/)
     expect(owner).toContain('表单 / 清单')
 
@@ -56,7 +56,7 @@ describe('轻量应用页面静态渲染', () => {
 
     const privateApp = card({ published: false, ownedByMe: true })
     expect(privateApp).toContain('私人')
-    expect(privateApp).toContain('编辑应用')
+    expect(privateApp).toContain('更多操作')
     expect(privateApp).not.toMatch(/个字段|已提交|未提交/)
     expect(privateApp).not.toContain('复制应用链接')
 
@@ -74,6 +74,22 @@ describe('轻量应用页面静态渲染', () => {
     expect(hotTopics).not.toContain('未提交')
   })
 
+  it.each(['form', 'aihot', 'web'] as const)('%s 作者卡片只显示进入应用和更多操作，市场和非作者无管理入口', kind => {
+    const render = (ownedByMe: boolean, market: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
+      app: app({ kind, ownedByMe, ...(kind === 'form' ? {} : { fields: [] }) }), market,
+      pending: false, onOpen() {}, onEdit() {}, onTrash() {}, onPublish() {}, onManage() {},
+    })).split('data-slot="card-footer"')[1]!
+    const footer = render(true, false)
+    expect(footer.match(/<button\b/g)).toHaveLength(2)
+    expect(footer).toMatch(/进入应用.*aria-label="更多操作 · 团队交接事项"/)
+    expect(footer).toContain('aria-haspopup="menu"')
+    expect(footer).not.toMatch(/编辑应用|开发应用|删除应用/)
+    for (const html of [render(true, true), render(false, false), render(false, true)]) {
+      expect(html).toContain('进入应用')
+      expect(html).not.toMatch(/更多操作|编辑应用|开发应用/)
+    }
+  })
+
   it('图标配色选项与服务端可保存的颜色一致', () => {
     const html = renderToStaticMarkup(createElement(AppIconPicker, {
       app: null, value: undefined, color: undefined, busy: false, onChange() {}, setBusy() {},
@@ -87,7 +103,7 @@ describe('轻量应用页面静态渲染', () => {
       web: { id: 'public', version: '1.0', hasIcon: true } })
     for (const market of [true, false]) {
       const html = renderToStaticMarkup(createElement(SharedAppCard, {
-        app: item, market, pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {},
+        app: item, market, pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {}, onManage() {},
       }))
       expect(html).toContain('lucide-calculator')
       expect(html).toContain('data-swatch="teal"')
@@ -98,13 +114,13 @@ describe('轻量应用页面静态渲染', () => {
   it('创建者和团队成员看到不同的操作入口', () => {
     const owner = detail({ ownedByMe: true })
     expect(owner).toContain('返回应用')
-    expect(owner).toContain('编辑应用')
+    expect(owner).toContain('编辑表单字段')
     expect(owner).toContain('提交记录')
     expect(owner).toContain('共享人：创建成员')
 
     const member = detail()
     expect(member).toContain('返回应用')
-    expect(member).not.toContain('编辑应用')
+    expect(member).not.toContain('编辑表单字段')
     expect(member).not.toContain('关闭共享')
     expect(member).toContain('提交记录')
 
@@ -121,7 +137,7 @@ describe('轻量应用页面静态渲染', () => {
     expect(html).toContain('来自 AI Hot 官方开放接口')
     expect(html).toContain('正在加载热点话题')
     expect(html).toContain('返回应用')
-    expect(html).toContain('编辑应用')
+    expect(html).toContain('开发应用')
     expect(html).not.toContain('提交记录')
     expect(html).not.toContain('团队记录')
   })
@@ -148,10 +164,10 @@ describe('上传的网页应用', () => {
   it('同一张卡片只有作者能管理版本，成员可以复制稳定链接', () => {
     const web = { id: 'current', version: '1.0.2', hasIcon: false }
     const card = (ownedByMe: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
-      app: app({ kind: 'web', fields: [], web, ownedByMe }), pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {},
+      app: app({ kind: 'web', fields: [], web, ownedByMe }), pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {}, onManage() {},
     }))
-    expect(card(true)).toContain('开发应用')
-    expect(card(false)).not.toContain('开发应用')
+    expect(card(true)).toContain('更多操作')
+    expect(card(false)).not.toContain('更多操作')
     expect(card(false)).toContain('1.0.2')
     expect(card(false)).toContain('复制应用链接')
     expect(card(false)).not.toContain('已提交')
@@ -176,7 +192,7 @@ describe('上传的网页应用', () => {
     const mine = card(false)
     const [beforeFooter, footer] = mine.split('data-slot="card-footer"')
     expect(beforeFooter).not.toMatch(/更多操作|编辑应用/)
-    expect(footer).toMatch(/进入应用.*编辑应用.*开发应用/)
+    expect(footer).toMatch(/进入应用.*更多操作/)
     expect(mine).toContain('有草稿')
     expect(mine).toContain('运维')
     expect(mine).not.toContain('combobox')

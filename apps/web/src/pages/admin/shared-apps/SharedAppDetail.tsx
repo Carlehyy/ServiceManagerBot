@@ -174,7 +174,7 @@ function SharedAppFormDetail({ app, onBack, onEdit, onPublishChange, onRefreshAp
     <PageHead eyebrow={sharedAppOwnerLabel(app)} title={app.name} desc={archivedForContributor ? undefined : app.description || (app.published ? '团队成员可以在这里共同提交和查看记录' : '自己使用的小工具；开启共享后团队成员可以查看和提交记录')} right={
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" onClick={onBack}><ArrowLeft data-icon="inline-start" />返回应用</Button>
-        {app.ownedByMe && onEdit && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑应用</Button>}
+        {app.ownedByMe && onEdit && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑表单字段</Button>}
         {app.ownedByMe && onEdit && <Button type="button" variant={app.published ? 'outline' : 'default'} onClick={() => void onPublishChange(app, !app.published)}>
           {app.published ? '关闭共享' : '开启共享'}
         </Button>}
@@ -259,7 +259,7 @@ function SharedAppHotTopicsDetail({ app, onBack, onEdit, onPublishChange }: Omit
     <PageHead eyebrow={sharedAppOwnerLabel(app)} title={app.name} desc={app.description || (app.published ? '团队成员可以在这里查看 AI Hot 热点资讯' : '自己使用的热点资讯页；开启共享后团队成员可以查看')} right={
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" onClick={onBack}><ArrowLeft data-icon="inline-start" />返回应用</Button>
-        {app.ownedByMe && onEdit && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>编辑应用</Button>}
+        {app.ownedByMe && onEdit && <Button type="button" variant="outline" data-shared-app-edit onClick={onEdit}>开发应用</Button>}
         {app.ownedByMe && onEdit && <Button type="button" variant={app.published ? 'outline' : 'default'} onClick={() => void onPublishChange(app, !app.published)}>
           {app.published ? '关闭共享' : '开启共享'}
         </Button>}
