@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "targets": {
+    "ticketing": {
+      "label": "工单系统",
+      "aliases": [
+        "工单",
+        "服务单"
+      ],
+      "baseUrl": "https://tickets.example.invalid/api/v1",
+      "network": "public",
+      "auth": {
+        "scheme": "bearer"
+      },
+      "identity": {
+        "path": "/me",
+        "subject": "/data/employeeId",
+        "match": "memberUsername",
+        "tenant": "/data/tenant",
+        "expectedTenant": "test-team",
+        "permissions": "/data/permissions"
+      },
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/tickets/{ticket}",
+          "effect": "read",
+          "pathParams": {
+            "ticket": "identifier"
+          },
+          "query": [
+            "lang"
+          ],
+          "outputs": [
+            "/data/number",
+            "/data/status",
+            "/data/summary"
+          ],
+          "success": [
+            200
+          ],
+          "owner": "/data/owner",
+          "permission": "read",
+          "marker": {
+            "path": "/ok",
+            "equals": true
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/tickets/{ticket}/comments",
+          "effect": "write",
+          "pathParams": {
+            "ticket": "identifier"
+          },
+          "body": [
+            "/content"
+          ],
+          "outputs": [
+            "/data/commentId"
+          ],
+          "success": [
+            201
+          ],
+          "owner": "/data/owner",
+          "permission": "write",
+          "marker": {
+            "path": "/ok",
+            "equals": true
+          },
+          "idempotency": true
+        }
+      ]
+    },
+    "followup": {
+      "label": "回访系统",
+      "aliases": [
+        "回访",
+        "访客记录"
+      ],
+      "baseUrl": "https://visits.example.invalid/api",
+      "network": "public",
+      "auth": {
+        "scheme": "apiKey",
+        "header": "X-API-Key"
+      },
+      "identity": {
+        "path": "/profile",
+        "subject": "/principal/id",
+        "tenant": "/principal/tenant",
+        "expectedTenant": "test-team",
+        "match": "directory",
+        "directory": [
+          {
+            "username": "synthetic-member",
+            "createdAt": "synthetic-created",
+            "subject": "visit-A"
+          }
+        ]
+      },
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/visits",
+          "effect": "read",
+          "query": [
+            "limit",
+            "completed"
+          ],
+          "items": "/result/items",
+          "owner": "/owner",
+          "outputs": [
+            "/date",
+            "/status"
+          ],
+          "success": [
+            200
+          ]
+        }
+      ]
+    }
+  }
+}

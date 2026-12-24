@@ -154,7 +154,29 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     batch && result && last.content.startsWith("{") && !JSON.parse(last.content).preview
       ? JSON.parse(last.content)
       : undefined
-  const step =
+  const plugin = () => {
+    const context = messages.find((m: {role:string})=>m.role==="user").content
+    if (text==="查看插件技能") return String(context).split("技能说明：")[1] ?? "未加载插件技能"
+    if(/GitHub|Issue|拉取请求|私库|PR/i.test(text)){
+      if(result)return last.content.startsWith("已加入预览")?"请确认":"查询结果："+last.content
+      const number=Number(text.match(/\d+/)?.[0]??1)
+      const title=text.match(/标题是「([^」]+)」/)?.[1]
+      const body=text.match(/(?:原文|正文)是「([^」]+)」/)?.[1]
+      const suffix=title?"create_issue":body?"add_issue_comment":/PR|拉取请求/.test(text)?"list_pull_requests":/列出.*Issue/.test(text)?"list_issues":/私库/.test(text)?"list_repositories":"get_issue"
+      const tool=tools?.find((t:{function:{name:string}})=>t.function.name.endsWith("__"+suffix))
+      if(!tool)return "本轮未提供此插件工具"
+      return {name:tool.function.name,args:title?{title,body}:body?{number,body}:suffix==="get_issue"?{number}:{}}
+    }
+    const action=text.match(/^(保存笔记|读取笔记|小鲁班发送)：([^：]+)(?:：(.+))?$/)
+    if(!action)return
+    if(result)return last.content.startsWith("已加入预览") ? "请确认" : "笔记查询结果：" + last.content
+    const [,kind,title,body]=action
+    const suffix=kind==="保存笔记"?"save":kind==="读取笔记"?"read":"send_welink_message"
+    const tool=tools?.find((t:{function:{name:string}})=>t.function.name.endsWith("__"+suffix))
+    if(!tool)return "本轮未提供此插件工具"
+    return {name:tool.function.name,args:kind==="小鲁班发送"?{text:title}:{title,text:body}}
+  }
+  const step = plugin() ?? (
     text === "创建联动验收项目，添加任务、更新进度并复核"
       ? followProject(messages.filter((m: { role: string }) => m.role === "tool"))
       : batch && !result
@@ -168,6 +190,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
                 messages.find((m: { role: string }) => m.role === "user").content,
                 result ? last.content : undefined,
               )
+  )
   const delta =
     typeof step === "string"
       ? { role: "assistant", content: step }

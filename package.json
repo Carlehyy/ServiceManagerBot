@@ -10,6 +10,10 @@
     "node": ">=22"
   },
   "scripts": {
+    "plugin:validate": "tsx scripts/plugin-tools.ts validate",
+    "plugin:pack": "tsx scripts/plugin-tools.ts pack",
+    "plugin:preview": "tsx scripts/plugin-tools.ts preview",
+    "plugin:schema": "tsx scripts/plugin-tools.ts schema",
     "dev": "tsx watch apps/smbot/src/index.ts",
     "preview:assistant": "tsx apps/smbot/tests/fixtures/acp-preview.ts --assistant",
     "dev:web": "vite",
@@ -58,6 +62,7 @@
     "diff": "^8.0.4",
     "fastify": "^5.12.8",
     "fflate": "^0.8.3",
+    "ipaddr.js": "^2.5.0",
     "jose": "^6.3.1",
     "mqtt": "^5.18.1",
     "papaparse": "5.5.3",

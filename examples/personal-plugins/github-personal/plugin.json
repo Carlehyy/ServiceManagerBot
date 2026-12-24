@@ -1,0 +1,342 @@
+{
+  "schemaVersion": 2,
+  "id": "github-personal",
+  "name": "GitHub 私有仓库",
+  "version": "1.0.0",
+  "kind": "http-skill",
+  "description": "查询个人私库、Issue 和 PR，确认后创建 Issue 或评论。",
+  "target": "github",
+  "auth": {
+    "scheme": "bearer",
+    "field": "access_token"
+  },
+  "fields": [
+    {
+      "key": "access_token",
+      "type": "secret",
+      "label": "个人细粒度访问令牌",
+      "required": true
+    },
+    {
+      "key": "repository",
+      "type": "string",
+      "label": "默认私有仓库",
+      "required": true,
+      "maxLength": 100
+    },
+    {
+      "key": "limit",
+      "type": "integer",
+      "label": "每页条数",
+      "required": true,
+      "min": 1,
+      "max": 10,
+      "default": 5
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_repositories",
+      "description": "列出本人获准的 GitHub 私有仓库",
+      "effect": "read",
+      "inputs": [
+        {
+          "key": "page",
+          "type": "integer",
+          "label": "页码",
+          "required": false,
+          "min": 1,
+          "max": 1000
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/user/repos",
+        "query": {
+          "page": {
+            "arg": "page"
+          },
+          "per_page": {
+            "config": "limit"
+          },
+          "affiliation": {
+            "const": "owner"
+          },
+          "visibility": {
+            "const": "private"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "name": "/name",
+          "archived": "/archived",
+          "updated": "/updated_at"
+        },
+        "items": "$",
+        "limitField": "limit"
+      }
+    },
+    {
+      "name": "list_issues",
+      "description": "按状态列出当前私库的 Issue，排除 PR",
+      "effect": "read",
+      "inputs": [
+        {
+          "key": "state",
+          "type": "select",
+          "label": "状态",
+          "required": false,
+          "options": [
+            "open",
+            "closed",
+            "all"
+          ]
+        },
+        {
+          "key": "page",
+          "type": "integer",
+          "label": "页码",
+          "required": false,
+          "min": 1,
+          "max": 1000
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/repos/{login}/{repo}/issues",
+        "pathParams": {
+          "login": {
+            "resource": "login"
+          },
+          "repo": {
+            "resource": "repo"
+          }
+        },
+        "query": {
+          "page": {
+            "arg": "page"
+          },
+          "per_page": {
+            "config": "limit"
+          },
+          "state": {
+            "arg": "state"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "number": "/number",
+          "title": "/title",
+          "state": "/state",
+          "updated": "/updated_at"
+        },
+        "items": "$",
+        "limitField": "limit"
+      }
+    },
+    {
+      "name": "list_pull_requests",
+      "description": "按状态列出当前私库的 PR（拉取请求）",
+      "effect": "read",
+      "inputs": [
+        {
+          "key": "state",
+          "type": "select",
+          "label": "状态",
+          "required": false,
+          "options": [
+            "open",
+            "closed",
+            "all"
+          ]
+        },
+        {
+          "key": "page",
+          "type": "integer",
+          "label": "页码",
+          "required": false,
+          "min": 1,
+          "max": 1000
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/repos/{login}/{repo}/pulls",
+        "pathParams": {
+          "login": {
+            "resource": "login"
+          },
+          "repo": {
+            "resource": "repo"
+          }
+        },
+        "query": {
+          "page": {
+            "arg": "page"
+          },
+          "per_page": {
+            "config": "limit"
+          },
+          "state": {
+            "arg": "state"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "number": "/number",
+          "title": "/title",
+          "state": "/state",
+          "updated": "/updated_at"
+        },
+        "items": "$",
+        "limitField": "limit"
+      }
+    },
+    {
+      "name": "get_issue",
+      "description": "按编号查询当前私库内的 Issue 标题、状态和正文",
+      "effect": "read",
+      "inputs": [
+        {
+          "key": "number",
+          "type": "integer",
+          "label": "Issue 编号",
+          "required": true,
+          "min": 1,
+          "max": 2147483647
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/repos/{login}/{repo}/issues/{number}",
+        "pathParams": {
+          "login": {
+            "resource": "login"
+          },
+          "repo": {
+            "resource": "repo"
+          },
+          "number": {
+            "arg": "number"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "number": "/number",
+          "title": "/title",
+          "state": "/state",
+          "body": "/body"
+        },
+        "nullable": [
+          "/body"
+        ]
+      }
+    },
+    {
+      "name": "create_issue",
+      "description": "在当前私库新建一条 Issue，分别填写标题和正文",
+      "effect": "write",
+      "inputs": [
+        {
+          "key": "title",
+          "type": "string",
+          "label": "标题",
+          "required": true,
+          "maxLength": 256,
+          "literalRole": "title"
+        },
+        {
+          "key": "body",
+          "type": "textarea",
+          "label": "正文",
+          "required": false,
+          "maxLength": 2048,
+          "literalRole": "body"
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/repos/{login}/{repo}/issues",
+        "pathParams": {
+          "login": {
+            "resource": "login"
+          },
+          "repo": {
+            "resource": "repo"
+          }
+        },
+        "body": {
+          "title": {
+            "arg": "title"
+          },
+          "body": {
+            "arg": "body"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "number": "/number"
+        }
+      }
+    },
+    {
+      "name": "add_issue_comment",
+      "description": "按原文为指定 Issue 追加一条评论",
+      "effect": "write",
+      "inputs": [
+        {
+          "key": "number",
+          "type": "integer",
+          "label": "Issue 编号",
+          "required": true,
+          "min": 1,
+          "max": 2147483647
+        },
+        {
+          "key": "body",
+          "type": "textarea",
+          "label": "评论原文",
+          "required": true,
+          "maxLength": 2048,
+          "verbatim": true
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/repos/{login}/{repo}/issues/{number}/comments",
+        "pathParams": {
+          "login": {
+            "resource": "login"
+          },
+          "repo": {
+            "resource": "repo"
+          },
+          "number": {
+            "arg": "number"
+          }
+        },
+        "body": {
+          "body": {
+            "arg": "body"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "commentId": "/id"
+        }
+      }
+    }
+  ],
+  "skill": {
+    "file": "SKILL.md",
+    "requires": [
+      "get_issue"
+    ]
+  }
+}

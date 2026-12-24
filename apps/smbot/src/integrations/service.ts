@@ -227,6 +227,16 @@ export class XiaolubanService {
     return this.dispatch(account, id, value, recipient)
   }
 
+  assistantConnection(account: IntegrationAccount) {
+    const live = this.liveAccount(account)
+    return { generation: this.currentGeneration(live.id), ready: !!this.opts.upstream }
+  }
+
+  sendConfirmed(account: IntegrationAccount, generation: string, requestId: string, text: string, recipient: string) {
+    if (this.assistantConnection(account).generation !== generation) throw integrationError("integration_not_configured")
+    return this.dispatch(account, normalizeIntegrationRequestId(requestId), validateIntegrationText(text), recipient)
+  }
+
   private async dispatch(account: IntegrationAccount, requestId: string, text: string, recipient: string): Promise<IntegrationSendResult> {
     const live = this.liveAccount(account)
     // 收件人是请求级的，这里是所有发送的唯一入口：登记之前先拒绝不合规的收件人（不留痕迹，同一 request_id 改正后可以重试）。

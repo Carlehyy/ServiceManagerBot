@@ -26,16 +26,15 @@ import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Alert, AlertDescription } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 
+import { requestId } from '@/lib/request-id'
+import { PluginCall, Receipt, type Call } from './plugin-call'
+
 const url = '/api/personal-assistant'
-function requestId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6]! & 15) | 64
-  bytes[8] = (bytes[8]! & 63) | 128
-  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
-}
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
+type Status = { pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 type Space = {
+  plugins?:{id:string;name:string}[]
+  pluginCalls?:Call[]
   assistantName: string
   revision: number
   main?: string
@@ -114,7 +113,16 @@ export function usePersonalAssistant(member?: Member) {
   const [mode, setMode] = useState<WindowMode | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const origin = useRef<DOMRect | undefined>(undefined)
-  const close = useCallback(() => setMode(null), [])
+  const [linkedRoom,setLinkedRoom]=useState<string>()
+  useEffect(()=>{
+    const openRoom=(e:Event)=>{
+      const {username,room}=(e as CustomEvent).detail
+      if(username===member?.username&&room){setLinkedRoom(room);setMode('floating')}
+    }
+    window.addEventListener('smbot:plugin-room',openRoom)
+    return ()=>window.removeEventListener('smbot:plugin-room',openRoom)
+  },[member?.username])
+  const close = useCallback(() => {setLinkedRoom(undefined);setMode(null)}, [])
   const opened = mode !== null
   useEffect(() => {
     if (!username) return
@@ -172,12 +180,13 @@ export function usePersonalAssistant(member?: Member) {
   return {
     launcher: <AssistantLauncher name={assistantName} activity={status?.activity ?? null} retry={() => setRetry(n => n + 1)}
       compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
-    dialog: <AssistantDialog {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
+    dialog: <AssistantDialog linkedRoom={linkedRoom} {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
       assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
   }
 }
 
 type WorkspaceProps = Member & {
+  linkedRoom?:string
   origin: LaunchOrigin
   assistantName: string; setAssistantName: (value: string) => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
@@ -216,7 +225,7 @@ function Processing({ status }: { status: Observation | null }) {
   </div>
 }
 
-function Workspace({ username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
+function Workspace({ linkedRoom, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -238,6 +247,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
   const start = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const sending = useRef<string | undefined>(undefined)
+  const [plugin,setPlugin]=useState('')
   const [readOnly, setReadOnly] = useState(false)
   const [earlier, setEarlier] = useState<{ index: number; messages: AssistantMessage[] }>()
   const running = task === 'send' || !!space?.run
@@ -248,6 +258,15 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
     ...suggestions,
   ]
   const current = space?.rooms.find(r => r.id === room)
+  const [clock,setClock]=useState(()=>new Date().getTime())
+  useEffect(()=>{
+    if(!current?.pending)return
+    const timer=setInterval(()=>setClock(new Date().getTime()),1000)
+    return ()=>clearInterval(timer)
+  },[current?.pending])
+  const pendingCall=space?.pluginCalls?.find(c=>c.room===current?.id&&c.requestId===current?.messages.at(-1)?.requestId&&c.effect==='write')
+  const invalidPlan=pendingCall&&(pendingCall.status!=='pending'||pendingCall.time+600000<=clock)
+
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -257,7 +276,9 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
         if ('requiresPhrase' in next) return setLegacy(true)
         setEarlier(undefined)
         setSpace(next)
-        setRoom(next.run ? next.run.room : next.main)
+        const match=linkedRoom&&next.rooms.find(r=>r.id===linkedRoom)
+        if(linkedRoom&&!match)setError('关联对话不可用')
+        setRoom(next.run ? next.run.room : match?match.id:next.main)
       })
       .catch(e => {
         if (!signal.aborted) setError(e instanceof ApiError ? e.message : '无法读取空间，请关闭后重试')
@@ -341,7 +362,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
       }
       if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
       if (action === 'send' || action === 'forget') setEarlier(undefined)
-      if (action === 'send') { setDraft(''); setFile('') }
+      if (action === 'send') { setPlugin(''); setDraft(''); setFile('') }
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
       if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
     } catch (e) {
@@ -366,6 +387,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
   }
   function select(id?: string) {
     setEarlier(undefined)
+    setPlugin('')
     setRoom(id)
     setDraft('')
     setFile('')
@@ -380,7 +402,7 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
     if (!space?.model || busy || !draft.trim()) return
     setEarlier(undefined)
     sending.current = requestId()
-    void submit('send', { requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    void submit('send', { installationId:!file&&plugin||undefined,requestId: sending.current, readOnly, text: draft, room: current?.id, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   const header = <div className="assistant-window-heading flex shrink-0 items-center gap-1" data-minimized={minimized}>
@@ -564,21 +586,32 @@ function Workspace({ username, displayName, assistantName, setAssistantName, mod
                   <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
                   {m.executor.shared && <Badge variant="outline">共享</Badge>}
                 </div>}
+                {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
                 <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+                {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                 {m.fallbackLabel && <span className="text-xs wrap-anywhere text-muted-foreground">本轮已切换至 {m.fallbackLabel}</span>}
               </Bubble>
             </Message>)}
             {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
-              <Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>
+              {invalidPlan?<span>确认已失效，请重新发起。</span>:<Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>}
               <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
             </div>}
             {running && (space.run?.text || draft) ? <Message align="end">
               <Bubble variant="default" align="end"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
             </Message> : null}
+            {running&&status?.pluginCalls?.map(c=><PluginCall key={c.id} row={c}/>)}
             {running && <Processing status={status} />}
             <div ref={end} />
           </div>
           <div className="flex shrink-0 flex-col gap-2">
+            {!file&&!!space.plugins?.length&&<div className="flex min-w-0 flex-wrap gap-2">
+              {plugin?<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={()=>setPlugin('')}>@ {space.plugins.find(i=>i.id===plugin)?.name??'插件已失效'}<X data-icon="inline-end"/></Button>:
+              <Select disabled={busy} value="" onValueChange={v=>{if(v){setPlugin(v);setDraft(d=>d.replace(/@$/u,''));composer.current?.focus()}}}>
+                <SelectTrigger aria-label="指定插件" size="sm"><SelectValue placeholder="@ 插件"/></SelectTrigger>
+                <SelectContent>{space.plugins.map(p=><SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+              </Select>}
+              {!plugin&&draft.endsWith('@')&&space.plugins.map(p=><Button size="sm" disabled={busy} key={p.id} variant="outline" onClick={()=>{setDraft(d=>d.slice(0,-1));setPlugin(p.id);composer.current?.focus()}}>{p.name}</Button>)}
+            </div>}
             {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
             <InputGroup className="bg-card">
               <InputGroupTextarea ref={composer} aria-label="消息" placeholder={`向${assistantName || '超级助理'}提问…`} value={running ? '' : draft}

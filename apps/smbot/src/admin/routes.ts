@@ -785,6 +785,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const p = source === "tool-audit" ? auditPath(deps.baseDir) : path.join(deps.baseDir, rel)
     assertInside(deps.baseDir, p)
     const n = Math.min(MAX_LOG_LINES, Math.max(1, Number(q.lines) || 200))
+    if (source === "admin-audit") return { ok: true, source, path: p, lines: readAdminAudit(deps.baseDir, n).map(row => JSON.stringify(row)) }
     if (!existsSync(p)) return { ok: true, source, path: p, lines: [] }
     const text = readFileSync(p, "utf8")
     const lines = text.split(/\r?\n/).filter((x) => x.length > 0).slice(-n)

@@ -415,6 +415,13 @@ export class AuthService {
     return names
   }
 
+  /** 仅供个人插件的服务端归属和授权检查使用。 */
+  pluginIdentity(id: number) {
+    const row = this.users().find(user => user.id === id)
+    if (!row?.enabled || row.role !== "user" || row.mustChangePassword) return null
+    return { id, owner: JSON.stringify([row.username, row.createdAt]), credentialsVersion: row.credentialsVersion }
+  }
+
   /** 专用凭据签发与调用时实时重查；不返回密码哈希或任何会话信息。 */
   activeCredentialStamp(userId: number): { id: number; credentialsVersion: number } | null {
     const row = this.users().find((user) => user.id === userId)

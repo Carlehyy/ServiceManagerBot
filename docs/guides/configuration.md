@@ -97,6 +97,14 @@
 
 接口要求完成首次改密的普通成员会话，拒绝管理员和 Bearer。每个账号最多 100 个服务，单个服务最多 32 个模型。共享模式保存到 `data/model-config/`，隔离模式保存到 `data/smbot-dev/model-config/`。每个账号一份加密文档，独立主密钥在同目录的 `master.key`，请整体备份。Windows 使用 DPAPI CurrentUser 保护主密钥，非 Windows 为权限 0600 的密钥文件。Windows 验证时在隔离目录用合成密钥保存一条配置，以同一系统账号重启，确认仍能编辑、密钥不回显，再清除并删除。回退旧程序无需迁移数据，保留目录供恢复。
 
+### 个人插件
+
+云端镜像开启清单安装，策略文件由部署方挂载，未登记时不能使用外部目标。可用 `SMBOT_PLUGIN_DEBUG=0`、`SMBOT_PLUGIN_HISTORY=0`、`SMBOT_PLUGIN_CARDS=0` 分别关闭调试、记录查看和助理调用卡片与点选。见 [GitHub 与个人记录](personal-plugin-activity.md)。
+
+隔离模式下设置 `SMBOT_PLUGIN_HTTP_ENABLED=1` 开放 v2 新装与调用，`SMBOT_PLUGIN_HTTP_TARGETS_FILE` 指向服务进程可读的部署方 JSON 策略文件。默认关闭。启动开关变化需重启，策略文件内容在下一次操作时重新校验。文件不含个人令牌。见 [HTTP 个人插件](personal-http-plugins.md)。
+
+隔离开发模式下，`SMBOT_PLUGIN_NOTES_URL` 指定已登记的个人笔记 MCP 服务 HTTPS 端点。未设置时可以安装包，不能启用其笔记工具。凭据由成员单独填写，服务端绑定目标地址。模拟预览会使用独立的离线服务。加密数据存放于 `data/smbot-dev/personal-plugins/`，备份时保留配套密钥。见[个人插件指南](personal-plugins.md)。
+
 ### 数字员工文件预览
 
 #### 按需启用在线编辑

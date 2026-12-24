@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "id": "followup",
+  "name": "我的回访",
+  "version": "1.0.0",
+  "kind": "http-skill",
+  "description": "查询本人最近的回访日期和状态",
+  "target": "followup",
+  "auth": { "scheme": "apiKey", "field": "api_key" },
+  "fields": [
+    { "key": "api_key", "type": "secret", "label": "个人密钥", "required": true },
+    {
+      "key": "count",
+      "label": "返回条数",
+      "type": "integer",
+      "min": 1,
+      "max": 10,
+      "required": true,
+      "default": 3,
+      "help": "每次查询 1 至 10 条"
+    },
+    { "key": "finished", "label": "包含已完成记录", "type": "boolean", "default": false, "required": true }
+  ],
+  "skill": { "file": "SKILL.md", "requires": ["list_visits"] },
+  "tools": [
+    {
+      "name": "list_visits",
+      "description": "查询本人的近期回访记录列表，包括日期和状态",
+      "effect": "read",
+      "inputs": [],
+      "request": {
+        "method": "GET",
+        "path": "/visits",
+        "query": { "limit": { "config": "count" }, "completed": { "config": "finished" } }
+      },
+      "response": {
+        "items": "/result/items",
+        "fields": { "date": "/date", "status": "/status" },
+        "limit": 10,
+        "limitField": "count"
+      }
+    }
+  ]
+}

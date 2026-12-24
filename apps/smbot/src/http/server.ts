@@ -37,7 +37,15 @@ import { SmartRoutingStore } from "../smart-routing/store.js"
 import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
 
+import { HttpTargets } from "../integrations/plugins/http-targets.js"
+import { Plugins } from "../integrations/plugins/service.js"
+import { registerPlugins } from "../integrations/plugins/routes.js"
+import { notesCatalog, type Catalog } from "../integrations/plugins/catalog.js"
+import { pluginExtensions } from "../integrations/plugins/runtime.js"
+
 export interface HttpOptions {
+  pluginTargets?: HttpTargets
+  pluginCatalog?: Catalog
   assistantExtensions?: import("../personal-assistant/registry.js").Extensions
   assistantPreviewFetch?: typeof fetch
   ports: ListenPorts
@@ -251,7 +259,18 @@ export async function startServers(opts: HttpOptions) {
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
     if (admin.dataMode === "isolated") await instance.register(async child => {
-      registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates, opts.assistantExtensions)
+      const env = admin.env ?? process.env
+      const plugins = new Plugins(
+        runtimeDataPath(admin.baseDir, "personalPlugins", "isolated"), auth, xiaoluban,
+        opts.pluginCatalog ?? notesCatalog(env.SMBOT_PLUGIN_NOTES_URL),
+        opts.pluginTargets ?? HttpTargets.fromEnv(env, admin.baseDir),
+        {debug:env.SMBOT_PLUGIN_DEBUG!=="0",history:env.SMBOT_PLUGIN_HISTORY!=="0",cards:env.SMBOT_PLUGIN_CARDS!=="0"},
+      )
+      registerPlugins(child, auth, admin.baseDir, plugins)
+      await child.register(async assistant => {
+        registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
+          pluginExtensions(plugins, opts.assistantExtensions))
+      })
     })
   })
   // 消息通道与智能路由的 Webhook 分别鉴权，只挂在 UI 入口。

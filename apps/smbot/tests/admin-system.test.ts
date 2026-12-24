@@ -91,12 +91,24 @@ describe("admin /api/admin/logs 契约（{ ok, source, path, lines }）", () => 
       ["admin-audit", "admin-audit.jsonl"],
     ]
     for (const [source, file] of cases) {
-      writeFileSync(path.join(base, "logs", file), `${source}-line\n`, "utf8")
+      const publicEntry = { ts: "now", operator: "admin", category: "名单与策略", action: "allowed", target: "test", scope: "synthetic", allowed: true }
+      const line = source === "admin-audit" ? JSON.stringify(publicEntry) : `${source}-line`
+      const content = source === "admin-audit" ? [
+        line,
+        JSON.stringify({ ...publicEntry, category: "外部集成", action: "plugin-check", operator: "member-a-private" }),
+        JSON.stringify({ ...publicEntry, category: "外部集成", action: "http-create_issue", operator: "member-b-private" }),
+        "broken-private"
+      ].join("\n") : line
+      writeFileSync(path.join(base, "logs", file), content + "\n", "utf8")
       const r = await app.inject({ method: "GET", url: `/api/admin/logs?source=${source}`, headers: AUTH })
       expect(r.statusCode, source).toBe(200)
       const j = r.json()
       expect(j.ok, source).toBe(true)
-      expect(j.lines, source).toEqual([`${source}-line`])
+      expect(j.lines, source).toEqual([line])
+      if (source === "admin-audit") {
+        const audit = await app.inject({ method: "GET", url: "/api/admin/audit?lines=1", headers: AUTH })
+        expect(audit.json().records).toEqual([publicEntry])
+      }
     }
     await app.close()
   })

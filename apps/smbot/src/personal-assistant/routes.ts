@@ -4,7 +4,7 @@ import { Registry, TurnError, type Extensions, type Provider } from "./registry.
 import { Scheduler } from "./scheduler.js"
 import { estimate } from "./context.js"
 import { memberSkills, connectExtensions } from "./extensions.js"
-import { randomUUID, scrypt, timingSafeEqual } from "node:crypto"
+import { createHash, randomUUID, scrypt, timingSafeEqual } from "node:crypto"
 import { promisify } from "node:util"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
@@ -21,9 +21,14 @@ const derive = promisify(scrypt)
 const revision = z.int().nonnegative()
 const memory = z.string().max(4096)
 const skill = z.string().max(4096)
-const assistantName = z.string().trim().max(16).regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]*$/u)
+const assistantName = z
+  .string()
+  .trim()
+  .max(16)
+  .regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]*$/u)
 const space = z.strictObject({
   version: z.literal(2),
+  owner: z.string().optional(),
   revision,
   model: z.string().max(80),
   fallback: z.string().min(1).max(80).optional(),
@@ -56,7 +61,13 @@ const command = z.discriminatedUnion("action", [
     memory: memory.optional(),
     skill: skill.optional(),
   }),
-  z.strictObject({ ...mutation, action: z.literal("memory"), memory, skill: skill.optional(), assistantName: assistantName.optional() }),
+  z.strictObject({
+    ...mutation,
+    action: z.literal("memory"),
+    memory,
+    skill: skill.optional(),
+    assistantName: assistantName.optional(),
+  }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
   z.strictObject({ ...mutation, action: z.literal("decision"), room: z.uuid(), accept: z.boolean() }),
@@ -66,6 +77,7 @@ const command = z.discriminatedUnion("action", [
     ...mutation,
     action: z.literal("send"),
     requestId: z.uuid().optional(),
+    installationId: z.uuid().optional(),
     readOnly: z.boolean().optional(),
     room: z.uuid().optional(),
     text: z.string().trim().min(1).max(4096),
@@ -130,13 +142,23 @@ export function registerAssistant(
         const current = auth.userBySession(token)
         return current?.id === id && current.role === "user" && !current.mustChangePassword
       }
+      const owner = auth.pluginIdentity?.(id)?.owner
       if (req.method === "GET") {
         if (!names.has(id)) {
           const doc = read(id)
-          names.set(id, doc?.version === 2 ? doc.assistantName ?? "" : "")
+          names.set(id, doc?.version === 2 ? (doc.assistantName ?? "") : "")
         }
-        return { username: user.username, assistantName: names.get(id), activity: activity.read(id),
-          executor: executing.get(id), fallbackLabel: switched.get(id), run: scheduler.status(id) }
+        return {
+          pluginCalls: extensions
+            .activity?.(id)
+            .filter((e) => e.status === "running" || e.requestId === scheduler.status(id)?.id),
+          username: user.username,
+          assistantName: names.get(id),
+          activity: activity.read(id),
+          executor: executing.get(id),
+          fallbackLabel: switched.get(id),
+          run: scheduler.status(id),
+        }
       }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
@@ -157,14 +179,43 @@ export function registerAssistant(
       if (!reading && !replay) busy.add(id)
       const history = new History(runtimeDataPath(baseDir, "personalAssistant", "isolated"), id)
       const providers: Provider[] = []
+      let snapshot: ReturnType<NonNullable<Extensions["forMember"]>> | undefined
       try {
         let doc = read(id)
-        const skills = (d: z.infer<typeof space>) => memberSkills(extensions, id, d.skill)
-        const connect = async (d: z.infer<typeof space>, signal: AbortSignal, check: () => void, only?: string) => {
+        if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
+        if (doc && !doc.owner && owner && doc.version === 2) {
+          doc.owner = owner
+          spaces.write(id, doc)
+        }
+        const selected = cmd.action === "send" ? cmd.installationId : undefined
+        if (selected && (cmd.action !== "send" || cmd.file || !extensions.choices?.(id).some((i) => i.id === selected)))
+          return deny(404, "所选插件不可用")
+
+        const skills = (d: z.infer<typeof space>) =>
+          memberSkills(snapshot?.extensions ?? extensions, id, selected ? undefined : d.skill)
+        const connect = async (
+          d: z.infer<typeof space>,
+          signal: AbortSignal,
+          check: () => void,
+          roomId: string,
+          only?: string,
+          requestId?: string,
+        ) => {
+          if (selected) only = "pi" + selected.replaceAll("-", "")
           check()
           if (!only || only === "memory") providers.push(memoryProvider(d))
           if (!only || only === "projects") providers.push(await projectProvider(projects(id), check, signal))
-          await connectExtensions(extensions, { memberId: id, signal, check }, providers, only)
+          snapshot = extensions.forMember?.(id, selected)
+          const binding = createHash("sha256")
+            .update(JSON.stringify([id, owner, token, roomId, requestId]))
+            .digest("hex")
+          const message = cmd.action === "send" ? cmd.text : undefined
+          await connectExtensions(
+            snapshot?.extensions ?? extensions,
+            { memberId: id, room: roomId, requestId, signal, check, binding, message },
+            providers,
+            only,
+          )
           check()
         }
         const roster = () => {
@@ -182,6 +233,12 @@ export function registerAssistant(
           const enabledSkills = skills(d)
           return {
             assistantName: d.assistantName ?? "",
+            plugins: extensions.choices?.(id),
+            pluginCalls: extensions
+              .activity?.(id)
+              .filter((e) =>
+                d.rooms.some((r) => r.id === e.room && r.messages.some((m) => m.requestId === e.requestId)),
+              ),
             main: d.main ?? d.rooms[0]?.id,
             skill: d.skill ?? "",
             run: active && {
@@ -229,7 +286,7 @@ export function registerAssistant(
             if (!valid()) return expired()
             if (!timingSafeEqual(candidate, Buffer.from(verifier, "hex"))) return deny(403, "原空间口令不正确")
             attempts.delete(id)
-            doc = { ...contents, version: 2, revision: doc.revision + 1 }
+            doc = { ...contents, owner, version: 2, revision: doc.revision + 1 }
             const result = view(doc)
             spaces.write(id, doc)
             names.delete(id)
@@ -240,7 +297,16 @@ export function registerAssistant(
             const config = catalog(id)
             const list = choices(config)
             const model = list.find((m) => m.preferred)?.id ?? list[0]?.id ?? ""
-            doc = { version: 2, model, modelRevision: config.revision, revision: 0, files: [], rooms: [], memory: "" }
+            doc = {
+              owner,
+              version: 2,
+              model,
+              modelRevision: config.revision,
+              revision: 0,
+              files: [],
+              rooms: [],
+              memory: "",
+            }
             spaces.write(id, doc)
           }
           if (!busy.has(id) && (doc.run || doc.rooms.some((r) => r.committing))) {
@@ -269,7 +335,8 @@ export function registerAssistant(
                     ? "已提交 " + r.plan.steps.length + " 项变更。"
                     : "项目变更未提交。"
                 else
-                  answer.text = (r.applied ? "已完成前 " + r.applied + " 项。" : "") + "执行中断，请核实结果。未自动重试。"
+                  answer.text =
+                    (r.applied ? "已完成前 " + r.applied + " 项。" : "") + "执行中断，请核实结果。未自动重试。"
                 delete r.applied
                 delete r.committing
                 delete r.plan
@@ -304,6 +371,7 @@ export function registerAssistant(
         if (cmd.action === "assignment" || cmd.action === "decision") {
           const current = doc.rooms.find((r) => r.id === cmd.room)
           const answer = current?.messages.at(-1)
+          if (cmd.action === "assignment" && current?.plan?.provider.startsWith("pi")) return conflict()
           if (!current || current.committing || (!current.pending && !current.plan) || answer?.role !== "assistant")
             return conflict()
           if (cmd.accept) {
@@ -316,7 +384,7 @@ export function registerAssistant(
                   const check = () => {
                     if (!valid() || signal.aborted) throw Error("cancelled")
                   }
-                  await connect(state, signal, check, plan.provider)
+                  await connect(state, signal, check, current.id, plan.provider, answer.requestId)
                   return new Registry(providers, check, signal).commit(plan, (done) => {
                     current.applied = done
                     save()
@@ -328,6 +396,7 @@ export function registerAssistant(
                 projectChanged = true
               }
             } catch (e) {
+              if (plan) extensions.end?.(id, plan.id, "failed")
               answer.text =
                 e instanceof TurnError
                   ? e.message
@@ -337,7 +406,10 @@ export function registerAssistant(
             }
             delete current.applied
             delete current.committing
-          } else answer.text = "已取消，未执行变更。"
+          } else {
+            if (current.plan) extensions.end?.(id, current.plan.id, "cancelled")
+            answer.text = "已取消，未执行变更。"
+          }
           delete current.pending
           delete current.plan
         }
@@ -354,8 +426,11 @@ export function registerAssistant(
           if (cmd.memory !== undefined) doc.memory = cmd.memory
         }
         if (cmd.action === "choose" || cmd.action === "memory") {
-          const nameOnly = cmd.action === "memory" && cmd.assistantName !== undefined &&
-            cmd.memory === doc.memory && (cmd.skill === undefined || cmd.skill === (doc.skill ?? ""))
+          const nameOnly =
+            cmd.action === "memory" &&
+            cmd.assistantName !== undefined &&
+            cmd.memory === doc.memory &&
+            (cmd.skill === undefined || cmd.skill === (doc.skill ?? ""))
           if (cmd.assistantName !== undefined) {
             if (cmd.assistantName) doc.assistantName = cmd.assistantName
             else delete doc.assistantName
@@ -385,14 +460,20 @@ export function registerAssistant(
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
           if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
             return conflict()
-          const current: z.infer<typeof room> = existing ?? { id: randomUUID(), title: cmd.text.slice(0, 48), messages: [] }
+          const current: z.infer<typeof room> = existing ?? {
+            id: randomUUID(),
+            title: cmd.text.slice(0, 48),
+            messages: [],
+          }
           if (!existing && doc.rooms.length >= 40) return deny(422, "最多保存 40 个对话，请先删除旧对话")
           if ((current.pages ?? 0) >= 1024) return deny(422, "对话存储已满，请整理历史记录。")
           const requestId = cmd.requestId ?? randomUUID()
+          if (current.plan) extensions.end?.(id, current.plan.id, "cancelled")
           if (cmd.requestId) {
             delete current.pending
             delete current.plan
-            if (Buffer.byteLength(JSON.stringify(state)) > 1472 * 1024) throw new TurnError("空间已满，请先整理文件或对话。")
+            if (Buffer.byteLength(JSON.stringify(state)) > 1472 * 1024)
+              throw new TurnError("空间已满，请先整理文件或对话。")
             state.run = { id: requestId, room: current.id, text: cmd.text }
             save()
           }
@@ -407,16 +488,19 @@ export function registerAssistant(
                 { once: true },
               )
               const check = () => {
+                snapshot?.check()
                 if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
               }
               check()
               if (!file) {
-                await connect(state, signal, check)
-                if (current.messages.length) providers.push(history.search(current))
+                await connect(state, signal, check, current.id, undefined, requestId)
+                if (!selected && current.messages.length) providers.push(history.search(current))
               }
               const result = await respond({
+                explicit: !!selected,
+                httpAliases: snapshot?.extensions.httpAliases,
                 providers,
-                delegates: file ? [] : roster(),
+                delegates: file || selected ? [] : roster(),
                 skills: file ? [] : skills(state),
                 readOnly: !!cmd.readOnly,
                 summary: current.summary ?? "",
@@ -500,7 +584,10 @@ export function registerAssistant(
         if (!valid()) return expired()
         save()
         if (completedTurn) activity.record(id)
-        if (cmd.action === "forget") history.remove(cmd.room)
+        if (cmd.action === "forget") {
+          history.remove(cmd.room)
+          extensions.forget?.(id, cmd.room)
+        }
         const result = view(doc)
         return projectChanged ? { ...result, projectChanged } : result
       } catch (error) {
@@ -512,6 +599,7 @@ export function registerAssistant(
           switched.delete(id)
           busy.delete(id)
         }
+        snapshot?.close()
         await Promise.allSettled(providers.map((p) => p.close?.()))
       }
     },

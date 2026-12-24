@@ -49,6 +49,13 @@
 | [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
 | [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
 | [超级助理扩展接口](guides/assistant-extensions.md) | 开发预览 | 接入 Skill 和 MCP，验证授权、确认、重连与回退 |
+| [个人插件使用与开发](guides/personal-plugins.md) | 开发预览 | 上传个人插件、使用三个示例包、登记 MCP 服务和隔离验证 |
+| [超级助理个人插件与 Octop 调研](design/personal-assistant-plugins.md) | 方案建议 | 插件安装与配置、成员隔离、MCP 工具和 Skill 的接入分工 |
+| [个人插件一期与二期开发方案](design/personal-assistant-plugins-plan.md) | 已确认方案 | 上传、配置、启停、小鲁班发送、个人 MCP 与 Skill 组合、隔离验收 |
+| [HTTP 个人插件与示例](guides/personal-http-plugins.md) | 隔离开发 | 制作 v2 包、部署目标、身份核验与双成员自测 |
+| [个人插件第三期开发方案](design/personal-assistant-plugins-phase-3.md) | 已确认方案 | HTTP 声明式插件、动态配置表单、个人身份绑定、免改代码接入与验收 |
+| [GitHub 插件与调用记录](guides/personal-plugin-activity.md) | 使用指南 | 个人仓库、调试、授权、回退与离线复查 |
+| [个人插件第四期开发方案](design/personal-assistant-plugins-phase-4.md) | 已确认方案 | GitHub 私库、在线调试、私有调用记录与超级助理调用卡片 |
 | [超级助理架构评审](design/personal-assistant-review.md) | 重构前评审 | 跨项目操作复现、主会话和个人记忆、共享主机进程隔离、Skill 与 MCP 扩展 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |
 | `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |

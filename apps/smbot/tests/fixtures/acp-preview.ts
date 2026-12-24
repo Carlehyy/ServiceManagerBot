@@ -109,6 +109,7 @@ import { OutboxTransport } from "../../src/chat/sender.js"
 import { ConfigLoader } from "../../src/config/loader.js"
 import { PRODUCTION_PORTS, type ListenPorts } from "../../src/config/ports.js"
 import { startServers } from "../../src/http/server.js"
+import { previewNotes } from "./plugin-notes.js"
 import { assistantPreviewFetch, seedAssistantModel } from "./assistant-model.js"
 import { log } from "../../src/logger.js"
 import { MessagePushService } from "../../src/message-push/service.js"
@@ -572,6 +573,7 @@ async function main(): Promise<void> {
   }
 
   // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
+  let fixture:Awaited<ReturnType<typeof import("./plugin-github.js").githubFixture>>|undefined
   let serversRef: { close(): Promise<void> } | null = null
   let directoryStub: W3DirectoryStub | undefined
   let stopping = false
@@ -580,6 +582,7 @@ async function main(): Promise<void> {
     stopping = true
     log("预览", "正在退出（仅本预览实例，不影响现网进程）")
     try {
+      fixture?.close()
       if (serversRef) await serversRef.close()
     } finally {
       try {
@@ -690,10 +693,19 @@ async function main(): Promise<void> {
   ) : undefined
 
   if (ASSISTANT_MODE && member && member2) {
+    if(process.argv.includes("--github")){
+      const {githubFixture}=await import("./plugin-github.js")
+      fixture=await githubFixture(baseDir,auth,[member.id,member2.id],process.env.NODE_EXTRA_CA_CERTS!,process.env.ACP_PREVIEW_TLS_KEY!)
+    }
     seedAssistantModel(baseDir, member.id)
     seedAssistantModel(baseDir, member2.id)
   }
   const servers = await startServers({
+    ...(ASSISTANT_MODE ? {
+      pluginTargets:fixture?.targets,
+      pluginCatalog: previewNotes().catalog,
+      xiaolubanUpstream: async () => "accepted" as const,
+    } : {}),
     assistantPreviewFetch: ASSISTANT_MODE ? assistantPreviewFetch : undefined,
     ports,
     webDir,

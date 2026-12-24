@@ -47,6 +47,7 @@ export function recordAdminAudit(opts: {
   allowed?: boolean
   now?: Date
 }): void {
+  if (privateAction(opts.action, opts.target)) return
   const rec: AdminAuditRecord = {
     ts: nowText(opts.now),
     operator: String(opts.operator || "unknown"),
@@ -63,6 +64,12 @@ export function recordAdminAudit(opts: {
   }
 }
 
+// Historical files also contain private plugin activity. Filter before paging,
+// even for the text log endpoint, without mutating retained audit files.
+function privateAction(action: string, target = "") {
+  return /^(?:plugin-|http-)/.test(action) || target.startsWith("/api/admin/integrations/plugins")
+}
+
 /** 读取最近 maxLines 条审计记录（坏行跳过，不中断）。 */
 export function readAdminAudit(baseDir: string, maxLines = 200): AdminAuditRecord[] {
   const p = path.join(baseDir, LOGS_DIR_NAME, ADMIN_AUDIT_NAME)
@@ -73,12 +80,16 @@ export function readAdminAudit(baseDir: string, maxLines = 200): AdminAuditRecor
   } catch {
     return []
   }
-  const lines = text.split(/\r?\n/).filter((x) => x.length > 0).slice(-maxLines)
+  const lines = text.split(/\r?\n/).filter(Boolean)
   const out: AdminAuditRecord[] = []
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line) as Partial<AdminAuditRecord>
-      if (parsed && typeof parsed === "object" && typeof parsed.ts === "string") {
+      if (parsed && typeof parsed === "object" && typeof parsed.ts === "string" &&
+          typeof parsed.action === "string" && typeof parsed.operator === "string" &&
+          typeof parsed.scope === "string" && typeof parsed.target === "string" &&
+          typeof parsed.category === "string" && typeof parsed.allowed === "boolean" &&
+          !privateAction(parsed.action, parsed.target)) {
         out.push({
           ts: String(parsed.ts ?? ""),
           operator: String(parsed.operator ?? ""),
@@ -93,5 +104,5 @@ export function readAdminAudit(baseDir: string, maxLines = 200): AdminAuditRecor
       // 跳过坏行
     }
   }
-  return out
+  return out.slice(-maxLines)
 }

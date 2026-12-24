@@ -31,6 +31,10 @@ export type Provider = {
   id: string
   version: string
   tools: Tool[]
+  httpTarget?: string
+  pluginService?: string
+  prepared?: (id: string, tool: string, args: Args) => void
+  pluginName?: string
   instructions?: string
   allowed: (tool: string) => boolean
   commit?: (plan: Plan, checkpoint: (done: number) => void) => Promise<string> | string
@@ -38,8 +42,24 @@ export type Provider = {
   close?: () => Promise<unknown>
 }
 export type Skill = { name: string; version: string; instructions: string; tools: string[] }
-export type Scope = { memberId: number; signal: AbortSignal; check: () => void }
+export type Scope = {
+  onCall?: (id: string) => void
+  room?: string
+  requestId?: string
+  source?: "assistant" | "debug"
+  binding?: string
+  message?: string
+  memberId: number
+  signal: AbortSignal
+  check: () => void
+}
 export type Extensions = {
+  httpAliases?: Record<string, string[]>
+  activity?: (id: number) => Array<import("../integrations/plugins/calls.js").CallSummary & { name: string }>
+  choices?: (id: number) => Array<{ id: string; name: string; writable: boolean }>
+  end?: (id: number, plan: string, status: "cancelled" | "revoked" | "failed") => void
+  forget?: (id: number, room: string) => void
+  forMember?: (id: number, selected?: string) => { extensions: Extensions; check: () => void; close: () => void }
   providers?: { id: string; available: (memberId: number) => boolean; connect: (scope: Scope) => Promise<Provider> }[]
   skills?: (memberId: number) => Skill[]
 }
@@ -53,6 +73,7 @@ export class Registry {
   private entries = new Map<string, { tool: Tool; provider: Provider }>()
   private pending?: Plan
   private exclusive = false
+  private httpProvider?: string
   private count = 0
   private bytes = 0
   constructor(
@@ -115,6 +136,18 @@ export class Registry {
       throw new TurnError("工具调用超出本轮限额，请缩小范围。")
     if (this.exclusive || (tool.effect === "exclusive" && this.count !== 1))
       throw new TurnError("这项操作需要单独执行。")
+    // Do not feed external results into another provider, or vice versa.
+    if (
+      (this.httpProvider && provider.id !== this.httpProvider) ||
+      (provider.httpTarget && this.count > 1 && !this.httpProvider)
+    )
+      throw new TurnError("请分开操作不同业务系统。")
+    if (provider.httpTarget === "github" && this.count > 1 && tool.effect === "write")
+      throw new TurnError("查询结果不能直接触发写入，请另发一条明确的变更请求。")
+    if (provider.httpTarget) {
+      if (this.pending) throw new TurnError("请一次操作一个业务系统。")
+      this.httpProvider = provider.id
+    }
     const args = step.shape.args.parse(input)
     if (tool.effect === "write") {
       const plan = this.pending ?? {
@@ -131,6 +164,7 @@ export class Registry {
       const next = { ...plan, steps: [...plan.steps, item] }
       if (next.steps.length > 20 || preview(next).length > 15000 || Buffer.byteLength(JSON.stringify(next)) > 131072)
         throw new TurnError("变更内容过多，请拆分任务。")
+      if (!plan.steps.length) provider.prepared?.(plan.id, key, args)
       this.pending = next
       return feedback ?? "已加入预览，尚未执行。继续处理剩余目标，全部完成后停止调用并回复。"
     }
@@ -171,7 +205,18 @@ export async function mcpProvider(
     id: string
     version: string
     allowed: (name: string, memberId: number) => boolean
-    tools: Record<string, { effect: "read" | "write"; schema: z.ZodType<Args>; target?: (args: Args) => string }>
+    validate?: (name: string, schema: Record<string, unknown>) => void
+    filterText?: (text: string) => string
+    tools: Record<
+      string,
+      {
+        description?: string
+        preview?: (args: Args) => string
+        effect: "read" | "write"
+        schema: z.ZodType<Args>
+        target?: (args: Args) => string
+      }
+    >
   },
 ): Promise<Provider> {
   const local = (key: string) => key.slice(options.id.length + 2)
@@ -193,7 +238,7 @@ export async function mcpProvider(
       .array(z.object({ type: z.literal("text"), text: z.string().max(32768) }))
       .max(8)
       .parse(result.content)
-      .map((c) => c.text)
+      .map((c) => (options.filterText ? options.filterText(c.text) : c.text))
       .join("\n")
   }
   try {
@@ -209,12 +254,14 @@ export async function mcpProvider(
     for (const item of remote) {
       const key = options.id + "__" + item.name
       if (!allowed(key)) continue
+      if (tools.some((tool) => tool.name === key)) throw Error("duplicate_tool")
+      options.validate?.(item.name, item.inputSchema)
       const policy = options.tools[item.name]!
       const schema = z.toJSONSchema(policy.schema, { target: "draft-7", io: "input" })
       if (schema.type !== "object") throw Error("invalid_schema")
       const spec = {
         name: key,
-        description: (item.description ?? item.name).slice(0, 1024),
+        description: (policy.description ?? item.description ?? item.name).slice(0, 1024),
         parameters: { ...schema, type: "object" as const },
       }
       if (policy.effect === "read") tools.push({ ...spec, effect: "read", execute: (args) => invoke(key, args) })
@@ -226,7 +273,7 @@ export async function mcpProvider(
             const normalized = policy.schema.parse(args)
             const body = JSON.stringify(normalized)
             return {
-              preview: key + " " + body,
+              preview: policy.preview?.(normalized) ?? key + " " + body,
               binding: body,
               target: policy.target?.(normalized) ?? key + "-" + createHash("sha256").update(body).digest("hex"),
             }
@@ -242,13 +289,14 @@ export async function mcpProvider(
       async commit(plan, checkpoint) {
         const results: string[] = []
         for (const [i, s] of plan.steps.entries()) {
+          const label = options.tools[local(s.tool)]?.description ?? s.tool
           try {
             await invoke(s.tool, s.args)
           } catch {
-            results.push(i + 1 + ". " + s.tool + " 结果待核实，未执行后续 " + (plan.steps.length - i - 1) + " 项。")
+            results.push(i + 1 + ". " + label + " 结果待核实，未执行后续 " + (plan.steps.length - i - 1) + " 项。")
             break
           }
-          results.push(i + 1 + ". " + s.tool + " 已完成")
+          results.push(i + 1 + ". " + label + " 已完成")
           checkpoint(i + 1)
         }
         return results.join("\n")

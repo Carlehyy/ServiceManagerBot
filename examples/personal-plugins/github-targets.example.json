@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "targets": {
+    "github": {
+      "label": "GitHub",
+      "aliases": [
+        "github",
+        "Issue",
+        "PR",
+        "拉取请求"
+      ],
+      "baseUrl": "https://api.github.com",
+      "network": "public",
+      "auth": {
+        "scheme": "bearer"
+      },
+      "identity": {
+        "match": "github",
+        "allowWrites": false,
+        "directory": [
+          {
+            "username": "example-member",
+            "createdAt": "2000-01-01T00:00:00.000Z",
+            "subject": "10001",
+            "login": "example-member",
+            "repositories": [
+              {
+                "name": "demo.private",
+                "id": "20001",
+                "write": false
+              }
+            ]
+          }
+        ]
+      },
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/user/repos",
+          "effect": "read",
+          "outputs": [
+            "/name",
+            "/archived",
+            "/updated_at"
+          ],
+          "success": [
+            200
+          ],
+          "query": [
+            "page",
+            "per_page",
+            "affiliation",
+            "visibility"
+          ],
+          "items": "$"
+        },
+        {
+          "method": "GET",
+          "path": "/repos/{login}/{repo}/issues",
+          "effect": "read",
+          "outputs": [
+            "/number",
+            "/title",
+            "/state",
+            "/updated_at"
+          ],
+          "success": [
+            200
+          ],
+          "pathParams": {
+            "login": "identifier",
+            "repo": "identifier"
+          },
+          "query": [
+            "page",
+            "per_page",
+            "state"
+          ],
+          "items": "$"
+        },
+        {
+          "method": "GET",
+          "path": "/repos/{login}/{repo}/pulls",
+          "effect": "read",
+          "outputs": [
+            "/number",
+            "/title",
+            "/state",
+            "/updated_at"
+          ],
+          "success": [
+            200
+          ],
+          "pathParams": {
+            "login": "identifier",
+            "repo": "identifier"
+          },
+          "query": [
+            "page",
+            "per_page",
+            "state"
+          ],
+          "items": "$"
+        },
+        {
+          "method": "GET",
+          "path": "/repos/{login}/{repo}/issues/{number}",
+          "effect": "read",
+          "outputs": [
+            "/number",
+            "/title",
+            "/state",
+            "/body"
+          ],
+          "success": [
+            200
+          ],
+          "pathParams": {
+            "login": "identifier",
+            "repo": "identifier",
+            "number": "identifier"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/repos/{login}/{repo}/issues",
+          "effect": "write",
+          "outputs": [
+            "/number"
+          ],
+          "success": [
+            201
+          ],
+          "pathParams": {
+            "login": "identifier",
+            "repo": "identifier"
+          },
+          "body": [
+            "/title",
+            "/body"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/repos/{login}/{repo}/issues/{number}/comments",
+          "effect": "write",
+          "outputs": [
+            "/id"
+          ],
+          "success": [
+            201
+          ],
+          "pathParams": {
+            "login": "identifier",
+            "repo": "identifier",
+            "number": "identifier"
+          },
+          "body": [
+            "/body"
+          ]
+        }
+      ]
+    }
+  }
+}

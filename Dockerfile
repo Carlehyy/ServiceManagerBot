@@ -44,6 +44,8 @@ RUN --mount=type=bind,from=island,source=/build/runtimes,target=/runtimes \
 COPY --link --from=island /build/dist/island/ /app/dist/island/
 COPY --from=build /build/apps/smbot-daemon/release/ ./apps/smbot-daemon/release/
 COPY package.json package-lock.json ./
+# Enable manifest installation. No HTTP connection without an operator-supplied policy.
+ENV SMBOT_PLUGIN_HTTP_ENABLED=1 SMBOT_PLUGIN_HTTP_TARGETS_FILE=/app/eabot_config/personal-http-targets.json
 USER node
 RUN node -e 'require("node:assert/strict").equal(require("./node_modules/jose/package.json").version, "6.3.1"); import("./dist/smbot/admin/employee-editor.js")'
 
@@ -69,6 +71,8 @@ COPY --chown=node:node prompts ./prompts
 COPY --chown=node:node templates ./templates
 COPY --chown=node:node eabot_config/smbot.config.example.json ./eabot_config/config.json
 COPY deploy/cloud/daemon-entrypoint.sh deploy/cloud/app-health.mjs ./bin/
+# Enable manifest installation. No HTTP connection without an operator-supplied policy.
+ENV SMBOT_PLUGIN_HTTP_ENABLED=1 SMBOT_PLUGIN_HTTP_TARGETS_FILE=/app/eabot_config/personal-http-targets.json
 USER node
 RUN dsh-acp --prefetch-runtime
 CMD ["node", "dist/smbot/index.js"]

@@ -38,15 +38,23 @@ async function open(extension: Extension, scope: Scope) {
 }
 
 export async function connectExtensions(extensions: Extensions, scope: Scope, providers: Provider[], only?: string) {
-  for (const extension of extensions.providers ?? []) {
-    if (only && only !== extension.id) continue
+  const entries = (extensions.providers ?? []).filter((entry) => !only || only === entry.id)
+  // Keep slow optional services from serially consuming the entire turn.
+  // Preserve registration order even when a later service connects first.
+  for (let i = 0; i < entries.length; i += 4) {
     scope.check()
-    try {
-      if (extension.available(scope.memberId)) providers.push(await open(extension, scope))
-    } catch {
-      scope.check()
-      if (only) throw new TurnError("工具暂不可用，未提交变更。")
-      // An unavailable optional connection must not prevent other tools or chat.
-    }
+    const connected = await Promise.all(
+      entries.slice(i, i + 4).map(async (extension) => {
+        try {
+          if (extension.available(scope.memberId)) return await open(extension, scope)
+        } catch {
+          // Missing optional providers must not prevent unrelated tools or chat.
+        }
+        return undefined
+      }),
+    )
+    for (const provider of connected) if (provider) providers.push(provider)
+    scope.check()
+    if (only && !connected[0]) throw new TurnError("工具暂不可用，未提交变更。")
   }
 }

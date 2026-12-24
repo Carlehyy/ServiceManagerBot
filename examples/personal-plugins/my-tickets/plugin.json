@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 2,
+  "id": "my-tickets",
+  "name": "我的工单",
+  "version": "1.0.0",
+  "kind": "http",
+  "description": "查询本人有权访问的工单，确认后追加备注",
+  "target": "ticketing",
+  "auth": {
+    "scheme": "bearer",
+    "field": "access_token"
+  },
+  "fields": [
+    {
+      "key": "access_token",
+      "type": "secret",
+      "label": "个人访问令牌",
+      "required": true
+    },
+    {
+      "key": "language",
+      "type": "select",
+      "label": "返回语言",
+      "options": [
+        "zh-CN",
+        "en-US"
+      ],
+      "default": "zh-CN",
+      "required": true
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_ticket",
+      "description": "按工单编号查询本人可见的当前状态和摘要，摘要包含最新备注",
+      "effect": "read",
+      "inputs": [
+        {
+          "key": "ticket",
+          "type": "string",
+          "label": "工单编号",
+          "required": true,
+          "maxLength": 32,
+          "format": "identifier"
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/tickets/{ticket}",
+        "pathParams": {
+          "ticket": {
+            "arg": "ticket"
+          }
+        },
+        "query": {
+          "lang": {
+            "config": "language"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "number": "/data/number",
+          "status": "/data/status",
+          "summary": "/data/summary"
+        }
+      }
+    },
+    {
+      "name": "add_comment",
+      "description": "向指定工单追加一条备注",
+      "effect": "write",
+      "inputs": [
+        {
+          "key": "ticket",
+          "type": "string",
+          "label": "工单编号",
+          "required": true,
+          "maxLength": 32,
+          "format": "identifier"
+        },
+        {
+          "key": "text",
+          "type": "string",
+          "label": "备注原文",
+          "required": true,
+          "maxLength": 2000,
+          "verbatim": true
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/tickets/{ticket}/comments",
+        "pathParams": {
+          "ticket": {
+            "arg": "ticket"
+          }
+        },
+        "body": {
+          "content": {
+            "arg": "text"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "receipt": "/data/commentId"
+        }
+      }
+    }
+  ]
+}

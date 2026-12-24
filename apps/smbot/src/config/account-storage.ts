@@ -28,7 +28,7 @@ export class AccountStorage {
   private readonly protector = process.platform === "win32" ? dpapiProtector() : undefined
   private cached?: { blob: Buffer; key: Buffer }
 
-  constructor(private readonly directory: string, private readonly scope: "model-config" | "channels") {}
+  constructor(private readonly directory: string, private readonly scope: "model-config" | "channels" | "personal-plugins" | "personal-plugin-calls" | "personal-plugin-claims") {}
 
   private file(accountId: number) {
     if (!Number.isSafeInteger(accountId) || accountId <= 0) return unavailable()
