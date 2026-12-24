@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { GraduationCap, Network } from 'lucide-react'
+import { ExternalLink, GraduationCap, Network } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FramePanel } from '@/components/reui/frame'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -56,12 +57,14 @@ function TitleWithBadge({ title, badge, numeric = false }: { title: string; badg
   </span>
 }
 
-function WorkChips({ ids, onJump }: { ids: string[]; onJump: (id: string) => void }) {
+type Tiles = ReadonlyMap<string, MapTile>
+
+function WorkChips({ ids, onJump, tiles }: { ids: string[]; onJump: (id: string) => void; tiles?: Tiles }) {
   return <ChipRow>
     {ids.flatMap(id => {
       const inner = subcategoryById(id)
-      return inner
-        ? [<RefChip key={id} onJump={() => onJump(id)}>{inner.sub.index}. {inner.sub.title}</RefChip>]
+      return inner && (!tiles || tiles.has(id))
+        ? [<RefChip key={id} onJump={() => onJump(id)}>{inner.sub.index}. {tiles?.get(id)?.label ?? inner.sub.title}</RefChip>]
         : []
     })}
   </ChipRow>
@@ -69,8 +72,10 @@ function WorkChips({ ids, onJump }: { ids: string[]; onJump: (id: string) => voi
 
 /** 详情的面包屑、标题与一句话说明。 */
 function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: ReactNode } {
+  if (tile.detail) return { crumb: tile.detail.path, heading: tile.label }
   const ref = tile.ref
   switch (ref.kind) {
+    case 'custom': return { crumb: '作战地图', heading: tile.label }
     case 'mission':
       return { crumb: CRUMB_LABELS.mission, heading: ROLE.mission[ref.index], lead: ROLE.positioning }
     case 'statement':
@@ -102,9 +107,10 @@ function headingOf(tile: MapTile): { crumb: string; heading: ReactNode; lead?: R
 }
 
 /** 详情的正文：按条目类型决定展示什么，内容全部来自 data/，这里不补写。 */
-function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
+function bodyOf(tile: MapTile, onJump: (id: string) => void, tiles?: Tiles): ReactNode {
   const ref = tile.ref
   switch (ref.kind) {
+    case 'custom': return null
     case 'mission': {
       const resources = roleResources()
       return <>
@@ -134,6 +140,10 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
     case 'subcategory': {
       const { sub } = ref
       const back = workBackRefs(sub.id)
+      if (tiles) {
+        back.growth = back.growth.filter(({ topic }) => tiles.has(topic.id))
+        back.domain = back.domain.filter(({ entry }) => tiles.has(entry.id))
+      }
       const factRows = FACT_ROWS.flatMap(row => {
         const list = sub.facts?.[row.key] ?? []
         return list.length > 0 ? [{ ...row, list }] : []
@@ -166,10 +176,10 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
         {(back.growth.length > 0 || back.domain.length > 0 || back.resources.length > 0) && <Block label="相关内容">
           <dl className="flex flex-col gap-2">
             {back.growth.length > 0 && <RefRow label="成长路径">
-              {back.growth.map(({ topic }) => <RefChip key={topic.id} onJump={() => onJump(topic.id)} icon={GraduationCap}>{topic.title}</RefChip>)}
+              {back.growth.map(({ topic }) => <RefChip key={topic.id} onJump={() => onJump(topic.id)} icon={GraduationCap}>{tiles?.get(topic.id)?.label ?? topic.title}</RefChip>)}
             </RefRow>}
             {back.domain.length > 0 && <RefRow label="领域地图">
-              {back.domain.map(({ entry }) => <RefChip key={entry.id} onJump={() => onJump(entry.id)} icon={Network}>{entry.title}</RefChip>)}
+              {back.domain.map(({ entry }) => <RefChip key={entry.id} onJump={() => onJump(entry.id)} icon={Network}>{tiles?.get(entry.id)?.label ?? entry.title}</RefChip>)}
             </RefRow>}
             {back.resources.length > 0 && <RefRow label="相关资料"><ResourceChips refs={back.resources} /></RefRow>}
           </dl>
@@ -187,7 +197,7 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
         {entry.pending && <Block><PendingNote tone={entry.pendingTone ?? 'todo'} text={entry.pending} /></Block>}
         {/* 整个领域的口径说明不单独占页面位置，放进每条领域条目的详情里一并提示。 */}
         {domain.pending && <Block><PendingNote tone={domain.pendingTone ?? 'todo'} text={domain.pending} /></Block>}
-        {entry.workRefs.length > 0 && <Block label="关联工作"><WorkChips ids={entry.workRefs} onJump={onJump} /></Block>}
+        {entry.workRefs.some(id => !tiles || tiles.has(id)) && <Block label="关联工作"><WorkChips tiles={tiles} ids={entry.workRefs} onJump={onJump} /></Block>}
         <Block><SourceRefs sources={entry.sources} /></Block>
       </>
     }
@@ -196,13 +206,13 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
       const { topic } = ref
       const domains = topic.domainRefs.flatMap(id => {
         const found = domainEntryById(id)
-        return found ? [found.entry] : []
+        return found && (!tiles || tiles.has(id)) ? [found.entry] : []
       })
       return <>
         <Block label="学习要点"><Points points={topic.points} /></Block>
-        {topic.workRefs.length > 0 && <Block label="对应工作"><WorkChips ids={topic.workRefs} onJump={onJump} /></Block>}
+        {topic.workRefs.some(id => !tiles || tiles.has(id)) && <Block label="对应工作"><WorkChips tiles={tiles} ids={topic.workRefs} onJump={onJump} /></Block>}
         {domains.length > 0 && <Block label="对应领域知识">
-          <ChipRow>{domains.map(entry => <RefChip key={entry.id} onJump={() => onJump(entry.id)} icon={Network}>{entry.title}</RefChip>)}</ChipRow>
+          <ChipRow>{domains.map(entry => <RefChip key={entry.id} onJump={() => onJump(entry.id)} icon={Network}>{tiles?.get(entry.id)?.label ?? entry.title}</RefChip>)}</ChipRow>
         </Block>}
         <Block><SourceRefs sources={topic.sources} /></Block>
       </>
@@ -211,8 +221,19 @@ function bodyOf(tile: MapTile, onJump: (id: string) => void): ReactNode {
 }
 
 /** 详情正文（不含对话框外壳），单独导出便于在 node 环境锁定内容。 */
-export function DetailBody({ tile, onJump }: { tile: MapTile; onJump: (id: string) => void }) {
-  return <div className="flex flex-col gap-4">{bodyOf(tile, onJump)}</div>
+export function DetailBody({ tile, onJump, tiles }: { tile: MapTile; tiles?: Tiles; onJump: (id: string) => void }) {
+  const detail = tile.detail
+  return <div className="flex min-w-0 flex-col gap-4 [overflow-wrap:anywhere]">
+    {detail && <>
+      <Block label="版块介绍"><p className="text-sm leading-6 whitespace-pre-wrap">{detail.description}</p></Block>
+      {detail.links.length > 0 && <Block label="跳转链接"><ChipRow>
+        {detail.links.map(({ label, url }, i) => <Button key={i} size="sm" variant="outline" className="max-w-full" asChild>
+          <a href={url} target="_blank" rel="noopener noreferrer" title={label}><span className="truncate">{label}</span><ExternalLink data-icon="inline-end" /></a>
+        </Button>)}
+      </ChipRow></Block>}
+    </>}
+    {bodyOf(tile, onJump, tiles)}
+  </div>
 }
 
 /** 详情标题区（面包屑、标题、一句话说明），与 DetailBody 配套。 */
@@ -229,7 +250,8 @@ export function DetailHeading({ tile }: { tile: MapTile }) {
  * 条目详情对话框：标题区固定，正文单独滚动；通栏表头，正文贴着对话框边缘滚动，内边距写在页眉与正文上。
  * 点详情里的关联内容时交给 onJump 换一条展示；关闭时交回页面清掉地址栏锚点。
  */
-export function DetailDialog({ tile, onJump, onClose }: {
+export function DetailDialog({ tile, onJump, onClose, tiles }: {
+  tiles?: Tiles
   tile: MapTile | null
   onJump: (id: string) => void
   onClose: () => void
@@ -242,11 +264,11 @@ export function DetailDialog({ tile, onJump, onClose }: {
       className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
       {tile && <>
         <DialogHeader className="border-b border-border/80 px-4 py-4 sm:px-6">
-          <div className="flex flex-col gap-2 pr-8"><DetailHeading tile={tile} /></div>
+          <div className="flex min-w-0 flex-col gap-2 pr-8 [overflow-wrap:anywhere]"><DetailHeading tile={tile} /></div>
         </DialogHeader>
         {/* 换一条内容时正文回到顶部。 */}
         <div key={tile.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
-          <DetailBody tile={tile} onJump={onJump} />
+          <DetailBody tiles={tiles} tile={tile} onJump={onJump} />
         </div>
       </>}
     </DialogContent>

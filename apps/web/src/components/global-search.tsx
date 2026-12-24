@@ -20,13 +20,14 @@ import { Kbd, KbdGroup } from '@/components/ui/kbd'
 
 const MAP_KIND_ICONS: Record<MapSearchKind, LucideIcon> = {
   section: MapIcon,
+  tile: MapIcon,
   work: ClipboardList,
   growth: GraduationCap,
   domain: Network,
 }
 
 /**
- * 作战地图分组：没输入关键词时只列四个分区，输入后才列出小类、学习主题与领域条目，
+ * 作战地图分组：没输入关键词时只列分区，输入后才列出小类、学习主题与领域条目，
  * 免得几十条地图条目把下面的「更多页面」挤出视野。
  */
 function MapSearchGroup({ entries, onPick }: { entries: MapSearchEntry[]; onPick: (hash: string) => void }) {
@@ -91,13 +92,15 @@ export function GlobalSearch({ navigate, role = 'user', open, setOpen }: {
   }, [setOpen])
 
   useEffect(() => {
-    if (!open || mapEntries.length > 0) return
+    if (!open) return
+    setMapEntries([])
     let cancelled = false
     import('@/pages/admin/map/search')
-      .then(module => { if (!cancelled) setMapEntries(module.buildMapSearchEntries()) })
+      .then(module => module.publishedSearchEntries())
+      .then(entries => { if (!cancelled) setMapEntries(entries) })
       .catch(() => { /* 地图条目加载失败时只保留页面导航 */ })
     return () => { cancelled = true }
-  }, [open, mapEntries.length])
+  }, [open])
 
   const go = (path: RoutePath, hash?: string) => {
     navigate(path, hash)

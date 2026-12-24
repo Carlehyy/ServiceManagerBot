@@ -1,7 +1,9 @@
+import { MAP_ROWS, type MapRow } from './tiles'
+import { publishedRows } from './configured'
 import { allDomainEntries, allGrowthTopics, allSubcategories } from './links'
 import { DOMAIN_LANES, MAP_SECTIONS, categoryShortLabel } from './labels'
 
-export type MapSearchKind = 'section' | 'work' | 'growth' | 'domain'
+export type MapSearchKind = 'section' | 'tile' | 'work' | 'growth' | 'domain'
 
 export interface MapSearchEntry {
   kind: MapSearchKind
@@ -14,7 +16,17 @@ export interface MapSearchEntry {
 }
 
 /** 顶栏全局搜索里的地图条目：分区、工作小类、学习主题、领域条目，按小类与主题的标题和内容匹配。 */
-export function buildMapSearchEntries(): MapSearchEntry[] {
+export async function publishedSearchEntries() {
+  return buildMapSearchEntries(await publishedRows())
+}
+
+export function buildMapSearchEntries(rows: readonly MapRow[] = MAP_ROWS): MapSearchEntry[] {
+  if (rows !== MAP_ROWS) return rows.flatMap<MapSearchEntry>(row => [
+    { kind: 'section', value: row.id + ' ' + row.label + ' 作战地图', label: row.label, hint: '作战地图 · 分区', hash: row.id },
+    ...row.lines.flat().flatMap(module => module.tiles.map(tile => ({
+      kind: 'tile' as const, value: tile.id + ' ' + tile.text, label: tile.label, hint: module.title, hash: tile.id,
+    }))),
+  ])
   const sections = MAP_SECTIONS.map(({ id, label }) => ({
     kind: 'section' as const,
     value: `${id} ${label} 作战地图`,

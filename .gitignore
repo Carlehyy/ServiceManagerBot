@@ -111,6 +111,7 @@ data/model-config/
 data/channels/
 data/smbot_channel_receipts.db*
 data/smbot_feedback.json
+data/smbot_team.json*
 data/feedback-images/
 data/community-media/
 data/smbot_knowledge.json

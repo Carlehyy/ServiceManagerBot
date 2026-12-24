@@ -19,6 +19,7 @@ import { categoryShortLabel, DOMAIN_LANES } from './labels'
 
 /** 条目背后的内容：详情面板按它决定展示什么。 */
 export type TileRef =
+  | { kind: 'custom' }
   | { kind: 'mission'; index: number }
   | { kind: 'statement'; area: 'duty' | 'boundary'; statement: RoleStatement }
   | { kind: 'partner'; partner: Partner }
@@ -35,6 +36,7 @@ export interface MapTile {
   index?: number
   /** 关键词筛选时匹配的文本。 */
   text: string
+  detail?: { path: string; description: string; links: { label: string; url: string }[] }
   ref: TileRef
 }
 

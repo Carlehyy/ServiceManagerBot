@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { TeamName } from '@/lib/team-name'
+import { useContext, type ReactNode } from 'react'
 import { Inbox } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
@@ -20,8 +21,8 @@ export function Spike({ size = 30, className, onBrand = false }: { size?: number
   </svg>
 }
 
-/** title 默认是产品名；工作区侧栏传工作区名。compact 只留标题，图标与单行标题因此等高居中。 */
-export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title = '服务经理智能团队' }: {
+/** 默认跟随团队名称，预览时传入草稿。compact 只留标题。 */
+export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title }: {
   className?: string
   compact?: boolean
   inverse?: boolean
@@ -29,14 +30,16 @@ export const Brand = ({ className, compact = false, inverse = false, onBrand = f
   subtitle?: string
   iconSize?: number
   title?: string
-}) =>
-  <span className={cn('flex items-center gap-2 whitespace-nowrap', className)}>
+}) => {
+  const name = useContext(TeamName)
+  return <span title={title ?? name} className={cn('flex min-w-0 items-center gap-2', className)}>
     <Spike onBrand={onBrand} size={iconSize} />
-    <span className="flex flex-col gap-0.5">
-      <span className={cn('text-base leading-none font-semibold tracking-tight', inverse ? 'text-primary-foreground' : 'text-foreground')}>{title}</span>
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className={cn('text-base leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]', inverse ? 'text-primary-foreground' : 'text-foreground')}>{title ?? name}</span>
       {!compact && <span className={cn('text-xs leading-none font-medium', inverse ? 'text-primary-foreground/50' : 'text-muted-foreground')}>{subtitle ?? '数字员工工作台'}</span>}
     </span>
   </span>
+}
 
 /**
  * 页头：标题与一句话说明在左，动作在右（1 个主操作，其余 outline）。

@@ -8,6 +8,7 @@ import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, re
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
+import { TeamName, useTeamName } from '@/lib/team-name'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
@@ -53,6 +54,8 @@ const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowl
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
+const TeamPage = lazy(() => import('@/pages/admin/team/TeamPage'))
+
 const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/map': DashboardPage,
   '/digital-employee': DigitalEmployeePage,
@@ -70,6 +73,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/users': PlatformUsersPage,
   '/admin/feedback': FeedbackAdminPage,
   '/admin/knowledge': AdminKnowledgePage,
+  '/admin/team': TeamPage,
 }
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */
@@ -97,6 +101,7 @@ function ForcedPasswordGate() {
 }
 
 export function App() {
+  const teamName = useTeamName()
   // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
   const [section, setSection] = useState(() => window.location.hash.slice(1))
@@ -153,7 +158,6 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    document.title = '服务经理智能团队 · 服务工作台'
     // 不在身份返回前规范化 / 或 /admin*：原始深链由 enter 按真实角色一次性分流。
     const onNavigate = () => {
       const currentUser = userRef.current
@@ -317,7 +321,7 @@ export function App() {
     : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'
   const [workspaceNav, setWorkspaceNav] = useState(true)
 
-  return <TooltipProvider delayDuration={200}>
+  return <TeamName.Provider value={teamName}><TooltipProvider delayDuration={200}>
       <Toaster position="top-center" />
       {authChecking ? <div className="flex min-h-screen flex-col items-center justify-center gap-5">
         <Brand />
@@ -397,5 +401,5 @@ export function App() {
           onClose={() => setFeedbackOpen(false)}
         />
       </Suspense>}
-  </TooltipProvider>
+  </TooltipProvider></TeamName.Provider>
 }

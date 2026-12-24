@@ -50,6 +50,7 @@ import type { FeedbackStore } from "./feedback-store.js"
 import { registerModelRoutes } from "../model-config/routes.js"
 import { registerProjectRoutes } from "./projects.js"
 import { registerFeedbackRoutes } from "./feedback.js"
+import { registerTeamRoutes } from "./team.js"
 import { registerCommunityRoutes } from "./community.js"
 import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
@@ -414,6 +415,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
 
   // 账号管理：授权、同源与 no-store 绑定在账号路由自身的守卫上，只接受管理员 Cookie 会话。
   registerPlatformUserRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token })
+  registerTeamRoutes(app, deps)
   if (deps.xiaoluban) registerXiaolubanAdminRoutes(app, { baseDir: deps.baseDir, auth, token: deps.token, ...deps.xiaoluban })
 
   await app.register(async instance => {

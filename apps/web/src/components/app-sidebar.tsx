@@ -117,7 +117,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
 }
 
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
-export const WORKSPACE_TITLE = '服务经理智能团队'
+export { DEFAULT_NAME as WORKSPACE_TITLE } from '@/lib/team-name'
 
 export function AppSidebar({ route, section = '', navigate, account, badges, role, member }: {
   member?: { username: string; displayName?: string }
@@ -141,7 +141,7 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
         <div className="flex h-12 items-center justify-between group-data-[collapsible=icon]:justify-center">
           {!isMobile && !open ? <Button type="button" variant="ghost" size="icon" aria-label="展开平台导航"
             title="展开平台导航" onClick={() => setOpen(true)}><Spike className="size-7" /></Button> : <>
-            <Brand title={WORKSPACE_TITLE} compact className="service-brand" />
+            <Brand compact className="service-brand [&>span>span]:truncate" />
             <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
           </>}
         </div>

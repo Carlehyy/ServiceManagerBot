@@ -25,8 +25,8 @@ describe('管理后台最小路由', () => {
     ])
   })
 
-  it('管理员工作区有三个独立入口：用户管理、用户反馈与共享知识库', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理']])
+  it('管理员工作区有四个独立入口', () => {
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理'], ['/admin/team', '登录与地图']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
   })
@@ -45,10 +45,12 @@ describe('管理后台最小路由', () => {
     }
   })
 
-  it('管理地址在身份未知时保留；确定角色后分流：admin 三个页面都可达，普通用户的管理深链归平台', () => {
+  it('管理地址在身份未知时保留；确定角色后分流：admin 四个页面都可达，普通用户的管理深链归平台', () => {
     expect(normalizeRoute('/admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users')).toBe('/admin/users')
     expect(normalizeRoute('/admin/feedback')).toBe('/admin/feedback')
+    expect(normalizeRoute('/admin/team', 'admin')).toBe('/admin/team')
+    expect(normalizeRoute('/admin/team', 'user')).toBe('/map')
     expect(normalizeRoute('/admin/knowledge')).toBe('/admin/knowledge')
     expect(normalizeRoute('/admin', 'admin')).toBe('/admin/users')
     expect(normalizeRoute('/admin/users/', 'admin')).toBe('/admin/users')

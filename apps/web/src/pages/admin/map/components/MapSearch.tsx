@@ -15,32 +15,26 @@ import {
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { groupHits } from '../filter'
-import { MAP_ROWS } from '../tiles'
+import { MAP_ROWS, type MapRow } from '../tiles'
 
-const ALL_GROUPS = groupHits('', MAP_ROWS)
-const MODULE_TITLE_BY_TILE = new Map(MAP_ROWS.flatMap(row => row.lines.flat().flatMap(module =>
-  module.tiles.map(tile => [tile.id, module.title] as const)
-)))
-
-export function MapSearch({ onPick }: { onPick: (id: string) => void }) {
+export function MapSearch({ onPick, rows }: { onPick: (id: string) => void; rows: readonly MapRow[] }) {
+  const moduleTitles = new Map(rows.flatMap(row => row.lines.flat().flatMap(module =>
+    module.tiles.map(tile => [tile.id, module.title] as const)
+  )))
   const [open, setOpen] = useState(false)
-  const [groups, setGroups] = useState(ALL_GROUPS)
+
   /** 最近一次实际用于筛选的关键词，只参与零命中提示。 */
   const [term, setTerm] = useState('')
   const composing = useRef(false)
   const picked = useRef<string | null>(null)
 
-  const updateResults = (value: string) => {
-    setTerm(value.trim())
-    setGroups(groupHits(value, MAP_ROWS))
-  }
+  const updateResults = (value: string) => setTerm(value.trim())
 
   const changeOpen = (next: boolean) => {
     if (next) {
       composing.current = false
       picked.current = null
       setTerm('')
-      setGroups(ALL_GROUPS)
     }
     setOpen(next)
   }
@@ -60,7 +54,7 @@ export function MapSearch({ onPick }: { onPick: (id: string) => void }) {
         className="w-full justify-start gap-2 font-normal sm:w-72"
       >
         <Search data-icon="inline-start" aria-hidden />
-        <span className="truncate text-muted-foreground">搜索条目，如：变更、演练、财报</span>
+        <span className="truncate text-muted-foreground">{rows === MAP_ROWS ? '搜索条目，如：变更、演练、财报' : '搜索条目或介绍'}</span>
       </Button>
     </PopoverTrigger>
     <PopoverContent
@@ -87,14 +81,14 @@ export function MapSearch({ onPick }: { onPick: (id: string) => void }) {
           }}
         />
         <CommandList label="搜索结果">
-          <CommandEmpty>没有找到「{term}」，换个说法试试，例如「变更」「演练」「财报」。</CommandEmpty>
-          {groups.map(group => <CommandGroup key={group.row.id} heading={group.row.label}>
+          <CommandEmpty>没有找到「{term}」，请换个关键词</CommandEmpty>
+          {groupHits(term, rows).map(group => <CommandGroup key={group.row.id} heading={group.row.label}>
             {group.tiles.map(tile => <CommandItem key={tile.id} value={tile.id} onSelect={() => pick(tile.id)}>
               <span className="min-w-0 flex-1 truncate">
                 {tile.index !== undefined && <span className="me-1.5 font-numeric text-xs font-semibold">{tile.index}</span>}
                 {tile.label}
               </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{MODULE_TITLE_BY_TILE.get(tile.id)}</span>
+              <span className="max-w-1/2 truncate text-xs text-muted-foreground">{moduleTitles.get(tile.id)}</span>
             </CommandItem>)}
           </CommandGroup>)}
         </CommandList>

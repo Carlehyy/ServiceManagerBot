@@ -21,7 +21,8 @@ export function MapRows({ rows, active, flash, onOpen }: {
       className={cn('flex scroll-mt-6 flex-col gap-2 rounded-md sm:flex-row sm:gap-2.5', flash === row.id && FLASH_CLASS)}
     >
       <h2 id={`${row.id}-title`}
-        className="flex shrink-0 items-center justify-center rounded-md bg-accent px-3 py-2 text-base leading-6 font-semibold text-map-title sm:w-12 sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]"
+        className={cn('flex shrink-0 items-center justify-center rounded-md bg-accent px-3 py-2 text-base leading-6 font-semibold text-map-title [overflow-wrap:anywhere]',
+          row.label.length <= 10 ? 'sm:w-12 sm:px-0 sm:py-3 sm:[writing-mode:vertical-rl]' : 'sm:w-36')}
       >{row.label}</h2>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         {/* 窄屏时模块放不下就换行；宽屏时同一行的模块一起收窄，不留半行空白。 */}
@@ -45,7 +46,7 @@ function MapModuleItem({ module, active, flash, onOpen }: {
     style={{ '--grow': basis, '--basis': `${basis}px` } as CSSProperties}
   >
     <div className="flex min-w-0 items-baseline gap-2">
-      <h3 className="shrink-0 text-sm leading-5 font-semibold text-map-title">{module.title}</h3>
+      <h3 className="min-w-0 text-sm leading-5 font-semibold text-map-title [overflow-wrap:anywhere]">{module.title}</h3>
       {module.note && <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground" title={module.note}>{module.note}</span>}
     </div>
     {/* 同一行的模块等高，但条目不跟着拉伸：和变更知识地图一样，条目始终是一行文字的高度，靠上排，矮的模块底部留淡底。 */}
@@ -75,7 +76,7 @@ function MapTileItem({ tile, active, flash, onOpen }: {
   const title = tile.hint ? `${tile.label}：${tile.hint}` : tile.label
   return <Button id={tile.id} type="button" variant="link" title={title} aria-label={tile.label} aria-haspopup="dialog"
     className={cn(TILE_SHAPE, TILE_LOOK, active && 'border-map-accent bg-map-accent text-map-accent-foreground hover:bg-map-accent hover:text-map-accent-foreground', flash && FLASH_CLASS)}
-    style={{ flexGrow: grow, flexBasis: 'auto', minWidth }} onClick={() => onOpen(tile.id)}
+    style={{ flexGrow: grow, flexBasis: 'auto', minWidth: `min(100%, ${minWidth}px)` }} onClick={() => onOpen(tile.id)}
   >
     {/* 序号跟着标题的首行走：作为行内文字排，标题折行时不会落到两行中间。 */}
     <span className="min-w-0 text-balance [overflow-wrap:anywhere]">

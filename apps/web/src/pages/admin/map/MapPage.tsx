@@ -1,17 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { MapAnchor } from './anchors'
 import { DetailDialog } from './components/DetailDialog'
 import { MapRows } from './components/MapRows'
 import { MapSearch } from './components/MapSearch'
-import { MAP_ROWS, tileById } from './tiles'
+import { MAP_ROWS, type MapRow } from './tiles'
 
 /** 分区和模块只定位，条目同时展示详情。弹窗内搜索只高亮，不改分享地址。 */
-export default function MapPage({ anchor, onTarget }: {
+export default function MapPage({ anchor, onTarget, rows = MAP_ROWS }: {
+  rows?: readonly MapRow[]
   anchor: MapAnchor | null
   onTarget: (id: string) => void
 }) {
   const [flash, setFlash] = useState<string | null>(null)
+  const tiles = useMemo(() => new Map(rows.flatMap(row => row.lines.flat().flatMap(module =>
+    module.tiles.map(tile => [tile.id, tile] as const)))), [rows])
   const id = anchor?.id
   const kind = anchor?.kind
   const active = anchor?.kind === 'tile' ? anchor.id : null
@@ -38,13 +41,13 @@ export default function MapPage({ anchor, onTarget }: {
     <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:pr-8">
       <DialogHeader>
         <DialogTitle>作战地图</DialogTitle>
-        <DialogDescription className="sr-only">选择条目查看工作内容、相关资料与出处</DialogDescription>
+        <DialogDescription className="sr-only">选择条目查看介绍和相关链接</DialogDescription>
       </DialogHeader>
-      <MapSearch onPick={locate} />
+      <MapSearch rows={rows} onPick={locate} />
     </div>
     <div className="min-h-0 overflow-y-auto overscroll-contain p-1">
-      <MapRows rows={MAP_ROWS} active={active} flash={flash} onOpen={onTarget} />
+      <MapRows rows={rows} active={active} flash={flash} onOpen={onTarget} />
     </div>
-    <DetailDialog tile={active ? tileById(active) ?? null : null} onJump={onTarget} onClose={() => onTarget('')} />
+    <DetailDialog tiles={tiles} tile={active ? tiles.get(active) ?? null : null} onJump={onTarget} onClose={() => onTarget('')} />
   </div>
 }

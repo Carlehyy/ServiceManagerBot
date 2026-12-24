@@ -101,6 +101,7 @@ export const RUNTIME_FILES = {
   records_dir: "records",
   /** 意见反馈记录；图片不落在这个文件里，而在 feedbackImagesDir 下按反馈 ID 分目录存放。 */
   feedback: "smbot_feedback.json",
+  team: "smbot_team.json",
   /** 优秀实践帖子与媒体元数据（SQLite）；媒体文件另存在 communityMediaDir 下。 */
   community: "smbot_community.db",
   knowledge: "smbot_knowledge.json",

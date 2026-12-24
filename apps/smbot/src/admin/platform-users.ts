@@ -101,7 +101,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
 ]
 
 /** 无需登录即可访问。 */
-const PUBLIC_ROUTES: ReadonlySet<string> = new Set(["/api/admin/health", "/api/auth/login", "/api/daemon/download"])
+const PUBLIC_ROUTES: ReadonlySet<string> = new Set(["/api/admin/health", "/api/auth/team-name", "/api/auth/login", "/api/daemon/download"])
 /** 任何登录会话（含待首次改密）都可访问：只操作自己的账号。个人资料也属自助，但沿用首次改密门禁。 */
 const SELF_SERVICE_ROUTES: ReadonlySet<string> = new Set(["/api/auth/me", "/api/auth/logout", "/api/auth/change-password", "/api/auth/profile"])
 const ACCOUNT_ROUTES: ReadonlySet<string> = new Set([PLATFORM_USERS_PATH, PLATFORM_USERS_ITEM_PATH, PLATFORM_USERS_RESET_PATH])

@@ -11,7 +11,7 @@
  * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（运营看板）；
  *   /roles（角色配置）→ /users（消息网关）。
  * - /admin → /admin/users；只有 admin 可进入管理员工作区，其余已认证角色回 /map。
- * - admin 只有管理员工作区的三个页面（用户管理、用户反馈、共享知识库）：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
+ * - admin 只有管理员工作区的四个页面（用户管理、用户反馈、共享知识库、团队配置）：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
  * - / 的默认落点依赖角色：admin 到 /admin/users，平台用户到 /map。未认证时不得提前改写 /。
  * - 旧「权限配置」页的分区锚点（/users#users-roles 等）不再跨页映射，一律落在 /users。
  */
@@ -39,6 +39,7 @@ export const USER_MANAGEMENT_TABS = [
   ['/admin/users', '用户管理'],
   ['/admin/feedback', '用户反馈'],
   ['/admin/knowledge', '知识治理'],
+  ['/admin/team', '登录与地图'],
 ] as const
 
 export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]
