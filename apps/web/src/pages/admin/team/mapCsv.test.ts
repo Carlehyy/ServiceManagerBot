@@ -6,9 +6,32 @@ import { parseMapAnchor } from '../map/anchors'
 import { buildMapSearchEntries } from '../map/search'
 import { DetailBody } from '../map/components/DetailDialog'
 import { groupHits } from '../map/filter'
-import { exportCsv, importCsv } from './mapCsv'
+import { exportCsv, importCsv, readMapFile, csvLimit } from './mapCsv'
 
 describe('团队地图', () => {
+  it('模板新增行自动分配标识，重新上传导出的版本保留书签', async () => {
+    const row = defaultMap()[0]
+    const group = row.modules[0]
+    const tile = group.tiles[0]
+    const csv = exportCsv([{ ...row, id: '', modules: [{ ...group, id: '', tiles: [
+      { ...tile, id: '', keepDetails: false }, { ...tile, id: '', label: '另一个条目', keepDetails: false },
+    ] }] }])
+    const map = await readMapFile(new File([csv], '新地图.CSV'))
+    expect(map).toHaveLength(1)
+    expect(map[0].modules).toHaveLength(1)
+    const [a, b] = map[0].modules[0].tiles
+    expect(a.id).toMatch(/^map-/)
+    expect(b.id).not.toBe(a.id)
+    expect(await readMapFile(new File([exportCsv(map)], '导出.csv'))).toEqual(map)
+  })
+
+  it('上传时拒绝非 CSV、超限文件、错误编码和无效表头', async () => {
+    await expect(readMapFile(new File([exportCsv(defaultMap())], '改名.xlsx'))).rejects.toThrow('CSV')
+    await expect(readMapFile(new File([new Uint8Array(csvLimit + 1)], '大文件.csv'))).rejects.toThrow('3 MB')
+    await expect(readMapFile(new File([new Uint8Array([0xff])], '旧编码.csv'))).rejects.toThrow('UTF-8')
+    await expect(readMapFile(new File(['错列'], '缺列.csv'))).rejects.toThrow('第 1 行')
+  })
+
   it('现有 66 个条目导出再导入，保留顺序、详情和旧书签', () => {
     const map = defaultMap()
     const imported = importCsv(exportCsv(map))

@@ -3,7 +3,7 @@ import { MAP_BYTES, mapSchema, type TeamMap, type TeamModule } from '../../../..
 
 const header = ['分区', '模块', '条目', '版块介绍', '链接名称', '跳转链接', '模块说明', '保留内置详情', '分区标识', '模块标识', '条目标识']
 export const csvLimit = 3 * MAP_BYTES
-export const newId = () => 'map-' + Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+const newId = () => 'map-' + Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 
 const formula = /^['=+@-]/
 export function exportCsv(map: TeamMap): string {
@@ -23,7 +23,7 @@ export function downloadCsv(map: TeamMap, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function issueText(path: PropertyKey[]): string {
+function issueText(path: PropertyKey[]): string {
   if (path.includes('links')) return '最多 8 个链接，请填写名称和有效的 HTTP、HTTPS 或站内路径'
   if (path.includes('description')) return '请填写版块介绍，最多 4000 字'
   if (path.includes('note')) return '模块说明最多 120 字'
@@ -32,6 +32,18 @@ export function issueText(path: PropertyKey[]): string {
   if (path.at(-1) === 'tiles') return '每个模块需要 1 至 200 个条目'
   if (path.includes('label')) return '请填写名称，最多 80 字'
   return '地图需要 1 至 40 个分区，最多 1000 个条目、1 MB'
+}
+
+export async function readMapFile(file: File): Promise<TeamMap> {
+  if (!/\.csv$/i.test(file.name)) throw new Error('请选择 CSV 文件')
+  if (file.size > csvLimit) throw new Error('CSV 文件不能超过 3 MB')
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  } catch {
+    throw new Error('无法读取文件，请另存为 CSV UTF-8 后重试')
+  }
+  return importCsv(text)
 }
 
 export function importCsv(text: string): TeamMap {

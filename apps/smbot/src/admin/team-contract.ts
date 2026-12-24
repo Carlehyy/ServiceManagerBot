@@ -1,4 +1,4 @@
-// 管理编辑器、CSV 和服务端共用同一份发布校验。这里只定义可编辑内容，不接受 HTML 或样式。
+// CSV 导入和服务端共用同一份发布校验。这里只定义可编辑内容，不接受 HTML 或样式。
 import { z } from "zod"
 
 export const DEFAULT_TEAM_NAME = "服务经理智能团队"

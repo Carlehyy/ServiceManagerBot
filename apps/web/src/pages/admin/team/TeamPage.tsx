@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, Eye, LogIn, Map, RotateCcw, Trash2, Upload } from 'lucide-react'
+import { Download, Eye, LogIn, Map, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { Frame, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
@@ -17,13 +17,12 @@ import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { useHashTabs } from '@/hooks/use-hash-tabs'
 import { api, ApiError } from '@/lib/api'
 import { NAME_CHANGED } from '@/lib/team-name'
-import { DEFAULT_TEAM_NAME, mapSchema, teamNameSchema, type TeamMap, type TeamSettings } from '../../../../../smbot/src/admin/team-contract'
+import { DEFAULT_TEAM_NAME, teamNameSchema, type TeamMap, type TeamSettings } from '../../../../../smbot/src/admin/team-contract'
 import MapDialog from '../map/MapDialog'
 import MapPage, { parseMapAnchor } from '../map/MapPage'
 import { configuredRows, defaultMap } from '../map/configured'
 import type { MapRow } from '../map/tiles'
-import { MapEditor, type Confirm, type Position } from './MapEditor'
-import { csvLimit, downloadCsv, importCsv, issueText } from './mapCsv'
+import { downloadCsv, readMapFile } from './mapCsv'
 
 const tabs = ['login', 'map'] as const
 const endpoint = '/api/admin/team'
@@ -32,6 +31,12 @@ const sample: TeamMap = [{
     { id: '', label: '入职培训', description: '了解团队的工作方式，阅读入职手册。', links: [{ label: '入职手册', url: '/knowledge' }], keepDetails: false },
   ] }],
 }]
+
+function mapSummary(map: TeamMap) {
+  const modules = map.flatMap(row => row.modules)
+  const count = modules.reduce((total, group) => total + group.tiles.length, 0)
+  return `${map.length} 个分区 · ${modules.length} 个模块 · ${count} 个条目`
+}
 
 export default function TeamPage() {
   const [saved, setSaved] = useState<TeamSettings>()
@@ -57,21 +62,21 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
   const [tab, selectTab] = useHashTabs(tabs, 'login')
   const [saved, setSaved] = useState(initial)
   const [name, setName] = useState(saved.name)
-  const [map, setMap] = useState<TeamMap>(() => saved.map ?? defaultMap())
-  const [position, select] = useState<Position>([0, 0, 0])
+  const [builtin] = useState(defaultMap)
+  const current = saved.map ?? builtin
+  const [pending, setPending] = useState<{ filename: string; map: TeamMap | null }>()
   const [preview, setPreview] = useState<readonly MapRow[]>()
   const [target, setTarget] = useState('')
-  const [dialog, setDialog] = useState<{ title: string; description: string; run: () => void }>()
+  const [confirmReload, setConfirmReload] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const validName = teamNameSchema.safeParse(name)
-  const confirm: Confirm = (title, description, run) => setDialog({ title, description, run })
-  const replaceMap = (next: TeamMap) => {
-    setMap(next)
-    select([0, 0, 0])
-    setError('')
+
+  function showMap(map: TeamMap | null) {
+    setTarget('')
+    setPreview(configuredRows(map))
   }
 
   async function save(change: { name: string } | { map: TeamMap | null }) {
@@ -85,7 +90,7 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
         window.dispatchEvent(new CustomEvent(NAME_CHANGED, { detail: next.name }))
         toast.success('团队名称已保存')
       } else {
-        setMap(next.map ?? defaultMap())
+        setPending(undefined)
         toast.success('作战地图已发布')
       }
     } catch (e) {
@@ -94,35 +99,16 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
     } finally { setBusy(false) }
   }
 
-  function validated() {
-    const result = mapSchema.safeParse(map)
-    if (result.success) {
-      setError('')
-      return result.data
-    }
-    const path = result.error.issues[0].path
-    if (typeof path[0] === 'number') select([path[0], Number(path[2] ?? 0), Number(path[4] ?? 0)])
-    setError(issueText(path))
-    const index = path[6] ?? 0
-    const field = path.includes('links') ? (path.at(-1) === 'label' ? 'label-' : 'url-') + String(index)
-      : path.includes('description') ? 'tile-description' : path.includes('note') ? 'module-note'
-        : path.includes('tiles') ? 'tile-name' : path.includes('modules') ? 'module-name' : 'row-name'
-    requestAnimationFrame(() => document.getElementById(field)?.focus())
-  }
-
-  // 内置地图由 null 表示，预览和发布使用同一种判定，恢复默认后仍沿用内置版式和详情。
-  const candidate = (next: TeamMap) => JSON.stringify(next) === JSON.stringify(defaultMap()) ? null : next
-
   async function upload(file: File) {
-    if (file.size > csvLimit) return setError('CSV 文件不能超过 3 MB')
+    // 重新选择的文件校验失败时，不能误发布之前的文件。
+    setPending(undefined)
+    setError('')
     setBusy(true)
     try {
-      const data = await file.arrayBuffer()
-      const next = importCsv(new TextDecoder('utf-8', { fatal: true }).decode(data))
-      const count = next.flatMap(r => r.modules.flatMap(m => m.tiles)).length
-      confirm('导入地图？', '共 ' + next.length + ' 个分区、' + count + ' 个条目。将替换当前草稿，发布后对成员生效。', () => replaceMap(next))
+      const map = await readMapFile(file)
+      setPending({ filename: file.name, map: JSON.stringify(map) === JSON.stringify(builtin) ? null : map })
     } catch (e) {
-      setError(e instanceof Error && !(e instanceof TypeError) ? e.message : '无法读取文件，请另存为 CSV UTF-8 后重试')
+      setError(e instanceof Error ? e.message : '无法读取文件，请重试')
     } finally { setBusy(false) }
   }
 
@@ -133,8 +119,8 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
       <TabsTrigger value="map"><Map />作战地图</TabsTrigger>
     </TabsList>
     {conflict && <Alert variant="warning"><AlertTitle>团队配置已被其他人更新</AlertTitle>
-      <AlertDescription>可先导出地图，再加载最新配置。
-        <Button type="button" size="sm" variant="outline" onClick={() => confirm('重新加载？', '将丢弃两个标签页中未保存的修改。', reload)}>重新加载</Button>
+      <AlertDescription>请重新加载最新配置后再修改。
+        <Button type="button" size="sm" variant="outline" onClick={() => setConfirmReload(true)}>重新加载</Button>
       </AlertDescription>
     </Alert>}
     {error && <Alert variant="destructive"><AlertTitle>操作未完成</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
@@ -162,52 +148,71 @@ function Settings({ initial, reload }: { initial: TeamSettings; reload: () => vo
       </Frame>
     </TabsContent>
     <TabsContent value="map" className="min-w-0">
-      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(sample, '作战地图模板')}>下载模板</Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => input.current?.click()}><Upload data-icon="inline-start" />导入</Button>
-            <Input ref={input} type="file" className="hidden" aria-label="导入 CSV" accept=".csv,text/csv" onChange={e => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) void upload(file)
-            }} />
-            <Button type="button" size="sm" variant="outline" onClick={() => {
-              const next = validated()
-              if (next) downloadCsv(next, '作战地图')
-            }}><Download data-icon="inline-start" />导出</Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() =>
-              confirm('恢复默认地图？', '将用内置地图替换当前草稿，发布后对成员生效。', () => replaceMap(defaultMap()))}>
-              <RotateCcw data-icon="inline-start" />恢复默认</Button>
+      <Frame className="max-w-3xl">
+        <FrameHeader><FrameTitle>作战地图</FrameTitle></FrameHeader>
+        <FramePanel className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <FrameTitle>当前地图</FrameTitle>
+            <FrameDescription>{mapSummary(current)}</FrameDescription>
           </div>
-          <div className="flex gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => {
-              const next = validated()
-              if (next) { setTarget(''); setPreview(configuredRows(candidate(next))) }
-            }}><Eye data-icon="inline-start" />预览</Button>
-            <Button type="button" size="sm" disabled={conflict || busy} onClick={() => {
-              const next = validated()
-              if (next) void save({ map: candidate(next) })
-            }}>{busy && <Spinner data-icon="inline-start" />}发布</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => showMap(saved.map)}>
+              <Eye data-icon="inline-start" />查看地图
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(current, '作战地图')}>
+              <Download data-icon="inline-start" />导出当前地图
+            </Button>
           </div>
-        </div>
-        <p className="text-xs text-muted-foreground">支持 CSV UTF-8 文件。草稿仅保留在当前页面，发布后全员可见。</p>
-        <MapEditor map={map} setMap={next => { setMap(next); setError('') }} position={position} select={select} confirm={confirm} />
-      </fieldset>
+        </FramePanel>
+        <FramePanel className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-col gap-1">
+            <FrameTitle>更新地图</FrameTitle>
+            <FrameDescription>在本地填写模板或修改导出的地图，每行一个条目。请另存为 CSV UTF-8，文件不超过 3 MB。</FrameDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(sample, '作战地图模板')}>
+              <Download data-icon="inline-start" />下载模板
+            </Button>
+            <Button type="button" size="sm" variant={pending ? 'outline' : 'default'} disabled={busy || conflict}
+              onClick={() => input.current?.click()}>
+              <Upload data-icon="inline-start" />{pending ? '重新上传' : '上传文件'}
+            </Button>
+            <Input ref={input} type="file" className="hidden" aria-label="上传 CSV" accept=".csv,text/csv" disabled={busy || conflict}
+              onChange={e => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void upload(file)
+              }} />
+            {saved.map && <Button type="button" size="sm" variant="ghost" onClick={() => downloadCsv(builtin, '内置作战地图')}>
+              下载内置地图
+            </Button>}
+          </div>
+          {pending && <div className="flex min-w-0 flex-col gap-1" role="status">
+            <FrameTitle className="[overflow-wrap:anywhere]">待发布文件　{pending.filename}</FrameTitle>
+            <FrameDescription>{mapSummary(pending.map ?? builtin)}。发布后将替换全部成员的当前地图。</FrameDescription>
+          </div>}
+        </FramePanel>
+        {pending && <FrameFooter className="flex flex-row flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setPending(undefined); setError('') }}>移除文件</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => showMap(pending.map)}><Eye data-icon="inline-start" />预览</Button>
+          <Button type="button" size="sm" disabled={conflict || busy} onClick={() => void save({ map: pending.map })}>
+            {busy && <Spinner data-icon="inline-start" />}发布
+          </Button>
+        </FrameFooter>}
+      </Frame>
     </TabsContent>
     {preview && <MapDialog open onClose={() => setPreview(undefined)}>
       <MapPage rows={preview} anchor={parseMapAnchor(target, preview)} onTarget={setTarget} />
     </MapDialog>}
-    <AlertDialog open={!!dialog} onOpenChange={open => { if (!open) setDialog(undefined) }}>
+    <AlertDialog open={confirmReload} onOpenChange={setConfirmReload}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
-          <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
-          <AlertDialogTitle>{dialog?.title}</AlertDialogTitle>
-          <AlertDialogDescription>{dialog?.description}</AlertDialogDescription>
+          <AlertDialogTitle>重新加载？</AlertDialogTitle>
+          <AlertDialogDescription>未保存的团队名称和待发布文件将被清除。</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel variant="ghost">取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => dialog?.run()}>确认</AlertDialogAction>
+          <AlertDialogAction variant="destructive" onClick={reload}>确认</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
