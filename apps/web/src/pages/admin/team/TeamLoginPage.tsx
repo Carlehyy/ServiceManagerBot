@@ -4,7 +4,7 @@ import { Frame, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/compo
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Brand } from '@/components/layout'
+import { LoginHeading } from '@/components/login-heading'
 import { RequiredMark } from '@/components/required-mark'
 import { Spinner } from '@/components/spinner'
 import { NAME_CHANGED } from '@/lib/team-name'
@@ -40,7 +40,7 @@ function LoginForm({ saved, save, busy, conflict }: TeamFormProps) {
         </Field>
         <div className="flex min-w-0 flex-col gap-2" aria-live="polite">
           <span className="text-xs text-muted-foreground">登录页预览</span>
-          <Brand compact iconSize={34} title={name.trim() || saved.name} />
+          <LoginHeading preview={name.trim() || saved.name} />
         </div>
       </FramePanel>
       <FrameFooter className="flex flex-row flex-wrap justify-end gap-2">
