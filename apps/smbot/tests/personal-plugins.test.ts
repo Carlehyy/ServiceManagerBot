@@ -1,3 +1,5 @@
+import { HttpTargets } from "../src/integrations/plugins/http-targets.js"
+import { pluginGroups } from "../src/integrations/plugins/groups.js"
 import { releases } from "../src/integrations/plugins/octop.js"
 import { expect, it, vi } from "vitest"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -48,6 +50,20 @@ it("rejects corrupted, duplicated and symlink entries", () => {
   const duplicate = Buffer.from(pack({ "plugin.json": skill, "second.json": skill }), "base64")
   while (duplicate.includes("second.json")) duplicate.write("plugin.json", duplicate.indexOf("second.json"))
   expect(() => inspectArchive(duplicate.toString("base64"))).toThrow()
+})
+
+it("validates optional groups on both archive versions without accepting provenance or grants", () => {
+  const manifests = [inspectArchive(sample("notes-read")).manifest, inspectArchive(sample("my-tickets")).manifest]
+  for (const m of manifests) {
+    const inspect = (fields: object) =>
+      inspectArchive(pack({ "plugin.json": JSON.stringify({ ...m, ...fields }) })).manifest
+    expect(inspect({}).group).toBeUndefined()
+    for (const group of pluginGroups) expect(inspect({ group })).toMatchObject({ id: m.id, kind: m.kind, group })
+    for (const group of ["", "none", "工具", "__proto__", [], null, { id: "tools" }])
+      expect(() => inspect({ group })).toThrow()
+    for (const extra of [{ kind: "octop" }, { owner: 1 }, { enabled: true }, { grant: {} }, { source: "market" }])
+      expect(() => inspect({ group: "tools", ...extra })).toThrow()
+  }
 })
 
 function setup() {
@@ -246,7 +262,7 @@ it("rejects foreign instances on every route, stale revisions, wrong sessions, a
       req.sessionToken = req.headers.cookie ?? null
       req.authUser = auth.userBySession(req.sessionToken)
     })
-    const plugins = new Plugins(f.path, auth, f.xiao, f.notes.catalog)
+    const plugins = new Plugins(f.path, auth, f.xiao, f.notes.catalog, new HttpTargets(true))
     registerPlugins(app, auth, f.dir, plugins)
     const call = (
       cookie: string,
@@ -279,6 +295,43 @@ it("rejects foreign instances on every route, stale revisions, wrong sessions, a
     }
     expect((await call(b)).json().items).toEqual([])
     expect((await call(a)).json().items).toHaveLength(1)
+    const market = (await call(a, "GET", "/market")).json()
+    expect((await call(admin, "GET", "/market")).statusCode).toBe(403)
+    expect((await call(b, "GET", "/market")).json().entries).toEqual(market.entries)
+    const entry = market.entries.find((e: { id: string }) => e.id === "qrcode")
+    const install = { page: market.page, revision: market.revision, data: { market: entry.id, digest: entry.digest } }
+    expect((await call(b, "POST", "", install)).statusCode).toBe(403)
+    const own = (await call(a, "POST", "", install)).json()
+    expect(own.item.manifest).toMatchObject({ kind: "octop", group: "tools" })
+    expect(own.item.enabled).toBe(false)
+    expect((await call(b, "GET", "/" + own.installed)).statusCode).toBe(404)
+    const second = (await call(b, "POST", "", { ...install, page: other.page, revision: 0 })).json()
+    expect(second.item.enabled).toBe(false)
+    expect(second.installed).not.toBe(own.installed)
+    const custom = pack({
+      "plugin.json": JSON.stringify({
+        ...inspectArchive(sample("my-tickets")).manifest,
+        group: "ops",
+        name: "Private only",
+      }),
+    })
+    const detail = (
+      await call(a, "POST", "", {
+        page: own.page,
+        revision: own.revision,
+        data: { archive: custom, digest: plugins.inspect(custom).digest },
+      })
+    ).json()
+    const summary = detail.items.find((row: { id: string }) => row.id === detail.installed).manifest
+    expect(summary.group).toBe("ops")
+    expect(summary).not.toHaveProperty("fields")
+    for (const member of [a, b]) {
+      const publicItems = (await call(member, "GET", "/market")).json().entries
+      expect(publicItems).toEqual(market.entries)
+      expect(JSON.stringify(publicItems)).not.toContain("Private only")
+    }
+    expect((await call(b)).json().items).toHaveLength(1)
+    expect((await call(b, "GET", "/" + detail.installed)).statusCode).toBe(404)
   } finally {
     await app.close()
     f.close()

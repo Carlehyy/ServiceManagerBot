@@ -1,24 +1,58 @@
-import { Copy } from 'lucide-react'
+import { Copy, BookOpen, Hammer, Plug, Flame, Link2, QrCode, GitFork, GraduationCap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { copyText } from '@/lib/clipboard'
-import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
+import { IconTile } from '@/components/reui/icon-tile'
+import type { PluginGroup } from '../../../../../smbot/src/integrations/plugins/groups'
 import type { Plugins } from '../../../../../smbot/src/integrations/plugins/service'
 
 type Manifest = ReturnType<Plugins['view']>['manifest']
 
 export type Summary = Pick<Manifest, 'id' | 'name' | 'version' | 'description' | 'kind'> & {
-  group?: MarketManifest['group']
+  group?: PluginGroup
 }
+
+export const groupLabels = {
+  lifestyle: '生活',
+  news: '资讯',
+  finance: '财经',
+  media: '影音',
+  fun: '趣味',
+  games: '游戏',
+  tools: '工具',
+  ops: '运维',
+  business: '业务集成',
+  skill: '技能',
+  messaging: '消息通知',
+} satisfies Record<PluginGroup, string>
 
 export function category(m: Summary) {
-  if (m.kind === 'octop') return m.group === 'news' ? '资讯' : '实用工具'
-  if (m.kind === 'skill') return '技能'
-  if (m.kind === 'builtin') return '消息通知'
-  return '业务集成'
+  return groupLabels[m.group ?? (m.kind === 'skill' ? 'skill' : m.kind === 'builtin' ? 'messaging' : 'business')]
 }
 
+const icons = {
+  'hot-topics': Flame,
+  'short-link': Link2,
+  qrcode: QrCode,
+  'github-trending': GitFork,
+  'arxiv-search': GraduationCap,
+}
+export function PluginIcon({ m, enabled = false }: { m: Summary; enabled?: boolean }) {
+  const Icon =
+    m.kind === 'octop' && Object.hasOwn(icons, m.id)
+      ? icons[m.id as keyof typeof icons]
+      : m.kind === 'skill'
+        ? BookOpen
+        : m.kind === 'builtin'
+          ? Hammer
+          : Plug
+  return (
+    <IconTile variant={enabled ? 'soft' : 'outline'} size="sm">
+      <Icon aria-hidden />
+    </IconTile>
+  )
+}
 async function copyExample(value: string) {
   try {
     if (await copyText(value)) {

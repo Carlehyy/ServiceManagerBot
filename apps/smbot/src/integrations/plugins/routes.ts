@@ -101,13 +101,13 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
           items: doc.items.map((i) => {
             const v = plugins.view(member, i)
             if (!("target" in v.manifest)) return v
-            const { name, version, kind, description, id } = v.manifest
+            const { name, version, kind, description, id, group } = v.manifest
             return {
               id: v.id,
               status: v.status,
               enabled: v.enabled,
               canEnable: v.canEnable,
-              manifest: { name, version, kind, description, id },
+              manifest: { name, version, kind, description, id, group },
             }
           }),
         })

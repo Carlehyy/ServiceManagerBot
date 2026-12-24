@@ -1,6 +1,7 @@
 import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { matchesEntry, PluginMarket } from './PluginMarket'
 import { PluginDetails, category } from './PluginDetails'
 import { releases } from '../../../../../smbot/src/integrations/plugins/octop'
 import { IntegrationsPage } from './IntegrationsPage'
@@ -117,9 +118,11 @@ describe('外部集成列表', () => {
   it('市场用途与技术类型分开，上传同名包不能冒用市场来源', () => {
     const news = releases.filter(r => category(r.manifest) === '资讯')
     expect(news.map(r => r.manifest.id).sort()).toEqual(['github-trending', 'hot-topics'])
-    expect(releases.filter(r => category(r.manifest) === '实用工具')).toHaveLength(3)
+    expect(releases.filter(r => category(r.manifest) === '工具')).toHaveLength(3)
     const imported = { ...news[0]!.manifest, kind: 'mcp' as const }
-    expect(category(imported)).toBe('业务集成')
+    expect(category(imported)).toBe('资讯')
+    expect(category({...imported,group:undefined})).toBe('业务集成')
+    expect(category({...imported,kind:'skill',group:undefined})).toBe('技能')
     for (const { manifest } of releases) {
       const writes = manifest.id === 'short-link'
       const html = renderToStaticMarkup(createElement(PluginDetails, { manifest, writes }))
@@ -128,6 +131,30 @@ describe('外部集成列表', () => {
       expect(html).toContain(manifest.example)
       expect(html.includes('确认完整网址')).toBe(writes)
     }
+  })
+
+  it('市场展示全部用途，按本人的安装状态和关键词查找，隔离同标识的个人上传包', () => {
+    const entries = releases.map(({manifest, digest})=>({...manifest,digest}))
+    const github = entries.find(e=>e.id==='github-trending')!
+    const installed = {id:'one',manifest:github,status:'已启用',enabled:true}
+    const other = {...installed,manifest:{...github,kind:'mcp' as const}}
+    const render = (items:Parameters<typeof PluginMarket>[0]['items']) => renderToStaticMarkup(createElement(PluginMarket,{
+      entries, items, busy:false, onBack:vi.fn(), onUpload:vi.fn(), onManage:vi.fn(), onInstall:vi.fn(),
+    }))
+    const html=render([installed])
+    for(const label of ['生活','资讯','财经','影音','趣味','游戏','工具','运维','业务集成','技能','消息通知']){
+      expect(html).toContain('aria-label="'+label+'"')
+    }
+    expect(html).toContain('管理GitHub 趋势')
+    expect(render([])).toContain('安装GitHub 趋势')
+    expect(render([other])).toContain('个人插件已占用此标识')
+    expect(render([other])).not.toContain('管理GitHub 趋势')
+    expect(matchesEntry(github,'news',' gitHUB   星标 ','installed',installed)).toBe(true)
+    expect(matchesEntry(github,'all','资讯','available')).toBe(true)
+    expect(matchesEntry(github,'finance','','all')).toBe(false)
+    expect(matchesEntry(github,'all','GitHub','available',installed)).toBe(false)
+    expect(matchesEntry(github,'all','','installed',other)).toBe(false)
+    expect(matchesEntry(github,'all','小鲁班','all')).toBe(false)
   })
 
   it('直接加载当前账号的插件清单，不展示连接页签或预置服务', () => {

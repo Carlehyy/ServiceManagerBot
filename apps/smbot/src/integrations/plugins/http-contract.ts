@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { pluginGroups } from "./groups.js"
 export class PluginError extends Error {
   constructor(
     message: string,
@@ -11,6 +12,7 @@ export class PluginError extends Error {
 }
 export const common = {
   schemaVersion: z.literal(1),
+  group: z.enum(pluginGroups).optional(),
   id: z
     .string()
     .regex(/^[a-z][a-z0-9-]{0,47}$/)

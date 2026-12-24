@@ -1,31 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  BookOpen,
-  Hammer,
-  Plug,
-  Trash2,
-  Upload,
-  Plus,
-  Flame,
-  Link2,
-  QrCode,
-  GitFork,
-  GraduationCap,
-  RefreshCw,
-  History,
-  Wrench,
-} from 'lucide-react'
+import { Plug, Trash2, Store, RefreshCw, History, Wrench } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { PluginDetails, category, type Summary } from './PluginDetails'
+import { PluginDetails, PluginIcon, category, type Summary } from './PluginDetails'
 import { XiaolubanSettings } from './XiaolubanSettings'
-import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
-import { IconTile } from '@/components/reui/icon-tile'
+import { PageHead } from '@/components/layout'
+import { PluginMarket, type Entry } from './PluginMarket'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle, CardFooter, CardDescription, CardAction } from '@/components/ui/card'
@@ -76,28 +61,6 @@ const typeLabels = {
   octop: 'Octop 适配工具',
 }
 
-const icons = {
-  'hot-topics': Flame,
-  'short-link': Link2,
-  qrcode: QrCode,
-  'github-trending': GitFork,
-  'arxiv-search': GraduationCap,
-}
-function PluginIcon({ m, enabled = false }: { m: Summary; enabled?: boolean }) {
-  const Icon =
-    m.kind === 'octop' && Object.hasOwn(icons, m.id)
-      ? icons[m.id as keyof typeof icons]
-      : m.kind === 'skill'
-        ? BookOpen
-        : m.kind === 'builtin'
-          ? Hammer
-          : Plug
-  return (
-    <IconTile variant={enabled ? 'soft' : 'outline'} size="sm">
-      <Icon aria-hidden />
-    </IconTile>
-  )
-}
 function PluginStatus({ item }: { item: List['items'][number] }) {
   return (
     <Badge
@@ -201,8 +164,7 @@ export function PluginList({ username }: { username: string }) {
     setValues(next && 'target' in next.manifest ? initialFields(next.manifest.fields, next.values) : {})
     setSelected(next?.selected ?? [])
   }
-  type Entry = MarketManifest & { digest: string }
-  const [entries, setEntries] = useState<Entry[]>([])
+  const [entries, setEntries] = useState<Entry[]>()
   async function browse() {
     if (!list || busy) return
     const n = ++epoch.current
@@ -214,7 +176,7 @@ export function PluginList({ username }: { username: string }) {
       if (result.page !== list.page) throw new ApiError('', 403)
       if (result.revision !== list.revision) throw new ApiError('插件已更新，请刷新', 409)
       setEntries(result.entries)
-      open('market')
+      open()
     } catch (e) {
       if (n === epoch.current) failure(e)
     } finally {
@@ -248,6 +210,8 @@ export function PluginList({ username }: { username: string }) {
     setModal(id)
   }
   function reset() {
+    setEntries(undefined)
+    trigger.current = null
     setSettings(false)
     setRefreshing(false)
     setGroup('all')
@@ -272,6 +236,7 @@ export function PluginList({ username }: { username: string }) {
       if (snapshot.username !== username || (binding.current && binding.current !== snapshot.page))
         throw new ApiError('', 403)
       binding.current = snapshot.page
+      setEntries(undefined)
       setList(snapshot)
       setGroup((current) => (snapshot.items.some((i) => category(i.manifest) === current) ? current : 'all'))
     } catch (e) {
@@ -318,12 +283,16 @@ export function PluginList({ username }: { username: string }) {
       const method = !path || path.endsWith('/check') ? 'POST' : path.includes('/', 1) ? 'PUT' : 'DELETE'
       const result = await api<List>(method, root + path, { page, revision, data })
       if (n !== epoch.current) return
+      if (result.page !== page || result.username !== username) throw new ApiError('', 403)
       setList({ ...result, item: undefined })
       setSecret('')
       setDeleting(undefined)
       if (item) populate(result.item)
       if (result.installed) {
-        trigger.current = null
+        if (modal === 'upload') {
+          setEntries(undefined)
+          trigger.current = null
+        }
         setGroup('all')
         open(result.installed, result)
       }
@@ -369,14 +338,20 @@ export function PluginList({ username }: { username: string }) {
       )}
     </Alert>
   )
-  if (!list) return problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />
+  if (!list)
+    return (
+      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
+        <PageHead title="我的插件" />
+        {problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />}
+      </div>
+    )
   const groups = [...new Set(list.items.map((i) => category(i.manifest)))]
   const filter = groups.some((g) => g === group) ? group : 'all'
   const shown = list.items.filter((i) => filter === 'all' || category(i.manifest) === filter)
   const addButton = (
     <Button ref={fallback} disabled={busy} onClick={() => void browse()}>
-      <Plus data-icon="inline-start" />
-      添加插件
+      {busy ? <Spinner data-icon="inline-start" /> : <Store data-icon="inline-start" />}
+      插件市场
     </Button>
   )
   const dirty =
@@ -401,152 +376,140 @@ export function PluginList({ username }: { username: string }) {
           credential: clear ? 'clear' : secret ? { replace: secret } : 'keep',
         }
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div
+      className={
+        entries
+          ? 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
+          : 'mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4'
+      }
+    >
       {settings && <XiaolubanSettings returnFocusTo={() => trigger.current} onClose={closeSettings} />}
       {!modal && problem}
-      {!list.items.length ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <Plug aria-hidden />
-            </EmptyMedia>
-            <EmptyTitle>还没有安装插件</EmptyTitle>
-            <EmptyDescription>添加并启用插件后，超级助理就可以在对话中使用它。</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>{addButton}</EmptyContent>
-        </Empty>
+      {entries ? (
+        <PluginMarket
+          entries={entries}
+          items={list.items}
+          busy={busy}
+          onBack={() => {
+            setEntries(undefined)
+            open()
+            requestAnimationFrame(() => fallback.current?.focus())
+          }}
+          onUpload={() => open('upload')}
+          onManage={(id, button) => {
+            trigger.current = button
+            void manage(id)
+          }}
+          onInstall={(entry, button) => {
+            trigger.current = button
+            void submit('', { market: entry.id, digest: entry.digest })
+          }}
+        />
       ) : (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {groups.length > 1 && (
-              <Select value={filter} onValueChange={setGroup}>
-                <SelectTrigger aria-label="筛选插件分类">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部分类</SelectItem>
-                  {groups.map((g) => (
-                    <SelectItem key={g} value={g}>
-                      {g}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            <p className="text-sm text-muted-foreground" role="status">
-              {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
-              {shown.filter((i) => i.enabled).length} 个
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
-              {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}
-              刷新
-            </Button>
-            {list.visible.history && (
-              <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
-                调用记录
-              </Button>
-            )}
-            {addButton}
-          </div>
-        </div>
-      )}
-      <ul aria-label="我的插件" className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-        {shown.map((i) => {
-          const m = i.manifest
-          return (
-            <li key={i.id} className="flex min-w-0">
-              <Card className="min-w-0 flex-1">
-                <CardHeader className="flex-1">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <PluginIcon m={m} enabled={i.enabled} />
-                    <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CardTitle>{m.name}</CardTitle>
-                        <Badge variant="secondary">{category(m)}</Badge>
-                      </div>
-                      <CardDescription>{m.description}</CardDescription>
-                    </div>
-                  </div>
-                  <CardAction>
-                    <PluginStatus item={i} />
-                  </CardAction>
-                </CardHeader>
-                <CardFooter className="flex flex-wrap justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      aria-label={'允许超级助理使用' + m.name}
-                      checked={i.enabled}
-                      disabled={busy || !i.canEnable}
-                      onCheckedChange={(value) => void submit('/' + i.id + '/enabled', value)}
-                    />
-                    <span className="text-sm">超级助理使用</span>
-                  </div>
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    aria-label={'管理' + m.name}
-                    onClick={(event) => {
-                      trigger.current = event.currentTarget
-                      void manage(i.id)
-                    }}
-                  >
-                    {i.canEnable ? '管理' : '配置'}
+        <>
+          <PageHead title="我的插件" />
+          {!list.items.length ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Plug aria-hidden />
+                </EmptyMedia>
+                <EmptyTitle>还没有安装插件</EmptyTitle>
+                <EmptyDescription>添加并启用插件后，超级助理就可以在对话中使用它。</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>{addButton}</EmptyContent>
+            </Empty>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {groups.length > 1 && (
+                  <Select value={filter} onValueChange={setGroup}>
+                    <SelectTrigger aria-label="筛选插件分类">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">全部分类</SelectItem>
+                      {groups.map((g) => (
+                        <SelectItem key={g} value={g}>
+                          {g}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <p className="text-sm text-muted-foreground" role="status">
+                  {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
+                  {shown.filter((i) => i.enabled).length} 个
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
+                  {refreshing ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <RefreshCw data-icon="inline-start" aria-hidden />
+                  )}
+                  刷新
+                </Button>
+                {list.visible.history && (
+                  <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
+                    调用记录
                   </Button>
-                </CardFooter>
-              </Card>
-            </li>
-          )
-        })}
-      </ul>
-      <Dialog
-        open={modal === 'market'}
-        onOpenChange={(v) => {
-          if (!busy && !v) open()
-        }}
-      >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>添加插件</DialogTitle>
-            <DialogDescription>
-              这些 Octop 工具已适配超级助理。安装后仅本人可见，启用后可在对话中调用。
-            </DialogDescription>
-          </DialogHeader>
-          {problem}
-          <ul className="flex max-h-[55dvh] flex-col gap-4 overflow-y-auto">
-            {entries.map((entry) => {
-              const installed = list.items.some((i) => i.manifest.id === entry.id)
+                )}
+                {addButton}
+              </div>
+            </div>
+          )}
+          <ul aria-label="我的插件" className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+            {shown.map((i) => {
+              const m = i.manifest
               return (
-                <li key={entry.id} className="flex items-center justify-between gap-4">
-                  <PluginIcon m={entry} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="flex flex-wrap items-center gap-2 font-medium">
-                      {entry.name} <Badge variant="secondary">{category(entry)}</Badge>
-                    </span>
-                    <p className="text-muted-foreground text-sm">{entry.description}</p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy || installed}
-                    aria-label={entry.name + (installed ? '已安装' : '安装')}
-                    onClick={() => void submit('', { market: entry.id, digest: entry.digest })}
-                  >
-                    {installed ? '已安装' : '安装'}
-                  </Button>
+                <li key={i.id} className="flex min-w-0">
+                  <Card className="min-w-0 flex-1">
+                    <CardHeader className="flex-1">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <PluginIcon m={m} enabled={i.enabled} />
+                        <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <CardTitle>{m.name}</CardTitle>
+                            <Badge variant="secondary">{category(m)}</Badge>
+                          </div>
+                          <CardDescription>{m.description}</CardDescription>
+                        </div>
+                      </div>
+                      <CardAction>
+                        <PluginStatus item={i} />
+                      </CardAction>
+                    </CardHeader>
+                    <CardFooter className="flex flex-wrap justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          aria-label={'允许超级助理使用' + m.name}
+                          checked={i.enabled}
+                          disabled={busy || !i.canEnable}
+                          onCheckedChange={(value) => void submit('/' + i.id + '/enabled', value)}
+                        />
+                        <span className="text-sm">超级助理使用</span>
+                      </div>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        aria-label={'管理' + m.name}
+                        onClick={(event) => {
+                          trigger.current = event.currentTarget
+                          void manage(i.id)
+                        }}
+                      >
+                        {i.canEnable ? '管理' : '配置'}
+                      </Button>
+                    </CardFooter>
+                  </Card>
                 </li>
               )
             })}
           </ul>
-          <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => open('upload')}>
-              <Upload data-icon="inline-start" />
-              上传插件
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </>
+      )}
       <Dialog
         open={modal === 'upload'}
         onOpenChange={(v) => {
@@ -556,7 +519,9 @@ export function PluginList({ username }: { username: string }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>上传插件</DialogTitle>
-            <DialogDescription>选择 v1、v2 插件包或目录中对应版本的 Octop 官方 ZIP。</DialogDescription>
+            <DialogDescription>
+              选择 v1、v2 插件包或市场中对应版本的 Octop 官方 ZIP。上传仅安装到本人的清单。
+            </DialogDescription>
           </DialogHeader>
           <Field>
             <FieldLabel htmlFor="plugin-zip">插件包</FieldLabel>
@@ -596,7 +561,11 @@ export function PluginList({ username }: { username: string }) {
       >
         {item && (
           <DialogContent
-            returnFocusTo={() => trigger.current ?? fallback.current}
+            returnFocusTo={() =>
+              trigger.current?.isConnected
+                ? trigger.current
+                : (fallback.current ?? document.getElementById('plugin-market-back'))
+            }
             className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
           >
             <DialogHeader className="shrink-0">
