@@ -3,7 +3,7 @@ import type { SharedApp, SharedAppField, SharedAppRecord } from './sharedAppsApi
 import {
   parseOptions, displayedRecordValue, emptyRecordValues, formatSharedAppTime, isValidRecordInput, sharedAppHistoryState,
   sharedAppIdFromSearch, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppSearch, sharedAppStatusLabel,
-  sharedAppStatusVariant, showsRecordForm, sortSharedApps, visibleSharedApps, filterCatalog,
+  showsRecordForm, sortSharedApps, visibleSharedApps, filterCatalog,
 } from './sharedAppsFlow'
 
 const field = (patch: Partial<SharedAppField> = {}): SharedAppField => ({
@@ -93,9 +93,6 @@ describe('轻量应用记录表单与目录', () => {
     expect(sharedAppStatusLabel(app({ published: true }))).toBe('已共享')
     expect(sharedAppStatusLabel(app({ published: false, ownedByMe: true }))).toBe('私人')
     expect(sharedAppStatusLabel(app({ published: false, ownedByMe: false }))).toBe('已关闭共享')
-    expect(sharedAppStatusVariant(app({ published: true }))).toBe('success-light')
-    expect(sharedAppStatusVariant(app({ published: false, ownedByMe: true }))).toBe('info-light')
-    expect(sharedAppStatusVariant(app({ published: false, ownedByMe: false }))).toBe('warning-light')
     expect(formatSharedAppTime(0)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
     expect(formatSharedAppTime(Number.NaN)).toBe('—')
   })

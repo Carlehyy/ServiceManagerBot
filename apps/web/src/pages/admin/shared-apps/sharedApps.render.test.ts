@@ -144,7 +144,7 @@ describe('上传的网页应用', () => {
     expect(html).not.toMatch(/iframe|开启共享|发布并共享/)
   })
 
-  it('本人共享的应用在市场不出现草稿、分类编辑和版本管理入口', () => {
+  it('同一应用在两个页签共用分类位置与内容区，草稿提示和管理入口仅在我的应用出现', () => {
     const item = app({ kind: 'web', category: 'ops', fields: [], ownedByMe: true,
       web: { id: 'public', version: '2.1', hasIcon: false, draftId: 'private' } })
     const card = (market: boolean) => renderToStaticMarkup(createElement(SharedAppCard, {
@@ -157,10 +157,33 @@ describe('上传的网页应用', () => {
     expect(mine).toContain('运维')
     expect(mine).not.toContain('combobox')
     const market = card(true)
+    for (const html of [mine, market]) {
+      const [header, body] = html.split('data-slot="card-content"')
+      expect(header).toContain('运维')
+      expect(header).not.toMatch(/网页应用|2\.1/)
+      expect(body).toContain('网页应用')
+      expect(body).toContain('更新于')
+    }
+    const content = (html: string) => html.slice(html.indexOf('data-slot="card-content"'), html.indexOf('data-slot="card-footer"'))
+    expect(content(mine)).toBe(content(market))
+    expect(mine).toContain('已共享')
+    expect(mine).not.toContain('共享人：')
     expect(market).toContain('运维')
     expect(market).toContain('2.1')
     expect(market).toContain('共享人：创建成员')
     expect(market).not.toMatch(/有草稿|更多操作|编辑信息|开发应用|团队交接事项的分类|关闭共享/)
+  })
+
+  it('空网页的私人状态和分类在标题区，未上传提示在版本位置', () => {
+    const html = renderToStaticMarkup(createElement(SharedAppCard, {
+      app: app({ kind: 'web', fields: [], web: null, ownedByMe: true, published: false, category: 'tools' }),
+      pending: false, onTrash() {}, onOpen() {}, onPublish() {}, onEdit() {}, onManage() {},
+    }))
+    const [header, body] = html.split('data-slot="card-content"')
+    expect(header).toContain('私人')
+    expect(header).toContain('工具')
+    expect(body).toContain('未上传')
+    expect(html).not.toMatch(/有草稿|共享人：|复制应用链接/)
   })
 
   it('嵌入页只授予脚本权限，原文不会提前闭合外层脚本', async () => {

@@ -12,7 +12,7 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { webAppIcon, type SharedApp } from './sharedAppsApi'
-import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel, sharedAppStatusVariant } from './sharedAppsFlow'
+import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel } from './sharedAppsFlow'
 
 export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish, onManage, market = false }: {
   app: SharedApp
@@ -42,12 +42,12 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
           <AvatarFallback><Icon aria-hidden /></AvatarFallback></Avatar> : <IconTile variant="soft"><Icon aria-hidden /></IconTile>}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
-          <p className="text-xs text-muted-foreground wrap-anywhere">{manage
-            ? [sharedAppKindLabel(app.kind), app.kind === 'web' && (app.web?.version ?? '未上传')].filter(Boolean).join(' · ')
-            : sharedAppOwnerLabel(app)}</p>
+          <p className="text-xs text-muted-foreground wrap-anywhere">
+            <span>{market ? sharedAppOwnerLabel(app) : sharedAppStatusLabel(app)}</span>
+            {manage && app.web?.draftId && <> · 有草稿</>}
+          </p>
         </div>
-        {market ? <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>
-          : <Badge variant={sharedAppStatusVariant(app)}>{sharedAppStatusLabel(app)}</Badge>}
+        <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>
         {manage && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" ref={trigger} aria-label={`${app.name}的更多操作`} disabled={pending}>
@@ -75,10 +75,8 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
       <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description || '暂无用途说明'}</p>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-2">
-          {manage && <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>}
-          {!manage && <span>{sharedAppKindLabel(app.kind)}</span>}
-          {!manage && app.web && <span className="min-w-0 truncate tabular-nums">{app.web.version}</span>}
-          {manage && app.web?.draftId && <Badge variant="outline">有草稿</Badge>}
+          <span>{sharedAppKindLabel(app.kind)}</span>
+          {app.kind === 'web' && <span className="min-w-0 truncate tabular-nums">{app.web?.version ?? '未上传'}</span>}
         </div>
         <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
           dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>

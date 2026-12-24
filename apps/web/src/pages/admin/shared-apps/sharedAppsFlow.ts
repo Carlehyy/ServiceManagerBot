@@ -87,13 +87,6 @@ export function sharedAppStatusLabel(app: Pick<SharedApp, 'published' | 'ownedBy
   return app.ownedByMe ? '私人' : '已关闭共享'
 }
 
-export type SharedAppStatusVariant = 'success-light' | 'info-light' | 'warning-light'
-
-export function sharedAppStatusVariant(app: Pick<SharedApp, 'published' | 'ownedByMe'>): SharedAppStatusVariant {
-  if (app.published) return 'success-light'
-  return app.ownedByMe ? 'info-light' : 'warning-light'
-}
-
 export function formatSharedAppTime(seconds: number): string {
   const date = new Date(seconds * 1000)
   if (!Number.isFinite(date.getTime())) return '—'
