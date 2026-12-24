@@ -21,11 +21,14 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
   const { ids, error, started } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
   const levels = catalog?.state?.thought
-  const labels: Record<string,string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', max: '最高' }
+  const selectedModel = model ?? defaultModel
+  const selectedThought = thought ?? levels?.current
+  const labels: Record<string,string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高' }
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
     if (!started || error) return
+    // 模型目录的缓存时间和等待秒数都相对于请求发起时的时间戳计算。
     if (ids) {
       if (Date.now() - started >= 60_000) refresh?.()
       return
@@ -40,9 +43,11 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
       : error ? <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
       : !ids ? <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
         : ids.length === 0 ? <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
-          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => void onChange(id === defaultModel ? '' : id)}>
+          : ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled} onSelect={() => {
+            if (id !== selectedModel) void onChange(id === defaultModel ? '' : id)
+          }}>
             <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere">{modelLabel(id)}</span>
-            {(model ?? defaultModel) === id && <Check aria-label="当前选择" />}
+            {selectedModel === id && <Check aria-label="当前选择" />}
           </DropdownMenuItem>)}
     {thought && !levels && ids && onThought &&
       <DropdownMenuItem disabled={disabled} onSelect={() => void onThought('')}>清除不再支持的思考深度</DropdownMenuItem>}
@@ -51,8 +56,10 @@ export function ModelItems({ agent, model, disabled, onChange, thought, onThough
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><Brain />思考深度 · {labels[thought ?? levels.current] ?? thought ?? levels.current}</DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
-          {levels.values.map(value => <DropdownMenuItem key={value} disabled={disabled} onSelect={() => void onThought(value)}>
-            {labels[value] ?? value}{value === (thought ?? levels.current) && <Check aria-label="当前思考深度" />}
+          {levels.values.map(value => <DropdownMenuItem key={value} disabled={disabled} onSelect={() => {
+            if (value !== selectedThought) void onThought(value)
+          }}>
+            {labels[value] ?? value}{value === selectedThought && <Check aria-label="当前思考深度" />}
           </DropdownMenuItem>)}
         </DropdownMenuSubContent>
       </DropdownMenuSub>

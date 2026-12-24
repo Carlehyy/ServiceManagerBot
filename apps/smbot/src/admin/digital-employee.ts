@@ -503,12 +503,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
           (body.thought && (!list || list.ownerId !== who.userId || list.fingerprint !== agent.fingerprint || !list.thought?.values.includes(body.thought))))
           return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
+        if (body.thought === (conversation.thought ?? "")) return { conversation }
         return { conversation: store.preference(conversation.id, who.userId, "thought", body.thought) }
       }
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
         (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
       }
+      if (body.model === (conversation.model ?? "")) return { conversation }
       leases.get(conversation.id)?.connection.close()
       leases.delete(conversation.id)
       return { conversation: store.preference(conversation.id, who.userId, "model", body.model) }

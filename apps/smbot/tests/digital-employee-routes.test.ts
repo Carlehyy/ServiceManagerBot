@@ -1634,6 +1634,36 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("重选当前模型或思考深度保留连接、深度和用量，切换到另一模型才清空", async () => {
+    const connection = Object.assign(new FakeConnection(), {
+      initialModel: "demo/test",
+      thought: { id: "effort", current: "high", values: ["off", "low", "high"] },
+    })
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      await f.post(url + "/messages", { text: "测试", clientMessageId: "keep-model" })
+      await f.waitForRun(id)
+      await f.get(AGENTS + "/" + f.agent.id + "/models")
+      const usage = { used: 27, size: 1000 }
+      for (const model of ["", "demo/fast"]) {
+        if (model) expect((await f.patch(url, { model })).statusCode).toBe(200)
+        expect((await f.patch(url, { thought: "low" })).statusCode).toBe(200)
+        f.store.usage(id, usage)
+        for (const patch of [{ model }, { thought: "low" }]) {
+          const res = await f.patch(url, patch)
+          expect(res.json().conversation).toMatchObject({ thought: "low", usage })
+          expect(f.store.get(id, OWNER.id)).toMatchObject({ thought: "low", usage })
+          if (!model) expect(connection.closed).toBe(false)
+        }
+      }
+      expect((await f.patch(url, { model: "" })).statusCode).toBe(200)
+      expect(f.store.get(id, OWNER.id)?.thought).toBeUndefined()
+      expect(f.store.get(id, OWNER.id)?.usage).toBeUndefined()
+    } finally { await f.close() }
+  })
+
   it("只允许选择助手公布的模型，切换后关掉旧连接，另一个会话保持默认", async () => {
     const f = await start()
     try {

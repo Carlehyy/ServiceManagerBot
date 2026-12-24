@@ -222,7 +222,7 @@ const digitalLatestInput = (text) => {
  * 「记住 / 考记忆」用于验收断档续聊（见文件头的场景说明）。
  */
 const previewDepth = currentValue => ({ id: "effort", type: "select", category: "thought_level", currentValue,
-  options: ["low","medium","high"].map(value => ({ value, name: value })) })
+  options: ["off","low","medium","high"].map(value => ({ value, name: value })) })
 async function onDigitalPrompt(message, sessionId, text) {
   await update(sessionId, { sessionUpdate: "usage_update", size: 10000, used: text === "/compact" ? 500 : 2400 })
   if (text === "/compact") {
