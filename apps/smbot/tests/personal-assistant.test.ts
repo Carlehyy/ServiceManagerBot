@@ -8,6 +8,7 @@ import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE } from "../src/admin/au
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
 import { ModelStorage } from "../src/model-config/storage.js"
+import { AssistantActivity, calendar } from "../src/personal-assistant/activity.js"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { breakdown } from "../src/personal-assistant/context.js"
 import { runScript } from "../src/personal-assistant/agent.js"
@@ -136,7 +137,7 @@ it("keeps a nickname per member, including in the status card, and rejects stale
   const renamed = (await post(change)).json()
   expect(renamed.assistantName).toBe("元宝")
   expect((await post({ ...change, assistantName: "旧版本" })).statusCode).toBe(409)
-  expect(await status(owner)).toEqual({ username: "t00900011", assistantName: "元宝" })
+  expect(await status(owner)).toEqual({ username: "t00900011", assistantName: "元宝", activity: { today: expect.any(String), counts: Array(28).fill(0) } })
   expect((await openSpace()).json().assistantName).toBe("元宝")
   expect((await status(other)).assistantName).toBe("")
   const reset = await post({ ...change, revision: renamed.revision, assistantName: "  " })
@@ -156,6 +157,18 @@ function send(s: View, file?: string) {
   }
 }
 
+it("rolls the heatmap across midnight in Beijing and drops dates outside four weeks", () => {
+  const before = calendar(undefined, Date.parse("2026-12-31T15:59:59Z"))
+  before.counts[0] = 4
+  before.counts[27] = 2
+  const next = calendar(before, Date.parse("2026-12-31T16:00:00Z"))
+  expect(next.today).toBe("2027-01-01")
+  expect(next.counts).toEqual([...Array(26).fill(0), 2, 0])
+  expect(calendar(before, Date.parse("2027-01-31T16:00:00Z")).counts).toEqual(Array(28).fill(0))
+  expect(() => calendar({ ...before, counts: [-1] }, Date.parse("2027-01-01"))).toThrow()
+})
+
+const activityOf = async (cookie: string) => (await app.inject({ url, headers: { cookie } })).json().activity
 it("serializes one member while allowing another and discards a cancelled reply", async () => {
   const a = (await openSpace()).json(),
     b = (await openSpace(other)).json()
@@ -177,6 +190,8 @@ it("serializes one member while allowing another and discards a cancelled reply"
   expect(await running).toBe(403)
   owner = SESSION_COOKIE + "=" + auth.createSession(ownerId).token
   expect((await openSpace()).json().rooms).toEqual([])
+  expect((await activityOf(owner)).counts.at(-1)).toBe(0)
+  expect((await activityOf(other)).counts.at(-1)).toBe(1)
 })
 
 it("rejects an outdated model without calling it and masks transport failures", async () => {
@@ -298,28 +313,36 @@ it("exposes running attribution only to the caller and clears it at completion",
   })
   execute.mockImplementationOnce(() => gate)
   const get = async (cookie: string) => (await app.inject({ url, headers: { cookie } })).json()
-  const request = { ...send(a), text: "委派共享助手慢回复" }
+  const start = (await activityOf(owner)).counts.at(-1)
+  const request = { ...send(a), requestId: randomUUID(), text: "委派共享助手慢回复" }
   const running = post(request).then((r) => r.statusCode)
   try {
     await vi.waitFor(async () =>
       expect((await get(owner)).executor).toMatchObject({ name: "共享测试助手", shared: true }),
     )
     expect((await get(other)).executor).toBeUndefined()
-    expect((await post(request)).statusCode).toBe(429)
+    expect((await activityOf(owner)).counts.at(-1)).toBe(start)
+    expect((await post(request)).statusCode).toBe(200)
+    expect((await post({ ...request, requestId: randomUUID() })).statusCode).toBe(429)
   } finally {
     resume("完成")
   }
   expect(await running).toBe(200)
   expect((await get(owner)).executor).toBeUndefined()
+  expect((await post(request)).statusCode).toBe(200)
+  const counter = new AssistantActivity(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  expect(counter.read(ownerId)?.counts.at(-1)).toBe(start + 1)
 })
 
 it("does not retry a failed delegate or expose its exception", async () => {
   const a = (await openSpace()).json()
+  const before = await activityOf(owner)
   execute.mockRejectedValueOnce(Error(phrase))
   const request = { ...send(a), text: "委派助手处理" }
   const result = await post(request)
   expect(result.json().rooms[0].messages.at(-1).text).toContain("委派未完成")
   expect(result.body).not.toContain(phrase)
+  expect(await activityOf(owner)).toEqual(before)
   expect((await post(request)).statusCode).toBe(409)
 })
 
@@ -561,6 +584,15 @@ it("migrates protected preview data only after a single successful verification"
   expect(migrated.body).not.toMatch(/verifier|salt/)
   expect(store.read(ownerId)).not.toHaveProperty("verifier")
   expect((await openSpace()).json()).toEqual(migrated.json())
+})
+
+it("keeps the workspace usable if the optional counter is damaged", async () => {
+  const dir = runtimeDataPath(baseDir, "personalAssistant", "isolated")
+  writeFileSync(path.join(dir, "activity", ownerId + ".enc"), "bad")
+  expect(await activityOf(owner)).toBeNull()
+  expect((await post(send((await openSpace()).json()))).statusCode).toBe(200)
+  expect(await activityOf(owner)).toBeNull()
+  expect((await activityOf(other)).counts).toHaveLength(28)
 })
 
 it("a login reset revokes old sessions but preserves account data, damaged data stays closed", async () => {

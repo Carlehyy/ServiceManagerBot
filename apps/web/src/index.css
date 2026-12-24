@@ -705,7 +705,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 .island-content .signin-panel h1 { margin-top: 0; }
 
-/* 小满的毛色和五官是固定的品牌插画，跨主题保留。 */
+/* 金渐层的毛色和五官是固定的品牌插画，跨主题保留。 */
 :root {
   --cat-ink: #472919;
   --cat-shade: #cf752c;
@@ -727,7 +727,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
     transform-origin: 40px 56px;
     transition: transform 200ms cubic-bezier(0.22,1,0.36,1);
   }
-  .assistant-launcher:is(:hover, :focus-within) .cat-head { transform: translateY(-2px) rotate(6deg); }
+  .assistant-pet:is(:hover, :focus-visible) .cat-head { transform: translateY(-2px) rotate(6deg); }
   .assistant-cat[data-mood="work"] .cat-head { animation: cat-nod 1s ease infinite; }
   .assistant-cat[data-mood="work"] .assistant-tail { animation-duration: 2s; }
 }
@@ -744,11 +744,74 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(3px) rotate(-4deg); }
 }
-/* 将唯一对话按钮的点击区域延伸到整张常驻卡片。 */
-.assistant-launcher [aria-haspopup="dialog"]::after {
+/* The header opens chat. Keep the cat and activity calendar independent. */
+.assistant-chat::after {
   content: "";
   position: absolute;
   inset: 0;
   cursor: pointer;
   border-radius: var(--frame-radius);
+}
+.assistant-pet:focus-visible > span {
+  outline: 2px solid var(--ring);
+  border-radius: var(--radius-md);
+}
+.assistant-day { fill: var(--border); }
+.assistant-day[data-level="1"] { fill: color-mix(in srgb, var(--skin-mark) 38%, var(--card)); }
+.assistant-day[data-level="2"] { fill: color-mix(in srgb, var(--skin-mark) 68%, var(--card)); }
+.assistant-day[data-level="3"] { fill: var(--skin-mark); }
+.assistant-day[data-level="4"] { fill: var(--ring); }
+
+/* Only the illustration moves. Its feet stay on the baseline between jumps. */
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-cat[data-pose="love"] .cat-head { transform: rotate(-7deg) translateY(-3px); }
+  .cat-heart { animation: cat-affection 1.6s ease both; transform-origin: 94px 24px; }
+  .cat-wash { animation: cat-groom 1.4s ease-in-out 3; transform-origin: 59px 75px; }
+  [data-pose="wash"] .cat-head { animation: cat-nuzzle 1.4s ease-in-out 3; }
+  .cat-lick { animation: cat-lick 350ms ease-in-out infinite; transform-origin: 40px 47px; }
+  [data-pose="snack"] .cat-head { animation: cat-munch 1.4s ease-in-out 3; }
+  [data-pose="nap"] .cat-torso { transform-origin: 60px 85px; animation: cat-doze 2.75s ease-in-out infinite; }
+  [data-pose="nap"] .cat-head { animation: cat-pillow 11s ease both; }
+  .assistant-cat[data-pose="nap"] .assistant-tail { animation: none; transform: rotate(24deg); }
+  .cat-snooze { animation: cat-dream 2.75s ease-in-out infinite; }
+  [data-pose="dash"] .cat-actor { transform-origin: 60px 85px; animation: cat-race 2.4s linear; }
+  .cat-stride { animation: cat-step 300ms ease-in-out infinite alternate; }
+  .cat-stride.cat-near { animation-direction: alternate-reverse; }
+  [data-pose="dash"] .cat-shadow { transform-origin: 60px 85px; animation: cat-ground 600ms ease-in-out infinite; }
+}
+@keyframes cat-affection {
+  from { opacity: 0; transform: translateY(8px) scale(.7); }
+  20%, 65% { opacity: 1; transform: translateY(-1px); }
+  to { opacity: 0; transform: translateY(-10px); }
+}
+@keyframes cat-groom {
+  0%, 100% { transform: translateY(5px); }
+  24%, 40% { transform: translate(-4px,-2px); }
+  64% { transform: translate(2px,-15px) rotate(17deg); }
+  78% { transform: translate(2px,-6px) rotate(18deg); }
+}
+@keyframes cat-nuzzle {
+  30% { transform: translate(1px,4px) rotate(5deg); }
+  65% { transform: rotate(12deg); }
+}
+@keyframes cat-lick { 0%, 100% { transform: scaleY(.1); } 50% { transform: scaleY(1); } }
+@keyframes cat-munch {
+  0%, 100% { transform: translate(-2px,4px); }
+  34%, 66% { transform: translate(-4px,17px) rotate(-5deg); }
+  50% { transform: translate(-4px,12px) rotate(-3deg); }
+}
+@keyframes cat-doze { 0%, 100% { transform: scale(1.07,.77); } 50% { transform: scale(1.04,.85); } }
+@keyframes cat-pillow { 5%, 95% { transform: translateY(18px) rotate(-7deg); } }
+@keyframes cat-step { from { transform: rotate(-34deg); } to { transform: rotate(34deg); } }
+@keyframes cat-ground { 50% { opacity: .04; transform: scaleX(.56); } }
+@keyframes cat-race {
+  0%, 100% { transform: translate(0,0) scale(1); }
+  9% { transform: translate(10px,0) scale(.8,.7); }
+  18% { transform: translate(0,-28px) scale(.72) rotate(8deg); }
+  25%, 75% { transform: translate(-17px,0) scale(.66,.61); }
+  25.1%, 75.1% { transform: translate(-17px,0) scale(-.66,.61); }
+  38%, 84% { transform: translate(0,-23px) scale(-.72,.72) rotate(6deg); }
+  50%, 90% { transform: translate(17px,0) scale(-.66,.61); }
+  50.1%, 90.1% { transform: translate(17px,0) scale(.66,.61); }
+  63% { transform: translate(0,-26px) scale(.72) rotate(5deg); }
 }

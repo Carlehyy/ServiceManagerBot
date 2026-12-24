@@ -754,7 +754,7 @@ async function main(): Promise<void> {
   console.log(`  后台 UI：http://localhost:${ui}/`)
   console.log(`  管理 API：http://127.0.0.1:${admin}/api/admin/health`)
   console.log("  登录账号：", member ? `${LOGIN_USER} / ${LOGIN_PASSWORD}（管理员，回 /admin/users）` : `${LOGIN_USER} / ${LOGIN_PASSWORD}`)
-  if (ASSISTANT_MODE) console.log("  超级助理离线预览：成员登录后点左下角头像上方的「超级助理」，输入“委派助手整理会议记录”或上传数字 CSV 求和。")
+  if (ASSISTANT_MODE) console.log("  超级助理离线预览：成员登录后点左下角助理名称或双击小猫，输入“委派助手整理会议记录”或上传数字 CSV 求和。")
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（普通成员；/assistants 管理自己的电脑${DIGITAL_MODE ? "，/digital-employee 验收数字员工聊天" : ""}）`)
   if (member) console.log(`  成员账号：${member.username} / ${member.password}（打开 /assistants 管理自己的电脑）`)
   console.log("  目录浏览：", DIRECTORIES_MODE === "tree"

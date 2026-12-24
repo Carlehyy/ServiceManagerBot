@@ -1,3 +1,4 @@
+import { AssistantActivity } from "./activity.js"
 import { History, room } from "./history.js"
 import { Registry, TurnError, type Extensions, type Provider } from "./registry.js"
 import { Scheduler } from "./scheduler.js"
@@ -81,9 +82,11 @@ export function registerAssistant(
   extensions: Extensions = {},
 ) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"))
-  const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  const directoryPath = runtimeDataPath(baseDir, "personalAssistant", "isolated")
+  const spaces = new ModelStorage(directoryPath)
+  const activity = new AssistantActivity(directoryPath)
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
-  // Status polls only need the display name. Avoid decrypting the entire space on every poll.
+  // Cache the name separately from daily counts. Avoid decrypting the entire space on every poll.
   const names = new Map<number, string>()
   const attempts = new Map<number, number[]>()
   const scheduler = new Scheduler()
@@ -129,7 +132,7 @@ export function registerAssistant(
           const doc = read(id)
           names.set(id, doc?.version === 2 ? doc.assistantName ?? "" : "")
         }
-        return { username: user.username, assistantName: names.get(id), executor: executing.get(id), run: scheduler.status(id) }
+        return { username: user.username, assistantName: names.get(id), activity: activity.read(id), executor: executing.get(id), run: scheduler.status(id) }
       }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
@@ -284,6 +287,7 @@ export function registerAssistant(
         }
         const state = doc
         let projectChanged = false
+        let completedTurn = false
         const save = () => {
           if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
           if (!space.safeParse(state).success || Buffer.byteLength(JSON.stringify(state)) > 1536 * 1024)
@@ -437,12 +441,14 @@ export function registerAssistant(
               state.rooms = [current, ...state.rooms.filter((r) => r.id !== current.id)]
               delete state.run
               state.completed = [...(state.completed ?? []), requestId].slice(-128)
+              completedTurn = !target
               if (target && executor) {
                 save()
                 executing.set(id, executor)
                 try {
                   const text = await target.execute(cmd.text, signal, check)
                   answer.text = text.length > 16384 ? text.slice(0, 16360) + "\n（回复过长，已截断）" : text
+                  completedTurn = true
                 } catch {
                   answer.text = "委派未完成。请检查助手是否在线、仍有权限或需要交互，重试前请先核实执行情况。"
                 }
@@ -478,6 +484,7 @@ export function registerAssistant(
         }
         if (!valid()) return expired()
         save()
+        if (completedTurn) activity.record(id)
         if (cmd.action === "forget") history.remove(cmd.room)
         const result = view(doc)
         return projectChanged ? { ...result, projectChanged } : result

@@ -1,5 +1,5 @@
 import { AssistantCat } from '@/components/assistant-cat'
-import { AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
+import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantWindow, type WindowMode } from '@/components/assistant-window'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
@@ -34,7 +34,7 @@ function requestId() {
   return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('')
 }
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor'] }
+type Status = { activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor'] }
 type Space = {
   assistantName: string
   revision: number
@@ -108,6 +108,7 @@ export function usePersonalAssistant(member?: Member) {
   const { open, isMobile, setOpenMobile } = useSidebar()
   const [status, setStatus] = useState<Observation | null>()
   const [assistantName, setAssistantName] = useState('')
+  const [retry, setRetry] = useState(0)
   const [tracking, setTracking] = useState<string>()
   const [mode, setMode] = useState<WindowMode | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -155,7 +156,7 @@ export function usePersonalAssistant(member?: Member) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [username, tracking, opened, close, assistantName])
+  }, [username, tracking, opened, close, assistantName, retry])
 
   if (!member || status === undefined) return null
   function toggle() {
@@ -163,7 +164,8 @@ export function usePersonalAssistant(member?: Member) {
     setMode(mode && mode !== 'minimized' ? 'minimized' : 'floating')
   }
   return {
-    launcher: <AssistantLauncher name={assistantName || DEFAULT_ASSISTANT_NAME} compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
+    launcher: <AssistantLauncher name={assistantName} activity={status?.activity ?? null} retry={() => setRetry(n => n + 1)}
+      compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
     dialog: <AssistantDialog {...member} mode={mode} setMode={setMode} trigger={trigger}
       assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
   }
