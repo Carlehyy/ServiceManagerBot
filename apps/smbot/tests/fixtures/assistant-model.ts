@@ -14,9 +14,27 @@ export function seedAssistantModel(baseDir: string, id: number) {
 
 // A deterministic provider fixture only. Reads must travel back through Pi before
 // the next tool call can use any resource ID or revision.
-function projectStep(text: string, toolText?: string): string | { name: string; args: object } | undefined {
-  const create = text.match(/^创建项目[：:]\s*(.+)$/)
-  if (create) return { name: "create_project", args: { name: create[1] } }
+function projectStep(text: string, system: string, toolText?: string): string | { name: string; args: object } | undefined {
+  if (toolText?.startsWith("{")) {
+    const receipt = JSON.parse(toolText)
+    if (receipt.ok !== undefined) return receipt.text ?? receipt.error
+  }
+  const create = text.match(/^创建(空?)项目[：:]\s*(.+)$/)
+  const plan = (title: string, i: number) => ({ title, start: "2028-03-0" + (1 + i), due: "2028-03-0" + (2 + i) })
+  if (create?.[1]) return { name: "create_project", args: { name: create[2] } }
+  if (create) return { name: "create_project", args: {
+    name: create[2], tasks: ["整理名单", "逐一回访", "汇总反馈"].map(plan),
+  } }
+  if (text === "给刚才的项目补充任务：复核、归档") {
+    const history = JSON.parse(system.slice(system.lastIndexOf("\n") + 1)).history
+    const q = history.at(-1)?.text.match(/已创建项目「([^」]+)」/)?.[1]
+    if (!q) return "请提供项目名称"
+    if (!toolText) return { name: "list_projects", args: { q, owned: true } }
+    const { items, total } = JSON.parse(toolText)
+    if (total !== 1) return "请确认项目名称"
+    return { name: "create_tasks", args: { projectId: items[0].projectId, projectRevision: items[0].revision,
+      tasks: ["复核", "归档"].map(plan) } }
+  }
   const task = text.match(/^在「(.+)」新建任务「(.+)」，截止(\d{4}-\d{2}-\d{2})(?:，分派给(\w+))?$/)
   const update = text.match(/^把「(.+)」进度更新为(\d+)%$/)
   const list = text.startsWith("列出我负责的逾期任务")
@@ -35,6 +53,28 @@ function projectStep(text: string, toolText?: string): string | { name: string; 
   return { name: "update_task_progress", args: { taskId: row.taskId, revision: row.revision, progress: Number(update![2]) } }
 }
 
+// A second provider scenario exercises dependent writes, a tool batch in one
+// model message, and re-reading the stored result before a natural stop.
+function followProject(receipts: { content: string }[]) {
+  const rows = receipts.map(r => JSON.parse(r.content))
+  if (rows.some(r => r.ok === false)) return "项目操作未完成"
+  if (!rows.length) return { name: "create_project", args: { name: "联动验收" } }
+  const { projectId, revision: projectRevision } = rows[0]
+  const task = (title: string) => ({ name: "create_task", args: {
+    projectId, projectRevision, title, start: "2028-03-01", due: "2028-03-02",
+  } })
+  const last = rows.at(-1)
+  switch (rows.length) {
+    case 1: return [task("收集需求"), task("复核需求")]
+    case 3: return { name: "get_task", args: { taskId: rows[1].taskId } }
+    case 4: return { name: "update_task_progress", args: { taskId: last.taskId, revision: last.revision, progress: 60 } }
+    case 5: return task("归档成果")
+    case 6: return { name: "list_tasks", args: { projectId } }
+    case 7: return { name: "get_project", args: { projectId } }
+    default: return "已核对「" + last.name + "」的 " + last.total + " 项任务，平均进度 " + last.averageProgress + "%。"
+  }
+}
+
 // Exercise Pi's actual OpenAI adapter, tool call loop and sandbox without a network.
 export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const { messages, tools } = JSON.parse(String(init?.body))
@@ -50,10 +90,15 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const handoff = !result && chosen && /委派|派给|交给/.test(request)
   const code = 'const sum = file.text.trim().split(/[,\\s]+/).reduce((s,n)=>s+Number(n),0); return {text:String(sum),file:{name:"合计.txt",text:String(sum)}}'
   const content = messages.find((m: { role: string }) => m.role === "user").content
-  const step = projectStep(typeof content === "string" ? content : content[0].text, result ? last.content : undefined)
-  const delta = typeof step === "string" ? { role: "assistant", content: step } : step ? {
-    role: "assistant", tool_calls: [{ index: 0, id: "offline_" + step.name, type: "function",
-      function: { name: step.name, arguments: JSON.stringify(step.args) } }],
+  const text = typeof content === "string" ? content : content[0].text
+  const step = text === "创建联动验收项目，添加任务、更新进度并复核"
+    ? followProject(messages.filter((m: { role: string }) => m.role === "tool"))
+    : projectStep(text, messages[0].content, result ? last.content : undefined)
+  const delta = result && !last.content.startsWith("{") ? { role: "assistant", content: "工具调用失败" } : typeof step === "string" ? { role: "assistant", content: step } : step ? {
+    role: "assistant", tool_calls: (Array.isArray(step) ? step : [step]).map((tool, index) => ({
+      index, id: "offline_" + messages.length + "_" + index, type: "function",
+      function: { name: tool.name, arguments: JSON.stringify(tool.args) },
+    })),
   } : handoff ? {
     role: "assistant", tool_calls: [{ index: 0, id: "offline_delegate", type: "function",
       function: { name: "message_bot", arguments: JSON.stringify({ target: chosen.target }) } }],

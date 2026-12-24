@@ -137,6 +137,7 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
         let projectChanged = false
         // Reserve a turn before writing outside the private document. Even a crash or
         // disconnected browser must not allow the same revision to create a second task.
+        let checkpoint: ((summary: string) => void) | undefined
         const reserveProject = (current: z.infer<typeof room>, text?: string) => {
           if (!valid() || read(id)?.revision !== expectedRevision || expectedRevision !== cmd.revision) throw Error("cancelled")
           const messages = text ? [...current.messages, { role: "user" as const, text }] : current.messages.slice(0, -1)
@@ -147,6 +148,11 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
           if (!space.safeParse(reserved).success || Buffer.byteLength(JSON.stringify(reserved)) > 1472 * 1024) throw Error("full")
           spaces.write(id, reserved)
           expectedRevision = doc.revision = reserved.revision
+          checkpoint = summary => {
+            if (read(id)?.revision !== expectedRevision) throw Error("conflict")
+            messages[messages.length - 1]!.text = "本轮可能尚未全部完成，已保存以下操作。\n" + summary
+            spaces.write(id, reserved)
+          }
         }
         if (cmd.action === "assignment") {
           const current = doc.rooms.find(r => r.id === cmd.room)
@@ -158,7 +164,7 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
               answer.text = saveAssignment(projects(id), current.pending, true).text
               projectChanged = true
             } catch (error) { answer.text = projectFailure(error) }
-          } else answer.text = "已取消分派，项目未修改。"
+          } else answer.text = "已取消待确认的分派。"
           delete current.pending
         }
         const occupied = (name: string) => doc.files.some(f => f.name.toLowerCase() === name.toLowerCase())
@@ -191,13 +197,24 @@ export function registerAssistant(app: FastifyInstance, baseDir: string, auth: A
             if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
           }
           try {
-            const mcp = file ? undefined : await connectProjects(projects(id), check, () => reserveProject(current, cmd.text), signal)
-            const result = await respond({ projects: mcp, delegates: file ? [] : roster(), model, memory: doc.memory, history: current.messages, text: cmd.text, file, signal, check, previewFetch }).finally(mcp?.close)
+            const mcp = file ? undefined : await connectProjects(projects(id), check,
+              () => reserveProject(current, cmd.text), signal, summary => checkpoint?.(summary))
+            let fileConflict = false
+            const result = await respond({
+              projects: mcp, delegates: file ? [] : roster(), model, memory: doc.memory, history: current.messages,
+              text: cmd.text, file, signal, check, previewFetch,
+              canSave(output, generated) {
+                if (occupied(output.name) || generated.some(f => f.name.toLowerCase() === output.name.toLowerCase())) {
+                  fileConflict = true
+                  return false
+                }
+                const files = [...doc.files, ...generated, output]
+                return files.length <= 32 && Buffer.byteLength(JSON.stringify({ ...doc, files })) <= 1536 * 1024
+              },
+            }).finally(mcp?.close)
             check()
-            if (result.generated) {
-              if (occupied(result.generated.name)) return deny(422, "生成的文件重名，请指定新文件名")
-              doc.files.push(result.generated)
-            }
+            if (fileConflict && !result.generated?.length && !result.project) return deny(422, "生成的文件重名，请指定新文件名")
+            if (result.generated) doc.files.push(...result.generated)
             current.pending = result.project?.pending
             projectChanged = result.project?.changed === true
             const target = result.delegate

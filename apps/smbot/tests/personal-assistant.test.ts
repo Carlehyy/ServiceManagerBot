@@ -250,7 +250,7 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
     expect((await post(payload, cookie)).statusCode).toBe(409)
     return response.json()
   }
-  const first = await run("创建项目：例会")
+  const first = await run("创建空项目：例会")
   expect(first.context.mcp).toBeGreaterThan(0)
   expect(first.fileContext.mcp).toBe(0)
   expect(await list()).toMatchObject([{ name: "例会", tasks: [] }])
@@ -280,6 +280,54 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
   expect((await list())[0].tasks).toHaveLength(3)
   await run("把「回访」进度更新为60%", other)
   expect((await list())[0].tasks.find((t: { title: string }) => t.title === "回访").progress).toBe(60)
+})
+
+it("creates a project and its tasks together, then resolves a follow-up in the same room after reopening", async () => {
+  const list = async () => (await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).json()
+    .projects.filter((p: { name: string }) => p.name === "客户回访")
+  const initial = { ...send((await openSpace()).json()), text: "创建项目：客户回访" }
+  const created = await post(initial)
+  expect(created.statusCode).toBe(200)
+  expect(created.json().projectChanged).toBe(true)
+  expect((await list())[0].tasks).toHaveLength(3)
+  expect((await post(initial)).statusCode).toBe(409)
+  const latest = (await openSpace()).json()
+  const text = "给刚才的项目补充任务：复核、归档"
+  const extra = { ...send(latest), room: latest.rooms[0].id, text }
+  expect((await post(extra)).json().projectChanged).toBe(true)
+  expect((await post(extra)).statusCode).toBe(409)
+  const projects = await list()
+  expect(projects).toHaveLength(1)
+  expect(projects[0].tasks.map((t: { title: string }) => t.title).sort())
+    .toEqual(["整理名单", "逐一回访", "汇总反馈", "复核", "归档"].sort())
+  const fresh = await post({ ...send((await openSpace()).json()), text })
+  expect(fresh.json().rooms[0].messages.at(-1).text).toBe("请提供项目名称")
+})
+
+it("lets Pi chain writes and reads and finish in its own words beyond six model requests", async () => {
+  const latest = (await openSpace()).json()
+  const payload = { ...send(latest), text: "创建联动验收项目，添加任务、更新进度并复核" }
+  transport.mockClear()
+  const response = await post(payload)
+  expect(response.statusCode, response.body).toBe(200)
+  const result = response.json()
+  expect(result.rooms[0].messages.at(-1).text).toBe("已核对「联动验收」的 3 项任务，平均进度 20%。")
+  expect(transport.mock.calls.length).toBeGreaterThan(6)
+  expect(result.projectChanged).toBe(true)
+  expect((await post(payload)).statusCode).toBe(409)
+  const projects = (await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).json().projects
+  expect(projects[0].tasks).toHaveLength(3)
+  expect(projects[0].tasks.find((t: { title: string }) => t.title === "收集需求").progress).toBe(60)
+})
+
+it("retains a receipt when the provider fails after committing a write", async () => {
+  const payload = { ...send((await openSpace()).json()), text: "创建空项目：中途断开" }
+  transport.mockImplementationOnce(assistantPreviewFetch).mockRejectedValueOnce(Error(phrase))
+  const response = await post(payload)
+  expect(response.json().projectChanged).toBe(true)
+  expect(response.json().rooms[0].messages.at(-1).text).toContain("已创建项目「中途断开」")
+  expect(response.body).not.toContain(phrase)
+  expect((await post(payload)).statusCode).toBe(409)
 })
 
 it("migrates protected preview data only after a single successful verification", async () => {
