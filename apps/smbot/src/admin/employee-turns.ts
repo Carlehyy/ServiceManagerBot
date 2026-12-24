@@ -222,6 +222,8 @@ export class EmployeeTurns {
     switch (code) {
       case "codex_session_busy":
         return "Codex 桌面端、CLI 或编辑器可能仍打开着这条会话。请在那里关闭该会话后点「重试」。本次提问尚未发送，也未新建会话。"
+      case "codex_desktop_unavailable":
+        return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":
         return "桌面端会话的模型或思考深度与助手配置不一致。请核对设置后重试，本次提问尚未发送。"
       case "codex_desktop_pending":

@@ -5,7 +5,7 @@
 
 面向服务经理团队的 WeLink 机器人与管理后台。成员在 WeLink 里提问，问题交给**成员自己电脑上的 AI 助手**（ZCode、CodeAgent 3.x、DeepSeek、Codex）处理；平台负责账号、权限、电脑配对和会话记录。
 
-数字员工配合 Daemon 0.11.0 可在平台短时重启后接收已开始的 ACP 回复。DeepSeek、ZCode 和 Codex 按平台会话加载原生会话，Codex 短暂占用时自动重试加载，已在本机单独授权的助手所有者还可在 Mac 桌面端打开原会话时从平台继续提问。具体条件见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
+数字员工配合 Daemon 0.11.0 可在平台短时重启后接收已开始的 ACP 回复。DeepSeek、ZCode 和 Codex 按平台会话加载原生会话，Codex 短暂占用时自动重试加载，已在本机单独授权的助手所有者还可在 Mac 桌面端打开原会话时从平台继续提问。Daemon 0.12.0 起可选用[桌面端优先模式](docs/guides/configuration.md#codex-本人授权)，从平台先发起时也交给原生窗口执行。具体条件见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 
 - **用户管理**：管理员可以按工号、姓名或邮箱筛选平台账号，窄屏下每个账号的状态和操作集中显示。
 - **超级助理开发预览**见[本地预览指南](docs/guides/personal-assistant-preview.md)。隔离开发模式下，普通成员可从右上角打开超级助理悬浮窗，管理自己的对话、文件和记忆，查看上下文用量，并委派本人可用的自有或共享助手。内置[项目管理 MCP](docs/guides/personal-assistant-preview.md#项目管理) 支持查排期和逾期任务、创建项目、分派任务与更新进度。

@@ -7,13 +7,14 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
-import { desktopTurn, openMacDesktop } from "./codex-desktop.js"
+import { desktopTurn, openMacDesktop, prepareMacDesktop } from "./codex-desktop.js"
 import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
   desktop?: typeof openMacDesktop
+  preferredDesktop?: typeof openMacDesktop
   home: string
   nodeId: string
   pairingGeneration?: () => number
@@ -26,7 +27,7 @@ interface RunnerOptions {
 interface Job {
   state: TurnState
   controller: AbortController
-  connection: AcpConnection
+  connection?: AcpConnection
   session?: string
   timer?: NodeJS.Timeout
   cancelled?: boolean
@@ -165,7 +166,7 @@ export class TurnRunner {
       if (
         job?.state.ask?.id === frame.requestId &&
         job.session &&
-        job.connection.answerElicitation(frame.requestId, { action: "accept", content: frame.content }, job.session) === "ok"
+        job.connection?.answerElicitation(frame.requestId, { action: "accept", content: frame.content }, job.session) === "ok"
       ) {
         job.state.ask = undefined
         this.save(job.state)
@@ -204,7 +205,7 @@ export class TurnRunner {
     this.idle.delete(scope)
     const warm = lease?.connection.alive && lease.model === frame.model && !frame.required
     if (!warm) lease?.connection.close()
-    const connection = warm ? lease.connection : this.connect(frame)
+    const connection = warm ? lease.connection : undefined
     const task: Job = { state: initial, controller: new AbortController(), connection, session: warm ? lease.session : undefined }
     this.jobs.set(id, task)
     void this.run(task, frame, remaining).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
@@ -233,9 +234,11 @@ export class TurnRunner {
   }
 
   private async run(job: Job, frame: TurnStart, remaining: number) {
-    const { state, connection, controller } = job
+    const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
+    const preferred = this.options.preferredDesktop ??
+      (process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" ? prepareMacDesktop : undefined)
     let history = ""
     let restoring = false
     const progress = () => {
@@ -249,9 +252,31 @@ export class TurnRunner {
         }
       }, 250)
     }
+    const runDesktop = async (open: typeof openMacDesktop, thread: string) => {
+      const authorize = () => {
+        signal.throwIfAborted()
+        if (!checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
+      }
+      restoring = false
+      authorize()
+      state.bound = true
+      state.text = await desktopTurn(open, thread, { ...frame, text: history + frame.text }, signal, authorize, () => {
+        state.desktop = true
+        this.save(state)
+      })
+      signal.throwIfAborted()
+      state.status = "complete"
+    }
     try {
+      const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
+      const pinned = frame.preset === "codex" && native &&
+        this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)
+      if (preferred && pinned) {
+        await runDesktop(preferred, String(native))
+        return
+      }
+      const connection = job.connection ??= this.connect(frame)
       if (!job.session) {
-        const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
         restoring = !!native || frame.required
         connection.enableFormElicitation()
         await connection.initialize(signal)
@@ -276,21 +301,9 @@ export class TurnRunner {
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
             // A busy session cannot be upgraded. Require an existing owner pin and revalidate before enqueueing.
-            if (!this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)) throw err
-            restoring = false
-            const authorize = () => {
-              if (!checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
-            }
-            authorize()
+            if (!pinned) throw err
             connection.close()
-            state.bound = true
-            state.text = await desktopTurn(this.options.desktop ?? openMacDesktop, thread, frame, signal, () => {
-              authorize()
-              state.desktop = true
-              this.save(state)
-            })
-            signal.throwIfAborted()
-            state.status = "complete"
+            await runDesktop(this.options.desktop ?? openMacDesktop, thread)
             return
           }
           state.bound = true
@@ -302,9 +315,30 @@ export class TurnRunner {
       }
       signal.throwIfAborted()
       if (frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
+        if (preferred && !native) {
+          const title = Array.from(frame.text.trim().split("\n").at(-1)!.trim()).slice(0, 64).join("")
+          await connection.persistCodexSession(job.session, title || "Codex", signal)
+          checkCodexOwner(this.db, this.options, frame)
+        }
         await connection.setCodexFullAccess(job.session, signal)
         signal.throwIfAborted()
         checkCodexOwner(this.db, this.options, frame)
+        if (preferred) {
+          // Relinquish the seed writer before opening the native chat. Never issue an ACP prompt as well.
+          await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+              unsubscribe()
+              reject(new AcpError("codex_session_busy"))
+            }, 7000)
+            const unsubscribe = connection.onClose(() => {
+              clearTimeout(timeout)
+              resolve()
+            })
+            connection.close()
+          })
+          await runDesktop(preferred, job.session)
+          return
+        }
       }
       this.save(state)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
@@ -348,7 +382,7 @@ export class TurnRunner {
     } finally {
       clearTimeout(job.timer)
       this.jobs.delete(id)
-      if (this.idle.get(scope)?.connection !== connection) connection.close()
+      if (this.idle.get(scope)?.connection !== job.connection) job.connection?.close()
       state.ask = undefined
       if (!this.closed && !job.cancelled) this.save(state)
     }
@@ -361,7 +395,7 @@ export class TurnRunner {
     for (const job of this.jobs.values()) {
       clearTimeout(job.timer)
       job.controller.abort()
-      job.connection.close()
+      job.connection?.close()
       if (!job.cancelled) this.save({ ...job.state, status: "interrupted", ask: undefined, error: "process_lost" }, false)
     }
     for (const lease of this.idle.values()) lease.connection.close()

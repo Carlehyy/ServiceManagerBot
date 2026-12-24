@@ -745,6 +745,13 @@ export class AcpConnection {
     return sessionId
   }
 
+  // Codex persists a new, empty thread on rename. Apply settings afterwards so they survive reopening.
+  async persistCodexSession(sessionId: string, title: string, signal: AbortSignal): Promise<void> {
+    if (this.commandSession !== sessionId || !this.fullAccessOption) throw new AcpError("codex_mode_unavailable")
+    await this.request("session/set_title", { sessionId, title }, signal,
+      result => isRecord(result) && result.title === title ? true : null)
+  }
+
   /** Only the local Daemon may request this, after checking the owner grant for this scope. */
   async setCodexFullAccess(sessionId: string, signal: AbortSignal): Promise<void> {
     if (!this.fullAccessOption || this.commandSession !== sessionId) throw new AcpError("codex_mode_unavailable")

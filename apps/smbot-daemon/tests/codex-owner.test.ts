@@ -20,6 +20,7 @@ const mode=value=>({id:"mode",category:"mode",type:"select",currentValue:value,o
 if(method==="initialize")return result({protocolVersion:1,agentCapabilities:{loadSession:true}})
 fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value})+"\\n")
 if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent")]})
+if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
  if(exists("busy")||exists("once")&&loads++===0)return error()
  return result({configOptions:[mode("agent")]})
@@ -32,7 +33,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"]) {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], preferred = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -47,7 +48,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"])
   writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
   const out: TurnState[] = []
   const runner = new TurnRunner({
-    desktop,
+    desktop, preferredDesktop: preferred ? desktop : undefined,
     home,
     nodeId: policy.nodeId,
     pairingGeneration: () => policy.generation,
@@ -206,3 +207,48 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
   } finally { t.done() }
 }, 12500)
+
+it("platform-first opens a durable thread before sending, then reuses it without an ACP writer", async () => {
+  const events: string[] = []
+  const open = vi.fn(async (id: string) => {
+    let message: Record<string, unknown> | undefined
+    return {
+      close() {},
+      async attach() { events.push("attached") },
+      async call(method: string, p: Record<string, unknown>) {
+        events.push(method)
+        if (method === "thread/read") return { thread: { id, cwd: t.home, model: "m", reasoningEffort: "max" } }
+        if (method === "thread/queue/list") return { data: [], nextCursor: null }
+        if (method === "thread/queue/add") {
+          message = p
+          return { queuedSubmission: { ...p, id: randomUUID() } }
+        }
+        if (method === "thread/turns/list") return { data: !message ? [] : [
+          { id: "result", status: "completed", items: [
+            { type: "userMessage", clientId: message.clientUserMessageId, content: message.input },
+            { type: "agentMessage", phase: "final_answer", text: "desktop" },
+          ] },
+        ] }
+        throw Error(method)
+      },
+    }
+  })
+  const t = setup(open, true)
+  try {
+    const first = { ...t.start(), history: "old context " }
+    expect(await t.run(first)).toMatchObject({ text: "desktop", bound: true, status: "complete" })
+    const session = t.calls().find(c => c.method === "session/set_title").s
+    expect(t.calls().map(c => c.method)).toEqual(["session/new", "session/set_title", "session/set_config_option"])
+    expect((await t.run({ ...first, required: true })).text).toBe("desktop")
+    expect(open.mock.calls.map(([id]) => id)).toEqual([session, session])
+    expect(events.filter(e => ["attached", "thread/queue/add"].includes(e))).toEqual([
+      "attached", "thread/queue/add", "attached", "thread/queue/add",
+    ])
+    expect(t.calls()).toHaveLength(3)
+    expect((await t.run(t.start(42))).text).toBe("ok")
+    expect((await t.run(t.start(41, "other"))).text).toBe("ok")
+    writeFileSync(t.file, "invalid")
+    expect((await t.run(first)).error).toBe("codex_mode_unavailable")
+    expect(open).toHaveBeenCalledTimes(2)
+  } finally { t.done() }
+})
