@@ -40,7 +40,7 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
     <main className="signin">
       {!island && <>
         <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
-          <ThemeToggle />
+          <ThemeToggle modeOnly />
         </div>
         <LoginShowcase />
       </>}

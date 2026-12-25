@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { LoginHeading } from '@/components/login-heading'
 import { TeamName } from '@/lib/team-name'
 import { Login } from './Login'
-import { rippleOffset } from './LoginMesh'
+import { createMesh, rippleOffset } from './LoginMesh'
 
 const render = (team: string) => renderToStaticMarkup(
   createElement(TeamName.Provider, { value: team }, createElement(Login, { onDone: vi.fn() })),
@@ -39,6 +39,16 @@ describe('团队登录入口', () => {
 })
 
 describe('登录背景波纹', () => {
+  it('静止时横竖线平直、等距，能铺满非整格宽高的区域', () => {
+    const { lines } = createMesh(639, 721)
+    for (const axis of ['x', 'y'] as const) {
+      const positions = lines.filter(line => line.every(p => p[axis] === line[0][axis])).map(line => line[0][axis])
+      expect(positions[0]).toBeLessThanOrEqual(0)
+      expect(positions.at(-1)).toBeGreaterThanOrEqual((axis === 'x' ? 639 : 721) - 32)
+      expect(new Set(positions.slice(1).map((v, i) => v - positions[i]))).toEqual(new Set([32]))
+    }
+  })
+
   it('先扰动鼠标附近的网线，再向外扩散，波峰逐渐减弱', () => {
     const near = rippleOffset(30, 200)
     expect(near).toBeGreaterThan(0)

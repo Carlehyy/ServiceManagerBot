@@ -21,7 +21,11 @@ import {
 const THEME_ICONS = { light: SunIcon, dark: MoonIcon, system: MonitorIcon } as const
 
 /** 工作区顶栏显示图标与文字：登录页、首次改密门禁与工作区顶栏共用同一个入口。 */
-export function ThemeToggle({ className, labeled = false }: { className?: string; labeled?: boolean }) {
+export function ThemeToggle({ className, labeled = false, modeOnly = false }: {
+  className?: string
+  labeled?: boolean
+  modeOnly?: boolean
+}) {
   const { skin, setSkin } = useSkin()
   const { theme, setTheme } = useTheme()
 
@@ -62,16 +66,18 @@ export function ThemeToggle({ className, labeled = false }: { className?: string
             })}
           </DropdownMenuGroup>
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>选配色</DropdownMenuLabel>
-        <DropdownMenuRadioGroup aria-label="选配色" value={skin} onValueChange={setSkin}>
-          {SKIN_OPTIONS.map(option => (
-            <DropdownMenuRadioItem key={option.value} value={option.value}>
-              <CircleIcon aria-hidden data-swatch={option.value} className="size-5 fill-current" />
-              {option.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        {!modeOnly && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>选配色</DropdownMenuLabel>
+          <DropdownMenuRadioGroup aria-label="选配色" value={skin} onValueChange={setSkin}>
+            {SKIN_OPTIONS.map(option => (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                <CircleIcon aria-hidden data-swatch={option.value} className="size-5 fill-current" />
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </>}
       </DropdownMenuContent>
     </DropdownMenu>
   )

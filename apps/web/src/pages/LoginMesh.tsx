@@ -12,22 +12,17 @@ export function rippleOffset(distance: number, age: number) {
   return 11 * Math.sin(phase * 2 * Math.PI) * (1 - phase) * (1 - age / lifetime) ** 2
 }
 
-// 横纵线共享交点，额外的采样点让波纹经过时曲线仍然平滑。
-function createMesh(width: number, height: number) {
-  const rows = Array.from({ length: Math.ceil((height + 192) / 8) + 1 }, (_, i) => {
-    const y = i * 8 - 96
-    return Array.from({ length: Math.ceil((width + 192) / 8) + 1 }, (_, j) => {
-      const x = j * 8 - 96
-      const u = x / width
-      return {
-        x: x + 60 * Math.cos(y / 122 + u * 1.7),
-        y: y + 48 * Math.sin(u * 5.5 + y / 138) + 22 * Math.sin(u * 3 - y / 91),
-      }
-    })
-  })
-  const lines = rows.filter((_, i) => i % 3 === 0)
-  const nodes = lines.flatMap((row, i) => row.filter((_, j) => j % 4 === 0 && (j / 4 + i * 7) % 13 === 0))
-  for (let j = 0; j < rows[0].length; j += 4) lines.push(rows.map(row => row[j]))
+// 每格四段，波纹只改变绘制坐标。边缘多留半格，避免水波拉出断线。
+export function createMesh(width: number, height: number) {
+  const coordinates = (size: number) =>
+    Array.from({ length: Math.ceil(size / 8) + 5 }, (_, i) => i * 8 - 16)
+  const xs = coordinates(width)
+  const ys = coordinates(height)
+  const gridLine = (_: number, i: number) => i % 4 === 0
+  const rows = ys.filter(gridLine).map(y => xs.map(x => ({ x, y })))
+  const columns = xs.filter(gridLine).map(x => ys.map(y => ({ x, y })))
+  const lines = [...rows, ...columns]
+  const nodes = rows.filter((_, i) => i % 4 === 2).flatMap(row => row.filter((_, j) => j % 16 === 8))
   return { lines, nodes }
 }
 
@@ -44,6 +39,7 @@ export function LoginMesh() {
     let frame = 0
 
     function project(point: Point, now: number) {
+      if (!waves.length) return point
       let { x, y } = point
       for (const wave of waves) {
         const dx = point.x - wave.x
