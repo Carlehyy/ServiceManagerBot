@@ -1005,6 +1005,17 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 
 /* 公开主页与登录页共用合光标志和深色品牌背景。 */
+#top {
+  isolation:isolate;
+  /* 光晕跨过分区边缘，内容高度变化时也不会露出色块接缝。 */
+  background:
+    radial-gradient(ellipse 84% 20% at 8% 24%,color-mix(in srgb,var(--banner-mint) 15%,transparent),transparent),
+    radial-gradient(ellipse 80% 26% at 96% 31%,color-mix(in srgb,var(--banner-violet) 12%,transparent),transparent),
+    radial-gradient(ellipse 90% 23% at 0% 53%,color-mix(in srgb,var(--banner-blue) 10%,transparent),transparent),
+    radial-gradient(ellipse 76% 22% at 100% 67%,color-mix(in srgb,var(--banner-mint) 13%,transparent),transparent),
+    radial-gradient(ellipse 90% 23% at 22% 88%,color-mix(in srgb,var(--banner-violet) 10%,transparent),transparent),
+    var(--background);
+}
 .home-banner {
   --primary:var(--banner-foreground);
   --primary-foreground:var(--banner-base);
@@ -1013,13 +1024,27 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   color:var(--banner-foreground);
 }
 .home-hero {
-  --secondary:color-mix(in srgb,var(--banner-foreground) 14%,transparent);
+  --secondary:color-mix(in srgb,var(--banner-base) 52%,transparent);
   --secondary-foreground:var(--banner-foreground);
   position:relative;
-  overflow:hidden;
+}
+.home-hero::before, .home-footer::before {
+  content:"";
+  position:absolute;
+  pointer-events:none;
+  z-index:-1;
+}
+.home-hero::before {
+  inset:0 0 -11rem;
   background:
+    radial-gradient(ellipse 78% 36% at 2% 103%,var(--banner-mint),transparent),
+    radial-gradient(ellipse 76% 42% at 94% 97%,var(--banner-violet),transparent),
+    radial-gradient(ellipse 90% 33% at 24% 93%,var(--banner-blue),transparent),
     radial-gradient(ellipse 36% 64% at 74% 52%, color-mix(in srgb,var(--banner-blue) 22%,transparent), transparent),
     var(--banner-glow);
+  mask-image:linear-gradient(to top,transparent,
+    color-mix(in srgb,currentColor 10%,transparent) 9%,
+    color-mix(in srgb,currentColor 90%,transparent) 32%,currentColor 43%);
 }
 .home-stage {
   margin-inline:auto;
@@ -1030,7 +1055,11 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   align-items:center;
   padding:6rem 2vw 4rem 7vw;
 }
-.home-intro {position:relative;z-index:1;}
+.home-intro {
+  --secondary:color-mix(in srgb,var(--banner-foreground) 14%,transparent);
+  position:relative;
+  z-index:1;
+}
 .home-hero h1 {
   color:inherit;
   font-size:clamp(3.25rem,6.1vw,6.5rem);
@@ -1047,7 +1076,6 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .home-light {width:100%;overflow:visible;pointer-events:none;justify-self:center;}
 .home-products {
   --home-products-width:86rem;
-  background:linear-gradient(var(--muted),var(--background));
 }
 .home-section {
   max-width:80rem;
@@ -1101,8 +1129,18 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   background:var(--banner-glow);
 }
 .home-footer {
+  position:relative;
   color:var(--banner-foreground);
-  background:var(--banner-base);
+}
+.home-footer::before {
+  inset:-12rem 0 0;
+  background:
+    radial-gradient(ellipse 89% 19rem at 0% 0%,var(--banner-blue),transparent),
+    radial-gradient(ellipse 85% 15rem at 100% 4rem,var(--banner-violet),transparent),
+    var(--banner-base);
+  mask-image:linear-gradient(transparent,
+    color-mix(in srgb,currentColor 12%,transparent) 5rem,
+    color-mix(in srgb,currentColor 92%,transparent) 13rem,currentColor 17rem);
 }
 .home-footer nav a {color:var(--banner-muted);}
 .home-footer a:hover {text-decoration:underline;text-underline-offset:4px;}
