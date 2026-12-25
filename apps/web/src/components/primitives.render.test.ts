@@ -417,14 +417,14 @@ describe('应用外壳', () => {
     expect(html).not.toContain('作战地图')
     expect(html.match(/待建设/g)).toHaveLength(1)
     expect(html).toContain('运营看板</span><span data-slot="badge"')
-    for (const label of ['运营看板', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '消息网关', '助手管理', '外部集成']) {
+    for (const label of ['运营看板', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '事件中枢', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
     for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
     expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(3)
     expect(html).toContain('data-variant="inset"')
     // 会话记录、消息推送只经全局搜索进入；用户配置、角色配置、系统配置、运行总览已改名或下线。
-    for (const gone of ['会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
+    for (const gone of ['消息网关', '智能路由', '会话记录', '消息推送', '用户配置', '角色配置', '系统配置', '运行总览', '拓展']) {
       expect(html).not.toContain(gone)
     }
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)
@@ -481,7 +481,7 @@ describe('应用外壳', () => {
     for (const entry of ['用户管理', '用户反馈', '知识治理', '登录页面', '作战地图']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('登录与地图')
     expect(html).not.toContain('返回平台工作区')
-    for (const platformEntry of ['运营看板', '数字员工', '项目管理', '开放社区', '消息网关', '助手管理', '外部集成']) {
+    for (const platformEntry of ['运营看板', '数字员工', '项目管理', '开放社区', '事件中枢', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。

@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { getSmartRoutingRun, listSmartRoutingRuns, smartRoutingErrorMessage, type SmartRoutingPage, type SmartRoutingRun } from './smartRoutingApi'
+import { getSmartRoutingRun, listSmartRoutingRuns, routingMessage, smartRoutingErrorMessage, type SmartRoutingPage, type SmartRoutingRun } from './smartRoutingApi'
 import { formatRoutingTime, runStatusView } from './smartRoutingFlow'
 
 const EMPTY: SmartRoutingPage<SmartRoutingRun> = { items: [], total: 0, page: 1, pageSize: 20 }
@@ -142,7 +142,7 @@ export function RunsPanel() {
                         <TableCell className="whitespace-normal">
                           <div className="flex min-w-0 flex-col items-start gap-0.5">
                             <Badge variant={status.variant}>{status.label}</Badge>
-                            {run.reason && <span className="text-xs text-muted-foreground break-words">{run.reason}</span>}
+                            {run.reason && <span className="text-xs text-muted-foreground break-words">{routingMessage(run.reason)}</span>}
                           </div>
                         </TableCell>
                         <TableCell className="text-right">
@@ -180,7 +180,7 @@ export function RunsPanel() {
                 <dd className="flex flex-wrap items-center gap-2"><Badge variant={runStatusView(detail.status).variant}>{runStatusView(detail.status).label}</Badge>
                   </dd></div>
               {detail.reason && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理依据</dt>
-                <dd className="text-sm break-all">{detail.reason}</dd></div>}
+                <dd className="text-sm break-all">{routingMessage(detail.reason)}</dd></div>}
               {detail.result && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理结果</dt>
                 <dd className="text-sm whitespace-pre-wrap break-words">{detail.result}</dd></div>}
               {detail.summary && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件摘要</dt>

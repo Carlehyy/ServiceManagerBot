@@ -22,7 +22,7 @@ import path from '@/assets/home/path.jpg'
 import blocks from '@/assets/home/blocks.jpg'
 
 const sections = [
-  ['#personal', '超级助理'], ['#products', '核心功能'], ['#examples', '智能路由'],
+  ['#personal', '超级助理'], ['#products', '核心功能'], ['#examples', '事件中枢'],
   ['#channels', '消息接入'], ['#future', '未来协作'],
 ]
 
@@ -259,7 +259,7 @@ function Channels() {
           <li key={kind} className="flex flex-col items-center gap-2"><ChannelLogo kind={kind} />{sources[kind].name}</li>
         ))}
       </ul>
-      <Button asChild className="rounded-full"><a href="/users">接入消息网关<ArrowRight data-icon="inline-end" aria-hidden /></a></Button>
+      <Button asChild className="rounded-full"><a href="/assistants#channels">接入消息通道<ArrowRight data-icon="inline-end" aria-hidden /></a></Button>
     </div>
   </section>
 }
@@ -278,7 +278,7 @@ function Footer() {
       </nav>
       <nav aria-label="更多能力" className="flex flex-col items-start gap-3">
         <span className="font-medium">更多能力</span>
-        <a href="/smart-routing">智能路由</a>
+        <a href="/smart-routing">事件中枢</a>
         <a href="/community#best-practices">优秀实践</a>
         <a href="/integrations">外部集成</a>
         <a href="/assistants">助手管理</a>

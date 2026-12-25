@@ -1,6 +1,6 @@
 import { api, ApiError } from '@/lib/api'
 
-/** 智能路由接口：全部只使用当前登录会话，服务端按账号归属过滤；外部入站地址单独给出。 */
+/** 事件中枢接口：全部只使用当前登录会话，服务端按账号归属过滤；外部入站地址单独给出。 */
 export const SMART_ROUTING_PATH = '/api/admin/smart-routing'
 /** 待办数量变化后广播给壳层，侧栏徽标据此刷新。 */
 export const SMART_ROUTING_CHANGED_EVENT = 'smbot:smart-routing-changed'
@@ -128,13 +128,18 @@ export function updateSmartRoutingAttention(id: string, status: SmartRoutingAtte
   return api<{ ok: true }>('PATCH', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}`, { status })
 }
 
+// 兼容仍使用原名称的服务端状态文案，保留用户编写的规则、事件和助手答复。
+export function routingMessage(message: string): string {
+  return message.replace('智能路由', '事件中枢')
+}
+
 /** 4xx 的可处理原因原样展示；网络与 5xx 不泄露实现细节。 */
 export function smartRoutingErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.status === 409 && error.code?.includes('revision')) return '规则已被更新，请刷新后重新保存'
-    if (error.status === 503) return '智能路由暂时不可用，请稍后重试'
+    if (error.status === 503) return '事件中枢暂时不可用，请稍后重试'
     if (error.status >= 500) return fallback
-    if (error.message.trim()) return error.message
+    if (error.message.trim()) return routingMessage(error.message)
   }
   return fallback
 }

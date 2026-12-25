@@ -31,10 +31,10 @@ export function HomeDemo() {
   const report = reports[stage]
   return <section id="examples" className="home-section grid items-center gap-8 lg:grid-cols-[2fr_3fr] lg:gap-16">
     <div className="flex flex-col items-start gap-6">
-      <div className="flex items-center gap-2 font-medium"><Workflow className="size-5" aria-hidden />智能路由 · 交互演示</div>
+      <div className="flex items-center gap-2 font-medium"><Workflow className="size-5" aria-hidden />事件中枢 · 交互演示</div>
       <h2 className="home-heading">告警先交给 AI，<br />关键决定留给你</h2>
       <p className="max-w-sm text-base leading-7 text-muted-foreground">设好分派规则，助手就能接手排查。需要你判断时，带着分析结果和建议来找你。</p>
-      <a className="flex items-center gap-2 font-medium hover:underline underline-offset-4" href="/smart-routing">配置智能路由<ArrowRight className="size-4" aria-hidden /></a>
+      <a className="flex items-center gap-2 font-medium hover:underline underline-offset-4" href="/smart-routing">配置事件中枢<ArrowRight className="size-4" aria-hidden /></a>
     </div>
     <div className="home-demo grid place-items-center px-3 py-10 sm:p-14">
       <Card className="w-full max-w-md">

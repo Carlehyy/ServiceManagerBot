@@ -1,5 +1,5 @@
 /**
- * 智能路由页面的静态渲染与源码约定（node 环境，不发真实请求、不执行浏览器事件）。
+ * 事件中枢页面的静态渲染与源码约定（node 环境，不发真实请求、不执行浏览器事件）。
  * 覆盖：首屏骨架、四视图标签与无障碍名称、规则空态与列表、密钥一次性弹窗不写进列表、
  * 注意力空态、无助手提示指向助手管理、侧栏徽标接线。
  */
@@ -43,16 +43,16 @@ const rule: SmartRoutingRule = {
   keyword: '', agentId: 'helper', attention: 'needed',
 }
 
-describe('智能路由页面', () => {
+describe('事件中枢页面', () => {
   it('首屏先铺骨架并告知读屏软件，不闪出空态', () => {
     const html = renderToStaticMarkup(createElement(SmartRoutingPage))
-    expect(html).toContain('智能路由')
-    expect(html).toContain('正在加载智能路由')
+    expect(html).toContain('事件中枢')
+    expect(html).toContain('正在加载事件中枢')
     expect(html).toContain('role="status"')
   })
 
-  it('源码接线：导航在消息网关与助手管理之间，壳层按待办数量显示徽标', () => {
-    expect(navSource).toContain("['/users', '/smart-routing', '/assistants', '/models', '/integrations']")
+  it('源码接线：导航在助手管理之前，壳层按待办数量显示徽标', () => {
+    expect(navSource).toContain("['/smart-routing', '/assistants', '/models', '/integrations']")
     expect(appSource).toContain("'/smart-routing': SmartRoutingPage")
     expect(appSource).toContain("'/smart-routing': pendingRouting")
     expect(appSource).toContain('SMART_ROUTING_CHANGED_EVENT')

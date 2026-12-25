@@ -1,11 +1,11 @@
 /**
- * 智能路由前端 API 封装：路径、请求体字段与错误归一。
+ * 事件中枢前端 API 封装：路径、请求体字段与错误归一。
  * 这里守的是页面与服务端之间的契约：只提交允许的字段，路径 ID 编码，不把 5xx 细节露给用户。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  SMART_ROUTING_PATH, saveAssistant, generateRoutingDraft, testRoutingSample, closeRoutingItem, answerRoutingAttention, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
+  SMART_ROUTING_PATH, routingMessage, saveAssistant, generateRoutingDraft, testRoutingSample, closeRoutingItem, answerRoutingAttention, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
   listSmartRoutingAttention, listSmartRoutingRuns, revokeSmartRoutingKey, saveSmartRoutingEnabled,
   saveSmartRoutingRules, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingView,
 } from './smartRoutingApi'
@@ -24,7 +24,7 @@ const view: SmartRoutingView = { assistant, legacyRules: [],
 
 beforeEach(() => mockedApi.mockReset())
 
-describe('智能路由 API', () => {
+describe('事件中枢 API', () => {
   it('读取视图并带 AbortSignal，不把它混进请求体', async () => {
     const controller = new AbortController()
     mockedApi.mockResolvedValue(view)
@@ -88,9 +88,14 @@ describe('智能路由 API', () => {
     await expect(getSmartRoutingRun('current', new AbortController().signal)).rejects.toThrow('offline')
   })
 
+  it('原服务端的暂停原因和繁忙提示使用新名称', () => {
+    expect(routingMessage('智能路由已暂停，未执行')).toBe('事件中枢已暂停，未执行')
+    expect(smartRoutingErrorMessage(new ApiError('智能路由正在处理其他请求', 429), '兜底')).toBe('事件中枢正在处理其他请求')
+  })
+
   it('错误归一：冲突提示刷新，503 提示暂不可用，5xx 不露实现细节，4xx 用服务端中文原因', () => {
     expect(smartRoutingErrorMessage(new ApiError('x', 409, 'revision_conflict'), '兜底')).toBe('规则已被更新，请刷新后重新保存')
-    expect(smartRoutingErrorMessage(new ApiError('x', 503), '兜底')).toBe('智能路由暂时不可用，请稍后重试')
+    expect(smartRoutingErrorMessage(new ApiError('x', 503), '兜底')).toBe('事件中枢暂时不可用，请稍后重试')
     expect(smartRoutingErrorMessage(new ApiError('stack trace', 500), '兜底')).toBe('兜底')
     expect(smartRoutingErrorMessage(new ApiError('密钥不存在或已被撤销', 404), '兜底')).toBe('密钥不存在或已被撤销')
     expect(smartRoutingErrorMessage(new TypeError('fetch failed'), '兜底')).toBe('兜底')

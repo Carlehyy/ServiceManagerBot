@@ -22,7 +22,9 @@ import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ComputersTab, AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { acpUpgradeState, assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
-import { assistantDeepLinkAction } from './assistantDeepLink'
+import { PAGE_ANCHOR_EVENT } from '@/lib/router'
+import { ChannelsPanel } from '../channels/ChannelsPanel'
+import { assistantDeepLinkAction, type AssistantDeepLinkAction } from './assistantDeepLink'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
 type AssistantRow = ReturnType<typeof assistantRows>[number]
@@ -39,13 +41,64 @@ function AssistantsLoading() {
   </Frame>
 }
 
+function currentAction() {
+  return typeof window === 'undefined' ? null : assistantDeepLinkAction(window.location.hash)
+}
+
+function updateHash(hash: string) {
+  const { pathname, search } = window.location
+  window.history.replaceState(window.history.state, '', `${pathname}${search}${hash}`)
+}
+
 export function AssistantsPage() {
+  const [action, setAction] = useState(currentAction)
+  const tab = action === 'hosts' || action === 'channels' ? action : 'assistants'
+  useEffect(() => {
+    const sync = () => {
+      const next = currentAction()
+      if (next || !window.location.hash) setAction(next)
+    }
+    window.addEventListener('hashchange', sync)
+    window.addEventListener(PAGE_ANCHOR_EVENT, sync)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener(PAGE_ANCHOR_EVENT, sync)
+    }
+  }, [])
+  useEffect(() => {
+    if (action === 'hosts' && window.location.hash === '#computers') updateHash('')
+  }, [action])
+
+  function selectTab(value: string) {
+    setAction(value === 'hosts' || value === 'channels' ? value : null)
+    // 通道链接可收藏、刷新；电脑和新建助手仍是一次性入口。
+    if (value === 'channels') updateHash('#channels')
+    else if (currentAction()) updateHash('')
+  }
+
+  return <div className="@container w-full min-w-0">
+    <h1 className="sr-only">助手管理</h1>
+    <WorkspaceTabs value={tab} onValueChange={selectTab}
+      className="mx-auto w-full min-w-0 max-w-sm gap-4 @min-[40rem]:max-w-3xl @min-[58rem]:max-w-[70rem]">
+      <TabsList aria-label="助手管理">
+        <TabsTrigger value="assistants">我的助手</TabsTrigger>
+        <TabsTrigger value="hosts">我的电脑</TabsTrigger>
+        <TabsTrigger value="channels">我的通道</TabsTrigger>
+      </TabsList>
+      <TabsContent value="channels" className="min-w-0"><ChannelsPanel /></TabsContent>
+      {action !== 'channels' && <AssistantResources action={action} selectTab={selectTab} />}
+    </WorkspaceTabs>
+  </div>
+}
+
+type ResourceProps = {
+  action: Exclude<AssistantDeepLinkAction, 'channels'> | null
+  selectTab: (value: string) => void
+}
+
+function AssistantResources({ action, selectTab }: ResourceProps) {
   const [workspace, setWorkspace] = useState<AcpWorkspaceView>()
   const [error, setError] = useState('')
-  const [initialAction, setInitialAction] = useState<'hosts' | 'create' | null>(() => {
-    if (typeof window === 'undefined') return null
-    return assistantDeepLinkAction(window.location.hash)
-  })
   const [errorStatus, setErrorStatus] = useState(0)
   const sequence = useRef(0)
   const reload = useCallback(async () => {
@@ -81,19 +134,9 @@ export function AssistantsPage() {
     void reload()
     return () => { sequence.current++ }
   }, [reload])
-  useEffect(() => {
-    const onHashChange = () => {
-      const action = assistantDeepLinkAction(window.location.hash)
-      if (action) setInitialAction(action)
-    }
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
-
   const invalid = workspace?.agentRegistryStatus === 'invalid' || workspace?.status === 'invalid'
   const permissionDenied = errorStatus === 401 || errorStatus === 403
-  return <div className="flex flex-col gap-4">
-    <h1 className="sr-only">助手管理</h1>
+  return <>
     {(error || invalid) && <Alert variant="destructive">
       <AlertTitle>{permissionDenied ? '无权访问助手资源' : error ? '助手登记加载失败' : 'ACP 登记配置无效'}</AlertTitle>
       <AlertDescription>{permissionDenied
@@ -107,26 +150,12 @@ export function AssistantsPage() {
       <AlertDescription>电脑、Agent、普通配置保存和测试连接仍可使用，但暂不能更换凭据，删除助手也可能被拒绝。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription>
     </Alert>}
     {workspace && !invalid && <AcpWorkspaceProvider workspace={workspace} disabled={Boolean(error)} onChange={reload}>
-      <AssistantsBody workspace={workspace} initialAction={initialAction} onInitialActionHandled={() => {
-        setInitialAction(null)
-        if (window.location.hash === '#computers' || window.location.hash === '#new') window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
-      }} onRequestAction={mode => setInitialAction(mode)} />
+      <AssistantsBody workspace={workspace} action={action} selectTab={selectTab} />
     </AcpWorkspaceProvider>}
-  </div>
+  </>
 }
 
-export function AssistantsBody({ workspace, initialAction, onInitialActionHandled, onRequestAction }: {
-  workspace: AcpWorkspaceView
-  initialAction?: 'hosts' | 'create' | null
-  onInitialActionHandled?: () => void
-  onRequestAction?: (mode: 'hosts' | 'create') => void
-}) {
-  const [tab, setTab] = useState(initialAction === 'hosts' ? 'hosts' : 'assistants')
-  useEffect(() => {
-    if (!initialAction) return
-    setTab(initialAction === 'hosts' ? 'hosts' : 'assistants')
-    if (initialAction === 'hosts') onInitialActionHandled?.()
-  }, [initialAction, onInitialActionHandled])
+export function AssistantsBody({ workspace, action, selectTab }: ResourceProps & { workspace: AcpWorkspaceView }) {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
   const openbot = useOpenBot(workspace)
@@ -192,17 +221,13 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
     ? <EmptyState icon={<Search />} title="没有匹配的助手" desc="调整搜索词或启用状态后再试。"
       action={<Button type="button" size="sm" variant="outline" onClick={clear}><X data-icon="inline-start" />清除筛选</Button>} />
     : <EmptyState icon={<Bot />} title="还没有助手" desc="先添加电脑并准备 Agent 环境，再创建助手。也可以在「我的电脑」的「环境检测」中连接 OpenBot，自动同步已有助手。"
-      action={<Button type="button" size="sm" variant="outline" onClick={() => onRequestAction?.('hosts')}>添加电脑</Button>} />
+      action={<Button type="button" size="sm" variant="outline" onClick={() => selectTab('hosts')}>添加电脑</Button>} />
 
-  return <OpenBotContext.Provider value={openbot}><WorkspaceTabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
-    <TabsList aria-label="助手管理">
-      <TabsTrigger value="assistants">我的助手</TabsTrigger>
-      <TabsTrigger value="hosts">我的电脑</TabsTrigger>
-    </TabsList>
+  return <OpenBotContext.Provider value={openbot}>
     <OpenBotFailure />
-    <ResourceSummary assistants={assistants} workspace={workspace} computers={tab === 'hosts'} />
+    <ResourceSummary assistants={assistants} workspace={workspace} computers={action === 'hosts'} />
     <TabsContent value="hosts" className="min-w-0">
-      <ComputersTab onCreated={() => { clear(); setTab('assistants') }} />
+      <ComputersTab onCreated={() => { clear(); selectTab('assistants') }} />
     </TabsContent>
     <TabsContent value="assistants" className="min-w-0">
       <Frame spacing="sm">
@@ -222,7 +247,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
             </div>
             {bots?.some(bot => bot.hidden) && <Button type="button" variant="outline" aria-pressed={includeHidden}
               onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
-            <AcpWorkspaceActions onCreated={clear} initialMode={initialAction === 'create' ? 'create' : null} onInitialModeHandled={onInitialActionHandled} />
+            <AcpWorkspaceActions onCreated={clear} initialMode={action === 'create' ? 'create' : null} onInitialModeHandled={() => selectTab('assistants')} />
           </div>
         </div>
         {rows.length > 0 && <p className="border-t px-4 py-2 text-xs text-muted-foreground lg:hidden">左右滑动查看电脑与操作</p>}
@@ -240,7 +265,7 @@ export function AssistantsBody({ workspace, initialAction, onInitialActionHandle
         </FramePanel>
       </Frame>
     </TabsContent>
-  </WorkspaceTabs></OpenBotContext.Provider>
+  </OpenBotContext.Provider>
 }
 
 function ResourceSummary({ workspace, computers, assistants }: { assistants: AssistantRow[]; workspace: AcpWorkspaceView; computers: boolean }) {

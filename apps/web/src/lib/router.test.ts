@@ -15,8 +15,7 @@ describe('管理后台最小路由', () => {
       '/community 开放社区',
       '/knowledge 知识治理',
       '/apps 轻量应用',
-      '/users 消息网关',
-      '/smart-routing 智能路由',
+      '/smart-routing 事件中枢',
       '/assistants 助手管理',
       '/models 模型配置',
       '/integrations 外部集成',
@@ -110,22 +109,22 @@ describe('管理后台最小路由', () => {
   it('平台用户不受影响：平台页面地址原样可达，旧地址照常映射', () => {
     for (const [p] of ADMIN_TABS) expect(normalizeRoute(p, 'user')).toBe(p)
     expect(normalizeRoute('/overview', 'user')).toBe('/map')
-    expect(normalizeRoute('/roles', 'user')).toBe('/users')
+    expect(normalizeRoute('/roles', 'user')).toBe('/assistants')
     expect(normalizeRoute('/models', 'user')).toBe('/models')
   })
 
   it('根路径、尾斜杠与未知路径统一归一到运营看板', () => {
     expect(normalizeRoute('/')).toBe('/map')
-    expect(normalizeRoute('/users/')).toBe('/users')
+    expect(normalizeRoute('/users/')).toBe('/assistants')
     expect(normalizeRoute('/config')).toBe('/map')
     expect(normalizeRoute('/api/admin/whatever')).toBe('/map')
   })
 
-  it('已下线页面重定向：运行总览、系统配置回运营看板，角色配置到消息网关（尾斜杠同样处理）', () => {
+  it('已下线页面重定向：运行总览、系统配置回运营看板，角色配置到助手管理（尾斜杠同样处理）', () => {
     expect(normalizeRoute('/overview')).toBe('/map')
     expect(normalizeRoute('/system/')).toBe('/map')
-    expect(normalizeRoute('/roles')).toBe('/users')
-    expect(normalizeRoute('/roles/')).toBe('/users')
+    expect(normalizeRoute('/roles')).toBe('/assistants')
+    expect(normalizeRoute('/roles/')).toBe('/assistants')
   })
 
   it('更早退役的路由：/schedule 回运营看板，/models 恢复独立页面', () => {
@@ -152,7 +151,7 @@ describe('管理后台最小路由', () => {
 
   it('routeLabel 给出路由的显示名称', () => {
     expect(routeLabel('/map')).toBe('运营看板')
-    expect(routeLabel('/users')).toBe('消息网关')
+    expect(routeLabel('/smart-routing')).toBe('事件中枢')
     expect(routeLabel('/admin/users')).toBe('用户管理')
     expect(routeLabel('/admin/feedback')).toBe('用户反馈')
     expect(routeLabel('/admin/knowledge')).toBe('知识治理')
@@ -168,11 +167,16 @@ describe('站内导航落点', () => {
 
   it('跨页带锚点：保留锚点并记下落点分区', () => {
     expect(resolveNav(at('/todo#calendar'), at('/map'))).toEqual({ type: 'push', url: '/todo#calendar', route: '/todo', section: 'calendar' })
-    expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'user')).toEqual({
-      route: '/users', url: '/users?from=bookmark', section: '',
-    })
-    expect(resolveNav(at('/users#users-people'), at('/users'))).toEqual({ type: 'unchanged' })
-    expect(resolveNav(at('/users#users-people'), at('/map'))).toEqual({ type: 'push', url: '/users', route: '/users', section: '' })
+  })
+
+  it('旧通道与角色书签保留查询参数，丢弃旧锚点，直达我的通道', () => {
+    for (const old of ['/users', '/users/#channels', '/users#users-people', '/roles#new']) {
+      const next = { route: '/assistants', url: '/assistants#channels', section: 'channels' }
+      expect(resolveAuthorizedLocation(at(old), 'user')).toEqual(next)
+      expect(resolveNav(at(old), at('/assistants'), 'user')).toEqual({ type: 'push', ...next })
+      expect(resolveNav(at(old), at(next.url), 'user')).toEqual({ type: 'unchanged' })
+    }
+    expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'user').url).toBe('/assistants?from=bookmark#channels')
   })
 
   it('同页再点入口：清掉分区锚点；地址不变时不新增历史记录', () => {
@@ -197,7 +201,7 @@ describe('站内导航落点', () => {
   })
 
   it('旧地址映射到现行路由时丢弃旧锚点；落点与当前一致时不动地址', () => {
-    expect(resolveNav(at('/roles'), at('/map'))).toEqual({ type: 'push', url: '/users', route: '/users', section: '' })
+    expect(resolveNav(at('/roles'), at('/map'))).toEqual({ type: 'push', url: '/assistants#channels', route: '/assistants', section: 'channels' })
     expect(resolveNav(at('/system#runtime'), at('/todo'))).toEqual({ type: 'push', url: '/map', route: '/map', section: '' })
     expect(resolveNav(at('/system#runtime'), at('/map'))).toEqual({ type: 'unchanged' })
   })

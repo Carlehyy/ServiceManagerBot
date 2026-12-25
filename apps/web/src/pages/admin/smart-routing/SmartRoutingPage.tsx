@@ -37,7 +37,7 @@ function notifyChanged(): void {
 }
 
 /**
- * 智能路由（/smart-routing）：把外部事件按你自己的规则交给已启用的助手处理。
+ * 事件中枢（/smart-routing）：把外部事件按你自己的规则交给已启用的助手处理。
  * 超级助理设置与直接规则各自有版本，跨标签保存时不替换另一份草稿。
  */
 export function SmartRoutingPage() {
@@ -86,7 +86,7 @@ export function SmartRoutingPage() {
       })
       .catch(caught => {
         if (request !== sequence.current || controller.signal.aborted) return
-        setError(smartRoutingErrorMessage(caught, '智能路由加载失败，请稍后重试'))
+        setError(smartRoutingErrorMessage(caught, '事件中枢加载失败，请稍后重试'))
         setRetryScope(scope)
         setState('error')
       })
@@ -158,7 +158,7 @@ export function SmartRoutingPage() {
       const next = await saveSmartRoutingEnabled(enabled, view.revision)
       setView(current => current && { ...current, enabled: next.enabled, revision: next.revision })
       setError('')
-      toast.success(enabled ? '智能路由已启用' : '智能路由已暂停')
+      toast.success(enabled ? '事件中枢已启用' : '事件中枢已暂停')
       notifyChanged()
     } catch (caught) {
       setRetryScope('rules')
@@ -172,7 +172,7 @@ export function SmartRoutingPage() {
 
   return <div className="flex flex-col gap-4">
     {error && <Alert variant="destructive">
-      <AlertTitle>{conflict ? '规则已被更新' : state === 'error' ? '智能路由加载失败' : '操作未完成'}</AlertTitle>
+      <AlertTitle>{conflict ? '规则已被更新' : state === 'error' ? '事件中枢加载失败' : '操作未完成'}</AlertTitle>
       <AlertDescription>{error}</AlertDescription>
       <AlertAction>
         <Button type="button" variant="outline" size="sm" onClick={() => { setConflict(false); reload(retryScope) }}>重新读取</Button>
@@ -181,10 +181,10 @@ export function SmartRoutingPage() {
     {!view && state === 'loading' && <>
       <Skeleton className="h-8 w-64" />
       <Frame spacing="sm" aria-busy="true">
-        <FrameHeader><FrameTitle role="heading" aria-level={2}>正在加载智能路由</FrameTitle></FrameHeader>
+        <FrameHeader><FrameTitle role="heading" aria-level={2}>正在加载事件中枢</FrameTitle></FrameHeader>
         <FramePanel className="p-0">
           <div className="flex flex-col gap-3 p-4" role="status" aria-live="polite">
-            <span className="sr-only">正在加载智能路由</span>
+            <span className="sr-only">正在加载事件中枢</span>
             {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-12 w-full" />)}
           </div>
         </FramePanel>
@@ -193,7 +193,7 @@ export function SmartRoutingPage() {
     {view && <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
       <div className="@container flex min-w-0 items-center justify-between gap-2 border-b">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1">
-          <TabsList variant="line" aria-label="智能路由视图">
+          <TabsList variant="line" aria-label="事件中枢视图">
             {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}
               className={id === 'workbench' || id === tab ? undefined : 'hidden @min-[42rem]:inline-flex'}>
               <Icon data-icon="inline-start" aria-hidden className="hidden @min-[42rem]:block" />
@@ -221,12 +221,12 @@ export function SmartRoutingPage() {
           <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
           <Label htmlFor="smart-routing-enabled">自动处理</Label>
           <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
-            aria-label="智能路由总开关" onCheckedChange={checked => void toggle(checked)} />
+            aria-label="事件中枢总开关" onCheckedChange={checked => void toggle(checked)} />
         </div>
       </div>
       {view.agents.length === 0 && tab !== 'workbench' && <Alert variant="info">
         <AlertTitle>还没有可用的助手</AlertTitle>
-        <AlertDescription>智能路由只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
+        <AlertDescription>事件中枢只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
         <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
       </Alert>}
       <TabsContent value="workbench" className="min-w-0">

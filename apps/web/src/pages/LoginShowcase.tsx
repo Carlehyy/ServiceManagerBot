@@ -28,7 +28,7 @@ const capabilities = [
     description: '把自制的网页工具发布到应用市场，同事打开就能用。升级或回退版本，原有链接和共享设置都保留。',
   },
   {
-    name: '智能路由', portrait: '50% 100%', features: '规则分派 · 执行追踪',
+    name: '事件中枢', portrait: '50% 100%', features: '规则分派 · 执行追踪',
     title: '告警自动分派，决策留给你',
     description: '按自定义规则把告警交给对应的 AI 助手分析。每次处理都有记录，需要你确认的事项会单独列出。',
   },

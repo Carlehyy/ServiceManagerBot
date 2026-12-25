@@ -41,7 +41,6 @@ const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage')
 const ModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage'))
 const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))
 const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
-const UsersPage = lazy(() => import('@/pages/admin/users/UsersPage').then(m => ({ default: m.UsersPage })))
 const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').then(m => ({ default: m.AssistantsPage })))
 const SmartRoutingPage = lazy(() => import('@/pages/admin/smart-routing/SmartRoutingPage').then(m => ({ default: m.SmartRoutingPage })))
 const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
@@ -64,7 +63,6 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/community': CommunityPage,
   '/knowledge': KnowledgePage,
   '/apps': SharedAppsPage,
-  '/users': UsersPage,
   '/smart-routing': SmartRoutingPage,
   '/assistants': AssistantsPage,
   '/models': ModelsPage,
@@ -119,7 +117,7 @@ export function App() {
   const [feedbackMounted, setFeedbackMounted] = useState(false)
   // 管理员侧栏的待处理反馈计数；平台用户不显示，非管理员一律保持 0。
   const [pendingFeedback, setPendingFeedback] = useState(0)
-  // 平台用户侧栏的智能路由待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
+  // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
   const [pendingRouting, setPendingRouting] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
   const [dialogTrigger, setDialogTrigger] = useState<HTMLButtonElement | null>(null)
@@ -292,7 +290,7 @@ export function App() {
     }
   }, [user, route])
 
-  // 智能路由待办计数：进入工作区、切换页面时拉一次，每 60 秒兜底一次；页面处理完待办会广播事件立即刷新。
+  // 事件中枢待办计数：进入工作区、切换页面时拉一次，每 60 秒兜底一次；页面处理完待办会广播事件立即刷新。
   useEffect(() => {
     if (!user || user.role !== 'user' || user.mustChangePassword) {
       setPendingRouting(0)

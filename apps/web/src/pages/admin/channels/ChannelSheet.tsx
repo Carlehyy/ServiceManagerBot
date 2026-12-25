@@ -197,7 +197,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
               }}>
                 <SelectTrigger className="w-full" id="channel-agent"><SelectValue placeholder="选择已启用的助手" /></SelectTrigger>
                 <SelectContent>{view.agents.map(a => <SelectItem key={a.id} value={a.id}>{a.name}{!a.online && ' · 电脑离线'}</SelectItem>)}</SelectContent>
-              </Select> : <Button type="button" variant="outline" asChild><a href="/assistants">前往助手管理</a></Button>}
+              </Select> : <Button type="button" variant="outline" asChild><a href="/assistants">前往我的助手</a></Button>}
               {!view.agents.length && <FieldDescription>请先启用一位自己的 ACP 助手</FieldDescription>}
               {agentError && <FieldError>请选择处理助手</FieldError>}
               {agent && <FieldDescription className="break-all">工作目录随助手设置 · {agent.cwd}</FieldDescription>}

@@ -18,9 +18,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档和 Wiki 阅读、检索管理 | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员先创建私人空应用，再上传网页、预览和发布。已有表单、清单和 AI Hot 保留访问和维护入口；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
-| 配置 | 消息网关 | `/users` | 管理成员个人消息通道与助手绑定 | `channels/`、`users/` |
-| 配置 | 智能路由 | `/smart-routing` | 工作台汇总本人事项的状态、复查时间与来源，按最后更新时间展示近 7 天、48 小时或 24 小时的处理动态。近期事项可直达进展，跟进列表支持状态筛选及跨页搜索。优先逐条显示本人待办，可采用方案或补充要求让助手续办，在「进展」中查看事项历程、复查时间、处理依据或关闭事项。「超级助理」由本人选择、启用，编辑处理原则与授权委派名单，接手未命中直接规则的消息，协助跟进受阻事项。规则和助理设置各自独立保存，带 revision。规则页可描述需求，核对后加入规则草稿或助理原则。旧语义规则只读，加入原则不自动授权。预览先匹配本地规则草稿，可显式调用已保存的超级助理模拟判断。执行记录保留单轮结果与未命中原因，Webhook 接入提供密钥与带 thread_id 的请求示例。侧栏显示待办数，只调用本人启用的助手，不改变 WeLink 收发。见 `docs/guides/smart-routing.md` | `smart-routing/` |
-| 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗 | `users/` |
+| 配置 | 事件中枢 | `/smart-routing` | 工作台汇总本人事项的状态、复查时间与来源，按最后更新时间展示近 7 天、48 小时或 24 小时的处理动态。近期事项可直达进展，跟进列表支持状态筛选及跨页搜索。优先逐条显示本人待办，可采用方案或补充要求让助手续办，在「进展」中查看事项历程、复查时间、处理依据或关闭事项。「超级助理」由本人选择、启用，编辑处理原则与授权委派名单，接手未命中直接规则的消息，协助跟进受阻事项。规则和助理设置各自独立保存，带 revision。规则页可描述需求，核对后加入规则草稿或助理原则。旧语义规则只读，加入原则不自动授权。预览先匹配本地规则草稿，可显式调用已保存的超级助理模拟判断。执行记录保留单轮结果与未命中原因，Webhook 接入提供密钥与带 thread_id 的请求示例。侧栏显示待办数，只调用本人启用的助手，不改变 WeLink 收发。见 `docs/guides/smart-routing.md` | `smart-routing/` |
+| 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗。「我的通道」管理个人消息通道与助手绑定 | `users/`、`channels/` |
 | 配置 | 模型配置 | `/models` | 成员个人配置，`?tab=` 支持 chat、embedding、generation、voice、decision、search。预设与自定义服务、模型池和首选项由 `/api/models` 保存，`/api/models/probe` 仅供手动连接测试与获取模型列表。与助手上报的模型列表相互独立。 | `models/` |
 | 配置 | 外部集成 | `/integrations` | 直接显示「我的插件」，市场、清单、详情沿用同一款插件的图标，按用途筛选，管理弹窗显示来源和版本，新账号为空。从「插件市场」按分类、关键词、本人安装状态查找并安装已适配工具或上传、配置、启停或卸载本人的 Skill、MCP、声明式 HTTP 工具与组合包，按清单生成个人配置及调试表单，查询和清空个人调用记录，已安装小鲁班的成员从插件详情管理原有连接和 MCP 密钥，无分享入口。仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
@@ -110,7 +109,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `/admin`、`/admin/users` | `admin` 进入 `/admin/users`，平台用户返回 `/map` |
 | `/map` 等平台页面地址 | `admin` 回到 `/admin/users`；平台用户照常进入 |
 | `/overview`、`/schedule`、`/system` 及未知业务路径 | `/map`（`admin` 回到 `/admin/users`） |
-| `/roles` | `/users`（`admin` 回到 `/admin/users`） |
+| `/roles`、`/users` | `/assistants#channels`（`admin` 回到 `/admin/users`） |
 | `/community#feedback` | `/community` 默认标签（热点话题）；意见反馈已移至账户菜单弹窗 |
 
 ## 知识治理（成员 `/knowledge` 与管理员 `/admin/knowledge`）
@@ -186,14 +185,14 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 平台登录账号
 
-- `/admin/users` 和 `/users` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者管理成员个人消息通道。开户注册不会改变 WeLink 入站权限或创建 `adminBindings`。
+- `/admin/users` 和 `/assistants#channels` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者管理成员个人消息通道。开户注册不会改变 WeLink 入站权限或创建 `adminBindings`。
 - 管理员手填工号、姓名和邮箱；平台生成初始或重置密码，只在本次操作结果中显示，由管理员私下交付员工。新建或重置后的账号须先改密。重置撤销该账号已有的 Web 登录会话；管理员自身仍从账户菜单改密。
 - 管理员只有系统保留的 `admin` 一个：「添加用户」没有角色选项，一律创建普通成员，创建接口对显式的 `admin` 角色返回 400 `reserved_role`。用户管理的列表不列出 `admin` 本身（它不可重置、不可停用，密码经账户菜单自助修改），表格没有「角色」列；旧数据里已是 `admin` 角色的其他账号照常列出并标「管理员」，不自动降级。助手共享是所有者本人在「助手管理」的开关，管理员不参与，用户管理页不放共享入口。
 - 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有五个页面，分别为「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）、「知识管理 / 知识治理」（`/admin/knowledge`）、「团队配置 / 登录页面」（`/admin/team/login`）与「团队配置 / 作战地图」（`/admin/team/map`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。团队配置与知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
 
 ## 权限配置与旧书签
 
-消息网关直接显示六种通道，不加载权限策略或员工目录。卡片与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 居中展示六张来源卡片、连接状态、启停与最近处理结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除，`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
+助手管理的「我的通道」独立加载六种通道，不加载权限策略或员工目录。卡片与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 居中展示六张来源卡片、连接状态、启停与最近处理结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除，`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
 
 WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
 
@@ -201,13 +200,13 @@ WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）�
 
 助手管理负责登记有账号归属的电脑与助手：普通成员只管理、连接测试和使用自己的资源，管理员可管理全量。电脑只通过用户级 Daemon 接入，目标机不需要 OpenSSH Server：用户在「我的电脑」里输入名称，平台按已构建的安装包提供命令，Windows 用 PowerShell，macOS 和 Linux 用终端，执行后 Daemon 主动连接平台并出现在列表中。每台电脑显示在线 / 离线 / 已撤销三种状态，离线时保留默认标记与助手绑定；撤销后需重新配对，升级入口只在平台有更新包且 Windows 电脑在线时出现。每位成员最多一台默认电脑，仅作为新建助手时的预选项。手动创建的 ACP 助手支持 ZCode、CodeAgent 3.x、DeepSeek、Codex 四种预设，保存后默认停用；工作目录必填、不预填默认值，输入框旁的「浏览」可展开这台电脑的目录树逐级选择并回填，手输同样可用（网络共享路径只能手输）。Switch 启用和停用都需确认，启用只表示允许接收请求，不代表在线。独立「测试连接」Dialog 只执行 ACP `initialize` / `session/new`，不发 prompt，也不修改启用状态。Codex 沿用本机登录，不开放本机 Skill 与 MCP 配置查看。每个助手可加密登记一组 WeLink AK/SK，但本期不接新的 WeLink 收发。共享角色只能绑定启用管理员账号名下的助手；旧机主私有登记示例、本机 / WSL 入口与 SSH 密钥、指纹流程已退役。
 
-OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemon 访问本机服务，连接后同步账号可见的 Bot，首次同步默认停用。助手管理页打开期间每分钟尝试同步在线电脑，也可手动同步。Bot 在「我的助手」参与搜索和筛选，可测试、启停、隐藏和恢复。已启用的 Bot 仅供本人在数字员工里使用，支持多会话，不提供 ACP 工作空间、附件上传、模型切换、角色绑定或共享。
+OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemon 访问本机服务，连接后同步账号可见的 Bot，首次同步默认停用。「我的助手」或「我的电脑」打开期间每分钟尝试同步在线电脑，也可手动同步。Bot 在「我的助手」参与搜索和筛选，可测试、启停、隐藏和恢复。已启用的 Bot 仅供本人在数字员工里使用，支持多会话，不提供 ACP 工作空间、附件上传、模型切换、角色绑定或共享。
 
 助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（普通成员）为真，管理员一律为 false。纯 Bearer、管理员（包括其名下的助手）与非所有者都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；授权请求仍一律自动拒绝但不是系统级沙箱，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗，打开后清掉地址栏锚点，不自动提交。
 
 消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与角色派发 MCP 令牌（`smbmcp_`，经管理接口签发）互不通用，详见 `docs/guides/message-push.md`。
 
-旧名单和通道页签书签（包括 `/users#users-people`、`/users#channels`）统一回到 `/users`，保留查询参数。`admin` 仍回到 `/admin/users`。
+旧名单和通道页签书签（包括 `/users#users-people`、`/users#channels`）统一打开 `/assistants#channels`，保留查询参数。`admin` 仍回到 `/admin/users`。
 
 ### 助手管理页文件（`users/`）
 
@@ -217,7 +216,7 @@ OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemo
 | `users/AcpCwdInput.tsx` | 远程工作目录字段：手输输入框 + 「浏览」按钮 + 内嵌懒加载目录树，新增助手与「配置」两处共用；电脑离线时只有按钮禁用、手输不受影响，未选电脑时整项禁用 |
 | `users/acpDirectoryBrowser.ts` | 目录浏览纯逻辑：路径工具、状态机、按电脑串行的请求调度（429 退避）与 React hook；接口封装在 `users/acpWorkspace.ts` 的 `listHostDirectories` |
 | `users/AcpAgentConfigDialog.tsx` | 「查看配置」只读弹窗：展示某个 Agent 运行时在这台电脑上的用户级 MCP 与 Skill；只展示用户级（项目级随助手工作目录而定），未启用的 MCP 折叠，凭据只标记有无不展示内容；接口封装在 `users/acpWorkspace.ts` 的 `hostAgentConfig` |
-| `users/assistantDeepLink.ts` | 助手管理深链映射纯函数：`#computers` → 打开「我的电脑」，`#new` → 打开「新增助手」；未知锚点不触发动作，弹窗打开后由 `AssistantsPage` 清掉地址栏锚点 |
+| `users/assistantDeepLink.ts` | 助手管理深链映射纯函数：`#channels` → 打开「我的通道」并保留锚点，`#computers` → 打开「我的电脑」，`#new` → 打开「新增助手」；未知锚点不触发动作，弹窗打开后由 `AssistantsPage` 清掉地址栏锚点 |
 
 ## 本轮下线的前端页面
 

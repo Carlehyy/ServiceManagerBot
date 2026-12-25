@@ -11,7 +11,6 @@ import {
   MessageSquareText,
   MessagesSquare,
   Plug,
-  Route as RouteIcon,
   Send,
   UsersRound,
   LogIn,
@@ -44,7 +43,6 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/community': Megaphone,
   '/knowledge': BookOpen,
   '/apps': Blocks,
-  '/users': RouteIcon,
   '/smart-routing': Waypoints,
   '/assistants': Bot,
   '/models': Boxes,
@@ -67,10 +65,10 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
   { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
-  { label: '配置', paths: ['/users', '/smart-routing', '/assistants', '/models', '/integrations'] },
+  { label: '配置', paths: ['/smart-routing', '/assistants', '/models', '/integrations'] },
 ]
 
-/** 管理员工作区维护平台账号、用户反馈与共享知识库，与消息网关的人员名单互不混用。 */
+/** 管理员工作区维护平台账号、用户反馈与共享知识库。 */
 export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
   { label: '反馈管理', paths: ['/admin/feedback'] },

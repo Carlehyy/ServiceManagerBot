@@ -71,7 +71,7 @@ it('未展开或不认识的目标不会启动任何演示', () => {
 
 it('访客可在页内查看模拟告警，实际配置仍需进入工作区', () => {
   const home = renderToStaticMarkup(createElement(Home))
-  expect(home).toMatch(/href="#examples"[^>]*>.*?智能路由<\/a>/)
+  expect(home).toMatch(/href="#examples"[^>]*>.*?事件中枢<\/a>/)
   const demo = home.match(/<section id="examples".*?<\/section>/s)?.[0] ?? ''
   expect(demo).toContain('模拟数据')
   expect(demo).toContain('查看分析')
@@ -83,7 +83,7 @@ it('访客可在页内查看模拟告警，实际配置仍需进入工作区', (
 it('主页中的链接只定位已有分区或进入受角色保护的工作区', () => {
   const html = renderToStaticMarkup(createElement(Home))
   const links = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(match => match[1])
-  expect(links).toEqual(expect.arrayContaining(['/digital-employee', '/knowledge', '/todo', '/apps', '/users']))
+  expect(links).toEqual(expect.arrayContaining(['/digital-employee', '/knowledge', '/todo', '/apps', '/assistants#channels']))
   for (const href of links) {
     if (href.startsWith('#')) {
       expect(html).toContain(`id="${href.slice(1)}"`)

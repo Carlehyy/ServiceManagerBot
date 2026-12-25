@@ -9,11 +9,10 @@
  *
  * 旧地址兼容（书签 / 历史记录里的旧链接仍可达）：
  * - /overview（运行总览）、/schedule（定时任务）、/system（系统配置）→ /map（运营看板）；
- *   /roles（角色配置）→ /users（消息网关）。
+ *   /roles、/users（含旧分区锚点）→ /assistants#channels。
  * - /admin → /admin/users；只有 admin 可进入管理员工作区，其余已认证角色回 /map。
  * - admin 只能访问管理员工作区：/ 与任何平台页面地址（含旧地址）都回 /admin/users。
  * - / 的默认落点依赖角色：admin 到 /admin/users，平台用户到 /map。未认证时不得提前改写 /。
- * - 旧「权限配置」页的分区锚点（/users#users-roles 等）不再跨页映射，一律落在 /users。
  */
 import type { AuthRole } from '@/lib/api'
 
@@ -25,8 +24,7 @@ export const ADMIN_TABS = [
   ['/community', '开放社区'],
   ['/knowledge', '知识治理'],
   ['/apps', '轻量应用'],
-  ['/users', '消息网关'],
-  ['/smart-routing', '智能路由'],
+  ['/smart-routing', '事件中枢'],
   ['/assistants', '助手管理'],
   ['/models', '模型配置'],
   ['/integrations', '外部集成'],
@@ -59,7 +57,8 @@ const LEGACY_PATH_REDIRECTS: Record<string, RoutePath> = {
   '/overview': '/map',
   '/schedule': '/map',
   '/system': '/map',
-  '/roles': '/users',
+  '/roles': '/assistants',
+  '/users': '/assistants',
   '/admin': USER_MANAGEMENT_ROUTE,
   '/admin/team': '/admin/team/login',
 }
@@ -123,15 +122,14 @@ export interface AuthorizedLocation {
  * 认证入口、首次改密完成和 history 前进/后退共用的地址校正。
  * 角色一旦确定便同步计算路由与地址，避免门禁结束后短暂渲染已拒绝的管理深链。
  */
-export function resolveAuthorizedLocation(target: LocationLike, role: AuthRole): AuthorizedLocation {
+export function resolveAuthorizedLocation(target: LocationLike, role?: AuthRole): AuthorizedLocation {
   const route = targetRoute(target, role)
-  // 仅规范尾斜杠时保留锚点；根路径分流、旧地址映射与未授权回退都丢弃旧锚点。
-  const keepsHash = route !== '/users' && cleanPath(target.pathname) === route
-  return {
-    route,
-    url: `${route}${target.search}${keepsHash ? target.hash : ''}`,
-    section: keepsHash ? target.hash.slice(1) : '',
-  }
+  const path = cleanPath(target.pathname)
+  // 先执行角色守卫，只有仍能进入助手管理的成员才能落到通道页签。
+  const hash = route === '/assistants' && (path === '/users' || path === '/roles')
+    ? '#channels'
+    : path === route ? target.hash : ''
+  return { route, url: `${route}${target.search}${hash}`, section: hash.slice(1) }
 }
 
 /**
@@ -153,15 +151,11 @@ export type NavOutcome =
 
 /** 解析一次站内导航：侧栏入口与页面内链接共用，保证地址栏、路由与分区高亮始终一致。 */
 export function resolveNav(target: LocationLike, current: LocationLike, role?: AuthRole): NavOutcome {
-  const route = targetRoute(target, role)
-  // 消息网关只保留通道，不再识别旧名单或页签锚点。
-  const keepsHash = route !== '/users' && route === target.pathname
-  // 同页锚点保留浏览器原生滚动（分区高亮由 hashchange 同步）；跨页面链接不再整页刷新。
-  if (keepsHash && route === current.pathname && target.hash) return { type: 'native' }
-  // 路由被旧地址映射或角色守卫改写时丢弃旧锚点，直接落到现行页面。
-  const url = `${route}${target.search}${keepsHash ? target.hash : ''}`
-  if (url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }
-  return { type: 'push', url, route, section: keepsHash ? target.hash.slice(1) : '' }
+  const next = resolveAuthorizedLocation(target, role)
+  // 同页原生锚点照常滚动；旧链接需要改写地址，即使当前就在助手管理。
+  if (next.route === target.pathname && next.route === current.pathname && target.hash) return { type: 'native' }
+  if (next.url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }
+  return { type: 'push', ...next }
 }
 
 /**
