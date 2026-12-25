@@ -1,6 +1,5 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Quote } from 'lucide-react'
-import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Carousel, CarouselContent, CarouselItem, type CarouselApi } from '@/components/ui/carousel'
@@ -39,41 +38,93 @@ const capabilities = [
   },
 ]
 
-// 两束曲线在画面两侧交错。路径只生成一次，光带整体由 CSS 驱动。
-const ribbons = (
-  <svg className="signin-ribbons" viewBox="0 0 800 900" preserveAspectRatio="none" fill="none" aria-hidden>
-    <defs>
-      <linearGradient id="signin-warm">
-        <stop stopColor="var(--banner-gold)" stopOpacity=".08" />
-        <stop offset=".38" stopColor="var(--banner-coral)" stopOpacity=".88" />
-        <stop offset=".58" stopColor="var(--banner-pink)" stopOpacity=".94" />
-        <stop offset="1" stopColor="var(--banner-violet)" stopOpacity="0" />
-      </linearGradient>
-      <linearGradient id="signin-cool">
-        <stop stopColor="var(--banner-blue)" stopOpacity="0" />
-        <stop offset=".32" stopColor="var(--banner-mint)" stopOpacity=".36" />
-        <stop offset=".58" stopColor="var(--banner-purple)" stopOpacity=".86" />
-        <stop offset="1" stopColor="var(--banner-blue)" stopOpacity=".08" />
-      </linearGradient>
-    </defs>
-    <g stroke="url(#signin-warm)" strokeWidth="1.35">
-      {Array.from({ length: 44 }, (_, i) => {
-        const t = 1 - (1 - i / 43) ** 1.5
-        return <path key={i} opacity={.24 + .012 * i}
-          d={`M-230 ${365 + 248*t} C25 ${356 + 212*t} 140 ${597 - 125*t} 324 ${540 - 133*t}
-            C508 ${483 - 141*t} 678 ${451 - 218*t} 850 ${423 - 105*t} S1030 420 1100 440`} />
-      })}
-    </g>
-    <g stroke="url(#signin-cool)" strokeWidth="1.2">
-      {Array.from({ length: 34 }, (_, i) => {
-        const t = i / 33
-        return <path key={i} opacity={.18 + .01 * i}
-          d={`M-230 ${510 + 80*t} C40 ${417 + 149*t} 200 ${520 - 14*t} 350 ${529 - 88*t}
-            C500 ${538 - 71*t} 625 ${591 - 35*t} 895 ${474 + 66*t} L1100 520`} />
-      })}
-    </g>
-  </svg>
-)
+// 两束光的波峰、腰部和边缘错相移动，交点会沿着光带滑动。
+const warm = Array.from({ length: 44 }, (_, i) => {
+  const t = 1 - (1 - i / 43) ** 1.5
+  return (seconds: number) => {
+    const phase = seconds * 2 * Math.PI / 11 + t * 1.4 + 1.7
+    const lift = 62 * Math.sin(phase)
+    const sway = 76 * Math.cos(phase)
+    const x = 324 + sway * .65
+    const y = 540 - 133 * t + 32 * Math.sin(phase - 1.8)
+    const slope = 57 + 9 * t + lift * .48
+    return `M-230 ${365 + 248*t} C25 ${356 + 212*t - lift} ${x-184} ${y+slope} ${x} ${y}
+      C${x+184} ${y-slope} ${654+sway} ${442-225*t+lift} 902 ${416-91*t+lift*.75}`
+  }
+})
+const cool = Array.from({ length: 34 }, (_, i) => {
+  const t = i / 33
+  return (seconds: number) => {
+    const phase = seconds * 2 * Math.PI / 14 - t * 1.8
+    const x = 350 + 84 * Math.sin(phase)
+    const y = 529 - 88*t + 50 * Math.cos(phase)
+    const slope = 9 + 38 * Math.sin(phase + 1.2)
+    return `M-230 ${510+80*t} C40 ${417+149*t+54*Math.sin(phase)} ${x-150} ${y-slope} ${x} ${y}
+      C${x+150} ${y+slope} 625 ${591-35*t+65*Math.sin(phase-.8)} 895 ${474+66*t-50*Math.cos(phase)}`
+  }
+})
+const curves = [...warm, ...cool]
+
+function LoginRibbons() {
+  const ref = useRef<SVGSVGElement>(null)
+  useEffect(() => {
+    const container = ref.current!
+    const paths = container.querySelectorAll('path')
+    const motion = matchMedia('(prefers-reduced-motion: no-preference)')
+    let visible = false
+    let frame = 0
+    let elapsed = 0
+    let last = 0
+    const draw = (now: number) => {
+      // 仅更新插画的路径，输入、轮播和主题切换不会重置播放进度。
+      if (!last || now - last >= 1000 / 30 - 1) {
+        if (last) elapsed += (now - last) / 1000
+        last = now
+        paths.forEach((path, i) => path.setAttribute('d', curves[i](elapsed)))
+      }
+      frame = requestAnimationFrame(draw)
+    }
+    const sync = () => {
+      cancelAnimationFrame(frame)
+      last = 0
+      if (visible && !document.hidden && motion.matches) frame = requestAnimationFrame(draw)
+    }
+    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync() })
+    observer.observe(container)
+    motion.addEventListener('change', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      observer.disconnect()
+      motion.removeEventListener('change', sync)
+      document.removeEventListener('visibilitychange', sync)
+      cancelAnimationFrame(frame)
+    }
+  }, [])
+  return (
+    <svg ref={ref} className="signin-ribbons" viewBox="0 0 800 900" preserveAspectRatio="none" fill="none" aria-hidden>
+      <defs>
+        <linearGradient id="signin-warm" gradientUnits="userSpaceOnUse" x1="-230" x2="1080">
+          <stop stopColor="var(--banner-gold)" stopOpacity=".08" />
+          <stop offset=".38" stopColor="var(--banner-coral)" stopOpacity=".88" />
+          <stop offset=".58" stopColor="var(--banner-pink)" stopOpacity=".94" />
+          <stop offset="1" stopColor="var(--banner-violet)" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="signin-cool" gradientUnits="userSpaceOnUse" x1="-230" x2="1080">
+          <stop stopColor="var(--banner-blue)" stopOpacity="0" />
+          <stop offset=".32" stopColor="var(--banner-mint)" stopOpacity=".36" />
+          <stop offset=".58" stopColor="var(--banner-purple)" stopOpacity=".86" />
+          <stop offset="1" stopColor="var(--banner-blue)" stopOpacity=".08" />
+        </linearGradient>
+      </defs>
+      <g stroke="url(#signin-warm)" strokeWidth="1.35">
+        {warm.map((line, i) => <path key={i} opacity={.24 + .012 * i} d={line(0)} />)}
+      </g>
+      <g stroke="url(#signin-cool)" strokeWidth="1.2">
+        {cool.map((line, i) => <path key={i} opacity={.18 + .01 * i} d={line(0)} />)}
+      </g>
+    </svg>
+  )
+}
 
 function CapabilityCarousel() {
   const [api, setApi] = useState<CarouselApi>()
@@ -111,9 +162,7 @@ function CapabilityCarousel() {
                     <p className="text-sm leading-relaxed text-pretty text-muted-foreground">{description}</p>
                   </div>
                   <div className="flex items-center gap-2.5 pb-4">
-                    <Avatar size="lg" aria-hidden>
-                      <span className="signin-companion size-full" style={{ backgroundPosition: portrait }} />
-                    </Avatar>
+                    <span className="signin-companion size-10 shrink-0" style={{ backgroundPosition: portrait }} aria-hidden />
                     <div className="flex-1">
                       <p className="font-medium">{name}</p>
                       <p className="text-xs text-muted-foreground">{features}</p>
@@ -141,7 +190,7 @@ function CapabilityCarousel() {
 export const LoginShowcase = memo(function LoginShowcase() {
   return (
     <aside className="signin-showcase" aria-label="平台介绍">
-      {ribbons}
+      <LoginRibbons />
       <header className="relative flex flex-col items-center gap-4 px-6 text-center lg:gap-5">
         <h2 className="flex items-center gap-2 font-semibold sm:gap-3">
           <span className="signin-companion size-12 shrink-0 lg:size-14" aria-hidden />

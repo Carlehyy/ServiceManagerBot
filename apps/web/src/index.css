@@ -729,15 +729,13 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   width:100%;
   height:100%;
   opacity:.86;
-  filter:blur(.65px);
+  filter:blur(.55px);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .signin-ribbons {animation:signin-glow 11s cubic-bezier(.42,0,.58,1) infinite alternate;}
-}
-@keyframes signin-glow {
-  from {opacity:.82;transform:translateY(0);}
-  50% {opacity:.96;transform:translateY(2%);}
-  to {opacity:.86;transform:translateY(0);}
+@media (min-width:64rem) {
+  /* 光带上扬时，在品牌说明背后逐渐淡出。 */
+  .signin-ribbons {
+    mask-image:radial-gradient(ellipse 15rem 7rem at 50% calc(50% - 10rem), transparent 42%, currentColor 100%);
+  }
 }
 .signin-slide {
   display:flex;
