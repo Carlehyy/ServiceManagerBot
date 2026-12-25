@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Eye, EyeOff } from 'lucide-react'
+import { ArrowUpRight, Eye, EyeOff } from 'lucide-react'
 import { api, ApiError, type AuthUserView } from '@/lib/api'
 import { island } from '@/lib/island'
 import { LoginShowcase } from './LoginShowcase'
@@ -39,7 +39,10 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
   return (
     <main className="signin">
       {!island && <>
-        <div className="absolute right-4 top-4 z-10 sm:right-6 sm:top-6">
+        <div className="absolute right-4 top-4 z-10 flex items-center gap-2 sm:right-6 sm:top-6">
+          <Button asChild variant="secondary">
+            <a href="/home">平台主页<ArrowUpRight data-icon="inline-end" aria-hidden /></a>
+          </Button>
           <ThemeToggle modeOnly />
         </div>
         <LoginShowcase />

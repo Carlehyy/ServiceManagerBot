@@ -1,0 +1,72 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, it } from 'vitest'
+import { isManagedPath, resolveAuthorizedLocation } from '@/lib/router'
+import Home, { ProductGallery } from './Home'
+import { Login } from './Login'
+
+it('登录页从表单外进入宣传页，主页可返回登录入口', () => {
+  const login = renderToStaticMarkup(createElement(Login, { onDone: () => {} }))
+  expect(login).toMatch(/href="\/home"[^>]*>平台主页/)
+  expect(login.match(/<form.*?<\/form>/s)?.[0]).not.toContain('平台主页')
+  const home = renderToStaticMarkup(createElement(Home))
+  expect(home).toMatch(/href="\/"[^>]*>进入平台/)
+  expect(home).not.toContain('<form')
+})
+
+const gallery = (active: string | null) =>
+  renderToStaticMarkup(createElement(ProductGallery, { active, setActive: () => {} }))
+
+it.each([
+  ['/digital-employee', '数字员工', 'agent.mp4'],
+  ['/knowledge', '知识治理', 'wiki.mp4'],
+  ['/todo', '项目管理', 'plan.mp4'],
+  ['/apps', '轻量应用', 'apps.mp4'],
+])('展开 %s 时只加载对应的静音循环录屏，保留四个工作区入口', (href, name, file) => {
+  const html = gallery(href)
+  const videos = html.match(/<video[^>]*>/g)
+  expect(videos).toHaveLength(1)
+  const video = videos![0]
+  expect(video).toContain(file)
+  for (const attr of ['muted', 'loop', 'playsInline']) expect(video).toContain(attr)
+  const links = html.match(/<a href="[^"]+".*?<\/a>/gs)
+  expect(links).toHaveLength(4)
+  expect(links?.find(link => link.includes(video))).toContain(`href="${href}"`)
+  expect(html.match(/aria-label="放大查看/g)).toHaveLength(1)
+  expect(html).toContain(`aria-label="放大查看${name}录屏"`)
+  expect(html).toContain(`aria-label="${name}演示" aria-pressed="true"`)
+})
+
+it('未展开或不认识的目标不会启动任何演示', () => {
+  expect(gallery(null)).not.toContain('<video')
+  expect(gallery(null)).not.toContain('放大查看')
+  expect(gallery('/unknown')).toBe(gallery(null))
+})
+
+it('访客可在页内查看模拟告警，实际配置仍需进入工作区', () => {
+  const home = renderToStaticMarkup(createElement(Home))
+  expect(home).toMatch(/href="#examples"[^>]*>.*?看演示<\/a>/)
+  const demo = home.match(/<section id="examples".*?<\/section>/s)?.[0] ?? ''
+  expect(demo).toContain('模拟数据')
+  expect(demo).toContain('查看分析')
+  expect(demo).not.toContain('客户回复草稿')
+  expect(demo).toContain('href="/smart-routing"')
+  expect(demo).not.toContain('/api/')
+})
+
+it('主页中的链接只定位已有分区或进入受角色保护的工作区', () => {
+  const html = renderToStaticMarkup(createElement(Home))
+  const links = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(match => match[1])
+  expect(links).toEqual(expect.arrayContaining(['/digital-employee', '/knowledge', '/todo', '/apps', '/users']))
+  for (const href of links) {
+    if (href.startsWith('#')) {
+      expect(html).toContain(`id="${href.slice(1)}"`)
+      continue
+    }
+    const target = new URL(href, 'https://example.test')
+    expect(target.origin).toBe('https://example.test')
+    expect(isManagedPath(target.pathname)).toBe(true)
+    expect(resolveAuthorizedLocation(target, 'admin').url).toBe('/admin/users')
+    if (href !== '/') expect(resolveAuthorizedLocation(target, 'user').url).toBe(href)
+  }
+})

@@ -1,5 +1,5 @@
 import { island } from '@/lib/island'
-import { Component, type ReactNode } from 'react'
+import { Component, lazy, Suspense, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/reui/alert'
 import { createRoot } from 'react-dom/client'
@@ -31,8 +31,14 @@ class PageRecovery extends Component<{ children: ReactNode }> {
   }
 }
 
+// 只有 Web 宣传页独立展示。工作区深链和灵动岛仍由 App 处理登录与角色分流。
+const Home = lazy(() => import('./pages/Home'))
+const showHome = !island && /^\/home\/?$/.test(window.location.pathname)
+
 createRoot(document.getElementById('root')!).render(
   <ThemeProvider forcedTheme={island ? 'dark' : undefined}>
-    <PageRecovery><App /></PageRecovery>
+    <PageRecovery>
+      {showHome ? <Suspense fallback={<p role="status">正在加载平台主页…</p>}><Home /></Suspense> : <App />}
+    </PageRecovery>
   </ThemeProvider>,
 )
