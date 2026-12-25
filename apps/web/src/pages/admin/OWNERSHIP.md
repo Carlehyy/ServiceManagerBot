@@ -151,7 +151,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 工作区壳层与账户
 
-壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「切换主题」。管理员顶栏仅提供「切换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
+壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像与显示名单行居中，右端为横向三点。桌面菜单向右展开并对齐底边，移动侧栏内向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「切换主题」。管理员顶栏仅提供「切换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
 
 账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。用户信息支持编辑显示名，保存后由后台持久化（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录名保留且继续作为登录标识；显示名默认取管理员录入的姓名，没有姓名时取登录账号。不提供头像上传。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 

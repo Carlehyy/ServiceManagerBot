@@ -1,9 +1,9 @@
 import { useRef } from 'react'
-import { AudioLines, ChevronDown, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
+import { AudioLines, Ellipsis, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { SidebarMenuButton } from '@/components/ui/sidebar'
+import { SidebarMenuButton, useSidebar } from '@/components/ui/sidebar'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,8 +15,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 
 /**
- * 页面左下角的账户入口：头像、显示名与角色，点开是账户菜单。
- * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；菜单从按钮上方展开。
+ * 页面左下角的账户入口：头像与显示名单行排列，角色保留在菜单内。
+ * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；桌面向右对齐底边，窄屏在抽屉内向上展开。
  */
 export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland, onLogout }: {
   user: AuthUserView
@@ -26,6 +26,7 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
   onFeedback: (trigger: HTMLButtonElement | null) => void
   onLogout: () => void
 }) {
+  const { isMobile } = useSidebar()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const suppressNextMenuFocusRef = useRef(false)
   const name = user.displayName?.trim() || user.username
@@ -37,17 +38,13 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
         <Avatar>
           <AvatarFallback>{initial}</AvatarFallback>
         </Avatar>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
-          <span className="truncate font-medium">{name}</span>
-          {/* 角色只作身份说明：admin 工作区现有用户管理与用户反馈两页，平台用户留在平台工作区，两者之间没有切换入口。 */}
-          <span className="truncate text-xs text-sidebar-foreground/70">{AUTH_ROLE_LABELS[user.role]}</span>
-        </span>
-        <ChevronDown className="ml-auto" />
+        <span className="min-w-0 flex-1 truncate font-medium group-data-[collapsible=icon]:hidden">{name}</span>
+        <Ellipsis aria-hidden className="text-muted-foreground group-data-[collapsible=icon]:hidden" />
       </SidebarMenuButton>
     </DropdownMenuTrigger>
     <DropdownMenuContent
-      align="start"
-      side="top"
+      align={isMobile ? 'start' : 'end'}
+      side={isMobile ? 'top' : 'right'}
       sideOffset={4}
       className="w-64"
       onCloseAutoFocus={event => {

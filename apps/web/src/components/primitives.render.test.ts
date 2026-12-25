@@ -7,7 +7,6 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AUTH_ROLE_LABELS } from '@/lib/api'
 import { AppSidebar, WORKSPACE_TITLE } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
@@ -551,19 +550,19 @@ describe('应用外壳', () => {
     expect(html).not.toContain('data-slot="dropdown-menu-content"')
   })
 
-  it('账户入口标注角色：管理员显示平台管理员，普通账号显示平台用户', () => {
-    // 角色说明直接显示在入口的第二行；菜单内容在 Portal 中，这里只锁定入口与角色常量。
+  it('成员和管理员的账户入口只显示头像、姓名与横向三点', () => {
     const entry = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(AccountMenu, {
         user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
         onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onLogout: () => {},
       })
     ))
-    expect(AUTH_ROLE_LABELS).toEqual({ admin: '平台管理员', user: '平台用户' })
-    expect(entry('admin')).toContain('aria-label="账户菜单，张三"')
-    expect(entry('admin')).toContain('>平台管理员</span>')
-    expect(entry('user')).toContain('>张</span>')
-    expect(entry('user')).toContain('>平台用户</span>')
+    for (const role of ['admin', 'user'] as const) {
+      const html = entry(role)
+      expect(html).toContain('aria-label="账户菜单，张三"')
+      expect(html).toMatch(/>张<.*>张三<.*lucide-ellipsis/)
+      expect(html).not.toMatch(/平台管理员|平台用户|lucide-chevron-down/)
+    }
   })
 
   it('顶栏：当前页面导航在最左，主题切换是最右侧的图文按钮', () => {
