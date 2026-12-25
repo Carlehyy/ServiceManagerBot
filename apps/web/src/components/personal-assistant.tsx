@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, Trash2, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,7 @@ import { Spinner } from '@/components/spinner'
 
 import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
+import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assistantDrafts'
 import { rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 import { PluginCall, Receipt, type Call } from './plugin-call'
@@ -243,7 +244,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const [room, setRoom] = useState<string>()
   const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memory' | 'skill'> & { readOnly: boolean } | null>(null)
   const [file, setFile] = useState('')
-  const [draft, setDraft] = useState('')
+  const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [pane, setPane] = useState('对话')
   const [error, setError] = useState('')
   const [task, setTask] = useState('')
@@ -262,6 +263,15 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     ...suggestions,
   ]
   const current = space?.rooms.find(r => r.id === room)
+  const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
+  function setDraft(text: string) {
+    setDrafts(previous => editDraft(previous, current?.id, text))
+  }
+  // Commit edits before a close or reload, including the last IME change.
+  const loaded = !!space
+  useLayoutEffect(() => {
+    if (loaded) saveDrafts(username, drafts, room)
+  }, [loaded, username, drafts, room])
   useEffect(() => {
     if (current?.id) rememberAssistantRoom(username, current.id)
   }, [username, current?.id])
@@ -270,7 +280,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     setEarlier(undefined)
     setSpace(next)
     if (linkedRoom && !next.rooms.some(r => r.id === linkedRoom)) setError('关联对话不可用')
-    setRoom(restoreAssistantRoom(username, next, linkedRoom))
+    const restored = reconcileDrafts(drafts, next)
+    setDrafts({ texts: restored.texts, pending: restored.pending })
+    if (next.run || linkedRoom) setRoom(restoreAssistantRoom(username, next, linkedRoom))
+    else if (restored.resumeNew) setRoom(undefined)
+    else setRoom(restored.sentRoom ?? restoreAssistantRoom(username, next))
   }
 
   const [clock,setClock]=useState(()=>new Date().getTime())
@@ -317,6 +331,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
         const updated = await api<Space>('POST', url, { action: 'open', username }, { signal })
         if (signal.aborted) return
         setSpace(updated)
+        setDrafts(previous => reconcileDrafts(previous, updated))
         setRoom(updated.run?.room ?? space?.run?.room ?? updated.rooms[0]?.id)
         window.dispatchEvent(new Event('smbot:projects-changed'))
       } catch (e) {
@@ -334,9 +349,16 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     if (turn) turn.stopping = true
     if (window.matchMedia('(pointer: fine)').matches) composer.current?.focus({ preventScroll: true })
     const id = turn?.id ?? space?.run?.id
-    if (id) await api('POST', url, { action: 'stop', username, id }).catch(() => {
+    if (!id) return
+    function markStopping(stopping: boolean) {
+      setDrafts(previous => previous.pending && previous.pending.id === id
+        ? { ...previous, pending: { ...previous.pending, stopping } } : previous)
+    }
+    markStopping(true)
+    await api('POST', url, { action: 'stop', username, id }).catch(() => {
       if (turn && turn !== sending.current) return
       if (turn) turn.stopping = false
+      markStopping(false)
       setError('未能停止任务，请重试')
     })
   }
@@ -377,6 +399,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       const recovered = recoverAssistantTurn(next, turn)
       setSpace(next)
       setRoom(recovered.room)
+      setDrafts(previous => reconcileDrafts(previous, next))
       if (recovered.clearComposer) {
         clearComposer()
         // The saved reply already reports the stop. Keep the warning for delegated work.
@@ -412,6 +435,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
         setSettings(null)
       }
       if (action === 'send') setRoom(next.rooms[0]?.id)
+      if (action === 'forget') {
+        setDrafts(previous => reconcileDrafts(previous, next))
+        if (current && !next.rooms.some(r => r.id === current.id)) select(next.main)
+      }
       if (action === 'send' || action === 'forget') setEarlier(undefined)
       if (action === 'send') clearComposer()
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
@@ -442,7 +469,6 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     setEarlier(undefined)
     setPlugin('')
     setRoom(id)
-    setDraft('')
     setFile('')
     setPane('对话')
     setError('')
@@ -456,6 +482,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     setEarlier(undefined)
     const turn = { id: requestId(), room: current?.id, stopping: false }
     sending.current = turn
+    setDrafts(previous => ({ ...previous, pending: { ...turn } }))
     void submit('send', { installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: draft, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
@@ -477,7 +504,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     </DialogTitle>
     {minimized && busy && <span role="status" aria-label="正在处理"><Spinner /></span>}
     {!minimized && space && <>
-      <WindowAction label="新对话" icon={SquarePen} disabled={busy || (!current && !draft && !file && pane === '对话')} onClick={() => select()} />
+      <WindowAction label="新对话" icon={SquarePen} disabled={busy || (!current && !file && !plugin && pane === '对话')} onClick={() => select()} />
       <div className={full ? 'lg:hidden' : undefined}>
         <WindowAction label="历史对话" icon={History} onClick={() => changePane(pane === '历史' ? '对话' : '历史')} />
       </div>
@@ -679,11 +706,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
           <div className="flex shrink-0 flex-col gap-2">
             {!file&&!!space.plugins?.length&&<div className="flex min-w-0 flex-wrap gap-2">
               {plugin?<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={()=>setPlugin('')}>@ {space.plugins.find(i=>i.id===plugin)?.name??'插件已失效'}<X data-icon="inline-end"/></Button>:
-              <Select disabled={busy} value="" onValueChange={v=>{if(v){setPlugin(v);setDraft(d=>d.replace(/@$/u,''));composer.current?.focus()}}}>
+              <Select disabled={busy} value="" onValueChange={v=>{if(v){setPlugin(v);setDraft(draft.replace(/@$/u,''));composer.current?.focus()}}}>
                 <SelectTrigger aria-label="指定插件" size="sm"><SelectValue placeholder="@ 插件"/></SelectTrigger>
                 <SelectContent>{space.plugins.map(p=><SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
               </Select>}
-              {!plugin&&draft.endsWith('@')&&space.plugins.map(p=><Button size="sm" disabled={busy} key={p.id} variant="outline" onClick={()=>{setDraft(d=>d.slice(0,-1));setPlugin(p.id);composer.current?.focus()}}>{p.name}</Button>)}
+              {!plugin&&draft.endsWith('@')&&space.plugins.map(p=><Button size="sm" disabled={busy} key={p.id} variant="outline" onClick={()=>{setDraft(draft.slice(0,-1));setPlugin(p.id);composer.current?.focus()}}>{p.name}</Button>)}
             </div>}
             {file && <Button type="button" size="sm" variant="secondary" disabled={busy} className="max-w-full self-start" aria-label={'移除附件' + file} onClick={() => setFile('')}><span className="truncate">{file}</span><X data-icon="inline-end" /></Button>}
             <InputGroup className="bg-card">
