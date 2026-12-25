@@ -6,7 +6,7 @@ import { usePersonalAssistant } from '@/components/personal-assistant'
 import { GlobalSearch, SearchTrigger } from '@/components/global-search'
 import type { AuthRole } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Brand, Spike } from '@/components/layout'
+import { Brand, PlatformMark } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import {
   Sidebar,
@@ -141,8 +141,8 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
       <SidebarHeader className="shrink-0">
         <div className="flex h-12 items-center justify-between group-data-[collapsible=icon]:justify-center">
           {!isMobile && !open ? <Button type="button" variant="ghost" size="icon" aria-label="展开平台导航"
-            title="展开平台导航" onClick={() => setOpen(true)}><Spike className="size-7" /></Button> : <>
-            <Brand compact className="service-brand [&>span>span]:truncate" />
+            title="展开平台导航" onClick={() => setOpen(true)}><PlatformMark className="size-7" /></Button> : <>
+            <Brand compact mark={<PlatformMark />} className="service-brand [&>span>span]:truncate" />
             <SidebarTrigger className="hidden md:inline-flex group-data-[collapsible=icon]:hidden" aria-label="收起平台导航" title="收起平台导航" />
           </>}
         </div>
