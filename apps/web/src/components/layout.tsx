@@ -11,7 +11,22 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 
-/** 服务经理智能团队 品牌标记；使用内联矢量，不依赖外部图形资产。onBrand 用于红色底上的反白版本。 */
+/** 「合光」以圆点代表成员，四片弧面围绕同一中心协作。 */
+export function PlatformMark({ className }: { className?: string }) {
+  return (
+    <svg width="30" height="30" className={cn('platform-mark shrink-0', className)} viewBox="-50 -50 100 100" aria-hidden>
+      {['cyan', 'lilac', 'blue', 'ice'].map((tone, index) => (
+        <g key={tone} transform={`rotate(${index * 90})`} fill={`var(--mark-${tone})`}>
+          <path d="M3 -43 Q3 -46 6 -44.5 L32 -33.5 C43 -29 46 -24 46 -16 C46 -7 39 -2 30 -3 C14 -6 6 -14 3 -30 Z" />
+        </g>
+      ))}
+      <circle r="8" fill="var(--mark-core)" />
+      <path className="platform-spark" fill="var(--mark-core)" d="M0 -22 Q3 -3 22 0 Q3 3 0 22 Q-3 3 -22 0 Q-3 -3 0 -22 Z" />
+    </svg>
+  )
+}
+
+/** 机器人图标，保留用于会话和账户门禁。 */
 export function Spike({ size = 30, className, onBrand = false }: { size?: number; className?: string; onBrand?: boolean }) {
   const ink = onBrand ? 'var(--primary)' : 'var(--primary-foreground)'
   return <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden className={cn('text-primary', className)}>
@@ -22,8 +37,9 @@ export function Spike({ size = 30, className, onBrand = false }: { size?: number
 }
 
 /** 默认跟随团队名称，预览时传入草稿。compact 只留标题。 */
-export const Brand = ({ className, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title }: {
+export const Brand = ({ className, mark, compact = false, inverse = false, onBrand = false, subtitle, iconSize, title }: {
   className?: string
+  mark?: ReactNode
   compact?: boolean
   inverse?: boolean
   onBrand?: boolean
@@ -33,7 +49,7 @@ export const Brand = ({ className, compact = false, inverse = false, onBrand = f
 }) => {
   const name = useContext(TeamName)
   return <span title={title ?? name} className={cn('flex min-w-0 items-center gap-2', className)}>
-    <Spike onBrand={onBrand} size={iconSize} />
+    {mark ?? <Spike onBrand={onBrand} size={iconSize} />}
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className={cn('text-base leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]', inverse ? 'text-primary-foreground' : 'text-foreground')}>{title ?? name}</span>
       {!compact && <span className={cn('text-xs leading-none font-medium', inverse ? 'text-primary-foreground/50' : 'text-muted-foreground')}>{subtitle ?? '数字员工工作台'}</span>}

@@ -693,6 +693,45 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
     linear-gradient(to top, var(--banner-base), transparent 18rem),
     radial-gradient(circle at 50% 46%, transparent, color-mix(in srgb, var(--banner-base) 45%, transparent) 74%);
 }
+.platform-mark {
+  --mark-cyan:#008fa7;
+  --mark-lilac:#7752e0;
+  --mark-blue:#3765d9;
+  --mark-ice:#153157;
+  --mark-core:#172948;
+}
+.dark .platform-mark, .signin-showcase .platform-mark {
+  --mark-cyan:#6deaff;
+  --mark-lilac:#b7a3ff;
+  --mark-blue:#8db7ff;
+  --mark-ice:#e1f8ff;
+  --mark-core:var(--banner-foreground);
+}
+.platform-mark path {
+  transform-box:fill-box;
+  transform-origin:center;
+}
+.platform-spark { opacity:0; }
+@media (prefers-reduced-motion: no-preference) {
+  .signin-showcase .platform-mark { --mark-cycle:5s infinite; }
+  /* 折叠时按钮接收指针事件，内部 SVG 不接收。 */
+  @media (hover: hover) {
+    [data-slot="sidebar-header"] :is(.platform-mark:hover, button:hover > .platform-mark) {
+      --mark-cycle:3s 1;
+    }
+  }
+  .platform-mark g path { animation:mark-unfold var(--mark-cycle) cubic-bezier(.42,0,.25,1); }
+  .platform-spark { animation:mark-glint var(--mark-cycle) cubic-bezier(.42,0,.25,1); }
+}
+@keyframes mark-unfold {
+  0%, 35%, 100% { transform:none; }
+  14% { transform:translate(3px,-3px) rotate(12deg) scale(.86); }
+}
+@keyframes mark-glint {
+  0%, 6% { opacity:0; transform:rotate(-25deg) scale(.35); }
+  16% { opacity:1; transform:rotate(0deg) scale(1); }
+  30%, 100% { opacity:0; transform:rotate(20deg) scale(.35); }
+}
 .signin-wordmark {
   color:var(--banner-foreground);
   font-size:clamp(1.375rem, 7.4vw, 2.5rem);
@@ -716,8 +755,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   }
 }
 @keyframes signin-shine {
-  0% {background-position:100% 0, 0 0;}
-  60%, 100% {background-position:0 0, 0 0;}
+  0%, 12% {background-position:100% 0, 0 0;}
+  72%, 100% {background-position:0 0, 0 0;}
 }
 .signin-companion {
   background: url("./assets/login-companions.webp") 0 0 / 300% 200% no-repeat;

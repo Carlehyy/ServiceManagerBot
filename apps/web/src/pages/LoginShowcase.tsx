@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Quote } from 'lucide-react'
+import { PlatformMark } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Carousel, CarouselContent, CarouselItem, type CarouselApi } from '@/components/ui/carousel'
@@ -193,7 +194,7 @@ export const LoginShowcase = memo(function LoginShowcase() {
       <LoginRibbons />
       <header className="relative flex flex-col items-center gap-4 px-6 text-center lg:gap-5">
         <h2 className="flex items-center gap-2 font-semibold sm:gap-3">
-          <span className="signin-companion size-12 shrink-0 lg:size-14" aria-hidden />
+          <PlatformMark className="size-12 lg:size-14" />
           <span className="signin-wordmark">企业智能协作平台</span>
         </h2>
         <div className="flex flex-col gap-3">
