@@ -1,7 +1,7 @@
 import { island } from '@/lib/island'
 import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Paperclip, Plus, Shrink, Brain } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Paperclip, Plus, Shrink, Brain } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -74,7 +74,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   const catalog = useContext(EmployeeCatalogContext)
   const { ids, error, started } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
-  const selectedModel = model ?? defaultModel
+  const selectedModel = model || defaultModel
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   const [candidate, setCandidate] = useState<string>()
@@ -103,10 +103,13 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   if (!ids.length) return <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
   return <DropdownMenuGroup aria-label="模型">
     {ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled}
+      aria-current={selectedModel === id || undefined}
+      className={selectedModel === id
+        ? 'bg-accent font-semibold text-accent-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring'
+        : 'focus:bg-muted'}
       ref={node => { if (node && previous.current === id) { previous.current = undefined; node.focus() } }}
       onSelect={event => { event.preventDefault(); setCandidate(id) }}>
       <span className="min-w-0 flex-1 truncate">{modelLabel(id)}</span>
-      {selectedModel === id && <Check aria-label="当前选择" />}
       <ChevronRight aria-hidden />
     </DropdownMenuItem>)}
   </DropdownMenuGroup>

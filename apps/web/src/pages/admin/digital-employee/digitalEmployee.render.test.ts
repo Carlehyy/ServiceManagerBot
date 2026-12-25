@@ -1,6 +1,9 @@
 import { branchRows } from './EmployeeBranches'
 import { printBlocks } from './employeePdfBlocks'
 import { EmployeeMarkdown } from './EmployeeMarkdown'
+import { DropdownMenu } from 'radix-ui'
+import { ModelItems } from './EmployeeTools'
+import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -34,6 +37,22 @@ describe('数字员工页面静态结构', () => {
     expect(appSource).toContain("lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage')")
     expect(appSource).not.toContain("import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage")
     expect(appSource).toContain("'/digital-employee': DigitalEmployeePage")
+  })
+
+  it('模型菜单只标识当前模型，未单独指定时跟随默认模型', () => {
+    const menu = (model?: string) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
+      value: { state: { key: 'writer', started: 0, ids: ['default', 'fast'], defaultModel: 'default' }, refresh: noop },
+    }, createElement(DropdownMenu.Root, { open: true }, createElement(DropdownMenu.Content, null,
+      createElement(ModelItems, { agent: agents[0], model, disabled: false, onChange: async () => {} }),
+    ))))
+    for (const model of [undefined, '', 'fast']) {
+      const html = menu(model)
+      const current = html.match(/<div[^>]*aria-current="true"[^>]*>/g)
+      expect(current).toHaveLength(1)
+      expect(current?.[0]).toContain(`title="${model || 'default'}"`)
+      expect(html).not.toContain('lucide-check')
+    }
+    expect(menu('removed')).not.toContain('aria-current="true"')
   })
 
   it('名册保留各助手：右栏只列当前助手的会话', () => {

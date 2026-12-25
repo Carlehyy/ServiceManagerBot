@@ -172,7 +172,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles key={selectedConversationId ?? selectedAgent.id} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
       </TabsContent>
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
-        <Empty><EmptyHeader><EmptyMedia variant="icon"><Settings2 /></EmptyMedia><EmptyTitle>待开发</EmptyTitle></EmptyHeader></Empty>
+        <Empty><EmptyHeader><EmptyMedia variant="icon"><Settings2 /></EmptyMedia><EmptyTitle>待建设</EmptyTitle></EmptyHeader></Empty>
       </TabsContent>}
     </Tabs>
   </Frame>

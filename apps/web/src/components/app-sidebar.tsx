@@ -72,7 +72,8 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
                   }}
                 >
                   <Icon />
-                  <span>{label}</span>
+                  <span className={path === '/map' ? 'flex-1 truncate' : undefined}>{label}</span>
+                  {path === '/map' && <Badge variant="outline">待建设</Badge>}
                   {/* 徽章本身没有角色，aria-label 不会被播报；数字用隐藏文字说明含义，可见的「99+」只作视觉。 */}
                   {badge > 0 && <Badge variant="outline" radius="full" className="ml-auto tabular-nums">
                     <span className="sr-only">待处理 {badge} 条</span>

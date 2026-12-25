@@ -9,7 +9,7 @@
 | 管理员 | 知识治理 | `/admin/knowledge` | 服务、模型登记与汇总，平台共享库授权 | `knowledge/` |
 | 团队配置 | 登录页面 | `/admin/team/login` | 设置团队名称并预览登录页显示效果 | `team/TeamLoginPage.tsx` |
 | 团队配置 | 作战地图 | `/admin/team/map` | 顶部下载模板、上传文件、导出当前地图与搜索，下方直接查看已发布地图 | `team/TeamMapPage.tsx` |
-| 服务 | 运营看板 | `/map` | 平台用户的默认首页。顶部直接展示全部环境的指标卡。同步、数据集预览、广告活动管理和导出均为本地模拟。导出只提示加入队列。刷新或离开页面后恢复示例数据 | `dashboard/`、`apps/web/signal/` |
+| 服务 | 运营看板 | `/map` | 平台用户的默认首页，侧栏标注「待建设」。顶部直接展示全部环境的指标卡。同步、数据集预览、广告活动管理和导出均为本地模拟。导出只提示加入队列。刷新或离开页面后恢复示例数据 | `dashboard/`、`apps/web/signal/` |
 | 顶栏 | 作战地图 | `/map#条目` | 在当前平台页面上打开弹窗。看板保留可分享的地图锚点，其他页面保留原有地址。旧书签和平台搜索可直接打开对应内容。整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；未配置时使用上述内置地图，发布后按团队的分区、模块和条目展示，不配侧栏二级菜单 | `map/` |
 | 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；中栏为持久消息、发送框与多问题 ASK 表单，右栏展示带未归档数量的会话记录、会话工作空间文件树和仅本人可见的助手配置占位页（窄屏使用抽屉，目录访问沿用助手权限）；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 项目管理 | `/todo` | 顶部标签切换项目总览（`#overview`）、我的任务（`#mine`）、项目管理甘特图（`#projects`）、项目日历（`#calendar`）。项目创建人管理任务与委派，负责人可看全项目、仅更新自己负责的任务进度。服务端接口见 `admin/projects.ts`，数据存入 `smbot_projects.db` | `projects/` |
@@ -45,7 +45,7 @@
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
 | `EmployeeMarkdown.tsx`、`employee-markdown.css`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
-| `EmployeeConfig.tsx` | 暂未挂载，右栏助手配置显示待开发 |
+| `EmployeeConfig.tsx` | 暂未挂载，右栏助手配置显示待建设 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
 | `useReplyText.ts` | 新回复按帧显示，按积压量调速，切到后台或减少动态效果时直接显示已收正文 |
 | `useReplyScroll.ts` | 正文增长时跟随底部、用户上翻时暂停、实时窗口裁剪时保持位置 |
@@ -150,7 +150,7 @@
 
 ## 工作区壳层与账户
 
-壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「换主题」。管理员顶栏仅提供「换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
+壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像、显示名与角色，菜单向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「切换主题」。管理员顶栏仅提供「切换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
 
 账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。用户信息支持编辑显示名，保存后由后台持久化（`PUT /api/auth/profile`，只认登录会话、只允许改显示名），登录名保留且继续作为登录标识；显示名默认取管理员录入的姓名，没有姓名时取登录账号。不提供头像上传。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 
