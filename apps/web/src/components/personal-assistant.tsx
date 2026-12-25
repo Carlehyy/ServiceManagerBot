@@ -29,6 +29,7 @@ import { Spinner } from '@/components/spinner'
 
 import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
+import { rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 import { PluginCall, Receipt, type Call } from './plugin-call'
 
@@ -211,7 +212,7 @@ function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode
         if (!title.current?.closest('[role="dialog"]')?.contains(document.activeElement)) e.preventDefault()
       }}>
       <DialogDescription className="sr-only">个人对话、记忆和文件。拖动标题移动窗口，拖动四边或四角调整大小，也可以使用方向键。双击标题栏切换全屏。</DialogDescription>
-      <Workspace {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
+      <Workspace key={props.username} {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
       {layout.handles}
     </DialogContent>
   </Dialog>
@@ -261,6 +262,17 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     ...suggestions,
   ]
   const current = space?.rooms.find(r => r.id === room)
+  useEffect(() => {
+    if (current?.id) rememberAssistantRoom(username, current.id)
+  }, [username, current?.id])
+
+  function openSpace(next: Space) {
+    setEarlier(undefined)
+    setSpace(next)
+    if (linkedRoom && !next.rooms.some(r => r.id === linkedRoom)) setError('关联对话不可用')
+    setRoom(restoreAssistantRoom(username, next, linkedRoom))
+  }
+
   const [clock,setClock]=useState(()=>new Date().getTime())
   useEffect(()=>{
     if(!current?.pending)return
@@ -277,11 +289,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       .then(next => {
         if (signal.aborted) return
         if ('requiresPhrase' in next) return setLegacy(true)
-        setEarlier(undefined)
-        setSpace(next)
-        const match=linkedRoom&&next.rooms.find(r=>r.id===linkedRoom)
-        if(linkedRoom&&!match)setError('关联对话不可用')
-        setRoom(next.run ? next.run.room : match?match.id:next.main)
+        openSpace(next)
       })
       .catch(e => {
         if (!signal.aborted) setError(e instanceof ApiError ? e.message : '无法读取空间，请关闭后重试')
@@ -361,7 +369,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   }
 
   // Keep sending locked until the saved room and its revision are both available.
-  // Initial open selects the main room, so do not reuse that path here.
+  // A stopped turn must take precedence over the previous window selection.
   async function refreshTurn(turn: SendingTurn, signal: AbortSignal, error: unknown) {
     try {
       const next = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username }, { signal })
@@ -391,15 +399,19 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     try {
       const next = await api<Space>('POST', url, { action, username, revision: space?.revision, ...args }, { signal: controller.signal })
       if (controller.signal.aborted) return
+      if (action === 'open') {
+        setPhrase('')
+        openSpace(next)
+        return
+      }
       setSpace(next)
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
-      if (action === 'open') setPhrase('')
       if (action === 'choose' || action === 'memory') {
         if (settings) setReadOnly(settings.readOnly)
         setAssistantName(next.assistantName)
         setSettings(null)
       }
-      if (action === 'send' || action === 'open') setRoom(next.rooms[0]?.id)
+      if (action === 'send') setRoom(next.rooms[0]?.id)
       if (action === 'send' || action === 'forget') setEarlier(undefined)
       if (action === 'send') clearComposer()
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
