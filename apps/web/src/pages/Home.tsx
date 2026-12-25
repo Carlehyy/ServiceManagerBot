@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, Maximize2, Menu, Pause, Play, Sparkles, X } from 'lucide-react'
-import { Spike } from '@/components/layout'
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, Maximize2, Menu, Pause, Play, X } from 'lucide-react'
+import { PlatformMark } from '@/components/layout'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,8 +11,8 @@ import agent from '@/assets/home/agent.mp4'
 import wiki from '@/assets/home/wiki.mp4'
 import plan from '@/assets/home/plan.mp4'
 import apps from '@/assets/home/apps.mp4'
-import movie from '@/assets/home/team.mp4'
-import poster from '@/assets/home/team.jpg'
+import { HomeLight } from './HomeLight'
+import { PersonalAgent, FutureWork } from './HomeAgent'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ChannelLogo } from './admin/channels/ChannelLogo'
 import { sources } from './admin/channels/channelApi'
@@ -22,7 +22,8 @@ import path from '@/assets/home/path.jpg'
 import blocks from '@/assets/home/blocks.jpg'
 
 const sections = [
-  ['#products', '核心功能'], ['#examples', '交互演示'], ['#channels', '消息接入'],
+  ['#personal', '超级助理'], ['#products', '核心功能'], ['#examples', '智能路由'],
+  ['#channels', '消息接入'], ['#future', '未来协作'],
 ]
 
 const products = [
@@ -44,9 +45,9 @@ function HomeHeader() {
     <div ref={marker} className="absolute top-0 size-8" aria-hidden />
     <header className={`fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-4 py-4 transition-colors sm:px-8 ${scrolled ? 'bg-background' : 'home-banner'}`}>
       <a href="#top" className="flex items-center gap-2 text-base font-semibold tracking-tight sm:text-lg">
-        <Spike />企业智能协作平台
+        <PlatformMark />企业智能协作平台
       </a>
-      <nav className="hidden flex-1 gap-8 font-medium md:flex md:ps-12" aria-label="主页导航">
+      <nav className="hidden flex-1 gap-6 font-medium lg:flex lg:ps-12" aria-label="主页导航">
         {sections.map(([href, label]) => <a key={href} href={href} className="hover:underline underline-offset-4">{label}</a>)}
       </nav>
       <div className="flex items-center gap-1 sm:gap-3">
@@ -54,7 +55,7 @@ function HomeHeader() {
         <Button asChild className="rounded-full sm:w-24"><a href="/">进入平台</a></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon" variant="ghost" className="md:hidden" aria-label="主页导航"><Menu /></Button>
+            <Button type="button" size="icon" variant="ghost" className="lg:hidden" aria-label="主页导航"><Menu /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {sections.map(([href, label]) => <DropdownMenuItem key={href} asChild><a href={href}>{label}</a></DropdownMenuItem>)}
@@ -65,7 +66,7 @@ function HomeHeader() {
   </>
 }
 
-// 使用本地无声影片。不可见时暂停，减少动态效果或解码失败时保留封面。
+// 功能录屏离开视口后暂停。开启减少动态效果时保留静帧。
 type FilmRef = RefObject<HTMLVideoElement | null>
 
 function useFilm(film: FilmRef, paused: boolean) {
@@ -100,45 +101,37 @@ function useFilm(film: FilmRef, paused: boolean) {
 
 function Hero() {
   const [paused, setPaused] = useState(false)
-  const film = useRef<HTMLVideoElement>(null)
-  const { unavailable, onError } = useFilm(film, paused)
-
   return <section className="home-banner home-hero" aria-label="平台介绍">
-    {unavailable
-      ? <div className="home-film bg-cover bg-center" style={{ backgroundImage: `url(${poster})` }} aria-hidden />
-      : <video className="home-film" ref={film} muted loop playsInline preload="none" poster={poster} src={movie}
-          aria-hidden onError={onError} />}
-    <div className="relative flex w-full flex-col items-center gap-8 text-center sm:gap-12">
-      <div className="flex flex-col items-center gap-4">
-        <h1 className="flex items-center justify-center font-semibold tracking-tight">
+    <div className="home-stage">
+      <div className="home-intro flex flex-col items-start gap-7">
+        <h1 className="font-semibold tracking-tight">
           让<span className="sr-only"> AI </span>
-          <svg className="home-sign" viewBox="0 0 160 110" fill="currentColor" aria-hidden>
+          <svg className="home-sign" viewBox="0 0 160 110" fill="url(#home-lettering)" aria-hidden>
+            <linearGradient id="home-lettering">
+              <stop stopColor="var(--mark-cyan)" />
+              <stop offset="1" stopColor="var(--mark-lilac)" />
+            </linearGradient>
             <path d="M2 87C24 92 58 40 95 13Q106 6 105 15C100 38 72 82 82 95C84 98 88 98 91 96C86 105 69 106 69 92C69 73 84 43 91 27C60 58 25 103 6 96Q0 94 2 87Z" />
             <path d="M30 68Q79 51 114 56Q121 57 117 61Q73 60 35 75Q27 77 30 68ZM110 26Q124 19 154 18Q162 19 157 23L142 26Q124 55 109 85L133 81Q141 83 133 86Q104 92 88 96Q82 95 88 90L97 87Q107 65 132 27Q106 34 110 26Z" />
           </svg>
-          成为团队的一员
+          成为<br />团队的一员
         </h1>
-        <p className="text-base sm:text-xl">共享 AI 助手、团队知识和实用工具，<br className="sm:hidden" />一起推进每一次交付</p>
+        <p className="text-base leading-relaxed lg:text-xl">为每位成员打造的超级助理。<br />它记得你的偏好，能委派任务、跟进项目。</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button asChild size="lg" className="w-36 rounded-full lg:w-44">
+            <a href="#personal">认识超级助理<ArrowDown aria-hidden data-icon="inline-end" /></a>
+          </Button>
+          <Button variant="secondary" asChild size="lg" className="w-32 rounded-full lg:w-40">
+            <a href="#products"><Play aria-hidden data-icon="inline-start" />看功能实录</a>
+          </Button>
+        </div>
       </div>
-      <div className="home-actions flex w-full max-w-lg items-center justify-between gap-2 rounded-full p-2 ps-5">
-        <span className="flex items-center gap-2 text-left sm:text-base"><Sparkles aria-hidden className="size-4 shrink-0" />一条告警，AI 会怎么处理？</span>
-        <Button asChild size="lg" className="rounded-full sm:w-32">
-          <a href="#examples"><Play aria-hidden data-icon="inline-start" />看演示</a>
-        </Button>
-      </div>
+      <HomeLight paused={paused} />
     </div>
-    <div className="relative flex flex-wrap justify-center gap-3">
-      <Button variant="secondary" asChild size="lg" className="w-32 sm:w-44">
-        <a href="#products">探索功能<ArrowDown aria-hidden data-icon="inline-end" /></a>
-      </Button>
-      <Button variant="secondary" asChild size="lg" className="w-32 sm:w-44">
-        <a href="/digital-employee">体验数字员工<ArrowUpRight aria-hidden data-icon="inline-end" /></a>
-      </Button>
-    </div>
-    {!unavailable && <div className="absolute right-5 bottom-6 sm:right-10 motion-reduce:hidden">
+    <div className="absolute right-5 bottom-6 sm:right-10 motion-reduce:hidden">
       <Button type="button" size="icon" variant="secondary" className="rounded-full" aria-label={paused ? '播放背景动画' : '暂停背景动画'}
         onClick={() => setPaused(value => !value)}>{paused ? <Play /> : <Pause />}</Button>
-    </div>}
+    </div>
   </section>
 }
 
@@ -246,7 +239,7 @@ function Products() {
   return <section id="products" className="home-products">
     <div className="home-section flex flex-col gap-8">
       <div className="flex flex-col items-center gap-3 text-center">
-        <h2 className="home-heading">一个团队，四种协作方式</h2>
+        <h2 className="home-heading">一个项目，四种协作方式</h2>
         <p className="text-base">园区网络升级的操作实录（模拟数据）</p>
       </div>
       <ProductGallery active={active} setActive={setActive} />
@@ -275,11 +268,12 @@ function Footer() {
   return <footer className="home-footer">
     <div className="home-section grid grid-cols-2 gap-8 md:grid-cols-[2fr_1fr_1fr_auto]">
       <div className="col-span-2 flex flex-col gap-4 md:col-span-1">
-        <a href="#top" className="flex items-center gap-2 text-lg font-semibold"><Spike />企业智能协作平台</a>
+        <a href="#top" className="flex items-center gap-2 text-lg font-semibold"><PlatformMark />企业智能协作平台</a>
         <p className="text-banner-muted">让 AI 成为团队的一员</p>
       </div>
       <nav aria-label="产品" className="flex flex-col items-start gap-3">
         <span className="font-medium">产品</span>
+        <a href="#personal">超级助理</a>
         {products.map(({ name, href }) => <a key={name} href={href}>{name}</a>)}
       </nav>
       <nav aria-label="更多能力" className="flex flex-col items-start gap-3">
@@ -305,9 +299,11 @@ export default function Home() {
     <HomeHeader />
     <main>
       <Hero />
+      <PersonalAgent />
       <Products />
       <HomeDemo />
       <Channels />
+      <FutureWork />
     </main>
     <Footer />
   </div>

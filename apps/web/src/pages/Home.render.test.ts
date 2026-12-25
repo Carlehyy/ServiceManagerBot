@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { isManagedPath, resolveAuthorizedLocation } from '@/lib/router'
 import Home, { ProductGallery } from './Home'
+import { EveningReport } from './HomeAgent'
 import { Login } from './Login'
 
 it('登录页从表单外进入宣传页，主页可返回登录入口', () => {
@@ -12,6 +13,31 @@ it('登录页从表单外进入宣传页，主页可返回登录入口', () => {
   const home = renderToStaticMarkup(createElement(Home))
   expect(home).toMatch(/href="\/"[^>]*>进入平台/)
   expect(home).not.toContain('<form')
+})
+
+it('访客可从首屏认识个人助理，清楚区分模拟对话与未来构想', () => {
+  const home = renderToStaticMarkup(createElement(Home))
+  expect(home).toContain('platform-mark')
+  expect(home).toContain('暂停背景动画')
+  expect(home).not.toContain('<video')
+  expect(home).toMatch(/href="#personal"[^>]*>认识超级助理/)
+  const personal = home.match(/<section id="personal".*?<\/section>/s)?.[0] ?? ''
+  for (const text of ['模拟对话', '委派任务', '个人记忆', '跟进项目', 'href="#future"']) expect(personal).toContain(text)
+  const future = home.match(/<section id="future".*?<\/section>/s)?.[0] ?? ''
+  expect(future).toContain('未来构想 · 尚未上线')
+  expect(future).toContain('查看复测结果')
+  expect(future).not.toContain('首批已签收')
+  expect(home).not.toContain('/api/')
+})
+
+it.each([
+  ['pending', '没有向客户承诺新的交付日期', '已签收'],
+  ['split', '已签收 3 处门禁和 10 路视频', '整体验收已改约'],
+  ['wait', '客户同意明天一次验收', '首批已签收'],
+] as const)('晚报只展示与访客决定 %s 对应的验收结果', (choice, result, excluded) => {
+  const html = renderToStaticMarkup(createElement(EveningReport, { choice }))
+  expect(html).toContain(result)
+  expect(html).not.toContain(excluded)
 })
 
 const gallery = (active: string | null) =>
@@ -45,7 +71,7 @@ it('未展开或不认识的目标不会启动任何演示', () => {
 
 it('访客可在页内查看模拟告警，实际配置仍需进入工作区', () => {
   const home = renderToStaticMarkup(createElement(Home))
-  expect(home).toMatch(/href="#examples"[^>]*>.*?看演示<\/a>/)
+  expect(home).toMatch(/href="#examples"[^>]*>.*?智能路由<\/a>/)
   const demo = home.match(/<section id="examples".*?<\/section>/s)?.[0] ?? ''
   expect(demo).toContain('模拟数据')
   expect(demo).toContain('查看分析')
