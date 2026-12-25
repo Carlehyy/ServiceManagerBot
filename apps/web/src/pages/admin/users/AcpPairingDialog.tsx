@@ -71,7 +71,7 @@ export function AcpPairingPanel({ state, daemon, repairName, copied, copyHint, o
         {pairingCode && <p className="text-xs text-muted-foreground">配对码 <code className="font-mono text-foreground">{pairingCode}</code></p>}
       </div>
       <p className="text-sm leading-6 text-muted-foreground">{installCommand && installCommand === state.posixCommand
-        ? '在 macOS 或 Linux 终端执行，需要 Node.js 22 以上和 curl。保持终端打开，按 Ctrl+C 断开。'
+        ? '在终端执行。Mac 可使用 ChatGPT 自带的 Node.js，登录后自动运行 Daemon，正常打开 Codex 即可同步本人会话。Linux 需要 Node.js 22.13 或更高版本和 curl，请保持终端打开。'
         : '在要添加的电脑上打开 PowerShell，粘贴上面的命令并回车。安装完成后会自动连接，本页面可以关闭。'}</p>
       {copyHint && <p role="status" className="text-xs text-destructive">{copyHint}</p>}
       {phase === 'generating' && <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">

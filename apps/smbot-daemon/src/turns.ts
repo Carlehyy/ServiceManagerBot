@@ -7,9 +7,9 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
-import { desktopTurn, openMacDesktop, prepareMacDesktop } from "./codex-desktop.js"
+import { desktopTurn, openMacDesktop, openSharedDesktop, prepareMacDesktop } from "./codex-desktop.js"
 import { CodexSettings } from "./codex-settings.js"
-import { checkCodexOwner, loadCodexSession } from "./codex-session.js"
+import { checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 
@@ -261,10 +261,11 @@ export class TurnRunner {
         }
       }, 250)
     }
-    const runDesktop = async (open: typeof openMacDesktop, thread: string) => {
+    const personal = () => frame.platformControls && personalBinding(this.options, frame)
+    const runDesktop = async (open: typeof openMacDesktop, thread: string, ordinary = false) => {
       const authorize = () => {
         signal.throwIfAborted()
-        if (!checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
+        if (ordinary ? !personal() : !checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
       }
       if (frame.text === "/compact") throw new AcpError("compact_unavailable")
       restoring = false
@@ -312,9 +313,9 @@ export class TurnRunner {
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
             // Only a previously authorized thread may use the existing writer.
-            if (!pinned) throw err
+            if (!pinned && !(frame.syncedSettings && personal())) throw err
             connection.close()
-            await runDesktop(this.options.desktop ?? openMacDesktop, thread)
+            await runDesktop(this.options.desktop ?? (pinned ? openMacDesktop : openSharedDesktop), thread, !pinned)
             return
           }
           state.bound = true
@@ -325,6 +326,7 @@ export class TurnRunner {
         restoring = false
       }
       signal.throwIfAborted()
+      if (personal()) this.settings.remember(scope)
       if (frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
         if (desktop && !native) {
           const title = Array.from(frame.text.trim().split("\n").at(-1)!.trim()).slice(0, 64).join("")

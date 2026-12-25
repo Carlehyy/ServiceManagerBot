@@ -60,6 +60,16 @@ export function checkCodexOwner(db: DatabaseSync, options: LocalNode, frame: Pic
   return true
 }
 
+// This authorizes the ordinary owner path only. Reconstruct both owner slots from
+// one ID, and the generation from the local handshake. Never upgrade a session.
+export function personalBinding(options: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd" | "personal">) {
+  const { personal, codexOwner, cwd } = frame
+  const generation = options.pairingGeneration?.()
+  if (frame.preset !== "codex" || !personal || !codexOwner || !generation) return false
+  const { ownerId, agentId, hostId } = personal
+  return frame.scope === nativeTurnScope(codexOwner.conversationId, ownerId, ownerId, agentId, hostId, generation, "codex", cwd)
+}
+
 // Only retry a definite writer conflict on load. No session/new, prompt, or lock manipulation.
 export async function loadCodexSession(connection: AcpConnection, id: string, signal: AbortSignal) {
   for (const backoff of [0, 200, 500, 1000]) {

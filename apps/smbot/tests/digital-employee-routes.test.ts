@@ -2256,7 +2256,7 @@ it("synchronizes a bound owner's Codex pair without a turn and ignores late or f
   let local: { at: number; model: string; thought: string } | undefined
   const hub = {
     onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true, codexSettings: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true, codexSettings: true, personalSettings: true } }),
     rpc: async (_node: string, method: string, p: Params) => {
       if (method !== "codexSettings") throw Error()
       writes.push(p)
@@ -2274,7 +2274,7 @@ it("synchronizes a bound owner's Codex pair without a turn and ignores late or f
     server.store.bind(cid, scope)
     const patch = { model: "demo/test", thought: "high" }
     expect((await server.patch(url, patch)).json()).toMatchObject({ sync: "ready", conversation: patch })
-    expect(writes[0]).toMatchObject({ ...patch, scope, codexOwner: { conversationId: cid } })
+    expect(writes[0]).toMatchObject({ ...patch, scope, personal: { ownerId, agentId: id, hostId }, codexOwner: { conversationId: cid } })
     hub.onCodexChange!("other", scope)
     expect(writes).toHaveLength(1)
     local = { at: writes[0]!.at + 1, model: "demo/fast", thought: "low" }

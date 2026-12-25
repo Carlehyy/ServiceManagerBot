@@ -93,7 +93,9 @@ export class EmployeeTurns {
     if (!target || (node && target.nodeId !== node) || !this.hub.nodeStatus(target.nodeId).hello?.codexSettings ||
         this.store.binding(c.id) !== target.scope ||
         !this.current({ ...target, conversationId: c.id, ownerId: c.ownerId })) return
-    return { ...target, agentName: agent.name }
+    const personal = this.hub.nodeStatus(target.nodeId).hello?.personalSettings
+      ? { ownerId: c.ownerId, agentId: agent.id, hostId: agent.host.id } : undefined
+    return { ...target, agentName: agent.name, personal }
   }
 
   async syncSettings(c: EmployeeConversation, node?: string): Promise<"ready" | "pending" | "unavailable" | undefined> {
@@ -114,7 +116,7 @@ export class EmployeeTurns {
     const at = c.settingsAt ?? 0
     const send = () => this.hub.rpc(nodeId, "codexSettings", {
       scope, cwd, preset: "codex", at, model: c.model ?? (at ? target.model : undefined), thought: c.thought,
-      codexOwner: { conversationId: c.id, agentName },
+      codexOwner: { conversationId: c.id, agentName }, personal: target.personal,
     }, 11000)
     // One RPC slot per machine. Give a competing directory read or another scope time to finish.
     let result
@@ -197,6 +199,8 @@ export class EmployeeTurns {
       if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
         if (this.settingsTarget(current.c)) start.syncedSettings = true
+        if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings)
+          start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
         start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }

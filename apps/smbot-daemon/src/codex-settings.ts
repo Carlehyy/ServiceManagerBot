@@ -6,13 +6,15 @@ import type { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import type { CodexSettingsRequest, CodexSettingsResult } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { ACP_MODEL_ID } from "../../smbot/src/agent/acp/launch.js"
-import { checkCodexOwner } from "./codex-session.js"
+import { personalIdentity } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { checkCodexOwner, personalBinding } from "./codex-session.js"
 import { models, openSharedDesktop, queue, threadInfo, type DesktopClient } from "./codex-desktop.js"
 
 const modelId = z.string().regex(ACP_MODEL_ID)
 const level = z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/)
 const request = z.strictObject({
   scope: z.string().regex(/^[a-f0-9]{64}$/), preset: z.literal("codex"), cwd: z.string().min(1).max(4096),
+  personal: personalIdentity.optional(),
   codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }),
   at: z.int().nonnegative(), model: modelId.optional(), thought: level.optional(),
 })
@@ -45,6 +47,7 @@ export class CodexSettings {
 
   constructor(private db: DatabaseSync, private options: Options) {
     this.now = options.serverNow ?? Date.now
+    db.exec("CREATE TABLE IF NOT EXISTS codex_personal_scopes(scope TEXT PRIMARY KEY REFERENCES bindings(scope))")
     db.exec("CREATE TABLE IF NOT EXISTS codex_settings(scope TEXT PRIMARY KEY REFERENCES bindings(scope), model TEXT, thought TEXT, at INTEGER)")
     if (options.watching && process.platform === "darwin") {
       this.timer = setInterval(() => this.tick(), 350)
@@ -73,7 +76,7 @@ export class CodexSettings {
     if (now >= this.scanAt) {
       this.scanAt = now + 1500
       try {
-        const pinned = this.db.prepare("SELECT scope FROM bindings JOIN codex_owner_scopes USING(scope) WHERE native=?")
+        const pinned = this.db.prepare("SELECT scope FROM bindings WHERE native=? AND (scope IN codex_owner_scopes OR scope IN codex_personal_scopes)")
         for (const [key, time] of this.retry) if (time <= now) this.retry.delete(key)
         for (const file of readdirSync(join(home, "thread-writer-locks"))) {
           if (!file.endsWith(".lock")) continue
@@ -98,9 +101,15 @@ export class CodexSettings {
 
   private authorize(auth: CodexSettingsRequest) {
     if (this.stopped || (this.options.watching && !this.options.watching())) throw Error()
-    const id = this.db.prepare("SELECT native FROM bindings JOIN codex_owner_scopes USING(scope) WHERE scope=?").get(auth.scope)?.native
-    if (typeof id !== "string" || !z.uuid().safeParse(id).success || !checkCodexOwner(this.db, this.options, auth)) throw Error()
-    return id
+    const row = this.db.prepare("SELECT native, scope IN codex_owner_scopes AS elevated FROM bindings WHERE scope=?").get(auth.scope)
+    if (!row || typeof row.native !== "string" || !z.uuid().safeParse(row.native).success) throw Error()
+    if (row.elevated ? !checkCodexOwner(this.db, this.options, auth) : !personalBinding(this.options, auth)) throw Error()
+    return row.native
+  }
+
+  // Only a discovery hint. Authorization is rechecked for every RPC and observation.
+  remember(scope: string) {
+    this.db.prepare("INSERT OR IGNORE INTO codex_personal_scopes VALUES(?)").run(scope)
   }
 
   private save(scope: string, value: Value) {
@@ -143,6 +152,7 @@ export class CodexSettings {
     let loaded = false
     try {
       const threadId = this.authorize(auth)
+      if (auth.personal) this.remember(scope)
       let w = this.watches.get(scope)
       if (!w) {
         const client = await (this.options.desktop ?? openSharedDesktop)(threadId)

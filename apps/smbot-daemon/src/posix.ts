@@ -1,8 +1,31 @@
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { accessSync, mkdirSync, renameSync, rmSync, writeFileSync, constants, existsSync, realpathSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { gunzipSync } from "node:zlib"
+import { bundledCli } from "./codex-bridge.js"
+import { daemonHome } from "./paths.js"
 import { ACP_PRESETS, ACP_PRESET_IDS, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { buildLaunch, RpcError } from "./rpc.js"
+
+declare const SMBOT_PACKAGED_CODEX_ACP: string
+
+function bundledAdapter(env: NodeJS.ProcessEnv) {
+  return process.platform === "darwin" && typeof SMBOT_PACKAGED_CODEX_ACP === "string" &&
+    !env.SMBOT_ACP_CODEX && existsSync(bundledCli)
+}
+
+function adapterLaunch(env: NodeJS.ProcessEnv) {
+  const dir = path.join(daemonHome(env), "run")
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = path.join(dir, "smbot-codex-acp.mjs")
+  const tmp = file + "." + randomUUID()
+  try {
+    writeFileSync(tmp, gunzipSync(Buffer.from(SMBOT_PACKAGED_CODEX_ACP, "base64")), { mode: 0o600, flag: "wx" })
+    renameSync(tmp, file)
+  } finally { rmSync(tmp, { force: true }) }
+  return { file: process.execPath, args: [file], env: { CODEX_PATH: bundledCli } }
+}
 
 function executable(id: AcpPresetId, env: NodeJS.ProcessEnv) {
   // 只使用目标账号设置的绝对路径，绝不搜索项目工作目录。
@@ -20,6 +43,7 @@ function executable(id: AcpPresetId, env: NodeJS.ProcessEnv) {
 
 export function posixLaunch(id: AcpPresetId, env = process.env, desktop?: { shim: () => string; applications: string[] }) {
   const file = executable(id, env)
+  if (!file && id === "codex" && bundledAdapter(env)) return adapterLaunch(env)
   if (!file) throw new RpcError("daemon_spawn_failed", "未找到可执行的 ACP 程序")
   if (desktop && id === "deepseek" && path.basename(file) === "dsh-acp" && !env.DSH_PATH && !env.DSH_ACP_HOST) {
     for (const root of desktop.applications) {
@@ -44,7 +68,7 @@ export function posixLaunch(id: AcpPresetId, env = process.env, desktop?: { shim
 }
 
 export function inspectPosix(env = process.env) {
-  const installed = ACP_PRESET_IDS.filter(id => executable(id, env))
+  const installed = ACP_PRESET_IDS.filter(id => executable(id, env) || (id === "codex" && bundledAdapter(env)))
   return {
     home: os.homedir(),
     installed,

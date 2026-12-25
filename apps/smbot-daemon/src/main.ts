@@ -5,9 +5,11 @@
  * 用退出码表达结果。`process.exitCode` 而不是 `process.exit()`：常驻命令要等所有句柄关闭，
  * 直接退出会丢掉尚未落盘的日志。
  */
+import { bridgeDesktop } from "./codex-bridge.js"
 import { runCli } from "./cli.js"
 
 async function main(): Promise<void> {
+  if (process.platform === "darwin" && process.argv[2] === "codex-bridge") return bridgeDesktop(process.argv.slice(3))
   process.exitCode = await runCli(process.argv.slice(2))
 }
 

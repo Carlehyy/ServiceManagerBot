@@ -19,7 +19,7 @@
     "dev:web": "vite",
     "start": "node dist/smbot/index.js",
     "build": "tsc -p tsconfig.json && vite build && npm run build:daemon:posix",
-    "build:daemon:posix": "esbuild apps/smbot-daemon/src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:bufferutil --external:utf-8-validate --outfile=apps/smbot-daemon/release/smbot-daemon.cjs",
+    "build:daemon:posix": "node apps/smbot-daemon/scripts/build-posix.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -87,6 +87,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@agentclientprotocol/codex-acp": "2.17.0",
     "@babel/parser": "^7.29.15",
     "@fontsource/inter": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",

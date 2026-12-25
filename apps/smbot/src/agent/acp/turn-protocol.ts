@@ -14,6 +14,9 @@ export function nativeTurnScope(
 }
 
 // Only cumulative snapshots cross this channel. A gap in seq needs no delta replay.
+export const personalIdentity = z.strictObject({
+  ownerId: z.int().positive(), agentId: z.string().min(1).max(512), hostId: z.string().min(1).max(512),
+})
 const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
 const seq = z.int().nonnegative()
 const requestId = z.union([z.string().max(1024), z.int()])
@@ -59,6 +62,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     history: z.string().max(24000),
     required: z.boolean(),
     // Server-derived identity only. No permission setting is accepted from the network.
+    personal: personalIdentity.optional(),
     codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
   }),
   z.object({ ...key, t: z.literal("turn.ack"), seq }),

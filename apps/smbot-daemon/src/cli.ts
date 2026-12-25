@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DAEMON_PAIRING_CODE_RE } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { configureDesktop, desktopIntegration, installedMac, macLoginEnabled, setMacLogin } from "./mac-login.js"
 import { isAutostartEnabled, setAutostart } from "./autostart.js"
 import { DaemonClient, type StopReason } from "./client.js"
 import { ConfigError, ConfigStore } from "./config.js"
@@ -373,6 +374,16 @@ async function runInstall(command: InstallCommand, context: Resolved, options: C
   }
   context.out(`配对成功：电脑「${computerName}」已加入平台`)
 
+  if (installedMac(context.home) && !command.noAutostart) {
+    try {
+      setMacLogin(context.home, true, context.env)
+      context.out("Daemon 已交给 macOS 后台运行，登录时自动启动。")
+      return EXIT.OK
+    } catch {
+      context.err("无法设置登录项，改为前台运行。请保持终端打开。")
+      return runDaemon(context)
+    }
+  }
   if (context.platform === "darwin" || context.platform === "linux") {
     context.out("运行 node smbot-daemon.cjs run 可保持连接，按 Ctrl+C 停止。")
     return EXIT.OK
@@ -438,7 +449,7 @@ async function runDaemon(context: Resolved): Promise<number> {
       server: config.server,
       computerName: config.computerName,
       version: DAEMON_VERSION,
-      autostart: isAutostartEnabled({ platform: context.platform }),
+      autostart: installedMac(context.home) ? macLoginEnabled(context.home) : isAutostartEnabled({ platform: context.platform }),
     }),
     onStop: () => stopClient?.(),
   })
@@ -475,7 +486,13 @@ async function runDaemon(context: Resolved): Promise<number> {
     control,
     connect: () => client.run(),
     takeover: context.env[DAEMON_TAKEOVER_ENV] === "1",
-    onListening: () => context.log.info("daemon", `启动 Daemon ${DAEMON_VERSION} nodeId=${config.nodeId} server=${config.server}`),
+    onListening: () => {
+      context.log.info("daemon", `启动 Daemon ${DAEMON_VERSION} nodeId=${config.nodeId} server=${config.server}`)
+      try {
+        const status = configureDesktop(context.home, context.env)
+        if (status) context.log.info("daemon", "Codex 桌面接入 " + status)
+      } catch { context.log.warn("daemon", "Codex 桌面接入不可用，保留原启动方式") }
+    },
     failure: () => client.failure,
     log: context.log,
     out: context.out,
@@ -608,7 +625,7 @@ async function runStatus(json: boolean, context: Resolved): Promise<number> {
     computerName: config?.computerName ?? null,
     nodeId: config?.nodeId ?? null,
     version: DAEMON_VERSION,
-    autostart: config === null ? false : isAutostartEnabled({ platform: context.platform }),
+    autostart: config === null ? false : installedMac(context.home) ? macLoginEnabled(context.home) : isAutostartEnabled({ platform: context.platform }),
   }
   if (json) {
     context.out(JSON.stringify(status))
@@ -629,6 +646,12 @@ async function runStatus(json: boolean, context: Resolved): Promise<number> {
 }
 
 function runAutostart(enabled: boolean, context: Resolved, options: CliOptions): number {
+  if (installedMac(context.home)) {
+    if (enabled && !context.configStore.load()) return EXIT.NOT_PAIRED
+    setMacLogin(context.home, enabled, context.env)
+    context.out(enabled ? "已开启登录后自启动" : "已关闭登录后自启动")
+    return EXIT.OK
+  }
   const exe = guiExePath(context.home)
   try {
     const write = options.writeAutostart ?? ((value: boolean, target: string) => setAutostart(value, target, { platform: context.platform }))
@@ -659,12 +682,17 @@ async function runUninstall(yes: boolean, context: Resolved, options: CliOptions
     `${guiExe}.old`,
     `${guiExe}.new`,
     electronShimPath(context.home),
+    ...(installedMac(context.home) ? [path.join(context.home, "run/smbot-codex-acp.mjs")] : []),
   ].filter((file) => existsSync(file))
   context.out("将要删除以下文件：")
   for (const file of targets) context.out(`  ${file}`)
   if (!yes) {
     context.out("这是不可撤销的操作，请加 --yes 确认执行")
     return EXIT.USAGE
+  }
+  if (installedMac(context.home)) {
+    setMacLogin(context.home, false, context.env)
+    desktopIntegration(context.home, false)
   }
   if (config !== null) {
     await requestControl(controlPipeName(context.env, context.platform), config.controlToken, "stop")

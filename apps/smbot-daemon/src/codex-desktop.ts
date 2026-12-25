@@ -7,11 +7,11 @@ import { promisify } from "node:util"
 import { z } from "zod"
 import { AcpError, ACP_MAX_FRAME_BYTES, ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { bundledCli as cli } from "./codex-bridge.js"
 import { sharedCodexClient } from "./codex-shared.js"
 
 const exec = promisify(execFile)
 const app = "/Applications/ChatGPT.app/Contents/"
-const cli = app + "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 const busy = () => new AcpError("codex_session_busy")
 const uncertain = () => new AcpError("codex_desktop_pending", true)
 type Params = Record<string, unknown>
@@ -46,7 +46,7 @@ async function inspectWriter(threadId: string): Promise<"free" | "desktop" | "ot
   const processInfo = /^(\d+)\s+(.+)$/.exec(await ps(pid, "ppid=,comm="))
   if (!processInfo || processInfo[2] !== cli) return "other"
   const control = join(desktopHome(threadId), "app-server-control", "app-server-control.sock")
-  if (process.env.SMBOT_CODEX_DESKTOP === "1" && existsSync(control)) {
+  if (process.env.SMBOT_CODEX_DESKTOP !== "0" && existsSync(control)) {
     const socket = realpathSync(control)
     const stat = statSync(socket)
     if (stat.isSocket() && stat.uid === process.getuid?.() && !(stat.mode & 0o077)) {

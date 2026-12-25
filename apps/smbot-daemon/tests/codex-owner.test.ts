@@ -360,3 +360,51 @@ it("syncs only a pinned owner's idle thread, preserves later local edits and rej
     expect(writes).toBe(1)
   } finally { await t.done() }
 })
+
+it("syncs an ordinary owner's existing binding without granting full access or crossing owners or generations", async () => {
+  const open = vi.fn(async (id: string) => ({
+    shared: true as const, close() {},
+    async call(method: string): Promise<unknown> {
+      if (method !== "thread/read") throw Error(method)
+      return { thread: { id, cwd: t.home, model: "one", reasoningEffort: "high", status: { type: "idle" } } }
+    },
+  }))
+  const t = setup(open)
+  try {
+    rmSync(t.file)
+    const identity = { ownerId: 41, agentId: "pm", hostId: "mac" }
+    const mine = t.start()
+    const guest = t.start(42)
+    const stale = t.start(41, "pm", 3)
+    const sync = ({ scope, cwd, codexOwner }: TurnStart, personal = identity) =>
+      t.runner.syncSettings({ scope, cwd, codexOwner, personal, preset: "codex", at: 0 })
+    expect(await sync(mine)).toEqual({ state: "unavailable" })
+    for (const turn of [mine, guest, stale]) await t.run(turn)
+    for (const turn of [guest, stale, { ...mine, codexOwner: guest.codexOwner }])
+      expect(await sync(turn)).toEqual({ state: "unavailable" })
+    expect(await sync(mine, { ...identity, agentId: "other" })).toEqual({ state: "unavailable" })
+    expect(open).not.toHaveBeenCalled()
+    expect(await sync(mine)).toMatchObject({ state: "ready", model: "one", thought: "high" })
+    expect(t.calls().some(c => c.v === "agent-full-access")).toBe(false)
+    expect(open).toHaveBeenCalledTimes(1)
+  } finally { await t.done() }
+})
+
+it("submits an ordinary owner's busy thread once through the shared service without elevating", async () => {
+  const events: string[] = []
+  const fixture = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low", status: { type: "idle" } }), events)
+  const t = setup(async id => ({ ...await fixture(id), shared: true, attach: undefined }))
+  try {
+    rmSync(t.file)
+    const mine = { ...t.start(), platformControls: true as const, personal: { ownerId: 41, agentId: "pm", hostId: "mac" } }
+    expect((await t.run(mine)).status).toBe("complete")
+    writeFileSync(join(t.home, "busy"), "")
+    const next = { ...mine, required: true, syncedSettings: true as const, model: "m", thought: "low" }
+    expect(await t.run(next)).toMatchObject({ text: "desktop", desktop: true, status: "complete" })
+    expect((await t.run({ ...next, personal: undefined })).error).toBe("codex_session_busy")
+    expect(fixture).toHaveBeenCalledOnce()
+    expect(events.filter(e => e === "thread/queue/add")).toHaveLength(1)
+    expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(1)
+    expect(t.calls().some(c => c.v === "agent-full-access")).toBe(false)
+  } finally { await t.done() }
+}, 12000)

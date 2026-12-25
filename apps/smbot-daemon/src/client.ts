@@ -252,7 +252,7 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
-          ...(this.turns && process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" ? { codexSettings: true } : {}),
+          ...(this.turns && process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" ? { codexSettings: true, personalSettings: true } : {}),
           t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
@@ -476,7 +476,7 @@ export class DaemonClient {
       return
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
-    this.settingsEnabled = process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === "1" &&
+    this.settingsEnabled = process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" &&
       frame.turns === true && frame.codexSettings === true
     this.generation = generation
     this.clockOffset = Date.now() - serverTime

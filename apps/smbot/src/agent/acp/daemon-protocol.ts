@@ -249,6 +249,7 @@ export interface CodexSettingsRequest {
   scope: string
   preset: "codex"
   cwd: string
+  personal?: { ownerId: number; agentId: string; hostId: string }
   codexOwner: { conversationId: string; agentName: string }
   at: number
   model?: string
@@ -293,6 +294,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  personalSettings?: true
   sessionGuards?: true
   sessionControls?: true
   codexSettings?: true

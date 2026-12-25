@@ -342,12 +342,13 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const digest = createHash("sha256").update(bytes).digest("hex")
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
     const url = quote(this.downloadOrigin + "/api/daemon/download?platform=posix")
-    const verify = 'const fs=require("node:fs");if(Number(process.versions.node.split(".")[0])<22 || require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")!==process.argv[2])process.exit(1)'
+    const verify = 'const fs=require("node:fs");if(!process.getBuiltinModule?.("node:sqlite") || require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex")!==process.argv[2])process.exit(1)'
     return [
-      '(umask 077', 'd="$HOME/ServiceManagerBot/daemon"', 'mkdir -p "$d"', 'f=$(mktemp "$d/download.XXXXXX")',
+      '(umask 077', 'if [ "$(uname -s)" = Darwin ] && [ -x /Applications/ChatGPT.app/Contents/Resources/node ]; then export PATH="/Applications/ChatGPT.app/Contents/Resources:$PATH"; fi',
+      'd="$HOME/ServiceManagerBot/daemon"', 'mkdir -p "$d"', 'f=$(mktemp "$d/download.XXXXXX")',
       'curl -fsS ' + url + ' -o "$f"', 'node -e ' + quote(verify) + ' "$f" ' + digest,
-      'mv "$f" "$d/smbot-daemon.cjs"', 'node "$d/smbot-daemon.cjs" install --no-autostart --server ' + quote(this.serverUrl!) + " --pair " + quote(code) + this.trustArgs,
-      'exec node "$d/smbot-daemon.cjs" run)',
+      'mv "$f" "$d/smbot-daemon.cjs"', 'node "$d/smbot-daemon.cjs" install --server ' + quote(this.serverUrl!) + " --pair " + quote(code) + this.trustArgs,
+      'if [ "$(uname -s)" != Darwin ]; then exec node "$d/smbot-daemon.cjs" run; fi)',
     ].join(" && ")
   }
 
