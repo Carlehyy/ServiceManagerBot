@@ -55,6 +55,7 @@ export function registerChannels(app: FastifyInstance, baseDir: string, runtime:
   }
 
   app.get(route, (req, reply) => handle(req, reply, (r, owner) => r.view(owner)))
+  app.get(route + "/history", (req, reply) => handle(req, reply, (r, owner) => r.history(owner)))
   app.put(route + "/:kind", options, (req, reply) => handle(req, reply, (r, owner) => {
     const kind = kindOf(req)
     const parsed = draftSchema.safeParse(req.body)

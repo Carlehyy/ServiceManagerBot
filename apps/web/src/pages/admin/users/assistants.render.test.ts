@@ -2,8 +2,11 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AssistantsBody, AssistantsPage } from './AssistantsPage'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { ReplyPerformance } from './AssistantInsights'
+import { activitySummary, type AssistantRow } from './assistantActivity'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { AcpWorkspaceProvider } from './AcpWorkspacePanels'
+import { AcpWorkspaceProvider, sharingImpact } from './AcpWorkspacePanels'
 import type { AcpWorkspaceView } from './acpWorkspace'
 import * as openbot from './OpenBotControls'
 import panelsSource from './AcpWorkspacePanels.tsx?raw'
@@ -25,7 +28,8 @@ const workspace: AcpWorkspaceView = {
 function render(workspace: AcpWorkspaceView, action: 'hosts' | null = null) {
   return renderToStaticMarkup(createElement(WorkspaceTabs, { value: action ?? 'assistants' },
     createElement(AcpWorkspaceProvider, {
-      workspace, disabled: false, onChange: async () => {}, children: createElement(AssistantsBody, { workspace, action, selectTab: vi.fn() }),
+      workspace, disabled: false, onChange: async () => {},
+      children: createElement(TooltipProvider, { children: createElement(AssistantsBody, { workspace, action, selectTab: vi.fn() }) }),
     })))
 }
 
@@ -50,15 +54,15 @@ describe('独立助手清单', () => {
     } finally { hook.mockRestore() }
   })
 
-  it('同事共享的助手标注「已共享」，并说明可以在数字员工里与它对话', () => {
+  it('同事共享的助手标注「同事共享」，并说明可以在数字员工里与它对话', () => {
     const html = render(workspace)
-    expect(html).toMatch(/title="同事共享的助手：可以在「数字员工」里与它对话"[^>]*>已共享<\//)
+    expect(html).toMatch(/title="同事共享的助手：可以在「数字员工」里与它对话"[^>]*>同事共享<\//)
   })
 
   it('开启共享前把后果说清楚：别人能和这台电脑上的助手对话（确认区只在待确认开启时出现）', () => {
-    const guard = panelsSource.indexOf('{pending === true &&')
-    const note = panelsSource.slice(guard, panelsSource.indexOf('{notice &&', guard))
-    expect(guard).toBeGreaterThan(0)
+    const note = sharingImpact(true)
+    expect(sharingImpact(false)).toContain('不能再通过共享使用')
+    expect(render(workspace)).not.toContain(note)
     for (const text of ['全体成员可以在「数字员工」里和这个助手对话', '仍运行在你的电脑上', '使用你的 Agent 登录', '一律自动拒绝']) expect(note).toContain(text)
     // 说明里不写内部路径、令牌一类的字样。
     expect(note).not.toMatch(/token|secret|password|[A-Z]:\\/i)
@@ -91,7 +95,7 @@ describe('独立助手清单', () => {
     expect(html).not.toContain('搜索助手')
   })
 
-  it('通道深链直接展示六张卡片的加载态，无需等待助手或电脑', () => {
+  it('通道深链直接展示六种来源的加载态，无需等待助手或电脑', () => {
     vi.stubGlobal('window', { location: { hash: '#channels' } })
     try {
       const html = renderToStaticMarkup(createElement(AssistantsPage))
@@ -130,16 +134,31 @@ describe('独立助手清单', () => {
     expect(sharingHeader).toContain('共享')
   })
 
+  it('无对话、仅中断和全部失败的行可区分，缺少统计时不显示 0%', () => {
+    const today = '2026-03-31'
+    const row = (failed: number, interrupted: number) => {
+      const usage = activitySummary({ today, waiting: [], days: [
+        { date: today, complete: 0, elapsedMs: 0, timed: 0, agentId: 'a', failedConversation: null, failed, interrupted },
+      ] }, 7, [{ id: 'a' } as AssistantRow]).agents.get('a')
+      return renderToStaticMarkup(createElement(ReplyPerformance, { usage }))
+    }
+    expect(row(0, 0)).toContain('暂无对话')
+    expect(row(0, 2)).toContain('仅有中断')
+    expect(row(1, 2)).toContain('0.0%')
+    expect(renderToStaticMarkup(createElement(ReplyPerformance))).not.toContain('%')
+  })
+
   it('一行一个助手，展示一对一电脑、固定 Agent、启停和独立操作', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
     expect(rows).toHaveLength(4)
     for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '未共享', '测试连接']) expect(rows[1]).toContain(text)
     expect(rows[1]).not.toMatch(/上线|下线/)
-    for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '配置', '测试连接', '删除']) expect(rows[2]).toContain(text)
+    for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '管理 写作助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
     expect(rows[2]).not.toContain('C:\\work')
-    expect(rows[2]).not.toMatch(/连接成功|连接失败/)
-    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', '共享 · 同事电脑', '已启用', '共享只读']) expect(rows[3]).toContain(text)
-    expect(rows[3]).not.toMatch(/配置|测试连接|删除|role="switch"/)
+    expect(rows[2]).not.toMatch(/连接成功|连接失败|与 写作助手 对话/)
+    expect(rows[3]).toContain('aria-label="与 共享复核助手 对话"')
+    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', '共享 · 同事电脑', '已启用', '同事共享']) expect(rows[3]).toContain(text)
+    expect(rows[3]).not.toMatch(/管理 共享复核助手|配置|测试连接|删除|role="switch"/)
   })
 
   it('加载状态与资源表提供可访问名称，窄屏由表格容器横向滚动', () => {
@@ -152,8 +171,16 @@ describe('独立助手清单', () => {
     // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
     expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
     const hint = html.match(/<p[^>]*>左右滑动查看电脑与操作<\/p>/)?.[0]
-    expect(hint).toContain('lg:hidden')
+    expect(hint).toContain('@min-[63rem]:hidden')
     expect(hint).toContain('border-t')
+  })
+
+  it('只有同事共享的助手时，保留对话和首次配对入口，不提供他人的管理权限', () => {
+    const html = render({ ...workspace, hosts: [], agents: workspace.agents.slice(2), profiles: [], offlineAgentIds: [] })
+    expect(html).toContain('添加电脑')
+    expect(html).toContain('/digital-employee?agent=shared-review')
+    expect(html).not.toContain('管理 共享复核助手')
+    expect(render(workspace)).not.toContain('当前可用的是同事共享的助手')
   })
 
   it('空登记和筛选空态均保留可用的新增与电脑入口', () => {
@@ -161,7 +188,13 @@ describe('独立助手清单', () => {
     expect(html).toContain('还没有助手')
     expect(html).not.toContain('左右滑动查看电脑与操作')
     expect(html).toContain('新增助手')
-    expect(html).toContain('添加电脑')
-    expect(html).toContain('先添加电脑')
+    expect(html).toContain('检测 Agent 环境')
+    expect(html).not.toContain('助手概览')
+    const disconnected = render({ ...workspace, nodes: {}, agents: [], profiles: [], offlineAgentIds: [] })
+    expect(disconnected).toContain('等待连接')
+    expect(disconnected).not.toContain('电脑已在线')
+    const fresh = render({ ...workspace, hosts: [], agents: [], profiles: [], sharedProfiles: [], offlineAgentIds: [] })
+    expect(fresh).toContain('添加电脑')
+    expect(fresh).toContain('先添加电脑')
   })
 })

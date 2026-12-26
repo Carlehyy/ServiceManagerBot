@@ -6,6 +6,7 @@ import Fastify from "fastify"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import type { AcpConnection } from "../src/agent/acp/stdio.js"
+import { OperationsHistory } from "../src/operations-history.js"
 import { Channels } from "../src/channels/runtime.js"
 import { registerChannels, registerWebhook } from "../src/channels/routes.js"
 import type { AdapterContext } from "../src/channels/types.js"
@@ -32,7 +33,9 @@ async function fixture() {
   const contexts: AdapterContext[] = []
   const probe = vi.fn(async () => {})
   const state = { version: 1, online: true }
+  const history = new OperationsHistory(path.join(baseDir, "history.db"))
   const create = () => new Channels(directory, {
+    history,
     stamp: () => state.version,
     presence: hosts => Object.fromEntries(hosts.map(h => [h.id, { state: state.online ? "online" : "offline" }])),
     registry: { open, catalog: () => ({ status: "ready", agents }) },
@@ -49,7 +52,7 @@ async function fixture() {
   registerChannels(app, baseDir, service)
   registerWebhook(app, service)
   await app.ready()
-  return { service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory, probe }
+  return { history, service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory, probe }
 }
 let f: Awaited<ReturnType<typeof fixture>>
 beforeEach(async () => { f = await fixture() })
@@ -57,6 +60,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   await f.app.close()
   f.service.close()
+  f.history.close()
   rmSync(f.baseDir, { force: true, recursive: true })
 })
 
@@ -255,11 +259,13 @@ describe("dispatch", () => {
     expect(f.prompt.mock.calls[1]![1]).not.toContain("first")
     const more = Array.from({ length: 15 }, (_, i) => send("extra-" + i))
     await expect(send("overflow")).rejects.toMatchObject({ status: 429 })
+    expect(f.service.history(1).days).toMatchObject([{ accepted: 18, sent: 1, failed: 0, busy: 1 }])
     resume()
     await Promise.all([first, second, ...more])
     expect(f.prompt.mock.calls[2]![1]).toContain("first answer")
     expect(f.prompt.mock.calls[2]![1]).not.toContain("independent")
     expect(f.close).toHaveBeenCalledTimes(18)
+    expect(f.service.history(1).days).toMatchObject([{ accepted: 18, sent: 18, failed: 0, busy: 1 }])
   })
 
   it("limits a burst across accounts and does not dispatch queued jobs after disable", async () => {
@@ -301,5 +307,48 @@ describe("dispatch", () => {
     await expect(f.contexts[0]!.receive({ ...msg, chat: "room", reply })).rejects.toThrow()
     expect(reply).not.toHaveBeenCalled()
     expect(f.close).toHaveBeenCalledOnce()
+  })
+})
+
+describe("通道历史", () => {
+  it("按本人现存通道统计受理与结果，排除无效请求、探测、重复和已删除的通道", async () => {
+    const { token, channels } = f.service.save(1, "webhook", draft)
+    const { id, revision } = channels[0]!
+    const url = root + "/history"
+    const read = () => f.app.inject({ url })
+    await f.service.probe(1, "webhook", { ...draft, revision })
+    await expect(f.service.webhook(id, token!, { ...msg, text: "" })).rejects.toThrow()
+    expect((await read()).json().days).toEqual([])
+    await f.service.webhook(id, token!, msg)
+    await expect(f.service.webhook(id, token!, msg)).rejects.toMatchObject({ code: "duplicate" })
+    f.state.online = false
+    await expect(f.service.webhook(id, token!, { ...msg, id: "next" })).rejects.toThrow()
+    const data = (await read()).json()
+    expect(data.days).toEqual([{ id, date: data.today, accepted: 2, sent: 1, failed: 1,
+      elapsedMs: expect.any(Number), busy: 0, duplicates: 1, rejected: 0 }])
+    for (const headers of [{ "x-test": "admin" }, { "x-test": "none" }, { authorization: "Bearer " + randomUUID() }]) {
+      expect((await f.app.inject({ url, headers })).statusCode).toBe(403)
+    }
+    expect((await f.app.inject({ url: url + "?ownerId=1", headers: { "x-test": "other" } })).json().days).toEqual([])
+    f.service.change(1, "webhook", revision)
+    expect((await read()).json().days).toEqual([])
+  })
+
+  it("发送出错按失败计，重试投递不再受理", async () => {
+    f.service.save(1, "dingtalk", { ...draft, config: { appId: "demo", secret: randomUUID() } })
+    await Promise.resolve()
+    const message = { ...msg, chat: "room", reply: async () => { throw Error("send failed") } }
+    await expect(f.contexts[0]!.receive(message)).rejects.toThrow("send failed")
+    await expect(f.contexts[0]!.receive(message)).rejects.toMatchObject({ code: "duplicate" })
+    expect(f.service.history(1).days).toMatchObject([{ accepted: 1, sent: 0, failed: 1, duplicates: 1 }])
+  })
+
+  it("统计不可用不阻断消息，接口不泄露内部错误", async () => {
+    const { token, channels } = f.service.save(1, "webhook", draft)
+    f.history.close()
+    expect(await f.service.webhook(channels[0]!.id, token!, msg)).toMatchObject({ text: "answer" })
+    const response = await f.app.inject({ url: root + "/history" })
+    expect(response.statusCode).toBe(503)
+    expect(response.body).not.toMatch(/sqlite|history.db|database/i)
   })
 })

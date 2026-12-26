@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { hostSamples, OperationsHistory } from "../src/operations-history.js"
 import { readAdminAudit } from "../src/admin/audit.js"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { MEMBER_ROUTE_TEMPLATES, routeAccessKind } from "../src/admin/platform-users.js"
@@ -69,7 +70,7 @@ afterEach(async () => {
   }
 })
 
-async function setup(options: { daemon?: boolean; release?: { version: string; bytes: Buffer } | null; withoutAuth?: boolean } = {}): Promise<World> {
+async function setup(options: { history?: OperationsHistory; daemon?: boolean; release?: { version: string; bytes: Buffer } | null; withoutAuth?: boolean } = {}): Promise<World> {
   const baseDir = mkdtempSync(path.join(tmpdir(), "smbot-daemon-admin-"))
   const configDir = path.join(baseDir, CONFIG_DIR_NAME)
   mkdirSync(configDir, { recursive: true })
@@ -90,6 +91,7 @@ async function setup(options: { daemon?: boolean; release?: { version: string; b
   const entry = { baseDir, apps: [app], daemons: [] as FakeDaemon[], harnesses: harness ? [harness] : [] }
   fixtures.push(entry)
   await registerAdminRoutes(app, {
+    history: options.history,
     baseDir, loader, env, token: TOKEN, ports: resolvePorts(env), hostDiagnostics: false,
     accessPolicy: () => loader.accessPolicy(),
     // withoutAuth：只有全局 Bearer 可用，没有账号身份，创建资源时无法确定归属。
@@ -543,4 +545,28 @@ describe("授权分类与成员可用路由", () => {
     ]
     for (const body of bodies) expectFailure(body)
   })
+})
+
+it("电脑历史只返回可见电脑的采样，未配对和撤销后停止采样", async () => {
+  const history = new OperationsHistory(":memory:")
+  try {
+    const w = await setup({ history })
+    const url = "/api/admin/acp/host-history"
+    const samples = () => hostSamples(w.hosts, w.daemon!.service)
+    expect(samples()).toEqual([])
+    const paired = await w.post(w.member, pairingUrl, { hostId: "pc-a" })
+    const peer = await w.connect(paired.json().pairingCode)
+    await waitUntil(() => samples()[0]?.online === true)
+    history.sample([...samples(), { id: "pc-b", ownerId: 1, online: false }, { id: "removed", ownerId: w.memberId, online: true }], [])
+    const mine = await w.get(w.member, url + "?ownerId=1")
+    expect(mine.json().days).toEqual([{ id: "pc-a", date: mine.json().today, samples: 1, online: 1 }])
+    expect((await w.get(w.admin, url)).json().days).toHaveLength(2)
+    expect((await w.get({}, url)).statusCode).toBe(401)
+    peer.close()
+    await waitUntil(() => samples()[0]?.online === false)
+    expect((await w.post(w.member, revokeUrl("pc-a"), { revision: w.revision() })).statusCode).toBe(200)
+    expect(samples()).toEqual([])
+    history.close()
+    expect((await w.get(w.member, url)).statusCode).toBe(503)
+  } finally { history.close() }
 })

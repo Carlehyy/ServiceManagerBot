@@ -86,12 +86,14 @@ describe('添加电脑对话框', () => {
     expect(html).toContain('已连接：我的工作电脑')
     expect(html).toContain('电脑已出现在「我的电脑」列表中')
     expect(html).toContain('完成')
+    expect(html).not.toMatch(/复制命令|A-B/)
     expect(html).not.toContain('重新生成')
   })
 
   it('配对码过期时提供重新生成', () => {
     const html = render({ phase: 'expired', name: '我的工作电脑', message: '配对码已过期，请重新生成。', pairingCode: 'A-B', installCommand: 'x' })
     expect(html).toContain('配对码已过期')
+    expect(html).not.toMatch(/复制命令|A-B/)
     expect(html).toContain('重新生成')
     expect(html).toContain('配对码已过期，请重新生成。')
   })
