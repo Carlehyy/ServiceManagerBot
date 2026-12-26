@@ -57,7 +57,8 @@ export function TaskDetail({
   const [draftRevision, setDraftRevision] = useState(task.revision)
   const focus = useReturnFocus()
   const conflict = (note || progress) && task.revision !== draftRevision
-  const invalidProgress = progress !== '' && (!Number.isInteger(Number(progress)) || Number(progress) < 0 || Number(progress) > 100)
+  const invalidProgress =
+    progress !== '' && (!Number.isInteger(Number(progress)) || Number(progress) < 0 || Number(progress) > 100)
   const completing = !!progress && Number(progress) === 100
   const update = async (action?: string) => {
     setBusy(true)
@@ -138,7 +139,7 @@ export function TaskDetail({
               </Badge>
             )}
             {!!task.blockedAt && task.progress > 0 && <span>{task.progress}%</span>}
-            {late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+            {canEdit && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
             {task.milestone && <Badge variant="info-light">里程碑</Badge>}
             {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
             {task.start && <span className="text-xs text-muted-foreground">{task.start} 开始</span>}

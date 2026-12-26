@@ -18,7 +18,7 @@ export const fields = {
   due: '截止日期',
   createdAt: '创建日期',
 }
-export const statuses = ['待办', '受阻', '已逾期', '已完成', '全部', '待开始', '进行中']
+export const statuses = ['待办', '今天截止', '受阻', '已逾期', '已完成', '进行中', '待开始', '里程碑', '待排期', '全部']
 export type TaskView = {
   filter: string
   priority: string

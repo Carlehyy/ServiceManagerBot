@@ -117,6 +117,7 @@ it('只剩已完成任务时显示真实数量和历史入口，不要求清除�
   const { TaskGrid } = await import('./TaskGrid')
   const html = renderToStaticMarkup(
     createElement(TaskGrid, {
+      go: () => {},
       username: 'user1',
       rows: taskRows([project], true),
       canCreate: true,
@@ -154,4 +155,178 @@ it('无日期的已完成子项不会在项目中提示待排期', async () => {
   )
   expect(html).not.toContain('待排期')
   expect(html).toContain('已完成 1/1')
+})
+
+it('近期交付以团队今天为起点，按截止日下钻，里程碑只计一次，漏排与已逾期仍在行动清单', async () => {
+  const { agenda } = await import('./agenda')
+  const base = { ...task, completedAt: null, progress: 0 }
+  const active = {
+    ...project,
+    tasks: [
+      { ...base, id: 'late', due: '2028-02-28', mine: false, blockedAt: 1 },
+      { ...base, id: 'unscheduled', due: '' },
+      { ...base, id: 'today', milestone: true, mine: false, blockedAt: 2 },
+      { ...base, id: 'mine', blockedAt: 3 },
+      { ...base, id: 'end', due: '2028-03-06' },
+      { ...base, id: 'later', due: '2028-03-07' },
+      { ...base, id: 'group', group: true },
+      { ...base, id: 'cancel', cancelled: true },
+      task,
+    ],
+  }
+  const { days, mine, issues, total, milestones } = agenda([active, { ...project, phase: 'paused' }], '2028-02-29')
+  expect(days.map((d) => d.count)).toEqual([2, 0, 0, 0, 0, 0, 1])
+  expect(days[0].rows.map((t) => t.id).sort()).toEqual(['mine', 'today'])
+  expect(days[6].date).toBe('2028-03-06')
+  expect(total).toBe(3)
+  expect(milestones).toBe(1)
+  expect(mine.map((t) => t.id)).toEqual(['mine', 'end', 'later', 'unscheduled'])
+  expect(issues.map((t) => t.id)).toEqual(['late', 'today'])
+})
+
+it('协作者可以查看共同排期，别人的受阻任务不会指派给我，完成后不再占用当天', async () => {
+  const { agenda } = await import('./agenda')
+  const shared = { ...project, owned: false, tasks: [{ ...project.tasks[1], blockedAt: 1, milestone: true }] }
+  const first = agenda([shared], '2028-02-28')
+  expect(first.total).toBe(1)
+  expect(first.issues).toEqual([])
+  expect(first.mine).toEqual([])
+  const done = agenda([{ ...shared, tasks: [{ ...shared.tasks[0], progress: 100 }] }], '2028-02-28')
+  expect(done.total).toBe(0)
+  expect(done.milestones).toBe(0)
+})
+
+it('没有排期不画图，只有一个截止日提供直接入口，并列高峰不作唯一提示', async () => {
+  const { agenda } = await import('./agenda')
+  const today = '2028-02-28'
+  const single = agenda([project], today)
+  expect(single.single?.date).toBe(today)
+  expect(single.busiest).toBeUndefined()
+  const tied = agenda([{ ...project, tasks: [project.tasks[1], { ...project.tasks[1], id: 'c', due: '2028-02-29' }] }], today)
+  expect(tied.single).toBeUndefined()
+  expect(tied.busiest).toBeUndefined()
+  expect(agenda([], today)).toMatchObject({ total: 0, mine: [], issues: [], single: undefined, busiest: undefined })
+})
+
+it('项目完成率按有效执行项计数，筛选和未排期都不改变项目或父任务完成率', async () => {
+  const { timelineData, completionRate } = await import('./timeline')
+  const p = {
+    ...project,
+    tasks: [
+      { ...task, group: true },
+      ...['b', 'c', 'd', 'e'].map((id) => ({ ...task, id, parent: id === 'b' ? 'a' : null })),
+      { ...task, id: 'f', progress: 30, completedAt: null, parent: 'a', mine: false },
+      { ...task, id: 'g', due: '', start: '', progress: 0, completedAt: null, mine: false },
+      { ...task, id: 'h', cancelled: true },
+    ],
+  }
+  const all = timelineData([p])
+  expect(all.rates.get(p.id)).toBe(67)
+  expect(all.rates.get('a')).toBe(50)
+  expect(all.rows).toHaveLength(6)
+  const visible = timelineData([p], new Set(['f']))
+  expect(visible.rows.map((t) => t.id)).toEqual(['f'])
+  expect(visible.rates.get(p.id)).toBe(67)
+  expect(visible.rates.get('a')).toBe(50)
+  expect(visible.resources[0].children).toMatchObject([{ id: 'a', children: [{ id: 'f' }] }])
+  expect(visible.rows[0].project).toBe(p)
+  expect(timelineData([p], new Set()).resources).toEqual([])
+  expect(completionRate({ completed: 0, total: 0 })).toBeNull()
+  expect(completionRate({ completed: 999, total: 1000 })).toBe(99)
+})
+
+it('受阻任务不重复计为进行中，今天、里程碑和待排期只看未完成任务', async () => {
+  const { taskMatches, status } = await import('./model')
+  const row = { ...taskRows([project])[1], milestone: true, blockedAt: 1 }
+  expect(status(row)).toBe('受阻')
+  expect(taskMatches(row, '进行中', row.due)).toBe(false)
+  expect(taskMatches(row, '今天截止', row.due)).toBe(true)
+  expect(taskMatches({ ...row, due: '' }, '待排期', row.due)).toBe(true)
+  expect(taskMatches(row, '里程碑', row.due)).toBe(true)
+  for (const key of ['今天截止', '待排期', '里程碑']) expect(taskMatches({ ...row, progress: 100 }, key, row.due)).toBe(false)
+  expect(performance([row], 'week', day).active).toBe(0)
+})
+
+it('结项后保留本期交付历史，暂停项目不进入当前工作量', () => {
+  const rows = taskRows([
+    { ...project, phase: 'closed', tasks: [task] },
+    { ...project, phase: 'paused', tasks: [project.tasks[1]] },
+  ])
+  expect(performance(rows, 'week', day)).toMatchObject({ done: 1, onTime: 1, active: 0, late: 0 })
+})
+
+it('跨日排期只在截止日进入交付清单，和总览柱图一致', async () => {
+  const { agenda, dueOn } = await import('./agenda')
+  const projects = [{ ...project, tasks: [...project.tasks, { ...project.tasks[1], id: 'c', due: '2028-02-29' }] }]
+  const week = agenda(projects, '2028-02-28')
+  const rows = taskRows(projects)
+  expect(dueOn(rows, '2028-02-28').map((r) => r.id)).toEqual(['b'])
+  expect(dueOn(rows, '2028-02-29').map((r) => r.id)).toEqual(['c'])
+  for (const day of week.days) expect(dueOn(rows, day.date)).toHaveLength(day.count)
+})
+
+it('项目颜色在色板容量内不重复，活动排序变化也不换色', async () => {
+  const { colorSlots } = await import('./timeline')
+  const ids = ['aa00-b', 'aa00-a', 'dd33', '0']
+  const slots = colorSlots(ids, 4)
+  expect(new Set(slots.values()).size).toBe(4)
+  expect(colorSlots([...ids].reverse(), 4)).toEqual(slots)
+  expect([...colorSlots(ids, 2).values()].sort()).toEqual([0, 0, 1, 1])
+})
+
+it('总览按项目去重，越过目标日、排期冲突和多重异常都能进入明细', async () => {
+  const { portfolio } = await import('./portfolio')
+  const open = { ...project.tasks[1], blockedAt: 1, milestone: true }
+  const active: Project = { ...project, phase: 'active', tasks: [open, { ...open, id: 'repeat', group: true }] }
+  const projects: Project[] = [
+    ...Array.from({ length: 6 }, (_, i) => ({ ...project, id: 'ready' + i, target: '2028-02-20', tasks: [task] })),
+    { ...active, id: 'planned', target: '2028-02-29', tasks: [{ ...open, blockedAt: null, due: '2028-03-01' }] },
+    { ...active, id: 'past', target: '2028-02-27', tasks: [] },
+    active,
+  ]
+  const result = portfolio(projects, 'all', '2028-02-29')
+  expect(result.groups.all).toHaveLength(9)
+  expect(result.groups.active).toHaveLength(3)
+  expect(result.groups.risk.map((p) => p.project.id).sort()).toEqual(['1', 'past', 'planned'])
+  expect(result.groups.follow).toHaveLength(3)
+  expect(result.groups.late).toHaveLength(2)
+  expect(result.items.slice(0, 3)).toEqual(result.groups.risk)
+  expect(result.items.find((p) => p.project === active)?.actions).toHaveLength(1)
+  expect(result.groups.late.find((p) => p.project.id === 'past')?.actions[0].task).toBeUndefined()
+})
+
+it('项目范围和个人责任分开，能看见同事的风险不会变成我的介入事项', async () => {
+  const { portfolio } = await import('./portfolio')
+  const other = { ...project, id: 'other', owned: false }
+  const mine = { ...other, id: 'mine', tasks: [{ ...other.tasks[1], mine: true }] }
+  const projects = [other, mine, project]
+  const risk = portfolio(projects, 'risk', '2028-02-29')
+  expect(risk.items).toHaveLength(3)
+  expect(risk.groups.follow.map((x) => x.project.id).sort()).toEqual(['1', 'mine'])
+  expect(portfolio(projects, 'owned-risk', '2028-02-29').items.map((x) => x.project.id)).toEqual(['1'])
+  expect(portfolio([other], 'owned', '2028-02-29').items).toEqual([])
+  expect(portfolio(projects, 'follow', '2028-02-29').items).toHaveLength(2)
+})
+
+it('暂停、已结束、已取消和今天截止不报逾期，解除风险后应自动退出筛选', async () => {
+  const { portfolio } = await import('./portfolio')
+  const inactive = (['closed', 'paused', 'terminated'] as const).map((phase) => ({ ...project, id: phase, phase }))
+  const projects = [
+    ...inactive,
+    { ...project, target: '2028-02-28', tasks: [...project.tasks, { ...project.tasks[1], cancelled: true, blockedAt: 2 }] },
+  ]
+  expect(portfolio(projects, 'risk', '2028-02-28').items).toHaveLength(0)
+  expect(portfolio(projects, 'late', '2028-02-29').items).toHaveLength(1)
+  expect(portfolio([{ ...project, tasks: [task] }], 'follow', '2028-02-29').items).toHaveLength(0)
+})
+
+it('总览筛选与日历共享范围，多个跟进事项只计一个需介入项目', async () => {
+  const { portfolio, selection, scopeFromKey } = await import('./portfolio')
+  const key = selection(true, 'follow')
+  expect(scopeFromKey(key).title).toBe('我创建的 · 需我介入')
+  const p = { ...project, tasks: [project.tasks[1], { ...project.tasks[1], id: 'z', blockedAt: 1, due: '' }] }
+  const { items } = portfolio([p, { ...p, id: 'shared', owned: false }], key, '2028-02-29')
+  expect(items).toHaveLength(1)
+  expect(items[0].actions).toHaveLength(2)
+  expect(scopeFromKey('constructor').filter).toBe('all')
 })

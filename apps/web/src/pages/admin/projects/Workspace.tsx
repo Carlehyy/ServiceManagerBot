@@ -1,6 +1,6 @@
 import { projectRequest } from './request'
 import { lazy, useRef, useEffect, useState } from 'react'
-import { ArrowLeft, ChevronRight, Diamond, Ellipsis, Plus, ListChecks, Folder, ChartNoAxesGantt } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, Diamond, Ellipsis, Plus, ListChecks, Folder, ChartNoAxesGantt } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
@@ -12,6 +12,9 @@ import { Field, FieldLabel, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Completion } from './ProjectHome'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { completionRate } from './timeline'
 import { TaskLine } from './TaskLine'
 import { TaskMenu } from './TaskMenu'
 import {
@@ -33,8 +36,6 @@ import {
   editable,
   dueOrder,
   phaseNames,
-  projectDay,
-  late,
   summarize,
   type Row,
   type Editor,
@@ -43,7 +44,6 @@ import {
 } from './model'
 
 const Timeline = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectTimeline })))
-const Analytics = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })))
 type Props = {
   data: ProjectWorkspace
   edit: (e: Editor) => void
@@ -52,43 +52,80 @@ type Props = {
   pending: boolean
   go: (id: string) => void
 }
-function Summary({ p, detail = false }: { p: Project; detail?: boolean }) {
-  const stats = p.summary ?? summarize(p.tasks)
-  const next = p.tasks.find((t) => t.id === stats.nextMilestone)
+function ProjectFacts({ p, stats }: { p: Project; stats: ReturnType<typeof summarize> }) {
+  const current = editable(p)
+  const beyond = current && p.target && p.tasks.some((t) => !t.group && !t.cancelled && t.progress < 100 && t.due > p.target!)
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <Badge variant={p.phase === 'closed' ? 'success-light' : p.phase === 'active' ? 'info-light' : 'secondary'}>
-        {phaseNames[p.phase ?? 'planning']}
-      </Badge>
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <Person member={p.owner} />
-      <span>{stats.total ? '已完成 ' + stats.completed + '/' + stats.total : '暂无任务'}</span>
-      {!!stats.blocked && <Badge variant="warning-light">{stats.blocked} 项受阻</Badge>}
-      {!!stats.overdue && <Badge variant="destructive-light">{stats.overdue} 项逾期</Badge>}
-      {!!stats.milestones && (
+      <span>{phaseNames[p.phase ?? 'planning']}</span>
+      {current && !!stats.overdue && <Badge variant="destructive-light">{stats.overdue} 项逾期</Badge>}
+      {current && !!stats.blocked && <Badge variant={stats.overdue ? 'outline' : 'warning-light'}>{stats.blocked} 项受阻</Badge>}
+      {p.target && (
         <span>
-          里程碑 {stats.achieved}/{stats.milestones}
+          {beyond ? '排期超出目标日' : '目标日'} · {p.target}
         </span>
       )}
-      {!detail && next ? (
-        <span className="truncate">
-          下一节点 · {next.title} · {next.due}
-        </span>
-      ) : (
-        !detail && stats.nextDue && <span>近期截止 · {stats.nextDue}</span>
-      )}
-      {p.target && <span>目标日 · {p.target}</span>}
-      {p.target && p.tasks.some((t) => !t.group && !t.cancelled && t.progress < 100 && t.due > p.target!) && (
-        <Badge variant="warning-light">排期超出目标日</Badge>
-      )}
-      {stats.ready && editable(p) && <Badge variant="success-light">{p.owned ? '可结项' : '等待创建人结项'}</Badge>}
     </div>
   )
 }
-function Directory({ projects, go, edit, home }: { projects: Project[]; home: boolean } & Pick<Props, 'go' | 'edit'>) {
+
+function ProjectRow({ p, go, edit }: { p: Project } & Pick<Props, 'go' | 'edit'>) {
+  const stats = p.summary ?? summarize(p.tasks)
+  const current = editable(p)
+  const next = current && p.tasks.find((t) => t.id === stats.nextMilestone)
+  const action = stats.ready ? '去结项' : stats.total ? '查看任务' : '添加任务'
+  return (
+    <div className="grid min-w-0 items-center gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)] lg:gap-8">
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        <Button type="button" size="sm" className="max-w-full" variant="ghost" title={p.name} onClick={() => go(p.id)}>
+          <Folder />
+          <span className="truncate">{p.name}</span>
+          <ChevronRight />
+        </Button>
+        <ProjectFacts p={p} stats={stats} />
+      </div>
+      <Completion name={p.name} stats={stats} />
+      <div className="flex min-w-0 flex-col items-start gap-1 text-xs text-muted-foreground empty:hidden sm:col-span-2 lg:col-span-1">
+        {!!stats.milestones && (
+          <span>
+            里程碑 {stats.achieved}/{stats.milestones}
+          </span>
+        )}
+        {next && (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-w-full"
+              title={next.title}
+              onClick={() => edit({ type: 'detail', task: { ...next, project: p } })}
+            >
+              <Diamond />
+              <span className="truncate">{next.title}</span>
+              <span className="tabular-nums">{next.due}</span>
+              <ChevronRight />
+            </Button>
+          </>
+        )}
+        {current && !next && stats.nextDue && <span>近期截止 · {stats.nextDue}</span>}
+        {current && !stats.nextDue && p.owned && (
+          <Button type="button" size="sm" variant="outline" onClick={() => go(p.id)}>
+            {action}
+            <ChevronRight />
+          </Button>
+        )}
+        {current && stats.ready && !p.owned && <span>等待创建人结项</span>}
+      </div>
+    </div>
+  )
+}
+function Directory({ projects, go, edit }: { projects: Project[] } & Pick<Props, 'go' | 'edit'>) {
   return (
     <Frame dense spacing="sm">
       <FrameHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <FrameTitle>{home ? '近期项目' : '全部项目'}</FrameTitle>
+        <FrameTitle>全部项目</FrameTitle>
         <Button type="button" size="sm" onClick={() => edit({ type: 'project' })}>
           <Plus />
           新建项目
@@ -96,71 +133,10 @@ function Directory({ projects, go, edit, home }: { projects: Project[]; home: bo
       </FrameHeader>
       <FramePanel className="flex min-w-0 flex-col gap-4">
         {projects.map((p) => (
-          <div key={p.id} className="flex min-w-0 flex-col gap-1">
-            <Button type="button" className="max-w-full self-start" variant="ghost" size="sm" onClick={() => go(p.id)}>
-              <Folder />
-              <span className="truncate">{p.name}</span>
-              <ChevronRight />
-            </Button>
-            <Summary p={p} />
-          </div>
+          <ProjectRow key={p.id} p={p} go={go} edit={edit} />
         ))}
       </FramePanel>
     </Frame>
-  )
-}
-export function Home(props: Props) {
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const [analytics, setAnalytics] = useState(false)
-  const projects = props.data.projects.filter(editable)
-  const rows = taskRows(projects)
-  const mine = rows.filter((t) => t.mine && t.progress < 100).sort(dueOrder)
-  const issues = rows.filter((t) => t.project.owned && !t.mine && (t.blockedAt || late(t, projectDay()))).sort(dueOrder)
-  return (
-    <>
-      {[
-        { name: '我的待办', rows: mine },
-        { name: '需要我协调', rows: issues },
-      ].map(
-        (group) =>
-          group.rows.length > 0 && (
-            <Frame key={group.name} spacing="sm" dense>
-              <FrameHeader>
-                <FrameTitle>
-                  {group.name} · {group.rows.length}
-                </FrameTitle>
-              </FrameHeader>
-              <FramePanel className="flex flex-col gap-3">
-                {group.rows.slice(0, expanded[group.name] ? undefined : 6).map((row) => (
-                  <TaskLine key={row.id} row={row} {...props} />
-                ))}
-                {group.rows.length > 6 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setExpanded((v) => ({ ...v, [group.name]: !v[group.name] }))}
-                  >
-                    {expanded[group.name] ? '收起' : '查看全部'}
-                  </Button>
-                )}
-              </FramePanel>
-            </Frame>
-          ),
-      )}
-      <Directory {...props} home projects={(projects.length ? projects : props.data.projects).slice(0, 5)} />
-      {props.data.projects.length > Math.min(5, projects.length || props.data.projects.length) && (
-        <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => props.go('')}>
-          查看所有项目（{props.data.projects.length}）<ChevronRight />
-        </Button>
-      )}
-      {rows.length > 0 && (
-        <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => setAnalytics(!analytics)}>
-          {analytics ? '收起统计' : '查看统计'}
-        </Button>
-      )}
-      {analytics && <Analytics rows={rows} show={() => props.go('')} />}
-    </>
   )
 }
 export function Projects(props: Props & { selected: string }) {
@@ -169,23 +145,22 @@ export function Projects(props: Props & { selected: string }) {
   if (project) return <Detail key={project.id} p={project} {...props} />
   return (
     <>
-      <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => setTimeline(!timeline)}>
-        {timeline ? (
-          <>
+      <Tabs value={timeline ? 'timeline' : 'list'} onValueChange={(v) => setTimeline(v === 'timeline')}>
+        <TabsList aria-label="项目布局">
+          <TabsTrigger value="list">
             <ListChecks />
             项目列表
-          </>
-        ) : (
-          <>
+          </TabsTrigger>
+          <TabsTrigger value="timeline">
             <ChartNoAxesGantt />
             跨项目甘特图
-          </>
-        )}
-      </Button>
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
       {timeline ? (
-        <Timeline projects={props.data.projects.filter(editable)} refresh={props.refresh} edit={props.edit} />
+        <Timeline go={props.go} projects={props.data.projects.filter(editable)} refresh={props.refresh} edit={props.edit} />
       ) : (
-        <Directory {...props} home={false} projects={props.data.projects} />
+        <Directory {...props} projects={props.data.projects} />
       )}
     </>
   )
@@ -289,7 +264,14 @@ function QuickAdd({ p, data, refresh }: { p: Project } & Pick<Props, 'data' | 'r
           <Checkbox id="quick-milestone" disabled={busy} checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
           设为里程碑
         </FieldLabel>
-        <Button type="button" variant="ghost" size="xs" className="self-start" aria-expanded={more} onClick={() => setMore(!more)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="self-start"
+          aria-expanded={more}
+          onClick={() => setMore(!more)}
+        >
           {more ? '收起选项' : '更多选项'}
         </Button>
       </div>
@@ -345,6 +327,7 @@ function Detail({ p, ...props }: Props & { p: Project }) {
       <span className="wrap-anywhere">{title}</span>
     )
   }
+  const stats = p.summary ?? summarize(p.tasks)
   const manage = p.owned && editable(p)
   const locked = p.phase === 'terminated'
   async function submit(path: string, body: object) {
@@ -392,7 +375,7 @@ function Detail({ p, ...props }: Props & { p: Project }) {
         <h2 className="min-w-0 flex-1 truncate font-semibold" title={p.name}>
           {p.name}
         </h2>
-        {manage && p.summary?.ready && (
+        {manage && stats.ready && (
           <Button type="button" size="sm" onClick={() => setConfirm('close')}>
             结项
           </Button>
@@ -418,7 +401,18 @@ function Detail({ p, ...props }: Props & { p: Project }) {
           </DropdownMenu>
         )}
       </div>
-      <Summary p={p} detail />
+      <div className="grid min-w-0 items-center gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(200px,30%)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <ProjectFacts p={p} stats={stats} />
+          {!!stats.milestones && (
+            <span className="text-xs tabular-nums">
+              里程碑 {stats.achieved}/{stats.milestones}
+            </span>
+          )}
+          {stats.ready && !p.owned && editable(p) && <Badge variant="outline">等待创建人结项</Badge>}
+        </div>
+        <Completion name={p.name} stats={stats} />
+      </div>
       {(p.goal || p.criteria) && (
         <div className="flex flex-col gap-1 text-sm wrap-anywhere">
           {p.goal && <p>目标 · {p.goal}</p>}
@@ -488,17 +482,24 @@ function Detail({ p, ...props }: Props & { p: Project }) {
                   .map((t) => {
                     if (!t.group) return line({ ...t, project: p })
                     const children = rows.filter((c) => c.parent === t.id)
+                    const rollup = summarize(children)
                     const unscheduled = children.filter((c) => !c.due && c.progress < 100).length
                     const dates = children.filter((c) => c.due).sort(dueOrder)
                     const first = dates.map((c) => c.start || c.due).sort()[0],
                       last = dates.at(-1)?.due
                     return (
-                      <div key={t.id} className="flex min-w-0 flex-col gap-3">
+                      <Collapsible key={t.id} defaultOpen className="flex min-w-0 flex-col gap-3">
                         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-                          <strong className="truncate">{t.title}</strong>
-                          <Badge variant="secondary">
-                            {children.length
-                              ? children.filter((c) => c.progress === 100).length + '/' + children.length
+                          <CollapsibleTrigger asChild>
+                            <Button type="button" variant="ghost" size="sm" className="max-w-full group" title={t.title}>
+                              <ChevronRight className="group-data-[state=open]:hidden" />
+                              <ChevronDown className="hidden group-data-[state=open]:block" />
+                              <span className="truncate">{t.title}</span>
+                            </Button>
+                          </CollapsibleTrigger>
+                          <Badge variant="outline">
+                            {rollup.total
+                              ? rollup.completed + '/' + rollup.total + ' · ' + completionRate(rollup) + '%'
                               : '无有效子项'}
                           </Badge>
                           {!!dates.length && (
@@ -507,8 +508,10 @@ function Detail({ p, ...props }: Props & { p: Project }) {
                           {unscheduled > 0 && <Badge variant="outline">{unscheduled} 待排期</Badge>}
                           {menu({ ...t, project: p })}
                         </div>
-                        <div className="flex min-w-0 flex-col gap-3 border-s ps-4">{children.reverse().map(line)}</div>
-                      </div>
+                        <CollapsibleContent className="flex min-w-0 flex-col gap-3 border-s ps-4">
+                          {children.reverse().map(line)}
+                        </CollapsibleContent>
+                      </Collapsible>
                     )
                   })}
               </FramePanel>

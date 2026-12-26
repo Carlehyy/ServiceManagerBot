@@ -1,3 +1,4 @@
+import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, ChartNoAxesCombined, ChartNoAxesGantt, FolderPlus, ListChecks, RefreshCw } from 'lucide-react'
@@ -14,7 +15,10 @@ import { ProjectDialog } from './ProjectDialog'
 import { TaskGrid } from './TaskGrid'
 import { editable, dueOrder, root, tabs, taskRows, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
 
-import { Home, Projects } from './Workspace'
+import { WorkspaceProjectIds } from './timeline'
+import { Projects } from './Workspace'
+import { Home } from './ProjectHome'
+import { portfolio } from './portfolio'
 import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
 const nav = {
@@ -37,15 +41,20 @@ function Loading() {
 export default function ProjectsPage() {
   const [tab, select] = useHashTabs(tabs, 'overview')
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
+  const returnHash = useRef('')
   useEffect(
     () =>
       subscribeHashChange((hash) => {
+        returnHash.current = ''
         setAddress(hash)
         setEditor(undefined)
       }),
     [],
   )
   const [, selected = '', linkedTask] = address.split('/')
+  const [anchor, scope] = selected.split('~')
+  const date = anchor.replace(/^full-/, '')
+  const calendarDay = tab === 'calendar' && /^\d{4}-\d{2}-\d{2}$/.test(date) && isValid(parseISO(date)) ? date : undefined
   const [data, setData] = useState<ProjectWorkspace>()
   const [failed, setFailed] = useState(false)
   const [pending, setPending] = useState(false)
@@ -54,10 +63,14 @@ export default function ProjectsPage() {
     setEditor(next)
     if (next?.type === 'detail') {
       const base = location.hash.split('/')[0] || '#overview'
+      if (!location.hash.split('/')[2]) returnHash.current = location.hash || base
       history.replaceState(history.state, '', base + '/' + next.task.project.id + '/' + next.task.id)
+      // Keep the source view mounted while the address points to the task.
+      return
     } else if (location.hash.split('/')[2]) {
       const [base, project] = location.hash.split('/')
-      history.replaceState(history.state, '', base + (base === '#projects' ? '/' + project : ''))
+      history.replaceState(history.state, '', returnHash.current || base + (base === '#projects' ? '/' + project : ''))
+      returnHash.current = ''
     }
     setAddress(location.hash)
   }, [])
@@ -146,6 +159,7 @@ export default function ProjectsPage() {
     const task = taskRows(data.projects).find((t) => t.id === linkedTask && t.project.id === selected)
     if (task) setEditor((old) => old ?? { type: 'detail', task })
   }, [linkedTask, selected, !!data])
+  const projectIds = useMemo(() => data?.projects.map((p) => p.id) ?? [], [data])
   const canCreate = data?.projects.some((p) => p.owned && editable(p)) ?? false
   const open = (key: Tab) => {
     select(key)
@@ -156,12 +170,13 @@ export default function ProjectsPage() {
       open('mine')
       return
     }
+    document.getElementById('admin-main')?.scrollTo({ top: 0 })
     window.location.hash = 'projects' + (id ? '/' + id : '')
   }
   const props = { refresh, edit, complete, pending, go }
   const current = editor?.type === 'detail' ? taskRows(data?.projects ?? []).find((t) => t.id === editor.task.id) : undefined
   return (
-    <>
+    <WorkspaceProjectIds.Provider value={projectIds}>
       <h1 className="sr-only">项目管理</h1>
       <WorkspaceTabs value={tab} onValueChange={(value) => open(value as Tab)} className="min-w-0 gap-5">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b pb-1">
@@ -211,13 +226,24 @@ export default function ProjectsPage() {
                   }
                 />
               ) : tab === 'overview' ? (
-                <Home data={data} {...props} />
+                <Home selected={selected} data={data} {...props} />
               ) : tab === 'projects' ? (
                 <Projects selected={selected} data={data} {...props} />
               ) : tab === 'calendar' ? (
-                <ProjectCalendar projects={data.projects.filter(editable)} go={go} edit={edit} refresh={refresh} />
+                <ProjectCalendar
+                  key={selected}
+                  day={calendarDay}
+                  focusDue={!!calendarDay && !selected.startsWith('full-')}
+                  projects={(calendarDay && scope
+                    ? portfolio(data.projects, scope).items.map((row) => row.project)
+                    : data.projects
+                  ).filter(editable)}
+                  scope={calendarDay ? scope : undefined}
+                  {...props}
+                />
               ) : (
                 <TaskGrid
+                  go={go}
                   username={data.me.username}
                   rows={rows}
                   edit={edit}
@@ -246,6 +272,6 @@ export default function ProjectsPage() {
           }}
         />
       )}
-    </>
+    </WorkspaceProjectIds.Provider>
   )
 }

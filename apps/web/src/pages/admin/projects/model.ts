@@ -15,7 +15,7 @@ export type Tab = (typeof tabs)[number]
 export type Row = ProjectTask & { project: Project }
 export type Editor =
   | { type: 'project'; project?: Project }
-  | { type: 'task'; project?: Project; task?: Row; day?: string }
+  | { type: 'task'; project?: Project; task?: Row; day?: string; milestone?: boolean }
   | { type: 'detail'; task: Row }
 
 export function taskRows(projects: Project[], mine = false): Row[] {
@@ -30,8 +30,12 @@ export function taskMatches(row: Row, filter: string, today: string) {
       return true
     case '待办':
       return row.progress < 100
-    case '受阻':
-      return !!row.blockedAt
+    case '今天截止':
+      return row.progress < 100 && row.due === today
+    case '待排期':
+      return row.progress < 100 && !row.due
+    case '里程碑':
+      return row.progress < 100 && !!row.milestone
     case '已逾期':
       return late(row, today)
     default:
@@ -42,7 +46,7 @@ export const taskDate = (row: ProjectTask) => row.due || (row.progress === 100 ?
 export const parentTitle = (row: Row) => (row.parent ? row.project.tasks.find((t) => t.id === row.parent)?.title : undefined)
 export const dateKey = (date: Date | number) => format(date, 'yyyy-MM-dd')
 export const status = (task: ProjectTask) =>
-  task.progress === 100 ? '已完成' : task.ongoing || task.progress ? '进行中' : '待开始'
+  task.progress === 100 ? '已完成' : task.blockedAt ? '受阻' : task.ongoing || task.progress ? '进行中' : '待开始'
 export const late = (task: ProjectTask, today: string) => task.progress < 100 && !!task.due && task.due < today
 
 // The calendar and Gantt use exclusive ends. Dates entered by members include the due day.
@@ -95,8 +99,8 @@ export function performance(rows: Row[], period: Period, now: Date) {
     }
     const due = point(row.due)
     if (due && row.due <= today) due.due++
-    if (late(row, today) && due) due.late++
-    if ((row.ongoing || row.progress > 0) && row.progress < 100 && added) added.active++
+    if (editable(row.project) && late(row, today) && due) due.late++
+    if (editable(row.project) && status(row) === '进行中' && added) added.active++
     if (row.completedAt !== null) {
       const day = projectDay(new Date(row.completedAt))
       const completed = point(day)
@@ -122,8 +126,8 @@ export function performance(rows: Row[], period: Period, now: Date) {
     added: sum('added'),
     onTime: sum('onTime'),
     due: sum('due'),
-    active: rows.filter((t) => (t.ongoing || t.progress > 0) && t.progress < 100).length,
-    late: rows.filter((t) => late(t, today)).length,
+    active: rows.filter((t) => editable(t.project) && status(t) === '进行中').length,
+    late: rows.filter((t) => editable(t.project) && late(t, today)).length,
   }
 }
 
@@ -141,7 +145,8 @@ export function scheduleChange(row: Row, change: { start: Date; end: Date; resou
     return null
   const start = dateKey(change.start)
   const due = dateKey(addDays(change.end, -1))
-  if (start > due || start < '1900-01-01' || due.length !== 10 || (start === (row.start || row.due) && due === row.due)) return null
+  if (start > due || start < '1900-01-01' || due.length !== 10 || (start === (row.start || row.due) && due === row.due))
+    return null
   return {
     start: !row.start && start === due ? '' : start,
     due,
@@ -156,4 +161,5 @@ export function scheduleChange(row: Row, change: { start: Date; end: Date; resou
 export { editable, projectDay }
 export { phaseNames, summarize } from '../../../../../smbot/src/admin/project-contract'
 export type { ProjectEvent, ProjectFile } from '../../../../../smbot/src/admin/project-contract'
-export const dueOrder = (a: Row, b: Row) => (a.due || '~').localeCompare(b.due || '~') || a.title.localeCompare(b.title)
+export const dueOrder = (a: Row, b: Row) =>
+  Number(!a.due) - Number(!b.due) || a.due.localeCompare(b.due) || a.title.localeCompare(b.title)

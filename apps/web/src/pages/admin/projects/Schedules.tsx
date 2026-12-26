@@ -1,10 +1,13 @@
 import { AccountAvatar } from '@/components/account-avatar'
+import { scopeFromKey } from './portfolio'
+import { dueOn } from './agenda'
+import { timelineData, WorkspaceProjectIds, colorSlots } from './timeline'
 import { projectRequest } from './request'
 import { addDays, parseISO } from 'date-fns'
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { EmptyState } from '@/components/layout'
 import { zhCN } from 'date-fns/locale/zh-CN'
-import { Check, ChevronDown, Columns3, FolderPlus, ListChecks, Plus, Users } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Columns3, FolderPlus, ListChecks, Plus, Users } from 'lucide-react'
 import { Gantt, type GanttColumn } from '@/components/reui/gantt/gantt'
 import { GANTT_COLORS } from '@/components/reui/gantt/gantt-bar'
 import {
@@ -28,7 +31,8 @@ import {
 } from '@/components/reui/event-calendar/event-calendar-nav'
 import { AvatarGroup, AvatarGroupCount } from '@/components/ui/avatar'
 import { Badge } from '@/components/reui/badge'
-import { Frame, FramePanel } from '@/components/reui/frame'
+import { Frame, FramePanel, FrameHeader, FrameTitle } from '@/components/reui/frame'
+import { TaskLine } from './TaskLine'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -49,6 +53,9 @@ import {
   root,
   schedule,
   scheduleChange,
+  projectDay,
+  taskDate,
+  late,
   status,
   taskRows,
   type Editor,
@@ -103,8 +110,12 @@ const calendarText = {
   formats: { ...formats, monthDayHeader: 'EEE', moreDayHeader: 'M 月 d 日', monthCellAriaLabel: 'yyyy 年 M 月 d 日' },
 }
 
-function color(project: Project) {
-  return GANTT_COLORS[parseInt(project.id.slice(0, 4), 16) % GANTT_COLORS.length].value
+function useProjectColor() {
+  const ids = useContext(WorkspaceProjectIds)
+  return useMemo(() => {
+    const slots = colorSlots(ids, GANTT_COLORS.length)
+    return (project: Project) => GANTT_COLORS[slots.get(project.id) ?? 0].value
+  }, [ids])
 }
 function useScheduleUpdate(refresh: Props['refresh']) {
   const [busy, setBusy] = useState(false)
@@ -132,10 +143,10 @@ function useScheduleUpdate(refresh: Props['refresh']) {
   }
 }
 
-function scheduledTask(row: Row) {
+function scheduledTask(row: Row, projectColor: string) {
   const baseline = row.originalDue ? parseISO(row.originalDue) : undefined
   return {
-    ...schedule(row, color(row.project)),
+    ...schedule(row, projectColor),
     baselineStart: baseline,
     baselineEnd: baseline,
     readOnly: !editable(row.project) || !row.project.owned || !row.assignee.username,
@@ -143,59 +154,49 @@ function scheduledTask(row: Row) {
 }
 
 const size = 'h-[calc(100dvh-11.5rem)] min-h-[480px]'
-export function ProjectTimeline({ projects, edit, refresh }: Props) {
+export function ProjectTimeline({
+  projects,
+  edit,
+  refresh,
+  personal,
+  go,
+}: Props & { personal?: Row[]; go?: (id: string) => void }) {
   const update = useScheduleUpdate(refresh)
-  const [hidden, setHidden] = useState(['priority'])
+  const color = useProjectColor()
+  const [hidden, setHidden] = useState(personal ? ['priority', 'assignee'] : ['priority'])
   const [assignee, setAssignee] = useState('')
   const people = useMemo(() => new Map(taskRows(projects).map((t) => [t.assignee.username, t.assignee])), [projects])
   const person = people.has(assignee) ? assignee : ''
   const avatars = [...people].filter(([id]) => id && (!person || person === id))
   const mobile = useIsMobile()
-  const { index, resources, events } = useMemo(() => {
-    const filtered = !person
-      ? projects
-      : projects
-          .map((p) => {
-            const tasks = p.tasks.filter((t) => !t.group && !t.cancelled && t.assignee.username === person)
-            const parents = new Set(tasks.map((t) => t.parent))
-            return { ...p, tasks: [...tasks, ...p.tasks.filter((t) => parents.has(t.id))] }
-          })
-          .filter((p) => p.tasks.length)
-    const rows = taskRows(filtered)
-    return {
-      index: new Map(rows.map((t) => [t.id, t])),
-      resources: filtered.map((p) => {
-        const item = (t: Project['tasks'][number]) => ({ id: t.id, title: (t.milestone ? '◆ ' : '') + t.title })
-        const list = p.tasks.filter((t) => !t.cancelled)
-        return {
-          id: p.id,
-          title: p.name,
-          children: list
-            .filter((t) => !t.parent)
-            .map((t) => (t.group ? { ...item(t), children: list.filter((c) => c.parent === t.id).map(item) } : item(t))),
-        }
-      }),
-      events: rows.filter((t) => t.due).map(scheduledTask),
-    }
-  }, [projects, person])
+  const { index, resources, events, rates } = useMemo(() => {
+    const selection = personal ?? (person ? taskRows(projects).filter((t) => t.assignee.username === person) : undefined)
+    const data = timelineData(projects, selection && new Set(selection.map((t) => t.id)))
+    return { ...data, events: data.rows.filter((t) => t.due).map((t) => scheduledTask(t, color(t.project))) }
+  }, [projects, person, personal, color])
+  const today = projectDay()
   const columns: GanttColumn[] = [
     {
       id: 'status',
       title: '状态',
-      width: 88,
+      width: 110,
       render: ({ resource }) => {
         const row = index.get(resource.id)
-        return (
-          row && (
-            <Badge
-              radius="full"
-              variant={
-                row.progress === 100 ? 'success-light' : row.blockedAt ? 'warning-light' : row.ongoing ? 'info-light' : 'outline'
-              }
-            >
-              {row.blockedAt ? '受阻' : status(row)}
-            </Badge>
+        if (!row) {
+          const rate = rates.get(resource.id)
+          return (
+            rate != null && (
+              <span className="text-xs tabular-nums" title="全部有效任务的完成率">
+                完成 {rate}%
+              </span>
+            )
           )
+        }
+        return (
+          <Badge variant={row.blockedAt ? 'warning-light' : 'outline'}>
+            {status(row)}
+            {row.progress > 0 && row.progress < 100 ? ' ' + row.progress + '%' : ''}
+          </Badge>
         )
       },
     },
@@ -227,20 +228,29 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
       title: '截止日期',
       width: 94,
       render: ({ resource }) => {
-        const due = index.get(resource.id)?.due
-        return due && <span title={due}>{due.slice(5)}</span>
+        const row = index.get(resource.id)
+        if (!row) return null
+        if (editable(row.project) && late(row, today))
+          return (
+            <Badge variant="destructive-light" title={row.due}>
+              逾期 {row.due.slice(5)}
+            </Badge>
+          )
+        return <span title={taskDate(row)}>{row.due ? row.due.slice(5) : taskDate(row)}</span>
       },
     },
   ]
   const visibleColumns = columns.filter((c) => !hidden.includes(c.id))
   const owned = projects.find((p) => p.owned && editable(p))
   return (
-    <Frame spacing="sm" dense>
+    <Frame spacing="sm" dense className="min-w-0">
       <Gantt<Row>
         key={String(mobile)}
         resources={resources}
         events={events}
         defaultScale="month"
+        defaultDate={parseISO(today)}
+        getSummaryProgress={({ resource }) => rates.get(resource.id) ?? null}
         locale={zhCN}
         i18n={ganttText}
         className={size}
@@ -285,7 +295,39 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
               </Button>
             )
           const p = projects.find((item) => item.id === resource.id)
-          if (!p) return <span className="truncate">{resource.title}</span>
+          if (!p)
+            return (
+              <span className="truncate" title={resource.title}>
+                {resource.title}
+              </span>
+            )
+          if (go)
+            return (
+              <div className="flex min-w-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="min-w-0 shrink"
+                  title={p.name}
+                  onClick={() => go(p.id)}
+                >
+                  <ListChecks />
+                  <span className="truncate">{p.name}</span>
+                </Button>
+                {!personal && p.owned && editable(p) && (
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={'在' + p.name + '新建任务'}
+                    onClick={() => edit({ type: 'task', project: p })}
+                  >
+                    <Plus />
+                  </Button>
+                )}
+              </div>
+            )
           return (
             <div className="flex min-w-0 flex-1 items-center gap-1">
               {p.owned && editable(p) ? (
@@ -327,38 +369,40 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
           <GanttNavNext />
           <GanttTitle />
           <div className="grow" />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" variant="outline" aria-label="筛选负责人" title={people.get(person)?.name || '筛选负责人'}>
-                {avatars.length ? (
-                  <AvatarGroup>
-                    {avatars.slice(0, 4).map(([id, member]) => (
-                      <AccountAvatar size="sm" key={id} name={member.name} avatarRef={member.avatarRef} title={member.name} />
-                    ))}
-                    {avatars.length > 4 && <AvatarGroupCount>+{avatars.length - 4}</AvatarGroupCount>}
-                  </AvatarGroup>
-                ) : (
-                  <Users />
+          {!personal && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="outline" aria-label="筛选负责人" title={people.get(person)?.name || '筛选负责人'}>
+                  {avatars.length ? (
+                    <AvatarGroup>
+                      {avatars.slice(0, 4).map(([id, member]) => (
+                        <AccountAvatar size="sm" key={id} name={member.name} avatarRef={member.avatarRef} title={member.name} />
+                      ))}
+                      {avatars.length > 4 && <AvatarGroupCount>+{avatars.length - 4}</AvatarGroupCount>}
+                    </AvatarGroup>
+                  ) : (
+                    <Users />
+                  )}
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={() => setAssignee('')}>全部负责人{!person && <Check />}</DropdownMenuItem>
+                {[...people].map(
+                  ([id, member]) =>
+                    id && (
+                      <DropdownMenuItem key={id} onSelect={() => setAssignee(id)}>
+                        <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
+                        <span className="truncate">
+                          {member.name} · {id}
+                        </span>
+                        {id === person && <Check />}
+                      </DropdownMenuItem>
+                    ),
                 )}
-                <ChevronDown />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onSelect={() => setAssignee('')}>全部负责人{!person && <Check />}</DropdownMenuItem>
-              {[...people].map(
-                ([id, member]) =>
-                  id && (
-                    <DropdownMenuItem key={id} onSelect={() => setAssignee(id)}>
-                      <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
-                      <span className="truncate">
-                        {member.name} · {id}
-                      </span>
-                      {id === person && <Check />}
-                    </DropdownMenuItem>
-                  ),
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="icon-sm" aria-label="显示列">
@@ -379,32 +423,33 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          {owned ? (
-            <div className="flex items-center gap-1">
-              <Button type="button" onClick={() => edit({ type: 'task', project: owned })}>
-                <Plus />
-                新建任务
+          {!personal &&
+            (owned ? (
+              <div className="flex items-center gap-1">
+                <Button type="button" onClick={() => edit({ type: 'task', project: owned })}>
+                  <Plus />
+                  新建任务
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="icon" aria-label="更多新建选项">
+                      <ChevronDown />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => edit({ type: 'project' })}>
+                      <FolderPlus />
+                      新建项目
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            ) : (
+              <Button type="button" size="sm" onClick={() => edit({ type: 'project' })}>
+                <FolderPlus />
+                新建项目
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button type="button" size="icon" aria-label="更多新建选项">
-                    <ChevronDown />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => edit({ type: 'project' })}>
-                    <FolderPlus />
-                    新建项目
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          ) : (
-            <Button type="button" size="sm" onClick={() => edit({ type: 'project' })}>
-              <FolderPlus />
-              新建项目
-            </Button>
-          )}
+            ))}
         </GanttNav>
         <FramePanel className="flex flex-1 flex-col p-0">
           <GanttView />
@@ -414,21 +459,96 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
   )
 }
 
-export function ProjectCalendar({ projects, edit, refresh, go }: Props & { go: (id: string) => void }) {
+export function ProjectCalendar({
+  projects,
+  edit,
+  refresh,
+  go,
+  complete,
+  pending,
+  day,
+  focusDue,
+  scope,
+}: Props & {
+  go: (id: string) => void
+  complete: (row: Row) => void
+  pending: boolean
+  day?: string
+  focusDue: boolean
+  scope?: string
+}) {
   const update = useScheduleUpdate(refresh)
+  const color = useProjectColor()
   const mobile = useIsMobile()
   const [hidden, setHidden] = useState<string[]>([])
   const visible = useMemo(() => projects.filter((p) => !hidden.includes(p.id)), [projects, hidden])
   const owned = visible.find((p) => p.owned)
   const [only, setOnly] = useState(false)
+  const [openOnly, setOpenOnly] = useState(false)
+  const [showUnscheduled, setShowUnscheduled] = useState(false)
   const [who, setWho] = useState('')
-  const people = new Map(taskRows(visible).map((t) => [t.assignee.username, t.assignee]))
+  const rows = taskRows(visible)
+  const people = new Map(rows.map((t) => [t.assignee.username, t.assignee]))
   const person = people.has(who) ? who : ''
-  const events = taskRows(visible)
-    .filter((t) => t.due && (!only || t.milestone) && (!person || person === t.assignee.username))
-    .map(scheduledTask)
+  const matching = rows.filter(
+    (t) => (!only || t.milestone) && (!person || person === t.assignee.username) && (!openOnly || t.progress < 100),
+  )
+  if (day && focusDue) {
+    const suffix = scope ? '~' + scope : ''
+    const due = dueOn(matching, day)
+    const date = parseISO(day)
+    return (
+      <Frame spacing="sm" dense className="min-w-0">
+        <FrameHeader className="flex flex-row flex-wrap items-center gap-2">
+          <Button asChild size="icon-sm" variant="ghost">
+            <a href={'#calendar/' + dateKey(addDays(date, -1)) + suffix} aria-label="前一天">
+              <ChevronLeft />
+            </a>
+          </Button>
+          <FrameTitle>
+            {day} 截止 · {due.length} 项待办
+          </FrameTitle>
+          <Button asChild size="icon-sm" variant="ghost">
+            <a href={'#calendar/' + dateKey(addDays(date, 1)) + suffix} aria-label="后一天">
+              <ChevronRight />
+            </a>
+          </Button>
+          {scope && (
+            <Button asChild variant="outline" size="xs">
+              <a href={'#overview/' + scope}>{scopeFromKey(scope).title}</a>
+            </Button>
+          )}
+          <div className="grow" />
+          <Button asChild size="sm" variant="outline">
+            <a href={'#calendar/full-' + day}>查看完整日历</a>
+          </Button>
+          {owned && (
+            <Button size="sm" type="button" onClick={() => edit({ type: 'task', project: owned, day })}>
+              <Plus />
+              新建任务
+            </Button>
+          )}
+        </FrameHeader>
+        <FramePanel className="flex min-w-0 flex-col gap-3">
+          {due.length ? (
+            due.map((row) => <TaskLine hideDue key={row.id} row={row} pending={pending} complete={complete} edit={edit} />)
+          ) : (
+            <EmptyState title="当天没有待办截止" />
+          )}
+        </FramePanel>
+      </Frame>
+    )
+  }
+  const unscheduled = matching.filter((t) => !t.due && t.progress < 100)
+  const events = matching
+    .filter((t) => t.due)
+    .map((t) => {
+      const event = scheduledTask(t, color(t.project))
+      const flag = t.progress === 100 ? '已完成 · ' : t.blockedAt ? '受阻 · ' : late(t, projectDay()) ? '已逾期 · ' : ''
+      return { ...event, title: flag + event.title }
+    })
   const targets = visible
-    .filter((p) => p.target && !only && !person)
+    .filter((p) => p.target && !only && !person && !openOnly)
     .map((p) => ({
       id: 'target-' + p.id,
       title: '目标日 · ' + p.name,
@@ -439,19 +559,34 @@ export function ProjectCalendar({ projects, edit, refresh, go }: Props & { go: (
       color: color(p),
     }))
   const create = (date?: Date) => {
-    if (owned) edit({ type: 'task', project: owned, day: date && dateKey(date) })
+    if (owned) edit({ type: 'task', project: owned, day: date && dateKey(date), milestone: only })
   }
   return (
-    <Frame spacing="sm" dense>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant={only ? 'secondary' : 'outline'} aria-pressed={only} onClick={() => setOnly(!only)}>
-          只看里程碑
+    <Frame spacing="sm" dense className="min-w-0">
+      <FrameHeader className="flex flex-row flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant={openOnly ? 'secondary' : 'outline'}
+          aria-pressed={openOnly}
+          onClick={() => setOpenOnly(!openOnly)}
+        >
+          {openOnly && <Check />}只看待办
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={only ? 'secondary' : 'outline'}
+          aria-pressed={only}
+          onClick={() => setOnly(!only)}
+        >
+          {only && <Check />}只看里程碑
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="outline">
+            <Button type="button" size="sm" variant="outline" className="max-w-full">
               <Users />
-              {people.get(person)?.name || '全部负责人'}
+              <span className="truncate">{people.get(person)?.name || '全部负责人'}</span>
               <ChevronDown />
             </Button>
           </DropdownMenuTrigger>
@@ -468,12 +603,78 @@ export function ProjectCalendar({ projects, edit, refresh, go }: Props & { go: (
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
+        {unscheduled.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-expanded={showUnscheduled}
+            onClick={() => setShowUnscheduled(!showUnscheduled)}
+          >
+            待排期 · {unscheduled.length}
+            <ChevronDown />
+          </Button>
+        )}
+        {(only || openOnly || person || visible.length !== projects.length) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setOnly(false)
+              setOpenOnly(false)
+              setWho('')
+              setHidden([])
+            }}
+          >
+            清除筛选
+          </Button>
+        )}
+      </FrameHeader>
+      {showUnscheduled && unscheduled.length > 0 && (
+        <FramePanel className="flex min-w-0 flex-col gap-3">
+          {unscheduled.map((row) => (
+            <TaskLine key={row.id} row={row} pending={pending} complete={complete} edit={edit}>
+              {row.project.owned && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => edit({ type: 'task', project: row.project, task: row })}
+                >
+                  安排日期
+                </Button>
+              )}
+            </TaskLine>
+          ))}
+        </FramePanel>
+      )}
       <EventCalendar<Row>
         events={[...events, ...targets]}
         locale={zhCN}
         i18n={calendarText}
+        scrollbars={mobile ? 'native' : 'custom'}
+        renderAgendaEvent={({ occurrence: { event }, segment }) => {
+          const row = event.data
+          return (
+            <>
+              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
+              <span className="min-w-0 truncate">{event.title}</span>
+              {row && (
+                <>
+                  <span className="hidden min-w-0 truncate text-muted-foreground sm:inline">
+                    {row.project.name} · {row.assignee.name}
+                  </span>
+                  <span className="ms-auto shrink-0 text-xs text-muted-foreground">
+                    {segment.isEnd ? '截止' : row.due.slice(5) + ' 截止'}
+                  </span>
+                </>
+              )}
+            </>
+          )
+        }}
         key={String(mobile)}
+        defaultDate={parseISO(day || projectDay())}
         defaultView={mobile ? 'agenda' : 'month'}
         views={['month', 'week', 'day', 'agenda']}
         weekStartsOn={1}

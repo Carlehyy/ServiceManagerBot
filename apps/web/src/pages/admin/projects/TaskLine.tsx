@@ -11,11 +11,12 @@ type Props = {
   complete: (row: Row) => void
   pending: boolean
   inProject?: boolean
+  hideDue?: boolean
   children?: React.ReactNode
 }
 
 // A task can appear in the project, the personal list or the coordination queue.
-export function TaskLine({ row, edit, complete, pending, inProject, children }: Props) {
+export function TaskLine({ row, edit, complete, pending, inProject, hideDue, children }: Props) {
   const today = projectDay()
   const done = row.progress === 100
   const date =
@@ -52,13 +53,15 @@ export function TaskLine({ row, edit, complete, pending, inProject, children }: 
             <span className={done ? 'truncate text-muted-foreground line-through' : 'truncate'}>{row.title}</span>
           </Button>
           {row.blockedAt && <Badge variant="warning-light">受阻</Badge>}
-          {late(row, today) && <Badge variant="destructive-light">已逾期</Badge>}
+          {editable(row.project) && late(row, today) && (
+            <Badge variant={row.blockedAt ? 'outline' : 'destructive-light'}>已逾期</Badge>
+          )}
           {done ? (
-            <Badge variant="success-light">已完成</Badge>
+            <Badge variant="outline">已完成</Badge>
           ) : row.progress > 0 ? (
             <span className="text-xs tabular-nums">{row.progress}%</span>
           ) : row.ongoing && !row.blockedAt ? (
-            <Badge variant="info-light">{status(row)}</Badge>
+            <Badge variant="outline">{status(row)}</Badge>
           ) : null}
           {!inProject && row.project.phase && !editable(row.project) && (
             <Badge variant="secondary">{phaseNames[row.project.phase]}</Badge>
@@ -67,7 +70,7 @@ export function TaskLine({ row, edit, complete, pending, inProject, children }: 
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {!inProject && <span className="truncate" title={context}>{context}</span>}
           {(inProject || !row.mine) && <Person member={row.assignee} />}
-          <span>{date}</span>
+          {(!hideDue || done) && <span>{date}</span>}
         </div>
         {row.reason && <span className="line-clamp-2 wrap-anywhere text-sm">{row.reason}</span>}
       </div>
