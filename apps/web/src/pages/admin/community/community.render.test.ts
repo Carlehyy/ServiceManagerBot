@@ -133,6 +133,16 @@ describe('开放社区标签页', () => {
     expect(html('#best-practices/nonsense')).toContain('分享案例')
   })
 
+  it('各列表固定三个导航入口与分享按钮，访问资料库时保留返回全部实践的入口', () => {
+    for (const suffix of ['', '/saved', '/mine', '/materials']) {
+      const out=html('#best-practices'+suffix)
+      const nav=out.match(/<nav aria-label="帖子范围"[^>]*>(.*?)<\/nav>/)?.[1] ?? ''
+      expect([...nav.matchAll(/aria-label="([^"]+)"/g)].map(m=>m[1])).toEqual(['全部实践','我的收藏','我的创作','分享案例'])
+      if(suffix==='/materials')expect(out).toContain('搜索资料')
+      else expect(nav.match(/aria-current="page"/g)).toHaveLength(1)
+    }
+  })
+
   it('锚点为空或不是登记过的标签时回落到热点话题', () => {
     for (const hash of ['', '#nonsense', '#schedule', '#feedback']) {
       const out = html(hash)

@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Cover, Files, column, row, meta, line } from './PracticeElements'
 import { postErrorMessage } from './postFormat'
-import { topics, type PostExtras } from './postsApi'
+import { coverNames, type PostExtras } from './postsApi'
 import { POST_MEDIA_LIMITS, uploadMedia } from './postUpload'
 
 const accept = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.md,.csv,.txt,.jpg,.jpeg,.png,.webp,.zip'
@@ -221,7 +221,7 @@ export function PracticeUploads({
           {tasks('image')}
           <Cover value={s.cover} />
           <div className="grid grid-cols-4 gap-2">
-            {topics.slice(0, 4).map((name, i) => (
+            {coverNames.map((name, i) => (
               <a
                 href="#practice-cover"
                 key={name}

@@ -36,6 +36,7 @@ import {
   type PostDoc,
 } from "./post-doc.js"
 
+import type { Material, MaterialSort, MaterialFilter } from "./community-materials.js"
 import { extraIds, weekStart, storedExtras, type PostExtras } from "./community-extras.js"
 
 export type UploadKind = MediaKind | "attachment"
@@ -45,7 +46,27 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
 /** 结构版本：改表结构时加一，并在构造里写升级步骤。 */
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
+
+const MIGRATION_V4 = `
+CREATE TABLE community_materials (
+  post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+  media_id TEXT NOT NULL REFERENCES community_media(id) ON DELETE CASCADE,
+  downloads INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  featured INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(post_id, media_id)
+);
+CREATE INDEX idx_community_materials_media ON community_materials(media_id);
+`
+
+// 一律从发布版附件展开。草稿、下线案例和已替换的附件不能被推荐或由管理员操作。
+const PUBLIC_FILES = `community_posts p
+  JOIN json_each(p.published_extras,'$.attachments') a ON p.published_doc IS NOT NULL
+  JOIN community_media m ON m.id=json_extract(a.value,'$.id') AND m.owner_id=p.owner_id AND m.kind='attachment'
+  LEFT JOIN community_materials c ON c.post_id=p.id AND c.media_id=m.id`
+
 
 const MIGRATION_V3 = `
 ALTER TABLE community_comments ADD COLUMN reply_to INTEGER;
@@ -530,7 +551,7 @@ export class CommunityStore {
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
       if (version > SCHEMA_VERSION) throw new Error("优秀实践数据库版本高于当前服务支持版本")
       if (file && file !== ":memory:" && version > 0 && version < SCHEMA_VERSION) {
-        const folder=fs.mkdtempSync(file+".pre-v3-")
+        const folder=fs.mkdtempSync(file + ".pre-v" + SCHEMA_VERSION + "-")
         const pending=path.join(folder,"backup.tmp")
         this.db.prepare("VACUUM INTO ?").run(pending)
         fs.renameSync(pending,path.join(folder,"backup.db"))
@@ -542,6 +563,7 @@ export class CommunityStore {
           this.db.exec(MIGRATION_V3)
           this.db.prepare("INSERT INTO community_weekly VALUES(1,?,?,0)").run(JSON.stringify(DEFAULT_QUESTIONS), weekStart(this.now()))
         }
+        if (version < 4) this.db.exec(MIGRATION_V4)
         this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       })
     } catch (error) {
@@ -781,17 +803,64 @@ export class CommunityStore {
     }))
   }
 
-  recordDownload(postId:string,mediaId:string) {
-    this.write(()=>this.db.prepare(`UPDATE community_posts SET downloads=downloads+1 WHERE id=? AND published_doc IS NOT NULL
-      AND EXISTS(SELECT 1 FROM json_each(published_extras,'$.attachments') WHERE json_extract(value,'$.id')=?)`).run(postId,mediaId))
+  recordDownload(postId: string, mediaId: string) {
+    this.write(() => this.transaction(() => {
+      const updated = this.db.prepare(`UPDATE community_posts SET downloads=downloads+1 WHERE id=? AND published_doc IS NOT NULL
+        AND EXISTS(SELECT 1 FROM json_each(published_extras,'$.attachments') WHERE json_extract(value,'$.id')=?)`).run(postId, mediaId)
+      if (updated.changes) this.db.prepare(`INSERT INTO community_materials(post_id,media_id,downloads) VALUES(?,?,1)
+        ON CONFLICT(post_id,media_id) DO UPDATE SET downloads=downloads+1`).run(postId, mediaId)
+    }))
+  }
+
+  curateMaterial(postId: string, mediaId: string, revision: number, featured: boolean, pinned: boolean) {
+    return this.write(() => this.transaction(() => {
+      const current = this.db.prepare(`SELECT COALESCE(c.revision,0) AS revision FROM ${PUBLIC_FILES}
+        WHERE p.id=? AND m.id=?`).get(postId, mediaId)
+      if (!current) return "missing"
+      if (revision !== current.revision) return "conflict"
+      this.db.prepare(`INSERT INTO community_materials(post_id,media_id,featured,pinned,revision) VALUES(?,?,?,?,1)
+        ON CONFLICT(post_id,media_id) DO UPDATE SET featured=excluded.featured, pinned=excluded.pinned, revision=revision+1`)
+        .run(postId, mediaId, Number(featured), Number(pinned))
+      return "saved"
+    }))
+  }
+
+  materials(paging: Paging, keyword = "", sort: MaterialSort = "recommended", filter: MaterialFilter = "all") {
+    return this.read(() => {
+      const where = [
+        filter === "featured" ? "c.featured=1" : filter === "pinned" ? "c.pinned=1" : "1",
+        keyword ? "(m.name LIKE ? ESCAPE '\\' OR p.published_title LIKE ? ESCAPE '\\' OR p.owner_display_name LIKE ? ESCAPE '\\')" : "1",
+      ].join(" AND ")
+      const params = keyword ? Array(3).fill(likePattern(keyword)) : []
+      const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${PUBLIC_FILES} WHERE ${where}`).get(...params)!.n)
+      return { total, items: this.rankedFiles(paging, where, params, sort) }
+    })
+  }
+
+  private rankedFiles(paging: Paging, where: string, params: string[], sort: MaterialSort): Material[] {
+    // 每个附件独立计下载，共享来源案例的收藏数。置顶与精选只干预综合推荐。
+    const order = sort === "recommended" ? "pinned DESC, featured DESC, (downloads + 2*saves) DESC, "
+      : sort === "downloads" ? "downloads DESC, " : ""
+    const rows = this.db.prepare(`SELECT * FROM (
+      SELECT p.id, p.published_title, p.owner_display_name, p.published_at, p.rowid AS sequence,
+        m.id AS media_id, m.name, m.size, a.key AS position,
+        COALESCE(c.downloads,0) AS downloads, COALESCE(c.pinned,0) AS pinned,
+        COALESCE(c.featured,0) AS featured, COALESCE(c.revision,0) AS revision,
+        (SELECT COUNT(*) FROM community_reactions r WHERE r.post_id=p.id AND r.kind='save') AS saves
+      FROM ${PUBLIC_FILES} WHERE ${where}
+    ) ORDER BY ${order}published_at DESC, sequence DESC, position LIMIT ? OFFSET ?`)
+      .all(...params, paging.pageSize, (paging.page - 1) * paging.pageSize)
+    return rows.map(row => ({
+      postId: String(row.id), title: String(row.published_title), author: String(row.owner_display_name),
+      file: { id: String(row.media_id), name: String(row.name), size: Number(row.size) },
+      downloads: Number(row.downloads), saves: Number(row.saves), featured: row.featured === 1,
+      pinned: row.pinned === 1, revision: Number(row.revision),
+    }))
   }
 
   highlights() {
     return this.read(() => {
-      const files = this.db.prepare(`SELECT id, published_extras FROM community_posts
-        WHERE published_doc IS NOT NULL AND json_array_length(published_extras,'$.attachments')>0
-        ORDER BY published_at DESC, rowid DESC LIMIT 3`).all()
-        .map(row => ({ postId: row.id, file: storedExtras(row.published_extras)!.attachments[0] }))
+      const files = this.rankedFiles({page: 1, pageSize: 3}, "1", [], "recommended")
       const authors = this.db.prepare(`SELECT owner_id AS ownerId, owner_display_name AS name, COUNT(*) AS count
         FROM community_posts WHERE published_doc IS NOT NULL GROUP BY owner_id ORDER BY count DESC, MAX(published_at) DESC LIMIT 5`).all()
       const participants = this.db.prepare(`SELECT COUNT(DISTINCT owner_id) AS n FROM community_posts

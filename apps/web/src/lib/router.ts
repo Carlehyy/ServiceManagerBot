@@ -40,6 +40,7 @@ export const USER_MANAGEMENT_TABS = [
   ['/admin/team/login', '登录页面'],
   ['/admin/team/map', '作战地图'],
   ['/admin/team/practices', '实践话题'],
+  ['/admin/team/materials', '实用资料'],
 ] as const
 
 export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]

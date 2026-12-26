@@ -43,7 +43,7 @@ export const TAB_PANEL_REVEAL = [
 export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
   const practice = useBestPracticesRoute()
-  const directory = tab === 'hot-topics' || ['list', 'mine', 'saved'].includes(practice.view)
+  const directory = tab === 'hot-topics' || ['list', 'mine', 'saved', 'materials'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
   const [switched, setSwitched] = useState(false)

@@ -543,7 +543,7 @@ describe("落盘、持久化与损坏", () => {
     old.updatePost(id, ALICE.id, { title: "未公开", doc: paragraph("新内容"), revision: 2 })
     old.close()
     const db = new DatabaseSync(file)
-    db.exec(`DROP TABLE community_weekly; ALTER TABLE community_posts DROP COLUMN downloads;
+    db.exec(`DROP TABLE community_materials; DROP TABLE community_weekly; ALTER TABLE community_posts DROP COLUMN downloads;
       DROP TABLE community_reactions; DROP TABLE community_comments;
       ALTER TABLE community_posts DROP COLUMN draft_extras;
       ALTER TABLE community_posts DROP COLUMN published_extras;
@@ -557,13 +557,46 @@ describe("落盘、持久化与损坏", () => {
       expect(upgraded.react(id, BOB.id, "like", true)?.likes).toBe(1)
       upgraded.close()
     }
-    const backups = readdirSync(path.dirname(file)).filter(name=>name.startsWith("legacy.db.pre-v3-"))
+    const backups = readdirSync(path.dirname(file)).filter(name=>name.startsWith("legacy.db.pre-v4-"))
     expect(backups).toHaveLength(1)
     const snapshot=new DatabaseSync(path.join(path.dirname(file),backups[0]!,"backup.db"),{readOnly:true})
     expect(snapshot.prepare("PRAGMA user_version").get()?.user_version).toBe(1)
     expect(snapshot.prepare("SELECT draft_title FROM community_posts").get()?.draft_title).toBe("未公开")
     snapshot.close()
     store.close()
+  })
+
+  it("从 v3 升级保留案例历史下载，不虚构附件分摊，重开后保留精选和置顶", () => {
+    setup().close()
+    const file = path.join(dir, "data", "v3.db")
+    const old = new CommunityStore(file, mediaDir)
+    const id = randomUUID()
+    mkdirSync(path.dirname(old.tempPath(id)), { recursive: true })
+    writeFileSync(old.tempPath(id), "abc")
+    const entry = { id, size: 3, name: "经验.txt" }
+    old.finishUpload({ ...entry, ownerId: ALICE.id, kind: "attachment", mime: "application/octet-stream" })
+    const saved = old.createPost(ALICE, {
+      title: "原案例",
+      doc: paragraph("内容"),
+      extras: { cover: 3, topic: "其他", weekly: false, summary: "", attachments: [entry] },
+    })
+    if (!saved.ok) throw new Error("create failed")
+    const postId = saved.post.id
+    old.publishPost(postId, ALICE.id, 1)
+    old.db.exec("DROP TABLE community_materials; UPDATE community_posts SET downloads=17; PRAGMA user_version=3")
+    old.close()
+    const migrated = new CommunityStore(file, mediaDir)
+    expect(migrated.highlights().files[0]).toMatchObject({ downloads: 0, file: entry })
+    expect(migrated.curateMaterial(postId, id, 0, true, true)).toBe("saved")
+    migrated.recordDownload(postId, id)
+    migrated.close()
+    const reopened = new CommunityStore(file, mediaDir)
+    expect(reopened.feed(ALICE.id, "mine", { page: 1, pageSize: 10 }).items[0]?.downloads).toBe(18)
+    expect(reopened.highlights().files[0]).toMatchObject({ downloads: 1, revision: 1, featured: true, pinned: true })
+    reopened.deletePost(postId, ALICE.id)
+    expect(reopened.db.prepare("SELECT * FROM community_materials").all()).toEqual([])
+    reopened.close()
+    expect(readdirSync(path.dirname(file)).filter((f) => f.startsWith("v3.db.pre-v4-"))).toHaveLength(1)
   })
 
   it("库版本高于当前服务时拒绝打开（fail closed）", () => {

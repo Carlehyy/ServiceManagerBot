@@ -4,6 +4,8 @@
  * 契约（UI API）：
  * - POST   /api/community/posts                              { title, doc, extras? } => { ok:true, post }
  * - GET    /api/community/posts?scope=all|mine|saved&status&keyword&topic&sort&weekly&page&pageSize => { ok:true, total, page, pageSize, items }
+ * - GET    /api/community/materials                        资料目录，按公开附件分页，支持 keyword、sort、filter
+ * - GET / PUT /api/admin/community/materials              仅管理员会话，设置 { postId, mediaId, revision, featured, pinned }
  * - GET    /api/community/posts/:id                          => { ok:true, post }（作者额外得到工作副本 draft）
  * - PUT    /api/community/posts/:id                          { title, doc, extras?, revision } => { ok:true, post }
  * - POST   /api/community/posts/:id/publish                  { revision } => { ok:true, post }
@@ -409,6 +411,49 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
       }catch(cause){return storeFailure(reply,cause,"周话题配置失败")}
     }
   })
+  for (const admin of [false, true]) {
+    const path = admin ? "/api/admin/community/materials" : "/api/community/materials"
+    app.get(path, { onRequest: noStore }, async (req, reply) => {
+      const user = admin ? sessionUser(req, reply) : platformUser(req, reply)
+      if (!user) return reply
+      if (admin && !isAdminUser(user)) return fail(reply, 403, "admin_required", "仅管理员可管理资料")
+      if (!store) return unavailable(reply)
+      const q = isRecord(req.query) ? req.query : {}
+      const paging = parsePagination(q)
+      const keyword = parseKeyword(q.keyword)
+      if (!paging.ok) return fail(reply, 400, paging.code, paging.error)
+      if (!keyword.ok) return fail(reply, 400, keyword.code, keyword.error)
+      const { sort = "recommended", filter = "all" } = q
+      if ((sort !== "recommended" && sort !== "downloads" && sort !== "latest") ||
+          (filter !== "all" && filter !== "featured" && filter !== "pinned") ||
+          !Number.isSafeInteger(paging.value.page * paging.value.pageSize))
+        return fail(reply, 400, "invalid_filter", "资料筛选条件无效")
+      try {
+        return { ok: true, ...paging.value, ...store.materials(paging.value, keyword.value, sort, filter) }
+      } catch (cause) { return storeFailure(reply, cause, "读取资料失败") }
+    })
+  }
+
+  app.put("/api/admin/community/materials", { onRequest: noStore, bodyLimit: 2048 }, async (req, reply) => {
+    const user = sessionUser(req, reply)
+    if (!user) return reply
+    if (!isAdminUser(user)) return fail(reply, 403, "admin_required", "仅管理员可管理资料")
+    if (!isSameOriginRequest(req)) return denyAccess(reply, "origin_rejected")
+    if (!store) return unavailable(reply)
+    const data = isRecord(req.body) ? req.body : {}
+    const { postId, mediaId, revision, featured, pinned } = data
+    if (typeof postId !== "string" || !POST_ID_RE.test(postId) || typeof mediaId !== "string" || !POST_ID_RE.test(mediaId) ||
+        typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
+        typeof featured !== "boolean" || typeof pinned !== "boolean" || Object.keys(data).length !== 5)
+      return fail(reply, 400, "invalid_request", "资料或操作无效")
+    try {
+      const result = store.curateMaterial(postId, mediaId, revision, featured, pinned)
+      if (result === "missing") return fail(reply, 404, "not_found", "该资料已不在发布列表中")
+      if (result === "conflict") return fail(reply, 409, "revision_conflict", "资料设置已更新，请刷新后重试")
+      return { ok: true }
+    } catch (cause) { return storeFailure(reply, cause, "资料设置未保存") }
+  })
+
   app.get("/api/community/weekly",{onRequest:noStore},async(req,reply)=>{
     if(!platformUser(req,reply))return reply
     if(!store)return unavailable(reply)

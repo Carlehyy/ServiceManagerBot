@@ -11,7 +11,6 @@ import {
   ArrowUpRight,
   Bookmark,
   Clock3,
-  Download,
   Flame,
   Grid2X2,
   LayoutList,
@@ -55,7 +54,8 @@ import {
 } from './postsApi'
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Category, Cover, Files, Portrait, Reactions, column, hover, line, meta, row } from './PracticeElements'
+import { MaterialSummary } from './MaterialsPage'
+import { Category, Cover, Portrait, Reactions, column, hover, line, meta, row } from './PracticeElements'
 
 export type PostListScope = 'all' | 'mine' | 'saved'
 const modes = [
@@ -94,19 +94,7 @@ function Aside({ data, filter, onWeekly }: { data?: Highlights; filter: (q: stri
           <span className={meta}>{data?.participants ? data.participants + ' 人参与' : '分享你的交接经验'}</span>
         </FramePanel>
       </Frame>
-      {!!data?.files.length && (
-        <Frame dense>
-          <FrameHeader>
-            <FrameTitle className={line}>
-              <Download className="size-4" />
-              实用资料
-            </FrameTitle>
-          </FrameHeader>
-          <FramePanel>
-            <Files files={data.files.map((item) => item.file)} source={data.files.map((item) => item.postId)} />
-          </FramePanel>
-        </Frame>
-      )}
+      <MaterialSummary files={data?.files} />
       {!!data?.authors.length && (
         <Frame dense>
           <FrameHeader>
