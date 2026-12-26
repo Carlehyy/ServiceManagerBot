@@ -25,6 +25,9 @@ import {
 import {
   blank,
   categories,
+  DEFAULT_CONTEXT,
+  DEFAULT_OUTPUT,
+  reasoning,
   kinds,
   presets,
   protocols,
@@ -114,7 +117,7 @@ export default function ModelsPage() {
     <div className="flex min-w-0 flex-col gap-6">
       <PageHead
         title="模型配置"
-        desc="配置仅本人可见，暂不影响助手和其他业务。"
+        desc="仅本人可见。修改对话模型后，请在超级助理设置中重新选择。"
         right={
           <Button type="button" variant="outline" disabled={pending || !data} onClick={refresh}>
             <RefreshCw data-icon="inline-start" />
@@ -218,12 +221,21 @@ export default function ModelsPage() {
                       {p.models.map((m) => (
                         <div key={m.slot + m.name} className="flex min-w-0 items-center gap-2">
                           <Badge variant="outline">{slotNames[m.slot]}</Badge>
-                          <span className="min-w-0 flex-1 break-all font-mono text-sm">
-                            {m.enabled === false && <Badge variant="outline">已停用</Badge>}
-                            {m.alias ? m.alias + ' · ' + m.name : m.name}
-                            {m.dimensions ? ' · ' + m.dimensions + ' 维' : ''}
-                            {m.voice ? ' · ' + m.voice : ''}
-                          </span>
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="break-all font-mono text-sm">
+                              {m.enabled === false && <Badge variant="outline">已停用</Badge>}
+                              {m.alias ? m.alias + ' · ' + m.name : m.name}
+                              {m.dimensions ? ' · ' + m.dimensions + ' 维' : ''}
+                              {m.voice ? ' · ' + m.voice : ''}
+                            </span>
+                            {m.slot === 'chat' && (
+                              <div className="flex flex-col gap-0.5 text-xs text-muted-foreground tabular-nums sm:flex-row sm:flex-wrap sm:gap-x-3">
+                                <span>上下文 {m.contextWindow ?? '默认 ' + DEFAULT_CONTEXT}</span>
+                                <span>最大输出 {m.maxTokens ?? '默认 ' + DEFAULT_OUTPUT}</span>
+                                <span>思考深度 {reasoning[m.reasoning ?? 'auto']}</span>
+                              </div>
+                            )}
+                          </div>
                           <Button
                             type="button"
                             size="sm"

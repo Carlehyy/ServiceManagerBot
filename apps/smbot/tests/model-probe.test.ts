@@ -111,6 +111,14 @@ describe("个人模型主动探测", () => {
   })
 })
 
+it("长推理流可超过探测上限，仍拒绝超限流", async () => {
+  const stream = () => requestModelStream(input, {}, AbortSignal.timeout(5000))
+  upstream("x".repeat(1024 * 1024))
+  expect((await (await stream()).text()).length).toBeGreaterThan(1024 * 1024)
+  upstream("x".repeat(16 * 1024 * 1024))
+  await expect(stream()).rejects.toThrow("过大")
+})
+
 it.each([401, 429, 503])("推理失败仅向调度端返回状态 %i，不转发响应内容", async status => {
   upstream({ error: input.apiKey }, status)
   const response = await requestModelStream(input, { model: input.model }, AbortSignal.timeout(5000))

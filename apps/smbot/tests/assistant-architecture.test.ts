@@ -11,7 +11,7 @@ import { z } from "zod"
 import { mcpProvider } from "../src/personal-assistant/registry.js"
 import { respond } from "../src/personal-assistant/agent.js"
 import { Scheduler } from "../src/personal-assistant/scheduler.js"
-import { History, type room } from "../src/personal-assistant/history.js"
+import { fitReply, History, type room } from "../src/personal-assistant/history.js"
 import { contextFor } from "../src/personal-assistant/context.js"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -226,4 +226,40 @@ it("reopens encrypted history past 100 turns without sharing another member's pa
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+it("keeps long replies within the message and serialized space budgets and marks truncation", () => {
+  const long = '中文"🙂'.repeat(40000)
+  const capped = fitReply(long, 1024 * 1024)
+  expect(capped.length).toBeLessThanOrEqual(131072)
+  expect(capped).toContain("已截断")
+  const tight = fitReply(long, 40000)
+  expect(Buffer.byteLength(JSON.stringify(tight)) - 2).toBeLessThanOrEqual(40000)
+  expect(tight).toContain("已截断")
+  expect(tight).not.toMatch(/[\ud800-\udfff]/u)
+  expect(() => fitReply(long, 5)).toThrow("空间已满")
+})
+
+it("uses adaptive effort on supported Anthropic models and rejects an impossible thinking budget before sending", async () => {
+  const seen: unknown[] = []
+  const run = (name: string) => respond({
+    providers: [], skills: [], readOnly: true, summary: "", memory: "", delegates: [], history: [],
+    signal: AbortSignal.timeout(5000), check() {}, text: "问题",
+    async previewFetch(_, init) {
+      seen.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: 429 })
+    },
+    model: {
+      id: "chat", label: name, preferred: true,
+      m: { name, slot: "chat", preferred: true, reasoning: "high", maxTokens: 1024 },
+      p: {
+        id: randomUUID(), name: "fixture", kind: "chat", enabled: true, protocol: "anthropic",
+        endpoint: "https://offline.invalid/v1", apiKey: "", engineId: "", models: [],
+      },
+    },
+  })
+  await expect(run("claude-opus-4-6")).rejects.toThrow("限流")
+  expect(seen[0]).toMatchObject({ max_tokens: 1024, thinking: { type: "adaptive" }, output_config: { effort: "high" } })
+  await expect(run("claude-sonnet-4-5")).rejects.toThrow("思考预算不足")
+  expect(seen).toHaveLength(1)
 })

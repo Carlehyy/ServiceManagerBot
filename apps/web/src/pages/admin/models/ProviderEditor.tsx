@@ -15,6 +15,9 @@ import { Spinner } from '@/components/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   categories,
+  DEFAULT_CONTEXT,
+  DEFAULT_OUTPUT,
+  budgetError,
   model,
   protocols,
   reasoning,
@@ -30,16 +33,24 @@ function Entry({
   label,
   onValue,
   hint,
+  error,
   ...props
-}: ComponentProps<typeof Input> & { label: string; onValue: (v: string) => void; hint?: string }) {
+}: ComponentProps<typeof Input> & { label: string; onValue: (v: string) => void; hint?: string; error?: string }) {
   const id = useId()
   return (
     <Field className="min-w-0">
-      <FieldLabel htmlFor={id}>
+      <FieldLabel htmlFor={props.id ?? id}>
         {label}
         {props.required && <RequiredMark />}
       </FieldLabel>
-      <Input {...props} id={id} onChange={(e) => onValue(e.target.value)} />
+      <Input
+        {...props}
+        id={props.id ?? id}
+        aria-invalid={!!error}
+        aria-describedby={error ? id + '-error' : undefined}
+        onChange={(e) => onValue(e.target.value)}
+      />
+      {error && <FieldError id={id + '-error'}>{error}</FieldError>}
       {hint && <FieldDescription>{hint}</FieldDescription>}
     </Field>
   )
@@ -173,8 +184,11 @@ export function ProviderEditor({
     if (!models.length) return setError('请至少选择一种能力')
     if (pool && new Set(models.map((m) => m.name.trim())).size !== models.length)
       return setError('模型 ID 重复，请修改后保存')
-    if (models.some((m) => m.contextWindow && m.maxTokens && m.maxTokens > m.contextWindow))
-      return setError('最大输出不能超过上下文窗口')
+    const invalid = models.findIndex(budgetError)
+    if (invalid !== -1) {
+      document.getElementById('model-budget-' + invalid)?.focus()
+      return
+    }
     setBusy('save')
     try {
       await save({ action: 'save', revision, provider: { ...p, presetName: presetOf(initial)?.name }, apiKey, engineId })
@@ -344,12 +358,34 @@ export function ProviderEditor({
                       )}
                     </div>
                     {kind === 'chat' && (
-                      <Choice
-                        label="思考强度"
-                        value={m.reasoning ?? 'auto'}
-                        options={reasoning}
-                        select={(v) => update(i, { reasoning: v })}
-                      />
+                      <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                        <Entry
+                          label="上下文窗口（Token）"
+                          type="number"
+                          min={1}
+                          max={100000000}
+                          placeholder={'默认 ' + DEFAULT_CONTEXT}
+                          value={m.contextWindow ?? ''}
+                          onValue={(v) => update(i, { contextWindow: v ? Number(v) : undefined })}
+                        />
+                        <Entry
+                          id={'model-budget-' + i}
+                          label="最大输出（Token）"
+                          type="number"
+                          min={1}
+                          max={100000000}
+                          placeholder={'默认 ' + DEFAULT_OUTPUT}
+                          value={m.maxTokens ?? ''}
+                          onValue={(v) => update(i, { maxTokens: v ? Number(v) : undefined })}
+                          error={budgetError(m)}
+                        />
+                        <Choice
+                          label="思考深度"
+                          value={m.reasoning ?? 'auto'}
+                          options={reasoning}
+                          select={(v) => update(i, { reasoning: v })}
+                        />
+                      </div>
                     )}
                     {pool && (
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -381,22 +417,6 @@ export function ProviderEditor({
                                     select={(apiMode) => update(i, { apiMode })}
                                   />
                                 )}
-                                <Entry
-                                  label="上下文窗口"
-                                  type="number"
-                                  min={1}
-                                  max={100000000}
-                                  value={m.contextWindow ?? ''}
-                                  onValue={(v) => update(i, { contextWindow: v ? Number(v) : undefined })}
-                                />
-                                <Entry
-                                  label="最大输出 Token 数"
-                                  type="number"
-                                  min={1}
-                                  max={100000000}
-                                  value={m.maxTokens ?? ''}
-                                  onValue={(v) => update(i, { maxTokens: v ? Number(v) : undefined })}
-                                />
                                 <FieldLabel>
                                   <Switch checked={!!m.images} onCheckedChange={(images) => update(i, { images })} />
                                   支持图片输入

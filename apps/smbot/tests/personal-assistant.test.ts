@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import path from "node:path"
 import Fastify from "fastify"
-import { afterAll, beforeAll, expect, it, vi } from "vitest"
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest"
 import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
@@ -659,7 +659,7 @@ it("rebuilds the inference request for another protocol and stops a switched run
   const config = documentSchema.parse(storage.read(ownerId))
   const p = config.providers[0]!
   const target = { ...p, id: randomUUID(), protocol: "anthropic" as const, endpoint: "https://alternate.invalid/v1",
-    name: "离线跨协议", models: [{ ...p.models[0]!, name: "alternate", preferred: false }] }
+    name: "离线跨协议", models: [{ ...p.models[0]!, name: "alternate", preferred: false, reasoning: "medium" as const, maxTokens: 12288 }] }
   storage.write(ownerId, { ...config, revision: config.revision + 1, providers: [p, target] })
   const s = (await openSpace()).json()
   expect(s.model).toBe("")
@@ -673,6 +673,10 @@ it("rebuilds the inference request for another protocol and stops a switched run
   const [first, second] = transport.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
   expect(first.model).toBe("alternate")
   expect(first.system).toBeTruthy()
+  expect(first).toMatchObject({ max_tokens: 12288, thinking: { type: "enabled", budget_tokens: 8192 } })
+  expect(second).not.toHaveProperty("reasoning_effort")
+  expect(second).not.toHaveProperty("thinking")
+  expect(second.max_completion_tokens).toBe(4096)
   expect(second.model).toBe("离线演示")
   expect(second.messages[0].role).toBe("system")
   expect(JSON.stringify(second)).not.toContain('"name":"create_project"')
@@ -697,6 +701,55 @@ it("rebuilds the inference request for another protocol and stops a switched run
   const latest = (await openSpace()).json()
   expect((await post({ ...choose, revision: latest.revision })).statusCode).toBe(200)
 }, 15000)
+
+it("uses the saved Responses budget and depth, then the fallback's own settings and persists a long answer", async () => {
+  const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  const config = documentSchema.parse(storage.read(ownerId))
+  const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  await openSpace()
+  const previous = spaces.read(ownerId)
+  const original = structuredClone(config)
+  onTestFinished(() => {
+    storage.write(ownerId, original)
+    spaces.write(ownerId, previous)
+  })
+  const [primary, fallback] = config.providers[0]!.models
+  Object.assign(primary!, { contextWindow: 131072, maxTokens: 32768, reasoning: "high", apiMode: "responses" })
+  Object.assign(fallback!, { contextWindow: 65536, maxTokens: 8192, reasoning: "low" })
+  storage.write(ownerId, { ...config, revision: config.revision + 1 })
+  const s = (await openSpace()).json()
+  const a = (await post({ action: "choose", model: s.models[0].id, fallback: s.models[1].id,
+    modelRevision: s.modelRevision, revision: s.revision })).json()
+  const content = "长回复".repeat(6000)
+  const chunk = { id: "long", model: fallback!.name, object: "chat.completion.chunk",
+    choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: "stop" }] }
+  transport.mockClear()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockResolvedValueOnce(new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n"))
+  const result = await post({ ...send(a), requestId: randomUUID(), readOnly: true })
+  const requests = transport.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
+  expect(requests[0]).toMatchObject({ max_output_tokens: 32768, reasoning: { effort: "high" } })
+  expect(requests[1]).toMatchObject({ max_completion_tokens: 8192, reasoning_effort: "low" })
+  expect(requests[1]).not.toHaveProperty("reasoning")
+  expect(a.models[0]).toMatchObject({ contextWindow: 131072, output: 32768 })
+  expect(result.statusCode).toBe(200)
+  expect((await openSpace()).json().rooms[0].messages.at(-1).text).toBe(content)
+
+  Object.assign(primary!, { apiMode: "chat", reasoning: "off" })
+  storage.write(ownerId, { ...config, revision: config.revision + 2 })
+  const updated = (await openSpace()).json()
+  const off = (await post({ action: "choose", model: updated.models[0].id,
+    modelRevision: updated.modelRevision, revision: updated.revision })).json()
+  transport.mockClear()
+  chunk.choices[0]!.finish_reason = "length"
+  chunk.choices[0]!.delta.content = "部分回复"
+  transport.mockResolvedValueOnce(new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n"))
+  const limited = await post(send(off))
+  expect(limited.json().rooms[0].messages.at(-1).text).toContain("部分回复\n（已达到模型输出上限")
+  expect(JSON.parse(String(transport.mock.calls[0]![1]!.body))).toMatchObject({
+    max_completion_tokens: 32768, reasoning_effort: "none",
+  })
+})
 
 it("migrates protected preview data only after a single successful verification", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
