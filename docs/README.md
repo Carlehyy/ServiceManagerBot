@@ -46,6 +46,8 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [项目管理模块产品设计](design/project-management.md) | 一期开发中 | 新手路径、对象联动、权限、项目生命周期、附件、助手执行、操作记录与指标 |
+| [项目管理模块开发计划](design/project-management-plan.md) | 一期开发中 | 四期交付、开发依赖、数据迁移、回退与验收条件 |
 | [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
 | [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
 | [超级助理扩展接口](guides/assistant-extensions.md) | 开发预览 | 接入 Skill 和 MCP，验证授权、确认、重连与回退 |

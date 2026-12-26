@@ -1,11 +1,17 @@
 import { addDays, format, parseISO } from 'date-fns'
-import type { Project, ProjectTask } from '../../../../../smbot/src/admin/project-contract'
+import { editable, projectDay, type Project, type ProjectTask } from '../../../../../smbot/src/admin/project-contract'
 
-export type { Project, ProjectMember, ProjectTask, ProjectWorkspace, ProjectTaskInput } from '../../../../../smbot/src/admin/project-contract'
+export type {
+  Project,
+  ProjectMember,
+  ProjectTask,
+  ProjectWorkspace,
+  ProjectTaskInput,
+} from '../../../../../smbot/src/admin/project-contract'
 export const root = '/api/admin/projects'
 export const priorities = { low: '低', normal: '普通', high: '高', urgent: '紧急' }
 export const tabs = ['overview', 'mine', 'projects', 'calendar'] as const
-export type Tab = typeof tabs[number]
+export type Tab = (typeof tabs)[number]
 export type Row = ProjectTask & { project: Project }
 export type Editor =
   | { type: 'project'; project?: Project }
@@ -13,34 +19,75 @@ export type Editor =
   | { type: 'detail'; task: Row }
 
 export function taskRows(projects: Project[], mine = false): Row[] {
-  return projects.flatMap(project => project.tasks.filter(task => !mine || task.mine).map(task => ({ ...task, project })))
+  return projects.flatMap((project) =>
+    project.tasks.filter((task) => !task.group && !task.cancelled && (!mine || task.mine)).map((task) => ({ ...task, project })),
+  )
 }
 
+export function taskMatches(row: Row, filter: string, today: string) {
+  switch (filter) {
+    case '全部':
+      return true
+    case '待办':
+      return row.progress < 100
+    case '受阻':
+      return !!row.blockedAt
+    case '已逾期':
+      return late(row, today)
+    default:
+      return status(row) === filter
+  }
+}
+export const taskDate = (row: ProjectTask) => row.due || (row.progress === 100 ? '未设截止日' : '待排期')
+export const parentTitle = (row: Row) => (row.parent ? row.project.tasks.find((t) => t.id === row.parent)?.title : undefined)
 export const dateKey = (date: Date | number) => format(date, 'yyyy-MM-dd')
-export const status = (task: ProjectTask) => task.progress === 100 ? '已完成' : task.progress ? '进行中' : '待开始'
-export const late = (task: ProjectTask, today: string) => task.progress < 100 && task.due < today
+export const status = (task: ProjectTask) =>
+  task.progress === 100 ? '已完成' : task.ongoing || task.progress ? '进行中' : '待开始'
+export const late = (task: ProjectTask, today: string) => task.progress < 100 && !!task.due && task.due < today
 
 // The calendar and Gantt use exclusive ends. Dates entered by members include the due day.
 export function schedule(row: Row, color: string) {
-  return { id: row.id, title: row.title, start: parseISO(row.start), end: addDays(parseISO(row.due), 1),
-    allDay: true, resourceId: row.id, progress: row.progress, color, data: row }
+  return {
+    id: row.id,
+    title: (row.milestone ? '◆ ' : '') + row.title,
+    start: parseISO(row.start || row.due),
+    end: addDays(parseISO(row.due), 1),
+    allDay: true,
+    resourceId: row.id,
+    progress: row.progress,
+    color,
+    data: row,
+  }
 }
 
 export type Period = 'week' | 'month' | 'year'
 export function performance(rows: Row[], period: Period, now: Date) {
-  const today = dateKey(now)
+  const today = projectDay(now)
+  const anchor = parseISO(today)
   const year = period === 'year'
   const count = year ? 12 : period === 'month' ? 30 : 7
   const points = Array.from({ length: count }, (_, i) => {
-    const day = year ? new Date(now.getFullYear(), now.getMonth() + i - 11, 1) : addDays(now, i - count + 1)
-    return { key: dateKey(day).slice(0, year ? 7 : 10), label: format(day, year ? 'M月' : 'M/d'),
-      done: 0, added: 0, late: 0, active: 0, onTime: 0, rate: 0, due: 0, work: [0, 0, 0], byProject: new Map<string, number>() }
+    const day = year ? new Date(anchor.getFullYear(), anchor.getMonth() + i - 11, 1) : addDays(anchor, i - count + 1)
+    return {
+      key: dateKey(day).slice(0, year ? 7 : 10),
+      label: format(day, year ? 'M月' : 'M/d'),
+      done: 0,
+      dated: 0,
+      added: 0,
+      late: 0,
+      active: 0,
+      onTime: 0,
+      rate: 0,
+      due: 0,
+      work: [0, 0, 0],
+      byProject: new Map<string, number>(),
+    }
   })
-  const index = new Map(points.map(p => [p.key, p]))
+  const index = new Map(points.map((p) => [p.key, p]))
   const point = (date: string) => index.get(date.slice(0, year ? 7 : 10))
   const counts = new Map<Project, number>()
   for (const row of rows) {
-    const added = point(dateKey(row.createdAt))
+    const added = point(projectDay(new Date(row.createdAt)))
     if (added) {
       added.added++
       added.byProject.set(row.project.id, (added.byProject.get(row.project.id) ?? 0) + 1)
@@ -49,36 +96,64 @@ export function performance(rows: Row[], period: Period, now: Date) {
     const due = point(row.due)
     if (due && row.due <= today) due.due++
     if (late(row, today) && due) due.late++
-    if (row.progress > 0 && row.progress < 100 && added) added.active++
+    if ((row.ongoing || row.progress > 0) && row.progress < 100 && added) added.active++
     if (row.completedAt !== null) {
-      const day = dateKey(row.completedAt)
+      const day = projectDay(new Date(row.completedAt))
       const completed = point(day)
       if (completed) {
         completed.done++
-        if (day <= row.due) completed.onTime++
-        completed.rate = Math.round(completed.onTime * 100 / completed.done)
+        if (row.due) completed.dated++
+        if (row.due && day <= row.due) completed.onTime++
+        completed.rate = completed.dated ? Math.round((completed.onTime * 100) / completed.dated) : 0
       }
     }
   }
-  const projects = [...counts.keys()].sort((a,b) => counts.get(b)! - counts.get(a)!)
+  const projects = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!)
   for (const row of rows) {
-    const bucket = point(dateKey(row.createdAt))
+    const bucket = point(projectDay(new Date(row.createdAt)))
     if (bucket) bucket.work[row.project === projects[0] ? 0 : row.project === projects[1] ? 1 : 2]++
   }
-  const sum = (key: 'added' | 'done' | 'onTime' | 'due') => points.reduce((n, p) => n + p[key], 0)
-  return { points, projects, done: sum('done'), added: sum('added'), onTime: sum('onTime'), due: sum('due'),
-    active: rows.filter(t => t.progress > 0 && t.progress < 100).length, late: rows.filter(t => late(t, today)).length }
+  const sum = (key: 'added' | 'done' | 'onTime' | 'due' | 'dated') => points.reduce((n, p) => n + p[key], 0)
+  return {
+    points,
+    projects,
+    dated: sum('dated'),
+    done: sum('done'),
+    added: sum('added'),
+    onTime: sum('onTime'),
+    due: sum('due'),
+    active: rows.filter((t) => (t.ongoing || t.progress > 0) && t.progress < 100).length,
+    late: rows.filter((t) => late(t, today)).length,
+  }
 }
 
 // The schedule controls return half-open, local-day intervals. Only the owner
 // can send a task edit. A drop must never move a task onto another row.
 export function scheduleChange(row: Row, change: { start: Date; end: Date; resourceId?: string; allDay: boolean }) {
-  if (!row.project.owned || !row.assignee.username || !change.allDay ||
-      (change.resourceId !== undefined && change.resourceId !== row.id) ||
-      !(change.end > change.start)) return null
+  if (
+    !editable(row.project) ||
+    !row.project.owned ||
+    !row.assignee.username ||
+    !change.allDay ||
+    (change.resourceId !== undefined && change.resourceId !== row.id) ||
+    !(change.end > change.start)
+  )
+    return null
   const start = dateKey(change.start)
   const due = dateKey(addDays(change.end, -1))
-  if (start > due || start < '1900-01-01' || due.length !== 10 || (start === row.start && due === row.due)) return null
-  return { start, due, title: row.title, description: row.description, priority: row.priority,
-    assignee: row.assignee.username, revision: row.revision }
+  if (start > due || start < '1900-01-01' || due.length !== 10 || (start === (row.start || row.due) && due === row.due)) return null
+  return {
+    start: !row.start && start === due ? '' : start,
+    due,
+    title: row.title,
+    description: row.description,
+    priority: row.priority,
+    assignee: row.assignee.username,
+    revision: row.revision,
+  }
 }
+
+export { editable, projectDay }
+export { phaseNames, summarize } from '../../../../../smbot/src/admin/project-contract'
+export type { ProjectEvent, ProjectFile } from '../../../../../smbot/src/admin/project-contract'
+export const dueOrder = (a: Row, b: Row) => (a.due || '~').localeCompare(b.due || '~') || a.title.localeCompare(b.title)
