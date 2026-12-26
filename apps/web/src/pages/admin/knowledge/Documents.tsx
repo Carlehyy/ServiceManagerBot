@@ -46,7 +46,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import type { KnowledgeDocument as Doc, KnowledgeLibrary } from './memberApi'
 import { documentStatusView, documentRemoveEntry, formatBytes, KNOWLEDGE_DOCUMENT_LIMIT } from './memberFlow'
-import { interrupted, browseFolder, formatName, sourceName } from './detailFlow'
+import { needsAttention, interrupted, browseFolder, formatName, sourceName } from './detailFlow'
 import { pickKnowledgeFiles } from './memberFiles'
 import { ImportDialog, type ImportSource } from './ImportDialog'
 import { BatchActions, type Batch } from './BatchActions'
@@ -143,7 +143,7 @@ export function Documents({
   const chosen = eligible.filter((d) => checked.includes(d.id))
   const active = +!!source + +!!format + +!!status + tags.length
   const writable = library.canManage
-  const problems = all.filter(interrupted)
+  const problems = all.filter(needsAttention)
   const full = all.length >= KNOWLEDGE_DOCUMENT_LIMIT
   const filters = (values: string[], label: string) => [
     ['all', label],
@@ -367,6 +367,7 @@ export function Documents({
                   label="解析状态"
                   options={[
                     ['all', '全部状态'],
+                    ['attention', '待处理'],
                     ['interrupted', '未完成解析'],
                     ...Array.from(new Set(all.map((d) => d.status))).map((v) => [v, documentStatusView(v).label]),
                   ]}
@@ -460,11 +461,11 @@ export function Documents({
           <Button variant="ghost" size="sm" onClick={() => { filterTags([]); check([]) }}>清空标签</Button>
         </div>}
         {!!problems.length && <Alert variant="warning">
-          <AlertTitle>{problems.length} 份文档未完成解析</AlertTitle>
-          <AlertDescription>{writable ? '查看原因，检查原文后可重建知识。' : '请联系知识库编辑者处理。'}</AlertDescription>
+          <AlertTitle className="wrap-anywhere">{problems.length === 1 ? '「' + problems[0]!.name + '」' + (interrupted(problems[0]!) ? '未完成解析' : '摘要生成失败') : problems.length + ' 份文档待处理'}</AlertTitle>
+          <AlertDescription>{writable ? (problems.some(interrupted) ? '请检查失败原因，再重建知识。' : '正文仍可阅读，可单独重试摘要。') : '请联系知识库编辑者处理。'}</AlertDescription>
           <AlertAction><Button size="sm" variant="outline" onClick={() => {
             if (problems.length === 1) open(problems[0]!.id)
-            else { reset(); navigate(''); setStatus('interrupted') }
+            else { reset(); navigate(''); setStatus('attention') }
           }}>{problems.length === 1 ? '查看原因' : '查看全部'}</Button></AlertAction>
         </Alert>}
         {full && writable && <p className="text-sm">已达到每库 {KNOWLEDGE_DOCUMENT_LIMIT} 份文档的上限。</p>}

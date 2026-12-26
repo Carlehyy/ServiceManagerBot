@@ -1,0 +1,3 @@
+# Keep the upstream entrypoint, browser, dictionaries, licenses and migrations.
+FROM wechatopenai/weknora-app:v0.9.0@sha256:25b20959b7456f7842ef55ed4feff3694dbd0c6f8af4117c1fb3c5dec6bdf14d
+COPY --chmod=0555 WeKnora /app/WeKnora

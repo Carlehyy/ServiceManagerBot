@@ -203,3 +203,33 @@ export function labelPositions(nodes: (Point & GraphNode & { r: number })[], sca
   }
   return offsets
 }
+
+// Treat a reference as traversable in both directions. Only use the visible
+// edges, so the path never reveals filtered or unavailable pages.
+export function linkPath(edges: { a: { slug: string }; b: { slug: string } }[], start: string, end: string) {
+  const links = new Map<string, string[]>()
+  function add(from: string, to: string) {
+    const list = links.get(from)
+    if (list) list.push(to)
+    else links.set(from, [to])
+  }
+  for (const { a, b } of edges) {
+    add(a.slug, b.slug)
+    add(b.slug, a.slug)
+  }
+  const queue = [start]
+  const previous = new Map<string, string>([[start, '']])
+  for (const slug of queue) {
+    if (slug === end) {
+      const result = []
+      for (let step = slug; step; step = previous.get(step)!) result.push(step)
+      return result.reverse()
+    }
+    for (const next of links.get(slug) ?? []) {
+      if (previous.has(next)) continue
+      previous.set(next, slug)
+      queue.push(next)
+    }
+  }
+  return []
+}

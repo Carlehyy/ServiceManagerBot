@@ -1,4 +1,4 @@
-import { interrupted } from './detailFlow'
+import { interrupted, locateFigure, needsAttention } from './detailFlow'
 import { DocumentSheet } from './DocumentSheet'
 import type { Article } from './DocumentContent'
 import { Rebuild, type RebuildTarget } from './Rebuild'
@@ -202,6 +202,8 @@ export function Reader({
   const [choice, pick] = useState<{ id: string; part: number; anchor?: string }>()
   const [target, confirm] = useState<RebuildTarget>()
   const rebuild = (d: KnowledgeDocument, images = false) => confirm({ doc: d, images })
+  const notice = 'knowledge-attention-' + library.id
+  useEffect(() => () => { toast.dismiss(notice) }, [notice])
   const previous = useRef<KnowledgeDocument[] | undefined>(undefined)
   useEffect(() => {
     if (!docs) return
@@ -209,19 +211,29 @@ export function Reader({
     previous.current = docs
     if (!old) return
     const byId = new Map(old.map(d => [d.id, d]))
-    const failed = docs.filter(d => interrupted(d) && byId.get(d.id)?.status !== d.status)
+    const failed = docs.filter(d => {
+      if (!needsAttention(d)) return false
+      const before = byId.get(d.id)
+      return !before || !needsAttention(before) || before.status !== d.status ||
+        (d.updated !== before.updated && d.rebuildRevision !== before.rebuildRevision)
+    })
     const completed = docs.filter(d => d.status === 'completed' && ['pending', 'processing', 'finalizing'].includes(byId.get(d.id)?.status ?? ''))
     const settled = docs.filter(d => d.status === 'completed' && !d.summaryBusy && byId.get(d.id)?.summaryBusy && byId.get(d.id)?.status === 'completed')
-    if (settled.some(d => d.issue === 'summary')) toast.warning('摘要更新失败，可在文档中重试或手动修订')
-    else if (settled.length) toast.success('摘要已更新')
-    if (failed.length) toast.warning(failed.length === 1 ? '「' + failed[0]!.name + '」未完成解析' : failed.length + ' 份文档未完成解析')
-    if (completed.length) {
-      if (completed.some(d => d.issue === 'summary')) toast.warning('正文已解析，部分摘要未生成')
-      else toast.success(completed.length === 1 ? '「' + completed[0]!.name + '」已完成解析' : completed.length + ' 份文档已完成解析')
+    if (failed.length) {
+      const first = failed[0]!
+      const message = interrupted(first) ? first.status === 'cancelled' ? '已取消解析' : '解析失败' : '摘要生成失败，正文仍可阅读'
+      toast.warning(failed.length === 1 ? '「' + first.name + '」' + message : failed.length + ' 份文档待处理', {
+        id: notice, duration: 10000,
+        action: { label: failed.length === 1 ? '查看原因' : '查看首项', onClick: () => open(first.id) },
+      })
+    } else {
+      if (!docs.some(needsAttention)) toast.dismiss(notice)
+      if (settled.length) toast.success('摘要已更新')
+      if (completed.length) toast.success(completed.length === 1 ? '「' + completed[0]!.name + '」已完成解析' : completed.length + ' 份文档已完成解析')
     }
-  }, [docs])
+  }, [docs, notice])
   const doc = docs?.find((d) => d.id === choice?.id && d.status !== 'deleting')
-  const [article, show] = useState<Article>()
+  const [article, show] = useState<Article & { part?: number }>()
   const [draft, setDraft] = useState<Draft>()
   const [error, fail] = useState('')
   const [retry, refresh] = useState(0)
@@ -238,15 +250,14 @@ export function Reader({
     const controller = new AbortController()
     const signal = controller.signal
     async function read(d: KnowledgeDocument) {
-      const result =
-        !d.web && !d.manual && /\.(txt|md)$/i.test(d.name)
-          ? { content: await (await downloadKnowledgeDocument(library.id, d.id, d.name, signal)).blob.text() }
-          : await knowledgeRequest<Article>(
-              path + '/documents/' + d.id + '/article?page=' + part,
-              'GET',
-              undefined,
-              signal,
-            )
+      const load = (page: number) => knowledgeRequest<Article>(
+        path + '/documents/' + d.id + '/article?page=' + page, 'GET', undefined, signal,
+      )
+      const result = !d.web && !d.manual && /\.(txt|md)$/i.test(d.name)
+        ? { content: await (await downloadKnowledgeDocument(library.id, d.id, d.name, signal)).blob.text() }
+        : choice?.anchor && part === 1 && /\.(docx|pdf)$/i.test(d.name)
+          ? await locateFigure(load, choice.anchor, signal)
+          : await load(part)
       if (!signal.aborted) show(result)
     }
     void read(doc).catch((e) => {
@@ -352,10 +363,10 @@ export function Reader({
           <Gallery path={path} docs={docs ?? []} version={reloadVersion} lost={lost} open={open} back={() => setTab('文档')} />
         </TabsContent>
       </WorkspaceTabs>
-      {doc && <DocumentSheet key={doc.id} doc={doc} article={article} part={part} anchor={choice?.anchor} path={path}
+      {doc && <DocumentSheet key={doc.id} doc={doc} article={article} part={article?.part ?? part} anchor={choice?.anchor} path={path}
         stalled={stalled && (doc.summaryBusy === true || ['pending', 'processing', 'finalizing'].includes(doc.status))} lost={lost} close={() => pick(undefined)}
         error={error || (problem && !article ? problem : '')}
-        retry={() => { refresh(n => n + 1); reload() }} go={page => open(doc.id, page, choice?.anchor)}
+        retry={() => { refresh(n => n + 1); reload() }} go={page => open(doc.id, page)}
         rebuild={library.canManage && doc.rebuildRevision && !busy ? () => rebuild(doc) : undefined}
         download={() => download(doc)}
         actions={library.canManage && <>

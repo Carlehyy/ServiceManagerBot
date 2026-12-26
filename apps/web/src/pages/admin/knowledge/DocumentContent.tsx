@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Maximize, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog, DialogHeader, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
@@ -61,6 +62,10 @@ function Figure({ endpoint, page, lost, id, label, target, enqueue }: FigureProp
         else fail(true)
       }
     }
+    if (!window.IntersectionObserver) {
+      void enqueue(load)
+      return () => { c.abort(); if (url) URL.revokeObjectURL(url) }
+    }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {
         observer.disconnect()
@@ -118,7 +123,9 @@ export function DocumentContent({ doc, article, endpoint, page, lost, anchor }: 
   const text = blocks ? mergedText(blocks) : article.content
   const pictures = !doc.manual && !doc.web && /\.(docx|pdf)$/i.test(doc.name)
   const figures = pictures ? [...text.matchAll(marker)] : []
-  const start = figures.findIndex(m => m[2] === anchor)
+  const [chosen, choose] = useState<number>()
+  const articleRoot = useRef<HTMLElement>(null)
+  const start = chosen ?? figures.findIndex(m => m[2] === anchor)
   const markdown = (value: string, key: number) => value.trim() &&
     <ChatMarkdown key={key} text={doc.manual ? value : readableImages(value)} />
   let offset = 0
@@ -126,19 +133,31 @@ export function DocumentContent({ doc, article, endpoint, page, lost, anchor }: 
     const before = text.slice(offset, m.index)
     offset = m.index + m[0].length
     return [markdown(before, i), <Figure key={i + '-' + m[2]} endpoint={endpoint} page={page} lost={lost} enqueue={enqueue}
-      label={m[1] || '插图 ' + (i + 1)} id={m[2]!} target={i === start} />]
+      label={'插图 ' + (i + 1) + (m[1] ? ' · ' + m[1] : '')} id={m[2]!} target={i === start} />]
   })
   return <section className="flex min-w-0 flex-col gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">文档内容{figures.length > 0 && <span className="ms-2 text-xs font-medium text-muted-foreground">本段 {figures.length} 张图</span>}</h3>
+      <div className="flex items-center gap-2">
+        <h3 className="font-semibold">文档内容</h3>
+        {figures.length > 0 && <Select value="" onValueChange={v => {
+          if (!v) return
+          change('merged')
+          const index = Number(v)
+          choose(index)
+          articleRoot.current?.querySelectorAll('figure')[index]?.scrollIntoView({ block: 'center' })
+        }}>
+          <SelectTrigger aria-label="定位插图" size="sm"><SelectValue placeholder={'插图 · ' + figures.length} /></SelectTrigger>
+          <SelectContent>{figures.map((_, i) => <SelectItem key={i} value={String(i)}>第 {i + 1} 张图</SelectItem>)}</SelectContent>
+        </Select>}
+      </div>
       <ToggleGroup type="single" size="sm" variant="outline" value={mode} aria-label="阅读方式" onValueChange={v => { if (v) change(v) }}>
         <ToggleGroupItem value="merged">图文阅读</ToggleGroupItem>
         {blocks?.length ? <ToggleGroupItem value="chunks">分块 · {blocks.length}</ToggleGroupItem> : null}
         <ToggleGroupItem value="raw">查看文本</ToggleGroupItem>
       </ToggleGroup>
     </div>
-    {anchor && start < 0 && <p role="status" className="text-sm text-muted-foreground">本段未找到对应插图，请查看其他分段或下载原文。</p>}
-    <article className="flex min-w-0 flex-col gap-4 text-sm leading-relaxed wrap-anywhere">
+    {anchor && start < 0 && <p role="status" className="text-sm text-muted-foreground">未定位到对应插图。{article.more ? '可逐段查看或打开原版预览。' : '请打开原版预览或下载原文。'}</p>}
+    <article ref={articleRoot} className="flex min-w-0 flex-col gap-4 text-sm leading-relaxed wrap-anywhere">
       {mode === 'chunks' ? blocks?.map((b, i) => <section key={i} className="flex flex-col gap-2 border-b pb-4">
         <h4 className="text-xs font-medium text-muted-foreground">{i + 1} · {{ text: '正文', ocr: '文字识别', caption: '图片描述' }[b.kind]}</h4>
         <p className="whitespace-pre-wrap">{readableImages(b.text)}</p>

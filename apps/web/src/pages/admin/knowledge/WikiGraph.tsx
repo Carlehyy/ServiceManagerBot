@@ -7,7 +7,7 @@ import { EmptyState } from '@/components/layout'
 import { knowledgeRequest, type KnowledgeDocument } from './memberApi'
 import { knowledgeErrorMessage, isAccessLostError } from './memberFlow'
 import { NameSearch } from './KnowledgeControls'
-import { edgeEnd, graphLayout, outline, labelPositions, placeNodes, wikiType, type GraphData } from './graphFlow'
+import { linkPath, edgeEnd, graphLayout, outline, labelPositions, placeNodes, wikiType, type GraphData } from './graphFlow'
 
 const home = { zoom: 1, x: 0, y: 0 }
 
@@ -55,6 +55,7 @@ export function WikiGraph({ path, version, lost, read, initial, back, docs, open
   const [depth, layers] = useState(1)
   const [data, load] = useState<GraphData>()
   const [selected, select] = useState(initial)
+  const [origin, startAt] = useState('')
   const [query, search] = useState('')
   const [type, filter] = useState('')
   const [view, setView] = useState(home)
@@ -138,19 +139,23 @@ export function WikiGraph({ path, version, lost, read, initial, back, docs, open
     [data, type, center, portrait, detail, hideLoose, !!query])
   const layout = useMemo(() => base && placeNodes(base, moved), [base, moved])
   useEffect(() => { position(new Map()) }, [base])
-  const reset = () => { reveal(3); hide(false); position(new Map()); filter(''); search(''); setView(home); select(''); focus('') }
+  const reset = () => { startAt(''); reveal(3); hide(false); position(new Map()); filter(''); search(''); setView(home); select(''); focus('') }
   if (error) return <EmptyState title={error} action={<Button variant="outline" onClick={() => refresh(n => n + 1)}>重试</Button>} />
   if (!data || !layout) return <Skeleton className="h-96 w-full" />
   if (!data.nodes.length) return <EmptyState icon={<Network />} title={center ? '暂无关联页面' : '暂无 Wiki 图谱'}
     desc="Wiki 发布页面后，这里会显示页面和链接。" action={<Button variant="outline" onClick={center ? reset : back}>{center ? '返回全图' : '查看文档'}</Button>} />
   const current = layout.nodes.find(n => n.slug === selected)
+  const from = layout.nodes.find(n => n.slug === origin)
+  const tracing = from && current && from !== current && !query
+  const route = tracing ? linkPath(layout.edges, from.slug, current.slug) : []
+  const steps = new Map(route.map((slug, i) => [slug, i]))
   const neighbors = new Set(layout.edges.flatMap(({ a, b }) => a === current ? [b] : b === current ? [a] : []))
   const matches = layout.nodes.filter(n => n.title.toLowerCase().includes(query.trim().toLowerCase()))
   const unit = Math.max(layout.width / viewport.width, layout.height / viewport.height) / view.zoom
   const width = viewport.width * unit, height = viewport.height * unit
   const labelScale = Math.min(2.4, unit)
   const labelLength = Math.min(14, Math.max(4, Math.floor(11 / labelScale)))
-  const priority = new Set(query ? matches.map(n => n.slug) : [selected])
+  const priority = new Set(query ? matches.map(n => n.slug) : [selected, ...route])
   const labels = labelPositions(layout.nodes.filter(n => priority.has(n.slug) || neighbors.has(n)
     || layout.nodes.length <= 12 || unit < 2.25 || n.count > 6), labelScale, labelLength, priority)
   const zoom = (factor: number) => setView(old => ({ ...old, zoom: Math.min(12, Math.max(0.5, old.zoom * factor)) }))
@@ -236,24 +241,26 @@ export function WikiGraph({ path, version, lost, read, initial, back, docs, open
                 strokeWidth={72 * labelScale} strokeLinejoin="round" strokeLinecap="round"
                 className="fill-muted stroke-muted" opacity={0.55} />)}
               {layout.edges.map(({ a, b }, i) => {
+                const linked = steps.has(a.slug) && steps.has(b.slug) && Math.abs(steps.get(a.slug)! - steps.get(b.slug)!) === 1
+                const highlight = route.length ? linked : a === current || b === current
                 const end = directed ? edgeEnd(a, b, labelScale) : b
                 return <line key={i} x1={a.x} y1={a.y} x2={end.x} y2={end.y}
                   markerEnd={directed ? 'url(#' + arrow + ')' : undefined}
-                  className={a === current || b === current ? 'stroke-primary' : 'stroke-muted-foreground/40'}
-                  strokeWidth={a === current || b === current ? 2 : 1} vectorEffect="non-scaling-stroke" />
+                  className={highlight ? 'stroke-primary' : 'stroke-muted-foreground/40'}
+                  strokeWidth={highlight ? 2 : 1} vectorEffect="non-scaling-stroke" />
               })}
             </g>
             {layout.nodes.map(n => {
               const title = unit > 1.3 ? n.title.replace(/\.(md|txt|pdf|docx)$/i, '') : n.title
-              const active = n === current || (query && matches.includes(n))
+              const active = steps.has(n.slug) || n === current || (query && matches.includes(n))
               return <g key={n.slug} tabIndex={0} role="button" aria-label={n.title} aria-pressed={n === current}
                 className="cursor-pointer" transform={`translate(${n.x} ${n.y}) scale(${labelScale})`} onPointerDown={e => {
                   e.currentTarget.setPointerCapture(e.pointerId)
                   dragged.current = false
                   moving.current = { slug: n.slug, x: n.x, y: n.y, cx: e.clientX, cy: e.clientY }
                 }}
-                onClick={() => { if (!dragged.current) select(n.slug) }}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(n.slug) } }}>
+                onClick={() => { if (!dragged.current) { search(''); select(n.slug) } }}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); search(''); select(n.slug) } }}>
                 <title>{n.title}</title>
                 <rect x={-38} y={-22} width={76} height={65} fill="transparent" />
                 {active && <circle r={n.r + 6} className="fill-accent stroke-primary" />}
@@ -272,9 +279,22 @@ export function WikiGraph({ path, version, lost, read, initial, back, docs, open
         {(query || current) && <aside className="flex min-w-0 flex-col gap-3 pt-3 md:w-60 md:border-s md:ps-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-medium wrap-anywhere">{query ? '搜索结果 · ' + matches.length : current?.title}</h3>
-            <Button variant="ghost" size="icon-sm" aria-label="关闭节点详情" onClick={() => { search(''); select('') }}><X /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="关闭节点详情" onClick={() => { startAt(''); search(''); select('') }}><X /></Button>
           </div>
+          {from && <div className="flex flex-col gap-1 border-b pb-3">
+            <div className="flex items-center justify-between gap-1">
+              <span className="truncate text-sm" title={from.title}>起点 · {from.title}</span>
+              <Button size="xs" variant="ghost" onClick={() => startAt('')}>结束查找</Button>
+            </div>
+            <p role="status" className="text-xs text-muted-foreground">{!tracing ? '搜索或选择另一个节点，查找两页之间的链接。'
+              : route.length ? '最短路径 · ' + (route.length - 1) + ' 条链接（含反向引用）' : '当前视图没有连接路径，试试全图。'}</p>
+            {route.length > 0 && <ol className="max-h-40 overflow-auto">
+              {route.map((slug, i) => <li key={slug}><Button size="sm" variant="ghost" className="w-full justify-start"
+                onClick={() => read(slug)}>{i + 1}. <span className="truncate">{layout.nodes.find(n => n.slug === slug)?.title}</span></Button></li>)}
+            </ol>}
+          </div>}
           {current && !query && <>
+            {!from && <Button size="sm" variant="outline" onClick={() => startAt(current.slug)}><Network />查找关联路径</Button>}
             <span className="text-xs text-muted-foreground">{wikiType(current.type)[0]} · {current.count} 条链接</span>
             <Button size="sm" onClick={() => read(current.slug)}><BookOpen />打开 Wiki 页面</Button>
             <Button size="sm" variant="outline" onClick={() => focus(current.slug)}><Focus />以此为中心</Button>

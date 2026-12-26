@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergedText, parseHint, readableImages, browseFolder, expandedFolderPaths, folderTree, uploadRows, visibleDocs } from './detailFlow'
+import { locateFigure, mergedText, parseHint, readableImages, browseFolder, expandedFolderPaths, folderTree, uploadRows, visibleDocs } from './detailFlow'
 import type { KnowledgeDocument } from './memberApi'
 
 const docs: KnowledgeDocument[] = [
@@ -81,4 +81,31 @@ it('无内容的 PDF 提示提供可识别文字，网页提示检查访问权�
   const failed = { ...docs[1]!, name: '空白.pdf', issue: 'empty' as const }
   expect(parseHint(failed)).toContain('可选中文字')
   expect(parseHint({ ...failed, web: true })).toContain('公开')
+})
+
+it('列表跨目录汇总失败，区分摘要未生成与正文未完成，重试中不重复警告', () => {
+  const items: KnowledgeDocument[] = [
+    ...docs, { id: 'e', name: '合同', status: 'completed', folder: '财务', issue: 'summary' },
+    { id: 'f', name: '重试', status: 'completed', issue: 'summary', summaryBusy: true },
+  ]
+  expect(visibleDocs(items, '', '', '', '', 'attention', 'name').map(d => d.id).sort()).toEqual(['b', 'e'])
+  expect(visibleDocs(items, '', '', '', '', 'interrupted', 'name').map(d => d.id)).toEqual(['b'])
+})
+
+it('画廊定位只读到匹配分段，未命中时有上限，取消后不继续翻页', async () => {
+  const anchor = 'a'.repeat(64)
+  const pages: number[] = []
+  const signal = new AbortController()
+  const read = async (page: number) => {
+    pages.push(page)
+    return { content: page === 3 ? '![](figure:' + anchor + ')' : '正文', more: true }
+  }
+  expect((await locateFigure(read, anchor, signal.signal)).part).toBe(3)
+  expect(pages).toEqual([1, 2, 3])
+  pages.length = 0
+  expect((await locateFigure(read, 'b'.repeat(64), signal.signal)).part).toBe(1)
+  expect(pages.length).toBe(6)
+  pages.length = 0
+  await expect(locateFigure(async i => { signal.abort(); return read(i) }, anchor, signal.signal)).rejects.toThrow()
+  expect(pages).toEqual([1])
 })

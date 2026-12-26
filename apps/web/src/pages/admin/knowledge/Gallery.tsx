@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { copyText } from '@/lib/clipboard'
 import { toast } from 'sonner'
-import { Copy, ChevronLeft, ChevronRight, FileText, Images, Maximize, Minus, Plus } from 'lucide-react'
+import { saveKnowledgeDownload } from './memberFiles'
+import { Download, Copy, ChevronLeft, ChevronRight, FileText, Images, Maximize, Minus, Plus } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,7 @@ export function Gallery({ path, docs, version, open, lost, back }: {
   const [loading, setLoading] = useState(false)
   const [remaining, setRemaining] = useState(false)
   const [data, show] = useState<Page>()
+  const originals = useRef(new Map<string, Blob>())
   const [photos, setPhotos] = useState<Record<string, string>>({})
   const [error, fail] = useState('')
   const [retry, refresh] = useState(0)
@@ -74,6 +76,7 @@ export function Gallery({ path, docs, version, open, lost, back }: {
             image.src = url
             await image.decode()
             if (c.signal.aborted) return
+            originals.current.set(row.id, blob)
             setPhotos(old => ({ ...old, [row.id]: url }))
           } catch (e) {
             if (c.signal.aborted) return
@@ -119,7 +122,7 @@ export function Gallery({ path, docs, version, open, lost, back }: {
     }
     fetchMore.current = load
     const timer = setTimeout(() => void load(), keyword ? 300 : 0)
-    return () => { clearTimeout(timer); c.abort(); urls.forEach(url => URL.revokeObjectURL(url)) }
+    return () => { clearTimeout(timer); c.abort(); originals.current.clear(); urls.forEach(url => URL.revokeObjectURL(url)) }
   }, [path, order, source, enabled, keyword, retry, version, parseState, lost])
   useEffect(() => {
     if (loading || error || current || !remaining || !more.current || !window.IntersectionObserver) return
@@ -134,9 +137,9 @@ export function Gallery({ path, docs, version, open, lost, back }: {
     else if (remaining) fetchMore.current(true)
   }
 
-  const sourceButton = (asset: Asset) => <Button variant="ghost" size="sm" className="min-w-0 max-w-full justify-start"
+  const sourceButton = (asset: Asset, explicit = false) => <Button variant="ghost" size="sm" className="min-w-0 max-w-full justify-start"
     title={asset.source} disabled={!docs.some(d => d.id === asset.document && d.status !== 'deleting')}
-    onClick={() => { view(-1); open(asset.document, 1, asset.figure) }}><FileText /><span className="truncate">{asset.source}</span>
+    onClick={() => { view(-1); open(asset.document, 1, asset.figure) }}><FileText /><span className="truncate">{explicit ? asset.figure ? '定位原图' : '查看原文' : asset.source}</span>
     {asset.page ? <span className="sr-only">第 {asset.page} 页</span> : null}</Button>
   const picture = (asset: Asset, large = false) => photos[asset.id] === undefined
     ? <Skeleton className="aspect-video w-full" />
@@ -224,7 +227,13 @@ export function Gallery({ path, docs, version, open, lost, back }: {
         </div>
         {error && <p role="alert">{error}</p>}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          {sourceButton(current)}
+          {sourceButton(current, true)}
+          <Button size="sm" variant="outline" disabled={!photos[current.id]} onClick={() => {
+            const blob = originals.current.get(current.id)
+            if (!blob) return
+            const name = current.source.replace(/\.[^.]+$/, '').slice(0, 60)
+            saveKnowledgeDownload(blob, name + '-' + current.id.slice(0, 8) + '.' + blob.type.slice(6))
+          }}><Download />保存图片</Button>
           {current.ocr && <Button size="sm" variant="outline" onClick={async () => {
             if (await copyText(current.ocr)) toast.success('已复制识别文字')
             else toast.error('复制失败，请选中文字手动复制')

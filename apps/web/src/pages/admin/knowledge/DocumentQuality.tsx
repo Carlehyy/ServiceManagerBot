@@ -119,16 +119,16 @@ function QualityEditor({ doc, endpoint, lost, refresh, close, action }: Props & 
   </Dialog>
 }
 
-export function DocumentQuality(props: Props) {
+export function DocumentQuality({ metadata = false, ...props }: Props & { metadata?: boolean }) {
   const { doc } = props
   const [action, edit] = useState<Action>()
   const [expanded, expand] = useState(false)
   const writable = doc.qualityRevision && doc.status === 'completed' && !doc.summaryBusy
   const long = doc.summary && (doc.summary.length > 80 || doc.summary.split('\n').length > 3)
   return <>
-    {doc.qualityRevision && ['pending', 'processing', 'finalizing'].includes(doc.status) &&
+    {!metadata && doc.qualityRevision && ['pending', 'processing', 'finalizing'].includes(doc.status) &&
       <div><Button variant="outline" size="sm" onClick={() => edit('cancel')}>取消解析</Button></div>}
-    {(doc.meta || writable || doc.invalidMeta) && <section className="flex flex-col gap-2 border-t pt-4">
+    {metadata && (doc.meta || writable || doc.invalidMeta) && <section className="flex flex-col gap-2 border-t pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">自定义元数据</h3>
         {writable && !doc.invalidMeta && <Button size="sm" variant="ghost" onClick={() => edit('metadata')}><Pencil />编辑元数据</Button>}
@@ -139,7 +139,7 @@ export function DocumentQuality(props: Props) {
             <dd className="whitespace-pre-wrap">{v === null ? '空值' : typeof v === 'boolean' ? (v ? '是' : '否') : String(v) || '空文本'}</dd></div>)}
         </dl> : <p className="text-sm text-muted-foreground">可添加项目编号、业务线等检索字段。</p>}
     </section>}
-    {(doc.summary || writable) && <section className="flex flex-col gap-2 border-t pt-4">
+    {!metadata && (doc.summary || writable) && <section className="flex flex-col gap-2 border-t pt-4">
       <div className="flex flex-wrap items-center gap-1">
         <h3 className="me-auto font-semibold">{doc.summary && (doc.summaryBusy || doc.issue === 'summary') ? '参考文本（未更新）' : '文档摘要'}</h3>
         {writable && <>

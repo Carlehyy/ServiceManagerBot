@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { graphLayout, edgeEnd, labelPositions, placeNodes } from './graphFlow'
+import { linkPath, graphLayout, edgeEnd, labelPositions, placeNodes } from './graphFlow'
 
 it('图谱筛选保留孤立页面，隐藏不在当前视图的端点，连线跟随节点位置', () => {
   const data = {
@@ -67,4 +67,13 @@ it('拖动后边线共用新坐标，紧邻节点的标签错开，选中项优�
   expect(labels.has('c')).toBe(true)
   expect(new Set(labels.values()).size).toBe(labels.size)
   expect(labels.size).toBeLessThan(3)
+})
+
+it('查找可见节点间最短链接路径，支持反向引用、环、无路径及筛选后的端点', () => {
+  const a = { slug: 'a' }, b = { slug: 'b' }, c = { slug: 'c' }, d = { slug: 'd' }
+  const edges = [{ a, b }, { a: c, b }, { a: c, b: d }, { a: d, b }]
+  expect(linkPath(edges, 'a', 'c')).toEqual(['a', 'b', 'c'])
+  expect(linkPath(edges, 'b', 'a')).toEqual(['b', 'a'])
+  expect(linkPath(edges.slice(1), 'a', 'd')).toEqual([])
+  expect(linkPath(edges, 'c', 'unavailable')).toEqual([])
 })

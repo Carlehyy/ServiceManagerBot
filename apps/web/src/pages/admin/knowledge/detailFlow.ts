@@ -60,7 +60,7 @@ export function visibleDocs(
       d.name.toLowerCase().includes(query.trim().toLowerCase()) &&
       (!source || sourceName(d) === source) &&
       (!format || formatName(d) === format) &&
-      (status === 'interrupted' ? interrupted(d) : !status || d.status === status),
+      (status === 'attention' ? needsAttention(d) : status === 'interrupted' ? interrupted(d) : !status || d.status === status),
   )
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
   else if (sort === 'size') result.sort((a, b) => (b.size ?? 0) - (a.size ?? 0))
@@ -108,6 +108,9 @@ export function mergedText(blocks: ArticleBlock[]) {
 }
 
 export const interrupted = (d: KnowledgeDocument) => d.status === 'failed' || d.status === 'cancelled'
+export const needsAttention = (d: KnowledgeDocument) =>
+  interrupted(d) || (d.status === 'completed' && d.issue === 'summary' && !d.summaryBusy)
+
 export function parseHint(d: KnowledgeDocument) {
   if (d.status === 'cancelled') return '解析已取消，文档尚未建立可用索引。'
   if (d.status === 'failed') {
@@ -129,4 +132,20 @@ export function parseHint(d: KnowledgeDocument) {
   if (d.status === 'completed' && d.summaryBusy) return '正在生成摘要，正文仍可阅读。'
   if (d.status === 'completed') return d.issue === 'summary' ? '摘要生成失败，正文仍可阅读。编辑者可单独重试或手动修订摘要。' : ''
   return '暂时无法确认解析状态，请刷新文档列表。'
+}
+
+// Gallery references identify an image, not a chunk page. Bound the initial
+// lookup, then leave manual pagination available for very long documents.
+export async function locateFigure<T extends { content: string; more?: boolean }>(
+  read: (page: number) => Promise<T>, anchor: string, signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const first = await read(1)
+  let article = first
+  for (let part = 1; ; part++) {
+    signal.throwIfAborted()
+    if (article.content.includes('](figure:' + anchor + ')')) return { ...article, part }
+    if (part >= 6 || !article.more) return { ...first, part: 1 }
+    article = await read(part + 1)
+  }
 }

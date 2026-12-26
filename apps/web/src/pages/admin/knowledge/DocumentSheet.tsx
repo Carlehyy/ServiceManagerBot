@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { History, Scan, Download, FileText, RefreshCw } from 'lucide-react'
+import { ChevronDown, History, Scan, Download, FileText, RefreshCw } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Badge } from '@/components/reui/badge'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
@@ -15,7 +16,7 @@ import { DocumentQuality } from './DocumentQuality'
 import { ProcessingTimeline } from './ProcessingTimeline'
 
 const FilePreview = lazy(() => import('../digital-employee/FilePreview').then(m => ({ default: m.FilePreview })))
-const defaultWidth = 654
+const defaultWidth = 760
 const widthKey = 'knowledge-reader-width'
 function savedWidth() {
   try { return Math.min(1600, Math.max(480, Number(localStorage.getItem(widthKey)) || defaultWidth)) }
@@ -63,35 +64,40 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
           {!doc.web && <Button variant="ghost" size="icon-sm" aria-label="下载原文" title="下载原文" onClick={download}><Download /></Button>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={state.variant}>{state.label}</Badge>
           {layout && <Button size="sm" variant="outline" onClick={() => setOverlay('preview')}><Scan />原版预览</Button>}
           <Button size="sm" variant="ghost" onClick={() => setOverlay('timeline')}><History />处理时间线</Button>
         </div>
         <SheetDescription className="sr-only">文档信息、解析进度和正文</SheetDescription>
       </SheetHeader>
-      <div key={part} className="flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-auto p-4 sm:p-6">
-        <section className="flex flex-col gap-3">
+      <div key={part} className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-auto p-4 sm:p-6">
+        <Collapsible className="group/info flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="me-auto font-semibold">文档信息</h3>
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="sm" className="me-auto">文档信息<ChevronDown className="group-data-[state=open]/info:rotate-180" /></Button>
+            </CollapsibleTrigger>
             {actions}
             {rebuild && !interrupted(doc) && <Button variant="outline" size="sm" onClick={rebuild}><RefreshCw />重建知识</Button>}
           </div>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2.5 text-sm wrap-anywhere">
-            <dt className="text-muted-foreground">解析状态</dt><dd><Badge variant={state.variant}>{state.label}</Badge></dd>
-            <dt className="text-muted-foreground">文档类型</dt><dd>{[sourceName(doc), formatName(doc), !doc.manual && !doc.web && formatBytes(doc.size)].filter(Boolean).join(' · ')}</dd>
-            {doc.updated && <><dt className="text-muted-foreground">更新时间</dt><dd>{new Date(doc.updated).toLocaleString('zh-CN')}</dd></>}
-            <dt className="text-muted-foreground">所在目录</dt><dd>{doc.folder || '根目录'}</dd>
-            {!!doc.tags?.length && <><dt className="text-muted-foreground">文件标签</dt><dd className="flex flex-wrap gap-1">
-              {doc.tags.map(t => <Badge key={t.id} variant="outline" className="max-w-full"><span className="truncate">{t.name}</span></Badge>)}
-            </dd></>}
-          </dl>
-          {hint && <Alert variant={doc.status === 'failed' ? 'destructive' : interrupted(doc) || doc.issue || stalled ? 'warning' : 'info'}>
-            <AlertDescription>
-              <span role="status">{hint}{interrupted(doc) && !rebuild && ' 请联系知识库编辑者处理。'}{stalled && ' 自动刷新已暂停。'}</span>
-              {rebuild && interrupted(doc) && <Button size="sm" onClick={rebuild}><RefreshCw />重建知识</Button>}
-              {(stalled || doc.status === 'unknown') && <Button variant="outline" size="sm" onClick={retry}>刷新状态</Button>}
-            </AlertDescription>
-          </Alert>}
-        </section>
+          <CollapsibleContent className="flex flex-col gap-3">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2.5 text-sm wrap-anywhere">
+              <dt className="text-muted-foreground">文档类型</dt><dd>{[sourceName(doc), formatName(doc), !doc.manual && !doc.web && formatBytes(doc.size)].filter(Boolean).join(' · ')}</dd>
+              {doc.updated && <><dt className="text-muted-foreground">更新时间</dt><dd>{new Date(doc.updated).toLocaleString('zh-CN')}</dd></>}
+              <dt className="text-muted-foreground">所在目录</dt><dd>{doc.folder || '根目录'}</dd>
+              {!!doc.tags?.length && <><dt className="text-muted-foreground">文件标签</dt><dd className="flex flex-wrap gap-1">
+                {doc.tags.map(t => <Badge key={t.id} variant="outline" className="max-w-full"><span className="truncate">{t.name}</span></Badge>)}
+              </dd></>}
+            </dl>
+            <DocumentQuality metadata doc={doc} endpoint={endpoint} lost={lost} refresh={retry} />
+          </CollapsibleContent>
+        </Collapsible>
+        {hint && <Alert variant={doc.status === 'failed' ? 'destructive' : interrupted(doc) || doc.issue || stalled ? 'warning' : 'info'}>
+          <AlertDescription>
+            <span role="status">{hint}{interrupted(doc) && !rebuild && ' 请联系知识库编辑者处理。'}{stalled && ' 自动刷新已暂停。'}</span>
+            {rebuild && interrupted(doc) && <Button size="sm" onClick={rebuild}><RefreshCw />重建知识</Button>}
+            {(stalled || doc.status === 'unknown') && <Button variant="outline" size="sm" onClick={retry}>刷新状态</Button>}
+          </AlertDescription>
+        </Alert>}
         <DocumentQuality doc={doc} endpoint={endpoint} lost={lost} refresh={retry} />
         {error ? <Alert variant="destructive">
           <AlertTitle>读取失败</AlertTitle>
