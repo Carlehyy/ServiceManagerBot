@@ -232,6 +232,7 @@ export function Documents({
   }
   function badge(d: Doc) {
     const state = documentStatusView(d.status)
+    if (d.status === 'completed' && d.summaryBusy) return <Badge variant="info-light">摘要生成中</Badge>
     if (d.issue === 'summary' && d.status === 'completed') return <Badge variant="warning-light">{d.searchable ? '可检索 · 摘要失败' : '摘要失败'}</Badge>
     if (interrupted(d) && writable && d.rebuildRevision) return (
       <div className="flex flex-wrap items-center gap-1">

@@ -1,3 +1,4 @@
+import { computerInventory, matchesInventory } from './ComputerInsights'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -136,9 +137,10 @@ describe('助手与电脑操作', () => {
     expect(renderEnable('writer', {}, true)).toContain('disabled=""')
   })
 
-  it('受管理助手可配置、测试和删除，测试结果不写进行内', () => {
+  it('受管理助手从菜单操作，测试结果不写进行内', () => {
     const html = render('writer')
-    for (const label of ['配置', '测试连接', '删除']) expect(html).toContain(label)
+    expect(html).toContain('aria-label="管理 写作助手"')
+    expect(html).toContain('aria-haspopup="menu"')
     expect(html).not.toMatch(/上线|下线|连接成功|连接失败/)
     expect(html).not.toContain('C:\\writer')
   })
@@ -196,6 +198,8 @@ describe('我的电脑列表', () => {
     const html = renderHostRow(HOSTS[1], { ...NODES.lab!, state: 'revoked' })
     expect(html).toContain('已撤销')
     expect(html).toContain('需重新配对后才能运行助手')
+    expect(html).toMatch(/重新配对<\/button>/)
+    expect(html).not.toContain('环境检测</button>')
     expect(html).toContain('从未上线')
   })
 
@@ -314,5 +318,37 @@ describe('测试连接失败提示', () => {
     const html = renderToStaticMarkup(createElement(TestConnectionActions, { testing: true, onClose: vi.fn(), onRetry: vi.fn() }))
     expect(html).not.toContain('重新测试')
     expect(html).toContain('关闭')
+  })
+})
+
+describe('电脑运行检查', () => {
+  it('缺少节点按未连接处理，停用、隐藏与已失效的助手不计入受影响数量', () => {
+    const bot = { hostId: 'dev', id: 'bot', name: '检查', enabled: true, missing: false, hidden: false }
+    const [dev, lab] = computerInventory({ ...workspace, nodes: {} },
+      [bot, { ...bot, id: 'hidden', hidden: true }, { ...bot, id: 'missing', missing: true }])
+    expect(dev.members.map(m => m.id)).toEqual(['writer', 'bot', 'hidden'])
+    expect(dev.affected).toBe(1)
+    expect(matchesInventory(dev, '', 'offline')).toBe(true)
+    expect(matchesInventory(dev, '开发', 'affected')).toBe(true)
+    expect(matchesInventory(dev, '实验', 'affected')).toBe(false)
+    expect(matchesInventory(lab, '', 'unused')).toBe(true)
+    expect(matchesInventory(lab, '', 'affected')).toBe(false)
+  })
+
+  it('已撤销与普通离线分开筛选，按启用的助手数计算影响', () => {
+    const [dev] = computerInventory({ ...workspace, offlineAgentIds: [], nodes: { dev: { ...NODES.dev, state: 'revoked' } } })
+    expect(dev.affected).toBe(1)
+    expect(matchesInventory(dev, '', 'revoked')).toBe(true)
+    expect(matchesInventory(dev, '', 'offline')).toBe(false)
+  })
+
+  it('只筛出能立即发起升级的电脑，排除已发请求和服务端正在升级的电脑', () => {
+    const [dev] = computerInventory(workspace)
+    expect(matchesInventory(dev, 'dev-pc', 'available')).toBe(true)
+    const [pending] = computerInventory(workspace, [], { hostId: 'dev', phase: 'requesting', since: 1 })
+    expect(pending.available).toBe(false)
+    const [busy] = computerInventory({ ...workspace, nodes: { dev: { ...NODES.dev,
+      upgrade: { state: 'applying', version: '1.3.0', reason: null, at: 1 } } } })
+    expect(busy.available).toBe(false)
   })
 })

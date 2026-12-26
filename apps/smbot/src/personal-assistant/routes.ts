@@ -96,7 +96,7 @@ export function registerAssistant(
   directory?: DigitalEmployeeRuntime["delegates"],
   extensions: Extensions = {},
 ) {
-  const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"))
+  const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"), "超级助理")
   const directoryPath = runtimeDataPath(baseDir, "personalAssistant", "isolated")
   const spaces = new ModelStorage(directoryPath)
   const activity = new AssistantActivity(directoryPath)

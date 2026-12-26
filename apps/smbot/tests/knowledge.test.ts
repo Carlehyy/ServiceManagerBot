@@ -1,10 +1,11 @@
+import { zipSync, strToU8 } from "fflate"
 import Fastify, { type FastifyInstance } from "fastify"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
-import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../src/knowledge/routes.js"
+import { fitWorksheet, readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../src/knowledge/routes.js"
 import { KnowledgeService } from "../src/knowledge/service.js"
 import { KnowledgeStore } from "../src/knowledge/store.js"
 import { UpstreamError, type KnowledgeKind, type KnowledgeUpstream, type UpstreamDocument, type UpstreamHit } from "../src/knowledge/upstream.js"
@@ -96,7 +97,7 @@ async function setup({ httpsProxyIp, httpsProxyOrigin, upstream = new FakeWeKnor
   await registerKnowledgeRoutes(app, { service, auth, baseDir: dir, dataMode: mode, listenHost, uiOrigin, consoleUrl, httpsProxyIp, httpsProxyOrigin })
   const req = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, cookie?: string, payload?: object | Buffer, headers: Record<string, string> = {}) =>
     app.inject({ method, url, remoteAddress: "127.0.0.1", headers: { host: "127.0.0.1:31415", ...(cookie ? { cookie } : {}), ...headers }, payload })
-  const upload = (lib: string, cookie: string, content: string, filename = "排障.txt") => req("POST", `${K}/libraries/${lib}/documents`, cookie, Buffer.from(content), {
+  const upload = (lib: string, cookie: string, content: string | Buffer, filename = "排障.txt") => req("POST", `${K}/libraries/${lib}/documents`, cookie, Buffer.from(content), {
     "content-type": "application/octet-stream", "x-knowledge-filename": encodeURIComponent(filename),
   })
   const privateLibrary = async (cookie = alice.cookie) => {
@@ -260,6 +261,101 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(results.map((hit: { excerpt: string }) => hit.excerpt)).toEqual(["青竹记录簿", "语义相关"])
   })
 
+  it("fits a short worksheet but respects hidden sheets, print settings and long tables", () => {
+    const fit = (book: string, dimension = "A1:C3", setup = "") => fitWorksheet(Buffer.from(zipSync({
+      "xl/workbook.xml": strToU8(book),
+      "xl/worksheets/sheet1.xml": strToU8('<dimension ref="' + dimension + '"/>' + setup),
+    })))
+    expect(fit('<sheet name="计划"/>', "A1:C3", "<pageSetUpPr/>")).toBe(true)
+    expect(fit('<sheet state="veryHidden"/>')).toBe(false)
+    expect(fit('<sheet name="计划"/>', "A1:B220")).toBe(false)
+    expect(fit('<sheet name="计划"/>', "A1:C3", "<pageSetup/>")).toBe(false)
+  })
+
+  it("accepts matching Office packages and excludes linked data and masquerading macros", async () => {
+    const { alice, upload, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const send = (file: string, part: string, extra = {}) => upload(id, alice.cookie, Buffer.from(zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"), [part]: strToU8("<main/>"), ...extra,
+    })), file)
+    expect((await send("sample.xlsx", "word/document.xml")).statusCode).toBe(400)
+    expect((await send("sample.xlsx", "xl/workbook.xml", { "xl/vbaProject.bin": strToU8("test") })).statusCode).toBe(400)
+    expect((await send("sample.docx", "word/document.xml", {
+      "word/_rels/document.xml.rels": strToU8('<Relationship Type="image" TargetMode="External"/>'),
+    })).statusCode).toBe(400)
+    expect((await send("sample.xlsx", "xl/workbook.xml")).statusCode).toBe(200)
+    expect((await send("sample.pptx", "ppt/presentation.xml")).statusCode).toBe(200)
+  })
+
+  it("checks identifiers against scoped source text when vectors return a neighbouring code", async () => {
+    const { alice, req, upstream, privateLibrary, upload } = await setup()
+    const id = await privateLibrary()
+    await upload(id, alice.cookie, "demo")
+    const doc = upstream.docs.values().next().value![0]!
+    upstream.search = async () => [{ documentId: doc.id, content: "QZ-536B Batch 22" }]
+    Object.assign(upstream, { chunks: async () => ({ content: "交接 XZ7426，Batch 24，Batch 02" }) })
+    const search = async (query: string) => (await req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query })).json().results
+    expect(await search("QZ-536A")).toEqual([])
+    expect(await search("XZ7426")).toMatchObject([{ excerpt: expect.stringContaining("XZ7426") }])
+    for (const q of ["Ｂａｔｃｈ　２４", "Batch 2"]) expect((await search(q))[0].excerpt).toContain("Batch 24")
+    expect(await search("Batch 4")).toEqual([])
+  })
+
+  it("guards metadata, summary, cancellation and timeline by document, role and version", async () => {
+    const { alice, bob, req, upstream, shared, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "demo")
+    const root = K + "/libraries/" + lib.id + "/documents"
+    const get = async (cookie = alice.cookie) => (await req("GET", root, cookie)).json().documents[0]
+    const doc = upstream.docs.values().next().value![0]!
+    const quality = vi.fn(async (_kind, _kb, _id, command) => { if (command.action === "metadata") doc.meta = command.value })
+    const timeline = vi.fn(async () => ({ attempt: 1, latest: 2 }))
+    Object.assign(upstream, { quality, timeline })
+    const { id, qualityRevision: revision } = await get()
+    const path = root + "/" + id
+    expect(revision).toMatch(/^[a-f0-9]{64}$/)
+    const value = { 部门: "交付", 批次: 10, 复核: false, 备注: null }
+    const input = { action: "metadata", revision, value }
+    const put = (data: object) => req("PUT", path + "/quality", alice.cookie, data)
+    expect((await req("PUT", path + "/quality", bob.cookie, input)).statusCode).toBe(404)
+    for (const invalid of [{ x: [] }, { x: "测".repeat(334) }, { " a": 1 }, { constructor: true }])
+      expect((await put({ ...input, value: invalid })).statusCode).toBe(400)
+    expect((await put(input)).statusCode).toBe(200)
+    expect(await get(bob.cookie)).toMatchObject({ meta: value })
+    expect((await get(bob.cookie)).qualityRevision).toBeUndefined()
+    expect((await put(input)).statusCode).toBe(409)
+    const update = async (action: string, value?: string) => put({ action, value, revision: (await get()).qualityRevision })
+    expect((await update("cancel")).statusCode).toBe(409)
+    expect((await update("summary", "新摘要")).statusCode).toBe(200)
+    expect((await update("regenerate")).statusCode).toBe(200)
+    doc.status = "processing"
+    expect((await update("summary", "覆盖")).statusCode).toBe(409)
+    expect((await update("cancel")).statusCode).toBe(200)
+    expect(quality).toHaveBeenCalledTimes(4)
+    expect((await req("GET", path + "/timeline?attempt=1", bob.cookie)).json()).toMatchObject({ latest: 2 })
+    expect(timeline).toHaveBeenCalledWith("shared", expect.any(String), doc.id, 1)
+    expect((await req("GET", path + "/timeline?attempt=-1", bob.cookie)).statusCode).toBe(400)
+    doc.name = "source.pdf"
+    doc.content = Buffer.from("%PDF-1.7 test")
+    expect((await req("GET", path + "/preview", bob.cookie)).body).toBe("%PDF-1.7 test")
+    doc.name = "spoof.docx"
+    expect((await req("GET", path + "/preview", bob.cookie)).statusCode).toBe(400)
+  })
+
+  it("prefers the actual OCR batch to a summary range and isolates the matching image", async () => {
+    const { alice, req, upstream, privateLibrary, upload } = await setup()
+    const id = await privateLibrary()
+    await upload(id, alice.cookie, "demo")
+    const doc = upstream.docs.values().next().value![0]!
+    doc.name = "演练.docx"
+    doc.summary = "涵盖 Batch 01 至 Batch 24"
+    const blocks = ["Batch 01 18", "Batch 02 12", "Batch 24 19"].map(text => ({ text, kind: "ocr" }))
+    Object.assign(upstream, { chunks: async () => ({ content: blocks.map(b => b.text).join(" "), blocks }) })
+    const find = async (query: string) => (await req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query })).json().results
+    expect(await find("Batch 2")).toMatchObject([{ excerpt: "Batch 02 12" }])
+    expect(await find("Ｂａｔｃｈ　２４")).toMatchObject([{ excerpt: "Batch 24 19" }])
+  })
+
   it("fills a semantic miss from an authorised OCR hit without leaking image handles or disabled results", async () => {
     const { alice, req, upstream, privateLibrary, upload } = await setup()
     const id = await privateLibrary()
@@ -272,11 +368,11 @@ describe("knowledge governance on the platform session boundary", () => {
     upstream.search = async () => Array.from({ length: 12 }, (_, i) => ({ documentId: doc.id, content: "similar " + i }))
     const search = () => req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query: "batch 24" })
     const response = await search()
-    expect(response.json().results).toHaveLength(12)
+    expect(response.json().results).toHaveLength(1)
     expect(response.json().results[0].excerpt).toContain("Batch 24")
     expect(response.body).not.toContain(image.url)
     image.enabled = false
-    expect((await search()).json().results[0].excerpt).toBe("similar 0")
+    expect((await search()).json().results).toEqual([])
     image.document = "foreign"
     image.enabled = true
     expect((await search()).statusCode).toBe(503)

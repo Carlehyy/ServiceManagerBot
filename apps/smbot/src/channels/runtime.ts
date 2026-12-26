@@ -7,6 +7,7 @@ import { sessionPolicy } from "../agent/acp/presets.js"
 import { AccountStorage } from "../config/account-storage.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { ChannelError, configure, digest, documentSchema, invalid, messageSchema, publicConfig, transport, type Channel, type Draft, type Kind } from "./catalog.js"
+import type { OperationsHistory } from "../operations-history.js"
 import { Dispatch } from "./dispatch.js"
 import { WechatTokenExpired } from "./wechat.js"
 import type { AdapterContext, IncomingMessage } from "./types.js"
@@ -26,6 +27,7 @@ interface Options {
   registry: Pick<AcpRegistry, "open" | "catalog">
   presence(hosts: readonly ManagedAgent["host"][]): HostPresence
   stamp(owner: number): number | undefined
+  history?: OperationsHistory
   adapter?: typeof transport
 }
 const unavailable = () => new ChannelError(409, "unavailable", "助手已停用、电脑离线或配置已变化，请刷新后重试")
@@ -114,6 +116,15 @@ export class Channels {
     const agent = this.options.registry.catalog().agents.get(id)
     if (!agent || agent.ownerId !== owner || agent.host.ownerId !== owner || agent.offline) throw unavailable()
     return agent
+  }
+
+  observedChannels() {
+    return [...this.active.values()].map(({ owner, channel }) => ({ ownerId: owner, id: channel.id }))
+  }
+
+  history(owner: number) {
+    if (!this.options.history) throw new ChannelError(503, "unavailable", "通道历史暂不可用")
+    return this.options.history.read("channels", this.read(owner).map(({ id }) => ({ ownerId: owner, id })))
   }
 
   view(owner: number) {
@@ -225,6 +236,9 @@ export class Channels {
   private async receive(active: Active, message: IncomingMessage) {
     const { owner, channel: c, controller } = active
     const currentJob = Symbol()
+    const history = this.options.history
+    let finish: ReturnType<OperationsHistory["count"]>
+    let started = 0
     let accepted = false
     try {
       if (this.limiter.hit(c.id)) throw new ChannelError(429, "busy", "消息过于频繁")
@@ -241,15 +255,26 @@ export class Channels {
         agent: this.withModel(agent, c.model), authorize,
         accepted: () => {
           accepted = true
+          started = performance.now()
+          finish = history?.count(owner, c.id, "accepted")
           active.latest = currentJob
           active.last = Date.now()
           active.outcome = "processing"
         },
       }, message)
+      finish?.("sent", performance.now() - started)
       if (active.latest === currentJob) active.outcome = "sent"
     } catch (err) {
-      if (err instanceof ChannelError && err.code === "duplicate") active.duplicates++
-      else if (!accepted || active.latest === currentJob) {
+      if (err instanceof ChannelError && err.code === "duplicate" && !accepted) {
+        active.duplicates++
+        history?.count(owner, c.id, "duplicates")
+        throw err
+      }
+      if (accepted) finish?.("failed", performance.now() - started)
+      else if (!controller.signal.aborted && err instanceof ChannelError && err.status !== 400) {
+        history?.count(owner, c.id, err.status === 429 ? "busy" : "rejected")
+      }
+      if (!accepted || active.latest === currentJob) {
         if (!accepted) {
           active.latest = currentJob
           active.last = Date.now()

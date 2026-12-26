@@ -237,6 +237,18 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     baseDir: deps.baseDir, operator, category: "名单与策略", action, target: "ACP", scope, allowed,
   })
 
+  app.get("/api/admin/acp/host-history", async (req, reply) => {
+    const access = acpAccess(req)
+    if (!access.ok) return reply.code(access.status).send({ error: access.error })
+    const current = registry.workspace.read()
+    if (current.status !== "ready") return reply.code(409).send({ error: STALE })
+    const visible = current.hosts.filter(host => canAccess(access.operator, host.ownerId))
+    try {
+      if (deps.history) return deps.history.read("hosts", visible)
+    } catch { /* never expose storage paths */ }
+    return reply.code(503).send({ error: "电脑历史暂不可用" })
+  })
+
   app.get("/api/admin/acp/workspace", async (req) => {
     const access = acpAccess(req)
     if (!access.ok) return { ok: false, error: access.error }

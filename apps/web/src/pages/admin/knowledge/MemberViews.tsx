@@ -233,7 +233,7 @@ export function SearchPanel({ webIds, onLiteral, onContinue, scan, onOpen, query
     <section aria-labelledby="knowledge-search-title" className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
         <h3 id="knowledge-search-title" className="text-sm font-medium">检索</h3>
-        <p id="knowledge-search-help" className="text-xs text-muted-foreground">搜索相关内容，或用「查原文」逐字匹配编号和短语。无需等待 Wiki 生成。</p>
+        <p id="knowledge-search-help" className="text-xs text-muted-foreground">单独搜索编号时核对完整编号。未命中可用「查原文」逐段查找。</p>
       </div>
       <form noValidate className="flex flex-col gap-2 sm:flex-row" onSubmit={event => { event.preventDefault(); onSearch() }}>
         <InputGroup className="min-w-0 sm:flex-1">

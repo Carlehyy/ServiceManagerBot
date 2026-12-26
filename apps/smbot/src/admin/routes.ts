@@ -56,6 +56,7 @@ import type { CommunityStore } from "./community-store.js"
 import { registerXiaolubanAdminRoutes, type IntegrationMcpAddress } from "../integrations/admin-routes.js"
 import type { XiaolubanService } from "../integrations/service.js"
 import { registerChannels } from "../channels/routes.js"
+import type { OperationsHistory } from "../operations-history.js"
 import type { Channels } from "../channels/runtime.js"
 import { registerSmartRoutingRoutes } from "../smart-routing/routes.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
@@ -137,6 +138,7 @@ export interface AdminDeps {
    * 未传（undefined）表示本次装配不提供智能路由，路由不注册。
    */
   channels?: Channels | null
+  history?: OperationsHistory
   smartRouting?: SmartRoutingRuntime | null
 }
 

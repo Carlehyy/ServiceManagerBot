@@ -1,3 +1,4 @@
+import { validMetadata, projectTimeline, type Metadata, type QualityCommand, type Timeline } from "./quality.js"
 /**
  * WeKnora 上游客户端：知识治理功能唯一的对外 HTTP 出口。
  *
@@ -57,6 +58,9 @@ export interface UpstreamDocument {
   size: number
   web?: boolean
   updated?: string
+  meta?: Metadata
+  invalidMeta?: boolean
+  summaryBusy?: boolean
   summary?: string
   folder?: string
   manual?: boolean
@@ -103,6 +107,8 @@ export interface KnowledgeUpstream {
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
   publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<string | void>
   imageModelAvailable?(kind: KnowledgeKind): boolean
+  quality?(kind: KnowledgeKind, kb: string, id: string, command: QualityCommand): Promise<void>
+  timeline?(kind: KnowledgeKind, kb: string, id: string, attempt?: number): Promise<Timeline>
   reparse?(kind: KnowledgeKind, kb: string, id: string, images?: boolean): Promise<void>
   importWeb?(kind: KnowledgeKind, kb: string, url: string): Promise<string>
   wikiAction?(kind: KnowledgeKind, kb: string, cmd: WikiAction, recheck: () => void): Promise<WikiResult>
@@ -371,7 +377,10 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   if (typeof fileName !== "string" || typeof title !== "string") return null
   const web = value.type === "url" || value.type === "file_url"
   const site = web && typeof value.source === "string" && URL.canParse(value.source) ? new URL(value.source).hostname : ""
-  const summary = value.summary_status === "completed" && typeof value.description === "string" ? value.description.trim().slice(0, 2000) : ""
+  const summaryBusy = value.summary_status === "pending" || value.summary_status === "processing"
+  const summary = (summaryBusy || value.summary_status === "completed" || value.summary_status === "failed")
+    && typeof value.description === "string" ? value.description.trim().replace(/resource:\/\/[\w-]+/g, "[图片]") : ""
+  const meta = value.custom_metadata ?? {}
   const name = web ? title || fileName || site || "网页" : value.type === "manual" && title ? title : fileName || title
   if (name === "" || name.length > 1024 || CONTROL_CHAR.test(name)) return null
   if (!isCount(size) || typeof parseStatus !== "string") return null
@@ -390,7 +399,9 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
     : /rate.?limit|quota|\b429\b|限流|额度/i.test(reason) ? "limit"
     : /timeout|timed out|deadline exceeded|超时/i.test(reason) ? "timeout"
     : /corrupt|password|encrypted|unsupported format|加密|损坏/i.test(reason) ? "file" : undefined
-  return { id, name, size, ...(issue ? { issue } : {}), ...(tags.length ? { tags: tags.map(tag => projectTag(tag, kbId)) } : {}), ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
+  return { id, name, size, ...(summaryBusy ? { summaryBusy } : {}),
+    ...(!validMetadata(meta) ? { invalidMeta: true } : Object.keys(meta).length ? { meta } : {}),
+    ...(issue ? { issue } : {}), ...(tags.length ? { tags: tags.map(tag => projectTag(tag, kbId)) } : {}), ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
     ...(web ? { web } : {}), ...(summary ? { summary } : {}), enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
 }
 
@@ -692,6 +703,22 @@ class WeKnoraClient implements KnowledgeUpstream {
   // In legacy dual-workspace installs it belongs to the private tenant only.
   imageModelAvailable(kind: KnowledgeKind) {
     return (this.unified || kind === "private") && !!(this.vision || this.summary)
+  }
+
+  async quality(kind: KnowledgeKind, kb: string, id: string, command: QualityCommand) {
+    const suffix = command.action === "regenerate" ? "/regenerate-summary" : command.action === "cancel" ? "/cancel-parse" : ""
+    const json = JSON.stringify(command.action === "metadata" ? { custom_metadata: command.value }
+      : command.action === "summary" ? { description: command.value } : {})
+    const result = await this.request(kind, { method: suffix ? "POST" : "PUT", path: "/api/v1/knowledge/" + requireId(id) + suffix, json })
+    if (!projectCreatedDocument(result, kb) || (result.data as { id: string }).id !== id) throw new UpstreamError("knowledge_unavailable")
+  }
+
+  async timeline(kind: KnowledgeKind, _kb: string, id: string, attempt?: number) {
+    const result = await this.request(kind, { method: "GET",
+      path: "/api/v1/knowledge/" + requireId(id) + "/spans" + (attempt ? "?attempt=" + attempt : "") })
+    const trace = result.success === true && projectTimeline(result.data, id, attempt)
+    if (!trace) throw new UpstreamError("knowledge_unavailable")
+    return trace
   }
 
   async reparse(kind: KnowledgeKind, kb: string, id: string, images = false) {

@@ -82,6 +82,7 @@ export const RUNTIME_FILES = {
   personalPlugins: "personal-plugins",
   personalAssistant: "personal-assistant",
   channels: "channels",
+  operations_history: "smbot_operations_history.db",
   modelConfig: "model-config",
   watchers: "watchers.json",
   tasks_user: "tasks_user.json",

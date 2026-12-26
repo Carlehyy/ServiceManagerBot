@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronUp, Download, FileText, RefreshCw } from 'lucide-react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { History, Scan, Download, FileText, RefreshCw } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Badge } from '@/components/reui/badge'
 import { IconTile } from '@/components/reui/icon-tile'
@@ -11,6 +11,10 @@ import { formatName, parseHint, sourceName, interrupted } from './detailFlow'
 import { DocumentContent, type Article } from './DocumentContent'
 import type { KnowledgeDocument } from './memberApi'
 
+import { DocumentQuality } from './DocumentQuality'
+import { ProcessingTimeline } from './ProcessingTimeline'
+
+const FilePreview = lazy(() => import('../digital-employee/FilePreview').then(m => ({ default: m.FilePreview })))
 const defaultWidth = 654
 const widthKey = 'knowledge-reader-width'
 function savedWidth() {
@@ -22,7 +26,9 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
   close: () => void; actions: ReactNode; rebuild?: () => void; download: () => void; retry: () => void
   go: (page: number) => void; lost: () => void; stalled: boolean
 }) {
-  const [expanded, expand] = useState(false)
+  const [overlay, setOverlay] = useState<'preview' | 'timeline'>()
+  const endpoint = path + '/documents/' + doc.id
+  const layout = !doc.web && !doc.manual && /\.(docx|xlsx|pptx|pdf)$/i.test(doc.name)
   const [width, resize] = useState(savedWidth)
   function setWidth(value: number, save: boolean) {
     const next = Math.max(480, Math.min(value, window.innerWidth * 0.95, 1600))
@@ -33,7 +39,6 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
   }
   const state = documentStatusView(doc.status)
   const hint = parseHint(doc)
-  const longSummary = doc.summary && (doc.summary.length > 80 || doc.summary.split('\n').length > 3)
   const waiting = doc.status === 'processing' || doc.status === 'pending'
   return <Sheet open onOpenChange={v => { if (!v) close() }}>
     <SheetContent className="min-w-0 gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[min(95vw,var(--reader-width))]"
@@ -56,6 +61,10 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
           <IconTile variant="soft" size="sm" data-swatch={formatName(doc) === 'PDF' ? 'red' : 'blue'} aria-hidden><FileText /></IconTile>
           <SheetTitle className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={doc.name}>{doc.name}</SheetTitle>
           {!doc.web && <Button variant="ghost" size="icon-sm" aria-label="下载原文" title="下载原文" onClick={download}><Download /></Button>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {layout && <Button size="sm" variant="outline" onClick={() => setOverlay('preview')}><Scan />原版预览</Button>}
+          <Button size="sm" variant="ghost" onClick={() => setOverlay('timeline')}><History />处理时间线</Button>
         </div>
         <SheetDescription className="sr-only">文档信息、解析进度和正文</SheetDescription>
       </SheetHeader>
@@ -83,14 +92,7 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
             </AlertDescription>
           </Alert>}
         </section>
-        {doc.summary && <section className="flex flex-col gap-2 border-t pt-5">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-semibold">文档摘要</h3>
-            {longSummary ? <Button size="icon-sm" variant="ghost" aria-expanded={expanded} aria-label={expanded ? '收起摘要' : '展开摘要'}
-              onClick={() => expand(!expanded)}>{expanded ? <ChevronUp /> : <ChevronDown />}</Button> : null}
-          </div>
-          <p className={'whitespace-pre-wrap text-sm leading-relaxed wrap-anywhere ' + (expanded || !longSummary ? '' : 'line-clamp-3')}>{doc.summary}</p>
-        </section>}
+        <DocumentQuality doc={doc} endpoint={endpoint} lost={lost} refresh={retry} />
         {error ? <Alert variant="destructive">
           <AlertTitle>读取失败</AlertTitle>
           <AlertDescription>{error}<Button size="sm" variant="outline" onClick={retry}>重试</Button></AlertDescription>
@@ -105,6 +107,10 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
             </div>}
           </div>}
       </div>
+      {overlay === 'timeline' && <ProcessingTimeline doc={doc} endpoint={endpoint} lost={lost} close={() => setOverlay(undefined)} />}
+      {overlay === 'preview' && <Suspense fallback={<p role="status">正在打开预览…</p>}>
+        <FilePreview path={doc.name} edit={false} url={endpoint + '/download'} previewUrl={endpoint + '/preview'} close={() => setOverlay(undefined)} />
+      </Suspense>}
     </SheetContent>
   </Sheet>
 }

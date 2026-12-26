@@ -13,15 +13,17 @@ afterEach(async () => {
 function setup() {
   const app = Fastify()
   cleanups.push(async () => app.close())
-  const accounts = ["甲", "乙", "丙", "丁"].map((name, i): PlatformAccount => ({
-    id: i + 1,
-    username: "user" + (i + 1),
-    name,
-    enabled: true,
-    role: i === 3 ? "admin" : "user",
-    mustChangePassword: false,
-    email: "hidden@example.test",
-  }))
+  const accounts = ["甲", "乙", "丙", "丁"].map(
+    (name, i): PlatformAccount => ({
+      id: i + 1,
+      username: "user" + (i + 1),
+      name,
+      enabled: true,
+      role: i === 3 ? "admin" : "user",
+      mustChangePassword: false,
+      email: "hidden@example.test",
+    }),
+  )
   const access = projectAccess(app, { listPlatformAccounts: () => accounts }, ":memory:")
   const owner = access(1)
   const projectId = owner.create({ name: "验收" }).id
@@ -173,10 +175,25 @@ it("rolls back invalid schedules, duplicate titles, unauthorized batches and sta
     [1, 2],
     [2, 1],
   ] as const) {
-    await expect(
-      (await turn(actor)).call("create_tasks", { projectId, projectRevision, tasks: [task] }),
-    ).rejects.toThrow()
+    await expect((await turn(actor)).call("create_tasks", { projectId, projectRevision, tasks: [task] })).rejects.toThrow()
   }
   expect(owner.workspace().projects).toHaveLength(1)
   expect(owner.workspace().projects[0]!.tasks).toHaveLength(1)
+})
+
+it("助理的未排期、受阻、里程碑统计与成员页一致，预览不写入项目动态", async () => {
+  const { turn, owner, projectId, taskId } = setup()
+  owner.taskAction(taskId, { revision: 1, action: "mark", marked: true })
+  const session = await turn(1)
+  const before = owner.history(projectId, {}).length
+  await session.call("create_task", { projectId, projectRevision: 1, title: "待排期" })
+  expect(owner.history(projectId, {})).toHaveLength(before)
+  await session.submit()
+  await session.submit()
+  expect(owner.history(projectId, {})).toHaveLength(before + 1)
+  const next = await turn(1)
+  const summary = JSON.parse(await next.call("get_project", { projectId }))
+  expect(summary).toMatchObject({ total: 2, overdue: 1, milestones: 1, nextMilestone: taskId })
+  expect(JSON.parse(await next.call("list_tasks", { dueTo: "2021-01-01" })).total).toBe(1)
+  expect(JSON.parse(await next.call("list_tasks", { status: "overdue" })).total).toBe(1)
 })

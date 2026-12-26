@@ -152,6 +152,9 @@ function sampleChart(seed: number) {
 
 type StubTag = { id: string; knowledge_base_id: string; name: string }
 interface StubDocument {
+  summary?: string
+  meta?: object
+  attempt?: number
   tags?: StubTag[]
   web?: boolean
   folder?: string
@@ -162,7 +165,7 @@ interface StubDocument {
   name: string
   content: Buffer
   hash: string
-  status: "processing" | "completed" | "deleting" | "failed"
+  status: "processing" | "completed" | "deleting" | "failed" | "cancelled"
   createdAt: string
 }
 
@@ -234,13 +237,13 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     knowledge_base_name: kbName,
     type: doc.web ? "url" : doc.revision ? "manual" : "file",
     title: doc.name,
-    description: "",
+    description: doc.summary ?? "",
     source: "",
     channel: "api",
     parse_status: doc.status,
     error_message: doc.status === "failed"
       ? doc.name.includes("无文字") ? "Failed to parse: " + doc.name : "deadline exceeded" : "",
-    summary_status: "none",
+    summary_status: doc.summary ? "completed" : "none",
     enable_status: "enabled",
     file_name: doc.revision ? doc.name + ".md" : doc.name,
     folder_path: doc.folder ?? "",
@@ -252,7 +255,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     processed_at: doc.status === "completed" ? doc.createdAt : null,
     tags: doc.tags ?? [],
     metadata: doc.revision ? { content: doc.content.toString(), version: doc.revision } : {},
-    custom_metadata: {},
+    custom_metadata: doc.meta ?? {},
   }
 }
 
@@ -493,20 +496,44 @@ class WeKnoraStub {
       const doc = this.docOf(parts[4]!, tenantId)
       if (!doc) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
       const chunk = { knowledge_id: doc.id, knowledge_base_id: doc.kbId, is_enabled: true }
-      const data = [{ ...chunk, chunk_type: "text", content: /\.(pdf|docx)$/i.test(doc.name) ? "合成正文\n\n![](" + pictureRef(doc) + ")" : doc.content.toString() }]
+      const data = [{ ...chunk, chunk_type: "text", content: /\.(xlsx|pptx)$/i.test(doc.name) ? "合成表格和演示文稿" : /\.(pdf|docx)$/i.test(doc.name) ? "合成正文\n\n![](" + pictureRef(doc) + ")" : doc.content.toString() }]
       if (url.searchParams.getAll("chunk_type").includes("image_ocr"))
         data.push({ ...chunk, chunk_type: "image_ocr", content: doc.name + " · 合成图表" })
       sendJson(res, 200, { success: true, page: 1, data, total: data.length })
       return 200
     }
+    if (parts[3] === "knowledge" && parts[4]) {
+      const doc = this.docOf(parts[4], tenantId)
+      if (doc && method === "GET" && parts[5] === "spans") {
+        const attempt = Number(url.searchParams.get("attempt")) || doc.attempt || 1
+        const status = attempt < (doc.attempt ?? 1) ? "cancelled" : doc.status === "processing" ? "running" : doc.status === "completed" ? "done" : doc.status
+        const children = ["docreader", "chunking", "embedding", "multimodal", "postprocess"].map((name, i) => ({
+          name, status: i && status !== "done" ? "pending" : status, duration_ms: i * 310 + 12, started_at: doc.createdAt,
+          children: i === 4 ? [{ name: "postprocess.summary", status }] : [],
+        }))
+        sendJson(res, 200, { success: true, data: { knowledge_id: doc.id, attempt, latest_attempt: doc.attempt ?? 1,
+          trace: { status, children, started_at: doc.createdAt } } })
+        return 200
+      }
+      if (doc && ((method === "PUT" && parts.length === 5) || (method === "POST" && ["regenerate-summary", "cancel-parse"].includes(parts[5]!)))) {
+        const data = JSON.parse((await readBody(req, 65536))!.toString())
+        if (data.custom_metadata) doc.meta = data.custom_metadata
+        if (typeof data.description === "string") doc.summary = data.description
+        if (parts[5] === "regenerate-summary") doc.summary = "合成摘要"
+        if (parts[5] === "cancel-parse") doc.status = "cancelled"
+        sendJson(res, 200, { success: true, data: documentView(doc, "") })
+        return 200
+      }
+    }
     if (method === "POST" && parts[3] === "knowledge" && parts[5] === "reparse") {
       const doc = this.docOf(parts[4]!, tenantId)
       const { process_config } = JSON.parse((await readBody(req, 4096))!.toString())
-      if (!doc || !["completed", "failed"].includes(doc.status) || (process_config &&
+      if (!doc || !["completed", "failed", "cancelled"].includes(doc.status) || (process_config &&
         (!process_config.enable_multimodel || process_config.vlm_config?.model_id !== "preview-generation"))) {
         appError(res, 400, "INVALID_PARAMETER", "invalid reparse")
         return 400
       }
+      doc.attempt = (doc.attempt ?? 1) + 1
       doc.status = "processing"
       setTimeout(() => { if (doc.status === "processing") doc.status = "completed" }, PARSE_DONE_MS).unref()
       sendJson(res, 200, { success: true, data: documentView(doc, "") })
@@ -625,7 +652,7 @@ class WeKnoraStub {
       this.docs.set(doc.id, doc)
       // 异步解析口径：先 processing，稍后 completed；期间检索与下载按未完成处理。
       // 文件名含「长解析」的演示文档永不完成，用于在界面上稳定观察「解析中」状态。
-      if (!name.includes("长解析")) setTimeout(() => { doc.status = name.includes("首次失败") ? "failed" : "completed" }, PARSE_DONE_MS).unref()
+      if (!name.includes("长解析")) setTimeout(() => { if (doc.status === "processing") doc.status = name.includes("首次失败") ? "failed" : "completed" }, PARSE_DONE_MS).unref()
       sendJson(res, 200, { success: true, data: documentView(doc, kb.name) })
       return 200
     }

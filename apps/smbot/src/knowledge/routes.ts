@@ -1,3 +1,5 @@
+import { OfficePreview } from "../admin/employee-preview.js"
+import { validMetadata, type QualityCommand } from "./quality.js"
 import type { WikiAction } from "./wiki.js"
 import { isUtf8 } from "node:buffer"
 import { unzipSync } from "fflate"
@@ -15,10 +17,10 @@ const LIBRARY = `${MEMBER_ROOT}/libraries/:libraryId`
 const DOCS = `${LIBRARY}/documents`
 const DOC = `${DOCS}/:documentId`
 const UPLOAD_BYTES = WEKNORA_MAX_DOWNLOAD_BYTES
-const DOCX_EXPANSION_LIMIT = 40 * 1024 * 1024
-const DOCX_ENTRY_LIMIT = 500
+const OFFICE_EXPANSION_LIMIT = 40 * 1024 * 1024
+const OFFICE_ENTRY_LIMIT = 500
 const DOC_ID = /^[a-f0-9]{64}$/
-const NAME_EXT = /\.(pdf|docx|txt|md)$/i
+const NAME_EXT = /\.(pdf|docx|xlsx|pptx|txt|md)$/i
 const LOOPBACKS = new Set(["127.0.0.1", "::1", "[::1]", "::ffff:127.0.0.1", "localhost"])
 
 interface Deps {
@@ -161,22 +163,52 @@ function fileName(req: FastifyRequest) {
   return name
 }
 
-/** Inspect archive entries without extracting them. WeKnora's isolated parser owns content parsing. */
-function isDocx(data: Buffer) {
+/** Inspect the package manifest and links in memory. Never unpack arbitrary entries onto disk. */
+function officeArchive(data: Buffer, ext: string) {
   if (data.length < 22 || data.readUInt32LE(0) !== 0x04034b50) return false
   const names = new Set<string>()
   let bytes = 0
   try {
-    unzipSync(data, { filter: (entry) => {
+    let manifestBytes = 0
+    const manifest = unzipSync(data, { filter: (entry) => {
       const name = entry.name
       bytes += entry.originalSize
-      if (!name || name.length > 240 || names.has(name) || names.size >= DOCX_ENTRY_LIMIT
-        || !Number.isSafeInteger(bytes) || bytes > DOCX_EXPANSION_LIMIT || ![0, 8].includes(entry.compression)
+      if (!name || name.length > 240 || names.has(name) || names.size >= OFFICE_ENTRY_LIMIT
+        || !Number.isSafeInteger(bytes) || bytes > OFFICE_EXPANSION_LIMIT || ![0, 8].includes(entry.compression)
         || /[\p{Cc}\\:]/u.test(name) || name.startsWith("/") || name.split("/").some((part) => part === ".." || part === ".")) return badFile()
+      if (/vbaProject\.bin$|\/activeX\/|\/embeddings\//i.test(name)) return badFile()
       names.add(name)
-      return false
+      if (name !== "[Content_Types].xml" && !/\.rels$/i.test(name)) return false
+      manifestBytes += entry.originalSize
+      if (manifestBytes > 2 * 1024 * 1024) return badFile()
+      return true
     } })
-    return names.has("[Content_Types].xml") && names.has("word/document.xml")
+    for (const item of Object.values(manifest)) {
+      if (!isUtf8(item)) return false
+      const xml = Buffer.from(item).toString()
+      if (/\0|<!DOCTYPE|<!ENTITY|macroEnabled|vbaProject|&#/i.test(xml)) return false
+      // Hyperlinks are passive. Linked images, templates and data connections are not.
+      for (const tag of xml.matchAll(/<[^<>]+>/g)) {
+        if (/\bTargetMode\s*=\s*["']External["']/i.test(tag[0]) && !/\bType\s*=\s*["']https?:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships\/hyperlink["']/i.test(tag[0])) return false
+      }
+    }
+    return names.has("[Content_Types].xml") && names.has(ext === "docx" ? "word/document.xml" : ext === "xlsx" ? "xl/workbook.xml" : "ppt/presentation.xml")
+  } catch { return false }
+}
+
+// Fit a short table horizontally. Keep Calc pagination for large workbooks and print areas.
+export function fitWorksheet(data: Buffer): boolean {
+  try {
+    const files = unzipSync(data, { filter: f => {
+      if (!/^xl\/(workbook|worksheets\/sheet\d+)\.xml$/i.test(f.name)) return false
+      if (f.originalSize > 256 * 1024 || (f.name.toLowerCase().startsWith("xl/worksheets/") && f.name !== "xl/worksheets/sheet1.xml")) throw Error()
+      return true
+    } })
+    const book = Buffer.from(files["xl/workbook.xml"] ?? []).toString()
+    const sheet = Buffer.from(files["xl/worksheets/sheet1.xml"] ?? []).toString()
+    return (book.match(/<sheet\s/g) ?? []).length === 1 && !/hidden|print_area|&#/i.test(book)
+      && !/hidden|<pageSetup\b|<rowBreaks|<colBreaks/i.test(sheet)
+      && /<dimension\s+ref=["'](?:[A-P]\d{1,2}:)?[A-P]\d{1,2}["']/.test(sheet)
   } catch { return false }
 }
 
@@ -186,8 +218,8 @@ function validateUpload(filename: string, value: unknown): Buffer {
   const extension = NAME_EXT.exec(filename)?.[1]?.toLowerCase()
   if (extension === "pdf") {
     if (!/^%PDF-[12]\.\d/.test(value.toString("ascii", 0, 8))) return badFile()
-  } else if (extension === "docx") {
-    if (!isDocx(value)) return badFile()
+  } else if (extension === "docx" || extension === "xlsx" || extension === "pptx") {
+    if (!officeArchive(value, extension)) return badFile()
   } else if (!isUtf8(value) || !value.toString("utf8").trim()
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value.toString("utf8"))) return badFile()
   return value
@@ -330,6 +362,37 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!positiveId(page) || page > 10000) return invalid()
     const file = await service.figure(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page, documentId(figure))
     return reply.type(file.mime).send(file.body)
+  })
+  const office = new OfficePreview(false)
+  app.get<{ Params: DocParams }>(DOC + "/preview", memberRoute, async (req, reply) => {
+    const file = await service.download(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), async (name, data) => {
+      validateUpload(name, data)
+      const ext = name.split(".").pop()!.toLowerCase()
+      if (ext === "pdf") return data
+      try { return await office.convert(data, ext, ext === "xlsx" && fitWorksheet(data)) }
+      catch (error) {
+        throw new KnowledgeError(error instanceof Error && error.message.includes("正在转换其他文档") ? "busy" : "preview_failed")
+      }
+    })
+    return reply.type("application/pdf").header("content-security-policy", "sandbox; default-src 'none'").send(file.data)
+  })
+  app.get<{ Params: DocParams; Querystring: { attempt?: string } }>(DOC + "/timeline", memberRoute, async req => {
+    const { attempt } = req.query
+    if (attempt !== undefined && (typeof attempt !== "string" || !/^[1-9]\d{0,6}$/.test(attempt))) return invalid()
+    const result = await service.timeline(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId),
+      attempt === undefined ? undefined : Number(attempt))
+    return { ok: true, ...result }
+  })
+  app.put<{ Params: DocParams }>(DOC + "/quality", { onRequest: user, bodyLimit: 64 * 1024 }, async req => {
+    const { action, revision, value } = body(req.body, ["action", "revision", "value"])
+    let command: QualityCommand
+    if (action === "metadata" && validMetadata(value)) command = { action, value }
+    else if (action === "summary" && typeof value === "string" && value.length <= 4000 && !/[\u0000\p{Cs}]/u.test(value))
+      command = { action, value: value.trim() }
+    else if ((action === "regenerate" || action === "cancel") && value === undefined) command = { action }
+    else return invalid()
+    await service.quality(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), documentId(revision), command)
+    return { ok: true }
   })
   app.post<{ Params: DocParams }>(`${DOC}/reparse`, secretRoute, async req => {
     const { images, revision } = body(req.body === undefined ? {} : req.body, ["images", "revision"])

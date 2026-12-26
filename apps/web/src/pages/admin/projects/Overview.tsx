@@ -19,12 +19,12 @@ export function Overview({ rows, show }: { rows: Row[]; show: () => void }) {
   const [highlight, setHighlight] = useState('')
   const pattern = useId().replace(/:/g, '')
   const stats = performance(rows, period, new Date())
-  const { points, projects, done, onTime, added, active, late } = stats
+  const { points, projects, done, dated, onTime, added, active, late } = stats
   const metrics = [
     { key: 'done', label: '已完成', value: done, icon: CircleCheck, note: periods[period] + '完成' },
     { key: 'active', label: '进行中', value: active, icon: Clock, note: '按创建时间分布' },
     { key: 'late', label: '已逾期', value: late, icon: TriangleAlert, note: '按截止时间分布' },
-    { key: 'rate', label: '按时完成率', value: done ? Math.round(onTime * 100 / done) + '%' : '—', icon: Target, note: '按时完成' },
+    { key: 'rate', label: '已交付中按期占比', value: dated ? Math.round(onTime * 100 / dated) + '%' : '—', icon: Target, note: '按时完成' },
   ]
   const groups = projects.slice(0, 3).map((p, i) => ({ key: 'group' + i, label: i === 2 && projects.length > 3 ? '其他项目' : p.name, color: colors[i] }))
   const featured = projects.find(p => p.id === highlight) ?? projects[0]
@@ -55,7 +55,7 @@ export function Overview({ rows, show }: { rows: Row[]; show: () => void }) {
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <Badge variant={key === 'late' && late ? 'warning-light' : key === 'done' || key === 'rate' ? 'success-light' : 'secondary'}>
-                {key === 'rate' ? done ? onTime + '/' + done : '暂无' : key === 'done' ? '本期' : '当前'}
+                {key === 'rate' ? dated ? onTime + '/' + dated : '暂无' : key === 'done' ? '本期' : '当前'}
               </Badge>{note}
             </div>
           </div>)}
@@ -108,7 +108,7 @@ export function Overview({ rows, show }: { rows: Row[]; show: () => void }) {
         <FrameHeader>
           <div className="flex items-center justify-between gap-2">
             <div className="flex shrink-0 flex-col gap-0.5">
-              <FrameTitle>项目工作量</FrameTitle>
+              <FrameTitle>新增任务分布</FrameTitle>
               <FrameDescription>各项目新增任务分布</FrameDescription>
             </div>
             {featured && <Select value={featured.id} onValueChange={setHighlight}>

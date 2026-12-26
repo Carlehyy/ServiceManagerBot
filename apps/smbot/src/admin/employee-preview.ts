@@ -25,7 +25,18 @@ async function createProfile() {
   const executable = process.env.SMBOT_SOFFICE || (process.platform === "win32"
     ? join(process.env.ProgramFiles || "C:\\Program Files", "LibreOffice", "program", "soffice.com") : "soffice")
   const args = ["-env:UserInstallation=" + pathToFileURL(join(dir, "profile")).href, "--headless", "--norestore"]
-  const env = { ...process.env, XDG_CACHE_HOME: join(dir, "cache"), TMPDIR: dir, TEMP: dir, TMP: dir }
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: join(dir, "cache"), TMPDIR: dir, TEMP: dir, TMP: dir }
+  // Some headless macOS builds use fontconfig without the system CJK font directories.
+  if (process.platform === "darwin" && !env.FONTCONFIG_FILE) {
+    env.FONTCONFIG_FILE = join(dir, "fonts.conf")
+    try {
+      await writeFile(env.FONTCONFIG_FILE, "<fontconfig><dir>/System/Library/Fonts</dir><dir>/Library/Fonts</dir>"
+        + "<dir>~/Library/Fonts</dir><cachedir prefix=\"xdg\">fontconfig</cachedir></fontconfig>", { mode: 0o600 })
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true })
+      throw error
+    }
+  }
   return { dir, executable, args, env }
 }
 
@@ -123,7 +134,7 @@ export class OfficePreview {
     return this.discard()
   }
 
-  async convert(data: Buffer, ext: string) {
+  async convert(data: Buffer, ext: string, fitSheet = false) {
     if (!office.has(ext)) throw Error()
     if (this.active) throw new FileProblem("平台正在转换其他文档，请稍后重试")
     this.active = true
@@ -131,7 +142,7 @@ export class OfficePreview {
       const warm = await this.take()
       const profile = warm ?? await createProfile()
       try {
-        return await convertOffice(data, ext, profile)
+        return await convertOffice(data, ext, profile, fitSheet)
       } finally {
         await warm?.stop()
         await rm(profile.dir, { recursive: true, force: true, maxRetries: 3 })
@@ -143,12 +154,13 @@ export class OfficePreview {
   }
 }
 
-async function convertOffice(data: Buffer, ext: string, profile: Awaited<ReturnType<typeof createProfile>>) {
+async function convertOffice(data: Buffer, ext: string, profile: Awaited<ReturnType<typeof createProfile>>, fitSheet: boolean) {
   const { dir, executable, args, env } = profile
   try {
     const input = join(dir, "document." + ext)
     await writeFile(input, data, { mode: 0o600 })
-    await run(executable, [...args, "--convert-to", "pdf", "--outdir", dir, input],
+    const format = fitSheet && ext === "xlsx" ? 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}' : "pdf"
+    await run(executable, [...args, "--convert-to", format, "--outdir", dir, input],
       { cwd: dir, timeout: 45000, windowsHide: true, maxBuffer: 65536, env })
     const output = join(dir, "document.pdf")
     if ((await stat(output)).size > 64 * 1024 * 1024) throw new FileProblem("转换后的 PDF 超过 64 MiB")

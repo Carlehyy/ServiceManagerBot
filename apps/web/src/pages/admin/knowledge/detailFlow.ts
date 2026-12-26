@@ -126,6 +126,7 @@ export function parseHint(d: KnowledgeDocument) {
   if (d.status === 'pending') return '已进入解析队列。可以关闭此窗口，稍后在文档列表查看进度。'
   if (d.status === 'processing') return '正在解析内容并建立索引，关闭此窗口不会中断处理。'
   if (d.status === 'finalizing') return (d.searchable ? '正文已可检索。' : '') + '后台任务仍在进行，请稍后查看。'
-  if (d.status === 'completed') return d.issue === 'summary' ? '正文已解析，摘要未生成。可以继续阅读正文。' : ''
+  if (d.status === 'completed' && d.summaryBusy) return '正在生成摘要，正文仍可阅读。'
+  if (d.status === 'completed') return d.issue === 'summary' ? '摘要生成失败，正文仍可阅读。编辑者可单独重试或手动修订摘要。' : ''
   return '暂时无法确认解析状态，请刷新文档列表。'
 }

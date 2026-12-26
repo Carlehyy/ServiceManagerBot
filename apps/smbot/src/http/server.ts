@@ -31,6 +31,7 @@ import { createWeKnoraUpstream } from "../knowledge/upstream.js"
 import { KnowledgeStore } from "../knowledge/store.js"
 import { KnowledgeService } from "../knowledge/service.js"
 import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
+import { OperationsHistory, hostSamples } from "../operations-history.js"
 import { Channels } from "../channels/runtime.js"
 import { registerWebhook } from "../channels/routes.js"
 import { SmartRoutingStore } from "../smart-routing/store.js"
@@ -183,10 +184,16 @@ export async function startServers(opts: HttpOptions) {
     const reason = error instanceof Error ? error.message : String(error)
     log("优秀实践", `存储初始化失败，优秀实践暂不可用: ${reason.slice(0, 200)}`)
   }
+  let history: OperationsHistory | undefined
+  const historyWarning = () => log("助手管理", "历史统计暂不可用，电脑接入和通道收发不受影响")
+  try {
+    history = new OperationsHistory(runtimeDataPath(opts.admin.baseDir, "operations_history", opts.admin.dataMode ?? "isolated"),
+      Date.now, historyWarning)
+  } catch { historyWarning() }
   let channels: Channels | null = null
   try {
     channels = new Channels(runtimeDataPath(opts.admin.baseDir, "channels", opts.admin.dataMode ?? "isolated"), {
-      registry,
+      registry, history,
       presence: digitalEmployee.presence ?? (hosts => acpDaemon?.nodeViews(hosts) ?? {}),
       stamp: owner => auth.channelOwnerVersion(owner),
     })
@@ -195,6 +202,7 @@ export async function startServers(opts: HttpOptions) {
   // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
   const closeStartup = async (): Promise<void> => {
     channels?.close()
+    history?.close()
     await daemonClose?.()
     await digitalEmployee.close()
     digitalEmployee.store.close()
@@ -204,7 +212,7 @@ export async function startServers(opts: HttpOptions) {
     smartRouting?.store.close()
   }
   // 两个管理监听共享同一个数据库句柄、ACP 运行态、轻量应用库、优秀实践库与智能路由运行态。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting, channels }
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting, channels, history }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -346,11 +354,16 @@ export async function startServers(opts: HttpOptions) {
   }
 
   channels?.start()
+  history?.start(() => {
+    const current = registry.workspace.read()
+    return acpDaemon && current.status === "ready" ? hostSamples(current.hosts, acpDaemon) : []
+  }, () => channels?.observedChannels() ?? [])
   return {
     async close() {
       channels?.close()
       // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
       await daemonClose?.()
+      history?.close()
       await digitalEmployee.close()
       digitalEmployee.store.close()
       sharedApps.close()

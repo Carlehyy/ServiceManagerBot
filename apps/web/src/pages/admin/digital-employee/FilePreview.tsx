@@ -13,7 +13,7 @@ import { ChatMarkdown } from './chatMarkdown'
 
 type Content = { image: string; width: number; height: number } | { text: string } | { pdf: PDFDocumentProxy }
 
-export function FilePreview({ path, url, close, edit }: { edit: boolean; path: string; url: string; close: () => void }) {
+export function FilePreview({ path, url, close, edit, previewUrl }: { previewUrl?: string; edit: boolean; path: string; url: string; close: () => void }) {
   const [editing, setEditing] = useState(edit)
   const [full, setFull] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -35,7 +35,7 @@ export function FilePreview({ path, url, close, edit }: { edit: boolean; path: s
     async function load(): Promise<Content> {
       setStage(usesPdf(name) && !/\.pdf$/i.test(name) ? '正在读取并转换文档…' : '正在读取文件…')
       if (usesPdf(name)) void loadRenderer().catch(() => {})
-      const response = await workspaceRead(url + '&preview=1', signal)
+      const response = await workspaceRead(previewUrl ?? url + '&preview=1', signal)
       signal.throwIfAborted()
       const type = response.headers.get('content-type')
       if (type?.startsWith('text/plain')) return { text: await response.text() }
@@ -72,7 +72,7 @@ export function FilePreview({ path, url, close, edit }: { edit: boolean; path: s
       if (image) URL.revokeObjectURL(image)
       void destroy?.()
     }
-  }, [url, name, retry, editing])
+  }, [url, previewUrl, name, retry, editing])
 
   if (editing) return <OfficeEditor path={path} url={url} close={close} fallback={() => setEditing(false)} />
   const pdf = content && 'pdf' in content ? content.pdf : undefined
@@ -96,7 +96,7 @@ export function FilePreview({ path, url, close, edit }: { edit: boolean; path: s
           <Button variant="ghost" size="icon-sm" aria-label="放大" disabled={zoom >= 3} onClick={() => setZoom(zoom + 0.25)}><Plus /></Button>
         </>}
         <Button variant="ghost" size="icon-sm" aria-label={full ? '退出全屏' : '全屏'} onClick={() => setFull(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
-        <Button variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={url + '&download=1'} download={name}><Download /></a></Button>
+        <Button variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>
       </div>
       <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
