@@ -1,6 +1,8 @@
 import { Agent } from "@earendil-works/pi-agent-core"
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import type { chatParameters } from "../model-config/parameters.js"
+import { ToolHistory } from "./tool-history.js"
+import { estimate } from "./estimate.js"
 import type { Spec } from "./registry.js"
 
 const adaptiveModels = new Set<string>(
@@ -16,11 +18,14 @@ export interface Job extends ModelSpec {
   data: string
   text: string
   tools: Spec[]
+  recallTools?: boolean
+  // Structured summaries and learning jobs must never accept a partial result.
+  allowPartialText?: boolean
 }
 export type Rpc = { kind: "model"; body: string } | { kind: "tool"; name: string; args: unknown }
 export type RpcResult = { text: string; terminate?: boolean; retryWith?: ModelSpec }
 export type Reply = { text: string; input: number; cached: number }
-export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed" }
+export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed"; truncated?: boolean }
 
 // Exactly one in-flight operation. Only the parent owns credentials and effects.
 function request(event: Rpc) {
@@ -29,6 +34,7 @@ function request(event: Rpc) {
     process.send!(event)
   })
 }
+const truncated = Symbol("output limit")
 async function run(job: Job) {
   let active: ModelSpec = job
   const [{ streamSimple: completion }, { streamSimple: responses }, { streamSimple: anthropic }] = await Promise.all([
@@ -38,7 +44,14 @@ async function run(job: Job) {
   ])
   let failed = false,
     terminated = false
+  const history = new ToolHistory()
+  const recall = "recall_earlier_results"
+  let recalls = 0
+  const fixed = estimate(job.system + JSON.stringify(job.tools)) + 512
   const agent = new Agent({
+    transformContext: async messages => job.recallTools
+      ? history.fit(messages, active.window - active.output - fixed)
+      : messages,
     initialState: {
       model: {
         api: job.api,
@@ -57,6 +70,11 @@ async function run(job: Job) {
         ...spec,
         label: spec.name,
         async execute(_id: string, args: unknown) {
+          if (job.recallTools && spec.name === recall) {
+            if (++recalls > 48) throw Error("recall_limit")
+            const { index, offset } = args as { index: number; offset: number }
+            return { content: [{ type: "text" as const, text: history.recall(index, offset) }], details: {} }
+          }
           const result = await request({ kind: "tool", name: spec.name, args })
           terminated = !!result.terminate
           return { content: [{ type: "text" as const, text: result.text }], details: {}, terminate: terminated }
@@ -127,6 +145,7 @@ async function run(job: Job) {
   if (failed) throw Error("failed")
   if (terminated && last?.role === "toolResult") return { text: "", input, cached }
   if (last?.role !== "assistant") throw Error("failed")
+  if (last.stopReason === "length" && !job.allowPartialText) throw truncated
   const limited = last.stopReason === "length" && !last.content.some(c => c.type === "toolCall")
   if (last.stopReason !== "stop" && !limited) throw Error("failed")
   const text = last.content
@@ -141,6 +160,6 @@ process.once("disconnect", () => process.exit(0))
 process.once("message", (job: Job) => {
   void run(job).then(
     (reply) => process.send!({ kind: "done", reply }),
-    () => process.send!({ kind: "failed" }),
+    (error) => process.send!({ kind: "failed", truncated: error === truncated }),
   )
 })

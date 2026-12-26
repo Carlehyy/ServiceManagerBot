@@ -1,8 +1,9 @@
+import { outcome } from "./harness.js"
 import { join } from "node:path"
 import { rmSync } from "node:fs"
 import { z } from "zod"
 import { ModelStorage } from "../model-config/storage.js"
-import { summarize } from "./context.js"
+import type { Message } from "./context.js"
 import { assignment } from "./project-mcp.js"
 import { planSchema, TurnError, type Provider } from "./registry.js"
 
@@ -27,6 +28,7 @@ const message = z.strictObject({
   role: z.enum(["user", "assistant"]),
   text: z.string().max(MAX_REPLY_CHARS),
   requestId: z.uuid().optional(),
+  outcome: outcome.optional(),
   qrCode: z.string().min(1).max(1024).optional(),
   fallbackLabel: z.string().max(512).optional(),
   drill: z.strictObject({ simulated: z.boolean(), primary: z.string().max(512) }).optional(),
@@ -43,6 +45,8 @@ export const room = z.strictObject({
   committing: z.boolean().optional(),
   applied: z.int().nonnegative().max(20).optional(),
   pages: z.int().nonnegative().max(1024).optional(),
+  // Fully summarized pages, followed by a raw message offset in the next page or live head.
+  cursor: z.strictObject({ pages: z.int().min(0).max(1024), offset: z.int().min(0).max(102).multipleOf(2) }).optional(),
   summary: z.string().max(3000).optional(),
   messages: z.array(message).max(102),
 })
@@ -91,16 +95,40 @@ export class History {
             const latest = (r.pages ?? 0) + 1
             const index = page ?? latest
             if (index > latest) throw new TurnError("对话页不存在。")
-            const messages = index === latest ? r.messages : this.page(r, index)
-            const matches = messages.filter((m) => !m.preference && m.text.includes(query))
+            // Walk across empty pages in bounded batches, preserving explicit page lookups.
+            let scanned = index
+            const find = (i: number) => (i === latest ? r.messages : this.page(r, i))
+              .filter((m) => !m.preference && m.text.includes(query))
+            let matches = find(scanned)
+            while (!page && !matches.length && scanned > 1 && index - scanned < 7) matches = find(--scanned)
             const items = matches.slice(-8).map(({ role, text }) => {
               const start = Math.max(0, text.indexOf(query) - 120)
               return { role, text: text.slice(start, start + 500) }
             })
-            return JSON.stringify({ items, total: matches.length, nextPage: index > 1 ? index - 1 : null })
+            return JSON.stringify({ items, total: matches.length, page: scanned, nextPage: scanned > 1 ? scanned - 1 : null })
           },
         },
       ],
+    }
+  }
+  workingSet(r: Room) {
+    const pages = r.pages ?? 0
+    const cursor = r.cursor ?? { pages, offset: 0 }
+    if (cursor.pages > pages) throw new TurnError("对话摘要与历史不匹配。")
+    const archived: Message[] = []
+    for (let i = cursor.pages + 1; i <= pages; i++) {
+      const page = this.page(r, i)
+      archived.push(...page)
+    }
+    if (cursor.offset > archived.length + r.messages.length) throw new TurnError("对话摘要与历史不匹配。")
+    const offset = Math.max(0, cursor.offset - archived.length)
+    return {
+      archived: archived.slice(cursor.offset),
+      history: r.messages.slice(offset),
+      onCompact(summary: string, count: number) {
+        r.summary = summary
+        r.cursor = { pages, offset: offset + count }
+      },
     }
   }
   compact(r: Room) {
@@ -116,8 +144,12 @@ export class History {
       // after a crash is invisible and replaced by the next successful roll.
       new ModelStorage(this.folder(r.id)).write(index, { member: this.member, id: r.id, index, messages })
       r.messages.splice(0, count)
+      r.cursor ??= { pages: index - 1, offset: 0 }
+      if (r.cursor.pages === index - 1 && r.cursor.offset >= count) {
+        r.cursor.pages = index
+        r.cursor.offset -= count
+      }
       r.pages = index
-      r.summary = summarize(r.summary ?? "", messages)
     }
   }
   remove(id: string) {

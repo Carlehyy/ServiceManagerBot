@@ -38,7 +38,7 @@ export type Provider = {
   pluginName?: string
   instructions?: string
   allowed: (tool: string) => boolean
-  commit?: (plan: Plan, checkpoint: (done: number) => void) => Promise<string> | string
+  commit?: (plan: Plan, checkpoint: (done: number, status?: "accepted" | "rejected" | "uncertain") => void) => Promise<string> | string
   receipt?: (plan: Plan) => boolean
   close?: () => Promise<unknown>
 }
@@ -178,7 +178,7 @@ export class Registry {
     if (this.bytes > 262144) throw new TurnError("查询结果过多，请缩小范围。")
     return result
   }
-  async commit(plan: Plan, checkpoint: (done: number) => void = () => {}) {
+  async commit(plan: Plan, checkpoint: (done: number, status?: "accepted" | "rejected" | "uncertain") => void = () => {}) {
     this.check()
     this.signal.throwIfAborted()
     const provider = this.providers.find((p) => p.id === plan.provider && p.version === plan.version)

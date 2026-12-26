@@ -1,3 +1,4 @@
+import { Hindsight, configuration as hindsightConfig } from "../personal-assistant/hindsight.js"
 import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
 import Fastify, { type FastifyRequest } from "fastify"
@@ -277,7 +278,7 @@ export async function startServers(opts: HttpOptions) {
       registerPlugins(child, auth, admin.baseDir, plugins)
       await child.register(async assistant => {
         registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-          pluginExtensions(plugins, opts.assistantExtensions))
+          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)))
       })
     })
   })

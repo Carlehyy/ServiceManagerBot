@@ -34,6 +34,37 @@ function projectStep(
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
+  if (text === "整理会话摘要" && context.includes('"previous":')) {
+    const { previous, history } = JSON.parse(context.split("\n")[1]!)
+    const pending = history.map((m: { text: string }) => m.text.match(/待确认事项：[^。]+/u)?.[0]).filter(Boolean)
+    return JSON.stringify({ summary: [previous, ...pending].filter(Boolean).join("。") || "已整理早期对话。" })
+  }
+  if (text === "反思表达偏好") {
+    const {utterance} = JSON.parse(context.split("\n")[1]!)
+    return utterance.includes("开门见山") ? JSON.stringify({cue:"conclusion",quote:utterance}) : "null"
+  }
+  if (text==="怎样做好回访？" || text==="如何安排复盘？") {
+    return context.includes("先给结论，再展开说明") ? "先说结论，先确认对方的实际诉求。" : "可以分几个步骤准备。"
+  }
+  if (/^(太长了|不对，先给结论|以后回答请开门见山|以后回答请分点写)/u.test(text)) return "我会调整回答方式。"
+  if (text === "提炼已采用的个人技能") {
+    if (context.includes("周报") && context.includes("结论优先"))
+      return JSON.stringify({ topic: "周报", steps: ["conclusion", "progress", "concise"] })
+    return context.includes("周报") ? JSON.stringify({ topic: "周报", steps: ["risk", "progress", "evidence"] }) : "null"
+  }
+  if (/^帮我写内部周报[：:]/u.test(text)) {
+    if (text.includes("顺序核对")) return "进展：已回访\n结论：通过\n风险：无"
+    if (text.includes("顺序偏差")) return "风险：未核实。\n后续安排另议。"
+    if (context.includes("先给结论，再展开说明")) return "经验已应用。先说结论，再列进展。"+text.slice(8)
+    const learned = context.includes('"name":"周报"')
+    if (learned && text.includes("分行演示")) return "进展：第六期\n结论：验收通过\n风险：无"
+    if (learned && context.includes("先给出结论或推荐方案")) return "沿用周报方法。结论优先，摘要：" + text.slice(8)
+    return (learned ? "沿用周报方法" : "周报草稿") + "。风险待核实。本期进展及依据：" + text.slice(8)
+  }
+  if (text === "继续跟进") return context.split("当前跟进事项（仅作背景）")[1]?.split("\n")[0] ?? "未选择跟进事项"
+  if (text === "还有哪些待确认事项？") return JSON.parse(context.split("\n")[1]!).summary || "暂无摘要"
+  if (text.startsWith("查看已启用偏好")) return JSON.parse(context.split("\n")[1]!).memory || "暂无偏好"
+  if (text === "我平时喜欢先看结论") return { name: "remember", args: { preference: "先看结论" } }
   if (text.startsWith("记住：")) return { name: "remember", args: { preference: text.slice(3) } }
   if (toolText?.startsWith("{")) {
     const receipt = JSON.parse(toolText)
@@ -41,6 +72,13 @@ function projectStep(
   }
   const create = text.match(/^创建(空?)项目[：:]\s*(.+)$/)
   const plan = (title: string, i: number) => ({ title, start: "2028-03-0" + (1 + i), due: "2028-03-0" + (2 + i) })
+  if (create && !create[1] && /^排障演练[甲乙丙丁]$/u.test(create[2]!)) {
+    const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10)
+    const tasks = ["复现故障", "定位根因"].map((name, i) => ({
+      title: name + create[2]!.slice(-1), start: day(0), due: day(i + 3),
+    }))
+    return { name: "create_project", args: { name: create[2], tasks } }
+  }
   if (create?.[1]) return { name: "create_project", args: { name: create[2] } }
   if (create)
     return {
@@ -158,6 +196,9 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       : undefined
   const plugin = () => {
     const context = messages.find((m: {role:string})=>m.role==="user").content
+    if (text === "故障排查怎么安排？")
+      return messages.some((m: {role:string;content:string}) => m.role === "system" && m.content.includes("先复现故障"))
+        ? "建议先复现故障，记录现象后再定位原因。" : "请说明故障范围。"
     if (text==="查看插件技能") return String(context).split("技能说明：")[1] ?? "未加载插件技能"
     const marketExamples: Record<string, [string, Record<string, unknown>]> = {
       '把 10 英里换算成公里': ['convert_unit', { value: 10, from_unit: 'mi', to_unit: 'km' }],

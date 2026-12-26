@@ -15,6 +15,8 @@
     "plugin:preview": "tsx scripts/plugin-tools.ts preview",
     "plugin:schema": "tsx scripts/plugin-tools.ts schema",
     "dev": "tsx watch apps/smbot/src/index.ts",
+    "eval:assistant:live": "tsx scripts/assistant-weeks.ts",
+    "eval:assistant": "tsx scripts/assistant-evals.ts",
     "preview:assistant": "tsx apps/smbot/tests/fixtures/acp-preview.ts --assistant",
     "dev:web": "vite",
     "start": "node dist/smbot/index.js",

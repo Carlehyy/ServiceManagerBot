@@ -8,6 +8,15 @@ export type AssistantMessage = {
   role: 'user' | 'assistant'
   qrCode?:string
   requestId?:string
+  outcome?: {
+    goal: string; effect: string; evidence: string; completed?: number; total?: number
+    followUpId?: string; followUpError?: string; skill?: string; skillVersion?: number; retrieval?: string; learnable?: boolean
+    natural?: boolean; corrected?: boolean; experience?: string[]
+    reflection?: 'pending' | 'observed' | 'failed' | 'skipped'
+    draftReview?: 'aligned' | 'reordered'
+    canConfirm?: boolean; direct?: boolean
+    feedback?: 'adopted' | 'rejected'; learning?: 'pending' | 'saved' | 'failed' | 'skipped' | 'candidate' | 'evaluated'
+  }
   text: string
   fallbackLabel?: string
   drill?: { simulated: boolean; primary: string }
@@ -19,8 +28,9 @@ export type ContextBase = { system: number; tools: number; mcp?: number; skills?
 const amount = (n: number) => n >= 10000 ? Number((n / 10000).toFixed(2)) + '万' : n.toLocaleString('zh-CN')
 const percent = (n: number) => n > 0 && n < 0.05 ? '<0.1%' : Number(n.toFixed(1)) + '%'
 
-export function AssistantContext({ summary, base, memory, messages, draft, file, model }: {
+export function AssistantContext({ summary, summarized = 0, base, memory, messages, draft, file, model }: {
   summary?: string
+  summarized?: number
   base?: ContextBase
   memory: string
   messages: AssistantMessage[]
@@ -36,7 +46,7 @@ export function AssistantContext({ summary, base, memory, messages, draft, file,
     timer.current = setTimeout(() => setOpen(false), 160)
   }
   useEffect(() => () => clearTimeout(timer.current), [])
-  const parts = base ? Object.entries(breakdown(base, memory, messages, draft, file, model?.contextWindow, summary, model?.output)) : []
+  const parts = base ? Object.entries(breakdown(base, memory, messages.slice(summarized), draft, file, model?.contextWindow, summary, model?.output)) : []
   const used = parts.reduce((sum, [, count]) => sum + count, 0)
   const capacity = model?.contextWindow
   const ratio = capacity && used ? used / capacity * 100 : 0

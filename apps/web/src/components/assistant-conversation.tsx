@@ -16,7 +16,7 @@ import { BubbleContent } from '@/components/ui/bubble'
 import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import type { AssistantMessage } from './assistant-context'
 
-export type Conversation = { id: string; title: string; pending?: boolean; pages?: number; summary?: string; messages: AssistantMessage[] }
+export type Conversation = { id: string; title: string; pending?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
 
 export function AssistantMessageBody({ message }: { message: AssistantMessage }) {
   return message.role === 'assistant'
@@ -84,7 +84,7 @@ export function ConversationList({ rooms, main, room, busy, select, forget }: {
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 aria-hidden="true" /></AlertDialogMedia>
           <AlertDialogTitle>删除对话？</AlertDialogTitle>
-          <AlertDialogDescription className="wrap-anywhere">「{removing?.title}」删除后无法恢复。</AlertDialogDescription>
+          <AlertDialogDescription className="wrap-anywhere">「{removing?.title}」和相关跟进事项将永久删除。引用这段对话的已学技能会暂停，失去全部来源的技能会删除。</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel type="button" variant="ghost">取消</AlertDialogCancel>
