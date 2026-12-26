@@ -252,6 +252,38 @@ it("keeps long replies within the message and serialized space budgets and marks
   expect(() => fitReply(long, 5)).toThrow("空间已满")
 })
 
+it("sends GLM chat budgets and effort only to the official adapter", async () => {
+  const seen: unknown[] = []
+  const run = (host: string, reasoning: "low" | "high" | "off" | "auto") => respond({
+    providers: [], skills: [], readOnly: true, summary: "", memory: "", delegates: [], history: [],
+    signal: AbortSignal.timeout(5000), check() {}, text: "问题",
+    async previewFetch(_, init) {
+      seen.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: 429 })
+    },
+    model: {
+      id: "chat", label: "fixture", preferred: true,
+      m: { name: "glm-5.4", slot: "chat", preferred: true, reasoning, maxTokens: 64 },
+      p: {
+        id: randomUUID(), name: "fixture", kind: "chat", enabled: true, protocol: "openai",
+        endpoint: "https://" + host + "/api/coding/paas/v4", apiKey: "", engineId: "", models: [],
+      },
+    },
+  })
+  for (const level of ["low", "high"] as const) {
+    await expect(run("open.bigmodel.cn", level)).rejects.toThrow("限流")
+    expect(seen.at(-1)).toMatchObject({ max_tokens: 64, reasoning_effort: level, thinking: { type: "enabled" } })
+    expect(seen.at(-1)).not.toHaveProperty("max_completion_tokens")
+  }
+  await expect(run("api.z.ai", "auto")).rejects.toThrow("限流")
+  expect(seen.at(-1)).not.toHaveProperty("thinking")
+  expect(seen.at(-1)).not.toHaveProperty("reasoning_effort")
+  await expect(run("open.bigmodel.cn", "off")).rejects.toThrow("仅支持")
+  expect(seen).toHaveLength(3)
+  await expect(run("open.bigmodel.cn.example.invalid", "low")).rejects.toThrow("限流")
+  expect(seen.at(-1)).toMatchObject({ max_completion_tokens: 64, reasoning_effort: "low" })
+})
+
 it("uses adaptive effort on supported Anthropic models and rejects an impossible thinking budget before sending", async () => {
   const seen: unknown[] = []
   const run = (name: string) => respond({

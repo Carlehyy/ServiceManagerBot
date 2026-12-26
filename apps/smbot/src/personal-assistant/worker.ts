@@ -12,6 +12,7 @@ const adaptiveModels = new Set<string>(
 export interface ModelSpec extends ReturnType<typeof chatParameters> {
   api: "openai-completions" | "openai-responses" | "anthropic-messages"
   model: string
+  zai?: boolean
 }
 export interface Job extends ModelSpec {
   system: string
@@ -121,7 +122,13 @@ async function run(job: Job) {
           ? anthropic({ ...target, api, compat: { forceAdaptiveThinking: adaptiveModels.has(id) } }, context, opts)
           : api === "openai-responses"
             ? responses({ ...target, api }, context, opts)
-            : completion({ ...target, api }, context, opts)
+            : completion({
+                ...target, api,
+                // The worker never receives the real endpoint, so Pi cannot infer this adapter from its URL.
+                compat: active.zai ? {
+                  maxTokensField: "max_tokens", thinkingFormat: "zai", supportsReasoningEffort: true, supportsStore: false,
+                } : undefined,
+              }, context, opts)
         // Let Pi consume a successful stream immediately. A rejected request
         // must finish in the adapter before we can start another one.
         await Promise.race([accepted, stream.result()])

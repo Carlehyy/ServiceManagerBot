@@ -147,8 +147,13 @@ function validateThinkingBudget(spec: ModelSpec, body: { thinking?: { type: stri
 function modelSpec({ p, m }: Choice): ModelSpec {
   const error = budgetError(m)
   if (error) throw new TurnError(error)
+  const zai = p.protocol === "openai" && m.apiMode !== "responses" &&
+    ["open.bigmodel.cn", "api.z.ai"].includes(new URL(p.endpoint).hostname)
+  if (zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(m.name) && (m.reasoning === "off" || m.reasoning === "medium"))
+    throw new TurnError("该智谱模型仅支持自动、低或高，请调整思考深度。")
   return {
     model: m.name,
+    zai,
     api:
       p.protocol === "anthropic"
         ? "anthropic-messages"
