@@ -20,6 +20,7 @@ import type { FastifyRequest } from "fastify"
 import { atomicWriteJson } from "../config/loader.js"
 import { log } from "../logger.js"
 import { normalizePersonId } from "../validators.js"
+import { commitAvatar, storedAvatar, type AvatarChange, type StoredAvatar } from "./profile-avatar.js"
 import { tokenOk } from "./token.js"
 
 export const SESSION_COOKIE = "smbot_session"
@@ -104,6 +105,7 @@ export interface AuthUser {
   mustChangePassword: boolean
   /** 有效展示名：本人设置的显示名 > 管理员录入的姓名 > 登录账号，所以对外总有值。 */
   displayName: string
+  avatar?: StoredAvatar
 }
 
 /** 账号管理 API 的唯一对外投影；不包含哈希、凭据版本或时间戳。 */
@@ -121,6 +123,7 @@ export interface PlatformAccount {
 interface UserRow extends PlatformAccount {
   /** 本人设置的显示名，与管理员录入的姓名 name 是两个字段；没有时回退姓名，再回退 username。 */
   displayName?: string
+  avatar?: StoredAvatar
   passwordHash: string
   createdAt: string
   updatedAt: string
@@ -219,6 +222,7 @@ function decodeUsers(raw: unknown): { users: UserRow[]; roleUnpersisted: boolean
       name: typeof value.name === "string" ? value.name : null,
       email: typeof value.email === "string" ? value.email : null,
       displayName: typeof value.displayName === "string" ? value.displayName : undefined,
+      avatar: value.avatar === undefined ? undefined : storedAvatar.safeParse(value.avatar).data,
       persistedRole: value.role,
       role: "user" as PlatformRole,
       mustChangePassword: value.mustChangePassword === true,
@@ -375,7 +379,8 @@ export class AuthService {
   private toUser(r: UserRow): AuthUser {
     const own = typeof r.displayName === "string" ? r.displayName.trim() : ""
     const name = typeof r.name === "string" ? r.name.trim() : ""
-    return { id: r.id, username: r.username, role: r.role, mustChangePassword: r.mustChangePassword, displayName: own || name || r.username }
+    return { id: r.id, username: r.username, role: r.role, mustChangePassword: r.mustChangePassword, displayName: own || name || r.username,
+      ...(r.avatar && { avatar: r.avatar }) }
   }
 
   private toAccount(r: UserRow): PlatformAccount {
@@ -646,20 +651,22 @@ export class AuthService {
     return { ok: true, user: this.toAccount(users[idx]!), initialPassword, sessionsCleared }
   }
 
-  /**
-   * 更新本人的显示名：只改 displayName 与 updatedAt，不重写密码哈希，也不碰会话（资料变更不让会话失效）。
-   * 与其它写入一样走 users() 的严格读取：账号文件读不出或结构不对时抛 AccountStoreError，不能当成空表继续。
-   * 账号不存在返回 null；落盘失败直接抛出，调用方必须按失败处理，不能冒充成功。
-   */
-  updateProfile(userId: number, displayName: string): AuthUser | null {
-    const checked = checkDisplayName(displayName)
-    if (!checked.ok) throw new Error(checked.error)
+  /** 只更新本人提交的字段。头像单独修改时保留显示名的逐级回退，不把姓名固化到账号中。 */
+  updateProfile(userId: number, displayName?: string, avatar?: { dir: string; change: AvatarChange }): AuthUser | null {
+    const checked = displayName === undefined && avatar ? undefined : checkDisplayName(displayName)
+    if (checked && !checked.ok) throw new Error(checked.error)
     const users = this.users()
     const row = users.find((u) => u.id === userId)
     if (!row) return null
-    const next: UserRow = { ...row, displayName: checked.value, updatedAt: iso(this.now()) }
-    this.saveUsers(users.map((u) => (u.id === userId ? next : u)))
-    return this.toUser(next)
+    if (checked) row.displayName = checked.value
+    row.updatedAt = iso(this.now())
+    if (avatar) {
+      commitAvatar(avatar.dir, row.id, row.avatar, avatar.change, next => {
+        row.avatar = next
+        this.saveUsers(users)
+      })
+    } else this.saveUsers(users)
+    return this.toUser(row)
   }
 
   /**

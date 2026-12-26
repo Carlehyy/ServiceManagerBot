@@ -543,6 +543,87 @@ describe("个人资料显示名", () => {
     app.inject({ method: "PUT", url: "/api/auth/profile", headers: { "content-type": "application/json", ...headers }, payload: JSON.stringify(payload) })
   const label = (v: unknown) => JSON.stringify(v) ?? "no-body"
 
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  const avatarDir = () => path.join(dir, "data", "smbot-dev", "profile-avatars")
+
+  it("单独换头像不固化姓名，上传和显示名可一起保存，重启仍在，恢复默认后删除旧图并拒绝旧版本", async () => {
+    await mk()
+    const cookie = cookieOf(await login())
+    const preset = j(await put({ avatar: { value: "cat", revision: null } }, { cookie })).user.avatar
+    expect(preset.value).toBe("cat")
+    expect(adminRow()).not.toHaveProperty("displayName")
+    expect(j(await login()).user.avatar).toEqual(preset)
+    const uploaded = j(await put({ displayName: "小乔", avatar: { value: png, revision: preset.revision } }, { cookie })).user
+    expect(uploaded.avatar.value).toBe(png)
+    expect(uploaded.displayName).toBe("小乔")
+    expect(usersJson()).not.toContain(png)
+    expect(readdirSync(avatarDir())).toHaveLength(1)
+    await restart()
+    expect(j(await me(cookie)).user).toEqual(uploaded)
+    expect(j(await put({ displayName: "小乔二号" }, { cookie })).user.avatar).toEqual(uploaded.avatar)
+    const stale = await put({ displayName: "覆盖", avatar: preset }, { cookie })
+    expect(stale.statusCode).toBe(409)
+    expect(j(await me(cookie)).user.displayName).toBe("小乔二号")
+    const reset = j(await put({ avatar: { value: null, revision: uploaded.avatar.revision } }, { cookie })).user.avatar
+    expect(reset.value).toBeNull()
+    expect(readdirSync(avatarDir())).toEqual([])
+    expect((await put({ avatar: { value: "cat", revision: null } }, { cookie })).statusCode).toBe(409)
+    expect(j(await me(cookie)).user.avatar).toEqual(reset)
+  })
+
+  it("成员需先改密，只能设置自己的头像，名册不暴露图片", async () => {
+    await mk()
+    const admin = cookieOf(await login())
+    const created = auth.createPlatformUser({ username: "t00990002", name: "李四", email: "test@example.com" })
+    if (!created.ok) throw new Error("账号创建失败")
+    const cookie = cookieOf(await login(created.user.username, created.initialPassword))
+    const change = { avatar: { value: png, revision: null } }
+    expect((await put(change, { cookie })).statusCode).toBe(403)
+    await app.inject({ method: "POST", url: "/api/auth/change-password", headers: { cookie },
+      payload: { currentPassword: created.initialPassword, newPassword: NEW_PASS } })
+    expect((await put(change)).statusCode).toBe(401)
+    expect((await put(change, { cookie, origin: "https://other.example" })).statusCode).toBe(403)
+    expect((await put({ ...change, id: 1 }, { cookie })).statusCode).toBe(400)
+    expect((await put(change, { cookie })).statusCode).toBe(200)
+    expect(j(await me(cookie)).user.avatar.value).toBe(png)
+    expect(j(await me(admin)).user).not.toHaveProperty("avatar")
+    expect(auth.listPlatformAccounts().find(row => row.id === created.user.id)).not.toHaveProperty("avatar")
+  })
+
+  it("畸形、超限图片、外链、越权字段与未知预设都不落盘，也不修改显示名", async () => {
+    await mk()
+    const cookie = cookieOf(await login())
+    const before = usersJson()
+    for (const value of ["custom", "lion", "https://example.org/photo", "data:image/svg+xml;base64,AAAA",
+      "data:image/png;base64,AAAA", png.slice(0, -4), png + "A".repeat(90_000), {}, 2]) {
+      expect((await put({ displayName: "改名", avatar: { value, revision: null } }, { cookie })).statusCode).toBe(400)
+    }
+    for (const avatar of [{ value: "cat" }, { value: png, revision: "../x" }, { value: png, revision: null, userId: 2 }]) {
+      expect((await put({ avatar }, { cookie })).statusCode).toBe(400)
+    }
+    expect(usersJson()).toBe(before)
+    expect(existsSync(avatarDir())).toBe(false)
+  })
+
+  it("账号写入失败时撤回新图并保留原图，图片损坏后可继续登录和换头像", async () => {
+    await mk()
+    const cookie = cookieOf(await login())
+    const avatar = j(await put({ avatar: { value: png, revision: null } }, { cookie })).user.avatar
+    const files = readdirSync(avatarDir())
+    const restore = failRenameTo(usersFile())
+    try {
+      const failed = await put({ avatar, displayName: "改名" }, { cookie })
+      expect(failed.statusCode).toBe(500)
+      expect(failed.body).not.toContain(dir)
+      expect(readdirSync(avatarDir())).toEqual(files)
+      expect(j(await me(cookie)).user.avatar).toEqual(avatar)
+    } finally { restore() }
+    writeFileSync(path.join(avatarDir(), files[0]!), "invalid")
+    expect(j(await login()).user.avatar).toEqual({ value: null, revision: avatar.revision })
+    expect((await put({ avatar: { value: "fox", revision: avatar.revision } }, { cookie })).statusCode).toBe(200)
+    expect(readdirSync(avatarDir())).toEqual([])
+  })
+
   it("旧记录没有 displayName：登录与 me 回退为 username，账号文件不会为了补字段被改写", async () => {
     await mk()
     const before = usersJson()

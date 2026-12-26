@@ -8,6 +8,7 @@
 数字员工配合 Daemon 0.11.0 可在平台短时重启后接收已开始的 ACP 回复。DeepSeek、ZCode 和 Codex 按平台会话加载原生会话，Codex 短暂占用时自动重试加载，使用标准安装 ChatGPT 的 Mac 从 Daemon 0.16.0 起可在配对后正常打开 Codex，已绑定的本人会话自动[双向同步模型和思考深度](docs/guides/configuration.md#codex-本人授权)，并可在原会话继续提问。安装时已打开的窗口在下次正常启动应用后接入。具体条件见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 
 - **平台主页**：在 Web 登录页右上角点「平台主页」，或直接访问 `/home`，无需登录即可浏览超级助理的模拟对话、放大观看四项核心功能的操作录屏、体验事件中枢的模拟告警处理。「未来协作」用模拟项目演示晨报、决策与晚报的构想，尚未上线。点「进入平台」回到原入口。
+- **个人头像**：从左下角账户菜单打开「用户信息」，可选 6 款卡通头像、上传图片或恢复显示名首字。保存后头像跟随账号。
 - **用户管理**：管理员可以按工号、姓名或邮箱筛选平台账号，窄屏下每个账号的状态和操作集中显示。
 - **超级助理开发预览**见[本地预览指南](docs/guides/personal-assistant-preview.md)。隔离开发模式下，普通成员可从左下角头像上方的助理卡片查看猫咪心情和近 28 天的对话热力图，可在设置中指定主模型限流时自动接手的备用模型。双击小猫或点击名称打开可移动和调整比例的悬浮窗，在设置中为自己的助理取名，从主会话续聊，管理个人技能、文件和记忆，查看上下文用量，并委派本人可用的自有或共享助手。内置[项目管理 MCP](docs/guides/personal-assistant-preview.md#项目管理) 支持查排期和逾期任务、创建项目、分派任务与跨项目批量更新进度。新增工具可复用[超级助理扩展接口](docs/guides/assistant-extensions.md)。
 - 普通成员打开「外部集成」即可查看个人插件清单，按分类筛选、查看示例，或进入[插件市场](docs/guides/personal-plugins.md#浏览与管理)搜索和安装[十一款 Octop 工具](docs/guides/personal-plugins.md#添加-octop-工具)，管理[个人插件](docs/guides/personal-plugins.md)、[HTTP 工具](docs/guides/personal-http-plugins.md)和 [GitHub 私库调试与调用记录](docs/guides/personal-plugin-activity.md)。

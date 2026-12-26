@@ -1,3 +1,5 @@
+import type { ProfileAvatar } from '../../../smbot/src/admin/profile-avatar-contract'
+
 export class ApiError extends Error {
   /** 后端响应体里的机器可读 code（如 models_revision_conflict / models_config_corrupt）；没有则不设。 */
   code?: string
@@ -37,5 +39,6 @@ export interface AuthUserView {
   username: string
   role: AuthRole
   displayName?: string
+  avatar?: { value: ProfileAvatar; revision: string }
   mustChangePassword: boolean
 }

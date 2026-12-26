@@ -1,3 +1,4 @@
+import { readSquareImage } from '@/lib/square-image'
 import { useRef, useState } from 'react'
 import { Circle, CircleCheck, Upload } from 'lucide-react'
 import { SKIN_OPTIONS } from '@/lib/theme'
@@ -9,28 +10,6 @@ import { AppIcon, presetIcons } from './AppIcon'
 import type { SharedApp, SharedAppBasics } from './sharedAppsApi'
 
 type IconValue = SharedAppBasics['appIcon']
-
-// 在本机等比缩放，去掉原图元数据。112px 的 RGBA 像素流小于服务端 64 KiB 限制。
-async function readIcon(file: File): Promise<IconValue> {
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
-    throw new Error('请选择不超过 5 MB 的 PNG、JPG 或 WebP 图片。')
-  }
-  const image = await createImageBitmap(file).catch(() => null)
-  if (!image) throw new Error('图片无法读取，请换一张图片。')
-  try {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 112
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('图片处理失败，请重试。')
-    const scale = canvas.width / Math.max(image.width, image.height)
-    const width = image.width * scale
-    const height = image.height * scale
-    ctx.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height)
-    const png = canvas.toDataURL('image/png')
-    if (!png.startsWith('data:image/png;base64,')) throw new Error('图片处理失败，请重试。')
-    return png as IconValue
-  } finally { image.close() }
-}
 
 export function AppIconPicker({ app, value, color, onChange, busy, setBusy }: {
   app: SharedApp | null; value: IconValue; color: SharedAppBasics['iconColor']
@@ -48,7 +27,7 @@ export function AppIconPicker({ app, value, color, onChange, busy, setBusy }: {
   }
   async function upload(file: File) {
     setBusy(true)
-    try { select(await readIcon(file)) }
+    try { select(await readSquareImage(file, 'contain')) }
     catch (cause) { setError(cause instanceof Error ? cause.message : '图片处理失败，请重试。') }
     finally { setBusy(false) }
   }

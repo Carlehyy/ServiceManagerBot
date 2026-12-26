@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { AudioLines, Ellipsis, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { AccountAvatar } from './account-avatar'
 import { SidebarMenuButton, useSidebar } from '@/components/ui/sidebar'
 import {
   DropdownMenu,
@@ -30,14 +30,11 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
   const triggerRef = useRef<HTMLButtonElement>(null)
   const suppressNextMenuFocusRef = useRef(false)
   const name = user.displayName?.trim() || user.username
-  const initial = Array.from(name)[0]?.toUpperCase() || '管'
 
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <SidebarMenuButton ref={triggerRef} type="button" size="lg" aria-label={`账户菜单，${name}`}>
-        <Avatar>
-          <AvatarFallback>{initial}</AvatarFallback>
-        </Avatar>
+        <AccountAvatar name={name} value={user.avatar?.value} />
         <span className="min-w-0 flex-1 truncate font-medium group-data-[collapsible=icon]:hidden">{name}</span>
         <Ellipsis aria-hidden className="text-muted-foreground group-data-[collapsible=icon]:hidden" />
       </SidebarMenuButton>
@@ -55,7 +52,7 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
     >
       <DropdownMenuLabel>
         <div className="flex items-center gap-3 py-1.5">
-          <Avatar size="lg" aria-hidden><AvatarFallback>{initial}</AvatarFallback></Avatar>
+          <AccountAvatar name={name} value={user.avatar?.value} size="lg" />
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex items-center gap-2 text-foreground">
               <span className="truncate text-sm font-semibold" title={name}>{name}</span>

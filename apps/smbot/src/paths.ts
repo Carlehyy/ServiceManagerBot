@@ -79,6 +79,7 @@ export function assertInside(root: string, target: string): void {
 export type DataMode = "isolated" | "shared"
 
 export const RUNTIME_FILES = {
+  profileAvatars: "profile-avatars",
   personalPlugins: "personal-plugins",
   personalAssistant: "personal-assistant",
   channels: "channels",

@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
+import { z } from "zod"
+import { avatarChange, avatarView, AvatarConflict, InvalidAvatar } from "./profile-avatar.js"
 import { spawn } from "node:child_process"
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
@@ -39,7 +41,7 @@ import { GOVERNED_CONFIG_KEYS, RETIRED_CONFIG_KEYS, STRICT_MR_ACCOUNT_KEYS, cano
 import {
   AuthService, LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, MIN_PASSWORD_LEN,
   checkDisplayName, isSameOriginRequest, parseCookies, SAFE_HTTP_METHODS,
-  type AuthUser, type DisplayNameCheck, type PasswordChangeResult,
+  type AuthUser, type PasswordChangeResult,
 } from "./auth.js"
 import {
   accountStoreFailure, denyAccess, routeAccessKind, registerPlatformUserRoutes, type AccessDenialCode,
@@ -226,18 +228,10 @@ function operatorOf(req: FastifyRequest): string {
   return req.authUser?.username || "bearer-token"
 }
 
-/** 对外的账号信息（登录、me、个人资料共用）：只含公开字段，不带密码哈希等内部内容。 */
-function publicUser(user: AuthUser) {
-  return { username: user.username, role: user.role, mustChangePassword: user.mustChangePassword, displayName: user.displayName }
-}
-
-/** 个人资料请求体只认 { displayName: string }：多出的键一律拒绝，用户名、权限等不经过这个接口。 */
-function profileBody(body: unknown): DisplayNameCheck {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "请求体必须是 { displayName: string }" }
-  const keys = Object.keys(body)
-  if (keys.length !== 1 || keys[0] !== "displayName") return { ok: false, error: "只允许修改 displayName，请求体不能带其它字段" }
-  return checkDisplayName((body as { displayName: unknown }).displayName)
-}
+const profileBody = z.strictObject({
+  displayName: z.string().optional(),
+  avatar: avatarChange.optional(),
+}).refine(body => body.displayName !== undefined || body.avatar !== undefined)
 
 /** 全局钩子拒绝带身份的写请求时进入审计的固定文案；不记原始 URL、查询串或请求体。 */
 const DENIED_SCOPES: Record<AccessDenialCode, string> = {
@@ -251,6 +245,12 @@ const DENIED_SCOPES: Record<AccessDenialCode, string> = {
 export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): Promise<void> {
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
+  const avatarDir = runtimeDataPath(deps.baseDir, "profileAvatars", deps.dataMode ?? dataMode(deps.env ?? process.env))
+  // 仅在本人的登录、me 和资料保存响应中读取头像，账号名册和常规会话校验不加载图片。
+  function publicUser(user: AuthUser) {
+    return { username: user.username, role: user.role, mustChangePassword: user.mustChangePassword,
+      displayName: user.displayName, avatar: avatarView(avatarDir, user.id, user.avatar) }
+  }
   const limiter = new LoginLimiter(5, 60_000)
   const failDelay = deps.failDelayMs ?? 300
 
@@ -289,15 +289,15 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const user = req.authUser
 
     // 带会话 Cookie 的写请求必须同源（在 SameSite 之上再加一层）：显式跨源的请求一律拒绝。
-    // 只对将凭 Cookie 放行的请求生效；全局 Bearer 不是浏览器能跨站携带的凭据。
-    if (token && !bearer && !SAFE_HTTP_METHODS.has(req.method) && !isSameOriginRequest(req)) {
+    // 个人资料始终依赖 Cookie，即使同时传了 Bearer，也要校验同源。
+    if (token && (!bearer || route === "/api/auth/profile") && !SAFE_HTTP_METHODS.has(req.method) && !isSameOriginRequest(req)) {
       auditDenied(req, route, "origin_rejected")
       return denyAccess(reply, "origin_rejected")
     }
     // 自助接口只操作自己的账号，由各处理器要求登录会话（Bearer 没有账号身份）。
-    // 个人资料也属自助，但保持既有契约：仅 Cookie 的待首次改密会话仍不能修改显示名。
+    // 个人资料也属自助，但保持既有契约：待首次改密的会话仍不能修改个人资料。
     if (kind === "self") {
-      if (route === "/api/auth/profile" && !bearer && user?.mustChangePassword) {
+      if (route === "/api/auth/profile" && user?.mustChangePassword) {
         auditDenied(req, route, "password_change_required")
         return denyAccess(reply, "password_change_required")
       }
@@ -362,13 +362,20 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.put("/api/auth/profile", async (req, reply) => {
     // 身份只认登录会话：Bearer 管理令牌没有账号身份，不能改个人资料。
     if (!req.authUser) return reply.code(401).send({ ok: false, error: "请先登录（令牌方式不能修改个人资料）", code: "login_required" })
-    const checked = profileBody(req.body)
-    if (!checked.ok) return reply.code(400).send({ ok: false, error: checked.error })
+    const parsed = profileBody.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "请提交有效的显示名或头像" })
+    const { displayName, avatar } = parsed.data
+    if (displayName !== undefined) {
+      const checked = checkDisplayName(displayName)
+      if (!checked.ok) return reply.code(400).send({ ok: false, error: checked.error })
+    }
     try {
-      const user = auth.updateProfile(req.authUser.id, checked.value)
+      const user = auth.updateProfile(req.authUser.id, displayName, avatar && { dir: avatarDir, change: avatar })
       if (!user) return reply.code(401).send({ ok: false, error: "请先登录", code: "login_required" })
       return { ok: true, user: publicUser(user) }
     } catch (cause) {
+      if (cause instanceof AvatarConflict) return reply.code(409).send({ ok: false, error: "头像已更新，请刷新页面后重试" })
+      if (cause instanceof InvalidAvatar) return reply.code(400).send({ ok: false, error: "头像图片无效，请重新选择" })
       // 与自助改密同一套失败口径：读取不出、写不进去都如实返回失败，不把没写进去的资料报成成功，
       // 也不回显底层异常或文件路径。
       const failure = accountStoreFailure(cause)

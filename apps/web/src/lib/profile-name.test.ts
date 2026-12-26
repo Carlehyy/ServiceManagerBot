@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canSaveProfileName, profileNameProblem } from './profile-name'
+import { profilePatch, profileNameProblem } from './profile-name'
 
 /** 与后端 checkDisplayName 同一条规则：trim 后 1~40 个码点，不允许控制字符与行/段分隔符。 */
 describe('显示名校验', () => {
@@ -25,10 +25,22 @@ describe('显示名校验', () => {
     expect(profileNameProblem('Ünïcodé 名前')).toBe('')
   })
 
-  it('只有名称有变化、校验通过且不在保存中才能保存', () => {
-    expect(canSaveProfileName('值班同事', 'admin', false)).toBe(true)
-    expect(canSaveProfileName(' admin ', 'admin', false)).toBe(false)
-    expect(canSaveProfileName('', 'admin', false)).toBe(false)
-    expect(canSaveProfileName('值班同事', 'admin', true)).toBe(false)
+  const user = { username: 'admin', role: 'admin', mustChangePassword: false } as const
+  it('只提交更改的字段，姓名无效或资料未变不提交', () => {
+    expect(profilePatch(user, '值班同事', null)).toEqual({ displayName: '值班同事' })
+    expect(profilePatch(user, ' admin ', null)).toBeNull()
+    expect(profilePatch(user, '', 'cat')).toBeNull()
+    expect(profilePatch(user, ' admin ', 'cat')).toEqual({ avatar: { value: 'cat', revision: null } })
+    const longName = '李'.repeat(41)
+    expect(profilePatch({ ...user, displayName: longName }, longName, 'cat')).toEqual({ avatar: { value: 'cat', revision: null } })
+  })
+
+  it('编辑显示名保留已有图片，更换或恢复头像都带当前版本', () => {
+    const image = 'data:image/png;base64,AA=='
+    const current = { ...user, avatar: { value: image, revision: 'v1' } } as const
+    expect(profilePatch(current, 'admin', image)).toBeNull()
+    expect(profilePatch(current, '张三', image)).toEqual({ displayName: '张三' })
+    expect(profilePatch(current, 'admin', null)).toEqual({ avatar: { value: null, revision: 'v1' } })
+    expect(profilePatch(current, ' 张三 ', 'fox')).toEqual({ displayName: '张三', avatar: { value: 'fox', revision: 'v1' } })
   })
 })
