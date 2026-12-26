@@ -1,3 +1,5 @@
+import type { QualityCommand } from "./quality.js"
+import { matcher, normalizeQuery } from "./retrieval.js"
 import { EmbeddedFigures } from "./figures.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
@@ -19,7 +21,8 @@ export const KNOWLEDGE_ERRORS = {
   knowledge_unavailable: [503, "知识治理暂不可用，请稍后重试或联系平台维护人员"],
   not_found: [404, "资料或知识库不存在，或当前无权访问"],
   invalid_request: [400, "请求参数有误，请检查后再试"],
-  invalid_file: [400, "文件内容或名称不符合要求，请选择有效的 PDF、DOCX、TXT 或 Markdown 文件"],
+  preview_failed: [422, "预览转换失败，请检查文件是否损坏或加密，也可下载原件查看"],
+  invalid_file: [400, "文件内容或名称不符合要求，请选择有效的 PDF、DOCX、XLSX、PPTX、TXT 或 Markdown 文件"],
   file_too_large: [413, "单个文件不能超过 10 MiB"],
   rate_limited: [429, "操作过于频繁，请稍后再试"],
   busy: [429, "当前操作较多，请稍后重试"],
@@ -47,7 +50,10 @@ const tagKey = (id: string, tag: string) => localDocumentId(id, "tag:" + tag)
 const illustratedFile = (doc: UpstreamDocument) => !doc.web && !doc.manual && /\.(pdf|docx)$/i.test(doc.name)
 const rebuildRevision = (id: string, doc: UpstreamDocument) =>
   localDocumentId(id, JSON.stringify(["reparse", doc.id, doc.updated, doc.status, doc.name, doc.size]))
-const idle = (doc: UpstreamDocument) => ["completed", "failed", "cancelled"].includes(doc.status)
+const qualityRevision = (id: string, doc: UpstreamDocument) =>
+  localDocumentId(id, JSON.stringify(["quality", doc.id, doc.updated, doc.status, doc.summary, doc.issue,
+    doc.summaryBusy, doc.invalidMeta, Object.entries(doc.meta ?? {}).sort(([a], [b]) => a.localeCompare(b))]))
+const idle = (doc: UpstreamDocument) => !doc.summaryBusy && ["completed", "failed", "cancelled"].includes(doc.status)
 const figureKey = (id: string, doc: UpstreamDocument, ref: string) => localDocumentId(id, JSON.stringify(["figure", doc.id, ref]))
 const inlineImage = /!\[([^\]\r\n]{0,200})\]\((resource:\/\/[\w-]{22})\)/g
 const cleanExcerpt = (text: string) => text.replace(inlineImage, "[图片]").replace(/resource:\/\/[\w-]+/g, "[图片]")
@@ -316,7 +322,7 @@ export class KnowledgeService {
   }
 
   private canAnalyzeImages(access: Access, doc: UpstreamDocument) {
-    return access.canManage && illustratedFile(doc)
+    return access.canManage && !doc.summaryBusy && illustratedFile(doc)
       && doc.status === "completed" && !this.isDeleting(access.row.id, doc)
       && this.upstream.imageModelAvailable?.(access.row.kind) === true
   }
@@ -327,6 +333,9 @@ export class KnowledgeService {
       const docs = await this.scopedDocuments(actor, access)
       return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         tags: doc.tags?.map(t => ({ id: tagKey(id, t.id), name: t.name })), tagRevision: tagRevision(id, doc),
+        ...(doc.meta ? { meta: doc.meta } : {}), ...(doc.invalidMeta ? { invalidMeta: true } : {}),
+        ...(doc.summaryBusy ? { summaryBusy: true } : {}),
+        ...(access.canManage && !this.isDeleting(id, doc) ? { qualityRevision: qualityRevision(id, doc) } : {}),
         ...(doc.issue ? { issue: doc.issue } : {}),
         ...(access.canManage && idle(doc) && !this.isDeleting(id, doc) ? { rebuildRevision: rebuildRevision(id, doc) } : {}),
         ...(this.canAnalyzeImages(access, doc) ? { canAnalyzeImages: true } : {}),
@@ -635,6 +644,33 @@ export class KnowledgeService {
     return {}
   }
 
+  async quality(actor: KnowledgeActor, id: string, documentId: string, revision: string, command: QualityCommand) {
+    const access = this.authorize(actor, id, true)
+    this.charge("quality:" + actor.user.id, 20, 60000)
+    await this.writeInLibrary(access, async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
+      if (revision !== qualityRevision(id, doc) || (command.action === "cancel"
+        ? !["pending", "processing", "finalizing"].includes(doc.status)
+        : doc.status !== "completed" || doc.summaryBusy || (command.action === "metadata" && doc.invalidMeta))) return conflict()
+      if (!this.upstream.quality) return unavailable()
+      await this.upstream.quality(access.row.kind, access.row.upstreamId, doc.id, command)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  async timeline(actor: KnowledgeActor, id: string, documentId: string, attempt?: number) {
+    const access = this.authorize(actor, id)
+    this.charge("timeline:" + actor.user.id, 45, 60000)
+    return this.operate(async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
+      if (!this.upstream.timeline) return unavailable()
+      const result = await this.upstream.timeline(access.row.kind, access.row.upstreamId, doc.id, attempt)
+      this.recheck(actor, access)
+      if (this.isDeleting(id, doc)) return notFound()
+      return result
+    })
+  }
+
   async reparse(actor: KnowledgeActor, id: string, documentId: string, images = false, revision?: string) {
     const access = this.authorize(actor, id, true)
     this.charge(`upload:${actor.user.id}`, 20, 60000)
@@ -726,52 +762,81 @@ export class KnowledgeService {
     this.charge(`search:${actor.user.id}`, 30, 60_000)
     return await this.operate(async () => {
       this.recheck(actor, access)
-      const hits = await this.upstream.search(access.row.kind, access.row.upstreamId, query)
-      const docs = new Map((await this.scopedDocuments(actor, access)).map((doc) => [doc.id, doc]))
-      const results = hits.flatMap((hit) => {
+      const { kind, upstreamId } = access.row
+      const normalized = normalizeQuery(query)
+      const match = matcher(normalized)
+      const hits = await this.upstream.search(kind, upstreamId, normalized)
+      const docs = new Map((await this.scopedDocuments(actor, access)).map(doc => [doc.id, doc]))
+      const available = [...docs.values()].filter(doc => this.searchable(id, doc))
+      const results: Array<{ documentId: string; documentName: string; excerpt: string; rank: number }> = []
+      const seen = new Set<string>()
+      const collect = (doc: UpstreamDocument, raw: string, semantic = false) => {
+        if (!this.searchable(id, doc)) return
+        const text = cleanExcerpt(raw)
+        const index = match.index(text)
+        if (!text.trim() || (index < 0 && (!semantic || match.strict))) return
+        const excerpt = index < 0 || text.length <= 400 ? text : normalizeQuery(text).slice(Math.max(0, index - 90), index + normalized.length + 120)
+        const key = JSON.stringify([doc.id, normalizeQuery(excerpt)])
+        if (seen.has(key)) return
+        seen.add(key)
+        results.push({ documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt, rank: index < 0 ? 0 : 1 })
+      }
+      for (const hit of hits) {
         const doc = docs.get(hit.documentId)
         if (!doc) return unavailable()
-        // WeKnora finalizing already has a searchable index while Wiki and summaries run.
-        return this.searchable(id, doc) ? [{
-          documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt: cleanExcerpt(hit.content),
-        }] : []
-      })
-      // Preserve upstream order inside each group, including semantic-only matches.
-      const needle = query.toLowerCase()
-      const literal = (text: string) => Number(text.toLowerCase().includes(needle))
-      results.sort((a, b) => literal(b.excerpt) - literal(a.excerpt))
-      // Similar-looking chart labels can crowd an exact identifier out of
-      // vector retrieval. Ask the native, scoped gallery once on a miss.
-      if (results.some(r => literal(r.excerpt)) || !this.upstream.gallery || query.length > 160
-        || !Array.from(docs.values()).some(d => illustratedFile(d) && this.searchable(id, d))) return results
-      const page = await this.upstream.gallery(access.row.kind, access.row.upstreamId,
-        { keyword: query, enabled: true, page: 1, order: "asc", sort: "page" }).catch(() => undefined)
-      this.recheck(actor, access)
-      const matches = []
-      for (const image of page?.images ?? []) {
-        const doc = docs.get(image.document)
-        if (!doc) return unavailable()
-        if (!image.enabled || !this.searchable(id, doc)) continue
-        const text = [image.ocr, image.caption].find(value => literal(value))
-        if (!text) continue
-        const index = text.toLowerCase().indexOf(needle)
-        matches.push({ documentId: localDocumentId(id, doc.id), documentName: doc.name,
-          excerpt: text.slice(Math.max(0, index - 90), index + query.length + 120) })
+        collect(doc, hit.content, true)
       }
-      return [...matches, ...results].slice(0, WEKNORA_MAX_SEARCH_HITS)
+      for (const doc of available) {
+        const fields = [doc.name, ...Object.entries(doc.meta ?? {}).map(([key, v]) => key + " · " + String(v)),
+          ...(doc.tags ?? []).map(t => t.name), !doc.summaryBusy && !doc.issue && doc.summary]
+        const field = fields.find(f => f && match.index(f) >= 0)
+        if (field && !results.some(r => r.rank && r.documentId === localDocumentId(id, doc.id))) collect(doc, field)
+      }
+      if (!results.some(r => r.rank) && this.upstream.gallery && normalized.length <= 160 && available.some(illustratedFile)) {
+        const page = await this.upstream.gallery(kind, upstreamId,
+          { keyword: normalized, enabled: true, page: 1, order: "asc", sort: "page" }).catch(() => undefined)
+        this.recheck(actor, access)
+        for (const image of page?.images ?? []) {
+          const doc = docs.get(image.document)
+          if (!doc) return unavailable()
+          if (image.enabled) {
+            collect(doc, image.ocr)
+            collect(doc, image.caption)
+          }
+        }
+      }
+      // Bound source fallback per request. The separate paginated literal search can scan beyond this window.
+      if (match.strict && !results.length) {
+        for (const doc of available.slice(0, 6)) {
+          this.recheck(actor, access)
+          const source = doc.manual ? await this.upstream.article?.(kind, upstreamId, doc.id)
+            : await this.upstream.chunks?.(kind, upstreamId, doc.id, 1, illustratedFile(doc))
+          this.recheck(actor, access)
+          if (source) collect(doc, source.content)
+        }
+      }
+      const allowed = new Set(available.filter(d => this.searchable(id, d)).map(d => localDocumentId(id, d.id)))
+      return results.filter(r => allowed.has(r.documentId)).sort((a, b) => b.rank - a.rank)
+        .slice(0, WEKNORA_MAX_SEARCH_HITS).map(({ documentId, documentName, excerpt }) => ({ documentId, documentName, excerpt }))
     })
   }
 
-  async download(actor: KnowledgeActor, id: string, documentId: string) {
+  async download(actor: KnowledgeActor, id: string, documentId: string, preview?: (name: string, source: Buffer) => Promise<Buffer>) {
     const access = this.authorize(actor, id)
     this.charge(`download:${actor.user.id}`, 30, 60_000)
     return await this.operate(async () => {
       const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
-      const data = doc.manual
+      if (preview && (doc.web || doc.manual || !/\.(pdf|docx|xlsx|pptx)$/i.test(doc.name))) throw new KnowledgeError("invalid_file")
+      let data = doc.manual
         ? Buffer.from((await this.upstream.article?.(access.row.kind, access.row.upstreamId, doc.id) ?? unavailable()).content)
         : await this.upstream.downloadDocument(access.row.kind, doc.id)
       this.recheck(actor, access)
       if (this.isDeleting(id, doc)) return notFound()
+      if (preview) {
+        data = await preview(doc.name, data)
+        this.recheck(actor, access)
+        if (this.isDeleting(id, doc)) return notFound()
+      }
       return { name: doc.manual ? doc.name + ".md" : doc.name, data }
     })
   }

@@ -147,7 +147,7 @@ export function ImportDialog({
               ))}
             </ul>
             <p className="text-xs text-muted-foreground">
-              支持 PDF、DOCX、TXT 和 MD，单个文件不超过 10 MB。仅上传有效文件，保留原目录。
+              支持 PDF、DOCX、XLSX、PPTX、TXT 和 MD，单个文件不超过 10 MB。仅上传有效文件，保留原目录。
             </p>
           </>
         )}

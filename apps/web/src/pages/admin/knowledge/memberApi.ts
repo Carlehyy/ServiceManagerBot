@@ -45,6 +45,10 @@ export type KnowledgeDocumentStatus =
 export type KnowledgeTag = { id: string; name: string; used?: boolean }
 
 export interface KnowledgeDocument {
+  qualityRevision?: string
+  meta?: Record<string, string | number | boolean | null>
+  invalidMeta?: boolean
+  summaryBusy?: boolean
   rebuildRevision?: string
   issue?: 'file' | 'limit' | 'timeout' | 'summary' | 'empty'
   canAnalyzeImages?: boolean
@@ -192,6 +196,11 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
     return [{
       id: item.id,
       name: item.name,
+      ...(typeof item.qualityRevision === 'string' && /^[a-f0-9]{64}$/.test(item.qualityRevision) ? { qualityRevision: item.qualityRevision } : {}),
+      ...(isRecord(item.meta) && Object.values(item.meta).every(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+        ? { meta: item.meta as NonNullable<KnowledgeDocument['meta']> } : {}),
+      ...(item.invalidMeta === true ? { invalidMeta: true } : {}),
+      ...(item.summaryBusy === true ? { summaryBusy: true } : {}),
       ...(typeof item.rebuildRevision === 'string' && /^[a-f0-9]{64}$/.test(item.rebuildRevision) ? { rebuildRevision: item.rebuildRevision } : {}),
       ...(item.issue === 'empty' || item.issue === 'file' || item.issue === 'limit' || item.issue === 'timeout' || item.issue === 'summary' ? { issue: item.issue } : {}),
       ...(item.canAnalyzeImages === true ? { canAnalyzeImages: true } : {}),

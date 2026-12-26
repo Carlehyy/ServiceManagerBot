@@ -211,6 +211,9 @@ export function Reader({
     const byId = new Map(old.map(d => [d.id, d]))
     const failed = docs.filter(d => interrupted(d) && byId.get(d.id)?.status !== d.status)
     const completed = docs.filter(d => d.status === 'completed' && ['pending', 'processing', 'finalizing'].includes(byId.get(d.id)?.status ?? ''))
+    const settled = docs.filter(d => d.status === 'completed' && !d.summaryBusy && byId.get(d.id)?.summaryBusy && byId.get(d.id)?.status === 'completed')
+    if (settled.some(d => d.issue === 'summary')) toast.warning('摘要更新失败，可在文档中重试或手动修订')
+    else if (settled.length) toast.success('摘要已更新')
     if (failed.length) toast.warning(failed.length === 1 ? '「' + failed[0]!.name + '」未完成解析' : failed.length + ' 份文档未完成解析')
     if (completed.length) {
       if (completed.some(d => d.issue === 'summary')) toast.warning('正文已解析，部分摘要未生成')
@@ -350,7 +353,7 @@ export function Reader({
         </TabsContent>
       </WorkspaceTabs>
       {doc && <DocumentSheet key={doc.id} doc={doc} article={article} part={part} anchor={choice?.anchor} path={path}
-        stalled={stalled && ['pending', 'processing', 'finalizing'].includes(doc.status)} lost={lost} close={() => pick(undefined)}
+        stalled={stalled && (doc.summaryBusy === true || ['pending', 'processing', 'finalizing'].includes(doc.status))} lost={lost} close={() => pick(undefined)}
         error={error || (problem && !article ? problem : '')}
         retry={() => { refresh(n => n + 1); reload() }} go={page => open(doc.id, page, choice?.anchor)}
         rebuild={library.canManage && doc.rebuildRevision && !busy ? () => rebuild(doc) : undefined}

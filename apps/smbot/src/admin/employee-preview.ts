@@ -25,7 +25,18 @@ async function createProfile() {
   const executable = process.env.SMBOT_SOFFICE || (process.platform === "win32"
     ? join(process.env.ProgramFiles || "C:\\Program Files", "LibreOffice", "program", "soffice.com") : "soffice")
   const args = ["-env:UserInstallation=" + pathToFileURL(join(dir, "profile")).href, "--headless", "--norestore"]
-  const env = { ...process.env, XDG_CACHE_HOME: join(dir, "cache"), TMPDIR: dir, TEMP: dir, TMP: dir }
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: join(dir, "cache"), TMPDIR: dir, TEMP: dir, TMP: dir }
+  // Some headless macOS builds use fontconfig without the system CJK font directories.
+  if (process.platform === "darwin" && !env.FONTCONFIG_FILE) {
+    env.FONTCONFIG_FILE = join(dir, "fonts.conf")
+    try {
+      await writeFile(env.FONTCONFIG_FILE, "<fontconfig><dir>/System/Library/Fonts</dir><dir>/Library/Fonts</dir>"
+        + "<dir>~/Library/Fonts</dir><cachedir prefix=\"xdg\">fontconfig</cachedir></fontconfig>", { mode: 0o600 })
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true })
+      throw error
+    }
+  }
   return { dir, executable, args, env }
 }
 

@@ -12,9 +12,9 @@ import {
 } from './memberApi'
 
 export const KNOWLEDGE_FILE_MAX_BYTES = 10 * 1024 * 1024
-export const KNOWLEDGE_FILE_EXTENSIONS = ['pdf', 'docx', 'txt', 'md'] as const
+export const KNOWLEDGE_FILE_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'xlsx', 'pptx'] as const
 export const KNOWLEDGE_FILE_ACCEPT = KNOWLEDGE_FILE_EXTENSIONS.map(extension => `.${extension}`).join(',')
-export const KNOWLEDGE_FILE_TYPE_LABEL = 'PDF、DOCX、TXT、MD'
+export const KNOWLEDGE_FILE_TYPE_LABEL = 'PDF、DOCX、TXT、MD、XLSX、PPTX'
 export const KNOWLEDGE_FILE_MAX_LABEL = '10 MB'
 export const KNOWLEDGE_DOCUMENT_LIMIT = 50
 /** 文件名（含扩展名）的长度范围，与服务端一致。 */
@@ -139,13 +139,13 @@ export function documentStatusView(status: string): DocumentStatusView {
   return DOCUMENT_STATUS.get(status) ?? UNKNOWN_STATUS
 }
 
-export function hasSettlingDocuments(documents: readonly Pick<KnowledgeDocument, 'status'>[]): boolean {
-  return documents.some(item => documentStatusView(item.status).settling)
+export function hasSettlingDocuments(documents: readonly Pick<KnowledgeDocument, 'status' | 'summaryBusy'>[]): boolean {
+  return documents.some(item => item.summaryBusy || documentStatusView(item.status).settling)
 }
 
 /** 进度轮询用来判断「刷新了但没有变化」的指纹。 */
-export function documentsSignature(documents: readonly Pick<KnowledgeDocument, 'id' | 'status'>[]): string {
-  return documents.map(item => `${item.id}:${item.status}`).join('|')
+export function documentsSignature(documents: readonly Pick<KnowledgeDocument, 'id' | 'status' | 'summaryBusy'>[]): string {
+  return documents.map(item => `${item.id}:${item.status}` + (item.summaryBusy ? '+summary' : '')).join('|')
 }
 
 // ---------- 知识库 ----------
@@ -278,7 +278,7 @@ const CODE_MESSAGES = new Map<string, string>([
   ['password_change_required', '请先修改初始密码，再使用知识治理'],
   ['role_required', '当前账号不能使用这个入口'],
   ['invalid_request', '提交的内容不符合要求，请检查后重试'],
-  ['invalid_file', '文件内容或名称不符合要求：请选择有效的 PDF、DOCX、TXT 或 Markdown 文件，文件名 5 到 180 个字符且不含特殊符号'],
+  ['invalid_file', '文件内容或名称不符合要求：请选择有效的 PDF、DOCX、XLSX、PPTX、TXT 或 Markdown 文件，文件名 5 到 180 个字符且不含特殊符号'],
   ['file_too_large', `单个文件不能超过 ${KNOWLEDGE_FILE_MAX_LABEL}，请压缩或拆分后再试`],
   ['rate_limited', '操作过于频繁，请稍后再试'],
   ['busy', '当前操作较多，请稍后重试'],

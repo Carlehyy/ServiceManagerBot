@@ -77,6 +77,9 @@ describe('资料状态与知识库文案', () => {
     }
     expect(hasSettlingDocuments([{ status: 'completed' }, { status: 'failed' }])).toBe(false)
     expect(hasSettlingDocuments([{ status: 'completed' }, { status: 'finalizing' }])).toBe(true)
+    const refreshing = { id: 'b', status: 'completed' as const, summaryBusy: true }
+    expect(hasSettlingDocuments([refreshing])).toBe(true)
+    expect(documentsSignature([refreshing])).not.toBe(documentsSignature([{ ...refreshing, summaryBusy: false }]))
     expect(documentsSignature([{ id: 'a', status: 'pending' }, { id: 'b', status: 'completed' }])).toBe('a:pending|b:completed')
   })
 

@@ -479,6 +479,39 @@ describe("作用域与请求头", () => {
     }
   })
 
+  it("projects nested processing history without names, model inputs or provider diagnostics", async () => {
+    const trace = { status: "failed", children: [{ name: "docreader", status: "failed", duration_ms: 107,
+      output: { pages: 7, model: "private" }, error_message: "quota private", children: [{ status: "done", name: "/private/file" }] }] }
+    const data = { attempt: 1, latest_attempt: 3, knowledge_id: uid(2), trace }
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, data }))
+    const read = () => client(fake).timeline!("private", uid(1), uid(2), 1)
+    const result = await read()
+    expect(fake.seen[0]?.query.get("attempt")).toBe("1")
+    expect(result.trace.children[0]).toMatchObject({ title: "文档解析", duration: 107, detail: ["页数 7"],
+      problem: expect.stringContaining("额度"), children: [{ title: "子任务" }] })
+    expect(JSON.stringify(result)).not.toContain("private")
+    data.attempt = 2
+    await expectCode(read(), "knowledge_unavailable")
+    data.attempt = 1
+    data.knowledge_id = uid(3)
+    await expectCode(read(), "knowledge_unavailable")
+  })
+
+  it("updates only the requested fields and checks the response owner", async () => {
+    const data = { knowledge_base_id: uid(1), id: uid(2) }
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, data }))
+    const up = client(fake)
+    await up.quality!("private", uid(1), uid(2), { action: "metadata", value: {} })
+    await up.quality!("private", uid(1), uid(2), { action: "summary", value: "交接" })
+    await up.quality!("private", uid(1), uid(2), { action: "regenerate" })
+    await up.quality!("private", uid(1), uid(2), { action: "cancel" })
+    expect(fake.seen.map(r => JSON.parse(r.body.toString()))).toEqual([{ custom_metadata: {} }, { description: "交接" }, {}, {}])
+    expect(fake.seen[2]?.path).toMatch(/regenerate-summary$/)
+    expect(fake.seen[3]?.path).toMatch(/cancel-parse$/)
+    data.knowledge_base_id = uid(3)
+    await expectCode(up.quality!("private", uid(1), uid(2), { action: "regenerate" }), "knowledge_unavailable")
+  })
+
   it("guards wiki writes with the current published version and rejects foreign folders", async () => {
     const page = { slug: "concept/demo", title: "Demo", version: 2, content: "v2", status: "published", knowledge_base_id: uid(1) }
     const fake = await startFake(undefined, (req, res) => {
@@ -789,6 +822,19 @@ describe("不跟随跳转", () => {
 })
 
 describe("严格投影：文档列表", () => {
+  it("only exposes editable custom fields, retaining the previous summary during a refresh", async () => {
+    const kb = uid(100)
+    const fake = await startFake()
+    fake.state.docs.push(
+      knowledge(1, kb, { summary_status: "processing", description: "previous", metadata: { content: "private" }, custom_metadata: { 编号: "P-01" } }),
+      knowledge(2, kb, { custom_metadata: { broken: { inner: "private" } } }),
+    )
+    const rows = await client(fake).listDocuments("private", kb)
+    expect(rows[0]).toMatchObject({ meta: { 编号: "P-01" }, summaryBusy: true, summary: "previous" })
+    expect(rows[1]).toMatchObject({ invalidMeta: true })
+    expect(JSON.stringify(rows)).not.toContain("private")
+  })
+
   it("only returns classified failure hints, keeping partial summary failures distinct", async () => {
     const kb = uid(100)
     const fake = await startFake()
