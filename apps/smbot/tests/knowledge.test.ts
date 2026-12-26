@@ -313,6 +313,59 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("POST", url, alice.cookie, { query, ...first.next })).statusCode).toBe(409)
   })
 
+  it("serves only inline figures from the selected document page, without exposing storage handles", async () => {
+    const { alice, bob, req, upstream, shared, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }])
+    await upload(lib.id, alice.cookie, "manual")
+    const doc = upstream.docs.values().next().value![0]!
+    doc.name = "图册.docx"
+    doc.updated = "2026-12-26T13:00:00Z"
+    const ref = "resource://" + "a".repeat(22)
+    const image = vi.fn(async () => ({ body: Buffer.from("chart"), mime: "image/png" }))
+    const chunks = vi.fn(async (_k: string, _b: string, _d: string, page: number) =>
+      ({ content: page === 1 ? "第一组\n![](" + ref + ")" : "第二组", more: page === 1 }))
+    Object.assign(upstream, { image, chunks })
+    const root = K + "/libraries/" + lib.id + "/documents"
+    const url = root + "/" + (await req("GET", root, alice.cookie)).json().documents[0].id
+    const article = await req("GET", url + "/article", alice.cookie)
+    expect(article.body).not.toContain(ref)
+    const key = /figure:([a-f0-9]{64})/.exec(article.json().content)![1]
+    const read = (page: number, figure = key, user = alice) => req("POST", url + "/figure", user.cookie, { page, figure })
+    expect((await read(1, ref)).statusCode).toBe(404)
+    expect((await read(1, key, bob)).statusCode).toBe(404)
+    expect((await read(2)).statusCode).toBe(409)
+    expect((await read(1)).body).toBe("chart")
+    expect(chunks).toHaveBeenCalledTimes(2)
+    doc.updated = "2026-12-26T13:01:00Z"
+    chunks.mockResolvedValueOnce({ content: "new version", more: false })
+    expect((await read(1)).statusCode).toBe(409)
+    doc.status = "deleting"
+    expect((await read(1)).statusCode).toBe(404)
+    expect(image).toHaveBeenCalledExactlyOnceWith("shared", [...upstream.docs.keys()][0], ref)
+  })
+
+  it("requires a current revision to rebuild completed knowledge and rejects stale or in-flight requests", async () => {
+    const { alice, bob, req, upstream, shared, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "sample")
+    const root = K + "/libraries/" + lib.id + "/documents"
+    const read = async () => (await req("GET", root, alice.cookie)).json().documents[0]
+    const { id, rebuildRevision } = await read()
+    expect(rebuildRevision).toMatch(/^[0-9a-f]{64}$/)
+    const send = (revision: string, user = alice) => req("POST", root + "/" + id + "/reparse", user.cookie, { revision })
+    const doc = upstream.docs.values().next().value![0]!
+    const reparse = vi.fn(async () => { doc.status = "processing" })
+    Object.assign(upstream, { reparse })
+    expect((await send(rebuildRevision, bob)).statusCode).toBe(404)
+    doc.updated = "2026-12-26T12:00:00Z"
+    expect((await send(rebuildRevision)).statusCode).toBe(409)
+    const fresh = (await read()).rebuildRevision
+    expect((await send(fresh)).statusCode).toBe(200)
+    expect((await send(fresh)).statusCode).toBe(409)
+    expect((await read()).rebuildRevision).toBeUndefined()
+    expect(reparse).toHaveBeenCalledOnce()
+  })
+
   it("only editors can reparse a failed document and the current state is checked on every request", async () => {
     const { alice, bob, req, upstream, shared, upload } = await setup()
     const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])

@@ -325,10 +325,17 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!positiveId(page) || page > 10000) return invalid()
     return { ok: true, ...await service.article(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page) }
   })
+  app.post<{ Params: DocParams }>(`${DOC}/figure`, secretRoute, async (req, reply) => {
+    const { page, figure } = body(req.body, ["page", "figure"])
+    if (!positiveId(page) || page > 10000) return invalid()
+    const file = await service.figure(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page, documentId(figure))
+    return reply.type(file.mime).send(file.body)
+  })
   app.post<{ Params: DocParams }>(`${DOC}/reparse`, secretRoute, async req => {
-    const { images } = body(req.body === undefined ? {} : req.body, ["images"])
+    const { images, revision } = body(req.body === undefined ? {} : req.body, ["images", "revision"])
     if (images !== undefined && images !== true) return invalid()
-    await service.reparse(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), images === true)
+    await service.reparse(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), images === true,
+      revision === undefined ? undefined : documentId(revision))
     return { ok: true }
   })
   app.post<{ Params: LibParams }>(`${LIBRARY}/web`, secretRoute, async req => {

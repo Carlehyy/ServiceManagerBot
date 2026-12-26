@@ -123,6 +123,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `knowledge/KnowledgePage.tsx` | 成员页状态、切库隔离、上传与检索 |
 | `knowledge/Catalog.tsx`、`catalogFlow.ts`、`KnowledgeControls.tsx` | 分组卡片、搜索排序、建库与共享，星标和最近访问仅在本次页面内存中保留 |
 | `knowledge/Reader.tsx`、`DocumentList.tsx` | 切库、文档、Wiki、图谱和画廊页签、阅读编辑、文档表格与窄屏列表 |
+| `knowledge/DocumentSheet.tsx`、`DocumentContent.tsx`、`Rebuild.tsx` | 文档详情抽屉、图文阅读、分块、失败诊断与重建确认 |
 | `knowledge/Documents.tsx`、`ImportDialog.tsx`、`BatchActions.tsx`、`detailFlow.ts` | 文件树、筛选、导入队列、批量管理 |
 | `knowledge/Directory.tsx`、`FileTags.tsx` | ReUI 文件树、目录改名、标签管理与批量打标 |
 | `knowledge/WikiReader.tsx`、`WikiManager.tsx`、`WikiGraph.tsx`、`graphFlow.ts` | Wiki 目录、正文编辑、版本恢复、页面关系图谱与来源回查 |

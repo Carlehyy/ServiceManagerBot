@@ -25,14 +25,8 @@ import {
   Tags,
   Trash2,
 } from 'lucide-react'
-import { knowledgeRequest, KNOWLEDGE_PATH } from './memberApi'
-import { isAccessLostError } from './memberFlow'
+import { KNOWLEDGE_PATH } from './memberApi'
 import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/spinner'
-import { AlertDialogContent } from '@/components/dialog-content'
-import {
-  AlertDialog, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { EmptyState } from '@/components/layout'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -52,7 +46,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import type { KnowledgeDocument as Doc, KnowledgeLibrary } from './memberApi'
 import { documentStatusView, documentRemoveEntry, formatBytes, KNOWLEDGE_DOCUMENT_LIMIT } from './memberFlow'
-import { browseFolder, formatName, sourceName } from './detailFlow'
+import { interrupted, browseFolder, formatName, sourceName } from './detailFlow'
 import { pickKnowledgeFiles } from './memberFiles'
 import { ImportDialog, type ImportSource } from './ImportDialog'
 import { BatchActions, type Batch } from './BatchActions'
@@ -70,6 +64,7 @@ type Props = {
   remove: (d: Doc) => void
   download: (d: Doc) => void
   edit: (folder: string) => void
+  rebuild: (doc: Doc, images?: boolean) => void
   search: ReactNode
 }
 function MenuSelect({
@@ -109,34 +104,12 @@ export function Documents({
   download,
   edit,
   search,
+  rebuild,
   reload,
   lost,
 }: Props) {
   const [target, choose] = useState('')
   const [dir, toggleDir] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768)
-  const [retrying, retryingId] = useState('')
-  const [imageDoc, analyze] = useState<Doc>()
-  async function reparse(doc: Doc, images = false) {
-    if (retrying) return
-    retryingId(doc.id)
-    try {
-      await knowledgeRequest(
-        KNOWLEDGE_PATH + '/libraries/' + library.id + '/documents/' + doc.id + '/reparse',
-        'POST',
-        images ? { images: true } : {},
-      )
-      if (!mounted.current) return
-      analyze(undefined)
-      toast.success(images ? '已提交图片解析，完成后可在画廊查看' : '已重新提交解析')
-      reload()
-    } catch (e) {
-      if (!mounted.current) return
-      if (isAccessLostError(e)) lost()
-      else toast.error('无法重新解析，请刷新后重试')
-    } finally {
-      retryingId('')
-    }
-  }
   const [tagEditor, tagFiles] = useState<{ docs: Doc[]; anchor?: HTMLButtonElement }>()
   const [tags, filterTags] = useState<string[]>([])
   const [renaming, rename] = useState<{ from: string; count: number }>()
@@ -170,6 +143,7 @@ export function Documents({
   const chosen = eligible.filter((d) => checked.includes(d.id))
   const active = +!!source + +!!format + +!!status + tags.length
   const writable = library.canManage
+  const problems = all.filter(interrupted)
   const full = all.length >= KNOWLEDGE_DOCUMENT_LIMIT
   const filters = (values: string[], label: string) => [
     ['all', label],
@@ -258,6 +232,13 @@ export function Documents({
   }
   function badge(d: Doc) {
     const state = documentStatusView(d.status)
+    if (d.issue === 'summary' && d.status === 'completed') return <Badge variant="warning-light">摘要失败</Badge>
+    if (interrupted(d) && writable && d.rebuildRevision) return (
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge variant={state.variant}>{state.label}</Badge>
+        <Button size="xs" variant="ghost" disabled={busy} onClick={() => rebuild(d)}>重建知识</Button>
+      </div>
+    )
     return (
       <Badge variant={state.variant}>
         {d.searchable && d.status === 'finalizing' ? '可检索 · 收尾中' : state.label}
@@ -292,15 +273,15 @@ export function Documents({
           {writable && (
             <>
               {d.canAnalyzeImages && (
-                <DropdownMenuItem disabled={!!retrying} onSelect={() => analyze(d)}>
+                <DropdownMenuItem onSelect={() => rebuild(d, true)}>
                   <ImageIcon />
                   图片描述与 OCR
                 </DropdownMenuItem>
               )}
-              {(d.status === 'failed' || d.status === 'cancelled') && (
-                <DropdownMenuItem disabled={!!retrying} onSelect={() => void reparse(d)}>
+              {d.rebuildRevision && (
+                <DropdownMenuItem onSelect={() => rebuild(d)}>
                   <RefreshCw />
-                  重新解析
+                  重建知识
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem onSelect={() => manage({ action: '移动', docs: [d] })}>
@@ -385,6 +366,7 @@ export function Documents({
                   label="解析状态"
                   options={[
                     ['all', '全部状态'],
+                    ['interrupted', '未完成解析'],
                     ...Array.from(new Set(all.map((d) => d.status))).map((v) => [v, documentStatusView(v).label]),
                   ]}
                   value={status}
@@ -476,6 +458,14 @@ export function Documents({
           {tags.map(t => <Badge variant="primary-light" key={t} className="max-w-full"><span className="truncate">{t === 'untagged' ? '未打标签' : available.get(t) ?? '已移除'}</span></Badge>)}
           <Button variant="ghost" size="sm" onClick={() => { filterTags([]); check([]) }}>清空标签</Button>
         </div>}
+        {!!problems.length && <Alert variant="warning">
+          <AlertTitle>{problems.length} 份文档未完成解析</AlertTitle>
+          <AlertDescription>{writable ? '查看原因，检查原文后可重建知识。' : '请联系知识库编辑者处理。'}</AlertDescription>
+          <AlertAction><Button size="sm" variant="outline" onClick={() => {
+            if (problems.length === 1) open(problems[0]!.id)
+            else { reset(); navigate(''); setStatus('interrupted') }
+          }}>{problems.length === 1 ? '查看原因' : '查看全部'}</Button></AlertAction>
+        </Alert>}
         {full && writable && <p className="text-sm">已达到每库 {KNOWLEDGE_DOCUMENT_LIMIT} 份文档的上限。</p>}
         {(problem || stalled) && (
           <Alert variant={problem ? 'destructive' : 'warning'}>
@@ -574,24 +564,6 @@ export function Documents({
           reload={reload}
           lost={lost}
         />
-      )}
-      {writable && imageDoc && (
-        <AlertDialog open onOpenChange={open => { if (!open && !retrying) analyze(undefined) }}>
-          <AlertDialogContent size="sm">
-            <AlertDialogHeader>
-              <AlertDialogTitle>生成图片描述并识别文字？</AlertDialogTitle>
-              <AlertDialogDescription className="wrap-anywhere">
-                将使用工作区模型重新解析「{imageDoc.name}」中的图片。解析会重建索引并更新 Wiki，期间该文档可能暂时无法检索。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={!!retrying}>取消</AlertDialogCancel>
-              <Button disabled={!!retrying} onClick={() => void reparse(imageDoc, true)}>
-                {!!retrying && <Spinner data-icon="inline-start" />}开始解析
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
       )}
       {batch && (
         <BatchActions

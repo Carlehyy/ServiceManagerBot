@@ -22,7 +22,7 @@ const columns: ColumnDef<DataGridFeatures, DocumentRow>[] = [
   { id: 'select', header: SelectionHeader, size: 44, cell: ({ row }) => row.original.select },
   { id: 'name', header: '文档名称', size: 320, cell: ({ row }) => row.original.name },
   { id: 'tags', header: '标签', size: 154, cell: ({ row }) => row.original.tags },
-  { id: 'status', header: '解析状态', size: 116, cell: ({ row }) => row.original.status },
+  { id: 'status', header: '解析状态', size: 162, cell: ({ row }) => row.original.status },
   { id: 'actions', header: '操作', size: 64, meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
     cell: ({ row }) => row.original.actions },
 ]

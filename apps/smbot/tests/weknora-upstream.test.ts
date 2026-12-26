@@ -789,6 +789,20 @@ describe("不跟随跳转", () => {
 })
 
 describe("严格投影：文档列表", () => {
+  it("only returns classified failure hints, keeping partial summary failures distinct", async () => {
+    const kb = uid(100)
+    const fake = await startFake()
+    fake.state.docs.push(
+      knowledge(1, kb, { parse_status: "failed", error_message: "429 internal-path" }),
+      knowledge(2, kb, { parse_status: "failed", error_message: "deadline exceeded internal-path" }),
+      knowledge(3, kb, { parse_status: "failed", error_message: "internal-path" }),
+      knowledge(4, kb, { summary_status: "failed", error_message: "internal-path" }),
+    )
+    const rows = await client(fake).listDocuments("private", kb)
+    expect(rows.map(r => r.issue)).toEqual(["limit", "timeout", undefined, "summary"])
+    expect(JSON.stringify(rows)).not.toContain("internal-path")
+  })
+
   it("投影文档标识、名称、大小、状态和启用标志；没见过的状态记为 unknown，其余字段丢弃", async () => {
     const kb = uid(100)
     const fake = await startFake()

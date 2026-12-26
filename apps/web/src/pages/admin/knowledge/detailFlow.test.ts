@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readableImages, browseFolder, expandedFolderPaths, folderTree, uploadRows, visibleDocs } from './detailFlow'
+import { mergedText, parseHint, readableImages, browseFolder, expandedFolderPaths, folderTree, uploadRows, visibleDocs } from './detailFlow'
 import type { KnowledgeDocument } from './memberApi'
 
 const docs: KnowledgeDocument[] = [
@@ -58,4 +58,21 @@ it('阅读提取文档时隐藏内部图片地址，普通标记保持不变', (
   expect(readableImages('文档\n![](resource://abc_123)\n![图例](resource://a-B)'))
     .toBe('文档\n[图片]\n[图片 · 图例]')
   expect(readableImages('![图](other)')).toBe('![图](other)')
+})
+
+it('合并相邻分块的重叠行，不把 OCR 文本错插到下一张图，也不删除其他位置的重复图片', () => {
+  const picture = '![](figure:' + 'b'.repeat(64) + ')'
+  const content = mergedText([
+    { kind: 'text', text: '首段\n第9组\n' + picture },
+    { kind: 'ocr', text: 'Batch 22' },
+    { kind: 'text', text: '第9组\n' + picture + '\n第10组\n' + picture },
+  ])
+  expect(readableImages(content)).toBe('首段\n第9组\n[图片]\n第10组\n[图片]')
+})
+
+it('从根目录查找失败和取消的任务，收尾中的文档不要求重建', () => {
+  const list = [...docs, { ...docs[0]!, id: 'e', status: 'cancelled' as const }]
+  expect(browseFolder(list, '', '', '', '', 'interrupted', 'name').visible.map(d => d.id)).toEqual(['b', 'e'])
+  expect(parseHint({ ...docs[1]!, issue: 'limit' })).toContain('额度')
+  expect(parseHint({ ...docs[0]!, status: 'finalizing', searchable: true })).toContain('已可检索')
 })

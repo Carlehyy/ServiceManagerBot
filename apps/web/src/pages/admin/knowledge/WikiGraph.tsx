@@ -1,17 +1,54 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { BookOpen, CircleDot, Expand, Focus, MoveRight, Shrink, Maximize, Minus, Network, Plus, X } from 'lucide-react'
+import { FileText, BookOpen, CircleDot, Expand, Focus, MoveRight, Shrink, Maximize, Minus, Network, Plus, X } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/layout'
-import { knowledgeRequest } from './memberApi'
+import { knowledgeRequest, type KnowledgeDocument } from './memberApi'
 import { knowledgeErrorMessage, isAccessLostError } from './memberFlow'
 import { NameSearch } from './KnowledgeControls'
 import { edgeEnd, graphLayout, outline, labelPositions, placeNodes, wikiType, type GraphData } from './graphFlow'
 
 const home = { zoom: 1, x: 0, y: 0 }
 
-export function WikiGraph({ path, version, lost, read, initial, back }: {
+function Evidence({ path, slug, docs, open, lost }: {
+  path: string; slug: string; docs: KnowledgeDocument[]; open: (id: string) => void; lost: () => void
+}) {
+  const [sources, show] = useState<string[]>()
+  const [error, fail] = useState(false)
+  const [retry, refresh] = useState(0)
+  useEffect(() => {
+    const c = new AbortController()
+    fail(false)
+    const timer = setTimeout(() => {
+      void knowledgeRequest<{ pages: { sources: string[] }[] }>(path + '/wiki', 'POST', { page: 1, slug }, c.signal)
+        .then(result => { if (!c.signal.aborted) show(result.pages[0]?.sources ?? []) })
+        .catch(e => {
+          if (c.signal.aborted) return
+          if (isAccessLostError(e)) lost()
+          else fail(true)
+        })
+    }, 250)
+    return () => { clearTimeout(timer); c.abort() }
+  }, [path, slug, lost, retry])
+  if (error) return <Button size="sm" variant="outline" onClick={() => refresh(n => n + 1)}>来源加载失败，重试</Button>
+  if (!sources) return <Skeleton className="h-8" />
+  const files = docs.filter(d => d.status !== 'deleting' && sources.includes(d.id))
+  return <div className="flex min-w-0 flex-col gap-1 border-y py-3">
+    <h3 className="font-medium">来源文档 · {files.length}</h3>
+    {!files.length && <p className="text-xs text-muted-foreground">该页面暂无可查看的原文</p>}
+    <div className="flex max-h-36 flex-col overflow-auto">
+      {files.map(d => <Button key={d.id} size="sm" variant="ghost" className="shrink-0 justify-start" title={d.name}
+        onClick={async () => {
+          if (document.fullscreenElement) await document.exitFullscreen()
+          open(d.id)
+        }}><FileText /><span className="truncate">{d.name}</span></Button>)}
+    </div>
+  </div>
+}
+
+export function WikiGraph({ path, version, lost, read, initial, back, docs, open }: {
+  docs: KnowledgeDocument[]; open: (id: string) => void
   path: string; version: number; lost: () => void; read: (slug: string) => void; initial: string; back: () => void
 }) {
   const [center, focus] = useState(initial)
@@ -241,6 +278,7 @@ export function WikiGraph({ path, version, lost, read, initial, back }: {
             <span className="text-xs text-muted-foreground">{wikiType(current.type)[0]} · {current.count} 条链接</span>
             <Button size="sm" onClick={() => read(current.slug)}><BookOpen />打开 Wiki 页面</Button>
             <Button size="sm" variant="outline" onClick={() => focus(current.slug)}><Focus />以此为中心</Button>
+            <Evidence key={current.slug + version} path={path} docs={docs} slug={current.slug} open={open} lost={lost} />
             <h3 className="font-medium">关联页面 · {neighbors.size}</h3>
           </>}
           <div className="flex max-h-64 flex-col gap-1 overflow-auto">

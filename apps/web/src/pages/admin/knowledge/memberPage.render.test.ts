@@ -551,7 +551,7 @@ describe('成员目录与详情', () => {
   })
   it('只读详情保留检索和视图切换，隐藏添加入口，没有子目录时不占用侧栏', () => {
     const render = (library: KnowledgeLibrary) => renderToStaticMarkup(createElement(Documents, {
-      library, docs: documents, busy: false, problem: '', stalled: false, reload: noop, lost: noop, open: noop,
+      library, docs: documents.map(d => ({ ...d, rebuildRevision: 'a'.repeat(64) })), rebuild: noop, busy: false, problem: '', stalled: false, reload: noop, lost: noop, open: noop,
       remove: noop, download: noop, edit: noop, search: null,
     }))
     const read = render(sharedReadOnly)
@@ -560,6 +560,9 @@ describe('成员目录与详情', () => {
     expect(read).not.toContain('添加文档')
     expect(read).not.toContain('文档目录')
     expect(render(sharedManage)).toContain('添加文档')
+    expect(render(sharedManage)).toContain('重建知识')
+    expect(read).not.toContain('重建知识')
+    expect(read).toContain('查看原因')
   })
 })
 

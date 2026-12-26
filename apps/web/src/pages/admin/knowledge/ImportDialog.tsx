@@ -53,7 +53,7 @@ export function ImportDialog({
         )
         if (c.signal.aborted) return
         if (result.unfiled) toast.warning('网页已导入，请在根目录中移动')
-        else toast.success('网页已提交解析')
+        else toast.info('网页已提交解析，进度见文档列表')
         reload()
         close()
         return
@@ -76,7 +76,7 @@ export function ImportDialog({
       }
       if (success) reload()
       if (success + completed === items.length) {
-        toast.success('已上传 ' + items.length + ' 份文档')
+        toast.info('已上传 ' + items.length + ' 份文档，解析进度见文档列表')
         close()
       }
     } catch (e) {

@@ -162,7 +162,7 @@ interface StubDocument {
   name: string
   content: Buffer
   hash: string
-  status: "processing" | "completed" | "deleting"
+  status: "processing" | "completed" | "deleting" | "failed"
   createdAt: string
 }
 
@@ -221,6 +221,10 @@ function parseMultipart(body: Buffer, contentType: string | undefined): Map<stri
   return parts.size > 0 ? parts : null
 }
 
+function pictureRef(doc: StubDocument) {
+  return "resource://" + doc.id.replaceAll("-", "").slice(0, 22)
+}
+
 function documentView(doc: StubDocument, kbName: string): Record<string, unknown> {
   const extension = /\.([a-z0-9]+)$/i.exec(doc.name)?.[1]?.toLowerCase() ?? ""
   return {
@@ -234,6 +238,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     source: "",
     channel: "api",
     parse_status: doc.status,
+    error_message: doc.status === "failed" ? "deadline exceeded" : "",
     summary_status: "none",
     enable_status: "enabled",
     file_name: doc.revision ? doc.name + ".md" : doc.name,
@@ -244,7 +249,6 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     created_at: doc.createdAt,
     updated_at: doc.createdAt,
     processed_at: doc.status === "completed" ? doc.createdAt : null,
-    error_message: "",
     tags: doc.tags ?? [],
     metadata: doc.revision ? { content: doc.content.toString(), version: doc.revision } : {},
     custom_metadata: {},
@@ -428,7 +432,7 @@ class WeKnoraStub {
     if (kb && method === "POST" && parts[5] === "images") {
       const query = JSON.parse((await readBody(req, 4096))!.toString())
       const images = this.listDocs(kb.id).filter(d => d.status === "completed").map((doc, i) => ({
-        id: doc.id + "#0", knowledge_id: doc.id, url: "local://" + kb.id + "/" + doc.id,
+        id: doc.id + "#0", knowledge_id: doc.id, url: pictureRef(doc),
         caption: ["各阶段交付进度", "近六周工单趋势", "知识库覆盖情况"][i % 3],
         ocr_text: doc.name + " · 合成图表", attrs: { "source.page": i + 1 }, is_enabled: true,
       })).filter(r => (!query.knowledge_ids || query.knowledge_ids.includes(r.knowledge_id))
@@ -439,7 +443,7 @@ class WeKnoraStub {
       return 200
     }
     if (kb && method === "GET" && parts[5] === "files") {
-      const index = this.listDocs(kb.id).findIndex(d => "local://" + kb.id + "/" + d.id === url.searchParams.get("file_path"))
+      const index = this.listDocs(kb.id).findIndex(d => pictureRef(d) === url.searchParams.get("file_path"))
       if (index < 0) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
       res.writeHead(200, { "content-type": "image/png" })
       res.end(sampleChart(index))
@@ -488,7 +492,7 @@ class WeKnoraStub {
       const doc = this.docOf(parts[4]!, tenantId)
       if (!doc) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
       const chunk = { knowledge_id: doc.id, knowledge_base_id: doc.kbId, is_enabled: true }
-      const data = [{ ...chunk, chunk_type: "text", content: /\.(pdf|docx)$/i.test(doc.name) ? "合成正文" : doc.content.toString() }]
+      const data = [{ ...chunk, chunk_type: "text", content: /\.(pdf|docx)$/i.test(doc.name) ? "合成正文\n\n![](" + pictureRef(doc) + ")" : doc.content.toString() }]
       if (url.searchParams.getAll("chunk_type").includes("image_ocr"))
         data.push({ ...chunk, chunk_type: "image_ocr", content: doc.name + " · 合成图表" })
       sendJson(res, 200, { success: true, page: 1, data, total: data.length })
@@ -497,8 +501,8 @@ class WeKnoraStub {
     if (method === "POST" && parts[3] === "knowledge" && parts[5] === "reparse") {
       const doc = this.docOf(parts[4]!, tenantId)
       const { process_config } = JSON.parse((await readBody(req, 4096))!.toString())
-      if (!doc || doc.status !== "completed" || !process_config?.enable_multimodel
-        || process_config.vlm_config?.model_id !== "preview-generation") {
+      if (!doc || !["completed", "failed"].includes(doc.status) || (process_config &&
+        (!process_config.enable_multimodel || process_config.vlm_config?.model_id !== "preview-generation"))) {
         appError(res, 400, "INVALID_PARAMETER", "invalid reparse")
         return 400
       }
@@ -620,7 +624,7 @@ class WeKnoraStub {
       this.docs.set(doc.id, doc)
       // 异步解析口径：先 processing，稍后 completed；期间检索与下载按未完成处理。
       // 文件名含「长解析」的演示文档永不完成，用于在界面上稳定观察「解析中」状态。
-      if (!name.includes("长解析")) setTimeout(() => { doc.status = "completed" }, PARSE_DONE_MS).unref()
+      if (!name.includes("长解析")) setTimeout(() => { doc.status = name.includes("首次失败") ? "failed" : "completed" }, PARSE_DONE_MS).unref()
       sendJson(res, 200, { success: true, data: documentView(doc, kb.name) })
       return 200
     }

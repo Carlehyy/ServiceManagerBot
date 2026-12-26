@@ -46,7 +46,10 @@ export type KnowledgeKind = "private" | "shared"
 export type DocumentStatus =
   | "pending" | "processing" | "finalizing" | "completed" | "failed" | "deleting" | "cancelled" | "unknown"
 
+export interface ArticleChunk { kind: "text" | "ocr" | "caption"; text: string }
+
 export interface UpstreamDocument {
+  issue?: "limit" | "file" | "timeout" | "summary"
   tags?: UpstreamTag[]
   enabled: boolean
   id: string
@@ -94,7 +97,7 @@ export interface KnowledgeUpstream {
   stats?(kind: KnowledgeKind): Promise<Map<string, LibraryStats>>
   move?(kind: KnowledgeKind, kb: string, id: string, folder: string): Promise<void>
   models?(): Promise<{ embedding: boolean; generation: boolean }>
-  chunks?(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages?: boolean): Promise<{ content: string; more: boolean }>
+  chunks?(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages?: boolean): Promise<{ content: string; more: boolean; blocks?: ArticleChunk[] }>
   readonly unified?: boolean
   readonly missingModel?: boolean
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
@@ -377,7 +380,14 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const updated = typeof value.updated_at === "string" ? Date.parse(value.updated_at) : NaN
   const tags = value.tags ?? []
   if (!Array.isArray(tags) || tags.length > 500) return null
-  return { id, name, size, ...(tags.length ? { tags: tags.map(tag => projectTag(tag, kbId)) } : {}), ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
+  // Never forward provider diagnostics: they can contain credentials and local paths.
+  const reason = typeof value.error_message === "string" ? value.error_message.slice(0, 2000) : ""
+  const issue = parseStatus === "completed" && value.summary_status === "failed" ? "summary"
+    : parseStatus !== "failed" ? undefined
+    : /rate.?limit|quota|\b429\b|限流|额度/i.test(reason) ? "limit"
+    : /timeout|timed out|deadline exceeded|超时/i.test(reason) ? "timeout"
+    : /corrupt|password|encrypted|unsupported format|加密|损坏/i.test(reason) ? "file" : undefined
+  return { id, name, size, ...(issue ? { issue } : {}), ...(tags.length ? { tags: tags.map(tag => projectTag(tag, kbId)) } : {}), ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
     ...(web ? { web } : {}), ...(summary ? { summary } : {}), enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
 }
 
@@ -643,17 +653,18 @@ class WeKnoraClient implements KnowledgeUpstream {
       path: "/api/v1/chunks/" + requireId(id) + "?page_size=" + size + "&page=" + page + types })
     if (result.success !== true || !Array.isArray(result.data) || !isCount(result.total) || result.page !== page)
       throw new UpstreamError("knowledge_unavailable")
-    const content = result.data.flatMap(chunk => {
+    const blocks = result.data.flatMap<ArticleChunk>(chunk => {
       if (!isRecord(chunk) || chunk.knowledge_id !== id || chunk.knowledge_base_id !== kb || typeof chunk.content !== "string")
         throw new UpstreamError("knowledge_unavailable")
       if (chunk.is_enabled === false) return []
-      if (!chunk.chunk_type || chunk.chunk_type === "text") return [chunk.content]
+      if (!chunk.chunk_type || chunk.chunk_type === "text") return [{ kind: "text", text: chunk.content }]
       if (!includeImages || chunk.is_enabled !== true) return []
-      if (chunk.chunk_type === "image_ocr") return ["**文字识别**\n\n" + chunk.content]
-      if (chunk.chunk_type === "image_caption") return ["**图片描述**\n\n" + chunk.content]
+      if (chunk.chunk_type === "image_ocr") return [{ kind: "ocr", text: chunk.content }]
+      if (chunk.chunk_type === "image_caption") return [{ kind: "caption", text: chunk.content }]
       return []
-    }).join("\n\n")
-    return { content, more: result.total > page * size }
+    })
+    const content = blocks.map(b => b.text).join("\n\n")
+    return { content, more: result.total > page * size, ...(includeImages ? { blocks } : {}) }
   }
 
   async article(kind: KnowledgeKind, kb: string, id: string) {

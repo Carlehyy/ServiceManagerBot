@@ -60,7 +60,7 @@ export function visibleDocs(
       d.name.toLowerCase().includes(query.trim().toLowerCase()) &&
       (!source || sourceName(d) === source) &&
       (!format || formatName(d) === format) &&
-      (!status || d.status === status),
+      (status === 'interrupted' ? interrupted(d) : !status || d.status === status),
   )
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
   else if (sort === 'size') result.sort((a, b) => (b.size ?? 0) - (a.size ?? 0))
@@ -85,6 +85,42 @@ export function browseFolder(
 }
 
 export function readableImages(text: string) {
-  return text.replace(/!\[([^\]\r\n]{0,200})\]\(resource:\/\/[A-Za-z0-9_-]+\)/g,
+  return text.replace(/!\[([^\]\r\n]{0,200})\]\((?:resource:\/\/[A-Za-z0-9_-]+|figure:[a-f0-9]{64})\)/g,
     (_, alt: string) => alt ? '[图片 · ' + alt + ']' : '[图片]')
+}
+
+export type ArticleBlock = { kind: 'text' | 'ocr' | 'caption'; text: string }
+
+export function mergedText(blocks: ArticleBlock[]) {
+  // Adjacent retrieval chunks overlap. Strip exact shared lines at the boundary
+  // only, preserving repetitions elsewhere in the source.
+  const lines: string[] = []
+  for (const block of blocks) {
+    if (block.kind !== 'text') continue
+    const next = block.text.trim().split(/\r?\n/)
+    let n = Math.min(60, lines.length, next.length)
+    while (n && !next.slice(0, n).every((line, j) => lines[lines.length - n + j] === line)) n--
+    if (n === 1 && !next[0]?.includes('](figure:')) n = 0
+    if (lines.length && !n) lines.push('')
+    lines.push(...next.slice(n))
+  }
+  return lines.join('\n')
+}
+
+export const interrupted = (d: KnowledgeDocument) => d.status === 'failed' || d.status === 'cancelled'
+export function parseHint(d: KnowledgeDocument) {
+  if (d.status === 'cancelled') return '解析已取消，文档尚未建立可用索引。'
+  if (d.status === 'failed') {
+    if (d.issue === 'file') return '文件可能已加密、损坏或格式不受支持。请检查原件，修复后重新上传。'
+    if (d.issue === 'timeout') return '处理超时。请稍后重建，若多次失败，请联系管理员检查解析服务。'
+    if (d.issue === 'limit') return '模型服务限流或额度不足。请等待额度恢复后重建，或联系管理员。'
+    return d.web ? '请确认网页仍可公开访问，再重建知识。' : d.manual
+      ? '文章索引未能建立。请检查已保存的正文后再重建。'
+      : '本次未能建立索引。请检查原文件能否正常打开，再重建知识。'
+  }
+  if (d.status === 'pending') return '已进入解析队列。可以关闭此窗口，稍后在文档列表查看进度。'
+  if (d.status === 'processing') return '正在解析内容并建立索引，关闭此窗口不会中断处理。'
+  if (d.status === 'finalizing') return (d.searchable ? '正文已可检索。' : '') + '后台任务仍在进行，请稍后查看。'
+  if (d.status === 'completed') return d.issue === 'summary' ? '正文已解析，摘要未生成。可以继续阅读正文。' : ''
+  return '暂时无法确认解析状态，请刷新文档列表。'
 }

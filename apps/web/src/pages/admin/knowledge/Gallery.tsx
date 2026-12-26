@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Images, Maximize, Minus, Plus } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
+import { toast } from 'sonner'
+import { Copy, ChevronLeft, ChevronRight, FileText, Images, Maximize, Minus, Plus } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -12,11 +14,11 @@ import { NameSearch, SortMenu } from './KnowledgeControls'
 import { knowledgeRequest, galleryImage, type KnowledgeDocument } from './memberApi'
 import { isAccessLostError, knowledgeErrorMessage } from './memberFlow'
 
-type Asset = { id: string; document: string; source: string; caption: string; ocr: string; page?: number; enabled: boolean }
+type Asset = { id: string; figure?: string; document: string; source: string; caption: string; ocr: string; page?: number; enabled: boolean }
 type Page = { total: number; images: Asset[] }
 
 export function Gallery({ path, docs, version, open, lost, back }: {
-  path: string; docs: KnowledgeDocument[]; version: number; open: (id: string) => void; lost: () => void; back: () => void
+  path: string; docs: KnowledgeDocument[]; version: number; open: (id: string, page?: number, anchor?: string) => void; lost: () => void; back: () => void
 }) {
   const [keyword, search] = useState('')
   const [source, filter] = useState('all')
@@ -134,7 +136,7 @@ export function Gallery({ path, docs, version, open, lost, back }: {
 
   const sourceButton = (asset: Asset) => <Button variant="ghost" size="sm" className="min-w-0 max-w-full justify-start"
     title={asset.source} disabled={!docs.some(d => d.id === asset.document && d.status !== 'deleting')}
-    onClick={() => { view(-1); open(asset.document) }}><FileText /><span className="truncate">{asset.source}</span>
+    onClick={() => { view(-1); open(asset.document, 1, asset.figure) }}><FileText /><span className="truncate">{asset.source}</span>
     {asset.page ? <span className="sr-only">第 {asset.page} 页</span> : null}</Button>
   const picture = (asset: Asset, large = false) => photos[asset.id] === undefined
     ? <Skeleton className="aspect-video w-full" />
@@ -221,7 +223,13 @@ export function Gallery({ path, docs, version, open, lost, back }: {
           <Button variant="outline" size="icon" aria-label="下一张" disabled={index + 1 === data.images.length && (!remaining || loading)} onClick={forward}><ChevronRight /></Button>
         </div>
         {error && <p role="alert">{error}</p>}
-        <div className="flex min-w-0 items-center">{sourceButton(current)}</div>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          {sourceButton(current)}
+          {current.ocr && <Button size="sm" variant="outline" onClick={async () => {
+            if (await copyText(current.ocr)) toast.success('已复制识别文字')
+            else toast.error('复制失败，请选中文字手动复制')
+          }}><Copy />复制文字</Button>}
+        </div>
       </DialogContent>
     </Dialog>}
   </section>

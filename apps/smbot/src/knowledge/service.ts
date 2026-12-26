@@ -45,6 +45,12 @@ interface Access { row: ReadyLibrary; canManage: boolean }
 const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
 const tagKey = (id: string, tag: string) => localDocumentId(id, "tag:" + tag)
 const illustratedFile = (doc: UpstreamDocument) => !doc.web && !doc.manual && /\.(pdf|docx)$/i.test(doc.name)
+const rebuildRevision = (id: string, doc: UpstreamDocument) =>
+  localDocumentId(id, JSON.stringify(["reparse", doc.id, doc.updated, doc.status, doc.name, doc.size]))
+const idle = (doc: UpstreamDocument) => ["completed", "failed", "cancelled"].includes(doc.status)
+const figureKey = (id: string, doc: UpstreamDocument, ref: string) => localDocumentId(id, JSON.stringify(["figure", doc.id, ref]))
+const inlineImage = /!\[([^\]\r\n]{0,200})\]\((resource:\/\/[\w-]{22})\)/g
+const cleanExcerpt = (text: string) => text.replace(inlineImage, "[图片]").replace(/resource:\/\/[\w-]+/g, "[图片]")
 const tagRevision = (id: string, doc: UpstreamDocument) =>
   localDocumentId(id, JSON.stringify([doc.id, (doc.tags ?? []).map(t => t.id).sort()]))
 function conflict(): never { throw new KnowledgeError("revision_conflict") }
@@ -62,6 +68,9 @@ export class KnowledgeService {
   private readonly now: () => number
   private readonly attempts = new Map<string, { count: number; until: number }>()
   private readonly figures = new EmbeddedFigures()
+  // Reading a long article must not re-download 100 chunks per visible image.
+  // Only store selectors for versioned pages, never bytes, raw text or access decisions.
+  private readonly figurePages = new Map<string, { until: number; refs: Map<string, string> }>()
   private readonly busyLibraries = new Set<string>()
   private readonly deleting = new Map<string, number>()
   private probing?: Promise<void>
@@ -318,6 +327,8 @@ export class KnowledgeService {
       const docs = await this.scopedDocuments(actor, access)
       return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         tags: doc.tags?.map(t => ({ id: tagKey(id, t.id), name: t.name })), tagRevision: tagRevision(id, doc),
+        ...(doc.issue ? { issue: doc.issue } : {}),
+        ...(access.canManage && idle(doc) && !this.isDeleting(id, doc) ? { rebuildRevision: rebuildRevision(id, doc) } : {}),
         ...(this.canAnalyzeImages(access, doc) ? { canAnalyzeImages: true } : {}),
         status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
     })
@@ -495,7 +506,7 @@ export class KnowledgeService {
     const images = data.images.map(row => {
       const doc = docs.find(d => d.id === row.document)
       if (!doc || this.isDeleting(id, doc)) return unavailable()
-      return { ...row, id: localDocumentId(id, JSON.stringify(["image", row.id, doc.id, row.url])),
+      return { ...row, figure: figureKey(id, doc, row.url), id: localDocumentId(id, JSON.stringify(["image", row.id, doc.id, row.url])),
         document: localDocumentId(id, doc.id), source: doc.name }
     })
     return { images, total: data.total }
@@ -553,11 +564,58 @@ export class KnowledgeService {
     const access = this.authorize(actor, id)
     return this.operate(async () => {
       const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
-      const article = doc.manual
-        ? await this.upstream.article?.(access.row.kind, access.row.upstreamId, doc.id)
-        : await this.upstream.chunks?.(access.row.kind, access.row.upstreamId, doc.id, page, illustratedFile(doc))
+      const { kind, upstreamId } = access.row
+      if (doc.manual) {
+        const article = await this.upstream.article?.(kind, upstreamId, doc.id)
+        this.recheck(actor, access)
+        return article ?? unavailable()
+      }
+      const article = await this.upstream.chunks?.(kind, upstreamId, doc.id, page, illustratedFile(doc))
       this.recheck(actor, access)
-      return article ?? unavailable()
+      if (!article) return unavailable()
+      if (!illustratedFile(doc)) return article
+      const refs = new Map<string, string>()
+      const project = (text: string) => cleanExcerpt(text.replace(inlineImage, (_, alt: string, ref: string) => {
+        const key = figureKey(id, doc, ref)
+        refs.set(key, ref)
+        return "![" + alt + "](figure:" + key + ")"
+      }))
+      const blocks = article.blocks?.map(b => ({ kind: b.kind, text: b.kind === "text" ? project(b.text) : cleanExcerpt(b.text) }))
+      const content = blocks ? blocks.map(b => b.text).join("\n\n") : project(article.content)
+      if (doc.updated && refs.size && refs.size <= 500) {
+        const key = rebuildRevision(id, doc) + ":" + page
+        if (this.figurePages.size >= 100) this.figurePages.delete(this.figurePages.keys().next().value!)
+        this.figurePages.set(key, { until: this.now() + 60_000, refs })
+      }
+      return { content, more: article.more, blocks }
+    })
+  }
+
+  // A hash is only a selector. Re-resolve against this authorised document and page,
+  // never let a browser supply a storage path or an external URL.
+  async figure(actor: KnowledgeActor, id: string, documentId: string, page: number, figure: string) {
+    const access = this.authorize(actor, id)
+    this.charge("image:" + actor.user.id, 240, 60000)
+    return this.operate(async () => {
+      const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
+      if (!illustratedFile(doc) || !["completed", "finalizing"].includes(doc.status)) return conflict()
+      const { kind, upstreamId } = access.row
+      const cached = this.figurePages.get(rebuildRevision(id, doc) + ":" + page)
+      let ref = cached && cached.until > this.now() ? cached.refs.get(figure) : undefined
+      if (!ref) {
+        const article = await this.upstream.chunks?.(kind, upstreamId, doc.id, page, true)
+        this.recheck(actor, access)
+        if (!article) return unavailable()
+        const text = article.blocks?.filter(b => b.kind === "text").map(b => b.text).join("\n") ?? article.content
+        for (const m of text.matchAll(inlineImage)) {
+          if (figureKey(id, doc, m[2]!) === figure) { ref = m[2]; break }
+        }
+      }
+      if (!ref || this.isDeleting(id, doc)) return conflict()
+      const image = await this.upstream.image?.(kind, upstreamId, ref)
+      this.recheck(actor, access)
+      if (this.isDeleting(id, doc)) return notFound()
+      return image ?? unavailable()
     })
   }
 
@@ -577,12 +635,13 @@ export class KnowledgeService {
     return {}
   }
 
-  async reparse(actor: KnowledgeActor, id: string, documentId: string, images = false) {
+  async reparse(actor: KnowledgeActor, id: string, documentId: string, images = false, revision?: string) {
     const access = this.authorize(actor, id, true)
     this.charge(`upload:${actor.user.id}`, 20, 60000)
     await this.writeInLibrary(access, async () => {
       const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
-      if (images ? !this.canAnalyzeImages(access, doc) : doc.status !== "failed" && doc.status !== "cancelled")
+      if (!idle(doc) || (revision !== undefined && revision !== rebuildRevision(id, doc))
+        || (images ? !this.canAnalyzeImages(access, doc) : doc.status === "completed" && !revision))
         throw new KnowledgeError("revision_conflict")
       if (!this.upstream.reparse) return unavailable()
       await this.upstream.reparse(access.row.kind, access.row.upstreamId, doc.id, images)
@@ -648,10 +707,11 @@ export class KnowledgeService {
         this.recheck(actor, access)
         if (!text) return unavailable()
         if (this.isDeleting(id, doc)) return notFound()
-        const index = text.content.toLowerCase().indexOf(needle)
+        const source = illustratedFile(doc) ? cleanExcerpt(text.content) : text.content
+        const index = source.toLowerCase().indexOf(needle)
         if (index >= 0) results.push({
           documentId: localDocumentId(id, doc.id), documentName: doc.name, part: page,
-          excerpt: text.content.slice(Math.max(0, index - 90), index + query.length + 120),
+          excerpt: source.slice(Math.max(0, index - 90), index + query.length + 120),
         })
         if (index < 0 && "more" in text && text.more) page++
         else { checked++; page = 1 }
@@ -673,7 +733,7 @@ export class KnowledgeService {
         if (!doc) return unavailable()
         // WeKnora finalizing already has a searchable index while Wiki and summaries run.
         return this.searchable(id, doc) ? [{
-          documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt: hit.content,
+          documentId: localDocumentId(id, doc.id), documentName: doc.name, excerpt: cleanExcerpt(hit.content),
         }] : []
       })
       // Preserve upstream order inside each group, including semantic-only matches.

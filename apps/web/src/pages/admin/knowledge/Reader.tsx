@@ -1,5 +1,8 @@
-import { readableImages } from './detailFlow'
-import { useEffect, useState, type ReactNode } from 'react'
+import { interrupted } from './detailFlow'
+import { DocumentSheet } from './DocumentSheet'
+import type { Article } from './DocumentContent'
+import { Rebuild, type RebuildTarget } from './Rebuild'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { BookOpen, ChevronDown, ChevronRight, Files, Images, Info, LibraryBig, Network } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu'
@@ -9,14 +12,11 @@ import { Gallery } from './Gallery'
 import { WikiGraph } from './WikiGraph'
 import { WikiReader } from './WikiReader'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
-import { ChatMarkdown } from '../digital-employee/chatMarkdown'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import {
@@ -26,9 +26,8 @@ import {
   type KnowledgeDocument,
   type KnowledgeLibrary,
 } from './memberApi'
-import { documentStatusView, isAccessLostError, knowledgeErrorCode, knowledgeErrorMessage } from './memberFlow'
+import { isAccessLostError, knowledgeErrorCode, knowledgeErrorMessage } from './memberFlow'
 
-type Article = { sources?: string[]; content: string; revision?: number; more?: boolean }
 type Draft = { folder?: string; title: string; content: string; id?: string; revision?: number }
 type Props = {
   library: KnowledgeLibrary
@@ -58,7 +57,7 @@ function Editor({ path, draft, close, saved }: { path: string; draft: Draft; clo
     try {
       const result = await knowledgeRequest<{ unfiled?: boolean }>(path + '/articles', 'POST', value)
       if (result.unfiled) toast.warning('已发布到根目录，请手动移动')
-      else toast.success('已发布，索引将在后台更新')
+      else toast.info('文章已保存，索引更新进度见文档列表')
       saved()
     } catch (e) {
       setError(
@@ -200,25 +199,41 @@ export function Reader({
   }, [wikiEnabled, tab])
   const [wikiPage, readWiki] = useState('')
   const [center, focusGraph] = useState('')
-  const [choice, pick] = useState<{ id: string; part: number }>()
+  const [choice, pick] = useState<{ id: string; part: number; anchor?: string }>()
+  const [target, confirm] = useState<RebuildTarget>()
+  const rebuild = (d: KnowledgeDocument, images = false) => confirm({ doc: d, images })
+  const previous = useRef<KnowledgeDocument[] | undefined>(undefined)
+  useEffect(() => {
+    if (!docs) return
+    const old = previous.current
+    previous.current = docs
+    if (!old) return
+    const byId = new Map(old.map(d => [d.id, d]))
+    const failed = docs.filter(d => interrupted(d) && byId.get(d.id)?.status !== d.status)
+    const completed = docs.filter(d => d.status === 'completed' && ['pending', 'processing', 'finalizing'].includes(byId.get(d.id)?.status ?? ''))
+    if (failed.length) toast.warning(failed.length === 1 ? '「' + failed[0]!.name + '」未完成解析' : failed.length + ' 份文档未完成解析')
+    if (completed.length) {
+      if (completed.some(d => d.issue === 'summary')) toast.warning('正文已解析，部分摘要未生成')
+      else toast.success(completed.length === 1 ? '「' + completed[0]!.name + '」已完成解析' : completed.length + ' 份文档已完成解析')
+    }
+  }, [docs])
   const doc = docs?.find((d) => d.id === choice?.id && d.status !== 'deleting')
   const [article, show] = useState<Article>()
   const [draft, setDraft] = useState<Draft>()
   const [error, fail] = useState('')
   const [retry, refresh] = useState(0)
-  const [raw, toggle] = useState(false)
-  const open = (id: string, part = 1) => {
+  const open = (id: string, part = 1, anchor?: string) => {
     show(undefined)
     fail('')
-    toggle(false)
-    pick({ id, part })
+    pick({ id, part, anchor })
   }
   const part = choice?.part ?? 1
   useEffect(() => {
-    if (!doc) return
+    show(undefined)
+    fail('')
+    if (!doc || (!doc.manual && (interrupted(doc) || doc.status === 'pending' || doc.status === 'processing'))) return
     const controller = new AbortController()
     const signal = controller.signal
-    fail('')
     async function read(d: KnowledgeDocument) {
       const result =
         !d.web && !d.manual && /\.(txt|md)$/i.test(d.name)
@@ -237,7 +252,7 @@ export function Reader({
       else fail(knowledgeErrorMessage(e, '无法读取原文，请重试'))
     })
     return () => controller.abort()
-  }, [choice, doc?.id, doc?.status, retry, reloadVersion, path, library.id, lost])
+  }, [choice, doc?.id, doc?.status, doc?.updated, retry, reloadVersion, path, library.id, lost])
   return (
     <>
       <WorkspaceTabs value={tab} onValueChange={value => {
@@ -298,6 +313,7 @@ export function Reader({
         </header>
         <TabsContent forceMount value="文档" className="min-w-0 data-[state=inactive]:hidden">
           <Documents
+            rebuild={rebuild}
             library={library}
             busy={busy}
             docs={docs}
@@ -326,102 +342,28 @@ export function Reader({
           />
         </TabsContent>
         <TabsContent value="图谱" className="min-w-0">
-          <WikiGraph path={path} version={reloadVersion} lost={lost} initial={center}
+          <WikiGraph docs={docs ?? []} open={open} path={path} version={reloadVersion} lost={lost} initial={center}
             read={slug => { readWiki(slug); setTab('Wiki') }} back={() => setTab('文档')} />
         </TabsContent>
         <TabsContent value="画廊" className="min-w-0">
           <Gallery path={path} docs={docs ?? []} version={reloadVersion} lost={lost} open={open} back={() => setTab('文档')} />
         </TabsContent>
       </WorkspaceTabs>
-      {doc && (
-        <Sheet
-          open
-          onOpenChange={(v) => {
-            if (!v) pick(undefined)
-          }}
-        >
-          <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
-            <SheetHeader>
-              <SheetTitle className="wrap-anywhere pe-8">{doc.name}</SheetTitle>
-              <SheetDescription className="wrap-anywhere">
-                {doc.folder || '根目录'} ·{' '}
-                {doc.searchable && doc.status === 'finalizing'
-                  ? '可检索，后台仍在处理'
-                  : documentStatusView(doc.status).label}
-                {doc.updated && ' · ' + new Date(doc.updated).toLocaleString('zh-CN')}
-              </SheetDescription>
-            </SheetHeader>
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                {!doc.web && (
-                  <Button size="sm" variant="outline" onClick={() => download(doc)}>
-                    下载原文
-                  </Button>
-                )}
-                {library.canManage && <Move doc={doc} path={path} reload={reload} />}
-                {library.canManage && doc.manual && article?.revision && (
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      setDraft({ id: doc.id, revision: article.revision, title: doc.name, content: article.content })
-                    }
-                  >
-                    编辑文章
-                  </Button>
-                )}
-                {article && (
-                  <Button size="sm" variant="ghost" onClick={() => toggle(!raw)}>
-                    {raw ? '阅读模式' : '查看文本'}
-                  </Button>
-                )}
-              </div>
-              {doc.summary && (
-                <section className="flex flex-col gap-1 text-sm">
-                  <h3 className="font-medium">摘要</h3>
-                  <p className="text-muted-foreground wrap-anywhere">{doc.summary}</p>
-                </section>
-              )}
-              {error ? (
-                <p role="alert">
-                  {error}{' '}
-                  <Button size="sm" variant="outline" onClick={() => refresh((n) => n + 1)}>
-                    重试
-                  </Button>
-                </p>
-              ) : !article ? (
-                <Skeleton className="h-48" />
-              ) : !article.content ? (
-                <p>暂无可读内容，请查看解析状态。</p>
-              ) : (
-                <>
-                  <article className="min-w-0 text-sm leading-relaxed wrap-anywhere">
-                    {raw || (!doc.manual && /\.txt$/i.test(doc.name)) ? (
-                      <div className="whitespace-pre-wrap">{article.content}</div>
-                    ) : (
-                      <ChatMarkdown text={doc.manual ? article.content : readableImages(article.content)} />
-                    )}
-                  </article>
-                  {(part > 1 || article.more) && (
-                    <div className="flex gap-2">
-                      <Button size="sm" variant="outline" disabled={part === 1} onClick={() => open(doc.id, part - 1)}>
-                        上一段
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={!article.more}
-                        onClick={() => open(doc.id, part + 1)}
-                      >
-                        下一段
-                      </Button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </SheetContent>
-        </Sheet>
-      )}
+      {doc && <DocumentSheet key={doc.id} doc={doc} article={article} part={part} anchor={choice?.anchor} path={path}
+        stalled={stalled && ['pending', 'processing', 'finalizing'].includes(doc.status)} lost={lost} close={() => pick(undefined)}
+        error={error || (problem && !article ? problem : '')}
+        retry={() => { refresh(n => n + 1); reload() }} go={page => open(doc.id, page, choice?.anchor)}
+        rebuild={library.canManage && doc.rebuildRevision && !busy ? () => rebuild(doc) : undefined}
+        download={() => download(doc)}
+        actions={library.canManage && <>
+          <Move doc={doc} path={path} reload={reload} />
+          {doc.manual && article?.revision && <Button size="sm" onClick={() =>
+            setDraft({ id: doc.id, revision: article.revision, title: doc.name, content: article.content })}>
+            编辑文章
+          </Button>}
+        </>} />}
+      {target && library.canManage && <Rebuild target={target} path={path} close={() => confirm(undefined)}
+        lost={lost} reload={reload} />}
       {draft && (
         <Editor
           path={path}
