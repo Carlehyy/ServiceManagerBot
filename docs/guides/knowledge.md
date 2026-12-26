@@ -280,3 +280,15 @@ WeKnora v0.9.1 配合 PostgreSQL 17 和 ParadeDB 0.25.11 时，关闭问题生�
 **定位后台收尾**。索引可用后，文档仍可能等待摘要、问题、图片解析或 Wiki。先对照 Wiki 队列、文档状态、模型耗时和上游重试日志。生成内容被判定重复时，上游会重试。小资源环境可降低并发并给新库选择 `focused` 或 `standard`。减少提取量不能解除已领取的任务。
 
 v0.9.1 的 Wiki 批次超时为 60 分钟。进程意外退出后，未释放的任务领取记录要满 90 分钟才可被重新领取，后续调度也需要时间。遇到 `held by fresh claims` 时确认是否有在途任务，观察后续重新调度、`wiki finalize`、待处理数归零及资料状态。不要直接清队列或修改运行库的时间戳。
+
+### 生成服务与备用模型
+
+为云端摘要和 Wiki 后台任务提供独立的非流式 Chat Completions 入口。只重试单次模型推理，不重放上传、发布、重建或 Wiki 写入。原工作区的向量模型、权限和文档归属不变。
+
+1. 使用包含 \`dist/smbot/knowledge/generation-server.js\` 的平台镜像。将 \`deploy/cloud/knowledge/generation.yaml\` 作为可选覆盖文件加入云端平台的 Compose 文件列表，项目目录设为平台根。服务只在 Docker 网络内可访问，不发布端口。
+2. 将 MiniMax、智谱和单独生成的高强度服务内部凭据分别放在平台根的 \`secrets/minimax-api-key\`、\`knowledge/credentials/zhipu\`、\`knowledge/credentials/generation\`。父目录仅运维可读，文件只读挂载给容器用户组 1000。轮换后重建服务。确认两个供应商的套餐、数据处理范围和用途授权适用于目标资料。
+3. 在 WeKnora 的 \`SSRF_WHITELIST_EXTRA\` 原有值中追加精确的服务名 \`knowledge-generation\`。预先备份工作区设置、模型绑定、数据库与平台配置。在任务空闲时更新 WeKnora 容器。创建通用 OpenAI 兼容的 KnowledgeQA 模型，名称 \`knowledge-generation\`，地址 \`http://knowledge-generation:8186/v1\`，鉴权仅用内部凭据。保留原模型。
+4. 更新选定知识库的 \`summary_model_id\` 和已启用 Wiki 的 \`wiki_config.synthesis_model_id\`，不覆盖其他设置。将新 ID 配给 \`SMBOT_WEKNORA_SUMMARY_MODEL_ID\` 并重建平台服务。旧双工作区按各自注册的模型 ID 配置，不能跨租户复制 ID。检查新建库的实际绑定。
+5. 使用合成资料检查文档摘要、Wiki 来源与检索，结合生成服务的状态、模型名、尝试序号和耗时判断降级是否成功。服务不记录提示、正文、推理内容、凭据和供应商原始报错。健康检查只反映进程存活。回退时先还原知识库与新建库的模型配置，确认没有使用新服务的任务后，再撤下覆盖文件和对应白名单项。回退到不含生成服务的镜像前需先完成这一步。
+
+默认按 MiniMax-M4、GLM-5.3-Flash、GLM-5.4 顺序尝试。额度耗尽按供应商冷却 30 分钟，模型限流至少 60 秒，尊重更长的 Retry-After（上限一天）。短时网络和服务故障额外退避重试一次，单次推理最多四次请求，单路最多 80 秒，合计最多 240 秒。冷却结束只允许一个探测请求。参数错误、内容拦截、客户端取消不切换。冷却状态在内存中，重启后重新探测。两款 GLM 共用凭据，账户额度耗尽时一起暂停。全部不可用时由 WeKnora 自身的有限任务重试接管，历史失败仍需人工触发恢复。

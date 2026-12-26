@@ -115,6 +115,7 @@ data/smbot_team.json*
 data/feedback-images/
 data/community-media/
 data/smbot_knowledge.json
+deploy/cloud/knowledge/credentials/
 data/smbot_knowledge.json.*.tmp
 
 backups/

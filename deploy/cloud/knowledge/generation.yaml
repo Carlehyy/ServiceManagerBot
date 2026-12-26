@@ -1,0 +1,29 @@
+# Optional overlay for smbot-cloud. No published port, no platform session access.
+services:
+  knowledge-generation:
+    image: ${SMBOT_IMAGE:?Set the release image digest}
+    user: "1000:1000"
+    init: true
+    restart: unless-stopped
+    entrypoint: [node, /app/dist/smbot/knowledge/generation-server.js]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.75
+    pids_limit: 48
+    stop_grace_period: 90s
+    volumes:
+      - ./secrets/minimax-api-key:/run/secrets/minimax:ro
+      - ./knowledge/credentials/zhipu:/run/secrets/zhipu:ro
+      - ./knowledge/credentials/generation:/run/secrets/generation:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8186/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      start_period: 5s
+      start_interval: 2s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: "4m", max-file: "2"}

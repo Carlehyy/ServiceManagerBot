@@ -154,7 +154,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 
 平台后端用 HTTP REST 二次封装 WeKnora。以下参数全部是服务进程的环境变量，改完必须重启。通用配置接口不回显 `config.json` 或 `local.json` 中误填的顶层 `SMBOT_WEKNORA_*` 项，也不接受写入。若曾误填真实密钥，应从配置文件移除并撤销、轮换该密钥；隐藏不等于清除。产品口径、权限与隐私边界见 [知识治理指南](knowledge.md)，启用、回退与待核对处置见[运行手册](runbook.md)。
 
-新部署使用单个专属工作区。上游管理员在 WeKnora 登记向量模型和生成模型。可复用本地 bge-small-zh-v1.5，生成端候选为 MiniMax-M4，OpenAI 兼容地址为 `https://api.minimaxi.com/v1`。供应商密钥由上游管理，平台只需要下表的工作区凭据和模型 ID。实际兼容性待验证。
+新部署使用单个专属工作区。上游管理员在 WeKnora 登记向量模型和生成模型。可复用本地 bge-small-zh-v1.5，生成端候选为 MiniMax-M4，OpenAI 兼容地址为 `https://api.minimaxi.com/v1`。直连时由上游保管供应商密钥。使用[生成服务](knowledge.md#生成服务与备用模型)时，WeKnora 只保存服务内部凭据，平台主进程只需要下表的工作区凭据和模型 ID。
 
 
 | 环境变量 | 缺省 | 说明 |
