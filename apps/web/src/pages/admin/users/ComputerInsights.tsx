@@ -75,22 +75,22 @@ export function ComputerInsights({ inventory, selected, onFilter, refresh, disab
   }))
   const online = distribution[0].count
   return <Card size="sm" aria-label="运行检查">
-    <CardContent className="grid items-center gap-3 @min-[51rem]:grid-cols-[1.3fr_2fr]">
-      <div className="flex items-center gap-3">
-        <ChartContainer config={states} aria-hidden className="aspect-square w-16 shrink-0">
+    <CardContent className="grid min-w-0 items-center gap-3 @min-[50rem]:grid-cols-[minmax(22rem,2fr)_3fr]">
+      <div className="flex min-w-0 items-center justify-center gap-3">
+        <ChartContainer config={states} aria-hidden className="aspect-square w-14 shrink-0 @min-[24rem]:w-16">
           <PieChart accessibilityLayer={false}>
             <Pie data={distribution.filter(s => s.count).map(s => ({ value: s.count, fill: s.color }))}
               dataKey="value" innerRadius="72%" outerRadius="100%" stroke="var(--card)" strokeWidth={2}
               startAngle={90} endAngle={-270} isAnimationActive={false} />
           </PieChart>
         </ChartContainer>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex items-center gap-2">
+        <div className="grid min-w-0 items-center gap-1 @min-[50rem]:grid-rows-2">
+          <div className="flex items-center justify-center gap-2">
             <span className="font-numeric text-xl font-semibold tabular-nums">{online} / {inventory.length}</span>
             <span className="font-medium">电脑在线</span>
             <RefreshButton label="刷新电脑状态" disabled={disabled} run={refresh} />
           </div>
-          <div className="flex flex-wrap items-center" aria-label="连接概况">
+          <div className="flex flex-wrap items-center justify-center" aria-label="连接概况">
             {distribution.map(({ key, label, color, count }) => <Button key={key} type="button" size="xs"
               variant={selected === key ? 'secondary' : 'ghost'} aria-pressed={selected === key}
               onClick={() => onFilter(key)} disabled={!count && selected !== key}>
@@ -100,23 +100,23 @@ export function ComputerInsights({ inventory, selected, onFilter, refresh, disab
           </div>
         </div>
       </div>
-      <div className="grid grid-cols-3 divide-x">
+      <div className="grid grid-cols-3 divide-x border-t pt-3 @min-[50rem]:border-t-0 @min-[50rem]:border-l @min-[50rem]:pt-0">
         {checks.map(({ key, label, icon: Icon }) => {
           const count = key === 'affected' ? inventory.reduce((n, row) => n + row.affected, 0)
             : inventory.filter(item => matchesInventory(item, '', key)).length
           const tone = key === 'affected' ? 'destructive' : key === 'available' ? 'info' : 'warning'
-          return <div key={key} className="relative flex flex-col items-center justify-center gap-1 @min-[55rem]:flex-row @min-[55rem]:gap-3">
-            <IconTile size="sm" variant="elevated" className="hidden @min-[55rem]:inline-flex">
-              <Icon aria-hidden style={{ color: count ? 'var(--' + tone + ')' : 'var(--muted-foreground)' }} />
-            </IconTile>
-            <div className="flex flex-col items-center gap-0.5 @min-[55rem]:items-start">
-              <span className="text-center text-xs text-muted-foreground">{label}</span>
-              <Button type="button" variant={selected === key ? 'secondary' : 'ghost'} size="sm"
-                className="after:absolute after:inset-0" aria-pressed={selected === key} aria-label={label + '，' + count + (selected === key ? '，取消筛选' : '，筛选')}
-                onClick={() => onFilter(key)} disabled={!count && selected !== key}>
-                {count} {key === 'affected' ? '个' : '台'}{count > 0 && <ChevronRight data-icon="inline-end" />}
-              </Button>
+          return <div key={key} className="relative grid min-w-0 grid-rows-2 place-items-center gap-1">
+            <div className="flex items-center justify-center gap-1 text-xs text-muted-foreground">
+              <Icon className="hidden size-4 @min-[27rem]:block" aria-hidden
+                style={{ color: count ? 'var(--' + tone + ')' : 'var(--muted-foreground)' }} />
+              <span className="text-center">{label}</span>
             </div>
+            <Button type="button" variant={selected === key ? 'secondary' : 'ghost'} size="sm"
+              className="after:absolute after:inset-0" aria-pressed={selected === key} aria-label={label + '，' + count + (selected === key ? '，取消筛选' : '，筛选')}
+              onClick={() => onFilter(key)} disabled={!count && selected !== key}>
+              <span className="font-numeric text-lg font-semibold tabular-nums">{count}</span>
+              <span className="text-xs text-muted-foreground">{key === 'affected' ? '个' : '台'}</span>
+            </Button>
           </div>
         })}
       </div>
@@ -126,7 +126,7 @@ export function ComputerInsights({ inventory, selected, onFilter, refresh, disab
 
 export function ComputerWeek({ host, operations }: { host: Computer['host']; operations: Operations }) {
   const week = operations.weeks?.get(host.id)
-  if (operations.error) return <span className="text-xs text-muted-foreground">暂不可用</span>
+  if (operations.error && !week) return <span className="text-xs text-muted-foreground">未获取</span>
   if (!week) return <Skeleton className="h-8 w-24" />
   if (!week.observed) return <span className="text-xs text-muted-foreground">暂无采样</span>
   const value = metricValue('uptime', week.totals.uptime)
@@ -231,9 +231,11 @@ export function ComputerMembers({ host, node, members, affected, disabled, inspe
             </div>
           </FrameHeader>
           <FramePanel>
-            {operations.error ? <div className="flex items-center justify-between gap-2">未能加载采样记录
-              <Button type="button" size="sm" variant="outline" onClick={operations.reload}>重试</Button>
-            </div> : !week ? <Skeleton className="h-24" role="status" aria-label="加载在线率" />
+            {operations.error && <div className="flex items-center justify-between gap-2">
+              {week ? '刷新失败，显示上次统计' : operations.error}
+              <Button type="button" size="sm" variant="outline" disabled={operations.busy} onClick={operations.reload}>重试</Button>
+            </div>}
+            {!week ? !operations.error && <Skeleton className="h-24" role="status" aria-label="加载在线率" />
               : week.observed ? <TrendChart metric="uptime" series={week.series} />
               : <span className="text-muted-foreground">暂无采样</span>}
           </FramePanel>

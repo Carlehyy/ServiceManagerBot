@@ -651,11 +651,11 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .service-shell [data-collapsible="icon"] [data-sidebar="menu-button"] > :not(:first-child) {
   display: none;
 }
-[data-slot="sidebar-content"] {
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-[data-slot="sidebar-content"]::-webkit-scrollbar { display: none; }
+[data-slot="sidebar-content"] { overflow-y: auto; }
+[data-slot="sidebar-content"],
+#model-form { scrollbar-width: none; }
+[data-slot="sidebar-content"]::-webkit-scrollbar,
+#model-form::-webkit-scrollbar { display: none; }
 .service-shell [data-collapsible="icon"] [data-slot="sidebar-header"] { justify-content:center; }
 .service-shell [data-collapsible="icon"] nav { gap:0; }
 .service-shell [data-collapsible="icon"] [data-sidebar="group"] { padding-block: .25rem; }
@@ -826,6 +826,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 @media (forced-colors:active) {
   .signin-mesh {display:none;}
 }
+/* 登录框已有显隐按钮，Edge 输入密码后还会额外显示一个。 */
+#login-form input[type="password"]::-ms-reveal { display: none; }
 .signin-panel form {
   --ring:var(--muted-foreground);
   --primary:var(--foreground);

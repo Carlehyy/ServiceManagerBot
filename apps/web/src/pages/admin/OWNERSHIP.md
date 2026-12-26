@@ -58,7 +58,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `employeeRoster.ts` | 名册纯函数：可用 / 已停用分组、排序（固定顶部 → 待我回答 → 有未读 → 最近活动）、搜索、能不能对话的判定与只读文案 |
 | `employeeInbox.ts` | 已读位置、未读判定、摘要文本与时间分组的纯函数 |
 | `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |
-| `EmployeeContacts.tsx` | 名册和历史分栏：搜索、助手行、右侧当前助手的独立会话列表、「已停用」折叠区；空名册显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
+| `EmployeeContacts.tsx` | 名册和历史分栏：搜索、助手行、右侧当前助手的独立会话列表（隐藏滚动条，摘要旁显示状态）、「已停用」折叠区；空名册显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
 | `DigitalEmployeeView.tsx` | 对话区：会话头（状态、上下文说明、「会话操作」菜单含复制对话、新建会话）、消息流、引用、从消息创建分支、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
 | `ConversationDialogs.tsx` | 重命名会话的 `Dialog` 与删除会话的 `AlertDialog` |
 | `AskForm.tsx` | 多问题 ASK：文本、单行字符串、数字、布尔、单选与多选；必填和有限数值校验，统一提交 `answers: string[][]` |

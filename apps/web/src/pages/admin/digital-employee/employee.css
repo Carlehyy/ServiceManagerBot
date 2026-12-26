@@ -154,7 +154,9 @@
 }
 .employee-tools [data-slot="tabs-trigger"] [data-slot="badge"] { color:inherit; }
 .employee-tools [aria-current="true"] { background:var(--accent); }
-.employee-history ul,.employee-files { scrollbar-width: thin; }
+.employee-history ul { scrollbar-width: none; }
+.employee-history ul::-webkit-scrollbar { display: none; }
+.employee-files { scrollbar-width: thin; }
 .service-shell .employee-desk header { border-bottom-color:transparent; }
 .service-shell .employee-desk form[aria-label="发送消息"] [data-slot="input-group"]:not(:focus-within) {
   box-shadow: 0 3px 14px color-mix(in srgb,var(--foreground) 5%,transparent);

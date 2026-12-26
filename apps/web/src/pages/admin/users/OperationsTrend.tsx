@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Info } from 'lucide-react'
 import { Area, Bar, CartesianGrid, ComposedChart, XAxis, YAxis } from 'recharts'
-import { Alert, AlertAction, AlertTitle } from '@/components/reui/alert'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { MetricValue, RefreshButton, OverviewPanel, Stripe, useResultList } from './WorkspaceOverview'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
@@ -11,12 +11,11 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/compone
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { api } from '@/lib/api'
+import { readHistory } from './historyRequest'
 import {
-  previousPeriods, periodChange, historySummary, resourceWeeks, metricValue, validHistory, type HistoryData, type HistoryKind, type HistoryMetric, type HistoryPeriod, type Resource,
+  previousPeriods, periodChange, historySummary, resourceWeeks, metricValue, type HistoryData, type HistoryKind, type HistoryMetric, type HistoryPeriod, type Resource,
 } from './operationsHistory'
 
-const endpoints = { hosts: '/api/admin/acp/host-history', channels: '/api/admin/channels/history' }
 const chart = {
   uptime: { label: '在线率', color: 'var(--success)' },
   success: { label: '回复成功率', color: 'var(--success)' },
@@ -29,13 +28,12 @@ const chart = {
 
 
 function useHistory(kind: HistoryKind, scope: string) {
-  const [data, setData] = useState<HistoryData>()
-  const [error, setError] = useState(false)
+  const key = kind + scope
+  const [snapshot, setSnapshot] = useState<{ key: string; data?: HistoryData; updated?: string; error?: string }>()
   const [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(0)
-  useEffect(() => setData(undefined), [kind, scope])
   useEffect(() => {
-    if (!scope) { setBusy(false); return }
+    if (!scope) { setBusy(false); setSnapshot(undefined); return }
     const controller = new AbortController()
     const { signal } = controller
     let loading = false
@@ -43,20 +41,22 @@ function useHistory(kind: HistoryKind, scope: string) {
       if (loading) return
       loading = true
       setBusy(true)
-      try {
-        const next = await api<HistoryData>('GET', endpoints[kind], undefined, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) })
-        if (!validHistory(kind, next)) throw Error()
-        if (!signal.aborted) { setData(next); setError(false) }
-      } catch {
-        if (!signal.aborted) { setData(undefined); setError(true) }
-      } finally { loading = false; if (!signal.aborted) setBusy(false) }
+      const result = await readHistory(kind, signal)
+      loading = false
+      if (!result || signal.aborted) return
+      setSnapshot(prev => {
+        if (result.data) return { key, data: result.data, updated: result.updated }
+        if (result.transient && prev?.key === key) return { ...prev, error: result.error }
+        return { key, error: result.error }
+      })
+      setBusy(false)
     }
-    setError(false)
     void load()
     const timer = window.setInterval(() => { if (!document.hidden) void load() }, 60_000)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [kind, scope, version])
-  return { data, error, busy, reload: () => setVersion(n => n + 1) }
+  }, [kind, scope, key, version])
+  const current = snapshot?.key === key ? snapshot : undefined
+  return { data: current?.data, updated: current?.updated, error: current?.error, busy, reload: () => setVersion(n => n + 1) }
 }
 
 type Summary = ReturnType<typeof historySummary>
@@ -153,7 +153,7 @@ export function useOperations(kind: HistoryKind, resources: Resource[]) {
   const [expanded, setExpanded] = useState(false)
   const selected = resources.some(r => r.id === id) ? id : ''
   const scope = resources.length ? JSON.stringify(resources.map(r => r.id)) : ''
-  const { data, error, busy, reload } = useHistory(kind, scope)
+  const { data, updated, error, busy, reload } = useHistory(kind, scope)
   const weeks = useMemo(() => data && resourceWeeks(data, resources), [data, resources])
   const comparison = useMemo(() => data && previousPeriods(data, period, resources, selected), [data, period, resources, selected])
   const report = data && historySummary(data, period, resources, selected)
@@ -163,7 +163,7 @@ export function useOperations(kind: HistoryKind, resources: Resource[]) {
     setExpanded(true)
     target.reveal()
   }
-  return { kind, resources, period, setPeriod, selected, setId, weeks, report, comparison, busy, error, reload, target: target.target, analyze, expanded, setExpanded }
+  return { kind, resources, period, setPeriod, selected, setId, weeks, report, comparison, busy, updated, error, reload, target: target.target, analyze, expanded, setExpanded }
 }
 
 export type Operations = ReturnType<typeof useOperations>
@@ -210,15 +210,18 @@ export function OperationsTrend({ operations }: { operations: Operations }) {
   ] : (['volume', 'success', 'avgSeconds'] as const).map(key => [chart[key].label, metricValue(key, totals?.[key] ?? null)])
   return <div ref={operations.target} tabIndex={-1} aria-label={title} className="grid min-w-0">
     <OverviewPanel title={title} controls={controls}>
-      <dl className="grid grid-cols-3 divide-x">
+      {error && <Alert variant={report ? 'warning' : 'destructive'}>
+        <AlertTitle>{error}</AlertTitle>
+        {report && <AlertDescription>刷新失败，显示上次统计（{operations.updated}）</AlertDescription>}
+        <AlertAction><Button size="sm" type="button" variant="outline" disabled={operations.busy} onClick={reload}>重试</Button></AlertAction>
+      </Alert>}
+      {(!error || report) && <dl className="grid grid-cols-3 divide-x">
         {metrics.map(([name, value]) => <div key={name} className="flex min-w-0 flex-col gap-1 px-3 first:pl-0 last:pr-0">
           <dt className="text-xs text-muted-foreground">{name}</dt>
           <dd className="font-numeric text-lg font-semibold tabular-nums wrap-anywhere sm:text-2xl"><MetricValue value={value} /></dd>
         </div>)}
-      </dl>
-      {error ? <Alert variant="destructive"><AlertTitle>历史统计暂不可用</AlertTitle>
-        <AlertAction><Button size="sm" type="button" variant="outline" onClick={reload}>重试</Button></AlertAction>
-      </Alert> : !report ? <div role="status" aria-label="加载历史统计" className="flex flex-col gap-3">
+      </dl>}
+      {!report ? !error && <div role="status" aria-label="加载历史统计" className="flex flex-col gap-3">
         <Skeleton className="h-44 w-full" />
       </div> : !report.observed ? <div className="flex flex-1 flex-col justify-center gap-2">
         <p className="text-sm">近 {period} 天暂无{hosts ? '在线采样' : '通道记录'}</p>
