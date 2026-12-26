@@ -94,7 +94,7 @@ export interface KnowledgeUpstream {
   stats?(kind: KnowledgeKind): Promise<Map<string, LibraryStats>>
   move?(kind: KnowledgeKind, kb: string, id: string, folder: string): Promise<void>
   models?(): Promise<{ embedding: boolean; generation: boolean }>
-  chunks?(kind: KnowledgeKind, kb: string, id: string, page: number): Promise<{ content: string; more: boolean }>
+  chunks?(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages?: boolean): Promise<{ content: string; more: boolean }>
   readonly unified?: boolean
   readonly missingModel?: boolean
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
@@ -636,16 +636,24 @@ class WeKnoraClient implements KnowledgeUpstream {
     return { embedding: has(this.scopes.private.embeddingModelId, "Embedding"), generation: has(this.summary, "KnowledgeQA") }
   }
 
-  async chunks(kind: KnowledgeKind, kb: string, id: string, page: number) {
-    const result = await this.request(kind, { method: "GET", path: "/api/v1/chunks/" + requireId(id) + "?page_size=20&page=" + page })
+  async chunks(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages = false) {
+    const size = includeImages ? 100 : 20
+    const types = includeImages ? "&chunk_type=text&chunk_type=image_ocr&chunk_type=image_caption" : ""
+    const result = await this.request(kind, { method: "GET",
+      path: "/api/v1/chunks/" + requireId(id) + "?page_size=" + size + "&page=" + page + types })
     if (result.success !== true || !Array.isArray(result.data) || !isCount(result.total) || result.page !== page)
       throw new UpstreamError("knowledge_unavailable")
-    const content = result.data.map(chunk => {
+    const content = result.data.flatMap(chunk => {
       if (!isRecord(chunk) || chunk.knowledge_id !== id || chunk.knowledge_base_id !== kb || typeof chunk.content !== "string")
         throw new UpstreamError("knowledge_unavailable")
-      return chunk.content
+      if (chunk.is_enabled === false) return []
+      if (!chunk.chunk_type || chunk.chunk_type === "text") return [chunk.content]
+      if (!includeImages || chunk.is_enabled !== true) return []
+      if (chunk.chunk_type === "image_ocr") return ["**文字识别**\n\n" + chunk.content]
+      if (chunk.chunk_type === "image_caption") return ["**图片描述**\n\n" + chunk.content]
+      return []
     }).join("\n\n")
-    return { content, more: result.total > page * 20 }
+    return { content, more: result.total > page * size }
   }
 
   async article(kind: KnowledgeKind, kb: string, id: string) {

@@ -572,6 +572,21 @@ describe("作用域与请求头", () => {
     await expect(up.uploadDocument("private", uid(1), "交接.txt", Buffer.from("正文"), "运营/../旧")).rejects.toBeInstanceOf(TypeError)
   })
 
+  it("原文读取包含启用的图片文字和描述，不暴露停用的图片片段", async () => {
+    const chunk = { knowledge_base_id: uid(1), knowledge_id: uid(3), is_enabled: true }
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, page: 1, total: 4, data: [
+      { ...chunk, chunk_type: "text", content: "正文" },
+      { ...chunk, chunk_type: "image_ocr", content: "Batch 24" },
+      { ...chunk, chunk_type: "image_caption", content: "柱状图" },
+      { ...chunk, chunk_type: "image_ocr", content: "停用", is_enabled: false },
+    ] }))
+    const result = await client(fake).chunks!("private", uid(1), uid(3), 1, true)
+    expect(fake.seen[0]!.query.getAll("chunk_type")).toEqual(["text", "image_ocr", "image_caption"])
+    expect(result.content).toContain("Batch 24")
+    expect(result.content).toContain("柱状图")
+    expect(result.content).not.toContain("停用")
+  })
+
   it("拒绝其它库的 Wiki、文章和解析片段", async () => {
     const fake = await startFake(undefined, (_req, res) => {
       const foreign = { knowledge_base_id: uid(2), id: uid(3), knowledge_id: uid(3), title: "标题", status: "published",

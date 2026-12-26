@@ -484,6 +484,16 @@ class WeKnoraStub {
       }
       return 200
     }
+    if (method === "GET" && parts[3] === "chunks") {
+      const doc = this.docOf(parts[4]!, tenantId)
+      if (!doc) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      const chunk = { knowledge_id: doc.id, knowledge_base_id: doc.kbId, is_enabled: true }
+      const data = [{ ...chunk, chunk_type: "text", content: /\.(pdf|docx)$/i.test(doc.name) ? "合成正文" : doc.content.toString() }]
+      if (url.searchParams.getAll("chunk_type").includes("image_ocr"))
+        data.push({ ...chunk, chunk_type: "image_ocr", content: doc.name + " · 合成图表" })
+      sendJson(res, 200, { success: true, page: 1, data, total: data.length })
+      return 200
+    }
     if (method === "POST" && parts[3] === "knowledge" && parts[5] === "reparse") {
       const doc = this.docOf(parts[4]!, tenantId)
       const { process_config } = JSON.parse((await readBody(req, 4096))!.toString())

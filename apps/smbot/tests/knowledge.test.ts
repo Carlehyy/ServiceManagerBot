@@ -260,6 +260,28 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(results.map((hit: { excerpt: string }) => hit.excerpt)).toEqual(["青竹记录簿", "语义相关"])
   })
 
+  it("fills a semantic miss from an authorised OCR hit without leaking image handles or disabled results", async () => {
+    const { alice, req, upstream, privateLibrary, upload } = await setup()
+    const id = await privateLibrary()
+    await upload(id, alice.cookie, "demo")
+    const doc = upstream.docs.values().next().value![0]!
+    doc.name = "演练.docx"
+    const image = { document: doc.id, url: "resource://private", ocr: "Batch 24", enabled: true, caption: "图表", id: "internal" }
+    const gallery = vi.fn(async () => ({ total: 1, images: [image] }))
+    Object.assign(upstream, { gallery })
+    upstream.search = async () => Array.from({ length: 12 }, (_, i) => ({ documentId: doc.id, content: "similar " + i }))
+    const search = () => req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query: "batch 24" })
+    const response = await search()
+    expect(response.json().results).toHaveLength(12)
+    expect(response.json().results[0].excerpt).toContain("Batch 24")
+    expect(response.body).not.toContain(image.url)
+    image.enabled = false
+    expect((await search()).json().results[0].excerpt).toBe("similar 0")
+    image.document = "foreign"
+    image.enabled = true
+    expect((await search()).statusCode).toBe(503)
+  })
+
   it("finds literal text independently of retrieval, paginates and excludes unavailable sources", async () => {
     const { alice, bob, req, upstream, privateLibrary } = await setup()
     const id = await privateLibrary()

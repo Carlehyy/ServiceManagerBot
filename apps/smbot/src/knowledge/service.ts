@@ -4,7 +4,7 @@ import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
 import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type ReadyLibrary } from "./store.js"
-import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
+import { UpstreamError, WEKNORA_MAX_DOCUMENTS, WEKNORA_MAX_SEARCH_HITS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
 const DELETE_GUARD_MS = 5 * 60_000
@@ -44,6 +44,7 @@ interface Access { row: ReadyLibrary; canManage: boolean }
 // An upstream document is addressed only after re-listing this authorised library. No raw upstream ID is exposed.
 const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
 const tagKey = (id: string, tag: string) => localDocumentId(id, "tag:" + tag)
+const illustratedFile = (doc: UpstreamDocument) => !doc.web && !doc.manual && /\.(pdf|docx)$/i.test(doc.name)
 const tagRevision = (id: string, doc: UpstreamDocument) =>
   localDocumentId(id, JSON.stringify([doc.id, (doc.tags ?? []).map(t => t.id).sort()]))
 function conflict(): never { throw new KnowledgeError("revision_conflict") }
@@ -306,7 +307,7 @@ export class KnowledgeService {
   }
 
   private canAnalyzeImages(access: Access, doc: UpstreamDocument) {
-    return access.canManage && !doc.web && !doc.manual && /\.(pdf|docx)$/i.test(doc.name)
+    return access.canManage && illustratedFile(doc)
       && doc.status === "completed" && !this.isDeleting(access.row.id, doc)
       && this.upstream.imageModelAvailable?.(access.row.kind) === true
   }
@@ -554,7 +555,7 @@ export class KnowledgeService {
       const doc = this.findDocument(await this.scopedDocuments(actor, access), id, documentId)
       const article = doc.manual
         ? await this.upstream.article?.(access.row.kind, access.row.upstreamId, doc.id)
-        : await this.upstream.chunks?.(access.row.kind, access.row.upstreamId, doc.id, page)
+        : await this.upstream.chunks?.(access.row.kind, access.row.upstreamId, doc.id, page, illustratedFile(doc))
       this.recheck(actor, access)
       return article ?? unavailable()
     })
@@ -643,7 +644,7 @@ export class KnowledgeService {
         this.recheck(actor, access)
         const text = doc.manual
           ? await this.upstream.article?.(kind, upstreamId, doc.id)
-          : await this.upstream.chunks?.(kind, upstreamId, doc.id, page)
+          : await this.upstream.chunks?.(kind, upstreamId, doc.id, page, illustratedFile(doc))
         this.recheck(actor, access)
         if (!text) return unavailable()
         if (this.isDeleting(id, doc)) return notFound()
@@ -678,7 +679,26 @@ export class KnowledgeService {
       // Preserve upstream order inside each group, including semantic-only matches.
       const needle = query.toLowerCase()
       const literal = (text: string) => Number(text.toLowerCase().includes(needle))
-      return results.sort((a, b) => literal(b.excerpt) - literal(a.excerpt))
+      results.sort((a, b) => literal(b.excerpt) - literal(a.excerpt))
+      // Similar-looking chart labels can crowd an exact identifier out of
+      // vector retrieval. Ask the native, scoped gallery once on a miss.
+      if (results.some(r => literal(r.excerpt)) || !this.upstream.gallery || query.length > 160
+        || !Array.from(docs.values()).some(d => illustratedFile(d) && this.searchable(id, d))) return results
+      const page = await this.upstream.gallery(access.row.kind, access.row.upstreamId,
+        { keyword: query, enabled: true, page: 1, order: "asc", sort: "page" }).catch(() => undefined)
+      this.recheck(actor, access)
+      const matches = []
+      for (const image of page?.images ?? []) {
+        const doc = docs.get(image.document)
+        if (!doc) return unavailable()
+        if (!image.enabled || !this.searchable(id, doc)) continue
+        const text = [image.ocr, image.caption].find(value => literal(value))
+        if (!text) continue
+        const index = text.toLowerCase().indexOf(needle)
+        matches.push({ documentId: localDocumentId(id, doc.id), documentName: doc.name,
+          excerpt: text.slice(Math.max(0, index - 90), index + query.length + 120) })
+      }
+      return [...matches, ...results].slice(0, WEKNORA_MAX_SEARCH_HITS)
     })
   }
 
