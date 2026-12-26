@@ -287,6 +287,8 @@ const CODE_MESSAGES = new Map<string, string>([
   ['library_pending', '知识库的创建结果待核对，请不要重复提交，并联系平台维护人员'],
   ['document_limit', `这个知识库最多保存 ${KNOWLEDGE_DOCUMENT_LIMIT} 份资料，请先删除不再使用的资料`],
   ['duplicate_file', '这个文件已在知识库里，无需重复上传'],
+  ['document_processing', '资料正在解析，暂时不能调整目录，请等待解析完成后重试'],
+  ['wiki_conflict', '页面或目录已变化。请检查重名、目录内容或刷新后核对最新版本。'],
   ['revision_conflict', '成员权限刚刚更新，请刷新后重试'],
   ['unauthorized', '登录状态已失效，请重新登录'],
   ['forbidden', '你没有权限执行这个操作'],

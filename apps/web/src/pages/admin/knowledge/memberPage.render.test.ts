@@ -1,6 +1,9 @@
 import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { catalogGroups, initialCatalog } from './catalogFlow'
+import { WikiBody } from './WikiReader'
+import { Documents } from './Documents'
 import { Catalog } from './Catalog'
 import { KnowledgePage } from './KnowledgePage'
 import { DocumentsPanel, LibraryFrame, LibrariesFrame, SearchPanel, type DocumentsOutcome, type SearchOutcome } from './MemberViews'
@@ -92,12 +95,12 @@ describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
   it('给出标题与一句话说明，首次进入只展示目录', () => {
-    expect(html).toContain('<h1 class="truncate text-lg font-semibold tracking-tight">知识治理</h1>')
+    expect(html).toMatch(/<h1[^>]*>.*知识库<\/h1>/)
     expect(html).toContain('整理个人资料，与同事共同维护知识库')
     expect(html).toContain('全部知识库')
     expect(html).toContain('正在加载知识库')
     expect(html).toContain('新建知识库')
-    expect(buttonTag(html, '刷新')).toContain('data-variant="outline"')
+    expect(html).toContain('aria-label="刷新"')
   })
 
   it('首屏没有任何口令输入、弹窗、表格或上传入口', () => {
@@ -488,7 +491,7 @@ describe('内容隔离接线', () => {
 
 describe('知识库目录反馈', () => {
   const catalog = (error: string) => renderToStaticMarkup(createElement(Catalog, {
-    data: null, error, refresh: async () => {}, open: () => {},
+    data: null, error, refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
   }))
 
   it('等待数据时不显示空库，失败后提供重试并保留禁用的新建入口', () => {
@@ -516,4 +519,59 @@ describe('文档导入确认', () => {
     expect(html).toContain('仅支持')
     expect(html).toContain('确认上传')
   })
+})
+
+describe('成员目录与详情', () => {
+  const data = libraries('ready', [sharedReadOnly, sharedManage])
+  it('个人库才有共享入口，协作者按权限分组，缺失的统计不显示为零', () => {
+    const markup = renderToStaticMarkup(createElement(Catalog, {
+      data, error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
+    }))
+    expect(markup).toContain('共享给我 · 可编辑')
+    expect(markup).toContain('共享给我 · 仅查看')
+    expect(markup).toContain('aria-label="共享 我的知识库"')
+    expect(markup).not.toContain('aria-label="共享 产品手册"')
+    expect(markup).not.toContain('0 份')
+  })
+  it('最近访问按访问顺序，授权撤回后不再进入最近或星标，搜索覆盖简介', () => {
+    const view = { ...initialCatalog, recent: [SHARED_ID, PRIVATE_ID], starred: [SHARED_ID] }
+    expect(catalogGroups(data, { ...view, scope: '最近' }).sections[0]?.[1]).toEqual([sharedReadOnly, privateLibrary])
+    expect(catalogGroups(data, { ...view, query: ' 共用 ' }).sections.flatMap(([, items]) => items)).toEqual([sharedManage, sharedReadOnly])
+    const revoked = libraries('ready', [])
+    expect(catalogGroups(revoked, { ...view, scope: '星标' }).sections).toEqual([])
+    expect(catalogGroups(revoked, { ...view, scope: '最近' }).sections[0]?.[1]).toEqual([privateLibrary])
+  })
+  it('按组排列多个个人库，数量缺失时放最后，不改变原顺序', () => {
+    const owned = [privateLibrary, { ...privateLibrary, id: 'ten', name: '手册10', count: 2 }, { ...privateLibrary, id: 'two', name: '手册2', count: 1 }]
+    const sorted = (sort: string) => catalogGroups({ ...data, owned }, { ...initialCatalog, scope: '个人', sort })
+      .sections[0]?.[1].map(l => l.name)
+    expect(sorted('文档数量')).toEqual(['手册10', '手册2', '我的知识库'])
+    expect(sorted('名称升序')).toEqual(['手册2', '手册10', '我的知识库'])
+    expect(owned[0]).toBe(privateLibrary)
+  })
+  it('只读详情保留检索和视图切换，隐藏添加入口，没有子目录时不占用侧栏', () => {
+    const render = (library: KnowledgeLibrary) => renderToStaticMarkup(createElement(Documents, {
+      library, docs: documents, busy: false, problem: '', stalled: false, reload: noop, lost: noop, open: noop,
+      remove: noop, download: noop, edit: noop, search: null,
+    }))
+    const read = render(sharedReadOnly)
+    expect(read).toContain('全文检索')
+    expect(read).toContain('卡片视图')
+    expect(read).not.toContain('添加文档')
+    expect(read).not.toContain('文档目录')
+    expect(render(sharedManage)).toContain('添加文档')
+  })
+})
+
+it('Wiki 正文只激活目录中的已发布链接，保留别名、未知链接文本和代码示例', () => {
+  const html = renderToStaticMarkup(createElement(WikiBody, {
+    text: '**[[service|巡检]]** 和 [[service]]、[[unknown|资料]]、`[[service]]`',
+    pages: [{ title: '服务巡检', slug: 'service', type: 'concept' }], choose: () => {},
+  }))
+  expect(html.match(/<button/g)).toHaveLength(2)
+  expect(html).toContain('巡检')
+  expect(html).toContain('服务巡检')
+  expect(html).toContain('资料')
+  expect(html).toContain('[[service]]')
+  expect(html).not.toContain('unknown')
 })

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { Catalog, Share } from './Catalog'
 import { Reader } from './Reader'
-import { RefreshCw } from 'lucide-react'
+import { accessibleLibraries, initialCatalog } from './catalogFlow'
+import { RefreshButton } from './KnowledgeControls'
 import { toast } from 'sonner'
 import type { DialogContent } from '@/components/dialog-content'
-import { PageHead } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import {
   knowledgeRequest, KNOWLEDGE_PATH, downloadKnowledgeDocument, listKnowledgeDocuments, listKnowledgeLibraries,
@@ -134,6 +133,7 @@ function createRuntime(): Runtime {
 
 export function KnowledgePage() {
   const [libraries, setLibraries] = useState<LibrariesView>(LIBRARIES_INITIAL)
+  const [catalog, setCatalog] = useState(initialCatalog)
   const [readerVersion, refreshReader] = useState(0)
   const [librariesReload, setLibrariesReload] = useState(0)
   const [selection, setSelection] = useState<string | null>(null)
@@ -202,7 +202,7 @@ export function KnowledgePage() {
     setNotice({
       variant: 'warning',
       title: '知识库已不可用',
-      message: '授权可能已变更，或内容已不存在。请刷新知识库列表后重新选择。',
+      message: '授权可能已变更，或内容已不存在。请重新选择知识库。',
     })
   }, [clearContent, focusElement, rt])
 
@@ -210,6 +210,16 @@ export function KnowledgePage() {
    * 请求被服务端拒绝后的状态同步：已经不放行这个选择时内容立即清掉，
    * 授权或准备状态有变化时刷新列表，由刷新结果决定选择是否保留。
    */
+  const readerAccessLost = useCallback(() => {
+    if (!rt.mounted || !selection || rt.selection !== selection) return
+    dropSelection()
+    rt.libraries.invalidate()
+    rt.librariesAbort?.abort()
+    rt.librariesData = null
+    setLibraries(LIBRARIES_INITIAL)
+    requestLibrariesReload()
+  }, [selection, rt, dropSelection, requestLibrariesReload])
+
   const syncAfterFailure = useCallback((libraryId: string, error: unknown) => {
     if (!rt.mounted || rt.selection !== libraryId) return
     const code = knowledgeErrorCode(error)
@@ -264,13 +274,14 @@ export function KnowledgePage() {
   }, [rt, syncAfterFailure])
 
   /** 切换选中库：旧库的内容立刻清空、在途请求作废，再加载新库的资料。 */
-  const selectLibrary = useCallback((libraryId: string, focus = false) => {
+  const selectLibrary = useCallback((libraryId: string) => {
     if (!rt.mounted || rt.busy !== null || rt.selection === libraryId) return
     clearContent()
     rt.selection = libraryId
     setSelection(libraryId)
     setNotice(null)
-    if (focus) focusElement('knowledge-library-heading')
+    setCatalog(current => ({ ...current, recent: [libraryId, ...current.recent.filter(id => id !== libraryId)] }))
+    focusElement('knowledge-library-heading')
     void loadDocuments()
   }, [clearContent, focusElement, loadDocuments, rt])
 
@@ -353,6 +364,7 @@ export function KnowledgePage() {
     setSelection(null)
     setPending(null)
     setNotice(null)
+    setCatalog(initialCatalog)
     setLibraries(LIBRARIES_INITIAL)
   }, [clearContent, rt])
 
@@ -523,39 +535,39 @@ export function KnowledgePage() {
       : { status: search.status }
   const retrySearch = () => void runSearch(search.status === 'error' || search.status === 'ready' ? search.query : query, rt.lastSearch?.literal)
 
-  return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
-    <PageHead
-      title={selected?.name??"知识治理"}
-      desc={selected ? selected.description || (selected.kind==="shared"?"共享知识库":"个人知识库") : "整理个人资料，与同事共同维护知识库"}
-      right={<div className="flex flex-wrap items-center gap-2">{selected&&<>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => {
-          clearContent()
-          rt.selection = null
-          setSelection(null)
-          setNotice(null)
-          void loadLibraries()
-        }}>返回知识库</Button>
-        {selected.kind === 'private' && <Share library={selected} refresh={loadLibraries} />}
-      </>}
-        <Button type="button" variant="outline" disabled={libraries.refreshing || busy} onClick={() => { void loadLibraries(); if (selection) { refreshReader(v => v + 1); void loadDocuments() } }}>
-          {libraries.refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}刷新
-        </Button></div>
-      }
-    />
+  function backToCatalog() {
+    clearContent()
+    rt.selection = null
+    setSelection(null)
+    setNotice(null)
+    focusElement('knowledge-library-heading')
+    void loadLibraries()
+  }
 
+  return <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5">
     {notice && <Alert variant={notice.variant}>
       <AlertTitle>{notice.title}</AlertTitle>
       <AlertDescription>{notice.message}</AlertDescription>
       <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setNotice(null)}>关闭</Button></AlertAction>
     </Alert>}
 
-    {!selected ? <Catalog data={data} error={libraries.error} refresh={loadLibraries} open={selectLibrary} /> :
-      null}
+    {!selected && <Catalog view={catalog} update={setCatalog} refreshing={libraries.refreshing}
+      data={data} error={libraries.error} refresh={loadLibraries} open={selectLibrary} />}
 
-    {selected && <Reader key={selected.id} library={selected} docs={documents.status === 'ready' ? documents.documents : undefined}
+    {selected && <Reader key={selected.id} library={selected}
+      libraries={accessibleLibraries(data)} back={backToCatalog} select={selectLibrary}
+      actions={<>
+        {selected.kind === 'private' && <Share library={selected} refresh={loadLibraries} />}
+        <RefreshButton refreshing={libraries.refreshing} disabled={busy} refresh={() => {
+          void loadLibraries()
+          refreshReader(v => v + 1)
+          void loadDocuments()
+        }} />
+      </>}
+      docs={documents.status === 'ready' ? documents.documents : undefined}
       reloadVersion={readerVersion} busy={busy||downloadingId!==null} stalled={documents.status==='ready'&&documents.stalled}
       problem={operationError || (documents.status === 'error' ? documents.message : documents.status==='ready'?documents.error:'')}
-      reload={() => {setOperationError('');void loadDocuments(); if(rt.lastSearch?.status==='ready')void runSearch(rt.lastSearch.query,rt.lastSearch.literal)}} lost={dropSelection}
+      reload={() => {setOperationError('');void loadDocuments(); if(rt.lastSearch?.status==='ready')void runSearch(rt.lastSearch.query,rt.lastSearch.literal)}} lost={readerAccessLost}
       remove={openRemove} download={item=>void downloadDocument(item.id,item.name)}>
       {open=><SearchPanel
         query={query}

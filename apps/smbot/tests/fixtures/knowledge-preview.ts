@@ -47,6 +47,7 @@
  * 端口默认动态分配；可用 KNOWLEDGE_PREVIEW_UI_PORT / _ADMIN_PORT / _CALLBACK_PORT / _WEKNORA_PORT
  * 固定回环端口。前端静态目录优先 KNOWLEDGE_PREVIEW_WEB_DIR，其次 <仓库根>/dist/web。
  */
+import { deflateSync } from "node:zlib"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
@@ -120,7 +121,38 @@ interface StubKnowledgeBase {
   createdAt: string
 }
 
+// Small synthetic RGB charts for the gallery; no real uploads or image service.
+function sampleChart(seed: number) {
+  const chunk = (kind: string, value: Buffer) => {
+    const data = Buffer.concat([Buffer.from(kind), value])
+    let crc = -1
+    for (const b of data) {
+      crc ^= b
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+    }
+    const size = Buffer.alloc(4), check = Buffer.alloc(4)
+    size.writeUInt32BE(value.length)
+    check.writeUInt32BE((~crc) >>> 0)
+    return Buffer.concat([size, data, check])
+  }
+  const width = 480, height = 270
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2], 8)
+  const pixels = Buffer.alloc(height * (1 + 3 * width))
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const col = Math.floor((x - 36) / 52)
+    const bar = col >= 0 && col < 8 && (x - 36) % 52 < 36 && y < 236 && y > 195 - (seed * 38 + col * 71) % 158
+    const line = (y - 36) % 40 === 0 && x > 22 && x < 458
+    pixels.writeUIntBE(bar ? [0x377dc3, 0x197e73, 0x9b64bc][seed % 3]! : line ? 0xdce1ed : 0xf6f8fc, y * (1 + width * 3) + x * 3 + 1, 3)
+  }
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))])
+}
+
+type StubTag = { id: string; knowledge_base_id: string; name: string }
 interface StubDocument {
+  tags?: StubTag[]
   web?: boolean
   folder?: string
   revision?: number
@@ -213,7 +245,7 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     updated_at: doc.createdAt,
     processed_at: doc.status === "completed" ? doc.createdAt : null,
     error_message: "",
-    tags: [],
+    tags: doc.tags ?? [],
     metadata: doc.revision ? { content: doc.content.toString(), version: doc.revision } : {},
     custom_metadata: {},
   }
@@ -234,6 +266,7 @@ function excerptOf(content: string, query: string): string {
  * 异步语义保留：上传先 processing 再 completed，删除先 deleting 再真正移除。
  */
 class WeKnoraStub {
+  private readonly tags = new Map<string, StubTag>()
   private readonly kbs = new Map<string, StubKnowledgeBase>()
   private readonly docs = new Map<string, StubDocument>()
   private readonly keys: ReadonlyMap<string, number>
@@ -336,7 +369,7 @@ class WeKnoraStub {
     const parts = url.pathname.split("/")
     if (method === "GET" && url.pathname === "/api/v1/knowledge-bases") {
       sendJson(res, 200, { success: true, data: [...this.kbs.values()].filter(k => k.tenantId === tenantId).map(k => ({
-        id: k.id, updated_at: k.createdAt, knowledge_count: [...this.docs.values()].filter(d => d.kbId === k.id).length,
+        id: k.id, indexing_strategy: { wiki_enabled: true }, updated_at: k.createdAt, knowledge_count: [...this.docs.values()].filter(d => d.kbId === k.id).length,
       })) })
       return 200
     }
@@ -352,10 +385,103 @@ class WeKnoraStub {
       sendJson(res, 200, { success: true, data: [{ id: PRIVATE_EMBEDDING_MODEL, type: "Embedding" }, { id: "preview-generation", type: "KnowledgeQA" }] })
       return 200
     }
+    if (method === "PUT" && url.pathname === "/api/v1/knowledge/tags") {
+      const { updates } = JSON.parse((await readBody(req, 1024 * 1024))!.toString())
+      for (const [id, ids] of Object.entries(updates)) {
+        const doc = this.docOf(id, tenantId)
+        if (!doc || !Array.isArray(ids)) { appError(res, 400, "INVALID", "invalid"); return 400 }
+        doc.tags = ids.map(key => this.tags.get(key)!).filter(t => t.knowledge_base_id === doc.kbId)
+      }
+      sendJson(res, 200, { success: true })
+      return 200
+    }
+    const kb = parts[3] === "knowledge-bases" && this.kbOf(parts[4]!, tenantId)
+    if (kb && parts[5] === "tags") {
+      const docs = this.listDocs(kb.id)
+      const tags = [...this.tags.values()].filter(t => t.knowledge_base_id === kb.id)
+      if (method === "GET") {
+        const start = (Number(url.searchParams.get("page")) - 1) * 50
+        sendJson(res, 200, { success: true, data: { total: tags.length, data: tags.slice(start, start + 50).map(t => ({
+          ...t, knowledge_count: docs.filter(d => d.tags?.includes(t)).length, chunk_count: 0,
+        })) } })
+      } else {
+        const t = method === "POST" ? { id: randomUUID(), name: "", knowledge_base_id: kb.id } : tags.find(t => t.id === parts[6])
+        if (!t) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+        if (method === "DELETE") this.tags.delete(t.id)
+        else { t.name = JSON.parse((await readBody(req, 4096))!.toString()).name; this.tags.set(t.id, t) }
+        sendJson(res, 200, { success: true, data: t })
+      }
+      return 200
+    }
+    if (kb && method === "PUT" && parts[6] === "folders") {
+      const { from, to } = JSON.parse((await readBody(req, 4096))!.toString())
+      let moved_count = 0
+      for (const doc of this.listDocs(kb.id)) {
+        if (doc.folder === from || doc.folder?.startsWith(from + "/")) {
+          doc.folder = to + doc.folder!.slice(from.length)
+          moved_count++
+        }
+      }
+      sendJson(res, 200, { success: true, data: { moved_count } })
+      return 200
+    }
+    if (kb && method === "POST" && parts[5] === "images") {
+      const query = JSON.parse((await readBody(req, 4096))!.toString())
+      const images = this.listDocs(kb.id).filter(d => d.status === "completed").map((doc, i) => ({
+        id: doc.id + "#0", knowledge_id: doc.id, url: "local://" + kb.id + "/" + doc.id,
+        caption: ["各阶段交付进度", "近六周工单趋势", "知识库覆盖情况"][i % 3],
+        ocr_text: doc.name + " · 合成图表", attrs: { "source.page": i + 1 }, is_enabled: true,
+      })).filter(r => (!query.knowledge_ids || query.knowledge_ids.includes(r.knowledge_id))
+        && query.is_enabled !== false && (r.caption + r.ocr_text).includes(query.keyword))
+      if (query.sort_order === "asc") images.reverse()
+      const start = (query.page - 1) * query.page_size
+      sendJson(res, 200, { success: true, total: images.length, data: images.slice(start, start + query.page_size) })
+      return 200
+    }
+    if (kb && method === "GET" && parts[5] === "files") {
+      const index = this.listDocs(kb.id).findIndex(d => "local://" + kb.id + "/" + d.id === url.searchParams.get("file_path"))
+      if (index < 0) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      res.writeHead(200, { "content-type": "image/png" })
+      res.end(sampleChart(index))
+      return 200
+    }
     if (parts[3] === "knowledgebase" && parts[5] === "wiki" && this.kbOf(parts[4]!, tenantId)) {
-      const pages = [...this.docs.values()].filter(d => d.kbId === parts[4] && d.status === "completed")
-        .map(d => ({ title: d.name, page_type: "summary", slug: "summary/" + d.id, source_refs: [d.id], knowledge_base_id: d.kbId, status: "published", content: "合成摘要 · " + d.name }))
-      sendJson(res, 200, parts[7] ? pages.find(p => p.slug === parts.slice(7).join("/")) : { pages, total: pages.length })
+      if (url.searchParams.get("status") === "draft") {
+        sendJson(res, 200, { pages: [], total: 0 })
+        return 200
+      }
+      const pages = this.listDocs(parts[4]!).filter(d => d.status === "completed")
+        .map((d, i) => ({ title: d.name, page_type: ["summary", "concept", "entity"][i % 3]!, slug: "summary/" + d.id,
+          source_refs: [d.id], knowledge_base_id: d.kbId, status: "published", content: "合成摘要 · " + d.name, in_links: [] as string[] }))
+      const edges = pages.slice(1).map((p, i) => {
+        const parent = pages[Math.floor(i / 2)]!
+        parent.in_links.push(p.slug)
+        p.content += "\n\n参见 [[" + parent.slug + "|" + parent.title + "]]"
+        return { source: p.slug, target: parent.slug }
+      })
+      if (parts[6] === "folders") {
+        sendJson(res, 200, { parent_id: "", folders: [] })
+      } else if (parts[6] === "stats") {
+        sendJson(res, 200, { pending_tasks: 0, is_active: false })
+      } else if (parts[6] === "graph") {
+        const center = url.searchParams.get("center")
+        const visible = new Set(center ? [center] : pages.map(p => p.slug))
+        for (let n = 0; n < Number(url.searchParams.get("depth")); n++) {
+          const previous = new Set(visible)
+          for (const { source, target } of edges) if (previous.has(source) || previous.has(target)) {
+            visible.add(source)
+            visible.add(target)
+          }
+        }
+        const nodes = pages.filter(p => visible.has(p.slug)).map(p => ({
+          slug: p.slug, title: p.title, page_type: p.page_type, link_count: edges.filter(e => e.target === p.slug || e.source === p.slug).length,
+        }))
+        sendJson(res, 200, { nodes, edges: edges.filter(e => visible.has(e.source) && visible.has(e.target)),
+          meta: { total: pages.length, truncated: pages.length !== nodes.length } })
+      } else {
+        const offset = (Number(url.searchParams.get("page")) - 1) * 30
+        sendJson(res, 200, parts[7] ? pages.find(p => p.slug === parts.slice(7).join("/")) ?? {} : { pages: pages.slice(offset, offset + 30), total: pages.length })
+      }
       return 200
     }
     if (method === "GET" && parts[3] === "knowledge" && parts.length === 5) {
@@ -377,7 +503,7 @@ class WeKnoraStub {
       const kb = this.kbOf(old?.kbId ?? parts[4]!, tenantId)
       if (!kb) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
       const input = JSON.parse((await readBody(req, 830000))!.toString())
-      const doc: StubDocument = { id: old?.id ?? randomUUID(), folder: old?.folder, kbId: kb.id, tenantId, name: input.title, content: Buffer.from(input.content),
+      const doc: StubDocument = { id: old?.id ?? randomUUID(), folder: old?.folder, tags: old?.tags, kbId: kb.id, tenantId, name: input.title, content: Buffer.from(input.content),
         hash: randomUUID(), status: "completed", createdAt: now(), revision: (old?.revision ?? 0) + 1 }
       this.docs.set(doc.id, doc)
       sendJson(res, 200, { success: true, data: documentView(doc, kb.name) })

@@ -1,5 +1,12 @@
+import { readableImages } from './detailFlow'
 import { useEffect, useState, type ReactNode } from 'react'
+import { BookOpen, ChevronDown, ChevronRight, Files, Images, Info, LibraryBig, Network } from 'lucide-react'
+import { Badge } from '@/components/reui/badge'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Documents } from './Documents'
+import { Gallery } from './Gallery'
+import { WikiGraph } from './WikiGraph'
 import { WikiReader } from './WikiReader'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
@@ -25,6 +32,10 @@ type Article = { sources?: string[]; content: string; revision?: number; more?: 
 type Draft = { folder?: string; title: string; content: string; id?: string; revision?: number }
 type Props = {
   library: KnowledgeLibrary
+  libraries: KnowledgeLibrary[]
+  back: () => void
+  select: (id: string) => void
+  actions: ReactNode
   download: (d: KnowledgeDocument) => void
   remove: (d: KnowledgeDocument) => void
   stalled: boolean
@@ -115,7 +126,7 @@ function Move({ path, doc, reload }: { path: string; doc: KnowledgeDocument; rel
       reload()
     } catch (e) {
       fail(
-        knowledgeErrorCode(e) === 'revision_conflict' ? '位置已改变，请刷新后重试。' : '移动失败，请检查文件夹名称。',
+        knowledgeErrorCode(e) === 'revision_conflict' ? '位置已改变，请刷新后重试。' : knowledgeErrorMessage(e, '移动失败，请检查文件夹名称。'),
       )
     } finally {
       saving(false)
@@ -166,6 +177,10 @@ function Move({ path, doc, reload }: { path: string; doc: KnowledgeDocument; rel
 
 export function Reader({
   library,
+  libraries,
+  back,
+  select,
+  actions,
   docs,
   children,
   reload,
@@ -179,6 +194,12 @@ export function Reader({
 }: Props) {
   const path = KNOWLEDGE_PATH + '/libraries/' + library.id
   const [tab, setTab] = useState('文档')
+  const wikiEnabled = library.wikiEnabled !== false
+  useEffect(() => {
+    if (!wikiEnabled && (tab === '图谱' || tab === 'Wiki')) setTab('文档')
+  }, [wikiEnabled, tab])
+  const [wikiPage, readWiki] = useState('')
+  const [center, focusGraph] = useState('')
   const [choice, pick] = useState<{ id: string; part: number }>()
   const doc = docs?.find((d) => d.id === choice?.id && d.status !== 'deleting')
   const [article, show] = useState<Article>()
@@ -219,11 +240,62 @@ export function Reader({
   }, [choice, doc?.id, doc?.status, retry, reloadVersion, path, library.id, lost])
   return (
     <>
-      <WorkspaceTabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
-        <TabsList aria-label="知识库内容">
-          <TabsTrigger value="文档">文档</TabsTrigger>
-          <TabsTrigger value="Wiki">Wiki</TabsTrigger>
-        </TabsList>
+      <WorkspaceTabs value={tab} onValueChange={value => {
+        if (value === '图谱') focusGraph('')
+        if (value === 'Wiki') readWiki('')
+        setTab(value)
+      }} className="min-w-0 gap-4">
+        <header className="flex min-w-0 flex-col gap-2 border-b pb-4">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 lg:flex">
+            <div className="flex min-w-0 items-center gap-1">
+              <Button type="button" variant="ghost" aria-label="返回知识库" disabled={busy} onClick={back}>
+                <LibraryBig aria-hidden />知识库
+              </Button>
+              <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <h1 id="knowledge-library-heading" tabIndex={-1} className="min-w-0 max-w-xs truncate text-lg font-semibold tracking-tight" title={library.name}>
+                {library.name}
+              </h1>
+              {libraries.length > 1 && <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="ghost" size="icon-sm" aria-label="切换知识库" disabled={busy}>
+                    <ChevronDown aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-w-xs">
+                  <DropdownMenuRadioGroup value={library.id} onValueChange={select}>
+                    {libraries.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
+                      <span className="truncate" title={item.name}>{item.name}</span>
+                      <Badge variant="outline">{item.kind === 'private' ? '个人' : item.canManage ? '可编辑' : '仅查看'}</Badge>
+                    </DropdownMenuRadioItem>)}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>}
+              {(library.name.length > 10 || (library.description?.length ?? 0) > 40) && <Popover>
+                <PopoverTrigger asChild>
+                  <Button type="button" variant="ghost" size="icon-sm" aria-label="知识库信息">
+                    <Info aria-hidden />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="flex flex-col gap-2 wrap-anywhere">
+                  <h2 className="font-medium">{library.name}</h2>
+                  {library.description && <p className="text-sm text-muted-foreground">{library.description}</p>}
+                </PopoverContent>
+              </Popover>}
+            </div>
+            <ChevronRight aria-hidden className="hidden size-4 shrink-0 text-muted-foreground lg:block" />
+            <TabsList aria-label="知识库内容" className="order-last col-span-2 w-full lg:order-none lg:w-fit lg:shrink-0">
+              <TabsTrigger value="文档"><Files aria-hidden />文档</TabsTrigger>
+              {wikiEnabled && <TabsTrigger value="Wiki"><BookOpen aria-hidden />Wiki</TabsTrigger>}
+              {wikiEnabled && <TabsTrigger value="图谱"><Network aria-hidden />图谱</TabsTrigger>}
+              <TabsTrigger value="画廊"><Images aria-hidden />画廊</TabsTrigger>
+            </TabsList>
+            <div className="flex shrink-0 items-center justify-end gap-2 sm:flex-1">
+              {library.kind === 'shared' && <Badge variant="outline">{library.canManage ? '可编辑' : '仅查看'}</Badge>}
+              {actions}
+            </div>
+          </div>
+          {library.description && <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">{library.description}</p>}
+        </header>
         <TabsContent forceMount value="文档" className="min-w-0 data-[state=inactive]:hidden">
           <Documents
             library={library}
@@ -242,6 +314,9 @@ export function Reader({
         </TabsContent>
         <TabsContent value="Wiki" className="min-w-0">
           <WikiReader
+            writable={library.canManage}
+            initial={wikiPage}
+            graph={slug => { focusGraph(slug); setTab('图谱') }}
             docs={docs ?? []}
             path={path}
             version={reloadVersion}
@@ -249,6 +324,13 @@ export function Reader({
             open={open}
             back={() => setTab('文档')}
           />
+        </TabsContent>
+        <TabsContent value="图谱" className="min-w-0">
+          <WikiGraph path={path} version={reloadVersion} lost={lost} initial={center}
+            read={slug => { readWiki(slug); setTab('Wiki') }} back={() => setTab('文档')} />
+        </TabsContent>
+        <TabsContent value="画廊" className="min-w-0">
+          <Gallery path={path} docs={docs ?? []} version={reloadVersion} lost={lost} open={open} back={() => setTab('文档')} />
         </TabsContent>
       </WorkspaceTabs>
       {doc && (
@@ -316,7 +398,7 @@ export function Reader({
                     {raw || (!doc.manual && /\.txt$/i.test(doc.name)) ? (
                       <div className="whitespace-pre-wrap">{article.content}</div>
                     ) : (
-                      <ChatMarkdown text={article.content} />
+                      <ChatMarkdown text={doc.manual ? article.content : readableImages(article.content)} />
                     )}
                   </article>
                   {(part > 1 || article.more) && (

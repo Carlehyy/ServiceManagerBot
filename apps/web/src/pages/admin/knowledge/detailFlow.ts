@@ -6,6 +6,15 @@ export const formatName = (doc: KnowledgeDocument) =>
   doc.manual ? 'Markdown' : doc.web ? 'HTML' : doc.name.split('.').pop()?.toUpperCase() || '文件'
 export const underFolder = (doc: KnowledgeDocument, folder: string) =>
   !folder || doc.folder === folder || !!doc.folder?.startsWith(folder + '/')
+/** 选中目录时显示下一层，并保留用户展开的其他分支。 */
+export function expandedFolderPaths(folder: string) {
+  const ancestors = ['']
+  for (let i = folder.indexOf('/'); i >= 0; i = folder.indexOf('/', i + 1)) {
+    ancestors.push(folder.slice(0, i))
+  }
+  if (folder) ancestors.push(folder)
+  return ancestors
+}
 export function folderTree(docs: KnowledgeDocument[]) {
   const dirs = new Map<string, { name: string; count: number; children: string[] }>()
   dirs.set('', { name: '全部文档', count: docs.length, children: [] })
@@ -57,4 +66,25 @@ export function visibleDocs(
   else if (sort === 'size') result.sort((a, b) => (b.size ?? 0) - (a.size ?? 0))
   else result.sort((a, b) => (sort === 'old' ? 1 : -1) * (a.updated ?? '').localeCompare(b.updated ?? ''))
   return result
+}
+
+/** 浏览时文件夹与文档各列一遍，搜索和筛选则覆盖当前目录的整个子树。 */
+export function browseFolder(
+  docs: KnowledgeDocument[], target: string, query: string, source: string, format: string, status: string, sort: string, tags: string[] = [],
+) {
+  const tree = folderTree(docs)
+  const folder = tree.has(target) ? target : ''
+  const filtering = !!(query.trim() || source || format || status || tags.length)
+  const matches = visibleDocs(docs, folder, query, source, format, status, sort)
+    .filter(d => !tags.length || (d.tags?.length ? d.tags.some(t => tags.includes(t.id)) : tags.includes('untagged')))
+  return {
+    tree, folder, filtering,
+    children: filtering ? [] : tree.get(folder)!.children,
+    visible: filtering ? matches : matches.filter(d => (d.folder ?? '') === folder),
+  }
+}
+
+export function readableImages(text: string) {
+  return text.replace(/!\[([^\]\r\n]{0,200})\]\(resource:\/\/[A-Za-z0-9_-]+\)/g,
+    (_, alt: string) => alt ? '[图片 · ' + alt + ']' : '[图片]')
 }

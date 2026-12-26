@@ -316,6 +316,7 @@
 ### 表格
 
 - 会排序、筛选、分页或勾选的表格用 `@reui/data-grid`（`useTable` + `dataGridFeatures` + `DataGridTable` + `DataGridPagination`，放在 `FramePanel className="p-0"` 里）；服务端分页设 `manualPagination` 并把总数同时传给 `rowCount` 与 `recordCount`。
+- 成员知识库详情的文档表格直接放在目录旁的内容区，使用紧凑的 Data Grid 和行分隔线，省去外围 Frame。窄屏按文档逐行展示。
 - 纯展示的短列表用 `Table`（`TableHeader` / `TableBody` / `TableRow` / `TableHead` / `TableCell`），放在 `Frame` 或 `Card` 里。
 - 表头不写字号、颜色、字重覆盖类，也不加底色：`Table` 与 `data-grid` 各自的默认表头就是外观基线。
 - 行操作用 `variant="ghost" size="sm"` 的文字按钮或 `size="icon-xs"` 的图标按钮，对齐行尾；超过两个操作收进 `DropdownMenu`。

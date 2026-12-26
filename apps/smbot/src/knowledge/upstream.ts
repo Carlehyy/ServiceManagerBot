@@ -30,6 +30,7 @@
  * 知识库、ID 重复、total 与 data 不一致、数量超过上限）都整次失败，不返回部分结果，也不悄悄截断。
  * 错误对象只带固定的 code 与文案，不含地址、密钥、上游正文和底层异常。
  */
+import { runWiki, pageFolder, type WikiAction, type WikiResult } from "./wiki.js"
 import { randomBytes } from "node:crypto"
 import http, { type IncomingHttpHeaders, type IncomingMessage } from "node:http"
 import https from "node:https"
@@ -46,6 +47,7 @@ export type DocumentStatus =
   | "pending" | "processing" | "finalizing" | "completed" | "failed" | "deleting" | "cancelled" | "unknown"
 
 export interface UpstreamDocument {
+  tags?: UpstreamTag[]
   enabled: boolean
   id: string
   name: string
@@ -64,13 +66,31 @@ export interface UpstreamHit {
 }
 
 interface LibraryStats {
+  wikiEnabled?: boolean
   count: number
   updated: string
   embeddingBound: boolean
   generationBound: boolean
 }
 
+export type UpstreamTag = { id: string; name: string; used?: boolean }
+export type GalleryQuery = { page: number; keyword: string; document?: string; order: "asc" | "desc"; sort?: "page" | "created"; enabled?: boolean }
+export interface WikiGraph {
+  nodes: { slug: string; title: string; type: string; count: number }[]
+  edges: { source: string; target: string }[]
+  total: number
+  truncated: boolean
+}
 export interface KnowledgeUpstream {
+  tags?(kind: KnowledgeKind, kb: string): Promise<UpstreamTag[]>
+  changeTag?(kind: KnowledgeKind, kb: string, id?: string, name?: string): Promise<UpstreamTag | void>
+  assignTags?(kind: KnowledgeKind, updates: Record<string, string[]>): Promise<void>
+  renameFolder?(kind: KnowledgeKind, kb: string, from: string, to: string): Promise<number>
+  graph?(kind: KnowledgeKind, kb: string, center: string, depth: number): Promise<WikiGraph>
+  gallery?(kind: KnowledgeKind, kb: string, query: GalleryQuery): Promise<{ total: number; images: {
+    id: string; document: string; url: string; enabled: boolean; caption: string; ocr: string; page?: number
+  }[] }>
+  image?(kind: KnowledgeKind, kb: string, handle: string): Promise<{ body: Buffer; mime: string }>
   stats?(kind: KnowledgeKind): Promise<Map<string, LibraryStats>>
   move?(kind: KnowledgeKind, kb: string, id: string, folder: string): Promise<void>
   models?(): Promise<{ embedding: boolean; generation: boolean }>
@@ -81,7 +101,8 @@ export interface KnowledgeUpstream {
   publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<string | void>
   reparse?(kind: KnowledgeKind, kb: string, id: string): Promise<void>
   importWeb?(kind: KnowledgeKind, kb: string, url: string): Promise<string>
-  wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[]; type?: string; links?: string[] }[]; total: number }>
+  wikiAction?(kind: KnowledgeKind, kb: string, cmd: WikiAction, recheck: () => void): Promise<WikiResult>
+  wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[]; folder?: string; version?: number; type?: string; links?: string[] }[]; total: number }>
 
   /**
    * 上游的规范 origin（小写主机、省略默认端口、不带路径与末尾斜杠，如 `https://kb.example.internal`）。
@@ -126,10 +147,11 @@ export const WEKNORA_ENV_KEYS = {
   sharedEmbeddingModelId: "SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID",
 } as const
 
-export type UpstreamErrorCode = "knowledge_unavailable" | "duplicate_file" | "creation_rejected"
+export type UpstreamErrorCode = "knowledge_unavailable" | "duplicate_file" | "creation_rejected" | "wiki_conflict"
 
 const UPSTREAM_ERROR_MESSAGES: Readonly<Record<UpstreamErrorCode, string>> = {
   knowledge_unavailable: "知识库上游暂不可用",
+  wiki_conflict: "Wiki 页面版本、名称或目录已变化",
   duplicate_file: "字节与扩展名都相同的文件已在该知识库中",
   creation_rejected: "上游拒绝了创建知识库",
 }
@@ -325,6 +347,19 @@ function documentStatus(value: string): DocumentStatus {
 }
 
 /** 单个文档：必须属于请求的知识库。file_name 为空时（非文件类条目）退回 title。 */
+function malformed(): never { throw new UpstreamError("knowledge_unavailable") }
+
+export function validWikiSlug(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.length <= 255 && !CONTROL_CHAR.test(value)
+    && value.split("/").every(part => !!part && part !== "." && part !== ".." && !/[\\%]/.test(part))
+}
+
+function projectTag(row: unknown, kb: string): UpstreamTag {
+  if (!isRecord(row) || row.knowledge_base_id !== kb || typeof row.id !== "string" || !ID_TOKEN.test(row.id)
+    || typeof row.name !== "string" || !row.name.trim() || row.name.length > 256 || CONTROL_CHAR.test(row.name)) return malformed()
+  return { id: row.id, name: row.name }
+}
+
 function projectDocument(value: unknown, kbId: string): UpstreamDocument | null {
   if (!isRecord(value)) return null
   const { id, file_name: fileName, title, file_size: size, parse_status: parseStatus, knowledge_base_id: owner } = value
@@ -339,7 +374,9 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const folder = value.folder_path
   if (folder !== undefined && (typeof folder !== "string" || folder.length > 1024 || CONTROL_CHAR.test(folder))) return null
   const updated = typeof value.updated_at === "string" ? Date.parse(value.updated_at) : NaN
-  return { id, name, size, ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
+  const tags = value.tags ?? []
+  if (!Array.isArray(tags) || tags.length > 500) return null
+  return { id, name, size, ...(tags.length ? { tags: tags.map(tag => projectTag(tag, kbId)) } : {}), ...(Number.isFinite(updated) ? { updated: new Date(updated).toISOString() } : {}),
     ...(web ? { web } : {}), ...(summary ? { summary } : {}), enabled: value.enable_status === "enabled", ...(folder ? { folder } : {}), ...(value.type === "manual" ? { manual: true } : {}), status: documentStatus(parseStatus) }
 }
 
@@ -419,8 +456,8 @@ function projectWorkspace(value: unknown): string | null {
   return String(tenantId)
 }
 
-/** multipart 请求体：file 字段带文件名与原始字节；enable_multimodel=false 让上传固定不走多模态（不依赖知识库默认）。 */
-function buildMultipart(filename: string, content: Buffer, folder = ""): { body: Buffer; contentType: string } {
+/** 启用视觉模型后继承各库的解析设置，避免把禁用图片解析的覆盖值写入文件。 */
+function buildMultipart(filename: string, content: Buffer, folder: string | undefined, inheritVision: boolean): { body: Buffer; contentType: string } {
   if (folder && (Array.from(folder).length > 240 || /[\\:*?"<>|\p{Cc}\p{Cf}]/u.test(folder)
     || folder.split("/").some(part => !part || part.trim() !== part || part === "." || part === ".."))) {
     throw new TypeError("invalid upload folder")
@@ -430,9 +467,8 @@ function buildMultipart(filename: string, content: Buffer, folder = ""): { body:
     + `content-disposition: form-data; name="file"; filename="${filename}"\r\n`
     + `content-type: application/octet-stream\r\n\r\n`
   const relative = folder ? `\r\n--${boundary}\r\ncontent-disposition: form-data; name="fileName"\r\n\r\n${folder}/${filename}` : ""
-  const tail = relative + `\r\n--${boundary}\r\n`
-    + `content-disposition: form-data; name="enable_multimodel"\r\n\r\nfalse\r\n`
-    + `--${boundary}--\r\n`
+  const vision = inheritVision ? "" : `\r\n--${boundary}\r\ncontent-disposition: form-data; name="enable_multimodel"\r\n\r\nfalse`
+  const tail = relative + vision + `\r\n--${boundary}--\r\n`
   return {
     body: Buffer.concat([Buffer.from(head, "utf8"), content, Buffer.from(tail, "utf8")]),
     contentType: `multipart/form-data; boundary=${boundary}`,
@@ -521,7 +557,7 @@ class WeKnoraClient implements KnowledgeUpstream {
   private readonly scopes: Record<KnowledgeKind, Scope>
   private readonly timeouts: { requestMs: number; downloadMs: number }
 
-  constructor(readonly unified: boolean, private readonly summary: string, origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
+  constructor(readonly unified: boolean, private readonly summary: string, private readonly vision: string, private readonly questions: boolean, private readonly granularity: string, origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
     this.origin = origin
     this.workspaceOrigin = origin.canonical
     this.scopes = scopes
@@ -576,6 +612,8 @@ class WeKnoraClient implements KnowledgeUpstream {
       if (!isRecord(item) || typeof item.id !== "string" || !isCount(item.knowledge_count)
         || typeof item.updated_at !== "string" || !Number.isFinite(Date.parse(item.updated_at))) continue
       stats.set(item.id, {
+        ...(isRecord(item.indexing_strategy) && typeof item.indexing_strategy.wiki_enabled === "boolean"
+          ? { wikiEnabled: item.indexing_strategy.wiki_enabled } : {}),
         count: item.knowledge_count, updated: new Date(item.updated_at).toISOString(),
         embeddingBound: item.embedding_model_id === this.scope(kind).embeddingModelId,
         generationBound: !!this.summary && item.summary_model_id === this.summary,
@@ -643,6 +681,157 @@ class WeKnoraClient implements KnowledgeUpstream {
     return (result as { data: { id: string } }).data.id
   }
 
+  async tags(kind: KnowledgeKind, kb: string) {
+    const tags: UpstreamTag[] = []
+    const seen = new Set<string>()
+    for (let page = 1; page <= 10; page++) {
+      const { success, data } = await this.request(kind, { method: "GET",
+        path: "/api/v1/knowledge-bases/" + requireId(kb) + "/tags?page_size=50&page=" + page })
+      if (success !== true || !isRecord(data) || !isCount(data.total) || data.total > 500) return malformed()
+      const rows = data.total === 0 && data.data === null ? [] : data.data
+      if (!Array.isArray(rows) || rows.length > 50) return malformed()
+      for (const row of rows) {
+        const tag = projectTag(row, kb)
+        if (seen.has(tag.id) || !isCount(row.knowledge_count) || !isCount(row.chunk_count)) return malformed()
+        seen.add(tag.id)
+        tags.push({ ...tag, used: row.knowledge_count > 0 || row.chunk_count > 0 })
+      }
+      if (tags.length === data.total) return tags
+      if (!rows.length || tags.length > data.total) return malformed()
+    }
+    return malformed()
+  }
+
+  async changeTag(kind: KnowledgeKind, kb: string, id: string | undefined, name: string | undefined) {
+    // Never use force=true: on a document KB that also deletes associated knowledge.
+    const { success, data } = await this.request(kind, {
+      method: !id ? "POST" : name ? "PUT" : "DELETE",
+      path: "/api/v1/knowledge-bases/" + requireId(kb) + "/tags" + (id ? "/" + requireId(id) : ""),
+      json: name ? JSON.stringify({ name }) : undefined,
+    })
+    if (success !== true) return malformed()
+    if (!name) return
+    const tag = projectTag(data, kb)
+    if (id && tag.id !== id) return malformed()
+    return tag
+  }
+
+  async assignTags(kind: KnowledgeKind, updates: Record<string, string[]>) {
+    const result = await this.request(kind, { method: "PUT", path: "/api/v1/knowledge/tags", json: JSON.stringify({ updates }) })
+    if (result.success !== true) return malformed()
+  }
+
+  async renameFolder(kind: KnowledgeKind, kb: string, from: string, to: string) {
+    const { success, data } = await this.request(kind, { method: "PUT",
+      path: "/api/v1/knowledge-bases/" + requireId(kb) + "/knowledge/folders", json: JSON.stringify({ from, to }) })
+    if (success !== true || !isRecord(data) || !isCount(data.moved_count)) return malformed()
+    return data.moved_count
+  }
+
+  async graph(kind: KnowledgeKind, kb: string, center: string, depth: number) {
+    const params = new URLSearchParams({ mode: center ? "ego" : "overview", limit: "500" })
+    if (center) { params.set("center", center); params.set("depth", String(depth)) }
+    const result = await this.request(kind, { method: "GET",
+      path: "/api/v1/knowledgebase/" + requireId(kb) + "/wiki/graph?" + params })
+    const graph = isRecord(result.data) ? result.data : result
+    const rows = graph.nodes === null ? [] : graph.nodes
+    const links = graph.edges === null ? [] : graph.edges
+    if (!Array.isArray(rows) || rows.length > 500 || !Array.isArray(links) || !isRecord(graph.meta)
+      || !isCount(graph.meta.total) || result.success === false) return malformed()
+    const slugs = new Set<string>()
+    const nodes = rows.map(row => {
+      if (!isRecord(row) || !validWikiSlug(row.slug) || slugs.has(row.slug) || typeof row.title !== "string"
+        || typeof row.page_type !== "string" || !isCount(row.link_count)) return malformed()
+      slugs.add(row.slug)
+      return { slug: row.slug, title: row.title, type: row.page_type, count: row.link_count }
+    })
+    const edges = links.map(edge => {
+      if (!isRecord(edge) || typeof edge.source !== "string" || typeof edge.target !== "string"
+        || !slugs.has(edge.source) || !slugs.has(edge.target)) return malformed()
+      return { source: edge.source, target: edge.target }
+    })
+    // v0.9.1 computes the graph over all non-archived pages, including drafts.
+    // Keep the platform's published-only reader boundary for titles and links.
+    const drafts = new Set<string>()
+    if (nodes.length) {
+      for (let page = 1; ; page++) {
+        const list = await this.request(kind, { method: "GET",
+          path: "/api/v1/knowledgebase/" + requireId(kb) + "/wiki/pages?status=draft&page_size=50&page=" + page })
+        if (!isCount(list.total) || list.total > 500 || !(Array.isArray(list.pages) || (!list.total && list.pages === null))) return malformed()
+        if (!list.pages) break
+        for (const item of list.pages ?? []) {
+          if (!isRecord(item) || item.knowledge_base_id !== kb || item.status !== "draft" || !validWikiSlug(item.slug)) return malformed()
+          drafts.add(item.slug)
+        }
+        if (drafts.size === list.total) break
+        if (page >= 10 || !list.pages.length || drafts.size > list.total) return malformed()
+      }
+    }
+    if (drafts.size) {
+      const visible = nodes.filter(n => !drafts.has(n.slug))
+      const relations = edges.filter(e => !drafts.has(e.source) && !drafts.has(e.target))
+      const adjacent = new Map(visible.map(n => [n.slug, new Set<string>()]))
+      for (const e of relations) {
+        adjacent.get(e.source)!.add(e.target)
+        adjacent.get(e.target)!.add(e.source)
+      }
+      return { nodes: visible.map(n => ({ ...n, count: adjacent.get(n.slug)!.size })), edges: relations,
+        total: Math.max(visible.length, graph.meta.total - drafts.size), truncated: graph.meta.truncated === true }
+    }
+    return { nodes, edges, total: graph.meta.total, truncated: graph.meta.truncated === true }
+  }
+
+  async gallery(kind: KnowledgeKind, kb: string, query: GalleryQuery) {
+    const { success, data, total } = await this.request(kind, { method: "POST",
+      path: "/api/v1/knowledge-bases/" + requireId(kb) + "/images",
+      json: JSON.stringify({ page: query.page, page_size: 24, keyword: query.keyword,
+        knowledge_ids: query.document ? [requireId(query.document)] : undefined,
+        sort_by: query.sort === "page" ? "builtin:page" : "builtin:created_at",
+        sort_order: query.order, is_enabled: query.enabled }) })
+    const rows = total === 0 && data === null ? [] : data
+    if (success !== true || !Array.isArray(rows) || rows.length > 24 || !isCount(total)) return malformed()
+    const images = rows.map(row => {
+      if (!isRecord(row) || typeof row.id !== "string" || !row.id || typeof row.knowledge_id !== "string"
+        || !ID_TOKEN.test(row.knowledge_id) || typeof row.url !== "string" || typeof row.is_enabled !== "boolean"
+        || (query.document && row.knowledge_id !== query.document)) return malformed()
+      return { id: row.id, document: row.knowledge_id, url: row.url, enabled: row.is_enabled,
+        caption: typeof row.caption === "string" ? row.caption.slice(0, 4000) : "",
+        ocr: typeof row.ocr_text === "string" ? row.ocr_text.slice(0, 12000) : "",
+        page: isRecord(row.attrs) && isCount(row.attrs["source.page"]) ? row.attrs["source.page"] : undefined }
+    })
+    return { images, total }
+  }
+
+  async image(kind: KnowledgeKind, kb: string, handle: string) {
+    if (handle.length > 4096 || !/^(?:storage:\/\/[\w-]+\/)?(?:resource|local|minio|cos|tos|s3|oss|ks3|obs):\/\/\S+$/i.test(handle)) return malformed()
+    const response = await this.transmit(this.scope(kind).apiKey, { method: "GET",
+      path: "/api/v1/knowledge-bases/" + requireId(kb) + "/files?" + new URLSearchParams({ file_path: handle }),
+      maxBytes: WEKNORA_MAX_DOWNLOAD_BYTES, timeoutMs: this.timeouts.downloadMs, accept: "image/*" })
+    const { body } = response
+    if (response.status !== 200 || body.length < 12) return malformed()
+    const mime = body.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ? "image/png"
+      : body.subarray(0, 3).toString("hex") === "ffd8ff" ? "image/jpeg"
+      : body.toString("latin1", 0, 4) === "RIFF" && body.toString("latin1", 8, 12) === "WEBP" ? "image/webp"
+      : /^GIF8[79]a/.test(body.toString("latin1", 0, 6)) ? "image/gif" : ""
+    if (!mime) return malformed()
+    return { body, mime }
+  }
+
+  async wikiAction(kind: KnowledgeKind, kb: string, cmd: WikiAction, recheck: () => void) {
+    const root = "/api/v1/knowledgebase/" + requireId(kb) + "/wiki/"
+    const conflict = (): never => { throw new UpstreamError("wiki_conflict") }
+    return runWiki(kb, cmd, async (method, path, payload) => {
+      recheck()
+      const response = await this.transmit(this.scope(kind).apiKey, { method, path: root + path, json: JSON.stringify(payload) })
+      recheck()
+      if (response.status === 409 || response.status === 404) return conflict()
+      if (method === "DELETE" && response.status === 204) return {}
+      const result = parseJsonBody(response.body)
+      if (!isSuccess(response.status) || !isRecord(result)) return malformed()
+      return result
+    }, malformed, conflict)
+  }
+
   async wiki(kind: KnowledgeKind, kb: string, page: number, slug?: string) {
     const path = "/api/v1/knowledgebase/" + requireId(kb) + "/wiki/pages"
     const result = await this.request(kind, { method: "GET", path: path + (slug
@@ -653,14 +842,14 @@ class WeKnoraClient implements KnowledgeUpstream {
     if (!Array.isArray(items) || !isCount(total) || items.length > 30) throw new UpstreamError("knowledge_unavailable")
     const pages = items.map(item => {
       if (!isRecord(item) || item.knowledge_base_id !== kb || item.status !== "published"
-        || typeof item.title !== "string" || typeof item.slug !== "string"
+        || typeof item.title !== "string" || !validWikiSlug(item.slug)
         || (slug && (item.slug !== slug || typeof item.content !== "string"))) throw new UpstreamError("knowledge_unavailable")
       const sources = slug && Array.isArray(item.source_refs)
         ? item.source_refs.flatMap(ref => typeof ref === "string" ? [ref.split("|")[0]!.trim()] : []) : []
       const links = slug && Array.isArray(item.in_links)
         ? item.in_links.filter((s): s is string => typeof s === "string" && s.length <= 255) : []
       const type = typeof item.page_type === "string" ? item.page_type : "page"
-      return { slug: item.slug, title: item.title, type, links, content: slug ? String(item.content) : "", sources }
+      return { slug: item.slug, title: item.title, type, links, folder: pageFolder(item), version: isCount(item.version) ? item.version : 0, content: slug ? String(item.content) : "", sources }
     })
     return { pages, total }
   }
@@ -672,10 +861,12 @@ class WeKnoraClient implements KnowledgeUpstream {
       method: "POST",
       path: "/api/v1/knowledge-bases",
       json: JSON.stringify({ name: title, type: "document", embedding_model_id: scope.embeddingModelId,
+        ...(this.vision ? { vlm_config: { enabled: true, model_id: this.vision } } : {}),
         ...(this.summary && (kind === "private" || this.unified) ? {
           summary_model_id: this.summary,
           indexing_strategy: { vector_enabled: true, keyword_enabled: true, wiki_enabled: true, graph_enabled: false },
-          wiki_config: { auto_generate: true, extraction_granularity: "exhaustive", synthesis_model_id: this.summary },
+          ...(this.questions ? { question_generation_config: { enabled: true, question_count: 1 } } : {}),
+          wiki_config: { auto_generate: true, extraction_granularity: this.granularity, synthesis_model_id: this.summary },
         } : {}),
       }),
     })
@@ -708,7 +899,7 @@ class WeKnoraClient implements KnowledgeUpstream {
     const response = await this.transmit(scope.apiKey, {
       method: "POST",
       path: `/api/v1/knowledge-bases/${kb}/knowledge/file`,
-      multipart: buildMultipart(name, content, folder),
+      multipart: buildMultipart(name, content, folder, !!this.vision),
     })
     if (response.status === 409) {
       if (isDuplicateRejection(parseJsonBody(response.body))) throw new UpstreamError("duplicate_file")
@@ -800,7 +991,10 @@ export function createWeKnoraUpstream(
   if (unified) scopes.shared = personal
   if (!unified && (personal.apiKey === "" || shared.apiKey === "" || personal.apiKey === shared.apiKey)) return null
   if (!personal.apiKey || !personal.embeddingModelId || !scopes.shared.embeddingModelId) return null
-  return new WeKnoraClient(unified, summary, origin, scopes, {
+  const vision = unified ? parseModelId(source.SMBOT_WEKNORA_VLM_MODEL_ID) : ""
+  const level = source.SMBOT_WEKNORA_WIKI_GRANULARITY
+  const granularity = level === "standard" || level === "focused" ? level : "exhaustive"
+  return new WeKnoraClient(unified, summary, vision, source.SMBOT_WEKNORA_GENERATE_QUESTIONS === "1", granularity, origin, scopes, {
     requestMs: timeoutFrom(settings.requestTimeoutMs, REQUEST_TIMEOUT_MS),
     downloadMs: timeoutFrom(settings.downloadTimeoutMs, DOWNLOAD_TIMEOUT_MS),
   })

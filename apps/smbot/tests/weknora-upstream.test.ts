@@ -463,6 +463,83 @@ describe("作用域与请求头", () => {
     }
   })
 
+  it("enables the BM25 compatibility option and focused extraction only when requested", async () => {
+    const fake = await startFake()
+    for (const enabled of [true, false]) {
+      const up = createWeKnoraUpstream({
+        SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
+        SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_MODEL, SMBOT_WEKNORA_SUMMARY_MODEL_ID: "synthetic-generation",
+        SMBOT_WEKNORA_GENERATE_QUESTIONS: enabled ? "1" : "0",
+        SMBOT_WEKNORA_WIKI_GRANULARITY: enabled ? "focused" : "unexpected",
+      }, "isolated")!
+      await up.createLibrary("private", "Synthetic")
+      const payload = JSON.parse(fake.seen.at(-1)!.body.toString())
+      expect(payload.question_generation_config).toEqual(enabled ? { enabled: true, question_count: 1 } : undefined)
+      expect(payload.wiki_config.extraction_granularity).toBe(enabled ? "focused" : "exhaustive")
+    }
+  })
+
+  it("guards wiki writes with the current published version and rejects foreign folders", async () => {
+    const page = { slug: "concept/demo", title: "Demo", version: 2, content: "v2", status: "published", knowledge_base_id: uid(1) }
+    const fake = await startFake(undefined, (req, res) => {
+      if (req.path.includes("folders")) return sendJson(res, 200, { parent_id: "", folders: [
+        { id: uid(2), knowledge_base_id: uid(3), name: "Other", path: "Other", parent_id: "", has_children: false },
+      ] })
+      sendJson(res, 200, req.method === "PUT" ? { ...page, version: 3, content: "v3" } : page)
+    })
+    const up = client(fake)
+    const update = (version: number) => up.wikiAction!("private", uid(1),
+      { action: "edit", slug: page.slug, version, title: "Demo", content: "v3" }, () => {})
+    await expectCode(update(1), "wiki_conflict")
+    expect(fake.seen.every(req => req.method === "GET")).toBe(true)
+    await update(2)
+    expect(JSON.parse(fake.seen.at(-1)!.body.toString())).toEqual({ title: "Demo", version: 2, content: "v3" })
+    await expectCode(up.wikiAction!("private", uid(1), { action: "folders" }, () => {}), "knowledge_unavailable")
+  })
+
+  it("checks the wiki grant before sending edits and never returns draft revision content", async () => {
+    const page = { slug: "concept/demo", title: "Demo", version: 2, content: "v2", status: "published", knowledge_base_id: uid(1) }
+    const fake = await startFake(undefined, (req, res) => sendJson(res, 200, req.path.includes("revisions/")
+      ? { total: 1, current_version: 2, revisions: [{ ...page, version: 1, status: "draft", edited_at: "2026-01-01" }] } : page))
+    const up = client(fake)
+    let checks = 0
+    const check = () => { if (++checks === 3) throw new Error("revoked") }
+    await expect(up.wikiAction!("private", uid(1), { action: "edit", slug: page.slug, title: "Hello", content: "v3", version: 2 }, check))
+      .rejects.toThrow("revoked")
+    await expectCode(up.wikiAction!("private", uid(1), { action: "history", slug: page.slug, page: 1, target: 1 }, () => {}), "knowledge_unavailable")
+    expect(fake.seen.every(req => req.method === "GET")).toBe(true)
+  })
+
+  it("新库只在统一工作区显式配置视觉模型时启动图片解析", async () => {
+    const fake = await startFake()
+    for (const model of [undefined, "invalid id", "synthetic-vision"]) {
+      const upstream = createWeKnoraUpstream({
+        SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
+        SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_MODEL, SMBOT_WEKNORA_VLM_MODEL_ID: model,
+      }, "isolated")!
+      await upstream.createLibrary("private", "SMBot-1")
+      expect(JSON.parse(fake.seen.at(-1)!.body.toString()).vlm_config)
+        .toEqual(model === "synthetic-vision" ? { enabled: true, model_id: model } : undefined)
+      await upstream.uploadDocument("private", uid(5), "报告.pdf", Buffer.from("%PDF-1.4 " + model))
+      const sent = fake.seen.at(-1)!
+      const names = parseMultipart(sent.body, sent.headers["content-type"]).map(p => p.name)
+      expect(names).toEqual(model === "synthetic-vision" ? ["file"] : ["file", "enable_multimodel"])
+    }
+  })
+
+  it("画廊按原文页码排序并保留来源、启用状态与图片页码", async () => {
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, total: 1, data: [
+      { id: "chunk#0", knowledge_id: uid(2), url: "local://image.png", is_enabled: true, attrs: { "source.page": 3 } },
+    ] }))
+    const page = await client(fake).gallery!("private", uid(1), {
+      keyword: "", document: uid(2), page: 1, order: "asc", sort: "page", enabled: true,
+    })
+    expect(JSON.parse(fake.seen.at(-1)!.body.toString())).toMatchObject({
+      page_size: 24, knowledge_ids: [uid(2)], sort_order: "asc", sort_by: "builtin:page", is_enabled: true,
+    })
+    expect(page.images[0]).toMatchObject({ document: uid(2), enabled: true, page: 3 })
+  })
+
   it("网页导入拒绝越库回执，文件目录通过单独的表单字段传输", async () => {
     const fake = await startFake(undefined, (req, res) => {
       sendJson(res, 200, { success: true, data: knowledge(3, req.path.endsWith("/url") ? uid(2) : uid(1)) })
@@ -1249,4 +1326,53 @@ describe("HTTPS 传输", () => {
       tls.dispose()
     }
   })
+})
+
+describe("WeKnora member detail contracts", () => {
+  it("binds tags to the requested KB, uses nested pagination and never force deletes", async () => {
+    const tag = { id: uid(5), knowledge_base_id: uid(1), name: "产品", knowledge_count: 0, chunk_count: 0 }
+    const fake = await startFake(undefined, (req, res) => {
+      sendJson(res, 200, { success: true, data: req.method === "GET" ? { total: 1, data: [tag] } : tag })
+    })
+    const up = client(fake)
+    expect(await up.tags!("private", uid(1))).toEqual([{ id: tag.id, name: tag.name, used: false }])
+    await up.changeTag!("private", uid(1), tag.id)
+    const call = fake.seen.at(-1)!
+    expect(call.method).toBe("DELETE")
+    expect(call.path).toBe("/api/v1/knowledge-bases/" + uid(1) + "/tags/" + tag.id)
+    expect(call.query.has("force")).toBe(false)
+    await expectCode(up.tags!("private", uid(2)), "knowledge_unavailable")
+    await up.assignTags!("private", { [uid(3)]: [] })
+    expect(JSON.parse(fake.seen.at(-1)!.body.toString())).toEqual({ updates: { [uid(3)]: [] } })
+  })
+
+  it("sends only storage handles to the KB proxy and rejects active content disguised as images", async () => {
+    const fake = await startFake(undefined, (_req, res) => {
+      res.writeHead(200, { "content-type": "image/png" })
+      res.end("<svg>invalid image</svg>")
+    })
+    const up = client(fake)
+    await expectCode(up.image!("shared", uid(4), "https://example.invalid/image"), "knowledge_unavailable")
+    expect(fake.seen).toHaveLength(0)
+    await expectCode(up.image!("shared", uid(4), "local://demo/image.png"), "knowledge_unavailable")
+    expect(fake.seen[0]!.path).toBe("/api/v1/knowledge-bases/" + uid(4) + "/files")
+    expect(fake.seen[0]!.query.get("file_path")).toBe("local://demo/image.png")
+    expect(fake.seen[0]!.headers["x-api-key"]).toBe(SHARED_KEY)
+  })
+})
+
+it("elides draft graph titles, edges and degree counts and validates the draft scope", async () => {
+  const fake = await startFake(undefined, (req, res) => {
+    if (req.path.endsWith("/graph")) {
+      sendJson(res, 200, { nodes: ["published", "draft"].map(slug => ({ title: slug, slug, page_type: "concept", link_count: 1 })),
+        edges: [{ source: "published", target: "draft" }], meta: { total: 2, truncated: false } })
+    } else sendJson(res, 200, { pages: [{ knowledge_base_id: uid(1), status: "draft", slug: "draft" }], total: 1 })
+  })
+  const up = client(fake)
+  expect(await up.graph!("private", uid(1), "concept/页面", 2)).toEqual({
+    nodes: [{ title: "published", slug: "published", type: "concept", count: 0 }], total: 1, truncated: false, edges: [],
+  })
+  expect(fake.seen[0]!.query.get("center")).toBe("concept/页面")
+  expect(fake.seen[1]!.query.get("status")).toBe("draft")
+  await expectCode(up.graph!("private", uid(2), "", 1), "knowledge_unavailable")
 })

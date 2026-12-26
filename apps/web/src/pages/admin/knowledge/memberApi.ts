@@ -20,6 +20,7 @@ export interface KnowledgeLibrary {
   count?: number
   updated?: string
   sharedCount?: number
+  wikiEnabled?: boolean
   canManage: boolean
 }
 
@@ -41,7 +42,11 @@ export interface KnowledgeLibrariesResult {
 export type KnowledgeDocumentStatus =
   | 'pending' | 'processing' | 'finalizing' | 'completed' | 'failed' | 'cancelled' | 'deleting' | 'unknown'
 
+export type KnowledgeTag = { id: string; name: string; used?: boolean }
+
 export interface KnowledgeDocument {
+  tags?: KnowledgeTag[]
+  tagRevision?: string
   id: string
   name: string
   folder?: string
@@ -149,6 +154,7 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
     kind,
     // 缺省按只读处理：没有明确写 true 就不给上传、删除入口。
     ...(typeof value.count === "number" && typeof value.updated === "string" ? { count: value.count, updated: value.updated } : {}),
+    ...(typeof value.wikiEnabled === "boolean" ? { wikiEnabled: value.wikiEnabled } : {}),
     ...(typeof value.sharedCount === "number" ? { sharedCount: value.sharedCount } : {}),
     canManage: value.canManage === true,
   }
@@ -183,6 +189,9 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
     return [{
       id: item.id,
       name: item.name,
+      ...(typeof item.tagRevision === 'string' ? { tagRevision: item.tagRevision } : {}),
+      ...(Array.isArray(item.tags) ? { tags: item.tags.flatMap(tag =>
+        isRecord(tag) && typeof tag.id === 'string' && typeof tag.name === 'string' ? [{ id: tag.id, name: tag.name }] : []) } : {}),
       ...(typeof item.folder === "string" ? { folder: item.folder } : {}),
       ...(item.searchable === true ? { searchable: true } : {}),
       ...(typeof item.summary === "string" && item.summary ? { summary: item.summary } : {}),
@@ -316,4 +325,17 @@ export function downloadFilename(disposition: string | null | undefined, fallbac
 
 export async function knowledgeRequest<T>(path: string, method: SendOptions['method'] = 'GET', json?: unknown, signal?: AbortSignal): Promise<T> {
   return expectOk(await send(path, { method, json, signal })) as T
+}
+
+export async function galleryImage(path: string, query: object, signal: AbortSignal) {
+  const response = await fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'image/*' }, body: JSON.stringify(query) })
+  if (response.status === 401) notifyUnauthorized()
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new KnowledgeApiError(error?.code ?? 'bad_response', response.status)
+  }
+  const blob = await response.blob()
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(blob.type)) throw new KnowledgeApiError('bad_response', response.status)
+  return blob
 }

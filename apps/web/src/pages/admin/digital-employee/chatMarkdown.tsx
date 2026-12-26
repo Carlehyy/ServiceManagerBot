@@ -111,21 +111,27 @@ export function parseChatBlocks(text: string): Block[] {
   return blocks
 }
 
+type WikiLink = (slug: string, alias?: string) => ReactNode
 const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^)\s]+\))|(https?:\/\/[^\s<>()\[`]+)/g
 
+const WITH_WIKI = new RegExp(String.raw`\[\[[^\]\n]+\]\]|${INLINE.source}`, 'g')
+
 /** 行内标记。链接只放行 http、https 和 mailto，其余协议按普通文字显示。 */
-export function renderChatInline(text: string, keyPrefix = 'inline'): ReactNode[] {
+export function renderChatInline(text: string, keyPrefix = 'inline', wikiLink?: WikiLink): ReactNode[] {
   const nodes: ReactNode[] = []
   let cursor = 0
   let index = 0
   // matchAll 每次独立遍历：粗体内部还会递归调用本函数，共用一个带状态的正则会让外层反复命中同一段。
-  for (const match of text.matchAll(INLINE)) {
+  for (const match of text.matchAll(wikiLink ? WITH_WIKI : INLINE)) {
     if (match.index > cursor) nodes.push(text.slice(cursor, match.index))
     const token = match[0]
     const key = `${keyPrefix}-${index}`
     index += 1
-    if (token.startsWith('`')) nodes.push(<code key={key} className="bg-muted px-1 py-0.5 font-mono text-xs">{token.slice(1, -1)}</code>)
-    else if (token.startsWith('**')) nodes.push(<strong key={key} className="font-semibold">{renderChatInline(token.slice(2, -2), key)}</strong>)
+    if (wikiLink && token.startsWith('[[')) {
+      const [id, alias] = token.slice(2, -2).split('|', 2)
+      nodes.push(<span key={key}>{wikiLink(id!.trim(), alias?.trim())}</span>)
+    } else if (token.startsWith('`')) nodes.push(<code key={key} className="bg-muted px-1 py-0.5 font-mono text-xs">{token.slice(1, -1)}</code>)
+    else if (token.startsWith('**')) nodes.push(<strong key={key} className="font-semibold">{renderChatInline(token.slice(2, -2), key, wikiLink)}</strong>)
     else if (token.startsWith('*')) nodes.push(<em key={key}>{token.slice(1, -1)}</em>)
     else {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token)
@@ -139,8 +145,8 @@ export function renderChatInline(text: string, keyPrefix = 'inline'): ReactNode[
 }
 
 /** 段落里的单个换行显示为换行，空行才分段，与常见聊天工具一致。 */
-function paragraphNodes(text: string, key: string): ReactNode[] {
-  return text.split('\n').flatMap((line, index) => (index === 0 ? renderChatInline(line, `${key}-${index}`) : [<br key={`${key}-br-${index}`} />, ...renderChatInline(line, `${key}-${index}`)]))
+function paragraphNodes(text: string, key: string, wikiLink?: WikiLink): ReactNode[] {
+  return text.split('\n').flatMap((line, index) => (index === 0 ? renderChatInline(line, `${key}-${index}`, wikiLink) : [<br key={`${key}-br-${index}`} />, ...renderChatInline(line, `${key}-${index}`, wikiLink)]))
 }
 
 function copyText(text: string, label: string) {
@@ -149,21 +155,21 @@ function copyText(text: string, label: string) {
   writer(text).then(() => toast(label), () => toast('复制失败，请手动选择文字'))
 }
 
-function renderBlock(block: Block, key: string): ReactNode {
+function renderBlock(block: Block, key: string, wikiLink?: WikiLink): ReactNode {
   switch (block.type) {
     case 'heading': {
       const level = Math.min(block.level, 3)
       const className = level <= 2 ? 'pt-1 text-base font-semibold tracking-tight' : 'pt-1 text-sm font-semibold tracking-tight'
-      return <h3 key={key} className={className}>{renderChatInline(block.text, key)}</h3>
+      return <h3 key={key} className={className}>{renderChatInline(block.text, key, wikiLink)}</h3>
     }
     case 'list': {
       const List = block.ordered ? 'ol' : 'ul'
       return <List key={key} className={`flex flex-col gap-1 pl-5 ${block.ordered ? 'list-decimal' : 'list-disc'}`}>
-        {block.items.map((item, index) => <li key={`${key}-${index}`}>{paragraphNodes(item, `${key}-${index}`)}</li>)}
+        {block.items.map((item, index) => <li key={`${key}-${index}`}>{paragraphNodes(item, `${key}-${index}`, wikiLink)}</li>)}
       </List>
     }
     case 'quote':
-      return <blockquote key={key} className="border-l-2 border-border pl-3 text-muted-foreground">{paragraphNodes(block.text, key)}</blockquote>
+      return <blockquote key={key} className="border-l-2 border-border pl-3 text-muted-foreground">{paragraphNodes(block.text, key, wikiLink)}</blockquote>
     case 'code':
       return <Card key={key} size="sm" className="min-w-0 max-w-full">
         <CardHeader>
@@ -179,21 +185,21 @@ function renderBlock(block: Block, key: string): ReactNode {
     case 'table':
       return <div key={key} className="max-w-full overflow-x-auto">
         <Table>
-          <TableHeader><TableRow>{block.head.map((cell, index) => <TableHead key={index}>{renderChatInline(cell, `${key}-h-${index}`)}</TableHead>)}</TableRow></TableHeader>
+          <TableHeader><TableRow>{block.head.map((cell, index) => <TableHead key={index}>{renderChatInline(cell, `${key}-h-${index}`, wikiLink)}</TableHead>)}</TableRow></TableHeader>
           <TableBody>
-            {block.rows.map((row, rowIndex) => <TableRow key={rowIndex}>{row.map((cell, cellIndex) => <TableCell key={cellIndex}>{renderChatInline(cell, `${key}-r-${rowIndex}-${cellIndex}`)}</TableCell>)}</TableRow>)}
+            {block.rows.map((row, rowIndex) => <TableRow key={rowIndex}>{row.map((cell, cellIndex) => <TableCell key={cellIndex}>{renderChatInline(cell, `${key}-r-${rowIndex}-${cellIndex}`, wikiLink)}</TableCell>)}</TableRow>)}
           </TableBody>
         </Table>
       </div>
     case 'rule':
       return <Separator key={key} />
     default:
-      return <p key={key} className="leading-6">{paragraphNodes(block.text, key)}</p>
+      return <p key={key} className="leading-6">{paragraphNodes(block.text, key, wikiLink)}</p>
   }
 }
 
 /** 助手回复正文。text 是到目前为止收到的全文，可以是不完整的 Markdown。 */
-export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text, wikiLink }: { text: string; wikiLink?: WikiLink }) {
   const blocks = parseChatBlocks(text)
-  return <div className="flex min-w-0 max-w-full flex-col gap-3">{blocks.map((block, index) => renderBlock(block, `block-${index}`))}</div>
+  return <div className="flex min-w-0 max-w-full flex-col gap-3">{blocks.map((block, index) => renderBlock(block, `block-${index}`, wikiLink))}</div>
 })

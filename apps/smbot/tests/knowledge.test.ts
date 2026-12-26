@@ -326,6 +326,27 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(imported).toEqual([url])
   })
 
+  it("waits for indexing before moving an article and rechecks its folder after waiting", async () => {
+    const { alice, req, upstream, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const root = K + "/libraries/" + id
+    const doc = { id: "doc", name: "手册", size: 4, content: Buffer.from("demo"), status: "finalizing" as const, manual: true, enabled: true }
+    upstream.docs.values().next().value!.push(doc)
+    const docId = (await req("GET", root + "/documents", alice.cookie)).json().documents[0].id
+    const list = vi.spyOn(upstream, "listDocuments")
+    const move = vi.fn(async () => {})
+    Object.assign(upstream, { move })
+    const request = () => req("PUT", root + "/documents/" + docId + "/folder", alice.cookie, { previous: "", folder: "交付" })
+    list.mockResolvedValueOnce([{ ...doc, status: "processing" }])
+      .mockResolvedValueOnce([{ ...doc, folder: "已由他人移动" }])
+    expect((await request()).json().code).toBe("revision_conflict")
+    expect(move).not.toHaveBeenCalled()
+    list.mockResolvedValueOnce([{ ...doc, status: "pending" }])
+    expect((await request()).statusCode).toBe(200)
+    expect(list).toHaveBeenCalledTimes(4)
+    expect(move).toHaveBeenCalledTimes(1)
+  })
+
   it("guards online edits and folder changes against concurrent changes, and restricts diagnostics", async () => {
     const { alice, bob, req, upstream, privateLibrary } = await setup()
     const id = await privateLibrary()
@@ -473,5 +494,94 @@ describe("knowledge governance on the platform session boundary", () => {
       host: headers.host, "x-forwarded-proto": headers["x-forwarded-proto"],
     })
     expect(rejected.json().code).toBe("secure_transport_required")
+  })
+})
+
+describe("member library detail", () => {
+  it("resolves only local document and tag handles, preserves other tags and rejects stale writes", async () => {
+    const { alice, bob, req, shared, upstream, upload } = await setup()
+    const { id } = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    const base = K + "/libraries/" + id
+    await upload(id, alice.cookie, "sample")
+    const doc = upstream.docs.values().next().value![0]!
+    const tags = [{ id: "tag-old", name: "原有", used: true }, { id: "tag-new", name: "新增", used: false }]
+    doc.tags = [tags[0]!]
+    doc.folder = "A/B"
+    const assigned = vi.fn(async () => { doc.tags = [...tags] })
+    const renamed = vi.fn(async () => 1)
+    const edit = vi.fn(async () => tags[1])
+    Object.assign(upstream, { tags: async () => tags, assignTags: assigned, renameFolder: renamed, changeTag: edit })
+    const list = (await req("GET", base + "/tags", bob.cookie)).json().tags
+    const d = (await req("GET", base + "/documents", alice.cookie)).json().documents[0]
+    expect(d.tags[0].id).toBe(list[0].id)
+    expect(JSON.stringify([d, list])).not.toContain("tag-old")
+    const payload = { documents: [{ id: d.id, revision: d.tagRevision }], tags: [list[1].id], mode: "add" }
+    const save = (who: string, patch = {}) => req("PUT", base + "/tags", who, { ...payload, ...patch })
+    expect((await save(bob.cookie)).statusCode).toBe(404)
+    expect((await save(alice.cookie, { tags: ["f".repeat(64)] })).statusCode).toBe(409)
+    expect((await save(alice.cookie, { tags: ["tag-new"] })).statusCode).toBe(404)
+    expect((await save(alice.cookie, { documents: [] })).statusCode).toBe(400)
+    expect((await save(alice.cookie)).statusCode).toBe(200)
+    expect(assigned).toHaveBeenCalledWith("shared", { [doc.id]: ["tag-old", "tag-new"] })
+    expect((await save(alice.cookie, { mode: "replace", tags: [] })).statusCode).toBe(409)
+    expect(assigned).toHaveBeenCalledTimes(1)
+    expect((await req("POST", base + "/tags", alice.cookie, { id: list[0].id, previous: "原有", name: "" })).statusCode).toBe(409)
+    expect(edit).not.toHaveBeenCalled()
+    const rename = (to: string, count = 1) => req("PUT", base + "/folders", alice.cookie, { from: "A/B", to, count })
+    expect((await rename("C/B")).statusCode).toBe(400)
+    expect((await rename("A/D", 2)).statusCode).toBe(409)
+    expect((await rename("A/D")).statusCode).toBe(200)
+    expect(renamed).toHaveBeenCalledTimes(1)
+  })
+
+  it("restricts wiki management and historical content to editors and validates the action", async () => {
+    const { alice, bob, req, shared, upstream } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    const run = (cookie: string, data: object) => req("POST", K + "/libraries/" + lib.id + "/wiki/manage", cookie, data)
+    const wikiAction = vi.fn(async () => ({}))
+    Object.assign(upstream, { wikiAction })
+    const cmd = { action: "edit", slug: "concept/demo", version: 1, title: "Title", content: "Line 1\nLine 2" }
+    expect((await run(bob.cookie, cmd)).statusCode).toBe(404)
+    expect((await run(bob.cookie, { action: "history", slug: cmd.slug, page: 1 })).statusCode).toBe(404)
+    for (const change of [{ version: 0 }, { slug: "../demo" }, { action: "unknown" }, { status: "draft" }])
+      expect((await run(alice.cookie, { ...cmd, ...change })).statusCode).toBe(400)
+    expect(wikiAction).not.toHaveBeenCalled()
+    expect((await run(alice.cookie, cmd)).statusCode).toBe(200)
+    expect((await run(bob.cookie, { action: "folders" })).statusCode).toBe(200)
+    expect(wikiAction).toHaveBeenCalledTimes(2)
+  })
+
+  it("rejects foreign image sources and discards image and graph responses after revocation", async () => {
+    const { alice, bob, admin, req, shared, upstream, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "data")
+    const base = K + "/libraries/" + lib.id
+    const doc = upstream.docs.values().next().value![0]!
+    const asset = { id: "image-private", document: "other", url: "local://hidden", caption: "图表", ocr: "", enabled: true }
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const image = vi.fn(async () => { await pending; return { body: Buffer.from("private"), mime: "image/png" } })
+    const graph = vi.fn(async () => { await pending; return { nodes: [], edges: [], total: 0 } })
+    Object.assign(upstream, { gallery: async () => ({ images: [asset], total: 1 }), image, graph })
+    const gallery = (extra = {}) => req("POST", base + "/gallery", bob.cookie, { page: 1, ...extra })
+    expect((await gallery()).statusCode).toBe(503)
+    expect((await gallery({ url: "https://example.invalid/" })).statusCode).toBe(400)
+    asset.document = doc.id
+    expect((await gallery({ sort: "unknown" })).statusCode).toBe(400)
+    const result = await gallery()
+    for (const sensitive of [doc.id, asset.id, asset.url]) expect(result.body).not.toContain(sensitive)
+    expect((await gallery({ image: "f".repeat(64) })).statusCode).toBe(409)
+    expect(image).not.toHaveBeenCalled()
+    expect((await req("POST", base + "/graph", bob.cookie, { center: "../other" })).statusCode).toBe(400)
+    expect((await req("POST", base + "/graph", bob.cookie, { depth: 9 })).statusCode).toBe(400)
+    const reads = Promise.all([gallery({ image: result.json().images[0].id }), req("POST", base + "/graph", bob.cookie, {})])
+    await vi.waitFor(() => { expect(image).toHaveBeenCalledOnce(); expect(graph).toHaveBeenCalledOnce() })
+    expect((await req("PUT", A + "/" + lib.id + "/grants", admin, { revision: lib.revision, grants: [] })).statusCode).toBe(200)
+    finish()
+    for (const response of await reads) {
+      expect(response.statusCode).toBe(404)
+      expect(response.body).not.toContain("private")
+    }
+    expect((await req("GET", base + "/tags", bob.cookie)).statusCode).toBe(404)
   })
 })

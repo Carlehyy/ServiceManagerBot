@@ -1,3 +1,6 @@
 # 统一换行：仓库与各平台的工作区都用 LF，避免代码在 macOS 与 Windows 之间搬运时出现整文件差异。
 # PowerShell 5.1 可以正常解析 LF 脚本；.ps1 的 UTF-8 BOM 由 .editorconfig 约束。
 * text=auto eol=lf
+
+# 统一补丁的上下文标记是一个空格，后面保留上游 Go 源码的制表符。
+deploy/cloud/knowledge/weknora-v0.9.1-bm25.patch whitespace=-space-before-tab

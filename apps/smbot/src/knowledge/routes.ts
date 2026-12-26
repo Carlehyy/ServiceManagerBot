@@ -1,3 +1,4 @@
+import type { WikiAction } from "./wiki.js"
 import { isUtf8 } from "node:buffer"
 import { unzipSync } from "fflate"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
@@ -6,7 +7,7 @@ import { recordAdminAudit } from "../admin/audit.js"
 import type { DataMode } from "../paths.js"
 import { KNOWLEDGE_ERRORS, KnowledgeError, knowledgeErrorCode, type KnowledgeActor, type KnowledgeErrorCode, type KnowledgeService } from "./service.js"
 import { isLocalId, isObject, limitedText, onlyKeys, positiveId, validGrants } from "./store.js"
-import { WEKNORA_MAX_DOWNLOAD_BYTES } from "./upstream.js"
+import { WEKNORA_MAX_DOWNLOAD_BYTES, validWikiSlug, type GalleryQuery } from "./upstream.js"
 
 const MEMBER_ROOT = "/api/knowledge"
 const ADMIN_LIBRARIES = "/api/admin/knowledge/libraries"
@@ -92,6 +93,40 @@ function folderPath(value: unknown) {
   if (!limitedText(value, 0, 240) || /[\\:*?"<>|\p{Cf}]/u.test(value)
     || (value && value.split("/").some(part => !part || part.trim() !== part || part === "." || part === ".."))) return invalid()
   return value
+}
+
+function wikiAction(value: unknown): WikiAction {
+  const { action, slug, version, title, content, type, page, target, name, from, parent } =
+    body(value, ["action", "slug", "version", "title", "content", "type", "page", "target", "name", "from", "parent"])
+  const path = (raw: unknown) => {
+    if (!limitedText(raw, 0, 1024) || raw.split("/").length > 12 || (raw && raw.split("/").some(p => !p || p === ".." || p === "."))) return invalid()
+    return raw
+  }
+  if (action === "stats" || action === "folders") return { action }
+  if (action === "removeFolder" && from) return { action, from: path(from) }
+  if (action === "folder" && limitedText(name, 1, 100) && name.trim() && !/[\\/]/.test(name) && ![".", ".."].includes(name.trim())) {
+    const before = path(from), after = path(parent)
+    if (before && (before === after || after.startsWith(before + "/"))) return invalid()
+    return { action, name: name.trim(), from: before, parent: after }
+  }
+  if (!validWikiSlug(slug) || slug === "index") return invalid()
+  if (action === "create" || action === "edit") {
+    if (!limitedText(title, 1, 200) || !title.trim() || typeof content !== "string" || !content.trim()
+      || content.length > 200000 || content.includes("\0")) return invalid()
+    if (action === "create") {
+      if (typeof type !== "string" || !["concept", "entity", "synthesis", "comparison"].includes(type)
+        || !slug.startsWith(type + "/") || !/^[\p{L}\p{N}][\p{L}\p{N} _/-]*$/u.test(slug)) return invalid()
+      return { action, slug, type, title: title.trim(), content, parent: path(parent) }
+    }
+    if (positiveId(version)) return { action, slug, title: title.trim(), content, version }
+  }
+  if (action === "history" && positiveId(page) && page <= 10000 && (target === undefined || positiveId(target)))
+    return { action, slug, page, target }
+  if (!positiveId(version)) return invalid()
+  if (action === "delete") return { action, slug, version }
+  if (action === "move") return { action, slug, version, parent: path(parent), from: path(from) }
+  if (action === "revert" && positiveId(target) && target < version) return { action, slug, version, target }
+  return invalid()
 }
 
 function uploadFolder(req: FastifyRequest) {
@@ -225,10 +260,58 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     service.share(actor(req), libraryId(req.params.libraryId), revision, grants)
     return { ok: true }
   })
+  app.get<{ Params: LibParams }>(`${LIBRARY}/tags`, memberRoute, async req => ({
+    ok: true, tags: await service.tags(actor(req), libraryId(req.params.libraryId)),
+  }))
+  app.post<{ Params: LibParams }>(`${LIBRARY}/tags`, secretRoute, async req => {
+    const { id = "", previous = "", name } = body(req.body, ["id", "previous", "name"])
+    if (!limitedText(name, 0, 128) || name.trim() !== name || !limitedText(previous, 0, 128)
+      || typeof id !== "string" || (id === "" ? !name || previous : !previous || !DOC_ID.test(id))) return invalid()
+    return { ok: true, tag: await service.changeTag(actor(req), libraryId(req.params.libraryId), id, previous, name) }
+  })
+  app.put<{ Params: LibParams }>(`${LIBRARY}/tags`, { onRequest: user, bodyLimit: 65536 }, async req => {
+    const { documents, tags, mode } = body(req.body, ["documents", "tags", "mode"])
+    if (!Array.isArray(documents) || !documents.length || documents.length > 50 || !Array.isArray(tags) || tags.length > 500
+      || (mode !== "add" && mode !== "remove" && mode !== "replace") || (!tags.length && mode !== "replace")) return invalid()
+    const items = documents.map(item => {
+      const { id, revision } = body(item, ["id", "revision"])
+      return { id: documentId(id), revision: documentId(revision) }
+    })
+    if (new Set(items.map(d => d.id)).size !== items.length || new Set(tags).size !== tags.length) return invalid()
+    await service.assignTags(actor(req), libraryId(req.params.libraryId), items, tags.map(documentId), mode)
+    return { ok: true }
+  })
+  app.put<{ Params: LibParams }>(`${LIBRARY}/folders`, secretRoute, async req => {
+    const { from, to, count } = body(req.body, ["from", "to", "count"])
+    const before = folderPath(from), after = folderPath(to)
+    const parent = (path: string) => path.slice(0, path.lastIndexOf("/") + 1)
+    if (!before || !after || before === after || parent(before) !== parent(after) || !positiveId(count) || count > 50) return invalid()
+    await service.renameFolder(actor(req), libraryId(req.params.libraryId), before, after, count)
+    return { ok: true }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/graph`, secretRoute, async req => {
+    const { center = "", depth = 1 } = body(req.body, ["center", "depth"])
+    if ((center !== "" && !validWikiSlug(center)) || !positiveId(depth) || depth > 3) return invalid()
+    return { ok: true, ...await service.graph(actor(req), libraryId(req.params.libraryId), center, depth) }
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/gallery`, secretRoute, async (req, reply) => {
+    const { page, keyword = "", document, order = "desc", sort = "created", enabled, image } =
+      body(req.body, ["page", "keyword", "document", "order", "sort", "enabled", "image"])
+    if (!positiveId(page) || page > 10000 || !limitedText(keyword, 0, 160) || (order !== "asc" && order !== "desc")
+      || (sort !== "created" && sort !== "page") || (enabled !== undefined && typeof enabled !== "boolean")) return invalid()
+    const query: GalleryQuery = { page, keyword, document: document === undefined ? undefined : documentId(document), order, sort, enabled }
+    const id = libraryId(req.params.libraryId)
+    if (image === undefined) return { ok: true, ...await service.gallery(actor(req), id, query) }
+    const file = await service.image(actor(req), id, query, documentId(image))
+    return reply.type(file.mime).send(file.body)
+  })
+  app.post<{ Params: LibParams }>(`${LIBRARY}/wiki/manage`, { onRequest: user, bodyLimit: 830000 }, async req => {
+    const command = wikiAction(req.body)
+    return { ok: true, ...await service.wikiAction(actor(req), libraryId(req.params.libraryId), command) }
+  })
   app.post<{ Params: LibParams }>(`${LIBRARY}/wiki`, secretRoute, async req => {
     const { page, slug } = body(req.body, ["page", "slug"])
-    if (!positiveId(page) || page > 10000 || (slug !== undefined && (!limitedText(slug, 1, 255)
-      || slug.split("/").some(part => !part || part === "." || part === ".." || part.includes("\\") || part.includes("%"))))) return invalid()
+    if (!positiveId(page) || page > 10000 || (slug !== undefined && !validWikiSlug(slug))) return invalid()
     return { ok: true, ...await service.wiki(actor(req), libraryId(req.params.libraryId), page, slug) }
   })
   app.put<{ Params: DocParams }>(`${DOC}/folder`, secretRoute, async req => {

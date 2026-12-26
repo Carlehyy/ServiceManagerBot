@@ -103,7 +103,8 @@ npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts
    npx vitest run apps/smbot/tests/weknora-upstream.test.ts apps/smbot/tests/knowledge.test.ts
    ```
 
-7. 把上游版本、模型端点类型和每一步的结果记入发布记录，不记密钥。
+7. 验证画廊时，在统一工作区登记可用视觉模型，设置 `SMBOT_WEKNORA_VLM_MODEL_ID`，重新启动隔离平台后创建新库。上传带图 PDF 和 DOCX，对比原版画廊的来源、页码、图片数，准备至少 25 张不同图片，核对第 24 张与第 25 张双向切换、滚动加载和原文回查。测试旧文件时需在上游重解析并显式开启图片解析。
+8. 对照原版已发布的 Wiki 页面与图谱，测试目录和页面增改、同页并发编辑、版本恢复、移动及删除、只读边界、正文跳转、来源回查、关系方向、节点搜索、邻域和撤权后刷新。把上游版本、模型类型和结果记入发布记录，不记密钥。出现关键词召回报错或长时间收尾时参见[排查步骤](knowledge.md#bm25-与-wiki-收尾)和[四页签联调记录](../releases/knowledge-weknora-2026-12-26.md)。
 
 这一步需要能安全启动隔离上游的环境。只有 Docker CLI 而没有可用容器运行时的开发机做不了；本次核对的 Lite 版发布资产也没有可直接运行的官方二进制。执行后将实际结果记入发布记录。
 

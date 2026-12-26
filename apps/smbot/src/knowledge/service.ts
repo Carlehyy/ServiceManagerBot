@@ -1,7 +1,9 @@
+import { setTimeout as delay } from "node:timers/promises"
+import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
 import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type ReadyLibrary } from "./store.js"
-import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
+import { UpstreamError, WEKNORA_MAX_DOCUMENTS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
 const DELETE_GUARD_MS = 5 * 60_000
@@ -24,7 +26,9 @@ export const KNOWLEDGE_ERRORS = {
   library_pending: [409, "建库结果待核对，请勿重复创建，请联系平台维护人员"],
   library_limit: [409, "知识库数量已达上限，请联系平台维护人员"],
   document_limit: [409, "此知识库最多保存 50 份资料，请先清理不再使用的资料"],
+  document_processing: [409, "资料正在解析，暂时不能调整目录，请等待解析完成后重试"],
   duplicate_file: [409, "此文件已在该库中，无需重复上传"],
+  wiki_conflict: [409, "Wiki 页面或目录已变更，请核对版本、重名和目录内容"],
   revision_conflict: [409, "成员权限已更新，请刷新后再保存"],
 } as const
 
@@ -38,6 +42,10 @@ interface Access { row: ReadyLibrary; canManage: boolean }
 
 // An upstream document is addressed only after re-listing this authorised library. No raw upstream ID is exposed.
 const localDocumentId = (library: string, upstream: string) => createHash("sha256").update(`${library}\0${upstream}`).digest("hex")
+const tagKey = (id: string, tag: string) => localDocumentId(id, "tag:" + tag)
+const tagRevision = (id: string, doc: UpstreamDocument) =>
+  localDocumentId(id, JSON.stringify([doc.id, (doc.tags ?? []).map(t => t.id).sort()]))
+function conflict(): never { throw new KnowledgeError("revision_conflict") }
 function notFound(): never { throw new KnowledgeError("not_found") }
 function unavailable(): never { throw new KnowledgeError("knowledge_unavailable") }
 
@@ -147,7 +155,7 @@ export class KnowledgeService {
     const rows = this.store.read().filter(row => row.upstreamId)
     const displayStats = (row: Library) => {
       const stats = info(row)
-      return stats && { count: stats.count, updated: stats.updated }
+      return stats && { count: stats.count, updated: stats.updated, wikiEnabled: stats.wikiEnabled }
     }
     const owned = rows.flatMap(row => row.kind === "private" && row.ownerId === actor.user.id
       ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "private", canManage: true, sharedCount: row.grants.length }] : [])
@@ -300,6 +308,7 @@ export class KnowledgeService {
     return await this.operate(async () => {
       const docs = await this.scopedDocuments(actor, access)
       return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
+        tags: doc.tags?.map(t => ({ id: tagKey(id, t.id), name: t.name })), tagRevision: tagRevision(id, doc),
         status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
     })
   }
@@ -339,16 +348,172 @@ export class KnowledgeService {
     })
   }
 
+  // WeKnora v0.9.1 can write the pre-move folder back when processing ends.
+  // Wait only for the primary index, never for Wiki synthesis. Only reads retry.
+  private async beforeFolderChange(actor: KnowledgeActor, access: Access,
+    select: (docs: UpstreamDocument[]) => UpstreamDocument[]) {
+    const pauses = [200, 500, 1000, 1500]
+    for (;;) {
+      const targets = select(await this.scopedDocuments(actor, access, true))
+      if (targets.some(doc => doc.status === "unknown")) return unavailable()
+      if (!targets.some(doc => doc.status === "pending" || doc.status === "processing")) return targets
+      const pause = pauses.shift()
+      if (!pause) throw new KnowledgeError("document_processing")
+      await delay(pause)
+    }
+  }
+
+  private movable(actor: KnowledgeActor, access: Access, documentId: string, previous: string) {
+    return this.beforeFolderChange(actor, access, docs => {
+      const doc = this.findDocument(docs, access.row.id, documentId)
+      if ((doc.folder ?? "") !== previous) conflict()
+      return [doc]
+    })
+  }
+
   async move(actor: KnowledgeActor, id: string, documentId: string, previous: string, folder: string) {
     const access = this.authorize(actor, id, true)
     this.charge("move:" + actor.user.id, 30, 60000)
     await this.writeInLibrary(access, async () => {
-      const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
-      if ((doc.folder ?? "") !== previous) throw new KnowledgeError("revision_conflict")
-      if (!this.upstream.move) return unavailable()
+      const [doc] = await this.movable(actor, access, documentId, previous)
+      if (!doc || !this.upstream.move) return unavailable()
       await this.upstream.move(access.row.kind, access.row.upstreamId, doc.id, folder)
       this.recheck(actor, access, true)
     })
+  }
+
+  private async scopedTags(actor: KnowledgeActor, access: Access, write = false) {
+    this.recheck(actor, access, write)
+    const { id, upstreamId, kind } = access.row
+    const tags = await this.upstream.tags?.(kind, upstreamId)
+    this.recheck(actor, access, write)
+    if (!tags) return unavailable()
+    return tags.map(tag => ({ ...tag, key: tagKey(id, tag.id) }))
+  }
+
+  async tags(actor: KnowledgeActor, id: string) {
+    const access = this.authorize(actor, id)
+    this.charge("tags:" + actor.user.id, 90, 60000)
+    return this.operate(async () => (await this.scopedTags(actor, access)).map(({ key, name, used }) => ({ id: key, name, used })))
+  }
+
+  async changeTag(actor: KnowledgeActor, id: string, key: string, previous: string, name: string) {
+    const access = this.authorize(actor, id, true)
+    this.charge("tag-write:" + actor.user.id, 60, 60000)
+    return this.writeInLibrary(access, async () => {
+      const tags = await this.scopedTags(actor, access, true)
+      const current = tags.find(t => t.key === key)
+      if (key && (!current || current.name !== previous || (!name && current.used))) conflict()
+      if (name && tags.some(t => t.key !== key && t.name === name)) conflict()
+      if (!this.upstream.changeTag || (!key && tags.length >= 500)) return unavailable()
+      const result = await this.upstream.changeTag(access.row.kind, access.row.upstreamId, current?.id, name || undefined)
+      this.recheck(actor, access, true)
+      return result ? { id: tagKey(id, result.id), name: result.name } : undefined
+    })
+  }
+
+  async assignTags(actor: KnowledgeActor, id: string, documents: { id: string; revision: string }[], keys: string[],
+    mode: "add" | "remove" | "replace") {
+    const access = this.authorize(actor, id, true)
+    this.charge("tag-write:" + actor.user.id, 60, 60000)
+    await this.writeInLibrary(access, async () => {
+      const tags = await this.scopedTags(actor, access, true)
+      const selected = keys.map(key => tags.find(t => t.key === key)?.id ?? conflict())
+      const docs = await this.scopedDocuments(actor, access, true)
+      const updates: Record<string, string[]> = Object.create(null)
+      for (const input of documents) {
+        const doc = this.findDocument(docs, id, input.id)
+        if (tagRevision(id, doc) !== input.revision) conflict()
+        const previous = (doc.tags ?? []).map(t => t.id)
+        updates[doc.id] = mode === "replace" ? selected : mode === "add" ? [...new Set([...previous, ...selected])]
+          : previous.filter(tag => !selected.includes(tag))
+      }
+      if (!this.upstream.assignTags) return unavailable()
+      await this.upstream.assignTags(access.row.kind, updates)
+      this.recheck(actor, access, true)
+    })
+  }
+
+  async renameFolder(actor: KnowledgeActor, id: string, from: string, to: string, count: number) {
+    const access = this.authorize(actor, id, true)
+    this.charge("move:" + actor.user.id, 30, 60000)
+    await this.writeInLibrary(access, async () => {
+      const under = (doc: UpstreamDocument, path: string) => doc.folder === path || doc.folder?.startsWith(path + "/")
+      await this.beforeFolderChange(actor, access, docs => {
+        const moving = docs.filter(doc => under(doc, from))
+        if (moving.length !== count || docs.some(doc => under(doc, to)) || moving.some(doc => this.isDeleting(id, doc))) conflict()
+        if (moving.some(doc => Array.from(to + doc.folder!.slice(from.length)).length > 240)) throw new KnowledgeError("invalid_request")
+        return moving
+      })
+      const moved = await this.upstream.renameFolder?.(access.row.kind, access.row.upstreamId, from, to)
+      this.recheck(actor, access, true)
+      if (moved !== count) return unavailable()
+    })
+  }
+
+  async graph(actor: KnowledgeActor, id: string, center: string, depth: number) {
+    const access = this.authorize(actor, id)
+    this.charge("wiki:" + actor.user.id, 90, 60000)
+    return this.operate(async () => {
+      this.recheck(actor, access)
+      const graph = await this.upstream.graph?.(access.row.kind, access.row.upstreamId, center, depth)
+      this.recheck(actor, access)
+      return graph ?? unavailable()
+    })
+  }
+
+  // Resolve provider handles only from a freshly authorised page. Neither a URL nor a
+  // storage path is accepted from the browser, including for a previously viewed image.
+  private async galleryPage(actor: KnowledgeActor, access: Access, query: GalleryQuery) {
+    const { id, kind, upstreamId } = access.row
+    const docs = await this.scopedDocuments(actor, access)
+    const document = query.document ? this.findDocument(docs, id, query.document).id : undefined
+    const data = await this.upstream.gallery?.(kind, upstreamId, { ...query, document })
+    this.recheck(actor, access)
+    if (!data) return unavailable()
+    const images = data.images.map(row => {
+      const doc = docs.find(d => d.id === row.document)
+      if (!doc || this.isDeleting(id, doc)) return unavailable()
+      return { ...row, id: localDocumentId(id, JSON.stringify(["image", row.id, doc.id, row.url])),
+        document: localDocumentId(id, doc.id), source: doc.name }
+    })
+    return { images, total: data.total }
+  }
+
+  async gallery(actor: KnowledgeActor, id: string, query: GalleryQuery) {
+    const access = this.authorize(actor, id)
+    this.charge("gallery:" + actor.user.id, 90, 60000)
+    return this.operate(async () => {
+      const { images, total } = await this.galleryPage(actor, access, query)
+      return { total, images: images.map(({ url: _url, ...item }) => item) }
+    })
+  }
+
+  async image(actor: KnowledgeActor, id: string, query: GalleryQuery, key: string) {
+    const access = this.authorize(actor, id)
+    this.charge("image:" + actor.user.id, 240, 60000)
+    return this.operate(async () => {
+      const { images } = await this.galleryPage(actor, access, query)
+      const image = images.find(item => item.id === key)
+      if (!image) return conflict()
+      const file = await this.upstream.image?.(access.row.kind, access.row.upstreamId, image.url)
+      this.recheck(actor, access)
+      return file ?? unavailable()
+    })
+  }
+
+  async wikiAction(actor: KnowledgeActor, id: string, cmd: WikiAction) {
+    const editor = cmd.action !== "folders" && cmd.action !== "stats"
+    const access = this.authorize(actor, id, editor)
+    this.charge("wiki:" + actor.user.id, 90, 60000)
+    const run = async () => {
+      const check = () => this.recheck(actor, access, editor)
+      check()
+      const result = await this.upstream.wikiAction?.(access.row.kind, access.row.upstreamId, cmd, check)
+      check()
+      return result ?? unavailable()
+    }
+    return editor && cmd.action !== "history" ? this.writeInLibrary(access, run) : this.operate(run)
   }
 
   async wiki(actor: KnowledgeActor, id: string, page: number, slug?: string) {
@@ -381,6 +546,7 @@ export class KnowledgeService {
     if (!folder) return {}
     if (!docId || !this.upstream.move) return { unfiled: true }
     try {
+      await this.movable(actor, access, localDocumentId(access.row.id, docId), "")
       await this.upstream.move(access.row.kind, access.row.upstreamId, docId, folder)
     } catch {
       this.recheck(actor, access, true)
@@ -527,7 +693,7 @@ export class KnowledgeService {
 
 export function knowledgeErrorCode(error: unknown): KnowledgeErrorCode {
   if (error instanceof KnowledgeError) return error.code
-  if (error instanceof UpstreamError && error.code === "duplicate_file") return error.code
+  if (error instanceof UpstreamError && (error.code === "duplicate_file" || error.code === "wiki_conflict")) return error.code
   if (error instanceof KnowledgeStoreError) return error.code
   return "knowledge_unavailable"
 }

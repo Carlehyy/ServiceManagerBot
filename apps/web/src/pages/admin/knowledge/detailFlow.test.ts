@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { folderTree, uploadRows, visibleDocs } from './detailFlow'
+import { readableImages, browseFolder, expandedFolderPaths, folderTree, uploadRows, visibleDocs } from './detailFlow'
 import type { KnowledgeDocument } from './memberApi'
 
 const docs: KnowledgeDocument[] = [
@@ -17,6 +17,12 @@ describe('知识库文档工作区', () => {
     expect(visibleDocs(docs, '运营', '', '', '', 'failed', 'size')).toEqual([docs[1]])
     expect(visibleDocs(docs, '', '', '网页', '', '', 'new')).toEqual([docs[3]])
   })
+  it('从列表进入同名的嵌套目录，展开当前目录与祖先，不展开同名兄弟分支', () => {
+    expect(expandedFolderPaths('')).toEqual([''])
+    expect(expandedFolderPaths('交接')).toEqual(['', '交接'])
+    expect(expandedFolderPaths('资料/运营/交接')).toEqual(['', '资料', '资料/运营', '资料/运营/交接'])
+    expect(expandedFolderPaths('资料/运营部/交接')).toEqual(['', '资料', '资料/运营部', '资料/运营部/交接'])
+  })
   it('目录导入保留嵌套目录，跳过非法路径与不支持的文件，只占用有效文件的容量', () => {
     const files = ['指南/例子.csv', '指南/../表.md', '指南/交接/规范.txt', '指南/额外.md'].map((path) => {
       const file = new File(['x'], path.split('/').pop()!)
@@ -28,4 +34,28 @@ describe('知识库文档工作区', () => {
     expect(rows[2]?.folder).toBe('运营/指南/交接')
     expect(rows[3]?.problem).toContain('50')
   })
+})
+
+it('普通浏览只展示当前层，筛选搜索包含子目录，路径失效后回根目录', () => {
+  const browse = (path: string, query = '', status = '') => browseFolder(docs, path, query, '', '', status, 'name')
+  expect(browse('运营').visible).toEqual([docs[1]])
+  expect(browse('运营').children).toEqual(['运营/交接'])
+  expect(browse('运营', '交接').visible).toEqual([docs[1], docs[0]])
+  expect(browse('运营', '', 'completed').visible).toEqual([docs[0]])
+  expect(browse('运营', '不存在').children).toEqual([])
+  expect(browse('已删除').visible).toEqual([docs[3]])
+})
+
+it('多标签取并集，筛选包含当前路径的后代但排除同名前缀，未打标签单独可查', () => {
+  const tagged = docs.map((d, i) => ({ ...d, tags: i < 3 ? [{ id: String(i), name: '标签' }] : [] }))
+  const filter = (path: string, tags: string[]) => browseFolder(tagged, path, '', '', '', '', 'name', tags)
+  expect(filter('运营', ['0', '1', '2']).visible.map(d => d.id)).toEqual(['b', 'a'])
+  expect(filter('', ['untagged']).visible.map(d => d.id)).toEqual(['d'])
+  expect(filter('运营', ['untagged']).children).toEqual([])
+})
+
+it('阅读提取文档时隐藏内部图片地址，普通标记保持不变', () => {
+  expect(readableImages('文档\n![](resource://abc_123)\n![图例](resource://a-B)'))
+    .toBe('文档\n[图片]\n[图片 · 图例]')
+  expect(readableImages('![图](other)')).toBe('![图](other)')
 })

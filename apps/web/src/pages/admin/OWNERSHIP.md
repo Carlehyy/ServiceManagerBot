@@ -16,7 +16,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；中栏为持久消息、发送框与多问题 ASK 表单，右栏展示带未归档数量的会话记录、会话工作空间文件树和仅本人可见的助手配置占位页（窄屏使用抽屉，目录访问沿用助手权限）；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 项目管理 | `/todo` | 顶部标签切换项目总览（`#overview`）、我的任务（`#mine`）、项目管理甘特图（`#projects`）、项目日历（`#calendar`）。项目创建人管理任务与委派，负责人可看全项目、仅更新自己负责的任务进度。服务端接口见 `admin/projects.ts`，数据存入 `smbot_projects.db` | `projects/` |
 | 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
-| 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档和 Wiki 阅读、检索管理 | `knowledge/` |
+| 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档管理、Wiki 协作、图谱、画廊与检索 | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员先创建私人空应用，再上传网页、预览和发布。已有表单、清单和 AI Hot 保留访问和维护入口；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
 | 配置 | 事件中枢 | `/smart-routing` | 工作台汇总本人事项的状态、复查时间与来源，按最后更新时间展示近 7 天、48 小时或 24 小时的处理动态。近期事项可直达进展，跟进列表支持状态筛选及跨页搜索。优先逐条显示本人待办，可采用方案或补充要求让助手续办，在「进展」中查看事项历程、复查时间、处理依据或关闭事项。「超级助理」由本人选择、启用，编辑处理原则与授权委派名单，接手未命中直接规则的消息，协助跟进受阻事项。规则和助理设置各自独立保存，带 revision。规则页可描述需求，核对后加入规则草稿或助理原则。旧语义规则只读，加入原则不自动授权。预览先匹配本地规则草稿，可显式调用已保存的超级助理模拟判断。执行记录保留单轮结果与未命中原因，Webhook 接入提供密钥与带 thread_id 的请求示例。侧栏显示待办数，只调用本人启用的助手，不改变 WeLink 收发。见 `docs/guides/smart-routing.md` | `smart-routing/` |
 | 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，「我的电脑」表格可搜索、筛选并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#new` 分别打开电脑标签页和新增助手弹窗。「我的通道」管理个人消息通道与助手绑定 | `users/`、`channels/` |
@@ -114,16 +114,19 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 知识治理（成员 `/knowledge` 与管理员 `/admin/knowledge`）
 
-两个页面共用 `knowledge/` 目录，接口与状态互不相通。产品口径、权限与隐私边界、部署与回退见 `docs/guides/knowledge.md`，环境变量见 `docs/guides/configuration.md`。真实 WeKnora 隔离联调部分通过，Windows 真机和正式入口待验证。
+两个页面共用 `knowledge/` 目录，接口与状态互不相通。产品口径、权限与隐私边界、部署与回退见 `docs/guides/knowledge.md`，环境变量见 `docs/guides/configuration.md`。真实 WeKnora 隔离联调覆盖四个页签，Windows 真机和正式入口待验证。
 
 ### 知识治理页文件（`knowledge/`）
 
 | 文件 | 职责 |
 |---|---|
 | `knowledge/KnowledgePage.tsx` | 成员页状态、切库隔离、上传与检索 |
-| `knowledge/Catalog.tsx`、`Reader.tsx` | 卡片、建库、共享、详情双标签、阅读与编辑 |
+| `knowledge/Catalog.tsx`、`catalogFlow.ts`、`KnowledgeControls.tsx` | 分组卡片、搜索排序、建库与共享，星标和最近访问仅在本次页面内存中保留 |
+| `knowledge/Reader.tsx`、`DocumentList.tsx` | 切库、文档、Wiki、图谱和画廊页签、阅读编辑、文档表格与窄屏列表 |
 | `knowledge/Documents.tsx`、`ImportDialog.tsx`、`BatchActions.tsx`、`detailFlow.ts` | 文件树、筛选、导入队列、批量管理 |
-| `knowledge/WikiReader.tsx` | Wiki 目录、正文与来源回查 |
+| `knowledge/Directory.tsx`、`FileTags.tsx` | ReUI 文件树、目录改名、标签管理与批量打标 |
+| `knowledge/WikiReader.tsx`、`WikiManager.tsx`、`WikiGraph.tsx`、`graphFlow.ts` | Wiki 目录、正文编辑、版本恢复、页面关系图谱与来源回查 |
+| `knowledge/Gallery.tsx` | 画廊筛选、连续加载、跨批预览、来源回查与临时图片地址回收 |
 | `knowledge/Overview.tsx` | 管理员工作区与模型诊断、数据统计 |
 | `knowledge/MemberViews.tsx` | 成员页的展示部件（无状态）：知识库表、选中库的框架、检索面板、资料面板；各数据区自带骨架、可重试的错误与空态 |
 | `knowledge/MemberDialogs.tsx` | 成员页的弹窗：上传到共享库前的可见范围确认、删除的危险确认 |
@@ -137,12 +140,12 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 数据链路只有一条：前端 → `/api/knowledge/*`（成员）或 `/api/admin/knowledge/libraries*`（管理员）→ `apps/smbot/src/knowledge/` → WeKnora。服务端的 `upstream.ts` 是上游客户端，`store.ts` 是本地登记，`service.ts` 负责授权与状态，`routes.ts` 是路由；经 `http/server.ts` 装配，只挂在提供后台页面的那个监听上，不挂在管理 API 与回调监听上，浏览器不直连上游。
 
-成员接口包含建库、共享、资料、文章、移动、检索与 Wiki。管理员使用 `/api/admin/knowledge/overview` 和 `/api/admin/knowledge/libraries`。路径与请求格式见 `apps/smbot/src/knowledge/routes.ts`。
+成员接口包含建库、共享、资料、文章、移动、目录改名、标签、检索、Wiki、图谱与画廊。管理员使用 `/api/admin/knowledge/overview` 和 `/api/admin/knowledge/libraries`。路径与请求格式见 `apps/smbot/src/knowledge/routes.ts`。
 
 - **授权是逐接口的**：所有知识接口只认浏览器登录会话，带 `Authorization` 头一律 `session_required`；成员接口要角色 `user`，管理接口要 `admin`。这是账号管理之外另一套按角色与资源归属逐次校验的接口，其余后台业务 API 的口径不变。
 - **安全入口**：支持 HTTP 与 HTTPS，可用 `SMBOT_WEKNORA_UI_ORIGIN` 固定入口，校验同源、登录和角色。知识治理不新增监听或端口。
 - **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，只存库映射与授权；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
-- **界面口径**：两页都用 ReUI 的 Frame 与既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」就是成员界面上的「只读 / 可维护」。
+- **界面口径**：成员目录用 Card，文档列表用 Data Grid，管理员页沿用 Frame。弹窗用既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」对应成员的「仅查看 / 可编辑」。
 
 ## 团队配置（管理员）
 
