@@ -8,6 +8,7 @@ import type { Delegate } from "../admin/digital-employee.js"
 import { estimate, contextFor } from "./context.js"
 import { z } from "zod"
 import type { Document } from "../model-config/contract.js"
+import { budgetError, chatParameters } from "../model-config/parameters.js"
 import { requestModelStream } from "../model-config/probe.js"
 import { noteInstructions, noteRequest } from "./note-request.js"
 
@@ -61,8 +62,6 @@ export function runScript(code: string, file?: FileData) {
     child.stdin?.on("error", () => {}).end(JSON.stringify({ code, file: file ?? null }))
   })
 }
-
-export const DEFAULT_CONTEXT = 32768
 
 export function choices(doc: Document) {
   return doc.providers.flatMap((p) =>
@@ -170,6 +169,8 @@ export function memoryProvider(doc: { memory: string }): Provider {
 type Choice = ReturnType<typeof choices>[number]
 
 function modelSpec({ p, m }: Choice): ModelSpec {
+  const error = budgetError(m)
+  if (error) throw new TurnError(error)
   return {
     model: m.name,
     api:
@@ -178,8 +179,7 @@ function modelSpec({ p, m }: Choice): ModelSpec {
         : m.apiMode === "responses"
           ? "openai-responses"
           : "openai-completions",
-    window: m.contextWindow ?? DEFAULT_CONTEXT,
-    output: Math.min(4096, m.maxTokens ?? 4096),
+    ...chatParameters(m),
   }
 }
 
@@ -379,6 +379,9 @@ export async function respond(turn: Turn) {
       const { p, m } = active
       const body = JSON.parse(event.body)
       if (body.model !== m.name) throw Error("invalid_model")
+      if (spec.api === "anthropic-messages" && body.thinking?.type === "enabled" &&
+          (body.thinking.budget_tokens < 1024 || body.thinking.budget_tokens >= body.max_tokens))
+        throw new TurnError("思考预算不足，请提高最大输出和上下文窗口，或将思考深度改为自动。")
       // Exercise the normal failover branch. Only replace the first primary
       // response in this request; never alter a provider, token or retry policy.
       const result =

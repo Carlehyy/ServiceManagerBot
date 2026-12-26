@@ -2,9 +2,11 @@ import { AudioLines, BrainCircuit, Images, MessageSquare, Search, Workflow } fro
 import type { Change, Kind, Model, PublicProvider } from '../../../../../smbot/src/model-config/contract'
 export type { Change, Kind, Model, PublicProvider, Snapshot } from '../../../../../smbot/src/model-config/contract'
 
+export { DEFAULT_CONTEXT, DEFAULT_OUTPUT, budgetError } from '../../../../../smbot/src/model-config/parameters'
+
 export type Draft = Extract<Change, { action: 'save' }>['provider']
 export const categories = {
-  chat: { label: '对话模型', icon: MessageSquare, description: '添加一个或多个对话模型，按模型设置思考强度。' },
+  chat: { label: '对话模型', icon: MessageSquare, description: '上下文窗口和最大输出以 Token 为单位，思考深度取决于模型支持。' },
   embedding: { label: '向量模型', icon: Workflow, description: '配置文本向量化服务，可为每个模型指定输出维度。' },
   generation: { label: '生成模型', icon: Images, description: '分别选择图片、视频和 3D 生成模型。' },
   voice: { label: '语音模型', icon: AudioLines, description: '分别配置语音识别与语音合成服务。' },

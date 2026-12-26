@@ -6,9 +6,26 @@ import { summarize } from "./context.js"
 import { assignment } from "./project-mcp.js"
 import { planSchema, TurnError, type Provider } from "./registry.js"
 
+const MAX_REPLY_CHARS = 131072
+
+// The byte budget excludes the JSON quotes already counted for the empty string.
+export function fitReply(text: string, available: number) {
+  const fits = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2 <= available
+  if (text.length <= MAX_REPLY_CHARS && fits(text)) return text
+  const suffix = "\n（回复过长，已截断）"
+  let low = 0, high = Math.min(MAX_REPLY_CHARS - suffix.length, text.length)
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (fits(text.slice(0, mid) + suffix)) low = mid
+    else high = mid - 1
+  }
+  if (low === 0) throw new TurnError("空间已满，请先整理文件或对话。")
+  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "") + suffix
+}
+
 const message = z.strictObject({
   role: z.enum(["user", "assistant"]),
-  text: z.string().max(16384),
+  text: z.string().max(MAX_REPLY_CHARS),
   requestId: z.uuid().optional(),
   qrCode: z.string().min(1).max(1024).optional(),
   fallbackLabel: z.string().max(512).optional(),

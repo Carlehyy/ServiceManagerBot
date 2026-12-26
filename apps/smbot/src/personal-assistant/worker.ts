@@ -1,11 +1,15 @@
 import { Agent } from "@earendil-works/pi-agent-core"
+import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
+import type { chatParameters } from "../model-config/parameters.js"
 import type { Spec } from "./registry.js"
 
-export interface ModelSpec {
+const adaptiveModels = new Set<string>(
+  Object.values(ANTHROPIC_MODELS).filter(m => m.compat?.forceAdaptiveThinking).map(m => m.id),
+)
+
+export interface ModelSpec extends ReturnType<typeof chatParameters> {
   api: "openai-completions" | "openai-responses" | "anthropic-messages"
   model: string
-  window: number
-  output: number
 }
 export interface Job extends ModelSpec {
   system: string
@@ -43,7 +47,7 @@ async function run(job: Job) {
         provider: "member",
         baseUrl: "https://model.invalid/v1",
         input: ["text"],
-        reasoning: false,
+        reasoning: job.reasoning !== "auto",
         contextWindow: job.window,
         maxTokens: job.output,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -84,12 +88,22 @@ async function run(job: Job) {
       }
       for (;;) {
         retry = undefined
-        const { api, model: id, output, window } = active
-        const target = { ...model, id, name: id, contextWindow: window, maxTokens: output, compat: undefined }
-        const opts = { ...options, apiKey: "member-proxy", fetch: transport, maxRetries: 0, maxTokens: output }
-        const stream = api === "anthropic-messages" ? anthropic({ ...target, api }, context, opts)
-          : api === "openai-responses" ? responses({ ...target, api }, context, opts)
-          : completion({ ...target, api }, context, opts)
+        const { api, model: id, output, window, reasoning } = active
+        // Rebuild on every attempt. Auto leaves the provider default untouched,
+        // whereas off requests an explicit disable even after switching models.
+        const target = {
+          ...model, id, name: id, contextWindow: window, maxTokens: output, compat: undefined,
+          reasoning: reasoning !== "auto", thinkingLevelMap: { off: "none" },
+        }
+        const opts = {
+          ...options, apiKey: "member-proxy", fetch: transport, maxRetries: 0, maxTokens: output,
+          reasoning: reasoning === "auto" || reasoning === "off" ? undefined : reasoning,
+        }
+        const stream = api === "anthropic-messages"
+          ? anthropic({ ...target, api, compat: { forceAdaptiveThinking: adaptiveModels.has(id) } }, context, opts)
+          : api === "openai-responses"
+            ? responses({ ...target, api }, context, opts)
+            : completion({ ...target, api }, context, opts)
         // Let Pi consume a successful stream immediately. A rejected request
         // must finish in the adapter before we can start another one.
         await Promise.race([accepted, stream.result()])
@@ -112,12 +126,15 @@ async function run(job: Job) {
   const last = agent.state.messages.at(-1)
   if (failed) throw Error("failed")
   if (terminated && last?.role === "toolResult") return { text: "", input, cached }
-  if (last?.role !== "assistant" || last.stopReason !== "stop") throw Error("failed")
+  if (last?.role !== "assistant") throw Error("failed")
+  const limited = last.stopReason === "length" && !last.content.some(c => c.type === "toolCall")
+  if (last.stopReason !== "stop" && !limited) throw Error("failed")
   const text = last.content
     .flatMap((c) => (c.type === "text" ? [c.text] : []))
     .join("\n")
     .trim()
-  if (!text || text.length > 16384) throw Error("invalid_response")
+  if (limited) return { text: text + "\n（已达到模型输出上限，请提高最大输出或缩短问题）", input, cached }
+  if (!text) throw Error("invalid_response")
   return { text, input, cached }
 }
 process.once("disconnect", () => process.exit(0))

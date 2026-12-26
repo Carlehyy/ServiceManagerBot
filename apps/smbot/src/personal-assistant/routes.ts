@@ -1,5 +1,5 @@
 import { AssistantActivity } from "./activity.js"
-import { History, room } from "./history.js"
+import { fitReply, History, room } from "./history.js"
 import { Registry, TurnError, type Extensions, type Provider } from "./registry.js"
 import { Scheduler } from "./scheduler.js"
 import { estimate } from "./context.js"
@@ -12,11 +12,13 @@ import { isSameOriginRequest, type AuthService } from "../admin/auth.js"
 import { ProjectError, projectAccess } from "../admin/projects.js"
 import { projectProvider, projectReceipt, saveAssignment, projectToolTokens } from "./project-mcp.js"
 import { ModelStorage } from "../model-config/storage.js"
+import { chatParameters } from "../model-config/parameters.js"
 import { documentSchema } from "../model-config/contract.js"
 import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
-import { memoryProvider, choices, contextBase, DEFAULT_CONTEXT, fileName, respond, workspaceFile } from "./agent.js"
+import { memoryProvider, choices, contextBase, fileName, respond, workspaceFile } from "./agent.js"
 
+const MAX_SPACE_BYTES = 1536 * 1024
 const derive = promisify(scrypt)
 const revision = z.int().nonnegative()
 const memory = z.string().max(4096)
@@ -265,14 +267,10 @@ export function registerAssistant(
             })),
             files: d.files,
             modelRevision: config.revision,
-            models: choices(config).map(({ id, label, preferred, m }) => ({
-              id,
-              label,
-              preferred,
-              output: Math.min(4096, m.maxTokens ?? 4096),
-              contextWindow: m.contextWindow ?? DEFAULT_CONTEXT,
-              defaultWindow: !m.contextWindow,
-            })),
+            models: choices(config).map(({ id, label, preferred, m }) => {
+              const { window, output } = chatParameters(m)
+              return { id, label, preferred, output, contextWindow: window, defaultWindow: !m.contextWindow }
+            }),
           }
         }
         if (cmd.action === "open") {
@@ -364,7 +362,7 @@ export function registerAssistant(
         let completedTurn = false
         const save = () => {
           if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
-          if (!space.safeParse(state).success || Buffer.byteLength(JSON.stringify(state)) > 1536 * 1024)
+          if (!space.safeParse(state).success || Buffer.byteLength(JSON.stringify(state)) > MAX_SPACE_BYTES)
             throw new TurnError("空间已满，请先删除不用的文件或对话。")
           state.revision++
           spaces.write(id, state)
@@ -552,8 +550,14 @@ export function registerAssistant(
               history.compact(current)
               state.main ??= state.rooms[0]?.id ?? current.id
               state.rooms = [current, ...state.rooms.filter((r) => r.id !== current.id)]
-              delete state.run
               state.completed = [...(state.completed ?? []), requestId].slice(-128)
+              if (!target && !result.plan && answer.text.length > 16384) {
+                // Measure the rest of the workspace once, including the new turn and receipt.
+                answer.text = ""
+                const saved = { ...state, run: undefined, revision: state.revision + 1 }
+                answer.text = fitReply(result.text, MAX_SPACE_BYTES - Buffer.byteLength(JSON.stringify(saved)))
+              }
+              delete state.run
               completedTurn = !target
               if (target && executor) {
                 save()

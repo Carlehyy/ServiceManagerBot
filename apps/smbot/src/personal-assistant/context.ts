@@ -1,3 +1,5 @@
+import { DEFAULT_CONTEXT, DEFAULT_OUTPUT } from "../model-config/parameters.js"
+
 export type Message = { preference?: boolean; role: string; text: string; executor?: { name: string; shared: boolean } }
 type FileData = { name: string; text: string }
 type Base = { system: number; tools: number; mcp?: number; skills?: number }
@@ -22,9 +24,9 @@ export function contextFor(
   history: Message[],
   draft: string,
   file?: FileData,
-  window = 32768,
+  window = DEFAULT_CONTEXT,
   summary = "",
-  output = 4096,
+  output = DEFAULT_OUTPUT,
 ) {
   history = history.filter((m) => !m.preference)
   const system = base.system + estimate(JSON.stringify({ memory }))

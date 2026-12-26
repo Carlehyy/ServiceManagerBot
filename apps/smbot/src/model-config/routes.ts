@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
 import { changeSchema, documentSchema, probeSchema, type Document, type Snapshot } from "./contract.js"
+import { budgetError } from "./parameters.js"
 import { ModelStorage } from "./storage.js"
 import { listModels, probeModel } from "./probe.js"
 
@@ -71,6 +72,10 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
     if (id && !old) return reject(reply, 404, "配置不存在")
     if (c.action === "save") {
       const p = c.provider
+      for (const m of p.models) {
+        const error = budgetError(m)
+        if (error) return reject(reply, 400, error)
+      }
       if (old && old.kind !== p.kind) return invalid(reply)
       if (
         old &&

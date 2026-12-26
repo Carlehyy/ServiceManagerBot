@@ -13,6 +13,8 @@ interface ProbeInput {
 }
 
 const MAX_BYTES = 1024 * 1024
+// SSE repeats JSON framing for every delta. Keep probes and titles on the smaller limit.
+const MAX_STREAM_BYTES = 16 * 1024 * 1024
 const blocked = new BlockList()
 for (const [address, bits] of [
   ["0.0.0.0", 8],
@@ -107,7 +109,7 @@ function request(input: ProbeInput, suffix: string, payload?: object, streamSign
           const chunks: Buffer[] = []
           for await (const chunk of response) {
             bytes += chunk.length
-            if (bytes > MAX_BYTES) throw new ProbeError("服务响应过大")
+            if (bytes > (streamSignal ? MAX_STREAM_BYTES : MAX_BYTES)) throw new ProbeError("服务响应过大")
             chunks.push(chunk)
           }
           const data = Buffer.concat(chunks).toString("utf8")

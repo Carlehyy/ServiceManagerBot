@@ -185,6 +185,7 @@ it("validates context limits and clears preference when a model is disabled", as
     ...provider.models[0],
     alias: "测试模型",
     maxTokens: 100,
+    reasoning: "high",
     contextWindow: 99,
     apiMode: "responses",
     images: true,
@@ -192,6 +193,9 @@ it("validates context limits and clears preference when a model is disabled", as
   const save = (model: object, revision = 0, id?: string) =>
     put({ ...create, revision, provider: { ...provider, id, models: [model] } })
   expect((await save(m)).statusCode).toBe(400)
+  expect((await save({ ...m, contextWindow: 100 })).statusCode).toBe(400)
+  expect((await save({ ...m, contextWindow: undefined, maxTokens: 32768 })).statusCode).toBe(400)
+  expect((await save({ ...m, maxTokens: 15 })).statusCode).toBe(400)
   m.contextWindow = 2048
   const saved = (await save(m)).json().providers[0]
   expect(saved.models[0]).toMatchObject(m)
