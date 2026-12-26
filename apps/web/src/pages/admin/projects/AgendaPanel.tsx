@@ -22,8 +22,7 @@ export function AgendaPanel({ week, selection, compact, ...actions }: Props) {
   const [expanded, setExpanded] = useState('')
   const selected = week.days.find((day) => day.date === date && day.count)
   if (date && !selected) setDate('')
-  const { single } = week
-  const chart = week.total > 0 && !single
+  const chart = week.total > 0
   const groups = selected
     ? [{ name: selected.label + ' 截止', rows: selected.rows }]
     : week.mine.length
@@ -35,18 +34,6 @@ export function AgendaPanel({ week, selection, compact, ...actions }: Props) {
     <Frame dense spacing="sm" className="min-w-0">
       <FrameHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <FrameTitle>{week.total ? '近期交付' : '待办事项'}</FrameTitle>
-        {single && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-pressed={!!selected}
-            onClick={() => setDate(selected ? '' : single.date)}
-          >
-            <CalendarDays />
-            {single.label} 截止 · {week.total} 项
-          </Button>
-        )}
         {chart && (
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <CalendarDays aria-hidden className="size-3.5" />

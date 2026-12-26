@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { ChevronRight, Diamond } from 'lucide-react'
-import { Bar, BarChart, CartesianGrid, LabelList, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, type BarRectangleItem, CartesianGrid, LabelList, XAxis, YAxis } from 'recharts'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Button } from '@/components/ui/button'
 import type { agenda } from './agenda'
@@ -21,6 +21,8 @@ export function DeliveryWeek({
 }) {
   const pattern = useId().replace(/:/g, '')
   const { days, total, milestones, busiest } = week
+  // Recharts omits zero-height bars, so each series can have a different visible index for the same day.
+  const chooseBar = ({ originalDataIndex }: BarRectangleItem) => choose(days[originalDataIndex].date)
   return (
     <div className="@container flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -65,7 +67,7 @@ export function DeliveryWeek({
               maxBarSize={40}
               isAnimationActive={false}
               className="cursor-pointer"
-              onClick={(_, index) => choose(days[index].date)}
+              onClick={chooseBar}
             >
               <LabelList
                 dataKey={(d: (typeof days)[number]) => (d.milestones || !d.ordinary ? '' : d.ordinary)}
@@ -81,7 +83,7 @@ export function DeliveryWeek({
               maxBarSize={40}
               isAnimationActive={false}
               className="cursor-pointer"
-              onClick={(_, index) => choose(days[index].date)}
+              onClick={chooseBar}
             >
               <LabelList dataKey={(d: (typeof days)[number]) => (d.milestones ? d.count : '')} position="top" fill="var(--foreground)" formatter={(value) => value || ''} />
             </Bar>

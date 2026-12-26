@@ -32,7 +32,6 @@ export function agenda(projects: Project[], today = projectDay()) {
   return {
     projects: active,
     rows,
-    single: scheduled.length === 1 ? scheduled[0] : undefined,
     busiest: scheduled.length > 1 && peak.length === 1 ? peak[0] : undefined,
     days,
     total: days.reduce((sum, d) => sum + d.count, 0),

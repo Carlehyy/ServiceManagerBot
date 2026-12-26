@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { readView } from './TaskView'
@@ -196,16 +196,32 @@ it('协作者可以查看共同排期，别人的受阻任务不会指派给我�
   expect(done.milestones).toBe(0)
 })
 
-it('没有排期不画图，只有一个截止日提供直接入口，并列高峰不作唯一提示', async () => {
+it('仅一天有交付也保留七天图和可操作日期，无交付时收起图表', async () => {
+  const { agenda } = await import('./agenda')
+  const { AgendaPanel } = await import('./AgendaPanel')
+  const render = async (today: string) => {
+    const stream = await renderToReadableStream(createElement(AgendaPanel, {
+      week: agenda([project], today), compact: true, selection: '', pending: false,
+      edit: () => {}, complete: () => {},
+    }))
+    await stream.allReady
+    return new Response(stream).text()
+  }
+  const single = await render('2028-02-27')
+  expect(single).toContain('按截止日期查看任务')
+  expect(single).toContain('2028-02-28 截止 1 项，含 0 个里程碑')
+  expect(single).toContain('3/4')
+  expect(single).not.toContain('最集中')
+  expect(await render('2028-02-29')).not.toContain('按截止日期查看任务')
+})
+
+it('单日、并列和没有排期时不提示最集中日期', async () => {
   const { agenda } = await import('./agenda')
   const today = '2028-02-28'
-  const single = agenda([project], today)
-  expect(single.single?.date).toBe(today)
-  expect(single.busiest).toBeUndefined()
+  expect(agenda([project], today).busiest).toBeUndefined()
   const tied = agenda([{ ...project, tasks: [project.tasks[1], { ...project.tasks[1], id: 'c', due: '2028-02-29' }] }], today)
-  expect(tied.single).toBeUndefined()
   expect(tied.busiest).toBeUndefined()
-  expect(agenda([], today)).toMatchObject({ total: 0, mine: [], issues: [], single: undefined, busiest: undefined })
+  expect(agenda([], today)).toMatchObject({ total: 0, mine: [], issues: [], busiest: undefined })
 })
 
 it('项目完成率按有效执行项计数，筛选和未排期都不改变项目或父任务完成率', async () => {
