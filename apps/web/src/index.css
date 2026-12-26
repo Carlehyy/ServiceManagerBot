@@ -651,11 +651,11 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .service-shell [data-collapsible="icon"] [data-sidebar="menu-button"] > :not(:first-child) {
   display: none;
 }
-[data-slot="sidebar-content"] {
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-[data-slot="sidebar-content"]::-webkit-scrollbar { display: none; }
+[data-slot="sidebar-content"] { overflow-y: auto; }
+[data-slot="sidebar-content"],
+#model-form { scrollbar-width: none; }
+[data-slot="sidebar-content"]::-webkit-scrollbar,
+#model-form::-webkit-scrollbar { display: none; }
 .service-shell [data-collapsible="icon"] [data-slot="sidebar-header"] { justify-content:center; }
 .service-shell [data-collapsible="icon"] nav { gap:0; }
 .service-shell [data-collapsible="icon"] [data-sidebar="group"] { padding-block: .25rem; }
