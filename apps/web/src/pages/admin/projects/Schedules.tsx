@@ -1,3 +1,4 @@
+import { AccountAvatar } from '@/components/account-avatar'
 import { projectRequest } from './request'
 import { addDays, parseISO } from 'date-fns'
 import { useMemo, useState } from 'react'
@@ -25,7 +26,7 @@ import {
   EventCalendarTitle,
   EventCalendarViewSwitcher,
 } from '@/components/reui/event-calendar/event-calendar-nav'
-import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from '@/components/ui/avatar'
+import { AvatarGroup, AvatarGroupCount } from '@/components/ui/avatar'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FramePanel } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
@@ -146,7 +147,7 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
   const update = useScheduleUpdate(refresh)
   const [hidden, setHidden] = useState(['priority'])
   const [assignee, setAssignee] = useState('')
-  const people = useMemo(() => new Map(taskRows(projects).map((t) => [t.assignee.username, t.assignee.name])), [projects])
+  const people = useMemo(() => new Map(taskRows(projects).map((t) => [t.assignee.username, t.assignee])), [projects])
   const person = people.has(assignee) ? assignee : ''
   const avatars = [...people].filter(([id]) => id && (!person || person === id))
   const mobile = useIsMobile()
@@ -206,9 +207,8 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
         const row = index.get(resource.id)
         return (
           row && (
-            <Avatar size="sm" title={row.assignee.name + ' ' + row.assignee.username}>
-              <AvatarFallback>{Array.from(row.assignee.name)[0]}</AvatarFallback>
-            </Avatar>
+            <AccountAvatar size="sm" name={row.assignee.name} avatarRef={row.assignee.avatarRef}
+              title={row.assignee.name + ' ' + row.assignee.username} />
           )
         )
       },
@@ -329,13 +329,11 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
           <div className="grow" />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" variant="outline" aria-label="筛选负责人" title={people.get(person) || '筛选负责人'}>
+              <Button type="button" variant="outline" aria-label="筛选负责人" title={people.get(person)?.name || '筛选负责人'}>
                 {avatars.length ? (
                   <AvatarGroup>
-                    {avatars.slice(0, 4).map(([id, name]) => (
-                      <Avatar size="sm" key={id} title={name}>
-                        <AvatarFallback>{Array.from(name)[0]}</AvatarFallback>
-                      </Avatar>
+                    {avatars.slice(0, 4).map(([id, member]) => (
+                      <AccountAvatar size="sm" key={id} name={member.name} avatarRef={member.avatarRef} title={member.name} />
                     ))}
                     {avatars.length > 4 && <AvatarGroupCount>+{avatars.length - 4}</AvatarGroupCount>}
                   </AvatarGroup>
@@ -348,11 +346,12 @@ export function ProjectTimeline({ projects, edit, refresh }: Props) {
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem onSelect={() => setAssignee('')}>全部负责人{!person && <Check />}</DropdownMenuItem>
               {[...people].map(
-                ([id, name]) =>
+                ([id, member]) =>
                   id && (
                     <DropdownMenuItem key={id} onSelect={() => setAssignee(id)}>
+                      <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
                       <span className="truncate">
-                        {name} · {id}
+                        {member.name} · {id}
                       </span>
                       {id === person && <Check />}
                     </DropdownMenuItem>
@@ -423,7 +422,7 @@ export function ProjectCalendar({ projects, edit, refresh, go }: Props & { go: (
   const owned = visible.find((p) => p.owned)
   const [only, setOnly] = useState(false)
   const [who, setWho] = useState('')
-  const people = new Map(taskRows(visible).map((t) => [t.assignee.username, t.assignee.name]))
+  const people = new Map(taskRows(visible).map((t) => [t.assignee.username, t.assignee]))
   const person = people.has(who) ? who : ''
   const events = taskRows(visible)
     .filter((t) => t.due && (!only || t.milestone) && (!person || person === t.assignee.username))
@@ -452,17 +451,18 @@ export function ProjectCalendar({ projects, edit, refresh, go }: Props & { go: (
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="outline">
               <Users />
-              {people.get(person) || '全部负责人'}
+              {people.get(person)?.name || '全部负责人'}
               <ChevronDown />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => setWho('')}>全部负责人</DropdownMenuItem>
             {[...people].map(
-              ([id, name]) =>
+              ([id, member]) =>
                 id && (
                   <DropdownMenuItem key={id} onSelect={() => setWho(id)}>
-                    {name} · {id}
+                    <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
+                    {member.name} · {id}
                   </DropdownMenuItem>
                 ),
             )}

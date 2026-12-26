@@ -1,5 +1,6 @@
+import { createContext, useContext } from 'react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { isProfilePreset, type ProfileAvatar, type ProfilePreset } from '../../../smbot/src/admin/profile-avatar-contract'
+import { isMemberAvatarRef, type MemberAvatarRef, isProfilePreset, type ProfileAvatar, type ProfilePreset } from '../../../smbot/src/admin/profile-avatar-contract'
 
 export const presetNames = {
   cat: '橘猫', panda: '熊猫', rabbit: '白兔', bear: '小熊', fox: '狐狸', chick: '小鸡',
@@ -53,13 +54,23 @@ function Portrait({ preset }: { preset: ProfilePreset }) {
   </svg>
 }
 
-export function AccountAvatar({ name, value, size = 'default' }: {
-  name: string; value?: ProfileAvatar; size?: 'default' | 'lg'
+export const CurrentAvatar = createContext<ProfileAvatar>(null)
+
+export function AccountAvatar({ name, value, avatarRef, title, size = 'default' }: {
+  name: string
+  value?: ProfileAvatar
+  avatarRef?: MemberAvatarRef
+  title?: string
+  size?: 'sm' | 'default' | 'lg'
 }) {
-  return <Avatar size={size} aria-hidden>
-    {value?.startsWith('data:image/png;base64,') && <AvatarImage src={value} alt="" />}
+  const current = useContext(CurrentAvatar)
+  const avatar = avatarRef === 'self' ? current : isMemberAvatarRef(avatarRef) ? avatarRef : value
+  const src = avatar?.startsWith('photo:') ? '/api/member-avatars/' + avatar.slice(6)
+    : avatar?.startsWith('data:image/png;base64,') ? avatar : undefined
+  return <Avatar size={size} title={title} aria-hidden>
+    {src && <AvatarImage key={src} src={src} alt="" />}
     <AvatarFallback>
-      {isProfilePreset(value) ? <Portrait preset={value}/> : Array.from(name)[0]?.toUpperCase() || '管'}
+      {isProfilePreset(avatar) ? <Portrait preset={avatar}/> : Array.from(name.trim())[0]?.toUpperCase() || '人'}
     </AvatarFallback>
   </Avatar>
 }

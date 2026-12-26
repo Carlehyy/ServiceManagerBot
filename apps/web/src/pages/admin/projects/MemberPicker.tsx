@@ -5,15 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Command, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { AccountAvatar } from '@/components/account-avatar'
 import { root, type ProjectMember } from './model'
 
 export function Person({ member }: { member: ProjectMember }) {
   return (
     <span className="flex min-w-0 items-center gap-2" title={member.username}>
-      <Avatar size="sm">
-        <AvatarFallback>{Array.from(member.name)[0]}</AvatarFallback>
-      </Avatar>
+      <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
       <span className="truncate">{member.name}</span>
     </span>
   )

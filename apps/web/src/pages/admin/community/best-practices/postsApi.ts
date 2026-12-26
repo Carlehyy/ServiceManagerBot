@@ -3,6 +3,7 @@
  * 路径与请求体形态和 apps/smbot/src/admin/community.ts 的契约一一对应；
  * 接口返回不合约定时直接抛错，不把残缺的数据交给界面。
  */
+import { isMemberAvatarRef, type MemberAvatarRef } from '../../../../../../smbot/src/admin/profile-avatar-contract'
 import { api, ApiError } from '@/lib/api'
 import { mediaRefOfSrc, type MediaKind, type PostDoc } from './postDoc'
 
@@ -37,12 +38,13 @@ export interface Highlights {
   question: string
   participants: number
   files: { file: Attachment; postId: string }[]
-  authors: { name: string; count: number }[]
+  authors: { name: string; count: number; avatarRef?: MemberAvatarRef }[]
 }
 export interface CommentPage {
   items: {
     id: number
     name: string
+    avatarRef?: MemberAvatarRef
     body: string
     createdAt: number
     mine: boolean
@@ -67,7 +69,7 @@ export interface PostView {
   status: PostStatus
   /** 已发布的帖子上作者还有没发布的修改；读者视角恒为 false。 */
   hasUnpublishedChanges: boolean
-  author: { displayName: string }
+  author: { displayName: string; avatarRef?: MemberAvatarRef }
   summary: string
   mediaCounts: PostMediaCounts
   createdAt: string
@@ -144,7 +146,10 @@ function postViewOf(value: unknown): PostView {
     title: value.title,
     status: value.status as PostStatus,
     hasUnpublishedChanges: value.hasUnpublishedChanges === true,
-    author: { displayName: isRecord(value.author) && typeof value.author.displayName === 'string' ? value.author.displayName : '' },
+    author: {
+      displayName: isRecord(value.author) && typeof value.author.displayName === 'string' ? value.author.displayName : '',
+      avatarRef: isRecord(value.author) && isMemberAvatarRef(value.author.avatarRef) ? value.author.avatarRef : undefined,
+    },
     summary: typeof value.summary === 'string' ? value.summary : '',
     mediaCounts: {
       image: Number(counts.image ?? 0),

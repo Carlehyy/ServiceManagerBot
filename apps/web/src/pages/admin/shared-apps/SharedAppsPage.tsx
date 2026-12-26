@@ -1,3 +1,4 @@
+import { AccountAvatar } from '@/components/account-avatar'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Blocks, Download, History, Plus, RefreshCw, Store, RotateCcw, Upload } from 'lucide-react'
 import { toast } from 'sonner'
@@ -289,6 +290,7 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
           <DialogDescription>这些表单已关闭共享，你仍可查看和管理自己提交的记录。</DialogDescription></DialogHeader>
         <div className="flex min-w-0 flex-col gap-2">
           {archived.map(app => <Button type="button" variant="outline" key={app.id} onClick={() => { close(); openApp(app) }}>
+            {app.owner.avatarRef && <AccountAvatar size="sm" name={app.owner.displayName} avatarRef={app.owner.avatarRef} />}
             <span className="truncate">{app.name} · {app.owner.displayName}</span>
           </Button>)}
         </div>

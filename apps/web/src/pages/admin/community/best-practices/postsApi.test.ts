@@ -21,6 +21,15 @@ const detail = (overrides: Partial<PostDetailView> = {}): PostDetailView => ({
 afterEach(() => vi.unstubAllGlobals())
 
 describe('优秀实践接口封装', () => {
+  it('保留作者头像引用，忽略外部地址及含路径的版本号', async () => {
+    for (const avatarRef of ['panda', 'self', 'photo:' + ID, 'photo:../admin', 'https://example.org/avatar.png']) {
+      const post = { ...detail(), author: { displayName: '同名成员', avatarRef } }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true, post })))
+      const result = await fetchPost(ID)
+      expect(result.author.avatarRef).toBe(['panda', 'self', 'photo:' + ID].includes(avatarRef) ? avatarRef : undefined)
+    }
+  })
+
   it('列表：范围、页码、每页条数进 query，关键词去首尾空白、为空不带；AbortSignal 透传', async () => {
     // 每次请求给一个新的 Response（同一个 Response 只能读一次）。
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ ok: true, total: 41, page: 2, pageSize: 20, items: [] }))

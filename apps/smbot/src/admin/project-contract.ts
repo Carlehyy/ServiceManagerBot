@@ -1,4 +1,7 @@
+import type { MemberAvatarRef } from "./profile-avatar-contract.js"
+
 export interface ProjectMember {
+  avatarRef?: MemberAvatarRef
   username: string
   name: string
 }
@@ -58,6 +61,7 @@ export interface ProjectEvent {
   task: string | null
   title: string
   actor: string
+  avatarRef?: MemberAvatarRef
   source: string
   action: string
   attachments?: string[]

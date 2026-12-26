@@ -116,7 +116,7 @@ function Aside({ data, filter, onWeekly }: { data?: Highlights; filter: (q: stri
             </FrameTitle>
           </FrameHeader>
           <FramePanel className={column}>
-            {data.authors.map(({ name, count }, i) => (
+            {data.authors.map(({ name, count, avatarRef }, i) => (
               <a
                 key={i}
                 href={LIST_HASH}
@@ -126,7 +126,7 @@ function Aside({ data, filter, onWeekly }: { data?: Highlights; filter: (q: stri
                   filter(name)
                 }}
               >
-                <Portrait name={name} />
+                <Portrait name={name} avatarRef={avatarRef} />
                 <span className="min-w-0 flex-1 truncate" title={name}>
                   {name}
                 </span>
@@ -665,7 +665,7 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
                       </a>
                       <div className="flex min-w-0 items-center justify-between gap-1">
                         <div className={cn(line, 'min-w-0')}>
-                          <Portrait name={post.author.displayName} size="sm" />
+                          <Portrait name={post.author.displayName} avatarRef={post.author.avatarRef} size="sm" />
                           <span className="truncate text-sm font-medium" title={post.author.displayName}>
                             {post.author.displayName}
                           </span>

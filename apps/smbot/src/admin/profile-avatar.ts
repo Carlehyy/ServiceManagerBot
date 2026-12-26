@@ -26,19 +26,22 @@ function photoPath(dir: string, id: number, avatar: StoredAvatar) {
   return path.join(dir, `${id}-${avatar.revision}.png`)
 }
 
+export function avatarPhoto(dir: string, id: number, avatar: StoredAvatar): Buffer | null {
+  if (avatar.value !== "custom") return null
+  try {
+    const png = readFileSync(photoPath(dir, id, avatar))
+    return decodeWebIcon('data:image/png;base64,' + png.toString("base64"))
+  } catch {
+    // 图片丢失或损坏不影响登录；保留版本号，允许重新上传。
+    return null
+  }
+}
+
 export function avatarView(dir: string, id: number, avatar?: StoredAvatar) {
   if (!avatar) return undefined
-  let value: ProfileAvatar = null
-  if (avatar.value === "custom") {
-    try {
-      const png = readFileSync(photoPath(dir, id, avatar))
-      value = `data:image/png;base64,${png.toString("base64")}`
-      decodeWebIcon(value)
-    } catch {
-      // 图片丢失或损坏不影响登录；保留版本号，允许重新上传。
-      value = null
-    }
-  } else value = avatar.value
+  if (avatar.value !== "custom") return { value: avatar.value, revision: avatar.revision }
+  const png = avatarPhoto(dir, id, avatar)
+  const value: ProfileAvatar = png ? `data:image/png;base64,${png.toString("base64")}` : null
   return { value, revision: avatar.revision }
 }
 

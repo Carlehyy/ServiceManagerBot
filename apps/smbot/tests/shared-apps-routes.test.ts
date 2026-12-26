@@ -580,7 +580,7 @@ describe("shared-app route contracts", () => {
         })
         expect(created.statusCode).toBe(200)
         expect(created.headers["cache-control"]).toBe("no-store")
-        expect(created.json().app.owner).toEqual({ displayName: OWNER.displayName })
+        expect(created.json().app.owner).toEqual({ displayName: OWNER.displayName, avatarRef: "self" })
         const appId = created.json().app.id as string
         const revision = created.json().app.revision as number
         const published = await app.inject({

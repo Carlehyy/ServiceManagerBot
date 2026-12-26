@@ -188,7 +188,7 @@ export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list
                     byline={
                       <>
                         <div className={cn(line, 'min-w-0')}>
-                          <Portrait name={post.author.displayName} size="sm" />
+                          <Portrait name={post.author.displayName} avatarRef={post.author.avatarRef} size="sm" />
                           <span className="truncate text-sm font-medium text-foreground" title={post.author.displayName}>
                             {post.author.displayName || '同事'}
                           </span>
@@ -406,7 +406,7 @@ function Discussion({ post, onChange }: { post: PostView; onChange: (social: Non
         {page?.total === 0 && <p className={meta}>还没有评论，来聊聊你的经验吧。</p>}
         {page?.items.map((item) => (
           <article className="flex min-w-0 items-start gap-3 border-t pt-4" key={item.id}>
-            <Portrait name={item.name} />
+            <Portrait name={item.name} avatarRef={item.avatarRef} />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className={cn(line, 'justify-between')}>
                 <span className="truncate font-medium">{item.name}</span>

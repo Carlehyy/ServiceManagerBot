@@ -1,3 +1,4 @@
+import { Person } from './MemberPicker'
 import { Diamond } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
@@ -25,9 +26,7 @@ export function TaskLine({ row, edit, complete, pending, inProject, children }: 
         : row.due
           ? taskDate(row) + ' 截止'
           : taskDate(row)
-  const context = inProject
-    ? row.assignee.name
-    : [row.project.name, parentTitle(row), row.mine ? null : row.assignee.name].filter(Boolean).join(' · ')
+  const context = [row.project.name, parentTitle(row)].filter(Boolean).join(' · ')
   return (
     <div className="flex min-w-0 items-center gap-2">
       {row.mine && editable(row.project) && (
@@ -66,9 +65,8 @@ export function TaskLine({ row, edit, complete, pending, inProject, children }: 
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span className="truncate" title={context}>
-            {context}
-          </span>
+          {!inProject && <span className="truncate" title={context}>{context}</span>}
+          {(inProject || !row.mine) && <Person member={row.assignee} />}
           <span>{date}</span>
         </div>
         {row.reason && <span className="line-clamp-2 wrap-anywhere text-sm">{row.reason}</span>}

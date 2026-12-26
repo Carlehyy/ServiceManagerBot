@@ -13,6 +13,7 @@
  * - 首次种入的管理员：只有回退到公开默认口令（未配置 SMBOT_ADMIN_PASSWORD）时才必须首次登录改密；
  *   显式配置了口令则不强制。该标记只在种入时写入，已存在的账号记录不会被改写。
  */
+import type { MemberAvatarRef } from "./profile-avatar-contract.js"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto"
 import path from "node:path"
@@ -110,6 +111,7 @@ export interface AuthUser {
 
 /** 账号管理 API 的唯一对外投影；不包含哈希、凭据版本或时间戳。 */
 export interface PlatformAccount {
+  avatarRef?: MemberAvatarRef
   id: number
   username: string
   name: string | null
@@ -261,6 +263,12 @@ function nextCredentialVersion(current: number): number {
   return next
 }
 
+function memberAvatar(row: UserRow, viewerId?: number): MemberAvatarRef | undefined {
+  if (!row.enabled || row.role !== "user" || row.mustChangePassword) return undefined
+  if (row.id === viewerId) return "self"
+  return row.avatar?.value === "custom" ? `photo:${row.avatar.revision}` : row.avatar?.value ?? undefined
+}
+
 export class AuthService {
   private readonly usersPath: string
   private readonly sessionsPath: string
@@ -400,8 +408,26 @@ export class AuthService {
     return this.users()
   }
 
-  listPlatformAccounts(): PlatformAccount[] {
-    return this.users().map((row) => this.toAccount(row)).sort((a, b) => a.id - b.id)
+  listPlatformAccounts(viewerId?: number): PlatformAccount[] {
+    return this.users().map(row => {
+      const account = this.toAccount(row)
+      if (viewerId !== undefined) account.avatarRef = memberAvatar(row, viewerId)
+      return account
+    }).sort((a, b) => a.id - b.id)
+  }
+
+  memberAvatarRefs(viewerId: number): Map<number, MemberAvatarRef> {
+    const refs = new Map<number, MemberAvatarRef>()
+    for (const row of this.users()) {
+      const ref = memberAvatar(row, viewerId)
+      if (ref) refs.set(row.id, ref)
+    }
+    return refs
+  }
+
+  memberPhotoOwner(revision: string) {
+    const row = this.users().find(r => memberAvatar(r) === "photo:" + revision)
+    return row?.avatar ? { id: row.id, avatar: row.avatar } : null
   }
 
   /**

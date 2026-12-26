@@ -3,7 +3,6 @@ import { Bookmark, Heart, Download, MessageCircle, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectTrigger, SelectValue, SelectItem } from '@/components/ui/select'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { FileType, getFileType } from '@/components/reui/file-type'
 import { cn } from '@/lib/utils'
 import { postHash } from './bestPracticesRoute'
@@ -19,21 +18,7 @@ export const split =
   'grid min-w-0 items-start gap-4 @min-[55rem]/community:grid-cols-[minmax(0,1fr)_18rem] @min-[64rem]/community:grid-cols-[minmax(0,1fr)_19rem]'
 export const hover = 'transition-colors hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring'
 export const meta = 'text-xs text-muted-foreground'
-export function Portrait({ name, size = 'default' }: { name: string; size?: 'default' | 'sm' | 'lg' }) {
-  const id = Array.from(name).reduce((sum, c) => sum + c.charCodeAt(0), 0) % 6
-  return (
-    <Avatar size={size}>
-      <AvatarFallback>
-        <span
-          role="img"
-          aria-label={name}
-          className="practice-portrait size-full"
-          style={{ backgroundPosition: (id % 3) * 50 + '% ' + (id > 2 ? 100 : 0) + '%' }}
-        />
-      </AvatarFallback>
-    </Avatar>
-  )
-}
+export { AccountAvatar as Portrait } from '@/components/account-avatar'
 export function Cover({ value }: { value: PostExtras['cover'] }) {
   if (value === null) return null
   const preset = typeof value === 'number'

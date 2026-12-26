@@ -53,7 +53,7 @@ function Entry({ post, mine = false, children }: { post: PostView; mine?: boolea
             <div className={cn(line, meta, 'flex-wrap gap-y-1')}>
               {!mine && (
                 <span className={cn(line, 'min-w-0 max-w-36')}>
-                  <Portrait name={post.author.displayName} size="sm" />
+                  <Portrait name={post.author.displayName} avatarRef={post.author.avatarRef} size="sm" />
                   <span className="truncate" title={post.author.displayName}>
                     {post.author.displayName || '同事'}
                   </span>

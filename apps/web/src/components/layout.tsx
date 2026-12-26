@@ -61,7 +61,7 @@ export const Brand = ({ className, mark, compact = false, inverse = false, onBra
  * 页头：标题与一句话说明在左，动作在右（1 个主操作，其余 outline）。
  * 自身不带外边距，页面根元素用 flex flex-col gap-* 负责它与下方内容的间距。
  */
-export function PageHead({ eyebrow, title, desc, right }: { eyebrow?: string; title: string; desc?: string; right?: ReactNode }) {
+export function PageHead({ eyebrow, title, desc, right }: { eyebrow?: ReactNode; title: string; desc?: string; right?: ReactNode }) {
   return <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
     <div className="flex min-w-0 flex-col gap-0.5">
       {eyebrow && <span className="text-xs font-medium text-primary">{eyebrow}</span>}

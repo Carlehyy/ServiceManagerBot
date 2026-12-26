@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { EmptyState } from '@/components/layout'
-import { MemberPicker } from './MemberPicker'
+import { MemberPicker, Person } from './MemberPicker'
 import { Files, History } from './Records'
 import {
   root,
@@ -60,7 +60,7 @@ function Summary({ p, detail = false }: { p: Project; detail?: boolean }) {
       <Badge variant={p.phase === 'closed' ? 'success-light' : p.phase === 'active' ? 'info-light' : 'secondary'}>
         {phaseNames[p.phase ?? 'planning']}
       </Badge>
-      <span>{p.owner.name}</span>
+      <Person member={p.owner} />
       <span>{stats.total ? '已完成 ' + stats.completed + '/' + stats.total : '暂无任务'}</span>
       {!!stats.blocked && <Badge variant="warning-light">{stats.blocked} 项受阻</Badge>}
       {!!stats.overdue && <Badge variant="destructive-light">{stats.overdue} 项逾期</Badge>}

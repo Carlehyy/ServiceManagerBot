@@ -344,6 +344,7 @@ export function postHasUnpublishedChanges(post: Pick<PostRecord, "draftExtras" |
 
 /** 列表行：不带正文。对外列表里 hasUnpublishedChanges 恒为 false（读者不关心作者的草稿）。 */
 export interface PostSummaryRow {
+  ownerId: number
   downloads?: number
   extras: PostExtras | null
   social: ReturnType<typeof socialRow>
@@ -407,7 +408,7 @@ interface Admission { ownerId: number; bytes: number; at: number }
 const POST_COLUMNS = "id, owner_id, owner_username, owner_display_name, draft_title, draft_doc, published_title, published_doc, summary, image_count, audio_count, video_count, revision, created_at, updated_at, published_at, draft_extras, published_extras"
 const MEDIA_COLUMNS = "id, owner_id, kind, mime, ext, size, file, created_at, name"
 /** 列表用的列：不带正文。 */
-const LIST_COLUMNS = "id, owner_display_name, draft_title, published_title, summary, image_count, audio_count, video_count, created_at, updated_at, published_at"
+const LIST_COLUMNS = "id, owner_id, owner_display_name, draft_title, published_title, summary, image_count, audio_count, video_count, created_at, updated_at, published_at"
 
 function parseDoc(raw: unknown): PostDoc {
   // 落库前已规范化；读出时再过一遍，库文件被手工改过也不会把未经校验的结构发出去。
@@ -478,6 +479,7 @@ function summaryRow(row: Record<string, unknown>, title: string, status: PostSta
     summary: String(row.summary ?? ""),
     status,
     hasUnpublishedChanges: dirty,
+    ownerId: Number(row.owner_id),
     authorName: String(row.owner_display_name ?? ""),
     imageCount: Number(row.image_count ?? 0),
     audioCount: Number(row.audio_count ?? 0),
@@ -790,7 +792,7 @@ export class CommunityStore {
         WHERE published_doc IS NOT NULL AND json_array_length(published_extras,'$.attachments')>0
         ORDER BY published_at DESC, rowid DESC LIMIT 3`).all()
         .map(row => ({ postId: row.id, file: storedExtras(row.published_extras)!.attachments[0] }))
-      const authors = this.db.prepare(`SELECT owner_display_name AS name, COUNT(*) AS count
+      const authors = this.db.prepare(`SELECT owner_id AS ownerId, owner_display_name AS name, COUNT(*) AS count
         FROM community_posts WHERE published_doc IS NOT NULL GROUP BY owner_id ORDER BY count DESC, MAX(published_at) DESC LIMIT 5`).all()
       const participants = this.db.prepare(`SELECT COUNT(DISTINCT owner_id) AS n FROM community_posts
         WHERE published_doc IS NOT NULL AND json_extract(published_extras,'$.weekly')=1 AND published_at>=?`).get(weekStart(this.now()))!.n
@@ -825,12 +827,12 @@ export class CommunityStore {
           VALUES(?,?,?,?,?,?,?) ON CONFLICT(post_id,user_id,request_id) DO NOTHING`)
           .run(id,add.user.id,add.user.displayName,add.body,add.requestId,this.now(),add.replyTo??null)
       }
-      const rows=this.db.prepare(`SELECT c.id,c.display_name AS name,c.body,c.created_at AS createdAt,c.user_id=? AS mine,c.reply_to,
+      const rows=this.db.prepare(`SELECT c.id,c.user_id AS userId,c.display_name AS name,c.body,c.created_at AS createdAt,c.user_id=? AS mine,c.reply_to,
         parent.display_name AS target,substr(parent.body,1,80) AS quote FROM community_comments c
         LEFT JOIN community_comments parent ON parent.id=c.reply_to AND parent.post_id=c.post_id
         WHERE c.post_id=? AND c.id<? AND c.body<>'' ORDER BY c.id DESC LIMIT 21`).all(viewer,id,before)
-      const items=rows.slice(0,20).map(({id,name,body,createdAt,mine,reply_to,target,quote})=>({
-        id,name,body,createdAt,mine:mine===1,reply:reply_to?(quote?{name:target,body:quote}:{deleted:true}):null,
+      const items=rows.slice(0,20).map(({id,userId,name,body,createdAt,mine,reply_to,target,quote})=>({
+        id,userId,name,body,createdAt,mine:mine===1,reply:reply_to?(quote?{name:target,body:quote}:{deleted:true}):null,
       }))
       const total=Number(this.db.prepare("SELECT COUNT(*) AS n FROM community_comments WHERE post_id=? AND body<>''").get(id)!.n)
       return {items,more:rows.length>20,total}

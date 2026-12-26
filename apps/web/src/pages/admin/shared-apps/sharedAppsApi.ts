@@ -1,3 +1,4 @@
+import type { MemberAvatarRef } from '../../../../../smbot/src/admin/profile-avatar-contract'
 import type { AppIconColor, AppIconPreset, WebPackage, SharedAppBasics } from '../../../../../smbot/src/admin/shared-web-contract'
 import type { AppCategory } from '../../../../../smbot/src/admin/shared-app-categories'
 import { api, ApiError } from '@/lib/api'
@@ -24,7 +25,7 @@ export interface SharedApp {
   published: boolean
   revision: number
   ownedByMe: boolean
-  owner: { displayName: string }
+  owner: { displayName: string; avatarRef?: MemberAvatarRef }
   web?: null | { id: string; version: string; draftId?: string; hasIcon: boolean }
   hasMyRecord: boolean
   createdAt: number

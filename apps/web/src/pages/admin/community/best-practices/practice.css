@@ -7,9 +7,6 @@
 .practice-cover .practice-art {
   background-repeat: no-repeat;
 }
-.practice-portrait {
-  background: url('@/assets/login-companions.webp') 0 0 / 300% 200% no-repeat;
-}
 .practice-entry {
   overflow-wrap: anywhere;
 }

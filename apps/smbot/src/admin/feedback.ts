@@ -31,6 +31,7 @@ import fs from "node:fs"
 import { log } from "../logger.js"
 import type { DataMode } from "../paths.js"
 import { recordAdminAudit } from "./audit.js"
+import type { MemberAvatarRef } from "./profile-avatar-contract.js"
 import { AuthService, isAdminUser, isSameOriginRequest, platformUserAccess, type AuthUser } from "./auth.js"
 import { denyAccess, type AccessDenialCode } from "./platform-users.js"
 import {
@@ -100,7 +101,7 @@ export interface FeedbackView {
 }
 
 export interface AdminFeedbackView extends FeedbackView {
-  user: { username: string; displayName: string | null }
+  user: { username: string; displayName: string | null; avatarRef?: MemberAvatarRef }
 }
 
 export interface FeedbackRouteDeps {
@@ -158,8 +159,8 @@ export function feedbackViewOf(record: FeedbackRecord): FeedbackView {
   }
 }
 
-function adminViewOf(record: FeedbackRecord): AdminFeedbackView {
-  return { ...feedbackViewOf(record), user: { username: record.username, displayName: record.displayName } }
+function adminViewOf(record: FeedbackRecord, avatars: ReadonlyMap<number, MemberAvatarRef>): AdminFeedbackView {
+  return { ...feedbackViewOf(record), user: { username: record.username, displayName: record.displayName, avatarRef: avatars.get(record.userId) } }
 }
 
 function parseDescription(raw: unknown): Parsed<string> {
@@ -479,7 +480,8 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
     const paging = parsePagination(req.query)
     if (!paging.ok) return fail(reply, 400, paging.code, paging.error)
     try {
-      return paged(store.list(filters.value).map(adminViewOf), paging.value)
+      const avatars = deps.auth.memberAvatarRefs(access.user.id)
+      return paged(store.list(filters.value).map(record => adminViewOf(record, avatars)), paging.value)
     } catch (cause) {
       return storeFailure(reply, cause, "查询意见反馈列表未完成")
     }
@@ -517,7 +519,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         return notFound(reply)
       }
       audit(operator, target, result.changed ? `标记意见反馈处理状态：${status}` : "处理状态未变化，未写入", true)
-      return { ok: true, feedback: adminViewOf(result.record) }
+      return { ok: true, feedback: adminViewOf(result.record, deps.auth.memberAvatarRefs(access.user.id)) }
     } catch (cause) {
       const failure = feedbackStoreFailure(cause)
       audit(operator, target, `${failure.scope}，未修改处理状态`, false)

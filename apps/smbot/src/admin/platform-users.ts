@@ -260,11 +260,11 @@ const accountTarget = (user: PlatformAccount) => `${user.id} / ${user.username}`
 export function registerPlatformUserRoutes(app: FastifyInstance, deps: PlatformUserRouteDeps): void {
   const operatorOf = (req: FastifyRequest) => req.authUser?.username ?? ""
 
-  app.get(PLATFORM_USERS_PATH, { onRequest: platformUserGuard(deps, "platform-user-list") }, async (_req, reply) => {
+  app.get(PLATFORM_USERS_PATH, { onRequest: platformUserGuard(deps, "platform-user-list") }, async (req, reply) => {
     try {
       // 这一页列的是管理员添加的普通成员。保留账号 admin 不是被管理的对象：它不可重置、不可停用，
       // 密码只经账户菜单自助修改，所以不占一行；旧数据里已是 admin 角色的其它账号照常列出。
-      return { users: deps.auth.listPlatformAccounts().filter((account) => account.username !== DEFAULT_USER) }
+      return { users: deps.auth.listPlatformAccounts(req.authUser?.id).filter((account) => account.username !== DEFAULT_USER) }
     } catch (cause) {
       return storeError(reply, cause)
     }

@@ -758,6 +758,59 @@ describe("优秀实践资料与互动", () => {
   const comment = (cookie: string, id: string, body: string, requestId = MISSING_ID) =>
     app.inject({ method: "POST", url: POSTS_PATH + "/" + id + "/comments", headers: { cookie }, payload: { body, requestId } })
 
+  it("同名作者按账号同步历史帖子、作者榜、评论和项目成员的头像，不传内部标识", async () => {
+    const { cookie: a, id: authorId } = await account("wx200001")
+    const b = await bob()
+    const saveAvatar = async (cookie: string, value: string | null, revision: string | null = null) => {
+      const result = await app.inject({ method: "PUT", url: "/api/auth/profile", headers: { cookie },
+        payload: { displayName: "同名成员", avatar: { value, revision } } })
+      expect(result.statusCode, result.body).toBe(200)
+      return result.json().user.avatar.revision
+    }
+    const first = await saveAvatar(a, "panda")
+    await saveAvatar(b, "fox")
+    const id = await publishedPost(a)
+    await comment(a, id, "作者")
+    await comment(b, id, "读者")
+    const comments = () => get(b, POSTS_PATH + "/" + id + "/comments")
+    expect((await comments()).json().items).toMatchObject([
+      { name: "同名成员", avatarRef: "self" }, { name: "同名成员", avatarRef: "panda" },
+    ])
+    expect((await get(a, POSTS_PATH + "/" + id + "/comments")).json().items[0].avatarRef).toBe("fox")
+    const members = () => get(b, "/api/admin/projects/members?q=wx200001")
+    expect((await members()).json().members[0].avatarRef).toBe("panda")
+
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const revision = await saveAvatar(a, png, first)
+    const avatarRef = "photo:" + revision
+    const feed = await list(b, "?highlights=1")
+    expect(feed.json().items[0].author).toEqual({ displayName: "同名成员", avatarRef })
+    expect(feed.json().highlights.authors).toEqual([{ name: "同名成员", count: 1, avatarRef }])
+    expect((await detail(b, id)).json().post.author.avatarRef).toBe(avatarRef)
+    expect((await comments()).json().items[1].avatarRef).toBe(avatarRef)
+    expect((await members()).json().members[0].avatarRef).toBe(avatarRef)
+    expect(feed.body + (await comments()).body).not.toMatch(/userId|ownerId|wx20000|base64/)
+    const url = "/api/member-avatars/" + revision
+    const photo = await get(b, url)
+    expect(photo.headers["content-type"]).toMatch(/image\/png/)
+    expect(photo.headers["cache-control"]).toBe("no-store")
+    expect(photo.rawPayload.toString("base64")).toBe(png.split(",")[1])
+    expect((await app.inject({ url })).statusCode).toBe(401)
+    expect((await app.inject({ url, headers: { authorization: "Bearer " + TOKEN } })).statusCode).toBe(403)
+    expect((await app.inject({ url, headers: { cookie: b, origin: "https://example.org" } })).statusCode).toBe(403)
+    expect((await get((await account("wx200003", "user", false)).cookie, url)).statusCode).toBe(403)
+    const cleared = await saveAvatar(a, null, revision)
+    expect((await get(b, url)).statusCode).toBe(404)
+    expect((await detail(b, id)).json().post.author).toEqual({ displayName: "同名成员" })
+    expect((await comments()).json().items[1]).not.toHaveProperty("avatarRef")
+    expect((await members()).json().members[0]).not.toHaveProperty("avatarRef")
+    const latest = await saveAvatar(a, png, cleared)
+    expect(auth.setPlatformUserEnabled(authorId, false, 1).ok).toBe(true)
+    expect((await get(b, "/api/member-avatars/" + latest)).statusCode).toBe(404)
+    expect((await detail(b, id)).json().post.author).not.toHaveProperty("avatarRef")
+    expect((await members()).json().members).toEqual([])
+  })
+
   it("附件按发布版授权，保留中文文件名，旧客户端保存和仅改资料都不破坏双版本", async () => {
     const a = await alice(),
       b = await bob()

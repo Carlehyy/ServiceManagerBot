@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { z } from "zod"
-import { avatarChange, avatarView, AvatarConflict, InvalidAvatar } from "./profile-avatar.js"
+import { avatarChange, avatarPhoto, avatarView, AvatarConflict, InvalidAvatar } from "./profile-avatar.js"
 import { spawn } from "node:child_process"
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
@@ -352,6 +352,15 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
     const { token } = auth.createSession(user.id)
     setSessionCookie(req, reply, token, Math.floor(SESSION_TTL_MS / 1000))
     return { ok: true, user: publicUser(user) }
+  })
+
+  app.get("/api/member-avatars/:revision", async (req, reply) => {
+    reply.header("cross-origin-resource-policy", "same-origin").header("x-content-type-options", "nosniff")
+    if (!req.authUser || req.authUser.mustChangePassword || !isSameOriginRequest(req)) return reply.code(403).send()
+    const owner = auth.memberPhotoOwner((req.params as { revision: string }).revision)
+    const photo = owner && avatarPhoto(avatarDir, owner.id, owner.avatar)
+    if (!photo) return reply.code(404).send()
+    return reply.type("image/png").send(photo)
   })
 
   app.get("/api/auth/me", async (req, reply) => {

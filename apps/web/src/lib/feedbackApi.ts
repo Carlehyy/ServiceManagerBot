@@ -1,3 +1,4 @@
+import type { MemberAvatarRef } from '../../../smbot/src/admin/profile-avatar-contract'
 import { api, ApiError } from '@/lib/api'
 import {
   DESCRIPTION_MAX,
@@ -41,7 +42,7 @@ export interface FeedbackView {
 
 /** 管理侧的记录比用户侧多提交人身份；displayName 是提交时的快照，可能为空。 */
 export interface AdminFeedbackView extends FeedbackView {
-  user: { username: string; displayName: string | null }
+  user: { username: string; displayName: string | null; avatarRef?: MemberAvatarRef }
 }
 
 export interface FeedbackPage<T> {

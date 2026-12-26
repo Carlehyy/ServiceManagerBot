@@ -1,3 +1,4 @@
+import { AccountAvatar } from '@/components/account-avatar'
 import { KeyRound, Pause, Play } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
@@ -55,6 +56,7 @@ export function PlatformUsersTable({ users, currentUsername = '', pending = null
           <TableCell className="font-mono text-xs font-medium">{account.username}</TableCell>
           <TableCell className="max-w-44 whitespace-normal break-words">
             <div className="flex flex-wrap items-center gap-1.5">
+              <AccountAvatar name={account.name || account.username} avatarRef={account.avatarRef} size="sm" />
               <span>{account.name || '—'}</span>
               {account.role === 'admin' && <Badge variant="outline">管理员</Badge>}
               {actions === 'self' && <Badge variant="outline">当前账号</Badge>}

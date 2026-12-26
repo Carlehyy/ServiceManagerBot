@@ -1,3 +1,4 @@
+import { AccountAvatar } from '@/components/account-avatar'
 import { projectRequest } from './request'
 import { useEffect, useRef, useState } from 'react'
 import { Download, Ellipsis, Paperclip, Link2 } from 'lucide-react'
@@ -87,6 +88,7 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
       {items.map((e) => (
         <div key={e.id} className="flex flex-col gap-1 text-sm">
           <div className="flex flex-wrap items-center gap-2">
+            <AccountAvatar name={e.actor} avatarRef={e.avatarRef} size="sm" />
             <span className="font-medium">{e.actor}</span>
             {e.action}
             <span className="text-xs text-muted-foreground">

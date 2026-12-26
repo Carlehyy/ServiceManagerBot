@@ -1,3 +1,4 @@
+import type { MemberAvatarRef } from "./profile-avatar-contract.js"
 import { defaultAppCategory, isAppCategory } from "./shared-app-categories.js"
 import { parseWebPackage, WebPackageError } from "./shared-web-package.js"
 import { WebLimitError } from "./shared-web-versions.js"
@@ -27,7 +28,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return Object.keys(value).every(key => keys.includes(key)) && keys.every(key => Object.hasOwn(value, key))
 }
 
-function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisplayName: string) {
+function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisplayName: string, avatarRef?: MemberAvatarRef) {
   return {
     id: app.id,
     kind: app.kind,
@@ -40,14 +41,14 @@ function appView(app: SharedApp, userId: number, hasMyRecord: boolean, ownerDisp
     published: app.published,
     revision: app.revision,
     ownedByMe: app.ownerId === userId,
-    owner: { displayName: ownerDisplayName },
+    owner: { displayName: ownerDisplayName, avatarRef },
     hasMyRecord,
     createdAt: app.createdAt,
     updatedAt: app.updatedAt,
   }
 }
 
-type MemberNames = Pick<AuthService, "memberDisplayNames">
+type MemberNames = Pick<AuthService, "memberDisplayNames"> & Partial<Pick<AuthService, "memberAvatarRefs">>
 
 function ownerNames(auth: MemberNames, ownerIds: Iterable<number>): Map<number, string> {
   try { return auth.memberDisplayNames(ownerIds) } catch { return new Map() }
@@ -123,9 +124,9 @@ export function registerSharedAppUnavailableRoutes(app: FastifyInstance): void {
 }
 
 export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, { store, auth }: SharedAppsDeps): void {
-  const view = (item: SharedApp, userId: number, hasMyRecord: boolean, names?: Map<number, string>) =>
+  const view = (item: SharedApp, userId: number, hasMyRecord: boolean, names?: Map<number, string>, avatars = auth.memberAvatarRefs?.(userId)) =>
     ({
-      ...appView(item, userId, hasMyRecord, ownerNameOf(names ?? ownerNames(auth, [item.ownerId]), item.ownerId)),
+      ...appView(item, userId, hasMyRecord, ownerNameOf(names ?? ownerNames(auth, [item.ownerId]), item.ownerId), avatars?.get(item.ownerId)),
       ...(item.kind === "web" ? { web: store.web.summary(item, userId) } : {}),
     })
 
@@ -290,7 +291,8 @@ export function registerSharedAppRoutes(app: FastifyInstance, _deps: AdminDeps, 
     try {
       const apps = store.list(member.id)
       const names = ownerNames(auth, apps.map(item => item.ownerId))
-      return { canRestore: store.hasRecoverable(member.id), apps: apps.map(item => view(item, member.id, store.hasRecordOwner(item.id, member.id), names)) }
+      const avatars = auth.memberAvatarRefs?.(member.id)
+      return { canRestore: store.hasRecoverable(member.id), apps: apps.map(item => view(item, member.id, store.hasRecordOwner(item.id, member.id), names, avatars)) }
     } catch { return unavailable(reply) }
   })
 

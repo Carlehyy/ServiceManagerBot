@@ -1,3 +1,4 @@
+import { Person } from './MemberPicker'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { useState } from 'react'
@@ -124,7 +125,7 @@ export function TaskDetail({
             {parent && ' / ' + parent}
           </SheetDescription>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span>{task.assignee.name} 负责</span>
+            <span className="flex min-w-0 items-center gap-1"><Person member={task.assignee} /> 负责</span>
             <span>{task.due ? '截止 ' + task.due : taskDate(task)}</span>
             {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
           </div>

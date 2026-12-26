@@ -26,6 +26,7 @@
  * - 媒体读取：上传者本人，或被至少一篇已发布帖子引用；其余与不存在同形 404。禁止浏览器嗅探，不允许缓存。
  * - 日志只记动作与稳定 code，不记标题、正文、文件名与请求体。
  */
+import type { MemberAvatarRef } from "./profile-avatar-contract.js"
 import type {
   FastifyInstance, FastifyReply, FastifyRequest,
   onRequestAbortHookHandler, onResponseHookHandler, preParsingHookHandler,
@@ -119,7 +120,7 @@ export interface PostView {
   status: PostStatus
   /** 已发布的帖子上作者还有没发布的修改；读者视角恒为 false。 */
   hasUnpublishedChanges: boolean
-  author: { displayName: string }
+  author: { displayName: string; avatarRef?: MemberAvatarRef }
   summary: string
   mediaCounts: PostMediaCountsView
   createdAt: string
@@ -147,7 +148,7 @@ export interface MediaView {
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString())
 const isoRequired = (ms: number): string => new Date(ms).toISOString()
 
-function summaryView(row: PostSummaryRow): PostView {
+function summaryView(row: PostSummaryRow, avatarRef?: MemberAvatarRef): PostView {
   return {
     id: row.id,
     ...(row.downloads === undefined ? {} : {downloads:row.downloads}),
@@ -156,7 +157,7 @@ function summaryView(row: PostSummaryRow): PostView {
     title: row.title,
     status: row.status,
     hasUnpublishedChanges: row.hasUnpublishedChanges,
-    author: { displayName: row.authorName },
+    author: { displayName: row.authorName, avatarRef },
     summary: row.summary,
     mediaCounts: { image: row.imageCount, audio: row.audioCount, video: row.videoCount },
     createdAt: isoRequired(row.createdAt),
@@ -185,7 +186,7 @@ type DetailSource = {
   publishedAt: number | null
 }
 
-function detailView(post: DetailSource): PostDetailView {
+function detailView(post: DetailSource, avatarRef?: MemberAvatarRef): PostDetailView {
   const published = postStatusOf(post) === "published"
   return {
     id: post.id,
@@ -194,7 +195,7 @@ function detailView(post: DetailSource): PostDetailView {
     title: published ? post.publishedTitle! : post.draftTitle,
     status: postStatusOf(post),
     hasUnpublishedChanges: published && postHasUnpublishedChanges(post),
-    author: { displayName: post.ownerDisplayName },
+    author: { displayName: post.ownerDisplayName, avatarRef },
     summary: published ? post.summary : "",
     mediaCounts: { image: post.imageCount, audio: post.audioCount, video: post.videoCount },
     createdAt: isoRequired(post.createdAt),
@@ -300,7 +301,7 @@ const DENIALS: Record<PostWriteDenial, { status: number; error: string }> = {
 
 /** 把存储层的写入结论换成响应：成功返回详情（含工作副本），被拒按原因给出状态码与固定文案。 */
 function writeResult(reply: FastifyReply, result: PostWriteResult): FastifyReply {
-  if (result.ok) return reply.send({ ok: true, post: detailView(result.post) })
+  if (result.ok) return reply.send({ ok: true, post: detailView(result.post, "self") })
   const denial = DENIALS[result.reason]
   if (result.retryAfter === undefined) return fail(reply, denial.status, result.reason, denial.error)
   return reply.code(denial.status).header("retry-after", String(result.retryAfter))
@@ -446,7 +447,16 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
           typeof sort !== "string" || !["recommended","hot","latest"].includes(sort) || (weekly !== "1" && weekly !== "0"))
         return fail(reply, 400, "invalid_filter", "筛选条件无效")
       const page = store.feed(user.id, scope, paging.value, keyword.value, topic, sort, weekly === "1", status)
-      return { ok: true, total: page.total, page: paging.value.page, pageSize: paging.value.pageSize, items: page.items.map(summaryView), ...(query.highlights === "1" ? { highlights: store.highlights() } : {}) }
+      const avatars = deps.auth.memberAvatarRefs(user.id)
+      const highlights = query.highlights === "1" ? store.highlights() : undefined
+      return {
+        ok: true, total: page.total, page: paging.value.page, pageSize: paging.value.pageSize,
+        items: page.items.map(row => summaryView(row, avatars.get(row.ownerId))),
+        highlights: highlights && {
+          ...highlights,
+          authors: highlights.authors.map(({ ownerId, name, count }) => ({ name, count, avatarRef: avatars.get(Number(ownerId)) })),
+        },
+      }
     } catch (cause) {
       return storeFailure(reply, cause, "查询帖子列表未完成")
     }
@@ -461,10 +471,10 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     try {
       // 本人取完整记录（带工作副本）；其他人只取有对外版本的记录，且不返回草稿。
       const own = store.postById(id, user.id)
-      if (own) return { ok: true, post: { ...detailView(own), social: store.social(id, user.id) } }
+      if (own) return { ok: true, post: { ...detailView(own, "self"), social: store.social(id, user.id) } }
       const published = store.publishedPostById(id)
       if (!published) return notFound(reply)
-      const view = detailView(published)
+      const view = detailView(published, deps.auth.memberAvatarRefs(user.id).get(published.ownerId))
       view.draft = null
       return { ok: true, post: { ...view, social: store.social(id, user.id) } }
     } catch (cause) {
@@ -509,7 +519,10 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
       }
       try {
         const page = store.comments(id, user.id,before, add)
-        return page ? { ok: true, ...page } : notFound(reply)
+        if (!page) return notFound(reply)
+        const avatars = deps.auth.memberAvatarRefs(user.id)
+        const items = page.items.map(({ userId, ...item }) => ({ ...item, avatarRef: avatars.get(Number(userId)) }))
+        return { ok: true, ...page, items }
       } catch (cause) { return storeFailure(reply, cause, "处理评论未完成") }
     },
   })

@@ -163,7 +163,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 壳层沿用 `apps/web/src/components/ui/sidebar.tsx`（ReUI 风格下的 shadcn Sidebar）提供的 inset 工作区，侧栏渲染仍归 `components/app-sidebar.tsx`。账户入口在侧栏左下角（头像与显示名单行居中，右端为横向三点。桌面菜单向右展开并对齐底边，移动侧栏内向上展开），搜索在侧栏工作区名称下方，启用时超级助理卡片常驻账户上方，平台顶栏右侧依次为作战地图和「切换主题」。管理员顶栏仅提供「切换主题」。两个工作区之间不设切换入口：`admin` 访问平台页面地址一律回到用户管理（规则见 `lib/router.ts`），平台工作区只属于平台用户；管理员工作区不显示面向平台页面的搜索。现有控件与业务封装优先复用，不另建第二套壳层。管理员工作区判断以 `lib/nav.ts` 的 `ADMIN_WORKSPACE_PATHS` / `isAdminWorkspaceRoute` 为单一来源，`App.tsx`、`app-sidebar.tsx`、`workspace-header.tsx` 三处共用；侧栏「反馈管理 / 用户反馈」入口显示待处理计数徽章。
 
-账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。`components/profile-dialog.tsx` 通过 `PUT /api/auth/profile` 只更新登录者本人的头像或显示名。登录名保持不变，显示名默认取管理员录入的姓名，没有姓名时取登录账号。`components/account-avatar.tsx` 统一渲染侧栏、菜单和弹窗预览。头像默认用显示名首字，可选择 6 款卡通头像或上传图片。浏览器将图片居中裁剪为 112 × 112 的 PNG，后台校验后保存在运行数据目录的 `profile-avatars/` 下。账号只记录头像类型和版本，修改和恢复默认都校验 `revision`，首次设置传 `null`。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
+账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。`components/profile-dialog.tsx` 通过 `PUT /api/auth/profile` 只更新登录者本人的头像或显示名。登录名保持不变，显示名默认取管理员录入的姓名，没有姓名时取登录账号。`components/account-avatar.tsx` 统一渲染侧栏、菜单、弹窗预览、社区作者与评论者、项目成员、应用共享人和管理端成员信息。业务接口按账号 ID 关联当前头像，返回的 avatarRef 为本人标记、预设名或上传图片版本。本人标记从 App 的 CurrentAvatar 读取，其他成员的图片经登录会话从 /api/member-avatars/:revision 读取。头像默认用显示名首字，可选择 6 款卡通头像或上传图片。浏览器将图片居中裁剪为 112 × 112 的 PNG，后台校验后保存在运行数据目录的 `profile-avatars/` 下。账号只记录头像类型和版本，修改和恢复默认都校验 `revision`，首次设置传 `null`。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 
 ### 超级助理
 

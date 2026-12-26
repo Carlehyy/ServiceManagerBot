@@ -1,3 +1,4 @@
+import { AppOwner } from './AppOwner'
 import { useRef } from 'react'
 import { APP_CATEGORIES } from '../../../../../smbot/src/admin/shared-app-categories'
 import { Ellipsis, Link2, Pencil, Share2, Trash2, CodeXml } from 'lucide-react'
@@ -11,7 +12,7 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { SharedApp } from './sharedAppsApi'
-import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppOwnerLabel, sharedAppStatusLabel } from './sharedAppsFlow'
+import { appCategory, formatSharedAppTime, sharedAppKindLabel, sharedAppOpenLabel, sharedAppStatusLabel } from './sharedAppsFlow'
 
 export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish, onManage, market = false }: {
   app: SharedApp
@@ -40,7 +41,7 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
           <p className="text-xs text-muted-foreground wrap-anywhere">
-            <span>{market ? sharedAppOwnerLabel(app) : sharedAppStatusLabel(app)}</span>
+            <span>{market ? <AppOwner app={app} /> : sharedAppStatusLabel(app)}</span>
             {manage && app.web?.draftId && <> · 有草稿</>}
           </p>
         </div>

@@ -126,7 +126,7 @@ function open(file: string) {
 }
 
 function member(row: PlatformAccount): ProjectMember {
-  return { username: row.username, name: row.name?.trim() || row.username }
+  return { username: row.username, name: row.name?.trim() || row.username, ...(row.avatarRef && { avatarRef: row.avatarRef }) }
 }
 
 function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccount[]): ProjectWorkspace {
@@ -171,7 +171,7 @@ export function projectAccess(
   app.addHook("onClose", async () => database?.close())
   return (userId: number) => {
     const account = () => {
-      const members = auth.listPlatformAccounts().filter((a) => a.enabled && a.role === "user" && a.username !== "admin")
+      const members = auth.listPlatformAccounts(source === "页面" ? userId : undefined).filter((a) => a.enabled && a.role === "user" && a.username !== "admin")
       const me = members.find((a) => a.id === userId)
       if (!me || me.mustChangePassword) throw new ProjectError(403, "账号不可用")
       return { me, members }
@@ -411,7 +411,7 @@ export function projectAccess(
           query,
         )
         if (q.audit && !owner) missing()
-        const names = new Map(members.map((m) => [String(m.id), member(m).name]))
+        const names = new Map(members.map((m) => [String(m.id), member(m)]))
         const attachments = db.prepare(
           "SELECT f.name,f.version FROM project_links l JOIN project_files f USING(project,id,version) WHERE l.project=? AND l.event=?",
         )
@@ -424,7 +424,8 @@ export function projectAccess(
           .map((e) => ({
             ...e,
             attachments: attachments.all(id, e.id!).map((f) => f.name + " · v" + f.version),
-            actor: names.get(String(e.actor)) ?? "成员已停用",
+            actor: names.get(String(e.actor))?.name ?? "成员已停用",
+            avatarRef: names.get(String(e.actor))?.avatarRef,
           }))
       },
       saveTask(

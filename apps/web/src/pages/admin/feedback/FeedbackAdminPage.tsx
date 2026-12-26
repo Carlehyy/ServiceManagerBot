@@ -1,3 +1,4 @@
+import { AccountAvatar } from '@/components/account-avatar'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
 import { ArrowLeft, RefreshCw, TriangleAlert } from 'lucide-react'
@@ -73,9 +74,12 @@ const filterValueOf = <T extends string>(value: string) => (value === ALL_FILTER
 function AuthorCell({ item }: { item: AdminFeedbackView }) {
   const name = feedbackAuthorName(item.user)
   const secondary = item.user.displayName?.trim() ? item.user.username : ''
-  return <div className="min-w-0">
-    <p className="truncate text-sm leading-5 font-medium text-foreground" title={name}>{name}</p>
-    {secondary ? <p className="truncate text-xs leading-5 text-muted-foreground">{secondary}</p> : null}
+  return <div className="flex min-w-0 items-center gap-2">
+    <AccountAvatar name={name} avatarRef={item.user.avatarRef} size="sm" />
+    <div className="min-w-0">
+      <p className="truncate text-sm leading-5 font-medium text-foreground" title={name}>{name}</p>
+      {secondary ? <p className="truncate text-xs leading-5 text-muted-foreground">{secondary}</p> : null}
+    </div>
   </div>
 }
 
@@ -140,7 +144,8 @@ export function FeedbackDetailBody({ item }: { item: AdminFeedbackView }) {
     <dl className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <dt className="text-xs text-muted-foreground">提交人</dt>
-        <dd className="flex items-baseline gap-1.5 text-sm">
+        <dd className="flex items-center gap-1.5 text-sm">
+          <AccountAvatar name={feedbackAuthorName(item.user)} avatarRef={item.user.avatarRef} size="sm" />
           <span>{feedbackAuthorName(item.user)}</span>
           {item.user.displayName?.trim() ? <span className="text-xs text-muted-foreground">{item.user.username}</span> : null}
         </dd>

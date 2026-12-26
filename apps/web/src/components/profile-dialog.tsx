@@ -139,7 +139,7 @@ export function ProfileDialog({ open, user, trigger, onClose, onSaved }: {
     >
       <DialogHeader>
         <DialogTitle>用户信息</DialogTitle>
-        <DialogDescription>头像和显示名会显示在账户菜单中，登录账号保持不变。</DialogDescription>
+        <DialogDescription>头像和显示名会显示在账户菜单中，登录账号保持不变。{user.role === 'user' && '其他成员也能在社区和项目中看到你的头像。'}</DialogDescription>
       </DialogHeader>
       <form id="profile-form" onSubmit={event => { event.preventDefault(); void submit() }}>
         <FieldGroup>

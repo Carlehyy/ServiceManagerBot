@@ -15,6 +15,7 @@ import { MapLauncher } from '@/components/map-launcher'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { AppSidebar } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
+import { CurrentAvatar } from '@/components/account-avatar'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -334,7 +335,7 @@ export function App() {
           {user.role === 'user' ? <Suspense fallback={<Spinner />}><DigitalEmployeePage key={user.username} username={user.username} /></Suspense>
             : <p>请退出登录并使用平台成员账号。</p>}
         </IslandDesk>
-      ) : <>
+      ) : <CurrentAvatar.Provider value={user.avatar?.value ?? null}>
         {islandOpen && <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         <SidebarProvider open={workspaceNav} onOpenChange={setWorkspaceNav} className="service-shell h-dvh overflow-hidden">
@@ -380,7 +381,7 @@ export function App() {
             </div>
           </SidebarInset>
         </SidebarProvider>
-      </>}
+      </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog
         trigger={dialogTrigger}
         open={pwdOpen || user.mustChangePassword}
