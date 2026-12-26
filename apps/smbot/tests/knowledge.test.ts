@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AuthService, SESSION_COOKIE } from "../src/admin/auth.js"
-import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../src/knowledge/routes.js"
+import { fitWorksheet, readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../src/knowledge/routes.js"
 import { KnowledgeService } from "../src/knowledge/service.js"
 import { KnowledgeStore } from "../src/knowledge/store.js"
 import { UpstreamError, type KnowledgeKind, type KnowledgeUpstream, type UpstreamDocument, type UpstreamHit } from "../src/knowledge/upstream.js"
@@ -261,6 +261,17 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(results.map((hit: { excerpt: string }) => hit.excerpt)).toEqual(["青竹记录簿", "语义相关"])
   })
 
+  it("fits a short worksheet but respects hidden sheets, print settings and long tables", () => {
+    const fit = (book: string, dimension = "A1:C3", setup = "") => fitWorksheet(Buffer.from(zipSync({
+      "xl/workbook.xml": strToU8(book),
+      "xl/worksheets/sheet1.xml": strToU8('<dimension ref="' + dimension + '"/>' + setup),
+    })))
+    expect(fit('<sheet name="计划"/>', "A1:C3", "<pageSetUpPr/>")).toBe(true)
+    expect(fit('<sheet state="veryHidden"/>')).toBe(false)
+    expect(fit('<sheet name="计划"/>', "A1:B220")).toBe(false)
+    expect(fit('<sheet name="计划"/>', "A1:C3", "<pageSetup/>")).toBe(false)
+  })
+
   it("accepts matching Office packages and excludes linked data and masquerading macros", async () => {
     const { alice, upload, privateLibrary } = await setup()
     const id = await privateLibrary()
@@ -329,6 +340,20 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("GET", path + "/preview", bob.cookie)).body).toBe("%PDF-1.7 test")
     doc.name = "spoof.docx"
     expect((await req("GET", path + "/preview", bob.cookie)).statusCode).toBe(400)
+  })
+
+  it("prefers the actual OCR batch to a summary range and isolates the matching image", async () => {
+    const { alice, req, upstream, privateLibrary, upload } = await setup()
+    const id = await privateLibrary()
+    await upload(id, alice.cookie, "demo")
+    const doc = upstream.docs.values().next().value![0]!
+    doc.name = "演练.docx"
+    doc.summary = "涵盖 Batch 01 至 Batch 24"
+    const blocks = ["Batch 01 18", "Batch 02 12", "Batch 24 19"].map(text => ({ text, kind: "ocr" }))
+    Object.assign(upstream, { chunks: async () => ({ content: blocks.map(b => b.text).join(" "), blocks }) })
+    const find = async (query: string) => (await req("POST", K + "/libraries/" + id + "/search", alice.cookie, { query })).json().results
+    expect(await find("Batch 2")).toMatchObject([{ excerpt: "Batch 02 12" }])
+    expect(await find("Ｂａｔｃｈ　２４")).toMatchObject([{ excerpt: "Batch 24 19" }])
   })
 
   it("fills a semantic miss from an authorised OCR hit without leaking image handles or disabled results", async () => {

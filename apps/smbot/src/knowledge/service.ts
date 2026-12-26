@@ -764,6 +764,7 @@ export class KnowledgeService {
       this.recheck(actor, access)
       const { kind, upstreamId } = access.row
       const normalized = normalizeQuery(query)
+      if (!normalized || normalized.length > 200) throw new KnowledgeError("invalid_request")
       const match = matcher(normalized)
       const hits = await this.upstream.search(kind, upstreamId, normalized)
       const docs = new Map((await this.scopedDocuments(actor, access)).map(doc => [doc.id, doc]))
@@ -786,12 +787,6 @@ export class KnowledgeService {
         if (!doc) return unavailable()
         collect(doc, hit.content, true)
       }
-      for (const doc of available) {
-        const fields = [doc.name, ...Object.entries(doc.meta ?? {}).map(([key, v]) => key + " · " + String(v)),
-          ...(doc.tags ?? []).map(t => t.name), !doc.summaryBusy && !doc.issue && doc.summary]
-        const field = fields.find(f => f && match.index(f) >= 0)
-        if (field && !results.some(r => r.rank && r.documentId === localDocumentId(id, doc.id))) collect(doc, field)
-      }
       if (!results.some(r => r.rank) && this.upstream.gallery && normalized.length <= 160 && available.some(illustratedFile)) {
         const page = await this.upstream.gallery(kind, upstreamId,
           { keyword: normalized, enabled: true, page: 1, order: "asc", sort: "page" }).catch(() => undefined)
@@ -800,8 +795,8 @@ export class KnowledgeService {
           const doc = docs.get(image.document)
           if (!doc) return unavailable()
           if (image.enabled) {
-            collect(doc, image.ocr)
-            collect(doc, image.caption)
+            if (match.index(image.ocr) >= 0) collect(doc, image.ocr)
+            else collect(doc, image.caption)
           }
         }
       }
@@ -812,8 +807,19 @@ export class KnowledgeService {
           const source = doc.manual ? await this.upstream.article?.(kind, upstreamId, doc.id)
             : await this.upstream.chunks?.(kind, upstreamId, doc.id, 1, illustratedFile(doc))
           this.recheck(actor, access)
-          if (source) collect(doc, source.content)
+          if (source) {
+            const blocks = "blocks" in source ? source.blocks : undefined
+            const fragment = blocks?.find(b => b.kind === "ocr" && match.index(b.text) >= 0)
+              ?? blocks?.find(b => match.index(b.text) >= 0)
+            collect(doc, fragment?.text ?? source.content)
+          }
         }
+      }
+      for (const doc of available) {
+        const fields = [doc.name, ...Object.entries(doc.meta ?? {}).map(([key, v]) => key + " · " + String(v)),
+          ...(doc.tags ?? []).map(t => t.name), !doc.summaryBusy && !doc.issue && doc.summary]
+        const field = fields.find(f => f && match.index(f) >= 0)
+        if (field && !results.some(r => r.rank && r.documentId === localDocumentId(id, doc.id))) collect(doc, field)
       }
       const allowed = new Set(available.filter(d => this.searchable(id, d)).map(d => localDocumentId(id, d.id)))
       return results.filter(r => allowed.has(r.documentId)).sort((a, b) => b.rank - a.rank)

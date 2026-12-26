@@ -134,7 +134,7 @@ export class OfficePreview {
     return this.discard()
   }
 
-  async convert(data: Buffer, ext: string) {
+  async convert(data: Buffer, ext: string, fitSheet = false) {
     if (!office.has(ext)) throw Error()
     if (this.active) throw new FileProblem("平台正在转换其他文档，请稍后重试")
     this.active = true
@@ -142,7 +142,7 @@ export class OfficePreview {
       const warm = await this.take()
       const profile = warm ?? await createProfile()
       try {
-        return await convertOffice(data, ext, profile)
+        return await convertOffice(data, ext, profile, fitSheet)
       } finally {
         await warm?.stop()
         await rm(profile.dir, { recursive: true, force: true, maxRetries: 3 })
@@ -154,12 +154,13 @@ export class OfficePreview {
   }
 }
 
-async function convertOffice(data: Buffer, ext: string, profile: Awaited<ReturnType<typeof createProfile>>) {
+async function convertOffice(data: Buffer, ext: string, profile: Awaited<ReturnType<typeof createProfile>>, fitSheet: boolean) {
   const { dir, executable, args, env } = profile
   try {
     const input = join(dir, "document." + ext)
     await writeFile(input, data, { mode: 0o600 })
-    await run(executable, [...args, "--convert-to", "pdf", "--outdir", dir, input],
+    const format = fitSheet && ext === "xlsx" ? 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}' : "pdf"
+    await run(executable, [...args, "--convert-to", format, "--outdir", dir, input],
       { cwd: dir, timeout: 45000, windowsHide: true, maxBuffer: 65536, env })
     const output = join(dir, "document.pdf")
     if ((await stat(output)).size > 64 * 1024 * 1024) throw new FileProblem("转换后的 PDF 超过 64 MiB")

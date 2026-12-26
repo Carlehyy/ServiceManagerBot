@@ -379,7 +379,7 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const site = web && typeof value.source === "string" && URL.canParse(value.source) ? new URL(value.source).hostname : ""
   const summaryBusy = value.summary_status === "pending" || value.summary_status === "processing"
   const summary = (summaryBusy || value.summary_status === "completed" || value.summary_status === "failed")
-    && typeof value.description === "string" ? value.description.trim() : ""
+    && typeof value.description === "string" ? value.description.trim().replace(/resource:\/\/[\w-]+/g, "[图片]") : ""
   const meta = value.custom_metadata ?? {}
   const name = web ? title || fileName || site || "网页" : value.type === "manual" && title ? title : fileName || title
   if (name === "" || name.length > 1024 || CONTROL_CHAR.test(name)) return null

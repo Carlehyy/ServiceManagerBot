@@ -47,7 +47,7 @@ function validate(rows: Row[]) {
 
 function QualityEditor({ doc, endpoint, lost, refresh, close, action }: Props & { action: Action; close: () => void }) {
   const [original] = useState(doc)
-  const [summary, setSummary] = useState(doc.summary ?? '')
+  const [summary, setSummary] = useState(doc.issue === 'summary' ? '' : doc.summary ?? '')
   const [rows, setRows] = useState(() => fields(doc))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -58,7 +58,7 @@ function QualityEditor({ doc, endpoint, lost, refresh, close, action }: Props & 
   const value = action === 'summary' ? summary.trim() : action === 'metadata' ? Object.fromEntries(rows.map(r =>
     [r.key, r.type === 'boolean' ? r.text === 'true' : r.type === 'number' ? Number(r.text) : r.type === 'null' ? null : r.text])) : undefined
   const unchanged = action === 'metadata' ? JSON.stringify(original.meta ?? {}) === JSON.stringify(value)
-    : action === 'summary' && (original.summary ?? '') === value && !original.issue
+    : action === 'summary' && (original.issue ? !value : (original.summary ?? '') === value)
   const update = (id: number, patch: Partial<Row>) => setRows(rows.map(row => row.id === id ? { ...row, ...patch } : row))
   async function save() {
     if (busy || stale || problem || unchanged) return
@@ -107,7 +107,9 @@ function QualityEditor({ doc, endpoint, lost, refresh, close, action }: Props & 
         <div><Button variant="outline" size="sm" disabled={busy || rows.length >= 20} onClick={() => setRows([...rows, empty((rows.at(-1)?.id ?? 0) + 1)])}><Plus />添加字段</Button></div>
       </div>}
       {(error || stale || problem) && <Alert variant={error ? 'destructive' : 'warning'}><AlertDescription>
-        {stale ? '文档已发生变化。请复制需要保留的内容，关闭后重新打开并核对最新版本。' : error || problem}
+        {stale ? action === 'cancel' || action === 'regenerate'
+          ? '处理状态已变化，本次操作未提交。请返回文档核对最新状态后再操作。'
+          : '文档已发生变化。请复制需要保留的内容，关闭后重新打开并核对最新版本。' : error || problem}
       </AlertDescription></Alert>}
       <DialogFooter>
         <Button variant="outline" disabled={busy} onClick={close}>返回</Button>
@@ -139,7 +141,7 @@ export function DocumentQuality(props: Props) {
     </section>}
     {(doc.summary || writable) && <section className="flex flex-col gap-2 border-t pt-4">
       <div className="flex flex-wrap items-center gap-1">
-        <h3 className="me-auto font-semibold">{doc.summary && (doc.summaryBusy || doc.issue === 'summary') ? '上次摘要' : '文档摘要'}</h3>
+        <h3 className="me-auto font-semibold">{doc.summary && (doc.summaryBusy || doc.issue === 'summary') ? '参考文本（未更新）' : '文档摘要'}</h3>
         {writable && <>
           <Button size="sm" variant="ghost" onClick={() => edit('summary')}><Pencil />编辑摘要</Button>
           <Button size="sm" variant="ghost" onClick={() => edit('regenerate')}><RotateCw />{doc.issue === 'summary' ? '重试摘要' : doc.summary ? '重新生成' : '生成摘要'}</Button>

@@ -21,13 +21,17 @@ function elapsed(ms: number) {
   if (ms < 60000) return (ms / 1000).toFixed(1) + ' 秒'
   return Math.floor(ms / 60000) + ' 分 ' + Math.floor(ms % 60000 / 1000) + ' 秒'
 }
+function hasFailure(stage: Stage): boolean {
+  return stage.state === 'failed' || stage.children.some(hasFailure)
+}
 function StageRow({ node, level = 0 }: { node: Stage; level?: number }) {
   const [open, toggle] = useState(false)
   const { state, start, end, duration, children } = node
+  const partial = state === 'done' && children.some(hasFailure)
   return <li className="flex min-w-0 flex-col gap-1.5">
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium">{node.title}</span>
-      <Badge variant={state === 'failed' ? 'destructive-light' : state === 'done' ? 'success-light' : state === 'running' ? 'info-light' : 'outline'}>{labels.get(state) ?? '未知'}</Badge>
+      <Badge variant={partial ? 'warning-light' : state === 'failed' ? 'destructive-light' : state === 'done' ? 'success-light' : state === 'running' ? 'info-light' : 'outline'}>{partial ? '部分任务失败' : labels.get(state) ?? '未知'}</Badge>
       {duration !== undefined && <span className="ms-auto text-xs text-muted-foreground tabular-nums">{elapsed(duration)}</span>}
     </div>
     {(start || end) && <p className="text-xs text-muted-foreground tabular-nums">{start && clock(start)}{end && ' 至 ' + clock(end)}</p>}
@@ -102,6 +106,9 @@ export function ProcessingTimeline({ doc, endpoint, close, lost }: {
           {timeline.stall === 'queued' ? '等待处理资源，请稍后再查看。' : '处理长时间没有进展，编辑者可返回文档取消解析后重建。'}
           {timeline.lastActivity && ' 上次活动 ' + clock(timeline.lastActivity)}
         </AlertDescription></Alert>}
+        {timeline.trace.children.some(s => s.children.length) && <p className="text-xs text-muted-foreground">
+          各阶段按自身耗时统计，后台子任务可能稍后结束。
+        </p>}
         {timeline.issue && <Alert variant="warning"><AlertDescription>{timeline.issue}</AlertDescription></Alert>}
         {timeline.attempt === 0 ? <p>暂无处理记录。</p> : <ol key={timeline.attempt} className="text-sm"><StageRow node={timeline.trace} /></ol>}
       </div>}
