@@ -43,7 +43,7 @@ export const TAB_PANEL_REVEAL = [
 export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
   const practice = useBestPracticesRoute()
-  const directory = tab === 'best-practices' && ['list', 'mine', 'saved'].includes(practice.view)
+  const directory = tab === 'hot-topics' || ['list', 'mine', 'saved'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
   const [switched, setSwitched] = useState(false)
@@ -63,8 +63,7 @@ export function CommunityPage() {
     <Tabs
       value={tab}
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
-      className={cn('gap-4', tab === 'best-practices' && 'mx-auto w-full min-w-0 @container/community',
-        tab === 'best-practices' && (directory ? 'max-w-[74rem]' : 'max-w-[68rem]'))}
+      className={cn('mx-auto w-full min-w-0 gap-4 @container/community', directory ? 'max-w-[74rem]' : 'max-w-[68rem]')}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <TabsList className={directory ? undefined : 'w-full sm:w-fit'} aria-label="开放社区模块">
@@ -73,7 +72,7 @@ export function CommunityPage() {
             <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
           </TabsTrigger>)}
         </TabsList>
-        {directory && <PracticeActions view={practice.view} />}
+        {tab === 'best-practices' && directory && <PracticeActions view={practice.view} />}
       </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
         <HotTopicsPanel />
