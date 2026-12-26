@@ -238,7 +238,8 @@ function documentView(doc: StubDocument, kbName: string): Record<string, unknown
     source: "",
     channel: "api",
     parse_status: doc.status,
-    error_message: doc.status === "failed" ? "deadline exceeded" : "",
+    error_message: doc.status === "failed"
+      ? doc.name.includes("无文字") ? "Failed to parse: " + doc.name : "deadline exceeded" : "",
     summary_status: "none",
     enable_status: "enabled",
     file_name: doc.revision ? doc.name + ".md" : doc.name,

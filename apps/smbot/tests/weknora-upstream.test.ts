@@ -797,9 +797,10 @@ describe("严格投影：文档列表", () => {
       knowledge(2, kb, { parse_status: "failed", error_message: "deadline exceeded internal-path" }),
       knowledge(3, kb, { parse_status: "failed", error_message: "internal-path" }),
       knowledge(4, kb, { summary_status: "failed", error_message: "internal-path" }),
+      knowledge(5, kb, { parse_status: "failed", error_message: "Failed to parse: timeout-429-internal-path.pdf" }),
     )
     const rows = await client(fake).listDocuments("private", kb)
-    expect(rows.map(r => r.issue)).toEqual(["limit", "timeout", undefined, "summary"])
+    expect(rows.map(r => r.issue)).toEqual(["limit", "timeout", undefined, "summary", "empty"])
     expect(JSON.stringify(rows)).not.toContain("internal-path")
   })
 

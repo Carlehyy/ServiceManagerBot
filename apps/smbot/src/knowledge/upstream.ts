@@ -49,7 +49,7 @@ export type DocumentStatus =
 export interface ArticleChunk { kind: "text" | "ocr" | "caption"; text: string }
 
 export interface UpstreamDocument {
-  issue?: "limit" | "file" | "timeout" | "summary"
+  issue?: "limit" | "file" | "timeout" | "summary" | "empty"
   tags?: UpstreamTag[]
   enabled: boolean
   id: string
@@ -384,6 +384,9 @@ function projectDocument(value: unknown, kbId: string): UpstreamDocument | null 
   const reason = typeof value.error_message === "string" ? value.error_message.slice(0, 2000) : ""
   const issue = parseStatus === "completed" && value.summary_status === "failed" ? "summary"
     : parseStatus !== "failed" ? undefined
+    // DocReader returns this prefix plus the source name on an empty parse.
+    // Match it before looking for transient errors inside the diagnostic.
+    : /^Failed to parse:|^Knowledge has no parseable content/i.test(reason.trim()) ? "empty"
     : /rate.?limit|quota|\b429\b|限流|额度/i.test(reason) ? "limit"
     : /timeout|timed out|deadline exceeded|超时/i.test(reason) ? "timeout"
     : /corrupt|password|encrypted|unsupported format|加密|损坏/i.test(reason) ? "file" : undefined

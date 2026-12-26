@@ -46,7 +46,7 @@ export type KnowledgeTag = { id: string; name: string; used?: boolean }
 
 export interface KnowledgeDocument {
   rebuildRevision?: string
-  issue?: 'file' | 'limit' | 'timeout' | 'summary'
+  issue?: 'file' | 'limit' | 'timeout' | 'summary' | 'empty'
   canAnalyzeImages?: boolean
   tags?: KnowledgeTag[]
   tagRevision?: string
@@ -193,7 +193,7 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
       id: item.id,
       name: item.name,
       ...(typeof item.rebuildRevision === 'string' && /^[a-f0-9]{64}$/.test(item.rebuildRevision) ? { rebuildRevision: item.rebuildRevision } : {}),
-      ...(item.issue === 'file' || item.issue === 'limit' || item.issue === 'timeout' || item.issue === 'summary' ? { issue: item.issue } : {}),
+      ...(item.issue === 'empty' || item.issue === 'file' || item.issue === 'limit' || item.issue === 'timeout' || item.issue === 'summary' ? { issue: item.issue } : {}),
       ...(item.canAnalyzeImages === true ? { canAnalyzeImages: true } : {}),
       ...(typeof item.tagRevision === 'string' ? { tagRevision: item.tagRevision } : {}),
       ...(Array.isArray(item.tags) ? { tags: item.tags.flatMap(tag =>

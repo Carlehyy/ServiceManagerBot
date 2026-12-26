@@ -76,3 +76,9 @@ it('从根目录查找失败和取消的任务，收尾中的文档不要求重�
   expect(parseHint({ ...docs[1]!, issue: 'limit' })).toContain('额度')
   expect(parseHint({ ...docs[0]!, status: 'finalizing', searchable: true })).toContain('已可检索')
 })
+
+it('无内容的 PDF 提示提供可识别文字，网页提示检查访问权限', () => {
+  const failed = { ...docs[1]!, name: '空白.pdf', issue: 'empty' as const }
+  expect(parseHint(failed)).toContain('可选中文字')
+  expect(parseHint({ ...failed, web: true })).toContain('公开')
+})

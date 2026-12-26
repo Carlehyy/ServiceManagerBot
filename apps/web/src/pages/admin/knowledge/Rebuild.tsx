@@ -47,6 +47,7 @@ export function Rebuild({ target: { doc, images }, path, close, reload, lost }: 
         <AlertDialogTitle>{images ? '生成图片描述并识别文字？' : '重建知识？'}</AlertDialogTitle>
         <AlertDialogDescription className="wrap-anywhere">
           {images ? '将使用工作区模型识别' : '将沿用原解析设置重新处理'}「{doc.name}」{doc.web ? '，并重新获取网页内容' : ''}。
+          {doc.issue === 'empty' && !doc.web && !doc.manual && '上次未能提取正文，直接重建相同文件可能再次失败。'}
           重建会替换索引，期间可能无法检索。如果失败，需要重新处理才能恢复检索。
         </AlertDialogDescription>
       </AlertDialogHeader>

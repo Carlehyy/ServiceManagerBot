@@ -111,6 +111,11 @@ export const interrupted = (d: KnowledgeDocument) => d.status === 'failed' || d.
 export function parseHint(d: KnowledgeDocument) {
   if (d.status === 'cancelled') return '解析已取消，文档尚未建立可用索引。'
   if (d.status === 'failed') {
+    if (d.issue === 'empty') {
+      if (d.web) return '未能提取网页正文。请检查网页是否公开、无需登录即可阅读，再重建知识。'
+      if (d.manual) return '未能提取文章正文。请编辑文章，补充文字后重新发布。'
+      return '未提取到可索引的内容。请检查原件是否有可选中文字。若只有扫描图或图形，请先识别文字或补充文字说明，再上传修订版。'
+    }
     if (d.issue === 'file') return '文件可能已加密、损坏或格式不受支持。请检查原件，修复后重新上传。'
     if (d.issue === 'timeout') return '处理超时。请稍后重建，若多次失败，请联系管理员检查解析服务。'
     if (d.issue === 'limit') return '模型服务限流或额度不足。请等待额度恢复后重建，或联系管理员。'
