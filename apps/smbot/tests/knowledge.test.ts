@@ -551,6 +551,42 @@ describe("member library detail", () => {
     expect(wikiAction).toHaveBeenCalledTimes(2)
   })
 
+  it("paginates scoped embedded figures without a vision index and rechecks their source before streaming", async () => {
+    const { alice, bob, req, shared, upstream, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "sample")
+    const doc = upstream.docs.values().next().value![0]!
+    doc.name = "报告.docx"
+    doc.status = "finalizing"
+    const refs = Array.from({ length: 25 }, (_, i) => "![](resource://" + String(i).padStart(22, "0") + ")")
+    const chunks = vi.fn(async (_kind, _kb, _doc, page) => page === 1
+      ? { content: refs.slice(0, 24).join("\n"), more: true }
+      : { content: [refs[0], refs[24], "![](https://example.invalid)", "![](resource://../../path)", "![](local://private)"].join("\n"), more: false })
+    const image = vi.fn(async () => ({ body: Buffer.from("figure"), mime: "image/png" }))
+    const gallery = vi.fn(async () => ({ total: 0, images: [] }))
+    Object.assign(upstream, { gallery, chunks, image })
+    const read = (extra = {}) => req("POST", K + "/libraries/" + lib.id + "/gallery", bob.cookie, { page: 1, order: "asc", ...extra })
+    const first = await read()
+    expect(first.json().total).toBe(25)
+    expect(first.json().images).toHaveLength(24)
+    expect(first.body).not.toContain("resource://")
+    const { document } = first.json().images[0]
+    const last = (await read({ page: 2, document, keyword: "报告" })).json().images
+    expect(last).toHaveLength(1)
+    expect((await read({ order: "desc" })).json().images[0].id).toBe(last[0].id)
+    expect((await read({ enabled: false })).json().total).toBe(0)
+    expect((await read({ page: 2, image: last[0].id })).body).toBe("figure")
+    expect(image).toHaveBeenCalledWith("shared", [...upstream.docs.keys()][0], "resource://" + "24".padStart(22, "0"))
+    expect(chunks).toHaveBeenCalledTimes(2)
+    gallery.mockRejectedValueOnce(new UpstreamError("knowledge_unavailable"))
+    expect((await read()).statusCode).toBe(503)
+    gallery.mockResolvedValueOnce({ total: 0, images: [] }).mockResolvedValueOnce({ total: 1, images: [] })
+    expect((await read({ keyword: "报告" })).json().total).toBe(0)
+    doc.manual = true
+    expect((await read({ page: 2, image: last[0].id })).statusCode).toBe(409)
+    expect(image).toHaveBeenCalledTimes(1)
+  })
+
   it("rejects foreign image sources and discards image and graph responses after revocation", async () => {
     const { alice, bob, admin, req, shared, upstream, upload } = await setup()
     const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])

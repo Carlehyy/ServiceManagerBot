@@ -1,3 +1,4 @@
+import { EmbeddedFigures } from "./figures.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
@@ -59,6 +60,7 @@ interface ServiceOptions {
 export class KnowledgeService {
   private readonly now: () => number
   private readonly attempts = new Map<string, { count: number; until: number }>()
+  private readonly figures = new EmbeddedFigures()
   private readonly busyLibraries = new Set<string>()
   private readonly deleting = new Map<string, number>()
   private probing?: Promise<void>
@@ -468,9 +470,20 @@ export class KnowledgeService {
     const { id, kind, upstreamId } = access.row
     const docs = await this.scopedDocuments(actor, access)
     const document = query.document ? this.findDocument(docs, id, query.document).id : undefined
-    const data = await this.upstream.gallery?.(kind, upstreamId, { ...query, document })
+    let data = await this.upstream.gallery?.(kind, upstreamId, { ...query, document })
     this.recheck(actor, access)
     if (!data) return unavailable()
+    if (!data.total && !data.images.length && this.upstream.chunks && this.upstream.gallery) {
+      // A filter miss must never bypass the native image index or its enabled flags.
+      const all = query.keyword || query.enabled !== undefined
+        ? await this.upstream.gallery(kind, upstreamId, { page: 1, keyword: "", order: "asc", document }) : data
+      this.recheck(actor, access)
+      if (!all.total && !all.images.length) {
+        data = await this.figures.page(this.upstream, kind, upstreamId, docs.filter(doc => !this.isDeleting(id, doc)),
+          { ...query, document }, this.now, () => this.recheck(actor, access))
+        this.recheck(actor, access)
+      }
+    }
     const images = data.images.map(row => {
       const doc = docs.find(d => d.id === row.document)
       if (!doc || this.isDeleting(id, doc)) return unavailable()
