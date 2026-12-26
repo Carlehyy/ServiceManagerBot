@@ -114,6 +114,7 @@ data/smbot_operations_history.db*
 data/smbot_feedback.json
 data/smbot_team.json*
 data/feedback-images/
+data/profile-avatars/
 data/community-media/
 data/smbot_knowledge.json
 deploy/cloud/knowledge/credentials/
