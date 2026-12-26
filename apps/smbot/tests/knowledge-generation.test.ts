@@ -94,6 +94,41 @@ describe("knowledge generation failover", () => {
     })
     expect((await setup([], { send }).run()).status).toBe(200)
   })
+  it("queues concurrent wiki fan-out, dropping cancelled queued requests without sending them", async () => {
+    let inFlight = 0
+    let peak = 0
+    let started = 0
+    let release!: () => void
+    const first = new Promise<void>(r => { release = r })
+    const { router, run } = setup([], { send: async () => {
+      started++
+      peak = Math.max(peak, ++inFlight)
+      await first
+      inFlight--
+      return ok()
+    } })
+    const jobs = [run(), run(), run(), run()]
+    const cancel = new AbortController()
+    const extra = router.generate(request, cancel.signal)
+    cancel.abort()
+    release()
+    await expect(extra).rejects.toThrow()
+    await Promise.all(jobs)
+    expect(peak).toBe(2)
+    expect(started).toBe(4)
+  })
+  it("waits for a short rate-limit window when all routes are cooling, without hammering an exhausted plan", async () => {
+    const { run, seen } = setup([failure(429, 2056), failure(429, 1302), failure(429, 1302), ok()])
+    expect((await run()).status).toBe(200)
+    expect(seen.map(c => c.model)).toEqual(["MiniMax-M4", "glm-5.3-flash", "glm-5.4", "glm-5.3-flash"])
+  })
+  it("never accepts malformed or empty structured document summaries", async () => {
+    const output = (content: string) => Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] })
+    const { router, seen } = setup([output('{"summary":"bad "quote""}'), output('{"summary":""}'), output('{"summary":"交付完成"}')])
+    const profile = { ...request, messages: [{ role: "system", content: 'Return strict JSON only: "summary", "topics", "typical_question"' }, ...request.messages] }
+    expect((await router.generate(profile, new AbortController().signal)).body).toMatchObject({ model: "glm-5.4" })
+    expect(seen).toHaveLength(3)
+  })
   it("cancels work when the caller leaves", async () => {
     const controller = new AbortController()
     const send = vi.fn(async () => { controller.abort(); throw Error("private") })

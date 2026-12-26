@@ -52,7 +52,23 @@ async function readResponse(response: Response) {
   } catch { return }
 }
 
+// The built-in WeKnora document profile is JSON. Wiki Markdown and custom
+// summary templates must keep their native output formats.
+function documentProfile(input: Input) {
+  const first = input.messages[0] as { role?: string; content?: unknown } | undefined
+  if (first?.role !== "system" || typeof first.content !== "string") return false
+  const text = first.content
+  return ["Return strict JSON", '"summary"', '"topics"', '"typical_question"'].every(key => text.includes(key))
+}
+function usableSummary(text: string) {
+  try {
+    const value = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\x60{3}$/, ""))
+    return typeof value?.summary === "string" && !!value.summary.trim()
+  } catch { return false }
+}
+
 async function call(route: Route, input: Input, opts: GenerationOptions, signal: AbortSignal) {
+  const profile = documentProfile(input)
   const requested = input.max_tokens ?? input.max_completion_tokens
   const glm = route.provider === "zhipu"
   // GLM's thinking tokens share the output budget with the final text.
@@ -61,7 +77,7 @@ async function call(route: Route, input: Input, opts: GenerationOptions, signal:
     method: "POST", redirect: "error", signal,
     headers: { "content-type": "application/json", authorization: "Bearer " + opts[route.provider] },
     body: JSON.stringify({ model: route.model, messages: input.messages, stream: false,
-      response_format: input.response_format, temperature: input.temperature, max_tokens }),
+      response_format: profile && glm ? { type: "json_object" } : input.response_format, temperature: input.temperature, max_tokens }),
   })
   const data = await readResponse(response)
   const status = response.status
@@ -80,6 +96,7 @@ async function call(route: Route, input: Input, opts: GenerationOptions, signal:
   const content = choice?.message?.content
   if (choice?.finish_reason !== "stop" || typeof content !== "string" || !content.trim() || data.error)
     return { status: 502, kind: "incomplete" as const }
+  if (profile && !usableSummary(content)) return { status: 502, kind: "invalid_summary" as const }
   const usage = data.usage
   return { status: 200, kind: "ok" as const, body: {
     object: "chat.completion", model: route.model,
@@ -105,10 +122,42 @@ export class GenerationRouter {
     if (restricted) this.limited.add(key)
     else this.limited.delete(key)
   }
+  // WeKnora can fan out dozens of Wiki calls from a single task. Share two
+  // execution slots across libraries and bound the number of queued callers.
+  private active = 0
+  private readonly queue = new Set<() => void>()
   async generate(input: Input, signal: AbortSignal): Promise<Result> {
-    let attempt = 0
-    let retried = false
+    signal.throwIfAborted()
+    if (this.active >= 2) {
+      if (this.queue.size >= 18) return failure(429, 5)
+      await new Promise<void>((resolve, reject) => {
+        const enter = () => {
+          this.queue.delete(enter)
+          signal.removeEventListener("abort", abort)
+          resolve()
+        }
+        const abort = () => {
+          this.queue.delete(enter)
+          reject(signal.reason)
+        }
+        this.queue.add(enter)
+        signal.addEventListener("abort", abort, { once: true })
+      })
+    } else this.active++
+    try {
+      return await this.dispatch(input, signal, 0)
+    } finally {
+      const next = this.queue.values().next().value
+      if (next) next()
+      else this.active--
+    }
+  }
+
+  private async dispatch(input: Input, signal: AbortSignal, used: number): Promise<Result> {
+    let attempt = used
+    let retried = used > 0
     for (const route of routes) {
+      if (attempt >= 4) break
       signal.throwIfAborted()
       const until = this.until(route)
       if (until > this.now() || this.probing.has(route.provider)) continue
@@ -156,6 +205,14 @@ export class GenerationRouter {
     const earliest = Math.min(...routes.map(r => this.until(r)))
     const limited = routes.every(r => [r.provider, r.model].some(k =>
       this.limited.has(k) && (this.cooldown.get(k) ?? 0) > this.now()))
+    // Wait at most once when every provider is cooling and one can recover
+    // soon. Never hold the queue through a subscription quota reset.
+    const ms = earliest - this.now()
+    if (limited && used === 0 && attempt < 4 && ms > 0 && ms <= 60_000) {
+      if (this.options.wait) await this.options.wait(ms, signal)
+      else await sleep(ms, undefined, { signal })
+      return this.dispatch(input, signal, Math.max(1, attempt))
+    }
     return failure(limited ? 429 : 503, Math.max(1, Math.ceil((earliest - this.now()) / 1000)))
   }
 }
@@ -188,7 +245,7 @@ export function generationHandler(router: GenerationRouter, secret: string): Req
     const auth = Buffer.from(req.headers.authorization ?? "")
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return reply(failure(401))
     if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) return reply(failure(415))
-    if (active >= 8) return reply(failure(429, 3))
+    if (active >= 20) return reply(failure(429, 3))
     const cancel = new AbortController()
     res.once("close", () => cancel.abort())
     active++
