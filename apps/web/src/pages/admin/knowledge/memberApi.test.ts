@@ -45,14 +45,14 @@ describe('成员知识库请求封装', () => {
 
   it('资料列表与删除：路径里的 ID 一律编码，不接受任意上游标识', async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ ok: true, documents: [{ id: DOCUMENT, name: '排障手册.txt', size: 2048, status: 'completed' }] }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, documents: [{ id: DOCUMENT, name: '排障手册.pdf', size: 2048, status: 'completed', canAnalyzeImages: true }] }))
       .mockResolvedValueOnce(jsonResponse({ ok: true }))
     vi.stubGlobal('fetch', fetchMock)
 
     const documents = await listKnowledgeDocuments(LIBRARY)
     expect(lastCall(fetchMock)[0]).toBe(DOCUMENTS_PATH)
     expect(lastCall(fetchMock)[1].method).toBe('GET')
-    expect(documents).toEqual([{ id: DOCUMENT, name: '排障手册.txt', size: 2048, status: 'completed' }])
+    expect(documents).toEqual([{ id: DOCUMENT, name: '排障手册.pdf', size: 2048, status: 'completed', canAnalyzeImages: true }])
 
     await removeKnowledgeDocument('lib/with space', 'doc?#raw')
     expect(lastCall(fetchMock)[0]).toBe(`/api/knowledge/libraries/${encodeURIComponent('lib/with space')}/documents/${encodeURIComponent('doc?#raw')}`)

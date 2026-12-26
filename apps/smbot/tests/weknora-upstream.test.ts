@@ -510,6 +510,27 @@ describe("作用域与请求头", () => {
     expect(fake.seen.every(req => req.method === "GET")).toBe(true)
   })
 
+  it("图片重解析只用同工作区的模型，优先视觉模型，普通重试不覆盖配置", async () => {
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, {
+      success: true, data: { id: uid(6), knowledge_base_id: uid(5) },
+    }))
+    const env = { SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
+      SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_MODEL }
+    for (const vision of ["synthetic-vision", undefined]) {
+      const u = createWeKnoraUpstream({ ...env, SMBOT_WEKNORA_VLM_MODEL_ID: vision,
+        SMBOT_WEKNORA_SUMMARY_MODEL_ID: "synthetic-summary" }, "isolated")!
+      await u.reparse!("private", uid(5), uid(6), true)
+      expect(JSON.parse(fake.seen.at(-1)!.body.toString()).process_config).toMatchObject({
+        enable_multimodel: true, vlm_config: { enabled: true, model_id: vision ?? "synthetic-summary" },
+        image_pipeline: "default", image_pipeline_params: { "default.caption_enabled": true, "default.ocr_enabled": true },
+      })
+      await u.reparse!("private", uid(5), uid(6))
+      expect(fake.seen.at(-1)!.body.toString()).toBe("{}")
+    }
+    await expect(createWeKnoraUpstream(env, "isolated")!.reparse!("private", uid(5), uid(6), true)).rejects.toThrow()
+    expect(fake.seen).toHaveLength(4)
+  })
+
   it("新库只在统一工作区显式配置视觉模型时启动图片解析", async () => {
     const fake = await startFake()
     for (const model of [undefined, "invalid id", "synthetic-vision"]) {

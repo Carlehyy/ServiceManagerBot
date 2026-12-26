@@ -305,6 +305,30 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("POST", endpoint, alice.cookie, {})).statusCode).toBe(409)
   })
 
+  it("requires an explicit, authorised image reparse on an idle uploaded file", async () => {
+    const { alice, bob, req, upstream, shared, upload } = await setup()
+    const lib = await shared([{ userId: alice.id, access: "manage" }, { userId: bob.id, access: "read" }])
+    await upload(lib.id, alice.cookie, "sample")
+    const doc = upstream.docs.values().next().value![0]!
+    const reparse = vi.fn(async () => { doc.status = "processing" })
+    Object.assign(upstream, { reparse, imageModelAvailable: () => true })
+    const root = K + "/libraries/" + lib.id + "/documents"
+    const url = root + "/" + (await req("GET", root, alice.cookie)).json().documents[0].id + "/reparse"
+    const send = (payload: object) => req("POST", url, alice.cookie, payload)
+    expect((await send({ images: true })).statusCode).toBe(409)
+    doc.name = "手册.docx"
+    expect((await req("POST", url, bob.cookie, { images: true })).statusCode).toBe(404)
+    expect((await send({ images: true, model: "other" })).statusCode).toBe(400)
+    expect((await send({ images: "true" })).statusCode).toBe(400)
+    expect((await send({})).statusCode).toBe(409)
+    doc.status = "finalizing"
+    expect((await send({ images: true })).statusCode).toBe(409)
+    doc.status = "completed"
+    expect((await send({ images: true })).statusCode).toBe(200)
+    expect((await send({ images: true })).statusCode).toBe(409)
+    expect(reparse).toHaveBeenCalledExactlyOnceWith("shared", [...upstream.docs.keys()][0], doc.id, true)
+  })
+
   it("checks web and folder import permissions, invalid inputs and partial success", async () => {
     const { alice, bob, req, upstream, privateLibrary } = await setup()
     const base = K + "/libraries/" + await privateLibrary()

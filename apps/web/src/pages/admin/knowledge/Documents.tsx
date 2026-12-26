@@ -14,6 +14,7 @@ import {
   FolderInput,
   FolderUp,
   Globe,
+  ImageIcon,
   LayoutGrid,
   List,
   PenLine,
@@ -27,6 +28,11 @@ import {
 import { knowledgeRequest, KNOWLEDGE_PATH } from './memberApi'
 import { isAccessLostError } from './memberFlow'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+import { AlertDialogContent } from '@/components/dialog-content'
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { EmptyState } from '@/components/layout'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -109,17 +115,19 @@ export function Documents({
   const [target, choose] = useState('')
   const [dir, toggleDir] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768)
   const [retrying, retryingId] = useState('')
-  async function reparse(doc: Doc) {
+  const [imageDoc, analyze] = useState<Doc>()
+  async function reparse(doc: Doc, images = false) {
     if (retrying) return
     retryingId(doc.id)
     try {
       await knowledgeRequest(
         KNOWLEDGE_PATH + '/libraries/' + library.id + '/documents/' + doc.id + '/reparse',
         'POST',
-        {},
+        images ? { images: true } : {},
       )
       if (!mounted.current) return
-      toast.success('已重新提交解析')
+      analyze(undefined)
+      toast.success(images ? '已提交图片解析，完成后可在画廊查看' : '已重新提交解析')
       reload()
     } catch (e) {
       if (!mounted.current) return
@@ -283,6 +291,12 @@ export function Documents({
           )}
           {writable && (
             <>
+              {d.canAnalyzeImages && (
+                <DropdownMenuItem disabled={!!retrying} onSelect={() => analyze(d)}>
+                  <ImageIcon />
+                  图片描述与 OCR
+                </DropdownMenuItem>
+              )}
               {(d.status === 'failed' || d.status === 'cancelled') && (
                 <DropdownMenuItem disabled={!!retrying} onSelect={() => void reparse(d)}>
                   <RefreshCw />
@@ -560,6 +574,24 @@ export function Documents({
           reload={reload}
           lost={lost}
         />
+      )}
+      {writable && imageDoc && (
+        <AlertDialog open onOpenChange={open => { if (!open && !retrying) analyze(undefined) }}>
+          <AlertDialogContent size="sm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>生成图片描述并识别文字？</AlertDialogTitle>
+              <AlertDialogDescription className="wrap-anywhere">
+                将使用工作区模型重新解析「{imageDoc.name}」中的图片。解析会重建索引并更新 Wiki，期间该文档可能暂时无法检索。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={!!retrying}>取消</AlertDialogCancel>
+              <Button disabled={!!retrying} onClick={() => void reparse(imageDoc, true)}>
+                {!!retrying && <Spinner data-icon="inline-start" />}开始解析
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
       {batch && (
         <BatchActions

@@ -305,12 +305,19 @@ export class KnowledgeService {
     this.store.updateGrants(id, revision, grants)
   }
 
+  private canAnalyzeImages(access: Access, doc: UpstreamDocument) {
+    return access.canManage && !doc.web && !doc.manual && /\.(pdf|docx)$/i.test(doc.name)
+      && doc.status === "completed" && !this.isDeleting(access.row.id, doc)
+      && this.upstream.imageModelAvailable?.(access.row.kind) === true
+  }
+
   async documents(actor: KnowledgeActor, id: string) {
     const access = this.authorize(actor, id)
     return await this.operate(async () => {
       const docs = await this.scopedDocuments(actor, access)
       return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         tags: doc.tags?.map(t => ({ id: tagKey(id, t.id), name: t.name })), tagRevision: tagRevision(id, doc),
+        ...(this.canAnalyzeImages(access, doc) ? { canAnalyzeImages: true } : {}),
         status: this.isDeleting(id, doc) ? "deleting" : doc.status }))
     })
   }
@@ -569,14 +576,15 @@ export class KnowledgeService {
     return {}
   }
 
-  async reparse(actor: KnowledgeActor, id: string, documentId: string) {
+  async reparse(actor: KnowledgeActor, id: string, documentId: string, images = false) {
     const access = this.authorize(actor, id, true)
     this.charge(`upload:${actor.user.id}`, 20, 60000)
     await this.writeInLibrary(access, async () => {
       const doc = this.findDocument(await this.scopedDocuments(actor, access, true), id, documentId)
-      if (doc.status !== "failed" && doc.status !== "cancelled") throw new KnowledgeError("revision_conflict")
+      if (images ? !this.canAnalyzeImages(access, doc) : doc.status !== "failed" && doc.status !== "cancelled")
+        throw new KnowledgeError("revision_conflict")
       if (!this.upstream.reparse) return unavailable()
-      await this.upstream.reparse(access.row.kind, access.row.upstreamId, doc.id)
+      await this.upstream.reparse(access.row.kind, access.row.upstreamId, doc.id, images)
       this.recheck(actor, access, true)
     })
   }

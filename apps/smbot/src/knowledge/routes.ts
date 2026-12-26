@@ -326,7 +326,9 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     return { ok: true, ...await service.article(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), page) }
   })
   app.post<{ Params: DocParams }>(`${DOC}/reparse`, secretRoute, async req => {
-    await service.reparse(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId))
+    const { images } = body(req.body === undefined ? {} : req.body, ["images"])
+    if (images !== undefined && images !== true) return invalid()
+    await service.reparse(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId), images === true)
     return { ok: true }
   })
   app.post<{ Params: LibParams }>(`${LIBRARY}/web`, secretRoute, async req => {

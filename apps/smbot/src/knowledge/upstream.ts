@@ -99,7 +99,8 @@ export interface KnowledgeUpstream {
   readonly missingModel?: boolean
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
   publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<string | void>
-  reparse?(kind: KnowledgeKind, kb: string, id: string): Promise<void>
+  imageModelAvailable?(kind: KnowledgeKind): boolean
+  reparse?(kind: KnowledgeKind, kb: string, id: string, images?: boolean): Promise<void>
   importWeb?(kind: KnowledgeKind, kb: string, url: string): Promise<string>
   wikiAction?(kind: KnowledgeKind, kb: string, cmd: WikiAction, recheck: () => void): Promise<WikiResult>
   wiki?(kind: KnowledgeKind, kb: string, page: number, slug?: string): Promise<{ pages: { title: string; slug: string; content: string; sources: string[]; folder?: string; version?: number; type?: string; links?: string[] }[]; total: number }>
@@ -665,8 +666,21 @@ class WeKnoraClient implements KnowledgeUpstream {
     if (!id && projectCreatedDocument(result, kb)) return (result.data as { id: string }).id
   }
 
-  async reparse(kind: KnowledgeKind, kb: string, id: string) {
-    const result = await this.request(kind, { method: "POST", path: "/api/v1/knowledge/" + requireId(id) + "/reparse", json: "{}" })
+  // Only an explicit per-file request may try the workspace generation model.
+  // In legacy dual-workspace installs it belongs to the private tenant only.
+  imageModelAvailable(kind: KnowledgeKind) {
+    return (this.unified || kind === "private") && !!(this.vision || this.summary)
+  }
+
+  async reparse(kind: KnowledgeKind, kb: string, id: string, images = false) {
+    if (images && !this.imageModelAvailable(kind)) throw new UpstreamError("knowledge_unavailable")
+    const json = images ? JSON.stringify({ process_config: {
+      enable_multimodel: true,
+      vlm_config: { enabled: true, model_id: this.vision || this.summary, description_language: "zh-CN" },
+      image_pipeline: "default",
+      image_pipeline_params: { "default.caption_enabled": true, "default.ocr_enabled": true },
+    } }) : "{}"
+    const result = await this.request(kind, { method: "POST", path: "/api/v1/knowledge/" + requireId(id) + "/reparse", json })
     if (!projectCreatedDocument(result, kb) || (result.data as { id: string }).id !== id) throw new UpstreamError("knowledge_unavailable")
   }
 

@@ -36,6 +36,9 @@ export function Gallery({ path, docs, version, open, lost, back }: {
   const active = keyword || source !== 'all' || enabled !== 'all'
   const clear = () => { search(''); filter('all'); status('all') }
   const next = (i: number) => { view(i); resize(1) }
+  // Refresh on actual parse transitions, not every four-second document poll.
+  const parseState = docs.filter(d => source === 'all' || d.id === source)
+    .map(d => d.id + ':' + d.status).sort().join('|')
   useEffect(() => {
     const c = new AbortController()
     const urls: string[] = []
@@ -115,7 +118,7 @@ export function Gallery({ path, docs, version, open, lost, back }: {
     fetchMore.current = load
     const timer = setTimeout(() => void load(), keyword ? 300 : 0)
     return () => { clearTimeout(timer); c.abort(); urls.forEach(url => URL.revokeObjectURL(url)) }
-  }, [path, order, source, enabled, keyword, retry, version, lost])
+  }, [path, order, source, enabled, keyword, retry, version, parseState, lost])
   useEffect(() => {
     if (loading || error || current || !remaining || !more.current || !window.IntersectionObserver) return
     const observer = new IntersectionObserver(entries => {
@@ -201,9 +204,15 @@ export function Gallery({ path, docs, version, open, lost, back }: {
       }}>
         <DialogHeader>
           <DialogTitle>图片预览 · {index + 1} / {data.total}</DialogTitle>
-          <DialogDescription className="max-h-24 overflow-auto wrap-anywhere">{current.caption || current.source}</DialogDescription>
+          <DialogDescription className="truncate">{current.source}</DialogDescription>
         </DialogHeader>
         <div className="max-h-[52dvh] min-w-0 overflow-auto">{picture(current, true)}</div>
+        <dl key={current.id} className="grid max-h-36 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 overflow-auto text-sm">
+          <dt className="font-medium">图片描述</dt>
+          <dd className="whitespace-pre-wrap wrap-anywhere">{current.caption || '暂无描述'}</dd>
+          <dt className="font-medium">文字识别</dt>
+          <dd className="select-text whitespace-pre-wrap wrap-anywhere">{current.ocr || '暂无识别结果'}</dd>
+        </dl>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button variant="outline" size="icon" aria-label="上一张" disabled={!index} onClick={() => next(index - 1)}><ChevronLeft /></Button>
           <Button variant="outline" size="icon" aria-label="缩小图片" disabled={scale <= 0.5} onClick={() => resize(scale - 0.25)}><Minus /></Button>
@@ -212,7 +221,6 @@ export function Gallery({ path, docs, version, open, lost, back }: {
           <Button variant="outline" size="icon" aria-label="下一张" disabled={index + 1 === data.images.length && (!remaining || loading)} onClick={forward}><ChevronRight /></Button>
         </div>
         {error && <p role="alert">{error}</p>}
-        {current.ocr && <p className="max-h-32 overflow-auto whitespace-pre-wrap text-sm wrap-anywhere">{current.ocr}</p>}
         <div className="flex min-w-0 items-center">{sourceButton(current)}</div>
       </DialogContent>
     </Dialog>}

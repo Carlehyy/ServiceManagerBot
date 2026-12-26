@@ -45,6 +45,7 @@ export type KnowledgeDocumentStatus =
 export type KnowledgeTag = { id: string; name: string; used?: boolean }
 
 export interface KnowledgeDocument {
+  canAnalyzeImages?: boolean
   tags?: KnowledgeTag[]
   tagRevision?: string
   id: string
@@ -189,6 +190,7 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
     return [{
       id: item.id,
       name: item.name,
+      ...(item.canAnalyzeImages === true ? { canAnalyzeImages: true } : {}),
       ...(typeof item.tagRevision === 'string' ? { tagRevision: item.tagRevision } : {}),
       ...(Array.isArray(item.tags) ? { tags: item.tags.flatMap(tag =>
         isRecord(tag) && typeof tag.id === 'string' && typeof tag.name === 'string' ? [{ id: tag.id, name: tag.name }] : []) } : {}),

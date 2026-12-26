@@ -484,6 +484,19 @@ class WeKnoraStub {
       }
       return 200
     }
+    if (method === "POST" && parts[3] === "knowledge" && parts[5] === "reparse") {
+      const doc = this.docOf(parts[4]!, tenantId)
+      const { process_config } = JSON.parse((await readBody(req, 4096))!.toString())
+      if (!doc || doc.status !== "completed" || !process_config?.enable_multimodel
+        || process_config.vlm_config?.model_id !== "preview-generation") {
+        appError(res, 400, "INVALID_PARAMETER", "invalid reparse")
+        return 400
+      }
+      doc.status = "processing"
+      setTimeout(() => { if (doc.status === "processing") doc.status = "completed" }, PARSE_DONE_MS).unref()
+      sendJson(res, 200, { success: true, data: documentView(doc, "") })
+      return 200
+    }
     if (method === "GET" && parts[3] === "knowledge" && parts.length === 5) {
       const doc = this.docOf(parts[4]!, tenantId)
       if (doc) { sendJson(res, 200, { success: true, data: documentView(doc, "") }); return 200 }
