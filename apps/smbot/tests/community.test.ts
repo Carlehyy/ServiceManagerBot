@@ -811,6 +811,80 @@ describe("优秀实践资料与互动", () => {
     expect((await members()).json().members).toEqual([])
   })
 
+  it("按文件统计、按来源案例收藏推荐，分页和首页同序，只有管理员能调整公开资料", async () => {
+    const a = await alice(),
+      b = await bob(),
+      admin = await adminCookie()
+    const url = "/api/community/materials",
+      manage = "/api/admin/community/materials"
+    const add = async (name: string) => ({
+      ...((await file(a, name)).json().media as { id: string; size: number; src: string }),
+      name,
+    })
+    const x = await add("值班.csv"),
+      y = await add("复盘.csv"),
+      z = await add("清单.csv")
+    const post = async (title: string, entries: (typeof x)[]) => {
+      const attachments = entries.map(({ id, size, name }) => ({ id, size, name }))
+      const result = await create(a, { title, doc: paragraph("说明"), extras: { ...fields, cover: 15, attachments } })
+      expect(result.statusCode, result.body).toBe(200)
+      return result.json().post.id
+    }
+    const one = await post("交接", [x, y]),
+      two = await post("服务", [z])
+    const put = (cookie: string, revision = 0, featured = true, pinned = false, mediaId = x.id) =>
+      app.inject({ method: "PUT", url: manage, headers: { cookie }, payload: { postId: one, mediaId, revision, featured, pinned } })
+    const read = async (query = "") => (await get(b, url + query)).json()
+    expect((await get(a, manage)).statusCode).toBe(403)
+    expect((await get(admin, url)).statusCode).toBe(403)
+    expect((await put(b)).statusCode).toBe(403)
+    expect((await app.inject({ url: manage, headers: BEARER })).statusCode).toBe(403)
+    expect(
+      (await app.inject({ method: "PUT", url: manage, headers: { cookie: admin, ...EVIL_ORIGIN }, payload: {} })).statusCode,
+    ).toBe(403)
+    expect((await put(admin, -1)).statusCode).toBe(400)
+    expect((await put(admin)).statusCode).toBe(404)
+    expect((await read()).total).toBe(0)
+    await publish(a, one, 1)
+    await publish(a, two, 1)
+    expect((await put(admin, 0, true, true, z.id)).statusCode).toBe(404)
+    await get(b, y.src + "?post=" + one)
+    await get(b, y.src + "?post=" + two)
+    expect((await read()).items[0]).toMatchObject({ postId: one, file: { id: y.id }, downloads: 1, saves: 0 })
+    await react(b, two, "save")
+    expect((await read()).items[0]).toMatchObject({ postId: two, saves: 1, downloads: 0 })
+    expect((await read("?sort=downloads")).items[0].file.id).toBe(y.id)
+    expect((await read("?keyword=交接&pageSize=1&page=2")).items[0].file.id).toBe(x.id)
+    expect((await read("?keyword=复盘")).total).toBe(1)
+    expect((await put(admin)).statusCode).toBe(200)
+    expect((await put(admin, 0, false, true)).statusCode).toBe(409)
+    expect((await read("?filter=featured")).total).toBe(1)
+    expect((await put(admin, 0, false, true, y.id)).statusCode).toBe(200)
+    const top = (await list(b, "?highlights=1")).json().highlights.files
+    expect(top.map((r: { file: { id: string } }) => r.file.id)).toEqual([y.id, x.id, z.id])
+    expect(top[0]).toMatchObject({ pinned: true, downloads: 1, title: "交接" })
+    expect(top[1]).toMatchObject({ featured: true, downloads: 0 })
+    expect((await read()).items).toEqual(top)
+    expect((await get(admin, manage)).json().items[0].revision).toBe(1)
+    expect((await put(admin, 1, false, false, y.id)).statusCode).toBe(200)
+    expect((await read()).items[0].file.id).toBe(x.id)
+    expect((await get(b, url + "?sort=no")).statusCode).toBe(400)
+    expect((await get(b, url + "?filter=no")).statusCode).toBe(400)
+    await unpublish(a, one, 2)
+    expect((await read()).total).toBe(1)
+    expect((await put(admin, 1)).statusCode).toBe(404)
+    await publish(a, one, 3)
+    expect((await read("?filter=featured")).total).toBe(1)
+    expect((await put(admin, 1, false)).statusCode).toBe(200)
+    expect((await read("?filter=featured")).total).toBe(0)
+  })
+
+  it("只接受 16 张预设封面的整数下标", async () => {
+    const a = await alice()
+    for (const cover of [-1, 0.2, 16, 99])
+      expect((await create(a, { title: "封面", doc: paragraph("内容"), extras: { ...fields, cover } })).statusCode).toBe(400)
+  })
+
   it("附件按发布版授权，保留中文文件名，旧客户端保存和仅改资料都不破坏双版本", async () => {
     const a = await alice(),
       b = await bob()
@@ -838,6 +912,7 @@ describe("优秀实践资料与互动", () => {
     const next = { ...fields, attachments: [{ name: "新模板.txt", id: newFile.id, size: newFile.size }] }
     expect((await save(a, id, { ...input, revision: 3, extras: next })).json().post.hasUnpublishedChanges).toBe(true)
     expect((await get(b, newFile.src)).statusCode).toBe(404)
+    expect((await get(b,"/api/community/materials")).json().items.map((v:{file:unknown})=>v.file)).toEqual([entry])
     expect((await detail(b, id)).json().post.extras).toEqual(extras)
     const page = (await list(b, "?weekly=1&sort=recommended&highlights=1&keyword=交接记录")).json()
     expect(page.highlights.files[0].file).toEqual(entry)
@@ -845,11 +920,13 @@ describe("优秀实践资料与互动", () => {
     expect(JSON.stringify(page)).not.toContain("新模板")
     expect((await get(b, uploaded.src)).statusCode).toBe(200)
     await publish(a, id, 4)
+    expect((await get(b,"/api/community/materials")).json().items).toMatchObject([{file:{id:newFile.id},downloads:0}])
     expect((await get(b, uploaded.src)).statusCode).toBe(404)
     expect((await get(b, cover)).statusCode).toBe(404)
     expect((await get(b, newFile.src)).statusCode).toBe(200)
     await unpublish(a, id, 5)
     expect((await get(b, newFile.src)).statusCode).toBe(404)
+    expect((await get(b,"/api/community/materials")).json().items).toEqual([])
     expect((await list(b, "?highlights=1")).json().highlights.files).toEqual([])
     expect((await detail(a, id)).json().post.draft.extras).toEqual(next)
   })

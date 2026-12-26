@@ -7,8 +7,9 @@ import { FileType, getFileType } from '@/components/reui/file-type'
 import { cn } from '@/lib/utils'
 import { postHash } from './bestPracticesRoute'
 import { formatBytes, postErrorMessage } from './postFormat'
-import { MEDIA_PATH, reactToPost, topics, type PostExtras, type PostView, type Attachment, type Social } from './postsApi'
+import { attachmentUrl, reactToPost, topics, type PostExtras, type PostView, type Attachment, type Social } from './postsApi'
 import art from './practice-covers.jpg'
+import extraArt from './practice-covers-extra.jpg'
 import './practice.css'
 
 export const line = 'flex items-center gap-2'
@@ -22,6 +23,11 @@ export { AccountAvatar as Portrait } from '@/components/account-avatar'
 export function Cover({ value }: { value: PostExtras['cover'] }) {
   if (value === null) return null
   const preset = typeof value === 'number'
+  // 前四张沿用原来的图集和编号，后十二张按三列四行排列。
+  const extra = preset && value >= 4
+  const index = preset ? (extra ? value - 4 : value) : 0
+  const cols = extra ? 3 : 2
+  const rows = extra ? 4 : 2
   return (
     <div className="practice-cover">
       <div
@@ -29,9 +35,11 @@ export function Cover({ value }: { value: PostExtras['cover'] }) {
         aria-label={preset ? undefined : '案例封面'}
         className="practice-art size-full"
         style={{
-          backgroundImage: 'url("' + (preset ? art : value) + '")',
-          backgroundSize: preset ? '202% 202%' : 'cover',
-          backgroundPosition: preset ? (value % 2 ? '100%' : '0%') + ' ' + (value > 1 ? '100%' : '0%') : 'center',
+          backgroundImage: 'url("' + (extra ? extraArt : preset ? art : value) + '")',
+          backgroundSize: preset ? (extra ? '306% 408%' : '202% 202%') : 'cover',
+          backgroundPosition: preset
+            ? ((index % cols) * 100) / (cols - 1) + '% ' + (Math.floor(index / cols) * 100) / (rows - 1) + '%'
+            : 'center',
         }}
       />
     </div>
@@ -63,34 +71,17 @@ export function Category({
     </Select>
   )
 }
-export function Files({
-  files,
-  remove,
-  source,
-  postId,
-}: {
-  postId?: string
-  files: Attachment[]
-  remove?: (i: number) => void
-  source?: string[]
-}) {
+export function Files({ files, remove, postId }: { postId?: string; files: Attachment[]; remove?: (i: number) => void }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {files.map(({ name, size, id }, i) => {
-        const owner = source?.[i] ?? postId
         return (
           <div key={name + i} className={cn(line, 'min-w-0 practice-reveal')}>
             <FileType type={getFileType(name)} size="sm" />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              {source ? (
-                <a href={postHash(source[i])} className={cn('truncate font-medium hover:underline', hover)} title={name}>
-                  {name}
-                </a>
-              ) : (
-                <span className="truncate text-sm font-medium" title={name}>
-                  {name}
-                </span>
-              )}
+              <span className="truncate text-sm font-medium" title={name}>
+                {name}
+              </span>
               <span className={meta}>{formatBytes(size)}</span>
             </div>
             {remove ? (
@@ -99,11 +90,7 @@ export function Files({
               </Button>
             ) : (
               <Button variant="ghost" size="icon-sm" asChild>
-                <a
-                  href={MEDIA_PATH + '/' + id.slice(0, 2) + '/' + id + '.bin' + (owner ? '?post=' + encodeURIComponent(owner) : '')}
-                  download={name}
-                  aria-label={'下载 ' + name}
-                >
+                <a href={attachmentUrl(id, postId)} download={name} aria-label={'下载 ' + name}>
                   <Download />
                 </a>
               </Button>
@@ -173,7 +160,10 @@ export function Reactions({
         aria-pressed={selected}
         onClick={() => toggle('save')}
       >
-        <Bookmark key={String(selected)} className={selected ? 'practice-acknowledged fill-current text-accent-foreground' : ''} />
+        <Bookmark
+          key={String(selected)}
+          className={selected ? 'practice-acknowledged fill-current text-accent-foreground' : ''}
+        />
         {full && (selected ? '已收藏' : '收藏')}
       </Button>
     </div>

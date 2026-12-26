@@ -1,3 +1,4 @@
+import { isCoverIndex } from "./community-materials.js"
 import { mediaRefOfSrc, POST_ID_RE } from "./post-doc.js"
 
 export const topics = ["效率工具", "事件响应", "知识管理", "客户沟通", "项目协作", "其他"]
@@ -54,7 +55,7 @@ export function parseExtras(input: unknown): PostExtras | null {
   if (!input || typeof input !== "object") return null
   const { topic, summary, weekly, cover, attachments } = input as PostExtras
   if (!topics.includes(topic) || typeof summary !== "string" || summary.length > 140 || typeof weekly !== "boolean") return null
-  if (cover !== null && !(typeof cover === "number" && [0, 1, 2, 3].includes(cover)) && mediaRefOfSrc(cover)?.kind !== "image") return null
+  if (cover !== null && !isCoverIndex(cover) && mediaRefOfSrc(cover)?.kind !== "image") return null
   const coverId = mediaRefOfSrc(cover)?.id
   if (!Array.isArray(attachments) || attachments.length > 5) return null
   const files: Attachment[] = []

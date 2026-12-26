@@ -24,9 +24,9 @@ import { formatPostTime, isApiError, isPostNotFound, postBadge, postErrorMessage
 
 type LoadError = { message: string; missing: boolean }
 
-export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list' | 'mine' | 'saved' }) {
+export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list' | 'mine' | 'saved' | 'materials' }) {
   const backHash = bestPracticesHash({ view: source })
-  const backText = source === 'saved' ? '返回我的收藏' : source === 'mine' ? '返回我的创作' : '返回列表'
+  const backText = source === 'materials' ? '返回实用资料' : source === 'saved' ? '返回我的收藏' : source === 'mine' ? '返回我的创作' : '返回列表'
   const [post, setPost] = useState<PostDetailView | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<LoadError | null>(null)

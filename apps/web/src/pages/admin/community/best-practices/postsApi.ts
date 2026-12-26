@@ -3,12 +3,18 @@
  * 路径与请求体形态和 apps/smbot/src/admin/community.ts 的契约一一对应；
  * 接口返回不合约定时直接抛错，不把残缺的数据交给界面。
  */
+import { isCoverIndex, type Material } from '../../../../../../smbot/src/admin/community-materials'
+export { coverNames, type Material, type MaterialSort, type MaterialFilter } from '../../../../../../smbot/src/admin/community-materials'
 import { isMemberAvatarRef, type MemberAvatarRef } from '../../../../../../smbot/src/admin/profile-avatar-contract'
 import { api, ApiError } from '@/lib/api'
 import { mediaRefOfSrc, type MediaKind, type PostDoc } from './postDoc'
 
 export const POSTS_PATH = '/api/community/posts'
 export const MEDIA_PATH = '/api/community/media'
+
+export function attachmentUrl(id: string, postId?: string) {
+  return MEDIA_PATH + '/' + id.slice(0,2) + '/' + id + '.bin' + (postId ? '?post=' + encodeURIComponent(postId) : '')
+}
 
 export type PostStatus = 'draft' | 'published' | 'unpublished'
 
@@ -37,7 +43,7 @@ export interface Social {
 export interface Highlights {
   question: string
   participants: number
-  files: { file: Attachment; postId: string }[]
+  files: Material[]
   authors: { name: string; count: number; avatarRef?: MemberAvatarRef }[]
 }
 export interface CommentPage {
@@ -127,7 +133,7 @@ function extrasOf(value: unknown): { extras?: PostExtras } {
     typeof value.summary !== 'string' ||
     typeof value.topic !== 'string' ||
     typeof value.weekly !== 'boolean' ||
-    (value.cover !== null && typeof value.cover !== 'number' && mediaRefOfSrc(value.cover)?.kind !== 'image') ||
+    (value.cover !== null && !isCoverIndex(value.cover) && mediaRefOfSrc(value.cover)?.kind !== 'image') ||
     value.attachments.some((f) => !isRecord(f) || typeof f.name !== 'string' || typeof f.size !== 'number' || typeof f.id !== 'string')
   )
     throw new Error(CONTRACT_ERROR)

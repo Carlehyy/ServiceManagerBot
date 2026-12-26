@@ -15,6 +15,7 @@ import {
   parseBestPracticesRoute,
   type BestPracticesRoute,
 } from './bestPracticesRoute'
+import { MaterialsPage, type MaterialQuery } from './MaterialsPage'
 import { PostDetail } from './PostDetail'
 import { PostEditorPage } from './PostEditorPage'
 import { PostListPanel, type ListPosition, type PostListScope } from './PostListPanel'
@@ -44,22 +45,20 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
     { view: 'mine', href: MINE_HASH, label: '我的创作', icon: NotebookPen },
   ]
   return (
-    <nav aria-label="帖子范围" className="flex items-center gap-1 @lg/community:gap-2">
-      {destinations
-        .filter((item) => item.view !== view)
-        .map(({ href, label, icon: Icon }) => (
-          <Button key={href} variant="ghost" asChild>
-            <a href={href} title={label} aria-label={label}>
-              <Icon data-icon="inline-start" />
-              <span className="hidden @lg/community:inline">{label}</span>
-            </a>
-          </Button>
-        ))}
+    <nav aria-label="帖子范围" className="flex items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2">
+      {destinations.map(({ view: target, href, label, icon: Icon }) => (
+        <Button key={href} variant={target === view ? 'secondary' : 'ghost'} asChild>
+          <a href={href} title={label} aria-label={label} aria-current={target === view ? 'page' : undefined}>
+            <Icon data-icon="inline-start" />
+            <span className="hidden @min-[40rem]/community:inline">{label}</span>
+          </a>
+        </Button>
+      ))}
       <Button asChild>
         <a href={NEW_POST_HASH} aria-label="分享案例">
           <PenLine data-icon="inline-start" />
           <span className="hidden @sm/community:inline">分享案例</span>
-          <span className="hidden @min-[21rem]/community:inline @sm/community:hidden">分享</span>
+          <span className="hidden @min-[24rem]/community:inline @sm/community:hidden">分享</span>
         </a>
       </Button>
     </nav>
@@ -69,9 +68,11 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
 export function BestPracticesPanel({ route }: { route: BestPracticesRoute }) {
   // 切换视图时内容区回到顶部，不让上一个视图的滚动位置带过来；首次进入交给壳层。
   const [memory] = useState<Partial<Record<PostListScope, ListPosition>>>({})
-  const source = useRef<'list' | 'saved' | 'mine'>('list')
+  const materials = useRef<MaterialQuery | null>(null)
+  const source = useRef<'list' | 'saved' | 'mine' | 'materials'>('list')
   useEffect(() => {
-    if (route.view === 'list' || route.view === 'saved' || route.view === 'mine') source.current = route.view
+    if (route.view === 'list' || route.view === 'saved' || route.view === 'mine' || route.view === 'materials')
+      source.current = route.view
   }, [route.view])
   const entered = useRef(false)
   const key = routeKey(route)
@@ -84,6 +85,8 @@ export function BestPracticesPanel({ route }: { route: BestPracticesRoute }) {
   }, [key])
 
   switch (route.view) {
+    case 'materials':
+      return <MaterialsPage memory={materials} />
     case 'saved':
       return <PostListPanel memory={memory} key="saved" scope="saved" />
     case 'weekly':
