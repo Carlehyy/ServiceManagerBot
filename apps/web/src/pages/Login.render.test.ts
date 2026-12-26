@@ -27,7 +27,8 @@ describe('团队登录入口', () => {
     expect(html).toMatch(/autocomplete="username"/i)
     expect(html).toMatch(/autocomplete="current-password"/i)
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled/)
-    expect(html).toContain('aria-label="显示密码"')
+    expect(html.match(/<button[^>]*aria-label="显示密码"/g)).toHaveLength(1)
+    expect(html).not.toContain('aria-label="隐藏密码"')
   })
 
   it('预览只显示草稿名，不会回退到当前团队', () => {
