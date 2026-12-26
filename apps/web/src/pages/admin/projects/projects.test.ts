@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { readView } from './TaskView'
 import ProjectsPage from './ProjectsPage'
-import { dateKey, performance, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
+import { dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
 
 const day = new Date('2028-02-29T23:59:00+08:00')
 const member = { name: '成员', username: 'user1' }
@@ -196,12 +196,60 @@ it('协作者可以查看共同排期，别人的受阻任务不会指派给我�
   expect(done.milestones).toBe(0)
 })
 
+it('从四个项目筛到一个再到零个，侧栏跟进、交付和待办始终对应当前范围', async () => {
+  const { Home } = await import('./ProjectHome')
+  const due = projectDay()
+  const open = { ...task, start: due, due, completedAt: null, progress: 0 }
+  const projects = [
+    { ...project, tasks: [{ ...open, blockedAt: 1, milestone: true, title: '签字验收' }] },
+    ...['二', '三', '四'].map((id) => ({
+      ...project, id, name: '协作项目' + id, owned: false, tasks: [{ ...open, id }],
+    })),
+  ]
+  const render = async (selected: string, visible: Project[] = projects) => {
+    const stream = await renderToReadableStream(
+      createElement(Home, {
+        data: { me: member, projects: visible },
+        selected,
+        pending: false,
+        go: () => {},
+        edit: () => {},
+        complete: () => {},
+      }),
+    )
+    await stream.allReady
+    const html = (await new Response(stream).text()).replaceAll('<!-- -->', '')
+    const side = html.match(/<aside[^>]*>([\s\S]*?)<\/aside>/)?.[1]
+    expect(side).toContain('近期交付')
+    return { html, side }
+  }
+  const all = await render('')
+  expect(all.html).toContain(due + ' 截止 4 项，含 1 个里程碑')
+  expect(all.side).toContain('我的待办 · 4')
+  const risk = await render('owned-risk')
+  expect(risk.side).toContain('待我跟进 · 1 件')
+  expect(risk.side).toContain('签字验收')
+  expect(risk.html).toContain(due + ' 截止 1 项，含 1 个里程碑')
+  expect(risk.side).toContain('我的待办 · 1')
+  expect(risk.side).toContain('aria-expanded="false"')
+  expect(risk.html).not.toContain('协作项目')
+  const empty = await render('active')
+  expect(empty.html).toContain('清除筛选')
+  expect(empty.side).toContain('待我跟进 · 0 件')
+  expect(empty.side).not.toContain('签字验收')
+  expect(empty.html).not.toContain('按截止日期查看任务')
+  const shared = await render('owned', projects.slice(1))
+  expect(shared.html).toContain('查看全部项目')
+  expect(shared.html).not.toContain('协作项目')
+  expect(shared.side).not.toContain('我的待办')
+})
+
 it('仅一天有交付也保留七天图和可操作日期，无交付时收起图表', async () => {
   const { agenda } = await import('./agenda')
   const { AgendaPanel } = await import('./AgendaPanel')
   const render = async (today: string) => {
     const stream = await renderToReadableStream(createElement(AgendaPanel, {
-      week: agenda([project], today), compact: true, selection: '', pending: false,
+      week: agenda([project], today), selection: '', pending: false,
       edit: () => {}, complete: () => {},
     }))
     await stream.allReady

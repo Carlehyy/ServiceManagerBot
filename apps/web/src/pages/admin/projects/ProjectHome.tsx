@@ -235,6 +235,7 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
   const [expanded, setExpanded] = useState(false)
   const { items, groups, owned, filter } = view
   const actions = items.flatMap((x) => x.actions)
+  const noOwnedProjects = owned && !groups.all.length
   return (
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)]">
       <Frame dense spacing="sm" className="min-w-0">
@@ -248,7 +249,7 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
                 有逾期 · {groups.late.length}
               </Button>
             )}
-            {filter !== 'all' && (
+            {!!items.length && filter !== 'all' && (
               <Button type="button" size="xs" variant="ghost" onClick={() => select(owned, 'all')}>
                 清除筛选
               </Button>
@@ -256,6 +257,16 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
           </div>
         </FrameHeader>
         <FramePanel className="flex min-w-0 flex-col gap-2">
+          {!items.length && (
+            <EmptyState
+              title={noOwnedProjects ? '你还没有创建项目' : '暂无符合筛选条件的项目'}
+              action={
+                <Button type="button" variant="outline" onClick={() => select(owned && !noOwnedProjects, 'all')}>
+                  {noOwnedProjects ? '查看全部项目' : '清除筛选'}
+                </Button>
+              }
+            />
+          )}
           <div className="flex min-w-0 flex-col divide-y">
             {items.slice(0, all ? undefined : 5).map((item) => (
               <div className="min-w-0 py-3 first:pt-0 last:pb-0" key={item.project.id}>
@@ -266,7 +277,7 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
           <More total={items.length} limit={5} open={all} change={setAll} />
         </FramePanel>
       </Frame>
-      <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
+      <aside aria-label="跟进与交付" className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
         <Frame spacing="sm" dense className="order-first min-w-0">
           <FrameHeader>
             <FrameTitle>待我跟进 · {actions.length} 件</FrameTitle>
@@ -284,12 +295,12 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
                 <More total={actions.length} limit={3} open={expanded} change={setExpanded} />
               </>
             ) : (
-              <p className="text-sm text-muted-foreground">当前项目中没有需要你介入的事项</p>
+              <p className="text-sm text-muted-foreground">暂无需要你介入的事项</p>
             )}
           </FramePanel>
         </Frame>
         {children}
-      </div>
+      </aside>
     </div>
   )
 }
@@ -297,24 +308,12 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
 export function Home({ data, selected, edit, go, complete, pending }: Props) {
   const today = projectDay()
   const view = portfolio(data.projects, selected, today)
-  const { owned, filter, items, groups } = view
+  const { owned, filter, items } = view
   const key = selection(owned, filter)
   const [analytics, setAnalytics] = useState(false)
   const projects = items.map((x) => x.project)
   const rows = taskRows(projects)
   const week = agenda(projects, today)
-  const compact = items.length >= 4
-  const plan = (
-    <AgendaPanel
-      compact={compact}
-      key={today + key}
-      selection={key}
-      week={week}
-      edit={edit}
-      complete={complete}
-      pending={pending}
-    />
-  )
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -329,40 +328,26 @@ export function Home({ data, selected, edit, go, complete, pending }: Props) {
           新建项目
         </Button>
       </div>
-      {!!groups.all.length && <Metrics view={view} />}
-      {!items.length ? (
-        <EmptyState
-          title={!groups.all.length ? '你还没有创建项目' : '当前范围内没有「' + labels[filter] + '」项目'}
-          action={
-            <Button type="button" variant="outline" onClick={() => select(groups.all.length ? owned : false, 'all')}>
-              {groups.all.length ? '清除筛选' : '查看全部项目'}
-            </Button>
-          }
-        />
-      ) : (
-        <>
-          <Priorities key={key} view={view} go={go} edit={edit}>
-            {compact && plan}
-          </Priorities>
-          {!compact && plan}
-          {!!rows.length && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="self-start"
-              aria-expanded={analytics}
-              onClick={() => setAnalytics(!analytics)}
-            >
-              {analytics ? '收起统计' : '查看统计'}
-            </Button>
-          )}
-          {analytics && !!rows.length && (
-            <Suspense fallback={<Skeleton className="h-48" />}>
-              <Analytics rows={rows} show={() => go('')} />
-            </Suspense>
-          )}
-        </>
+      <Metrics view={view} />
+      <Priorities key={key} view={view} go={go} edit={edit}>
+        <AgendaPanel key={today} selection={key} week={week} edit={edit} complete={complete} pending={pending} />
+      </Priorities>
+      {!!rows.length && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          aria-expanded={analytics}
+          onClick={() => setAnalytics(!analytics)}
+        >
+          {analytics ? '收起统计' : '查看统计'}
+        </Button>
+      )}
+      {analytics && !!rows.length && (
+        <Suspense fallback={<Skeleton className="h-48" />}>
+          <Analytics rows={rows} show={() => go('')} />
+        </Suspense>
       )}
     </>
   )
