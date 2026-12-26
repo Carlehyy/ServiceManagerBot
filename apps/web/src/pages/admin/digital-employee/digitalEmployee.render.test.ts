@@ -82,7 +82,8 @@ describe('数字员工页面静态结构', () => {
     }))
     expect(renderHistory('older')).toContain('employee-unread')
     expect(renderHistory('reply')).not.toContain('employee-unread')
-    expect(renderHistory('older') + renderHistory('reply')).not.toMatch(/>未读<|✓ 已读/)
+    expect(renderHistory('older')).toContain('>未读<')
+    expect(renderHistory('reply')).not.toMatch(/>未读<|✓ 已读/)
     expect(html).toContain('aria-label="搜索助手或会话"')
     // JSX 片段里的 // 不是注释：源码注释不得当成文字渲染出来（SVG 命名空间里的 // 不算）。
     expect(html).not.toMatch(/\/\/\s*[\u4e00-\u9fff]/)
@@ -121,7 +122,7 @@ describe('数字员工页面静态结构', () => {
     expect(html).toContain('离线助手')
   })
 
-  it('同一助手多段会话同时生成时只在左栏显示一次输入中，右栏保留摘要和待答提示', () => {
+  it('同一助手只显示一次输入中，右栏只给正在生成的会话标记进行中', () => {
     const active: DigitalEmployeeConversation[] = [
       { ...conversations[0], status: 'running', preview: '整理本周进展' },
       { ...conversations[0], id: 'c3', status: 'running', title: '周报' },
@@ -138,8 +139,28 @@ describe('数字员工页面静态结构', () => {
       agent: agents[0], conversations: active, selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
     }))
     expect(history).toContain('整理本周进展')
-    expect(history).toContain('>待答<')
+    expect(history.match(/>进行中</g)).toHaveLength(2)
+    expect(history).not.toContain('>待答<')
     expect(history).not.toMatch(/响应中|输入中|运行中|data-slot="spinner"/)
+  })
+
+  it('历史会话只显示当前最重要的状态，重试覆盖旧失败，未读边框独立保留', () => {
+    const render = (patch: Partial<DigitalEmployeeConversation>) => renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], conversations: [{ ...conversations[0], ...patch }],
+      selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
+    }))
+    const failed = { lastFailed: true, lastReplyId: 'failed', preview: '不应显示的失败详情' }
+    expect(render(failed)).toContain('>出错<')
+    expect(render(failed)).toContain('employee-unread')
+    expect(render(failed)).not.toMatch(/>未读<|不应显示的失败详情/)
+    expect(render({ ...failed, status: 'running' })).toContain('>进行中<')
+    expect(render({ ...failed, status: 'running' })).not.toMatch(/>出错<|>未读</)
+    for (const status of ['waiting_input', 'interrupted'] as const) {
+      expect(render({ status })).not.toContain('data-slot="badge"')
+      expect(render({ status, manualUnread: 'manual' })).toContain('>未读<')
+    }
+    expect(render({ manualUnread: 'manual' })).toContain('>未读<')
+    expect(render({})).not.toContain('data-slot="badge"')
   })
 
   it('已停用的助手收在名册底部的折叠区，只读、没有新会话入口；全部停用时名册主体说明去向', () => {

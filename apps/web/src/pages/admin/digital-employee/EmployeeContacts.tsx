@@ -15,6 +15,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { DigitalEmployeeAgent, DigitalEmployeeConversation } from './digitalEmployeeApi'
+import { isConversationActive } from './digitalEmployeeFlow'
 import { contactPreviewText, contactTime, hasUnread, type ReadPositions } from './employeeInbox'
 import { employeeAgentBlock, employeeRoster, matchEmployeeRosterItem, type EmployeeAgentBlock, type EmployeeRosterItem } from './employeeRoster'
 import { employeeSetupGuide, employeeSetupStatusText, type EmployeeSetupGuide, type EmployeeSetupWorkspace } from './employeeSetup'
@@ -153,6 +154,13 @@ function RosterAgentRow({ groups, reload, create, item, target, selectedAgent, o
     </li>
 }
 
+function HistoryStatus({ conversation, unread }: { conversation: DigitalEmployeeConversation; unread: boolean }) {
+  // 重试开始后，上一轮失败标记可能还在，优先显示当前轮次。
+  if (conversation.status === 'running') return <Badge variant="info-light">进行中</Badge>
+  if (conversation.status === 'idle' && conversation.lastFailed) return <Badge variant="destructive-light">出错</Badge>
+  return unread ? <Badge variant="primary-light" aria-hidden>未读</Badge> : null
+}
+
 export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: {
   onPin?: (id: string, pinned: boolean) => void
   onRename?: (c: DigitalEmployeeConversation) => void
@@ -180,7 +188,7 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
           {history.map(conversation => {
             const current = conversation.id === selectedConversationId
             const unread = hasUnread(conversation, positions)
-            const busy = conversation.status === 'running' || conversation.status === 'waiting_input'
+            const busy = isConversationActive(conversation.status)
             return <li key={conversation.id} className="flex min-w-0">
               <RowMenu label={'操作会话 ' + conversation.title} items={<>
                 <ContextMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</ContextMenuItem>
@@ -204,8 +212,12 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                       <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
                       <TimeText seconds={conversation.updatedAt} />
                     </span>
-                    <span className="truncate text-xs font-normal text-muted-foreground">{conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview) || '暂无消息摘要'}</span>
-                    {conversation.status === 'waiting_input' && <Badge variant="warning-light">待答</Badge>}
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">
+                        {conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview) || '暂无消息摘要'}
+                      </span>
+                      <HistoryStatus conversation={conversation} unread={unread} />
+                    </span>
                   </span>
                 </Button>
               </RowMenu>

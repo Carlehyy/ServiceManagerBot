@@ -826,6 +826,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 @media (forced-colors:active) {
   .signin-mesh {display:none;}
 }
+/* 登录框已有显隐按钮，Edge 输入密码后还会额外显示一个。 */
+#login-form input[type="password"]::-ms-reveal { display: none; }
 .signin-panel form {
   --ring:var(--muted-foreground);
   --primary:var(--foreground);
