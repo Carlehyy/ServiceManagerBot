@@ -4,17 +4,64 @@
  * 接口返回不合约定时直接抛错，不把残缺的数据交给界面。
  */
 import { api, ApiError } from '@/lib/api'
-import type { MediaKind, PostDoc } from './postDoc'
+import { mediaRefOfSrc, type MediaKind, type PostDoc } from './postDoc'
 
 export const POSTS_PATH = '/api/community/posts'
 export const MEDIA_PATH = '/api/community/media'
 
 export type PostStatus = 'draft' | 'published' | 'unpublished'
 
-export interface PostMediaCounts { image: number, audio: number, video: number }
+export const topics = ['效率工具', '事件响应', '知识管理', '客户沟通', '项目协作', '其他']
+export const currentQuestion = async (signal: AbortSignal) =>
+  (await api<{ question: string }>('GET', '/api/community/weekly', undefined, { signal })).question
+export interface Attachment {
+  id: string
+  name: string
+  size: number
+}
+export interface PostExtras {
+  topic: string
+  summary: string
+  weekly: boolean
+  cover: number | string | null
+  attachments: Attachment[]
+}
+export const blankExtras = (weekly = false): PostExtras => ({ topic: '其他', summary: '', weekly, cover: null, attachments: [] })
+export interface Social {
+  liked: boolean
+  saved: boolean
+  likes: number
+  comments: number
+}
+export interface Highlights {
+  question: string
+  participants: number
+  files: { file: Attachment; postId: string }[]
+  authors: { name: string; count: number }[]
+}
+export interface CommentPage {
+  items: {
+    id: number
+    name: string
+    body: string
+    createdAt: number
+    mine: boolean
+    reply: null | { deleted: true } | { name: string; body: string }
+  }[]
+  total: number
+  more: boolean
+}
+export interface PostMediaCounts {
+  image: number
+  audio: number
+  video: number
+}
 
 /** 列表行：不带正文。 */
 export interface PostView {
+  downloads?: number
+  extras?: PostExtras
+  social?: Social
   id: string
   title: string
   status: PostStatus
@@ -33,10 +80,11 @@ export interface PostDetailView extends PostView {
   doc: PostDoc
   revision: number
   /** 作者的工作副本与版本号；读者没有。 */
-  draft: { title: string, doc: PostDoc, revision: number } | null
+  draft: { extras?: PostExtras; title: string; doc: PostDoc; revision: number } | null
 }
 
 export interface PostListResult {
+  highlights?: Highlights
   total: number
   page: number
   pageSize: number
@@ -53,7 +101,12 @@ export interface MediaView {
 }
 
 export interface PostListQuery {
-  scope: 'all' | 'mine'
+  scope: 'all' | 'mine' | 'saved'
+  status?: PostStatus
+  sort?: string
+  topic?: string
+  weekly?: boolean
+  highlights?: boolean
   keyword: string
   page: number
   pageSize: number
@@ -64,12 +117,30 @@ const CONTRACT_ERROR = '接口返回的内容不完整'
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+function extrasOf(value: unknown): { extras?: PostExtras } {
+  if (value == null) return {}
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.attachments) ||
+    typeof value.summary !== 'string' ||
+    typeof value.topic !== 'string' ||
+    typeof value.weekly !== 'boolean' ||
+    (value.cover !== null && typeof value.cover !== 'number' && mediaRefOfSrc(value.cover)?.kind !== 'image') ||
+    value.attachments.some((f) => !isRecord(f) || typeof f.name !== 'string' || typeof f.size !== 'number' || typeof f.id !== 'string')
+  )
+    throw new Error(CONTRACT_ERROR)
+  return { extras: value as unknown as PostExtras }
+}
+
 function postViewOf(value: unknown): PostView {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string') throw new Error(CONTRACT_ERROR)
   const counts = isRecord(value.mediaCounts) ? value.mediaCounts : {}
   const publishedAt = typeof value.publishedAt === 'string' ? value.publishedAt : null
   return {
     id: value.id,
+    ...extrasOf(value.extras),
+    ...(typeof value.downloads === 'number' ? { downloads: value.downloads } : {}),
+    ...(isRecord(value.social) ? { social: value.social as unknown as Social } : {}),
     title: value.title,
     status: value.status as PostStatus,
     hasUnpublishedChanges: value.hasUnpublishedChanges === true,
@@ -88,15 +159,26 @@ function postViewOf(value: unknown): PostView {
 
 function detailOf(value: unknown): PostDetailView {
   if (!isRecord(value) || !isRecord(value.doc) || typeof value.revision !== 'number') throw new Error(CONTRACT_ERROR)
-  const draft = isRecord(value.draft) && isRecord(value.draft.doc) && typeof value.revision === 'number'
-    ? { title: String(value.draft.title ?? ''), doc: value.draft.doc as unknown as PostDoc, revision: Number(value.draft.revision) }
-    : null
+  const draft =
+    isRecord(value.draft) && isRecord(value.draft.doc) && typeof value.revision === 'number'
+      ? {
+          ...extrasOf(value.draft.extras),
+          title: String(value.draft.title ?? ''),
+          doc: value.draft.doc as unknown as PostDoc,
+          revision: Number(value.draft.revision),
+        }
+      : null
   return { ...postViewOf(value), doc: value.doc as unknown as PostDoc, revision: value.revision, draft }
 }
 
 function listQuery(query: PostListQuery): string {
   const params = new URLSearchParams({ scope: query.scope, page: String(query.page), pageSize: String(query.pageSize) })
   if (query.keyword.trim()) params.set('keyword', query.keyword.trim())
+  if (query.scope === 'mine' && query.status) params.set('status', query.status)
+  if (query.sort) params.set('sort', query.sort)
+  if (query.topic) params.set('topic', query.topic)
+  if (query.weekly) params.set('weekly', '1')
+  if (query.highlights) params.set('highlights', '1')
   const text = params.toString()
   return text ? `${POSTS_PATH}?${text}` : POSTS_PATH
 }
@@ -105,7 +187,13 @@ function listQuery(query: PostListQuery): string {
 export async function fetchPosts(query: PostListQuery, signal?: AbortSignal): Promise<PostListResult> {
   const data = await api<unknown>('GET', listQuery(query), undefined, signal ? { signal } : {})
   if (!isRecord(data) || data.ok !== true || typeof data.total !== 'number' || !Array.isArray(data.items)) throw new Error(CONTRACT_ERROR)
-  return { total: data.total, page: Number(data.page ?? query.page), pageSize: Number(data.pageSize ?? query.pageSize), items: data.items.map(postViewOf) }
+  return {
+    highlights: data.highlights as Highlights | undefined,
+    total: data.total,
+    page: Number(data.page ?? query.page),
+    pageSize: Number(data.pageSize ?? query.pageSize),
+    items: data.items.map(postViewOf),
+  }
 }
 
 /** 帖子详情。 */
@@ -116,14 +204,17 @@ export async function fetchPost(id: string, signal?: AbortSignal): Promise<PostD
 }
 
 /** 新建草稿。 */
-export async function createPost(input: { title: string, doc: PostDoc }): Promise<PostDetailView> {
+export async function createPost(input: { extras?: PostExtras; title: string; doc: PostDoc }): Promise<PostDetailView> {
   const data = await api<unknown>('POST', POSTS_PATH, input)
   if (!isRecord(data) || data.ok !== true) throw new Error(CONTRACT_ERROR)
   return detailOf(data.post)
 }
 
 /** 保存工作副本；revision 是读取时的版本号，对不上时抛 409 revision_conflict。 */
-export async function savePost(id: string, input: { title: string, doc: PostDoc, revision: number }): Promise<PostDetailView> {
+export async function savePost(
+  id: string,
+  input: { extras?: PostExtras; title: string; doc: PostDoc; revision: number },
+): Promise<PostDetailView> {
   const data = await api<unknown>('PUT', `${POSTS_PATH}/${encodeURIComponent(id)}`, input)
   if (!isRecord(data) || data.ok !== true) throw new Error(CONTRACT_ERROR)
   return detailOf(data.post)
@@ -150,3 +241,28 @@ export async function deletePost(id: string): Promise<void> {
 }
 
 export { ApiError }
+
+export async function reactToPost(id: string, kind: 'like' | 'save', active: boolean) {
+  const result = await api<{ social: Social }>('PUT', POSTS_PATH + '/' + encodeURIComponent(id) + '/reaction', { kind, active })
+  if (!result.social) throw new Error(CONTRACT_ERROR)
+  return result.social
+}
+
+export async function comments(
+  id: string,
+  options: { before?: number; add?: { body: string; requestId: string; replyTo?: number }; signal?: AbortSignal },
+) {
+  const path = POSTS_PATH + '/' + encodeURIComponent(id) + '/comments'
+  const page = await api<CommentPage>(
+    options.add ? 'POST' : 'GET',
+    options.before ? path + '?before=' + options.before : path,
+    options.add,
+    { signal: options.signal },
+  )
+  if (!Array.isArray(page.items)) throw new Error(CONTRACT_ERROR)
+  return page
+}
+
+export async function deleteComment(id: string, commentId: number) {
+  await api('DELETE', POSTS_PATH + '/' + encodeURIComponent(id) + '/comments/' + commentId)
+}

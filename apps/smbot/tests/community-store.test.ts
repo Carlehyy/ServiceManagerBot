@@ -531,6 +531,41 @@ describe("落盘、持久化与损坏", () => {
     store.close()
   })
 
+  it("从 v1 升级再重开，原发布版、草稿、媒体授权和版本号均保留", () => {
+    const store = setup()
+    const file = path.join(dir, "data", "legacy.db")
+    const old = new CommunityStore(file, mediaDir)
+    const image = seedMedia(old, ALICE.id, "image", "image/png")
+    const result = old.createPost(ALICE, { title: "原案例", doc: withMedia("正文", image) })
+    if (!result.ok) throw new Error("create failed")
+    const id = result.post.id
+    old.publishPost(id, ALICE.id, 1)
+    old.updatePost(id, ALICE.id, { title: "未公开", doc: paragraph("新内容"), revision: 2 })
+    old.close()
+    const db = new DatabaseSync(file)
+    db.exec(`DROP TABLE community_weekly; ALTER TABLE community_posts DROP COLUMN downloads;
+      DROP TABLE community_reactions; DROP TABLE community_comments;
+      ALTER TABLE community_posts DROP COLUMN draft_extras;
+      ALTER TABLE community_posts DROP COLUMN published_extras;
+      ALTER TABLE community_media DROP COLUMN name; PRAGMA user_version=1`)
+    db.close()
+    for (let i = 0; i < 2; i++) {
+      const upgraded = new CommunityStore(file, mediaDir)
+      expect(upgraded.postById(id, ALICE.id)).toMatchObject({ draftTitle:"未公开", publishedTitle:"原案例", revision:3 })
+      expect(upgraded.publishedPostById(id)?.draftTitle).toBe("原案例")
+      expect(upgraded.canViewMedia(image, BOB.id)).toBe(true)
+      expect(upgraded.react(id, BOB.id, "like", true)?.likes).toBe(1)
+      upgraded.close()
+    }
+    const backups = readdirSync(path.dirname(file)).filter(name=>name.startsWith("legacy.db.pre-v3-"))
+    expect(backups).toHaveLength(1)
+    const snapshot=new DatabaseSync(path.join(path.dirname(file),backups[0]!,"backup.db"),{readOnly:true})
+    expect(snapshot.prepare("PRAGMA user_version").get()?.user_version).toBe(1)
+    expect(snapshot.prepare("SELECT draft_title FROM community_posts").get()?.draft_title).toBe("未公开")
+    snapshot.close()
+    store.close()
+  })
+
   it("库版本高于当前服务时拒绝打开（fail closed）", () => {
     const store = setup()
     const file = path.join(dir, "data", "future.db")
@@ -551,4 +586,39 @@ describe("落盘、持久化与损坏", () => {
     expect(() => store.listMine(ALICE.id, { page: 1, pageSize: 20 })).not.toThrow()
     store.close()
   })
+})
+
+it("推荐看资料和封面，热门看公开互动，话题只计本周且下线后退出榜单", () => {
+  const store = setup()
+  const paging = { page: 1, pageSize: 10 }
+  const add = (title: string, cover: number | null, weekly: boolean) => {
+    const result = store.createPost(ALICE, { title, doc: paragraph("内容"), extras: {
+      topic: "事件响应", cover, summary: "", weekly, attachments: [],
+    } })
+    if (!result.ok) throw new Error("create failed")
+    expect(store.publishPost(result.post.id, ALICE.id, 1).ok).toBe(true)
+    clockAhead(1000)
+    return result.post.id
+  }
+  store.saveWeekly(["第一周","第二周"],0)
+  expect(store.weekly().question).toBe("第一周")
+  const first = add("封面", 0, true)
+  const second = add("讨论", null, false)
+  add("最新", null, true)
+  store.react(first, BOB.id, "save", true)
+  store.react(second, BOB.id, "like", true)
+  const feed = (sort: string, weekly = false) => store.feed(BOB.id, "all", paging, "", "事件响应", sort, weekly)
+  expect(feed("recommended").items[0]?.title).toBe("封面")
+  expect(feed("latest").items[0]?.title).toBe("最新")
+  expect(feed("hot").items[0]?.title).toBe("讨论")
+  expect(feed("latest", true).total).toBe(2)
+  expect(store.highlights().participants).toBe(1)
+  store.unpublishPost(second, ALICE.id, 2)
+  expect(feed("hot").total).toBe(2)
+  clockAhead(7 * DAY)
+  expect(store.weekly().question).toBe("第二周")
+  expect(feed("latest", true).total).toBe(0)
+  expect(store.highlights().participants).toBe(0)
+  expect(store.feed(BOB.id, "saved", paging).total).toBe(1)
+  store.close()
 })

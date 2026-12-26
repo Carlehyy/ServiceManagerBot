@@ -133,12 +133,13 @@ export function uploadErrorOf(status: number, body: unknown): ApiError {
  * 上传一个媒体文件。请求体就是文件字节，进度按字节回调。
  * 只能用在浏览器里；中止后 promise 以 code=aborted 拒绝，调用方不必提示。
  */
-export function uploadMedia(file: Blob, kind: MediaKind, onProgress: (progress: UploadProgress) => void): UploadHandle {
+export function uploadMedia(file: Blob, kind: MediaKind | 'attachment', onProgress: (progress: UploadProgress) => void): UploadHandle {
   const xhr = new XMLHttpRequest()
   const promise = new Promise<{ src: string, id: string, mime: string, size: number }>((resolve, reject) => {
     xhr.open('POST', `${MEDIA_PATH}?kind=${kind}`)
     // 固定声明为二进制流：真实类型由服务端按文件头判定，这里说什么都不算数。
     xhr.setRequestHeader('content-type', 'application/octet-stream')
+    if (kind === 'attachment' && file instanceof File) xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name))
     xhr.responseType = 'json'
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) onProgress({ loaded: event.loaded, total: event.total })

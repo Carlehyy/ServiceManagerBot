@@ -49,6 +49,7 @@ const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ d
 const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
 const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
 // 管理员的共享知识库与成员侧的知识库页同在一个目录，但各自独立：这里只装载管理员专用页面。
+const PracticeTopicsPage = lazy(() => import('@/pages/admin/community/PracticeTopicsPage'))
 const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage })))
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
@@ -74,6 +75,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/knowledge': AdminKnowledgePage,
   '/admin/team/login': TeamLoginPage,
   '/admin/team/map': TeamMapPage,
+  '/admin/team/practices': PracticeTopicsPage,
 }
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */

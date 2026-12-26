@@ -8,7 +8,7 @@
  * - 并发：写入带 revision，对不上 409 revision_conflict。
  * - 上传门禁在读取请求体之前判定身份、同源、声明长度、并发名额与配额：被拒的请求不读请求体；
  *   请求体流式写盘，类型只按文件头识别；超限、格式不支持、上传不完整都不留下文件。
- * - 媒体读取支持单区间 Range，带 nosniff 与私有缓存头。
+ * - 媒体读取支持单区间 Range，带 nosniff 与禁止缓存头。
  * - 存储起不来时全部接口 503，不影响其它功能。
  */
 import Fastify, { type FastifyInstance } from "fastify"
@@ -385,6 +385,27 @@ describe("读取与可见性", () => {
     expect(mineList.items!.find(item => item.id === draft)!.title).toBe("草稿")
   })
 
+  it("创作状态与搜索先于分页生效，只统计本人内容；有修改的线上案例仍是已发布", async () => {
+    const mine = await alice()
+    const theirs = await bob()
+    const online = await publishedPost(mine, "交接记录")
+    await save(mine, online, { revision: 2, title: "新版记录", doc: paragraph("还在编辑") })
+    const offline = await publishedPost(mine, "复查记录")
+    await unpublish(mine, offline, 2)
+    await create(mine, { title: "复查清单", doc: paragraph("清单") })
+    await create(mine, { title: "交班记录", doc: paragraph("交班") })
+    await create(theirs, { title: "他人记录", doc: paragraph("保密") })
+    const filtered = async (filter: string) => body(await list(mine, "?scope=mine&pageSize=1&status=" + filter))
+    expect(await filtered("draft")).toMatchObject({ total: 2, items: [{ title: "交班记录" }] })
+    expect(await filtered("draft&page=2")).toMatchObject({ total: 2, items: [{ title: "复查清单" }] })
+    expect(await filtered("draft&keyword=复查")).toMatchObject({ total: 1, items: [{ title: "复查清单" }] })
+    expect(await filtered("published")).toMatchObject({ total: 1, items: [{ id: online, hasUnpublishedChanges: true }] })
+    expect(await filtered("unpublished")).toMatchObject({ total: 1, items: [{ id: offline }] })
+    for (const query of ["?scope=mine&status=unknown", "?scope=all&status=draft", "?scope=saved&status=unpublished", "?scope=mine&status=draft&status=published"]) {
+      expect((await list(mine, query)).statusCode).toBe(400)
+    }
+  })
+
   it("关键字匹配标题与正文；范围、关键字、分页参数不合法时 400", async () => {
     const mine = await alice()
     await publishedPost(mine, "客户拜访复盘", "先听后说")
@@ -591,7 +612,7 @@ describe("媒体读取", () => {
     return { mine, theirs, src, publishWith }
   }
 
-  it("响应头：类型取自文件头判定结果，禁止嗅探，允许私有缓存，支持 Range", async () => {
+  it("响应头：类型取自文件头判定结果，禁止嗅探和缓存，支持 Range", async () => {
     const { mine, theirs, src, publishWith } = await seeded()
     // 没发布之前别人看不到。
     const denied = await app.inject({ url: src, headers: { cookie: theirs } })
@@ -711,5 +732,182 @@ describe("Range 头解析", () => {
     for (const header of ["bytes=9-2", "bytes=0-1,5-6", "bytes=", "bytes=-", "items=0-1", "bytes=a-b", "bytes=0-1x", ""]) {
       expect(parseRange(header, 100), header).toBeNull()
     }
+  })
+})
+
+it("二次编辑时，读者不能通过媒体地址提前读取新草稿里的图片", async () => {
+  const author = await alice(),
+    reader = await bob()
+  const id = (await create(author)).json().post.id
+  await publish(author, id, 1)
+  const url = mediaUrl(await uploadBytes({ cookie: author }))
+  expect((await save(author, id, { title: "更新", doc: withImage("内容", url), revision: 2 })).statusCode).toBe(200)
+  const get = () => app.inject({ url, headers: { cookie: reader } })
+  expect((await get()).statusCode).toBe(404)
+  await publish(author, id, 3)
+  expect((await get()).statusCode).toBe(200)
+})
+
+describe("优秀实践资料与互动", () => {
+  const file = (cookie: string, name = "交接记录.csv", bytes = "岗位,进展") =>
+    uploadBytes({ cookie, "x-file-name": encodeURIComponent(name) }, "attachment", bytes)
+  const fields = { topic: "项目协作", weekly: true, summary: "交接不遗漏", cover: 0, attachments: [] }
+  const get = (cookie: string, url: string) => app.inject({ url, headers: { cookie } })
+  const react = (cookie: string, id: string, kind: string, active = true) =>
+    app.inject({ method: "PUT", url: POSTS_PATH + "/" + id + "/reaction", headers: { cookie }, payload: { kind, active } })
+  const comment = (cookie: string, id: string, body: string, requestId = MISSING_ID) =>
+    app.inject({ method: "POST", url: POSTS_PATH + "/" + id + "/comments", headers: { cookie }, payload: { body, requestId } })
+
+  it("附件按发布版授权，保留中文文件名，旧客户端保存和仅改资料都不破坏双版本", async () => {
+    const a = await alice(),
+      b = await bob()
+    const uploaded = (await file(a)).json().media
+    const entry = { name: "交接记录.csv", id: uploaded.id, size: uploaded.size }
+    const cover = mediaUrl(await uploadBytes({ cookie: a }))
+    const extras = { ...fields, attachments: [entry], cover }
+    const input = { title: "交班", doc: paragraph("明确责任人"), extras }
+    expect((await create(b, input)).json().code).toBe("media_unavailable")
+    expect((await create(b, { ...input, extras: { ...extras, cover: null } })).json().code).toBe("media_unavailable")
+    const id = (await create(a, input)).json().post.id
+    expect((await get(b, uploaded.src)).statusCode).toBe(404)
+    expect((await get(a, uploaded.src)).statusCode).toBe(200)
+    await save(a, id, { title: input.title, doc: input.doc, revision: 1 })
+    await publish(a, id, 2)
+    const download = await get(b, uploaded.src+"?post="+id)
+    await app.inject({method:"HEAD",url:uploaded.src+"?post="+id,headers:{cookie:b}})
+    expect((await list(a,"?scope=mine")).json().items[0].downloads).toBe(1)
+    expect((await list(b)).json().items[0].downloads).toBeUndefined()
+    expect(download.body).toBe("岗位,进展")
+    expect(download.headers["content-disposition"]).toBe("attachment; filename*=UTF-8''" + encodeURIComponent(entry.name))
+    expect(download.headers["cache-control"]).toBe("no-store")
+    expect((await get(b, cover)).statusCode).toBe(200)
+    const newFile = (await file(a, "新模板.txt")).json().media
+    const next = { ...fields, attachments: [{ name: "新模板.txt", id: newFile.id, size: newFile.size }] }
+    expect((await save(a, id, { ...input, revision: 3, extras: next })).json().post.hasUnpublishedChanges).toBe(true)
+    expect((await get(b, newFile.src)).statusCode).toBe(404)
+    expect((await detail(b, id)).json().post.extras).toEqual(extras)
+    const page = (await list(b, "?weekly=1&sort=recommended&highlights=1&keyword=交接记录")).json()
+    expect(page.highlights.files[0].file).toEqual(entry)
+    expect(page.total).toBe(1)
+    expect(JSON.stringify(page)).not.toContain("新模板")
+    expect((await get(b, uploaded.src)).statusCode).toBe(200)
+    await publish(a, id, 4)
+    expect((await get(b, uploaded.src)).statusCode).toBe(404)
+    expect((await get(b, cover)).statusCode).toBe(404)
+    expect((await get(b, newFile.src)).statusCode).toBe(200)
+    await unpublish(a, id, 5)
+    expect((await get(b, newFile.src)).statusCode).toBe(404)
+    expect((await list(b, "?highlights=1")).json().highlights.files).toEqual([])
+    expect((await detail(a, id)).json().post.draft.extras).toEqual(next)
+  })
+
+  it("拒绝路径、伪装类型、伪造附件属性和超限输入", async () => {
+    const cookie = await alice()
+    for (const name of ["../test.csv", "test.exe", "bad\r\n.pdf", "a:b.csv"]) expect((await file(cookie, name)).statusCode).toBe(400)
+    for (const name of ["x.pdf", "x.zip", "x.docx", "x.png"]) expect((await file(cookie, name)).statusCode).toBe(415)
+    const { id, size } = (await file(cookie, "x.pdf", "%PDF-1.7")).json().media
+    const entry = { id, size, name: "x.pdf" }
+    const submit = (update: object) => create(cookie, { title: "校验", doc: paragraph("正文"), extras: { ...fields, ...update } })
+    for (const invalid of [
+      { cover: "https://example.com/a.png" },
+      { topic: "x" },
+      { attachments: Array(6).fill(entry) },
+      { attachments: [entry, entry] },
+      { summary: "字".repeat(141) },
+    ])
+      expect((await submit(invalid)).statusCode).toBe(400)
+    expect((await submit({ attachments: [{ ...entry, name: "y.pdf" }] })).json().code).toBe("media_unavailable")
+    expect(store.admitUpload(1, "attachment", 20 * 1024 * 1024 + 1)).toMatchObject({ ok: false, reason: "too_large" })
+  })
+
+  it("列表与编辑器均不能发布仅有提纲的案例", async () => {
+    const cookie = await alice()
+    const doc = { type: "doc", content: ["遇到了什么问题", "具体做法", "实际效果与注意事项"].flatMap(text => [
+      { type: "heading", attrs: {level: 2}, content: [{type:"text",text}] }, {type:"paragraph"},
+    ]) }
+    const post = (await create(cookie, { title:"提纲", doc })).json().post
+    expect((await publish(cookie, post.id, 1)).json().code).toBe("outline_only")
+    expect((await list(cookie)).json().total).toBe(0)
+  })
+
+  it("按收藏先后排序；仅本人可删除评论，回复不能跨案例且不泄露已删除内容", async () => {
+    const a = await alice(), b = await bob()
+    const first = await publishedPost(a,"先发"), last = await publishedPost(a,"后发")
+    await react(b,last,"save"); await react(b,first,"save")
+    expect((await list(b,"?scope=saved")).json().items.map((x:{id:string})=>x.id)).toEqual([first,last])
+    const path = POSTS_PATH + "/" + first + "/comments"
+    const parent = (await comment(b,first,"原评论")).json().items[0]
+    expect(parent.mine).toBe(true)
+    const reply = (id:string) => app.inject({method:"POST",url:POSTS_PATH+"/"+id+"/comments",headers:{cookie:a},payload:{body:"答复",requestId:MISSING_ID,replyTo:parent.id}})
+    expect((await reply(last)).statusCode).toBe(404)
+    expect((await reply(first)).json().items[0].reply).toMatchObject({name:parent.name,body:"原评论"})
+    const del=(cookie:string)=>app.inject({method:"DELETE",url:path+"/"+parent.id,headers:{cookie}})
+    expect((await del(a)).statusCode).toBe(404)
+    expect((await del(b)).statusCode).toBe(200)
+    const page=(await get(a,path)).json()
+    expect(page).toMatchObject({total:1,items:[{body:"答复",reply:{deleted:true}}]})
+    expect(JSON.stringify(page)).not.toContain("原评论")
+    expect((await comment(b,first,"重放")).json().total).toBe(1)
+    expect((await detail(a,first)).json().post.social.comments).toBe(1)
+  })
+
+  it("周话题仅管理员可改，版本冲突不覆盖，普通成员只能读取当前题目",async()=>{
+    const user=await alice(),admin=await adminCookie(),url="/api/admin/community/weekly"
+    const put=(cookie:string,questions:string[],revision=0)=>app.inject({method:"PUT",url,headers:{cookie},payload:{questions,revision}})
+    expect((await put(user,["越权"])).statusCode).toBe(403)
+    expect((await get(user,url)).statusCode).toBe(403)
+    expect((await put(admin,[" "])).statusCode).toBe(400)
+    expect((await put(admin,["本周测试","下一周测试"])).json()).toMatchObject({revision:1,question:"本周测试"})
+    expect((await put(admin,["旧版本"])).statusCode).toBe(409)
+    const home=(await list(user,"?highlights=1")).json()
+    expect(home.highlights.question).toBe("本周测试")
+    expect(JSON.stringify(home)).not.toContain("下一周测试")
+  })
+
+  it("点赞和收藏按用户幂等，评论去重、游标分页，不占用草稿版本或泄露私人收藏", async () => {
+    const a = await alice(),
+      b = await bob()
+    const id = (await create(a)).json().post.id
+    const path = POSTS_PATH + "/" + id + "/comments"
+    expect((await react(b, id, "like")).statusCode).toBe(404)
+    expect((await comment(b, id, "不可见")).statusCode).toBe(404)
+    await publish(a, id, 1)
+    expect((await comment(await adminCookie(), id, "管理员")).statusCode).toBe(403)
+    expect((await react(b, id, "unknown")).statusCode).toBe(400)
+    expect(
+      (await app.inject({ method: "POST", url: path, headers: BEARER, payload: { body: "重放", requestId: MISSING_ID } })).statusCode,
+    ).toBe(403)
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: POSTS_PATH + "/" + id + "/reaction",
+          headers: { cookie: b, origin: "https://other.example" },
+          payload: { kind: "like", active: true },
+        })
+      ).statusCode,
+    ).toBe(403)
+    for (const invalid of ["  ", "字".repeat(801)]) expect((await comment(b, id, invalid)).statusCode).toBe(400)
+    for (let i = 0; i < 2; i++) {
+      expect((await react(b, id, "like")).json().social.likes).toBe(1)
+      expect((await react(b, id, "save")).json().social.saved).toBe(true)
+      expect((await comment(b, id, "  复用成功  ")).json().total).toBe(1)
+    }
+    expect((await list(a, "?scope=saved")).json().total).toBe(0)
+    expect((await list(b, "?scope=saved&sort=hot")).json().items[0].social).toEqual({ liked: true, saved: true, comments: 1, likes: 1 })
+    expect((await detail(a, id)).json().post).toMatchObject({ revision: 2, social: { saved: false, liked: false, likes: 1, comments: 1 } })
+    for (let i = 0; i < 20; i++) await comment(a, id, "回复 " + i, "12345678-abcd-4321-8abc-" + String(i).padStart(12, "0"))
+    const page = (await get(b, path)).json()
+    expect(page.more).toBe(true)
+    expect((await get(b, path + "?before=" + page.items[19].id)).json().items).toMatchObject([{ body: "复用成功" }])
+    expect((await react(b, id, "like", false)).json().social.likes).toBe(0)
+    expect((await react(b, id, "save", false)).json().social.saved).toBe(false)
+    expect((await unpublish(a, id, 2)).statusCode).toBe(200)
+    expect((await get(b, path)).statusCode).toBe(404)
+    expect((await react(b, id, "save")).statusCode).toBe(404)
+    await publish(a, id, 3)
+    expect((await get(b, path)).json().total).toBe(21)
+    await remove(a, id)
+    expect((await get(b, path)).statusCode).toBe(404)
   })
 })

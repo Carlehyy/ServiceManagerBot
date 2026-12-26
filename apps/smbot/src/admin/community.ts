@@ -2,15 +2,17 @@
  * 优秀实践接口：帖子（新建 / 列表 / 详情 / 保存 / 发布 / 下线 / 删除）与媒体（上传 / 读取）。
  *
  * 契约（UI API）：
- * - POST   /api/community/posts                              { title, doc } => { ok:true, post }
- * - GET    /api/community/posts?scope=all|mine&keyword&page&pageSize => { ok:true, total, page, pageSize, items }
+ * - POST   /api/community/posts                              { title, doc, extras? } => { ok:true, post }
+ * - GET    /api/community/posts?scope=all|mine|saved&status&keyword&topic&sort&weekly&page&pageSize => { ok:true, total, page, pageSize, items }
  * - GET    /api/community/posts/:id                          => { ok:true, post }（作者额外得到工作副本 draft）
- * - PUT    /api/community/posts/:id                          { title, doc, revision } => { ok:true, post }
+ * - PUT    /api/community/posts/:id                          { title, doc, extras?, revision } => { ok:true, post }
  * - POST   /api/community/posts/:id/publish                  { revision } => { ok:true, post }
  * - POST   /api/community/posts/:id/unpublish                { revision } => { ok:true, post }
  * - DELETE /api/community/posts/:id                          => { ok:true }
- * - POST   /api/community/media?kind=image|audio|video       （请求体是文件原始字节）=> { ok:true, media }
- * - GET    /api/community/media/<两位>/<uuid>.<ext>          => 媒体文件（支持 Range，私有缓存 1 小时）
+ * - PUT    /api/community/posts/:id/reaction                 { kind, active } => { ok:true, social }
+ * - GET / POST /api/community/posts/:id/comments             ?before= 或 { body, requestId }
+ * - POST   /api/community/media?kind=image|audio|video|attachment       （请求体是文件原始字节）=> { ok:true, media }
+ * - GET    /api/community/media/<两位>/<uuid>.<ext>          => 媒体文件（支持 Range，不缓存）
  * - 错误统一 { ok:false, error, code }；限频另带 retryAfter（秒）。
  *
  * 安全口径：
@@ -21,7 +23,7 @@
  * - 并发：写入必须带读取时的 revision，对不上返回 409 revision_conflict，不静默覆盖。
  * - 上传在读取请求体之前先过路由级 preParsing 门禁：身份、同源、声明长度、并发名额与配额都在这里判定，
  *   被拒的请求不读请求体。请求体边读边写盘，超过声明长度即停止写盘；类型只按文件头识别，不信客户端声明。
- * - 媒体读取：上传者本人，或被至少一篇已发布帖子引用；其余与不存在同形 404。禁止浏览器嗅探，允许私有缓存。
+ * - 媒体读取：上传者本人，或被至少一篇已发布帖子引用；其余与不存在同形 404。禁止浏览器嗅探，不允许缓存。
  * - 日志只记动作与稳定 code，不记标题、正文、文件名与请求体。
  */
 import type {
@@ -38,11 +40,12 @@ import { log } from "../logger.js"
 import { communityMediaDir, runtimeDataPath, type DataMode } from "../paths.js"
 import { AuthService, isAdminUser, isSameOriginRequest, platformUserAccess, type AuthUser } from "./auth.js"
 import { denyAccess, type AccessDenialCode } from "./platform-users.js"
-import { checkPostTitle, POST_ID_RE, sanitizePostDoc, PostDocError, type MediaKind, type PostDoc } from "./post-doc.js"
+import { attachmentName, matchesAttachment, parseExtras, topics, type PostExtras } from "./community-extras.js"
+import { checkPostTitle, POST_ID_RE, sanitizePostDoc, PostDocError, type PostDoc } from "./post-doc.js"
 import {
   CommunityStore, CommunityStoreWriteError,
   MEDIA_FILE_RE, SNIFF_LENGTH, detectMedia, isMediaKind, mediaSrcOf, postHasUnpublishedChanges, postStatusOf,
-  type MediaMime, type PostStatus, type PostSummaryRow, type PostWriteDenial, type PostWriteResult,
+  type UploadKind, type MediaMime, type PostStatus, type PostSummaryRow, type PostWriteDenial, type PostWriteResult,
 } from "./community-store.js"
 
 export const POSTS_PATH = "/api/community/posts"
@@ -60,7 +63,7 @@ const DEFAULT_PAGE_SIZE = 20
 const MAX_PAGE_SIZE = 50
 const KEYWORD_MAX = 50
 /** 媒体的私有缓存时间：同一台电脑上 1 小时内重复打开同一篇帖子不重新下载。 */
-export const MEDIA_CACHE_CONTROL = "private, max-age=3600"
+export const MEDIA_CACHE_CONTROL = "no-store"
 const SESSION_REQUIRED_MESSAGE = "优秀实践需要登录会话（令牌方式不能使用）"
 const PLATFORM_USER_REQUIRED_MESSAGE = "优秀实践只对平台用户开放"
 const NOT_FOUND_MESSAGE = "帖子不存在或已被删除"
@@ -108,6 +111,9 @@ const unavailable = (reply: FastifyReply) => fail(reply, 503, "community_store_u
 export interface PostMediaCountsView { image: number; audio: number; video: number }
 
 export interface PostView {
+  downloads?: number
+  extras: PostExtras | null
+  social?: PostSummaryRow["social"]
   id: string
   title: string
   status: PostStatus
@@ -126,12 +132,12 @@ export interface PostDetailView extends PostView {
   doc: PostDoc
   revision: number
   /** 作者的工作副本与版本号；读者没有。 */
-  draft: { title: string; doc: PostDoc; revision: number } | null
+  draft: { extras?: PostExtras; title: string; doc: PostDoc; revision: number } | null
 }
 
 export interface MediaView {
   id: string
-  kind: MediaKind
+  kind: UploadKind
   mime: MediaMime
   size: number
   /** 正文里引用的地址，也是 <img> / <video> / <audio> 的 src。 */
@@ -144,6 +150,9 @@ const isoRequired = (ms: number): string => new Date(ms).toISOString()
 function summaryView(row: PostSummaryRow): PostView {
   return {
     id: row.id,
+    ...(row.downloads === undefined ? {} : {downloads:row.downloads}),
+    extras: row.extras,
+    social: row.social,
     title: row.title,
     status: row.status,
     hasUnpublishedChanges: row.hasUnpublishedChanges,
@@ -159,6 +168,8 @@ function summaryView(row: PostSummaryRow): PostView {
 /** 详情视图需要的字段（存储层的完整记录满足它）。 */
 type DetailSource = {
   id: string
+  draftExtras: PostExtras | null
+  publishedExtras: PostExtras | null
   draftTitle: string
   draftDoc: PostDoc
   publishedTitle: string | null
@@ -178,6 +189,7 @@ function detailView(post: DetailSource): PostDetailView {
   const published = postStatusOf(post) === "published"
   return {
     id: post.id,
+    extras: published ? post.publishedExtras : post.draftExtras,
     // 有对外版本时标题、摘要与正文都取对外版本；作者看自己未发布的帖子时取工作副本。
     title: published ? post.publishedTitle! : post.draftTitle,
     status: postStatusOf(post),
@@ -190,11 +202,11 @@ function detailView(post: DetailSource): PostDetailView {
     publishedAt: iso(post.publishedAt),
     doc: published ? post.publishedDoc! : post.draftDoc,
     revision: post.revision,
-    draft: { title: post.draftTitle, doc: post.draftDoc, revision: post.revision },
+    draft: { ...(post.draftExtras ? { extras: post.draftExtras } : {}), title: post.draftTitle, doc: post.draftDoc, revision: post.revision },
   }
 }
 
-export function mediaView(media: { id: string; kind: MediaKind; mime: MediaMime; size: number; file: string }): MediaView {
+export function mediaView(media: { id: string; kind: UploadKind; mime: MediaMime; size: number; file: string }): MediaView {
   return { id: media.id, kind: media.kind, mime: media.mime, size: media.size, src: mediaSrcOf(media) }
 }
 
@@ -219,10 +231,10 @@ function parsePagination(query: unknown): Parsed<Paging> {
   return { ok: true, value: { page, pageSize } }
 }
 
-/** 列表范围：all 是所有人的已发布帖子（缺省），mine 是本人的全部帖子。 */
-function parseScope(raw: unknown): "all" | "mine" | null {
+/** 列表范围：all 是所有人的已发布帖子（缺省），mine 是本人的全部帖子，saved 是本人收藏的已发布帖子。 */
+function parseScope(raw: unknown): "all" | "mine" | "saved" | null {
   if (raw === undefined || raw === "") return "all"
-  return raw === "all" || raw === "mine" ? raw : null
+  return raw === "all" || raw === "mine" || raw === "saved" ? raw : null
 }
 
 function parseKeyword(raw: unknown): Parsed<string> {
@@ -251,12 +263,12 @@ function parseRevision(body: unknown): Parsed<number> {
     : { ok: false, code: "invalid_request", error: "revision 必须是非负整数" }
 }
 
-interface PostInput { title: string; doc: PostDoc; revision?: number }
+interface PostInput { extras?: PostExtras; title: string; doc: PostDoc; revision?: number }
 
 /** 新建与保存共用的请求体：字段白名单、标题校验、正文规范化。 */
 function parsePostBody(body: unknown, withRevision: boolean): Parsed<PostInput> {
   if (!isRecord(body)) return { ok: false, code: "invalid_request", error: "请求体格式不正确" }
-  const allowed: ReadonlySet<string> = withRevision ? new Set(["title", "doc", "revision"]) : new Set(["title", "doc"])
+  const allowed: ReadonlySet<string> = new Set(["title", "doc", "extras", ...(withRevision ? ["revision"] : [])])
   if (Object.keys(body).some(key => !allowed.has(key))) return { ok: false, code: "invalid_request", error: "请求体包含不允许的字段" }
   const title = checkPostTitle(body.title)
   if (!title.ok) return title
@@ -267,16 +279,19 @@ function parsePostBody(body: unknown, withRevision: boolean): Parsed<PostInput> 
     if (error instanceof PostDocError) return { ok: false, code: error.code, error: error.message }
     throw error
   }
-  if (!withRevision) return { ok: true, value: { title: title.value, doc } }
+  const extras = body.extras === undefined ? undefined : parseExtras(body.extras)
+  if (extras === null) return { ok: false, code: "invalid_extras", error: "请检查场景、摘要、封面或附件信息" }
+  if (!withRevision) return { ok: true, value: { title: title.value, doc, extras } }
   const revision = parseRevision({ revision: body.revision })
   if (!revision.ok) return revision
-  return { ok: true, value: { title: title.value, doc, revision: revision.value } }
+  return { ok: true, value: { title: title.value, doc, extras, revision: revision.value } }
 }
 
 const DENIALS: Record<PostWriteDenial, { status: number; error: string }> = {
   not_found: { status: 404, error: NOT_FOUND_MESSAGE },
   revision_conflict: { status: 409, error: "这篇帖子在别处已被修改，请重新打开后再试" },
-  media_unavailable: { status: 400, error: "正文里有图片或音视频已不可用，请删除后重试" },
+  media_unavailable: { status: 400, error: "封面、附件或正文媒体已不可用，请移除或重新上传" },
+  outline_only: {status:400,error:"请写下具体做法，正文不能只有提纲"},
   empty_draft: { status: 400, error: "请填写标题和正文后再发布" },
   pending_uploads: { status: 400, error: "还有图片或音视频没上传完成，等上传结束或移除后再发布" },
   not_published: { status: 409, error: "这篇帖子还没有发布" },
@@ -374,6 +389,31 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     reply.header("cache-control", "no-store")
   }
 
+  app.route({
+    method:["GET","PUT"], url:"/api/admin/community/weekly", onRequest:noStore,bodyLimit:16384,
+    handler:async(req,reply)=>{
+      const user=sessionUser(req,reply)
+      if(!user)return reply
+      if(!isAdminUser(user))return fail(reply,403,"admin_required","仅管理员可配置周话题")
+      if(!store)return unavailable(reply)
+      try{
+        if(req.method==="GET")return {ok:true,...store.weekly()}
+        const input=req.body
+        if(!isRecord(input)||typeof input.revision!=="number"||!Number.isSafeInteger(input.revision)||input.revision<0||
+          !Array.isArray(input.questions)||input.questions.length<1||input.questions.length>12||
+          input.questions.some(q=>typeof q!=="string"||!q.trim()||q.length>100||/[\r\n]/.test(q)))
+          return fail(reply,400,"invalid_question","请设置 1 到 12 个话题，每个最多 100 字")
+        const saved=store.saveWeekly(input.questions.map(q=>q.trim()),input.revision)
+        return saved?{ok:true,...saved}:fail(reply,409,"revision_conflict","话题已被修改，请重新加载")
+      }catch(cause){return storeFailure(reply,cause,"周话题配置失败")}
+    }
+  })
+  app.get("/api/community/weekly",{onRequest:noStore},async(req,reply)=>{
+    if(!platformUser(req,reply))return reply
+    if(!store)return unavailable(reply)
+    try{return {ok:true,question:store.weekly().question}}catch(cause){return storeFailure(reply,cause,"读取周话题失败")}
+  })
+
   app.post(POSTS_PATH, { bodyLimit: POST_BODY_LIMIT_BYTES, onRequest: noStore }, async (req, reply) => {
     const user = platformUser(req, reply)
     if (!user) return reply
@@ -395,12 +435,18 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     const scope = parseScope(query.scope)
     const keyword = parseKeyword(query.keyword)
     const paging = parsePagination(req.query)
-    if (scope === null) return fail(reply, 400, "invalid_scope", "scope 只能是 all 或 mine")
+    if (scope === null) return fail(reply, 400, "invalid_scope", "scope 只能是 all、mine 或 saved")
     if (!keyword.ok) return fail(reply, 400, keyword.code, keyword.error)
     if (!paging.ok) return fail(reply, 400, paging.code, paging.error)
     try {
-      const page = scope === "mine" ? store.listMine(user.id, paging.value) : store.listPublished(paging.value, keyword.value)
-      return { ok: true, total: page.total, page: paging.value.page, pageSize: paging.value.pageSize, items: page.items.map(summaryView) }
+      const { status, topic = "", sort = "latest", weekly = "0" } = query
+      if (status !== undefined && (scope !== "mine" || (status !== "draft" && status !== "published" && status !== "unpublished")))
+        return fail(reply, 400, "invalid_filter", "创作状态无效")
+      if (typeof topic !== "string" || (topic && !topics.includes(topic)) ||
+          typeof sort !== "string" || !["recommended","hot","latest"].includes(sort) || (weekly !== "1" && weekly !== "0"))
+        return fail(reply, 400, "invalid_filter", "筛选条件无效")
+      const page = store.feed(user.id, scope, paging.value, keyword.value, topic, sort, weekly === "1", status)
+      return { ok: true, total: page.total, page: paging.value.page, pageSize: paging.value.pageSize, items: page.items.map(summaryView), ...(query.highlights === "1" ? { highlights: store.highlights() } : {}) }
     } catch (cause) {
       return storeFailure(reply, cause, "查询帖子列表未完成")
     }
@@ -415,15 +461,68 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     try {
       // 本人取完整记录（带工作副本）；其他人只取有对外版本的记录，且不返回草稿。
       const own = store.postById(id, user.id)
-      if (own) return { ok: true, post: detailView(own) }
+      if (own) return { ok: true, post: { ...detailView(own), social: store.social(id, user.id) } }
       const published = store.publishedPostById(id)
       if (!published) return notFound(reply)
       const view = detailView(published)
       view.draft = null
-      return { ok: true, post: view }
+      return { ok: true, post: { ...view, social: store.social(id, user.id) } }
     } catch (cause) {
       return storeFailure(reply, cause, "读取帖子未完成")
     }
+  })
+
+  app.put(`${POST_ITEM_PATH}/reaction`, { onRequest: noStore, bodyLimit: ACTION_BODY_LIMIT_BYTES }, async (req, reply) => {
+    const user = platformUser(req, reply)
+    if (!user) return reply
+    if (!store) return unavailable(reply)
+    const id = postIdOf(req)
+    if (!id) return notFound(reply)
+    const input = req.body
+    if (!isRecord(input) || (input.kind !== "like" && input.kind !== "save") ||
+        typeof input.active !== "boolean" || Object.keys(input).length !== 2)
+      return fail(reply, 400, "invalid_request", "请选择点赞或收藏")
+    try {
+      const social = store.react(id, user.id, input.kind, input.active)
+      return social ? { ok: true, social } : notFound(reply)
+    } catch (cause) { return storeFailure(reply, cause, "更新互动未完成") }
+  })
+
+  app.route({
+    method: ["GET", "POST"], url: `${POST_ITEM_PATH}/comments`, onRequest: noStore, bodyLimit: 8192,
+    handler: async (req, reply) => {
+      const user = platformUser(req, reply)
+      if (!user) return reply
+      if (!store) return unavailable(reply)
+      const id = postIdOf(req)
+      if (!id) return notFound(reply)
+      const before = positiveInteger(isRecord(req.query) ? req.query.before : undefined, Number.MAX_SAFE_INTEGER)
+      if (!before) return fail(reply, 400, "invalid_request", "评论位置无效")
+      let add
+      if (req.method === "POST") {
+        const input = req.body
+        if (!isRecord(input) || typeof input.body !== "string" || !input.body.trim() || input.body.length > 800 ||
+            typeof input.requestId !== "string" || !POST_ID_RE.test(input.requestId) || Object.keys(input).some(key=>!["body","requestId","replyTo"].includes(key)) ||
+            (input.replyTo !== undefined && (typeof input.replyTo !== "number" || !Number.isSafeInteger(input.replyTo) || input.replyTo<=0)))
+          return fail(reply, 400, "invalid_comment", "请填写 1 到 800 字的评论")
+        add = { user, body: input.body.trim(), requestId: input.requestId,replyTo:input.replyTo }
+      }
+      try {
+        const page = store.comments(id, user.id,before, add)
+        return page ? { ok: true, ...page } : notFound(reply)
+      } catch (cause) { return storeFailure(reply, cause, "处理评论未完成") }
+    },
+  })
+
+  app.delete(`${POST_ITEM_PATH}/comments/:commentId`,{onRequest:noStore},async(req,reply)=>{
+    const user=platformUser(req,reply)
+    if(!user)return reply
+    if(!store)return unavailable(reply)
+    const id=postIdOf(req)
+    const commentId=positiveInteger(isRecord(req.params)?req.params.commentId:undefined,0)
+    if(!id||!commentId)return notFound(reply)
+    try{return store.deleteComment(id,user.id,commentId)?{ok:true}:notFound(reply)}
+    catch(cause){return storeFailure(reply,cause,"删除评论未完成")}
   })
 
   app.put(POST_ITEM_PATH, { bodyLimit: POST_BODY_LIMIT_BYTES, onRequest: noStore }, async (req, reply) => {
@@ -436,7 +535,7 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     if (!input.ok) return fail(reply, 400, input.code, input.error)
     const revision = input.value.revision ?? 0
     try {
-      return writeResult(reply, store.updatePost(id, user.id, { title: input.value.title, doc: input.value.doc, revision }))
+      return writeResult(reply, store.updatePost(id, user.id, { ...input.value, revision }))
     } catch (cause) {
       return storeFailure(reply, cause, `保存帖子未完成；帖子 ${id}；操作人 ${user.username}`)
     }
@@ -509,7 +608,13 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
     if (isAdminUser(user)) return void fail(reply, 403, "platform_user_required", PLATFORM_USER_REQUIRED_MESSAGE)
     if (!store) return void unavailable(reply)
     const kind: unknown = isRecord(req.query) ? req.query.kind : undefined
-    if (!isMediaKind(kind)) return void fail(reply, 400, "invalid_kind", "kind 只能是 image、audio 或 video")
+    if (!isMediaKind(kind) && kind !== "attachment") return void fail(reply, 400, "invalid_kind", "kind 只能是 image、audio、video 或 attachment")
+    let name: string | undefined
+    if (kind === "attachment") {
+      const encoded = req.headers["x-file-name"]
+      try { if (typeof encoded === "string") name = decodeURIComponent(encoded) } catch { /* 按无效名称处理 */ }
+      if (!attachmentName(name)) return void fail(reply, 400, "invalid_name", "请检查附件名称和格式")
+    }
     // 只按客户端声明的长度做准入；之后实际读取的字节数还会逐块核对。
     const declaredText = req.headers["content-length"]
     const declared = typeof declaredText === "string" && /^\d{1,16}$/.test(declaredText) ? Number(declaredText) : NaN
@@ -571,13 +676,16 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
       if (overflow > 0) return void fail(reply, 413, "media_too_large", `文件超过上限，${KIND_LABEL[kind]}最多 ${Math.round(limit / (1024 * 1024))} MB`)
       return void fail(reply, 400, "upload_incomplete", received === 0 ? "文件是空的" : "文件没有上传完整，请重试")
     }
-    const detected = detectMedia(head.subarray(0, headLength))
+    const prefix = head.subarray(0, headLength)
+    const mediaType = detectMedia(prefix)
+    const detected = name ? (matchesAttachment(name, prefix, mediaType?.mime)
+      ? { kind: "attachment", mime: "application/octet-stream" } as const : null) : mediaType
     if (!detected || detected.kind !== kind) {
       fs.rmSync(temp, { force: true })
-      return void fail(reply, 415, "unsupported_media_type", UNSUPPORTED_MESSAGE)
+      return void fail(reply, 415, "unsupported_media_type", name ? "附件内容与扩展名不匹配" : UNSUPPORTED_MESSAGE)
     }
     try {
-      const media = store.finishUpload({ id, ownerId: user.id, kind, mime: detected.mime, size: received })
+      const media = store.finishUpload({ name, id, ownerId: user.id, kind, mime: detected.mime, size: received })
       // 清理失败不影响这次上传。
       try { store.sweep() } catch (cause) { const failure = communityStoreFailure(cause); log("优秀实践", `清理未完成（${failure.code}）`) }
       return void reply.send({ ok: true, media: mediaView(media) })
@@ -637,9 +745,11 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
       }
       const rangeHeader = req.headers.range
       const range = parseRange(typeof rangeHeader === "string" ? rangeHeader : undefined, size)
-      // 类型只用落盘时按文件头判定的结果；禁止浏览器嗅探，允许私有缓存（覆盖全局钩子的 no-store）。
-      reply.header("content-type", media.mime)
-        .header("content-disposition", "inline")
+      // 类型只用落盘时按文件头判定的结果；禁止浏览器嗅探，不允许缓存。
+      if (media.kind === "attachment" && !attachmentName(media.name)) return mediaNotFound(reply)
+      const download = media.kind === "attachment"
+      reply.header("content-type", download ? "application/octet-stream" : media.mime)
+        .header("content-disposition", download ? `attachment; filename*=UTF-8''${encodeURIComponent(media.name!).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16))}` : "inline")
         .header("x-content-type-options", "nosniff")
         .header("accept-ranges", "bytes")
         .header("cache-control", MEDIA_CACHE_CONTROL)
@@ -658,6 +768,13 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
         reply.raw.end()
         return reply
       }
+      const source = isRecord(req.query) ? req.query.post : undefined
+      if(download && (!range || range.start===0) && typeof source==="string" && POST_ID_RE.test(source)){
+        reply.raw.once("finish",()=>{
+          if(reply.statusCode!==200 && reply.statusCode!==206)return
+          try{store.recordDownload(source,media.id)}catch{ /* 统计失败不影响已完成的下载 */ }
+        })
+      }
       return reply.send(fs.createReadStream(file, range === null ? {} : { start: range.start, end: range.end }))
     } catch (cause) {
       return storeFailure(reply, cause, "读取媒体未完成")
@@ -665,4 +782,4 @@ export function registerCommunityRoutes(app: FastifyInstance, deps: CommunityRou
   })
 }
 
-const KIND_LABEL: Record<MediaKind, string> = { image: "图片", audio: "音频", video: "视频" }
+const KIND_LABEL: Record<UploadKind, string> = { attachment: "附件", image: "图片", audio: "音频", video: "视频" }

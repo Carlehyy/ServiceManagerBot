@@ -4,23 +4,75 @@
  * 这些地址可以刷新、分享，前进后退照常可用；切换视图时内容区回到顶部。
  */
 import { useEffect, useRef, useState } from 'react'
+import { Bookmark, BookOpen, NotebookPen, PenLine } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { subscribeHashChange } from '@/hooks/use-hash-tabs'
-import { parseBestPracticesRoute, type BestPracticesRoute } from './bestPracticesRoute'
+import {
+  bestPracticesHash,
+  LIST_HASH,
+  MINE_HASH,
+  NEW_POST_HASH,
+  parseBestPracticesRoute,
+  type BestPracticesRoute,
+} from './bestPracticesRoute'
 import { PostDetail } from './PostDetail'
 import { PostEditorPage } from './PostEditorPage'
-import { PostListPanel } from './PostListPanel'
+import { PostListPanel, type ListPosition, type PostListScope } from './PostListPanel'
 
 const routeKey = (route: BestPracticesRoute) => JSON.stringify(route)
 
-export function BestPracticesPanel() {
+export function useBestPracticesRoute() {
   const [route, setRoute] = useState<BestPracticesRoute>(() =>
-    typeof window === 'undefined' ? { view: 'list' } : parseBestPracticesRoute(window.location.hash) ?? { view: 'list' })
+    typeof window === 'undefined' ? { view: 'list' } : (parseBestPracticesRoute(window.location.hash) ?? { view: 'list' }),
+  )
   // 标签保持选中不变，子地址变化只换这里的内容。
-  useEffect(() => subscribeHashChange(hash => {
-    setRoute(parseBestPracticesRoute(hash) ?? { view: 'list' })
-  }), [])
+  useEffect(
+    () =>
+      subscribeHashChange((hash) => {
+        setRoute(parseBestPracticesRoute(hash) ?? { view: 'list' })
+      }),
+    [],
+  )
 
+  return route
+}
+
+export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) {
+  const destinations = [
+    { view: 'list', href: LIST_HASH, label: '全部实践', icon: BookOpen },
+    { view: 'saved', href: bestPracticesHash({ view: 'saved' }), label: '我的收藏', icon: Bookmark },
+    { view: 'mine', href: MINE_HASH, label: '我的创作', icon: NotebookPen },
+  ]
+  return (
+    <nav aria-label="帖子范围" className="flex items-center gap-1 @lg/community:gap-2">
+      {destinations
+        .filter((item) => item.view !== view)
+        .map(({ href, label, icon: Icon }) => (
+          <Button key={href} variant="ghost" asChild>
+            <a href={href} title={label} aria-label={label}>
+              <Icon data-icon="inline-start" />
+              <span className="hidden @lg/community:inline">{label}</span>
+            </a>
+          </Button>
+        ))}
+      <Button asChild>
+        <a href={NEW_POST_HASH} aria-label="分享案例">
+          <PenLine data-icon="inline-start" />
+          <span className="hidden @sm/community:inline">分享案例</span>
+          <span className="hidden @min-[21rem]/community:inline @sm/community:hidden">分享</span>
+        </a>
+      </Button>
+    </nav>
+  )
+}
+
+export function BestPracticesPanel({ route }: { route: BestPracticesRoute }) {
   // 切换视图时内容区回到顶部，不让上一个视图的滚动位置带过来；首次进入交给壳层。
+  const [memory] = useState<Partial<Record<PostListScope, ListPosition>>>({})
+  const source = useRef<'list' | 'saved' | 'mine'>('list')
+  useEffect(() => {
+    if (route.view === 'list' || route.view === 'saved' || route.view === 'mine') source.current = route.view
+  }, [route.view])
   const entered = useRef(false)
   const key = routeKey(route)
   useEffect(() => {
@@ -32,10 +84,19 @@ export function BestPracticesPanel() {
   }, [key])
 
   switch (route.view) {
-    case 'mine': return <PostListPanel key="mine" scope="mine" />
-    case 'new': return <PostEditorPage key="new" postId={null} />
-    case 'post': return <PostDetail key={route.id} id={route.id} />
-    case 'edit': return <PostEditorPage key={`edit-${route.id}`} postId={route.id} />
-    default: return <PostListPanel key="all" scope="all" />
+    case 'saved':
+      return <PostListPanel memory={memory} key="saved" scope="saved" />
+    case 'weekly':
+      return <PostEditorPage key="weekly" postId={null} weekly />
+    case 'mine':
+      return <PostListPanel memory={memory} key="mine" scope="mine" />
+    case 'new':
+      return <PostEditorPage key="new" postId={null} />
+    case 'post':
+      return <PostDetail source={source.current} key={route.id} id={route.id} />
+    case 'edit':
+      return <PostEditorPage key={`edit-${route.id}`} postId={route.id} />
+    default:
+      return <PostListPanel memory={memory} key="all" scope="all" />
   }
 }

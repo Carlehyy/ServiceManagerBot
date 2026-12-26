@@ -10,12 +10,13 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 管理员 | 用户反馈 | `/admin/feedback` | `admin` 专用：全量用户反馈收件箱，按处理状态与分类筛选、服务端分页（每页 20 条），详情弹窗查看提交人、完整描述与截图并标记已处理 / 待处理；侧栏入口显示待处理计数（>99 显示 99+） | `feedback/` |
 | 管理员 | 知识治理 | `/admin/knowledge` | 服务、模型登记与汇总，平台共享库授权 | `knowledge/` |
 | 团队配置 | 登录页面 | `/admin/team/login` | 设置团队名称并预览登录页显示效果 | `team/TeamLoginPage.tsx` |
+| 团队配置 | 实践话题 | `/admin/team/practices` | 管理优秀实践的本周话题和后续轮换顺序，保存时检查版本 | `community/PracticeTopicsPage.tsx` |
 | 团队配置 | 作战地图 | `/admin/team/map` | 顶部下载模板、上传文件、导出当前地图与搜索，下方直接查看已发布地图 | `team/TeamMapPage.tsx` |
 | 服务 | 运营看板 | `/map` | 平台用户的默认首页，侧栏标注「待建设」。顶部直接展示全部环境的指标卡。同步、数据集预览、广告活动管理和导出均为本地模拟。导出只提示加入队列。刷新或离开页面后恢复示例数据 | `dashboard/`、`apps/web/signal/` |
 | 顶栏 | 作战地图 | `/map#条目` | 在当前平台页面上打开弹窗。看板保留可分享的地图锚点，其他页面保留原有地址。旧书签和平台搜索可直接打开对应内容。整列限宽 1180px 并居中；版式参照变更知识地图，一行一个分区，左侧竖排类别条、右侧淡底模块里平铺条目：岗位使命（`#overview`，模块 `#role-mission`、`#role-duty`、`#role-boundary`、`#role-partner`）、工作地图（`#work`，大类 `#work-cN`、小类 `#work-sNN`）、领域地图（`#domain`）、成长路径（`#growth`）；页头搜索使用浮层，输入后按分区列出结果，点选后滚动并高亮对应条目；条目点开居中详情，资料入口与出处都收在详情里；未配置时使用上述内置地图，发布后按团队的分区、模块和条目展示，不配侧栏二级菜单 | `map/` |
 | 服务 | 数字员工 | `/digital-employee` | 正式聊天页，不配侧栏二级菜单；左栏名册按助手组织（自己的与他人共享的已启用助手，已停用的收在底部只读），每位助手名下可有多个会话，可新建、重命名、删除；中栏为持久消息、发送框与多问题 ASK 表单，右栏展示带未归档数量的会话记录、会话工作空间文件树和仅本人可见的助手配置占位页（窄屏使用抽屉，目录访问沿用助手权限）；支持增量事件轮询、回答 ASK、停止任务、回复中排队发送、草稿与地址栏 `?c=<会话 id>` 同步；失败或被停止的最后一条回复可一键重试，单条回复与整段对话可复制（`copyText` 回退，整段导出 Markdown），其它会话结束或待答时弹出带「查看」的提醒，空名册显示三步「开始使用」清单 | `digital-employee/` |
 | 服务 | 项目管理 | `/todo` | 顶部标签切换项目总览（`#overview`）、我的任务（`#mine`）、项目管理甘特图（`#projects`）、项目日历（`#calendar`）。项目创建人管理任务与委派，负责人可看全项目、仅更新自己负责的任务进度。服务端接口见 `admin/projects.ts`，数据存入 `smbot_projects.db` | `projects/` |
-| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：列表按最新排序、可按标题或正文搜索、可切到「我的帖子」；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
+| 共享 | 开放社区 | `/community` | 一页；不配侧栏二级菜单，页内用标签页切换热点话题（`#hot-topics`）与优秀实践（`#best-practices`），标签与地址栏锚点联动、可后退。热点话题是时间轴列表：每页内按浏览器本地日期分组（收录时间优先，缺失或无效时回退原文发布时间，两者都无效归「日期未知」并排在末尾），日期从新到旧、组内保持上游时间线顺序（与 AI Hot 网页一致），左侧为日期时间轴、右侧每条动态独立成卡（显示来源名称、时间、AI 评分、标题与摘要、精选与分类的中性徽章，无媒体预览），分页沿用原有规则，每页 10 / 20 / 40 条（默认 20），整卡可点、在新标签页打开 AI Hot 详情页，本期不做站内详情；数据经后端只读接口 `GET /api/admin/community/hot-topics` 转自 AI Hot 官方开放接口。优秀实践是团队成员互相分享做法的帖子区：提供双列图文与列表，按推荐、最新、热门浏览，可搜索案例、作者和附件，支持下载、点赞、收藏和评论；写帖子是富文本编辑器（标题、小标题、列表、引用、代码块、链接，可插入图片、音频、视频，支持粘贴与拖入），内容自动保存为只有作者可见的工作副本，点「发布」后所有同事可读，发布后再改的留在工作副本、点「发布修改」才更新读者看到的版本，作者可下线、重新发布或删除；标签下再分地址（`#best-practices` 列表、`/mine` 我的创作、`/saved` 我的收藏、`/new` 分享案例、`/weekly` 参与话题、`/post/<id>` 阅读、`/post/<id>/edit` 编辑），实现在 `community/best-practices/`；意见反馈已移到账户菜单里的弹窗（`components/FeedbackDialog.tsx`），旧 `#feedback` 深链回退默认标签 | `community/` |
 | 共享 | 知识治理 | `/knowledge` | 知识库卡片、个人建库与共享、文档管理、Wiki 协作、图谱、画廊与检索 | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员先创建私人空应用，再上传网页、预览和发布。已有表单、清单和 AI Hot 保留访问和维护入口；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
 | 配置 | 事件中枢 | `/smart-routing` | 工作台汇总本人事项的状态、复查时间与来源，按最后更新时间展示近 7 天、48 小时或 24 小时的处理动态。近期事项可直达进展，跟进列表支持状态筛选及跨页搜索。优先逐条显示本人待办，可采用方案或补充要求让助手续办，在「进展」中查看事项历程、复查时间、处理依据或关闭事项。「超级助理」由本人选择、启用，编辑处理原则与授权委派名单，接手未命中直接规则的消息，协助跟进受阻事项。规则和助理设置各自独立保存，带 revision。规则页可描述需求，核对后加入规则草稿或助理原则。旧语义规则只读，加入原则不自动授权。预览先匹配本地规则草稿，可显式调用已保存的超级助理模拟判断。执行记录保留单轮结果与未命中原因，Webhook 接入提供密钥与带 thread_id 的请求示例。侧栏显示待办数，只调用本人启用的助手，不改变 WeLink 收发。见 `docs/guides/smart-routing.md` | `smart-routing/` |
@@ -76,7 +77,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 | 文件 | 职责 |
 |---|---|
-| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签下挂 `BestPracticesPanel` |
+| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签与 `PracticeActions` 共用一行，下面挂 `BestPracticesPanel` |
 | `community/hot-topics/HotTopicsPanel.tsx` | 热点话题数据区域的容器：请求、翻页与每页条数状态、三态切换、过期请求丢弃、翻页后回到顶部并移交焦点、读屏状态文案 |
 | `community/hot-topics/HotTopicsList.tsx` | 列表与分页的展示组件（无状态）：按日期分组后的整体版式、单条动态卡片与整卡外链、空页与分页 |
 | `community/hot-topics/HotTopicsTimeline.tsx` | 时间轴布局：左侧日期轴、右侧按浏览器本地日期分组的卡片流 |
@@ -84,16 +85,20 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `community/hot-topics/hotTopicsApi.ts`、`hotTopicsFormat.ts` | 接口类型与请求函数；时间、评分、徽章、页脚说明与读屏播报文案的纯函数 |
 | `community/hot-topics/hotTopicsMotion.ts` | 数据到达时的淡入类串 |
 
-优秀实践（`community/best-practices/`）是普通用户写帖子、发帖子、读帖子的完整链路。地址在标签下再分子路径（`bestPracticesRoute.ts` 解析）：`#best-practices` 全部帖子、`/mine` 我的帖子、`/new` 写帖子、`/post/<id>` 阅读、`/post/<id>/edit` 编辑；新建的帖子保存后用 `history.replaceState` 换成编辑地址，不新增浏览历史。作者编辑的始终是工作副本（草稿），读者只读到上一次发布的版本；草稿与已发布版本不一致时，作者在阅读页看到的是发布版本并有一条说明。保存的时序统一在 `postSaveFlow.ts`：1.5 秒防抖、单飞、同一篇帖子在别处被改过（409）时停下自动保存并由作者决定是否重新加载。
+优秀实践（`community/best-practices/`）是普通用户写帖子、发帖子、读帖子的完整链路。地址在标签下再分子路径（`bestPracticesRoute.ts` 解析）：`#best-practices` 全部帖子、`/mine` 我的创作、`/saved` 我的收藏、`/new` 分享案例、`/weekly` 参与话题、`/post/<id>` 阅读、`/post/<id>/edit` 编辑；新建的帖子保存后用 `history.replaceState` 换成编辑地址，不新增浏览历史。作者编辑的始终是工作副本（草稿），读者只读到上一次发布的版本；草稿与已发布版本不一致时，作者在阅读页看到的是发布版本并有一条说明。保存的时序统一在 `postSaveFlow.ts`：1.5 秒防抖、单飞、同一篇帖子在别处被改过（409）时停下自动保存并由作者决定是否重新加载。
 
 | 文件 | 职责 |
 |---|---|
-| `best-practices/BestPracticesPanel.tsx` | 按地址切换列表、我的、写帖子、阅读、编辑五个子视图，切换时回到顶部 |
+| `best-practices/BestPracticesPanel.tsx` | 按地址切换首页、创作、收藏、撰写、话题投稿、阅读和编辑，切换时回到顶部 |
 | `best-practices/bestPracticesRoute.ts` | 地址解析与生成（纯函数） |
-| `best-practices/PostListPanel.tsx` | 列表（全部 / 我的）：搜索防抖与过期请求丢弃、分页、每页条数、行内操作菜单（编辑、发布或下线、删除） |
-| `best-practices/PostDetail.tsx` | 阅读页：首载骨架、不存在或无权查看的空态、作者可见的状态说明与操作入口、复制链接 |
+| `best-practices/PostListPanel.tsx` | 案例流（推荐、最新、热门 / 我的创作 / 我的收藏）、话题、作者与资料栏，排序、搜索、场景与排列集中在列表工具栏，搜索防抖与过期请求丢弃、分页、每页条数、创作状态筛选与行内操作请求 |
+| `best-practices/PersonalPractice.tsx` | 我的创作和我的收藏共用的紧凑图文行，按发布状态显示操作、下线与删除确认、收藏附件和阅读入口 |
+| `best-practices/CaseArticle.tsx` | 阅读和预览共用的案例标题、摘要、封面、正文与配套附件 |
+| `best-practices/PostDetail.tsx` | 阅读页：相关阅读、阅读进度、评论与回复、本人评论删除、返回来源列表、首载骨架、不存在或无权查看的空态、作者可见的状态说明与操作入口、复制链接 |
+| `best-practices/PracticeElements.tsx`、`practice.css` | 案例封面、场景选择、作者、点赞收藏、附件下载与交互动效 |
+| `best-practices/PracticeUploads.tsx` | 封面与附件选择、上传进度、重试和移除 |
 | `best-practices/PostBody.tsx` | 正文的只读渲染（纯函数）：按结构逐节点渲染，站外图片与可执行地址不渲染，正文文字不当 HTML |
-| `best-practices/PostEditorPage.tsx` | 写帖子与编辑页：加载、自动保存、发布、下线与删除的确认、版本冲突处理、离开页面前的提醒 |
+| `best-practices/PostEditorPage.tsx` | 写帖子与编辑页：加载、自动保存、发布、更多操作内的下线与删除确认、版本冲突处理、离开页面前的提醒 |
 | `best-practices/PostEditor.tsx` | 富文本编辑器（Tiptap）：工具栏、链接弹层、文件的粘贴与拖放入口、上传任务的启停与失败处理 |
 | `best-practices/postEditorNodes.ts` | 编辑器扩展与节点视图：图片、音频、视频、上传占位块、标题（默认二级） |
 | `best-practices/postEditorUpload.ts` | 占位块的位置计算、上传任务的登记与对账、点击后的重试或移除（只依赖编辑器结构，不碰 DOM） |
@@ -101,7 +106,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `best-practices/postContentStyle.ts` | 正文排版：阅读页与编辑器共用一份（`DESIGN.md`「排版」里的长文阅读区例外），以及媒体块与上传占位的样式 |
 | `best-practices/PostConfirmDialog.tsx` | 下线与删除的确认弹窗：说明后果，失败时弹窗留着并显示原因 |
 
-服务端实现在 `apps/smbot/src/admin/community.ts`（接口：`/api/community/posts` 与 `/api/community/media`，只有作者能读写自己的草稿，读者只能读已发布的版本）、`community-store.ts`（SQLite 存储、媒体文件、配额与清理）和 `post-doc.ts`（正文的结构校验，与前端 `postDoc.ts` 同一口径，由 `postDocContract.test.ts` 用真实编辑器结构做契约测试）。
+服务端实现在 `apps/smbot/src/admin/community.ts`（接口：`/api/community/posts` 与 `/api/community/media`，只有作者能读写自己的草稿，读者只能读已发布的版本）、`community-store.ts`（SQLite 升级、草稿与发布版、互动、文件配额与清理）、`community-extras.ts`（案例资料和附件校验）和 `post-doc.ts`（正文的结构校验，与前端 `postDoc.ts` 同一口径，由 `postDocContract.test.ts` 用真实编辑器结构做契约测试）。
 
 | 旧地址 | 当前去向 |
 |---|---|
@@ -150,7 +155,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 团队配置（管理员）
 
-- 两页共用 `team/TeamPage.tsx` 的居中布局、读取和保存逻辑。旧链接 `/admin/team` 和 `/admin/team#login` 转到登录页面，`/admin/team#map` 转到作战地图。地图内容仅通过 CSV 文件更新，`team/mapCsv.ts` 负责导出、读取和校验。操作栏下方直接展示已发布地图，待发布文件使用独立弹窗预览。两份地图的 DOM 标识隔离，避免搜索与焦点串到另一份地图。`map/configured.ts` 为预览、成员地图与搜索生成同一版式。内置条目的详细资料按固定标识引用，可关闭。
+- 登录页面与作战地图共用 `team/TeamPage.tsx` 的居中布局、读取和保存逻辑。旧链接 `/admin/team` 和 `/admin/team#login` 转到登录页面，`/admin/team#map` 转到作战地图。地图内容仅通过 CSV 文件更新，`team/mapCsv.ts` 负责导出、读取和校验。操作栏下方直接展示已发布地图，待发布文件使用独立弹窗预览。两份地图的 DOM 标识隔离，避免搜索与焦点串到另一份地图。`map/configured.ts` 为预览、成员地图与搜索生成同一版式。内置条目的详细资料按固定标识引用，可关闭。
 - `lib/team-name.ts` 读取公开名称 `GET /api/auth/team-name`。地图 `GET /api/team/map` 要求登录并完成首次改密。`GET/PATCH /api/admin/team` 只允许管理员浏览器会话，每次带 revision 保存名称或发布地图。校验和存储见 `apps/smbot/src/admin/team-contract.ts` 与 `team.ts`。
 
 ## 工作区壳层与账户
@@ -192,7 +197,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 - `/admin/users` 和 `/assistants#channels` 管理不同对象。前者由保留工号 `admin` 管理平台登录资格；后者管理成员个人消息通道。开户注册不会改变 WeLink 入站权限或创建 `adminBindings`。
 - 管理员手填工号、姓名和邮箱；平台生成初始或重置密码，只在本次操作结果中显示，由管理员私下交付员工。新建或重置后的账号须先改密。重置撤销该账号已有的 Web 登录会话；管理员自身仍从账户菜单改密。
 - 管理员只有系统保留的 `admin` 一个：「添加用户」没有角色选项，一律创建普通成员，创建接口对显式的 `admin` 角色返回 400 `reserved_role`。用户管理的列表不列出 `admin` 本身（它不可重置、不可停用，密码经账户菜单自助修改），表格没有「角色」列；旧数据里已是 `admin` 角色的其他账号照常列出并标「管理员」，不自动降级。助手共享是所有者本人在「助手管理」的开关，管理员不参与，用户管理页不放共享入口。
-- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有五个页面，分别为「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）、「知识管理 / 知识治理」（`/admin/knowledge`）、「团队配置 / 登录页面」（`/admin/team/login`）与「团队配置 / 作战地图」（`/admin/team/map`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。团队配置与知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
+- 只有新增的平台账号名册、创建与重置接口要求保留账号 `admin` 的浏览器会话。完成首次改密的平台账号仍可调用既有管理接口，包括策略与人员名单、非密钥配置、助手/电脑配对与环境检测、提示词/模板、推送、会话/日志/审计及本应用 PM2 操作；这些能力不按平台账号角色隔离。只应向获准使用共享后台与运维能力的人员发放账号。管理员工作区有六个页面，分别为「账号管理 / 用户管理」、「反馈管理 / 用户反馈」（`/admin/feedback`）、「知识管理 / 知识治理」（`/admin/knowledge`）、「团队配置 / 登录页面」（`/admin/team/login`）、「团队配置 / 实践话题」（`/admin/team/practices`）与「团队配置 / 作战地图」（`/admin/team/map`）；平台页面地址（含 `/map` 与旧地址）对 `admin` 一律回到 `/admin/users`，平台页面由平台用户账号使用。团队配置与知识治理的接口是上述共享口径的例外：它按角色与资源归属逐次授权，见上文「知识治理」。
 
 ## 权限配置与旧书签
 

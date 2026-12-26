@@ -1,10 +1,14 @@
 import { createElement as h, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { CaseArticle, Materials } from './CaseArticle'
+import { PracticeUploads } from './PracticeUploads'
+import { blankExtras, type PostView } from './postsApi'
 import { PostBody } from './PostBody'
 import { CONFIRM_DELETE, CONFIRM_OFFLINE, PostConfirmDialog } from './PostConfirmDialog'
 import { POST_CONTENT_CLASS, POST_EDITOR_CLASS, POST_MEDIA_CLASS } from './postContentStyle'
 import { ownerNotice, PostDetail } from './PostDetail'
+import { Creation, SavedCase } from './PersonalPractice'
 import { PostListPanel } from './PostListPanel'
 
 vi.mock('sonner', () => ({ toast: Object.assign(() => {}, { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }))
@@ -135,17 +139,20 @@ describe('阅读页与列表的首载', () => {
     expect(out).not.toContain('data-slot="card"')
   })
 
-  it('列表先出骨架屏：标题、搜索框、范围切换与写帖子入口都在，写帖子去 #best-practices/new', () => {
+  it('加载时保留排序、搜索、场景与视图切换，不重复社区标签和页面操作', () => {
     const all = html(h(PostListPanel, { scope: 'all' }))
-    expect(all).toContain('data-slot="frame-panel-title">优秀实践<')
+    expect(all).not.toContain('<h1')
+    expect(all).toContain('aria-label="双列图文"')
+    expect(all).toContain('aria-label="实践排序"')
+    expect(all).toContain('aria-label="业务场景"')
     expect(all).toContain('aria-label="搜索帖子"')
-    expect(all).toContain('aria-label="帖子范围"')
-    expect(all).toContain('href="#best-practices/new"')
+    expect(all).not.toContain('aria-label="帖子范围"')
+    expect(all).toContain('href="#best-practices/weekly"')
     expect(all).toContain('正在加载帖子')
     expect(all).not.toContain('data-slot="empty"')
 
     const mine = html(h(PostListPanel, { scope: 'mine' }))
-    expect(mine).toContain('data-slot="frame-panel-title">我的帖子<')
+    expect(mine).toContain('data-slot="frame-panel-title">我的创作<')
     expect(mine).toContain('草稿只有你自己能看到')
   })
 })
@@ -160,5 +167,80 @@ describe('确认弹窗', () => {
     })
     expect(CONFIRM_DELETE('我的做法')).toMatchObject({ tone: 'destructive', icon: 'delete', title: '删除这篇帖子？', confirm: '删除' })
     expect(CONFIRM_DELETE('我的做法').description).toContain('无法恢复')
+  })
+})
+
+describe('阅读和预览共用案例内容', () => {
+  it('摘要与标题按文本展示，正文保留富文本，空附件不占分区', () => {
+    const extras = { ...blankExtras(true), topic: '项目协作', summary: '<b>先核对</b>', cover: 0 }
+    const out = html(h(CaseArticle, {
+      title: '<交接>', extras,
+      doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '复查', marks: [{ type: 'bold' }] }] }] },
+    }))
+    expect(out).toContain('&lt;交接&gt;')
+    expect(out).toContain('&lt;b&gt;先核对&lt;/b&gt;')
+    expect(out).toContain('项目协作')
+    expect(out).toContain('本周话题')
+    expect(out).toContain('<strong>复查</strong>')
+    expect(html(h(Materials, { files: [] }))).toBe('')
+    expect(html(h(Materials, {}))).toBe('')
+  })
+
+  it('长文件名完整保留，阅读和预览可以下载，移除仅在编辑时可用', () => {
+    const name = '值班交接记录与故障复查明细（项目协作组）.csv'
+    const attachments = [{ id: ID, size: 310, name }]
+    const reader = html(h(Materials, { files: attachments }))
+    expect(reader).toContain(`href="${media('bin')}"`)
+    expect(reader).toContain(`download="${name}"`)
+    expect(reader).not.toContain('移除 ')
+    const writer = html(h(PracticeUploads, {
+      value: { ...blankExtras(), attachments }, disabled: false, onPending: vi.fn(), set: vi.fn(),
+    }))
+    expect(writer).toContain(`aria-label="移除 ${name}"`)
+    expect(writer).not.toContain('download=')
+  })
+})
+
+describe('个人案例的状态与可用操作', () => {
+  const post: PostView = {
+    id: ID, title: '交接记录', author: { displayName: '同事' }, summary: '交接说明',
+    mediaCounts: { image: 0, audio: 0, video: 0 }, createdAt: '', updatedAt: '', publishedAt: null,
+    status: 'published', hasUnpublishedChanges: false,
+  }
+  const creation = (status: PostView['status'], dirty = false) => html(h(Creation, {
+    post: { ...post, status, hasUnpublishedChanges: dirty },
+    busy: false, locked: false, onAct: vi.fn(), returnFocusTo: () => null,
+  }))
+
+  it('草稿与下线案例进入编辑，发布版打开详情；未发布的修改需进编辑页核对', () => {
+    const draft = creation('draft')
+    expect(draft).toContain('继续写')
+    expect(draft).toContain('发布</button>')
+    expect(draft).not.toContain('下线</button>')
+    expect(draft).not.toContain(`href="#best-practices/post/${ID}"`)
+    const offline = creation('unpublished')
+    expect(offline).toContain('重新发布</button>')
+    expect(offline).toContain(`href="#best-practices/post/${ID}/edit"`)
+    expect(offline).not.toContain('继续写')
+    const live = creation('published')
+    expect(live).toContain(`href="#best-practices/post/${ID}"`)
+    expect(live).toContain('下线</button>')
+    expect(live).not.toContain('有修改未发布')
+    const changed = creation('published', true)
+    expect(changed).toContain('已发布')
+    expect(changed).toContain('有修改未发布')
+    expect(changed).not.toContain('发布</button>')
+  })
+
+  it('收藏只提供公开版入口、附件与互动，不显示作者的编辑操作', () => {
+    const saved = html(h(SavedCase, { post: {
+      ...post, extras: { ...blankExtras(), attachments: [{ name: '复查.csv', id: ID, size: 100 }] },
+      social: { likes: 0, comments: 0, saved: true, liked: false },
+    }, onChange: vi.fn() }))
+    expect(saved).toContain('取消收藏')
+    expect(saved).toContain('1 份附件')
+    expect(saved).toContain('阅读')
+    expect(saved).not.toContain('/edit')
+    expect(saved).not.toContain('下线')
   })
 })

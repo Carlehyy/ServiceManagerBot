@@ -54,6 +54,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/admin/knowledge': Library,
   '/admin/team/login': LogIn,
   '/admin/team/map': MapIcon,
+  '/admin/team/practices': BookOpen,
 }
 
 export interface NavGroup {
@@ -73,7 +74,7 @@ export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
   { label: '反馈管理', paths: ['/admin/feedback'] },
   { label: '知识管理', paths: ['/admin/knowledge'] },
-  { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map'] },
+  { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map', '/admin/team/practices'] },
 ]
 
 /**
