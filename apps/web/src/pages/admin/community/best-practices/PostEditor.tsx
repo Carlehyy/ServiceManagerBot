@@ -80,10 +80,11 @@ function ToolButton({ label, active, disabled, onClick, children, ref }: {
   >{children}</Button>
 }
 
-export function PostEditor({ value, onChange, onUploadingChange, disabled = false, ref }: {
+export function PostEditor({ value, onChange, onUploadingChange, emptyAction, disabled = false, ref }: {
   value: PostDoc
   onChange: (doc: PostDoc) => void
   /** 是否有文件正在上传：父级据此拦住发布，并在关闭页面前提醒。 */
+  emptyAction?: ReactNode
   onUploadingChange?: (uploading: boolean) => void
   disabled?: boolean
   ref?: Ref<PostEditorHandle>
@@ -351,62 +352,73 @@ export function PostEditor({ value, onChange, onUploadingChange, disabled = fals
     closeLink()
   }
 
-  return <div className="post-editor min-w-0 overflow-hidden rounded-lg border focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
-    <div role="toolbar" aria-label="正文格式" className="flex flex-wrap items-center gap-0.5 border-b bg-muted/30 px-2 py-1.5">
-      <ToggleGroup type="single" value={blockType} onValueChange={setBlockType} variant="outline" size="sm" spacing={0} aria-label="段落样式" disabled={disabled}>
-        <ToggleGroupItem value="paragraph" aria-label="正文"><Pilcrow /></ToggleGroupItem>
-        <ToggleGroupItem value="h2" aria-label="标题"><Heading2 /></ToggleGroupItem>
-        <ToggleGroupItem value="h3" aria-label="小标题"><Heading3 /></ToggleGroupItem>
-      </ToggleGroup>
-      <Separator orientation="vertical" className="mx-1 h-4" />
-      <ToolButton label="加粗" active={toolbar.bold} disabled={disabled} onClick={() => run(chain => chain.toggleBold())}><Bold /></ToolButton>
-      <ToolButton label="斜体" active={toolbar.italic} disabled={disabled} onClick={() => run(chain => chain.toggleItalic())}><Italic /></ToolButton>
-      <ToolButton label="删除线" active={toolbar.strike} disabled={disabled} onClick={() => run(chain => chain.toggleStrike())}><Strikethrough /></ToolButton>
-      <ToolButton label="下划线" active={toolbar.underline} disabled={disabled} onClick={() => run(chain => chain.toggleUnderline())}><Underline /></ToolButton>
-      <ToolButton label="行内代码" active={toolbar.code} disabled={disabled} onClick={() => run(chain => chain.toggleCode())}><Code /></ToolButton>
-      <Popover open={link.open} onOpenChange={open => setLink({ open, value: open ? String(editor?.getAttributes('link').href ?? '') : '', error: '' })}>
-        <PopoverTrigger asChild>
-          <ToolButton label="链接" active={toolbar.link} disabled={disabled}><Link2 /></ToolButton>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="flex w-80 flex-col gap-2">
-          <Input
-            autoFocus
-            type="text"
-            value={link.value}
-            maxLength={2000}
-            autoComplete="off"
-            aria-label="链接地址"
-            placeholder="https://"
-            aria-invalid={link.error ? true : undefined}
-            onChange={event => setLink({ ...link, value: event.target.value, error: '' })}
-            onKeyDown={event => {
-              if (event.key !== 'Enter') return
-              event.preventDefault()
-              applyLink()
-            }}
-          />
-          {link.error ? <FieldError>{link.error}</FieldError> : null}
-          <div className="flex items-center justify-end gap-2">
-            {toolbar.link ? <Button type="button" variant="ghost" onClick={removeLink}>移除链接</Button> : null}
-            <Button type="button" onClick={applyLink}>确定</Button>
-          </div>
-        </PopoverContent>
-      </Popover>
-      <Separator orientation="vertical" className="mx-1 h-4" />
-      <ToolButton label="项目符号列表" active={toolbar.bulletList} disabled={disabled} onClick={() => run(chain => chain.toggleBulletList())}><List /></ToolButton>
-      <ToolButton label="编号列表" active={toolbar.orderedList} disabled={disabled} onClick={() => run(chain => chain.toggleOrderedList())}><ListOrdered /></ToolButton>
-      <ToolButton label="引用" active={toolbar.blockquote} disabled={disabled} onClick={() => run(chain => chain.toggleBlockquote())}><Quote /></ToolButton>
-      <ToolButton label="代码块" active={toolbar.codeBlock} disabled={disabled} onClick={() => run(chain => chain.toggleCodeBlock())}><CodeXml /></ToolButton>
-      <Separator orientation="vertical" className="mx-1 h-4" />
-      <ToolButton label="插入图片" disabled={disabled} onClick={() => pickFiles('image')}><ImageIcon /></ToolButton>
-      <ToolButton label="插入音频" disabled={disabled} onClick={() => pickFiles('audio')}><Music /></ToolButton>
-      <ToolButton label="插入视频" disabled={disabled} onClick={() => pickFiles('video')}><Video /></ToolButton>
-      <span className="hidden flex-1 text-right text-xs text-muted-foreground tabular-nums sm:block">
+  return <>
+    <div className="flex min-h-7 min-w-0 items-center justify-between gap-2">
+      <span className="font-medium">案例正文</span>
+      {emptyAction || <span className="text-xs text-muted-foreground tabular-nums">
         {characters >= POST_TEXT_LIMIT ? '正文已到字数上限' : `${characters.toLocaleString('zh-CN')} 字`}
-      </span>
-      <ToolButton label="撤销" disabled={disabled || !toolbar.canUndo} onClick={() => run(chain => chain.undo())}><Undo2 /></ToolButton>
-      <ToolButton label="重做" disabled={disabled || !toolbar.canRedo} onClick={() => run(chain => chain.redo())}><Redo2 /></ToolButton>
+      </span>}
     </div>
-    <EditorContent editor={editor} className={POST_EDITOR_CLASS} />
-  </div>
+    <div className="post-editor @container/format min-w-0 overflow-hidden rounded-lg border focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+      <div role="toolbar" aria-label="正文格式" className="flex flex-col items-stretch gap-0.5 @min-[37rem]/format:flex-row @min-[37rem]/format:items-center border-b bg-muted/30 px-2 py-1.5">
+        <div className="flex flex-wrap items-center gap-0.5">
+          <ToggleGroup type="single" value={blockType} onValueChange={setBlockType} variant="outline" size="sm" spacing={0} aria-label="段落样式" disabled={disabled}>
+            <ToggleGroupItem value="paragraph" aria-label="正文"><Pilcrow /></ToggleGroupItem>
+            <ToggleGroupItem value="h2" aria-label="标题"><Heading2 /></ToggleGroupItem>
+            <ToggleGroupItem value="h3" aria-label="小标题"><Heading3 /></ToggleGroupItem>
+          </ToggleGroup>
+          <Separator orientation="vertical" className="mx-1 h-4" />
+          <ToolButton label="加粗" active={toolbar.bold} disabled={disabled} onClick={() => run(chain => chain.toggleBold())}><Bold /></ToolButton>
+          <ToolButton label="斜体" active={toolbar.italic} disabled={disabled} onClick={() => run(chain => chain.toggleItalic())}><Italic /></ToolButton>
+          <ToolButton label="删除线" active={toolbar.strike} disabled={disabled} onClick={() => run(chain => chain.toggleStrike())}><Strikethrough /></ToolButton>
+          <ToolButton label="下划线" active={toolbar.underline} disabled={disabled} onClick={() => run(chain => chain.toggleUnderline())}><Underline /></ToolButton>
+          <ToolButton label="行内代码" active={toolbar.code} disabled={disabled} onClick={() => run(chain => chain.toggleCode())}><Code /></ToolButton>
+          <Popover open={link.open} onOpenChange={open => setLink({ open, value: open ? String(editor?.getAttributes('link').href ?? '') : '', error: '' })}>
+            <PopoverTrigger asChild>
+              <ToolButton label="链接" active={toolbar.link} disabled={disabled}><Link2 /></ToolButton>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="flex w-80 flex-col gap-2">
+              <Input
+                autoFocus
+                type="text"
+                value={link.value}
+                maxLength={2000}
+                autoComplete="off"
+                aria-label="链接地址"
+                placeholder="https://"
+                aria-invalid={link.error ? true : undefined}
+                onChange={event => setLink({ ...link, value: event.target.value, error: '' })}
+                onKeyDown={event => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  applyLink()
+                }}
+              />
+              {link.error ? <FieldError>{link.error}</FieldError> : null}
+              <div className="flex items-center justify-end gap-2">
+                {toolbar.link ? <Button type="button" variant="ghost" onClick={removeLink}>移除链接</Button> : null}
+                <Button type="button" onClick={applyLink}>确定</Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        <Separator orientation="vertical" className="mx-1 hidden @min-[37rem]/format:block" />
+        <div className="flex flex-1 flex-wrap items-center gap-0.5">
+          <ToolButton label="项目符号列表" active={toolbar.bulletList} disabled={disabled} onClick={() => run(chain => chain.toggleBulletList())}><List /></ToolButton>
+          <ToolButton label="编号列表" active={toolbar.orderedList} disabled={disabled} onClick={() => run(chain => chain.toggleOrderedList())}><ListOrdered /></ToolButton>
+          <ToolButton label="引用" active={toolbar.blockquote} disabled={disabled} onClick={() => run(chain => chain.toggleBlockquote())}><Quote /></ToolButton>
+          <ToolButton label="代码块" active={toolbar.codeBlock} disabled={disabled} onClick={() => run(chain => chain.toggleCodeBlock())}><CodeXml /></ToolButton>
+          <Separator orientation="vertical" className="mx-1 h-4" />
+          <ToolButton label="插入图片" disabled={disabled} onClick={() => pickFiles('image')}><ImageIcon /></ToolButton>
+          <ToolButton label="插入音频" disabled={disabled} onClick={() => pickFiles('audio')}><Music /></ToolButton>
+          <ToolButton label="插入视频" disabled={disabled} onClick={() => pickFiles('video')}><Video /></ToolButton>
+          <div className="ml-auto flex items-center gap-0.5">
+            <ToolButton label="撤销" disabled={disabled || !toolbar.canUndo} onClick={() => run(chain => chain.undo())}><Undo2 /></ToolButton>
+            <ToolButton label="重做" disabled={disabled || !toolbar.canRedo} onClick={() => run(chain => chain.redo())}><Redo2 /></ToolButton>
+          </div>
+        </div>
+      </div>
+      <EditorContent editor={editor} className={POST_EDITOR_CLASS} />
+    </div>
+  </>
 }

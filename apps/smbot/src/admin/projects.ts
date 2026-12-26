@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -7,27 +7,80 @@ import { z } from "zod"
 import { isSameOriginRequest, type AuthService, type PlatformAccount } from "./auth.js"
 import type { Project, ProjectMember, ProjectWorkspace } from "./project-contract.js"
 
+import {
+  lastActivitySQL,
+  checkPhase,
+  conflict,
+  date,
+  event,
+  invalid,
+  migrate,
+  missing,
+  parse,
+  ProjectError,
+  revision,
+  transition,
+  updateProgress,
+  validateSchedule,
+  visibleSQL,
+} from "./project-state.js"
+import { changeFile, getFile, listFiles, visible } from "./project-files.js"
+import { summarize } from "./project-contract.js"
+export { ProjectError }
 const ROOT = "/api/admin/projects"
-const revision = z.int().positive()
+const projectInfo = {
+  goal: z.string().trim().max(2000).optional(),
+  criteria: z.string().trim().max(2000).optional(),
+  target: date.optional(),
+}
 export const projectName = z.string().trim().min(1).max(80)
 export const taskInput = z.strictObject({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(4000),
   assignee: z.string().min(1).max(128),
-  start: z.iso.date(),
-  due: z.iso.date().refine(d => d >= "1900-01-01" && d <= "9999-12-31"),
+  start: date,
+  due: date,
   priority: z.enum(["low", "normal", "high", "urgent"]),
 })
 const progressInput = z.strictObject({ revision, progress: z.int().min(0).max(100) })
-const projectRow = z.object({ id: z.uuid(), name: projectName, owner: revision, revision })
-const taskRow = taskInput.extend({
-  id: z.uuid(), project: z.uuid(), assignee: revision, revision,
-  progress: progressInput.shape.progress, completedAt: z.int().nullable(), createdAt: z.int(),
+const projectRow = z.object({
+  ...projectInfo,
+  activity: z.int().nonnegative(),
+  phase: z.enum(["planning", "active", "paused", "closed", "terminated"]),
+  id: z.uuid(),
+  name: projectName,
+  owner: revision,
+  revision,
 })
+const flag = z.union([z.literal(0), z.literal(1)]).transform(Boolean)
+const taskRow = taskInput
+  .extend({
+    parent: z.uuid().nullable(),
+    isGroup: flag,
+    cancelled: flag,
+    milestone: flag,
+    originalDue: date,
+    ongoing: flag,
+    startedAt: z.int().nullable(),
+    blockedAt: z.int().nullable(),
+    reason: z.string(),
+    undo: z.string().nullable(),
+    id: z.uuid(),
+    project: z.uuid(),
+    assignee: revision,
+    revision,
+    progress: progressInput.shape.progress,
+    completedAt: z.int().nullable(),
+    createdAt: z.int(),
+  })
+  .strip()
 
 const taskRecipient = z.strictObject({ task: taskInput, recipientId: revision, recipientName: z.string() })
 export const taskPlan = z.strictObject({
-  target: z.union([z.strictObject({ name: projectName }), z.strictObject({ projectId: z.uuid(), projectRevision: revision })]),
+  target: z.union([
+    z.strictObject({ name: projectName }),
+    z.strictObject({ projectId: z.uuid(), projectRevision: revision }),
+  ]),
   items: z.array(taskRecipient).min(1).max(20),
 })
 
@@ -37,8 +90,9 @@ function insertProject(db: DatabaseSync, name: string, owner: number, id: string
 }
 
 function insertTask(db: DatabaseSync, projectId: string, task: z.infer<typeof taskInput>, recipient: number, id: string) {
-  db.prepare("INSERT INTO tasks(id,project,createdAt,title,description,assignee,start,due,priority) VALUES (?,?,?,?,?,?,?,?,?)")
-    .run(id, projectId, Date.now(), task.title, task.description, recipient, task.start, task.due, task.priority)
+  db.prepare(
+    "INSERT INTO tasks(id,project,createdAt,title,description,assignee,start,due,priority) VALUES (?,?,?,?,?,?,?,?,?)",
+  ).run(id, projectId, Date.now(), task.title, task.description, recipient, task.start, task.due, task.priority)
   return id
 }
 
@@ -63,6 +117,7 @@ function open(file: string) {
       CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project);
       CREATE INDEX IF NOT EXISTS tasks_member ON tasks(assignee, project);
     `)
+    migrate(db)
     return db
   } catch (error) {
     db.close()
@@ -75,51 +130,60 @@ function member(row: PlatformAccount): ProjectMember {
 }
 
 function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccount[]): ProjectWorkspace {
-  const names = new Map(members.map(row => [row.id, member(row)]))
+  const names = new Map(members.map((row) => [row.id, member(row)]))
   const lookup = (id: number) => names.get(id) ?? { username: "", name: "成员已停用" }
   const projects = new Map<string, Project>()
   // 只要仍有一项任务分给本人（包括已完成的），就能读该项目的全部任务。
-  const visible = "owner = ? OR id IN (SELECT project FROM tasks WHERE assignee = ?)"
-  for (const raw of db.prepare(`SELECT * FROM projects WHERE ${visible} ORDER BY rowid DESC`).all(me.id, me.id)) {
+  const visible = visibleSQL
+  for (const raw of db
+    .prepare(`SELECT *,(${lastActivitySQL}) activity FROM projects WHERE ${visible} ORDER BY rowid DESC`)
+    .all(me.id, me.id)) {
     const row = projectRow.parse(raw)
     projects.set(row.id, { ...row, owned: row.owner === me.id, owner: lookup(row.owner), tasks: [] })
   }
-  for (const raw of db.prepare(`SELECT * FROM tasks WHERE project IN (SELECT id FROM projects WHERE ${visible}) ORDER BY rowid DESC`).all(me.id, me.id)) {
-    const { project, assignee, ...task } = taskRow.parse(raw)
-    projects.get(project)!.tasks.push({ ...task, assignee: lookup(assignee), mine: assignee === me.id })
+  for (const raw of db
+    .prepare(`SELECT * FROM tasks WHERE project IN (SELECT id FROM projects WHERE ${visible}) ORDER BY rowid DESC`)
+    .all(me.id, me.id)) {
+    const { project, assignee, isGroup, undo, ...task } = taskRow.parse(raw)
+    projects
+      .get(project)!
+      .tasks.push({
+        ...task,
+        assignee: lookup(assignee),
+        group: isGroup,
+        undoable: !!undo,
+        mine: !isGroup && !task.cancelled && assignee === me.id,
+      })
   }
+  for (const project of projects.values()) project.summary = summarize(project.tasks)
   return { me: member(me), projects: [...projects.values()] }
-}
-
-export class ProjectError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
-}
-
-function missing(): never { throw new ProjectError(404, "项目或任务不存在，或无权操作") }
-function conflict(): never { throw new ProjectError(409, "内容已更新，请刷新后重试") }
-function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
-  const result = schema.safeParse(raw)
-  if (!result.success) throw new ProjectError(400, "请检查输入内容和版本号")
-  return result.data
 }
 
 // Both the UI and in-process MCP resolve the current membership for each operation.
 // Write callbacks must be synchronous: authorization, revision checks and SQL share one transaction.
-export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "listPlatformAccounts">, file: string) {
+export function projectAccess(
+  app: FastifyInstance,
+  auth: Pick<AuthService, "listPlatformAccounts">,
+  file: string,
+  source = "页面",
+) {
   let database: DatabaseSync | undefined
   app.addHook("onClose", async () => database?.close())
   return (userId: number) => {
     const account = () => {
-      const members = auth.listPlatformAccounts().filter(a => a.enabled && a.role === "user" && a.username !== "admin")
-      const me = members.find(a => a.id === userId)
+      const members = auth.listPlatformAccounts().filter((a) => a.enabled && a.role === "user" && a.username !== "admin")
+      const me = members.find((a) => a.id === userId)
       if (!me || me.mustChangePassword) throw new ProjectError(403, "账号不可用")
       return { me, members }
     }
-    const store = () => database ??= open(file)
+    const store = () => (database ??= open(file))
     let grouped = false
+    let request: { id: string; digest: string } | undefined
     let nextId: () => string = randomUUID
     function receipt(operation: string, digest: string) {
-      const row = store().prepare("SELECT digest FROM assistant_receipts WHERE owner=? AND operation=?").get(account().me.id, operation)
+      const row = store()
+        .prepare("SELECT digest FROM assistant_receipts WHERE owner=? AND operation=?")
+        .get(account().me.id, operation)
       if (row && row.digest !== digest) conflict()
       return !!row
     }
@@ -129,7 +193,22 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       if (grouped) return action(db, me, members)
       db.exec("BEGIN IMMEDIATE")
       try {
+        if (request) {
+          const previous = db.prepare("SELECT * FROM project_requests WHERE member=? AND request=?").get(me.id, request.id)
+          if (previous) {
+            if (previous.digest !== request.digest) conflict()
+            db.exec("COMMIT")
+            return JSON.parse(String(previous.result)) as T
+          }
+        }
         const result = action(db, me, members)
+        if (request)
+          db.prepare("INSERT INTO project_requests VALUES(?,?,?,?)").run(
+            me.id,
+            request.id,
+            request.digest,
+            JSON.stringify(result),
+          )
         db.exec("COMMIT")
         return result
       } catch (error) {
@@ -138,6 +217,15 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       }
     }
     return {
+      identify(req: FastifyRequest) {
+        if (req.method === "GET" || !req.headers["idempotency-key"]) return
+        request = {
+          id: parse(z.uuid(), req.headers["idempotency-key"]),
+          digest: createHash("sha256")
+            .update(JSON.stringify([req.method, req.url, req.body]))
+            .digest("hex"),
+        }
+      },
       receipt,
       // Replay only inside a synchronous transaction. Never hold a lock across
       // model requests or while waiting for the member to confirm.
@@ -146,8 +234,12 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
         const db = store()
         db.exec("BEGIN IMMEDIATE")
         grouped = true
-        try { return apply() }
-        finally { grouped = false; db.exec("ROLLBACK") }
+        try {
+          return apply()
+        } finally {
+          grouped = false
+          db.exec("ROLLBACK")
+        }
       },
       withIds<T>(ids: string[], apply: () => T) {
         if (!grouped) throw Error("missing_transaction")
@@ -161,7 +253,9 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
           const value = apply()
           if (index !== ids.length) throw Error("unused_id")
           return value
-        } finally { nextId = randomUUID }
+        } finally {
+          nextId = randomUUID
+        }
       },
       // One synchronous, member-bound transaction. Nested domain methods still
       // enforce ownership and optimistic revisions on each operation.
@@ -174,7 +268,9 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
             if (typeof text !== "string") throw Error("invalid_batch")
             db.prepare("INSERT INTO assistant_receipts VALUES (?,?,?)").run(me.id, operation, digest)
             return text
-          } finally { grouped = false }
+          } finally {
+            grouped = false
+          }
         })
       },
       workspace() {
@@ -184,18 +280,32 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
       search(query: unknown) {
         const { members, me } = account()
         const term = parse(z.strictObject({ q: z.string().trim().min(1).max(80) }), query).q.toLowerCase()
-        return { members: members.filter(a => a.id !== me.id &&
-          (a.username.toLowerCase().includes(term) || a.name?.toLowerCase().includes(term))).slice(0, 20).map(member) }
+        return {
+          members: members
+            .filter(
+              (a) => a.id !== me.id && (a.username.toLowerCase().includes(term) || a.name?.toLowerCase().includes(term)),
+            )
+            .slice(0, 20)
+            .map(member),
+        }
       },
       recipient(username: string) {
-        const matches = account().members.filter(m => m.username === username)
+        const matches = account().members.filter((m) => m.username === username)
         if (matches.length !== 1) throw new ProjectError(400, "请选择有效的普通成员")
         return { ...member(matches[0]!), id: matches[0]!.id }
       },
       create(body: unknown) {
         return write((db, me) => {
-          const { name } = parse(z.strictObject({ name: projectName }), body)
-          return { id: insertProject(db, name, me.id, nextId()) }
+          const {
+            name,
+            goal = "",
+            criteria = "",
+            target = "",
+          } = parse(z.strictObject({ name: projectName, ...projectInfo }), body)
+          const id = insertProject(db, name, me.id, nextId())
+          db.prepare("UPDATE projects SET goal=?,criteria=?,target=? WHERE id=?").run(goal, criteria, target, id)
+          event(db, id, null, me.id, source, "创建项目", name)
+          return { id }
         })
       },
       // A project and its initial tasks are one unit. A late validation error must
@@ -208,85 +318,286 @@ export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "lis
             if (db.prepare("SELECT 1 FROM projects WHERE owner=? AND name=? COLLATE NOCASE").get(me.id, target.name))
               throw new ProjectError(409, "已有同名项目，请查找该项目后补充任务")
             projectId = insertProject(db, target.name, me.id, nextId())
+            event(db, projectId, null, me.id, source, "创建项目", target.name)
           } else {
             projectId = target.projectId
             const project = db.prepare("SELECT revision FROM projects WHERE id=? AND owner=?").get(projectId, me.id)
             if (!project) missing()
             if (project.revision !== target.projectRevision) conflict()
           }
+          checkPhase(db, projectId)
           const exists = db.prepare("SELECT 1 FROM tasks WHERE project=? AND title=? COLLATE NOCASE")
-          const assigned = db.prepare("SELECT 1 FROM tasks WHERE project=? AND assignee=?")
+          const assigned = db.prepare("SELECT 1 FROM tasks WHERE project=? AND assignee=? AND cancelled=0 AND isGroup=0")
           const tasks = items.map(({ task, recipientId, recipientName }) => {
-            if (task.start < "1900-01-01" || task.start > task.due)
-              throw new ProjectError(400, "请检查「" + task.title + "」的起止日期，本次未写入")
-            const who = members.find(a => a.id === recipientId)
+            if (task.start > task.due) throw new ProjectError(400, "请检查「" + task.title + "」的起止日期，本次未写入")
+            const who = members.find((a) => a.id === recipientId)
             if (!who || who.username !== task.assignee || member(who).name !== recipientName) conflict()
             if (!confirmed && recipientId !== me.id && !assigned.get(projectId, recipientId)) conflict()
             if (exists.get(projectId, task.title)) throw new ProjectError(409, "任务「" + task.title + "」重名，本次未写入")
-            return { taskId: insertTask(db, projectId, task, recipientId, nextId()), title: task.title, revision: 1 }
+            const taskId = insertTask(db, projectId, task, recipientId, nextId())
+            event(db, projectId, taskId, me.id, source, "创建任务", recipientName + " · " + (task.due || "待排期"))
+            return { taskId, title: task.title, revision: 1 }
           })
           return { projectId, revision: "name" in target ? 1 : target.projectRevision, tasks }
         })
       },
       edit(id: string, body: unknown, deleting = false) {
         return write((db, me) => {
-          const project = db.prepare("SELECT revision FROM projects WHERE id=? AND owner=?").get(id, me.id)
-          if (!project) missing()
-          if (!deleting) {
-            const data = parse(z.strictObject({ revision, name: projectName }), body)
-            if (project.revision !== data.revision) conflict()
-            db.prepare("UPDATE projects SET name=?,revision=revision+1 WHERE id=?").run(data.name, id)
-          } else {
-            if (parse(z.strictObject({ revision }), body).revision !== project.revision) conflict()
-            if (db.prepare("SELECT 1 FROM tasks WHERE project=? LIMIT 1").get(id)) throw new ProjectError(409, "请先清空项目中的任务")
+          const row = db.prepare("SELECT * FROM projects WHERE id=? AND owner=?").get(id, me.id)
+          if (!row) missing()
+          checkPhase(db, id)
+          if (deleting) {
+            if (parse(z.strictObject({ revision }), body).revision !== row.revision) conflict()
+            if (
+              db.prepare("SELECT 1 FROM tasks WHERE project=? UNION SELECT 1 FROM project_files WHERE project=?").get(id, id)
+            )
+              throw new ProjectError(409, "请保留项目历史，使用结项或终止")
+            event(db, id, null, me.id, source, "删除空项目", String(row.name))
             db.prepare("DELETE FROM projects WHERE id=?").run(id)
+          } else {
+            const q = parse(z.strictObject({ revision, name: projectName, ...projectInfo }), body)
+            if (q.revision !== row.revision) conflict()
+            db.prepare("UPDATE projects SET name=?,goal=?,criteria=?,target=?,revision=revision+1 WHERE id=?").run(
+              q.name,
+              q.goal ?? row.goal!,
+              q.criteria ?? row.criteria!,
+              q.target ?? row.target!,
+              id,
+            )
+            event(
+              db,
+              id,
+              null,
+              me.id,
+              source,
+              "更新项目",
+              [
+                q.name !== row.name ? row.name + " → " + q.name : "",
+                q.target !== undefined && q.target !== row.target
+                  ? "目标日 " + (row.target || "未定") + " → " + (q.target || "未定")
+                  : "",
+                q.goal !== undefined && q.goal !== row.goal ? "更新目标" : "",
+                q.criteria !== undefined && q.criteria !== row.criteria ? "更新完成条件" : "",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            )
           }
           return { ok: true }
         })
       },
-      saveTask(method: "POST" | "PUT" | "DELETE", id: string, body: unknown,
-        expected?: { projectId: string; projectRevision: number; recipientId: number; allowNewMember: boolean }) {
+      move(id: string, body: unknown) {
+        return write((db, me) => transition(db, id, me.id, body))
+      },
+      files(id: string) {
+        return listFiles(store(), id, account().me.id)
+      },
+      file(id: string, query: unknown) {
+        return write((db, me) => getFile(db, id, me.id, query))
+      },
+      changeFile(id: string, body: unknown) {
+        return write((db, me) => changeFile(db, id, me.id, member(me).name, body))
+      },
+      history(id: string, query: unknown) {
+        const { me, members } = account()
+        const db = store()
+        const owner = visible(db, id, me.id)
+        const q = parse(
+          z.strictObject({
+            task: z.uuid().optional(),
+            before: z.coerce.number().int().positive().optional(),
+            audit: z.literal("1").optional(),
+          }),
+          query,
+        )
+        if (q.audit && !owner) missing()
+        const names = new Map(members.map((m) => [String(m.id), member(m).name]))
+        const attachments = db.prepare(
+          "SELECT f.name,f.version FROM project_links l JOIN project_files f USING(project,id,version) WHERE l.project=? AND l.event=?",
+        )
+        return db
+          .prepare(
+            `SELECT * FROM project_events WHERE project=? AND id<? AND (? IS NULL OR task=?)
+          AND (? OR action NOT IN ('下载资料','预览资料')) ORDER BY id DESC LIMIT 40`,
+          )
+          .all(id, q.before ?? Number.MAX_SAFE_INTEGER, q.task ?? null, q.task ?? null, Number(!!q.audit))
+          .map((e) => ({
+            ...e,
+            attachments: attachments.all(id, e.id!).map((f) => f.name + " · v" + f.version),
+            actor: names.get(String(e.actor)) ?? "成员已停用",
+          }))
+      },
+      saveTask(
+        method: "POST" | "PUT" | "DELETE",
+        id: string,
+        body: unknown,
+        expected?: { projectId: string; projectRevision: number; recipientId: number; allowNewMember: boolean },
+      ) {
         return write((db, me, members) => {
           const creating = method === "POST"
-          const target = creating
-            ? db.prepare("SELECT id FROM projects WHERE id=? AND owner=?").get(id, me.id)
-            : db.prepare("SELECT revision FROM tasks WHERE id=? AND project IN (SELECT id FROM projects WHERE owner=?)").get(id, me.id)
-          if (!target) missing()
+          const old = creating
+            ? undefined
+            : db.prepare("SELECT * FROM tasks WHERE id=? AND cancelled=0 AND isGroup=0").get(id)
+          if (!creating && !old) missing()
+          const projectId = creating ? id : String(old!.project)
+          const project = db.prepare("SELECT revision FROM projects WHERE id=? AND owner=?").get(projectId, me.id)
+          if (!project) missing()
+          checkPhase(db, projectId)
           if (method === "DELETE") {
-            if (parse(z.strictObject({ revision }), body).revision !== target.revision) conflict()
-            db.prepare("DELETE FROM tasks WHERE id=?").run(id)
+            if (parse(z.strictObject({ revision }), body).revision !== old!.revision) conflict()
+            db.prepare("UPDATE tasks SET cancelled=1,revision=revision+1 WHERE id=?").run(id)
+            event(db, projectId, id, me.id, source, "取消任务")
             return { ok: true }
           }
-          const data = creating ? parse(taskInput, body) : parse(taskInput.extend({ revision }), body)
-          if ("revision" in data && data.revision !== target.revision) conflict()
-          const { title, description, assignee, start, due, priority } = data
-          if (start < "1900-01-01" || start > due) throw new ProjectError(400, "请检查起止日期")
-          const recipient = members.filter(a => a.username === assignee)
-          if (recipient.length !== 1) throw new ProjectError(400, "请选择有效的普通成员")
-          if (expected) {
-            const project = db.prepare("SELECT revision FROM projects WHERE id=? AND owner=?").get(expected.projectId, me.id)
-            if (project?.revision !== expected.projectRevision || expected.recipientId !== recipient[0]!.id) conflict()
-            if (creating ? id !== expected.projectId : !db.prepare("SELECT 1 FROM tasks WHERE id=? AND project=?").get(id, expected.projectId)) conflict()
-            if (!expected.allowNewMember && expected.recipientId !== me.id &&
-                !db.prepare("SELECT 1 FROM tasks WHERE project=? AND assignee=?").get(expected.projectId, expected.recipientId)) conflict()
+          const q = parse(
+            taskInput.extend({
+              revision: revision.optional(),
+              projectRevision: revision.optional(),
+              milestone: z.boolean().optional(),
+            }),
+            body,
+          )
+          if (
+            (!creating && q.revision !== old!.revision) ||
+            (q.projectRevision !== undefined && q.projectRevision !== project.revision)
+          )
+            conflict()
+          const marked = q.milestone ?? !!old?.milestone
+          validateSchedule(q.start, q.due, marked)
+          const matches = members.filter((m) => m.username === q.assignee)
+          const who = matches[0]
+          if (!who || matches.length !== 1) invalid("请选择有效的普通成员")
+          if (
+            expected &&
+            (expected.projectId !== projectId ||
+              expected.projectRevision !== project.revision ||
+              expected.recipientId !== who.id ||
+              (!expected.allowNewMember &&
+                me.id !== who.id &&
+                !db
+                  .prepare("SELECT 1 FROM tasks WHERE project=? AND assignee=? AND isGroup=0 AND cancelled=0")
+                  .get(projectId, who.id)))
+          )
+            conflict()
+          const taskId = creating ? insertTask(db, projectId, q, who.id, nextId()) : id
+          if (!creating)
+            db.prepare(
+              "UPDATE tasks SET title=?,description=?,assignee=?,start=?,due=?,priority=?,undo=NULL,revision=revision+1 WHERE id=?",
+            ).run(q.title, q.description, who.id, q.start, q.due, q.priority, id)
+          db.prepare(
+            "UPDATE tasks SET milestone=?,originalDue=CASE WHEN originalDue='' AND ? THEN due ELSE originalDue END WHERE id=?",
+          ).run(Number(marked), Number(marked), taskId)
+          const prev = members.find((m) => m.id === old?.assignee)
+          const changes = [
+            old && old.title !== q.title ? old.title + " → " + q.title : "",
+            !old || old.assignee !== who.id
+              ? (old ? (prev ? member(prev).name : "已停用") + " → " : "") + member(who).name
+              : "",
+            !old || old.due !== q.due || old.start !== q.start
+              ? (old ? ([old.start, old.due].filter(Boolean).join(" 至 ") || "待排期") + " → " : "") +
+                ([q.start, q.due].filter(Boolean).join(" 至 ") || "待排期")
+              : "",
+            marked !== !!old?.milestone ? (marked ? "设为里程碑" : "取消里程碑") : "",
+            old && old.description !== q.description ? "更新说明" : "",
+            old && old.priority !== q.priority ? "优先级 " + old.priority + " → " + q.priority : "",
+          ]
+          event(
+            db,
+            projectId,
+            taskId,
+            me.id,
+            source,
+            creating ? "创建任务" : "更新任务",
+            changes.filter(Boolean).join(" · "),
+          )
+          return { id: taskId }
+        })
+      },
+      taskAction(id: string, body: unknown) {
+        return write((db, me) => {
+          const q = parse(
+            z.discriminatedUnion("action", [
+              z.strictObject({
+                action: z.literal("split"),
+                revision,
+                titles: z.array(taskInput.shape.title).min(1).max(30),
+              }),
+              z.strictObject({ action: z.literal("mark"), revision, marked: z.boolean(), due: date.optional() }),
+              z.strictObject({ action: z.literal("schedule"), revision, start: date, due: date }),
+            ]),
+            body,
+          )
+          const row = db
+            .prepare(`SELECT * FROM tasks WHERE id=? AND cancelled=0 AND project IN (SELECT id FROM projects WHERE owner=?)`)
+            .get(id, me.id)
+          if (!row) missing()
+          if (row.revision !== q.revision) conflict()
+          const project = String(row.project)
+          checkPhase(db, project)
+          if (q.action === "split") {
+            if (
+              row.parent ||
+              row.milestone ||
+              row.originalDue ||
+              row.ongoing ||
+              row.blockedAt ||
+              row.cancelled ||
+              db.prepare("SELECT 1 FROM project_events WHERE task=? AND action IN ('遇到困难','撤销完成')").get(id) ||
+              db.prepare("SELECT 1 FROM project_links WHERE task=?").get(id)
+            )
+              invalid("仅可拆分未开始且没有资料的普通任务")
+            db.prepare("UPDATE tasks SET isGroup=1,revision=revision+1 WHERE id=?").run(id)
+            for (const [index, title] of q.titles.entries()) {
+              const child = nextId()
+              const inherit = !index && !row.isGroup
+              db.prepare(
+                `INSERT INTO tasks(id,project,createdAt,title,description,assignee,start,due,priority,parent)
+                VALUES(?,?,?,?,?,?,?,?,?,?)`,
+              ).run(
+                child,
+                project,
+                Date.now(),
+                title,
+                inherit ? row.description! : "",
+                inherit ? row.assignee! : me.id,
+                inherit ? row.start! : "",
+                inherit ? row.due! : "",
+                row.priority!,
+                id,
+              )
+              event(db, project, child, me.id, source, "创建子任务", String(row.title))
+            }
+            db.prepare("UPDATE projects SET revision=revision+1 WHERE id=?").run(project)
+            event(db, project, id, me.id, source, "添加子任务", q.titles.join("、"))
+          } else {
+            if (row.isGroup) invalid("请在子任务中修改")
+            const marked = q.action === "mark" ? q.marked : !!row.milestone
+            const start = q.action === "schedule" ? q.start : String(row.start),
+              due = q.due ?? String(row.due)
+            validateSchedule(start, due, marked)
+            db.prepare(
+              `UPDATE tasks SET start=?,due=?,milestone=?,originalDue=CASE WHEN originalDue='' AND ? THEN ? ELSE originalDue END,
+              undo=NULL,revision=revision+1 WHERE id=?`,
+            ).run(start, due, Number(marked), Number(marked), due, id)
+            event(
+              db,
+              project,
+              id,
+              me.id,
+              source,
+              q.action === "schedule" ? "调整排期" : marked ? "设为里程碑" : "取消里程碑",
+              row.due === due && row.start === start
+                ? due
+                : ([row.start, row.due].filter(Boolean).join(" 至 ") || "待排期") +
+                    " → " +
+                    ([start, due].filter(Boolean).join(" 至 ") || "待排期"),
+            )
           }
-          const values = [title, description, recipient[0]!.id, start, due, priority]
-          if (creating) return { id: insertTask(db, id, data, recipient[0]!.id, nextId()) }
-          db.prepare("UPDATE tasks SET title=?,description=?,assignee=?,start=?,due=?,priority=?,revision=revision+1 WHERE id=?").run(...values, id)
-          return { id }
+          return { ok: true }
         })
       },
       progress(id: string, body: unknown) {
-        return write((db, me) => {
-          const data = parse(progressInput, body)
-          const task = db.prepare("SELECT revision FROM tasks WHERE id=? AND assignee=?").get(id, me.id)
-          if (!task) missing()
-          if (data.revision !== task.revision) conflict()
-          const { progress } = data
-          db.prepare(`UPDATE tasks SET progress=?, completedAt=CASE WHEN ?=100 THEN coalesce(completedAt,?) ELSE NULL END,
-            revision=revision+1 WHERE id=?`).run(progress, progress, Date.now(), id)
-          return { ok: true }
-        })
+        return write((db, me) => updateProgress(db, id, me.id, source, body))
       },
     }
   }
@@ -296,24 +607,40 @@ export type Projects = ReturnType<ReturnType<typeof projectAccess>>
 
 export function registerProjectRoutes(app: FastifyInstance, auth: Pick<AuthService, "listPlatformAccounts">, file: string) {
   const access = projectAccess(app, auth, file)
-  function route(method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH", path: string,
-    action: (projects: Projects, req: FastifyRequest, id: string) => unknown) {
-    app.route({ method, url: ROOT + path, async handler(req, reply) {
-      reply.header("cache-control", "no-store")
-      const user = req.authUser
-      if (!user || user.role !== "user" || user.mustChangePassword || !isSameOriginRequest(req))
-        return reply.code(403).send({ ok: false, error: "请使用普通成员账号登录" })
-      try {
-        const { id = "" } = req.params as { id?: string }
-        if (id && !z.uuid().safeParse(id).success) missing()
-        return action(access(user.id), req, id)
-      } catch (error) {
-        if (error instanceof ProjectError) return reply.code(error.status).send({ ok: false, error: error.message })
-        return reply.code(503).send({ ok: false, error: "项目数据暂时不可用，请稍后重试" })
-      }
-    } })
+  function route(
+    method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH",
+    path: string,
+    action: (projects: Projects, req: FastifyRequest, id: string) => unknown,
+  ) {
+    app.route({
+      method,
+      url: ROOT + path,
+      ...(path.endsWith("/files") && method === "POST" ? { bodyLimit: 12 * 1024 * 1024 } : {}),
+      async handler(req, reply) {
+        reply.header("cache-control", "no-store")
+        const user = req.authUser
+        if (!user || user.role !== "user" || user.mustChangePassword || !isSameOriginRequest(req))
+          return reply.code(403).send({ ok: false, error: "请使用普通成员账号登录" })
+        try {
+          const { id = "" } = req.params as { id?: string }
+          if (id && !z.uuid().safeParse(id).success) missing()
+          const service = access(user.id)
+          service.identify(req)
+          return action(service, req, id)
+        } catch (error) {
+          if (error instanceof ProjectError) return reply.code(error.status).send({ ok: false, error: error.message })
+          return reply.code(503).send({ ok: false, error: "项目数据暂时不可用，请稍后重试" })
+        }
+      },
+    })
   }
-  route("GET", "", p => p.workspace())
+  route("POST", "/:id/actions", (p, req, id) => p.move(id, req.body))
+  route("POST", "/tasks/:id/actions", (p, req, id) => p.taskAction(id, req.body))
+  route("GET", "/:id/history", (p, req, id) => p.history(id, req.query))
+  route("GET", "/:id/files", (p, req, id) => p.files(id))
+  route("GET", "/:id/content", (p, req, id) => p.file(id, req.query))
+  route("POST", "/:id/files", (p, req, id) => p.changeFile(id, req.body))
+  route("GET", "", (p) => p.workspace())
   route("GET", "/members", (p, req) => p.search(req.query))
   route("POST", "", (p, req) => p.create(req.body))
   route("PUT", "/:id", (p, req, id) => p.edit(id, req.body))

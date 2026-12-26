@@ -45,6 +45,8 @@ export type PlatformUserAction =
  */
 export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/workspace",
+  "/api/admin/acp/host-history",
+  "/api/admin/channels/history",
   "/api/admin/acp/openbot",
   "/api/admin/acp/test",
   "/api/admin/acp/environments",

@@ -24,6 +24,7 @@ import { assertInside } from "../paths.js"
 import {
   COMMUNITY_MEDIA_PREFIX,
   POST_ID_RE,
+  postDocPlainText,
   postDocHasContent,
   postDocHasPendingUploads,
   postDocMediaCounts,
@@ -35,13 +36,58 @@ import {
   type PostDoc,
 } from "./post-doc.js"
 
+import { extraIds, weekStart, storedExtras, type PostExtras } from "./community-extras.js"
+
+export type UploadKind = MediaKind | "attachment"
 const MiB = 1024 * 1024
 const GiB = 1024 * MiB
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
 /** 结构版本：改表结构时加一，并在构造里写升级步骤。 */
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 3
+
+const MIGRATION_V3 = `
+ALTER TABLE community_comments ADD COLUMN reply_to INTEGER;
+ALTER TABLE community_posts ADD COLUMN downloads INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE community_weekly (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  questions TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  revision INTEGER NOT NULL
+);
+`
+const DEFAULT_QUESTIONS = [
+  "怎样交班，能让接手的同事少追问一次？",
+  "哪份检查清单帮你提前发现了风险？",
+  "你怎样把复杂问题讲给客户听？",
+  "哪一步重复工作最值得自动化？",
+]
+
+const MIGRATION_V2 = `
+ALTER TABLE community_posts ADD COLUMN draft_extras TEXT;
+ALTER TABLE community_posts ADD COLUMN published_extras TEXT;
+ALTER TABLE community_media ADD COLUMN name TEXT;
+CREATE TABLE community_reactions (
+  post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('like', 'save')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(post_id, kind, user_id)
+);
+CREATE INDEX idx_community_saved ON community_reactions(user_id, kind, created_at DESC);
+CREATE TABLE community_comments (
+  id INTEGER PRIMARY KEY,
+  post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  display_name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(post_id, user_id, request_id)
+);
+CREATE INDEX idx_community_comments ON community_comments(post_id, id DESC);
+`
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS community_posts (
@@ -86,17 +132,19 @@ CREATE INDEX IF NOT EXISTS idx_community_post_media_media ON community_post_medi
 
 /** 每类媒体允许的类型：键是按文件头识别出的 MIME，值是落盘用的扩展名。 */
 export const MEDIA_MIME_EXTENSIONS = {
+  attachment: { "application/octet-stream": "bin" },
   image: { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" },
   audio: { "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/wav": "wav", "audio/ogg": "ogg" },
   video: { "video/mp4": "mp4", "video/webm": "webm" },
 } as const
 export type MediaMime =
+  | "application/octet-stream"
   | "image/png" | "image/jpeg" | "image/webp" | "image/gif"
   | "audio/mpeg" | "audio/mp4" | "audio/wav" | "audio/ogg"
   | "video/mp4" | "video/webm"
 
 /** 类型 → 扩展名；类型不属于这一类媒体时为 null。 */
-export function extensionOf(kind: MediaKind, mime: unknown): string | null {
+export function extensionOf(kind: UploadKind, mime: unknown): string | null {
   if (typeof mime !== "string" || !Object.hasOwn(MEDIA_MIME_EXTENSIONS[kind], mime)) return null
   return MEDIA_MIME_EXTENSIONS[kind][mime as keyof (typeof MEDIA_MIME_EXTENSIONS)[typeof kind]]
 }
@@ -143,7 +191,8 @@ export const COMMUNITY_STALE_FILE_MS = DAY
 /** 一次清理最多处理多少个无引用媒体，避免一次请求里做太多文件操作。 */
 const SWEEP_BATCH = 100
 
-export function maxBytesFor(kind: MediaKind, limits: CommunityLimits = COMMUNITY_DEFAULT_LIMITS): number {
+export function maxBytesFor(kind: UploadKind, limits: CommunityLimits = COMMUNITY_DEFAULT_LIMITS): number {
+  if (kind === "attachment") return 20 * MiB
   if (kind === "image") return limits.imageMaxBytes
   return kind === "audio" ? limits.audioMaxBytes : limits.videoMaxBytes
 }
@@ -229,7 +278,7 @@ export function detectMedia(head: Buffer): { kind: MediaKind; mime: MediaMime } 
 export const SNIFF_LENGTH = SNIFF_BYTES
 
 /** 正式媒体文件的相对路径：两位分目录 + UUID + 扩展名，分目录必须是 UUID 的前两位。 */
-export const MEDIA_FILE_RE = /^([0-9a-f]{2})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(png|jpg|webp|gif|mp3|m4a|wav|ogg|mp4|webm)$/
+export const MEDIA_FILE_RE = /^([0-9a-f]{2})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(png|jpg|webp|gif|mp3|m4a|wav|ogg|mp4|webm|bin)$/
 
 /** 存储不可用（库打不开、读写报错、记录损坏）：对外 503 community_store_unavailable。 */
 export class CommunityStoreUnavailableError extends Error {
@@ -262,6 +311,8 @@ export interface PostRecord {
   ownerUsername: string
   ownerDisplayName: string
   /** 工作副本：作者正在编辑的内容，读者看不到。 */
+  draftExtras: PostExtras | null
+  publishedExtras: PostExtras | null
   draftTitle: string
   draftDoc: PostDoc
   /** 对外版本：为 null 表示当前没有对外发布的内容。 */
@@ -287,12 +338,15 @@ export function postStatusOf(post: Pick<PostRecord, "publishedDoc" | "publishedA
 }
 
 /** 已发布的帖子上，工作副本是否与对外版本不一致（有修改还没发布）。 */
-export function postHasUnpublishedChanges(post: Pick<PostRecord, "draftTitle" | "draftDoc" | "publishedTitle" | "publishedDoc">): boolean {
-  return post.draftTitle !== post.publishedTitle || JSON.stringify(post.draftDoc) !== JSON.stringify(post.publishedDoc)
+export function postHasUnpublishedChanges(post: Pick<PostRecord, "draftExtras" | "publishedExtras" | "draftTitle" | "draftDoc" | "publishedTitle" | "publishedDoc">): boolean {
+  return JSON.stringify(post.draftExtras) !== JSON.stringify(post.publishedExtras) || post.draftTitle !== post.publishedTitle || JSON.stringify(post.draftDoc) !== JSON.stringify(post.publishedDoc)
 }
 
 /** 列表行：不带正文。对外列表里 hasUnpublishedChanges 恒为 false（读者不关心作者的草稿）。 */
 export interface PostSummaryRow {
+  downloads?: number
+  extras: PostExtras | null
+  social: ReturnType<typeof socialRow>
   id: string
   title: string
   summary: string
@@ -308,9 +362,10 @@ export interface PostSummaryRow {
 }
 
 export interface MediaRecord {
+  name?: string
   id: string
   ownerId: number
-  kind: MediaKind
+  kind: UploadKind
   mime: MediaMime
   ext: string
   size: number
@@ -332,6 +387,7 @@ export type PostWriteDenial =
   | "media_unavailable"
   /** 发布时标题或正文为空。 */
   | "empty_draft"
+  | "outline_only"
   /** 正文里还有上传中或上传失败的媒体。 */
   | "pending_uploads"
   /** 下线时帖子本来就没有对外版本。 */
@@ -348,8 +404,8 @@ export type UploadAdmission =
 
 interface Admission { ownerId: number; bytes: number; at: number }
 
-const POST_COLUMNS = "id, owner_id, owner_username, owner_display_name, draft_title, draft_doc, published_title, published_doc, summary, image_count, audio_count, video_count, revision, created_at, updated_at, published_at"
-const MEDIA_COLUMNS = "id, owner_id, kind, mime, ext, size, file, created_at"
+const POST_COLUMNS = "id, owner_id, owner_username, owner_display_name, draft_title, draft_doc, published_title, published_doc, summary, image_count, audio_count, video_count, revision, created_at, updated_at, published_at, draft_extras, published_extras"
+const MEDIA_COLUMNS = "id, owner_id, kind, mime, ext, size, file, created_at, name"
 /** 列表用的列：不带正文。 */
 const LIST_COLUMNS = "id, owner_display_name, draft_title, published_title, summary, image_count, audio_count, video_count, created_at, updated_at, published_at"
 
@@ -372,6 +428,8 @@ function postRow(row: Record<string, unknown>): PostRecord {
     ownerId: Number(row.owner_id),
     ownerUsername: String(row.owner_username),
     ownerDisplayName: String(row.owner_display_name),
+    draftExtras: storedExtras(row.draft_extras),
+    publishedExtras: storedExtras(row.published_extras),
     draftTitle: String(row.draft_title),
     draftDoc: parseDoc(row.draft_doc),
     publishedTitle: published ? String(row.published_title) : null,
@@ -391,7 +449,8 @@ function mediaRow(row: Record<string, unknown>): MediaRecord {
   return {
     id: String(row.id),
     ownerId: Number(row.owner_id),
-    kind: row.kind as MediaKind,
+    kind: row.kind as UploadKind,
+    ...(typeof row.name === "string" ? { name: row.name } : {}),
     mime: row.mime as MediaMime,
     ext: String(row.ext),
     size: Number(row.size),
@@ -400,10 +459,22 @@ function mediaRow(row: Record<string, unknown>): MediaRecord {
   }
 }
 
+const SOCIAL_COLUMNS = `
+  (SELECT COUNT(*) FROM community_reactions WHERE post_id=p.id AND kind='like') AS likes,
+  (SELECT COUNT(*) FROM community_comments WHERE post_id=p.id AND body<>'') AS comments,
+  EXISTS(SELECT 1 FROM community_reactions WHERE post_id=p.id AND kind='like' AND user_id=?) AS liked,
+  EXISTS(SELECT 1 FROM community_reactions WHERE post_id=p.id AND kind='save' AND user_id=?) AS saved`
+
+function socialRow(row: Record<string, unknown>) {
+  return { likes: Number(row.likes), comments: Number(row.comments), liked: row.liked === 1, saved: row.saved === 1 }
+}
+
 function summaryRow(row: Record<string, unknown>, title: string, status: PostStatus, dirty: boolean): PostSummaryRow {
   return {
     id: String(row.id),
     title,
+    extras: storedExtras(row.extras),
+    social: socialRow(row),
     summary: String(row.summary ?? ""),
     status,
     hasUnpublishedChanges: dirty,
@@ -456,8 +527,19 @@ export class CommunityStore {
       this.db.exec("PRAGMA journal_mode=WAL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
       if (version > SCHEMA_VERSION) throw new Error("优秀实践数据库版本高于当前服务支持版本")
+      if (file && file !== ":memory:" && version > 0 && version < SCHEMA_VERSION) {
+        const folder=fs.mkdtempSync(file+".pre-v3-")
+        const pending=path.join(folder,"backup.tmp")
+        this.db.prepare("VACUUM INTO ?").run(pending)
+        fs.renameSync(pending,path.join(folder,"backup.db"))
+      }
       this.transaction(() => {
         this.db.exec(SCHEMA)
+        if (version < 2) this.db.exec(MIGRATION_V2)
+        if (version < 3) {
+          this.db.exec(MIGRATION_V3)
+          this.db.prepare("INSERT INTO community_weekly VALUES(1,?,?,0)").run(JSON.stringify(DEFAULT_QUESTIONS), weekStart(this.now()))
+        }
         this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       })
     } catch (error) {
@@ -506,32 +588,33 @@ export class CommunityStore {
   // ───────────── 帖子 ─────────────
 
   /** 新建草稿。每账号每小时最多新建 COMMUNITY_CREATES_PER_HOUR 篇。 */
-  createPost(owner: PostOwner, input: { title: string; doc: PostDoc }): PostWriteResult {
+  createPost(owner: PostOwner, input: { extras?: PostExtras; title: string; doc: PostDoc }): PostWriteResult {
     const retryAfter = this.createLimiter.hit(`create:${owner.id}`)
     if (retryAfter > 0) return { ok: false, reason: "rate_limited", retryAfter }
     return this.write(() => this.transaction(() => {
-      if (!this.mediaOwned(input.doc, owner.id)) return { ok: false as const, reason: "media_unavailable" as const }
+      if (!this.mediaOwned(input.doc, owner.id, input.extras ?? null)) return { ok: false as const, reason: "media_unavailable" as const }
       const id = randomUUID()
       const now = this.now()
-      this.db.prepare(`INSERT INTO community_posts(${POST_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(id, owner.id, owner.username, owner.displayName, input.title, JSON.stringify(input.doc), null, null, "", 0, 0, 0, 1, now, now, null)
-      this.replaceRefs(id, [input.doc])
+      this.db.prepare(`INSERT INTO community_posts(${POST_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, owner.id, owner.username, owner.displayName, input.title, JSON.stringify(input.doc), null, null, "", 0, 0, 0, 1, now, now, null, input.extras ? JSON.stringify(input.extras) : null, null)
+      this.replaceRefs(id, [input.doc], extraIds(input.extras ?? null))
       return { ok: true as const, post: this.requirePost(id, owner.id) }
     }))
   }
 
   /** 保存工作副本。读者看到的对外版本不受影响。 */
-  updatePost(id: string, ownerId: number, input: { title: string; doc: PostDoc; revision: number }): PostWriteResult {
+  updatePost(id: string, ownerId: number, input: { extras?: PostExtras; title: string; doc: PostDoc; revision: number }): PostWriteResult {
     return this.write(() => this.transaction(() => {
-      const row = this.db.prepare("SELECT revision, published_doc FROM community_posts WHERE id=? AND owner_id=?").get(id, ownerId) as Record<string, unknown> | undefined
+      const row = this.db.prepare("SELECT revision, published_doc, draft_extras, published_extras FROM community_posts WHERE id=? AND owner_id=?").get(id, ownerId) as Record<string, unknown> | undefined
       if (!row) return { ok: false as const, reason: "not_found" as const }
       if (Number(row.revision) !== input.revision) return { ok: false as const, reason: "revision_conflict" as const }
-      if (!this.mediaOwned(input.doc, ownerId)) return { ok: false as const, reason: "media_unavailable" as const }
-      this.db.prepare("UPDATE community_posts SET draft_title=?, draft_doc=?, updated_at=?, revision=revision+1 WHERE id=?")
-        .run(input.title, JSON.stringify(input.doc), this.now(), id)
+      const extras = input.extras ?? storedExtras(row.draft_extras)
+      if (!this.mediaOwned(input.doc, ownerId, extras)) return { ok: false as const, reason: "media_unavailable" as const }
+      this.db.prepare("UPDATE community_posts SET draft_title=?, draft_doc=?, draft_extras=?, updated_at=?, revision=revision+1 WHERE id=?")
+        .run(input.title, JSON.stringify(input.doc), extras ? JSON.stringify(extras) : null, this.now(), id)
       // 对外版本还引用着作者已经从工作副本里删掉的媒体：读者仍要能看，引用按两份正文的并集重建。
       const publishedDoc = row.published_doc === null ? null : parseDoc(row.published_doc)
-      this.replaceRefs(id, [input.doc, ...(publishedDoc ? [publishedDoc] : [])])
+      this.replaceRefs(id, [input.doc, ...(publishedDoc ? [publishedDoc] : [])], [...extraIds(extras), ...extraIds(storedExtras(row.published_extras))])
       return { ok: true as const, post: this.requirePost(id, ownerId) }
     }))
   }
@@ -544,14 +627,18 @@ export class CommunityStore {
       const post = this.requirePost(id, ownerId)
       if (post.revision !== revision) return { ok: false as const, reason: "revision_conflict" as const }
       if (!post.draftTitle.trim() || !postDocHasContent(post.draftDoc)) return { ok: false as const, reason: "empty_draft" as const }
+      if (post.draftDoc.content.every(n=>n.type==="heading" || n.type==="paragraph") &&
+          postDocPlainText(post.draftDoc).replace(/\s/g,"")==="遇到了什么问题具体做法实际效果与注意事项")
+        return {ok:false as const,reason:"outline_only" as const}
       if (postDocHasPendingUploads(post.draftDoc)) return { ok: false as const, reason: "pending_uploads" as const }
       const now = this.now()
+      if (!this.mediaOwned(post.draftDoc, ownerId, post.draftExtras)) return { ok: false as const, reason: "media_unavailable" as const }
       const counts = postDocMediaCounts(post.draftDoc)
-      this.db.prepare(`UPDATE community_posts SET published_title=?, published_doc=?, summary=?, search_text=?, image_count=?, audio_count=?, video_count=?,
+      this.db.prepare(`UPDATE community_posts SET published_title=?, published_doc=?, published_extras=draft_extras, summary=?, search_text=?, image_count=?, audio_count=?, video_count=?,
         published_at=?, updated_at=?, revision=revision+1 WHERE id=?`)
-        .run(post.draftTitle, JSON.stringify(post.draftDoc), postDocSummary(post.draftDoc), postDocSearchText(post.draftDoc), counts.image, counts.audio, counts.video, now, now, id)
+        .run(post.draftTitle, JSON.stringify(post.draftDoc), post.draftExtras?.summary.trim() || postDocSummary(post.draftDoc), postDocSearchText(post.draftDoc), counts.image, counts.audio, counts.video, now, now, id)
       // 对外版本换成了工作副本：旧对外版本里独有的媒体不再被引用。
-      this.replaceRefs(id, [post.draftDoc])
+      this.replaceRefs(id, [post.draftDoc], extraIds(post.draftExtras))
       return { ok: true as const, post: this.requirePost(id, ownerId) }
     }))
   }
@@ -559,14 +646,14 @@ export class CommunityStore {
   /** 下线：撤掉对外版本，工作副本原样保留，可以改完再发布。 */
   unpublishPost(id: string, ownerId: number, revision: number): PostWriteResult {
     return this.write(() => this.transaction(() => {
-      const row = this.db.prepare("SELECT revision, published_doc, draft_doc FROM community_posts WHERE id=? AND owner_id=?").get(id, ownerId) as Record<string, unknown> | undefined
+      const row = this.db.prepare("SELECT revision, published_doc, draft_doc, draft_extras FROM community_posts WHERE id=? AND owner_id=?").get(id, ownerId) as Record<string, unknown> | undefined
       if (!row) return { ok: false as const, reason: "not_found" as const }
       if (Number(row.revision) !== revision) return { ok: false as const, reason: "revision_conflict" as const }
       if (row.published_doc === null) return { ok: false as const, reason: "not_published" as const }
-      this.db.prepare(`UPDATE community_posts SET published_title=NULL, published_doc=NULL, summary='', search_text='',
+      this.db.prepare(`UPDATE community_posts SET published_title=NULL, published_doc=NULL, published_extras=NULL, summary='', search_text='',
         image_count=0, audio_count=0, video_count=0, updated_at=?, revision=revision+1 WHERE id=?`).run(this.now(), id)
       // 对外版本撤掉后只剩工作副本的引用。
-      this.replaceRefs(id, [parseDoc(row.draft_doc)])
+      this.replaceRefs(id, [parseDoc(row.draft_doc)], extraIds(storedExtras(row.draft_extras)))
       return { ok: true as const, post: this.requirePost(id, ownerId) }
     }))
   }
@@ -603,49 +690,159 @@ export class CommunityStore {
       const post = postRow(row)
       post.draftTitle = post.publishedTitle!
       post.draftDoc = post.publishedDoc!
+      post.draftExtras = post.publishedExtras
       return post
     })
   }
 
-  /** 对外列表：最新发布在前，可按标题与正文关键字筛选。 */
-  listPublished(paging: Paging, keyword = ""): { total: number; items: PostSummaryRow[] } {
+  listPublished(paging: Paging, keyword = "") {
+    return this.feed(0, "all", paging, keyword)
+  }
+
+  listMine(ownerId: number, paging: Paging) {
+    return this.feed(ownerId, "mine", paging)
+  }
+
+  feed(viewer: number, scope: "all" | "mine" | "saved", paging: Paging, keyword = "", topic = "", sort = "latest", weekly = false, status?: PostStatus) {
     return this.read(() => {
-      const where = "published_doc IS NOT NULL"
-      const order = "ORDER BY published_at DESC, rowid DESC LIMIT ? OFFSET ?"
-      const offset = (paging.page - 1) * paging.pageSize
-      let total: number
-      let rows: Array<Record<string, unknown>>
-      if (keyword === "") {
-        total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM community_posts WHERE ${where}`).get() as { n: number }).n)
-        rows = this.db.prepare(`SELECT ${LIST_COLUMNS} FROM community_posts WHERE ${where} ${order}`).all(paging.pageSize, offset) as Array<Record<string, unknown>>
-      } else {
-        const pattern = likePattern(keyword)
-        const filter = `${where} AND (published_title LIKE ? ESCAPE '\\' OR search_text LIKE ? ESCAPE '\\')`
-        total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM community_posts WHERE ${filter}`).get(pattern, pattern) as { n: number }).n)
-        rows = this.db.prepare(`SELECT ${LIST_COLUMNS} FROM community_posts WHERE ${filter} ${order}`).all(pattern, pattern, paging.pageSize, offset) as Array<Record<string, unknown>>
+      const mine = scope === "mine"
+      const extras = mine ? "(CASE WHEN published_doc IS NULL THEN draft_extras ELSE published_extras END)" : "published_extras"
+      const filters = [mine ? "owner_id=?" : "published_doc IS NOT NULL"]
+      const params: (number | string)[] = mine ? [viewer] : []
+      // 与 postStatusOf 一致，发布后再修改草稿不改变对外状态。
+      if (mine && status) {
+        const byStatus: Record<PostStatus, string> = {
+          draft: "published_doc IS NULL AND published_at IS NULL",
+          published: "published_doc IS NOT NULL",
+          unpublished: "published_doc IS NULL AND published_at IS NOT NULL",
+        }
+        filters.push(byStatus[status])
       }
-      return { total, items: rows.map(row => summaryRow(row, String(row.published_title), "published", false)) }
+      if (scope === "saved") {
+        filters.push("EXISTS(SELECT 1 FROM community_reactions WHERE post_id=p.id AND user_id=? AND kind='save')")
+        params.push(viewer)
+      }
+      if (topic) {
+        filters.push(`COALESCE(json_extract(${extras}, '$.topic'), '其他')=?`)
+        params.push(topic)
+      }
+      if (weekly) {
+        filters.push(`json_extract(${extras}, '$.weekly')=1 AND published_at>=?`)
+        params.push(weekStart(this.now()))
+      }
+      if (keyword) {
+        const fields = [mine ? "COALESCE(published_title,draft_title)" : "published_title", mine ? "CASE WHEN published_doc IS NULL THEN draft_doc ELSE search_text END" : "search_text",
+          "owner_display_name", `json_extract(${extras}, '$.topic')`, `json_extract(${extras}, '$.summary')`]
+        filters.push("(" + fields.map(f => `${f} LIKE ? ESCAPE '\\'`).join(" OR ") +
+          ` OR EXISTS(SELECT 1 FROM json_each(${extras}, '$.attachments') WHERE json_extract(value, '$.name') LIKE ? ESCAPE '\\'))`)
+        params.push(...Array(fields.length + 1).fill(likePattern(keyword)))
+      }
+      const where = filters.join(" AND ")
+      const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM community_posts p WHERE ${where}`).get(...params)!.n)
+      // 推荐优先展示带配套资料或封面的案例，热度只统计公开互动。
+      const order = mine ? "updated_at DESC" : scope === "saved"
+        ? "(SELECT created_at FROM community_reactions WHERE post_id=p.id AND user_id=? AND kind='save') DESC, (SELECT rowid FROM community_reactions WHERE post_id=p.id AND user_id=? AND kind='save') DESC"
+        : (sort === "hot" ? "(likes + comments) DESC, "
+        : sort === "recommended" ? "COALESCE(json_array_length(published_extras, '$.attachments')>0,0) DESC, json_extract(published_extras, '$.cover') IS NOT NULL DESC, "
+        : "") + "published_at DESC"
+      const rows = this.db.prepare(`SELECT ${LIST_COLUMNS}, downloads, ${SOCIAL_COLUMNS}, ${extras} AS extras,
+        published_doc IS NOT NULL AS is_published,
+        ${mine ? "(draft_title IS NOT published_title OR draft_doc IS NOT published_doc OR draft_extras IS NOT published_extras)" : "0"} AS dirty
+        FROM community_posts p WHERE ${where} ORDER BY ${order}, p.rowid DESC LIMIT ? OFFSET ?`)
+        .all(viewer, viewer, ...params, ...(scope==="saved"?[viewer,viewer]:[]), paging.pageSize, (paging.page - 1) * paging.pageSize)
+      return { total, items: rows.map(row => {
+        const published = row.is_published === 1
+        const item = summaryRow(row, String(published ? row.published_title : row.draft_title),
+          published ? "published" : row.published_at === null ? "draft" : "unpublished", published && row.dirty === 1)
+        if (mine) item.downloads = Number(row.downloads)
+        if (!published && item.extras) item.summary = item.extras.summary || item.summary
+        return item
+      }) }
     })
   }
 
-  /** 本人全部帖子（草稿、已发布、已下线），最近编辑在前。是否「有修改未发布」在库里比较，不把正文读出来。 */
-  listMine(ownerId: number, paging: Paging): { total: number; items: PostSummaryRow[] } {
+  weekly() {
     return this.read(() => {
-      const total = Number((this.db.prepare("SELECT COUNT(*) AS n FROM community_posts WHERE owner_id=?").get(ownerId) as { n: number }).n)
-      const rows = this.db.prepare(`SELECT ${LIST_COLUMNS}, published_doc IS NOT NULL AS is_published,
-        (draft_title IS NOT published_title OR draft_doc IS NOT published_doc) AS dirty
-        FROM community_posts WHERE owner_id=? ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?`)
-        .all(ownerId, paging.pageSize, (paging.page - 1) * paging.pageSize) as Array<Record<string, unknown>>
-      return {
-        total,
-        items: rows.map(row => {
-          const publishedAt = nullableNumber(row.published_at)
-          const isPublished = row.is_published === 1
-          return summaryRow(row, String(isPublished ? row.published_title : row.draft_title), isPublished ? "published" : publishedAt === null ? "draft" : "unpublished",
-            isPublished && row.dirty === 1)
-        }),
-      }
+      const row=this.db.prepare("SELECT * FROM community_weekly WHERE id=1").get()!
+      const questions=JSON.parse(String(row.questions)) as string[]
+      const weeks=Math.max(0, Math.round((weekStart(this.now())-Number(row.starts_at))/(7*24*HOUR)))
+      const offset=weeks%questions.length
+      return {revision:Number(row.revision),question:questions[offset],questions:[...questions.slice(offset),...questions.slice(0,offset)]}
     })
+  }
+
+  saveWeekly(questions:string[],revision:number) {
+    return this.write(()=>this.transaction(()=>{
+      const changed=this.db.prepare("UPDATE community_weekly SET questions=?, starts_at=?, revision=revision+1 WHERE id=1 AND revision=?")
+        .run(JSON.stringify(questions),weekStart(this.now()),revision)
+      return changed.changes ? this.weekly() : null
+    }))
+  }
+
+  recordDownload(postId:string,mediaId:string) {
+    this.write(()=>this.db.prepare(`UPDATE community_posts SET downloads=downloads+1 WHERE id=? AND published_doc IS NOT NULL
+      AND EXISTS(SELECT 1 FROM json_each(published_extras,'$.attachments') WHERE json_extract(value,'$.id')=?)`).run(postId,mediaId))
+  }
+
+  highlights() {
+    return this.read(() => {
+      const files = this.db.prepare(`SELECT id, published_extras FROM community_posts
+        WHERE published_doc IS NOT NULL AND json_array_length(published_extras,'$.attachments')>0
+        ORDER BY published_at DESC, rowid DESC LIMIT 3`).all()
+        .map(row => ({ postId: row.id, file: storedExtras(row.published_extras)!.attachments[0] }))
+      const authors = this.db.prepare(`SELECT owner_display_name AS name, COUNT(*) AS count
+        FROM community_posts WHERE published_doc IS NOT NULL GROUP BY owner_id ORDER BY count DESC, MAX(published_at) DESC LIMIT 5`).all()
+      const participants = this.db.prepare(`SELECT COUNT(DISTINCT owner_id) AS n FROM community_posts
+        WHERE published_doc IS NOT NULL AND json_extract(published_extras,'$.weekly')=1 AND published_at>=?`).get(weekStart(this.now()))!.n
+      return { files, authors, participants, question: this.weekly().question }
+    })
+  }
+
+  social(id: string, viewer: number) {
+    return this.read(() => {
+      const row = this.db.prepare(`SELECT ${SOCIAL_COLUMNS} FROM community_posts p WHERE id=? AND published_doc IS NOT NULL`)
+        .get(viewer, viewer, id)
+      return row ? socialRow(row) : null
+    })
+  }
+
+  react(id: string, viewer: number, kind: "like" | "save", active: boolean) {
+    return this.write(() => this.transaction(() => {
+      if (!this.social(id, viewer)) return null
+      if (active) this.db.prepare("INSERT OR IGNORE INTO community_reactions VALUES(?,?,?,?)").run(id, viewer, kind, this.now())
+      else this.db.prepare("DELETE FROM community_reactions WHERE post_id=? AND user_id=? AND kind=?").run(id, viewer, kind)
+      return this.social(id, viewer)
+    }))
+  }
+
+  // 游标翻页避免新评论插队导致重复。重试同一个 requestId 不会生成第二条评论。
+  comments(id:string, viewer:number,before:number,add?:{user:PostOwner;body:string;requestId:string;replyTo?:number}) {
+    const page=()=>{
+      if (!this.db.prepare("SELECT 1 FROM community_posts WHERE id=? AND published_doc IS NOT NULL").get(id)) return null
+      if(add){
+        if(add.replyTo && !this.db.prepare("SELECT 1 FROM community_comments WHERE id=? AND post_id=? AND body<>''").get(add.replyTo,id))return null
+        this.db.prepare(`INSERT INTO community_comments(post_id,user_id,display_name,body,request_id,created_at,reply_to)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(post_id,user_id,request_id) DO NOTHING`)
+          .run(id,add.user.id,add.user.displayName,add.body,add.requestId,this.now(),add.replyTo??null)
+      }
+      const rows=this.db.prepare(`SELECT c.id,c.display_name AS name,c.body,c.created_at AS createdAt,c.user_id=? AS mine,c.reply_to,
+        parent.display_name AS target,substr(parent.body,1,80) AS quote FROM community_comments c
+        LEFT JOIN community_comments parent ON parent.id=c.reply_to AND parent.post_id=c.post_id
+        WHERE c.post_id=? AND c.id<? AND c.body<>'' ORDER BY c.id DESC LIMIT 21`).all(viewer,id,before)
+      const items=rows.slice(0,20).map(({id,name,body,createdAt,mine,reply_to,target,quote})=>({
+        id,name,body,createdAt,mine:mine===1,reply:reply_to?(quote?{name:target,body:quote}:{deleted:true}):null,
+      }))
+      const total=Number(this.db.prepare("SELECT COUNT(*) AS n FROM community_comments WHERE post_id=? AND body<>''").get(id)!.n)
+      return {items,more:rows.length>20,total}
+    }
+    return add ? this.write(()=>this.transaction(page)) : this.read(page)
+  }
+
+  // 清空正文并保留请求号，避免旧请求重试复活评论。回复继续显示，引用内容随原文消失。
+  deleteComment(id:string,viewer:number,commentId:number) {
+    return this.write(()=>this.db.prepare(`UPDATE community_comments SET body='',display_name=''
+      WHERE post_id=? AND id=? AND user_id=? AND body<>'' AND EXISTS(
+        SELECT 1 FROM community_posts WHERE id=? AND published_doc IS NOT NULL)`).run(id,commentId,viewer,id).changes>0)
   }
 
   /** 刚写入或已确认归属的帖子：取不到说明库状态与事务不一致，按存储不可用处理。 */
@@ -656,7 +853,15 @@ export class CommunityStore {
   }
 
   /** 正文引用的媒体必须都存在、归本人所有、类型相符：否则保存与发布整次拒绝。 */
-  private mediaOwned(doc: PostDoc, ownerId: number): boolean {
+  private mediaOwned(doc: PostDoc, ownerId: number, extras: PostExtras | null): boolean {
+    for (const id of extraIds(extras)) {
+      const media = this.mediaById(id)
+      if (!media || media.ownerId !== ownerId) return false
+      const file = extras?.attachments.find(item => item.id === id)
+      if (file) {
+        if (media.kind !== "attachment" || media.name !== file.name || media.size !== file.size) return false
+      } else if (media.kind !== "image" || mediaSrcOf(media) !== extras?.cover) return false
+    }
     const lookup = this.db.prepare("SELECT owner_id, kind FROM community_media WHERE id=?")
     for (const ref of postDocMediaRefs(doc)) {
       const row = lookup.get(ref.id) as Record<string, unknown> | undefined
@@ -666,10 +871,11 @@ export class CommunityStore {
   }
 
   /** 按给定的几份正文（工作副本、对外版本）的并集重建帖子的媒体引用（调用方已在事务里）。 */
-  private replaceRefs(postId: string, docs: readonly PostDoc[]): void {
+  private replaceRefs(postId: string, docs: readonly PostDoc[], ids: string[]): void {
     this.db.prepare("DELETE FROM community_post_media WHERE post_id=?").run(postId)
     const insert = this.db.prepare("INSERT OR IGNORE INTO community_post_media(post_id, media_id) VALUES(?,?)")
-    const seen = new Set<string>()
+    const seen = new Set(ids)
+    for (const id of seen) insert.run(postId, id)
     for (const doc of docs) {
       for (const ref of postDocMediaRefs(doc)) {
         if (seen.has(ref.id)) continue
@@ -728,12 +934,12 @@ export class CommunityStore {
   }
 
   /** 某类媒体当前的单文件上限（环境变量可覆盖）。 */
-  maxBytesOf(kind: MediaKind): number {
+  maxBytesOf(kind: UploadKind): number {
     return maxBytesFor(kind, this.limits)
   }
 
   /** 上传准入：在读取请求体之前依次判定大小、并发名额、配额与限频。被拒不占用名额，也不占用配额。 */
-  admitUpload(ownerId: number, kind: MediaKind, declaredBytes: number): UploadAdmission {
+  admitUpload(ownerId: number, kind: UploadKind, declaredBytes: number): UploadAdmission {
     if (!Number.isSafeInteger(declaredBytes) || declaredBytes <= 0 || declaredBytes > maxBytesFor(kind, this.limits)) return { ok: false, reason: "too_large" }
     // 过期名额先作废：归还依赖的钩子在客户端中断时不保证触发。
     const now = this.now()
@@ -802,15 +1008,18 @@ export class CommunityStore {
   /** 媒体可读条件：上传者本人，或被至少一篇当前已发布的帖子引用。草稿里的媒体别人拿不到链接也看不了。 */
   canViewMedia(media: Pick<MediaRecord, "id" | "ownerId">, viewerId: number): boolean {
     if (media.ownerId === viewerId) return true
-    return this.read(() => this.db.prepare(`SELECT 1 FROM community_post_media r JOIN community_posts p ON p.id=r.post_id
-      WHERE r.media_id=? AND p.published_doc IS NOT NULL LIMIT 1`).get(media.id) !== undefined)
+    // 引用表为回收保留草稿和发布版的并集，不能直接作为阅读授权。
+    return this.read(() => this.db.prepare(`SELECT p.published_doc, p.published_extras FROM community_post_media r
+      JOIN community_posts p ON p.id=r.post_id WHERE r.media_id=? AND p.owner_id=? AND p.published_doc IS NOT NULL`)
+      .all(media.id, media.ownerId).some(row => extraIds(storedExtras(row.published_extras)).includes(media.id)
+        || postDocMediaRefs(parseDoc(row.published_doc)).some(ref => ref.id === media.id)))
   }
 
   /**
    * 上传收尾：半截文件改名为正式文件并入库。入库失败时删除已改名的文件，不留下没有记录的文件。
    * 调用方保证 kind 与 mime 属于同一类媒体。
    */
-  finishUpload(input: { id: string; ownerId: number; kind: MediaKind; mime: MediaMime; size: number }): MediaRecord {
+  finishUpload<K extends UploadKind>(input: { name?: string; id: string; ownerId: number; kind: K; mime: MediaMime; size: number }): MediaRecord & { kind: K } {
     return this.write(() => {
       const temp = this.tempPath(input.id)
       const ext = extensionOf(input.kind, input.mime)
@@ -829,9 +1038,10 @@ export class CommunityStore {
       }
       try {
         return this.transaction(() => {
-          this.db.prepare("INSERT INTO community_media(id, owner_id, kind, mime, ext, size, file, created_at) VALUES(?,?,?,?,?,?,?,?)")
-            .run(input.id, input.ownerId, input.kind, input.mime, ext, input.size, file, this.now())
-          return mediaRow(this.db.prepare(`SELECT ${MEDIA_COLUMNS} FROM community_media WHERE id=?`).get(input.id) as Record<string, unknown>)
+          const createdAt = this.now()
+          this.db.prepare("INSERT INTO community_media(id, owner_id, kind, mime, ext, size, file, created_at, name) VALUES(?,?,?,?,?,?,?,?,?)")
+            .run(input.id, input.ownerId, input.kind, input.mime, ext, input.size, file, createdAt, input.name ?? null)
+          return { id: input.id, kind: input.kind, ownerId: input.ownerId, name: input.name, mime: input.mime, size: input.size, ext, file, createdAt }
         })
       } catch (error) {
         fs.rmSync(final, { force: true })

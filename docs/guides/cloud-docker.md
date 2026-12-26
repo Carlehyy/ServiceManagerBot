@@ -71,6 +71,8 @@ Caddy 与后台共用网络命名空间，代理到 `127.0.0.1:3111`。后台可
 
 ## 更新与恢复
 
+- 优秀实践 v1、v2 首次升级至 v3 前自动生成 `smbot_community.db.pre-v3-*/backup.db`。回退须停写、保留新数据，再将快照与对应媒体目录、旧程序一同恢复，见[运行手册](runbook.md#优秀实践数据升级与回退)。
+
 - 轻量应用 v1、v2 首次升级到 v3 前自动生成 `smbot_shared_apps.db.pre-v3-*/backup.db`。仅回退镜像无法恢复旧库。若要回退到不支持 v3 的版本，先停止应用，另存当前数据库及其 WAL、SHM 文件，移开原文件，再将本次升级前的完整快照复制为 `smbot_shared_apps.db`，保留原属主和权限，最后启动旧镜像。升级后的写入需另行处理。
 
 - DeepSeek Harness 从 `state/agent/.dsh/cordis.patch.yml` 加载 MiniMax 的 OpenAI Chat Completions 接入地址和模型目录。`model.env` 指定默认模型，`secrets/minimax-api-key` 保存模型密钥。更新时同步修改目录与默认模型，用当前 `deployed-image` 对 `daemon` 执行 `docker compose -p smbot-cloud up -d --force-recreate daemon`。

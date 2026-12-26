@@ -24,6 +24,7 @@ const OWNER: AuthUser = { id: 11, username: "deowner11", role: "user", mustChang
 const OTHER: AuthUser = { id: 22, username: "deadmin22", role: "admin", mustChangePassword: false, displayName: "另一个账号" }
 const CONVERSATIONS = "/api/admin/digital-employee/conversations"
 const AGENTS = "/api/admin/digital-employee/agents"
+const ACTIVITY = "/api/admin/digital-employee/activity"
 
 const dirs: string[] = []
 afterEach(() => {
@@ -142,6 +143,51 @@ function corruptEvent(store: DigitalEmployeeStore, id: number): void {
 }
 
 describe("数字员工路由：身份与归属", () => {
+  it("个人用量按北京时间和可见范围汇总，排除分支副本、重复发送与其他人的会话", async () => {
+    let now = Date.parse("2026-12-25T15:59:59Z") / 1000
+    const store = new DigitalEmployeeStore(null, () => now)
+    const shared = makeAgent(OTHER.id, { profile: { shared: true } as never })
+    const own = makeAgent(OWNER.id)
+    const f = await start({ store, agents: [own, shared] })
+    try {
+      const id = await f.createConversation(shared.id)
+      const run = (cid: string, key: string, end: "complete" | "failed" | "interrupted") => {
+        const turn = store.startTurn(cid, "私有内容", key)
+        if (turn.kind !== "started") throw Error("turn")
+        now += 2
+        store.finishRun(cid, turn.replyMessage.id, "私有回复", end)
+        return turn.replyMessage.id
+      }
+      const anchor = run(id, "first", "complete")
+      expect(store.startTurn(id, "重放", "first").kind).toBe("replayed")
+      const branch = store.branch(store.get(id, OWNER.id)!, anchor)!
+      run(branch.id, "second", "failed")
+      run(id, "third", "interrupted")
+      run(store.create(OTHER.id, shared.id).id, "other", "complete")
+      const waiting = store.create(OWNER.id, own.id)
+      store.startTurn(waiting.id, "私有问题", "wait")
+      store.setConversationStatus(waiting.id, "waiting_input")
+      const res = await f.get(ACTIVITY + "?ownerId=" + OTHER.id)
+      expect(res.statusCode).toBe(200)
+      expect(res.body).not.toContain("私有")
+      expect(res.json()).toEqual({
+        today: "2026-12-26",
+        days: [
+          { agentId: shared.id, date: "2026-12-25", complete: 1, failed: 0, interrupted: 0, elapsedMs: 2000, timed: 1, failedConversation: null },
+          { agentId: shared.id, date: "2026-12-26", complete: 0, failed: 1, interrupted: 1, elapsedMs: 0, timed: 0, failedConversation: branch.id },
+        ],
+        waiting: [{ agentId: own.id, conversationId: waiting.id }],
+      })
+      f.agents.set(shared.id, makeAgent(OTHER.id))
+      expect((await f.get(ACTIVITY)).json().days).toEqual([])
+      f.agents.set(shared.id, shared)
+      now += 29 * 86400
+      expect((await f.get(ACTIVITY)).json().days).toHaveLength(1)
+      now += 86400
+      expect((await f.get(ACTIVITY)).json().days).toEqual([])
+    } finally { await f.close() }
+  })
+
   it("经完整管理路由装配：只凭全局 Bearer 不能使用数字员工聊天，带 Cookie 会话才按该账号处理", async () => {
     const base = mkdtempSync(path.join(tmpdir(), "smbot-de-admin-"))
     dirs.push(base)
@@ -173,6 +219,7 @@ describe("数字员工路由：身份与归属", () => {
     try {
       const url = "/api/admin/digital-employee/agents"
       const bearer = { authorization: `Bearer ${TOKEN}` }
+      expect((await app.inject({ method: "GET", url: ACTIVITY, headers: bearer })).statusCode).toBe(403)
 
       // 只有全局 Bearer：不借用管理员身份，要求用个人账号登录。
       const bearerOnly = await app.inject({ method: "GET", url, headers: bearer })

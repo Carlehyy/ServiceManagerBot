@@ -388,6 +388,42 @@ export class DigitalEmployeeStore {
     return (this.db.prepare(LIST_CONVERSATIONS).all(ownerId) as Array<Record<string, unknown>>).map(conversationListRow)
   }
 
+  /** 近 30 个北京时间自然日，按发起时间归组。只取运行元数据，消息正文不出库。 */
+  activity(ownerId: number, visibleAgents: string[]) {
+    const now = this.now()
+    const midnight = Math.floor((now + 28800) / 86400) * 86400 - 28800
+    const today = new Date((midnight + 28800) * 1000).toISOString().slice(0, 10)
+    const ids = JSON.stringify(visibleAgents)
+    // startTurn 同一事务、同一时刻依次写入带 client_message_id 的问题与回复。
+    // branch 不复制 client_message_id，即使原会话已删除，也能剔除分支里的历史副本。
+    const days = this.db.prepare(`
+      WITH messages AS (
+        SELECT c.agent_id AS agentId, c.id AS cid, m.role, m.status, m.elapsed_ms, m.created_at,
+          date(m.created_at, 'unixepoch', '+8 hours') AS date,
+          lag(m.client_message_id) OVER (PARTITION BY c.id, m.created_at ORDER BY m.rowid) AS request
+        FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
+        WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
+          AND m.created_at BETWEEN ? AND ?
+      ), replies AS (
+        SELECT *, first_value(CASE WHEN status='failed' THEN cid END) OVER (
+          PARTITION BY agentId, date ORDER BY (status='failed') DESC, created_at DESC, cid
+        ) AS failedConversation
+        FROM messages WHERE role='assistant' AND request IS NOT NULL AND status IN ('complete','failed','interrupted')
+      )
+      SELECT agentId, date, sum(status='complete') AS complete, sum(status='failed') AS failed,
+        sum(status='interrupted') AS interrupted, failedConversation,
+        coalesce(sum(elapsed_ms) FILTER (WHERE status='complete'),0) AS elapsedMs,
+        count(elapsed_ms) FILTER (WHERE status='complete') AS timed
+      FROM replies GROUP BY agentId, date, failedConversation ORDER BY date, agentId
+    `).all(ownerId, ids, midnight - 29 * 86400, now)
+    const waiting = this.db.prepare(`
+      SELECT agent_id AS agentId, id AS conversationId FROM digital_employee_conversations
+      WHERE owner_id=? AND agent_id IN (SELECT value FROM json_each(?)) AND status='waiting_input'
+      ORDER BY updated_at DESC, id
+    `).all(ownerId, ids)
+    return { today, days, waiting }
+  }
+
   get(id: string, ownerId: number): EmployeeConversation | null {
     const row = this.db.prepare("SELECT parent_id, fork_id, cwd, settings_at, thought, context_used, context_size, manual_unread, pinned, archived, model, id, owner_id, agent_id, title, status, created_at, updated_at FROM digital_employee_conversations WHERE id=? AND owner_id=?")
       .get(id, ownerId) as Record<string, unknown> | undefined

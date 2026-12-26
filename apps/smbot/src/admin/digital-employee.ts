@@ -416,6 +416,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
   })
 
+  app.get("/api/admin/digital-employee/activity", async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return
+    const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
+    reply.header("Cache-Control", "no-store")
+    return store.activity(who.userId, visible.map(agent => agent.id))
+  })
+
   app.get("/api/admin/digital-employee/conversations", async (req, reply) => {
     const who = operator(req, reply)
     if (!who) return

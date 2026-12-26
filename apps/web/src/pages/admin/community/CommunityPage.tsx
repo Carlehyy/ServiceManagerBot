@@ -3,14 +3,14 @@ import { BookCheck, Flame } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
 import { cn } from '@/lib/utils'
-import { BestPracticesPanel } from './best-practices/BestPracticesPanel'
+import { BestPracticesPanel, PracticeActions, useBestPracticesRoute } from './best-practices/BestPracticesPanel'
 import { HotTopicsPanel } from './hot-topics/HotTopicsPanel'
 
 /**
  * 开放社区（/community）：页内标签切换热点话题与优秀实践。
  * 不配侧栏二级菜单，也不设页头：页面名已在顶栏面包屑里，页内只给读屏软件留一个一级标题。
  * 标签 id 同时是地址栏锚点（如 /community#best-practices）；优秀实践里还有页内子地址（如 #best-practices/mine），
- * 同样选中这个标签，由 BestPracticesPanel 自己解析。
+ * 同样选中这个标签，操作区和正文共用同一条子路由。
  * 热点话题展示动态列表，优秀实践是大家写帖子、看帖子的地方。
  * 意见反馈已改为账户菜单里的弹窗（见 components/FeedbackDialog.tsx），旧 #feedback 深链落到默认标签。
  */
@@ -42,6 +42,8 @@ export const TAB_PANEL_REVEAL = [
 
 export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
+  const practice = useBestPracticesRoute()
+  const directory = tab === 'best-practices' && ['list', 'mine', 'saved'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
   const [switched, setSwitched] = useState(false)
@@ -61,19 +63,23 @@ export function CommunityPage() {
     <Tabs
       value={tab}
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
-      className="gap-4"
+      className={cn('gap-4', tab === 'best-practices' && 'mx-auto w-full min-w-0 @container/community',
+        tab === 'best-practices' && (directory ? 'max-w-[74rem]' : 'max-w-[68rem]'))}
     >
-      <TabsList className="w-full sm:w-fit" aria-label="开放社区模块">
-        {COMMUNITY_TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
-          {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
-          <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
-        </TabsTrigger>)}
-      </TabsList>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <TabsList className={directory ? undefined : 'w-full sm:w-fit'} aria-label="开放社区模块">
+          {COMMUNITY_TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
+            {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
+            <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
+          </TabsTrigger>)}
+        </TabsList>
+        {directory && <PracticeActions view={practice.view} />}
+      </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
         <HotTopicsPanel />
       </TabsContent>
       <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
-        <BestPracticesPanel />
+        <BestPracticesPanel route={practice} />
       </TabsContent>
     </Tabs>
   </>

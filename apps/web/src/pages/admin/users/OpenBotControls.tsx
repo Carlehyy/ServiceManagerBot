@@ -1,3 +1,6 @@
+import { useDraftExit } from './DraftExit'
+import { Plug } from 'lucide-react'
+import { IconTile } from '@/components/reui/icon-tile'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -130,6 +133,8 @@ export function OpenBotFailure() {
 export function OpenBotHost({ host, online, locked }: { host: AcpHost; online: boolean; locked: boolean }) {
   const state = useContext(OpenBotContext)
   const [open, setOpen] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const exit = useDraftExit(() => { setDirty(false); setOpen(false) }, dirty)
   const connection = state?.catalog?.connections.find(item => item.hostId === host.id)
   if (state?.failure) return <OpenBotFailure />
   if (state && !state.catalog) return <Skeleton role="status" aria-label="正在读取 OpenBot 连接" className="h-7 w-full" />
@@ -154,38 +159,49 @@ export function OpenBotHost({ host, online, locked }: { host: AcpHost; online: b
       {connected && <Button size="sm" type="button" variant="ghost" disabled={disabled}
         onClick={() => void state.run({ op: 'sync', hostId: host.id })}>同步</Button>}
     </div>
-    <Dialog open={open} onOpenChange={value => { if (!busy) setOpen(value) }}>
-      <DialogContent showCloseButton={!busy}>
-        <DialogHeader>
-          <DialogTitle>连接 OpenBot</DialogTitle>
-          <DialogDescription className="wrap-anywhere">通过「{host.name}」上的 Daemon 访问该电脑的本地服务。连接后，Bot 会自动出现在「我的助手」，默认停用。</DialogDescription>
+    <Dialog open={open} onOpenChange={value => { if (!value && !busy) exit.requestClose() }}>
+      <DialogContent showCloseButton={!busy} className="flex flex-col overflow-hidden sm:max-w-lg">
+        <DialogHeader className="shrink-0">
+          <div className="flex items-center gap-3 pe-7 text-start">
+            <IconTile size="sm" variant="frame"><Plug /></IconTile>
+            <div className="min-w-0">
+              <DialogTitle>{connected ? '管理 OpenBot 连接' : '连接 OpenBot'}</DialogTitle>
+              <DialogDescription className="wrap-anywhere">{host.name} · 新同步的 Bot 默认停用</DialogDescription>
+            </div>
+          </div>
         </DialogHeader>
-        {error && <Alert variant="warning"><AlertTitle>连接异常</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-        <form id="openbot-connect" onSubmit={async event => {
-          event.preventDefault()
-          const form = new FormData(event.currentTarget)
-          if (await state.run({ op: 'connect', hostId: host.id, port: Number(form.get('port')),
-            organization: String(form.get('organization')).trim(), key: String(form.get('key')).trim() })) setOpen(false)
-        }}>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="openbot-port">本地端口<RequiredMark /></FieldLabel>
-              <Input id="openbot-port" name="port" type="number" required min={1024} max={65535} defaultValue={port || 3001} />
-              <FieldDescription>使用目标电脑上 127.0.0.1 的 OpenBot API 端口</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="openbot-org">组织<RequiredMark /></FieldLabel>
-              <Input id="openbot-org" name="organization" required maxLength={200} defaultValue={organization || 'default'} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="openbot-key">OpenBot API 密钥</FieldLabel>
-              <Input id="openbot-key" name="key" maxLength={4096} type="password" autoComplete="new-password" />
-              <FieldDescription>免登录模式可留空。使用安装令牌时，请在令牌前加 install: 前缀。请勿填写模型供应商的密钥。</FieldDescription>
-            </Field>
-          </FieldGroup>
-        </form>
+        {exit.confirmation}
+        <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 py-1">
+          {error && <Alert variant="warning"><AlertTitle>连接异常</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
+          <form id="openbot-connect" onChange={event => {
+            const values = new FormData(event.currentTarget)
+            setDirty(values.get('port') !== String(port || 3001) || values.get('organization') !== (organization || 'default') || !!values.get('key'))
+          }} onSubmit={async event => {
+            event.preventDefault()
+            const form = new FormData(event.currentTarget)
+            if (await state.run({ op: 'connect', hostId: host.id, port: Number(form.get('port')),
+              organization: String(form.get('organization')).trim(), key: String(form.get('key')).trim() })) { setDirty(false); setOpen(false) }
+          }}>
+            <FieldGroup className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="openbot-port">本地端口<RequiredMark /></FieldLabel>
+                <Input disabled={busy} id="openbot-port" name="port" type="number" required min={1024} max={65535} defaultValue={port || 3001} />
+                <FieldDescription>使用目标电脑上 127.0.0.1 的 OpenBot API 端口</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="openbot-org">组织<RequiredMark /></FieldLabel>
+                <Input disabled={busy} id="openbot-org" name="organization" required maxLength={200} defaultValue={organization || 'default'} />
+              </Field>
+              <Field className="sm:col-span-2">
+                <FieldLabel htmlFor="openbot-key">OpenBot API 密钥</FieldLabel>
+                <Input disabled={busy} id="openbot-key" name="key" maxLength={4096} type="password" autoComplete="new-password" />
+                <FieldDescription>免登录模式可留空。使用安装令牌时，请在令牌前加 install: 前缀。请勿填写模型供应商的密钥。</FieldDescription>
+              </Field>
+            </FieldGroup>
+          </form>
+        </div>
         <DialogFooter>
-          <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>取消</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={exit.requestClose}>取消</Button>
           <Button type="submit" form="openbot-connect" disabled={disabled}>{busy && <Spinner data-icon="inline-start" />}连接并同步</Button>
         </DialogFooter>
       </DialogContent>
@@ -203,7 +219,7 @@ export function OpenBotToggle({ bot }: { bot: OpenBotAssistant }) {
   const label = enabled ? '停用' : '启用'
   return <div className="inline-flex items-center gap-2">
     <Switch size="sm" checked={enabled} disabled={!state || !!state.pending} aria-label={label + '助手 ' + name} onCheckedChange={setTarget} />
-    <Badge variant={enabled ? 'outline' : 'destructive-light'}>{enabled ? '已启用' : '已停用'}</Badge>
+    <Badge variant={enabled ? 'success-light' : 'outline'}>{enabled ? '已启用' : '已停用'}</Badge>
     <AlertDialog open={target === !enabled} onOpenChange={open => { if (!open && !state?.pending) setTarget(undefined) }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>

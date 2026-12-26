@@ -86,8 +86,14 @@ describe('开放社区标签页', () => {
 
     const best = html('#best-practices')
     expect(best).toContain('正在加载帖子')
-    expect(best).toContain('写帖子')
-    expect(best).toContain('搜索标题或正文')
+    expect(best.match(/<h1\b/g)).toHaveLength(1)
+    expect(best).not.toContain('>优秀实践</h1>')
+    expect(best).toContain('aria-label="帖子范围"')
+    expect(best).toContain('href="#best-practices/saved"')
+    expect(best).toContain('href="#best-practices/mine"')
+    expect(best).toContain('href="#best-practices/new"')
+    expect(best).toContain('分享案例')
+    expect(best).toContain('搜索案例、作者或附件')
     expect(best).not.toContain('正在建设中')
     expect(best).not.toContain('data-slot="empty"')
     expect(best).toMatch(/data-state="active" id="[^"]*-trigger-best-practices" data-slot="tabs-trigger"/)
@@ -105,20 +111,26 @@ describe('开放社区标签页', () => {
     const selected = /data-state="active" id="[^"]*-trigger-best-practices" data-slot="tabs-trigger"/
     const mine = html('#best-practices/mine')
     expect(mine).toMatch(selected)
-    expect(mine).toContain('data-slot="frame-panel-title">我的帖子<')
+    expect(mine).toContain('data-slot="frame-panel-title">我的创作<')
+    expect(mine).toContain('href="#best-practices"')
+    const saved = html('#best-practices/saved')
+    expect(saved).toContain('data-slot="frame-panel-title">我的收藏<')
+    expect(saved).toContain('href="#best-practices/mine"')
 
     const reader = html(`#best-practices/post/${POST}`)
     expect(reader).toMatch(selected)
+    expect(reader).not.toContain('aria-label="帖子范围"')
     expect(reader).toContain('正在加载帖子')
     expect(reader).toContain('返回列表')
 
     const editor = html(`#best-practices/post/${POST}/edit`)
     expect(editor).toMatch(selected)
+    expect(editor).not.toContain('aria-label="帖子范围"')
     expect(editor).toContain('正在加载帖子')
 
     // 写错了的地址（不是帖子 ID、不认识的子路径）落到帖子列表，不是空白页。
-    expect(html('#best-practices/post/not-an-id')).toContain('写帖子')
-    expect(html('#best-practices/nonsense')).toContain('写帖子')
+    expect(html('#best-practices/post/not-an-id')).toContain('分享案例')
+    expect(html('#best-practices/nonsense')).toContain('分享案例')
   })
 
   it('锚点为空或不是登记过的标签时回落到热点话题', () => {

@@ -197,3 +197,21 @@ describe('发布前的本地检查', () => {
     expect(postPublishProblem('标题', media('audio', 'mp3'))).toBeNull()
   })
 })
+
+it('只添加或移除附件也会保存，正在保存时再改封面沿用最新版本', async () => {
+  const {current,create,save,flow}=setup()
+  const extras={ topic:'其他', summary:'', weekly:false, cover:null, attachments:[{id:ID,name:'清单.csv',size:18}] }
+  Object.assign(current,{extras})
+  const wait=deferred<PostDetailView>()
+  create.mockReturnValueOnce(wait.promise)
+  save.mockResolvedValueOnce(detailOf(ID,2))
+  const first=flow.run()
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({extras}))
+  const updated={...extras,attachments:[],cover:0}
+  Object.assign(current,{extras:updated})
+  void flow.run()
+  wait.resolve(detailOf(ID,1))
+  await first
+  expect(save).toHaveBeenCalledWith(ID,expect.objectContaining({extras:updated,revision:1}))
+  expect(flow.dirty()).toBe(false)
+})

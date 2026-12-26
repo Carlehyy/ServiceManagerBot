@@ -1,6 +1,10 @@
 import { AvatarField, saveAvatar, type AvatarDraft } from '../digital-employee/EmployeeAvatar'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react'
+import { useDraftExit } from './DraftExit'
+import { IconTile } from '@/components/reui/icon-tile'
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { ChevronDown, KeyRound, Monitor, Settings2, Users, CheckCircle2, Ellipsis, Pencil, Plug, Plus, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -12,14 +16,16 @@ import {
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
 import { errorText } from './policyView'
+import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
@@ -78,6 +84,18 @@ export function AcpWorkspaceProvider({ workspace, disabled, onChange, children }
   const saveSharing: WorkspaceContext['saveSharing'] = (agentId, shared) =>
     execute(() => putAssistantSharing(workspace, agentId, shared))
   return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, saveSharing, reload: onChange }}>{children}</Context.Provider>
+}
+
+export function PairFirstComputer() {
+  const ctx = useContext(Context)
+  const [open, setOpen] = useState(false)
+  if (!ctx) return null
+  return <>
+    <Button type="button" size="sm" disabled={ctx.locked} onClick={() => setOpen(true)}>
+      <Plus data-icon="inline-start" />添加电脑
+    </Button>
+    {open && <AcpPairingDialog daemon={ctx.workspace.daemon} onClose={() => setOpen(false)} onPaired={ctx.reload} />}
+  </>
 }
 
 export function ComputersTab({ onCreated }: { onCreated: () => void }) {
@@ -150,7 +168,8 @@ function AssistantModelSelect({ profile, workspace, changed, saving, value, onCh
 }
 
 /** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
-export function ConfigureDialog({ agent, profile, ctx, close, contact }: {
+export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFocusTo }: {
+  returnFocusTo?: () => HTMLElement | null
   contact?: import('../digital-employee/digitalEmployeeApi').DigitalEmployeeAgent
   agent: { id: string; name: string }
   profile: AcpProfile
@@ -165,6 +184,10 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact }: {
   const akInput = useRef<HTMLInputElement>(null)
   const skInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
+  const [identityOpen, setIdentityOpen] = useState(false)
+  const original = profileFormFrom(profile)
+  const dirty = Boolean(avatar || ak || sk || (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== original[key]))
+  const exit = useDraftExit(close, dirty)
   const availableHosts = hostsForAssistant(workspace.hosts, profile)
   const selectedNode = acpNodeState(workspace.nodes, form.hostId)
   const os = availableHosts.find(item => item.id === form.hostId)?.os ?? 'windows'
@@ -187,7 +210,8 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact }: {
     if (credentialsError) {
       setError('')
       const missingInput = ak.trim() ? skInput : akInput
-      missingInput.current?.focus()
+      setIdentityOpen(true)
+      requestAnimationFrame(() => missingInput.current?.focus())
       return
     }
     const next = sanitizeProfile(form)
@@ -206,92 +230,111 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact }: {
       setSk('')
     }
   }
-  return <Dialog open onOpenChange={open => { if (!open && !saving) close() }}>
-    <DialogContent showCloseButton={!saving} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(44rem,calc(100%-2rem))]">
-      <DialogHeader className="shrink-0"><DialogTitle>助手配置</DialogTitle>
-        <DialogDescription className="wrap-anywhere">ID · {agent.id}　一个助手绑定一台电脑和一个 Agent，保存后立即生效。</DialogDescription>
+  return <Dialog open onOpenChange={open => { if (!open && !saving) exit.requestClose() }}>
+    <DialogContent returnFocusTo={returnFocusTo} showCloseButton={!saving} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[min(44rem,calc(100%-2rem))]">
+      <DialogHeader className="shrink-0">
+        <div className="flex items-center gap-3 pe-7">
+          <IconTile variant="frame" size="sm"><Settings2 /></IconTile>
+          <div className="min-w-0 text-start">
+            <DialogTitle className="wrap-anywhere">助手配置 · {agent.name}</DialogTitle>
+            <DialogDescription className="truncate" title={agent.id}>{agent.id}</DialogDescription>
+          </div>
+        </div>
       </DialogHeader>
       <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
         {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
         <FieldGroup className="-my-1 min-h-0 flex-1 gap-5 overflow-y-auto py-1 overscroll-contain">
-          <FieldSet>
-            <FieldLegend>基本信息</FieldLegend>
+          <div className="flex flex-col gap-3">
             {contact && <AvatarField value={avatar} change={setAvatar} agent={contact} disabled={saving} />}
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
               <Input id="assistant-name" maxLength={ACP_NAME_MAX} disabled={saving} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
             </Field>
-          </FieldSet>
-          <FieldSet>
-            <FieldLegend>运行环境</FieldLegend>
-            <FieldGroup>
-              <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
-                  <Select value={form.hostId} disabled={saving} onValueChange={changeHost}>
-                    <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择电脑" /></SelectTrigger>
-                    <SelectContent position="popper"><SelectGroup>
-                      {availableHosts.map(host => {
-                        const status = acpNodeStatus(acpNodeState(workspace.nodes, host.id))
-                        return <SelectItem key={host.id} value={host.id}>
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className="truncate">{host.name}</span>
-                            <Badge variant={status.variant}>{status.label}</Badge>
-                          </span>
-                        </SelectItem>
-                      })}
-                    </SelectGroup></SelectContent>
-                  </Select>
-                  <FieldDescription>仅显示与助手归属相同的电脑，改绑不会转移所有权。</FieldDescription>
-                  {!availableHosts.length && <FieldDescription>该归属账号没有可用电脑，请先添加电脑。</FieldDescription>}
-                  {form.hostId && <HostConnectionHint node={selectedNode} />}
+          </div>
+          <Frame spacing="sm">
+            <FrameHeader><FrameTitle className="flex items-center gap-2"><Monitor aria-hidden className="size-4" />运行环境</FrameTitle></FrameHeader>
+            <FramePanel>
+              <FieldGroup className="gap-4">
+                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+                  <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
+                    <Select value={form.hostId} disabled={saving} onValueChange={changeHost}>
+                      <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择电脑" /></SelectTrigger>
+                      <SelectContent position="popper"><SelectGroup>
+                        {availableHosts.map(host => {
+                          const status = acpNodeStatus(acpNodeState(workspace.nodes, host.id))
+                          return <SelectItem key={host.id} value={host.id}>
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="truncate">{host.name}</span>
+                              <Badge variant={status.variant}>{status.label}</Badge>
+                            </span>
+                          </SelectItem>
+                        })}
+                      </SelectGroup></SelectContent>
+                    </Select>
+                    {form.hostId !== profile.hostId && <FieldDescription>改绑不改变归属，请重新选择工作目录和模型。</FieldDescription>}
+                    {!availableHosts.length && <FieldDescription>该归属账号没有可用电脑，请先添加电脑。</FieldDescription>}
+                    {form.hostId && <HostConnectionHint node={selectedNode} />}
+                  </Field>
+                  <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
+                    <Select value={form.preset} disabled={saving} onValueChange={preset => { setForm({ ...form, preset, model: '' }); setError('') }}>
+                      <SelectTrigger id="assistant-preset" className="w-full"><SelectValue placeholder="选择 Agent" /></SelectTrigger>
+                      <SelectContent position="popper"><SelectGroup>{options.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+                <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
+                  <AcpCwdInput posix={os !== 'windows'} id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
+                    className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
+                    aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
+                    onChange={value => setForm({ ...form, cwd: value })} />
+                  <FieldDescription id="assistant-cwd-description">{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
+                  {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
                 </Field>
-                <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
-                  <Select value={form.preset} disabled={saving} onValueChange={preset => { setForm({ ...form, preset, model: '' }); setError('') }}>
-                    <SelectTrigger id="assistant-preset" className="w-full"><SelectValue placeholder="选择 Agent" /></SelectTrigger>
-                    <SelectContent position="popper"><SelectGroup>{options.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
-                  </Select>
-                </Field>
-              </div>
-              <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
-                <AcpCwdInput posix={os !== 'windows'} id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
-                  className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
-                  aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
-                  onChange={value => setForm({ ...form, cwd: value })} />
-                <FieldDescription id="assistant-cwd-description">{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
-                {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
-              </Field>
-              <AssistantModelSelect profile={profile} workspace={workspace} saving={saving}
-                changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
-                value={form.model} onChange={model => setForm({ ...form, model })} />
-            </FieldGroup>
-          </FieldSet>
-          <FieldSet>
-            <FieldLegend className="flex items-center gap-2">WeLink 身份
+                <AssistantModelSelect profile={profile} workspace={workspace} saving={saving}
+                  changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
+                  value={form.model} onChange={model => setForm({ ...form, model })} />
+              </FieldGroup>
+            </FramePanel>
+          </Frame>
+          <Collapsible open={identityOpen || credentialsUnavailable} onOpenChange={setIdentityOpen}>
+            <div className="flex flex-wrap items-center gap-2">
+              <KeyRound aria-hidden className="size-4 text-muted-foreground" />
+              <span className="font-medium">WeLink 身份</span>
               <Badge variant={credentialsUnavailable ? 'warning-light' : profile.welinkConfigured ? 'success-light' : 'outline'}>{credentialsUnavailable ? '状态不可读' : profile.welinkConfigured ? '已配置' : '未配置'}</Badge>
-            </FieldLegend>
-            {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
-              <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
-            <FieldGroup>
-              <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
-                  <Input ref={akInput} id="assistant-welink-ak" type="password" autoComplete="off" spellCheck={false} disabled={saving || credentialsUnavailable} value={ak}
-                    aria-invalid={Boolean(sk.trim() && !ak.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-                    onChange={event => setAk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 AK' : '输入 AK'} />
-                </Field>
-                <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(ak.trim() && !sk.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-sk">Secret Key</FieldLabel>
-                  <Input ref={skInput} id="assistant-welink-sk" type="password" autoComplete="new-password" spellCheck={false} disabled={saving || credentialsUnavailable} value={sk}
-                    aria-invalid={Boolean(ak.trim() && !sk.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-                    onChange={event => setSk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 SK' : '输入 SK'} />
-                </Field>
-              </div>
-              <FieldDescription id="assistant-welink-description">凭据不会回显。两项都留空则不修改；更换时必须同时填写，并与上述配置一次性保存。</FieldDescription>
-              {credentialsError && <FieldError id="assistant-welink-error">{credentialsError}</FieldError>}
-            </FieldGroup>
-          </FieldSet>
-          {error && <FieldError>{error}</FieldError>}
+              {!credentialsUnavailable && <CollapsibleTrigger asChild>
+                <Button type="button" size="sm" variant="ghost" className="ml-auto">
+                  {identityOpen ? '收起' : ak || sk ? '继续填写' : profile.welinkConfigured ? '更换凭据' : '填写凭据'}<ChevronDown data-icon="inline-end" />
+                </Button>
+              </CollapsibleTrigger>}
+            </div>
+            <CollapsibleContent><div className="flex flex-col gap-3 pt-3">
+              {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
+                <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
+              <FieldGroup>
+                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+                  <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
+                    <Input ref={akInput} id="assistant-welink-ak" type="password" autoComplete="off" spellCheck={false} disabled={saving || credentialsUnavailable} value={ak}
+                      aria-invalid={Boolean(sk.trim() && !ak.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
+                      onChange={event => setAk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 AK' : '输入 AK'} />
+                  </Field>
+                  <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(ak.trim() && !sk.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-sk">Secret Key</FieldLabel>
+                    <Input ref={skInput} id="assistant-welink-sk" type="password" autoComplete="new-password" spellCheck={false} disabled={saving || credentialsUnavailable} value={sk}
+                      aria-invalid={Boolean(ak.trim() && !sk.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
+                      onChange={event => setSk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 SK' : '输入 SK'} />
+                  </Field>
+                </div>
+                <FieldDescription id="assistant-welink-description">凭据不会回显。两项都留空则不修改；更换时必须同时填写，并与上述配置一次性保存。</FieldDescription>
+                {credentialsError && <FieldError id="assistant-welink-error">{credentialsError}</FieldError>}
+              </FieldGroup>
+            </div></CollapsibleContent>
+          </Collapsible>
         </FieldGroup>
-        <DialogFooter><Button type="button" variant="ghost" disabled={saving} onClick={close}>取消</Button>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
+          {dirty && <div className="mr-auto flex items-center"><Badge variant="warning-light">尚未保存</Badge></div>}
+          <Button type="button" variant="ghost" disabled={saving} onClick={exit.requestClose}>取消</Button>
           <Button type="submit" disabled={locked}>{saving && <Spinner data-icon="inline-start" />}{saving ? '保存中…' : '保存配置'}</Button></DialogFooter>
       </form>
+      {exit.confirmation}
     </DialogContent>
   </Dialog>
 }
@@ -305,7 +348,7 @@ export function AcpEnableControl({ agentId, readOnly = false, initialEnabled, on
   const agent = workspace.agents.find(item => item.id === agentId)
   const name = agent?.name ?? agentId
   const offline = workspace.sharedProfiles?.find(item => item.id === agentId)?.offline ?? workspace.offlineAgentIds.includes(agentId)
-  if (readOnly) return <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge>
+  if (readOnly) return <Badge variant={offline ? 'outline' : 'success-light'}>{offline ? '已停用' : '已启用'}</Badge>
   const close = () => {
     if (saving) return
     setPendingEnabled(null)
@@ -326,7 +369,7 @@ export function AcpEnableControl({ agentId, readOnly = false, initialEnabled, on
   }
   return <div className="inline-flex items-center justify-center gap-2">
     {!onDismiss && <><Switch size="sm" checked={!offline} disabled={locked} aria-label={`${offline ? '启用' : '停用'}助手 ${name}`} onCheckedChange={enabled => { setPendingEnabled(enabled); setNotice('') }} />
-    <Badge variant={offline ? 'destructive-light' : 'outline'}>{offline ? '已停用' : '已启用'}</Badge></>}
+    <Badge variant={offline ? 'outline' : 'success-light'}>{offline ? '已停用' : '已启用'}</Badge></>}
     <AlertDialog open={pendingEnabled !== null} onOpenChange={open => { if (!open) close() }}>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
@@ -346,6 +389,12 @@ export function AcpEnableControl({ agentId, readOnly = false, initialEnabled, on
       </AlertDialogContent>
     </AlertDialog>
   </div>
+}
+
+export function sharingImpact(enable: boolean) {
+  return enable
+    ? '全体成员可以在「数字员工」里和这个助手对话。助手仍运行在你的电脑上，使用你的 Agent 登录，需要授权的操作一律自动拒绝。'
+    : '其他成员将不能再通过共享使用这个助手，你仍可继续使用。'
 }
 
 export function AcpShareControl({ agentId }: { agentId: string }) {
@@ -370,17 +419,24 @@ export function AcpShareControl({ agentId }: { agentId: string }) {
   return <div className="inline-flex flex-col items-center gap-1">
     <div className="inline-flex items-center justify-center gap-2">
       <Switch size="sm" checked={profile.shared === true} disabled={locked} aria-label={`${profile.shared ? '关闭' : '开启'}共享 ${profile.name}`} onCheckedChange={checked => { setPending(checked); setNotice('') }} />
-      <Badge variant={profile.shared ? 'info-light' : 'outline'}>{profile.shared ? '已共享' : '未共享'}</Badge>
+      <Badge variant={profile.shared ? 'info-light' : 'outline'}>{profile.shared ? '我共享的' : '未共享'}</Badge>
     </div>
-    {pending !== null && <div role="group" aria-label={`确认共享 ${profile.name}`} className="flex flex-wrap items-center justify-center gap-1">
-      <Button type="button" size="sm" disabled={locked} onClick={() => void confirm()}>{saving ? '保存中…' : '确认'}</Button>
-      <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setPending(null)}>取消</Button>
-    </div>}
-    {/* 开启共享等于允许别人驱动这台电脑上的助手：确认前把后果说清楚。 */}
-    {pending === true && <span className="max-w-72 text-center text-xs text-muted-foreground">
-      开启后，全体成员可以在「数字员工」里和这个助手对话。助手仍运行在你的电脑上、使用你的 Agent 登录；需要授权的操作照旧一律自动拒绝。
-    </span>}
-    {notice && <span className="text-xs text-muted-foreground">{notice}</span>}
+    <AlertDialog open={pending !== null} onOpenChange={open => { if (!open && !saving) setPending(null) }}>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogMedia><Users /></AlertDialogMedia>
+          <AlertDialogTitle className="wrap-anywhere">{pending ? '共享' : '停止共享'}「{profile.name}」？</AlertDialogTitle>
+          <AlertDialogDescription>{sharingImpact(pending === true)}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {notice && <Alert variant="warning"><AlertDescription>{notice}</AlertDescription></Alert>}
+        <AlertDialogFooter>
+          <AlertDialogCancel variant="ghost" disabled={saving}>取消</AlertDialogCancel>
+          <AlertDialogAction disabled={locked} onClick={event => { event.preventDefault(); void confirm() }}>
+            {saving && <Spinner data-icon="inline-start" />}{pending ? '确认共享' : '停止共享'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 }
 
@@ -396,7 +452,7 @@ export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   </>
 }
 
-export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismiss?: () => void }) {
+export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string; onDismiss?: () => void; labeled?: boolean }) {
   const ctx = useContext(Context)
   const [dialog, setDialog] = useState<'config' | 'delete' | null>(onDismiss ? 'delete' : null)
   const [testOpen, setTestOpen] = useState(false)
@@ -404,6 +460,8 @@ export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismi
   const [outcome, setOutcome] = useState<AcpTestOutcome>()
   const [message, setMessage] = useState('')
   const testSequence = useRef(0)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const returnFocusTo = () => trigger.current
   useEffect(() => () => { testSequence.current++ }, [])
   if (!ctx) return null
   const { workspace, locked, save, saving } = ctx
@@ -437,30 +495,40 @@ export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismi
     } else if (result === 'conflict') setMessage('工作区已刷新，请核对后重新确认删除。')
   }
   return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
-    {!onDismiss && <>
-    {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>配置</Button>}
-    {!readOnlyShared && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>
-      {testing ? '测试中…' : '测试连接'}
+    {labeled && profile && !readOnlyShared && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => setDialog('config')}>
+      <Pencil data-icon="inline-start" />配置
     </Button>}
-    {readOnlyShared && <Badge variant="info-light">共享只读</Badge>}
-    {profile && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}>删除</Button>}
-    </>}
-    {profile && dialog === 'config' && <ConfigureDialog agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
+    {!onDismiss && !readOnlyShared && (profile ? <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button ref={trigger} type="button" size={labeled ? 'sm' : 'icon-sm'} variant={labeled ? 'outline' : 'ghost'}
+          disabled={locked} title="管理助手" aria-label={`管理 ${name}`}>{labeled && '更多'}<Ellipsis /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {!labeled && <DropdownMenuItem onSelect={() => setDialog('config')}><Pencil />配置</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={() => void connect()}><Plug />测试连接</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onSelect={() => { setMessage(''); setDialog('delete') }}><Trash2 />删除</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu> : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>测试连接</Button>)}
+    {profile && dialog === 'config' && <ConfigureDialog returnFocusTo={returnFocusTo} agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
-      <DialogContent className="sm:max-w-[min(34rem,calc(100%-2rem))]">
-        <DialogHeader><DialogTitle>测试「{name}」连接</DialogTitle>
-          <DialogDescription>测试会实际建立 ACP 会话，不发送任务。结果仅在此窗口展示，不修改列表状态。</DialogDescription>
+      <DialogContent returnFocusTo={returnFocusTo} className="sm:max-w-[min(34rem,calc(100%-2rem))]">
+        <DialogHeader><DialogTitle className="wrap-anywhere">测试「{name}」连接</DialogTitle>
+          <DialogDescription>建立 ACP 会话并读取模型，不发送任务，也不改变启用状态。</DialogDescription>
         </DialogHeader>
         {testing && <div role="status" className="flex min-h-24 items-center justify-center gap-2 text-muted-foreground"><Spinner />正在建立连接并读取模型…</div>}
         {!testing && outcome?.ok && <Alert variant="success"><CheckCircle2 /><AlertTitle>{testOutcomeText(outcome.models)}</AlertTitle>
           <AlertDescription>{outcome.models.length > 0 ? <p className="font-mono text-xs leading-5 wrap-anywhere">{testModelsText(outcome.models)}</p> : '可继续使用默认模型，或稍后重新测试。'}</AlertDescription></Alert>}
         {!testing && outcome && !outcome.ok && <Alert variant="destructive"><XCircle /><AlertTitle>连接失败</AlertTitle>
           <AlertDescription className="wrap-anywhere">{outcome.error}</AlertDescription></Alert>}
-        <DialogFooter><TestConnectionActions testing={testing} outcome={outcome} onClose={closeTest} onRetry={() => void connect()} /></DialogFooter>
+        <DialogFooter>
+          {!testing && outcome && !outcome.ok && profile && !readOnlyShared &&
+            <Button type="button" variant="outline" disabled={locked} onClick={() => { closeTest(); setDialog('config') }}>检查配置</Button>}
+          <TestConnectionActions testing={testing} outcome={outcome} onClose={closeTest} onRetry={() => void connect()} /></DialogFooter>
       </DialogContent>
     </Dialog>
     <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) { setDialog(null); onDismiss?.() } }}>
-      <AlertDialogContent size="sm">
+      <AlertDialogContent returnFocusTo={returnFocusTo} size="sm">
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
           <AlertDialogTitle>删除助手</AlertDialogTitle>

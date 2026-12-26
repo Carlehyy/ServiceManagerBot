@@ -18,6 +18,7 @@ const TAB_PREFIX = `${BEST_PRACTICES_TAB}/`
 export type BestPracticesRoute =
   | { view: 'list' }
   | { view: 'mine' }
+  | { view: 'saved' | 'weekly' }
   | { view: 'new' }
   | { view: 'post', id: string }
   | { view: 'edit', id: string }
@@ -29,6 +30,7 @@ export function parseBestPracticesRoute(hash: string): BestPracticesRoute | null
   if (!value.startsWith(TAB_PREFIX)) return null
   const rest = value.slice(TAB_PREFIX.length)
   if (rest === '') return { view: 'list' }
+  if (rest === 'saved' || rest === 'weekly') return { view: rest }
   if (rest === 'mine') return { view: 'mine' }
   if (rest === 'new') return { view: 'new' }
   const parts = rest.split('/')
@@ -41,6 +43,7 @@ export function parseBestPracticesRoute(hash: string): BestPracticesRoute | null
 export function bestPracticesHash(route: BestPracticesRoute): string {
   switch (route.view) {
     case 'list': return `#${BEST_PRACTICES_TAB}`
+    case 'weekly': case 'saved': return '#' + TAB_PREFIX + route.view
     case 'mine': return `#${TAB_PREFIX}mine`
     case 'new': return `#${TAB_PREFIX}new`
     case 'post': return `#${TAB_PREFIX}post/${route.id}`

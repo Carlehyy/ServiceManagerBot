@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { z } from "zod"
 import { ProjectError, projectName, taskInput, taskPlan, type Projects } from "../admin/projects.js"
-import type { Project, ProjectWorkspace } from "../admin/project-contract.js"
+import { editable, projectDay, summarize, type Project, type ProjectWorkspace } from "../admin/project-contract.js"
 import { estimate } from "./context.js"
 
 const id = z.uuid()
@@ -17,6 +17,8 @@ const projectFields = { projectId: id, revision }
 const taskFields = { taskId: id, revision }
 const changes = taskInput.partial().extend(taskFields)
 const planTask = taskInput.extend({
+  start: taskInput.shape.start.default(""),
+  due: taskInput.shape.due.default(""),
   assignee: taskInput.shape.assignee.optional(),
   priority: taskInput.shape.priority.optional(),
   description: taskInput.shape.description.max(400).optional(),
@@ -42,6 +44,8 @@ const inputs = {
   create_tasks: z.strictObject({ projectId: id, projectRevision: revision, tasks }),
   update_project: z.strictObject({ ...projectFields, name: projectName }),
   create_task: taskInput.extend({
+    start: taskInput.shape.start.default(""),
+    due: taskInput.shape.due.default(""),
     projectId: id,
     projectRevision: revision,
     assignee: taskInput.shape.assignee.optional(),
@@ -56,7 +60,7 @@ const descriptions: Record<Name, string> = {
   list_projects: "列出当前成员可见项目、本人身份、项目版本、进度与逾期统计。可按名称 q、是否自己创建 owned 筛选。",
   get_project: "查询项目的负责人、进度、任务数与排期摘要。任务明细请用 list_tasks。",
   list_tasks:
-    "按截止日期升序列出任务与版本。mine=true 查本人，open 指未完成，overdue 指已逾期未完成。dueFrom 和 dueTo 包含当天。q 搜索标题与说明。",
+    "默认查询可推进项目，传 projectId 可查历史项目。按截止日期升序列出任务与版本。mine=true 查本人，open 指未完成，overdue 指已逾期未完成。dueFrom 和 dueTo 包含当天。q 搜索标题与说明。",
   get_task: "查询可见任务详情、说明、负责人、进度、日期和版本。",
   search_project_members: "按姓名或账号搜索可分派的普通成员，不含本人。重名需向用户澄清，不猜测账号。",
   create_project: "创建本人项目，可附 tasks 一起排期，返回预览 ID 和版本。负责人默认本人。",
@@ -79,7 +83,7 @@ export const projectToolTokens = estimate(
   ),
 )
 
-export const projectToday = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date())
+export const projectToday = () => projectDay()
 
 function findProject(space: ProjectWorkspace, projectId: string) {
   const project = space.projects.find((p) => p.id === projectId)
@@ -95,18 +99,18 @@ function findTask(space: ProjectWorkspace, taskId: string) {
   throw new ProjectError(404, "项目或任务不存在，或无权访问")
 }
 
-function summary({ id, tasks, ...project }: Project, today: string) {
-  const completed = tasks.filter((t) => t.progress === 100).length
-  const open = tasks.filter((t) => t.progress < 100)
+function summary({ id, tasks, name, phase, owned, revision, owner, target }: Project, today: string) {
+  const leaves = tasks.filter((t) => !t.group && !t.cancelled)
   return {
-    ...project,
+    name,
+    phase,
+    owned,
+    revision,
+    owner,
+    target,
     projectId: id,
-    total: tasks.length,
-    completed,
-    overdue: open.filter((t) => t.due < today).length,
-    mineOpen: open.filter((t) => t.mine).length,
-    nextDue: open.map((t) => t.due).sort()[0] ?? null,
-    averageProgress: tasks.length ? Math.round(tasks.reduce((n, t) => n + t.progress, 0) / tasks.length) : null,
+    ...summarize(leaves, today),
+    averageProgress: leaves.length ? Math.round(leaves.reduce((n, t) => n + t.progress, 0) / leaves.length) : null,
   }
 }
 
@@ -143,10 +147,11 @@ function readProject(store: Projects, name: Name, args: unknown) {
   }
   const f = inputs.list_tasks.parse(args)
   if (f.dueFrom && f.dueTo && f.dueFrom > f.dueTo) throw new ProjectError(400, "请检查截止日期范围")
-  const projects = f.projectId ? [findProject(space, f.projectId)] : space.projects
+  const projects = f.projectId ? [findProject(space, f.projectId)] : space.projects.filter(editable)
   const rows = projects
     .flatMap((p) =>
       p.tasks
+        .filter((t) => !t.cancelled && !t.group)
         .filter(
           (t) =>
             (f.mine === undefined || t.mine === f.mine) &&
@@ -154,32 +159,54 @@ function readProject(store: Projects, name: Name, args: unknown) {
             (!f.q || (t.title + " " + t.description).toLowerCase().includes(f.q.toLowerCase())) &&
             (!f.priority || t.priority === f.priority) &&
             (!f.dueFrom || t.due >= f.dueFrom) &&
-            (!f.dueTo || t.due <= f.dueTo) &&
+            (!f.dueTo || (t.due && t.due <= f.dueTo)) &&
             (!f.status ||
               {
                 open: t.progress < 100,
-                overdue: t.progress < 100 && t.due < today,
+                overdue: t.progress < 100 && !!t.due && t.due < today,
                 completed: t.progress === 100,
-                not_started: t.progress === 0,
-                in_progress: t.progress > 0 && t.progress < 100,
+                not_started: !t.ongoing && t.progress === 0,
+                in_progress: t.ongoing && t.progress < 100,
               }[f.status]),
         )
-        .map(({ id, title, assignee, mine, start, due, progress, priority, revision }) => ({
-          projectId: p.id,
-          project: p.name,
-          owned: p.owned,
-          taskId: id,
-          title,
-          assignee,
-          mine,
-          start,
-          due,
-          progress,
-          priority,
-          revision,
-        })),
+        .map(
+          ({
+            id,
+            title,
+            assignee,
+            mine,
+            start,
+            due,
+            progress,
+            priority,
+            revision,
+            milestone,
+            originalDue,
+            blockedAt,
+            parent,
+            ongoing,
+          }) => ({
+            projectId: p.id,
+            project: p.name,
+            owned: p.owned,
+            taskId: id,
+            title,
+            assignee,
+            mine,
+            start,
+            due,
+            progress,
+            priority,
+            milestone,
+            originalDue,
+            blockedAt,
+            parent,
+            ongoing,
+            revision,
+          }),
+        ),
     )
-    .sort((a, b) => a.due.localeCompare(b.due) || a.taskId.localeCompare(b.taskId))
+    .sort((a, b) => (a.due || "~").localeCompare(b.due || "~") || a.taskId.localeCompare(b.taskId))
   return { today, ...paginate(rows, f) }
 }
 
@@ -214,7 +241,8 @@ function savePlan(store: Projects, plan: TaskPlan, legacy = false): ProjectResul
   const name = "name" in target ? target.name : existing!.name
   const grant = items.some(
     ({ task }) =>
-      task.assignee !== space.me.username && !existing?.tasks.some((t) => t.assignee.username === task.assignee),
+      task.assignee !== space.me.username &&
+      !existing?.tasks.some((t) => !t.group && !t.cancelled && t.assignee.username === task.assignee),
   )
   const pending = !legacy
   const lines = items.map(({ task, recipientName }, i) => {
@@ -227,9 +255,7 @@ function savePlan(store: Projects, plan: TaskPlan, legacy = false): ProjectResul
       " · " +
       who +
       " · " +
-      task.start +
-      " 至 " +
-      task.due +
+      ([task.start, task.due].filter(Boolean).join(" 至 ") || "待排期") +
       " · " +
       priorities[task.priority] +
       (pending && task.description ? "\n说明：" + task.description : "")
@@ -246,7 +272,7 @@ function savePlan(store: Projects, plan: TaskPlan, legacy = false): ProjectResul
   if (pending)
     return {
       binding: JSON.stringify(items.map((x) => x.recipientId)),
-      text: text + (grant ? "\n分派后，新成员将能查看项目中的全部任务。" : ""),
+      text: text + (grant ? "\n分派后，新成员将能查看项目中的全部任务、动态和共享资料。" : ""),
       ...store.createPlan(plan, true),
     }
   return { text, ...store.createPlan(plan, true) }
@@ -260,8 +286,10 @@ function applyAssignment(store: Projects, plan: Assignment | TaskPlan, legacy = 
   if (!p.owned || p.revision !== projectRevision || recipient.id !== recipientId || recipient.name !== recipientName)
     throw new ProjectError(409, "项目或成员已变化，请重新查询")
   const priority = priorities[task.priority]
-  const detail = `「${p.name}」的任务「${task.title}」，负责人 ${recipientName}（${task.assignee}），${task.start} 至 ${task.due}`
-  const newMember = task.assignee !== p.owner.username && !p.tasks.some((t) => t.assignee.username === task.assignee)
+  const detail = `「${p.name}」的任务「${task.title}」，负责人 ${recipientName}（${task.assignee}），${[task.start, task.due].filter(Boolean).join(" 至 ") || "待排期"}`
+  const newMember =
+    task.assignee !== p.owner.username &&
+    !p.tasks.some((t) => !t.group && !t.cancelled && t.assignee.username === task.assignee)
   const expected = { projectId, projectRevision, recipientId, allowNewMember: true }
   const saved = taskId
     ? store.saveTask("PUT", taskId, { ...task, revision: taskRevision }, expected)
@@ -275,7 +303,7 @@ function applyAssignment(store: Projects, plan: Assignment | TaskPlan, legacy = 
     text:
       text +
       (!legacy && task.description ? "\n说明：" + task.description : "") +
-      (!legacy && newMember ? "\n分派后，该成员将能查看项目中的全部任务。" : ""),
+      (!legacy && newMember ? "\n分派后，该成员将能查看项目中的全部任务、动态和共享资料。" : ""),
   }
 }
 
@@ -312,12 +340,20 @@ function modify(store: Projects, name: Name, args: unknown): ProjectResult {
     const { taskId, ...input } = inputs.update_task_progress.parse(args)
     const { project, task } = findTask(space, taskId)
     if (task.revision !== input.revision) throw new ProjectError(409, "任务已变化，请重新查询")
-    store.progress(taskId, input)
+    const result = store.progress(taskId, input)
     return {
       projectId: project.id,
       taskId,
-      revision: input.revision + 1,
-      text: `「${project.name}」的任务「${task.title}」进度 ${task.progress}% → ${input.progress}%。`,
+      revision: result.eventId ? input.revision + 1 : input.revision,
+      text:
+        `「${project.name}」的任务「${task.title}」进度 ${task.progress}% → ${input.progress}%。` +
+        (task.milestone
+          ? input.progress === 100
+            ? "同步达成里程碑。"
+            : task.progress === 100
+              ? "重新打开里程碑。"
+              : ""
+          : ""),
     }
   }
   let plan: Omit<Assignment, "recipientId" | "recipientName">
@@ -343,8 +379,7 @@ function modify(store: Projects, name: Name, args: unknown): ProjectResult {
     }
   }
   if (!findProject(space, plan.projectId).owned) throw new ProjectError(403, "只有项目创建人可以管理任务")
-  if (plan.task.start < "1900-01-01" || plan.task.start > plan.task.due)
-    throw new ProjectError(400, "请检查任务起止日期")
+  if (plan.task.start > plan.task.due) throw new ProjectError(400, "请检查任务起止日期")
   const recipient = store.recipient(plan.task.assignee)
   return applyAssignment(store, { ...plan, recipientId: recipient.id, recipientName: recipient.name }, false)
 }

@@ -34,6 +34,7 @@ export const POST_MEDIA_CLASS = [
 export const POST_EDITOR_CLASS = [
   POST_CONTENT_CLASS,
   '[&_.tiptap]:min-h-80 [&_.tiptap]:px-4 [&_.tiptap]:py-3 [&_.tiptap]:outline-none',
+  '[&_.tiptap>:first-child]:mt-0 [&_.tiptap>:last-child]:mb-0',
   // 图片、音频、视频：外面一层细边，选中时换成焦点环。
   '[&_.post-media]:my-3 [&_.post-media]:w-fit [&_.post-media]:max-w-full [&_.post-media]:overflow-hidden [&_.post-media]:rounded-lg [&_.post-media]:ring-1 [&_.post-media]:ring-border',
   '[&_.post-media[data-selected]]:ring-2 [&_.post-media[data-selected]]:ring-ring',

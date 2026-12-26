@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
-import { Check, Copy, RefreshCw, ShieldCheck, Wifi } from 'lucide-react'
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { IconTile } from '@/components/reui/icon-tile'
+import { Laptop, Check, Copy, RefreshCw, ShieldCheck, Wifi } from 'lucide-react'
 import { CodeWindow } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
@@ -27,7 +28,8 @@ const COPY_FAILED = '复制没有成功。点击上面的命令可以全选，�
  * 对话框的纯展示层：三个分支（通道未启用 / 第一步填名称 / 第二步等待上线）都在这里，
  * 状态由外面传进来，因此每个分支都能直接用静态渲染测试覆盖。
  */
-export function AcpPairingPanel({ state, daemon, repairName, copied, copyHint, onNameChange, onGenerate, onCopy, onClose }: {
+export function AcpPairingPanel({ state, daemon, repairName, platform, copied, copyHint, onNameChange, onGenerate, onCopy, onClose }: {
+  platform?: ReactNode
   state: PairingState
   daemon: AcpDaemonInfo
   /** 重新配对时传入电脑名称；添加新电脑为 null。 */
@@ -44,76 +46,86 @@ export function AcpPairingPanel({ state, daemon, repairName, copied, copyHint, o
   const primary = pairingPrimaryAction(phase)
   const nameError = name.trim() ? pairingNameError(name) : null
   return <>
-    <DialogHeader>
-      <DialogTitle>{repairName ? '重新配对电脑' : '添加电脑'}</DialogTitle>
-      <DialogDescription className="wrap-anywhere">{repairName
-        ? `为「${repairName}」生成新的安装命令，配对成功后助手绑定保留。`
-        : '在要添加的电脑上执行一条命令，Daemon 会自动连接平台。'}</DialogDescription>
-      </DialogHeader>
-    {!daemon.pairingEnabled ? <Alert variant="warning">
-      <ShieldCheck />
-      <AlertTitle>Daemon 接入未启用</AlertTitle>
-      <AlertDescription className="wrap-anywhere">{daemon.disabledReason ?? '平台还没有开启 Daemon 接入，暂时不能添加电脑。'}</AlertDescription>
-    </Alert> : phase === 'idle' ? <Field data-invalid={Boolean(nameError) || undefined}>
-      <FieldLabel htmlFor="acp-pairing-name">电脑名称</FieldLabel>
-      <Input id="acp-pairing-name" value={name} maxLength={ACP_HOST_NAME_MAX} placeholder="例如：我的工作电脑"
-        aria-invalid={Boolean(nameError) || undefined}
-        onChange={event => onNameChange(event.target.value)}
-        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onGenerate() }} />
-      <FieldDescription>名称只用于在列表中区分电脑，最多 {ACP_HOST_NAME_MAX} 个字符。</FieldDescription>
-      {nameError && <FieldError>{nameError}</FieldError>}
-    </Field> : <div className="flex min-w-0 flex-col gap-3">
-      <CodeWindow>{installCommand}</CodeWindow>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={!installCommand} onClick={onCopy}>
-          {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied ? '已复制' : '复制命令'}
-        </Button>
-        {pairingCode && <p className="text-xs text-muted-foreground">配对码 <code className="font-mono text-foreground">{pairingCode}</code></p>}
+    <DialogHeader className="shrink-0">
+      <div className="flex items-center gap-3 pe-7 text-start">
+        <IconTile size="sm" variant="frame"><Laptop /></IconTile>
+        <div className="min-w-0">
+          <DialogTitle>{repairName ? '重新配对电脑' : '添加电脑'}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">{repairName
+            ? `为「${repairName}」生成新的安装命令，配对成功后助手绑定保留。`
+            : '在要添加的电脑上执行一条命令，Daemon 会自动连接平台。'}</DialogDescription>
+        </div>
       </div>
-      <p className="text-sm leading-6 text-muted-foreground">{installCommand && installCommand === state.posixCommand
-        ? '在终端执行。Mac 可使用 ChatGPT 自带的 Node.js，登录后自动运行 Daemon，正常打开 Codex 即可同步本人会话。Linux 需要 Node.js 22.13 或更高版本和 curl，请保持终端打开。'
-        : '在要添加的电脑上打开 PowerShell，粘贴上面的命令并回车。安装完成后会自动连接，本页面可以关闭。'}</p>
-      {copyHint && <p role="status" className="text-xs text-destructive">{copyHint}</p>}
-      {phase === 'generating' && <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Spinner />{pairingStatusText(phase, name)}
-      </p>}
-      {phase === 'waiting' && <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{pairingStatusText(phase, name)}</p>
-        {expiresAt > 0 && <p className="text-xs text-muted-foreground">配对码 15 分钟内有效、只能使用一次；关闭窗口后仍然有效，到期自动作废</p>}
+    </DialogHeader>
+    <div className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1">
+      {!daemon.pairingEnabled ? <Alert variant="warning">
+        <ShieldCheck />
+        <AlertTitle>Daemon 接入未启用</AlertTitle>
+        <AlertDescription className="wrap-anywhere">{daemon.disabledReason ?? '平台还没有开启 Daemon 接入，暂时不能添加电脑。'}</AlertDescription>
+      </Alert> : phase === 'idle' ? <Field data-invalid={Boolean(nameError) || undefined}>
+        <FieldLabel htmlFor="acp-pairing-name">电脑名称</FieldLabel>
+        <Input id="acp-pairing-name" value={name} maxLength={ACP_HOST_NAME_MAX} placeholder="例如：我的工作电脑"
+          aria-invalid={Boolean(nameError) || undefined}
+          onChange={event => onNameChange(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onGenerate() }} />
+        <FieldDescription>名称只用于在列表中区分电脑，最多 {ACP_HOST_NAME_MAX} 个字符。</FieldDescription>
+        {nameError && <FieldError>{nameError}</FieldError>}
+      </Field> : <div className="flex min-w-0 flex-col gap-3">
+        {phase === 'waiting' && <>
+          {platform}
+          <CodeWindow>{installCommand}</CodeWindow>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={!installCommand} onClick={onCopy}>
+              {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied ? '已复制' : '复制命令'}
+            </Button>
+            {pairingCode && <p className="text-xs text-muted-foreground">配对码 <code className="font-mono text-foreground">{pairingCode}</code></p>}
+          </div>
+          <p className="text-sm leading-6 text-muted-foreground">{installCommand && installCommand === state.posixCommand
+            ? '在终端执行。Mac 可使用 ChatGPT 自带的 Node.js，登录后自动运行 Daemon，正常打开 Codex 即可同步本人会话。Linux 需要 Node.js 22.13 或更高版本和 curl，请保持终端打开。'
+            : '在要添加的电脑上打开 PowerShell，粘贴上面的命令并回车。安装完成后会自动连接，本页面可以关闭。'}</p>
+          {copyHint && <p role="status" className="text-xs text-destructive">{copyHint}</p>}
+        </>}
+        {phase === 'generating' && <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner />{pairingStatusText(phase, name)}
+        </p>}
+        {phase === 'waiting' && <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-2">
+          <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{pairingStatusText(phase, name)}</p>
+          {expiresAt > 0 && <p className="text-xs text-muted-foreground">配对码 15 分钟内有效、只能使用一次；关闭窗口后仍然有效，到期自动作废</p>}
+        </div>}
+        {phase === 'paired' && <Alert variant="success">
+          <Wifi />
+          <AlertTitle>{pairingStatusText(phase, name)}</AlertTitle>
+          <AlertDescription>电脑已出现在「我的电脑」列表中，可以关闭此窗口。</AlertDescription>
+        </Alert>}
+        {phase === 'expired' && <Alert variant="warning">
+          <RefreshCw />
+          <AlertTitle>配对码已过期</AlertTitle>
+          <AlertDescription>{message || '请重新生成安装命令。'}</AlertDescription>
+        </Alert>}
+        {phase === 'failed' && <Alert variant="destructive">
+          <RefreshCw />
+          <AlertTitle>安装命令生成失败</AlertTitle>
+          <AlertDescription className="wrap-anywhere">{message}</AlertDescription>
+        </Alert>}
       </div>}
-      {phase === 'paired' && <Alert variant="success">
-        <Wifi />
-        <AlertTitle>{pairingStatusText(phase, name)}</AlertTitle>
-        <AlertDescription>电脑已出现在「我的电脑」列表中，可以关闭此窗口。</AlertDescription>
-      </Alert>}
-      {phase === 'expired' && <Alert variant="warning">
-        <RefreshCw />
-        <AlertTitle>配对码已过期</AlertTitle>
-        <AlertDescription>{message || '请重新生成安装命令。'}</AlertDescription>
-      </Alert>}
-      {phase === 'failed' && <Alert variant="destructive">
-        <RefreshCw />
-        <AlertTitle>安装命令生成失败</AlertTitle>
-        <AlertDescription className="wrap-anywhere">{message}</AlertDescription>
-      </Alert>}
-    </div>}
-      <DialogFooter>
-        {!daemon.pairingEnabled || primary === null
-          ? <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
-          : <>
-            {primary !== 'done' && <Button type="button" variant="ghost" onClick={onClose}>取消</Button>}
-            {primary === 'generate' && <Button type="button" disabled={busy || Boolean(nameError) || !name.trim()} onClick={onGenerate}>
-              {busy ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}生成安装命令
-            </Button>}
-            {primary === 'regenerate' && <Button type="button" onClick={onGenerate}>
-              <RefreshCw data-icon="inline-start" />重新生成
-            </Button>}
-            {primary === 'retry' && <Button type="button" onClick={onGenerate}>
-              <RefreshCw data-icon="inline-start" />重试
-            </Button>}
-            {primary === 'done' && <Button type="button" onClick={onClose}>完成</Button>}
-          </>}
-      </DialogFooter>
+    </div>
+    <DialogFooter>
+      {!daemon.pairingEnabled || primary === null
+        ? <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
+        : <>
+          {primary !== 'done' && <Button type="button" variant="ghost" onClick={onClose}>取消</Button>}
+          {primary === 'generate' && <Button type="button" disabled={busy || Boolean(nameError) || !name.trim()} onClick={onGenerate}>
+            {busy ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}生成安装命令
+          </Button>}
+          {primary === 'regenerate' && <Button type="button" onClick={onGenerate}>
+            <RefreshCw data-icon="inline-start" />重新生成
+          </Button>}
+          {primary === 'retry' && <Button type="button" onClick={onGenerate}>
+            <RefreshCw data-icon="inline-start" />重试
+          </Button>}
+          {primary === 'done' && <Button type="button" onClick={onClose}>完成</Button>}
+        </>}
+    </DialogFooter>
   </>
 }
 
@@ -192,12 +204,12 @@ export function AcpPairingDialog({ host, daemon, onClose, onPaired }: {
   }
 
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
-    <DialogContent className="sm:max-w-[min(44rem,calc(100%-2rem))]">
-      {state.posixCommand && state.installCommand && !host && <div className="flex gap-2">
+    <DialogContent className="flex flex-col overflow-hidden sm:max-w-[min(40rem,calc(100%-2rem))]">
+      <AcpPairingPanel platform={state.posixCommand && state.installCommand && !host && <div className="flex gap-2">
         {[false, true].map(value => <Button key={String(value)} size="sm" variant={posix === value ? 'secondary' : 'ghost'} aria-pressed={posix === value}
           onClick={() => { setUnix(value); setCopied(false); setCopyHint('') }}>{value ? 'macOS / Linux' : 'Windows'}</Button>)}
       </div>}
-      <AcpPairingPanel state={{ ...state, installCommand }} daemon={daemon} repairName={host?.name ?? null} copied={copied} copyHint={copyHint}
+        state={{ ...state, installCommand }} daemon={daemon} repairName={host?.name ?? null} copied={copied} copyHint={copyHint}
         onNameChange={value => dispatch({ type: 'nameChanged', name: value })} onGenerate={() => void generate()}
         onCopy={() => void copy()} onClose={onClose} />
     </DialogContent>

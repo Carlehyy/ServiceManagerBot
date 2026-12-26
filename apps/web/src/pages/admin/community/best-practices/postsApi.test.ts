@@ -33,6 +33,10 @@ describe('优秀实践接口封装', () => {
     expect(options.signal).toBe(controller.signal)
 
     fetchMock.mockClear()
+    await fetchPosts({ scope: 'mine', status: 'unpublished', keyword: '', page: 1, pageSize: 10 })
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe('/api/community/posts?scope=mine&page=1&pageSize=10&status=unpublished')
+
+    fetchMock.mockClear()
     await fetchPosts({ scope: 'all', keyword: '   ', page: 1, pageSize: 10 })
     expect((fetchMock.mock.calls[0] as [string])[0]).toBe('/api/community/posts?scope=all&page=1&pageSize=10')
   })
