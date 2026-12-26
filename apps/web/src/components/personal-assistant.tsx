@@ -5,9 +5,9 @@ import { AssistantMessageBody, ConversationList, type Conversation } from './ass
 import { Switch } from '@/components/ui/switch'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
-import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
+import { DialogContent } from '@/components/dialog-content'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, Trash2, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -16,7 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/reui/badge'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { FollowUps, LearnedMethods, Outcome, Remove, type PersonalLearning } from './assistant-learning'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -37,7 +37,7 @@ import { PluginCall, Receipt, type Call } from './plugin-call'
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
 type Status = { pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
-type Space = {
+type Space = PersonalLearning & {
   plugins?:{id:string;name:string}[]
   pluginCalls?:Call[]
   assistantName: string
@@ -46,6 +46,7 @@ type Space = {
   run?: Run
   skill: string
   memory: string
+  memories: { text: string; scope?: string; source: 'member' | 'assistant'; paused: boolean }[]
   model: string
   fallback?: string
   modelRevision: number
@@ -56,24 +57,6 @@ type Space = {
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
   rooms: Conversation[]
   files: { name: string; text: string }[]
-}
-
-function Remove({ title, remove, busy }: { title: string; remove: () => void; busy: boolean }) {
-  return <AlertDialog>
-    <AlertDialogTrigger asChild>
-      <Button type="button" disabled={busy} size="icon-sm" variant="ghost" aria-label={'删除' + title}><Trash2 /></Button>
-    </AlertDialogTrigger>
-    <AlertDialogContent>
-      <AlertDialogHeader>
-        <AlertDialogTitle>删除{title}？</AlertDialogTitle>
-        <AlertDialogDescription>删除后无法恢复。</AlertDialogDescription>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogCancel type="button">取消</AlertDialogCancel>
-        <AlertDialogAction type="button" variant="destructive" onClick={remove}>删除</AlertDialogAction>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>
 }
 
 function download(file: Space['files'][number]) {
@@ -242,7 +225,9 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memory' | 'skill'> & { readOnly: boolean } | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing'> & { readOnly: boolean } | null>(null)
+  const [follow, setFollow] = useState<string>()
+  const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [pane, setPane] = useState('对话')
@@ -261,6 +246,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     space?.delegateCount && !file ? '委派合适的助手整理会议待办' : '帮我整理这段会议记录，列出待办事项',
     file ? '根据以下工作内容写一份周报' : projectSuggestion,
     ...suggestions,
+    '提醒我',
   ]
   const current = space?.rooms.find(r => r.id === room)
   const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
@@ -313,6 +299,22 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       active.current?.abort()
     }
   }, [username, retry])
+  useEffect(() => {
+    if (!space || busy || (!space.training && space.indexStatus !== 'syncing')) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      try {
+        const next = await api<Space>('POST', url, { action: 'open', username }, { signal })
+        if (!signal.aborted && !active.current && next.rooms) setSpace(old => old && old.revision > next.revision ? old : next)
+      } catch {
+        if (!signal.aborted) timer = setTimeout(poll, 3000)
+      }
+    }
+    timer = setTimeout(poll, 1100)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [space, busy, username])
   const runId = space?.run?.id
   useEffect(() => {
     track(runId ?? (running ? 'sending' : undefined))
@@ -386,6 +388,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
 
   function clearComposer() {
     setPlugin('')
+    setFollow(undefined)
     setDraft('')
     setFile('')
   }
@@ -466,6 +469,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     } catch { setError('请选择 UTF-8 文本文件') }
   }
   function select(id?: string) {
+    setFollow(undefined)
     setEarlier(undefined)
     setPlugin('')
     setRoom(id)
@@ -483,7 +487,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     const turn = { id: requestId(), room: current?.id, stopping: false }
     sending.current = turn
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
-    void submit('send', { installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: draft, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    void submit('send', { taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: draft, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   function toggleFull() {
@@ -510,7 +514,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       </div>
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ readOnly, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memory: space.memory, skill: space.skill })
+        setSettings({ readOnly, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -543,8 +547,16 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
   const name = settings?.assistantName.trim() ?? ''
+  const rows = settings?.memories ?? []
+  const entries = rows.filter(row => row.text.trim())
+  const memorySize = entries.map(row => row.text).join('\n').length
+  const memoryChanged = JSON.stringify(entries) !== JSON.stringify(space.memories)
+  const memoryEdit = memoryChanged ? { memories: entries.map(({ text, paused, scope }) => ({ text, paused, scope: scope?.trim() || undefined })) } : {}
+  function editEntry(index: number, update: Partial<Space['memories'][number]>) {
+    if (settings) setSettings({ ...settings, memories: rows.map((row, i) => i === index ? { ...row, ...update } : row) })
+  }
   const profileChanged = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
-    settings.memory !== space.memory || settings.skill !== space.skill)
+    memoryChanged || settings.indexing !== space.indexing || settings.skill !== space.skill)
   const changed = settings && (profileChanged || settings.readOnly !== readOnly)
   function saveSettings() {
     if (!settings || !space || busy || !changed) return
@@ -553,14 +565,15 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       dismissSettings()
       return
     }
+    const indexing = settings.indexing === space.indexing ? undefined : settings.indexing
     if (settings.model !== space.model || settings.fallback !== space.fallback) {
       void submit('choose', {
-        fallback: settings.fallback,
+        fallback: settings.fallback, indexing,
         assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
-        ...(settings.memory !== space.memory ? { memory: settings.memory } : {}),
+        ...memoryEdit,
       })
     } else {
-      void submit('memory', { assistantName: name, memory: settings.memory, skill: settings.skill })
+      void submit('memory', { indexing, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
     }
   }
   function dismissSettings() {
@@ -593,7 +606,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 </SelectTrigger>
                 <SelectContent>{space.models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
               </Select>
-              <FieldDescription>近期对话、长期记忆和所选附件会发送给此模型。</FieldDescription>
+              <FieldDescription>此模型接收对话、启用的记忆和所选附件，并按需整理早期对话。</FieldDescription>
             </> : <FieldDescription>暂无可用模型，请先在<a href="/models">模型配置</a>中启用对话模型。</FieldDescription>}
           </Field>
           {space.models.length > 1 && <Field>
@@ -616,15 +629,51 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
             </div>
             <FieldDescription>开启后只允许查询，停用写入、委派和脚本工具。关闭助理窗口后重置。</FieldDescription>
           </Field>
-          <Field>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel htmlFor="private-memory">长期记忆</FieldLabel>
-              <span className="text-xs text-muted-foreground tabular-nums">{settings.memory.length} / 4096</span>
+          <section aria-labelledby="memory-heading" className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 id="memory-heading" className="text-sm font-medium">长期记忆</h3>
+              <span className="flex-1 text-xs text-muted-foreground tabular-nums">{memorySize} / 4096</span>
+              <Button type="button" size="sm" variant="outline" disabled={busy || rows.length >= 64 || memorySize >= 4095 || rows.length !== entries.length}
+                onClick={() => {
+                  setSettings({ ...settings, memories: [...rows, { text: '', source: 'member', paused: false }] })
+                }}>
+                <Plus data-icon="inline-start" />添加记忆
+              </Button>
             </div>
-            <Textarea id="private-memory" placeholder="例如，周报先写结论，再列待办事项。" className="min-h-28 max-h-48 overflow-auto"
-              maxLength={4096} disabled={busy} value={settings.memory} onChange={e => setSettings({ ...settings, memory: e.target.value })} />
-            <FieldDescription>新对话也会沿用这些偏好。清空并保存即可删除。</FieldDescription>
-          </Field>
+            {rows.map((entry, index) => <Field key={index}>
+              <div className="flex flex-wrap items-center gap-2">
+                <FieldLabel className="flex-1" htmlFor={'private-memory-' + index}>
+                  {entry.source === 'assistant' ? '对话确认' : '本人填写'} · {index + 1}
+                </FieldLabel>
+                <Button type="button" size="sm" variant="ghost" disabled={busy}
+                  onClick={() => editEntry(index, { paused: !entry.paused })}>{entry.paused ? '恢复' : '暂停'}</Button>
+                <Remove title={'第 ' + (index + 1) + ' 条记忆'} busy={busy}
+                  remove={() => setSettings({ ...settings, memories: rows.filter((_, i) => i !== index) })} />
+              </div>
+              <Textarea autoFocus={!entry.text && index === rows.length - 1} id={'private-memory-' + index} aria-label={'长期记忆 ' + (index + 1)}
+                placeholder="例如，周报先写结论，再列待办事项。" className="max-h-48 overflow-auto"
+                maxLength={4096} disabled={busy} value={entry.text}
+                onChange={e => editEntry(index, { text: e.target.value, source: 'member' })} />
+              <Input aria-label={'适用范围 ' + (index + 1)} maxLength={64} disabled={busy}
+                placeholder="适用词，例如 青禾 客户（留空通用）" value={entry.scope ?? ''}
+                onChange={e => editEntry(index, { scope: e.target.value })} />
+              {entry.paused && <FieldDescription>已暂停，不会用于后续对话</FieldDescription>}
+            </Field>)}
+            <p className="text-xs text-muted-foreground" role="status">{memorySize > 4096 ? '请将记忆缩减到 4096 字以内' :
+              '适用词用空格分隔。问题或选中的跟进事项须包含全部适用词。'}</p>
+          </section>
+          {space.indexStatus !== 'off' && <Field>
+            <div className="flex flex-wrap items-center gap-2">
+              <FieldLabel className="flex-1" htmlFor="index-memory">Hindsight 检索</FieldLabel>
+              <Switch id="index-memory" checked={settings.indexing} disabled={busy}
+                onCheckedChange={indexing => setSettings({ ...settings, indexing })} />
+            </div>
+            <FieldDescription>{space.indexStatus === 'offline' ? '检索暂不可用，已使用本地记忆。' :
+              space.indexStatus === 'syncing' ? '正在同步记忆。' :
+              space.indexStatus === 'shadow' ? '对照模式，检索不改变回答。' :
+              space.indexStatus === 'recall' ? '按相关性优先提供匹配的记忆。' : ''}
+              启用后向配置的服务同步已启用记忆并发送查询片段。关闭后清理索引。</FieldDescription>
+          </Field>}
           <Field>
             <FieldLabel htmlFor="private-skill">个人技能</FieldLabel>
             <Textarea id="private-skill" maxLength={4096} value={settings.skill} disabled={busy}
@@ -632,11 +681,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
               onChange={e => setSettings({ ...settings, skill: e.target.value })} />
             <FieldDescription>不带附件时提供给模型。技能说明不会新增工具权限。</FieldDescription>
           </Field>
+          <LearnedMethods space={space} busy={busy || !!changed} submit={submit}
+            open={id => { dismissSettings(); select(id) }} />
         </FieldGroup></div>}
         {alert}
         <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
-          <Button type="button" disabled={busy || !changed}
+          <Button type="button" disabled={busy || !changed || memorySize > 4096 || rows.length !== entries.length}
             onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
         </DialogFooter>
       </DialogContent>
@@ -647,10 +698,18 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       <div className={'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
+          <FollowUps tasks={space.tasks} busy={busy} submit={submit}
+            resume={id => { select(); setFollow(id); composer.current?.focus() }} />
           <ConversationList rooms={space.rooms} main={space.main} room={room} busy={busy}
             select={select} forget={id => void submit('forget', { room: id })} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
+          {space.tasks.some(t => !t.done) && !following && <div className={'flex items-center gap-2 ' + (full ? 'lg:hidden' : '')}>
+            <Button type="button" variant="ghost" size="sm" className="min-w-0 max-w-full" onClick={() => changePane('历史')}>
+              待跟进 {space.tasks.filter(t => !t.done).length}
+              <span className="truncate">{space.tasks.find(t => !t.done)?.text}</span><ChevronRight data-icon="inline-end" />
+            </Button>
+          </div>}
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
             {!current && !running && <div className="flex flex-col gap-5 pt-4">
               <div className="flex flex-col gap-1">
@@ -683,6 +742,8 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 </div>}
                 {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
                 <AssistantMessageBody message={m} />
+                {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
+                  submit={submit} archived={!!earlier} />}
                 {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
                 {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                 {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
@@ -704,6 +765,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
             <div ref={end} />
           </div>
           <div className="flex shrink-0 flex-col gap-2">
+            {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>
+              <WindowAction label="取消关联" icon={X} onClick={() => setFollow(undefined)} disabled={busy} />
+            </div>}
             {!file&&!!space.plugins?.length&&<div className="flex min-w-0 flex-wrap gap-2">
               {plugin?<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={()=>setPlugin('')}>@ {space.plugins.find(i=>i.id===plugin)?.name??'插件已失效'}<X data-icon="inline-end"/></Button>:
               <Select disabled={busy} value="" onValueChange={v=>{if(v){setPlugin(v);setDraft(draft.replace(/@$/u,''));composer.current?.focus()}}}>
@@ -727,7 +792,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                   <WindowAction label="工作文件" icon={Plus} onClick={() => changePane('文件')} />
                 </div>
                 {readOnly && <Badge variant="outline">临时只读</Badge>}
-                <AssistantContext summary={current?.summary} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
+                <AssistantContext summary={current?.summary} summarized={current?.summarized} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
                 {running ? <InputGroupButton type="button" size="icon-sm" variant="default" aria-label="停止" title="停止生成"
                   className="relative" onClick={() => void stop()}>

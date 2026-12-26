@@ -57,6 +57,14 @@
 | [GitHub 插件与调用记录](guides/personal-plugin-activity.md) | 使用指南 | 个人仓库、调试、授权、回退与离线复查 |
 | [个人插件第四期开发方案](design/personal-assistant-plugins-phase-4.md) | 已确认方案 | GitHub 私库、在线调试、私有调用记录与超级助理调用卡片 |
 | [超级助理架构评审](design/personal-assistant-review.md) | 重构前评审 | 跨项目操作复现、主会话和个人记忆、共享主机进程隔离、Skill 与 MCP 扩展 |
+| [超级助理自主反思](guides/assistant-reflection.md) | 开发预览 | 日常纠正、任务回执、经验效果归因、自动停用和重新试用 |
+| [超级助理项目结果学习](guides/assistant-project-outcomes.md) | 隔离开发 | 事务回执、完成顺序、逾期与重新学习 |
+| [超级助理二十周模拟](guides/assistant-weeks.md) | 隔离实验 | 个人定稿、偏好改变与后续复核 |
+| [超级助理百轮真实模型验证](guides/assistant-long-run.md) | 隔离实验 | 跨会话偏好、成稿对照、截断恢复与失败样本回放 |
+| [超级助理个性化评测](guides/assistant-evals.md) | 开发预览 | 七期写作示例、版本验证与自动纠正、指标口径和离线回归 |
+| [超级助理 Harness 总体架构](design/personal-assistant-harness.md) | 开发预览与目标设计 | 任务与执行边界、故障注入实测、结果核验、跨会话接续、学习与离线评测 |
+| [超级助理个性化与自动学习](design/personal-assistant-learning.md) | 开发预览与目标设计 | 跨会话跟进、按场景纠正偏好、从任务结果学习个人 Skill 与评估方法 |
+| [Hindsight 中文检索实验](design/personal-assistant-hindsight.md) | 隔离实验 | 27 个合成查询、范围过滤、更新删除、旧写重放与复现条件 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |
 | `roles-and-sessions-migration.md` | 参考 | 一人一角色与按来源分会话的迁移说明；§10–§19 是 `access_policy` 的设计依据 |
 | `scheduled-tasks-v2.md` | 历史 | 定时任务 v1 设计；功能已下线 |

@@ -54,7 +54,7 @@ function sender(
       const { recipient, text } = parse(step.args)
       scope.check()
       const result = await plugins.xiao.sendConfirmed(member, generation, step.binding, text, recipient)
-      checkpoint(1)
+      checkpoint(0, result.outcome === "accepted" || result.outcome === "rejected" ? result.outcome : "uncertain")
       return result.outcome === "accepted"
         ? "小鲁班已受理，请在 WeLink 核对收件。"
         : result.outcome === "rejected"

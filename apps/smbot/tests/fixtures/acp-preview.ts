@@ -715,7 +715,8 @@ async function main(): Promise<void> {
       token,
       ports,
       startedAt: new Date(),
-      env: {},
+      env: ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
+        ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {},
       auth,
       hostDiagnostics: false,
       ...(smartRouting ? { smartRouting } : {}),

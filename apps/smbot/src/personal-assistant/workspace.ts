@@ -1,0 +1,104 @@
+import { practices } from "./practices.js"
+import { insights, reflectReceipt } from "./reflection.js"
+import { sampleWindow } from "./quality.js"
+import { z } from "zod"
+import { workspaceFile } from "./agent.js"
+import { room, type History } from "./history.js"
+import { followUp, interrupted, processed, recordRequest, settle, type Receipt } from "./harness.js"
+import { indexState } from "./hindsight.js"
+import { job, learned } from "./learning.js"
+import { memories } from "./memory.js"
+import type { Plan } from "./registry.js"
+
+export const revision = z.int().nonnegative()
+export const memory = z.string().max(4096)
+export const skill = z.string().max(4096)
+export const assistantName = z
+  .string()
+  .trim()
+  .max(16)
+  .regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]*$/u)
+export const space = z.strictObject({
+  version: z.literal(2),
+  owner: z.string().optional(),
+  revision,
+  model: z.string().max(80),
+  fallback: z.string().min(1).max(80).optional(),
+  modelRevision: revision,
+  assistantName: assistantName.optional(),
+  skill: skill.optional(),
+  main: z.uuid().optional(),
+  run: z
+    .strictObject({ id: z.uuid(), binding: z.hex().length(64).optional(), room: z.uuid(), text: z.string().max(4096) })
+    .optional(),
+  index: indexState.optional(),
+  samples: sampleWindow.optional(),
+  insights: insights.optional(),
+  practices: practices.optional(),
+  reflectionOff: z.boolean().optional(),
+  training: z.array(job).max(8).optional(),
+  learned: z.array(learned).max(20).optional(),
+  tasks: z.array(followUp).max(32).optional(),
+  bindings: z.array(processed).max(128).optional(),
+  completed: z.array(z.uuid()).max(128).optional(),
+  memory,
+  memories: memories.optional(),
+  rooms: z.array(room).max(40),
+  files: z.array(workspaceFile).max(32),
+})
+export const storedSpace = z.discriminatedUnion("version", [
+  space,
+  space.extend({ version: z.literal(1), salt: z.hex().length(32), verifier: z.hex().length(64) }),
+])
+
+export type Workspace = z.infer<typeof space>
+
+// Rehydrate facts from checkpoints only. This function has no executor.
+export function recover(doc: Workspace, history: History, receipt: (plan: Plan) => boolean, memberId?:number) {
+  if (doc.run) {
+    const run = doc.run
+    let current = doc.rooms.find((r) => r.id === run.room)
+    if (!current) {
+      current = { id: run.room, title: run.text.slice(0, 48), messages: [] }
+      doc.rooms.unshift(current)
+    }
+    current.messages.push(
+      { role: "user", text: run.text },
+      { role: "assistant", requestId: run.id, outcome: interrupted, text: "任务已中断，未自动重试。" },
+    )
+    delete current.plan
+    delete current.pending
+    history.compact(current)
+    recordRequest(doc, run.id, run.binding)
+    delete doc.run
+  }
+  for (const r of doc.rooms)
+    if (r.committing) {
+      const answer = r.messages.at(-1)!
+      const done = r.applied ?? 0
+      let status: Receipt = "uncertain"
+      if (r.plan?.provider === "projects") {
+        status = receipt(r.plan) ? "applied" : "rejected"
+        answer.text = status === "applied" ? "已提交 " + r.plan.steps.length + " 项变更。" : "项目变更未提交。"
+      } else if (r.plan?.provider === "memory") {
+        // The memory and the finished decision are one atomic document.
+        status = "rejected"
+        answer.text = "记忆未保存。"
+      } else if (answer.outcome?.effect === "accepted" || answer.outcome?.effect === "rejected") {
+        status = answer.outcome.effect
+        answer.text = status === "accepted" ? "已受理，请核对收件。" : "未受理。"
+      } else if (done && done === r.plan?.steps.length) {
+        status = "applied"
+        answer.text = "已完成 " + done + " 项变更。"
+      } else {
+        answer.text = (done ? "已完成前 " + done + " 项。" : "") + "执行中断，请核实结果。未自动重试。"
+      }
+      settle(answer, r.plan, done, status)
+      reflectReceipt(doc, r.id, r.plan, answer, memberId)
+      delete r.applied
+      delete r.committing
+      delete r.plan
+      delete r.pending
+    }
+  doc.revision++
+}

@@ -1,6 +1,9 @@
 import { resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { fork } from "node:child_process"
 import type { Event, Job, Reply, Rpc, RpcResult } from "./worker.js"
+
+export class OutputLimit extends Error {}
 
 export function runWorker(
   job: Job,
@@ -21,6 +24,8 @@ export function runWorker(
             "--permission",
             "--allow-fs-read=" + resolve("node_modules"),
             "--allow-fs-read=" + resolve("package.json"),
+            "--allow-fs-read=" + fileURLToPath(new URL("./context.js", import.meta.url)),
+            "--allow-fs-read=" + fileURLToPath(new URL("./tool-history.js", import.meta.url)),
           ]),
     ],
   })
@@ -41,7 +46,8 @@ export function runWorker(
     child.once("exit", () => finish())
     child.on("message", async (message: Event) => {
       if (settled) return
-      if (busy || message.kind === "failed") return finish()
+      if (busy) return finish()
+      if (message.kind === "failed") return finish(message.truncated ? new OutputLimit() : undefined)
       if (message.kind === "done") return finish(undefined, message.reply)
       busy = true
       try {

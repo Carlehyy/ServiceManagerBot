@@ -12,6 +12,8 @@ import { mcpProvider } from "../src/personal-assistant/registry.js"
 import { respond } from "../src/personal-assistant/agent.js"
 import { Scheduler } from "../src/personal-assistant/scheduler.js"
 import { History, type room } from "../src/personal-assistant/history.js"
+import { ToolHistory } from "../src/personal-assistant/tool-history.js"
+import { rollSummary } from "../src/personal-assistant/compaction.js"
 import { contextFor } from "../src/personal-assistant/context.js"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -213,11 +215,21 @@ it("reopens encrypted history past 100 turns without sharing another member's pa
     }
     expect(new History(root, 1).page(r, 1)[0]!.text).toBe("topic-1")
     expect(() => new History(root, 2).page(r, 1)).toThrow()
-    const ctx = contextFor({ system: 50, tools: 20 }, "", r.messages, "question", undefined, 8192, r.summary)
+    const restored = new History(root, 1).workingSet(r)
+    const summary = await rollSummary("", restored.archived, 8192, 1024, async (_, data) => {
+      const { history } = JSON.parse(data)
+      expect(history.some((m: { text: string }) => m.text === "topic-2")).toBe(false)
+      return JSON.stringify({ summary: history[0].text })
+    })
+    restored.onCompact(summary, 0)
+    const ctx = contextFor({ system: 50, tools: 20 }, "", restored.history, "question", undefined, 8192, r.summary)
     expect(ctx.data).toContain("topic-1")
     expect(ctx.data).toContain("topic-110")
     expect(ctx.data).not.toContain("topic-2\\n")
     const scope = new Registry([history.search(r)], () => {}, new AbortController().signal)
+    expect(JSON.parse(await scope.invoke("search_conversation", { query: "absent" })).items).toEqual([])
+    expect(JSON.parse(await scope.invoke("search_conversation", { query: "topic-99" })).items).toHaveLength(1)
+    expect(JSON.parse(await scope.invoke("search_conversation", { query: "topic-19" })).page).toBe(2)
     expect(await scope.invoke("search_conversation", { query: "topic-1", page: 1 })).toContain("topic-1")
     expect(JSON.parse(await scope.invoke("search_conversation", { query: "topic-2", page: 1 })).items).toEqual([])
     await expect(scope.invoke("search_conversation", { query: "topic-1", room: randomUUID() })).rejects.toThrow()
@@ -227,3 +239,100 @@ it("reopens encrypted history past 100 turns without sharing another member's pa
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it("keeps tool call pairs while making old results readable only inside their own turn", () => {
+  const cache = new ToolHistory()
+  const large = "甲".repeat(4000) + "结尾"
+  const original = [{ role: "toolResult" as const, toolName: "list", toolCallId: "a",
+    content: [{ type: "text" as const, text: large }], isError: false, timestamp: 1 }]
+  expect(cache.fit(original, 8192)).toEqual(original)
+  const reduced = cache.fit(original, 1024)
+  expect(reduced[0]).toMatchObject({ role: "toolResult", toolCallId: "a" })
+  expect(JSON.stringify(reduced)).toContain("recall_earlier_results")
+  expect(JSON.stringify(reduced)).not.toContain("结尾")
+  expect(JSON.parse(cache.recall(0, 3072)).text).toContain("结尾")
+  expect(() => new ToolHistory().recall(0, 0)).toThrow()
+  expect(() => cache.recall(0, -1)).toThrow()
+  expect(original[0]!.content[0]!.text).toEqual(large)
+})
+
+it("folds long turns in order and never silently replaces a summary with broken model output", async () => {
+  const messages = [{ role: "user", text: "重点".repeat(5000) + "末尾决策" }, { role: "assistant", text: "收到" }]
+  const seen: string[] = []
+  const summary = await rollSummary("初始", messages, 8192, 2048, async (_, data) => {
+    const { previous, history } = JSON.parse(data)
+    expect(previous).toBe(seen.length ? "未完成" : "初始")
+    seen.push(...history.map((m: { text: string }) => m.text))
+    return JSON.stringify({ summary: data.includes("末尾决策") ? "待办" : "未完成" })
+  })
+  expect(seen.join("")).toBe(messages.map(m => m.text).join(""))
+  expect(summary).toBe("待办")
+  await expect(rollSummary("旧摘要", messages, 8192, 2048, async () => "malformed")).rejects.toThrow("保留原文")
+})
+
+it("tracks folded messages across a page boundary without skipping or repeating any turn", () => {
+  const root = mkdtempSync(join(tmpdir(), "smbot-offset-"))
+  try {
+    const history = new History(root, 1)
+    const r: z.infer<typeof room> = { id: randomUUID(), title: "test", messages: [] }
+    for (let i = 0; i < 31; i++) {
+      r.messages.push({ role: "user", text: "进度" + i }, { role: "assistant", text: "资料".repeat(120) })
+    }
+    const first = contextFor({ system: 100, tools: 100 }, "", r.messages, "继续", undefined, 8192)
+    expect(first.start).toBeGreaterThan(32)
+    expect(first.start % 2).toBe(0)
+    history.workingSet(r).onCompact("早期决定", first.start)
+    const expected = r.messages[first.start]!.text
+    for (let i = 31; i < 33; i++) r.messages.push({ role: "user", text: "进度" + i }, { role: "assistant", text: "好" })
+    history.compact(r)
+    const next = new History(root, 1).workingSet(r)
+    expect(next.archived).toEqual([])
+    expect(next.history[0]!.text).toBe(expected)
+    expect(next.history.at(-2)!.text).toBe("进度32")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it("recovers a truncated summary once, preserving the entire batch and excluding the partial reply", async () => {
+  const calls: {system:string,data:string}[]=[]
+  const messages=[{role:"user",text:"演练已取消，原时间失效。"}]
+  const summary=await rollSummary("旧计划",messages,8192,2048,async(system,data)=>{
+    calls.push({system,data})
+    return calls.length===1?'{"summary":"未完成的片段':JSON.stringify({summary:"演练已取消"})
+  })
+  expect(summary).toBe("演练已取消")
+  expect(calls).toHaveLength(2)
+  expect(calls[1]!.system).not.toBe(calls[0]!.system)
+  expect(calls[1]!.data).toEqual(calls[0]!.data)
+  expect(JSON.parse(calls[1]!.data)).toEqual({previous:"旧计划",history:messages})
+  let attempts=0
+  await expect(rollSummary("",messages,8192,2048,async()=>{attempts++; return '{"summary":"'})).rejects.toThrow("保留原文")
+  expect(attempts).toBe(2)
+  attempts=0
+  await expect(rollSummary("",messages,8192,2048,async()=>{attempts++; throw Error("unavailable")})).rejects.toThrow("保留原文")
+  expect(attempts).toBe(1)
+})
+
+it("propagates the Pi output limit to the summary retry without using partial content", async () => {
+  const { runWorker } = await import("../src/personal-assistant/process.js")
+  let count = 0
+  const result = await rollSummary("", [{ role: "user", text: "复测延期" }], 8192, 1024, async (system, data) => {
+    const reply = await runWorker({
+      api: "openai-completions", model: "test", window: 8192, output: 1024,
+      system, data, text: "整理会话摘要", tools: [],
+    }, AbortSignal.timeout(6000), async (event) => {
+      expect(event.kind).toBe("model")
+      const cut = ++count === 1
+      const chunk = {
+        id: "test", object: "chat.completion.chunk", model: "test",
+        choices: [{ index: 0, delta: { role: "assistant", content: JSON.stringify({summary:cut?"错误的半成品":"复测延期"}) },
+          finish_reason:cut?"length":"stop" }],
+      }
+      return { text: "data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n" }
+    })
+    return reply.text
+  })
+  expect(count).toBe(2)
+  expect(result).toBe("复测延期")
+},15000)

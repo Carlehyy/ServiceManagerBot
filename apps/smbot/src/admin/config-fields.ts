@@ -83,9 +83,9 @@ export function isAdminConfigKey(key: string): boolean {
  * 通用配置接口既不回显也不接受——按整个命名空间判定，不逐项枚举，其中两项是上游密钥。
  * Windows 的环境变量名不区分大小写，判定同样不区分。
  */
-const RESERVED_ENV_CONFIG_PREFIX = "SMBOT_WEKNORA_"
+const RESERVED_ENV_CONFIG_PREFIX = ["SMBOT_WEKNORA_", "SMBOT_HINDSIGHT_"]
 
 /** 该键是否落在只限环境变量的保留命名空间（大小写不敏感）。 */
 export function isReservedEnvConfigKey(key: string): boolean {
-  return key.toUpperCase().startsWith(RESERVED_ENV_CONFIG_PREFIX)
+  return RESERVED_ENV_CONFIG_PREFIX.some(prefix => key.toUpperCase().startsWith(prefix))
 }

@@ -10,6 +10,8 @@ import { ConfigLoader } from "../src/config/loader.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { documentSchema } from "../src/model-config/contract.js"
 import { AssistantActivity, calendar } from "../src/personal-assistant/activity.js"
+import { History, type room } from "../src/personal-assistant/history.js"
+import type { z } from "zod"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { breakdown } from "../src/personal-assistant/context.js"
 import { runScript } from "../src/personal-assistant/agent.js"
@@ -537,6 +539,27 @@ it("reconnects by member, rejects cross-account stops, and never invokes a cance
   }
 })
 
+it("requires a project receipt, rejects changed replays and keeps cancellations out of success", async () => {
+  const s = (await openSpace()).json()
+  const req = { ...send(s), requestId: randomUUID(), text: "创建空项目：星海" }
+  transport.mockImplementationOnce(async (_url, init) => {
+    const { model } = JSON.parse(String(init?.body))
+    const chunk = { id: "msg", object: "chat.completion.chunk", model,
+      choices: [{ index: 0, delta: { role: "assistant", content: "已创建项目「星海」。" }, finish_reason: "stop" }] }
+    return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+  })
+  const first = (await post(req)).json()
+  const reply = first.rooms[0].messages.at(-1)
+  expect(reply.text).not.toContain("已创建")
+  expect(reply.outcome).toMatchObject({ goal: "blocked", effect: "none" })
+  expect((await post({ ...req, text: "创建空项目：另一项" })).statusCode).toBe(409)
+  const preview = (await post({ ...send(first), requestId: randomUUID(), text: req.text })).json()
+  expect(preview.rooms[0].messages.at(-1).outcome.effect).toBe("prepared")
+  const cancel = (await post({ action: "decision", accept: false, room: preview.rooms[0].id, revision: preview.revision })).json()
+  expect(cancel.rooms[0].messages.at(-1).outcome.goal).toBe("cancelled")
+  expect((await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).body).not.toContain("星海")
+})
+
 it("recovers a committed operation after a missing reply without replaying it", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const s = (await openSpace()).json()
@@ -552,6 +575,33 @@ it("recovers a committed operation after a missing reply without replaying it", 
   expect(recovered.rooms[0].pending).toBeUndefined()
   const list = await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })
   expect(list.json().projects.filter((p: { name: string }) => p.name === "断线测试")).toHaveLength(1)
+})
+
+it("preserves partial external progress after restart and retires the confirmation", async () => {
+  const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  await openSpace()
+  const snapshot = store.read(ownerId) as { rooms: unknown[] }
+  const total = 3
+  const id = randomUUID()
+  const steps = ["甲", "乙", "丙"].map(target => ({ tool: "save", args: {}, target, binding: target, preview: target }))
+  snapshot.rooms.unshift({
+    id: randomUUID(), title: "外部中断模拟", committing: true, applied: 1,
+    plan: { id, provider: "external", version: "1", steps, expires: Date.now() + 60000 },
+    messages: [
+      { role: "user", text: "保存三项" },
+      { role: "assistant", text: "预览", requestId: randomUUID(),
+        outcome: { goal: "waiting", effect: "committing", evidence: "plan", completed: 1, total, planId: id } },
+    ],
+  })
+  store.write(ownerId, snapshot)
+  const recovered = (await openSpace()).json()
+  const answer = recovered.rooms[0].messages.at(-1)
+  expect(answer.outcome).toMatchObject({ goal: "blocked", effect: "uncertain", completed: 1, total })
+  expect(answer.text).toContain("未自动重试")
+  expect(recovered.rooms[0].pending).toBeFalsy()
+  const again = await post({ action: "decision", room: recovered.rooms[0].id, accept: true, revision: recovered.revision })
+  expect(again.statusCode).toBe(409)
+  expect((await openSpace()).json().rooms[0].messages.at(-1)).toEqual(answer)
 })
 
 it("does not grant writes when the model attempts one in read-only mode", async () => {
@@ -709,6 +759,8 @@ it("migrates protected preview data only after a single successful verification"
     verifier: scryptSync(phrase, salt, 32).toString("hex"),
     memory: "旧记忆",
   }
+  // The old password-protected format only had the free-form field.
+  Reflect.deleteProperty(legacy, "memories")
   store.write(ownerId, legacy)
   expect((await openSpace()).json()).toEqual({ requiresPhrase: true })
   expect((await post({ action: "memory", memory: "覆盖", revision: previous.revision })).statusCode).toBe(409)
@@ -720,6 +772,382 @@ it("migrates protected preview data only after a single successful verification"
   expect(store.read(ownerId)).not.toHaveProperty("verifier")
   expect((await openSpace()).json()).toEqual(migrated.json())
 })
+
+it("reviews inferred preferences before recall and keeps paused and deleted items out of new chats", async () => {
+  const { revision } = (await openSpace()).json()
+  const space = (await post({ action: "memory", revision, memories: [{ text: "明确偏好", paused: false }] })).json()
+  const suggested = (await post({ ...send(space), text: "我平时喜欢先看结论" })).json()
+  expect(suggested.rooms[0].pending).toBe(true)
+  expect(suggested.memory).toBe("明确偏好")
+  const confirm = { action: "decision", revision: suggested.revision, room: suggested.rooms[0].id, accept: true }
+  const accepted = (await post(confirm)).json()
+  expect(accepted.memories[1]).toEqual({ source: "assistant", text: "先看结论", paused: false })
+  expect((await post(confirm)).statusCode).toBe(409)
+  const ask = async (s: View) => (await post({ ...send(s), text: "查看已启用偏好" })).json()
+  transport.mockClear()
+  const next = await ask(accepted)
+  const query = JSON.parse(String(transport.mock.calls.at(-1)![1]!.body))
+  const names = query.tools.map((t:{function:{name:string}}) => t.function.name)
+  expect(names).toContain("list_projects")
+  expect(names).not.toContain("remember")
+  expect(names).not.toContain("create_project")
+  expect(next.rooms[0].messages[1].text).toContain("先看结论")
+  const paused = { text: "先看结论", paused: true }
+  const change = { action: "memory", revision: next.revision, memories: [paused, { text: "分点", paused: false }] }
+  expect((await post({ ...change, memories: [paused, paused] })).statusCode).toBe(422)
+  const saved = (await post(change)).json()
+  expect(saved.memory).toBe("分点")
+  expect((await ask(saved)).rooms[0].messages[1].text).toBe("分点")
+  const reopened = (await openSpace()).json()
+  expect(reopened.memories[0]).toEqual({ ...paused, source: "assistant" })
+  expect((await openSpace(other)).body).not.toContain("先看结论")
+  const forgotten = (await post({ ...change, revision: reopened.revision, memories: [] })).json()
+  expect((await ask(forgotten)).rooms[0].messages[1].text).toBe("暂无偏好")
+}, 20000)
+
+it("recovers a decision beyond the old excerpt after 110 turns and reuses the checkpoint", async () => {
+  const dir = runtimeDataPath(baseDir, "personalAssistant", "isolated")
+  const store = new ModelStorage(dir)
+  await openSpace()
+  const initial = store.read(ownerId) as { rooms: z.infer<typeof room>[] }
+  const r: z.infer<typeof room> = { id: randomUUID(), title: "项目", messages: [] }
+  const history = new History(dir, ownerId)
+  for (let i = 1; i <= 110; i++) {
+    r.messages.push({ role: "user", text: i === 1 ? "资料".repeat(150) + "待确认事项：周五复核验收范围。" : "问题" + i },
+      { role: "assistant", text: "答复" + i })
+    history.compact(r)
+  }
+  store.write(ownerId, { ...initial, rooms: [r, ...initial.rooms] })
+  const first = (await openSpace()).json()
+  const ask = (s: View) => post({ ...send(s), room: r.id, text: "还有哪些待确认事项？" })
+  transport.mockResolvedValueOnce(new Response("broken"))
+  expect((await ask(first)).statusCode).toBe(422)
+  expect((await openSpace()).json().rooms[0].summary).toBeUndefined()
+  expect(new History(dir, ownerId).page(r, 1)[0]!.text).toContain("周五复核")
+  transport.mockClear()
+  const response = await ask(first)
+  expect(response.statusCode).toBe(200)
+  expect(response.json().rooms[0].messages.at(-1).text).toContain("周五复核验收范围")
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).tools ?? []).toHaveLength(0)
+  transport.mockClear()
+  const follow = await ask((await openSpace()).json())
+  expect(follow.json().rooms[0].messages.at(-1).text).toContain("周五复核验收范围")
+  expect(transport).toHaveBeenCalledTimes(1)
+}, 20000)
+
+it("learns only adopted drafts, matches audience and intent, pauses, restores and withdraws deleted sources", async () => {
+  const sendDraft = async (text: string) => {
+    const s = (await openSpace()).json()
+    const r = await post({ ...send(s), text, requestId: randomUUID() })
+    expect(r.statusCode, r.body).toBe(200)
+    return r.json()
+  }
+  const adopt = async (text: string) => {
+    const s = await sendDraft(text)
+    const room = s.rooms[0]
+    const feedback = { action: "feedback", value: "adopted", revision: s.revision, room: room.id, request: room.messages.at(-1).requestId }
+    expect((await post(feedback, other)).statusCode).toBe(409)
+    expect((await post(feedback)).json().training).toBe(true)
+    await vi.waitFor(async () => expect((await openSpace()).json().training).toBe(false), { timeout: 7000 })
+    return (await openSpace()).json()
+  }
+  const first = await adopt("帮我写内部周报：一期验收")
+  expect(first.learned[0]).toMatchObject({ state: "draft", topic: "周报" })
+  expect((await openSpace(other)).json().learned).toEqual([])
+  const second = await adopt("帮我写内部周报：二期验收")
+  const id = second.learned[0].id
+  expect(second.learned[0].state).toBe("trial")
+  expect(second.learned[0].sources).toHaveLength(2)
+  expect((await sendDraft("帮我写内部周报：三期验收")).rooms[0].messages.at(-1).text).toContain("沿用周报方法")
+  for (const text of ["不要写内部周报，找上周原文", "帮我写客户周报"]) {
+    const message = (await sendDraft(text)).rooms[0].messages.at(-1)
+    expect(message.outcome.skill).toBeUndefined()
+  }
+  const update = async (change: string, instructions?: string) => {
+    const revision = (await openSpace()).json().revision
+    const r = await post({ action: "skill", id, revision, update: { change, instructions } })
+    expect(r.statusCode).toBe(200)
+    return r.json()
+  }
+  await update("pause")
+  expect((await sendDraft("帮我写内部周报：四期验收")).rooms[0].messages.at(-1).text).not.toContain("沿用")
+  expect((await update("edit", "按负责人排序")).learned[0].instructions).toBe("按负责人排序")
+  expect((await update("restore")).learned[0].instructions).toContain("风险")
+  const enabled = await update("activate")
+  const forgotten = (await post({ action: "forget", room: first.rooms[0].id, revision: enabled.revision })).json()
+  expect(forgotten.learned[0].state).toBe("paused")
+  expect(forgotten.learned[0].sources).toHaveLength(1)
+  expect((await update("delete")).learned).toHaveLength(0)
+}, 25000)
+
+it("continues a selected personal follow-up in another room, without inheriting unrelated ones", async () => {
+  const s = (await openSpace()).json()
+  const req = { ...send(s), text: "提醒我：2028-03-04 青禾维修回执", requestId: randomUUID() }
+  const created = (await post(req)).json()
+  const task = created.tasks[0]
+  expect(task.due).toBe("2028-03-04")
+  expect((await post(req)).json().tasks).toHaveLength(1)
+  const b = (await openSpace(other)).json()
+  expect(b.tasks).toHaveLength(0)
+  expect((await post({ ...send(b), taskId: task.id, text: "继续跟进" }, other)).statusCode).toBe(409)
+  const next = (await post({ ...send(created), taskId: task.id, text: "继续跟进" })).json()
+  expect(next.rooms[0].messages.at(-1).text).toContain("青禾维修回执")
+  const done = (await post({ action: "task", revision: next.revision, change: "done", id: task.id })).json()
+  expect(done.tasks[0].done).toBe(true)
+  expect((await post({ ...send(done), taskId: task.id, text: "继续跟进" })).statusCode).toBe(409)
+})
+
+it("tracks two goals in the main room and learns across distinct periods without counting edits", async () => {
+  const first = (await openSpace()).json()
+  let room = first.main
+  const ask = async (text: string) => {
+    const current = (await openSpace()).json()
+    const r = await post({ ...send(current), requestId: randomUUID(), room, text })
+    expect(r.statusCode).toBe(200)
+    const data = r.json()
+    room ??= data.rooms[0].id
+    return data
+  }
+  const adopt = async () => {
+    await ask("采用这版")
+    await vi.waitFor(async () => expect((await openSpace()).json().training).toBe(false), {timeout: 5000})
+    return (await openSpace()).json()
+  }
+  const draft = await ask("帮我写内部周报：第一期验收\n提醒我：2028-03-05 核对恢复依据")
+  const answer = draft.rooms[0].messages.at(-1)
+  expect(answer.outcome.followUpId).toBe(draft.tasks[0].id)
+  expect(answer.text).not.toContain("核对恢复依据")
+  expect((await adopt()).learned[0].state).toBe("draft")
+  await ask("帮我写内部周报：第一期修订")
+  expect((await adopt()).learned[0].state).toBe("draft")
+  await ask("帮我写内部周报：第二期回访")
+  const trial = await adopt()
+  expect(trial.learned[0]).toMatchObject({state:"trial"})
+  expect(trial.learned[0].sources).toHaveLength(2)
+  const next = await ask("帮我写内部周报：第三期回访")
+  expect(next.rooms[0].messages.at(-1).outcome.skill).toBe("周报")
+  expect((await ask("不采用这版")).learned[0].state).toBe("paused")
+  const partial = await ask("帮我写内部周报：第四期回访\n提醒我：2028-02-31 核对恢复依据")
+  const reply = partial.rooms[0].messages.at(-1)
+  expect(reply.text).toContain("周报草稿")
+  expect(reply.outcome.followUpError).toContain("有效日期")
+  expect(partial.tasks).toHaveLength(trial.tasks.length)
+}, 25000)
+
+it("relearns from later accepted drafts and validates the replacement outside the training set", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const baseline = (await openSpace()).json().quality
+  const previous = (await view()).quality.drafts
+  let room: string | undefined
+  const round = async (period: number, value: string, extra = "验收") => {
+    const before = await view()
+    const reply = await post(
+      { ...send(before), room, requestId: randomUUID(), text: "帮我写内部周报：第" + period + "期" + extra },
+      other,
+    )
+    expect(reply.statusCode).toBe(200)
+    const next = reply.json()
+    room = next.rooms[0].id
+    const answer = next.rooms[0].messages.at(-1)
+    const request = { action: "feedback", room, request: answer.requestId, revision: next.revision, value }
+    if (period === 1) expect((await post({ ...request, value: "direct" }, other)).statusCode).toBe(422)
+    const response = await post(request, other)
+    expect(response.statusCode).toBe(200)
+    expect((await post(request, other)).statusCode).toBe(409)
+    await vi.waitFor(async () => expect((await view()).training).toBe(false), { timeout: 5000 })
+    return { state: await view(), answer, request }
+  }
+  await round(1, "adopted")
+  await round(2, "direct")
+  const refused = await round(3, "rejected")
+  expect(refused.state.learned[0]).toMatchObject({ state: "paused", reason: "relearning" })
+  expect((await round(4, "adopted", "结论优先")).state.learned[0].hasCandidate).toBe(true)
+  const repaired = await round(5, "adopted", "结论优先")
+  expect(repaired.state.learned[0]).toMatchObject({ state: "trial", version: 2, wins: 0, reason: "revised" })
+  const win = await round(6, "direct", "分行演示")
+  expect(win.answer.text).toBe("结论：验收通过\n进展：第六期\n风险：无")
+  expect(win.answer.outcome.draftReview).toBe("reordered")
+  const final = await round(7, "direct")
+  const skill = final.state.learned[0]
+  expect(skill).toMatchObject({
+    state: "active",
+    reason: "validated",
+    wins: 2,
+    results: { uses: 2, adopted: 2, corrected: 1 },
+  })
+  expect(skill).not.toHaveProperty("rejected")
+  expect(final.state).not.toHaveProperty("samples")
+  expect(final.state.quality.repeat).toMatchObject({ total: 6, direct: 3, adopted: 5, rejected: 1 })
+  expect(final.state.quality.withSkill).toMatchObject({ total: 3, direct: 2 })
+  expect((await openSpace()).json().quality).toEqual(baseline)
+  const undone = await post({ ...win.request, value: "rejected", revision: final.state.revision }, other)
+  expect(undone.json().learned[0].state).toBe("paused")
+  const removed = await post({ action: "forget", room, revision: undone.json().revision }, other)
+  expect(removed.json().quality.drafts).toEqual(previous)
+  expect(removed.json().learned).toEqual([])
+}, 25000)
+
+it("reuses the member worker for implicit preferences, scopes them to the owner and retracts evidence on forget", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const baseline = (await openSpace()).json().insights
+  const ask = async (text: string) => {
+    const response = await post({ ...send(await view()), requestId: randomUUID(), text }, other)
+    expect(response.statusCode).toBe(200)
+    await vi.waitFor(async () => expect((await view()).training).toBe(false), { timeout: 6000 })
+    return view()
+  }
+  const first = await ask("以后回答请开门见山")
+  expect(first.insights[0]).toMatchObject({ active: false, scene: "日常答复" })
+  const second = await ask("以后回答请开门见山")
+  const id = second.insights[0].id
+  expect(second.insights[0]).toMatchObject({ active: true, label: "先给结论，再展开说明" })
+  expect((await openSpace()).json().insights).toEqual(baseline)
+  const update = { change: "pause", id }
+  expect((await post({ action: "reflection", revision: first.revision, update }, other)).statusCode).toBe(409)
+  expect((await ask("怎样做好回访？")).rooms[0].messages.at(-1).text).toContain("先说结论")
+  const removed = await post({ action: "forget", room: first.rooms[0].id, revision: (await view()).revision }, other)
+  expect(removed.json().insights[0]).toMatchObject({ active: false })
+  expect((await ask("如何安排复盘？")).rooms[0].messages.at(-1).text).not.toContain("先说结论")
+  const deleted = await post({ action: "reflection", revision: (await view()).revision, update: { change: "delete", id } }, other)
+  expect(deleted.json().insights).toEqual([])
+}, 25000)
+
+it("trains, tries and pauses an automatic method from conversation alone without inflating direct acceptance", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const baseline = await view()
+  let room: string | undefined
+  const say = async (text: string) => {
+    const response = await post({ ...send(await view()), room, requestId: randomUUID(), text }, other)
+    expect(response.statusCode).toBe(200)
+    room = response.json().rooms[0].id
+    await vi.waitFor(async () => expect((await view()).training).toBe(false), { timeout: 6000 })
+    return view()
+  }
+  await say("帮我写内部周报：第一期上线")
+  await say("这版可以直接用")
+  await say("帮我写内部周报：第二期回访")
+  const trial = await say("这版可以定稿了")
+  expect(trial.learned[0]).toMatchObject({ state: "trial", wins: 0 })
+  expect(trial.quality.work.natural).toBe(baseline.quality.work.natural + 2)
+  expect(trial.quality.repeat.direct).toBe(baseline.quality.repeat.direct)
+  const draft = await say("帮我写内部周报：第三期复盘")
+  expect(draft.rooms[0].messages.at(-1).outcome.skillId).toBe(trial.learned[0].id)
+  const corrected = await say("不对，先给结论")
+  expect(corrected.learned[0]).toMatchObject({ state: "paused", reason: "relearning" })
+  expect(corrected.quality.work.corrected).toBe(baseline.quality.work.corrected + 1)
+  expect(corrected.quality.repeat.rejected).toBe(baseline.quality.repeat.rejected)
+  const next = await say("帮我写内部周报：第四期交接")
+  expect(next.rooms[0].messages.at(-1).outcome.skillId).toBeUndefined()
+  const removed = await post({ action: "forget", room, revision: next.revision }, other)
+  expect(removed.json().learned).toEqual(baseline.learned)
+  expect(removed.json().quality).toEqual(baseline.quality)
+}, 30000)
+
+it("attributes verified changes to the right experience and suppresses an ineffective hint across turns", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const baseline = (await openSpace()).json().insights
+  let room: string | undefined
+  const say = async (text: string) => {
+    const reply = await post({ ...send(await view()), room, requestId: randomUUID(), text }, other)
+    expect(reply.statusCode).toBe(200)
+    room = reply.json().rooms[0].id
+    return reply.json()
+  }
+  for (const n of [1, 2]) {
+    await say("帮我写内部周报：第" + n + "期")
+    await say("不对，先给结论")
+  }
+  const draft = await say("帮我写内部周报：第3期顺序核对")
+  expect(draft.rooms[0].messages.at(-1).text).toBe("结论：通过\n进展：已回访\n风险：无")
+  expect(draft.insights[0].effect).toMatchObject({ uses: 1, repaired: 1, supported: 0 })
+  await say("这版可以直接用")
+  await vi.waitFor(async () => expect((await view()).training).toBe(false), { timeout: 6000 })
+  expect((await view()).insights[0].effect.supported).toBe(1)
+  for (const n of [4, 5, 6]) await say("帮我写内部周报：第" + n + "期顺序偏差")
+  const stopped = (await view()).insights[0]
+  expect(stopped).toMatchObject({ active: false, effect: { reason: "missed", uses: 4, missed: 3 } })
+  expect(stopped).not.toHaveProperty("effects")
+  const after = await say("帮我写内部周报：第7期")
+  expect(after.rooms[0].messages.at(-1).outcome.experience).toBeUndefined()
+  expect((await openSpace()).json().insights).toEqual(baseline)
+  const resumed = await post({ action: "reflection", revision: after.revision, update: { change: "resume", id: stopped.id } }, other)
+  expect(resumed.json().insights[0]).toMatchObject({ active: true, effect: { uses: 0 } })
+  const removed = await post({ action: "forget", room, revision: resumed.json().revision }, other)
+  expect(removed.json().insights).toEqual([])
+}, 30000)
+
+it("retains the member's final order across rooms, without votes or ambient learning", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const baseline = await view()
+  const ownerInsights = (await openSpace()).json().insights
+  const say = async (text: string, room?: string) => {
+    const reply = await post({ ...send(await view()), room, requestId: randomUUID(), text }, other)
+    expect(reply.statusCode).toBe(200)
+    return reply.json()
+  }
+  const rooms: string[] = []
+  for (const week of [1, 2, 3]) {
+    const result = await say("帮我写内部周报：第" + week + "期顺序核对")
+    const current = result.rooms[0]
+    rooms.push(current.id)
+    if (week < 3) {
+      const edit = await say("我最后发的是：\n风险：无\n进展：已回访\n结论：通过", current.id)
+      expect(edit.insights[0].active).toBe(week === 2)
+      expect(edit.quality.drafts.adopted).toBe(baseline.quality.drafts.adopted)
+    } else {
+      expect(current.messages.at(-1).text).toBe("风险：无\n进展：已回访\n结论：通过")
+      expect(result.insights[0].effect).toMatchObject({ repaired: 1, supported: 0 })
+    }
+  }
+  expect(new Set(rooms).size).toBe(3)
+  expect((await openSpace()).json().insights).toEqual(ownerInsights)
+  for (const room of rooms) {
+    const reply = await post({ action: "forget", room, revision: (await view()).revision }, other)
+    expect(reply.statusCode).toBe(200)
+  }
+  expect((await view()).insights).toEqual(baseline.insights)
+}, 30000)
+
+it("advises from verified task completion across conversations and drops the hint when a task reopens", async () => {
+  const view = async () => (await openSpace(other)).json()
+  const say = async (text: string, room?: string) => {
+    const reply = await post({ ...send(await view()), text, room, requestId: randomUUID() }, other)
+    expect(reply.statusCode).toBe(200)
+    return reply.json()
+  }
+  const commit = async (text: string, room?: string) => {
+    const proposed = await say(text, room)
+    expect(proposed.rooms[0].pending).toBe(true)
+    const reply = await post({
+      action: "decision", revision: proposed.revision, room: proposed.rooms[0].id, accept: true,
+    }, other)
+    expect(reply.json().projectChanged).toBe(true)
+    return proposed.rooms[0].id
+  }
+  const records: string[] = []
+  for (const n of ["甲", "乙"]) {
+    const room = await commit("创建项目：排障演练" + n)
+    records.push(room)
+    await commit("把「复现故障" + n + "」进度更新为100%", room)
+    await commit("把「定位根因" + n + "」进度更新为100%", room)
+  }
+  const find = (d: { insights: {scene: string;active: boolean}[] }) => d.insights.find(p => p.scene === "故障排查")
+  expect(find(await view())).toMatchObject({ active: true, results: { onTime: 2 } })
+  expect(find((await openSpace()).json())).toBeUndefined()
+  const ask = "故障排查怎么安排？"
+  const advice = await say(ask)
+  expect(advice.rooms[0].messages.at(-1).text).toContain("先复现故障")
+  records.push(advice.rooms[0].id)
+  await commit("把「复现故障乙」进度更新为60%", records[1])
+  expect(find(await view())).toMatchObject({ active: false, results: { onTime: 1, pending: 1 } })
+  const next = await say(ask)
+  records.push(next.rooms[0].id)
+  expect(next.rooms[0].messages.at(-1).text).not.toContain("先复现故障")
+  for (const room of records)
+    expect((await post({ action: "forget", room, revision: (await view()).revision }, other)).statusCode).toBe(200)
+  expect(find(await view())).toBeUndefined()
+}, 45000)
 
 it("keeps the workspace usable if the optional counter is damaged", async () => {
   const dir = runtimeDataPath(baseDir, "personalAssistant", "isolated")
