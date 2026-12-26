@@ -23,6 +23,12 @@ const outcomes = { processing: '处理中', sent: '已回复', busy: '队列已�
 type Overview = ReturnType<typeof channelOverview>
 type Receipt = Overview['recent'][number]
 
+function sourceGrid(count: number) {
+  if (count === 1) return 'grid min-w-0 grid-cols-1'
+  if (count === 2 || count === 4) return 'grid min-w-0 gap-3 @min-[37rem]:grid-cols-2'
+  return 'grid min-w-0 gap-3 @min-[37rem]:grid-cols-2 @min-[58rem]:grid-cols-3'
+}
+
 function Result({ outcome }: Pick<Receipt, 'outcome'>) {
   return <Badge variant={outcome === 'sent' ? 'success-light' : outcome === 'processing' ? 'info-light'
     : outcome === 'busy' ? 'warning-light' : 'destructive-light'}>{outcomes[outcome]}</Badge>
@@ -82,8 +88,8 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
   if (!row) return null
   const name = sources[kind].name
   const action = row.enabled && row.state === 'expired' ? '重新授权' : '配置'
-  return <Card size="sm" aria-label={name + ' 通道'}>
-    <CardContent className="flex flex-1 flex-col gap-3">
+  return <Card size="sm" aria-label={name + ' 通道'} className="@container/source">
+    <CardContent className="flex flex-1 flex-col gap-3 @min-[42rem]/source:grid @min-[42rem]/source:grid-cols-[auto_minmax(0,1fr)_auto] @min-[42rem]/source:gap-6">
       <div className="flex flex-wrap items-center gap-2">
         <ChannelLogo kind={kind} />
         <CardTitle>{name}</CardTitle>
@@ -187,7 +193,7 @@ export function ChannelsPanel() {
   const configured = groups[selected].filter(item => item.row)
   const available = groups[selected].filter(item => !item.row)
   return <div className="flex min-w-0 flex-col gap-4">
-    {first ? <Card>
+    {first && <Card>
       <CardContent className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <CardTitle>接入第一个消息来源</CardTitle>
@@ -199,7 +205,7 @@ export function ChannelsPanel() {
           {view.agents.length ? '查看电脑' : '前往我的助手'}<ChevronRight data-icon="inline-end" />
         </a></Button>}
       </CardContent>
-    </Card> : <ChannelInsights operations={operations} overview={overview} edit={setEditing} pending={pending} />}
+    </Card>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       {!first && <ToggleGroup aria-label="筛选消息来源" type="single" value={selected}
         size="sm" variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
@@ -210,13 +216,13 @@ export function ChannelsPanel() {
       <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} />
     </div>
     <div key={selected} className="flex min-w-0 flex-col gap-4 motion-safe:animate-in motion-safe:fade-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
-      {!!configured.length && <section aria-label="通道列表" className="grid gap-3 @min-[37rem]:grid-cols-2 @min-[58rem]:grid-cols-3">
+      {!!configured.length && <section aria-label="通道列表" className={sourceGrid(configured.length)}>
         {configured.map(item => <ConnectedSource key={item.kind} item={item} analyze={operations.analyze}
           volume={item.row && operations.weeks?.get(item.row.id)?.totals.volume} pending={pending} edit={setEditing} toggle={toggle} />)}
       </section>}
       {!!available.length && <section aria-label="可接入来源" className="flex min-w-0 flex-col gap-3">
         {!first && <h2 className="font-medium">可接入来源</h2>}
-        <div className="grid min-w-0 gap-3 @min-[37rem]:grid-cols-2 @min-[58rem]:grid-cols-3">
+        <div className={sourceGrid(available.length)}>
           {available.map(({ kind }) => <Card key={kind} size="sm" className="relative">
             <CardContent className="flex flex-col gap-2">
               <div className="flex items-center gap-2">
@@ -235,6 +241,7 @@ export function ChannelsPanel() {
       {!groups[selected].length && <EmptyState icon={<Search />} title="没有符合条件的通道"
         action={<Button type="button" size="sm" variant="outline" onClick={() => setFilter('all')}>清除筛选</Button>} />}
     </div>
+    {!first && <ChannelInsights operations={operations} overview={overview} edit={setEditing} pending={pending} />}
     {editing && <ChannelSheet kind={editing} view={view} onChange={next => {
       setView(next)
       if (next.channels.length !== view.channels.length) setFilter('all')
