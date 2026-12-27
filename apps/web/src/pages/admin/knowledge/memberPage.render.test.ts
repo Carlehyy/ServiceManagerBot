@@ -94,10 +94,10 @@ const results: KnowledgeSearchResult[] = [
 describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
-  it('目录保留读屏标题和四个分类，按搜索、排序、新建排列', () => {
+  it('目录按范围、权限、类型、搜索、排序和新建排列，范围可通过下拉框选择', () => {
     expect(html).toMatch(/<h1[^>]*id="knowledge-library-heading"[^>]*class="sr-only"[^>]*>知识库<\/h1>/)
     expect(html).toContain('搜索知识库')
-    expect(html).toContain('全部知识库')
+    expect(html).toMatch(/role="combobox"[^>]*aria-label="知识库范围".*aria-label="按权限筛选".*aria-label="按知识库类型筛选".*aria-label="搜索知识库"/s)
     expect(html).toContain('正在加载知识库')
     expect(html).toMatch(/aria-label="搜索知识库".*aria-label="知识库排序，最近更新".*新建知识库/s)
     expect(html).not.toContain('aria-label="刷新"')

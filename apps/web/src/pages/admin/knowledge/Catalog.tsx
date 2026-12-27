@@ -179,16 +179,18 @@ export function Catalog({
     <>
       <header className="@container/catalog">
         <h1 id="knowledge-library-heading" tabIndex={-1} className="sr-only">知识库</h1>
-        <div className="flex min-w-0 flex-col gap-3 @5xl/catalog:flex-row @5xl/catalog:items-center">
-          <ToggleGroup type="single" aria-label="知识库范围" value={view.scope} spacing={1}
-            className="max-w-full shrink-0 flex-wrap" onValueChange={scope => { if (scope) update({ ...view, scope }) }}>
-            {counts.map(({ name, count }) => (
-              <ToggleGroupItem key={name} value={name} aria-label={name + '知识库'}>
-                {name}{data && count > 0 && <span className="hidden text-xs text-muted-foreground tabular-nums @sm/catalog:inline">{count}</span>}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 @5xl/catalog:flex-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 @3xl/catalog:w-auto">
+            <Select value={scope} onValueChange={scope => update({ ...view, scope })}>
+              <SelectTrigger aria-label="知识库范围"><SelectValue /></SelectTrigger>
+              <SelectContent position="popper" align="start">
+                {counts.map(({ name, count }) => (
+                  <SelectItem key={name} value={name} textValue={name}>
+                    {name}{data && <span className="text-xs text-muted-foreground tabular-nums">{count}</span>}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select value={view.access} onValueChange={access => update({ ...view, access })}>
               <SelectTrigger aria-label="按权限筛选"><SelectValue /></SelectTrigger>
               <SelectContent position="popper" align="start">
@@ -208,17 +210,17 @@ export function Catalog({
                 ))}
               </SelectContent>
             </Select>
-            <div className="min-w-32 flex-1 @5xl/catalog:max-w-56">
-              <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
-            </div>
-            <div className="flex items-center gap-1">
-              <SortMenu label="知识库排序" value={view.sort}
-                options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
-                change={sort => update({ ...view, sort })} />
-              <Button type="button" disabled={!data} onClick={startCreate}>
-                <Plus aria-hidden data-icon="inline-start" />新建知识库
-              </Button>
-            </div>
+          </div>
+          <div className="min-w-32 max-w-56 grow basis-32">
+            <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
+          </div>
+          <div className="flex grow items-center justify-end gap-1">
+            <SortMenu label="知识库排序" value={view.sort}
+              options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
+              change={sort => update({ ...view, sort })} />
+            <Button type="button" disabled={!data} onClick={startCreate}>
+              <Plus aria-hidden data-icon="inline-start" />新建知识库
+            </Button>
           </div>
         </div>
       </header>
