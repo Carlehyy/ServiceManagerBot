@@ -604,6 +604,21 @@ describe("流", () => {
     daemon.close()
   })
 
+  it.each([false, true])("探测占满时只给声明任务优先的节点预留一个真实任务，协商 %s", async supported => {
+    const pair = h.pairings.create(10, { name: "队列测试" })
+    const client = raw(h.url, `Pair ${pair.code}`)
+    await client.opened
+    await waitFrame(client, frame => frame.t === "paired")
+    send(client.ws, { ...fakeHello({ maxStreams: 1 }), ...(supported ? { taskPriority: true } : {}) })
+    const { nodeId } = await waitFrame(client, frame => frame.t === "welcome")
+    const open = (probe?: true) => h.hub.openStream(nodeId, { preset: "codex", cwd: h.dir, probe }, recordingSink().sink)
+    expect(open(true)).not.toBeNull()
+    expect(() => open(true)).toThrow(DAEMON_RPC_ERROR.HOST_BUSY)
+    if (supported) expect(open()).not.toBeNull()
+    expect(() => open()).toThrow(DAEMON_RPC_ERROR.HOST_BUSY)
+    client.ws.close()
+  })
+
   it("尊重本机并发上限，运行时过载回答 host_busy，释放名额后可以重试", async () => {
     const { daemon, nodeId } = await pairDaemon(h, { streamMode: "hold", maxStreams: 1 })
     const errors: Array<string | undefined> = []

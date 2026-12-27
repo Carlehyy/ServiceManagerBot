@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
 import { lstat, readdir, rm, unlink } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative } from "node:path"
@@ -49,6 +49,21 @@ export function temporaryHome(kind: "acp" | "dsh" | "mac-acp", home?: string) {
   return mkdtempSync(join(parent, `smbot-${kind}-${process.pid}-`))
 }
 
+// Only this short name lives outside the private daemon tree. Never follow it
+// during cleanup or unlink a path which no longer belongs to this scratch dir.
+export function macTempAlias(dir: string) {
+  return join("/private/tmp", basename(dir))
+}
+
+export function removeMacTempAlias(dir: string) {
+  const alias = macTempAlias(dir)
+  try {
+    const stat = lstatSync(alias)
+    if (stat.isSymbolicLink() && stat.uid === process.getuid?.() && readlinkSync(alias) === dir)
+      unlinkSync(alias)
+  } catch { /* No alias or already removed. */ }
+}
+
 // Only walk real directories. Never follow a replaced parent into another profile.
 export async function directory(parent: string, ...parts: string[]) {
   let path = parent
@@ -72,8 +87,11 @@ export async function recoverAgentInputs(home: string, log: Logger) {
       const match = /^smbot-(?:mac-acp|acp|dsh)-([1-9]\d{0,8})-[a-zA-Z0-9]{6}$/.exec(entry.name)
       if (!entry.isDirectory() || !match) continue
       try { process.kill(Number(match[1]), 0) } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ESRCH")
-          await rm(join(scratch, entry.name), { recursive: true, force: true, maxRetries: 3 }).catch(report)
+        if ((e as NodeJS.ErrnoException).code === "ESRCH") {
+          const dir = join(scratch, entry.name)
+          if (process.platform === "darwin" && entry.name.startsWith("smbot-acp-")) removeMacTempAlias(dir)
+          await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(report)
+        }
       }
     }
   } catch (e) { report(e) }

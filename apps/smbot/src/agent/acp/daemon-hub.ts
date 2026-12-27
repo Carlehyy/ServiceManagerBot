@@ -164,6 +164,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   return {
     hello: {
       ...(limit === undefined ? {} : { maxStreams: limit }),
+      ...(frame.taskPriority === true ? { taskPriority: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -265,7 +266,7 @@ class DaemonStreamTransport implements AcpTransport {
   private stderr = 0
   private finished = false
 
-  constructor(private readonly session: Session, readonly streamId: string, private readonly sink: AcpTransportSink) {}
+  constructor(private readonly session: Session, readonly streamId: string, private readonly sink: AcpTransportSink, readonly probe: boolean) {}
 
   get stderrBytes(): number { return this.stderr }
 
@@ -395,9 +396,9 @@ export class DaemonHub {
   openStream(nodeId: string, params: { preset: string; cwd: string; probe?: true }, sink: AcpTransportSink): AcpTransport | null {
     const session = this.sessions.get(nodeId)
     if (!session) return null
-    if (this.isFull(nodeId)) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
+    if (this.isFull(nodeId, params.probe !== true)) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
     const streamId = randomUUID()
-    const transport = new DaemonStreamTransport(session, streamId, sink)
+    const transport = new DaemonStreamTransport(session, streamId, sink, params.probe === true)
     session.streams.set(streamId, transport)
     if (!sendFrame(session, { t: "stream.open", streamId, preset: params.preset, cwd: params.cwd, ...(params.probe ? { probe: true } : {}) })) {
       session.streams.delete(streamId)
@@ -407,9 +408,14 @@ export class DaemonHub {
   }
 
   /** 单节点流数是否已满：服务层在建立连接前据此给出专用错误码。 */
-  isFull(nodeId: string): boolean {
+  isFull(nodeId: string, forTask = false): boolean {
     const session = this.sessions.get(nodeId)
-    return session !== undefined && session.streams.size >= (session.hello?.maxStreams ?? DAEMON_MAX_STREAMS)
+    if (!session) return false
+    const limit = session.hello?.maxStreams ?? DAEMON_MAX_STREAMS
+    if (session.streams.size >= DAEMON_MAX_STREAMS) return true
+    if (forTask && session.hello?.taskPriority)
+      return [...session.streams.values()].filter(stream => !stream.probe).length >= limit
+    return session.streams.size >= limit
   }
 
   isOnline(nodeId: string): boolean {

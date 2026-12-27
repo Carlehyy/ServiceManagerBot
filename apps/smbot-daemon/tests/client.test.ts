@@ -3,6 +3,8 @@
  * 平台侧是 `tests/helpers/fake-platform.ts` 的回环服务，流用 `tests/fixtures/fake-acp.mjs`，
  * 不连任何真实平台，也不写真实用户数据。
  */
+import "./fixtures/private-env.js"
+import { randomUUID } from "node:crypto"
 import { gunzipSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -87,6 +89,7 @@ function createClient(
     platform?: NodeJS.Platform
     runner?: CommandRunner
     launch?: StreamLauncher
+    turns?: DaemonClientOptions["turns"]
     maxStreams?: number
     loadLimit?: () => Promise<number>
     onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
@@ -105,6 +108,7 @@ function createClient(
     log: options.log ?? silentLogger,
     runner: options.runner ?? fakeRunner(() => ({ stdout: "" })),
     launch: options.launch ?? launcher,
+    turns: options.turns,
     maxStreams: options.maxStreams,
     loadLimit: options.loadLimit,
     singleShot: options.singleShot ?? false,
@@ -140,6 +144,7 @@ async function handshake(context: Context, expectedAuthorization = "Bearer test-
     serverTime: Date.now(),
     updateKey: "",
     release: null,
+    ...(hello.turns ? { turns: true } : {}),
   })
   await waitForCondition(() => context.client.isOnline)
   return peer
@@ -513,4 +518,67 @@ describe("DaemonClient 运行时定位失败", () => {
     context.client.stop("stopped")
     await running
   })
+})
+
+it.each([[1, true], [3, true], [1, false], [3, false]] as const)("Mac 上限 %i，Codex 探测标记 %s 时不阻断随后到达的原生任务，且两个进程不重叠", async (maxStreams, probe) => {
+  const cwd = makeDir()
+  let probePid = 0
+  let overlap = false
+  let starts = 0
+  const context = await setup({
+    turns: { home: makeDir(), nodeId: "node-1" }, maxStreams, loadLimit: async () => 1,
+    launch: async preset => {
+      if (++starts === 1) return launcher(preset)
+      overlap = isProcessAlive(probePid)
+      return { file: process.execPath, args: ["-e", `
+        require("readline").createInterface({input:process.stdin}).on("line", line => {
+          const {id,method,params} = JSON.parse(line)
+          if (id == null) return
+          const send = data => console.log(JSON.stringify({jsonrpc:"2.0",...data}))
+          if (method==="session/prompt") send({method:"session/update",params:{sessionId:params.sessionId,
+            update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}})
+          send({id,result:method==="initialize"?{protocolVersion:1,agentCapabilities:{loadSession:true}}:
+            method==="session/new"?{sessionId:"fresh"}:{stopReason:"end_turn"}})
+        })`], env: {} }
+    },
+  })
+  const running = context.run()
+  const peer = await handshake(context)
+  peer.send({ t: "stream.open", streamId: "catalog", probe, cwd, preset: "codex" })
+  probePid = Number((await peer.waitFor("stream.spawned")).pid)
+  const id = randomUUID()
+  peer.send({ t: "turn.start", id, scope: "a".repeat(64), deadline: Date.now()+30000, cwd,
+    preset:"codex", text:"hello", history:"", required:false })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  peer.send({ t: "stream.stdin.end", streamId: "catalog" })
+  const result = await peer.waitForWhere(f => f.id === id && f.status !== "running")
+  expect(result).toMatchObject({status:"complete",text:"ok"})
+  expect(overlap).toBe(false)
+  expect(starts).toBe(2)
+  context.client.stop("stopped")
+  await running
+})
+
+it("单名额旧式 ACP 流也让探测先退出，若等待时整机过载则不启动新进程", async () => {
+  let limit = 1, calls = 0, launches = 0
+  const context = await setup({
+    maxStreams: 1, loadLimit: async () => { calls++; return limit },
+    launch: async preset => { launches++; return launcher(preset) },
+  })
+  const running = context.run()
+  const peer = await handshake(context)
+  const open = (streamId: string, probe = false) =>
+    peer.send({ t: "stream.open", streamId, preset: "codex", cwd: CWD, probe })
+  open("catalog", true)
+  await peer.waitFor("stream.spawned")
+  open("priority")
+  await waitForCondition(() => calls > 1, 1500)
+  limit = 0
+  peer.send({ t: "stream.stdin.end", streamId: "catalog" })
+  await peer.waitFor("stream.exit")
+  expect(await peer.waitFor("stream.failed")).toMatchObject({ streamId: "priority", error: { code: "too_many_streams" } })
+  expect(calls).toBe(3)
+  expect(launches).toBe(1)
+  context.client.stop("stopped")
+  await running
 })
