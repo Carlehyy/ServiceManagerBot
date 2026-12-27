@@ -1,4 +1,5 @@
 import { knownRelease, marketId, releases, type MarketManifest } from "./octop.js"
+import { compareVersions, PluginMarketStore, snapshot, type Snapshot } from "./market.js"
 import { CallJournal } from "./calls.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -14,6 +15,8 @@ import { executeHttp } from "./http-client.js"
 import { safeKey, value, valuesFor } from "./http-contract.js"
 const installation = z.strictObject({
   id: z.uuid(),
+  source: z.enum(["market", "personal"]).optional(),
+  history: z.array(snapshot).optional(),
   manifest: z.union([manifest, z.literal("xiaoluban"), marketId]),
   instructions: z.string().min(1).max(4096).optional(),
   selected: z.array(z.string()).max(16),
@@ -72,6 +75,7 @@ export function instance(doc: Doc, id: string) {
 }
 
 export class Plugins {
+  readonly market: PluginMarketStore
   readonly calls: CallJournal
   private readonly store: AccountStorage
   private readonly active = new Map<number, Map<AbortController, Set<string>>>()
@@ -83,6 +87,7 @@ export class Plugins {
     readonly targets = new HttpTargets(),
     readonly visible = { debug: true, history: true, cards: true },
   ) {
+    this.market = new PluginMarketStore(directory)
     this.calls = new CallJournal(directory)
     this.store = new AccountStorage(directory, "personal-plugins")
   }
@@ -164,15 +169,7 @@ export class Plugins {
   }
   inspect(archive: string) {
     const preview = knownRelease(archive) ?? inspectArchive(archive)
-    if ("target" in preview.manifest && !this.targets.enabled)
-      throw new PluginError("尚未开放 HTTP 插件", 400, "schemaVersion", "http_disabled")
-    if (
-      "target" in preview.manifest &&
-      this.targets.registered(preview.manifest.target) &&
-      !this.targets.resolve(preview.manifest)
-    )
-      throw new PluginError("工具与目标策略不符，请核对认证、路径和字段", 400, "tools", "target_policy")
-    const service = this.available(preview.manifest)
+    const service = this.validate(preview.manifest)
     return {
       ...preview,
       ...this.targetInfo(preview.manifest),
@@ -180,30 +177,51 @@ export class Plugins {
       capabilities: this.capabilities(preview.manifest),
     }
   }
+  private validate(m: Manifest | MarketManifest) {
+    if ("target" in m && !this.targets.enabled)
+      throw new PluginError("尚未开放 HTTP 插件", 400, "schemaVersion", "http_disabled")
+    if ("target" in m && this.targets.registered(m.target) && !this.targets.resolve(m))
+      throw new PluginError("工具与目标策略不符，请核对认证、路径和字段", 400, "tools", "target_policy")
+    return this.available(m)
+  }
+  publish(revision: number, archive: string, digest: string) {
+    const release = inspectArchive(archive)
+    if (release.digest !== digest) throw changed()
+    this.validate(release.manifest)
+    this.market.publish(revision, release)
+  }
+  private fresh(id: string, release: Snapshot, source: "market" | "personal"): Installation {
+    const { manifest: m, instructions, digest } = release
+    this.validate(m)
+    const selected =
+      m.kind === "skill"
+        ? []
+        : "target" in m
+          ? m.tools.filter((t) => t.effect === "read").map((t) => t.name)
+          : [...m.tools]
+    return { id, source, manifest: m, instructions, digest, selected }
+  }
   install(
     member: Identity,
     doc: Doc,
-    input:
-      { archive: string; digest: string } | { builtin: "xiaoluban" } | { market: MarketManifest["id"]; digest: string },
+    input: { archive: string; digest: string } | { builtin: "xiaoluban" } | { market: string; digest: string },
   ) {
-    const item: Installation = { id: randomUUID(), manifest: "xiaoluban", selected: [...builtin.tools] }
-    if ("market" in input || "archive" in input) {
-      const preview =
-        "market" in input ? releases.find((r) => r.manifest.id === input.market) : this.inspect(input.archive)
-      if (!preview) throw new PluginError("插件未在目录中登记", 404)
-      if (preview.digest !== input.digest) throw changed()
-      if (preview.manifest.kind === "octop") {
-        item.manifest = preview.manifest.id
-        item.digest = preview.digest
-        item.selected = [...preview.manifest.tools]
-      } else {
-        item.manifest = preview.manifest
-        item.instructions = preview.instructions
-        if ("target" in item.manifest) {
-          item.digest = preview.digest
-          item.selected = item.manifest.tools.filter((t) => t.effect === "read").map((t) => t.name)
-        } else item.selected = item.manifest.kind === "skill" ? [] : [...item.manifest.tools]
-      }
+    const id = randomUUID()
+    let item: Installation
+    if ("builtin" in input) item = { id, manifest: "xiaoluban", selected: [...builtin.tools] }
+    else {
+      const market = "market" in input
+      const release = market
+        ? this.market.current(input.market)
+        : (knownRelease(input.archive) ?? inspectArchive(input.archive))
+      if (!release) throw new PluginError("插件未在目录中登记", 404)
+      if (release.digest !== input.digest) throw changed()
+      const { manifest: m, instructions, digest } = release
+      const source = market ? "market" : "personal"
+      item =
+        m.kind === "octop"
+          ? { id, source, manifest: m.id, digest, selected: [...m.tools] }
+          : this.fresh(id, { manifest: m, instructions, digest }, source)
     }
     if (doc.items.some((i) => details(i).id === details(item).id))
       throw new PluginError("已安装此插件，请在列表中管理", 409)
@@ -211,6 +229,50 @@ export class Plugins {
     doc.items.push(item)
     this.save(member, doc)
     return item.id
+  }
+  // A second upload never replaces the active version or its grant.
+  addVersion(member: Identity, doc: Doc, item: Installation, input: { archive: string; digest: string }) {
+    if (typeof item.manifest === "string" || item.source === "market")
+      throw new PluginError("市场插件只能由管理员发布新版本", 403)
+    const release = inspectArchive(input.archive)
+    if (release.digest !== input.digest || release.manifest.id !== item.manifest.id) throw changed()
+    this.validate(release.manifest)
+    const latest = this.versions(item)[0]!
+    if (compareVersions(release.manifest.version, latest) <= 0)
+      throw new PluginError("请使用高于 " + latest + " 的新版本号", 409)
+    item.history = [release, ...(item.history ?? [])]
+    this.save(member, doc)
+  }
+  private history(item: Installation): Snapshot[] {
+    if (typeof item.manifest === "string") return []
+    if (item.source === "market") return this.market.history(item.manifest.id)
+    return item.history ?? []
+  }
+  versions(item: Installation) {
+    const current = details(item).version
+    // Market outages must not prevent disabling or managing a local copy.
+    let history: Snapshot[]
+    try {
+      history = this.history(item)
+    } catch {
+      return [current]
+    }
+    return [current, ...history.map((r) => r.manifest.version).filter((v) => v !== current)].sort((a, b) =>
+      compareVersions(b, a),
+    )
+  }
+  switchVersion(member: Identity, doc: Doc, item: Installation, version: string) {
+    const { manifest, instructions, digest } = item
+    if (typeof manifest === "string" || version === manifest.version) throw changed()
+    const history = this.history(item)
+    const release = history.find((r) => r.manifest.id === manifest.id && r.manifest.version === version)
+    if (!release) throw new PluginError("该版本不可用，请刷新后重试", 404)
+    const next = this.fresh(item.id, release, item.source ?? "personal")
+    if (item.source !== "market") {
+      next.history = [{ manifest, instructions, digest }, ...history.filter((r) => r !== release)]
+    }
+    doc.items[doc.items.indexOf(item)] = next
+    this.save(member, doc, item.id)
   }
   state(member: Identity, item: Installation) {
     const m = details(item)
@@ -273,6 +335,7 @@ export class Plugins {
     const { status, enabled, generation } = this.state(member, item)
     return {
       id: item.id,
+      source: item.source ?? (m.kind === "octop" ? "market" : m.kind === "builtin" ? "builtin" : "personal"),
       manifest: m,
       instructions: item.instructions,
       selected: item.selected,

@@ -5,7 +5,7 @@ import { isSameOriginRequest, type AuthService } from "../../admin/auth.js"
 import { PluginError } from "./archive.js"
 import { configSchema, instance, type Plugins } from "./service.js"
 
-import { marketId, releases } from "./octop.js"
+import { common } from "./http-contract.js"
 import { PluginDebug } from "./debug.js"
 import { publicCall } from "./calls.js"
 const filters = z.strictObject({
@@ -19,9 +19,10 @@ const filters = z.strictObject({
 })
 const root = "/api/admin/integrations/plugins"
 const archive = z.string().min(1).max(349528)
+const upload = z.strictObject({ archive, digest: z.string().length(64) })
 const install = z.union([
-  z.strictObject({ market: marketId, digest: z.string().length(64) }),
-  z.strictObject({ archive, digest: z.string().length(64) }),
+  z.strictObject({ market: common.id, digest: z.string().length(64) }),
+  upload,
   z.strictObject({ builtin: z.literal("xiaoluban") }),
 ])
 const mutation = z.strictObject({ revision: z.int().nonnegative(), page: z.string(), data: z.unknown().optional() })
@@ -38,13 +39,13 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
     clearInterval(prune)
   })
 
-  function requireMember(req: FastifyRequest) {
+  function session(req: FastifyRequest, role: "user" | "admin") {
     const token = req.sessionToken
     const user = token && auth.userBySession(token)
     if (
       !token ||
       !user ||
-      user.role !== "user" ||
+      user.role !== role ||
       user.mustChangePassword ||
       req.adminBearer ||
       req.headers.authorization ||
@@ -53,8 +54,32 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
       !isSameOriginRequest(req)
     )
       throw new PluginError("请使用本人账号登录", 403)
+    return { user, page: createHmac("sha256", key).update(token).digest("hex") }
+  }
+  function requireMember(req: FastifyRequest) {
+    const { user, page } = session(req, "user")
     seen.add(user.id)
-    return { member: plugins.member(user.id), page: createHmac("sha256", key).update(token).digest("hex") }
+    return { member: plugins.member(user.id), page }
+  }
+  function manageMarket(req: FastifyRequest, action: string) {
+    const { page } = session(req, "admin")
+    if (action !== "catalog") {
+      const { page: expected, revision, data } = mutation.parse(req.body)
+      if (page !== expected) throw new PluginError("请重新打开市场管理页", 403)
+      if (action === "inspect") {
+        const preview = plugins.inspect(archive.parse(data))
+        if (preview.manifest.kind === "octop") throw new PluginError("请直接管理已有的 Octop 工具")
+        return preview
+      }
+      if (action === "publish") {
+        const input = upload.parse(data)
+        plugins.publish(revision, input.archive, input.digest)
+      } else if (action === "listing") {
+        const { id, listed } = z.strictObject({ id: common.id, listed: z.boolean() }).parse(data)
+        plugins.market.setListed(revision, id, listed)
+      } else throw new PluginError("操作不可用")
+    }
+    return { page, ...plugins.market.management() }
   }
   function route(method: "GET" | "POST" | "PUT" | "DELETE", path: string, action: string) {
     app.route({
@@ -85,6 +110,7 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
       },
       async handler(req, reply) {
         reply.header("cache-control", "no-store")
+        if (path.startsWith("/management")) return manageMarket(req, action)
         const { member, page } = requireMember(req)
         const { id } = req.params as { id?: string }
         if (
@@ -104,6 +130,7 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
             const { name, version, kind, description, id, group } = v.manifest
             return {
               id: v.id,
+              source: v.source,
               status: v.status,
               enabled: v.enabled,
               canEnable: v.canEnable,
@@ -147,7 +174,7 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
           return {
             page,
             revision: doc.revision,
-            entries: releases.map(({ manifest, digest }) => ({ ...manifest, digest })),
+            entries: plugins.market.list(),
           }
         if (action === "tools") {
           const item = plugins.view(member, instance(doc, id!))
@@ -160,8 +187,11 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
             status: item.status,
           }
         }
-        if (method === "GET")
-          return id ? { page, revision: doc.revision, item: plugins.view(member, instance(doc, id)) } : list()
+        const detail = (item: ReturnType<typeof instance>) => ({
+          ...plugins.view(member, item),
+          versions: plugins.versions(item),
+        })
+        if (method === "GET") return id ? { page, revision: doc.revision, item: detail(instance(doc, id)) } : list()
         const { page: expected, revision, data } = mutation.parse(req.body)
         const valid = () => {
           if (requireMember(req).page !== expected) throw new PluginError("登录账号已变化，请重新打开页面", 403)
@@ -191,6 +221,13 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
         else {
           const item = instance(doc, id)
           switch (action) {
+            case "addVersion":
+              plugins.addVersion(member, doc, item, upload.parse(data))
+              installed = item.id
+              break
+            case "switchVersion":
+              plugins.switchVersion(member, doc, item, common.version.parse(data))
+              break
             case "check":
               notice = await plugins.check(member, doc, item, valid)
               break
@@ -208,10 +245,16 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
           }
         }
         const current = doc.items.find((i) => i.id === (installed ?? id))
-        return { ...list(), notice, installed, item: current ? plugins.view(member, current) : undefined }
+        return { ...list(), notice, installed, item: current ? detail(current) : undefined }
       },
     })
   }
+  route("GET", "/management", "catalog")
+  route("POST", "/management/inspect", "inspect")
+  route("POST", "/management", "publish")
+  route("PUT", "/management", "listing")
+  route("PUT", "/:id/versions", "addVersion")
+  route("PUT", "/:id/version", "switchVersion")
   route("GET", "/market", "market")
   route("GET", "/calls", "calls")
   route("GET", "/calls/:callId", "call")

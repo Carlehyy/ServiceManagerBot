@@ -709,12 +709,7 @@ it("installs reviewed Octop adapters privately, binds requests to the current me
     expect(journal).toContain("make_short_link")
     expect(journal).not.toMatch(/private-qr|user-document/)
     const stale = await connect("生成二维码：private-qr")
-    f.store.toggle(
-      a,
-      doc,
-      doc.items.find((i) => i.manifest === "qrcode")!,
-      false,
-    )
+    f.store.toggle(a, doc, doc.items.find((i) => i.manifest === "qrcode")!, false)
     await expect(stale.registry.invoke(key, { content: "private-qr" })).rejects.toThrow()
   } finally {
     request.mockRestore()
@@ -803,6 +798,151 @@ it("routes each public example through the worker to one member tool, never anot
     }
   } finally {
     web.mockRestore()
+    f.close()
+  }
+})
+
+function nextPackage(name: string, version: string) {
+  const original = inspectArchive(sample(name))
+  const archive = pack({
+    "plugin.json": JSON.stringify({ ...original.manifest, version }),
+    "SKILL.md": "synthetic revision " + version,
+  })
+  return { archive, digest: inspectArchive(archive).digest }
+}
+
+it("stages private versions by numeric order, revokes active tools and never restores credentials on rollback", async () => {
+  const f = setup()
+  try {
+    const { me, doc, item, configure } = f.install(1, "weekly-notes")
+    await configure(randomUUID())
+    const active = await f.turn(1)
+    try {
+      const second = nextPackage("weekly-notes", "1.2.0")
+      const upload = (input: typeof second) => f.store.addVersion(me, doc, item, input)
+      expect(() => upload({ ...second, digest: "0".repeat(64) })).toThrow()
+      expect(() => upload(nextPackage("weekly-report", "1.2.0"))).toThrow()
+      upload(second)
+      expect(() => upload(second)).toThrow()
+      upload(nextPackage("weekly-notes", "1.10.0"))
+      expect(f.store.versions(item)).toEqual(["1.10.0", "1.2.0", "1.0.0"])
+      expect(f.store.view(me, item).enabled).toBe(true)
+      expect(f.store.read(f.identity(2)).items).toEqual([])
+      expect(f.store.market.list()).toHaveLength(11)
+      expect(() => f.store.switchVersion(me, doc, item, "9.9.9")).toThrow()
+      f.store.switchVersion(me, doc, item, "1.10.0")
+      expect(active.check).toThrow()
+      const restarted = f.create()
+      const saved = restarted.read(me)
+      const upgraded = instance(saved, item.id)
+      expect(restarted.view(me, upgraded)).toMatchObject({
+        enabled: false,
+        secretSet: false,
+        status: "待配置",
+        instructions: "synthetic revision 1.10.0",
+      })
+      expect(upgraded.history?.every((r) => !("secret" in r || "grant" in r))).toBe(true)
+      restarted.switchVersion(me, saved, upgraded, "1.0.0")
+      expect(restarted.view(me, instance(restarted.read(me), item.id))).toMatchObject({
+        enabled: false,
+        secretSet: false,
+        instructions: item.instructions,
+      })
+    } finally {
+      await active.close()
+    }
+  } finally {
+    f.close()
+  }
+})
+
+it("allows only admin browser sessions to publish and list versions without changing members' installs", async () => {
+  const f = setup(),
+    app = Fastify()
+  try {
+    const auth = new AuthService({ dir: f.dir, env: { SMBOT_ADMIN_PASSWORD: randomUUID() } })
+    const admin = auth.createSession(auth.listPlatformAccounts().find((u) => u.role === "admin")!.id).token
+    const seed = (username: string) => {
+      const result = auth.createPlatformUser({ username, name: "测试成员", email: username + "@example.com" })
+      if (!result.ok) throw Error(result.code)
+      auth.changePassword(result.user.id, result.initialPassword, randomUUID())
+      return auth.createSession(result.user.id).token
+    }
+    const a = seed("h00924001"),
+      b = seed("h00924002")
+    app.addHook("preHandler", async (req) => {
+      req.sessionToken = req.headers.cookie ?? null
+      req.authUser = auth.userBySession(req.sessionToken)
+    })
+    registerPlugins(app, auth, f.dir, new Plugins(f.path, auth, f.xiao, f.notes.catalog))
+    const call = (
+      cookie: string,
+      path: string,
+      method: "GET" | "POST" | "PUT" = "GET",
+      payload?: object,
+      headers: Record<string, string> = {},
+    ) => app.inject({ url: root + path, method, headers: { cookie, ...headers }, payload })
+    const manage = "/management"
+    const { page, revision, entries } = (await call(admin, manage)).json()
+    expect(entries).toHaveLength(11)
+    const data = nextPackage("weekly-report", "1.0.0")
+    const publish = { page, revision, data }
+    for (const user of [a, b]) {
+      expect((await call(user, manage)).statusCode).toBe(403)
+      expect((await call(user, manage, "POST", publish)).statusCode).toBe(403)
+      expect((await call(user, manage, "PUT", publish)).statusCode).toBe(403)
+      expect((await call(user, manage + "/inspect", "POST", publish)).statusCode).toBe(403)
+    }
+    for (const headers of [{ authorization: "Bearer " + randomUUID() }, { origin: "https://other.invalid" }] as Record<
+      string,
+      string
+    >[])
+      expect((await call(admin, manage, "POST", publish, headers)).statusCode).toBe(403)
+    expect((await call(admin, manage, "POST", { ...publish, page: "stale" })).statusCode).toBe(403)
+    expect((await call(admin, manage, "POST", publish)).statusCode).toBe(200)
+    const id = "weekly-report"
+    const hide = { page, revision, data: { id, listed: false } }
+    expect((await call(admin, manage, "PUT", hide)).statusCode).toBe(409)
+    expect((await call(admin, manage, "POST", { ...publish, revision: 1 })).statusCode).toBe(409)
+    const market = async (cookie: string) => (await call(cookie, "/market")).json()
+    const first = await market(a)
+    expect(first.entries[0]).toMatchObject({ id, version: "1.0.0", group: "skill" })
+    expect(JSON.stringify(first.entries)).not.toContain("synthetic revision")
+    const install = { page: first.page, revision: 0, data: { market: id, digest: data.digest } }
+    const own = (await call(a, "", "POST", install)).json()
+    expect(own.item).toMatchObject({ source: "market", enabled: false, versions: ["1.0.0"] })
+    const newer = nextPackage(id, "2.0.0")
+    expect((await call(admin, manage, "POST", { page, revision: 1, data: newer })).statusCode).toBe(200)
+    const path = "/" + own.installed
+    const detail = (await call(a, path)).json()
+    expect(detail.item).toMatchObject({ manifest: { version: "1.0.0" }, versions: ["2.0.0", "1.0.0"] })
+    const change = { page: first.page, revision: 1, data: "2.0.0" }
+    expect((await call(a, path + "/versions", "PUT", { ...change, data: newer })).statusCode).toBe(403)
+    const second = await market(b)
+    expect((await call(b, "", "POST", { ...install, page: second.page })).statusCode).toBe(409)
+    expect((await call(b, path + "/version", "PUT", { ...change, page: second.page, revision: 0 })).statusCode).toBe(
+      404,
+    )
+    expect((await call(a, path + "/version", "PUT", change)).json().item.manifest.version).toBe("2.0.0")
+    expect(
+      (await call(a, path + "/version", "PUT", { ...change, revision: 2, data: "1.0.0" })).json().item.manifest.version,
+    ).toBe("1.0.0")
+    expect((await call(admin, manage, "PUT", { ...hide, revision: 2 })).statusCode).toBe(200)
+    expect((await market(b)).entries).toHaveLength(11)
+    expect(
+      (await call(b, "", "POST", { page: second.page, revision: 0, data: { market: id, digest: newer.digest } }))
+        .statusCode,
+    ).toBe(404)
+    expect((await call(a, path)).json().item.manifest.version).toBe("1.0.0")
+    expect((await call(admin, manage, "PUT", { page, revision: 3, data: { id, listed: true } })).statusCode).toBe(200)
+    expect(f.create().market.list()[0]?.version).toBe("2.0.0")
+    writeFileSync(join(f.path + "-market", "1.enc"), "broken")
+    expect((await call(a, "/market")).statusCode).toBe(503)
+    expect((await call(admin, manage, "PUT", { ...hide, revision: 4 })).statusCode).toBe(503)
+    expect((await call(a, "")).json().items).toHaveLength(1)
+    expect((await call(a, path)).json().item.versions).toEqual(["1.0.0"])
+  } finally {
+    await app.close()
     f.close()
   }
 })

@@ -90,7 +90,7 @@ async function copyExample(value: string) {
   toast.error('复制失败，请手动选择示例文字')
 }
 
-export function PluginDetails({ manifest, writes }: { manifest: Manifest; writes: boolean }) {
+export function PluginDetails({ manifest, writes, source }: { manifest: Manifest; writes: boolean; source?: string }) {
   return (
     <>
       <dl className="grid grid-cols-2 gap-4">
@@ -98,7 +98,15 @@ export function PluginDetails({ manifest, writes }: { manifest: Manifest; writes
           ['分类', category(manifest)],
           [
             '来源',
-            manifest.kind === 'octop' ? 'Octop 市场适配' : manifest.kind === 'builtin' ? '平台内置' : '个人上传',
+            source === 'personal'
+              ? '个人上传'
+              : manifest.kind === 'octop'
+                ? 'Octop 市场适配'
+                : manifest.kind === 'builtin'
+                  ? '平台内置'
+                  : source === 'market'
+                    ? '插件市场'
+                    : '个人上传',
           ],
           ['版本', manifest.version],
           ['使用范围', '仅本人'],

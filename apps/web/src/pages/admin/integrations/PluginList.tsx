@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Plug, Trash2, Store, RefreshCw, History, Wrench } from 'lucide-react'
+import { Plus, Trash2, Store, RefreshCw, History, Wrench } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { PluginDetails, PluginIcon, category, type Summary } from './PluginDetails'
@@ -13,7 +13,8 @@ import { PluginMarket, type Entry } from './PluginMarket'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle, CardFooter, CardDescription, CardAction } from '@/components/ui/card'
-import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia } from '@/components/ui/empty'
+import { IconTile } from '@/components/reui/icon-tile'
+import { Info, PluginUpload, typeLabels, pluginRoot as root } from './PluginUpload'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
@@ -34,14 +35,13 @@ import type { Plugins } from '../../../../../smbot/src/integrations/plugins/serv
 
 import { PluginFields, initialFields, validFields } from './PluginFields'
 import type { Values } from '../../../../../smbot/src/integrations/plugins/http-contract'
-type Item = ReturnType<Plugins['view']>
-type Preview = ReturnType<Plugins['inspect']>
+type Item = ReturnType<Plugins['view']> & { versions: string[] }
 import { Activity, Debug } from './PluginActivity'
 export type List = {
   visible: { debug: boolean; history: boolean }
   page: string
   revision: number
-  items: (Pick<Item, 'id' | 'status' | 'enabled' | 'canEnable'> & {
+  items: (Pick<Item, 'id' | 'source' | 'status' | 'enabled' | 'canEnable'> & {
     manifest: Summary
   })[]
   item?: Item
@@ -49,18 +49,7 @@ export type List = {
   notice?: string
   username: string
 }
-const root = '/api/admin/integrations/plugins'
 const pluginLayout = 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
-const typeLabels = {
-  http: 'HTTP 工具',
-  'http-skill': 'HTTP 工具与技能',
-  skill: '技能',
-  mcp: 'MCP 工具',
-  'mcp-skill': 'MCP 工具与技能',
-  builtin: '内置工具',
-  octop: 'Octop 适配工具',
-}
-
 function PluginStatus({ item }: { item: List['items'][number] }) {
   return (
     <Badge
@@ -78,62 +67,6 @@ function PluginStatus({ item }: { item: List['items'][number] }) {
     </Badge>
   )
 }
-function Info({ entry }: { entry: Item | Preview }) {
-  const m = entry.manifest
-  return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm wrap-anywhere">
-      {'digest' in entry && (
-        <>
-          <p>
-            {m.name} · {m.version} · {category(m)} · {typeLabels[m.kind]}
-          </p>
-          <p className="text-muted-foreground">{m.description}</p>
-        </>
-      )}
-      {'target' in m && (
-        <>
-          <p>{entry.host ? entry.label + ' · ' + entry.host : '目标不可用 · ' + m.target}</p>
-          {'digest' in entry && (
-            <p>
-              个人配置 ·{' '}
-              {m.fields
-                .map((f) =>
-                  f.type === 'secret' ? (m.auth.scheme === 'bearer' ? '个人访问令牌' : '个人 API Key') : f.label,
-                )
-                .join('、')}
-            </p>
-          )}
-          {'digest' in entry &&
-            m.tools.map((t) => (
-              <p key={t.name} className="text-muted-foreground">
-                {t.request.method} {t.request.path} · 发送{' '}
-                {[
-                  ...Object.keys(t.request.pathParams ?? {}),
-                  ...Object.keys(t.request.query ?? {}),
-                  ...Object.keys(t.request.body ?? {}),
-                ].join('、') || '无参数'}{' '}
-                · 返回 {Object.values(t.response.fields).join('、')}
-              </p>
-            ))}
-        </>
-      )}
-      {'digest' in entry &&
-        entry.capabilities.map((t) => (
-          <p key={t.name}>
-            {t.description !== m.description && t.description + ' · '} {t.effect === 'read' ? '查询' : '写入需确认'}
-          </p>
-        ))}
-      {entry.instructions && (!('target' in m) || 'digest' in entry) && (
-        <div className="flex min-w-0 flex-col gap-1">
-          <h3 className="font-medium">技能内容</h3>
-          <p className="whitespace-pre-wrap text-muted-foreground">{entry.instructions}</p>
-          {'skill' in m && m.skill.requires.length > 0 && <p>依赖工具 {m.skill.requires.join('、')}</p>}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function PluginList({ username }: { username: string }) {
   const [refreshing, setRefreshing] = useState(false)
   const [group, setGroup] = useState('all')
@@ -148,10 +81,10 @@ export function PluginList({ username }: { username: string }) {
   const [modal, setModal] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [upload, setUpload] = useState<{ archive: string; preview: Preview }>()
+  const [targetVersion, setTargetVersion] = useState('')
   const [secret, setSecret] = useState('')
   const [selected, setSelected] = useState<string[]>([])
-  const [deleting, setDeleting] = useState<'remove' | 'clear'>()
+  const [deleting, setDeleting] = useState<'remove' | 'clear' | 'switch'>()
   const epoch = useRef(0)
   const binding = useRef('')
   const fallback = useRef<HTMLButtonElement>(null)
@@ -161,6 +94,7 @@ export function PluginList({ username }: { username: string }) {
   const http = item && 'target' in item.manifest ? item.manifest : undefined
   function populate(next?: Item) {
     setItem(next)
+    setTargetVersion(next?.versions[0] ?? '')
     setValues(next && 'target' in next.manifest ? initialFields(next.manifest.fields, next.values) : {})
     setSelected(next?.selected ?? [])
   }
@@ -202,7 +136,6 @@ export function PluginList({ username }: { username: string }) {
   }
   function open(id = '', source?: Pick<List, 'item'>) {
     setActivity(undefined)
-    setUpload(undefined)
     setSecret('')
     setError('')
     setDeleting(undefined)
@@ -259,7 +192,7 @@ export function PluginList({ username }: { username: string }) {
       window.removeEventListener('smbot:unauthorized', reset)
     }
   }, [refresh])
-  async function submit(path: string, data?: unknown, file?: File) {
+  async function submit(path: string, data?: unknown) {
     if (!list || busy) return
     const n = ++epoch.current
     setRefreshing(false)
@@ -267,19 +200,6 @@ export function PluginList({ username }: { username: string }) {
     setError('')
     const { page, revision } = list
     try {
-      if (file) {
-        setUpload(undefined)
-        if (!file.size || file.size > 262144 || !/\.zip$/i.test(file.name))
-          throw new ApiError('请选择不超过 256 KiB 的 ZIP 文件', 400)
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        let binary = ''
-        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
-        const archive = btoa(binary)
-        if (n !== epoch.current) return
-        const preview = await api<Preview>('POST', root + '/inspect', { page, revision, data: archive })
-        if (n === epoch.current) setUpload({ archive, preview })
-        return
-      }
       const method = !path || path.endsWith('/check') ? 'POST' : path.includes('/', 1) ? 'PUT' : 'DELETE'
       const result = await api<List>(method, root + path, { page, revision, data })
       if (n !== epoch.current) return
@@ -291,7 +211,6 @@ export function PluginList({ username }: { username: string }) {
       if (result.installed) {
         if (modal === 'upload') {
           setEntries(undefined)
-          trigger.current = null
         }
         setGroup('all')
         open(result.installed, result)
@@ -304,17 +223,21 @@ export function PluginList({ username }: { username: string }) {
       else if (http && path.endsWith('/check')) setError('')
       else
         toast.success(
-          result.installed
-            ? '已安装，默认关闭'
-            : method === 'DELETE'
-              ? '已卸载'
-              : path.endsWith('/check')
-                ? '连接正常'
-                : path.endsWith('/config')
-                  ? '已保存，请检查连接'
-                  : data
-                    ? '已启用'
-                    : '已停用',
+          path.endsWith('/versions')
+            ? '已添加新版本，当前版本保持不变'
+            : path.endsWith('/version')
+              ? '已切换版本，请重新配置并启用'
+              : result.installed
+                ? '已安装，默认关闭'
+                : method === 'DELETE'
+                  ? '已卸载'
+                  : path.endsWith('/check')
+                    ? '连接正常'
+                    : path.endsWith('/config')
+                      ? '已保存，请检查连接'
+                      : data
+                        ? '已启用'
+                        : '已停用',
         )
     } catch (e) {
       if (n === epoch.current) {
@@ -388,7 +311,6 @@ export function PluginList({ username }: { username: string }) {
             open()
             requestAnimationFrame(() => fallback.current?.focus())
           }}
-          onUpload={() => open('upload')}
           onManage={(id, button) => {
             trigger.current = button
             void manage(id)
@@ -400,59 +322,68 @@ export function PluginList({ username }: { username: string }) {
         />
       ) : (
         <>
-          {!list.items.length ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Plug aria-hidden />
-                </EmptyMedia>
-                <EmptyTitle>还没有安装插件</EmptyTitle>
-                <EmptyDescription>添加并启用插件后，超级助理就可以在对话中使用它。</EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>{addButton}</EmptyContent>
-            </Empty>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                {groups.length > 1 && (
-                  <Select value={filter} onValueChange={setGroup}>
-                    <SelectTrigger aria-label="筛选插件分类">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">全部分类</SelectItem>
-                      {groups.map((g) => (
-                        <SelectItem key={g} value={g}>
-                          {g}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-                <p className="text-sm text-muted-foreground" role="status">
-                  {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
-                  {shown.filter((i) => i.enabled).length} 个
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
-                  {refreshing ? (
-                    <Spinner data-icon="inline-start" />
-                  ) : (
-                    <RefreshCw data-icon="inline-start" aria-hidden />
-                  )}
-                  刷新
-                </Button>
-                {list.visible.history && (
-                  <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
-                    调用记录
-                  </Button>
-                )}
-                {addButton}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              {groups.length > 1 && (
+                <Select value={filter} onValueChange={setGroup}>
+                  <SelectTrigger aria-label="筛选插件分类">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部分类</SelectItem>
+                    {groups.map((g) => (
+                      <SelectItem key={g} value={g}>
+                        {g}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <p className="text-sm text-muted-foreground" role="status">
+                {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
+                {shown.filter((i) => i.enabled).length} 个
+              </p>
             </div>
-          )}
-          <ul aria-label="我的插件" className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
+                {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}
+                刷新
+              </Button>
+              {list.visible.history && (
+                <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
+                  调用记录
+                </Button>
+              )}
+              {addButton}
+            </div>
+          </div>
+          <ul
+            aria-label="我的插件"
+            className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4"
+          >
+            <li className="flex min-w-0">
+              <Card className="relative min-w-0 flex-1 items-center justify-center gap-3 border border-dashed border-primary/50 hover:bg-accent/40 focus-within:border-primary transition-colors">
+                <IconTile variant="solid" radius="full" size="lg">
+                  <Plus aria-hidden />
+                </IconTile>
+                <div className="flex flex-col items-center gap-0.5">
+                  <Button
+                    type="button"
+                    variant="link"
+                    disabled={busy || refreshing}
+                    aria-describedby="personal-upload-scope"
+                    className="after:absolute after:inset-0"
+                    onClick={(event) => {
+                      trigger.current = event.currentTarget
+                      open('upload')
+                    }}
+                  >
+                    上传插件
+                  </Button>
+                  <CardDescription id="personal-upload-scope">仅本人可用 · 支持上传新版本</CardDescription>
+                </div>
+              </Card>
+            </li>
             {shown.map((i) => {
               const m = i.manifest
               return (
@@ -467,6 +398,10 @@ export function PluginList({ username }: { username: string }) {
                             <Badge variant="secondary">{category(m)}</Badge>
                           </div>
                           <CardDescription>{m.description}</CardDescription>
+                          <span className="text-xs text-muted-foreground">
+                            {i.source === 'market' ? '插件市场' : i.source === 'builtin' ? '平台内置' : '个人上传'} · v
+                            {m.version}
+                          </span>
                         </div>
                       </div>
                       <CardAction>
@@ -502,49 +437,16 @@ export function PluginList({ username }: { username: string }) {
           </ul>
         </>
       )}
-      <Dialog
-        open={modal === 'upload'}
-        onOpenChange={(v) => {
-          if (!busy && !v) open()
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>上传插件</DialogTitle>
-            <DialogDescription>
-              选择 v1、v2 插件包或市场中对应版本的 Octop 官方 ZIP。上传仅安装到本人的清单。
-            </DialogDescription>
-          </DialogHeader>
-          <Field>
-            <FieldLabel htmlFor="plugin-zip">插件包</FieldLabel>
-            <Input
-              type="file"
-              id="plugin-zip"
-              accept=".zip"
-              disabled={busy}
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                event.target.value = ''
-                if (file) void submit('/inspect', undefined, file)
-              }}
-            />
-            <FieldDescription>最多 256 KiB，包含 plugin.json 和可选的 SKILL.md</FieldDescription>
-            {error && <FieldError>{error}</FieldError>}
-          </Field>
-          {upload && <Info entry={upload.preview} />}
-          <DialogFooter>
-            <Button variant="ghost" disabled={busy} onClick={() => open()}>
-              取消
-            </Button>
-            <Button
-              disabled={busy || !upload}
-              onClick={() => upload && void submit('', { archive: upload.archive, digest: upload.preview.digest })}
-            >
-              {busy && <Spinner />}安装
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {modal === 'upload' && (
+        <PluginUpload
+          session={list}
+          busy={busy}
+          error={error}
+          items={list.items}
+          close={() => open()}
+          save={(data, id) => void submit(id ? '/' + id + '/versions' : '', data)}
+        />
+      )}
       <Dialog
         open={!!item}
         onOpenChange={(v) => {
@@ -574,7 +476,39 @@ export function PluginList({ username }: { username: string }) {
             </DialogHeader>
             <Separator />
             <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1 wrap-anywhere">
-              <PluginDetails manifest={item.manifest} writes={item.capabilities.some((c) => c.effect === 'write')} />
+              <PluginDetails
+                source={item.source}
+                manifest={item.manifest}
+                writes={item.capabilities.some((c) => c.effect === 'write')}
+              />
+              {item.versions.length > 1 && (
+                <Field>
+                  <FieldLabel htmlFor="plugin-version">版本管理</FieldLabel>
+                  <div className="flex flex-wrap gap-2">
+                    <Select value={targetVersion} disabled={busy || !!dirty} onValueChange={setTargetVersion}>
+                      <SelectTrigger id="plugin-version" className="min-w-0 flex-1">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {item.versions.map((version, index) => (
+                          <SelectItem key={version} value={version}>
+                            v{version}
+                            {version === item.manifest.version ? ' · 当前' : index === 0 ? ' · 最新' : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busy || !!dirty || targetVersion === item.manifest.version}
+                      onClick={() => setDeleting('switch')}
+                    >
+                      切换版本
+                    </Button>
+                  </div>
+                </Field>
+              )}
               {item.manifest.kind !== 'octop' && (
                 <p className="text-muted-foreground">
                   {typeLabels[item.manifest.kind]}
@@ -772,11 +706,19 @@ export function PluginList({ username }: { username: string }) {
             <AlertDialogMedia className="bg-destructive/10 text-destructive">
               <Trash2 />
             </AlertDialogMedia>
-            <AlertDialogTitle>{deleting === 'clear' ? '清除令牌？' : '卸载插件？'}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleting === 'switch'
+                ? '切换到 v' + targetVersion + '？'
+                : deleting === 'clear'
+                  ? '清除令牌？'
+                  : '卸载插件？'}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {deleting === 'clear'
-                ? '清除后插件将停用，再次使用需要重新填写令牌。'
-                : '移除本人的「' + item?.manifest.name + '」和专属配置，已有聊天和独立连接保留。'}
+              {deleting === 'switch'
+                ? '切换后将停用插件并清除当前配置、凭据和授权。可切回原版本，配置需重新填写。'
+                : deleting === 'clear'
+                  ? '清除后插件将停用，再次使用需要重新填写令牌。'
+                  : '移除本人的「' + item?.manifest.name + '」、所有个人版本和专属配置，已有聊天和独立连接保留。'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -788,11 +730,12 @@ export function PluginList({ username }: { username: string }) {
               disabled={busy}
               onClick={(event) => {
                 event.preventDefault()
-                if (item)
+                if (item && deleting === 'switch') void submit('/' + item.id + '/version', targetVersion)
+                else if (item)
                   void (deleting === 'clear' ? submit('/' + item.id + '/config', config(true)) : submit('/' + item.id))
               }}
             >
-              {deleting === 'clear' ? '清除' : '卸载'}
+              {deleting === 'switch' ? '确认切换' : deleting === 'clear' ? '清除' : '卸载'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
